@@ -5,6 +5,7 @@ import {
 import { api } from "../../api";
 import { isImagePath, MessageBody } from "../../lib/attachments";
 import { projectFileContentUrl, projectFileDownloadUrl } from "../../lib/file-links";
+import { openImageLightbox } from "../../components/ImageLightbox";
 import { bytes } from "../../lib/format";
 import { enabledProviders } from "../../lib/providers";
 import type { Json } from "../../types";
@@ -115,7 +116,9 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
     return <div className="file-preview-markdown"><MessageBody content={preview.content || ""} projectId={project.id} projectPath={project.path} workspacePath={workspacePath} chatId={chatId} linkBasePath={linkBasePath} onOpenProjectFile={openProjectFile} />{preview.truncated && <p className="preview-truncated">일부만 표시됨</p>}</div>;
   }
   if (preview.kind === "html") return <iframe className="file-preview-frame" src={url} sandbox="" title={`${preview.path} HTML 미리보기`} />;
-  if (preview.kind === "image") return <img className="file-preview-media" src={url} alt={preview.path} />;
+  if (preview.kind === "image") return <button type="button" className="file-preview-media-button" onClick={() => openImageLightbox({ src: url, alt: preview.path, downloadUrl })} title="이미지 크게 보기 (확대·축소)">
+    <img className="file-preview-media" src={url} alt={preview.path} />
+  </button>;
   if (preview.kind === "video") return <video className="file-preview-media" src={url} controls preload="metadata" />;
   if (preview.kind === "audio") return <audio className="file-preview-audio" src={url} controls preload="metadata" />;
   if (preview.kind === "pdf") return <iframe className="file-preview-frame" src={url} title={`${preview.path} PDF 미리보기`} />;
