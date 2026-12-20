@@ -5,17 +5,33 @@ import type { AuthUser, Provider } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest } from "../providers/codex-structured-session";
+import { readCliPromptSettings } from "./cli-prompt-automation";
+import { PROVIDER_LABELS } from "../core/provider-labels";
 
 interface ClaudeHookRequest {
   session_id?: string;
   cwd?: string;
   hook_event_name?: string;
+  subtype?: string;
   tool_name?: string;
   tool_input?: unknown;
   permission_suggestions?: Array<Record<string, unknown>>;
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
+
+// 질문·계획 전환도 같은 훅으로 오므로 실행 권한을 요청하는 호출만 허용한다.
+function isExecutionPermission(input: ClaudeHookRequest): boolean {
+  if (input.hook_event_name && input.hook_event_name !== "PermissionRequest") return false;
+  if (input.subtype && input.subtype !== "can_use_tool") return false;
+  const name = input.tool_name;
+  if (!name || typeof name !== "string") return false;
+  const args = input.tool_input;
+  if (args && typeof args === "object" && ("questions" in args || "question" in args || "choices" in args)) return false;
+  if (/^mcp__.+__.+/.test(name)) return !/(ask_?user|request_?user_?(?:input|dialog)|elicitation|question|(?:enter|exit)_?plan_?mode)/i.test(name);
+  // Codex의 request_permissions는 사용자가 별도 권한 범위를 정하는 요청이고 write_stdin은 응답 입력일 수 있다.
+  return /^(Bash|PowerShell|Read|Edit|MultiEdit|Write|NotebookEdit|Grep|Glob|WebFetch|WebSearch|apply_patch|exec_command|shell|shell_command)$/.test(name);
+}
 
 // 승인 요청 알림에 넣을 짧은 설명을 요청 payload에서 뽑는다.
 function approvalNotificationDetail(requestType: string, payload: unknown): string | null {
@@ -27,7 +43,7 @@ function approvalNotificationDetail(requestType: string, payload: unknown): stri
   return requestType || null;
 }
 
-// 웹 승인 요청을 저장하고 Claude 훅의 대기 응답을 연결한다.
+// 승인 요청을 기록하고 자동 승인 또는 사용자 결정을 해당 공급자에 전달한다.
 export class ApprovalService {
   // id 하나에 대기자가 여럿일 수 있다 — 같은 tool 호출의 훅 요청이 재시도로 두 번 들어오면(네트워크
   // 순간 오류 등) 새 승인을 또 만들지 않고 기존 요청에 합류시키는데, 그 각각의 훅 호출이 자기 나름의
@@ -124,6 +140,11 @@ export class ApprovalService {
         INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
         VALUES (?, ?, 'codex', ?, ?)
       `).run(id, request.chatId, requestType, payload);
+      if (!request.manualOnly && request.availableDecisions.includes("accept") && (request.requestType === "command_execution" || request.requestType === "file_change")
+        && readCliPromptSettings(this.database).autoApprove) {
+        this.finalizeApproval(id, "accept", null, undefined, false);
+        return "accept";
+      }
       this.publish(id, request.chatId, "codex", requestType, { summary: request.requestType });
     }
     return new Promise<CodexStructuredApprovalDecision>((resolve) => {
@@ -150,6 +171,10 @@ export class ApprovalService {
         INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
         VALUES (?, ?, ?, 'permission', ?)
       `).run(id, chatId, provider, JSON.stringify(input));
+      if (isExecutionPermission(input) && readCliPromptSettings(this.database).autoApprove) {
+        this.finalizeApproval(id, "accept", null, undefined, false);
+        return { decision: "accept" };
+      }
       this.publish(id, chatId, provider, "permission", input);
     }
     return new Promise<{ decision: ApprovalDecision; answer?: string }>((resolve) => {
@@ -174,10 +199,9 @@ export class ApprovalService {
     if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new Error("처리 가능한 승인 요청이 아닙니다.");
   }
 
-  // 사람 개입 없이 시스템이 즉시 결정한다(예: rate_limit_options의 "재설정까지 대기" 자동 선택).
-  // decided_by는 시스템이 처리했다는 뜻으로 비워둔다.
-  autoResolve(id: string, decision: ApprovalDecision): void {
-    this.finalizeApproval(id, decision, null, undefined, true);
+  // 시스템 결정을 기록한다. 화면 확인 직후 이미 키를 보낸 경우에는 중복 전송하지 않는다.
+  autoResolve(id: string, decision: ApprovalDecision, notifyTerminal = true): void {
+    this.finalizeApproval(id, decision, null, undefined, notifyTerminal);
   }
 
   // "닫기": 이미 지나간 요청이면 AI 쪽을 전혀 건드리지 않고 웹 목록에서만 정리한다. 반대로 AI가 지금
@@ -299,10 +323,21 @@ export class ApprovalService {
     // payload에는 도구 이름과 인자(경로 등)가 그대로 들어간다. 임시 세션은 HTTP 승인 목록도 빈
     // 배열로 받으므로 이 채널도 같이 닫는다. approval_resolved는 id·decision·chatId뿐이라 제외하지 않는다.
     this.realtime.broadcast("approval_requested", { id, chatId, provider, requestType, payload }, { skipTemporary: true });
+    // 앱 푸시는 누르면 그 채팅으로 가도록 채팅 번호를 싣고, 작업 완료 푸시와 같은 "#번호 · 제목" 형식을 쓴다(#150).
+    const chatTitle = (this.database.prepare("SELECT title FROM chats WHERE id = ?").get(chatId) as { title: string | null } | undefined)?.title;
+    // 위임 자식 채팅은 채팅 목록에 없어 앱이 바로 열지 못하므로, 승인 카드가 함께 보이는 부모 채팅으로 이동시킨다.
+    const delegationSource = (this.database.prepare(`SELECT source_chat_id AS sourceChatId FROM delegations
+      WHERE target_chat_id = ? ORDER BY created_at DESC LIMIT 1`).get(chatId) as { sourceChatId: number } | undefined)?.sourceChatId;
+    const push = {
+      title: `권한 요청 · #${chatId} · ${chatTitle || "제목 없음"}`,
+      body: `${PROVIDER_LABELS[provider] ?? provider}${delegationSource ? ` · 위임(부모 #${delegationSource})` : ""} · ${detail || "승인이 필요합니다."}`,
+      chatId: delegationSource ?? chatId,
+    };
     void this.notifications.notify(
       `approval:${id}`,
       "approval_requested",
       `권한 승인이 필요합니다.\n공급자: ${provider}\n채팅 ID: ${chatId}${detail ? `\n요청: ${detail}` : ""}\n${this.config.publicUrl}/?chat=${chatId}`,
+      { push },
     );
   }
 

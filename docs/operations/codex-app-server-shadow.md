@@ -73,4 +73,4 @@ turn event 원장은 같은 chat/turn/event를 한 번만 append하고, 이미 t
 3. initialize, out-of-order response, notification, timeout, exit, 서버 approval request 계약 테스트가 대상 CLI 버전에서 통과한다.
 4. 신규 채팅 일부만 대상으로 하는 별도 구조화 session/turn feature flag, cohort, quota와 안전한 pre-delivery TUI fallback이 준비됐다.
 
-CLI가 업데이트되면 `codex app-server generate-json-schema --experimental` 결과를 다시 대조하고 canary를 통과하기 전에는 승격하지 않는다. 자동 QA의 fake app-server 통과는 운영 7일 shadow·실제 전용 credential·사람 승인 증거를 대신하지 않는다.
+CLI가 업데이트되면 `codex app-server generate-json-schema --experimental` 결과를 다시 대조하고 격리 acceptance를 다시 통과하기 전에는 승격하지 않는다. 자동 QA의 fake app-server 통과는 운영 7일 shadow·실제 전용 credential·사람 승인 증거를 대신하지 않는다.

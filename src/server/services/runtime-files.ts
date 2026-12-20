@@ -44,10 +44,11 @@ function loadOrCreateHookToken(dataDir: string): string {
 }
 
 // scripts/의 훅 브리지를 운영에서는 빌드 산출물로, 개발에서는 tsx로 실행하는 명령을 만든다.
-function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = []): string {
+// Windows의 `C:\Program Files\...\node.exe`처럼 공백이 있는 실행 경로도 깨지지 않게 실행 파일을 따옴표로 감싼다.
+export function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = []): string {
   const script = process.env.NODE_ENV === "production"
-    ? `${process.execPath} ${JSON.stringify(path.join(config.rootDir, "dist", "server", "scripts", `${scriptName}.js`))}`
-    : `${path.join(config.rootDir, "node_modules", ".bin", "tsx")} ${JSON.stringify(path.join(config.rootDir, "scripts", `${scriptName}.ts`))}`;
+    ? `${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(config.rootDir, "dist", "server", "scripts", `${scriptName}.js`))}`
+    : `${JSON.stringify(path.join(config.rootDir, "node_modules", ".bin", "tsx"))} ${JSON.stringify(path.join(config.rootDir, "scripts", `${scriptName}.ts`))}`;
   return [script, ...args.map((arg) => JSON.stringify(arg))].join(" ");
 }
 

@@ -6,13 +6,15 @@ import type { Json } from "../types";
 import { AuthTerminal } from "../features/terminal/AuthTerminal";
 import { useDialogHistory } from "../lib/dialog-history";
 
-export const CLI_AUTH_LABELS: Record<string, string> = { codex: "Codex", claude: "Claude", grok: "Grok", github: "GitHub" };
+export const CLI_AUTH_LABELS: Record<string, string> = { codex: "Codex", claude: "Claude", grok: "Grok", antigravity: "Antigravity", github: "GitHub" };
 // 계정 슬롯이 있는 CLI만 그룹으로 그린다. GitHub는 슬롯이 없어 아래 별도 버튼이다.
-export const CLI_ACCOUNT_PROVIDERS = ["codex", "claude", "grok"] as const;
+export const CLI_ACCOUNT_PROVIDERS = ["codex", "claude", "grok", "antigravity"] as const;
+// 기본 계정만 쓰는 공급자. TODO(#195): agy는 데이터 폴더 전용 환경변수가 없어 서버가 추가 계정을 거부한다. 추가 계정을 지원하면 여기서 뺀다.
+const SINGLE_ACCOUNT_PROVIDERS = new Set<string>(["antigravity"]);
 const LABELS = CLI_AUTH_LABELS;
 
-// 세 CLI의 인증 상태와 공식 로그인 터미널을 한 화면에서 관리한다.
-// Codex·Claude·Grok은 계정 슬롯마다 설정 디렉터리가 따로라 계정별로 각각 로그인한다.
+// 공급자 CLI의 인증 상태와 공식 로그인 터미널을 한 화면에서 관리한다.
+// Codex·Claude·Grok은 계정 슬롯마다 설정 디렉터리가 따로라 계정별로 각각 로그인하고, Antigravity는 기본 계정만 쓴다.
 export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPendingChange }: { open: boolean; user: Json; socket: WebSocket | null; onClose: () => void; onRequireOpen: () => void; onPendingChange: (pending: boolean) => void }): React.ReactElement | null {
   const [providers, setProviders] = useState<Json[]>([]);
   const [accounts, setAccounts] = useState<Json[]>([]);
@@ -129,10 +131,11 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
       <div className="cli-auth-layout">
         <aside className="cli-auth-providers">
           {loading && <span><LoaderCircle className="spin" size={15} />확인 중</span>}
-          {CLI_ACCOUNT_PROVIDERS.map((provider) => <React.Fragment key={provider}>
+          {/* 관리자가 끈 공급자는 서버 상태 응답에서 빠지므로 그룹 제목·계정 추가 버튼도 그리지 않는다(#194). */}
+          {CLI_ACCOUNT_PROVIDERS.filter((provider) => providers.some((entry) => entry.provider === provider)).map((provider) => <React.Fragment key={provider}>
             <div className="cli-auth-group">
               <span>{LABELS[provider]}</span>
-              <button type="button" className="icon-button" title={`${LABELS[provider]} 계정 추가`} aria-label={`${LABELS[provider]} 계정 추가`} onClick={() => void addAccount(provider)}><Plus size={14} /></button>
+              {!SINGLE_ACCOUNT_PROVIDERS.has(provider) && <button type="button" className="icon-button" title={`${LABELS[provider]} 계정 추가`} aria-label={`${LABELS[provider]} 계정 추가`} onClick={() => void addAccount(provider)}><Plus size={14} /></button>}
             </div>
             {providers.filter((entry) => entry.provider === provider).map((entry) => <button type="button" key={entry.key} className={selected === entry.key ? "active" : ""} onClick={() => setSelected(entry.key)}>
               <span>{entry.accountLabel || LABELS[provider]}</span>

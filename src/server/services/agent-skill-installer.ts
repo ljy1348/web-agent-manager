@@ -1,8 +1,9 @@
 import fs from "node:fs";
 import path from "node:path";
 
-export const AGENT_SKILL_NAMES = ["web-agent-manager-session-context", "web-agent-manager-delegate", "web-agent-manager-experiment"] as const;
-const LEGACY_AGENT_SKILL_NAMES = ["myagent-session-context", "myagent-delegate"] as const;
+export const AGENT_SKILL_NAMES = ["web-agent-manager-session-context", "web-agent-manager-delegate"] as const;
+// 이름이 바뀌었거나(myagent-*) 기능이 제거된(실험실, #206) 스킬. 이 저장소 원본을 가리키는 링크만 정리한다.
+const LEGACY_AGENT_SKILL_NAMES = ["myagent-session-context", "myagent-delegate", "web-agent-manager-experiment"] as const;
 
 export interface SkillInstallResult {
   installed: string[];
@@ -10,7 +11,7 @@ export interface SkillInstallResult {
   errors: string[];
 }
 
-// 이 저장소의 이름 변경 전 원본만 가리키는 기존 symlink를 안전하게 정리한다.
+// 이름 변경 전이거나 제거된 스킬의 이 저장소 원본만 가리키는 기존 symlink를 안전하게 정리한다.
 function removeLegacySkillLinks(destinationRoot: string, rootDir: string): void {
   for (const skillName of LEGACY_AGENT_SKILL_NAMES) {
     const destination = path.join(destinationRoot, skillName);
@@ -53,7 +54,8 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
           (sameTarget ? result.skipped : result.errors).push(sameTarget ? destination : `${destination}: 기존 항목을 덮어쓰지 않았습니다.`);
           continue;
         }
-        fs.symlinkSync(source, destination, "dir");
+        // Windows 폴더 심볼릭 링크는 관리자·개발자 모드가 필요해 EPERM이 난다. 권한 없이 되는 디렉터리 정션을 쓴다(#154).
+        fs.symlinkSync(source, destination, process.platform === "win32" ? "junction" : "dir");
         result.installed.push(destination);
       } catch (error) {
         result.errors.push(`${destination}: ${error instanceof Error ? error.message : String(error)}`);

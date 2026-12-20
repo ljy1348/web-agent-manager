@@ -1,10 +1,21 @@
 name: 변경 검증
 
+# PR·main은 가벼운 검증(감사·타입·단위 테스트)만 돌리고, 화면 테스트·Android 빌드는 v* 태그나 수동 실행 때만
+# 돌린다. 문서만 바뀐 커밋은 건너뛴다(#201, Actions 사용량 축소 — 사용자 결정).
 on:
   pull_request:
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
   push:
     branches:
       - main
+    paths-ignore:
+      - "**/*.md"
+      - "docs/**"
+    tags:
+      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -30,6 +41,7 @@ jobs:
         run: npm run verify
 
   ui:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -45,6 +57,7 @@ jobs:
         run: npm run test:ui
 
   android:
+    if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:

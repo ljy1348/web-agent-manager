@@ -1,0 +1,35 @@
+
+
+      ▄▀▀▄        Antigravity CLI 1.5.32
+     ▀▀▀▀▀▀       user@example.com (Google AI Pro)
+    ▀▀▀▀▀▀▀▀      Gemini 4 Neon (High)
+   ▄▀▀    ▀▀▄     /home/user/project
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Reply with just the word OK.
+
+⚠ Sign-in update needed
+  ⎿  Your sign-in is missing permissions that are now required, so some requests may fail. Run /logout to sign in again.
+
+  OK
+
+────────────────────────────────────────────────────────────
+> Run the shell command: touch probe-file.txt
+
+● Ran (touch probe-file.txt) (ctrl+o to expand)
+
+Command
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   touch probe-file.txt
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'touch'
+  3. Yes, and always allow for commands that start with 'touch' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                                                                                                                                                                                               Gemini 4 Neon · high

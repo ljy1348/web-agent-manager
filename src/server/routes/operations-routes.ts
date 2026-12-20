@@ -2,30 +2,29 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, requireNonTemporarySession, requireTestOperator, type AuthenticatedRequest } from "../core/auth";
+import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ApprovalService } from "../services/approval";
 import type { UsageMonitor } from "../services/usage-monitor";
-import type { SessionManager } from "../services/session-manager";
 import type { SystemMetricsService } from "../services/system-metrics";
 import type { SlackNotifier } from "../services/slack";
 import type { NtfyNotifier } from "../services/ntfy";
 import type { Provider } from "../../shared/types";
 import { writeAudit } from "../core/audit";
 import type { IdleChatReaper } from "../services/idle-chat-reaper";
+import { disabledProviders, setProviderEnabled } from "../services/provider-preferences";
 import type { ProviderAdapter } from "../providers/provider";
 import { ProviderCapabilityRegistry } from "../services/provider-capabilities";
 import type { CodexStructuredShadowService } from "../services/codex-structured-shadow";
-import type { ProviderCanaryService } from "../services/provider-canary";
-import type { ProviderUpdateLedger } from "../services/provider-update-ledger";
-import type { ProviderCliBackupService, ProviderBackupManifest } from "../services/provider-cli-backup";
-import type { ProviderRolloutService } from "../services/provider-rollout";
+import { resolveExecutableCommand } from "../core/windows-command";
+import { findExecutable } from "../services/agent-integration";
 
 const runFile = promisify(execFile);
 
 // CLI 버전 명령을 실행하고 첫 출력 줄만 반환한다.
 async function version(command: string, args: string[]): Promise<string | null> {
   try {
-    const { stdout, stderr } = await runFile(command, args, { timeout: 5_000 });
+    const resolved = resolveExecutableCommand(command, args, findExecutable);
+    const { stdout, stderr } = await runFile(resolved.command, resolved.args, { timeout: 5_000, windowsVerbatimArguments: resolved.verbatim, windowsHide: true });
     return `${stdout}${stderr}`.trim().split("\n")[0] || null;
   } catch {
     return null;
@@ -34,8 +33,9 @@ async function version(command: string, args: string[]): Promise<string | null> 
 
 // 어댑터가 선언한 고정 명령만 직접 실행한다. 셸을 거치지 않아 공급자·요청값이 임의 명령으로
 // 해석되지 않으며, 설치 파일 다운로드 시간을 고려해 버전 조회보다 긴 제한을 둔다.
-async function updateCli(command: string, args: string[]): Promise<void> {
-  await runFile(command, args, { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024 });
+async function updateCli(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+  const resolved = resolveExecutableCommand(command, args, findExecutable);
+  await runFile(resolved.command, resolved.args, { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
 
 // 승인·사용량·시스템·Slack 운영 API를 구성한다.
@@ -49,13 +49,8 @@ export function createOperationsRouter(
   adapters: ProviderAdapter[],
   idleChatReaper: IdleChatReaper,
   readVersion: typeof version = version,
-  sessions?: Pick<SessionManager, "restartProviderTerminals">,
   runCliUpdate: typeof updateCli = updateCli,
   codexShadow?: Pick<CodexStructuredShadowService, "snapshot" | "probeChat">,
-  providerCanaries?: Pick<ProviderCanaryService, "run" | "list" | "latest" | "authorizeUpdate">,
-  providerUpdates?: Pick<ProviderUpdateLedger, "start" | "findByIdempotency" | "latest" | "transition" | "invariantsPreserved" | "setBackupManifest" | "beginRollback" | "backupManifest" | "get">,
-  providerBackups?: Pick<ProviderCliBackupService, "prepare" | "restore">,
-  providerRollouts?: Pick<ProviderRolloutService, "start" | "latest" | "get" | "authorizePromotion" | "promote" | "halt">,
 ): Router {
   const router = Router();
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
@@ -80,6 +75,7 @@ export function createOperationsRouter(
     return provider;
   };
   router.get("/providers", (_request, response) => {
+    const disabled = disabledProviders(database);
     response.json({ providers: adapters.map((adapter) => ({
       id: adapter.id,
       label: adapter.displayLabel,
@@ -88,91 +84,39 @@ export function createOperationsRouter(
       supportsSessionRename: !!adapter.supportsSessionRename,
       supportsPermissionMode: !!adapter.detectPermissionMode,
       supportsCliUpdate: !!adapter.cliUpdateCommand,
+      // 끈 공급자도 목록에 남겨 기존 채팅의 라벨·기록 표시는 유지하고, 새로 만들기 화면만 이 값으로 거른다(#194).
+      enabled: !disabled.has(adapter.id),
     })) });
   });
-  router.get("/providers/capabilities", async (request: AuthenticatedRequest, response, next) => {
+  // 관리자가 안 쓰는 공급자를 끄거나 다시 켠다. 끄면 사용량 수집 PTY를 정리하고 인증 안내에서 뺀다(#194).
+  router.put("/providers/:provider/enabled", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const provider = getProvider(String(request.params.provider));
+      if (typeof request.body?.enabled !== "boolean") throw new Error("enabled는 true 또는 false여야 합니다.");
+      const enabled = request.body.enabled as boolean;
+      const disabled = disabledProviders(database);
+      if (!enabled && adapters.every((adapter) => adapter.id === provider || disabled.has(adapter.id))) {
+        throw new Error("최소 한 개의 공급자는 사용 중이어야 합니다.");
+      }
+      setProviderEnabled(database, provider, enabled);
+      usage.applyProviderPreferenceChange();
+      writeAudit(database, request.authUser!.id, "provider.enabled.update", "provider", provider, { enabled });
+      response.json({ provider, enabled });
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.get("/providers/capabilities", async (_request: AuthenticatedRequest, response, next) => {
     try {
       const versions = await runtimeSnapshot;
       const providers = adapters.map((adapter) => capabilityRegistry.capture(adapter, versions[adapter.id] ?? null));
-      response.json({
-        providers,
-        canaries: providerCanaries?.latest() ?? [],
-        updates: request.authUser?.role === "admin" ? providerUpdates?.latest() ?? [] : [],
-        rollouts: request.authUser?.role === "admin" ? providerRollouts?.latest() ?? [] : [],
-        rolloutConfigured: !!providerRollouts,
-      });
-    } catch (error) {
-      next(error);
-    }
-  });
-  router.get("/providers/:provider/canaries", requireTestOperator, (request, response, next) => {
-    try {
-      const provider = getProvider(String(request.params.provider));
-      response.json({ canaries: providerCanaries?.list(provider, 20) ?? [] });
-    } catch (error) {
-      next(error);
-    }
-  });
-  // 후보 버전 문자열만 입력받는다. 실행 파일·인자·환경은 서버에 고정된 harness가 결정하므로
-  // 관리자 요청이 임의 명령 실행 경로로 바뀌지 않는다.
-  router.post("/providers/:provider/canaries", requireTestOperator, async (request: AuthenticatedRequest, response, next) => {
-    try {
-      if (!providerCanaries) throw Object.assign(new Error("CLI canary 서비스가 준비되지 않았습니다."), { statusCode: 503 });
-      const provider = getProvider(String(request.params.provider));
-      const adapter = adapterById.get(provider)!;
-      const candidateVersion = typeof request.body?.candidateVersion === "string" ? request.body.candidateVersion : "";
-      const idempotencyKey = typeof request.headers["idempotency-key"] === "string" ? request.headers["idempotency-key"] : "";
-      const versions = await runtimeSnapshot;
-      const canary = await providerCanaries.run({
-        provider,
-        adapter,
-        currentVersion: versions[provider] ?? null,
-        candidateVersion,
-        idempotencyKey,
-        userId: request.authUser!.id,
-      });
-      const run = canary.run as Record<string, unknown>;
-      writeAudit(database, request.authUser!.id, "provider.cli_canary", "provider", provider, {
-        canaryRunId: run.id,
-        currentVersion: run.currentVersion,
-        candidateVersion: run.candidateVersion,
-        state: run.state,
-      });
-      response.status(201).json({ canary });
+      response.json({ providers });
     } catch (error) {
       next(error);
     }
   });
   router.get("/admin/providers/codex/shadow", requireAdmin, (_request, response) => {
     response.json(codexShadow?.snapshot() ?? { enabled: false, mode: "off", windowDays: 7, summary: {}, latest: [] });
-  });
-  router.post("/providers/:provider/rollouts", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
-    try {
-      if (!providerCanaries || !providerRollouts) throw Object.assign(new Error("단계 rollout 서비스가 설정되지 않았습니다."), { statusCode: 503 });
-      const provider = getProvider(String(request.params.provider));
-      const adapter = adapterById.get(provider)!;
-      const versions = await runtimeSnapshot;
-      const canaryRunId = typeof request.body?.canaryRunId === "string" ? request.body.canaryRunId : "";
-      const authorization = providerCanaries.authorizeUpdate(provider, canaryRunId, versions[provider] ?? null);
-      const rollout = await providerRollouts.start({ provider, canaryRunId, candidateVersion: authorization.candidateVersion,
-        candidateSha256: authorization.candidateSha256,
-        versionArgs: adapter.cliVersionCommand.args, maxNewChats: Number(request.body?.maxNewChats),
-        idempotencyKey: String(request.header("Idempotency-Key") ?? "").trim(), userId: request.authUser!.id });
-      writeAudit(database, request.authUser!.id, "provider.cli_rollout_start", "provider", provider, {
-        rolloutRunId: rollout.id, canaryRunId, candidateVersion: authorization.candidateVersion,
-        maxNewChats: rollout.maxNewChats, replay: rollout.replay === true,
-      });
-      response.status(201).json({ rollout });
-    } catch (error) { next(error); }
-  });
-  router.post("/providers/:provider/rollouts/:runId/halt", requireAdmin, (request: AuthenticatedRequest, response, next) => {
-    try {
-      if (!providerRollouts) throw Object.assign(new Error("단계 rollout 서비스가 설정되지 않았습니다."), { statusCode: 503 });
-      const provider = getProvider(String(request.params.provider));
-      const rollout = providerRollouts.halt(String(request.params.runId), provider, request.authUser!.id);
-      writeAudit(database, request.authUser!.id, "provider.cli_rollout_halt", "provider_rollout", String(request.params.runId), { provider });
-      response.json({ rollout });
-    } catch (error) { next(error); }
   });
   router.post("/admin/providers/codex/shadow/chats/:chatId/probe", requireAdmin, async (request, response, next) => {
     try {
@@ -184,159 +128,42 @@ export function createOperationsRouter(
       next(error);
     }
   });
-  // 공급자 CLI를 최신 버전으로 갱신한 뒤, 구버전을 메모리에 유지하는 모든 채팅·상태 조회 PTY를
-  // 재시작한다. 관리자 한 명의 중복 클릭으로 같은 설치 파일을 동시에 바꾸지 않도록 공급자별 잠금을 둔다.
+  // 관리자가 확인창에서 승인하면 공급자 공식 업데이트 명령을 바로 실행한다(#199, 카나리·단계 rollout 제거).
+  // 실행 중인 채팅은 끊지 않고 새로 시작하는 채팅부터 새 버전을 쓴다. 상태 조회 PTY만 새 버전으로 다시 띄운다.
+  // 같은 설치 파일을 동시에 바꾸지 않도록 공급자별 잠금을 둔다.
   router.post("/providers/:provider/update", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     let provider: Provider | undefined;
     let updateLockHeld = false;
-    let updateRunId: string | undefined;
-    let updateInProgress = false;
     try {
       provider = getProvider(String(request.params.provider));
       const adapter = adapterById.get(provider)!;
-      if (!adapter.cliUpdateCommand) throw new Error("이 공급자는 CLI 업데이트를 지원하지 않습니다.");
-      if (!sessions) throw new Error("터미널 재시작 서비스가 준비되지 않았습니다.");
-      if (!providerCanaries) throw Object.assign(new Error("CLI canary 서비스가 준비되지 않았습니다."), { statusCode: 503 });
-      if (!providerUpdates) throw Object.assign(new Error("CLI update 원장 서비스가 준비되지 않았습니다."), { statusCode: 503 });
-      if (!providerBackups) throw Object.assign(new Error("CLI backup 서비스가 준비되지 않았습니다."), { statusCode: 503 });
-      if (updatingProviders.has(provider)) throw new Error("이 공급자의 CLI 업데이트가 이미 진행 중입니다.");
+      const updateLaunch = adapter.cliUpdateCommand;
+      if (!updateLaunch) throw new Error("이 공급자는 CLI 업데이트를 지원하지 않습니다.");
+      if (updatingProviders.has(provider)) throw Object.assign(new Error("이 공급자의 CLI 업데이트가 이미 진행 중입니다."), { statusCode: 409 });
       updatingProviders.add(provider);
       updateLockHeld = true;
-
-      const canaryRunId = typeof request.body?.canaryRunId === "string" ? request.body.canaryRunId : "";
-      const idempotencyKey = String(request.header("Idempotency-Key") ?? "").trim();
-      const rolloutRunId = typeof request.body?.rolloutRunId === "string" ? request.body.rolloutRunId : "";
-      const replay = providerUpdates.findByIdempotency(provider, idempotencyKey, canaryRunId);
-      if (replay) {
-        const replayRun = replay.run as Record<string, unknown>;
-        if (replayRun.state !== "applied") throw Object.assign(new Error(`기존 update 실행 상태가 ${String(replayRun.state)}이므로 다시 실행하지 않습니다.`), { statusCode: 409 });
-        if (providerRollouts) {
-          if (!rolloutRunId || replayRun.rollout_run_id !== rolloutRunId) throw Object.assign(new Error("update 실행과 단계 rollout이 일치하지 않습니다."), { statusCode: 409 });
-          const rollout = providerRollouts.get(rolloutRunId) as Record<string, unknown>;
-          if (rollout.state === "active") {
-            providerRollouts.authorizePromotion(rolloutRunId, provider, canaryRunId);
-            providerRollouts.promote(rolloutRunId, request.authUser!.id);
-          } else if (rollout.state !== "promoted") throw Object.assign(new Error("단계 rollout이 승격 가능한 상태가 아닙니다."), { statusCode: 409 });
-        }
-        return response.json({
-          status: "completed", provider, canaryRunId, updateRunId: replayRun.id,
-          previousVersion: replayRun.previous_version, currentVersion: replayRun.installed_version,
-          restartedMonitorCount: 0, restartedChatIds: [], failures: [], warnings: [], replay: true,
-        });
-      }
       const versions = await runtimeSnapshot;
       const previousVersion = versions[provider] ?? null;
-      if (!previousVersion) throw Object.assign(new Error("현재 CLI 버전을 확인할 수 없어 안전한 rollback을 준비할 수 없습니다."), { statusCode: 409 });
-      const authorization = providerCanaries.authorizeUpdate(provider, canaryRunId, previousVersion);
-      if (providerRollouts) providerRollouts.authorizePromotion(rolloutRunId, provider, canaryRunId);
-      const updateRecord = providerUpdates.start({ provider, canaryRunId, idempotencyKey, previousVersion, candidateVersion: authorization.candidateVersion, userId: request.authUser!.id, rolloutRunId: rolloutRunId || null });
-      updateRunId = String((updateRecord.run as Record<string, unknown>).id);
-      let backupManifest: ProviderBackupManifest;
       try {
-        backupManifest = providerBackups.prepare(updateRunId, provider, adapter.cliVersionCommand.command);
-        providerUpdates.setBackupManifest(updateRunId, backupManifest as unknown as Record<string, unknown>);
+        await runCliUpdate(updateLaunch.command, updateLaunch.args, updateLaunch.env);
       } catch (error) {
-        providerUpdates.transition(updateRunId, "failed", { reason: "backup_failed" });
-        throw error;
+        const message = error instanceof Error ? error.message : String(error);
+        writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, { previousVersion, result: "failed", error: message.slice(0, 500) });
+        throw new Error(`${adapter.displayLabel} CLI 업데이트에 실패했습니다: ${message.split("\n").filter(Boolean).slice(-2).join(" ").slice(0, 300)}`);
       }
-      providerUpdates.transition(updateRunId, "updating");
-      updateInProgress = true;
-      await runCliUpdate(adapter.cliUpdateCommand.command, adapter.cliUpdateCommand.args);
       const currentVersion = await readVersion(adapter.cliVersionCommand.command, adapter.cliVersionCommand.args);
-      if (currentVersion !== authorization.candidateVersion) {
-        providerUpdates.transition(updateRunId, "rollback_required", { reason: "installed_version_mismatch", installedVersion: currentVersion });
-        updateInProgress = false;
-        throw Object.assign(new Error("설치된 CLI 버전이 canary 후보와 달라 터미널 재시작을 중단했습니다."), { statusCode: 409 });
-      }
-      // 설치 명령이 성공했다면 버전 출력 파싱만 실패해도 구버전 PTY를 남겨두지 않는다.
-      // 버전 확인 실패는 경고로 반환하고, 확인된 값이 있을 때만 런타임 캐시를 교체한다.
       const warnings = currentVersion ? [] : ["업데이트 후 CLI 버전을 확인하지 못했습니다."];
       if (currentVersion) versions[provider] = currentVersion;
-
       const restartedMonitorCount = usage.restartProviderTerminals(provider);
-      const chats = await sessions.restartProviderTerminals(provider, request.authUser!);
-      const invariantsPreserved = providerUpdates.invariantsPreserved(updateRunId);
-      if (!invariantsPreserved) {
-        providerUpdates.transition(updateRunId, "rollback_required", { reason: "session_invariant_changed", installedVersion: currentVersion, invariantsPreserved: false });
-        updateInProgress = false;
-        throw Object.assign(new Error("업데이트 중 세션·task·profile 불변성이 바뀌어 rollback이 필요합니다."), { statusCode: 409 });
-      }
-      const status = chats.failures.length || warnings.length ? "partial" : "completed";
-      providerUpdates.transition(updateRunId, "applied", { installedVersion: currentVersion, invariantsPreserved: true, restartedMonitorCount, restartedChatCount: chats.restartedChatIds.length });
-      if (providerRollouts) providerRollouts.promote(rolloutRunId, request.authUser!.id);
-      updateInProgress = false;
       writeAudit(database, request.authUser!.id, "provider.cli_update", "provider", provider, {
-        previousVersion,
-        currentVersion,
-        canaryRunId: authorization.canaryRunId,
-        updateRunId,
-        rolloutRunId: rolloutRunId || null,
-        restartedMonitorCount,
-        restartedChatIds: chats.restartedChatIds,
-        failures: chats.failures,
-        warnings,
-        status,
+        previousVersion, currentVersion, restartedMonitorCount, warnings, result: "succeeded",
       });
-      response.json({
-        status,
-        provider,
-        canaryRunId: authorization.canaryRunId,
-        updateRunId,
-        previousVersion,
-        currentVersion,
-        restartedMonitorCount,
-        restartedChatIds: chats.restartedChatIds,
-        failures: chats.failures,
-        warnings,
-      });
+      response.json({ status: warnings.length ? "partial" : "completed", provider, previousVersion, currentVersion, restartedMonitorCount, warnings });
     } catch (error) {
-      if (updateRunId && updateInProgress && providerUpdates) {
-        try { providerUpdates.transition(updateRunId, "rollback_required", { reason: "update_execution_failed" }); } catch { /* 원래 update 오류를 유지한다. */ }
-      }
       next(error);
     } finally {
       if (provider && updateLockHeld) updatingProviders.delete(provider);
     }
-  });
-  router.post("/providers/:provider/updates/:runId/rollback", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
-    try {
-      if (!providerUpdates || !providerBackups || !sessions) throw Object.assign(new Error("CLI rollback 서비스가 준비되지 않았습니다."), { statusCode: 503 });
-      const provider = getProvider(String(request.params.provider));
-      const runId = String(request.params.runId);
-      const idempotencyKey = String(request.header("Idempotency-Key") ?? "").trim();
-      const before = providerUpdates.get(runId);
-      const run = before.run as Record<string, unknown>;
-      if (run.provider !== provider) throw Object.assign(new Error("공급자와 update 실행이 일치하지 않습니다."), { statusCode: 409 });
-      const begun = providerUpdates.beginRollback(runId, idempotencyKey, request.authUser!.id);
-      if (begun.replay) return response.json({ status: "rolled_back", update: begun.record, replay: true });
-      try {
-        providerBackups.restore(runId, providerUpdates.backupManifest(runId) as unknown as ProviderBackupManifest);
-        const adapter = adapterById.get(provider)!;
-        const restoredVersion = await readVersion(adapter.cliVersionCommand.command, adapter.cliVersionCommand.args);
-        if (restoredVersion !== run.previous_version) {
-          providerUpdates.transition(runId, "rollback_failed", { reason: "restored_version_mismatch", installedVersion: restoredVersion });
-          throw Object.assign(new Error("복원된 CLI 버전이 이전 버전과 일치하지 않습니다."), { statusCode: 409 });
-        }
-        const restartedMonitorCount = usage.restartProviderTerminals(provider);
-        const chats = await sessions.restartProviderTerminals(provider, request.authUser!);
-        const invariantsPreserved = providerUpdates.invariantsPreserved(runId);
-        if (!invariantsPreserved) {
-          providerUpdates.transition(runId, "rollback_failed", { reason: "session_invariant_changed", installedVersion: restoredVersion, invariantsPreserved: false });
-          throw Object.assign(new Error("rollback 뒤 세션·task·profile 불변성이 유지되지 않았습니다."), { statusCode: 409 });
-        }
-        const final = providerUpdates.transition(runId, "rolled_back", { installedVersion: restoredVersion, invariantsPreserved: true, restartedMonitorCount, restartedChatCount: chats.restartedChatIds.length });
-        const versions = await runtimeSnapshot;
-        versions[provider] = restoredVersion;
-        writeAudit(database, request.authUser!.id, "provider.cli_rollback", "provider_update", runId, { provider, restoredVersion, restartedMonitorCount, restartedChatIds: chats.restartedChatIds, failures: chats.failures });
-        response.json({ status: "rolled_back", provider, restoredVersion, restartedMonitorCount, restartedChatIds: chats.restartedChatIds, failures: chats.failures, update: final });
-      } catch (error) {
-        const state = (providerUpdates.get(runId).run as Record<string, unknown>).state;
-        if (state === "rolling_back") {
-          try { providerUpdates.transition(runId, "rollback_failed", { reason: "rollback_execution_failed" }); } catch { /* 원래 오류 유지 */ }
-        }
-        throw error;
-      }
-    } catch (error) { next(error); }
   });
   router.get("/approvals", (request: AuthenticatedRequest, response) => {
     // 결정을 막았으면 조회도 막아야 한다. request_payload에는 도구 이름과 인자(경로 등)가 그대로
@@ -416,7 +243,8 @@ export function createOperationsRouter(
     try {
       const provider = getProvider(String(request.params.provider));
       const accountId = Number(request.body?.accountId);
-      if (!Number.isInteger(accountId) || accountId < 1) throw new Error("유효한 Codex 계정을 지정해주세요.");
+      const label = provider === "claude" ? "Claude" : "Codex";
+      if (!Number.isInteger(accountId) || accountId < 1) throw new Error(`유효한 ${label} 계정을 지정해주세요.`);
       const result = await usage.redeemResetCredit(provider, accountId);
       writeAudit(database, request.authUser!.id, "usage.reset_credit.redeem", "provider", provider, {
         accountId,

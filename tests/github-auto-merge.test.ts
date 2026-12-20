@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
-import { GithubAutoMergeService } from "../src/server/services/github-auto-merge";
+import { GithubAutoMergeService, classifyPullRequestCheckRollup } from "../src/server/services/github-auto-merge";
 
 const runFile = promisify(execFile);
 const roots: string[] = [];
@@ -75,5 +75,23 @@ describe("GitHub 조건부 자동 merge", () => {
     await expect(method.service.set(method.root, 7, { enabled: true, expectedHeadSha: method.head, method: "--admin" })).rejects.toThrow(/병합 방식/);
     const bool = harness();
     await expect(bool.service.set(bool.root, 7, { enabled: true, expectedHeadSha: bool.head, deleteBranch: "yes" })).rejects.toThrow(/boolean/);
+  });
+});
+
+describe("GitHub PR check rollup", () => {
+  it("CheckRun과 StatusContext의 성공·실패·대기 상태를 보수적으로 집계한다", () => {
+    const head = "a".repeat(40);
+    expect(classifyPullRequestCheckRollup(3, head, [
+      { __typename: "CheckRun", status: "COMPLETED", conclusion: "SUCCESS", name: "build" },
+      { __typename: "StatusContext", state: "SUCCESS", context: "policy" },
+      { __typename: "CheckRun", status: "COMPLETED", conclusion: "SKIPPED", name: "optional" },
+    ])).toMatchObject({ state: "passed", totalCount: 3, passedCount: 3 });
+    expect(classifyPullRequestCheckRollup(3, head, [
+      { status: "IN_PROGRESS", conclusion: "" }, { state: "SUCCESS" },
+    ])).toMatchObject({ state: "pending", pendingCount: 1, passedCount: 1 });
+    expect(classifyPullRequestCheckRollup(3, head, [
+      { status: "IN_PROGRESS" }, { state: "FAILURE" }, { unexpected: true },
+    ])).toMatchObject({ state: "failed", failedCount: 1, pendingCount: 1, unavailableCount: 1 });
+    expect(classifyPullRequestCheckRollup(3, head, [])).toMatchObject({ state: "unavailable", totalCount: 0 });
   });
 });

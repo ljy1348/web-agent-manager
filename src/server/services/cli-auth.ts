@@ -4,9 +4,10 @@ import type { AppConfig } from "../core/config";
 import type { AuthUser } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import { findExecutable } from "./agent-integration";
-import { CONFIG_DIR_ENV, defaultCodexHome, type AgentAccountService } from "./agent-accounts";
+import { resolveCommand, resolvePtyCommand } from "../core/windows-command";
+import { configDirEnvironmentName, defaultCodexHome, type AgentAccountService } from "./agent-accounts";
 
-export type CliAuthProvider = "codex" | "claude" | "grok" | "github";
+export type CliAuthProvider = "codex" | "claude" | "grok" | "antigravity" | "github";
 
 export interface CliAuthStatus {
   provider: CliAuthProvider;
@@ -47,6 +48,7 @@ const AUTH_COMMANDS: Record<CliAuthProvider, { executable: string; args: string[
   codex: { executable: "codex", args: ["login", "--device-auth"] },
   claude: { executable: "claude", args: ["auth", "login", "--claudeai"] },
   grok: { executable: "grok", args: ["login"] },
+  antigravity: { executable: "agy", args: ["login"] },
   github: { executable: "gh", args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key"] },
 };
 
@@ -61,6 +63,8 @@ const STATUS_COMMANDS: Record<CliAuthProvider, { executable: string; args: strin
   // 없으면 미인증으로 보는 쪽이 안전하다(실패 시 닫힘).
   claude: { executable: "claude", args: ["auth", "status", "--json"], authenticatedPattern: /"loggedIn"\s*:\s*true/ },
   grok: { executable: "grok", args: ["models"], unauthenticatedPattern: /not authenticated|not logged in/i },
+  // agy는 미로그인이면 "Please sign in to view account usage."만 찍고 실패 종료한다(실측). Claude처럼 성공 응답이 확실할 때만 인증됨으로 본다.
+  antigravity: { executable: "agy", args: ["usage", "--json"], authenticatedPattern: /"status"\s*:\s*"SUCCESS"/ },
   github: { executable: "gh", args: ["auth", "status", "--hostname", "github.com"] },
 };
 
@@ -68,14 +72,16 @@ const STATUS_COMMANDS: Record<CliAuthProvider, { executable: string; args: strin
 // env로 계정 슬롯의 설정 디렉터리를 지정하면 그 계정의 인증 여부만 확인한다.
 function commandSucceeds(command: string, args: string[], cwd: string, env?: Record<string, string>): Promise<boolean> {
   return new Promise((resolve) => {
-    execFile(command, args, { cwd, timeout: 15_000, maxBuffer: 256 * 1024, env: { ...process.env, ...env } }, (error) => resolve(!error));
+    const resolved = resolveCommand(command, args);
+    execFile(resolved.command, resolved.args, { cwd, timeout: 15_000, maxBuffer: 256 * 1024, env: { ...process.env, ...env }, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error) => resolve(!error));
   });
 }
 
 // 상태 명령의 출력만 읽어온다. 호출부가 미인증 문구만 확인하고 버리며, 응답·로그로는 내보내지 않는다.
 function commandOutput(command: string, args: string[], cwd: string, env?: Record<string, string>): Promise<string> {
   return new Promise((resolve) => {
-    execFile(command, args, { cwd, timeout: 15_000, maxBuffer: 256 * 1024, env: { ...process.env, ...env } }, (error, stdout, stderr) => {
+    const resolved = resolveCommand(command, args);
+    execFile(resolved.command, resolved.args, { cwd, timeout: 15_000, maxBuffer: 256 * 1024, env: { ...process.env, ...env }, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
       resolve(error && !stdout && !stderr ? "" : `${stdout ?? ""}\n${stderr ?? ""}`);
     });
   });
@@ -83,12 +89,18 @@ function commandOutput(command: string, args: string[], cwd: string, env?: Recor
 
 const DEFAULT_RUNTIME: CliAuthRuntime = { findExecutable, commandSucceeds, commandOutput, spawn: pty.spawn };
 
+// 서버 시작 뒤 만료·폐기된 인증(예: gh 토큰 401)도 화면에 반영되도록 캐시를 다시 검사하는 주기.
+// gh auth status는 네트워크 요청을 하므로 너무 짧게 잡지 않는다.
+export const AUTH_RECHECK_INTERVAL_MS = 5 * 60_000;
+
 // Codex·Claude·GitHub 공식 로그인 흐름을 관리자 전용 PTY로 제공한다.
 // Codex·Claude는 계정 슬롯마다 설정 디렉터리가 달라 로그인도 계정별로 따로 진행한다.
 export class CliAuthManager {
   private readonly sessions = new Map<string, AuthTerminalSession>();
   private readonly statuses = new Map<string, Omit<CliAuthStatus, "running" | "exitCode">>();
   private initialization: Promise<void> | null = null;
+  private recheckTimer: ReturnType<typeof setInterval> | null = null;
+  private rechecking = false;
 
   constructor(
     private readonly config: AppConfig,
@@ -108,7 +120,7 @@ export class CliAuthManager {
   // 로그인 대상 목록을 만든다. Codex·Claude는 등록된 계정 슬롯마다 하나씩, GitHub은 하나뿐이다.
   private targets(): Array<{ provider: CliAuthProvider; accountId: number | null; accountLabel: string | null; configDir: string | null }> {
     const list: Array<{ provider: CliAuthProvider; accountId: number | null; accountLabel: string | null; configDir: string | null }> = [];
-    for (const provider of ["codex", "claude", "grok"] as const) {
+    for (const provider of ["codex", "claude", "grok", "antigravity"] as const) {
       for (const account of this.accounts.list(provider)) {
         list.push({ provider, accountId: account.id, accountLabel: account.label, configDir: account.config_dir });
       }
@@ -122,9 +134,38 @@ export class CliAuthManager {
     if (!this.initialization) {
       this.initialization = Promise.all(this.targets().map(async (target) => {
         this.statuses.set(authSessionKey(target.provider, target.accountId), await this.inspectTarget(target));
-      })).then(() => undefined);
+      })).then(() => this.startPeriodicRecheck());
     }
     return this.initialization;
+  }
+
+  // 캐시된 인증 상태를 일정 주기로 다시 검사하는 타이머를 시작한다.
+  private startPeriodicRecheck(): void {
+    if (this.recheckTimer) return;
+    this.recheckTimer = setInterval(() => void this.recheckAll(), AUTH_RECHECK_INTERVAL_MS);
+    this.recheckTimer.unref();
+  }
+
+  // 모든 대상을 다시 검사해 인증 여부가 바뀐 대상만 화면에 알린다. 로그인 PTY가 실행 중인 대상은
+  // 자체 5초 폴링이 있어 건너뛰고, 이전 검사가 아직 안 끝났으면 겹쳐 실행하지 않는다.
+  private async recheckAll(): Promise<void> {
+    if (this.rechecking) return;
+    this.rechecking = true;
+    try {
+      await Promise.all(this.targets().map(async (target) => {
+        const key = authSessionKey(target.provider, target.accountId);
+        if (this.sessions.get(key)?.running) return;
+        const previous = this.statuses.get(key);
+        const status = await this.inspectTarget(target);
+        if (this.sessions.get(key)?.running) return;
+        this.statuses.set(key, status);
+        if (previous && previous.authenticated === status.authenticated && previous.installed === status.installed) return;
+        this.realtime.broadcast("cli_auth_changed", { provider: target.provider, accountId: target.accountId, exitCode: null });
+        if (status.authenticated) this.onAuthenticated?.(target.provider, target.accountId);
+      }));
+    } finally {
+      this.rechecking = false;
+    }
   }
 
   // 캐시된 인증 여부만 동기로 읽는다(UsageMonitor가 폴링 시작 전 게이트로 사용). 아직 한 번도 검사
@@ -186,7 +227,7 @@ export class CliAuthManager {
   // 기본 Claude·Grok과 GitHub은 프로세스 HOME을 그대로 쓴다.
   private targetEnvironment(target: { provider: CliAuthProvider; configDir: string | null }): Record<string, string> {
     if (target.provider === "github") return {};
-    if (target.configDir) return { [CONFIG_DIR_ENV[target.provider]]: target.configDir };
+    if (target.configDir) return { [configDirEnvironmentName(target.provider)]: target.configDir };
     if (target.provider === "codex") return { CODEX_HOME: defaultCodexHome(this.config.homeDir) };
     return {};
   }
@@ -201,6 +242,16 @@ export class CliAuthManager {
 
   // 선택한 계정의 공식 로그인 명령을 새 PTY에서 시작한다. 계정 슬롯의 설정 디렉터리를 지정해 실행하므로
   // 그 계정 폴더에만 인증이 저장되고 다른 계정의 인증은 그대로 남는다.
+  // 로그인 터미널 밖에서 인증 파일이 바뀐 뒤(연결 컴퓨터 인증 동기화 #138) 기본 계정 상태를 다시 검사해 화면에 알린다.
+  async refreshDefault(provider: CliAuthProvider): Promise<void> {
+    const target = this.targets().find((item) => item.provider === provider && item.accountId === null);
+    if (!target) return;
+    const status = await this.inspectTarget(target);
+    this.statuses.set(authSessionKey(target.provider, target.accountId), status);
+    this.realtime.broadcast("cli_auth_changed", { provider: target.provider, accountId: null, exitCode: null });
+    if (status.authenticated) this.onAuthenticated?.(target.provider, null);
+  }
+
   start(provider: CliAuthProvider, accountId: number | null): void {
     const command = AUTH_COMMANDS[provider];
     if (!command) throw new Error("지원하지 않는 인증 공급자입니다.");
@@ -210,7 +261,9 @@ export class CliAuthManager {
     if (existing?.running) return;
     const executable = this.runtime.findExecutable(command.executable);
     if (!executable) throw new Error(`${command.executable} CLI가 설치되어 있지 않습니다.`);
-    const child = this.runtime.spawn(executable, command.args, {
+    // Windows의 codex.cmd 같은 스크립트형 CLI는 cmd.exe로 감싸야 로그인 터미널이 뜬다(#143).
+    const ptyCommand = resolvePtyCommand(executable, command.args);
+    const child = this.runtime.spawn(ptyCommand.file, ptyCommand.args as string[], {
       name: "xterm-256color",
       cols: 120,
       rows: 32,
@@ -284,8 +337,10 @@ export class CliAuthManager {
     session.running = false;
   }
 
-  // 서버 종료 시 WAM이 시작한 로그인 PTY만 정리한다.
+  // 서버 종료 시 WAM이 시작한 로그인 PTY와 주기 재검사 타이머를 정리한다.
   close(): void {
+    if (this.recheckTimer) clearInterval(this.recheckTimer);
+    this.recheckTimer = null;
     for (const session of this.sessions.values()) if (session.running) session.pty.kill();
     this.sessions.clear();
   }

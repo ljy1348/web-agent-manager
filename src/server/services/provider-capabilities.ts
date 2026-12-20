@@ -3,9 +3,12 @@ import type { AppDatabase } from "../core/database";
 import type { ProviderAdapter } from "../providers/provider";
 import type { ProviderCapabilities, ProviderSignalSource } from "../../shared/provider-runtime";
 
-function evidencePriority(_adapter: ProviderAdapter): ProviderSignalSource[] {
-  const sources: ProviderSignalSource[] = ["hook", "jsonl", "tui"];
-  return sources;
+// 공급자가 실제로 쓰는 관찰 신호를 우선순위대로 돌려준다.
+// TODO(#195): Antigravity는 1단계에서 agy 훅을 연결하지 않아 transcript JSONL과 TUI 화면만 쓴다. 2단계에서
+// SessionStart·PreToolUse·Stop 훅을 붙이면 다른 공급자처럼 hook을 앞에 둔다.
+function evidencePriority(adapter: ProviderAdapter): ProviderSignalSource[] {
+  if (adapter.id === "antigravity") return ["jsonl", "tui"];
+  return ["hook", "jsonl", "tui"];
 }
 
 // 현재 대화형 런타임의 실제 기능만 선언한다. 구조화 session transport가 연결되기 전에는 세 공급자

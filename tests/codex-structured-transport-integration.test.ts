@@ -72,7 +72,7 @@ describe("Codex structured transport HTTP integration", () => {
       onHistorySignal: () => { historySignals += 1; },
     }, { enabled: true, cohort: "http-cohort", maxNewChats: 1, readiness: { snapshot: () => ({ readiness: { candidateEligible: true } }) }, connector });
     const adapter = { id: "codex", displayLabel: "Codex" } as ProviderAdapter;
-    const sessions = new SessionManager(database, [adapter], realtime as never, approvals as never, { notify: async () => undefined }, accounts, undefined, undefined, structured);
+    const sessions = new SessionManager(database, [adapter], realtime as never, approvals as never, { notify: async () => undefined }, accounts, undefined, structured);
     cleanup.push(() => sessions.close());
 
     const app = express(); app.use(express.json());

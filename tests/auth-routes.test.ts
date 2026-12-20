@@ -257,7 +257,7 @@ describe("인증 라우트 보안", () => {
     const blocked = await fetch(`${baseUrl}/api/protected`, { method: "POST", headers });
     expect(blocked.status).toBe(403);
     expect(await blocked.json()).toMatchObject({ reauthRequired: true });
-    expect((await fetch(`${baseUrl}/api/auth/reauth`, { method: "POST", headers, body: JSON.stringify({ currentPassword: "wrong-password" }) })).status).toBe(401);
+    expect((await fetch(`${baseUrl}/api/auth/reauth`, { method: "POST", headers, body: JSON.stringify({ currentPassword: "wrong-password" }) })).status).toBe(403);
     const reauthenticated = await fetch(`${baseUrl}/api/auth/reauth`, { method: "POST", headers, body: JSON.stringify({ currentPassword: "correct-password" }) });
     expect(reauthenticated.status).toBe(200);
     expect(await reauthenticated.json()).toMatchObject({ reauthenticatedAt: expect.any(String), validUntil: expect.any(String) });
@@ -268,31 +268,25 @@ describe("인증 라우트 보안", () => {
   it("중요 작업 분류는 모든 DELETE와 호스트·자격증명·복구 영향 경로만 선택한다", () => {
     expect(requiresRecentReauthentication("DELETE", "/projects/1")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/providers/codex/update")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/providers/claude/updates/run-1/rollback")).toBe(true);
+    // 공급자 이름을 나열하지 않으므로 새 공급자 업데이트도 재인증 대상이다(#199).
+    expect(requiresRecentReauthentication("POST", "/providers/antigravity/update")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/system/processes/123/kill")).toBe(true);
     expect(requiresRecentReauthentication("PUT", "/tools/mcp/codex/user/server")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/github/pr/3/merge")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/admin/full-backups")).toBe(true);
     expect(requiresRecentReauthentication("GET", "/admin/full-backups/backup-1/download")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/tasks/task-1/routing/apply")).toBe(true);
-    expect(requiresRecentReauthentication("PUT", "/task-board/limits/account/1")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/task-board/queue/reconcile")).toBe(true);
-    expect(requiresRecentReauthentication("PUT", "/projects/1/preview-target")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/profiles")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/profiles/profile-1/versions")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/profiles/profile-1/activate")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/tasks/task-1/preview-captures")).toBe(true);
-    expect(requiresRecentReauthentication("PUT", "/tasks/task-1/visual-baseline")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/tasks/task-1/visual-checks")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/remote-workers")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/remote-workers/host-1/probe")).toBe(true);
-    expect(requiresRecentReauthentication("PUT", "/projects/1/remote-worker-mapping")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/tasks/task-1/remote-dispatches")).toBe(true);
-    expect(requiresRecentReauthentication("POST", "/tasks/task-1/remote-dispatches/dispatch-1/refresh")).toBe(true);
     expect(requiresRecentReauthentication("PUT", "/admin/webhook-settings")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/webhook/test")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/github/pr/3/auto-merge")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/git/hunks/decision")).toBe(true);
+    expect(requiresRecentReauthentication("POST", "/federation/agent-tokens")).toBe(true);
+    expect(requiresRecentReauthentication("POST", "/federation/nodes")).toBe(true);
+    expect(requiresRecentReauthentication("DELETE", "/federation/nodes/node-1")).toBe(true);
+    expect(requiresRecentReauthentication("DELETE", "/federation/nodes/node-1/api/chats/9")).toBe(true);
+    expect(requiresRecentReauthentication("POST", "/federation/nodes/node-1/api/chats/9/messages")).toBe(false);
     expect(requiresRecentReauthentication("POST", "/tasks/task-1/routing/recommend")).toBe(false);
     expect(requiresRecentReauthentication("POST", "/providers/codex/canaries")).toBe(false);
     expect(requiresRecentReauthentication("POST", "/tasks/task-1/verifications")).toBe(false);

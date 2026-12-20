@@ -1,0 +1,35 @@
+  ▄▀▀      ▀▀▄
+
+────────────────────────────────────────────────────────────
+> Reply with just the word OK.
+
+⚠ Sign-in update needed
+  ⎿  Your sign-in is missing permissions that are now required, so some requests may fail. Run /logout to sign in again.
+
+  OK
+
+────────────────────────────────────────────────────────────
+> Run the shell command: touch probe-file.txt
+
+● Ran (touch probe-file.txt) (ctrl+o to expand)
+
+  Created probe-file.txt.
+
+> /model
+  ⎿  Exited /model command
+
+> /model
+  ⎿  Model set to Gemini 4 Carbon (Low)
+
+> /effort
+  ⎿  Effort set to medium
+
+> /model
+  ⎿  Model set to Gemini 4 Neon (High)
+
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+> Reply with exactly two words on one line:
+  first ALPHA
+  second BETA
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+                                                                                                                                                                                                                                            Gemini 4 Neon · high

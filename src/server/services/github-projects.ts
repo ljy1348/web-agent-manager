@@ -4,6 +4,8 @@ import { execFile } from "node:child_process";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { assertAllowedPath, safeBasename } from "../core/security";
+import { resolveExecutableCommand } from "../core/windows-command";
+import { findExecutable } from "./agent-integration";
 
 export interface GithubRepository {
   id?: string;
@@ -38,10 +40,11 @@ interface ProjectRecord {
   active: number;
 }
 
-// 프로젝트·GitHub 명령을 셸 없이 제한 시간 안에서 실행한다.
+// 프로젝트·GitHub 명령을 셸 없이 제한 시간 안에서 실행한다. Windows에서는 .cmd/.bat shim을 감싸 실행한다.
 function runCommand(command: string, args: string[], cwd: string): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(command, args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env: process.env }, (error, stdout, stderr) => {
+    const resolved = resolveExecutableCommand(command, args, findExecutable);
+    execFile(resolved.command, resolved.args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env: process.env, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(String(stderr || stdout || error.message).trim()));
         return;
@@ -144,7 +147,10 @@ export class GithubProjectService {
     if (!fs.statSync(workspacePath).isDirectory()) throw new Error("워크스페이스 경로가 디렉터리가 아닙니다.");
     const directoryName = safeBasename(input.directoryName);
     const projectPath = assertAllowedPath(path.join(workspacePath, directoryName), this.config.allowedRoots, false);
-    if (path.dirname(projectPath) !== workspacePath) throw new Error("프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.");
+    const parentMatches = process.platform === "win32"
+      ? path.dirname(projectPath).toLowerCase() === workspacePath.toLowerCase()
+      : path.dirname(projectPath) === workspacePath;
+    if (!parentMatches) throw new Error("프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.");
     if (fs.existsSync(projectPath)) throw new Error("같은 이름의 파일 또는 폴더가 이미 존재합니다.");
 
     fs.mkdirSync(projectPath);

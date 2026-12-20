@@ -4,7 +4,7 @@
 
 최근 검증: 2026-09-13
 
-프로젝트 프로필은 기존 `agent_presets`와 불변 `agent_preset_versions`를 재사용한다. 실험에서 승격한 preset과 일반 채팅 profile이 같은 version pinning 규칙을 사용하므로, 활성 기본값이 바뀌어도 이미 만든 채팅의 `preset_version_id`와 `preset_config_json`은 바뀌지 않는다.
+프로젝트 프로필은 기존 `agent_presets`와 불변 `agent_preset_versions`를 재사용한다. 예전에 실험실에서 승격한 preset(실험실은 #206에서 제거, 기록만 보존)과 일반 채팅 profile이 같은 version pinning 규칙을 사용하므로, 활성 기본값이 바뀌어도 이미 만든 채팅의 `preset_version_id`와 `preset_config_json`은 바뀌지 않는다.
 
 ## 작업 종류
 
@@ -42,7 +42,7 @@ POST /api/projects/:projectId/profiles/:profileId/activate
 
 ## 실행 강제 경계
 
-저장, 새 version, 활성화, 실험 run 승격, 채팅 시작에서 같은 profile parser를 다시 적용한다. `analysis`는 반드시 `read-only`이고, `danger-full-access`는 `high_risk` 또는 `operations`에서만 가능하며 `approvalMode=never`와 결합할 수 없다. 추가 쓰기 경로는 실제 디렉터리·중복 없는 최대 10개·`workspace-write`와 `on-request` 조합만 허용한다. 새 채팅의 감사 로그에는 pin한 `profileVersionId`를 남긴다.
+저장, 새 version, 활성화, 채팅 시작에서 같은 profile parser를 다시 적용한다. `analysis`는 반드시 `read-only`이고, `danger-full-access`는 `high_risk` 또는 `operations`에서만 가능하며 `approvalMode=never`와 결합할 수 없다. 추가 쓰기 경로는 실제 디렉터리·중복 없는 최대 10개·`workspace-write`와 `on-request` 조합만 허용한다. 새 채팅의 감사 로그에는 pin한 `profileVersionId`를 남긴다.
 
 Codex TUI는 현재 설치 CLI의 `--sandbox`, `--ask-for-approval`, `--model`, reasoning config와 `--add-dir`로 적용한다. Claude와 Grok은 각 CLI가 제공하는 제한·permission·model·tool 옵션으로 보수적으로 매핑하며 안전한 대응 옵션이 없는 요청은 세션 생성 전에 거부한다. Codex app-server 경로가 지원하지 못하는 추가 쓰기 경로·tool filter·reasoning 옵션은 전송 전에 TUI로 폴백한다. `protectedActions`는 검토·verification 정책의 선언 목록이며 임의 명령 문자열을 의미적으로 해석하는 차단기가 아니므로, 실제 차단은 native sandbox와 approval 경계를 기준으로 한다.
 

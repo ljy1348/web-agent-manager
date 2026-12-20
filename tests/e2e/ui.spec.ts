@@ -158,6 +158,7 @@ test("설정에서 세션 폐기와 비밀번호 변경을 즉시 피드백과 �
   await expect(page.getByText("Pixel 테스트", { exact: true })).toHaveCount(0);
   expect(revokeRequests).toEqual([{ csrf: "security-csrf" }]);
 
+  await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /2단계 인증/ }).click();
   await page.getByLabel("MFA 현재 비밀번호", { exact: true }).fill("current-password");
   await page.getByRole("button", { name: "TOTP 등록 시작", exact: true }).click();
   await expect(page.getByText("JBSWY3DPEHPK3PXP", { exact: true })).toBeVisible();
@@ -166,12 +167,16 @@ test("설정에서 세션 폐기와 비밀번호 변경을 즉시 피드백과 �
   await expect(page.getByText("AAAA-BBBB-CCCC", { exact: false })).toBeVisible();
   expect(mfaSetupRequests).toEqual([{ currentPassword: "current-password" }]);
 
+  await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /로그인 보안/ }).click();
+  // 부가 폼은 접혀 있어 제목을 눌러 펼친다(#131).
+  await page.locator(".settings-disclosure summary strong", { hasText: "중요 작업 본인 확인" }).click();
   await page.getByLabel("재인증 비밀번호", { exact: true }).fill("current-password");
   await page.getByLabel("재인증 MFA 코드 (사용 중인 경우)", { exact: true }).fill("654321");
   await page.getByRole("button", { name: "중요 작업 본인 확인", exact: true }).click();
   await expect(page.getByText("본인 확인을 완료했습니다.", { exact: false })).toBeVisible();
   expect(reauthRequests).toEqual([{ currentPassword: "current-password", code: "654321" }]);
 
+  await page.locator(".settings-disclosure summary strong", { hasText: "비밀번호 변경" }).click();
   await page.getByLabel("현재 비밀번호", { exact: true }).fill("current-password");
   await page.getByLabel("새 비밀번호", { exact: true }).fill("new-password-123");
   await page.getByLabel("새 비밀번호 확인", { exact: true }).fill("different-password");
@@ -231,6 +236,7 @@ test("전체 백업은 지연 중 즉시 진행 상태를 보이고 중복 요�
   await page.goto("/");
   await page.getByRole("button", { name: "더보기", exact: true }).click();
   await page.getByRole("dialog", { name: "더보기" }).getByRole("button", { name: /설정/ }).click();
+  await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /전체 암호화 백업/ }).click();
   await expect(page.getByText("전체 암호화 백업", { exact: true })).toBeVisible();
   await page.getByLabel("백업 passphrase", { exact: true }).fill("ui backup passphrase 123");
   await page.getByLabel("passphrase 확인", { exact: true }).fill("ui backup passphrase 123");
@@ -255,124 +261,42 @@ test("전체 백업은 지연 중 즉시 진행 상태를 보이고 중복 요�
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 });
 
-test("작업 보드는 상태·한도 대기를 구분하고 라우팅을 명시 승인 전에는 적용하지 않는다", async ({ page }) => {
-  const applyRequests: Record<string, unknown>[] = [];
-  const targetRequests: Record<string, unknown>[] = [];
-  let captureRequests = 0;
-  const baselineRequests: Record<string, unknown>[] = [];
-  let visualRequests = 0;
-  let recommendation: Record<string, unknown> | null = null;
-  const task = {
-    id: "task-route-1", chat_id: 7, project_id: 3, project_name: "myagent", chat_title: "Phase 7", state: "needs_input",
-    goal: "작업 보드 완성", state_reason: "rate_limit_waiting", activityKind: "rate_limit_wait", resume_after: "2026-09-13 09:00:00",
-    acceptanceCriteria: ["전체 테스트"], checkpoints: [{ id: "qa", label: "QA", status: "in_progress" }], next_action: "추천 검토",
-    preview_url: null, preview_viewport_width: 390, preview_viewport_height: 844,
-  };
-  await page.route("**/api/**", async (route) => {
-    const pathname = new URL(route.request().url()).pathname;
-    if (pathname === "/api/task-board") {
-      await route.fulfill({ json: { columns: { working: [], needs_input: [{ ...task, recommendation }], verifying: [], failed: [], completed: [], scheduled: [{ id: 1, name: "매일 점검", project_name: "myagent", daily_time: "09:00" }] }, limits: {}, updatedAt: "2026-09-12T12:00:00.000Z" } }); return;
+for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844 }]) {
+  // 삭제된 작업 탭 주소에서도 메뉴와 기본 화면이 정상 동작하는지 확인한다.
+  test(`작업 탭 제거 후 이전 주소와 메뉴를 복원한다 (${viewport.width}px)`, async ({ page }) => {
+    const boardRequests: string[] = [];
+    await page.route("**/api/**", async (route) => {
+      const pathname = new URL(route.request().url()).pathname;
+      if (pathname === "/api/task-board") boardRequests.push(pathname);
+      const responses: Record<string, unknown> = {
+        "/api/auth/me": { user: { id: 1, username: "test-admin", role: "admin", access_scope: "standard" }, csrfToken: "test-csrf" },
+        "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" }, "/api/usage": { usage: [] },
+        "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
+      };
+      await route.fulfill({ json: responses[pathname] ?? {} });
+    });
+    await page.setViewportSize(viewport);
+    await page.goto("/?tab=tasks");
+    await expect(page.locator(".app-shell")).toBeVisible();
+    await expect(page.locator(".app-shell")).toHaveClass(new RegExp(`tab-${viewport.width > 700 ? "overview" : "chat"}`));
+    await expect(page.locator(".app-shell > header nav").getByRole("button", { name: "작업", exact: true })).toHaveCount(0);
+    if (viewport.width > 700) {
+      await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+    } else {
+      await expect(page.locator(".workspace")).toBeVisible();
+      await page.getByRole("button", { name: "더보기", exact: true }).click();
+      const more = page.getByRole("dialog", { name: "더보기" });
+      await expect(more.getByRole("button", { name: /작업/ })).toHaveCount(0);
+      await expect(more.getByRole("button", { name: /예약/ })).toBeVisible();
+      await expect(more.getByRole("button", { name: /지침/ })).toBeVisible();
     }
-    if (pathname === "/api/tasks/task-route-1/routing/recommend") {
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      recommendation = { id: "recommendation-1", status: "pending", candidates: [{ provider: "claude", accountId: 2, accountLabel: "QA 계정", remainingPercent: 82, resetAt: "2026-09-13 12:00:00", active: { project: 1, provider: 1, account: 0 }, limits: { project: 3, provider: 4, account: 2 }, eligible: true, capability: { resume: true } }], evidence: { cost: { status: "unavailable" } } };
-      await route.fulfill({ status: 201, json: { recommendation } }); return;
-    }
-    if (pathname === "/api/tasks/task-route-1/routing/apply") {
-      applyRequests.push(JSON.parse(route.request().postData() || "{}"));
-      recommendation = { ...recommendation!, status: "applied" };
-      await route.fulfill({ json: { applied: true, queueState: "admitted" } }); return;
-    }
-    if (pathname === "/api/projects/3/preview-candidates") {
-      await route.fulfill({ json: { candidates: [{ url: "http://127.0.0.1:4555/", label: "vite · 4555", port: 4555 }] } }); return;
-    }
-    if (pathname === "/api/projects/3/preview-target" && route.request().method() === "PUT") {
-      const body = JSON.parse(route.request().postData() || "{}"); targetRequests.push(body);
-      await route.fulfill({ json: { target: { projectId: 3, url: body.url, viewportWidth: body.viewportWidth, viewportHeight: body.viewportHeight } } }); return;
-    }
-    if (pathname === "/api/tasks/task-route-1/preview-captures") {
-      captureRequests += 1;
-      await new Promise((resolve) => setTimeout(resolve, 350));
-      await route.fulfill({ status: 201, json: { artifact: { id: "artifact-1", metadata: { viewport: { width: 390, height: 844 }, elapsedMs: 612, console: [{ level: "log", text: "api_key=[REDACTED]" }], network: [{ url: "http://127.0.0.1:4555/api", status: 200 }], accessibility: { violationCount: 2, ruleCount: 1 } } } } }); return;
-    }
-    if (pathname === "/api/tasks/task-route-1/visual-baseline" && route.request().method() === "PUT") {
-      baselineRequests.push(JSON.parse(route.request().postData() || "{}"));
-      await route.fulfill({ json: { baseline: { artifactId: "artifact-1", sha256: "a".repeat(64) } } }); return;
-    }
-    if (pathname === "/api/tasks/task-route-1/visual-checks" && route.request().method() === "POST") {
-      visualRequests += 1; await new Promise((resolve) => setTimeout(resolve, 350));
-      await route.fulfill({ status: 201, json: { result: { comparable: true, changedPixels: 124, totalPixels: 329160, changedRatio: 124 / 329160,
-        accessibility: { violationCount: 1, ruleCount: 1 }, current: { id: "artifact-2", metadata: { viewport: { width: 390, height: 844 }, elapsedMs: 701, console: [], network: [], accessibility: { violationCount: 1, ruleCount: 1 } } }, diffArtifact: { id: "visual-diff-1" } } } }); return;
-    }
-    if (pathname.startsWith("/api/workbench-artifacts/")) {
-      await route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") }); return;
-    }
-    const responses: Record<string, unknown> = {
-      "/api/auth/me": { user: { id: 1, username: "board-admin", role: "admin", access_scope: "standard" }, csrfToken: "board-csrf" },
-      "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" }, "/api/usage": { usage: [] },
-      "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
-    };
-    await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
+    await expect(page.getByRole("heading", { name: "작업 보드", exact: true })).toHaveCount(0);
+    expect(boardRequests).toEqual([]);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+    fs.mkdirSync("artifacts", { recursive: true });
+    await page.screenshot({ path: `artifacts/ui-without-task-tab-${viewport.width}.png`, fullPage: true });
   });
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.goto("/");
-  await page.getByRole("button", { name: "더보기", exact: true }).click();
-  await page.getByRole("dialog", { name: "더보기" }).getByRole("button", { name: /작업/ }).click();
-  await expect(page.getByRole("heading", { name: "작업 보드", exact: true })).toBeVisible();
-  await expect(page.getByText("한도 대기", { exact: true })).toBeVisible();
-  await expect(page.getByText("재개 예정 2026-09-13 09:00:00", { exact: true })).toBeVisible();
-  await page.getByText("웹 화면 확인", { exact: true }).click();
-  await expect(page.getByRole("button", { name: "vite · 4555", exact: true })).toBeVisible();
-  await expect(page.getByLabel("로컬 웹 주소")).toHaveCount(0);
-  await page.getByRole("button", { name: "vite · 4555", exact: true }).click();
-  expect(targetRequests).toEqual([{ url: "http://127.0.0.1:4555/", viewportWidth: 390, viewportHeight: 844 }]);
-  await expect(page.getByText("http://127.0.0.1:4555/", { exact: true })).toBeVisible();
-  const capture = page.getByRole("button", { name: "증거 캡처", exact: true });
-  const captureFeedbackMs = await capture.evaluate((element) => new Promise<number>((resolve) => {
-    const startedAt = performance.now();
-    const observer = new MutationObserver(() => {
-      if ((element as HTMLButtonElement).disabled && element.textContent?.includes("수집 중")) { observer.disconnect(); resolve(performance.now() - startedAt); }
-    });
-    observer.observe(element, { attributes: true, childList: true, subtree: true });
-    (element as HTMLButtonElement).click();
-  }));
-  expect(captureFeedbackMs).toBeLessThan(500);
-  await expect(page.getByAltText("수집된 preview screenshot")).toBeVisible();
-  await expect(page.getByText("390×844 · 612ms · console 1 · network 1 · 접근성 위반 2", { exact: true })).toBeVisible();
-  await expect(page.getByText("log: api_key=[REDACTED]", { exact: true })).toBeVisible();
-  expect(captureRequests).toBe(1);
-  await page.getByRole("button", { name: "현재 화면을 기준선으로", exact: true }).click();
-  expect(baselineRequests).toEqual([{ artifactId: "artifact-1" }]);
-  const visualButton = page.getByRole("button", { name: "시각·접근성 검사", exact: true });
-  const visualFeedbackMs = await visualButton.evaluate((element) => new Promise<number>((resolve) => {
-    const startedAt = performance.now();
-    const observer = new MutationObserver(() => { if ((element as HTMLButtonElement).disabled && element.textContent?.includes("검사 중")) { observer.disconnect(); resolve(performance.now() - startedAt); } });
-    observer.observe(element, { attributes: true, childList: true, subtree: true }); (element as HTMLButtonElement).click();
-  }));
-  expect(visualFeedbackMs).toBeLessThan(500);
-  await expect(page.getByAltText("시각 회귀 diff", { exact: true })).toBeVisible();
-  await expect(page.getByText("변경 픽셀 124/329160 · 0.038%", { exact: true })).toBeVisible();
-  await expect(page.getByText("접근성 위반 1 · 규칙 1", { exact: true })).toBeVisible();
-  expect(visualRequests).toBe(1);
-  const button = page.getByRole("button", { name: "라우팅 추천", exact: true });
-  const feedbackMs = await button.evaluate((element) => new Promise<number>((resolve) => {
-    const startedAt = performance.now();
-    const observer = new MutationObserver(() => {
-      if ((element as HTMLButtonElement).disabled && element.textContent?.includes("계산 중")) { observer.disconnect(); resolve(performance.now() - startedAt); }
-    });
-    observer.observe(element, { attributes: true, childList: true, subtree: true });
-    (element as HTMLButtonElement).click();
-  }));
-  expect(feedbackMs).toBeLessThan(500);
-  expect(applyRequests).toEqual([]);
-  await expect(page.getByText("추천 claude · QA 계정", { exact: true })).toBeVisible();
-  await expect(page.getByText("잔여 82% · 실행 0/2 · 비용 확인 불가", { exact: true })).toBeVisible();
-  page.once("dialog", (dialog) => dialog.accept());
-  await page.getByRole("button", { name: "추천 적용", exact: true }).click();
-  await expect(page.getByText("승인한 라우팅을 적용했습니다.", { exact: true })).toBeVisible();
-  expect(applyRequests).toEqual([{ recommendationId: "recommendation-1", provider: "claude", accountId: 2 }]);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-});
+}
 
 test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한다", async ({ page }) => {
   test.setTimeout(120_000);
@@ -671,9 +595,10 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await mobileTabbar.getByRole("button", { name: "더보기", exact: true }).click();
   const mobileMore = page.getByRole("dialog", { name: "더보기" });
   await expect(mobileMore).toBeVisible();
-  // 닫기 + 작업·지침·예약·실험실·도구·설정의 6개 관리 탭.
-  await expect(mobileMore.getByRole("button")).toHaveCount(7);
-  await expect(mobileMore.getByRole("button", { name: /작업/ })).toContainText("목표·검증·queue");
+  // 닫기 + 지침·예약·도구·설정의 4개 관리 탭.
+  await expect(mobileMore.getByRole("button")).toHaveCount(5);
+  await expect(mobileMore.getByRole("button", { name: /실험실/ })).toHaveCount(0);
+  await expect(mobileMore.getByRole("button", { name: /작업/ })).toHaveCount(0);
   await expect(mobileMore.getByRole("button", { name: /예약/ })).toContainText("매일·지정일 자동 입력");
   await page.screenshot({ path: "artifacts/ui-mobile-more.png", fullPage: true });
   await page.evaluate(() => window.history.back());
@@ -1449,7 +1374,7 @@ test("CLI 인증은 페이지 레이아웃 밖의 독립 팝업으로 열린다"
   await expect(settingsEntry).toContainText("CLI 로그인 필요");
   await settingsEntry.click();
   await expect(page.getByRole("heading", { name: "설정", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "CLI 인증 관리" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /CLI 계정·인증/ })).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
   allAuthenticated = true;
@@ -1682,6 +1607,7 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   const rootEntries = [
     { name: "docs", directory: true, size: 0, modifiedAt: "2026-07-31T00:00:00.000Z" },
     { name: "README.md", directory: false, size: 30, modifiedAt: "2026-07-31T00:00:00.000Z" },
+    { name: "diagram.html", directory: false, size: 120, modifiedAt: "2026-07-31T00:00:00.000Z" },
     { name: "archive.zip", directory: false, size: 1024, modifiedAt: "2026-07-31T00:00:00.000Z" },
     ...["approval-service.test.ts", "attachments.test.ts", "auth-routes.test.ts", "chat-attachments.test.ts", "claude-history.test.ts", "codex-history.test.ts", "file-routes.test.ts", "history-sync-title.test.ts", "rate-limit-resume-tick.test.ts"].map((name, index) => ({
       name, directory: false, size: 1400 + index * 731, modifiedAt: "2026-07-30T12:34:00.000Z",
@@ -1717,9 +1643,16 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
       return;
     }
     if (pathname === "/api/projects/1/files/preview") {
-      await route.fulfill({ json: url.searchParams.get("path") === "archive.zip"
+      const requestedPath = url.searchParams.get("path");
+      await route.fulfill({ json: requestedPath === "archive.zip"
         ? { previewable: true, kind: "archive", size: 1024 }
-        : { previewable: true, kind: "markdown", content: "# 프로젝트 안내\n\n파일 링크로 연 미리보기입니다.", size: 30, truncated: false } });
+        : requestedPath === "diagram.html"
+          ? { previewable: true, kind: "html", size: 120 }
+          : { previewable: true, kind: "markdown", content: "# 프로젝트 안내\n\n파일 링크로 연 미리보기입니다.", size: 30, truncated: false } });
+      return;
+    }
+    if (pathname === "/api/projects/1/files/content/diagram.html") {
+      await route.fulfill({ contentType: "text/html; charset=utf-8", body: "<h1>구조도 미리보기</h1>" });
       return;
     }
     await route.fulfill({ json: {} });
@@ -1736,6 +1669,23 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   await expect(page.locator(".file-preview").getByRole("link", { name: "README.md 다운로드" })).toHaveAttribute("href", "/api/projects/1/files/download?path=README.md&chatId=1");
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-file-markdown-preview.png", fullPage: true });
+  await page.getByRole("button", { name: "전체화면 보기" }).click();
+  await expect(page.locator(".file-preview")).toHaveClass(/is-fullscreen/);
+  const desktopFullScreen = await page.locator(".file-preview").boundingBox();
+  expect(desktopFullScreen?.width).toBeGreaterThanOrEqual(1439);
+  expect(desktopFullScreen?.height).toBeGreaterThanOrEqual(999);
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".file-preview")).not.toHaveClass(/is-fullscreen/);
+  await page.getByRole("button", { name: "파일 미리보기: diagram.html" }).click();
+  await expect(page.locator(".file-preview-frame")).toHaveAttribute("sandbox", "");
+  await expect(page.frameLocator(".file-preview-frame").getByRole("heading", { name: "구조도 미리보기" })).toBeVisible();
+  await page.getByRole("button", { name: "전체화면 보기" }).click();
+  await expect(page.locator(".file-preview")).toHaveClass(/is-fullscreen/);
+  const htmlFullScreen = await page.locator(".file-preview-frame").boundingBox();
+  expect(htmlFullScreen?.width).toBeGreaterThan(1300);
+  expect(htmlFullScreen?.height).toBeGreaterThan(850);
+  await page.getByRole("button", { name: "전체화면 종료" }).click();
+  await expect(page.locator(".file-preview")).not.toHaveClass(/is-fullscreen/);
   await page.getByRole("button", { name: "파일 미리보기: archive.zip" }).click();
   await expect(page.locator(".file-preview")).toContainText("압축파일입니다.");
   await page.getByRole("button", { name: "폴더 열기: docs" }).click();
@@ -1764,8 +1714,13 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   const previewBox = await mobilePreview.boundingBox();
   expect(previewBox?.y).toBeLessThanOrEqual(1);
   expect(previewBox?.height).toBeGreaterThan(700);
-  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.screenshot({ path: "artifacts/ui-file-preview-mobile.png", fullPage: true });
+  await page.getByRole("button", { name: "전체화면 보기" }).click();
+  await expect(mobilePreview).toHaveClass(/is-fullscreen/);
+  const mobileFullScreen = await mobilePreview.boundingBox();
+  expect(mobileFullScreen?.y).toBeLessThanOrEqual(1);
+  expect(mobileFullScreen?.height).toBeGreaterThanOrEqual(843);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.getByRole("button", { name: "미리보기 닫기" }).click();
 });
 
@@ -1975,7 +1930,7 @@ test("대시보드에서 Codex 초기화권을 확인 후 사용하고 채팅은
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "codex", label: "Codex", usageWindowId: "weekly", supportsPermissionMode: false, supportsCliUpdate: true }] },
-      "/api/providers/capabilities": { providers: [], canaries: [{ run: { id: "canary-update-ui", provider: "codex", state: "passed", currentVersion: "0.146.0", candidateVersion: "0.153.4" } }], updates: [], rollouts: [], rolloutConfigured: false },
+      "/api/providers/capabilities": { providers: [] },
       "/api/projects": { projects: [{ id: 1, name: "샘플 프로젝트", path: "/home/testuser/myagent" }] },
       "/api/chats": { chats: [] },
       "/api/usage": { usage: [{ provider: "codex", account_id: 1, monitor_status: "ready", data_status: "fresh", last_checked_at: "2026-08-11T01:30:00.000Z", details_json: JSON.stringify({ windows: [{ id: "weekly", label: "Weekly limit", usedPercent: 1, remainingPercent: 99, resetAt: "17:37 on 18 Aug" }], rateLimitResetCredits: { availableCount: 1, expiresAt: "2026-08-12T17:28:18.000Z" } }) }] },
@@ -2001,7 +1956,7 @@ test("대시보드에서 Codex 초기화권을 확인 후 사용하고 채팅은
     }
     if (pathname === "/api/providers/codex/update" && route.request().method() === "POST") {
       providerUpdates.push(pathname);
-      await route.fulfill({ json: { status: "completed", previousVersion: "0.146.0", currentVersion: "0.153.4", restartedMonitorCount: 1, restartedChatIds: [9], failures: [] } });
+      await route.fulfill({ json: { status: "completed", provider: "codex", previousVersion: "0.146.0", currentVersion: "0.153.4", restartedMonitorCount: 1, warnings: [] } });
       return;
     }
     if (pathname.includes("/system/processes/") && route.request().method() === "POST") {
@@ -2021,7 +1976,9 @@ test("대시보드에서 Codex 초기화권을 확인 후 사용하고 채팅은
   expect(dialogs.some((message) => message.includes("맨 위 Full reset") && message.includes("되돌릴 수 없습니다"))).toBe(true);
   await page.getByRole("button", { name: "업데이트" }).click();
   await expect.poll(() => providerUpdates).toEqual(["/api/providers/codex/update"]);
-  expect(dialogs.some((message) => message.includes("모델·사용량 조회 터미널") && message.includes("진행 중인 응답"))).toBe(true);
+  // 카나리 없이 바로 실행되며(#199), 확인창은 실행 중인 채팅을 끊지 않는다고 알리고 결과에 버전 변화를 보여 준다.
+  expect(dialogs.some((message) => message.includes("실행 중인 채팅은 끊지 않습니다"))).toBe(true);
+  await expect.poll(() => dialogs.some((message) => message.includes("0.146.0 → 0.153.4"))).toBe(true);
   await expect(page.getByRole("button", { name: "묶음 종료" })).toHaveCount(0);
   await page.getByRole("button", { name: "터미널 종료" }).click();
   await expect.poll(() => terminalStops).toEqual(["/api/chats/9/stop"]);
@@ -2207,172 +2164,6 @@ test("지침 편집기와 도구 상세를 데스크톱·모바일에서 렌더�
   await expect(page.locator(".code-editor")).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
   await page.screenshot({ path: "artifacts/ui-instructions-mobile.png", fullPage: true });
-});
-
-test("Agent Lab에서 Variant 비교와 evaluator provenance를 표시한다", async ({ page }) => {
-  const experiment = {
-    id: "experiment-1", projectId: 1, name: "스킬 유무 비교", command: "기능을 구현해",
-    taskKind: "maintenance", fixtureId: "fixture-1",
-    design: {
-      schemaVersion: 1, hypothesis: "review 스킬이 성공률을 높인다",
-      controlledVariables: ["runtime.model", "budget"], treatmentVariables: ["skills.mode"],
-      repetitions: 5, randomizeOrder: true,
-    },
-    variants: [
-      {
-        id: "variant-1", name: "Codex High + Skills",
-        config: { runtime: { provider: "codex", model: "gpt-test", reasoningEffort: "high" }, skills: { mode: "all", profile: "isolated_overlay", baseline: "installed", additions: ["lab:review-plus"] } },
-        runs: [{
-          id: "run-1", attempt: 3, status: "completed", totalTokens: 12400, totalTokensSource: "reported", costUsd: 0.43,
-          startedAt: "2026-08-13 09:00:00", finishedAt: "2026-08-13 09:01:00", judgmentSummary: { count: 1, meanScore: 0.91 },
-          waitedSeconds: 20, waitCount: 1,
-          checkStatus: "passed", checkExitCode: 0, checkDurationMs: 12_000,
-        }],
-      },
-      {
-        id: "variant-2", name: "Codex High · Skills off",
-        config: { runtime: { provider: "codex", model: "gpt-test", reasoningEffort: "high" }, skills: { mode: "none", profile: "isolated_overlay", baseline: "clean", additions: [] } },
-        runs: [{ id: "run-2", attempt: 2, status: "failed", totalTokens: 9800, costUsd: 0.31 }],
-      },
-    ],
-  };
-  await page.route("**/api/**", async (route) => {
-    const pathname = new URL(route.request().url()).pathname;
-    const responses: Record<string, unknown> = {
-      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
-      "/api/providers": { providers: [{ id: "codex", label: "Codex" }, { id: "claude", label: "Claude" }] },
-      "/api/projects": { projects: [{ id: 1, name: "샘플 프로젝트", path: "/home/testuser/myagent" }] },
-      "/api/chats": { chats: [] },
-      "/api/usage": { usage: [] },
-      "/api/system": { latest: null },
-      "/api/runtime": { codex: "test", claude: "test" },
-      "/api/slack": { enabled: false },
-      "/api/ntfy": { enabled: false },
-      "/api/approvals": { approvals: [] },
-      "/api/projects/1/experiments": { experiments: [experiment] },
-      "/api/projects/1/experiment-fixtures": { fixtures: [
-        { id: "fixture-1", name: "django", sizeClass: "large", status: "ready", pinnedCommit: "a".repeat(40) },
-      ] },
-      "/api/experiments/experiment-1/summary": {
-        variants: [
-          { variantId: "variant-1", name: "Codex High + Skills", completedRuns: 3, checkPassRate: 1, totalTokenMedian: 12400 },
-          { variantId: "variant-2", name: "Codex High · Skills off", completedRuns: 3, checkPassRate: 0.33, totalTokenMedian: 9800 },
-        ],
-        recommendation: {
-          grade: "confirmed", winnerVariantId: "variant-1", runnerUpVariantId: "variant-2",
-          criterion: "deterministic_check", costMultiple: 1.2653,
-          reason: "결정적 검사 통과율에서 Codex High + Skills이 우세합니다(표본 3회).",
-        },
-      },
-      "/api/projects/1/experiment-skills": { candidates: [
-        { id: "installed:project:wam", name: "wam", source: "installed", scope: "project", includedByDefault: true },
-        { id: "lab:review-plus", name: "review-plus", source: "project_lab", scope: "lab", includedByDefault: false },
-      ] },
-      "/api/experiment-runs/run-1": {
-        run: {
-          ...experiment.variants[0].runs[0],
-          configSnapshot: { runtime: { provider: "codex", model: "gpt-test" } },
-          terminationReason: "success", error: null,
-          environmentSnapshot: { skillIsolation: {
-            profile: "isolated_overlay", baseline: "installed", additions: [{ id: "lab:review-plus" }],
-            controlFingerprint: "a".repeat(64), digest: "b".repeat(64),
-          } },
-        },
-        nodes: [{ id: "node-1", role: "worker", status: "completed" }],
-        events: [{ id: "event-1", sequence: 1, type: "run.preparing", createdAt: "2026-08-13 09:00:00" }, { id: "event-2", sequence: 2, type: "runtime.completed", createdAt: "2026-08-13 09:01:00" }],
-        checkpoint: null,
-        evaluations: [{
-          id: "evaluation-1", method: "rubric", status: "partial", error: "Codex judge: JSON 형식 오류",
-          calls: [
-            { id: "call-1", evaluatorLabel: "Claude judge", status: "completed", totalTokens: 880, costUsd: 0.018 },
-            { id: "call-2", evaluatorLabel: "Codex judge", status: "failed", totalTokens: 420, costUsd: null },
-          ],
-        }],
-        judgments: [{
-          id: "judgment-1", evaluatorLabel: "Claude judge", evaluatorKind: "agent",
-          evaluatorProvider: "claude", evaluatorModel: "sonnet-test", evaluatorFamily: "claude",
-          subjectProvider: "claude", subjectModel: "sonnet-subject", subjectFamily: "claude", sameFamily: true,
-          blindLabel: "result-b", presentationOrder: 2, score: 0.91, confidence: 0.8,
-          result: { reason: "요건과 테스트를 모두 충족했습니다." },
-        }],
-      },
-      "/api/experiment-runs/run-1/promote": {
-        preset: {
-          id: "preset-1", name: "스킬 유무 비교 우승", status: "active", activeVersion: 1,
-          versions: [{ version: 1, promotionMetrics: { successRate: 1, sampleSize: 1 }, compatibility: { status: "warning", warnings: ["표본이 2회 미만입니다."] } }],
-        },
-      },
-    };
-    if (pathname in responses) {
-      await route.fulfill({ json: responses[pathname] });
-      return;
-    }
-    await route.fulfill({ json: {} });
-  });
-
-  await page.goto("/");
-  await page.getByRole("button", { name: "실험실", exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "조건을 바꿔 실행하고, 측정하고, 판단합니다" })).toBeVisible();
-  await expect(page.getByRole("table").getByText("Codex High + Skills", { exact: true })).toBeVisible();
-  await expect(page.getByText("1.2만")).toBeVisible();
-  await expect(page.getByRole("cell", { name: /91점 1 judgments/ })).toBeVisible();
-  // 벽시계 1분 중 한도 대기 20초를 빼 실작업 40초로 보여야 한다.
-  await expect(page.getByRole("cell", { name: /40초 실작업 · 한도 대기 1회 20초 제외/ })).toBeVisible();
-  // 완성도의 1차 지표인 fixture 검증 명령 결과가 rubric 점수보다 앞에 보여야 한다.
-  await expect(page.getByRole("cell", { name: /통과 12초/ })).toBeVisible();
-  await expect(page.getByRole("cell", { name: /- 검증 없음/ })).toBeVisible();
-  // 표와 점수는 재료일 뿐이라 어떤 기준으로 갈렸는지와 표본 충분 여부를 함께 보여야 한다.
-  await expect(page.getByText("확증", { exact: true })).toBeVisible();
-  await expect(page.getByText(/기준 결정적 검사 · 기준선 대비 토큰 1.27배/)).toBeVisible();
-  await expect(page.getByText(/통과율에서 Codex High \+ Skills이 우세/)).toBeVisible();
-  // 과제 유형과 대상 저장소가 실험 목록에 드러나야 어떤 상황의 결과인지 알 수 있다.
-  await expect(page.getByText("유지보수", { exact: true })).toBeVisible();
-  await expect(page.getByText("대형 · django", { exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: /계획 실행 · 5회 교차/ })).toBeVisible();
-  await expect(page.getByText(/대기 후 재개한 run은 캐시·턴 구조가 달라져 토큰 지표가 오염될 수 있습니다/)).toBeVisible();
-  await page.getByRole("button", { name: "Variant 추가" }).click();
-  await expect(page.getByRole("checkbox", { name: /review-plus/ })).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: /wam/ })).toBeDisabled();
-  await page.getByRole("checkbox", { name: /review-plus/ }).check();
-  await page.locator(".lab-form label").filter({ hasText: /^Provider/ }).locator("select").selectOption("claude");
-  await expect(page.getByLabel("추가 스킬 활성화")).toBeVisible();
-  await page.getByLabel("추가 스킬 활성화").selectOption("session_start");
-  await expect(page.getByLabel("추가 스킬 활성화")).toHaveValue("session_start");
-  fs.mkdirSync("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/ui-agent-lab-skill-form.png", fullPage: true });
-  await page.getByLabel("Harness").selectOption("orchestrator_worker");
-  await expect(page.getByText(/선택 추가 overlay는 Single/)).toBeVisible();
-  await expect(page.getByLabel("Secondary provider")).toBeVisible();
-  await expect(page.getByLabel("Worker 수")).toHaveValue("2");
-  fs.mkdirSync("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/ui-agent-lab-harness-form.png", fullPage: true });
-  await page.getByRole("button", { name: "Variant 추가" }).click();
-  await page.locator(".lab-run-link").first().click();
-  await expect(page.getByText("Claude judge", { exact: true })).toBeVisible();
-  await expect(page.getByText("피험 모델과 동일 계열", { exact: true })).toBeVisible();
-  await expect(page.getByText("result-b / 2", { exact: true })).toBeVisible();
-  await expect(page.getByText("요건과 테스트를 모두 충족했습니다.", { exact: true })).toBeVisible();
-  await expect(page.getByText("부분 성공", { exact: true })).toBeVisible();
-  await expect(page.getByText(/Claude judge: completed/)).toBeVisible();
-  await page.getByRole("button", { name: "복수 평가" }).click();
-  await expect(page.getByText("블라인드 rubric 평가", { exact: true })).toBeVisible();
-  await expect(page.getByLabel("Codex evaluator model")).toBeVisible();
-  await expect(page.getByLabel("Claude evaluator model")).toBeVisible();
-  await page.getByRole("button", { name: "프리셋 승격" }).click();
-  await expect(page.getByText("Winner promotion", { exact: true })).toBeVisible();
-  await page.getByLabel("선택 근거").fill("품질 우선");
-  await page.getByRole("button", { name: "활성 프리셋으로 승격" }).click();
-  await expect(page.getByText("스킬 유무 비교 우승 · v1", { exact: true })).toBeVisible();
-  await expect(page.getByText("⚠ 표본이 2회 미만입니다.", { exact: true })).toBeVisible();
-  expect(await page.locator(".agent-lab").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  fs.mkdirSync("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/ui-agent-lab.png", fullPage: true });
-
-  await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByRole("navigation", { name: "주요 탭" }).getByRole("button", { name: "더보기", exact: true }).click();
-  await expect(page.getByRole("dialog", { name: "더보기" }).getByRole("button", { name: /실험실/ })).toHaveClass(/active/);
-  expect(await page.locator("body").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await page.screenshot({ path: "artifacts/ui-agent-lab-mobile.png", fullPage: true });
 });
 
 test("로그인 화면을 데스크톱·모바일에서 렌더링한다", async ({ page }) => {

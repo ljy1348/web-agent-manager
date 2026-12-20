@@ -1,4 +1,44 @@
-import { classifyPullRequestCheckRollup, type PullRequestCheckSnapshot } from "./verification-service";
+// PR head의 check rollup 집계 결과. 검증 서비스 제거(#200) 뒤 자동 머지 판단용으로만 남겼다.
+export interface PullRequestCheckSnapshot {
+  number: number;
+  headSha: string;
+  state: "passed" | "failed" | "pending" | "unavailable";
+  totalCount: number;
+  passedCount: number;
+  failedCount: number;
+  pendingCount: number;
+  unavailableCount: number;
+}
+
+// CheckRun·StatusContext 목록을 성공·실패·대기·불명으로 보수적으로 집계한다.
+export function classifyPullRequestCheckRollup(number: number, headSha: string, value: unknown): PullRequestCheckSnapshot {
+  const rows = Array.isArray(value) ? value : [];
+  let passedCount = 0;
+  let failedCount = 0;
+  let pendingCount = 0;
+  let unavailableCount = 0;
+  for (const value of rows) {
+    const row = value && typeof value === "object" ? value as Record<string, unknown> : {};
+    const status = String(row.status ?? "").toUpperCase();
+    const conclusion = String(row.conclusion ?? "").toUpperCase();
+    const state = String(row.state ?? "").toUpperCase();
+    if (["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"].includes(conclusion || state)) failedCount += 1;
+    else if (state === "SUCCESS" || (status === "COMPLETED" && ["SUCCESS", "NEUTRAL", "SKIPPED"].includes(conclusion))) passedCount += 1;
+    else if (["PENDING", "EXPECTED"].includes(state) || (status && status !== "COMPLETED") || (status === "COMPLETED" && !conclusion)) pendingCount += 1;
+    else unavailableCount += 1;
+  }
+  const totalCount = rows.length;
+  const state = failedCount > 0
+    ? "failed"
+    : pendingCount > 0
+      ? "pending"
+      : !totalCount || unavailableCount > 0
+        ? "unavailable"
+        : passedCount === totalCount
+          ? "passed"
+          : "unavailable";
+  return { number, headSha, state, totalCount, passedCount, failedCount, pendingCount, unavailableCount };
+}
 
 export type GitHubCommandRunner = (command: string, args: string[], cwd: string) => Promise<string>;
 

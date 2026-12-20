@@ -1,0 +1,31 @@
+# 에이전트 세션 연동
+
+서버가 시작되면 등록된 각 프로젝트의 `.agents/skills`와 `.claude/skills`에 중앙 스킬 symlink를 만든다. 기존 파일이나 다른 대상의 링크는 덮어쓰지 않는다. 관리자로 로그인하면 설치된 공급자 CLI 중 전역 스킬이나 `web-agent-manager` MCP가 빠진 공급자만 상단에 연결 알림이 나타난다. 버튼은 Codex의 `~/.codex/skills` 또는 Claude의 `~/.claude/skills`에 중앙 스킬을 연결하고, 공급자 공식 CLI의 `mcp add` 명령으로 production 브리지 진입점을 사용자 범위 stdio MCP로 등록한다. 공급자 설정 파일 내용이나 인증정보는 읽지 않는다.
+
+스킬은 MCP 도구가 등록돼 있으면 이를 사용하고, 없으면 빌드된 로컬 브리지를 `npm run agent`로 호출하므로 브라우저 쿠키·CSRF·API 키를 다른 프로젝트에 복제하지 않는다.
+
+```bash
+npm run agent -- call context.get '{"chatId":160,"limit":80}'
+npm run agent -- call delegation.send '{"sourceChatId":160,"targetChatId":163,"prompt":"#160의 남은 작업을 마무리하세요.","idempotencyKey":"160-to-163-finalize"}'
+npm run agent -- call delegation.send_wait '{"sourceChatId":160,"provider":"claude","createNew":true,"prompt":"이 구현을 검토하고 결과를 반환하세요.","idempotencyKey":"160-claude-review","timeoutSeconds":300}'
+npm run agent -- call delegation.wait '{"delegationId":1,"timeoutSeconds":300}'
+```
+
+stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent-manager-agent.js --mcp`다. 제공 도구는 프로젝트·채팅 목록, 세션 문맥 조회, 문맥 스냅샷, 비동기 작업 전달, 새 자식 채팅 생성과 완료 대기, 기존 전달 결과 대기·조회다. 실제 기록 파일이나 DB를 외부 에이전트가 직접 열지 않으며, 순환 위임 방지와 최대 깊이 제한을 적용한다. 새 자식 채팅을 만들 때는 `model`·`effort`로 모델과 추론 강도를 지정할 수 있으며, 지정할 수 있는 값은 `web_agent_manager_list_models`(CLI `models.list`)로 확인한다. 공급자 모델 목록에 없는 값은 거부하고, 기존 채팅에는 모델을 지정하지 않는다. 지정한 모델은 서버가 실행 중인 동안 그 채팅을 다시 시작해도 유지되며 서버 재시작 후에는 CLI 기본 모델로 돌아간다.
+
+웹 채팅의 서브 에이전트 버튼은 같은 위임 계층을 사용한다. 새 작업마다 별도 대상 채팅을 만들며 기존 같은 공급자 채팅을 임의로 재사용하지 않고, 프로젝트 위임 기록과 대상 채팅의 실제 `busy/status`를 3초마다 함께 갱신한다. 자식 채팅에 pending 권한 요청이 생기면 최신 활성 위임의 source/target 연결로 부모 대화와 서브 에이전트 카드에 함께 표시하므로, 부모를 보고 있던 관리자가 대상 채팅을 따로 찾지 않고 결정할 수 있다. 대기 도구는 대상 사용자 프롬프트 뒤의 assistant 응답과 실제 idle 상태가 함께 확인돼야 완료 결과를 반환한다. 1,000자 초과 입력이 첨부 안내문으로 바뀌는 경우에도 원본 지시와 별도로 실제 터미널·history에 전달된 문구를 기록해 결과를 정확히 연결한다. 조회·생성·중단·종료·재시작과 승인 결정은 관리자 전용 API다.
+
+## 실행 권한과 질문 구분
+
+관리자의 **권한 요청 자동 승인** 설정은 WAM에 새로 도착한 실행 권한에만 적용한다. 훅과 구조화 요청은 요청 종류와 응답 형식을 확인한다. 터미널은 같은 메뉴가 900ms 뒤에도 보이는지 확인한 다음 키를 보내기 직전에 한 번 더 대조한다. 자동 결정은 승인 내역에 남기며, 이미 대기 중인 항목은 직접 결정한다.
+
+### 2026-12-19에 대조한 설치본
+
+| 공급자 | 확인한 코드 | 구별 기준 |
+| --- | --- | --- |
+| Codex 0.179.0 | [훅 요청 생성](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/core/src/tools/approvals.rs#L203), [터미널 승인 메뉴](https://github.com/openai/codex/blob/rust-v0.179.0/codex-rs/tui/src/bottom_pane/approval_overlay.rs#L288), 설치본으로 생성한 app-server 타입 | 명령과 파일 변경 요청의 일회 허용 여부를 확인한다. 기존 터미널에 내용을 보내는 `writeStdin`은 수동으로 남긴다. 사용자 입력 및 MCP 추가 질문은 별도 메시지다. WAM이 지원하지 않는 구조화 질문은 기존처럼 지원 오류로 반환한다. CLI가 자체적으로 요구하는 추가 검토는 계속 적용된다. |
+| Claude Code 2.1.353 | CLI 배포본의 `sdk-tools.d.ts`, [Agent SDK 0.3.353](https://www.npmjs.com/package/@anthropic-ai/claude-agent-sdk/v/0.3.353)의 `core.mjs` 및 타입 선언 | 실행 권한, 사용자 대화, 추가 질문의 처리 경로가 구분된다. WAM은 실제로 받는 PermissionRequest 훅에서 호출 이름과 입력도 확인한다. 질문, 계획 검토, 설치 제안을 승인하지 않는다. |
+| Grok 1.0.92 | Linux x86-64 설치본에서 편집·일반 권한 제목을 만드는 분기와 세션 및 지속 허용 선택지를 조립하는 코드 참조를 확인했다. | 허용 요청 문구, 승인 전용 단축키 안내, 거부 항목과 단독 Yes가 함께 있는 메뉴에서 단독 Yes의 실제 번호만 보낸다. |
+| Antigravity 1.6.1 | Linux x86-64 설치본의 Go 함수 표와 기계어에서 `ToolConfirmationModel.View → choices`, `handleConfirm → choices` 및 `AskQuestionModel.handleEnter → advanceOrSubmit` 경로를 대조했다. | 명령 실행, 파일 수정·접근·생성, 도구 호출의 제목과 일회 허용 문구가 맞는지 확인한다. 관리자 권한 상승과 대화 전체·영구 허용, 모드 변경, 질문은 이 경로에서 선택하지 않는다. |
+
+Codex는 설치 버전에 해당하는 원본 소스를 확인했다. Claude는 패키지에 포함된 타입과 SDK 처리 코드를, Grok과 Antigravity는 컴파일된 실행 파일을 분석했다. 터미널 문구와 화면 배치는 버전에 따라 달라질 수 있다. 일회성 허용을 확인할 수 없으면 자동으로 입력하지 않는다.

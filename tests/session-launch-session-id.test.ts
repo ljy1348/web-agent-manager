@@ -41,7 +41,7 @@ beforeEach(() => {
 });
 
 // 실제 tmux 없이 세션 ID 예약만 검증할 SessionManager와 채팅을 만든다.
-function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionId: boolean, providerRollouts?: any) {
+function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionId: boolean) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-id-"));
   const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-project-"));
   temporaryDirectories.push(dataDir, projectPath);
@@ -90,7 +90,6 @@ function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionI
     approvals as never,
     { notify },
     { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never,
-    providerRollouts,
   );
   const setStoredHistory = (sessionId: string): string => {
     const file = path.join(projectPath, `${sessionId}.json`);
@@ -102,24 +101,15 @@ function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionI
 }
 
 describe("SessionManager 새 세션 ID 예약", () => {
-  it("세션 ID를 예약하는 공급자도 rollout 배정을 먼저 받고 후보 command로 실행한다", () => {
-    let providerSessionAtAssignment: string | null | undefined;
-    let databaseRef: any;
-    let chatIdRef = 0;
-    const rollouts = {
-      assignNewChat: (_provider: string, chatId: number) => {
-        providerSessionAtAssignment = (databaseRef.prepare("SELECT provider_session_id FROM chats WHERE id = ?").get(chatId) as any).provider_session_id;
-      },
-      resolveLaunch: (_chatId: number, _provider: string, launch: any) => ({ ...launch, command: "/candidate/grok" }),
-      observeChatStatus: () => undefined,
-    };
-    const built = buildManager("grok", true, rollouts);
-    databaseRef = built.database; chatIdRef = built.chatId;
-    built.manager.start(chatIdRef, false);
-    expect(providerSessionAtAssignment).toBeNull();
+  // 위임으로 모델을 지정한 채팅은 실제 실행 인자에 모델·추론 강도가 붙어야 한다(#169).
+  it("위임 채팅에 지정한 모델·추론 강도를 실행 인자에 붙이고 서버가 사는 동안 유지한다", () => {
+    const { manager, chatId } = buildManager("codex", false);
+    manager.setLaunchModel(chatId, { model: "gpt-6.1-sol", effort: "high" });
+    manager.start(chatId, false);
     const launchArgs = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session")?.[1] as string[];
-    expect(launchArgs).toContain("/candidate/grok");
-    built.manager.close();
+    const tail = launchArgs.slice(launchArgs.indexOf("--"));
+    expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"high\""]);
+    manager.close();
   });
 
   it("Grok 새 채팅은 시작 전에 UUID를 저장하고 --session-id로 실행한다", () => {
@@ -140,35 +130,6 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const row = database.prepare("SELECT provider_session_id AS sessionId FROM chats WHERE id = ?").get(chatId) as { sessionId: string | null };
     expect(row.sessionId).toBeNull();
     expect(createLaunch).toHaveBeenCalledWith(expect.any(String), undefined, undefined, undefined);
-    manager.close();
-  });
-
-  it("CLI 업데이트용 공급자 재시작은 실행 중 채팅을 종료한 뒤 같은 세션으로 재개한다", async () => {
-    const { database, manager, chatId, createLaunch, setStoredHistory } = buildManager("codex", false);
-    setStoredHistory("saved-session");
-    manager.start(chatId, true);
-
-    const result = await manager.restartProviderTerminals("codex", { id: null } as never);
-
-    expect(result).toEqual({ restartedChatIds: [chatId], failures: [] });
-    expect(createLaunch).toHaveBeenCalledTimes(2);
-    expect(createLaunch).toHaveBeenLastCalledWith(expect.any(String), "saved-session", undefined, undefined);
-    const status = database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string };
-    expect(status.status).toBe("running");
-    manager.close();
-  });
-
-  it("오류 상태여도 실제 PTY가 붙은 채팅은 CLI 업데이트 재시작 대상이다", async () => {
-    const { database, manager, chatId, createLaunch, setStoredHistory } = buildManager("codex", false);
-    setStoredHistory("saved-session");
-    manager.start(chatId, true);
-    database.prepare("UPDATE chats SET status = 'error' WHERE id = ?").run(chatId);
-
-    const result = await manager.restartProviderTerminals("codex", { id: null } as never);
-
-    expect(result).toEqual({ restartedChatIds: [chatId], failures: [] });
-    expect(createLaunch).toHaveBeenCalledTimes(2);
-    expect(createLaunch).toHaveBeenLastCalledWith(expect.any(String), "saved-session", undefined, undefined);
     manager.close();
   });
 

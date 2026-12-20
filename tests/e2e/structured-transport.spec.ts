@@ -67,7 +67,6 @@ test("app-server 후보 채팅은 느린 ACK 중에도 즉시 반응하고 TUI �
       "/api/agent-accounts": { accounts: [{ id: 1, provider: "codex", label: "QA A" }, { id: 2, provider: "codex", label: "QA B" }] },
       "/api/projects/1/session-backups": { backups: [] },
       "/api/models/codex": { options: { provider: "codex", models: [{ index: "1", label: "gpt-6", current: true }], efforts: [{ id: "high", label: "high", current: true }] } },
-      "/api/chats/71/current-task": { task: null, verifications: [] },
     };
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
@@ -80,7 +79,7 @@ test("app-server 후보 채팅은 느린 ACK 중에도 즉시 반응하고 TUI �
   await expect(page.getByRole("button", { name: "세션 종료", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "채팅 이름 변경" })).toHaveCount(0);
   await expect(page.getByLabel("이 채팅의 인증 계정")).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "모델 적용", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "모델 적용", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "모드 전환", exact: true })).toHaveCount(0);
 
   const composer = page.locator(".composer textarea");

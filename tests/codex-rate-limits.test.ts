@@ -82,12 +82,27 @@ describe("Codex 초기화권 사용", () => {
     expect(selected).toEqual({
       credits: { availableCount: 2, expiresAt: "1970-01-01T00:00:02.000Z" },
       creditId: "first",
+      creditExpiresAt: 3,
     });
+  });
+
+  it("만료 임박 자동 사용은 맨 위가 아니라 가장 이른 만료 초기화권을 고른다", () => {
+    const selected = selectCodexResetCredit({ result: { rateLimitResetCredits: {
+      availableCount: 2,
+      credits: [
+        { id: "redeemed", status: "redeemed", expiresAt: 1 },
+        { id: "first", status: "available", expiresAt: 3 },
+        { id: "second", status: "available", expiresAt: 2 },
+      ],
+    } } }, "earliestExpiry");
+
+    expect(selected?.creditId).toBe("second");
+    expect(selected?.creditExpiresAt).toBe(2);
   });
 
   it("상세 목록이 없으면 backend의 다음 사용 가능 권리 선택을 사용한다", () => {
     expect(selectCodexResetCredit({ result: { rateLimitResetCredits: { availableCount: 1, credits: null } } }))
-      .toEqual({ credits: { availableCount: 1, expiresAt: null }, creditId: null });
+      .toEqual({ credits: { availableCount: 1, expiresAt: null }, creditId: null, creditExpiresAt: null });
   });
 
   it("허용된 사용 결과만 파싱한다", () => {
@@ -119,6 +134,31 @@ describe("Codex 초기화권 사용", () => {
       before: { availableCount: 2, expiresAt: "1970-01-01T00:01:40.000Z" },
       after: { availableCount: 1, expiresAt: "1970-01-01T00:03:20.000Z" },
     });
+  });
+
+  it("expiringBefore를 주면 그 시각 전에 만료되는 가장 이른 초기화권 ID로 사용한다", async () => {
+    const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const responses = [
+      { result: { rateLimitResetCredits: { availableCount: 2, credits: [{ id: "late", status: "available", expiresAt: 900 }, { id: "soon", status: "available", expiresAt: 100 }] } } },
+      { result: { outcome: "reset" } },
+      { result: { rateLimitResetCredits: { availableCount: 1, credits: [{ id: "late", status: "available", expiresAt: 900 }] } } },
+    ];
+    const result = await consumeCodexResetCredit({}, async (method, params) => {
+      calls.push({ method, params });
+      return responses.shift() ?? null;
+    }, { expiringBefore: new Date(200_000) });
+
+    expect(calls[1].params.creditId).toBe("soon");
+    expect(result.outcome).toBe("reset");
+  });
+
+  it("expiringBefore보다 늦게 만료되는 초기화권만 있으면 사용하지 않는다", async () => {
+    const methods: string[] = [];
+    await expect(consumeCodexResetCredit({}, async (method) => {
+      methods.push(method);
+      return { result: { rateLimitResetCredits: { availableCount: 1, credits: [{ id: "late", status: "available", expiresAt: 900 }] } } };
+    }, { expiringBefore: new Date(200_000) })).rejects.toThrow("곧 만료되는 Codex 초기화권이 없습니다.");
+    expect(methods).toEqual(["account/rateLimits/read"]);
   });
 
   it("사용 응답이 유실돼도 잔여량 감소로 성공을 복구한다", async () => {

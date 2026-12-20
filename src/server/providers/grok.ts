@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
@@ -44,37 +45,42 @@ function readSessionSummary(directory: string): Record<string, unknown> | null {
   }
 }
 
-// events.jsonl의 turn_ended 횟수와 마지막 시각을 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
+// events.jsonl의 turn_started·turn_ended 횟수와 마지막 시각을 읽는다. Grok은 chat_history.jsonl에 stop_reason 같은
 // 턴 종료 표시를 남기지 않아, "응답이 실제로 끝났는지"를 알 수 있는 곳은 이 이벤트뿐이다.
-function readGrokTurnEnds(directory: string): { lastEndedAt: string | null; count: number } {
+function readGrokTurnEvents(directory: string): { lastEndedAt: string | null; endedCount: number; lastStartedAt: string | null } {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(directory, EVENTS_FILE), "utf8");
   } catch {
-    return { lastEndedAt: null, count: 0 };
+    return { lastEndedAt: null, endedCount: 0, lastStartedAt: null };
   }
   let lastEndedAt: string | null = null;
-  let count = 0;
+  let lastStartedAt: string | null = null;
+  let endedCount = 0;
   for (const line of raw.split("\n")) {
     const trimmed = line.trim();
-    if (!trimmed || !trimmed.includes("turn_ended")) continue;
+    if (!trimmed || !trimmed.includes("turn_")) continue;
     try {
       const record = JSON.parse(trimmed) as Record<string, unknown>;
-      if (record.type !== "turn_ended" || typeof record.ts !== "string") continue;
-      lastEndedAt = record.ts;
-      count += 1;
+      if (typeof record.ts !== "string") continue;
+      if (record.type === "turn_ended") { lastEndedAt = record.ts; endedCount += 1; }
+      else if (record.type === "turn_started") lastStartedAt = record.ts;
     } catch {
       continue;
     }
   }
-  return { lastEndedAt, count };
+  return { lastEndedAt, endedCount, lastStartedAt };
 }
 
-// 사람 발화 수보다 턴 종료가 적으면 지금 턴이 아직 끝나지 않은 것이라 종료 시각을 쓰지 않는다.
+// 지금 턴이 끝났으면 마지막 종료 시각을, 진행 중이면 null을 돌려준다. turn_started가 있으면 마지막 시작이 마지막 종료보다
+// 뒤인지로 판정한다 — 대화 압축(compaction)으로 chat_history의 사람 발화가 요약에 흡수돼 줄어들면, 발화 수와 종료 수를
+// 비교하는 방식은 진행 중인 턴을 끝난 것으로 오판했다(실사용: 위임 중간 문장을 완료로 가져가고 Grok을 종료). 옛 기록처럼
+// turn_started가 없으면 사람 발화 수보다 종료가 적을 때 진행 중으로 보는 기존 방식을 쓴다.
 function currentGrokTurnEndedAt(directory: string, userCount: number): string | null {
-  const { lastEndedAt, count } = readGrokTurnEnds(directory);
-  if (!lastEndedAt || userCount > count) return null;
-  return lastEndedAt;
+  const { lastEndedAt, endedCount, lastStartedAt } = readGrokTurnEvents(directory);
+  if (!lastEndedAt) return null;
+  if (lastStartedAt) return Date.parse(lastStartedAt) > Date.parse(lastEndedAt) ? null : lastEndedAt;
+  return userCount > endedCount ? null : lastEndedAt;
 }
 
 // Grok 숫자 필드가 유한한 0 이상일 때만 채팅 공통 usage로 가져온다.
@@ -98,15 +104,26 @@ function parseGrokTurnUsage(update: Record<string, unknown>): HistoryTokenUsage 
   return { inputTokens, cachedInputTokens, cacheCreationInputTokens, cacheReadInputTokens: 0, outputTokens, reasoningOutputTokens, totalTokens };
 }
 
+// turn_completed의 턴 ID(prompt_id)와 실제 완료 시각으로 토큰 기록용 과금 이벤트를 만든다.
+// 대화 기록에는 시각·안정 ID가 없어, 메시지 기준으로 기록하면 재동기화마다 시각이 "지금"으로 바뀌었다(#134).
+function grokTokenEvent(usage: HistoryTokenUsage, update: Record<string, unknown>, record: Record<string, unknown>): HistoryTokenEvent | null {
+  if (typeof update.prompt_id !== "string" || !update.prompt_id) return null;
+  const params = record.params && typeof record.params === "object" ? record.params as Record<string, unknown> : null;
+  const meta = params?._meta && typeof params._meta === "object" ? params._meta as Record<string, unknown> : null;
+  const millis = typeof meta?.agentTimestampMs === "number" ? meta.agentTimestampMs : typeof record.timestamp === "number" ? record.timestamp * 1000 : NaN;
+  if (!Number.isFinite(millis) || millis <= 0) return null;
+  return { ...usage, key: `grok:${update.prompt_id}`, occurredAt: new Date(millis).toISOString() };
+}
+
 // updates.jsonl의 turn_completed를 기록된 순서대로 읽는다. 대화 본문에는 usage가 없다.
-function readGrokTurnUsages(directory: string): HistoryTokenUsage[] {
+function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
   } catch {
     return [];
   }
-  const usages: HistoryTokenUsage[] = [];
+  const usages: Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> = [];
   for (const line of raw.split("\n")) {
     // updates.jsonl에는 턴 중 도구 진행·사고 조각이 계속 쌓여(실측 410줄 중 turn_completed는 4줄)
     // 모든 줄을 JSON으로 풀면 파싱 비용이 대부분 버려진다. 필요한 줄만 먼저 걸러낸다.
@@ -116,7 +133,7 @@ function readGrokTurnUsages(directory: string): HistoryTokenUsage[] {
       const params = record.params && typeof record.params === "object" ? record.params as Record<string, unknown> : null;
       const update = params?.update && typeof params.update === "object" ? params.update as Record<string, unknown> : null;
       const tokenUsage = update ? parseGrokTurnUsage(update) : undefined;
-      if (tokenUsage) usages.push(tokenUsage);
+      if (tokenUsage && update) usages.push({ usage: tokenUsage, event: grokTokenEvent(tokenUsage, update, record) });
     } catch {
       continue;
     }
@@ -124,16 +141,23 @@ function readGrokTurnUsages(directory: string): HistoryTokenUsage[] {
   return usages;
 }
 
-// 턴 단위 usage를 그 턴의 마지막 내용 있는 assistant에만 붙인다. Codex token_count 연결과 같다.
+// 턴 단위 usage를 그 턴의 마지막 내용 있는 assistant에만 붙인다.
+// N번째 turn_completed는 prompt_index N의 턴이다(실제 52개 세션에서 확인). 사람 질문 순서로 짝지으면
+// 자동 프롬프트 턴이나 압축으로 잘린 앞부분 때문에 다른 턴의 사용량이 붙었다(#134).
 function attachGrokTurnUsages(messages: HistoryMessage[], usages: HistoryTokenUsage[]): void {
   const userIndexes: number[] = [];
+  const promptPosition = new Map<number, number>();
   for (let index = 0; index < messages.length; index += 1) {
-    if (messages[index].role === "user") userIndexes.push(index);
+    if (messages[index].role !== "user") continue;
+    const promptIndex = /^prompt-(\d+)$/.exec(messages[index].id)?.[1];
+    if (promptIndex !== undefined) promptPosition.set(Number(promptIndex), userIndexes.length);
+    userIndexes.push(index);
   }
   for (let turn = 0; turn < usages.length; turn += 1) {
-    const start = userIndexes[turn];
-    if (start === undefined) break;
-    const end = userIndexes[turn + 1] ?? messages.length;
+    const position = promptPosition.get(turn);
+    if (position === undefined) continue;
+    const start = userIndexes[position];
+    const end = userIndexes[position + 1] ?? messages.length;
     for (let index = end - 1; index > start; index -= 1) {
       if (messages[index].role !== "assistant") continue;
       messages[index] = { ...messages[index], tokenUsage: usages[turn] };
@@ -221,7 +245,10 @@ function parseGrokHistory(directory: string): HistorySession | null {
     const message = parseGrokMessage(record, line, index);
     if (message) messages.push(message);
   }
-  attachGrokTurnUsages(messages, readGrokTurnUsages(directory));
+  const turnUsages = readGrokTurnUsages(directory);
+  attachGrokTurnUsages(messages, turnUsages.map((item) => item.usage));
+  const tokenEvents: HistoryTokenEvent[] = [];
+  for (const item of turnUsages) if (item.event) upsertTokenEvent(tokenEvents, item.event);
   const createdAt = typeof summary?.created_at === "string" ? summary.created_at : new Date().toISOString();
   const updatedAt = typeof summary?.updated_at === "string" ? summary.updated_at : createdAt;
   const firstUser = messages.find((message) => message.role === "user");
@@ -238,6 +265,7 @@ function parseGrokHistory(directory: string): HistorySession | null {
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
     turnEndedAt: currentGrokTurnEndedAt(directory, messages.filter((message) => message.role === "user").length),
+    tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,
   };
 }
@@ -282,6 +310,32 @@ function parseApprovalOptions(lines: string[]): Array<{ index: string; label: st
 
 // 승인 화면이 지금 실제로 떠 있는지 확인한다. 푸터가 화면 맨 아래쪽에 있어야 하고 선택지도 함께 보여야
 // 한다 — 승인 문구가 도구 출력·문서로 지나간 화면을 승인 요청으로 오탐하지 않기 위한 조건이다.
+// 작업 폴더 신뢰 확인("Do you trust the contents of this directory?" / Yes, proceed y / No, quit n)이 지금 화면 아래쪽에 떠 있으면
+// "No, quit" 줄 번호를 돌려준다. git 저장소로 만든 새 프로젝트에서 처음 띄울 때 뜨며(Grok 1.0.46 실측), 감지하지 못하면
+// 전송이 아무 안내 없이 실패했다. 선택지가 마지막 몇 줄 안에 있고 제목이 바로 위에 있어야 해서 대화 문구는 오탐하지 않는다.
+function grokTrustPromptIndex(lines: string[]): number {
+  // 선택지 아래에는 빈 줄과 맨 끝 버전 줄("Grok Build 1.0.46 [stable]")만 온다. 그 밖의 내용이 이어지면 지나간 화면이다.
+  let noIndex = -1;
+  for (let index = lines.length - 1; index >= Math.max(0, lines.length - 20); index -= 1) {
+    if (/^\s*No, quit\s+n\s*$/i.test(lines[index])) { noIndex = index; break; }
+    if (lines[index].trim() && !/^\s*Grok Build\b/i.test(lines[index])) return -1;
+  }
+  if (noIndex < 1 || !/^\s*Yes, proceed\s+y\s*$/i.test(lines[noIndex - 1])) return -1;
+  const head = lines.slice(Math.max(0, noIndex - 10), noIndex - 1).join("\n");
+  return /Do you trust the contents of this directory\?/i.test(head) ? noIndex : -1;
+}
+
+// 업데이트 질문 줄("Update now? [Y/n/d]")이 화면 마지막 줄에 떠 있으면 그 줄 번호를 돌려준다(#173).
+// TODO(#173): 실행 파일 문자열로만 확인한 문구다. 기본 설정은 백그라운드 자동 업데이트라 실제 화면을 재현하지 못했다.
+// 실측 화면을 얻으면 위아래 줄 구성과 응답 키(n+Enter)를 확인해 테스트 자료로 고정하고 이 TODO를 지운다.
+function grokUpdatePromptIndex(lines: string[]): number {
+  for (let index = lines.length - 1; index >= Math.max(0, lines.length - 6); index -= 1) {
+    if (!lines[index].trim()) continue;
+    return /Update now\?\s*\[Y\/n\/d\]\s*$/i.test(lines[index]) ? index : -1;
+  }
+  return -1;
+}
+
 function approvalScreenIndex(lines: string[]): number {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     if (!APPROVAL_FOOTER_PATTERN.test(lines[index])) continue;
@@ -515,9 +569,19 @@ export class GrokAdapter implements ProviderAdapter {
   // 화면 맨 아래 푸터("1/4:select")와 라디오 선택지가 함께 있는 경우만 실제 승인 요청으로 본다.
   detectApproval(output: string): ApprovalHint | null {
     const lines = grokScreenLines(output);
+    const trustIndex = grokTrustPromptIndex(lines);
+    if (trustIndex >= 0) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trustIndex - 8), trustIndex + 1).join("\n").trim() };
+    const updateIndex = grokUpdatePromptIndex(lines);
+    if (updateIndex >= 0) return { requestType: "cli_update", summary: lines.slice(Math.max(0, updateIndex - 6), updateIndex + 1).join("\n").trim() };
     const index = approvalScreenIndex(lines);
     if (index < 0) return null;
-    return { requestType: "tool_permission_prompt", summary: lines.slice(Math.max(0, index - 12), index + 1).join("\n").trim() };
+    // 일반 라디오 메뉴와 구분하고 세션·영구 허용이 아닌 단독 Yes가 있는지 확인한다.
+    const summary = lines.slice(Math.max(0, index - 12), index + 1).join("\n").trim();
+    const options = parseApprovalOptions(lines.slice(Math.max(0, index - 12), index));
+    const executionPermission = /Ctrl\+o:always-approve/i.test(lines[index])
+      && /(?:^|┃|│)\s*Allow\s+.+\?/im.test(summary)
+      && options.some(({ label }) => /^Yes\s*$/i.test(label)) && options.some(({ label }) => /^No\b/i.test(label));
+    return { requestType: "tool_permission_prompt", summary, executionPermission };
   }
 
   // Grok 승인 화면의 선택지 구성은 도구·상황에 따라 달라져 고정 번호 매핑이 성립하지 않는다. 실제 판정은
@@ -530,8 +594,15 @@ export class GrokAdapter implements ProviderAdapter {
 
   // 실제 화면의 선택지 문구를 보고 보낼 키를 정한다. 확신할 수 없으면 null을 반환해 아무 키도 보내지
   // 않게 한다(승인 화면이 아닌 곳에 숫자를 보내면 그대로 채팅 메시지가 되어버린다).
-  resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", _requestType: string, output: string): string | null {
+  resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
     const lines = grokScreenLines(output);
+    // 폴더 신뢰 화면은 화면에 표시된 단축키(y/n) 한 글자로 답한다. 화면이 이미 바뀌었으면 아무 키도 보내지 않는다.
+    if (requestType === "trust_directory") {
+      if (grokTrustPromptIndex(lines) < 0) return null;
+      return decision === "decline" || decision === "cancel" ? "n" : "y";
+    }
+    // 업데이트는 WAM이 백그라운드에서 실행하므로 화면 질문은 어떤 결정이든 이번만 건너뛴다(n).
+    if (requestType === "cli_update") return grokUpdatePromptIndex(lines) < 0 ? null : "n\r";
     const index = approvalScreenIndex(lines);
     if (index < 0) return null;
     const options = parseApprovalOptions(lines.slice(Math.max(0, index - 12), index));

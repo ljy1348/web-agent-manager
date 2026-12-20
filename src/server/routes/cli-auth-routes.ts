@@ -3,15 +3,19 @@ import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import { type CliAuthProvider, CliAuthManager } from "../services/cli-auth";
+import { disabledProviders } from "../services/provider-preferences";
 
-const PROVIDERS = new Set<CliAuthProvider>(["codex", "claude", "grok", "github"]);
+const PROVIDERS = new Set<CliAuthProvider>(["codex", "claude", "grok", "antigravity", "github"]);
 
 // CLI 인증 상태 조회와 관리자 전용 로그인 PTY 제어 API를 구성한다.
 export function createCliAuthRouter(database: AppDatabase, manager: CliAuthManager): Router {
   const router = Router();
   router.get("/cli-auth", requireAdmin, async (_request, response, next) => {
     try {
-      response.json(await manager.status());
+      // 관리자가 끈 공급자는 빼서, 로그인 안 된 안 쓰는 CLI 때문에 인증 창이 자동으로 열리지 않게 한다(#194).
+      const status = await manager.status();
+      const disabled = disabledProviders(database);
+      response.json({ ...status, providers: status.providers.filter((entry) => !disabled.has(entry.provider)) });
     } catch (error) {
       next(error);
     }

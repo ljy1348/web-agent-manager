@@ -6,7 +6,7 @@
 
 GitHub 탭에서 선택한 PR 하나만 15초마다 갱신해 head SHA, check 집계, review decision, conflict/mergeable 상태와 GitHub native auto-merge 예약 여부를 표시한다. PR 목록에는 check rollup을 넣지 않아 PR 수만큼 GraphQL 비용이 늘지 않는다. 브라우저 탭이 보이지 않거나 이전 조회가 끝나지 않았으면 다음 poll을 건너뛴다.
 
-task verification의 PR check gate는 기존대로 별도 정본이다. 조건부 자동 merge 예약·취소가 현재 채팅의 task와 연결되면 check 이름·URL·본문 없이 PR 번호, head SHA, check 상태·개수만 task event에 추가한다.
+task verification의 PR check gate는 #200에서 제거됐고, check 집계 함수만 자동 merge 판단용으로 남겼다. 조건부 자동 merge 예약·취소가 현재 채팅의 task와 연결되면 check 이름·URL·본문 없이 PR 번호, head SHA, check 상태·개수만 task event에 추가한다.
 
 ## 예약 전 안전 조건
 

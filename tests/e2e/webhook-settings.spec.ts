@@ -28,7 +28,7 @@ test("signed webhook 설정과 테스트는 지연을 즉시 알리고 URL·secr
       "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" }, "/api/usage": { usage: [] },
       "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
       "/api/admin/slack-settings": { botTokenConfigured: false, channelId: null }, "/api/admin/ntfy-settings": { topic: null, serverUrl: "https://ntfy.sh" },
-      "/api/admin/idle-chat-settings": { enabled: true, timeoutHours: 24 }, "/api/admin/full-backups": { backups: [] }, "/api/remote-workers": { hosts: [] },
+      "/api/admin/idle-chat-settings": { enabled: true, timeoutHours: 24 }, "/api/admin/full-backups": { backups: [] },
     };
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
@@ -37,6 +37,7 @@ test("signed webhook 설정과 테스트는 지연을 즉시 알리고 URL·secr
   await page.goto("/");
   await page.getByRole("button", { name: "더보기", exact: true }).click();
   await page.getByRole("dialog", { name: "더보기" }).getByRole("button", { name: /설정/ }).click();
+  await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /Webhook/ }).click();
   const card = page.locator(".webhook-settings-card");
   await expect(card.getByText("Signed outbound webhook", { exact: true })).toBeVisible();
 

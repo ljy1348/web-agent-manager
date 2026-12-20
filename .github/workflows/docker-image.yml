@@ -1,10 +1,9 @@
 name: Docker 이미지 빌드
 
+# 이미지는 릴리즈 태그와 수동 실행 때만 빌드한다. main 머지마다 두 아키텍처 이미지를 올리지 않는다(#201).
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
     tags:
       - "v*"
 
@@ -28,14 +27,22 @@ jobs:
       - id: image
         name: 이미지 이름 정규화
         shell: bash
-        run: echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/web-agent-manager-app" >> "$GITHUB_OUTPUT"
+        # 공개 저장소의 패키지와 이름이 겹치면 쓰기가 거부되고, 권한을 열면 공개 이미지를 덮어쓰므로
+        # 비공개 저장소에서는 -private 이름으로 따로 게시한다(#120).
+        env:
+          REPOSITORY_PRIVATE: ${{ github.event.repository.private }}
+        run: |
+          suffix=""
+          if [ "$REPOSITORY_PRIVATE" = "true" ]; then suffix="-private"; fi
+          echo "name=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/web-agent-manager-app${suffix}" >> "$GITHUB_OUTPUT"
       - id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
           images: ${{ steps.image.outputs.name }}
           tags: |
             type=ref,event=tag
-            type=raw,value=latest,enable={{is_default_branch}}
+            # main 머지 빌드를 없앴으므로 latest는 릴리즈 태그 빌드와 main 수동 실행에서 갱신한다(#201).
+            type=raw,value=latest,enable=${{ startsWith(github.ref, 'refs/tags/v') || github.ref == 'refs/heads/main' }}
             type=sha
       - uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         with:

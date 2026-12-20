@@ -183,6 +183,31 @@ describe("GrokAdapter 기록 파싱", () => {
     expect(adapter.parseHistoryFile(chatHistory)!.turnEndedAt).toBeNull();
   });
 
+  // 대화 압축으로 앞선 사람 발화가 요약에 흡수돼 chat_history의 발화 수가 턴 수보다 적어져도, 진행 중인 턴을
+  // 끝난 것으로 보면 안 된다(실사용: 위임 중간 문장을 완료로 가져가고 Grok을 종료).
+  it("대화 압축으로 사람 발화가 줄어도 마지막 turn_started가 마지막 turn_ended보다 뒤면 진행 중으로 본다", () => {
+    const adapter = new GrokAdapter();
+    const ongoing = writeSession(SAMPLE_RECORDS, {
+      events: [
+        { ts: "2026-10-05T07:14:44.000Z", type: "turn_started" },
+        { ts: "2026-10-05T07:23:20.000Z", type: "turn_ended" },
+        { ts: "2026-10-05T07:24:52.000Z", type: "turn_started" },
+        { ts: "2026-10-05T07:33:11.000Z", type: "turn_ended" },
+        { ts: "2026-10-05T07:49:40.000Z", type: "turn_started" },
+      ],
+    });
+    expect(adapter.parseHistoryFile(ongoing.chatHistory)!.turnEndedAt).toBeNull();
+    const finished = writeSession(SAMPLE_RECORDS, {
+      events: [
+        { ts: "2026-10-05T07:24:52.000Z", type: "turn_started" },
+        { ts: "2026-10-05T07:33:11.000Z", type: "turn_ended" },
+        { ts: "2026-10-05T07:49:40.000Z", type: "turn_started" },
+        { ts: "2026-10-05T07:55:00.000Z", type: "turn_ended" },
+      ],
+    });
+    expect(adapter.parseHistoryFile(finished.chatHistory)!.turnEndedAt).toBe("2026-10-05T07:55:00.000Z");
+  });
+
   // 턴 종료가 events.jsonl에만 기록되므로, 그 파일이 갱신될 때도 같은 세션으로 다시 동기화되어야
   // "응답 생성 중" 표시가 확실히 풀린다.
   it("events.jsonl 경로로도 같은 세션을 돌려주되 기록 파일 경로는 chat_history.jsonl로 고정한다", () => {
@@ -330,6 +355,9 @@ describe("GrokAdapter 화면 판정", () => {
     const hint = adapter.detectApproval(APPROVAL_SCREEN);
     expect(hint).not.toBeNull();
     expect(hint!.requestType).toBe("tool_permission_prompt");
+    expect(hint?.executionPermission).toBe(true);
+    expect(adapter.detectApproval(APPROVAL_SCREEN.replace("Allow Edit to", "Choose"))?.executionPermission).toBe(false);
+    expect(adapter.detectApproval(APPROVAL_SCREEN.replace("Ctrl+o:always-approve", ""))?.executionPermission).toBe(false);
     expect(hint!.summary).toContain("Allow Edit to");
   });
 

@@ -27,4 +27,4 @@ Endpoint 전체(path/query 포함)와 signing secret은 AES-256-GCM credential v
 - 검사를 통과한 공개 IP 하나를 실제 TLS lookup에 고정해 검사 뒤 DNS 재해석을 막는다. 원래 hostname의 TLS SNI/인증서 검증은 그대로 유지한다.
 - redirect는 따르지 않고 3xx를 실패로 기록한다. 전체 요청 timeout은 10초다.
 - 전송 실패는 다른 Slack/ntfy/FCM 채널을 막지 않는다. 같은 event의 실패 행은 다음 명시 호출에서만 제한적으로 재시도되고, sending/sent 중복 호출은 전송하지 않는다.
-- 설정·테스트는 관리자, 최근 재인증, 신뢰 네트워크가 모두 필요하다. `test_only` 자격증명은 안전한 verification/canary만 실행할 수 있으므로 webhook 설정이나 외부 전송을 할 수 없다.
+- 설정·테스트는 관리자, 최근 재인증, 신뢰 네트워크가 모두 필요하다. `test_only` 자격증명은 읽기 전용이므로 webhook 설정이나 외부 전송을 할 수 없다.

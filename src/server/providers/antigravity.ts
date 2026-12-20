@@ -1,0 +1,559 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
+import type { ApprovalHint, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { upsertTokenEvent } from "./provider";
+import type { UsageRecord } from "../../shared/types";
+import { extractContent, fallbackId } from "./history-utils";
+import { stripAnsi } from "../core/security";
+import { ANTIGRAVITY_PRIMARY_WINDOW, collectAntigravityModelOptions, collectAntigravityUsage } from "./antigravity-usage-collector";
+
+// agy는 대화마다 `<앱 데이터>/brain/<대화ID>/.system_generated/logs/transcript.jsonl`에 단계 기록을 남긴다(공식 훅 문서의
+// transcriptPath와 같은 파일). 원본 `conversations/<ID>.db`는 스키마가 공개되지 않은 protobuf라 이 JSONL만 읽는다.
+const TRANSCRIPT_FILE = "transcript.jsonl";
+const SUMMARIES_FILE = "conversation_summaries.db";
+
+// 사람이 친 입력만 이 태그로 감싸여 들어온다. 같은 USER_INPUT에 붙는 시각·설정 변경 안내 블록은 사람 발화가 아니다.
+const USER_REQUEST_PATTERN = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/;
+
+// CLI가 스스로 끼워 넣는 안내·압축·체크포인트 단계. 사람이 읽을 대화가 아니다.
+const HIDDEN_STEP_TYPES = new Set(["EPHEMERAL_MESSAGE", "SYSTEM_MESSAGE", "CONVERSATION_HISTORY", "CHECKPOINT"]);
+
+// 입력창 위아래를 감싸는 가로줄.
+const RULE_LINE_PATTERN = /^\s*─{8,}\s*$/;
+// 응답 생성 중 입력창 위에 뜨는 점자 스피너 줄("⣽  Generating...").
+const SPINNER_LINE_PATTERN = /^\s*[⠀-⣿]\s+\S/;
+// 메뉴·승인·자동완성 화면의 조작 안내. 이 안내가 있으면 맨 아래 "esc to cancel"은 작업 중이 아니라 메뉴 닫기다(실측).
+const MENU_HINT_PATTERN = /↑\/↓ Navigate|tab Complete|enter Select|enter Confirm|esc Go Back/;
+// 승인 선택지 한 줄("> 1. Yes, run command" / "  4. No, cancel").
+const APPROVAL_OPTION_PATTERN = /^\s*(?:>\s*)?(\d+)\.\s+(.+?)\s*$/;
+
+interface AgySummary {
+  title: string;
+  cwd: string;
+  status: string;
+  notFullyIdle: boolean;
+  parentConversationId: string;
+  lastModifiedAt: string | null;
+}
+
+interface TranscriptRecord {
+  step_index?: unknown;
+  source?: unknown;
+  type?: unknown;
+  status?: unknown;
+  created_at?: unknown;
+  content?: unknown;
+  error?: unknown;
+  tool_calls?: unknown;
+  model?: unknown;
+  input_tokens?: unknown;
+  cache_read_tokens?: unknown;
+  output_tokens?: unknown;
+  thinking_tokens?: unknown;
+}
+
+// 요약 DB 시각("2026-12-17 09:54:32.569217052+00:00")을 ISO로 바꾼다. 나노초와 공백 구분은 Date.parse가 못 읽는다.
+function summaryTime(value: unknown): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const normalized = value.trim().replace(" ", "T").replace(/(\.\d{3})\d+/, "$1");
+  const parsed = Date.parse(normalized);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+// workspace_uris(JSON 배열의 file:// URI)에서 첫 작업 폴더를 꺼낸다.
+function summaryCwd(value: unknown): string {
+  if (typeof value !== "string") return "";
+  try {
+    const uris: unknown = JSON.parse(value);
+    const first = Array.isArray(uris) ? uris.find((uri): uri is string => typeof uri === "string" && uri.startsWith("file://")) : undefined;
+    return first ? fileURLToPath(first) : "";
+  } catch {
+    return "";
+  }
+}
+
+// 앱 데이터 폴더별 요약 DB 캐시. 대화 목록 스캔마다 SQLite를 다시 열지 않도록 DB·WAL 파일 mtime이 바뀔 때만 다시 읽는다.
+const summaryCache = new Map<string, { stamp: string; rows: Map<string, AgySummary> }>();
+
+// conversation_summaries.db에서 대화별 제목·작업 폴더·실행 상태를 읽는다. agy가 쓰는 중인 WAL DB라 읽기 전용으로만 연다.
+function readSummaries(appDataDir: string): Map<string, AgySummary> {
+  const file = path.join(appDataDir, SUMMARIES_FILE);
+  const stamp = [file, `${file}-wal`].map((target) => {
+    try { return String(fs.statSync(target).mtimeMs); } catch { return "-"; }
+  }).join(":");
+  const cached = summaryCache.get(appDataDir);
+  if (cached && cached.stamp === stamp) return cached.rows;
+  const rows = new Map<string, AgySummary>();
+  let database: Database.Database | null = null;
+  try {
+    database = new Database(file, { readonly: true, fileMustExist: true });
+    const records = database.prepare(`
+      SELECT conversation_id, title, workspace_uris, status, not_fully_idle, parent_conversation_id, last_modified_time
+      FROM conversation_summaries
+    `).all() as Array<Record<string, unknown>>;
+    for (const record of records) {
+      if (typeof record.conversation_id !== "string") continue;
+      rows.set(record.conversation_id, {
+        title: typeof record.title === "string" ? record.title.trim() : "",
+        cwd: summaryCwd(record.workspace_uris),
+        status: typeof record.status === "string" ? record.status : "",
+        notFullyIdle: Number(record.not_fully_idle) === 1,
+        parentConversationId: typeof record.parent_conversation_id === "string" ? record.parent_conversation_id : "",
+        lastModifiedAt: summaryTime(record.last_modified_time),
+      });
+    }
+  } catch {
+    // 요약 DB가 없거나 잠겨 있으면 이번 스캔은 빈 결과로 넘기고 다음 mtime 변화 때 다시 읽는다.
+    return cached?.rows ?? rows;
+  } finally {
+    database?.close();
+  }
+  summaryCache.set(appDataDir, { stamp, rows });
+  return rows;
+}
+
+// transcript 경로에서 대화 폴더와 앱 데이터 폴더를 찾는다. 정해진 위치가 아니면 null이다.
+function transcriptLocation(file: string): { conversationId: string; appDataDir: string } | null {
+  if (path.basename(file) !== TRANSCRIPT_FILE) return null;
+  const logs = path.dirname(file);
+  const system = path.dirname(logs);
+  if (path.basename(logs) !== "logs" || path.basename(system) !== ".system_generated") return null;
+  const conversation = path.dirname(system);
+  const brain = path.dirname(conversation);
+  if (path.basename(brain) !== "brain") return null;
+  return { conversationId: path.basename(conversation), appDataDir: path.dirname(brain) };
+}
+
+// transcript.jsonl의 레코드를 순서대로 읽는다. 깨진 줄은 건너뛴다(쓰는 중인 마지막 줄 포함).
+function readTranscript(file: string): TranscriptRecord[] | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(file, "utf8");
+  } catch {
+    return null;
+  }
+  const records: TranscriptRecord[] = [];
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const parsed: unknown = JSON.parse(line);
+      if (parsed && typeof parsed === "object") records.push(parsed as TranscriptRecord);
+    } catch {
+      continue;
+    }
+  }
+  return records;
+}
+
+// USER_INPUT에서 사람이 친 입력만 꺼낸다. 태그가 없으면 CLI가 만든 입력이라 null이다.
+function userRequest(record: TranscriptRecord): string | null {
+  if (record.type !== "USER_INPUT") return null;
+  const match = extractContent(record.content).match(USER_REQUEST_PATTERN);
+  return match?.[1].trim() || null;
+}
+
+// 0 이상 유한한 토큰 수만 받는다.
+function tokenNumber(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
+}
+
+// PLANNER_RESPONSE의 토큰 수를 공통 형태로 바꾼다. 실측상 input_tokens에 캐시 읽기가 빠져 있어 Claude처럼 따로 더한다.
+function plannerTokenUsage(record: TranscriptRecord): HistoryTokenUsage | undefined {
+  const inputTokens = tokenNumber(record.input_tokens);
+  const cacheReadInputTokens = tokenNumber(record.cache_read_tokens);
+  const outputTokens = tokenNumber(record.output_tokens);
+  const reasoningOutputTokens = tokenNumber(record.thinking_tokens);
+  const totalTokens = inputTokens + cacheReadInputTokens + outputTokens + reasoningOutputTokens;
+  if (!totalTokens) return undefined;
+  return { inputTokens, cachedInputTokens: 0, cacheCreationInputTokens: 0, cacheReadInputTokens, outputTokens, reasoningOutputTokens, totalTokens };
+}
+
+// 도구 호출이 남아 있는 PLANNER_RESPONSE인지 확인한다. 도구 없이 끝난 답변이 턴의 마지막 답변이다.
+function hasToolCalls(record: TranscriptRecord): boolean {
+  return Array.isArray(record.tool_calls) && record.tool_calls.length > 0;
+}
+
+// 레코드 시각을 ISO로 받는다. 없으면 null.
+function recordTime(record: TranscriptRecord | undefined): string | null {
+  if (!record || typeof record.created_at !== "string") return null;
+  const parsed = Date.parse(record.created_at);
+  return Number.isFinite(parsed) ? new Date(parsed).toISOString() : null;
+}
+
+// 대화에 남길 단계(사람 입력·답변·도구·오류)인지 확인한다. 안내·체크포인트 단계는 턴 종료 판정에서도 뺀다.
+function isMeaningfulStep(record: TranscriptRecord): boolean {
+  const type = String(record.type ?? "");
+  if (!type || HIDDEN_STEP_TYPES.has(type)) return false;
+  if (type === "USER_INPUT") return userRequest(record) !== null;
+  return true;
+}
+
+// 지금 턴이 끝났으면 종료 시각을, 진행 중이면 null을 돌려준다.
+// 도구 없이 끝난 답변이나 오류가 마지막이면 끝난 것이다. 사용자가 중간에 취소하면 그런 단계 없이 멈추므로,
+// 요약 DB가 마지막 단계 이후에 유휴(IDLE)로 바뀌었는지도 본다.
+function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefined): string | null {
+  const steps = records.filter(isMeaningfulStep);
+  const last = steps.at(-1);
+  if (!last) return null;
+  const lastAt = recordTime(last);
+  if (last.type === "ERROR_MESSAGE") return lastAt;
+  if (last.type === "PLANNER_RESPONSE" && last.status === "DONE" && !hasToolCalls(last)) return lastAt;
+  if (summary && summary.status === "CASCADE_RUN_STATUS_IDLE" && !summary.notFullyIdle && summary.lastModifiedAt && lastAt
+    && Date.parse(summary.lastModifiedAt) >= Date.parse(lastAt)) return lastAt;
+  return null;
+}
+
+// transcript 레코드 하나를 공통 메시지로 바꾼다.
+function transcriptMessage(record: TranscriptRecord, index: number): HistoryMessage | null {
+  const type = String(record.type ?? "");
+  const id = typeof record.step_index === "number" ? `step-${record.step_index}` : fallbackId(`${index}:${JSON.stringify(record).slice(0, 200)}`);
+  const createdAt = recordTime(record) ?? new Date().toISOString();
+  if (type === "USER_INPUT") {
+    const request = userRequest(record);
+    return request ? { id, role: "user", kind: "text", content: request, createdAt } : null;
+  }
+  if (type === "PLANNER_RESPONSE") {
+    // 모델의 사고(thinking)는 다른 공급자처럼 본문에 넣지 않는다. 도구만 부르고 지나간 단계는 내용이 없다.
+    const content = extractContent(record.content).trim();
+    if (!content) return null;
+    const tokenUsage = plannerTokenUsage(record);
+    return { id, role: "assistant", kind: "text", content, createdAt, ...(tokenUsage ? { tokenUsage } : {}) };
+  }
+  if (type === "ERROR_MESSAGE") {
+    const content = extractContent(record.content).trim() || extractContent(record.error).trim();
+    return content ? { id, role: "system", kind: "error", content, createdAt } : null;
+  }
+  if (HIDDEN_STEP_TYPES.has(type)) return null;
+  // 나머지는 도구 단계(VIEW_FILE·RUN_COMMAND·CODE_ACTION·GENERIC 등)다.
+  const content = extractContent(record.content).trim();
+  return content ? { id, role: "tool", kind: "tool_result", content, createdAt } : null;
+}
+
+// transcript.jsonl과 요약 DB로 공통 세션을 만든다. 작업 폴더를 모르면(요약 행 없음) 채팅에 연결할 수 없어 null이다.
+function parseTranscript(file: string): HistorySession | null {
+  const location = transcriptLocation(file);
+  if (!location) return null;
+  const records = readTranscript(file);
+  if (!records) return null;
+  const summary = readSummaries(location.appDataDir).get(location.conversationId);
+  if (!summary?.cwd) return null;
+  const messages: HistoryMessage[] = [];
+  const tokenEvents: HistoryTokenEvent[] = [];
+  let model: string | null = null;
+  records.forEach((record, index) => {
+    const message = transcriptMessage(record, index);
+    if (message) messages.push(message);
+    if (record.type !== "PLANNER_RESPONSE") return;
+    if (typeof record.model === "string" && record.model) model = record.model;
+    const usage = plannerTokenUsage(record);
+    const occurredAt = recordTime(record);
+    // 도구만 부른 단계도 과금되므로 내용 유무와 상관없이 모델 호출마다 토큰 이벤트를 남긴다(#134 방식).
+    if (usage && occurredAt && typeof record.step_index === "number") {
+      upsertTokenEvent(tokenEvents, { ...usage, key: `antigravity:${location.conversationId}:${record.step_index}`, occurredAt, model: typeof record.model === "string" ? record.model : null });
+    }
+  });
+  const firstUser = messages.find((message) => message.role === "user");
+  const createdAt = recordTime(records[0]) ?? summary.lastModifiedAt ?? new Date().toISOString();
+  const updatedAt = recordTime(records.at(-1)) ?? createdAt;
+  return {
+    provider: "antigravity",
+    sessionId: location.conversationId,
+    cwd: summary.cwd,
+    title: (firstUser?.content ?? "").slice(0, 80) || summary.title || "Antigravity 대화",
+    historyFile: file,
+    createdAt,
+    updatedAt,
+    messages,
+    model,
+    turnEndedAt: turnEndedAt(records, summary),
+    tokenEvents,
+    displayTitle: summary.title || null,
+  };
+}
+
+// 화면에서 ANSI와 끝의 빈 줄을 걷어낸 줄 배열을 만든다.
+function screenLines(output: string): string[] {
+  return stripAnsi(output).replace(/\s+$/, "").split("\n").map((line) => line.replace(/\s+$/, ""));
+}
+
+// 마지막으로 내용이 있는 줄.
+function lastLine(lines: string[]): string {
+  for (let index = lines.length - 1; index >= 0; index -= 1) if (lines[index].trim()) return lines[index];
+  return "";
+}
+
+// 작업 폴더 신뢰 확인 화면("Do you trust the contents of this project?")이면 선택지 두 줄의 위치를 돌려준다.
+function trustPrompt(lines: string[]): { yes: number; no: number } | null {
+  const tail = lines.slice(-14);
+  const offset = lines.length - tail.length;
+  const yes = tail.findIndex((line) => /^\s*(?:>\s*)?Yes, I trust this folder\s*$/.test(line));
+  const no = tail.findIndex((line) => /^\s*(?:>\s*)?No, exit\s*$/.test(line));
+  if (yes < 0 || no !== yes + 1) return null;
+  if (!tail.slice(0, yes).some((line) => /Do you trust the contents of this project\?/.test(line))) return null;
+  if (!tail.slice(no).some((line) => /enter Confirm/.test(line))) return null;
+  return { yes: offset + yes, no: offset + no };
+}
+
+// agy 1.6.1의 ToolConfirmationModel.View와 choices에서 확인한 일회성 승인 쌍이다.
+// AskQuestionModel, 관리자 권한 상승, 대화 전체 허용, Auto 전환, 영구 저장은 포함하지 않는다.
+const AGY_ONCE_CHOICES = new Map([
+  ["Run this command?", "Yes, run command"],
+  ["Accept this file edit?", "Yes, accept this change"],
+  ["Allow access to this file?", "Yes, allow access"],
+  ["Allow creation of this file?", "Yes, allow creation"],
+  ["Allow calling this tool?", "Yes, allow once"],
+]);
+
+// 맨 아래 번호 메뉴를 읽는다. 긴 명령이 세션·영구 허용 항목에서 여러 줄로 접혀도 번호만 센다.
+function approvalPrompt(lines: string[]): { footer: number; options: Array<{ index: string; label: string }>; once: string | null } | null {
+  for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
+    if (!/↑\/↓ Navigate/.test(lines[footer]) || !/tab Amend|enter (?:Select|Confirm)/.test(lines[footer])) continue;
+    const options: Array<{ index: string; label: string }> = [];
+    for (let i = footer - 1; i >= Math.max(0, footer - 32); i--) {
+      const match = lines[i].match(APPROVAL_OPTION_PATTERN);
+      if (!match) continue;
+      options.unshift({ index: match[1], label: match[2] });
+      if (match[1] !== "1") continue;
+      if (options.length < 2) return null;
+      const title = lastLine(lines.slice(0, i)).trim();
+      const onceLabel = AGY_ONCE_CHOICES.get(title);
+      const numbered = options.every((option, index) => Number(option.index) === index + 1);
+      const once = numbered && options.some(({ label }) => /^No\b/.test(label))
+        ? options.find(({ label }) => label === onceLabel)?.index ?? null : null;
+      return { footer, options, once };
+    }
+    return options.length >= 2 ? { footer, options, once: null } : null;
+  }
+  return null;
+}
+
+// agy 상태줄 꼬리에 붙는 추론 강도 토큰 목록(`agy --help` 기준).
+const AGY_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
+
+// 상태줄 오른쪽 꼬리("accept-edits · Gemini 4 Neon · high", "Gemini Neon · high · ⚑ 1 needs you · alt+[ agents")에서
+// 알림·에이전트 단축키 접미사를 건너뛰고 권한 모드·모델·추론 강도를 추출한다.
+function statusTail(lines: string[]): { mode: string; model: string; effort: string } | null {
+  const chunks = lastLine(lines).trim().split(/\s{2,}/);
+  const segments = (chunks.at(-1) ?? "").split(/\s+·\s+/).map((segment) => segment.trim()).filter(Boolean);
+  if (segments.length < 2) return null;
+  let effortIndex = -1;
+  for (let index = segments.length - 1; index >= 1; index -= 1) {
+    if (AGY_EFFORTS.has(segments[index].toLowerCase())) {
+      effortIndex = index;
+      break;
+    }
+  }
+  if (effortIndex < 1) return null;
+  const effort = segments[effortIndex];
+  const model = segments[effortIndex - 1];
+  if (!model) return null;
+  const mode = effortIndex >= 2 ? segments[effortIndex - 2] : "default";
+  return { mode, model, effort };
+}
+
+export class AntigravityAdapter implements ProviderAdapter {
+  readonly id = "antigravity" as const;
+  readonly displayLabel = "Antigravity";
+  readonly collectUsage = collectAntigravityUsage;
+  readonly collectModelOptions = collectAntigravityModelOptions;
+  readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;
+  // agy는 Gemini 모델과 Claude·GPT 모델에 5시간·주간 한도를 따로 둔다(`agy usage --json` 실측).
+  readonly usageResetWindowIds = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
+  readonly usageWindowLabels = { "gemini-5h": "Gemini 5시간", "gemini-weekly": "Gemini 주간", "3p-5h": "Claude·GPT 5시간", "3p-weekly": "Claude·GPT 주간" };
+  readonly cliVersionCommand = { command: "agy", args: ["--version"] };
+  readonly cliUpdateCommand = { command: "agy", args: ["update"] };
+  readonly historyRoot = path.join(os.homedir(), ".gemini", "antigravity-cli", "brain");
+  // 구조화 조회(`agy usage --json`)가 실패해도 예외 대신 조회 불가 기록을 돌려주므로 TUI 사용량 명령은 쓰지 않는다.
+  readonly usageCommands: string[] = [];
+  // agy는 새 대화 ID를 미리 정할 수 없다(없는 ID를 주면 경고 뒤 새 대화를 연다, 실측). 첫 프롬프트로 기록을 연결한다.
+  readonly supportsNewSessionId = false;
+
+  readonly promptQuirks = {
+    // 여러 줄 bracketed paste가 한 번에 들어가는 것은 실측으로 확인했다. 반영 시간을 준 뒤 제출 여부까지 확인한다.
+    pasteSubmitDelayMs: 160,
+    verifyPromptSubmission: true,
+    // 모델 목록은 `agy models`로 만들고 변경은 `/model <ID>` 한 줄로 하므로 `/model` 메뉴를 열지 않는다.
+    modelOptionsWithoutMenu: true,
+  };
+
+  // 숨김 판정 캐시. 사람 입력이 확인된 기록은 영구히 노출로 확정하고, 아직 빈 기록만 mtime이 바뀔 때 다시 본다.
+  private readonly hiddenVerdicts = new Map<string, { mtimeMs: number; hidden: boolean }>();
+
+  // 기본 계정만 지원하므로 계정 설정 폴더는 쓰지 않는다. TODO(#195): agy에는 데이터 폴더 전용 환경변수가 없어
+  // 추가 계정은 HOME을 바꿔야 하는데, 그러면 에이전트가 실행하는 git·ssh·gh 설정까지 바뀐다. 이 문제를 풀어
+  // 계정 추가를 지원하면 configDir 기준 경로를 돌려준다.
+  historyRootFor(configDir: string | null): string {
+    return configDir ? path.join(configDir, ".gemini", "antigravity-cli", "brain") : this.historyRoot;
+  }
+
+  // CLI(`.gemini/antigravity-cli/brain`)와 데스크톱 앱(`.gemini/antigravity/brain`) 기록을 함께 발견한다.
+  historyRootsFor(configDir: string | null): string[] {
+    if (configDir) return [this.historyRootFor(configDir)];
+    const home = os.homedir();
+    return [
+      this.historyRoot,
+      path.join(home, ".gemini", "antigravity", "brain"),
+    ];
+  }
+
+  // 새 채팅과 재개는 Auto로 실행하고 읽기 전용 프로필은 Plan을 유지한다.
+  createLaunch(_cwd: string, resumeSessionId?: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
+    const args = ["--mode", profile?.sandbox === "read-only" ? "plan" : "auto"];
+    if (profile) {
+      if (profile.allowedTools.length || profile.disallowedTools.length) throw new Error("Antigravity TUI는 도구 허용·차단 project profile을 지원하지 않습니다.");
+      if (profile.approvalMode === "never") args.push("--dangerously-skip-permissions");
+      if (profile.model) args.push("--model", profile.model);
+      if (profile.reasoningEffort) args.push("--effort", profile.reasoningEffort);
+      for (const directory of profile.additionalWritePaths) args.push("--add-dir", directory);
+    }
+    if (resumeSessionId) args.push("--conversation", resumeSessionId);
+    return { command: "agy", args };
+  }
+
+  // transcript.jsonl만 대화 기록으로 받는다. 같은 폴더의 transcript_full.jsonl은 잘리지 않은 사본이라 중복이다.
+  parseHistoryFile(file: string): HistorySession | null {
+    return parseTranscript(file);
+  }
+
+  // 대화 transcript가 아닌 JSONL(brain 아래 작업 산출물 등), 다른 대화가 띄운 하위 에이전트 대화, 사람 입력이 없는
+  // 대화는 채팅 목록에 올리지 않는다.
+  isHiddenHistoryFile(file: string): boolean {
+    const location = transcriptLocation(file);
+    if (!location) return true;
+    const cached = this.hiddenVerdicts.get(file);
+    if (cached && !cached.hidden) return false;
+    let mtimeMs: number;
+    try {
+      mtimeMs = fs.statSync(file).mtimeMs;
+    } catch {
+      return true;
+    }
+    if (cached && cached.mtimeMs === mtimeMs) return cached.hidden;
+    const summary = readSummaries(location.appDataDir).get(location.conversationId);
+    const hidden = !!summary?.parentConversationId || !(readTranscript(file) ?? []).some((record) => userRequest(record) !== null);
+    this.hiddenVerdicts.set(file, { mtimeMs, hidden });
+    return hidden;
+  }
+
+  // 도구 호출 전에도 설명 답변이 남으므로 "내용 있는 답변"이 아니라 턴 종료만 완료로 인정한다(Grok과 같은 이유).
+  evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
+    const markBusy = context.newMessages.some((message) => message.role === "user" || message.role === "tool");
+    return { markBusy: markBusy && !context.isTurnEnd, clearBusy: context.isTurnEnd, notifyCompletion: context.isTurnEnd };
+  }
+
+  // 입력 대기 상태인지 판정한다. 맨 아래 줄이 "? for shortcuts"이고 입력창이 비어 있어야 한다.
+  isReady(output: string): boolean {
+    const lines = screenLines(output);
+    if (trustPrompt(lines) || approvalPrompt(lines)) return false;
+    if (!/^\s*\?\s+for shortcuts\b/.test(lastLine(lines))) return false;
+    return this.readPromptDraft(output) === "";
+  }
+
+  // 응답 생성 중인지 판정한다. 맨 아래 "esc to cancel"은 메뉴·자동완성이 떠 있을 때도 나오므로 조작 안내가 없을 때만 인정한다.
+  isBusy(output: string): boolean {
+    const lines = screenLines(output);
+    if (trustPrompt(lines) || approvalPrompt(lines)) return false;
+    const tail = lines.slice(-4);
+    if (tail.some((line) => MENU_HINT_PATTERN.test(line))) return false;
+    if (/^\s*esc to cancel\b/.test(lastLine(lines))) return true;
+    return lines.slice(-10).some((line) => SPINNER_LINE_PATTERN.test(line));
+  }
+
+  // 입력창(맨 아래 두 가로줄 사이)의 미전송 텍스트를 읽는다. 메뉴·승인처럼 입력창 구조가 아니면 null이다.
+  readPromptDraft(output: string): string | null {
+    const lines = screenLines(output);
+    if (trustPrompt(lines) || approvalPrompt(lines)) return null;
+    let end = lines.length - 1;
+    while (end >= 0 && !lines[end].trim()) end -= 1;
+    // 아래 가로줄 밑에는 상태줄 한 줄, 또는 슬래시 자동완성 후보·안내·상태줄(최대 4줄)만 온다.
+    let bottom = -1;
+    for (let index = end; index >= Math.max(0, end - 4); index -= 1) {
+      if (RULE_LINE_PATTERN.test(lines[index])) { bottom = index; break; }
+    }
+    if (bottom < 1) return null;
+    let top = -1;
+    for (let index = bottom - 1; index >= Math.max(0, bottom - 40); index -= 1) {
+      if (RULE_LINE_PATTERN.test(lines[index])) { top = index; break; }
+    }
+    if (top < 0 || top === bottom - 1) return null;
+    const box = lines.slice(top + 1, bottom);
+    const first = box[0].match(/^\s*>\s?(.*)$/);
+    if (!first) return null;
+    // 둘째 줄부터는 두 칸 들여쓰기로 이어진다(여러 줄 붙여넣기 실측).
+    return [first[1], ...box.slice(1).map((line) => line.replace(/^ {2}/, ""))].join("\n").trim();
+  }
+
+  // 사용량은 collectUsage(`agy usage --json`)로만 조회한다. TUI 화면에서는 읽지 않는다.
+  parseUsage(): Partial<UsageRecord> {
+    return { provider: "antigravity", data_status: "unavailable", error_code: "parse_failed", summary: null, used_percent: null, remaining_percent: null, reset_at: null, details_json: null };
+  }
+
+  // 폴더 신뢰와 번호 메뉴를 감지하고 명시적인 실행 승인만 자동 처리 대상으로 표시한다.
+  detectApproval(output: string): ApprovalHint | null {
+    const lines = screenLines(output);
+    const trust = trustPrompt(lines);
+    if (trust) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trust.yes - 8), trust.no + 1).join("\n").trim() };
+    const approval = approvalPrompt(lines);
+    if (!approval) return null;
+    const start = lines.slice(0, approval.footer).map((line, index) => /Requesting permission for:/.test(line) ? index : -1).filter((index) => index >= 0).at(-1);
+    const summary = lines.slice(start ?? Math.max(0, approval.footer - 12), approval.footer).join("\n").trim();
+    const executionPermission = approval.once !== null;
+    return { requestType: "tool_permission_prompt", summary, executionPermission };
+  }
+
+  // 선택지 번호가 상황마다 달라질 수 있어 고정 매핑을 두지 않는다. 실제 판정은 resolveApprovalInput이 화면을 보고 한다.
+  approvalInput(): string {
+    return "";
+  }
+
+  // 지금 화면의 선택지를 보고 보낼 키를 정한다. 확신할 수 없으면 null이라 아무 키도 보내지 않는다.
+  resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
+    const lines = screenLines(output);
+    if (requestType === "trust_directory") {
+      const trust = trustPrompt(lines);
+      if (!trust) return null;
+      const yesSelected = /^\s*>/.test(lines[trust.yes]);
+      const noSelected = /^\s*>/.test(lines[trust.no]);
+      // 번호 없는 메뉴라 커서 위치를 보고 Enter 또는 아래 화살표+Enter를 보낸다(전송부가 tmux 키로 바꾼다).
+      // 위 화살표는 전송부가 지원하지 않으므로 커서가 "No"에 가 있는데 수락하는 경우는 추측하지 않고 보내지 않는다.
+      if (decision === "decline" || decision === "cancel") return noSelected ? "\r" : yesSelected ? "\u001b[B\r" : null;
+      return yesSelected ? "\r" : null;
+    }
+    const approval = approvalPrompt(lines);
+    if (!approval) return null;
+    // 숫자 키 하나로 즉시 선택된다(실측). Enter를 붙이면 다음 화면에 빈 Enter가 들어가므로 붙이지 않는다.
+    const find = (predicate: (label: string) => boolean): string | null => approval.options.find((option) => predicate(option.label))?.index ?? null;
+    if (decision === "decline" || decision === "cancel") return find((label) => /^No\b/i.test(label));
+    const once = approval.once ?? find((label) => /^Yes\b/i.test(label) && !/always/i.test(label));
+    // "settings.json에 영구 저장" 선택지는 이번 대화 범위를 넘으므로 세션 승인에 매핑하지 않는다.
+    if (decision === "acceptForSession") return find((label) => /always allow in this conversation/i.test(label)) ?? once;
+    return once;
+  }
+
+  // 상태줄 꼬리에서 현재 모델 이름을 읽는다(작업 중 상태줄에는 없을 수 있다).
+  detectModel(output: string): string | null {
+    return statusTail(screenLines(output))?.model ?? null;
+  }
+
+  // 상태줄 꼬리에서 권한 모드를 읽는다. 기본 모드는 아무 표시가 없다(accept-edits·plan·auto만 표시, 실측).
+  detectPermissionMode(output: string): string | null {
+    return statusTail(screenLines(output))?.mode ?? null;
+  }
+
+  // `/model <모델 ID>`로 모델을 바꾼다. 추론 강도가 ID에 포함돼 있어 강도만 따로 보내지 않는다(실측: "Model set to …").
+  async applyModelSelection(io: TmuxIO, _modelIndex: number, _effortId: string | null, modelId?: string | null): Promise<void> {
+    if (!modelId) return;
+    io.sendText(`/model ${modelId}`);
+    await io.wait(150);
+    io.sendEnter();
+  }
+
+  // `agy models` 조회가 실패했을 때의 대비값. 화면의 현재 모델만 알려 준다.
+  parseModelOptions(output: string): ModelOptions {
+    const tail = statusTail(screenLines(output));
+    return { provider: "antigravity", currentModel: tail?.model ?? null, currentEffort: tail?.effort ?? null, models: [], efforts: [] };
+  }
+}

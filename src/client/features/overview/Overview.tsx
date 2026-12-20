@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { createClientUuid } from "../../lib/client-uuid";
 import { bytes, formatUsageResetAt, usageErrorLabel, usageResetCredits, usageWindows } from "../../lib/format";
 import { compactTokenCount } from "../../lib/token-usage";
 import type { Json } from "../../types";
@@ -156,8 +155,7 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
 }
 
 // 사용량과 호스트 자원 요약을 대시보드 카드로 표시한다.
-export function Overview({ user, deploymentSecurity, providers, providerCapabilities, providerCanaries, providerUpdates, providerRollouts, providerRolloutConfigured, usage, system, runtime, refresh }: Json): React.ReactElement {
-  const canRunTests = user?.role === "admin" || user?.access_scope === "test_only";
+export function Overview({ user, deploymentSecurity, providers, providerCapabilities, usage, system, runtime, refresh }: Json): React.ReactElement {
   // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
   // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
   async function refreshUsage(provider: string): Promise<void> {
@@ -180,105 +178,42 @@ export function Overview({ user, deploymentSecurity, providers, providerCapabili
       setRestartingUsageMonitor(null);
     }
   }
-  const [redeemingResetCredit, setRedeemingResetCredit] = useState(false);
+  const [redeemingResetCreditKey, setRedeemingResetCreditKey] = useState<string | null>(null);
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
-  const [rollingBackProvider, setRollingBackProvider] = useState<string | null>(null);
-  const [changingRolloutProvider, setChangingRolloutProvider] = useState<string | null>(null);
-  const [runningCanary, setRunningCanary] = useState<string | null>(null);
-  const [candidateVersions, setCandidateVersions] = useState<Record<string, string>>({});
-  async function runProviderCanary(provider: string): Promise<void> {
-    const candidateVersion = candidateVersions[provider]?.trim();
-    if (!candidateVersion) {
-      window.alert("테스트할 후보 CLI 버전을 입력하세요.");
-      return;
-    }
-    setRunningCanary(provider);
-    try {
-      await api(`/providers/${provider}/canaries`, {
-        method: "POST",
-        headers: { "Idempotency-Key": createClientUuid() },
-        body: JSON.stringify({ candidateVersion }),
-      });
-      await refresh();
-    } catch (error: any) {
-      window.alert(error?.message || `${providerLabel(provider)} CLI canary 실행에 실패했습니다.`);
-    } finally {
-      setRunningCanary(null);
-    }
-  }
-  // 확인창 뒤 Codex 맨 위 Full reset 초기화권 하나를 사용하고 대시보드 데이터를 다시 읽는다.
+  // 확인창 뒤 Codex·Claude 초기화권 하나를 사용하고 대시보드 데이터를 다시 읽는다.
   async function redeemResetCredit(record: Json): Promise<void> {
     const credits = usageResetCredits(record);
     if (!credits || credits.availableCount < 1) return;
+    const label = providerLabel(record.provider);
     const expiry = credits.expiresAt ? `\n기한: ${formatUsageResetAt(credits.expiresAt)}` : "";
-    if (!window.confirm(`맨 위 Full reset 초기화권 1개를 사용해 현재 Codex 사용량을 초기화할까요?${expiry}\n\n사용한 초기화권은 되돌릴 수 없습니다.`)) return;
-    setRedeemingResetCredit(true);
+    if (!window.confirm(`초기화권 1개를 사용해 현재 ${label} 사용량을 초기화할까요?${expiry}\n\n사용한 초기화권은 되돌릴 수 없습니다.`)) return;
+    const key = `${record.provider}:${record.account_id}`;
+    setRedeemingResetCreditKey(key);
     try {
-      await api("/usage/codex/reset-credit/redeem", { method: "POST", body: JSON.stringify({ accountId: record.account_id }) });
+      await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id }) });
       await refresh();
-      window.alert("Codex 초기화권을 사용했습니다.");
+      window.alert(`${label} 초기화권을 사용했습니다.`);
     } catch (error: any) {
-      window.alert(error?.message || "Codex 초기화권 사용에 실패했습니다.");
+      window.alert(error?.message || `${label} 초기화권 사용에 실패했습니다.`);
     } finally {
-      setRedeemingResetCredit(false);
+      setRedeemingResetCreditKey(null);
     }
   }
-  // 설치 업데이트는 해당 공급자의 실행 중 작업까지 재시작하므로 명시적으로 확인한 뒤 한 번만 보낸다.
-  async function updateProviderCli(provider: string, canaryRunId: string, rolloutRunId?: string): Promise<void> {
+  // 확인창 뒤 공급자 공식 업데이트를 바로 실행한다(#199). 실행 중인 채팅은 끊지 않고 새로 시작하는 채팅부터 새 버전을 쓴다.
+  async function updateProviderCli(provider: string): Promise<void> {
     const label = providerLabel(provider);
-    if (!window.confirm(`${label} CLI를 최신 버전으로 업데이트할까요?\n\n업데이트가 끝나면 ${label}의 실행 중인 모든 채팅과 모델·사용량 조회 터미널이 재시작됩니다. 진행 중인 응답은 중단될 수 있습니다.`)) return;
+    if (!window.confirm(`${label} CLI를 최신 버전으로 업데이트할까요?\n\n실행 중인 채팅은 끊지 않습니다. 새로 시작하거나 다시 시작하는 채팅부터 새 버전을 씁니다.`)) return;
     setUpdatingProvider(provider);
     try {
-      const result = await api(`/providers/${provider}/update`, { method: "POST", headers: { "Idempotency-Key": createClientUuid() }, body: JSON.stringify({ canaryRunId, ...(rolloutRunId ? { rolloutRunId } : {}) }) });
+      const result = await api(`/providers/${provider}/update`, { method: "POST" });
       await refresh();
-      if (result.failures?.length || result.warnings?.length) {
-        const details = [
-          ...(result.warnings || []),
-          ...(result.failures || []).map((item: Json) => `#${item.chatId}: ${item.error}`),
-        ].join("\n");
-        window.alert(`${label} CLI 업데이트는 완료됐지만 확인할 항목이 있습니다.\n\n${details}`);
-      } else {
-        window.alert(`${label} CLI 업데이트와 터미널 재시작이 완료되었습니다.\n${result.previousVersion || "이전 버전 미상"} → ${result.currentVersion}`);
-      }
+      const versions = `${result.previousVersion || "이전 버전 미상"} → ${result.currentVersion || "확인 필요"}`;
+      const warnings = (result.warnings || []).length ? `\n\n확인할 항목:\n${result.warnings.join("\n")}` : "";
+      window.alert(`${label} CLI 업데이트를 마쳤습니다.\n${versions}${warnings}`);
     } catch (error: any) {
       window.alert(error?.message || `${label} CLI 업데이트에 실패했습니다.`);
     } finally {
       setUpdatingProvider(null);
-    }
-  }
-  async function startProviderRollout(provider: string, canaryRunId: string): Promise<void> {
-    setChangingRolloutProvider(provider);
-    try {
-      await api(`/providers/${provider}/rollouts`, { method: "POST", headers: { "Idempotency-Key": createClientUuid() }, body: JSON.stringify({ canaryRunId, maxNewChats: 1 }) });
-      await refresh();
-      window.alert("단계 rollout을 시작했습니다. 다음 신규 채팅 1개가 후보 CLI로 실행됩니다.");
-    } catch (error: any) {
-      window.alert(error?.message || "단계 rollout 시작에 실패했습니다.");
-    } finally { setChangingRolloutProvider(null); }
-  }
-  async function haltProviderRollout(provider: string, runId: string): Promise<void> {
-    if (!window.confirm("단계 rollout을 중단할까요? 후보 채팅을 다시 시작하면 기존 CLI로 돌아갑니다.")) return;
-    setChangingRolloutProvider(provider);
-    try {
-      await api(`/providers/${provider}/rollouts/${runId}/halt`, { method: "POST" });
-      await refresh();
-    } catch (error: any) {
-      window.alert(error?.message || "단계 rollout 중단에 실패했습니다.");
-    } finally { setChangingRolloutProvider(null); }
-  }
-  async function rollbackProviderCli(provider: string, runId: string): Promise<void> {
-    const label = providerLabel(provider);
-    if (!window.confirm(`${label} CLI를 업데이트 전 버전으로 롤백할까요?\n\n검증된 백업만 복원하며 ${label}의 실행 중 채팅과 조회 터미널이 재시작됩니다.`)) return;
-    setRollingBackProvider(provider);
-    try {
-      const result = await api(`/providers/${provider}/updates/${runId}/rollback`, { method: "POST", headers: { "Idempotency-Key": createClientUuid() } });
-      await refresh();
-      window.alert(`${label} CLI 롤백이 완료되었습니다.\n복원 버전: ${result.restoredVersion || "확인 필요"}`);
-    } catch (error: any) {
-      await refresh();
-      window.alert(error?.message || `${label} CLI 롤백에 실패했습니다.`);
-    } finally {
-      setRollingBackProvider(null);
     }
   }
   // 사용량 파싱이 이상하거나 실패했을 때 숫자만으로는 원인을 알기 어려워, 파서에 실제로 넘어간
@@ -398,7 +333,7 @@ export function Overview({ user, deploymentSecurity, providers, providerCapabili
           <div><strong title={window.label || undefined}>{usageWindowLabel(item.provider, window)}</strong><span>{window.resetAt ? `초기화 ${formatUsageResetAt(window.resetAt)}` : ""}</span></div>
           <div className="meter"><i style={{ width: `${window.usedPercent || 0}%` }} /></div><b>{window.usedPercent}%</b>
         </div>)}
-        {item.provider === "codex" && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCredit} onRedeem={() => void redeemResetCredit(item)} />}
+        {(item.provider === "codex" || item.provider === "claude") && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === `${item.provider}:${item.account_id}`} onRedeem={() => void redeemResetCredit(item)} />}
         {!usageWindows(item).length && !item.error_code && <p className="muted">조회 중</p>}
         {item.provider in snapshots && (snapshots[item.provider]
           ? <div className="usage-snapshot">
@@ -414,44 +349,13 @@ export function Overview({ user, deploymentSecurity, providers, providerCapabili
       <article className="card"><div className="card-top">런타임</div><div className="small-list runtime-list">
         {Object.entries(runtime || {}).map(([name, value]) => {
           const provider = providerList.find((item: Json) => item.id === name);
-          const latestCanary = (providerCanaries || []).find((item: Json) => item.run?.provider === name);
-          const latestUpdate = (providerUpdates || []).find((item: Json) => item.provider === name);
-          const latestRollout = (providerRollouts || []).find((item: Json) => item.provider === name);
-          const canaryReady = latestCanary?.run?.state === "passed" && latestCanary?.run?.currentVersion === value;
-          const rolloutReady = !providerRolloutConfigured || (latestRollout?.state === "active" && latestRollout.assignedCount >= latestRollout.maxNewChats && latestRollout.errorCount === 0);
-          const canUpdate = canaryReady && rolloutReady;
-          const canRollback = ["applied", "rollback_required", "rollback_failed"].includes(String(latestUpdate?.state || ""));
-          return <span key={name}><span><b>{name}</b> {String(value || "없음")}{latestUpdate && <small> · update {latestUpdate.state}</small>}{latestRollout && <small> · rollout {latestRollout.state} {latestRollout.assignedCount}/{latestRollout.maxNewChats} · 오류 {latestRollout.errorCount}</small>}</span>{user?.role === "admin" && provider?.supportsCliUpdate && <span className="runtime-actions">
-            {providerRolloutConfigured && canaryReady && latestRollout?.state !== "active" && <button type="button" disabled={changingRolloutProvider !== null} onClick={() => void startProviderRollout(name, latestCanary.run.id)}>{changingRolloutProvider === name ? "준비 중…" : "단계 시작"}</button>}
-            {providerRolloutConfigured && latestRollout?.state === "active" && <button type="button" disabled={changingRolloutProvider !== null} onClick={() => void haltProviderRollout(name, latestRollout.id)}>단계 중단</button>}
-            <button type="button" disabled={updatingProvider !== null || rollingBackProvider !== null || !canUpdate} title={canUpdate ? "통과한 canary 후보를 적용합니다." : "현재 버전 canary와 오류 없는 단계 rollout이 필요합니다."} onClick={() => void updateProviderCli(name, latestCanary.run.id, providerRolloutConfigured ? latestRollout?.id : undefined)}>{updatingProvider === name ? "업데이트 중…" : providerRolloutConfigured ? "전체 적용" : "업데이트"}</button>
-            {canRollback && <button type="button" className="danger" disabled={updatingProvider !== null || rollingBackProvider !== null} onClick={() => void rollbackProviderCli(name, latestUpdate.id)}>{rollingBackProvider === name ? "롤백 중…" : "롤백"}</button>}
+          return <span key={name}><span><b>{name}</b> {String(value || "없음")}</span>{user?.role === "admin" && provider?.supportsCliUpdate && <span className="runtime-actions">
+            <button type="button" disabled={updatingProvider !== null} title="공식 업데이트 명령을 실행합니다. 실행 중인 채팅은 끊지 않습니다." onClick={() => void updateProviderCli(name)}>{updatingProvider === name ? "업데이트 중…" : "업데이트"}</button>
           </span>}</span>;
         })}
         {(providerCapabilities || []).map((capability: Json) => <span key={`capability:${capability.provider}`} title={(capability.fallbackReasons || []).join(", ")}>
-          <span><b>{capability.provider} 경로</b> {capability.structuredSession ? "구조화 세션" : "Hook·JSONL + TUI 폴백"}</span>
+          <span><b>{capability.provider} 경로</b> {capability.structuredSession ? "구조화 세션" : (capability.evidencePriority || []).includes("hook") ? "Hook·JSONL + TUI 폴백" : "JSONL + TUI 폴백"}</span>
         </span>)}
-        {canRunTests && providerList.filter((provider: Json) => provider.supportsCliUpdate).map((provider: Json) => {
-          const latestCanary = (providerCanaries || []).find((item: Json) => item.run?.provider === provider.id);
-          const state = latestCanary?.run?.state;
-          const stateLabel = state === "passed" ? "통과" : state === "failed" ? "실패" : state === "blocked" ? "확인 필요" : "미실행";
-          const diffCount = Array.isArray(latestCanary?.run?.capabilityDiff) ? latestCanary.run.capabilityDiff.length : 0;
-          const canarySteps = Array.isArray(latestCanary?.steps) ? latestCanary.steps as Json[] : [];
-          const passedSteps = canarySteps.filter((step: Json) => step.state === "passed").length;
-          const maxStepDuration = canarySteps.reduce((maximum: number, step: Json) => Math.max(maximum, Number(step.durationMs) || 0), 0);
-          return <div className="runtime-canary" key={`canary:${provider.id}`}>
-            <div className="runtime-canary-head"><span><b>{provider.label} canary</b> <i className={`canary-state ${state || "none"}`}>{stateLabel}</i></span>
-              {latestCanary?.run && <small>{latestCanary.run.currentVersion || "현재 미상"} → {latestCanary.run.candidateVersion} · capability 변경 {diffCount}개</small>}
-            </div>
-            <div className="runtime-canary-controls">
-              <input aria-label={`${provider.label} 후보 CLI 버전`} value={candidateVersions[provider.id] || ""} placeholder="후보 버전" onChange={(event) => setCandidateVersions((current) => ({ ...current, [provider.id]: event.target.value }))} />
-              <button type="button" disabled={runningCanary !== null} onClick={() => void runProviderCanary(provider.id)}>{runningCanary === provider.id ? "canary 실행 중…" : "canary 실행"}</button>
-            </div>
-            {!!canarySteps.length && <details className="canary-evidence"><summary>단계 증거 {passedSteps}/{canarySteps.length} · 최대 {maxStepDuration}ms</summary><div>
-              {canarySteps.map((step: Json) => <span key={`${provider.id}:${step.ordinal}`}><b>{step.name}</b> {step.state} · {Number(step.durationMs) || 0}ms{step.evidence?.code ? ` · ${step.evidence.code}` : ""}</span>)}
-            </div></details>}
-          </div>;
-        })}
       </div></article>
     </div>
     <TokenUsageAnalytics />

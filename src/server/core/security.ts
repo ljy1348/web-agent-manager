@@ -58,17 +58,40 @@ export function parseCookies(header: string | undefined): Record<string, string>
   }));
 }
 
+// Windows Rust/Win32 API가 반환하는 verbatim 접두사(`\\?\C:\...`, `\\?\UNC\host\share`)를 일반 경로로 정규화한다.
+export function stripWindowsVerbatimPrefix(value: string): string {
+  if (/^\\\\\?\\UNC\\/i.test(value)) return `\\\\${value.slice(8)}`;
+  if (/^\\\\\?\\[A-Za-z]:[\\/]/.test(value)) return value.slice(4);
+  return value;
+}
+
+// OS가 지원하는 경우 실제 경로의 대소문자까지 정규화한다(Windows 드라이브·폴더 대소문자 통일).
+export function canonicalPath(target: string): string {
+  const cleaned = stripWindowsVerbatimPrefix(target);
+  const realpath = typeof fs.realpathSync.native === "function" ? fs.realpathSync.native : fs.realpathSync;
+  return stripWindowsVerbatimPrefix(realpath(cleaned));
+}
+
 // 대상 경로가 허용된 루트 내부인지 실제 경로 기준으로 검증한다.
+// 실제 경로가 허용 루트(실제 경로) 안인지 판단한다. 파일시스템 루트("/", Windows의 "C:\\")는 이미 구분자로
+// 끝나므로 구분자를 덧붙이지 않는다 — 예전 비교("/"만 루트로 인정)는 Windows에서 모든 경로를 거부했다(#142).
+export function isInsideRoot(candidate: string, actualRoot: string, pathApi: typeof path = path): boolean {
+  const cleanCandidate = stripWindowsVerbatimPrefix(candidate);
+  const cleanRoot = stripWindowsVerbatimPrefix(actualRoot);
+  const caseInsensitive = pathApi.sep === "\\";
+  const left = caseInsensitive ? cleanCandidate.toLowerCase() : cleanCandidate;
+  const right = caseInsensitive ? cleanRoot.toLowerCase() : cleanRoot;
+  if (pathApi.parse(cleanRoot).root === cleanRoot) return left.startsWith(right);
+  return left === right || left.startsWith(`${right}${pathApi.sep}`);
+}
+
 export function assertAllowedPath(target: string, allowedRoots: string[], mustExist = true): string {
-  const resolved = path.resolve(target);
+  const resolved = path.resolve(stripWindowsVerbatimPrefix(target));
   const candidate = mustExist
-    ? fs.realpathSync(resolved)
-    : path.join(fs.realpathSync(path.dirname(resolved)), path.basename(resolved));
+    ? canonicalPath(resolved)
+    : path.join(canonicalPath(path.dirname(resolved)), path.basename(resolved));
   const allowed = allowedRoots.some((root) => {
-    const actualRoot = fs.realpathSync(root);
-    // 루트("/")는 그 자체로 전체 파일시스템을 의미하므로 sep를 덧붙이면("//") 일반 경로와 절대 안 맞는다.
-    if (actualRoot === path.sep) return true;
-    return candidate === actualRoot || candidate.startsWith(`${actualRoot}${path.sep}`);
+    return isInsideRoot(candidate, canonicalPath(root));
   });
   if (!allowed) throw new Error("허용된 프로젝트 경로를 벗어났습니다.");
   return candidate;

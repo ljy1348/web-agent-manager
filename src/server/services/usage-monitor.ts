@@ -9,13 +9,18 @@ import type { ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountRecord, Provider, UsageRecord, UsageWindow } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import type { AgentAccountService } from "./agent-accounts";
+import { disabledProviders } from "./provider-preferences";
 import { TerminalScreen } from "./terminal-screen";
 import { todayResetTime } from "../providers/usage-utils";
 import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import type { UsageResetNotifier } from "./usage-reset-notifier";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
-import { consumeCodexResetCredit, readCodexResetCredits, type CodexResetCredits, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
+import { consumeCodexResetCredit, readCodexResetCredits, type CodexResetCredits, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
+import { consumeClaudeResetCredit } from "../providers/claude-usage-collector";
+import { killProcessTree, resolveExecutableCommand, resolvePtyCommand } from "../core/windows-command";
+import { findExecutable } from "./agent-integration";
+import { resolveTerminalExecutable } from "./direct-terminal";
 import { CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, USAGE_KEEPALIVE_COOLDOWN_MS, usageKeepaliveHasRemainingAttempts, usageKeepaliveMinimumResponseChars, usageKeepalivePrompt } from "../../shared/usage-keepalive";
 
 const usageLog = createLogger("usage-check");
@@ -31,6 +36,12 @@ const SESSION_WINDOW_HOURS = 5;
 // Codex app-server direct 경로는 매 1분 조회마다 초기화권을 함께 받는다. 이 간격은 direct API가
 // 실패했을 때만 여는 무거운 `/usage` PTY 상세 메뉴의 상한이다.
 const USAGE_DETAILS_INTERVAL_MS = 60 * 60_000;
+// Codex 초기화권은 쓰지 않으면 만료로 사라지므로 가장 이른 만료 30분 전에 자동으로 사용한다(#167).
+// 실제 사용 직전 실시간 목록으로 다시 확인할 때는 타이머 지연을 감안해 30초 여유를 더 준다.
+export const RESET_CREDIT_AUTO_REDEEM_LEAD_MS = 30 * 60_000;
+const RESET_CREDIT_AUTO_REDEEM_SLACK_MS = 30_000;
+// setTimeout은 약 24.8일을 넘기면 즉시 실행되므로, 그보다 먼 만료는 이후 사용량 갱신 때 다시 잡는다.
+const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 // 조회 전용 PTY를 오래 켜두면 Claude CLI가 /usage 요청에 프로세스 시작 시점의 캐시를 간헐적으로
 // 그대로 돌려준다(실측 #52: 16시간 된 PTY가 최신값 "2pm 13%"와 시작 당시 값 "6pm 89%"를 매분
@@ -122,12 +133,15 @@ export async function runCodexKeepaliveExec(options: {
   const isolatedDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-codex-keepalive-"));
   try {
     const output = await new Promise<string>((resolve, reject) => {
-      const child = execFile(options.command, codexKeepaliveExecArgs(isolatedDirectory, options.prompt), {
+      const resolved = resolveExecutableCommand(options.command, codexKeepaliveExecArgs(isolatedDirectory, options.prompt), findExecutable);
+      const child = execFile(resolved.command, resolved.args, {
         cwd: isolatedDirectory,
         env: options.env,
         encoding: "utf8",
         timeout: CODEX_KEEPALIVE_EXEC_TIMEOUT_MS,
         maxBuffer: CODEX_KEEPALIVE_EXEC_MAX_BUFFER_BYTES,
+        windowsVerbatimArguments: resolved.verbatim,
+        windowsHide: true,
       }, (error, stdout, stderr) => {
         if (error) {
           const detail = stderr.trim().split("\n").slice(-1)[0];
@@ -513,6 +527,9 @@ interface MonitorState {
   // 파싱에 실제로 넘긴 원본 화면 텍스트를 매 조회마다 남겨, 파싱이 왜 실패·이상하게 됐는지 웹에서
   // 직접 확인할 수 있게 한다("숫자만 보지 말고 실제 CLI 화면을 보고 싶다"는 실사용 요청으로 추가함).
   lastSnapshot?: { text: string; capturedAt: string };
+  // 초기화권 만료 임박 자동 사용 타이머와 그 타이머가 기준으로 삼은 만료 시각(같은 기한이면 다시 잡지 않음).
+  resetCreditAutoTimer?: NodeJS.Timeout;
+  resetCreditAutoExpiresAt?: string;
 }
 
 type UsageCollectionSource = "direct" | "pty";
@@ -684,6 +701,8 @@ export class UsageMonitor {
   private readonly adapters: ProviderAdapter[];
   private readonly resetCreditRedemptions = new Set<string>();
   private runCodexKeepalive = runCodexKeepaliveExec;
+  private consumeResetCredit = consumeCodexResetCredit;
+  private consumeClaudeResetCredit = consumeClaudeResetCredit;
   private stopping = false;
 
   constructor(
@@ -734,6 +753,12 @@ export class UsageMonitor {
     this.realtime.broadcast("usage_updated", { provider: null });
   }
 
+  // 공급자 사용 여부가 바뀌면 조회 대상을 다시 계산하고, 열린 화면이 CLI 인증 안내를 다시 읽게 알린다(#194).
+  applyProviderPreferenceChange(): void {
+    this.applyScopeChange();
+    this.realtime.broadcast("cli_auth_changed", { provider: null, accountId: null, exitCode: null });
+  }
+
   // 한 모니터의 PTY와 예약 작업을 정리한다.
   private disposeMonitor(monitor: MonitorState): void {
     if (monitor.timer) clearInterval(monitor.timer);
@@ -741,6 +766,9 @@ export class UsageMonitor {
     if (monitor.retryTimer) clearTimeout(monitor.retryTimer);
     if (monitor.keepaliveTimer) clearTimeout(monitor.keepaliveTimer);
     if (monitor.keepaliveVerificationTimer) clearTimeout(monitor.keepaliveVerificationTimer);
+    if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
+    monitor.resetCreditAutoTimer = undefined;
+    monitor.resetCreditAutoExpiresAt = undefined;
     if (monitor.terminal) {
       monitor.recycling = true;
       monitor.terminal.kill();
@@ -758,15 +786,18 @@ export class UsageMonitor {
     }
   }
 
-  // 계정별 사용량 상태에 마지막 최소 단답 전송 기록을 합쳐 반환한다.
+  // 계정별 사용량 상태에 마지막 최소 단답 전송 기록을 합쳐 반환한다. 관리자가 끈 공급자는 빼서
+  // 정리 도중 남은 행이 있어도 사용량 카드·앱 위젯에 나타나지 않게 한다(#194).
   list(): UsageRecord[] {
-    return this.database.prepare(`
+    const disabled = disabledProviders(this.database);
+    const rows = this.database.prepare(`
       SELECT usage_status.*, usage_keepalive_prompts.sent_at AS keepalive_sent_at,
         usage_keepalive_prompts.reason AS keepalive_reason
       FROM usage_status
       LEFT JOIN usage_keepalive_prompts USING(provider, account_id)
       ORDER BY usage_status.provider, usage_status.account_id
     `).all() as UsageRecord[];
+    return rows.filter((row) => !disabled.has(row.provider));
   }
 
   // 가장 최근 사용량 조회 때 파서에 실제로 넘어간 원본 화면 텍스트를 반환한다(터미널 스냅샷 보기용).
@@ -806,13 +837,14 @@ export class UsageMonitor {
     return targets.length;
   }
 
-  // 저장값과 공식 app-server를 모두 확인한 뒤 Codex 초기화권 맨 위 항목 하나를 사용한다.
-  async redeemResetCredit(provider: Provider, accountId?: number): Promise<CodexResetCreditConsumeResult> {
-    if (provider !== "codex") throw new Error("Codex만 초기화권 사용을 지원합니다.");
+  // 저장값과 공급자 공식 API를 모두 확인한 뒤 Codex·Claude 초기화권 하나(기본 맨 위, 옵션에 따라 만료 임박 항목)를 사용한다.
+  async redeemResetCredit(provider: Provider, accountId?: number, options?: CodexResetCreditConsumeOptions): Promise<CodexResetCreditConsumeResult> {
+    if (provider !== "codex" && provider !== "claude") throw new Error("Codex와 Claude만 초기화권 사용을 지원합니다.");
+    const label = provider === "claude" ? "Claude" : "Codex";
     const monitor = this.findMonitor(provider, accountId);
-    if (!monitor) throw new Error("Codex 사용량 조회 계정을 찾을 수 없습니다.");
+    if (!monitor) throw new Error(`${label} 사용량 조회 계정을 찾을 수 없습니다.`);
     const key = monitorKey(provider, monitor.account.id);
-    if (this.resetCreditRedemptions.has(key)) throw new Error("Codex 초기화권을 이미 사용 중입니다.");
+    if (this.resetCreditRedemptions.has(key)) throw new Error(`${label} 초기화권을 이미 사용 중입니다.`);
     const row = this.database.prepare("SELECT details_json FROM usage_status WHERE provider = ? AND account_id = ?")
       .get(provider, monitor.account.id) as { details_json: string | null } | undefined;
     let stored: CodexResetCredits | null = null;
@@ -821,13 +853,16 @@ export class UsageMonitor {
     } catch {
       stored = null;
     }
-    if (!stored || stored.availableCount < 1) throw new Error("대시보드에 사용 가능한 Codex 초기화권이 없습니다.");
+    if (!stored || stored.availableCount < 1) throw new Error(`대시보드에 사용 가능한 ${label} 초기화권이 없습니다.`);
     this.resetCreditRedemptions.add(key);
     try {
-      const result = await consumeCodexResetCredit(this.accounts.environment(monitor.account));
+      const environment = this.accounts.environment(monitor.account);
+      const result = provider === "claude"
+        ? await this.consumeClaudeResetCredit(environment, undefined, options)
+        : await this.consumeResetCredit(environment, undefined, options);
       if (result.outcome === "nothingToReset") throw new Error("현재 사용량은 초기화가 필요하지 않습니다.");
-      if (result.outcome === "noCredit") throw new Error("사용 가능한 Codex 초기화권이 없습니다.");
-      if (result.outcome !== "reset" && result.outcome !== "alreadyRedeemed") throw new Error("Codex 초기화권을 사용하지 못했습니다.");
+      if (result.outcome === "noCredit") throw new Error(`사용 가능한 ${label} 초기화권이 없습니다.`);
+      if (result.outcome !== "reset" && result.outcome !== "alreadyRedeemed") throw new Error(`${label} 초기화권을 사용하지 못했습니다.`);
       const current = result.after && result.after.availableCount < result.before.availableCount
         ? result.after
         : { availableCount: Math.max(0, result.before.availableCount - 1), expiresAt: null };
@@ -839,6 +874,60 @@ export class UsageMonitor {
       return { ...result, after: current };
     } finally {
       this.resetCreditRedemptions.delete(key);
+    }
+  }
+
+  // 저장된 가장 이른 초기화권 만료 30분 전에 자동 사용 타이머를 잡는다. 초기화권이 없거나 기한을
+  // 모르면 타이머를 지우고, 이미 같은 기한으로 잡혀 있으면 그대로 둔다.
+  private scheduleResetCreditAutoRedeem(monitor: MonitorState, detailsJson: string | null | undefined): void {
+    let credits: CodexResetCredits | null = null;
+    try {
+      credits = detailsJson ? storedCodexResetCredits(JSON.parse(detailsJson) as Record<string, unknown>) : null;
+    } catch {
+      credits = null;
+    }
+    const expiresAt = credits && credits.availableCount > 0 ? credits.expiresAt : null;
+    const expiresAtMs = expiresAt ? Date.parse(expiresAt) : Number.NaN;
+    if (!expiresAt || !Number.isFinite(expiresAtMs) || expiresAtMs <= Date.now()) {
+      if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
+      monitor.resetCreditAutoTimer = undefined;
+      monitor.resetCreditAutoExpiresAt = undefined;
+      return;
+    }
+    if (monitor.resetCreditAutoTimer && monitor.resetCreditAutoExpiresAt === expiresAt) return;
+    if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
+    monitor.resetCreditAutoTimer = undefined;
+    monitor.resetCreditAutoExpiresAt = undefined;
+    const delay = Math.max(0, expiresAtMs - RESET_CREDIT_AUTO_REDEEM_LEAD_MS - Date.now());
+    if (delay > MAX_TIMER_DELAY_MS) return;
+    monitor.resetCreditAutoExpiresAt = expiresAt;
+    monitor.resetCreditAutoTimer = setTimeout(() => {
+      monitor.resetCreditAutoTimer = undefined;
+      monitor.resetCreditAutoExpiresAt = undefined;
+      void this.autoRedeemResetCredit(monitor, expiresAt);
+    }, delay);
+    monitor.resetCreditAutoTimer.unref();
+  }
+
+  // 만료 임박 초기화권을 자동으로 사용하고 결과를 알린다. 실시간 목록에서 정말 곧 만료되는 항목만 쓴다.
+  private async autoRedeemResetCredit(monitor: MonitorState, expiresAt: string): Promise<void> {
+    if (this.stopping) return;
+    const provider = monitor.adapter.id;
+    if (provider !== "codex" && provider !== "claude") return;
+    const label = provider === "claude" ? "Claude" : "Codex";
+    const expiringBefore = new Date(Date.now() + RESET_CREDIT_AUTO_REDEEM_LEAD_MS + RESET_CREDIT_AUTO_REDEEM_SLACK_MS);
+    const eventId = `${provider}-reset-credit-auto:${monitor.account.id}:${expiresAt}`;
+    const title = `${label} 초기화권 자동 사용`;
+    try {
+      const result = await this.redeemResetCredit(provider, monitor.account.id, { expiringBefore });
+      usageLog.info("reset-credit-auto-redeemed", { provider, accountId: monitor.account.id, expiresAt, outcome: result.outcome });
+      const body = `만료(${expiresAt}) 30분 전이라 ${label} 초기화권을 자동으로 사용했습니다. 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
+      void this.notifications?.notify(eventId, `${provider}_reset_credit_auto_redeemed`, body, { title });
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      usageLog.warn("reset-credit-auto-redeem-failed", { provider, accountId: monitor.account.id, expiresAt, reason });
+      const body = `만료(${expiresAt}) 임박 ${label} 초기화권을 자동으로 사용하지 못했습니다: ${reason}`;
+      void this.notifications?.notify(`${eventId}:failed`, `${provider}_reset_credit_auto_redeem_failed`, body, { title });
     }
   }
 
@@ -955,7 +1044,8 @@ export class UsageMonitor {
   // 계정 환경을 적용한 공급자 상태 조회용 PTY를 새로 만든다.
   private spawnProviderTerminal(monitor: MonitorState): IPty {
     const launch = monitor.adapter.createMonitorLaunch?.(process.cwd()) ?? monitor.adapter.createLaunch(process.cwd());
-    return pty.spawn(launch.command, launch.args, {
+    const resolved = resolvePtyCommand(resolveTerminalExecutable(launch.command), launch.args);
+    return pty.spawn(resolved.file, resolved.args as string[], {
       name: "xterm-256color",
       cols: 120,
       rows: 40,
@@ -997,7 +1087,8 @@ export class UsageMonitor {
   private closeProviderTerminal(monitor: MonitorState): void {
     if (!monitor.terminal || monitor.recycling) return;
     monitor.recycling = true;
-    monitor.terminal.kill();
+    const terminal = monitor.terminal;
+    killProcessTree(terminal.pid, () => terminal.kill());
   }
 
   // 인증된 계정의 direct poll timer만 시작한다. 아직 인증 안 된 계정은 네트워크·PTY를 모두 건너뛴다.
@@ -1425,6 +1516,8 @@ export class UsageMonitor {
         ? await readCodexResetCredits(this.accounts.environment(monitor.account))
         : null;
       rawParsed.details_json = mergeCodexResetCredits(rawParsed.details_json, resetCredits, previous?.details_json);
+    } else if (monitor.adapter.id === "claude" && rawParsed.details_json) {
+      rawParsed.details_json = mergeCodexResetCredits(rawParsed.details_json, null, previous?.details_json);
     }
     let keepaliveTrigger: UsageKeepaliveTrigger | null = null;
     let keepaliveObservationAccepted = false;
@@ -1479,9 +1572,10 @@ export class UsageMonitor {
           monitor_status: "ready",
           last_success_at: new Date().toISOString(),
         });
-        if (monitor.adapter.id === "codex" && source === "direct") {
-          this.notifyCodexResetCreditsChanged(monitor, previous?.details_json, parsed.details_json);
+        if ((monitor.adapter.id === "codex" || monitor.adapter.id === "claude") && source === "direct") {
+          this.notifyResetCreditsChanged(monitor, previous?.details_json, parsed.details_json);
         }
+        if (monitor.adapter.id === "codex" || monitor.adapter.id === "claude") this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json);
         this.resetNotifier?.observe(monitor.adapter.id, parsed.details_json, new Date(), monitor.account.id);
         keepaliveTrigger = detectUsageKeepaliveTrigger(monitor.adapter.id, previous?.details_json, parsed.details_json);
         keepaliveObservationAccepted = true;
@@ -1494,13 +1588,16 @@ export class UsageMonitor {
     if (keepaliveObservationAccepted) await this.reconcileKeepaliveAfterUsage(monitor, keepaliveTrigger);
   }
 
-  // 첫 관측은 기준선만 만들고, 이후 direct app-server의 개수 또는 가장 이른 만료가 실제로 달라진
+  // 첫 관측은 기준선만 만들고, 이후 direct 조회의 개수 또는 가장 이른 만료가 실제로 달라진
   // 경우에만 외부 알림과 브라우저 이벤트를 보낸다. PTY fallback의 불완전 값은 알림 근거로 쓰지 않는다.
-  private notifyCodexResetCreditsChanged(
+  private notifyResetCreditsChanged(
     monitor: MonitorState,
     previousDetailsJson: string | null | undefined,
     currentDetailsJson: string | null | undefined,
   ): void {
+    const provider = monitor.adapter.id;
+    if (provider !== "codex" && provider !== "claude") return;
+    const label = provider === "claude" ? "Claude" : "Codex";
     let previous: CodexResetCredits | null = null;
     let current: CodexResetCredits | null = null;
     try {
@@ -1511,13 +1608,14 @@ export class UsageMonitor {
     }
     if (!previous || !current) return;
     if (previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt) return;
-    const title = "Codex 초기화권 변경";
+    const title = `${label} 초기화권 변경`;
     const expiry = current.expiresAt ? ` · 가장 이른 만료 ${current.expiresAt}` : "";
-    const body = `Codex 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
-    const eventId = `codex-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}`;
-    void this.notifications?.notify(eventId, "codex_reset_credits_changed", body, { title });
-    this.realtime.broadcast("codex_reset_credits_changed", {
-      provider: "codex",
+    const body = `${label} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
+    const eventName = `${provider}_reset_credits_changed`;
+    const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}`;
+    void this.notifications?.notify(eventId, eventName, body, { title });
+    this.realtime.broadcast(eventName, {
+      provider,
       accountId: monitor.account.id,
       previous,
       current,

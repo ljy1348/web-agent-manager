@@ -11,7 +11,7 @@ import { normalizeHookEvent } from "../src/server/services/agent-hook-events";
 
 const temporaryDirectories: string[] = [];
 
-function adapter(id: "codex" | "claude" | "grok", queued = false): ProviderAdapter {
+function adapter(id: "codex" | "claude" | "grok" | "antigravity", queued = false): ProviderAdapter {
   return {
     id,
     displayLabel: id,
@@ -41,6 +41,10 @@ describe("공급자 capability snapshot", () => {
     });
     expect(snapshot.evidencePriority).toEqual(["hook", "jsonl", "tui"]);
     expect(snapshot.fallbackReasons).toContain("structured_interactive_transport_unavailable");
+  });
+
+  it("훅을 아직 연결하지 않은 Antigravity는 transcript JSONL과 TUI만 근거로 선언한다 (#195)", () => {
+    expect(capabilitiesForAdapter(adapter("antigravity"), "1.5.32").evidencePriority).toEqual(["jsonl", "tui"]);
   });
 
   it("같은 공급자·CLI 버전 snapshot을 중복 행 없이 갱신한다", () => {

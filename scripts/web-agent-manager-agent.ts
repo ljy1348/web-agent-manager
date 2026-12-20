@@ -3,6 +3,7 @@ import net from "node:net";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import packageMetadata from "../package.json" with { type: "json" };
+import { agentSocketPath, isNamedPipe } from "../src/server/core/agent-socket";
 
 interface BridgeResponse {
   id: string | number | null;
@@ -18,14 +19,20 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+// 바깥 상태를 바꾸지 않는 조회 도구 표시. Codex는 이 표시가 없는 MCP 도구를 쓰기 가능으로 보고
+// 호출마다 승인을 묻는다(#168). 위임·스냅샷처럼 상태를 바꾸는 도구에는 붙이지 않는다.
+const READ_ONLY_ANNOTATIONS = { readOnlyHint: true } as const;
+
 const TOOL_DEFINITIONS = [
   {
     name: "web_agent_manager_list_projects",
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "web-agent-manager에 등록된 프로젝트를 조회합니다.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {
     name: "web_agent_manager_list_chats",
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "프로젝트의 Claude·Codex·Grok 채팅 번호와 상태를 조회합니다.",
     inputSchema: {
       type: "object",
@@ -38,6 +45,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_get_context",
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "명시한 web-agent-manager 채팅 번호의 최근 작업 문맥을 읽습니다. '채팅 160 참고' 같은 요청에 사용합니다.",
     inputSchema: {
       type: "object",
@@ -48,6 +56,16 @@ const TOOL_DEFINITIONS = [
         provider: { type: "string", enum: ["codex", "claude", "grok"] },
         limit: { type: "integer", minimum: 1, maximum: 200 },
       },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_list_models",
+    annotations: READ_ONLY_ANNOTATIONS,
+    description: "위임할 때 지정할 수 있는 공급자별 모델·추론 강도 목록과 현재 기본값을 조회합니다. 모델을 고르기 전에 반드시 이 목록을 확인합니다.",
+    inputSchema: {
+      type: "object",
+      properties: { provider: { type: "string", enum: ["codex", "claude", "grok"] } },
       additionalProperties: false,
     },
   },
@@ -79,6 +97,8 @@ const TOOL_DEFINITIONS = [
         prompt: { type: "string", minLength: 1, maxLength: 100000 },
         idempotencyKey: { type: "string", maxLength: 200 },
         createNew: { type: "boolean", description: "기존 채팅 대신 새 자식 채팅을 생성합니다." },
+        model: { type: "string", maxLength: 80, description: "새 자식 채팅(createNew)의 모델 ID. web_agent_manager_list_models에 있는 값만 쓸 수 있습니다." },
+        effort: { type: "string", maxLength: 20, description: "새 자식 채팅의 추론 강도(model과 함께). web_agent_manager_list_models의 efforts 값." },
       },
       required: ["prompt"],
       additionalProperties: false,
@@ -99,6 +119,8 @@ const TOOL_DEFINITIONS = [
         prompt: { type: "string", minLength: 1, maxLength: 100000 },
         idempotencyKey: { type: "string", maxLength: 200 },
         createNew: { type: "boolean", description: "기본값 true. false면 최근 공급자 채팅을 재사용합니다." },
+        model: { type: "string", maxLength: 80, description: "새 자식 채팅(createNew)의 모델 ID. web_agent_manager_list_models에 있는 값만 쓸 수 있습니다." },
+        effort: { type: "string", maxLength: 20, description: "새 자식 채팅의 추론 강도(model과 함께). web_agent_manager_list_models의 efforts 값." },
         timeoutSeconds: { type: "integer", minimum: 1, maximum: 900 },
       },
       required: ["prompt"],
@@ -107,6 +129,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_wait_delegation",
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "이미 전달한 작업이 완료될 때까지 기다리고 대상 에이전트의 새 응답을 반환합니다.",
     inputSchema: {
       type: "object",
@@ -120,6 +143,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_delegation_status",
+    annotations: READ_ONLY_ANNOTATIONS,
     description: "작업 전달 결과와 대상 채팅의 현재 실행 상태를 조회합니다.",
     inputSchema: {
       type: "object",
@@ -128,101 +152,32 @@ const TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
-  {
-    name: "web_agent_manager_experiment_summary",
-    description: "실험의 Variant별 지표와 조건부 권고(확증·잠정·무차별)를 조회합니다.",
-    inputSchema: {
-      type: "object",
-      properties: { experimentId: { type: "string" } },
-      required: ["experimentId"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_agent_manager_experiment_list",
-    description: "프로젝트의 실험과 Variant·최근 실행 목록을 조회합니다.",
-    inputSchema: {
-      type: "object",
-      properties: { projectId: { type: "number" } },
-      required: ["projectId"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_agent_manager_experiment_plan_start",
-    description: "실험의 Variant를 arm 교차 순서로 펼친 실행 계획을 만들고 순차 실행을 시작합니다.",
-    inputSchema: {
-      type: "object",
-      properties: {
-        experimentId: { type: "string" },
-        stage: { type: "string", enum: ["screening", "grid", "confirmation"] },
-        repetitions: { type: "number" },
-        cleanup: { type: "boolean" },
-      },
-      required: ["experimentId"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_agent_manager_experiment_plans",
-    description: "실험의 실행 계획과 항목별 진행 상태를 조회합니다.",
-    inputSchema: {
-      type: "object",
-      properties: { experimentId: { type: "string" } },
-      required: ["experimentId"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_agent_manager_experiment_suite_summary",
-    description: "여러 상황(셀)을 묶은 스위트의 셀별 집계와 셀을 가로지르는 조건부 권고를 조회합니다.",
-    inputSchema: {
-      type: "object",
-      properties: { suiteId: { type: "string" } },
-      required: ["suiteId"],
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_agent_manager_experiment_cleanup",
-    description: "끝난 실험·스위트의 격리 작업공간과 스킬 bundle을 지금 정리합니다. 평가가 걸린 run은 남깁니다.",
-    inputSchema: {
-      type: "object",
-      properties: { experimentId: { type: "string" }, suiteId: { type: "string" } },
-      additionalProperties: false,
-    },
-  },
-  {
-    name: "web_agent_manager_experiment_fixtures",
-    description: "등록된 저장소 fixture와 적격성 게이트 상태를 조회합니다. 채점용 정답은 포함하지 않습니다.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
-  },
 ] as const;
 
 const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_list_projects: "projects.list",
   web_agent_manager_list_chats: "chats.list",
+  web_agent_manager_list_models: "models.list",
   web_agent_manager_get_context: "context.get",
   web_agent_manager_snapshot_context: "context.snapshot",
   web_agent_manager_delegate: "delegation.send",
   web_agent_manager_delegate_and_wait: "delegation.send_wait",
   web_agent_manager_wait_delegation: "delegation.wait",
   web_agent_manager_delegation_status: "delegation.status",
-  web_agent_manager_experiment_summary: "experiment.summary",
-  web_agent_manager_experiment_list: "experiment.list",
-  web_agent_manager_experiment_plan_start: "experiment.plan_start",
-  web_agent_manager_experiment_plans: "experiment.plans",
-  web_agent_manager_experiment_fixtures: "experiment.fixtures",
-  web_agent_manager_experiment_suite_summary: "experiment.suite_summary",
-  web_agent_manager_experiment_cleanup: "experiment.cleanup",
 };
 
 // 새·기존 환경변수와 설치·소스 경로 후보에서 실행 중인 web-agent-manager Unix 소켓을 찾는다.
 function resolveSocketPath(): string {
   const configured = process.env.WEB_AGENT_MANAGER_BRIDGE_SOCKET ?? process.env.MYAGENT_BRIDGE_SOCKET;
+  // Windows 이름 있는 파이프는 파일 존재 여부로 확인할 수 없어 설정값을 그대로 쓴다(#142).
+  if (configured && isNamedPipe(configured)) return configured;
   if (configured && fs.existsSync(path.resolve(configured))) return path.resolve(configured);
   const scriptDir = path.dirname(fileURLToPath(import.meta.url));
   const entryDir = path.dirname(path.resolve(process.argv[1]));
+  if (process.platform === "win32") {
+    const dataDirs = [path.resolve(entryDir, "..", "..", "..", "data"), path.resolve(entryDir, "..", "data"), path.resolve(scriptDir, "..", "data"), path.resolve(scriptDir, "..", "..", "data")];
+    return agentSocketPath(dataDirs.find((dir) => fs.existsSync(dir)) ?? dataDirs[0]);
+  }
   const candidates = [
     path.resolve(entryDir, "..", "..", "..", "data", "web-agent-manager-agent.sock"),
     path.resolve(entryDir, "..", "data", "web-agent-manager-agent.sock"),
@@ -322,30 +277,31 @@ async function handleMcpRequest(request: JsonRpcRequest): Promise<Record<string,
   return { jsonrpc: "2.0", id: request.id, error: { code: -32601, message: "지원하지 않는 MCP 메서드입니다." } };
 }
 
-// 표준 입력의 줄 단위 MCP 메시지를 순서대로 처리한다.
+// 표준 입력의 줄 단위 MCP 메시지를 처리한다. 요청끼리 기다리지 않고 동시에 처리해, 최대 15분 걸리는 작업 대기(wait_delegation 등)
+// 중에도 다른 조회가 막히지 않게 한다(실사용: 대기 중 모델 목록 조회가 120초 넘게 멈춤). 응답은 요청 id로 짝지어진다.
 function runMcpServer(): void {
   process.stdin.setEncoding("utf8");
   let buffer = "";
-  let queue = Promise.resolve();
   process.stdin.on("data", (chunk: string) => {
     buffer += chunk;
     let newline = buffer.indexOf("\n");
     while (newline >= 0) {
       const line = buffer.slice(0, newline).trim();
       buffer = buffer.slice(newline + 1);
-      if (line) {
-        queue = queue.then(async () => {
-          try {
-            const response = await handleMcpRequest(JSON.parse(line) as JsonRpcRequest);
-            if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
-          } catch (error) {
-            process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", error: { code: -32700, message: error instanceof Error ? error.message : String(error) } })}\n`);
-          }
-        });
-      }
+      if (line) void respondToMcpLine(line);
       newline = buffer.indexOf("\n");
     }
   });
+}
+
+// MCP 메시지 한 줄을 처리하고 응답을 한 줄로 쓴다. 한 번의 write로 줄 단위가 섞이지 않게 한다.
+async function respondToMcpLine(line: string): Promise<void> {
+  try {
+    const response = await handleMcpRequest(JSON.parse(line) as JsonRpcRequest);
+    if (response) process.stdout.write(`${JSON.stringify(response)}\n`);
+  } catch (error) {
+    process.stdout.write(`${JSON.stringify({ jsonrpc: "2.0", error: { code: -32700, message: error instanceof Error ? error.message : String(error) } })}\n`);
+  }
 }
 
 // CLI 또는 MCP 모드로 브리지 클라이언트를 실행한다.

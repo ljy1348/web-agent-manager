@@ -3,7 +3,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import type { RealtimeHub } from "../src/server/services/realtime";
-import { CliAuthManager, type CliAuthRuntime } from "../src/server/services/cli-auth";
+import { AUTH_RECHECK_INTERVAL_MS, CliAuthManager, type CliAuthRuntime } from "../src/server/services/cli-auth";
 import type { AgentAccountService } from "../src/server/services/agent-accounts";
 import type { AgentAccountRecord, Provider } from "../src/shared/types";
 
@@ -70,7 +70,7 @@ describe("CLI 인증 상태 캐시", () => {
 
     expect(first.providers.every((provider) => provider.authenticated)).toBe(true);
     expect(second).toEqual(first);
-    expect(calls.sort()).toEqual(["claude", "codex", "gh", "grok"]);
+    expect(calls.sort()).toEqual(["agy", "claude", "codex", "gh", "grok"]);
   });
 
   // grok은 로그인하지 않아도 상태 명령이 정상 종료하고 본문에만 미인증 문구를 찍는다. 종료 코드만
@@ -89,6 +89,24 @@ describe("CLI 인증 상태 캐시", () => {
     };
     expect((await grokStatus("You are logged in with grok.com.\n\nDefault model: grok-4.6")).authenticated).toBe(true);
     expect((await grokStatus("You are not authenticated.\n\nDefault model: grok-4.6")).authenticated).toBe(false);
+  });
+
+  // agy는 미로그인이면 JSON 대신 "Please sign in…" 안내만 찍는다(실측). 확실한 성공 응답이 있을 때만 인증됨이다(#195).
+  it("antigravity는 agy usage --json의 SUCCESS 응답이 있을 때만 로그인됨으로 판정한다", async () => {
+    const build = (output: string): CliAuthRuntime => ({
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async () => true,
+      commandOutput: async (command) => (path.basename(command) === "agy" ? output : ""),
+      spawn: () => { throw new Error("호출되면 안 됩니다."); },
+    });
+    const antigravityStatus = async (output: string) => {
+      const manager = new CliAuthManager(config(), realtime([]), accounts(), build(output));
+      const status = await manager.status();
+      return status.providers.find((provider) => provider.provider === "antigravity")!;
+    };
+    expect((await antigravityStatus('{"conversation_id":"","status":"SUCCESS","command":{"name":"usage"}}')).authenticated).toBe(true);
+    expect((await antigravityStatus("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\n")).authenticated).toBe(false);
+    expect((await antigravityStatus("")).authenticated).toBe(false);
   });
 
   // claude도 grok과 같은 함정이 있다: "auth status --json"이 로그인하지 않아도 exit 0으로 정상
@@ -198,5 +216,47 @@ describe("CLI 인증 상태 캐시", () => {
     status = await manager.status();
     expect(status.providers.find((provider) => provider.provider === "codex")).toMatchObject({ authenticated: true, running: true });
     expect(events).toContainEqual({ type: "cli_auth_changed", payload: { provider: "codex", accountId: 2, exitCode: null } });
+  });
+
+  // 서버 시작 뒤 gh 토큰이 만료(401)돼도 캐시가 계속 "인증 완료"로 남던 문제의 회귀 테스트다.
+  it("서버 시작 뒤 만료된 인증을 주기 재검사로 반영하고 바뀐 대상만 알린다", async () => {
+    vi.useFakeTimers();
+    const events: Array<{ type: string; payload: unknown }> = [];
+    const authenticated = new Set(["codex", "claude", "grok", "gh"]);
+    const calls: string[] = [];
+    const runtime: CliAuthRuntime = {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async (command) => {
+        calls.push(path.basename(command));
+        return authenticated.has(path.basename(command));
+      },
+      commandOutput: async (command) => (path.basename(command) === "claude" ? '{"loggedIn": true}' : "ok"),
+      spawn: () => terminal(() => undefined),
+    };
+    const manager = new CliAuthManager(config(), realtime(events), accounts(), runtime);
+    await manager.initialize();
+
+    // 변화가 없으면 재검사해도 이벤트를 보내지 않는다.
+    await vi.advanceTimersByTimeAsync(AUTH_RECHECK_INTERVAL_MS);
+    expect(events).toEqual([]);
+
+    // gh 토큰 만료와 codex 로그인 진행 중(PTY 실행)을 함께 흉내낸다.
+    authenticated.delete("gh");
+    manager.start("codex", 2);
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(AUTH_RECHECK_INTERVAL_MS - 5_000);
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const status = await manager.status();
+    expect(status.providers.find((provider) => provider.provider === "github")).toMatchObject({ authenticated: false });
+    expect(events).toEqual([{ type: "cli_auth_changed", payload: { provider: "github", accountId: null, exitCode: null } }]);
+    // 주기 재검사는 로그인 중인 codex를 건너뛴다(codex 호출은 PTY 자체 5초 폴링 1회뿐).
+    expect(calls.filter((name) => name === "codex")).toHaveLength(1);
+
+    manager.close();
+    calls.length = 0;
+    await vi.advanceTimersByTimeAsync(AUTH_RECHECK_INTERVAL_MS * 2);
+    expect(calls.filter((name) => name !== "codex")).toEqual([]);
   });
 });

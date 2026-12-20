@@ -130,6 +130,19 @@ describe("Codex structured session adapter contract", () => {
     expect(events[1].payload).toMatchObject({ requestId: "approval-1", decision: "accept" });
   });
 
+  it("이미 실행 중인 터미널에 답을 입력하는 요청은 수동으로 표시한다", async () => {
+    const fake = harness({ "thread/start": { thread: { id: "thread-1" } } });
+    const adapter = new CodexStructuredSessionAdapter(fake.connector, undefined, undefined, async (request) => {
+      expect(request.manualOnly).toBe(true);
+      return "decline";
+    });
+    await adapter.start({ chatId: 12, cwd: "/workspace" });
+    await expect(fake.serverRequest({
+      id: 7, method: "item/commandExecution/requestApproval",
+      params: { kind: "writeStdin", threadId: "thread-1", turnId: "turn-1", itemId: "item-1", availableDecisions: ["accept", "decline"] },
+    })).resolves.toEqual({ decision: "decline" });
+  });
+
   it("광고되지 않은 결정·다른 thread·지원하지 않는 server request를 거부한다", async () => {
     const fake = harness({ "thread/start": { thread: { id: "thread-1" } } });
     const adapter = new CodexStructuredSessionAdapter(fake.connector, undefined, undefined, async () => "acceptForSession");
@@ -146,5 +159,11 @@ describe("Codex structured session adapter contract", () => {
       params: { threadId: "other", turnId: "turn-1", itemId: "item-1" },
     })).rejects.toThrow("다른 Codex thread");
     await expect(fake.serverRequest({ id: 3, method: "item/tool/requestUserInput", params: {} })).rejects.toThrow("지원하지 않는");
+    await expect(fake.serverRequest({ id: 4, method: "mcpServer/elicitation/request", params: {} })).rejects.toThrow("지원하지 않는");
+    await expect(fake.serverRequest({
+      id: 5, method: "item/commandExecution/requestApproval",
+      params: { threadId: "thread-1", turnId: "turn-1", itemId: "item-1", availableDecisions: [{ acceptWithExecpolicyAmendment: {} }] },
+    })).rejects.toThrow("지원하는 Codex 승인 선택지가 없습니다");
+
   });
 });

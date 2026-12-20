@@ -1,0 +1,99 @@
+import fs from "node:fs";
+import path from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+
+// Codex 0.157.1 실측 업데이트 안내 화면을 카드 요약으로 쓴다(#173).
+const UPDATE_SUMMARY = fs.readFileSync(path.join(process.cwd(), "tests/fixtures/update/codex-0.157.1.txt"), "utf8").trim();
+
+// 설정·승인 API를 실제 응답 모양으로 흉내 내고, 저장·결정 요청을 기록한다.
+async function mockApi(page: Page) {
+  const saved: unknown[] = [];
+  const decisions: unknown[] = [];
+  let settings = { autoUpdate: false, autoTrust: true, autoApprove: false };
+  let pending = true;
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const pathname = new URL(request.url()).pathname;
+    if (pathname === "/api/admin/cli-prompt-settings" && request.method() === "PUT") {
+      saved.push(request.postDataJSON());
+      settings = request.postDataJSON();
+      return route.fulfill({ json: settings });
+    }
+    if (pathname === "/api/admin/cli-prompt-settings") return route.fulfill({ json: settings });
+    if (pathname === "/api/approvals") {
+      return route.fulfill({ json: { approvals: pending ? [{
+        id: "update-approval", chat_id: 1254, chat_title: "새 Codex 채팅", chat_project_id: 1, chat_origin: "delegation",
+        provider: "codex", status: "pending", request_type: "cli_update", delegation_source_chat_id: 1070,
+        request_payload: JSON.stringify({ summary: UPDATE_SUMMARY }),
+      }] : [] } });
+    }
+    if (pathname === "/api/approvals/update-approval/decision" && request.method() === "POST") {
+      decisions.push(request.postDataJSON());
+      pending = false;
+      return route.fulfill({ json: { ok: true } });
+    }
+    if (pathname === "/api/auth/sessions") return route.fulfill({ json: { sessions: [], hasMore: false } });
+    if (pathname === "/api/auth/mfa") return route.fulfill({ json: { enabled: false, recoveryCodesRemaining: 0 } });
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin", access_scope: "standard" }, csrfToken: "ui-test", temporary: false },
+      "/api/providers": { providers: [{ id: "codex", label: "Codex", usageWindowId: "weekly", supportsPermissionMode: false }] },
+      "/api/projects": { projects: [{ id: 1, name: "resume", path: "/workspace/resume" }] },
+      "/api/chats": { chats: [{ id: 1070, project_id: 1, provider: "codex", status: "running", title: "매일마다 사람인·잡코리아·원티드를 조회해서 이력서를 새로 만들고", busy: 0 }] },
+      "/api/chats/1070/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: "하위 작업을 위임했습니다." }], hasMore: false },
+      "/api/projects/1/session-backups": { backups: [] }, "/api/projects/1/agent-delegations": { delegations: [] },
+      "/api/models/codex": { options: { provider: "codex", models: [], efforts: [] } },
+      "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false },
+      "/api/admin/slack-settings": { botTokenConfigured: false, channelId: null }, "/api/admin/ntfy-settings": { topic: null, serverUrl: "https://ntfy.sh" },
+      "/api/admin/idle-chat-settings": { enabled: true, timeoutHours: 24 }, "/api/admin/full-backups": { backups: [] },
+    };
+    await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
+  });
+  return { saved, decisions };
+}
+
+// 설정 화면의 권한 요청 및 시작 화면 카드를 연다.
+async function openCard(page: Page) {
+  await page.goto("/");
+  await page.getByRole("button", { name: "더보기", exact: true }).click();
+  await page.getByRole("dialog", { name: "더보기" }).getByRole("button", { name: /설정/ }).click();
+  await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /권한 요청 및 시작 화면/ }).click();
+  return page.locator("article.card", { hasText: "권한 요청 및 시작 화면" });
+}
+
+test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대로 저장한다", async ({ page }) => {
+  const { saved } = await mockApi(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  const card = await openCard(page);
+  const update = card.getByLabel(/업데이트 안내는 건너뛰고/);
+  const trust = card.getByLabel(/작업 폴더 신뢰 확인에 자동으로/);
+  const approve = card.getByLabel("권한 요청 자동 승인");
+  await expect(approve).not.toBeChecked();
+  await expect(update).not.toBeChecked();
+  await expect(trust).toBeChecked();
+  await approve.check();
+
+  await trust.uncheck();
+  await card.getByRole("button", { name: "저장", exact: true }).click();
+  await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
+  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true }]);
+  await card.screenshot({ path: "artifacts/ui-cli-prompt-settings-mobile.png" });
+
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await card.screenshot({ path: "artifacts/ui-cli-prompt-settings-desktop.png" });
+  await approve.uncheck();
+  await update.check();
+  await trust.check();
+  await card.getByRole("button", { name: "저장", exact: true }).click();
+  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false });
+});
+
+test("업데이트 안내 카드는 업데이트·건너뛰기 두 버튼을 보여주고 건너뛰기를 거부로 전달한다", async ({ page }) => {
+  const { decisions } = await mockApi(page);
+  await page.goto("/?chat=1070");
+  await expect(page.getByText("Update available · 0.157.1 → 0.158.0").first()).toBeVisible();
+  await expect(page.getByRole("button", { name: "업데이트 (백그라운드)" }).first()).toBeVisible();
+  await page.screenshot({ path: "artifacts/ui-cli-update-approval.png", fullPage: true });
+  await page.getByRole("button", { name: "건너뛰기", exact: true }).first().click();
+  await expect.poll(() => decisions).toEqual([expect.objectContaining({ decision: "decline" })]);
+});

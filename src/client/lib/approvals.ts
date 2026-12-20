@@ -88,6 +88,11 @@ export function approvalActions(item: Json): ApprovalAction[] {
     { decision: "decline", label: "거부", className: "danger" },
   ];
   // Codex가 새 디렉터리에서 처음 묻는 "이 디렉터리를 신뢰합니까?" 화면. 실제 선택지가 2개뿐이다.
+  // CLI 시작 시 업데이트 안내(#173). 화면은 어느 쪽이든 이번만 건너뛰고, "업데이트"면 WAM이 백그라운드에서 설치한다.
+  if (item.request_type === "cli_update") return [
+    { decision: "accept", label: "업데이트 (백그라운드)", className: "primary" },
+    { decision: "decline", label: "건너뛰기" },
+  ];
   if (item.request_type === "trust_directory") return [
     { decision: "accept", label: "신뢰함 (계속)", className: "primary" },
     { decision: "decline", label: "신뢰 안 함 (종료)", className: "danger" },
