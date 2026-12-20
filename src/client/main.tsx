@@ -325,6 +325,7 @@ function App(): React.ReactElement {
     setComputersLoaded(true);
   }
   useEffect(() => {
+    if (loading) return;
     if (user?.role !== "admin" || temporary) {
       setConnectedComputers([]);
       setComputersLoaded(false);
@@ -336,7 +337,7 @@ function App(): React.ReactElement {
       return;
     }
     void refreshConnectedComputers().catch(() => setComputersLoaded(true));
-  }, [user?.id, user?.role, temporary]);
+  }, [loading, user?.id, user?.role, temporary]);
 
   // URL의 ?node=...가 연결 해제되었거나 존재하지 않으면 이 컴퓨터로 안전하게 되돌린다.
   useEffect(() => {
@@ -544,10 +545,11 @@ function App(): React.ReactElement {
   // 유지하되, JSONL에 실제 user 메시지가 새로 확인된 입력만 하나씩 확정해 중복을 제거한다.
   async function refetchCurrentMessages(): Promise<void> {
     const requestChatId = chatRef.current?.id;
+    const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
     if (!requestChatId) return;
     const data = await api(`/chats/${requestChatId}/messages`);
-    if (chatRef.current?.id !== requestChatId || selectionVersionRef.current !== selectionVersion) {
+    if (chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) {
       logChatTrace("messages:discard-stale", { requestChatId, currentChatId: chatRef.current?.id ?? null, selectionVersion });
       return;
     }
@@ -564,15 +566,20 @@ function App(): React.ReactElement {
     if (activeChatsTimerRef.current) clearTimeout(activeChatsTimerRef.current);
     activeChatsTimerRef.current = setTimeout(() => {
       activeChatsTimerRef.current = null;
-      void api("/chats?scope=active").then((data) => setAllProjectActiveChats(data.chats || [])).catch(() => undefined);
+      const requestNodeId = activeNodeIdRef.current;
+      void api("/chats?scope=active").then((data) => {
+        if (activeNodeIdRef.current !== requestNodeId) return;
+        setAllProjectActiveChats(data.chats || []);
+      }).catch(() => undefined);
     }, 400);
   }
   async function refetchChats(): Promise<void> {
     const requestProjectId = projectRef.current?.id;
+    const requestNodeId = activeNodeIdRef.current;
     const requestId = ++chatListRequestRef.current;
     if (!requestProjectId) return;
     const data = await api(`/chats?projectId=${requestProjectId}`);
-    if (projectRef.current?.id !== requestProjectId || chatListRequestRef.current !== requestId) {
+    if (projectRef.current?.id !== requestProjectId || activeNodeIdRef.current !== requestNodeId || chatListRequestRef.current !== requestId) {
       logChatTrace("refetchChats:discard-stale", { requestId, latestRequestId: chatListRequestRef.current, requestProjectId, currentProjectId: projectRef.current?.id ?? null, count: data.chats?.length ?? 0 });
       return;
     }
@@ -822,11 +829,12 @@ function App(): React.ReactElement {
       connection.dispose();
     };
   }, [user?.id, activeNodeId]);
-  useEffect(() => { if (!project) { setChats([]); return; } void refetchChats(); }, [project?.id, usage.length, approvals.length]);
+  useEffect(() => { if (!project) { setChats([]); return; } void refetchChats(); }, [project?.id, activeNodeId, usage.length, approvals.length]);
   useEffect(() => {
     function handlePopState(): void {
       const navigation = navigationFromLocation();
-      if (navigation.nodeId !== activeNodeIdRef.current) {
+      const nodeChanged = navigation.nodeId !== activeNodeIdRef.current;
+      if (nodeChanged) {
         setActiveFederationNode(navigation.nodeId);
         activeNodeIdRef.current = navigation.nodeId;
         setActiveNodeId(navigation.nodeId);
@@ -835,6 +843,12 @@ function App(): React.ReactElement {
         setProject(null);
         setProjects([]);
         setChats([]);
+        setAllProjectActiveChats([]);
+        setSessionBackups([]);
+        chatRef.current = null;
+        setChat(null);
+        setMessages([]);
+        setHasMoreMessages(false);
       }
       const nextChatId = navigation.chatId;
       const selectionVersion = ++selectionVersionRef.current;
@@ -849,31 +863,34 @@ function App(): React.ReactElement {
         fileTargetRef.current = null;
         setFileTarget(null);
       }
-      if (chatRef.current?.id !== nextChatId) {
+      if (nodeChanged || chatRef.current?.id !== nextChatId) {
         chatRef.current = null;
         setChat(null);
         setMessages([]);
         setHasMoreMessages(false);
       }
       setPendingChatTarget(nextChatId);
+      const cachedProjects = nodeChanged ? [] : projects;
+      const cachedChats = nodeChanged ? [] : chats;
       if (navigation.projectId && projectRef.current?.id !== navigation.projectId) {
-        const nextProject = projects.find((item: Json) => item.id === navigation.projectId) || null;
+        const nextProject = cachedProjects.find((item: Json) => item.id === navigation.projectId) || null;
         if (nextProject) {
           projectRef.current = nextProject;
           setProject(nextProject);
         }
       }
       if (nextChatId) {
-        const knownChat = chats.find((item: Json) => item.id === nextChatId);
+        const knownChat = cachedChats.find((item: Json) => item.id === nextChatId);
         if (knownChat) {
           chatRef.current = knownChat;
           setChat(knownChat);
           setPendingChatTarget(null);
           return;
         }
+        const expectedNodeId = navigation.nodeId;
         void api(`/chats/${nextChatId}`).then((data) => {
-          if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== nextChatId) return;
-          const nextProject = projects.find((item: Json) => item.id === data.chat.project_id);
+          if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== nextChatId || activeNodeIdRef.current !== expectedNodeId) return;
+          const nextProject = cachedProjects.find((item: Json) => item.id === data.chat.project_id);
           if (nextProject) {
             projectRef.current = nextProject;
             setProject(nextProject);
@@ -894,7 +911,7 @@ function App(): React.ReactElement {
     const data = await api(`/projects/${projectId}/session-backups`);
     setSessionBackups(data.backups || []);
   }
-  useEffect(() => { void loadSessionBackups(); }, [project?.id]);
+  useEffect(() => { void loadSessionBackups(); }, [project?.id, activeNodeId]);
   useEffect(() => {
     if (!chat) {
       setMessages([]);
@@ -902,15 +919,16 @@ function App(): React.ReactElement {
       return;
     }
     const requestChatId = chat.id;
+    const requestNodeId = activeNodeId;
     const selectionVersion = selectionVersionRef.current;
     let active = true;
     void api(`/chats/${requestChatId}/messages`).then((data) => {
-      if (!active || chatRef.current?.id !== requestChatId || selectionVersionRef.current !== selectionVersion) return;
+      if (!active || chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) return;
       setMessages(data.messages);
       setHasMoreMessages(data.hasMore);
     });
     return () => { active = false; };
-  }, [chat?.id]);
+  }, [chat?.id, activeNodeId]);
   // 대화창을 위로 스크롤했을 때 이전 구간을 커서 기반으로 더 불러와 앞에 붙인다.
   // 도구 실행 로그가 많은 세션은 메시지 하나하나가 커서 화면에 몇 개 안 보이고 금세 맨 위 근처로
   // 판정되므로, 기본 60개씩이면 왕복이 여러 번 이어져 버벅이는 느낌을 준다. 서버 최대치(200)까지 요청한다.
@@ -1127,7 +1145,20 @@ function App(): React.ReactElement {
   }, [activeNodeId, projects, defaultProjectPath, localProjectsSnapshot, connectedComputers, remoteProjectsByNode]);
   const workspaceKey = activeNodeId ?? "local";
   if (loading) return <div className="splash">web-agent-manager</div>;
-  if (!user) return <Login onLogin={(data) => { setComposerDrafts({}); setCsrfToken(data.csrfToken); setUser(data.user); setTemporary(!!data.temporary); }} />;
+  if (!user) return <Login onLogin={(data) => {
+    setComposerDrafts({});
+    setCsrfToken(data.csrfToken);
+    setUser(data.user);
+    setTemporary(!!data.temporary);
+    if (data.user?.role === "admin" && !data.temporary) {
+      const requestedNode = navigationFromLocation().nodeId;
+      if (requestedNode) {
+        setActiveFederationNode(requestedNode);
+        activeNodeIdRef.current = requestedNode;
+        setActiveNodeId(requestedNode);
+      }
+    }
+  }} />;
   const testOnly = user.access_scope === "test_only";
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
