@@ -54,7 +54,7 @@
 | C2 | **작업 중 추가 지시 대기열(Queue) 조회·편집·취소** | 작업 중 입력 큐 적재 | `thread/queue/add`·`changed`·`start`, `codex queue` | `user-queued` 자동 대기열 | 작업 중 입력 대기열 | 🟡 **부분** (전송만 가능, 대기열 목록 조회·수정·취소 UI 없음) |
 | C3 | **다음 프롬프트 자동 예측 추천** | `--prompt-suggestions` | `thread/prediction/request`·`updated` | — | — | ❌ **없음** |
 | C4 | **세션 목표(Goal) 설정·추적·자율 장기 실행** | `/goal` | `thread/goal/set`·`get`·`clear`·`updated`, `goals` | `/goal` (오버나이트 자율 완료) | — | ❌ **없음** |
-| C5 | **`@` 멘션 자동완성 (파일·폴더·스킬·앱·에이전트)** | `@파일/폴더` | `/mention`, `mentions_v2`, `fuzzyFileSearch` | `@파일` | `@` | ❌ **없음** (WAM 채팅 입력창에 파일/스킬/앱 `@` 자동완성 없음) |
+| C5 | **`@` 멘션 자동완성 (파일·폴더·스킬·앱·에이전트)** | `@파일/폴더` | `/mention`, `mentions_v2`, `fuzzyFileSearch` | `@파일` | `@` | 🟡 **부분** (파일·폴더 `@` 및 채팅 `#` 자동완성 ✅, 스킬·앱·에이전트 `@` 멘션 ❌) |
 | C6 | **작업 디렉터리 동적 변경 & 추가 폴더 접근 허용** | `/cd`, `/add-dir` | `--add-dir`, `/sandbox-add-read-dir` | `--add-dir` | `--add-dir` | 🟡 **부분** (프로필 `additionalWritePaths`만 지원, 실행 중 `/cd`·동적 폴더 추가 UI 없음) |
 | C7 | **실행 중단(Interrupt) & 실시간 작업 상태 표시** | `Ctrl+C` / `Stop` 훅 | `turn/interrupt` | 취소/중단 | 중단 | ✅ **있음** |
 
@@ -157,7 +157,7 @@
 | J3 | **실시간 음성 대화 · 받아쓰기(Dictation) · 원격 마이크** | `/voice` | `thread/realtime/*`, `in_app_voice`, `in_app_dictation` | `/voice`, `agy mic-serve` (원격 호스트 마이크 포워딩) | — | ❌ **없음** |
 | J4 | **네이티브 이미지 생성·편집** | — | `image_generation`, `image_generation_animation` | `image-generator` (Nano Banana) | — | ❌ **없음** |
 | J5 | **React 디자인 시스템 동기화** | `design-sync` (Claude Design) | — | — | — | ❌ **없음** |
-| J6 | **오디오·비디오·PDF·오피스 문서 인라인 미리보기** | 파일 읽기 | `view_image` | `read_file` (PDF/DOCX/PPTX/XLSX/오디오/비디오/이미지) | 파일 읽기 | 🟡 **부분** (이미지·텍스트·코드 미리보기 ✅, PDF/오피스/오디오/비디오 인라인 뷰어 ❌) |
+| J6 | **오디오·비디오·PDF·오피스 문서 인라인 미리보기** | 파일 읽기 | `view_image` | `read_file` (PDF/DOCX/PPTX/XLSX/오디오/비디오/이미지) | 파일 읽기 | 🟡 **부분** (파일 탭에서 이미지·텍스트·코드·HTML·PDF·오디오·비디오 인라인 미리보기 ✅, DOCX/PPTX/XLSX 오피스 문서 인라인 뷰어 ❌) |
 
 ---
 
@@ -206,5 +206,5 @@
 ## 요약 통계 (총 98개 세부 기능)
 
 - **WAM 완전 지원(`✅`)**: **7개** (작업 중단/상태, 이미지/산출물 라이트박스, Git Worktree 채팅, WAM 자체 교차 위임, 프로젝트 실행 프로필, 외부 프롬프트 예약, Android 위젯)
-- **WAM 부분 지원(`🟡`)**: **27개** (주로 Claude/Codex 중심 지원이거나, 명령 텍스트 입력·사전 프로필로만 우회 가능)
-- **WAM 미지원(`❌`)**: **64개** (공급자 네이티브 서브에이전트/스웜, 대화 분기/되감기/사이드 질문, Steer/대기열 편집, Codex·Antigravity 질문·계획·체크리스트·아티팩트·턴별 Diff, 컨텍스트 게이지/자동 메모리/압축, Guardian 자동승인, 세션 내부 백그라운드/크론/루프, 플러그인/마켓플레이스/훅 CRUD, Antigravity 도구 탭·다중 계정·MCP·ACP, 브라우저/음성/Computer Use/이미지 생성, 클라우드/텔레포트/IDE 연동 등)
+- **WAM 부분 지원(`🟡`)**: **28개** (일부 공급자·항목만 지원하거나, 명령 텍스트 입력·사전 프로필로만 우회 가능)
+- **WAM 미지원(`❌`)**: **63개** (공급자 네이티브 서브에이전트/스웜, 대화 분기/되감기/사이드 질문, Steer/대기열 편집, Codex·Antigravity 질문·계획·체크리스트·아티팩트·턴별 Diff, 컨텍스트 게이지/자동 메모리/압축, Guardian 자동승인, 세션 내부 백그라운드/크론/루프, 플러그인/마켓플레이스/훅 CRUD, Antigravity 도구 탭·다중 계정·MCP·ACP, 브라우저/음성/Computer Use/이미지 생성, 클라우드/텔레포트/IDE 연동 등)
