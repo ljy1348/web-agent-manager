@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { buildMobileWidgetSnapshot, formatResetCountdown } from "../src/server/routes/mobile-routes";
+import { setProviderEnabled } from "../src/server/services/provider-preferences";
 import { FcmNotifier, fcmMessagePayload, fcmTitle } from "../src/server/services/fcm";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { FederationPushPoller } from "../src/server/services/federation-push-poller";
@@ -159,6 +160,18 @@ describe("Android 모바일 API 데이터", () => {
       usedPercent: 25,
       resetIn: "3h 35m",
     });
+
+    // 설정에서 끈 공급자(grok)는 위젯 응답에서 제외되고, 남은 공급자는 고정 순서(claude→codex→antigravity)로 정렬된다.
+    setProviderEnabled(database, "grok", false);
+    const grokAccount = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'grok' AND is_default = 1").get() as { id: number };
+    const claudeAccount = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' AND is_default = 1").get() as { id: number };
+    const mixed = buildMobileWidgetSnapshot(database, [
+      { ...agyUsage[0] },
+      { ...normalUsage[0], provider: "grok", account_id: grokAccount.id },
+      { ...normalUsage[0] },
+      { ...normalUsage[0], provider: "claude", account_id: claudeAccount.id },
+    ], { latest: null, recent: [] }, [], nowMs);
+    expect(mixed.usage.map((row) => row.provider)).toEqual(["claude", "codex", "antigravity"]);
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {

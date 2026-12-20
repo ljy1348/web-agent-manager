@@ -9,6 +9,14 @@ import type { UsageRecord } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
 import { parseUsageResetMoment } from "../services/usage-reset-notifier";
 import { parseResetTime } from "../services/rate-limit-resume";
+import { disabledProviders } from "../services/provider-preferences";
+
+const WIDGET_PROVIDER_ORDER: Record<string, number> = {
+  claude: 0,
+  codex: 1,
+  antigravity: 2,
+  grok: 3,
+};
 
 type UsageWindowMetadata = Pick<ProviderAdapter, "id" | "usageWindowId" | "usageWindowLabels">;
 
@@ -97,14 +105,24 @@ function selectMobileWidgetUsage(row: UsageRecord, adapter: UsageWindowMetadata 
   };
 }
 
-// 홈 화면 위젯이 필요한 사용량·CPU·메모리만 작은 응답으로 구성한다.
+// 홈 화면 위젯이 필요한 사용량·CPU·메모리만 작은 응답으로 구성한다. 설정에서 끈 공급자는 제외한다.
 export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: UsageRecord[], system: ReturnType<SystemMetricsService["snapshot"]>, adapters: UsageWindowMetadata[] = [], nowMs = Date.now()) {
   const accountLabels = new Map((database.prepare("SELECT id, label FROM agent_accounts").all() as Array<{ id: number; label: string }>).map((row) => [row.id, row.label]));
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
+  const disabled = disabledProviders(database);
+  const visibleRows = usageRows
+    .filter((row) => !disabled.has(row.provider))
+    .slice()
+    .sort((left, right) => {
+      const leftOrder = WIDGET_PROVIDER_ORDER[left.provider] ?? 99;
+      const rightOrder = WIDGET_PROVIDER_ORDER[right.provider] ?? 99;
+      if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+      return left.account_id - right.account_id;
+    });
   const latest = system.latest;
   return {
     capturedAt: new Date(nowMs).toISOString(),
-    usage: usageRows.map((row) => {
+    usage: visibleRows.map((row) => {
       const selected = selectMobileWidgetUsage(row, adapterById.get(row.provider), nowMs);
       return {
         provider: row.provider,
