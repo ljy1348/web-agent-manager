@@ -149,15 +149,23 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") onClose();
-      else if (event.key === "+" || event.key === "=") stepZoom(1.35);
-      else if (event.key === "-") stepZoom(1 / 1.35);
-      else if (event.key === "0") setView({ scale: 1, x: 0, y: 0 });
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        onClose();
+      } else if (event.key === "+" || event.key === "=") {
+        stepZoom(1.35);
+      } else if (event.key === "-") {
+        stepZoom(1 / 1.35);
+      } else if (event.key === "0") {
+        setView({ scale: 1, x: 0, y: 0 });
+      }
     };
-    window.addEventListener("keydown", onKeyDown);
+    // capture 단계에서 Escape를 먼저 소비해 파일 탭 전체화면 미리보기 등 하위 리스너가 함께 닫히지 않게 한다.
+    window.addEventListener("keydown", onKeyDown, true);
     return () => {
       document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("keydown", onKeyDown, true);
     };
   }, [onClose]);
 
