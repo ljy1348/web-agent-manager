@@ -333,6 +333,10 @@ function InlineCodeOrFileLink({ className, children, projectId, projectPath, wor
   return <code className={className}>{children}</code>;
 }
 
+// 한국어 범위 표기("10~20분, 30~40분")가 취소선(<del>)으로 오인되지 않도록 단일 물결(~)은 끄고
+// 정식 GFM 이중 물결(~~취소선~~)만 취소선으로 렌더링한다.
+const REMARK_GFM_NO_SINGLE_TILDE: [typeof remarkGfm, { singleTilde: false }] = [remarkGfm, { singleTilde: false }];
+
 // Markdown 링크·인라인 코드·평문 중 현재 프로젝트 파일은 파일 탭으로, 허용된 세션 산출물은 전용 읽기 API로 연결한다.
 export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, provider, providerSessionId, historyFile, linkBasePath = "", onOpenProjectFile, onOpenChat }: { content: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; provider?: string; providerSessionId?: string | null; historyFile?: string | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
   const hasOpenProjectFile = Boolean(onOpenProjectFile);
@@ -343,13 +347,13 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
   const hasArtifactAccess = Boolean(projectId && chatId && providerSessionId);
   const remarkPlugins = useMemo(
     () => ((hasOpenProjectFile && (projectPath || workspacePath)) || hasArtifactAccess
-      ? [remarkGfm, createPlainTextFileLinksPlugin(
+      ? [REMARK_GFM_NO_SINGLE_TILDE, createPlainTextFileLinksPlugin(
         hasOpenProjectFile ? projectPath : undefined,
         hasOpenProjectFile ? workspacePath : undefined,
         linkBasePath,
         hasArtifactAccess ? artifactContext : undefined,
       )]
-      : [remarkGfm]),
+      : [REMARK_GFM_NO_SINGLE_TILDE]),
     [hasOpenProjectFile, hasArtifactAccess, projectPath, workspacePath, linkBasePath, artifactContext],
   );
 
