@@ -112,8 +112,9 @@ describe("Android 모바일 API 데이터", () => {
     expect(formatResetCountdown(new Date(nowMs + 45 * 60_000).toISOString(), nowMs)).toBe("45m");
     expect(formatResetCountdown(new Date(nowMs + 2 * 3600_000).toISOString(), nowMs)).toBe("2h");
     expect(formatResetCountdown(new Date(nowMs - 60_000).toISOString(), nowMs)).toBeNull();
-    // 날짜가 명시된 TUI 주간 리셋 문자열("19:05 on 9 Jul")은 날짜를 유지해 남은 일·시간을 계산한다(로컬 타임존 독립).
+    // 날짜가 명시된 TUI 주간 리셋 문자열("19:05 on 9 Jul", Grok "August 21, 13:23")은 연도·날짜를 유지해 남은 일·시간을 계산한다(로컬 타임존 독립).
     expect(formatResetCountdown("19:05 on 9 Jul", new Date(2026, 6, 6, 12, 0, 0).getTime())).toBe("3d 7h");
+    expect(formatResetCountdown("August 21, 13:23", new Date(2026, 7, 18, 12, 0, 0).getTime())).toBe("3d 1h");
 
     // 주간 창이 선택됐는데 해당 창의 resetAt이 null이면 다른 창(row.reset_at)의 리셋 시각을 섞지 않는다.
     const weeklyNoReset = [{

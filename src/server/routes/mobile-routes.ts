@@ -39,7 +39,8 @@ function isWeeklyWindow(window: ParsedUsageWindow): boolean {
 export function formatResetCountdown(resetAt: string | null | undefined, nowMs = Date.now()): string | null {
   if (!resetAt || !resetAt.trim()) return null;
   const trimmed = resetAt.trim();
-  const parsedIso = Date.parse(trimmed);
+  // 연도가 없는 "August 21, 13:23"을 Node Date.parse가 2001년으로 해석하는 함정을 막기 위해 4자리 연도가 명시된 경우만 절대 시각으로 읽는다.
+  const parsedIso = /\b\d{4}\b/.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
   let targetMs: number | null = Number.isFinite(parsedIso) ? parsedIso : null;
   if (targetMs === null) {
     const now = new Date(nowMs);
