@@ -147,4 +147,19 @@ describe("첨부 이미지 판정·URL", () => {
     // 펜스 코드 블록 안의 파일 경로는 링크되지 않는다.
     expect(html).toContain('<code class="language-bash">cat src/client/main.tsx\n</code>');
   });
+
+  it("하위 폴더 Markdown 미리보기(linkBasePath)에서 console.log와 평문 긴 확장자(app.apk.sha256)를 오탐하지 않는다", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "로그는 `console.log`로 남기고 체크섬은 release/app.apk.sha256를 비교하며 file:///home/testuser/web-agent-manager/release/app.apk를 받으세요.",
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      linkBasePath: "docs",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(html).toContain("<code>console.log</code>");
+    expect(html).not.toContain("docs%2Fconsole.log");
+    expect(html).toContain("release/app.apk.sha256를");
+    expect(html).toContain('href="/api/projects/7/files/download?path=release%2Fapp.apk" class="project-file-download-link"');
+    expect(html).not.toContain("release%2Fapp.apk%EB%A5%BC");
+  });
 });

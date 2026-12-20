@@ -27,6 +27,8 @@ describe("채팅 프로젝트 파일 링크", () => {
     expect(projectFilePathFromHref("https://example.com/file.ts", "/home/testuser/web-agent-manager")).toBeNull();
     expect(projectFilePathFromHref("/home/testuser/other/file.ts", "/home/testuser/web-agent-manager")).toBeNull();
     expect(projectFilePathFromHref("file:///etc/passwd", "/home/testuser/web-agent-manager")).toBeNull();
+    expect(projectFilePathFromHref("~/deploy.sh", "/home/testuser/web-agent-manager")).toBeNull();
+    expect(projectFileFromInlineCode("~/deploy.sh", "/home/testuser/web-agent-manager")).toBeNull();
     expect(projectFilePathFromHref("D:\\other\\file.ts", "C:\\Users\\dev\\project")).toBeNull();
     expect(projectFilePathFromHref("../../etc/passwd", "/home/testuser/web-agent-manager")).toBeNull();
     expect(projectFilePathFromHref("#section", "/home/testuser/web-agent-manager")).toBeNull();
@@ -39,6 +41,9 @@ describe("채팅 프로젝트 파일 링크", () => {
     expect(projectFileFromInlineCode("/home/testuser/web-agent-manager/release/android/app-build19.apk", root)).toEqual({ path: "release/android/app-build19.apk", line: undefined });
     expect(projectFileFromInlineCode("history.md", root)).toEqual({ path: "history.md", line: undefined });
     expect(projectFileFromInlineCode("console.log", root)).toBeNull();
+    // 하위 폴더 Markdown 미리보기(relativeTo="docs")에서도 일반 식별자 console.log가 docs/console.log로 오인되지 않는다.
+    expect(projectFileFromInlineCode("console.log", root, undefined, "docs")).toBeNull();
+    expect(projectFileFromInlineCode("../images/diagram.png", root, undefined, "docs/guide")).toEqual({ path: "docs/images/diagram.png", line: undefined });
     expect(projectFileFromInlineCode("v0.8.1", root)).toBeNull();
     expect(projectFileFromInlineCode("/api/mobile/widget", root)).toBeNull();
     expect(projectFileFromInlineCode("github.com/org/repo/README.md", root)).toBeNull();
@@ -46,12 +51,18 @@ describe("채팅 프로젝트 파일 링크", () => {
     expect(projectFileFromInlineCode("/etc/passwd", root)).toBeNull();
   });
 
-  it("평문에서 file://·절대·상대 프로젝트 파일 경로를 한국어 조사와 분리해 추출한다", () => {
+  it("평문에서 file://·절대·상대 프로젝트 파일 경로를 한국어 조사와 분리하고 긴 확장자 파일명을 자르지 않는다", () => {
     const root = "/home/testuser/web-agent-manager";
-    const text = "빌드 결과 /home/testuser/web-agent-manager/release/android/app.apk를 확인하고 src/client/main.tsx:15도 보세요. 외부 /etc/secret.png는 무시.";
+    const text = [
+      "빌드 결과 /home/testuser/web-agent-manager/release/android/app.apk를 확인하고",
+      "file:///home/testuser/web-agent-manager/release/android/app2.apk를 내려받으세요.",
+      "src/client/main.tsx:15. 다음 문장.",
+      "체크섬 release/app.apk.sha256, dist/app.js.map, src/app.ts.backup, 홈 ~/deploy.sh ~/dir/run.sh, 외부 /etc/secret.png는 잘라내지 않음.",
+    ].join(" ");
     const matches = findPlainTextProjectFiles(text, root);
     expect(matches.map((m) => ({ path: m.path, line: m.line, raw: m.raw }))).toEqual([
       { path: "release/android/app.apk", line: undefined, raw: "/home/testuser/web-agent-manager/release/android/app.apk" },
+      { path: "release/android/app2.apk", line: undefined, raw: "file:///home/testuser/web-agent-manager/release/android/app2.apk" },
       { path: "src/client/main.tsx", line: 15, raw: "src/client/main.tsx:15" },
     ]);
   });

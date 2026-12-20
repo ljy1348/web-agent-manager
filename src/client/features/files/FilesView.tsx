@@ -108,7 +108,7 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
   const downloadUrl = projectFileDownloadUrl(project.id, preview.path, chatId);
   if (!preview.previewable) return <div className="file-preview-empty">
     <p className="muted">{preview.reason || "미리볼 수 없는 파일입니다."}</p>
-    <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />파일 다운로드</a>
+    {!preview.error && <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />파일 다운로드</a>}
   </div>;
   if (preview.kind === "markdown") {
     const linkBasePath = preview.path.split("/").slice(0, -1).join("/");
@@ -181,7 +181,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       const data = await api(`/projects/${project.id}/files/preview?path=${encodeURIComponent(filePath)}${chatQuery}`);
       setPreview({ ...data, path: filePath });
     } catch (error) {
-      setPreview({ path: filePath, previewable: false, reason: error instanceof Error ? error.message : "미리보기 실패" });
+      setPreview({ path: filePath, previewable: false, error: true, reason: error instanceof Error ? error.message : "미리보기 실패" });
     } finally {
       setPreviewLoading(false);
     }

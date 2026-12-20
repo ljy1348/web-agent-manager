@@ -13,9 +13,15 @@ const NON_FILE_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:[\\/]/;
 const HASH_LINE_FRAGMENT = /#L(\d+)(?:-L?\d+)?$/i;
 const COLON_LINE_SUFFIX = /:(\d+)(?::\d+)?$/;
-const FILE_URL_TOKEN = /file:\/\/[^\s"'<>()[\]{}|]+/gi;
+// 파일명 중간 확장자에서 잘려 다른 파일로 링크되지 않도록(예: app.apk.sha256 → app.apk, app.js.map → app.js)
+// 영숫자·슬래시·추가 확장자(.xxx)가 이어지면 매치를 거부한다. 문장 마침표(app.ts. 다음)는 허용한다.
+const FILE_END_BOUNDARY = "(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])";
+const FILE_URL_TOKEN = new RegExp(
+  `file://(?:[^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|[A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
+  "gi",
+);
 const RELATIVE_PATH_TOKEN = new RegExp(
-  `(?:\\./)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9가-힣._-]+\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?(?![A-Za-z0-9_-])`,
+  `(?:\\./)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9가-힣._-]+\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}`,
   "gi",
 );
 
@@ -76,7 +82,7 @@ export function projectFilePathFromHref(href: string | undefined, projectPath: s
   if (!href || !projectPath || href.startsWith("#")) return null;
   if (NON_FILE_SCHEME.test(href) && !/^file:\/\//i.test(href) && !WINDOWS_DRIVE_PATH.test(href)) return null;
   const linkedPath = cleanLinkedPath(href);
-  if (!linkedPath) return null;
+  if (!linkedPath || /^~(?:\/|$)/.test(linkedPath)) return null;
   const normalizedRoot = projectPath.replaceAll("\\", "/").replace(/\/+$/, "");
   const isAbsolute = linkedPath.startsWith("/") || WINDOWS_DRIVE_PATH.test(linkedPath);
   if (isAbsolute) {
@@ -117,7 +123,22 @@ export function projectFileFromInlineCode(codeText: string, projectPath?: string
   if (!trimmed || trimmed.length > 400 || INLINE_CODE_FORBIDDEN.test(trimmed)) return null;
   if (NON_FILE_SCHEME.test(trimmed) && !/^file:\/\//i.test(trimmed) && !WINDOWS_DRIVE_PATH.test(trimmed)) return null;
   const isAbsolute = /^file:\/\//i.test(trimmed) || trimmed.startsWith("/") || WINDOWS_DRIVE_PATH.test(trimmed);
-  if (!isAbsolute && /\s/.test(trimmed)) return null;
+  if (!isAbsolute) {
+    if (/\s/.test(trimmed)) return null;
+    // 하위 폴더 Markdown 미리보기(linkBasePath="docs")에서 `console.log`가 `docs/console.log`로
+    // 둔갑하지 않도록, relativeTo를 붙이기 전의 원본 상대 토큰으로 먼저 파일 경로 타당성을 검사한다.
+    const rawRelative = cleanLinkedPath(trimmed);
+    const normalizedRaw = rawRelative.replace(/^(?:\.\.?\/)+/, "");
+    if (!rawRelative) return null;
+    const hasDirectory = rawRelative.includes("/");
+    if (hasDirectory) {
+      if (!normalizedRaw || normalizedRaw.startsWith("api/")) return null;
+      const firstSegment = rawRelative.replace(/^\.\//, "").split("/", 1)[0] || "";
+      if (DOMAIN_FIRST_SEGMENT.test(firstSegment) || !HAS_KNOWN_FILE_EXTENSION.test(normalizedRaw)) return null;
+    } else if (relativeTo || !KNOWN_ROOT_FILES.has(rawRelative.toLowerCase())) {
+      return null;
+    }
+  }
   const resolved = resolveMessageProjectFile(trimmed, projectPath, workspacePath, relativeTo);
   if (!resolved) return null;
   if (!isAbsolute && !isPlausibleRelativeProjectFile(resolved)) return null;
@@ -178,7 +199,7 @@ export function findPlainTextProjectFiles(text: string, projectPath?: string, wo
   for (const root of roots) {
     const escapedRoot = escapeRegex(root).replaceAll("/", "[/\\\\]");
     const absPattern = new RegExp(
-      `(?:${escapedRoot}[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?(?![A-Za-z0-9_-])|${escapedRoot}[/\\\\][A-Za-z0-9._/@:%+-]+(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?)`,
+      `(?:${escapedRoot}[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|${escapedRoot}[/\\\\][A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
       WINDOWS_DRIVE_PATH.test(root) ? "gi" : "g",
     );
     collect(absPattern, false);
