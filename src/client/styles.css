@@ -2240,10 +2240,18 @@ input, select, textarea { border-radius: 10px !important; }
   height: auto;
   flex: 1 1 auto;
 }
-.file-preview.is-fullscreen > .file-preview-media {
+.file-preview.is-fullscreen > .file-preview-media,
+.file-preview.is-fullscreen > .file-preview-media-button {
   min-height: 0;
   max-height: none;
   flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.file-preview.is-fullscreen > .file-preview-media-button > .file-preview-media {
+  height: 100%;
+  max-height: none;
 }
 .file-preview.is-fullscreen > .file-preview-markdown,
 .file-preview.is-fullscreen > .file-preview-lines,
