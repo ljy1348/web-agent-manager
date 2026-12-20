@@ -246,11 +246,12 @@ const SENSITIVE_ARTIFACT_NAMES = new Set([
   "id_dsa",
 ]);
 const SENSITIVE_ARTIFACT_EXTENSIONS = /\.(?:key|pem|p12|pfx|jks|keystore)$/i;
-const CLAUDE_SCRATCHPAD_POSIX = /^(?:\/private)?\/tmp\/claude-\d+\/([^/]+)\/([A-Za-z0-9_-]{8,128})\/scratchpad\/(.+)$/;
-const CLAUDE_SCRATCHPAD_WINDOWS = /^[a-zA-Z]:\/.+\/Temp\/claude-\d+\/([^/]+)\/([A-Za-z0-9_-]{8,128})\/scratchpad\/(.+)$/i;
+// 서버는 os.tmpdir() 화이트리스트로 최종 권한을 검증하고, 클라이언트는 POSIX·macOS·Windows·커스텀 TMPDIR
+// 아래의 claude-<uid>/<slug>/<sessionId>/scratchpad 경로를 일관되게 인식한다.
+const CLAUDE_SCRATCHPAD_PATH = /^(?:\/|[a-zA-Z]:\/).+\/claude-\d+\/([^/]+)\/([A-Za-z0-9_-]{8,128})\/scratchpad\/(.+)$/i;
 const ANTIGRAVITY_BRAIN_PATH = /^(?:\/|[a-zA-Z]:\/).+\/\.gemini\/antigravity(?:-cli)?\/brain\/([A-Za-z0-9_-]{8,128})\/(.+)$/i;
 const CLAUDE_SCRATCHPAD_TOKEN = new RegExp(
-  `(?:(?:/private)?/tmp/claude-\\d+/[^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|(?:/private)?/tmp/claude-\\d+/[A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
+  `(?:(?:(?:/|[a-zA-Z]:[/\\\\])[^\\s"'<>()\\[\\]{}|,;]*[/\\\\]claude-\\d+[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})|(?:(?:/|[a-zA-Z]:[/\\\\])[A-Za-z0-9._/@:%+\\\\-]*[/\\\\]claude-\\d+[/\\\\][A-Za-z0-9._/@:%+\\\\-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}))`,
   "gi",
 );
 const ANTIGRAVITY_BRAIN_TOKEN = new RegExp(
@@ -283,7 +284,7 @@ export function sessionArtifactPathFromHref(href: string | undefined, context: S
   if (linkedPath.split("/").includes("..")) return null;
 
   if (!context.provider || context.provider === "claude") {
-    const claudeMatch = linkedPath.match(CLAUDE_SCRATCHPAD_POSIX) ?? linkedPath.match(CLAUDE_SCRATCHPAD_WINDOWS);
+    const claudeMatch = linkedPath.match(CLAUDE_SCRATCHPAD_PATH);
     if (claudeMatch) {
       const [, slug, sessionId, subpath] = claudeMatch;
       if (sessionId !== context.providerSessionId) return null;

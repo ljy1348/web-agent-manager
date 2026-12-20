@@ -197,5 +197,28 @@ describe("첨부 이미지 판정·URL", () => {
     expect(agyHtml).toContain("/api/projects/7/chats/1339/artifacts/content?path=%2Froot%2F.gemini%2Fantigravity-cli%2Fbrain%2F75715824-fa68-46bd-a279-b4d7e9b8cd79%2Freport.md&amp;download=1");
     expect(agyHtml).not.toContain("transcript.jsonl");
     expect(agyHtml).toContain("<span>log</span>");
+
+    // 커스텀 TMPDIR 및 Windows 평문 Claude scratchpad 경로도 일관되게 인식한다.
+    const customTmpHtml = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "결과: /custom/tmp/claude-1000/-home-testuser-web-agent-manager/4e917b75-ea24-4d9f-9a0e-78baa9ce8a04/scratchpad/shot.png를 확인하세요.",
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      chatId: 1332,
+      provider: "claude",
+      providerSessionId: "4e917b75-ea24-4d9f-9a0e-78baa9ce8a04",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(customTmpHtml).toContain("/api/projects/7/chats/1332/artifacts/content?path=%2Fcustom%2Ftmp%2Fclaude-1000%2F-home-testuser-web-agent-manager%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fshot.png");
+
+    const winHtml = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "결과: C:/Users/test/AppData/Local/Temp/claude-1000/C--Users-test-proj/4e917b75-ea24-4d9f-9a0e-78baa9ce8a04/scratchpad/shot.png",
+      projectId: 7,
+      projectPath: "C:\\Users\\test\\proj",
+      chatId: 1332,
+      provider: "claude",
+      providerSessionId: "4e917b75-ea24-4d9f-9a0e-78baa9ce8a04",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(winHtml).toContain("/api/projects/7/chats/1332/artifacts/content?path=C%3A%2FUsers%2Ftest%2FAppData%2FLocal%2FTemp%2Fclaude-1000%2FC--Users-test-proj%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fshot.png");
   });
 });
