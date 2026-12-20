@@ -10,6 +10,7 @@ import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, chatWorkspacePath, resolveNonSensitiveProjectPath, resolveProjectPath, writeFileAtomic } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
+import { resolveSessionArtifactPath } from "../services/session-artifacts";
 
 // 재귀 압축의 민감 경로 필터링을 보강할 때까지 ZIP 다운로드를 차단한다.
 const archiveDownloadEnabled = false;
@@ -297,6 +298,33 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       } else {
         assertInlinePreviewAllowed(target);
         response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": `inline; filename="${encodeURIComponent(path.basename(target))}"` } });
+      }
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 현재 채팅의 허용된 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain)만 읽기 전용으로 제공한다.
+  router.get("/projects/:id/chats/:chatId/artifacts/content", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const projectId = Number(request.params.id);
+      const chatId = Number(request.params.chatId);
+      if (!Number.isInteger(projectId) || projectId <= 0 || !Number.isInteger(chatId) || chatId <= 0) {
+        throw new Error("유효하지 않은 프로젝트 또는 채팅 ID입니다.");
+      }
+      const { target, relativePath } = resolveSessionArtifactPath(database, workspaces, projectId, chatId, String(request.query.path ?? ""));
+      const forceDownload = request.query.download === "1";
+      const canInlineImage = !forceDownload
+        && INLINE_IMAGE_EXTENSIONS.has(path.extname(target).toLowerCase())
+        && hasPreviewSignature(target);
+      writeAudit(database, request.authUser!.id, "chat.artifact_read", "chat", chatId, { path: relativePath, download: !canInlineImage });
+      response.setHeader("X-Content-Type-Options", "nosniff");
+      response.setHeader("Cache-Control", "private, no-store");
+      response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+      if (canInlineImage) {
+        response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
+        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": `inline; filename="${encodeURIComponent(path.basename(target))}"` } });
+      } else {
+        response.download(target, path.basename(target), { dotfiles: "allow" });
       }
     } catch (error) {
       next(error);

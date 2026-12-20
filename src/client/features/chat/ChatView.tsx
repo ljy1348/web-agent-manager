@@ -78,7 +78,7 @@ export function MessageCard({ message, showDetails, project, chat, onOpenProject
   if (!display.primary && !showDetails) return null;
   return <article className={`message ${message.role} ${display.primary ? "" : "message-detail-only"}`}>
     <small>{message.role}{message.deliveryState && <span className={`delivery-state ${message.deliveryState}`}>{message.deliveryState === "delivery_unknown" ? " · 전달 확인 필요" : message.deliveryState === "queued" ? " · 대기열" : message.deliveryState === "dispatching" ? " · 전달 중" : " · 접수됨"}</span>}</small>
-    {display.primary && <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />}
+    {display.primary && <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />}
     {/* 체크박스는 "이 상세들이 존재한다는 걸 보여줄지"만 결정한다. 전부 강제로 펼치면(open 고정)
         diff가 많은 대화에서 스크롤이 감당 안 돼서, 각 항목은 기본 접힘 상태로 두고 클릭해서
         개별로 펼치게 한다(<details>는 비제어 요소라 클릭 상태를 브라우저가 알아서 기억한다). */}
