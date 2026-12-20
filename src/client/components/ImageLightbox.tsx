@@ -1,0 +1,285 @@
+import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { Download, FolderOpen, Minus, Plus, RotateCcw, X } from "lucide-react";
+
+export const MIN_IMAGE_ZOOM = 1;
+export const MAX_IMAGE_ZOOM = 6;
+export const DOUBLE_TAP_IMAGE_ZOOM = 2.5;
+
+export interface ImageZoomState {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+export interface StageSize {
+  width: number;
+  height: number;
+}
+
+// 확대 배율을 안전한 최소·최대 범위(1×~6×)로 제한한다.
+export function clampImageZoom(scale: number): number {
+  if (!Number.isFinite(scale)) return MIN_IMAGE_ZOOM;
+  return Math.min(MAX_IMAGE_ZOOM, Math.max(MIN_IMAGE_ZOOM, scale));
+}
+
+// 확대된 이미지를 드래그할 때 화면 밖으로 사라지지 않도록 이동 범위를 스테이지 크기에 맞춘다.
+export function clampImageOffset(offset: { x: number; y: number }, scale: number, stage: StageSize): { x: number; y: number } {
+  const safeScale = clampImageZoom(scale);
+  if (safeScale <= 1 || stage.width <= 0 || stage.height <= 0) return { x: 0, y: 0 };
+  const maxX = (stage.width * (safeScale - 1)) / 2;
+  const maxY = (stage.height * (safeScale - 1)) / 2;
+  return {
+    x: Math.min(maxX, Math.max(-maxX, offset.x)),
+    y: Math.min(maxY, Math.max(-maxY, offset.y)),
+  };
+}
+
+// 핀치·더블탭·휠 기준점(스테이지 중심 대비 상대 좌표)이 흔들리지 않도록 배율과 이동량을 함께 계산한다.
+export function zoomImageAroundPoint(
+  current: ImageZoomState,
+  nextScale: number,
+  focalFromCenter: { x: number; y: number },
+  stage: StageSize,
+  panDelta: { x: number; y: number } = { x: 0, y: 0 },
+): ImageZoomState {
+  const clampedScale = clampImageZoom(nextScale);
+  if (clampedScale <= 1) return { scale: 1, x: 0, y: 0 };
+  const ratio = clampedScale / Math.max(MIN_IMAGE_ZOOM, current.scale);
+  const rawX = focalFromCenter.x - (focalFromCenter.x - current.x) * ratio + panDelta.x;
+  const rawY = focalFromCenter.y - (focalFromCenter.y - current.y) * ratio + panDelta.y;
+  const clamped = clampImageOffset({ x: rawX, y: rawY }, clampedScale, stage);
+  return { scale: clampedScale, x: clamped.x, y: clamped.y };
+}
+
+export interface ImageLightboxProps {
+  src: string;
+  alt?: string;
+  downloadUrl?: string;
+  onOpenInFiles?: () => void;
+  onClose: () => void;
+}
+
+// 모바일 핀치 줌·더블탭 확대·드래그 이동과 데스크톱 휠·버튼 줌을 지원하는 전체화면 이미지 뷰어.
+export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }: ImageLightboxProps): React.ReactElement | null {
+  const [view, setView] = useState<ImageZoomState>({ scale: 1, x: 0, y: 0 });
+  const [interacting, setInteracting] = useState(false);
+  const viewRef = useRef<ImageZoomState>(view);
+  viewRef.current = view;
+
+  const stageRef = useRef<HTMLDivElement>(null);
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchRef = useRef<{ distance: number; midX: number; midY: number } | null>(null);
+  const pinchUsedRef = useRef(false);
+  const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number; moved: boolean; startedOnBackdrop: boolean } | null>(null);
+  const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
+  const lastTouchEndRef = useRef(0);
+
+  useEffect(() => {
+    setView({ scale: 1, x: 0, y: 0 });
+    pointersRef.current.clear();
+    pinchRef.current = null;
+    dragRef.current = null;
+  }, [src]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key === "Escape") onClose();
+      else if (event.key === "+" || event.key === "=") stepZoom(1.35);
+      else if (event.key === "-") stepZoom(1 / 1.35);
+      else if (event.key === "0") setView({ scale: 1, x: 0, y: 0 });
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [onClose]);
+
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const handleWheel = (event: WheelEvent): void => {
+      event.preventDefault();
+      const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
+      stepZoom(factor, focalFromClient(event.clientX, event.clientY));
+    };
+    stage.addEventListener("wheel", handleWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", handleWheel);
+  }, []);
+
+  function stageSize(): StageSize {
+    const rect = stageRef.current?.getBoundingClientRect();
+    return { width: rect?.width ?? window.innerWidth, height: rect?.height ?? window.innerHeight };
+  }
+
+  function focalFromClient(clientX: number, clientY: number): { x: number; y: number } {
+    const rect = stageRef.current?.getBoundingClientRect();
+    if (!rect) return { x: 0, y: 0 };
+    return {
+      x: clientX - rect.left - rect.width / 2,
+      y: clientY - rect.top - rect.height / 2,
+    };
+  }
+
+  function stepZoom(multiplier: number, focal: { x: number; y: number } = { x: 0, y: 0 }): void {
+    setView((current) => zoomImageAroundPoint(current, current.scale * multiplier, focal, stageSize()));
+  }
+
+  function toggleDoubleTapZoom(clientX: number, clientY: number): void {
+    const current = viewRef.current;
+    if (current.scale > 1.1) {
+      setView({ scale: 1, x: 0, y: 0 });
+    } else {
+      setView(zoomImageAroundPoint(current, DOUBLE_TAP_IMAGE_ZOOM, focalFromClient(clientX, clientY), stageSize()));
+    }
+  }
+
+  function onPointerDown(event: React.PointerEvent<HTMLDivElement>): void {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    const startedOnBackdrop = event.target === stageRef.current;
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+      // 합성 이벤트 환경에서는 pointer capture를 생략한다.
+    }
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    setInteracting(true);
+    if (pointersRef.current.size === 1) {
+      pinchUsedRef.current = false;
+      pinchRef.current = null;
+      dragRef.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false, startedOnBackdrop };
+    } else if (pointersRef.current.size === 2) {
+      const [first, second] = Array.from(pointersRef.current.values());
+      pinchUsedRef.current = true;
+      lastTapRef.current = null;
+      dragRef.current = null;
+      pinchRef.current = {
+        distance: Math.hypot(second.x - first.x, second.y - first.y),
+        midX: (first.x + second.x) / 2,
+        midY: (first.y + second.y) / 2,
+      };
+    }
+  }
+
+  function onPointerMove(event: React.PointerEvent<HTMLDivElement>): void {
+    if (!pointersRef.current.has(event.pointerId)) return;
+    pointersRef.current.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+    if (pointersRef.current.size >= 2 && pinchRef.current) {
+      const [first, second] = Array.from(pointersRef.current.values());
+      const distance = Math.hypot(second.x - first.x, second.y - first.y);
+      const midX = (first.x + second.x) / 2;
+      const midY = (first.y + second.y) / 2;
+      if (pinchRef.current.distance > 0 && distance > 0) {
+        const factor = distance / pinchRef.current.distance;
+        const panDelta = { x: midX - pinchRef.current.midX, y: midY - pinchRef.current.midY };
+        const focal = focalFromClient(midX, midY);
+        const size = stageSize();
+        setView((current) => zoomImageAroundPoint(current, current.scale * factor, focal, size, panDelta));
+        pinchRef.current = { distance, midX, midY };
+      }
+      return;
+    }
+
+    if (pointersRef.current.size === 1 && dragRef.current?.pointerId === event.pointerId) {
+      const dx = event.clientX - dragRef.current.lastX;
+      const dy = event.clientY - dragRef.current.lastY;
+      if (Math.hypot(dx, dy) > 4) dragRef.current.moved = true;
+      dragRef.current.lastX = event.clientX;
+      dragRef.current.lastY = event.clientY;
+      if (viewRef.current.scale > 1) {
+        const size = stageSize();
+        setView((current) => {
+          const clamped = clampImageOffset({ x: current.x + dx, y: current.y + dy }, current.scale, size);
+          return { ...current, x: clamped.x, y: clamped.y };
+        });
+      }
+    }
+  }
+
+  function finishPointer(event: React.PointerEvent<HTMLDivElement>, cancelled: boolean): void {
+    const drag = dragRef.current;
+    pointersRef.current.delete(event.pointerId);
+
+    if (pointersRef.current.size === 1) {
+      pinchRef.current = null;
+      const [[remainingId, point]] = Array.from(pointersRef.current.entries());
+      dragRef.current = { pointerId: remainingId, lastX: point.x, lastY: point.y, moved: true, startedOnBackdrop: false };
+      return;
+    }
+
+    if (pointersRef.current.size === 0) {
+      setInteracting(false);
+      pinchRef.current = null;
+      dragRef.current = null;
+      const wasPinch = pinchUsedRef.current;
+      pinchUsedRef.current = false;
+      if (event.pointerType === "touch") lastTouchEndRef.current = Date.now();
+      if (cancelled || wasPinch || !drag || drag.moved) return;
+
+      if (drag.startedOnBackdrop && viewRef.current.scale <= 1.01) {
+        onClose();
+        return;
+      }
+
+      if (event.pointerType === "touch") {
+        const now = Date.now();
+        const previous = lastTapRef.current;
+        if (previous && now - previous.time < 300 && Math.hypot(event.clientX - previous.x, event.clientY - previous.y) < 40) {
+          lastTapRef.current = null;
+          toggleDoubleTapZoom(event.clientX, event.clientY);
+        } else {
+          lastTapRef.current = { time: now, x: event.clientX, y: event.clientY };
+        }
+      }
+    }
+  }
+
+  function onDoubleClick(event: React.MouseEvent<HTMLDivElement>): void {
+    // 터치 더블탭이 합성 dblclick을 중복 발생시켜 1×로 되돌리는 현상을 막는다.
+    if (Date.now() - lastTouchEndRef.current < 500) return;
+    toggleDoubleTapZoom(event.clientX, event.clientY);
+  }
+
+  if (typeof document === "undefined") return null;
+
+  const zoomPercent = Math.round(view.scale * 100);
+  const content = <div className="image-lightbox" role="dialog" aria-modal="true" aria-label={alt || "이미지 미리보기"}>
+    <div className="image-lightbox-bar">
+      <span className="image-lightbox-title" title={alt || ""}>{alt || "이미지"}</span>
+      <div className="image-lightbox-actions">
+        <button type="button" onClick={() => stepZoom(1 / 1.35)} disabled={view.scale <= MIN_IMAGE_ZOOM} aria-label="축소" title="축소"><Minus size={16} aria-hidden="true" /></button>
+        <button type="button" className="image-lightbox-zoom-label" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label="원래 크기" title="원래 크기">{zoomPercent}%</button>
+        <button type="button" onClick={() => stepZoom(1.35)} disabled={view.scale >= MAX_IMAGE_ZOOM} aria-label="확대" title="확대"><Plus size={16} aria-hidden="true" /></button>
+        {view.scale > 1 && <button type="button" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label="확대 초기화" title="확대 초기화"><RotateCcw size={15} aria-hidden="true" /></button>}
+        {onOpenInFiles && <button type="button" onClick={() => { onClose(); onOpenInFiles(); }} aria-label="파일 탭에서 열기" title="파일 탭에서 열기"><FolderOpen size={16} aria-hidden="true" /></button>}
+        {downloadUrl && <a href={downloadUrl} download aria-label="이미지 다운로드" title="이미지 다운로드"><Download size={16} aria-hidden="true" /></a>}
+        <button type="button" onClick={onClose} aria-label="닫기" title="닫기"><X size={18} aria-hidden="true" /></button>
+      </div>
+    </div>
+    <div
+      ref={stageRef}
+      className={`image-lightbox-stage${view.scale > 1 ? " is-zoomed" : ""}`}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={(event) => finishPointer(event, false)}
+      onPointerCancel={(event) => finishPointer(event, true)}
+      onDoubleClick={onDoubleClick}
+    >
+      <img
+        src={src}
+        alt={alt || ""}
+        draggable={false}
+        className={`image-lightbox-img${interacting ? " is-interacting" : ""}`}
+        style={{ transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})` }}
+      />
+    </div>
+    <div className="image-lightbox-hint" aria-hidden="true">두 손가락으로 확대·축소 또는 두 번 탭</div>
+  </div>;
+
+  return createPortal(content, document.body);
+}

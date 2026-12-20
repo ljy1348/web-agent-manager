@@ -858,6 +858,21 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .attachment-thumb-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .attachment-thumb-link:is(button) { padding: 0; cursor: pointer; }
 .attachment-thumb-broken { border-style: dashed; padding: 8px; color: #65756c; font-size: 12px; text-align: center; }
+.file-preview-media-button { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
+.image-lightbox { position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column; background: rgba(7, 10, 14, 0.94); color: #eef3f0; }
+.image-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px; background: rgba(12, 16, 20, 0.88); border-bottom: 1px solid rgba(255, 255, 255, 0.12); flex-shrink: 0; }
+.image-lightbox-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 13px/1.3 DM Mono, monospace; color: #e2eae5; }
+.image-lightbox-actions { display: inline-flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.image-lightbox-actions button, .image-lightbox-actions a { display: inline-flex; align-items: center; justify-content: center; min-width: 34px; height: 34px; padding: 0 8px; border: 1px solid rgba(255, 255, 255, 0.2); border-radius: 8px; background: rgba(255, 255, 255, 0.08); color: #f4f8f5; text-decoration: none; cursor: pointer; font-size: 12px; font-weight: 600; }
+.image-lightbox-actions button:disabled { opacity: 0.4; cursor: default; }
+.image-lightbox-actions button:hover:not(:disabled), .image-lightbox-actions a:hover { background: rgba(255, 255, 255, 0.18); }
+.image-lightbox-zoom-label { min-width: 48px; font-variant-numeric: tabular-nums; }
+.image-lightbox-stage { flex: 1 1 auto; min-height: 0; display: flex; align-items: center; justify-content: center; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; cursor: zoom-in; }
+.image-lightbox-stage.is-zoomed { cursor: grab; }
+.image-lightbox-stage.is-zoomed:active { cursor: grabbing; }
+.image-lightbox-img { max-width: 100%; max-height: 100%; object-fit: contain; transform-origin: center center; transition: transform 140ms ease-out; will-change: transform; }
+.image-lightbox-img.is-interacting { transition: none; }
+.image-lightbox-hint { padding: 8px 12px calc(10px + env(safe-area-inset-bottom, 0px)); text-align: center; font-size: 11px; color: rgba(226, 234, 229, 0.72); flex-shrink: 0; }
 
 .session-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 12px 0; padding-top: 10px; border-top: 1px solid #e7ebe7; }
 .session-actions button { width: 100%; min-height: 32px; font-size: 11px; }
