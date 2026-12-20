@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, FolderOpen, Minus, Plus, RotateCcw, X } from "lucide-react";
+import { useDialogHistory } from "../lib/dialog-history";
 
 export const MIN_IMAGE_ZOOM = 1;
 export const MAX_IMAGE_ZOOM = 6;
@@ -92,7 +93,8 @@ export function closeImageLightbox(): void {
   for (const listener of lightboxListeners) listener(null);
 }
 
-// App 최상위에 한 번만 마운트되어 채팅·파일 탭 어디서 연 이미지든 안정적으로 유지한다.
+// App 최상위에 한 번만 마운트되어 채팅·파일 탭 어디서 연 이미지든 안정적으로 유지하고,
+// Android/브라우저 뒤로가기 버튼으로 뷰어가 먼저 닫히도록 dialog history와 연동한다.
 export function ImageLightboxHost(): React.ReactElement | null {
   const [active, setActive] = useState<ImageLightboxRequest | null>(currentLightboxRequest);
   useEffect(() => {
@@ -100,13 +102,14 @@ export function ImageLightboxHost(): React.ReactElement | null {
     setActive(currentLightboxRequest);
     return () => { lightboxListeners.delete(setActive); };
   }, []);
+  const dismiss = useDialogHistory(Boolean(active), closeImageLightbox, "image-lightbox");
   if (!active) return null;
   return <ImageLightbox
     src={active.src}
     alt={active.alt}
     downloadUrl={active.downloadUrl}
-    onOpenInFiles={active.onOpenInFiles}
-    onClose={closeImageLightbox}
+    onOpenInFiles={active.onOpenInFiles ? () => dismiss(active.onOpenInFiles) : undefined}
+    onClose={() => dismiss()}
   />;
 }
 
@@ -166,8 +169,23 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
       const factor = event.deltaY < 0 ? 1.2 : 1 / 1.2;
       stepZoom(factor, focalFromClient(event.clientX, event.clientY));
     };
+    const reclamp = (): void => {
+      const size = stageSize();
+      const base = currentImageBaseSize(size);
+      setView((current) => {
+        const clamped = clampImageOffset({ x: current.x, y: current.y }, current.scale, size, base);
+        return clamped.x === current.x && clamped.y === current.y ? current : { ...current, x: clamped.x, y: clamped.y };
+      });
+    };
     stage.addEventListener("wheel", handleWheel, { passive: false });
-    return () => stage.removeEventListener("wheel", handleWheel);
+    window.addEventListener("resize", reclamp);
+    const observer = typeof ResizeObserver !== "undefined" ? new ResizeObserver(reclamp) : null;
+    observer?.observe(stage);
+    return () => {
+      stage.removeEventListener("wheel", handleWheel);
+      window.removeEventListener("resize", reclamp);
+      observer?.disconnect();
+    };
   }, []);
 
   function stageSize(): StageSize {
@@ -333,7 +351,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
         <button type="button" className="image-lightbox-zoom-label" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label="원래 크기" title="원래 크기">{zoomPercent}%</button>
         <button type="button" onClick={() => stepZoom(1.35)} disabled={view.scale >= MAX_IMAGE_ZOOM} aria-label="확대" title="확대"><Plus size={16} aria-hidden="true" /></button>
         {view.scale > 1 && <button type="button" onClick={() => setView({ scale: 1, x: 0, y: 0 })} aria-label="확대 초기화" title="확대 초기화"><RotateCcw size={15} aria-hidden="true" /></button>}
-        {onOpenInFiles && <button type="button" onClick={() => { onClose(); onOpenInFiles(); }} aria-label="파일 탭에서 열기" title="파일 탭에서 열기"><FolderOpen size={16} aria-hidden="true" /></button>}
+        {onOpenInFiles && <button type="button" onClick={onOpenInFiles} aria-label="파일 탭에서 열기" title="파일 탭에서 열기"><FolderOpen size={16} aria-hidden="true" /></button>}
         {downloadUrl && <a href={downloadUrl} download aria-label="이미지 다운로드" title="이미지 다운로드"><Download size={16} aria-hidden="true" /></a>}
         <button type="button" onClick={onClose} aria-label="닫기" title="닫기"><X size={18} aria-hidden="true" /></button>
       </div>
@@ -352,6 +370,14 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
         src={src}
         alt={alt || ""}
         draggable={false}
+        onLoad={() => {
+          const size = stageSize();
+          const base = currentImageBaseSize(size);
+          setView((current) => {
+            const clamped = clampImageOffset({ x: current.x, y: current.y }, current.scale, size, base);
+            return clamped.x === current.x && clamped.y === current.y ? current : { ...current, x: clamped.x, y: clamped.y };
+          });
+        }}
         className={`image-lightbox-img${interacting ? " is-interacting" : ""}`}
         style={{ transform: `translate3d(${view.x}px, ${view.y}px, 0) scale(${view.scale})` }}
       />

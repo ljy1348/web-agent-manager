@@ -49,10 +49,13 @@ describe("모바일 이미지 확대·축소 뷰어(ImageLightbox)", () => {
     expect(java).toContain("settings.setDisplayZoomControls(false);");
   });
 
-  it("ImageLightboxHost는 앱 최상위에 마운트되어 Markdown 리렌더에도 뷰어를 유지한다", () => {
+  it("ImageLightboxHost는 앱 최상위에 마운트되고 dialog-history 및 ResizeObserver와 연동된다", () => {
     const mainSrc = readFileSync("src/client/main.tsx", "utf8");
     const attachSrc = readFileSync("src/client/lib/attachments.tsx", "utf8");
+    const lightboxSrc = readFileSync("src/client/components/ImageLightbox.tsx", "utf8");
     expect(mainSrc).toContain("<ImageLightboxHost />");
     expect(attachSrc).toContain("openImageLightbox(");
+    expect(lightboxSrc).toContain('useDialogHistory(Boolean(active), closeImageLightbox, "image-lightbox")');
+    expect(lightboxSrc).toContain("ResizeObserver");
   });
 });

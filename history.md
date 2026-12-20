@@ -1495,4 +1495,4 @@
 ## 2026-12-20 Gemini (Antigravity) - 모바일 이미지 확대·축소 뷰어(ImageLightbox) 및 Android WebView 줌 지원
 
 - 작업 전 정의: 모바일에서 이미지 클릭 시 확대·축소가 불가능하던 불편을 해소하기 위해 웹 앱 전체화면 이미지 뷰어(`ImageLightbox`)와 Android WebView 네이티브 핀치 줌을 추가한다.
-- 구현·검증: `ImageLightbox.tsx`(포털·Pointer Events 기반 1×~6× 핀치 줌·더블탭 확대/원복·드래그 이동·휠 줌·버튼/다운로드/파일 탭 이동)를 `attachments.tsx`·`FilesView.tsx`에 연결하고 `MainActivity.java`에서 WebView 줌 컨트롤(오버레이 버튼 숨김)을 활성화했다. Codex 리뷰(P2 2건)를 반영해 앱 최상위 `ImageLightboxHost`로 뷰어를 유지(채팅 폴링·리렌더에도 유지)하고 `fittedImageSize` 기준 드래그 경계를 적용했다. 타입 검사, 회귀 테스트 27건, 프로덕션 빌드 및 공개 경로 검사를 통과했다.
+- 구현·검증: `ImageLightbox.tsx`(포털·Pointer Events 기반 1×~6× 핀치 줌·더블탭 확대/원복·드래그 이동·휠 줌·버튼/다운로드/파일 탭 이동)를 `attachments.tsx`·`FilesView.tsx`에 연결하고 `MainActivity.java`에서 WebView 줌 컨트롤(오버레이 버튼 숨김)을 활성화했다. Codex 1·2차 리뷰(P2 4건)를 반영해 앱 최상위 `ImageLightboxHost` + `useDialogHistory`(Android/브라우저 뒤로가기 닫기 연동)로 뷰어를 유지하고, `fittedImageSize` + `ResizeObserver`·`resize` 리스너로 화면 회전 시에도 드래그 경계를 재보정했다. 타입 검사, 회귀 테스트 27건, 프로덕션 빌드 및 공개 경로 검사를 통과했다.
