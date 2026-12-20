@@ -107,7 +107,9 @@ function selectMobileWidgetUsage(row: UsageRecord, adapter: UsageWindowMetadata 
 
 // 홈 화면 위젯이 필요한 사용량·CPU·메모리만 작은 응답으로 구성한다. 설정에서 끈 공급자는 제외한다.
 export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: UsageRecord[], system: ReturnType<SystemMetricsService["snapshot"]>, adapters: UsageWindowMetadata[] = [], nowMs = Date.now()) {
-  const accountLabels = new Map((database.prepare("SELECT id, label FROM agent_accounts").all() as Array<{ id: number; label: string }>).map((row) => [row.id, row.label]));
+  const accounts = database.prepare("SELECT id, label, is_default FROM agent_accounts").all() as Array<{ id: number; label: string; is_default: number }>;
+  const accountLabels = new Map(accounts.map((row) => [row.id, row.label]));
+  const defaultAccountIds = new Set(accounts.filter((row) => row.is_default === 1).map((row) => row.id));
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   const disabled = disabledProviders(database);
   const visibleRows = usageRows
@@ -117,6 +119,9 @@ export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: Usag
       const leftOrder = WIDGET_PROVIDER_ORDER[left.provider] ?? 99;
       const rightOrder = WIDGET_PROVIDER_ORDER[right.provider] ?? 99;
       if (leftOrder !== rightOrder) return leftOrder - rightOrder;
+      const leftDefault = defaultAccountIds.has(left.account_id) ? 0 : 1;
+      const rightDefault = defaultAccountIds.has(right.account_id) ? 0 : 1;
+      if (leftDefault !== rightDefault) return leftDefault - rightDefault;
       return left.account_id - right.account_id;
     });
   const latest = system.latest;

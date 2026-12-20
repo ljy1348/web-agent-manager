@@ -79,7 +79,9 @@ describe("Android 위젯 스냅샷 파싱", () => {
     expect(snapshotSrc).toContain("resetIn");
     expect(snapshotSrc).toContain("formatResetSubtitle");
     expect(snapshotSrc).toContain("providerName");
+    expect(snapshotSrc).toContain("Usage[] providerUsages");
     expect(providerSrc).toContain("bindProviderSlots");
+    expect(providerSrc).toContain("snapshot.providerUsages");
     expect(providerSrc).toContain("R.id.provider_card_0");
     expect(providerSrc).toContain("R.id.provider_reset_0");
     expect(providerSrc).toContain("View.GONE");
@@ -90,8 +92,10 @@ describe("Android 위젯 스냅샷 파싱", () => {
       expect(xml).toContain("@+id/provider_name_0");
       expect(xml).toContain("@+id/provider_reset_0");
       expect(xml).toContain("@+id/provider_card_3");
+      expect(xml).not.toContain("<ProgressBar");
     }
     const stackXml = readFileSync("android/app/src/main/res/layout/widget_stack_item.xml", "utf8");
     expect(stackXml).toContain("@+id/stack_reset");
+    expect(stackXml).not.toContain("<ProgressBar");
   });
 });

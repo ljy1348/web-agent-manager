@@ -4,11 +4,13 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 
 // 위젯에 필요한 공급자 사용량과 CPU·메모리 비율만 보관한다.
 public final class WidgetSnapshot {
-    // 공급자 한 개의 표시 이름·부제(남은 초기화 시간)·사용률·초기화 시각을 보관한다.
+    // 공급자 한 개의 식별자·표시 이름·부제(남은 초기화 시간)·사용률·초기화 시각을 보관한다.
     public static final class Usage {
+        public final String provider;
         public final String providerName;
         public final String subtitle;
         public final String label;
@@ -17,7 +19,8 @@ public final class WidgetSnapshot {
         public final String resetIn;
 
         // 공급자 한 개의 표시용 사용량을 만든다.
-        Usage(String providerName, String subtitle, String label, int usedPercent, String resetAt, String resetIn) {
+        Usage(String provider, String providerName, String subtitle, String label, int usedPercent, String resetAt, String resetIn) {
+            this.provider = provider;
             this.providerName = providerName;
             this.subtitle = subtitle;
             this.label = label;
@@ -28,6 +31,7 @@ public final class WidgetSnapshot {
     }
 
     public final Usage[] usages;
+    public final Usage[] providerUsages;
     public final Usage claude;
     public final Usage codex;
     public final Usage grok;
@@ -36,8 +40,9 @@ public final class WidgetSnapshot {
     public final String capturedAt;
 
     // 파싱된 위젯 스냅샷을 하나의 불변 값으로 만든다.
-    private WidgetSnapshot(Usage[] usages, Usage claude, Usage codex, Usage grok, int cpuPercent, int memoryPercent, String capturedAt) {
+    private WidgetSnapshot(Usage[] usages, Usage[] providerUsages, Usage claude, Usage codex, Usage grok, int cpuPercent, int memoryPercent, String capturedAt) {
         this.usages = usages;
+        this.providerUsages = providerUsages;
         this.claude = claude;
         this.codex = codex;
         this.grok = grok;
@@ -50,9 +55,11 @@ public final class WidgetSnapshot {
     public static WidgetSnapshot fromJson(String json) throws Exception {
         JSONObject root = new JSONObject(json);
         ArrayList<Usage> rows = new ArrayList<>();
-        Usage claude = new Usage("Claude", "", "Claude", -1, "", "");
-        Usage codex = new Usage("Codex", "", "Codex", -1, "", "");
-        Usage grok = new Usage("Grok", "", "Grok", -1, "", "");
+        ArrayList<Usage> distinctProviders = new ArrayList<>();
+        LinkedHashMap<String, Integer> providerSlots = new LinkedHashMap<>();
+        Usage claude = new Usage("claude", "Claude", "", "Claude", -1, "", "");
+        Usage codex = new Usage("codex", "Codex", "", "Codex", -1, "", "");
+        Usage grok = new Usage("grok", "Grok", "", "Grok", -1, "", "");
         JSONArray usageRows = root.optJSONArray("usage");
         if (usageRows != null) {
             for (int index = 0; index < usageRows.length(); index += 1) {
@@ -65,8 +72,17 @@ public final class WidgetSnapshot {
                 String name = displayLabel(provider);
                 String subtitle = formatResetSubtitle(windowLabel, resetIn);
                 String label = formatCardLabel(name, windowLabel, resetIn);
-                Usage parsed = new Usage(name, subtitle, label, clamp(percent), resetAt, resetIn);
+                Usage parsed = new Usage(provider, name, subtitle, label, clamp(percent), resetAt, resetIn);
                 rows.add(parsed);
+                // 같은 공급자의 다중 계정이 4개 카드 슬롯을 독점해 다른 활성 공급자를 밀어내지 않도록 공급자별 대표 1행을 뽑는다.
+                String providerKey = provider == null || provider.isEmpty() ? "#row:" + index : provider;
+                Integer existingIndex = providerSlots.get(providerKey);
+                if (existingIndex == null) {
+                    providerSlots.put(providerKey, distinctProviders.size());
+                    distinctProviders.add(parsed);
+                } else if (distinctProviders.get(existingIndex).usedPercent < 0 && parsed.usedPercent >= 0) {
+                    distinctProviders.set(existingIndex, parsed);
+                }
                 if (provider.equals("claude") && claude.usedPercent < 0) claude = parsed;
                 if (provider.equals("codex") && codex.usedPercent < 0) codex = parsed;
                 if (provider.equals("grok") && grok.usedPercent < 0) grok = parsed;
@@ -75,7 +91,16 @@ public final class WidgetSnapshot {
         JSONObject system = root.optJSONObject("system");
         int cpu = system == null || system.isNull("cpuPercent") ? -1 : clamp((int) Math.round(system.optDouble("cpuPercent")));
         int memory = system == null || system.isNull("memoryUsedPercent") ? -1 : clamp((int) Math.round(system.optDouble("memoryUsedPercent")));
-        return new WidgetSnapshot(rows.toArray(new Usage[0]), claude, codex, grok, cpu, memory, root.optString("capturedAt", ""));
+        return new WidgetSnapshot(
+            rows.toArray(new Usage[0]),
+            distinctProviders.toArray(new Usage[0]),
+            claude,
+            codex,
+            grok,
+            cpu,
+            memory,
+            root.optString("capturedAt", "")
+        );
     }
 
     // 알려진 공급자 id를 좁은 위젯 카드에 잘리지 않는 표시 이름으로 바꾼다.

@@ -164,14 +164,21 @@ describe("Android 모바일 API 데이터", () => {
     // 설정에서 끈 공급자(grok)는 위젯 응답에서 제외되고, 남은 공급자는 고정 순서(claude→codex→antigravity)로 정렬된다.
     setProviderEnabled(database, "grok", false);
     const grokAccount = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'grok' AND is_default = 1").get() as { id: number };
-    const claudeAccount = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' AND is_default = 1").get() as { id: number };
+    const claudeAccount = database.prepare("SELECT id, label FROM agent_accounts WHERE provider = 'claude' AND is_default = 1").get() as { id: number; label: string };
+    // 같은 공급자에 보조 계정이 있어도 기본 계정(is_default=1)이 먼저 온다.
+    const extraClaudeId = Number(
+      database.prepare("INSERT INTO agent_accounts (provider, label, slug, config_dir, is_default) VALUES ('claude', '보조 Claude', 'claude-secondary', '/tmp/claude-2', 0)").run().lastInsertRowid,
+    );
     const mixed = buildMobileWidgetSnapshot(database, [
       { ...agyUsage[0] },
       { ...normalUsage[0], provider: "grok", account_id: grokAccount.id },
+      { ...normalUsage[0], provider: "claude", account_id: extraClaudeId, used_percent: 77 },
       { ...normalUsage[0] },
-      { ...normalUsage[0], provider: "claude", account_id: claudeAccount.id },
+      { ...normalUsage[0], provider: "claude", account_id: claudeAccount.id, used_percent: 11 },
     ], { latest: null, recent: [] }, [], nowMs);
-    expect(mixed.usage.map((row) => row.provider)).toEqual(["claude", "codex", "antigravity"]);
+    expect(mixed.usage.map((row) => row.provider)).toEqual(["claude", "claude", "codex", "antigravity"]);
+    expect(mixed.usage[0]).toMatchObject({ provider: "claude", accountLabel: claudeAccount.label });
+    expect(mixed.usage[1]).toMatchObject({ provider: "claude", accountLabel: "보조 Claude" });
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {

@@ -91,7 +91,10 @@ public final class UsageWidgetProvider extends AppWidgetProvider {
         serviceIntent.setData(Uri.parse(serviceIntent.toUri(Intent.URI_INTENT_SCHEME)));
         views.setRemoteAdapter(R.id.usage_stack, serviceIntent);
         views.setEmptyView(R.id.usage_stack, R.id.compact_empty);
-        views.setTextViewText(R.id.compact_empty, snapshot == null ? emptyText(error) : "불러오는 중");
+        String compactEmptyText = snapshot == null
+            ? emptyText(error)
+            : (snapshot.usages == null || snapshot.usages.length == 0 ? "활성 공급자 없음" : "불러오는 중");
+        views.setTextViewText(R.id.compact_empty, compactEmptyText);
         views.setPendingIntentTemplate(R.id.usage_stack, openAppPendingIntent(context));
         views.setOnClickPendingIntent(R.id.compact_refresh, refreshPendingIntent(context, id));
         manager.updateAppWidget(id, views);
@@ -127,9 +130,9 @@ public final class UsageWidgetProvider extends AppWidgetProvider {
         manager.updateAppWidget(id, views);
     }
 
-    // 서버가 반환한 활성 공급자 목록만 카드 슬롯에 채우고, 설정에서 끈 공급자·남는 슬롯은 숨긴다.
+    // 서버가 반환한 활성 공급자별 대표 행만 카드 슬롯에 채우고, 설정에서 끈 공급자·남는 슬롯은 숨긴다.
     private static void bindProviderSlots(RemoteViews views, WidgetSnapshot snapshot) {
-        WidgetSnapshot.Usage[] usages = snapshot == null || snapshot.usages == null ? new WidgetSnapshot.Usage[0] : snapshot.usages;
+        WidgetSnapshot.Usage[] usages = snapshot == null || snapshot.providerUsages == null ? new WidgetSnapshot.Usage[0] : snapshot.providerUsages;
         if (usages.length == 0) {
             views.setViewVisibility(CARD_IDS[0], View.VISIBLE);
             views.setTextViewText(NAME_IDS[0], "WAM");
