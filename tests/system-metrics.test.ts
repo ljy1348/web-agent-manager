@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import type { RealtimeHub } from "../src/server/services/realtime";
-import { classifySystemProcesses, linkProcessesToChats, processGroup, SystemMetricsService, type SystemMetricsRuntime } from "../src/server/services/system-metrics";
+import { classifySystemProcesses, collectProcessList, linkProcessesToChats, parsePsProcessList, processGroup, SystemMetricsService, SYSTEMINFORMATION_PROCESS_LIMIT, type SystemMetricsRuntime } from "../src/server/services/system-metrics";
 
 afterEach(() => {
   vi.useRealTimers();
@@ -166,5 +166,30 @@ describe("시스템 지표 수집 주기", () => {
       expect.objectContaining({ pid: 11, name: "grok", memory: 2000 * 1024 }),
     ]));
     service.stop();
+  });
+});
+
+describe("프로세스가 많을 때의 안전한 수집 (#204)", () => {
+  it("프로세스 수가 상한을 넘으면 systeminformation을 부르지 않고 ps로 읽는다", async () => {
+    let siCalls = 0;
+    let psCalls = 0;
+    const fromSi = async () => { siCalls += 1; return { list: [] }; };
+    const fromPs = async () => { psCalls += 1; return { list: [{ pid: 1, parentPid: 0, name: "init", cpu: 0, memRss: 4 }] }; };
+    await expect(collectProcessList(() => SYSTEMINFORMATION_PROCESS_LIMIT + 1, fromSi, fromPs)).resolves.toEqual({ list: [{ pid: 1, parentPid: 0, name: "init", cpu: 0, memRss: 4 }] });
+    expect([siCalls, psCalls]).toEqual([0, 1]);
+    await collectProcessList(() => SYSTEMINFORMATION_PROCESS_LIMIT, fromSi, fromPs);
+    expect([siCalls, psCalls]).toEqual([1, 1]);
+  });
+
+  it("ps 출력의 pid·부모·CPU·RSS·이름(공백 포함)을 해석하고 잘린 줄은 건너뛴다", () => {
+    expect(parsePsProcessList("      1       0  0.0  12000 systemd\n   4242       1 12.5 204800 tmux: server\nbroken line\n")).toEqual([
+      { pid: 1, parentPid: 0, cpu: 0, memRss: 12000, name: "systemd" },
+      { pid: 4242, parentPid: 1, cpu: 12.5, memRss: 204800, name: "tmux: server" },
+    ]);
+  });
+
+  it.runIf(process.platform === "linux")("실제 ps 경로가 현재 프로세스를 포함한 목록을 돌려준다", async () => {
+    const result = await collectProcessList(() => Number.MAX_SAFE_INTEGER);
+    expect(result.list.find((item) => item.pid === process.pid)).toMatchObject({ parentPid: process.ppid });
   });
 });

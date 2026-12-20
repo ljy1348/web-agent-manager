@@ -10,6 +10,7 @@ export interface AuthenticatedRequest extends Request {
   networkOriginTrusted?: boolean;
   appTrusted?: boolean;
   trustedNetwork?: boolean;
+  federationAuthenticated?: boolean;
 }
 
 // 요청 Cookie의 세션 토큰을 검증해 사용자 정보를 주입한다.
@@ -76,21 +77,8 @@ export function requireAdmin(request: AuthenticatedRequest, response: Response, 
   next();
 }
 
-// 운영 관리자 또는 별도 test_only 자격증명만 안전한 테스트 API를 실행할 수 있다.
-// 각 라우트는 이 가드를 붙여도 실제 운영 변경(업데이트, live 승인 등)과 분리돼 있어야 한다.
-export function requireTestOperator(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
-  if (request.authUser?.role !== "admin" && request.authUser?.access_scope !== "test_only") {
-    response.status(403).json({ error: "테스트 실행 권한이 필요합니다." });
-    return;
-  }
-  next();
-}
-
-const TEST_ONLY_MUTATION_PATHS = [
-  /^\/providers\/(?:codex|claude|grok)\/canaries$/,
-  /^\/tasks\/[^/]+\/verifications$/,
-  /^\/verifications\/[^/]+\/rerun$/,
-];
+// test_only 계정이 실행할 수 있던 검증 API는 #200에서 제거됐다. 지금은 허용하는 변경 API가 없어 tester는 읽기 전용이다.
+const TEST_ONLY_MUTATION_PATHS: RegExp[] = [];
 
 // tester는 읽기 화면을 사용할 수 있지만 상태를 바꾸는 API는 명시된 테스트 실행만 허용한다.
 // auth login/logout/navigation은 /api/auth 라우터가 이 middleware보다 앞에서 자체 가드를 적용한다.
@@ -113,6 +101,7 @@ export function requireNonTemporarySession(request: AuthenticatedRequest, respon
 
 // 변경 요청의 CSRF 토큰이 로그인 세션과 일치하는지 확인한다.
 export function requireCsrf(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
+  if (request.federationAuthenticated) return next();
   if (["GET", "HEAD", "OPTIONS"].includes(request.method)) return next();
   if (!request.authSession || request.headers["x-csrf-token"] !== request.authSession.csrfToken) {
     response.status(403).json({ error: "CSRF 검증에 실패했습니다." });
@@ -123,6 +112,7 @@ export function requireCsrf(request: AuthenticatedRequest, response: Response, n
 
 export function createRecentReauthenticationGuard(database: AppDatabase, windowMinutes = 15) {
   return (request: AuthenticatedRequest, response: Response, next: NextFunction): void => {
+    if (request.federationAuthenticated) return next();
     if (!request.authSession) {
       response.status(401).json({ error: "로그인이 필요합니다." });
       return;
@@ -137,27 +127,29 @@ export function createRecentReauthenticationGuard(database: AppDatabase, windowM
 }
 
 export function requiresRecentReauthentication(method: string, requestPath: string): boolean {
+  const remotePath = requestPath.replace(/^\/federation\/nodes\/[^/]+\/api(?=\/)/, "");
+  if (remotePath !== requestPath) return requiresRecentReauthentication(method, remotePath);
   if (method === "GET" && /^\/admin\/full-backups\/[^/]+\/download$/.test(requestPath)) return true;
   if (method === "DELETE") return true;
   if (!["POST", "PUT", "PATCH"].includes(method)) return false;
   return [
-    /^\/providers\/(?:codex|claude|grok)\/(?:update|rollouts(?:\/[^/]+\/(?:halt|promote))?)$/,
-    /^\/providers\/(?:codex|claude|grok)\/updates\/[^/]+\/rollback$/,
+    /^\/mobile\/biometric\/enroll(?:\/challenge)?$/,
+    // 공급자 이름을 나열하지 않아 새 공급자(예: Antigravity)의 CLI 업데이트도 재인증을 요구한다(#199).
+    /^\/providers\/[a-z]+\/update$/,
     /^\/system\/processes\/\d+\/kill$/,
     /^\/agent-accounts(?:\/|$)/,
     /^\/cli-auth\//,
     /^\/tools\/mcp(?:\/|$)/,
     /^\/agent-integrations\//,
     /^\/admin\/full-backups(?:\/|$)/,
-    /^\/tasks\/[^/]+\/routing\/apply$/,
-    /^\/task-board\/(?:limits|queue\/reconcile)(?:\/|$)/,
-    /^\/projects\/\d+\/preview-target$/,
     /^\/projects\/\d+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/,
-    /^\/tasks\/[^/]+\/preview-captures$/,
-    /^\/tasks\/[^/]+\/visual-(?:baseline|checks)$/,
-    /^\/remote-workers(?:\/|$)/,
-    /^\/projects\/\d+\/remote-worker-mapping$/,
-    /^\/tasks\/[^/]+\/remote-dispatches(?:\/[^/]+\/refresh)?$/,
+    /^\/federation\/(?:agent-tokens|nodes)(?:\/[^/]+)?$/,
+    /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/,
+    /^\/provider-settings\/(?:apply|backups\/[^/]+\/restore)$/,
+    /^\/projects\/\d+\/transfer$/,
+    /^\/project-transfer\/uploads(?:\/|$)/,
+    /^\/federation\/nodes\/[^/]+\/credentials\/[^/]+\/sync$/,
+    /^\/credential-sync\//,
     /^\/admin\/webhook-settings$/,
     /^\/webhook\/test$/,
     /^\/projects\/\d+\/git\/hunks\/decision$/,

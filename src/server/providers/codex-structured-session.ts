@@ -37,6 +37,7 @@ export interface CodexStructuredApprovalRequest {
   turnId: string;
   itemId: string;
   availableDecisions: CodexStructuredApprovalDecision[];
+  manualOnly?: boolean;
 }
 
 export interface CodexStructuredClient {
@@ -67,7 +68,7 @@ function idFromResult(result: unknown, container: "thread" | "turn"): string {
   return id;
 }
 
-// app-server session/turn 쓰기 계약을 캡슐화한다. limited 후보 transport와 격리 canary가 사용하며,
+// app-server session/turn 쓰기 계약을 캡슐화한다. limited 후보 transport가 사용하며,
 // browser/web API가 이 class를 직접 생성하는 경로는 없다.
 export class CodexStructuredSessionAdapter {
   private client: CodexStructuredClient | undefined;
@@ -133,12 +134,14 @@ export class CodexStructuredSessionAdapter {
     }
   }
 
-  async send(commandId: string, content: string): Promise<CodexStructuredDeliveryReceipt> {
+  async send(commandId: string, content: string, options?: { model?: string | null; effort?: string | null }): Promise<CodexStructuredDeliveryReceipt> {
     const { client, handle } = this.assertConnected();
     const result = await client.request("turn/start", {
       threadId: handle.threadId,
       clientUserMessageId: commandId,
       input: [{ type: "text", text: content, text_elements: [] }],
+      ...(options?.model ? { model: options.model } : {}),
+      ...(options?.effort ? { effort: options.effort } : {}),
     });
     return {
       commandId,
@@ -161,6 +164,15 @@ export class CodexStructuredSessionAdapter {
 
   currentHandle(): CodexStructuredSessionHandle | null {
     return this.handle ?? null;
+  }
+
+  private readonly turnErrors = new Map<number, string>();
+
+  // 마지막으로 실패한 턴의 사유를 한 번만 꺼낸다(없으면 빈 문자열이나 undefined).
+  takeTurnError(chatId: number): string | undefined {
+    const message = this.turnErrors.get(chatId);
+    this.turnErrors.delete(chatId);
+    return message;
   }
 
   private observe(chatId: number, notification: CodexAppServerNotification): void {
@@ -188,6 +200,11 @@ export class CodexStructuredSessionAdapter {
       }
     }
     if (!type) return;
+    // 실패 사유(예: 401 인증 없음)는 공통 이벤트·저널에 넣지 않고 따로 보관해, 전송 계층이 채팅 오류로만 쓴다(#143).
+    if (type === "turn.failed") {
+      const message = object(turn?.error)?.message;
+      this.turnErrors.set(chatId, typeof message === "string" ? message.slice(0, 500) : "");
+    }
     this.onEvent?.({
       schemaVersion: 1,
       id: crypto.randomUUID(),
@@ -206,6 +223,7 @@ export class CodexStructuredSessionAdapter {
     });
   }
 
+  // 실행·파일 변경만 승인 경로로 보내고 터미널 입력과 알 수 없는 실행 종류는 수동 처리한다.
   private async handleServerRequest(
     chatId: number,
     request: { id: CodexAppServerRequestId; method: string; params: unknown },
@@ -225,7 +243,8 @@ export class CodexStructuredSessionAdapter {
     const advertised = Array.isArray(params.availableDecisions)
       ? params.availableDecisions.filter((value): value is CodexStructuredApprovalDecision => typeof value === "string" && supported.includes(value as CodexStructuredApprovalDecision))
       : [];
-    const availableDecisions = advertised.length ? advertised : supported;
+    const availableDecisions = params.availableDecisions == null ? supported : advertised;
+    if (!availableDecisions.length) throw new Error("지원하는 Codex 승인 선택지가 없습니다.");
     const approval: CodexStructuredApprovalRequest = {
       requestId: request.id,
       chatId,
@@ -234,6 +253,7 @@ export class CodexStructuredSessionAdapter {
       turnId,
       itemId,
       availableDecisions,
+      ...(requestType === "command_execution" && params.kind != null && params.kind !== "command" && params.kind !== "humanCommand" ? { manualOnly: true } : {}),
     };
     this.emitApprovalEvent(approval, "approval.requested");
     const decision = await this.approvalDecider(approval);

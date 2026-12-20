@@ -2,6 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
+import { killProcessTree, resolveCommand } from "../core/windows-command";
+import { findExecutable } from "../services/agent-integration";
 
 export type CodexAppServerRequestId = string | number;
 
@@ -28,7 +30,7 @@ export interface CodexAppServerNotification {
   params: unknown;
 }
 
-export interface CodexAppServerProcess extends Pick<ChildProcess, "once" | "kill"> {
+export interface CodexAppServerProcess extends Pick<ChildProcess, "once" | "kill" | "pid"> {
   stdin: Writable;
   stdout: Readable;
 }
@@ -69,11 +71,15 @@ export function codexAppServerClientVersion(rootDir = process.cwd()): string {
   return value;
 }
 
+// Windows에서는 codex.cmd·codex.exe를 찾아 실행하고, 스크립트형이면 cmd.exe로 감싼다(#143).
 function defaultSpawn(environment: Record<string, string>): CodexAppServerProcess {
-  return spawn("codex", ["app-server"], {
+  const resolved = resolveCommand(process.platform === "win32" ? findExecutable("codex") ?? "codex" : "codex", ["app-server"]);
+  return spawn(resolved.command, resolved.args, {
     cwd: process.cwd(),
     env: { ...process.env, ...environment },
     stdio: ["pipe", "pipe", "ignore"],
+    windowsVerbatimArguments: resolved.verbatim,
+    windowsHide: true,
   });
 }
 
@@ -141,7 +147,7 @@ export class CodexAppServerClient {
     if (this.closed) return;
     this.closed = true;
     this.rejectPending(new Error("Codex app-server 연결을 닫았습니다."));
-    this.process.kill();
+    killProcessTree(this.process.pid, () => this.process.kill());
   }
 
   private write(message: Record<string, unknown>): void {

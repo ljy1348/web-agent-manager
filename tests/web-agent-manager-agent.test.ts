@@ -176,3 +176,83 @@ describe("브리지 CLI 기본 sourceChatId", () => {
     }
   });
 });
+
+// MCP 모드로 서버를 띄워 tools/list 응답의 도구 목록을 받는다.
+async function listMcpTools(): Promise<Array<{ name: string; annotations?: { readOnlyHint?: boolean } }>> {
+  const child = spawn(process.execPath, [tsxCli, scriptPath, "--mcp"], { env: isolatedEnv({}), cwd: path.resolve(".") });
+  child.stdout.setEncoding("utf8");
+  let stdout = "";
+  const response = new Promise<string>((resolve) => {
+    child.stdout.on("data", (chunk: string) => {
+      stdout += chunk;
+      const line = stdout.split("\n").find((item) => item.includes("\"id\":2"));
+      if (line) resolve(line);
+    });
+  });
+  const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
+  child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} })}\n`);
+  try {
+    return (JSON.parse(await response) as { result: { tools: Array<{ name: string; annotations?: { readOnlyHint?: boolean } }> } }).result.tools;
+  } finally {
+    clearTimeout(timer);
+    child.kill();
+  }
+}
+
+describe("MCP 도구 읽기 전용 표시", () => {
+  // Codex는 readOnlyHint가 없는 MCP 도구를 부를 때마다 승인을 묻는다(#168).
+  it("조회 도구에만 readOnlyHint를 붙이고 상태를 바꾸는 도구는 확인을 받게 둔다", async () => {
+    const tools = await listMcpTools();
+    const readOnly = tools.filter((tool) => tool.annotations?.readOnlyHint === true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
+    const others = tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
+
+    expect(readOnly).toEqual([
+      "delegation_status", "get_context", "list_chats", "list_models", "list_projects", "wait_delegation",
+    ]);
+    expect(others).toEqual(["delegate", "delegate_and_wait", "snapshot_context"]);
+  });
+});
+
+describe("MCP 요청 동시 처리", () => {
+  // 최대 15분 걸리는 작업 대기 중에 모델 목록 조회가 줄 서서 120초 넘게 멈췄다(실사용, #169 후속).
+  it("응답하지 않는 작업 대기 중에도 다른 조회 요청은 바로 응답한다", async () => {
+    const root = createRoot("web-agent-manager-mcp-concurrency-");
+    const socketPath = path.join(root, "bridge.sock");
+    const held: net.Socket[] = [];
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        const request = JSON.parse(chunk.split("\n")[0]) as { id: string; method: string };
+        if (request.method === "delegation.wait") { held.push(socket); return; }
+        socket.write(`${JSON.stringify({ id: request.id, ok: true, result: { providers: [{ provider: "grok", models: [{ id: "grok-4.7" }] }] } })}\n`);
+      });
+    });
+    server.listen(socketPath);
+    await once(server, "listening");
+    const child = spawn(process.execPath, [tsxCli, scriptPath, "--mcp"], { env: isolatedEnv({ WEB_AGENT_MANAGER_BRIDGE_SOCKET: socketPath }), cwd: path.resolve(".") });
+    child.stdout.setEncoding("utf8");
+    let stdout = "";
+    const listed = new Promise<string>((resolve) => {
+      child.stdout.on("data", (chunk: string) => {
+        stdout += chunk;
+        const line = stdout.split("\n").find((item) => item.includes("\"id\":3"));
+        if (line) resolve(line);
+      });
+    });
+    const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+    try {
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "web_agent_manager_wait_delegation", arguments: { delegationId: "d1", timeoutSeconds: 900 } } })}\n`);
+      child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "web_agent_manager_list_models", arguments: { provider: "grok" } } })}\n`);
+      const line = await listed;
+      expect(line).toContain("grok-4.7");
+      expect(stdout).not.toContain("\"id\":2");
+    } finally {
+      clearTimeout(timer);
+      child.kill();
+      for (const socket of held) socket.destroy();
+      server.close();
+    }
+  });
+});

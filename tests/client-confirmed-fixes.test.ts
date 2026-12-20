@@ -4,7 +4,6 @@ import { describe, expect, it } from "vitest";
 import { CLI_ACCOUNT_PROVIDERS, CLI_AUTH_LABELS } from "../src/client/components/CliAuthPanel";
 import { subagentStopConfirmMessage } from "../src/client/components/SubagentManager";
 import { shouldClearWorkspaceBeforeLoad } from "../src/client/components/GitBranchControl";
-import { experimentCancelConfirmMessage } from "../src/client/features/experiments/ExperimentsView";
 import { githubRunsErrorState, githubRunsListMessage, worktreeChatProvider } from "../src/client/features/git/GitView";
 import { effectiveChatViewMode } from "../src/client/lib/chat-view-mode";
 
@@ -15,8 +14,12 @@ function source(relative: string): string {
 describe("CLI 인증 패널 Grok", () => {
   it("Grok 라벨과 계정 그룹을 Codex·Claude와 같이 노출한다", () => {
     expect(CLI_AUTH_LABELS.grok).toBe("Grok");
-    expect([...CLI_ACCOUNT_PROVIDERS]).toEqual(["codex", "claude", "grok"]);
-    expect(source("src/client/components/CliAuthPanel.tsx")).toContain("CLI_ACCOUNT_PROVIDERS.map");
+    expect([...CLI_ACCOUNT_PROVIDERS]).toEqual(["codex", "claude", "grok", "antigravity"]);
+    expect(CLI_AUTH_LABELS.antigravity).toBe("Antigravity");
+    // Antigravity는 기본 계정만 지원하므로 계정 추가 버튼을 그리지 않는다(#195).
+    expect(source("src/client/components/CliAuthPanel.tsx")).toContain("{!SINGLE_ACCOUNT_PROVIDERS.has(provider) && <button");
+    // 끈 공급자는 서버 상태에서 빠지므로, 상태 응답에 항목이 있는 공급자 그룹만 그린다(#194).
+    expect(source("src/client/components/CliAuthPanel.tsx")).toContain("CLI_ACCOUNT_PROVIDERS.filter((provider) => providers.some((entry) => entry.provider === provider)).map");
   });
 });
 
@@ -98,13 +101,5 @@ describe("Git 브랜치 위젯 폴링", () => {
     expect(shouldClearWorkspaceBeforeLoad()).toBe(false);
     const load = source("src/client/components/GitBranchControl.tsx").match(/async function load\(\)[\s\S]*?\n  \}/)?.[0] ?? "";
     expect(load).not.toMatch(/setWorkspace\(null\)/);
-  });
-});
-
-describe("실험 실행 취소 확인", () => {
-  it("실행 중인 run 취소 전에 확인 문구를 쓴다", () => {
-    expect(experimentCancelConfirmMessage()).toMatch(/취소/);
-    const text = source("src/client/features/experiments/ExperimentsView.tsx");
-    expect(text).toMatch(/async function cancelRun[\s\S]*window\.confirm\(experimentCancelConfirmMessage\(\)\)/);
   });
 });

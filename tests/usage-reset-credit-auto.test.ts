@@ -1,0 +1,146 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AppConfig } from "../src/server/core/config";
+import type { ProviderAdapter } from "../src/server/providers/provider";
+import { openDatabase } from "../src/server/core/database";
+import { RESET_CREDIT_AUTO_REDEEM_LEAD_MS, UsageMonitor } from "../src/server/services/usage-monitor";
+
+const temporaryDirectories: string[] = [];
+
+// 실제 DB와 가짜 초기화권 사용 함수를 가진 Codex 사용량 모니터를 만든다.
+function buildMonitor(credits: { availableCount: number; expiresAt: string | null }) {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-reset-credit-auto-"));
+  temporaryDirectories.push(dataDir);
+  const database = openDatabase({ dataDir } as unknown as AppConfig);
+  const accountId = (database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex' AND is_default = 1").get() as { id: number }).id;
+  const adapter = { id: "codex" } as unknown as ProviderAdapter;
+  const notifications = { notify: vi.fn(async () => undefined) };
+  const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, { environment: vi.fn(() => ({})) } as never, undefined, undefined, notifications as never);
+  const details = JSON.stringify({ windows: [], rateLimitResetCredits: credits });
+  database.prepare("INSERT INTO usage_status(provider, account_id, monitor_status, data_status, details_json) VALUES ('codex', ?, 'ready', 'fresh', ?)").run(accountId, details);
+  const state = { adapter, account: { id: accountId } };
+  (monitor as any).monitors.set(`codex:${accountId}`, state);
+  (monitor as any).requestUsage = vi.fn();
+  const consume = vi.fn(async () => ({
+    outcome: "reset" as const,
+    before: { availableCount: credits.availableCount, expiresAt: credits.expiresAt },
+    after: { availableCount: credits.availableCount - 1, expiresAt: null },
+  }));
+  (monitor as any).consumeResetCredit = consume;
+  return { monitor, state, details, consume, notifications };
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  while (temporaryDirectories.length) fs.rmSync(temporaryDirectories.pop()!, { recursive: true, force: true });
+});
+
+describe("Codex 초기화권 만료 임박 자동 사용", () => {
+  it("가장 이른 만료 30분 전에 만료 임박 초기화권만 골라 자동으로 사용하고 알린다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+    const expiresAt = "2026-10-05T01:00:00.000Z";
+    const { monitor, state, details, consume, notifications } = buildMonitor({ availableCount: 2, expiresAt });
+
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    // 같은 기한으로 다시 갱신돼도 타이머를 중복으로 잡지 않는다.
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+
+    await vi.advanceTimersByTimeAsync(60 * 60_000 - RESET_CREDIT_AUTO_REDEEM_LEAD_MS - 1_000);
+    expect(consume).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1_000);
+
+    expect(consume).toHaveBeenCalledTimes(1);
+    const options = (consume.mock.calls[0] as unknown[])[2] as { expiringBefore: Date };
+    // 실시간 재확인 기준은 지금부터 30분+여유 30초 — 만료(30분 시점 기준 30분 뒤)를 포함해야 한다.
+    expect(options.expiringBefore.getTime()).toBe(Date.parse(expiresAt) + 30_000);
+    expect(notifications.notify).toHaveBeenCalledWith(
+      `codex-reset-credit-auto:${state.account.id}:${expiresAt}`,
+      "codex_reset_credit_auto_redeemed",
+      expect.stringContaining("남은 초기화권 1개"),
+      { title: "Codex 초기화권 자동 사용" },
+    );
+  });
+
+  it("초기화권이 0개가 되거나 기한을 모르면 예약을 취소한다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+    const { monitor, state, details, consume } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T00:10:00.000Z" });
+
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    (monitor as any).scheduleResetCreditAutoRedeem(state, JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: 0, expiresAt: null } }));
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+
+    expect(consume).not.toHaveBeenCalled();
+  });
+
+  it("자동 사용이 실패하면 실패 사유를 알린다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+    const expiresAt = "2026-10-05T00:02:00.000Z";
+    const { monitor, state, details, consume, notifications } = buildMonitor({ availableCount: 1, expiresAt });
+    consume.mockRejectedValueOnce(new Error("곧 만료되는 Codex 초기화권이 없습니다."));
+
+    // 이미 30분 안쪽이면 바로 시도한다.
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(consume).toHaveBeenCalledTimes(1);
+    expect(notifications.notify).toHaveBeenCalledWith(
+      `codex-reset-credit-auto:${state.account.id}:${expiresAt}:failed`,
+      "codex_reset_credit_auto_redeem_failed",
+      expect.stringContaining("곧 만료되는 Codex 초기화권이 없습니다."),
+      { title: "Codex 초기화권 자동 사용" },
+    );
+  });
+
+  it("모니터를 정리하면 예약된 자동 사용도 취소한다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+    const { monitor, state, details, consume } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T00:10:00.000Z" });
+    Object.assign(state, { screen: { dispose: vi.fn() } });
+
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    (monitor as any).disposeMonitor(state);
+    await vi.advanceTimersByTimeAsync(20 * 60_000);
+
+    expect(consume).not.toHaveBeenCalled();
+  });
+
+  it("Claude 초기화권도 만료 30분 전에 자동으로 사용하고 알린다", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-12-19T00:00:00.000Z"));
+    const expiresAt = "2026-12-19T01:00:00.000Z";
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-claude-reset-auto-"));
+    temporaryDirectories.push(dataDir);
+    const database = openDatabase({ dataDir } as unknown as AppConfig);
+    const accountId = (database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' AND is_default = 1").get() as { id: number }).id;
+    const adapter = { id: "claude" } as unknown as ProviderAdapter;
+    const notifications = { notify: vi.fn(async () => undefined) };
+    const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, { environment: vi.fn(() => ({})) } as never, undefined, undefined, notifications as never);
+    const details = JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount: 1, expiresAt } });
+    database.prepare("INSERT INTO usage_status(provider, account_id, monitor_status, data_status, details_json) VALUES ('claude', ?, 'ready', 'fresh', ?)").run(accountId, details);
+    const state = { adapter, account: { id: accountId } };
+    (monitor as any).monitors.set(`claude:${accountId}`, state);
+    (monitor as any).requestUsage = vi.fn();
+    const consumeClaude = vi.fn(async () => ({
+      outcome: "reset" as const,
+      before: { availableCount: 1, expiresAt },
+      after: { availableCount: 0, expiresAt: null },
+    }));
+    (monitor as any).consumeClaudeResetCredit = consumeClaude;
+
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    await vi.advanceTimersByTimeAsync(60 * 60_000 - RESET_CREDIT_AUTO_REDEEM_LEAD_MS);
+
+    expect(consumeClaude).toHaveBeenCalledTimes(1);
+    expect(notifications.notify).toHaveBeenCalledWith(
+      `claude-reset-credit-auto:${accountId}:${expiresAt}`,
+      "claude_reset_credit_auto_redeemed",
+      expect.stringContaining("Claude 초기화권을 자동으로 사용했습니다"),
+      { title: "Claude 초기화권 자동 사용" },
+    );
+  });
+});

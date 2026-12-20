@@ -66,6 +66,12 @@ function seedDelegationChat(database: AppDatabase, options: {
   return chatId;
 }
 
+// 지정 시각의 항목 한 줄이 든 기록 파일을 만든다. 파일 수정 시각은 판정에 쓰지 않으므로 현재로 둔다(#175).
+function writeHistory(file: string, at: Date, key: "timestamp" | "ts" = "timestamp"): void {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, `${JSON.stringify({ type: "user", [key]: at.toISOString() })}\n`);
+}
+
 // 종료 호출을 기록하는 reaper를 만든다.
 function createReaper(database: AppDatabase): { reaper: IdleChatReaper; stopped: number[] } {
   const stopped: number[] = [];
@@ -118,14 +124,77 @@ describe("유휴 채팅 자동 종료", () => {
     database.close();
   });
 
+  it("입력 준비 시간 초과로 error가 됐어도 터미널이 살아 있으면 기준 시간 뒤 종료한다", async () => {
+    // waitUntilReady 시간 초과는 상태만 error로 바꾸고 tmux를 남겨, running만 보면 영영 정리되지 않았다(#172).
+    const database = createDatabase();
+    const alive = seedChat(database, { hoursIdle: 30, status: "error" });
+    seedChat(database, { hoursIdle: 30, status: "error" });
+    seedChat(database, { hoursIdle: 3, status: "error" });
+    const stopped: number[] = [];
+    const reaper = new IdleChatReaper(database, async (chatId) => { stopped.push(chatId); }, () => NOW, (chatId) => chatId === alive);
+
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([alive]);
+    database.close();
+  });
+
+  it("터미널이 살아 있는 error 위임 채팅은 위임 유예 뒤 정리한다", async () => {
+    const database = createDatabase();
+    const failed = seedDelegationChat(database, { minutesIdle: 10, completed: false, status: "error" });
+    database.prepare("UPDATE delegations SET status = 'failed' WHERE target_chat_id = ?").run(failed);
+    const stopped: number[] = [];
+    const reaper = new IdleChatReaper(database, async (chatId) => { stopped.push(chatId); }, () => NOW, () => true);
+
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([failed]);
+    database.close();
+  });
+
+  it("기록 파일 수정 시각만 최근이고 안의 마지막 항목이 오래됐으면 종료한다", async () => {
+    // 실행 중 Claude가 새 줄 없이 파일 수정 시각만 갱신해 며칠 논 채팅이 살아 있는 것으로 보였다(#175).
+    const database = createDatabase();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-touched-"));
+    cleanup.push(dataDir);
+    const historyFile = path.join(dataDir, "session.jsonl");
+    writeHistory(historyFile, new Date(NOW - 100 * HOUR));
+    fs.utimesSync(historyFile, new Date(NOW), new Date(NOW));
+    const chatId = seedChat(database, { hoursIdle: 0, historyFile });
+    const { reaper, stopped } = createReaper(database);
+
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([chatId]);
+    database.close();
+  });
+
+  it("시각이 없는 Grok chat_history.jsonl은 같은 폴더 events.jsonl의 마지막 시각을 본다", async () => {
+    const database = createDatabase();
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-grok-"));
+    cleanup.push(dataDir);
+    const historyFile = path.join(dataDir, "chat_history.jsonl");
+    fs.writeFileSync(historyFile, `${JSON.stringify({ type: "user", content: "질문" })}\n`);
+    writeHistory(path.join(dataDir, "events.jsonl"), new Date(NOW - HOUR), "ts");
+    const recent = seedChat(database, { hoursIdle: 100, historyFile });
+    const oldDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-grok-old-"));
+    cleanup.push(oldDir);
+    const oldHistory = path.join(oldDir, "chat_history.jsonl");
+    fs.writeFileSync(oldHistory, `${JSON.stringify({ type: "user", content: "질문" })}\n`);
+    writeHistory(path.join(oldDir, "events.jsonl"), new Date(NOW - 30 * HOUR), "ts");
+    const old = seedChat(database, { hoursIdle: 0, historyFile: oldHistory });
+    const { reaper, stopped } = createReaper(database);
+
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([old]);
+    expect(stopped).not.toContain(recent);
+    database.close();
+  });
+
   it("DB 시각이 오래됐어도 기록 파일이 최근이면 살아 있는 것으로 본다", async () => {
     const database = createDatabase();
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-file-"));
     cleanup.push(dataDir);
     const historyFile = path.join(dataDir, "session.jsonl");
-    fs.writeFileSync(historyFile, "{}\n");
     const recent = new Date(NOW - HOUR);
-    fs.utimesSync(historyFile, recent, recent);
+    writeHistory(historyFile, recent);
     seedChat(database, { hoursIdle: 100, historyFile });
     const { reaper, stopped } = createReaper(database);
 
@@ -141,9 +210,8 @@ describe("유휴 채팅 자동 종료", () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-restart-"));
     cleanup.push(dataDir);
     const historyFile = path.join(dataDir, "session.jsonl");
-    fs.writeFileSync(historyFile, "{}\n");
     const old = new Date(NOW - 30 * HOUR);
-    fs.utimesSync(historyFile, old, old);
+    writeHistory(historyFile, old);
     const chatId = seedChat(database, { hoursIdle: 0, historyFile });
     const { reaper, stopped } = createReaper(database);
 
@@ -157,9 +225,8 @@ describe("유휴 채팅 자동 종료", () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-user-activity-"));
     cleanup.push(dataDir);
     const historyFile = path.join(dataDir, "session.jsonl");
-    fs.writeFileSync(historyFile, "{}\n");
     const old = new Date(NOW - 30 * HOUR);
-    fs.utimesSync(historyFile, old, old);
+    writeHistory(historyFile, old);
     seedChat(database, {
       hoursIdle: 30,
       historyFile,
@@ -192,12 +259,11 @@ describe("유휴 채팅 자동 종료", () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-idle-audit-time-"));
     cleanup.push(dataDir);
     const historyFile = path.join(dataDir, "session.jsonl");
-    fs.writeFileSync(historyFile, "{}\n");
     const old = new Date(NOW - 30 * HOUR);
-    fs.utimesSync(historyFile, old, old);
+    writeHistory(historyFile, old);
     const chatId = seedChat(database, { hoursIdle: 30, historyFile });
     const reaper = new IdleChatReaper(database, async () => {
-      fs.utimesSync(historyFile, new Date(NOW), new Date(NOW));
+      fs.appendFileSync(historyFile, `${JSON.stringify({ type: "user", timestamp: new Date(NOW).toISOString() })}\n`);
     }, () => NOW);
 
     expect(await reaper.sweep()).toBe(1);

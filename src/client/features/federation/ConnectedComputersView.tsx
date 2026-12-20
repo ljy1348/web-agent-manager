@@ -1,0 +1,196 @@
+import React, { useEffect, useState } from "react";
+import { api } from "../../api";
+import { formatUsageResetAt, usageWindows } from "../../lib/format";
+import { ApprovalCard } from "../../components/ApprovalCard";
+import type { Json, Tab } from "../../types";
+import type { ConnectedComputer } from "./FederationSettingsCard";
+
+export interface ComputerWorkspaceLaunch {
+  tab?: Tab;
+  projectId?: number | null;
+  openProjectDialog?: boolean;
+}
+
+interface NodeSnapshot {
+  online: boolean;
+  loading: boolean;
+  error: string;
+  projects: Json[];
+  approvals: Json[];
+  usage: Json[];
+  providers: Json[];
+}
+
+// 연결된 각 WAM 컴퓨터의 상태·사용량·대기 승인·프로젝트를 한눈에 보여주고, 클릭 시 기존 메인 워크스페이스로 바로 연다.
+export function ConnectedComputersView({
+  nodes,
+  activeNodeId,
+  onOpenWorkspace,
+}: {
+  nodes: ConnectedComputer[];
+  activeNodeId: string | null;
+  onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
+}): React.ReactElement {
+  const [snapshots, setSnapshots] = useState<Record<string, NodeSnapshot>>({});
+
+  async function refreshNode(nodeId: string): Promise<void> {
+    setSnapshots((current) => ({
+      ...current,
+      [nodeId]: {
+        online: current[nodeId]?.online ?? false,
+        loading: true,
+        error: "",
+        projects: current[nodeId]?.projects ?? [],
+        approvals: current[nodeId]?.approvals ?? [],
+        usage: current[nodeId]?.usage ?? [],
+        providers: current[nodeId]?.providers ?? [],
+      },
+    }));
+    const call = (path: string): Promise<any> => api(`/federation/nodes/${encodeURIComponent(nodeId)}/api${path}`);
+    try {
+      const [projectData, approvalData, usageData, providerData] = await Promise.all([
+        call("/projects"),
+        call("/approvals"),
+        call("/usage"),
+        call("/providers"),
+      ]);
+      setSnapshots((current) => ({
+        ...current,
+        [nodeId]: {
+          online: true,
+          loading: false,
+          error: "",
+          projects: projectData.projects || [],
+          approvals: approvalData.approvals || [],
+          usage: usageData.usage || [],
+          providers: providerData.providers || [],
+        },
+      }));
+    } catch (caught: any) {
+      setSnapshots((current) => ({
+        ...current,
+        [nodeId]: {
+          online: false,
+          loading: false,
+          error: caught?.message || "원격 WAM에 연결하지 못했습니다.",
+          projects: [],
+          approvals: [],
+          usage: [],
+          providers: [],
+        },
+      }));
+    }
+  }
+
+  function refreshAll(): void {
+    for (const node of nodes) void refreshNode(node.id);
+  }
+
+  useEffect(() => {
+    refreshAll();
+    const timer = window.setInterval(refreshAll, 30_000);
+    return () => window.clearInterval(timer);
+  }, [nodes.map((node) => node.id).join(",")]);
+
+  async function decide(nodeId: string, approvalId: string, decision: string, answer?: string): Promise<void> {
+    await api(`/federation/nodes/${encodeURIComponent(nodeId)}/api/approvals/${approvalId}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ decision, answer }),
+    });
+    await refreshNode(nodeId);
+  }
+
+  const providerLabel = (providers: Json[], id: string): string => {
+    const found = providers.find((item) => item.id === id);
+    return String(found?.label || found?.name || id);
+  };
+
+  return <section className="content-grid federation-page">
+    <div className="federation-head">
+      <div className="federation-head-title">
+        <span className="eyebrow">연결된 WAM</span>
+        <h2>컴퓨터 관리</h2>
+        <p className="muted">연결된 컴퓨터나 프로젝트를 고르면 기존 채팅·파일·GitHub·지침·도구·대시보드 화면 그대로 관리합니다.</p>
+      </div>
+      <div className="federation-toolbar">
+        {activeNodeId && <button type="button" onClick={() => onOpenWorkspace(null, { tab: "chat" })}>이 컴퓨터로 돌아가기</button>}
+        <button type="button" onClick={refreshAll}>전체 새로고침</button>
+      </div>
+    </div>
+    <div className="federation-cards-grid">
+      {nodes.map((node) => {
+        const snapshot = snapshots[node.id];
+        const pendingApprovals = (snapshot?.approvals ?? []).filter((item) => item.status === "pending" || !item.status);
+        const isCurrent = activeNodeId === node.id;
+        return <article className={`card federation-computer-card${isCurrent ? " current" : ""}`} key={node.id}>
+          <div className="federation-card-head">
+            <div>
+              <div className="federation-card-title-row">
+                <h3>{node.name}</h3>
+                <span className={`settings-status ${snapshot?.online ? "ready" : ""}`}>
+                  {snapshot?.loading ? "확인 중" : snapshot?.online ? "연결됨" : "오프라인"}
+                </span>
+                {isCurrent && <span className="remote-host-badge">현재 작업 중</span>}
+              </div>
+              <small className="federation-node-url">{node.base_url}</small>
+            </div>
+            <div className="federation-card-actions">
+              <button type="button" className="primary" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat" })}>워크스페이스 열기</button>
+              <button type="button" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "overview" })}>대시보드</button>
+              <button type="button" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat", openProjectDialog: true })}>+ 프로젝트</button>
+              <button type="button" onClick={() => void refreshNode(node.id)}>새로고침</button>
+            </div>
+          </div>
+
+          {snapshot?.error && <div className="global-error" role="alert">{snapshot.error}</div>}
+
+          {pendingApprovals.length > 0 && <div className="federation-card-section">
+            <strong>대기 중인 권한 요청 ({pendingApprovals.length})</strong>
+            <div className="federation-approvals-list">
+              {pendingApprovals.map((item) => (
+                <ApprovalCard key={item.id} item={item} decide={(id, decision, answer) => decide(node.id, id, decision, answer)} />
+              ))}
+            </div>
+          </div>}
+
+          {snapshot?.online && <div className="federation-card-section">
+            <strong>프로젝트 ({snapshot.projects.length})</strong>
+            {snapshot.projects.length === 0
+              ? <p className="muted">등록된 프로젝트가 없습니다. `+ 프로젝트`로 원격 컴퓨터에 바로 추가할 수 있습니다.</p>
+              : <div className="federation-project-chips">
+                  {snapshot.projects.map((proj) => (
+                    <button
+                      type="button"
+                      key={proj.id}
+                      className="federation-project-chip"
+                      title={proj.path || proj.name}
+                      onClick={() => onOpenWorkspace(node.id, { projectId: Number(proj.id), tab: "chat" })}
+                    >
+                      <b>{proj.name}</b>
+                      <small>{proj.chat_count ? `채팅 ${proj.chat_count}` : "열기"}</small>
+                    </button>
+                  ))}
+                </div>}
+          </div>}
+
+          {snapshot?.online && snapshot.usage.length > 0 && <div className="federation-card-section federation-usage">
+            <strong>사용량</strong>
+            <div>
+              {snapshot.usage.map((item) => (
+                <div key={item.provider}>
+                  <b>{providerLabel(snapshot.providers, item.provider)}</b>
+                  {usageWindows(item).map((window) => (
+                    <span key={window.id}>
+                      {window.label || window.id} {window.usedPercent}%
+                      {window.resetAt ? ` · 초기화 ${formatUsageResetAt(window.resetAt)}` : ""}
+                    </span>
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>}
+        </article>;
+      })}
+    </div>
+  </section>;
+}

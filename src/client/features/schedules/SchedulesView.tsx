@@ -3,6 +3,7 @@ import { CalendarClock, MessageSquarePlus, Play, RotateCcw, Save, Trash2 } from 
 import { api } from "../../api";
 import type { Json } from "../../types";
 import { scheduleTimingLabel } from "../../lib/schedules";
+import { enabledProviders } from "../../lib/providers";
 
 type ScheduleMode = "new_chat" | "existing_chat";
 
@@ -25,7 +26,7 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
   const [name, setName] = useState("");
   const [projectId, setProjectId] = useState<number>(Number(project?.id || projects?.[0]?.id || 0));
   const [mode, setMode] = useState<ScheduleMode>("new_chat");
-  const [provider, setProvider] = useState(String(providers?.[0]?.id || "codex"));
+  const [provider, setProvider] = useState(String(enabledProviders(providers)[0]?.id || "codex"));
   const [accountId, setAccountId] = useState("");
   const [chatId, setChatId] = useState("");
   const [dailyTime, setDailyTime] = useState("09:00");
@@ -62,7 +63,7 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
     setName("");
     setProjectId(Number(project?.id || projects?.[0]?.id || 0));
     setMode("new_chat");
-    setProvider(String(providers?.[0]?.id || "codex"));
+    setProvider(String(enabledProviders(providers)[0]?.id || "codex"));
     setAccountId("");
     setChatId("");
     setDailyTime("09:00");
@@ -142,7 +143,7 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
           <label>프로젝트<select value={projectId || ""} onChange={(event) => setProjectId(Number(event.target.value))} required><option value="">선택</option>{(projects || []).map((item: Json) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
           <label>실행 방식<select value={mode} onChange={(event) => setMode(event.target.value as ScheduleMode)}><option value="new_chat">매번 새 채팅 생성</option><option value="existing_chat">지정 채팅에서 계속</option></select></label>
           {mode === "new_chat" ? <>
-            <label>공급자<select value={provider} onChange={(event) => { setProvider(event.target.value); setAccountId(""); }}>{(providers || []).map((item: Json) => <option key={item.id} value={item.id}>{item.label || item.displayLabel || item.id}</option>)}</select></label>
+            <label>공급자<select value={provider} onChange={(event) => { setProvider(event.target.value); setAccountId(""); }}>{enabledProviders(providers).map((item: Json) => <option key={item.id} value={item.id}>{item.label || item.displayLabel || item.id}</option>)}</select></label>
             <label>계정<select value={accountId} onChange={(event) => setAccountId(event.target.value)}><option value="">기본 계정</option>{providerAccounts.filter((account: Json) => !account.is_default).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}</select></label>
           </> : <label className="full">대상 채팅<select value={chatId} onChange={(event) => setChatId(event.target.value)} required><option value="">채팅 선택</option>{chats.map((item) => <option key={item.id} value={item.id}>#{item.id} {item.title}</option>)}</select></label>}
           <label>실행 날짜(비우면 매일)<input type="date" value={runDate} onChange={(event) => setRunDate(event.target.value)} /></label>

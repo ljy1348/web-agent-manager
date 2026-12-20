@@ -1,4 +1,4 @@
-export type Provider = "codex" | "claude" | "grok";
+export type Provider = "codex" | "claude" | "grok" | "antigravity";
 
 export interface ProviderMeta {
   id: Provider;

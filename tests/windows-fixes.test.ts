@@ -1,0 +1,173 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { resolveExecutableCommand } from "../src/server/core/windows-command";
+import { isInsideRoot, stripWindowsVerbatimPrefix } from "../src/server/core/security";
+import { windowsExtraBinDirs } from "../src/server/services/agent-integration";
+import { bridgeCommand } from "../src/server/services/runtime-files";
+import { pythonVenvExecutable, systemPythonCommand, tarExtractArgs } from "../src/server/services/project-transfer";
+import { credentialFile } from "../src/server/services/credential-sync";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import { claudeConfigDirForHistoryFile, readClaudeSessionDisplayNames } from "../src/server/providers/claude";
+import { codexReasoningEffort, CodexStructuredTransportService, type CodexStructuredTransportCallbacks } from "../src/server/services/codex-structured-transport";
+import { openDatabase } from "../src/server/core/database";
+import type { AppConfig } from "../src/server/core/config";
+import { AgentAccountService } from "../src/server/services/agent-accounts";
+import type { CodexStructuredConnector } from "../src/server/providers/codex-structured-session";
+
+const tempDirs: string[] = [];
+afterEach(() => {
+  while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true });
+});
+
+describe("Windows 실행·경로·가져오기 수정 회귀 테스트", () => {
+  it("resolveExecutableCommand는 Windows의 .cmd/.bat 래퍼만 cmd.exe로 감싸고 .exe는 직접 실행한다", () => {
+    const cmdWrapped = resolveExecutableCommand(
+      "codex",
+      ["--version"],
+      () => "C:\\Users\\user\\AppData\\Roaming\\npm\\codex.cmd",
+      "win32",
+      "C:\\Windows\\System32\\cmd.exe",
+    );
+    expect(cmdWrapped).toEqual({
+      command: "C:\\Windows\\System32\\cmd.exe",
+      args: ["/d", "/s", "/c", "\"\"C:\\Users\\user\\AppData\\Roaming\\npm\\codex.cmd\" --version\""],
+      verbatim: true,
+    });
+
+    const nativeExe = resolveExecutableCommand(
+      "agy",
+      ["models"],
+      () => "C:\\Users\\user\\AppData\\Local\\agy\\bin\\agy.exe",
+      "win32",
+      "C:\\Windows\\System32\\cmd.exe",
+    );
+    expect(nativeExe).toEqual({
+      command: "C:\\Users\\user\\AppData\\Local\\agy\\bin\\agy.exe",
+      args: ["models"],
+      verbatim: false,
+    });
+  });
+
+  it("windowsExtraBinDirs는 공식 Windows agy·claude·grok 설치 경로를 포함한다", () => {
+    const dirs = windowsExtraBinDirs(
+      { LOCALAPPDATA: "C:\\Users\\Alice\\AppData\\Local" },
+      "C:\\Users\\Alice",
+      "win32",
+    );
+    expect(dirs).toContain("C:\\Users\\Alice\\AppData\\Local\\agy\\bin");
+    expect(dirs).toContain("C:\\Users\\Alice\\.local\\bin");
+    expect(dirs).toContain("C:\\Users\\Alice\\.grok\\bin");
+  });
+
+  it("bridgeCommand는 공백이 들어간 Node·tsx 경로도 따옴표로 안전하게 감싼다", () => {
+    const command = bridgeCommand({ rootDir: "C:\\Program Files\\WAM" } as AppConfig, "claude-permission-bridge", ["http://127.0.0.1:14003/hook"]);
+    expect(command).toMatch(/^"[^"]+" "[^"]+" "http:\/\/127\.0\.0\.1:14003\/hook"$/);
+    expect(command).toContain("Program Files");
+  });
+
+  it("stripWindowsVerbatimPrefix와 isInsideRoot는 \\\\?\\ 접두사와 Windows 대소문자 차이를 안전하게 정규화한다", () => {
+    expect(stripWindowsVerbatimPrefix("\\\\?\\C:\\Users\\Alice\\project")).toBe("C:\\Users\\Alice\\project");
+    expect(stripWindowsVerbatimPrefix("\\\\?\\UNC\\server\\share\\repo")).toBe("\\\\server\\share\\repo");
+    expect(stripWindowsVerbatimPrefix("/home/alice/repo")).toBe("/home/alice/repo");
+
+    expect(isInsideRoot("C:\\Users\\Alice\\workspace\\app", "c:\\users\\alice\\workspace", path.win32)).toBe(true);
+    expect(isInsideRoot("\\\\?\\c:\\users\\alice\\workspace\\app", "C:\\Users\\Alice\\workspace", path.win32)).toBe(true);
+    expect(isInsideRoot("C:\\Users\\Alice\\workspace2", "C:\\Users\\Alice\\workspace", path.win32)).toBe(false);
+  });
+
+  it("AntigravityAdapter.historyRootsFor는 CLI와 데스크톱 brain 경로를 모두 반환한다", () => {
+    const adapter = new AntigravityAdapter();
+    const roots = adapter.historyRootsFor(null);
+    expect(roots.some((entry) => entry.endsWith(path.join(".gemini", "antigravity-cli", "brain")))).toBe(true);
+    expect(roots.some((entry) => entry.endsWith(path.join(".gemini", "antigravity", "brain")))).toBe(true);
+    const custom = adapter.historyRootsFor("/custom/antigravity");
+    expect(custom).toEqual([path.join("/custom/antigravity", ".gemini", "antigravity-cli", "brain")]);
+  });
+
+  it("Claude 세션 표시 이름은 JSONL 파일의 소속 .claude 설정 디렉터리에서 읽는다", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "wam-claude-cfg-"));
+    tempDirs.push(tmp);
+    const configDir = path.join(tmp, "custom-claude");
+    const jsonl = path.join(configDir, "projects", "C--Users-Alice-app", "sess-1.jsonl");
+    fs.mkdirSync(path.join(configDir, "sessions"), { recursive: true });
+    fs.writeFileSync(path.join(configDir, "sessions", "1234.json"), JSON.stringify({
+      sessionId: "sess-1",
+      name: "윈도우 세션 이름",
+      updatedAt: 1000,
+    }));
+    expect(claudeConfigDirForHistoryFile(jsonl)).toBe(configDir);
+    expect(readClaudeSessionDisplayNames(configDir).get("sess-1")).toBe("윈도우 세션 이름");
+  });
+
+  it("프로젝트 가져오기 tar·Python 명령은 Windows와 Linux 플랫폼 규칙을 구분한다", () => {
+    expect(tarExtractArgs("C:\\tmp\\a.tgz", "C:\\tmp\\stage", "win32")).toEqual(["-xzf", "C:\\tmp\\a.tgz", "-C", "C:\\tmp\\stage"]);
+    expect(tarExtractArgs("/tmp/a.tgz", "/tmp/stage", "linux")).toEqual(["-xzf", "/tmp/a.tgz", "-C", "/tmp/stage", "--no-same-owner"]);
+
+    expect(pythonVenvExecutable("C:\\repo\\.venv", "win32")).toBe("C:\\repo\\.venv\\Scripts\\python.exe");
+    expect(pythonVenvExecutable("/repo/.venv", "linux")).toBe("/repo/.venv/bin/python");
+
+    expect(systemPythonCommand((name) => (name === "python" ? "C:\\Python312\\python.exe" : null), "win32")).toBe("python");
+    expect(systemPythonCommand((name) => (name === "py" ? "C:\\Windows\\py.exe" : null), "win32")).toBe("py");
+    expect(systemPythonCommand(() => null, "linux")).toBe("python3");
+  });
+
+  it("GitHub CLI 인증 파일은 Windows에서 %APPDATA%\\GitHub CLI\\hosts.yml을 우선 사용한다", () => {
+    const winDirs = { homeDir: "C:\\Users\\Alice", codexHome: "C:\\Users\\Alice\\.codex" };
+    const winFile = credentialFile("github", winDirs, { APPDATA: "C:\\Users\\Alice\\AppData\\Roaming" }, "win32");
+    expect(winFile).toBe("C:\\Users\\Alice\\AppData\\Roaming\\GitHub CLI\\hosts.yml");
+    const ghOverride = credentialFile("github", winDirs, { GH_CONFIG_DIR: "D:\\gh-config" }, "win32");
+    expect(ghOverride).toBe("D:\\gh-config\\hosts.yml");
+    const linuxFile = credentialFile("github", { homeDir: "/home/alice", codexHome: "/home/alice/.codex" }, {}, "linux");
+    expect(linuxFile).toBe(path.join("/home/alice", ".config", "gh", "hosts.yml"));
+  });
+
+  it("Codex app-server는 chats.model에서 모델 ID와 추론 강도(extra-high→xhigh)를 turn/start로 전달한다", async () => {
+    expect(codexReasoningEffort("gpt-5.6-sol high")).toBe("high");
+    expect(codexReasoningEffort("gpt-5.6-sol extra-high")).toBe("xhigh");
+    expect(codexReasoningEffort("gpt-5.6-sol xhigh")).toBe("xhigh");
+    expect(codexReasoningEffort("gpt-5.6-sol")).toBeNull();
+    expect(codexReasoningEffort(null)).toBeNull();
+
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-codex-effort-"));
+    tempDirs.push(root);
+    const dataDir = path.join(root, "data");
+    fs.mkdirSync(dataDir);
+    const database = openDatabase({ dataDir, homeDir: root } as AppConfig);
+    const projectId = Number(database.prepare("INSERT INTO projects(name,path) VALUES ('p',?)").run(root).lastInsertRowid);
+    const chatId = Number(database.prepare("INSERT INTO chats(project_id,provider,tmux_name,status,title,model) VALUES (?,'codex','c','stopped','t','gpt-5.6-sol extra-high')").run(projectId).lastInsertRowid);
+    const calls: Array<{ method: string; params?: Record<string, unknown> }> = [];
+    const connector: CodexStructuredConnector = async () => ({
+      request: async (method, params) => {
+        calls.push({ method, params });
+        if (method === "thread/start") return { thread: { id: "thread-effort" } };
+        if (method === "turn/start") return { turn: { id: "turn-effort", status: "inProgress" } };
+        return {};
+      },
+      close: () => undefined,
+    });
+    const callbacks: CodexStructuredTransportCallbacks = {
+      onStatus: () => undefined,
+      onBusy: () => undefined,
+      onEvent: () => undefined,
+      onHistorySignal: () => undefined,
+    };
+    const transport = new CodexStructuredTransportService(
+      database,
+      new AgentAccountService({ dataDir, homeDir: root } as AppConfig, database),
+      { awaitCodexAppServerDecision: async () => "decline", closeChatApprovals: () => undefined },
+      undefined,
+      callbacks,
+      { enabled: false, maxNewChats: 0, readiness: { snapshot: () => ({}) }, connector, appServerOnly: true },
+    );
+    expect(transport.ownsForSend(chatId)).toBe(true);
+    await transport.send(chatId, "cmd-effort", "테스트");
+    expect(calls.find((call) => call.method === "turn/start")?.params).toMatchObject({
+      threadId: "thread-effort",
+      model: "gpt-5.6-sol",
+      effort: "xhigh",
+    });
+    database.close();
+  });
+});

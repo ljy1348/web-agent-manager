@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 
@@ -7,6 +8,8 @@ const CHECK_INTERVAL_MS = 10 * 60_000;
 // 일이 드물어 24시간을 기다릴 이유가 없다. 다만 완료 직후 곧바로 끊으면 후속 위임을 이어 보내는
 // 흐름과 부딪히므로 짧은 유예를 둔다.
 const DELEGATION_IDLE_GRACE_MS = 5 * 60_000;
+// 기록 파일에서 마지막 시각을 찾을 때 읽는 끝부분 크기. 긴 도구 출력 한 줄보다 넉넉하게 잡는다.
+const TAIL_BYTES = 256 * 1024;
 const MIN_TIMEOUT_HOURS = 1;
 const MAX_TIMEOUT_HOURS = 24 * 30;
 
@@ -20,6 +23,7 @@ interface IdleCandidate {
   title: string;
   provider: string;
   origin: string;
+  status: string;
   updatedAt: string | null;
   historyFile: string | null;
   lastUserActivityAt: string | null;
@@ -27,6 +31,8 @@ interface IdleCandidate {
 
 // 자동 종료가 실제로 호출할 종료 동작. SessionManager.stop을 그대로 받아 쓴다.
 type StopChat = (chatId: number) => Promise<void>;
+// error 상태 채팅의 CLI 터미널이 실제로 살아 있는지 확인한다. SessionManager.hasLiveTerminal을 받아 쓴다.
+type IsTerminalAlive = (chatId: number) => boolean;
 
 // chats.updated_at에는 history-sync가 넣는 ISO 문자열과 SQLite CURRENT_TIMESTAMP 기본값이 섞여 있다.
 // 후자는 "YYYY-MM-DD HH:MM:SS" UTC라 그대로 Date.parse하면 로컬 시각으로 오해돼 유휴 판정이 시간대만큼
@@ -36,6 +42,46 @@ function parseTimestamp(value: string | null): number {
   const trimmed = value.trim();
   const sqliteUtc = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed);
   return Date.parse(sqliteUtc ? `${trimmed.replace(" ", "T")}Z` : trimmed);
+}
+
+// 기록 파일 끝부분 각 줄의 timestamp(Claude·Codex)·ts(Grok events)·created_at(Antigravity transcript) 중 가장 최근 시각을 읽는다.
+// 전체를 읽으면 수십 MB라 끝 일부만 본다. Grok chat_history.jsonl에는 시각이 없어 같은 폴더 events.jsonl로 대체한다.
+function lastRecordedAt(historyFile: string): number {
+  const own = latestTimestampInTail(historyFile);
+  if (!Number.isNaN(own) || path.basename(historyFile) !== "chat_history.jsonl") return own;
+  return latestTimestampInTail(path.join(path.dirname(historyFile), "events.jsonl"));
+}
+
+// 파일 끝 TAIL_BYTES 안의 JSON 줄에서 timestamp/ts/created_at 최댓값을 찾는다. 파일이 없거나 시각이 없으면 NaN.
+function latestTimestampInTail(file: string): number {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const length = Math.min(size, TAIL_BYTES);
+    const buffer = Buffer.alloc(length);
+    fs.readSync(fd, buffer, 0, length, size - length);
+    const lines = buffer.toString("utf8").split("\n");
+    // 잘린 첫 줄은 파싱되지 않으므로 그대로 건너뛴다.
+    let latest = Number.NaN;
+    for (const line of lines) {
+      if (!line.trim()) continue;
+      let entry: { timestamp?: unknown; ts?: unknown; created_at?: unknown };
+      try {
+        entry = JSON.parse(line) as { timestamp?: unknown; ts?: unknown; created_at?: unknown };
+      } catch {
+        continue;
+      }
+      const raw = typeof entry.timestamp === "string" ? entry.timestamp : typeof entry.ts === "string" ? entry.ts : typeof entry.created_at === "string" ? entry.created_at : null;
+      const value = raw ? Date.parse(raw) : Number.NaN;
+      if (!Number.isNaN(value) && (Number.isNaN(latest) || value > latest)) latest = value;
+    }
+    return latest;
+  } catch {
+    return Number.NaN;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
 }
 
 // 하루 넘게 아무 활동이 없는 채팅 터미널을 주기적으로 종료한다.
@@ -48,6 +94,7 @@ export class IdleChatReaper {
     private readonly database: AppDatabase,
     private readonly stopChat: StopChat,
     private readonly now: () => number = Date.now,
+    private readonly isTerminalAlive: IsTerminalAlive = () => false,
   ) {}
 
   start(): void {
@@ -85,51 +132,52 @@ export class IdleChatReaper {
     return this.settings();
   }
 
-  // 마지막 활동 시각은 실제 대화가 기록되는 JSONL과 웹 질문 접수 시각 중 더 최근 값을 본다.
-  // chats.updated_at은 서버가 재시작하며 tmux를 다시 연결할 때도 setStatus로 현재 시각이 되어(실측:
-  // 27시간 논 채팅이 재시작 직후 "21분 전"이 됨) 재시작만 반복하면 자동 종료가 영영 발동하지 않았다.
-  // 기록 파일을 읽을 수 없을 때만 DB 시각으로 대체하고, 사용자 활동 전용 시각은 항상 후보에 넣는다.
+  // 마지막 활동 시각은 기록 파일 안에 남은 마지막 항목 시각과 웹 질문 접수 시각 중 더 최근 값을 본다.
+  // chats.updated_at은 서버 재시작 때 restore()가 현재 시각으로 덮어써(실측: 27시간 논 채팅이 재시작 직후
+  // "21분 전") 재시작만 반복하면 자동 종료가 발동하지 않았다. 파일 수정 시각도 실행 중 Claude가 새 줄 없이
+  // 계속 갱신해 3~11일 논 채팅이 살아 있는 것으로 보였다(#175). 기록 시각을 못 읽을 때만 DB 시각으로 대체한다.
   private lastActivityAt(candidate: IdleCandidate): number {
-    let conversationActivity = Number.NaN;
-    if (candidate.historyFile) {
-      try {
-        conversationActivity = fs.statSync(candidate.historyFile).mtimeMs;
-      } catch {
-        // 기록 파일이 없어졌으면 아래 DB 시각으로 판단한다.
-      }
-    }
+    let conversationActivity = candidate.historyFile ? lastRecordedAt(candidate.historyFile) : Number.NaN;
     if (Number.isNaN(conversationActivity)) conversationActivity = parseTimestamp(candidate.updatedAt);
     const userActivity = parseTimestamp(candidate.lastUserActivityAt);
     const candidates = [conversationActivity, userActivity].filter((value) => !Number.isNaN(value));
     return candidates.length ? Math.max(...candidates) : 0;
   }
 
+  // 입력 준비 시간 초과 등으로 error가 된 채팅도 CLI가 살아 있으면 계속 자원을 쓰므로 대상에 넣는다(#172).
+  // 터미널이 이미 없는 error 채팅은 종료할 것이 없어 건너뛴다(잘못된 자동 종료 기록 방지).
+  private aliveRow(row: IdleCandidate): boolean {
+    return row.status !== "error" || this.isTerminalAlive(row.id);
+  }
+
   private currentCandidate(chatId: number): IdleCandidate | undefined {
-    return this.database.prepare(`
-      SELECT c.id, c.title, c.provider, c.origin, c.updated_at AS updatedAt,
+    const row = this.database.prepare(`
+      SELECT c.id, c.title, c.provider, c.origin, c.status, c.updated_at AS updatedAt,
              c.history_file AS historyFile, c.last_user_activity_at AS lastUserActivityAt
       FROM chats c
       WHERE c.id = ?
-        AND c.status = 'running'
+        AND c.status IN ('running', 'error')
         AND COALESCE(c.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
     `).get(chatId) as IdleCandidate | undefined;
+    return row && this.aliveRow(row) ? row : undefined;
   }
 
   // 종료해도 되는 채팅만 골라낸다. 판단 근거가 없는 채팅(활동 시각을 못 읽는 경우)은 남겨 둔다.
   private candidates(timeoutHours: number): IdleCandidate[] {
     const rows = this.database.prepare(`
-      SELECT c.id, c.title, c.provider, c.origin, c.updated_at AS updatedAt,
+      SELECT c.id, c.title, c.provider, c.origin, c.status, c.updated_at AS updatedAt,
              c.history_file AS historyFile, c.last_user_activity_at AS lastUserActivityAt
       FROM chats c
-      WHERE c.status = 'running'
+      WHERE c.status IN ('running', 'error')
         AND COALESCE(c.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
     `).all() as IdleCandidate[];
     const threshold = this.now() - timeoutHours * 3_600_000;
     return rows.filter((row) => {
+      if (!this.aliveRow(row)) return false;
       const lastActivity = this.lastActivityAt(row);
       return lastActivity > 0 && lastActivity < threshold;
     });
@@ -139,11 +187,11 @@ export class IdleChatReaper {
   // 때만 막는다. completed_at이 비어 있는 것만 보면 fire-and-forget 위임이 정리를 영영 막는다.
   private delegationCandidates(): IdleCandidate[] {
     const rows = this.database.prepare(`
-      SELECT c.id, c.title, c.provider, c.origin, c.updated_at AS updatedAt,
+      SELECT c.id, c.title, c.provider, c.origin, c.status, c.updated_at AS updatedAt,
              c.history_file AS historyFile, c.last_user_activity_at AS lastUserActivityAt
       FROM chats c
       WHERE c.origin = 'delegation'
-        AND c.status = 'running'
+        AND c.status IN ('running', 'error')
         AND COALESCE(c.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
@@ -157,6 +205,7 @@ export class IdleChatReaper {
     `).all() as IdleCandidate[];
     const threshold = this.now() - DELEGATION_IDLE_GRACE_MS;
     return rows.filter((row) => {
+      if (!this.aliveRow(row)) return false;
       const lastActivity = this.lastActivityAt(row);
       return lastActivity > 0 && lastActivity < threshold;
     });
@@ -188,7 +237,7 @@ export class IdleChatReaper {
           provider: current.provider,
           title: current.title,
           timeoutHours,
-          // stop()이 /exit를 기록해 JSONL mtime을 바꾸기 전에 판정에 실제 사용한 값을 남긴다.
+          // stop()이 /exit로 기록에 새 항목을 남기기 전에 판정에 실제 사용한 값을 남긴다.
           lastActivityAt: new Date(lastActivity).toISOString(),
         });
         console.info("[web-agent-manager:idle]", "auto-stop", { chatId: current.id, provider: current.provider, timeoutHours });

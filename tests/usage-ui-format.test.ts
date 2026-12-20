@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUsageResetAt, isUsageFallbackNotice, usageErrorLabel } from "../src/client/lib/format";
+import { formatUsageResetAt, isUsageFallbackNotice, usageErrorLabel, usageWindows } from "../src/client/lib/format";
 
 describe("사용량 초기화 시각 한국 시간 표시", () => {
   const now = new Date("2026-09-23T04:00:00.000Z");
@@ -36,5 +36,24 @@ describe("사용량 fallback UI 의미", () => {
   it("인증·파싱 실패는 fallback 안내로 숨기지 않는다", () => {
     expect(isUsageFallbackNotice("auth_required")).toBe(false);
     expect(isUsageFallbackNotice("parse_failed")).toBe(false);
+  });
+});
+
+describe("사용량 창 주간 → 5시간 순서 통일", () => {
+  const ids = (windows: string[]): string[] => usageWindows({ details_json: JSON.stringify({ windows: windows.map((id) => ({ id })) }) }).map((window) => window.id);
+
+  it.each([
+    ["Claude 5시간 → 주간을 뒤집는다", ["session", "weekly_all"], ["weekly_all", "session"]],
+    ["Claude 모델별 주간 창은 쌍 뒤에 남긴다", ["session", "weekly_all", "weekly_fable"], ["weekly_all", "session", "weekly_fable"]],
+    ["Codex 순서는 그대로 둔다", ["weekly", "five_hour"], ["weekly", "five_hour"]],
+    ["Antigravity 모델 묶음 순서를 유지한다", ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"], ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"]],
+    ["묶음별 5시간이 앞서도 묶음 안에서만 뒤집는다", ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"], ["gemini-weekly", "gemini-5h", "3p-weekly", "3p-5h"]],
+    ["주간 창만 있으면 그대로 둔다", ["weekly"], ["weekly"]],
+  ])("%s", (_name, input, expected) => {
+    expect(ids(input)).toEqual(expected);
+  });
+
+  it("잘못된 JSON은 빈 목록으로 돌려준다", () => {
+    expect(usageWindows({ details_json: "{" })).toEqual([]);
   });
 });

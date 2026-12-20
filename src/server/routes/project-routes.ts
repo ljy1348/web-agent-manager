@@ -18,6 +18,7 @@ import type { HistoryCache } from "../services/history-cache";
 import type { SessionBackupService } from "../services/session-backups";
 import { installProjectAgentSkills } from "../services/agent-skill-installer";
 import { GithubProjectService } from "../services/github-projects";
+import { assertProviderEnabled } from "../services/provider-preferences";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import type { AgentAccountService } from "../services/agent-accounts";
 import { TaskCommandService } from "../services/task-command-service";
@@ -394,6 +395,7 @@ function resolvePinnedPreset(
       const provider = request.body?.provider as Provider;
       const adapter = adapterById.get(provider);
       if (!Number.isInteger(projectId) || !adapter) throw new Error("프로젝트와 공급자가 필요합니다.");
+      assertProviderEnabled(database, provider, adapter.displayLabel);
       const project = database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(projectId);
       if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
       // 계정을 고르지 않았으면 그 공급자의 기본 계정(기존 ~/.claude·~/.codex 인증)으로 만든다.
@@ -437,6 +439,7 @@ function resolvePinnedPreset(
       // 앱 밖에서 만든 외부 worktree는 앱 관리 경로에 없어 브랜치만으로는 연결할 수 없기 때문이다.
       const worktreePath = String(request.body?.worktreePath ?? "").trim();
       if (!Number.isInteger(projectId) || !adapter) throw new Error("프로젝트와 공급자가 필요합니다.");
+      assertProviderEnabled(database, provider, adapter.displayLabel);
       if (!branch && !worktreePath) throw new Error("브랜치 이름이 필요합니다.");
       const project = database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(projectId);
       if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");

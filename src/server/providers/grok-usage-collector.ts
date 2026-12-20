@@ -2,6 +2,8 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { resolveExecutableCommand } from "../core/windows-command";
+import { findExecutable } from "../services/agent-integration";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
 import { directSnapshot, normalizedPercent, normalizedResetAt, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
@@ -181,11 +183,14 @@ export function parseGrokModelsOutput(output: string): ModelOptions {
 
 export async function collectGrokModelOptions(context: ModelOptionsCollectorContext): Promise<ModelOptions> {
   const output = await new Promise<string>((resolve, reject) => {
-    execFile(context.command, ["models"], {
+    const resolved = resolveExecutableCommand(context.command, ["models"], findExecutable);
+    execFile(resolved.command, resolved.args, {
       env: { ...process.env, ...context.environment },
       encoding: "utf8",
       maxBuffer: 512 * 1024,
       timeout: REQUEST_TIMEOUT_MS,
+      windowsVerbatimArguments: resolved.verbatim,
+      windowsHide: true,
       signal: context.signal,
     }, (error, stdout, stderr) => {
       if (error) {

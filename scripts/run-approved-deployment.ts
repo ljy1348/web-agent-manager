@@ -272,17 +272,7 @@ async function actualQa(): Promise<JsonObject> {
       }
     }
 
-    // 허용 경로가 전역 test_only 차단을 통과하는지만 검사한다. Idempotency-Key를 일부러 생략해
-    // verification runner나 provider를 실제 실행하기 전에 route validation(400)에서 멈춘다.
-    const allowedProbe = await fetchWithTimeout(`${baseUrl}/api/tasks/__qa_missing_task__/verifications`, {
-      method: "POST",
-      headers: { ...headers, "content-type": "application/json" },
-      body: "{}",
-    });
-    await discard(allowedProbe.response);
-    if (allowedProbe.response.status !== 400) {
-      throw new Error(`허용된 verification 경로의 무부작용 probe가 400 대신 ${allowedProbe.response.status}를 반환했습니다.`);
-    }
+    // 검증 API 제거(#200) 뒤 test_only 계정이 허용받는 변경 경로가 없어 허용 경로 probe는 하지 않는다.
 
     const summary = {
       loginMs: login.elapsedMs,
@@ -291,7 +281,6 @@ async function actualQa(): Promise<JsonObject> {
       authMeMs: { p50: percentile(meLatency, 0.5), p95: percentile(meLatency, 0.95), max: Math.max(...meLatency) },
       projectsMs: { p50: percentile(projectsLatency, 0.5), p95: percentile(projectsLatency, 0.95), max: Math.max(...projectsLatency) },
       forbiddenMutations: forbiddenCases.length,
-      allowedVerificationRouteProbe: 400,
     };
     if (summary.healthMs.p95 > 500 || summary.authMeMs.p95 > 750 || summary.projectsMs.p95 > 1_500) {
       throw new Error(`loopback 응답시간 기준을 초과했습니다(health/auth/projects p95=${summary.healthMs.p95}/${summary.authMeMs.p95}/${summary.projectsMs.p95}ms).`);

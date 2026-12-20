@@ -7,7 +7,7 @@ import Database from "better-sqlite3";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
-import { createWebSession, requireTestOperator, restrictTestOnlyMutations, type AuthenticatedRequest } from "../src/server/core/auth";
+import { createWebSession, restrictTestOnlyMutations, type AuthenticatedRequest } from "../src/server/core/auth";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { verifyPassword } from "../src/server/core/security";
 import { upsertTestOnlyUser } from "../src/server/core/test-user";
@@ -75,7 +75,7 @@ describe("테스트 전용 자격증명", () => {
     database.close();
   });
 
-  it("tester의 변경 API는 allowlist 세 경로만 통과하고 운영 변경은 전부 403이다", async () => {
+  it("tester는 읽기만 통과하고 운영 변경은 전부 403이다", async () => {
     const app = express();
     app.use((request: AuthenticatedRequest, _response, next) => {
       request.authUser = { id: 3, username: "qa-tester", role: "user", access_scope: "test_only" };
@@ -84,16 +84,16 @@ describe("테스트 전용 자격증명", () => {
     app.use("/api", restrictTestOnlyMutations);
     app.use((_request, response) => response.status(204).end());
     const base = await serve(app);
+    // 검증 API 제거(#200) 뒤 tester에게 허용되는 변경 API는 없고 읽기만 통과한다.
     const allowed = [
-      ["POST", "/api/providers/codex/canaries"],
-      ["POST", "/api/tasks/task-1/verifications"],
-      ["POST", "/api/verifications/run-1/rerun"],
       ["GET", "/api/projects"],
     ];
     const denied = [
       ["POST", "/api/providers/codex/update"],
-      ["POST", "/api/providers/codex/rollouts"],
-      ["POST", "/api/providers/codex/rollouts/run-1/halt"],
+      // 카나리는 제거됐으므로(#199) tester도 더 이상 호출할 수 없다.
+      ["POST", "/api/providers/codex/canaries"],
+      ["POST", "/api/tasks/task-1/verifications"],
+      ["POST", "/api/verifications/run-1/rerun"],
       ["POST", "/api/chats/1/messages"],
       ["POST", "/api/chats/1/stop"],
       ["POST", "/api/projects"],
@@ -133,25 +133,9 @@ describe("테스트 전용 자격증명", () => {
     const deniedResponses = await Promise.all(denied.map(([method, url]) => fetch(`${base}${url}`, { method })));
     const elapsedMs = performance.now() - started;
 
-    expect(allowedResponses.map((response) => response.status)).toEqual([204, 204, 204, 204]);
+    expect(allowedResponses.map((response) => response.status)).toEqual(allowed.map(() => 204));
     expect(deniedResponses.map((response) => response.status)).toEqual(Array(denied.length).fill(403));
     for (const response of deniedResponses) await expect(response.json()).resolves.toEqual({ error: "테스트 전용 계정은 테스트 기능만 실행할 수 있습니다." });
     expect(elapsedMs).toBeLessThan(2_000);
-  });
-
-  it("테스트 실행 가드는 admin/tester만 허용하고 일반 user를 거부한다", async () => {
-    const statuses: number[] = [];
-    for (const user of [
-      { id: 1, username: "admin", role: "admin" as const },
-      { id: 2, username: "tester", role: "user" as const, access_scope: "test_only" as const },
-      { id: 3, username: "user", role: "user" as const, access_scope: "standard" as const },
-    ]) {
-      const app = express();
-      app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = user; next(); });
-      app.post("/test", requireTestOperator, (_request, response) => response.status(204).end());
-      const base = await serve(app);
-      statuses.push((await fetch(`${base}/test`, { method: "POST" })).status);
-    }
-    expect(statuses).toEqual([204, 204, 403]);
   });
 });

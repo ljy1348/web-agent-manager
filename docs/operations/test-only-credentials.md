@@ -17,29 +17,23 @@ unset WEB_AGENT_MANAGER_TEST_PASSWORD_FILE
 
 DB의 `role`은 `user`, `access_scope`는 `test_only`다. 따라서 기존 `requireAdmin` 경로를 통과하지 못하며, 전역 API middleware가 GET/HEAD/OPTIONS를 제외한 모든 변경 요청을 기본 거부한다.
 
-명시적으로 허용하는 변경 API는 다음 세 종류뿐이다.
-
-- `POST /api/providers/:provider/canaries`
-- `POST /api/tasks/:taskId/verifications`
-- `POST /api/verifications/:runId/rerun`
+명시적으로 허용하는 변경 API는 없다. 예전에 허용하던 CLI canary(#199)와 verification 실행·재검증(#200)이 제거돼 tester는 읽기 전용이다.
 
 특히 다음은 허용하지 않는다.
 
 - 실제 CLI 업데이트와 터미널 재시작
 - 채팅 생성·입력·중지·interrupt·모드 변경
 - 프로젝트·파일·Git/GitHub 변경
-- live/human verification 승인과 artifact 다운로드
 - 공급자 승인 요청 결정
 - 계정·CLI 인증·알림·사용량·프로세스·예약·도구 설정 변경
 
-웹에서는 `테스트 전용` 배지를 표시하고, 프로젝트 선택·추가·삭제와 채팅 composer를 비활성/숨김 처리한다. canary 실행 및 일반 verification 실행·재검증 UI만 추가로 노출한다. 관리자의 update/프로세스/live 승인 UI는 노출하지 않는다.
+웹에서는 `테스트 전용` 배지를 표시하고, 프로젝트 선택·추가·삭제와 채팅 composer를 비활성/숨김 처리한다. 관리자의 update/프로세스/live 승인 UI는 노출하지 않는다.
 
 ## 보안 주의
 
 - tester도 기존 일반 사용자와 같은 읽기 화면을 볼 수 있으므로 신뢰된 QA 담당자에게만 발급한다.
 - 운영 관리자와 비밀번호를 공유하지 않는다.
 - 테스트가 끝나면 별도 사용자 관리 절차로 계정을 폐기하거나 비밀번호를 회전한다.
-- canary 후보 harness가 준비되지 않은 환경에서는 tester 실행도 `blocked`가 정상이며 실제 CLI를 업데이트하지 않는다.
 
 ## QA 기준선
 

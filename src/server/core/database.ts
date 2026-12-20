@@ -1,6 +1,7 @@
 import Database from "better-sqlite3";
 import path from "node:path";
 import type { AppConfig } from "./config";
+import { normalizeClaudeModelLabel } from "../../shared/model-label";
 
 export type AppDatabase = Database.Database;
 
@@ -57,6 +58,7 @@ CREATE TABLE IF NOT EXISTS mobile_trusted_devices (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   last_used_at TEXT,
+  biometric_public_key TEXT,
   UNIQUE(user_id, key_fingerprint)
 );
 
@@ -130,6 +132,16 @@ CREATE TABLE IF NOT EXISTS mobile_trust_challenges (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 앱 지문 등록·본인 확인 challenge는 웹 세션당 하나만 두고 용도(purpose)를 서명 문구와 함께 고정한다.
+CREATE TABLE IF NOT EXISTS mobile_biometric_challenges (
+  web_session_id INTEGER PRIMARY KEY REFERENCES web_sessions(id) ON DELETE CASCADE,
+  device_id TEXT NOT NULL REFERENCES mobile_trusted_devices(id) ON DELETE CASCADE,
+  purpose TEXT NOT NULL CHECK(purpose IN ('enroll', 'reauth')),
+  challenge_hash TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 로그인 쿠키가 없는 새 외부 origin은 등록 기기 서명으로만 짧은 challenge를 소비해 세션을 만든다.
 CREATE TABLE IF NOT EXISTS mobile_trust_login_challenges (
   device_id TEXT PRIMARY KEY REFERENCES mobile_trusted_devices(id) ON DELETE CASCADE,
@@ -152,7 +164,7 @@ CREATE TABLE IF NOT EXISTS projects (
 CREATE TABLE IF NOT EXISTS chats (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   provider_session_id TEXT,
   tmux_name TEXT NOT NULL UNIQUE,
   status TEXT NOT NULL DEFAULT 'stopped',
@@ -188,7 +200,7 @@ CREATE TABLE IF NOT EXISTS prompt_schedules (
   name TEXT NOT NULL,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   mode TEXT NOT NULL CHECK(mode IN ('new_chat', 'existing_chat')),
-  provider TEXT CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL,
   chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
   prompt TEXT NOT NULL,
@@ -237,7 +249,7 @@ CREATE TABLE IF NOT EXISTS usage_status (
 
 -- 대표 사용량 창의 예정 초기화와 발송 여부를 보존해 재시작 뒤에도 중복 없이 알린다.
 CREATE TABLE IF NOT EXISTS usage_reset_schedules (
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
   window_id TEXT NOT NULL,
   scheduled_reset_at TEXT NOT NULL,
@@ -249,7 +261,7 @@ CREATE TABLE IF NOT EXISTS usage_reset_schedules (
 
 -- 한 번 정상 검증된 에이전트 연동은 재시작 뒤에도 무거운 CLI 상태 검사를 반복하지 않는다.
 CREATE TABLE IF NOT EXISTS agent_integration_status (
-  provider TEXT PRIMARY KEY CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT PRIMARY KEY CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   cli_path TEXT NOT NULL,
   version TEXT,
   verified_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -305,7 +317,7 @@ CREATE TABLE IF NOT EXISTS credential_vault_entries (
 -- MCP 설정 파일에는 이 바인딩이 가리키는 환경변수 참조만 기록한다. 원문은 실행 직전의
 -- 짧은 내부 lease 동안에만 복호화되고 API·감사 로그에는 반환하지 않는다.
 CREATE TABLE IF NOT EXISTS credential_vault_mcp_bindings (
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
   server_name TEXT NOT NULL,
   field_kind TEXT NOT NULL CHECK(field_kind IN ('env', 'header')),
@@ -373,6 +385,27 @@ CREATE TABLE IF NOT EXISTS remote_worker_hosts (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 다른 WAM 설치본을 연결할 때만 사용한다. 이 테이블이 비어 있으면 기존 단일 설치본 동작은 그대로다.
+CREATE TABLE IF NOT EXISTS federation_agent_tokens (
+  id TEXT PRIMARY KEY,
+  token_hash TEXT NOT NULL UNIQUE,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  revoked_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS federation_nodes (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL UNIQUE,
+  base_url TEXT NOT NULL,
+  token_credential_id TEXT NOT NULL REFERENCES credential_vault_entries(id) ON DELETE RESTRICT,
+  -- 공급자 설정 동기화 모드(#136). follow만 메인 설정을 받는다. 기존 연결이 덮어써지지 않게 기본은 independent.
+  settings_mode TEXT NOT NULL DEFAULT 'independent' CHECK(settings_mode IN ('follow', 'independent')),
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS remote_worker_project_mappings (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL UNIQUE REFERENCES projects(id) ON DELETE CASCADE,
@@ -429,6 +462,14 @@ CREATE TABLE IF NOT EXISTS idle_chat_settings (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS cli_prompt_automation_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  auto_update INTEGER NOT NULL DEFAULT 0,
+  auto_trust INTEGER NOT NULL DEFAULT 0,
+  auto_approve INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Slack과 별도 테이블로 둔다: ntfy는 채널 개념(channel_id) 없이 topic 하나뿐이고, 전송 성공/실패가
 -- Slack과 독립적이라 같은 이벤트라도 각자 따로 재시도·기록해야 한다.
 CREATE TABLE IF NOT EXISTS ntfy_deliveries (
@@ -465,6 +506,20 @@ CREATE TABLE IF NOT EXISTS fcm_deliveries (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY(event_id, device_id)
+);
+
+-- 알림 본문은 보관하지 않는다. 연결된 중앙 WAM이 원격 이벤트를 읽어 푸시만 집계한다.
+CREATE TABLE IF NOT EXISTS push_event_journal (
+  seq INTEGER PRIMARY KEY AUTOINCREMENT,
+  event_id TEXT NOT NULL UNIQUE,
+  event_type TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE TABLE IF NOT EXISTS federation_push_cursors (
+  node_id TEXT PRIMARY KEY REFERENCES federation_nodes(id) ON DELETE CASCADE,
+  last_seq INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- rate_limit_options 화면에서 "재설정까지 대기"를 자동 선택한 채팅을 기록해둔다.
@@ -509,7 +564,7 @@ CREATE TABLE IF NOT EXISTS delegations (
 -- 기존 인증을 건드리지 않기 위해 환경변수를 주입하지 않는다.
 CREATE TABLE IF NOT EXISTS agent_accounts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   label TEXT NOT NULL,
   slug TEXT NOT NULL,
   config_dir TEXT,
@@ -527,9 +582,17 @@ CREATE TABLE IF NOT EXISTS usage_monitor_settings (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 관리자가 "사용 안 함"으로 끈 공급자(#194). 행이 없으면 사용 중으로 본다. 공급자 추가 때마다
+-- CHECK 제약 마이그레이션이 필요하지 않도록 공급자 이름 검증은 코드(어댑터 목록)에서 한다.
+CREATE TABLE IF NOT EXISTS provider_preferences (
+  provider TEXT PRIMARY KEY,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 빈 사용량 창을 실제 최소 턴으로 활성화한 마지막 시각과 초기화 창을 계정별로 보존한다.
 CREATE TABLE IF NOT EXISTS usage_keepalive_prompts (
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
   reason TEXT NOT NULL,
   sent_at TEXT NOT NULL,
@@ -539,7 +602,7 @@ CREATE TABLE IF NOT EXISTS usage_keepalive_prompts (
 
 -- 공급자 JSONL이나 채팅 row가 삭제된 뒤에도 메시지별 토큰 사용량과 당시 분류 정보를 보존한다.
 CREATE TABLE IF NOT EXISTS token_usage_events (
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   session_id TEXT NOT NULL,
   message_id TEXT NOT NULL,
   occurred_at TEXT NOT NULL,
@@ -593,6 +656,7 @@ CREATE TABLE IF NOT EXISTS experiment_fixtures (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+-- 실험실 테이블(experiments·experiment_*·agent_preset_versions의 source_*): 실험실 코드는 제거했고(#206) 기존 기록만 보존한다.
 CREATE TABLE IF NOT EXISTS experiments (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -693,7 +757,7 @@ CREATE TABLE IF NOT EXISTS experiment_nodes (
   ordinal INTEGER NOT NULL,
   attempt INTEGER NOT NULL DEFAULT 1,
   status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'running', 'completed', 'failed', 'cancelled')),
-  provider TEXT CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   model TEXT,
   input_json TEXT NOT NULL DEFAULT '{}',
   output_json TEXT,
@@ -782,7 +846,7 @@ CREATE TABLE IF NOT EXISTS experiment_evaluation_calls (
   evaluation_id TEXT NOT NULL REFERENCES experiment_evaluations(id) ON DELETE CASCADE,
   idempotency_key TEXT NOT NULL,
   evaluator_label TEXT NOT NULL,
-  evaluator_provider TEXT NOT NULL CHECK(evaluator_provider IN ('codex', 'claude', 'grok')),
+  evaluator_provider TEXT NOT NULL CHECK(evaluator_provider IN ('codex', 'claude', 'grok', 'antigravity')),
   evaluator_model TEXT,
   evaluator_family TEXT,
   evaluator_account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL,
@@ -814,10 +878,10 @@ CREATE TABLE IF NOT EXISTS experiment_judgments (
   run_id TEXT NOT NULL REFERENCES experiment_runs(id) ON DELETE CASCADE,
   evaluator_label TEXT NOT NULL,
   evaluator_kind TEXT NOT NULL DEFAULT 'agent' CHECK(evaluator_kind IN ('agent', 'human', 'deterministic')),
-  evaluator_provider TEXT CHECK(evaluator_provider IN ('codex', 'claude', 'grok')),
+  evaluator_provider TEXT CHECK(evaluator_provider IN ('codex', 'claude', 'grok', 'antigravity')),
   evaluator_model TEXT,
   evaluator_family TEXT,
-  subject_provider TEXT CHECK(subject_provider IN ('codex', 'claude', 'grok')),
+  subject_provider TEXT CHECK(subject_provider IN ('codex', 'claude', 'grok', 'antigravity')),
   subject_model TEXT,
   subject_family TEXT,
   same_family INTEGER NOT NULL DEFAULT 0,
@@ -899,7 +963,7 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   budget_json TEXT NOT NULL DEFAULT '{}',
   priority INTEGER NOT NULL DEFAULT 50 CHECK(priority BETWEEN 0 AND 100),
   last_verified_checkpoint TEXT,
-  selected_provider TEXT CHECK(selected_provider IS NULL OR selected_provider IN ('codex', 'claude', 'grok')),
+  selected_provider TEXT CHECK(selected_provider IS NULL OR selected_provider IN ('codex', 'claude', 'grok', 'antigravity')),
   selected_account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL,
   started_at TEXT,
   finished_at TEXT,
@@ -948,7 +1012,7 @@ CREATE TABLE IF NOT EXISTS task_queue_entries (
   task_id TEXT PRIMARY KEY REFERENCES agent_tasks(id) ON DELETE CASCADE,
   priority INTEGER NOT NULL CHECK(priority BETWEEN 0 AND 100),
   state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued', 'admitted', 'released')),
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
   queued_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   admitted_at TEXT,
@@ -1021,7 +1085,7 @@ CREATE TABLE IF NOT EXISTS prompt_delivery_attempts (
 -- 공급자 CLI 버전별로 실제 사용할 수 있는 구조화 신호와 TUI 폴백 이유를 보존한다.
 CREATE TABLE IF NOT EXISTS provider_capability_snapshots (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   account_id INTEGER REFERENCES agent_accounts(id) ON DELETE CASCADE,
   cli_version TEXT,
   cli_version_key TEXT NOT NULL,
@@ -1035,7 +1099,7 @@ CREATE TABLE IF NOT EXISTS provider_capability_snapshots (
 CREATE TABLE IF NOT EXISTS provider_event_observations (
   sequence INTEGER PRIMARY KEY AUTOINCREMENT,
   id TEXT NOT NULL UNIQUE,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   session_id TEXT,
   turn_id TEXT,
@@ -1050,7 +1114,7 @@ CREATE TABLE IF NOT EXISTS provider_event_observations (
 -- 메시지·도구 인자는 저장하지 않고 상태와 일치 여부만 남긴다.
 CREATE TABLE IF NOT EXISTS provider_shadow_observations (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   session_id TEXT NOT NULL,
   account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL,
@@ -1069,7 +1133,7 @@ CREATE TABLE IF NOT EXISTS provider_shadow_observations (
 -- scan은 매 probe의 완전성·지연을, event는 같은 turn의 최초 start/terminal 상태만 보존한다.
 CREATE TABLE IF NOT EXISTS provider_shadow_turn_scans (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   session_id TEXT NOT NULL,
   turns_seen INTEGER NOT NULL CHECK(turns_seen >= 0),
@@ -1086,7 +1150,7 @@ CREATE TABLE IF NOT EXISTS provider_shadow_turn_scans (
 
 CREATE TABLE IF NOT EXISTS provider_shadow_turn_events (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   session_id TEXT NOT NULL,
   turn_id TEXT NOT NULL,
@@ -1130,9 +1194,10 @@ CREATE TABLE IF NOT EXISTS codex_structured_delivery_receipts (
   updated_at TEXT NOT NULL
 );
 
+-- provider_canary/update/rollout 계열 테이블은 #199에서 기능을 제거한 뒤 기존 기록 보존용으로만 남긴다(코드에서 읽거나 쓰지 않음).
 CREATE TABLE IF NOT EXISTS provider_canary_runs (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL,
   idempotency_key TEXT NOT NULL,
   suite_version TEXT NOT NULL,
@@ -1168,7 +1233,7 @@ CREATE TABLE IF NOT EXISTS provider_canary_steps (
 
 CREATE TABLE IF NOT EXISTS provider_update_runs (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   canary_run_id TEXT NOT NULL REFERENCES provider_canary_runs(id),
   idempotency_key TEXT NOT NULL,
   previous_version TEXT,
@@ -1201,7 +1266,7 @@ CREATE TABLE IF NOT EXISTS provider_update_events (
 
 CREATE TABLE IF NOT EXISTS provider_rollout_runs (
   id TEXT PRIMARY KEY,
-  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+  provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
   canary_run_id TEXT NOT NULL REFERENCES provider_canary_runs(id),
   idempotency_key TEXT NOT NULL,
   candidate_version TEXT NOT NULL,
@@ -1286,6 +1351,7 @@ CREATE INDEX IF NOT EXISTS idx_approvals_chat ON approvals(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_context_snapshots_expiry ON context_snapshots(expires_at);
 CREATE INDEX IF NOT EXISTS idx_delegations_target ON delegations(target_chat_id, updated_at DESC);
 CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id, active);
+CREATE INDEX IF NOT EXISTS idx_push_event_journal_created ON push_event_journal(created_at);
 CREATE INDEX IF NOT EXISTS idx_mobile_trusted_devices_user ON mobile_trusted_devices(user_id, active);
 CREATE INDEX IF NOT EXISTS idx_one_time_login_codes_expiry ON one_time_login_codes(expires_at);
 
@@ -1371,6 +1437,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE web_sessions ADD COLUMN last_seen_at TEXT");
     database.exec("UPDATE web_sessions SET last_seen_at = created_at WHERE last_seen_at IS NULL");
   }
+  const mobileDeviceColumns = database.prepare("PRAGMA table_info(mobile_trusted_devices)").all() as Array<{ name: string }>;
+  if (!mobileDeviceColumns.some((column) => column.name === "biometric_public_key")) {
+    database.exec("ALTER TABLE mobile_trusted_devices ADD COLUMN biometric_public_key TEXT");
+  }
   if (!sessionColumns.some((column) => column.name === "reauthenticated_at")) {
     database.exec("ALTER TABLE web_sessions ADD COLUMN reauthenticated_at TEXT");
     database.exec("UPDATE web_sessions SET reauthenticated_at = created_at WHERE reauthenticated_at IS NULL");
@@ -1387,6 +1457,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   const remoteWorkerColumns = database.prepare("PRAGMA table_info(remote_worker_hosts)").all() as Array<{ name: string }>;
   if (!remoteWorkerColumns.some((column) => column.name === "workspace_root")) {
     database.exec("ALTER TABLE remote_worker_hosts ADD COLUMN workspace_root TEXT");
+  }
+  const federationNodeColumns = database.prepare("PRAGMA table_info(federation_nodes)").all() as Array<{ name: string }>;
+  if (!federationNodeColumns.some((column) => column.name === "settings_mode")) {
+    database.exec("ALTER TABLE federation_nodes ADD COLUMN settings_mode TEXT NOT NULL DEFAULT 'independent' CHECK(settings_mode IN ('follow', 'independent'))");
   }
   database.exec("CREATE INDEX IF NOT EXISTS idx_credential_vault_leases_expiry ON credential_vault_leases(expires_at)");
   database.exec("CREATE INDEX IF NOT EXISTS idx_credential_vault_mcp_project ON credential_vault_mcp_bindings(project_id, provider)");
@@ -1533,7 +1607,7 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE agent_tasks ADD COLUMN last_verified_checkpoint TEXT");
   }
   if (!taskColumns.some((column) => column.name === "selected_provider")) {
-    database.exec("ALTER TABLE agent_tasks ADD COLUMN selected_provider TEXT CHECK(selected_provider IS NULL OR selected_provider IN ('codex', 'claude', 'grok'))");
+    database.exec("ALTER TABLE agent_tasks ADD COLUMN selected_provider TEXT CHECK(selected_provider IS NULL OR selected_provider IN ('codex', 'claude', 'grok', 'antigravity'))");
   }
   if (!taskColumns.some((column) => column.name === "selected_account_id")) {
     database.exec("ALTER TABLE agent_tasks ADD COLUMN selected_account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL");
@@ -1551,6 +1625,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE prompt_commands ADD COLUMN delivery_content_hash TEXT");
   }
   // 초기 구현은 마지막 전송 시각만 저장해 실제 초기화 창보다 늦게 다음 단답을 보낼 수 있었다.
+  // 기존 설치에서는 관리자가 켜기 전까지 수동 승인을 유지한다.
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'auto_approve'").get()) {
+    database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0");
+  }
   const keepaliveColumns = database.prepare("PRAGMA table_info(usage_keepalive_prompts)").all() as Array<{ name: string }>;
   if (!keepaliveColumns.some((column) => column.name === "window_key")) {
     database.exec("ALTER TABLE usage_keepalive_prompts ADD COLUMN window_key TEXT");
@@ -1651,6 +1729,7 @@ export function openDatabase(config: AppConfig): AppDatabase {
   migrateProviderCheckConstraint(database);
   migrateAgentAccounts(database);
   migrateUsageResetSchedules(database);
+  migrateClaudeModelLabels(database);
   database.prepare("DELETE FROM web_sessions WHERE expires_at <= datetime('now')").run();
   deleteExpiredTemporaryUsers(database);
   database.prepare("DELETE FROM one_time_login_codes WHERE created_at <= datetime('now', '-30 days')").run();
@@ -1658,6 +1737,19 @@ export function openDatabase(config: AppConfig): AppDatabase {
   database.prepare("DELETE FROM mobile_trust_challenges WHERE expires_at <= datetime('now')").run();
   database.prepare("DELETE FROM mobile_trust_login_challenges WHERE expires_at <= datetime('now')").run();
   return database;
+}
+
+// 예전 표시 형식으로 저장된 Claude 모델 이름("Opus 5 5")을 새 형식("Opus 5.5")으로 한 번 정규화한다(#202).
+// 사용량 분석이 모델 이름으로 묶으므로 그대로 두면 같은 모델이 두 줄로 갈라진다. 정규화 뒤에는 GLOB에 걸리지 않아 다시 돌지 않는다.
+function migrateClaudeModelLabels(database: AppDatabase): void {
+  for (const table of ["token_usage_events", "chats"] as const) {
+    const rows = database.prepare(`SELECT DISTINCT model FROM ${table} WHERE provider = 'claude' AND model GLOB '* [0-9]* [0-9]*'`).all() as Array<{ model: string }>;
+    const update = database.prepare(`UPDATE ${table} SET model = ? WHERE provider = 'claude' AND model = ?`);
+    for (const { model } of rows) {
+      const next = normalizeClaudeModelLabel(model);
+      if (next !== model) update.run(next, model);
+    }
+  }
 }
 
 // Phase 8.1의 초기 table은 preview screenshot 한 종류만 허용했다. SQLite CHECK는 ALTER할 수 없어
@@ -1703,7 +1795,7 @@ function migrateUsageResetSchedules(database: AppDatabase): void {
     database.exec("ALTER TABLE usage_reset_schedules RENAME TO usage_reset_schedules_legacy");
     database.exec(`
       CREATE TABLE usage_reset_schedules (
-        provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok')),
+        provider TEXT NOT NULL CHECK(provider IN ('codex', 'claude', 'grok', 'antigravity')),
         account_id INTEGER NOT NULL REFERENCES agent_accounts(id) ON DELETE CASCADE,
         window_id TEXT NOT NULL,
         scheduled_reset_at TEXT NOT NULL,
@@ -1728,20 +1820,23 @@ function migrateUsageResetSchedules(database: AppDatabase): void {
   })();
 }
 
-// 공급자 CHECK 제약에 나중에 추가된 공급자(grok)를 반영한다. SQLite는 제약만 바꾸는 ALTER를 지원하지
-// 않아 테이블을 통째로 다시 만들어야 하는데, 스키마 상수를 그대로 쓰면 그동안 ADD COLUMN으로 늘어난
+// 공급자 CHECK 제약에 나중에 추가된 공급자(grok·antigravity)를 반영한다. SQLite는 제약만 바꾸는 ALTER를
+// 지원하지 않아 테이블을 통째로 다시 만들어야 하는데, 스키마 상수를 그대로 쓰면 그동안 ADD COLUMN으로 늘어난
 // 컬럼이 빠진다 — 그래서 현재 DB에 실제로 저장된 CREATE 문을 읽어 제약 문구만 치환한다.
-// 실험실도 grok을 지원하므로 experiment_* 테이블까지 대상에 포함한다.
-const PROVIDER_CHECK_TABLES = ["chats", "usage_reset_schedules", "agent_integration_status", "agent_accounts", "usage_keepalive_prompts", "token_usage_events", "experiment_nodes", "experiment_evaluation_calls", "experiment_judgments"];
+// 공급자를 추가할 때 대상 테이블을 빠뜨리면 그 테이블에 새 공급자 행을 넣는 순간 CHECK 오류가 나므로(#195),
+// 고정 목록 대신 옛 공급자 목록 제약을 가진 테이블을 전부 찾는다.
+const PROVIDER_CHECK_LIST = "IN ('codex', 'claude', 'grok', 'antigravity')";
+const LEGACY_PROVIDER_CHECK_PATTERN = /IN \('codex', 'claude'(?:, 'grok')?\)/g;
 
 function migrateProviderCheckConstraint(database: AppDatabase): void {
   const tableSql = (table: string): string | null => {
     const row = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?").get(table) as { sql: string | null } | undefined;
     return row?.sql ?? null;
   };
-  const pending = PROVIDER_CHECK_TABLES.filter((table) => {
+  const candidates = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND sql LIKE '%''codex'', ''claude''%'").all() as Array<{ name: string }>;
+  const pending = candidates.map((row) => row.name).filter((table) => {
     const sql = tableSql(table);
-    return !!sql && sql.includes("'codex', 'claude'") && !sql.includes("'grok'");
+    return !!sql && new RegExp(LEGACY_PROVIDER_CHECK_PATTERN.source).test(sql);
   });
   if (!pending.length) return;
   // 재생성 중에는 외래키를 꺼야 한다. chats를 ON DELETE CASCADE로 참조하는 테이블이 여럿이라, 켜둔 채
@@ -1755,16 +1850,19 @@ function migrateProviderCheckConstraint(database: AppDatabase): void {
         const sql = tableSql(table);
         if (!sql) continue;
         const indexes = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND sql IS NOT NULL").all(table) as Array<{ sql: string }>;
+        // DROP TABLE은 그 테이블의 트리거도 지운다(예: credential_vault_mcp_bindings의 고아 자격 정리 트리거).
+        const triggers = database.prepare("SELECT sql FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ? AND sql IS NOT NULL").all(table) as Array<{ sql: string }>;
         const temporary = `${table}_provider_check_migration`;
         database.exec(sql
           .replace(/CREATE TABLE\s+"?[A-Za-z_][A-Za-z0-9_]*"?/, `CREATE TABLE ${temporary}`)
-          .replace(/IN \('codex', 'claude'\)/g, "IN ('codex', 'claude', 'grok')"));
+          .replace(LEGACY_PROVIDER_CHECK_PATTERN, PROVIDER_CHECK_LIST));
         // 원본 CREATE 문을 그대로 쓴 덕분에 컬럼 순서가 같아 위치 기반 복사가 안전하다.
         database.exec(`INSERT INTO ${temporary} SELECT * FROM ${table}`);
         database.exec(`DROP TABLE ${table}`);
         database.exec(`ALTER TABLE ${temporary} RENAME TO ${table}`);
         // DROP TABLE에서 같이 사라진 인덱스를 원래 정의 그대로 되살린다.
         for (const index of indexes) database.exec(index.sql);
+        for (const trigger of triggers) database.exec(trigger.sql);
       }
     })();
     const violations = database.pragma("foreign_key_check") as unknown[];
@@ -1776,10 +1874,10 @@ function migrateProviderCheckConstraint(database: AppDatabase): void {
 }
 
 // 공급자별 기본 계정을 보장하고, 계정 개념 도입 이전에 만들어진 채팅·사용량 행을 그 기본 계정에 귀속시킨다.
-// 기본 계정은 config_dir가 NULL이라 환경변수를 주입하지 않으므로, 기존 ~/.claude·~/.codex·~/.grok 인증이 그대로 쓰인다.
+// 기본 계정은 config_dir가 NULL이라 환경변수를 주입하지 않으므로, 기존 ~/.claude·~/.codex·~/.grok·~/.gemini 인증이 그대로 쓰인다.
 function migrateAgentAccounts(database: AppDatabase): void {
-  const defaultLabels = { codex: "기본 Codex 계정", claude: "기본 Claude 계정", grok: "기본 Grok 계정" } as const;
-  for (const provider of ["codex", "claude", "grok"] as const) {
+  const defaultLabels = { codex: "기본 Codex 계정", claude: "기본 Claude 계정", grok: "기본 Grok 계정", antigravity: "기본 Antigravity 계정" } as const;
+  for (const provider of ["codex", "claude", "grok", "antigravity"] as const) {
     database.prepare(`
       INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default)
       SELECT ?, ?, 'default', NULL, 1

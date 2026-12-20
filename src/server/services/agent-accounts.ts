@@ -3,17 +3,28 @@ import path from "node:path";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { AgentAccountRecord, Provider, UsageMonitorScope } from "../../shared/types";
+import { isProviderEnabled } from "./provider-preferences";
 
 // 계정 슬롯 디렉터리를 모아두는 위치. 인증 정보가 들어가므로 소유자만 접근할 수 있게 만든다.
 const ACCOUNTS_DIRNAME = "agent-accounts";
 
-// 공급자별로 설정 디렉터리를 지정하는 환경변수. 두 CLI가 공식으로 제공하는 값이라
+// 공급자별로 설정 디렉터리를 지정하는 환경변수. 각 CLI가 공식으로 제공하는 값이라
 // 인증 파일을 복사·교체하지 않고 이 변수만 바꿔 계정을 나눌 수 있다.
-export const CONFIG_DIR_ENV: Record<Provider, string> = {
+// TODO(#195): agy(Antigravity)에는 데이터 폴더 전용 변수가 없어 기본 계정만 지원한다. HOME을 바꾸면 분리는 되지만
+// 에이전트가 실행하는 git·ssh·gh 설정까지 바뀌므로, 그 설정을 계정 폴더에 이어 주는 방법을 만든 뒤 여기에 추가한다.
+export const CONFIG_DIR_ENV: Partial<Record<Provider, string>> = {
   claude: "CLAUDE_CONFIG_DIR",
   codex: "CODEX_HOME",
   grok: "GROK_HOME",
 };
+
+// 계정 슬롯 설정 폴더를 가리키는 환경변수 이름을 돌려준다. 추가 계정을 지원하지 않는 공급자면 기본 계정 인증으로
+// 조용히 넘어가지 않도록 오류를 낸다.
+export function configDirEnvironmentName(provider: Provider): string {
+  const name = CONFIG_DIR_ENV[provider];
+  if (!name) throw new Error(`${provider}는 추가 계정을 지원하지 않습니다.`);
+  return name;
+}
 
 // 기본 Codex 계정이 쓰는 설정 디렉터리. 로그인 PTY가 설치 계정 홈의 ~/.codex에 인증을 저장하므로
 // 프로세스 HOME이 달라도 그 경로를 CODEX_HOME으로 가리킨다.
@@ -138,11 +149,12 @@ export class AgentAccountService {
     const configDir = this.cliConfigDir(account);
     if (!configDir) return {};
     fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    return { [CONFIG_DIR_ENV[account.provider]]: configDir };
+    return { [configDirEnvironmentName(account.provider)]: configDir };
   }
 
-  // 사용량 조회 대상 계정을 설정에 따라 고른다. 기본은 공급자별 기본 계정 하나뿐이다.
+  // 사용량 조회 대상 계정을 설정에 따라 고른다. 기본은 공급자별 기본 계정 하나뿐이고, 관리자가 끈 공급자는 조회하지 않는다(#194).
   monitorTargets(provider: Provider): AgentAccountRecord[] {
+    if (!isProviderEnabled(this.database, provider)) return [];
     return this.usageScope() === "all" ? this.list(provider) : [this.defaultAccount(provider)];
   }
 

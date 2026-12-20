@@ -1,14 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
-import { extractContent, fallbackId } from "./history-utils";
-import { stripAnsi } from "../core/security";
+import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
+import { upsertTokenEvent } from "./provider";
+import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./codex-rate-limits";
 import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 import { collectCodexModelOptions, collectCodexUsage } from "./codex-usage-collector";
+import { findExecutable } from "../services/agent-integration";
 
 // Codex가 세션 시작 시 AGENTS.md 등 프로젝트 지침을 첫 user 턴으로 자동 주입할 때 붙이는 고정 헤더.
 const PROJECT_INSTRUCTIONS_MARKER = /^#\s+[\w.-]+\.md instructions\b/i;
@@ -139,18 +141,6 @@ function parseCodexTokenUsage(record: Record<string, unknown>): HistoryTokenUsag
   return { inputTokens, cachedInputTokens, cacheCreationInputTokens, cacheReadInputTokens: 0, outputTokens, reasoningOutputTokens, totalTokens };
 }
 
-// token_count 바로 앞의 현재 턴 assistant 메시지에 해당 모델 호출량을 연결한다.
-function attachCodexTokenUsage(messages: HistoryMessage[], tokenUsage: HistoryTokenUsage): void {
-  let latestUser = -1;
-  for (let index = messages.length - 1; index >= 0; index -= 1) {
-    if (messages[index].role === "user") { latestUser = index; break; }
-  }
-  for (let index = messages.length - 1; index > latestUser; index -= 1) {
-    if (messages[index].role !== "assistant") continue;
-    messages[index] = { ...messages[index], tokenUsage };
-    return;
-  }
-}
 
 interface CodexHistoryState {
   sessionId: string;
@@ -159,6 +149,23 @@ interface CodexHistoryState {
   model: string | null;
   turnEndedAt: string | null;
   messages: HistoryMessage[];
+  tokenEvents: HistoryTokenEvent[];
+  // 마지막으로 센 token_count의 세션 누적 토큰. 모델 호출 없이 반복된 token_count를 거른다.
+  lastCumulativeTokens: number | null;
+}
+
+// token_count의 세션 누적 토큰(total_token_usage.total_tokens)을 꺼낸다.
+function codexCumulativeTokens(record: Record<string, unknown>): number | null {
+  const payload = record.payload && typeof record.payload === "object" ? record.payload as Record<string, unknown> : null;
+  const info = payload?.info && typeof payload.info === "object" ? payload.info as Record<string, unknown> : null;
+  const total = info?.total_token_usage && typeof info.total_token_usage === "object" ? (info.total_token_usage as Record<string, unknown>).total_tokens : null;
+  return typeof total === "number" && Number.isFinite(total) ? total : null;
+}
+
+// 이전 결과의 마지막 이벤트 키("codex:{누적}")에서 누적값을 복원해 증분 파싱이 반복을 이어서 거르게 한다.
+function lastCodexCumulative(events: HistoryTokenEvent[] | undefined): number | null {
+  const value = Number(events?.at(-1)?.key.split(":")[1]);
+  return Number.isFinite(value) ? value : null;
 }
 
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
@@ -166,7 +173,7 @@ function applyCodexHistoryRecord(state: CodexHistoryState, record: Record<string
   if (record.type === "session_meta" && record.payload && typeof record.payload === "object") {
     const payload = record.payload as Record<string, unknown>;
     state.sessionId = String(payload.id ?? payload.session_id ?? state.sessionId);
-    state.cwd = String(payload.cwd ?? state.cwd);
+    if (typeof payload.cwd === "string" && payload.cwd) state.cwd = stripWindowsVerbatimPrefix(payload.cwd);
     state.createdAt = String(payload.timestamp ?? record.timestamp ?? state.createdAt);
   }
   if (record.type === "turn_context" && record.payload && typeof record.payload === "object") {
@@ -186,7 +193,17 @@ function applyCodexHistoryRecord(state: CodexHistoryState, record: Record<string
     if (message.role === "user") state.turnEndedAt = null;
   }
   const tokenUsage = parseCodexTokenUsage(record);
-  if (tokenUsage) attachCodexTokenUsage(state.messages, tokenUsage);
+  if (!tokenUsage) return;
+  // token_count는 모델 호출마다 생기지만 한도 정보만 갱신될 때도 같은 값으로 반복된다. 누적이 늘지 않았으면 새 호출이 아니다.
+  const cumulative = codexCumulativeTokens(record);
+  if (cumulative !== null && cumulative === state.lastCumulativeTokens) return;
+  state.lastCumulativeTokens = cumulative;
+  attachTurnTokenUsage(state.messages, tokenUsage);
+  // 도구 단계마다 호출이 여러 번이라 화면 메시지에 붙인 usage는 뒤 호출이 앞 호출을 덮는다. 기록은 호출마다 남긴다(#134).
+  if (typeof record.timestamp === "string") {
+    const key = cumulative !== null ? `codex:${cumulative}` : `codex:t${record.timestamp}`;
+    upsertTokenEvent(state.tokenEvents, { ...tokenUsage, key, occurredAt: record.timestamp, model: state.model });
+  }
 }
 
 // Codex 세션 JSONL을 프로젝트 메타데이터와 메시지로 해석한다.
@@ -204,6 +221,8 @@ function parseCodexHistory(file: string): HistorySession | null {
     model: null,
     turnEndedAt: null,
     messages: [],
+    tokenEvents: [],
+    lastCumulativeTokens: null,
   };
   for (const line of lines) {
     try {
@@ -227,6 +246,7 @@ function parseCodexHistory(file: string): HistorySession | null {
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
+    tokenEvents: state.tokenEvents,
   };
 }
 
@@ -239,6 +259,8 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
     messages: [...previous.messages],
+    tokenEvents: [...(previous.tokenEvents ?? [])],
+    lastCumulativeTokens: lastCodexCumulative(previous.tokenEvents),
   };
   try {
     for (const line of lines) applyCodexHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
@@ -254,6 +276,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
+    tokenEvents: state.tokenEvents,
   };
 }
 
@@ -328,7 +351,8 @@ interface CodexChoiceMenu {
 }
 
 const CODEX_CHOICE_LINE = /^\s*([›❯>])?\s*(\d+)[.)]\s+(\S.*)$/;
-const CODEX_CHOICE_FOOTER = /^(?:\s*(?:press\s+)?enter\s+to\s+(?:confirm|continue)\b)/i;
+// 0.160.0 신뢰 화면은 "enter continue · esc back"처럼 to 없이 그린다(실측).
+const CODEX_CHOICE_FOOTER = /^(?:\s*(?:press\s+)?enter\s+(?:to\s+)?(?:confirm|continue)\b)/i;
 
 // Codex 선택 화면은 최하단에 커서가 붙은 번호 선택지와 Enter 확인 푸터를 함께 그린다. 일반 답변의
 // 번호 목록이나 과거 화면 조각을 승인으로 오인하면 웹 결정 숫자가 idle composer에 그대로 제출되므로,
@@ -405,6 +429,28 @@ function codexEffortIndex(effortId: string | null): number | null {
 }
 
 // Codex 실행·기록·승인 동작을 공급자 공통 인터페이스로 제공한다.
+// standalone 설치본의 실제 바이너리 경로(<설치 폴더>/packages/standalone/releases/<버전>/bin/codex)에서 설치 폴더를 꺼낸다.
+export function codexStandaloneHome(resolvedBinary: string): string | null {
+  const match = /^(.+)\/packages\/standalone\/releases\/[^/]+\/bin\/codex(?:\.exe)?$/.exec(resolvedBinary.replace(/\\/g, "/"));
+  return match ? match[1]! : null;
+}
+
+// codex update는 CODEX_HOME(기본 ~/.codex)의 standalone 기록으로 설치 방식을 판단한다. PATH의 codex가 다른
+// 폴더의 standalone 설치본이면 그 폴더를 CODEX_HOME으로 넘겨야 "설치 방식을 감지할 수 없음"으로 실패하지 않는다.
+// 서버에 CODEX_HOME이 명시돼 있거나 standalone 설치본이 아니면 아무것도 바꾸지 않는다(#198).
+export function codexUpdateEnvironment(
+  binary: string | null = findExecutable("codex"),
+  env: NodeJS.ProcessEnv = process.env,
+  defaultHome = path.join(os.homedir(), ".codex"),
+): Record<string, string> | undefined {
+  if (env.CODEX_HOME || !binary) return undefined;
+  let resolved: string;
+  try { resolved = fs.realpathSync(binary); } catch { return undefined; }
+  const home = codexStandaloneHome(resolved);
+  if (!home || path.resolve(home) === path.resolve(defaultHome)) return undefined;
+  return { CODEX_HOME: home };
+}
+
 export class CodexAdapter implements ProviderAdapter {
   readonly id = "codex" as const;
   readonly displayLabel = "Codex";
@@ -416,7 +462,11 @@ export class CodexAdapter implements ProviderAdapter {
   readonly usageResetWindowIds = ["five_hour", "weekly"];
   readonly usageWindowLabels = { five_hour: "5시간", weekly: "주간" };
   readonly cliVersionCommand = { command: "codex", args: ["--version"] };
-  readonly cliUpdateCommand = { command: "codex", args: ["update"] };
+  // 업데이트할 때마다 PATH의 codex가 속한 standalone 설치 폴더를 다시 확인해 CODEX_HOME으로 넘긴다(#198).
+  get cliUpdateCommand(): ProviderLaunch {
+    const env = codexUpdateEnvironment();
+    return env ? { command: "codex", args: ["update"], env } : { command: "codex", args: ["update"] };
+  }
   readonly historyRoot = path.join(os.homedir(), ".codex", "sessions");
 
   // CODEX_HOME을 지정하면 Codex가 그 폴더 아래에 sessions/를 새로 만들어 기록을 남긴다.
@@ -568,10 +618,18 @@ export class CodexAdapter implements ProviderAdapter {
     const menu = parseCodexChoiceMenu(output);
     if (!menu) return null;
     const tailText = menu.summary;
-    if (/do you trust the contents of this directory/i.test(tailText)) return { requestType: "trust_directory", summary: tailText.trim() };
+    // 0.160.0부터 신뢰 화면이 "Folder access / Trust this folder? / 1. Trust and continue / 2. Back to ..."로 바뀌었다(실측).
+    if (/do you trust the contents of this directory|Trust this folder\?/i.test(tailText)) return { requestType: "trust_directory", summary: tailText.trim() };
     if (/approaching rate limits/i.test(tailText)) return { requestType: "model_switch_prompt", summary: tailText.trim() };
+    // 시작 시 "Update available · 현재 → 새 버전 / 1. Update now / 2. Skip / 3. Skip until next version" 메뉴(0.157.1 실측).
+    // 승인 키워드가 없어 감지되지 않았고 입력창도 없어, 새 채팅·위임이 15초 뒤 조용히 실패했다(#173).
+    if (/Update available/i.test(tailText) && menu.options.some((option) => /^Skip\b/i.test(option.label))) return { requestType: "cli_update", summary: tailText.trim() };
     if (!/(approve|approval|Do you want to|Would you like|실행.*허용|승인)/i.test(tailText)) return null;
-    return { requestType: "terminal_approval", summary: tailText.trim() };
+    // 일반 Yes/No 질문은 제외하고 실제 명령·편집 승인 제목과 일회 허용 선택지를 함께 확인한다.
+    const executionPermission = /^\s*(?:Would you like to (?:approve this command|run the following command|make the following edits)|Do you want to approve network access to "[^"\n]+")\?$/im.test(tailText)
+      && menu.options.some(({ label }) => /^Yes(?:, (?:proceed|just this once))?(?: \([a-z]\))?$/i.test(label))
+      && menu.options.some(({ label }) => /^No\b/i.test(label));
+    return { requestType: "terminal_approval", summary: tailText.trim(), executionPermission };
   }
 
   // 화면을 보지 않은 고정 번호 입력은 금지한다. 실제 입력은 resolveApprovalInput이 현재 최하단 메뉴를
@@ -594,14 +652,17 @@ export class CodexAdapter implements ProviderAdapter {
     if (decision === "cancel") return "\u001b";
     const find = (pattern: RegExp): string | null => menu.options.find((option) => pattern.test(option.label))?.index ?? null;
     let index: string | null = null;
-    if (requestType === "trust_directory") {
-      index = decision === "decline" ? find(/^No\b/i) : find(/^Yes\b/i);
+    if (requestType === "cli_update") {
+      // 업데이트는 화면의 설치 스크립트 대신 WAM이 백그라운드에서 실행하므로, 어떤 결정이든 이번만 건너뛴다.
+      index = find(/^Skip\s*$/i);
+    } else if (requestType === "trust_directory") {
+      index = decision === "decline" ? find(/^No\b|^Back\b/i) : find(/^Yes\b|^Trust\b/i);
     } else if (requestType === "model_switch_prompt") {
       if (decision === "accept") index = find(/^Switch\b/i);
       else if (decision === "acceptForSession") index = find(/^Keep current model\s*$/i);
       else index = find(/never show again/i);
     } else if (decision === "accept") {
-      index = find(/^Yes(?:,?\s+(?:proceed|run|allow))?\s*$/i) ?? find(/^Yes\b/i);
+      index = find(/^Yes(?:,?\s+(?:proceed|run|allow|just this once))?(?: \([a-z]\))?\s*$/i) ?? find(/^Yes\b/i);
     } else if (decision === "acceptForSession") {
       index = find(/^Yes\b.*(?:session|don't ask|do not ask)/i);
     } else {

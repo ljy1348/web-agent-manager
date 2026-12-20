@@ -31,6 +31,14 @@ export interface CodexResetCreditConsumeResult {
 interface CodexResetCreditSelection {
   credits: CodexResetCredits;
   creditId: string | null;
+  // 고른 초기화권의 만료 시각(초 단위 epoch). 기한이 없거나 고르지 못하면 null.
+  creditExpiresAt: number | null;
+}
+
+// 초기화권 사용 옵션. expiringBefore를 주면 맨 위 대신 가장 이른 만료 초기화권을 고르고, 그 만료가
+// 이 시각보다 늦으면 사용하지 않는다(만료 임박 자동 사용이 다른 초기화권을 대신 소모하지 않도록).
+export interface CodexResetCreditConsumeOptions {
+  expiringBefore?: Date;
 }
 
 type CodexAppServerRequest = (method: string, params: Record<string, unknown>) => Promise<CodexRateLimitMessage | null>;
@@ -83,16 +91,27 @@ export function parseCodexResetCredits(message: unknown): CodexResetCredits | nu
   };
 }
 
-// app-server 응답 순서에서 맨 위의 사용 가능한 초기화권 ID를 고른다.
-export function selectCodexResetCredit(message: unknown): CodexResetCreditSelection | null {
+// app-server 응답에서 사용할 초기화권 ID를 고른다. 기본은 맨 위, earliestExpiry면 가장 이른 만료 항목이다.
+export function selectCodexResetCredit(message: unknown, strategy: "first" | "earliestExpiry" = "first"): CodexResetCreditSelection | null {
   const credits = parseCodexResetCredits(message);
   if (!credits) return null;
   const payload = message as CodexRateLimitMessage;
   const rows = payload.result?.rateLimitResetCredits?.credits;
-  const first = Array.isArray(rows)
-    ? rows.find((row) => !!row && typeof row === "object" && (row as Record<string, unknown>).status === "available") as Record<string, unknown> | undefined
-    : undefined;
-  return { credits, creditId: typeof first?.id === "string" && first.id ? first.id : null };
+  const available = Array.isArray(rows)
+    ? rows.filter((row): row is Record<string, unknown> => !!row && typeof row === "object" && (row as Record<string, unknown>).status === "available")
+    : [];
+  const expiry = (row: Record<string, unknown>) => {
+    const value = Number(row.expiresAt);
+    return Number.isFinite(value) && value > 0 ? value : null;
+  };
+  const chosen = strategy === "earliestExpiry"
+    ? available.filter((row) => expiry(row) !== null).sort((a, b) => expiry(a)! - expiry(b)!)[0]
+    : available[0];
+  return {
+    credits,
+    creditId: typeof chosen?.id === "string" && chosen.id ? chosen.id : null,
+    creditExpiresAt: chosen ? expiry(chosen) : null,
+  };
 }
 
 // app-server 초기화권 사용 응답의 확정 결과만 허용 목록으로 파싱한다.
@@ -120,12 +139,15 @@ export async function readCodexResetCredits(environment: Record<string, string>,
   return parseCodexResetCredits(await requestCodexAppServer(environment, "account/rateLimits/read", {}, timeoutMs));
 }
 
-// 맨 위의 사용 가능한 초기화권 하나를 공식 app-server 메서드로 사용하고 잔여량을 다시 읽는다.
-export async function consumeCodexResetCredit(environment: Record<string, string>, requester?: CodexAppServerRequest): Promise<CodexResetCreditConsumeResult> {
+// 사용 가능한 초기화권 하나(기본 맨 위)를 공식 app-server 메서드로 사용하고 잔여량을 다시 읽는다.
+export async function consumeCodexResetCredit(environment: Record<string, string>, requester?: CodexAppServerRequest, options: CodexResetCreditConsumeOptions = {}): Promise<CodexResetCreditConsumeResult> {
   const request = requester ?? ((method, params) => requestCodexAppServer(environment, method, params, 10_000));
-  const selection = selectCodexResetCredit(await request("account/rateLimits/read", {}));
+  const selection = selectCodexResetCredit(await request("account/rateLimits/read", {}), options.expiringBefore ? "earliestExpiry" : "first");
   if (!selection) throw new Error("Codex 초기화권 정보를 확인할 수 없습니다.");
   if (selection.credits.availableCount < 1) throw new Error("사용 가능한 Codex 초기화권이 없습니다.");
+  if (options.expiringBefore && (!selection.creditId || selection.creditExpiresAt === null || selection.creditExpiresAt * 1_000 > options.expiringBefore.getTime())) {
+    throw new Error("곧 만료되는 Codex 초기화권이 없습니다.");
+  }
   const params: Record<string, unknown> = { idempotencyKey: randomUUID() };
   if (selection.creditId) params.creditId = selection.creditId;
   const consumeResponse = await request("account/rateLimitResetCredit/consume", params);

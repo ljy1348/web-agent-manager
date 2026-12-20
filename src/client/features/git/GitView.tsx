@@ -9,6 +9,7 @@ import { GitBranchControl } from "../../components/GitBranchControl";
 import { DiffFileCard, DiffModeToggle, DiffView, type DiffLineCommentTarget, type DiffMode, type DiffReviewControls, type ExpandLines } from "../../lib/diff-view";
 import { parseDiffFiles, statusLabel } from "../../lib/diff-parse";
 import { createClientUuid } from "../../lib/client-uuid";
+import { enabledProviders } from "../../lib/providers";
 import type { Json } from "../../types";
 
 type GitTab = "repositories" | "diff" | "github";
@@ -834,7 +835,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 현재 채팅이 다른 worktree에 묶여 있어도 새 채팅을 만들기 때문에 영향을 주지 않는다.
   async function startWorktreeWork(options: { branch: string; create: boolean; title: string }): Promise<void> {
     if (!project) return;
-    const provider = worktreeChatProvider(chat, providers);
+    const provider = worktreeChatProvider(chat, enabledProviders(providers));
     const branch = window.prompt("새 작업공간에서 사용할 브랜치 이름", options.branch)?.trim();
     if (!branch) return;
     setWorktreeStatus("작업공간을 만드는 중…");
@@ -932,7 +933,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
             새 작업공간
           </button>}
           {user?.role === "admin" && workspacePath && !workspaces.find((item: Json) => item.path === workspacePath)?.main && <>
-            {(providers ?? []).map((item: Json) => <button key={item.id} type="button" onClick={() => void addChatToWorkspace(String(item.id))}>+ {item.label || item.id}</button>)}
+            {enabledProviders(providers).map((item: Json) => <button key={item.id} type="button" onClick={() => void addChatToWorkspace(String(item.id))}>+ {item.label || item.id}</button>)}
             <button type="button" className="danger" onClick={() => void removeWorkspace()}>정리</button>
           </>}
           <span className="workspace-picker-note">확인 전용 · 실제 브랜치는 바뀌지 않습니다</span>

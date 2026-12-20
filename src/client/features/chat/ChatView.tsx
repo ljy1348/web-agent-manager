@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot } from "lucide-react";
-import { api, uploadFile } from "../../api";
+import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
 import { GitBranchControl } from "../../components/GitBranchControl";
 import { TerminalPanel } from "../terminal/TerminalPanel";
@@ -17,7 +17,7 @@ import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHM
 import { tokenUsageLabel } from "../../lib/token-usage";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { deleteChatsSequentially } from "../../lib/chat-bulk-delete";
-import { VerificationPanel } from "./VerificationPanel";
+import { enabledProviders } from "../../lib/providers";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
 const TOP_LOAD_THRESHOLD_PX = 200;
@@ -71,7 +71,7 @@ function preferredEffortOption(options: Json, selectedChat: Json): Json | null {
 
 // 일반 응답은 바로 표시하고 도구·diff 상세는 접힌 상태로 렌더링한다. 본문에 첨부 표시가 있으면
 // 사람이 올렸든(파일 첨부) 세션이 검증용으로 남겼든 구분 없이 실제 이미지 썸네일로 바꿔 보여준다.
-function MessageCard({ message, showDetails, project, chat, onOpenProjectFile, onOpenChat }: { message: Json; showDetails: boolean; project?: Json; chat?: Json; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement | null {
+export function MessageCard({ message, showDetails, project, chat, onOpenProjectFile, onOpenChat }: { message: Json; showDetails: boolean; project?: Json; chat?: Json; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement | null {
   const display = splitMessageContent(message);
   const usageLabel = tokenUsageLabel(message.tokenUsage);
   if (!display.primary && !display.details.length) return null;
@@ -83,12 +83,12 @@ function MessageCard({ message, showDetails, project, chat, onOpenProjectFile, o
         diff가 많은 대화에서 스크롤이 감당 안 돼서, 각 항목은 기본 접힘 상태로 두고 클릭해서
         개별로 펼치게 한다(<details>는 비제어 요소라 클릭 상태를 브라우저가 알아서 기억한다). */}
     {showDetails && display.details.map((detail, index) => <details className="message-details" key={`${message.id}:detail:${index}`}><summary>{display.detailLabel}</summary>{looksLikeDiff(detail) ? <DiffView diff={detail} /> : <pre>{detail}</pre>}</details>)}
-    {usageLabel && <div className="message-token-usage" title="이 응답의 공급자 JSONL 토큰 사용량">{usageLabel}</div>}
+    {usageLabel && <div className="message-token-usage" title="이 턴 전체의 토큰 사용량(모델 호출 합계)">{usageLabel}</div>}
   </article>;
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, messages, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChat, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, messages, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChat, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -170,8 +170,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   }, [composerPrefill, clearComposerPrefill]);
   useEffect(() => {
     let active = true;
-    const params = project?.id ? `?projectId=${project.id}` : "";
-    void api(`/tools/catalog${params}`).then((data) => {
+    // 자동완성은 명령어·스킬만 쓰므로 느린 MCP 상태 점검(claude mcp list)을 부르지 않게 종류를 한정한다(#123).
+    const params = new URLSearchParams({ kinds: "commands,skills" });
+    if (project?.id) params.set("projectId", String(project.id));
+    void api(`/tools/catalog?${params}`).then((data) => {
       if (active) setCommandItems((data.items || []).filter((item: Json) => ["commands", "skills"].includes(item.kind) && item.command));
     }).catch(() => { if (active) setCommandItems([]); });
     return () => { active = false; };
@@ -213,6 +215,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const mentionResults: Json[] = mention?.type === "file" ? fileMentionResults : mention?.type === "chat" ? chatMentionResults : [];
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  // 한글 등 IME 조합 중에 받은 Ctrl/Alt+Enter 전송을 조합 확정 직후로 미뤄두는 예약 표시(#191).
+  const submitAfterComposition = useRef(false);
   // placeholder 문구 때문에 빈 입력창이 항상 여러 줄 자리를 차지하지 않도록, 안내문은 짧게 두고 대신
   // 실제로 입력한 내용 길이에 맞춰 높이를 늘리고 줄인다(최대 높이는 CSS max-height가 그대로 제한).
   useLayoutEffect(() => {
@@ -343,7 +347,13 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     }
   }
 
-  const pendingApprovals = approvals.filter((item: Json) => item.status === "pending" && projectChatIds.has(item.chat_id));
+  // 위임으로 만든 자식 채팅은 채팅 목록에서 빠지므로, 목록이 아니라 승인이 속한 프로젝트(chat_project_id)나
+  // 지금 연 채팅으로 거른다. 목록 기준이면 자식 채팅의 승인이 자식·부모 화면 모두에서 사라졌다(#150).
+  const pendingApprovals = approvals.filter((item: Json) => item.status === "pending" && (
+    projectChatIds.has(item.chat_id)
+    || (project?.id != null && Number(item.chat_project_id) === Number(project.id))
+    || item.chat_id === selectedChat?.id
+  ));
   const selectedApprovals = pendingApprovals.filter((item: Json) => item.chat_id === selectedChat?.id);
   // delegate로 만든 자식 채팅의 승인은 부모가 결과를 기다리는 동안 바로 처리할 수 있어야 한다.
   // 모바일에서는 프로젝트 전체 approval-list가 숨겨지므로 API가 제공한 최신 위임 source 연결을
@@ -362,7 +372,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 계정이 여럿이면 계정별로 나눠 어떤 인증으로 시작할지 고를 수 있게 한다.
   const accountList: Json[] = Array.isArray(accounts) ? accounts : [];
   type CreateTarget = { key: string; provider: string; accountId: number | null; label: string };
-  const createTargets: CreateTarget[] = providerList.flatMap((provider: Json): CreateTarget[] => {
+  const createTargets: CreateTarget[] = enabledProviders(providerList).flatMap((provider: Json): CreateTarget[] => {
     const own = accountList.filter((account: Json) => account.provider === provider.id);
     if (own.length < 2) return [{ key: provider.id, provider: provider.id, accountId: null, label: provider.label }];
     return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${account.label}` }));
@@ -437,7 +447,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       setModelRefreshing(false);
     }
   }
-  // 선택한 모델의 안정 ID와 추론 강도를 실제 채팅 TUI의 /model 메뉴에 적용한다.
+  // 선택한 모델의 안정 ID와 추론 강도를 채팅에 적용한다(TUI는 /model 메뉴, Codex app-server는 저장 후 다음 턴에 전달).
   async function applyModelSelection(): Promise<void> {
     if (!selectedChat || !selectedModelIndex) return;
     const selectedModel = modelOptions?.models?.find((item: Json) => String(item.index) === selectedModelIndex);
@@ -445,6 +455,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     setModelApplying(true);
     try {
       await api(`/chats/${selectedChat.id}/model`, { method: "POST", body: JSON.stringify({ modelIndex: Number(selectedModelIndex), modelId: selectedModel.id, effortId: selectedEffortId || null }) });
+      await refreshChats();
     } catch (error: any) {
       window.alert(error?.message || "모델 변경에 실패했습니다.");
     } finally {
@@ -809,6 +820,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   }
   // Alt+Enter 또는 Ctrl+Enter로 줄바꿈 없이 바로 전송한다(Enter는 줄바꿈으로 남겨둔다).
   function handleComposerKeyDown(event: React.KeyboardEvent<HTMLTextAreaElement>): void {
+    // 전송 예약은 바로 이어지는 조합 확정에만 유효하다. 그 전에 다른 키가 오면 확정이 오지 않은 것으로 보고
+    // 버려서, 나중의 무관한 조합 확정이 전송을 일으키지 않게 한다.
+    submitAfterComposition.current = false;
     if (mention) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -867,8 +881,26 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     }
     if (event.key === "Enter" && (event.altKey || event.ctrlKey)) {
       event.preventDefault();
+      // 크롬 한글 IME는 이 keydown을 조합 확정보다 먼저 보낸다. 여기서 바로 보내면 입력창을 비운 뒤 IME가
+      // 마지막 글자를 다시 넣어 그 글자가 따로 전송되므로, 확정(compositionend) 뒤로 전송을 미룬다.
+      if (event.nativeEvent.isComposing) {
+        submitAfterComposition.current = true;
+        return;
+      }
       event.currentTarget.form?.requestSubmit();
     }
+  }
+  // 조합 중 Ctrl/Alt+Enter로 예약한 전송을 IME가 마지막 글자를 확정한 뒤 실행한다.
+  function handleComposerCompositionEnd(event: React.CompositionEvent<HTMLTextAreaElement>): void {
+    if (!submitAfterComposition.current) return;
+    const form = event.currentTarget.form;
+    // 확정 처리가 모두 끝난 다음 틱에 보낸다. 그 사이 크롬이 같은 키의 keydown을 한 번 더 보내 이미
+    // 전송했다면 keydown에서 예약이 풀렸으므로 다시 보내지 않는다.
+    setTimeout(() => {
+      if (!submitAfterComposition.current) return;
+      submitAfterComposition.current = false;
+      form?.requestSubmit();
+    }, 0);
   }
   function insertSlashCommand(command: Json): void {
     const template = command.template || command.command || command.name;
@@ -1039,7 +1071,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       const result = await api(`/chats/${selectedChat.id}/terminal-snapshots`, { method: "POST" });
       const snapshot = result.snapshot as Json;
       const link = document.createElement("a");
-      link.href = `/api${snapshot.downloadUrl}`;
+      link.href = resolveApiUrl(String(snapshot.downloadUrl));
       link.download = String(snapshot.filename);
       document.body.appendChild(link);
       link.click();
@@ -1089,7 +1121,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           </form>
         : <h2><span className="title-text">{selectedChat?.title || "에이전트 채팅"}</span>{selectedChat && !structuredChat && selectedProvider.supportsSessionRename && <button type="button" className="title-edit-button" aria-label="채팅 이름 변경" title="이름 변경 (CLI /rename)" onClick={() => { setRenameValue(selectedChat.title || ""); setEditingTitle(true); }}>✎</button>}</h2>}
       <div className="workspace-meta"><span>{selectedChat ? `${selectedProvider.label}${accountLabel(selectedChat) ? ` · ${accountLabel(selectedChat)}` : ""} · ${selectedActivity?.label ?? selectedChat.status}` : ""}</span>
-      {structuredChat && <span className="transport-badge" title={`limited cohort: ${selectedChat.transport_cohort || "미상"}`}>app-server 후보</span>}
+      {structuredChat && (selectedChat.transport_cohort === "app-server-only"
+        ? <span className="transport-badge" title="이 컴퓨터는 tmux 없이 Codex app-server로 채팅합니다(Windows 노드).">app-server</span>
+        : <span className="transport-badge" title={`limited cohort: ${selectedChat.transport_cohort || "미상"}`}>app-server 후보</span>)}
       {selectedChat && !structuredChat && user?.role === "admin" && accountList.filter((account: Json) => account.provider === selectedChat.provider).length > 1 && ["stopped", "error"].includes(selectedChat.status)
         && <select className="chat-account-select" aria-label="이 채팅의 인증 계정" value={selectedChat.account_id ?? ""} onChange={(event) => void changeAccount(Number(event.target.value))}>
           {accountList.filter((account: Json) => account.provider === selectedChat.provider).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}
@@ -1108,6 +1142,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       {selectedChat && <div className="model-bar-summary">
         <b>{selectedChat.model || "감지 중…"}</b>
         {selectedActivity && <b className={`activity-text ${selectedActivity.className}`}>{selectedActivity.label}</b>}
+        {selectedProvider.supportsPermissionMode && selectedChat.permission_mode && <span className="summary-mode" title="현재 CLI 권한 모드">{selectedChat.permission_mode}</span>}
         {primaryUsageWindow && <span className="summary-usage">{primaryUsageLabel} 사용량 {primaryUsageWindow.usedPercent}%{primaryUsageWindow.resetAt && <span className="summary-reset"> · 초기화 {formatUsageResetAt(primaryUsageWindow.resetAt)}</span>}</span>}
         <button type="button" aria-expanded={modelBarExpanded} onClick={() => setModelBarExpanded((value) => !value)}>{modelBarExpanded ? "접기 ▴" : "자세히 ▾"}</button>
       </div>}
@@ -1116,13 +1151,13 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         {selectedActivity && <span>상태 <b className={`activity-text ${selectedActivity.className}`}>{selectedActivity.label}</b></span>}
         {primaryUsageWindow && <span>{primaryUsageLabel} 사용량 <b>{primaryUsageWindow.usedPercent}%</b>{primaryUsageWindow.resetAt && ` · 초기화 ${formatUsageResetAt(primaryUsageWindow.resetAt)}`}</span>}
         <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
-        {!structuredChat && !!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
+        {!!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
           {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? " (현재)" : ""}</option>)}
         </select>}
-        {!structuredChat && !!modelOptions?.efforts?.length && <select aria-label="추론 강도 선택" value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
+        {!!modelOptions?.efforts?.length && <select aria-label="추론 강도 선택" value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
           {modelOptions.efforts.map((item: Json) => <option key={item.id} value={item.id}>{item.label}{item.id === currentEffortOption?.id ? " (현재)" : ""}</option>)}
         </select>}
-        {!structuredChat && <button type="button" disabled={modelLoading || modelApplying || !selectedModelIndex} onClick={() => void applyModelSelection()}>{modelApplying ? "적용 중…" : modelLoading ? "모델 확인 중…" : "모델 적용"}</button>}
+        <button type="button" disabled={modelLoading || modelApplying || !selectedModelIndex} onClick={() => void applyModelSelection()}>{modelApplying ? "적용 중…" : modelLoading ? "모델 확인 중…" : "모델 적용"}</button>
         <button type="button" disabled={modelRefreshing} title="공급자의 direct 카탈로그를 다시 읽고 실패 시에만 TUI로 확인합니다" onClick={() => void refreshModelOptions()}>{modelRefreshing ? "새로고침 중…" : "모델 목록 새로고침"}</button>
         {selectedProvider.supportsPermissionMode && selectedChat.permission_mode && <span>권한 모드 <b>{selectedChat.permission_mode}</b></span>}
         {!structuredChat && selectedProvider.supportsPermissionMode && selectedChat.status === "running" && <button type="button" disabled={cyclingMode} title="기본(권한 요청)·auto-accept edits·plan mode 순으로 전환합니다" onClick={() => {
@@ -1134,7 +1169,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         <strong>Worktree profile·지침 {selectedChat.workspace_validation_status === "valid" ? "검증됨" : "검토 필요"}</strong>
         <span>{selectedChat.workspace_validation_status === "valid" ? "고정 profile과 로컬 지침이 생성 시점에 일치했습니다." : "profile 미고정 또는 지침 누락·변경이 있습니다. 터미널 실행 전 확인하세요."}</span>
       </div>}
-      {selectedChat && !terminalMode && <VerificationPanel chatId={selectedChat.id} isAdmin={user?.role === "admin"} canRunTests={user?.role === "admin" || testOnly} refreshKey={busy} />}
       {selectedApprovals.length > 0 && <div className="inline-approvals">{selectedApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</div>}
       {delegatedApprovals.length > 0 && <div className="inline-approvals delegated-approvals">
         <div className="delegated-approvals-title"><div><strong>서브 에이전트 권한 요청</strong><span>부모 채팅에서 바로 처리할 수 있습니다.</span></div></div>
@@ -1157,6 +1191,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           </div>
         </div>
         {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span>작업중…</div>}
+        {/* app-server 채팅은 터미널이 없어 연결·응답 실패 사유를 여기서만 볼 수 있다(#143). */}
+        {selectedChat && structuredChat && selectedChat.last_error && <div className="error compact structured-chat-error" role="alert">{selectedChat.last_error}</div>}
         {selectedChat && testOnly && <div className="composer test-only-notice" role="note">테스트 전용 계정에서는 채팅 입력과 운영 제어를 사용할 수 없습니다.</div>}
         {selectedChat && !testOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
           event.preventDefault();
@@ -1222,9 +1258,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                 }}
                 onClick={(event) => syncMentionFromElement(event.currentTarget)}
                 onKeyUp={(event) => { if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) syncMentionFromElement(event.currentTarget); }}
-                onBlur={() => { setDismissedCommandText(text); setMention(null); }}
+                onBlur={() => { submitAfterComposition.current = false; setDismissedCommandText(text); setMention(null); }}
                 onPaste={handlePaste}
                 onKeyDown={handleComposerKeyDown}
+                onCompositionEnd={handleComposerCompositionEnd}
                 placeholder="질문을 입력하세요 (@파일, #채팅으로 링크)"
                 rows={1}
               />
@@ -1248,8 +1285,27 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     {!!pendingApprovals.length && <aside className="approval-list"><h3>권한 요청</h3>{pendingApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</aside>}
     </section>
     {menuOpen && <><button className="mobile-menu-backdrop" aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label="모바일 메뉴">
-      <div className="mobile-menu-head"><strong>web-agent-manager</strong><button aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)}>×</button></div>
-      <label className="mobile-project-select"><span>프로젝트</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">프로젝트 없음</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
+      <div className="mobile-menu-head"><strong>{activeNodeId ? `${activeComputerName || "원격 컴퓨터"} · WAM` : "web-agent-manager"}</strong><button aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)}>×</button></div>
+      {computerProjectGroups && computerProjectGroups.length > 1
+        ? <label className="mobile-project-select"><span>프로젝트 (전체 컴퓨터)</span><select value={project ? `${activeNodeId ?? "local"}:${project.id}` : ""} onChange={(event) => {
+            const raw = event.target.value;
+            if (!raw) { setProject(null); setMenuOpen(false); return; }
+            const split = raw.lastIndexOf(":");
+            const targetKey = raw.slice(0, split);
+            const targetProjectId = Number(raw.slice(split + 1));
+            onSelectComputerProject?.(targetKey === "local" ? null : targetKey, targetProjectId);
+            setMenuOpen(false);
+          }}>
+            <option value="">프로젝트 없음</option>
+            {computerProjectGroups.map((group: Json) => (
+              <optgroup key={group.nodeId ?? "local"} label={group.online === false ? `${group.name} (오프라인)` : group.name}>
+                {(group.projects || []).map((item: Json) => (
+                  <option key={`${group.nodeId ?? "local"}:${item.id}`} value={`${group.nodeId ?? "local"}:${item.id}`}>{item.name}</option>
+                ))}
+              </optgroup>
+            ))}
+          </select></label>
+        : <label className="mobile-project-select"><span>프로젝트</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">프로젝트 없음</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
       <button onClick={() => { addProject(); setMenuOpen(false); }}>+ 프로젝트 추가</button>
       {project && <button className="project-delete" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>🗑 현재 프로젝트 삭제</button>}
       <div className="mobile-new-chat">

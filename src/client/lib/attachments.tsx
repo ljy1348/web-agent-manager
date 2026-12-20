@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
+import { resolveApiUrl } from "../api";
 import { projectFileContentUrl, projectFilePathFromHref } from "./file-links";
 import { copyText } from "./clipboard";
 
@@ -22,7 +23,7 @@ export function isImagePath(path: string): boolean {
 
 // 채팅·프로젝트 소속을 검증하는 첨부 전용 API URL을 만든다.
 export function attachmentUrl(projectId: number, path: string, download = false): string {
-  return `/api/projects/${projectId}/attachments/content?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`;
+  return resolveApiUrl(`/projects/${projectId}/attachments/content?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`);
 }
 
 // 현재 작업공간과 공유 프로젝트 루트 중 하나에 속하는 메시지 파일 경로를 상대경로로 바꾼다.
@@ -100,7 +101,9 @@ function urlTransform(value: string): string {
 
 // URL이 현재 프로젝트의 첨부 전용 읽기 API인지 확인한다.
 function isAttachmentUrl(src: string, projectId: number | undefined): boolean {
-  return !!projectId && src.startsWith(`/api/projects/${projectId}/attachments/content?`);
+  if (!projectId) return false;
+  return src.startsWith(resolveApiUrl(`/projects/${projectId}/attachments/content?`))
+    || src.startsWith(`/api/projects/${projectId}/attachments/content?`);
 }
 
 // Markdown 링크 중 현재 프로젝트 파일만 파일 탭으로 보내고 외부 링크는 새 탭으로 유지한다.

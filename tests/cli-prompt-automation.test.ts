@@ -1,0 +1,240 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { openDatabase, type AppDatabase } from "../src/server/core/database";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import { ClaudeAdapter } from "../src/server/providers/claude";
+import { CodexAdapter } from "../src/server/providers/codex";
+import { GrokAdapter } from "../src/server/providers/grok";
+import type { ProviderAdapter } from "../src/server/providers/provider";
+import { CliPromptAutomation } from "../src/server/services/cli-prompt-automation";
+import { SessionManager } from "../src/server/services/session-manager";
+
+// Codex 0.157.1 실측 업데이트 안내 화면(경로만 예시로 바꿈). 감지되지 않아 새 채팅·위임이 15초 뒤 조용히 실패했다(#173).
+const CODEX_UPDATE_SCREEN = fs.readFileSync(path.join(__dirname, "fixtures/update/codex-0.157.1.txt"), "utf8");
+const CODEX_READY_SCREEN = "╭──────╮\n│ >_ OpenAI Codex │\n╰──────╯\n\n› Ask Codex to do anything\n\n  gpt-5.5 high · ~/Projects/sample\n";
+const cleanup: string[] = [];
+
+afterEach(() => {
+  for (const dir of cleanup.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+// 실제 스키마가 적용된 임시 데이터베이스를 연다.
+function createDatabase(dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-cli-prompt-"))): AppDatabase {
+  if (!cleanup.includes(dataDir)) cleanup.push(dataDir);
+  return openDatabase({
+    rootDir: dataDir, dataDir, homeDir: dataDir, host: "127.0.0.1", port: 0, publicUrl: "",
+    allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" },
+  });
+}
+
+describe("CLI 시작 화면 자동 처리 정책", () => {
+  const codex = { id: "codex", displayLabel: "Codex", cliUpdateCommand: { command: "codex", args: ["update"] } } as unknown as ProviderAdapter;
+
+  it("기본은 모두 꺼져 있어 승인 카드로 묻고, 저장한 정책을 요청 유형별로 적용한다", () => {
+    const database = createDatabase();
+    const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined });
+    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false });
+    expect(automation.shouldAutoResolve("cli_update")).toBe(false);
+
+    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false });
+    expect(automation.shouldAutoResolve("cli_update")).toBe(true);
+    expect(automation.shouldAutoResolve("trust_directory")).toBe(false);
+    expect(automation.shouldAutoResolve("terminal_approval")).toBe(false);
+    database.close();
+  });
+
+  it("기존 설정은 그대로 두고 자동 승인만 꺼진 상태로 추가한 뒤 저장값을 복원한다", () => {
+    const first = createDatabase();
+    const dir = path.dirname(first.name);
+    first.exec("ALTER TABLE cli_prompt_automation_settings DROP COLUMN auto_approve");
+    first.exec("INSERT INTO cli_prompt_automation_settings(id, auto_update, auto_trust) VALUES (1, 1, 0)");
+    first.close();
+    const migrated = createDatabase(dir);
+    const policy = new CliPromptAutomation(migrated, [], { notify: async () => undefined });
+    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false });
+    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true });
+    migrated.close();
+    const reopened = createDatabase(dir);
+    const restored = new CliPromptAutomation(reopened, [], { notify: async () => undefined });
+    expect(restored.shouldAutoResolve("tool_permission_prompt", true)).toBe(true);
+    for (const type of ["trust_directory", "cli_update", "confirm_yn", "resume_session_prompt", "model_switch_prompt", "tool_permission_prompt"]) {
+      expect(restored.shouldAutoResolve(type)).toBe(false);
+    }
+    reopened.close();
+  });
+
+  it("업데이트는 공급자별로 한 번만 실행하고 결과를 알리며, 실패 뒤에도 채팅마다 바로 재시도하지 않는다", async () => {
+    const database = createDatabase();
+    const runs: string[] = [];
+    const events: string[] = [];
+    let finish: (error?: Error) => void = () => undefined;
+    let now = 0;
+    const automation = new CliPromptAutomation(database, [codex], { notify: async (_id, type) => { events.push(type); } },
+      (command, args) => { runs.push(`${command} ${args.join(" ")}`); return new Promise((resolve, reject) => { finish = (error) => error ? reject(error) : resolve(); }); },
+      () => now);
+
+    expect(automation.requestUpdate("codex")).toBe(true);
+    expect(automation.requestUpdate("codex")).toBe(false);
+    finish(new Error("network down"));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(runs).toEqual(["codex update"]);
+    expect(events).toEqual(["cli_auto_update_failed"]);
+    expect(automation.requestUpdate("codex")).toBe(false);
+
+    now = 61 * 60_000;
+    expect(automation.requestUpdate("codex")).toBe(true);
+    finish();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(events).toEqual(["cli_auto_update_failed", "cli_auto_update"]);
+    const audits = database.prepare("SELECT details FROM audit_logs WHERE action = 'provider.cli_auto_update' ORDER BY id").all() as Array<{ details: string }>;
+    expect(audits.map((row) => JSON.parse(row.details).result)).toEqual(["failed", "succeeded"]);
+    database.close();
+  });
+});
+
+describe("CLI 업데이트 안내 화면 감지", () => {
+  it("Codex 업데이트 메뉴를 cli_update로 감지하고 어떤 결정이든 이번만 건너뛰기(2번)를 고른다", () => {
+    const adapter = new CodexAdapter();
+    expect(adapter.detectApproval(CODEX_UPDATE_SCREEN)?.requestType).toBe("cli_update");
+    expect(adapter.isReady(CODEX_UPDATE_SCREEN)).toBe(false);
+    expect(adapter.resolveApprovalInput("accept", "cli_update", CODEX_UPDATE_SCREEN)).toBe("2\r");
+    expect(adapter.resolveApprovalInput("decline", "cli_update", CODEX_UPDATE_SCREEN)).toBe("2\r");
+    expect(adapter.resolveApprovalInput("accept", "cli_update", CODEX_READY_SCREEN)).toBeNull();
+  });
+
+  it("Grok 업데이트 질문이 화면 마지막 줄일 때만 감지하고 n으로 건너뛴다", () => {
+    const adapter = new GrokAdapter();
+    const screen = "A new version of Grok Build is available.\nRun `grok update` to get the latest version.\nUpdate now? [Y/n/d] \n\n";
+    expect(adapter.detectApproval(screen)?.requestType).toBe("cli_update");
+    expect(adapter.resolveApprovalInput("accept", "cli_update", screen)).toBe("n\r");
+    const passed = `${screen}Updating skipped.\n❯ `;
+    expect(adapter.detectApproval(passed)?.requestType).not.toBe("cli_update");
+    expect(adapter.resolveApprovalInput("accept", "cli_update", passed)).toBeNull();
+  });
+});
+
+// SessionManager가 감지한 화면을 정책에 따라 자동 확정하거나 카드로 안내하는지 확인한다.
+function createManager(options: { auto: boolean; screens: string[]; adapter?: ProviderAdapter }) {
+  const adapter = options.adapter ?? new CodexAdapter();
+  const keys: string[] = [];
+  const chat = { id: 7, provider: adapter.id, tmux_name: "chat_7", status: "starting" };
+  const created: Array<{ requestType: string; notify: boolean }> = [];
+  const resolved: Array<{ id: string; decision: string }> = [];
+  const updates: string[] = [];
+  const database = {
+    prepare: (sql: string) => ({
+      get: () => sql.includes("FROM chats c JOIN projects") ? chat
+        : sql.includes("SELECT request_type FROM approvals WHERE id") ? { request_type: "cli_update" }
+          : sql.includes("SELECT status FROM chats") ? { status: chat.status } : undefined,
+      run: () => ({ changes: 0 }),
+      all: () => [],
+    }),
+  } as unknown as AppDatabase;
+  const approvals = {
+    setTerminalDecisionHandler: () => undefined,
+    setTerminalLiveCheckHandler: () => undefined,
+    createTerminalApproval: (_chatId: number, _provider: string, _summary: string, requestType: string, notify: boolean) => { created.push({ requestType, notify }); return "approval-1"; },
+    autoResolve: (id: string, decision: string) => { resolved.push({ id, decision }); },
+  };
+  const manager = new SessionManager(database, [adapter], { setTerminalHandlers: () => undefined } as never, approvals as never,
+    { notify: async () => undefined }, { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never);
+  manager.setCliPromptAutomation({
+    shouldAutoResolve: (requestType: string, permission = false) => options.auto && (requestType === "cli_update" || permission),
+    requestUpdate: (provider: string) => { updates.push(provider); return true; },
+  } as never);
+  const screens = [...options.screens];
+  (manager as any).captureSnapshot = () => screens.length > 1 ? screens.shift() : screens[0];
+  (manager as any).terminals.set(chat.id, { tmuxName: chat.tmux_name, buffer: "", approvalFingerprint: null, approvalCandidateFingerprint: null, pty: { write: (key: string) => keys.push(key) } });
+  (manager as any).leaveCopyMode = () => undefined;
+  return { manager, chat, created, resolved, updates, keys };
+}
+
+describe("업데이트 안내 화면 처리(SessionManager)", () => {
+  it("자동화가 켜져 있으면 알림 없이 카드를 만들고 즉시 확정한다", () => {
+    const { manager, created, resolved } = createManager({ auto: true, screens: [CODEX_UPDATE_SCREEN] });
+    const hint = new CodexAdapter().detectApproval(CODEX_UPDATE_SCREEN)!;
+    const fingerprint = `${hint.requestType}:${hint.summary.slice(-500)}`;
+    (manager as any).terminals.get(7).approvalCandidateFingerprint = fingerprint;
+    (manager as any).confirmTerminalApproval(7, fingerprint);
+    expect(created).toEqual([{ requestType: "cli_update", notify: false }]);
+    expect(resolved).toEqual([{ id: "approval-1", decision: "accept" }]);
+  });
+
+  it("자동화가 꺼져 있으면 권한 요청처럼 알림과 함께 카드로 안내하고 확정하지 않는다", () => {
+    const { manager, created, resolved } = createManager({ auto: false, screens: [CODEX_UPDATE_SCREEN] });
+    const hint = new CodexAdapter().detectApproval(CODEX_UPDATE_SCREEN)!;
+    const fingerprint = `${hint.requestType}:${hint.summary.slice(-500)}`;
+    (manager as any).terminals.get(7).approvalCandidateFingerprint = fingerprint;
+    (manager as any).confirmTerminalApproval(7, fingerprint);
+    expect(created).toEqual([{ requestType: "cli_update", notify: true }]);
+    expect(resolved).toEqual([]);
+  });
+
+  it("카드에서 업데이트를 고르면 백그라운드 업데이트를 요청하고, 건너뛰기는 요청하지 않는다", () => {
+    const { manager, updates } = createManager({ auto: false, screens: [CODEX_UPDATE_SCREEN] });
+    // Skip 키의 Enter는 실제 tmux로 나가 테스트 환경에서는 세션이 없다는 오류가 난다. 업데이트 요청은 키 전송 전에 끝난다.
+    const apply = (decision: string): void => { try { (manager as any).applyTerminalApproval(7, decision, "cli_update"); } catch { /* tmux 없음 */ } };
+    apply("decline");
+    expect(updates).toEqual([]);
+    apply("accept");
+    expect(updates).toEqual(["codex"]);
+  });
+
+  it("입력 준비 대기 중 자동화가 꺼져 있으면 업데이트 안내라고 바로 알려 실패한다", async () => {
+    const { manager } = createManager({ auto: false, screens: [CODEX_UPDATE_SCREEN] });
+    await expect((manager as any).waitUntilReady(7, "codex")).rejects.toThrow(/업데이트 안내/);
+  });
+
+  it("입력 준비 대기 중 자동화가 켜져 있으면 화면이 넘어갈 때까지 기다린다", async () => {
+    const { manager } = createManager({ auto: true, screens: [CODEX_UPDATE_SCREEN, CODEX_UPDATE_SCREEN, CODEX_READY_SCREEN] });
+    await expect((manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
+  });
+});
+
+describe("실행 권한만 자동 승인", () => {
+  const adapter = new AntigravityAdapter();
+  const approval = fs.readFileSync(path.join(__dirname, "fixtures/antigravity/approval.txt"), "utf8");
+  const question = approval.replace("Requesting permission for:", "Pick one").replace("Yes, run command", "Yes");
+
+  // 지연 검증을 마친 시점부터 실제 입력 키와 알림 여부를 확인한다.
+  function verify(screens: string[], auto = true) {
+    const result = createManager({ adapter, auto, screens });
+    const terminal = (result.manager as any).terminals.get(7);
+    (result.manager as any).detectTerminalApproval(result.chat, terminal, screens[0]);
+    clearTimeout(terminal.approvalVerifyTimer);
+    const fingerprint = terminal.approvalCandidateFingerprint;
+    (result.manager as any).confirmTerminalApproval(7, fingerprint);
+    return result;
+  }
+
+  it("Antigravity는 일회 허용 키만 보내고 질문·화면 전환·수동 설정에서는 입력하지 않는다", () => {
+    const accepted = verify([approval]);
+    expect(accepted.keys).toEqual(["1"]);
+    expect(accepted.created).toEqual([{ requestType: "tool_permission_prompt", notify: false }]);
+    expect(accepted.resolved).toEqual([{ id: "approval-1", decision: "accept" }]);
+    for (const result of [verify([question]), verify([approval], false)]) {
+      expect(result.keys).toEqual([]);
+      expect(result.created).toEqual([{ requestType: "tool_permission_prompt", notify: true }]);
+      expect(result.resolved).toEqual([]);
+    }
+    expect(verify([approval, question]).keys).toEqual([]);
+    expect(verify([approval, approval.replaceAll("probe-file", "other-file")]).keys).toEqual([]);
+  });
+
+  it("Claude 및 Codex에서 질문·선택 화면과 권한 요청을 구별한다", () => {
+    const claude = new ClaudeAdapter("", {});
+    const codex = new CodexAdapter();
+    const cli = "Permission Required: Edit file\n1. Allow once\n2. Always allow\n3. Deny\nEnter selection [1-3], or Escape to cancel:";
+    expect(claude.detectApproval(cli)?.executionPermission).toBe(true);
+    expect(claude.detectApproval(cli.replace("Edit file", "ExitPlanMode"))?.executionPermission).toBe(false);
+    expect(claude.detectApproval(cli.replace("Allow once", "Install extension"))?.executionPermission).toBe(false);
+    const prompt = "Would you like to approve this command?\n  ls\n> 1. Yes\n  2. No\nEnter to confirm · Esc to cancel";
+    expect(codex.detectApproval(prompt)?.executionPermission).toBe(true);
+    const network = prompt.replace("Would you like to approve this command?", 'Do you want to approve network access to "example.org"?').replace("1. Yes", "1. Yes, just this once");
+    expect(codex.detectApproval(network)?.executionPermission).toBe(true);
+    expect(codex.detectApproval(prompt.replace("approve this command", "send input to the existing terminal"))?.executionPermission).toBe(false);
+    expect(codex.detectApproval(prompt.replace("approve this command", "continue"))?.executionPermission).toBe(false);
+  });
+});

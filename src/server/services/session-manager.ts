@@ -4,19 +4,19 @@ import fs from "node:fs";
 import * as pty from "node-pty";
 import type { IPty } from "node-pty";
 import type { AppDatabase } from "../core/database";
-import type { ProviderAdapter, ProviderLaunch, TmuxIO } from "../providers/provider";
+import type { ApprovalHint, ProviderAdapter, ProviderLaunch, TmuxIO } from "../providers/provider";
 import type { AuthUser, ChatRecord, Provider } from "../../shared/types";
+import type { CliPromptAutomation } from "./cli-prompt-automation";
 import type { RealtimeHub } from "./realtime";
 import type { ApprovalService } from "./approval";
 import type { Notifier } from "./notifier";
 import type { AgentAccountService } from "./agent-accounts";
-import type { ProviderRolloutService } from "./provider-rollout";
 import type { CredentialVault } from "./credential-vault";
 import { writeAudit } from "../core/audit";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
-import { pastePromptToTmux, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow } from "./tmux-input";
+import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow } from "./tmux-input";
 import { parseResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -24,6 +24,8 @@ import { promptCharacterCount } from "../../shared/chat-prompt";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import { CodexStructuredPreDeliveryError, type CodexStructuredTransportService } from "./codex-structured-transport";
 import { projectProfileLaunch } from "./project-profile-launch";
+import { directTerminalExists, getDirectTerminal, killDirectTerminal, spawnDirectTerminal, usesDirectTerminals } from "./direct-terminal";
+import { launchModelLabel, modelLaunchArgs, resolveLaunchModel, type LaunchModel } from "./launch-model";
 
 // 가로 열 수를 바꾸면 이미 찍힌 tmux 스크롤백이 새 폭으로 다시 감기지 않아 한글·긴 줄이 깨질 수 있다.
 // 따라서 256열은 고정하고, 줄바꿈에 영향을 주지 않는 세로 행 수만 웹 패널 높이에 맞춰 동기화한다.
@@ -115,6 +117,11 @@ export interface TerminalDiagnosticSnapshot {
   screen: string;
 }
 
+// 실행 권한은 선택지 앞의 명령까지 비교해 긴 요청도 서로 구분한다.
+function approvalFingerprint(hint: ApprovalHint): string {
+  return hint.requestType + ":" + (hint.executionPermission ? hint.summary : hint.summary.slice(-500));
+}
+
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 화면에 입력창이 있는지(초안이 남아 있어도 포함) 확인한다. 판정을 제공하지 않는 공급자는 false를 돌려
@@ -140,6 +147,9 @@ function exactTmuxTarget(name: string): string {
 
 // tmux가 지정 세션을 보유하고 있는지 확인한다. prefix 매칭으로 다른 채팅을 건드리지 않게 정확 이름을 쓴다.
 function tmuxExists(name: string): boolean {
+  // 직접 PTY 모드(Windows 노드, #144)는 tmux가 없으므로 등록부만 본다.
+  if (directTerminalExists(name)) return true;
+  if (usesDirectTerminals()) return false;
   return spawnSync("tmux", ["has-session", "-t", exactTmuxTarget(name)], { stdio: "ignore" }).status === 0;
 }
 
@@ -148,6 +158,7 @@ function tmuxExists(name: string): boolean {
 const stateLog = createLogger("state-check");
 
 export class SessionManager {
+  private cliPrompts?: Pick<CliPromptAutomation, "shouldAutoResolve" | "requestUpdate">;
   // 원문 화면을 보관하면 채팅 수·화면 크기만큼 힙을 계속 붙드므로 짧은 해시와 판정만 기억한다.
   private lastStateLog = new Map<string, { fingerprint: string; result: string; loggedAt: number }>();
 
@@ -173,6 +184,7 @@ export class SessionManager {
     this.promptSubmittedAt.delete(chatId);
   }
 
+  private readonly launchModels = new Map<number, LaunchModel>();
   private readonly terminals = new Map<number, ManagedTerminal>();
   private readonly adapters: Map<Provider, ProviderAdapter>;
   private readonly inputQueues = new Map<number, Promise<unknown>>();
@@ -189,9 +201,8 @@ export class SessionManager {
     private readonly approvals: ApprovalService,
     private readonly notifications: Notifier,
     private readonly accounts: AgentAccountService,
-    private readonly providerRollouts?: Pick<ProviderRolloutService, "assignNewChat" | "resolveLaunch" | "observeChatStatus">,
     private readonly credentialVault?: Pick<CredentialVault, "withMcpEnvironment">,
-    private readonly structuredTransport?: Pick<CodexStructuredTransportService, "claimOrOwn" | "owns" | "start" | "send" | "interrupt" | "stop" | "close" | "state">,
+    private readonly structuredTransport?: Pick<CodexStructuredTransportService, "claimOrOwn" | "owns" | "ownsForSend" | "start" | "send" | "interrupt" | "stop" | "close" | "state">,
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
     approvals.setTerminalDecisionHandler((chatId, decision, requestType) => this.applyTerminalApproval(chatId, decision, requestType));
@@ -202,6 +213,11 @@ export class SessionManager {
       (chatId, lines) => this.scrollTerminal(chatId, lines),
       (chatId, rows) => this.resizeTerminal(chatId, rows),
     );
+  }
+
+  // 권한 요청과 CLI 시작 화면에 관리자 자동 처리 정책을 연결한다.
+  setCliPromptAutomation(automation: Pick<CliPromptAutomation, "shouldAutoResolve" | "requestUpdate">): void {
+    this.cliPrompts = automation;
   }
 
   // DB에 실행 중으로 남은 tmux 세션을 서버 시작 시 다시 연결한다.
@@ -221,6 +237,11 @@ export class SessionManager {
       if (tmuxExists(chat.tmux_name)) this.attach(chat);
       else this.setStatus(chat.id, "stopped", null);
     }
+  }
+
+  // 위임으로 만든 새 채팅의 실행 모델을 기억한다(#169). 서버가 살아 있는 동안 재시작해도 같은 모델로 띄운다.
+  setLaunchModel(chatId: number, launch: LaunchModel): void {
+    this.launchModels.set(chatId, launch);
   }
 
   // 새 채팅 또는 저장된 공급자 세션을 tmux에서 시작한다. 예약 ID만 있고 실제 기록이 없는 빈 채팅은
@@ -254,16 +275,17 @@ export class SessionManager {
       shouldResume = false;
     }
     if (shouldResume && !chat.provider_session_id) throw new Error("재개할 공급자 세션 ID가 없습니다.");
-    if (!shouldResume) this.providerRollouts?.assignNewChat(chat.provider, chat.id);
     const newSessionId = this.reserveNewSessionId(chat, adapter, shouldResume);
     let launch: ProviderLaunch;
     try {
       const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
-      const baseLaunch = adapter.createLaunch(chat.workspace_path, shouldResume ? chat.provider_session_id! : undefined, newSessionId, profile);
-      launch = this.providerRollouts?.resolveLaunch(chat.id, chat.provider, baseLaunch) ?? baseLaunch;
+      const createdLaunch = adapter.createLaunch(chat.workspace_path, shouldResume ? chat.provider_session_id! : undefined, newSessionId, profile);
+      // 위임으로 모델을 지정한 채팅은 그 모델·추론 강도 인자를 붙인다(#169). profile이 있으면 profile이 우선이다.
+      const launchModel = profile ? undefined : this.launchModels.get(chatId);
+      launch = launchModel ? { ...createdLaunch, args: [...createdLaunch.args, ...modelLaunchArgs(chat.provider, launchModel)] } : createdLaunch;
     } catch (error) {
       if (newSessionId) this.releaseUnusedSessionId(chatId, newSessionId);
-      const message = error instanceof Error ? error.message : "rollout CLI를 확인하지 못했습니다.";
+      const message = error instanceof Error ? error.message : "CLI 실행 정보를 만들지 못했습니다.";
       this.setStatus(chatId, "error", message);
       throw error;
     }
@@ -284,6 +306,15 @@ export class SessionManager {
         // MCP/CLI가 위임 시 부모 채팅을 알 수 있게 채팅 번호를 상속한다.
         WEB_AGENT_MANAGER_CHAT_ID: String(chat.id),
       };
+      if (usesDirectTerminals()) {
+        // tmux 없이 CLI를 PTY로 직접 띄운다. 이어지는 attach()가 같은 PTY를 터미널로 쓴다.
+        try {
+          spawnDirectTerminal(chat.tmux_name, launch.command, launch.args, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: DEFAULT_ROWS });
+          return { status: 0, stderr: "" };
+        } catch (error) {
+          return { status: 1, stderr: error instanceof Error ? error.message : String(error) };
+        }
+      }
       const args = ["new-session", "-d", "-s", chat.tmux_name, "-x", String(DEFAULT_COLS), "-y", String(DEFAULT_ROWS), "-c", chat.workspace_path];
       for (const [key, value] of Object.entries(launchEnv)) args.push("-e", `${key}=${value}`);
       args.push("--", launch.command, ...launch.args);
@@ -301,7 +332,7 @@ export class SessionManager {
     // tmux 상태바(맨 아래 "[세션명:창이름*]" 줄)는 절대 행 번호로 그려지는데, 웹에서는 이미 그 정보를
     // 채팅 헤더로 따로 보여주고 있어 불필요하다. 꺼두지 않으면 클라이언트가 이 상태바의 절대 위치
     // 갱신을 자기 뷰포트 기준으로 잘못 해석해 맨 아래 줄이 계속 새로 쌓이는 것처럼 보이는 문제가 있었다.
-    spawnSync("tmux", ["set-option", "-t", exactTmuxTarget(chat.tmux_name), "status", "off"]);
+    if (!usesDirectTerminals()) spawnSync("tmux", ["set-option", "-t", exactTmuxTarget(chat.tmux_name), "status", "off"]);
     this.attach(this.getChat(chatId));
   }
 
@@ -491,6 +522,15 @@ export class SessionManager {
     if (!Number.isSafeInteger(modelIndex) || modelIndex < 1) throw new Error("유효하지 않은 모델 선택입니다.");
     const chat = this.getChat(chatId);
     this.assertChatNotBusy(chat, "모델 변경");
+    if (this.structuredTransport?.ownsForSend(chatId)) {
+      const validated = resolveLaunchModel(chat.provider, modelId, effortId, null);
+      if (!validated) throw new Error("Codex app-server 채팅의 모델 ID가 필요합니다.");
+      const nextModel = launchModelLabel(validated);
+      this.database.prepare("UPDATE chats SET model = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(nextModel, chatId);
+      this.realtime.broadcast("chat_model", { chatId, model: nextModel });
+      writeAudit(this.database, user.id, "chat.model_change", "chat", chatId, { modelIndex, modelId: validated.model, effortId: validated.effort, transport: "app_server" });
+      return;
+    }
     const terminal = await this.waitUntilReady(chatId, chat.provider);
     const adapter = this.getAdapter(chat.provider);
     if (!adapter.applyModelSelection) throw new Error("이 공급자는 모델 변경을 지원하지 않습니다.");
@@ -567,7 +607,7 @@ export class SessionManager {
   private async sendPromptNow(chatId: number, text: string, user: AuthUser | null, options: PromptDispatchOptions = {}): Promise<string> {
     let chat = this.getChat(chatId);
     let adapter = this.getAdapter(chat.provider);
-    if (this.structuredTransport?.owns(chatId)) {
+    if (this.structuredTransport?.ownsForSend(chatId)) {
       const prepared = prepareChatPrompt(chatId, chat.project_path, chat.workspace_path, text);
       try {
         const delivered = await this.structuredTransport.send(chatId, options.commandId ?? crypto.randomUUID(), prepared.terminalText);
@@ -607,7 +647,10 @@ export class SessionManager {
     // 이미 오류로 남은 채팅에서 또 idle 프롬프트를 기다리면, 매 전송이 15초를 기다렸다 실패하고 다시
     // 오류로 덮어써 사용자가 스스로 복구할 방법이 없는 교착이 된다. 실행 중인 터미널이 있으면 터미널에
     // 직접 타이핑하는 것과 같으므로 그대로 전송하고, 성공하면 바로 아래에서 상태를 되돌린다.
-    const canTypeDirectly = chat.busy || chat.status === "error" || adapter.isBusy(currentSnapshot) || adapter.isReady(currentSnapshot);
+    // 승인·선택 메뉴가 떠 있으면 직접 입력하지 않는다. 오류 상태 채팅에서 바로 입력하다가 Claude 폴더 신뢰 메뉴에
+    // Enter가 들어가 "No, exit"로 종료된 적이 있다 — 아래 waitUntilReady가 이유를 알려주고 막는다.
+    const menuOpen = alreadyRunning && !!adapter.detectApproval(currentSnapshot);
+    const canTypeDirectly = !menuOpen && (chat.busy || chat.status === "error" || adapter.isBusy(currentSnapshot) || adapter.isReady(currentSnapshot));
     const terminal = alreadyRunning && existingTerminal && canTypeDirectly
       ? existingTerminal
       : await this.waitUntilReady(chatId, chat.provider);
@@ -877,7 +920,19 @@ export class SessionManager {
       const adapter = this.getAdapter(provider);
       // 승인·선택 메뉴에는 입력창이 없어, 붙여넣은 글자가 그대로 메뉴 키 입력으로 새어 들어간다.
       // 15초를 기다렸다 원인을 알 수 없는 타임아웃을 내는 대신 곧바로 이유를 알려주고 막는다.
-      if (terminal && adapter.detectApproval(snapshot)) {
+      const pendingMenu = terminal ? adapter.detectApproval(snapshot) : null;
+      // 자동 처리가 켜진 화면은 상태 스캔이 곧 넘기므로 실패시키지 않고 기다린다(#173·#174).
+      if (pendingMenu && this.cliPrompts?.shouldAutoResolve(pendingMenu.requestType, pendingMenu.executionPermission)) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        continue;
+      }
+      if (pendingMenu?.requestType === "cli_update") {
+        throw new Error("CLI가 업데이트 안내를 띄우고 있어 메시지를 보내지 않았습니다. 권한 요청 카드에서 '업데이트' 또는 '건너뛰기'를 고른 뒤 다시 보내주세요.");
+      }
+      if (pendingMenu?.requestType === "trust_directory") {
+        throw new Error("CLI가 이 작업 폴더를 신뢰할지 묻고 있어 메시지를 보내지 않았습니다. 권한 요청 카드에서 '신뢰함'을 누르거나 터미널 탭에서 신뢰를 고른 뒤 다시 보내주세요.");
+      }
+      if (pendingMenu) {
         throw new Error("지금은 승인 요청이 떠 있어 입력을 보낼 수 없습니다. 승인 카드에서 먼저 처리해주세요.");
       }
       const initializing = adapter.isInitializing?.(snapshot) ?? false;
@@ -948,6 +1003,7 @@ export class SessionManager {
     if (!terminal) return;
     const snapshot = terminal.screen?.ansiSnapshot();
     if (snapshot) this.realtime.terminal(chatId, snapshot);
+    if (usesDirectTerminals()) return;
     const clients = spawnSync("tmux", ["list-clients", "-t", exactTmuxTarget(terminal.tmuxName), "-F", "#{client_pid} #{client_tty}"], { encoding: "utf8" });
     const ownClient = clients.status === 0
       ? clients.stdout.split("\n").find((line) => line.startsWith(`${terminal.pty.pid} `))
@@ -1000,6 +1056,14 @@ export class SessionManager {
     writeAudit(this.database, user.id, "chat.mode_cycle", "chat", chatId);
   }
 
+  // 채팅의 CLI 터미널(tmux 또는 직접 PTY)이 실제로 살아 있는지 확인한다.
+  // 재시작 뒤 restore()는 error 채팅을 다시 붙이지 않아 메모리상 PTY만으로는 판단할 수 없다(#172).
+  hasLiveTerminal(chatId: number): boolean {
+    if (this.terminals.has(chatId)) return true;
+    const row = this.database.prepare("SELECT tmux_name FROM chats WHERE id = ?").get(chatId) as { tmux_name: string } | undefined;
+    return !!row && tmuxExists(row.tmux_name);
+  }
+
   // CLI에 정상 종료를 요청하고 제한 시간 뒤 남은 tmux 세션을 강제 종료한다.
   // user가 null이면 유휴 자동 종료처럼 시스템이 스스로 실행한 종료라 감사 로그에 사용자를 남기지 않는다.
   async stop(chatId: number, user: AuthUser | null): Promise<void> {
@@ -1027,7 +1091,8 @@ export class SessionManager {
     }
     const deadline = Date.now() + 3_000;
     while (tmuxExists(chat.tmux_name) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 100));
-    if (tmuxExists(chat.tmux_name)) spawnSync("tmux", ["kill-session", "-t", exactTmuxTarget(chat.tmux_name)], { stdio: "ignore" });
+    if (usesDirectTerminals()) killDirectTerminal(chat.tmux_name);
+    else if (tmuxExists(chat.tmux_name)) spawnSync("tmux", ["kill-session", "-t", exactTmuxTarget(chat.tmux_name)], { stdio: "ignore" });
     const managed = this.terminals.get(chatId);
     if (managed?.busyPollTimer) clearInterval(managed.busyPollTimer);
     if (managed?.stateScanTimer) clearTimeout(managed.stateScanTimer);
@@ -1039,39 +1104,6 @@ export class SessionManager {
     this.setStatus(chatId, "stopped", null);
     writeAudit(this.database, user?.id ?? null, "terminal.stop", "chat", chatId);
     this.removeEmptyChatAfterTerminalExit(chatId);
-  }
-
-  // CLI 업데이트가 끝난 공급자의 실행 중 채팅을 전부 새 바이너리로 교체한다. 각 채팅은 먼저 기존
-  // 정상 종료 경로를 거쳐 rate-limit 대기·PTY·화면 캐시를 정리하고, 저장된 공급자 세션 ID가 있으면
-  // 같은 대화를 resume한다. 한 채팅 실패가 나머지 재시작을 막지 않도록 결과를 모아 반환한다.
-  async restartProviderTerminals(provider: Provider, user: AuthUser): Promise<{
-    restartedChatIds: number[];
-    failures: Array<{ chatId: number; error: string }>;
-  }> {
-    const rows = this.database.prepare(`
-      SELECT id, status FROM chats WHERE provider = ? ORDER BY id ASC
-    `).all(provider) as Array<{ id: number; status: ChatRecord["status"] }>;
-    // error 상태는 입력 준비 시간 초과 등으로 PTY가 살아있어도 발생한다. DB의 활성
-    // 상태와 실제 부착 PTY를 합쳐 대상을 정하되, 이미 사용자 종료 중인 채팅은 다시 시작하지 않는다.
-    const targets = rows.filter((row) => ["starting", "running", "resuming"].includes(row.status)
-      || (row.status === "error" && this.terminals.has(row.id)));
-    const restartedChatIds: number[] = [];
-    const failures: Array<{ chatId: number; error: string }> = [];
-    for (const target of targets) {
-      try {
-        await this.stop(target.id, user);
-        const remaining = this.database.prepare("SELECT 1 FROM chats WHERE id = ?").get(target.id);
-        // 사용 기록이 전혀 없는 터미널은 stop() 정책에 따라 목록에서도 제거되므로 재시작하지 않는다.
-        if (!remaining) continue;
-        const stopped = this.getChat(target.id);
-        this.start(target.id, Boolean(stopped.provider_session_id));
-        writeAudit(this.database, user.id, "terminal.restart_after_cli_update", "chat", target.id, { provider });
-        restartedChatIds.push(target.id);
-      } catch (error) {
-        failures.push({ chatId: target.id, error: error instanceof Error ? error.message : "터미널 재시작에 실패했습니다." });
-      }
-    }
-    return { restartedChatIds, failures };
   }
 
   // 서버 종료 시 tmux는 유지하고 연결된 PTY 클라이언트만 정리한다.
@@ -1096,7 +1128,13 @@ export class SessionManager {
   // tmux 세션에 PTY 클라이언트를 붙이고 출력을 실시간으로 중계한다.
   private attach(chat: ChatWithProject): void {
     if (this.terminals.has(chat.id)) return;
-    const child = pty.spawn("tmux", ["attach-session", "-t", exactTmuxTarget(chat.tmux_name)], {
+    // 직접 PTY 모드에서는 start()가 띄운 CLI 프로세스의 PTY를 그대로 쓴다(tmux attach 클라이언트가 없다).
+    const direct = usesDirectTerminals() ? getDirectTerminal(chat.tmux_name) : undefined;
+    if (usesDirectTerminals() && !direct) {
+      this.setStatus(chat.id, "stopped", null);
+      return;
+    }
+    const child = direct ?? pty.spawn("tmux", ["attach-session", "-t", exactTmuxTarget(chat.tmux_name)], {
       name: "xterm-256color",
       cols: DEFAULT_COLS,
       rows: DEFAULT_ROWS,
@@ -1231,8 +1269,14 @@ export class SessionManager {
     const approvalSnapshot = snapshot ?? this.captureSnapshot(chat.id);
     const hint = this.adapters.get(chat.provider)?.detectApproval(approvalSnapshot);
     this.logStateCheck("approval", chat.id, approvalSnapshot, hint ?? null);
-    if (!hint) return;
-    const fingerprint = `${hint.requestType}:${hint.summary.slice(-500)}`;
+    if (!hint) {
+      // 화면이 사라진 뒤 같은 명령이 다시 요청되면 별도 승인으로 처리한다.
+      if (/^(tool_permission_prompt|terminal_approval|generic_permission_prompt):/.test(terminal.approvalFingerprint ?? "")) {
+        terminal.approvalFingerprint = null;
+      }
+      return;
+    }
+    const fingerprint = approvalFingerprint(hint);
     if (terminal.approvalFingerprint === fingerprint || terminal.approvalCandidateFingerprint === fingerprint) return;
     terminal.approvalCandidateFingerprint = fingerprint;
     if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
@@ -1242,18 +1286,19 @@ export class SessionManager {
     terminal.approvalVerifyTimer.unref();
   }
 
-  // 지연 후 같은 승인 프롬프트가 계속 살아있을 때만 웹 승인 요청을 생성한다.
+  // 같은 승인 화면이 계속 보일 때만 웹 요청을 생성하고 관리자 정책을 적용한다.
   private confirmTerminalApproval(chatId: number, expectedFingerprint: string): void {
     const terminal = this.terminals.get(chatId);
     if (!terminal || terminal.approvalCandidateFingerprint !== expectedFingerprint) return;
     terminal.approvalCandidateFingerprint = null;
     terminal.approvalVerifyTimer = undefined;
+    if (terminal.copyMode) return;
     const chat = this.getChat(chatId);
     const approvalSnapshot = this.captureSnapshot(chatId);
     const hint = this.adapters.get(chat.provider)?.detectApproval(approvalSnapshot);
     this.logStateCheck("approval-confirm", chat.id, approvalSnapshot, hint ?? null);
     if (!hint) return;
-    const fingerprint = `${hint.requestType}:${hint.summary.slice(-500)}`;
+    const fingerprint = approvalFingerprint(hint);
     if (fingerprint !== expectedFingerprint || terminal.approvalFingerprint === fingerprint) return;
     terminal.approvalFingerprint = fingerprint;
     // 선택 메뉴 없이 "한도에 걸렸다" 배너만 지나가고 곧바로 idle로 돌아간 경우엔 사람이 누를 키 자체가
@@ -1267,7 +1312,37 @@ export class SessionManager {
     // 한도 선택 화면은 사람이 누를 때까지 기다리지 않고 "재설정까지 대기"를 바로 자동 선택하므로, 볼
     // 새도 없이 곧바로 처리될 "승인 필요" 알림은 굳이 띄우지 않는다(notify=false).
     const isRateLimit = hint.requestType === "rate_limit_options";
-    const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit);
+    const autoResolve = !isRateLimit && (this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission) ?? false);
+    if (autoResolve && hint.executionPermission) {
+      // 기존 대기 카드에는 소급 적용하지 않는다. 질문으로 바뀌었으면 키를 보내지 않고 다음 감지를 기다린다.
+      if (this.database.prepare("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending'").get(chat.id)) {
+        terminal.approvalFingerprint = null;
+        return;
+      }
+      const adapter = this.getAdapter(chat.provider);
+      const live = this.captureSnapshot(chatId);
+      const current = adapter.detectApproval(live);
+      if (!current?.executionPermission || current.requestType !== hint.requestType || current.summary !== hint.summary) {
+        terminal.approvalFingerprint = null;
+        return;
+      }
+      const input = adapter.resolveApprovalInput?.("accept", hint.requestType, live);
+      if (input) {
+        const id = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, false);
+        this.sendApprovalInput(terminal, input);
+        this.approvals.autoResolve(id, "accept", false);
+      } else {
+        this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType);
+      }
+      return;
+    }
+    const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit && !autoResolve);
+    if (autoResolve) {
+      // 같은 채팅에 다른 종류의 대기 카드가 이미 있으면 그 ID가 돌아오므로, 이번 화면의 카드일 때만 확정한다.
+      const created = this.database.prepare("SELECT request_type FROM approvals WHERE id = ?").get(approvalId) as { request_type: string } | undefined;
+      if (created?.request_type === hint.requestType) this.approvals.autoResolve(approvalId, "accept");
+      return;
+    }
     if (isRateLimit) {
       // rate_limit_options 승인을 사람 개입 없이 즉시 "재설정까지 대기"로 확정한다(decided_by는
       // 시스템이 자동 처리했다는 뜻으로 비워둔다).
@@ -1321,7 +1396,7 @@ export class SessionManager {
     return hint?.requestType === requestType;
   }
 
-  // 웹에서 선택한 터미널 승인 결정을 해당 공급자 TUI 키 입력으로 전달한다.
+  // 웹에서 선택한 터미널 승인 결정을 현재 화면에 맞는 키 입력으로 변환한다.
   // rate_limit_options는 "대기"가 항상 몇 번인지(혹은 애초에 선택 메뉴가 뜨는지)를 고정 가정하지 않고,
   // 지금 화면을 실제로 봐서 판단한다(resolveRateLimitInput). 확신 못 하면 아무 키도 보내지 않는다 —
   // 예전엔 무조건 "1\r"을 보내서, Codex처럼 선택 메뉴 없이 안내 문구만 뜨는 화면에서 "1"이 그대로
@@ -1330,6 +1405,8 @@ export class SessionManager {
     const terminal = this.terminals.get(chatId);
     const chat = this.getChat(chatId);
     const adapter = this.adapters.get(chat.provider);
+    // 업데이트 안내에서 "업데이트"를 고르면 화면은 건너뛰고 WAM이 백그라운드에서 공급자 업데이트를 실행한다(#173).
+    if (requestType === "cli_update" && (decision === "accept" || decision === "acceptForSession")) this.cliPrompts?.requestUpdate(chat.provider);
     // 화면을 봐야 결정할 수 있는 공급자만 스냅샷을 뜬다(캡처 자체가 tmux 호출이라 매번 할 이유가 없다).
     const resolveFromScreen = (): string | null => {
       if (requestType === "rate_limit_options" && (decision === "accept" || decision === "acceptForSession")) {
@@ -1342,11 +1419,23 @@ export class SessionManager {
       || !!adapter?.resolveApprovalInput;
     const input = needsScreen ? resolveFromScreen() : adapter?.approvalInput(decision, requestType);
     if (!terminal || !input) return;
+    this.sendApprovalInput(terminal, input);
+  }
+
+  // 수동·자동 승인 모두 현재 화면에서 검증한 입력만 같은 경로로 보낸다.
+  private sendApprovalInput(terminal: ManagedTerminal, input: string): void {
     // 웹에서 기록을 위로 올려둔 상태면 승인 키가 copy-mode에 먹히므로 먼저 실시간 화면으로 되돌린다.
     this.leaveCopyMode(terminal);
     // ESC·Enter는 raw 바이트로 직접 쓰면 attach된 클라이언트의 이스케이프 시퀀스 파서에 걸려 실제로는
     // 반영되지 않는 경우가 있어(interrupt()에서 확인한 것과 같은 문제) tmux 이름 있는 키로 보낸다.
     if (input === "\u001b") { sendTmuxEscape(terminal.tmuxName); return; }
+    // 번호 없는 선택 메뉴는 아래 화살표로 커서를 옮긴 뒤 Enter로 고른다(Claude 폴더 신뢰 확인).
+    // 같은 순간에 보내면 메뉴가 이동을 반영하기 전에 Enter가 처리될 수 있어 잠깐 간격을 둔다.
+    if (input.startsWith("\u001b[B")) {
+      sendTmuxDown(terminal.tmuxName);
+      if (input.endsWith("\r")) setTimeout(() => { try { sendTmuxEnter(terminal.tmuxName); } catch { /* 세션이 이미 끝났으면 보낼 곳이 없다 */ } }, 200).unref();
+      return;
+    }
     const digits = input.replace(/\r$/, "");
     if (digits) terminal.pty.write(digits);
     if (input.endsWith("\r")) sendTmuxEnter(terminal.tmuxName);
@@ -1386,7 +1475,6 @@ export class SessionManager {
   // 채팅 상태와 오류를 갱신하고 웹에 알린다.
   private setStatus(chatId: number, status: ChatRecord["status"], error: string | null): void {
     this.database.prepare("UPDATE chats SET status = ?, last_error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(status, error, chatId);
-    this.providerRollouts?.observeChatStatus(chatId, status);
     console.debug("[web-agent-manager:chat:server]", "status:update", { at: new Date().toISOString(), chatId, status, hasError: Boolean(error) });
     this.realtime.broadcast("chat_status", { chatId, status, error });
     // 터미널이 멈추거나 오류가 나면 더 이상 응답을 생성할 수 없으므로 생성 중 표시를 정리한다.

@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import fs from "node:fs";
 import os from "node:os";
 import si from "systeminformation";
 import type { RealtimeHub } from "./realtime";
@@ -58,12 +59,60 @@ export interface SystemMetricsRuntime {
   uptime(): number;
 }
 
+type ProcessList = Awaited<ReturnType<SystemMetricsRuntime["processes"]>>;
+
+// systeminformation의 processes()는 Linux에서 프로세스마다 `;cat /proc/<pid>/stat`를 셸 인자 하나에 이어 붙인다.
+// 인자 하나의 상한(128KiB)을 넘으면 라이브러리 콜백 안에서 spawn E2BIG가 uncaught로 터져 서버 전체가 죽는다(#204).
+// 3,000개면 명령이 약 72KiB라 안전하고, 그보다 많으면 ps 한 번으로 읽는다.
+export const SYSTEMINFORMATION_PROCESS_LIMIT = 3_000;
+
+// /proc의 숫자 디렉터리 수로 현재 프로세스 수를 센다. Linux가 아니거나 읽지 못하면 0이다.
+function linuxProcessCount(): number {
+  if (process.platform !== "linux") return 0;
+  try {
+    return fs.readdirSync("/proc").filter((name) => /^\d+$/.test(name)).length;
+  } catch {
+    return 0;
+  }
+}
+
+// `ps -axo pid=,ppid=,pcpu=,rss=,comm=` 출력을 프로세스 목록으로 바꾼다. rss는 systeminformation과 같은 KiB 단위다.
+export function parsePsProcessList(stdout: string): ProcessList["list"] {
+  const list: ProcessList["list"] = [];
+  for (const line of stdout.split("\n")) {
+    const match = line.match(/^\s*(\d+)\s+(\d+)\s+([\d.]+)\s+(\d+)\s+(.+?)\s*$/);
+    if (!match) continue;
+    list.push({ pid: Number(match[1]), parentPid: Number(match[2]), cpu: Number(match[3]), memRss: Number(match[4]), name: match[5] });
+  }
+  return list;
+}
+
+// 프로세스 수와 무관하게 인자가 고정된 ps 한 번으로 목록을 읽는다. CPU는 ps 기준(수명 평균)이라 정밀도는 낮다.
+function readProcessesWithPs(): Promise<ProcessList> {
+  return new Promise((resolve, reject) => {
+    execFile("ps", ["-axo", "pid=,ppid=,pcpu=,rss=,comm="], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } }, (error, stdout) => {
+      if (error) reject(error);
+      else resolve({ list: parsePsProcessList(stdout) });
+    });
+  });
+}
+
+// 프로세스가 적으면 systeminformation(구간 CPU 정확)을, 많으면 E2BIG를 피하려고 ps를 쓴다.
+export function collectProcessList(
+  processCount: () => number = linuxProcessCount,
+  fromSystemInformation: () => Promise<ProcessList> = () => si.processes(),
+  fromPs: () => Promise<ProcessList> = readProcessesWithPs,
+  limit = SYSTEMINFORMATION_PROCESS_LIMIT,
+): Promise<ProcessList> {
+  return processCount() > limit ? fromPs() : fromSystemInformation();
+}
+
 const DEFAULT_RUNTIME: SystemMetricsRuntime = {
   currentLoad: () => si.currentLoad(),
   mem: () => si.mem(),
   fsSize: () => si.fsSize(),
   networkStats: () => si.networkStats(),
-  processes: () => si.processes(),
+  processes: () => collectProcessList(),
   panePids: collectPanePids,
   uptime: () => os.uptime(),
 };
@@ -123,7 +172,7 @@ export function classifySystemProcesses(
   let ancestor = byPid.get(serverPid)?.parentPid;
   for (let depth = 0; depth < 8 && ancestor && ancestor > 1; depth += 1) {
     const process = byPid.get(ancestor);
-    if (!process || !/^(codex|claude|grok|node|tmux)/i.test(process.name)) break;
+    if (!process || !/^(codex|claude|grok|agy|node|tmux)/i.test(process.name)) break;
     if (!chatLinkedPids.has(process.pid)) system.add(process.pid);
     ancestor = process.parentPid;
   }
@@ -245,7 +294,7 @@ export class SystemMetricsService {
         // 채팅 매핑을 먼저 확정한 뒤 남은 프로세스에서 시스템을 골라야 채팅 소속이 시스템으로 흡수되지 않는다.
         const systemPids = classifySystemProcesses(processResult.list, new Set(pidToChat.keys()), this.serverPid);
         processSnapshot = processResult.list
-          .filter((process) => /^(codex|claude|grok|node|tmux)/i.test(process.name))
+          .filter((process) => /^(codex|claude|grok|agy|node|tmux)/i.test(process.name))
           // systeminformation의 memRss는 KiB 단위인데 화면은 바이트로 포맷해 실제보다 1024배 작게
           // 보였다(claude 421MB가 0.4MB로 표시됨, 2026-08-06 확인) — 여기서 바이트로 맞춰 내보낸다.
           .map((process) => {

@@ -7,17 +7,19 @@ description: 현재 작업을 web-agent-manager의 다른 Claude·Codex·Grok �
 
 1. 전달 전에 `web_agent_manager_get_context`로 원본 채팅의 현재 상태를 읽는다. 현재 채팅 번호를 모르면 프로젝트 채팅 목록에서 같은 공급자의 최근 실행 채팅을 확인하되 확신할 수 없으면 `sourceChatId`를 생략한다.
 2. 대상 채팅 번호가 있으면 `targetChatId`를 그대로 사용한다. 번호가 없으면 프로젝트와 다른 `provider`(`codex`·`claude`·`grok`)를 명시하고 `createNew: true`로 독립 자식 채팅을 만든다.
-3. 프롬프트에는 원본 채팅 번호, 완료된 내용, 남은 작업, 검증 기준, 결과 보고 형식을 포함한다.
-4. 부모가 결과를 받아 현재 작업에 반영해야 하면 `web_agent_manager_delegate_and_wait`를 사용한다. 반환된 `result.response`를 그대로 신뢰하지 말고 현재 코드·검증 결과와 대조한 뒤 최종 결론에 병합한다.
-5. 병렬로 맡기고 나중에 확인할 때만 `web_agent_manager_delegate` 후 `web_agent_manager_wait_delegation`을 사용한다.
-6. 재시도할 수 있는 호출에는 동일한 `idempotencyKey`를 사용해 중복 전송을 막는다.
-7. 전달받은 작업을 다시 넘기면 이전 `delegationId`를 `parentDelegationId`로 넣는다. 서버가 자기 호출·조상 재호출·4단계 초과를 차단한다.
-8. 사용자가 명시하지 않은 자율 위임은 복잡한 구현·보안 검토·교차 검증처럼 이점이 분명할 때 한 번만 사용한다. 단순 질문이나 사소한 수정은 직접 처리한다.
-9. MCP가 없으면 아래 CLI로 같은 구조화 API를 호출한다.
+3. 사용자가 모델·추론 강도를 정했으면 먼저 `web_agent_manager_list_models`로 그 공급자의 실제 목록을 확인하고, `createNew: true`와 함께 `model`(목록의 `id`)과 필요하면 `effort`를 넘긴다. 이름이 정확히 일치하지 않으면(예: "SOL 6.1" → `gpt-6.1-sol`) 목록에서 가장 가까운 값을 사용자에게 확인받는다. 공급자 설정 파일(`~/.codex/config.toml` 등)이나 지난 기록을 뒤져 모델 유무를 판단하지 않는다 — WAM이 실행하는 CLI 설정 위치와 다를 수 있다. 기존 채팅(`targetChatId`)에는 모델을 지정할 수 없다.
+4. 프롬프트에는 원본 채팅 번호, 완료된 내용, 남은 작업, 검증 기준, 결과 보고 형식을 포함한다.
+5. 부모가 결과를 받아 현재 작업에 반영해야 하면 `web_agent_manager_delegate_and_wait`를 사용한다. 반환된 `result.response`를 그대로 신뢰하지 말고 현재 코드·검증 결과와 대조한 뒤 최종 결론에 병합한다.
+6. 병렬로 맡기고 나중에 확인할 때만 `web_agent_manager_delegate` 후 `web_agent_manager_wait_delegation`을 사용한다.
+7. 재시도할 수 있는 호출에는 동일한 `idempotencyKey`를 사용해 중복 전송을 막는다.
+8. 전달받은 작업을 다시 넘기면 이전 `delegationId`를 `parentDelegationId`로 넣는다. 서버가 자기 호출·조상 재호출·4단계 초과를 차단한다.
+9. 사용자가 명시하지 않은 자율 위임은 복잡한 구현·보안 검토·교차 검증처럼 이점이 분명할 때 한 번만 사용한다. 단순 질문이나 사소한 수정은 직접 처리한다.
+10. MCP가 없으면 아래 CLI로 같은 구조화 API를 호출한다.
 
 ```bash
 WEB_AGENT_MANAGER_ROOT="$(dirname "$(dirname "$(realpath .agents/skills/web-agent-manager-delegate 2>/dev/null || realpath .claude/skills/web-agent-manager-delegate 2>/dev/null || realpath .grok/skills/web-agent-manager-delegate)")")"
+npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call models.list '{"provider":"codex"}'
 npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call delegation.send_wait '{"sourceChatId":160,"projectId":1,"provider":"claude","createNew":true,"prompt":"#160의 남은 작업을 이어서 완료하고 검증 결과를 보고하세요.","idempotencyKey":"160-to-claude-finalize","timeoutSeconds":300}'
 ```
 
-사용자가 단순히 세션을 참고하라고 했으면 메시지를 보내지 않는다. 명시적 위임 요청 또는 8번의 제한된 자율 위임 조건에서만 전달한다.
+사용자가 단순히 세션을 참고하라고 했으면 메시지를 보내지 않는다. 명시적 위임 요청 또는 9번의 제한된 자율 위임 조건에서만 전달한다.

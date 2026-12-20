@@ -3,13 +3,15 @@ import { createRoot } from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import { mergeMessages, reconcileOptimisticMessages } from "./message-display";
-import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setCsrfToken } from "./api";
+import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
 import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
 import { CliAuthPanel } from "./components/CliAuthPanel";
 import { ProjectDialog } from "./components/ProjectDialog";
+import { BrandMark, brandMarkSlotStyle } from "./components/BrandMark";
+import { SecurityBlockDialog, type SecurityBlockRequest } from "./components/SecurityBlockDialog";
 import {
-  CalendarClock, Files, FlaskConical, FolderPlus, Gauge, GitPullRequest, ListTodo, Menu, MessageSquareText, ScrollText, Settings2, Trash2, Wrench, X,
+  CalendarClock, Files, FolderPlus, Gauge, GitPullRequest, Menu, MessageSquareText, Monitor, ScrollText, Settings2, Trash2, Wrench, X,
 } from "lucide-react";
 import { Overview } from "./features/overview/Overview";
 import { ChatView } from "./features/chat/ChatView";
@@ -17,10 +19,10 @@ import { FilesView } from "./features/files/FilesView";
 import { InstructionsView } from "./features/instructions/InstructionsView";
 import { GitView } from "./features/git/GitView";
 import { ToolsView } from "./features/tools/ToolsView";
-import { ExperimentsView } from "./features/experiments/ExperimentsView";
 import { SchedulesView } from "./features/schedules/SchedulesView";
 import { SettingsView } from "./features/settings/SettingsView";
-import { TaskBoardView } from "./features/tasks/TaskBoardView";
+import { ConnectedComputersView, type ComputerWorkspaceLaunch } from "./features/federation/ConnectedComputersView";
+import type { ConnectedComputer } from "./features/federation/FederationSettingsCard";
 import { notificationPermission, requestNotificationPermission, showNotification } from "./lib/notifications";
 import { initClientLogging } from "./lib/logger";
 import { effectiveChatViewMode } from "./lib/chat-view-mode";
@@ -33,36 +35,43 @@ import type { Json, Tab } from "./types";
 initClientLogging();
 
 // 데스크톱은 전체 탭을 그대로 노출하고, 모바일 하단은 자주 쓰는 화면만 남긴다.
-const TABS: Tab[] = ["overview", "tasks", "chat", "files", "instructions", "git", "schedules", "experiments", "tools", "settings"];
+const TABS: Tab[] = ["overview", "chat", "files", "instructions", "git", "schedules", "tools", "computers", "settings"];
 const MOBILE_PRIMARY_TABS: Tab[] = ["overview", "chat", "files", "git"];
-const MOBILE_MORE_TABS: Tab[] = ["tasks", "instructions", "schedules", "experiments", "tools", "settings"];
-const TAB_LABELS: Record<Tab, string> = { overview: "대시보드", tasks: "작업", chat: "채팅", files: "파일", instructions: "지침", git: "GitHub", schedules: "예약", experiments: "실험실", tools: "도구", settings: "설정" };
+const MOBILE_MORE_TABS: Tab[] = ["instructions", "schedules", "tools", "computers", "settings"];
+const TAB_LABELS: Record<Tab, string> = { overview: "대시보드", chat: "채팅", files: "파일", instructions: "지침", git: "GitHub", schedules: "예약", tools: "도구", computers: "컴퓨터", settings: "설정" };
 const MOBILE_MORE_DESCRIPTIONS: Partial<Record<Tab, string>> = {
-  tasks: "목표·검증·queue",
   instructions: "프로젝트 규칙",
   schedules: "매일·지정일 자동 입력",
-  experiments: "모델·스킬 비교",
   tools: "명령·스킬·MCP",
+  computers: "연결된 WAM 관리",
   settings: "알림·계정·운영",
 };
 const TAB_ICONS: Record<Tab, typeof Gauge> = {
   overview: Gauge,
-  tasks: ListTodo,
   chat: MessageSquareText,
   files: Files,
   instructions: ScrollText,
   git: GitPullRequest,
   schedules: CalendarClock,
-  experiments: FlaskConical,
   tools: Wrench,
+  computers: Monitor,
   settings: Settings2,
 };
 
 interface NavigationLocation {
+  nodeId: string | null;
   tab: Tab;
   chatId: number | null;
   projectId: number | null;
   filePath: string | null;
+}
+
+interface ComputerProjectGroup {
+  nodeId: string | null;
+  name: string;
+  defaultPath: string;
+  projects: Json[];
+  online: boolean;
 }
 
 // 채팅 선택이 바뀌는 경로를 브라우저 콘솔에서 추적하기 위한 민감정보 없는 로그를 남긴다.
@@ -77,9 +86,11 @@ function chatIdFromLocation(): number | null {
   return Number.isInteger(id) && id > 0 ? id : null;
 }
 
-// 현재 URL에서 탭·채팅·프로젝트·파일 탐색 상태를 안전한 값으로 복원한다.
+// 현재 URL의 탐색 상태를 복원하고 삭제되었거나 유효하지 않은 탭은 기본 화면으로 돌린다.
 function navigationFromLocation(): NavigationLocation {
   const search = new URLSearchParams(window.location.search);
+  const rawNode = search.get("node")?.trim() || "";
+  const nodeId = rawNode || null;
   const requestedTab = search.get("tab");
   const chatId = chatIdFromLocation();
   const projectValue = Number(search.get("project"));
@@ -87,6 +98,7 @@ function navigationFromLocation(): NavigationLocation {
   const filePath = search.get("file");
   const inferredTab: Tab = chatId ? "chat" : filePath !== null ? "files" : window.matchMedia("(max-width: 700px)").matches ? "chat" : "overview";
   return {
+    nodeId,
     tab: TABS.includes(requestedTab as Tab) ? requestedTab as Tab : inferredTab,
     chatId,
     projectId,
@@ -105,6 +117,8 @@ function shortProjectPath(projectPath: string, home: string): string {
 // 앱 내부 탐색 상태를 URL에 기록하고 사용자 탐색만 새 history 항목으로 추가한다.
 function writeNavigation(location: NavigationLocation, mode: "push" | "replace"): void {
   const url = new URL(window.location.href);
+  if (location.nodeId) url.searchParams.set("node", location.nodeId);
+  else url.searchParams.delete("node");
   url.searchParams.set("tab", location.tab);
   if (location.chatId) url.searchParams.set("chat", String(location.chatId));
   else url.searchParams.delete("chat");
@@ -118,6 +132,8 @@ function writeNavigation(location: NavigationLocation, mode: "push" | "replace")
 declare global {
   interface Window {
     __webAgentManagerResume__?: () => void;
+    // Android 앱이 알림을 눌렀을 때 페이지를 다시 불러오지 않고 채팅만 바꾸는 진입점(#151).
+    __webAgentManagerOpenChat__?: (chatId: number) => void;
   }
 }
 
@@ -189,16 +205,22 @@ function createForegroundResume(options: {
 // 전체 관리 화면 상태와 실시간 갱신을 조정한다.
 function App(): React.ReactElement {
   const initialNavigation = useRef<NavigationLocation>(navigationFromLocation());
+  const [securityBlock, setSecurityBlock] = useState<SecurityBlockRequest | null>(null); const securityBlockResolveRef = useRef<((reauthenticated: boolean) => void) | null>(null);
   const [user, setUser] = useState<Json | null>(null); const [temporary, setTemporary] = useState(false); const [loading, setLoading] = useState(true); const [tab, setTab] = useState<Tab>(initialNavigation.current.tab);
   const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [targetChatId, setTargetChatId] = useState<number | null>(initialNavigation.current.chatId);
   const [usage, setUsage] = useState<Json[]>([]); const [system, setSystem] = useState<Json>({}); const [runtime, setRuntime] = useState<Json>({}); const [slack, setSlack] = useState<Json>({}); const [ntfy, setNtfy] = useState<Json>({}); const [approvals, setApprovals] = useState<Json[]>([]); const [sessionBackups, setSessionBackups] = useState<Json[]>([]); const [socket, setSocket] = useState<WebSocket | null>(null); const [error, setError] = useState("");
   const [providerCapabilities, setProviderCapabilities] = useState<Json[]>([]);
-  const [providerCanaries, setProviderCanaries] = useState<Json[]>([]);
-  const [providerUpdates, setProviderUpdates] = useState<Json[]>([]);
-  const [providerRollouts, setProviderRollouts] = useState<Json[]>([]);
-  const [providerRolloutConfigured, setProviderRolloutConfigured] = useState(false);
   const [deploymentSecurity, setDeploymentSecurity] = useState<Json>({ issues: [] });
+  const [connectedComputers, setConnectedComputers] = useState<ConnectedComputer[]>([]);
+  const [computersLoaded, setComputersLoaded] = useState(false);
+  const [activeNodeId, setActiveNodeId] = useState<string | null>(() => {
+    const initial = initialNavigation.current.nodeId;
+    setActiveFederationNode(initial);
+    return initial;
+  });
+  const [localProjectsSnapshot, setLocalProjectsSnapshot] = useState<{ projects: Json[]; defaultPath: string }>({ projects: [], defaultPath: "" });
+  const [remoteProjectsByNode, setRemoteProjectsByNode] = useState<Record<string, { projects: Json[]; defaultPath: string; online: boolean }>>({});
   const [showProjectDialog, setShowProjectDialog] = useState(false);
   const [showCliAuth, setShowCliAuth] = useState(false);
   const [cliAuthPending, setCliAuthPending] = useState(false);
@@ -245,6 +267,9 @@ function App(): React.ReactElement {
   tabRef.current = tab;
   const fileTargetRef = useRef(fileTarget);
   fileTargetRef.current = fileTarget;
+  const activeNodeIdRef = useRef<string | null>(activeNodeId);
+  activeNodeIdRef.current = activeNodeId;
+  const pendingProjectIdRef = useRef<number | null>(initialNavigation.current.projectId);
   const projectSwitchRef = useRef(0);
   const selectionVersionRef = useRef(0);
   const chatListRequestRef = useRef(0);
@@ -260,6 +285,7 @@ function App(): React.ReactElement {
   // 세션이 서버에서 무효라고 확인된 순간 현재 계정의 메모리 상태를 지우고 Login을 렌더링한다.
   // URL은 유지해 다시 로그인한 뒤 원래 작업 위치를 복원할 수 있게 한다.
   function requireLogin(): void {
+    closeSecurityBlock(false);
     selectionVersionRef.current += 1;
     chatListRequestRef.current += 1;
     setCsrfToken("");
@@ -276,6 +302,13 @@ function App(): React.ReactElement {
     setMessages([]);
     setHasMoreMessages(false);
     setAccounts([]);
+    setConnectedComputers([]);
+    setComputersLoaded(false);
+    setActiveFederationNode(null);
+    activeNodeIdRef.current = null;
+    setActiveNodeId(null);
+    setLocalProjectsSnapshot({ projects: [], defaultPath: "" });
+    setRemoteProjectsByNode({});
     setApprovals([]);
     setSessionBackups([]);
     setSocket(null);
@@ -286,18 +319,134 @@ function App(): React.ReactElement {
     setUser(null);
   }
 
+  async function refreshConnectedComputers(): Promise<void> {
+    const data = await api("/federation/nodes");
+    setConnectedComputers(data.nodes || []);
+    setComputersLoaded(true);
+  }
+  useEffect(() => {
+    if (user?.role !== "admin" || temporary) {
+      setConnectedComputers([]);
+      setComputersLoaded(false);
+      if (activeNodeIdRef.current !== null) {
+        setActiveFederationNode(null);
+        activeNodeIdRef.current = null;
+        setActiveNodeId(null);
+      }
+      return;
+    }
+    void refreshConnectedComputers().catch(() => setComputersLoaded(true));
+  }, [user?.id, user?.role, temporary]);
+
+  // URL의 ?node=...가 연결 해제되었거나 존재하지 않으면 이 컴퓨터로 안전하게 되돌린다.
+  useEffect(() => {
+    if (!computersLoaded || !activeNodeId) return;
+    if (!connectedComputers.some((node) => node.id === activeNodeId)) {
+      selectComputer(null, { tab: tabRef.current === "computers" ? "chat" : tabRef.current });
+    }
+  }, [computersLoaded, connectedComputers, activeNodeId]);
+
+  // 연결된 컴퓨터가 있으면 통합 프로젝트 선택기에 표시할 로컬+원격 프로젝트 목록을 백그라운드로 모은다.
+  useEffect(() => {
+    if (user?.role !== "admin" || temporary || !connectedComputers.length) {
+      setRemoteProjectsByNode({});
+      return;
+    }
+    let cancelled = false;
+    async function loadAllComputerProjects(): Promise<void> {
+      if (activeNodeIdRef.current !== null) {
+        void fetch("/api/projects").then((res) => res.ok ? res.json() : null).then((data) => {
+          if (!cancelled && data) setLocalProjectsSnapshot({ projects: data.projects || [], defaultPath: data.defaultPath || "" });
+        }).catch(() => undefined);
+      }
+      const entries = await Promise.all(connectedComputers.map(async (node) => {
+        try {
+          const data = await api(`/federation/nodes/${encodeURIComponent(node.id)}/api/projects`);
+          return [node.id, { projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }] as const;
+        } catch {
+          return [node.id, { projects: [], defaultPath: "", online: false }] as const;
+        }
+      }));
+      if (!cancelled) setRemoteProjectsByNode(Object.fromEntries(entries));
+    }
+    void loadAllComputerProjects();
+    return () => { cancelled = true; };
+  }, [user?.id, user?.role, temporary, connectedComputers.map((node) => node.id).join(","), activeNodeId]);
+
   // 현재 선택 ref를 기준으로 URL 상태를 추가하거나 교체한다.
   function syncNavigation(mode: "push" | "replace", overrides: Partial<NavigationLocation> = {}): void {
+    const nextNodeId = overrides.nodeId !== undefined ? overrides.nodeId : activeNodeIdRef.current;
     const nextTab = overrides.tab ?? tabRef.current;
     const nextFilePath = overrides.filePath !== undefined
       ? overrides.filePath
       : nextTab === "files" ? fileTargetRef.current?.path ?? "" : null;
     writeNavigation({
+      nodeId: nextNodeId,
       tab: nextTab,
       chatId: overrides.chatId !== undefined ? overrides.chatId : chatRef.current?.id ?? null,
       projectId: overrides.projectId !== undefined ? overrides.projectId : projectRef.current?.id ?? null,
       filePath: nextFilePath,
     }, mode);
+  }
+
+  // 활성 워크스페이스 컴퓨터를 전환하고 원격·로컬 상태를 깨끗이 교체한다.
+  function selectComputer(nextNodeId: string | null, options: ComputerWorkspaceLaunch = {}): void {
+    const normalized = nextNodeId && nextNodeId.trim() ? nextNodeId.trim() : null;
+    const currentNodeId = activeNodeIdRef.current;
+    const nextTab: Tab = options.tab ?? (tabRef.current === "computers" ? "chat" : tabRef.current);
+    if (normalized === currentNodeId) {
+      if (options.projectId) {
+        const matched = projects.find((item) => item.id === options.projectId) || null;
+        if (matched) selectProject(matched);
+      }
+      if (tabRef.current !== nextTab) selectTab(nextTab);
+      if (options.openProjectDialog) setShowProjectDialog(true);
+      return;
+    }
+    setActiveFederationNode(normalized);
+    activeNodeIdRef.current = normalized;
+    setActiveNodeId(normalized);
+    pendingProjectIdRef.current = options.projectId ?? null;
+    selectionVersionRef.current += 1;
+    projectSwitchRef.current += 1;
+    chatListRequestRef.current += 1;
+    projectRef.current = null;
+    chatRef.current = null;
+    fileTargetRef.current = null;
+    setProjects([]);
+    setProject(null);
+    setChats([]);
+    setAllProjectActiveChats([]);
+    setChat(null);
+    setMessages([]);
+    setHasMoreMessages(false);
+    setApprovals([]);
+    setSessionBackups([]);
+    setUsage([]);
+    setSystem({});
+    setRuntime({});
+    setComposerDrafts({});
+    setComposerPrefill(null);
+    setFileTarget(null);
+    setError("");
+    setPendingChatTarget(null);
+    tabRef.current = nextTab;
+    setTab(nextTab);
+    if (options.openProjectDialog) setShowProjectDialog(true);
+    syncNavigation("push", { nodeId: normalized, tab: nextTab, projectId: options.projectId ?? null, chatId: null, filePath: null });
+  }
+
+  // 통합 프로젝트 선택기에서 어느 컴퓨터의 프로젝트든 바로 열어 전환한다.
+  function selectComputerProject(targetNodeId: string | null, targetProjectId: number): void {
+    if (targetNodeId === activeNodeIdRef.current) {
+      const matched = projects.find((item) => item.id === targetProjectId) || null;
+      selectProject(matched);
+      return;
+    }
+    selectComputer(targetNodeId, {
+      projectId: targetProjectId,
+      tab: tabRef.current === "computers" ? "chat" : tabRef.current,
+    });
   }
 
   // 사용자가 탭을 누르면 현재 채팅·프로젝트를 유지한 새 브라우저 history 항목을 만든다.
@@ -310,10 +459,11 @@ function App(): React.ReactElement {
 
   // 프로젝트 기본 경로를 포함한 핵심 화면 데이터를 한 번에 다시 불러온다.
   async function loadCore(): Promise<void> {
+    const requestNodeId = activeNodeIdRef.current;
     const projectSwitchVersion = projectSwitchRef.current;
     const selectionVersion = selectionVersionRef.current;
-    const preferredChatId = targetChatIdRef.current ?? (!chatRef.current ? Number(userRef.current?.last_chat_id || 0) || null : null);
-    logChatTrace("loadCore:start", { preferredChatId, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, selectionVersion, userLastChatId: userRef.current?.last_chat_id ?? null });
+    const preferredChatId = targetChatIdRef.current ?? (requestNodeId === null && !chatRef.current ? Number(userRef.current?.last_chat_id || 0) || null : null);
+    logChatTrace("loadCore:start", { nodeId: requestNodeId, preferredChatId, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, selectionVersion, userLastChatId: userRef.current?.last_chat_id ?? null });
     const [providerData, capabilityData, projectData, usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData, preferredChatData] = await Promise.all([
       api("/providers"),
       api("/providers/capabilities").catch(() => ({ providers: [] })),
@@ -321,31 +471,40 @@ function App(): React.ReactElement {
       api("/usage"),
       api("/system"),
       api("/runtime"),
-      api("/slack"),
-      api("/ntfy"),
+      api("/slack").catch(() => ({})),
+      api("/ntfy").catch(() => ({})),
       api("/approvals"),
       api("/security/deployment").catch(() => ({ issues: [] })),
       preferredChatId ? api(`/chats/${preferredChatId}`).catch(() => null) : Promise.resolve(null),
     ]);
+    if (activeNodeIdRef.current !== requestNodeId) return;
     const projectList = projectData.projects || [];
+    if (requestNodeId === null) {
+      setLocalProjectsSnapshot({ projects: projectList, defaultPath: projectData.defaultPath || "" });
+    } else {
+      setRemoteProjectsByNode((current) => ({ ...current, [requestNodeId]: { projects: projectList, defaultPath: projectData.defaultPath || "", online: true } }));
+    }
     refreshActiveChats();
     if (projectData.defaultPath) setDefaultProjectPath(projectData.defaultPath);
     if (projectData.defaultWorkspacePath) setDefaultWorkspacePath(projectData.defaultWorkspacePath);
-    const preferredProjectId = (preferredChatData?.chat?.project_id ?? Number(userRef.current?.last_project_id || 0)) || null;
+    const pendingProjectId = pendingProjectIdRef.current;
+    const preferredProjectId = (
+      pendingProjectId
+      ?? preferredChatData?.chat?.project_id
+      ?? (requestNodeId === null ? Number(userRef.current?.last_project_id || 0) : 0)
+    ) || null;
     const preferredProject = projectList.find((item: Json) => item.id === preferredProjectId) || null;
+    if (pendingProjectId !== null && preferredProject) pendingProjectIdRef.current = null;
     setProviders(providerData.providers || []);
     setProviderCapabilities(capabilityData.providers || []);
-    setProviderCanaries(capabilityData.canaries || []);
-    setProviderUpdates(capabilityData.updates || []);
-    setProviderRollouts(capabilityData.rollouts || []);
-    setProviderRolloutConfigured(capabilityData.rolloutConfigured === true);
     setDeploymentSecurity(securityData);
     // 계정 목록은 관리자 전용 API라 일반 사용자에게는 비워둔다(계정 선택 UI 자체가 나타나지 않는다).
-    if (userRef.current?.role === "admin") void api("/agent-accounts").then((data) => setAccounts(data.accounts || [])).catch(() => undefined);
+    if (userRef.current?.role === "admin") void api("/agent-accounts").then((data) => { if (activeNodeIdRef.current === requestNodeId) setAccounts(data.accounts || []); }).catch(() => undefined);
     setProjects(projectList);
     setProject((current) => {
       const switchedWhileLoading = projectSwitchRef.current !== projectSwitchVersion || selectionVersionRef.current !== selectionVersion;
       if (switchedWhileLoading && current && projectList.some((item: Json) => item.id === current.id)) return current;
+      if (pendingProjectId !== null && preferredProject) return preferredProject;
       // 목표 채팅이 실제로 있을 때만 그 프로젝트로 맞춘다. 둘 다 null이면(현재 채팅이 이미 열려 있음)
       // null === null로 참이 되어, 다른 프로젝트 채팅을 연 뒤에도 옛 last_project_id로 되돌아갔다(#102).
       if (preferredChatId !== null && targetChatIdRef.current === preferredChatId && preferredProject) return preferredProject;
@@ -360,6 +519,22 @@ function App(): React.ReactElement {
     }
     setUsage(usageData.usage); setSystem(systemData); setRuntime(runtimeData); setSlack(slackData); setNtfy(ntfyData); setApprovals(approvalData.approvals);
   }
+  // 떠 있는 차단 안내창을 닫고 기다리던 요청에 재인증 여부를 알린다.
+  function closeSecurityBlock(reauthenticated: boolean): void {
+    const resolve = securityBlockResolveRef.current;
+    securityBlockResolveRef.current = null;
+    setSecurityBlock(null);
+    resolve?.(reauthenticated);
+  }
+  useEffect(() => {
+    // 새 차단이 오면 이전 안내창을 대체하되, 기다리던 요청은 재인증 실패로 끝내 멈춘 채 남지 않게 한다.
+    setSecurityBlockHandler((reason, message) => new Promise<boolean>((resolve) => {
+      securityBlockResolveRef.current?.(false);
+      securityBlockResolveRef.current = resolve;
+      setSecurityBlock({ reason, message });
+    }));
+    return () => setSecurityBlockHandler(null);
+  }, []);
   useEffect(() => {
     window.addEventListener(AUTHENTICATION_REQUIRED_EVENT, requireLogin);
     return () => window.removeEventListener(AUTHENTICATION_REQUIRED_EVENT, requireLogin);
@@ -419,8 +594,9 @@ function App(): React.ReactElement {
     }
     if (next) syncNavigation("replace", { chatId: next.id });
   }
-  // 계정별 마지막 작업 위치를 서버에 저장한다.
+  // 계정별 마지막 작업 위치를 서버에 저장한다(원격 컴퓨터 탐색은 로컬 기본 위치에 덮어쓰지 않는다).
   function rememberLastSession(projectId: number | null | undefined, chatId: number | null | undefined): void {
+    if (activeNodeIdRef.current !== null) return;
     const version = ++lastSessionSaveVersionRef.current;
     const body = { projectId: projectId || null, chatId: chatId || null };
     logChatTrace("lastSession:save:queued", { ...body, version });
@@ -591,8 +767,9 @@ function App(): React.ReactElement {
         }
     }
 
+    const wsNodeQuery = activeNodeId ? `?node=${encodeURIComponent(activeNodeId)}` : "";
     const connection = createWebSocketConnectionManager({
-      createSocket: () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws`),
+      createSocket: () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${wsNodeQuery}`),
       connectTimeoutMs: SOCKET_CONNECT_TIMEOUT_MS,
       reconnectDelayMs: SOCKET_RECONNECT_DELAY_MS,
       // 끊겼다 재연결된 경우 그 사이 놓친 이벤트가 있을 수 있어 open마다 서버 기준으로 맞춘다.
@@ -644,11 +821,21 @@ function App(): React.ReactElement {
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
       connection.dispose();
     };
-  }, [user?.id]);
+  }, [user?.id, activeNodeId]);
   useEffect(() => { if (!project) { setChats([]); return; } void refetchChats(); }, [project?.id, usage.length, approvals.length]);
   useEffect(() => {
     function handlePopState(): void {
       const navigation = navigationFromLocation();
+      if (navigation.nodeId !== activeNodeIdRef.current) {
+        setActiveFederationNode(navigation.nodeId);
+        activeNodeIdRef.current = navigation.nodeId;
+        setActiveNodeId(navigation.nodeId);
+        pendingProjectIdRef.current = navigation.projectId;
+        projectRef.current = null;
+        setProject(null);
+        setProjects([]);
+        setChats([]);
+      }
       const nextChatId = navigation.chatId;
       const selectionVersion = ++selectionVersionRef.current;
       chatListRequestRef.current += 1;
@@ -880,6 +1067,12 @@ function App(): React.ReactElement {
       window.alert(error?.message || "채팅을 찾을 수 없습니다.");
     }
   }
+  // 알림을 누른 Android 앱이 이 함수로 채팅을 연다. 매 렌더의 최신 openChatById를 가리키게 다시 등록한다(#151).
+  useEffect(() => {
+    const open = (chatId: number): void => { if (Number.isInteger(chatId) && chatId > 0) void openChatById(chatId); };
+    window.__webAgentManagerOpenChat__ = open;
+    return () => { if (window.__webAgentManagerOpenChat__ === open) delete window.__webAgentManagerOpenChat__; };
+  });
   // 채팅의 프로젝트 파일 링크를 파일 탭의 정확한 경로 탐색 요청으로 변환한다. line이 있으면(파일
   // 미리보기의 줄 링크로 채팅에 걸어둔 참조) 그 줄로 스크롤·강조까지 이어간다.
   function openProjectFile(path: string, line?: number): void {
@@ -915,24 +1108,102 @@ function App(): React.ReactElement {
     if (project?.id === target.id) selectProject(null);
     await loadCore();
   }
+  const activeComputer = connectedComputers.find((node) => node.id === activeNodeId) ?? null;
+  const computerProjectGroups = useMemo<ComputerProjectGroup[]>(() => {
+    const localProjects = activeNodeId === null ? projects : localProjectsSnapshot.projects;
+    const localDefaultPath = activeNodeId === null ? defaultProjectPath : localProjectsSnapshot.defaultPath;
+    const groups: ComputerProjectGroup[] = [
+      { nodeId: null, name: "이 컴퓨터", defaultPath: localDefaultPath, projects: localProjects, online: true },
+    ];
+    for (const node of connectedComputers) {
+      if (activeNodeId === node.id) {
+        groups.push({ nodeId: node.id, name: node.name, defaultPath: defaultProjectPath, projects, online: true });
+      } else {
+        const cached = remoteProjectsByNode[node.id];
+        groups.push({ nodeId: node.id, name: node.name, defaultPath: cached?.defaultPath || "", projects: cached?.projects || [], online: cached?.online ?? true });
+      }
+    }
+    return groups;
+  }, [activeNodeId, projects, defaultProjectPath, localProjectsSnapshot, connectedComputers, remoteProjectsByNode]);
+  const workspaceKey = activeNodeId ?? "local";
   if (loading) return <div className="splash">web-agent-manager</div>;
   if (!user) return <Login onLogin={(data) => { setComposerDrafts({}); setCsrfToken(data.csrfToken); setUser(data.user); setTemporary(!!data.temporary); }} />;
   const testOnly = user.access_scope === "test_only";
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);
-  return <div className={`app-shell tab-${tab}`}><header><div className="brand"><span>W</span><div><b>web-agent-manager</b><small>Agent workspace</small></div></div><nav>{TABS.map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta"><span className="live"><i />{activeChats} 실행 중</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
-    <div className="project-bar"><span className="project-bar-label">작업 프로젝트</span><select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 없음</option>{projects.map((item) => <option value={item.id} key={item.id}>{item.name} · {shortProjectPath(item.path, defaultProjectPath)}</option>)}</select>{!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}{project && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="목록에서 프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}</div>
-    <AgentIntegrationNotice user={user} />
+  return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div><nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta"><span className="live"><i />{activeChats} 실행 중</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
+    {tab !== "computers" && <div className="project-bar">
+      {connectedComputers.length > 0 && <>
+        <span className="project-bar-label">컴퓨터</span>
+        <select
+          className="computer-select"
+          aria-label="작업 컴퓨터"
+          disabled={testOnly}
+          value={activeNodeId ?? ""}
+          onChange={(event) => selectComputer(event.target.value || null)}
+        >
+          <option value="">이 컴퓨터</option>
+          {connectedComputers.map((node) => (
+            <option key={node.id} value={node.id}>{node.name}{remoteProjectsByNode[node.id]?.online === false ? " (오프라인)" : ""}</option>
+          ))}
+        </select>
+      </>}
+      <span className="project-bar-label">작업 프로젝트</span>
+      {connectedComputers.length > 0
+        ? <select
+            aria-label="작업 프로젝트"
+            disabled={testOnly}
+            value={project ? `${activeNodeId ?? "local"}:${project.id}` : ""}
+            onChange={(event) => {
+              const raw = event.target.value;
+              if (!raw) { selectProject(null); return; }
+              const split = raw.lastIndexOf(":");
+              const targetKey = raw.slice(0, split);
+              const targetProjectId = Number(raw.slice(split + 1));
+              selectComputerProject(targetKey === "local" ? null : targetKey, targetProjectId);
+            }}
+          >
+            <option value="">프로젝트 없음</option>
+            {computerProjectGroups.map((group) => (
+              <optgroup key={group.nodeId ?? "local"} label={group.online ? group.name : `${group.name} (오프라인)`}>
+                {group.projects.map((item) => (
+                  <option value={`${group.nodeId ?? "local"}:${item.id}`} key={`${group.nodeId ?? "local"}:${item.id}`}>
+                    {item.name} · {shortProjectPath(item.path, group.defaultPath)}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 없음</option>{projects.map((item) => <option value={item.id} key={item.id}>{item.name} · {shortProjectPath(item.path, defaultProjectPath)}</option>)}</select>}
+      {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
+      {project && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
+      {activeComputer && <span className="remote-host-pill" title={activeComputer.base_url}>
+        <b>원격 · {activeComputer.name}</b>
+        <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>
+      </span>}
+    </div>}
+    <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
-    <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>{tab === "overview" && <Overview user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} providerCanaries={providerCanaries} providerUpdates={providerUpdates} providerRollouts={providerRollouts} providerRolloutConfigured={providerRolloutConfigured} accounts={accounts} usage={usage} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}{tab === "tasks" && <TaskBoardView user={user} onOpenChat={(id) => void openChatById(id)} />}{tab === "chat" && <ChatView user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} messages={messages} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChat={deleteChat} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} />}{tab === "files" && <FilesView project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}{tab === "instructions" && <InstructionsView project={project} chat={chat} />}{tab === "git" && <GitView project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}{tab === "schedules" && <SchedulesView user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}{tab === "experiments" && <ExperimentsView project={project} />}{tab === "tools" && <ToolsView project={project} />}{tab === "settings" && <SettingsView user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} />}</main>
-    <ProjectDialog open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
+    <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
+      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} accounts={accounts} usage={usage} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} messages={messages} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChat={deleteChat} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
+      {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
+      {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} />}
+      {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}
+      {tab === "schedules" && <SchedulesView key={`schedules:${workspaceKey}`} user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}
+      {tab === "tools" && <ToolsView key={`tools:${workspaceKey}`} project={project} />}
+      {tab === "settings" && <SettingsView user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
+    </main>
+    {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} /></main>}
+    {securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />}
+    <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
     {showMobileMore && <>
       <button type="button" className="mobile-more-backdrop" aria-label="더보기 닫기" onClick={() => dismissMobileMore()} />
       <section id="mobile-more-menu" className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="더보기">
         <div className="mobile-more-head"><div><strong>더보기</strong><small>관리 화면과 설정</small></div><button type="button" aria-label="더보기 닫기" onClick={() => dismissMobileMore()}><X size={20} /></button></div>
-        <div className="mobile-more-grid">{MOBILE_MORE_TABS.map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? "CLI 로그인 필요" : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
+        <div className="mobile-more-grid">{MOBILE_MORE_TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? "CLI 로그인 필요" : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
       </section>
     </>}
     {/* 모바일은 핵심 3개와 더보기만 고정한다. 나머지는 위 시트에서 같은 탭 상태로 이동한다. */}

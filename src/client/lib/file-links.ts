@@ -1,3 +1,5 @@
+import { resolveApiUrl } from "../api";
+
 // URL 조각과 에디터 줄 번호를 제거해 실제 파일 경로 후보로 정규화한다.
 function cleanLinkedPath(href: string): string {
   const withoutFragment = href.split("#", 1)[0].split("?", 1)[0];
@@ -41,10 +43,10 @@ export function projectFilePathFromHref(href: string | undefined, projectPath: s
 // 프로젝트 상대 파일 경로를 현재 채팅 작업공간의 inline 콘텐츠 API URL로 만든다.
 export function projectFileContentUrl(projectId: number, filePath: string, chatId?: number | null): string {
   const encodedPath = filePath.split("/").filter(Boolean).map(encodeURIComponent).join("/");
-  return `/api/projects/${projectId}/files/content/${encodedPath}${chatId ? `?chatId=${chatId}` : ""}`;
+  return resolveApiUrl(`/projects/${projectId}/files/content/${encodedPath}${chatId ? `?chatId=${chatId}` : ""}`);
 }
 
 // 프로젝트 상대 파일을 현재 채팅 작업공간에서 내려받는 attachment URL로 만든다.
 export function projectFileDownloadUrl(projectId: number, filePath: string, chatId?: number | null): string {
-  return `/api/projects/${projectId}/files/download?path=${encodeURIComponent(filePath)}${chatId ? `&chatId=${chatId}` : ""}`;
+  return resolveApiUrl(`/projects/${projectId}/files/download?path=${encodeURIComponent(filePath)}${chatId ? `&chatId=${chatId}` : ""}`);
 }

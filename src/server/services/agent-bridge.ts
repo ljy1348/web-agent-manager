@@ -4,11 +4,13 @@ import net from "node:net";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
-import type { HistoryMessage, HistorySession, ProviderAdapter } from "../providers/provider";
+import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
-import { omitFixtureGroundTruth, omitFixtureListGroundTruth } from "../../shared/experiments";
+import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
+import { assertProviderEnabled } from "./provider-preferences";
+import { isNamedPipe } from "../core/agent-socket";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 200;
@@ -24,25 +26,23 @@ export interface AgentBridgeRequest {
   params?: Record<string, unknown>;
 }
 
+// 위임 결과의 메시지 하나가 가질 수 있는 최대 글자 수. 넘는 부분은 잘라내고 몇 자를 줄였는지 남긴다.
+const RESULT_MESSAGE_MAX_CHARS = 2_000;
+
+// 위임 결과용으로 메시지 내용을 줄인다. 원본 기록은 바꾸지 않는다.
+function compactResultMessage(message: HistoryMessage): HistoryMessage {
+  if (message.content.length <= RESULT_MESSAGE_MAX_CHARS) return message;
+  const omitted = message.content.length - RESULT_MESSAGE_MAX_CHARS;
+  return { ...message, content: `${message.content.slice(0, RESULT_MESSAGE_MAX_CHARS)}\n…(${omitted.toLocaleString("en-US")}자 생략)` };
+}
+
 interface AgentBridgeDependencies {
   database: AppDatabase;
   adapters: ProviderAdapter[];
   historyCache: HistoryCache;
-  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop">>;
-  // 실험실을 에이전트에게 노출한다. 주입하지 않으면 experiment.* 메서드는 사용할 수 없다.
-  experiments?: {
-    repository: {
-      listFixtures(): unknown;
-      createFixture(input: unknown): { id: string };
-      listExperiments(projectId: number): unknown;
-      listRunPlans(experimentId: string): unknown;
-    };
-    summary(experimentId: string): unknown;
-    suiteSummary(suiteId: string): unknown;
-    cleanupWorkspaces(filter: { experimentId?: string; suiteId?: string }): Promise<unknown>;
-    startRunPlan(experimentId: string, input: Record<string, unknown>): unknown;
-    cancelRunPlan(planId: string): unknown;
-  };
+  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel">>;
+  // 공급자별 캐시된 모델·추론 강도 목록. 위임 모델 검증과 models.list에 쓴다(#169).
+  modelOptions?: (provider: Provider) => ModelOptions | null;
   socketPath: string;
 }
 
@@ -85,29 +85,18 @@ export class AgentBridge {
     this.adapterById = new Map(dependencies.adapters.map((adapter) => [adapter.id, adapter]));
   }
 
-  // 실험실이 붙어 있지 않은 배포에서 experiment.* 호출을 명확히 거부한다.
-  private requireExperiments(): NonNullable<AgentBridgeDependencies["experiments"]> {
-    const experiments = this.dependencies.experiments;
-    if (!experiments) throw new Error("이 서버에는 실험실이 연결되어 있지 않습니다.");
-    return experiments;
-  }
-
   private requireString(value: unknown, label: string): string {
     if (typeof value !== "string" || !value.trim()) throw new Error(`${label}이 필요합니다.`);
     return value.trim();
   }
 
-  private requireNumber(value: unknown, label: string): number {
-    const parsed = Number(value);
-    if (!Number.isInteger(parsed) || parsed < 1) throw new Error(`${label}이 필요합니다.`);
-    return parsed;
-  }
-
   // 소유자 전용 권한의 Unix 소켓을 열고 오래된 소켓 파일을 정리한다.
   async start(): Promise<void> {
     const { socketPath } = this.dependencies;
-    fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
-    const existing = fs.lstatSync(socketPath, { throwIfNoEntry: false });
+    // Windows 이름 있는 파이프는 파일이 아니라 폴더 생성·기존 파일 정리·권한 변경을 하지 않는다.
+    const pipe = isNamedPipe(socketPath);
+    if (!pipe) fs.mkdirSync(path.dirname(socketPath), { recursive: true, mode: 0o700 });
+    const existing = pipe ? undefined : fs.lstatSync(socketPath, { throwIfNoEntry: false });
     if (existing) {
       if (!existing.isSocket()) throw new Error(`에이전트 브리지 경로에 소켓이 아닌 파일이 있습니다: ${socketPath}`);
       fs.unlinkSync(socketPath);
@@ -121,7 +110,7 @@ export class AgentBridge {
         resolve();
       });
     });
-    fs.chmodSync(socketPath, 0o600);
+    if (!pipe) fs.chmodSync(socketPath, 0o600);
     this.startDelegationSettler();
   }
 
@@ -214,26 +203,13 @@ export class AgentBridge {
       case "ping": return { ready: true };
       case "projects.list": return this.listProjects();
       case "chats.list": return this.listChats(params);
+      case "models.list": return this.listModels(params);
       case "context.get": return this.getContext(params);
       case "context.snapshot": return this.createSnapshot(params);
       case "delegation.send": return this.sendDelegation(params);
       case "delegation.send_wait": return this.sendDelegationAndWait(params);
       case "delegation.wait": return this.waitForDelegation(params);
       case "delegation.status": return this.getDelegation(params);
-      case "experiment.fixtures": return omitFixtureListGroundTruth(this.requireExperiments().repository.listFixtures());
-      case "experiment.fixture_create": return omitFixtureGroundTruth(this.requireExperiments().repository.createFixture(params.fixture ?? params));
-      case "experiment.list": return this.requireExperiments().repository.listExperiments(this.requireNumber(params.projectId, "projectId"));
-      case "experiment.summary": return this.requireExperiments().summary(this.requireString(params.experimentId, "experimentId"));
-      case "experiment.suite_summary": return this.requireExperiments().suiteSummary(this.requireString(params.suiteId, "suiteId"));
-      case "experiment.cleanup": return this.requireExperiments().cleanupWorkspaces({
-        experimentId: typeof params.experimentId === "string" ? params.experimentId : undefined,
-        suiteId: typeof params.suiteId === "string" ? params.suiteId : undefined,
-      });
-      case "experiment.plans": return this.requireExperiments().repository.listRunPlans(this.requireString(params.experimentId, "experimentId"));
-      case "experiment.plan_start": return this.requireExperiments().startRunPlan(this.requireString(params.experimentId, "experimentId"), {
-        stage: params.stage, repetitions: params.repetitions,
-      });
-      case "experiment.plan_cancel": return this.requireExperiments().cancelRunPlan(this.requireString(params.planId, "planId"));
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);
     }
   }
@@ -387,16 +363,44 @@ export class AgentBridge {
     return { snapshotId: id, expiresAt, context };
   }
 
-  // 대상 채팅이 없을 때 지정 프로젝트와 공급자로 새 위임 채팅 레코드를 만든다.
-  private createTargetChat(projectId: number, provider: Provider): BridgeChat {
+  // 공급자별로 위임에 지정할 수 있는 모델·추론 강도 목록을 돌려준다. 목록이 아직 없으면 그 사실을 알린다.
+  private listModels(params: Record<string, unknown>): unknown {
+    const providers = params.provider === undefined ? this.dependencies.adapters.map((adapter) => adapter.id) : [params.provider];
+    return {
+      providers: providers.map((provider) => {
+        if (!this.isSupportedProvider(provider)) throw new Error(`공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
+        const options = this.dependencies.modelOptions?.(provider) ?? null;
+        return {
+          provider,
+          available: !!options?.models.length,
+          currentModel: options?.currentModel ?? null,
+          currentEffort: options?.currentEffort ?? null,
+          // cliModel은 실제로 CLI에 넘어가는 모델 ID다(Claude는 id가 화면 선택용이라 다르다).
+          models: (options?.models ?? []).map((item) => ({ id: item.id, cliModel: item.resolvedModelId ?? item.id, label: item.label, description: item.description ?? null })),
+          efforts: (options?.efforts ?? []).map((item) => ({ id: item.id, label: item.label })),
+        };
+      }),
+    };
+  }
+
+  // 대상 채팅이 없을 때 지정 프로젝트와 공급자로 새 위임 채팅 레코드를 만든다. 모델을 지정하면 그 모델로 시작한다(#169).
+  private createTargetChat(projectId: number, provider: Provider, launchModel: LaunchModel | null = null): BridgeChat {
     const adapter = this.adapterById.get(provider);
     if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
+    // 관리자가 끈 공급자로는 위임 채팅을 새로 만들지 않는다(#194).
+    assertProviderEnabled(this.dependencies.database, provider, adapter.displayLabel);
     const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
     const created = this.dependencies.database.prepare(`
       INSERT INTO chats(project_id, provider, tmux_name, status, title, origin) VALUES (?, ?, ?, 'starting', ?, 'delegation')
     `).run(projectId, provider, placeholder, `새 ${adapter.displayLabel} 채팅`);
     const chatId = Number(created.lastInsertRowid);
     this.dependencies.database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(`web_agent_manager_chat_${chatId}`, chatId);
+    if (launchModel) {
+      if (!this.dependencies.sessions.setLaunchModel) throw new Error("이 서버는 위임 채팅의 모델 지정을 지원하지 않습니다.");
+      this.dependencies.sessions.setLaunchModel(chatId, launchModel);
+      // 표시용 값이자 Codex 앱 서버 경로의 모델 ID 출처다. 기록이 붙으면 실제 모델로 다시 갱신된다.
+      this.dependencies.database.prepare("UPDATE chats SET model = ? WHERE id = ?").run(launchModelLabel(launchModel), chatId);
+    }
     this.dependencies.sessions.start(chatId, false);
     return this.resolveChat({ chatId });
   }
@@ -416,15 +420,19 @@ export class AgentBridge {
 
     let target: BridgeChat;
     const targetChatId = Number(params.targetChatId);
+    const wantsModel = (params.model !== undefined && params.model !== null && params.model !== "") || (params.effort !== undefined && params.effort !== null && params.effort !== "");
     if (Number.isInteger(targetChatId) && targetChatId > 0) {
+      if (wantsModel) throw new Error("모델·추론 강도는 새 자식 채팅(createNew: true)을 만들 때만 지정할 수 있습니다. 기존 채팅은 그 채팅의 모델 그대로 받습니다.");
       target = this.resolveChat({ chatId: targetChatId });
     } else {
       const project = this.resolveProject(params);
       const provider = params.provider;
       if (!this.isSupportedProvider(provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 필요합니다.`);
       if (params.createNew === true) {
-        target = this.createTargetChat(project.id, provider);
+        const launchModel = resolveLaunchModel(provider, params.model, params.effort, this.dependencies.modelOptions?.(provider) ?? null);
+        target = this.createTargetChat(project.id, provider, launchModel);
       } else {
+        if (wantsModel) throw new Error("모델·추론 강도를 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`
           SELECT id, project_id, provider, provider_session_id, tmux_name, title, status, busy, history_file, updated_at
           FROM chats WHERE project_id = ? AND provider = ? ORDER BY updated_at DESC LIMIT 1
@@ -510,16 +518,22 @@ export class AgentBridge {
     const chat = this.resolveChat({ chatId: delegation.target_chat_id });
     const session = this.historySession(chat);
     const messages = session?.messages ?? [];
-    const added = messages.slice(Math.min(delegation.baseline_message_count, messages.length));
+    // 대화 압축(Grok compaction 등)으로 기록이 위임 시점보다 짧아지면 기준 위치 이후만 보면 프롬프트를 영영 못 찾는다
+    // (실사용: Grok이 답을 끝냈는데 완료를 못 알아채 유휴 정리로 실패). 그때는 전체 기록에서 찾는다.
+    const searchFrom = messages.length >= delegation.baseline_message_count ? delegation.baseline_message_count : 0;
+    const added = messages.slice(searchFrom);
     const expectedPrompt = (delegation.history_prompt ?? delegation.prompt).replace(/\r\n/g, "\n").trim();
-    const promptIndex = added.findIndex((message) => message.role === "user"
-      && message.content.replace(/\r\n/g, "\n").trim() === expectedPrompt);
+    let promptIndex = -1;
+    for (let index = added.length - 1; index >= 0; index -= 1) {
+      if (added[index].role === "user" && added[index].content.replace(/\r\n/g, "\n").trim() === expectedPrompt) { promptIndex = index; break; }
+    }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
     const response = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.content.trim());
     if (response && this.hasDelegationTurnEnded(delegationId, session, resultMessages)) {
       const result = {
         response: response.content,
-        messages: resultMessages.slice(-40),
+        // 도구 출력 전문까지 넣으면 결과가 수십만 자가 돼 MCP 응답 한도를 넘었다(실사용 31만 자). 최종 답변은 response에 그대로 있다.
+        messages: resultMessages.slice(-40).map(compactResultMessage),
         chat: { id: chat.id, provider: chat.provider, title: chat.title, status: chat.status, busy: Boolean(chat.busy) },
       };
       this.dependencies.database.prepare(`
@@ -643,6 +657,7 @@ export class AgentBridge {
     const server = this.server;
     this.server = undefined;
     if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (isNamedPipe(this.dependencies.socketPath)) return;
     const existing = fs.lstatSync(this.dependencies.socketPath, { throwIfNoEntry: false });
     if (existing?.isSocket()) fs.unlinkSync(this.dependencies.socketPath);
   }

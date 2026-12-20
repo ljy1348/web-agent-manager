@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -6,9 +7,16 @@ import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
 import { directSnapshot, normalizedPercent, normalizedResetAt, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
+import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, CodexResetCreditConsumeResult, CodexResetCredits } from "./codex-rate-limits";
+import { resolveExecutableCommand } from "../core/windows-command";
+import { findExecutable } from "../services/agent-integration";
 
-const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1&skip_spend=1";
+const CLAUDE_RESET_RATE_LIMITS_BASE = "https://api.anthropic.com/api/oauth/organizations";
 const CLAUDE_MODEL_SELECTOR_URL = "https://api.anthropic.com/api/model_selector/cc";
+// Claude OAuth usage의 초기화권(cedar_ember·juniper_tide) 블록은 공식 CLI User-Agent에서만
+// surface 제한 없이 응답한다(Claude Code 2.1.353 실측).
+const CLAUDE_OAUTH_USER_AGENT = "claude-cli/2.1.353 (external, cli)";
 const REQUEST_TIMEOUT_MS = 10_000;
 
 interface ClaudeUsageWindow {
@@ -24,16 +32,66 @@ interface ClaudeScopedLimit {
   scope?: { model?: { display_name?: unknown } | null } | null;
 }
 
+interface ClaudeCedarEmberGrant {
+  id?: unknown;
+  grant_id?: unknown;
+  kind?: unknown;
+  status?: unknown;
+  resets_left?: unknown;
+  resets_total?: unknown;
+  remaining?: unknown;
+  expires_at?: unknown;
+  valid_until?: unknown;
+  deadline?: unknown;
+  usable_now?: unknown;
+  use_requires_limit?: unknown;
+  cooldown_until?: unknown;
+}
+
+interface ClaudeCedarEmberPayload {
+  eligible?: unknown;
+  ineligible_reason?: unknown;
+  at_limit?: unknown;
+  exhausted?: unknown;
+  grants?: ClaudeCedarEmberGrant[] | null;
+  next_grant_id?: unknown;
+  resets_left_total?: unknown;
+  weekly_resets_at?: unknown;
+  cooldown_until?: unknown;
+  paused_held?: unknown;
+}
+
+interface ClaudeJuniperTidePayload {
+  eligible?: unknown;
+  ineligible_reason?: unknown;
+  in_experiment?: unknown;
+  available?: unknown;
+  next_available_at?: unknown;
+  weekly_resets_at?: unknown;
+  resets_per_week?: unknown;
+}
+
 interface ClaudeUsagePayload {
   five_hour?: ClaudeUsageWindow;
   seven_day?: ClaudeUsageWindow;
   limits?: ClaudeScopedLimit[] | null;
+  cedar_ember?: ClaudeCedarEmberPayload | null;
+  juniper_tide?: ClaudeJuniperTidePayload | null;
   [key: string]: unknown;
 }
 
 interface ClaudeCredentialFile {
-  claudeAiOauth?: { accessToken?: unknown };
+  claudeAiOauth?: { accessToken?: unknown; organizationUuid?: unknown };
 }
+
+interface ClaudeResetCreditSelection {
+  credits: CodexResetCredits;
+  grantId: string | null;
+  creditExpiresAtMs: number | null;
+  source: "cedar_ember" | "juniper_tide";
+}
+
+type ClaudeResetCreditFetcher = (url: string, init: RequestInit) => Promise<{ ok: boolean; status: number; json(): Promise<unknown> }>;
 
 interface ClaudeModelSelectorRow {
   id?: unknown;
@@ -84,6 +142,93 @@ function windowFromPayload(id: string, label: string, value: ClaudeUsageWindow |
   return { id, label, usedPercent, remainingPercent: 100 - usedPercent, resetAt: normalizedClaudeResetAt(value?.resets_at) };
 }
 
+function nonNegativeInt(value: unknown): number | null {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : null;
+}
+
+function claudeGrantRemaining(grant: ClaudeCedarEmberGrant): number {
+  const status = typeof grant.status === "string" ? grant.status.trim().toLowerCase() : "";
+  if (["used", "redeemed", "expired", "exhausted"].includes(status)) return 0;
+  return nonNegativeInt(grant.resets_left) ?? nonNegativeInt(grant.remaining) ?? 1;
+}
+
+function claudeGrantId(grant: ClaudeCedarEmberGrant): string | null {
+  const raw = typeof grant.id === "string" ? grant.id : typeof grant.grant_id === "string" ? grant.grant_id : "";
+  return raw.trim() || null;
+}
+
+function claudeGrantExpiresAt(grant: ClaudeCedarEmberGrant): string | null {
+  return normalizedResetAt(grant.valid_until ?? grant.expires_at ?? grant.deadline);
+}
+
+// Claude OAuth usage 응답의 cedar_ember(부여 초기화권)·juniper_tide(주 1회 5시간 초기화)에서
+// 잔여 수량, 가장 이른 만료 시각, 사용할 grant ID를 추출한다.
+export function selectClaudeResetCredit(
+  payload: ClaudeUsagePayload | null | undefined,
+  strategy: "first" | "earliestExpiry" = "first",
+): ClaudeResetCreditSelection | null {
+  if (!payload || typeof payload !== "object") return null;
+  const cedar = payload.cedar_ember && typeof payload.cedar_ember === "object" ? payload.cedar_ember : null;
+  const juniper = payload.juniper_tide && typeof payload.juniper_tide === "object" ? payload.juniper_tide : null;
+  const cedarUsable = !!cedar && cedar.ineligible_reason !== "surface";
+  const juniperUsable = !!juniper && juniper.ineligible_reason !== "surface";
+  if (!cedarUsable && !juniperUsable) return null;
+
+  if (cedarUsable && cedar) {
+    const rawGrants = Array.isArray(cedar.grants)
+      ? cedar.grants.filter((entry): entry is ClaudeCedarEmberGrant => !!entry && typeof entry === "object")
+      : [];
+    const activeGrants = rawGrants
+      .map((grant) => ({
+        id: claudeGrantId(grant),
+        remaining: claudeGrantRemaining(grant),
+        expiresAt: claudeGrantExpiresAt(grant),
+      }))
+      .filter((grant) => grant.remaining > 0);
+    const totalFromGrants = activeGrants.reduce((sum, grant) => sum + grant.remaining, 0);
+    const availableCount = nonNegativeInt(cedar.resets_left_total) ?? totalFromGrants;
+    const dated = activeGrants
+      .filter((grant): grant is { id: string | null; remaining: number; expiresAt: string } => !!grant.expiresAt)
+      .sort((a, b) => Date.parse(a.expiresAt) - Date.parse(b.expiresAt));
+    const earliestExpiresAt = dated[0]?.expiresAt ?? null;
+    if (availableCount > 0) {
+      const nextGrantId = typeof cedar.next_grant_id === "string" && cedar.next_grant_id.trim() ? cedar.next_grant_id.trim() : null;
+      const chosen = strategy === "earliestExpiry"
+        ? dated[0] ?? null
+        : (nextGrantId ? activeGrants.find((grant) => grant.id === nextGrantId) : undefined) ?? activeGrants[0] ?? null;
+      const grantId = chosen?.id ?? (strategy === "first" ? nextGrantId : null);
+      const chosenExpiry = chosen?.expiresAt ?? (strategy === "first" ? earliestExpiresAt : null);
+      return {
+        credits: { availableCount, expiresAt: earliestExpiresAt },
+        grantId,
+        creditExpiresAtMs: chosenExpiry ? Date.parse(chosenExpiry) : null,
+        source: "cedar_ember",
+      };
+    }
+  }
+
+  if (juniperUsable && juniper && juniper.available === true && juniper.eligible !== false) {
+    const expiresAt = normalizedResetAt(juniper.weekly_resets_at);
+    return {
+      credits: { availableCount: 1, expiresAt },
+      grantId: null,
+      creditExpiresAtMs: expiresAt ? Date.parse(expiresAt) : null,
+      source: "juniper_tide",
+    };
+  }
+
+  return {
+    credits: { availableCount: 0, expiresAt: null },
+    grantId: null,
+    creditExpiresAtMs: null,
+    source: "cedar_ember",
+  };
+}
+
+export function parseClaudeResetCredits(payload: ClaudeUsagePayload | null | undefined): CodexResetCredits | null {
+  return selectClaudeResetCredit(payload)?.credits ?? null;
+}
+
 export function parseClaudeOAuthUsage(payload: ClaudeUsagePayload): Partial<UsageRecord> {
   const windows: UsageWindow[] = [];
   const session = windowFromPayload("session", "Current session", payload.five_hour);
@@ -116,25 +261,57 @@ export function parseClaudeOAuthUsage(payload: ClaudeUsagePayload): Partial<Usag
 
   if (!windows.length) throw new Error("Claude OAuth usage response did not include usage windows");
   const primary = windows.find((window) => window.id === "session") ?? windows[0];
+  const rateLimitResetCredits = parseClaudeResetCredits(payload);
   return {
     provider: "claude",
     summary: windows.map((window) => `${window.label}: ${window.usedPercent}% used`).join("\n"),
     used_percent: primary.usedPercent,
     remaining_percent: primary.remainingPercent,
     reset_at: primary.resetAt,
-    details_json: JSON.stringify({ windows, activity: [], source: "oauth" }),
+    details_json: JSON.stringify({
+      windows,
+      activity: [],
+      source: "oauth",
+      ...(rateLimitResetCredits ? { rateLimitResetCredits } : {}),
+    }),
     data_status: "fresh",
     error_code: null,
   };
 }
 
-async function readClaudeAccessToken(environment: Record<string, string>): Promise<string> {
+async function readClaudeOAuthCredentials(environment: Record<string, string>): Promise<{ token: string; organizationUuid: string | null }> {
   const configDir = environment.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
   const raw = await fs.readFile(path.join(configDir, ".credentials.json"), "utf8");
   const parsed = JSON.parse(raw) as ClaudeCredentialFile;
   const token = parsed.claudeAiOauth?.accessToken;
   if (typeof token !== "string" || !token.trim()) throw new Error("Claude OAuth access token is unavailable");
-  return token;
+  let organizationUuid = typeof parsed.claudeAiOauth?.organizationUuid === "string" && parsed.claudeAiOauth.organizationUuid.trim()
+    ? parsed.claudeAiOauth.organizationUuid.trim()
+    : null;
+  if (!organizationUuid) {
+    const configPath = environment.CLAUDE_CONFIG_DIR ? path.join(configDir, ".claude.json") : path.join(os.homedir(), ".claude.json");
+    const claudeJson = await optionalJson(configPath);
+    const oauthAccount = claudeJson.oauthAccount && typeof claudeJson.oauthAccount === "object"
+      ? claudeJson.oauthAccount as Record<string, unknown>
+      : null;
+    if (typeof oauthAccount?.organizationUuid === "string" && oauthAccount.organizationUuid.trim()) {
+      organizationUuid = oauthAccount.organizationUuid.trim();
+    }
+  }
+  return { token, organizationUuid };
+}
+
+async function readClaudeAccessToken(environment: Record<string, string>): Promise<string> {
+  return (await readClaudeOAuthCredentials(environment)).token;
+}
+
+function claudeOAuthHeaders(token: string, jsonBody = false): Record<string, string> {
+  return {
+    Authorization: `Bearer ${token}`,
+    "anthropic-beta": "oauth-2025-04-20",
+    "User-Agent": CLAUDE_OAUTH_USER_AGENT,
+    ...(jsonBody ? { "Content-Type": "application/json" } : {}),
+  };
 }
 
 export async function collectClaudeUsage(context: UsageCollectorContext): Promise<UsageCollection> {
@@ -142,16 +319,70 @@ export async function collectClaudeUsage(context: UsageCollectorContext): Promis
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
   const response = await fetch(CLAUDE_USAGE_URL, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      "anthropic-beta": "oauth-2025-04-20",
-      "User-Agent": "claude-code/2.1.0",
-    },
+    headers: claudeOAuthHeaders(token),
     signal,
   });
   if (!response.ok) throw new Error(`Claude OAuth usage request failed (HTTP ${response.status})`);
   const record = parseClaudeOAuthUsage(await response.json() as ClaudeUsagePayload);
   return { record, snapshot: directSnapshot("claude-oauth", record) };
+}
+
+function parseClaudeConsumeOutcome(ok: boolean, body: unknown): CodexResetCreditConsumeOutcome | null {
+  const record = body && typeof body === "object" ? body as Record<string, unknown> : null;
+  const errorRecord = record?.error && typeof record.error === "object" ? record.error as Record<string, unknown> : null;
+  const raw = String(record?.outcome ?? record?.status ?? record?.code ?? record?.reason ?? errorRecord?.type ?? errorRecord?.message ?? "").toLowerCase();
+  if (raw.includes("already_redeemed") || raw.includes("already_used") || raw.includes("already redeemed")) return "alreadyRedeemed";
+  if (raw.includes("not_at_limit") || raw.includes("not_at_wall") || raw.includes("use_requires_limit") || raw.includes("nothing_to_reset")) return "nothingToReset";
+  if (raw.includes("no_grant") || raw.includes("unknown_grant") || raw.includes("no_credit")) return "noCredit";
+  if (ok) return "reset";
+  return null;
+}
+
+// Claude OAuth 사용량 API를 실시간 확인한 뒤 공식 reset_rate_limits 경로로 초기화권 하나를 사용한다.
+export async function consumeClaudeResetCredit(
+  environment: Record<string, string>,
+  fetcher?: ClaudeResetCreditFetcher,
+  options: CodexResetCreditConsumeOptions = {},
+): Promise<CodexResetCreditConsumeResult> {
+  const { token, organizationUuid } = await readClaudeOAuthCredentials(environment);
+  const request: ClaudeResetCreditFetcher = fetcher ?? ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
+  const readUsage = async (): Promise<ClaudeUsagePayload | null> => {
+    try {
+      const response = await request(CLAUDE_USAGE_URL, { method: "GET", headers: claudeOAuthHeaders(token) });
+      if (!response.ok) return null;
+      return await response.json() as ClaudeUsagePayload;
+    } catch {
+      return null;
+    }
+  };
+  const beforePayload = await readUsage();
+  const selection = selectClaudeResetCredit(beforePayload, options.expiringBefore ? "earliestExpiry" : "first");
+  if (!selection) throw new Error("Claude 초기화권 정보를 확인할 수 없습니다.");
+  if (selection.credits.availableCount < 1) throw new Error("사용 가능한 Claude 초기화권이 없습니다.");
+  if (options.expiringBefore && (selection.creditExpiresAtMs === null || selection.creditExpiresAtMs > options.expiringBefore.getTime())) {
+    throw new Error("곧 만료되는 Claude 초기화권이 없습니다.");
+  }
+  if (!organizationUuid) throw new Error("Claude OAuth 조직 정보를 확인할 수 없어 초기화권을 사용할 수 없습니다.");
+  if (selection.source === "cedar_ember" && !selection.grantId) {
+    throw new Error("사용할 Claude 초기화권 ID를 확인할 수 없습니다.");
+  }
+  const body: Record<string, unknown> = { request_id: randomUUID() };
+  if (selection.grantId) body.grant_id = selection.grantId;
+  let outcome: CodexResetCreditConsumeOutcome | null = null;
+  try {
+    const response = await request(
+      `${CLAUDE_RESET_RATE_LIMITS_BASE}/${encodeURIComponent(organizationUuid)}/reset_rate_limits`,
+      { method: "POST", headers: claudeOAuthHeaders(token, true), body: JSON.stringify(body) },
+    );
+    const parsedBody = await response.json().catch(() => null);
+    outcome = parseClaudeConsumeOutcome(response.ok, parsedBody);
+  } catch {
+    outcome = null;
+  }
+  const after = parseClaudeResetCredits(await readUsage());
+  if (!outcome && after && after.availableCount < selection.credits.availableCount) outcome = "reset";
+  if (!outcome) throw new Error("Claude 초기화권 사용 결과를 확인할 수 없습니다.");
+  return { outcome, before: selection.credits, after };
 }
 
 async function optionalJson(file: string): Promise<Record<string, unknown>> {
@@ -286,7 +517,15 @@ export function parseClaudeModelSelector(payload: ClaudeModelSelectorPayload, se
 
 function readClaudeCliVersion(command: string, signal?: AbortSignal): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile(command, ["--version"], { encoding: "utf8", maxBuffer: 64 * 1024, timeout: REQUEST_TIMEOUT_MS, signal }, (error, stdout) => {
+    const resolved = resolveExecutableCommand(command, ["--version"], findExecutable);
+    execFile(resolved.command, resolved.args, {
+      encoding: "utf8",
+      maxBuffer: 64 * 1024,
+      timeout: REQUEST_TIMEOUT_MS,
+      windowsVerbatimArguments: resolved.verbatim,
+      windowsHide: true,
+      signal,
+    }, (error, stdout) => {
       if (error) reject(new Error(`Claude version check failed: ${error.message}`));
       else {
         const version = stdout.match(/\d+(?:\.\d+)+/)?.[0];

@@ -70,13 +70,30 @@ export function formatUsageResetAt(value: unknown, now: Date = new Date()): stri
   return `${pad(kst.getUTCMonth() + 1)}월 ${pad(kst.getUTCDate())}일 ${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())}`;
 }
 
-// 공급자 사용 구간 JSON을 안전하게 배열로 변환한다.
+// 공급자 사용 구간 JSON을 안전하게 배열로 변환하고, 공급자 간 주간 → 5시간 순서로 맞춘다.
 export function usageWindows(record: Json): Json[] {
   try {
-    return JSON.parse(record.details_json || "{}").windows || [];
+    return weeklyBeforeFiveHour(JSON.parse(record.details_json || "{}").windows || []);
   } catch {
     return [];
   }
+}
+
+// 창 ID 앞부분(예: "gemini-5h"의 "gemini")이 모델 묶음이다. Claude "session"·"weekly_all"과 Codex 창은 묶음이 비어 있다.
+const FIVE_HOUR_WINDOW_ID = /^(?:(.+)[-_])?(?:five_hour|5h|session)$/;
+const WEEKLY_WINDOW_ID = /^(?:(.+?)[-_])?weekly(?:[-_].*)?$/;
+
+// 바로 붙은 같은 묶음의 "5시간 → 주간" 쌍만 뒤집는다. 묶음 간 순서와 뒤따르는 모델별 주간 창(Claude)의 위치는 유지한다.
+function weeklyBeforeFiveHour(windows: Json[]): Json[] {
+  const ordered = [...windows];
+  for (let index = 0; index < ordered.length - 1; index += 1) {
+    const fiveHour = String(ordered[index]?.id ?? "").match(FIVE_HOUR_WINDOW_ID);
+    const weekly = String(ordered[index + 1]?.id ?? "").match(WEEKLY_WINDOW_ID);
+    if (!fiveHour || !weekly || (fiveHour[1] ?? "") !== (weekly[1] ?? "")) continue;
+    [ordered[index], ordered[index + 1]] = [ordered[index + 1], ordered[index]];
+    index += 1;
+  }
+  return ordered;
 }
 
 // Codex 사용량 상세에서 초기화권 요약을 안전하게 꺼낸다.

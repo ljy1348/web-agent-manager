@@ -1,13 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
-import { extractContent, fallbackId } from "./history-utils";
-import { stripAnsi } from "../core/security";
+import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
+import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { USAGE_KEEPALIVE_PROMPT } from "../../shared/usage-keepalive";
 import { collectClaudeModelOptions, collectClaudeUsage } from "./claude-usage-collector";
+import { formatClaudeModelId } from "../../shared/model-label";
 
 // Claude API 프로토콜은 도구 실행 결과를 "user" 역할 턴으로 되돌려주므로,
 // 사람이 입력한 메시지와 구분하기 위해 tool_result만 담긴 턴인지 확인한다.
@@ -66,11 +68,6 @@ function isTaskNotification(content: string): boolean {
   return TASK_NOTIFICATION_PATTERN.test(content);
 }
 
-// JSONL의 원본 모델 id("claude-sonnet-5")를 기존 배너 표시 형식("Sonnet 5")과 맞춘다.
-function formatModelId(id: string): string {
-  return id.replace(/^claude-/, "").split("-").map((part) => /^\d+$/.test(part) ? part : part.charAt(0).toUpperCase() + part.slice(1)).join(" ");
-}
-
 // Claude assistant 레코드의 API usage를 채팅 공통 토큰 수치로 변환한다.
 function parseClaudeTokenUsage(value: unknown): HistoryTokenUsage | undefined {
   if (!value || typeof value !== "object") return undefined;
@@ -85,14 +82,31 @@ function parseClaudeTokenUsage(value: unknown): HistoryTokenUsage | undefined {
   return { inputTokens, cachedInputTokens: 0, cacheCreationInputTokens, cacheReadInputTokens, outputTokens, reasoningOutputTokens: 0, totalTokens };
 }
 
+// Opus 5.5는 도구 사이의 공개 진행 설명을 thinking 블록에 반환한다. 이 모델의 thinking 문자열은
+// 표시용 요약이며 내부 추론은 signature에 담긴다. CLI가 이미 기록한 표시 문자열만 보존한다.
+// https://platform.claude.com/docs/en/models/opus-5-5/migration-guide
+// 다른 모델의 thinking 처리와 공통 파서(Codex·Grok)는 기존대로 유지한다.
+function extractClaudeContent(value: unknown, model: unknown): string {
+  if (model !== "claude-opus-5-5" || !Array.isArray(value)) return extractContent(value);
+  return extractContent(value.map((item) => {
+    if (!item || typeof item !== "object") return item;
+    const block = item as Record<string, unknown>;
+    if (block.type !== "thinking") return item;
+    return typeof block.thinking === "string" && block.thinking.trim()
+      ? { type: "text", text: block.thinking }
+      : null;
+  }));
+}
+
 // Claude JSONL 레코드에서 대화 메시지를 공통 형태로 변환한다.
 function parseClaudeMessage(record: Record<string, unknown>, line: string): HistoryMessage | null {
   const type = String(record.type ?? "");
   if (!['user', 'assistant', 'system'].includes(type)) return null;
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : {};
   const rawContent = message.content ?? record.content;
-  const content = extractContent(rawContent);
+  const content = type === "assistant" ? extractClaudeContent(rawContent, message.model) : extractContent(rawContent);
   if (!content) return null;
+  const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
   const isToolResult = type === "user" && isToolResultOnly(rawContent);
   const isTaskNotif = type === "user" && !isToolResult && isTaskNotification(content);
   const isLocalCmd = type === "user" && !isToolResult && !isTaskNotif && isLocalCommand(content);
@@ -107,14 +121,15 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   const stopReason = typeof message.stop_reason === "string" ? message.stop_reason : "";
   const hasToolUse = type === "assistant" && hasToolUseBlock(rawContent);
   const isToolCallStep = type === "assistant" && (stopReason === "tool_use" || hasToolUse);
-  const isTurnEndStep = type === "assistant" && stopReason === "end_turn" && !hasToolUse;
+  const isTurnEndStep = type === "assistant" && stopReason === "end_turn" && !hasToolUse && !isProgressUpdate;
   return {
     id: String(record.uuid ?? record.messageId ?? message.id ?? fallbackId(line)),
     role,
-    kind: isToolResult ? "tool_result" : isTaskNotif ? "task_notification" : isLocalCmd ? "local_command" : isCompactSummary ? "compact_summary" : isToolCallStep ? "tool_call" : isTurnEndStep ? "turn_end" : String(record.subtype ?? "text"),
+    kind: isToolResult ? "tool_result" : isTaskNotif ? "task_notification" : isLocalCmd ? "local_command" : isCompactSummary ? "compact_summary" : isProgressUpdate ? "progress_update" : isToolCallStep ? "tool_call" : isTurnEndStep ? "turn_end" : String(record.subtype ?? "text"),
     content,
     createdAt: String(record.timestamp ?? new Date().toISOString()),
-    tokenUsage: type === "assistant" ? parseClaudeTokenUsage(message.usage) : undefined,
+    // 분리 기록된 진행 블록은 같은 API 응답의 본문·도구 레코드와 usage를 공유하므로 중복 집계하지 않는다.
+    tokenUsage: type === "assistant" && !isProgressUpdate ? parseClaudeTokenUsage(message.usage) : undefined,
   };
 }
 
@@ -124,18 +139,33 @@ interface ClaudeHistoryState {
   model: string | null;
   aiTitle: string | null;
   messages: HistoryMessage[];
+  tokenEvents: HistoryTokenEvent[];
 }
+
+// CLI가 API 호출 없이 만든 가짜 assistant 메시지의 모델 값. 세션·토큰 모델로 쓰지 않는다(#134).
+const SYNTHETIC_MODEL = "<synthetic>";
 
 // Claude JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyClaudeHistoryRecord(state: ClaudeHistoryState, record: Record<string, unknown>, line: string): void {
   state.sessionId = String(record.sessionId ?? state.sessionId);
-  state.cwd = String(record.cwd ?? state.cwd);
+  state.cwd = stripWindowsVerbatimPrefix(String(record.cwd ?? state.cwd));
   const messageObject = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : null;
-  const modelId = record.type === "assistant" && messageObject && typeof messageObject.model === "string" ? messageObject.model : null;
-  if (modelId) state.model = formatModelId(modelId);
+  const rawModelId = record.type === "assistant" && messageObject && typeof messageObject.model === "string" ? messageObject.model : null;
+  const modelId = rawModelId && rawModelId !== SYNTHETIC_MODEL ? rawModelId : null;
+  if (modelId) state.model = formatClaudeModelId(modelId);
+  // CLI는 API 응답 하나를 블록마다 여러 줄로 나눠 같은 usage를 붙인다. 줄이 아니라 API 응답 id로 한 번만 센다(#134).
+  const usage = record.type === "assistant" ? parseClaudeTokenUsage(messageObject?.usage) : undefined;
+  let usageAlreadyCounted = false;
+  if (usage && typeof record.timestamp === "string") {
+    const responseId = typeof messageObject?.id === "string" && messageObject.id ? messageObject.id : String(record.uuid ?? fallbackId(line));
+    usageAlreadyCounted = state.tokenEvents.slice(-50).some((event) => event.key === `claude:${responseId}`);
+    upsertTokenEvent(state.tokenEvents, { ...usage, key: `claude:${responseId}`, occurredAt: record.timestamp, model: modelId ? formatClaudeModelId(modelId) : null });
+  }
   if (typeof record.aiTitle === "string" && record.aiTitle.trim()) state.aiTitle = record.aiTitle.trim();
   const message = parseClaudeMessage(record, line);
-  if (message) state.messages.push(message);
+  if (message) state.messages.push({ ...message, tokenUsage: undefined });
+  // 화면에는 턴 전체 사용량을 최신 답변에 표시한다. 같은 API 응답의 분할 레코드는 다시 더하지 않는다.
+  if (usage && record.type === "assistant") attachTurnTokenUsage(state.messages, usageAlreadyCounted ? null : usage);
 }
 
 // Claude Code는 실행(했던) 세션마다 ~/.claude/sessions/<pid>.json에 표시 이름을 남긴다 — claude --resume
@@ -146,8 +176,18 @@ function applyClaudeHistoryRecord(state: ClaudeHistoryState, record: Record<stri
 // nameSource:"derived"는 사람이 지은 이름이 아니라 "작업디렉터리명-무작위2자"(예: myagent-50) 형태의
 // 자동 기본값이다 — 실제로 /rename을 실행하면 이 필드 자체가 사라지는 것으로 확인됐다(2026-07-11).
 // 폴더명 반복 표시가 지저분하다는 피드백으로, 자동 기본값은 여기서 걸러내고 진짜 /rename된 것만 쓴다.
-function readClaudeSessionDisplayNames(): Map<string, string> {
-  const dir = path.join(os.homedir(), ".claude", "sessions");
+// JSONL 파일 위치(<configDir>/projects/<slug>/<id>.jsonl)에서 소속 Claude 설정 디렉터리를 추론한다.
+export function claudeConfigDirForHistoryFile(file: string): string {
+  const projectsDir = path.dirname(path.dirname(file));
+  if (path.basename(projectsDir).toLowerCase() === "projects") {
+    return path.dirname(projectsDir);
+  }
+  return process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
+}
+
+export function readClaudeSessionDisplayNames(configDir?: string): Map<string, string> {
+  const base = configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
+  const dir = path.join(base, "sessions");
   const latest = new Map<string, number>();
   const result = new Map<string, string>();
   let files: string[];
@@ -189,6 +229,7 @@ function parseClaudeHistory(file: string): HistorySession | null {
     model: null,
     aiTitle: null,
     messages: [],
+    tokenEvents: [],
   };
   for (const line of lines) {
     try {
@@ -205,7 +246,7 @@ function parseClaudeHistory(file: string): HistorySession | null {
   // 직접 바꾼 값이든)을 최우선으로 쓴다 — 사람이 실제 CLI에서 보는 것과 web-agent-manager 화면을 일치시키는 게
   // 목적이라, 대화 내용 기반 요약일 뿐인 aiTitle보다 이 값을 우선한다. 이 이름이 아직 없는 세션(방금
   // 시작해 프로세스 레지스트리 파일이 없거나 유실된 경우)만 aiTitle로, 그마저 없으면 원래 제목을 쓴다.
-  const displayTitle = readClaudeSessionDisplayNames().get(state.sessionId) ?? state.aiTitle;
+  const displayTitle = readClaudeSessionDisplayNames(claudeConfigDirForHistoryFile(file)).get(state.sessionId) ?? state.aiTitle;
   return {
     provider: "claude",
     sessionId: state.sessionId,
@@ -217,6 +258,7 @@ function parseClaudeHistory(file: string): HistorySession | null {
     messages: state.messages,
     model: state.model,
     displayTitle,
+    tokenEvents: state.tokenEvents,
   };
 }
 
@@ -228,13 +270,14 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     model: previous.model ?? null,
     aiTitle: null,
     messages: [...previous.messages],
+    tokenEvents: [...(previous.tokenEvents ?? [])],
   };
   try {
     for (const line of lines) applyClaudeHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
   } catch {
     return undefined;
   }
-  const renamedTitle = readClaudeSessionDisplayNames().get(state.sessionId);
+  const renamedTitle = readClaudeSessionDisplayNames(claudeConfigDirForHistoryFile(file)).get(state.sessionId);
   return {
     ...previous,
     sessionId: state.sessionId,
@@ -243,6 +286,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     messages: state.messages,
     model: state.model,
     displayTitle: renamedTitle ?? state.aiTitle ?? previous.displayTitle ?? null,
+    tokenEvents: state.tokenEvents,
   };
 }
 
@@ -359,6 +403,17 @@ function isClaudePromptLine(line: string): boolean {
     || /^[›❯>]\s*$/.test(normalized)
     || /^[›❯>]\s+Try\s+"/i.test(normalized)
     || isClaudeSuggestedPromptLine(line);
+}
+
+// Claude 작업 폴더 신뢰 2지선다("Yes, I trust this folder")가 지금 화면 맨 아래에 떠 있으면 그 선택지 줄 번호를 돌려준다.
+// 공통 푸터가 마지막 줄 근처에 있고 그 바로 위에 선택지가 있어야 해서, 대화·도구 출력에 같은 문구가 섞여도 오탐하지 않는다.
+function claudeWorkspaceTrustPromptIndex(lines: string[]): number {
+  const footerIndex = lastMatchIndex(lines, /^\s*Enter to confirm\s*·\s*Esc to cancel\s*$/i);
+  if (footerIndex < 0 || footerIndex < lines.length - 3) return -1;
+  const yesIndex = lastMatchIndex(lines, /^\s*[›❯>]?\s*Yes, I trust this folder\s*$/i);
+  if (yesIndex < 0 || yesIndex > footerIndex || footerIndex - yesIndex > 4) return -1;
+  const head = lines.slice(Math.max(0, yesIndex - 14), yesIndex).join("\n");
+  return /Quick safety check|trust this folder|Accessing workspace/i.test(head) ? yesIndex : -1;
 }
 
 // ANSI 스타일을 보존한 채 tmux 화면 끝의 빈 행만 제거한다.
@@ -632,7 +687,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // Claude JSONL의 stop_reason=end_turn assistant만 실제 완료로 보아 중간 조각 알림을 막는다.
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
     const markBusy = context.newMessages.some((message) => message.role === "user" && message.kind !== "tool_result")
-      || context.newMessages.some((message) => message.role === "assistant" && message.kind === "tool_call");
+      || context.newMessages.some((message) => message.role === "assistant" && (message.kind === "tool_call" || message.kind === "progress_update"));
     const notifyCompletion = context.newMessages.some((message) => message.role === "assistant" && message.kind === "turn_end");
     const lastTurnEnded = context.last?.role === "assistant" && context.last.kind === "turn_end";
     return { markBusy, clearBusy: notifyCompletion || lastTurnEnded || context.isTurnEnd, notifyCompletion };
@@ -750,6 +805,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     })());
     const confirmIndex = lastMatchIndex(lines, /^\s*Enter y\/n:\s*$/i);
     if (confirmIndex >= 0 && staleIndex < confirmIndex) return { requestType: "confirm_yn", summary: tailText.trim() };
+    // 최신 Claude(2.1.28x)의 작업 폴더 신뢰 확인은 "Enter y/n:" 대신 번호 없는 2지선다다. 기본 커서가
+    // "No, exit"라 이 화면에 메시지를 보내며 Enter를 치면 Claude가 그대로 종료됐다(실측, 오류 없이 조용히 실패).
+    // Codex와 같은 trust_directory로 감지해 승인 카드를 띄운다. 선택지와 공통 푸터가 화면 맨 아래에 있을 때만 본다.
+    if (claudeWorkspaceTrustPromptIndex(lines) >= 0) return { requestType: "trust_directory", summary: tailText.trim() };
     const resumeFooterIndex = Math.max(lastMatchIndex(lines, /Enter selection \[1-3\]/i), lastMatchIndex(lines, /Enter to confirm\s*·\s*Esc to cancel/i));
     if (resumeFooterIndex >= 0 && staleIndex < resumeFooterIndex && /Resume from summary/i.test(tailText)) {
       return { requestType: "resume_session_prompt", summary: tailText.trim() };
@@ -768,7 +827,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     // Required:" 헤더를 같이 요구해 구분한다.
     const permissionFooterIndex = lastMatchIndex(lines, /Enter selection \[1-3\], or Escape to cancel:/i);
     if (permissionFooterIndex >= 0 && staleIndex < permissionFooterIndex && /Permission Required:/i.test(tailText)) {
-      return { requestType: "generic_permission_prompt", summary: tailText.trim() };
+      // 훅을 거치지 않은 권한 메뉴도 1번이 일회 허용일 때만 자동으로 선택한다.
+      const executionPermission = /Permission Required:\s*(?:Bash|PowerShell|Edit|Write|Read|WebFetch|WebSearch|MCP|mcp__\S+)\b/i.test(tailText)
+        && !/(?:AskUserQuestion|ExitPlanMode|EnterPlanMode|request_user_dialog|elicitation)/i.test(tailText)
+        && /^\s*[›❯>]?\s*1[.)]\s+(?:Yes|Allow)(?:,? (?:just )?(?:once|this time))?\s*$/im.test(tailText)
+        && /^\s*[›❯>]?\s*[23][.)]\s+(?:No|Deny)\b/im.test(tailText);
+      return { requestType: "generic_permission_prompt", summary: tailText.trim(), executionPermission };
     }
     // 최신 Claude는 예전 전용 푸터 "Enter selection [1-2]"를 없애고 여러 메뉴가 공유하는
     // "Enter to confirm · Esc to cancel"만 표시한다. 공통 푸터 단독 판정은 오탐 위험이 있으므로 제목과
@@ -800,6 +864,17 @@ export class ClaudeAdapter implements ProviderAdapter {
   // y/n 확인 화면은 실제 문자 그대로 y/n을 보낸다(Esc는 답하지 않고 화면만 취소해 세션이 계속
   // 막힌 채로 남으므로 여기선 쓰지 않는다). 그 외 유형은 accept 계열을 1번으로 보수적으로 처리하고
   // 거부·취소는 Esc로 메뉴를 닫는다.
+  // 작업 폴더 신뢰 2지선다는 번호를 받지 않고 기본 커서가 "No, exit"라, 승인은 커서를 Yes로 내린 뒤 Enter를 보낸다.
+  // 커서가 이미 Yes에 있으면 Enter만 보낸다. 다른 요청은 화면과 무관한 고정 매핑(approvalInput)을 쓴다.
+  resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
+    if (requestType !== "trust_directory") return this.approvalInput(decision, requestType);
+    if (decision === "decline" || decision === "cancel") return "\u001b";
+    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    const yesIndex = claudeWorkspaceTrustPromptIndex(lines);
+    if (yesIndex < 0) return null;
+    return /^\s*[›❯>]/.test(lines[yesIndex]) ? "\r" : "\u001b[B\r";
+  }
+
   approvalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string): string {
     if (requestType === "confirm_yn") return decision === "decline" || decision === "cancel" ? "n\r" : "y\r";
     // 세션 재개 3지선다는 Esc로 취소할 수 없는 화면이라, "거부"도 실제 3번(다시 안 물어봄) 선택으로 보낸다.

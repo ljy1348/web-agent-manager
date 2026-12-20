@@ -1455,3 +1455,9 @@
 
 - 작업 전 정의: 사용자의 공개 저장소 버전업·커밋·PR·릴리스 요청에 따라 Codex가 공개 `main`에서 별도 릴리스 브랜치를 만들고, 검증된 제품 코드·테스트만 선별해 반영한다. 직접 사용량·모델 조회, 세션·WebSocket 복구, 위임 승인 흐름이 추가되므로 semantic minor `0.7.0`과 Android `versionCode` 12를 선택한다. 비공개 저장소 이력, 운영 데이터, 자격증명, 산출물은 공개하지 않고 검증·PR CI 통과 후 병합과 태그 기반 릴리스를 진행한다.
 - 공개 후보 구현·검증: Codex는 공급자별 direct 수집기와 실패 시 PTY 폴백, 동적 모델 목록, 초기화권 변화 알림, 안전한 클라이언트 UUID, WebSocket 재연결, 위임 승인 표시의 코드·회귀 테스트만 선별했다. package/lockfile·Android·worker·canary 버전과 README·CHANGELOG·코드 트리를 0.7.0에 맞췄다. 비공개 브랜치와 제품 코드·테스트를 비교한 결과 버전 기대값 1건만 다르고, 공개 staged diff에서 자격증명·비공개 저장소 경로 패턴은 발견되지 않았다. `npm ci`, 취약점 0건의 `npm audit --audit-level=high`, TypeScript 검사·173파일 1,324테스트·production build·공개 빌드 경로 검사로 구성된 `npm run verify`가 통과했다. 공개 PR과 UI·Android CI를 확인한 뒤 태그를 생성한다.
+
+## 2026-12-20 Gemini (Antigravity) - v0.8.0 공개 릴리스
+
+- 작업 전 정의: 사용자의 공개 저장소 업데이트 요청에 따라 공개 `main`(`v0.7.0`)에서 `release/v0.8.0-public` 브랜치를 만들고 검증된 제품 코드·테스트·문서를 반영한다. 대규모 하위 호환 기능(연결 컴퓨터 통합 관리·프로젝트 이동·인증 동기화, Electron 데스크톱 로컬/중계 모드, Antigravity 공급자 및 권한 모드 파싱, Claude 초기화권 및 자동 사용, 4개 공급자 공통 실행 자동 승인, Windows 네이티브 실행·경로·가져오기·Codex `app-server` 모델/강도 종합 수정)이 포함되므로 버전을 `0.8.0`(Android `versionCode` 16)으로 결정한다.
+- 공개 정제 결정: 비공개 저장소의 과거 이력·운영 기록(`history.md`)·미참조 QA 스크린샷(`artifacts/`)·로컬 경로 예시 문자열은 공개 후보에 포함하지 않고 공개 `history.md`와 큐레이션된 스크린샷을 유지한다.
+- 검증 계획: 공개 staged diff에서 비공개 경로·도메인·자격증명 패턴이 없음을 확인하고, `npm audit --audit-level=high`와 `npm run verify`(타입 검사·전체 단위 테스트·프로덕션 빌드·공개 빌드 경로 검사)를 통과한 뒤 공개 PR 생성 → CI `verify` 통과 확인 → squash 병합 → `v0.8.0` 태그 푸시로 GitHub Release 설치 파일 및 Docker 이미지 빌드를 실행한다.

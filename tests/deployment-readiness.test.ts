@@ -36,13 +36,13 @@ describe("배포 재시작 preflight", () => {
   it("busy chat·진행 원장과 미적용 schema를 구분해 재시작을 차단한다", () => {
     const { database, projectId } = fixture();
     const chatId = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, title, status, busy) VALUES (?, 'codex', 'busy-chat', 'busy', 'running', 1)").run(projectId).lastInsertRowid);
-    database.prepare("INSERT INTO agent_tasks(id, chat_id, project_id, state) VALUES ('task-1', ?, ?, 'verifying')").run(chatId, projectId);
+    database.prepare("INSERT INTO agent_tasks(id, chat_id, project_id, state) VALUES ('task-1', ?, ?, 'running')").run(chatId, projectId);
     database.prepare("INSERT INTO prompt_commands(id, chat_id, task_id, source, idempotency_key, request_fingerprint, content_hash, content_length, state) VALUES ('command-1', ?, 'task-1', 'web', 'key-1', 'fingerprint-1', 'hash-1', 1, 'dispatching')").run(chatId);
     database.prepare("DROP TABLE provider_shadow_turn_scans").run();
     const report = inspectDeploymentReadiness(database, { buildAvailable: false });
     expect(report.workloadSafeForRestart).toBe(false);
     expect(report.backupRequired).toBe(true);
-    expect(report.blockers).toEqual(expect.arrayContaining(["production_build_missing", "busyOrTransitioningChats", "verifyingTasks", "inFlightPromptCommands"]));
+    expect(report.blockers).toEqual(expect.arrayContaining(["production_build_missing", "busyOrTransitioningChats", "inFlightPromptCommands"]));
     expect(report.database).toMatchObject({ integrity: "ok", migrationRequired: true, missingTables: ["provider_shadow_turn_scans"] });
     database.close();
   });

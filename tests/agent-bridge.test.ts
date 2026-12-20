@@ -343,6 +343,62 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  // 사용자가 정한 모델로 토론을 맡기려 했지만 위임 도구에 모델 옵션이 없어 기본 모델로만 시작했다(#169).
+  it("새 자식 채팅은 목록에 있는 모델·추론 강도로 시작하고, 없는 모델과 기존 채팅 지정은 거부한다", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-data-");
+    const projectPath = createRoot("web-agent-manager-bridge-project-");
+    const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(projectPath);
+    database.prepare(`
+      INSERT INTO chats(id, project_id, provider, tmux_name, status, title)
+      VALUES (1, 1, 'claude', 'web_agent_manager_chat_1', 'running', '부모 작업'), (2, 1, 'codex', 'web_agent_manager_chat_2', 'running', '기존 Codex')
+    `).run();
+    const launches: Array<{ chatId: number; model: string; effort: string | null }> = [];
+    const started: number[] = [];
+    const codexOptions = {
+      provider: "codex" as const, currentModel: "gpt-6-astra", currentEffort: "xhigh",
+      models: [{ index: 1, id: "gpt-6.1-sol", label: "gpt-6.1-sol" }, { index: 2, id: "gpt-6-astra", label: "gpt-6-astra" }],
+      efforts: [{ index: 1, id: "high", label: "High" }, { index: 2, id: "xhigh", label: "Extra high" }],
+    };
+    const bridge = new AgentBridge({
+      database,
+      adapters: [{ id: "codex", displayLabel: "Codex" }, { id: "claude", displayLabel: "Claude" }] as unknown as ProviderAdapter[],
+      historyCache: {} as HistoryCache,
+      sessions: {
+        start: (chatId: number) => { started.push(chatId); },
+        sendPrompt: async () => undefined,
+        setLaunchModel: (chatId: number, launch: { model: string; effort: string | null }) => { launches.push({ chatId, ...launch }); },
+      } as unknown as Pick<SessionManager, "start" | "sendPrompt" | "setLaunchModel">,
+      modelOptions: (provider) => provider === "codex" ? codexOptions : null,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+
+    const listed = await bridge.execute({ method: "models.list", params: { provider: "codex" } }) as { providers: Array<{ models: Array<{ id: string }>; currentModel: string }> };
+    expect(listed.providers[0].models.map((item) => item.id)).toEqual(["gpt-6.1-sol", "gpt-6-astra"]);
+    expect(listed.providers[0].currentModel).toBe("gpt-6-astra");
+
+    const result = await bridge.execute({ method: "delegation.send", params: {
+      sourceChatId: 1, projectId: 1, provider: "codex", createNew: true, model: "gpt-6.1-sol", effort: "high",
+      prompt: "이직 계획을 토론하세요.", idempotencyKey: "debate-sol",
+    } }) as { delegation: { target_chat_id: number } };
+    const child = result.delegation.target_chat_id;
+    expect(launches).toEqual([{ chatId: child, model: "gpt-6.1-sol", effort: "high" }]);
+    expect(started).toEqual([child]);
+    expect((database.prepare("SELECT model FROM chats WHERE id = ?").get(child) as { model: string }).model).toBe("gpt-6.1-sol high");
+
+    await expect(bridge.execute({ method: "delegation.send", params: {
+      projectId: 1, provider: "codex", createNew: true, model: "gpt-5.6-sol", prompt: "x", idempotencyKey: "bad-model",
+    } })).rejects.toThrow(/쓸 수 없는 모델.*gpt-6\.1-sol, gpt-6-astra/);
+    await expect(bridge.execute({ method: "delegation.send", params: {
+      targetChatId: 2, model: "gpt-6.1-sol", prompt: "x", idempotencyKey: "existing-model",
+    } })).rejects.toThrow(/새 자식 채팅/);
+    await expect(bridge.execute({ method: "delegation.send", params: {
+      projectId: 1, provider: "codex", createNew: true, effort: "high", prompt: "x", idempotencyKey: "effort-only",
+    } })).rejects.toThrow(/모델\(model\)과 함께/);
+    expect(launches).toHaveLength(1);
+    database.close();
+  });
+
   it("Grok 채팅에도 위임하고 등록되지 않은 공급자는 거부한다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-grok-data-");
     const projectPath = createRoot("web-agent-manager-bridge-grok-project-");
@@ -517,6 +573,48 @@ describe("로컬 에이전트 브리지", () => {
       .get("premature-idle-result") as { result_json: string | null; completed_at: string | null };
     expect(stored.result_json).toBeNull();
     expect(stored.completed_at).toBeNull();
+    database.close();
+  });
+
+  // Grok 대화 압축으로 기록이 위임 시점보다 짧아져 프롬프트를 못 찾고, 도구 출력 전문이 결과에 들어가 31만 자가 됐다(실사용).
+  it("대화 압축으로 기록이 줄어도 위임 결과를 찾고, 결과 메시지는 길이를 제한한다", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-compaction-data-");
+    const projectPath = createRoot("web-agent-manager-bridge-compaction-project-");
+    const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(projectPath);
+    database.prepare(`
+      INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy)
+      VALUES (1, 1, 'claude', 'web_agent_manager_chat_1', 'running', '부모', 'claude.jsonl', 0),
+             (2, 1, 'grok', 'web_agent_manager_chat_2', 'running', '자식', 'grok.jsonl', 0)
+    `).run();
+    let messages: Array<{ id: string; role: "user" | "assistant" | "tool"; kind: string; content: string; createdAt: string }> =
+      Array.from({ length: 10 }, (_, index) => ({ id: `old-${index}`, role: index % 2 ? "assistant" as const : "user" as const, kind: "text", content: `예전 대화 ${index}`, createdAt: "2026-10-05T07:00:00.000Z" }));
+    let turnEndedAt: string | null = "2026-10-05T07:00:30.000Z";
+    const bridge = new AgentBridge({
+      database,
+      adapters: [{ id: "claude", displayLabel: "Claude" }, { id: "grok", displayLabel: "Grok" }] as unknown as ProviderAdapter[],
+      historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache,
+      sessions: {
+        start: () => undefined,
+        sendPrompt: async (_chatId: number, text: string) => {
+          // 전달 직후 압축이 일어나 앞선 대화가 요약 하나로 줄어든다.
+          messages = [
+            { id: "summary", role: "user", kind: "text", content: "이전 대화 요약", createdAt: "2026-10-05T07:24:52.000Z" },
+            { id: "prompt", role: "user", kind: "text", content: text, createdAt: "2026-10-05T07:24:52.000Z" },
+            { id: "tool", role: "tool", kind: "tool_result", content: "x".repeat(30_000), createdAt: "2026-10-05T07:25:00.000Z" },
+            { id: "final", role: "assistant", kind: "text", content: "검토 결과: 합의 가능합니다.", createdAt: "2026-10-05T07:33:10.000Z" },
+          ];
+          turnEndedAt = "2026-10-05T07:33:11.000Z";
+        },
+      } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.", idempotencyKey: "compaction" } }) as { delegation: { id: string } };
+    const done = await bridge.execute({ method: "delegation.wait", params: { delegationId: sent.delegation.id, timeoutSeconds: 2 } }) as { result: { response: string; messages: Array<{ content: string }> } };
+    expect(done.result.response).toBe("검토 결과: 합의 가능합니다.");
+    const tool = done.result.messages.find((message) => message.content.startsWith("xxx"))!;
+    expect(tool.content.length).toBeLessThan(2_100);
+    expect(tool.content).toContain("28,000자 생략");
     database.close();
   });
 
@@ -1254,6 +1352,13 @@ describe("에이전트 스킬 설치", () => {
       path.join(projectPath, ".agents", "skills", "myagent-session-context"),
       "dir",
     );
+    // 제거된 실험실 스킬(#206)의 이 저장소 원본을 가리키던 링크도 정리한다.
+    fs.mkdirSync(path.join(projectPath, ".claude", "skills"), { recursive: true });
+    fs.symlinkSync(
+      path.join(rootDir, "skills", "web-agent-manager-experiment"),
+      path.join(projectPath, ".claude", "skills", "web-agent-manager-experiment"),
+      "dir",
+    );
     fs.mkdirSync(path.join(projectPath, ".claude", "skills", "web-agent-manager-delegate"), { recursive: true });
     fs.writeFileSync(path.join(projectPath, ".claude", "skills", "web-agent-manager-delegate", "SKILL.md"), "사용자 파일");
 
@@ -1266,6 +1371,7 @@ describe("에이전트 스킬 설치", () => {
       fs.realpathSync(path.join(rootDir, "skills", "web-agent-manager-session-context")),
     );
     expect(fs.lstatSync(path.join(projectPath, ".agents", "skills", "myagent-session-context"), { throwIfNoEntry: false })).toBeUndefined();
+    expect(fs.lstatSync(path.join(projectPath, ".claude", "skills", "web-agent-manager-experiment"), { throwIfNoEntry: false })).toBeUndefined();
     expect(fs.readFileSync(path.join(projectPath, ".claude", "skills", "web-agent-manager-delegate", "SKILL.md"), "utf8")).toBe("사용자 파일");
   });
 

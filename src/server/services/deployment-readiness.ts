@@ -44,14 +44,7 @@ export function inspectDeploymentReadiness(database: AppDatabase, options: Deplo
   const integrity = quickCheck.length === 1 && Object.values(quickCheck[0] ?? {})[0] === "ok" ? "ok" : "failed";
   const work = {
     busyOrTransitioningChats: count(database, "chats", "SELECT COUNT(*) AS count FROM chats WHERE busy = 1 OR status IN (?, ?, ?)", ["starting", "resuming", "stopping"]),
-    verifyingTasks: count(database, "agent_tasks", "SELECT COUNT(*) AS count FROM agent_tasks WHERE state = ?", ["verifying"]),
     inFlightPromptCommands: count(database, "prompt_commands", "SELECT COUNT(*) AS count FROM prompt_commands WHERE state IN (?, ?)", ["received", "dispatching"]),
-    activeExperiments: count(database, "experiment_runs", "SELECT COUNT(*) AS count FROM experiment_runs WHERE status IN (?, ?)", ["preparing", "running"]),
-    activeVerifications: count(database, "verification_runs", "SELECT COUNT(*) AS count FROM verification_runs WHERE state IN (?, ?)", ["pending", "running"]),
-    activeCanaries: count(database, "provider_canary_runs", "SELECT COUNT(*) AS count FROM provider_canary_runs WHERE state IN (?, ?)", ["pending", "running"]),
-    activeProviderUpdates: count(database, "provider_update_runs", "SELECT COUNT(*) AS count FROM provider_update_runs WHERE state IN (?, ?, ?)", ["pending", "updating", "rolling_back"]),
-    activeProviderRollouts: count(database, "provider_rollout_runs", "SELECT COUNT(*) AS count FROM provider_rollout_runs WHERE state = ?", ["active"]),
-    activeRemoteDispatches: count(database, "remote_worker_dispatches", "SELECT COUNT(*) AS count FROM remote_worker_dispatches WHERE state = ?", ["dispatching"]),
     activeStructuredDeliveries: count(database, "codex_structured_delivery_receipts", "SELECT COUNT(*) AS count FROM codex_structured_delivery_receipts WHERE state IN (?, ?)", ["dispatching", "accepted"]),
   };
   const blockers = [

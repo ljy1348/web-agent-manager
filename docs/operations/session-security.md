@@ -6,7 +6,7 @@ WAM의 비밀번호 로그인 제한은 원문 IP와 아이디를 저장하지 �
 
 설정의 `로그인 보안` 카드에서 최근 활성 세션을 확인한다. 현재 세션은 목록의 맨 위에 고정되며 최대 100개를 표시한다. `다른 세션 로그아웃`은 현재 세션을 보존하고 같은 계정의 나머지 세션을 즉시 삭제한다. 비밀번호 변경은 현재 비밀번호를 다시 확인하고 성공하면 새 비밀번호를 scrypt로 저장한 뒤 현재 세션을 포함한 모든 세션을 삭제하므로 다시 로그인해야 한다.
 
-일회용 임시 로그인은 세션 목록만 볼 수 있고 세션 폐기와 비밀번호 변경을 수행할 수 없다. `test_only` 자격증명은 자기 계정의 세션·비밀번호만 관리할 수 있으며, 이 동작은 canary·verification 외 운영 기능 권한을 추가하지 않는다.
+일회용 임시 로그인은 세션 목록만 볼 수 있고 세션 폐기와 비밀번호 변경을 수행할 수 없다. `test_only` 자격증명은 자기 계정의 세션·비밀번호만 관리할 수 있으며, 이 동작은 운영 기능 권한을 추가하지 않는다.
 
 ## TOTP 2단계 인증
 
@@ -24,7 +24,7 @@ WebSocket은 메시지를 처리할 때마다 세션 행, 사용자 role·access
 
 절대 세션 TTL과 별도로 최근 HTTP 또는 WebSocket 활동이 `WEB_AGENT_MANAGER_SESSION_IDLE_MINUTES`(기본 720분)를 넘으면 인증에서 제외하고 세션 행을 정리한다. 허용 범위는 5~10,080분이다. WebSocket 활동은 idle 시간의 절반 또는 최대 5분 간격으로 DB에 반영해 쓰기 부하와 오탐을 함께 줄인다.
 
-새 비밀번호+MFA 로그인의 재인증은 `WEB_AGENT_MANAGER_REAUTH_WINDOW_MINUTES`(기본 15분, 1~60분) 동안 유효하다. 모바일 기기 서명과 일회용 임시 로그인은 이 창을 자동으로 열지 않는다. 창이 지난 뒤 모든 DELETE, 공급자 rollout/update/rollback, 프로세스 종료, CLI·agent account·MCP 변경, Git discard/push, PR close/merge를 실행하면 서버가 mutation handler 전에 `reauthRequired`로 거부한다. 설정의 `중요 작업 본인 확인`에서 현재 비밀번호와, MFA 사용 계정은 TOTP 또는 복구 코드를 입력한 뒤 원래 작업을 다시 실행한다.
+새 비밀번호+MFA 로그인의 재인증은 `WEB_AGENT_MANAGER_REAUTH_WINDOW_MINUTES`(기본 15분, 1~60분) 동안 유효하다. 모바일 기기 서명과 일회용 임시 로그인은 이 창을 자동으로 열지 않는다. 창이 지난 뒤 모든 DELETE, 공급자 CLI update(공급자 이름과 무관하게 `/providers/:provider/update` 전체), 프로세스 종료, CLI·agent account·MCP 변경, Git discard/push, PR close/merge를 실행하면 서버가 mutation handler 전에 `reauthRequired`로 거부한다. 설정의 `중요 작업 본인 확인`에서 현재 비밀번호와, MFA 사용 계정은 TOTP 또는 복구 코드를 입력한 뒤 원래 작업을 다시 실행한다.
 
 ## HTTPS·proxy 기동 진단
 
