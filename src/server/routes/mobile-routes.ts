@@ -25,13 +25,13 @@ export const WIDGET_WEEKLY_FALLBACK_THRESHOLD = 95;
 
 function isFiveHourWindow(window: ParsedUsageWindow): boolean {
   const id = window.id.toLowerCase();
-  if (["session", "primary", "five_hour", "5h"].includes(id)) return true;
-  return Boolean(window.label && /(5\s*h|5시간|current session)/i.test(window.label));
+  if (["session", "primary", "five_hour", "5h"].includes(id) || /(?:^|[-_])5h$/.test(id)) return true;
+  return Boolean(window.label && /(5[\s-]*(?:h|hour)|5시간|current session)/i.test(window.label));
 }
 
 function isWeeklyWindow(window: ParsedUsageWindow): boolean {
   const id = window.id.toLowerCase();
-  if (id === "weekly" || id.startsWith("weekly_") || id === "secondary") return true;
+  if (id === "weekly" || id.startsWith("weekly_") || /(?:^|[-_])weekly$/.test(id) || id === "secondary") return true;
   return Boolean(window.label && /(week|주간)/i.test(window.label));
 }
 

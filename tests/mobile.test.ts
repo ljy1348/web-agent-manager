@@ -136,6 +136,28 @@ describe("Android 모바일 API 데이터", () => {
       resetAt: null,
       resetIn: null,
     });
+
+    // Antigravity의 하이픈 포함 5시간 창(gemini-5h / Gemini 5-hour limit)도 주간 95% 미만일 때 5시간 우선으로 선택한다.
+    const agyUsage = [{
+      ...normalUsage[0],
+      provider: "antigravity" as const,
+      used_percent: 25,
+      remaining_percent: 75,
+      reset_at: fiveHourReset,
+      details_json: JSON.stringify({
+        windows: [
+          { id: "gemini-5h", label: "Gemini 5-hour limit", usedPercent: 25, remainingPercent: 75, resetAt: fiveHourReset },
+          { id: "gemini-weekly", label: "Gemini weekly limit", usedPercent: 60, remainingPercent: 40, resetAt: weeklyReset },
+        ],
+      }),
+    }] satisfies UsageRecord[];
+    const agySnapshot = buildMobileWidgetSnapshot(database, agyUsage, { latest: null, recent: [] }, [{ id: "antigravity", usageWindowId: "gemini-5h", usageWindowLabels: { "gemini-5h": "5시간", "gemini-weekly": "주간" } }], nowMs);
+    expect(agySnapshot.usage[0]).toMatchObject({
+      provider: "antigravity",
+      windowLabel: "5시간",
+      usedPercent: 25,
+      resetIn: "3h 35m",
+    });
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {
