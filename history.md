@@ -1471,3 +1471,8 @@
 
 - 작업 전 정의: 사용자 요청에 따라 (1) `AGENTS.md`에 개인·비공개 정보와 무관한 일반 이슈를 공개 저장소에도 함께 등록·관리하는 원칙을 추가하고 `.github/ISSUE_TEMPLATE/`을 마련한다. (2) Android 홈 위젯이 5시간 창을 우선 표시하되 주간 사용량 ≥ 95%이면 주간 창으로 전환하고 남은 초기화 시간(`3h 35m`, `2d 4h`)을 표시하도록 개선한다. (3) CI `tests/tmux-exact-session.test.ts` 경합 실패와 구 멀티 컴퓨터·초기화권 Playwright E2E 스펙 및 모바일 가로 넘침을 수정한다. GitHub Actions 사용량 절약을 위해 별도 릴리스 태그는 추후 릴리스 시 함께 묶는다.
 - 구현·검증: `mobile-routes.ts`·`WidgetSnapshot.java`·`UsageWidgetProvider.java`·레이아웃 XML, `AGENTS.md`·이슈 템플릿, `styles.css`, `tmux-exact-session.test.ts` 및 E2E 4개 스펙을 수정했다. `npm run verify`(165개 파일 1,280개 테스트, 프로덕션 빌드·공개 경로 검사)와 해당 Playwright E2E가 통과했다.
+
+## 2026-12-20 Gemini (Antigravity) - Android 위젯 비활성 공급자 숨김, 동적 슬롯 및 막대 제거
+
+- 작업 전 정의: 실제 기기 홈 화면 위젯에서 `Claude · 3h 35m`이 한 줄에 배치되어 `Claud...`·`Code...`로 잘리고, 설정에서 비활성화한 공급자(`grok`)가 `—` 카드로 계속 표시되는 문제를 수정한다. 사용자 피드백에 따라 위젯 카드 내부의 `ProgressBar`를 제거하고 `공급자명` → `사용률` → `남은 초기화 시간` 3단 구조로 정리한다.
+- 구현·검증: 서버 `buildMobileWidgetSnapshot`(`mobile-routes.ts`)에서 비활성 공급자를 제외하고 공급자 순서(`claude`·`codex`·`antigravity`·`grok`) 및 기본 계정(`is_default = 1`) 우선으로 정렬하도록 수정했다. Codex 리뷰(P2)를 반영해 다중 계정 환경에서도 4개 동적 카드 슬롯이 공급자별 대표 1행(`WidgetSnapshot.providerUsages`, 유효 사용률 우선)만 바인딩하도록 보강했다. Android 위젯 Java/XML을 최대 4개 동적 공급자 슬롯(`View.GONE` 숨김)과 초기화 시간 전용 줄 구조로 바꾸고 `ProgressBar`를 제거했다. `npm run verify`(타입 검사, 165개 테스트 파일, 프로덕션 빌드, 공개 경로 검사)와 Android `assembleDebug`·`lintDebug`·`apksigner verify` 검증을 통과했다. 별도 릴리스 태그는 추후 릴리스 시 함께 묶는다.

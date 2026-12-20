@@ -1,10 +1,11 @@
 package com.webagentmanager.android;
 
 import android.content.Intent;
+import android.view.View;
 import android.widget.RemoteViews;
 import android.widget.RemoteViewsService;
 
-// 1×1 위젯에서 서버가 준 공급자 카드를 스와이프할 수 있는 컬렉션을 제공한다.
+// 1×1 위젯에서 서버가 준 활성 공급자 카드를 스와이프할 수 있는 컬렉션을 제공한다.
 public final class WidgetStackService extends RemoteViewsService {
     // 런처가 요청한 StackView 데이터 팩토리를 생성한다.
     @Override
@@ -29,10 +30,15 @@ public final class WidgetStackService extends RemoteViewsService {
         @Override public RemoteViews getViewAt(int position) {
             RemoteViews views = new RemoteViews(getPackageName(), R.layout.widget_stack_item);
             WidgetSnapshot.Usage usage = snapshot == null || snapshot.usages == null || position < 0 || position >= snapshot.usages.length ? null : snapshot.usages[position];
-            views.setTextViewText(R.id.stack_provider, usage == null ? "" : usage.label);
+            views.setTextViewText(R.id.stack_provider, usage == null ? "" : usage.providerName);
             int percent = usage == null ? -1 : usage.usedPercent;
             views.setTextViewText(R.id.stack_value, UsageWidgetProvider.percentText(percent));
-            views.setProgressBar(R.id.stack_progress, 100, Math.max(0, percent), percent < 0);
+            if (usage != null && usage.subtitle != null && !usage.subtitle.isEmpty()) {
+                views.setTextViewText(R.id.stack_reset, usage.subtitle);
+                views.setViewVisibility(R.id.stack_reset, View.VISIBLE);
+            } else {
+                views.setViewVisibility(R.id.stack_reset, View.GONE);
+            }
             views.setOnClickFillInIntent(R.id.stack_item_root, new Intent());
             return views;
         }

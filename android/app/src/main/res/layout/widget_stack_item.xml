@@ -5,7 +5,7 @@
     android:layout_height="match_parent"
     android:gravity="center"
     android:orientation="vertical"
-    android:padding="3dp">
+    android:padding="4dp">
 
     <TextView
         android:id="@+id/stack_provider"
@@ -14,7 +14,7 @@
         android:ellipsize="end"
         android:maxLines="1"
         android:textColor="#FFB8FF63"
-        android:textSize="10sp"
+        android:textSize="11sp"
         android:textStyle="bold" />
 
     <TextView
@@ -25,11 +25,13 @@
         android:textSize="18sp"
         android:textStyle="bold" />
 
-    <ProgressBar
-        android:id="@+id/stack_progress"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="4dp"
-        android:indeterminateTint="#FF7C6FF2"
-        android:progressTint="#FF7C6FF2" />
+    <TextView
+        android:id="@+id/stack_reset"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="1dp"
+        android:ellipsize="end"
+        android:maxLines="1"
+        android:textColor="#FFCBD5E1"
+        android:textSize="10sp" />
 </LinearLayout>
