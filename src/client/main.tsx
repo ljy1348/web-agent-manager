@@ -855,12 +855,22 @@ function App(): React.ReactElement {
       const nextChatId = navigation.chatId;
       const selectionVersion = ++selectionVersionRef.current;
       chatListRequestRef.current += 1;
+      const wasFilesTab = tabRef.current === "files";
       tabRef.current = navigation.tab;
       setTab(navigation.tab);
       if (navigation.tab === "files" && navigation.projectId) {
-        const nextTarget = { projectId: navigation.projectId, path: navigation.filePath ?? "", requestId: Date.now() };
-        fileTargetRef.current = nextTarget;
-        setFileTarget(nextTarget);
+        const nextPath = navigation.filePath ?? "";
+        // 다이얼로그(예: ImageLightbox)만 history.back()으로 닫힌 경우 URL의 파일 경로가 바뀌지 않았으므로
+        // fileTarget을 재생성하지 않아 파일 탭의 현재 미리보기·전체화면 상태를 유지한다.
+        const sameFileTarget = !nodeChanged
+          && wasFilesTab
+          && fileTargetRef.current?.projectId === navigation.projectId
+          && fileTargetRef.current?.path === nextPath;
+        if (!sameFileTarget) {
+          const nextTarget = { projectId: navigation.projectId, path: nextPath, requestId: Date.now() };
+          fileTargetRef.current = nextTarget;
+          setFileTarget(nextTarget);
+        }
       } else {
         fileTargetRef.current = null;
         setFileTarget(null);

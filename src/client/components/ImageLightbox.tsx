@@ -278,7 +278,8 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
       if (pinchRef.current.distance > 0 && distance > 0) {
         const factor = distance / pinchRef.current.distance;
         const panDelta = { x: midX - pinchRef.current.midX, y: midY - pinchRef.current.midY };
-        const focal = focalFromClient(midX, midY);
+        // 이전 두 손가락 중점을 기준으로 확대하고 중점 이동량(panDelta)을 더해야 비대칭 핀치에서도 터치 지점이 미끄러지지 않는다.
+        const focal = focalFromClient(pinchRef.current.midX, pinchRef.current.midY);
         const size = stageSize();
         const base = currentImageBaseSize(size);
         setView((current) => zoomImageAroundPoint(current, current.scale * factor, focal, size, panDelta, base));

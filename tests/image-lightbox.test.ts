@@ -38,6 +38,11 @@ describe("모바일 이미지 확대·축소 뷰어(ImageLightbox)", () => {
     const panned = zoomImageAroundPoint(zoomed, 2, { x: 0, y: 0 }, stage, { x: 20, y: -10 });
     expect(panned).toEqual({ scale: 2, x: -30, y: 30 });
 
+    // 한 손가락(-50)을 고정하고 다른 손가락(+50 → +150)만 움직이는 비대칭 핀치:
+    // 이전 중점(0) 기준으로 2× 확대 + 중점 이동(+50) 시 고정 손가락(-50)은 그대로 -50에 유지된다.
+    const asymmetric = zoomImageAroundPoint({ scale: 1, x: 0, y: 0 }, 2, { x: 0, y: 0 }, stage, { x: 50, y: 0 });
+    expect(asymmetric).toEqual({ scale: 2, x: 50, y: 0 });
+
     const reset = zoomImageAroundPoint(panned, 0.8, { x: 100, y: 100 }, stage);
     expect(reset).toEqual({ scale: 1, x: 0, y: 0 });
   });
