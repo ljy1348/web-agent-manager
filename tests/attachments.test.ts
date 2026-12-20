@@ -233,5 +233,22 @@ describe("첨부 이미지 판정·URL", () => {
       onOpenProjectFile: () => undefined,
     }));
     expect(nestedHtml).toContain("/api/projects/7/chats/1332/artifacts/content?path=%2Ftmp%2Fclaude-0%2F-workspace-repo-subdir%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fshot.png");
+    // 이미지 세션 산출물 링크·인라인 코드는 채팅 내 인라인 썸네일 미리보기를 함께 렌더링한다.
+    expect(claudeHtml).toContain('class="project-file-ref project-file-ref-image"');
+    expect(claudeHtml).toContain('<img src="/api/projects/7/chats/1332/artifacts/content?path=%2Ftmp%2Fclaude-0%2F-home-testuser-web-agent-manager%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fui-check%2Fr1-list.png" alt="r1-list.png"');
+  });
+
+  it("프로젝트 이미지 경로 인라인 코드·링크도 인라인 썸네일 미리보기를 렌더링하고 중첩 이미지 링크는 중복 생성하지 않는다", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "결과: `artifacts/ui-check.png`\n\n[![중첩](artifacts/nested.png)](artifacts/nested.png)",
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      chatId: 19,
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(html).toContain('<img src="/api/projects/7/files/content/artifacts/ui-check.png?chatId=19" alt="ui-check.png"');
+    // 중첩 이미지 링크 [![중첩](img)](img)는 <img>를 한 번만 렌더링하고 <a> 안에 <button>을 중첩하지 않는다.
+    expect(html.match(/artifacts\/nested\.png/g)?.length).toBe(2); // href 1회 + img src 1회
+    expect(html).not.toContain("<a href=\"artifacts/nested.png\" class=\"project-file-link\"><button");
   });
 });

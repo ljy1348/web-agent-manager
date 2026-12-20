@@ -167,13 +167,15 @@ function substituteAttachments(content: string, projectId?: number, projectPath?
 // 가상 스크롤 목록에서 화면 밖으로 나가 언마운트됐다가 다시 마운트되면(예: 새 메시지가 계속 쌓여 자동
 // 스크롤이 반복될 때) 컴포넌트 state로만 "실패했음"을 기억해선 매번 초기화돼 다시 흔들린다 — 로딩·
 // 성공·실패 어떤 상태든 바깥 박스 크기 자체가 절대 안 바뀌게 만들어 이 문제를 구조적으로 없앴다.
-function AttachmentImage({ src, alt, projectFile, onOpenProjectFile }: { src: string; alt?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
+function AttachmentImage({ src, alt, projectFile, onOpenProjectFile, openInNewTab = false }: { src: string; alt?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void; openInNewTab?: boolean }): React.ReactElement {
+  const insideLink = useContext(InsideLinkContext);
   const [failed, setFailed] = useState(false);
   if (failed) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}</span>;
+  if (insideLink) return <span className="attachment-thumb-box"><img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} /></span>;
   if (onOpenProjectFile && projectFile) return <button type="button" className="attachment-thumb-box attachment-thumb-link" onClick={() => onOpenProjectFile(projectFile)}>
     <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
   </button>;
-  return <a className="attachment-thumb-box attachment-thumb-link" href={src}><img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} /></a>;
+  return <a className="attachment-thumb-box attachment-thumb-link" href={src} {...(openInNewTab ? { target: "_blank", rel: "noreferrer" } : {})}><img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} /></a>;
 }
 
 // 응답 속 명령·코드를 드래그 없이 옮기도록 코드 블록 오른쪽 위에 복사 버튼을 둔다(#101). 모바일은
@@ -213,13 +215,45 @@ function plainTextChildren(children: React.ReactNode): string | null {
   return null;
 }
 
-// 프로젝트 파일 링크와 바이너리·설치 파일용 즉시 다운로드 버튼을 함께 렌더링한다.
-function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenProjectFile, children }: { href: string; projectFile: string; line?: number; projectId?: number; chatId?: number | null; onOpenProjectFile: (path: string, line?: number) => void; children: React.ReactNode }): React.ReactElement {
+interface HastLikeNode {
+  type?: string;
+  tagName?: string;
+  children?: HastLikeNode[];
+}
+
+// 링크 자식에 이미 <img>가 포함돼 있는지 확인해 인라인 미리보기 중복 생성을 막는다.
+function hasHastImageChild(node: HastLikeNode | undefined): boolean {
+  if (!node?.children) return false;
+  return node.children.some((child) => (child.type === "element" && child.tagName === "img") || hasHastImageChild(child));
+}
+
+// 파일 경로에서 표시용 파일명만 뽑는다.
+function fileBasename(filePath: string): string {
+  const normalized = filePath.replaceAll("\\", "/");
+  return normalized.slice(normalized.lastIndexOf("/") + 1) || filePath;
+}
+
+// 프로젝트 파일 링크와 바이너리·설치 파일용 즉시 다운로드 버튼, 이미지 인라인 미리보기를 렌더링한다.
+function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenProjectFile, hasNestedImage = false, children }: { href: string; projectFile: string; line?: number; projectId?: number; chatId?: number | null; onOpenProjectFile: (path: string, line?: number) => void; hasNestedImage?: boolean; children: React.ReactNode }): React.ReactElement {
   const downloadUrl = projectId ? projectFileDownloadUrl(projectId, projectFile, chatId) : null;
   const safeHref = FILE_SCHEME.test(href) ? (downloadUrl ?? "#") : href;
   const anchor = <a href={safeHref} className="project-file-link" onClick={(event) => { event.preventDefault(); onOpenProjectFile(projectFile, line); }}>
     <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
   </a>;
+  if (projectId && isImagePath(projectFile) && !hasNestedImage) {
+    return <span className="project-file-ref project-file-ref-image">
+      <span className="project-file-ref-row">
+        {anchor}
+        {downloadUrl && <a href={downloadUrl} className="project-file-download-link" title="파일 다운로드" download>다운로드</a>}
+      </span>
+      <AttachmentImage
+        src={projectFileContentUrl(projectId, projectFile, chatId)}
+        alt={fileBasename(projectFile)}
+        projectFile={projectFile}
+        onOpenProjectFile={onOpenProjectFile}
+      />
+    </span>;
+  }
   if (downloadUrl && isDirectDownloadFile(projectFile)) {
     return <span className="project-file-ref">
       {anchor}
@@ -230,10 +264,21 @@ function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenP
 }
 
 // 허용된 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain)의 미리보기/다운로드 링크를 렌더링한다.
-function SessionArtifactAnchor({ artifactPath, projectId, chatId, children }: { artifactPath: string; projectId: number; chatId: number; children: React.ReactNode }): React.ReactElement {
+function SessionArtifactAnchor({ artifactPath, projectId, chatId, hasNestedImage = false, children }: { artifactPath: string; projectId: number; chatId: number; hasNestedImage?: boolean; children: React.ReactNode }): React.ReactElement {
   const inlineUrl = sessionArtifactUrl(projectId, chatId, artifactPath, false);
   const downloadUrl = sessionArtifactUrl(projectId, chatId, artifactPath, true);
   const image = isImagePath(artifactPath);
+  if (image && !hasNestedImage) {
+    return <span className="project-file-ref project-file-ref-image">
+      <span className="project-file-ref-row">
+        <a href={inlineUrl} target="_blank" rel="noreferrer" className="project-file-link" title="새 탭에서 이미지 보기">
+          <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+        </a>
+        <a href={downloadUrl} className="project-file-download-link" title="산출물 다운로드" download>다운로드</a>
+      </span>
+      <AttachmentImage src={inlineUrl} alt={fileBasename(artifactPath)} openInNewTab />
+    </span>;
+  }
   return <span className="project-file-ref">
     {image
       ? <a href={inlineUrl} target="_blank" rel="noreferrer" className="project-file-link" title="새 탭에서 이미지 보기">
@@ -343,12 +388,13 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
           }
           return <AttachmentImage src={source} alt={alt} projectFile={null} onOpenProjectFile={onOpenProjectFile} />;
         },
-        a: ({ href, children }) => {
+        a: ({ node, href, children }) => {
           const chatMatch = href ? href.match(CHAT_LINK) : null;
           if (chatMatch && onOpenChat) {
             const targetChatId = Number(chatMatch[1]);
             return <a href={href} className="project-file-link" onClick={(event) => { event.preventDefault(); onOpenChat(targetChatId); }}><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
           }
+          const nestedImage = hasHastImageChild(node as HastLikeNode | undefined);
           const projectFile = href && isAttachmentUrl(href, projectId) ? null : resolveMessageProjectFile(href, projectPath, workspacePath, linkBasePath);
           if (projectFile !== null && onOpenProjectFile) {
             return <ProjectFileAnchor
@@ -358,13 +404,14 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
               projectId={projectId}
               chatId={chatId}
               onOpenProjectFile={onOpenProjectFile}
+              hasNestedImage={nestedImage}
             >
               {children}
             </ProjectFileAnchor>;
           }
           const artifactPath = hasArtifactAccess && href && !isAttachmentUrl(href, projectId) ? sessionArtifactPathFromHref(href, artifactContext) : null;
           if (artifactPath && projectId && chatId) {
-            return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId}>
+            return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId} hasNestedImage={nestedImage}>
               {children}
             </SessionArtifactAnchor>;
           }

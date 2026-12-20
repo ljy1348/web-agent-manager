@@ -1486,3 +1486,8 @@
 
 - 작업 전 정의: `/tmp` 전역 개방 없이 각 채팅 세션의 전용 외부 산출물 폴더(Claude `scratchpad`, Antigravity `brain/<conversationId>`)만 관리자 전용·읽기 전용 화이트리스트로 미리보기 및 다운로드할 수 있도록 지원한다.
 - 구현·검증: 서버 `session-artifacts.ts`와 `GET /api/projects/:id/chats/:chatId/artifacts/content`를 추가해 DB의 `provider`·`provider_session_id`·프로젝트 슬러그 기준 허용 루트만 검증하고, `realpath` symlink 탈출 차단·숨김/자격증명 경로 거부·검증된 이미지 외 `attachment` 강제를 적용했다. 클라이언트 `file-links.ts`·`attachments.tsx`·`ChatView.tsx`에서 현재 세션의 산출물 경로(마크다운·이미지·인라인 코드·평문)를 전용 읽기/다운로드 링크로 연결했다. Codex 리뷰(P1)를 반영해 허용 루트 등록 시 신뢰 기준 디렉터리 아래 모든 중간·말단 세그먼트를 `lstatSync`로 검증하여 `scratchpad`·세션 디렉터리 자체가 심볼릭 링크로 탈출하는 우회를 차단하고 재현 테스트를 추가했으며, 2차 리뷰(P2 2건)를 반영해 클라이언트 매처와 평문 추출이 커스텀 `TMPDIR` 및 Windows 드라이브의 Claude scratchpad 경로까지 인식하도록 통합했다. 타입 검사, 회귀 테스트 24건, 프로덕션 빌드 및 공개 경로 검사를 통과했다.
+
+## 2026-12-20 Gemini (Antigravity) - 채팅 내 이미지 경로 링크·인라인 코드의 인라인 썸네일 미리보기 지원
+
+- 작업 전 정의: 세션 산출물 및 프로젝트 내부 이미지 경로가 링크·인라인 코드·평문으로 채팅에 언급될 때 텍스트 링크뿐 아니라 채팅 본문에 이미지 미리보기 썸네일을 함께 표시한다.
+- 구현·검증: `attachments.tsx`·`styles.css`에서 이미지 확장자 링크 아래에 고정 크기 `.attachment-thumb-box` 미리보기를 추가하고, `hast` `node` 검사와 `InsideLinkContext`로 `[![alt](img)](img)` 중복·중첩을 방지했다. 타입 검사, 회귀 테스트 25건, 프로덕션 빌드 및 공개 경로 검사를 통과했다.
