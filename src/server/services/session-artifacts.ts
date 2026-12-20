@@ -73,18 +73,33 @@ function isInsideRoot(actualRoot: string, actualTarget: string): boolean {
   return actualTarget.startsWith(rootWithSep);
 }
 
-// 존재하는 실제 디렉터리만 realpath로 정규화해 중복 없이 추가한다.
-function pushExistingDirectory(targetList: string[], seen: Set<string>, candidate: string): void {
+// 신뢰 기준 디렉터리 아래의 각 세그먼트가 심볼릭 링크 없는 실제 디렉터리인지 한 단계씩 검증해 등록한다.
+function pushVerifiedSubdirectory(targetList: string[], seen: Set<string>, trustedBase: string, relativeSegments: string[]): void {
   try {
-    if (!fs.existsSync(candidate)) return;
-    const real = fs.realpathSync(candidate);
-    if (!fs.statSync(real).isDirectory()) return;
+    if (!fs.existsSync(trustedBase)) return;
+    const actualBase = fs.realpathSync(trustedBase);
+    if (!fs.statSync(actualBase).isDirectory()) return;
+    let current = actualBase;
+    for (const segment of relativeSegments) {
+      if (!segment || segment === "." || segment === ".." || segment.includes("/") || segment.includes("\\")) return;
+      current = path.join(current, segment);
+      const stat = fs.lstatSync(current);
+      if (stat.isSymbolicLink() || !stat.isDirectory()) return;
+    }
+    const real = fs.realpathSync(current);
+    const expected = path.join(actualBase, ...relativeSegments);
+    if (process.platform === "win32") {
+      if (real.toLowerCase() !== expected.toLowerCase()) return;
+    } else if (real !== expected) {
+      return;
+    }
+    if (!isInsideRoot(actualBase, real)) return;
     const key = process.platform === "win32" ? real.toLowerCase() : real;
     if (seen.has(key)) return;
     seen.add(key);
     targetList.push(real);
   } catch {
-    // 존재하지 않거나 접근할 수 없는 후보 루트는 무시한다.
+    // 존재하지 않거나 심볼릭 링크·권한 문제가 있는 후보 루트는 무시한다.
   }
 }
 
@@ -99,15 +114,16 @@ function claudeSlugFromHistoryFile(historyFile: string | null): string | null {
 }
 
 // Antigravity history_file(<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl)에서
-// 해당 대화의 brain/<conversationId> 루트를 추출한다.
-function antigravityBrainDirFromHistoryFile(historyFile: string | null, sessionId: string): string | null {
+// 신뢰 기준(<appDataDir>)과 brain/<conversationId> 세그먼트를 추출한다.
+function antigravityBrainSpecFromHistoryFile(historyFile: string | null, sessionId: string): { appDataDir: string; brainDirName: string } | null {
   if (!historyFile) return null;
   let current = path.dirname(historyFile);
   for (let depth = 0; depth < 6; depth += 1) {
     const parent = path.dirname(current);
     if (parent === current) break;
     if (path.basename(current) === sessionId && path.basename(parent).toLowerCase() === "brain") {
-      return current;
+      const appDataDir = path.dirname(parent);
+      if (appDataDir !== parent) return { appDataDir, brainDirName: path.basename(parent) };
     }
     current = parent;
   }
@@ -160,7 +176,7 @@ export function allowedSessionArtifactRoots(
       for (const entry of entries) {
         if (!entry.isDirectory() || entry.isSymbolicLink() || !CLAUDE_TMP_DIR_NAME.test(entry.name)) continue;
         for (const slug of slugs) {
-          pushExistingDirectory(roots, seen, path.join(tmpBase, entry.name, slug, sessionId, "scratchpad"));
+          pushVerifiedSubdirectory(roots, seen, tmpBase, [entry.name, slug, sessionId, "scratchpad"]);
         }
       }
     }
@@ -168,8 +184,8 @@ export function allowedSessionArtifactRoots(
   }
 
   if (chat.provider === "antigravity") {
-    const fromHistory = antigravityBrainDirFromHistoryFile(chat.history_file, sessionId);
-    if (fromHistory) pushExistingDirectory(roots, seen, fromHistory);
+    const fromHistory = antigravityBrainSpecFromHistoryFile(chat.history_file, sessionId);
+    if (fromHistory) pushVerifiedSubdirectory(roots, seen, fromHistory.appDataDir, [fromHistory.brainDirName, sessionId]);
 
     const homeCandidates = new Set<string>(options.homeDirs ?? [os.homedir()]);
     if (!options.homeDirs && chat.account_id) {
@@ -177,8 +193,8 @@ export function allowedSessionArtifactRoots(
       if (account?.config_dir) homeCandidates.add(account.config_dir);
     }
     for (const home of homeCandidates) {
-      pushExistingDirectory(roots, seen, path.join(home, ".gemini", "antigravity-cli", "brain", sessionId));
-      pushExistingDirectory(roots, seen, path.join(home, ".gemini", "antigravity", "brain", sessionId));
+      pushVerifiedSubdirectory(roots, seen, home, [".gemini", "antigravity-cli", "brain", sessionId]);
+      pushVerifiedSubdirectory(roots, seen, home, [".gemini", "antigravity", "brain", sessionId]);
     }
     return roots;
   }

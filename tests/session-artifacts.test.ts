@@ -108,6 +108,22 @@ describe("세션 전용 외부 산출물 화이트리스트(Claude scratchpad·A
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, hiddenFile, { tmpDirs: [fakeTmp] })).toThrow("숨김 경로");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, keyFile, { tmpDirs: [fakeTmp] })).toThrow("키·인증서");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, outsideSecret, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
+
+    // scratchpad 디렉터리 자체가 외부 디렉터리로 심볼릭 링크된 탈출도 거부한다.
+    const symlinkSessionId = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+    const symlinkChatId = Number(
+      database.prepare(
+        "INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title) VALUES (?, 'claude', ?, 't1b', 'running', 'claude-sym')",
+      ).run(projectId, symlinkSessionId).lastInsertRowid,
+    );
+    const unrelatedDir = path.join(sandbox, "unrelated");
+    fs.mkdirSync(unrelatedDir, { recursive: true });
+    fs.writeFileSync(path.join(unrelatedDir, "private.txt"), "top-secret");
+    const symlinkSessionParent = path.join(fakeTmp, "claude-0", slug, symlinkSessionId);
+    fs.mkdirSync(symlinkSessionParent, { recursive: true });
+    const symlinkScratchpad = path.join(symlinkSessionParent, "scratchpad");
+    fs.symlinkSync(unrelatedDir, symlinkScratchpad);
+    expect(() => resolveSessionArtifactPath(database, undefined, projectId, symlinkChatId, path.join(symlinkScratchpad, "private.txt"), { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
   });
 
   it("Antigravity 세션의 brain 아티팩트는 허용하되 .system_generated 내부 로그는 차단한다", () => {
