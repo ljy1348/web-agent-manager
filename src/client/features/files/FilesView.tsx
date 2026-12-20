@@ -105,7 +105,11 @@ function isEditable(preview: Json | null): boolean {
 // 서버가 판정한 파일 종류에 맞는 미리보기 본문을 렌더링한다.
 function PreviewContent({ preview, project, chatId, workspacePath, openProjectFile, targetLine, providers, projects, onLinkLine }: { preview: Json; project: Json; chatId?: number | null; workspacePath?: string; openProjectFile: (path: string, line?: number) => void; targetLine?: number | null; providers: Json[]; projects: Json[]; onLinkLine: (line: number, target: LineLinkTarget) => void }): React.ReactElement {
   const url = projectFileContentUrl(project.id, preview.path, chatId);
-  if (!preview.previewable) return <p className="muted">{preview.reason || "미리볼 수 없는 파일입니다."}</p>;
+  const downloadUrl = projectFileDownloadUrl(project.id, preview.path, chatId);
+  if (!preview.previewable) return <div className="file-preview-empty">
+    <p className="muted">{preview.reason || "미리볼 수 없는 파일입니다."}</p>
+    {!preview.error && <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />파일 다운로드</a>}
+  </div>;
   if (preview.kind === "markdown") {
     const linkBasePath = preview.path.split("/").slice(0, -1).join("/");
     return <div className="file-preview-markdown"><MessageBody content={preview.content || ""} projectId={project.id} projectPath={project.path} workspacePath={workspacePath} chatId={chatId} linkBasePath={linkBasePath} onOpenProjectFile={openProjectFile} />{preview.truncated && <p className="preview-truncated">일부만 표시됨</p>}</div>;
@@ -115,7 +119,10 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
   if (preview.kind === "video") return <video className="file-preview-media" src={url} controls preload="metadata" />;
   if (preview.kind === "audio") return <audio className="file-preview-audio" src={url} controls preload="metadata" />;
   if (preview.kind === "pdf") return <iframe className="file-preview-frame" src={url} title={`${preview.path} PDF 미리보기`} />;
-  if (preview.kind === "archive") return <p className="muted">압축파일입니다.</p>;
+  if (preview.kind === "archive") return <div className="file-preview-empty">
+    <p className="muted">압축파일입니다.</p>
+    <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />파일 다운로드</a>
+  </div>;
   return <LineNumberedPreview content={preview.content || ""} truncated={!!preview.truncated} targetLine={targetLine} providers={providers} projects={projects} onLinkLine={onLinkLine} />;
 }
 
@@ -174,7 +181,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       const data = await api(`/projects/${project.id}/files/preview?path=${encodeURIComponent(filePath)}${chatQuery}`);
       setPreview({ ...data, path: filePath });
     } catch (error) {
-      setPreview({ path: filePath, previewable: false, reason: error instanceof Error ? error.message : "미리보기 실패" });
+      setPreview({ path: filePath, previewable: false, error: true, reason: error instanceof Error ? error.message : "미리보기 실패" });
     } finally {
       setPreviewLoading(false);
     }
