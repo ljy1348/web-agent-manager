@@ -23,15 +23,30 @@ export function clampImageZoom(scale: number): number {
   return Math.min(MAX_IMAGE_ZOOM, Math.max(MIN_IMAGE_ZOOM, scale));
 }
 
-// 확대된 이미지를 드래그할 때 화면 밖으로 사라지지 않도록 이동 범위를 스테이지 크기에 맞춘다.
-export function clampImageOffset(offset: { x: number; y: number }, scale: number, stage: StageSize): { x: number; y: number } {
+// 원본 이미지가 max-width/max-height: 100%로 스테이지 안에 맞춰졌을 때의 1× 표시 크기를 계산한다.
+export function fittedImageSize(stage: StageSize, natural: StageSize): StageSize {
+  if (stage.width <= 0 || stage.height <= 0) return { width: 0, height: 0 };
+  if (natural.width <= 0 || natural.height <= 0) return stage;
+  const ratio = Math.min(1, stage.width / natural.width, stage.height / natural.height);
+  return { width: natural.width * ratio, height: natural.height * ratio };
+}
+
+// 확대된 이미지를 드래그할 때 화면 밖 빈 공간으로 사라지지 않도록 실제 표시 이미지 크기 기준으로 이동 범위를 제한한다.
+export function clampImageOffset(
+  offset: { x: number; y: number },
+  scale: number,
+  stage: StageSize,
+  imageBaseSize: StageSize = stage,
+): { x: number; y: number } {
   const safeScale = clampImageZoom(scale);
   if (safeScale <= 1 || stage.width <= 0 || stage.height <= 0) return { x: 0, y: 0 };
-  const maxX = (stage.width * (safeScale - 1)) / 2;
-  const maxY = (stage.height * (safeScale - 1)) / 2;
+  const baseWidth = imageBaseSize.width > 0 ? imageBaseSize.width : stage.width;
+  const baseHeight = imageBaseSize.height > 0 ? imageBaseSize.height : stage.height;
+  const maxX = Math.max(0, (baseWidth * safeScale - stage.width) / 2);
+  const maxY = Math.max(0, (baseHeight * safeScale - stage.height) / 2);
   return {
-    x: Math.min(maxX, Math.max(-maxX, offset.x)),
-    y: Math.min(maxY, Math.max(-maxY, offset.y)),
+    x: Math.min(maxX, Math.max(-maxX, offset.x)) || 0,
+    y: Math.min(maxY, Math.max(-maxY, offset.y)) || 0,
   };
 }
 
@@ -42,14 +57,57 @@ export function zoomImageAroundPoint(
   focalFromCenter: { x: number; y: number },
   stage: StageSize,
   panDelta: { x: number; y: number } = { x: 0, y: 0 },
+  imageBaseSize: StageSize = stage,
 ): ImageZoomState {
   const clampedScale = clampImageZoom(nextScale);
   if (clampedScale <= 1) return { scale: 1, x: 0, y: 0 };
   const ratio = clampedScale / Math.max(MIN_IMAGE_ZOOM, current.scale);
   const rawX = focalFromCenter.x - (focalFromCenter.x - current.x) * ratio + panDelta.x;
   const rawY = focalFromCenter.y - (focalFromCenter.y - current.y) * ratio + panDelta.y;
-  const clamped = clampImageOffset({ x: rawX, y: rawY }, clampedScale, stage);
+  const clamped = clampImageOffset({ x: rawX, y: rawY }, clampedScale, stage, imageBaseSize);
   return { scale: clampedScale, x: clamped.x, y: clamped.y };
+}
+
+export interface ImageLightboxRequest {
+  src: string;
+  alt?: string;
+  downloadUrl?: string;
+  onOpenInFiles?: () => void;
+}
+
+type LightboxListener = (request: ImageLightboxRequest | null) => void;
+let currentLightboxRequest: ImageLightboxRequest | null = null;
+const lightboxListeners = new Set<LightboxListener>();
+
+// 채팅 폴링·가상 스크롤·Markdown 리렌더로 자식 컴포넌트가 재마운트되어도 열린 뷰어가 닫히지 않도록
+// 최상위 ImageLightboxHost에 전역으로 뷰어 열기/닫기 요청을 전달한다.
+export function openImageLightbox(request: ImageLightboxRequest): void {
+  currentLightboxRequest = request;
+  for (const listener of lightboxListeners) listener(currentLightboxRequest);
+}
+
+export function closeImageLightbox(): void {
+  if (!currentLightboxRequest) return;
+  currentLightboxRequest = null;
+  for (const listener of lightboxListeners) listener(null);
+}
+
+// App 최상위에 한 번만 마운트되어 채팅·파일 탭 어디서 연 이미지든 안정적으로 유지한다.
+export function ImageLightboxHost(): React.ReactElement | null {
+  const [active, setActive] = useState<ImageLightboxRequest | null>(currentLightboxRequest);
+  useEffect(() => {
+    lightboxListeners.add(setActive);
+    setActive(currentLightboxRequest);
+    return () => { lightboxListeners.delete(setActive); };
+  }, []);
+  if (!active) return null;
+  return <ImageLightbox
+    src={active.src}
+    alt={active.alt}
+    downloadUrl={active.downloadUrl}
+    onOpenInFiles={active.onOpenInFiles}
+    onClose={closeImageLightbox}
+  />;
 }
 
 export interface ImageLightboxProps {
@@ -68,6 +126,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
   viewRef.current = view;
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const imgRef = useRef<HTMLImageElement>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ distance: number; midX: number; midY: number } | null>(null);
   const pinchUsedRef = useRef(false);
@@ -116,6 +175,18 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
     return { width: rect?.width ?? window.innerWidth, height: rect?.height ?? window.innerHeight };
   }
 
+  function currentImageBaseSize(stage: StageSize): StageSize {
+    const img = imgRef.current;
+    if (!img) return stage;
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      return fittedImageSize(stage, { width: img.naturalWidth, height: img.naturalHeight });
+    }
+    if (img.offsetWidth > 0 && img.offsetHeight > 0) {
+      return { width: img.offsetWidth, height: img.offsetHeight };
+    }
+    return stage;
+  }
+
   function focalFromClient(clientX: number, clientY: number): { x: number; y: number } {
     const rect = stageRef.current?.getBoundingClientRect();
     if (!rect) return { x: 0, y: 0 };
@@ -126,7 +197,9 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
   }
 
   function stepZoom(multiplier: number, focal: { x: number; y: number } = { x: 0, y: 0 }): void {
-    setView((current) => zoomImageAroundPoint(current, current.scale * multiplier, focal, stageSize()));
+    const size = stageSize();
+    const base = currentImageBaseSize(size);
+    setView((current) => zoomImageAroundPoint(current, current.scale * multiplier, focal, size, { x: 0, y: 0 }, base));
   }
 
   function toggleDoubleTapZoom(clientX: number, clientY: number): void {
@@ -134,7 +207,9 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
     if (current.scale > 1.1) {
       setView({ scale: 1, x: 0, y: 0 });
     } else {
-      setView(zoomImageAroundPoint(current, DOUBLE_TAP_IMAGE_ZOOM, focalFromClient(clientX, clientY), stageSize()));
+      const size = stageSize();
+      const base = currentImageBaseSize(size);
+      setView(zoomImageAroundPoint(current, DOUBLE_TAP_IMAGE_ZOOM, focalFromClient(clientX, clientY), size, { x: 0, y: 0 }, base));
     }
   }
 
@@ -179,7 +254,8 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
         const panDelta = { x: midX - pinchRef.current.midX, y: midY - pinchRef.current.midY };
         const focal = focalFromClient(midX, midY);
         const size = stageSize();
-        setView((current) => zoomImageAroundPoint(current, current.scale * factor, focal, size, panDelta));
+        const base = currentImageBaseSize(size);
+        setView((current) => zoomImageAroundPoint(current, current.scale * factor, focal, size, panDelta, base));
         pinchRef.current = { distance, midX, midY };
       }
       return;
@@ -193,8 +269,9 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
       dragRef.current.lastY = event.clientY;
       if (viewRef.current.scale > 1) {
         const size = stageSize();
+        const base = currentImageBaseSize(size);
         setView((current) => {
-          const clamped = clampImageOffset({ x: current.x + dx, y: current.y + dy }, current.scale, size);
+          const clamped = clampImageOffset({ x: current.x + dx, y: current.y + dy }, current.scale, size, base);
           return { ...current, x: clamped.x, y: clamped.y };
         });
       }
@@ -271,6 +348,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
       onDoubleClick={onDoubleClick}
     >
       <img
+        ref={imgRef}
         src={src}
         alt={alt || ""}
         draggable={false}

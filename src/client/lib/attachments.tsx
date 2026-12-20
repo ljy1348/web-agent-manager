@@ -18,7 +18,7 @@ import {
   type SessionArtifactContext,
 } from "./file-links";
 import { copyText } from "./clipboard";
-import { ImageLightbox } from "../components/ImageLightbox";
+import { openImageLightbox } from "../components/ImageLightbox";
 
 // 업로드 첨부 참조 표시("[첨부: 경로]")와 이미지 확장자 판정에 쓰는 공통 규칙.
 const ATTACHMENT_MARKER = /\[첨부: ([^\]]+)\]/g;
@@ -159,26 +159,26 @@ function substituteAttachments(content: string, projectId?: number, projectPath?
 }
 
 // AI 응답을 마크다운으로 렌더링한다(GFM: 표·취소선·작업 목록 포함). 이미지 썸네일은 고정 크기
-// 박스로 그려 가상 스크롤 흔들림을 막고, 클릭 시 핀치 줌·더블탭 확대·드래그 이동을 지원하는
-// 전체화면 ImageLightbox(포털 + 캔버스 전용 touch-action: none)로 연다.
+// 박스로 그려 가상 스크롤 흔들림을 막고, 클릭 시 전역 ImageLightboxHost로 핀치 줌·더블탭 확대·
+// 드래그 이동 전체화면 뷰어를 열어 채팅 폴링·리렌더에도 뷰어가 닫히지 않게 유지한다.
 function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile }: { src: string; alt?: string; downloadUrl?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
   const insideLink = useContext(InsideLinkContext);
   const [failed, setFailed] = useState(false);
-  const [lightboxOpen, setLightboxOpen] = useState(false);
   if (failed) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}</span>;
   if (insideLink) return <span className="attachment-thumb-box"><img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} /></span>;
-  return <>
-    <button type="button" className="attachment-thumb-box attachment-thumb-link" onClick={() => setLightboxOpen(true)} title="이미지 크게 보기 (확대·축소)">
-      <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
-    </button>
-    {lightboxOpen && <ImageLightbox
-      src={src}
-      alt={alt}
-      downloadUrl={downloadUrl ?? src}
-      onOpenInFiles={onOpenProjectFile && projectFile ? () => onOpenProjectFile(projectFile) : undefined}
-      onClose={() => setLightboxOpen(false)}
-    />}
-  </>;
+  return <button
+    type="button"
+    className="attachment-thumb-box attachment-thumb-link"
+    onClick={() => openImageLightbox({
+      src,
+      alt,
+      downloadUrl: downloadUrl ?? src,
+      onOpenInFiles: onOpenProjectFile && projectFile ? () => onOpenProjectFile(projectFile) : undefined,
+    })}
+    title="이미지 크게 보기 (확대·축소)"
+  >
+    <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+  </button>;
 }
 
 // 응답 속 명령·코드를 드래그 없이 옮기도록 코드 블록 오른쪽 위에 복사 버튼을 둔다(#101). 모바일은
@@ -269,41 +269,30 @@ function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenP
 
 // 허용된 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain)의 미리보기/다운로드 링크를 렌더링한다.
 function SessionArtifactAnchor({ artifactPath, projectId, chatId, hasNestedImage = false, children }: { artifactPath: string; projectId: number; chatId: number; hasNestedImage?: boolean; children: React.ReactNode }): React.ReactElement {
-  const [lightboxOpen, setLightboxOpen] = useState(false);
   const inlineUrl = sessionArtifactUrl(projectId, chatId, artifactPath, false);
   const downloadUrl = sessionArtifactUrl(projectId, chatId, artifactPath, true);
   const image = isImagePath(artifactPath);
   const label = fileBasename(artifactPath);
+  const openViewer = (event: React.MouseEvent<HTMLAnchorElement>): void => {
+    event.preventDefault();
+    openImageLightbox({ src: inlineUrl, alt: label, downloadUrl });
+  };
   if (image && !hasNestedImage) {
     return <span className="project-file-ref project-file-ref-image">
       <span className="project-file-ref-row">
-        <a
-          href={inlineUrl}
-          className="project-file-link"
-          title="이미지 크게 보기 (확대·축소)"
-          onClick={(event) => { event.preventDefault(); setLightboxOpen(true); }}
-        >
+        <a href={inlineUrl} className="project-file-link" title="이미지 크게 보기 (확대·축소)" onClick={openViewer}>
           <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
         </a>
         <a href={downloadUrl} className="project-file-download-link" title="산출물 다운로드" download>다운로드</a>
       </span>
       <AttachmentImage src={inlineUrl} alt={label} downloadUrl={downloadUrl} />
-      {lightboxOpen && <ImageLightbox src={inlineUrl} alt={label} downloadUrl={downloadUrl} onClose={() => setLightboxOpen(false)} />}
     </span>;
   }
   return <span className="project-file-ref">
     {image
-      ? <>
-        <a
-          href={inlineUrl}
-          className="project-file-link"
-          title="이미지 크게 보기 (확대·축소)"
-          onClick={(event) => { event.preventDefault(); setLightboxOpen(true); }}
-        >
-          <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
-        </a>
-        {lightboxOpen && <ImageLightbox src={inlineUrl} alt={label} downloadUrl={downloadUrl} onClose={() => setLightboxOpen(false)} />}
-      </>
+      ? <a href={inlineUrl} className="project-file-link" title="이미지 크게 보기 (확대·축소)" onClick={openViewer}>
+        <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+      </a>
       : <a href={downloadUrl} className="project-file-link" title="산출물 다운로드" download>
         <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
       </a>}

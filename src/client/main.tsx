@@ -10,6 +10,7 @@ import { CliAuthPanel } from "./components/CliAuthPanel";
 import { ProjectDialog } from "./components/ProjectDialog";
 import { BrandMark, brandMarkSlotStyle } from "./components/BrandMark";
 import { SecurityBlockDialog, type SecurityBlockRequest } from "./components/SecurityBlockDialog";
+import { closeImageLightbox, ImageLightboxHost } from "./components/ImageLightbox";
 import {
   CalendarClock, Files, FolderPlus, Gauge, GitPullRequest, Menu, MessageSquareText, Monitor, ScrollText, Settings2, Trash2, Wrench, X,
 } from "lucide-react";
@@ -286,6 +287,7 @@ function App(): React.ReactElement {
   // URL은 유지해 다시 로그인한 뒤 원래 작업 위치를 복원할 수 있게 한다.
   function requireLogin(): void {
     closeSecurityBlock(false);
+    closeImageLightbox();
     selectionVersionRef.current += 1;
     chatListRequestRef.current += 1;
     setCsrfToken("");
@@ -1230,6 +1232,7 @@ function App(): React.ReactElement {
     {securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
+    <ImageLightboxHost />
     {showMobileMore && <>
       <button type="button" className="mobile-more-backdrop" aria-label="더보기 닫기" onClick={() => dismissMobileMore()} />
       <section id="mobile-more-menu" className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="더보기">

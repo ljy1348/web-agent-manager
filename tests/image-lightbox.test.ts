@@ -4,6 +4,7 @@ import {
   clampImageOffset,
   clampImageZoom,
   DOUBLE_TAP_IMAGE_ZOOM,
+  fittedImageSize,
   MAX_IMAGE_ZOOM,
   MIN_IMAGE_ZOOM,
   zoomImageAroundPoint,
@@ -17,11 +18,16 @@ describe("모바일 이미지 확대·축소 뷰어(ImageLightbox)", () => {
     expect(clampImageZoom(DOUBLE_TAP_IMAGE_ZOOM)).toBe(DOUBLE_TAP_IMAGE_ZOOM);
   });
 
-  it("1×에서는 이동량을 원점으로 초기화하고 확대 상태에서는 스테이지 경계 안으로 제한한다", () => {
+  it("실제 표시 이미지 크기(fittedImageSize) 기준으로 각 축의 드래그 경계를 계산해 빈 화면 이탈을 막는다", () => {
     const stage = { width: 400, height: 600 };
     expect(clampImageOffset({ x: 120, y: -90 }, 1, stage)).toEqual({ x: 0, y: 0 });
-    expect(clampImageOffset({ x: 999, y: -999 }, 3, stage)).toEqual({ x: 400, y: -600 });
-    expect(clampImageOffset({ x: 150, y: -200 }, 3, stage)).toEqual({ x: 150, y: -200 });
+    // 가로로 긴 1600×400 이미지는 400×600 스테이지에서 400×100으로 표시된다.
+    const fitted = fittedImageSize(stage, { width: 1600, height: 400 });
+    expect(fitted).toEqual({ width: 400, height: 100 });
+    // 3× 확대 시 1200×300이므로 가로만 ±400 이동 가능하고, 세로(300 <= 600)는 0으로 고정돼 밖으로 밀리지 않는다.
+    expect(clampImageOffset({ x: 999, y: -999 }, 3, stage, fitted)).toEqual({ x: 400, y: 0 });
+    // 4× 확대된 400×200 이미지(1600×800)는 가로 ±600, 세로 ±100까지 이동 가능하다.
+    expect(clampImageOffset({ x: 999, y: -999 }, 4, stage, { width: 400, height: 200 })).toEqual({ x: 600, y: -100 });
   });
 
   it("기준점 중심 확대와 1× 복귀, 핀치 이동량 합산을 정확히 계산한다", () => {
@@ -41,5 +47,12 @@ describe("모바일 이미지 확대·축소 뷰어(ImageLightbox)", () => {
     expect(java).toContain("settings.setSupportZoom(true);");
     expect(java).toContain("settings.setBuiltInZoomControls(true);");
     expect(java).toContain("settings.setDisplayZoomControls(false);");
+  });
+
+  it("ImageLightboxHost는 앱 최상위에 마운트되어 Markdown 리렌더에도 뷰어를 유지한다", () => {
+    const mainSrc = readFileSync("src/client/main.tsx", "utf8");
+    const attachSrc = readFileSync("src/client/lib/attachments.tsx", "utf8");
+    expect(mainSrc).toContain("<ImageLightboxHost />");
+    expect(attachSrc).toContain("openImageLightbox(");
   });
 });
