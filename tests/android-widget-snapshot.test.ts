@@ -71,4 +71,20 @@ describe("Android 위젯 스냅샷 파싱", () => {
     expect(source).not.toMatch(/public int getCount\(\)\s*\{\s*return 2;\s*\}/);
     expect(source).toContain("usages.length");
   });
+
+  it("위젯 Java와 XML은 남은 초기화 시간(resetIn)을 포함한 동적 라벨을 바인딩한다", () => {
+    const snapshotSrc = readFileSync("android/app/src/main/java/com/webagentmanager/android/WidgetSnapshot.java", "utf8");
+    const providerSrc = readFileSync("android/app/src/main/java/com/webagentmanager/android/UsageWidgetProvider.java", "utf8");
+    expect(snapshotSrc).toContain("resetIn");
+    expect(snapshotSrc).toContain("formatCardLabel");
+    expect(providerSrc).toContain("R.id.claude_label");
+    expect(providerSrc).toContain("R.id.codex_label");
+    expect(providerSrc).toContain("R.id.grok_label");
+    for (const layout of ["widget_wide.xml", "widget_tall.xml", "widget_full.xml"]) {
+      const xml = readFileSync(`android/app/src/main/res/layout/${layout}`, "utf8");
+      expect(xml).toContain("@+id/claude_label");
+      expect(xml).toContain("@+id/codex_label");
+      expect(xml).toContain("@+id/grok_label");
+    }
+  });
 });

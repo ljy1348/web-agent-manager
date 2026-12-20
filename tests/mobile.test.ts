@@ -4,7 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
-import { buildMobileWidgetSnapshot } from "../src/server/routes/mobile-routes";
+import { buildMobileWidgetSnapshot, formatResetCountdown } from "../src/server/routes/mobile-routes";
 import { FcmNotifier, fcmMessagePayload, fcmTitle } from "../src/server/services/fcm";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { FederationPushPoller } from "../src/server/services/federation-push-poller";
@@ -49,6 +49,116 @@ describe("Android 모바일 API 데이터", () => {
     expect(snapshot.usage[0]).toMatchObject({ provider: "claude", windowLabel: "5시간", usedPercent: 37, remainingPercent: 63 });
     // used(910)는 buff/cache를 포함하므로 회수 가능한 메모리를 뺀 35%여야 한다(#193).
     expect(snapshot.system).toMatchObject({ cpuPercent: 25, memoryUsedPercent: 35 });
+  });
+
+  it("위젯은 5시간 창과 남은 초기화 시간(3h 35m)을 우선 보여주고 주간이 95% 이상이면 주간 기준으로 전환한다", () => {
+    const database = createDatabase();
+    const codexAccount = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex' AND is_default = 1").get() as { id: number };
+    const nowMs = Date.parse("2026-12-20T06:00:00.000Z");
+    const fiveHourReset = new Date(nowMs + (3 * 60 + 35) * 60_000).toISOString();
+    const weeklyReset = new Date(nowMs + (2 * 24 + 4) * 3600_000).toISOString();
+    const adapters = [{ id: "codex" as const, usageWindowId: "weekly", usageWindowLabels: { primary: "5시간", weekly: "주간" } }];
+
+    const normalUsage = [{
+      provider: "codex",
+      account_id: codexAccount.id,
+      monitor_status: "ready",
+      data_status: "fresh",
+      error_code: null,
+      summary: null,
+      used_percent: 80,
+      remaining_percent: 20,
+      reset_at: weeklyReset,
+      details_json: JSON.stringify({
+        windows: [
+          { id: "primary", label: "5h", usedPercent: 42, remainingPercent: 58, resetAt: fiveHourReset },
+          { id: "weekly", label: "Weekly", usedPercent: 80, remainingPercent: 20, resetAt: weeklyReset },
+        ],
+      }),
+      last_checked_at: null,
+      last_success_at: null,
+      keepalive_sent_at: null,
+      keepalive_reason: null,
+    }] satisfies UsageRecord[];
+    const normalSnapshot = buildMobileWidgetSnapshot(database, normalUsage, { latest: null, recent: [] }, adapters, nowMs);
+    expect(normalSnapshot.usage[0]).toMatchObject({
+      provider: "codex",
+      windowLabel: "5시간",
+      usedPercent: 42,
+      remainingPercent: 58,
+      resetIn: "3h 35m",
+    });
+
+    const saturatedUsage = [{
+      ...normalUsage[0],
+      used_percent: 95,
+      remaining_percent: 5,
+      details_json: JSON.stringify({
+        windows: [
+          { id: "primary", label: "5h", usedPercent: 12, remainingPercent: 88, resetAt: fiveHourReset },
+          { id: "weekly", label: "Weekly", usedPercent: 95, remainingPercent: 5, resetAt: weeklyReset },
+        ],
+      }),
+    }] satisfies UsageRecord[];
+    const saturatedSnapshot = buildMobileWidgetSnapshot(database, saturatedUsage, { latest: null, recent: [] }, adapters, nowMs);
+    expect(saturatedSnapshot.usage[0]).toMatchObject({
+      provider: "codex",
+      windowLabel: "주간",
+      usedPercent: 95,
+      remainingPercent: 5,
+      resetIn: "2d 4h",
+    });
+
+    expect(formatResetCountdown(new Date(nowMs + 45 * 60_000).toISOString(), nowMs)).toBe("45m");
+    expect(formatResetCountdown(new Date(nowMs + 2 * 3600_000).toISOString(), nowMs)).toBe("2h");
+    expect(formatResetCountdown(new Date(nowMs - 60_000).toISOString(), nowMs)).toBeNull();
+    // 날짜가 명시된 TUI 주간 리셋 문자열("19:05 on 9 Jul", Grok "August 21, 13:23")은 연도·날짜를 유지해 남은 일·시간을 계산한다(로컬 타임존 독립).
+    expect(formatResetCountdown("19:05 on 9 Jul", new Date(2026, 6, 6, 12, 0, 0).getTime())).toBe("3d 7h");
+    expect(formatResetCountdown("August 21, 13:23", new Date(2026, 7, 18, 12, 0, 0).getTime())).toBe("3d 1h");
+
+    // 주간 창이 선택됐는데 해당 창의 resetAt이 null이면 다른 창(row.reset_at)의 리셋 시각을 섞지 않는다.
+    const weeklyNoReset = [{
+      ...normalUsage[0],
+      used_percent: 96,
+      remaining_percent: 4,
+      reset_at: fiveHourReset,
+      details_json: JSON.stringify({
+        windows: [
+          { id: "primary", label: "5h", usedPercent: 12, remainingPercent: 88, resetAt: fiveHourReset },
+          { id: "weekly", label: "Weekly", usedPercent: 96, remainingPercent: 4, resetAt: null },
+        ],
+      }),
+    }] satisfies UsageRecord[];
+    const weeklyNoResetSnapshot = buildMobileWidgetSnapshot(database, weeklyNoReset, { latest: null, recent: [] }, adapters, nowMs);
+    expect(weeklyNoResetSnapshot.usage[0]).toMatchObject({
+      provider: "codex",
+      windowLabel: "주간",
+      usedPercent: 96,
+      resetAt: null,
+      resetIn: null,
+    });
+
+    // Antigravity의 하이픈 포함 5시간 창(gemini-5h / Gemini 5-hour limit)도 주간 95% 미만일 때 5시간 우선으로 선택한다.
+    const agyUsage = [{
+      ...normalUsage[0],
+      provider: "antigravity" as const,
+      used_percent: 25,
+      remaining_percent: 75,
+      reset_at: fiveHourReset,
+      details_json: JSON.stringify({
+        windows: [
+          { id: "gemini-5h", label: "Gemini 5-hour limit", usedPercent: 25, remainingPercent: 75, resetAt: fiveHourReset },
+          { id: "gemini-weekly", label: "Gemini weekly limit", usedPercent: 60, remainingPercent: 40, resetAt: weeklyReset },
+        ],
+      }),
+    }] satisfies UsageRecord[];
+    const agySnapshot = buildMobileWidgetSnapshot(database, agyUsage, { latest: null, recent: [] }, [{ id: "antigravity", usageWindowId: "gemini-5h", usageWindowLabels: { "gemini-5h": "5시간", "gemini-weekly": "주간" } }], nowMs);
+    expect(agySnapshot.usage[0]).toMatchObject({
+      provider: "antigravity",
+      windowLabel: "5시간",
+      usedPercent: 25,
+      resetIn: "3h 35m",
+    });
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {

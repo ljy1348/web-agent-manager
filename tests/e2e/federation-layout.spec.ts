@@ -1,11 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // 실사용 규모의 연결 컴퓨터 화면: Windows 노드(Claude 앱·Codex 앱 외부 채팅), 긴 프로젝트·채팅 제목, 도구·시스템 기록이 섞인 대화.
-// 본문 없는 도구·시스템 메시지가 빈 칸으로 보이던 문제(Windows 실사용)와 좁은 폭 레이아웃을 확인한다.
+// 연결 컴퓨터 대시보드와 통합 워크스페이스(ChatView) 전환 후 도구·시스템 메시지 렌더링과 좁은 폭 레이아웃을 확인한다.
 const projects = [
-  { id: 4, name: "ssem", path: "C:\\Users\\me\\Desktop\\ssem" },
-  { id: 5, name: "company-internal-billing-dashboard-renewal-2026", path: "C:\\work\\company-internal-billing-dashboard-renewal-2026" },
-  ...Array.from({ length: 8 }, (_, index) => ({ id: 10 + index, name: `project-${index}`, path: `C:\\work\\project-${index}` })),
+  { id: 4, name: "ssem", path: "C:\\Users\\me\\Desktop\\ssem", chat_count: 30 },
+  { id: 5, name: "company-internal-billing-dashboard-renewal-2026", path: "C:\\work\\company-internal-billing-dashboard-renewal-2026", chat_count: 2 },
+  ...Array.from({ length: 8 }, (_, index) => ({ id: 10 + index, name: `project-${index}`, path: `C:\\work\\project-${index}`, chat_count: 0 })),
 ];
 const chats = Array.from({ length: 30 }, (_, index) => ({
   id: 26 + index,
@@ -26,6 +26,8 @@ const messages = [
 ];
 
 async function mockApi(page: Page) {
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.routeWebSocket("**/ws?node=node-1", () => undefined);
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
@@ -37,19 +39,32 @@ async function mockApi(page: Page) {
       const remote = pathname.slice("/api/federation/nodes/node-1/api".length);
       if (remote === "/projects") return route.fulfill({ json: { projects } });
       if (remote === "/providers") return route.fulfill({ json: { providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] } });
+      if (remote === "/providers/capabilities") return route.fulfill({ json: { providers: [] } });
+      if (remote === "/agent-accounts") return route.fulfill({ json: { accounts: [] } });
       if (remote === "/usage") return route.fulfill({ json: { usage: [
         { provider: "claude", data_status: "fresh", details_json: JSON.stringify({ windows: [{ id: "session", label: "Current session", usedPercent: 12, resetAt: "2026-09-28T09:00:00.000Z" }, { id: "weekly_all", label: "Current week (all models)", usedPercent: 48, resetAt: "2026-10-02T00:00:00.000Z" }] }) },
         { provider: "codex", data_status: "fresh", details_json: JSON.stringify({ windows: [{ id: "primary", label: "5h", usedPercent: 3, resetAt: "2026-09-28T08:00:00.000Z" }, { id: "secondary", label: "Weekly", usedPercent: 61, resetAt: "2026-10-03T17:12:37.000Z" }] }) },
       ] } });
       if (remote === "/approvals") return route.fulfill({ json: { approvals: [] } });
       if (remote === "/chats") return route.fulfill({ json: { chats: chats.filter((chat) => String(chat.project_id) === url.searchParams.get("projectId")) } });
-      if (/^\/chats\/\d+\/messages$/.test(remote)) return route.fulfill({ json: { messages } });
+      if (/^\/chats\/\d+\/messages$/.test(remote)) return route.fulfill({ json: { messages, hasMore: false } });
+      if (/^\/projects\/\d+\/session-backups$/.test(remote)) return route.fulfill({ json: { backups: [] } });
+      return route.fulfill({ json: {} });
+    }
+    if (pathname.startsWith("/api/federation/nodes/node-2/api/")) {
+      const remote = pathname.slice("/api/federation/nodes/node-2/api".length);
+      if (remote === "/projects") return route.fulfill({ json: { projects: [] } });
+      if (remote === "/providers") return route.fulfill({ json: { providers: [] } });
+      if (remote === "/usage") return route.fulfill({ json: { usage: [] } });
+      if (remote === "/approvals") return route.fulfill({ json: { approvals: [] } });
       return route.fulfill({ json: {} });
     }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
-      "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/work" }, "/api/usage": { usage: [] },
+      "/api/providers": { providers: [] }, "/api/providers/capabilities": { providers: [] }, "/api/agent-accounts": { accounts: [] },
+      "/api/projects": { projects: [], defaultPath: "/work" }, "/api/usage": { usage: [] },
       "/api/system": {}, "/api/runtime": {}, "/api/slack": {}, "/api/ntfy": {}, "/api/approvals": { approvals: [] },
+      "/api/security/deployment": { issues: [] },
       "/api/auth/sessions": { sessions: [], hasMore: false }, "/api/auth/mfa": { enabled: false, recoveryCodesRemaining: 0 },
     };
     return route.fulfill({ json: responses[pathname] ?? {} });
@@ -69,11 +84,13 @@ for (const viewport of [{ name: "desktop", width: 1440, height: 1000 }, { name: 
     } else {
       await page.locator("header nav").getByRole("button", { name: "컴퓨터", exact: true }).click();
     }
-    const view = page.locator(".federation-page");
-    await expect(view).toContainText("수정했고 테스트 12개가 통과했습니다.");
-    await page.screenshot({ path: `artifacts/ui-federation-${viewport.name}.png`, fullPage: false });
-    // 본문 없는 메시지(도구 실행·프로젝트 지침)는 빈 칸으로 렌더링되지 않아야 한다.
-    const emptyCards = await view.locator(".federation-messages .message").evaluateAll((items) => items.filter((item) => !(item.textContent || "").replace(/^(user|assistant|tool|system)/, "").trim()).length);
+    await expect(page.locator(".federation-page")).toContainText("windows-pc");
+    expect(await noHorizontalOverflow(page)).toBe(true);
+    // 원격 프로젝트 칩 클릭으로 통합 워크스페이스(ChatView)를 열고 메시지·레이아웃을 검증한다.
+    await page.locator(".federation-project-chip", { hasText: "ssem" }).click();
+    const workspace = page.locator(".workspace");
+    await expect(workspace).toContainText("수정했고 테스트 12개가 통과했습니다.");
+    const emptyCards = await workspace.locator(".messages .message").evaluateAll((items) => items.filter((item) => !(item.textContent || "").trim()).length);
     expect(emptyCards).toBe(0);
     expect(await noHorizontalOverflow(page)).toBe(true);
   });

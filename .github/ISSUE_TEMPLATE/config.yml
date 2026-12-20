@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 보안 취약점 비공개 제보
+    url: https://github.com/ljy1348/web-agent-manager/blob/main/SECURITY.md
+    about: 보안 취약점은 공개 이슈 대신 SECURITY.md의 비공개 절차를 이용해주세요.

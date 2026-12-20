@@ -1,22 +1,44 @@
-import { spawnSync } from "node:child_process";
+import { spawnSync, type SpawnSyncReturns } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { openDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { SessionManager } from "../src/server/services/session-manager";
 import { exactTmuxTarget } from "../src/server/services/tmux-input";
 
 const createdSessions: string[] = [];
+let anchorSession: string | null = null;
 
 // 이 테스트가 만든 tmux 세션만 정확 이름으로 지운다.
 function killOwnSession(name: string): void {
   spawnSync("tmux", ["kill-session", "-t", `=${name}`], { stdio: "ignore" });
 }
 
+// CI 러너처럼 기존 tmux 세션이 없는 환경에서는 직전 세션이 종료되며 서버가 내려가는 찰나
+// `server exited unexpectedly`가 날 수 있으므로 1회 재시도한다.
+function createDetachedSession(name: string): SpawnSyncReturns<string> {
+  let result = spawnSync("tmux", ["new-session", "-d", "-s", name, "--", "sleep", "60"], { encoding: "utf8" });
+  if (result.status !== 0 && /server exited unexpectedly|lost server/i.test(String(result.stderr ?? ""))) {
+    result = spawnSync("tmux", ["new-session", "-d", "-s", name, "--", "sleep", "60"], { encoding: "utf8" });
+  }
+  return result;
+}
+
+beforeAll(() => {
+  anchorSession = `wamfix_anchor_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const created = createDetachedSession(anchorSession);
+  if (created.status !== 0) anchorSession = null;
+});
+
 afterEach(() => {
   for (const name of createdSessions.splice(0)) killOwnSession(name);
+});
+
+afterAll(() => {
+  if (anchorSession) killOwnSession(anchorSession);
+  anchorSession = null;
 });
 
 // prefix 충돌을 재현할 고유 세션 이름 쌍을 만든다.
@@ -42,7 +64,7 @@ function buildManager(tmuxName: string): { dataDir: string; database: ReturnType
 describe("tmux 세션 정확 이름 매칭", () => {
   it("10만 있을 때 1을 종료해도 10이 남는다", async () => {
     const { shortName, longName } = uniquePair("1", "10");
-    const created = spawnSync("tmux", ["new-session", "-d", "-s", longName, "--", "sleep", "60"], { encoding: "utf8" });
+    const created = createDetachedSession(longName);
     expect(created.status, created.stderr).toBe(0);
     createdSessions.push(longName);
 
@@ -61,7 +83,7 @@ describe("tmux 세션 정확 이름 매칭", () => {
     // 목만으로 검증하면 문자열 모양만 맞고 실제 tmux가 거부하는 형태를 놓친다. 실제로
     // `=이름`은 판 대상에서 can't find pane으로 실패해 새 채팅 생성이 통째로 깨졌다.
     const { shortName, longName } = uniquePair("1", "10");
-    const created = spawnSync("tmux", ["new-session", "-d", "-s", longName, "--", "sleep", "60"], { encoding: "utf8" });
+    const created = createDetachedSession(longName);
     expect(created.status, created.stderr).toBe(0);
     createdSessions.push(longName);
 

@@ -58,6 +58,21 @@ export function parseUsageResetMoment(resetAt: string | null | undefined, now: D
       : new Date(year + offset, month, Number(claudeDated[2]), hour, minute, 0, 0));
     return nearestDate(candidates, now);
   }
+  // Grok CLI의 24시간 날짜 표기("August 21, 13:23", "Aug 21, 13:23")는 연도가 없으므로 가장 가까운 연도로 해석한다.
+  const monthDay24h = resetAt.match(/\b([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{1,2}):(\d{2})\b(?:\s*\(([A-Za-z]+\/[A-Za-z_]+)\))?/i);
+  if (monthDay24h) {
+    const month = MONTHS[monthDay24h[1].slice(0, 3).toLowerCase()];
+    if (month !== undefined) {
+      const hour = Number(monthDay24h[3]);
+      const minute = Number(monthDay24h[4]);
+      const timeZone = monthDay24h[5];
+      const year = now.getFullYear();
+      const candidates = [-1, 0, 1].map((offset) => timeZone
+        ? zonedTimeToUtc(year + offset, month + 1, Number(monthDay24h[2]), hour, minute, timeZone)
+        : new Date(year + offset, month, Number(monthDay24h[2]), hour, minute, 0, 0));
+      return nearestDate(candidates, now);
+    }
+  }
   const today = todayResetTime(resetAt, now);
   if (!today) return null;
   return nearestDate([

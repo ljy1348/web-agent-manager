@@ -7,39 +7,116 @@ import type { SystemMetricsService } from "../services/system-metrics";
 import type { FcmNotifier } from "../services/fcm";
 import type { UsageRecord } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
+import { parseUsageResetMoment } from "../services/usage-reset-notifier";
+import { parseResetTime } from "../services/rate-limit-resume";
 
 type UsageWindowMetadata = Pick<ProviderAdapter, "id" | "usageWindowId" | "usageWindowLabels">;
 
-function mobileUsageWindowLabel(row: UsageRecord, adapter: UsageWindowMetadata | undefined): string | null {
-  let windowId = adapter?.usageWindowId;
-  try {
-    const windows = row.details_json ? (JSON.parse(row.details_json) as { windows?: Array<{ id: string }> }).windows ?? [] : [];
-    windowId = windows.find((window) => window.id === adapter?.usageWindowId)?.id
-      ?? windows.find((window) => window.id === "weekly" || window.id.startsWith("weekly_"))?.id
-      ?? windows[0]?.id
-      ?? windowId;
-  } catch {
-    // 손상된 상세 JSON이어도 대표 창 계약으로 위젯 표시를 유지한다.
+interface ParsedUsageWindow {
+  id: string;
+  label?: string;
+  usedPercent?: number | null;
+  remainingPercent?: number | null;
+  resetAt?: string | null;
+}
+
+// 주간 사용량이 이 비율(%) 이상이면 5시간 창 대신 주간 창과 주간 초기화 남은 시간을 위젯에 표시한다.
+export const WIDGET_WEEKLY_FALLBACK_THRESHOLD = 95;
+
+function isFiveHourWindow(window: ParsedUsageWindow): boolean {
+  const id = window.id.toLowerCase();
+  if (["session", "primary", "five_hour", "5h"].includes(id) || /(?:^|[-_])5h$/.test(id)) return true;
+  return Boolean(window.label && /(5[\s-]*(?:h|hour)|5시간|current session)/i.test(window.label));
+}
+
+function isWeeklyWindow(window: ParsedUsageWindow): boolean {
+  const id = window.id.toLowerCase();
+  if (id === "weekly" || id.startsWith("weekly_") || /(?:^|[-_])weekly$/.test(id) || id === "secondary") return true;
+  return Boolean(window.label && /(week|주간)/i.test(window.label));
+}
+
+// 초기화 시각까지 남은 시간을 위젯용 짧은 표기("3h 35m", "45m", "2d 4h")로 바꾼다.
+export function formatResetCountdown(resetAt: string | null | undefined, nowMs = Date.now()): string | null {
+  if (!resetAt || !resetAt.trim()) return null;
+  const trimmed = resetAt.trim();
+  // 연도가 없는 "August 21, 13:23"을 Node Date.parse가 2001년으로 해석하는 함정을 막기 위해 4자리 연도가 명시된 경우만 절대 시각으로 읽는다.
+  const parsedIso = /\b\d{4}\b/.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
+  let targetMs: number | null = Number.isFinite(parsedIso) ? parsedIso : null;
+  if (targetMs === null) {
+    const now = new Date(nowMs);
+    const parsed = parseUsageResetMoment(trimmed, now) ?? parseResetTime(trimmed, now);
+    targetMs = parsed ? parsed.getTime() : null;
   }
-  return windowId ? adapter?.usageWindowLabels?.[windowId] ?? null : null;
+  if (targetMs === null) return null;
+  const diffMs = targetMs - nowMs;
+  if (diffMs <= 0) return null;
+  const totalMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) return remMinutes > 0 ? `${totalHours}h ${remMinutes}m` : `${totalHours}h`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+// 위젯은 5시간 창을 우선 표시하되, 주간 한도가 95% 이상 찼으면 주간 창 기준으로 전환한다.
+function selectMobileWidgetUsage(row: UsageRecord, adapter: UsageWindowMetadata | undefined, nowMs: number) {
+  let windows: ParsedUsageWindow[] = [];
+  try {
+    windows = row.details_json ? (JSON.parse(row.details_json) as { windows?: ParsedUsageWindow[] }).windows ?? [] : [];
+  } catch {
+    windows = [];
+  }
+  const fiveHour = windows.find(isFiveHourWindow) ?? null;
+  const weekly = windows.find(isWeeklyWindow) ?? null;
+  let chosen: ParsedUsageWindow | null = null;
+  if (fiveHour && weekly) {
+    chosen = typeof weekly.usedPercent === "number" && weekly.usedPercent >= WIDGET_WEEKLY_FALLBACK_THRESHOLD ? weekly : fiveHour;
+  } else {
+    chosen = fiveHour
+      ?? weekly
+      ?? windows.find((window) => window.id === adapter?.usageWindowId)
+      ?? windows[0]
+      ?? null;
+  }
+  const windowId = chosen?.id ?? adapter?.usageWindowId ?? null;
+  const windowLabel = (windowId ? adapter?.usageWindowLabels?.[windowId] : null)
+    ?? (chosen ? (isWeeklyWindow(chosen) ? "주간" : isFiveHourWindow(chosen) ? "5시간" : null) : null);
+  const usedPercent = typeof chosen?.usedPercent === "number" ? chosen.usedPercent : row.used_percent;
+  const remainingPercent = typeof chosen?.remainingPercent === "number"
+    ? chosen.remainingPercent
+    : (typeof usedPercent === "number" ? Math.max(0, 100 - usedPercent) : row.remaining_percent);
+  const resetAt = chosen ? (chosen.resetAt ?? null) : row.reset_at;
+  return {
+    windowLabel,
+    usedPercent,
+    remainingPercent,
+    resetAt,
+    resetIn: formatResetCountdown(resetAt, nowMs),
+  };
 }
 
 // 홈 화면 위젯이 필요한 사용량·CPU·메모리만 작은 응답으로 구성한다.
-export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: UsageRecord[], system: ReturnType<SystemMetricsService["snapshot"]>, adapters: UsageWindowMetadata[] = []) {
+export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: UsageRecord[], system: ReturnType<SystemMetricsService["snapshot"]>, adapters: UsageWindowMetadata[] = [], nowMs = Date.now()) {
   const accountLabels = new Map((database.prepare("SELECT id, label FROM agent_accounts").all() as Array<{ id: number; label: string }>).map((row) => [row.id, row.label]));
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   const latest = system.latest;
   return {
-    capturedAt: new Date().toISOString(),
-    usage: usageRows.map((row) => ({
-      provider: row.provider,
-      accountLabel: accountLabels.get(row.account_id) ?? null,
-      windowLabel: mobileUsageWindowLabel(row, adapterById.get(row.provider)),
-      usedPercent: row.used_percent,
-      remainingPercent: row.remaining_percent,
-      resetAt: row.reset_at,
-      dataStatus: row.data_status,
-    })),
+    capturedAt: new Date(nowMs).toISOString(),
+    usage: usageRows.map((row) => {
+      const selected = selectMobileWidgetUsage(row, adapterById.get(row.provider), nowMs);
+      return {
+        provider: row.provider,
+        accountLabel: accountLabels.get(row.account_id) ?? null,
+        windowLabel: selected.windowLabel,
+        usedPercent: selected.usedPercent,
+        remainingPercent: selected.remainingPercent,
+        resetAt: selected.resetAt,
+        resetIn: selected.resetIn,
+        dataStatus: row.data_status,
+      };
+    }),
     system: latest ? {
       timestamp: latest.timestamp,
       cpuPercent: latest.cpuPercent,

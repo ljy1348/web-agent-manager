@@ -1466,3 +1466,8 @@
 
 - 작업 전 정의: `v0.8.0` 코드 리뷰에서 확인된 3건(뒤로/앞으로 가기 컴퓨터 전환 시 이전 노드 캐시 재사용, `?node=...` URL 접속 시 인증 완료 전 원격 노드 초기화, 고정 `runtime.model` 프로필 Codex `app-server` 채팅의 모델 변경 불일치)을 수정하고 회귀 테스트를 추가해 `v0.8.1`(Android `versionCode` 17) 패치로 공개 반영한다.
 - 검증: `npm audit --audit-level=high`(0건), 타입 검사·전체 165개 파일 1,278개 테스트·프로덕션 빌드·공개 경로 검사 통과. 공개 PR CI 통과 후 병합 및 `v0.8.1` 태그로 설치 파일·Docker 릴리스 빌드를 실행한다.
+
+## 2026-12-20 Gemini (Antigravity) - 공개 이슈 관리 지침·템플릿, Android 위젯 초기화 카운트다운 및 CI·E2E 안정화
+
+- 작업 전 정의: 사용자 요청에 따라 (1) `AGENTS.md`에 개인·비공개 정보와 무관한 일반 이슈를 공개 저장소에도 함께 등록·관리하는 원칙을 추가하고 `.github/ISSUE_TEMPLATE/`을 마련한다. (2) Android 홈 위젯이 5시간 창을 우선 표시하되 주간 사용량 ≥ 95%이면 주간 창으로 전환하고 남은 초기화 시간(`3h 35m`, `2d 4h`)을 표시하도록 개선한다. (3) CI `tests/tmux-exact-session.test.ts` 경합 실패와 구 멀티 컴퓨터·초기화권 Playwright E2E 스펙 및 모바일 가로 넘침을 수정한다. GitHub Actions 사용량 절약을 위해 별도 릴리스 태그는 추후 릴리스 시 함께 묶는다.
+- 구현·검증: `mobile-routes.ts`·`WidgetSnapshot.java`·`UsageWidgetProvider.java`·레이아웃 XML, `AGENTS.md`·이슈 템플릿, `styles.css`, `tmux-exact-session.test.ts` 및 E2E 4개 스펙을 수정했다. `npm run verify`(165개 파일 1,280개 테스트, 프로덕션 빌드·공개 경로 검사)와 해당 Playwright E2E가 통과했다.
