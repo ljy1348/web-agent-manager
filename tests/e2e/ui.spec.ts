@@ -1973,7 +1973,7 @@ test("대시보드에서 Codex 초기화권을 확인 후 사용하고 채팅은
   await expect(page.locator(".usage-reset-credits span")).toHaveText("기한 08월 13일 02:28");
   await page.getByRole("button", { name: "사용하기" }).click();
   await expect.poll(() => resetCreditRedemptions).toEqual([{ path: "/api/usage/codex/reset-credit/redeem", accountId: 1 }]);
-  expect(dialogs.some((message) => message.includes("맨 위 Full reset") && message.includes("되돌릴 수 없습니다"))).toBe(true);
+  expect(dialogs.some((message) => message.includes("초기화권 1개를 사용해 현재 Codex 사용량을 초기화할까요?") && message.includes("되돌릴 수 없습니다"))).toBe(true);
   await page.getByRole("button", { name: "업데이트" }).click();
   await expect.poll(() => providerUpdates).toEqual(["/api/providers/codex/update"]);
   // 카나리 없이 바로 실행되며(#199), 확인창은 실행 중인 채팅을 끊지 않는다고 알리고 결과에 버전 변화를 보여 준다.

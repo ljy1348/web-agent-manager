@@ -3,6 +3,8 @@ import { expect, test } from "@playwright/test";
 test("one computer keeps the usual tabs; adding a WAM reveals remote chat management", async ({ page }) => {
   const nodes: Array<{ id: string; name: string; base_url: string; created_at: string; updated_at: string }> = [];
   const sent: string[] = [];
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.routeWebSocket("**/ws?node=node-1", () => undefined);
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url());
     const pathname = url.pathname;
@@ -17,19 +19,24 @@ test("one computer keeps the usual tabs; adding a WAM reveals remote chat manage
     if (pathname === "/api/federation/agent-tokens" && method === "POST") return route.fulfill({ status: 201, json: { token: "test-token-012345678901234567890123456789" } });
     if (pathname.startsWith("/api/federation/nodes/node-1/api/")) {
       const remote = pathname.slice("/api/federation/nodes/node-1/api".length);
-      if (remote === "/projects") return route.fulfill({ json: { projects: [{ id: 3, name: "원격 프로젝트", path: "/work" }] } });
-      if (remote === "/providers") return route.fulfill({ json: { providers: [{ id: "codex", name: "Codex" }] } });
+      if (remote === "/projects") return route.fulfill({ json: { projects: [{ id: 3, name: "원격 프로젝트", path: "/work", chat_count: 1 }] } });
+      if (remote === "/providers") return route.fulfill({ json: { providers: [{ id: "codex", label: "Codex" }] } });
+      if (remote === "/providers/capabilities") return route.fulfill({ json: { providers: [] } });
+      if (remote === "/agent-accounts") return route.fulfill({ json: { accounts: [] } });
       if (remote === "/usage") return route.fulfill({ json: { usage: [{ provider: "codex", data_status: "fresh" }] } });
       if (remote === "/approvals") return route.fulfill({ json: { approvals: [] } });
-      if (remote === "/chats" && method === "GET") return route.fulfill({ json: { chats: [{ id: 9, title: "원격 채팅", provider: "codex", project_id: 3, status: "running" }] } });
-      if (remote === "/chats/9/messages" && method === "GET") return route.fulfill({ json: { messages: [] } });
+      if (remote === "/projects/3/session-backups") return route.fulfill({ json: { backups: [] } });
+      if (remote === "/chats" && method === "GET") return route.fulfill({ json: { chats: [{ id: 9, title: "원격 채팅", provider: "codex", project_id: 3, status: "running", busy: 0 }] } });
+      if (remote === "/chats/9/messages" && method === "GET") return route.fulfill({ json: { messages: [], hasMore: false } });
       if (remote === "/chats/9/messages" && method === "POST") { sent.push(JSON.parse(route.request().postData() || "{}").text); return route.fulfill({ status: 202, json: { accepted: true } }); }
       return route.fulfill({ json: {} });
     }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
-      "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/work" }, "/api/usage": { usage: [] },
+      "/api/providers": { providers: [] }, "/api/providers/capabilities": { providers: [] }, "/api/agent-accounts": { accounts: [] },
+      "/api/projects": { projects: [], defaultPath: "/work" }, "/api/usage": { usage: [] },
       "/api/system": {}, "/api/runtime": {}, "/api/slack": {}, "/api/ntfy": {}, "/api/approvals": { approvals: [] },
+      "/api/security/deployment": { issues: [] },
       "/api/auth/sessions": { sessions: [], hasMore: false }, "/api/auth/mfa": { enabled: false, recoveryCodesRemaining: 0 },
     };
     return route.fulfill({ json: responses[pathname] ?? {} });
@@ -50,8 +57,10 @@ test("one computer keeps the usual tabs; adding a WAM reveals remote chat manage
   await expect(computers).toBeVisible();
   await computers.click();
   await expect(page.locator(".federation-page")).toContainText("원격 프로젝트");
-  await expect(page.locator(".federation-page")).toContainText("원격 채팅");
-  await page.getByPlaceholder("원격 컴퓨터의 채팅에 메시지 보내기").fill("두 번째 컴퓨터에서 실행해줘");
-  await page.locator(".federation-page").getByRole("button", { name: "전송", exact: true }).click();
+  // 원격 프로젝트 칩을 누르면 통합 워크스페이스(ChatView)로 전환되어 원격 채팅에 바로 메시지를 보낸다.
+  await page.locator(".federation-project-chip", { hasText: "원격 프로젝트" }).click();
+  await expect(page.locator(".workspace")).toContainText("원격 채팅");
+  await page.locator(".composer textarea").fill("두 번째 컴퓨터에서 실행해줘");
+  await page.locator(".composer").getByRole("button", { name: "전송", exact: true }).click();
   await expect.poll(() => sent).toEqual(["두 번째 컴퓨터에서 실행해줘"]);
 });
