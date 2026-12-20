@@ -1476,3 +1476,8 @@
 
 - 작업 전 정의: 실제 기기 홈 화면 위젯에서 `Claude · 3h 35m`이 한 줄에 배치되어 `Claud...`·`Code...`로 잘리고, 설정에서 비활성화한 공급자(`grok`)가 `—` 카드로 계속 표시되는 문제를 수정한다. 사용자 피드백에 따라 위젯 카드 내부의 `ProgressBar`를 제거하고 `공급자명` → `사용률` → `남은 초기화 시간` 3단 구조로 정리한다.
 - 구현·검증: 서버 `buildMobileWidgetSnapshot`(`mobile-routes.ts`)에서 비활성 공급자를 제외하고 공급자 순서(`claude`·`codex`·`antigravity`·`grok`) 및 기본 계정(`is_default = 1`) 우선으로 정렬하도록 수정했다. Codex 리뷰(P2)를 반영해 다중 계정 환경에서도 4개 동적 카드 슬롯이 공급자별 대표 1행(`WidgetSnapshot.providerUsages`, 유효 사용률 우선)만 바인딩하도록 보강했다. Android 위젯 Java/XML을 최대 4개 동적 공급자 슬롯(`View.GONE` 숨김)과 초기화 시간 전용 줄 구조로 바꾸고 `ProgressBar`를 제거했다. `npm run verify`(타입 검사, 165개 테스트 파일, 프로덕션 빌드, 공개 경로 검사)와 Android `assembleDebug`·`lintDebug`·`apksigner verify` 검증을 통과했다. 별도 릴리스 태그는 추후 릴리스 시 함께 묶는다.
+
+## 2026-12-20 Gemini (Antigravity) - 채팅 `file://`·인라인 코드·평문 프로젝트 파일 링크 및 다운로드 동선 개선
+
+- 작업 전 정의: 채팅 응답의 `file://` 마크다운 링크가 `react-markdown`의 `urlTransform`에서 빈 문자열로 제거되어 파일 탭으로 열리지 않던 문제와, Claude 응답처럼 인라인 코드(`` `경로` ``)나 평문으로 출력된 프로젝트 파일 경로가 링크되지 않던 문제를 수정한다. 또한 `.apk` 등 미리보기 불가 바이너리 파일의 즉시 다운로드 동선을 보강한다.
+- 구현·검증: `file-links.ts`·`attachments.tsx`·`FilesView.tsx`·`styles.css`를 수정해 프로젝트 내부 `file://` 링크(Windows 드라이브 경로 및 `#L10-L20`/`:42` 줄 번호 포함)와 인라인 코드·평문 프로젝트 파일 경로를 파일 탭 링크로 연결하고(프로젝트 밖 `file://`, 코드 블록, 기존 링크, 일반 식별자·도메인 경로 제외), 바이너리/압축 파일 링크 옆과 파일 미리보기 불가 화면에 다운로드 버튼을 추가했다. 타입 검사, 회귀 테스트(19건), 프로덕션 빌드 및 공개 경로 검사를 통과했다.

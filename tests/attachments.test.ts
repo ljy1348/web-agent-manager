@@ -96,4 +96,55 @@ describe("첨부 이미지 판정·URL", () => {
     expect(html).toContain('href="src/client/main.tsx#L3"');
     expect(html).not.toContain('target="_blank"');
   });
+
+  it("프로젝트 내부 file:// APK 링크는 urlTransform에서 지워지지 않고 파일 탭 링크와 즉시 다운로드 버튼을 렌더링한다", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "[app-build19.apk](file:///home/testuser/web-agent-manager/release/android/app-build19.apk)",
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      chatId: 19,
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(html).toContain('class="project-file-link"');
+    expect(html).toContain('class="project-file-download-link"');
+    expect(html).toContain("/api/projects/7/files/download?path=release%2Fandroid%2Fapp-build19.apk&amp;chatId=19");
+    expect(html).not.toContain("file:///");
+  });
+
+  it("프로젝트 밖 file:// 링크는 차단해 raw file:// href를 노출하지 않는다", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "[passwd](file:///etc/passwd)",
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(html).not.toContain('class="project-file-link"');
+    expect(html).not.toContain("file:///");
+    expect(html).not.toContain('href=""');
+    expect(html).toContain("<span>passwd</span>");
+  });
+
+  it("Claude식 인라인 코드와 평문 프로젝트 파일 경로를 파일 탭 링크로 변환하고 코드 블록·외부 링크 내부는 건드리지 않는다", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: [
+        "수정: `src/client/main.tsx:42`, `release/android/app.apk`, `console.log`",
+        "평문 경로: release/android/plain.apk",
+        "[`src/client/main.tsx`](https://github.com/example/repo/blob/main/src/client/main.tsx)",
+        "```bash\ncat src/client/main.tsx\n```",
+      ].join("\n\n"),
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(html).toContain('<a href="/api/projects/7/files/download?path=src%2Fclient%2Fmain.tsx" class="project-file-link"><code>src/client/main.tsx:42</code></a>');
+    expect(html).toContain("/api/projects/7/files/download?path=release%2Fandroid%2Fapp.apk");
+    expect(html).toContain("/api/projects/7/files/download?path=release%2Fandroid%2Fplain.apk");
+    // 일반 식별자 console.log는 링크되지 않는다.
+    expect(html).toContain("<code>console.log</code>");
+    expect(html).not.toContain("console.log</a>");
+    // 외부 링크 안의 인라인 코드는 중첩 <a>를 만들지 않는다.
+    expect(html).toContain('<a href="https://github.com/example/repo/blob/main/src/client/main.tsx" target="_blank" rel="noreferrer"><code>src/client/main.tsx</code></a>');
+    // 펜스 코드 블록 안의 파일 경로는 링크되지 않는다.
+    expect(html).toContain('<code class="language-bash">cat src/client/main.tsx\n</code>');
+  });
 });
