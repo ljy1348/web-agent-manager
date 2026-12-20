@@ -134,7 +134,7 @@ function authorName(item: Json): string {
 function GithubBody({ body }: { body?: string }): React.ReactElement {
   if (!body) return <p className="muted">본문 없음</p>;
   return <div className="github-body markdown-body">
-    <ReactMarkdown remarkPlugins={[remarkGfm]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a> }}>{body}</ReactMarkdown>
+    <ReactMarkdown remarkPlugins={[[remarkGfm, { singleTilde: false }]]} components={{ a: ({ href, children }) => <a href={href} target="_blank" rel="noreferrer">{children}</a> }}>{body}</ReactMarkdown>
   </div>;
 }
 

@@ -251,4 +251,13 @@ describe("첨부 이미지 판정·URL", () => {
     expect(html.match(/artifacts\/nested\.png/g)?.length).toBe(2); // href 1회 + img src 1회
     expect(html).not.toContain("<a href=\"artifacts/nested.png\" class=\"project-file-link\"><button");
   });
+
+  it("단일 물결(~) 범위 표기는 취소선으로 바꾸지 않고 이중 물결(~~)만 취소선으로 렌더링한다", () => {
+    const html = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "범위는 10~20분, 30~40분이고 ~~이것만 취소선~~입니다.",
+    }));
+    expect(html).toContain("10~20분, 30~40분");
+    expect(html).not.toContain("<del>20분, 30</del>");
+    expect(html).toContain("<del>이것만 취소선</del>");
+  });
 });
