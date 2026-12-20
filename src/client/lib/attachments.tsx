@@ -280,11 +280,11 @@ function InlineCodeOrFileLink({ className, children, projectId, projectPath, wor
 }
 
 // Markdown 링크·인라인 코드·평문 중 현재 프로젝트 파일은 파일 탭으로, 허용된 세션 산출물은 전용 읽기 API로 연결한다.
-export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, provider, providerSessionId, linkBasePath = "", onOpenProjectFile, onOpenChat }: { content: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; provider?: string; providerSessionId?: string | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
+export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, provider, providerSessionId, historyFile, linkBasePath = "", onOpenProjectFile, onOpenChat }: { content: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; provider?: string; providerSessionId?: string | null; historyFile?: string | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
   const hasOpenProjectFile = Boolean(onOpenProjectFile);
   const artifactContext = useMemo<SessionArtifactContext>(
-    () => ({ projectPath, workspacePath, provider, providerSessionId }),
-    [projectPath, workspacePath, provider, providerSessionId],
+    () => ({ projectPath, workspacePath, historyFile, provider, providerSessionId }),
+    [projectPath, workspacePath, historyFile, provider, providerSessionId],
   );
   const hasArtifactAccess = Boolean(projectId && chatId && providerSessionId);
   const remarkPlugins = useMemo(

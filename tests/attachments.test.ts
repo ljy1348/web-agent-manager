@@ -220,5 +220,18 @@ describe("첨부 이미지 판정·URL", () => {
       onOpenProjectFile: () => undefined,
     }));
     expect(winHtml).toContain("/api/projects/7/chats/1332/artifacts/content?path=C%3A%2FUsers%2Ftest%2FAppData%2FLocal%2FTemp%2Fclaude-1000%2FC--Users-test-proj%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fshot.png");
+
+    // 하위 디렉터리에서 시작된 Claude 세션의 history_file 슬러그도 인식한다.
+    const nestedHtml = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: "결과: `/tmp/claude-0/-workspace-repo-subdir/4e917b75-ea24-4d9f-9a0e-78baa9ce8a04/scratchpad/shot.png`",
+      projectId: 7,
+      projectPath: "/workspace/repo",
+      chatId: 1332,
+      provider: "claude",
+      providerSessionId: "4e917b75-ea24-4d9f-9a0e-78baa9ce8a04",
+      historyFile: "/root/.claude/projects/-workspace-repo-subdir/4e917b75-ea24-4d9f-9a0e-78baa9ce8a04.jsonl",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(nestedHtml).toContain("/api/projects/7/chats/1332/artifacts/content?path=%2Ftmp%2Fclaude-0%2F-workspace-repo-subdir%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fshot.png");
   });
 });

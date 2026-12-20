@@ -233,6 +233,7 @@ export function projectFileDownloadUrl(projectId: number, filePath: string, chat
 export interface SessionArtifactContext {
   projectPath?: string;
   workspacePath?: string;
+  historyFile?: string | null;
   provider?: string;
   providerSessionId?: string | null;
 }
@@ -264,6 +265,16 @@ export function claudeProjectSlug(dirPath: string): string {
   return dirPath.replaceAll("\\", "/").replace(/\/+$/, "").replace(/[^a-zA-Z0-9-]/g, "-");
 }
 
+// Claude JSONL history_file(.../projects/<slug>/<id>.jsonl)에서 실제 작업 디렉터리 슬러그를 추출한다.
+function claudeSlugFromHistoryFile(historyFile: string | null | undefined): string | null {
+  if (!historyFile) return null;
+  const parts = historyFile.replaceAll("\\", "/").split("/").filter(Boolean);
+  if (parts.length < 3) return null;
+  if (parts[parts.length - 3].toLowerCase() !== "projects") return null;
+  const slug = parts[parts.length - 2];
+  return slug && slug !== "." && slug !== ".." ? slug : null;
+}
+
 // 허용된 세션 산출물 루트 안의 하위 경로가 숨김·상위·자격증명 경로가 아닌지 검사한다.
 function hasSafeArtifactSubpath(subpath: string): boolean {
   const segments = subpath.split("/").filter(Boolean);
@@ -291,6 +302,8 @@ export function sessionArtifactPathFromHref(href: string | undefined, context: S
       const expectedSlugs = new Set(
         [context.projectPath, context.workspacePath].filter((item): item is string => Boolean(item)).map(claudeProjectSlug),
       );
+      const historySlug = claudeSlugFromHistoryFile(context.historyFile);
+      if (historySlug) expectedSlugs.add(historySlug);
       if (!expectedSlugs.has(slug)) return null;
       return hasSafeArtifactSubpath(subpath) ? linkedPath : null;
     }
