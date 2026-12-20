@@ -7,6 +7,7 @@ import type { SystemMetricsService } from "../services/system-metrics";
 import type { FcmNotifier } from "../services/fcm";
 import type { UsageRecord } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
+import { parseUsageResetMoment } from "../services/usage-reset-notifier";
 import { parseResetTime } from "../services/rate-limit-resume";
 
 type UsageWindowMetadata = Pick<ProviderAdapter, "id" | "usageWindowId" | "usageWindowLabels">;
@@ -41,7 +42,8 @@ export function formatResetCountdown(resetAt: string | null | undefined, nowMs =
   const parsedIso = Date.parse(trimmed);
   let targetMs: number | null = Number.isFinite(parsedIso) ? parsedIso : null;
   if (targetMs === null) {
-    const parsed = parseResetTime(trimmed, new Date(nowMs));
+    const now = new Date(nowMs);
+    const parsed = parseUsageResetMoment(trimmed, now) ?? parseResetTime(trimmed, now);
     targetMs = parsed ? parsed.getTime() : null;
   }
   if (targetMs === null) return null;
@@ -84,7 +86,7 @@ function selectMobileWidgetUsage(row: UsageRecord, adapter: UsageWindowMetadata 
   const remainingPercent = typeof chosen?.remainingPercent === "number"
     ? chosen.remainingPercent
     : (typeof usedPercent === "number" ? Math.max(0, 100 - usedPercent) : row.remaining_percent);
-  const resetAt = chosen?.resetAt ?? row.reset_at;
+  const resetAt = chosen ? (chosen.resetAt ?? null) : row.reset_at;
   return {
     windowLabel,
     usedPercent,

@@ -112,6 +112,30 @@ describe("Android 모바일 API 데이터", () => {
     expect(formatResetCountdown(new Date(nowMs + 45 * 60_000).toISOString(), nowMs)).toBe("45m");
     expect(formatResetCountdown(new Date(nowMs + 2 * 3600_000).toISOString(), nowMs)).toBe("2h");
     expect(formatResetCountdown(new Date(nowMs - 60_000).toISOString(), nowMs)).toBeNull();
+    // 날짜가 명시된 TUI 주간 리셋 문자열("19:05 on 9 Jul")은 날짜를 유지해 남은 일·시간을 계산한다(로컬 타임존 독립).
+    expect(formatResetCountdown("19:05 on 9 Jul", new Date(2026, 6, 6, 12, 0, 0).getTime())).toBe("3d 7h");
+
+    // 주간 창이 선택됐는데 해당 창의 resetAt이 null이면 다른 창(row.reset_at)의 리셋 시각을 섞지 않는다.
+    const weeklyNoReset = [{
+      ...normalUsage[0],
+      used_percent: 96,
+      remaining_percent: 4,
+      reset_at: fiveHourReset,
+      details_json: JSON.stringify({
+        windows: [
+          { id: "primary", label: "5h", usedPercent: 12, remainingPercent: 88, resetAt: fiveHourReset },
+          { id: "weekly", label: "Weekly", usedPercent: 96, remainingPercent: 4, resetAt: null },
+        ],
+      }),
+    }] satisfies UsageRecord[];
+    const weeklyNoResetSnapshot = buildMobileWidgetSnapshot(database, weeklyNoReset, { latest: null, recent: [] }, adapters, nowMs);
+    expect(weeklyNoResetSnapshot.usage[0]).toMatchObject({
+      provider: "codex",
+      windowLabel: "주간",
+      usedPercent: 96,
+      resetAt: null,
+      resetIn: null,
+    });
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {
