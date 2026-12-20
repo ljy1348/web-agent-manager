@@ -523,6 +523,10 @@ export class SessionManager {
     const chat = this.getChat(chatId);
     this.assertChatNotBusy(chat, "모델 변경");
     if (this.structuredTransport?.ownsForSend(chatId)) {
+      const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
+      if (profile?.model) {
+        throw new Error(`고정 project profile 모델(${profile.model})이 설정된 Codex app-server 채팅은 모델을 변경할 수 없습니다.`);
+      }
       const validated = resolveLaunchModel(chat.provider, modelId, effortId, null);
       if (!validated) throw new Error("Codex app-server 채팅의 모델 ID가 필요합니다.");
       const nextModel = launchModelLabel(validated);

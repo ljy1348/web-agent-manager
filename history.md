@@ -1461,3 +1461,8 @@
 - 작업 전 정의: 사용자의 공개 저장소 업데이트 요청에 따라 공개 `main`(`v0.7.0`)에서 `release/v0.8.0-public` 브랜치를 만들고 검증된 제품 코드·테스트·문서를 반영한다. 대규모 하위 호환 기능(연결 컴퓨터 통합 관리·프로젝트 이동·인증 동기화, Electron 데스크톱 로컬/중계 모드, Antigravity 공급자 및 권한 모드 파싱, Claude 초기화권 및 자동 사용, 4개 공급자 공통 실행 자동 승인, Windows 네이티브 실행·경로·가져오기·Codex `app-server` 모델/강도 종합 수정)이 포함되므로 버전을 `0.8.0`(Android `versionCode` 16)으로 결정한다.
 - 공개 정제 결정: 비공개 저장소의 과거 이력·운영 기록(`history.md`)·미참조 QA 스크린샷(`artifacts/`)·로컬 경로 예시 문자열은 공개 후보에 포함하지 않고 공개 `history.md`와 큐레이션된 스크린샷을 유지한다.
 - 검증 계획: 공개 staged diff에서 비공개 경로·도메인·자격증명 패턴이 없음을 확인하고, `npm audit --audit-level=high`와 `npm run verify`(타입 검사·전체 단위 테스트·프로덕션 빌드·공개 빌드 경로 검사)를 통과한 뒤 공개 PR 생성 → CI `verify` 통과 확인 → squash 병합 → `v0.8.0` 태그 푸시로 GitHub Release 설치 파일 및 Docker 이미지 빌드를 실행한다.
+
+## 2026-12-20 Gemini (Antigravity) - v0.8.1 패치 릴리스
+
+- 작업 전 정의: `v0.8.0` 코드 리뷰에서 확인된 3건(뒤로/앞으로 가기 컴퓨터 전환 시 이전 노드 캐시 재사용, `?node=...` URL 접속 시 인증 완료 전 원격 노드 초기화, 고정 `runtime.model` 프로필 Codex `app-server` 채팅의 모델 변경 불일치)을 수정하고 회귀 테스트를 추가해 `v0.8.1`(Android `versionCode` 17) 패치로 공개 반영한다.
+- 검증: `npm audit --audit-level=high`(0건), 타입 검사·전체 165개 파일 1,278개 테스트·프로덕션 빌드·공개 경로 검사 통과. 공개 PR CI 통과 후 병합 및 `v0.8.1` 태그로 설치 파일·Docker 릴리스 빌드를 실행한다.

@@ -11,6 +11,7 @@ import { credentialFile } from "../src/server/services/credential-sync";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { claudeConfigDirForHistoryFile, readClaudeSessionDisplayNames } from "../src/server/providers/claude";
 import { codexReasoningEffort, CodexStructuredTransportService, type CodexStructuredTransportCallbacks } from "../src/server/services/codex-structured-transport";
+import { SessionManager } from "../src/server/services/session-manager";
 import { openDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
@@ -168,6 +169,48 @@ describe("Windows 실행·경로·가져오기 수정 회귀 테스트", () => {
       model: "gpt-5.6-sol",
       effort: "xhigh",
     });
+    database.close();
+  });
+
+  it("SessionManager.changeModel은 고정 runtime.model 프로필의 app-server 채팅 변경을 거부하고 일반 채팅만 반영한다", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-pinned-model-"));
+    tempDirs.push(root);
+    const dataDir = path.join(root, "data");
+    fs.mkdirSync(dataDir);
+    const database = openDatabase({ dataDir, homeDir: root } as AppConfig);
+    const projectId = Number(database.prepare("INSERT INTO projects(name,path) VALUES ('p',?)").run(root).lastInsertRowid);
+    const pinnedChatId = Number(database.prepare(
+      "INSERT INTO chats(project_id,provider,tmux_name,status,title,model,preset_config_json) VALUES (?,'codex','c1','stopped','pinned','profile-model',?)",
+    ).run(projectId, JSON.stringify({
+      taskKind: "analysis",
+      runtime: { model: "profile-model" },
+      permissions: { sandbox: "read-only", approvalMode: "never", additionalWritePaths: [] },
+    })).lastInsertRowid);
+    const editableChatId = Number(database.prepare(
+      "INSERT INTO chats(project_id,provider,tmux_name,status,title,model) VALUES (?,'codex','c2','stopped','normal','gpt-5.6-sol medium')",
+    ).run(projectId).lastInsertRowid);
+
+    const broadcasts: Array<{ type: string; payload: unknown }> = [];
+    const manager = new SessionManager(
+      database,
+      [],
+      { setTerminalHandlers: () => undefined, broadcast: (type: string, payload: unknown) => broadcasts.push({ type, payload }) } as never,
+      { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined } as never,
+      { notify: async () => undefined },
+      new AgentAccountService({ dataDir, homeDir: root } as AppConfig, database),
+      undefined,
+      { ownsForSend: () => true } as never,
+    );
+    const userId = Number(database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('admin', 'hash', 'admin')").run().lastInsertRowid);
+    const admin = { id: userId, username: "admin", role: "admin" } as never;
+
+    await expect(manager.changeModel(pinnedChatId, 1, "gpt-5.6-sol", "high", admin)).rejects.toThrow("고정 project profile 모델(profile-model)");
+    expect((database.prepare("SELECT model FROM chats WHERE id=?").get(pinnedChatId) as { model: string }).model).toBe("profile-model");
+    expect(broadcasts).toEqual([]);
+
+    await manager.changeModel(editableChatId, 1, "gpt-5.6-sol", "extra-high", admin);
+    expect((database.prepare("SELECT model FROM chats WHERE id=?").get(editableChatId) as { model: string }).model).toBe("gpt-5.6-sol extra-high");
+    expect(broadcasts).toEqual([{ type: "chat_model", payload: { chatId: editableChatId, model: "gpt-5.6-sol extra-high" } }]);
     database.close();
   });
 });

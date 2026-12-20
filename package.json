@@ -16,7 +16,7 @@
     "url": "https://github.com/ljy1348/web-agent-manager/issues"
   },
   "homepage": "https://github.com/ljy1348/web-agent-manager#readme",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
