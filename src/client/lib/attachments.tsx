@@ -6,11 +6,16 @@ import { resolveApiUrl } from "../api";
 import {
   extractFileLine,
   findPlainTextProjectFiles,
+  findPlainTextSessionArtifacts,
   isDirectDownloadFile,
   projectFileContentUrl,
   projectFileDownloadUrl,
   projectFileFromInlineCode,
   resolveMessageProjectFile,
+  sessionArtifactFromInlineCode,
+  sessionArtifactPathFromHref,
+  sessionArtifactUrl,
+  type SessionArtifactContext,
 } from "./file-links";
 import { copyText } from "./clipboard";
 
@@ -60,28 +65,64 @@ function internalProjectFileHref(rootPath: string, relativePath: string, line?: 
   return `file://${leadingSlash}${encodedRoot}/${markdownFileHref(relativePath)}${suffix}`;
 }
 
-// 코드 블록·인라인 코드·기존 링크 밖의 평문에서 현재 프로젝트 파일 경로를 마크다운 링크 노드로 변환한다.
-function createPlainTextFileLinksPlugin(projectPath?: string, workspacePath?: string, linkBasePath = "") {
+// 절대 경로를 file:// 내부 링크 URL로 안전하게 인코딩한다.
+function absolutePathToFileHref(absolutePath: string): string {
+  const normalized = absolutePath.replaceAll("\\", "/");
+  const encoded = normalized.split("/").map((segment, index) => (index === 0 && /^[a-zA-Z]:$/.test(segment) ? segment : encodeURIComponent(segment))).join("/");
+  const leadingSlash = encoded.startsWith("/") ? "" : "/";
+  return `file://${leadingSlash}${encoded}`;
+}
+
+// 코드 블록·인라인 코드·기존 링크 밖의 평문에서 현재 프로젝트 파일 및 허용된 세션 산출물 경로를 링크 노드로 변환한다.
+function createPlainTextFileLinksPlugin(projectPath?: string, workspacePath?: string, linkBasePath = "", artifactContext?: SessionArtifactContext) {
   const anchorRoot = workspacePath || projectPath || "";
   return () => (tree: MdastNode): void => {
-    if (!anchorRoot) return;
+    if (!anchorRoot && !artifactContext?.providerSessionId) return;
     const visit = (node: MdastNode): void => {
       if (!node.children || SKIP_AUTOLINK_NODES.has(node.type)) return;
       const nextChildren: MdastNode[] = [];
       let changed = false;
       for (const child of node.children) {
         if (child.type === "text" && typeof child.value === "string") {
-          const matches = findPlainTextProjectFiles(child.value, projectPath, workspacePath, linkBasePath);
-          if (matches.length > 0) {
+          const combined: Array<{ start: number; end: number; raw: string; url: string }> = [];
+          if (anchorRoot) {
+            for (const match of findPlainTextProjectFiles(child.value, projectPath, workspacePath, linkBasePath)) {
+              combined.push({
+                start: match.start,
+                end: match.end,
+                raw: match.raw,
+                url: internalProjectFileHref(anchorRoot, match.path, match.line),
+              });
+            }
+          }
+          if (artifactContext?.providerSessionId) {
+            for (const match of findPlainTextSessionArtifacts(child.value, artifactContext)) {
+              combined.push({
+                start: match.start,
+                end: match.end,
+                raw: match.raw,
+                url: absolutePathToFileHref(match.artifactPath),
+              });
+            }
+          }
+          combined.sort((left, right) => left.start - right.start || right.end - left.end);
+          const merged: typeof combined = [];
+          let spanCursor = 0;
+          for (const item of combined) {
+            if (item.start < spanCursor) continue;
+            merged.push(item);
+            spanCursor = item.end;
+          }
+          if (merged.length > 0) {
             changed = true;
             let cursor = 0;
-            for (const match of matches) {
+            for (const match of merged) {
               if (match.start > cursor) {
                 nextChildren.push({ type: "text", value: child.value.slice(cursor, match.start) });
               }
               nextChildren.push({
                 type: "link",
-                url: internalProjectFileHref(anchorRoot, match.path, match.line),
+                url: match.url,
                 children: [{ type: "text", value: match.raw }],
               });
               cursor = match.end;
@@ -188,46 +229,84 @@ function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenP
   return anchor;
 }
 
-// 코드 블록 밖 인라인 코드가 현재 프로젝트 파일 경로이면 클릭 가능한 파일 탭 링크로 바꾼다.
-function InlineCodeOrFileLink({ className, children, projectId, projectPath, workspacePath, chatId, linkBasePath, onOpenProjectFile }: { className?: string; children?: React.ReactNode; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; linkBasePath: string; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
+// 허용된 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain)의 미리보기/다운로드 링크를 렌더링한다.
+function SessionArtifactAnchor({ artifactPath, projectId, chatId, children }: { artifactPath: string; projectId: number; chatId: number; children: React.ReactNode }): React.ReactElement {
+  const inlineUrl = sessionArtifactUrl(projectId, chatId, artifactPath, false);
+  const downloadUrl = sessionArtifactUrl(projectId, chatId, artifactPath, true);
+  const image = isImagePath(artifactPath);
+  return <span className="project-file-ref">
+    {image
+      ? <a href={inlineUrl} target="_blank" rel="noreferrer" className="project-file-link" title="새 탭에서 이미지 보기">
+        <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+      </a>
+      : <a href={downloadUrl} className="project-file-link" title="산출물 다운로드" download>
+        <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+      </a>}
+    <a href={downloadUrl} className="project-file-download-link" title="산출물 다운로드" download>다운로드</a>
+  </span>;
+}
+
+// 코드 블록 밖 인라인 코드가 현재 프로젝트 파일 또는 허용된 세션 산출물 경로이면 클릭 가능한 링크로 바꾼다.
+function InlineCodeOrFileLink({ className, children, projectId, projectPath, workspacePath, chatId, linkBasePath, artifactContext, onOpenProjectFile }: { className?: string; children?: React.ReactNode; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; linkBasePath: string; artifactContext: SessionArtifactContext; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
   const insideCodeBlock = useContext(InsideCodeBlockContext);
   const insideLink = useContext(InsideLinkContext);
-  if (!insideCodeBlock && !insideLink && onOpenProjectFile) {
+  if (!insideCodeBlock && !insideLink) {
     const text = plainTextChildren(children);
-    const match = text ? projectFileFromInlineCode(text, projectPath, workspacePath, linkBasePath) : null;
-    if (match) {
-      return <ProjectFileAnchor
-        href={`file://${match.path}`}
-        projectFile={match.path}
-        line={match.line}
-        projectId={projectId}
-        chatId={chatId}
-        onOpenProjectFile={onOpenProjectFile}
-      >
-        <code className={className}>{children}</code>
-      </ProjectFileAnchor>;
+    if (text && onOpenProjectFile) {
+      const match = projectFileFromInlineCode(text, projectPath, workspacePath, linkBasePath);
+      if (match) {
+        return <ProjectFileAnchor
+          href={projectId ? projectFileDownloadUrl(projectId, match.path, chatId) : "#"}
+          projectFile={match.path}
+          line={match.line}
+          projectId={projectId}
+          chatId={chatId}
+          onOpenProjectFile={onOpenProjectFile}
+        >
+          <code className={className}>{children}</code>
+        </ProjectFileAnchor>;
+      }
+    }
+    if (text && projectId && chatId) {
+      const artifactPath = sessionArtifactFromInlineCode(text, artifactContext);
+      if (artifactPath) {
+        return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId}>
+          <code className={className}>{children}</code>
+        </SessionArtifactAnchor>;
+      }
     }
   }
   return <code className={className}>{children}</code>;
 }
 
-// Markdown 링크·인라인 코드·평문 중 현재 프로젝트 파일은 파일 탭으로 보내고 외부 링크는 새 탭으로 유지한다.
-export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, linkBasePath = "", onOpenProjectFile, onOpenChat }: { content: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
+// Markdown 링크·인라인 코드·평문 중 현재 프로젝트 파일은 파일 탭으로, 허용된 세션 산출물은 전용 읽기 API로 연결한다.
+export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, provider, providerSessionId, linkBasePath = "", onOpenProjectFile, onOpenChat }: { content: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; provider?: string; providerSessionId?: string | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
   const hasOpenProjectFile = Boolean(onOpenProjectFile);
+  const artifactContext = useMemo<SessionArtifactContext>(
+    () => ({ projectPath, workspacePath, provider, providerSessionId }),
+    [projectPath, workspacePath, provider, providerSessionId],
+  );
+  const hasArtifactAccess = Boolean(projectId && chatId && providerSessionId);
   const remarkPlugins = useMemo(
-    () => (hasOpenProjectFile && (projectPath || workspacePath)
-      ? [remarkGfm, createPlainTextFileLinksPlugin(projectPath, workspacePath, linkBasePath)]
+    () => ((hasOpenProjectFile && (projectPath || workspacePath)) || hasArtifactAccess
+      ? [remarkGfm, createPlainTextFileLinksPlugin(
+        hasOpenProjectFile ? projectPath : undefined,
+        hasOpenProjectFile ? workspacePath : undefined,
+        linkBasePath,
+        hasArtifactAccess ? artifactContext : undefined,
+      )]
       : [remarkGfm]),
-    [hasOpenProjectFile, projectPath, workspacePath, linkBasePath],
+    [hasOpenProjectFile, hasArtifactAccess, projectPath, workspacePath, linkBasePath, artifactContext],
   );
 
   // react-markdown의 defaultUrlTransform은 XSS 방지를 위해 file://·chat: 등 비표준 스킴을 빈 문자열로
-  // 지운다. chat: 멘션과 현재 프로젝트·작업공간 내부를 가리키는 file:// 링크만 예외로 통과시키고,
-  // 프로젝트 밖 file:// 및 기타 위험 스킴은 기본 정책으로 차단한다.
+  // 지운다. chat: 멘션과 현재 프로젝트·작업공간 내부 또는 허용된 세션 산출물을 가리키는 file:// 링크만
+  // 예외로 통과시키고, 그 외 file:// 및 위험 스킴은 기본 정책으로 차단한다.
   function urlTransform(value: string): string {
     if (CHAT_LINK.test(value)) return value;
-    if (FILE_SCHEME.test(value) && resolveMessageProjectFile(value, projectPath, workspacePath, linkBasePath) !== null) {
-      return value;
+    if (FILE_SCHEME.test(value)) {
+      if (resolveMessageProjectFile(value, projectPath, workspacePath, linkBasePath) !== null) return value;
+      if (hasArtifactAccess && sessionArtifactPathFromHref(value, artifactContext) !== null) return value;
     }
     return defaultUrlTransform(value);
   }
@@ -246,6 +325,7 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
             workspacePath={workspacePath}
             chatId={chatId}
             linkBasePath={linkBasePath}
+            artifactContext={artifactContext}
             onOpenProjectFile={onOpenProjectFile}
           >
             {children}
@@ -254,8 +334,14 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
         img: ({ src, alt }) => {
           const source = String(src ?? "");
           const projectFile = isAttachmentUrl(source, projectId) ? null : resolveMessageProjectFile(source, projectPath, workspacePath, linkBasePath);
-          const imageSource = projectFile !== null && projectId ? projectFileContentUrl(projectId, projectFile, chatId) : source;
-          return <AttachmentImage src={imageSource} alt={alt} projectFile={projectFile} onOpenProjectFile={onOpenProjectFile} />;
+          if (projectFile !== null && projectId) {
+            return <AttachmentImage src={projectFileContentUrl(projectId, projectFile, chatId)} alt={alt} projectFile={projectFile} onOpenProjectFile={onOpenProjectFile} />;
+          }
+          const artifactPath = hasArtifactAccess && !isAttachmentUrl(source, projectId) ? sessionArtifactPathFromHref(source, artifactContext) : null;
+          if (artifactPath && projectId && chatId) {
+            return <AttachmentImage src={sessionArtifactUrl(projectId, chatId, artifactPath, false)} alt={alt} />;
+          }
+          return <AttachmentImage src={source} alt={alt} projectFile={null} onOpenProjectFile={onOpenProjectFile} />;
         },
         a: ({ href, children }) => {
           const chatMatch = href ? href.match(CHAT_LINK) : null;
@@ -275,6 +361,12 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
             >
               {children}
             </ProjectFileAnchor>;
+          }
+          const artifactPath = hasArtifactAccess && href && !isAttachmentUrl(href, projectId) ? sessionArtifactPathFromHref(href, artifactContext) : null;
+          if (artifactPath && projectId && chatId) {
+            return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId}>
+              {children}
+            </SessionArtifactAnchor>;
           }
           if (!href || FILE_SCHEME.test(href)) return <span>{children}</span>;
           return <a href={href} target="_blank" rel="noreferrer"><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;

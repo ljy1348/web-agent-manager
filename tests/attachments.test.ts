@@ -162,4 +162,40 @@ describe("첨부 이미지 판정·URL", () => {
     expect(html).toContain('href="/api/projects/7/files/download?path=release%2Fapp.apk" class="project-file-download-link"');
     expect(html).not.toContain("release%2Fapp.apk%EB%A5%BC");
   });
+
+  it("현재 Claude·Antigravity 채팅의 허용된 세션 산출물만 전용 읽기/다운로드 링크로 연결하고 타 세션·숨김 경로는 차단한다", () => {
+    const claudeHtml = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: [
+        "목록: `/tmp/claude-0/-home-testuser-web-agent-manager/4e917b75-ea24-4d9f-9a0e-78baa9ce8a04/scratchpad/ui-check/r1-list.png`",
+        "다른 세션: `/tmp/claude-0/-home-testuser-web-agent-manager/11111111-2222-3333-4444-555555555555/scratchpad/ui-check/other.png`",
+        "일반 tmp: `/tmp/secret.txt`",
+      ].join("\n\n"),
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      chatId: 1332,
+      provider: "claude",
+      providerSessionId: "4e917b75-ea24-4d9f-9a0e-78baa9ce8a04",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(claudeHtml).toContain("/api/projects/7/chats/1332/artifacts/content?path=%2Ftmp%2Fclaude-0%2F-home-testuser-web-agent-manager%2F4e917b75-ea24-4d9f-9a0e-78baa9ce8a04%2Fscratchpad%2Fui-check%2Fr1-list.png");
+    expect(claudeHtml).toContain("&amp;download=1");
+    expect(claudeHtml).not.toContain("other.png&amp;download=1");
+    expect(claudeHtml).not.toContain("secret.txt&amp;download=1");
+
+    const agyHtml = renderToStaticMarkup(React.createElement(MessageBody, {
+      content: [
+        "[report.md](file:///root/.gemini/antigravity-cli/brain/75715824-fa68-46bd-a279-b4d7e9b8cd79/report.md)",
+        "[log](file:///root/.gemini/antigravity-cli/brain/75715824-fa68-46bd-a279-b4d7e9b8cd79/.system_generated/logs/transcript.jsonl)",
+      ].join("\n\n"),
+      projectId: 7,
+      projectPath: "/home/testuser/web-agent-manager",
+      chatId: 1339,
+      provider: "antigravity",
+      providerSessionId: "75715824-fa68-46bd-a279-b4d7e9b8cd79",
+      onOpenProjectFile: () => undefined,
+    }));
+    expect(agyHtml).toContain("/api/projects/7/chats/1339/artifacts/content?path=%2Froot%2F.gemini%2Fantigravity-cli%2Fbrain%2F75715824-fa68-46bd-a279-b4d7e9b8cd79%2Freport.md&amp;download=1");
+    expect(agyHtml).not.toContain("transcript.jsonl");
+    expect(agyHtml).toContain("<span>log</span>");
+  });
 });

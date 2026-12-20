@@ -229,3 +229,132 @@ export function projectFileContentUrl(projectId: number, filePath: string, chatI
 export function projectFileDownloadUrl(projectId: number, filePath: string, chatId?: number | null): string {
   return resolveApiUrl(`/projects/${projectId}/files/download?path=${encodeURIComponent(filePath)}${chatId ? `&chatId=${chatId}` : ""}`);
 }
+
+export interface SessionArtifactContext {
+  projectPath?: string;
+  workspacePath?: string;
+  provider?: string;
+  providerSessionId?: string | null;
+}
+
+const SENSITIVE_ARTIFACT_NAMES = new Set([
+  "google-services.json",
+  "credentials.json",
+  "id_rsa",
+  "id_ed25519",
+  "id_ecdsa",
+  "id_dsa",
+]);
+const SENSITIVE_ARTIFACT_EXTENSIONS = /\.(?:key|pem|p12|pfx|jks|keystore)$/i;
+const CLAUDE_SCRATCHPAD_POSIX = /^(?:\/private)?\/tmp\/claude-\d+\/([^/]+)\/([A-Za-z0-9_-]{8,128})\/scratchpad\/(.+)$/;
+const CLAUDE_SCRATCHPAD_WINDOWS = /^[a-zA-Z]:\/.+\/Temp\/claude-\d+\/([^/]+)\/([A-Za-z0-9_-]{8,128})\/scratchpad\/(.+)$/i;
+const ANTIGRAVITY_BRAIN_PATH = /^(?:\/|[a-zA-Z]:\/).+\/\.gemini\/antigravity(?:-cli)?\/brain\/([A-Za-z0-9_-]{8,128})\/(.+)$/i;
+const CLAUDE_SCRATCHPAD_TOKEN = new RegExp(
+  `(?:(?:/private)?/tmp/claude-\\d+/[^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|(?:/private)?/tmp/claude-\\d+/[A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
+  "gi",
+);
+const ANTIGRAVITY_BRAIN_TOKEN = new RegExp(
+  `(?:(?:(?:/|[a-zA-Z]:[/\\\\])[^\\s"'<>()\\[\\]{}|,;]*\\.gemini[/\\\\]antigravity(?:-cli)?[/\\\\]brain[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})|(?:(?:/|[a-zA-Z]:[/\\\\])[A-Za-z0-9._/@:%+\\\\-]*\\.gemini[/\\\\]antigravity(?:-cli)?[/\\\\]brain[/\\\\][A-Za-z0-9._/@:%+\\\\-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}))`,
+  "gi",
+);
+
+// Claude Code가 프로젝트별 임시 scratchpad 폴더 이름으로 쓰는 슬러그 규칙.
+export function claudeProjectSlug(dirPath: string): string {
+  return dirPath.replaceAll("\\", "/").replace(/\/+$/, "").replace(/[^a-zA-Z0-9-]/g, "-");
+}
+
+// 허용된 세션 산출물 루트 안의 하위 경로가 숨김·상위·자격증명 경로가 아닌지 검사한다.
+function hasSafeArtifactSubpath(subpath: string): boolean {
+  const segments = subpath.split("/").filter(Boolean);
+  if (!segments.length) return false;
+  for (const segment of segments) {
+    if (segment === "." || segment === ".." || segment.startsWith(".")) return false;
+    if (SENSITIVE_ARTIFACT_NAMES.has(segment.toLowerCase())) return false;
+  }
+  return !SENSITIVE_ARTIFACT_EXTENSIONS.test(segments[segments.length - 1]);
+}
+
+// 링크·경로가 현재 채팅의 허용된 외부 세션 산출물(Claude scratchpad·Antigravity brain)이면 절대 경로를 반환한다.
+export function sessionArtifactPathFromHref(href: string | undefined, context: SessionArtifactContext): string | null {
+  if (!href || !context.providerSessionId || href.startsWith("#")) return null;
+  if (NON_FILE_SCHEME.test(href) && !/^file:\/\//i.test(href) && !WINDOWS_DRIVE_PATH.test(href)) return null;
+  const linkedPath = cleanLinkedPath(href);
+  if (!linkedPath || (!linkedPath.startsWith("/") && !WINDOWS_DRIVE_PATH.test(linkedPath))) return null;
+  if (linkedPath.split("/").includes("..")) return null;
+
+  if (!context.provider || context.provider === "claude") {
+    const claudeMatch = linkedPath.match(CLAUDE_SCRATCHPAD_POSIX) ?? linkedPath.match(CLAUDE_SCRATCHPAD_WINDOWS);
+    if (claudeMatch) {
+      const [, slug, sessionId, subpath] = claudeMatch;
+      if (sessionId !== context.providerSessionId) return null;
+      const expectedSlugs = new Set(
+        [context.projectPath, context.workspacePath].filter((item): item is string => Boolean(item)).map(claudeProjectSlug),
+      );
+      if (!expectedSlugs.has(slug)) return null;
+      return hasSafeArtifactSubpath(subpath) ? linkedPath : null;
+    }
+  }
+
+  if (!context.provider || context.provider === "antigravity") {
+    const agyMatch = linkedPath.match(ANTIGRAVITY_BRAIN_PATH);
+    if (agyMatch) {
+      const [, sessionId, subpath] = agyMatch;
+      if (sessionId !== context.providerSessionId) return null;
+      return hasSafeArtifactSubpath(subpath) ? linkedPath : null;
+    }
+  }
+
+  return null;
+}
+
+// 인라인 코드가 현재 채팅의 허용된 세션 산출물 경로이면 정규화된 절대 경로를 반환한다.
+export function sessionArtifactFromInlineCode(codeText: string, context: SessionArtifactContext): string | null {
+  if (!context.providerSessionId) return null;
+  const trimmed = codeText.trim();
+  if (!trimmed || trimmed.length > 500 || INLINE_CODE_FORBIDDEN.test(trimmed)) return null;
+  return sessionArtifactPathFromHref(trimmed, context);
+}
+
+export interface PlainTextArtifactMatch {
+  start: number;
+  end: number;
+  raw: string;
+  artifactPath: string;
+}
+
+// 평문에서 현재 채팅의 허용된 세션 산출물 경로(Claude scratchpad·Antigravity brain·file://)를 추출한다.
+export function findPlainTextSessionArtifacts(text: string, context: SessionArtifactContext): PlainTextArtifactMatch[] {
+  if (!text || !context.providerSessionId) return [];
+  const candidates: PlainTextArtifactMatch[] = [];
+  const collect = (regex: RegExp): void => {
+    regex.lastIndex = 0;
+    let match: RegExpExecArray | null;
+    while ((match = regex.exec(text)) !== null) {
+      const start = match.index;
+      if (!isValidLeadingBoundary(text, start)) continue;
+      const raw = trimTrailingPunctuation(match[0]);
+      if (!raw) continue;
+      const artifactPath = sessionArtifactPathFromHref(raw, context);
+      if (!artifactPath) continue;
+      candidates.push({ start, end: start + raw.length, raw, artifactPath });
+    }
+  };
+  collect(FILE_URL_TOKEN);
+  if (!context.provider || context.provider === "claude") collect(CLAUDE_SCRATCHPAD_TOKEN);
+  if (!context.provider || context.provider === "antigravity") collect(ANTIGRAVITY_BRAIN_TOKEN);
+
+  candidates.sort((left, right) => left.start - right.start || right.end - left.end);
+  const nonOverlapping: PlainTextArtifactMatch[] = [];
+  let cursor = 0;
+  for (const item of candidates) {
+    if (item.start < cursor) continue;
+    nonOverlapping.push(item);
+    cursor = item.end;
+  }
+  return nonOverlapping;
+}
+
+// 허용된 세션 전용 외부 산출물을 읽기 전용으로 불러오거나 내려받는 API URL을 만든다.
+export function sessionArtifactUrl(projectId: number, chatId: number, artifactPath: string, download = false): string {
+  return resolveApiUrl(`/projects/${projectId}/chats/${chatId}/artifacts/content?path=${encodeURIComponent(artifactPath)}${download ? "&download=1" : ""}`);
+}

@@ -1481,3 +1481,8 @@
 
 - 작업 전 정의: 채팅 응답의 `file://` 마크다운 링크가 `react-markdown`의 `urlTransform`에서 빈 문자열로 제거되어 파일 탭으로 열리지 않던 문제와, Claude 응답처럼 인라인 코드(`` `경로` ``)나 평문으로 출력된 프로젝트 파일 경로가 링크되지 않던 문제를 수정한다. 또한 `.apk` 등 미리보기 불가 바이너리 파일의 즉시 다운로드 동선을 보강한다.
 - 구현·검증: `file-links.ts`·`attachments.tsx`·`FilesView.tsx`·`styles.css`를 수정해 프로젝트 내부 `file://` 링크(Windows 드라이브 경로 및 `#L10-L20`/`:42` 줄 번호 포함)와 인라인 코드·평문 프로젝트 파일 경로를 파일 탭 링크로 연결하고(프로젝트 밖 `file://`, 코드 블록, 기존 링크, 일반 식별자·도메인 경로 제외), 바이너리/압축 파일 링크 옆과 파일 미리보기 불가 화면에 다운로드 버튼을 추가했다. Codex 리뷰 및 실사용 피드백을 반영해 긴 파일명 절단 방지(`app.apk.sha256` 등), 하위 폴더 Markdown 미리보기 `linkBasePath` 결합 전 인라인 코드 검사, 평문 `file://` 뒤 한국어 조사 분리, `~/` 홈 경로 차단, 파일 조회 오류(`ENOENT`) 시 다운로드 버튼 숨김까지 보강했다. 타입 검사, 회귀 테스트(20건), 프로덕션 빌드 및 공개 경로 검사를 통과했다.
+
+## 2026-12-20 Gemini (Antigravity) - 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain) 화이트리스트 읽기·미리보기 지원
+
+- 작업 전 정의: `/tmp` 전역 개방 없이 각 채팅 세션의 전용 외부 산출물 폴더(Claude `scratchpad`, Antigravity `brain/<conversationId>`)만 관리자 전용·읽기 전용 화이트리스트로 미리보기 및 다운로드할 수 있도록 지원한다.
+- 구현·검증: 서버 `session-artifacts.ts`와 `GET /api/projects/:id/chats/:chatId/artifacts/content`를 추가해 DB의 `provider`·`provider_session_id`·프로젝트 슬러그 기준 허용 루트만 검증하고, `realpath` symlink 탈출 차단·숨김/자격증명 경로 거부·검증된 이미지 외 `attachment` 강제를 적용했다. 클라이언트 `file-links.ts`·`attachments.tsx`·`ChatView.tsx`에서 현재 세션의 산출물 경로(마크다운·이미지·인라인 코드·평문)를 전용 읽기/다운로드 링크로 연결했다. 타입 검사, 회귀 테스트 24건, 프로덕션 빌드 및 공개 경로 검사를 통과했다.
