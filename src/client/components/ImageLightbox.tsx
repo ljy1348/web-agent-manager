@@ -133,7 +133,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pinchRef = useRef<{ distance: number; midX: number; midY: number } | null>(null);
   const pinchUsedRef = useRef(false);
-  const dragRef = useRef<{ pointerId: number; lastX: number; lastY: number; moved: boolean; startedOnBackdrop: boolean } | null>(null);
+  const dragRef = useRef<{ pointerId: number; startX: number; startY: number; lastX: number; lastY: number; moved: boolean; startedOnBackdrop: boolean } | null>(null);
   const lastTapRef = useRef<{ time: number; x: number; y: number } | null>(null);
   const lastTouchEndRef = useRef(0);
 
@@ -244,7 +244,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
     if (pointersRef.current.size === 1) {
       pinchUsedRef.current = false;
       pinchRef.current = null;
-      dragRef.current = { pointerId: event.pointerId, lastX: event.clientX, lastY: event.clientY, moved: false, startedOnBackdrop };
+      dragRef.current = { pointerId: event.pointerId, startX: event.clientX, startY: event.clientY, lastX: event.clientX, lastY: event.clientY, moved: false, startedOnBackdrop };
     } else if (pointersRef.current.size === 2) {
       const [first, second] = Array.from(pointersRef.current.values());
       pinchUsedRef.current = true;
@@ -282,7 +282,9 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
     if (pointersRef.current.size === 1 && dragRef.current?.pointerId === event.pointerId) {
       const dx = event.clientX - dragRef.current.lastX;
       const dy = event.clientY - dragRef.current.lastY;
-      if (Math.hypot(dx, dy) > 4) dragRef.current.moved = true;
+      if (Math.hypot(event.clientX - dragRef.current.startX, event.clientY - dragRef.current.startY) > 6) {
+        dragRef.current.moved = true;
+      }
       dragRef.current.lastX = event.clientX;
       dragRef.current.lastY = event.clientY;
       if (viewRef.current.scale > 1) {
@@ -303,7 +305,7 @@ export function ImageLightbox({ src, alt, downloadUrl, onOpenInFiles, onClose }:
     if (pointersRef.current.size === 1) {
       pinchRef.current = null;
       const [[remainingId, point]] = Array.from(pointersRef.current.entries());
-      dragRef.current = { pointerId: remainingId, lastX: point.x, lastY: point.y, moved: true, startedOnBackdrop: false };
+      dragRef.current = { pointerId: remainingId, startX: point.x, startY: point.y, lastX: point.x, lastY: point.y, moved: true, startedOnBackdrop: false };
       return;
     }
 
