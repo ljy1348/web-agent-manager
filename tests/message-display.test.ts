@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitMessageContent, mergeMessages, reconcileOptimisticMessages } from "../src/client/message-display";
+import { splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage } from "../src/client/message-display";
 
 describe("채팅 메시지 표시", () => {
   it("응답에 섞인 도구 내용을 접을 상세로 분리한다", () => {
@@ -51,5 +51,69 @@ describe("메시지 병합", () => {
       createdAt: "2026-07-07T00:00:04.000Z",
     }]);
     expect(oneRecorded.filter((item) => item.optimistic).map((item) => item.id)).toEqual(["optimistic-2"]);
+    // 아직 JSONL에 기록되지 않은 대기 메시지는 이전 턴 응답 뒤에 고정돼 중간에 끼어들지 않는다.
+    expect(preserved.map((item) => item.id)).toEqual(["known", "progress", "optimistic-1", "optimistic-2"]);
+  });
+
+  it("공백·줄바꿈 차이나 직전 폴링 경합이 있어도 중복 낙관적 메시지를 남기지 않고 동일 대기 큐는 정확히 1:1 확정한다", () => {
+    const base = [
+      { id: "u0", role: "user", content: "계속", createdAt: "2026-07-07T00:00:00.000Z" },
+      { id: "a0", role: "assistant", content: "작업 중", createdAt: "2026-07-07T00:00:01.000Z" },
+    ];
+    const req1 = nextOptimisticTargetCount(base, "계속  \r\n");
+    const withOpt1 = [...base, { id: "opt-1", role: "user", content: "계속  \r\n", createdAt: "2026-07-07T00:00:02.000Z", optimistic: true, requiredRecordedCount: req1 }];
+    const req2 = nextOptimisticTargetCount(withOpt1, "계속");
+    const withOpt2 = [...withOpt1, { id: "opt-2", role: "user", content: "계속", createdAt: "2026-07-07T00:00:03.000Z", optimistic: true, requiredRecordedCount: req2 }];
+
+    expect(req1).toBe(2);
+    expect(req2).toBe(3);
+
+    // 실제 기록이 아직 u0 하나뿐이면 opt-1, opt-2 둘 다 유지되며 응답 뒤에 놓인다.
+    const stillWaiting = reconcileOptimisticMessages(withOpt2, [...base, { id: "a1", role: "assistant", content: "진행 중", createdAt: "2026-07-07T00:00:04.000Z" }]);
+    expect(stillWaiting.map((m) => m.id)).toEqual(["u0", "a0", "a1", "opt-1", "opt-2"]);
+
+    // u1("계속", 공백 제거됨)이 기록되면 opt-1만 사라지고 opt-2는 남는다.
+    const afterFirst = reconcileOptimisticMessages(stillWaiting, [
+      ...base,
+      { id: "a1", role: "assistant", content: "진행 중", createdAt: "2026-07-07T00:00:04.000Z" },
+      { id: "u1", role: "user", content: "계속", createdAt: "2026-07-07T00:00:05.000Z" },
+    ]);
+    expect(afterFirst.map((m) => m.id)).toEqual(["u0", "a0", "a1", "u1", "opt-2"]);
+
+    // u2까지 기록되면 opt-2도 중복 없이 사라진다.
+    const afterSecond = reconcileOptimisticMessages(afterFirst, [
+      ...base,
+      { id: "a1", role: "assistant", content: "진행 중", createdAt: "2026-07-07T00:00:04.000Z" },
+      { id: "u1", role: "user", content: "계속", createdAt: "2026-07-07T00:00:05.000Z" },
+      { id: "u2", role: "user", content: "계속", createdAt: "2026-07-07T00:00:06.000Z" },
+    ]);
+    expect(afterSecond.map((m) => m.id)).toEqual(["u0", "a0", "a1", "u1", "u2"]);
+  });
+
+  it("히스토리가 dispatch 알림보다 먼저 도착해 이미 기록된 큐 메시지는 중복 낙관적 말풍선을 추가하지 않는다", () => {
+    const alreadyRecorded = [
+      { id: "u1", role: "user", content: "배포 확인해줘", createdAt: "2026-12-21T01:00:01.000Z" },
+      { id: "a1", role: "assistant", content: "확인했습니다.", createdAt: "2026-12-21T01:00:03.000Z" },
+    ];
+    const skipped = appendDispatchedOptimisticMessage(alreadyRecorded, {
+      id: "queue-1",
+      text: "배포 확인해줘",
+      sentAt: "2026-12-21T01:00:00.500Z",
+    });
+    expect(skipped).toHaveLength(2);
+    expect(skipped.some((m) => m.optimistic)).toBe(false);
+
+    // 반대로 과거(1분 전)에 같은 문구를 보냈고 방금 다시 발사한 경우엔 정상적으로 낙관적 말풍선을 추가한다.
+    const oldRecorded = [
+      { id: "u0", role: "user", content: "계속", createdAt: "2026-12-21T00:58:00.000Z" },
+      { id: "a0", role: "assistant", content: "진행 완료", createdAt: "2026-12-21T00:58:10.000Z" },
+    ];
+    const appended = appendDispatchedOptimisticMessage(oldRecorded, {
+      id: "queue-2",
+      text: "계속",
+      sentAt: "2026-12-21T01:00:00.000Z",
+    });
+    expect(appended).toHaveLength(3);
+    expect(appended[2]).toMatchObject({ id: "optimistic:queue:queue-2", requiredRecordedCount: 2, optimistic: true });
   });
 });

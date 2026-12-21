@@ -51,7 +51,12 @@ function buildManager(initialScreen: string, provider: "codex" | "claude" = "cod
     ...(readPromptDraft ? { readPromptDraft } : {}),
   } as unknown as ProviderAdapter;
   const realtime = { setTerminalHandlers: () => undefined, broadcast: vi.fn() };
-  const approvals = { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined };
+  const approvals = {
+    setTerminalDecisionHandler: () => undefined,
+    setTerminalLiveCheckHandler: () => undefined,
+    createTerminalApproval: vi.fn(() => "auto-approval-id"),
+    autoResolve: vi.fn(),
+  };
   const manager = new SessionManager(database, [adapter], realtime as never, approvals as never, { notify: async () => undefined }, { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never);
   const terminal = {
     pty: { write: vi.fn(), resize: vi.fn() },
@@ -583,5 +588,107 @@ describe("Claude 작업 중 입력 제출 확인(#103)", () => {
     fs.appendFileSync(historyFile, `\n${enqueueLine("보낸\n  질문", sentAt + 325)}\n`);
     expect(claudeQueuedPromptRecorded(historyFile, "보낸 질문", sentAt)).toBe(true);
     expect(claudeQueuedPromptRecorded(path.join(historyDir, "없는파일.jsonl"), "보낸 질문", sentAt)).toBe(false);
+  });
+});
+
+describe("자동 승인 메뉴와 작업 중 입력 경합 방지", () => {
+  it("붙여넣기 직후 권한 승인 메뉴가 뜨면 메뉴에 Enter를 쏘지 않고 자동 승인 완료 뒤 다시 붙여넣는다", async () => {
+    const draftReader = (output: string): string | null => {
+      const s = output.trim();
+      if (s === "busy" || s === "ready") return "";
+      if (s === "draft") return "후속 질문";
+      return null;
+    };
+    const { database, manager, chatId, adapter, setScreen } = buildManager("busy", "claude", draftReader);
+    database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
+    adapter.detectApproval = (output: string) => output.trim() === "approval"
+      ? { requestType: "tool_permission_prompt", summary: "Run command", executionPermission: true }
+      : null;
+    manager.setCliPromptAutomation({
+      shouldAutoResolve: (requestType, executionPermission) => requestType === "tool_permission_prompt" && Boolean(executionPermission),
+      requestUpdate: () => false,
+    });
+
+    // 첫 붙여넣기 직후 승인 메뉴가 끼어들어 입력창이 사라지고, 350ms 뒤 자동 승인이 끝나 busy(입력창 복구)로 돌아온다.
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => {
+      if (tmuxMocks.pastePromptToTmux.mock.calls.length === 1) {
+        setScreen("approval");
+        setTimeout(() => setScreen("busy"), 350);
+      } else {
+        setScreen("draft");
+      }
+    });
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+
+    const sending = manager.sendPrompt(chatId, "후속 질문", null);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await sending;
+
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(2);
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  it("chat.busy여도 입력창이 잠시 사라진(readPromptDraft === null) 전환 상태면 입력창 복구를 기다린 뒤 붙여넣는다", async () => {
+    const draftReader = (output: string): string | null => {
+      const s = output.trim();
+      if (s === "busy" || s === "ready") return "";
+      if (s === "draft") return "안씹히는 질문";
+      return null;
+    };
+    const { database, manager, chatId, setScreen } = buildManager("transition", "claude", draftReader);
+    database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
+    setTimeout(() => setScreen("busy"), 250);
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => setScreen("draft"));
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+
+    const sending = manager.sendPrompt(chatId, "안씹히는 질문", null);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    await sending;
+
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  it("동일한 실행 권한 프롬프트가 자동 승인 뒤에도 화면에 남아 있으면 3초 뒤 재시도해 15초 타임아웃 없이 복구한다", async () => {
+    const draftReader = (output: string): string | null => {
+      const s = output.trim();
+      if (s === "busy" || s === "ready") return "";
+      if (s === "draft") return "복구 후 질문";
+      return null;
+    };
+    const { database, manager, chatId, adapter, setScreen } = buildManager("approval", "claude", draftReader);
+    adapter.detectApproval = (output: string) => output.trim() === "approval"
+      ? { requestType: "tool_permission_prompt", summary: "Run same command", executionPermission: true }
+      : null;
+    adapter.resolveApprovalInput = () => "1";
+    manager.setCliPromptAutomation({
+      shouldAutoResolve: (requestType, executionPermission) => requestType === "tool_permission_prompt" && Boolean(executionPermission),
+      requestUpdate: () => false,
+    });
+
+    // 첫 자동 승인 키("1")는 TUI 전환 중 누락됐다고 가정하고, 두 번째 자동 승인 시 화면이 ready로 넘어간다.
+    const terminal = (manager as unknown as { terminals: Map<number, { pty: { write: ReturnType<typeof vi.fn> } }> }).terminals.get(chatId)!;
+    let approvalWrites = 0;
+    terminal.pty.write.mockImplementation((input: string) => {
+      if (input === "1") {
+        approvalWrites += 1;
+        if (approvalWrites >= 2) setScreen("ready");
+      }
+    });
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => setScreen("draft"));
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+
+    const sending = manager.sendPrompt(chatId, "복구 후 질문", null);
+    await vi.advanceTimersByTimeAsync(6_000);
+    await sending;
+
+    expect(approvalWrites).toBe(2);
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
   });
 });

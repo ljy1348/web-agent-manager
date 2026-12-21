@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
 import { upsertTokenEvent } from "./provider";
-import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
+import { canonicalPath, isInsideRoot, stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./codex-rate-limits";
 import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
@@ -76,6 +77,47 @@ function isApprovalReviewPrompt(content: string): boolean {
 }
 
 // Codex JSONL에서 첫 실제 user 메시지만 읽어 숨김 여부 판정에 사용한다.
+// Codex 자식 서브에이전트 rollout 파일인지 첫 줄 session_meta.payload.source.subagent로 판별한다.
+// 첫 줄에 base_instructions가 수십 KB 이상 들어갈 수 있어 개행('\n')이 나올 때까지 청크로 읽는다.
+function isCodexSubagentRolloutFile(file: string): boolean {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const chunks: Buffer[] = [];
+    let total = 0;
+    const chunkSize = 16 * 1024;
+    const maxLineBytes = 512 * 1024;
+    while (total < maxLineBytes) {
+      const buf = Buffer.allocUnsafe(chunkSize);
+      const bytes = fs.readSync(fd, buf, 0, chunkSize, total);
+      if (bytes <= 0) break;
+      const slice = buf.subarray(0, bytes);
+      const newlineIndex = slice.indexOf(0x0a);
+      if (newlineIndex >= 0) {
+        chunks.push(slice.subarray(0, newlineIndex));
+        break;
+      }
+      chunks.push(slice);
+      total += bytes;
+    }
+    const firstLine = Buffer.concat(chunks).toString("utf8").trim();
+    if (!firstLine) return false;
+    const parsed = JSON.parse(firstLine) as { type?: unknown; payload?: { source?: unknown } };
+    if (parsed.type !== "session_meta" || !parsed.payload) return false;
+    const rawSource = parsed.payload.source;
+    const source = typeof rawSource === "string"
+      ? (() => { try { return JSON.parse(rawSource); } catch { return null; } })()
+      : rawSource;
+    return Boolean(source && typeof source === "object" && "subagent" in (source as Record<string, unknown>));
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
 function firstCodexUserMessage(file: string): string | null {
   let lines: string[];
   try {
@@ -148,6 +190,7 @@ interface CodexHistoryState {
   createdAt: string;
   model: string | null;
   turnEndedAt: string | null;
+  currentTurnId: string | null;
   messages: HistoryMessage[];
   tokenEvents: HistoryTokenEvent[];
   // 마지막으로 센 token_count의 세션 누적 토큰. 모델 호출 없이 반복된 token_count를 거른다.
@@ -169,7 +212,12 @@ function lastCodexCumulative(events: HistoryTokenEvent[] | undefined): number | 
 }
 
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
-function applyCodexHistoryRecord(state: CodexHistoryState, record: Record<string, unknown>, line: string): void {
+function applyCodexHistoryRecord(
+  state: CodexHistoryState,
+  record: Record<string, unknown>,
+  line: string,
+  options: { recordTokenEvents?: boolean } = {},
+): void {
   if (record.type === "session_meta" && record.payload && typeof record.payload === "object") {
     const payload = record.payload as Record<string, unknown>;
     state.sessionId = String(payload.id ?? payload.session_id ?? state.sessionId);
@@ -179,15 +227,19 @@ function applyCodexHistoryRecord(state: CodexHistoryState, record: Record<string
   if (record.type === "turn_context" && record.payload && typeof record.payload === "object") {
     const payload = record.payload as Record<string, unknown>;
     if (typeof payload.model === "string") state.model = typeof payload.effort === "string" ? `${payload.model} ${payload.effort}` : payload.model;
+    if (typeof payload.turn_id === "string" && payload.turn_id) state.currentTurnId = payload.turn_id;
   }
   if (record.type === "event_msg" && record.payload && typeof record.payload === "object") {
-    const payloadType = (record.payload as Record<string, unknown>).type;
+    const payload = record.payload as Record<string, unknown>;
+    const payloadType = payload.type;
+    if (typeof payload.turn_id === "string" && payload.turn_id) state.currentTurnId = payload.turn_id;
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
       state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
     }
   }
   const message = parseCodexMessage(record, line);
   if (message) {
+    if (state.currentTurnId && message.role !== "system") message.turnId = state.currentTurnId;
     state.messages.push(message);
     // 새 사용자 턴이 시작되면 이전 task_complete는 현재 턴의 종료가 아니다.
     if (message.role === "user") state.turnEndedAt = null;
@@ -200,33 +252,304 @@ function applyCodexHistoryRecord(state: CodexHistoryState, record: Record<string
   state.lastCumulativeTokens = cumulative;
   attachTurnTokenUsage(state.messages, tokenUsage);
   // 도구 단계마다 호출이 여러 번이라 화면 메시지에 붙인 usage는 뒤 호출이 앞 호출을 덮는다. 기록은 호출마다 남긴다(#134).
-  if (typeof record.timestamp === "string") {
+  // 단, history_base로 상속된 부모 레코드는 이미 원본 세션 원장에 집계됐으므로 분기 세션에서 중복 과금하지 않는다.
+  if (options.recordTokenEvents !== false && typeof record.timestamp === "string") {
     const key = cumulative !== null ? `codex:${cumulative}` : `codex:t${record.timestamp}`;
     upsertTokenEvent(state.tokenEvents, { ...tokenUsage, key, occurredAt: record.timestamp, model: state.model });
   }
 }
 
-// Codex 세션 JSONL을 프로젝트 메타데이터와 메시지로 해석한다.
-function parseCodexHistory(file: string): HistorySession | null {
-  let lines: string[];
+interface CodexHistoryBaseRef {
+  threadId: string;
+  endByteOffset?: number;
+  endOrdinalExclusive?: number;
+}
+
+function parseCodexHistoryBase(line: string | undefined): CodexHistoryBaseRef | null {
+  if (!line) return null;
   try {
-    lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    const record = JSON.parse(line) as Record<string, unknown>;
+    if (record.type !== "session_meta" || !record.payload || typeof record.payload !== "object") return null;
+    const base = (record.payload as Record<string, unknown>).history_base;
+    if (!base || typeof base !== "object") return null;
+    const ref = base as Record<string, unknown>;
+    const threadId = typeof ref.thread_id === "string" ? ref.thread_id.trim() : "";
+    if (!threadId) return null;
+    const endByteOffset = typeof ref.end_byte_offset === "number" && Number.isFinite(ref.end_byte_offset) && ref.end_byte_offset >= 0
+      ? Math.trunc(ref.end_byte_offset)
+      : undefined;
+    const endOrdinalExclusive = typeof ref.end_ordinal_exclusive === "number" && Number.isFinite(ref.end_ordinal_exclusive) && ref.end_ordinal_exclusive >= 0
+      ? Math.trunc(ref.end_ordinal_exclusive)
+      : undefined;
+    return { threadId, endByteOffset, endOrdinalExclusive };
   } catch {
     return null;
   }
+}
+
+function inferCodexHomeFromRollout(file: string): string | null {
+  let cursor = path.dirname(path.resolve(file));
+  for (let depth = 0; depth < 6; depth += 1) {
+    if (path.basename(cursor) === "sessions") return path.dirname(cursor);
+    const parent = path.dirname(cursor);
+    if (parent === cursor) break;
+    cursor = parent;
+  }
+  return null;
+}
+
+function findRolloutFileByThreadIdInDir(root: string, threadId: string, maxDepth = 5, minBytes = 0): string | null {
+  if (maxDepth < 0 || !fs.existsSync(root)) return null;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(root, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const suffix = `-${threadId}.jsonl`;
+  let fallback: string | null = null;
+  for (const entry of entries) {
+    const full = path.join(root, entry.name);
+    if (entry.isFile() && entry.name.endsWith(suffix)) {
+      if (minBytes <= 0) return full;
+      try {
+        if (fs.statSync(full).size >= minBytes) return full;
+      } catch {
+        // ignore stat errors
+      }
+      fallback ??= full;
+    }
+    if (entry.isDirectory()) {
+      const found = findRolloutFileByThreadIdInDir(full, threadId, maxDepth - 1, minBytes);
+      if (found) return found;
+    }
+  }
+  return fallback;
+}
+
+function resolveCodexBaseRollout(currentFile: string, threadId: string, endByteOffset?: number): string | null {
+  const minBytes = typeof endByteOffset === "number" && endByteOffset > 0 ? endByteOffset : 0;
+  const codexHome = inferCodexHomeFromRollout(currentFile);
+  let dbCandidate: string | null = null;
+  if (codexHome) {
+    try {
+      const dbFile = fs.readdirSync(codexHome)
+        .map((name) => {
+          const match = /^state_(\d+)\.sqlite$/.exec(name);
+          return match ? { name, version: Number(match[1]) } : null;
+        })
+        .filter((item): item is { name: string; version: number } => item !== null)
+        .sort((a, b) => b.version - a.version)[0]?.name;
+      if (dbFile) {
+        const db = new Database(path.join(codexHome, dbFile), { readonly: true, fileMustExist: true });
+        try {
+          const row = db.prepare("SELECT rollout_path FROM threads WHERE id = ?").get(threadId) as { rollout_path?: string | null } | undefined;
+          if (typeof row?.rollout_path === "string" && row.rollout_path.trim()) {
+            const candidate = canonicalPath(row.rollout_path.trim());
+            const safeRoot = canonicalPath(codexHome);
+            if (isInsideRoot(candidate, safeRoot) && fs.existsSync(candidate)) {
+              // 원본 스레드가 이후 thread/revert로 더 짧은 교체 롤아웃으로 바뀌었다면,
+              // 분기의 end_byte_offset을 충족하는 원래 롤아웃(-<threadId>.jsonl)을 우선 찾는다.
+              if (minBytes <= 0 || fs.statSync(candidate).size >= minBytes) return candidate;
+              dbCandidate = candidate;
+            }
+          }
+        } finally {
+          db.close();
+        }
+      }
+    } catch {
+      // state DB 조회 실패 시 sessions 디렉터리 폴백으로 찾는다.
+    }
+    const sessionsDir = path.join(codexHome, "sessions");
+    const found = findRolloutFileByThreadIdInDir(sessionsDir, threadId, 5, minBytes);
+    if (found) return found;
+  }
+  return findRolloutFileByThreadIdInDir(path.dirname(path.resolve(currentFile)), threadId, 2, minBytes) ?? dbCandidate;
+}
+
+function readCodexRolloutLines(file: string, endByteOffset?: number, endOrdinalExclusive?: number): string[] {
+  let raw: string;
+  if (typeof endByteOffset === "number") {
+    if (endByteOffset <= 0) return [];
+    const fd = fs.openSync(file, "r");
+    try {
+      const stat = fs.fstatSync(fd);
+      const length = Math.min(stat.size, endByteOffset);
+      const buffer = Buffer.allocUnsafe(length);
+      let total = 0;
+      while (total < length) {
+        const read = fs.readSync(fd, buffer, total, length - total, total);
+        if (read <= 0) break;
+        total += read;
+      }
+      raw = buffer.subarray(0, total).toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } else {
+    raw = fs.readFileSync(file, "utf8");
+  }
+  const lines = raw.split("\n").filter(Boolean);
+  if (typeof endOrdinalExclusive !== "number") return lines;
+  return lines.filter((line) => {
+    try {
+      const parsed = JSON.parse(line) as { ordinal?: unknown };
+      if (typeof parsed.ordinal === "number") return parsed.ordinal < endOrdinalExclusive;
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+// Codex 0.179+ 분기 롤아웃이 history_base 체인으로 참조하는 모든 상위 롤아웃 파일의 정규 경로를 반환한다.
+export function collectCodexRolloutDependencyPaths(file: string): string[] {
+  const dependencies: string[] = [];
+  const visited = new Set<string>([canonicalPath(file)]);
+  let current = file;
+  while (true) {
+    let firstLine = "";
+    try {
+      const ownLines = readCodexRolloutLines(current);
+      firstLine = ownLines[0] ?? "";
+    } catch {
+      break;
+    }
+    const baseRef = parseCodexHistoryBase(firstLine);
+    if (!baseRef) break;
+    const parentFile = resolveCodexBaseRollout(current, baseRef.threadId, baseRef.endByteOffset);
+    if (!parentFile) break;
+    const key = canonicalPath(parentFile);
+    if (visited.has(key)) break;
+    visited.add(key);
+    dependencies.push(key);
+    current = parentFile;
+  }
+  return dependencies;
+}
+
+// history_base를 참조하는 Codex 분기 롤아웃을 백업·복원 시 외부 파일 의존 없이 해석할 수 있는 자립형 JSONL로 펼친다.
+export function materializeCodexRolloutContent(file: string): string | null {
+  let ownLines: string[];
+  try {
+    ownLines = readCodexRolloutLines(file);
+  } catch {
+    return null;
+  }
+  const baseRef = parseCodexHistoryBase(ownLines[0]);
+  if (!baseRef) return null;
+  const parentFile = resolveCodexBaseRollout(file, baseRef.threadId, baseRef.endByteOffset);
+  if (!parentFile) return null;
+  const parentLines = collectCodexHistoryLines(
+    parentFile,
+    new Set([canonicalPath(file)]),
+    baseRef.endByteOffset,
+    baseRef.endOrdinalExclusive,
+  );
+  if (!parentLines.length) return null;
+  let strippedMetaLine = ownLines[0]!;
+  try {
+    const parsedMeta = JSON.parse(ownLines[0]!) as { payload?: Record<string, unknown> };
+    if (parsedMeta.payload && typeof parsedMeta.payload === "object") {
+      delete parsedMeta.payload.history_base;
+      strippedMetaLine = JSON.stringify(parsedMeta);
+    }
+  } catch {
+    // 메타 직렬화 실패 시 원문 줄 유지
+  }
+  const parentBody = parentLines.filter((line) => {
+    try {
+      const parsed = JSON.parse(line) as { type?: unknown; payload?: { type?: unknown } };
+      if (parsed.type === "session_meta") return false;
+      // 상속된 token_count 이벤트는 원본 세션 원장에 이미 반영됐으므로 자립형 분기 백업에서 제외한다.
+      if (parsed.type === "event_msg" && parsed.payload?.type === "token_count") return false;
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return `${[strippedMetaLine, ...parentBody, ...ownLines.slice(1)].join("\n")}\n`;
+}
+
+// Codex 0.179+ Copy-on-Write(history_base) 롤아웃을 visited 순환 감지로 부모 체인 끝까지 펼쳐
+// 각 줄이 상속된 부모 기록인지(inherited) 여부와 함께 반환한다.
+function collectCodexHistoryEntries(
+  file: string,
+  visited = new Set<string>(),
+  endByteOffset?: number,
+  endOrdinalExclusive?: number,
+): Array<{ line: string; inherited: boolean }> {
+  const segments: Array<{ lines: string[]; inherited: boolean }> = [];
+  let currentFile = file;
+  let currentEndByteOffset = endByteOffset;
+  let currentEndOrdinalExclusive = endOrdinalExclusive;
+  let isRootFile = true;
+  while (true) {
+    const key = canonicalPath(currentFile);
+    if (visited.has(key)) break;
+    visited.add(key);
+    let ownLines: string[];
+    try {
+      ownLines = readCodexRolloutLines(currentFile, currentEndByteOffset, currentEndOrdinalExclusive);
+    } catch {
+      break;
+    }
+    segments.push({ lines: ownLines, inherited: !isRootFile });
+    isRootFile = false;
+    const baseRef = parseCodexHistoryBase(ownLines[0]);
+    if (!baseRef) break;
+    const parentFile = resolveCodexBaseRollout(currentFile, baseRef.threadId, baseRef.endByteOffset);
+    if (!parentFile) break;
+    currentFile = parentFile;
+    currentEndByteOffset = baseRef.endByteOffset;
+    currentEndOrdinalExclusive = baseRef.endOrdinalExclusive;
+  }
+  if (!segments.length) return [];
+  // 가장 오래된 부모 기록부터 순서대로 적용하고, 마지막에 현재 파일의 session_meta·증분 줄을 덮어써 자신의 sessionId·cwd를 유지한다.
+  segments.reverse();
+  const output: Array<{ line: string; inherited: boolean }> = [];
+  for (const segment of segments) {
+    for (const line of segment.lines) output.push({ line, inherited: segment.inherited });
+  }
+  return output;
+}
+
+function collectCodexHistoryLines(
+  file: string,
+  visited = new Set<string>(),
+  endByteOffset?: number,
+  endOrdinalExclusive?: number,
+): string[] {
+  return collectCodexHistoryEntries(file, visited, endByteOffset, endOrdinalExclusive).map((entry) => entry.line);
+}
+
+// Codex 세션 JSONL을 프로젝트 메타데이터와 메시지로 해석한다.
+function parseCodexHistory(file: string): HistorySession | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    return null;
+  }
+  const entries = collectCodexHistoryEntries(file);
+  if (!entries.length) return null;
   const state: CodexHistoryState = {
     sessionId: "",
     cwd: "",
-    createdAt: fs.statSync(file).birthtime.toISOString(),
+    createdAt: stat.birthtime.toISOString(),
     model: null,
     turnEndedAt: null,
+    currentTurnId: null,
     messages: [],
     tokenEvents: [],
     lastCumulativeTokens: null,
   };
-  for (const line of lines) {
+  for (const entry of entries) {
     try {
-      applyCodexHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
+      applyCodexHistoryRecord(state, JSON.parse(entry.line) as Record<string, unknown>, entry.line, {
+        recordTokenEvents: !entry.inherited,
+      });
     } catch {
       // 기록 중인 마지막 불완전 레코드는 다음 동기화에서 다시 읽는다.
     }
@@ -234,7 +557,6 @@ function parseCodexHistory(file: string): HistorySession | null {
   if (!state.sessionId || !state.cwd) return null;
   const firstUser = state.messages.find((message) => message.role === "user")?.content;
   if (firstUser && isApprovalReviewPrompt(firstUser)) return null;
-  const stat = fs.statSync(file);
   return {
     provider: "codex",
     sessionId: state.sessionId,
@@ -246,6 +568,8 @@ function parseCodexHistory(file: string): HistorySession | null {
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
+    currentTurnId: state.currentTurnId,
+    lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
   };
 }
@@ -258,9 +582,10 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     createdAt: previous.createdAt,
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
+    currentTurnId: previous.currentTurnId ?? [...previous.messages].reverse().find((item) => item.turnId)?.turnId ?? null,
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
-    lastCumulativeTokens: lastCodexCumulative(previous.tokenEvents),
+    lastCumulativeTokens: previous.lastCumulativeTokens ?? lastCodexCumulative(previous.tokenEvents),
   };
   try {
     for (const line of lines) applyCodexHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
@@ -276,6 +601,8 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
+    currentTurnId: state.currentTurnId,
+    lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
   };
 }
@@ -495,6 +822,9 @@ export class CodexAdapter implements ProviderAdapter {
 
   readonly supportsNewSessionId = false;
   readonly supportsSessionRename = true;
+  readonly supportsFork = true;
+  readonly supportsTurnFork = true;
+  readonly supportsTurnRewind = true;
 
   // hookArgs는 WAM이 주입하는 훅 설정(`-c hooks.*`)이다. 비관리 훅은 해시 신뢰 없이는 건너뛰므로(실측)
   // 훅이 있을 때만 `--dangerously-bypass-hook-trust`를 함께 붙인다 — 사용자 결정(#92)으로 WAM 채팅에만 적용.
@@ -505,6 +835,14 @@ export class CodexAdapter implements ProviderAdapter {
     const hookArgs = this.hookArgs.length ? [...this.hookArgs, "--dangerously-bypass-hook-trust"] : [];
     const base = this.baseLaunch(resumeSessionId, profile);
     return { ...base, args: [...base.args, ...hookArgs], env: this.hookEnvironment };
+  }
+
+  // Codex TUI 폴백용 네이티브 `codex fork <sessionId>` 실행 인자를 구성한다.
+  createForkLaunch(_cwd: string, sourceSessionId: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
+    const hookArgs = this.hookArgs.length ? [...this.hookArgs, "--dangerously-bypass-hook-trust"] : [];
+    const base = this.baseLaunch(sourceSessionId, profile);
+    const args = base.args[0] === "resume" ? ["fork", ...base.args.slice(1)] : ["fork", sourceSessionId, ...base.args];
+    return { ...base, args: [...args, ...hookArgs], env: this.hookEnvironment };
   }
 
   // 사용량·모델 조회 PTY는 채팅이 아니므로 훅과 신뢰 우회 플래그 없이 실행한다.
@@ -588,10 +926,14 @@ export class CodexAdapter implements ProviderAdapter {
     };
   }
 
-  // Codex 내부 승인 검토·사용량 창 활성화 세션은 웹 관리 대상에서 제외한다.
+  // Codex 내부 승인 검토·사용량 창 활성화·서브에이전트 자식 세션은 웹 최상위 채팅 목록에서 제외한다.
   isHiddenHistoryFile(file: string): boolean {
     const cached = this.hiddenHistoryVerdicts.get(file);
     if (cached !== undefined) return cached;
+    if (isCodexSubagentRolloutFile(file)) {
+      this.hiddenHistoryVerdicts.set(file, true);
+      return true;
+    }
     const firstUser = firstCodexUserMessage(file);
     if (!firstUser) return false;
     const hidden = isApprovalReviewPrompt(firstUser) || isCodexUsageKeepalivePrompt(firstUser);

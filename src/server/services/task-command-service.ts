@@ -33,7 +33,7 @@ export class IdempotencyConflictError extends Error {
   }
 }
 
-function requestFingerprint(chatId: number, text: string, userId: number | null): string {
+export function requestFingerprint(chatId: number, text: string, userId: number | null): string {
   return crypto.createHash("sha256").update(`${chatId}\u0000${userId ?? "system"}\u0000${text}`).digest("hex");
 }
 
@@ -122,6 +122,23 @@ export class TaskCommandService {
         completed += 1;
       }
       return completed;
+    })();
+  }
+
+  // 즉시 전송과 대기열 적재 분기 이전에 기존 Idempotency-Key가 이미 접수됐는지 확인한다.
+  findExisting(chatId: number, text: string, user: AuthUser | null, idempotencyKey: string, source = "web"): PromptCommandReceipt | null {
+    const fingerprint = requestFingerprint(chatId, text, user?.id ?? null);
+    return this.database.transaction(() => {
+      const existing = this.database.prepare(
+        "SELECT * FROM prompt_commands WHERE source = ? AND idempotency_key = ?",
+      ).get(source, idempotencyKey) as PromptCommandRow | undefined;
+      if (!existing) return null;
+      if (existing.request_fingerprint !== fingerprint) throw new IdempotencyConflictError();
+      this.database.prepare(`
+        UPDATE prompt_commands SET replay_count = replay_count + 1, last_replayed_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(existing.id);
+      return this.receipt(this.getCommand(existing.id), true);
     })();
   }
 

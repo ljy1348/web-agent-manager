@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { parseAntigravityModelsOutput, parseAntigravityUsageOutput } from "../src/server/providers/antigravity-usage-collector";
 import { configDirEnvironmentName } from "../src/server/services/agent-accounts";
+import { parseResetTime } from "../src/server/services/rate-limit-resume";
+import { ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
 
 const roots: string[] = [];
 
@@ -247,6 +249,60 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     expect(adapter.detectPermissionMode(withModeAndSuffix)).toBe("accept-edits");
     const planWithSuffix = "  /help for commands    plan · Gemini Neon · low · ⚑ 2 needs you · alt+[ agents";
     expect(adapter.detectPermissionMode(planWithSuffix)).toBe("plan");
+  });
+
+  it("agy 1.6.1 쿼터 한도 모달을 rate_limit_options로 감지하고 Esc로 닫으며 리셋 시각을 파싱한다", () => {
+    const quotaScreen = [
+      "⚠ You've reached your Google AI Pro quota limit.",
+      "Upgrade to AI Ultra:",
+      "https://antigravity.google/g1-upgrade",
+      "",
+      ">",
+      "",
+      "Antigravity CLI   quota limit reached",
+      "Quota limit reached  (Google AI Pro)",
+      "",
+      "> Upgrade to AI Ultra",
+      "  Higher rate limits and faster quota refreshes",
+      "  Add AI credits",
+      "  Purchase top-up credits in your browser",
+      "  Switch model",
+      "  Continue with another available model (/model)",
+      "  Not now",
+      "  Wait until quota resets 4:22 AM",
+      "",
+      "Keyboard: ↑/↓ Navigate  enter Select  esc Close",
+    ].join("\n");
+
+    const hint = adapter.detectApproval(quotaScreen);
+    expect(hint?.requestType).toBe("rate_limit_options");
+    expect(hint?.summary).toContain("Wait until quota resets 4:22 AM");
+    expect(adapter.isReady(quotaScreen)).toBe(false);
+    expect(adapter.isBusy(quotaScreen)).toBe(false);
+    expect(adapter.readPromptDraft(quotaScreen)).toBeNull();
+    expect(adapter.resolveRateLimitInput("accept", quotaScreen)).toBe("\u001b");
+    expect(adapter.resolveApprovalInput("accept", "rate_limit_options", quotaScreen)).toBe("\u001b");
+    expect(adapter.resolveRateLimitInput("accept", screen("ready"))).toBeNull();
+
+    const parsedReset = parseResetTime(hint!.summary, new Date(2026, 11, 21, 2, 30, 0));
+    expect(parsedReset).not.toBeNull();
+    expect(parsedReset!.getHours()).toBe(4);
+    expect(parsedReset!.getMinutes()).toBe(22);
+  });
+
+  it("Antigravity 초기화 고정용 keepalive 대화만 숨기고 일반 hi 인사는 유지한다", () => {
+    const { transcripts } = createAppData([
+      {
+        summary: { id: "agy-keepalive-1", title: "keepalive", cwd: "/tmp/wam-agy-keepalive-abc" },
+        records: [userInput(0, ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT, "2026-12-21T00:00:00Z")],
+      },
+      {
+        summary: { id: "agy-normal-hi", title: "hi", cwd: "/home/user/project" },
+        records: [userInput(0, "hi", "2026-12-21T00:01:00Z")],
+      },
+    ]);
+    expect(adapter.isHiddenHistoryFile(transcripts[0]!)).toBe(true);
+    expect(adapter.isHiddenHistoryFile(transcripts[1]!)).toBe(false);
   });
 });
 

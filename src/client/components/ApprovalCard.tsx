@@ -1,17 +1,21 @@
 import React, { useState } from "react";
-import { approvalActions, approvalSummary, askUserQuestionPayload } from "../lib/approvals";
+import { approvalActions, approvalSummary, interactiveQuestionPayload, planReviewPayload } from "../lib/approvals";
+import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
 
-// 승인 요청 하나를 표시한다. "닫기"는 이미 지나간 요청이면 웹 목록에서만 정리하고, AI가 아직 실제로
-// 기다리는 중이면 취소로 전달해 즉시 풀어준다 — 어느 쪽이든 카드는 반드시 닫히므로 사용자가 답변을
-// 강요당해 갇히는 일이 없고, 살아있는 작업도 조용히 끊기는 대신 취소를 명시적으로 전달받는다.
-// AskUserQuestion 도구 호출은 "실행 허용"이
-// 아니라 실제 사용자 답변이 필요하므로 질문·선택지를 그대로 보여주고, 고른 답을 decline의 message로
-// 실어 보내 터미널 조작 없이 웹에서 바로 답변을 완료시킨다.
+// 승인 요청 하나를 표시한다.
+// 1) ExitPlanMode 등 계획 검토 요청은 마크다운 렌더링 + 승인/수정 피드백 반려 전용 카드로 보여준다.
+// 2) Claude AskUserQuestion · Codex requestUserInput · Antigravity 터미널 번호 질문은
+//    단일·다중 선택, 옵션 설명, 직접 입력을 지원하는 인터랙티브 질문 카드로 보여준다.
+// 3) 일반 권한 요청은 기존 버튼 + 닫기(미해결 시 안전 거부)로 처리한다.
 export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string, decision: string, answer?: string) => Promise<void> }): React.ReactElement {
-  const questions = askUserQuestionPayload(item);
-  const [selections, setSelections] = useState<Record<number, string>>({});
+  const planReview = planReviewPayload(item);
+  const questionSpec = planReview ? null : interactiveQuestionPayload(item);
+  const [selections, setSelections] = useState<Record<number, string[]>>({});
+  const [perQuestionText, setPerQuestionText] = useState<Record<number, string>>({});
   const [customText, setCustomText] = useState("");
+  const [planFeedback, setPlanFeedback] = useState("");
+  const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
 
   const dismiss = (): void => {
@@ -19,26 +23,153 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
     void decide(item.id, "dismiss").catch((caught: any) => setError(caught?.message || "닫지 못했습니다."));
   };
 
-  if (questions) {
-    const allAnswered = questions.every((_, index) => selections[index]);
-    const canSubmit = allAnswered || customText.trim().length > 0;
-    const submit = (): void => {
+  if (planReview) {
+    const act = (decision: "accept" | "decline" | "cancel", feedback?: string): void => {
       setError("");
-      const lines = questions.map((question, index) => selections[index] ? `${question.question}\n→ ${selections[index]}` : null).filter(Boolean);
-      if (customText.trim()) lines.push(`추가 의견: ${customText.trim()}`);
-      void decide(item.id, "decline", lines.join("\n\n")).catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."));
+      setSubmitting(true);
+      void decide(item.id, decision, feedback)
+        .catch((caught: any) => setError(caught?.message || "계획 결정을 전달하지 못했습니다."))
+        .finally(() => setSubmitting(false));
     };
-    return <article className="approval approval-question">
-      <b>{item.provider} · 질문{questions.length > 1 ? ` (${questions.length}개)` : ""}</b>
-      {questions.map((question, index) => <div className="approval-question-block" key={index}>
-        <p className="approval-question-text">{question.header ? `[${question.header}] ` : ""}{question.question}</p>
-        <div className="approval-question-options">{question.options.map((option) => <button type="button" key={option.label} className={selections[index] === option.label ? "primary" : ""} title={option.description} onClick={() => setSelections((current) => ({ ...current, [index]: option.label }))}>{option.label}</button>)}</div>
-      </div>)}
-      <input value={customText} onChange={(event) => setCustomText(event.target.value)} placeholder="직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)" />
+    return <article className="approval approval-plan">
+      <div className="approval-plan-head">
+        <b>{item.provider} · {planReview.title}</b>
+        <span className="approval-plan-pill">Plan</span>
+      </div>
+      <div className="approval-plan-body">
+        <MessageBody content={planReview.plan} />
+      </div>
+      <textarea
+        className="approval-plan-feedback"
+        rows={2}
+        value={planFeedback}
+        onChange={(event) => setPlanFeedback(event.target.value)}
+        placeholder="수정할 부분이 있으면 입력하고 '수정 요청'을 누르세요 (선택)"
+      />
       {error && <p className="approval-error">{error}</p>}
       <div className="approval-question-buttons">
-        <button type="button" className="primary" onClick={submit} disabled={!canSubmit}>답변 전송</button>
-        <button type="button" onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다">닫기</button>
+        <button type="button" className="primary" disabled={submitting} onClick={() => act("accept")}>계획 승인 · 실행</button>
+        <button type="button" disabled={submitting} onClick={() => act("decline", planFeedback.trim() || "계획을 수정해서 다시 제안해주세요.")}>수정 요청</button>
+        <button type="button" className="danger" disabled={submitting} onClick={() => act("cancel", planFeedback.trim() || undefined)}>취소</button>
+        <button type="button" disabled={submitting} onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 거부로 전달합니다">닫기</button>
+      </div>
+    </article>;
+  }
+
+  if (questionSpec) {
+    const { mode, questions } = questionSpec;
+    const toggleOption = (questionIndex: number, value: string, multiSelect?: boolean): void => {
+      setSelections((current) => {
+        const prev = current[questionIndex] ?? [];
+        if (multiSelect) {
+          const next = prev.includes(value) ? prev.filter((v) => v !== value) : [...prev, value];
+          return { ...current, [questionIndex]: next };
+        }
+        return { ...current, [questionIndex]: [value] };
+      });
+    };
+
+    const questionAnswered = (index: number): boolean => {
+      const picked = selections[index] ?? [];
+      const typed = (perQuestionText[index] ?? "").trim();
+      return picked.length > 0 || typed.length > 0;
+    };
+
+    const allAnswered = questions.every((_, index) => questionAnswered(index));
+    const canSubmit = allAnswered || customText.trim().length > 0;
+
+    const submit = (): void => {
+      setError("");
+      setSubmitting(true);
+      if (mode === "codex_user_input") {
+        const answers: Record<string, string[]> = {};
+        questions.forEach((question, index) => {
+          const key = question.id || `q_${index}`;
+          const picked = [...(selections[index] ?? [])];
+          const extra = (perQuestionText[index] ?? "").trim();
+          if (extra) picked.push(extra);
+          if (!picked.length && customText.trim()) picked.push(customText.trim());
+          answers[key] = picked;
+        });
+        void decide(item.id, "accept", JSON.stringify({ answers }))
+          .catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."))
+          .finally(() => setSubmitting(false));
+        return;
+      }
+
+      if (mode === "terminal_menu") {
+        const q = questions[0];
+        const chosenIndex = (selections[0] ?? [])[0];
+        const otherOpt = q.options.find((opt) => /^(?:other|직접\s*입력)\b/i.test(opt.label));
+        const typed = customText.trim();
+        const selectedIndex = chosenIndex || (typed && otherOpt?.index ? otherOpt.index : undefined);
+        if (!selectedIndex) {
+          setSubmitting(false);
+          setError("선택지를 골라주세요.");
+          return;
+        }
+        const isOtherSelected = Boolean(otherOpt && selectedIndex === otherOpt.index);
+        void decide(item.id, "accept", JSON.stringify({ selectedIndex, ...(isOtherSelected && typed ? { customText: typed } : {}) }))
+          .catch((caught: any) => setError(caught?.message || "선택을 전달하지 못했습니다."))
+          .finally(() => setSubmitting(false));
+        return;
+      }
+
+      const lines = questions.map((question, index) => {
+        const picked = selections[index] ?? [];
+        if (!picked.length) return null;
+        return `${question.question}\n→ ${picked.join(", ")}`;
+      }).filter(Boolean);
+      if (customText.trim()) lines.push(`추가 의견: ${customText.trim()}`);
+      void decide(item.id, "decline", lines.join("\n\n"))
+        .catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."))
+        .finally(() => setSubmitting(false));
+    };
+
+    return <article className="approval approval-question">
+      <b>{item.provider} · 질문{questions.length > 1 ? ` (${questions.length}개)` : ""}</b>
+      {questions.map((question, index) => {
+        const picked = selections[index] ?? [];
+        return <div className="approval-question-block" key={question.id ?? index}>
+          <p className="approval-question-text">
+            {question.header ? `[${question.header}] ` : ""}{question.question}
+            {question.multiSelect && <span className="approval-multiselect-hint"> (복수 선택 가능)</span>}
+          </p>
+          {question.options.length > 0 && <div className="approval-question-options">
+            {question.options.map((option) => {
+              const optionValue = mode === "terminal_menu" ? (option.index || option.label) : option.label;
+              const selected = picked.includes(optionValue);
+              return <button
+                type="button"
+                key={optionValue}
+                className={`approval-option-card${selected ? " primary selected" : ""}`}
+                onClick={() => toggleOption(index, optionValue, question.multiSelect)}
+              >
+                <span className="approval-option-title">
+                  {question.multiSelect && <span className="approval-option-check" aria-hidden="true">{selected ? "✓" : ""}</span>}
+                  {mode === "terminal_menu" && option.index ? `${option.index}. ` : ""}{option.label}
+                </span>
+                {option.description && <span className="approval-option-desc">{option.description}</span>}
+              </button>;
+            })}
+          </div>}
+          {(mode === "codex_user_input" && (question.options.length === 0 || question.isOther)) && <input
+            type={question.isSecret ? "password" : "text"}
+            value={perQuestionText[index] ?? ""}
+            onChange={(event) => setPerQuestionText((current) => ({ ...current, [index]: event.target.value }))}
+            placeholder={question.isSecret ? "민감한 값 입력" : "직접 입력"}
+          />}
+        </div>;
+      })}
+      {mode !== "codex_user_input" && <input
+        value={customText}
+        onChange={(event) => setCustomText(event.target.value)}
+        placeholder={mode === "terminal_menu" ? "직접 입력(Other 선택 시 전달할 텍스트, 선택 사항)" : "직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)"}
+      />}
+      {error && <p className="approval-error">{error}</p>}
+      <div className="approval-question-buttons">
+        <button type="button" className="primary" onClick={submit} disabled={!canSubmit || submitting}>{submitting ? "전송 중…" : "답변 전송"}</button>
+        <button type="button" disabled={submitting} onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다">닫기</button>
       </div>
     </article>;
   }

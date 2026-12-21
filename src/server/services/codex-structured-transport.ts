@@ -5,6 +5,7 @@ import type { NormalizedAgentEvent } from "../../shared/provider-runtime";
 import {
   CodexStructuredSessionAdapter,
   type CodexStructuredApprovalRequest,
+  type CodexStructuredUserInputRequest,
   type CodexStructuredConnector,
 } from "../providers/codex-structured-session";
 import type { ApprovalService } from "./approval";
@@ -107,7 +108,7 @@ export class CodexStructuredTransportService {
   constructor(
     private readonly database: AppDatabase,
     private readonly accounts: AgentAccountService,
-    private readonly approvals: Pick<ApprovalService, "awaitCodexAppServerDecision" | "closeChatApprovals">,
+    private readonly approvals: Pick<ApprovalService, "awaitCodexAppServerDecision" | "closeChatApprovals"> & Partial<Pick<ApprovalService, "awaitCodexUserInput">>,
     private readonly credentialVault: Pick<CredentialVault, "withMcpEnvironment"> | undefined,
     private readonly callbacks: CodexStructuredTransportCallbacks,
     private readonly options: CodexStructuredTransportOptions,
@@ -316,6 +317,9 @@ export class CodexStructuredTransportService {
       this.now,
       (request: CodexStructuredApprovalRequest) => this.approvals.awaitCodexAppServerDecision(request),
       () => this.callbacks.onHistorySignal(),
+      this.approvals.awaitCodexUserInput
+        ? (request: CodexStructuredUserInputRequest) => this.approvals.awaitCodexUserInput!(request)
+        : undefined,
     );
     const at = this.now().toISOString();
     this.database.prepare("UPDATE codex_structured_transports SET state='connecting', updated_at=? WHERE chat_id=?")

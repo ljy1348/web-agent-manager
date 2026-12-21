@@ -159,6 +159,10 @@ describe("프로세스 종료 API 안전장치", () => {
         supportsSessionRename: true,
         supportsPermissionMode: false,
         supportsCliUpdate: true,
+        supportsFork: true,
+        supportsTurnFork: true,
+        supportsTurnRewind: true,
+        rewindTuiTrigger: null,
         enabled: true,
       }],
     });

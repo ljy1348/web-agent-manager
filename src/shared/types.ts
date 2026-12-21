@@ -128,3 +128,76 @@ export interface UsageRecord {
   keepalive_sent_at: string | null;
   keepalive_reason: "claude_session_missing" | "claude_session_zero" | "codex_reset_zero" | null;
 }
+
+export type NativeSubagentKind = "subagent" | "swarm";
+
+export type NativeSubagentStatus = "working" | "waiting" | "completed" | "stopped" | "error" | "unknown";
+
+export interface NativeSubagentSummary {
+  id: string;
+  provider: Provider;
+  kind: NativeSubagentKind;
+  parentSessionId: string;
+  sessionId: string | null;
+  role: string | null;
+  title: string;
+  description: string | null;
+  model: string | null;
+  depth: number;
+  status: NativeSubagentStatus;
+  startedAt: string | null;
+  updatedAt: string | null;
+  hasTranscript: boolean;
+  memberName?: string | null;
+}
+
+export interface SwarmThreadSummary {
+  id: string;
+  title: string;
+  goal: string;
+  tasks: string[];
+}
+
+export interface SwarmBoardMessage {
+  seq: number;
+  agent: string;
+  text: string;
+  time: string | null;
+}
+
+export interface SwarmSummary {
+  title: string;
+  goalTitle: string | null;
+  goalLine: string | null;
+  tasks: Record<string, string>;
+  threads: SwarmThreadSummary[];
+  boardMessages: SwarmBoardMessage[];
+  memberCount: number;
+  workingCount: number;
+}
+
+export interface NativeSubagentMessage {
+  id: string;
+  role: "user" | "assistant" | "system" | "tool";
+  kind: string;
+  content: string;
+  createdAt: string;
+}
+
+export interface NativeSubagentDetail {
+  subagent: NativeSubagentSummary;
+  messages: NativeSubagentMessage[];
+  finalOutput: string | null;
+}
+
+export type QueuedPromptStatus = "queued" | "sending" | "failed";
+
+export interface QueuedPromptItem {
+  id: string;
+  chatId: number;
+  text: string;
+  status: QueuedPromptStatus;
+  error: string | null;
+  createdAt: string;
+  updatedAt: string;
+}

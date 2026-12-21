@@ -5,19 +5,25 @@ import Database from "better-sqlite3";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import type { ProviderAdapter } from "../src/server/providers/provider";
-import { CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, CODEX_USAGE_KEEPALIVE_MAX_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_MIN_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_RETRY_MIN_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_RETRY_PROMPT, USAGE_KEEPALIVE_PROMPT, usageKeepaliveHasRemainingAttempts, usageKeepaliveMinimumResponseChars, usageKeepalivePrompt } from "../src/shared/usage-keepalive";
+import { ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, CODEX_USAGE_KEEPALIVE_MAX_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_MIN_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_RETRY_MIN_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_RETRY_PROMPT, USAGE_KEEPALIVE_PROMPT, usageKeepaliveHasRemainingAttempts, usageKeepaliveMinimumResponseChars, usageKeepalivePrompt } from "../src/shared/usage-keepalive";
 import { openDatabase } from "../src/server/core/database";
-import { codexKeepaliveExecArgs, evaluateCodexKeepaliveConfirmation, parseCodexKeepaliveExecOutput, pinnedCodexKeepaliveTrigger, UsageMonitor } from "../src/server/services/usage-monitor";
+import { antigravityKeepaliveExecArgs, codexKeepaliveExecArgs, detectUsageKeepaliveTrigger, evaluateCodexKeepaliveConfirmation, parseCodexKeepaliveExecOutput, pinnedCodexKeepaliveTrigger, UsageMonitor } from "../src/server/services/usage-monitor";
 
 const temporaryDirectories: string[] = [];
 
 // 실제 계정 테이블과 중복 기록을 쓰는 테스트용 UsageMonitor를 만든다.
-function buildMonitor(provider: "claude" | "codex" = "claude") {
+function buildMonitor(provider: "claude" | "codex" | "antigravity" = "claude") {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-usage-keepalive-"));
   temporaryDirectories.push(dataDir);
   const database = openDatabase({ dataDir } as unknown as AppConfig);
   const accountId = (database.prepare("SELECT id FROM agent_accounts WHERE provider = ? AND is_default = 1").get(provider) as { id: number }).id;
-  const adapter = { id: provider, isReady: () => true, isBusy: () => false, createLaunch: () => ({ command: provider, args: [] }), displayLabel: provider === "codex" ? "Codex" : "Claude" } as unknown as ProviderAdapter;
+  const adapter = {
+    id: provider,
+    isReady: () => true,
+    isBusy: () => false,
+    createLaunch: () => ({ command: provider === "antigravity" ? "agy" : provider, args: [] }),
+    displayLabel: provider === "codex" ? "Codex" : provider === "antigravity" ? "Antigravity" : "Claude",
+  } as unknown as ProviderAdapter;
   const notifications = { notify: vi.fn(async () => undefined) };
   const realtime = { broadcast: vi.fn() };
   const monitor = new UsageMonitor(database, [adapter], realtime as never, { environment: vi.fn(() => ({})) } as never, undefined, undefined, notifications as never);
@@ -756,5 +762,49 @@ describe("사용량 창 최소 턴 전송", () => {
     // 1분 경계 뒤 PTY 준비 시간까지 지나면 별도 조회 이벤트가 없어도 다시 시도한다.
     await vi.advanceTimersByTimeAsync(6_000);
     expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it("Antigravity gemini-5h가 0%로 초기화되면 격리 --print 문답으로 5시간 창을 고정하고 DB에 기록한다", async () => {
+    const prevDetails = JSON.stringify({ windows: [
+      { id: "gemini-5h", label: "Gemini 5-hour limit", usedPercent: 64.2, remainingPercent: 35.8, resetAt: "2026-12-21T00:00:00.000Z" },
+    ] });
+    const zeroNoReset = JSON.stringify({ windows: [
+      { id: "gemini-5h", label: "Gemini 5-hour limit", usedPercent: 0, remainingPercent: 100, resetAt: null },
+    ] });
+    const positiveDetails = JSON.stringify({ windows: [
+      { id: "gemini-5h", label: "Gemini 5-hour limit", usedPercent: 5.6, remainingPercent: 94.4, resetAt: "2026-12-21T05:28:23.000Z" },
+    ] });
+
+    const transition = detectUsageKeepaliveTrigger("antigravity", prevDetails, zeroNoReset, new Date("2026-12-21T00:05:00.000Z"));
+    expect(transition).toEqual({
+      reason: "antigravity_reset_zero",
+      windowKey: JSON.stringify([{ id: "gemini-5h", resetAt: "after:2026-12-21T00:00:00.000Z" }]),
+    });
+    expect(detectUsageKeepaliveTrigger("antigravity", zeroNoReset, positiveDetails)).toBeNull();
+    expect(usageKeepalivePrompt("antigravity")).toBe(ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT);
+    expect(antigravityKeepaliveExecArgs(ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT, "gemini-4-hydrogen-low")).toEqual([
+      "--disable-slash-commands",
+      "--output-format", "text",
+      "--sandbox",
+      "--print-timeout", "60s",
+      "--model", "gemini-4-hydrogen-low",
+      `--print=${ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT}`,
+    ]);
+
+    const { database, monitor, state, accountId } = buildMonitor("antigravity");
+    const runAgy = vi.fn(async () => ({ responseChars: 2 }));
+    (monitor as any).runAntigravityKeepalive = runAgy;
+    (state as any).modelOptions = { models: [{ id: "gemini-4-hydrogen-low", label: "Gemini Hydrogen (Low)" }] };
+    const ok = await (monitor as any).maybeSendUsageKeepalive(state, transition);
+    expect(ok).toBe(true);
+    expect(runAgy).toHaveBeenCalledWith(expect.objectContaining({
+      command: "agy",
+      prompt: ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT,
+      model: "gemini-4-hydrogen-low",
+    }));
+    const saved = database.prepare("SELECT reason, window_key FROM usage_keepalive_prompts WHERE provider = 'antigravity' AND account_id = ?").get(accountId) as { reason: string; window_key: string };
+    expect(saved.reason).toBe("antigravity_reset_zero");
+    expect(saved.window_key).toBe(transition!.windowKey);
+    database.close();
   });
 });

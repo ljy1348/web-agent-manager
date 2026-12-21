@@ -40,6 +40,34 @@ export interface CodexStructuredApprovalRequest {
   manualOnly?: boolean;
 }
 
+export interface CodexStructuredUserInputOption {
+  label: string;
+  description: string;
+}
+
+export interface CodexStructuredUserInputQuestion {
+  id: string;
+  header: string;
+  question: string;
+  isOther?: boolean;
+  isSecret?: boolean;
+  options: CodexStructuredUserInputOption[] | null;
+}
+
+export interface CodexStructuredUserInputRequest {
+  requestId: CodexAppServerRequestId;
+  chatId: number;
+  threadId: string;
+  turnId: string;
+  itemId: string;
+  isBlocking: boolean;
+  questions: CodexStructuredUserInputQuestion[];
+}
+
+export interface CodexStructuredUserInputResponse {
+  answers: Record<string, { answers: string[] }>;
+}
+
 export interface CodexStructuredClient {
   request(method: string, params?: Record<string, unknown>): Promise<unknown>;
   close(): void;
@@ -81,6 +109,7 @@ export class CodexStructuredSessionAdapter {
     private readonly approvalDecider?: (request: CodexStructuredApprovalRequest) => Promise<CodexStructuredApprovalDecision>,
     // assistant delta 본문을 WAM 원장에 복제하지 않고 Codex JSONL 동기화만 앞당기는 신호다.
     private readonly onHistorySignal?: () => void,
+    private readonly userInputHandler?: (request: CodexStructuredUserInputRequest) => Promise<CodexStructuredUserInputResponse>,
   ) {}
 
   async start(input: CodexStructuredSessionInput): Promise<CodexStructuredSessionHandle> {
@@ -223,13 +252,60 @@ export class CodexStructuredSessionAdapter {
     });
   }
 
-  // 실행·파일 변경만 승인 경로로 보내고 터미널 입력과 알 수 없는 실행 종류는 수동 처리한다.
+  // 실행·파일 변경 및 인터랙티브 질문(item/tool/requestUserInput)을 웹 승인·질문 경로로 연결한다.
   private async handleServerRequest(
     chatId: number,
     request: { id: CodexAppServerRequestId; method: string; params: unknown },
-  ): Promise<{ decision: CodexStructuredApprovalDecision }> {
-    if (!this.approvalDecider) throw new Error("Codex 구조화 승인 handler가 연결되어 있지 않습니다.");
+  ): Promise<{ decision: CodexStructuredApprovalDecision } | CodexStructuredUserInputResponse> {
     const params = object(request.params);
+    if (request.method === "item/tool/requestUserInput") {
+      if (!this.userInputHandler) throw new Error("Codex 구조화 질문 handler가 연결되어 있지 않습니다.");
+      const threadId = typeof params?.threadId === "string" ? params.threadId : "";
+      const turnId = typeof params?.turnId === "string" ? params.turnId : "";
+      const itemId = typeof params?.itemId === "string" ? params.itemId : "";
+      const rawQuestions = Array.isArray(params?.questions) ? params.questions : [];
+      const questions: CodexStructuredUserInputQuestion[] = rawQuestions
+        .map((entry): CodexStructuredUserInputQuestion | null => {
+          const item = object(entry);
+          const id = typeof item?.id === "string" ? item.id : "";
+          const question = typeof item?.question === "string" ? item.question : "";
+          const header = typeof item?.header === "string" ? item.header : "";
+          if (!id || !question) return null;
+          const options = Array.isArray(item?.options)
+            ? item.options
+              .map((opt) => {
+                const o = object(opt);
+                return typeof o?.label === "string"
+                  ? { label: o.label, description: typeof o.description === "string" ? o.description : "" }
+                  : null;
+              })
+              .filter((opt): opt is CodexStructuredUserInputOption => opt !== null)
+            : null;
+          return {
+            id,
+            header,
+            question,
+            isOther: Boolean(item?.isOther),
+            isSecret: Boolean(item?.isSecret),
+            options,
+          };
+        })
+        .filter((entry): entry is CodexStructuredUserInputQuestion => entry !== null);
+      if (!threadId || !turnId || !itemId || !questions.length) {
+        throw new Error("Codex 구조화 질문 요청 형식이 올바르지 않습니다.");
+      }
+      if (this.handle && threadId !== this.handle.threadId) throw new Error("다른 Codex thread의 질문 요청입니다.");
+      return this.userInputHandler({
+        requestId: request.id,
+        chatId,
+        threadId,
+        turnId,
+        itemId,
+        isBlocking: params?.isBlocking !== false,
+        questions,
+      });
+    }
+    if (!this.approvalDecider) throw new Error("Codex 구조화 승인 handler가 연결되어 있지 않습니다.");
     const requestType = request.method === "item/commandExecution/requestApproval"
       ? "command_execution"
       : request.method === "item/fileChange/requestApproval" ? "file_change" : null;

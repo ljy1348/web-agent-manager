@@ -447,6 +447,7 @@ export class GrokAdapter implements ProviderAdapter {
   };
 
   readonly supportsNewSessionId = true;
+  readonly supportsFork = true;
 
   // hookEnvironment는 전역 훅 브리지가 서버에 보낼 토큰이다(#96). 훅 프로세스는 Grok 환경을 물려받는다(실측).
   constructor(private readonly hookEnvironment: Record<string, string> = {}) {}
@@ -466,6 +467,14 @@ export class GrokAdapter implements ProviderAdapter {
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     else if (newSessionId) args.push("--session-id", newSessionId);
     return { command: "grok", args, env: this.hookEnvironment };
+  }
+
+  // 기존 Grok 세션을 네이티브 `--fork-session`으로 분기해 새 UUID 세션으로 연다.
+  createForkLaunch(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
+    const base = this.createLaunch(cwd, sourceSessionId, undefined, profile);
+    const args = [...base.args, "--fork-session"];
+    if (newSessionId) args.push("--session-id", newSessionId);
+    return { ...base, args };
   }
 
   // Grok 세션 기록을 공통 세션 형태로 변환한다.

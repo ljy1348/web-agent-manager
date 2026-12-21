@@ -2543,3 +2543,124 @@ test("응답의 코드 블록 복사 버튼은 명령을 끝 줄바꿈 없이 �
   await expect(copyButton).toBeVisible();
   await page.locator(".message.assistant").screenshot({ path: "artifacts/ui-code-copy-mobile.png" });
 });
+
+test("대시보드 런타임 카드에 Hook·JSONL 진단 경로를 표시하지 않고, 모바일에서는 사용량 카드 보조 버튼을 ⋯ 메뉴로 접는다", async ({ page }) => {
+  await page.routeWebSocket("**/ws", () => undefined);
+  let restartCount = 0;
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/usage/antigravity/restart" && route.request().method() === "POST") {
+      restartCount += 1;
+      await route.fulfill({ json: { ok: true } });
+      return;
+    }
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin", chat_view_mode: "chat", last_project_id: 1 }, csrfToken: "ui-test" },
+      "/api/providers": {
+        providers: [{ id: "antigravity", label: "Antigravity", usageWindowId: "session", supportsCliUpdate: true }],
+        capabilities: [{ provider: "codex", structuredSession: false, evidencePriority: ["hook", "jsonl"] }],
+      },
+      "/api/projects": { projects: [{ id: 1, name: "myagent", path: "/work/myagent" }] },
+      "/api/chats": { chats: [] },
+      "/api/usage": {
+        usage: [{
+          provider: "antigravity",
+          account_id: 1,
+          data_status: "fresh",
+          monitor_status: "ready",
+          last_checked_at: "2026-12-21T01:00:00.000Z",
+          windows: [{ id: "session", label: "5시간", usedPercent: 54, resetAt: "2026-12-21T04:00:00.000Z" }],
+        }],
+      },
+      "/api/system": { latest: { cpuPercent: 12.3, memory: { total: 100, available: 60 }, disks: [], processes: [] } },
+      "/api/runtime": { codex: "codex-cli 0.179.0", antigravity: "1.6.1" },
+      "/api/token-usage": { summary: {}, rows: [] },
+      "/api/slack": { enabled: false },
+      "/api/approvals": { approvals: [] },
+    };
+    await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
+  });
+
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/");
+  await page.getByRole("button", { name: "대시보드" }).first().click();
+  await expect(page.locator(".usage-card")).toHaveCount(1);
+  await expect(page.getByText(/Hook·JSONL|TUI 폴백/)).toHaveCount(0);
+  await expect(page.locator(".usage-card").getByRole("button", { name: "수집기 재시작" })).toBeVisible();
+  await expect(page.locator(".usage-card").getByRole("button", { name: "조회 원본" })).toBeVisible();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  const cardTopMetrics = await page.evaluate(() => ({
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    cardTopHeight: Math.round(document.querySelector(".usage-card .card-top")!.getBoundingClientRect().height),
+  }));
+  expect(cardTopMetrics.overflowX).toBe(0);
+  expect(cardTopMetrics.cardTopHeight).toBeLessThanOrEqual(40);
+  await page.locator(".usage-card .usage-card-more > summary").click();
+  await page.locator(".usage-card .usage-card-more-menu").getByRole("button", { name: "수집기 재시작" }).click();
+  expect(restartCount).toBe(1);
+});
+
+test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고, 세로 태블릿(768px)에서는 좌측 채팅 목록을 접고 펼칠 수 있다", async ({ page }) => {
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin", chat_view_mode: "chat", last_project_id: 1, last_chat_id: 5 }, csrfToken: "ui-test" },
+      "/api/providers": { providers: [{ id: "antigravity", label: "Antigravity", usageWindowId: "session" }] },
+      "/api/projects": { projects: [{ id: 1, name: "myagent", path: "/work/myagent" }] },
+      "/api/chats": { chats: [{ id: 5, project_id: 1, provider: "antigravity", status: "running", busy: 0, title: "브랜치 테스트", git_branch: "chore/worktree-cleanup" }] },
+      "/api/chats/5/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: "안녕하세요." }], hasMore: false },
+      "/api/projects/1/git/workspace": { path: "/work/myagent", branch: "chore/worktree-cleanup", mode: "shared", canSwitch: true, branches: [{ name: "chore/worktree-cleanup", remote: false }], worktrees: [] },
+      "/api/projects/1/git/workspaces": { workspaces: [] },
+      "/api/projects/1/agent-delegations": { delegations: [], nativeWorkingByChatId: {} },
+      "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/approvals": { approvals: [] },
+    };
+    await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
+  });
+
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await page.goto("/?chat=5");
+  await expect(page.locator(".git-branch-trigger")).toBeVisible();
+  const desktopBranch = await page.evaluate(() => {
+    const trigger = document.querySelector(".git-branch-trigger")!;
+    const prefix = trigger.querySelector(".git-branch-prefix")!;
+    return {
+      height: Math.round(trigger.getBoundingClientRect().height),
+      prefixDisplay: getComputedStyle(prefix).display,
+    };
+  });
+  expect(desktopBranch.prefixDisplay).toBe("inline");
+  expect(desktopBranch.height).toBeLessThanOrEqual(32);
+
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const toggle = page.locator(".tablet-sidebar-toggle");
+  await expect(toggle).toBeVisible();
+  const before = await page.evaluate(() => ({
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    sidebarVisible: getComputedStyle(document.querySelector(".chat-list")!).display !== "none",
+    workspaceWidth: Math.round(document.querySelector(".workspace")!.getBoundingClientRect().width),
+  }));
+  expect(before.overflowX).toBe(0);
+  expect(before.sidebarVisible).toBe(true);
+  expect(before.workspaceWidth).toBeLessThan(560);
+
+  await toggle.click();
+  const after = await page.evaluate(() => ({
+    overflowX: document.documentElement.scrollWidth - window.innerWidth,
+    sidebarVisible: getComputedStyle(document.querySelector(".chat-list")!).display !== "none",
+    workspaceWidth: Math.round(document.querySelector(".workspace")!.getBoundingClientRect().width),
+  }));
+  expect(after.overflowX).toBe(0);
+  expect(after.sidebarVisible).toBe(false);
+  expect(after.workspaceWidth).toBeGreaterThanOrEqual(700);
+
+  // 모바일에서는 접두어 숨김과 태블릿 토글 숨김이 유지된다.
+  await page.setViewportSize({ width: 390, height: 844 });
+  const mobileState = await page.evaluate(() => ({
+    prefixDisplay: getComputedStyle(document.querySelector(".git-branch-trigger .git-branch-prefix")!).display,
+    tabletToggleDisplay: getComputedStyle(document.querySelector(".tablet-sidebar-toggle")!).display,
+  }));
+  expect(mobileState.prefixDisplay).toBe("none");
+  expect(mobileState.tabletToggleDisplay).toBe("none");
+});

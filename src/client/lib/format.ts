@@ -70,6 +70,52 @@ export function formatUsageResetAt(value: unknown, now: Date = new Date()): stri
   return `${pad(kst.getUTCMonth() + 1)}월 ${pad(kst.getUTCDate())}일 ${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())}`;
 }
 
+// 초기화 시각까지 남은 시간을 위젯과 동일한 짧은 표기("3h 35m", "45m", "2d 4h")로 바꾼다.
+export function formatUsageResetCountdown(value: unknown, now: Date = new Date()): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const date = resetMoment(value, now);
+  if (!date) return null;
+  const diffMs = date.getTime() - now.getTime();
+  if (diffMs <= 0) return null;
+  const totalMinutes = Math.max(1, Math.ceil(diffMs / 60_000));
+  if (totalMinutes < 60) return `${totalMinutes}m`;
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) return remMinutes > 0 ? `${totalHours}h ${remMinutes}m` : `${totalHours}h`;
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
+}
+
+export const SUMMARY_WEEKLY_FALLBACK_THRESHOLD = 95;
+
+// 채팅 상단 요약 바에 표시할 사용량 창을 Android 위젯과 같은 규칙(5시간 창 우선, 주간 ≥ 95%면 주간 전환)으로 고른다.
+export function selectSummaryUsageWindow(windows: Json[], preferredWindowId?: string): { window: Json; isWeeklyFallback: boolean } | null {
+  if (!windows.length) return null;
+  const preferred = preferredWindowId ? windows.find((item: Json) => item?.id === preferredWindowId) : undefined;
+  const preferredFiveHourMatch = preferred ? String(preferred.id ?? "").match(FIVE_HOUR_WINDOW_ID) : null;
+  const groupPrefix = preferredFiveHourMatch?.[1] ?? "";
+  const fiveHour = (preferredFiveHourMatch ? preferred : undefined)
+    ?? windows.find((item: Json) => {
+      const m = String(item?.id ?? "").match(FIVE_HOUR_WINDOW_ID);
+      return Boolean(m && (!groupPrefix || (m[1] ?? "") === groupPrefix));
+    });
+  const weekly = windows.find((item: Json) => {
+    const m = String(item?.id ?? "").match(WEEKLY_WINDOW_ID);
+    return Boolean(m && ((m[1] ?? "") === groupPrefix));
+  }) ?? windows.find((item: Json) => WEEKLY_WINDOW_ID.test(String(item?.id ?? "")));
+
+  if (fiveHour && weekly) {
+    if (typeof weekly.usedPercent === "number" && weekly.usedPercent >= SUMMARY_WEEKLY_FALLBACK_THRESHOLD) {
+      return { window: weekly, isWeeklyFallback: true };
+    }
+    return { window: fiveHour, isWeeklyFallback: false };
+  }
+  const chosen = fiveHour ?? preferred ?? weekly ?? windows[0];
+  if (!chosen) return null;
+  return { window: chosen, isWeeklyFallback: WEEKLY_WINDOW_ID.test(String(chosen.id ?? "")) && !fiveHour };
+}
+
 // 공급자 사용 구간 JSON을 안전하게 배열로 변환하고, 공급자 간 주간 → 5시간 순서로 맞춘다.
 export function usageWindows(record: Json): Json[] {
   try {

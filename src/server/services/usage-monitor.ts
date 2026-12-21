@@ -160,6 +160,58 @@ export async function runCodexKeepaliveExec(options: {
   }
 }
 
+// Antigravity 초기화 고정 턴에 쓰는 격리 `--print` 실행 인자. 도구 사용을 막고 텍스트 한 줄만 받는다.
+// `--print`는 프롬프트 값을 인자로 받으므로 반드시 `--print=<prompt>`로 결합해 전달한다(실측).
+export function antigravityKeepaliveExecArgs(prompt: string, model?: string | null): string[] {
+  return [
+    "--disable-slash-commands",
+    "--output-format", "text",
+    "--sandbox",
+    "--print-timeout", "60s",
+    ...(model ? ["--model", model] : []),
+    `--print=${prompt}`,
+  ];
+}
+
+// Antigravity 5시간 창이 0%일 때 격리된 임시 폴더에서 경량 1회 문답을 보내 초기화 타이머를 고정한다.
+export async function runAntigravityKeepaliveExec(options: {
+  command: string;
+  env: Record<string, string>;
+  prompt: string;
+  model?: string | null;
+}): Promise<{ responseChars: number }> {
+  const isolatedDirectory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-agy-keepalive-"));
+  try {
+    const output = await new Promise<string>((resolve, reject) => {
+      const resolved = resolveExecutableCommand(options.command, antigravityKeepaliveExecArgs(options.prompt, options.model), findExecutable);
+      const child = execFile(resolved.command, resolved.args, {
+        cwd: isolatedDirectory,
+        env: options.env,
+        encoding: "utf8",
+        timeout: CODEX_KEEPALIVE_EXEC_TIMEOUT_MS,
+        maxBuffer: CODEX_KEEPALIVE_EXEC_MAX_BUFFER_BYTES,
+        windowsVerbatimArguments: resolved.verbatim,
+        windowsHide: true,
+      }, (error, stdout, stderr) => {
+        if (error) {
+          const detail = stderr.trim().split("\n").slice(-1)[0];
+          reject(new Error(`Antigravity 세션 유지 실행 실패: ${error.message}${detail ? ` (${detail})` : ""}`));
+          return;
+        }
+        resolve(stdout);
+      });
+      child.stdin?.end();
+    });
+    const responseChars = Array.from(output.trim()).length;
+    if (responseChars < 1) {
+      throw new Error("Antigravity 세션 유지 응답이 비어 있습니다.");
+    }
+    return { responseChars };
+  } finally {
+    fs.rmSync(isolatedDirectory, { recursive: true, force: true });
+  }
+}
+
 // 조회 PTY가 캐시가 묵을 만큼 오래 떠 있었는지 판정한다.
 export function isMonitorTerminalAged(startedAt: number | undefined, now: number): boolean {
   return startedAt !== undefined && now - startedAt >= MONITOR_PTY_MAX_AGE_MS;
@@ -292,7 +344,7 @@ export function reconcileStaleClaudeSessionWindow(parsed: Partial<UsageRecord>, 
   };
 }
 
-export type UsageKeepaliveReason = "claude_session_missing" | "claude_session_zero" | "codex_reset_zero";
+export type UsageKeepaliveReason = "claude_session_missing" | "claude_session_zero" | "codex_reset_zero" | "antigravity_reset_zero";
 
 export interface UsageKeepaliveTrigger {
   reason: UsageKeepaliveReason;
@@ -399,6 +451,19 @@ export function detectUsageKeepaliveTrigger(provider: Provider, previousDetailsJ
     return session.usedPercent === 0
       ? { reason: "claude_session_zero", windowKey: usageKeepaliveWindowKey([session], now) }
       : null;
+  }
+  if (provider === "antigravity") {
+    const gemini5h = current.find((window) => window.id === "gemini-5h");
+    if (!gemini5h || gemini5h.usedPercent !== 0) return null;
+    const previous = parseWindows(previousDetailsJson);
+    const before = previous.find((candidate) => candidate.id === "gemini-5h");
+    const transitionedFromPositive = before?.usedPercent !== null && before?.usedPercent !== undefined && before.usedPercent > 0;
+    const windowKey = gemini5h.resetAt
+      ? usageKeepaliveWindowKey([gemini5h], now)
+      : transitionedFromPositive
+        ? JSON.stringify([{ id: "gemini-5h", resetAt: `after:${before?.resetAt ?? now.toISOString()}` }])
+        : null;
+    return { reason: "antigravity_reset_zero", windowKey };
   }
   // Grok 주간 한도는 빈 창을 깨울 대상이 아니라서 Codex keepalive 경로에 넣지 않는다.
   if (provider !== "codex") return null;
@@ -701,6 +766,7 @@ export class UsageMonitor {
   private readonly adapters: ProviderAdapter[];
   private readonly resetCreditRedemptions = new Set<string>();
   private runCodexKeepalive = runCodexKeepaliveExec;
+  private runAntigravityKeepalive = runAntigravityKeepaliveExec;
   private consumeResetCredit = consumeCodexResetCredit;
   private consumeClaudeResetCredit = consumeClaudeResetCredit;
   private stopping = false;
@@ -1662,6 +1728,14 @@ export class UsageMonitor {
       `).run(monitor.adapter.id, monitor.account.id, trigger.reason, sentAt, trigger.windowKey);
       usageLog.info("keepalive", { provider: monitor.adapter.id, accountId: monitor.account.id, reason: trigger.reason });
       this.realtime.broadcast("usage_updated", { provider: monitor.adapter.id, accountId: monitor.account.id });
+      if (monitor.adapter.id === "antigravity") {
+        if (monitor.keepaliveVerificationTimer) clearTimeout(monitor.keepaliveVerificationTimer);
+        monitor.keepaliveVerificationTimer = setTimeout(() => {
+          monitor.keepaliveVerificationTimer = undefined;
+          this.requestUsage(monitor, true);
+        }, KEEPALIVE_VERIFY_DELAY_MS);
+        monitor.keepaliveVerificationTimer.unref();
+      }
       return true;
     } catch (error) {
       usageLog.warn("keepalive_failed", { provider: monitor.adapter.id, accountId: monitor.account.id, reason: trigger.reason, error });
@@ -1679,6 +1753,26 @@ export class UsageMonitor {
         env: { ...process.env, ...this.accounts.environment(monitor.account) } as Record<string, string>,
         prompt: usageKeepalivePrompt(monitor.adapter.id, attempt),
         minimumResponseChars: usageKeepaliveMinimumResponseChars(monitor.adapter.id, attempt),
+      });
+      usageLog.info("keepalive_exec_completed", {
+        provider: monitor.adapter.id,
+        accountId: monitor.account.id,
+        attempt,
+        elapsedMs: Date.now() - startedAt,
+        responseChars: summary.responseChars,
+      });
+      return;
+    }
+    if (monitor.adapter.id === "antigravity") {
+      const startedAt = Date.now();
+      const models = this.findMonitor(monitor.adapter.id)?.modelOptions?.models ?? monitor.modelOptions?.models ?? [];
+      const lightweightGemini = models.find((m) => /^gemini-/i.test(m.id) && /\blow\b/i.test(m.id))
+        ?? models.find((m) => /^gemini-/i.test(m.id));
+      const summary = await this.runAntigravityKeepalive({
+        command: monitor.adapter.createLaunch(os.tmpdir()).command,
+        env: { ...process.env, ...this.accounts.environment(monitor.account) } as Record<string, string>,
+        prompt: usageKeepalivePrompt(monitor.adapter.id, attempt),
+        model: lightweightGemini?.id ?? null,
       });
       usageLog.info("keepalive_exec_completed", {
         provider: monitor.adapter.id,

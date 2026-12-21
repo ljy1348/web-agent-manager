@@ -139,6 +139,7 @@ function keepaliveReasonLabel(reason: string | null | undefined): string {
   if (reason === "claude_session_missing") return "Claude 세션 창 없음";
   if (reason === "claude_session_zero") return "Claude 세션 0%";
   if (reason === "codex_reset_zero") return "Codex 사용량 0% 전환";
+  if (reason === "antigravity_reset_zero") return "Antigravity 5시간 0% 전환";
   return "사용량 초기화 감지";
 }
 
@@ -155,7 +156,7 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
 }
 
 // 사용량과 호스트 자원 요약을 대시보드 카드로 표시한다.
-export function Overview({ user, deploymentSecurity, providers, providerCapabilities, usage, system, runtime, refresh }: Json): React.ReactElement {
+export function Overview({ user, deploymentSecurity, providers, usage, system, runtime, refresh }: Json): React.ReactElement {
   // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
   // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
   async function refreshUsage(provider: string): Promise<void> {
@@ -316,15 +317,41 @@ export function Overview({ user, deploymentSecurity, providers, providerCapabili
           <button className="usage-refresh" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>
             {item.monitor_status === "refreshing" ? "새로고침 중…" : "새로고침"}
           </button>
-          <button
-            className="usage-refresh"
-            disabled={restartingUsageMonitor === item.provider}
-            title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)."
-            onClick={() => void restartUsageMonitor(item.provider)}
-          >
-            {restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}
-          </button>
-          <button className="usage-refresh" onClick={() => void loadSnapshot(item.provider)}>조회 원본</button>
+          <div className="usage-card-secondary-actions">
+            <button
+              className="usage-refresh"
+              disabled={restartingUsageMonitor === item.provider}
+              title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)."
+              onClick={() => void restartUsageMonitor(item.provider)}
+            >
+              {restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}
+            </button>
+            <button className="usage-refresh" onClick={() => void loadSnapshot(item.provider)}>조회 원본</button>
+          </div>
+          <details className="usage-card-more">
+            <summary aria-label={`${providerLabel(item.provider)} 추가 작업`} title="추가 작업">⋯</summary>
+            <div className="usage-card-more-menu">
+              <button
+                type="button"
+                disabled={restartingUsageMonitor === item.provider}
+                onClick={(event) => {
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                  void restartUsageMonitor(item.provider);
+                }}
+              >
+                {restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}
+              </button>
+              <button
+                type="button"
+                onClick={(event) => {
+                  event.currentTarget.closest("details")?.removeAttribute("open");
+                  void loadSnapshot(item.provider);
+                }}
+              >
+                조회 원본
+              </button>
+            </div>
+          </details>
         </div>
         <p className="usage-parsed-at">마지막 조회 {formatTimestamp(item.last_checked_at)}{item.data_status === "stale" && ` · 마지막 직접 확인 ${formatTimestamp(item.last_success_at)}`}</p>
         {item.error_code && <p className="usage-parsed-at">{usageErrorLabel(item.error_code)}</p>}
@@ -353,9 +380,6 @@ export function Overview({ user, deploymentSecurity, providers, providerCapabili
             <button type="button" disabled={updatingProvider !== null} title="공식 업데이트 명령을 실행합니다. 실행 중인 채팅은 끊지 않습니다." onClick={() => void updateProviderCli(name)}>{updatingProvider === name ? "업데이트 중…" : "업데이트"}</button>
           </span>}</span>;
         })}
-        {(providerCapabilities || []).map((capability: Json) => <span key={`capability:${capability.provider}`} title={(capability.fallbackReasons || []).join(", ")}>
-          <span><b>{capability.provider} 경로</b> {capability.structuredSession ? "구조화 세션" : (capability.evidencePriority || []).includes("hook") ? "Hook·JSONL + TUI 폴백" : "JSONL + TUI 폴백"}</span>
-        </span>)}
       </div></article>
     </div>
     <TokenUsageAnalytics />

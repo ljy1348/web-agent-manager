@@ -1928,4 +1928,45 @@ function migrateAgentAccounts(database: AppDatabase): void {
     })();
   }
   database.prepare("INSERT OR IGNORE INTO usage_monitor_settings(id, scope) VALUES (1, 'default')").run();
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS chat_prompt_queue (
+      id TEXT PRIMARY KEY,
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      text TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'queued' CHECK(status IN ('queued', 'sending', 'sent', 'cancelled', 'failed')),
+      error TEXT,
+      idempotency_key TEXT,
+      request_fingerprint TEXT,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_chat_prompt_queue_chat ON chat_prompt_queue(chat_id, status, created_at);
+  `);
+  const promptQueueColumns = database.prepare("PRAGMA table_info(chat_prompt_queue)").all() as Array<{ name: string }>;
+  if (!promptQueueColumns.some((column) => column.name === "idempotency_key")) {
+    database.exec("ALTER TABLE chat_prompt_queue ADD COLUMN idempotency_key TEXT");
+  }
+  if (!promptQueueColumns.some((column) => column.name === "request_fingerprint")) {
+    database.exec("ALTER TABLE chat_prompt_queue ADD COLUMN request_fingerprint TEXT");
+  }
+  database.exec("CREATE UNIQUE INDEX IF NOT EXISTS idx_chat_prompt_queue_idempotency ON chat_prompt_queue(idempotency_key) WHERE idempotency_key IS NOT NULL");
+  // 수동 중단(interrupt)으로 자동 배출이 일시 정지된 채팅은 서버 재시작 뒤에도 보류 상태를 유지한다.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS chat_prompt_queue_pauses (
+      chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+      paused_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
+  // 삭제된 Codex 원본 채팅이 살아있는 분기(history_base)의 기반 롤아웃으로 남아 있어야 할 때,
+  // history-sync가 해당 세션을 다시 목록에 부활시키지 않도록 기록한다.
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS retained_deleted_sessions (
+      provider TEXT NOT NULL,
+      provider_session_id TEXT NOT NULL,
+      history_file TEXT NOT NULL,
+      deleted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (provider, provider_session_id)
+    );
+  `);
 }

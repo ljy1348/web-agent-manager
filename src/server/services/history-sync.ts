@@ -370,6 +370,14 @@ export class HistorySynchronizer {
         this.database.prepare("UPDATE projects SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(registeredProject.id);
       }
       let chat = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?").get(session.provider, session.sessionId) as { id: number } | undefined;
+      // 살아있는 분기 채팅의 history_base 의존 때문에 파일만 보존한 삭제 원본 세션은
+      // 미귀속 빈 채팅 매칭이나 새 채팅 생성으로 부활하지 않도록 가장 먼저 차단한다.
+      if (!chat) {
+        const retainedDeleted = this.database.prepare(
+          "SELECT 1 FROM retained_deleted_sessions WHERE provider = ? AND provider_session_id = ?",
+        ).get(session.provider, session.sessionId);
+        if (retainedDeleted) return null;
+      }
       // worktree 채팅은 프로젝트 경로가 아니라 worktree 경로로 찾아야 아래 경로 매칭에서 놓치지 않는다.
       if (!chat && worktreeOwner) {
         chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND provider_session_id IS NULL").get(worktreeOwner.id) as { id: number } | undefined;
@@ -454,6 +462,18 @@ export class HistorySynchronizer {
         if (worktreeOwner) {
           this.database.prepare("UPDATE chats SET project_id = ?, worktree_path = ?, git_branch = COALESCE(git_branch, ?) WHERE id = ?")
             .run(project.id, normalizedPath, worktreeOwner.branch, chat.id);
+        }
+        // Codex thread/revert처럼 같은 session_id를 가진 새 롤아웃 파일이 생성됐을 때,
+        // 파일시스템 스캔 순서 때문에 이전(더 오래된) 롤아웃 파일이 최신 history_file을 덮어쓰지 않게 막는다.
+        const existingFileRow = this.database.prepare("SELECT history_file FROM chats WHERE id = ?").get(chat.id) as { history_file: string | null } | undefined;
+        if (existingFileRow?.history_file && existingFileRow.history_file !== session.historyFile && fs.existsSync(existingFileRow.history_file)) {
+          try {
+            const currentMtime = fs.statSync(existingFileRow.history_file).mtimeMs;
+            const candidateMtime = fs.statSync(session.historyFile).mtimeMs;
+            if (candidateMtime < currentMtime) return null;
+          } catch {
+            // stat 실패 시 일반 갱신으로 진행한다.
+          }
         }
         // title_source가 'manual'(SessionManager.renameSession으로 사람이 직접 이름을 바꾼 경우)이면
         // 절대 덮어쓰지 않는다. 그 외(아직 아무도 안 바꾼 채팅 전부, 기존 행 포함 — NULL도 여기 해당)는
