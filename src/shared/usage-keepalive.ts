@@ -1,4 +1,5 @@
 export const USAGE_KEEPALIVE_PROMPT = "hi";
+export const ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT = "세션 유지 확인입니다. 도구를 사용하지 말고 확인 한 단어만 답해주세요.";
 export const LEGACY_CODEX_USAGE_KEEPALIVE_PROMPT = "세션 유지 확인입니다. 짧은 한 문장으로 답해주세요.";
 export const LEGACY_CODEX_USAGE_KEEPALIVE_LONG_PROMPT = "세션 유지 확인입니다. 현재 세션이 정상이라고 판단한 이유를 서로 다른 표현의 한국어 세 문장, 총 150자 이상으로 답해주세요.";
 export const LEGACY_CODEX_USAGE_KEEPALIVE_LONG_RETRY_PROMPT = "세션 유지 재확인입니다. 현재 세션 상태와 응답 가능 여부를 서로 다른 표현의 한국어 다섯 문장, 총 300자 이상으로 자세히 답해주세요.";
@@ -36,6 +37,7 @@ export function usageKeepaliveHasRemainingAttempts(provider: string, completedAt
 
 // Codex만 1% 반영에 충분한 응답을 요청하고, 확인 실패마다 요구 글자 수를 늘린다.
 export function usageKeepalivePrompt(provider: string, retryOrAttempt: boolean | number = false): string {
+  if (provider === "antigravity") return ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT;
   if (provider !== "codex") return USAGE_KEEPALIVE_PROMPT;
   const attempt = typeof retryOrAttempt === "number" ? Math.max(0, Math.floor(retryOrAttempt)) : (retryOrAttempt ? 1 : 0);
   const minimum = usageKeepaliveMinimumResponseChars(provider, attempt);
@@ -57,6 +59,12 @@ export function isCodexUsageKeepalivePrompt(prompt: string): boolean {
     || prompt === LEGACY_CODEX_USAGE_KEEPALIVE_LONG_RETRY_PROMPT
     || prompt === LEGACY_CODEX_USAGE_KEEPALIVE_PROMPT
     || prompt === USAGE_KEEPALIVE_PROMPT;
+}
+
+// Antigravity 초기화 고정용 내부 문답이 일반 채팅 목록에 섞이지 않게 전용 문구로만 판별한다.
+// 일반 인사("hi")는 사용자의 실제 새 채팅일 수 있으므로 포함하지 않는다.
+export function isAntigravityUsageKeepalivePrompt(prompt: string): boolean {
+  return prompt.trim() === ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT;
 }
 
 // 초기화 창을 식별할 수 없는 예외 상태에서만 쓰는 보수적 재전송 제한이다.

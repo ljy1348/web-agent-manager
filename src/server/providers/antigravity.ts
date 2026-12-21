@@ -9,6 +9,7 @@ import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
 import { ANTIGRAVITY_PRIMARY_WINDOW, collectAntigravityModelOptions, collectAntigravityUsage } from "./antigravity-usage-collector";
+import { isAntigravityUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 
 // agy는 대화마다 `<앱 데이터>/brain/<대화ID>/.system_generated/logs/transcript.jsonl`에 단계 기록을 남긴다(공식 훅 문서의
 // transcriptPath와 같은 파일). 원본 `conversations/<ID>.db`는 스키마가 공개되지 않은 protobuf라 이 JSONL만 읽는다.
@@ -297,6 +298,20 @@ function trustPrompt(lines: string[]): { yes: number; no: number } | null {
   return { yes: offset + yes, no: offset + no };
 }
 
+// agy 1.6.1 쿼터 한도 모달("Antigravity CLI quota limit reached" / "Quota limit reached" /
+// "Not now" / "Wait until quota resets 4:22 AM" / "Keyboard: ↑/↓ Navigate enter Select esc Close")을 감지한다.
+function quotaLimitPrompt(lines: string[]): { summary: string } | null {
+  const tail = lines.slice(-24);
+  const text = tail.join("\n");
+  if (!/quota limit reached|reached your .*quota limit/i.test(text)) return null;
+  const hasModalChrome = tail.some((line) => /↑\/↓ Navigate/.test(line) && /esc Close|enter Select/.test(line))
+    || (/Not now/i.test(text) && /Wait until quota resets|Switch model|Upgrade to AI/i.test(text));
+  if (!hasModalChrome) return null;
+  const start = tail.findIndex((line) => /quota limit reached|reached your .*quota limit/i.test(line));
+  const summary = tail.slice(Math.max(0, start)).map((line) => line.trim()).filter(Boolean).join("\n");
+  return { summary };
+}
+
 // agy 1.6.1의 ToolConfirmationModel.View와 choices에서 확인한 일회성 승인 쌍이다.
 // AskQuestionModel, 관리자 권한 상승, 대화 전체 허용, Auto 전환, 영구 저장은 포함하지 않는다.
 const AGY_ONCE_CHOICES = new Map([
@@ -357,6 +372,7 @@ function statusTail(lines: string[]): { mode: string; model: string; effort: str
 export class AntigravityAdapter implements ProviderAdapter {
   readonly id = "antigravity" as const;
   readonly displayLabel = "Antigravity";
+  readonly rewindTuiTrigger = "double_escape" as const;
   readonly collectUsage = collectAntigravityUsage;
   readonly collectModelOptions = collectAntigravityModelOptions;
   readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;
@@ -433,7 +449,12 @@ export class AntigravityAdapter implements ProviderAdapter {
     }
     if (cached && cached.mtimeMs === mtimeMs) return cached.hidden;
     const summary = readSummaries(location.appDataDir).get(location.conversationId);
-    const hidden = !!summary?.parentConversationId || !(readTranscript(file) ?? []).some((record) => userRequest(record) !== null);
+    const firstUser = (readTranscript(file) ?? []).map((record) => userRequest(record)).find((value): value is string => value !== null) ?? null;
+    const isKeepalive = Boolean(
+      (summary?.cwd && /wam-agy-keepalive-/i.test(summary.cwd))
+      || (firstUser !== null && isAntigravityUsageKeepalivePrompt(firstUser)),
+    );
+    const hidden = !!summary?.parentConversationId || firstUser === null || isKeepalive;
     this.hiddenVerdicts.set(file, { mtimeMs, hidden });
     return hidden;
   }
@@ -447,7 +468,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   // 입력 대기 상태인지 판정한다. 맨 아래 줄이 "? for shortcuts"이고 입력창이 비어 있어야 한다.
   isReady(output: string): boolean {
     const lines = screenLines(output);
-    if (trustPrompt(lines) || approvalPrompt(lines)) return false;
+    if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return false;
     if (!/^\s*\?\s+for shortcuts\b/.test(lastLine(lines))) return false;
     return this.readPromptDraft(output) === "";
   }
@@ -455,7 +476,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   // 응답 생성 중인지 판정한다. 맨 아래 "esc to cancel"은 메뉴·자동완성이 떠 있을 때도 나오므로 조작 안내가 없을 때만 인정한다.
   isBusy(output: string): boolean {
     const lines = screenLines(output);
-    if (trustPrompt(lines) || approvalPrompt(lines)) return false;
+    if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return false;
     const tail = lines.slice(-4);
     if (tail.some((line) => MENU_HINT_PATTERN.test(line))) return false;
     if (/^\s*esc to cancel\b/.test(lastLine(lines))) return true;
@@ -465,7 +486,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   // 입력창(맨 아래 두 가로줄 사이)의 미전송 텍스트를 읽는다. 메뉴·승인처럼 입력창 구조가 아니면 null이다.
   readPromptDraft(output: string): string | null {
     const lines = screenLines(output);
-    if (trustPrompt(lines) || approvalPrompt(lines)) return null;
+    if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return null;
     let end = lines.length - 1;
     while (end >= 0 && !lines[end].trim()) end -= 1;
     // 아래 가로줄 밑에는 상태줄 한 줄, 또는 슬래시 자동완성 후보·안내·상태줄(최대 4줄)만 온다.
@@ -491,16 +512,30 @@ export class AntigravityAdapter implements ProviderAdapter {
     return { provider: "antigravity", data_status: "unavailable", error_code: "parse_failed", summary: null, used_percent: null, remaining_percent: null, reset_at: null, details_json: null };
   }
 
-  // 폴더 신뢰와 번호 메뉴를 감지하고 명시적인 실행 승인만 자동 처리 대상으로 표시한다.
+  // 폴더 신뢰, 쿼터 한도 모달, 번호 메뉴를 감지하고 명시적인 실행 승인만 자동 처리 대상으로 표시한다.
   detectApproval(output: string): ApprovalHint | null {
     const lines = screenLines(output);
     const trust = trustPrompt(lines);
     if (trust) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trust.yes - 8), trust.no + 1).join("\n").trim() };
+    const quota = quotaLimitPrompt(lines);
+    if (quota) return { requestType: "rate_limit_options", summary: quota.summary };
     const approval = approvalPrompt(lines);
     if (!approval) return null;
     const start = lines.slice(0, approval.footer).map((line, index) => /Requesting permission for:/.test(line) ? index : -1).filter((index) => index >= 0).at(-1);
     const summary = lines.slice(start ?? Math.max(0, approval.footer - 12), approval.footer).join("\n").trim();
     const executionPermission = approval.once !== null;
+    if (!executionPermission && approval.options.length >= 2) {
+      const firstOptIdx = lines.slice(0, approval.footer).findIndex((line) => /^\s*(?:>\s*)?1\.\s+/.test(line));
+      const headerSlice = firstOptIdx > 0 ? lines.slice(Math.max(0, firstOptIdx - 6), firstOptIdx) : [];
+      const question = headerSlice.map((line) => line.trim()).filter(Boolean).join("\n") || undefined;
+      return {
+        requestType: "tool_permission_prompt",
+        summary,
+        executionPermission,
+        question,
+        options: approval.options,
+      };
+    }
     return { requestType: "tool_permission_prompt", summary, executionPermission };
   }
 
@@ -511,6 +546,10 @@ export class AntigravityAdapter implements ProviderAdapter {
 
   // 지금 화면의 선택지를 보고 보낼 키를 정한다. 확신할 수 없으면 null이라 아무 키도 보내지 않는다.
   resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
+    if (requestType === "rate_limit_options") {
+      if (decision !== "accept" && decision !== "acceptForSession") return null;
+      return this.resolveRateLimitInput(decision, output);
+    }
     const lines = screenLines(output);
     if (requestType === "trust_directory") {
       const trust = trustPrompt(lines);
@@ -531,6 +570,11 @@ export class AntigravityAdapter implements ProviderAdapter {
     // "settings.json에 영구 저장" 선택지는 이번 대화 범위를 넘으므로 세션 승인에 매핑하지 않는다.
     if (decision === "acceptForSession") return find((label) => /always allow in this conversation/i.test(label)) ?? once;
     return once;
+  }
+
+  // Antigravity 쿼터 한도 모달이 떠 있으면 Esc로 모달을 닫아 입력 대기 상태로 복구하고 재설정까지 대기한다.
+  resolveRateLimitInput(_decision: "accept" | "acceptForSession", output: string): string | null {
+    return quotaLimitPrompt(screenLines(output)) ? "\u001b" : null;
   }
 
   // 상태줄 꼬리에서 현재 모델 이름을 읽는다(작업 중 상태줄에는 없을 수 있다).

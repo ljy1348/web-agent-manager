@@ -4,7 +4,7 @@ import type { AppDatabase } from "../core/database";
 import type { AuthUser, Provider } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
-import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest } from "../providers/codex-structured-session";
+import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest, CodexStructuredUserInputRequest, CodexStructuredUserInputResponse } from "../providers/codex-structured-session";
 import { readCliPromptSettings } from "./cli-prompt-automation";
 import { PROVIDER_LABELS } from "../core/provider-labels";
 
@@ -49,7 +49,7 @@ export class ApprovalService {
   // 순간 오류 등) 새 승인을 또 만들지 않고 기존 요청에 합류시키는데, 그 각각의 훅 호출이 자기 나름의
   // HTTP 응답을 기다리고 있으므로 결정 하나로 전부 응답해줘야 한다.
   private readonly waiting = new Map<string, Array<(decision: ApprovalDecision, answer?: string) => void>>();
-  private terminalDecisionHandler?: (chatId: number, decision: ApprovalDecision, requestType: string) => void;
+  private terminalDecisionHandler?: (chatId: number, decision: ApprovalDecision, requestType: string, answer?: string) => void;
   // 터미널 스크래핑 기반 승인(Codex, Claude confirm_yn 등)이 지금도 실제로 화면에 떠 있는지 재확인하는 콜백.
   // dismiss()가 "이미 지나간 요청"인지 판단할 때만 쓰고, 결과에 따라 실제 키 입력은 절대 보내지 않는다.
   private terminalLiveCheckHandler?: (chatId: number, requestType: string) => boolean;
@@ -62,7 +62,7 @@ export class ApprovalService {
   ) {}
 
   // Codex PTY 승인 결정을 전달할 콜백을 등록한다.
-  setTerminalDecisionHandler(handler: (chatId: number, decision: ApprovalDecision, requestType: string) => void): void {
+  setTerminalDecisionHandler(handler: (chatId: number, decision: ApprovalDecision, requestType: string, answer?: string) => void): void {
     this.terminalDecisionHandler = handler;
   }
 
@@ -74,15 +74,16 @@ export class ApprovalService {
   // 터미널에서 감지한 공급자별 승인·선택 요청을 중복 없이 생성한다. notify=false면 웹·Slack에 알리지
   // 않는다 — rate_limit_options처럼 사람이 볼 새도 없이 곧바로 자동 처리되는 화면까지 "승인 필요"
   // 알림을 띄우면, 실제로는 할 일이 없는데도 알림이 와서 혼란스럽다(session-manager.ts 참고).
-  createTerminalApproval(chatId: number, provider: Provider, summary: string, requestType = "terminal_approval", notify = true): string {
+  createTerminalApproval(chatId: number, provider: Provider, summary: string, requestType = "terminal_approval", notify = true, extraPayload?: Record<string, unknown>): string {
     const existing = this.database.prepare("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending'").get(chatId) as { id: string } | undefined;
     if (existing) return existing.id;
     const id = crypto.randomUUID();
+    const payload = extraPayload ? { summary, ...extraPayload } : { summary };
     this.database.prepare(`
       INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
       VALUES (?, ?, ?, ?, ?)
-    `).run(id, chatId, provider, requestType, JSON.stringify({ summary }));
-    if (notify) this.publish(id, chatId, provider, requestType, { summary });
+    `).run(id, chatId, provider, requestType, JSON.stringify(payload));
+    if (notify) this.publish(id, chatId, provider, requestType, payload);
     return id;
   }
 
@@ -156,6 +157,72 @@ export class ApprovalService {
         const waiters = this.waiting.get(id);
         if (!waiters) { resolve("decline"); return; }
         waiters.push((decision) => resolve(decision));
+      }
+    });
+  }
+
+  // Codex app-server의 item/tool/requestUserInput 질문을 웹 질문 카드로 연결하고 공식 응답 형식으로 돌려준다.
+  async awaitCodexUserInput(request: CodexStructuredUserInputRequest): Promise<CodexStructuredUserInputResponse> {
+    const chat = this.database.prepare(`
+      SELECT id FROM chats WHERE id = ? AND provider = 'codex' AND provider_session_id = ?
+    `).get(request.chatId, request.threadId) as { id: number } | undefined;
+    if (!chat) throw new Error("Codex 구조화 질문 요청의 채팅을 찾을 수 없습니다.");
+    const requestType = "app_server_user_input";
+    const summary = request.questions.map((q) => q.header ? `[${q.header}] ${q.question}` : q.question).join("\n");
+    const payloadObj = {
+      requestId: String(request.requestId),
+      threadId: request.threadId,
+      turnId: request.turnId,
+      itemId: request.itemId,
+      questions: request.questions,
+      summary,
+    };
+    const payload = JSON.stringify(payloadObj);
+    const duplicate = this.database.prepare(`
+      SELECT id FROM approvals
+      WHERE chat_id = ? AND provider = 'codex' AND request_type = ? AND status = 'pending' AND request_payload = ?
+    `).get(request.chatId, requestType, payload) as { id: string } | undefined;
+    const id = duplicate?.id ?? crypto.randomUUID();
+    if (!duplicate) {
+      this.database.prepare(`
+        INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
+        VALUES (?, ?, 'codex', ?, ?)
+      `).run(id, request.chatId, requestType, payload);
+      this.publish(id, request.chatId, "codex", requestType, payloadObj);
+    }
+    const parseAnswers = (decision: ApprovalDecision, rawAnswer?: string): CodexStructuredUserInputResponse => {
+      if (decision !== "accept" && decision !== "acceptForSession") return { answers: {} };
+      if (!rawAnswer) return { answers: {} };
+      try {
+        const parsed = JSON.parse(rawAnswer) as { answers?: Record<string, string[] | { answers?: string[] }> };
+        if (parsed && typeof parsed === "object" && parsed.answers && typeof parsed.answers === "object") {
+          const out: Record<string, { answers: string[] }> = {};
+          for (const [questionId, value] of Object.entries(parsed.answers)) {
+            if (Array.isArray(value)) {
+              out[questionId] = { answers: value.map((item) => String(item)).filter(Boolean) };
+            } else if (value && typeof value === "object" && Array.isArray(value.answers)) {
+              out[questionId] = { answers: value.answers.map((item) => String(item)).filter(Boolean) };
+            }
+          }
+          return { answers: out };
+        }
+      } catch {
+        // 평문 답변 폴백: 첫 질문에 매핑
+        if (request.questions[0]?.id) {
+          return { answers: { [request.questions[0].id]: { answers: [rawAnswer] } } };
+        }
+      }
+      return { answers: {} };
+    };
+    return new Promise<CodexStructuredUserInputResponse>((resolve) => {
+      if (!duplicate) {
+        const timeout = setTimeout(() => this.finalizeApproval(id, "decline", null, undefined, false), 9 * 60 * 1000);
+        timeout.unref();
+        this.waiting.set(id, [(decision, replyText) => { clearTimeout(timeout); resolve(parseAnswers(decision, replyText)); }]);
+      } else {
+        const waiters = this.waiting.get(id);
+        if (!waiters) { resolve({ answers: {} }); return; }
+        waiters.push((decision, replyText) => resolve(parseAnswers(decision, replyText)));
       }
     });
   }
@@ -290,7 +357,7 @@ export class ApprovalService {
       for (const waiter of waiters) waiter(decision, answer);
       this.waiting.delete(id);
     } else if (notifyTerminal) {
-      this.terminalDecisionHandler?.(approval.chat_id, decision, approval.request_type);
+      this.terminalDecisionHandler?.(approval.chat_id, decision, approval.request_type, answer);
     }
     this.realtime.broadcast("approval_resolved", { id, decision, chatId: approval.chat_id });
     return true;

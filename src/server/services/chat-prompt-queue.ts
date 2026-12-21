@@ -1,0 +1,386 @@
+import crypto from "node:crypto";
+import type { AuthUser, QueuedPromptItem } from "../../shared/types";
+import type { AppDatabase } from "../core/database";
+import { onChatIdle } from "../core/chat-busy";
+import type { RealtimeHub } from "./realtime";
+import { IdempotencyConflictError, requestFingerprint } from "./task-command-service";
+
+interface QueueRow {
+  id: string;
+  chat_id: number;
+  user_id: number | null;
+  text: string;
+  status: "queued" | "sending" | "sent" | "cancelled" | "failed";
+  error: string | null;
+  idempotency_key: string | null;
+  request_fingerprint: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+const MAX_PROMPT_LENGTH = 100_000;
+const AUTO_DRAIN_DELAY_MS = 350;
+
+function toItem(row: QueueRow): QueuedPromptItem {
+  return {
+    id: row.id,
+    chatId: row.chat_id,
+    text: row.text,
+    status: row.status === "sending" ? "sending" : row.status === "failed" ? "failed" : "queued",
+    error: row.error ?? null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export type PromptQueueDispatcher = (
+  chatId: number,
+  text: string,
+  user: AuthUser | null,
+  dispatchKey: string,
+) => Promise<unknown>;
+
+function isDeliveryUnknownResult(result: unknown): boolean {
+  if (!result || typeof result !== "object") return false;
+  const command = (result as { command?: { state?: unknown } }).command;
+  return command?.state === "delivery_unknown";
+}
+
+// 작업 중인 채팅의 후속 요청을 수정·취소·즉시 전송할 수 있게 서버 측 대기열로 관리한다.
+export class ChatPromptQueueService {
+  private readonly drainingChats = new Set<number>();
+  private readonly pendingDrainChats = new Set<number>();
+  private readonly drainTimers = new Map<number, NodeJS.Timeout>();
+  private readonly autoDrainDelayMs: number;
+  private readonly unsubscribeIdle: (() => void) | null = null;
+
+  constructor(
+    private readonly database: AppDatabase,
+    private readonly realtime: Pick<RealtimeHub, "broadcast">,
+    private readonly dispatch: PromptQueueDispatcher,
+    options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean } = {},
+  ) {
+    const delayMs = options.autoDrainDelayMs ?? AUTO_DRAIN_DELAY_MS;
+    this.autoDrainDelayMs = delayMs;
+    // 비정상 종료 당시 'sending' 상태로 남은 항목은 이미 tmux 세션에 전달됐을 수 있으므로
+    // 자동 재실행 대상('queued')으로 되돌리지 않고 확인 필요('failed') 상태로 보존한다.
+    this.database.prepare(`
+      UPDATE chat_prompt_queue
+      SET status = 'failed',
+          error = COALESCE(NULLIF(error, ''), '서버 재시작 중 전송 상태를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.'),
+          updated_at = CURRENT_TIMESTAMP
+      WHERE status = 'sending'
+    `).run();
+    if (options.subscribeIdle !== false) {
+      this.unsubscribeIdle = onChatIdle((chatId) => {
+        if (this.isAutoDrainPaused(chatId)) return;
+        this.scheduleDrain(chatId, delayMs);
+      });
+      if (options.autoRecoverDrains !== false) {
+        this.scheduleRecoveryDrains(delayMs);
+      }
+    }
+  }
+
+  private isAutoDrainPaused(chatId: number): boolean {
+    return Boolean(this.database.prepare("SELECT 1 FROM chat_prompt_queue_pauses WHERE chat_id = ?").get(chatId));
+  }
+
+  // 서버 재시작 전 유휴(busy=0)로 전환됐지만 지연 배출 타이머가 사라져 남아 있는 queued 항목을 복구 예약한다.
+  // 단, 수동 중단으로 일시 정지된 채팅은 사용자가 명시적으로 재개할 때까지 자동 발사하지 않는다.
+  scheduleRecoveryDrains(delayMs = this.autoDrainDelayMs): number {
+    const rows = this.database.prepare(`
+      SELECT DISTINCT q.chat_id
+      FROM chat_prompt_queue q
+      JOIN chats c ON c.id = q.chat_id
+      WHERE q.status = 'queued' AND c.status = 'running' AND c.busy = 0
+        AND NOT EXISTS (SELECT 1 FROM chat_prompt_queue_pauses p WHERE p.chat_id = q.chat_id)
+    `).all() as Array<{ chat_id: number }>;
+    let scheduled = 0;
+    for (const row of rows) {
+      this.scheduleDrain(row.chat_id, delayMs);
+      scheduled += 1;
+    }
+    return scheduled;
+  }
+
+  close(): void {
+    this.unsubscribeIdle?.();
+    for (const timer of this.drainTimers.values()) clearTimeout(timer);
+    this.drainTimers.clear();
+  }
+
+  list(chatId: number): QueuedPromptItem[] {
+    const rows = this.database.prepare(`
+      SELECT id, chat_id, user_id, text, status, error, created_at, updated_at
+      FROM chat_prompt_queue
+      WHERE chat_id = ? AND status IN ('queued', 'sending', 'failed')
+      ORDER BY created_at ASC, rowid ASC
+    `).all(chatId) as QueueRow[];
+    return rows.map(toItem);
+  }
+
+  private broadcast(chatId: number, dispatched?: { id: string; text: string; sentAt: string }): void {
+    this.realtime.broadcast("chat_queue_updated", {
+      chatId,
+      queuedPrompts: this.list(chatId),
+      ...(dispatched ? { dispatched } : {}),
+    });
+  }
+
+  // 수동 중단(interrupt) 직후에는 다음 대기 요청이 의도치 않게 자동 발사되지 않도록 DB에 영속 일시 정지한다.
+  noteManualInterrupt(chatId: number): void {
+    this.database.prepare(`
+      INSERT OR REPLACE INTO chat_prompt_queue_pauses(chat_id, paused_at)
+      VALUES (?, CURRENT_TIMESTAMP)
+    `).run(chatId);
+    this.pendingDrainChats.delete(chatId);
+    const existing = this.drainTimers.get(chatId);
+    if (existing) {
+      clearTimeout(existing);
+      this.drainTimers.delete(chatId);
+    }
+  }
+
+  // 사용자가 새 요청을 보내거나 즉시 보내기를 누르면 자동 배출 일시 정지를 해제한다.
+  resumeAutoDrain(chatId: number): void {
+    this.database.prepare("DELETE FROM chat_prompt_queue_pauses WHERE chat_id = ?").run(chatId);
+  }
+
+  findByIdempotencyKey(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string): QueuedPromptItem | null {
+    const existing = this.database.prepare(
+      "SELECT * FROM chat_prompt_queue WHERE idempotency_key = ?",
+    ).get(idempotencyKey) as QueueRow | undefined;
+    if (!existing) return null;
+    const fingerprint = requestFingerprint(chatId, rawText.trim(), user?.id ?? null);
+    if (existing.request_fingerprint && existing.request_fingerprint !== fingerprint) {
+      throw new IdempotencyConflictError();
+    }
+    if (!existing.request_fingerprint && (existing.chat_id !== chatId || existing.text !== rawText.trim())) {
+      throw new IdempotencyConflictError();
+    }
+    return toItem(existing);
+  }
+
+  enqueueIdempotent(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string): { item: QueuedPromptItem; replayed: boolean } {
+    const text = rawText.trim();
+    if (!text || text.length > MAX_PROMPT_LENGTH) {
+      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+    }
+    const fingerprint = requestFingerprint(chatId, text, user?.id ?? null);
+    const result = this.database.transaction(() => {
+      const existing = this.database.prepare(
+        "SELECT * FROM chat_prompt_queue WHERE idempotency_key = ?",
+      ).get(idempotencyKey) as QueueRow | undefined;
+      if (existing) {
+        if (existing.request_fingerprint && existing.request_fingerprint !== fingerprint) {
+          throw new IdempotencyConflictError();
+        }
+        return { item: toItem(existing), replayed: true };
+      }
+      const id = crypto.randomUUID();
+      this.database.prepare(`
+        INSERT INTO chat_prompt_queue(id, chat_id, user_id, text, status, idempotency_key, request_fingerprint)
+        VALUES (?, ?, ?, ?, 'queued', ?, ?)
+      `).run(id, chatId, user?.id ?? null, text, idempotencyKey, fingerprint);
+      const created = this.database.prepare("SELECT * FROM chat_prompt_queue WHERE id = ?").get(id) as QueueRow;
+      return { item: toItem(created), replayed: false };
+    })();
+    if (!result.replayed) {
+      this.resumeAutoDrain(chatId);
+      this.broadcast(chatId);
+    }
+    return result;
+  }
+
+  enqueue(chatId: number, rawText: string, user: AuthUser | null): QueuedPromptItem {
+    const text = rawText.trim();
+    if (!text || text.length > MAX_PROMPT_LENGTH) {
+      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+    }
+    this.resumeAutoDrain(chatId);
+    const id = crypto.randomUUID();
+    this.database.prepare(`
+      INSERT INTO chat_prompt_queue(id, chat_id, user_id, text, status)
+      VALUES (?, ?, ?, ?, 'queued')
+    `).run(id, chatId, user?.id ?? null, text);
+    const created = this.database.prepare("SELECT * FROM chat_prompt_queue WHERE id = ?").get(id) as QueueRow;
+    this.broadcast(chatId);
+    return toItem(created);
+  }
+
+  update(chatId: number, entryId: string, rawText: string): QueuedPromptItem {
+    const text = rawText.trim();
+    if (!text || text.length > MAX_PROMPT_LENGTH) {
+      throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
+    }
+    const existing = this.database.prepare(
+      "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
+    ).get(entryId, chatId) as QueueRow | undefined;
+    if (!existing || !["queued", "sending", "failed"].includes(existing.status)) {
+      const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
+      error.statusCode = 404;
+      throw error;
+    }
+    if (existing.status === "sending") {
+      const error = new Error("이미 전송 중인 요청은 수정할 수 없습니다.") as Error & { statusCode?: number };
+      error.statusCode = 409;
+      throw error;
+    }
+    this.database.prepare(`
+      UPDATE chat_prompt_queue SET text = ?, status = 'queued', error = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND chat_id = ? AND status IN ('queued', 'failed')
+    `).run(text, entryId, chatId);
+    const updated = this.database.prepare("SELECT * FROM chat_prompt_queue WHERE id = ?").get(entryId) as QueueRow;
+    this.broadcast(chatId);
+    return toItem(updated);
+  }
+
+  cancel(chatId: number, entryId: string): void {
+    const existing = this.database.prepare(
+      "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
+    ).get(entryId, chatId) as QueueRow | undefined;
+    if (!existing || !["queued", "sending", "failed"].includes(existing.status)) {
+      const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
+      error.statusCode = 404;
+      throw error;
+    }
+    if (existing.status === "sending") {
+      const error = new Error("이미 전송 중인 요청은 취소할 수 없습니다.") as Error & { statusCode?: number };
+      error.statusCode = 409;
+      throw error;
+    }
+    this.database.prepare(`
+      UPDATE chat_prompt_queue SET status = 'cancelled', updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND chat_id = ? AND status IN ('queued', 'failed')
+    `).run(entryId, chatId);
+    this.broadcast(chatId);
+  }
+
+  private lookupUser(userId: number | null): AuthUser | null {
+    if (!userId) return null;
+    const row = this.database.prepare("SELECT id, username, role FROM users WHERE id = ?").get(userId) as AuthUser | undefined;
+    return row ?? null;
+  }
+
+  // 대기 중인 항목을 현재 실행 중 여부와 무관하게 즉시 CLI로 전달한다.
+  async sendNow(chatId: number, entryId: string, actor: AuthUser | null): Promise<{ id: string; text: string; sentAt: string } | null> {
+    this.resumeAutoDrain(chatId);
+    const claimed = this.database.transaction(() => {
+      const row = this.database.prepare(
+        "SELECT * FROM chat_prompt_queue WHERE id = ? AND chat_id = ?",
+      ).get(entryId, chatId) as QueueRow | undefined;
+      if (!row || !["queued", "sending", "failed"].includes(row.status)) {
+        const error = new Error("대기 중인 요청을 찾을 수 없습니다.") as Error & { statusCode?: number };
+        error.statusCode = 404;
+        throw error;
+      }
+      if (row.status === "sending") {
+        const error = new Error("이미 전송 중인 요청입니다.") as Error & { statusCode?: number };
+        error.statusCode = 409;
+        throw error;
+      }
+      this.database.prepare(
+        "UPDATE chat_prompt_queue SET status = 'sending', error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(entryId);
+      return row;
+    })();
+
+    this.broadcast(chatId);
+    let dispatched: { id: string; text: string; sentAt: string } | undefined;
+    const sentAt = new Date().toISOString();
+    const dispatchKey = `queue-dispatch:${entryId}:${crypto.randomUUID().slice(0, 8)}`;
+    try {
+      const result = await this.dispatch(chatId, claimed.text, actor ?? this.lookupUser(claimed.user_id), dispatchKey);
+      if (isDeliveryUnknownResult(result)) {
+        this.database.prepare(
+          "UPDATE chat_prompt_queue SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        ).run("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.", entryId);
+        return null;
+      }
+      this.database.prepare(
+        "UPDATE chat_prompt_queue SET status = 'sent', error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(entryId);
+      dispatched = { id: entryId, text: claimed.text, sentAt };
+      return dispatched;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "대기 요청 전송에 실패했습니다.";
+      const fallbackStatus = claimed.status === "failed" ? "failed" : "queued";
+      this.database.prepare(
+        "UPDATE chat_prompt_queue SET status = ?, error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(fallbackStatus, message, entryId);
+      throw error;
+    } finally {
+      this.broadcast(chatId, dispatched);
+    }
+  }
+
+  scheduleDrain(chatId: number, delayMs = AUTO_DRAIN_DELAY_MS): void {
+    if (this.drainTimers.has(chatId)) return;
+    const timer = setTimeout(() => {
+      this.drainTimers.delete(chatId);
+      void this.drainNext(chatId);
+    }, delayMs);
+    this.drainTimers.set(chatId, timer);
+  }
+
+  // 현재 턴이 유휴가 됐을 때 가장 오래된 대기 요청 1건을 꺼내 자동 전달한다.
+  async drainNext(chatId: number): Promise<boolean> {
+    if (this.isAutoDrainPaused(chatId)) return false;
+    if (this.drainingChats.has(chatId)) {
+      this.pendingDrainChats.add(chatId);
+      return false;
+    }
+    const chat = this.database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId) as { status: string; busy: number } | undefined;
+    if (!chat || chat.status !== "running" || chat.busy === 1) return false;
+    const pendingApproval = this.database.prepare("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending'").get(chatId);
+    if (pendingApproval) return false;
+
+    const claimed = this.database.transaction(() => {
+      const next = this.database.prepare(`
+        SELECT * FROM chat_prompt_queue
+        WHERE chat_id = ? AND status = 'queued'
+        ORDER BY created_at ASC, rowid ASC
+        LIMIT 1
+      `).get(chatId) as QueueRow | undefined;
+      if (!next) return null;
+      this.database.prepare(
+        "UPDATE chat_prompt_queue SET status = 'sending', error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(next.id);
+      return next;
+    })();
+    if (!claimed) return false;
+
+    this.drainingChats.add(chatId);
+    this.broadcast(chatId);
+    let dispatched: { id: string; text: string; sentAt: string } | undefined;
+    const sentAt = new Date().toISOString();
+    const dispatchKey = `queue-dispatch:${claimed.id}:${crypto.randomUUID().slice(0, 8)}`;
+    try {
+      const result = await this.dispatch(chatId, claimed.text, this.lookupUser(claimed.user_id), dispatchKey);
+      if (isDeliveryUnknownResult(result)) {
+        this.database.prepare(
+          "UPDATE chat_prompt_queue SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+        ).run("전달 여부를 확정하지 못했습니다. 대화 내역을 확인한 뒤 다시 보내거나 취소하세요.", claimed.id);
+        return false;
+      }
+      this.database.prepare(
+        "UPDATE chat_prompt_queue SET status = 'sent', error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(claimed.id);
+      dispatched = { id: claimed.id, text: claimed.text, sentAt };
+      return true;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "대기 요청 자동 전송에 실패했습니다.";
+      this.database.prepare(
+        "UPDATE chat_prompt_queue SET status = 'queued', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+      ).run(message, claimed.id);
+      return false;
+    } finally {
+      this.drainingChats.delete(chatId);
+      this.broadcast(chatId, dispatched);
+      if (this.pendingDrainChats.delete(chatId) && !this.isAutoDrainPaused(chatId)) {
+        this.scheduleDrain(chatId, this.autoDrainDelayMs);
+      }
+    }
+  }
+}

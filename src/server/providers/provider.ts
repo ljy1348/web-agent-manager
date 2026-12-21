@@ -60,6 +60,8 @@ export interface HistoryMessage {
   content: string;
   createdAt: string;
   tokenUsage?: HistoryTokenUsage;
+  // 공급자가 턴 ID를 기록하는 경우(예: Codex rollout의 turn_id) 특정 턴 기준 네이티브 분기·되감기에 쓴다.
+  turnId?: string | null;
 }
 
 export interface HistorySession {
@@ -77,6 +79,11 @@ export interface HistorySession {
   // 가장 최근 턴이 끝난 시각(있다면). 사용량 한도 등으로 assistant 메시지 없이 턴이 끝나도 이 값은
   // 갱신되므로, "새 assistant 메시지" 유무와 무관하게 작업중 표시를 정리하는 데 쓸 수 있다.
   turnEndedAt?: string | null;
+  // 증분 파싱 경계에서 task_started·turn_context만 먼저 읽힌 경우에도 다음 메시지에 새 턴 ID를 이어 붙인다.
+  currentTurnId?: string | null;
+  // history_base로 상속된 마지막 누적 토큰 기준선. 증분 파싱에서 동일 누적값의 반복 token_count가
+  // 분기 세션의 신규 호출로 중복 집계되지 않게 별도로 유지한다.
+  lastCumulativeTokens?: number | null;
   // 공급자가 자체적으로 만들어주는, 첫 메시지 그대로보다 짧고 읽기 좋은 세션 제목(있다면). Claude는
   // 대화가 진행되며 JSONL에 aiTitle로 계속 갱신해 기록한다 — 사람이 CLI에서 /rename으로 직접 바꾼
   // 것과는 다르지만, 아직 아무도 이름을 안 바꾼 채팅에 한해 이 값으로 자동 업그레이드하면 web-agent-manager
@@ -99,11 +106,20 @@ export interface HistorySyncDecision {
   notifyCompletion: boolean;
 }
 
+export interface ApprovalHintOption {
+  index: string;
+  label: string;
+  description?: string;
+}
+
 export interface ApprovalHint {
   // 일반 질문과 구별되는 실행 권한 및 일회성 허용 선택지가 확인된 경우에만 표시한다.
   executionPermission?: boolean;
   requestType: string;
   summary: string;
+  // 터미널 번호 선택형 질문(예: Antigravity ask_question)의 질문 제목과 선택지 목록.
+  question?: string;
+  options?: ApprovalHintOption[];
 }
 
 export interface ModelChoice {
@@ -178,7 +194,17 @@ export interface ProviderAdapter {
   supportsNewSessionId?: boolean;
   // CLI 세션 표시 이름을 `/rename <name>`으로 변경할 수 있는 공급자만 true로 선언한다.
   supportsSessionRename?: boolean;
+  // 네이티브 대화 분기(새 채팅으로 포크) 지원 여부.
+  supportsFork?: boolean;
+  // 특정 턴 ID 기준 네이티브 분기 지원 여부(Codex thread/fork lastTurnId).
+  supportsTurnFork?: boolean;
+  // 특정 턴 ID 직전으로 네이티브 되감기 지원 여부(Codex thread/revert beforeTurnId).
+  supportsTurnRewind?: boolean;
+  // 라이브 TUI 내장 되감기 피커 트리거 방식(Claude `/rewind`, Antigravity `Esc×2`).
+  rewindTuiTrigger?: "slash_rewind" | "double_escape";
   createLaunch(cwd: string, resumeSessionId?: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch;
+  // 기존 세션을 새 세션 ID로 네이티브 분기(`--fork-session` 등)해 시작하는 실행 인자를 만든다.
+  createForkLaunch?(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch;
   // 사용량·모델 조회 전용 CLI에 더 가벼운 실행 모드가 있으면 일반 채팅 실행과 분리해 제공한다.
   createMonitorLaunch?(cwd: string): ProviderLaunch;
   parseHistoryFile(file: string): HistorySession | null;

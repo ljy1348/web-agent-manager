@@ -34,8 +34,27 @@ export function approvalSummary(item: Json): string {
   }
 }
 
-export interface AskUserQuestionOption { label: string; description?: string }
-export interface AskUserQuestionEntry { question: string; header?: string; options: AskUserQuestionOption[]; multiSelect?: boolean }
+export interface AskUserQuestionOption { label: string; description?: string; index?: string }
+export interface AskUserQuestionEntry {
+  id?: string;
+  question: string;
+  header?: string;
+  options: AskUserQuestionOption[];
+  multiSelect?: boolean;
+  isOther?: boolean;
+  isSecret?: boolean;
+}
+
+export interface InteractiveQuestionSpec {
+  mode: "claude_hook" | "codex_user_input" | "terminal_menu";
+  questions: AskUserQuestionEntry[];
+}
+
+export interface PlanReviewSpec {
+  title: string;
+  plan: string;
+  toolName?: string;
+}
 
 // permission 요청이 AskUserQuestion 도구 호출이면 실제 질문·선택지 배열을 반환한다(아니면 null).
 // 이 도구 호출은 "실행해도 되냐"가 아니라 사용자가 직접 골라야 할 진짜 질문을 담고 있어, 일반
@@ -47,6 +66,76 @@ export function askUserQuestionPayload(item: Json): AskUserQuestionEntry[] | nul
     if (payload.tool_name !== "AskUserQuestion") return null;
     const questions = payload.tool_input?.questions;
     return Array.isArray(questions) && questions.length ? questions : null;
+  } catch {
+    return null;
+  }
+}
+
+// Claude AskUserQuestion · Codex requestUserInput · Antigravity 터미널 번호 질문을 단일 질문 카드 규격으로 해석한다.
+export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec | null {
+  const claudeQuestions = askUserQuestionPayload(item);
+  if (claudeQuestions) return { mode: "claude_hook", questions: claudeQuestions };
+  try {
+    const payload = JSON.parse(item.request_payload || "{}");
+    if (item.request_type === "app_server_user_input" && Array.isArray(payload.questions) && payload.questions.length) {
+      const questions: AskUserQuestionEntry[] = payload.questions
+        .filter((entry: Json) => entry && typeof entry.question === "string")
+        .map((entry: Json) => ({
+          id: typeof entry.id === "string" ? entry.id : undefined,
+          header: typeof entry.header === "string" ? entry.header : undefined,
+          question: String(entry.question),
+          options: Array.isArray(entry.options)
+            ? entry.options
+              .filter((opt: Json) => opt && typeof opt.label === "string")
+              .map((opt: Json) => ({
+                label: String(opt.label),
+                description: typeof opt.description === "string" && opt.description ? opt.description : undefined,
+              }))
+            : [],
+          isOther: Boolean(entry.isOther),
+          isSecret: Boolean(entry.isSecret),
+        }));
+      return questions.length ? { mode: "codex_user_input", questions } : null;
+    }
+    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options) && payload.options.length >= 2) {
+      const options: AskUserQuestionOption[] = payload.options
+        .filter((opt: Json) => opt && typeof opt.label === "string")
+        .map((opt: Json, index: number) => ({
+          index: typeof opt.index === "string" ? opt.index : String(index + 1),
+          label: String(opt.label),
+          description: typeof opt.description === "string" && opt.description ? opt.description : undefined,
+        }));
+      if (options.length >= 2) {
+        return {
+          mode: "terminal_menu",
+          questions: [{
+            question: typeof payload.question === "string" && payload.question.trim() ? payload.question.trim() : "선택지를 골라주세요",
+            options,
+            isOther: options.some((opt) => /^(?:other|직접\s*입력)\b/i.test(opt.label)),
+          }],
+        };
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+// Claude ExitPlanMode 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
+export function planReviewPayload(item: Json): PlanReviewSpec | null {
+  if (item.request_type !== "permission") return null;
+  try {
+    const payload = JSON.parse(item.request_payload || "{}");
+    const plan = typeof payload.tool_input?.plan === "string" ? payload.tool_input.plan.trim() : "";
+    if (!plan) return null;
+    const toolName = typeof payload.tool_name === "string" ? payload.tool_name : undefined;
+    if (toolName && toolName !== "ExitPlanMode" && !/plan/i.test(toolName)) return null;
+    return {
+      title: toolName === "ExitPlanMode" ? "계획 검토 · 실행 승인" : `계획 검토 (${toolName || "Plan"})`,
+      plan,
+      toolName,
+    };
   } catch {
     return null;
   }

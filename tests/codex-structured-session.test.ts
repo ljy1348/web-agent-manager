@@ -158,7 +158,7 @@ describe("Codex structured session adapter contract", () => {
       method: "item/fileChange/requestApproval",
       params: { threadId: "other", turnId: "turn-1", itemId: "item-1" },
     })).rejects.toThrow("다른 Codex thread");
-    await expect(fake.serverRequest({ id: 3, method: "item/tool/requestUserInput", params: {} })).rejects.toThrow("지원하지 않는");
+    await expect(fake.serverRequest({ id: 3, method: "item/tool/requestUserInput", params: {} })).rejects.toThrow("질문 handler가 연결되어 있지 않습니다");
     await expect(fake.serverRequest({ id: 4, method: "mcpServer/elicitation/request", params: {} })).rejects.toThrow("지원하지 않는");
     await expect(fake.serverRequest({
       id: 5, method: "item/commandExecution/requestApproval",

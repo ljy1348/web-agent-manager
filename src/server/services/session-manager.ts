@@ -41,6 +41,10 @@ interface ManagedTerminal {
   approvalFingerprint: string | null;
   approvalCandidateFingerprint: string | null;
   approvalVerifyTimer?: NodeJS.Timeout;
+  autoApprovedFingerprint?: string | null;
+  autoApprovedAt?: number;
+  autoApproveRetryCount?: number;
+  autoApproveRecheckTimer?: NodeJS.Timeout;
   tmuxName: string;
   rows: number;
   busyPollTimer?: NodeJS.Timeout;
@@ -53,6 +57,10 @@ interface ManagedTerminal {
 const TERMINAL_SCROLL_MAX_LINES = 200;
 const TERMINAL_STATE_SCAN_THROTTLE_MS = 500;
 const TERMINAL_STATE_IDLE_POLL_MS = 5_000;
+// 자동 승인 키 전송 뒤에도 동일한 실행 권한 프롬프트가 화면에 남아 있으면(직전과 같은 명령이 연속
+// 등장해 !hint 프레임을 놓쳤거나 TUI 전환 중 키가 씹힌 경우) 이 시간 뒤 제한 횟수 안에서 재시도한다.
+const AUTO_APPROVE_STALE_RETRY_MS = 3_000;
+const AUTO_APPROVE_MAX_RETRIES = 3;
 // 웹 질문을 막 제출한 직후 CLI가 끝나면 history-sync의 다음 전체 발견(30초)보다 종료 이벤트가 먼저
 // 올 수 있다. 그 채팅만 한 주기 기다렸다가 실제 기록이 붙었는지 재확인한다.
 const EMPTY_CHAT_ACTIVITY_GRACE_MS = 35_000;
@@ -182,6 +190,7 @@ export class SessionManager {
     this.inputQueues.delete(chatId);
     this.lastPromptText.delete(chatId);
     this.promptSubmittedAt.delete(chatId);
+    this.promptPastingChats.delete(chatId);
   }
 
   private readonly launchModels = new Map<number, LaunchModel>();
@@ -193,6 +202,8 @@ export class SessionManager {
   private readonly lastPromptText = new Map<number, string>();
   // 채팅별 마지막 UserPromptSubmit 훅 도착 시각. 전송 확인의 제출 증거다(#98).
   private readonly promptSubmittedAt = new Map<number, number>();
+  // 붙여넣기~Enter 직전 구간에 자동 승인 키("1" 등)가 끼어들지 않도록 보호하는 채팅 집합.
+  private readonly promptPastingChats = new Set<number>();
 
   constructor(
     private readonly database: AppDatabase,
@@ -205,7 +216,7 @@ export class SessionManager {
     private readonly structuredTransport?: Pick<CodexStructuredTransportService, "claimOrOwn" | "owns" | "ownsForSend" | "start" | "send" | "interrupt" | "stop" | "close" | "state">,
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
-    approvals.setTerminalDecisionHandler((chatId, decision, requestType) => this.applyTerminalApproval(chatId, decision, requestType));
+    approvals.setTerminalDecisionHandler((chatId, decision, requestType, answer) => this.applyTerminalApproval(chatId, decision, requestType, answer));
     approvals.setTerminalLiveCheckHandler((chatId, requestType) => this.isTerminalApprovalLive(chatId, requestType));
     realtime.setTerminalHandlers(
       (chatId, data, user) => this.writeTerminal(chatId, data, user),
@@ -297,7 +308,70 @@ export class SessionManager {
     // 채팅에 할당된 계정의 설정 디렉터리를 환경변수로 실어 보낸다. 환경변수는 tmux 세션을 만드는
     // 이 시점에만 적용되므로, 이미 떠 있는 세션의 계정을 바꾸려면 세션을 종료하고 다시 시작해야 한다.
     const account = this.accounts.resolveForChat(chat.provider, chat.account_id);
-    this.setStatus(chatId, shouldResume ? "resuming" : "starting", null);
+    this.launchTerminal(chat, launch, account, shouldResume ? "resuming" : "starting", newSessionId);
+  }
+
+  // 실행 중인 터미널이 연결돼 있는지 확인한다.
+  isAttached(chatId: number): boolean {
+    return this.terminals.has(chatId) || Boolean(this.structuredTransport?.owns(chatId));
+  }
+
+  // 기존 세션을 공급자 네이티브 분기 플래그(`--fork-session` / `codex fork`)로 새 tmux/PTY 세션에서 연다.
+  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void {
+    const chat = this.getChat(chatId);
+    if (this.terminals.has(chatId)) return;
+    if (tmuxExists(chat.tmux_name)) {
+      this.attach(chat);
+      return;
+    }
+    const adapter = this.adapters.get(chat.provider);
+    if (!adapter?.createForkLaunch) throw new Error("이 공급자는 CLI 대화 분기 실행을 지원하지 않습니다.");
+    let launch: ProviderLaunch;
+    try {
+      const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
+      launch = adapter.createForkLaunch(chat.workspace_path, sourceSessionId, newSessionId, profile);
+    } catch (error) {
+      if (newSessionId) this.releaseUnusedSessionId(chatId, newSessionId);
+      const message = error instanceof Error ? error.message : "분기 CLI 실행 정보를 만들지 못했습니다.";
+      this.setStatus(chatId, "error", message);
+      throw error;
+    }
+    const account = this.accounts.resolveForChat(chat.provider, chat.account_id);
+    this.launchTerminal(chat, launch, account, "starting", newSessionId);
+  }
+
+  // Claude `/rewind` 또는 Antigravity `Esc×2` 네이티브 TUI 되감기 피커를 연다.
+  async triggerRewindTui(chatId: number): Promise<"slash_rewind" | "double_escape"> {
+    const chat = this.getChat(chatId);
+    const adapter = this.getAdapter(chat.provider);
+    if (!adapter.rewindTuiTrigger) throw new Error(`${adapter.displayLabel}는 TUI 되감기 피커를 지원하지 않습니다.`);
+    if (chat.busy) throw new Error("작업 중인 채팅은 완료되거나 중지한 뒤 되감을 수 있습니다.");
+    if (!this.terminals.has(chatId)) {
+      this.start(chatId, Boolean(chat.provider_session_id));
+    }
+    const terminal = await this.waitUntilReady(chatId, chat.provider);
+    this.leaveCopyMode(terminal);
+    this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+    if (adapter.rewindTuiTrigger === "slash_rewind") {
+      pastePromptToTmux(terminal.tmuxName, "/rewind");
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      sendTmuxEnter(terminal.tmuxName);
+    } else {
+      sendTmuxEscape(terminal.tmuxName);
+      await new Promise((resolve) => setTimeout(resolve, 140));
+      sendTmuxEscape(terminal.tmuxName);
+    }
+    return adapter.rewindTuiTrigger;
+  }
+
+  private launchTerminal(
+    chat: ChatWithProject,
+    launch: ProviderLaunch,
+    account: ReturnType<AgentAccountService["resolveForChat"]>,
+    initialStatus: "starting" | "resuming",
+    newSessionId?: string,
+  ): void {
+    this.setStatus(chat.id, initialStatus, null);
     const spawnTerminal = (mcpEnvironment: Record<string, string>) => {
       const launchEnv = {
         ...(launch.env ?? {}),
@@ -324,16 +398,13 @@ export class SessionManager {
       ? this.credentialVault.withMcpEnvironment(chat.provider, chat.project_id, `chat:${chat.id}:launch`, spawnTerminal)
       : spawnTerminal({});
     if (result.status !== 0) {
-      if (newSessionId) this.releaseUnusedSessionId(chatId, newSessionId);
+      if (newSessionId) this.releaseUnusedSessionId(chat.id, newSessionId);
       const message = result.stderr?.trim() || "tmux 세션을 시작하지 못했습니다.";
-      this.setStatus(chatId, "error", message);
+      this.setStatus(chat.id, "error", message);
       throw new Error(message);
     }
-    // tmux 상태바(맨 아래 "[세션명:창이름*]" 줄)는 절대 행 번호로 그려지는데, 웹에서는 이미 그 정보를
-    // 채팅 헤더로 따로 보여주고 있어 불필요하다. 꺼두지 않으면 클라이언트가 이 상태바의 절대 위치
-    // 갱신을 자기 뷰포트 기준으로 잘못 해석해 맨 아래 줄이 계속 새로 쌓이는 것처럼 보이는 문제가 있었다.
     if (!usesDirectTerminals()) spawnSync("tmux", ["set-option", "-t", exactTmuxTarget(chat.tmux_name), "status", "off"]);
-    this.attach(this.getChat(chatId));
+    this.attach(this.getChat(chat.id));
   }
 
   // 공급자 ID 문자열만 남은 상태를 실제 대화로 오인하지 않도록 파일과 내부 session ID까지 확인한다.
@@ -654,8 +725,11 @@ export class SessionManager {
     // 승인·선택 메뉴가 떠 있으면 직접 입력하지 않는다. 오류 상태 채팅에서 바로 입력하다가 Claude 폴더 신뢰 메뉴에
     // Enter가 들어가 "No, exit"로 종료된 적이 있다 — 아래 waitUntilReady가 이유를 알려주고 막는다.
     const menuOpen = alreadyRunning && !!adapter.detectApproval(currentSnapshot);
-    const canTypeDirectly = !menuOpen && (chat.busy || chat.status === "error" || adapter.isBusy(currentSnapshot) || adapter.isReady(currentSnapshot));
-    const terminal = alreadyRunning && existingTerminal && canTypeDirectly
+    // 입력창 판독을 지원하는 공급자(Antigravity 등)는 승인 메뉴 전환 중 입력창이 사라진(readPromptDraft === null)
+    // 상태일 수 있으므로, chat.busy만 보고 바로 붙여넣지 않고 입력창이 보일 때만 즉시 입력한다.
+    const promptBoxVisible = !adapter.readPromptDraft || hasPromptBox(adapter, currentSnapshot);
+    const canTypeDirectly = !menuOpen && promptBoxVisible && (chat.busy || chat.status === "error" || adapter.isBusy(currentSnapshot) || adapter.isReady(currentSnapshot));
+    let terminal = alreadyRunning && existingTerminal && canTypeDirectly
       ? existingTerminal
       : await this.waitUntilReady(chatId, chat.provider);
     // waitUntilReady를 건너뛴 경우에도, 이전에 타임아웃으로 남은 오류 상태는 여기서 정상으로 되돌린다
@@ -672,20 +746,49 @@ export class SessionManager {
     this.leaveCopyMode(terminal);
     const sentAt = Date.now();
     try {
-      this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
-      pastePromptToTmux(terminal.tmuxName, terminalText);
-      // 붙여넣기가 입력창에 반영되기 전에 Enter가 가면 TUI가 빠른 입력 중의 Enter로 보고 줄바꿈으로
-      // 처리할 수 있다(#98). 초안이 보일 때까지 짧게 기다린 뒤 안정화 지연을 둔다.
-      if (!slashCommand) await this.waitForPastedDraft(chatId, adapter, 800);
-      const pasteDelay = adapter.promptQuirks?.pasteSubmitDelayMs;
-      if (pasteDelay) await new Promise((resolve) => setTimeout(resolve, pasteDelay));
-      sendTmuxEnter(terminal.tmuxName);
-      // Codex는 "/"로 시작하는 입력에 자동완성 목록을 띄우므로, 첫 Enter는 목록 확정이고
-      // 실제 실행에는 Enter가 한 번 더 필요하다(stop()의 /exit 처리와 동일한 이유).
-      const slashDelay = adapter.promptQuirks?.slashCommandConfirmDelayMs;
-      if (slashDelay && slashCommand) {
-        await new Promise((resolve) => setTimeout(resolve, slashDelay));
-        sendTmuxEnter(terminal.tmuxName);
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        this.promptPastingChats.add(chatId);
+        let interruptedByMenu = false;
+        try {
+          this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+          pastePromptToTmux(terminal.tmuxName, terminalText);
+          // 붙여넣기가 입력창에 반영되기 전에 Enter가 가면 TUI가 빠른 입력 중의 Enter로 보고 줄바꿈으로
+          // 처리할 수 있다(#98). 초안이 보일 때까지 짧게 기다리되, 그 사이에 승인 메뉴가 뜨거나 입력창이
+          // 사라지면 즉시 중단하고 자동 승인 완료 뒤 다시 붙여넣는다.
+          const pasteCheck = !slashCommand
+            ? await this.waitForPastedDraft(chatId, adapter, 800)
+            : { sawDraft: true, interruptedByMenu: false };
+          if (pasteCheck.interruptedByMenu) {
+            interruptedByMenu = true;
+          } else {
+            const pasteDelay = adapter.promptQuirks?.pasteSubmitDelayMs;
+            if (pasteDelay) await new Promise((resolve) => setTimeout(resolve, pasteDelay));
+            const beforeEnter = this.captureSnapshot(chatId);
+            const promptLostToMenu = !slashCommand
+              && (this.promptSubmittedAt.get(chatId) ?? 0) < sentAt
+              && (Boolean(adapter.detectApproval(beforeEnter)) || (typeof adapter.readPromptDraft === "function" && adapter.readPromptDraft(beforeEnter) === null));
+            if (promptLostToMenu) {
+              interruptedByMenu = true;
+            } else {
+              sendTmuxEnter(terminal.tmuxName);
+              // Codex는 "/"로 시작하는 입력에 자동완성 목록을 띄우므로, 첫 Enter는 목록 확정이고
+              // 실제 실행에는 Enter가 한 번 더 필요하다(stop()의 /exit 처리와 동일한 이유).
+              const slashDelay = adapter.promptQuirks?.slashCommandConfirmDelayMs;
+              if (slashDelay && slashCommand) {
+                await new Promise((resolve) => setTimeout(resolve, slashDelay));
+                sendTmuxEnter(terminal.tmuxName);
+              }
+            }
+          }
+        } finally {
+          this.promptPastingChats.delete(chatId);
+        }
+        if (!interruptedByMenu) break;
+        if (attempt === 1) {
+          throw new Error(`${adapter.displayLabel} 승인 화면과 입력이 겹쳐 메시지를 보내지 못했습니다. 다시 시도해주세요.`);
+        }
+        terminal = await this.waitUntilReady(chatId, chat.provider);
+        this.leaveCopyMode(terminal);
       }
       // 일반 프롬프트는 유휴·작업 중 모두 실제 제출을 확인한다(#98). 작업 중 입력은 TUI 대기열로 들어가
       // 입력창이 비워지는 것으로 확인한다. 실패는 글이 입력창에 계속 남아 있을 때만 판정한다.
@@ -788,14 +891,21 @@ export class SessionManager {
     this.promptSubmittedAt.set(chatId, Date.now());
   }
 
-  // 붙여넣은 글이 입력창에 보일 때까지 기다린다. 판독을 지원하지 않거나 끝내 안 보이면 그대로 진행한다.
-  private async waitForPastedDraft(chatId: number, adapter: ProviderAdapter, timeoutMs: number): Promise<void> {
-    if (!adapter.readPromptDraft) return;
+  // 붙여넣은 글이 입력창에 보일 때까지 기다린다. 대기 중 승인 메뉴가 뜨거나 입력창이 사라지면
+  // 붙여넣기가 메뉴에 먹힌 것이므로 즉시 interruptedByMenu로 보고해 재전송할 수 있게 한다.
+  private async waitForPastedDraft(chatId: number, adapter: ProviderAdapter, timeoutMs: number): Promise<{ sawDraft: boolean; interruptedByMenu: boolean }> {
+    if (!adapter.readPromptDraft) return { sawDraft: false, interruptedByMenu: false };
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
-      if (adapter.readPromptDraft(this.captureSnapshot(chatId))) return;
+      const snapshot = this.captureSnapshot(chatId);
+      const draft = adapter.readPromptDraft(snapshot);
+      if (draft) return { sawDraft: true, interruptedByMenu: false };
+      if (adapter.detectApproval(snapshot) || draft === null) {
+        return { sawDraft: false, interruptedByMenu: true };
+      }
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
+    return { sawDraft: false, interruptedByMenu: false };
   }
 
   // Enter 뒤 실제 제출(또는 작업 중 대기열 진입)을 확인하고, 글이 입력창에 남아 있으면 Enter를 재시도한다(#98).
@@ -832,17 +942,18 @@ export class SessionManager {
       }
       const snapshot = this.captureSnapshot(chatId);
       const initializing = adapter.isInitializing?.(snapshot) ?? false;
+      const menuNow = Boolean(adapter.detectApproval(snapshot));
       let stuck: boolean;
       if (readsDraft) {
         // 새 Codex가 MCP를 부팅하는 동안에는 붙여넣은 프롬프트가 입력창에 남아 있어도 "esc to interrupt"
         // 때문에 isBusy가 true다. 실제 초안이 남아 있으면 busy 신호보다 우선해 아직 제출되지 않은 것으로 본다.
         const draft = adapter.readPromptDraft!(snapshot);
         if (draft !== null) lastDraft = draft;
-        if (!initializing && (draft === "" || (draft === null && adapter.isBusy(snapshot)))) return true;
+        if (!initializing && !menuNow && (draft === "" || (draft === null && adapter.isBusy(snapshot)))) return true;
         stuck = !!draft;
       } else {
         // 입력창을 읽지 못하는 공급자는 예전 규칙을 따른다: 연결된 기록이 있으면 기록만 증거로 인정한다.
-        if (!historyBaseline && !initializing && (adapter.isBusy(snapshot) || adapter.isReady(snapshot))) return true;
+        if (!historyBaseline && !initializing && !menuNow && (adapter.isBusy(snapshot) || adapter.isReady(snapshot))) return true;
         stuck = true;
       }
       if (retrySubmission && stuck && retries < 3 && Date.now() >= nextRetryAt) {
@@ -917,6 +1028,7 @@ export class SessionManager {
     const existing = this.terminals.get(chatId);
     if (existing) this.leaveCopyMode(existing);
     const deadline = Date.now() + 15_000;
+    let lastAutoApprovalKickAt = 0;
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
@@ -926,7 +1038,13 @@ export class SessionManager {
       // 15초를 기다렸다 원인을 알 수 없는 타임아웃을 내는 대신 곧바로 이유를 알려주고 막는다.
       const pendingMenu = terminal ? adapter.detectApproval(snapshot) : null;
       // 자동 처리가 켜진 화면은 상태 스캔이 곧 넘기므로 실패시키지 않고 기다린다(#173·#174).
-      if (pendingMenu && this.cliPrompts?.shouldAutoResolve(pendingMenu.requestType, pendingMenu.executionPermission)) {
+      // 정적 화면에서 idle poll(5초)만 기다리거나 stale fingerprint로 교착되지 않게 주기적으로 감지를 깨운다.
+      if (terminal && pendingMenu && this.cliPrompts?.shouldAutoResolve(pendingMenu.requestType, pendingMenu.executionPermission)) {
+        const now = Date.now();
+        if (now - lastAutoApprovalKickAt >= 500) {
+          lastAutoApprovalKickAt = now;
+          this.detectTerminalApproval(this.getChat(chatId), terminal, snapshot);
+        }
         await new Promise((resolve) => setTimeout(resolve, 100));
         continue;
       }
@@ -1101,6 +1219,7 @@ export class SessionManager {
     if (managed?.busyPollTimer) clearInterval(managed.busyPollTimer);
     if (managed?.stateScanTimer) clearTimeout(managed.stateScanTimer);
     if (managed?.approvalVerifyTimer) clearTimeout(managed.approvalVerifyTimer);
+    if (managed?.autoApproveRecheckTimer) clearTimeout(managed.autoApproveRecheckTimer);
     this.disposeTerminalScreen(managed);
     managed?.pty.kill();
     this.terminals.delete(chatId);
@@ -1117,6 +1236,7 @@ export class SessionManager {
       if (terminal.busyPollTimer) clearInterval(terminal.busyPollTimer);
       if (terminal.stateScanTimer) clearTimeout(terminal.stateScanTimer);
       if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
+      if (terminal.autoApproveRecheckTimer) clearTimeout(terminal.autoApproveRecheckTimer);
       this.disposeTerminalScreen(terminal);
       terminal.pty.kill();
     }
@@ -1178,6 +1298,7 @@ export class SessionManager {
       if (terminal.busyPollTimer) clearInterval(terminal.busyPollTimer);
       if (terminal.stateScanTimer) clearTimeout(terminal.stateScanTimer);
       if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
+      if (terminal.autoApproveRecheckTimer) clearTimeout(terminal.autoApproveRecheckTimer);
       this.disposeTerminalScreen(terminal);
       this.terminals.delete(chat.id);
       this.clearChatCaches(chat.id);
@@ -1278,9 +1399,29 @@ export class SessionManager {
       if (/^(tool_permission_prompt|terminal_approval|generic_permission_prompt):/.test(terminal.approvalFingerprint ?? "")) {
         terminal.approvalFingerprint = null;
       }
+      terminal.autoApprovedFingerprint = null;
+      terminal.autoApprovedAt = undefined;
+      terminal.autoApproveRetryCount = 0;
+      if (terminal.autoApproveRecheckTimer) {
+        clearTimeout(terminal.autoApproveRecheckTimer);
+        terminal.autoApproveRecheckTimer = undefined;
+      }
       return;
     }
     const fingerprint = approvalFingerprint(hint);
+    // 자동 승인 키를 보냈는데도 같은 실행 권한 프롬프트가 일정 시간 이상 남아 있으면(직전과 같은
+    // 명령이 연속 요청돼 !hint 프레임을 놓쳤거나 TUI 전환 중 키가 씹힌 경우) 제한 횟수 안에서 재시도한다.
+    if (
+      terminal.approvalFingerprint === fingerprint
+      && hint.executionPermission
+      && this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission)
+      && terminal.autoApprovedFingerprint === fingerprint
+      && typeof terminal.autoApprovedAt === "number"
+      && Date.now() - terminal.autoApprovedAt >= AUTO_APPROVE_STALE_RETRY_MS
+      && (terminal.autoApproveRetryCount ?? 0) < AUTO_APPROVE_MAX_RETRIES
+    ) {
+      terminal.approvalFingerprint = null;
+    }
     if (terminal.approvalFingerprint === fingerprint || terminal.approvalCandidateFingerprint === fingerprint) return;
     terminal.approvalCandidateFingerprint = fingerprint;
     if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
@@ -1318,6 +1459,11 @@ export class SessionManager {
     const isRateLimit = hint.requestType === "rate_limit_options";
     const autoResolve = !isRateLimit && (this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission) ?? false);
     if (autoResolve && hint.executionPermission) {
+      // 사용자가 방금 프롬프트를 붙여넣는 중이면 자동 승인 키("1" 등)를 끼워 넣지 않고 다음 스캔으로 넘긴다.
+      if (this.promptPastingChats.has(chatId)) {
+        terminal.approvalFingerprint = null;
+        return;
+      }
       // 기존 대기 카드에는 소급 적용하지 않는다. 질문으로 바뀌었으면 키를 보내지 않고 다음 감지를 기다린다.
       if (this.database.prepare("SELECT 1 FROM approvals WHERE chat_id = ? AND status = 'pending'").get(chat.id)) {
         terminal.approvalFingerprint = null;
@@ -1335,12 +1481,27 @@ export class SessionManager {
         const id = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, false);
         this.sendApprovalInput(terminal, input);
         this.approvals.autoResolve(id, "accept", false);
+        const retries = terminal.autoApprovedFingerprint === fingerprint ? (terminal.autoApproveRetryCount ?? 0) + 1 : 1;
+        terminal.autoApprovedFingerprint = fingerprint;
+        terminal.autoApprovedAt = Date.now();
+        terminal.autoApproveRetryCount = retries;
+        if (terminal.autoApproveRecheckTimer) clearTimeout(terminal.autoApproveRecheckTimer);
+        if (retries < AUTO_APPROVE_MAX_RETRIES) {
+          terminal.autoApproveRecheckTimer = setTimeout(() => {
+            terminal.autoApproveRecheckTimer = undefined;
+            this.scanTerminalState(chat, terminal);
+          }, AUTO_APPROVE_STALE_RETRY_MS + 100);
+          terminal.autoApproveRecheckTimer.unref();
+        }
       } else {
         this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType);
       }
       return;
     }
-    const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit && !autoResolve);
+    const extraPayload = !hint.executionPermission && hint.options?.length
+      ? { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options }
+      : undefined;
+    const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit && !autoResolve, extraPayload);
     if (autoResolve) {
       // 같은 채팅에 다른 종류의 대기 카드가 이미 있으면 그 ID가 돌아오므로, 이번 화면의 카드일 때만 확정한다.
       const created = this.database.prepare("SELECT request_type FROM approvals WHERE id = ?").get(approvalId) as { request_type: string } | undefined;
@@ -1405,10 +1566,44 @@ export class SessionManager {
   // 지금 화면을 실제로 봐서 판단한다(resolveRateLimitInput). 확신 못 하면 아무 키도 보내지 않는다 —
   // 예전엔 무조건 "1\r"을 보내서, Codex처럼 선택 메뉴 없이 안내 문구만 뜨는 화면에서 "1"이 그대로
   // 채팅 메시지로 전송돼버리는 문제가 있었다.
-  private applyTerminalApproval(chatId: number, decision: ApprovalDecision, requestType: string): void {
+  private applyTerminalApproval(chatId: number, decision: ApprovalDecision, requestType: string, answer?: string): void {
     const terminal = this.terminals.get(chatId);
     const chat = this.getChat(chatId);
     const adapter = this.adapters.get(chat.provider);
+    // 터미널 번호 선택형 질문 카드(Antigravity ask_question 등)에서 고른 선택지 번호·직접 입력을 그대로 전달한다.
+    if (terminal && answer && requestType === "tool_permission_prompt" && (decision === "accept" || decision === "acceptForSession")) {
+      try {
+        const parsed = JSON.parse(answer) as { selectedIndex?: string; customText?: string };
+        const selectedIndex = typeof parsed.selectedIndex === "string" && /^\d+$/.test(parsed.selectedIndex.trim())
+          ? parsed.selectedIndex.trim()
+          : null;
+        const customText = typeof parsed.customText === "string" ? parsed.customText.trim() : "";
+        if (selectedIndex) {
+          // 터미널에서 이미 질문이 답해졌거나 닫힌 뒤 지연된 웹 응답이 일반 프롬프트로 오입력되지 않게 현재 화면을 재검증한다.
+          const liveHint = adapter?.detectApproval(this.captureSnapshot(chatId));
+          const optionStillActive = Boolean(
+            liveHint
+            && liveHint.requestType === requestType
+            && liveHint.options?.some((option) => option.index === selectedIndex)
+            && (!terminal.approvalFingerprint || approvalFingerprint(liveHint) === terminal.approvalFingerprint),
+          );
+          if (!optionStillActive) return;
+          this.sendApprovalInput(terminal, selectedIndex);
+          if (customText) {
+            setTimeout(() => {
+              try {
+                if (!this.terminals.has(chatId)) return;
+                pastePromptToTmux(terminal.tmuxName, customText);
+                setTimeout(() => { try { sendTmuxEnter(terminal.tmuxName); } catch { /* ignore */ } }, 150).unref();
+              } catch { /* ignore */ }
+            }, 220).unref();
+          }
+          return;
+        }
+      } catch {
+        // JSON이 아니면 일반 승인 키 경로로 이어간다.
+      }
+    }
     // 업데이트 안내에서 "업데이트"를 고르면 화면은 건너뛰고 WAM이 백그라운드에서 공급자 업데이트를 실행한다(#173).
     if (requestType === "cli_update" && (decision === "accept" || decision === "acceptForSession")) this.cliPrompts?.requestUpdate(chat.provider);
     // 화면을 봐야 결정할 수 있는 공급자만 스냅샷을 뜬다(캡처 자체가 tmux 호출이라 매번 할 이유가 없다).

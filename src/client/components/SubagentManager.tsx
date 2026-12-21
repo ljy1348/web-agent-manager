@@ -1,9 +1,11 @@
-import React, { useEffect, useState } from "react";
-import { Bot, ExternalLink, LoaderCircle, Pause, Play, Plus, Send, Square, X } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Bot, ChevronDown, ChevronRight, ExternalLink, Eye, Layers, LoaderCircle, MessageSquare, Pause, Play, Plus, RefreshCw, Send, Square, X } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
+import type { NativeSubagentDetail, NativeSubagentStatus, NativeSubagentSummary, SwarmSummary } from "../../shared/types";
 import { useDialogHistory } from "../lib/dialog-history";
 import { createClientUuid } from "../lib/client-uuid";
+import { MessageBody } from "../lib/attachments";
 import { ApprovalCard } from "./ApprovalCard";
 
 interface SubagentManagerProps {
@@ -21,6 +23,12 @@ interface SubagentManagerProps {
   onClose: () => void;
 }
 
+type CategoryFilter = "all" | "native" | "delegation";
+
+type InlineDetailState =
+  | { kind: "native"; ownerChatId: number; subagent: NativeSubagentSummary; detail: NativeSubagentDetail | null; loading: boolean; error: string }
+  | { kind: "delegation"; item: Json; messages: Json[]; loading: boolean; error: string };
+
 // 채팅 목록 배지는 초 단위가 필요 없고, 열린 패널(3초)보다 드물게 같은 위임 API를 친다.
 export const CHAT_SUBAGENT_BADGE_POLL_MS = 15_000;
 
@@ -32,6 +40,16 @@ export function delegationActivity(item: Json): { label: string; className: stri
   if (["stopped", "error"].includes(item.target_status)) return { label: "종료됨", className: "stopped" };
   if (["starting", "resuming"].includes(item.target_status)) return { label: "시작 중", className: "working" };
   return { label: "대기 중", className: "idle" };
+}
+
+// 공급자 네이티브 서브에이전트·스웜 워커의 상태를 배지 문구와 스타일로 변환한다.
+export function nativeSubagentActivity(status: NativeSubagentStatus): { label: string; className: string } {
+  if (status === "working") return { label: "작업 중", className: "working" };
+  if (status === "waiting") return { label: "대기 중", className: "idle" };
+  if (status === "completed") return { label: "완료", className: "completed" };
+  if (status === "stopped") return { label: "종료됨", className: "stopped" };
+  if (status === "error") return { label: "오류", className: "error" };
+  return { label: "기록됨", className: "idle" };
 }
 
 // 부모 채팅이 없는 CLI·MCP 직접 실행 위임인지 판정한다.
@@ -72,6 +90,22 @@ export function workingSubagentCountsBySourceChat(delegations: Json[]): Record<n
   return counts;
 }
 
+// WAM 위임 진행 수와 공급자 네이티브 서브에이전트·스웜 진행 수를 채팅 ID 기준으로 합산한다.
+export function mergeWorkingSubagentCounts(
+  delegationCounts: Record<number, number>,
+  nativeCounts?: Record<string | number, number> | null,
+): Record<number, number> {
+  const merged: Record<number, number> = { ...delegationCounts };
+  if (!nativeCounts) return merged;
+  for (const [chatIdKey, count] of Object.entries(nativeCounts)) {
+    const chatId = Number(chatIdKey);
+    const value = Number(count);
+    if (!Number.isFinite(chatId) || !Number.isFinite(value) || value <= 0) continue;
+    merged[chatId] = (merged[chatId] ?? 0) + value;
+  }
+  return merged;
+}
+
 // 서버 시각을 관리 목록에 맞는 짧은 로컬 시각으로 표시한다.
 function formatDelegationTime(value: string | null | undefined): string {
   if (!value) return "";
@@ -90,7 +124,14 @@ export function subagentStopConfirmMessage(chatId: number): string {
   return `채팅 #${chatId} 터미널을 종료할까요?\n\n진행 중인 작업이 끊깁니다.`;
 }
 
-// 프로젝트의 자식 에이전트 생성과 실행 상태 관리를 한 패널에서 제공한다.
+function messageRoleLabel(role: string): string {
+  if (role === "user") return "지시";
+  if (role === "assistant") return "응답";
+  if (role === "tool") return "도구";
+  return "시스템";
+}
+
+// 공급자 네이티브 서브에이전트·스웜과 WAM 교차 위임을 한 드로어에서 조회·열람·제어한다.
 export function SubagentManager({
   project,
   selectedChat,
@@ -106,37 +147,45 @@ export function SubagentManager({
   onClose,
 }: SubagentManagerProps): React.ReactElement {
   const dismiss = useDialogHistory(true, onClose, "subagent-manager");
-  // 브리지가 어댑터 등록 여부로 위임 대상을 판정하므로 여기서 공급자를 따로 좁히지 않는다.
   const availableProviders = providers;
   const [provider, setProvider] = useState(() => availableProviders.some((item) => item.id === selectedChat.provider) ? selectedChat.provider : availableProviders[0]?.id || "codex");
   const [prompt, setPrompt] = useState("");
   const [delegations, setDelegations] = useState<Json[]>([]);
+  const [nativeSubagents, setNativeSubagents] = useState<NativeSubagentSummary[]>([]);
+  const [swarm, setSwarm] = useState<SwarmSummary | null>(null);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [creating, setCreating] = useState(false);
   const [actingChatId, setActingChatId] = useState<number | null>(null);
   const [error, setError] = useState("");
   const [showProjectWide, setShowProjectWide] = useState(false);
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("all");
+  const [boardOpen, setBoardOpen] = useState(true);
+  const [detail, setDetail] = useState<InlineDetailState | null>(null);
 
-  // 현재 프로젝트의 위임 기록과 대상 채팅 상태를 다시 읽는다.
+  // 현재 채팅의 네이티브 서브에이전트·스웜과 프로젝트 WAM 위임 기록을 한 번에 다시 읽는다.
   async function refresh(): Promise<void> {
-    const data = await api(`/projects/${project.id}/agent-delegations`);
+    const data = await api(`/chats/${selectedChat.id}/subagents`);
     setDelegations(data.delegations || []);
+    setNativeSubagents(data.nativeSubagents || []);
+    setSwarm(data.swarm || null);
   }
 
   useEffect(() => {
     let active = true;
+    setLoading(true);
+    setDetail(null);
     const poll = (): void => {
-      void api(`/projects/${project.id}/agent-delegations`).then((data) => {
-        if (active) {
-          setDelegations(data.delegations || []);
-          setLoading(false);
-        }
+      void api(`/chats/${selectedChat.id}/subagents`).then((data) => {
+        if (!active) return;
+        setDelegations(data.delegations || []);
+        setNativeSubagents(data.nativeSubagents || []);
+        setSwarm(data.swarm || null);
+        setLoading(false);
       }).catch((caught) => {
-        if (active) {
-          setError(caught instanceof Error ? caught.message : "서브 에이전트 상태를 불러오지 못했습니다.");
-          setLoading(false);
-        }
+        if (!active) return;
+        setError(caught instanceof Error ? caught.message : "서브 에이전트 상태를 불러오지 못했습니다.");
+        setLoading(false);
       });
     };
     poll();
@@ -145,7 +194,7 @@ export function SubagentManager({
       active = false;
       window.clearInterval(timer);
     };
-  }, [project.id]);
+  }, [selectedChat.id]);
 
   // 현재 채팅을 부모로 삼아 지정 공급자의 새 자식 채팅을 만들고 작업을 전달한다.
   async function createSubagent(): Promise<void> {
@@ -202,25 +251,107 @@ export function SubagentManager({
     }
   }
 
-  const visibleDelegations = filterDelegationsForScope(delegations, selectedChat.id, showProjectWide);
-  const grouped = showProjectWide
-    ? groupDelegationsForProjectView(visibleDelegations)
-    : { parented: visibleDelegations, parentless: [] as Json[] };
-  const workingCount = visibleDelegations.filter((item) => delegationActivity(item).className === "working").length;
-  const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => item.status === "pending" && Number(item.chat_id) === Number(chatId)).length;
-  const attentionCount = visibleDelegations.filter((item) => delegationActivity(item).className === "error" || pendingApprovalCount(item.target_chat_id) > 0).length;
-  const emptyLabel = showProjectWide ? "서브 에이전트가 없습니다." : "이 채팅의 서브 에이전트가 없습니다.";
+  // 네이티브 서브에이전트·스웜 워커의 전체 대화를 드로어 안에서 바로 불러온다(교차 위임 자식 채팅 내부 포함).
+  async function openNativeDetail(subagent: NativeSubagentSummary, ownerChatId: number = selectedChat.id): Promise<void> {
+    setDetail({ kind: "native", ownerChatId, subagent, detail: null, loading: true, error: "" });
+    try {
+      const data = await api(`/chats/${ownerChatId}/subagents/native/${encodeURIComponent(subagent.id)}`) as NativeSubagentDetail;
+      setDetail({ kind: "native", ownerChatId, subagent: data.subagent ?? subagent, detail: data, loading: false, error: "" });
+    } catch (caught) {
+      setDetail({
+        kind: "native",
+        ownerChatId,
+        subagent,
+        detail: null,
+        loading: false,
+        error: caught instanceof Error ? caught.message : "서브 에이전트 기록을 불러오지 못했습니다.",
+      });
+    }
+  }
 
-  // 위임 한 건의 상태·동작 버튼을 그린다.
+  // WAM 교차 위임 채팅의 최근 메시지를 현재 채팅을 벗어나지 않고 미리 본다.
+  async function openDelegationPreview(item: Json): Promise<void> {
+    setDetail({ kind: "delegation", item, messages: [], loading: true, error: "" });
+    try {
+      const data = await api(`/chats/${item.target_chat_id}/messages`);
+      setDetail({ kind: "delegation", item, messages: (data.messages || []).slice(-120), loading: false, error: "" });
+    } catch (caught) {
+      setDetail({
+        kind: "delegation",
+        item,
+        messages: [],
+        loading: false,
+        error: caught instanceof Error ? caught.message : "위임 대화 내용을 불러오지 못했습니다.",
+      });
+    }
+  }
+
+  const visibleDelegations = useMemo(
+    () => filterDelegationsForScope(delegations, selectedChat.id, showProjectWide),
+    [delegations, selectedChat.id, showProjectWide],
+  );
+  const grouped = useMemo(
+    () => (showProjectWide ? groupDelegationsForProjectView(visibleDelegations) : { parented: visibleDelegations, parentless: [] as Json[] }),
+    [showProjectWide, visibleDelegations],
+  );
+  const visibleNative = showProjectWide ? [] : nativeSubagents;
+  const showNativeSection = !showProjectWide && (categoryFilter === "all" || categoryFilter === "native");
+  const showDelegationSection = categoryFilter === "all" || categoryFilter === "delegation";
+
+  const nativeWorkingCount = visibleNative.filter((item) => item.status === "working").length
+    + visibleDelegations.reduce((sum, item) => sum + ((item.target_native_subagents || []) as NativeSubagentSummary[]).filter((sub) => sub.status === "working").length, 0);
+  const delegationWorkingCount = visibleDelegations.filter((item) => delegationActivity(item).className === "working").length;
+  const workingCount = nativeWorkingCount + delegationWorkingCount;
+  const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => item.status === "pending" && Number(item.chat_id) === Number(chatId)).length;
+  const attentionCount = visibleDelegations.filter((item) => delegationActivity(item).className === "error" || pendingApprovalCount(item.target_chat_id) > 0).length
+    + visibleNative.filter((item) => item.status === "error").length;
+
+  const displayedTotal = (showNativeSection ? visibleNative.length : 0) + (showDelegationSection ? visibleDelegations.length : 0);
+  const emptyLabel = showProjectWide
+    ? "프로젝트에 WAM 위임 서브 에이전트가 없습니다."
+    : categoryFilter === "native"
+      ? "이 채팅에서 감지된 자동 서브에이전트·스웜이 없습니다."
+      : categoryFilter === "delegation"
+        ? "이 채팅의 WAM 교차 위임이 없습니다."
+        : "이 채팅의 서브 에이전트가 없습니다.";
+
+  function renderNativeItem(item: NativeSubagentSummary): React.ReactElement {
+    const activity = nativeSubagentActivity(item.status);
+    const kindLabel = item.kind === "swarm" ? "스웜" : "자동";
+    return <article className={`subagent-item native ${activity.className}`} key={item.id}>
+      <div className="subagent-item-head">
+        <div className="subagent-item-identity">
+          <span className={`provider ${item.provider}`}>{item.provider}</span>
+          <span className={`subagent-kind-chip ${item.kind}`}>{kindLabel}</span>
+          <strong>{item.title}</strong>
+        </div>
+        <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
+      </div>
+      {item.description && <p className="subagent-item-task">{item.description}</p>}
+      <div className="subagent-item-meta">
+        {item.role && <span className="subagent-tag">{item.role}</span>}
+        {item.model && <span className="subagent-tag mono">{item.model}</span>}
+        {item.depth > 1 && <span className="subagent-tag">깊이 {item.depth}</span>}
+        {item.updatedAt && <time dateTime={item.updatedAt}>{formatDelegationTime(item.updatedAt)}</time>}
+      </div>
+      {item.hasTranscript && <div className="subagent-item-actions">
+        <button type="button" onClick={() => void openNativeDetail(item)}><Eye size={14} aria-hidden="true" />대화 보기</button>
+      </div>}
+    </article>;
+  }
+
   function renderDelegationItem(item: Json): React.ReactElement {
     const itemApprovals = approvals.filter((approval) => approval.status === "pending" && Number(approval.chat_id) === Number(item.target_chat_id));
     const activity = itemApprovals.length ? { label: "권한 요청", className: "needs-approval" } : delegationActivity(item);
     const stopped = ["stopped", "error"].includes(item.target_status);
     const acting = actingChatId === item.target_chat_id;
+    const nestedNative = (item.target_native_subagents || []) as NativeSubagentSummary[];
+    const nestedSwarm = (item.target_swarm || null) as SwarmSummary | null;
     return <article className={`subagent-item ${activity.className}`} key={item.id}>
       <div className="subagent-item-head">
         <div className="subagent-item-identity">
           <span className={`provider ${item.target_provider}`}>{item.target_provider}</span>
+          <span className="subagent-kind-chip delegation">WAM 위임</span>
           <strong>{item.target_title || `채팅 #${item.target_chat_id}`}</strong>
           <span className="chat-id">#{item.target_chat_id}</span>
         </div>
@@ -228,21 +359,139 @@ export function SubagentManager({
       </div>
       <p className="subagent-item-task">{item.prompt}</p>
       <div className="subagent-item-meta">
+        {showProjectWide && item.source_chat_id != null && <span className="subagent-tag">부모 #{item.source_chat_id}</span>}
+        {item.target_model && <span className="subagent-tag mono">{item.target_model}</span>}
         <span>최근 업데이트</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
       </div>
       {item.error && <div className="subagent-item-error">{item.error}</div>}
+      {(nestedNative.length > 0 || nestedSwarm) && <div className="subagent-nested">
+        <div className="subagent-nested-head">
+          <span>내부 자동 서브에이전트{nestedSwarm ? ` · 스웜(${nestedSwarm.title})` : ""}</span>
+          <b>{nestedNative.length}</b>
+        </div>
+        <div className="subagent-nested-list">
+          {nestedNative.map((sub) => {
+            const subActivity = nativeSubagentActivity(sub.status);
+            return <div className="subagent-nested-row" key={sub.id}>
+              <div className="subagent-nested-info">
+                <span className={`subagent-kind-chip ${sub.kind}`}>{sub.kind === "swarm" ? "스웜" : "자동"}</span>
+                <strong title={sub.title}>{sub.title}</strong>
+                {sub.role && sub.role !== sub.title && <span className="subagent-tag">{sub.role}</span>}
+                {sub.model && <span className="subagent-tag mono">{sub.model}</span>}
+              </div>
+              <div className="subagent-nested-actions">
+                <span className={`activity-chip ${subActivity.className}`}>{subActivity.label}</span>
+                {sub.hasTranscript && <button type="button" onClick={() => void openNativeDetail(sub, Number(item.target_chat_id))}><Eye size={13} aria-hidden="true" />대화</button>}
+              </div>
+            </div>;
+          })}
+        </div>
+      </div>}
       {!!itemApprovals.length && <div className="subagent-item-approvals">
         <strong>이 서브 에이전트가 권한 결정을 기다리고 있습니다.</strong>
         {itemApprovals.map((approval) => <ApprovalCard key={approval.id} item={approval} decide={decide} />)}
       </div>}
       <div className="subagent-item-actions">
-        <button type="button" aria-label={`채팅 #${item.target_chat_id} 열기`} onClick={() => void openTargetChat(item.target_chat_id)}><ExternalLink size={15} aria-hidden="true" />채팅 열기</button>
-        {!!item.target_busy && <button type="button" aria-label={`채팅 #${item.target_chat_id} 응답 중단`} disabled={acting} onClick={() => void runChatAction(item.target_chat_id, () => interrupt(item.target_chat_id))}><Pause size={15} aria-hidden="true" />응답 중단</button>}
+        <button type="button" onClick={() => void openDelegationPreview(item)}><Eye size={14} aria-hidden="true" />미리보기</button>
+        <button type="button" aria-label={`채팅 #${item.target_chat_id} 열기`} onClick={() => void openTargetChat(item.target_chat_id)}><ExternalLink size={14} aria-hidden="true" />채팅 열기</button>
+        {!!item.target_busy && <button type="button" aria-label={`채팅 #${item.target_chat_id} 응답 중단`} disabled={acting} onClick={() => void runChatAction(item.target_chat_id, () => interrupt(item.target_chat_id))}><Pause size={14} aria-hidden="true" />응답 중단</button>}
         {stopped
-          ? <button type="button" aria-label={`채팅 #${item.target_chat_id} 터미널 시작`} disabled={acting} onClick={() => void runChatAction(item.target_chat_id, () => startChat(item.target_chat_id))}><Play size={15} aria-hidden="true" />터미널 시작</button>
-          : <button type="button" className="danger" aria-label={`채팅 #${item.target_chat_id} 터미널 종료`} disabled={acting} onClick={() => { if (!window.confirm(subagentStopConfirmMessage(item.target_chat_id))) return; void runChatAction(item.target_chat_id, () => stop(item.target_chat_id)); }}><Square size={14} aria-hidden="true" />터미널 종료</button>}
+          ? <button type="button" aria-label={`채팅 #${item.target_chat_id} 터미널 시작`} disabled={acting} onClick={() => void runChatAction(item.target_chat_id, () => startChat(item.target_chat_id))}><Play size={14} aria-hidden="true" />터미널 시작</button>
+          : <button type="button" className="danger" aria-label={`채팅 #${item.target_chat_id} 터미널 종료`} disabled={acting} onClick={() => { if (!window.confirm(subagentStopConfirmMessage(item.target_chat_id))) return; void runChatAction(item.target_chat_id, () => stop(item.target_chat_id)); }}><Square size={13} aria-hidden="true" />터미널 종료</button>}
       </div>
     </article>;
+  }
+
+  function renderSwarmCard(activeSwarm: SwarmSummary): React.ReactElement {
+    return <section className="subagent-swarm-card" aria-label="Swarm 개요 및 보드">
+      <div className="subagent-swarm-head">
+        <div className="subagent-swarm-title">
+          <Layers size={15} aria-hidden="true" />
+          <div>
+            <strong>{activeSwarm.title}</strong>
+            <span>워커 {activeSwarm.memberCount}명{activeSwarm.workingCount ? ` · 작업 중 ${activeSwarm.workingCount}명` : ""}</span>
+          </div>
+        </div>
+        {activeSwarm.boardMessages.length > 0 && <button type="button" className="subagent-swarm-toggle" aria-expanded={boardOpen} onClick={() => setBoardOpen((open) => !open)}>
+          {boardOpen ? <ChevronDown size={14} aria-hidden="true" /> : <ChevronRight size={14} aria-hidden="true" />}
+          보드 ({activeSwarm.boardMessages.length})
+        </button>}
+      </div>
+      {(activeSwarm.goalTitle || activeSwarm.goalLine) && <div className="subagent-swarm-goal">
+        {activeSwarm.goalTitle && <strong>{activeSwarm.goalTitle}</strong>}
+        {activeSwarm.goalLine && <p>{activeSwarm.goalLine}</p>}
+      </div>}
+      {activeSwarm.threads.length > 0 && <div className="subagent-swarm-threads">
+        {activeSwarm.threads.map((thread) => <div className="subagent-swarm-thread" key={thread.id}>
+          <div className="subagent-swarm-thread-head">
+            <strong>{thread.title}</strong>
+            {thread.tasks.length > 0 && <span>{thread.tasks.join(", ")}</span>}
+          </div>
+          {thread.goal && <p>{thread.goal}</p>}
+        </div>)}
+      </div>}
+      {boardOpen && activeSwarm.boardMessages.length > 0 && <div className="subagent-swarm-board">
+        <div className="subagent-swarm-board-head"><MessageSquare size={13} aria-hidden="true" /><span>공유 메시지 보드</span></div>
+        <div className="subagent-swarm-board-list">
+          {activeSwarm.boardMessages.map((msg) => <div className="subagent-swarm-post" key={`${msg.seq}:${msg.agent}`}>
+            <div className="subagent-swarm-post-head">
+              <strong>@{msg.agent}</strong>
+              {msg.time && <time dateTime={msg.time}>{formatDelegationTime(msg.time)}</time>}
+            </div>
+            <div className="subagent-swarm-post-body"><MessageBody content={msg.text} /></div>
+          </div>)}
+        </div>
+      </div>}
+    </section>;
+  }
+
+  function renderDetailView(current: InlineDetailState): React.ReactElement {
+    const isNative = current.kind === "native";
+    const title = isNative ? current.subagent.title : (current.item.target_title || `채팅 #${current.item.target_chat_id}`);
+    const subtitle = isNative
+      ? `${current.subagent.provider} · ${current.subagent.kind === "swarm" ? "스웜 워커" : "자동 서브에이전트"}${current.subagent.role ? ` · ${current.subagent.role}` : ""}${current.subagent.model ? ` · ${current.subagent.model}` : ""}`
+      : `${current.item.target_provider} · WAM 위임 채팅 #${current.item.target_chat_id}`;
+    const messages = isNative ? (current.detail?.messages ?? []) : current.messages;
+
+    return <div className="subagent-detail">
+      <div className="subagent-detail-bar">
+        <button type="button" onClick={() => setDetail(null)}><ArrowLeft size={15} aria-hidden="true" />목록</button>
+        <div className="subagent-detail-title">
+          <strong>{title}</strong>
+          <span>{subtitle}</span>
+        </div>
+        <div className="subagent-detail-actions">
+          <button type="button" title="새로고침" aria-label="새로고침" onClick={() => {
+            if (isNative) void openNativeDetail(current.subagent, current.ownerChatId);
+            else void openDelegationPreview(current.item);
+          }}><RefreshCw size={14} aria-hidden="true" /></button>
+          {!isNative && <button type="button" className="primary" onClick={() => void openTargetChat(current.item.target_chat_id)}><ExternalLink size={14} aria-hidden="true" />채팅 열기</button>}
+        </div>
+      </div>
+      {current.error && <div className="subagent-error" role="alert">{current.error}</div>}
+      <div className="subagent-detail-body">
+        {current.loading && <div className="subagent-empty"><LoaderCircle className="spin" size={18} aria-hidden="true" />대화 기록 불러오는 중</div>}
+        {!current.loading && !current.error && messages.length === 0 && <div className="subagent-empty">표시할 메시지가 없습니다.</div>}
+        {!current.loading && messages.map((msg: Json, index: number) => {
+          const role = String(msg.role || "assistant");
+          const content = String(msg.content || "");
+          const createdAt = msg.createdAt || msg.created_at;
+          if (role === "tool") {
+            return <details className="subagent-detail-msg tool" key={msg.id || index}>
+              <summary><span>도구 결과</span>{createdAt && <time dateTime={createdAt}>{formatDelegationTime(createdAt)}</time>}</summary>
+              <pre>{content.length > 4000 ? `${content.slice(0, 4000)}\n…(생략됨)` : content}</pre>
+            </details>;
+          }
+          return <article className={`subagent-detail-msg ${role}`} key={msg.id || index}>
+            <div className="subagent-detail-msg-head">
+              <strong>{messageRoleLabel(role)}</strong>
+              {createdAt && <time dateTime={createdAt}>{formatDelegationTime(createdAt)}</time>}
+            </div>
+            <div className="subagent-detail-msg-content"><MessageBody content={content} /></div>
+          </article>;
+        })}
+      </div>
+    </div>;
   }
 
   return <>
@@ -255,55 +504,73 @@ export function SubagentManager({
         </div>
         <button type="button" className="icon-button" aria-label="서브 에이전트 관리 닫기" title="닫기" onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button>
       </div>
-      <div className="subagent-overview">
-        <div className="subagent-overview-copy">
-          <strong>{visibleDelegations.length}개 에이전트</strong>
-          <span>{showProjectWide ? "프로젝트 전체" : `이 채팅 #${selectedChat.id}`} · {workingCount ? `${workingCount}개 작업 중` : "실행 중인 작업 없음"}{attentionCount ? ` · 확인 필요 ${attentionCount}` : ""}</span>
-        </div>
-        <div className="subagent-overview-actions">
-          <div className="subagent-scope" role="group" aria-label="서브 에이전트 목록 범위">
-            <button type="button" aria-pressed={!showProjectWide} onClick={() => setShowProjectWide(false)}>이 채팅</button>
-            <button type="button" aria-pressed={showProjectWide} onClick={() => setShowProjectWide(true)}>프로젝트 전체</button>
+      {detail ? renderDetailView(detail) : <>
+        <div className="subagent-overview">
+          <div className="subagent-overview-copy">
+            <strong>{showProjectWide ? `${visibleDelegations.length}개 WAM 위임` : `자동 ${visibleNative.length} · 위임 ${visibleDelegations.length}`}</strong>
+            <span>{showProjectWide ? "프로젝트 전체" : `이 채팅 #${selectedChat.id}`} · {workingCount ? `${workingCount}개 작업 중` : "실행 중인 작업 없음"}{attentionCount ? ` · 확인 필요 ${attentionCount}` : ""}</span>
           </div>
-          <button type="button" className={createOpen ? "" : "primary"} aria-expanded={createOpen} onClick={() => setCreateOpen((open) => !open)}>
-            {createOpen ? <X size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
-            {createOpen ? "취소" : "새 작업"}
-          </button>
-        </div>
-      </div>
-      {createOpen && <form className="subagent-create" onSubmit={(event) => { event.preventDefault(); void createSubagent(); }}>
-        <div className="subagent-create-head">
-          <div><strong>작업 위임</strong><span>부모 채팅 #{selectedChat.id} · {selectedChat.title}</span></div>
-        </div>
-        <label className="subagent-create-label">실행 에이전트</label>
-        <div className="subagent-provider" role="group" aria-label="서브 에이전트 공급자">
-          {availableProviders.map((item) => <button key={item.id} type="button" aria-pressed={provider === item.id} onClick={() => setProvider(item.id)}>{item.label}</button>)}
-        </div>
-        <textarea autoFocus aria-label="서브 에이전트 작업" rows={3} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="에이전트에게 전달할 작업을 입력하세요" />
-        <div className="subagent-create-actions">
-          <button type="submit" className="primary subagent-submit" disabled={creating || !prompt.trim()}>
-            {creating ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Send size={16} aria-hidden="true" />}
-            {creating ? "생성 중" : "작업 시작"}
-          </button>
-        </div>
-      </form>}
-      {error && <div className="subagent-error" role="alert">{error}</div>}
-      <div className="subagent-list-head">
-        <div><h3>작업 목록</h3><span>{visibleDelegations.length}</span></div>
-        {!loading && <small>{workingCount ? "실시간 갱신 중" : "3초마다 상태 갱신"}</small>}
-      </div>
-      <div className="subagent-list" aria-live="polite">
-        {loading && <div className="subagent-empty"><LoaderCircle className="spin" size={18} aria-hidden="true" />불러오는 중</div>}
-        {!loading && !visibleDelegations.length && <div className="subagent-empty">{emptyLabel}</div>}
-        {grouped.parented.map(renderDelegationItem)}
-        {showProjectWide && grouped.parentless.length > 0 && <>
-          <div className="subagent-group-head">
-            <h4>직접 실행(CLI·MCP)</h4>
-            <span>{grouped.parentless.length}</span>
+          <div className="subagent-overview-actions">
+            <div className="subagent-scope" role="group" aria-label="서브 에이전트 목록 범위">
+              <button type="button" aria-pressed={!showProjectWide} onClick={() => setShowProjectWide(false)}>이 채팅</button>
+              <button type="button" aria-pressed={showProjectWide} onClick={() => setShowProjectWide(true)}>프로젝트 전체</button>
+            </div>
+            <button type="button" className={createOpen ? "" : "primary"} aria-expanded={createOpen} onClick={() => setCreateOpen((open) => !open)}>
+              {createOpen ? <X size={15} aria-hidden="true" /> : <Plus size={15} aria-hidden="true" />}
+              {createOpen ? "취소" : "새 위임"}
+            </button>
           </div>
-          {grouped.parentless.map(renderDelegationItem)}
-        </>}
-      </div>
+        </div>
+        {!showProjectWide && <div className="subagent-filter-bar" role="tablist" aria-label="서브 에이전트 종류">
+          <button type="button" role="tab" aria-selected={categoryFilter === "all"} onClick={() => setCategoryFilter("all")}>전체 ({visibleNative.length + visibleDelegations.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "native"} onClick={() => setCategoryFilter("native")}>자동·스웜 ({visibleNative.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "delegation"} onClick={() => setCategoryFilter("delegation")}>WAM 위임 ({visibleDelegations.length})</button>
+        </div>}
+        {createOpen && <form className="subagent-create" onSubmit={(event) => { event.preventDefault(); void createSubagent(); }}>
+          <div className="subagent-create-head">
+            <div><strong>교차 공급자 작업 위임 (WAM)</strong><span>부모 채팅 #{selectedChat.id} · {selectedChat.title}</span></div>
+          </div>
+          <label className="subagent-create-label">실행 에이전트</label>
+          <div className="subagent-provider" role="group" aria-label="서브 에이전트 공급자">
+            {availableProviders.map((item) => <button key={item.id} type="button" aria-pressed={provider === item.id} onClick={() => setProvider(item.id)}>{item.label}</button>)}
+          </div>
+          <textarea autoFocus aria-label="서브 에이전트 작업" rows={3} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="다른 에이전트에게 독립적으로 맡길 작업을 입력하세요" />
+          <div className="subagent-create-actions">
+            <button type="submit" className="primary subagent-submit" disabled={creating || !prompt.trim()}>
+              {creating ? <LoaderCircle className="spin" size={16} aria-hidden="true" /> : <Send size={16} aria-hidden="true" />}
+              {creating ? "생성 중" : "작업 시작"}
+            </button>
+          </div>
+        </form>}
+        {error && <div className="subagent-error" role="alert">{error}</div>}
+        <div className="subagent-list-head">
+          <div><h3>활동 목록</h3><span>{displayedTotal}</span></div>
+          {!loading && <small>{workingCount ? "실시간 갱신 중" : "3초마다 상태 갱신"}</small>}
+        </div>
+        <div className="subagent-list" aria-live="polite">
+          {loading && <div className="subagent-empty"><LoaderCircle className="spin" size={18} aria-hidden="true" />불러오는 중</div>}
+          {!loading && showNativeSection && swarm && renderSwarmCard(swarm)}
+          {!loading && displayedTotal === 0 && !(showNativeSection && swarm) && <div className="subagent-empty">{emptyLabel}</div>}
+          {!loading && showNativeSection && visibleNative.length > 0 && <>
+            {categoryFilter === "all" && <div className="subagent-group-head">
+              <h4>자동 서브에이전트 · 스웜</h4><span>{visibleNative.length}</span>
+            </div>}
+            {visibleNative.map(renderNativeItem)}
+          </>}
+          {!loading && showDelegationSection && grouped.parented.length > 0 && <>
+            {!showProjectWide && categoryFilter === "all" && visibleNative.length > 0 && <div className="subagent-group-head">
+              <h4>WAM 교차 위임</h4><span>{grouped.parented.length}</span>
+            </div>}
+            {grouped.parented.map(renderDelegationItem)}
+          </>}
+          {!loading && showDelegationSection && showProjectWide && grouped.parentless.length > 0 && <>
+            <div className="subagent-group-head">
+              <h4>직접 실행(CLI·MCP)</h4><span>{grouped.parentless.length}</span>
+            </div>
+            {grouped.parentless.map(renderDelegationItem)}
+          </>}
+        </div>
+      </>}
     </aside>
   </>;
 }

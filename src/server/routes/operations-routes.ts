@@ -84,6 +84,10 @@ export function createOperationsRouter(
       supportsSessionRename: !!adapter.supportsSessionRename,
       supportsPermissionMode: !!adapter.detectPermissionMode,
       supportsCliUpdate: !!adapter.cliUpdateCommand,
+      supportsFork: !!adapter.supportsFork,
+      supportsTurnFork: !!adapter.supportsTurnFork,
+      supportsTurnRewind: !!adapter.supportsTurnRewind,
+      rewindTuiTrigger: adapter.rewindTuiTrigger ?? null,
       // 끈 공급자도 목록에 남겨 기존 채팅의 라벨·기록 표시는 유지하고, 새로 만들기 화면만 이 값으로 거른다(#194).
       enabled: !disabled.has(adapter.id),
     })) });

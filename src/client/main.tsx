@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
-import { mergeMessages, reconcileOptimisticMessages } from "./message-display";
+import { appendDispatchedOptimisticMessage, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages } from "./message-display";
 import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
 import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
@@ -208,7 +208,7 @@ function App(): React.ReactElement {
   const initialNavigation = useRef<NavigationLocation>(navigationFromLocation());
   const [securityBlock, setSecurityBlock] = useState<SecurityBlockRequest | null>(null); const securityBlockResolveRef = useRef<((reauthenticated: boolean) => void) | null>(null);
   const [user, setUser] = useState<Json | null>(null); const [temporary, setTemporary] = useState(false); const [loading, setLoading] = useState(true); const [tab, setTab] = useState<Tab>(initialNavigation.current.tab);
-  const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [queuedPrompts, setQueuedPrompts] = useState<Json[]>([]); const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [targetChatId, setTargetChatId] = useState<number | null>(initialNavigation.current.chatId);
   const [usage, setUsage] = useState<Json[]>([]); const [system, setSystem] = useState<Json>({}); const [runtime, setRuntime] = useState<Json>({}); const [slack, setSlack] = useState<Json>({}); const [ntfy, setNtfy] = useState<Json>({}); const [approvals, setApprovals] = useState<Json[]>([]); const [sessionBackups, setSessionBackups] = useState<Json[]>([]); const [socket, setSocket] = useState<WebSocket | null>(null); const [error, setError] = useState("");
   const [providerCapabilities, setProviderCapabilities] = useState<Json[]>([]);
@@ -256,6 +256,8 @@ function App(): React.ReactElement {
   // 돌아올 때 상태가 초기화되어 "채팅이 바뀐 것"으로 오인해 정렬이 처음부터 재실행되고 자동 로드가
   // 재발동하는 문제가 있었다. App은 언마운트되지 않으므로 여기서 들고 있다가 그대로 넘겨준다.
   const chatScrollStateRef = useRef({ userScrolled: false, prevChatId: null as number | null, prevFirstId: null as string | null, scrollTop: 0 });
+  // WS chat_queue_updated와 send-now HTTP 응답이 같은 큐 항목을 중복 전달할 때 낙관적 말풍선을 두 번 추가하지 않도록 기록한다.
+  const dispatchedQueueIdsRef = useRef<Map<number, Set<string>>>(new Map());
   const chatRef = useRef(chat);
   chatRef.current = chat;
   const projectRef = useRef(project);
@@ -545,7 +547,8 @@ function App(): React.ReactElement {
   useEffect(() => { fetch("/api/auth/me").then(async (response) => { if (!response.ok) return; const data = await response.json(); setCsrfToken(data.csrfToken); setUser(data.user); setTemporary(!!data.temporary); }).finally(() => setLoading(false)); }, []);
   // 현재 선택된 채팅의 최신 메시지를 다시 읽어온다. 과거 구간과 작업 중 큐에 넣은 낙관적 입력을
   // 유지하되, JSONL에 실제 user 메시지가 새로 확인된 입력만 하나씩 확정해 중복을 제거한다.
-  async function refetchCurrentMessages(): Promise<void> {
+  // 되감기(replace: true)처럼 기록 자체가 축소된 경우에는 기존 메시지와 합치지 않고 그대로 교체한다.
+  async function refetchCurrentMessages(options: { replace?: boolean } = {}): Promise<void> {
     const requestChatId = chatRef.current?.id;
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
@@ -555,8 +558,14 @@ function App(): React.ReactElement {
       logChatTrace("messages:discard-stale", { requestChatId, currentChatId: chatRef.current?.id ?? null, selectionVersion });
       return;
     }
-    setMessages((current: Json[]) => reconcileOptimisticMessages(current, data.messages));
-    setHasMoreMessages((current: boolean) => current || data.hasMore);
+    if (options.replace) {
+      setMessages(data.messages);
+      setHasMoreMessages(Boolean(data.hasMore));
+    } else {
+      setMessages((current: Json[]) => reconcileOptimisticMessages(current, data.messages));
+      setHasMoreMessages((current: boolean) => current || data.hasMore);
+    }
+    if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
   }
   // "작업중" 여부는 서버가 채팅별로 DB에 영속화해 관리한다(core/chat-busy.ts) — 클라이언트는 그 값을
   // 그대로 표시만 한다. 예전엔 웹소켓 chat_busy 이벤트만으로 별도 Set을 관리했는데, 모바일에서
@@ -699,11 +708,15 @@ function App(): React.ReactElement {
       }, 250);
     }
 
-    function scheduleMessageRefresh(): void {
+    let pendingReplaceRefresh = false;
+    function scheduleMessageRefresh(replace = false): void {
+      if (replace) pendingReplaceRefresh = true;
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
       messageRefreshTimer = setTimeout(() => {
         messageRefreshTimer = null;
-        void refetchCurrentMessages().catch(() => undefined);
+        const shouldReplace = pendingReplaceRefresh;
+        pendingReplaceRefresh = false;
+        void refetchCurrentMessages({ replace: shouldReplace }).catch(() => undefined);
       }, 120);
     }
 
@@ -723,7 +736,7 @@ function App(): React.ReactElement {
           logChatTrace("ws:event", { type: message.type, payloadChatId: message.payload?.chatId ?? null, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current });
         }
         if (message.type === "system_metrics") setSystem((currentSystem: Json) => ({ ...currentSystem, latest: message.payload }));
-        if (message.type === "history_updated" && message.payload?.chatId === chatRef.current?.id) scheduleMessageRefresh();
+        if (message.type === "history_updated" && message.payload?.chatId === chatRef.current?.id) scheduleMessageRefresh(message.payload?.replace === true);
         if (message.type === "history_updated") scheduleChatRefresh();
         if (message.type === "chat_deleted" && Number.isInteger(message.payload?.chatId)) {
           setChats((items: Json[]) => items.filter((item) => item.id !== message.payload.chatId));
@@ -756,6 +769,13 @@ function App(): React.ReactElement {
         // 추측하지 않으므로, 이 이벤트를 놓쳐도 다음 refetchChats()(재연결·재방문 시)가 항상 정확한
         // 현재 값으로 재동기화해준다.
         if (message.type === "chat_busy" && Number.isInteger(message.payload?.chatId)) patchChatBusy(message.payload.chatId, !!message.payload.busy);
+        if (message.type === "chat_queue_updated" && message.payload?.chatId === chatRef.current?.id && Array.isArray(message.payload?.queuedPrompts)) {
+          setQueuedPrompts(message.payload.queuedPrompts);
+          const dispatched = message.payload?.dispatched;
+          if (dispatched?.id && typeof dispatched?.text === "string" && dispatched.text.trim()) {
+            appendDispatchedQueueMessage(Number(message.payload.chatId), String(dispatched.id), dispatched.text, typeof dispatched.sentAt === "string" ? dispatched.sentAt : undefined);
+          }
+        }
         if (message.type === "chat_busy" || message.type === "chat_title") refreshActiveChats();
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
@@ -927,6 +947,7 @@ function App(): React.ReactElement {
   useEffect(() => {
     if (!chat) {
       setMessages([]);
+      setQueuedPrompts([]);
       setHasMoreMessages(false);
       return;
     }
@@ -937,6 +958,7 @@ function App(): React.ReactElement {
     void api(`/chats/${requestChatId}/messages`).then((data) => {
       if (!active || chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) return;
       setMessages(data.messages);
+      setQueuedPrompts(Array.isArray(data.queuedPrompts) ? data.queuedPrompts : []);
       setHasMoreMessages(data.hasMore);
     });
     return () => { active = false; };
@@ -965,12 +987,32 @@ function App(): React.ReactElement {
   async function send(text: string): Promise<Json | void> {
     if (!chat) return;
     const chatId = chat.id;
+    const queuedWhileBusy = Boolean(chat.busy);
+    const requestNodeId = activeNodeIdRef.current;
+    const selectionVersion = selectionVersionRef.current;
+    const isStillSelected = (): boolean => chatRef.current?.id === chatId
+      && activeNodeIdRef.current === requestNodeId
+      && selectionVersionRef.current === selectionVersion;
     // 이전에 위로 스크롤해둔 채였더라도, 사용자가 직접 보낸 메시지는 항상 맨 아래로 따라가 보여준다.
     chatScrollStateRef.current.userScrolled = false;
-    const optimisticMessage: Json = { id: `optimistic:${Date.now()}:${Math.random().toString(36).slice(2)}`, role: "user", kind: "text", content: text, createdAt: new Date().toISOString(), optimistic: true };
-    setMessages((current: Json[]) => [...current, optimisticMessage]);
+    const optimisticId = `optimistic:${Date.now()}:${Math.random().toString(36).slice(2)}`;
+    const sentAtIso = new Date().toISOString();
+    setMessages((current: Json[]) => {
+      const optimisticMessage: Json = {
+        id: optimisticId,
+        role: "user",
+        kind: "text",
+        content: text,
+        createdAt: sentAtIso,
+        optimistic: true,
+        queuedWhileBusy,
+        deliveryState: queuedWhileBusy ? "queued_busy" : "dispatching",
+        requiredRecordedCount: nextOptimisticTargetCount(current, text),
+      };
+      return [...current, optimisticMessage];
+    });
     patchChatBusy(chatId, true);
-    logChatTrace("send:start", { chatId, textLength: text.length, selectedChatId: chatRef.current?.id ?? null });
+    logChatTrace("send:start", { chatId, textLength: text.length, queuedWhileBusy, selectedChatId: chatRef.current?.id ?? null });
     const idempotencyKey = createClientUuid();
     const request = () => api(`/chats/${chatId}/messages`, {
       method: "POST",
@@ -987,17 +1029,127 @@ function App(): React.ReactElement {
         if (!(error instanceof TypeError)) throw error;
         result = await request();
       }
-      setMessages((current: Json[]) => current.map((item) => item.id === optimisticMessage.id
-        ? { ...item, commandId: result.command?.id, deliveryState: result.command?.state }
-        : item));
-      logChatTrace("send:accepted", { chatId, commandId: result.command?.id, commandState: result.command?.state, replayed: result.replayed });
+      if (result.queued) {
+        if (isStillSelected()) {
+          setMessages((current: Json[]) => current.filter((item) => item.id !== optimisticId));
+          if (Array.isArray(result.queuedPrompts)) setQueuedPrompts(result.queuedPrompts);
+        }
+        logChatTrace("send:queued", { chatId, entryId: result.queueItem?.id ?? null });
+        return result;
+      }
+      const nextState = result.command?.state === "delivery_unknown"
+        ? "delivery_unknown"
+        : queuedWhileBusy
+          ? "queued_busy"
+          : "starting";
+      if (isStillSelected()) {
+        setMessages((current: Json[]) => current.map((item) => item.id === optimisticId
+          ? { ...item, commandId: result.command?.id, deliveryState: nextState }
+          : item));
+      }
+      logChatTrace("send:accepted", { chatId, commandId: result.command?.id, commandState: result.command?.state, nextState, replayed: result.replayed });
       return result;
     } catch (error) {
-      setMessages((current: Json[]) => current.filter((item) => item.id !== optimisticMessage.id));
-      patchChatBusy(chatId, false);
+      if (isStillSelected()) {
+        setMessages((current: Json[]) => current.filter((item) => item.id !== optimisticId));
+      }
+      if (!queuedWhileBusy) patchChatBusy(chatId, false);
       logChatTrace("send:error", { chatId, message: error instanceof Error ? error.message : "전송 실패" });
       throw error;
     }
+  }
+  async function editQueuedPrompt(chatId: number, entryId: string, text: string): Promise<void> {
+    const requestNodeId = activeNodeIdRef.current;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}`, {
+      method: "PATCH",
+      body: JSON.stringify({ text }),
+    });
+    if (chatRef.current?.id === chatId && activeNodeIdRef.current === requestNodeId && selectionVersionRef.current === selectionVersion && Array.isArray(data.queuedPrompts)) {
+      setQueuedPrompts(data.queuedPrompts);
+    }
+  }
+  async function cancelQueuedPrompt(chatId: number, entryId: string): Promise<void> {
+    const requestNodeId = activeNodeIdRef.current;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}`, { method: "DELETE" });
+    if (chatRef.current?.id === chatId && activeNodeIdRef.current === requestNodeId && selectionVersionRef.current === selectionVersion && Array.isArray(data.queuedPrompts)) {
+      setQueuedPrompts(data.queuedPrompts);
+    }
+  }
+  function appendDispatchedQueueMessage(chatId: number, entryId: string, text: string, sentAt?: string): void {
+    let seen = dispatchedQueueIdsRef.current.get(chatId);
+    if (!seen) {
+      seen = new Set<string>();
+      dispatchedQueueIdsRef.current.set(chatId, seen);
+    }
+    if (seen.has(entryId)) return;
+    seen.add(entryId);
+    if (seen.size > 100) {
+      const oldest = seen.values().next().value;
+      if (oldest !== undefined) seen.delete(oldest);
+    }
+    setMessages((current: Json[]) => appendDispatchedOptimisticMessage(current, { id: entryId, text, sentAt }));
+  }
+  async function sendQueuedPromptNow(chatId: number, entryId: string): Promise<void> {
+    const requestNodeId = activeNodeIdRef.current;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/send-now`, { method: "POST" });
+    const sameContext = chatRef.current?.id === chatId
+      && activeNodeIdRef.current === requestNodeId
+      && selectionVersionRef.current === selectionVersion;
+    if (sameContext) {
+      if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
+      if (data.dispatched?.id && typeof data.dispatched?.text === "string") {
+        chatScrollStateRef.current.userScrolled = false;
+        appendDispatchedQueueMessage(chatId, String(data.dispatched.id), data.dispatched.text, typeof data.dispatched.sentAt === "string" ? data.dispatched.sentAt : undefined);
+      }
+    }
+    if (activeNodeIdRef.current === requestNodeId) {
+      patchChatBusy(chatId, true);
+    }
+  }
+  async function forkChat(chatId: number, options: { turnId?: string; title?: string } = {}): Promise<Json> {
+    const requestNodeId = activeNodeIdRef.current;
+    const requestProjectId = projectRef.current?.id ?? null;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${chatId}/fork`, {
+      method: "POST",
+      body: JSON.stringify(options),
+    });
+    const sameContext = activeNodeIdRef.current === requestNodeId
+      && (projectRef.current?.id ?? null) === requestProjectId
+      && selectionVersionRef.current === selectionVersion;
+    if (sameContext) {
+      if (data.chat) {
+        setChats((items: Json[]) => [data.chat, ...items.filter((item) => item.id !== data.chat.id)]);
+        selectChat(data.chat);
+      }
+      await refetchChats();
+    }
+    return data.chat;
+  }
+  async function rewindChat(chatId: number, options: { beforeTurnId?: string; mode?: "revert" | "tui" } = {}): Promise<Json> {
+    const requestNodeId = activeNodeIdRef.current;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${chatId}/rewind`, {
+      method: "POST",
+      body: JSON.stringify(options),
+    });
+    if (data.openTerminal) {
+      if (chatRef.current?.id === chatId && activeNodeIdRef.current === requestNodeId && selectionVersionRef.current === selectionVersion) {
+        await changeChatViewMode("terminal");
+      }
+    } else if (chatRef.current?.id === chatId && activeNodeIdRef.current === requestNodeId && selectionVersionRef.current === selectionVersion) {
+      const refreshed = await api(`/chats/${chatId}/messages`);
+      if (chatRef.current?.id === chatId && activeNodeIdRef.current === requestNodeId && selectionVersionRef.current === selectionVersion) {
+        setMessages(refreshed.messages || []);
+        setHasMoreMessages(!!refreshed.hasMore);
+        if (Array.isArray(refreshed.queuedPrompts)) setQueuedPrompts(refreshed.queuedPrompts);
+      }
+      await refetchChats();
+    }
+    return data;
   }
   async function backupChat(id: number): Promise<void> { await api(`/chats/${id}/backup`, { method: "POST" }); await loadSessionBackups(); }
   // 선택한 채팅을 삭제하고, 필요하면 삭제 전에 서버에서 백업을 생성한다.
@@ -1230,7 +1382,7 @@ function App(): React.ReactElement {
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} accounts={accounts} usage={usage} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} messages={messages} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChat={deleteChat} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChat={deleteChat} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}

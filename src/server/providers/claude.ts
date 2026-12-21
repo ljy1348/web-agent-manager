@@ -645,6 +645,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   readonly supportsNewSessionId = true;
   readonly supportsSessionRename = true;
+  readonly supportsFork = true;
+  readonly rewindTuiTrigger = "slash_rewind" as const;
 
   constructor(private readonly settingsFile: string, private readonly hookEnvironment: Record<string, string>) {}
 
@@ -665,6 +667,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     else if (newSessionId) args.push("--session-id", newSessionId);
     return { command: "claude", args, env: this.hookEnvironment };
+  }
+
+  // 기존 Claude 세션을 네이티브 `--fork-session`으로 분기해 새 UUID 세션으로 연다.
+  createForkLaunch(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
+    const base = this.createLaunch(cwd, sourceSessionId, undefined, profile);
+    const args = [...base.args, "--fork-session"];
+    if (newSessionId) args.push("--session-id", newSessionId);
+    return { ...base, args };
   }
 
   // 상태 조회는 인증·내장 명령만 유지하고 훅·MCP·플러그인과 장식 렌더링을 생략한다.

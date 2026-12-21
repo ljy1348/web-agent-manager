@@ -23,6 +23,8 @@ import type { GitWorkspaceService } from "../services/git-workspaces";
 import type { AgentAccountService } from "../services/agent-accounts";
 import { TaskCommandService } from "../services/task-command-service";
 import { AgentPresetService } from "../services/agent-preset-service";
+import type { ChatPromptQueueService } from "../services/chat-prompt-queue";
+import type { ConversationBranchService } from "../services/conversation-branch";
 
 // 채팅 첨부 파일을 저장할 프로젝트 내 전용 디렉터리 이름.
 const ATTACHMENTS_DIRNAME = ".web-agent-manager-uploads";
@@ -57,7 +59,7 @@ function visibleChats(chats: Array<Record<string, unknown>>, adapterById: Map<Pr
 }
 
 // 프로젝트·채팅·메시지 생명주기 API를 구성한다.
-export function createProjectRouter(database: AppDatabase, config: AppConfig, sessions: SessionManager, adapters: ProviderAdapter[], accounts: AgentAccountService, historyCache: HistoryCache, backups?: SessionBackupService, gitWorkspaces?: GitWorkspaceService, commandService?: TaskCommandService): Router {
+export function createProjectRouter(database: AppDatabase, config: AppConfig, sessions: SessionManager, adapters: ProviderAdapter[], accounts: AgentAccountService, historyCache: HistoryCache, backups?: SessionBackupService, gitWorkspaces?: GitWorkspaceService, commandService?: TaskCommandService, promptQueue?: ChatPromptQueueService, branches?: ConversationBranchService): Router {
   const router = Router();
   const taskCommands = commandService ?? new TaskCommandService(database);
   // 실제 서버는 service를 명시적으로 주입한다. 독립 라우터/구버전 임베더는 flag를 명시했을 때만
@@ -485,8 +487,9 @@ function resolvePinnedPreset(
       const chat = database.prepare("SELECT provider, history_file FROM chats WHERE id = ?").get(chatId) as { provider: Provider; history_file: string | null } | undefined;
       if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
       const adapter = adapterById.get(chat.provider);
+      const queuedPrompts = promptQueue ? promptQueue.list(chatId) : [];
       if (!chat.history_file || !adapter) {
-        response.json({ messages: [], hasMore: false });
+        response.json({ messages: [], hasMore: false, queuedPrompts });
         return;
       }
       const all = historyCache.get(adapter, chat.history_file)?.messages ?? [];
@@ -498,7 +501,7 @@ function resolvePinnedPreset(
         if (cursor >= 0) endIndex = cursor;
       }
       const startIndex = Math.max(0, endIndex - limit);
-      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0 });
+      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, queuedPrompts });
     } catch (error) {
       next(error);
     }
@@ -515,6 +518,34 @@ function resolvePinnedPreset(
         throw new Error("Idempotency-Key는 공백 없는 ASCII 8~200자여야 합니다.");
       }
       logChatServer("messages:send", { userId: request.authUser?.id ?? null, chatId, textLength: text.length });
+      // 네트워크 유실로 같은 Idempotency-Key가 재전송된 경우, 즉시 전송·대기열 분기 전에 기존 접수를 먼저 돌려준다.
+      if (taskLedgerEnabled) {
+        const replayedReceipt = taskCommands.findExisting(chatId, text, request.authUser!, idempotencyKey);
+        if (replayedReceipt) {
+          response.status(202).json(replayedReceipt);
+          return;
+        }
+      }
+      if (promptQueue) {
+        const replayedQueueItem = promptQueue.findByIdempotencyKey(chatId, text, request.authUser!, idempotencyKey);
+        if (replayedQueueItem) {
+          response.status(202).json({ accepted: true, queued: true, replayed: true, queueItem: replayedQueueItem, queuedPrompts: promptQueue.list(chatId) });
+          return;
+        }
+      }
+      // 작업 중인 채팅의 일반 후속 요청은 WAM 대기열에 담아 수정·취소·즉시 전송할 수 있게 한다.
+      if (promptQueue && !text.startsWith("/") && request.body?.immediate !== true) {
+        const chatRow = database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId) as { status: string; busy: number } | undefined;
+        if (chatRow && chatRow.status === "running" && chatRow.busy === 1) {
+          const { item: queueItem, replayed } = promptQueue.enqueueIdempotent(chatId, text, request.authUser!, idempotencyKey);
+          if (!replayed) {
+            writeAudit(database, request.authUser!.id, "chat.prompt_queue_add", "chat", chatId, { entryId: queueItem.id, length: text.length });
+          }
+          response.status(202).json({ accepted: true, queued: true, replayed, queueItem, queuedPrompts: promptQueue.list(chatId) });
+          return;
+        }
+        promptQueue.resumeAutoDrain(chatId);
+      }
       if (!taskLedgerEnabled) {
         await sessions.sendPrompt(chatId, text, request.authUser!);
         response.status(202).json({ accepted: true, ledgerEnabled: false });
@@ -646,10 +677,52 @@ function resolvePinnedPreset(
       next(error);
     }
   });
+  // 대기 중인 후속 요청의 내용을 수정한다.
+  router.patch("/chats/:id/queue/:entryId", (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const entryId = String(request.params.entryId ?? "").trim();
+      const text = typeof request.body?.text === "string" ? request.body.text : "";
+      const queueItem = promptQueue.update(chatId, entryId, text);
+      writeAudit(database, request.authUser!.id, "chat.prompt_queue_edit", "chat", chatId, { entryId, length: queueItem.text.length });
+      response.json({ queueItem, queuedPrompts: promptQueue.list(chatId) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 대기 중인 후속 요청을 취소한다.
+  router.delete("/chats/:id/queue/:entryId", (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const entryId = String(request.params.entryId ?? "").trim();
+      promptQueue.cancel(chatId, entryId);
+      writeAudit(database, request.authUser!.id, "chat.prompt_queue_cancel", "chat", chatId, { entryId });
+      response.json({ queuedPrompts: promptQueue.list(chatId) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 대기 중인 후속 요청을 이전 턴 종료를 기다리지 않고 즉시 전달한다.
+  router.post("/chats/:id/queue/:entryId/send-now", async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const entryId = String(request.params.entryId ?? "").trim();
+      const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
+      writeAudit(database, request.authUser!.id, "chat.prompt_queue_send_now", "chat", chatId, { entryId });
+      response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId) });
+    } catch (error) {
+      next(error);
+    }
+  });
   // 작업중인 응답을 ESC로 중단시킨다(터미널 자체는 유지, stop과 달리 세션을 끝내지 않는다).
   router.post("/chats/:id/interrupt", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
-      await sessions.interrupt(Number(request.params.id), request.authUser!);
+      const chatId = Number(request.params.id);
+      promptQueue?.noteManualInterrupt(chatId);
+      await sessions.interrupt(chatId, request.authUser!);
       response.status(204).end();
     } catch (error) {
       next(error);
@@ -660,6 +733,33 @@ function resolvePinnedPreset(
     try {
       sessions.cycleMode(Number(request.params.id), request.authUser!);
       response.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 공급자 네이티브 분기(Codex thread/fork, Claude·Grok --fork-session)로 새 채팅을 만든다.
+  router.post("/chats/:id/fork", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!branches) throw new Error("대화 분기 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const turnId = typeof request.body?.turnId === "string" && request.body.turnId.trim() ? request.body.turnId.trim() : undefined;
+      const title = typeof request.body?.title === "string" && request.body.title.trim() ? request.body.title.trim() : undefined;
+      const startImmediately = request.body?.startImmediately !== false;
+      const chat = await branches.forkChat(chatId, request.authUser!, { turnId, title, startImmediately });
+      response.status(201).json({ chat });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 공급자 네이티브 되감기(Codex thread/revert 또는 Claude /rewind · Antigravity Esc×2 피커)를 실행한다.
+  router.post("/chats/:id/rewind", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!branches) throw new Error("대화 되감기 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const beforeTurnId = typeof request.body?.beforeTurnId === "string" && request.body.beforeTurnId.trim() ? request.body.beforeTurnId.trim() : undefined;
+      const mode = request.body?.mode === "tui" || request.body?.mode === "revert" ? request.body.mode : undefined;
+      const result = await branches.rewindChat(chatId, request.authUser!, { beforeTurnId, mode });
+      response.json(result);
     } catch (error) {
       next(error);
     }

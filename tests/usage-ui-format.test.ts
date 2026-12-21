@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUsageResetAt, isUsageFallbackNotice, usageErrorLabel, usageWindows } from "../src/client/lib/format";
+import { formatUsageResetAt, formatUsageResetCountdown, isUsageFallbackNotice, selectSummaryUsageWindow, usageErrorLabel, usageWindows } from "../src/client/lib/format";
 
 describe("사용량 초기화 시각 한국 시간 표시", () => {
   const now = new Date("2026-09-23T04:00:00.000Z");
@@ -55,5 +55,39 @@ describe("사용량 창 주간 → 5시간 순서 통일", () => {
 
   it("잘못된 JSON은 빈 목록으로 돌려준다", () => {
     expect(usageWindows({ details_json: "{" })).toEqual([]);
+  });
+});
+
+describe("채팅 상단 요약 바 위젯식 사용량·초기화 카운트다운", () => {
+  const now = new Date("2026-12-20T15:00:00.000Z");
+
+  it.each([
+    ["2026-12-20T15:45:00.000Z", "45m"],
+    ["2026-12-20T18:35:00.000Z", "3h 35m"],
+    ["2026-12-20T18:00:00.000Z", "3h"],
+    ["2026-12-22T19:00:00.000Z", "2d 4h"],
+    ["2026-12-20T14:59:00.000Z", null],
+  ])("%s의 남은 시간을 %s로 표기한다", (resetAt, expected) => {
+    expect(formatUsageResetCountdown(resetAt, now)).toBe(expected);
+  });
+
+  it("5시간 창을 우선 표시하고 주간이 95% 이상이면 주간 창으로 전환한다", () => {
+    const normal = selectSummaryUsageWindow([
+      { id: "gemini-weekly", usedPercent: 44.7, resetAt: "2026-12-26T12:00:00.000Z" },
+      { id: "gemini-5h", usedPercent: 25.5, resetAt: "2026-12-20T18:35:00.000Z" },
+    ], "gemini-5h");
+    expect(normal).toEqual({
+      window: { id: "gemini-5h", usedPercent: 25.5, resetAt: "2026-12-20T18:35:00.000Z" },
+      isWeeklyFallback: false,
+    });
+
+    const capped = selectSummaryUsageWindow([
+      { id: "weekly_all", usedPercent: 95, resetAt: "2026-12-25T00:00:00.000Z" },
+      { id: "session", usedPercent: 20, resetAt: "2026-12-20T18:35:00.000Z" },
+    ], "session");
+    expect(capped).toEqual({
+      window: { id: "weekly_all", usedPercent: 95, resetAt: "2026-12-25T00:00:00.000Z" },
+      isWeeklyFallback: true,
+    });
   });
 });

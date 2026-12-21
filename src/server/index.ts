@@ -43,6 +43,9 @@ import { installProjectAgentSkills } from "./services/agent-skill-installer";
 import { AgentIntegrationManager } from "./services/agent-integration";
 import { createAgentIntegrationRouter } from "./routes/agent-integration-routes";
 import { createAgentDelegationRouter } from "./routes/agent-delegation-routes";
+import { NativeSubagentService } from "./services/native-subagents";
+import { ChatPromptQueueService } from "./services/chat-prompt-queue";
+import { ConversationBranchService } from "./services/conversation-branch";
 import { CliAuthManager } from "./services/cli-auth";
 import { AgentAccountService } from "./services/agent-accounts";
 import { createCliAuthRouter } from "./routes/cli-auth-routes";
@@ -276,7 +279,21 @@ async function main(): Promise<void> {
   app.get("/api/logs/server", requireAdmin, requireNonTemporarySession, createLogReadHandler());
   // 훅 도착 관찰 통계(#93). 폴링·추측 fallback을 걷을지 판단하는 근거라 관리자만 본다.
   app.get("/api/admin/hook-stats", requireAdmin, (_request, response) => response.json(hookObserver.snapshot()));
-  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands));
+  const chatPromptQueue = new ChatPromptQueueService(database, realtime, (chatId, text, user, dispatchKey) => {
+    if (config.taskLedgerEnabled === false) {
+      return sessions.sendPrompt(chatId, text, user);
+    }
+    return taskCommands.receiveAndDispatch(
+      chatId,
+      text,
+      user,
+      dispatchKey,
+      (commandId) => sessions.sendPrompt(chatId, text, user, { trackedDelivery: true, commandId }),
+      () => sessions.deliveryContext(chatId),
+    );
+  }, { autoRecoverDrains: false });
+  const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
+  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches));
   app.use("/api", createPromptScheduleRouter(promptScheduler));
   app.use("/api", createFileRouter(database, gitWorkspaces));
   app.use("/api", createInstructionRouter(database, gitWorkspaces, { claudeHome: path.join(os.homedir(), ".claude"), codexHome: defaultCodexHome(config.homeDir) }));
@@ -299,7 +316,15 @@ async function main(): Promise<void> {
   app.use("/api", createAgentIntegrationRouter(database, agentIntegrations));
   app.use("/api", createCliAuthRouter(database, cliAuth));
   app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));
-  app.use("/api", createAgentDelegationRouter(database, agentBridge));
+  const nativeSubagents = new NativeSubagentService(adapters, {
+    homeDir: config.homeDir,
+    accountConfigDir: (accountId) => {
+      if (!accountId) return null;
+      const row = database.prepare("SELECT config_dir FROM agent_accounts WHERE id = ?").get(accountId) as { config_dir: string | null } | undefined;
+      return row?.config_dir ?? null;
+    },
+  });
+  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
   app.use("/api", createMobileTrustRouter(database, mobileTrust));
@@ -339,6 +364,7 @@ async function main(): Promise<void> {
   backups.backfillTokenUsage();
   history.start();
   sessions.restore();
+  chatPromptQueue.scheduleRecoveryDrains();
   metrics.start();
   if (config.runtimeEnabled) usageResetNotifier.start();
   if (config.runtimeEnabled) usage.start();
@@ -369,6 +395,7 @@ async function main(): Promise<void> {
     if (structuredHistoryTimer) clearTimeout(structuredHistoryTimer);
     history.stop();
     hookObserver.stop();
+    chatPromptQueue.close();
     sessions.close();
     cliAuth.close();
 

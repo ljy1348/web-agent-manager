@@ -3,10 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import { assertAllowedPath } from "../core/security";
+import { assertAllowedPath, canonicalPath } from "../core/security";
 import { writeAudit } from "../core/audit";
 import type { Provider } from "../../shared/types";
 import type { ProviderAdapter, HistorySession } from "../providers/provider";
+import { collectCodexRolloutDependencyPaths, materializeCodexRolloutContent } from "../providers/codex";
 import type { HistoryCache } from "./history-cache";
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
@@ -124,7 +125,12 @@ export class SessionBackupService {
       createdAt: chat.created_at,
       updatedAt: chat.updated_at,
     };
-    fs.copyFileSync(historyFile, path.join(directory, "session.jsonl"));
+    const materialized = chat.provider === "codex" ? materializeCodexRolloutContent(historyFile) : null;
+    if (materialized !== null) {
+      fs.writeFileSync(path.join(directory, "session.jsonl"), materialized, { mode: 0o600 });
+    } else {
+      fs.copyFileSync(historyFile, path.join(directory, "session.jsonl"));
+    }
     fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata, null, 2), { mode: 0o600 });
     this.recordChatUsage(chat, false);
     writeAudit(this.database, userId, "chat.backup", "chat", chatId, { backupId: id, provider: chat.provider });
@@ -167,6 +173,9 @@ export class SessionBackupService {
       throw new Error("백업 세션 기록을 해석할 수 없습니다.");
     }
     const chat = this.upsertRestoredChat(session, metadata, target, projectPath);
+    this.database.prepare(
+      "DELETE FROM retained_deleted_sessions WHERE provider = ? AND provider_session_id = ?",
+    ).run(metadata.provider, metadata.providerSessionId);
     const snapshot = tokenUsageSnapshotForChat(this.database, Number(chat.id));
     if (snapshot) this.tokenUsage?.recordSession(session, snapshot);
     writeAudit(this.database, userId, "chat.restore", "chat", Number(chat.id), { backupId: id, provider: metadata.provider });
@@ -182,20 +191,119 @@ export class SessionBackupService {
   }
 
   // 채팅 메타데이터와 원본 공급자 JSONL을 삭제한다.
+  // 단, 살아있는 다른 Codex 분기 채팅이 history_base로 참조 중인 기반 롤아웃은 디스크에 보존해
+  // 분기 대화 상속이 깨지지 않게 하고, history-sync 재등록만 차단한다.
   deleteChat(chatId: number, userId: number): void {
     const chat = this.getChat(chatId);
     const adapter = this.getAdapter(chat.provider);
     this.recordChatUsage(chat, true);
     this.tokenUsage?.markChatDeleted(chatId);
+    let retainedBaseRollout = false;
     if (chat.history_file && fs.existsSync(chat.history_file)) {
       const root = this.historyRootFor(chat.provider, chat.account_id, adapter);
       const historyFile = fs.realpathSync(chat.history_file);
       assertInside(root, historyFile);
-      fs.rmSync(historyFile, { force: true });
+      if (chat.provider === "codex" && this.isCodexRolloutReferencedByOtherChats(chatId, historyFile)) {
+        retainedBaseRollout = true;
+        if (chat.provider_session_id) {
+          this.database.prepare(`
+            INSERT OR REPLACE INTO retained_deleted_sessions(provider, provider_session_id, history_file, deleted_at)
+            VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+          `).run(chat.provider, chat.provider_session_id, historyFile);
+        }
+      } else {
+        fs.rmSync(historyFile, { force: true });
+      }
       this.historyCache.invalidate(historyFile);
     }
+    // 되감기(thread/revert) 이후 디스크에 남아 있을 수 있는 이전 롤아웃 파일이 삭제된 Codex 세션을
+    // 재등록하거나 빈 채팅에 덮어쓰지 않도록 세션 톰스톤을 남긴다.
+    if (chat.provider === "codex" && chat.provider_session_id && !retainedBaseRollout) {
+      this.database.prepare(`
+        INSERT OR REPLACE INTO retained_deleted_sessions(provider, provider_session_id, history_file, deleted_at)
+        VALUES (?, ?, '', CURRENT_TIMESTAMP)
+      `).run(chat.provider, chat.provider_session_id);
+    }
     this.database.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
-    writeAudit(this.database, userId, "chat.delete", "chat", chatId, { provider: chat.provider, providerSessionId: chat.provider_session_id });
+    if (chat.provider === "codex" && !retainedBaseRollout) {
+      this.cleanupUnreferencedRetainedCodexBases(adapter, chat.account_id);
+    }
+    writeAudit(this.database, userId, "chat.delete", "chat", chatId, {
+      provider: chat.provider,
+      providerSessionId: chat.provider_session_id,
+      ...(retainedBaseRollout ? { retainedBaseRollout: true } : {}),
+    });
+  }
+
+  private referencedCodexBasePaths(excludeChatId?: number): Set<string> {
+    const rows = (excludeChatId === undefined
+      ? this.database.prepare("SELECT history_file FROM chats WHERE provider = 'codex' AND history_file IS NOT NULL").all()
+      : this.database.prepare("SELECT history_file FROM chats WHERE provider = 'codex' AND id != ? AND history_file IS NOT NULL").all(excludeChatId)
+    ) as Array<{ history_file: string }>;
+    const referenced = new Set<string>();
+    for (const row of rows) {
+      if (!row.history_file || !fs.existsSync(row.history_file)) continue;
+      for (const dep of collectCodexRolloutDependencyPaths(row.history_file)) {
+        referenced.add(dep);
+      }
+    }
+    return referenced;
+  }
+
+  private isCodexRolloutReferencedByOtherChats(chatId: number, historyFile: string): boolean {
+    return this.referencedCodexBasePaths(chatId).has(canonicalPath(historyFile));
+  }
+
+  // 삭제된 원본 채팅의 기반 롤아웃 중 이제 어떤 살아있는 분기 채팅도 참조하지 않는 파일을 정리한다.
+  private cleanupUnreferencedRetainedCodexBases(adapter: ProviderAdapter, accountId: number | null | undefined): void {
+    const retainedRows = this.database.prepare(
+      "SELECT provider_session_id, history_file FROM retained_deleted_sessions WHERE provider = 'codex' AND history_file <> ''",
+    ).all() as Array<{ provider_session_id: string; history_file: string }>;
+    if (!retainedRows.length) return;
+    const stillReferenced = this.referencedCodexBasePaths();
+    let root: string | null = null;
+    try {
+      root = this.historyRootFor("codex", accountId, adapter);
+    } catch {
+      root = null;
+    }
+    for (const row of retainedRows) {
+      if (!fs.existsSync(row.history_file)) {
+        this.database.prepare(
+          "UPDATE retained_deleted_sessions SET history_file = '' WHERE provider = 'codex' AND provider_session_id = ?",
+        ).run(row.provider_session_id);
+        continue;
+      }
+      let targetKey: string;
+      try {
+        targetKey = canonicalPath(row.history_file);
+      } catch {
+        this.database.prepare(
+          "UPDATE retained_deleted_sessions SET history_file = '' WHERE provider = 'codex' AND provider_session_id = ?",
+        ).run(row.provider_session_id);
+        continue;
+      }
+      if (stillReferenced.has(targetKey)) continue;
+      let removedOrMissing = false;
+      if (root) {
+        try {
+          const actual = fs.realpathSync(row.history_file);
+          assertInside(root, actual);
+          fs.rmSync(actual, { force: true });
+          this.historyCache.invalidate(actual);
+          removedOrMissing = true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+            removedOrMissing = true;
+          }
+        }
+      }
+      if (removedOrMissing) {
+        this.database.prepare(
+          "UPDATE retained_deleted_sessions SET history_file = '' WHERE provider = 'codex' AND provider_session_id = ?",
+        ).run(row.provider_session_id);
+      }
+    }
   }
 
   private getChat(chatId: number): ChatWithProject {
