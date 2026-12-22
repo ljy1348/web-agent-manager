@@ -15,9 +15,9 @@ async function mockApi(page: Page) {
   const discussions = [
     { id: "t1", source_chat_id: 146, topic: "캐시 계층을 둘지, 둔다면 어디에 둘지 정한다.\n\n배경: 목록 조회가 3초마다 반복되고 채팅이 1,000개를 넘는다. 메모리 사용량과 무효화 실수의 위험, 구현 난이도를 함께 비교한다. 결론에는 되돌리는 방법도 포함한다.", max_rounds: 3, current_round: 2, status: "running", end_reason: null, end_reason_label: null, created_at: "2026-12-22T04:00:00.000Z", completed_at: null,
       participants: [person(0, "claude", 103, "claude-opus-5-6", "done"), person(1, "codex", 105, "gpt-6.3-astra high", "pending"), person(2, "grok", 106, null, "failed", "30분 안에 답하지 않았습니다.")] },
-    { id: "t2", source_chat_id: 146, topic: "토론 결과에 의견 원문을 얼마나 담을까?", max_rounds: 2, current_round: 2, status: "completed", end_reason: "max_rounds", end_reason_label: "정해진 라운드를 모두 마침", created_at: "2026-12-22T03:00:00.000Z", completed_at: "2026-12-22T03:01:05.000Z",
+    { id: "t2", source_chat_id: 146, topic: "토론 결과에 의견 원문을 얼마나 담을까?", max_rounds: 2, current_round: 2, status: "completed", end_reason: "max_rounds", end_reason_label: "정해진 라운드를 모두 마침", open_issues: 1, created_at: "2026-12-22T03:00:00.000Z", completed_at: "2026-12-22T03:01:05.000Z",
       participants: [person(0, "claude", 107, "Opus 5.6", "done"), person(1, "codex", 108, "gpt-6.3-astra high", "done")] },
-    { id: "t3", source_chat_id: 999, topic: "다른 채팅에서 시작한 토론", max_rounds: 2, current_round: 1, status: "completed", end_reason: null, end_reason_label: null, created_at: "2026-12-22T02:00:00.000Z", completed_at: null, participants: [person(0, "claude", 109, null, "done"), person(1, "codex", 110, null, "done")] },
+    { id: "t3", source_chat_id: 999, topic: "다른 채팅에서 시작한 토론", max_rounds: 2, current_round: 1, status: "completed", end_reason: "converged", end_reason_label: "남은 쟁점이 없어 종료", open_issues: 0, created_at: "2026-12-22T02:00:00.000Z", completed_at: null, participants: [person(0, "claude", 109, null, "done"), person(1, "codex", 110, null, "done")] },
   ];
   const approvals = [{ id: "a1", chat_id: 105, chat_project_id: 1, chat_origin: "delegation", delegation_source_chat_id: 146, provider: "codex", status: "pending", request_type: "permission", request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command: "rg cache src" } }), created_at: "2026-12-22 04:05:00" }];
   await page.routeWebSocket("**/ws", () => undefined);
@@ -73,6 +73,8 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(cards.first().locator(".subagent-item-head .activity-chip")).toHaveText("권한 요청");
     await expect(cards.first().locator(".subagent-item-approvals")).toContainText("rg cache src");
     await expect(cards.nth(1)).toContainText("정해진 라운드를 모두 마침");
+    // 라운드를 다 써서 끝난 토론이 합의된 것처럼 보이지 않아야 한다(#251).
+    await expect(cards.nth(1).locator(".subagent-item-head .activity-chip")).toHaveText("쟁점 1개 남음");
     expect(await manager.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await page.screenshot({ path: `artifacts/ui-248-discussion-${name}.png` });
     await cards.nth(1).getByRole("button", { name: "채팅 #107 대화 보기" }).click();
@@ -81,6 +83,10 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await manager.getByRole("button", { name: "프로젝트 전체" }).click();
     await expect(manager.locator(".subagent-item.discussion")).toHaveCount(3);
     await expect(manager.locator(".subagent-item:not(.discussion)")).toHaveCount(3);
+    const converged = manager.locator(".subagent-item.discussion").nth(2);
+    await expect(converged.locator(".subagent-item-head .activity-chip")).toHaveText("합의");
+    await converged.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `artifacts/ui-251-discussion-outcome-${name}.png` });
   });
 }
 

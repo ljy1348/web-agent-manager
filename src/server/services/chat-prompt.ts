@@ -4,7 +4,7 @@ import path from "node:path";
 import { resolveProjectPath, writeFileAtomic } from "../routes/helpers";
 import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../shared/chat-prompt";
 
-const ATTACHMENTS_DIRNAME = ".web-agent-manager-uploads";
+export const ATTACHMENTS_DIRNAME = ".web-agent-manager-uploads";
 
 export interface PreparedChatPrompt {
   terminalText: string;

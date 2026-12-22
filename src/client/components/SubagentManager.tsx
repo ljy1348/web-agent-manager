@@ -49,7 +49,10 @@ export function discussionActivity(item: Json): { label: string; className: stri
   if (item.status === "running") return { label: "토론 중", className: "working" };
   if (item.status === "failed") return { label: "실패", className: "error" };
   if (item.status === "cancelled") return { label: "중단됨", className: "stopped" };
-  return { label: "완료", className: "completed" };
+  if (item.end_reason === "converged") return { label: "합의", className: "completed" };
+  // 라운드를 다 써서 끝난 것은 합의가 아니므로 '완료'로 뭉뚱그리지 않는다(#251).
+  if (item.end_reason === "max_rounds") return { label: item.open_issues > 0 ? `쟁점 ${item.open_issues}개 남음` : "합의 미확인", className: "needs-approval" };
+  return { label: "조기 종료", className: "stopped" };
 }
 
 // 토론 참가자가 이번 라운드에서 어디까지 했는지 배지로 변환한다.

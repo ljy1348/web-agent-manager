@@ -202,7 +202,7 @@ const TOOL_DEFINITIONS = [
             additionalProperties: false,
           },
         },
-        maxRounds: { type: "integer", minimum: 2, maximum: 3, description: "기본 3. 남은 쟁점이 없으면 일찍 끝납니다." },
+        maxRounds: { type: "integer", minimum: 2, maximum: 5, description: "기본 5. 남은 쟁점이 없으면 일찍 끝납니다. 사용자가 라운드 수를 말했을 때만 줄이세요." },
       },
       required: ["topic", "participants"],
       additionalProperties: false,

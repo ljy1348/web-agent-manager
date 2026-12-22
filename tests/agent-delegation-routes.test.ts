@@ -61,6 +61,7 @@ describe("서브 에이전트 관리 API", () => {
     const turn = database.prepare("INSERT INTO discussion_turns(discussion_id, round, seat, status, started_at) VALUES (?, ?, 0, ?, '2026-12-22T01:00:00.000Z')");
     turn.run(running, 1, "done");
     turn.run(running, 2, "pending");
+    database.prepare("INSERT INTO discussion_turns(discussion_id, round, seat, status, open_issues, started_at) VALUES (?, 1, 0, 'done', 2, '2026-12-22T02:00:00.000Z')").run(orphan);
     const delegation = database.prepare("INSERT INTO delegations(id, idempotency_key, source_chat_id, target_chat_id, prompt, status) VALUES (?, ?, 1, ?, '내용', 'sent')");
     delegation.run("turn", `discussion:${running}:2:0`, 2);
     delegation.run("task", "ui-key", 3);
@@ -82,7 +83,7 @@ describe("서브 에이전트 관리 API", () => {
       { name: "A", chat_id: 2, turn_status: "pending" },
       { name: "B", chat_id: null, dropped_reason: "30분 안에 답하지 않았습니다." },
     ] });
-    expect(body.discussions[1]).toMatchObject({ end_reason_label: "남은 쟁점이 없어 종료" });
+    expect(body.discussions[1]).toMatchObject({ end_reason_label: "남은 쟁점이 없어 종료", open_issues: 2 });
   });
 
   it("프로젝트 위임 상태를 조회하고 새 자식 세션 요청을 브리지에 전달한다", async () => {

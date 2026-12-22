@@ -284,6 +284,12 @@ describe("같은 자식에게 이어서 시키기", () => {
   });
 });
 
+// 채팅에 보낸 안내가 가리키는 토론 파일의 내용을 실제로 읽는다.
+function readFiles(harness: Harness, text: string): Record<string, string> {
+  const { path: root } = harness.database.prepare("SELECT path FROM projects WHERE id = 1").get() as { path: string };
+  return Object.fromEntries([...text.matchAll(/\[첨부: ([^\]]+)\]/g)].map((match) => [path.basename(match[1]!).replace(/^discussion-[0-9a-f]{8}-/, ""), fs.readFileSync(path.join(root, match[1]!), "utf8")]));
+}
+
 describe("에이전트 토론", () => {
   const two = [{ provider: "claude" }, { provider: "codex" }];
 
@@ -296,18 +302,21 @@ describe("에이전트 토론", () => {
     expect(status.discussion).toMatchObject({ status: "completed", currentRound: 2, endReason: "남은 쟁점이 없어 종료" });
     const [first, second] = status.participants.map((item: { chatId: number }) => item.chatId) as [number, number];
     expect(first).not.toBe(second);
-    const roundOne = harness.sent.slice(0, 2);
-    for (const message of roundOne) {
-      expect(message.text).toContain("캐시를 둘까?");
-      expect(message.text).not.toContain("의견-");
+    // 주제·의견은 파일로 두고 채팅에는 읽을 파일만 짧게 보낸다(#252).
+    for (const message of harness.sent.slice(0, 2)) {
+      expect(readFiles(harness, message.text)["topic.md"]).toContain("캐시를 둘까?");
+      expect(message.text).not.toContain("캐시를 둘까?");
       expect(message.text).not.toContain("web_agent_manager_ask_parent");
     }
     const toFirst = harness.sent.filter((item) => item.chatId === first)[1]!.text;
-    expect(toFirst).toContain(`의견-${second}`);
-    expect(toFirst).not.toContain(`의견-${first}`);
+    expect(readFiles(harness, toFirst)).toEqual({ "round-1-B.md": `의견-${second}` });
+    for (const message of [...harness.sent, ...harness.pushed]) {
+      expect(message.text).not.toMatch(/의견-\d|수정안-\d/);
+      expect(message.text.length).toBeLessThan(1_500);
+    }
     expect(harness.sent).toHaveLength(4);
     expect(harness.pushed).toHaveLength(1);
-    expect(harness.pushed[0]!.text).toContain(`수정안-${second}`);
+    expect(readFiles(harness, harness.pushed[0]!.text)["result.md"]).toContain(`수정안-${second}`);
     // 후속 질문을 할 수 있도록 끝난 뒤에도 참가자를 바로 닫지 않는다.
     expect(harness.stopped).toEqual([]);
   });
@@ -317,8 +326,46 @@ describe("에이전트 토론", () => {
     await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
     await settle(harness);
     const status = await harness.call("discussion.status", { sourceChatId: PARENT });
-    expect(status.discussion).toMatchObject({ status: "completed", currentRound: 3, endReason: "정해진 라운드를 모두 마침" });
-    expect(harness.sent).toHaveLength(6);
+    expect(status.discussion).toMatchObject({ status: "completed", currentRound: 5, endReason: "정해진 라운드를 모두 마침" });
+    expect(harness.sent).toHaveLength(10);
+  });
+
+  // #251·#252: 끝에 있는 결론이 잘리거나, 앞 라운드에서 철회한 주장을 최종 입장으로 읽지 않게 한다.
+  it("결과는 최종 의견과 이전 라운드를 다른 파일로 나누고 긴 의견도 자르지 않는다", async () => {
+    const harness = createHarness(({ chatId }, round) => round === 1 ? `첫의견-${chatId}` : `앞부분-${chatId}${"가".repeat(9_000)}끝결론-${chatId}\n남은 쟁점: 2`);
+    await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two, maxRounds: 2 });
+    await settle(harness);
+    const report = harness.pushed[0]!.text;
+    const files = readFiles(harness, report);
+    expect(Object.keys(files)).toEqual(["result.md", "previous-rounds.md"]);
+    for (const chatId of [2, 3]) {
+      expect(files["result.md"]).toContain(`앞부분-${chatId}`);
+      expect(files["result.md"]).toContain(`끝결론-${chatId}`);
+      expect(files["result.md"]).not.toContain(`첫의견-${chatId}`);
+      expect(files["previous-rounds.md"]).toContain(`첫의견-${chatId}`);
+    }
+    expect(report).toContain("남은 쟁점 2");
+    // 화면의 첨부 링크가 여는 형태(업로드 폴더/채팅 번호/파일)여야 외부망에서도 결과 파일을 열 수 있다.
+    expect(report).toMatch(new RegExp(`\\[첨부: \\.web-agent-manager-uploads/${PARENT}/[^/\\]]+result\\.md\\]`));
+  });
+
+  it("1라운드 중에는 먼저 끝난 의견을 파일로 만들지 않아 독립 의견을 지킨다", async () => {
+    const harness = createHarness(({ chatId }) => chatId === 2 ? "먼저 끝난 의견" : null);
+    const started = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    await settle(harness, 3);
+    const { path: root } = harness.database.prepare("SELECT path FROM projects WHERE id = 1").get() as { path: string };
+    expect(fs.readdirSync(path.join(root, ".web-agent-manager-uploads", String(PARENT)))).toEqual([`discussion-${started.discussion.id.slice(0, 8)}-topic.md`]);
+  });
+
+  it("원래 채팅이 작업 폴더를 따로 쓰면 그 폴더에도 결과 파일을 둔다", async () => {
+    const harness = createHarness(() => "의견\n남은 쟁점: 0");
+    const worktree = fs.mkdtempSync(path.join(os.tmpdir(), "wam-discussion-worktree-"));
+    cleanup.push(() => fs.rmSync(worktree, { recursive: true, force: true }));
+    harness.database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(worktree, PARENT);
+    await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    await settle(harness);
+    const [relative] = harness.pushed[0]!.text.match(/\.web-agent-manager-uploads[^\]]+result\.md/)!;
+    expect(fs.readFileSync(path.join(worktree, relative), "utf8")).toContain("의견");
   });
 
   it("3명 중 한 명이 실패하면 빼고 계속하고, 2명보다 적어지면 그때까지의 의견으로 끝낸다", async () => {
@@ -411,7 +458,7 @@ describe("에이전트 토론", () => {
     await expect(start({ sourceChatId: undefined })).rejects.toThrow("sourceChatId");
     await expect(start({ topic: " " })).rejects.toThrow("토론 주제");
     await expect(start({ participants: [two[0]] })).rejects.toThrow("2명 이상");
-    await expect(start({ maxRounds: 4 })).rejects.toThrow("2~3회");
+    await expect(start({ maxRounds: 6 })).rejects.toThrow("2~5회");
     await expect(start({ participants: [two[0], { provider: "unknown" }] })).rejects.toThrow("공급자");
     expect(harness.database.prepare("SELECT COUNT(*) AS count FROM discussions").get()).toEqual({ count: 0 });
 
