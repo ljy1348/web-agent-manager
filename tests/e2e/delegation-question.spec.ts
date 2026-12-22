@@ -83,3 +83,27 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(manager.locator(".subagent-item:not(.discussion)")).toHaveCount(3);
   });
 }
+
+// #249: 패널 뒤의 막이 button이라 공통 hover 배경(흰색)이 적용돼 채팅 화면이 하얗게 가려졌다.
+test("서브 에이전트 패널을 열고 채팅 영역에 마우스를 올려도 화면이 하얗게 가려지지 않는다", async ({ page }) => {
+  await mockApi(page);
+  await page.setViewportSize({ width: 1423, height: 726 });
+  await page.goto("/?chat=146");
+  await page.getByRole("button", { name: /서브 에이전트/ }).first().click();
+  const backdrop = page.locator(".subagent-backdrop");
+  const background = () => backdrop.evaluate((element) => { const style = getComputedStyle(element); return `${style.backgroundColor} ${style.backgroundImage}`; });
+  await page.mouse.move(1200, 400);
+  const before = await background();
+  await page.mouse.move(500, 400);
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: "artifacts/ui-249-backdrop-hover.png" });
+  expect(await background()).toBe(before);
+  // 일반 버튼의 hover 색은 그대로 적용된다.
+  const scope = page.getByRole("button", { name: "프로젝트 전체" });
+  const color = () => scope.evaluate((element) => getComputedStyle(element).backgroundColor);
+  await scope.hover();
+  await expect.poll(color).toBe("rgb(248, 250, 252)");
+  // 바깥을 눌러 닫는 동작은 그대로다.
+  await page.mouse.click(500, 400);
+  await expect(page.getByRole("dialog", { name: "서브 에이전트" })).toHaveCount(0);
+});

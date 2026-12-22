@@ -37,7 +37,8 @@ button {
   white-space: nowrap;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
 }
-button:hover { border-color: #82958a; background: #fbfcfb; }
+/* 화면을 덮는 막은 제외한다(#249). :where라 다른 버튼과의 우선순위는 그대로다. */
+button:hover:not(:where(.subagent-backdrop, .mobile-menu-backdrop, .mobile-more-backdrop)) { border-color: #82958a; background: #fbfcfb; }
 button:disabled { cursor: not-allowed; opacity: .55; }
 input, select, textarea { color: var(--text); }
 .primary { background: var(--accent); color: #fff; border-color: var(--accent); }
@@ -1753,7 +1754,8 @@ button {
   font-weight: 600;
   transition: transform .14s ease, box-shadow .14s ease, background .14s ease, border-color .14s ease, color .14s ease;
 }
-button:hover:not(:disabled) { border-color: #9ba7b8; background: #f8fafc; }
+/* 화면을 덮는 막도 button이라 제외한다. 포함하면 마우스를 올릴 때 화면 전체가 하얗게 가려진다(#249). */
+button:hover:not(:disabled, .subagent-backdrop, .mobile-menu-backdrop, .mobile-more-backdrop) { border-color: #9ba7b8; background: #f8fafc; }
 button:active:not(:disabled) { transform: translateY(1px); }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
   outline: 3px solid rgba(91, 78, 232, .2);
