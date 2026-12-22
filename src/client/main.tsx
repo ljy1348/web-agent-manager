@@ -1377,7 +1377,7 @@ function App(): React.ReactElement {
           </select>
         : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 선택</option>{projects.map((item) => <option value={item.id} key={item.id}>{projectOptionLabel(item, defaultProjectPath)}</option>)}</select>}
       {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
-      {project && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
+      {project && !project.projectless && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
       {activeComputer && <span className="remote-host-pill" title={activeComputer.base_url}>
         <b>원격 · {activeComputer.name}</b>
         <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>

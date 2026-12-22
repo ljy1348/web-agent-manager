@@ -21,6 +21,8 @@ interface ChatBackupMetadata {
   projectPath: string;
   projectName?: string;
   projectId?: number;
+  // 프로젝트 없는 채팅의 전용 폴더. 복원한 뒤 이 폴더에서 이어 실행해야 한다(#262).
+  workspacePath?: string | null;
   accountId?: number | null;
   accountLabel?: string | null;
   historyRelativePath: string;
@@ -49,6 +51,8 @@ interface ChatWithProject {
   updated_at: string;
   project_path: string;
   project_name: string;
+  projectless: number;
+  worktree_path: string | null;
   account_id: number | null;
   account_label: string | null;
 }
@@ -116,6 +120,7 @@ export class SessionBackupService {
       projectPath: chat.project_path,
       projectName: chat.project_name,
       projectId: chat.project_id,
+      ...(chat.projectless ? { workspacePath: chat.worktree_path } : {}),
       accountId: chat.account_id,
       accountLabel: chat.account_label,
       historyRelativePath: path.relative(root, historyFile),
@@ -308,7 +313,7 @@ export class SessionBackupService {
 
   private getChat(chatId: number): ChatWithProject {
     const chat = this.database.prepare(`
-      SELECT c.*, p.path AS project_path, p.name AS project_name, a.label AS account_label
+      SELECT c.*, p.path AS project_path, p.name AS project_name, p.projectless, a.label AS account_label
       FROM chats c JOIN projects p ON p.id = c.project_id
       LEFT JOIN agent_accounts a ON a.id = c.account_id
       WHERE c.id = ?
@@ -408,7 +413,7 @@ export class SessionBackupService {
       VALUES (?, ?, 'discovered', CURRENT_TIMESTAMP)
       ON CONFLICT(path) DO UPDATE SET active = 1, updated_at = CURRENT_TIMESTAMP
     `).run(path.basename(projectPath), projectPath);
-    const project = this.database.prepare("SELECT id FROM projects WHERE path = ?").get(projectPath) as { id: number };
+    const project = this.database.prepare("SELECT id, projectless FROM projects WHERE path = ?").get(projectPath) as { id: number; projectless: number };
     const existing = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?").get(session.provider, session.sessionId) as { id: number } | undefined;
     const title = session.title || metadata.title;
     const model = session.model ?? metadata.model;
@@ -422,9 +427,9 @@ export class SessionBackupService {
     }
     const tmuxName = this.nextTmuxName(`web_agent_manager_restored_${crypto.createHash("sha256").update(`${session.provider}:${session.sessionId}`).digest("hex").slice(0, 16)}`);
     const result = this.database.prepare(`
-      INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?)
-    `).run(project.id, session.provider, session.sessionId, tmuxName, title, historyFile, model, session.createdAt || metadata.createdAt, updatedAt);
+      INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model, worktree_path, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?)
+    `).run(project.id, session.provider, session.sessionId, tmuxName, title, historyFile, model, project.projectless ? metadata.workspacePath ?? null : null, session.createdAt || metadata.createdAt, updatedAt);
     return this.database.prepare("SELECT * FROM chats WHERE id = ?").get(Number(result.lastInsertRowid)) as Record<string, unknown>;
   }
 

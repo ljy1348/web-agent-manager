@@ -138,6 +138,18 @@ describe("세션 백업/삭제/복원", () => {
     expect(restoredSession?.messages.map((message) => message.content)).toContain("코덱스 백업 테스트");
   });
 
+  it("프로젝트 없는 채팅은 복원한 뒤에도 전용 폴더에서 이어진다 (#262)", () => {
+    const { database, projectPath, historyRoot, service, projectId } = prepareService("claude");
+    const workspace = path.join(projectPath, "2026-12-22", "chat-1-abc");
+    fs.mkdirSync(workspace, { recursive: true });
+    database.prepare("UPDATE projects SET projectless = 1 WHERE id = ?").run(projectId);
+    const chatId = insertChat(database, projectId, "claude", writeClaudeHistory(historyRoot, workspace), "claude-session-1");
+    database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(workspace, chatId);
+    const backup = service.backupChat(chatId, 1);
+    service.deleteChat(chatId, 1);
+    expect(service.restoreBackup(backup.id, 1).chat).toMatchObject({ project_id: projectId, worktree_path: workspace });
+  });
+
   it("Claude JSONL 세션을 백업하고 삭제한 뒤 복원한다", () => {
     const { database, projectPath, historyRoot, historyCache, service, projectId, adapter } = prepareService("claude");
     const historyFile = writeClaudeHistory(historyRoot, projectPath);

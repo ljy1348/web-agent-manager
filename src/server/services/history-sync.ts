@@ -7,7 +7,7 @@ import type { ProviderAdapter, HistorySession } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
-import { mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
+import { managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
 import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
 import { setChatBusy, shouldHealStuckBusy } from "../core/chat-busy";
@@ -168,6 +168,13 @@ export class HistorySynchronizer {
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
   start(activeIntervalMs = 2_000, discoveryIntervalMs = 30_000): void {
     mergeProjectlessProjects(this.database, this.config);
+    try {
+      // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#262).
+      projectlessProject(this.database, this.config);
+    } catch (error) {
+      // 폴더를 만들지 못해도 다른 프로젝트는 그대로 써야 하므로 서버 시작을 막지 않는다.
+      console.warn("[web-agent-manager:history]", "projectless-project-failed", error instanceof Error ? error.message : String(error));
+    }
     this.syncAll(false);
     this.activeTimer = setInterval(() => this.syncActive(true), activeIntervalMs);
     this.activeTimer.unref();
@@ -349,7 +356,9 @@ export class HistorySynchronizer {
   }
 
   // 프로젝트 없는 대화면 모을 프로젝트와 실행 폴더를 돌려준다. 사용자가 직접 등록한 프로젝트 안이면 그 프로젝트가 우선이다.
-  private projectlessTarget(session: HistorySession, normalizedPath: string): { project: { id: number; active: number }; workspace: string } | null {
+  private projectlessTarget(session: HistorySession, normalizedPath: string): { project: { id: number }; workspace: string } | null {
+    const managed = managedProjectlessWorkspace(this.database, normalizedPath);
+    if (managed) return { project: projectlessProject(this.database, this.config), workspace: managed };
     const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile);
     if (!workspace) return null;
     const manual = this.database.prepare("SELECT path FROM projects WHERE source = 'manual' AND active = 1").all() as Array<{ path: string }>;
@@ -508,7 +517,6 @@ export class HistorySynchronizer {
         // 사용자가 정리한(active=0) 프로젝트의 세션은 다시 채팅으로 만들지 않는다. 이게 없으면 채팅을
         // 지워도 다음 스캔에서 같은 JSONL로 곧바로 재등록돼 정리가 유지되지 않는다(#47).
         if (registeredProject && !registeredProject.active) return null;
-        if (projectless && !projectless.project.active) return null;
         const tmuxSuffix = crypto.createHash("sha256").update(`${session.provider}:${session.sessionId}`).digest("hex").slice(0, 16);
         // 이 INSERT 경로에 오는 건 MyAgent가 만든 적 없는 외부 CLI 세션뿐이다(웹에서 만든 채팅은
         // 이미 행이 있어 위 UPDATE 경로를 탄다). 사용자가 웹에서 띄우지 않은 세션까지 일반 목록에

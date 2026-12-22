@@ -18,6 +18,7 @@ import type { HistoryCache } from "../services/history-cache";
 import type { SessionBackupService } from "../services/session-backups";
 import { installProjectAgentSkills } from "../services/agent-skill-installer";
 import { GithubProjectService } from "../services/github-projects";
+import { createProjectlessWorkspace } from "../services/projectless";
 import { assertProviderEnabled } from "../services/provider-preferences";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import type { AgentAccountService } from "../services/agent-accounts";
@@ -73,9 +74,8 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     const projects = database.prepare(`
       SELECT p.*, COUNT(c.id) AS chat_count FROM projects p LEFT JOIN chats c ON c.project_id = p.id
       WHERE p.active = 1
-        -- 외부 대화를 숨기는 설치본에서는 보여줄 채팅이 없으므로 '프로젝트 없음'도 숨긴다(#260).
-        AND (p.projectless = 0 OR EXISTS (SELECT 1 FROM chats v WHERE v.project_id = p.id AND v.origin = 'user'))
-      GROUP BY p.id ORDER BY p.updated_at DESC
+      -- '프로젝트 없음'은 처음 열 때 기본으로 골라지지 않게 항상 맨 아래에 둔다(#262).
+      GROUP BY p.id ORDER BY p.projectless, p.updated_at DESC
     `).all();
     // 프로젝트 추가 프롬프트 기본값·경로 표시 축약 기준: web-agent-manager가 설치된 계정의 홈 디렉터리(config.homeDir).
     response.json({
@@ -197,8 +197,9 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   router.delete("/projects/:id", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
-      const project = database.prepare("SELECT * FROM projects WHERE id = ? AND active = 1").get(projectId) as { id: number; path: string } | undefined;
+      const project = database.prepare("SELECT * FROM projects WHERE id = ? AND active = 1").get(projectId) as { id: number; path: string; projectless: number } | undefined;
       if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
+      if (project.projectless) throw new Error("'프로젝트 없음'은 삭제할 수 없습니다. 필요 없는 채팅만 삭제하세요.");
       database.prepare("UPDATE projects SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(projectId);
       writeAudit(database, request.authUser!.id, "project.delete", "project", projectId, { path: project.path });
       response.status(204).end();
@@ -401,11 +402,11 @@ function resolvePinnedPreset(
       const adapter = adapterById.get(provider);
       if (!Number.isInteger(projectId) || !adapter) throw new Error("프로젝트와 공급자가 필요합니다.");
       assertProviderEnabled(database, provider, adapter.displayLabel);
-      const project = database.prepare("SELECT id FROM projects WHERE id = ? AND active = 1").get(projectId);
+      const project = database.prepare("SELECT path, projectless FROM projects WHERE id = ? AND active = 1").get(projectId) as { path: string; projectless: number } | undefined;
       if (!project) throw new Error("프로젝트를 찾을 수 없습니다.");
       // 계정을 고르지 않았으면 그 공급자의 기본 계정(기존 ~/.claude·~/.codex 인증)으로 만든다.
       const account = accounts.requireForProvider(provider, request.body?.accountId != null ? Number(request.body.accountId) : null);
-      const gitBranch = gitWorkspaces ? await gitWorkspaces.projectBranch(projectId).catch(() => null) : null;
+      const gitBranch = gitWorkspaces && !project.projectless ? await gitWorkspaces.projectBranch(projectId).catch(() => null) : null;
       const pinned = resolvePinnedPreset(database, projectId, provider, request.body ?? {});
       const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
       const result = database.prepare(`
@@ -418,6 +419,15 @@ function resolvePinnedPreset(
       const chatId = Number(result.lastInsertRowid);
       const tmuxName = `web_agent_manager_chat_${chatId}`;
       database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(tmuxName, chatId);
+      if (project.projectless) {
+        try {
+          database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(createProjectlessWorkspace(project.path, chatId), chatId);
+        } catch (error) {
+          // 폴더를 못 만들면 실행할 수 없는 빈 채팅만 남으므로 되돌린다.
+          database.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
+          throw error;
+        }
+      }
       sessions.start(chatId, false);
       logChatServer("chats:create", { userId: request.authUser!.id, projectId, provider, chatId });
       writeAudit(database, request.authUser!.id, "chat.create", "chat", chatId, { provider, projectId, profileVersionId: pinned?.versionId ?? null });

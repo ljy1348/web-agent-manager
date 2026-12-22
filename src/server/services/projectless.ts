@@ -42,18 +42,38 @@ export function projectlessWorkspace(provider: string, cwd: string, historyFile:
   return /^\d{4}-\d{2}-\d{2}[\\/][^\\/]+/.test(relative) ? cwd : null;
 }
 
-// 프로젝트 없는 대화를 모으는 프로젝트를 찾거나 만든다. 사용자가 정리했으면 active=0인 채로 돌려준다.
-export function projectlessProject(database: AppDatabase, config: Pick<AppConfig, "dataDir" | "projectsDir">): { id: number; active: number } {
-  const find = () => database.prepare("SELECT id, active FROM projects WHERE projectless = 1").get() as { id: number; active: number } | undefined;
-  const existing = find();
+// '프로젝트 없음'이 등록돼 있으면 돌려준다.
+function findProjectlessProject(database: AppDatabase): { id: number; path: string } | undefined {
+  return database.prepare("SELECT id, path FROM projects WHERE projectless = 1").get() as { id: number; path: string } | undefined;
+}
+
+// 프로젝트 없는 대화를 모으는 프로젝트를 찾거나 만든다. 새 채팅을 시작하는 기본 항목이라 삭제할 수 없다(#262).
+export function projectlessProject(database: AppDatabase, config: Pick<AppConfig, "dataDir" | "projectsDir">): { id: number; path: string } {
+  const existing = findProjectlessProject(database);
   if (existing) return existing;
   const directory = path.join(config.projectsDir ?? config.dataDir, PROJECTLESS_DIRNAME);
   fs.mkdirSync(directory, { recursive: true });
   database.prepare(`
     INSERT INTO projects(name, path, source, projectless) VALUES (?, ?, 'discovered', 1)
-    ON CONFLICT(path) DO UPDATE SET projectless = 1
+    ON CONFLICT(path) DO UPDATE SET projectless = 1, active = 1
   `).run(PROJECTLESS_NAME, canonicalPath(directory));
-  return find()!;
+  return findProjectlessProject(database)!;
+}
+
+// WAM에서 프로젝트 없이 시작한 채팅의 전용 폴더를 만든다. 채팅끼리 파일이 섞이지 않게 매번 새 폴더를 쓴다(#262).
+export function createProjectlessWorkspace(root: string, chatId: number, now = new Date()): string {
+  const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
+  const directory = path.join(root, date);
+  fs.mkdirSync(directory, { recursive: true });
+  return canonicalPath(fs.mkdtempSync(path.join(directory, `chat-${chatId}-`)));
+}
+
+// WAM이 만든 전용 폴더나 그 하위면 전용 폴더를, 아니면 null을 돌려준다.
+export function managedProjectlessWorkspace(database: AppDatabase, cwd: string): string | null {
+  const root = findProjectlessProject(database)?.path;
+  if (!root) return null;
+  const folder = path.relative(root, cwd).match(/^\d{4}-\d{2}-\d{2}[\\/][^\\/]+/)?.[0];
+  return folder ? path.join(root, folder) : null;
 }
 
 // 예전 버전이 대화마다 등록한 프로젝트를 한곳으로 옮긴다. 일정·프로필 등 다른 데이터가 연결됐으면 그대로 둔다.

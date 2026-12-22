@@ -75,6 +75,34 @@ function createPreset(database: AppDatabase, projectId: number, model: string, p
   return { presetId, versionId };
 }
 
+describe("프로젝트 없이 새 채팅 시작 (#262)", () => {
+  it("채팅마다 서로 다른 빈 폴더를 만들고, 일반 프로젝트에는 만들지 않는다", async () => {
+    const { base, database, projectId } = await startServer();
+    const root = path.join(path.dirname((database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path), "wam-no-project");
+    const bucket = Number(database.prepare("INSERT INTO projects(name, path, projectless) VALUES ('프로젝트 없음', ?, 1)").run(root).lastInsertRowid);
+    const create = async (id: number, provider: string) => (await (await fetch(`${base}/chats`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: id, provider }),
+    })).json());
+    const folders = [(await create(bucket, "codex")).chat.worktree_path, (await create(bucket, "claude")).chat.worktree_path];
+    expect(new Set(folders).size).toBe(2);
+    for (const folder of folders) {
+      expect(path.relative(fs.realpathSync(root), folder)).toMatch(/^\d{4}-\d{2}-\d{2}[\\/]chat-\d+-/);
+      expect(fs.readdirSync(folder)).toEqual([]);
+    }
+    expect((await create(projectId, "codex")).chat.worktree_path).toBeNull();
+  });
+
+  it("폴더를 만들지 못하면 빈 채팅을 남기지 않는다", async () => {
+    const { base, database, projectId } = await startServer();
+    const blocked = path.join(path.dirname((database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path), "file");
+    fs.writeFileSync(blocked, "");
+    const bucket = Number(database.prepare("INSERT INTO projects(name, path, projectless) VALUES ('프로젝트 없음', ?, 1)").run(blocked).lastInsertRowid);
+    const response = await fetch(`${base}/chats`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ projectId: bucket, provider: "claude" }) });
+    expect(response.status).toBe(400);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 0 });
+  });
+});
+
 describe("채팅의 Agent preset 버전 고정", () => {
   it("선택한 preset 버전의 설정 스냅샷을 채팅에 복사해 고정한다", async () => {
     const { base, database, projectId } = await startServer();

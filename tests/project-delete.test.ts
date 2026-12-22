@@ -67,14 +67,17 @@ async function startServer(): Promise<{ base: string; database: AppDatabase; pro
 }
 
 describe("프로젝트 삭제 API", () => {
-  // #260: 외부 대화를 숨기는 맥·리눅스 설치본에서는 빈 '프로젝트 없음'이 보이지 않아야 한다.
-  it("보여줄 채팅이 있을 때만 '프로젝트 없음'을 목록에 넣는다", async () => {
-    const { base, database, projectPath } = await startServer();
-    const id = Number(database.prepare("INSERT INTO projects(name, path, source, projectless) VALUES ('프로젝트 없음', ?, 'discovered', 1)").run(projectPath).lastInsertRowid);
-    database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title, origin) VALUES (?, 'codex', 't', 'stopped', '앱 대화', 'delegation')").run(id);
-    expect((await (await fetch(`${base}/projects`)).json()).projects).toEqual([]);
-    database.prepare("UPDATE chats SET origin = 'user'").run();
-    expect((await (await fetch(`${base}/projects`)).json()).projects).toMatchObject([{ id, projectless: 1, chat_count: 1 }]);
+  // #262: 새 채팅을 시작하는 기본 항목이라 채팅이 없어도 보여야 하고, 처음 열 때 먼저 골라지면 안 된다.
+  it("'프로젝트 없음'은 항상 맨 아래에 보여주고 삭제하지 못하게 한다", async () => {
+    const { base, database, projectPath, homeDir } = await startServer();
+    const id = Number(database.prepare("INSERT INTO projects(name, path, source, projectless, updated_at) VALUES ('프로젝트 없음', ?, 'discovered', 1, '2099-01-01')").run(projectPath).lastInsertRowid);
+    database.prepare("INSERT INTO projects(name, path) VALUES ('일반', ?)").run(homeDir);
+    const names = async () => (await (await fetch(`${base}/projects`)).json()).projects.map((project: { name: string }) => project.name);
+    expect(await names()).toEqual(["일반", "프로젝트 없음"]);
+    const deleted = await fetch(`${base}/projects/${id}`, { method: "DELETE" });
+    expect(deleted.status).toBe(400);
+    expect((await deleted.json()).error).toContain("삭제할 수 없습니다");
+    expect(await names()).toEqual(["일반", "프로젝트 없음"]);
   });
 
   it("GET /projects는 web-agent-manager 설치 계정의 홈 디렉터리를 defaultPath로 내려준다", async () => {
