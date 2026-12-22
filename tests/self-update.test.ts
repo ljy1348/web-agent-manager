@@ -1,4 +1,4 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -62,7 +62,7 @@ function createService(world: World, change: Partial<SelfUpdateDependencies> = {
   });
   return { service, rootDir, notified, restart, backups };
 }
-const release = (version: string): Promise<Buffer> => makeZip({ "package.json": pkg(version), "dist/server/src/server/index.js": "// new", "RELEASE_TARGET.txt": "Linux x64\n" });
+const release = (version: string): Promise<Buffer> => makeZip({ "package.json": pkg(version), "start-server.mjs": "// new", "dist/server/src/server/index.js": "// new", "dist/server/scripts/start-server.js": "// new", "RELEASE_TARGET.txt": "Linux x64\n" });
 const FIXED_091 = { id: "1", title: "데이터가 지워질 수 있음", fixedIn: ["0.9.1"] };
 
 describe("업데이트 확인과 설치 준비", () => {
@@ -126,6 +126,17 @@ describe("업데이트 확인과 설치 준비", () => {
     }
   });
 
+  it("준비하거나 백업하는 사이에 자동 업데이트를 끄면 쉬는 중이어도 재시작하지 않는다", async () => {
+    for (const phase of ["installPackages", "backupDatabase"] as const) {
+      const { service, rootDir, restart } = createService({ released: ["0.9.1"], advisories: [], zip: await release("0.9.1") }, { [phase]: async () => { service.setAutoPatch(false); } });
+      service.setAutoPatch(true);
+      await service.check(); service.tryAutoPatch();
+      await vi.waitFor(() => expect(service.status().installError).toContain("취소"));
+      expect(restart).not.toHaveBeenCalled();
+      expect(readPending(rootDir)).toBeNull();
+    }
+  });
+
   it("백업하는 사이에 작업이 시작돼도 자동으로 재시작하지 않는다", async () => {
     let idle = true;
     const { service, restart } = createService({ released: ["0.9.1"], advisories: [], zip: await release("0.9.1") }, {
@@ -178,7 +189,7 @@ describe("업데이트 확인과 설치 준비", () => {
       return status;
     };
     expect(["/chats", "/admin/updatesx", "/admin/users"].map((url) => call(service, url))).toEqual([426, 426, 426]);
-    expect(["/admin/updates", "/admin/updates/install"].map((url) => call(service, url))).toEqual([200, 200]);
+    expect(["/admin/updates", "/admin/updates/install", "/mobile/biometric", "/mobile/biometric/reauth/challenge"].map((url) => call(service, url))).toEqual([200, 200, 200, 200]);
     expect(call(createService(world, { rootDir, enabled: false }).service, "/chats")).toBe(200);
   });
 
@@ -255,14 +266,41 @@ describe("파일 교체와 되돌리기", () => {
     expect(readUpdateResult(root)).toMatchObject({ ok: false, error: expect.stringContaining("중단") });
   }, 30_000);
 
-  it("일부만 옮긴 상태에서도 원래대로 되돌린다", () => {
-    const { root, before } = prepared(fakeServer("0.9.1"));
-    fs.mkdirSync(path.join(root, ".update/previous"));
-    put(root, { ".update/swap.json": JSON.stringify(["package.json", "dist", "new-file.txt"]) });
-    fs.renameSync(path.join(root, "package.json"), path.join(root, ".update/previous/package.json"));
-    fs.renameSync(path.join(root, ".update/staged/package.json"), path.join(root, "package.json"));
-    fs.renameSync(path.join(root, "dist"), path.join(root, ".update/previous/dist"));
-    swapBack(root);
-    for (const [name, body] of Object.entries(before)) expect(read(root, name)).toBe(body);
-  });
+  // 교체(swapIn)나 되돌리기(swapBack)를 n번째 파일 이동 직후 전원이 꺼진 것처럼 멈춘다. 끝까지 갔으면 false.
+  function cutAfter(moves: number, run: () => void): boolean {
+    const rename = fs.renameSync; let left = moves;
+    const spy = vi.spyOn(fs, "renameSync").mockImplementation((from, to) => { if (left <= 0) throw new Error("전원 꺼짐"); left -= 1; rename(from, to); });
+    try { run(); return false; } catch { return true; } finally { spy.mockRestore(); }
+  }
+
+  it("교체와 되돌리기가 어느 순간에 끊겨도 시작 파일이 실행기를 찾고, 이전 버전이 그대로 돌아온다", () => {
+    const entry = fs.readFileSync(path.join(__dirname, "../start-server.mjs"), "utf8");
+    const launcher = "dist/server/scripts/start-server.js";
+    // 되돌릴 준비가 된 폴더를 만들고, 다시 켰을 때의 순서대로 복구한 뒤 원래 파일과 비교한다.
+    const setup = (): { root: string; before: Record<string, string> } => {
+      const { root, before } = prepared(fakeServer("0.9.1"));
+      const more = { "start-server.mjs": entry, [launcher]: "process.stdout.write('old')" };
+      put(root, more); put(root, { ".update/staged/start-server.mjs": `${entry}// new`, [`.update/staged/${launcher}`]: "process.stdout.write('new')" });
+      return { root, before: { ...before, ...more } };
+    };
+    const recover = (root: string, before: Record<string, string>): void => {
+      expect(spawnSync(process.execPath, [path.join(root, "start-server.mjs")], { encoding: "utf8" }).stdout).toMatch(/^(old|new)$/);
+      swapBack(root);
+      for (const [name, body] of Object.entries(before)) expect(read(root, name)).toBe(body);
+      expect(fs.existsSync(path.join(root, "new-file.txt"))).toBe(false);
+    };
+    let points = 0;
+    for (let moves = 0; ; moves += 1) {
+      const { root, before } = setup();
+      if (!cutAfter(moves, () => swapIn(root))) break;
+      recover(root, before); points += 1;
+    }
+    for (let moves = 0; ; moves += 1) {
+      const { root, before } = setup();
+      swapIn(root);
+      if (!cutAfter(moves, () => swapBack(root))) break;
+      recover(root, before); points += 1;
+    }
+    expect(points).toBeGreaterThan(10);
+  }, 60_000);
 });

@@ -22,7 +22,7 @@ web-agent-manager의 새 버전 확인, 설치, 자동 패치, 필수 업데이�
 1. zip과 `SHA256SUMS`를 받아 체크섬을 확인하고 `.update/staged`에 푼다.
 2. 그 안에서 `npm ci --omit=dev`를 실행한다. 여기까지는 기존 서버가 계속 동작한다.
 3. 재시작 직전에 DB를 `.update/before-update.sqlite`에 복사하고 서버를 정상 종료한다.
-4. 실행기(`scripts/start-server.ts`)가 파일을 바꾸고 새 버전을 띄운다. `data`와 `.env`는 건드리지 않는다.
+4. 실행기(`start-server.mjs` → `scripts/start-server.ts`)가 파일을 바꾸고 새 버전을 띄운다. `data`와 `.env`는 건드리지 않는다.
 5. 새 버전이 3분 안에 `/health`에 답하지 않으면 이전 파일로 되돌려 다시 띄우고 실패 이유를 화면에 남긴다.
 
 되돌릴 때 DB는 자동으로 복원하지 않는다. 새 버전이 데이터를 바꾼 뒤 문제가 생겼다면 서버를 끄고 `.update/before-update.sqlite`를 직접 복원한다.

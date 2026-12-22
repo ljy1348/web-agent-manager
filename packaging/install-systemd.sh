@@ -55,7 +55,7 @@ Group=web-agent-manager
 WorkingDirectory=$ROOT_DIR
 Environment=NODE_ENV=production
 EnvironmentFile=$ENV_FILE
-ExecStart=/usr/bin/env node $ROOT_DIR/dist/server/scripts/start-server.js
+ExecStart=/usr/bin/env node $ROOT_DIR/start-server.mjs
 Restart=on-failure
 RestartSec=5
 KillMode=process

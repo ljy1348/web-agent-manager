@@ -26,7 +26,7 @@
     "release:package": "npm run build && tsx scripts/package-release.ts",
     "desktop": "electron .",
     "desktop:package": "npm run build && electron-builder --publish never",
-    "start": "NODE_ENV=production node dist/server/scripts/start-server.js",
+    "start": "NODE_ENV=production node start-server.mjs",
     "admin:create": "node dist/server/scripts/create-admin.js",
     "admin:create:dev": "tsx scripts/create-admin.ts",
     "tester:create": "node dist/server/scripts/create-test-user.js",

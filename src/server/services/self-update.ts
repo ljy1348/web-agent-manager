@@ -210,16 +210,21 @@ export class SelfUpdateService {
     return this.status();
   }
 
-  // DB를 백업하고 재시작한다. 자동 설치는 백업하는 사이에도 작업이 시작될 수 있어 쉬는 상태를 다시 확인한다.
+  // DB를 백업하고 재시작한다. 자동 설치는 준비·백업하는 사이에 작업이 시작되거나 설정이 꺼질 수 있어 매번 다시 확인한다.
   private async restartWhenReady(version: string, automatic: boolean): Promise<void> {
     const { rootDir, backupDatabase, isIdle, restart, idlePollMs = IDLE_POLL_MS } = this.dependencies;
+    const assertStillWanted = (): void => {
+      if (automatic && !this.state.autoPatch) throw new Error("자동 업데이트를 꺼서 설치를 취소했습니다.");
+    };
     do {
+      assertStillWanted();
       while (automatic && !isIdle()) {
         this.progress = { version, step: "wait" };
         await new Promise((resolve) => setTimeout(resolve, idlePollMs).unref());
-        if (!this.state.autoPatch) throw new Error("자동 업데이트를 꺼서 설치를 취소했습니다.");
+        assertStillWanted();
       }
       await backupDatabase(path.join(rootDir, UPDATE_DIR, "before-update.sqlite"));
+      assertStillWanted();
     } while (automatic && !isIdle());
     writePending(rootDir, { from: this.current, to: version });
     this.progress = { version, step: "restart" };
@@ -243,7 +248,8 @@ export class SelfUpdateService {
     const archivePath = path.join(workDir, "download.zip");
     fs.writeFileSync(archivePath, archive);
     try { extractZip(archivePath, staged); } finally { fs.rmSync(archivePath, { force: true }); }
-    if (readAppVersion(staged) !== version || !fs.existsSync(path.join(staged, "dist", "server", "src", "server", "index.js"))) {
+    const required = ["start-server.mjs", "dist/server/src/server/index.js", "dist/server/scripts/start-server.js"];
+    if (readAppVersion(staged) !== version || !required.every((name) => fs.existsSync(path.join(staged, name)))) {
       throw new Error("내려받은 파일의 버전이나 구성이 올바르지 않습니다.");
     }
     this.progress = { version, step: "install" };

@@ -31,10 +31,10 @@ export function createUpdateRouter(database: AppDatabase, updates: SelfUpdateSer
   return router;
 }
 
-// 필수 업데이트가 있으면 업데이트에 필요한 API만 남기고 막는다. 실행 중인 CLI의 훅은 /internal 경로라 끊기지 않는다.
+// 필수 업데이트가 있으면 업데이트와 그에 필요한 본인 확인(지문) API만 남기고 막는다. 비밀번호 확인은 이보다 앞의 /auth 경로다. 실행 중인 CLI의 훅은 /internal 경로라 끊기지 않는다.
 export function createRequiredUpdateGate(updates: Pick<SelfUpdateService, "status">) {
   return (request: Request, response: Response, next: NextFunction): void => {
-    if (/^\/(?:admin\/updates|logs\/client)(?:\/|$)/i.test(request.path) || !updates.status().required) return next();
+    if (/^\/(?:admin\/updates|logs\/client|mobile\/biometric)(?:\/|$)/i.test(request.path) || !updates.status().required) return next();
     response.status(426).json({ error: "필수 업데이트를 설치해야 계속 사용할 수 있습니다.", updateRequired: true });
   };
 }

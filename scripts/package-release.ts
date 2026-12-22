@@ -34,6 +34,7 @@ async function createArchive(target: ReleaseTarget): Promise<void> {
     archive.directory(path.join(rootDir, "skills"), "skills");
     archive.file(path.join(rootDir, "package.json"), { name: "package.json" });
     archive.file(path.join(rootDir, "package-lock.json"), { name: "package-lock.json" });
+    archive.file(path.join(rootDir, "start-server.mjs"), { name: "start-server.mjs" });
     archive.file(path.join(rootDir, "README.md"), { name: "README.md" });
     archive.file(path.join(rootDir, "CHANGELOG.md"), { name: "CHANGELOG.md" });
     archive.file(path.join(rootDir, "SECURITY.md"), { name: "SECURITY.md" });

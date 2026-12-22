@@ -62,7 +62,7 @@ describe("packaging/install-systemd.sh 릴리즈 zip·기동 확인", () => {
     expect(result.stdout).toContain("설치 완료");
     const unit = readFileSync(path.join(root, "web-agent-manager.service.installed"), "utf8");
     expect(unit).toContain(`WorkingDirectory=${root}`);
-    expect(unit).toContain(`${root}/dist/server/scripts/start-server.js`);
+    expect(unit).toContain(`${root}/start-server.mjs`);
     expect(readFileSync(path.join(root, "env/web-agent-manager.env"), "utf8")).toContain("WEB_AGENT_MANAGER_PORT=");
   });
 

@@ -34,19 +34,31 @@ export function writeUpdateResult(rootDir: string, pending: PendingUpdate, error
   fs.writeFileSync(file(rootDir, "result.json"), JSON.stringify({ ...pending, ok: error === null, error, at: new Date().toISOString() }));
 }
 
+// 교체할 항목과, 이전 버전에도 있던 항목인지. 되돌릴 때 새로 생긴 것만 지우는 근거다.
+interface SwapEntry { name: string; existed: boolean }
+
+// 이전 항목을 보관한다. 파일은 복사해 두고 새 파일로 한 번에 덮어, 시작 파일이 없는 순간이 생기지 않게 한다.
+function keepPrevious(target: string, kept: string): void {
+  if (fs.statSync(target).isDirectory()) return fs.renameSync(target, kept);
+  // 복사하다 꺼진 반쪽 파일을 이전 파일로 착각하지 않게 다 복사한 뒤 이름을 바꾼다.
+  fs.copyFileSync(target, `${kept}.partial`);
+  fs.renameSync(`${kept}.partial`, kept);
+}
+
 // 준비된 새 파일을 앱 폴더로 옮기고 이전 파일은 되돌릴 수 있게 보관한다. 도중에 실패하면 옮긴 것을 모두 되돌린다.
 export function swapIn(rootDir: string): void {
   const staged = file(rootDir, "staged");
   const previous = file(rootDir, "previous");
   fs.rmSync(previous, { recursive: true, force: true });
   fs.mkdirSync(previous, { recursive: true });
-  const names = fs.readdirSync(staged).filter((name) => !PROTECTED.has(name));
-  // 새로 생긴 파일도 되돌릴 때 지울 수 있게 목록을 먼저 남긴다.
-  fs.writeFileSync(file(rootDir, "swap.json"), JSON.stringify(names));
+  const entries: SwapEntry[] = fs.readdirSync(staged).filter((name) => !PROTECTED.has(name))
+    .map((name) => ({ name, existed: fs.existsSync(path.join(rootDir, name)) }));
+  fs.writeFileSync(file(rootDir, "swap.json.partial"), JSON.stringify(entries));
+  fs.renameSync(file(rootDir, "swap.json.partial"), file(rootDir, "swap.json"));
   try {
-    for (const name of names) {
+    for (const { name, existed } of entries) {
       const target = path.join(rootDir, name);
-      if (fs.existsSync(target)) fs.renameSync(target, path.join(previous, name));
+      if (existed) keepPrevious(target, path.join(previous, name));
       fs.renameSync(path.join(staged, name), target);
     }
   } catch (error) {
@@ -55,17 +67,24 @@ export function swapIn(rootDir: string): void {
   }
 }
 
-// 보관한 이전 파일로 되돌린다. 교체 도중 꺼졌던 경우에도 다시 부를 수 있다.
+// 보관한 이전 파일로 되돌린다. 교체나 되돌리기가 어느 순간에 끊겼어도 다시 부르면 이어서 끝낸다.
 export function swapBack(rootDir: string): void {
   const previous = file(rootDir, "previous");
   const staged = file(rootDir, "staged");
-  for (const name of readJson<string[]>(file(rootDir, "swap.json")) ?? []) {
+  const discarded = file(rootDir, "discarded");
+  fs.rmSync(discarded, { recursive: true, force: true });
+  fs.mkdirSync(discarded, { recursive: true });
+  for (const { name, existed } of readJson<SwapEntry[]>(file(rootDir, "swap.json")) ?? []) {
     const target = path.join(rootDir, name);
     const old = path.join(previous, name);
-    // 아직 옮기지 않은 항목은 준비 폴더에 그대로 있고 이전 파일도 제자리에 있다.
-    const moved = !fs.existsSync(path.join(staged, name));
-    if (moved) fs.rmSync(target, { recursive: true, force: true });
-    if (fs.existsSync(old)) fs.renameSync(old, target);
+    // 보관본이 없으면 아직 옮기지 않았거나 이미 되돌린 항목이다.
+    if (existed && !fs.existsSync(old)) continue;
+    // 새로 생긴 항목인데 준비 폴더에 남아 있으면 아직 옮기지 않은 것이다.
+    if (!existed && fs.existsSync(path.join(staged, name))) continue;
+    // 폴더는 지우다 끊기면 반쪽이 남으므로 이름만 바꿔 치워 두고, 파일은 이전 파일로 바로 덮는다.
+    const replaceFile = existed && fs.statSync(old).isFile();
+    if (!replaceFile && fs.existsSync(target)) fs.renameSync(target, path.join(discarded, name));
+    if (existed) fs.renameSync(old, target);
   }
   finishSwap(rootDir);
 }
@@ -73,7 +92,7 @@ export function swapBack(rootDir: string): void {
 // 교체가 끝났음을 기록하고 준비 폴더를 치운다. 이전 파일은 다음 업데이트 때까지 남겨 둔다.
 export function finishSwap(rootDir: string): void {
   for (const name of ["swap.json", "pending.json"]) fs.rmSync(file(rootDir, name), { force: true });
-  fs.rmSync(file(rootDir, "staged"), { recursive: true, force: true });
+  for (const name of ["staged", "discarded"]) fs.rmSync(file(rootDir, name), { recursive: true, force: true });
 }
 
 // 지난번 교체가 확인 전에 끊겼는지 알려준다.

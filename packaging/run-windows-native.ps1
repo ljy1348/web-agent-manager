@@ -25,5 +25,5 @@ $env:WEB_AGENT_MANAGER_PUBLIC_URL = $config.publicUrl
 $env:WEB_AGENT_MANAGER_DATA_DIR = $config.dataDir
 Write-Host "web-agent-manager: $($config.publicUrl)"
 Write-Host "이 창을 닫으면 서버가 멈춥니다."
-& node.exe (Join-Path $Root "dist/server/scripts/start-server.js")
+& node.exe (Join-Path $Root "start-server.mjs")
 exit $LASTEXITCODE
