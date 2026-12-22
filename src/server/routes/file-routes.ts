@@ -40,6 +40,17 @@ function fileAccess(request: AuthenticatedRequest): { allowHidden: boolean } {
   return { allowHidden: request.trustedNetwork === true };
 }
 
+// 채팅 첨부를 저장할 때 붙인 `시각_난수_` 접두어를 빼고 사용자가 올린 이름을 돌려준다(#259).
+function attachmentFilename(target: string): string {
+  return path.basename(target).replace(/^\d{13}_[0-9a-f]{8}_(?=.)/, "");
+}
+
+// 화면에 바로 보여주는 응답에도 한글 이름을 표준 형식(filename*)으로 알린다.
+function inlineDisposition(filename: string): string {
+  const encoded = encodeURIComponent(filename).replace(/['()*]/g, (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
+  return `inline; filename="${filename.replace(/[^\x20-\x7e]|["\\%]/g, "_")}"; filename*=UTF-8''${encoded}`;
+}
+
 // 디렉터리 항목을 웹 파일 탐색기용 메타데이터로 변환한다.
 function listDirectory(root: string, relativePath: string, access: { allowHidden: boolean }): Array<Record<string, unknown>> {
   const directory = resolveNonSensitiveProjectPath(root, relativePath, true, access);
@@ -257,7 +268,8 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       next(error);
     }
   });
-  router.get("/projects/:id/files/download", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+  // 주소 끝의 이름은 헤더의 한글 이름을 못 읽는 안드로이드 앱이 저장할 이름으로 쓴다. 서버는 path만 사용한다(#259).
+  router.get(["/projects/:id/files/download", "/projects/:id/files/download/:filename"], requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "");
@@ -274,7 +286,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       if (request.query.inline) {
         assertInlinePreviewAllowed(target);
         // response.download과 동일하게 dotfiles를 허용해야 숨김 첨부 폴더 안의 파일도 열린다.
-        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": `inline; filename="${encodeURIComponent(filename)}"` } });
+        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": inlineDisposition(filename) } });
       } else {
         response.download(target, filename, { dotfiles: "allow" });
       }
@@ -282,7 +294,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       next(error);
     }
   });
-  router.get("/projects/:id/attachments/content", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+  router.get(["/projects/:id/attachments/content", "/projects/:id/attachments/content/:filename"], requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const { chatId, normalized } = parseAttachmentPath(String(request.query.path ?? ""));
@@ -294,17 +306,17 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       response.setHeader("Cache-Control", "private, no-store");
       if (request.query.download === "1") {
         writeAudit(database, request.authUser!.id, "chat.attachment_download", "chat", chatId, { path: normalized });
-        response.download(target, path.basename(target), { dotfiles: "allow" });
+        response.download(target, attachmentFilename(target), { dotfiles: "allow" });
       } else {
         assertInlinePreviewAllowed(target);
-        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": `inline; filename="${encodeURIComponent(path.basename(target))}"` } });
+        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": inlineDisposition(attachmentFilename(target)) } });
       }
     } catch (error) {
       next(error);
     }
   });
   // 현재 채팅의 허용된 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain)만 읽기 전용으로 제공한다.
-  router.get("/projects/:id/chats/:chatId/artifacts/content", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+  router.get(["/projects/:id/chats/:chatId/artifacts/content", "/projects/:id/chats/:chatId/artifacts/content/:filename"], requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const chatId = Number(request.params.chatId);
@@ -322,7 +334,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       response.setHeader("Cross-Origin-Resource-Policy", "same-origin");
       if (canInlineImage) {
         response.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
-        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": `inline; filename="${encodeURIComponent(path.basename(target))}"` } });
+        response.sendFile(target, { dotfiles: "allow", headers: { "Content-Disposition": inlineDisposition(path.basename(target)) } });
       } else {
         response.download(target, path.basename(target), { dotfiles: "allow" });
       }

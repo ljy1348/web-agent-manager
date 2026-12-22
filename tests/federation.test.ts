@@ -12,6 +12,7 @@ import { authenticateFederationAgent, createFederationAgentToken, FederationServ
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { RealtimeHub } from "../src/server/services/realtime";
 import { PushEventJournal } from "../src/server/services/push-event-journal";
+import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { createFederationRouter } from "../src/server/routes/federation-routes";
 import type { Notifier } from "../src/server/services/notifier";
 
@@ -134,6 +135,24 @@ describe("optional WAM federation", () => {
       federation.close(); await close(server); node.database.close(); hub.database.close();
       fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
     }
+  });
+
+  // #259: 예전 버전 노드는 이름이 붙은 다운로드 주소를 모르므로 중계할 때 뗀다.
+  it("다운로드 주소 끝의 파일 이름은 떼고 원격에 전달한다", async () => {
+    const paths: string[] = [];
+    const stub = { request: async (_id: string, path: string) => { paths.push(path); return { status: 200, body: new Uint8Array(), contentType: "text/plain" }; } };
+    const app = express();
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
+    app.use("/api", createFederationRouter({} as never, stub as never));
+    const server = http.createServer(app);
+    const baseUrl = await listen(server);
+    try {
+      const name = encodeURIComponent("보고서.pdf");
+      for (const route of [`/projects/3/files/download/${name}?path=a`, `/projects/3/attachments/content/${name}?path=a&download=1`, `/projects/3/chats/5/artifacts/content/${name}?path=a`, "/projects/3/files/download?path=a", "/projects/3/files/content/src/a.ts?chatId=5"]) {
+        expect((await fetch(`${baseUrl}/api/federation/nodes/n/api${route}`)).status).toBe(200);
+      }
+      expect(paths).toEqual(["/projects/3/files/download?path=a", "/projects/3/attachments/content?path=a&download=1", "/projects/3/chats/5/artifacts/content?path=a", "/projects/3/files/download?path=a", "/projects/3/files/content/src/a.ts?chatId=5"]);
+    } finally { await close(server); }
   });
 
   it("relays terminal events over authenticated WebSockets and stops on token revocation", async () => {

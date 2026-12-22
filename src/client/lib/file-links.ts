@@ -225,9 +225,15 @@ export function projectFileContentUrl(projectId: number, filePath: string, chatI
   return resolveApiUrl(`/projects/${projectId}/files/content/${encodedPath}${chatId ? `?chatId=${chatId}` : ""}`);
 }
 
+// 다운로드 주소 끝에 붙일 실제 파일 이름을 만든다. 안드로이드 앱은 헤더의 한글 이름을 못 읽으면 주소 끝을 이름으로 쓴다(#259).
+export function downloadNameSegment(filePath: string): string {
+  const name = filePath.replaceAll("\\", "/").split("/").pop();
+  return name ? `/${encodeURIComponent(name)}` : "";
+}
+
 // 프로젝트 상대 파일을 현재 채팅 작업공간에서 내려받는 attachment URL로 만든다.
 export function projectFileDownloadUrl(projectId: number, filePath: string, chatId?: number | null): string {
-  return resolveApiUrl(`/projects/${projectId}/files/download?path=${encodeURIComponent(filePath)}${chatId ? `&chatId=${chatId}` : ""}`);
+  return resolveApiUrl(`/projects/${projectId}/files/download${downloadNameSegment(filePath)}?path=${encodeURIComponent(filePath)}${chatId ? `&chatId=${chatId}` : ""}`);
 }
 
 export interface SessionArtifactContext {
@@ -370,5 +376,5 @@ export function findPlainTextSessionArtifacts(text: string, context: SessionArti
 
 // 허용된 세션 전용 외부 산출물을 읽기 전용으로 불러오거나 내려받는 API URL을 만든다.
 export function sessionArtifactUrl(projectId: number, chatId: number, artifactPath: string, download = false): string {
-  return resolveApiUrl(`/projects/${projectId}/chats/${chatId}/artifacts/content?path=${encodeURIComponent(artifactPath)}${download ? "&download=1" : ""}`);
+  return resolveApiUrl(`/projects/${projectId}/chats/${chatId}/artifacts/content${download ? downloadNameSegment(artifactPath) : ""}?path=${encodeURIComponent(artifactPath)}${download ? "&download=1" : ""}`);
 }

@@ -410,7 +410,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
       await route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") });
       return;
     }
-    if (pathname === "/api/projects/1/files/download") {
+    if (pathname.startsWith("/api/projects/1/files/download/")) {
       await route.fulfill({ status: 404, json: { error: "ENOENT: no such file or directory" } });
       return;
     }
@@ -1666,7 +1666,7 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   await expect(page.locator(".file-row")).toHaveCount(rootEntries.length);
   await expect(page.locator(".file-preview strong")).toHaveText("README.md");
   await expect(page.locator(".file-preview-markdown h1")).toHaveText("프로젝트 안내");
-  await expect(page.locator(".file-preview").getByRole("link", { name: "README.md 다운로드" })).toHaveAttribute("href", "/api/projects/1/files/download?path=README.md&chatId=1");
+  await expect(page.locator(".file-preview").getByRole("link", { name: "README.md 다운로드" })).toHaveAttribute("href", "/api/projects/1/files/download/README.md?path=README.md&chatId=1");
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-file-markdown-preview.png", fullPage: true });
   await page.getByRole("button", { name: "전체화면 보기" }).click();

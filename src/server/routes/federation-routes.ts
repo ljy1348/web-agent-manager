@@ -37,7 +37,9 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
   });
   router.all("/federation/nodes/:id/api/*path", requireAdmin, requireNonTemporarySession, (request: Request, response: Response, next: NextFunction) => {
     const marker = `/api/federation/nodes/${request.params.id}/api`;
-    const suffix = request.originalUrl.slice(marker.length);
+    // 다운로드 주소 끝의 파일 이름은 이 서버의 앱만 쓴다. 이름 없는 주소만 아는 예전 버전에도 통하도록 떼고 넘긴다(#259).
+    const suffix = request.originalUrl.slice(marker.length)
+      .replace(/^(\/projects\/\d+\/(?:files\/download|attachments\/content|chats\/\d+\/artifacts\/content))\/[^/?]+(?=\?|$)/, "$1");
     if (!request.originalUrl.startsWith(marker) || !suffix.startsWith("/")) return response.status(400).json({ error: "원격 API 경로가 올바르지 않습니다." });
     const idempotencyKey = request.header("idempotency-key");
     const extraHeaders: Record<string, string> = idempotencyKey ? { "Idempotency-Key": idempotencyKey } : {};

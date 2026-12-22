@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { resolveApiUrl } from "../api";
 import {
+  downloadNameSegment,
   extractFileLine,
   findPlainTextProjectFiles,
   findPlainTextSessionArtifacts,
@@ -49,7 +50,9 @@ export function isImagePath(path: string): boolean {
 
 // 채팅·프로젝트 소속을 검증하는 첨부 전용 API URL을 만든다.
 export function attachmentUrl(projectId: number, path: string, download = false): string {
-  return resolveApiUrl(`/projects/${projectId}/attachments/content?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`);
+  // 저장할 때 붙은 `시각_난수_` 접두어는 내려받을 이름에서 뺀다(#259).
+  const name = downloadNameSegment(path).replace(/^\/\d{13}_[0-9a-f]{8}_(?=.)/, "/");
+  return resolveApiUrl(`/projects/${projectId}/attachments/content${name}?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`);
 }
 
 // 마크다운 링크 목적지에서 공백·괄호 등이 문법으로 오인되지 않도록 경로 세그먼트를 인코딩한다.
@@ -207,8 +210,8 @@ function CopyableCodeBlock({ children }: { children?: React.ReactNode }): React.
 // URL이 현재 프로젝트의 첨부 전용 읽기 API인지 확인한다.
 function isAttachmentUrl(src: string, projectId: number | undefined): boolean {
   if (!projectId) return false;
-  return src.startsWith(resolveApiUrl(`/projects/${projectId}/attachments/content?`))
-    || src.startsWith(`/api/projects/${projectId}/attachments/content?`);
+  const route = `/projects/${projectId}/attachments/content`;
+  return [resolveApiUrl(route), `/api${route}`].some((prefix) => src.startsWith(`${prefix}/`) || src.startsWith(`${prefix}?`));
 }
 
 // React children이 단순 텍스트로만 이뤄졌을 때 문자열을 추출한다.
