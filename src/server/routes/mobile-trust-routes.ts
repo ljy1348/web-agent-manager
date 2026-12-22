@@ -2,13 +2,13 @@ import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { createWebSession, requireAdmin, requireNonTemporarySession, setWebSessionCookie, type AuthenticatedRequest } from "../core/auth";
-import { loginRequestIdentifiers, writeAudit } from "../core/audit";
+import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { LoginRateLimiter, type LoginRateLimitDecision } from "../core/login-rate-limit";
 import type { MobileDeviceTrustService } from "../services/mobile-device-trust";
 
 // 무인증 기기 로그인 제한에 사용할 클라이언트 주소를 고정 길이로 정규화한다.
 function trustClientAddress(request: AuthenticatedRequest): string {
-  return (request.ip || request.socket.remoteAddress || "unknown").slice(0, 128);
+  return loginClientIp(request);
 }
 
 // 차단된 기기 로그인 요청에 재시도 시각과 중복 억제 감사 기록을 남긴다.

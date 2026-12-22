@@ -265,6 +265,13 @@ describe("인증 라우트 보안", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'auth.reauthenticate'").get() as { count: number }).count).toBe(1);
   });
 
+  it("끝 슬래시나 대소문자를 바꿔도 본인 확인을 요구한다", () => {
+    for (const requestPath of ["/projects/1/git/push/", "/projects/1/Git/PUSH", "/federation/nodes/n/API/projects/1/git/push/", "/admin/webhook-settings/"]) {
+      expect(requiresRecentReauthentication("POST", requestPath), requestPath).toBe(true);
+    }
+    expect(requiresRecentReauthentication("POST", "/chats/1/messages/")).toBe(false);
+  });
+
   it("중요 작업 분류는 모든 DELETE와 호스트·자격증명·복구 영향 경로만 선택한다", () => {
     expect(requiresRecentReauthentication("DELETE", "/projects/1")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/providers/codex/update")).toBe(true);
@@ -307,7 +314,8 @@ describe("인증 라우트 보안", () => {
       headers: { "content-type": "application/json", cookie: second.cookie, "x-csrf-token": second.csrfToken },
       body: JSON.stringify({ currentPassword: "incorrect-password", newPassword: "new-correct-password" }),
     });
-    expect(denied.status).toBe(401);
+    // 401이면 화면이 세션 만료로 보고 로그인 화면으로 보낸다(#269).
+    expect(denied.status).toBe(403);
     expect((database.prepare("SELECT COUNT(*) AS count FROM web_sessions").get() as { count: number }).count).toBe(2);
 
     const changed = await fetch(`${baseUrl}/api/auth/password`, {
@@ -334,6 +342,39 @@ describe("인증 라우트 보안", () => {
       body: JSON.stringify({ username: "password-admin", password: "new-correct-password" }),
     })).status).toBe(200);
   });
+
+  it("비밀번호·MFA 재확인 경로를 바꿔 가며 틀려도 합쳐서 5번이면 막는다", async () => {
+    const { database, config } = createTestContext();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('guess-admin', ?, 'admin')").run(await hashPassword("correct-password"));
+    const baseUrl = await serveAuth(database, config);
+    const session = await loginAccount(baseUrl, "guess-admin", "correct-password");
+    const attempt = (route: string, currentPassword: string) => fetch(`${baseUrl}/api/auth/${route}`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: session.cookie, "x-csrf-token": session.csrfToken },
+      body: JSON.stringify({ currentPassword, newPassword: "new-correct-password", code: "000000" }),
+    });
+    const statuses: number[] = [];
+    for (const route of ["password", "mfa/setup", "mfa/disable", "reauth", "password"]) statuses.push((await attempt(route, "wrong-password")).status);
+    expect(statuses).toEqual([403, 403, 403, 403, 403]);
+    expect((await attempt("password", "correct-password")).status).toBe(429);
+    expect((database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'auth.reauthenticate.failed'").get() as { count: number }).count).toBe(5);
+  });
+
+  it("프록시 뒤의 다른 사용자가 실패해도 내 로그인은 막지 않고, 여러 주소의 공격은 계정 전체로 막는다", async () => {
+    const { database, config } = createTestContext();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('proxy-admin', ?, 'admin')").run(await hashPassword("correct-password"));
+    const baseUrl = await serveAuth(database, config);
+    const login = async (ip: string, password: string) => (await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: JSON.stringify({ username: "proxy-admin", password }),
+    })).status;
+    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+    for (let index = 0; index < 5; index += 1) expect(await login("203.0.113.9", "wrong")).toBe(401);
+    expect(await login("203.0.113.9", "correct-password")).toBe(429);
+    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+    for (let index = 0; index < 30; index += 1) expect(await login(`203.0.113.${20 + index}`, "wrong")).toBe(401);
+    // 처음 보는 주소는 막지만, 최근 로그인에 성공한 주소는 계속 쓸 수 있다.
+    expect(await login("203.0.113.99", "correct-password")).toBe(429);
+    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+  }, 30_000);
 
   it("세션 목록은 대량 세션에서도 100개로 제한하고 현재 세션을 빠르게 반환한다", async () => {
     const { database, config } = createTestContext();

@@ -25,14 +25,17 @@ describe("로그인 요청 제한", () => {
     expect(repeated).toMatchObject({ allowed: false, scope: "account", shouldAudit: false });
   });
 
-  it("서로 다른 IP의 실패도 계정 전체 잠금으로 합치고 재시작 뒤 유지한다", () => {
+  it("다른 IP의 실패는 따로 세되, 합계가 계정 전체 한도를 넘으면 처음 보는 IP를 잠그고 재시작 뒤 유지한다", () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-login-limit-"));
     try {
       const database = openDatabase({ dataDir: root } as AppConfig);
-      const configured = options({ accountFailureLimit: 2, ipAttemptLimit: 100 });
+      const configured = options({ accountFailureLimit: 2, accountGlobalFailureLimit: 3, ipAttemptLimit: 100 });
       const first = new LoginRateLimiter(configured, database);
       first.recordFailure("192.0.2.1", "admin", 1_000);
       first.recordFailure("198.51.100.2", "ADMIN", 1_001);
+      expect(first.begin("203.0.113.3", "admin", 1_002).allowed).toBe(true);
+      first.recordFailure("203.0.113.3", "admin", 1_002);
+      expect(first.begin("203.0.113.5", "admin", 1_002, true).allowed).toBe(true);
       expect(first.begin("203.0.113.3", "admin", 1_002)).toMatchObject({ allowed: false, scope: "account", shouldAudit: true });
       const restarted = new LoginRateLimiter(configured, database);
       expect(restarted.begin("203.0.113.4", "admin", 1_003)).toMatchObject({ allowed: false, scope: "account", shouldAudit: false });

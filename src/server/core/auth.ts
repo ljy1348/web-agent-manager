@@ -126,7 +126,9 @@ export function createRecentReauthenticationGuard(database: AppDatabase, windowM
   };
 }
 
-export function requiresRecentReauthentication(method: string, requestPath: string): boolean {
+// 최근 본인 확인이 필요한 작업인지 판정한다. Express는 끝 슬래시와 대소문자를 구분하지 않으므로 같은 기준으로 맞춘 뒤 비교한다(#269).
+export function requiresRecentReauthentication(method: string, rawPath: string): boolean {
+  const requestPath = rawPath.toLowerCase().replace(/(?<=.)\/$/, "");
   const remotePath = requestPath.replace(/^\/federation\/nodes\/[^/]+\/api(?=\/)/, "");
   if (remotePath !== requestPath) return requiresRecentReauthentication(method, remotePath);
   if (method === "GET" && /^\/admin\/full-backups\/[^/]+\/download$/.test(requestPath)) return true;

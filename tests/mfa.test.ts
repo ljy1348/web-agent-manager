@@ -73,7 +73,7 @@ describe("TOTP MFA", () => {
     const authHeaders = { cookie: initialCookie, "x-csrf-token": initialBody.csrfToken };
 
     const wrongSetup = await post(baseUrl, "/mfa/setup", { currentPassword: "wrong-password" }, authHeaders);
-    expect(wrongSetup.status).toBe(401);
+    expect(wrongSetup.status).toBe(403);
     const setupResponse = await post(baseUrl, "/mfa/setup", { currentPassword: "correct-password" }, authHeaders);
     const setup = await setupResponse.json() as { secret: string; otpauthUri: string };
     expect(setupResponse.status).toBe(200);
@@ -120,5 +120,20 @@ describe("TOTP MFA", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM user_mfa").get() as { count: number }).count).toBe(0);
     expect((database.prepare("SELECT COUNT(*) AS count FROM user_mfa_recovery_codes").get() as { count: number }).count).toBe(0);
     expect((await post(baseUrl, "/login", { username: "mfa-admin", password: "correct-password" })).status).toBe(200);
+  });
+
+  it("맞는 비밀번호로 MFA 등록을 번갈아 호출해도 인증 코드 실패 횟수는 되돌아가지 않는다(#269)", async () => {
+    const { database, config } = context();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("mfa-guess", await hashPassword("correct-password"));
+    const baseUrl = await serve(database, config);
+    const login = await post(baseUrl, "/login", { username: "mfa-guess", password: "correct-password" });
+    const headers = { cookie: login.headers.get("set-cookie")?.split(";")[0] ?? "", "x-csrf-token": (await login.json() as { csrfToken: string }).csrfToken };
+    const setup = await (await post(baseUrl, "/mfa/setup", { currentPassword: "correct-password" }, headers)).json() as { secret: string };
+    expect((await post(baseUrl, "/mfa/confirm", { code: totpCode(setup.secret).code }, headers)).status).toBe(200);
+    for (let index = 0; index < 5; index += 1) {
+      expect((await post(baseUrl, "/mfa/disable", { currentPassword: "correct-password", code: "wrong-code" }, headers)).status).toBe(403);
+      if (index < 4) expect((await post(baseUrl, "/mfa/setup", { currentPassword: "correct-password" }, headers)).status).not.toBe(200);
+    }
+    expect((await post(baseUrl, "/mfa/disable", { currentPassword: "correct-password", code: "wrong-code" }, headers)).status).toBe(429);
   });
 });
