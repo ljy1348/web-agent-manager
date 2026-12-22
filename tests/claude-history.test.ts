@@ -61,6 +61,18 @@ describe("Claude 세션 기록 파싱", () => {
     expect(adapter.evaluateHistorySync({ session, last: progress, newMessages: [progress], isTurnEnd: false })).toEqual({ markBusy: true, clearBusy: false, notifyCompletion: false });
   });
 
+  it("새 모델도 CLI가 표시용으로 남긴 진행 설명은 보여주고, 표시가 없는 thinking은 숨긴다", () => {
+    const file = writeFixture();
+    const thinking = (uuid: string, text: string, extra: Record<string, unknown>) => ({ uuid, type: "assistant", ...extra, message: { model: "claude-opus-5-6", stop_reason: "tool_use", content: [{ type: "thinking", thinking: text, signature: "opaque" }] } });
+    fs.appendFileSync(file, `\n${[
+      thinking("shown", "원인을 찾아 수정하겠습니다.", { thinkingDisplay: "updates" }),
+      thinking("blank", "", { thinkingDisplay: "updates" }),
+      thinking("hidden", "표시용이 아닌 글", {}),
+    ].map((record) => JSON.stringify(record)).join("\n")}`);
+    const messages = new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages;
+    expect(messages.at(-1)).toMatchObject({ id: "shown", kind: "progress_update", content: "원인을 찾아 수정하겠습니다." });
+  });
+
   it("Opus 5.5 진행 설명과 도구가 한 레코드에 있으면 순서를 유지하고 본문을 숨기지 않는다", () => {
     const file = writeFixture();
     fs.appendFileSync(file, `\n${JSON.stringify({ uuid: "combined", type: "assistant", message: { model: "claude-opus-5-5", stop_reason: "tool_use", content: [

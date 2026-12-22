@@ -82,12 +82,13 @@ function parseClaudeTokenUsage(value: unknown): HistoryTokenUsage | undefined {
   return { inputTokens, cachedInputTokens: 0, cacheCreationInputTokens, cacheReadInputTokens, outputTokens, reasoningOutputTokens: 0, totalTokens };
 }
 
-// Opus 5.5는 도구 사이의 공개 진행 설명을 thinking 블록에 반환한다. 이 모델의 thinking 문자열은
+// Opus 5.5부터 도구 사이의 공개 진행 설명(터미널의 "· summary" 줄)을 thinking 블록에 반환한다. 이 문자열은
 // 표시용 요약이며 내부 추론은 signature에 담긴다. CLI가 이미 기록한 표시 문자열만 보존한다.
 // https://platform.claude.com/docs/en/models/opus-5-5/migration-guide
-// 다른 모델의 thinking 처리와 공통 파서(Codex·Grok)는 기존대로 유지한다.
-function extractClaudeContent(value: unknown, model: unknown): string {
-  if (model !== "claude-opus-5-5" || !Array.isArray(value)) return extractContent(value);
+// 모델 이름으로만 고르면 새 모델마다 빠지므로(#256: Opus 5.6) CLI가 남기는 표시 방식(thinkingDisplay)을 기준으로 본다.
+// 모델 이름은 그 필드가 없던 이전 기록용이다. 다른 thinking 처리와 공통 파서(Codex·Grok)는 기존대로 유지한다.
+function extractClaudeContent(value: unknown, model: unknown, thinkingDisplay: unknown): string {
+  if ((thinkingDisplay !== "updates" && model !== "claude-opus-5-5") || !Array.isArray(value)) return extractContent(value);
   return extractContent(value.map((item) => {
     if (!item || typeof item !== "object") return item;
     const block = item as Record<string, unknown>;
@@ -132,7 +133,7 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   if (!['user', 'assistant', 'system'].includes(type)) return null;
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : {};
   const rawContent = message.content ?? record.content;
-  const content = type === "assistant" ? extractClaudeContent(rawContent, message.model)
+  const content = type === "assistant" ? extractClaudeContent(rawContent, message.model, record.thinkingDisplay)
     : type === "user" && !isToolResultOnly(rawContent) ? unwrapPastedContent(extractContent(rawContent)) : extractContent(rawContent);
   if (!content) return null;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
