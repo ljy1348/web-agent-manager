@@ -303,4 +303,24 @@ describe("파일 교체와 되돌리기", () => {
     }
     expect(points).toBeGreaterThan(10);
   }, 60_000);
+
+  it("설치 스크립트용 --restore-only는 되돌리기만 하고, 서버 파일이 아예 없으면 이유를 알려 준다", () => {
+    const root = tempDir();
+    const run = (...args: string[]) => spawnSync(process.execPath, [path.join(root, "start-server.mjs"), ...args], { encoding: "utf8" });
+    put(root, { "start-server.mjs": fs.readFileSync(path.join(__dirname, "../start-server.mjs"), "utf8") });
+    expect(run("--restore-only").status).toBe(0);
+    expect(run()).toMatchObject({ status: 1, stderr: expect.stringContaining("서버 파일이 없습니다") });
+    put(root, { ".update/previous/dist/server/scripts/start-server.js": "process.stdout.write('old')" });
+    expect(run("--restore-only")).toMatchObject({ status: 0, stdout: "" });
+    expect(run().stdout).toBe("old");
+  });
+
+  // 시작 스크립트가 dist를 먼저 검사하면 복구할 기회 없이 멈춘다.
+  it("시작 스크립트는 dist를 검사하지 않고 고정 시작 파일을 부른다", () => {
+    for (const name of ["run.sh", "run-windows-native.ps1"]) {
+      const script = fs.readFileSync(path.join(__dirname, "../packaging", name), "utf8");
+      expect(script).toContain("start-server.mjs");
+      expect(script.split("\n").filter((line) => !line.trim().startsWith("#")).join("\n")).not.toContain("dist/");
+    }
+  });
 });

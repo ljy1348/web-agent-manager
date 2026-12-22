@@ -7,7 +7,7 @@ $Root = if (Test-Path (Join-Path $PSScriptRoot "package.json")) { $PSScriptRoot 
 Set-Location $Root
 $ConfigPath = Join-Path $Root "windows-node.json"
 if (-not (Test-Path $ConfigPath)) { throw "설정 파일이 없습니다. 먼저 setup-windows-native.cmd를 실행하세요." }
-if (-not (Test-Path (Join-Path $Root "dist/server/src/server/index.js"))) { throw "서버 파일이 없습니다. setup-windows-native.cmd로 다시 설치하세요." }
+# dist는 업데이트 도중 꺼지면 잠시 없을 수 있다. 여기서 검사하지 않고 start-server.mjs가 되돌린 뒤 확인한다(#118).
 if (-not (Get-Command node.exe -ErrorAction SilentlyContinue)) { throw "Node.js를 찾을 수 없습니다. setup-windows-native.cmd로 다시 설치하세요." }
 $config = Get-Content $ConfigPath -Raw | ConvertFrom-Json
 
