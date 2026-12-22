@@ -2,10 +2,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
-import { upsertTokenEvent } from "./provider";
+import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import { canonicalPath, isInsideRoot, stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./codex-rate-limits";
@@ -187,7 +187,7 @@ function parseCodexTokenUsage(record: Record<string, unknown>): HistoryTokenUsag
 }
 
 
-interface CodexHistoryState {
+interface CodexHistoryState extends BackgroundTaskState {
   sessionId: string;
   cwd: string;
   createdAt: string;
@@ -236,6 +236,13 @@ function applyCodexHistoryRecord(
     const payload = record.payload as Record<string, unknown>;
     const payloadType = payload.type;
     if (typeof payload.turn_id === "string" && payload.turn_id) state.currentTurnId = payload.turn_id;
+    // 부모가 답변을 끝낸 뒤에도 자식은 계속 돌 수 있고, 끝나면 부모 기록에 완료 항목이 남는다(#267).
+    const item = payloadType === "item_completed" && payload.item && typeof payload.item === "object" ? payload.item as Record<string, unknown> : null;
+    if (item?.type === "SubAgentActivity") {
+      const at = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+      if (item.kind === "started" || item.kind === "interacted") startBackgroundTask(state, item.agent_thread_id, "agent", at);
+      else endBackgroundTask(state, item.agent_thread_id, at);
+    }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
       state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
     }
@@ -547,6 +554,8 @@ function parseCodexHistory(file: string): HistorySession | null {
     messages: [],
     tokenEvents: [],
     lastCumulativeTokens: null,
+    backgroundTasks: [],
+    backgroundEndedAt: null,
   };
   for (const entry of entries) {
     try {
@@ -574,6 +583,8 @@ function parseCodexHistory(file: string): HistorySession | null {
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
+    backgroundTasks: state.backgroundTasks,
+    backgroundEndedAt: state.backgroundEndedAt,
   };
 }
 
@@ -589,6 +600,8 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
     lastCumulativeTokens: previous.lastCumulativeTokens ?? lastCodexCumulative(previous.tokenEvents),
+    backgroundTasks: previous.backgroundTasks ?? [],
+    backgroundEndedAt: previous.backgroundEndedAt ?? null,
   };
   try {
     for (const line of lines) applyCodexHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
@@ -607,6 +620,8 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
+    backgroundTasks: state.backgroundTasks,
+    backgroundEndedAt: state.backgroundEndedAt,
   };
 }
 

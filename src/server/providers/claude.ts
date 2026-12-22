@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { upsertTokenEvent } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
 import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
@@ -180,7 +180,7 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   };
 }
 
-interface ClaudeHistoryState {
+interface ClaudeHistoryState extends BackgroundTaskState {
   sessionId: string;
   cwd: string;
   model: string | null;
@@ -189,11 +189,35 @@ interface ClaudeHistoryState {
   tokenEvents: HistoryTokenEvent[];
 }
 
+// 뒤에서 도는 명령·서브 에이전트의 시작과 종료 기록을 짝지어 남은 작업을 추린다. 도구 출력 본문에 같은 태그가 섞일 수
+// 있어, CLI가 직접 남긴 필드와 태그로 시작하는 기록만 본다.
+function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<string, unknown>): void {
+  const at = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+  const result = record.toolUseResult && typeof record.toolUseResult === "object" ? record.toolUseResult as Record<string, unknown> : null;
+  if (result) {
+    startBackgroundTask(state, result.backgroundTaskId, "command", at);
+    if (result.isAsync === true) startBackgroundTask(state, result.agentId, "agent", at);
+    // TaskStop으로 멈춘 작업은 종료 알림 없이 도구 결과만 남는다.
+    endBackgroundTask(state, result.task_id, at);
+  }
+  const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : null;
+  const text = typeof record.content === "string" ? record.content : typeof message?.content === "string" ? message.content : "";
+  if (record.type === "system" && record.subtype === "local_command") {
+    // `/code-review`처럼 사용자가 직접 띄운 백그라운드 스킬은 도구 결과 대신 이 태그로만 시작을 남긴다.
+    const launch = text.match(/<forked-skill-launch>(\{.*?\})<\/forked-skill-launch>/s);
+    if (launch) startBackgroundTask(state, (JSON.parse(launch[1]) as { agentId?: unknown }).agentId, "agent", at);
+  }
+  if ((record.type === "queue-operation" || record.type === "user") && isTaskNotification(text) && text.includes("<status>")) {
+    for (const match of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) endBackgroundTask(state, match[1], at);
+  }
+}
+
 // CLI가 API 호출 없이 만든 가짜 assistant 메시지의 모델 값. 세션·토큰 모델로 쓰지 않는다(#134).
 const SYNTHETIC_MODEL = "<synthetic>";
 
 // Claude JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyClaudeHistoryRecord(state: ClaudeHistoryState, record: Record<string, unknown>, line: string): void {
+  applyClaudeBackgroundRecord(state, record);
   state.sessionId = String(record.sessionId ?? state.sessionId);
   state.cwd = stripWindowsVerbatimPrefix(String(record.cwd ?? state.cwd));
   const messageObject = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : null;
@@ -277,6 +301,8 @@ function parseClaudeHistory(file: string): HistorySession | null {
     aiTitle: null,
     messages: [],
     tokenEvents: [],
+    backgroundTasks: [],
+    backgroundEndedAt: null,
   };
   for (const line of lines) {
     try {
@@ -306,6 +332,8 @@ function parseClaudeHistory(file: string): HistorySession | null {
     model: state.model,
     displayTitle,
     tokenEvents: state.tokenEvents,
+    backgroundTasks: state.backgroundTasks,
+    backgroundEndedAt: state.backgroundEndedAt,
   };
 }
 
@@ -318,6 +346,8 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     aiTitle: null,
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
+    backgroundTasks: previous.backgroundTasks ?? [],
+    backgroundEndedAt: previous.backgroundEndedAt ?? null,
   };
   try {
     for (const line of lines) applyClaudeHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
@@ -334,6 +364,8 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     model: state.model,
     displayTitle: renamedTitle ?? state.aiTitle ?? previous.displayTitle ?? null,
     tokenEvents: state.tokenEvents,
+    backgroundTasks: state.backgroundTasks,
+    backgroundEndedAt: state.backgroundEndedAt,
   };
 }
 

@@ -202,6 +202,36 @@ describe("NativeSubagentService", () => {
     expect(service.readDetail(chat, "codex:child-escape")?.messages).toEqual([]);
   });
 
+  it("Codex 연결 값이 계속 open이어도 자식 기록의 마지막 턴으로 작업 중과 완료를 가른다", () => {
+    const root = makeTempDir("wam-native-codex-open-");
+    const codexHome = path.join(root, ".codex");
+    const sessDir = path.join(codexHome, "sessions");
+    fs.mkdirSync(sessDir, { recursive: true });
+    const parentFile = path.join(sessDir, "rollout-parent.jsonl");
+    const childFile = path.join(sessDir, "rollout-child.jsonl");
+    fs.writeFileSync(parentFile, "");
+    const stateDb = new Database(path.join(codexHome, "state_5.sqlite"));
+    stateDb.exec(`
+      CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, agent_nickname TEXT, agent_role TEXT, agent_path TEXT);
+      CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL);
+    `);
+    stateDb.prepare("INSERT INTO threads VALUES ('child-1', ?, 1797750000, 1797750060, '{}', '테스트 실행', null, null, null)").run(childFile);
+    stateDb.prepare("INSERT INTO thread_spawn_edges VALUES ('codex-parent', 'child-1', 'open')").run();
+    stateDb.close();
+    // 실제 기록처럼 자식은 부모 턴을 이어받아 중단 기록 하나를 남긴 뒤 자기 턴을 시작한다.
+    const statusOf = (events: string[], idleMinutes = 0, chat: Partial<ChatRecord> = {}) => {
+      fs.writeFileSync(childFile, events.map((type) => JSON.stringify({ type: "event_msg", payload: { type } })).join("\n"));
+      const at = new Date(Date.now() - idleMinutes * 60_000);
+      fs.utimesSync(childFile, at, at);
+      return new NativeSubagentService(createAdapters(), { homeDir: root }).listForChat(makeChat({ provider: "codex", provider_session_id: "codex-parent", history_file: parentFile, busy: 0, ...chat })).subagents[0].status;
+    };
+    expect(statusOf(["task_started", "turn_aborted", "task_started"], 5)).toBe("working");
+    expect(statusOf(["task_started", "task_complete"])).toBe("completed");
+    expect(statusOf(["task_started", "turn_aborted"])).toBe("stopped");
+    expect(statusOf(["task_started"], 16)).toBe("stopped");
+    expect(statusOf(["task_started"], 0, { status: "stopped" })).toBe("stopped");
+  });
+
   it("Antigravity INVOKE_SUBAGENT와 Swarm(members/plan/board)을 함께 수집한다", () => {
     const root = makeTempDir("wam-native-agy-");
     const appDataDir = path.join(root, ".gemini", "antigravity-cli");

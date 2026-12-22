@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import type { ProviderAdapter, HistorySession } from "../providers/provider";
+import type { HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
@@ -99,7 +99,14 @@ interface HeldCompletion {
   delegationIds: string[];
   // 앱 푸시 본문에 보여줄 마지막 응답 앞부분.
   excerpt: string;
+  // 뒤에서 도는 작업 때문에 미룬 알림인지. 한도를 넘겨 보낼 때 아직 도는 작업이 있다고 알린다.
+  background: boolean;
 }
+
+// 뒤에서 도는 작업을 기다려 완료 알림을 미루는 한도. 개발 서버처럼 끝나지 않는 명령이 알림을 영영 막지 않게 한다.
+const BACKGROUND_HOLD_MS: Record<HistoryBackgroundTask["kind"], number> = { command: 15 * 60_000, agent: 60 * 60_000 };
+// 작업이 끝나면 CLI가 결과를 받아 새 턴을 시작한다. 그 사이의 짧은 틈에 완료 알림이 나가지 않게 기다리는 시간.
+const BACKGROUND_FOLLOW_UP_MS = 10_000;
 
 const PUSH_EXCERPT_LENGTH = 120;
 // 응답 본문이 아닌 중간 기록(도구 호출·결과, 진행 설명 등)은 알림 미리보기에서 뺀다.
@@ -144,6 +151,8 @@ export class HistorySynchronizer {
   private readonly lastSeenTurnEnd = new Map<number, string>();
   // 부모 턴은 끝났지만 위임이 남아 아직 보내지 않은 완료 알림.
   private readonly heldCompletions = new Map<number, HeldCompletion>();
+  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#266·#267).
+  private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null }>();
   // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수". 사이드카 갱신이 실제 토큰 추가인지 가린다.
   private readonly lastTokenUsageCount = new Map<string, number>();
   private activeTimer?: NodeJS.Timeout;
@@ -592,6 +601,7 @@ export class HistorySynchronizer {
     if (adapter.id === "claude" && decision.notifyCompletion) {
       this.approvals.closeCompletedClaudeApprovals(chatId, "Claude 응답이 완료되어 자동으로 정리되었습니다.");
     }
+    this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null });
     const completionEdge = decision.notifyCompletion && (!session.turnEndedAt || isTurnEndEdge);
     if (completionEdge) {
       this.considerCompletionNotification(chatId, session, last, notifyCompletion, chatState?.origin ?? "user");
@@ -600,7 +610,28 @@ export class HistorySynchronizer {
     }
   }
 
-  // 위임 채팅은 알림을 생략하고, 부모는 미완료 위임이 있으면 완료 알림을 보류한다.
+  // 채팅이 켜져 있고 한도를 넘지 않은, 뒤에서 도는 작업만 돌려준다. CLI가 꺼지면 작업도 함께 사라진다.
+  private activeBackgroundTasks(chatId: number): HistoryBackgroundTask[] {
+    const background = this.backgroundByChat.get(chatId);
+    if (!background?.tasks.length) return [];
+    const chat = this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string } | undefined;
+    if (chat?.status !== "running") return [];
+    // 종료 기록을 남기지 않고 사라진 작업은 공급자가 알려주는 실시간 값으로 걸러낸다.
+    if (background.adapter.hasRunningBackgroundWork?.(background.file) === false) return [];
+    return background.tasks.filter((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS[task.kind]);
+  }
+
+  // 화면 표시용으로 채팅별 백그라운드 명령 수를 센다. 서브 에이전트는 따로 세는 곳이 있어 뺀다.
+  backgroundCommandCounts(): Record<number, number> {
+    const counts: Record<number, number> = {};
+    for (const chatId of this.backgroundByChat.keys()) {
+      const count = this.activeBackgroundTasks(chatId).filter((task) => task.kind === "command").length;
+      if (count) counts[chatId] = count;
+    }
+    return counts;
+  }
+
+  // 위임 채팅은 알림을 생략하고, 부모는 미완료 위임이나 뒤에서 도는 작업이 있으면 완료 알림을 보류한다.
   private considerCompletionNotification(
     chatId: number,
     session: HistorySession,
@@ -618,11 +649,12 @@ export class HistorySynchronizer {
       cwd: session.cwd,
       delegationIds: [],
       excerpt: completionExcerpt(session.messages),
+      background: this.activeBackgroundTasks(chatId).length > 0,
     };
     const open = listOpenSourceDelegations(this.database, chatId);
     const turnAt = session.turnEndedAt ?? last?.createdAt ?? session.updatedAt;
     const relevant = notifyCompletion ? open : open.filter((row) => delegationBelongsToTurn(row.created_at, turnAt));
-    if (relevant.length) {
+    if (relevant.length || held.background) {
       held.delegationIds = relevant.map((row) => row.id);
       this.heldCompletions.set(chatId, held);
       return;
@@ -632,12 +664,15 @@ export class HistorySynchronizer {
     this.emitCompletion(held);
   }
 
-  // 보류해 둔 부모 완료 알림을, 위임이 모두 끝나고 부모도 한가할 때 한 번 보낸다.
+  // 보류해 둔 부모 완료 알림을, 위임과 뒤에서 돌던 작업이 모두 끝나고 부모도 한가할 때 한 번 보낸다.
   private flushHeldCompletions(): void {
     for (const [chatId, held] of [...this.heldCompletions]) {
       if (listOpenSourceDelegations(this.database, chatId).length) continue;
       const parent = this.database.prepare("SELECT busy FROM chats WHERE id = ?").get(chatId) as { busy: number } | undefined;
       if (parent?.busy === 1) continue;
+      if (this.activeBackgroundTasks(chatId).length) continue;
+      const background = this.backgroundByChat.get(chatId);
+      if (held.background && background?.endedAt && Date.now() - Date.parse(background.endedAt) < BACKGROUND_FOLLOW_UP_MS) continue;
       this.heldCompletions.delete(chatId);
       this.emitCompletion(held, this.failureSummary(held.delegationIds));
     }
@@ -664,6 +699,8 @@ export class HistorySynchronizer {
     if (summary && summary.failed > 0) {
       lines.push(`위임 작업 ${summary.total}건 중 ${summary.failed}건이 실패했습니다.`);
     }
+    const running = held.background ? this.backgroundByChat.get(held.chatId)?.tasks.length ?? 0 : 0;
+    if (running) lines.push(`뒤에서 ${running}개 작업이 계속 돌고 있습니다.`);
     lines.push(`${this.config.publicUrl}/?chat=${held.chatId}`);
     // 사용자가 바꾼 채팅 제목이 있으면 그것을 쓴다.
     const chatTitle = (this.database.prepare("SELECT title FROM chats WHERE id = ?").get(held.chatId) as { title: string | null } | undefined)?.title || held.title;

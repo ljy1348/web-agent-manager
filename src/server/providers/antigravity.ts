@@ -3,8 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import type { ApprovalHint, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { upsertTokenEvent } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
@@ -213,6 +213,27 @@ function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefine
   return null;
 }
 
+// 뒤에서 도는 명령·서브 에이전트의 시작과 종료를 짝지어 남은 작업을 추린다(#267).
+function backgroundWork(records: TranscriptRecord[]): BackgroundTaskState {
+  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
+  for (const record of records) {
+    const content = extractContent(record.content);
+    const at = recordTime(record) ?? new Date().toISOString();
+    if (record.type === "GENERIC" && record.status === "RUNNING") {
+      startBackgroundTask(state, content.match(/^Tool is running as a background task with task id: (\S+)/m)?.[1], "command", at);
+    } else if ((record.type === "INVOKE_SUBAGENT" || record.type === "GENERIC") && content.includes("Created the following subagent")) {
+      for (const match of content.matchAll(/"conversationId"\s*:\s*"([^"]+)"/g)) startBackgroundTask(state, match[1], "agent", at);
+    } else if (record.type === "SYSTEM_MESSAGE") {
+      const finished = content.match(/content=Task id "([^"]+)" (?!is still)/)?.[1];
+      if (finished) endBackgroundTask(state, finished, at);
+      // 서브 에이전트가 보낸 메시지는 작업 번호 없이 그 대화 ID만 보낸 사람으로 남는다.
+      endBackgroundTask(state, content.match(/\[Message\][^\n]*? sender=([^\s/]+) /)?.[1], at);
+      if (content.includes("subagents and background tasks have been stopped")) for (const task of state.backgroundTasks) endBackgroundTask(state, task.id, at);
+    }
+  }
+  return state;
+}
+
 // transcript 레코드 하나를 공통 메시지로 바꾼다.
 function transcriptMessage(record: TranscriptRecord, index: number): HistoryMessage | null {
   const type = String(record.type ?? "");
@@ -309,6 +330,7 @@ function parseTranscript(file: string): HistorySession | null {
     messages,
     model,
     turnEndedAt: turnEndedAt(records, summary),
+    ...backgroundWork(records),
     tokenEvents,
     displayTitle: summary.title || null,
   };
@@ -479,6 +501,12 @@ export class AntigravityAdapter implements ProviderAdapter {
   // transcript.jsonl만 대화 기록으로 받는다. 같은 폴더의 transcript_full.jsonl은 잘린 글을 채울 때만 읽는다.
   parseHistoryFile(file: string): HistorySession | null {
     return parseTranscript(file);
+  }
+
+  // 서브 에이전트나 백그라운드 명령이 남아 있으면 요약 DB의 not_fully_idle이 1이다(실측).
+  hasRunningBackgroundWork(file: string): boolean | null {
+    const location = transcriptLocation(file);
+    return location ? readSummaries(location.appDataDir).get(location.conversationId)?.notFullyIdle ?? null : null;
   }
 
   // 대화 transcript가 아닌 JSONL(brain 아래 작업 산출물 등), 다른 대화가 띄운 하위 에이전트 대화, 사람 입력이 없는

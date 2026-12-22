@@ -40,9 +40,14 @@ const CACHE_TTL_MS = 2_500;
 const MAX_BOARD_MESSAGES = 80;
 const MAX_SUBAGENT_MESSAGES = 300;
 const RECENT_WORKING_WINDOW_MS = 2 * 60 * 1000;
-// 끝나지 않은 Claude 기록을 작업 중으로 볼 한도. 명령 하나가 최대 10분까지 기록 없이 돌 수 있어 그보다 길게 둔다.
-const CLAUDE_UNFINISHED_WINDOW_MS = 15 * 60 * 1000;
-const CLAUDE_TAIL_BYTES = 256 * 1024;
+// 끝나지 않은 기록을 작업 중으로 볼 한도. 명령 하나가 최대 10분까지 기록 없이 돌 수 있어 그보다 길게 둔다.
+const UNFINISHED_WINDOW_MS = 15 * 60 * 1000;
+const TAIL_BYTES = 256 * 1024;
+
+// 부모 CLI가 켜져 있는지 확인한다. 뒤에서 도는 작업은 부모가 쉬는 동안에도 계속되므로 busy만으로 판정하지 않는다(#265).
+function isChatAlive(chat: ChatRecord): boolean {
+  return chat.busy === 1 || chat.status === "running";
+}
 
 function readJsonFile<T>(file: string): T | null {
   try {
@@ -171,30 +176,43 @@ function sortResolved(items: ResolvedNativeSubagent[]): ResolvedNativeSubagent[]
   });
 }
 
-// Claude 기록의 마지막 대화가 도구 호출 없는 답변이면 끝난 것으로 본다. 긴 기록을 매번 다 읽지 않게 끝부분만 본다.
-function claudeTranscriptEnded(file: string): boolean {
+// 긴 기록을 매번 다 읽지 않게 끝부분의 JSON 레코드만 최신순으로 돌려준다.
+function readTailRecords(file: string): Array<Record<string, unknown>> {
   let fd: number | undefined;
   try {
     fd = fs.openSync(file, "r");
     const size = fs.fstatSync(fd).size;
-    const buffer = Buffer.alloc(Math.min(size, CLAUDE_TAIL_BYTES));
+    const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
     fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
-    for (const line of buffer.toString("utf8").split("\n").reverse()) {
-      let record: { type?: string; message?: { stop_reason?: string | null; content?: unknown } };
+    return buffer.toString("utf8").split("\n").reverse().flatMap((line) => {
       // 잘린 첫 줄과 쓰는 중인 마지막 줄은 파싱되지 않으므로 건너뛴다.
-      try { record = JSON.parse(line) as typeof record; } catch { continue; }
-      if (record?.type === "user") return false;
-      if (record?.type !== "assistant") continue;
-      const content = record.message?.content;
-      const callsTool = Array.isArray(content) && content.some((block) => (block as { type?: string } | null)?.type === "tool_use");
-      return !callsTool && !!record.message?.stop_reason && record.message.stop_reason !== "tool_use";
-    }
-    return false;
+      try { return [JSON.parse(line) as Record<string, unknown>]; } catch { return []; }
+    });
   } catch {
-    return false;
+    return [];
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
+}
+
+// Claude 기록의 마지막 대화가 도구 호출 없는 답변이면 끝난 것으로 본다.
+function claudeTranscriptEnded(file: string): boolean {
+  const last = readTailRecords(file).find((record) => record.type === "user" || record.type === "assistant");
+  if (last?.type !== "assistant") return false;
+  const message = last.message as { stop_reason?: string | null; content?: unknown } | undefined;
+  const callsTool = Array.isArray(message?.content) && message.content.some((block) => (block as { type?: string } | null)?.type === "tool_use");
+  return !callsTool && !!message?.stop_reason && message.stop_reason !== "tool_use";
+}
+
+// Codex 자식 기록의 마지막 턴이 끝났으면 완료로, 시작만 남았으면 작업 중으로 본다. 턴 기록이 끝부분에 없으면 null이다.
+function codexRolloutStatus(chat: ChatRecord, file: string): NativeSubagentStatus | null {
+  const event = readTailRecords(file).map((record) => record.type === "event_msg" ? (record.payload as { type?: string } | undefined)?.type : undefined)
+    .find((type) => type === "task_started" || type === "task_complete" || type === "turn_aborted");
+  if (event === "task_complete") return "completed";
+  if (event === "turn_aborted") return "stopped";
+  if (!isChatAlive(chat) || Date.now() - statIso(file).mtimeMs >= UNFINISHED_WINDOW_MS) return event ? "stopped" : null;
+  // 자식은 긴 작업 중이라 시작 기록이 끝부분 밖으로 밀렸을 수도 있다.
+  return "working";
 }
 
 // Claude Code 네이티브 서브에이전트: <sessionDir>/<sessionId>/subagents/agent-<id>.jsonl (+ .meta.json)
@@ -236,8 +254,7 @@ function collectClaudeSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
     let status: NativeSubagentStatus;
     if (meta?.finished === true) status = "completed";
     else if (meta?.finished === false) status = "working";
-    // 백그라운드 작업은 부모 채팅이 쉬는 동안에도 계속되므로 부모의 busy로 판정하지 않는다(#265).
-    else if ((chat.busy === 1 || chat.status === "running") && now - stat.mtimeMs < CLAUDE_UNFINISHED_WINDOW_MS && !claudeTranscriptEnded(file)) status = "working";
+    else if (isChatAlive(chat) && now - stat.mtimeMs < UNFINISHED_WINDOW_MS && !claudeTranscriptEnded(file)) status = "working";
     else status = "completed";
 
     const role = meta?.agentType?.trim() || null;
@@ -366,7 +383,8 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
             || (nickname && agentPath ? `${nickname} (${path.posix.basename(agentPath)})` : null)
             || role
             || `Codex 에이전트 ${childId.slice(0, 8)}`;
-          const status = mapGenericStatus(row.edge_status, "completed");
+          // edge_status는 자식이 도는 중에도 끝난 뒤에도 `open`이라(실측) 자식 기록의 마지막 턴을 먼저 본다(#268).
+          const status = (rolloutFile && codexRolloutStatus(chat, rolloutFile)) || mapGenericStatus(row.edge_status, "completed");
           const stat = rolloutFile ? statIso(rolloutFile) : { birthtime: null, mtime: null, mtimeMs: 0 };
           results.set(childId, {
             summary: {
@@ -415,7 +433,7 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
         const stat = statIso(candidate);
         const role = (typeof first.payload.agent_role === "string" && first.payload.agent_role.trim()) || spawn.role || spawn.nickname;
         const title = spawn.nickname || role || `Codex 에이전트 ${childId.slice(0, 8)}`;
-        const status: NativeSubagentStatus = chat.busy === 1 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS ? "working" : "completed";
+        const status = codexRolloutStatus(chat, candidate) ?? "completed";
         results.set(childId, {
           summary: {
             id: `codex:${childId}`,
@@ -784,7 +802,7 @@ function collectAntigravitySubagents(chat: ChatRecord): { resolved: ResolvedNati
     const transcriptFile = safeInsideRoot(invokeMeta.logPath ?? defaultCandidate, loc.brainRoot)
       ?? safeInsideRoot(defaultCandidate, loc.brainRoot);
     const stat = transcriptFile ? statIso(transcriptFile) : { birthtime: null, mtime: null, mtimeMs: 0 };
-    const status: NativeSubagentStatus = chat.busy === 1 && stat.mtimeMs > 0 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS
+    const status: NativeSubagentStatus = isChatAlive(chat) && stat.mtimeMs > 0 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS
       ? "working"
       : (transcriptFile ? "completed" : "unknown");
 
@@ -857,7 +875,7 @@ function collectGrokSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
     let status: NativeSubagentStatus;
     if (meta?.status) status = mapGenericStatus(meta.status, outputFile ? "completed" : "working");
     else if (outputFile) status = "completed";
-    else if (chat.busy === 1 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS) status = "working";
+    else if (isChatAlive(chat) && Date.now() - stat.mtimeMs < UNFINISHED_WINDOW_MS) status = "working";
     else status = "completed";
 
     const role = meta?.subagent_type?.trim() || null;

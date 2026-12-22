@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { upsertTokenEvent } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
@@ -141,6 +141,33 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
   return usages;
 }
 
+// updates.jsonl에서 뒤에서 도는 명령·서브 에이전트의 시작과 종료를 짝지어 남은 작업을 추린다(#267).
+function readGrokBackgroundWork(directory: string): BackgroundTaskState {
+  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
+  } catch {
+    return state;
+  }
+  for (const line of raw.split("\n")) {
+    if (!/"sessionUpdate":\s*"(?:task_backgrounded|task_completed|subagent_spawned|subagent_finished)"/.test(line)) continue;
+    try {
+      const record = JSON.parse(line) as { timestamp?: number; params?: { update?: Record<string, unknown> } };
+      const update = record.params?.update ?? {};
+      const at = new Date(Number(record.timestamp) * 1_000 || Date.now()).toISOString();
+      const snapshot = update.task_snapshot as { task_id?: unknown } | undefined;
+      if (update.sessionUpdate === "task_backgrounded") startBackgroundTask(state, update.task_id, "command", at);
+      if (update.sessionUpdate === "subagent_spawned") startBackgroundTask(state, update.subagent_id, "agent", at);
+      if (update.sessionUpdate === "task_completed") endBackgroundTask(state, snapshot?.task_id ?? update.task_id, at);
+      if (update.sessionUpdate === "subagent_finished") endBackgroundTask(state, update.subagent_id, at);
+    } catch {
+      continue;
+    }
+  }
+  return state;
+}
+
 // 턴 단위 usage를 그 턴의 마지막 내용 있는 assistant에만 붙인다.
 // N번째 turn_completed는 prompt_index N의 턴이다(실제 52개 세션에서 확인). 사람 질문 순서로 짝지으면
 // 자동 프롬프트 턴이나 압축으로 잘린 앞부분 때문에 다른 턴의 사용량이 붙었다(#134).
@@ -265,6 +292,7 @@ function parseGrokHistory(directory: string): HistorySession | null {
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
     turnEndedAt: currentGrokTurnEndedAt(directory, messages.filter((message) => message.role === "user").length),
+    ...readGrokBackgroundWork(directory),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,
   };

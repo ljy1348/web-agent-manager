@@ -91,6 +91,33 @@ export interface HistorySession {
   displayTitle?: string | null;
   // 공급자가 과금 단위로 뽑은 토큰 사용량. 있으면 토큰 기록은 메시지 usage 대신 이 목록을 쓴다.
   tokenEvents?: HistoryTokenEvent[];
+  // 턴이 끝나도 뒤에서 계속 도는 작업 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#266·#267).
+  backgroundTasks?: HistoryBackgroundTask[];
+  backgroundEndedAt?: string | null;
+}
+
+export interface HistoryBackgroundTask {
+  id: string;
+  kind: "command" | "agent";
+  startedAt: string;
+}
+
+export interface BackgroundTaskState {
+  backgroundTasks: HistoryBackgroundTask[];
+  backgroundEndedAt: string | null;
+}
+
+// 뒤에서 도는 작업의 시작을 기록한다. 같은 작업이 다시 시작 기록을 남겨도 한 번만 센다.
+export function startBackgroundTask(state: BackgroundTaskState, id: unknown, kind: HistoryBackgroundTask["kind"], startedAt: string): void {
+  if (typeof id !== "string" || !id || state.backgroundTasks.some((task) => task.id === id)) return;
+  state.backgroundTasks = [...state.backgroundTasks, { id, kind, startedAt }];
+}
+
+// 뒤에서 돌던 작업의 종료를 기록한다. 시작을 본 적 없는 작업은 무시한다.
+export function endBackgroundTask(state: BackgroundTaskState, id: unknown, endedAt: string): void {
+  if (!state.backgroundTasks.some((task) => task.id === id)) return;
+  state.backgroundTasks = state.backgroundTasks.filter((task) => task.id !== id);
+  state.backgroundEndedAt = endedAt;
 }
 
 export interface HistorySyncContext {
@@ -210,6 +237,8 @@ export interface ProviderAdapter {
   // 사용량·모델 조회 전용 CLI에 더 가벼운 실행 모드가 있으면 일반 채팅 실행과 분리해 제공한다.
   createMonitorLaunch?(cwd: string): ProviderLaunch;
   parseHistoryFile(file: string): HistorySession | null;
+  // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#267).
+  hasRunningBackgroundWork?(file: string): boolean | null;
   // append-only JSONL의 새 레코드만 기존 파싱 결과에 합친다. 불완전하면 undefined로 전체 재파싱을 요청한다.
   appendHistoryLines?(file: string, previous: HistorySession, lines: string[]): HistorySession | undefined;
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision;
