@@ -59,3 +59,21 @@ test("설정에서 새 버전을 확인하고 자동 패치를 켠다", async ({
   await page.screenshot({ path: "artifacts/ui-289-settings.png" });
   expect(sent[0]).toBe('PUT /api/admin/updates/settings {"autoPatch":true}');
 });
+
+test("필수 업데이트 화면에서도 본인 확인을 하고 설치를 이어간다", async ({ page }) => {
+  const { state } = await open(page, { required: true, advisories: [ADVISORY], choices: [PATCH] });
+  let confirmed = false; const installs: boolean[] = [];
+  await page.route("**/api/auth/reauth", (route) => { confirmed = true; return route.fulfill({ json: { ok: true } }); });
+  await page.route("**/api/admin/updates/install", (route) => {
+    installs.push(confirmed);
+    if (!confirmed) return route.fulfill({ status: 403, json: { error: "본인 확인이 필요합니다.", reauthRequired: true } });
+    state.progress = { version: "0.9.1", step: "download" };
+    return route.fulfill({ status: 202, json: state });
+  });
+  await page.getByRole("button", { name: "설치" }).click();
+  const dialog = page.getByRole("dialog", { name: "본인 확인 필요" });
+  await dialog.locator('input[type="password"]').fill("sample-password-123");
+  await dialog.locator("form button.primary").last().click();
+  await expect(page.getByRole("status")).toContainText("v0.9.1 내려받는 중");
+  expect(installs).toEqual([false, true]);
+});

@@ -16,6 +16,7 @@ const RELEASES_URL = `https://api.github.com/repos/${REPOSITORY}/releases?per_pa
 const POLICY_URL = `https://raw.githubusercontent.com/${REPOSITORY}/main/update-policy.json`;
 const CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const AUTO_RETRY_INTERVAL_MS = 5 * 60_000;
+const IDLE_POLL_MS = 5_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
 // 설치 방식. 압축 배포(archive)만 스스로 교체하고 나머지는 방법을 안내한다.
@@ -37,7 +38,7 @@ export interface UpdateStatus {
   required: boolean;
   advisories: UpdateAdvisory[];
   choices: UpdateChoice[];
-  progress: { version: string; step: "download" | "install" | "restart" } | null;
+  progress: { version: string; step: "download" | "install" | "wait" | "restart" } | null;
   installError: string | null;
   lastResult: UpdateResult | null;
   releasesUrl: string;
@@ -58,6 +59,7 @@ export interface SelfUpdateDependencies {
   launcher?: boolean;
   fetcher?: typeof fetch;
   installPackages?: (directory: string) => Promise<void>;
+  idlePollMs?: number;
 }
 
 export function readAppVersion(rootDir: string): string {
@@ -191,18 +193,15 @@ export class SelfUpdateService {
   }
 
   // 고른 버전을 설치할 준비를 하고 재시작을 요청한다. 준비는 뒤에서 이어지고 진행 상태로 알린다.
-  install(version: string): UpdateStatus {
+  // 자동 설치는 준비하는 동안 시작된 작업이 끝날 때까지 재시작을 미룬다.
+  install(version: string, automatic = false): UpdateStatus {
     const status = this.status();
     if (!status.canInstall) throw new Error("이 설치 방식은 여기서 업데이트할 수 없습니다. 안내에 따라 직접 업데이트하세요.");
     if (this.progress) throw new Error("이미 업데이트하고 있습니다.");
     if (!status.choices.some((choice) => choice.version === version)) throw new Error("설치할 수 있는 버전이 아닙니다. 다시 확인해 주세요.");
     this.installError = null;
     this.progress = { version, step: "download" };
-    void this.prepare(version).then(() => {
-      this.progress = { version, step: "restart" };
-      // 화면이 재시작 단계를 읽을 시간을 준다.
-      setTimeout(() => this.dependencies.restart(), 1_500).unref();
-    }).catch((error) => {
+    void this.prepare(version).then(() => this.restartWhenReady(version, automatic)).catch((error) => {
       this.progress = null;
       this.installError = error instanceof Error ? error.message : String(error);
       fs.rmSync(path.join(this.dependencies.rootDir, UPDATE_DIR, "staged"), { recursive: true, force: true });
@@ -211,9 +210,27 @@ export class SelfUpdateService {
     return this.status();
   }
 
-  // 내려받아 체크섬을 확인하고, 옆 폴더에 완전히 설치한 뒤에만 교체를 예약한다.
+  // DB를 백업하고 재시작한다. 자동 설치는 백업하는 사이에도 작업이 시작될 수 있어 쉬는 상태를 다시 확인한다.
+  private async restartWhenReady(version: string, automatic: boolean): Promise<void> {
+    const { rootDir, backupDatabase, isIdle, restart, idlePollMs = IDLE_POLL_MS } = this.dependencies;
+    do {
+      while (automatic && !isIdle()) {
+        this.progress = { version, step: "wait" };
+        await new Promise((resolve) => setTimeout(resolve, idlePollMs).unref());
+        if (!this.state.autoPatch) throw new Error("자동 업데이트를 꺼서 설치를 취소했습니다.");
+      }
+      await backupDatabase(path.join(rootDir, UPDATE_DIR, "before-update.sqlite"));
+    } while (automatic && !isIdle());
+    writePending(rootDir, { from: this.current, to: version });
+    this.progress = { version, step: "restart" };
+    if (automatic) return restart();
+    // 직접 설치할 때는 화면이 재시작 단계를 읽을 시간을 준다.
+    setTimeout(restart, 1_500).unref();
+  }
+
+  // 내려받아 체크섬을 확인하고, 옆 폴더에 완전히 설치한다.
   private async prepare(version: string): Promise<void> {
-    const { rootDir, backupDatabase } = this.dependencies;
+    const { rootDir } = this.dependencies;
     const workDir = path.join(rootDir, UPDATE_DIR);
     const staged = path.join(workDir, "staged");
     const name = `web-agent-manager-v${version}-${releaseTarget()}.zip`;
@@ -231,8 +248,6 @@ export class SelfUpdateService {
     }
     this.progress = { version, step: "install" };
     await (this.dependencies.installPackages ?? npmInstall)(staged);
-    await backupDatabase(path.join(workDir, "before-update.sqlite"));
-    writePending(rootDir, { from: this.current, to: version });
   }
 
   private async download(url: string, timeoutMs: number): Promise<Buffer> {
@@ -248,7 +263,7 @@ export class SelfUpdateService {
     if (!status.autoPatch || !status.canInstall || !patch || this.progress || this.installError) return;
     if (status.lastResult && !status.lastResult.ok && status.lastResult.to === patch.version) return;
     if (!this.dependencies.isIdle()) return;
-    this.install(patch.version);
+    this.install(patch.version, true);
   }
 
   start(): void {

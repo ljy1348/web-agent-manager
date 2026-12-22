@@ -8,7 +8,7 @@ const KIND_LABEL: Record<string, { title: string; note: string }> = {
   minor: { title: "마이너", note: "새 기능과 바뀐 동작이 함께 들어옵니다." },
   major: { title: "메이저", note: "크게 바뀌므로 변경 내역을 먼저 확인하세요." },
 };
-const STEP_LABEL: Record<string, string> = { download: "내려받는 중…", install: "설치하는 중… 몇 분 걸릴 수 있습니다.", restart: "다시 시작하는 중…" };
+const STEP_LABEL: Record<string, string> = { download: "내려받는 중…", install: "설치하는 중… 몇 분 걸릴 수 있습니다.", wait: "설치 준비를 마쳤습니다. 진행 중인 작업이 끝나면 다시 시작합니다.", restart: "다시 시작하는 중…" };
 
 // 업데이트 상태를 읽고, 설치하는 동안에는 자주 확인하다가 새 버전으로 바뀌면 화면을 새로 연다.
 export function useAppUpdate(active: boolean): { status: Json | null; setStatus(value: Json): void; reload(): Promise<void> } {

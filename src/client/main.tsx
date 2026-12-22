@@ -1347,8 +1347,10 @@ function App(): React.ReactElement {
       }
     }
   }} />;
-  if (appUpdate.status?.required) return <RequiredUpdateScreen status={appUpdate.status} admin={user.role === "admin" && !temporary} onStatus={appUpdate.setStatus}
-    onLogout={() => { void api("/auth/logout", { method: "POST" }).catch(() => undefined).then(() => window.location.reload()); }} />;
+  // 설치에도 본인 확인이 필요하므로 필수 업데이트 화면에서도 같은 안내창을 띄운다.
+  const securityDialog = securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />;
+  if (appUpdate.status?.required) return <><RequiredUpdateScreen status={appUpdate.status} admin={user.role === "admin" && !temporary} onStatus={appUpdate.setStatus}
+    onLogout={() => { void api("/auth/logout", { method: "POST" }).catch(() => undefined).then(() => window.location.reload()); }} />{securityDialog}</>;
   const testOnly = user.access_scope === "test_only";
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
@@ -1417,7 +1419,7 @@ function App(): React.ReactElement {
       {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
     </main>
     {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} /></main>}
-    {securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />}
+    {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
     <ImageLightboxHost />

@@ -107,6 +107,37 @@ describe("업데이트 확인과 설치 준비", () => {
     expect(await trial()).toBe("0.9.1");
   });
 
+  it("자동 설치는 준비하는 동안 시작된 작업이 끝난 뒤 재시작하고, 기다리다 끄면 취소한다", async () => {
+    for (const cancel of [false, true]) {
+      let idle = true;
+      const { service, rootDir, restart, backups } = createService({ released: ["0.9.1"], advisories: [], zip: await release("0.9.1") }, {
+        isIdle: () => idle, idlePollMs: 10, installPackages: async () => { idle = false; },
+      });
+      service.setAutoPatch(true);
+      await service.check(); service.tryAutoPatch();
+      await vi.waitFor(() => expect(service.status().progress?.step).toBe("wait"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(restart).not.toHaveBeenCalled();
+      expect([readPending(rootDir), backups.length]).toEqual([null, 0]);
+      if (cancel) service.setAutoPatch(false); else idle = true;
+      if (cancel) await vi.waitFor(() => expect(service.status()).toMatchObject({ progress: null, installError: expect.stringContaining("취소") }));
+      else await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce());
+      expect(restart).toHaveBeenCalledTimes(cancel ? 0 : 1);
+    }
+  });
+
+  it("백업하는 사이에 작업이 시작돼도 자동으로 재시작하지 않는다", async () => {
+    let idle = true;
+    const { service, restart } = createService({ released: ["0.9.1"], advisories: [], zip: await release("0.9.1") }, {
+      isIdle: () => idle, idlePollMs: 10, backupDatabase: async () => { idle = false; },
+    });
+    service.setAutoPatch(true);
+    await service.check(); service.tryAutoPatch();
+    await vi.waitFor(() => expect(service.status().progress?.step).toBe("wait"));
+    expect(restart).not.toHaveBeenCalled();
+    service.setAutoPatch(false);
+  });
+
   it("내려받기에 실패하면 다음 확인 뒤 다시 시도하지만, 되돌린 버전은 다시 시도하지 않는다", async () => {
     const world: World = { released: ["0.9.1"], advisories: [], zip: await release("0.9.1"), sum: "0".repeat(64) };
     const { service, rootDir, restart } = createService(world);
@@ -172,17 +203,17 @@ describe("파일 교체와 되돌리기", () => {
     return { root, before };
   }
   // /health에 답하고 /exit을 받으면 업데이트 종료 코드로 끝나는 서버.
-  const fakeServer = (version: string): string => `require("node:http").createServer((q,s)=>{ if(q.url==="/exit"){s.end();setTimeout(()=>process.exit(75),50);return;} s.end(${JSON.stringify(version)}); }).listen(Number(process.env.WEB_AGENT_MANAGER_PORT),"127.0.0.1");`;
+  const fakeServer = (version: string): string => `require("node:http").createServer((q,s)=>{ if(q.url==="/exit"){s.end();setTimeout(()=>process.exit(75),50);return;} s.end(${JSON.stringify(version)}); }).listen(Number(process.env.WEB_AGENT_MANAGER_PORT ?? process.env.MYAGENT_PORT),"127.0.0.1");`;
 
   async function freePort(): Promise<number> {
     const server = net.createServer(); await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as net.AddressInfo; await new Promise((resolve) => server.close(resolve)); return port;
   }
   // 실제 실행기를 띄우고, 응답하는 서버의 버전을 물어보는 함수를 돌려준다.
-  async function launch(root: string): Promise<{ version(): Promise<string | null>; exit(): Promise<unknown>; launcher: ChildProcess }> {
+  async function launch(root: string, prefix = "WEB_AGENT_MANAGER"): Promise<{ version(): Promise<string | null>; exit(): Promise<unknown>; launcher: ChildProcess }> {
     const port = await freePort();
     const launcher = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), path.join(__dirname, "../scripts/start-server.ts")], {
-      cwd: root, stdio: "ignore", env: { ...process.env, WEB_AGENT_MANAGER_HOST: "127.0.0.1", WEB_AGENT_MANAGER_PORT: String(port), WEB_AGENT_MANAGER_UPDATE_HEALTH_TIMEOUT_MS: "3000" },
+      cwd: root, stdio: "ignore", env: { ...process.env, WEB_AGENT_MANAGER_HOST: undefined, WEB_AGENT_MANAGER_PORT: undefined, MYAGENT_HOST: undefined, MYAGENT_PORT: undefined, [`${prefix}_HOST`]: "127.0.0.1", [`${prefix}_PORT`]: String(port), WEB_AGENT_MANAGER_UPDATE_HEALTH_TIMEOUT_MS: "3000" },
     });
     cleanup.push(() => { launcher.kill(); });
     const get = (url: string): Promise<string | null> => fetch(`http://127.0.0.1:${port}${url}`).then((response) => response.text()).catch(() => null);
@@ -190,9 +221,9 @@ describe("파일 교체와 되돌리기", () => {
   }
   const until = (check: () => Promise<void> | void) => vi.waitFor(check, { timeout: 15_000, interval: 100 });
 
-  it("새 버전으로 바꿔 띄우고 사용자 데이터는 그대로 둔다", async () => {
+  it.each(["WEB_AGENT_MANAGER", "MYAGENT"])("새 버전으로 바꿔 띄우고 사용자 데이터는 그대로 둔다(%s 설정)", async (prefix) => {
     const { root } = prepared(fakeServer("0.9.1"));
-    const server = await launch(root);
+    const server = await launch(root, prefix);
     await until(async () => expect(await server.version()).toBe("0.9.0"));
     await server.exit();
     await until(() => expect(readUpdateResult(root)).toMatchObject({ ok: true, to: "0.9.1" }));

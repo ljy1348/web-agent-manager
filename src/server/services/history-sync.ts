@@ -610,6 +610,11 @@ export class HistorySynchronizer {
     }
   }
 
+  // 답변이 끝난 뒤에도 서브 에이전트가 도는 채팅이 하나라도 있는지 알려준다. 자동 업데이트가 재시작을 미루는 데 쓴다(#118).
+  hasBackgroundWork(): boolean {
+    return [...this.backgroundByChat.keys()].some((chatId) => this.activeBackgroundTasks(chatId).length > 0);
+  }
+
   // 채팅이 켜져 있고 한도를 넘지 않은, 뒤에서 도는 작업만 돌려준다. CLI가 꺼지면 작업도 함께 사라진다.
   private activeBackgroundTasks(chatId: number): HistoryBackgroundTask[] {
     const background = this.backgroundByChat.get(chatId);

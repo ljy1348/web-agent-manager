@@ -161,11 +161,12 @@ describe("뒤에서 서브 에이전트가 도는 동안의 완료 알림", () =
   }
 
   it("작업이 끝나고 후속 답변까지 나온 뒤 한 번만 보낸다", () => {
-    const { cwd, database, sent, step } = build();
+    const { cwd, database, sync, sent, step } = build();
     step(1, claude.user(cwd, "테스트 돌려줘", 0), claude.result(cwd, { isAsync: true, agentId: "b1" }, 1));
     step(2, claude.answer(cwd, "테스트 결과를 기다립니다.", 2));
     step(120);
     expect(sent).toEqual([]);
+    expect(sync.hasBackgroundWork()).toBe(true);
     // 종료 직후 CLI가 새 턴을 시작하기 전의 짧은 틈에도 보내지 않는다.
     step(130, claude.finished("b1", 130));
     expect(sent).toEqual([]);
@@ -173,6 +174,7 @@ describe("뒤에서 서브 에이전트가 도는 동안의 완료 알림", () =
     step(170, claude.answer(cwd, "모두 통과했습니다.", 170));
     step(200);
     expect(sent).toHaveLength(1);
+    expect(sync.hasBackgroundWork()).toBe(false);
     database.close();
   });
 
