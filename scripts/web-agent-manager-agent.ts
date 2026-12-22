@@ -19,6 +19,13 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
+// 도구에서 고를 수 있는 공급자. 서버의 어댑터 목록과 같아야 한다(#257: agy가 빠져 위임·토론에 고를 수 없었다).
+const PROVIDER_SCHEMA = {
+  type: "string",
+  enum: ["codex", "claude", "grok", "antigravity"],
+  description: "antigravity는 agy(Gemini 모델 등)입니다.",
+};
+
 // 바깥 상태를 바꾸지 않는 조회 도구 표시. Codex는 이 표시가 없는 MCP 도구를 쓰기 가능으로 보고
 // 호출마다 승인을 묻는다(#168). 위임·스냅샷처럼 상태를 바꾸는 도구에는 붙이지 않는다.
 const READ_ONLY_ANNOTATIONS = { readOnlyHint: true } as const;
@@ -33,7 +40,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "web_agent_manager_list_chats",
     annotations: READ_ONLY_ANNOTATIONS,
-    description: "프로젝트의 Claude·Codex·Grok 채팅 번호와 상태를 조회합니다.",
+    description: "프로젝트의 Claude·Codex·Grok·Antigravity 채팅 번호와 상태를 조회합니다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -53,7 +60,7 @@ const TOOL_DEFINITIONS = [
         chatId: { type: "integer" },
         projectId: { type: "integer" },
         projectPath: { type: "string" },
-        provider: { type: "string", enum: ["codex", "claude", "grok"] },
+        provider: PROVIDER_SCHEMA,
         limit: { type: "integer", minimum: 1, maximum: 200 },
       },
       additionalProperties: false,
@@ -65,7 +72,7 @@ const TOOL_DEFINITIONS = [
     description: "위임할 때 지정할 수 있는 공급자별 모델·추론 강도 목록과 현재 기본값을 조회합니다. 모델을 고르기 전에 반드시 이 목록을 확인합니다.",
     inputSchema: {
       type: "object",
-      properties: { provider: { type: "string", enum: ["codex", "claude", "grok"] } },
+      properties: { provider: PROVIDER_SCHEMA },
       additionalProperties: false,
     },
   },
@@ -93,7 +100,7 @@ const TOOL_DEFINITIONS = [
         parentDelegationId: { type: "string" },
         projectId: { type: "integer" },
         projectPath: { type: "string" },
-        provider: { type: "string", enum: ["codex", "claude", "grok"] },
+        provider: PROVIDER_SCHEMA,
         prompt: { type: "string", minLength: 1, maxLength: 100000 },
         idempotencyKey: { type: "string", maxLength: 200 },
         createNew: { type: "boolean", description: "기존 채팅 대신 새 자식 채팅을 생성합니다." },
@@ -106,7 +113,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_delegate_and_wait",
-    description: "새 Claude·Codex·Grok 자식 채팅에 작업을 전달하고 완료 응답을 기다려 부모에게 결과를 반환합니다. 자식이 질문하면 완료 전에 question과 함께 반환되므로 web_agent_manager_answer_question으로 답한 뒤 web_agent_manager_wait_delegation으로 다시 기다립니다. 후속 작업은 targetChatId에 같은 자식 번호를 넣어 이어서 시킵니다.",
+    description: "새 Claude·Codex·Grok·Antigravity 자식 채팅에 작업을 전달하고 완료 응답을 기다려 부모에게 결과를 반환합니다. 자식이 질문하면 완료 전에 question과 함께 반환되므로 web_agent_manager_answer_question으로 답한 뒤 web_agent_manager_wait_delegation으로 다시 기다립니다. 후속 작업은 targetChatId에 같은 자식 번호를 넣어 이어서 시킵니다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -115,7 +122,7 @@ const TOOL_DEFINITIONS = [
         parentDelegationId: { type: "string" },
         projectId: { type: "integer" },
         projectPath: { type: "string" },
-        provider: { type: "string", enum: ["codex", "claude", "grok"] },
+        provider: PROVIDER_SCHEMA,
         prompt: { type: "string", minLength: 1, maxLength: 100000 },
         idempotencyKey: { type: "string", maxLength: 200 },
         createNew: { type: "boolean", description: "기본값 true. false면 최근 공급자 채팅을 재사용합니다." },
@@ -194,7 +201,7 @@ const TOOL_DEFINITIONS = [
           items: {
             type: "object",
             properties: {
-              provider: { type: "string", enum: ["codex", "claude", "grok"] },
+              provider: PROVIDER_SCHEMA,
               model: { type: "string", maxLength: 80, description: "web_agent_manager_list_models에 있는 모델 ID. 생략하면 기본 모델." },
               effort: { type: "string", maxLength: 20 },
             },

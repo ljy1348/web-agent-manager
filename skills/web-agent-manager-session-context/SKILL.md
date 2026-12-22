@@ -1,6 +1,6 @@
 ---
 name: web-agent-manager-session-context
-description: web-agent-manager의 다른 Claude·Codex·Grok 채팅 번호나 프로젝트 작업 문맥을 조회한다. 사용자가 "채팅 160 참고", "세션 #160에서 이어서", "이 프로젝트의 Claude 작업 확인"처럼 말하면 사용한다.
+description: web-agent-manager의 다른 Claude·Codex·Grok·Antigravity(agy) 채팅 번호나 프로젝트 작업 문맥을 조회한다. 사용자가 "채팅 160 참고", "세션 #160에서 이어서", "이 프로젝트의 Claude 작업 확인"처럼 말하면 사용한다.
 ---
 
 # web-agent-manager 세션 문맥

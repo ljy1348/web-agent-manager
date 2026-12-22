@@ -190,6 +190,7 @@
 | `scripts/create-admin.ts` | 관리자 CLI | 환경변수로 관리자 생성/갱신 |
 | `scripts/claude-permission-bridge.ts` | hook bridge | Claude stdin 요청을 내부 승인 API로 전달 |
 | `scripts/web-agent-manager-agent.ts` | 로컬 브리지 CLI·MCP | Unix 소켓 요청 CLI와 프로젝트·채팅·문맥·스냅샷·비동기 전달, 새 자식 생성 후 완료 대기, 기존 전달 결과 대기 도구를 제공하는 줄 단위 stdio MCP 서버. 바깥 상태를 바꾸지 않는 조회 도구 6개에는 `annotations.readOnlyHint`를 붙여 Codex가 호출마다 승인을 묻지 않게 하고, 위임·스냅샷은 계속 확인을 받는다(#168). 실험 도구는 실험실과 함께 제거했다(#206). 모델 목록 조회 `web_agent_manager_list_models`(읽기 전용)와 위임 도구의 `model`·`effort` 옵션을 제공한다(#169). 부모에게 질문·답변, 토론 시작·조회·중단 도구도 제공한다(#243, #245) |
+| `scripts/web-agent-manager-agent.ts` | `PROVIDER_SCHEMA` | 조회·위임·토론 도구가 함께 쓰는 공급자 선택지(codex·claude·grok·antigravity). 새 공급자를 붙이면 여기도 추가한다(#257). |
 | `scripts/myagent-agent.ts` | 기존 MCP 경로 호환 wrapper | 이름 변경 전 등록된 production MCP 명령이 새 `web-agent-manager-agent` 브리지로 계속 진입하도록 연결 |
 | `scripts/install-agent-integrations.ts` | 공급자 연동 설치 진입점 | 설치된 Codex·Claude CLI를 감지해 기존 사용자 파일을 덮어쓰지 않고 전역 스킬 링크와 사용자 범위 `web-agent-manager` MCP를 설치·보정 |
 | `electron/main.cjs`, `electron/preload.cjs`, `electron/setup.html` | Electron 데스크톱 셸 | sandbox 창과 제한 preload, 외부 이동 차단, 임의 localhost 포트 사용. 셸은 asar로 묶고 외부 Node 백엔드만 unpack해 최초 관리자 생성·연동 수행. Windows(또는 `WEB_AGENT_MANAGER_DESKTOP_MODE=remote`)는 서버를 띄우지 않는 중계 모드로 `connect.html`에서 주소를 받아 저장·자동 접속하고, 접속 실패·로드 실패 시 연결 화면으로 돌아가며 `연결 → 연결 서버 변경` 메뉴를 둔다(#139). |

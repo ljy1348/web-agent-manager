@@ -1,12 +1,12 @@
 ---
 name: web-agent-manager-delegate
-description: 현재 작업을 web-agent-manager의 다른 Claude·Codex·Grok 자식 채팅에 맡기고 완료 결과를 회수하거나, 여러 에이전트를 토론시켜 결론을 비교한다. 명시적 위임·토론 요청뿐 아니라 다른 공급자의 독립 구현·검토가 정확도를 실질적으로 높이는 복잡한 작업에도 사용한다. 위임받은 자식이 부모에게 질문할 때도 사용한다.
+description: 현재 작업을 web-agent-manager의 다른 Claude·Codex·Grok·Antigravity(agy, Gemini) 자식 채팅에 맡기고 완료 결과를 회수하거나, 여러 에이전트를 토론시켜 결론을 비교한다. 명시적 위임·토론 요청뿐 아니라 다른 공급자의 독립 구현·검토가 정확도를 실질적으로 높이는 복잡한 작업에도 사용한다. 위임받은 자식이 부모에게 질문할 때도 사용한다.
 ---
 
 # web-agent-manager 작업 전달
 
 1. 전달 전에 `web_agent_manager_get_context`로 원본 채팅의 현재 상태를 읽는다. 현재 채팅 번호를 모르면 프로젝트 채팅 목록에서 같은 공급자의 최근 실행 채팅을 확인하되 확신할 수 없으면 `sourceChatId`를 생략한다.
-2. 대상 채팅 번호가 있으면 `targetChatId`를 그대로 사용한다. 번호가 없으면 프로젝트와 다른 `provider`(`codex`·`claude`·`grok`)를 명시하고 `createNew: true`로 독립 자식 채팅을 만든다.
+2. 대상 채팅 번호가 있으면 `targetChatId`를 그대로 사용한다. 번호가 없으면 프로젝트와 다른 `provider`(`codex`·`claude`·`grok`·`antigravity`)를 명시하고 `createNew: true`로 독립 자식 채팅을 만든다.
 3. 사용자가 모델·추론 강도를 정했으면 먼저 `web_agent_manager_list_models`로 그 공급자의 실제 목록을 확인하고, `createNew: true`와 함께 `model`(목록의 `id`)과 필요하면 `effort`를 넘긴다. 이름이 정확히 일치하지 않으면(예: "SOL 6.1" → `gpt-6.1-sol`) 목록에서 가장 가까운 값을 사용자에게 확인받는다. 공급자 설정 파일(`~/.codex/config.toml` 등)이나 지난 기록을 뒤져 모델 유무를 판단하지 않는다 — WAM이 실행하는 CLI 설정 위치와 다를 수 있다. 기존 채팅(`targetChatId`)에는 모델을 지정할 수 없다.
 4. 프롬프트에는 원본 채팅 번호, 완료된 내용, 남은 작업, 검증 기준, 결과 보고 형식을 포함한다.
 5. 부모가 결과를 받아 현재 작업에 반영해야 하면 `web_agent_manager_delegate_and_wait`를 사용한다. 반환된 `result.response`를 그대로 신뢰하지 말고 현재 코드·검증 결과와 대조한 뒤 최종 결론에 병합한다.
