@@ -8,7 +8,7 @@ import type { ApprovalHint, ProviderAdapter, ProviderLaunch, TmuxIO } from "../p
 import type { AuthUser, ChatRecord, Provider } from "../../shared/types";
 import type { CliPromptAutomation } from "./cli-prompt-automation";
 import type { RealtimeHub } from "./realtime";
-import type { ApprovalService } from "./approval";
+import type { ApprovalService, PlanReview } from "./approval";
 import type { Notifier } from "./notifier";
 import type { AgentAccountService } from "./agent-accounts";
 import type { CredentialVault } from "./credential-vault";
@@ -127,6 +127,8 @@ export interface TerminalDiagnosticSnapshot {
 
 // 실행 권한은 선택지 앞의 명령까지 비교해 긴 요청도 서로 구분한다.
 function approvalFingerprint(hint: ApprovalHint): string {
+  // 제목이 같은 계획도 내용이 바뀌면 새 요청으로 본다(#116).
+  if (hint.requestType === "plan_sidebar_review") return `${hint.requestType}:${hint.plan ?? hint.summary}`;
   return hint.requestType + ":" + (hint.executionPermission ? hint.summary : hint.summary.slice(-500));
 }
 
@@ -227,7 +229,7 @@ export class SessionManager {
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
     approvals.setTerminalDecisionHandler((chatId, decision, requestType, answer) => this.applyTerminalApproval(chatId, decision, requestType, answer));
-    approvals.setTerminalLiveCheckHandler((chatId, requestType) => this.isTerminalApprovalLive(chatId, requestType));
+    approvals.setTerminalLiveCheckHandler((chatId, requestType) => this.isTerminalApprovalLive(chatId, requestType), (chatId) => this.readPlanReview(chatId));
     realtime.setTerminalHandlers(
       (chatId, data, user) => this.writeTerminal(chatId, data, user),
       (chatId, _user, rows) => rows === undefined ? this.refreshTerminal(chatId) : this.resizeTerminal(chatId, rows),
@@ -1626,9 +1628,8 @@ export class SessionManager {
     if (!hint.executionPermission && hint.options?.length) {
       extraPayload = { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options };
     } else if (hint.requestType === "plan_sidebar_review") {
-      const adapter = this.adapters.get(chat.provider);
-      const draftPlan = adapter?.readPlanReviewDraft?.(chat.history_file, chat.provider_session_id) || hint.plan || hint.summary;
-      extraPayload = { plan: draftPlan, title: "계획 검토 · 실행 승인" };
+      const { plan, title } = this.planReviewOf(chat, hint);
+      extraPayload = { plan, title };
     }
     const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit && !autoResolve, extraPayload);
     if (autoResolve) {
@@ -1688,6 +1689,20 @@ export class SessionManager {
     const chat = this.getChat(chatId);
     const hint = this.adapters.get(chat.provider)?.detectApproval(this.captureSnapshot(chatId));
     return hint?.requestType === requestType;
+  }
+
+  // 계획 원문은 초안 파일을 우선하고, 없으면 화면에 보이는 글을 쓴다.
+  private planReviewOf(chat: ChatWithProject, hint: ApprovalHint): PlanReview {
+    const draft = this.adapters.get(chat.provider)?.readPlanReviewDraft?.(chat.history_file, chat.provider_session_id);
+    return { plan: draft || hint.plan || hint.summary, summary: hint.summary, title: "계획 검토 · 실행 승인" };
+  }
+
+  // 지금 터미널에 떠 있는 계획을 읽는다. 계획 창이 없으면 null이다.
+  private readPlanReview(chatId: number): PlanReview | null {
+    if (!this.terminals.has(chatId)) return null;
+    const chat = this.getChat(chatId);
+    const hint = this.adapters.get(chat.provider)?.detectApproval(this.captureSnapshot(chatId));
+    return hint?.requestType === "plan_sidebar_review" ? this.planReviewOf(chat, hint) : null;
   }
 
   // 웹에서 선택한 터미널 승인 결정을 현재 화면에 맞는 키 입력으로 변환한다.

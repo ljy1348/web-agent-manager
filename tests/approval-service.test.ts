@@ -424,3 +424,51 @@ describe("공통 권한 요청 자동 승인", () => {
     database.close();
   });
 });
+
+describe("계획 카드와 지금 떠 있는 계획 대조", () => {
+  const admin = { id: 1, username: "admin", role: "admin" } as const;
+
+  // 계획 카드 하나와, 터미널에 떠 있는 계획을 바꿀 수 있는 서비스를 만든다.
+  function setup() {
+    const database = createTestDatabase();
+    const chatId = createChat(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const live: { plan: string | null } = { plan: "# 계획\n1. A" };
+    const inputs: string[] = [];
+    service.setTerminalLiveCheckHandler(() => true, () => live.plan === null ? null : { plan: live.plan, summary: "# 계획", title: "계획 검토" });
+    service.setTerminalDecisionHandler((_chatId, decision) => { inputs.push(decision); });
+    const create = (plan: string) => service.createTerminalApproval(chatId, "claude", "# 계획", "plan_sidebar_review", false, { plan, title: "계획 검토" });
+    const rows = () => database.prepare("SELECT id, status, request_payload FROM approvals ORDER BY rowid").all() as Array<{ id: string; status: string; request_payload: string }>;
+    return { service, live, inputs, create, rows };
+  }
+
+  it("계획이 바뀌었으면 옛 카드의 결정을 터미널에 보내지 않고 새 계획 카드로 바꾼다", () => {
+    const { service, live, inputs, create, rows } = setup();
+    const id = create("# 계획\n1. A");
+    live.plan = "# 계획\n1. B";
+    expect(() => service.decide(id, "accept", admin)).toThrow("계획이 바뀌어");
+    expect(inputs).toEqual([]);
+    expect(rows().map((row) => row.status)).toEqual(["dismissed", "pending"]);
+    expect(JSON.parse(rows()[1]!.request_payload).plan).toBe("# 계획\n1. B");
+
+    service.decide(rows()[1]!.id, "accept", admin);
+    expect(inputs).toEqual(["accept"]);
+  });
+
+  it("계획이 그대로면 바로 전달하고, 같은 계획을 다시 감지해도 카드를 새로 만들지 않는다", () => {
+    const { service, inputs, create, rows } = setup();
+    const id = create("# 계획\n1. A");
+    expect(create("# 계획\n1. A")).toBe(id);
+    service.decide(id, "accept", admin);
+    expect(inputs).toEqual(["accept"]);
+    expect(rows().map((row) => row.status)).toEqual(["accepted"]);
+  });
+
+  it("화면 감지에서 바뀐 계획이 오면 대기 카드를 교체한다", () => {
+    const { inputs, create, rows } = setup();
+    const first = create("# 계획\n1. A");
+    expect(create("# 계획\n1. B")).not.toBe(first);
+    expect(rows().map((row) => row.status)).toEqual(["dismissed", "pending"]);
+    expect(inputs).toEqual([]);
+  });
+});
