@@ -195,3 +195,9 @@ export function isUsageFallbackNotice(code: string | null | undefined): boolean 
     "usage_refreshing",
   ].includes(code);
 }
+
+// 같은 공급자의 사용량이 여럿일 때만 구분할 계정 이름을 돌려준다(#119).
+export function usageAccountLabel(usage: Json[], item: Json): string | null {
+  const shared = usage.filter((other) => other.provider === item.provider).length > 1;
+  return shared ? item.account_label || `계정 ${item.account_id}` : null;
+}

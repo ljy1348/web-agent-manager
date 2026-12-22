@@ -868,8 +868,9 @@ export class UsageMonitor {
     const disabled = disabledProviders(this.database);
     const rows = this.database.prepare(`
       SELECT usage_status.*, usage_keepalive_prompts.sent_at AS keepalive_sent_at,
-        usage_keepalive_prompts.reason AS keepalive_reason
+        usage_keepalive_prompts.reason AS keepalive_reason, agent_accounts.label AS account_label
       FROM usage_status
+      LEFT JOIN agent_accounts ON agent_accounts.id = usage_status.account_id
       LEFT JOIN usage_keepalive_prompts USING(provider, account_id)
       ORDER BY usage_status.provider, usage_status.account_id
     `).all() as UsageRecord[];

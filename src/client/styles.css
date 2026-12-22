@@ -2499,3 +2499,4 @@ input, select, textarea { border-radius: 10px !important; }
 .app-update-footer { display: flex; justify-content: flex-end; margin-top: 16px; }
 .app-update-card .slack-settings-actions { margin-top: 12px; }
 .app-update-card .slack-settings-actions button { display: inline-flex; align-items: center; gap: 6px; }
+.usage-account-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

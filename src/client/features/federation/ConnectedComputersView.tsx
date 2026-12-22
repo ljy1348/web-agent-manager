@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
-import { formatUsageResetAt, usageWindows } from "../../lib/format";
+import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/format";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
 import type { ConnectedComputer } from "./FederationSettingsCard";
@@ -177,8 +177,8 @@ export function ConnectedComputersView({
             <strong>사용량</strong>
             <div>
               {snapshot.usage.map((item) => (
-                <div key={item.provider}>
-                  <b>{providerLabel(snapshot.providers, item.provider)}</b>
+                <div key={`${item.provider}:${item.account_id}`}>
+                  <b>{[providerLabel(snapshot.providers, item.provider), usageAccountLabel(snapshot.usage, item)].filter(Boolean).join(" · ")}</b>
                   {usageWindows(item).map((window) => (
                     <span key={window.id}>
                       {window.label || window.id} {window.usedPercent}%

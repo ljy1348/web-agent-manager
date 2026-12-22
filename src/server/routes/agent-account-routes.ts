@@ -45,6 +45,8 @@ export function createAgentAccountRouter(
       if (!PROVIDERS.has(provider)) throw new Error("지원하지 않는 공급자입니다.");
       const account = accounts.create(provider, String(request.body?.label ?? ""));
       writeAudit(database, request.authUser!.id, "agent_account.create", "agent_account", account.id, { provider, label: account.label });
+      // 전 계정을 조회하는 설정이면 재시작 없이 새 계정도 조회 대상에 넣는다(#119).
+      usage.applyScopeChange();
       response.status(201).json({ account });
     } catch (error) {
       next(error);

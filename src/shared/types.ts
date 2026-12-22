@@ -96,6 +96,8 @@ export interface UsageWindow {
 export interface UsageRecord {
   provider: Provider;
   account_id: number;
+  // 같은 공급자의 카드가 여럿일 때 구분할 계정 이름. 목록을 읽을 때만 채운다(#119).
+  account_label?: string | null;
   monitor_status: "starting" | "ready" | "refreshing" | "error" | "stopped";
   data_status: "fresh" | "stale" | "unavailable";
   error_code:

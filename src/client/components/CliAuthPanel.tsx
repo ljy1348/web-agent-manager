@@ -90,6 +90,8 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
       const created = await api("/agent-accounts", { method: "POST", body: JSON.stringify({ provider, label: label.trim() }) });
       await refresh();
       setSelected(`${provider}:${created.account.id}`);
+      // 기본값은 기본 계정만 조회하므로, 추가한 계정이 대시보드에 안 나오는 이유를 알 수 있게 여기서 묻는다(#119).
+      if (usageScope === "default" && window.confirm("추가한 계정의 사용량도 대시보드에 표시할까요?\n\n나중에 이 창의 '사용량 조회'에서 바꿀 수 있습니다.")) await changeUsageScope("all");
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "계정을 추가하지 못했습니다.");
     }
@@ -154,7 +156,7 @@ export function CliAuthPanel({ open, user, socket, onClose, onRequireOpen, onPen
               <option value="default">기본 계정만</option>
               <option value="all">모든 계정</option>
             </select>
-            <small>모든 계정을 고르면 계정마다 조회 터미널이 하나씩 상시 실행됩니다.</small>
+            <small>추가한 계정의 사용량도 대시보드에서 보려면 모든 계정을 고르세요.</small>
           </div>
         </aside>
         <main className="cli-auth-main">

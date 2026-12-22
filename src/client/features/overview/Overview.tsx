@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
-import { bytes, formatUsageResetAt, usageErrorLabel, usageResetCredits, usageWindows } from "../../lib/format";
+import { usageAccountLabel, bytes, formatUsageResetAt, usageErrorLabel, usageResetCredits, usageWindows } from "../../lib/format";
 import { compactTokenCount } from "../../lib/token-usage";
 import type { Json } from "../../types";
 
@@ -311,9 +311,9 @@ export function Overview({ user, deploymentSecurity, providers, usage, system, r
     <div className="section-head"><div><span className="eyebrow">실시간 현황</span><h2>운영 대시보드</h2></div><button onClick={() => void Promise.resolve(refresh()).catch(() => undefined)}>새로고침</button></div>
     {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}</article>}
     <div className="cards">
-      {usage.map((item: Json) => <article className="card usage-card" key={item.provider}>
+      {usage.map((item: Json) => <article className="card usage-card" key={`${item.provider}:${item.account_id}`}>
         <div className="card-top">
-          <span className={`provider ${item.provider}`}>{providerLabel(item.provider)}</span><span className={`dot ${item.data_status}`} />{item.monitor_status}
+          <span className={`provider ${item.provider}`}>{providerLabel(item.provider)}</span>{usageAccountLabel(usage, item) && <strong className="usage-account-label">{usageAccountLabel(usage, item)}</strong>}<span className={`dot ${item.data_status}`} />{item.monitor_status}
           <button className="usage-refresh" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>
             {item.monitor_status === "refreshing" ? "새로고침 중…" : "새로고침"}
           </button>

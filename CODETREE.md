@@ -190,7 +190,7 @@
 | `src/client/features/tools/ToolsView.tsx` | `ToolsView`, `McpEditor`, `parseJsonField` | 공급자별 commands·skills·marketplace·MCP 카탈로그와 MCP 추가·수정·삭제·Codex 활성화 토글. 최초 응답 전 로딩과 성공 후 빈 필터 결과를 구분하고 재조회 중 기존 결과를 유지하며, CLI 상태 전용 MCP는 read-only로 표시하고 기존 env/header 값은 노출하지 않음 |
 | `src/client/lib/approvals.ts` | `approvalSummary`, `approvalActions`, `chatActivity` | 승인 요청 요약(Claude PermissionRequest 훅의 tool_name/tool_input에서 실제 명령·경로 추출)·버튼 라벨·리밋 대기 포함 채팅 활동 상태 계산 `cli_update` 카드는 업데이트(백그라운드)·건너뛰기 두 버튼. |
 | `src/client/lib/schedules.ts` | `scheduleTimingLabel` | 예약 화면에서 실행 시점 문구("매일 HH:MM" / "YYYY-MM-DD HH:MM 1회")를 일관되게 만든다. |
-| `src/client/lib/format.ts` | `usageWindows`, `usageResetCredits`, `bytes`, `usageErrorLabel`, `isUsageFallbackNotice` | 사용량 창·Codex 초기화권 세부 JSON을 안전하게 파싱하고 바이트 단위를 표시한다. 사용량 창은 공급자 간 같은 묶음의 주간 → 5시간 순서로 맞춘다(#214). Claude usage 상세 fallback을 사용자 quota 제한과 구분해 캐시 출처 안내로 바꾸고 마지막 직접 확인값을 보존한다. |
+| `src/client/lib/format.ts` | `usageWindows`, `usageResetCredits`, `bytes`, `usageErrorLabel`, `usageAccountLabel`, `isUsageFallbackNotice` | 사용량 창·Codex 초기화권 세부 JSON을 안전하게 파싱하고 바이트 단위를 표시한다. 사용량 창은 공급자 간 같은 묶음의 주간 → 5시간 순서로 맞춘다(#214). Claude usage 상세 fallback을 사용자 quota 제한과 구분해 캐시 출처 안내로 바꾸고 마지막 직접 확인값을 보존한다. |
 | `src/client/lib/providers.ts` | `enabledProviders` | 새 채팅·파일 줄 채팅·예약·worktree 채팅·CLI 업데이트처럼 새로 만드는 화면에 보일 공급자만 고른다. 관리자가 끈 공급자(`enabled === false`)는 빼고, 기존 채팅 라벨은 전체 목록을 쓴다(#194) |
 | `src/client/lib/biometric.ts` | `biometricBridge`, `biometricStatus`, `reauthenticateWithBiometric`, `enrollBiometric`, `removeBiometric`, `BiometricError` | Android 앱 지문 브리지 콜백을 Promise로 감싸고 challenge 발급·서명 검증 요청을 `api()`로 보낸다. 브리지가 없거나 생체인증을 쓸 수 없는 브라우저에서는 null을 돌려 UI를 숨긴다 |
 | `src/client/lib/notifications.ts` | `notificationPermission`, `requestNotificationPermission`, `showNotification` | 브라우저 Notification API 권한 조회·요청, 탭이 보이는 중엔 팝업을 띄우지 않고 조용히 무시 |
@@ -334,6 +334,7 @@
 | `tests/message-pagination.test.ts` | 메시지 페이지네이션 테스트 | DB 없이 JSONL을 커서 기반으로 정확히 나누어 반환하는지 검증 |
 | `tests/cli-prompt-automation.test.ts`, `tests/e2e/cli-prompt-settings.spec.ts` | 자동 처리 정책 검증 | 기존 DB 설정 보존, 권한·질문 구별, 터미널 전환 시 입력 방지, 모바일·데스크톱 저장 검증 |
 | `tests/update-policy.test.ts`, `tests/self-update.test.ts`, `tests/e2e/app-update.spec.ts` | 앱 업데이트 검증 | 필수·선택지 판정, 체크섬 불일치 거부, 실제 실행기의 교체와 되돌리기, 필수 화면과 설정 카드 |
+| `tests/e2e/usage-accounts.spec.ts`, `tests/usage-monitor-auth-gate.test.ts` | 계정별 사용량 검증 | 계정 추가 시 사용량 표시 확인, 재시작 없는 조회 시작, 카드의 계정 이름 |
 | `tests/approvals.test.ts` | 승인 요약·버튼 라벨 테스트 | Claude PermissionRequest 훅(permission) 요약 추출, confirm_yn·trust_directory 2택 액션과 resume_session_prompt 3택 액션 검증 |
 | `tests/chat-deletion.test.ts` | 뒤에서 마무리하는 삭제·자동 백업 테스트 | 즉시 숨김, 기록 없는 채팅 삭제, 실패 시 되돌림, 재시작 뒤 이어서 처리, 자동 백업 대상·교체·복원 |
 | `tests/e2e/chat-delete-background.spec.ts` | 다중 삭제 화면 테스트 | 21개를 한 번에 요청해 바로 사라지는지, 지우지 못한 채팅이 이유와 함께 돌아오는지(모바일·데스크톱) |

@@ -86,6 +86,22 @@ describe("사용량 폴링의 인증 게이트", () => {
     monitor.stop();
   });
 
+  it("전 계정을 조회할 때 나중에 추가한 계정도 재시작 없이 로그인 뒤 조회하고 이름을 함께 준다", () => {
+    const { database, accounts } = prepare();
+    const signedIn = new Set<number>([accounts.defaultAccount("claude").id]);
+    const monitor = new UsageMonitor(database, [stubAdapter()], { broadcast: vi.fn() } as never, accounts, undefined, (_provider, id) => signedIn.has(id));
+    monitor.start();
+    accounts.setUsageScope("all");
+    const added = accounts.create("claude", "회사");
+    monitor.applyScopeChange();
+    expect(monitor.list().find((row) => row.account_id === added.id)).toMatchObject({ account_label: "회사", error_code: "auth_required" });
+
+    signedIn.add(added.id);
+    monitor.notifyAuthenticated("claude", added.id);
+    expect(monitor.list().find((row) => row.account_id === added.id)).toMatchObject({ monitor_status: "starting", error_code: null });
+    monitor.stop();
+  });
+
   it("CLI 업데이트 후 구버전 모델 캐시를 비우고 direct 조회를 유지한다", async () => {
     const { database, accounts } = prepare();
     const monitor = new UsageMonitor(database, [stubAdapter()], { broadcast: vi.fn() } as never, accounts, undefined, () => true);
