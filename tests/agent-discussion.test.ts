@@ -387,6 +387,107 @@ describe("에이전트 토론", () => {
     expect(pair.pushed).toHaveLength(1);
   });
 
+  // #253: 사용자가 토론에 끼어들기
+  it("라운드 중에 보낸 사용자 의견은 합의했더라도 다음 라운드에 참가자 모두에게 같은 파일로 전달한다", async () => {
+    const harness = createHarness(() => null);
+    const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    await settle(harness, 3);
+    for (const chatId of [2, 3]) harness.finishTurn(chatId, "첫 의견");
+    await settle(harness, 3);
+    harness.bridge.discussions.addMessage(id, " 비용도 봐 주세요 ", null);
+    await settle(harness, 2);
+    // 진행 중인 라운드는 끊지 않는다.
+    expect(harness.sent).toHaveLength(4);
+    expect(harness.sent.at(-1)!.text).not.toContain("사용자가 토론에");
+    for (const chatId of [2, 3]) harness.finishTurn(chatId, "동의\n남은 쟁점: 0");
+    await settle(harness, 3);
+    const third = harness.sent.slice(4);
+    expect(third.map((item) => item.chatId).sort()).toEqual([2, 3]);
+    for (const message of third) expect(readFiles(harness, message.text)["round-3-user.md"]).toBe("비용도 봐 주세요");
+    for (const chatId of [2, 3]) harness.finishTurn(chatId, "반영했습니다\n남은 쟁점: 0");
+    await settle(harness);
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ status: "completed", current_round: 3, end_reason: "converged", messages: [{ round: 3, content: "비용도 봐 주세요" }] });
+    expect(harness.pushed).toHaveLength(1);
+    expect(readFiles(harness, harness.pushed[0]!.text)["result.md"]).toContain("비용도 봐 주세요");
+  });
+
+  it("끝난 토론에 의견을 보내면 최대 라운드를 넘어 한 라운드 더 하고 새 결과를 보낸다", async () => {
+    const harness = createHarness((_sent, round) => `의견 ${round}\n남은 쟁점: 1`);
+    const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two, maxRounds: 2 });
+    await settle(harness);
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ status: "completed", end_reason: "max_rounds", open_issues: 1, can_send: true });
+    harness.restart();
+    harness.bridge.discussions.addMessage(id, "A로 정하면?", null);
+    await settle(harness);
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ status: "completed", current_round: 3, max_rounds: 3 });
+    expect(harness.sent).toHaveLength(6);
+    expect(harness.pushed).toHaveLength(2);
+    expect(readFiles(harness, harness.pushed[1]!.text)["result.md"]).toContain("의견 3");
+  });
+
+  it("결과를 보내는 사이에 토론을 이어가도 이어간 토론의 결과를 빠뜨리지 않는다", async () => {
+    const harness = createHarness(() => "의견\n남은 쟁점: 0");
+    const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    const sessions = (harness.bridge as unknown as { dependencies: { sessions: SessionManager } }).dependencies.sessions;
+    const push = sessions.sendPromptIfRunning.bind(sessions);
+    sessions.sendPromptIfRunning = async (...args) => {
+      const sent = await push(...args);
+      if (harness.pushed.length === 1) harness.bridge.discussions.addMessage(id, "하나 더", null);
+      return sent;
+    };
+    await settle(harness, 15);
+    expect(harness.pushed).toHaveLength(2);
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ status: "completed", current_round: 3 });
+  });
+
+  it("멈추면 이번 라운드까지만 하고, 이어가거나 의견을 보내면 계속한다", async () => {
+    const harness = createHarness((_sent, round) => round === 1 ? null : "의견\n남은 쟁점: 1");
+    const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    await settle(harness, 3);
+    harness.bridge.discussions.setPaused(id, true, null);
+    for (const chatId of [2, 3]) harness.finishTurn(chatId, "첫 의견");
+    await settle(harness);
+    harness.restart();
+    await settle(harness);
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ status: "running", paused: 1, current_round: 1, turns: [{ status: "done" }, { status: "done" }] });
+    expect(harness.sent).toHaveLength(2);
+    harness.bridge.discussions.addMessage(id, "이렇게 봐 주세요", null);
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ paused: 0 });
+    await settle(harness, 2);
+    expect(readFiles(harness, harness.sent[2]!.text)["round-2-user.md"]).toBe("이렇게 봐 주세요");
+  });
+
+  it("1단계에서 만든 DB를 열면 멈춤 상태 열을 추가하고 기존 토론을 유지한다", async () => {
+    const harness = createHarness(() => null);
+    const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    const { path: dataDir } = harness.database.prepare("SELECT path FROM projects WHERE id = 1").get() as { path: string };
+    harness.database.exec("ALTER TABLE discussions DROP COLUMN paused");
+    const reopened = openDatabase({
+      rootDir: dataDir, dataDir, homeDir: dataDir, host: "127.0.0.1", port: 0, publicUrl: "",
+      allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" },
+    });
+    expect(reopened.prepare("SELECT paused FROM discussions WHERE id = ?").get(id)).toEqual({ paused: 0 });
+    reopened.close();
+  });
+
+  it("중단한 토론과 빈 의견은 거부하고, 참가자 채팅이 삭제된 토론은 새 채팅으로 이어가지 않는다", async () => {
+    const harness = createHarness(() => "의견\n남은 쟁점: 0");
+    const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    expect(() => harness.bridge.discussions.addMessage(id, "  ", null)).toThrow("1자 이상");
+    await settle(harness);
+    expect(() => harness.bridge.discussions.setPaused(id, true, null)).toThrow("진행 중인 토론이 아닙니다");
+    harness.database.prepare("DELETE FROM chats WHERE id = 2").run();
+    expect(harness.bridge.discussions.read(id)).toMatchObject({ can_send: false });
+    expect(() => harness.bridge.discussions.addMessage(id, "계속", null)).toThrow("이어갈 수 없는");
+    // 웹 로그인 없이 쓸 수 있는 소켓으로는 사용자 의견을 보낼 수 없다.
+    await expect(harness.call("discussion.message", { discussionId: id, content: "사칭" })).rejects.toThrow();
+
+    const other = createHarness(() => null);
+    const cancelled = await other.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
+    await other.call("discussion.cancel", { discussionId: cancelled.discussion.id });
+    expect(() => other.bridge.discussions.addMessage(cancelled.discussion.id, "계속", null)).toThrow("이어갈 수 없는");
+  });
+
   it("답하지 않는 참가자는 제한 시간 뒤 제외한다", async () => {
     const harness = createHarness(({ chatId }) => chatId === 2 ? null : "의견\n남은 쟁점: 0");
     await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: [...two, { provider: "grok" }] });

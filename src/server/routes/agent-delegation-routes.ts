@@ -31,7 +31,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute">,
+  bridge: Pick<AgentBridge, "execute" | "discussions">,
   nativeSubagents?: NativeSubagentService,
 ): Router {
   const router = Router();
@@ -118,6 +118,48 @@ export function createAgentDelegationRouter(
         return;
       }
       response.json(detail);
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // 채팅과 같은 프로젝트의 토론인지 확인한 뒤 토론 번호를 돌려준다.
+  function requireDiscussion(chatId: number, discussionId: string): string {
+    const row = database.prepare(`
+      SELECT d.id FROM discussions d JOIN chats viewer ON viewer.id = ?
+      WHERE d.id = ? AND (
+        EXISTS (SELECT 1 FROM chats c WHERE c.id = d.source_chat_id AND c.project_id = viewer.project_id)
+        OR EXISTS (SELECT 1 FROM discussion_participants p JOIN chats c ON c.id = p.chat_id WHERE p.discussion_id = d.id AND c.project_id = viewer.project_id)
+      )
+    `).get(chatId, discussionId) as { id: string } | undefined;
+    if (!row) throw new Error("토론을 찾을 수 없습니다.");
+    return row.id;
+  }
+
+  // 토론 한 건을 라운드별 의견과 사용자 의견까지 모두 읽는다(#253).
+  router.get("/chats/:id/subagents/discussions/:discussionId", requireAdmin, (request, response, next) => {
+    try {
+      response.json({ discussion: bridge.discussions.read(requireDiscussion(Number(request.params.id), String(request.params.discussionId))) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // 사용자가 토론에 의견을 보낸다. 다음 라운드에 참가자 모두에게 전달된다(#253).
+  router.post("/chats/:id/subagents/discussions/:discussionId/messages", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const id = requireDiscussion(Number(request.params.id), String(request.params.discussionId));
+      response.status(201).json({ discussion: bridge.discussions.addMessage(id, request.body?.content, request.authUser!.id) });
+    } catch (error) {
+      next(error);
+    }
+  });
+
+  // 이번 라운드 뒤에 멈추거나 멈춘 토론을 이어간다(#253).
+  router.post("/chats/:id/subagents/discussions/:discussionId/pause", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const id = requireDiscussion(Number(request.params.id), String(request.params.discussionId));
+      response.json({ discussion: bridge.discussions.setPaused(id, request.body?.paused === true, request.authUser!.id) });
     } catch (error) {
       next(error);
     }

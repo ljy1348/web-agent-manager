@@ -7,6 +7,7 @@ import { useDialogHistory } from "../lib/dialog-history";
 import { createClientUuid } from "../lib/client-uuid";
 import { MessageBody } from "../lib/attachments";
 import { ApprovalCard } from "./ApprovalCard";
+import { DiscussionView } from "./DiscussionView";
 
 interface SubagentManagerProps {
   project: Json;
@@ -27,6 +28,7 @@ type CategoryFilter = "all" | "native" | "delegation" | "discussion";
 
 type InlineDetailState =
   | { kind: "native"; ownerChatId: number; subagent: NativeSubagentSummary; detail: NativeSubagentDetail | null; loading: boolean; error: string }
+  | { kind: "discussion"; id: string }
   | { kind: "delegation"; item: Json; messages: Json[]; loading: boolean; error: string };
 
 // 채팅 목록 배지는 초 단위가 필요 없고, 열린 패널(3초)보다 드물게 같은 위임 API를 친다.
@@ -46,6 +48,10 @@ export function delegationActivity(item: Json): { label: string; className: stri
 
 // 토론 전체의 진행 상태를 배지 문구와 스타일로 변환한다.
 export function discussionActivity(item: Json): { label: string; className: string } {
+  if (item.status === "running" && item.paused) {
+    const writing = ((item.participants || []) as Json[]).some((participant) => !participant.dropped_reason && participant.turn_status !== "done");
+    return { label: writing ? "이번 라운드 뒤 멈춤" : "멈춤", className: "needs-approval" };
+  }
   if (item.status === "running") return { label: "토론 중", className: "working" };
   if (item.status === "failed") return { label: "실패", className: "error" };
   if (item.status === "cancelled") return { label: "중단됨", className: "stopped" };
@@ -482,6 +488,9 @@ export function SubagentManager({
         <strong>토론 참가자가 권한 결정을 기다리고 있습니다.</strong>
         {itemApprovals.map((approval) => <ApprovalCard key={approval.id} item={approval} decide={decide} />)}
       </div>}
+      <div className="subagent-item-actions">
+        <button type="button" className="primary" onClick={() => setDetail({ kind: "discussion", id: item.id })}><MessageSquare size={14} aria-hidden="true" />토론 보기</button>
+      </div>
     </article>;
   }
 
@@ -528,7 +537,7 @@ export function SubagentManager({
     </section>;
   }
 
-  function renderDetailView(current: InlineDetailState): React.ReactElement {
+  function renderDetailView(current: Exclude<InlineDetailState, { kind: "discussion" }>): React.ReactElement {
     const isNative = current.kind === "native";
     const title = isNative ? current.subagent.title : (current.item.target_title || `채팅 #${current.item.target_chat_id}`);
     const subtitle = isNative
@@ -579,7 +588,7 @@ export function SubagentManager({
 
   return <>
     <button type="button" className="subagent-backdrop" aria-label="서브 에이전트 관리 닫기" onClick={() => dismiss()} />
-    <aside className="subagent-manager" role="dialog" aria-modal="true" aria-labelledby="subagent-manager-title">
+    <aside className={`subagent-manager${detail?.kind === "discussion" ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby="subagent-manager-title">
       <div className="subagent-manager-head">
         <div className="subagent-manager-title">
           <span className="subagent-manager-icon"><Bot size={18} aria-hidden="true" /></span>
@@ -587,7 +596,7 @@ export function SubagentManager({
         </div>
         <button type="button" className="icon-button" aria-label="서브 에이전트 관리 닫기" title="닫기" onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button>
       </div>
-      {detail ? renderDetailView(detail) : <>
+      {detail?.kind === "discussion" ? <DiscussionView key={detail.id} chatId={selectedChat.id} discussionId={detail.id} activity={discussionActivity} approvals={approvals} decide={decide} onBack={() => setDetail(null)} /> : detail ? renderDetailView(detail) : <>
         <div className="subagent-overview">
           <div className="subagent-overview-copy">
             <strong>{showProjectWide ? `위임 ${visibleDelegations.length} · 토론 ${visibleDiscussions.length}` : `자동 ${visibleNative.length} · 위임 ${visibleDelegations.length} · 토론 ${visibleDiscussions.length}`}</strong>

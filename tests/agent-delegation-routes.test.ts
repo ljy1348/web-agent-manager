@@ -66,15 +66,28 @@ describe("서브 에이전트 관리 API", () => {
     delegation.run("turn", `discussion:${running}:2:0`, 2);
     delegation.run("task", "ui-key", 3);
     const app = express();
+    app.use(express.json());
     app.use((request: AuthenticatedRequest, _response, next) => {
       request.authUser = { id: 1, username: "admin", role: "admin" };
       next();
     });
-    app.use(createAgentDelegationRouter(database, { execute: vi.fn() } as never));
+    const discussions = { read: vi.fn((id: string) => ({ id })), addMessage: vi.fn((id: string) => ({ id })), setPaused: vi.fn((id: string) => ({ id })) };
+    app.use(createAgentDelegationRouter(database, { execute: vi.fn(), discussions } as never));
+    app.use(((error, _request, response, _next) => { response.status(400).json({ error: String(error.message) }); }) as express.ErrorRequestHandler);
     const server = app.listen(0, "127.0.0.1");
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
     const body = await (await fetch(`http://127.0.0.1:${port}/chats/1/subagents`)).json() as { delegations: Array<Record<string, unknown>>; discussions: Array<Record<string, unknown>> };
+    // #253: 같은 프로젝트의 토론만 읽고 의견을 보낼 수 있다.
+    const post = (id: string, action: string, payload: unknown) => fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${id}/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
+    const other = "33333333-3333-4333-8333-333333333333";
+    expect(await (await fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${running}`)).json()).toEqual({ discussion: { id: running } });
+    expect((await fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${other}`)).status).toBe(400);
+    expect((await post(running, "messages", { content: "의견" })).status).toBe(201);
+    expect((await post(running, "pause", { paused: true })).status).toBe(200);
+    expect((await post(other, "messages", { content: "의견" })).status).toBe(400);
+    expect(discussions.addMessage.mock.calls).toEqual([[running, "의견", 1]]);
+    expect(discussions.setPaused.mock.calls).toEqual([[running, true, 1]]);
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 
     expect(Object.fromEntries(body.delegations.map((item) => [item.id, item.discussion_id]))).toEqual({ turn: running, task: null });

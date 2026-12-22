@@ -582,6 +582,7 @@ CREATE TABLE IF NOT EXISTS discussions (
   status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'completed', 'failed', 'cancelled')),
   end_reason TEXT,
   reported_at TEXT,
+  paused INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   completed_at TEXT
 );
@@ -608,6 +609,15 @@ CREATE TABLE IF NOT EXISTS discussion_turns (
   error TEXT,
   started_at TEXT NOT NULL,
   PRIMARY KEY (discussion_id, round, seat)
+);
+
+-- 사용자가 토론에 직접 보낸 의견(#253). round는 참가자에게 전달한 라운드이고, 아직 전달하지 않았으면 NULL이다.
+CREATE TABLE IF NOT EXISTS discussion_messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  discussion_id TEXT NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
+  round INTEGER,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );
 
 -- 공급자별 인증 계정 슬롯. 계정마다 CLI 설정 디렉터리를 따로 두고 실행 시 환경변수로 지정하는 방식이라
@@ -1998,6 +2008,11 @@ function migrateAgentAccounts(database: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_chat_prompt_queue_chat ON chat_prompt_queue(chat_id, status, created_at);
   `);
+  // 토론 1단계로 이미 만들어진 DB에 멈춤 상태를 추가한다(#253).
+  const discussionColumns = database.prepare("PRAGMA table_info(discussions)").all() as Array<{ name: string }>;
+  if (!discussionColumns.some((column) => column.name === "paused")) {
+    database.exec("ALTER TABLE discussions ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+  }
   const promptQueueColumns = database.prepare("PRAGMA table_info(chat_prompt_queue)").all() as Array<{ name: string }>;
   if (!promptQueueColumns.some((column) => column.name === "idempotency_key")) {
     database.exec("ALTER TABLE chat_prompt_queue ADD COLUMN idempotency_key TEXT");

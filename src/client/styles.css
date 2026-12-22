@@ -764,6 +764,31 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .subagent-detail-actions { display: flex; flex: 0 0 auto; gap: 5px; }
 .subagent-detail-actions button { display: inline-flex; min-height: 30px; align-items: center; gap: 4px; padding: 4px 8px; font-size: 11px; }
 .subagent-detail-body { display: flex; min-height: 0; flex: 1; flex-direction: column; gap: 8px; overflow: auto; padding: 12px 14px 20px; background: #f7f9f7; }
+.subagent-manager.wide { width: min(860px, 100vw); }
+.discussion-view .subagent-detail-actions { align-items: center; }
+.discussion-body { gap: 10px; }
+.discussion-round { display: flex; align-items: center; gap: 10px; margin-top: 6px; color: var(--muted); font-size: 11px; font-weight: 600; }
+.discussion-round::before, .discussion-round::after { height: 1px; flex: 1; background: var(--border); content: ""; }
+.discussion-speech { max-width: 92%; align-self: flex-start; padding: 10px 12px; border: 1px solid var(--border); border-left: 3px solid #6b7cd6; border-radius: 4px 12px 12px 12px; background: #fff; }
+.discussion-speech.seat-1 { border-left-color: #d08a3c; }
+.discussion-speech.seat-2 { border-left-color: #3f9a78; }
+.discussion-speech.seat-3 { border-left-color: #b2568b; }
+.discussion-speech.seat-4 { border-left-color: #4a93b8; }
+.discussion-speech.seat-5 { border-left-color: #86733b; }
+.discussion-speech.topic { max-width: 100%; align-self: stretch; border-left-width: 1px; border-radius: 8px; background: #f6f5ff; }
+.discussion-speech.user { align-self: flex-end; border: 1px solid #cfc9ff; border-radius: 12px 4px 12px 12px; background: var(--accent-soft); }
+.discussion-speech-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; font-size: 12px; }
+.discussion-speech-head > span:not([class]), .discussion-model { color: var(--muted); font-size: 11px; }
+.discussion-speech-body { font-size: 13px; overflow-wrap: anywhere; }
+.discussion-speech-body.collapsed { max-height: 260px; overflow: hidden; -webkit-mask-image: linear-gradient(#000 75%, transparent); mask-image: linear-gradient(#000 75%, transparent); }
+.discussion-speech-toggle { min-height: 28px; margin-top: 6px; padding: 3px 9px; font-size: 11px; }
+.discussion-writing { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 12px; }
+.discussion-composer { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px 8px; padding: 10px 14px; border-top: 1px solid var(--border); background: #fff; }
+.discussion-composer textarea { min-width: 0; max-height: 160px; resize: vertical; padding: 9px 11px; border: 1px solid var(--border-strong); border-radius: 9px; font-size: 14px; line-height: 1.5; }
+@media (max-width: 760px) { .discussion-composer textarea { font-size: 16px; } .discussion-speech { max-width: 97%; } }
+.discussion-composer button { display: inline-flex; align-items: center; align-self: stretch; gap: 5px; }
+.discussion-composer small { grid-column: 1 / -1; color: var(--muted); font-size: 11px; }
+.discussion-closed { margin: 0; padding: 12px 14px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 .subagent-detail-msg { padding: 10px 12px; border: 1px solid #dce3de; border-radius: 7px; background: #fff; }
 .subagent-detail-msg.user { border-left: 3px solid var(--accent); background: #f4faf6; }
 .subagent-detail-msg.assistant { border-left: 3px solid #4d6a5c; }

@@ -19,10 +19,31 @@ async function mockApi(page: Page) {
       participants: [person(0, "claude", 107, "Opus 5.6", "done"), person(1, "codex", 108, "gpt-6.3-astra high", "done")] },
     { id: "t3", source_chat_id: 999, topic: "다른 채팅에서 시작한 토론", max_rounds: 2, current_round: 1, status: "completed", end_reason: "converged", end_reason_label: "남은 쟁점이 없어 종료", open_issues: 0, created_at: "2026-12-22T02:00:00.000Z", completed_at: null, participants: [person(0, "claude", 109, null, "done"), person(1, "codex", 110, null, "done")] },
   ];
+  const long = (name: string) => `**결론:** ${name}안을 권합니다.\n\n` + Array.from({ length: 14 }, (_, index) => `${index + 1}. 목록 조회가 3초마다 반복되므로 \`src/server/services/history-cache.ts\`의 읽기 비용이 채팅 수에 비례해 늘어납니다. 무효화 시점을 놓치면 오래된 상태가 보입니다.`).join("\n");
+  const turn = (round: number, seat: number, status: string, content: string | null, openIssues: number | null = null, error: string | null = null) => ({ round, seat, name: "ABC"[seat], status, content, open_issues: openIssues, error, started_at: "2026-12-22T04:00:00.000Z" });
+  const details: Record<string, any> = {
+    t1: { ...discussions[0], paused: 0, open_issues: null, can_send: true,
+      turns: [turn(1, 0, "done", long("메모리 캐시")), turn(1, 1, "done", "**결론:** 캐시를 두지 않습니다.\n\n조회 자체를 줄이는 편이 안전합니다."), turn(1, 2, "failed", null, null, "30분 안에 답하지 않았습니다."), turn(2, 0, "done", "B의 지적을 **수용**합니다. 무효화 위험이 이득보다 큽니다.\n\n남은 쟁점: 1", 1), turn(2, 1, "pending", null)],
+      messages: [{ id: 1, round: 2, content: "서버가 2코어인 점도 고려해 주세요.", created_at: "2026-12-22T04:01:00.000Z" }] },
+    t2: { ...discussions[1], paused: 0, can_send: true, turns: [turn(1, 0, "done", "전부 보냅니다."), turn(1, 1, "done", "발췌합니다."), turn(2, 0, "done", "유지합니다.\n\n남은 쟁점: 1", 1), turn(2, 1, "done", "유지합니다.\n\n남은 쟁점: 1", 1)], messages: [] },
+  };
   const approvals = [{ id: "a1", chat_id: 105, chat_project_id: 1, chat_origin: "delegation", delegation_source_chat_id: 146, provider: "codex", status: "pending", request_type: "permission", request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command: "rg cache src" } }), created_at: "2026-12-22 04:05:00" }];
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    // 토론 한 건 조회·의견 보내기·멈추기를 실제 서버처럼 상태를 바꿔 가며 돌려준다(#253).
+    const matched = pathname.match(/^\/api\/chats\/146\/subagents\/discussions\/(\w+)(?:\/(messages|pause))?$/);
+    if (matched) {
+      const detail = details[matched[1]!]!;
+      const payload = route.request().method() === "POST" ? route.request().postDataJSON() as { content?: string; paused?: boolean } : {};
+      if (matched[2] === "messages") {
+        if (payload.content === "실패") return route.fulfill({ status: 400, json: { error: "서버가 바쁩니다." } });
+        detail.messages.push({ id: 100 + detail.messages.length, round: null, content: payload.content!, created_at: "2026-12-22T04:06:00.000Z" });
+        Object.assign(detail, { status: "running", paused: 0 });
+      }
+      if (matched[2] === "pause") detail.paused = payload.paused ? 1 : 0;
+      return route.fulfill({ json: { discussion: detail } });
+    }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "weekly", supportsPermissionMode: false }] },
@@ -87,6 +108,59 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(converged.locator(".subagent-item-head .activity-chip")).toHaveText("합의");
     await converged.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `artifacts/ui-251-discussion-outcome-${name}.png` });
+  });
+}
+
+// #253: 토론을 대화처럼 보고 라운드 사이에 끼어든다.
+for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mobile", { width: 390, height: 844 }]] as const) {
+  test(`토론을 대화처럼 보고 의견을 보내거나 멈출 수 있다(${name})`, async ({ page }) => {
+    await mockApi(page);
+    await page.setViewportSize(viewport);
+    await page.goto("/?chat=146");
+    await page.getByRole("button", { name: /서브 에이전트/ }).first().click();
+    const manager = page.getByRole("dialog", { name: "서브 에이전트" });
+    await manager.getByRole("tab", { name: "토론 (2)" }).click();
+    await manager.getByRole("button", { name: "토론 보기" }).first().click();
+    const body = manager.locator(".discussion-body");
+    await expect(body.locator(".discussion-round")).toHaveText(["1라운드 · 독립 의견", "2라운드 · 검토와 반박"]);
+    await expect(body.locator(".discussion-speech")).toHaveCount(7);
+    // 전달된 사용자 의견은 그 라운드의 답변보다 앞에 보인다.
+    await expect(body.locator(".discussion-speech").nth(4)).toContainText("서버가 2코어인 점도 고려해 주세요.");
+    // 권한 요청에 막힌 참가자는 이 화면에서 바로 결정할 수 있다.
+    await expect(body.locator(".discussion-speech").last()).toContainText("rg cache src");
+    await expect(body.locator(".discussion-speech").last().getByRole("button", { name: "1회 허용" })).toBeVisible();
+    // 열면 가장 최근 의견이 보인다.
+    await expect.poll(() => body.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(2);
+    await page.screenshot({ path: `artifacts/ui-253-discussion-view-${name}.png` });
+    // 긴 의견은 접혀 있고 눌러서 전체를 본다.
+    const long = body.locator(".discussion-speech").nth(1);
+    const before = (await long.boundingBox())!.height;
+    await long.getByRole("button", { name: "전체 보기" }).click();
+    expect((await long.boundingBox())!.height).toBeGreaterThan(before);
+
+    await manager.getByRole("button", { name: "멈추기" }).click();
+    await expect(manager.locator(".subagent-detail-bar .activity-chip")).toHaveText("이번 라운드 뒤 멈춤");
+    const input = manager.getByRole("textbox", { name: "토론에 보낼 의견" });
+    // 전송에 실패하면 쓴 글이 남는다.
+    await input.fill("실패");
+    await manager.getByRole("button", { name: "보내기" }).click();
+    await expect(manager.getByRole("alert")).toHaveText("서버가 바쁩니다.");
+    await expect(input).toHaveValue("실패");
+    await input.fill("되돌리기 쉬운 쪽으로 정해 주세요.");
+    await input.press("Control+Enter");
+    await expect(input).toHaveValue("");
+    await expect(body.locator(".discussion-speech.user").last()).toContainText("다음 라운드에 전달");
+    await expect(manager.getByRole("button", { name: "멈추기" })).toBeVisible();
+    await page.screenshot({ path: `artifacts/ui-253-discussion-send-${name}.png` });
+    // 입력창이 화면 안(모바일은 하단 메뉴 위)에 있고 가로로 넘치지 않는다.
+    const box = (await manager.locator(".discussion-composer").boundingBox())!;
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height - (name === "mobile" ? 58 : 0));
+    expect(await manager.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+    await manager.getByRole("button", { name: "목록" }).click();
+    await manager.getByRole("button", { name: "토론 보기" }).nth(1).click();
+    await expect(body.locator(".discussion-round.end")).toContainText("쟁점 1개 남음");
+    await expect(manager.getByText("보내면 한 라운드 더 토론합니다.")).toBeVisible();
   });
 }
 

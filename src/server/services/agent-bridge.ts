@@ -87,7 +87,8 @@ export class AgentBridge {
   private settling = false;
   private deliveryEnabled = false;
   private readonly questions: DelegationQuestionService;
-  private readonly discussions: DiscussionService;
+  // 사용자 의견·멈춤은 로그인한 웹 요청으로만 받는다. 소켓 메서드로 열면 에이전트가 사용자 말처럼 보낼 수 있다(#253).
+  readonly discussions: DiscussionService;
 
   constructor(private readonly dependencies: AgentBridgeDependencies) {
     this.adapterById = new Map(dependencies.adapters.map((adapter) => [adapter.id, adapter]));
