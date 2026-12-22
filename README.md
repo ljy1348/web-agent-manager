@@ -8,38 +8,41 @@ Codex CLI·Claude Code·Grok CLI·Antigravity CLI의 **실제 터미널(TUI) 세
 
 [변경 내역](CHANGELOG.md) · [기여 방법](CONTRIBUTING.md) · [보안 제보](SECURITY.md) · [MIT License](LICENSE)
 
+> **개발 상황**: `main`은 마지막으로 정리한 릴리스 기준입니다. 다음 버전은 [`preview/v…` 브랜치](https://github.com/ljy1348/web-agent-manager/branches)와 [초안 PR](https://github.com/ljy1348/web-agent-manager/pulls)에서 작업하고 있습니다. 설치해서 쓰려면 [Releases](https://github.com/ljy1348/web-agent-manager/releases)의 버전을 권장합니다.
+
 ## 주요 기능
 
 | 분야 | 할 수 있는 일 |
 | --- | --- |
-| 채팅 | Codex·Claude·Grok·Antigravity 새 채팅과 기존 세션 이어하기, 마크다운 응답, 이미지·파일 첨부, 채팅 모드 ↔ 실제 터미널 모드 전환, 작업중·대기중·권한 요청·리밋 대기 상태 표시 |
-| 승인·알림 | CLI 권한 요청을 웹·모바일에서 승인/거부, 컴퓨터 관리에서 대기 중인 요청만 표시, 작업 완료·권한 요청·사용량 초기화 알림(브라우저·Slack·ntfy·Android 푸시) |
-| 사용량·계정 | 공급자별 주간·5시간 사용량과 초기화 시각, 공급자당 여러 계정 등록, 한도 도달 시 자동 대기 후 재개, 안 쓰는 공급자 끄기 |
-| 프로젝트·Git | 프로젝트 생성·GitHub clone, 파일 탐색·미리보기·편집, 채팅별 worktree, diff·커밋·push, 이슈·PR·Actions 관리 |
-| 자동화 | 매일·1회 예약 실행, Claude ↔ Codex 서로 위임(서브 에이전트), 자식이 부모에게 질문, 여러 에이전트 토론 |
-| 여러 컴퓨터 | 다른 컴퓨터의 WAM 연결, 공급자 설정(지침·스킬·훅) 백업·동기화, 프로젝트 이동, 인증 동기화 |
-| Windows | WSL 없이 도는 네이티브 노드, 데스크톱 앱(exe), Claude 앱·Codex 앱에서 하던 대화 이어하기 |
-| 운영 | 시스템·프로세스 대시보드, 서버 로그 조회, 암호화 전체 백업, 로그인 보안(MFA·재인증·신뢰 네트워크) |
+| 채팅 | 네 CLI의 새 채팅과 기존 세션 이어하기, 채팅 모드 ↔ 실제 터미널 모드 전환, 이미지·파일 첨부, 작업 중 보낸 메시지 대기열, 대화 분기·되감기, 슬래시 명령 자동완성 |
+| 상태 표시 | 작업 중·권한 요청·리밋 대기와 함께, 답변이 끝난 뒤에도 도는 서브 에이전트를 `뒤에서 작업중`으로 표시 |
+| 승인·알림 | 권한 요청·질문·계획 검토를 웹과 휴대폰에서 응답, 작업 완료·권한 요청·사용량 초기화 알림(브라우저·Slack·ntfy·Android 푸시) |
+| 에이전트 협업 | 다른 에이전트에게 작업 위임, 자식이 부모에게 질문, 여러 에이전트의 토론과 사용자 끼어들기 |
+| 사용량·계정 | 공급자별 주간·5시간 사용량과 초기화 시각, 토큰 통계, 여러 계정(Claude·Codex·Grok), 한도 도달 시 자동 대기 후 재개 |
+| 프로젝트·Git | 프로젝트 생성·GitHub clone, 프로젝트 없이 채팅 시작, 파일 탐색·미리보기·편집, 채팅별 worktree, diff·커밋·push, 이슈·PR·Actions |
+| 세션 보관 | 채팅 여러 개를 한 번에 백업·삭제, Claude Code가 오래된 기록을 지우기 전 자동 백업, 백업에서 복원 |
+| 자동화 | 매일·1회 예약 실행, 권한 요청 자동 승인(기본 꺼짐), 안 쓰는 터미널 자동 종료 |
+| 여러 컴퓨터 | 다른 컴퓨터의 WAM을 한 화면에서 관리, 공급자 설정(지침·스킬·훅) 동기화, 프로젝트 이동, 인증 동기화 |
+| Windows | WSL 없이 도는 네이티브 노드, 데스크톱 앱, Claude 앱·Codex 앱에서 하던 대화 이어하기 |
+| 운영·보안 | 시스템·프로세스 대시보드, 서버 로그 조회, 암호화 전체 백업, MFA·재인증·신뢰 네트워크 |
 
-항목별 자세한 동작은 [기능 상세](docs/features.md)에 정리했습니다.
+공급자마다 지원 범위가 조금씩 다릅니다. 항목별 동작은 [기능 상세](docs/features.md)에 정리했습니다.
 
 ## 화면
 
-| Claude·Codex 서브 에이전트 작업 관리 | Markdown 등 형식별 파일 미리보기 |
-| --- | --- |
-| ![서브 에이전트 작업 상태와 제어](artifacts/ui-subagent-manager.png) | ![파일 목록과 Markdown 미리보기](artifacts/ui-file-markdown-preview.png) |
+아래 사진은 예시 데이터로 찍었습니다.
 
-| GitHub PR 통합·분할 diff | 사용량 원본 화면과 운영 지표 |
-| --- | --- |
-| ![GitHub PR 분할 diff](artifacts/ui-pr-diff-split.png) | ![사용량 원본 화면과 운영 대시보드](artifacts/ui-usage-snapshot.png) |
+![채팅 화면: 네 공급자의 채팅 목록과 뒤에서 도는 작업 표시](artifacts/readme-chat.png)
 
-| GitHub 저장소 프로젝트 목록 | 로컬 프로젝트와 GitHub 저장소 동시 생성 |
+| 여러 에이전트의 토론 | 휴대폰에서 권한 승인 |
 | --- | --- |
-| ![GitHub 저장소 연결 상태와 프로젝트 이동](artifacts/ui-github-repositories.png) | ![로컬 프로젝트 GitHub 저장소 생성 옵션](artifacts/ui-project-create.png) |
+| ![라운드별 의견을 이어 보는 토론 화면](artifacts/ui-discussion-view.png) | <img src="artifacts/readme-mobile-approval.png" alt="휴대폰에서 권한 요청에 답하는 화면" width="300"> |
 
-| GitHub 저장소 프로젝트 생성 팝업 | CLI 인증 팝업 |
+| 사용량과 운영 대시보드 | GitHub PR 분할 diff |
 | --- | --- |
-| ![조직 저장소와 clone 경로를 확인하는 프로젝트 생성 팝업](artifacts/ui-github-project-popup.png) | ![Codex Claude GitHub CLI 인증 팝업](artifacts/ui-cli-auth-popup.png) |
+| ![공급자별 사용량과 서버 상태를 보는 대시보드](artifacts/readme-dashboard.png) | ![PR 변경 내용을 좌우로 비교하는 화면](artifacts/readme-pr-diff.png) |
+
+![파일 목록과 Markdown 미리보기](artifacts/ui-file-markdown-preview.png)
 
 ## 지원 환경과 검증 현황
 
@@ -56,10 +59,19 @@ macOS·iOS에서 문제가 있으면 [이슈](https://github.com/ljy1348/web-age
 **필요한 것**
 
 - Node.js 22 이상(Windows 데스크톱 앱과 Docker 이미지는 포함)
-- 관리할 CLI: Codex CLI, Claude Code, Grok CLI, Antigravity CLI(`agy` 1.5.22 이상) 중 필요한 것 — 회귀 검증 기준은 Codex CLI 0.146.0, Claude Code 2.1.231
-  - Antigravity는 새 채팅과 대화 재개 시 Auto 모드를 요청합니다. 읽기 전용 프로필은 Plan 모드를 유지합니다. 계정이나 [터미널 샌드박스](https://antigravity.google/docs/sandbox/)가 Auto를 지원하지 않으면 CLI가 기본 모드로 열려 명령 실행 시 승인을 요청할 수 있습니다.
+- 관리할 CLI 중 필요한 것. 아래는 개발에 쓰는 Linux 서버에서 실제로 사용하는 버전입니다(2026-12-23 기준).
+
+| CLI | 사용 중인 버전 | 참고 |
+| --- | --- | --- |
+| Claude Code | 2.1.355 | |
+| Codex CLI | 0.179.0 | |
+| Grok CLI | 1.0.116 | |
+| Antigravity CLI (`agy`) | 1.6.2 | 1.5.22 이상 필요 |
+
 - Linux·macOS·WSL2: tmux 3.4 이상
 - Git, GitHub CLI(`gh`) — GitHub 기능을 쓸 때
+
+Antigravity는 새 채팅과 대화 재개 시 Auto 모드를 요청합니다. 계정이나 [터미널 샌드박스](https://antigravity.google/docs/sandbox/)가 Auto를 지원하지 않으면 기본 모드로 열려 명령마다 승인을 요청할 수 있습니다.
 
 CLI 로그인은 WAM이 토큰을 받는 방식이 아닙니다. 헤더의 키 버튼에서 각 CLI의 공식 로그인 명령을 터미널로 띄우고, 인증 URL만 화면에 보여줍니다.
 
@@ -69,7 +81,7 @@ CLI 로그인은 WAM이 토큰을 받는 방식이 아닙니다. 헤더의 키 �
 
 ### Docker (Linux 서버)
 
-앱과 Node.js·tmux·Git·GitHub CLI·Codex CLI·Claude Code가 함께 들어 있는 이미지입니다.
+앱과 Node.js·tmux·Git·GitHub CLI·Codex CLI·Claude Code·Grok CLI가 함께 들어 있는 이미지입니다. 이미지의 CLI는 고정된 버전이라, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트하는 것을 권장합니다. Antigravity CLI는 들어 있지 않습니다.
 
 ```bash
 docker compose up -d --build
@@ -135,7 +147,7 @@ npm start   # 기본 포트 4317
 | [설치](docs/installation.md) | Docker·압축 배포·데스크톱·Android·소스 설치 상세 |
 | [운영 배포와 환경 설정](docs/operations/deployment.md) | 환경변수·신뢰 네트워크, 배포 점검, systemd·자동 재시작, Slack |
 | [여러 컴퓨터 연결](docs/operations/connected-computers.md) | 연결, 설정 동기화, 프로젝트 이동, 인증 동기화, Windows 노드 |
-| [에이전트 세션 연동](docs/agent-integration.md) | 스킬·MCP, Claude ↔ Codex 위임 |
+| [에이전트 세션 연동](docs/agent-integration.md) | 스킬·MCP, 다른 에이전트에게 위임·질문, 에이전트 토론 |
 | [보안 경계](docs/security-model.md) | 권한 구분, 파일·네트워크·자격증명 보호 |
 | [개발 구조와 검증](docs/development.md) | 코드 구조, 테스트 명령, 호환성 주의 |
 | [docs/operations](docs/operations) | 백업·복구, 자격증명 vault, 로그인 보안, PR 자동 병합 등 운영 절차 |
@@ -163,4 +175,4 @@ npm run test:ui    # Playwright 화면 테스트
 
 ## 호환성 주의
 
-공급자 CLI의 기록 형식과 TUI 화면은 CLI 업데이트에 따라 바뀔 수 있습니다. 위 기준 버전에서 회귀 검증하며, 사용량을 읽지 못하면 0으로 바꾸지 않고 마지막 정상 값과 상태 표시를 유지합니다.
+공급자 CLI의 기록 형식과 TUI 화면은 CLI 업데이트에 따라 바뀔 수 있습니다. 사용량을 읽지 못하면 0으로 바꾸지 않고 마지막 정상 값과 상태 표시를 유지합니다.

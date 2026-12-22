@@ -260,6 +260,7 @@
 | `tests/process-kill.test.ts` | 운영 API 테스트 | 공급자 메타 응답, 초기화권 사용의 관리자 성공·일반 사용자 거부·서비스 오류 전달, 자기 자신·pid 1 종료 거부, 이미 종료된 프로세스 안내 검증, 시스템 묶음 프로세스 종료 거부와 채팅 묶음은 통과하는지 검증 |
 | `tests/provider-preferences.test.ts`, `tests/e2e/provider-toggle.spec.ts` | 공급자 사용 안 함 테스트 | 실제 DB로 끈 공급자의 사용량 조회 대상·목록 제외, 켜기·끄기 API의 감사·재구성·마지막 공급자 거부·권한 경계, CLI 인증 상태 필터를 검증하고, Chrome에서 미인증 Grok의 인증 창 자동 표시 → 설정에서 끄기 → 새 채팅 버튼 제외·기존 채팅 유지·새로고침 후 인증 창 미표시, 390px 마지막 공급자 비활성·가로 넘침 없음을 확인(#194) |
 | `tests/message-display.test.ts` | 메시지 표시 테스트 | 도구·diff 분리와 상세 라벨, 페이지 병합, 실제 기록 전까지 작업 중 큐의 낙관적 입력 보존 검증 |
+| `tests/e2e/readme-screenshots.spec.ts` | README 사진 촬영 | 예시 데이터로 채팅·모바일 승인·대시보드·PR diff 화면을 띄워 `artifacts/readme-*.png`로 저장한다. README의 토론 사진(`ui-discussion-view.png`)은 `delegation-question.spec.ts`가 만든 사진을 복사한다 |
 | `tests/e2e/automatic-message.spec.ts` | 자동 메시지 화면 테스트 | 토론·위임 메시지가 사용자 말풍선과 구분돼 접히는지 데스크톱·모바일 폭에서 검증 |
 | `tests/diff-view.test.ts` | diff 표시 테스트 | git/unified/Codex 패치 판정, 분할 변환의 삭제·추가 블록 좌우 정렬·줄 번호 계산, 파일 언어·패치 경로 판정과 밝은·어두운 문법 토큰 생성 검증 |
 | `tests/codex-history.test.ts` | Codex 기록 파싱 테스트 | event_msg 중복 제거, AGENTS.md 지침 분리, 내부 권한 상승 검토 세션 숨김과 일반 언급 오탐 방지, turn_context·하단 상태줄 모델 감지, `/model` 모델·effort 파싱, 턴 종료 시각 기록, 승인 감지 오탐 방지, 경량 모델 전환·디렉터리 신뢰 확인 화면 감지·입력 매핑 회귀 검증, 요일 없는 전체 날짜까지 찍는 새 사용량 한도 문구("try again at Jul 13th, 2026 12:14 AM")도 리밋 대기로 감지하는지 검증 |

@@ -7,7 +7,7 @@
 CLI 인증은 앱이 토큰을 받는 방식이 아니다. 관리자가 헤더의 키 버튼을 누르면 서비스 사용자 권한으로 `codex login --device-auth`, `claude auth login --claudeai`, `gh auth login --web` 공식 흐름을 PTY에서 시작한다. 화면에는 CLI 출력과 인증 URL만 중계하고 토큰·CLI 설정 파일 내용은 읽거나 DB에 저장하지 않는다.
 ## Docker
 
-Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub CLI, Codex CLI, Claude Code가 함께 들어 있는 이미지를 사용할 수 있다.
+Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub CLI, Codex CLI, Claude Code, Grok CLI가 함께 들어 있는 이미지를 사용할 수 있다. 이미지의 CLI는 고정된 버전이며, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트할 수 있다. Antigravity CLI는 들어 있지 않다.
 
 ```bash
 docker compose up -d --build
