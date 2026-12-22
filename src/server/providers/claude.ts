@@ -98,13 +98,21 @@ function extractClaudeContent(value: unknown, model: unknown): string {
   }));
 }
 
+// 새 Claude Code(2.1.346~)가 여러 줄 입력을 감싸는 pasted_content 태그를 벗겨 보낸 원문으로 되돌린다. 원문과 달라지면
+// 위임 완료 판정과 화면의 전송 확인이 짝을 못 찾는다(#247). 여닫는 태그의 id가 같은 경우만 벗긴다.
+function unwrapPastedContent(text: string): string {
+  if (!text.includes("<pasted_content id=")) return text;
+  const unwrapped = text.replace(/<pasted_content id="([^"]+)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, "$2");
+  return unwrapped === text ? text : unwrapped.trim();
+}
+
 // 작업 중에 사람이 보낸 입력을 담은 queued_command 첨부를 user 메시지로 바꾼다(작업 알림·서브에이전트 보고는 제외).
 function parseClaudeQueuedPrompt(record: Record<string, unknown>, line: string): HistoryMessage | null {
   const attachment = record.attachment && typeof record.attachment === "object" ? record.attachment as Record<string, unknown> : null;
   if (!attachment || attachment.type !== "queued_command" || attachment.commandMode !== "prompt") return null;
   const origin = attachment.origin && typeof attachment.origin === "object" ? (attachment.origin as Record<string, unknown>).kind : undefined;
   if (origin !== "human") return null;
-  const content = extractContent(attachment.prompt);
+  const content = unwrapPastedContent(extractContent(attachment.prompt));
   if (!content.trim()) return null;
   return {
     id: String(record.uuid ?? fallbackId(line)),
@@ -124,7 +132,8 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   if (!['user', 'assistant', 'system'].includes(type)) return null;
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : {};
   const rawContent = message.content ?? record.content;
-  const content = type === "assistant" ? extractClaudeContent(rawContent, message.model) : extractContent(rawContent);
+  const content = type === "assistant" ? extractClaudeContent(rawContent, message.model)
+    : type === "user" && !isToolResultOnly(rawContent) ? unwrapPastedContent(extractContent(rawContent)) : extractContent(rawContent);
   if (!content) return null;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
   const isToolResult = type === "user" && isToolResultOnly(rawContent);
@@ -514,7 +523,7 @@ export function claudeQueuedPromptRecorded(historyFile: string, expectedPrompt: 
       if (record.type !== "queue-operation" || record.operation !== "enqueue" || typeof record.content !== "string") continue;
       const recordedAt = Date.parse(record.timestamp ?? "");
       if (!Number.isFinite(recordedAt) || recordedAt < sinceMs - QUEUE_RECORD_CLOCK_SKEW_MS) continue;
-      if (normalize(record.content) === expected) return true;
+      if (normalize(unwrapPastedContent(record.content)) === expected) return true;
     } catch {
       // 끝부분을 자르며 생긴 첫 줄 조각 등은 건너뛴다.
     }

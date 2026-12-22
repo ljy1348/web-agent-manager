@@ -123,6 +123,28 @@ describe("Claude 세션 기록 파싱", () => {
     expect(session?.title).toBe("ㅎㅇ");
   });
 
+  // #247: 새 Claude Code(2.1.346~)는 여러 줄 입력을 태그로 감싸 기록한다(실측 형태). 원문과 달라지면 위임 완료를 못 알아본다.
+  it("pasted_content 태그로 감싼 입력은 보낸 원문으로 되돌리고, 도구 결과와 짝이 안 맞는 태그는 그대로 둔다", () => {
+    const file = writeFixture();
+    const prompt = "[WAM 토론 1라운드]\n\n주제:\n가격은 $1 입니다\n- 규칙";
+    const wrap = (text: string, id = "6f56") => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+    const records = [
+      { type: "user", uuid: "wrapped", timestamp: "2026-07-06T00:00:04.000Z", message: { content: `\n\n${wrap(prompt)}\n` } },
+      { type: "user", uuid: "mixed", timestamp: "2026-07-06T00:00:05.000Z", message: { content: [{ type: "text", text: `앞 글\n${wrap("붙인 글")}\n뒤 글` }] } },
+      { type: "attachment", uuid: "queued-wrapped", timestamp: "2026-07-06T00:00:06.000Z", attachment: { type: "queued_command", prompt: wrap(prompt), commandMode: "prompt", origin: { kind: "human" } } },
+      { type: "user", uuid: "mismatch", timestamp: "2026-07-06T00:00:07.000Z", message: { content: "<pasted_content id=\"a\">\n글\n</pasted_content id=\"b\">" } },
+      { type: "user", uuid: "tool", timestamp: "2026-07-06T00:00:08.000Z", message: { content: [{ type: "tool_result", tool_use_id: "t", content: wrap("파일 내용") }] } },
+    ];
+    fs.appendFileSync(file, `\n${records.map((record) => JSON.stringify(record)).join("\n")}`);
+    const messages = new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages;
+    const content = (id: string) => messages.find((message) => message.id === id)?.content;
+    expect(content("wrapped")).toBe(prompt);
+    expect(content("mixed")).toBe("앞 글\n붙인 글\n뒤 글");
+    expect(content("queued-wrapped")).toBe(prompt);
+    expect(content("mismatch")).toContain("<pasted_content id=\"a\">");
+    expect(content("tool")).toContain("<pasted_content id=\"6f56\">");
+  });
+
   // #239: 작업 중 입력은 user 레코드 없이 queue-operation과 queued_command 첨부로만 남는다(실측 레코드 형태).
   it("작업 중 사람이 보낸 입력은 보낸 시각의 user 메시지로 읽고 작업 알림·서브에이전트 보고는 제외한다", () => {
     const file = writeFixture();
