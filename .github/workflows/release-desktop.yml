@@ -116,7 +116,10 @@ jobs:
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "web-agent-manager $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+            # 이전 버전대의 패치(예: 0.9.0 뒤에 낸 0.8.3)가 최신 릴리스로 표시되지 않게 한다.
+            highest=$( { gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | sort -V | tail -n 1)
+            latest=false; if [[ "$highest" == "$GITHUB_REF_NAME" ]]; then latest=true; fi
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --latest="$latest" --verify-tag --title "web-agent-manager $GITHUB_REF_NAME" --notes-file CHANGELOG.md
           fi
         env:
           GH_TOKEN: ${{ github.token }}
