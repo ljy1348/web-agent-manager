@@ -1,11 +1,14 @@
 # 의존성 갱신 PR마다 CI가 돌므로 월 1회로 묶는다(#201).
+# 공개 저장소는 비공개 개발 저장소를 동기화하는 사본이라 정기 버전 업데이트 PR이 양쪽에 중복으로 쌓였다.
+# 그래서 공개 저장소에서는 각 생태계의 open-pull-requests-limit을 0으로 두어 정기 버전 업데이트만 끈다.
+# 보안 알림과 보안 자동 수정 PR은 이 한도와 별개라 그대로 유지되고, 그룹·무시 설정은 다시 켤 때를 위해 남겨 둔다.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
     schedule:
       interval: monthly
-    open-pull-requests-limit: 5
+    open-pull-requests-limit: 0
     groups:
       production-minor-patch:
         dependency-type: production
@@ -33,7 +36,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
-    open-pull-requests-limit: 3
+    open-pull-requests-limit: 0
     groups:
       docker-actions-minor-patch:
         patterns:
@@ -50,7 +53,7 @@ updates:
     directory: /
     schedule:
       interval: monthly
-    open-pull-requests-limit: 2
+    open-pull-requests-limit: 0
     ignore:
       - dependency-name: node
         update-types:
