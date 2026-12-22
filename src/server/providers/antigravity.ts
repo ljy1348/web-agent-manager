@@ -441,6 +441,8 @@ export class AntigravityAdapter implements ProviderAdapter {
   readonly collectUsage = collectAntigravityUsage;
   readonly collectModelOptions = collectAntigravityModelOptions;
   readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;
+  // 사용 중에는 한도를 높게 잡았다가 작업이 끝나면 낮춰 정산한다(실측 99.6% → 99.1%).
+  readonly usageSettlesDown = true;
   // agy는 Gemini 모델과 Claude·GPT 모델에 5시간·주간 한도를 따로 둔다(`agy usage --json` 실측).
   readonly usageResetWindowIds = ["gemini-5h", "gemini-weekly", "3p-5h", "3p-weekly"];
   readonly usageWindowLabels = { "gemini-5h": "Gemini 5시간", "gemini-weekly": "Gemini 주간", "3p-5h": "Claude·GPT 5시간", "3p-weekly": "Claude·GPT 주간" };

@@ -188,6 +188,8 @@ export interface ProviderAdapter {
   id: Provider;
   displayLabel: string;
   usageWindowId: string;
+  // 같은 기간에도 사용량이 낮게 정산될 수 있으면 true. 줄어든 값을 오래된 값으로 보고 버리지 않는다(#120).
+  usageSettlesDown?: boolean;
   // 초기화 알림을 보낼 사용량 창 목록. 생략하면 대표 usageWindowId 하나만 추적한다.
   usageResetWindowIds?: string[];
   // 공급자가 실제로 제공하는 창 ID를 사용자용 공통 종류 이름(예: 5시간·주간)으로 매핑한다.

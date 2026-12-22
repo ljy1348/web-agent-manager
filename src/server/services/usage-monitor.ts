@@ -716,6 +716,7 @@ export function decideFreshUsageAdoption(
   previousDetailsJson: string | null | undefined,
   primaryWindowId: string | undefined,
   zeroConfirm: ZeroUsageConfirmState,
+  settlesDown = false,
 ): FreshUsageDecision {
   const parsedWindows = parseWindows(parsed.details_json);
   const previousWindows = parseWindows(previousDetailsJson);
@@ -723,7 +724,7 @@ export function decideFreshUsageAdoption(
   const primaryId = primaryWindowId ?? parsedWindows[0]?.id;
   const zeroRegressedIds = regressedIds.filter((id) => parsedWindows.find((window) => window.id === id)?.usedPercent === 0);
   const resetConfirm = { streak: 0, recycled: false };
-  if (primaryId && regressedIds.includes(primaryId) && !zeroRegressedIds.includes(primaryId)) {
+  if (!settlesDown && primaryId && regressedIds.includes(primaryId) && !zeroRegressedIds.includes(primaryId)) {
     return { kind: "reject", zeroConfirm: resetConfirm };
   }
   if (!zeroRegressedIds.length) return { kind: "adopt", record: parsed, zeroConfirm: resetConfirm };
@@ -1657,7 +1658,7 @@ export class UsageMonitor {
         : decideFreshUsageAdoption(parsed, previous?.details_json, monitor.adapter.usageWindowId, {
           streak: monitor.zeroConfirmStreak ?? 0,
           recycled: !!monitor.zeroConfirmRecycled,
-        });
+        }, monitor.adapter.usageSettlesDown);
       monitor.zeroConfirmStreak = decision.zeroConfirm.streak;
       monitor.zeroConfirmRecycled = decision.zeroConfirm.recycled;
       if (decision.kind === "reject") {
