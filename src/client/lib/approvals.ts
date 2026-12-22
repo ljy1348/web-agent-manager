@@ -193,10 +193,9 @@ export function approvalActions(item: Json): ApprovalAction[] {
   ];
 }
 
-// 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트·명령이 있으면 따로 알린다(#266). 다른 상태는 그대로 둔다.
-export function withBackgroundWork(activity: ChatActivity, subagents = 0, commands = 0): ChatActivity {
-  const total = subagents + commands;
-  return activity.className === "idle" && total > 0 ? { label: `뒤에서 작업중 ${total}`, className: "background" } : activity;
+// 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트가 있으면 따로 알린다(#266). 다른 상태는 그대로 둔다.
+export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatActivity {
+  return activity.className === "idle" && subagents > 0 ? { label: `뒤에서 작업중 ${subagents}`, className: "background" } : activity;
 }
 
 // 채팅의 실행 상태와 pending 승인을 합쳐 사용자가 볼 작업 상태를 계산한다. busy는 서버가 채팅별로 DB에

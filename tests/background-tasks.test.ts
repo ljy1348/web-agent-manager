@@ -45,7 +45,7 @@ const claude = {
 };
 
 describe("뒤에서 도는 작업 기록 읽기", () => {
-  it("Claude는 명령·서브 에이전트·백그라운드 스킬의 시작과 종료를 짝짓고, 도구 출력에 섞인 태그는 무시한다", () => {
+  it("Claude는 서브 에이전트·백그라운드 스킬의 시작과 종료를 짝짓고, 뒤에 띄운 명령과 도구 출력에 섞인 태그는 무시한다", () => {
     const cwd = makeDir();
     const file = path.join(cwd, "s1.jsonl");
     const adapter = new ClaudeAdapter("", {});
@@ -53,18 +53,17 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
       claude.user(cwd, "테스트 돌려줘", 0),
       claude.result(cwd, { backgroundTaskId: "b1" }, 1),
       claude.result(cwd, { isAsync: true, agentId: "a1", status: "async_launched" }, 2),
-      claude.result(cwd, { backgroundTaskId: "b2" }, 3),
+      claude.result(cwd, { isAsync: true, agentId: "a2", status: "async_launched" }, 3),
       { type: "system", subtype: "local_command", sessionId: "s1", cwd, timestamp: at(4), content: "<local-command-stdout>Running</local-command-stdout>\n<forked-skill-launch>{\"agentId\":\"f1\",\"skillName\":\"code-review\"}</forked-skill-launch>" },
-      claude.result(cwd, { stdout: "" }, 5, "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>"),
+      claude.result(cwd, { stdout: "" }, 5, "<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>"),
     ];
     fs.writeFileSync(file, jsonl(head));
     const session = adapter.parseHistoryFile(file)!;
     expect(session.backgroundTasks).toEqual([
-      { id: "b1", kind: "command", startedAt: at(1) }, { id: "a1", kind: "agent", startedAt: at(2) },
-      { id: "b2", kind: "command", startedAt: at(3) }, { id: "f1", kind: "agent", startedAt: at(4) },
+      { id: "a1", startedAt: at(2) }, { id: "a2", startedAt: at(3) }, { id: "f1", startedAt: at(4) },
     ]);
-    // 새로 추가된 줄만 읽어도 이어서 짝짓고, TaskStop으로 멈춘 작업도 끝난 것으로 본다.
-    const appended = adapter.appendHistoryLines(file, session, [claude.finished("b1", 6), claude.finished("f1", 7), claude.result(cwd, { task_id: "b2", message: "stopped" }, 8)].map((record) => JSON.stringify(record)))!;
+    // 새로 추가된 줄만 읽어도 이어서 짝짓고, TaskStop으로 멈춘 서브 에이전트도 끝난 것으로 본다.
+    const appended = adapter.appendHistoryLines(file, session, [claude.finished("b1", 6), claude.finished("f1", 7), claude.result(cwd, { task_id: "a2", message: "stopped" }, 8)].map((record) => JSON.stringify(record)))!;
     expect(appended.backgroundTasks!.map((task) => task.id)).toEqual(["a1"]);
     expect(appended.backgroundEndedAt).toBe(at(8));
   });
@@ -83,12 +82,12 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
     const adapter = new CodexAdapter();
     const session = adapter.parseHistoryFile(file)!;
     expect(session.turnEndedAt).toBe(at(2));
-    expect(session.backgroundTasks).toEqual([{ id: "child-1", kind: "agent", startedAt: at(1) }]);
+    expect(session.backgroundTasks).toEqual([{ id: "child-1", startedAt: at(1) }]);
     const appended = adapter.appendHistoryLines(file, session, [JSON.stringify(activity("completed", 60))])!;
     expect(appended).toMatchObject({ backgroundTasks: [], backgroundEndedAt: at(60) });
   });
 
-  it("Antigravity는 백그라운드 명령과 서브 에이전트를 짝짓고, 진행 알림은 종료로 보지 않는다", () => {
+  it("Antigravity는 서브 에이전트만 짝짓고 백그라운드 명령은 세지 않는다", () => {
     const root = makeDir();
     const logs = path.join(root, "brain", "c1", ".system_generated", "logs");
     fs.mkdirSync(logs, { recursive: true });
@@ -109,14 +108,16 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
     const write = (list: typeof steps) => fs.writeFileSync(file, jsonl(list.map(([type, status, content], index) => ({ step_index: index, type, status, content, created_at: at(index) }))));
     write(steps);
     const adapter = new AntigravityAdapter();
-    expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [{ id: "c1/task-2", kind: "command" }, { id: "child-1", kind: "agent" }], backgroundEndedAt: at(6) });
+    expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [{ id: "child-1" }], backgroundEndedAt: null });
     expect(adapter.hasRunningBackgroundWork(file)).toBe(true);
-    write([...steps, ["SYSTEM_MESSAGE", "DONE", message("child-1", "DONE")], ["SYSTEM_MESSAGE", "DONE", message("system", "[Notice] All your subagents and background tasks have been stopped due to server restart")]]);
+    write([...steps, ["SYSTEM_MESSAGE", "DONE", message("child-1", "DONE")]]);
+    expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [], backgroundEndedAt: at(7) });
+    write([...steps, ["SYSTEM_MESSAGE", "DONE", message("system", "[Notice] All your subagents and background tasks have been stopped due to server restart")]]);
     expect(adapter.parseHistoryFile(file)?.backgroundTasks).toEqual([]);
     database.close();
   });
 
-  it("Grok은 updates.jsonl의 시작과 종료를 짝짓는다", () => {
+  it("Grok은 updates.jsonl의 서브 에이전트 시작과 종료를 짝짓는다", () => {
     const directory = makeDir();
     fs.writeFileSync(path.join(directory, "summary.json"), JSON.stringify({ info: { id: "g1", cwd: directory } }));
     fs.writeFileSync(path.join(directory, "chat_history.jsonl"), jsonl([{ type: "user", prompt_index: 0, content: "<user_query>\n빌드해줘\n</user_query>" }]));
@@ -124,14 +125,15 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
     fs.writeFileSync(path.join(directory, "updates.jsonl"), jsonl([
       update(1, { sessionUpdate: "task_backgrounded", task_id: "t1", command: "npm run build" }),
       update(2, { sessionUpdate: "subagent_spawned", subagent_id: "g-child" }),
-      update(3, { sessionUpdate: "task_completed", task_snapshot: { task_id: "t1" } }),
+      update(3, { sessionUpdate: "subagent_spawned", subagent_id: "g-done" }),
+      update(4, { sessionUpdate: "subagent_finished", subagent_id: "g-done" }),
     ]));
     const session = new GrokAdapter().parseHistoryFile(path.join(directory, "chat_history.jsonl"));
-    expect(session).toMatchObject({ backgroundTasks: [{ id: "g-child", kind: "agent", startedAt: at(2) }], backgroundEndedAt: at(3) });
+    expect(session).toMatchObject({ backgroundTasks: [{ id: "g-child", startedAt: at(2) }], backgroundEndedAt: at(4) });
   });
 });
 
-describe("뒤에서 작업이 도는 동안의 완료 알림", () => {
+describe("뒤에서 서브 에이전트가 도는 동안의 완료 알림", () => {
   // 시각을 직접 움직이며 실제 동기화 코드로 알림이 나가는지 본다.
   function build(adapter: ProviderAdapter = new ClaudeAdapter("", {})) {
     vi.useFakeTimers({ toFake: ["Date"], now: START });
@@ -159,16 +161,14 @@ describe("뒤에서 작업이 도는 동안의 완료 알림", () => {
   }
 
   it("작업이 끝나고 후속 답변까지 나온 뒤 한 번만 보낸다", () => {
-    const { cwd, chatId, database, sync, sent, step } = build();
-    step(1, claude.user(cwd, "테스트 돌려줘", 0), claude.result(cwd, { backgroundTaskId: "b1" }, 1));
+    const { cwd, database, sent, step } = build();
+    step(1, claude.user(cwd, "테스트 돌려줘", 0), claude.result(cwd, { isAsync: true, agentId: "b1" }, 1));
     step(2, claude.answer(cwd, "테스트 결과를 기다립니다.", 2));
     step(120);
     expect(sent).toEqual([]);
-    expect(sync.backgroundCommandCounts()).toEqual({ [chatId]: 1 });
     // 종료 직후 CLI가 새 턴을 시작하기 전의 짧은 틈에도 보내지 않는다.
     step(130, claude.finished("b1", 130));
     expect(sent).toEqual([]);
-    expect(sync.backgroundCommandCounts()).toEqual({});
     step(131, claude.user(cwd, "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>", 131));
     step(170, claude.answer(cwd, "모두 통과했습니다.", 170));
     step(200);
@@ -187,15 +187,23 @@ describe("뒤에서 작업이 도는 동안의 완료 알림", () => {
     database.close();
   });
 
-  it("개발 서버처럼 끝나지 않는 명령은 15분까지만 기다리고, 그 뒤 턴은 바로 알린다", () => {
+  it("뒤에 띄운 명령은 기다리지 않고 바로 알린다", () => {
     const { cwd, database, sent, step } = build();
     step(2, claude.user(cwd, "서버 띄워줘", 0), claude.result(cwd, { backgroundTaskId: "dev" }, 1), claude.answer(cwd, "띄웠습니다.", 2));
-    step(14 * 60);
+    expect(sent).toHaveLength(1);
+    expect(sent[0]).not.toContain("계속 돌고");
+    database.close();
+  });
+
+  it("종료 기록이 없는 서브 에이전트는 60분까지만 기다리고, 그 뒤 턴은 바로 알린다", () => {
+    const { cwd, database, sent, step } = build();
+    step(2, claude.user(cwd, "맡겨줘", 0), claude.result(cwd, { isAsync: true, agentId: "lost" }, 1), claude.answer(cwd, "맡겼습니다.", 2));
+    step(59 * 60);
     expect(sent).toEqual([]);
-    step(16 * 60);
+    step(61 * 60);
     expect(sent).toHaveLength(1);
     expect(sent[0]).toContain("뒤에서 1개 작업이 계속 돌고 있습니다.");
-    step(17 * 60, claude.user(cwd, "고쳐줘", 17 * 60 - 1), claude.answer(cwd, "고쳤습니다.", 17 * 60));
+    step(62 * 60, claude.user(cwd, "고쳐줘", 62 * 60 - 1), claude.answer(cwd, "고쳤습니다.", 62 * 60));
     expect(sent).toHaveLength(2);
     database.close();
   });
@@ -210,7 +218,7 @@ describe("뒤에서 작업이 도는 동안의 완료 알림", () => {
   it("공급자가 다 쉬는 중이라고 알려주면 종료 기록이 없어도 기다리지 않는다", () => {
     const adapter = Object.assign(new ClaudeAdapter("", {}), { hasRunningBackgroundWork: () => false });
     const { cwd, database, sent, step } = build(adapter);
-    step(2, claude.user(cwd, "질문", 0), claude.result(cwd, { backgroundTaskId: "b1" }, 1), claude.answer(cwd, "답변", 2));
+    step(2, claude.user(cwd, "질문", 0), claude.result(cwd, { isAsync: true, agentId: "b1" }, 1), claude.answer(cwd, "답변", 2));
     expect(sent).toHaveLength(1);
     database.close();
   });
@@ -218,7 +226,7 @@ describe("뒤에서 작업이 도는 동안의 완료 알림", () => {
 
 it("대기 중인 채팅만 뒤에서 작업중으로 바꿔 표시한다", () => {
   const idle = { label: "대기중", className: "idle" };
-  expect(withBackgroundWork(idle, 1, 2)).toEqual({ label: "뒤에서 작업중 3", className: "background" });
+  expect(withBackgroundWork(idle, 3)).toEqual({ label: "뒤에서 작업중 3", className: "background" });
   expect(withBackgroundWork(idle)).toBe(idle);
   for (const className of ["working", "needs-approval", "stopped", "error"]) expect(withBackgroundWork({ label: "x", className }, 1).className).toBe(className);
 });

@@ -139,7 +139,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [subagentDelegations, setSubagentDelegations] = useState<Json[]>([]);
   const [nativeWorkingByChatId, setNativeWorkingByChatId] = useState<Record<number, number>>({});
-  const [backgroundCommandsByChatId, setBackgroundCommandsByChatId] = useState<Record<number, number>>({});
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachmentStatus, setAttachmentStatus] = useState("");
   const [sendError, setSendError] = useState("");
@@ -293,7 +292,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (!project?.id || user?.role !== "admin") {
       setSubagentDelegations([]);
       setNativeWorkingByChatId({});
-      setBackgroundCommandsByChatId({});
       return;
     }
     let active = true;
@@ -302,12 +300,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         if (!active) return;
         setSubagentDelegations(data.delegations || []);
         setNativeWorkingByChatId(data.nativeWorkingByChatId || {});
-        setBackgroundCommandsByChatId(data.backgroundCommandsByChatId || {});
       }).catch(() => {
         if (!active) return;
         setSubagentDelegations([]);
         setNativeWorkingByChatId({});
-        setBackgroundCommandsByChatId({});
       });
     };
     poll();
@@ -426,11 +422,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 모바일 메뉴 목록은 선택된 채팅 것을 빼서 보여준다 — 그건 이미 대화창 안(inline-approvals)에 떠
   // 있어서 메뉴에도 또 나오면 같은 카드가 두 번 보였다(모바일에서 "2장씩" 보고된 원인).
   const otherPendingApprovals = pendingApprovals.filter((item: Json) => item.chat_id !== selectedChat?.id);
-  // 채팅 상태에 뒤에서 도는 서브 에이전트·명령을 합쳐 표시한다.
-  const activityOf = (chat: Json) => withBackgroundWork(chatActivity(chat, pendingApprovals), workingSubagentCounts[chat.id], backgroundCommandsByChatId[chat.id]);
+  // 채팅 상태에 뒤에서 도는 서브 에이전트를 합쳐 표시한다.
+  const activityOf = (chat: Json) => withBackgroundWork(chatActivity(chat, pendingApprovals), workingSubagentCounts[chat.id]);
   const selectedActivity = selectedChat ? activityOf(selectedChat) : null;
   const backgroundSummary = selectedChat && selectedActivity?.className === "background"
-    ? [[workingSubagentCounts[selectedChat.id], "서브 에이전트"], [backgroundCommandsByChatId[selectedChat.id], "명령"]].filter(([count]) => count).map(([count, name]) => `${name} ${count}개`).join(" · ")
+    ? `서브 에이전트 ${workingSubagentCounts[selectedChat.id]}개`
     : "";
   const providerList = Array.isArray(providers) ? providers : [];
   const providerMeta = (provider: string | null | undefined): Json => providerList.find((item: Json) => item.id === provider) || { id: provider, label: provider, usageWindowId: "session", usageWindowLabels: {}, supportsPermissionMode: false };
@@ -1111,7 +1107,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       {!collapsed && byProject.map((group) => <div className="active-chats-project" key={group.id}>
         <span className="active-chats-project-name">{group.name}</span>
         {group.chats.map((chat: Json) => {
-          const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id], backgroundCommandsByChatId[chat.id]);
+          const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id]);
           const provider = providerMeta(chat.provider).label;
           return <button type="button" className={`active-chat-row${selectedChat?.id === chat.id ? " active" : ""}`} key={chat.id}
             aria-label={`${chat.title} · ${group.name} · ${provider} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}

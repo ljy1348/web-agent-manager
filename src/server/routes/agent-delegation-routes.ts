@@ -33,8 +33,6 @@ export function createAgentDelegationRouter(
   database: AppDatabase,
   bridge: Pick<AgentBridge, "execute" | "discussions">,
   nativeSubagents?: NativeSubagentService,
-  // 채팅별로 뒤에서 도는 명령 수를 알려준다. 채팅 상태 표시에 쓴다(#266).
-  backgroundCommandCounts: () => Record<number, number> = () => ({}),
 ): Router {
   const router = Router();
 
@@ -54,7 +52,7 @@ export function createAgentDelegationRouter(
         `).all(projectId) as ChatRecord[];
         nativeWorkingByChatId = nativeSubagents.workingCountsForChats(recentChats);
       }
-      response.json({ delegations, nativeWorkingByChatId, backgroundCommandsByChatId: backgroundCommandCounts() });
+      response.json({ delegations, nativeWorkingByChatId });
     } catch (error) {
       next(error);
     }

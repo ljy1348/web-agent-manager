@@ -213,19 +213,15 @@ function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefine
   return null;
 }
 
-// 뒤에서 도는 명령·서브 에이전트의 시작과 종료를 짝지어 남은 작업을 추린다(#267).
+// 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#267).
 function backgroundWork(records: TranscriptRecord[]): BackgroundTaskState {
   const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
   for (const record of records) {
     const content = extractContent(record.content);
     const at = recordTime(record) ?? new Date().toISOString();
-    if (record.type === "GENERIC" && record.status === "RUNNING") {
-      startBackgroundTask(state, content.match(/^Tool is running as a background task with task id: (\S+)/m)?.[1], "command", at);
-    } else if ((record.type === "INVOKE_SUBAGENT" || record.type === "GENERIC") && content.includes("Created the following subagent")) {
-      for (const match of content.matchAll(/"conversationId"\s*:\s*"([^"]+)"/g)) startBackgroundTask(state, match[1], "agent", at);
+    if ((record.type === "INVOKE_SUBAGENT" || record.type === "GENERIC") && content.includes("Created the following subagent")) {
+      for (const match of content.matchAll(/"conversationId"\s*:\s*"([^"]+)"/g)) startBackgroundTask(state, match[1], at);
     } else if (record.type === "SYSTEM_MESSAGE") {
-      const finished = content.match(/content=Task id "([^"]+)" (?!is still)/)?.[1];
-      if (finished) endBackgroundTask(state, finished, at);
       // 서브 에이전트가 보낸 메시지는 작업 번호 없이 그 대화 ID만 보낸 사람으로 남는다.
       endBackgroundTask(state, content.match(/\[Message\][^\n]*? sender=([^\s/]+) /)?.[1], at);
       if (content.includes("subagents and background tasks have been stopped")) for (const task of state.backgroundTasks) endBackgroundTask(state, task.id, at);

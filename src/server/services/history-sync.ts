@@ -103,8 +103,8 @@ interface HeldCompletion {
   background: boolean;
 }
 
-// 뒤에서 도는 작업을 기다려 완료 알림을 미루는 한도. 개발 서버처럼 끝나지 않는 명령이 알림을 영영 막지 않게 한다.
-const BACKGROUND_HOLD_MS: Record<HistoryBackgroundTask["kind"], number> = { command: 15 * 60_000, agent: 60 * 60_000 };
+// 뒤에서 도는 서브 에이전트를 기다려 완료 알림을 미루는 한도. 종료 기록이 빠져도 알림이 영영 막히지 않게 한다.
+const BACKGROUND_HOLD_MS = 60 * 60_000;
 // 작업이 끝나면 CLI가 결과를 받아 새 턴을 시작한다. 그 사이의 짧은 틈에 완료 알림이 나가지 않게 기다리는 시간.
 const BACKGROUND_FOLLOW_UP_MS = 10_000;
 
@@ -618,17 +618,7 @@ export class HistorySynchronizer {
     if (chat?.status !== "running") return [];
     // 종료 기록을 남기지 않고 사라진 작업은 공급자가 알려주는 실시간 값으로 걸러낸다.
     if (background.adapter.hasRunningBackgroundWork?.(background.file) === false) return [];
-    return background.tasks.filter((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS[task.kind]);
-  }
-
-  // 화면 표시용으로 채팅별 백그라운드 명령 수를 센다. 서브 에이전트는 따로 세는 곳이 있어 뺀다.
-  backgroundCommandCounts(): Record<number, number> {
-    const counts: Record<number, number> = {};
-    for (const chatId of this.backgroundByChat.keys()) {
-      const count = this.activeBackgroundTasks(chatId).filter((task) => task.kind === "command").length;
-      if (count) counts[chatId] = count;
-    }
-    return counts;
+    return background.tasks.filter((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS);
   }
 
   // 위임 채팅은 알림을 생략하고, 부모는 미완료 위임이나 뒤에서 도는 작업이 있으면 완료 알림을 보류한다.

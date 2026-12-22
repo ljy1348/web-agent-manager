@@ -125,9 +125,9 @@
 | `src/server/services/builtin-commands.ts` | `EXTRA_BUILTIN_COMMANDS` | 공급자별 내장 슬래시 명령을 이름·설명·인자 여부만 적은 표로 관리한다. CLI를 올린 뒤 명령이 바뀌면 여기를 고친다(#264). |
 | `src/server/services/native-subagents.ts` | `claudeTranscriptEnded` | 완료 기록이 없는 Claude 서브 에이전트는 기록 끝부분이 도구 호출 없는 답변인지로 완료를 판정한다. 부모 채팅의 busy는 쓰지 않는다(#265). |
 | `src/server/services/native-subagents.ts` | `readTailRecords`, `codexRolloutStatus`, `isChatAlive` | Codex 자식은 상태 DB의 연결 값(`open`) 대신 자식 기록의 마지막 턴으로 작업 중·완료·중단을 판정한다(#268). |
-| `src/server/providers/provider.ts` | `startBackgroundTask`, `endBackgroundTask`, `HistorySession.backgroundTasks` | 네 공급자의 기록에서 뒤에서 도는 명령·서브 에이전트의 시작과 종료를 짝짓는 공통 상태. Antigravity는 `hasRunningBackgroundWork`로 요약 DB 값도 본다(#267). |
-| `src/server/services/history-sync.ts` | `activeBackgroundTasks`, `backgroundCommandCounts` | 뒤에서 도는 작업이 남으면 완료 알림을 보류한다(명령 15분, 서브 에이전트 60분까지). 채팅별 명령 수는 화면 표시에 쓴다(#266·#267). |
-| `src/client/lib/approvals.ts` | `withBackgroundWork` | 대기 중인 채팅에 뒤에서 도는 작업 수를 합쳐 `뒤에서 작업중 N`으로 바꾼다(#266). |
+| `src/server/providers/provider.ts` | `startBackgroundTask`, `endBackgroundTask`, `HistorySession.backgroundTasks` | 네 공급자의 기록에서 뒤에서 도는 서브 에이전트의 시작과 종료를 짝짓는 공통 상태. Antigravity는 `hasRunningBackgroundWork`로 요약 DB 값도 본다(#267). |
+| `src/server/services/history-sync.ts` | `activeBackgroundTasks` | 뒤에서 도는 서브 에이전트가 남으면 완료 알림을 60분까지 보류한다. 뒤에 띄운 명령은 기다리지 않는다(#267). |
+| `src/client/lib/approvals.ts` | `withBackgroundWork` | 대기 중인 채팅에 뒤에서 도는 서브 에이전트 수를 합쳐 `뒤에서 작업중 N`으로 바꾼다(#266). |
 | `src/server/routes/agent-integration-routes.ts` | `createAgentIntegrationRouter` | 관리자 전용 Codex·Claude CLI/전역 스킬/web-agent-manager MCP 시작 시점 상태 조회와 명시적 설치 API, 설치 감사 로그 `GET /agent-integrations`는 끈 공급자를 연동 안내 대상에서 뺀다(#194). |
 | `src/server/routes/agent-delegation-routes.ts` | `createAgentDelegationRouter` | 관리자 전용 프로젝트 위임 목록과 새 자식 세션 생성 API. 대상 채팅의 실제 상태를 위임 기록과 함께 반환하고 생성은 `AgentBridge`를 통해 감사 로그로 기록 |
 | `src/server/routes/operations-routes.ts` | `createOperationsRouter` | 승인, 공급자 메타·사용량·자원 조회, 관리자 전용 Codex 초기화권 사용·Slack·ntfy 테스트·설정, 서버 라우터 생성 시 한 번만 실행하고 결과를 재사용하는 CLI 버전 API, 관리자 전용 프로세스 종료(SIGTERM/SIGKILL, 자기 자신·pid 1 보호). 승인 목록은 요청 대상 채팅과 최신 활성 delegation의 source chat을 함께 반환해 부모 채팅에서 자식 요청을 전달 표시한다. 초기화권은 요청한 계정 ID를 검증하고 사용 결과·잔여량과 함께 감사 로그에 기록한다. 임시 로그인 세션은 승인 결정을 403으로 막고 목록도 빈 배열로 돌려준다(403이 아닌 이유는 클라이언트가 여러 조회를 한 번에 묶어 부르기 때문). `GET /providers`는 공급자별 `enabled`를 함께 내리고(끈 공급자도 기존 채팅 라벨용으로 목록에 남김), `PUT /providers/:provider/enabled`(관리자·비임시 세션)는 사용 여부를 저장·감사 기록하고 사용량 수집을 다시 구성하며 마지막으로 켜진 공급자는 끄지 못하게 한다(#194). |

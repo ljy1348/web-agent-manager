@@ -240,7 +240,7 @@ function applyCodexHistoryRecord(
     const item = payloadType === "item_completed" && payload.item && typeof payload.item === "object" ? payload.item as Record<string, unknown> : null;
     if (item?.type === "SubAgentActivity") {
       const at = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
-      if (item.kind === "started" || item.kind === "interacted") startBackgroundTask(state, item.agent_thread_id, "agent", at);
+      if (item.kind === "started" || item.kind === "interacted") startBackgroundTask(state, item.agent_thread_id, at);
       else endBackgroundTask(state, item.agent_thread_id, at);
     }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {

@@ -141,7 +141,7 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
   return usages;
 }
 
-// updates.jsonl에서 뒤에서 도는 명령·서브 에이전트의 시작과 종료를 짝지어 남은 작업을 추린다(#267).
+// updates.jsonl에서 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#267).
 function readGrokBackgroundWork(directory: string): BackgroundTaskState {
   const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
   let raw: string;
@@ -151,15 +151,12 @@ function readGrokBackgroundWork(directory: string): BackgroundTaskState {
     return state;
   }
   for (const line of raw.split("\n")) {
-    if (!/"sessionUpdate":\s*"(?:task_backgrounded|task_completed|subagent_spawned|subagent_finished)"/.test(line)) continue;
+    if (!/"sessionUpdate":\s*"(?:subagent_spawned|subagent_finished)"/.test(line)) continue;
     try {
       const record = JSON.parse(line) as { timestamp?: number; params?: { update?: Record<string, unknown> } };
       const update = record.params?.update ?? {};
       const at = new Date(Number(record.timestamp) * 1_000 || Date.now()).toISOString();
-      const snapshot = update.task_snapshot as { task_id?: unknown } | undefined;
-      if (update.sessionUpdate === "task_backgrounded") startBackgroundTask(state, update.task_id, "command", at);
-      if (update.sessionUpdate === "subagent_spawned") startBackgroundTask(state, update.subagent_id, "agent", at);
-      if (update.sessionUpdate === "task_completed") endBackgroundTask(state, snapshot?.task_id ?? update.task_id, at);
+      if (update.sessionUpdate === "subagent_spawned") startBackgroundTask(state, update.subagent_id, at);
       if (update.sessionUpdate === "subagent_finished") endBackgroundTask(state, update.subagent_id, at);
     } catch {
       continue;

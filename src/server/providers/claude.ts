@@ -189,15 +189,14 @@ interface ClaudeHistoryState extends BackgroundTaskState {
   tokenEvents: HistoryTokenEvent[];
 }
 
-// 뒤에서 도는 명령·서브 에이전트의 시작과 종료 기록을 짝지어 남은 작업을 추린다. 도구 출력 본문에 같은 태그가 섞일 수
+// 뒤에서 도는 서브 에이전트의 시작과 종료 기록을 짝지어 남은 것을 추린다. 도구 출력 본문에 같은 태그가 섞일 수
 // 있어, CLI가 직접 남긴 필드와 태그로 시작하는 기록만 본다.
 function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<string, unknown>): void {
   const at = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
   const result = record.toolUseResult && typeof record.toolUseResult === "object" ? record.toolUseResult as Record<string, unknown> : null;
   if (result) {
-    startBackgroundTask(state, result.backgroundTaskId, "command", at);
-    if (result.isAsync === true) startBackgroundTask(state, result.agentId, "agent", at);
-    // TaskStop으로 멈춘 작업은 종료 알림 없이 도구 결과만 남는다.
+    if (result.isAsync === true) startBackgroundTask(state, result.agentId, at);
+    // TaskStop으로 멈춘 서브 에이전트는 종료 알림 없이 도구 결과만 남는다.
     endBackgroundTask(state, result.task_id, at);
   }
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : null;
@@ -205,7 +204,7 @@ function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<s
   if (record.type === "system" && record.subtype === "local_command") {
     // `/code-review`처럼 사용자가 직접 띄운 백그라운드 스킬은 도구 결과 대신 이 태그로만 시작을 남긴다.
     const launch = text.match(/<forked-skill-launch>(\{.*?\})<\/forked-skill-launch>/s);
-    if (launch) startBackgroundTask(state, (JSON.parse(launch[1]) as { agentId?: unknown }).agentId, "agent", at);
+    if (launch) startBackgroundTask(state, (JSON.parse(launch[1]) as { agentId?: unknown }).agentId, at);
   }
   if ((record.type === "queue-operation" || record.type === "user") && isTaskNotification(text) && text.includes("<status>")) {
     for (const match of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) endBackgroundTask(state, match[1], at);
