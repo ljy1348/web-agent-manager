@@ -116,10 +116,11 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
         개별로 펼치게 한다(<details>는 비제어 요소라 클릭 상태를 브라우저가 알아서 기억한다). */}
     {showDetails && !(automatic && automatic.summary !== null) && display.details.map((detail, index) => <details className="message-details" key={`${message.id}:detail:${index}`}><summary>{display.detailLabel}</summary>{looksLikeDiff(detail) ? <DiffView diff={detail} /> : <pre>{detail}</pre>}</details>)}
     {usageLabel && <div className="message-token-usage" title="이 턴 전체의 토큰 사용량(모델 호출 합계)">{usageLabel}</div>}
-    {showTurnActions && <div className="message-turn-actions">
+    {/* 메시지마다 버튼이 보이면 읽기 어려워 머리줄의 ⋯ 하나로 접어 둔다(#123). */}
+    {showTurnActions && <details className="message-turn-menu"><summary aria-label="이 메시지에서 분기·되감기" title="분기·되감기">⋯</summary><div className="message-turn-actions">
       {onForkTurn && <button type="button" onClick={() => onForkTurn(turnId!)} title="이 턴까지의 대화로 새 채팅을 분기합니다">이 턴까지 분기</button>}
       {onRewindBeforeTurn && <button type="button" onClick={() => onRewindBeforeTurn(turnId!)} title="이 질문과 이후 턴을 공급자 네이티브 롤백으로 되감습니다">되감기</button>}
-    </div>}
+    </div></details>}
   </article>;
 }
 

@@ -594,6 +594,12 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .delivery-state.active-turn { color: #166534; background: #dcfce7; }
 .message-token-usage { margin-top: 7px; color: #829087; font: 500 9.5px/1.4 DM Mono, monospace; overflow-wrap: anywhere; }
 .message.user .message-token-usage { color: rgba(255,255,255,.72); }
+/* 접힌 ⋯는 메시지 오른쪽 위에 떠 있어 높이를 차지하지 않는다. 눌러야 할 영역은 손가락 크기로 둔다. */
+.message:has(> .message-turn-menu) { position: relative; }
+.message-turn-menu > summary { position: absolute; top: 0; right: 2px; display: grid; width: 40px; height: 36px; place-items: center; cursor: pointer; list-style: none; font-size: 16px; line-height: 1; opacity: .55; }
+.message-turn-menu > summary::-webkit-details-marker { display: none; }
+.message-turn-menu > summary:hover, .message-turn-menu > summary:focus-visible, .message-turn-menu[open] > summary { opacity: 1; }
+.message:has(> .message-turn-menu) .message-head { padding-right: 30px; }
 .message-turn-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; margin-top: 7px; }
 .message-turn-actions button { min-height: 22px; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; border: 1px solid rgba(255,255,255,.32); background: rgba(255,255,255,.14); color: rgba(255,255,255,.92); }
 .message-turn-actions button:hover { background: rgba(255,255,255,.26); }
