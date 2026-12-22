@@ -51,7 +51,7 @@ tmux new-session -d -s web-agent-manager-server -c /경로/web-agent-manager bas
 tmux send-keys -t web-agent-manager-server 'bash scripts/run-server-supervised.sh' Enter
 ```
 
-이 스크립트는 `npm start`와 같은 프로덕션 명령(`NODE_ENV=production node dist/server/src/server/index.js`)을 실행하고,
+이 스크립트는 프로덕션 서버(`NODE_ENV=production node dist/server/src/server/index.js`)를 직접 실행하고(`npm start`의 업데이트 실행기는 거치지 않는다),
 프로세스 생존과 `/health` 응답을 함께 감시한다. 프로세스가 종료되면 다시 띄우고, 프로세스는 살아 있는데 헬스가 연속 실패하면
 정상 종료를 시도한 뒤 응답이 없을 때 강제 종료하고 재시작한다. 프로세스가 남아 있어도 요청에 응답하지 못하는 상태가
 있을 수 있으므로 생존 여부만으로 장애를 판정하지 않는다.

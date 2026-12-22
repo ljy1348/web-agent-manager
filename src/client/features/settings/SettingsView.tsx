@@ -1,10 +1,11 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, ChevronLeft, ChevronRight, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon } from "lucide-react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
+import { AppUpdateCard } from "../../components/AppUpdate";
 import { ServerLogCard } from "./ServerLogCard";
 import { ProviderSettingsCard } from "./ProviderSettingsCard";
 import { ProjectTransferCard } from "./ProjectTransferCard";
@@ -26,6 +27,8 @@ interface SettingsViewProps {
   refreshConnectedComputers(): Promise<void>;
   // 공급자 사용 여부를 바꾼 뒤 상위 화면의 공급자·사용량 목록을 다시 읽는다(#194).
   onProvidersChanged(): Promise<void>;
+  // 설치할 수 있는 새 버전이 있으면 목록에 표시한다(#118).
+  updateAvailable: boolean;
 }
 
 // 설정 1단계 목록의 항목. render가 있으면 2단계 상세로 열고, onOpen만 있으면 바로 실행한다.
@@ -639,7 +642,7 @@ function MobilePushSettingsCard(): React.ReactElement {
 }
 
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
-export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged }: SettingsViewProps): React.ReactElement {
+export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable }: SettingsViewProps): React.ReactElement {
   const admin = user.role === "admin";
   const browserStatus = !notificationsSupported ? { label: "미지원", ready: false }
     : notificationPermission === "granted" ? { label: "허용됨", ready: true }
@@ -660,6 +663,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "providers", group: "운영", title: "공급자 사용", description: "안 쓰는 공급자 끄기(인증 안내·사용량 조회 중지)", icon: Power, render: () => <ProviderUsageSettingsCard onChanged={onProvidersChanged} /> },
       { id: "idle", group: "운영", title: "유휴 채팅 자동 종료", description: "오래 쉬는 채팅의 터미널 정리", icon: Timer, render: () => <IdleChatSettingsCard /> },
       { id: "cli-prompts", group: "운영", title: "권한 요청 및 시작 화면", description: "자동 승인·업데이트·폴더 신뢰", icon: FastForward, render: () => <CliPromptSettingsCard /> },
+      { id: "app-update", group: "운영", title: "앱 업데이트", description: "새 버전 확인·설치, 패치 자동 업데이트", icon: CircleArrowUp, status: updateAvailable ? { label: "새 버전", ready: true } : undefined, render: () => <AppUpdateCard /> },
       { id: "backup", group: "운영", title: "전체 암호화 백업", description: "데이터 전체 백업 생성·다운로드", icon: DatabaseBackup, render: () => <FullBackupCard /> },
       ...(!temporary ? [
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },

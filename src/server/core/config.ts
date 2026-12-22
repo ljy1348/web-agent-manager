@@ -18,6 +18,8 @@ export interface AppConfig {
   reauthenticationWindowMinutes?: number;
   allowInsecureHttp?: boolean;
   runtimeEnabled: boolean;
+  // 새 버전과 필수 업데이트를 GitHub에서 확인할지. 직접 배포를 관리하는 서버는 끌 수 있다(#118).
+  updateCheckEnabled?: boolean;
   // WAM 밖(Claude 앱·Codex 앱·터미널)에서 한 대화를 일반 채팅 목록에 보일지. 기본은 Windows 노드에서만 켠다(#142).
   // 다른 설치본은 #61 결정대로 목록에서 숨긴다.
   showExternalChats?: boolean;
@@ -122,6 +124,7 @@ export function loadConfig(): AppConfig {
     reauthenticationWindowMinutes: Math.min(60, Math.max(1, Number.parseInt(readProductEnv("REAUTH_WINDOW_MINUTES") ?? "15", 10) || 15)),
     allowInsecureHttp: readProductEnv("ALLOW_INSECURE_HTTP") === "1",
     runtimeEnabled: readProductEnv("DISABLE_RUNTIME") !== "1",
+    updateCheckEnabled: readProductEnv("UPDATE_CHECK") ? readProductEnv("UPDATE_CHECK") !== "0" : readProductEnv("DISABLE_RUNTIME") !== "1",
     showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : process.platform === "win32",
     codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") ? readProductEnv("CODEX_APP_SERVER_ONLY") === "1" : process.platform === "win32",
     terminalBackend: readProductEnv("TERMINAL_BACKEND") === "direct" || (!readProductEnv("TERMINAL_BACKEND") && process.platform === "win32") ? "direct" : "tmux",

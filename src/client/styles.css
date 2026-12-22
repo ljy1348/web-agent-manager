@@ -2484,3 +2484,18 @@ input, select, textarea { border-radius: 10px !important; }
   .server-log-filters label { flex: 1 1 45%; }
   .server-log-lines { max-height: 55vh; font-size: 11px; }
 }
+
+/* 앱 업데이트 안내와 필수 업데이트 화면(#118) */
+.app-update-required { min-height: 100dvh; display: grid; place-items: center; padding: 20px; box-sizing: border-box; }
+.app-update-required > .card { width: min(560px, 100%); box-sizing: border-box; }
+.app-update-required h1 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 20px; }
+.app-update-reasons { padding-left: 20px; }
+.app-update-choices { list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 10px; }
+.app-update-choices li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; }
+.app-update-choices small { display: block; margin: 4px 0; color: var(--muted); }
+.app-update-choices button { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.app-update-kind { padding: 2px 8px; border-radius: 999px; background: #ece9ff; color: #4a3fc0; font-size: 12px; }
+.app-update-guide code { overflow-wrap: anywhere; }
+.app-update-footer { display: flex; justify-content: flex-end; margin-top: 16px; }
+.app-update-card .slack-settings-actions { margin-top: 12px; }
+.app-update-card .slack-settings-actions button { display: inline-flex; align-items: center; gap: 6px; }

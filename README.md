@@ -25,6 +25,7 @@ Codex CLI·Claude Code·Grok CLI·Antigravity CLI의 **실제 터미널(TUI) 세
 | 여러 컴퓨터 | 다른 컴퓨터의 WAM을 한 화면에서 관리, 공급자 설정(지침·스킬·훅) 동기화, 프로젝트 이동, 인증 동기화 |
 | Windows | WSL 없이 도는 네이티브 노드, 데스크톱 앱, Claude 앱·Codex 앱에서 하던 대화 이어하기 |
 | 운영·보안 | 시스템·프로세스 대시보드, 서버 로그 조회, 암호화 전체 백업, MFA·재인증·신뢰 네트워크 |
+| 앱 업데이트 | 새 버전 확인과 설치, 패치 버전 자동 업데이트(기본 꺼짐), 치명적인 문제가 있을 때 필수 업데이트 |
 
 공급자마다 지원 범위가 조금씩 다릅니다. 항목별 동작은 [기능 상세](docs/features.md)에 정리했습니다.
 
@@ -100,6 +101,8 @@ docker compose up -d --build
 | Windows(네이티브, WSL 없음) | `setup-windows-native.cmd` |
 | Windows(WSL2) | `setup-windows.cmd` |
 
+설치한 뒤에는 `설정 → 운영 → 앱 업데이트`에서 새 버전을 확인하고 바로 설치할 수 있습니다. 자세한 동작은 [앱 업데이트](docs/operations/app-update.md)를 참고하세요.
+
 ### Windows 데스크톱 앱
 
 설치형(`web-agent-manager Setup <버전>.exe`) 또는 압축만 풀면 되는 zip을 실행하고, 첫 화면에서 고릅니다.
@@ -147,6 +150,7 @@ npm start   # 기본 포트 4317
 | [설치](docs/installation.md) | Docker·압축 배포·데스크톱·Android·소스 설치 상세 |
 | [운영 배포와 환경 설정](docs/operations/deployment.md) | 환경변수·신뢰 네트워크, 배포 점검, systemd·자동 재시작, Slack |
 | [여러 컴퓨터 연결](docs/operations/connected-computers.md) | 연결, 설정 동기화, 프로젝트 이동, 인증 동기화, Windows 노드 |
+| [앱 업데이트](docs/operations/app-update.md) | 새 버전 확인·설치, 자동 패치, 필수 업데이트 지정 방법 |
 | [에이전트 세션 연동](docs/agent-integration.md) | 스킬·MCP, 다른 에이전트에게 위임·질문, 에이전트 토론 |
 | [보안 경계](docs/security-model.md) | 권한 구분, 파일·네트워크·자격증명 보호 |
 | [개발 구조와 검증](docs/development.md) | 코드 구조, 테스트 명령, 호환성 주의 |

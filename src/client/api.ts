@@ -24,6 +24,8 @@ export function resolveApiUrl(path: string, nodeId: string | null = activeFedera
 // 어느 화면의 요청에서든 세션 만료(401)를 발견하면 App이 즉시 로그인 화면으로 전환한다.
 // 로그인 폼은 api()가 아닌 자체 fetch를 사용하므로 잘못된 비밀번호 401과는 섞이지 않는다.
 export const AUTHENTICATION_REQUIRED_EVENT = "web-agent-manager:authentication-required";
+// 서버가 필수 업데이트로 요청을 막으면(426) App이 업데이트 화면으로 바꾼다(#118).
+export const UPDATE_REQUIRED_EVENT = "web-agent-manager:update-required";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -109,6 +111,7 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
     // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
     const upstream = response.headers.get("x-wam-federation-upstream") === "1";
     if (response.status === 401 && !upstream) notifyAuthenticationRequired();
+    if (response.status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
     if (response.status === 403 && !upstream) {
       if (data.reauthRequired === true && !retried) {
         if (await requestReauthentication(message)) return requestApi(path, options, true);

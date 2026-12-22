@@ -33,6 +33,8 @@ Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, �
 
 압축 해제 후 Linux는 `./setup.sh`, macOS는 `setup.command`, Windows는 `setup-windows.cmd` 하나만 실행하면 production 의존성 설치, 관리자 생성, Codex·Claude 스킬/MCP 연결 확인 후 서버 실행까지 이어진다. 고급 운영에서는 기존 `install`, `create-admin`, `run` 스크립트를 단계별로 사용할 수 있다. Windows는 두 가지다. `setup-windows.cmd`는 tmux·Unix socket을 쓰는 WSL2 설치이고, `windows-x64` 압축의 `setup-windows-native.cmd`는 WSL 없이 Windows에서 바로 도는 네이티브 노드 설치다([Windows 노드](operations/connected-computers.md#windows-순정-pc-노드)). 각 대상 OS에 Node.js 22 이상과 tmux가 먼저 설치돼 있어야 하며, 설치 스크립트가 해당 OS에서 native Node 의존성을 설치한다.
 
+압축 배포로 설치한 서버는 화면에서 새 버전을 받아 스스로 교체할 수 있다. v0.8.2 이하에는 이 기능이 없으므로 한 번은 새 zip을 설치 폴더에 덮어 풀고 설치 스크립트를 다시 실행해야 한다. [앱 업데이트](operations/app-update.md)
+
 ## Electron 데스크톱
 
 Linux·macOS Electron 패키지는 production 서버와 같은 웹 UI를 포함해 기능이 분기되지 않는다. 첫 실행에서 관리자 계정을 만들고, 설치된 Codex·Claude CLI가 있으면 스킬과 `web-agent-manager` MCP 연결도 자동 보정한다. 시스템 Node.js 22 이상과 tmux는 필요하다.

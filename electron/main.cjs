@@ -140,6 +140,7 @@ function startLocalServer() {
     env: {
       ...process.env,
       NODE_ENV: "production",
+      WEB_AGENT_MANAGER_INSTALL_KIND: "desktop",
       WEB_AGENT_MANAGER_HOST: localConfig?.host ?? "127.0.0.1",
       WEB_AGENT_MANAGER_PORT: String(localConfig?.port ?? new URL(serverUrl).port),
       WEB_AGENT_MANAGER_PUBLIC_URL: publicServerUrl(),

@@ -10,6 +10,7 @@ import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
 import { CliAuthPanel } from "./components/CliAuthPanel";
 import { ProjectDialog } from "./components/ProjectDialog";
 import { BrandMark, brandMarkSlotStyle } from "./components/BrandMark";
+import { RequiredUpdateScreen, useAppUpdate } from "./components/AppUpdate";
 import { SecurityBlockDialog, type SecurityBlockRequest } from "./components/SecurityBlockDialog";
 import { closeImageLightbox, ImageLightboxHost } from "./components/ImageLightbox";
 import {
@@ -1330,6 +1331,7 @@ function App(): React.ReactElement {
     return groups;
   }, [activeNodeId, projects, defaultProjectPath, localProjectsSnapshot, connectedComputers, remoteProjectsByNode]);
   const workspaceKey = activeNodeId ?? "local";
+  const appUpdate = useAppUpdate(Boolean(user));
   if (loading) return <div className="splash">web-agent-manager</div>;
   if (!user) return <Login onLogin={(data) => {
     setComposerDrafts({});
@@ -1345,6 +1347,8 @@ function App(): React.ReactElement {
       }
     }
   }} />;
+  if (appUpdate.status?.required) return <RequiredUpdateScreen status={appUpdate.status} admin={user.role === "admin" && !temporary} onStatus={appUpdate.setStatus}
+    onLogout={() => { void api("/auth/logout", { method: "POST" }).catch(() => undefined).then(() => window.location.reload()); }} />;
   const testOnly = user.access_scope === "test_only";
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
@@ -1410,7 +1414,7 @@ function App(): React.ReactElement {
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}
       {tab === "schedules" && <SchedulesView key={`schedules:${workspaceKey}`} user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}
       {tab === "tools" && <ToolsView key={`tools:${workspaceKey}`} project={project} />}
-      {tab === "settings" && <SettingsView user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
+      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
     </main>
     {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} /></main>}
     {securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />}

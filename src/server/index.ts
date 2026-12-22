@@ -5,6 +5,9 @@ import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { loadConfig, loadPrivateFcmEnv } from "./core/config";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "./core/network";
+import { SelfUpdateService } from "./services/self-update";
+import { UPDATE_EXIT_CODE } from "./core/update-swap";
+import { createRequiredUpdateGate, createUpdateRouter } from "./routes/update-routes";
 import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger } from "./core/logger";
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
@@ -269,12 +272,19 @@ async function main(): Promise<void> {
       response.json({});
     });
   }
+  const selfUpdate = new SelfUpdateService({
+    rootDir: config.rootDir, dataDir: config.dataDir, enabled: config.updateCheckEnabled !== false, notifications, restartStopsChats: config.terminalBackend === "direct",
+    isIdle: () => !database.prepare("SELECT 1 FROM chats WHERE busy = 1 AND status IN ('starting', 'running', 'resuming') LIMIT 1").get(),
+    backupDatabase: (target) => { fs.rmSync(target, { force: true }); return database.backup(target); },
+    restart: () => shutdown(UPDATE_EXIT_CODE),
+  });
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
   const requireRecentReauthentication = createRecentReauthenticationGuard(database, config.reauthenticationWindowMinutes ?? 15);
   app.use("/api", (request: Request, response: Response, next: NextFunction) => requiresRecentReauthentication(request.method, request.path)
     ? requireRecentReauthentication(request, response, next)
     : next());
+  app.use("/api", createRequiredUpdateGate(selfUpdate), createUpdateRouter(database, selfUpdate));
   app.get("/api/security/deployment", (_request, response) => response.json(deploymentSecurity));
   app.post("/api/logs/client", createClientLogHandler());
   app.get("/api/logs/server", requireAdmin, requireNonTemporarySession, createLogReadHandler());
@@ -391,9 +401,10 @@ async function main(): Promise<void> {
 
   // 종료 신호에서 앱 소유 자원만 닫고 tmux 채팅은 유지한다.
   let shuttingDown = false;
-  const shutdown = (): void => {
+  function shutdown(exitCode = 0): void {
     if (shuttingDown) return;
     shuttingDown = true;
+    selfUpdate.stop();
     if (config.runtimeEnabled) usage.stop();
     if (config.runtimeEnabled) usageResetNotifier.stop();
     if (config.runtimeEnabled) rateLimitResume.stop();
@@ -422,7 +433,7 @@ async function main(): Promise<void> {
       if (forceTimer) clearTimeout(forceTimer);
       void Promise.allSettled([agentBridge.close()]).finally(() => {
         database.close();
-        process.exit(0);
+        process.exit(exitCode);
       });
     };
 
@@ -439,9 +450,10 @@ async function main(): Promise<void> {
       server.closeAllConnections();
       finalize();
     }, SHUTDOWN_GRACE_MS);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  }
+  process.on("SIGINT", () => shutdown());
+  process.on("SIGTERM", () => shutdown());
+  selfUpdate.start();
 }
 
 main().catch((error) => {

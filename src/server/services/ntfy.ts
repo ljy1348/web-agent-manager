@@ -25,6 +25,7 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "terminal_exited") return { title: "터미널 종료", tags: ["octagonal_sign"], priority: 4 };
   if (eventType === "cli_auto_update") return { title: "CLI 업데이트 완료", tags: ["arrow_up"], priority: 3 };
   if (eventType === "cli_auto_update_failed") return { title: "CLI 업데이트 실패", tags: ["warning"], priority: 4 };
+  if (eventType === "wam_update_available") return { title: "앱 업데이트", tags: ["arrow_up"], priority: 3 };
   if (eventType === "test") return { title: "알림 테스트", tags: ["bell"], priority: 3 };
   return { title: "웹 에이전트 관리자", tags: [], priority: 3 };
 }

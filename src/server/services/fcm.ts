@@ -28,6 +28,7 @@ export function fcmMessagePayload(fid: string, title: string, body: string, data
 
 // 운영 이벤트 유형을 Android 알림 제목으로 변환한다.
 export function fcmTitle(eventType: string): string {
+  if (eventType === "wam_update_available") return "앱 업데이트";
   if (eventType === "task_completed") return "작업 완료";
   if (eventType === "approval_requested") return "권한 요청";
   if (eventType === "rate_limit_hit") return "사용량 한도 도달";
