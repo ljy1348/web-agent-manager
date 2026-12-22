@@ -2,6 +2,7 @@ import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
+import { requireTrustedNetwork } from "../core/network";
 import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { dummyPasswordHash, hashPassword, hashToken, verifyPassword } from "../core/security";
 import { LoginRateLimiter } from "../core/login-rate-limit";
@@ -335,7 +336,8 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       response.json({ reauthenticatedAt: timing.reauthenticated_at, validUntil: timing.valid_until });
     } catch (error) { next(error); }
   });
-  router.post("/mfa/setup", requireAuth, requireCsrf, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+  // 비밀번호만 아는 사람이 외부에서 자기 MFA를 등록해 외부망 제한을 풀지 못하게, 등록은 내부망·인증된 앱 기기에서만 받는다(#278).
+  router.post("/mfa/setup", requireAuth, requireCsrf, requireNonTemporarySession, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
     try {
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       if (!passwordCheckAllowed(request, response)) return;

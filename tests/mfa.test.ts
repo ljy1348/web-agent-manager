@@ -5,11 +5,12 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
-import { createSessionLoader, type AuthenticatedRequest } from "../src/server/core/auth";
+import { createSessionLoader, requiresRecentReauthentication, type AuthenticatedRequest } from "../src/server/core/auth";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { MfaService, totpCode } from "../src/server/core/mfa";
 import { hashPassword } from "../src/server/core/security";
+import { requireTrustedNetwork, requireTrustedNetworkOrMfa } from "../src/server/core/network";
 import { createAuthRouter } from "../src/server/routes/auth-routes";
 
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -24,10 +25,12 @@ function context(): { database: AppDatabase; config: AppConfig; dataDir: string 
   return { database, config, dataDir };
 }
 
-async function serve(database: AppDatabase, config: AppConfig): Promise<string> {
+async function serve(database: AppDatabase, config: AppConfig, trusted: () => boolean = () => true): Promise<string> {
   const app = express(); app.use(express.json());
-  app.use((request: AuthenticatedRequest, _response, next) => { request.trustedNetwork = false; next(); });
+  app.use((request: AuthenticatedRequest, _response, next) => { request.trustedNetwork = trusted(); next(); });
   app.use(createSessionLoader(database)); app.use("/api/auth", createAuthRouter(database, config));
+  app.post("/api/auth/probe/delete", requireTrustedNetworkOrMfa, (_request, response) => response.json({ done: true }));
+  app.post("/api/auth/probe/backup", requireTrustedNetwork, (_request, response) => response.json({ done: true }));
   const server = app.listen(0, "127.0.0.1"); await once(server, "listening");
   cleanup.push(() => new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve())));
   return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
@@ -120,6 +123,50 @@ describe("TOTP MFA", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM user_mfa").get() as { count: number }).count).toBe(0);
     expect((database.prepare("SELECT COUNT(*) AS count FROM user_mfa_recovery_codes").get() as { count: number }).count).toBe(0);
     expect((await post(baseUrl, "/login", { username: "mfa-admin", password: "correct-password" })).status).toBe(200);
+  });
+
+  it("외부망에서는 MFA로 확인한 세션만 삭제할 수 있고, 전체 백업과 MFA 등록은 계속 막는다(#278)", async () => {
+    const { database, config } = context();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("mfa-remote", await hashPassword("correct-password"));
+    let trusted = false;
+    const baseUrl = await serve(database, config, () => trusted);
+    const login = await post(baseUrl, "/login", { username: "mfa-remote", password: "correct-password" });
+    const headers = { cookie: login.headers.get("set-cookie")?.split(";")[0] ?? "", "x-csrf-token": (await login.json() as { csrfToken: string }).csrfToken };
+    const probe = async (name: "delete" | "backup") => { const response = await post(baseUrl, `/probe/${name}`, {}, headers); return { status: response.status, ...await response.json() as object }; };
+
+    expect(await probe("delete")).toMatchObject({ status: 403, networkRestricted: true, mfaUnlocks: true });
+    // 비밀번호만 아는 사람이 외부에서 자기 MFA를 등록해 제한을 풀 수 없다.
+    expect((await post(baseUrl, "/mfa/setup", { currentPassword: "correct-password" }, headers)).status).toBe(403);
+    expect(database.prepare("SELECT 1 FROM user_mfa").get()).toBeUndefined();
+
+    trusted = true;
+    const setup = await (await post(baseUrl, "/mfa/setup", { currentPassword: "correct-password" }, headers)).json() as { secret: string };
+    const { recoveryCodes } = await (await post(baseUrl, "/mfa/confirm", { code: totpCode(setup.secret).code }, headers)).json() as { recoveryCodes: string[] };
+    trusted = false;
+    // MFA를 켜기 전에 비밀번호만으로 확인한 세션은 코드까지 넣어 다시 확인해야 한다.
+    database.prepare("UPDATE web_sessions SET reauthenticated_at = datetime('now', '-1 minute')").run();
+    expect(await probe("delete")).toMatchObject({ status: 403, reauthRequired: true });
+    expect((await post(baseUrl, "/reauth", { currentPassword: "correct-password", code: recoveryCodes[0] }, headers)).status).toBe(200);
+    expect(await probe("delete")).toMatchObject({ status: 200, done: true });
+    const backup = await probe("backup");
+    expect(backup).toMatchObject({ status: 403, networkRestricted: true });
+    expect(backup).not.toHaveProperty("mfaUnlocks");
+
+    // 앱 기기 세션은 지문만으로도 확인 시각이 갱신되고, 임시 세션은 원래 내부망 권한이 없으므로 MFA로 치지 않는다.
+    database.prepare("UPDATE web_sessions SET network_access_allowed = 0").run();
+    expect((await probe("delete")).status).toBe(403);
+    database.prepare("UPDATE web_sessions SET network_access_allowed = 1").run();
+    expect((await probe("delete")).status).toBe(200);
+  });
+
+  it("MFA로 풀리는 경로는 모두 최근 본인 확인을 요구한다(#278)", () => {
+    const paths: Array<[string, string]> = [];
+    const directory = path.resolve("src/server/routes");
+    for (const file of fs.readdirSync(directory)) {
+      for (const match of fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(get|post|put|patch|delete)\("([^"]+)"[^\n]*requireTrustedNetworkOrMfa/g)) paths.push([match[1].toUpperCase(), match[2].replace(/:\w+/g, "1")]);
+    }
+    expect(paths.length).toBeGreaterThan(10);
+    for (const [method, route] of paths) expect(requiresRecentReauthentication(method, route), `${method} ${route}`).toBe(true);
   });
 
   it("맞는 비밀번호로 MFA 등록을 번갈아 호출해도 인증 코드 실패 횟수는 되돌아가지 않는다(#269)", async () => {

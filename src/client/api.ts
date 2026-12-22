@@ -37,7 +37,7 @@ export function notifyAuthenticationRequired(): void {
 }
 
 // 서버가 403으로 막은 원인. reauth=최근 본인 확인 필요, network=외부망이라 내부망 전용 작업 차단.
-export type SecurityBlockReason = "reauth" | "network";
+export type SecurityBlockReason = "reauth" | "network" | "mfa";
 // 원인 안내창을 띄우는 App 처리기. 재인증을 마치면 true를 돌려 원래 요청을 재시도하게 한다.
 export type SecurityBlockHandler = (reason: SecurityBlockReason, message: string) => Promise<boolean>;
 let securityBlockHandler: SecurityBlockHandler | null = null;
@@ -112,7 +112,7 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
     if (response.status === 403 && !upstream) {
       if (data.reauthRequired === true && !retried) {
         if (await requestReauthentication(message)) return requestApi(path, options, true);
-      } else if (data.networkRestricted === true) void securityBlockHandler?.("network", message);
+      } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
     }
     throw new ApiError(message, response.status);
   }

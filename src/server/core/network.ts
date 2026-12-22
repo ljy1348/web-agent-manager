@@ -69,14 +69,26 @@ function isUnverifiedProxyRequest(request: AuthenticatedRequest, trustProxyConfi
   return FORWARDED_HEADERS.some((header) => Boolean(request.headers[header]));
 }
 
-// 되돌릴 수 없는 작업(삭제·강제 종료 등)을 내부망 요청으로만 제한한다.
-// 파일 탭의 민감 경로 정책과 같은 기준을 쓰되, 여기서는 조회가 아니라 파괴적 동작 자체를 막는다.
+// 비밀이 통째로 나가거나 신뢰 기준을 바꾸는 작업(전체 백업·웹훅·MFA 등록)을 내부망과 인증된 앱 기기로만 제한한다.
+// MFA로 확인해도 풀리지 않는다. 삭제 같은 일반 작업에는 requireTrustedNetworkOrMfa를 쓴다.
 export function requireTrustedNetwork(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.trustedNetwork !== true) {
-    response.status(403).json({ error: "되돌릴 수 없는 작업은 내부망에서만 할 수 있습니다.", networkRestricted: true });
+    response.status(403).json({ error: "이 작업은 내부망이나 인증된 앱 기기에서만 할 수 있습니다.", networkRestricted: true });
     return;
   }
   next();
+}
+
+// 삭제처럼 되돌릴 수 없는 작업은 내부망이 아니어도 MFA로 본인 확인한 세션이면 허용한다(#278).
+// 확인한 지 오래됐는지는 앞단의 재인증 가드가 검사하므로, 이 가드를 쓰는 경로는 requiresRecentReauthentication에도 있어야 한다.
+export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
+  if (request.trustedNetwork === true || request.mfa === "verified") return next();
+  // MFA를 켜기 전에 비밀번호만으로 확인한 세션은 코드까지 넣어 다시 확인하면 된다.
+  if (request.mfa === "enabled") {
+    response.status(403).json({ error: "외부망에서는 인증 코드로 본인 확인을 다시 해야 합니다.", reauthRequired: true });
+    return;
+  }
+  response.status(403).json({ error: "외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다.", networkRestricted: true, mfaUnlocks: true });
 }
 
 // 현재 요청 IP의 내부망 capability를 다음 인증·파일 라우터가 사용하도록 주입한다.

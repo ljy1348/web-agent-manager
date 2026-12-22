@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { AgentAccountService } from "../services/agent-accounts";
 import type { CliAuthManager } from "../services/cli-auth";
@@ -62,7 +62,7 @@ export function createAgentAccountRouter(
   });
 
   // 계정 삭제는 인증이 든 폴더까지 지울 수 있어 되돌릴 수 없다 — 다른 불가역 작업과 같은 내부망 제한을 건다.
-  router.delete("/agent-accounts/:id", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/agent-accounts/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const id = Number(request.params.id);
       const removeFiles = request.query.removeFiles === "1";

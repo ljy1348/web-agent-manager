@@ -8,7 +8,7 @@ import { safeBasename } from "../core/security";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { writeAudit } from "../core/audit";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
 import type { Provider } from "../../shared/types";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../shared/chat-attachments";
@@ -136,7 +136,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       response.json({ draft: profiles.draft(projectId, provider, request.body?.taskKind) });
     } catch (error) { next(error); }
   });
-  router.post("/projects/:id/profiles", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/profiles", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const profile = profiles.createManual({
@@ -147,7 +147,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       response.status(201).json({ profile });
     } catch (error) { next(error); }
   });
-  router.post("/projects/:id/profiles/:profileId/versions", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/profiles/:profileId/versions", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const profile = profiles.addManualVersion({
@@ -158,7 +158,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       response.status(201).json({ profile });
     } catch (error) { next(error); }
   });
-  router.post("/projects/:id/profiles/:profileId/activate", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/profiles/:profileId/activate", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const profile = profiles.activate({ projectId, presetId: String(request.params.profileId), versionId: String(request.body?.versionId ?? "") });
@@ -194,7 +194,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     }
   });
   // 프로젝트를 실제로 지우지 않고 active=0으로만 표시해 목록에서 숨긴다(채팅 기록·백업은 그대로 보존).
-  router.delete("/projects/:id", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/projects/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const project = database.prepare("SELECT * FROM projects WHERE id = ? AND active = 1").get(projectId) as { id: number; path: string; projectless: number } | undefined;
@@ -347,7 +347,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       next(error);
     }
   });
-  router.delete("/session-backups/:id", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/session-backups/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
       backups.deleteBackup(String(request.params.id), request.authUser!.id);
@@ -789,7 +789,7 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  router.delete("/chats/:id", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.delete("/chats/:id", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);

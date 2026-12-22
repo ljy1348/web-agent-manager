@@ -4,7 +4,7 @@ import { Router } from "express";
 import { ZipArchive } from "archiver";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, chatWorkspacePath, resolveNonSensitiveProjectPath, resolveProjectPath, writeFileAtomic } from "./helpers";
@@ -423,7 +423,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
   // 파일·폴더 삭제는 되돌릴 수 없어 다른 파괴적 작업(채팅·프로젝트 삭제 등)과 같은 정책으로
   // 관리자·신뢰 네트워크에서만 허용한다. 요청이 신뢰 네트워크라도 숨김·민감 경로(.git 등)는 이 API로는
   // 절대 지울 수 없게 access를 강제로 비워둔다 — 목록·미리보기와 달리 삭제는 실수 한 번의 대가가 크다.
-  router.delete("/projects/:id/files", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/projects/:id/files", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "").trim();

@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
 import { assertGitBranch, type GitWorkspaceService } from "../services/git-workspaces";
@@ -265,7 +265,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       response.json(await hunkReviews.snapshot(cwd, files));
     } catch (error) { next(error); }
   });
-  router.post("/projects/:id/git/hunks/decision", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/git/hunks/decision", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
@@ -382,7 +382,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     }
   });
   // 작업이 끝난 worktree 정리. 미커밋 변경이 있으면 기본 거부하고 force에서만 지운다.
-  router.delete("/projects/:id/git/worktree", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.delete("/projects/:id/git/worktree", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
       const projectId = Number(request.params.id);
@@ -415,7 +415,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   // 선택한 파일·폴더의 커밋되지 않은 변경을 되돌린다(롤백). git status로 선택 경로를 다시 나눠 추적
   // 파일은 HEAD 기준으로 복원하고(수정·삭제·스테이지된 신규 파일 모두 포함), untracked 파일은 git이
   // 되돌릴 원본이 없어 삭제한다. 커밋 손실과 같은 급으로 되돌릴 수 없는 작업이라 신뢰 네트워크로 제한한다.
-  router.post("/projects/:id/git/discard", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/git/discard", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
@@ -692,7 +692,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       next(error);
     }
   });
-  router.post("/projects/:id/github/pr/:number/merge", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/github/pr/:number/merge", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (request.body?.confirm !== true) throw new Error("PR 병합 확인이 필요합니다.");
       const projectId = Number(request.params.id);
@@ -708,7 +708,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       next(error);
     }
   });
-  router.post("/projects/:id/github/pr/:number/auto-merge", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/github/pr/:number/auto-merge", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (request.body?.confirm !== true) throw new Error("조건부 자동 merge 확인이 필요합니다.");
       const projectId = Number(request.params.id);

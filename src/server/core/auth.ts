@@ -10,6 +10,8 @@ export interface AuthenticatedRequest extends Request {
   networkOriginTrusted?: boolean;
   appTrusted?: boolean;
   trustedNetwork?: boolean;
+  // 이 세션이 MFA로 외부망 제한을 풀 수 있는지. verified는 MFA를 켠 뒤 코드까지 확인한 세션이다(#278).
+  mfa?: "enabled" | "verified";
   federationAuthenticated?: boolean;
 }
 
@@ -23,10 +25,12 @@ export function createSessionLoader(database: AppDatabase, idleMinutes = 720) {
     const row = database.prepare(`
       SELECT s.id AS session_id, s.csrf_token, s.mobile_trusted_device_id, s.network_access_allowed,
         s.expires_at, s.reauthenticated_at, d.active AS mobile_device_active, u.temporary_expires_at,
+        m.enabled_at AS mfa_enabled_at, s.reauthenticated_at >= m.enabled_at AS mfa_verified,
         u.id, u.username, u.role, u.access_scope, u.last_project_id, u.last_chat_id, u.chat_view_mode
       FROM web_sessions s JOIN users u ON u.id = s.user_id
       LEFT JOIN mobile_trusted_devices d
         ON d.id = s.mobile_trusted_device_id AND d.user_id = s.user_id
+      LEFT JOIN user_mfa m ON m.user_id = s.user_id
       WHERE s.token_hash = ? AND s.expires_at > datetime('now')
         AND COALESCE(s.last_seen_at, s.created_at) > datetime('now', ?)
         AND (u.temporary_expires_at IS NULL OR u.temporary_expires_at > datetime('now'))
@@ -39,6 +43,8 @@ export function createSessionLoader(database: AppDatabase, idleMinutes = 720) {
       reauthenticated_at: string | null;
       mobile_device_active: number | null;
       temporary_expires_at: string | null;
+      mfa_enabled_at: string | null;
+      mfa_verified: number | null;
       id: number;
       username: string;
       role: "admin" | "user";
@@ -53,6 +59,8 @@ export function createSessionLoader(database: AppDatabase, idleMinutes = 720) {
       request.appTrusted = Boolean(row.network_access_allowed === 1 && row.mobile_trusted_device_id && row.mobile_device_active === 1);
       if (row.network_access_allowed !== 1) request.trustedNetwork = false;
       else if (request.appTrusted) request.trustedNetwork = true;
+      // MFA 계정은 코드 없이 본인 확인 시각을 갱신할 수 없다. 예외인 지문 확인은 앱 기기 세션에서만 되므로 기기 세션은 뺀다.
+      if (row.network_access_allowed === 1 && row.mfa_enabled_at && !row.mobile_trusted_device_id) request.mfa = row.mfa_verified === 1 ? "verified" : "enabled";
       database.prepare("UPDATE web_sessions SET last_seen_at = CURRENT_TIMESTAMP WHERE id = ? AND (last_seen_at IS NULL OR last_seen_at < datetime('now', ?))").run(row.session_id, `-${touchIntervalMinutes} minutes`);
     } else database.prepare("DELETE FROM web_sessions WHERE token_hash = ? AND (expires_at <= datetime('now') OR COALESCE(last_seen_at, created_at) <= datetime('now', ?))").run(hashToken(token), `-${idleMinutes} minutes`);
     next();

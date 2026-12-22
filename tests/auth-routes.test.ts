@@ -346,7 +346,7 @@ describe("인증 라우트 보안", () => {
   it("비밀번호·MFA 재확인 경로를 바꿔 가며 틀려도 합쳐서 5번이면 막는다", async () => {
     const { database, config } = createTestContext();
     database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('guess-admin', ?, 'admin')").run(await hashPassword("correct-password"));
-    const baseUrl = await serveAuth(database, config);
+    const baseUrl = await serveAuth(database, config, true);
     const session = await loginAccount(baseUrl, "guess-admin", "correct-password");
     const attempt = (route: string, currentPassword: string) => fetch(`${baseUrl}/api/auth/${route}`, {
       method: "POST", headers: { "content-type": "application/json", cookie: session.cookie, "x-csrf-token": session.csrfToken },
