@@ -124,6 +124,32 @@ export function reconcileOptimisticMessages(
   return mergeMessages(mergedRecorded, pendingOptimistic);
 }
 
+export interface AutomaticMessage {
+  label: string;
+  // 접힌 상태로 보여줄 한 줄. null이면 본문(body)을 펼쳐 보여준다.
+  summary: string | null;
+  body: string;
+}
+
+const DELEGATION_FOOTER = /\s+---\s+\[WAM 위임 안내\] 부모 채팅은 #(\d+)입니다\.[\s\S]*$/;
+
+// WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#263).
+export function automaticMessage(message: DisplayMessage): AutomaticMessage | null {
+  if (message.role !== "user") return null;
+  const body = String(message.content ?? "").trim();
+  const line = (name: string): string => body.match(new RegExp(`^${name}: (.+)$`, "m"))?.[1] ?? "";
+  const result = body.match(/^\[WAM 토론 결과\] (.+?) \((\d+)라운드, discussionId: [0-9a-f-]+\)/);
+  if (result) return { label: "토론 결과", summary: `${result[1]} · ${result[2]}라운드`, body };
+  const round = body.match(/^\[WAM 토론 (\d+)라운드 · ([^\]]+)\] 당신은 참가자|^\[WAM 토론 (\d+)라운드 · ([^\]]+)\] 다른 참가자/);
+  if (round) return { label: "토론 질문", summary: `${round[1] ?? round[3]}라운드 · ${round[2] ?? round[4]}`, body };
+  if (/^\[WAM 위임\] 부모 채팅 #\S+이 질문에 답했습니다/.test(body)) return { label: "부모 채팅의 답변", summary: line("답변") || "답변 보기", body };
+  const child = body.match(/^\[WAM 위임\] 작업을 맡긴 자식 채팅 #(\d+)/);
+  if (child) return { label: `자식 채팅 #${child[1]}의 질문`, summary: line("질문") || "질문 보기", body };
+  const footer = body.match(DELEGATION_FOOTER);
+  if (footer) return { label: `채팅 #${footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
+  return null;
+}
+
 export interface MessageDisplay {
   primary: string;
   details: string[];
@@ -140,7 +166,7 @@ export function splitMessageContent(message: DisplayMessage): MessageDisplay {
   const kind = String(message.kind ?? "");
   const detailOnly = message.role === "tool" || message.role === "system";
   if (detailOnly) {
-    const detailLabel = kind === "project_instructions" ? "프로젝트 지침 보기" : kind === "local_command" ? "로컬 명령 실행 보기" : kind === "task_notification" ? "백그라운드 작업 알림 보기" : kind === "compact_summary" ? "컨텍스트 요약 보기(자동 생성, 실제 발화 아님)" : message.role === "system" ? "시스템 정보 보기" : "도구 실행 내용 보기";
+    const detailLabel = kind === "project_instructions" ? "프로젝트 지침 보기" : kind === "local_command" ? "로컬 명령 실행 보기" : kind === "task_notification" ? "백그라운드 작업 알림 보기" : kind === "skill_instructions" ? "스킬 설명 보기(자동 입력)" : kind === "cli_note" ? "CLI 자동 안내 보기" : kind === "compact_summary" ? "컨텍스트 요약 보기(자동 생성, 실제 발화 아님)" : message.role === "system" ? "시스템 정보 보기" : "도구 실행 내용 보기";
     return { primary: "", details: content ? [content] : [], detailLabel };
   }
 

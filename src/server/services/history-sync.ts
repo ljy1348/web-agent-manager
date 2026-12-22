@@ -103,7 +103,7 @@ interface HeldCompletion {
 
 const PUSH_EXCERPT_LENGTH = 120;
 // 응답 본문이 아닌 중간 기록(도구 호출·결과, 진행 설명 등)은 알림 미리보기에서 뺀다.
-const NON_REPLY_KINDS = new Set(["tool_call", "tool_result", "progress_update", "task_notification", "local_command", "compact_summary"]);
+const NON_REPLY_KINDS = new Set(["tool_call", "tool_result", "progress_update", "task_notification", "local_command", "compact_summary", "skill_instructions", "cli_note"]);
 
 // 마지막 assistant 본문을 한 줄로 정리해 알림에 넣을 길이로 자른다.
 export function completionExcerpt(messages: HistorySession["messages"]): string {

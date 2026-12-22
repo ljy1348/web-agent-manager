@@ -5,7 +5,7 @@ import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
 import { GitBranchControl } from "../../components/GitBranchControl";
 import { TerminalPanel } from "../terminal/TerminalPanel";
-import { splitMessageContent } from "../../message-display";
+import { automaticMessage, splitMessageContent } from "../../message-display";
 import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
@@ -93,7 +93,8 @@ function messageStatusBadge(message: Json, isActiveTurn: boolean): { className: 
 // 일반 응답은 바로 표시하고 도구·diff 상세는 접힌 상태로 렌더링한다. 본문에 첨부 표시가 있으면
 // 사람이 올렸든(파일 첨부) 세션이 검증용으로 남겼든 구분 없이 실제 이미지 썸네일로 바꿔 보여준다.
 export function MessageCard({ message, showDetails, isActiveTurn = false, project, chat, onOpenProjectFile, onOpenChat, onForkTurn, onRewindBeforeTurn }: { message: Json; showDetails: boolean; isActiveTurn?: boolean; project?: Json; chat?: Json; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void; onForkTurn?: (turnId: string) => void; onRewindBeforeTurn?: (turnId: string) => void }): React.ReactElement | null {
-  const display = splitMessageContent(message);
+  const automatic = automaticMessage(message);
+  const display = splitMessageContent(automatic ? { ...message, content: automatic.body } : message);
   const usageLabel = tokenUsageLabel(message.tokenUsage);
   if (!display.primary && !display.details.length) return null;
   if (!display.primary && !showDetails) return null;
@@ -105,13 +106,15 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
       : "";
   const turnId = typeof message.turnId === "string" && message.turnId ? message.turnId : null;
   const showTurnActions = Boolean(turnId && !message.optimistic && message.role === "user" && (onForkTurn || onRewindBeforeTurn));
-  return <article className={`message ${message.role}${stateClass}${display.primary ? "" : " message-detail-only"}`}>
-    <small className="message-head"><span>{message.role}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
-    {display.primary && <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />}
+  return <article className={`message ${automatic ? "automatic" : message.role}${stateClass}${display.primary ? "" : " message-detail-only"}`}>
+    <small className="message-head"><span>{automatic ? `WAM 자동 메시지 · ${automatic.label}` : message.role}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
+    {display.primary && (automatic && automatic.summary !== null
+      ? <details className="message-automatic"><summary>{automatic.summary}</summary><MessageBody content={automatic.body} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} /></details>
+      : <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />)}
     {/* 체크박스는 "이 상세들이 존재한다는 걸 보여줄지"만 결정한다. 전부 강제로 펼치면(open 고정)
         diff가 많은 대화에서 스크롤이 감당 안 돼서, 각 항목은 기본 접힘 상태로 두고 클릭해서
         개별로 펼치게 한다(<details>는 비제어 요소라 클릭 상태를 브라우저가 알아서 기억한다). */}
-    {showDetails && display.details.map((detail, index) => <details className="message-details" key={`${message.id}:detail:${index}`}><summary>{display.detailLabel}</summary>{looksLikeDiff(detail) ? <DiffView diff={detail} /> : <pre>{detail}</pre>}</details>)}
+    {showDetails && !(automatic && automatic.summary !== null) && display.details.map((detail, index) => <details className="message-details" key={`${message.id}:detail:${index}`}><summary>{display.detailLabel}</summary>{looksLikeDiff(detail) ? <DiffView diff={detail} /> : <pre>{detail}</pre>}</details>)}
     {usageLabel && <div className="message-token-usage" title="이 턴 전체의 토큰 사용량(모델 호출 합계)">{usageLabel}</div>}
     {showTurnActions && <div className="message-turn-actions">
       {onForkTurn && <button type="button" onClick={() => onForkTurn(turnId!)} title="이 턴까지의 대화로 새 채팅을 분기합니다">이 턴까지 분기</button>}

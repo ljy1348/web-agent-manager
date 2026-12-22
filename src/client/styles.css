@@ -1983,6 +1983,12 @@ input, select, textarea { border-radius: 10px !important; }
 .message.user small { color: #dcd8ff; }
 .message small { color: #766bc8; }
 .message-details { border-radius: 10px; }
+/* WAM이 대신 넣은 토론·위임 메시지(#263). 사용자 말풍선과 헷갈리지 않게 왼쪽에 옅은 점선 카드로 둔다. */
+.message.automatic { border: 1px dashed #cfd6e1; border-radius: 10px; background: #f8f9fc; box-shadow: none; color: #475569; }
+.message.automatic small { color: #64748b; text-transform: none; }
+.message-automatic summary { cursor: pointer; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.message-automatic[open] summary { margin-bottom: 10px; padding-bottom: 8px; border-bottom: 1px solid #e2e7ef; }
+@media (max-width: 760px) { .message.automatic { padding: 9px 12px; } }
 .composer { gap: 8px; padding: 13px 14px; border-top-color: #e2e7ef; }
 .composer textarea { min-height: 46px; border-color: #cfd6e1; border-radius: 12px !important; padding: 12px 13px; background: #fbfcfe; }
 .composer textarea:focus { border-color: #7568ed; background: #fff; box-shadow: 0 0 0 3px rgba(91,78,232,.1); }

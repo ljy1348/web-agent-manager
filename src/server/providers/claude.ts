@@ -60,6 +60,19 @@ function isLocalCommand(content: string): boolean {
   return LOCAL_COMMAND_PATTERN.test(content);
 }
 
+// 직접 입력한 스킬·사용자 정의 명령(`/이름 내용`)을 친 그대로 되돌린다. /exit 같은 내장 명령은 command-name이 먼저 오지만,
+// 모델에 전달되는 이 형식은 command-message가 먼저 온다. 그대로 두면 사용자가 쓴 문장이 로컬 명령으로 숨는다(#263).
+function typedSkillCommand(content: string): string | null {
+  const match = content.match(/^\s*<command-message>[\s\S]*?<\/command-message>\s*<command-name>([\s\S]*?)<\/command-name>(?:\s*<command-args>([\s\S]*?)<\/command-args>)?\s*$/);
+  return match ? `${match[1].trim()} ${match[2]?.trim() ?? ""}`.trim() : null;
+}
+
+// CLI가 스스로 넣은 isMeta 턴의 종류를 정한다. 스킬 설명문은 따로 이름을 붙여 보여준다(#263).
+function claudeMetaKind(content: string): string {
+  if (/^\s*<local-command-caveat>/.test(content)) return "local_command";
+  return /^\s*(?:Base directory for this skill:|\(Re-invocation of \/)/.test(content) ? "skill_instructions" : "cli_note";
+}
+
 // 백그라운드 서브에이전트(Task 도구)·백그라운드 명령이 끝나면 그 결과가 "user" 역할 턴으로 주입된다
 // (실제 사람이 입력한 게 아니라 하네스가 비동기로 알려주는 완료 통지). 이것도 사람이 친 것처럼
 // 채팅 말풍선에 뜨면 혼란스러워, local-command와 같은 방식으로 시스템 항목으로 뺀다.
@@ -133,8 +146,10 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   if (!['user', 'assistant', 'system'].includes(type)) return null;
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : {};
   const rawContent = message.content ?? record.content;
-  const content = type === "assistant" ? extractClaudeContent(rawContent, message.model, record.thinkingDisplay)
+  const recordedContent = type === "assistant" ? extractClaudeContent(rawContent, message.model, record.thinkingDisplay)
     : type === "user" && !isToolResultOnly(rawContent) ? unwrapPastedContent(extractContent(rawContent)) : extractContent(rawContent);
+  const typedSkill = type === "user" && !isToolResultOnly(rawContent) ? typedSkillCommand(recordedContent) : null;
+  const content = typedSkill ?? recordedContent;
   if (!content) return null;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
   const isToolResult = type === "user" && isToolResultOnly(rawContent);
@@ -145,7 +160,9 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   // 사람이 그 긴 요약문 전체를 직접 친 것처럼 채팅 말풍선에 보였다(실사용 보고로 확인). CLI가 정확히
   // 이런 합성 턴을 구분하려고 남기는 isCompactSummary 플래그로 걸러 시스템 항목으로 뺀다.
   const isCompactSummary = type === "user" && !isToolResult && record.isCompactSummary === true;
-  const role = type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary ? "system" : type === "user" ? "user" : "system";
+  // 스킬 설명문·이미지 크기 안내처럼 CLI가 넣은 턴은 isMeta로 표시된다. 사람이 쓴 글이 아니므로 시스템 항목으로 뺀다(#263).
+  const metaKind = type === "user" && record.isMeta === true && !isToolResult && !isTaskNotif && !isLocalCmd && !isCompactSummary ? claudeMetaKind(content) : null;
+  const role = type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary || metaKind ? "system" : type === "user" ? "user" : "system";
   // stop_reason이 "tool_use"면 도구 호출을 위해 멈춘 중간 턴이라 실제 응답 완료가 아니다.
   // 이 구분이 없으면 도구를 여러 번 호출하는 동안 매번 "응답 완료"로 오인해 작업중 표시가 풀렸다.
   const stopReason = typeof message.stop_reason === "string" ? message.stop_reason : "";
@@ -155,7 +172,7 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   return {
     id: String(record.uuid ?? record.messageId ?? message.id ?? fallbackId(line)),
     role,
-    kind: isToolResult ? "tool_result" : isTaskNotif ? "task_notification" : isLocalCmd ? "local_command" : isCompactSummary ? "compact_summary" : isProgressUpdate ? "progress_update" : isToolCallStep ? "tool_call" : isTurnEndStep ? "turn_end" : String(record.subtype ?? "text"),
+    kind: isToolResult ? "tool_result" : isTaskNotif ? "task_notification" : isLocalCmd ? "local_command" : isCompactSummary ? "compact_summary" : metaKind ? metaKind : isProgressUpdate ? "progress_update" : isToolCallStep ? "tool_call" : isTurnEndStep ? "turn_end" : String(record.subtype ?? "text"),
     content,
     createdAt: String(record.timestamp ?? new Date().toISOString()),
     // 분리 기록된 진행 블록은 같은 API 응답의 본문·도구 레코드와 usage를 공유하므로 중복 집계하지 않는다.

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage } from "../src/client/message-display";
+import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage } from "../src/client/message-display";
 
 describe("채팅 메시지 표시", () => {
   it("응답에 섞인 도구 내용을 접을 상세로 분리한다", () => {
@@ -21,6 +21,29 @@ describe("채팅 메시지 표시", () => {
     expect(display.primary).toBe("");
     expect(display.details).toEqual(["긴 실행 결과"]);
     expect(display.detailLabel).toBe("도구 실행 내용 보기");
+  });
+});
+
+describe("WAM 자동 메시지", () => {
+  const id = "0e101a2a-5a6d-4095-ba76-95b22a529010";
+  const read = (content: string, role = "user") => automaticMessage({ role, kind: "text", content });
+
+  it("토론·위임 메시지를 종류별로 알아보고 한 줄로 줄인다", () => {
+    expect(read(`[WAM 토론 결과] 남은 쟁점이 없어 종료 (2라운드, discussionId: ${id})\n\n참가자:\n- A`)).toMatchObject({ label: "토론 결과", summary: "남은 쟁점이 없어 종료 · 2라운드" });
+    expect(read("[WAM 토론 1라운드 · 독립 의견] 당신은 참가자 B입니다.")).toMatchObject({ label: "토론 질문", summary: "1라운드 · 독립 의견" });
+    expect(read("[WAM 토론 3라운드 · 검토와 반박] 다른 참가자의 직전 의견 파일을 끝까지 읽으세요.")).toMatchObject({ summary: "3라운드 · 검토와 반박" });
+    expect(read("[WAM 위임] 부모 채팅 #12이 질문에 답했습니다. 이어서 끝내세요.\n\n질문: 색은?\n\n답변: 파랑")).toMatchObject({ label: "부모 채팅의 답변", summary: "파랑" });
+    expect(read("[WAM 위임] 작업을 맡긴 자식 채팅 #34(정리)이 질문하고 답을 기다립니다.\n\n질문: 색은?")).toMatchObject({ label: "자식 채팅 #34의 질문", summary: "색은?" });
+  });
+
+  it("위임받은 요청은 안내 문구만 빼고 내용을 펼쳐 둔다", () => {
+    expect(read("테스트를 보강하세요.\n\n---\n[WAM 위임 안내] 부모 채팅은 #12입니다. 애매하면 질문하세요.")).toEqual({ label: "채팅 #12에서 맡긴 작업", summary: null, body: "테스트를 보강하세요." });
+  });
+
+  it("사용자가 비슷한 말을 직접 쓴 메시지와 응답은 건드리지 않는다", () => {
+    expect(read("[WAM 토론 결과] 이거 왜 이래?")).toBeNull();
+    expect(read("이거 봐줘\n[WAM 토론 1라운드 · 독립 의견] 당신은 참가자 B입니다.")).toBeNull();
+    expect(read("[WAM 토론 1라운드 · 독립 의견] 당신은 참가자 B입니다.", "assistant")).toBeNull();
   });
 });
 

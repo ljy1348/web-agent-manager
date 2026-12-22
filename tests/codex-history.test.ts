@@ -276,6 +276,19 @@ describe("Codex 세션 기록 파싱", () => {
     expect(adapter.parseHistoryFile(file)?.messages[0]).toMatchObject({ role: "system", kind: "environment_context" });
   });
 
+  it("$스킬을 부르면 들어오는 설명문은 system으로 빼고 사용자가 쓴 문장만 user로 남긴다", () => {
+    const user = (text: string) => ({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
+    const file = writeHistory([
+      { type: "session_meta", payload: { id: "skill-session", cwd: "/workspace/sample" } },
+      user("$review 확인해 주세요."),
+      user("<skill>\n<name>review</name>\n<path>/skills/review/SKILL.md</path>\n---\nname: review\n---\n# 검토\n\n</skill>"),
+      user("<skill> 태그가 뭐야?"),
+    ]);
+    expect(new CodexAdapter().parseHistoryFile(file)?.messages.map((message) => [message.role, message.kind])).toEqual([
+      ["user", "message"], ["system", "skill_instructions"], ["user", "message"],
+    ]);
+  });
+
   it("문구 변경 전 Codex 최소 턴 기록도 계속 숨긴다", () => {
     const file = writeHistory([
       { type: "session_meta", payload: { id: "legacy-usage-keepalive", cwd: "/home/testuser/web-agent-manager" } },

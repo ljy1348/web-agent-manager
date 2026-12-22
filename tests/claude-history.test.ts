@@ -198,6 +198,35 @@ describe("Claude 세션 기록 파싱", () => {
     ]);
   });
 
+  it("CLI가 넣은 스킬 설명·안내는 system으로 빼고, 직접 입력한 스킬은 친 문장 그대로 user로 남긴다", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-history-"));
+    const file = path.join(dir, "session.jsonl");
+    const user = (content: unknown, extra: Record<string, unknown> = {}) => ({ type: "user", sessionId: "s1", cwd: "/workspace/sample", message: { role: "user", content }, timestamp: "2026-12-22T12:49:00.000Z", ...extra });
+    const lines = [
+      user("<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>첫 줄\n둘째 줄</command-args>"),
+      user([{ type: "text", text: "Base directory for this skill: /skills/review\n\n# 검토" }], { isMeta: true, turnCompanion: true }),
+      user("<command-message>review</command-message>\n<command-name>/review</command-name>"),
+      user("(Re-invocation of /review — the skill instructions were previously loaded)", { isMeta: true }),
+      user("[Image: original 2808x3310, displayed at 1697x2000.]", { isMeta: true }),
+      user("<local-command-caveat>The command below was run directly</local-command-caveat>", { isMeta: true }),
+      user("Base directory for this skill: 이 문구가 무슨 뜻이야?"),
+    ];
+    fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join("\n"));
+    const adapter = new ClaudeAdapter("", {});
+    const messages = adapter.parseHistoryFile(file)!.messages;
+    expect(messages.map((message) => [message.role, message.kind])).toEqual([
+      ["user", "text"], ["system", "skill_instructions"], ["user", "text"], ["system", "skill_instructions"],
+      ["system", "cli_note"], ["system", "local_command"], ["user", "text"],
+    ]);
+    expect(messages[0].content).toBe("/review 첫 줄\n둘째 줄");
+    expect(messages[2].content).toBe("/review");
+    // 직접 입력한 스킬도 새 작업의 시작으로 보고, 설명문만 추가된 것은 시작으로 보지 않는다.
+    const decide = (newMessages: typeof messages) => adapter.evaluateHistorySync({ newMessages, last: newMessages.at(-1), isTurnEnd: false } as never).markBusy;
+    expect(decide(messages.slice(0, 2))).toBe(true);
+    expect(decide(messages.slice(1, 2))).toBe(false);
+    expect(splitMessageContent(messages[1])).toMatchObject({ primary: "", detailLabel: "스킬 설명 보기(자동 입력)" });
+  });
+
   it("서브에이전트(Task) 완료 알림은 user가 아니라 system 역할로 분류한다", () => {
     // 백그라운드 서브에이전트나 백그라운드 명령이 끝나면 그 결과가 tool_result가 아니라 순수 텍스트로
     // "user" 역할 턴에 주입된다(실제 사람이 입력한 게 아니라 하네스가 비동기로 알려주는 완료 통지).
