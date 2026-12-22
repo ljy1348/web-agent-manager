@@ -48,6 +48,13 @@ describe("WAM 자동 메시지", () => {
 });
 
 describe("메시지 병합", () => {
+  it("기록에 남지 않는 슬래시 명령은 맨 아래에 붙박이지 않고 보낸 시각 자리에 둔다", () => {
+    const command = { id: "optimistic:1", role: "user", content: "/status", optimistic: true, deliveryState: "command_sent", createdAt: "2026-12-22T00:00:01.000Z" };
+    const pending = { id: "optimistic:2", role: "user", content: "보내는 중", optimistic: true, deliveryState: "starting", createdAt: "2026-12-22T00:00:00.500Z" };
+    const recorded = [{ id: "a", role: "user", createdAt: "2026-12-22T00:00:00.000Z" }, { id: "b", role: "user", createdAt: "2026-12-22T00:00:02.000Z" }];
+    expect(mergeMessages(recorded, [command, pending]).map((item) => item.id)).toEqual(["a", "optimistic:1", "b", "optimistic:2"]);
+  });
+
   it("겹치는 페이지를 id로 중복 제거하고 시간순 정렬한다", () => {
     const older = [{ id: "a", createdAt: "2026-07-07T00:00:00.000Z" }, { id: "b", createdAt: "2026-07-07T00:00:01.000Z" }];
     const latest = [{ id: "b", createdAt: "2026-07-07T00:00:01.000Z" }, { id: "c", createdAt: "2026-07-07T00:00:02.000Z" }];

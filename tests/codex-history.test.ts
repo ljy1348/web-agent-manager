@@ -276,6 +276,18 @@ describe("Codex 세션 기록 파싱", () => {
     expect(adapter.parseHistoryFile(file)?.messages[0]).toMatchObject({ role: "system", kind: "environment_context" });
   });
 
+  it("/goal 할 일은 지속 모드가 꺼져 있을 때만 /goal을 먼저 보내게 하고, 모드 이름을 모델로 읽지 않는다", () => {
+    const adapter = new CodexAdapter();
+    const off = "› Ask Codex to do anything\n  GPT-6.3-Astra high · /workspace/sample\n  ← for agents · ? for shortcuts      ⚠ 1 warning";
+    const on = "› Ask Codex to do anything\n  GPT-6.3-Astra persistent · /workspace/sample\n  ← for agents · ? for shortcuts      ∞ Persistent · ⚠ 1 warning";
+    const prelude = adapter.slashCommandPrelude("/goal 테스트를 모두\n고쳐줘", off);
+    expect(prelude?.command).toBe("/goal");
+    expect([prelude?.applied(off), prelude?.applied(on)]).toEqual([false, true]);
+    expect(adapter.slashCommandPrelude("/goal 할 일", on)).toBeNull();
+    for (const text of ["/goal", "/goal pause", "/goal clear", "/goals 뭐야", "/status", "goal 할 일"]) expect(adapter.slashCommandPrelude(text, off)).toBeNull();
+    expect(adapter.detectModel(on)).toBe("GPT-6.3-Astra persistent");
+  });
+
   it("$스킬을 부르면 들어오는 설명문은 system으로 빼고 사용자가 쓴 문장만 user로 남긴다", () => {
     const user = (text: string) => ({ type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text }] } });
     const file = writeHistory([

@@ -194,6 +194,7 @@ export class SessionManager {
     for (const key of this.lastStateLog.keys()) if (key.endsWith(`:${chatId}`)) this.lastStateLog.delete(key);
     this.inputQueues.delete(chatId);
     this.lastPromptText.delete(chatId);
+    this.slashCommands.delete(chatId);
     this.promptSubmittedAt.delete(chatId);
     this.promptPastingChats.delete(chatId);
   }
@@ -207,6 +208,10 @@ export class SessionManager {
   private readonly lastPromptText = new Map<number, string>();
   // 채팅별 마지막 UserPromptSubmit 훅 도착 시각. 전송 확인의 제출 증거다(#98).
   private readonly promptSubmittedAt = new Map<number, number>();
+  // 마지막으로 보낸 입력이 슬래시 명령인 채팅. `/status`처럼 창이 열리는 명령은 작업도 대기도 아닌 화면이 남아
+  // busy가 풀리지 않고 다음 입력도 막히므로, 창으로 볼 근거로 쓴다. clearBusy는 이 명령이
+  // busy를 켠 경우만 true이고, worked는 명령 뒤 작업 화면을 본 적이 있다는 뜻이다(#264).
+  private readonly slashCommands = new Map<number, { sentAt: number; clearBusy: boolean; worked: boolean }>();
   // 붙여넣기~Enter 직전 구간에 자동 승인 키("1" 등)가 끼어들지 않도록 보호하는 채팅 집합.
   private readonly promptPastingChats = new Set<number>();
 
@@ -735,6 +740,10 @@ export class SessionManager {
     // 않았습니다" 오류로 전송 자체가 씹혀버린다. 다만 start()는 TUI 준비 전에 terminal map과
     // running 상태를 먼저 만들므로, busy도 ready도 아닌 화면은 새 세션 초기화 중으로 보고 기다린다.
     const existingTerminal = this.terminals.get(chatId);
+    // 앞서 보낸 슬래시 명령의 창이 열려 있으면 닫는다. 그대로 두면 입력창이 없어 준비 시간 초과로 실패한다(#264).
+    // 명령이 작업을 시작했다면 낯선 화면이 그 작업의 질문일 수 있고 Escape가 작업을 중단시키므로 닫지 않는다.
+    if (existingTerminal && this.slashCommands.get(chatId)?.worked === false) await this.closeSlashPanel(chatId, adapter, existingTerminal);
+    this.slashCommands.delete(chatId);
     const currentSnapshot = alreadyRunning ? this.captureSnapshot(chatId) : "";
     // 이미 오류로 남은 채팅에서 또 idle 프롬프트를 기다리면, 매 전송이 15초를 기다렸다 실패하고 다시
     // 오류로 덮어써 사용자가 스스로 복구할 방법이 없는 교착이 된다. 실행 중인 터미널이 있으면 터미널에
@@ -761,6 +770,7 @@ export class SessionManager {
     if (!chat.busy) this.lastPromptText.set(chatId, terminalText);
     // 누군가 웹에서 기록을 위로 올려둔 상태면 붙여넣기·Enter가 copy-mode에 먹히므로 먼저 되돌린다.
     this.leaveCopyMode(terminal);
+    if (slashCommand) await this.runSlashPrelude(chatId, adapter, terminal, terminalText);
     const sentAt = Date.now();
     try {
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -788,13 +798,10 @@ export class SessionManager {
               interruptedByMenu = true;
             } else {
               sendTmuxEnter(terminal.tmuxName);
-              // Codex는 "/"로 시작하는 입력에 자동완성 목록을 띄우므로, 첫 Enter는 목록 확정이고
-              // 실제 실행에는 Enter가 한 번 더 필요하다(stop()의 /exit 처리와 동일한 이유).
+              // 예전 Codex는 첫 Enter가 자동완성 확정이라 한 번 더 필요했지만, 새 버전은 한 번에 실행된다. 무조건 두 번
+              // 보내면 방금 열린 메뉴의 첫 항목이 선택되므로(`/permissions`) 명령이 입력창에 남아 있을 때만 보낸다(#264).
               const slashDelay = adapter.promptQuirks?.slashCommandConfirmDelayMs;
-              if (slashDelay && slashCommand) {
-                await new Promise((resolve) => setTimeout(resolve, slashDelay));
-                sendTmuxEnter(terminal.tmuxName);
-              }
+              if (slashDelay && slashCommand && await this.slashCommandStillTyped(chatId, adapter, slashDelay)) sendTmuxEnter(terminal.tmuxName);
             }
           }
         } finally {
@@ -845,6 +852,15 @@ export class SessionManager {
       if (!deliveryUnknown && !chat.busy) setChatBusy(this.database, this.realtime, chatId, false);
       throw error;
     }
+    if (slashCommand) {
+      const slash = { sentAt: Date.now(), clearBusy: !chat.busy, worked: false };
+      this.slashCommands.set(chatId, slash);
+      // 창이 열린 화면은 더 바뀌지 않아 5초 주기 검사만 기다리면 작업 중이 10초 가까이 남는다. 창이 뜰 시간 뒤 한 번 바로 본다.
+      const sentTo = terminal;
+      setTimeout(() => {
+        if (this.slashCommands.get(chatId) === slash && this.terminals.get(chatId) === sentTo) this.scanTerminalState(chat, sentTo);
+      }, 1_600).unref();
+    }
     // 새 assistant 메시지가 JSONL에 나타나면 history-sync가 chat_busy:false로 정리한다.
     setChatBusy(this.database, this.realtime, chatId, true);
     writeAudit(this.database, user?.id ?? null, "chat.prompt", "chat", chatId, {
@@ -857,6 +873,54 @@ export class SessionManager {
     // /model 명령 뒤에는 배너가 다시 그려지므로 잠시 후 재감지해 캐시된 모델명을 갱신한다.
     if (terminalText.trim().startsWith("/model")) void this.detectAndStoreModel(chatId, chat.provider, 8_000);
     return terminalText;
+  }
+
+  // Enter를 보낸 슬래시 명령이 아직 입력창에 남아 있는지 본다. 화면 갱신이 늦을 수 있어 잠시 지켜본 뒤 판정한다.
+  private async slashCommandStillTyped(chatId: number, adapter: ProviderAdapter, delayMs: number): Promise<boolean> {
+    await new Promise((resolve) => setTimeout(resolve, delayMs));
+    if (!adapter.readPromptDraft) return true;
+    const deadline = Date.now() + 1_000;
+    while (adapter.readPromptDraft(this.captureSnapshot(chatId))?.trim().startsWith("/")) {
+      if (Date.now() >= deadline) return true;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    return false;
+  }
+
+  // 작업·대기·승인·입력창 어느 것도 아닌 화면인지 판정한다. 슬래시 명령을 보낸 뒤라면 명령이 연 창으로 본다.
+  private isSlashPanel(adapter: ProviderAdapter, screen: string): boolean {
+    return !!adapter.readPromptDraft && !!screen.trim() && adapter.readPromptDraft(screen) === null
+      && !adapter.isBusy(screen) && !adapter.isReady(screen) && !adapter.detectApproval(screen) && !(adapter.isInitializing?.(screen) ?? false);
+  }
+
+  // 슬래시 명령이 연 창을 Escape로 닫는다. 입력창에 Escape가 겹쳐 들어가면 되감기가 열릴 수 있어, 매번 화면이 바뀌기를
+  // 기다렸다가 창이 남아 있을 때만 다시 누른다.
+  private async closeSlashPanel(chatId: number, adapter: ProviderAdapter, terminal: ManagedTerminal): Promise<void> {
+    this.leaveCopyMode(terminal);
+    for (let pass = 0; pass < 4; pass += 1) {
+      const before = this.captureSnapshot(chatId);
+      if (!this.isSlashPanel(adapter, before)) return;
+      sendTmuxEscape(terminal.tmuxName);
+      const deadline = Date.now() + 1_000;
+      while (Date.now() < deadline && this.captureSnapshot(chatId) === before) await new Promise((resolve) => setTimeout(resolve, 50));
+      await new Promise((resolve) => setTimeout(resolve, 150));
+    }
+  }
+
+  // 공급자가 요구하는 준비 명령을 먼저 보내고 화면에 반영되기를 기다린다. 반영되지 않으면 열린 창만 닫고 원래 명령으로 넘어간다.
+  private async runSlashPrelude(chatId: number, adapter: ProviderAdapter, terminal: ManagedTerminal, text: string): Promise<void> {
+    const prelude = adapter.slashCommandPrelude?.(text, this.captureSnapshot(chatId));
+    if (!prelude) return;
+    await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+    pastePromptToTmux(terminal.tmuxName, prelude.command);
+    await new Promise((resolve) => setTimeout(resolve, adapter.promptQuirks?.pasteSubmitDelayMs ?? 160));
+    sendTmuxEnter(terminal.tmuxName);
+    const deadline = Date.now() + 2_500;
+    while (Date.now() < deadline) {
+      if (prelude.applied(this.captureSnapshot(chatId))) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    await this.closeSlashPanel(chatId, adapter, terminal);
   }
 
   // 입력창에 남아 있던 미전송 초안을 지운다. 취소된 질문이 CLI에 복구되어 있거나 앞선 전송의 Enter가
@@ -1396,7 +1460,10 @@ export class SessionManager {
     snapshot ??= this.captureSnapshot(chat.id);
     const adapter = this.getAdapter(chat.provider);
     this.logStateCheck("busy", chat.id, snapshot, { isBusy: adapter.isBusy(snapshot), isReady: adapter.isReady(snapshot) });
+    const slash = this.slashCommands.get(chat.id);
     if (adapter.isBusy(snapshot)) {
+      // 명령이 실제 작업을 시작했으면 도중에 낯선 화면이 나와도 작업 중을 끄지 않는다.
+      if (slash) slash.worked = true;
       terminal.readySince = undefined;
       setChatBusy(this.database, this.realtime, chat.id, true);
       return;
@@ -1419,6 +1486,10 @@ export class SessionManager {
       return;
     }
     terminal.readySince = undefined;
+    // `/status`처럼 창만 연 명령은 작업이 아니므로 작업 중 표시를 푼다(#264).
+    if (slash?.clearBusy && !slash.worked && Date.now() - slash.sentAt >= 1_500 && this.isSlashPanel(adapter, snapshot)) {
+      setChatBusy(this.database, this.realtime, chat.id, false);
+    }
   }
 
   // 공급자 TUI 출력에서 새 승인·선택 프롬프트를 감지해 웹 요청으로 전환한다.

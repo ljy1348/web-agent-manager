@@ -71,6 +71,7 @@ function preferredEffortOption(options: Json, selectedChat: Json): Json | null {
 
 function messageStatusBadge(message: Json, isActiveTurn: boolean): { className: string; label: string } | null {
   if (message.optimistic) {
+    if (message.deliveryState === "command_sent") return { className: "accepted", label: "명령 전송됨 · 결과는 터미널 모드에서 확인" };
     if (message.deliveryState === "delivery_unknown") return { className: "delivery_unknown", label: "전달 확인 필요" };
     if (message.deliveryState === "queued_busy" || message.queuedWhileBusy || message.deliveryState === "queued") {
       return { className: "queued_busy", label: "대기 중 · 이전 작업 후 실행" };
@@ -99,7 +100,7 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
   if (!display.primary && !display.details.length) return null;
   if (!display.primary && !showDetails) return null;
   const statusBadge = messageStatusBadge(message, isActiveTurn);
-  const stateClass = message.optimistic
+  const stateClass = message.optimistic && message.deliveryState !== "command_sent"
     ? (message.deliveryState === "queued_busy" || message.queuedWhileBusy || message.deliveryState === "queued" ? " is-queued" : " is-sending")
     : isActiveTurn
       ? " is-active-turn"
@@ -680,7 +681,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const activeTurnUserMessageId = useMemo(() => {
     if (!busy) return null;
     // 유휴 상태에서 방금 보낸 전송 중 메시지가 있으면 이전 완료 턴의 사용자 메시지에 "작업 중"을 붙이지 않는다.
-    const hasIdleOptimistic = visibleMessages.some((item: Json) => item.optimistic && !item.queuedWhileBusy && item.deliveryState !== "queued_busy");
+    const hasIdleOptimistic = visibleMessages.some((item: Json) => item.optimistic && item.deliveryState !== "command_sent" && !item.queuedWhileBusy && item.deliveryState !== "queued_busy");
     if (hasIdleOptimistic) return null;
     for (let index = visibleMessages.length - 1; index >= 0; index -= 1) {
       const item = visibleMessages[index];

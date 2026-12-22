@@ -79,7 +79,8 @@ export function mergeMessages(...batches: Array<Array<Record<string, any>>>): Ar
   const recorded: Array<Record<string, any>> = [];
   const optimistic: Array<Record<string, any>> = [];
   for (const message of byId.values()) {
-    if (message.optimistic) optimistic.push(message);
+    // 창만 여는 슬래시 명령은 기록에 남지 않아 확정되지 않는다. 맨 아래에 붙박이지 않게 보낸 시각 자리에 둔다(#264).
+    if (message.optimistic && message.deliveryState !== "command_sent") optimistic.push(message);
     else recorded.push(message);
   }
   recorded.sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")));

@@ -190,6 +190,8 @@ export interface ProviderAdapter {
     // 명령이 모델 이름으로 먹혀 "Unknown model: /usage show"가 된다(실측).
     modelOptionsWithoutMenu?: boolean;
   };
+  // 슬래시 명령보다 먼저 보내야 하는 준비 명령이 있으면 돌려준다. applied는 준비가 끝난 화면인지 판정한다(#264).
+  slashCommandPrelude?(text: string, screen: string): { command: string; applied(screen: string): boolean } | null;
   // 새 대화에 `--session-id`로 UUID를 지정할 수 있으면 true. Codex처럼 없으면 생략한다.
   supportsNewSessionId?: boolean;
   // CLI 세션 표시 이름을 `/rename <name>`으로 변경할 수 있는 공급자만 true로 선언한다.

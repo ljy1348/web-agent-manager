@@ -907,6 +907,15 @@ export class CodexAdapter implements ProviderAdapter {
     return readCodexPromptDraft(output);
   }
 
+  // persistent 모드를 지원하는 모델은 `/goal 할 일`을 명령이 아니라 일반 메시지로 보낸다. 사용자가 뜻한 대로 되게
+  // `/goal`만 먼저 보내 모드를 켠다. 지원하지 않는 모델이면 화면이 바뀌지 않고, 뒤이은 원래 명령이 목표를 설정한다(#264).
+  slashCommandPrelude(text: string, screen: string): { command: string; applied(screen: string): boolean } | null {
+    const objective = text.trim().match(/^\/(?:goal|persistent)\s+([\s\S]+)$/i)?.[1].trim();
+    if (!objective || /^(?:clear|edit|pause|resume)$/i.test(objective)) return null;
+    const applied = (value: string): boolean => /∞ Persistent\b/.test(stripAnsi(value));
+    return applied(screen) ? null : { command: "/goal", applied };
+  }
+
   // Codex /usage·/status 화면에서 사용량 상태를 구조화한다.
   parseUsage(output: string, now: Date = new Date()): Partial<UsageRecord> {
     const text = stripAnsi(output);
@@ -1034,7 +1043,7 @@ export class CodexAdapter implements ProviderAdapter {
     const banner = text.match(/model:\s+(.+?)\s{2,}/);
     if (banner) return banner[1].trim();
     for (const line of text.split("\n").reverse()) {
-      const footer = line.trim().match(/\b([A-Za-z0-9_.-]+(?:\s+(?:low|medium|high|extra[- ]high))?)\s+·\s+\//i);
+      const footer = line.trim().match(/\b([A-Za-z0-9_.-]+(?:\s+(?:low|medium|high|extra[- ]high|xhigh|max|ultra|persistent))?)\s+·\s+\//i);
       if (footer) return footer[1].trim();
     }
     return null;
