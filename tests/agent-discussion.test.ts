@@ -225,6 +225,20 @@ describe("위임 자식의 질문", () => {
     expect(result.delegation.error).toContain("CLI가 열리지 않습니다.");
   });
 
+  it("부모 채팅이 삭제되면 남은 질문과 위임을 끝내 자식에게 새 작업을 맡길 수 있다", async () => {
+    const { harness, delegationId, childId } = await askingChild();
+    await harness.call("delegation.ask", { delegationId, question: "어느 쪽인가요?" });
+    harness.finishTurn(childId, "질문했습니다.");
+    harness.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (90, 1, 'claude', 'other', 'running', '다른 부모', 0)").run();
+    const resend = () => harness.call("delegation.send", { sourceChatId: 90, targetChatId: childId, prompt: "새 작업" });
+    await expect(resend()).rejects.toThrow("답을 기다리고 있습니다");
+
+    harness.database.prepare("DELETE FROM chats WHERE id = ?").run(PARENT);
+    await harness.tick();
+    expect((await harness.call("delegation.status", { delegationId })).delegation).toMatchObject({ status: "failed", error: "부모 채팅이 삭제되어 질문에 답할 수 없습니다." });
+    expect((await resend()).delegation.target_chat_id).toBe(childId);
+  });
+
   it("관계없는 채팅·중복·끝난 작업의 질문과 답을 거부하고, 답 대신 새 작업을 보내면 안내한다", async () => {
     const { harness, delegationId, childId } = await askingChild();
     await expect(harness.call("delegation.ask", { sourceChatId: 999, delegationId, question: "?" })).rejects.toThrow("이 작업을 받은 채팅에서만");

@@ -143,8 +143,24 @@ export class DelegationQuestionService {
 
   // 답을 자식에게 넣고, 부모가 아직 못 본 질문을 부모에게 알린다. 브리지 주기 작업에서 반복 호출한다.
   async flush(): Promise<void> {
+    this.closeOrphanedQuestions();
     await this.deliverAnswers();
     await this.notifyParents();
+  }
+
+  // 부모 채팅이 삭제된 질문은 답할 사람이 없다. 위임까지 실패로 끝내 자식 채팅을 다시 쓸 수 있게 한다(#117).
+  private closeOrphanedQuestions(): void {
+    const { database } = this.dependencies;
+    const rows = database.prepare(`
+      SELECT q.id, q.delegation_id FROM delegation_questions q
+      JOIN delegations d ON d.id = q.delegation_id
+      WHERE q.status = 'open' AND d.source_chat_id IS NULL
+    `).all() as Array<{ id: string; delegation_id: string }>;
+    for (const row of rows) {
+      database.prepare("UPDATE delegation_questions SET status = 'failed' WHERE id = ?").run(row.id);
+      database.prepare("UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run("부모 채팅이 삭제되어 질문에 답할 수 없습니다.", row.delegation_id);
+    }
   }
 
   // 자식이 턴을 마쳤으면 저장된 답을 새 메시지로 넣는다. 유휴 정리로 닫힌 자식은 전송 과정에서 이어서 열린다.
