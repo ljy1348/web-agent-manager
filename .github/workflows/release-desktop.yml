@@ -4,7 +4,16 @@ permissions:
   contents: read
 
 on:
+  # 수동 실행은 릴리즈하지 않고 설치 파일만 만든다. 실행 화면의 Artifacts에서 받는다(#124).
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 빌드할 플랫폼
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
   push:
     tags:
       - "v*"
@@ -33,19 +42,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux
-            builder_args: --linux
-          - os: macos-15-intel
-            platform: mac-x64
-            builder_args: --mac --x64
-          - os: macos-latest
-            platform: mac-arm64
-            builder_args: --mac --arm64
-          - os: windows-latest
-            platform: win
-            builder_args: --win
+        include: >-
+          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || '[
+            {"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"},
+            {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
+            {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"},
+            {"os": "windows-latest", "platform": "win", "builder_args": "--win"}
+          ]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -79,7 +82,7 @@ jobs:
             release/desktop/*.exe
             release/archives/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   release:
     if: startsWith(github.ref, 'refs/tags/')
