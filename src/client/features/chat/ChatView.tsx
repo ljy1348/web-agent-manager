@@ -325,9 +325,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const chatGroups = useMemo(() => {
     const groups = new Map<string, { key: string; label: string; branch: string | null; worktreePath: string | null; chats: Json[] }>();
     for (const item of chats as Json[]) {
-      const worktreePath = item.worktree_path || null;
+      // 프로젝트 없는 대화는 채팅마다 폴더가 달라 폴더별로 묶지 않는다(#260).
+      const worktreePath = project?.projectless ? null : item.worktree_path || null;
       const key = worktreePath ?? "__project__";
-      const label = worktreePath ? `${item.git_branch || "worktree"} 워크트리` : "프로젝트 채팅";
+      const label = worktreePath ? `${item.git_branch || "worktree"} 워크트리` : project?.projectless ? "프로젝트 없는 채팅" : "프로젝트 채팅";
       const group = groups.get(key) ?? { key, label, branch: (item.git_branch || null) as string | null, worktreePath, chats: [] as Json[] };
       group.chats.push(item);
       groups.set(key, group);
@@ -352,7 +353,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       if (!b.worktreePath) return 1;
       return a.label.localeCompare(b.label);
     });
-  }, [chats, projectWorktrees]);
+  }, [chats, projectWorktrees, project?.projectless]);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [groupBusy, setGroupBusy] = useState("");
 
@@ -574,6 +575,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 되돌릴 수 없는 일이라 지우기 전에 그 사실을 확인 문구에 함께 보여준다.
   function deleteConfirmMessage(base: string): string {
     const worktreePath = selectedChat?.worktree_path;
+    // 프로젝트 없는 대화의 폴더는 앱의 것이라 WAM이 지우지 않는다(#260).
+    if (worktreePath && project?.projectless) return `${base}\n\n앱이 만든 작업 폴더와 파일은 그대로 남습니다.\n${worktreePath}`;
     if (!worktreePath) return base;
     const sharing = (chats as Json[]).filter((item: Json) => item.worktree_path === worktreePath).length;
     if (sharing > 1) return `${base}\n\n이 작업공간은 다른 채팅 ${sharing - 1}개도 함께 쓰고 있어 폴더는 그대로 남습니다.`;
@@ -616,7 +619,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     const base = backup
       ? `선택한 채팅 ${selected.length}개를 각각 백업한 뒤 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다.`
       : `선택한 채팅 ${selected.length}개를 백업 없이 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다.`;
-    if (!removableWorktrees.length) return base;
+    if (!removableWorktrees.length || project?.projectless) return base;
     return `${base}\n\n선택 결과 마지막 채팅이 없어지는 작업공간 ${removableWorktrees.length}개도 함께 정리됩니다. 커밋하지 않은 변경이 있는 작업공간의 채팅은 삭제가 취소되고 실패 목록에 남습니다.`;
   }
   async function handleBulkDelete(backup: boolean): Promise<void> {
@@ -1485,7 +1488,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             onSelectComputerProject?.(targetKey === "local" ? null : targetKey, targetProjectId);
             setMenuOpen(false);
           }}>
-            <option value="">프로젝트 없음</option>
+            <option value="">프로젝트 선택</option>
             {computerProjectGroups.map((group: Json) => (
               <optgroup key={group.nodeId ?? "local"} label={group.online === false ? `${group.name} (오프라인)` : group.name}>
                 {(group.projects || []).map((item: Json) => (
@@ -1494,7 +1497,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
               </optgroup>
             ))}
           </select></label>
-        : <label className="mobile-project-select"><span>프로젝트</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">프로젝트 없음</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
+        : <label className="mobile-project-select"><span>프로젝트</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">프로젝트 선택</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
       <button onClick={() => { addProject(); setMenuOpen(false); }}>+ 프로젝트 추가</button>
       {project && <button className="project-delete" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>🗑 현재 프로젝트 삭제</button>}
       <div className="mobile-new-chat">

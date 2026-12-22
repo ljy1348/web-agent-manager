@@ -264,6 +264,10 @@ export class SessionManager {
   // resume하면 CLI가 즉시 종료되므로, 기록을 검증한 뒤 새 세션으로 안전하게 되돌린다.
   start(chatId: number, resume = false): void {
     let chat = this.getChat(chatId);
+    // Claude 앱은 세션을 지우면 폴더도 지운다. 없는 폴더로 띄우면 엉뚱한 위치에서 새 대화가 시작되므로 먼저 알린다(#260).
+    if (chat.workspace_path !== chat.project_path && !fs.existsSync(chat.workspace_path) && !this.terminals.has(chatId) && !tmuxExists(chat.tmux_name)) {
+      throw new Error(`이 채팅의 작업 폴더가 없어 이어서 실행할 수 없습니다: ${chat.workspace_path}`);
+    }
     if (this.structuredTransport?.claimOrOwn(chatId)) {
       const structuredState = this.structuredTransport.state(chatId).state;
       if (["delivery_unknown", "error"].includes(structuredState)) {

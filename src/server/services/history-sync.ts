@@ -7,6 +7,7 @@ import type { ProviderAdapter, HistorySession } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
+import { mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
 import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
 import { setChatBusy, shouldHealStuckBusy } from "../core/chat-busy";
@@ -166,6 +167,7 @@ export class HistorySynchronizer {
   // 초기 전체 스캔 뒤 활성 채팅은 빠르게, 새 외부 세션 발견은 느리게 나눠 동기화한다. 예전에는 2초마다
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
   start(activeIntervalMs = 2_000, discoveryIntervalMs = 30_000): void {
+    mergeProjectlessProjects(this.database, this.config);
     this.syncAll(false);
     this.activeTimer = setInterval(() => this.syncActive(true), activeIntervalMs);
     this.activeTimer.unref();
@@ -323,16 +325,20 @@ export class HistorySynchronizer {
   // 아직 등록되지 않은 경로의 프로젝트를 정한다. 이미 등록된 프로젝트의 하위 경로면 새로 만들지 않고
   // 가장 가까운 상위 프로젝트에 귀속시킨다 — 실험 worktree·평가 작업공간·artifacts 같은 작업 부산물이
   // 실행마다 별도 프로젝트로 등록돼 목록을 오염시켰다(2026-08-14, discovered 34건).
+  // 홈 폴더에서 한 번 실행해 자동 등록된 프로젝트는 상위로 치지 않는다. 홈 아래의 다른 프로젝트를 모두 흡수한다(#260).
   private discoverProject(normalizedPath: string): { id: number } {
+    const home = this.config.homeDir && fs.existsSync(this.config.homeDir) ? canonicalPath(this.config.homeDir) : "";
     const ancestor = process.platform === "win32"
       ? this.database.prepare(`
         SELECT id FROM projects WHERE lower(substr(?, 1, length(path) + 1)) = lower(path || ?)
+          AND NOT (source = 'discovered' AND lower(path) = lower(?))
         ORDER BY length(path) DESC LIMIT 1
-      `).get(normalizedPath, path.sep) as { id: number } | undefined
+      `).get(normalizedPath, path.sep, home) as { id: number } | undefined
       : this.database.prepare(`
         SELECT id FROM projects WHERE substr(?, 1, length(path) + 1) = path || ?
+          AND NOT (source = 'discovered' AND path = ?)
         ORDER BY length(path) DESC LIMIT 1
-      `).get(normalizedPath, path.sep) as { id: number } | undefined;
+      `).get(normalizedPath, path.sep, home) as { id: number } | undefined;
     if (ancestor) return ancestor;
     this.database.prepare(`
       INSERT INTO projects(name, path, source, updated_at)
@@ -340,6 +346,15 @@ export class HistorySynchronizer {
       ON CONFLICT(path) DO UPDATE SET updated_at = CURRENT_TIMESTAMP
     `).run(path.basename(normalizedPath), normalizedPath);
     return this.database.prepare("SELECT id FROM projects WHERE path = ?").get(normalizedPath) as { id: number };
+  }
+
+  // 프로젝트 없는 대화면 모을 프로젝트와 실행 폴더를 돌려준다. 사용자가 직접 등록한 프로젝트 안이면 그 프로젝트가 우선이다.
+  private projectlessTarget(session: HistorySession, normalizedPath: string): { project: { id: number; active: number }; workspace: string } | null {
+    const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile);
+    if (!workspace) return null;
+    const manual = this.database.prepare("SELECT path FROM projects WHERE source = 'manual' AND active = 1").all() as Array<{ path: string }>;
+    if (manual.some((project) => isInsideRoot(normalizedPath, project.path))) return null;
+    return { project: projectlessProject(this.database, this.config), workspace };
   }
 
   // 파싱한 세션과 메시지를 중복 없이 데이터베이스에 반영한다.
@@ -365,7 +380,9 @@ export class HistorySynchronizer {
         WHERE c.worktree_path = ? AND c.provider = ? AND c.worktree_path <> p.path
         ORDER BY c.id DESC LIMIT 1
       `).get(normalizedPath, session.provider) as { id: number; projectId: number; branch: string | null } | undefined;
-      const project: { id: number } = registeredProject ?? (worktreeOwner ? { id: worktreeOwner.projectId } : this.discoverProject(normalizedPath));
+      // 앱이 프로젝트 없는 대화용으로 만든 폴더는 한 프로젝트로 모으고 폴더는 채팅에 남긴다(#260).
+      const projectless = registeredProject || worktreeOwner ? null : this.projectlessTarget(session, normalizedPath);
+      const project: { id: number } = registeredProject ?? (worktreeOwner ? { id: worktreeOwner.projectId } : projectless?.project ?? this.discoverProject(normalizedPath));
       if (registeredProject) {
         this.database.prepare("UPDATE projects SET updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(registeredProject.id);
       }
@@ -491,6 +508,7 @@ export class HistorySynchronizer {
         // 사용자가 정리한(active=0) 프로젝트의 세션은 다시 채팅으로 만들지 않는다. 이게 없으면 채팅을
         // 지워도 다음 스캔에서 같은 JSONL로 곧바로 재등록돼 정리가 유지되지 않는다(#47).
         if (registeredProject && !registeredProject.active) return null;
+        if (projectless && !projectless.project.active) return null;
         const tmuxSuffix = crypto.createHash("sha256").update(`${session.provider}:${session.sessionId}`).digest("hex").slice(0, 16);
         // 이 INSERT 경로에 오는 건 MyAgent가 만든 적 없는 외부 CLI 세션뿐이다(웹에서 만든 채팅은
         // 이미 행이 있어 위 UPDATE 경로를 탄다). 사용자가 웹에서 띄우지 않은 세션까지 일반 목록에
@@ -507,7 +525,7 @@ export class HistorySynchronizer {
           INSERT INTO chats(project_id, provider, account_id, provider_session_id, tmux_name, status, title, history_file, worktree_path, git_branch, created_at, updated_at, origin)
           VALUES (?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?)
         `).run(project.id, session.provider, accountId, session.sessionId, `web_agent_manager_${tmuxSuffix}`, preferredTitle, session.historyFile,
-          worktreeOwner ? normalizedPath : null, worktreeOwner?.branch ?? null, session.createdAt, session.updatedAt, origin);
+          worktreeOwner ? normalizedPath : projectless?.workspace ?? null, worktreeOwner?.branch ?? null, session.createdAt, session.updatedAt, origin);
         chat = { id: Number(result.lastInsertRowid) };
       }
       return { chatId: chat.id };

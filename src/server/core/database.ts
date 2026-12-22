@@ -157,6 +157,7 @@ CREATE TABLE IF NOT EXISTS projects (
   path TEXT NOT NULL UNIQUE,
   source TEXT NOT NULL DEFAULT 'manual' CHECK(source IN ('manual', 'discovered')),
   active INTEGER NOT NULL DEFAULT 1,
+  projectless INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -2010,6 +2011,11 @@ function migrateAgentAccounts(database: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_chat_prompt_queue_chat ON chat_prompt_queue(chat_id, status, created_at);
   `);
+  // 데스크톱 앱의 프로젝트 없는 대화를 모으는 프로젝트를 표시한다(#260).
+  const projectColumns = database.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>;
+  if (!projectColumns.some((column) => column.name === "projectless")) {
+    database.exec("ALTER TABLE projects ADD COLUMN projectless INTEGER NOT NULL DEFAULT 0");
+  }
   // 토론 1단계로 이미 만들어진 DB에 멈춤 상태를 추가한다(#253).
   const discussionColumns = database.prepare("PRAGMA table_info(discussions)").all() as Array<{ name: string }>;
   if (!discussionColumns.some((column) => column.name === "paused")) {

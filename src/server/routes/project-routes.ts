@@ -72,7 +72,10 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   router.get("/projects", (_request, response) => {
     const projects = database.prepare(`
       SELECT p.*, COUNT(c.id) AS chat_count FROM projects p LEFT JOIN chats c ON c.project_id = p.id
-      WHERE p.active = 1 GROUP BY p.id ORDER BY p.updated_at DESC
+      WHERE p.active = 1
+        -- 외부 대화를 숨기는 설치본에서는 보여줄 채팅이 없으므로 '프로젝트 없음'도 숨긴다(#260).
+        AND (p.projectless = 0 OR EXISTS (SELECT 1 FROM chats v WHERE v.project_id = p.id AND v.origin = 'user'))
+      GROUP BY p.id ORDER BY p.updated_at DESC
     `).all();
     // 프로젝트 추가 프롬프트 기본값·경로 표시 축약 기준: web-agent-manager가 설치된 계정의 홈 디렉터리(config.homeDir).
     response.json({

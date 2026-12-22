@@ -115,6 +115,11 @@ function shortProjectPath(projectPath: string, home: string): string {
   return projectPath;
 }
 
+// 프로젝트 선택 목록의 문구. '프로젝트 없음'의 폴더는 WAM이 만든 내부용이라 경로를 보이지 않는다(#260).
+function projectOptionLabel(item: Json, home: string): string {
+  return item.projectless ? item.name : `${item.name} · ${shortProjectPath(item.path, home)}`;
+}
+
 // 앱 내부 탐색 상태를 URL에 기록하고 사용자 탐색만 새 history 항목으로 추가한다.
 function writeNavigation(location: NavigationLocation, mode: "push" | "replace"): void {
   const url = new URL(window.location.href);
@@ -1359,18 +1364,18 @@ function App(): React.ReactElement {
               selectComputerProject(targetKey === "local" ? null : targetKey, targetProjectId);
             }}
           >
-            <option value="">프로젝트 없음</option>
+            <option value="">프로젝트 선택</option>
             {computerProjectGroups.map((group) => (
               <optgroup key={group.nodeId ?? "local"} label={group.online ? group.name : `${group.name} (오프라인)`}>
                 {group.projects.map((item) => (
                   <option value={`${group.nodeId ?? "local"}:${item.id}`} key={`${group.nodeId ?? "local"}:${item.id}`}>
-                    {item.name} · {shortProjectPath(item.path, group.defaultPath)}
+                    {projectOptionLabel(item, group.defaultPath)}
                   </option>
                 ))}
               </optgroup>
             ))}
           </select>
-        : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 없음</option>{projects.map((item) => <option value={item.id} key={item.id}>{item.name} · {shortProjectPath(item.path, defaultProjectPath)}</option>)}</select>}
+        : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 선택</option>{projects.map((item) => <option value={item.id} key={item.id}>{projectOptionLabel(item, defaultProjectPath)}</option>)}</select>}
       {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
       {project && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
       {activeComputer && <span className="remote-host-pill" title={activeComputer.base_url}>

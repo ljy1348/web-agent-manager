@@ -67,6 +67,16 @@ async function startServer(): Promise<{ base: string; database: AppDatabase; pro
 }
 
 describe("프로젝트 삭제 API", () => {
+  // #260: 외부 대화를 숨기는 맥·리눅스 설치본에서는 빈 '프로젝트 없음'이 보이지 않아야 한다.
+  it("보여줄 채팅이 있을 때만 '프로젝트 없음'을 목록에 넣는다", async () => {
+    const { base, database, projectPath } = await startServer();
+    const id = Number(database.prepare("INSERT INTO projects(name, path, source, projectless) VALUES ('프로젝트 없음', ?, 'discovered', 1)").run(projectPath).lastInsertRowid);
+    database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title, origin) VALUES (?, 'codex', 't', 'stopped', '앱 대화', 'delegation')").run(id);
+    expect((await (await fetch(`${base}/projects`)).json()).projects).toEqual([]);
+    database.prepare("UPDATE chats SET origin = 'user'").run();
+    expect((await (await fetch(`${base}/projects`)).json()).projects).toMatchObject([{ id, projectless: 1, chat_count: 1 }]);
+  });
+
   it("GET /projects는 web-agent-manager 설치 계정의 홈 디렉터리를 defaultPath로 내려준다", async () => {
     const { base, homeDir } = await startServer();
     const data = await (await fetch(`${base}/projects`)).json();

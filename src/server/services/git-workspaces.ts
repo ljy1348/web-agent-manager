@@ -362,9 +362,10 @@ export class GitWorkspaceService {
   // 채팅 삭제 전에 앱 관리 worktree는 깨끗할 때 제거하고 외부 worktree는 연결만 해제한다.
   async removeChatWorktree(chatId: number): Promise<{ worktreeRemoved: boolean; worktreePath: string | null; branch: string | null }> {
     const row = this.database.prepare(`
-      SELECT c.*, p.path AS project_path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
-    `).get(chatId) as ChatWorkspaceRow | undefined;
-    if (!row?.worktree_path) return { worktreeRemoved: false, worktreePath: null, branch: null };
+      SELECT c.*, p.path AS project_path, p.projectless FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
+    `).get(chatId) as (ChatWorkspaceRow & { projectless: number }) | undefined;
+    // 프로젝트 없는 대화의 폴더는 Codex·Claude 앱의 것이라 Git 검사도 정리도 하지 않는다(#260).
+    if (!row?.worktree_path || row.projectless) return { worktreeRemoved: false, worktreePath: null, branch: null };
     // 마지막 사용 채팅인지 미리 확인해, 폴더까지 정리됐는지 화면에 알릴 수 있게 한다.
     const others = this.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE worktree_path = ? AND id != ?")
       .get(row.worktree_path, chatId) as { count: number };
