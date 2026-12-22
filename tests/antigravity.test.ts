@@ -152,6 +152,25 @@ describe("Antigravity 기록 파싱", () => {
     expect(new AntigravityAdapter().parseHistoryFile(transcripts[0])).toBeNull();
   });
 
+  it("가운데가 잘린 답변은 전체본의 원문으로 채우고, 도구 출력과 전체본에 없는 답변은 그대로 둔다", () => {
+    const cut = (record: Record<string, unknown>, content: string) => ({ ...record, content, truncated_fields: ["content"] });
+    const answer = planner(2, "2026-12-17T09:54:28Z", { content: "앞 가운데 끝" });
+    const tool = { step_index: 1, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-17T09:54:06Z", content: "도구 전체 출력" };
+    const lost = planner(3, "2026-12-17T09:54:30Z", { content: "사라진 답" });
+    const { transcripts } = createAppData([{ summary: { id: "conv-1" }, records: [userInput(0, "질문", "2026-12-17T09:54:02Z"), tool, answer] }]);
+    fs.writeFileSync(transcripts[0], [
+      userInput(0, "질문", "2026-12-17T09:54:02Z"), cut(tool, "도구\n<truncated 9 bytes>\n출력"),
+      cut(answer, "앞\n<truncated 9 bytes>\n끝"), cut(lost, "사라\n<truncated 9 bytes>\n답"),
+    ].map((record) => JSON.stringify(record)).join("\n") + "\n");
+    fs.utimesSync(transcripts[0], new Date(0), new Date(0));
+    expect(new AntigravityAdapter().parseHistoryFile(transcripts[0])?.messages.map((message) => message.content)).toEqual([
+      "질문", "도구\n<truncated 9 bytes>\n출력", "앞 가운데 끝", "사라\n<truncated 9 bytes>\n답",
+    ]);
+    // 뒤늦게 전체본에 써진 답변은 다음에 읽을 때 채운다.
+    fs.appendFileSync(path.join(path.dirname(transcripts[0]), "transcript_full.jsonl"), JSON.stringify(lost) + "\n");
+    expect(new AntigravityAdapter().parseHistoryFile(transcripts[0])?.messages.at(-1)?.content).toBe("사라진 답");
+  });
+
   it("transcript가 아닌 파일·하위 에이전트 대화·사람 입력이 없는 대화는 채팅 목록에 숨긴다", () => {
     const adapter = new AntigravityAdapter();
     const { transcripts } = createAppData([

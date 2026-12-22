@@ -14,6 +14,11 @@ import { isAntigravityUsageKeepalivePrompt } from "../../shared/usage-keepalive"
 // agy는 대화마다 `<앱 데이터>/brain/<대화ID>/.system_generated/logs/transcript.jsonl`에 단계 기록을 남긴다(공식 훅 문서의
 // transcriptPath와 같은 파일). 원본 `conversations/<ID>.db`는 스키마가 공개되지 않은 protobuf라 이 JSONL만 읽는다.
 const TRANSCRIPT_FILE = "transcript.jsonl";
+// transcript.jsonl은 약 4KB가 넘는 글의 가운데를 `<truncated N bytes>`로 자르고 truncated_fields에 표시한다. 같은 단계의
+// 잘리지 않은 글은 이 파일에 있다(#254).
+const FULL_TRANSCRIPT_FILE = "transcript_full.jsonl";
+// 잘리면 안 되는 단계. 도구 출력은 수십 KB씩이라 잘린 채로 둔다(전체본이 10MB를 넘는 대화도 있다).
+const RESTORED_STEP_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "ERROR_MESSAGE"]);
 const SUMMARIES_FILE = "conversation_summaries.db";
 
 // 사람이 친 입력만 이 태그로 감싸여 들어온다. 같은 USER_INPUT에 붙는 시각·설정 변경 안내 블록은 사람 발화가 아니다.
@@ -54,6 +59,7 @@ interface TranscriptRecord {
   cache_read_tokens?: unknown;
   output_tokens?: unknown;
   thinking_tokens?: unknown;
+  truncated_fields?: unknown;
 }
 
 // 요약 DB 시각("2026-12-17 09:54:32.569217052+00:00")을 ISO로 바꾼다. 나노초와 공백 구분은 Date.parse가 못 읽는다.
@@ -233,14 +239,47 @@ function transcriptMessage(record: TranscriptRecord, index: number): HistoryMess
   return content ? { id, role: "tool", kind: "tool_result", content, createdAt } : null;
 }
 
+// 요약본과 전체본에서 같은 단계를 짝짓는 키.
+function stepKey(record: TranscriptRecord): string {
+  return [record.step_index, record.source, record.type, record.status, record.created_at].join("|");
+}
+
+// 기록 파일별로 전체본에서 찾아 둔 원문. 끝난 단계는 바뀌지 않으므로 새로 잘린 단계가 생길 때만 전체본을 다시 읽는다.
+const fullContentCache = new Map<string, Map<string, unknown>>();
+
+// 가운데가 잘린 사용자 입력·답변·오류를 전체본의 원문으로 바꾼다. 전체본에도 없으면 잘린 글을 그대로 둔다.
+function restoreTruncatedContent(file: string, records: TranscriptRecord[]): TranscriptRecord[] {
+  const isTruncated = (record: TranscriptRecord) => RESTORED_STEP_TYPES.has(String(record.type))
+    && Array.isArray(record.truncated_fields) && record.truncated_fields.includes("content");
+  const wanted = new Set(records.filter(isTruncated).map(stepKey));
+  if (!wanted.size) return records;
+  const found = fullContentCache.get(file) ?? new Map<string, unknown>();
+  // 전체본은 요약본보다 몇 ms 늦게 써진다(실측). 방금 써진 기록이면 짧게 다시 읽어, 잘린 답이 완료 결과로 굳지 않게 한다.
+  for (let attempt = 0; [...wanted].some((key) => !found.has(key)); attempt += 1) {
+    if (attempt > 0) {
+      let fresh = false;
+      try { fresh = Date.now() - fs.statSync(file).mtimeMs < 2_000; } catch { /* 삭제된 기록은 다시 읽지 않는다. */ }
+      if (!fresh || attempt > 5) break;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+    for (const record of readTranscript(path.join(path.dirname(file), FULL_TRANSCRIPT_FILE)) ?? []) {
+      const key = stepKey(record);
+      if (wanted.has(key)) found.set(key, record.content);
+    }
+  }
+  fullContentCache.set(file, found);
+  return records.map((record) => isTruncated(record) && found.has(stepKey(record)) ? { ...record, content: found.get(stepKey(record)) } : record);
+}
+
 // transcript.jsonl과 요약 DB로 공통 세션을 만든다. 작업 폴더를 모르면(요약 행 없음) 채팅에 연결할 수 없어 null이다.
 function parseTranscript(file: string): HistorySession | null {
   const location = transcriptLocation(file);
   if (!location) return null;
-  const records = readTranscript(file);
-  if (!records) return null;
+  const transcript = readTranscript(file);
+  if (!transcript) return null;
   const summary = readSummaries(location.appDataDir).get(location.conversationId);
   if (!summary?.cwd) return null;
+  const records = restoreTruncatedContent(file, transcript);
   const messages: HistoryMessage[] = [];
   const tokenEvents: HistoryTokenEvent[] = [];
   let model: string | null = null;
@@ -437,7 +476,7 @@ export class AntigravityAdapter implements ProviderAdapter {
     return { command: "agy", args };
   }
 
-  // transcript.jsonl만 대화 기록으로 받는다. 같은 폴더의 transcript_full.jsonl은 잘리지 않은 사본이라 중복이다.
+  // transcript.jsonl만 대화 기록으로 받는다. 같은 폴더의 transcript_full.jsonl은 잘린 글을 채울 때만 읽는다.
   parseHistoryFile(file: string): HistorySession | null {
     return parseTranscript(file);
   }
