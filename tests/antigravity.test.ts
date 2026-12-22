@@ -290,6 +290,93 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     expect(parsedReset!.getMinutes()).toBe(22);
   });
 
+  // #232: 쿼터 모달을 설명하는 답변 본문을 모달로 오탐하면 자동 Esc가 생성 중인 답변을 끊고 입력도 거절된다.
+  describe("쿼터 한도 모달 오탐 방지 (#232)", () => {
+    const rule = "─".repeat(120);
+    const status = `${" ".repeat(90)}Gemini Neon · high`;
+    // 모달 설명 답변이 화면 하단에 남아 있는 실제 오탐 화면의 본문 줄이다.
+    const answerLines = [
+      "  • 원인: AntigravityAdapter에 rate_limit_options 감지와 resolveRateLimitInput()이 없어, Quota limit reached (Google AI Pro) 모달이 뜬 상태로 입력창이 막혔습니다.",
+      "  • 수정:",
+      "    • Quota limit reached / Antigravity CLI quota limit reached + Not now / Wait until quota resets ... 모달을 rate_limit_options로 감지합니다.",
+      "    • 감지 즉시 resolveRateLimitInput()이 Esc(\\u001b)를 보내 모달을 닫고 Switch model·Upgrade to AI 대신 대기합니다.",
+      "",
+    ];
+
+    it("입력창 아래 실측 배치(가로줄·하단 상태줄)의 모달은 그대로 감지한다", () => {
+      const realModal = [
+        "⚠ You've reached your Google AI Pro quota limit.",
+        rule, ">", rule,
+        "Antigravity CLI   quota limit reached",
+        "Quota limit reached  (Google AI Pro)",
+        "",
+        "> Upgrade to AI Ultra",
+        "  Higher rate limits and faster quota refreshes",
+        "  Switch model",
+        "  Continue with another available model (/model)",
+        "  Not now",
+        "  Wait until quota resets 4:22 AM",
+        "",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Close",
+        "",
+        status,
+      ].join("\n");
+      const hint = adapter.detectApproval(realModal);
+      expect(hint?.requestType).toBe("rate_limit_options");
+      expect(hint?.summary).toContain("Wait until quota resets 4:22 AM");
+      expect(hint?.summary).not.toContain("You've reached");
+      expect(adapter.resolveRateLimitInput("accept", realModal)).toBe("\u001b");
+    });
+
+    it("답변 본문에 모달 문구가 섞인 입력 대기 화면은 모달로 보지 않고 입력 가능으로 판정한다", () => {
+      const readyScreen = [...answerLines, rule, ">", rule, "? for shortcuts"].join("\n");
+      expect(adapter.detectApproval(readyScreen)).toBeNull();
+      expect(adapter.resolveRateLimitInput("accept", readyScreen)).toBeNull();
+      expect(adapter.isReady(readyScreen)).toBe(true);
+      expect(adapter.readPromptDraft(readyScreen)).toBe("");
+    });
+
+    it("모달 문구를 담은 답변을 생성하는 중에는 Esc를 보내지 않고 작업 중으로 판정한다", () => {
+      const busyScreen = [...answerLines, "⠋ Generating…", rule, ">", rule, "esc to cancel"].join("\n");
+      expect(adapter.detectApproval(busyScreen)).toBeNull();
+      expect(adapter.resolveRateLimitInput("accept", busyScreen)).toBeNull();
+      expect(adapter.isBusy(busyScreen)).toBe(true);
+    });
+
+    it("모달 문구가 남은 채 열린 Rewind 메뉴(esc Cancel)는 쿼터 모달이 아니다", () => {
+      const rewindMenu = [
+        ...answerLines,
+        "  ⎿  Interrupted · What should Antigravity CLI do instead?",
+        rule, ">", rule,
+        "Rewind Conversation (chat only)",
+        "Workspace and artifact files are left untouched.",
+        "",
+        "  Not now",
+        "    (just now)",
+        "",
+        "> (current)",
+        "",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Cancel",
+        "",
+        status,
+      ].join("\n");
+      expect(adapter.detectApproval(rewindMenu)?.requestType).not.toBe("rate_limit_options");
+      expect(adapter.resolveRateLimitInput("accept", rewindMenu)).toBeNull();
+    });
+
+    it("답변이 모달 화면을 줄 그대로 인용해도 맨 아래가 입력창이면 모달로 보지 않는다", () => {
+      const quoted = [
+        "Antigravity CLI   quota limit reached",
+        "  Not now",
+        "  Wait until quota resets 4:22 AM",
+        "Keyboard: ↑/↓ Navigate  enter Select  esc Close",
+        rule, ">", rule, "? for shortcuts",
+      ].join("\n");
+      expect(adapter.detectApproval(quoted)).toBeNull();
+      expect(adapter.isReady(quoted)).toBe(true);
+    });
+  });
+
   it("Antigravity 초기화 고정용 keepalive 대화만 숨기고 일반 hi 인사는 유지한다", () => {
     const { transcripts } = createAppData([
       {

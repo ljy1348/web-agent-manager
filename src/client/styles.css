@@ -1587,6 +1587,8 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 }
 
 /* 채팅 기록 화면과 현재 CLI의 전체 PTY 화면을 같은 작업영역에서 전환한다. */
+/* 탭과 모델 요약을 감싸는 줄. 기본은 배치에 끼어들지 않고, 짧은 데스크톱 화면에서만 한 줄로 합친다(#237). */
+.chat-toolbar { display: contents; }
 .chat-view-tabs {
   display: flex;
   flex: none;
@@ -2248,6 +2250,19 @@ input, select, textarea { border-radius: 10px !important; }
   .model-bar { display: none; padding: 8px 14px; gap: 6px 12px; }
   .model-bar.expanded { display: flex; }
   .model-bar button { margin-left: 0; }
+  /* 노트북 높이에서는 대화 영역이 절반 남짓밖에 안 됐다(1423x726 실측 369px, #237). 모드 탭 오른쪽 빈
+     공간에 모델 요약을 올려 한 줄을 아끼고, 요약 칩과 중복되는 작업중 줄은 숨기고, 제목과 메타를 한 줄로 붙인다. */
+  .main { padding-top: 8px; padding-bottom: 10px; }
+  .workspace-head { min-height: 44px; padding-block: 5px; }
+  .workspace-head > :nth-child(2) { display: flex; align-items: center; gap: 12px; min-width: 0; }
+  /* 좁을 때는 제목이 먼저 말줄임되고(최소 120px), 브랜치 이름은 남는다. */
+  .workspace-head > :nth-child(2) > h2 { flex: 0 100 auto; min-width: 120px; }
+  .workspace-head > :nth-child(2) > .workspace-meta { flex: 0 1 auto; min-width: 0; }
+  .chat-toolbar { display: flex; align-items: center; min-width: 0; border-bottom: 1px solid var(--border); background: #f8f9fc; }
+  .chat-toolbar > .chat-view-tabs { border-bottom: 0; background: transparent; }
+  .chat-toolbar > .model-bar-summary { flex: 1; min-width: 0; min-height: 0; padding: 3px 12px; border-bottom: 0; background: transparent; }
+  .chat-toolbar > .chat-view-tabs + .model-bar-summary { padding-left: 4px; }
+  .workspace .busy-indicator { display: none; }
   .conversation .messages { padding: 16px 18px; }
   .composer { gap: 6px; padding: 9px 12px; }
   .composer textarea { min-height: 40px; }
@@ -2394,10 +2409,6 @@ input, select, textarea { border-radius: 10px !important; }
 .server-log-line.level-debug { color: var(--muted); }
 .server-log-line.level-warn { color: var(--warning); }
 .server-log-line.level-error { color: var(--danger); }
-@media (min-width: 1440px) {
-  /* 와이드 PC에서 사용자·AI 말풍선이 1600px 양 끝으로 벌어지는 시선 피로를 줄이기 위해 대화 본문 폭을 정돈한다. */
-  .conversation .messages > div { max-width: 1120px; margin: 0 auto; }
-}
 @media (min-width: 701px) and (max-width: 1180px) {
   /* 태블릿(768×1024, 1024×768)·소형 노트북 전용 반응형 규칙: 가로 넘침과 라벨 세로 꺾임을 방지한다. */
   .app-shell > header { gap: 12px; padding: 0 14px; overflow: hidden; }

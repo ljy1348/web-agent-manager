@@ -16,7 +16,7 @@ import { writeAudit } from "../core/audit";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
-import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow } from "./tmux-input";
+import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -164,6 +164,8 @@ function tmuxExists(name: string): boolean {
 // 채팅별 tmux와 PTY 연결을 생성·복구·종료한다.
 // TODO(임시 상세 로그): 상태 판정 오류 추적용. 문제가 안정화되면 호출부와 함께 제거하거나 레벨을 낮춘다.
 const stateLog = createLogger("state-check");
+// tmux 클라이언트 연결·창 크기 조정 실패 경고용(상시 로그).
+const terminalLog = createLogger("terminal");
 
 export class SessionManager {
   private cliPrompts?: Pick<CliPromptAutomation, "shouldAutoResolve" | "requestUpdate">;
@@ -403,7 +405,7 @@ export class SessionManager {
       this.setStatus(chat.id, "error", message);
       throw new Error(message);
     }
-    if (!usesDirectTerminals()) spawnSync("tmux", ["set-option", "-t", exactTmuxTarget(chat.tmux_name), "status", "off"]);
+    // tmux 상태줄 끄기·창 크기 맞춤은 재연결과 같은 경로가 되도록 attach()에서 처리한다(#235).
     this.attach(this.getChat(chat.id));
   }
 
@@ -587,7 +589,8 @@ export class SessionManager {
   }
 
   // 선택한 모델 ID·번호와, 공급자가 지원하면 별도 추론 강도 명령까지 해당 채팅 TUI에 적용한다.
-  async changeModel(chatId: number, modelIndex: number, modelId: string | null, effortId: string | null, user: AuthUser): Promise<void> {
+  // modelLabel은 목록 항목의 실제 이름으로, 메뉴 표기가 바뀌어 ID로 못 찾을 때 어댑터가 쓰는 보조 단서다(#236).
+  async changeModel(chatId: number, modelIndex: number, modelId: string | null, effortId: string | null, user: AuthUser, modelLabel: string | null = null): Promise<void> {
     // 공급자 카탈로그가 늘어나도 배포 없이 선택할 수 있어야 하므로 임의의 개수 상한을 두지 않는다.
     // 실제 선택 유효성은 adapter가 방금 연 최신 메뉴/카탈로그의 안정 modelId로 다시 확인한다.
     if (!Number.isSafeInteger(modelIndex) || modelIndex < 1) throw new Error("유효하지 않은 모델 선택입니다.");
@@ -611,7 +614,14 @@ export class SessionManager {
     if (!adapter.applyModelSelection) throw new Error("이 공급자는 모델 변경을 지원하지 않습니다.");
     pastePromptToTmux(terminal.tmuxName, "/model");
     sendTmuxEnter(terminal.tmuxName);
-    await adapter.applyModelSelection(this.tmuxIO(chatId, terminal.tmuxName, adapter), modelIndex, effortId, modelId);
+    try {
+      await adapter.applyModelSelection(this.tmuxIO(chatId, terminal.tmuxName, adapter), modelIndex, effortId, modelId, modelLabel);
+    } catch (error) {
+      // 선택에 실패해 /model 메뉴가 열린 채 남으면 다음 전송·적용이 메뉴 키로 먹히고 준비 대기 15초 뒤 실패한다(#236).
+      // 메뉴가 아닌 화면에 Esc를 보내면 입력창·되감기에 영향을 줄 수 있어, 아직 모델 메뉴일 때만 닫는다.
+      if (adapter.isModelMenu?.(this.captureSnapshot(chatId), "models")) sendTmuxEscape(terminal.tmuxName);
+      throw error;
+    }
     const effortCommand = effortId ? adapter.effortCommand?.(effortId) : null;
     if (effortId && adapter.effortCommand && !effortCommand) throw new Error("유효하지 않은 추론 강도 선택입니다.");
     if (effortCommand) {
@@ -1257,6 +1267,19 @@ export class SessionManager {
     if (usesDirectTerminals() && !direct) {
       this.setStatus(chat.id, "stopped", null);
       return;
+    }
+    // 서버 클라이언트에 보이는 영역이 tmux 창과 정확히 같아야 화면 하단(승인 메뉴·상태줄)이 판정·웹 터미널에서
+    // 잘리지 않는다(#235). 이전 서버가 데스크톱 패널 높이로 고정한 창이 남아 있거나 tmux 상태줄이 켜져 있으면,
+    // 커서를 숨긴 CLI는 tmux가 창 위쪽만 보여준다. 그래서 붙기 전에 상태줄을 끄고 창을 기본 크기로 맞춘다.
+    if (!direct) {
+      // set-option의 -t는 창 대상이라 세션 형식(`=이름`)은 tmux 3.4에서 "no such session"으로 실패한다(`=이름:`을 쓴다).
+      const status = spawnSync("tmux", ["set-option", "-t", exactTmuxWindowTarget(chat.tmux_name), "status", "off"], { encoding: "utf8" });
+      if (status.status !== 0) terminalLog.warn("tmux 상태줄을 끄지 못했습니다", { chatId: chat.id, error: status.stderr?.trim() || status.error?.message });
+      try {
+        resizeTmuxWindow(chat.tmux_name, DEFAULT_COLS, DEFAULT_ROWS);
+      } catch (error) {
+        terminalLog.warn("tmux 창 크기를 서버 터미널에 맞추지 못했습니다", { chatId: chat.id, error: error instanceof Error ? error.message : String(error) });
+      }
     }
     const child = direct ?? pty.spawn("tmux", ["attach-session", "-t", exactTmuxTarget(chat.tmux_name)], {
       name: "xterm-256color",

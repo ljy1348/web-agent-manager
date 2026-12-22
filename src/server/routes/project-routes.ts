@@ -592,7 +592,10 @@ function resolvePinnedPreset(
       const modelIndex = Number(request.body?.modelIndex);
       const modelId = typeof request.body?.modelId === "string" && request.body.modelId.trim() ? request.body.modelId.trim() : null;
       const effortId = typeof request.body?.effortId === "string" && request.body.effortId.trim() ? request.body.effortId.trim() : null;
-      await sessions.changeModel(Number(request.params.id), modelIndex, modelId, effortId, request.authUser!);
+      // 메뉴 항목을 실제 이름으로 다시 찾을 때만 쓰는 보조 값이라 비정상적으로 긴 값은 버린다(#236).
+      const rawLabel = typeof request.body?.modelLabel === "string" ? request.body.modelLabel.trim() : "";
+      const modelLabel = rawLabel && rawLabel.length <= 200 ? rawLabel : null;
+      await sessions.changeModel(Number(request.params.id), modelIndex, modelId, effortId, request.authUser!, modelLabel);
       response.status(202).json({ accepted: true });
     } catch (error) {
       next(error);
