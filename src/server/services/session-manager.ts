@@ -1519,8 +1519,8 @@ export class SessionManager {
     const hint = this.adapters.get(chat.provider)?.detectApproval(approvalSnapshot);
     this.logStateCheck("approval", chat.id, approvalSnapshot, hint ?? null);
     if (!hint) {
-      // 화면이 사라진 뒤 같은 명령이 다시 요청되면 별도 승인으로 처리한다.
-      if (/^(tool_permission_prompt|terminal_approval|generic_permission_prompt):/.test(terminal.approvalFingerprint ?? "")) {
+      // 화면이 사라진 뒤 같은 명령·플랜 검토가 다시 요청되면 별도 승인으로 처리한다.
+      if (/^(tool_permission_prompt|terminal_approval|generic_permission_prompt|plan_sidebar_review):/.test(terminal.approvalFingerprint ?? "")) {
         terminal.approvalFingerprint = null;
       }
       terminal.autoApprovedFingerprint = null;
@@ -1622,9 +1622,14 @@ export class SessionManager {
       }
       return;
     }
-    const extraPayload = !hint.executionPermission && hint.options?.length
-      ? { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options }
-      : undefined;
+    let extraPayload: Record<string, unknown> | undefined;
+    if (!hint.executionPermission && hint.options?.length) {
+      extraPayload = { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options };
+    } else if (hint.requestType === "plan_sidebar_review") {
+      const adapter = this.adapters.get(chat.provider);
+      const draftPlan = adapter?.readPlanReviewDraft?.(chat.history_file, chat.provider_session_id) || hint.plan || hint.summary;
+      extraPayload = { plan: draftPlan, title: "계획 검토 · 실행 승인" };
+    }
     const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit && !autoResolve, extraPayload);
     if (autoResolve) {
       // 같은 채팅에 다른 종류의 대기 카드가 이미 있으면 그 ID가 돌아오므로, 이번 화면의 카드일 때만 확정한다.
@@ -1694,6 +1699,47 @@ export class SessionManager {
     const terminal = this.terminals.get(chatId);
     const chat = this.getChat(chatId);
     const adapter = this.adapters.get(chat.provider);
+    // Claude 2.1.353 auto mode 우측 플랜 사이드바: 현재 화면에 여전히 [ Start ] 대기 중인지 재검증한 뒤,
+    // - 승인(accept): 기본 대기 상태면 Enter, 코멘트 포커스 상태면 Esc(복귀)→Enter로 [ Start ] 실행
+    // - 수정 요청(decline + feedback): 네이티브 `→ to comment` 경로로 포커스해 피드백을 전송(사이드바 유지·자동 갱신)
+    // - 취소(cancel)·닫기(dismiss): Esc(코멘트 포커스 상태면 Esc 2회)로 사이드바 닫기
+    if (terminal && requestType === "plan_sidebar_review") {
+      const liveHint = adapter?.detectApproval(this.captureSnapshot(chatId));
+      if (!liveHint || liveHint.requestType !== "plan_sidebar_review") return;
+      const focused = Boolean(liveHint.planSidebarFocused);
+      this.leaveCopyMode(terminal);
+      if (decision === "accept" || decision === "acceptForSession") {
+        if (focused) {
+          sendTmuxEscape(terminal.tmuxName);
+          setTimeout(() => { try { if (this.terminals.has(chatId)) sendTmuxEnter(terminal.tmuxName); } catch { /* ignore */ } }, 180).unref();
+        } else {
+          sendTmuxEnter(terminal.tmuxName);
+        }
+        return;
+      }
+      const feedback = decision === "decline" ? (answer ?? "").trim() : "";
+      if (feedback) {
+        const submitComment = (): void => {
+          try {
+            if (!this.terminals.has(chatId)) return;
+            pastePromptToTmux(terminal.tmuxName, feedback);
+            setTimeout(() => { try { sendTmuxEnter(terminal.tmuxName); } catch { /* ignore */ } }, 150).unref();
+          } catch { /* ignore */ }
+        };
+        if (focused) {
+          submitComment();
+        } else {
+          sendTmuxRight(terminal.tmuxName);
+          setTimeout(submitComment, 220).unref();
+        }
+        return;
+      }
+      sendTmuxEscape(terminal.tmuxName);
+      if (focused) {
+        setTimeout(() => { try { if (this.terminals.has(chatId)) sendTmuxEscape(terminal.tmuxName); } catch { /* ignore */ } }, 180).unref();
+      }
+      return;
+    }
     // 터미널 번호 선택형 질문 카드(Antigravity ask_question 등)에서 고른 선택지 번호·직접 입력을 그대로 전달한다.
     if (terminal && answer && requestType === "tool_permission_prompt" && (decision === "accept" || decision === "acceptForSession")) {
       try {

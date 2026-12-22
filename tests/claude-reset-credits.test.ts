@@ -76,6 +76,53 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     expect(details.rateLimitResetCredits).toEqual({ availableCount: 3, expiresAt: "2026-12-20T06:00:00.000Z" });
   });
 
+  it("실측 Anthropic cedar_ember grants의 ends_at 만료 시각을 정확히 파싱한다", () => {
+    const realPayload = {
+      five_hour: { utilization: 8, resets_at: "2026-12-22T01:20:00+00:00" },
+      seven_day: { utilization: 46, resets_at: "2026-12-25T16:00:00+00:00" },
+      cedar_ember: {
+        eligible: true,
+        ineligible_reason: null,
+        at_limit: false,
+        exhausted: [],
+        grants: [
+          {
+            id: "full-reset-2612",
+            label: "One full limit reset (December 2026)",
+            resets_total: 1,
+            resets_left: 1,
+            starts_at: "2026-12-21T19:00:00+00:00",
+            ends_at: "2026-12-25T07:59:00+00:00",
+            paused: false,
+            usable_now: true,
+            use_requires_limit: false,
+            type: "full",
+          },
+        ],
+        next_grant_id: "full-reset-2612",
+        weekly_resets_at: "2026-12-25T16:00:00+00:00",
+      },
+      juniper_tide: {
+        eligible: false,
+        ineligible_reason: "not_at_wall",
+        available: false,
+        weekly_resets_at: null,
+      },
+    };
+    const selection = selectClaudeResetCredit(realPayload, "earliestExpiry");
+    expect(selection).toMatchObject({
+      credits: { availableCount: 1, expiresAt: "2026-12-25T07:59:00.000Z" },
+      grantId: "full-reset-2612",
+      creditExpiresAtMs: Date.parse("2026-12-25T07:59:00.000Z"),
+      source: "cedar_ember",
+    });
+    const parsed = parseClaudeOAuthUsage(realPayload);
+    expect(JSON.parse(parsed.details_json!).rateLimitResetCredits).toEqual({
+      availableCount: 1,
+      expiresAt: "2026-12-25T07:59:00.000Z",
+    });
+  });
+
   it("cedar_ember가 비어 있고 juniper_tide가 사용 가능하면 1개로 인식한다", () => {
     const selection = selectClaudeResetCredit({
       cedar_ember: { eligible: false, ineligible_reason: "no_grant", grants: [] },

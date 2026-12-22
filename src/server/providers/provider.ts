@@ -147,6 +147,9 @@ export interface ApprovalHint {
   // 터미널 번호 선택형 질문(예: Antigravity ask_question)의 질문 제목과 선택지 목록.
   question?: string;
   options?: ApprovalHintOption[];
+  // 터미널 플랜 사이드바 검토 화면(Claude 2.1.353 auto mode 등)에서 추출한 계획 본문 및 포커스 상태.
+  plan?: string;
+  planSidebarFocused?: boolean;
 }
 
 export interface ModelChoice {
@@ -261,6 +264,8 @@ export interface ProviderAdapter {
   // parseModelOptions용 TUI를 연다.
   collectModelOptions?: ProviderModelOptionsCollector;
   detectApproval(output: string): ApprovalHint | null;
+  // 터미널 플랜 사이드바 등 디스크 초안 파일이 있는 경우 전체 마크다운 본문을 읽는다.
+  readPlanReviewDraft?(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null;
   detectModel(output: string): string | null;
   parseModelOptions?(output: string): ModelOptions;
   isModelMenu?(output: string, part: "models" | "efforts"): boolean;

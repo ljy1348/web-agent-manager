@@ -16,7 +16,7 @@ import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
 import { tokenUsageLabel } from "../../lib/token-usage";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
-import { enabledProviders } from "../../lib/providers";
+import { compactProviderLabel, enabledProviders } from "../../lib/providers";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
 const TOP_LOAD_THRESHOLD_PX = 200;
@@ -434,11 +434,12 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 새 채팅 만들기 선택지. 인증 계정이 하나뿐인 공급자는 지금까지처럼 버튼 하나("+ Claude")로 두고,
   // 계정이 여럿이면 계정별로 나눠 어떤 인증으로 시작할지 고를 수 있게 한다.
   const accountList: Json[] = Array.isArray(accounts) ? accounts : [];
-  type CreateTarget = { key: string; provider: string; accountId: number | null; label: string };
+  type CreateTarget = { key: string; provider: string; accountId: number | null; label: string; shortLabel: string };
   const createTargets: CreateTarget[] = enabledProviders(providerList).flatMap((provider: Json): CreateTarget[] => {
     const own = accountList.filter((account: Json) => account.provider === provider.id);
-    if (own.length < 2) return [{ key: provider.id, provider: provider.id, accountId: null, label: provider.label }];
-    return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${account.label}` }));
+    const shortName = compactProviderLabel(provider.id, provider.label);
+    if (own.length < 2) return [{ key: provider.id, provider: provider.id, accountId: null, label: provider.label, shortLabel: shortName }];
+    return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${account.label}`, shortLabel: `${shortName} · ${account.label}` }));
   });
   const accountLabel = (chat: Json | null): string => {
     const account = accountList.find((item: Json) => item.id === chat?.account_id);
@@ -1104,16 +1105,17 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         <span className="active-chats-project-name">{group.name}</span>
         {group.chats.map((chat: Json) => {
           const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id]);
-          const provider = providerMeta(chat.provider).label;
+          const providerFull = providerMeta(chat.provider).label;
+          const provider = compactProviderLabel(chat.provider, providerFull);
           return <button type="button" className={`active-chat-row${selectedChat?.id === chat.id ? " active" : ""}`} key={chat.id}
-            aria-label={`${chat.title} · ${group.name} · ${provider} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
+            aria-label={`${chat.title} · ${group.name} · ${providerFull} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
             onClick={() => { void onOpenChat(Number(chat.id)); if (mobile) setMenuOpen(false); }}>
             <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
             <span className="active-chat-title">{chat.title}</span>
             {/* 좁은 사이드바에서 제목이 너무 잘리지 않게, 확인이 필요한 칩이 붙는 행은 제공자 표시를 뺀다. */}
             {attentionClasses.includes(activity.className)
               ? <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
-              : <span className="active-chat-provider">{provider}</span>}
+              : <span className="active-chat-provider" title={providerFull}>{provider}</span>}
           </button>;
         })}
       </div>)}
@@ -1123,8 +1125,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     const activity = activityOf(chat);
     const workingSubagents = workingSubagentCounts[chat.id] ?? 0;
     const selectedForBulk = selectedChatIds.includes(Number(chat.id));
+    const providerFull = providerMeta(chat.provider).label;
     const content = <>
-      <span className={`provider ${chat.provider}`}>{providerMeta(chat.provider).label}</span>
+      <span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span>
       <strong>{chat.title}</strong>
       <span className="chat-item-id"><span className="chat-id">#{chat.id}</span>{workingSubagents > 0 && <span className="chat-subagent-badge" title="진행 중 서브에이전트" aria-label={`진행 중 서브에이전트 ${workingSubagents}개`}>{workingSubagents}</span>}</span>
       <small><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{chat.git_branch || "프로젝트 공유"}</span>}</small>
@@ -1172,7 +1175,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   }
   return <>
     <section className={`chat-layout${pendingApprovals.length ? " has-approvals" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-    <aside className="chat-list"><div className="list-title"><h3>채팅</h3><div>{!selectingChats && createTargets.map((target) => <button key={target.key} onClick={() => createChat(target.provider, target.accountId)}>+ {target.label}</button>)}{!!(chats as Json[]).length && <button type="button" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}</div></div>
+    <aside className="chat-list"><div className="list-title"><h3>채팅</h3><div>{!selectingChats && createTargets.map((target) => <button key={target.key} title={`새 ${target.label} 채팅`} onClick={() => createChat(target.provider, target.accountId)}>+ {target.shortLabel}</button>)}{!!(chats as Json[]).length && <button type="button" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}</div></div>
       {selectingChats && <div className="chat-bulk-actions">
         <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : "전체 선택"}</button></div>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
@@ -1188,7 +1191,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         </button>
         {!collapsedGroups[group.key] && <>
           {group.worktreePath && <div className="chat-group-actions">{createTargets.map((target) => (
-            <button key={target.key} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => void createChatInGroup(group, target.provider, target.accountId)}>+ {target.label}</button>
+            <button key={target.key} title={`새 ${target.label} 채팅`} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => void createChatInGroup(group, target.provider, target.accountId)}>+ {target.shortLabel}</button>
           ))}</div>}
           {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>채팅 없는 작업공간입니다.</p>}
           {group.chats.map((chat: Json) => renderChatItem(chat))}
@@ -1423,7 +1426,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             <div className="composer-input-wrap">
               {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
                 {filteredCommands.length ? filteredCommands.map((item: Json, index: number) => <button key={item.id} ref={index === commandIndex ? activeCommandRowRef : undefined} type="button" role="option" aria-selected={index === commandIndex} className={index === commandIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); insertSlashCommand(item); }}>
-                  <span className={`provider ${item.provider}`}>{providerMeta(item.provider).label}</span><strong>{item.name}</strong><small>{item.description}</small>
+                  <span className={`provider ${item.provider}`} title={providerMeta(item.provider).label}>{compactProviderLabel(item.provider, providerMeta(item.provider).label)}</span><strong>{item.name}</strong><small>{item.description}</small>
                 </button>) : <div className="slash-empty">명령을 찾을 수 없습니다.</div>}
               </div>}
               {!commandMenuOpen && mention && <div className="slash-menu mention-menu" role="listbox" aria-label={mention.type === "file" ? "프로젝트 파일 링크" : "채팅 링크"}>
@@ -1444,7 +1447,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                   </div>;
                 })}
                 {mention.type === "chat" && (mentionResults as Json[]).map((chatItem: Json, index: number) => <button key={chatItem.id} ref={index === mentionIndex ? (el) => { activeMentionRowRef.current = el; } : undefined} type="button" role="option" aria-selected={index === mentionIndex} className={index === mentionIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); selectMention(chatItem); }}>
-                  <span className={`provider ${chatItem.provider}`}>{providerMeta(chatItem.provider).label}</span><strong>{chatItem.title || `채팅 #${chatItem.id}`}</strong><small>{projects.find((item: Json) => item.id === chatItem.project_id)?.name || ""}</small>
+                  <span className={`provider ${chatItem.provider}`} title={providerMeta(chatItem.provider).label}>{compactProviderLabel(chatItem.provider, providerMeta(chatItem.provider).label)}</span><strong>{chatItem.title || `채팅 #${chatItem.id}`}</strong><small>{projects.find((item: Json) => item.id === chatItem.project_id)?.name || ""}</small>
                 </button>)}
               </div>}
               <textarea
@@ -1509,7 +1512,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       <button onClick={() => { addProject(); setMenuOpen(false); }}>+ 프로젝트 추가</button>
       {project && !project.projectless && <button className="project-delete" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>🗑 현재 프로젝트 삭제</button>}
       <div className="mobile-new-chat">
-        {createTargets.map((target, index: number) => <button key={target.key} className={index === 0 ? "primary" : ""} onClick={() => { void createChat(target.provider, target.accountId); setMenuOpen(false); }}>새 {target.label} 채팅</button>)}
+        {createTargets.map((target, index: number) => <button key={target.key} title={`새 ${target.label} 채팅`} className={index === 0 ? "primary" : ""} onClick={() => { void createChat(target.provider, target.accountId); setMenuOpen(false); }}>새 {target.shortLabel} 채팅</button>)}
       </div>
       {selectedChat && !selectingChats && <div className="session-actions"><button onClick={() => void handleBackup()}>세션 백업</button><button className="danger" onClick={() => void handleDeleteOnly()}>삭제</button><button className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button></div>}
       {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
@@ -1529,7 +1532,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         </button>
         {!collapsedGroups[group.key] && <>
           {group.worktreePath && <div className="chat-group-actions">{createTargets.map((target) => (
-            <button key={target.key} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => { void createChatInGroup(group, target.provider, target.accountId).then(() => setMenuOpen(false)); }}>+ {target.label}</button>
+            <button key={target.key} title={`새 ${target.label} 채팅`} disabled={groupBusy === `${target.provider}:${group.worktreePath}`} onClick={() => { void createChatInGroup(group, target.provider, target.accountId).then(() => setMenuOpen(false)); }}>+ {target.shortLabel}</button>
           ))}</div>}
           {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>채팅 없는 작업공간입니다.</p>}
           {group.chats.map((chat: Json) => renderChatItem(chat, true))}

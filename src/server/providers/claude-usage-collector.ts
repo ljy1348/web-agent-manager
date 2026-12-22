@@ -40,13 +40,18 @@ interface ClaudeCedarEmberGrant {
   id?: unknown;
   grant_id?: unknown;
   kind?: unknown;
+  type?: unknown;
+  label?: unknown;
   status?: unknown;
   resets_left?: unknown;
   resets_total?: unknown;
   remaining?: unknown;
+  starts_at?: unknown;
+  ends_at?: unknown;
   expires_at?: unknown;
   valid_until?: unknown;
   deadline?: unknown;
+  paused?: unknown;
   usable_now?: unknown;
   use_requires_limit?: unknown;
   cooldown_until?: unknown;
@@ -162,7 +167,7 @@ function claudeGrantId(grant: ClaudeCedarEmberGrant): string | null {
 }
 
 function claudeGrantExpiresAt(grant: ClaudeCedarEmberGrant): string | null {
-  return normalizedResetAt(grant.valid_until ?? grant.expires_at ?? grant.deadline);
+  return normalizedResetAt(grant.ends_at ?? grant.valid_until ?? grant.expires_at ?? grant.deadline);
 }
 
 // Claude OAuth usage 응답의 cedar_ember(부여 초기화권)·juniper_tide(주 1회 5시간 초기화)에서

@@ -2621,6 +2621,9 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
 
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto("/?chat=5");
+  await expect(page.locator(".chat-list .chat-item .provider.antigravity")).toHaveText("AGY");
+  await expect(page.locator(".chat-list .chat-item .provider.antigravity")).toHaveAttribute("title", "Antigravity");
+  await expect(page.locator(".chat-list .list-title").getByRole("button", { name: "+ AGY" })).toHaveAttribute("title", "새 Antigravity 채팅");
   await expect(page.locator(".git-branch-trigger")).toBeVisible();
   const desktopBranch = await page.evaluate(() => {
     const trigger = document.querySelector(".git-branch-trigger")!;

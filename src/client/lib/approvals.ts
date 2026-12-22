@@ -111,7 +111,7 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
           questions: [{
             question: typeof payload.question === "string" && payload.question.trim() ? payload.question.trim() : "선택지를 골라주세요",
             options,
-            isOther: options.some((opt) => /^(?:other|직접\s*입력)\b/i.test(opt.label)),
+            isOther: options.some((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label)),
           }],
         };
       }
@@ -122,11 +122,20 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
   return null;
 }
 
-// Claude ExitPlanMode 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
+// Claude ExitPlanMode · auto mode 우측 플랜 사이드바 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
 export function planReviewPayload(item: Json): PlanReviewSpec | null {
-  if (item.request_type !== "permission") return null;
   try {
     const payload = JSON.parse(item.request_payload || "{}");
+    if (item.request_type === "plan_sidebar_review") {
+      const plan = typeof payload.plan === "string" ? payload.plan.trim() : "";
+      if (!plan) return null;
+      return {
+        title: typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : "계획 검토 · 실행 승인",
+        plan,
+        toolName: "PlanSidebar",
+      };
+    }
+    if (item.request_type !== "permission") return null;
     const plan = typeof payload.tool_input?.plan === "string" ? payload.tool_input.plan.trim() : "";
     if (!plan) return null;
     const toolName = typeof payload.tool_name === "string" ? payload.tool_name : undefined;

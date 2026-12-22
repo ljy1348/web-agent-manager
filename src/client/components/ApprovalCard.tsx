@@ -100,7 +100,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       if (mode === "terminal_menu") {
         const q = questions[0];
         const chosenIndex = (selections[0] ?? [])[0];
-        const otherOpt = q.options.find((opt) => /^(?:other|직접\s*입력)\b/i.test(opt.label));
+        const otherOpt = q.options.find((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label));
         const typed = customText.trim();
         const selectedIndex = chosenIndex || (typed && otherOpt?.index ? otherOpt.index : undefined);
         if (!selectedIndex) {

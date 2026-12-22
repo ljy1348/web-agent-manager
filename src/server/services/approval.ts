@@ -302,7 +302,15 @@ export class ApprovalService {
     const isHookLive = (approval.request_type === "permission" || approval.request_type.startsWith("app_server_"))
       && this.waiting.has(id) && (approval.busy === 1 || approval.chat_progressed === 0);
     const isTerminalLive = approval.request_type !== "permission" && (this.terminalLiveCheckHandler?.(approval.chat_id, approval.request_type) ?? false);
-    if (isHookLive || isTerminalLive) { this.finalizeApproval(id, "decline", user.id, "사용자가 이 요청을 닫았습니다.", true); return; }
+    if (isHookLive || isTerminalLive) {
+      if (approval.request_type === "plan_sidebar_review") {
+        // 플랜 사이드바 닫기는 Esc로 사이드바만 닫고 채팅 프롬프트에 불필요한 거절 문구를 입력하지 않는다.
+        this.finalizeApproval(id, "cancel", user.id, undefined, true);
+        return;
+      }
+      this.finalizeApproval(id, "decline", user.id, "사용자가 이 요청을 닫았습니다.", true);
+      return;
+    }
     this.database.prepare(`
       UPDATE approvals SET status = 'dismissed', decision = 'dismiss', decided_by = ?, resolved_at = CURRENT_TIMESTAMP WHERE id = ?
     `).run(user.id, id);

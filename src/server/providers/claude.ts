@@ -255,6 +255,50 @@ export function claudeConfigDirForHistoryFile(file: string): string {
   return process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
 }
 
+// Claude Code 2.1.353 auto mode의 우측 플랜 사이드바 초안 파일(<configDir>/plans/<sessionId>-drafts/plan-for-review.md)을
+// 읽어 전체 마크다운 본문을 돌려준다. 파일이 없거나 읽을 수 없으면 null을 반환해 화면 우측 패널 추출로 폴백한다.
+export function readClaudePlanSidebarDraft(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null {
+  if (!sessionId || !/^[A-Za-z0-9_-]{8,128}$/.test(sessionId)) return null;
+  const configDir = historyFile
+    ? claudeConfigDirForHistoryFile(historyFile)
+    : (process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"));
+  const draftsDir = path.join(configDir, "plans", `${sessionId}-drafts`);
+  const preferred = path.join(draftsDir, "plan-for-review.md");
+  let targetFile: string | null = null;
+  try {
+    if (fs.statSync(preferred).isFile()) targetFile = preferred;
+  } catch {
+    // 기본 파일명이 아니면 해당 세션 drafts 폴더 안의 최신 .md 파일을 찾는다.
+  }
+  if (!targetFile) {
+    try {
+      const entries = fs.readdirSync(draftsDir)
+        .filter((name) => name.endsWith(".md"))
+        .map((name) => {
+          const full = path.join(draftsDir, name);
+          try {
+            const stat = fs.statSync(full);
+            return stat.isFile() ? { full, mtimeMs: stat.mtimeMs } : null;
+          } catch {
+            return null;
+          }
+        })
+        .filter((item): item is { full: string; mtimeMs: number } => item !== null)
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+      targetFile = entries[0]?.full ?? null;
+    } catch {
+      return null;
+    }
+  }
+  if (!targetFile) return null;
+  try {
+    const content = fs.readFileSync(targetFile, "utf8").trim();
+    return content ? content.slice(0, 64_000) : null;
+  } catch {
+    return null;
+  }
+}
+
 export function readClaudeSessionDisplayNames(configDir?: string): Map<string, string> {
   const base = configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
   const dir = path.join(base, "sessions");
@@ -443,6 +487,95 @@ function browserPermissionPromptIndex(lines: string[]): number {
   if (footerIndex < option3Index && !/^\s*[›❯>]\s*1[.)]\s+Install extension\b/i.test(lines[option1Index])) return -1;
   const anchorIndex = footerIndex > option3Index ? footerIndex : option3Index;
   return hasLivePromptOnlyAfter(lines, anchorIndex) ? anchorIndex : -1;
+}
+
+// 터미널 열 폭을 근사 계산한다(한글·CJK·전각 기호는 2열, 일반 ASCII는 1열).
+// 우측 플랜 사이드바 분할선("│")이 왼쪽 한글 본문과 섞여도 같은 터미널 열에 있는지 확인하는 데 쓴다.
+function terminalColumnWidth(text: string): number {
+  let width = 0;
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0;
+    const wide = (
+      (code >= 0x1100 && code <= 0x115f)
+      || (code >= 0x2e80 && code <= 0x9fff)
+      || (code >= 0xac00 && code <= 0xd7a3)
+      || (code >= 0xf900 && code <= 0xfaff)
+      || (code >= 0xfe10 && code <= 0xfe6f)
+      || (code >= 0xff01 && code <= 0xff60)
+      || (code >= 0xffe0 && code <= 0xffe6)
+      || code >= 0x1f300
+    );
+    width += wide ? 2 : 1;
+  }
+  return width;
+}
+
+// 줄에서 목표 터미널 열(±4열 이내)에 가장 가까운 사이드바 세로 분할선("│")의 인덱스를 찾는다.
+function findSidebarDividerIndex(line: string, targetCol: number): number {
+  let bestIdx = -1;
+  let bestDiff = 5;
+  let pos = line.indexOf("│");
+  while (pos >= 0) {
+    const diff = Math.abs(terminalColumnWidth(line.slice(0, pos)) - targetCol);
+    if (diff < bestDiff) {
+      bestDiff = diff;
+      bestIdx = pos;
+    }
+    pos = line.indexOf("│", pos + 1);
+  }
+  return bestIdx;
+}
+
+// Claude Code 2.1.353 auto mode의 우측 플랜 사이드바를 창 구조로 감지한다.
+// - 기본 대기(focused=false): "│   [ Start ]  enter to start · → to comment · esc to close"
+// - 코멘트 포커스(focused=true): "│   [ Start ]  type to comment/reply · ↑/↓ to move · esc to go back"
+// 답변 본문 인용 오탐을 막기 위해 하단 상태줄에 "esc to interrupt"가 없고, 유휴 프롬프트(❯) 위 영역에
+// 우측 분할선("│")과 푸터가 있으며, 그 위 최소 2줄 이상 같은 터미널 열(±4열)에 "│"가 연속돼야 한다.
+function planSidebarReview(lines: string[]): { plan: string; summary: string; focused: boolean } | null {
+  const bottomStatus = lines.slice(-5).join("\n");
+  if (/esc to interrupt/i.test(bottomStatus)) return null;
+
+  let footerIndex = -1;
+  let footerBarCol = -1;
+  let focused = false;
+  for (let index = lines.length - 1; index >= Math.max(0, lines.length - 14); index -= 1) {
+    const line = lines[index];
+    const barIdx = line.lastIndexOf("│");
+    if (barIdx < 0) continue;
+    const right = line.slice(barIdx + 1);
+    const isUnfocused = /^\s*\[\s*Start\s*\]\s+enter to start\b.*esc to close\b/i.test(right);
+    const isFocused = !isUnfocused && /^\s*\[\s*Start\s*\]\s+type to (?:comment|reply)\b.*esc to go back\b/i.test(right);
+    if (!isUnfocused && !isFocused) continue;
+    const col = terminalColumnWidth(line.slice(0, barIdx));
+    if (col < 20) continue;
+    const after = lines.slice(index + 1);
+    if (!after.some((candidate) => isClaudePromptLine(candidate))) continue;
+    footerIndex = index;
+    footerBarCol = col;
+    focused = isFocused;
+    break;
+  }
+  if (footerIndex < 2 || footerBarCol < 20) return null;
+
+  const rightRows: string[] = [];
+  for (let index = footerIndex - 1; index >= 0; index -= 1) {
+    const line = lines[index];
+    const barIdx = findSidebarDividerIndex(line, footerBarCol);
+    if (barIdx < 0) break;
+    rightRows.unshift(line.slice(barIdx + 1).replace(/\s+$/, ""));
+  }
+  if (rightRows.length < 2) return null;
+
+  while (rightRows.length && /^\s*[✕×x]?\s*$/.test(rightRows[0])) rightRows.shift();
+  while (rightRows.length && !rightRows[rightRows.length - 1].trim()) rightRows.pop();
+  if (!rightRows.length) return null;
+
+  const nonEmptyIndents = rightRows.filter((row) => row.trim()).map((row) => (row.match(/^(\s*)/)?.[1].length ?? 0));
+  const minIndent = nonEmptyIndents.length ? Math.min(...nonEmptyIndents) : 0;
+  const plan = rightRows.map((row) => row.slice(minIndent)).join("\n").trim();
+  if (!plan) return null;
+  const firstHeading = plan.split("\n").find((row) => row.trim())?.trim() ?? "계획 검토";
+  return { plan, summary: firstHeading, focused };
 }
 
 // 최신 Claude 리미트 메뉴의 제목·두 선택지·공통 푸터가 한 화면 하단에 함께 있는지 판정한다.
@@ -945,7 +1078,21 @@ export class ClaudeAdapter implements ProviderAdapter {
     if (sessionLimitIndex >= 0 && hasOnlyIdleChromeAfter(lines, sessionLimitIndex)) {
       return { requestType: "session_limit_notice", summary: lines[sessionLimitIndex].trim() };
     }
+    const planSidebar = planSidebarReview(lines);
+    if (planSidebar) {
+      return {
+        requestType: "plan_sidebar_review",
+        summary: planSidebar.summary,
+        executionPermission: false,
+        plan: planSidebar.plan,
+        planSidebarFocused: planSidebar.focused,
+      };
+    }
     return null;
+  }
+
+  readPlanReviewDraft(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null {
+    return readClaudePlanSidebarDraft(historyFile, sessionId);
   }
 
   // rate limit 선택 화면은 실제로 "1. 재설정까지 대기 / 2. 플랜 업그레이드" 두 개뿐이라 그대로 매핑하고,
@@ -955,6 +1102,11 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 작업 폴더 신뢰 2지선다는 번호를 받지 않고 기본 커서가 "No, exit"라, 승인은 커서를 Yes로 내린 뒤 Enter를 보낸다.
   // 커서가 이미 Yes에 있으면 Enter만 보낸다. 다른 요청은 화면과 무관한 고정 매핑(approvalInput)을 쓴다.
   resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
+    if (requestType === "plan_sidebar_review") {
+      const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+      if (!planSidebarReview(lines)) return null;
+      return decision === "accept" || decision === "acceptForSession" ? "\r" : "\u001b";
+    }
     if (requestType !== "trust_directory") return this.approvalInput(decision, requestType);
     if (decision === "decline" || decision === "cancel") return "\u001b";
     const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");

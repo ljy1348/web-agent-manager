@@ -596,8 +596,22 @@ export class AntigravityAdapter implements ProviderAdapter {
     const summary = lines.slice(start ?? Math.max(0, approval.footer - 12), approval.footer).join("\n").trim();
     const executionPermission = approval.once !== null;
     if (!executionPermission && approval.options.length >= 2) {
-      const firstOptIdx = lines.slice(0, approval.footer).findIndex((line) => /^\s*(?:>\s*)?1\.\s+/.test(line));
-      const headerSlice = firstOptIdx > 0 ? lines.slice(Math.max(0, firstOptIdx - 6), firstOptIdx) : [];
+      let firstOptIdx = -1;
+      for (let idx = approval.footer - 1; idx >= Math.max(0, approval.footer - 32); idx -= 1) {
+        if (/^\s*(?:>\s*)?1\.\s+/.test(lines[idx])) {
+          firstOptIdx = idx;
+          break;
+        }
+      }
+      const rawHeader = firstOptIdx > 0 ? lines.slice(Math.max(0, firstOptIdx - 6), firstOptIdx) : [];
+      let ruleIdx = -1;
+      for (let idx = rawHeader.length - 1; idx >= 0; idx -= 1) {
+        if (RULE_LINE_PATTERN.test(rawHeader[idx])) {
+          ruleIdx = idx;
+          break;
+        }
+      }
+      const headerSlice = ruleIdx >= 0 ? rawHeader.slice(ruleIdx + 1) : rawHeader;
       const question = headerSlice.map((line) => line.trim()).filter(Boolean).join("\n") || undefined;
       return {
         requestType: "tool_permission_prompt",

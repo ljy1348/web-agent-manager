@@ -6,6 +6,7 @@ import type { NativeSubagentDetail, NativeSubagentStatus, NativeSubagentSummary,
 import { useDialogHistory } from "../lib/dialog-history";
 import { createClientUuid } from "../lib/client-uuid";
 import { MessageBody } from "../lib/attachments";
+import { compactProviderLabel } from "../lib/providers";
 import { ApprovalCard } from "./ApprovalCard";
 import { DiscussionView, discussionRounds } from "./DiscussionView";
 
@@ -191,6 +192,17 @@ export function SubagentManager({
   const [boardOpen, setBoardOpen] = useState(true);
   const [detail, setDetail] = useState<InlineDetailState | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (detail) setDetail(null);
+      else dismiss();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [detail, dismiss]);
+
   // 현재 채팅의 네이티브 서브에이전트·스웜과 프로젝트 WAM 위임 기록을 한 번에 다시 읽는다.
   async function refresh(): Promise<void> {
     const data = await api(`/chats/${selectedChat.id}/subagents`);
@@ -362,7 +374,7 @@ export function SubagentManager({
     return <article className={`subagent-item native ${activity.className}`} key={item.id}>
       <div className="subagent-item-head">
         <div className="subagent-item-identity">
-          <span className={`provider ${item.provider}`}>{item.provider}</span>
+          <span className={`provider ${item.provider}`} title={item.provider}>{compactProviderLabel(item.provider, item.provider)}</span>
           <span className={`subagent-kind-chip ${item.kind}`}>{kindLabel}</span>
           <strong>{item.title}</strong>
         </div>
@@ -391,7 +403,7 @@ export function SubagentManager({
     return <article className={`subagent-item ${activity.className}`} key={item.id}>
       <div className="subagent-item-head">
         <div className="subagent-item-identity">
-          <span className={`provider ${item.target_provider}`}>{item.target_provider}</span>
+          <span className={`provider ${item.target_provider}`} title={item.target_provider}>{compactProviderLabel(item.target_provider, item.target_provider)}</span>
           <span className="subagent-kind-chip delegation">WAM 위임</span>
           <strong>{item.target_title || `채팅 #${item.target_chat_id}`}</strong>
           <span className="chat-id">#{item.target_chat_id}</span>

@@ -797,6 +797,13 @@ function App(): React.ReactElement {
           message.payload?.title || `${message.payload?.windowLabel || "세션"} 사용량 초기화`,
           message.payload?.body || `${message.payload?.label || message.payload?.provider || "AI"} 사용량을 확인해보세요.`,
         );
+        if (message.type === "codex_reset_credits_changed" || message.type === "claude_reset_credits_changed") {
+          showNotification(
+            message.payload?.title || `${message.payload?.provider === "claude" ? "Claude" : "Codex"} 초기화권 변경`,
+            message.payload?.body || "초기화권 잔여량 또는 만료 기한이 변경되었습니다.",
+          );
+          void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined);
+        }
         if (message.type === "usage_keepalive_exhausted") showNotification(
           message.payload?.title || "세션 유지 실패",
           message.payload?.body || "keepalive를 보냈지만 사용량 창이 확정되지 않았습니다.",

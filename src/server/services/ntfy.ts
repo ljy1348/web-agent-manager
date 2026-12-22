@@ -15,6 +15,12 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "rate_limit_hit") return { title: "사용량 한도 도달", tags: ["hourglass"], priority: 4 };
   if (eventType === "rate_limit_reset") return { title: "사용량 한도 초기화", tags: ["large_green_circle"], priority: 3 };
   if (eventType === "usage_session_reset") return { title: "사용량 세션 초기화", tags: ["large_green_circle"], priority: 3 };
+  if (eventType === "codex_reset_credits_changed") return { title: "Codex 초기화권 변경", tags: ["gift"], priority: 4 };
+  if (eventType === "claude_reset_credits_changed") return { title: "Claude 초기화권 변경", tags: ["gift"], priority: 4 };
+  if (eventType === "codex_reset_credit_auto_redeemed") return { title: "Codex 초기화권 자동 사용", tags: ["sparkles"], priority: 4 };
+  if (eventType === "claude_reset_credit_auto_redeemed") return { title: "Claude 초기화권 자동 사용", tags: ["sparkles"], priority: 4 };
+  if (eventType === "codex_reset_credit_auto_redeem_failed") return { title: "Codex 초기화권 자동 사용", tags: ["warning"], priority: 4 };
+  if (eventType === "claude_reset_credit_auto_redeem_failed") return { title: "Claude 초기화권 자동 사용", tags: ["warning"], priority: 4 };
   if (eventType === "usage_keepalive_exhausted") return { title: "세션 유지 실패", tags: ["warning"], priority: 4 };
   if (eventType === "terminal_exited") return { title: "터미널 종료", tags: ["octagonal_sign"], priority: 4 };
   if (eventType === "cli_auto_update") return { title: "CLI 업데이트 완료", tags: ["arrow_up"], priority: 3 };
