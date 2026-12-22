@@ -35,7 +35,8 @@
 | `src/server/core/secret-input.ts` | `readSecretInput` | 백업 passphrase·test-only password를 직접 env 또는 absolute owner-only 0600 일반 파일 하나에서만 읽고 symlink, 열린 권한, 다른 owner, NUL/내부 개행, 크기 초과와 두 입력 동시 설정을 거부 |
 | `scripts/create-test-user.ts` | test-only 계정 발급 CLI | owner-only password file을 받아 이미 `access_scope` migration이 적용된 DB에만 user/test_only 계정을 생성·회전. 구버전 schema는 자동 migration하거나 쓰지 않음 |
 | `src/server/core/security.ts` | 비밀번호/토큰/경로/파일명 유틸, `dummyPasswordHash` | scrypt와 계정 열거 완화용 고정 더미 해시, 쿠키·토큰 해시, 타이밍 세이프 비교, 허용 루트와 파일명·ANSI 정규화 |
-| `src/server/core/login-rate-limit.ts` | `LoginRateLimiter` | IP 전체 요청 창과 IP+계정 연속 실패 잠금, 잠금별 단일 감사 결정, TTL 정리와 메모리 항목 상한 적용 |
+| `src/server/core/audit.ts` | `loginClientIp` | 사설망 프록시 뒤에서도 로그인 시도 제한과 기록에 쓸 실제 접속 주소를 구한다. 위조될 수 있어 내부망 판정에는 쓰지 않는다(#269). |
+| `src/server/core/login-rate-limit.ts` | `LoginRateLimiter` | IP 전체 요청 창, IP+계정 연속 실패 잠금(5회), 모든 IP를 합친 계정 잠금(30회, 최근 로그인한 IP는 제외), 잠금별 단일 감사 결정, TTL 정리와 메모리 항목 상한 적용 |
 | `src/server/core/http-security.ts` | `createHttpSecurityHeaders` | CSP·프레임·MIME·권한·referrer·교차 출처 정책과 HTTPS HSTS를 적용하며 Vite 개발 인라인 모듈만 별도 허용 |
 | `src/server/core/audit.ts` | `writeAudit`, `loginRequestIdentifiers` | 민감 원문을 제외한 감사 이벤트 저장. `loginRequestIdentifiers`는 로그인 요청의 추적 식별자(원격 주소·`X-Forwarded-For`·`X-Real-IP`·User-Agent·Origin·Referer·Accept-Language)를 길이 제한과 함께 모으며, 비밀번호·세션 토큰·CSRF·일회용 코드 원문과 Cookie·Authorization 헤더는 넣지 않는다 |
 | `src/server/core/uploads.ts` | `processMultipartFiles`, `streamToFile` | multipart의 파일당·총량·개수·시간·동시 요청·디스크 여유 제한과 중단 정리. 총량·동시성 조기 거부 시 요청 소켓을 `destroy()`해 아직 전송 중인 바디가 응답 전달을 막아 클라이언트가 pending으로 멈추는 것을 방지. `0600` 임시 파일 후 hard link no-replace 또는 명시적 overwrite로 원자 반영하고 크기·해시 반환 파일명은 UTF-8로 읽는다(#259). |
@@ -229,6 +230,7 @@
 | `vite.config.ts` | `parseAllowedHosts`, `VITE_POLLING_INTERVAL_MS`·Vite 개발 서버 설정 | 환경변수의 추가 허용 Host 목록을 정규화하고 React 플러그인·클라이언트 루트·빌드 출력을 구성. Docker HMR 폴링은 1초로 제한해 상위 tsx watch의 300ms 설정이 프런트엔드 전체 감시에 전파되는 CPU 부하를 완화 |
 | `.env.example` | 환경변수 예시 | 포트·데이터 경로·공개 URL·알림 토큰·선택적 FCM 활성화와 함께 내부망 정책 변수(`TRUSTED_NETWORKS`, `TRUSTED_PROXIES`)의 기본 동작·오설정 위험을 주석으로 안내 |
 | `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md` | 공개 운영 문서 | MIT 이용 조건, 비공개 취약점 제보, 기여·검증 기준과 버전별 사용자 영향 기록 |
+| `tests/code-review-regressions.test.ts` | 코드 리뷰 회귀 테스트 | #270~#276에서 재현한 문제(채팅 삭제, app-server 복구, 알림 정지, 설정 복원, 예약 누락 등)를 막는다. |
 | `tests/login-rate-limit.test.ts`, `tests/http-security.test.ts`, `tests/realtime-origin.test.ts` | 공개 경계 회귀 테스트 | 영속 IP·계정 잠금과 재시작 유지·원문 비저장·상한, HTTP 헤더·미리보기 예외, WebSocket 호스트·프로토콜 검증 |
 | `tests/realtime-heartbeat.test.ts` | 하트비트·권한 폐기 회귀 테스트 | 실제 WebSocket으로 서버 주기 `ping`·클라이언트 `pong`, 침묵한 좀비 정리와 함께 DB 세션 삭제·role 변경·신뢰 기기 해제 시 입력 미처리와 1초 이내 연결 종료를 검증 |
 | `tests/socket-watchdog.test.ts` | 소켓 침묵 감시 테스트 | `main.tsx`의 `createSocketWatchdog`를 소스에서 그대로 로드해 정상 침묵 무시·한계 초과 시 되살리기·중복 교체 방지·비가시 상태 제외를 검증 |

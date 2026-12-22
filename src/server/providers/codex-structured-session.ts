@@ -77,13 +77,15 @@ export type CodexStructuredConnector = (options: {
   environment: Record<string, string>;
   onNotification: (notification: CodexAppServerNotification) => void;
   onServerRequest: (request: { id: CodexAppServerRequestId; method: string; params: unknown }) => Promise<unknown>;
+  onDisconnect?: () => void;
 }) => Promise<CodexStructuredClient>;
 
-const defaultConnector: CodexStructuredConnector = async ({ environment, onNotification, onServerRequest }) => CodexAppServerClient.connect({
+const defaultConnector: CodexStructuredConnector = async ({ environment, onNotification, onServerRequest, onDisconnect }) => CodexAppServerClient.connect({
   environment,
   clientVersion: codexAppServerClientVersion(),
   onNotification,
   onServerRequest,
+  onDisconnect,
 });
 
 function object(value: unknown): Record<string, unknown> | null {
@@ -110,6 +112,7 @@ export class CodexStructuredSessionAdapter {
     // assistant delta 본문을 WAM 원장에 복제하지 않고 Codex JSONL 동기화만 앞당기는 신호다.
     private readonly onHistorySignal?: () => void,
     private readonly userInputHandler?: (request: CodexStructuredUserInputRequest) => Promise<CodexStructuredUserInputResponse>,
+    private readonly onDisconnect?: () => void,
   ) {}
 
   async start(input: CodexStructuredSessionInput): Promise<CodexStructuredSessionHandle> {
@@ -118,6 +121,7 @@ export class CodexStructuredSessionAdapter {
       environment: input.environment ?? {},
       onNotification: (notification) => this.observe(input.chatId, notification),
       onServerRequest: (request) => this.handleServerRequest(input.chatId, request),
+      onDisconnect: () => this.onDisconnect?.(),
     });
     try {
       const result = await this.client.request("thread/start", {
@@ -142,6 +146,7 @@ export class CodexStructuredSessionAdapter {
       environment: input.environment ?? {},
       onNotification: (notification) => this.observe(input.chatId, notification),
       onServerRequest: (request) => this.handleServerRequest(input.chatId, request),
+      onDisconnect: () => this.onDisconnect?.(),
     });
     try {
       const result = await this.client.request("thread/resume", {

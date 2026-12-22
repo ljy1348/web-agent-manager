@@ -346,9 +346,8 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
   }
 
   // PR diff는 무거울 수 있어 여기서 같이 안 불러오고, PullRequestDetail 안에서 원할 때만 불러온다.
-  async function openPullRequest(number: number, force = false): Promise<void> {
-    const path = withQuery(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId), "refresh", force ? 1 : null);
-    const detail = await api(path);
+  async function openPullRequest(number: number): Promise<void> {
+    const detail = await api(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId));
     setSelectedPullRequest({ ...detail.pullRequest, _monitoredAt: detail.cachedAt || new Date().toISOString() });
     setPanel("pulls");
   }
@@ -361,7 +360,12 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
     const poll = async () => {
       if (disposed || running || document.visibilityState !== "visible") return;
       running = true;
-      try { await openPullRequest(Number(selectedPullRequest.number), true); } catch { /* 마지막 정상 상태를 유지한다. */ }
+      // 응답을 기다리는 사이 다른 PR·이슈로 옮겼으면 늦은 응답으로 화면을 되돌리지 않는다(#277).
+      const number = Number(selectedPullRequest.number);
+      try {
+        const detail = await api(withQuery(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId), "refresh", 1));
+        if (!disposed) setSelectedPullRequest((current) => Number(current?.number) === number ? { ...detail.pullRequest, _monitoredAt: detail.cachedAt || new Date().toISOString() } : current);
+      } catch { /* 마지막 정상 상태를 유지한다. */ }
       finally { running = false; }
     };
     const timer = window.setInterval(() => void poll(), 15_000);

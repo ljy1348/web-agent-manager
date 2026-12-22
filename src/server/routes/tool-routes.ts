@@ -900,7 +900,7 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       database.transaction(() => {
         if (provider === "claude") deleteClaudeMcp(database, validProjectId, name);
         else deleteTomlMcp(provider as TomlMcpProvider, name);
-        if (credentialVault && validProjectId) credentialVault.removeMcpServer(provider, validProjectId, name);
+        if (credentialVault && (validProjectId || provider !== "claude")) credentialVault.removeMcpServer(provider, validProjectId ?? null, name);
       })();
       writeAudit(database, request.authUser!.id, "mcp.delete", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null });
       response.status(204).end();

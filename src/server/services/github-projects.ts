@@ -67,6 +67,13 @@ function prepareCloneDestination(target: string, allowedRoots: string[]): string
   return assertAllowedPath(requested, allowedRoots, false);
 }
 
+// 새로 만들 GitHub 저장소 이름을 검증한다. owner는 생략할 수 있다.
+function assertNewRepositoryName(value: string): string {
+  const name = value.trim();
+  if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/.test(name) || name.includes("..")) throw new Error("유효한 GitHub 저장소 이름이 필요합니다.");
+  return name;
+}
+
 // owner/name 형식의 GitHub 저장소 식별자를 검증한다.
 function assertRepositoryName(value: string): string {
   const repository = value.trim();
@@ -152,6 +159,7 @@ export class GithubProjectService {
       : path.dirname(projectPath) === workspacePath;
     if (!parentMatches) throw new Error("프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.");
     if (fs.existsSync(projectPath)) throw new Error("같은 이름의 파일 또는 폴더가 이미 존재합니다.");
+    if (input.createGithub) assertNewRepositoryName(input.repository || directoryName);
 
     fs.mkdirSync(projectPath);
     try {
@@ -162,9 +170,16 @@ export class GithubProjectService {
       throw error;
     }
 
-    const repository = input.createGithub
-      ? await this.createGithubRepository(projectPath, input.repository || directoryName, input.visibility, input.description)
-      : null;
+    let repository: GithubRepository | null = null;
+    if (input.createGithub) {
+      try {
+        repository = await this.createGithubRepository(projectPath, input.repository || directoryName, input.visibility, input.description);
+      } catch (error) {
+        // 폴더만 남으면 같은 이름으로 다시 만들 수 없으므로 로컬 프로젝트로 등록해 두고 이유를 알린다(#275).
+        this.saveProject(projectPath, input.name?.trim() || directoryName);
+        throw new Error(`프로젝트 폴더는 만들어 등록했지만 GitHub 저장소는 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     return { project: this.saveProject(projectPath, input.name?.trim() || directoryName), repository };
   }
 
@@ -218,10 +233,7 @@ export class GithubProjectService {
   // 검증된 로컬 Git 저장소에서 gh CLI로 원격 저장소를 만들고 origin을 연결한다.
   private async createGithubRepository(projectPath: string, repositoryInput: string, visibilityInput?: string, description?: string): Promise<GithubRepository> {
     const visibility = ["private", "public", "internal"].includes(visibilityInput ?? "") ? visibilityInput! : "private";
-    const repositoryName = repositoryInput.trim();
-    if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/.test(repositoryName) || repositoryName.includes("..")) {
-      throw new Error("유효한 GitHub 저장소 이름이 필요합니다.");
-    }
+    const repositoryName = assertNewRepositoryName(repositoryInput);
     const args = ["repo", "create", repositoryName, "--source", projectPath, "--remote", "origin", `--${visibility}`];
     if (description?.trim()) args.push("--description", description.trim().slice(0, 350));
     await this.runtime.run("gh", args, projectPath);

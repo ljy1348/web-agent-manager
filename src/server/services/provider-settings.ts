@@ -152,6 +152,11 @@ export class ProviderSettingsService {
       .map((entry) => entry.name).sort();
   }
 
+  // 지침 파일은 dotfiles 저장소를 가리키는 링크일 수 있어, 링크를 따라간 내용이 파일이면 있는 것으로 본다(#274).
+  private hasInstruction(file: string): boolean {
+    return fs.statSync(this.abs(file), { throwIfNoEntry: false })?.isFile() ?? false;
+  }
+
   private hookFileNames(provider: SettingsProvider): string[] {
     const scope = SCOPES[provider];
     const names = (scope.hookFiles ?? []).filter((file) => lstat(this.abs(file))?.isFile());
@@ -187,7 +192,7 @@ export class ProviderSettingsService {
       }
       return {
         provider,
-        instructions: scope.instructions.filter((file) => lstat(this.abs(file))?.isFile()),
+        instructions: scope.instructions.filter((file) => this.hasInstruction(file)),
         skills: this.skillNames(provider),
         hooks,
       };
@@ -216,7 +221,7 @@ export class ProviderSettingsService {
     let claudeHooks: unknown;
     for (const provider of providers) {
       const scope = SCOPES[provider];
-      for (const file of scope.instructions) if (lstat(this.abs(file))?.isFile()) add(provider, file);
+      for (const file of scope.instructions) if (this.hasInstruction(file)) add(provider, file);
       for (const skill of this.skillNames(provider)) walk(provider, `${scope.skillsDir}/${skill}`);
       for (const file of this.hookFileNames(provider)) add(provider, file);
       if (provider === "claude") claudeHooks = this.readClaudeSettings()?.hooks ?? null;
@@ -279,10 +284,15 @@ export class ProviderSettingsService {
       for (const skill of incomingSkills) {
         if (lstat(path.join(skillsRoot, skill))?.isSymbolicLink()) skipped.push(`${scope.skillsDir}/${skill} (대상의 링크 스킬 유지)`);
       }
+      // 링크로 관리하는 지침·훅 파일은 지우거나 일반 파일로 바꾸지 않는다.
+      const linked = new Set([...scope.instructions, ...files.map((file) => file.path)].filter((file) => lstat(this.abs(file))?.isSymbolicLink()));
+      for (const file of linked) skipped.push(`${file} (대상의 링크 파일 유지)`);
       for (const file of [...scope.instructions, ...this.hookFileNames(provider)]) {
+        if (linked.has(file)) continue;
         if (!files.some((item) => item.path === file)) remove(this.abs(file));
       }
       for (const file of files) {
+        if (linked.has(file.path)) continue;
         const target = this.abs(file.path);
         const skill = file.path.startsWith(`${scope.skillsDir}/`) ? file.path.slice(scope.skillsDir.length + 1).split("/")[0] : undefined;
         if (skill && lstat(path.join(skillsRoot, skill))?.isSymbolicLink()) continue;

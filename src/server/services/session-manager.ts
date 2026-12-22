@@ -223,7 +223,7 @@ export class SessionManager {
     private readonly notifications: Notifier,
     private readonly accounts: AgentAccountService,
     private readonly credentialVault?: Pick<CredentialVault, "withMcpEnvironment">,
-    private readonly structuredTransport?: Pick<CodexStructuredTransportService, "claimOrOwn" | "owns" | "ownsForSend" | "start" | "send" | "interrupt" | "stop" | "close" | "state">,
+    private readonly structuredTransport?: Pick<CodexStructuredTransportService, "claimOrOwn" | "owns" | "ownsForSend" | "start" | "send" | "interrupt" | "stop" | "close" | "state" | "acknowledge">,
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
     approvals.setTerminalDecisionHandler((chatId, decision, requestType, answer) => this.applyTerminalApproval(chatId, decision, requestType, answer));
@@ -267,13 +267,15 @@ export class SessionManager {
 
   // 새 채팅 또는 저장된 공급자 세션을 tmux에서 시작한다. 예약 ID만 있고 실제 기록이 없는 빈 채팅은
   // resume하면 CLI가 즉시 종료되므로, 기록을 검증한 뒤 새 세션으로 안전하게 되돌린다.
-  start(chatId: number, resume = false): void {
+  // userConfirmed는 사용자가 화면에서 직접 시작했다는 뜻으로, 확인 필요로 잠긴 app-server 채팅을 이어서 쓰게 한다(#271).
+  start(chatId: number, resume = false, userConfirmed = false): void {
     let chat = this.getChat(chatId);
     // Claude 앱은 세션을 지우면 폴더도 지운다. 없는 폴더로 띄우면 엉뚱한 위치에서 새 대화가 시작되므로 먼저 알린다(#260).
     if (chat.workspace_path !== chat.project_path && !fs.existsSync(chat.workspace_path) && !this.terminals.has(chatId) && !tmuxExists(chat.tmux_name)) {
       throw new Error(`이 채팅의 작업 폴더가 없어 이어서 실행할 수 없습니다: ${chat.workspace_path}`);
     }
     if (this.structuredTransport?.claimOrOwn(chatId)) {
+      if (userConfirmed) this.structuredTransport.acknowledge(chatId);
       const structuredState = this.structuredTransport.state(chatId).state;
       if (["delivery_unknown", "error"].includes(structuredState)) {
         throw new Error("Codex 구조화 전달 상태를 먼저 확인해야 세션을 시작할 수 있습니다.");
@@ -385,6 +387,7 @@ export class SessionManager {
     initialStatus: "starting" | "resuming",
     newSessionId?: string,
   ): void {
+    this.cancelEmptyChatCleanup(chat.id);
     this.setStatus(chat.id, initialStatus, null);
     const spawnTerminal = (mcpEnvironment: Record<string, string>) => {
       const launchEnv = {
@@ -461,6 +464,13 @@ export class SessionManager {
     if (claimId !== null) this.database.prepare("DELETE FROM chat_history_claims WHERE id = ?").run(claimId);
   }
 
+  // 다시 시작한 채팅을 지우지 않도록 예약해 둔 빈 채팅 정리를 취소한다(#270).
+  private cancelEmptyChatCleanup(chatId: number): void {
+    const timer = this.emptyExitCleanupTimers.get(chatId);
+    if (timer) clearTimeout(timer);
+    this.emptyExitCleanupTimers.delete(chatId);
+  }
+
   // 터미널이 사라진 뒤에도 실제 사용자·assistant 메시지가 하나라도 있으면 채팅을 보존한다. 공급자가
   // 예약 UUID나 /exit 같은 로컬 명령만 기록한 경우는 대화가 아니므로 목록 row만 제거한다. JSONL은
   // 사용자가 명시적으로 삭제한 것이 아니므로 건드리지 않고 history-sync의 숨김 기록 정책에 맡긴다.
@@ -492,6 +502,8 @@ export class SessionManager {
         if (!this.emptyExitCleanupTimers.has(chatId)) {
           const timer = setTimeout(() => {
             this.emptyExitCleanupTimers.delete(chatId);
+            const current = this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string } | undefined;
+            if (this.terminals.has(chatId) || (current && !["stopped", "error"].includes(current.status))) return;
             this.removeEmptyChatAfterTerminalExit(chatId, false);
           }, EMPTY_CHAT_ACTIVITY_GRACE_MS);
           timer.unref();
@@ -503,9 +515,7 @@ export class SessionManager {
 
     const removed = this.database.prepare("DELETE FROM chats WHERE id = ?").run(chatId).changes > 0;
     if (!removed) return false;
-    const timer = this.emptyExitCleanupTimers.get(chatId);
-    if (timer) clearTimeout(timer);
-    this.emptyExitCleanupTimers.delete(chatId);
+    this.cancelEmptyChatCleanup(chatId);
     writeAudit(this.database, null, "terminal.empty_chat_delete", "chat", chatId, {
       provider: row.provider,
       providerSessionId: row.providerSessionId,

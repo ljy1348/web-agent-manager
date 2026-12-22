@@ -37,7 +37,7 @@ type IsTerminalAlive = (chatId: number) => boolean;
 // chats.updated_at에는 history-sync가 넣는 ISO 문자열과 SQLite CURRENT_TIMESTAMP 기본값이 섞여 있다.
 // 후자는 "YYYY-MM-DD HH:MM:SS" UTC라 그대로 Date.parse하면 로컬 시각으로 오해돼 유휴 판정이 시간대만큼
 // 어긋난다 — 그 형식일 때만 UTC임을 명시해 파싱한다.
-function parseTimestamp(value: string | null): number {
+export function parseTimestamp(value: string | null): number {
   if (!value) return Number.NaN;
   const trimmed = value.trim();
   const sqliteUtc = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed);

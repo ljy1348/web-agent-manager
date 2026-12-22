@@ -678,7 +678,7 @@ function resolvePinnedPreset(
       const chatId = Number(request.params.id);
       const chat = database.prepare("SELECT provider_session_id FROM chats WHERE id = ?").get(chatId) as { provider_session_id: string | null } | undefined;
       if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
-      sessions.start(chatId, !!chat.provider_session_id);
+      sessions.start(chatId, !!chat.provider_session_id, true);
       writeAudit(database, request.authUser!.id, "chat.start", "chat", chatId);
       response.status(202).json({ accepted: true });
     } catch (error) {

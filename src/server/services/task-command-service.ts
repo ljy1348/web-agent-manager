@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import type { AuthUser } from "../../shared/types";
 import type { AgentTaskState, PromptCommandReceipt, PromptCommandState } from "../../shared/task-ledger";
+import { parseTimestamp } from "./idle-chat-reaper";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import type { NormalizedAgentEvent } from "../../shared/provider-runtime";
 
@@ -410,7 +411,7 @@ export class TaskCommandService {
     this.database.transaction(() => {
       const usedMessages = new Set<string>();
       for (const command of commands) {
-        const receivedAt = Date.parse(command.received_at);
+        const receivedAt = parseTimestamp(command.received_at);
         const match = userMessages.find((message) => !usedMessages.has(message.id)
           && Number.isFinite(message.at)
           && (!Number.isFinite(receivedAt) || message.at >= receivedAt - 10_000)

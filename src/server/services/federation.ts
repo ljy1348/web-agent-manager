@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import type { AuthenticatedRequest } from "../core/auth";
 import { createToken, hashToken } from "../core/security";
 import type { CredentialVault } from "./credential-vault";
+import { Agent } from "undici";
 import { WebSocket } from "ws";
 import { Readable } from "node:stream";
 
@@ -36,6 +37,8 @@ export function createFederationAgentToken(database: AppDatabase, userId: number
 }
 
 // 원격 WAM에 중계·토큰 인증을 허용하는 워크스페이스 API 경로. 인증·관리자 보안·클라이언트 로그는 제외한다.
+// Node fetch(undici)가 응답 헤더를 기다리는 기본 한도.
+const FETCH_HEADERS_TIMEOUT_MS = 5 * 60_000;
 const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage)";
 const FEDERATION_AUTH_URL_PATTERN = new RegExp(`^\\/api\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|\\?|$)`);
 const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX.replace("ping|", "")}(?:\\/|$)`);
@@ -128,14 +131,21 @@ export class FederationService {
   ): Promise<{ status: number; body: Uint8Array; contentType: string; contentDisposition?: string }> {
     const node = this.resolveRemote(nodeId, path);
     let result!: { status: number; body: Uint8Array; contentType: string; contentDisposition?: string };
+    // fetch는 지정한 제한 시간과 별개로 응답 헤더를 5분만 기다린다. 압축 해제처럼 더 오래 걸리는 요청은 그 한도를 함께 늘린다(#275).
+    const dispatcher = timeoutMs > FETCH_HEADERS_TIMEOUT_MS ? new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs }) : undefined;
     await this.vault.withSecret(node.token_credential_id, `federation:${nodeId}`, async (token) => {
-      const reply = await fetch(`${node.base_url}/api${path}`, {
-        method,
-        headers: { ...extraHeaders, Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-        body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-      });
-      const contentDisposition = reply.headers.get("content-disposition") ?? undefined;
-      result = { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()), contentType: reply.headers.get("content-type") ?? "application/json", ...(contentDisposition ? { contentDisposition } : {}) };
+      try {
+        const reply = await fetch(`${node.base_url}/api${path}`, {
+          ...(dispatcher ? { dispatcher } : {}),
+          method,
+          headers: { ...extraHeaders, Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+          body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
+        } as RequestInit);
+        const contentDisposition = reply.headers.get("content-disposition") ?? undefined;
+        result = { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()), contentType: reply.headers.get("content-type") ?? "application/json", ...(contentDisposition ? { contentDisposition } : {}) };
+      } finally {
+        await dispatcher?.destroy();
+      }
     });
     return result;
   }

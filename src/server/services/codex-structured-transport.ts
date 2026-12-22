@@ -145,7 +145,7 @@ export class CodexStructuredTransportService {
     const affected = new Set([...dispatching.map((row) => row.chat_id), ...accepted.map((row) => row.chat_id)]);
     for (const chatId of affected) {
       this.callbacks.onBusy(chatId, false);
-      this.callbacks.onStatus(chatId, "error", "재시작 전 Codex 구조화 turn의 완료 여부를 확인해야 합니다.");
+      this.callbacks.onStatus(chatId, "error", "서버 재시작으로 응답이 끊겼습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다.");
     }
     return affected.size;
   }
@@ -267,7 +267,7 @@ export class CodexStructuredTransportService {
           SET state='delivery_unknown', error_code=?, updated_at=? WHERE chat_id=?`)
           .run(code, failedAt, chatId);
       })();
-      this.callbacks.onStatus(chatId, "error", "Codex 구조화 전달 확인이 필요합니다. 자동 재전송하지 않았습니다.");
+      this.callbacks.onStatus(chatId, "error", "메시지가 전달됐는지 확인하지 못해 다시 보내지 않았습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요.");
       throw new PromptDeliveryUnknownError(
         "Codex에 turn 시작을 요청했지만 ACK를 확인하지 못했습니다. 자동 재전송하지 않고 확인 필요 상태로 보존했습니다.",
         contentHash(content),
@@ -295,7 +295,7 @@ export class CodexStructuredTransportService {
     this.approvals.closeChatApprovals(chatId, "Codex 구조화 세션이 종료되어 자동으로 정리되었습니다.");
     this.callbacks.onBusy(chatId, false);
     this.callbacks.onStatus(chatId, needsReconciliation ? "error" : "stopped",
-      needsReconciliation ? "Codex 구조화 전달 상태를 확인해야 새 입력을 시작할 수 있습니다." : null);
+      needsReconciliation ? "메시지 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요." : null);
   }
 
   close(): void {
@@ -308,10 +308,10 @@ export class CodexStructuredTransportService {
     if (live) return live.connecting;
     const row = this.requireRow(chatId);
     if (["delivery_unknown", "error"].includes(row.state)) {
-      return Promise.reject(new Error("Codex 구조화 세션은 확인 필요 상태입니다."));
+      return Promise.reject(new Error("앞선 메시지의 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다."));
     }
     const chat = this.chat(chatId);
-    const adapter = new CodexStructuredSessionAdapter(
+    const adapter: CodexStructuredSessionAdapter = new CodexStructuredSessionAdapter(
       this.options.connector,
       (event) => this.observeEvent(event),
       this.now,
@@ -320,6 +320,7 @@ export class CodexStructuredTransportService {
       this.approvals.awaitCodexUserInput
         ? (request: CodexStructuredUserInputRequest) => this.approvals.awaitCodexUserInput!(request)
         : undefined,
+      () => this.handleDisconnect(chatId, adapter),
     );
     const at = this.now().toISOString();
     this.database.prepare("UPDATE codex_structured_transports SET state='connecting', updated_at=? WHERE chat_id=?")
@@ -389,6 +390,33 @@ export class CodexStructuredTransportService {
     const connecting = connect();
     this.sessions.set(chatId, { adapter, connecting });
     return connecting;
+  }
+
+  // app-server가 예기치 않게 끝나면 죽은 연결을 버린다. 다음 전송 때 같은 thread를 새 연결로 이어간다(#271).
+  private handleDisconnect(chatId: number, adapter: CodexStructuredSessionAdapter): void {
+    const row = this.row(chatId);
+    // 연결 중에 끊긴 경우는 connect()의 오류 처리가 맡는다.
+    if (!row || row.state === "connecting" || this.sessions.get(chatId)?.adapter !== adapter) return;
+    const interrupted = Boolean(row.current_turn_id);
+    if (interrupted) {
+      this.observeEvent({
+        schemaVersion: 1, id: `disconnect:${row.current_turn_id}`, provider: "codex", chatId, sessionId: row.thread_id, turnId: row.current_turn_id,
+        type: "turn.failed", source: "provider_api", observedAt: this.now().toISOString(), payload: { reason: "app_server_exited" },
+      });
+    }
+    this.sessions.delete(chatId);
+    adapter.close();
+    this.database.prepare("UPDATE codex_structured_transports SET state='stopped', current_turn_id=NULL, updated_at=? WHERE chat_id=? AND state <> 'delivery_unknown'")
+      .run(this.now().toISOString(), chatId);
+    this.approvals.closeChatApprovals(chatId, "Codex app-server가 종료되어 자동으로 정리되었습니다.");
+    this.callbacks.onBusy(chatId, false);
+    this.callbacks.onStatus(chatId, "stopped", interrupted ? "Codex app-server가 종료되어 응답이 중단되었습니다. 메시지를 보내면 다시 연결합니다." : null);
+  }
+
+  // 사용자가 화면에서 직접 다시 시작했을 때만 확인 필요 상태를 푼다. 불확실한 메시지는 다시 보내지 않고 기록도 그대로 둔다(#271).
+  acknowledge(chatId: number): void {
+    this.database.prepare(`UPDATE codex_structured_transports SET state='stopped', current_turn_id=NULL, error_code=NULL, updated_at=?
+      WHERE chat_id=? AND state IN ('delivery_unknown', 'error')`).run(this.now().toISOString(), chatId);
   }
 
   private observeEvent(event: NormalizedAgentEvent): void {

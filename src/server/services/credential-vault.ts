@@ -80,18 +80,21 @@ export class CredentialVault {
   // CLI 실행에 필요한 프로젝트 MCP 비밀을 callback 동안만 빌린다. tmux 생성 뒤 WAM 메모리 참조는
   // 즉시 해제되지만, 자식 CLI 환경은 해당 세션 수명 동안 값을 보유한다.
   withMcpEnvironment<T>(provider: Provider, projectId: number, consumer: string, callback: (environment: Record<string, string>) => T): T {
+    // Claude MCP는 프로젝트 파일에 저장되지만 Codex·Grok은 모든 프로젝트가 같은 전역 설정을 읽는다. 그래서 두 공급자는
+    // 다른 프로젝트에서 등록한 값도 넣되, 이름이 겹치면 이 프로젝트의 값, 그다음 최근에 저장한 값을 쓴다(#274).
     const rows = this.database.prepare(`SELECT e.*,
-        b.env_var AS binding_env_var
+        b.env_var AS binding_env_var, b.project_id AS binding_project_id
       FROM credential_vault_mcp_bindings b
       JOIN credential_vault_entries e ON e.id = b.credential_id
-      WHERE b.provider = ? AND b.project_id = ?
-      ORDER BY b.server_name, b.field_kind, b.field_name`).all(provider, projectId) as Array<VaultRow & { binding_env_var: string }>;
+      WHERE b.provider = ? AND (b.project_id = ? OR b.provider <> 'claude')
+      ORDER BY b.project_id = ? DESC, b.updated_at DESC, b.server_name, b.field_kind, b.field_name`).all(provider, projectId, projectId) as Array<VaultRow & { binding_env_var: string; binding_project_id: number }>;
     if (!rows.length) return callback({});
     const leaseIds: string[] = [];
     const buffers: Buffer[] = [];
     const environment: Record<string, string> = {};
     try {
       for (const row of rows) {
+        if (row.binding_project_id !== projectId && environment[row.binding_env_var] !== undefined) continue;
         const bytes = this.decrypt(row);
         buffers.push(bytes);
         const value = bytes.toString("utf8");
@@ -142,10 +145,10 @@ export class CredentialVault {
     return result;
   }
 
-  removeMcpServer(provider: Provider, projectId: number, serverName: string): void {
-    const ids = this.database.prepare(`SELECT credential_id FROM credential_vault_mcp_bindings
-      WHERE provider = ? AND project_id = ? AND server_name = ?`).all(provider, projectId, serverName) as Array<{ credential_id: string }>;
-    this.database.prepare("DELETE FROM credential_vault_mcp_bindings WHERE provider = ? AND project_id = ? AND server_name = ?").run(provider, projectId, serverName);
+  // MCP 서버의 비밀을 지운다. Codex·Grok은 전역 설정이라 어느 프로젝트에서 등록했든 같은 이름을 모두 지운다(#274).
+  removeMcpServer(provider: Provider, projectId: number | null, serverName: string): void {
+    const ids = this.database.prepare(`DELETE FROM credential_vault_mcp_bindings
+      WHERE provider = ? AND server_name = ? AND (project_id = ? OR provider <> 'claude') RETURNING credential_id`).all(provider, serverName, projectId) as Array<{ credential_id: string }>;
     for (const { credential_id: id } of ids) this.database.prepare(`DELETE FROM credential_vault_entries
       WHERE id = ? AND NOT EXISTS (SELECT 1 FROM credential_vault_mcp_bindings WHERE credential_id = ?)`).run(id, id);
   }
