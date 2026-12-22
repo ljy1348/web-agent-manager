@@ -374,9 +374,9 @@ export class HistorySynchronizer {
   }
 
   // 예전 버전이 홈 폴더 프로젝트에 묶은 채팅을 원래 폴더의 프로젝트로 옮긴다(#122). 그대로 두면 이어서 작업할 때 홈에서 실행된다.
-  // 기록의 마지막 cwd는 작업 중 cd로 바뀌므로 대화를 시작한 첫 cwd만 믿는다.
+  // 기록의 마지막 cwd는 작업 중 cd로 바뀌므로 대화를 시작한 첫 cwd만 믿는다. 사용자가 정리한 프로젝트의 채팅은 다시 드러나지 않게 둔다.
   private releaseAbsorbedChats(): void {
-    const projects = (this.database.prepare("SELECT id, path, source FROM projects WHERE projectless = 0").all() as Array<{ id: number; path: string; source: string }>)
+    const projects = (this.database.prepare("SELECT id, path, source FROM projects WHERE projectless = 0 AND active = 1").all() as Array<{ id: number; path: string; source: string }>)
       .filter((project) => this.coversHome(project));
     for (const project of projects) {
       const chats = this.database.prepare(`
