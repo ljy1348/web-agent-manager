@@ -25,7 +25,7 @@ describe("사용량 fallback UI 의미", () => {
     ["usage_seeded_persisted_throttled", "마지막 직접 확인값"],
     ["usage_seeded_headers_refresh_failed", "마지막 직접 확인값"],
     ["usage_seeded_persisted_refresh_failed", "마지막 직접 확인값"],
-    ["usage_endpoint_throttled", "상세 조회 응답"],
+    ["usage_endpoint_throttled", "마지막 확인값"],
     ["usage_refreshing", "갱신하는 중"],
   ])("%s를 사용자 quota 제한이 아닌 안내로 표시한다", (code, phrase) => {
     expect(isUsageFallbackNotice(code)).toBe(true);

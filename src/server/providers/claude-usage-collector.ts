@@ -5,13 +5,17 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
-import { directSnapshot, normalizedPercent, normalizedResetAt, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
+import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
 import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, CodexResetCreditConsumeResult, CodexResetCredits } from "./codex-rate-limits";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 
-const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1&skip_spend=1";
+// 1분마다 쓰는 기본 조회. 초기화권 옵션과 CLI User-Agent를 함께 보내기 시작한 뒤 약 2분에 한 번만 통과해(#261)
+// 거절이 없던 예전 요청을 그대로 쓰고, 초기화권까지 보는 조회는 따로 가끔만 보낸다.
+const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_USAGE_USER_AGENT = "claude-code/2.1.0";
+const CLAUDE_USAGE_WITH_CREDITS_URL = `${CLAUDE_USAGE_URL}?cedar_ember=1&at_wall=1&skip_spend=1`;
 const CLAUDE_RESET_RATE_LIMITS_BASE = "https://api.anthropic.com/api/oauth/organizations";
 const CLAUDE_MODEL_SELECTOR_URL = "https://api.anthropic.com/api/model_selector/cc";
 // Claude OAuth usage의 초기화권(cedar_ember·juniper_tide) 블록은 공식 CLI User-Agent에서만
@@ -314,14 +318,16 @@ function claudeOAuthHeaders(token: string, jsonBody = false): Record<string, str
   };
 }
 
+// Claude 사용량을 직접 조회한다. 초기화권은 요청받았을 때만 함께 확인한다.
 export async function collectClaudeUsage(context: UsageCollectorContext): Promise<UsageCollection> {
   const token = await readClaudeAccessToken(context.environment);
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
-  const response = await fetch(CLAUDE_USAGE_URL, {
-    headers: claudeOAuthHeaders(token),
+  const response = await fetch(context.includeResetCredits ? CLAUDE_USAGE_WITH_CREDITS_URL : CLAUDE_USAGE_URL, {
+    headers: context.includeResetCredits ? claudeOAuthHeaders(token) : { ...claudeOAuthHeaders(token), "User-Agent": CLAUDE_USAGE_USER_AGENT },
     signal,
   });
+  if (response.status === 429) throw new UsageThrottledError("Claude OAuth usage request failed (HTTP 429)", parseRetryAfterMs(response.headers.get("retry-after")));
   if (!response.ok) throw new Error(`Claude OAuth usage request failed (HTTP ${response.status})`);
   const record = parseClaudeOAuthUsage(await response.json() as ClaudeUsagePayload);
   return { record, snapshot: directSnapshot("claude-oauth", record) };
@@ -348,7 +354,7 @@ export async function consumeClaudeResetCredit(
   const request: ClaudeResetCreditFetcher = fetcher ?? ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
   const readUsage = async (): Promise<ClaudeUsagePayload | null> => {
     try {
-      const response = await request(CLAUDE_USAGE_URL, { method: "GET", headers: claudeOAuthHeaders(token) });
+      const response = await request(CLAUDE_USAGE_WITH_CREDITS_URL, { method: "GET", headers: claudeOAuthHeaders(token) });
       if (!response.ok) return null;
       return await response.json() as ClaudeUsagePayload;
     } catch {

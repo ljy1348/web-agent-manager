@@ -177,7 +177,7 @@ export function usageErrorLabel(code: string | null | undefined): string {
     usage_seeded_persisted_throttled: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
     usage_seeded_headers_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
     usage_seeded_persisted_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
-    usage_endpoint_throttled: "사용량 상세 조회 응답을 기다리는 중입니다",
+    usage_endpoint_throttled: "조회가 잦아 공급자가 잠시 제한했습니다. 마지막 확인값을 유지하고 자동으로 다시 조회합니다",
     usage_refreshing: "사용량 상세 정보를 갱신하는 중입니다",
   };
   return labels[code] ?? code;

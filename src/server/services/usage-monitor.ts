@@ -12,6 +12,7 @@ import type { AgentAccountService } from "./agent-accounts";
 import { disabledProviders } from "./provider-preferences";
 import { TerminalScreen } from "./terminal-screen";
 import { todayResetTime } from "../providers/usage-utils";
+import { UsageThrottledError } from "../providers/usage-collector";
 import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import type { UsageResetNotifier } from "./usage-reset-notifier";
@@ -562,6 +563,9 @@ interface MonitorState {
   // 허용할 시각과 연속 fallback 횟수를 기억한다. 사용자가 누른 수동 새로고침은 이 시각을 우회한다.
   usagePollNotBeforeAt?: number;
   usageFallbackStreak?: number;
+  // 공급자가 요청 제한을 알린 동안은 수동 새로고침도 보내지 않는다(#261).
+  usageThrottledUntil?: number;
+  resetCreditsCheckedAt?: number;
   // keepalive 타이머가 실행될 때 가장 최근 관측이 fresh였는지 확인한다. false면 보존 DB 숫자를
   // 현재값으로 오인해 비용이 드는 턴을 보내지 않는다.
   usageObservationFresh?: boolean;
@@ -743,6 +747,12 @@ const REJECTED_ADOPT_STREAK = 5;
 
 const CLAUDE_USAGE_BACKOFF_BASE_MS = 2 * 60_000;
 const CLAUDE_USAGE_BACKOFF_MAX_MS = 15 * 60_000;
+// 거절 응답이 알려준 대기 시간을 따르되, 비정상적으로 긴 값 때문에 조회가 멈추지 않게 하는 상한(#261).
+const USAGE_RETRY_AFTER_MAX_MS = 60 * 60_000;
+// 거절돼도 마지막 정상 값이 이보다 새로우면 실패로 표시하지 않는다.
+const USAGE_RECENT_SUCCESS_MS = 10 * 60_000;
+// 초기화권까지 확인하는 Claude 조회 간격.
+const CLAUDE_RESET_CREDITS_INTERVAL_MS = 60 * 60_000;
 
 // 사용자 quota와 무관한 /usage 상세 조회 fallback만 자동 폴링 백오프 대상으로 삼는다.
 export function isClaudeUsageFallbackError(errorCode: UsageRecord["error_code"] | undefined): boolean {
@@ -896,6 +906,7 @@ export class UsageMonitor {
       monitor.modelOptions = undefined;
       monitor.failureCount = 0;
       monitor.usagePollNotBeforeAt = undefined;
+      monitor.usageThrottledUntil = undefined;
       monitor.usageFallbackStreak = 0;
       if (monitor.terminal) this.recycleTerminal(monitor);
       this.requestUsage(monitor, true);
@@ -1445,15 +1456,24 @@ export class UsageMonitor {
   private requestUsage(monitor: MonitorState, force = false): void {
     if (monitor.busy) return;
     if (!force && monitor.usagePollNotBeforeAt && Date.now() < monitor.usagePollNotBeforeAt) return;
+    if (force && monitor.usageThrottledUntil && Date.now() < monitor.usageThrottledUntil) {
+      // 직접 새로고침했는데 아무 반응이 없으면 고장으로 보이므로 기다리는 이유를 알린다.
+      this.update(monitor, { monitor_status: "ready", error_code: "usage_endpoint_throttled" });
+      return;
+    }
     if (monitor.terminal && this.recycleTerminalIfAged(monitor)) return;
     monitor.busy = true;
     monitor.commandIndex = 0;
     monitor.collectUsageDetails = false;
     this.update(monitor, { monitor_status: "refreshing", last_checked_at: new Date().toISOString() });
     if (monitor.adapter.collectUsage) {
-      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account) }).then(
+      const includeResetCredits = !monitor.resetCreditsCheckedAt || Date.now() - monitor.resetCreditsCheckedAt >= CLAUDE_RESET_CREDITS_INTERVAL_MS;
+      // 거절돼도 다음 주기에 같은 조회를 되풀이하지 않도록 보내기 전에 기록한다.
+      if (includeResetCredits) monitor.resetCreditsCheckedAt = Date.now();
+      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account), includeResetCredits }).then(
         (collection) => this.finishUsageRecord(monitor, collection.record, collection.snapshot, "direct"),
         (error) => {
+          if (error instanceof UsageThrottledError && this.holdThrottledUsage(monitor, error)) return;
           usageLog.warn("direct_failed_pty_fallback", {
             provider: monitor.adapter.id,
             accountId: monitor.account.id,
@@ -1465,6 +1485,26 @@ export class UsageMonitor {
       return;
     }
     this.beginPtyUsageFallback(monitor);
+  }
+
+  // 요청 제한으로 거절되면 마지막 정상 값을 유지하고 기다린다. CLI 화면 조회도 같은 서버에 묻기 때문에
+  // 바로 대신 실행하면 제한만 길어진다. 보여줄 값이 아직 없을 때만 false를 돌려 기존 폴백을 쓴다(#261).
+  private holdThrottledUsage(monitor: MonitorState, error: UsageThrottledError): boolean {
+    const previous = this.database.prepare("SELECT details_json, last_success_at FROM usage_status WHERE provider = ? AND account_id = ?")
+      .get(monitor.adapter.id, monitor.account.id) as { details_json: string | null; last_success_at: string | null } | undefined;
+    if (!previous?.details_json || !previous.last_success_at) return false;
+    monitor.usageFallbackStreak = (monitor.usageFallbackStreak ?? 0) + 1;
+    const waitMs = Math.max(claudeUsageBackoffMs(monitor.usageFallbackStreak), Math.min(USAGE_RETRY_AFTER_MAX_MS, error.retryAfterMs ?? 0));
+    monitor.usageThrottledUntil = Date.now() + waitMs;
+    monitor.usagePollNotBeforeAt = monitor.usageThrottledUntil;
+    monitor.busy = false;
+    usageLog.warn("direct_throttled", { provider: monitor.adapter.id, accountId: monitor.account.id, waitSeconds: Math.round(waitMs / 1_000), retryAfterMs: error.retryAfterMs });
+    const recent = Date.now() - Date.parse(previous.last_success_at) < USAGE_RECENT_SUCCESS_MS;
+    // 거절된 시각을 '마지막 조회'로 보이면 방금 확인한 값처럼 보이므로 실제 확인 시각으로 되돌린다.
+    this.update(monitor, recent
+      ? { monitor_status: "ready", data_status: "fresh", error_code: null, last_checked_at: previous.last_success_at }
+      : { monitor_status: "ready", data_status: "stale", error_code: "usage_endpoint_throttled" });
+    return true;
   }
 
   // 직접 API/RPC가 실패한 경우에만 기존 slash-command TUI 수집기로 내려간다. Codex의 초기화권
@@ -1571,6 +1611,7 @@ export class UsageMonitor {
       monitor.failureCount = 0;
       monitor.usageFallbackStreak = 0;
       monitor.usagePollNotBeforeAt = undefined;
+      monitor.usageThrottledUntil = undefined;
     }
     // TODO(임시 상세 로그): 리셋 직후 reset_at 표기가 폴링마다 안정화되기 전까지 계속 바뀌는지
     // 추적하기 위한 로그. 리셋 시각이 실제로 몇 번의 폴링만에 고정되는지 확인되면 제거한다.
