@@ -121,6 +121,37 @@ describe("NativeSubagentService", () => {
     expect(service.readDetail(chat, "claude:../../etc/passwd")).toBeNull();
   });
 
+  it("완료 기록이 없는 Claude 백그라운드 작업은 부모가 쉬고 있어도 기록이 답변으로 끝나기 전까지 작업 중이다", () => {
+    const root = makeTempDir("wam-native-claude-background-");
+    const sessionId = "claude-parent-bg";
+    const parentFile = path.join(root, `${sessionId}.jsonl`);
+    fs.writeFileSync(parentFile, "");
+    const subDir = path.join(root, sessionId, "subagents");
+    fs.mkdirSync(subDir, { recursive: true });
+    const file = path.join(subDir, "agent-review1.jsonl");
+    const user = { type: "user", message: { role: "user", content: "리뷰해줘" } };
+    const call = { type: "assistant", message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } };
+    const result = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } };
+    const partial = { type: "assistant", message: { role: "assistant", stop_reason: null, content: [{ type: "text", text: "확인 중" }] } };
+    const answer = { type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "문제 없습니다." }] } };
+    const request = { type: "api-request", id: "r1" };
+    // 기록 내용·부모 상태·기록이 멈춘 시간(분)·완료 기록 여부에 따른 판정을 본다. 부모는 항상 쉬는 중(busy 0)이다.
+    const statusOf = (records: unknown[], idleMinutes: number, chat: Partial<ChatRecord> = {}, finished?: boolean) => {
+      fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join("\n"));
+      fs.writeFileSync(path.join(subDir, "agent-review1.meta.json"), JSON.stringify({ description: "/code-review", requestShape: "background", finished }));
+      const at = new Date(Date.now() - idleMinutes * 60_000);
+      fs.utimesSync(file, at, at);
+      return new NativeSubagentService(createAdapters()).listForChat(makeChat({ provider: "claude", provider_session_id: sessionId, history_file: parentFile, busy: 0, ...chat })).subagents[0].status;
+    };
+
+    for (const records of [[user], [user, call], [user, call, result, request], [user, partial]]) expect(statusOf(records, 5)).toBe("working");
+    expect(statusOf([user, call, result, answer, request], 0)).toBe("completed");
+    expect(statusOf([user, call, result], 0, {}, true)).toBe("completed");
+    // 강제 종료돼 답변 없이 멈춘 기록은 한도가 지나거나 채팅이 꺼지면 작업 중으로 남기지 않는다.
+    expect(statusOf([user, call], 16)).toBe("completed");
+    expect(statusOf([user, call], 0, { status: "stopped" })).toBe("completed");
+  });
+
   it("Codex state_*.sqlite thread_spawn_edges와 경로 밖 rollout_path 차단을 처리한다", () => {
     const root = makeTempDir("wam-native-codex-");
     const codexHome = path.join(root, ".codex");

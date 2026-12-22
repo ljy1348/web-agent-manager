@@ -40,6 +40,9 @@ const CACHE_TTL_MS = 2_500;
 const MAX_BOARD_MESSAGES = 80;
 const MAX_SUBAGENT_MESSAGES = 300;
 const RECENT_WORKING_WINDOW_MS = 2 * 60 * 1000;
+// 끝나지 않은 Claude 기록을 작업 중으로 볼 한도. 명령 하나가 최대 10분까지 기록 없이 돌 수 있어 그보다 길게 둔다.
+const CLAUDE_UNFINISHED_WINDOW_MS = 15 * 60 * 1000;
+const CLAUDE_TAIL_BYTES = 256 * 1024;
 
 function readJsonFile<T>(file: string): T | null {
   try {
@@ -168,6 +171,32 @@ function sortResolved(items: ResolvedNativeSubagent[]): ResolvedNativeSubagent[]
   });
 }
 
+// Claude 기록의 마지막 대화가 도구 호출 없는 답변이면 끝난 것으로 본다. 긴 기록을 매번 다 읽지 않게 끝부분만 본다.
+function claudeTranscriptEnded(file: string): boolean {
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(file, "r");
+    const size = fs.fstatSync(fd).size;
+    const buffer = Buffer.alloc(Math.min(size, CLAUDE_TAIL_BYTES));
+    fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    for (const line of buffer.toString("utf8").split("\n").reverse()) {
+      let record: { type?: string; message?: { stop_reason?: string | null; content?: unknown } };
+      // 잘린 첫 줄과 쓰는 중인 마지막 줄은 파싱되지 않으므로 건너뛴다.
+      try { record = JSON.parse(line) as typeof record; } catch { continue; }
+      if (record?.type === "user") return false;
+      if (record?.type !== "assistant") continue;
+      const content = record.message?.content;
+      const callsTool = Array.isArray(content) && content.some((block) => (block as { type?: string } | null)?.type === "tool_use");
+      return !callsTool && !!record.message?.stop_reason && record.message.stop_reason !== "tool_use";
+    }
+    return false;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
 // Claude Code 네이티브 서브에이전트: <sessionDir>/<sessionId>/subagents/agent-<id>.jsonl (+ .meta.json)
 function collectClaudeSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
   if (!chat.history_file) return [];
@@ -207,7 +236,8 @@ function collectClaudeSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
     let status: NativeSubagentStatus;
     if (meta?.finished === true) status = "completed";
     else if (meta?.finished === false) status = "working";
-    else if (chat.busy === 1 && now - stat.mtimeMs < RECENT_WORKING_WINDOW_MS) status = "working";
+    // 백그라운드 작업은 부모 채팅이 쉬는 동안에도 계속되므로 부모의 busy로 판정하지 않는다(#265).
+    else if ((chat.busy === 1 || chat.status === "running") && now - stat.mtimeMs < CLAUDE_UNFINISHED_WINDOW_MS && !claudeTranscriptEnded(file)) status = "working";
     else status = "completed";
 
     const role = meta?.agentType?.trim() || null;
