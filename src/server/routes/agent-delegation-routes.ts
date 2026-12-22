@@ -145,11 +145,11 @@ export function createAgentDelegationRouter(
     }
   });
 
-  // 사용자가 토론에 의견을 보낸다. 다음 라운드에 참가자 모두에게 전달된다(#253).
-  router.post("/chats/:id/subagents/discussions/:discussionId/messages", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+  // 사용자가 토론에 의견을 보내거나 끝난 토론을 이어간다. 의견은 다음 라운드에 참가자 모두에게 전달된다(#253, #258).
+  router.post("/chats/:id/subagents/discussions/:discussionId/continue", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const id = requireDiscussion(Number(request.params.id), String(request.params.discussionId));
-      response.status(201).json({ discussion: bridge.discussions.addMessage(id, request.body?.content, request.authUser!.id) });
+      response.status(201).json({ discussion: bridge.discussions.continueByUser(id, { message: request.body?.message, untilResolved: request.body?.untilResolved }, request.authUser!.id) });
     } catch (error) {
       next(error);
     }

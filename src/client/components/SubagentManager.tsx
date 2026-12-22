@@ -7,7 +7,7 @@ import { useDialogHistory } from "../lib/dialog-history";
 import { createClientUuid } from "../lib/client-uuid";
 import { MessageBody } from "../lib/attachments";
 import { ApprovalCard } from "./ApprovalCard";
-import { DiscussionView } from "./DiscussionView";
+import { DiscussionView, discussionRounds } from "./DiscussionView";
 
 interface SubagentManagerProps {
   project: Json;
@@ -453,7 +453,7 @@ export function SubagentManager({
       <div className="subagent-item-head">
         <div className="subagent-item-identity">
           <span className="subagent-kind-chip discussion">토론</span>
-          <strong>{participants.length}명 · {item.current_round}/{item.max_rounds}라운드</strong>
+          <strong>{participants.length}명 · {discussionRounds(item)}</strong>
         </div>
         <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
       </div>

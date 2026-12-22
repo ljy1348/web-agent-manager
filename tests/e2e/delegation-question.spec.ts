@@ -24,7 +24,7 @@ async function mockApi(page: Page) {
   const details: Record<string, any> = {
     t1: { ...discussions[0], paused: 0, open_issues: null, can_send: true,
       turns: [turn(1, 0, "done", long("메모리 캐시")), turn(1, 1, "done", "**결론:** 캐시를 두지 않습니다.\n\n조회 자체를 줄이는 편이 안전합니다."), turn(1, 2, "failed", null, null, "30분 안에 답하지 않았습니다."), turn(2, 0, "done", "B의 지적을 **수용**합니다. 무효화 위험이 이득보다 큽니다.\n\n남은 쟁점: 1", 1), turn(2, 1, "pending", null)],
-      messages: [{ id: 1, round: 2, content: "서버가 2코어인 점도 고려해 주세요.", created_at: "2026-12-22T04:01:00.000Z" }] },
+      messages: [{ id: 2, round: 2, author: "agent", content: "캐시 무효화 비용의 근거를 확인해 주세요.", created_at: "2026-12-22T04:01:00.000Z" }, { id: 1, round: 2, author: "user", content: "서버가 2코어인 점도 고려해 주세요.", created_at: "2026-12-22T04:01:00.000Z" }] },
     t2: { ...discussions[1], paused: 0, can_send: true, turns: [turn(1, 0, "done", "전부 보냅니다."), turn(1, 1, "done", "발췌합니다."), turn(2, 0, "done", "유지합니다.\n\n남은 쟁점: 1", 1), turn(2, 1, "done", "유지합니다.\n\n남은 쟁점: 1", 1)], messages: [] },
   };
   const approvals = [{ id: "a1", chat_id: 105, chat_project_id: 1, chat_origin: "delegation", delegation_source_chat_id: 146, provider: "codex", status: "pending", request_type: "permission", request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command: "rg cache src" } }), created_at: "2026-12-22 04:05:00" }];
@@ -32,14 +32,15 @@ async function mockApi(page: Page) {
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
     // 토론 한 건 조회·의견 보내기·멈추기를 실제 서버처럼 상태를 바꿔 가며 돌려준다(#253).
-    const matched = pathname.match(/^\/api\/chats\/146\/subagents\/discussions\/(\w+)(?:\/(messages|pause))?$/);
+    const matched = pathname.match(/^\/api\/chats\/146\/subagents\/discussions\/(\w+)(?:\/(continue|pause))?$/);
     if (matched) {
       const detail = details[matched[1]!]!;
-      const payload = route.request().method() === "POST" ? route.request().postDataJSON() as { content?: string; paused?: boolean } : {};
-      if (matched[2] === "messages") {
-        if (payload.content === "실패") return route.fulfill({ status: 400, json: { error: "서버가 바쁩니다." } });
-        detail.messages.push({ id: 100 + detail.messages.length, round: null, content: payload.content!, created_at: "2026-12-22T04:06:00.000Z" });
-        Object.assign(detail, { status: "running", paused: 0 });
+      const payload = route.request().method() === "POST" ? route.request().postDataJSON() as { message?: string; untilResolved?: boolean; paused?: boolean } : {};
+      if (matched[2] === "continue") {
+        if (payload.message === "실패") return route.fulfill({ status: 400, json: { error: "서버가 바쁩니다." } });
+        if (payload.message) detail.messages.push({ id: 100 + detail.messages.length, round: null, author: "user", content: payload.message, created_at: "2026-12-22T04:06:00.000Z" });
+        if (payload.untilResolved !== undefined) detail.until_resolved = payload.untilResolved ? 1 : 0;
+        Object.assign(detail, { status: "running", paused: payload.message ? 0 : detail.paused });
       }
       if (matched[2] === "pause") detail.paused = payload.paused ? 1 : 0;
       return route.fulfill({ json: { discussion: detail } });
@@ -123,9 +124,10 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await manager.getByRole("button", { name: "토론 보기" }).first().click();
     const body = manager.locator(".discussion-body");
     await expect(body.locator(".discussion-round")).toHaveText(["1라운드 · 독립 의견", "2라운드 · 검토와 반박"]);
-    await expect(body.locator(".discussion-speech")).toHaveCount(7);
+    await expect(body.locator(".discussion-speech")).toHaveCount(8);
     // 전달된 사용자 의견은 그 라운드의 답변보다 앞에 보인다.
-    await expect(body.locator(".discussion-speech").nth(4)).toContainText("서버가 2코어인 점도 고려해 주세요.");
+    await expect(body.locator(".discussion-speech").nth(4)).toContainText("사회자 AI");
+    await expect(body.locator(".discussion-speech").nth(5)).toContainText("서버가 2코어인 점도 고려해 주세요.");
     // 권한 요청에 막힌 참가자는 이 화면에서 바로 결정할 수 있다.
     await expect(body.locator(".discussion-speech").last()).toContainText("rg cache src");
     await expect(body.locator(".discussion-speech").last().getByRole("button", { name: "1회 허용" })).toBeVisible();
@@ -160,7 +162,19 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await manager.getByRole("button", { name: "목록" }).click();
     await manager.getByRole("button", { name: "토론 보기" }).nth(1).click();
     await expect(body.locator(".discussion-round.end")).toContainText("쟁점 1개 남음");
-    await expect(manager.getByText("보내면 한 라운드 더 토론합니다.")).toBeVisible();
+    // #258: 쟁점이 남은 토론은 의견 없이도 이어가고, 쟁점이 없을 때까지로 바꿀 수 있다.
+    await expect(manager.getByText("의견 없이도 이어갈 수 있습니다. 최대 5라운드 더 토론합니다.")).toBeVisible();
+    await manager.getByRole("checkbox", { name: "쟁점이 없을 때까지" }).check();
+    await expect(manager.getByText("의견 없이도 이어갈 수 있습니다. 쟁점이 없을 때까지 토론합니다.")).toBeVisible();
+    await page.screenshot({ path: `artifacts/ui-258-discussion-continue-${name}.png` });
+    const composer = (await manager.locator(".discussion-composer").boundingBox())!;
+    expect(composer.y + composer.height).toBeLessThanOrEqual(viewport.height - (name === "mobile" ? 58 : 0));
+    await manager.getByRole("button", { name: "이어하기" }).click();
+    await expect(manager.locator(".subagent-detail-title")).toContainText("2라운드 · 쟁점 없을 때까지");
+    await expect(manager.getByRole("button", { name: "보내기" })).toBeDisabled();
+    // 진행 중에도 바로 끌 수 있다.
+    await manager.getByRole("checkbox", { name: "쟁점이 없을 때까지" }).uncheck();
+    await expect(manager.locator(".subagent-detail-title")).toContainText("2/2라운드");
   });
 }
 

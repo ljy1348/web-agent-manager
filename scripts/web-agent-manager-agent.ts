@@ -210,8 +210,24 @@ const TOOL_DEFINITIONS = [
           },
         },
         maxRounds: { type: "integer", minimum: 2, maximum: 5, description: "기본 5. 남은 쟁점이 없으면 일찍 끝납니다. 사용자가 라운드 수를 말했을 때만 줄이세요." },
+        untilResolved: { type: "boolean", description: "true면 라운드 수와 관계없이 남은 쟁점이 없을 때까지 진행합니다(안전 상한 30라운드). 사용량이 많이 들 수 있어 사용자가 원할 때만 켭니다." },
       },
       required: ["topic", "participants"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_continue_discussion",
+    description: "끝난 토론을 같은 참가자와 앞선 대화 그대로 이어서 진행합니다. 기본 5라운드를 더하고, 끝나면 새 결과가 현재 채팅에 옵니다. 진행 중인 토론에는 의견을 보태거나 조건을 바꿉니다. 호출 뒤에는 기다리지 말고 턴을 마칩니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        discussionId: { type: "string", description: "생략하면 현재 채팅의 가장 최근 토론." },
+        sourceChatId: { type: "integer", description: "토론을 시작한 현재 채팅 번호." },
+        message: { type: "string", minLength: 1, maxLength: 20000, description: "참가자 모두에게 전달할 추가 질문·새 근거. 이미 합의한 토론을 이어갈 때는 반드시 적습니다. 사용자의 말을 전할 때는 사용자의 말임을 밝힙니다." },
+        rounds: { type: "integer", minimum: 1, maximum: 5, description: "추가 라운드. 기본 5. 남은 쟁점이 없으면 일찍 끝납니다." },
+        untilResolved: { type: "boolean", description: "true면 남은 쟁점이 없을 때까지 진행합니다(안전 상한 30라운드). 사용자가 원할 때만 켭니다." },
+      },
       additionalProperties: false,
     },
   },
@@ -249,6 +265,7 @@ const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_ask_parent: "delegation.ask",
   web_agent_manager_answer_question: "delegation.answer",
   web_agent_manager_start_discussion: "discussion.start",
+  web_agent_manager_continue_discussion: "discussion.continue",
   web_agent_manager_discussion_status: "discussion.status",
   web_agent_manager_cancel_discussion: "discussion.cancel",
 };

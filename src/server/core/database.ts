@@ -583,6 +583,7 @@ CREATE TABLE IF NOT EXISTS discussions (
   end_reason TEXT,
   reported_at TEXT,
   paused INTEGER NOT NULL DEFAULT 0,
+  until_resolved INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL,
   completed_at TEXT
 );
@@ -611,11 +612,12 @@ CREATE TABLE IF NOT EXISTS discussion_turns (
   PRIMARY KEY (discussion_id, round, seat)
 );
 
--- 사용자가 토론에 직접 보낸 의견(#253). round는 참가자에게 전달한 라운드이고, 아직 전달하지 않았으면 NULL이다.
+-- 사용자(user)나 원래 채팅의 에이전트(agent, #258)가 토론에 보낸 의견(#253). round는 참가자에게 전달한 라운드이고, 아직 전달하지 않았으면 NULL이다.
 CREATE TABLE IF NOT EXISTS discussion_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   discussion_id TEXT NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
   round INTEGER,
+  author TEXT NOT NULL DEFAULT 'user' CHECK(author IN ('user', 'agent')),
   content TEXT NOT NULL,
   created_at TEXT NOT NULL
 );
@@ -2012,6 +2014,14 @@ function migrateAgentAccounts(database: AppDatabase): void {
   const discussionColumns = database.prepare("PRAGMA table_info(discussions)").all() as Array<{ name: string }>;
   if (!discussionColumns.some((column) => column.name === "paused")) {
     database.exec("ALTER TABLE discussions ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
+  }
+  // 쟁점이 없을 때까지 이어가는 옵션과 의견을 보낸 주체를 추가한다(#258).
+  if (!discussionColumns.some((column) => column.name === "until_resolved")) {
+    database.exec("ALTER TABLE discussions ADD COLUMN until_resolved INTEGER NOT NULL DEFAULT 0");
+  }
+  const discussionMessageColumns = database.prepare("PRAGMA table_info(discussion_messages)").all() as Array<{ name: string }>;
+  if (!discussionMessageColumns.some((column) => column.name === "author")) {
+    database.exec("ALTER TABLE discussion_messages ADD COLUMN author TEXT NOT NULL DEFAULT 'user' CHECK(author IN ('user', 'agent'))");
   }
   const promptQueueColumns = database.prepare("PRAGMA table_info(chat_prompt_queue)").all() as Array<{ name: string }>;
   if (!promptQueueColumns.some((column) => column.name === "idempotency_key")) {

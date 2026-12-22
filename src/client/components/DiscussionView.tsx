@@ -31,9 +31,17 @@ function Speech({ className, head, content }: { className: string; head: React.R
   </article>;
 }
 
+// 진행한 라운드를 보여준다. 쟁점이 없을 때까지 진행하는 토론은 전체 라운드 수가 의미 없어 뺀다(#258).
+export function discussionRounds(discussion: Json): string {
+  return discussion.until_resolved ? `${discussion.current_round}라운드 · 쟁점 없을 때까지` : `${discussion.current_round}/${discussion.max_rounds}라운드`;
+}
+
 // 토론 상태에 따라 보낸 의견이 언제 전달되는지 알려 준다.
-function composerHint(discussion: Json): string {
-  if (discussion.status !== "running") return "보내면 한 라운드 더 토론합니다.";
+function composerHint(discussion: Json, untilResolved: boolean): string {
+  if (discussion.status !== "running") {
+    const length = untilResolved ? "쟁점이 없을 때까지" : "최대 5라운드 더";
+    return discussion.end_reason === "converged" ? `더 검토할 내용을 보내면 ${length} 토론합니다.` : `의견 없이도 이어갈 수 있습니다. ${length} 토론합니다.`;
+  }
   if (discussion.paused) return "멈춰 있습니다. 보내면 이 의견을 전달하고 이어갑니다.";
   return "이번 라운드가 끝나면 모두에게 전달합니다.";
 }
@@ -43,6 +51,8 @@ export function DiscussionView({ chatId, discussionId, activity, approvals, deci
   const base = `/chats/${chatId}/subagents/discussions/${encodeURIComponent(discussionId)}`;
   const [discussion, setDiscussion] = useState<Json | null>(null);
   const [draft, setDraft] = useState("");
+  // 끝난 토론을 이어갈 때 쓸 선택. 진행 중에는 서버에 저장된 값을 그대로 보여준다.
+  const [resumeUntilResolved, setResumeUntilResolved] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const body = useRef<HTMLDivElement>(null);
@@ -86,10 +96,17 @@ export function DiscussionView({ chatId, discussionId, activity, approvals, deci
   }
 
   async function send(): Promise<void> {
-    const content = draft.trim();
-    if (!content) return;
+    const message = draft.trim();
+    if (!message && !canContinueEmpty) return;
     following.current = true;
-    if (await post("messages", { content })) setDraft("");
+    if (await post("continue", { ...(message ? { message } : {}), ...(running ? {} : { untilResolved: resumeUntilResolved }) })) setDraft("");
+  }
+
+  // 선택을 바꾸면 바로 보여주고, 서버가 거부하면 되돌린다. 끝난 토론에서는 이어갈 때 함께 보낸다.
+  async function changeUntilResolved(checked: boolean): Promise<void> {
+    if (!running) return setResumeUntilResolved(checked);
+    setDiscussion((current) => current && { ...current, until_resolved: checked ? 1 : 0 });
+    if (!await post("continue", { untilResolved: checked })) setDiscussion((current) => current && { ...current, until_resolved: checked ? 0 : 1 });
   }
 
   const state = discussion ? activity(discussion) : null;
@@ -99,15 +116,18 @@ export function DiscussionView({ chatId, discussionId, activity, approvals, deci
   const rounds = [...new Set(turns.map((turn) => Number(turn.round)))];
   const waiting = messages.filter((message) => message.round == null);
   const running = discussion?.status === "running";
+  const untilResolved = running ? Boolean(discussion?.until_resolved) : resumeUntilResolved;
+  // 쟁점이 남은 채 끝난 토론은 의견을 쓰지 않아도 이어갈 수 있다. 합의한 토론은 새로 검토할 내용이 있어야 한다.
+  const canContinueEmpty = Boolean(discussion?.can_send) && !running && discussion?.end_reason !== "converged";
 
-  // 사용자 의견을 참가자 의견과 같은 흐름 안에 보여준다.
-  const renderMessage = (message: Json, note: string): React.ReactElement => <Speech key={`message-${message.id}`} className="user" content={message.content} head={<><strong>나</strong><span>{note}</span></>} />;
+  // 사용자와 사회자(원래 채팅의 AI) 의견을 참가자 의견과 같은 흐름 안에 보여준다.
+  const renderMessage = (message: Json, note: string): React.ReactElement => <Speech key={`message-${message.id}`} className={message.author === "agent" ? "moderator" : "user"} content={message.content} head={<><strong>{message.author === "agent" ? "사회자 AI" : "나"}</strong><span>{note}</span></>} />;
 
   return <div className="subagent-detail discussion-view">
     <div className="subagent-detail-bar">
       <button type="button" onClick={onBack}><ArrowLeft size={15} aria-hidden="true" />목록</button>
       <div className="subagent-detail-title">
-        <strong>토론{discussion ? ` · ${discussion.current_round}/${discussion.max_rounds}라운드` : ""}</strong>
+        <strong>토론{discussion ? ` · ${discussionRounds(discussion)}` : ""}</strong>
         <span>{participants.map((item) => `${item.name} ${item.provider}`).join(" · ")}</span>
       </div>
       <div className="subagent-detail-actions">
@@ -154,8 +174,11 @@ export function DiscussionView({ chatId, discussionId, activity, approvals, deci
           event.preventDefault();
           void send();
         }} />
-        <button type="submit" className="primary" disabled={busy || !draft.trim()}><Send size={15} aria-hidden="true" />보내기</button>
-        <small>{composerHint(discussion)}</small>
+        <button type="submit" className="primary" disabled={busy || (!draft.trim() && !canContinueEmpty)}>{canContinueEmpty && !draft.trim() ? <><Play size={15} aria-hidden="true" />이어하기</> : <><Send size={15} aria-hidden="true" />보내기</>}</button>
+        <label className="discussion-until">
+          <input type="checkbox" checked={untilResolved} disabled={busy} onChange={(event) => void changeUntilResolved(event.target.checked)} />쟁점이 없을 때까지
+        </label>
+        <small>{composerHint(discussion, untilResolved)}</small>
       </form>
       : <p className="discussion-closed">이 토론은 더 이어갈 수 없습니다. 채팅에서 새 토론을 요청하세요.</p>)}
   </div>;

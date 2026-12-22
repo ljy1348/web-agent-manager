@@ -210,7 +210,7 @@ describe("MCP 도구 읽기 전용 표시", () => {
     expect(readOnly).toEqual([
       "delegation_status", "discussion_status", "get_context", "list_chats", "list_models", "list_projects", "wait_delegation",
     ]);
-    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion"]);
+    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion"]);
   });
 });
 
@@ -246,6 +246,7 @@ describe("MCP 질문·토론 도구 연결", () => {
       web_agent_manager_ask_parent: "delegation.ask",
       web_agent_manager_answer_question: "delegation.answer",
       web_agent_manager_start_discussion: "discussion.start",
+      web_agent_manager_continue_discussion: "discussion.continue",
       web_agent_manager_discussion_status: "discussion.status",
       web_agent_manager_cancel_discussion: "discussion.cancel",
     };

@@ -264,6 +264,7 @@ export class AgentBridge {
       case "delegation.ask": return this.questions.ask(params);
       case "delegation.answer": return this.questions.answer(params);
       case "discussion.start": return this.discussions.start(params);
+      case "discussion.continue": return this.discussions.continueByAgent(params);
       case "discussion.status": return this.discussions.status(params);
       case "discussion.cancel": return this.discussions.cancel(params);
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);

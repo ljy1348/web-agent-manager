@@ -71,7 +71,7 @@ describe("서브 에이전트 관리 API", () => {
       request.authUser = { id: 1, username: "admin", role: "admin" };
       next();
     });
-    const discussions = { read: vi.fn((id: string) => ({ id })), addMessage: vi.fn((id: string) => ({ id })), setPaused: vi.fn((id: string) => ({ id })) };
+    const discussions = { read: vi.fn((id: string) => ({ id })), continueByUser: vi.fn((id: string) => ({ id })), setPaused: vi.fn((id: string) => ({ id })) };
     app.use(createAgentDelegationRouter(database, { execute: vi.fn(), discussions } as never));
     app.use(((error, _request, response, _next) => { response.status(400).json({ error: String(error.message) }); }) as express.ErrorRequestHandler);
     const server = app.listen(0, "127.0.0.1");
@@ -83,10 +83,10 @@ describe("서브 에이전트 관리 API", () => {
     const other = "33333333-3333-4333-8333-333333333333";
     expect(await (await fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${running}`)).json()).toEqual({ discussion: { id: running } });
     expect((await fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${other}`)).status).toBe(400);
-    expect((await post(running, "messages", { content: "의견" })).status).toBe(201);
+    expect((await post(running, "continue", { message: "의견", untilResolved: true, rounds: 99 })).status).toBe(201);
     expect((await post(running, "pause", { paused: true })).status).toBe(200);
-    expect((await post(other, "messages", { content: "의견" })).status).toBe(400);
-    expect(discussions.addMessage.mock.calls).toEqual([[running, "의견", 1]]);
+    expect((await post(other, "continue", { message: "의견" })).status).toBe(400);
+    expect(discussions.continueByUser.mock.calls).toEqual([[running, { message: "의견", untilResolved: true }, 1]]);
     expect(discussions.setPaused.mock.calls).toEqual([[running, true, 1]]);
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
 
