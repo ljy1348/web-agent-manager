@@ -52,11 +52,17 @@ export function windowsExtraBinDirs(
     path.win32.join(localAppData, "agy", "bin"),
     path.win32.join(homeDir, ".local", "bin"),
     path.win32.join(homeDir, ".grok", "bin"),
+    // Codex 설치 프로그램이 쓰는 위치와 npm 전역 설치 위치(#122).
+    path.win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+    path.win32.join(env.APPDATA || path.win32.join(homeDir, "AppData", "Roaming"), "npm"),
   ];
 }
 
 // PATH의 실행 파일을 셸 없이 찾아 공급자 CLI 설치 여부를 판정한다.
 export function findExecutable(command: string): string | null {
+  // Codex 앱과 같은 환경변수로 실행 파일을 직접 지정할 수 있다(#122).
+  const configured = command === "codex" ? process.env.CODEX_CLI_PATH?.trim() : "";
+  if (configured && fs.existsSync(configured)) return configured;
   const directories = [
     ...(process.env.PATH || "").split(path.delimiter).filter(Boolean),
     ...windowsExtraBinDirs(),

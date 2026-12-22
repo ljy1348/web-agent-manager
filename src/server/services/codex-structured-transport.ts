@@ -66,6 +66,21 @@ export function codexModelId(display: string | null | undefined): string | null 
   return display?.trim().split(/\s+/)[0] || null;
 }
 
+// 응답 실패 사유를 화면 문구로 바꾼다. 서버가 JSON 본문을 그대로 주면 message만 꺼내고, 이 PC의 CLI가 모르는 모델이면
+// 할 일을 알려 준다. 앱에서 쓰던 최신 모델을 오래된 CLI로 이어 갈 때 생긴다(#122).
+export function describeCodexTurnFailure(reason: string | undefined): string {
+  if (!reason) return "Codex 응답 실패: 원인을 알 수 없습니다. Codex 로그인과 네트워크를 확인하세요.";
+  let message = reason;
+  try {
+    const body = JSON.parse(reason) as { error?: { message?: unknown }; message?: unknown };
+    const inner = body.error?.message ?? body.message;
+    if (typeof inner === "string" && inner) message = inner;
+  } catch { /* JSON이 아니면 원문을 그대로 쓴다. */ }
+  const model = /['"`]([^'"`]+)['"`] model is not supported/i.exec(message)?.[1];
+  if (!model) return `Codex 응답 실패: ${message}`;
+  return `이 컴퓨터의 Codex CLI에서 ${model} 모델을 쓸 수 없습니다. Codex CLI를 최신 버전으로 업데이트하고 WAM을 다시 시작하거나, 위에서 다른 모델을 골라 '모델 적용'을 누른 뒤 다시 보내세요. (${message})`;
+}
+
 const CODEX_APP_SERVER_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
 
 // chats.model 표시값("gpt-5.6-sol high", "gpt-5.6-sol extra-high" 등)에서 Codex app-server용 effort 값을 꺼낸다.
@@ -444,7 +459,7 @@ export class CodexStructuredTransportService {
       this.callbacks.onHistorySignal();
       // 터미널이 없는 app-server 채팅은 실패 사유를 채팅 오류로 보여주고, 다음 턴이 성공하면 지운다(#143).
       const reason = event.type === "turn.failed" ? this.sessions.get(event.chatId)?.adapter.takeTurnError(event.chatId) : undefined;
-      const failure = event.type === "turn.failed" ? `Codex 응답 실패: ${reason || "원인을 알 수 없습니다. Codex 로그인과 네트워크를 확인하세요."}` : null;
+      const failure = event.type === "turn.failed" ? describeCodexTurnFailure(reason) : null;
       const previous = this.database.prepare("SELECT last_error AS error FROM chats WHERE id=?").get(event.chatId) as { error: string | null } | undefined;
       if (failure || previous?.error) this.callbacks.onStatus(event.chatId, "running", failure);
     }

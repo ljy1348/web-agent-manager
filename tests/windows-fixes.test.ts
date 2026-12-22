@@ -60,6 +60,8 @@ describe("Windows 실행·경로·가져오기 수정 회귀 테스트", () => {
     expect(dirs).toContain("C:\\Users\\Alice\\AppData\\Local\\agy\\bin");
     expect(dirs).toContain("C:\\Users\\Alice\\.local\\bin");
     expect(dirs).toContain("C:\\Users\\Alice\\.grok\\bin");
+    expect(dirs).toContain("C:\\Users\\Alice\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin");
+    expect(dirs).toContain("C:\\Users\\Alice\\AppData\\Roaming\\npm");
   });
 
   it("bridgeCommand는 공백이 들어간 Node·tsx 경로도 따옴표로 안전하게 감싼다", () => {

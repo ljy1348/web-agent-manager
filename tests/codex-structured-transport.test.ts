@@ -8,6 +8,7 @@ import { AgentAccountService } from "../src/server/services/agent-accounts";
 import {
   CodexStructuredPreDeliveryError,
   codexModelId,
+  describeCodexTurnFailure,
   CodexStructuredTransportService,
   type CodexStructuredTransportCallbacks,
 } from "../src/server/services/codex-structured-transport";
@@ -154,6 +155,14 @@ describe("앱 서버 전용 전송 경로 (Windows 실측: Codex 앱 채팅 전�
 });
 
 describe("app-server 턴 실패 안내 (#143)", () => {
+  it("CLI가 모르는 모델이면 JSON 원문 대신 할 일을 알려 준다 (#122)", () => {
+    const raw = JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account." } });
+    expect(describeCodexTurnFailure(raw)).toMatch(/gpt-6\.2-sol 모델을 쓸 수 없습니다.*업데이트.*모델 적용/);
+    expect(describeCodexTurnFailure(raw)).not.toContain("{");
+    expect(describeCodexTurnFailure(JSON.stringify({ error: { message: "quota" } }))).toBe("Codex 응답 실패: quota");
+    expect(describeCodexTurnFailure(undefined)).toContain("원인을 알 수 없습니다");
+  });
+
   it("실패한 턴의 사유를 채팅 오류로 남기고 다음 턴이 성공하면 지운다", async () => {
     const input = fixture(); const fake = appServerHarness(); const chatId = input.chat("fails", "stopped");
     const only = service(input, fake.connector, { appServerOnly: true });

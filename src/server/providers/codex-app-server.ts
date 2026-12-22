@@ -73,6 +73,14 @@ export function codexAppServerClientVersion(rootDir = process.cwd()): string {
   return value;
 }
 
+// 실행 파일이 없을 때의 "spawn codex ENOENT"를 사용자가 해결할 수 있는 안내로 바꾼다(#122).
+function describeSpawnError(error: unknown): Error {
+  if ((error as { code?: unknown } | null)?.code === "ENOENT") {
+    return new Error("이 컴퓨터에서 codex 명령을 찾지 못했습니다. Codex 앱과 별도로 Codex CLI를 설치하거나 CODEX_CLI_PATH에 codex 실행 파일 경로를 지정한 뒤 WAM을 다시 시작하세요.");
+  }
+  return error instanceof Error ? error : new Error(String(error));
+}
+
 // Windows에서는 codex.cmd·codex.exe를 찾아 실행하고, 스크립트형이면 cmd.exe로 감싼다(#143).
 function defaultSpawn(environment: Record<string, string>): CodexAppServerProcess {
   const resolved = resolveCommand(process.platform === "win32" ? findExecutable("codex") ?? "codex" : "codex", ["app-server"]);
@@ -99,7 +107,7 @@ export class CodexAppServerClient {
     this.timeoutMs = options.requestTimeoutMs ?? 5_000;
     this.process = (options.spawnProcess ?? defaultSpawn)(options.environment ?? {});
     this.process.stdout.on("data", (chunk: Buffer | string) => this.consume(chunk.toString()));
-    this.process.once("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
+    this.process.once("error", (error) => this.failAll(describeSpawnError(error)));
     this.process.once("exit", (code, signal) => this.failAll(new Error(`Codex app-server가 종료되었습니다. code=${code ?? "null"}, signal=${signal ?? "null"}`)));
     this.process.stdin.once("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
   }

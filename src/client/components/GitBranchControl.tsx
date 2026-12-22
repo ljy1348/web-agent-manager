@@ -44,6 +44,8 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
       setMode(data.mode || "shared");
       setError("");
     } catch (loadError: any) {
+      // Git 저장소가 아닌 폴더(프로젝트 없는 대화 등)는 오류가 아니므로 위젯을 숨긴다(#122).
+      if (/not a git repository/i.test(loadError?.message || "")) { setError(""); return; }
       setError(loadError?.message || "Git 작업공간을 조회하지 못했습니다.");
     }
   }

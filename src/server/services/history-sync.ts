@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
+import type { Provider } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
@@ -140,6 +141,33 @@ function isAllowedProject(cwd: string, allowedRoots: string[]): boolean {
   });
 }
 
+// 두 경로가 같은 폴더인지 본다. Windows는 대소문자를 구분하지 않는다.
+function samePath(left: string, right: string): boolean {
+  return process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+// 기록 파일에서 대화를 시작한 작업 폴더(처음 나오는 cwd)를 읽는다. 첫 줄에 긴 지침이 들어갈 수 있어 앞 1MB까지 본다.
+function firstHistoryCwd(file: string): string | null {
+  let fd: number | null = null;
+  try {
+    fd = fs.openSync(file, "r");
+    const head = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 1024 * 1024));
+    fs.readSync(fd, head, 0, head.length, 0);
+    for (const line of head.toString("utf8").split("\n")) {
+      try {
+        const record = JSON.parse(line) as { cwd?: unknown; payload?: { cwd?: unknown } };
+        const cwd = record.cwd ?? record.payload?.cwd;
+        if (typeof cwd === "string" && cwd) return stripWindowsVerbatimPrefix(cwd);
+      } catch { /* 빈 줄이나 잘린 마지막 줄은 건너뛴다. */ }
+    }
+    return null;
+  } catch {
+    return null;
+  } finally {
+    if (fd !== null) fs.closeSync(fd);
+  }
+}
+
 // 공급자 전역 세션 기록을 프로젝트·채팅 테이블에 동기화한다.
 // 메시지 본문은 DB에 미러링하지 않고 항상 JSONL을 신뢰 가능한 단일 소스로 그때그때 읽는다(history-cache 참고).
 export class HistorySynchronizer {
@@ -176,6 +204,7 @@ export class HistorySynchronizer {
   // 초기 전체 스캔 뒤 활성 채팅은 빠르게, 새 외부 세션 발견은 느리게 나눠 동기화한다. 예전에는 2초마다
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
   start(activeIntervalMs = 2_000, discoveryIntervalMs = 30_000): void {
+    this.releaseAbsorbedChats();
     mergeProjectlessProjects(this.database, this.config);
     try {
       // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#262).
@@ -338,23 +367,55 @@ export class HistorySynchronizer {
     this.realtime.broadcast("history_updated", { chatId: chat.id });
   }
 
+  // 자동 등록된 프로젝트가 홈 폴더이거나 홈을 포함하는 상위 폴더인지 본다. 이런 프로젝트는 관계없는 폴더를 모두 흡수한다.
+  private coversHome(project: { source: string; path: string }): boolean {
+    const home = this.config.homeDir && fs.existsSync(this.config.homeDir) ? canonicalPath(this.config.homeDir) : "";
+    return project.source === "discovered" && Boolean(home) && isInsideRoot(home, project.path);
+  }
+
+  // 예전 버전이 홈 폴더 프로젝트에 묶은 채팅을 원래 폴더의 프로젝트로 옮긴다(#122). 그대로 두면 이어서 작업할 때 홈에서 실행된다.
+  // 기록의 마지막 cwd는 작업 중 cd로 바뀌므로 대화를 시작한 첫 cwd만 믿는다.
+  private releaseAbsorbedChats(): void {
+    const projects = (this.database.prepare("SELECT id, path, source FROM projects WHERE projectless = 0").all() as Array<{ id: number; path: string; source: string }>)
+      .filter((project) => this.coversHome(project));
+    for (const project of projects) {
+      const chats = this.database.prepare(`
+        SELECT id, provider, provider_session_id AS sessionId, history_file AS historyFile FROM chats
+        WHERE project_id = ? AND history_file IS NOT NULL AND worktree_path IS NULL AND status IN ('stopped', 'error')
+      `).all(project.id) as Array<{ id: number; provider: Provider; sessionId: string; historyFile: string }>;
+      for (const chat of chats) {
+        const cwd = firstHistoryCwd(chat.historyFile);
+        if (!cwd || !isAllowedProject(cwd, this.config.allowedRoots)) continue;
+        const actual = canonicalPath(cwd);
+        if (samePath(actual, project.path)) continue;
+        this.database.transaction(() => {
+          const projectless = this.projectlessTarget({ provider: chat.provider, historyFile: chat.historyFile }, actual);
+          const registered = this.registeredProject(actual);
+          // 사용자가 정리한 프로젝트로 옮기면 채팅이 목록에서 사라지므로 그대로 둔다.
+          if (registered && !registered.active) return;
+          const target = projectless?.project ?? registered ?? this.discoverProject(actual);
+          if (target.id === project.id) return;
+          this.database.prepare("UPDATE chats SET project_id = ?, worktree_path = ? WHERE id = ?").run(target.id, projectless?.workspace ?? null, chat.id);
+        })();
+      }
+    }
+  }
+
+  // 경로가 정확히 같은 등록 프로젝트를 찾는다. Windows는 대소문자를 구분하지 않는다.
+  private registeredProject(normalizedPath: string): { id: number; active: number } | undefined {
+    return process.platform === "win32"
+      ? this.database.prepare("SELECT id, active FROM projects WHERE lower(path) = lower(?)").get(normalizedPath) as { id: number; active: number } | undefined
+      : this.database.prepare("SELECT id, active FROM projects WHERE path = ?").get(normalizedPath) as { id: number; active: number } | undefined;
+  }
+
   // 아직 등록되지 않은 경로의 프로젝트를 정한다. 이미 등록된 프로젝트의 하위 경로면 새로 만들지 않고
   // 가장 가까운 상위 프로젝트에 귀속시킨다 — 실험 worktree·평가 작업공간·artifacts 같은 작업 부산물이
   // 실행마다 별도 프로젝트로 등록돼 목록을 오염시켰다(2026-08-14, discovered 34건).
-  // 홈 폴더에서 한 번 실행해 자동 등록된 프로젝트는 상위로 치지 않는다. 홈 아래의 다른 프로젝트를 모두 흡수한다(#260).
+  // 홈 폴더에서 한 번 실행해 자동 등록된 프로젝트는 상위로 치지 않는다. 홈 아래의 다른 프로젝트를 모두 흡수한다(#104). 홈을 포함하는 드라이브 루트 등도 같다(#122).
   private discoverProject(normalizedPath: string): { id: number } {
-    const home = this.config.homeDir && fs.existsSync(this.config.homeDir) ? canonicalPath(this.config.homeDir) : "";
-    const ancestor = process.platform === "win32"
-      ? this.database.prepare(`
-        SELECT id FROM projects WHERE lower(substr(?, 1, length(path) + 1)) = lower(path || ?)
-          AND NOT (source = 'discovered' AND lower(path) = lower(?))
-        ORDER BY length(path) DESC LIMIT 1
-      `).get(normalizedPath, path.sep, home) as { id: number } | undefined
-      : this.database.prepare(`
-        SELECT id FROM projects WHERE substr(?, 1, length(path) + 1) = path || ?
-          AND NOT (source = 'discovered' AND path = ?)
-        ORDER BY length(path) DESC LIMIT 1
-      `).get(normalizedPath, path.sep, home) as { id: number } | undefined;
+    // Windows는 대소문자를 구분하지 않으므로 경로 비교는 isInsideRoot에 맡긴다.
+    const ancestor = (this.database.prepare("SELECT id, path, source FROM projects ORDER BY length(path) DESC").all() as Array<{ id: number; path: string; source: string }>)
+      .find((project) => isInsideRoot(normalizedPath, project.path) && !this.coversHome(project));
     if (ancestor) return ancestor;
     this.database.prepare(`
       INSERT INTO projects(name, path, source, updated_at)
@@ -365,7 +426,7 @@ export class HistorySynchronizer {
   }
 
   // 프로젝트 없는 대화면 모을 프로젝트와 실행 폴더를 돌려준다. 사용자가 직접 등록한 프로젝트 안이면 그 프로젝트가 우선이다.
-  private projectlessTarget(session: HistorySession, normalizedPath: string): { project: { id: number }; workspace: string } | null {
+  private projectlessTarget(session: Pick<HistorySession, "provider" | "historyFile">, normalizedPath: string): { project: { id: number }; workspace: string } | null {
     const managed = managedProjectlessWorkspace(this.database, normalizedPath);
     if (managed) return { project: projectlessProject(this.database, this.config), workspace: managed };
     const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile);
@@ -390,9 +451,7 @@ export class HistorySynchronizer {
       // 이 확인이 없으면 프로젝트가 한 번 잘못 바뀐 채팅이 자기 자신을 worktree 소유자로 찾아(자기 worktree_path가
       // 새 프로젝트 경로와 달라 위 `<> p.path` 방어를 통과한다) 잘못된 project_id를 매 동기화마다 재확인하며
       // 영구 고착됐다(실사용 보고, 2026-08-14 채팅 #257).
-      const registeredProject = process.platform === "win32"
-        ? this.database.prepare("SELECT id, active FROM projects WHERE lower(path) = lower(?)").get(normalizedPath) as { id: number; active: number } | undefined
-        : this.database.prepare("SELECT id, active FROM projects WHERE path = ?").get(normalizedPath) as { id: number; active: number } | undefined;
+      const registeredProject = this.registeredProject(normalizedPath);
       const worktreeOwner = registeredProject ? undefined : this.database.prepare(`
         SELECT c.id, c.project_id AS projectId FROM chats c JOIN projects p ON p.id = c.project_id
         WHERE c.worktree_path = ? AND c.provider = ? AND c.worktree_path <> p.path

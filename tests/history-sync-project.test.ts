@@ -179,6 +179,46 @@ describe("프로젝트 없는 데스크톱 앱 대화 (#260)", () => {
     expect(database.prepare("SELECT name FROM projects ORDER BY name").all()).toEqual([{ name: "home" }, { name: "shop" }]);
   });
 
+  it("홈을 포함하는 상위 폴더에서 대화했어도 다른 폴더를 흡수하지 않는다 (#122)", () => {
+    const { config, historyRoot, folder, database, sync } = setup();
+    writeSession(historyRoot, "a-root", path.dirname(config.homeDir), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    writeSession(historyRoot, "b-shop", folder("dev/shop"), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT count(*) AS n FROM projects WHERE name = 'shop'").get()).toEqual({ n: 1 });
+  });
+
+  it("예전 버전이 홈 프로젝트에 묶은 채팅을 시작할 때 원래 폴더로 옮긴다 (#122)", () => {
+    const { historyRoot, folder, database, sync } = setup();
+    const home = folder(".");
+    const homeId = Number(database.prepare("INSERT INTO projects(name, path, source) VALUES ('home', ?, 'discovered')").run(home).lastInsertRowid);
+    const hiddenPath = folder("dev/hidden");
+    database.prepare("INSERT INTO projects(name, path, source, active) VALUES ('hidden', ?, 'manual', 0)").run(hiddenPath);
+    // 0.8.2가 남긴 상태: 폴더와 상관없이 모두 홈 프로젝트에 묶여 있다.
+    const absorbed = (name: string, cwd: string, status = "stopped", later?: string): void => {
+      const file = writeSession(historyRoot, name, cwd, "2026-12-22T00:00:00.000Z");
+      if (later) fs.appendFileSync(file, `\n${JSON.stringify({ type: "user", sessionId: name, cwd: later, message: { content: "이동" }, timestamp: "2026-12-22T00:01:00.000Z" })}`);
+      database.prepare("INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file) VALUES (?, 'claude', ?, ?, ?, ?, ?)").run(homeId, name, name, status, name, file);
+    };
+    const gone = folder("dev/gone");
+    absorbed("home-chat", home, "stopped", folder("dev/shop"));
+    absorbed("shop-chat", folder("dev/shop"));
+    absorbed("scratch-chat", folder(scratch("1")));
+    absorbed("running-chat", folder("dev/live"), "running");
+    absorbed("hidden-chat", hiddenPath);
+    absorbed("gone-chat", gone);
+    fs.rmSync(gone, { recursive: true });
+    sync.start(); sync.stop();
+    // 작업 중 cd로 옮겨 간 채팅, 실행 중인 채팅, 정리한 프로젝트나 없어진 폴더의 채팅은 그대로 둔다.
+    const where = (id: string) => database.prepare("SELECT p.name, c.worktree_path AS folder FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.provider_session_id = ?").get(id);
+    expect(where("home-chat")).toEqual({ name: "home", folder: null });
+    expect(where("shop-chat")).toEqual({ name: "shop", folder: null });
+    expect(where("scratch-chat")).toEqual({ name: "프로젝트 없음", folder: folder(scratch("1")) });
+    expect(where("running-chat")).toEqual({ name: "home", folder: null });
+    expect(where("hidden-chat")).toEqual({ name: "home", folder: null });
+    expect(where("gone-chat")).toEqual({ name: "home", folder: null });
+  });
+
   it("예전에 대화마다 등록된 프로젝트를 옮기되 다른 데이터가 연결된 프로젝트는 그대로 둔다", () => {
     const { config, folder, database } = setup();
     const add = (name: string, target: string): number => {

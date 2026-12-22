@@ -1069,9 +1069,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 채팅 기준으로는 갱신되지 않고 계속 예전 값을 "(현재)"로 보여줬다(드롭다운이 실제로 어떤 값을
   // 선택해둘지는 이미 preferredModelOption/Effort로 채팅 기준으로 맞춰져 있었는데, 라벨 텍스트만
   // 그걸 안 쓰고 있었음).
-  const currentModelOption = modelOptions ? preferredModelOption(modelOptions, selectedChat) : null;
-  const currentEffortOption = modelOptions ? preferredEffortOption(modelOptions, selectedChat) : null;
   const structuredChat = selectedChat?.interactive_transport === "app_server";
+  const preferredModel = modelOptions ? preferredModelOption(modelOptions, selectedChat) : null;
+  // app-server 채팅의 모델이 이 PC의 목록에 없으면(앱이 더 새 모델을 쓴 경우) 다른 모델을 "(현재)"로 표시하지 않는다(#122).
+  const currentModelOption = structuredChat && selectedChat?.model && preferredModel && normalizeModelLabel(preferredModel.label) !== normalizeModelLabel(selectedChat.model) ? null : preferredModel;
+  const currentEffortOption = modelOptions ? preferredEffortOption(modelOptions, selectedChat) : null;
   // app-server 후보는 PTY를 만들지 않는다. 계정 기본값이 터미널이어도 이 채팅만 history 기반
   // 채팅 화면으로 고정해 빈 터미널과 원시 입력 경로를 노출하지 않는다.
   const terminalMode = !structuredChat && effectiveChatViewMode(user?.role, chatViewMode) === "terminal";
