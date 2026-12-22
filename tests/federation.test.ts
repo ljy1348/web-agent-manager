@@ -13,6 +13,8 @@ import { CredentialVault } from "../src/server/services/credential-vault";
 import { RealtimeHub } from "../src/server/services/realtime";
 import { PushEventJournal } from "../src/server/services/push-event-journal";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
+import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS, requireTrustedNetworkOrMfa } from "../src/server/core/network";
+import { createFileRouter } from "../src/server/routes/file-routes";
 import { createFederationRouter } from "../src/server/routes/federation-routes";
 import type { Notifier } from "../src/server/services/notifier";
 
@@ -133,6 +135,58 @@ describe("optional WAM federation", () => {
       expect((await federation.request(registered.id, "/federation/push-events?after=0")).status).toBe(401);
     } finally {
       federation.close(); await close(server); node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
+  });
+
+  it("외부망 접속자는 연결된 컴퓨터에서도 숨김 파일을 못 보고, MFA로 확인해야 삭제할 수 있다(#279)", async () => {
+    const node = fixture(); const hub = fixture();
+    const project = path.join(node.root, "project"); fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, ".env"), "SECRET=1"); fs.writeFileSync(path.join(project, "a.txt"), "a");
+    node.database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'p', ?)").run(project);
+    const deleted: string[] = [];
+    // legacy는 접속망 헤더를 모르는 예전 버전 상대를 흉내 낸다.
+    let legacy = false;
+    const remote = express(); remote.use(express.json());
+    remote.use((request, _response, next) => { if (legacy) delete request.headers["x-wam-client-network"]; next(); });
+    remote.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS)); remote.use(authenticateFederationAgent(node.database)); remote.use("/api", requireAuth, requireCsrf);
+    remote.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    remote.delete("/api/chats/:id", requireTrustedNetworkOrMfa, (request, response) => { deleted.push(String(request.params.id)); response.json({ done: true }); });
+    remote.use("/api", createFileRouter(node.database, { resolve: () => ({ root: project }) } as never));
+    remote.use(((error, _request, response, _next) => { response.status(400).json({ error: error.message }); }) as express.ErrorRequestHandler);
+    const remoteServer = http.createServer(remote);
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    let client: Pick<AuthenticatedRequest, "trustedNetwork" | "mfa"> = {};
+    const app = express(); app.use(express.json());
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" } as never; Object.assign(request, client); next(); });
+    app.use("/api", createFederationRouter(hub.database, federation));
+    const hubServer = http.createServer(app);
+    try {
+      const record = await federation.add("n", await listen(remoteServer), createFederationAgentToken(node.database, 1), 1);
+      const base = `${await listen(hubServer)}/api/federation/nodes/${record.id}/api`;
+      const names = async () => ((await (await fetch(`${base}/projects/1/files?path=`)).json()) as { entries: Array<{ name: string }> }).entries.map((entry) => entry.name).sort();
+      const remove = async (route = "/chats/5") => { const response = await fetch(`${base}${route}`, { method: "DELETE" }); return { status: response.status, upstream: response.headers.get("x-wam-federation-upstream"), ...await response.json() as object }; };
+
+      client = { trustedNetwork: true };
+      expect(await names()).toEqual([".env", "a.txt"]);
+      expect((await remove()).status).toBe(200);
+
+      client = { trustedNetwork: false };
+      expect(await names()).toEqual(["a.txt"]);
+      // 이 서버가 먼저 막으므로(upstream 없음) 화면이 해결 방법을 안내할 수 있고, 상대가 구버전이어도 막힌다.
+      for (const route of ["/chats/5", "/Chats/5/", "/chats/5?force=1"]) expect(await remove(route), route).toMatchObject({ status: 403, upstream: null, mfaUnlocks: true });
+      legacy = true;
+      expect((await remove()).status).toBe(403);
+      legacy = false;
+      client = { trustedNetwork: false, mfa: "enabled" };
+      expect(await remove()).toMatchObject({ status: 403, upstream: null, reauthRequired: true });
+
+      client = { trustedNetwork: false, mfa: "verified" };
+      expect((await remove()).status).toBe(200);
+      expect(await names()).toEqual(["a.txt"]);
+      expect(deleted).toEqual(["5", "5"]);
+    } finally {
+      federation.close(); await close(hubServer); await close(remoteServer); node.database.close(); hub.database.close();
       fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
     }
   });

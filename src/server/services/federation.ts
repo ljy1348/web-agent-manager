@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
+import { applyClientNetwork, DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
 import type { NextFunction, Request, Response } from "express";
 import type { AppDatabase } from "../core/database";
 import type { AuthenticatedRequest } from "../core/auth";
@@ -58,6 +58,7 @@ export function authenticateFederationAgent(database: AppDatabase) {
       request.authUser = row;
       request.authSession = { id: -1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
       request.federationAuthenticated = true;
+      applyClientNetwork(request);
     }
     next();
   };

@@ -10,7 +10,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { MfaService, totpCode } from "../src/server/core/mfa";
 import { hashPassword } from "../src/server/core/security";
-import { requireTrustedNetwork, requireTrustedNetworkOrMfa } from "../src/server/core/network";
+import { requireTrustedNetwork, requireTrustedNetworkOrMfa, requiresTrustedNetworkOrMfa } from "../src/server/core/network";
 import { createAuthRouter } from "../src/server/routes/auth-routes";
 
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -159,14 +159,22 @@ describe("TOTP MFA", () => {
     expect((await probe("delete")).status).toBe(200);
   });
 
-  it("MFA로 풀리는 경로는 모두 최근 본인 확인을 요구한다(#278)", () => {
+  it("MFA로 풀리는 경로는 모두 최근 본인 확인을 요구하고, 중계 검사 목록과 정확히 같다(#278, #279)", () => {
     const paths: Array<[string, string]> = [];
+    const others: Array<[string, string]> = [];
     const directory = path.resolve("src/server/routes");
     for (const file of fs.readdirSync(directory)) {
-      for (const match of fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(get|post|put|patch|delete)\("([^"]+)"[^\n]*requireTrustedNetworkOrMfa/g)) paths.push([match[1].toUpperCase(), match[2].replace(/:\w+/g, "1")]);
+      for (const match of fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(get|post|put|patch|delete)\("([^"]+)"[^\n]*/g)) {
+        (match[0].includes("requireTrustedNetworkOrMfa") ? paths : others).push([match[1].toUpperCase(), match[2].replace(/:\w+/g, "1")]);
+      }
     }
     expect(paths.length).toBeGreaterThan(10);
-    for (const [method, route] of paths) expect(requiresRecentReauthentication(method, route), `${method} ${route}`).toBe(true);
+    for (const [method, route] of paths) {
+      expect(requiresRecentReauthentication(method, route), `${method} ${route}`).toBe(true);
+      expect(requiresTrustedNetworkOrMfa(method, route), `${method} ${route}`).toBe(true);
+    }
+    expect(others.length).toBeGreaterThan(100);
+    expect(others.filter(([method, route]) => requiresTrustedNetworkOrMfa(method, route))).toEqual([]);
   });
 
   it("맞는 비밀번호로 MFA 등록을 번갈아 호출해도 인증 코드 실패 횟수는 되돌아가지 않는다(#269)", async () => {
