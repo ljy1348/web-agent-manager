@@ -123,6 +123,30 @@ describe("Claude 세션 기록 파싱", () => {
     expect(session?.title).toBe("ㅎㅇ");
   });
 
+  // #239: 작업 중 입력은 user 레코드 없이 queue-operation과 queued_command 첨부로만 남는다(실측 레코드 형태).
+  it("작업 중 사람이 보낸 입력은 보낸 시각의 user 메시지로 읽고 작업 알림·서브에이전트 보고는 제외한다", () => {
+    const file = writeFixture();
+    const prompt = "테스트 돌리는건 괜찮은데\n서버 사양 확인해서 돌리라고...";
+    const midTurn = [
+      { type: "queue-operation", operation: "enqueue", timestamp: "2026-07-06T00:00:01.500Z", content: prompt },
+      { type: "queue-operation", operation: "remove", reason: "absorbed_mid_turn", timestamp: "2026-07-06T00:00:02.100Z", content: prompt },
+      { type: "attachment", uuid: "queued-human", timestamp: "2026-07-06T00:00:01.500Z", attachment: { type: "queued_command", prompt, commandMode: "prompt", origin: { kind: "human" }, timestamp: "2026-07-06T00:00:01.500Z", humanTurn: true } },
+      { type: "attachment", uuid: "queued-task", timestamp: "2026-07-06T00:00:02.200Z", attachment: { type: "queued_command", prompt: "<task-notification>\n<task-id>abc</task-id>\n</task-notification>", commandMode: "task-notification", origin: { kind: "task-notification" } } },
+      { type: "attachment", uuid: "queued-peer", timestamp: "2026-07-06T00:00:02.300Z", isMeta: true, attachment: { type: "queued_command", prompt: "<agent-message from=\"a1\">\n[Subagent hand-back]\n</agent-message>", commandMode: "prompt", origin: { kind: "peer" } } },
+      { type: "attachment", uuid: "queued-unclassified", timestamp: "2026-07-06T00:00:02.400Z", attachment: { type: "queued_command", prompt: "서브에이전트 검증 지시", origin: { kind: "unclassified" } } },
+      { type: "attachment", uuid: "other-attachment", timestamp: "2026-07-06T00:00:02.500Z", attachment: { type: "edited_text_file", filename: "a.ts" } },
+    ];
+    const adapter = new ClaudeAdapter("", {});
+    const previous = adapter.parseHistoryFile(file)!;
+    const lines = midTurn.map((line) => JSON.stringify(line));
+    fs.appendFileSync(file, `\n${lines.join("\n")}`);
+
+    for (const session of [adapter.parseHistoryFile(file)!, adapter.appendHistoryLines(file, previous, lines)!]) {
+      const added = session.messages.slice(previous.messages.length);
+      expect(added).toEqual([{ id: "queued-human", role: "user", kind: "text", content: prompt, createdAt: "2026-07-06T00:00:01.500Z" }]);
+    }
+  });
+
   it("/exit 같은 로컬 명령 실행과 결과 출력은 user가 아닌 system 역할로 분류한다", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-history-"));
     const file = path.join(dir, "session.jsonl");
@@ -833,6 +857,44 @@ describe("Claude 세션 기록 파싱", () => {
     await adapter.applyModelSelection(io, 2, "high", "alias:opus");
     await adapter.applyModelSelection(io, 3, "high", "exact:opus-5");
     expect(sentTexts).toEqual(["2", "6"]);
+  });
+
+  // Claude Code 2.1.353은 빠른 선택 항목을 짧은 이름 대신 전체 이름으로 보여준다(실측 화면, #236).
+  it("메뉴가 alias를 전체 이름(Opus 5.6)으로 보여주면 실제 이름으로 정확히 같은 항목만 고른다", async () => {
+    const sentTexts: string[] = [];
+    const screen = [
+      "Select model",
+      "Your pick is the default for new sessions. For other models, use --model.",
+      "",
+      "  1. Default (recommended)  Opus 5.6 · For complex work and everyday tasks",
+      "  2. Opus 5.6               For complex work and everyday tasks",
+      "  3. Sonnet 5.6             Most efficient for simpler tasks",
+      "  4. Fable 5.2              For your toughest challenges",
+      "  5. Haiku 5.5              Fastest for quick answers",
+      "❯ 6. Opus 5.5 ✓             For complex work and everyday tasks",
+      "  ▸ More models",
+      "",
+      "● xHigh effort ←/→ to adjust",
+    ].join("\n");
+    const io: TmuxIO = {
+      tmuxName: "fake",
+      sendText: (value) => sentTexts.push(value),
+      sendEnter: () => undefined,
+      sendLeft: () => undefined,
+      sendRight: () => undefined,
+      wait: async () => undefined,
+      snapshot: () => screen,
+      waitForModelMenu: async () => true,
+    };
+    const adapter = new ClaudeAdapter("", {});
+    await adapter.applyModelSelection(io, 2, "high", "alias:opus", "Opus 5.6");
+    await adapter.applyModelSelection(io, 3, "high", "alias:sonnet", "Sonnet 5.6");
+    await adapter.applyModelSelection(io, 7, "high", "exact:opus-5-5", "Opus 5.5");
+    await adapter.applyModelSelection(io, 1, "high", "default", "Opus 5.6");
+    expect(sentTexts).toEqual(["2", "3", "6", "1"]);
+    // 실제 이름이 없으면 같은 family 구버전(Opus 5.5)을 추측해 고르지 않고 실패한다.
+    await expect(adapter.applyModelSelection(io, 2, "high", "alias:opus")).rejects.toThrow("선택 항목을 찾지 못했습니다");
+    expect(sentTexts).toHaveLength(4);
   });
 
   it("기존 세션 재개 후 /model 메뉴에서 현재 모델명과 중간 effort 게이지를 읽는다", () => {

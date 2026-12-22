@@ -234,7 +234,8 @@ export interface ProviderAdapter {
   parseModelOptions?(output: string): ModelOptions;
   isModelMenu?(output: string, part: "models" | "efforts"): boolean;
   // 실제 모델 메뉴에서 선택값을 적용한다. modelId는 캐시 번호가 바뀌어도 대상을 다시 찾기 위한 안정 ID다.
-  applyModelSelection?(io: TmuxIO, modelIndex: number, effortId: string | null, modelId?: string | null): Promise<void>;
+  // modelLabel은 목록 항목의 실제 이름(resolvedLabel). 메뉴 표기가 바뀌어 ID로 못 찾을 때의 보조 단서다(#236).
+  applyModelSelection?(io: TmuxIO, modelIndex: number, effortId: string | null, modelId?: string | null, modelLabel?: string | null): Promise<void>;
   // 모델 메뉴 밖에서 추론 강도를 별도 slash 명령으로 바꾸는 공급자가 쓰는 선택 훅이다.
   effortCommand?(effortId: string): string | null;
   // 하단 상태줄의 권한 모드 문구(예: "auto mode on")를 그대로 읽어온다. 지원하지 않는 공급자는 생략 가능.

@@ -298,18 +298,26 @@ function trustPrompt(lines: string[]): { yes: number; no: number } | null {
   return { yes: offset + yes, no: offset + no };
 }
 
-// agy 1.6.1 쿼터 한도 모달("Antigravity CLI quota limit reached" / "Quota limit reached" /
-// "Not now" / "Wait until quota resets 4:22 AM" / "Keyboard: ↑/↓ Navigate enter Select esc Close")을 감지한다.
+// 쿼터 한도 모달의 제목 줄("Antigravity CLI   quota limit reached" / "Quota limit reached  (Google AI Pro)")과 선택지 줄.
+const QUOTA_TITLE_PATTERN = /^\s*(?:Antigravity CLI\s+)?quota limit reached\b/i;
+const QUOTA_OPTION_PATTERN = /^\s*(?:>\s*)?(?:Not now|Wait until quota resets\b.*|Switch model|Upgrade to AI\b.*)\s*$/i;
+
+// agy 1.6.1 쿼터 한도 모달을 창 구조로 감지한다. 맨 아래 키 안내 줄("Keyboard: ↑/↓ Navigate enter Select esc Close")
+// 위, 입력창 가로줄 아래 영역에 제목 줄과 독립된 선택지 줄이 있어야 한다. 답변 본문에 같은 문구가 섞여 있다고
+// 모달로 보면 자동 Esc가 생성 중인 답변을 끊으므로(#232) 문구 포함 여부만으로는 판정하지 않는다.
 function quotaLimitPrompt(lines: string[]): { summary: string } | null {
-  const tail = lines.slice(-24);
-  const text = tail.join("\n");
-  if (!/quota limit reached|reached your .*quota limit/i.test(text)) return null;
-  const hasModalChrome = tail.some((line) => /↑\/↓ Navigate/.test(line) && /esc Close|enter Select/.test(line))
-    || (/Not now/i.test(text) && /Wait until quota resets|Switch model|Upgrade to AI/i.test(text));
-  if (!hasModalChrome) return null;
-  const start = tail.findIndex((line) => /quota limit reached|reached your .*quota limit/i.test(line));
-  const summary = tail.slice(Math.max(0, start)).map((line) => line.trim()).filter(Boolean).join("\n");
-  return { summary };
+  // 키 안내 줄 아래에는 오른쪽 정렬 상태줄이 한 줄 더 올 수 있다(Rewind 메뉴 실측과 같은 배치).
+  for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
+    if (!/↑\/↓ Navigate/.test(lines[footer]) || !/esc Close/.test(lines[footer])) continue;
+    let top = footer - 1;
+    while (top >= Math.max(0, footer - 20) && !RULE_LINE_PATTERN.test(lines[top])) top -= 1;
+    const modal = lines.slice(top + 1, footer);
+    const title = modal.findIndex((line) => QUOTA_TITLE_PATTERN.test(line));
+    if (title < 0 || !modal.slice(title + 1).some((line) => QUOTA_OPTION_PATTERN.test(line))) return null;
+    const summary = modal.slice(title).map((line) => line.trim()).filter(Boolean).join("\n");
+    return { summary };
+  }
+  return null;
 }
 
 // agy 1.6.1의 ToolConfirmationModel.View와 choices에서 확인한 일회성 승인 쌍이다.

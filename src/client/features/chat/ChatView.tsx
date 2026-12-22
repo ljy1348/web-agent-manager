@@ -513,13 +513,14 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     }
   }
   // 선택한 모델의 안정 ID와 추론 강도를 채팅에 적용한다(TUI는 /model 메뉴, Codex app-server는 저장 후 다음 턴에 전달).
+  // 실제 이름(resolvedLabel)도 함께 보내, 메뉴가 짧은 이름 대신 `Opus 5.6`처럼 전체 이름을 보여줘도 찾게 한다(#236).
   async function applyModelSelection(): Promise<void> {
     if (!selectedChat || !selectedModelIndex) return;
     const selectedModel = modelOptions?.models?.find((item: Json) => String(item.index) === selectedModelIndex);
     if (!selectedModel?.id) return;
     setModelApplying(true);
     try {
-      await api(`/chats/${selectedChat.id}/model`, { method: "POST", body: JSON.stringify({ modelIndex: Number(selectedModelIndex), modelId: selectedModel.id, effortId: selectedEffortId || null }) });
+      await api(`/chats/${selectedChat.id}/model`, { method: "POST", body: JSON.stringify({ modelIndex: Number(selectedModelIndex), modelId: selectedModel.id, modelLabel: selectedModel.resolvedLabel || null, effortId: selectedEffortId || null }) });
       await refreshChats();
     } catch (error: any) {
       window.alert(error?.message || "모델 변경에 실패했습니다.");
@@ -1213,6 +1214,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           ? <button className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? "세션 시작" : "터미널 시작"}</button>
           : <button className="danger" onClick={() => stop(selectedChat.id)}>{structuredChat ? "세션 종료" : "터미널 종료"}</button>}
       </div>}</div>
+      {/* 기본은 display: contents라 배치에 영향이 없고, 짧은 데스크톱 화면에서만 탭과 모델 요약을 한 줄로 합쳐 대화 영역을 넓힌다(#237). */}
+      <div className="chat-toolbar">
       {user?.role === "admin" && <nav className="chat-view-tabs" aria-label="채팅 화면 모드">
         <button type="button" aria-pressed={!terminalMode} disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>채팅 모드</button>
         <button type="button" aria-pressed={terminalMode} disabled={viewModeSaving || structuredChat} title={structuredChat ? "app-server 후보 채팅은 PTY 터미널을 만들지 않습니다." : undefined} onClick={() => void selectViewMode("terminal")}>터미널 모드</button>
@@ -1226,6 +1229,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         </span>}
         <button type="button" aria-expanded={modelBarExpanded} onClick={() => setModelBarExpanded((value) => !value)}>{modelBarExpanded ? "접기 ▴" : "자세히 ▾"}</button>
       </div>}
+      </div>
       {selectedChat && <div className={`model-bar${modelBarExpanded ? " expanded" : ""}`}>
         <span>모델 <b>{selectedChat.model || "감지 중…"}</b></span>
         {selectedActivity && <span>상태 <b className={`activity-text ${selectedActivity.className}`}>{selectedActivity.label}</b></span>}

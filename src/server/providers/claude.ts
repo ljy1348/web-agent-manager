@@ -98,9 +98,29 @@ function extractClaudeContent(value: unknown, model: unknown): string {
   }));
 }
 
+// 작업 중에 사람이 보낸 입력을 담은 queued_command 첨부를 user 메시지로 바꾼다(작업 알림·서브에이전트 보고는 제외).
+function parseClaudeQueuedPrompt(record: Record<string, unknown>, line: string): HistoryMessage | null {
+  const attachment = record.attachment && typeof record.attachment === "object" ? record.attachment as Record<string, unknown> : null;
+  if (!attachment || attachment.type !== "queued_command" || attachment.commandMode !== "prompt") return null;
+  const origin = attachment.origin && typeof attachment.origin === "object" ? (attachment.origin as Record<string, unknown>).kind : undefined;
+  if (origin !== "human") return null;
+  const content = extractContent(attachment.prompt);
+  if (!content.trim()) return null;
+  return {
+    id: String(record.uuid ?? fallbackId(line)),
+    role: "user",
+    kind: "text",
+    content,
+    createdAt: String(attachment.timestamp ?? record.timestamp ?? new Date().toISOString()),
+  };
+}
+
 // Claude JSONL 레코드에서 대화 메시지를 공통 형태로 변환한다.
 function parseClaudeMessage(record: Record<string, unknown>, line: string): HistoryMessage | null {
   const type = String(record.type ?? "");
+  // 작업 중 입력은 user 레코드 없이 queue-operation과 queued_command 첨부로만 남는다. 그대로 두면 기록에서 빠지고
+  // 화면의 낙관적 말풍선이 짝을 못 찾아 맨 아래에 남았다(#239). 실측상 같은 입력이 user 레코드로 중복 기록되지는 않는다.
+  if (type === "attachment") return parseClaudeQueuedPrompt(record, line);
   if (!['user', 'assistant', 'system'].includes(type)) return null;
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : {};
   const rawContent = message.content ?? record.content;
@@ -989,8 +1009,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     return /^\s*[›❯>]?\s*(?:\d+[.)]\s+)?(?:\((?:selected|current)\)|[✓*○●◐◑◒◓])?\s*(Low|Medium|High|xHigh|Max)\s+effort\b/im.test(stripAnsi(output));
   }
 
-  // Claude 실제 /model 화면에서 안정 ID와 같은 모델을 다시 찾아 현재 번호로 선택한다.
-  async applyModelSelection(io: TmuxIO, _modelIndex: number, _effortId: string | null, modelId?: string | null): Promise<void> {
+  // Claude 실제 /model 화면에서 안정 ID와 같은 모델을 다시 찾아 현재 번호로 선택한다. ID로 못 찾으면
+  // 목록 항목의 실제 이름(modelLabel)과 정확히 같은 메뉴 항목을 고른다(#236).
+  async applyModelSelection(io: TmuxIO, _modelIndex: number, _effortId: string | null, modelId?: string | null, modelLabel?: string | null): Promise<void> {
     if (!await io.waitForModelMenu("models", 2_500)) throw new Error("Claude 모델 선택 화면을 찾지 못했습니다.");
     const models = this.parseModelOptions(io.snapshot()).models;
     let target: ModelChoice | undefined;
@@ -1003,6 +1024,13 @@ export class ClaudeAdapter implements ProviderAdapter {
       const legacy = claudeSelectionSlug(modelId).replace(/^claude-/, "").split("-")[0];
       target = models.find((model) => model.id === claudeSelectionSlug(modelId))
         ?? (legacy ? models.find((model) => model.id === legacy) : undefined);
+    }
+    // Claude Code 2.1.353부터 빠른 선택 항목을 짧은 이름(`Opus`) 대신 전체 이름(`Opus 5.6`)으로 보여줘
+    // alias ID가 맞지 않는다. 접두어 추측은 같은 family 구버전(`Opus 5.5`)과 섞이므로 실제 이름과 정확히
+    // 같은 항목만 고른다. Default는 추천 모델을 따라가는 별도 선택이라 이름으로 대신 고르지 않는다.
+    if (!target && modelId !== "default" && modelLabel) {
+      const labelSlug = claudeSelectionSlug(modelLabel);
+      target = models.find((model) => model.id === labelSlug);
     }
     if (!target) throw new Error("Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다.");
     io.sendText(String(target.index));
