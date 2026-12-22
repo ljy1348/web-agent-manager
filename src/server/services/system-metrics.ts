@@ -321,7 +321,7 @@ export class SystemMetricsService {
           SUM(CASE WHEN status IN ('starting', 'resuming', 'stopping') THEN 1 ELSE 0 END) AS starting,
           SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped,
           SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error
-        FROM chats
+        FROM chats WHERE delete_requested_at IS NULL
       `).get() as { total: number; running: number; starting: number; stopped: number; error: number };
       this.latest = {
         timestamp: new Date(collectedAt).toISOString(),

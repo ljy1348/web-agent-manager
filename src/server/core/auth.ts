@@ -145,6 +145,7 @@ export function requiresRecentReauthentication(method: string, rawPath: string):
   return [
     /^\/mobile\/biometric\/enroll(?:\/challenge)?$/,
     // 공급자 이름을 나열하지 않아 새 공급자(예: Antigravity)의 CLI 업데이트도 재인증을 요구한다(#199).
+    /^\/chats\/delete$/,
     /^\/providers\/[a-z]+\/update$/,
     /^\/system\/processes\/\d+\/kill$/,
     /^\/agent-accounts(?:\/|$)/,

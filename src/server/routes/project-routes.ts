@@ -26,6 +26,7 @@ import { TaskCommandService } from "../services/task-command-service";
 import { AgentPresetService } from "../services/agent-preset-service";
 import type { ChatPromptQueueService } from "../services/chat-prompt-queue";
 import type { ConversationBranchService } from "../services/conversation-branch";
+import type { ChatDeletionService } from "../services/chat-deletion";
 
 // 채팅 첨부 파일을 저장할 프로젝트 내 전용 디렉터리 이름.
 const ATTACHMENTS_DIRNAME = ".web-agent-manager-uploads";
@@ -60,7 +61,9 @@ function visibleChats(chats: Array<Record<string, unknown>>, adapterById: Map<Pr
 }
 
 // 프로젝트·채팅·메시지 생명주기 API를 구성한다.
-export function createProjectRouter(database: AppDatabase, config: AppConfig, sessions: SessionManager, adapters: ProviderAdapter[], accounts: AgentAccountService, historyCache: HistoryCache, backups?: SessionBackupService, gitWorkspaces?: GitWorkspaceService, commandService?: TaskCommandService, promptQueue?: ChatPromptQueueService, branches?: ConversationBranchService): Router {
+export function createProjectRouter(database: AppDatabase, config: AppConfig, sessions: SessionManager, adapters: ProviderAdapter[], accounts: AgentAccountService, historyCache: HistoryCache, backups?: SessionBackupService, gitWorkspaces?: GitWorkspaceService, commandService?: TaskCommandService, promptQueue?: ChatPromptQueueService, branches?: ConversationBranchService,
+  chatDeletion?: ChatDeletionService,
+): Router {
   const router = Router();
   const taskCommands = commandService ?? new TaskCommandService(database);
   // 실제 서버는 service를 명시적으로 주입한다. 독립 라우터/구버전 임베더는 flag를 명시했을 때만
@@ -72,7 +75,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   // 권한 정책: 조회·메시지 전송·승인 응답은 일반 사용자에게 열고, 프로젝트/세션/터미널 제어성 변경은 관리자만 허용한다.
   router.get("/projects", (_request, response) => {
     const projects = database.prepare(`
-      SELECT p.*, COUNT(c.id) AS chat_count FROM projects p LEFT JOIN chats c ON c.project_id = p.id
+      SELECT p.*, COUNT(c.id) AS chat_count FROM projects p LEFT JOIN chats c ON c.project_id = p.id AND c.delete_requested_at IS NULL
       WHERE p.active = 1
       -- '프로젝트 없음'은 처음 열 때 기본으로 골라지지 않게 항상 맨 아래에 둔다(#262).
       GROUP BY p.id ORDER BY p.projectless, p.updated_at DESC
@@ -218,7 +221,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c JOIN projects p ON p.id = c.project_id LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.origin = 'user' AND p.active = 1
+        WHERE c.origin = 'user' AND p.active = 1 AND c.delete_requested_at IS NULL
           AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR r.chat_id IS NOT NULL)
         ORDER BY c.updated_at DESC
       `).all() as Array<Record<string, unknown>>;
@@ -233,7 +236,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.project_id = ? AND c.origin = 'user' ORDER BY c.updated_at DESC
+        WHERE c.project_id = ? AND c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC
       `).all(projectId)
       : database.prepare(`
         SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
@@ -241,7 +244,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.origin = 'user' ORDER BY c.updated_at DESC LIMIT 300
+        WHERE c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC LIMIT 300
       `).all();
     const visible = visibleChats(chats as Array<Record<string, unknown>>, adapterById);
     logChatServer("chats:list", {
@@ -262,7 +265,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.id = ?
+        WHERE c.id = ? AND c.delete_requested_at IS NULL
       `).get(chatId) as Record<string, unknown> | undefined;
       if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
       // 내부 모니터 세션만 단건 접근에서 막는다. 위임 채팅은 서브 에이전트 패널에서 열 수 있어야 한다.
@@ -789,17 +792,22 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  router.delete("/chats/:id", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
+  // 삭제는 표시만 하고 바로 답한다. 백업과 정리는 ChatDeletionService가 뒤에서 마무리한다(#280).
+  const requestDeletion = (request: AuthenticatedRequest, chatIds: unknown, backup: boolean): number[] => {
+    if (!chatDeletion) throw new Error("채팅 삭제 서비스가 준비되지 않았습니다.");
+    return chatDeletion.request(chatIds, backup, request.authUser!);
+  };
+  router.post("/chats/delete", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
-      const chatId = Number(request.params.id);
-      const chat = database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string } | undefined;
-      if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
-      if (chat.status !== "stopped") await sessions.stop(chatId, request.authUser!);
-      const backup = request.query.backup === "0" ? null : backups.backupChat(chatId, request.authUser!.id);
-      const workspace = await gitWorkspaces?.removeChatWorktree(chatId);
-      backups.deleteChat(chatId, request.authUser!.id);
-      response.json({ deleted: true, backup, workspace: workspace ?? null });
+      response.status(202).json({ deletedIds: requestDeletion(request, request.body?.chatIds, request.body?.backup !== false) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.delete("/chats/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!requestDeletion(request, [Number(request.params.id)], request.query.backup !== "0").length) throw new Error("채팅을 찾을 수 없습니다.");
+      response.status(202).json({ deleted: true });
     } catch (error) {
       next(error);
     }

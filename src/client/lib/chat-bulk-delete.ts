@@ -1,29 +1,21 @@
-export interface ChatBulkDeleteFailure {
-  id: number;
-  message: string;
-}
+import { api, ApiError } from "../api";
 
-export interface ChatBulkDeleteResult {
-  deletedIds: number[];
-  failures: ChatBulkDeleteFailure[];
-}
-
-// 같은 작업공간을 공유하는 채팅을 병렬로 지우면 마지막 채팅 판정과 worktree 정리가 경합할 수 있다.
-// 기존 단건 API를 선택 순서대로 호출하고, 한 건이 실패해도 나머지는 계속 처리해 결과를 개별 집계한다.
-export async function deleteChatsSequentially(
-  chatIds: number[],
-  backup: boolean,
-  deleteChat: (id: number, backup: boolean) => Promise<unknown>,
-): Promise<ChatBulkDeleteResult> {
-  const deletedIds: number[] = [];
-  const failures: ChatBulkDeleteFailure[] = [];
-  for (const id of [...new Set(chatIds)]) {
-    try {
-      await deleteChat(id, backup);
-      deletedIds.push(id);
-    } catch (error) {
-      failures.push({ id, message: error instanceof Error ? error.message : "삭제에 실패했습니다." });
-    }
+// 채팅 번호만 보내 삭제를 맡긴다. 서버가 목록에서 바로 숨기고 백업과 정리는 뒤에서 마무리한다(#280).
+export async function requestChatDeletion(chatIds: number[], backup: boolean): Promise<number[]> {
+  try {
+    return (await api("/chats/delete", { method: "POST", body: JSON.stringify({ chatIds, backup }) })).deletedIds;
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.status !== 404) throw error;
   }
-  return { deletedIds, failures };
+  // TODO(#280): 연결된 컴퓨터가 일괄 삭제 API를 모르는 예전 버전일 때 한 건씩 지운다. 모든 컴퓨터가 업데이트되면 제거한다.
+  const deleted: number[] = [];
+  let failure: unknown;
+  for (const id of chatIds) {
+    try {
+      await api(`/chats/${id}${backup ? "" : "?backup=0"}`, { method: "DELETE" });
+      deleted.push(id);
+    } catch (error) { failure = error; }
+  }
+  if (!deleted.length && failure) throw failure;
+  return deleted;
 }

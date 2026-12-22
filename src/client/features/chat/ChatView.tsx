@@ -16,7 +16,6 @@ import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
 import { tokenUsageLabel } from "../../lib/token-usage";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
-import { deleteChatsSequentially } from "../../lib/chat-bulk-delete";
 import { enabledProviders } from "../../lib/providers";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
@@ -125,7 +124,7 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChat, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -148,6 +147,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [branching, setBranching] = useState(false);
   const [rewinding, setRewinding] = useState(false);
   const [sessionActionStatus, setSessionActionStatus] = useState("");
+  // 보던 채팅을 지워 다음 채팅으로 넘어갈 때 삭제 결과 안내까지 지워지지 않게 한다(#280).
+  const keepActionStatusRef = useRef(false);
   const [selectingChats, setSelectingChats] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<number[]>([]);
   const [bulkDeleting, setBulkDeleting] = useState(false);
@@ -195,7 +196,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   useEffect(() => { if (!busy) setInterrupting(false); }, [busy]);
   // 글 초안은 App의 chat별 메모리에 보존한다. 첨부 미리보기·오류·열린 메뉴처럼 다른 채팅에
   // 이어지면 안 되는 일시 UI만 선택 전환 때 초기화한다.
-  useEffect(() => { setAttachmentPreviews([]); setAttachmentStatus(""); setSendError(""); setSessionActionStatus(""); setShowBackups(false); setMention(null); setTerminalSnapshotFilename(""); }, [selectedChat?.id]);
+  useEffect(() => { setAttachmentPreviews([]); setAttachmentStatus(""); setSendError(""); if (keepActionStatusRef.current) keepActionStatusRef.current = false; else setSessionActionStatus(""); setShowBackups(false); setMention(null); setTerminalSnapshotFilename(""); }, [selectedChat?.id]);
   // 프로젝트 전환 시 이전 프로젝트의 ID가 새 목록에서 선택된 것처럼 남지 않게 선택 모드를 닫는다.
   useEffect(() => { setSelectingChats(false); setSelectedChatIds([]); }, [project?.id]);
   // 다른 탭/웹소켓에서 채팅이 사라져도 일괄 작업 대상에는 현재 목록에 있는 ID만 남긴다.
@@ -570,15 +571,23 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     }
   }
   // 선택된 채팅을 백업 없이 앱과 공급자 기록에서 삭제한다.
-  async function handleDeleteOnly(): Promise<void> {
-    if (!selectedChat || !window.confirm(deleteConfirmMessage("이 세션을 백업 없이 삭제할까요? 실행 중이면 먼저 종료됩니다."))) return;
-    setSessionActionStatus("삭제 중…");
+  // 삭제를 맡긴 뒤 결과를 짧게 알린다. 백업과 정리는 서버가 뒤에서 이어서 한다(#280).
+  async function requestDelete(ids: number[], backup: boolean): Promise<boolean> {
+    setSessionActionStatus("삭제 요청 중…");
     try {
-      const result = await deleteChat(selectedChat.id, false);
-      setSessionActionStatus(result?.workspace?.worktreeRemoved ? "세션과 작업공간을 삭제했습니다." : "세션을 삭제했습니다.");
+      const deleted = await deleteChats(ids, backup);
+      keepActionStatusRef.current = !!selectedChat && deleted.includes(Number(selectedChat.id));
+      const missed = ids.length - deleted.length;
+      setSessionActionStatus(`${deleted.length}개 채팅을 목록에서 지웠습니다. ${backup ? "백업과 정리는" : "정리는"} 서버가 이어서 합니다.${missed ? ` ${missed}개는 이미 지워졌거나 삭제하지 못했습니다.` : ""}`);
+      return true;
     } catch (error: any) {
       setSessionActionStatus(error?.message || "삭제에 실패했습니다.");
+      return false;
     }
+  }
+  async function handleDeleteOnly(): Promise<void> {
+    if (!selectedChat || !window.confirm(deleteConfirmMessage("이 세션을 백업 없이 삭제할까요? 실행 중이면 먼저 종료됩니다."))) return;
+    await requestDelete([Number(selectedChat.id)], false);
   }
   // 선택된 채팅을 백업한 뒤 앱과 공급자 기록에서 삭제한다.
   // 삭제하려는 채팅이 그 worktree를 쓰는 마지막 채팅이면 폴더까지 정리된다.
@@ -590,18 +599,12 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (!worktreePath) return base;
     const sharing = (chats as Json[]).filter((item: Json) => item.worktree_path === worktreePath).length;
     if (sharing > 1) return `${base}\n\n이 작업공간은 다른 채팅 ${sharing - 1}개도 함께 쓰고 있어 폴더는 그대로 남습니다.`;
-    return `${base}\n\n이 채팅이 작업공간을 쓰는 마지막 채팅이라, 삭제하면 작업공간 폴더도 함께 정리됩니다.\n${selectedChat?.git_branch || ""}\n${worktreePath}\n\n커밋하지 않은 변경이 있으면 삭제가 취소됩니다.`;
+    return `${base}\n\n이 채팅이 작업공간을 쓰는 마지막 채팅이라, 삭제하면 작업공간 폴더도 함께 정리됩니다.\n${selectedChat?.git_branch || ""}\n${worktreePath}\n\n커밋하지 않은 변경이 있으면 삭제가 취소되고 목록에 다시 나타납니다.`;
   }
 
   async function handleDelete(): Promise<void> {
-    if (!selectedChat || !window.confirm(deleteConfirmMessage("이 세션을 백업한 뒤 삭제할까요? 실행 중이면 먼저 종료됩니다."))) return;
-    setSessionActionStatus("백업 후 삭제 중…");
-    try {
-      const result = await deleteChat(selectedChat.id);
-      setSessionActionStatus(result?.workspace?.worktreeRemoved ? "세션과 작업공간을 삭제했습니다." : "세션을 삭제했습니다.");
-    } catch (error: any) {
-      setSessionActionStatus(error?.message || "삭제에 실패했습니다.");
-    }
+    if (!selectedChat || !window.confirm(deleteConfirmMessage("이 세션을 백업한 뒤 삭제할까요? 실행 중이면 먼저 종료됩니다. 백업할 기록이 없으면 그냥 삭제합니다."))) return;
+    await requestDelete([Number(selectedChat.id)], true);
   }
   function toggleChatSelection(chatId: number): void {
     if (bulkDeleting) return;
@@ -627,27 +630,20 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       return sharing.length > 0 && sharing.every((item: Json) => selectedIds.has(Number(item.id)));
     });
     const base = backup
-      ? `선택한 채팅 ${selected.length}개를 각각 백업한 뒤 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다.`
+      ? `선택한 채팅 ${selected.length}개를 각각 백업한 뒤 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다. 백업할 기록이 없는 채팅은 그냥 삭제합니다.`
       : `선택한 채팅 ${selected.length}개를 백업 없이 삭제할까요? 실행 중인 채팅은 먼저 종료됩니다.`;
     if (!removableWorktrees.length || project?.projectless) return base;
-    return `${base}\n\n선택 결과 마지막 채팅이 없어지는 작업공간 ${removableWorktrees.length}개도 함께 정리됩니다. 커밋하지 않은 변경이 있는 작업공간의 채팅은 삭제가 취소되고 실패 목록에 남습니다.`;
+    return `${base}\n\n선택 결과 마지막 채팅이 없어지는 작업공간 ${removableWorktrees.length}개도 함께 정리됩니다. 커밋하지 않은 변경이 있는 작업공간의 채팅은 삭제가 취소되고 목록에 다시 나타납니다.`;
   }
   async function handleBulkDelete(backup: boolean): Promise<void> {
     const selected = (chats as Json[]).filter((item: Json) => selectedChatIds.includes(Number(item.id)));
     if (!selected.length || !window.confirm(bulkDeleteConfirmMessage(backup, selected))) return;
     setBulkDeleting(true);
-    setSessionActionStatus(backup ? `${selected.length}개 백업 후 삭제 중…` : `${selected.length}개 삭제 중…`);
     try {
-      const result = await deleteChatsSequentially(selected.map((item: Json) => Number(item.id)), backup, deleteChat);
-      setSelectedChatIds(result.failures.map((failure) => failure.id));
-      if (!result.failures.length) {
+      if (await requestDelete(selected.map((item: Json) => Number(item.id)), backup)) {
+        setSelectedChatIds([]);
         setSelectingChats(false);
-        setSessionActionStatus(`${result.deletedIds.length}개 채팅을 ${backup ? "백업 후 " : ""}삭제했습니다.`);
-        return;
       }
-      const failureSummary = result.failures.slice(0, 3).map((failure) => `#${failure.id} ${failure.message}`).join(" · ");
-      const omitted = result.failures.length > 3 ? ` 외 ${result.failures.length - 3}개` : "";
-      setSessionActionStatus(`${result.deletedIds.length}개 삭제, ${result.failures.length}개 실패: ${failureSummary}${omitted}`);
     } finally {
       setBulkDeleting(false);
     }
@@ -1132,6 +1128,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       <strong>{chat.title}</strong>
       <span className="chat-item-id"><span className="chat-id">#{chat.id}</span>{workingSubagents > 0 && <span className="chat-subagent-badge" title="진행 중 서브에이전트" aria-label={`진행 중 서브에이전트 ${workingSubagents}개`}>{workingSubagents}</span>}</span>
       <small><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{chat.git_branch || "프로젝트 공유"}</span>}</small>
+      {chat.delete_error && <small className="chat-delete-error">삭제하지 못함: {chat.delete_error}</small>}
     </>;
     if (selectingChats) return <div className={`chat-select-row${selectedForBulk ? " selected" : ""}`} key={chat.id}>
       <input className="chat-select-checkbox" type="checkbox" aria-label={`채팅 #${chat.id} 선택`} checked={selectedForBulk} disabled={bulkDeleting} onChange={() => toggleChatSelection(Number(chat.id))} />
@@ -1200,7 +1197,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       {selectedChat && !selectingChats && <div className="session-actions"><button onClick={() => void handleBackup()}>세션 백업</button><button className="danger" onClick={() => void handleDeleteOnly()}>삭제</button><button className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button></div>}
       {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
       {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
-      {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>백업</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}</div>}
+      {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>백업</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}</div>}
     </aside>
     <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button><button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
       {editingTitle
@@ -1539,7 +1536,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         </>}
       </div>)}
       {showBackups && !!sessionBackups?.length && <h4>백업</h4>}
-      {showBackups && sessionBackups?.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}
+      {showBackups && sessionBackups?.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}
       {!!otherPendingApprovals.length && <h4>권한 요청</h4>}
       {otherPendingApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}
     </aside></>}

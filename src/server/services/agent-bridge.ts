@@ -309,7 +309,7 @@ export class AgentBridge {
     const project = this.resolveProject(params);
     const chats = this.dependencies.database.prepare(`
       SELECT id, project_id, provider, title, status, busy, model, updated_at
-      FROM chats WHERE project_id = ? ORDER BY updated_at DESC LIMIT 300
+      FROM chats WHERE project_id = ? AND delete_requested_at IS NULL ORDER BY updated_at DESC LIMIT 300
     `).all(project.id) as Array<Record<string, unknown>>;
     return { project, chats: chats.filter((chat) => this.isVisibleChat(chat)) };
   }
@@ -334,14 +334,14 @@ export class AgentBridge {
     if (Number.isInteger(chatId) && chatId > 0) {
       chat = this.dependencies.database.prepare(`
         SELECT id, project_id, provider, provider_session_id, tmux_name, title, status, busy, history_file, updated_at
-        FROM chats WHERE id = ?
+        FROM chats WHERE id = ? AND delete_requested_at IS NULL
       `).get(chatId) as BridgeChat | undefined;
     } else {
       const project = this.resolveProject(params);
       const provider = this.isSupportedProvider(params.provider) ? params.provider : undefined;
       chat = this.dependencies.database.prepare(`
         SELECT id, project_id, provider, provider_session_id, tmux_name, title, status, busy, history_file, updated_at
-        FROM chats WHERE project_id = ? AND (? IS NULL OR provider = ?) ORDER BY updated_at DESC LIMIT 1
+        FROM chats WHERE project_id = ? AND (? IS NULL OR provider = ?) AND delete_requested_at IS NULL ORDER BY updated_at DESC LIMIT 1
       `).get(project.id, provider ?? null, provider ?? null) as BridgeChat | undefined;
     }
     if (!chat || !this.isVisibleChat(chat as unknown as Record<string, unknown>)) throw new Error("채팅을 찾을 수 없습니다.");
@@ -494,7 +494,7 @@ export class AgentBridge {
         if (wantsModel) throw new Error("모델·추론 강도를 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`
           SELECT id, project_id, provider, provider_session_id, tmux_name, title, status, busy, history_file, updated_at
-          FROM chats WHERE project_id = ? AND provider = ? ORDER BY updated_at DESC LIMIT 1
+          FROM chats WHERE project_id = ? AND provider = ? AND delete_requested_at IS NULL ORDER BY updated_at DESC LIMIT 1
         `).get(project.id, provider) as BridgeChat | undefined;
         target = existingTarget && this.isVisibleChat(existingTarget as unknown as Record<string, unknown>)
           ? existingTarget

@@ -246,7 +246,7 @@ export class SessionManager {
     const chats = this.database.prepare(`
       SELECT c.*, p.path AS project_path, COALESCE(c.worktree_path, p.path) AS workspace_path
       FROM chats c JOIN projects p ON p.id = c.project_id
-      WHERE c.status IN ('starting', 'running', 'resuming')
+      WHERE c.status IN ('starting', 'running', 'resuming') AND c.delete_requested_at IS NULL
     `).all() as ChatWithProject[];
     for (const chat of chats) {
       if (this.structuredTransport?.claimOrOwn(chat.id)) {
@@ -269,6 +269,7 @@ export class SessionManager {
   // resume하면 CLI가 즉시 종료되므로, 기록을 검증한 뒤 새 세션으로 안전하게 되돌린다.
   // userConfirmed는 사용자가 화면에서 직접 시작했다는 뜻으로, 확인 필요로 잠긴 app-server 채팅을 이어서 쓰게 한다(#271).
   start(chatId: number, resume = false, userConfirmed = false): void {
+    this.assertNotDeleting(chatId);
     let chat = this.getChat(chatId);
     // Claude 앱은 세션을 지우면 폴더도 지운다. 없는 폴더로 띄우면 엉뚱한 위치에서 새 대화가 시작되므로 먼저 알린다(#260).
     if (chat.workspace_path !== chat.project_path && !fs.existsSync(chat.workspace_path) && !this.terminals.has(chatId) && !tmuxExists(chat.tmux_name)) {
@@ -527,15 +528,21 @@ export class SessionManager {
   // 한 채팅의 질문을 직렬화해 실행 중 또는 재개된 PTY에 전달한다. user가 null이면 rate-limit-resume
   // 같은 시스템 자동화가 보낸 것으로 보고 감사 로그의 행위자를 비워둔다.
   async sendPrompt(chatId: number, text: string, user: AuthUser | null, options: PromptDispatchOptions = {}): Promise<string> {
+    this.assertNotDeleting(chatId);
     // CLI 시작·큐 대기·실제 제출 성공과 무관하게, 사람이 웹에서 보내기를 누른 순간부터 새 유휴
     // 시간으로 센다. 시스템의 rate-limit 재개 입력은 사용자 활동으로 위장하지 않는다.
     if (user) {
-      this.database.prepare("UPDATE chats SET last_user_activity_at = CURRENT_TIMESTAMP WHERE id = ?").run(chatId);
+      this.database.prepare("UPDATE chats SET last_user_activity_at = CURRENT_TIMESTAMP, delete_error = NULL WHERE id = ?").run(chatId);
     }
     const previous = this.inputQueues.get(chatId) ?? Promise.resolve();
     const queued = previous.then(() => this.sendPromptNow(chatId, text, user, options));
     this.inputQueues.set(chatId, queued.catch(() => undefined));
     return await queued;
+  }
+
+  // 삭제를 요청한 채팅은 뒤에서 정리하는 동안 다시 켜지거나 새 입력을 받지 않게 한다(#280).
+  private assertNotDeleting(chatId: number): void {
+    if (this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NOT NULL").get(chatId)) throw new Error("삭제 중인 채팅입니다.");
   }
 
   deliveryContext(chatId: number): PromptDeliveryContext {

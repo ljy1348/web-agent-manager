@@ -282,7 +282,7 @@ export class PromptScheduler {
     if (!schedule.chat_id) throw new Error("지정된 기존 채팅이 삭제되었습니다.");
     const chat = this.database.prepare(`
       SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
-      WHERE c.id = ? AND c.project_id = ? AND p.active = 1
+      WHERE c.id = ? AND c.project_id = ? AND p.active = 1 AND c.delete_requested_at IS NULL
     `).get(schedule.chat_id, schedule.project_id) as { id: number } | undefined;
     if (!chat) throw new Error("지정된 채팅 또는 프로젝트를 사용할 수 없습니다.");
     return chat.id;
@@ -308,7 +308,7 @@ export class PromptScheduler {
       accountId = account.id;
     } else {
       chatId = Number(input.chatId);
-      const chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND project_id = ?").get(chatId, input.projectId);
+      const chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND project_id = ? AND delete_requested_at IS NULL").get(chatId, input.projectId);
       if (!chat) throw new Error("선택한 프로젝트의 기존 채팅이 필요합니다.");
     }
     return {

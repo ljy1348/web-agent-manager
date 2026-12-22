@@ -11,6 +11,9 @@ import { collectCodexRolloutDependencyPaths, materializeCodexRolloutContent } fr
 import type { HistoryCache } from "./history-cache";
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
+import { createLogger } from "../core/logger";
+
+const log = createLogger("session-backups");
 
 interface ChatBackupMetadata {
   version: 1;
@@ -31,6 +34,8 @@ interface ChatBackupMetadata {
   backedUpAt: string;
   createdAt: string;
   updatedAt: string;
+  // Claude Code가 오래된 기록을 지우기 전에 WAM이 만든 백업(#281).
+  auto?: true;
 }
 
 export interface SessionBackupSummary extends ChatBackupMetadata {
@@ -69,6 +74,16 @@ function assertInside(root: string, target: string): void {
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("세션 기록 경로가 허용 범위를 벗어났습니다.");
 }
 
+// Claude Code 설정의 기록 보관 일수를 읽는다. 설정이 없으면 CLI 기본값인 30일이다.
+function claudeRetentionDays(configDir: string): number {
+  try {
+    const days = (JSON.parse(fs.readFileSync(path.join(configDir, "settings.json"), "utf8")) as { cleanupPeriodDays?: unknown }).cleanupPeriodDays;
+    return typeof days === "number" && days >= 0 ? days : 30;
+  } catch {
+    return 30;
+  }
+}
+
 // 파일이 이미 있으면 기존 기록을 덮어쓰지 않는 복원 경로를 만든다.
 function availableRestorePath(target: string, backupId: string): string {
   if (!fs.existsSync(target)) return target;
@@ -97,8 +112,8 @@ export class SessionBackupService {
     this.root = path.join(config.dataDir, "session-backups");
   }
 
-  // 선택 채팅의 공급자 JSONL과 메타데이터를 백업한다.
-  backupChat(chatId: number, userId: number): SessionBackupSummary {
+  // 선택 채팅의 공급자 JSONL과 메타데이터를 백업한다. auto면 자동 백업으로 표시한다.
+  backupChat(chatId: number, userId: number | null, auto = false): SessionBackupSummary {
     const chat = this.getChat(chatId);
     if (!chat.provider_session_id || !chat.history_file) throw new Error("백업할 세션 기록이 아직 없습니다.");
     const adapter = this.getAdapter(chat.provider);
@@ -129,6 +144,7 @@ export class SessionBackupService {
       backedUpAt: timestamp,
       createdAt: chat.created_at,
       updatedAt: chat.updated_at,
+      ...(auto ? { auto: true as const } : {}),
     };
     const materialized = chat.provider === "codex" ? materializeCodexRolloutContent(historyFile) : null;
     if (materialized !== null) {
@@ -138,8 +154,72 @@ export class SessionBackupService {
     }
     fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata, null, 2), { mode: 0o600 });
     this.recordChatUsage(chat, false);
-    writeAudit(this.database, userId, "chat.backup", "chat", chatId, { backupId: id, provider: chat.provider });
+    writeAudit(this.database, userId, auto ? "chat.auto_backup" : "chat.backup", "chat", chatId, { backupId: id, provider: chat.provider });
     return { ...metadata, chatExists: true };
+  }
+
+  // 삭제 직전에 백업한다. 백업할 기록이 없으면 null이고, 마지막 대화 뒤에 만든 백업이 이미 있으면 다시 만들지 않는다(#280).
+  backupForDeletion(chatId: number, userId: number | null): SessionBackupSummary | null {
+    const chat = this.getChat(chatId);
+    if (!chat.provider_session_id || !chat.history_file) return null;
+    // 기록 폴더 자체가 안 보이면(연결 끊긴 디스크 등) 기록이 지워진 것으로 단정하지 않는다.
+    try { this.historyRootFor(chat.provider, chat.account_id, this.getAdapter(chat.provider)); } catch { throw new Error("대화 기록 폴더를 찾을 수 없어 백업하지 못했습니다."); }
+    if (!fs.existsSync(chat.history_file)) return null;
+    return this.currentBackup(chat, this.backupsBySession()) ?? this.backupChat(chatId, userId);
+  }
+
+  // Claude Code는 보관 기간(기본 30일)이 지난 기록을 지운다. 그 3분의 2가 지나도록 쓰지 않은 채팅을 미리 백업한다(#281).
+  async backupExpiringClaudeChats(now = Date.now()): Promise<number> {
+    const chats = this.database.prepare("SELECT id FROM chats WHERE provider = 'claude' AND provider_session_id IS NOT NULL AND history_file IS NOT NULL AND delete_requested_at IS NULL")
+      .all() as Array<{ id: number }>;
+    const existing = this.backupsBySession();
+    let created = 0;
+    for (const { id } of chats) {
+      try {
+        const chat = this.getChat(id);
+        const modified = fs.statSync(chat.history_file!, { throwIfNoEntry: false })?.mtimeMs;
+        if (modified === undefined) continue;
+        const configDir = path.dirname(this.historyRootFor("claude", chat.account_id, this.getAdapter("claude")));
+        if (now - modified < claudeRetentionDays(configDir) * 86_400_000 * 2 / 3 || this.currentBackup(chat, existing)) continue;
+        const backup = this.backupChat(id, null, true);
+        this.deleteAutoBackups(chat.provider, chat.provider_session_id!, backup.id);
+        created += 1;
+      } catch (error) {
+        log.warn("오래된 Claude 채팅을 자동 백업하지 못했습니다", { chatId: id, error });
+      }
+      // 큰 기록이 이어져도 다른 요청이 처리될 틈을 준다.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (created) log.info("오래된 Claude 채팅을 자동 백업했습니다", { created });
+    return created;
+  }
+
+  // 한 세션의 자동 백업만 지운다. 사용자가 직접 만든 백업은 건드리지 않는다.
+  deleteAutoBackups(provider: string, sessionId: string, exceptId?: string): void {
+    for (const metadata of this.backupsBySession().get(`${provider}:${sessionId}`) ?? []) {
+      if (metadata.auto && metadata.id !== exceptId) fs.rmSync(this.backupDir(metadata.id), { recursive: true, force: true });
+    }
+  }
+
+  // 모든 백업의 메타데이터를 세션별로 묶는다.
+  private backupsBySession(): Map<string, ChatBackupMetadata[]> {
+    const result = new Map<string, ChatBackupMetadata[]>();
+    if (!fs.existsSync(this.root)) return result;
+    for (const name of fs.readdirSync(this.root)) {
+      const metadata = this.readMetadata(name);
+      if (!metadata) continue;
+      const key = `${metadata.provider}:${metadata.providerSessionId}`;
+      result.set(key, [...result.get(key) ?? [], metadata]);
+    }
+    return result;
+  }
+
+  // 원본 기록이 마지막으로 바뀐 뒤에 만든, 파일까지 온전한 백업을 찾는다.
+  private currentBackup(chat: ChatWithProject, existing: Map<string, ChatBackupMetadata[]>): SessionBackupSummary | null {
+    const modified = fs.statSync(chat.history_file!).mtimeMs;
+    const found = existing.get(`${chat.provider}:${chat.provider_session_id}`)?.find((metadata) =>
+      Date.parse(metadata.backedUpAt) > modified && fs.existsSync(path.join(this.backupDir(metadata.id), "session.jsonl")));
+    return found ? { ...found, chatExists: true } : null;
   }
 
   // 프로젝트 경로에 속한 세션 백업 목록을 최신순으로 반환한다.
@@ -198,7 +278,7 @@ export class SessionBackupService {
   // 채팅 메타데이터와 원본 공급자 JSONL을 삭제한다.
   // 단, 살아있는 다른 Codex 분기 채팅이 history_base로 참조 중인 기반 롤아웃은 디스크에 보존해
   // 분기 대화 상속이 깨지지 않게 하고, history-sync 재등록만 차단한다.
-  deleteChat(chatId: number, userId: number): void {
+  deleteChat(chatId: number, userId: number | null): void {
     const chat = this.getChat(chatId);
     const adapter = this.getAdapter(chat.provider);
     this.recordChatUsage(chat, true);
@@ -356,9 +436,10 @@ export class SessionBackupService {
     return metadata;
   }
 
+  // 채팅과 원본 기록이 모두 있는지 확인한다. 원본만 지워진 채팅은 백업에서 복원할 수 있어야 한다(#281).
   private chatExists(provider: Provider, sessionId: string): boolean {
-    const row = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, sessionId);
-    return !!row;
+    const row = this.database.prepare("SELECT history_file FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, sessionId) as { history_file: string | null } | undefined;
+    return !!row && (!row.history_file || fs.existsSync(row.history_file));
   }
 
   // 남아 있는 모든 백업 JSONL을 읽어 과거 삭제 채팅의 토큰 이벤트를 원장에 역수집한다.
@@ -369,7 +450,8 @@ export class SessionBackupService {
       if (!entry.isDirectory()) continue;
       try {
         const metadata = this.readMetadata(entry.name);
-        if (!metadata) continue;
+        // 자동 백업은 원본이 있을 때 이미 집계한 내용이라 다시 읽지 않는다.
+        if (!metadata || metadata.auto) continue;
         const file = path.join(this.backupDir(entry.name), "session.jsonl");
         if (!fs.existsSync(file)) continue;
         const session = this.getAdapter(metadata.provider).parseHistoryFile(file);

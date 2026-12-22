@@ -22,7 +22,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
     FROM delegations d
     LEFT JOIN chats source ON source.id = d.source_chat_id
     JOIN chats target ON target.id = d.target_chat_id
-    WHERE target.project_id = ?
+    WHERE target.project_id = ? AND target.delete_requested_at IS NULL
     ORDER BY d.updated_at DESC
     LIMIT 100
   `).all(projectId);

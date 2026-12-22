@@ -1,32 +1,31 @@
-import { describe, expect, it, vi } from "vitest";
-import { deleteChatsSequentially } from "../src/client/lib/chat-bulk-delete";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { requestChatDeletion } from "../src/client/lib/chat-bulk-delete";
 
-describe("채팅 다중 삭제", () => {
-  it("중복 ID를 제거하고 선택 순서대로 백업 후 삭제한다", async () => {
-    const order: number[] = [];
-    const deleteChat = vi.fn(async (id: number, backup: boolean) => {
-      expect(backup).toBe(true);
-      order.push(id);
-    });
+const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-    const result = await deleteChatsSequentially([3, 1, 3, 2], true, deleteChat);
+describe("채팅 삭제 요청(#280)", () => {
+  afterEach(() => vi.unstubAllGlobals());
 
-    expect(order).toEqual([3, 1, 2]);
-    expect(result).toEqual({ deletedIds: [3, 1, 2], failures: [] });
+  it("선택한 채팅 번호를 한 번에 보낸다", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(202, { deletedIds: [3, 1] }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(requestChatDeletion([3, 1], true)).resolves.toEqual([3, 1]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ chatIds: [3, 1], backup: true });
   });
 
-  it("일부 삭제가 실패해도 나머지를 계속하고 실패 ID와 이유를 보존한다", async () => {
-    const deleteChat = vi.fn(async (id: number, backup: boolean) => {
-      expect(backup).toBe(false);
-      if (id === 2) throw new Error("작업공간에 커밋하지 않은 변경이 있습니다.");
-    });
+  it("예전 버전 컴퓨터에는 한 건씩 보내고 일부가 실패해도 나머지를 계속한다", async () => {
+    const fetchMock = vi.fn(async (url: string, init: RequestInit) => init.method === "POST" ? reply(404, {})
+      : url.includes("/chats/2") ? reply(400, { error: "커밋하지 않은 변경" }) : reply(200, { deleted: true }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(requestChatDeletion([1, 2, 3], false)).resolves.toEqual([1, 3]);
+    expect(fetchMock.mock.calls.slice(1).every(([url]) => String(url).endsWith("?backup=0"))).toBe(true);
+  });
 
-    const result = await deleteChatsSequentially([1, 2, 3], false, deleteChat);
-
-    expect(deleteChat.mock.calls.map(([id]) => id)).toEqual([1, 2, 3]);
-    expect(result).toEqual({
-      deletedIds: [1, 3],
-      failures: [{ id: 2, message: "작업공간에 커밋하지 않은 변경이 있습니다." }],
-    });
+  it("404가 아닌 실패는 한 건씩 다시 보내지 않고 그대로 알린다", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(reply(400, { error: "잘못된 요청" }));
+    vi.stubGlobal("fetch", fetchMock);
+    await expect(requestChatDeletion([1], true)).rejects.toThrow("잘못된 요청");
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

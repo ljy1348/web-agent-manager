@@ -37,6 +37,7 @@ import { HistoryCache } from "./services/history-cache";
 import { UsageMonitor } from "./services/usage-monitor";
 import { SystemMetricsService } from "./services/system-metrics";
 import { SessionBackupService } from "./services/session-backups";
+import { ChatDeletionService } from "./services/chat-deletion";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
 import { AgentBridge } from "./services/agent-bridge";
 import { installProjectAgentSkills } from "./services/agent-skill-installer";
@@ -293,7 +294,8 @@ async function main(): Promise<void> {
     );
   }, { autoRecoverDrains: false });
   const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
-  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches));
+  const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime);
+  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion));
   app.use("/api", createPromptScheduleRouter(promptScheduler));
   app.use("/api", createFileRouter(database, gitWorkspaces));
   app.use("/api", createInstructionRouter(database, gitWorkspaces, { claudeHome: path.join(os.homedir(), ".claude"), codexHome: defaultCodexHome(config.homeDir) }));
@@ -364,6 +366,8 @@ async function main(): Promise<void> {
   backups.backfillTokenUsage();
   history.start();
   sessions.restore();
+  // 재시작 전에 끝내지 못한 채팅 삭제를 이어서 처리한다.
+  chatDeletion.drain();
   agentBridge.enableDelivery();
   chatPromptQueue.scheduleRecoveryDrains();
   metrics.start();
@@ -378,6 +382,12 @@ async function main(): Promise<void> {
     pushEvents.prune();
   }, 300_000);
   pushMaintenance.unref();
+  // Claude Code가 오래된 기록을 지우기 전에 하루 네 번 확인해 백업한다(#281). 시작 직후는 바쁘므로 5분 뒤에 처음 확인한다.
+  const backupExpiring = (): void => { void backups.backupExpiringClaudeChats().catch((error) => log.error("자동 백업을 실행하지 못했습니다", { error })); };
+  const firstAutoBackup = setTimeout(backupExpiring, 5 * 60_000);
+  const autoBackupTimer = setInterval(backupExpiring, 6 * 60 * 60_000);
+  firstAutoBackup.unref();
+  autoBackupTimer.unref();
 
   // 종료 신호에서 앱 소유 자원만 닫고 tmux 채팅은 유지한다.
   let shuttingDown = false;
@@ -392,6 +402,9 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
     clearInterval(pushMaintenance);
+    clearTimeout(firstAutoBackup);
+    clearInterval(autoBackupTimer);
+    chatDeletion.close();
     metrics.stop();
     if (structuredHistoryTimer) clearTimeout(structuredHistoryTimer);
     history.stop();

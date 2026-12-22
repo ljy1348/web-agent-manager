@@ -1742,6 +1742,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!chatColumns.some((column) => column.name === "origin")) {
     database.exec("ALTER TABLE chats ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK(origin IN ('user', 'delegation'))");
   }
+  // 삭제를 요청한 채팅은 delete_requested_at으로 바로 숨기고, 서버가 뒤에서 백업·정리를 마친 뒤 행을 지운다(#280).
+  for (const [name, type] of [["delete_requested_at", "TEXT"], ["delete_backup", "INTEGER"], ["delete_requested_by", "INTEGER"], ["delete_error", "TEXT"]]) {
+    if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
+  }
   const waitColumns = database.prepare("PRAGMA table_info(rate_limit_waits)").all() as Array<{ name: string }>;
   if (!waitColumns.some((column) => column.name === "resume_after")) {
     database.exec("ALTER TABLE rate_limit_waits ADD COLUMN resume_after TEXT");

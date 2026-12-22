@@ -96,6 +96,7 @@ export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, respon
 const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["DELETE", /^\/tools\/mcp\/[^/]+\/[^/]+\/[^/]+$/],
   ["DELETE", /^\/(?:agent-accounts|projects|session-backups|chats)\/[^/]+$/],
+  ["POST", /^\/chats\/delete$/],
   ["DELETE", /^\/projects\/[^/]+\/(?:files|git\/worktree)$/],
   ["POST", /^\/projects\/[^/]+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/],
   ["POST", /^\/projects\/[^/]+\/git\/(?:hunks\/decision|discard)$/],

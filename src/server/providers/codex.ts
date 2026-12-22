@@ -378,6 +378,27 @@ function resolveCodexBaseRollout(currentFile: string, threadId: string, endByteO
   return findRolloutFileByThreadIdInDir(path.dirname(path.resolve(currentFile)), threadId, 2, minBytes) ?? dbCandidate;
 }
 
+// 롤아웃의 첫 줄(세션 정보)만 읽는다. 채팅 하나를 지울 때마다 모든 롤아웃의 의존 관계를 확인하므로 파일 전체를 읽으면 몇 초씩 걸린다(#280).
+function readFirstRolloutLine(file: string): string {
+  const fd = fs.openSync(file, "r");
+  try {
+    const chunks: Buffer[] = [];
+    for (let position = 0; ;) {
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      const read = fs.readSync(fd, chunk, 0, chunk.length, position);
+      const end = chunk.subarray(0, read).indexOf(10);
+      chunks.push(chunk.subarray(0, end < 0 ? read : end));
+      position += end < 0 ? read : end + 1;
+      if (end < 0 && read > 0) continue;
+      const line = Buffer.concat(chunks).toString("utf8");
+      if (line || read <= 0) return line;
+      chunks.length = 0;
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 function readCodexRolloutLines(file: string, endByteOffset?: number, endOrdinalExclusive?: number): string[] {
   let raw: string;
   if (typeof endByteOffset === "number") {
@@ -421,8 +442,7 @@ export function collectCodexRolloutDependencyPaths(file: string): string[] {
   while (true) {
     let firstLine = "";
     try {
-      const ownLines = readCodexRolloutLines(current);
-      firstLine = ownLines[0] ?? "";
+      firstLine = readFirstRolloutLine(current);
     } catch {
       break;
     }
