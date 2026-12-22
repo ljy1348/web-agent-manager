@@ -502,6 +502,43 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  // #255: 입력창에 남아 있던 글 뒤에 요청이 붙어 전송되면 기록이 요청과 달라 완료를 끝내 알아채지 못했다.
+  it("앞에 다른 글이 붙어 기록된 요청도 끝이 같으면 완료하고, 짧은 요청은 정확히 같을 때만 인정한다", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-prefix-data-");
+    const projectPath = createRoot("web-agent-manager-bridge-prefix-project-");
+    const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(projectPath);
+    database.prepare(`
+      INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy)
+      VALUES (2, 1, 'codex', 'web_agent_manager_chat_2', 'running', '자식 작업', 'codex.jsonl', 0)
+    `).run();
+    const messages: Array<{ id: string; role: "user" | "assistant"; kind: string; content: string; createdAt: string }> = [];
+    let turnEndedAt: string | null = null;
+    const bridge = new AgentBridge({
+      database,
+      adapters: [{ id: "codex", displayLabel: "Codex" }] as unknown as ProviderAdapter[],
+      historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache,
+      sessions: {
+        start: () => undefined,
+        sendPrompt: async (_chatId: number, text: string) => {
+          const at = new Date(Date.now() + messages.length).toISOString();
+          messages.push({ id: `user-${messages.length}`, role: "user", kind: "message", content: `[첨부: .web-agent-${text}`, createdAt: at });
+          messages.push({ id: `assistant-${messages.length}`, role: "assistant", kind: "message", content: "답변", createdAt: at });
+          turnEndedAt = new Date(Date.now() + messages.length).toISOString();
+          return text;
+        },
+      } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    const send = (prompt: string, idempotencyKey: string) => bridge.execute({
+      method: "delegation.send_wait", params: { targetChatId: 2, prompt, idempotencyKey, timeoutSeconds: 1 },
+    }) as Promise<{ delegation: { status: string } }>;
+
+    expect((await send("긴 요청입니다. ".repeat(10).trim(), "prefixed-long")).delegation.status).toBe("completed");
+    expect((await send("네", "prefixed-short").catch(() => ({ delegation: { status: "timeout" } }))).delegation.status).not.toBe("completed");
+    database.close();
+  });
+
   it("전달 이후 assistant가 있고 busy가 0이어도 턴이 안 끝났으면 완료로 확정하지 않는다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-premature-data-");
     const projectPath = createRoot("web-agent-manager-bridge-premature-project-");

@@ -132,6 +132,9 @@ function approvalFingerprint(hint: ApprovalHint): string {
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
+// 남은 초안을 지우는 최대 반복 횟수. 두 번째부터 200·400·800…자를 지워 6,000자가 넘는 초안까지 비운다.
+const DRAFT_CLEAR_PASSES = 6;
+
 // 화면에 입력창이 있는지(초안이 남아 있어도 포함) 확인한다. 판정을 제공하지 않는 공급자는 false를 돌려
 // 기존 isReady 경로만 쓰게 한다.
 function hasPromptBox(adapter: ProviderAdapter, screen: string): boolean {
@@ -353,7 +356,7 @@ export class SessionManager {
     }
     const terminal = await this.waitUntilReady(chatId, chat.provider);
     this.leaveCopyMode(terminal);
-    this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+    await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
     if (adapter.rewindTuiTrigger === "slash_rewind") {
       pastePromptToTmux(terminal.tmuxName, "/rewind");
       await new Promise((resolve) => setTimeout(resolve, 120));
@@ -760,7 +763,7 @@ export class SessionManager {
         this.promptPastingChats.add(chatId);
         let interruptedByMenu = false;
         try {
-          this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+          await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
           pastePromptToTmux(terminal.tmuxName, terminalText);
           // 붙여넣기가 입력창에 반영되기 전에 Enter가 가면 TUI가 빠른 입력 중의 Enter로 보고 줄바꿈으로
           // 처리할 수 있다(#98). 초안이 보일 때까지 짧게 기다리되, 그 사이에 승인 메뉴가 뜨거나 입력창이
@@ -820,8 +823,8 @@ export class SessionManager {
               crypto.createHash("sha256").update(terminalText.replace(/\r\n/g, "\n").trim()).digest("hex"),
             );
           }
-          const draft = adapter.readPromptDraft?.(this.captureSnapshot(chatId));
-          sendTmuxBackspace(terminal.tmuxName, draft ? promptCharacterCount(draft) : promptCharacterCount(terminalText));
+          sendTmuxBackspace(terminal.tmuxName, promptCharacterCount(terminalText));
+          await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
           throw new Error(`${adapter.displayLabel}가 메시지 제출을 확인하지 못했습니다. 입력 내용을 복구했으니 다시 시도해주세요.`);
         }
       }
@@ -855,9 +858,15 @@ export class SessionManager {
   // 입력창에 남아 있던 미전송 초안을 지운다. 취소된 질문이 CLI에 복구되어 있거나 앞선 전송의 Enter가
   // 먹지 않아 글자가 남은 상태에서 그대로 붙여넣으면 두 입력이 한 줄로 이어붙어 엉뚱한 질문이 전송된다.
   // 웹 채팅 입력은 "지금 보낸 것"이 그대로 전송돼야 하므로 남은 초안은 새 입력으로 덮어쓴다.
-  private clearPromptDraft(chatId: number, adapter: ProviderAdapter, tmuxName: string): void {
-    const draft = adapter.readPromptDraft?.(this.captureSnapshot(chatId));
-    if (draft) sendTmuxBackspace(tmuxName, promptCharacterCount(draft));
+  // Codex·Claude·Grok은 화면에서 초안의 첫 줄만 읽으므로 그 글자 수만 지우면 여러 줄 초안의 앞부분이 남는다(#255:
+  // 남은 앞부분 뒤에 새 글이 붙어 위임 완료를 알아채지 못했다). 빈 입력창이 될 때까지 지우는 수를 늘려 반복한다.
+  private async clearPromptDraft(chatId: number, adapter: ProviderAdapter, tmuxName: string): Promise<void> {
+    for (let pass = 0; pass < DRAFT_CLEAR_PASSES; pass += 1) {
+      const draft = adapter.readPromptDraft?.(this.captureSnapshot(chatId));
+      if (!draft) return;
+      sendTmuxBackspace(tmuxName, pass === 0 ? promptCharacterCount(draft) : 200 * 2 ** (pass - 1));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
   }
 
   private capturePromptHistoryBaseline(chat: ChatWithProject, adapter: ProviderAdapter): PromptHistoryBaseline | null {

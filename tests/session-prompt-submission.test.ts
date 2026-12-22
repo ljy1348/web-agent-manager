@@ -332,6 +332,23 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     database.close();
   });
 
+  // #255: 화면에서는 첫 줄만 읽히므로 그 글자 수만 지우면 앞부분이 남아 새 글과 이어 붙었다.
+  it("여러 줄 초안도 첫 줄 길이만 지우지 않고 입력창이 빌 때까지 지운 뒤 붙여넣는다", async () => {
+    let composer = `${"가".repeat(60)}\n${"나".repeat(76)}`;
+    let submitted = false;
+    const { database, manager, chatId } = buildManager("draft", "codex", () => submitted ? "" : composer.split("\n")[0]!);
+    tmuxMocks.sendTmuxBackspace.mockImplementation((_name: string, count: number) => { composer = [...composer].slice(0, -count).join(""); });
+    tmuxMocks.pastePromptToTmux.mockImplementation((_name: string, text: string) => { composer += text; });
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => { submitted = true; });
+
+    const sending = manager.sendPrompt(chatId, "새 질문", null);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await sending;
+
+    expect(composer).toBe("새 질문");
+    database.close();
+  });
+
   it("실행 표식 없이 composer 초안만 남았으면 고착된 busy를 대기 상태로 내린다", () => {
     const { database, manager, chatId } = buildManager("draft", "codex", draftReader);
     database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);

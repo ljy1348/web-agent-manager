@@ -77,6 +77,13 @@ interface BridgeDelegation {
   completed_at: string | null;
 }
 
+// 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#255)도 우리 요청이 온전히
+// 끝에 있으면 인정한다. 짧은 요청은 다른 입력의 끝과 우연히 같을 수 있어 정확히 같은 것만 인정한다.
+function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
+  const content = recorded.replace(/\r\n/g, "\n").trim();
+  return content === expected || (expected.length >= 40 && content.endsWith(expected));
+}
+
 // 로컬 에이전트가 세션 문맥을 조회하고 명시적으로 작업을 전달하는 Unix 소켓 API를 제공한다.
 export class AgentBridge {
   private readonly adapterById: Map<Provider, ProviderAdapter>;
@@ -601,7 +608,7 @@ export class AgentBridge {
     const expectedPrompt = (delegation.history_prompt ?? delegation.prompt).replace(/\r\n/g, "\n").trim();
     let promptIndex = -1;
     for (let index = added.length - 1; index >= 0; index -= 1) {
-      if (added[index].role === "user" && added[index].content.replace(/\r\n/g, "\n").trim() === expectedPrompt) { promptIndex = index; break; }
+      if (added[index].role === "user" && matchesDeliveredPrompt(added[index].content, expectedPrompt)) { promptIndex = index; break; }
     }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
     const response = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.content.trim());
