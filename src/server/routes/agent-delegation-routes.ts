@@ -11,6 +11,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
     SELECT d.id, d.parent_delegation_id, d.depth, d.source_chat_id, d.target_chat_id,
            d.prompt, CASE WHEN d.completed_at IS NOT NULL THEN 'completed' ELSE d.status END AS status,
            d.error, d.completed_at, d.created_at, d.updated_at,
+           (SELECT q.question FROM delegation_questions q WHERE q.delegation_id = d.id AND q.status = 'open' LIMIT 1) AS open_question,
            source.provider AS source_provider, source.title AS source_title,
            target.provider AS target_provider, target.title AS target_title,
            target.status AS target_status, target.busy AS target_busy, target.model AS target_model

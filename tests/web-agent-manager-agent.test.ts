@@ -208,9 +208,57 @@ describe("MCP 도구 읽기 전용 표시", () => {
     const others = tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
 
     expect(readOnly).toEqual([
-      "delegation_status", "get_context", "list_chats", "list_models", "list_projects", "wait_delegation",
+      "delegation_status", "discussion_status", "get_context", "list_chats", "list_models", "list_projects", "wait_delegation",
     ]);
-    expect(others).toEqual(["delegate", "delegate_and_wait", "snapshot_context"]);
+    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion"]);
+  });
+});
+
+describe("MCP 질문·토론 도구 연결", () => {
+  // 도구 이름이 브리지 메서드로 이어지고, 자식 채팅 번호가 환경변수에서 붙는지 실제 프로세스로 확인한다(#243, #245).
+  it("도구 호출을 맞는 브리지 메서드로 보낸다", async () => {
+    const root = createRoot("web-agent-manager-mcp-discussion-");
+    const socketPath = path.join(root, "bridge.sock");
+    const received: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        const request = JSON.parse(chunk.split("\n")[0]) as { id: string; method: string; params: Record<string, unknown> };
+        received.push(request);
+        socket.write(`${JSON.stringify({ id: request.id, ok: true, result: { method: request.method } })}\n`);
+      });
+    });
+    server.listen(socketPath);
+    await once(server, "listening");
+    const child = spawn(process.execPath, [tsxCli, scriptPath, "--mcp"], { env: isolatedEnv({ WEB_AGENT_MANAGER_BRIDGE_SOCKET: socketPath, WEB_AGENT_MANAGER_CHAT_ID: "7" }), cwd: path.resolve(".") });
+    child.stdout.setEncoding("utf8");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+    const calls = {
+      web_agent_manager_ask_parent: "delegation.ask",
+      web_agent_manager_answer_question: "delegation.answer",
+      web_agent_manager_start_discussion: "discussion.start",
+      web_agent_manager_discussion_status: "discussion.status",
+      web_agent_manager_cancel_discussion: "discussion.cancel",
+    };
+    try {
+      let stdout = "";
+      const answered = new Promise<void>((resolve) => {
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+          if (stdout.trimEnd().split("\n").length === Object.keys(calls).length) resolve();
+        });
+      });
+      Object.keys(calls).forEach((name, index) => {
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: index, method: "tools/call", params: { name, arguments: {} } })}\n`);
+      });
+      await answered;
+      expect(received.map((item) => item.method).sort()).toEqual(Object.values(calls).sort());
+      expect(received.every((item) => item.params.sourceChatId === 7)).toBe(true);
+    } finally {
+      clearTimeout(timer);
+      child.kill();
+      server.close();
+    }
   });
 });
 

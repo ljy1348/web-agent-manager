@@ -37,6 +37,8 @@ export function delegationActivity(item: Json): { label: string; className: stri
   if (item.status === "failed" || item.target_status === "error") return { label: "오류", className: "error" };
   if (item.status === "completed") return { label: "완료", className: "completed" };
   if (item.target_busy) return { label: "작업 중", className: "working" };
+  // 질문을 남긴 자식은 유휴 정리로 닫혀도 답이 오면 이어서 일하므로 '종료됨'보다 먼저 판정한다(#245).
+  if (item.open_question) return { label: "답변 대기", className: "needs-approval" };
   if (["stopped", "error"].includes(item.target_status)) return { label: "종료됨", className: "stopped" };
   if (["starting", "resuming"].includes(item.target_status)) return { label: "시작 중", className: "working" };
   return { label: "대기 중", className: "idle" };
@@ -358,6 +360,7 @@ export function SubagentManager({
         <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
       </div>
       <p className="subagent-item-task">{item.prompt}</p>
+      {item.open_question && <p className="subagent-item-question"><strong>부모에게 질문</strong>{item.open_question}</p>}
       <div className="subagent-item-meta">
         {showProjectWide && item.source_chat_id != null && <span className="subagent-tag">부모 #{item.source_chat_id}</span>}
         {item.target_model && <span className="subagent-tag mono">{item.target_model}</span>}

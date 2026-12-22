@@ -1,6 +1,6 @@
 ---
 name: web-agent-manager-delegate
-description: 현재 작업을 web-agent-manager의 다른 Claude·Codex·Grok 자식 채팅에 맡기고 완료 결과를 회수한다. 명시적 위임 요청뿐 아니라 다른 공급자의 독립 구현·검토가 정확도를 실질적으로 높이는 복잡한 작업에도 사용한다.
+description: 현재 작업을 web-agent-manager의 다른 Claude·Codex·Grok 자식 채팅에 맡기고 완료 결과를 회수하거나, 여러 에이전트를 토론시켜 결론을 비교한다. 명시적 위임·토론 요청뿐 아니라 다른 공급자의 독립 구현·검토가 정확도를 실질적으로 높이는 복잡한 작업에도 사용한다. 위임받은 자식이 부모에게 질문할 때도 사용한다.
 ---
 
 # web-agent-manager 작업 전달
@@ -14,7 +14,8 @@ description: 현재 작업을 web-agent-manager의 다른 Claude·Codex·Grok �
 7. 재시도할 수 있는 호출에는 동일한 `idempotencyKey`를 사용해 중복 전송을 막는다.
 8. 전달받은 작업을 다시 넘기면 이전 `delegationId`를 `parentDelegationId`로 넣는다. 서버가 자기 호출·조상 재호출·4단계 초과를 차단한다.
 9. 사용자가 명시하지 않은 자율 위임은 복잡한 구현·보안 검토·교차 검증처럼 이점이 분명할 때 한 번만 사용한다. 단순 질문이나 사소한 수정은 직접 처리한다.
-10. MCP가 없으면 아래 CLI로 같은 구조화 API를 호출한다.
+10. 자식 채팅은 끝난 뒤에도 30분 동안 열려 있고, 닫힌 뒤에도 대화가 이어진다. 같은 일의 수정·추가 작업은 새 자식을 만들지 말고 `targetChatId`에 그 자식 번호를 넣어 이어서 시킨다.
+11. MCP가 없으면 아래 CLI로 같은 구조화 API를 호출한다.
 
 ```bash
 WEB_AGENT_MANAGER_ROOT="$(dirname "$(dirname "$(realpath .agents/skills/web-agent-manager-delegate 2>/dev/null || realpath .claude/skills/web-agent-manager-delegate 2>/dev/null || realpath .grok/skills/web-agent-manager-delegate)")")"
@@ -23,3 +24,17 @@ npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call delegation.sen
 ```
 
 사용자가 단순히 세션을 참고하라고 했으면 메시지를 보내지 않는다. 명시적 위임 요청 또는 9번의 제한된 자율 위임 조건에서만 전달한다.
+
+## 질문과 답변
+
+- **자식일 때**: 결과가 달라질 만큼 요구가 애매하면 `web_agent_manager_ask_parent`에 위임 메시지 끝의 `delegationId`와 질문을 넣는다. 선택지와 추천안을 함께 적는다. 호출한 뒤에는 추측해 진행하거나 반복 조회하지 말고 턴을 마친다. 답은 새 메시지로 온다. 사소한 선택은 묻지 말고 직접 정해 결과에 밝힌다. 한 작업에서 최대 5번 물을 수 있다.
+- **부모일 때**: 대기 도구가 `question`을 돌려주거나 질문 메시지가 오면 `web_agent_manager_answer_question`으로 답하고 `web_agent_manager_wait_delegation`으로 다시 기다린다. 사용자가 결정할 내용이면 먼저 사용자에게 묻는다. 답 대신 새 작업을 보내지 않는다.
+
+## 토론
+
+1. 사용자가 토론을 요청했을 때만 `web_agent_manager_start_discussion`을 쓴다. 참가자 2명·3라운드면 답변이 최대 6번 나오므로 사용량이 든다.
+2. `participants`는 보통 2~3명이다. 최대 인원과 동시 토론 수는 서버 CPU·여유 메모리에 따라 서버가 정하고(최대 6명), 넘으면 가능한 수를 알려 준다. 참가자는 모두 새 채팅이며 현재 채팅은 사회자다. 사용자가 "너랑 Codex랑"이라고 하면 자기 공급자도 참가자로 넣는다. 인원을 정하지 않았으면 서로 다른 공급자 2명으로 한다.
+3. 참가자는 현재 대화를 모른다. `topic`에 결정할 질문, 배경, 관련 파일, 판단 기준을 모두 적고, 자신의 의견은 중립을 위해 적지 않는다.
+4. 시작한 뒤에는 사용자에게 알리고 턴을 마친다. 반복 조회하지 않는다. 결과는 현재 채팅에 새 메시지로 온다.
+5. 결과가 오면 중요한 사실 주장을 직접 확인하고 합의한 것·끝까지 갈린 것·추천안을 구분해 정리한다. 갈린 부분은 사용자가 결정하게 한다.
+6. 참가자의 파일 수정 금지는 지시로만 막는다. 토론 뒤 작업 폴더에 예상하지 못한 변경이 있으면 사용자에게 알린다.

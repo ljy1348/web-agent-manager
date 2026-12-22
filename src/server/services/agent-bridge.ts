@@ -11,6 +11,9 @@ import type { SessionManager } from "./session-manager";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
 import { assertProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
+import { createCapacityReader, type ServerCapacity } from "../core/server-capacity";
+import { DiscussionService } from "./agent-discussion";
+import { askParentFooter, DelegationQuestionService } from "./delegation-questions";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 200;
@@ -40,9 +43,11 @@ interface AgentBridgeDependencies {
   database: AppDatabase;
   adapters: ProviderAdapter[];
   historyCache: HistoryCache;
-  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel">>;
+  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel" | "sendPromptIfRunning">>;
   // 공급자별 캐시된 모델·추론 강도 목록. 위임 모델 검증과 models.list에 쓴다(#169).
   modelOptions?: (provider: Provider) => ModelOptions | null;
+  // 서버 사양·부하 조회. 토론 한도 계산에 쓰며 생략하면 실제 서버 값을 읽는다.
+  capacity?: () => ServerCapacity;
   socketPath: string;
 }
 
@@ -80,9 +85,29 @@ export class AgentBridge {
   private server?: net.Server;
   private settleTimer?: NodeJS.Timeout;
   private settling = false;
+  private deliveryEnabled = false;
+  private readonly questions: DelegationQuestionService;
+  private readonly discussions: DiscussionService;
 
   constructor(private readonly dependencies: AgentBridgeDependencies) {
     this.adapterById = new Map(dependencies.adapters.map((adapter) => [adapter.id, adapter]));
+    this.questions = new DelegationQuestionService({
+      database: dependencies.database,
+      sessions: dependencies.sessions,
+      deliverFollowUp: (delegationId, targetChatId, text) => this.deliverFollowUp(delegationId, targetChatId, text),
+    });
+    this.discussions = new DiscussionService({
+      database: dependencies.database,
+      sessions: dependencies.sessions,
+      capacity: dependencies.capacity ?? createCapacityReader(),
+      sendDelegation: (params) => this.sendDelegation(params, { allowQuestions: false }),
+      getDelegation: (delegationId) => this.getDelegation({ delegationId }),
+      validateParticipant: ({ provider, model, effort }) => {
+        if (!this.isSupportedProvider(provider)) throw new Error(`토론 참가자의 공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
+        assertProviderEnabled(dependencies.database, provider, this.adapterById.get(provider)!.displayLabel);
+        resolveLaunchModel(provider, model, effort, dependencies.modelOptions?.(provider) ?? null);
+      },
+    });
   }
 
   private requireString(value: unknown, label: string): string {
@@ -117,9 +142,27 @@ export class AgentBridge {
   // 열린 위임을 기존 resolve 경로로 주기 확정한다. pull 호출이 없어도 완료가 굳어지게 한다.
   private startDelegationSettler(): void {
     if (this.settleTimer) return;
-    void this.settleOpenDelegations();
-    this.settleTimer = setInterval(() => void this.settleOpenDelegations(), DELEGATION_SETTLE_INTERVAL_MS);
+    void this.runPeriodicWork();
+    this.settleTimer = setInterval(() => void this.runPeriodicWork(), DELEGATION_SETTLE_INTERVAL_MS);
     this.settleTimer.unref();
+  }
+
+  // 위임 완료 확정, 질문·답변 전달, 토론 진행을 한 주기로 돌린다. 한쪽 오류가 다른 쪽을 막지 않게 따로 처리한다.
+  private async runPeriodicWork(): Promise<void> {
+    await this.settleOpenDelegations().catch((error) => this.warnPeriodicFailure("settle", error));
+    if (!this.deliveryEnabled) return;
+    // 전송은 CLI 준비를 기다리느라 오래 걸릴 수 있어 서로 기다리지 않는다. 중복 실행은 각 서비스가 막는다.
+    void this.questions.flush().catch((error) => this.warnPeriodicFailure("questions", error));
+    void this.discussions.advanceAll().catch((error) => this.warnPeriodicFailure("discussions", error));
+  }
+
+  // 질문·토론 메시지의 자동 전송을 켠다. 재시작 뒤 기존 터미널을 다시 붙이기 전에 보내면 세션을 중복으로 열 수 있어 복구 뒤에 부른다.
+  enableDelivery(): void {
+    this.deliveryEnabled = true;
+  }
+
+  private warnPeriodicFailure(step: string, error: unknown): void {
+    console.warn("[web-agent-manager:bridge]", "periodic-work-failed", { step, error: error instanceof Error ? error.message : String(error) });
   }
 
   // 아직 완료되지 않은 위임만 훑어 기존 완료 판정으로 확정한다.
@@ -210,6 +253,11 @@ export class AgentBridge {
       case "delegation.send_wait": return this.sendDelegationAndWait(params);
       case "delegation.wait": return this.waitForDelegation(params);
       case "delegation.status": return this.getDelegation(params);
+      case "delegation.ask": return this.questions.ask(params);
+      case "delegation.answer": return this.questions.answer(params);
+      case "discussion.start": return this.discussions.start(params);
+      case "discussion.status": return this.discussions.status(params);
+      case "discussion.cancel": return this.discussions.cancel(params);
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);
     }
   }
@@ -342,11 +390,12 @@ export class AgentBridge {
   }
 
   // 이번 위임 프롬프트에 대한 턴이 실제로 끝났는지 확인한다.
-  private hasDelegationTurnEnded(delegationId: string, session: HistorySession | null, resultMessages: HistoryMessage[]): boolean {
+  private hasDelegationTurnEnded(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[]): boolean {
     if (resultMessages.some((message) => message.role === "assistant" && message.kind === "turn_end")) return true;
     const current = session?.turnEndedAt ?? null;
     if (!current) return false;
-    if (!this.turnEndedAtAtDelivery.has(delegationId)) return true;
+    // 재시작으로 전달 시점의 기준을 잃었으면 프롬프트 시각과 비교한다. 같은 자식을 다시 쓰면 앞선 턴의 종료 시각이 남아 있다.
+    if (!this.turnEndedAtAtDelivery.has(delegationId)) return !(Date.parse(current) < Date.parse(promptAt));
     return current !== this.turnEndedAtAtDelivery.get(delegationId);
   }
 
@@ -406,7 +455,8 @@ export class AgentBridge {
   }
 
   // 명시한 대상 세션 또는 프로젝트의 공급자 세션에 작업을 중복 없이 전달한다.
-  private async sendDelegation(params: Record<string, unknown>): Promise<unknown> {
+  // allowQuestions가 false면 부모에게 묻는 방법을 붙이지 않는다(토론 참가자는 의견만 낸다).
+  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean } = { allowQuestions: true }): Promise<unknown> {
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
     const validSourceChatId = this.resolveSourceChatId(params);
@@ -448,23 +498,24 @@ export class AgentBridge {
       : null;
     const lineage = this.resolveDelegationLineage(parentDelegationId, validSourceChatId);
     if (lineage.depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
-    if (lineage.chatIds.has(target.id)) throw new Error("조상 채팅으로 작업을 다시 전달할 수 없습니다.");
+    if (lineage.chatIds.has(target.id)) throw new Error("조상 채팅으로 작업을 다시 전달할 수 없습니다. 맡은 작업이 애매하면 web_agent_manager_ask_parent로 질문하세요.");
+    const waiting = this.questions.openQuestionOfTarget(target.id);
+    if (waiting) throw new Error(`채팅 #${target.id}이 앞선 작업의 답을 기다리고 있습니다. 새 작업 대신 web_agent_manager_answer_question으로 답하세요(questionId: ${waiting.id}).`);
 
     const id = crypto.randomUUID();
-    const baselineMessageCount = this.historyMessages(target).length;
+    // 슬래시 명령은 뒤에 글을 붙이면 명령 인자가 바뀌므로 안내를 넣지 않는다.
+    const text = options.allowQuestions && validSourceChatId && !prompt.startsWith("/") ? prompt + askParentFooter(id, validSourceChatId) : prompt;
+    // 전송이 끝나기 전에 기록 동기화가 새 세션을 찾을 때도 실제 문구로 대조하도록 history_prompt를 먼저 넣는다.
     this.dependencies.database.prepare(`
       INSERT INTO delegations(
         id, idempotency_key, parent_delegation_id, depth, source_chat_id, target_chat_id,
-        prompt, status, baseline_message_count
+        prompt, history_prompt, status
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-    `).run(id, idempotencyKey, parentDelegationId, lineage.depth, validSourceChatId, target.id, prompt, baselineMessageCount);
-    this.turnEndedAtAtDelivery.set(id, this.historySession(target)?.turnEndedAt ?? null);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+    `).run(id, idempotencyKey, parentDelegationId, lineage.depth, validSourceChatId, target.id, prompt, text);
     try {
-      const deliveredPrompt = await this.dependencies.sessions.sendPrompt(target.id, prompt, null);
-      this.dependencies.database.prepare(
-        "UPDATE delegations SET status = 'sent', history_prompt = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
-      ).run(typeof deliveredPrompt === "string" ? deliveredPrompt : prompt, id);
+      await this.deliverFollowUp(id, target.id, text);
+      this.dependencies.database.prepare("UPDATE delegations SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
       writeAudit(this.dependencies.database, null, "agent.delegate", "chat", target.id, { delegationId: id, sourceChatId: validSourceChatId });
     } catch (error) {
       this.turnEndedAtAtDelivery.delete(id);
@@ -474,6 +525,19 @@ export class AgentBridge {
       throw error;
     }
     return this.getDelegation({ delegationId: id });
+  }
+
+  // 위임 대상에게 메시지를 넣고, 완료 판정이 이 메시지 뒤의 턴만 보도록 기준을 새로 잡는다.
+  private async deliverFollowUp(delegationId: string, targetChatId: number, text: string): Promise<void> {
+    const session = this.historySession(this.resolveChat({ chatId: targetChatId }));
+    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ? WHERE id = ?")
+      .run(text, session?.messages.length ?? 0, delegationId);
+    this.turnEndedAtAtDelivery.set(delegationId, session?.turnEndedAt ?? null);
+    const delivered = await this.dependencies.sessions.sendPrompt(targetChatId, text, null);
+    // 긴 메시지는 첨부 참조문으로 바뀌어 들어가므로 실제로 기록에 남는 문구로 고친다.
+    if (typeof delivered === "string" && delivered !== text) {
+      this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ? WHERE id = ?").run(delivered, delegationId);
+    }
   }
 
   // 새 자식 채팅 생성을 기본값으로 작업을 전달하고 같은 호출에서 완료 응답까지 기다린다.
@@ -499,6 +563,15 @@ export class AgentBridge {
     while (true) {
       const completed = await this.resolveDelegationResult(delegationId);
       if (completed) return completed;
+      const question = this.questions.openQuestion(delegationId);
+      if (question) {
+        // 부모가 기다리기만 하면 자식도 답을 못 받아 서로 멈추므로, 질문이 오면 대기를 끝내고 돌려준다.
+        this.questions.markSeen(question.id);
+        return {
+          ...(this.getDelegation({ delegationId }) as Record<string, unknown>),
+          guidance: "자식이 질문했습니다. web_agent_manager_answer_question으로 답한 뒤 이 delegationId로 다시 기다리세요. 사용자가 결정할 내용이면 먼저 사용자에게 물어보세요.",
+        };
+      }
       if (Date.now() >= deadline) return { ...(this.getDelegation({ delegationId }) as Record<string, unknown>), timedOut: true };
       await new Promise((resolve) => setTimeout(resolve, 500));
     }
@@ -514,6 +587,8 @@ export class AgentBridge {
     if (!delegation) throw new Error("작업 전달 기록을 찾을 수 없습니다.");
     if (delegation.completed_at && delegation.result_json) return this.getDelegation({ delegationId });
     if (delegation.status === "failed") return this.getDelegation({ delegationId });
+    // 질문을 남기고 턴을 마친 자식은 끝난 것이 아니다. 답을 넣은 뒤의 턴에서 다시 판정한다.
+    if (this.questions.isUnresolved(delegationId)) return null;
 
     const chat = this.resolveChat({ chatId: delegation.target_chat_id });
     const session = this.historySession(chat);
@@ -529,7 +604,7 @@ export class AgentBridge {
     }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
     const response = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.content.trim());
-    if (response && this.hasDelegationTurnEnded(delegationId, session, resultMessages)) {
+    if (response && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages)) {
       const result = {
         response: response.content,
         // 도구 출력 전문까지 넣으면 결과가 수십만 자가 돼 MCP 응답 한도를 넘었다(실사용 31만 자). 최종 답변은 response에 그대로 있다.
@@ -542,11 +617,7 @@ export class AgentBridge {
         WHERE id = ?
       `).run(JSON.stringify(result), delegationId);
       this.turnEndedAtAtDelivery.delete(delegationId);
-      try {
-        await this.maybeStopDelegatedTarget(chat.id, delegationId);
-      } catch {
-        // 세션 정리는 부가 작업이라 위임 결과 반환을 막지 않는다.
-      }
+      // 같은 자식에게 이어서 시킬 수 있도록 터미널을 바로 닫지 않는다(#244). 쉬는 자식은 IdleChatReaper가 유예 뒤 닫는다.
       return this.getDelegation({ delegationId });
     }
     if (!chat.busy && ["stopped", "error"].includes(chat.status)) {
@@ -557,21 +628,6 @@ export class AgentBridge {
       return this.getDelegation({ delegationId });
     }
     return null;
-  }
-
-  // 위임 전용 자식 채팅은 남은 작업이 없으면 기존 SessionManager.stop으로 터미널만 닫는다.
-  private async maybeStopDelegatedTarget(chatId: number, completedDelegationId: string): Promise<void> {
-    const chat = this.dependencies.database.prepare(
-      "SELECT origin, busy, status FROM chats WHERE id = ?",
-    ).get(chatId) as { origin: string; busy: number; status: string } | undefined;
-    if (!chat || chat.origin !== "delegation" || chat.busy) return;
-    if (chat.status === "stopped" || chat.status === "stopping") return;
-    const remaining = this.dependencies.database.prepare(`
-      SELECT COUNT(*) AS count FROM delegations
-      WHERE target_chat_id = ? AND id != ? AND completed_at IS NULL AND status != 'failed'
-    `).get(chatId, completedDelegationId) as { count: number };
-    if (remaining.count > 0) return;
-    await this.dependencies.sessions.stop?.(chatId, null);
   }
 
   // 이 채팅을 대상으로 한 최근 위임을 찾아, 부모 ID가 없어도 조상 체인을 잇는다.
@@ -645,7 +701,9 @@ export class AgentBridge {
     }
     const { result_json: _resultJson, ...publicDelegation } = delegation;
     if (publicDelegation.completed_at) publicDelegation.status = "completed";
-    return { delegation: publicDelegation, result };
+    const question = this.questions.openQuestion(id);
+    if (question) publicDelegation.status = "waiting_answer";
+    return { delegation: publicDelegation, result, ...(question ? { question } : {}) };
   }
 
   // 서버를 닫고 소켓 파일을 제거해 다음 시작에서 안전하게 다시 만들 수 있게 한다.

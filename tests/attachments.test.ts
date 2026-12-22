@@ -189,12 +189,12 @@ describe("첨부 이미지 판정·URL", () => {
       ].join("\n\n"),
       projectId: 7,
       projectPath: "/home/testuser/web-agent-manager",
-      chatId: 1339,
+      chatId: 39,
       provider: "antigravity",
       providerSessionId: "75715824-fa68-46bd-a279-b4d7e9b8cd79",
       onOpenProjectFile: () => undefined,
     }));
-    expect(agyHtml).toContain("/api/projects/7/chats/1339/artifacts/content?path=%2Froot%2F.gemini%2Fantigravity-cli%2Fbrain%2F75715824-fa68-46bd-a279-b4d7e9b8cd79%2Freport.md&amp;download=1");
+    expect(agyHtml).toContain("/api/projects/7/chats/39/artifacts/content?path=%2Froot%2F.gemini%2Fantigravity-cli%2Fbrain%2F75715824-fa68-46bd-a279-b4d7e9b8cd79%2Freport.md&amp;download=1");
     expect(agyHtml).not.toContain("transcript.jsonl");
     expect(agyHtml).toContain("<span>log</span>");
 

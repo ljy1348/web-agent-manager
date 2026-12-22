@@ -558,6 +558,58 @@ CREATE TABLE IF NOT EXISTS delegations (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 위임받은 자식이 부모에게 남긴 질문. open(답 대기) → answered(답을 받았으나 자식에게 아직 못 넣음) → delivered.
+-- 답이 전달될 때까지 해당 위임은 완료·실패로 확정하지 않는다(#245).
+CREATE TABLE IF NOT EXISTS delegation_questions (
+  id TEXT PRIMARY KEY,
+  delegation_id TEXT NOT NULL REFERENCES delegations(id) ON DELETE CASCADE,
+  question TEXT NOT NULL,
+  answer TEXT,
+  status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open', 'answered', 'delivered', 'failed')),
+  seen_at TEXT,
+  notified_at TEXT,
+  created_at TEXT NOT NULL,
+  answered_at TEXT
+);
+
+-- 서버가 라운드를 진행하는 에이전트 토론(#243). 재시작해도 이어지도록 진행 상태를 모두 여기 둔다.
+CREATE TABLE IF NOT EXISTS discussions (
+  id TEXT PRIMARY KEY,
+  source_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  topic TEXT NOT NULL,
+  max_rounds INTEGER NOT NULL,
+  current_round INTEGER NOT NULL DEFAULT 1,
+  status TEXT NOT NULL DEFAULT 'running' CHECK(status IN ('running', 'completed', 'failed', 'cancelled')),
+  end_reason TEXT,
+  reported_at TEXT,
+  created_at TEXT NOT NULL,
+  completed_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS discussion_participants (
+  discussion_id TEXT NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
+  seat INTEGER NOT NULL,
+  provider TEXT NOT NULL,
+  model TEXT,
+  effort TEXT,
+  chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  dropped_reason TEXT,
+  PRIMARY KEY (discussion_id, seat)
+);
+
+CREATE TABLE IF NOT EXISTS discussion_turns (
+  discussion_id TEXT NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
+  round INTEGER NOT NULL,
+  seat INTEGER NOT NULL,
+  delegation_id TEXT,
+  status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'done', 'failed')),
+  content TEXT,
+  open_issues INTEGER,
+  error TEXT,
+  started_at TEXT NOT NULL,
+  PRIMARY KEY (discussion_id, round, seat)
+);
+
 -- 공급자별 인증 계정 슬롯. 계정마다 CLI 설정 디렉터리를 따로 두고 실행 시 환경변수로 지정하는 방식이라
 -- (Claude는 CLAUDE_CONFIG_DIR, Codex는 CODEX_HOME) 인증 파일을 백업·교체하지 않고도 계정을 나눠 쓸 수 있다.
 -- config_dir가 NULL인 행은 CLI 기본 디렉터리(~/.claude, ~/.codex)를 그대로 쓰는 기본 계정으로,
@@ -1350,6 +1402,9 @@ CREATE INDEX IF NOT EXISTS idx_agent_accounts_provider ON agent_accounts(provide
 CREATE INDEX IF NOT EXISTS idx_approvals_chat ON approvals(chat_id, status);
 CREATE INDEX IF NOT EXISTS idx_context_snapshots_expiry ON context_snapshots(expires_at);
 CREATE INDEX IF NOT EXISTS idx_delegations_target ON delegations(target_chat_id, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_delegation_questions_delegation ON delegation_questions(delegation_id, status);
+CREATE INDEX IF NOT EXISTS idx_discussions_status ON discussions(status, reported_at);
+CREATE INDEX IF NOT EXISTS idx_discussion_turns_delegation ON discussion_turns(delegation_id);
 CREATE INDEX IF NOT EXISTS idx_push_devices_user ON push_devices(user_id, active);
 CREATE INDEX IF NOT EXISTS idx_push_event_journal_created ON push_event_journal(created_at);
 CREATE INDEX IF NOT EXISTS idx_mobile_trusted_devices_user ON mobile_trusted_devices(user_id, active);

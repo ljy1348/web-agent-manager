@@ -84,7 +84,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_delegate",
-    description: "web-agent-manager의 특정 채팅이나 프로젝트 공급자 세션에 작업을 명시적으로 전달합니다.",
+    description: "web-agent-manager의 특정 채팅이나 프로젝트 공급자 세션에 작업을 명시적으로 전달합니다. 자식 채팅은 끝난 뒤에도 유지되므로 후속 작업은 targetChatId에 같은 자식 번호를 넣어 이어서 시킵니다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -106,7 +106,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_delegate_and_wait",
-    description: "새 Claude·Codex·Grok 자식 채팅에 작업을 전달하고 완료 응답을 기다려 부모에게 결과를 반환합니다.",
+    description: "새 Claude·Codex·Grok 자식 채팅에 작업을 전달하고 완료 응답을 기다려 부모에게 결과를 반환합니다. 자식이 질문하면 완료 전에 question과 함께 반환되므로 web_agent_manager_answer_question으로 답한 뒤 web_agent_manager_wait_delegation으로 다시 기다립니다. 후속 작업은 targetChatId에 같은 자식 번호를 넣어 이어서 시킵니다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -130,7 +130,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "web_agent_manager_wait_delegation",
     annotations: READ_ONLY_ANNOTATIONS,
-    description: "이미 전달한 작업이 완료될 때까지 기다리고 대상 에이전트의 새 응답을 반환합니다.",
+    description: "이미 전달한 작업이 완료될 때까지 기다리고 대상 에이전트의 새 응답을 반환합니다. 자식이 질문하면 question과 함께 먼저 반환됩니다.",
     inputSchema: {
       type: "object",
       properties: {
@@ -152,6 +152,81 @@ const TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "web_agent_manager_ask_parent",
+    description: "위임받은 작업의 요구가 애매할 때 맡긴 부모 채팅에 질문합니다. 호출 뒤에는 기다리지 말고 턴을 마치며, 답은 이 채팅에 새 메시지로 옵니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        delegationId: { type: "string", description: "위임 메시지 끝의 안내에 적힌 전달 ID." },
+        question: { type: "string", minLength: 1, maxLength: 10000, description: "무엇이 애매한지, 가능한 선택지와 추천안을 함께 적습니다." },
+      },
+      required: ["delegationId", "question"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_answer_question",
+    description: "작업을 맡긴 자식 채팅의 질문에 답합니다. 자식은 답을 받아 같은 작업을 이어서 진행합니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        questionId: { type: "string" },
+        answer: { type: "string", minLength: 1, maxLength: 100000 },
+      },
+      required: ["questionId", "answer"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_start_discussion",
+    description: "에이전트 2명 이상이 같은 주제를 토론하게 합니다. 서버가 독립 의견과 상호 반박 라운드를 진행하고, 끝나면 결과를 현재 채팅에 새 메시지로 보냅니다. 호출 뒤에는 기다리거나 반복 조회하지 말고 턴을 마칩니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sourceChatId: { type: "integer", description: "결과를 받을 현재 채팅 번호." },
+        topic: { type: "string", minLength: 1, maxLength: 50000, description: "참가자는 이 대화를 모르므로 결정할 질문, 배경, 관련 파일, 판단 기준을 모두 적습니다." },
+        participants: {
+          type: "array",
+          minItems: 2,
+          maxItems: 6,
+          description: "보통 2~3명. 실제 최대 인원은 서버 CPU·여유 메모리에 따라 더 적을 수 있고, 넘으면 가능한 인원을 알려 줍니다.",
+          items: {
+            type: "object",
+            properties: {
+              provider: { type: "string", enum: ["codex", "claude", "grok"] },
+              model: { type: "string", maxLength: 80, description: "web_agent_manager_list_models에 있는 모델 ID. 생략하면 기본 모델." },
+              effort: { type: "string", maxLength: 20 },
+            },
+            required: ["provider"],
+            additionalProperties: false,
+          },
+        },
+        maxRounds: { type: "integer", minimum: 2, maximum: 3, description: "기본 3. 남은 쟁점이 없으면 일찍 끝납니다." },
+      },
+      required: ["topic", "participants"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_discussion_status",
+    annotations: READ_ONLY_ANNOTATIONS,
+    description: "토론의 진행 상태와 라운드별 의견을 조회합니다. discussionId를 생략하면 현재 채팅의 최근 토론을 봅니다.",
+    inputSchema: {
+      type: "object",
+      properties: { discussionId: { type: "string" }, sourceChatId: { type: "integer" } },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_cancel_discussion",
+    description: "진행 중인 토론을 중단하고 토론용 참가자 터미널을 닫습니다. 사용자가 중단을 요청했을 때 사용합니다.",
+    inputSchema: {
+      type: "object",
+      properties: { discussionId: { type: "string" }, sourceChatId: { type: "integer" } },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const TOOL_METHODS: Record<string, string> = {
@@ -164,6 +239,11 @@ const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_delegate_and_wait: "delegation.send_wait",
   web_agent_manager_wait_delegation: "delegation.wait",
   web_agent_manager_delegation_status: "delegation.status",
+  web_agent_manager_ask_parent: "delegation.ask",
+  web_agent_manager_answer_question: "delegation.answer",
+  web_agent_manager_start_discussion: "discussion.start",
+  web_agent_manager_discussion_status: "discussion.status",
+  web_agent_manager_cancel_discussion: "discussion.cancel",
 };
 
 // 새·기존 환경변수와 설치·소스 경로 후보에서 실행 중인 web-agent-manager Unix 소켓을 찾는다.

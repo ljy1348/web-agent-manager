@@ -364,6 +364,7 @@ async function main(): Promise<void> {
   backups.backfillTokenUsage();
   history.start();
   sessions.restore();
+  agentBridge.enableDelivery();
   chatPromptQueue.scheduleRecoveryDrains();
   metrics.start();
   if (config.runtimeEnabled) usageResetNotifier.start();

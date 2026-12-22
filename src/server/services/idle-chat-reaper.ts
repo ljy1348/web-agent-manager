@@ -4,10 +4,10 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 
 const CHECK_INTERVAL_MS = 10 * 60_000;
-// 위임으로 만든 서브에이전트 채팅은 맡긴 일이 끝나면 곧 정리한다. 사람이 쓰는 채팅과 달리 다시 볼
-// 일이 드물어 24시간을 기다릴 이유가 없다. 다만 완료 직후 곧바로 끊으면 후속 위임을 이어 보내는
-// 흐름과 부딪히므로 짧은 유예를 둔다.
-const DELEGATION_IDLE_GRACE_MS = 5 * 60_000;
+// 위임으로 만든 서브에이전트 채팅은 사람이 쓰는 채팅과 달리 다시 볼 일이 드물어 24시간을 기다리지 않는다.
+// 다만 부모가 결과를 검토하고 같은 자식에게 이어서 시키는 일이 많아 30분은 열어 둔다(#244). 닫힌 뒤에도
+// 다시 시키면 대화는 이어진다. 위임 완료 시점에는 닫지 않으므로 자식 터미널 정리는 여기서만 한다.
+const DELEGATION_IDLE_GRACE_MS = 30 * 60_000;
 // 기록 파일에서 마지막 시각을 찾을 때 읽는 끝부분 크기. 긴 도구 출력 한 줄보다 넉넉하게 잡는다.
 const TAIL_BYTES = 256 * 1024;
 const MIN_TIMEOUT_HOURS = 1;
@@ -185,6 +185,7 @@ export class IdleChatReaper {
 
   // 위임 전용 채팅은 짧은 유예 후 정리한다. 미확정 위임은 대상이 실제로 일하는 중(starting·busy)일
   // 때만 막는다. completed_at이 비어 있는 것만 보면 fire-and-forget 위임이 정리를 영영 막는다.
+  // 진행 중인 토론의 참가자는 다른 참가자의 답을 기다리는 중이라 남겨 둔다.
   private delegationCandidates(): IdleCandidate[] {
     const rows = this.database.prepare(`
       SELECT c.id, c.title, c.provider, c.origin, c.status, c.updated_at AS updatedAt,
@@ -201,6 +202,10 @@ export class IdleChatReaper {
             AND d.completed_at IS NULL
             AND d.status != 'failed'
             AND (c.status = 'starting' OR COALESCE(c.busy, 0) = 1)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM discussion_participants p JOIN discussions s ON s.id = p.discussion_id
+          WHERE p.chat_id = c.id AND s.status = 'running'
         )
     `).all() as IdleCandidate[];
     const threshold = this.now() - DELEGATION_IDLE_GRACE_MS;
