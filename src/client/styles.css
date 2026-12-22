@@ -727,6 +727,7 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .subagent-kind-chip.subagent { background: #e8f1fb; color: #24578a; }
 .subagent-kind-chip.swarm { background: #efe8fb; color: #5b319c; }
 .subagent-kind-chip.delegation { background: #eef5f1; color: var(--accent); }
+.subagent-kind-chip.discussion { background: #fdeef4; color: #9c2f5f; }
 .subagent-tag { padding: 1px 6px; border-radius: 4px; background: #eef2ef; color: #46574f; font-size: 10px; }
 .subagent-tag.mono { font-family: "DM Mono", monospace; }
 .subagent-item-meta { flex-wrap: wrap; }

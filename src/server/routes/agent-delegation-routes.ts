@@ -3,15 +3,19 @@ import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { AgentBridge } from "../services/agent-bridge";
+import { listProjectDiscussions } from "../services/agent-discussion";
 import type { NativeSubagentService } from "../services/native-subagents";
 import type { ChatRecord } from "../../shared/types";
 
+// 프로젝트의 최근 위임 목록. 토론이 만든 위임에는 discussion_id를 붙여 화면이 맡긴 작업과 구분하게 한다.
 function listProjectDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
     SELECT d.id, d.parent_delegation_id, d.depth, d.source_chat_id, d.target_chat_id,
            d.prompt, CASE WHEN d.completed_at IS NOT NULL THEN 'completed' ELSE d.status END AS status,
            d.error, d.completed_at, d.created_at, d.updated_at,
            (SELECT q.question FROM delegation_questions q WHERE q.delegation_id = d.id AND q.status = 'open' LIMIT 1) AS open_question,
+           CASE WHEN d.idempotency_key LIKE 'discussion:%'
+             THEN (SELECT x.id FROM discussions x WHERE x.id = substr(d.idempotency_key, 12, 36)) END AS discussion_id,
            source.provider AS source_provider, source.title AS source_title,
            target.provider AS target_provider, target.title AS target_title,
            target.status AS target_status, target.busy AS target_busy, target.model AS target_model
@@ -91,6 +95,7 @@ export function createAgentDelegationRouter(
         nativeSubagents: native.subagents,
         swarm: native.swarm,
         delegations,
+        discussions: listProjectDiscussions(database, chat.project_id),
       });
     } catch (error) {
       next(error);

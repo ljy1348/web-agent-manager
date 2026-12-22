@@ -112,6 +112,31 @@ function compactOpinion(content: string): string {
   return `${content.slice(0, OPINION_MAX_CHARS)}\n…(${(content.length - OPINION_MAX_CHARS).toLocaleString("en-US")}자 생략)`;
 }
 
+// 서브 에이전트 패널에 보일 프로젝트의 토론 목록. 원래 채팅이 삭제된 토론은 참가자 채팅으로 프로젝트를 찾는다(#248).
+export function listProjectDiscussions(database: AppDatabase, projectId: number): unknown[] {
+  const rows = database.prepare(`
+    SELECT d.id, d.source_chat_id, substr(d.topic, 1, 500) AS topic, d.max_rounds, d.current_round, d.status, d.end_reason,
+           d.created_at, d.completed_at
+    FROM discussions d
+    WHERE EXISTS (SELECT 1 FROM chats c WHERE c.id = d.source_chat_id AND c.project_id = ?)
+       OR EXISTS (SELECT 1 FROM discussion_participants p JOIN chats c ON c.id = p.chat_id WHERE p.discussion_id = d.id AND c.project_id = ?)
+    ORDER BY (d.status = 'running') DESC, d.created_at DESC
+    LIMIT 50
+  `).all(projectId, projectId) as Array<{ id: string; current_round: number; end_reason: string | null }>;
+  const participants = database.prepare(`
+    SELECT p.seat, p.provider, p.chat_id, p.dropped_reason, c.title, c.model, c.status AS chat_status, c.busy, t.status AS turn_status
+    FROM discussion_participants p
+    LEFT JOIN chats c ON c.id = p.chat_id
+    LEFT JOIN discussion_turns t ON t.discussion_id = p.discussion_id AND t.seat = p.seat AND t.round = ?
+    WHERE p.discussion_id = ? ORDER BY p.seat
+  `);
+  return rows.map((row) => ({
+    ...row,
+    end_reason_label: row.end_reason ? END_REASONS[row.end_reason] ?? null : null,
+    participants: (participants.all(row.current_round, row.id) as Array<{ seat: number }>).map((item) => ({ ...item, name: seatLabel(item.seat) })),
+  }));
+}
+
 // 라운드 진행·종료 조건·결과 전달을 서버가 맡는 에이전트 토론(#243). 실제 대화는 위임으로 만든 자식 채팅에서 한다.
 export class DiscussionService {
   private readonly advancing = new Set<string>();
