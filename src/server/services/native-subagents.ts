@@ -15,6 +15,7 @@ import type {
   SwarmThreadSummary,
 } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import { canonicalPath, isInsideRoot } from "../core/security";
 import { defaultCodexHome } from "./agent-accounts";
 
@@ -180,10 +181,14 @@ function sortResolved(items: ResolvedNativeSubagent[]): ResolvedNativeSubagent[]
 function readTailRecords(file: string): Array<Record<string, unknown>> {
   let fd: number | undefined;
   try {
-    fd = fs.openSync(file, "r");
-    const size = fs.fstatSync(fd).size;
-    const buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
-    fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    let buffer: Buffer;
+    if (isCompressedRollout(file)) buffer = readRollout(file).subarray(-TAIL_BYTES);
+    else {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+      fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    }
     return buffer.toString("utf8").split("\n").reverse().flatMap((line) => {
       // 잘린 첫 줄과 쓰는 중인 마지막 줄은 파싱되지 않으므로 건너뛴다.
       try { return [JSON.parse(line) as Record<string, unknown>]; } catch { return []; }
@@ -371,7 +376,7 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
         for (const row of rows) {
           const childId = typeof row.child_thread_id === "string" ? row.child_thread_id : "";
           if (!childId) continue;
-          const rolloutFile = typeof row.rollout_path === "string" ? safeInsideRoot(row.rollout_path, codexHome) : null;
+          const rolloutFile = typeof row.rollout_path === "string" ? safeInsideRoot(currentRolloutFile(row.rollout_path), codexHome) : null;
           const parsedSource = parseCodexSubagentSource(row.source);
           const nickname = (typeof row.agent_nickname === "string" && row.agent_nickname.trim()) || parsedSource?.nickname || null;
           const agentPath = typeof row.agent_path === "string" && row.agent_path.trim() ? row.agent_path.trim() : null;
@@ -418,18 +423,18 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
   if (results.size === 0 && chat.history_file) {
     const parentDir = path.dirname(chat.history_file);
     try {
-      const files = fs.readdirSync(parentDir).filter((name) => name.endsWith(".jsonl"));
+      const files = fs.readdirSync(parentDir).filter((name) => name.endsWith(".jsonl") || isCompressedRollout(name));
       for (const name of files) {
         const candidate = safeInsideRoot(path.join(parentDir, name), codexHome);
         if (!candidate || candidate === canonicalPath(chat.history_file)) continue;
-        const firstLine = fs.readFileSync(candidate, "utf8").split("\n", 1)[0];
+        const firstLine = readRollout(candidate).toString("utf8").split("\n", 1)[0];
         if (!firstLine) continue;
         let first: { type?: string; payload?: Record<string, unknown> };
         try { first = JSON.parse(firstLine) as { type?: string; payload?: Record<string, unknown> }; } catch { continue; }
         if (first.type !== "session_meta" || !first.payload) continue;
         const spawn = parseCodexSubagentSource(first.payload.source);
         if (!spawn || spawn.parentThreadId !== sessionId) continue;
-        const childId = typeof first.payload.id === "string" ? first.payload.id : path.basename(candidate, ".jsonl");
+        const childId = typeof first.payload.id === "string" ? first.payload.id : path.basename(plainRolloutPath(candidate), ".jsonl");
         const stat = statIso(candidate);
         const role = (typeof first.payload.agent_role === "string" && first.payload.agent_role.trim()) || spawn.role || spawn.nickname;
         const title = spawn.nickname || role || `Codex 에이전트 ${childId.slice(0, 8)}`;

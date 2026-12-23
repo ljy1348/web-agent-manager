@@ -103,7 +103,7 @@ Codex의 `~/.codex`는 WAM이 Codex를 실행할 때 쓰는 `CODEX_HOME`(설치 
 WSL 없는 Windows PC의 Claude 앱(Code)·Codex 앱 프로젝트를 복사하지 않고 그 PC에 둔 채 관리하는 기능이다(#141, 진행 중).
 
 - 설치(#145): 배포 zip(또는 저장소)의 `setup-windows-native.cmd`를 실행한다. Node.js 22가 없으면 winget 설치를 제안하고, `npm ci`로 의존성을 설치하며(lockfile 우회 옵션 없음), 포트·접속 범위(이 PC만 / 사설망·Tailscale — Tailscale IP나 사설 IPv4를 주소로 제안)를 `windows-node.json`에 저장한다. 관리자 PowerShell이면 사설망 프로필에만 방화벽 규칙을 추가하고, 아니면 명령을 안내한다. 관리자 계정을 만들고(무인 설치: `WEB_AGENT_MANAGER_ADMIN_USERNAME`·`WEB_AGENT_MANAGER_ADMIN_PASSWORD`), 원하면 시작 프로그램 폴더에 자동 시작 바로가기를 둔다. 이후 실행은 `run-windows-native.cmd`(이미 떠 있으면 다시 띄우지 않음), 설정 변경은 `setup-windows-native.cmd -Reconfigure`.
-- 1단계(#142, 보기): Windows에서 WAM 서버를 실행하면 tmux 없이도 기동하고, `%USERPROFILE%\.claude\projects`·Codex 세션 폴더의 기존 대화를 프로젝트별로 발견해 **일반 채팅 목록에** 보여준다. 다른 설치본은 #61 결정대로 WAM 밖 대화를 목록에서 숨긴다. `WEB_AGENT_MANAGER_SHOW_EXTERNAL_CHATS=1/0`으로 바꿀 수 있다.
+- 1단계(#142, 보기): Windows에서 WAM 서버를 실행하면 tmux 없이도 기동하고, `%USERPROFILE%\.claude\projects`·Codex 세션 폴더의 기존 대화를 프로젝트별로 발견해 **일반 채팅 목록에** 보여준다. macOS도 같다(#145). Linux 설치본은 #61 결정대로 WAM 밖 대화를 목록에서 숨긴다. `WEB_AGENT_MANAGER_SHOW_EXTERNAL_CHATS=1/0`으로 바꿀 수 있다.
 - 에이전트 위임 브리지는 Windows에서 데이터 폴더별 이름 있는 파이프(`\\.\pipe\web-agent-manager-agent-…`)를 쓴다. 브리지를 못 열어도 서버는 오류 로그만 남기고 계속 뜬다.
 - `WEB_AGENT_MANAGER_ALLOWED_ROOTS`를 지정하지 않으면 존재하는 모든 드라이브(`C:\`, `D:\` …)를 허용 루트로 쓴다.
 - 이 PC를 메인 WAM의 연결 컴퓨터로 등록하면 메인 화면의 `컴퓨터` 탭에서 대화를 본다.

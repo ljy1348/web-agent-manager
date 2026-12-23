@@ -122,6 +122,7 @@
 | `src/server/core/instruction-files.ts` | `PROJECT_INSTRUCTION_FILES` | Claude·Codex 프로젝트 지침 파일 목록. 지침 편집 화면과 worktree 생성이 같은 목록을 참조해 한쪽에만 파일이 늘어나는 것을 막음 |
 | `src/server/services/homebrew-update.ts`, `tests/homebrew-update.test.ts` | `resolveCliUpdate` | Homebrew로 설치한 CLI의 업데이트 명령을 `brew upgrade --cask <패키지>`로 바꾼다(#143) |
 | `src/server/core/pty-helper.ts`, `tests/pty-helper.test.ts` | `ensurePtyHelperExecutable` | macOS에서 node-pty의 `spawn-helper`에 실행 권한을 줘 터미널이 뜨게 한다(#144) |
+| `src/server/providers/codex-rollout-file.ts`, `tests/codex-compressed-rollout.test.ts` | `currentRolloutFile`, `readRollout`, `isCompressedRollout`, `plainRolloutPath`, `rolloutSize` | Codex가 7일 넘은 대화를 압축한 `.jsonl.zst`를 찾고 읽는다. 압축되거나 풀려 이름이 바뀐 기록을 따라간다(#146) |
 | `src/server/core/agent-socket.ts` | `agentSocketPath`, `isNamedPipe` | 에이전트 브리지 소켓 주소. Linux·macOS는 데이터 폴더의 Unix 소켓, Windows는 데이터 폴더별 고유 이름 있는 파이프. 서버·MCP 연동 설정·`web-agent-manager-agent` 스크립트가 함께 써 경로 규칙이 한곳에만 있다. 브리지를 못 열어도 서버는 오류 로그만 남기고 계속 뜬다(#142). |
 | `src/server/core/windows-command.ts` | `resolveCommand`, `resolvePtyCommand`, `isWindowsScript` | Windows의 `codex.cmd`·`claude.cmd` 같은 스크립트형 CLI를 Node가 셸 없이 실행하지 못하는 문제(EINVAL)를 피해 `cmd.exe /d /s /c`로 감싼다. Codex app-server 실행·CLI 인증 상태/로그인 터미널·에이전트 연동 명령이 함께 쓴다(#143). |
 | `src/server/core/windows-command.ts`의 `configuredExecutable`, `tests/configured-executable.test.ts` | 지정한 Codex 실행 파일 | `CODEX_CLI_PATH`로 지정한 파일을 찾기·앱 서버·tmux 채팅·직접 터미널이 모두 같이 쓰게 한다(#122) |

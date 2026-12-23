@@ -1,0 +1,44 @@
+import fs from "node:fs";
+import zlib from "node:zlib";
+
+const COMPRESSED_SUFFIX = ".zst";
+const MAX_ROLLOUT_BYTES = 512 * 1024 * 1024;
+const MAX_CACHED_BYTES = 64 * 1024 * 1024;
+
+// 파일 하나를 읽는 동안 첫 줄·첫 질문·본문을 따로 읽으므로 마지막으로 푼 내용만 재사용한다.
+let lastDecoded: { file: string; mtimeMs: number; size: number; content: Buffer } | null = null;
+
+// Codex가 7일 넘은 대화를 압축해 둔 기록인지 본다(#146).
+export function isCompressedRollout(file: string): boolean {
+  return file.endsWith(`.jsonl${COMPRESSED_SUFFIX}`);
+}
+
+// 압축 여부와 상관없이 같은 기록을 가리키는 `.jsonl` 경로를 돌려준다.
+export function plainRolloutPath(file: string): string {
+  return isCompressedRollout(file) ? file.slice(0, -COMPRESSED_SUFFIX.length) : file;
+}
+
+// Codex가 기록을 압축하거나 다시 풀면 파일 이름이 바뀐다. 알던 경로가 없으면 바뀐 이름의 파일을 돌려준다.
+export function currentRolloutFile(file: string): string {
+  const plain = plainRolloutPath(file);
+  if (!plain.endsWith(".jsonl") || fs.existsSync(file)) return file;
+  const other = file === plain ? `${plain}${COMPRESSED_SUFFIX}` : plain;
+  return fs.existsSync(other) ? other : file;
+}
+
+// 기록 내용을 읽는다. 압축된 기록은 풀어서 돌려주고 원본은 건드리지 않는다.
+export function readRollout(file: string): Buffer {
+  if (!isCompressedRollout(file)) return fs.readFileSync(file);
+  const { mtimeMs, size } = fs.statSync(file);
+  if (lastDecoded?.file === file && lastDecoded.mtimeMs === mtimeMs && lastDecoded.size === size) return lastDecoded.content;
+  // Node 22.15보다 낮으면 이 함수가 없다. 그때는 호출부가 읽을 수 없는 기록으로 처리한다.
+  if (typeof zlib.zstdDecompressSync !== "function") throw new Error("압축된 Codex 기록을 읽으려면 Node.js 22.15 이상이 필요합니다.");
+  const content = zlib.zstdDecompressSync(fs.readFileSync(file), { maxOutputLength: MAX_ROLLOUT_BYTES });
+  lastDecoded = content.length <= MAX_CACHED_BYTES ? { file, mtimeMs, size, content } : null;
+  return content;
+}
+
+// 압축을 푼 기준의 기록 크기를 돌려준다.
+export function rolloutSize(file: string): number {
+  return isCompressedRollout(file) ? readRollout(file).length : fs.statSync(file).size;
+}

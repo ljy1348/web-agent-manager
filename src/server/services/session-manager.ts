@@ -6,6 +6,7 @@ import type { IPty } from "node-pty";
 import { configuredExecutable } from "../core/windows-command";
 import type { AppDatabase } from "../core/database";
 import type { ApprovalHint, ProviderAdapter, ProviderLaunch, TmuxIO } from "../providers/provider";
+import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { AuthUser, ChatRecord, CliQueueState, Provider } from "../../shared/types";
 import type { CliPromptAutomation } from "./cli-prompt-automation";
 import type { RealtimeHub } from "./realtime";
@@ -433,8 +434,9 @@ export class SessionManager {
   private hasResumableHistory(chat: ChatWithProject, adapter: ProviderAdapter): boolean {
     if (!chat.provider_session_id || !chat.history_file) return false;
     try {
-      if (!fs.statSync(chat.history_file).isFile()) return false;
-      return adapter.parseHistoryFile(chat.history_file)?.sessionId === chat.provider_session_id;
+      const historyFile = currentRolloutFile(chat.history_file);
+      if (!fs.statSync(historyFile).isFile()) return false;
+      return adapter.parseHistoryFile(historyFile)?.sessionId === chat.provider_session_id;
     } catch {
       return false;
     }
@@ -961,11 +963,12 @@ export class SessionManager {
   private capturePromptHistoryBaseline(chat: ChatWithProject, adapter: ProviderAdapter): PromptHistoryBaseline | null {
     if (!chat.history_file) return null;
     try {
-      const stat = fs.statSync(chat.history_file);
-      const session = adapter.parseHistoryFile(chat.history_file);
+      const file = currentRolloutFile(chat.history_file);
+      const stat = fs.statSync(file);
+      const session = adapter.parseHistoryFile(file);
       if (!session) return null;
       return {
-        file: chat.history_file,
+        file,
         userMessageIds: new Set(session.messages.filter((message) => message.role === "user").map((message) => message.id)),
         observedMtimeMs: stat.mtimeMs,
         observedSize: stat.size,
@@ -977,6 +980,8 @@ export class SessionManager {
 
   private hasNewRecordedUserMessage(adapter: ProviderAdapter, baseline: PromptHistoryBaseline, expectedPrompt: string): boolean {
     try {
+      // 압축된 기록은 Codex가 이어서 쓸 때 풀면서 이름이 바뀐다(#146).
+      baseline.file = currentRolloutFile(baseline.file);
       const stat = fs.statSync(baseline.file);
       if (stat.mtimeMs === baseline.observedMtimeMs && stat.size === baseline.observedSize) return false;
       const session = adapter.parseHistoryFile(baseline.file);

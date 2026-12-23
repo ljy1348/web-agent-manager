@@ -5,6 +5,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
+import { currentRolloutFile, isCompressedRollout, readRollout, rolloutSize } from "./codex-rollout-file";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import { canonicalPath, isInsideRoot, stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
@@ -81,29 +82,9 @@ function isApprovalReviewPrompt(content: string): boolean {
 
 // Codex JSONL에서 첫 실제 user 메시지만 읽어 숨김 여부 판정에 사용한다.
 // Codex 자식 서브에이전트 rollout 파일인지 첫 줄 session_meta.payload.source.subagent로 판별한다.
-// 첫 줄에 base_instructions가 수십 KB 이상 들어갈 수 있어 개행('\n')이 나올 때까지 청크로 읽는다.
 function isCodexSubagentRolloutFile(file: string): boolean {
-  let fd: number | null = null;
   try {
-    fd = fs.openSync(file, "r");
-    const chunks: Buffer[] = [];
-    let total = 0;
-    const chunkSize = 16 * 1024;
-    const maxLineBytes = 512 * 1024;
-    while (total < maxLineBytes) {
-      const buf = Buffer.allocUnsafe(chunkSize);
-      const bytes = fs.readSync(fd, buf, 0, chunkSize, total);
-      if (bytes <= 0) break;
-      const slice = buf.subarray(0, bytes);
-      const newlineIndex = slice.indexOf(0x0a);
-      if (newlineIndex >= 0) {
-        chunks.push(slice.subarray(0, newlineIndex));
-        break;
-      }
-      chunks.push(slice);
-      total += bytes;
-    }
-    const firstLine = Buffer.concat(chunks).toString("utf8").trim();
+    const firstLine = readFirstRolloutLine(file).trim();
     if (!firstLine) return false;
     const parsed = JSON.parse(firstLine) as { type?: unknown; payload?: { source?: unknown } };
     if (parsed.type !== "session_meta" || !parsed.payload) return false;
@@ -114,17 +95,13 @@ function isCodexSubagentRolloutFile(file: string): boolean {
     return Boolean(source && typeof source === "object" && "subagent" in (source as Record<string, unknown>));
   } catch {
     return false;
-  } finally {
-    if (fd !== null) {
-      try { fs.closeSync(fd); } catch { /* ignore */ }
-    }
   }
 }
 
 function firstCodexUserMessage(file: string): string | null {
   let lines: string[];
   try {
-    lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    lines = readRollout(file).toString("utf8").split("\n").filter(Boolean);
   } catch {
     return null;
   }
@@ -335,10 +312,10 @@ function findRolloutFileByThreadIdInDir(root: string, threadId: string, maxDepth
   let fallback: string | null = null;
   for (const entry of entries) {
     const full = path.join(root, entry.name);
-    if (entry.isFile() && entry.name.endsWith(suffix)) {
+    if (entry.isFile() && (entry.name.endsWith(suffix) || entry.name.endsWith(`${suffix}.zst`))) {
       if (minBytes <= 0) return full;
       try {
-        if (fs.statSync(full).size >= minBytes) return full;
+        if (rolloutSize(full) >= minBytes) return full;
       } catch {
         // ignore stat errors
       }
@@ -370,12 +347,12 @@ function resolveCodexBaseRollout(currentFile: string, threadId: string, endByteO
         try {
           const row = db.prepare("SELECT rollout_path FROM threads WHERE id = ?").get(threadId) as { rollout_path?: string | null } | undefined;
           if (typeof row?.rollout_path === "string" && row.rollout_path.trim()) {
-            const candidate = canonicalPath(row.rollout_path.trim());
+            const candidate = canonicalPath(currentRolloutFile(row.rollout_path.trim()));
             const safeRoot = canonicalPath(codexHome);
             if (isInsideRoot(candidate, safeRoot) && fs.existsSync(candidate)) {
               // 원본 스레드가 이후 thread/revert로 더 짧은 교체 롤아웃으로 바뀌었다면,
               // 분기의 end_byte_offset을 충족하는 원래 롤아웃(-<threadId>.jsonl)을 우선 찾는다.
-              if (minBytes <= 0 || fs.statSync(candidate).size >= minBytes) return candidate;
+              if (minBytes <= 0 || rolloutSize(candidate) >= minBytes) return candidate;
               dbCandidate = candidate;
             }
           }
@@ -395,6 +372,7 @@ function resolveCodexBaseRollout(currentFile: string, threadId: string, endByteO
 
 // 롤아웃의 첫 줄(세션 정보)만 읽는다. 채팅 하나를 지울 때마다 모든 롤아웃의 의존 관계를 확인하므로 파일 전체를 읽으면 몇 초씩 걸린다(#112).
 function readFirstRolloutLine(file: string): string {
+  if (isCompressedRollout(file)) return readRollout(file).toString("utf8").split("\n").find(Boolean) ?? "";
   const fd = fs.openSync(file, "r");
   try {
     const chunks: Buffer[] = [];
@@ -416,8 +394,8 @@ function readFirstRolloutLine(file: string): string {
 
 function readCodexRolloutLines(file: string, endByteOffset?: number, endOrdinalExclusive?: number): string[] {
   let raw: string;
-  if (typeof endByteOffset === "number") {
-    if (endByteOffset <= 0) return [];
+  if (typeof endByteOffset === "number" && endByteOffset <= 0) return [];
+  if (typeof endByteOffset === "number" && !isCompressedRollout(file)) {
     const fd = fs.openSync(file, "r");
     try {
       const stat = fs.fstatSync(fd);
@@ -434,7 +412,7 @@ function readCodexRolloutLines(file: string, endByteOffset?: number, endOrdinalE
       fs.closeSync(fd);
     }
   } else {
-    raw = fs.readFileSync(file, "utf8");
+    raw = readRollout(file).subarray(0, endByteOffset).toString("utf8");
   }
   const lines = raw.split("\n").filter(Boolean);
   if (typeof endOrdinalExclusive !== "number") return lines;

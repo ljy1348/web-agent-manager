@@ -8,6 +8,7 @@ import { writeAudit } from "../core/audit";
 import type { Provider } from "../../shared/types";
 import type { ProviderAdapter, HistorySession } from "../providers/provider";
 import { collectCodexRolloutDependencyPaths, materializeCodexRolloutContent } from "../providers/codex";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { HistoryCache } from "./history-cache";
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
@@ -138,7 +139,7 @@ export class SessionBackupService {
       ...(chat.projectless ? { workspacePath: chat.worktree_path } : {}),
       accountId: chat.account_id,
       accountLabel: chat.account_label,
-      historyRelativePath: path.relative(root, historyFile),
+      historyRelativePath: path.relative(root, plainRolloutPath(historyFile)),
       model: chat.model,
       originalChatId: chat.id,
       backedUpAt: timestamp,
@@ -149,6 +150,8 @@ export class SessionBackupService {
     const materialized = chat.provider === "codex" ? materializeCodexRolloutContent(historyFile) : null;
     if (materialized !== null) {
       fs.writeFileSync(path.join(directory, "session.jsonl"), materialized, { mode: 0o600 });
+    } else if (isCompressedRollout(historyFile)) {
+      fs.writeFileSync(path.join(directory, "session.jsonl"), readRollout(historyFile), { mode: 0o600 });
     } else {
       fs.copyFileSync(historyFile, path.join(directory, "session.jsonl"));
     }
@@ -327,8 +330,9 @@ export class SessionBackupService {
     ) as Array<{ history_file: string }>;
     const referenced = new Set<string>();
     for (const row of rows) {
-      if (!row.history_file || !fs.existsSync(row.history_file)) continue;
-      for (const dep of collectCodexRolloutDependencyPaths(row.history_file)) {
+      const historyFile = row.history_file && currentRolloutFile(row.history_file);
+      if (!historyFile || !fs.existsSync(historyFile)) continue;
+      for (const dep of collectCodexRolloutDependencyPaths(historyFile)) {
         referenced.add(dep);
       }
     }
@@ -353,6 +357,7 @@ export class SessionBackupService {
       root = null;
     }
     for (const row of retainedRows) {
+      row.history_file = currentRolloutFile(row.history_file);
       if (!fs.existsSync(row.history_file)) {
         this.database.prepare(
           "UPDATE retained_deleted_sessions SET history_file = '' WHERE provider = 'codex' AND provider_session_id = ?",
@@ -399,6 +404,8 @@ export class SessionBackupService {
       WHERE c.id = ?
     `).get(chatId) as ChatWithProject | undefined;
     if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+    // Codex가 방금 압축한 기록을 없는 것으로 보고 백업 없이 지우지 않게 현재 파일을 가리킨다(#146).
+    if (chat.history_file) chat.history_file = currentRolloutFile(chat.history_file);
     return chat;
   }
 

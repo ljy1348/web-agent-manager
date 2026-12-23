@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { ProviderAdapter, HistorySession } from "../providers/provider";
 
 interface CacheEntry {
@@ -12,7 +13,8 @@ interface CacheEntry {
 export class HistoryCache {
   private readonly entries = new Map<string, CacheEntry>();
 
-  get(adapter: ProviderAdapter, file: string): HistorySession | null {
+  get(adapter: ProviderAdapter, requested: string): HistorySession | null {
+    const file = currentRolloutFile(requested);
     let stat: fs.Stats;
     try {
       stat = fs.statSync(file);

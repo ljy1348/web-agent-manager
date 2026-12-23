@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { HistoryBackgroundCommand, HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { Provider } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
@@ -32,6 +33,8 @@ function findJsonlFiles(root: string): string[] {
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(target);
       else if (entry.isFile() && entry.name.endsWith(".jsonl")) output.push(target);
+      // Codex가 압축한 기록(#146). 원본이 함께 있으면 원본만 쓴다.
+      else if (entry.isFile() && entry.name.startsWith("rollout-") && isCompressedRollout(target) && !fs.existsSync(plainRolloutPath(target))) output.push(target);
     }
   };
   walk(root);
@@ -150,9 +153,13 @@ function samePath(left: string, right: string): boolean {
 function firstHistoryCwd(file: string): string | null {
   let fd: number | null = null;
   try {
-    fd = fs.openSync(file, "r");
-    const head = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 1024 * 1024));
-    fs.readSync(fd, head, 0, head.length, 0);
+    let head: Buffer;
+    if (isCompressedRollout(file)) head = readRollout(file).subarray(0, 1024 * 1024);
+    else {
+      fd = fs.openSync(file, "r");
+      head = Buffer.alloc(Math.min(fs.fstatSync(fd).size, 1024 * 1024));
+      fs.readSync(fd, head, 0, head.length, 0);
+    }
     for (const line of head.toString("utf8").split("\n")) {
       try {
         const record = JSON.parse(line) as { cwd?: unknown; payload?: { cwd?: unknown } };
@@ -205,6 +212,7 @@ export class HistorySynchronizer {
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
   start(activeIntervalMs = 2_000, discoveryIntervalMs = 30_000): void {
     this.releaseAbsorbedChats();
+    this.revealExternalChats();
     mergeProjectlessProjects(this.database, this.config);
     try {
       // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#104).
@@ -233,7 +241,8 @@ export class HistorySynchronizer {
   }
 
   // 파일 하나의 변경을 확인하고, 바뀐 경우에만 파싱·DB 반영한다.
-  private syncFile(adapter: ProviderAdapter, accountId: number, file: string, notifyCompletion: boolean): void {
+  private syncFile(adapter: ProviderAdapter, accountId: number, requested: string, notifyCompletion: boolean): void {
+    const file = currentRolloutFile(requested);
     let mtime: number;
     try {
       mtime = fs.statSync(file).mtimeMs;
@@ -371,6 +380,15 @@ export class HistorySynchronizer {
   private coversHome(project: { source: string; path: string }): boolean {
     const home = this.config.homeDir && fs.existsSync(this.config.homeDir) ? canonicalPath(this.config.homeDir) : "";
     return project.source === "discovered" && Boolean(home) && isInsideRoot(home, project.path);
+  }
+
+  // 숨김으로 등록해 둔 외부 대화를 목록에 다시 올린다(#145). WAM이 만든 채팅은 이름이 `web_agent_manager_chat_번호`라 위임 채팅은 건드리지 않는다.
+  private revealExternalChats(): void {
+    if (!this.config.showExternalChats) return;
+    this.database.prepare(`
+      UPDATE chats SET origin = 'user'
+      WHERE origin = 'delegation' AND history_file IS NOT NULL AND tmux_name GLOB ?
+    `).run(`web_agent_manager_${"[0-9a-f]".repeat(16)}`);
   }
 
   // 예전 버전이 홈 폴더 프로젝트에 묶은 채팅을 원래 폴더의 프로젝트로 옮긴다(#122). 그대로 두면 이어서 작업할 때 홈에서 실행된다.
@@ -595,7 +613,7 @@ export class HistorySynchronizer {
         // 테이블 재생성이 필요하다. 운영 DB 재생성은 위험 대비 실익이 적어 기존 값을 재사용한다 —
         // 사람이 터미널에서 직접 띄운 세션도 함께 묶이지만, "웹에서 명시적으로 띄우지 않은 건 목록에
         // 보일 필요가 없다"는 판단이라 동작상 차이가 없다.
-        // 예외: Windows 노드는 그 PC의 Claude 앱·Codex 앱 대화를 관리하는 게 목적이라 일반 목록에 보인다(#142).
+        // 예외: Windows와 macOS는 그 PC의 Claude 앱·Codex 앱 대화를 관리하는 게 목적이라 일반 목록에 보인다(#142, #145).
         const origin = this.config.showExternalChats ? "user" : "delegation";
         const result = this.database.prepare(`
           INSERT INTO chats(project_id, provider, account_id, provider_session_id, tmux_name, status, title, history_file, worktree_path, git_branch, created_at, updated_at, origin)

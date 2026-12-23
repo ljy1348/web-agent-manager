@@ -107,6 +107,11 @@ export function parseList(value: string | undefined): string[] {
   return value?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
 }
 
+// 개인 PC인 Windows와 macOS에서는 그 PC의 Claude·Codex 앱에서 한 대화도 목록에 보인다(#142, #145).
+export function showsExternalChatsByDefault(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "win32" || platform === "darwin";
+}
+
 // 환경변수에서 애플리케이션 설정을 구성한다.
 export function loadConfig(): AppConfig {
   const rootDir = process.cwd();
@@ -135,7 +140,7 @@ export function loadConfig(): AppConfig {
     allowInsecureHttp: readProductEnv("ALLOW_INSECURE_HTTP") === "1",
     runtimeEnabled: readProductEnv("DISABLE_RUNTIME") !== "1",
     updateCheckEnabled: readProductEnv("UPDATE_CHECK") ? readProductEnv("UPDATE_CHECK") !== "0" : readProductEnv("DISABLE_RUNTIME") !== "1",
-    showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : process.platform === "win32",
+    showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : showsExternalChatsByDefault(),
     codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") ? readProductEnv("CODEX_APP_SERVER_ONLY") === "1" : process.platform === "win32",
     terminalBackend: readProductEnv("TERMINAL_BACKEND") === "direct" || (!readProductEnv("TERMINAL_BACKEND") && process.platform === "win32") ? "direct" : "tmux",
     taskLedgerEnabled: readProductEnv("TASK_LEDGER_V1") !== "0",
