@@ -73,6 +73,11 @@ describe("승인 요약·버튼 라벨", () => {
     });
   });
 
+  it("다른 앱에서 작업 중인 대화는 WAM에서 켜면 WAM의 상태를 따른다 (#151)", () => {
+    expect(chatActivity({ id: 1, status: "stopped", external_busy: 1 }, [])).toEqual({ label: "앱에서 작업중", className: "working" });
+    expect(chatActivity({ id: 1, status: "running", busy: 0, external_busy: 1 }, [])).toEqual({ label: "대기중", className: "idle" });
+  });
+
   it("종료된 채팅은 옛 busy 값이 남아 있어도 종료로 표시한다", () => {
     expect(chatActivity({ id: 159, status: "stopped", busy: 1, rate_limit_waiting: 0 }, [])).toEqual({
       label: "종료",

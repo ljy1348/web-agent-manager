@@ -800,7 +800,13 @@ function App(): React.ReactElement {
             appendDispatchedQueueMessage(Number(message.payload.chatId), String(dispatched.id), dispatched.text, typeof dispatched.sentAt === "string" ? dispatched.sentAt : undefined);
           }
         }
-        if (message.type === "chat_busy" || message.type === "chat_title") refreshActiveChats();
+        // 다른 앱에서 작업을 시작하거나 끝낸 대화(#151).
+        if (message.type === "chat_external_busy" && Number.isInteger(message.payload?.chatId)) {
+          const patch = (item: Json): Json => item.id === message.payload.chatId ? { ...item, external_busy: message.payload.busy ? 1 : 0 } : item;
+          setChats((items: Json[]) => items.map(patch));
+          setChat((currentChat: Json | null) => currentChat ? patch(currentChat) : currentChat);
+        }
+        if (["chat_busy", "chat_external_busy", "chat_title"].includes(message.type)) refreshActiveChats();
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
         if (message.type === "task_completed") showNotification("작업이 완료됐습니다", message.payload?.title || "채팅을 확인해보세요.");

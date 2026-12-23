@@ -328,24 +328,36 @@ export function readClaudePlanSidebarDraft(historyFile: string | null | undefine
   }
 }
 
-// 이 세션을 켜 둔 CLI가 시작된 시각을 CLI 세션 목록에서 찾는다. 여러 개면 가장 최근 것이다(#137).
-function readClaudeCliStartedAt(configDir: string | undefined, sessionId: string): number | null {
+// 이 세션을 켜 둔 CLI들을 CLI가 남기는 세션 목록에서 찾는다.
+function claudeCliSessions(configDir: string | undefined, sessionId: string): Array<Record<string, unknown>> {
   const dir = path.join(configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "sessions");
-  let latest: number | null = null;
+  const found: Array<Record<string, unknown>> = [];
   try {
     for (const file of fs.readdirSync(dir)) {
       if (!file.endsWith(".json")) continue;
       try {
         const data = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")) as Record<string, unknown>;
-        if (data.sessionId === sessionId && typeof data.startedAt === "number") latest = Math.max(latest ?? 0, data.startedAt);
+        if (data.sessionId === sessionId) found.push(data);
       } catch {
         // 기록 중이거나 손상된 파일은 건너뛴다.
       }
     }
   } catch {
-    return null;
+    return [];
   }
-  return latest;
+  return found;
+}
+
+// 이 세션을 켜 둔 CLI가 시작된 시각. 여러 개면 가장 최근 것이다(#137).
+function readClaudeCliStartedAt(configDir: string | undefined, sessionId: string): number | null {
+  const started = claudeCliSessions(configDir, sessionId).flatMap((item) => typeof item.startedAt === "number" ? [item.startedAt] : []);
+  return started.length ? Math.max(...started) : null;
+}
+
+// 그 번호의 프로세스가 살아 있는지 본다. 권한이 없어 거절된 것도 살아 있는 것이다.
+function isProcessAlive(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 export function readClaudeSessionDisplayNames(configDir?: string): Map<string, string> {
@@ -957,6 +969,12 @@ export class ClaudeAdapter implements ProviderAdapter {
   // Claude 세션 기록 파일을 공통 세션 형태로 변환한다.
   cliStartedAt(file: string, sessionId: string): number | null {
     return readClaudeCliStartedAt(claudeConfigDirForHistoryFile(file), sessionId);
+  }
+
+  // 살아 있는 CLI가 남긴 상태로 판단한다. 비정상 종료한 CLI의 파일은 남아 있어도 보지 않는다(#151).
+  isWorkingElsewhere(file: string, sessionId: string): boolean | null {
+    const states = claudeCliSessions(claudeConfigDirForHistoryFile(file), sessionId).filter((item) => typeof item.status === "string" && isProcessAlive(item.pid));
+    return states.length ? states.some((item) => item.status === "busy") : null;
   }
 
   parseHistoryFile(file: string): HistorySession | null {

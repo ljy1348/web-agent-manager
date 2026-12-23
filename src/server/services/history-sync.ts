@@ -111,6 +111,13 @@ interface HeldCompletion {
 const BACKGROUND_HOLD_MS = 60 * 60_000;
 // 작업이 끝나면 CLI가 결과를 받아 새 턴을 시작한다. 그 사이의 짧은 틈에 완료 알림이 나가지 않게 기다리는 시간.
 const BACKGROUND_FOLLOW_UP_MS = 10_000;
+// 작업 중에도 긴 명령을 기다리는 동안은 기록이 늘지 않는다. 이보다 오래 멈추면 앱이 꺼진 것으로 본다(#151).
+const EXTERNAL_SILENCE_MS = 10 * 60_000;
+// WAM이 채팅을 끈 직후 CLI가 마저 쓰는 기록은 다른 앱의 작업으로 보지 않는다.
+const EXTERNAL_STOP_GRACE_MS = 5_000;
+// 다른 앱에서 이 시간 안에 쓴 대화는 2초마다 확인한다.
+const EXTERNAL_WATCH_MS = 60 * 60_000;
+const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
 
 const PUSH_EXCERPT_LENGTH = 120;
 // 응답 본문이 아닌 중간 기록(도구 호출·결과, 진행 설명 등)은 알림 미리보기에서 뺀다.
@@ -190,6 +197,11 @@ export class HistorySynchronizer {
   private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null; commands: HistoryBackgroundCommand[]; sessionId: string }>();
   // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수". 사이드카 갱신이 실제 토큰 추가인지 가린다.
   private readonly lastTokenUsageCount = new Map<string, number>();
+  // 꺼진 채팅 가운데 마지막 질문의 답변이 끝나지 않은 기록(#151).
+  private readonly openTurns = new Map<number, { adapter: ProviderAdapter; file: string; sessionId: string }>();
+  // WAM이 그 채팅을 마지막으로 켜 두고 있던 시각.
+  private readonly lastManagedAt = new Map<number, number>();
+  private readonly createdAt = Date.now();
   private activeTimer?: NodeJS.Timeout;
   private discoveryTimer?: NodeJS.Timeout;
 
@@ -211,6 +223,7 @@ export class HistorySynchronizer {
   // 초기 전체 스캔 뒤 활성 채팅은 빠르게, 새 외부 세션 발견은 느리게 나눠 동기화한다. 예전에는 2초마다
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
   start(activeIntervalMs = 2_000, discoveryIntervalMs = 30_000): void {
+    this.database.prepare("UPDATE chats SET external_busy = 0 WHERE external_busy = 1").run();
     this.releaseAbsorbedChats();
     this.revealExternalChats();
     mergeProjectlessProjects(this.database, this.config);
@@ -280,7 +293,37 @@ export class HistorySynchronizer {
     this.seenMtime.set(file, mtime);
   }
 
+  // 꺼진 채팅 가운데 다른 앱이 답변을 만드는 중인 것을 표시한다. busy와 달리 화면에만 쓴다(#151).
+  private refreshExternalBusy(): void {
+    const now = Date.now();
+    const managed = this.database.prepare("SELECT id FROM chats WHERE status NOT IN ('stopped', 'error')").all() as Array<{ id: number }>;
+    for (const { id } of managed) { this.lastManagedAt.set(id, now); this.openTurns.delete(id); }
+    const working = new Set<number>();
+    for (const [chatId, { adapter, file, sessionId }] of this.openTurns) {
+      const reported = adapter.isWorkingElsewhere?.(file, sessionId) ?? null;
+      if (reported === true || (reported === null && this.grewElsewhere(chatId, file, now))) working.add(chatId);
+    }
+    const shown = this.database.prepare("SELECT id FROM chats WHERE external_busy = 1").all() as Array<{ id: number }>;
+    const changed = [...shown.filter(({ id }) => !working.has(id)).map(({ id }) => [id, 0] as const), ...[...working].filter((id) => !shown.some((row) => row.id === id)).map((id) => [id, 1] as const)];
+    for (const [chatId, value] of changed) {
+      if (!this.database.prepare("UPDATE chats SET external_busy = ? WHERE id = ?").run(value, chatId).changes) { this.openTurns.delete(chatId); continue; }
+      this.realtime.broadcast("chat_external_busy", { chatId, busy: value === 1 });
+    }
+  }
+
+  // WAM이 끈 뒤에 다른 프로그램이 기록을 이어 쓰고 있는지 본다. 끄면서 끊긴 답변을 작업 중으로 착각하지 않게 한다.
+  private grewElsewhere(chatId: number, file: string, now: number): boolean {
+    try {
+      // Grok은 답변하는 동안 본문이 아니라 옆 파일에 계속 기록하므로 한 세션의 파일을 모두 본다.
+      const written = Math.max(...[...this.sourceFilesByHistoryFile.get(file) ?? [file]].map((source) => fs.statSync(currentRolloutFile(source)).mtimeMs));
+      return now - written < EXTERNAL_SILENCE_MS && written > Math.max(this.createdAt, (this.lastManagedAt.get(chatId) ?? 0) + EXTERNAL_STOP_GRACE_MS);
+    } catch {
+      return false;
+    }
+  }
+
   private finishSyncCycle(notifyCompletion: boolean, recoverStuckBusy = true): void {
+    this.refreshExternalBusy();
     // 변경된 활성 파일은 persist가 busy를 바로 갱신한다. 고착 복구는 캐시를 강제로 버리고 기록 전체를
     // 다시 읽으므로 시작·30초 발견 주기에만 실행한다 — 큰 진행 중 JSONL을 2초마다 재파싱하면 전체
     // 디렉터리 탐색을 줄여도 같은 CPU 스파이크가 남는다.
@@ -305,7 +348,7 @@ export class HistorySynchronizer {
     this.finishSyncCycle(notifyCompletion);
   }
 
-  // 이미 WAM 채팅에 연결된 활성 기록만 2초마다 확인한다. 아직 기록 파일이 없는 채팅이 실제 질문을
+  // 이미 WAM 채팅에 연결된 활성 기록과, 다른 앱에서 최근까지 쓴 기록만 2초마다 확인한다(#151). 아직 기록 파일이 없는 채팅이 실제 질문을
   // 처리 중이면 새 파일을 찾을 때까지 전체 스캔으로 승격해 첫 응답·완료 반영이 30초 늦어지지 않는다.
   syncActive(notifyCompletion = false): void {
     const unbound = this.database.prepare(`
@@ -321,8 +364,8 @@ export class HistorySynchronizer {
     const rows = this.database.prepare(`
       SELECT provider, account_id AS accountId, history_file AS historyFile
       FROM chats
-      WHERE history_file IS NOT NULL AND status IN ('starting', 'running', 'resuming', 'stopping')
-    `).all() as Array<{ provider: string; accountId: number | null; historyFile: string }>;
+      WHERE history_file IS NOT NULL AND (status IN ('starting', 'running', 'resuming', 'stopping') OR external_busy = 1 OR updated_at >= ?)
+    `).all(new Date(Date.now() - EXTERNAL_WATCH_MS).toISOString()) as Array<{ provider: string; accountId: number | null; historyFile: string }>;
     const checked = new Set<string>();
     for (const row of rows) {
       const adapter = this.adapters.find((item) => item.id === row.provider);
@@ -670,6 +713,10 @@ export class HistorySynchronizer {
     // 실패해 스스로 복구할 방법이 없었다(실사용 보고, 2026-08-14 채팅 #257).
     if (chatState?.status === "stopped" || chatState?.status === "error") {
       setChatBusy(this.database, this.realtime, chatId, false);
+      // 답변이 끝나지 않은 채 멈춘 기록만 다른 앱에서 작업 중인지 따로 확인한다(#151).
+      const settled = adapter.evaluateHistorySync({ session, last, newMessages: [], isTurnEnd: currentTurnComplete }).clearBusy;
+      if (last && !settled && !INTERRUPTED_BY_USER.test(last.content)) this.openTurns.set(chatId, { adapter, file: session.historyFile, sessionId: session.sessionId });
+      else this.openTurns.delete(chatId);
     } else {
       if (decision.markBusy) setChatBusy(this.database, this.realtime, chatId, true);
       if (decision.clearBusy) setChatBusy(this.database, this.realtime, chatId, false);

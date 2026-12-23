@@ -222,7 +222,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         FROM chats c JOIN projects p ON p.id = c.project_id LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.origin = 'user' AND p.active = 1 AND c.delete_requested_at IS NULL
-          AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR r.chat_id IS NOT NULL)
+          AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR r.chat_id IS NOT NULL)
         ORDER BY c.updated_at DESC
       `).all() as Array<Record<string, unknown>>;
       response.json({ chats: visibleChats(active, adapterById) });

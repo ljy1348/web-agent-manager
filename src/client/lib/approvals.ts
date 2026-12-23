@@ -212,6 +212,7 @@ export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatA
 export function chatActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
   if (pendingApprovals.some((item) => item.chat_id === chat.id)) return { label: "권한 요청", className: "needs-approval" };
   if (!!chat.rate_limit_waiting) return { label: "리밋 대기", className: "rate-limited" };
+  if (!!chat.external_busy && ["stopped", "error"].includes(chat.status)) return { label: "앱에서 작업중", className: "working" };
   if (chat.status === "stopped") return { label: "종료", className: "stopped" };
   if (!!chat.busy || ["starting", "resuming", "stopping"].includes(chat.status)) return { label: "작업중", className: "working" };
   if (chat.status === "running") return { label: "대기중", className: "idle" };

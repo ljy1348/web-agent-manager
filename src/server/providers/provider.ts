@@ -268,6 +268,8 @@ export interface ProviderAdapter {
   hasRunningBackgroundWork?(file: string): boolean | null;
   // 지금 켜져 있는 CLI가 시작된 시각(ms). 그 전에 띄운 명령은 CLI와 함께 사라졌다고 본다. 모르면 null.
   cliStartedAt?(file: string, sessionId: string): number | null;
+  // WAM 밖에서 이 대화를 켜 둔 CLI가 지금 답변을 만드는 중인지. 켜 둔 CLI를 찾지 못하면 null(#151).
+  isWorkingElsewhere?(file: string, sessionId: string): boolean | null;
   // append-only JSONL의 새 레코드만 기존 파싱 결과에 합친다. 불완전하면 undefined로 전체 재파싱을 요청한다.
   appendHistoryLines?(file: string, previous: HistorySession, lines: string[]): HistorySession | undefined;
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision;

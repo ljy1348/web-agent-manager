@@ -515,6 +515,15 @@ export class AntigravityAdapter implements ProviderAdapter {
     return location ? readSummaries(location.appDataDir).get(location.conversationId)?.notFullyIdle ?? null : null;
   }
 
+  // 답변을 취소하면 기록에는 아무것도 남지 않고 요약 DB만 유휴로 바뀐다. 마지막 기록 뒤에 유휴가 됐으면 작업 중이 아니다(#151).
+  isWorkingElsewhere(file: string): boolean | null {
+    const location = transcriptLocation(file);
+    const summary = location ? readSummaries(location.appDataDir).get(location.conversationId) : undefined;
+    if (!summary || summary.status !== "CASCADE_RUN_STATUS_IDLE" || summary.notFullyIdle || !summary.lastModifiedAt) return null;
+    // 실측상 유휴 시각이 마지막 기록보다 1초 안쪽으로 앞서기도 한다.
+    try { return Date.parse(summary.lastModifiedAt) + 2_000 >= fs.statSync(file).mtimeMs ? false : null; } catch { return null; }
+  }
+
   // 대화 transcript가 아닌 JSONL(brain 아래 작업 산출물 등), 다른 대화가 띄운 하위 에이전트 대화, 사람 입력이 없는
   // 대화는 채팅 목록에 올리지 않는다.
   isHiddenHistoryFile(file: string): boolean {
