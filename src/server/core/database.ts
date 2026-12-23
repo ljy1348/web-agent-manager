@@ -595,6 +595,8 @@ CREATE TABLE IF NOT EXISTS delegations (
   target_chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
   prompt TEXT NOT NULL,
   history_prompt TEXT,
+  -- 다른 컴퓨터(메인)의 채팅이 맡긴 작업이면 그 부모를 알아볼 이름(#168). 부모가 이 DB에 없으므로 source_chat_id는 비어 있다.
+  external_parent TEXT,
   status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'failed')),
   error TEXT,
   baseline_message_count INTEGER NOT NULL DEFAULT 0,
@@ -602,6 +604,33 @@ CREATE TABLE IF NOT EXISTS delegations (
   completed_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 연결된 다른 컴퓨터에 맡긴 작업(#168). 실제 자식 채팅과 위임 기록은 그 컴퓨터에 있고 여기에는 상태와 결과만 둔다.
+CREATE TABLE IF NOT EXISTS remote_delegations (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT NOT NULL UNIQUE,
+  source_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  node_id TEXT NOT NULL,
+  node_name TEXT NOT NULL,
+  remote_delegation_id TEXT,
+  remote_chat_id INTEGER,
+  provider TEXT,
+  title TEXT,
+  prompt TEXT NOT NULL,
+  request_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'completed', 'failed')),
+  error TEXT,
+  result_json TEXT,
+  question_id TEXT,
+  question TEXT,
+  question_seen_at TEXT,
+  question_notified_at TEXT,
+  offline_since TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL,
+  completed_at TEXT
 );
 
 -- 위임받은 자식이 부모에게 남긴 질문. open(답 대기) → answered(답을 받았으나 자식에게 아직 못 넣음) → delivered.
@@ -1825,6 +1854,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   if (!delegationColumns.some((column) => column.name === "completed_at")) {
     database.exec("ALTER TABLE delegations ADD COLUMN completed_at TEXT");
+  }
+  if (!delegationColumns.some((column) => column.name === "external_parent")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN external_parent TEXT");
   }
   if (!delegationColumns.some((column) => column.name === "history_prompt")) {
     database.exec("ALTER TABLE delegations ADD COLUMN history_prompt TEXT");

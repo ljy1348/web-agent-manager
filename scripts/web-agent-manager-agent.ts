@@ -67,12 +67,18 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "web_agent_manager_list_computers",
+    annotations: READ_ONLY_ANNOTATIONS,
+    description: "작업을 맡길 수 있는 연결된 다른 컴퓨터의 이름과 지금 연결돼 있는지를 조회합니다.",
+    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+  },
+  {
     name: "web_agent_manager_list_models",
     annotations: READ_ONLY_ANNOTATIONS,
     description: "위임할 때 지정할 수 있는 공급자별 모델·추론 강도 목록과 현재 기본값을 조회합니다. 모델을 고르기 전에 반드시 이 목록을 확인합니다.",
     inputSchema: {
       type: "object",
-      properties: { provider: PROVIDER_SCHEMA },
+      properties: { provider: PROVIDER_SCHEMA, computer: { type: "string", maxLength: 80, description: "다른 컴퓨터의 모델을 볼 때 그 이름." } },
       additionalProperties: false,
     },
   },
@@ -95,6 +101,8 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
+        computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
+        remoteProjectPath: { type: "string", description: "그 컴퓨터에 같은 저장소가 여러 개일 때 쓸 프로젝트 경로." },
         targetChatId: { type: "integer" },
         sourceChatId: { type: "integer" },
         parentDelegationId: { type: "string" },
@@ -117,6 +125,8 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
+        computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
+        remoteProjectPath: { type: "string", description: "그 컴퓨터에 같은 저장소가 여러 개일 때 쓸 프로젝트 경로." },
         targetChatId: { type: "integer" },
         sourceChatId: { type: "integer" },
         parentDelegationId: { type: "string" },
@@ -255,6 +265,7 @@ const TOOL_DEFINITIONS = [
 const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_list_projects: "projects.list",
   web_agent_manager_list_chats: "chats.list",
+  web_agent_manager_list_computers: "computers.list",
   web_agent_manager_list_models: "models.list",
   web_agent_manager_get_context: "context.get",
   web_agent_manager_snapshot_context: "context.snapshot",
@@ -323,7 +334,7 @@ async function callBridge(method: string, params: Record<string, unknown>): Prom
     const requestedTimeout = Number(params.timeoutSeconds);
     const waitTimeout = method === "delegation.wait" || method === "delegation.send_wait"
       ? Math.min(900, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : 300)) * 1000 + 5_000
-      : 30_000;
+      : params.computer ? 165_000 : 30_000;
     socket.setTimeout(waitTimeout);
     socket.once("connect", () => {
       socket.write(`${JSON.stringify({ id, method, params: withCallerContext(params) })}\n`);

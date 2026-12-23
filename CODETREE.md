@@ -175,6 +175,7 @@
 | `src/server/services/tunnel-hub.ts` | `TunnelHub` | 메인 쪽 통로. 컴퓨터가 걸어 둔 연결을 모아 HTTP·WebSocket 요청마다 꺼내 쓴다(#167) |
 | `src/server/services/tunnel-uplink.ts` | `TunnelUplink`, `isTunnelSocket` | 추가한 컴퓨터 쪽 통로. 메인으로 먼저 접속하고 끊기면 다시 건다(#167) |
 | `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
+| `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |
 | `src/client/features/chat/PromptQueuePanel.tsx`, `src/client/message-display.ts` | `PromptQueuePanel`, `withoutCliQueued` | WAM 대기열과 CLI 대기열을 나눠 보여주는 창. 접은 상태를 기억하고, CLI 대기열에 있는 글의 임시 말풍선은 숨긴다(#133). CLI 대기열은 접힌 채로 나오고, `멈추고 보내기`는 한 번에 멈추고 보낸다(#157) |
 | `src/client/lib/scroll-offset.ts` | `observeScrollOffset` | 목록 라이브러리에 실제 스크롤 위치를 알려, 높이를 잰 뒤 화면이 튀지 않게 한다(#132) |
 | `src/server/providers/cli-queue.ts`, `src/server/services/session-manager.ts` | `readClaudeCliQueue`, `readCodexCliQueue`, `claudeSendNowKey`, `codexSendNowKey`, `cliQueue`, `sendCliQueueNow`, `sendCliQueueNowWhenListed`, `supportsCliSendNow` | CLI가 받아 둔 글을 Claude는 기록 파일, Codex는 화면에서 읽고, CLI가 단축키를 안내할 때만 하던 작업을 멈추고 바로 보낸다(#133). `POST /chats/:id/queue/:entryId/interrupt-send`는 이 키가 없는 CLI면 먼저 멈추고 보낸다(#157) |

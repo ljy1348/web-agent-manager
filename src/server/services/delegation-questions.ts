@@ -25,8 +25,8 @@ interface QuestionDependencies {
 }
 
 // 위임 프롬프트 끝에 붙여, 자식이 애매할 때 부모에게 묻는 방법을 알린다.
-export function askParentFooter(delegationId: string, sourceChatId: number): string {
-  return `\n\n---\n[WAM 위임 안내] 부모 채팅은 #${sourceChatId}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요.`;
+export function askParentFooter(delegationId: string, parent: string): string {
+  return `\n\n---\n[WAM 위임 안내] 부모 채팅은 ${parent}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요.`;
 }
 
 // 위임받은 자식의 질문을 부모에게 전달하고, 부모의 답을 자식의 새 메시지로 넣는다(#100).
@@ -76,12 +76,12 @@ export class DelegationQuestionService {
     const question = typeof params.question === "string" ? params.question.trim() : "";
     if (!question || question.length > MAX_QUESTION_LENGTH) throw new Error(`질문은 1자 이상 ${MAX_QUESTION_LENGTH.toLocaleString("en-US")}자 이하여야 합니다.`);
     const delegation = database.prepare(`
-      SELECT d.source_chat_id, d.target_chat_id, d.status, d.completed_at, p.status AS parent_status,
+      SELECT d.source_chat_id, d.target_chat_id, d.status, d.completed_at, d.external_parent, p.status AS parent_status,
              EXISTS (SELECT 1 FROM discussion_turns t WHERE t.delegation_id = d.id) AS in_discussion
       FROM delegations d LEFT JOIN chats p ON p.id = d.source_chat_id WHERE d.id = ?
     `).get(delegationId) as {
       source_chat_id: number | null; target_chat_id: number; status: string; completed_at: string | null;
-      parent_status: string | null; in_discussion: number;
+      external_parent: string | null; parent_status: string | null; in_discussion: number;
     } | undefined;
     if (!delegation) throw new Error("작업 전달 기록을 찾을 수 없습니다.");
     // 클라이언트가 채팅 번호를 알려 준 경우에만 대조한다(Codex MCP에는 이 환경변수가 없을 수 있다).
@@ -90,8 +90,9 @@ export class DelegationQuestionService {
     }
     if (delegation.completed_at || delegation.status === "failed") throw new Error("이미 끝난 작업이라 질문할 수 없습니다.");
     if (delegation.in_discussion) throw new Error("토론 중에는 질문할 수 없습니다. 확인하지 못한 점을 의견에 적으세요.");
-    if (!delegation.source_chat_id) throw new Error("부모 채팅이 없는 작업입니다. 합리적인 가정으로 진행하고 그 가정을 결과에 밝히세요.");
-    if (["stopped", "stopping", "error"].includes(delegation.parent_status ?? "stopped")) {
+    // 다른 컴퓨터의 부모는 여기서 상태를 볼 수 없다. 메인이 질문을 가져가 답을 돌려준다(#168).
+    if (!delegation.source_chat_id && !delegation.external_parent) throw new Error("부모 채팅이 없는 작업입니다. 합리적인 가정으로 진행하고 그 가정을 결과에 밝히세요.");
+    if (!delegation.external_parent && ["stopped", "stopping", "error"].includes(delegation.parent_status ?? "stopped")) {
       throw new Error("부모 채팅이 실행 중이 아니라 답을 받을 수 없습니다. 합리적인 가정으로 진행하고 그 가정을 결과에 밝히세요.");
     }
     if (this.isUnresolved(delegationId)) throw new Error("이미 답을 기다리는 질문이 있습니다. 턴을 마치고 답을 기다리세요.");
@@ -154,7 +155,7 @@ export class DelegationQuestionService {
     const rows = database.prepare(`
       SELECT q.id, q.delegation_id FROM delegation_questions q
       JOIN delegations d ON d.id = q.delegation_id
-      WHERE q.status = 'open' AND d.source_chat_id IS NULL
+      WHERE q.status = 'open' AND d.source_chat_id IS NULL AND d.external_parent IS NULL
     `).all() as Array<{ id: string; delegation_id: string }>;
     for (const row of rows) {
       database.prepare("UPDATE delegation_questions SET status = 'failed' WHERE id = ?").run(row.id);
@@ -167,17 +168,17 @@ export class DelegationQuestionService {
   private async deliverAnswers(): Promise<void> {
     const { database } = this.dependencies;
     const rows = database.prepare(`
-      SELECT q.id, q.question, q.answer, q.delegation_id, d.source_chat_id, d.target_chat_id
+      SELECT q.id, q.question, q.answer, q.delegation_id, d.source_chat_id, d.external_parent, d.target_chat_id
       FROM delegation_questions q
       JOIN delegations d ON d.id = q.delegation_id
       JOIN chats c ON c.id = d.target_chat_id
       WHERE q.status = 'answered' AND COALESCE(c.busy, 0) = 0 AND c.status NOT IN ('starting', 'stopping')
-    `).all() as Array<{ id: string; question: string; answer: string; delegation_id: string; source_chat_id: number | null; target_chat_id: number }>;
+    `).all() as Array<{ id: string; question: string; answer: string; delegation_id: string; source_chat_id: number | null; external_parent: string | null; target_chat_id: number }>;
     await Promise.all(rows.filter((row) => !this.delivering.has(row.id)).map(async (row) => {
       this.delivering.add(row.id);
       try {
         await this.dependencies.deliverFollowUp(row.delegation_id, row.target_chat_id, [
-          `[WAM 위임] 부모 채팅 #${row.source_chat_id ?? "-"}이 질문에 답했습니다. 이 답을 반영해 맡은 작업을 이어서 끝내고 결과를 보고하세요.`,
+          `[WAM 위임] ${row.external_parent ?? `부모 채팅 #${row.source_chat_id ?? "-"}`}이 질문에 답했습니다. 이 답을 반영해 맡은 작업을 이어서 끝내고 결과를 보고하세요.`,
           `질문: ${row.question}`,
           `답변: ${row.answer}`,
         ].join("\n\n"));

@@ -1,9 +1,10 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Response } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { AgentBridge } from "../services/agent-bridge";
 import { listProjectDiscussions } from "../services/agent-discussion";
+import { listRemoteDelegations } from "../services/remote-delegation";
 import type { HistorySynchronizer } from "../services/history-sync";
 import type { NativeSubagentService } from "../services/native-subagents";
 import type { ChatRecord } from "../../shared/types";
@@ -32,7 +33,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute" | "discussions">,
+  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
 ): Router {
@@ -98,6 +99,7 @@ export function createAgentDelegationRouter(
         swarm: native.swarm,
         delegations,
         discussions: listProjectDiscussions(database, chat.project_id),
+        remoteDelegations: listRemoteDelegations(database, chat.project_id),
       });
     } catch (error) {
       next(error);
@@ -167,6 +169,32 @@ export function createAgentDelegationRouter(
     }
   });
 
+  // 메인이 이 컴퓨터에 맡기는 작업(#168). 브라우저 로그인으로는 쓸 수 없고 연결 토큰으로 온 요청만 받는다.
+  function requireMain(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
+    if (!request.federationAuthenticated || !bridge.receiveExternal) { response.status(403).json({ error: "연결된 메인 WAM만 쓸 수 있습니다." }); return; }
+    next();
+  }
+  // 작업을 맡길 수 있는 컴퓨터와 쓸 수 있는 모델 목록(#168).
+  router.get("/agent-delegations/computers", requireAdmin, (_request, response, next) => { bridge.execute({ method: "computers.list" }).then((result) => response.json(result)).catch(next); });
+  router.get("/agent-delegations/models", requireAdmin, (request, response, next) => {
+    bridge.execute({ method: "models.list", params: typeof request.query.provider === "string" ? { provider: request.query.provider } : {} }).then((result) => response.json(result)).catch(next);
+  });
+  router.post("/agent-delegations/external", requireAdmin, requireMain, (request: AuthenticatedRequest, response, next) => {
+    bridge.receiveExternal!(request.body ?? {}).then((result) => {
+      const delegation = (result as { delegation: { id: string; target_chat_id: number } }).delegation;
+      writeAudit(database, request.authUser!.id, "agent.delegation_external", "delegation", delegation.id, { targetChatId: delegation.target_chat_id });
+      response.status(201).json(result);
+    }).catch(next);
+  });
+  router.get("/agent-delegations/external/:id", requireAdmin, requireMain, (request, response, next) => {
+    bridge.externalStatus!(String(request.params.id)).then((result) => {
+      if (result) response.json(result); else response.status(404).json({ error: "작업 전달 기록을 찾을 수 없습니다.", missing: true });
+    }).catch(next);
+  });
+  router.post("/agent-delegations/external/:id/answer", requireAdmin, requireMain, (request, response, next) => {
+    try { response.json(bridge.answerExternal!(String(request.params.id), request.body?.questionId, request.body?.answer)); } catch (error) { next(error); }
+  });
+
   router.post("/agent-delegations", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       const result = await bridge.execute({
@@ -180,6 +208,7 @@ export function createAgentDelegationRouter(
           parentDelegationId: request.body?.parentDelegationId,
           idempotencyKey: request.body?.idempotencyKey,
           createNew: request.body?.createNew === true,
+          ...(typeof request.body?.computer === "string" && request.body.computer ? { computer: request.body.computer } : {}),
         },
       });
       const delegation = (result as { delegation?: { id?: string; target_chat_id?: number } })?.delegation;

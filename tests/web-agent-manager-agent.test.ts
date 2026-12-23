@@ -208,7 +208,7 @@ describe("MCP 도구 읽기 전용 표시", () => {
     const others = tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
 
     expect(readOnly).toEqual([
-      "delegation_status", "discussion_status", "get_context", "list_chats", "list_models", "list_projects", "wait_delegation",
+      "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_models", "list_projects", "wait_delegation",
     ]);
     expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion"]);
   });

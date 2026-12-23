@@ -14,6 +14,7 @@ import { isNamedPipe } from "../core/agent-socket";
 import { createCapacityReader, type ServerCapacity } from "../core/server-capacity";
 import { DiscussionService } from "./agent-discussion";
 import { askParentFooter, DelegationQuestionService } from "./delegation-questions";
+import { REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService } from "./remote-delegation";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 200;
@@ -48,6 +49,8 @@ interface AgentBridgeDependencies {
   modelOptions?: (provider: Provider) => ModelOptions | null;
   // 서버 사양·부하 조회. 토론 한도 계산에 쓰며 생략하면 실제 서버 값을 읽는다.
   capacity?: () => ServerCapacity;
+  // 연결된 다른 컴퓨터에 작업을 맡기는 서비스(#168). 없으면 이 컴퓨터에서만 맡길 수 있다.
+  remote?: RemoteDelegationService;
   socketPath: string;
 }
 
@@ -161,6 +164,7 @@ export class AgentBridge {
     if (!this.deliveryEnabled) return;
     // 전송은 CLI 준비를 기다리느라 오래 걸릴 수 있어 서로 기다리지 않는다. 중복 실행은 각 서비스가 막는다.
     void this.questions.flush().catch((error) => this.warnPeriodicFailure("questions", error));
+    void this.dependencies.remote?.sync().catch((error) => this.warnPeriodicFailure("remote-delegations", error));
     void this.discussions.advanceAll().catch((error) => this.warnPeriodicFailure("discussions", error));
   }
 
@@ -233,6 +237,9 @@ export class AgentBridge {
       if (request.method === "delegation.wait" || request.method === "delegation.send_wait") {
         const timeoutSeconds = Math.min(MAX_DELEGATION_TIMEOUT_SECONDS, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : DEFAULT_DELEGATION_TIMEOUT_SECONDS));
         socket.setTimeout((timeoutSeconds + 5) * 1000, () => socket.destroy());
+      } else if (this.wantsRemote(request.params ?? {})) {
+        // 다른 컴퓨터에서 새 채팅의 CLI가 뜰 때까지 기다린다(#168).
+        socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
       const result = await this.execute(request);
       socket.write(`${JSON.stringify({ id: request.id ?? null, ok: true, result })}\n`);
@@ -254,21 +261,69 @@ export class AgentBridge {
       case "ping": return { ready: true };
       case "projects.list": return this.listProjects();
       case "chats.list": return this.listChats(params);
-      case "models.list": return this.listModels(params);
+      case "models.list": return this.wantsRemote(params) && this.dependencies.remote ? this.dependencies.remote.models(params) : this.listModels(params);
       case "context.get": return this.getContext(params);
       case "context.snapshot": return this.createSnapshot(params);
-      case "delegation.send": return this.sendDelegation(params);
+      case "computers.list": return { computers: await this.dependencies.remote?.computers() ?? [] };
+      case "delegation.send": return this.wantsRemote(params) ? this.sendRemote(params) : this.sendDelegation(params);
       case "delegation.send_wait": return this.sendDelegationAndWait(params);
       case "delegation.wait": return this.waitForDelegation(params);
-      case "delegation.status": return this.getDelegation(params);
+      case "delegation.status": return await this.dependencies.remote?.status(params) ?? this.getDelegation(params);
       case "delegation.ask": return this.questions.ask(params);
-      case "delegation.answer": return this.questions.answer(params);
+      case "delegation.answer": return await this.dependencies.remote?.answer(params) ?? this.questions.answer(params);
       case "discussion.start": return this.discussions.start(params);
       case "discussion.continue": return this.discussions.continueByAgent(params);
       case "discussion.status": return this.discussions.status(params);
       case "discussion.cancel": return this.discussions.cancel(params);
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);
     }
+  }
+
+  // 다른 컴퓨터를 지정한 위임인지 본다.
+  private wantsRemote(params: Record<string, unknown>): boolean {
+    return typeof params.computer === "string" && params.computer.trim() !== "";
+  }
+
+  // 지정한 다른 컴퓨터로 작업을 보낸다. 깊이 제한은 메인에서 센 값을 이어 간다(#168).
+  private async sendRemote(params: Record<string, unknown>): Promise<unknown> {
+    const { remote, database } = this.dependencies;
+    if (!remote) throw new Error("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
+    const sourceChatId = this.resolveSourceChatId(params);
+    const lineage = this.resolveDelegationLineage(null, sourceChatId);
+    const depth = lineage.depth + 1;
+    if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
+    let project: { id: number; name: string; path: string } | null = null;
+    if (!Number(params.targetChatId)) {
+      const sourceProject = sourceChatId ? database.prepare("SELECT project_id AS id FROM chats WHERE id = ?").get(sourceChatId) as { id: number } : null;
+      project = this.resolveProject(params.projectId || params.projectPath || !sourceProject ? params : { projectId: sourceProject.id });
+    }
+    return remote.send(params, { sourceChatId, depth, project });
+  }
+
+  // 메인에 있는 부모가 맡긴 작업을 이 컴퓨터의 자식 채팅으로 시작한다(#168).
+  async receiveExternal(params: Record<string, unknown>): Promise<unknown> {
+    const parent = this.requireString(params.parentLabel, "부모 이름").slice(0, 200);
+    const depth = Math.max(1, Math.trunc(Number(params.depth)) || 1);
+    if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
+    const projectId = Number(params.targetChatId) ? undefined : await resolveMatchingProject(this.dependencies.database, params.project);
+    // 받은 값 가운데 위임에 필요한 것만 넘긴다. 이 컴퓨터의 채팅을 부모로 꾸밀 수 없게 부모 번호는 받지 않는다.
+    return this.sendDelegation({
+      prompt: params.prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
+      provider: params.provider, model: params.model, effort: params.effort, createNew: true,
+    }, { allowQuestions: true, external: { parent, depth } });
+  }
+
+  // 메인이 맡긴 작업의 상태를 돌려준다. 메인이 맡긴 것이 아닌 작업은 없는 것으로 본다(#168).
+  async externalStatus(delegationId: string): Promise<unknown | null> {
+    if (!this.dependencies.database.prepare("SELECT 1 FROM delegations WHERE id = ? AND external_parent IS NOT NULL").get(delegationId)) return null;
+    return await this.resolveDelegationResult(delegationId) ?? this.getDelegation({ delegationId });
+  }
+
+  // 메인의 부모가 보낸 답을 자식에게 넣는다(#168).
+  answerExternal(delegationId: string, questionId: unknown, answer: unknown): unknown {
+    if (!this.dependencies.database.prepare(`SELECT 1 FROM delegation_questions q JOIN delegations d ON d.id = q.delegation_id
+      WHERE q.id = ? AND d.id = ? AND d.external_parent IS NOT NULL`).get(questionId, delegationId)) throw new Error("질문을 찾을 수 없습니다.");
+    return this.questions.answer({ questionId, answer });
   }
 
   // 활성 프로젝트의 식별 정보만 반환하고 파일 내용은 노출하지 않는다.
@@ -465,10 +520,10 @@ export class AgentBridge {
 
   // 명시한 대상 세션 또는 프로젝트의 공급자 세션에 작업을 중복 없이 전달한다.
   // allowQuestions가 false면 부모에게 묻는 방법을 붙이지 않는다(토론 참가자는 의견만 낸다).
-  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean } = { allowQuestions: true }): Promise<unknown> {
+  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number } } = { allowQuestions: true }): Promise<unknown> {
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
-    const validSourceChatId = this.resolveSourceChatId(params);
+    const validSourceChatId = options.external ? null : this.resolveSourceChatId(params);
     const idempotencyKey = typeof params.idempotencyKey === "string" && params.idempotencyKey.trim()
       ? params.idempotencyKey.trim().slice(0, 200)
       : crypto.randomUUID();
@@ -506,6 +561,7 @@ export class AgentBridge {
       ? params.parentDelegationId.trim()
       : null;
     const lineage = this.resolveDelegationLineage(parentDelegationId, validSourceChatId);
+    if (options.external) lineage.depth = options.external.depth;
     if (lineage.depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
     if (lineage.chatIds.has(target.id)) throw new Error("조상 채팅으로 작업을 다시 전달할 수 없습니다. 맡은 작업이 애매하면 web_agent_manager_ask_parent로 질문하세요.");
     const waiting = this.questions.openQuestionOfTarget(target.id);
@@ -513,15 +569,16 @@ export class AgentBridge {
 
     const id = crypto.randomUUID();
     // 슬래시 명령은 뒤에 글을 붙이면 명령 인자가 바뀌므로 안내를 넣지 않는다.
-    const text = options.allowQuestions && validSourceChatId && !prompt.startsWith("/") ? prompt + askParentFooter(id, validSourceChatId) : prompt;
+    const parent = options.external?.parent ?? (validSourceChatId ? `#${validSourceChatId}` : null);
+    const text = options.allowQuestions && parent && !prompt.startsWith("/") ? prompt + askParentFooter(id, parent) : prompt;
     // 전송이 끝나기 전에 기록 동기화가 새 세션을 찾을 때도 실제 문구로 대조하도록 history_prompt를 먼저 넣는다.
     this.dependencies.database.prepare(`
       INSERT INTO delegations(
         id, idempotency_key, parent_delegation_id, depth, source_chat_id, target_chat_id,
-        prompt, history_prompt, status
+        prompt, history_prompt, external_parent, status
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-    `).run(id, idempotencyKey, parentDelegationId, lineage.depth, validSourceChatId, target.id, prompt, text);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+    `).run(id, idempotencyKey, parentDelegationId, lineage.depth, validSourceChatId, target.id, prompt, text, options.external?.parent ?? null);
     try {
       await this.deliverFollowUp(id, target.id, text);
       this.dependencies.database.prepare("UPDATE delegations SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
@@ -551,7 +608,7 @@ export class AgentBridge {
 
   // 새 자식 채팅 생성을 기본값으로 작업을 전달하고 같은 호출에서 완료 응답까지 기다린다.
   private async sendDelegationAndWait(params: Record<string, unknown>): Promise<unknown> {
-    const sent = await this.sendDelegation({ ...params, createNew: params.createNew !== false }) as {
+    const sent = await (this.wantsRemote(params) ? this.sendRemote(params) : this.sendDelegation({ ...params, createNew: params.createNew !== false })) as {
       delegation?: { id?: string };
     };
     const delegationId = sent.delegation?.id;
@@ -569,6 +626,7 @@ export class AgentBridge {
       Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : DEFAULT_DELEGATION_TIMEOUT_SECONDS),
     );
     const deadline = Date.now() + timeoutSeconds * 1000;
+    if (this.dependencies.remote?.has(delegationId)) return this.dependencies.remote.wait(delegationId, deadline);
     while (true) {
       const completed = await this.resolveDelegationResult(delegationId);
       if (completed) return completed;

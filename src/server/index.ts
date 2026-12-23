@@ -85,6 +85,7 @@ import { CodexStructuredTransportService } from "./services/codex-structured-tra
 import { setChatBusy } from "./core/chat-busy";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
 import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
+import { RemoteDelegationService } from "./services/remote-delegation";
 import { FederationPairingService, FederationUplinkService } from "./services/federation-pairing";
 import { ProviderSettingsService } from "./services/provider-settings";
 import { defaultCodexHome } from "./services/agent-accounts";
@@ -248,6 +249,7 @@ async function main(): Promise<void> {
     historyCache,
     sessions,
     modelOptions: (provider) => usage.cachedModelOptions(provider),
+    remote: new RemoteDelegationService({ database, federation, sessions }),
     socketPath: agentSocketPath(config.dataDir),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);

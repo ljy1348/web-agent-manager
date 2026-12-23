@@ -702,7 +702,7 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .subagent-item-approvals .approval { margin: 0; background: #fff; }
 .subagent-item-approvals .approval pre { max-height: 24vh; overflow: auto; }
 .subagent-item-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; padding-top: 2px; border-top: 1px solid #edf0ed; }
-.subagent-item-actions button { display: inline-flex; min-height: 30px; align-items: center; justify-content: center; gap: 5px; padding: 5px 8px; font-size: 11px; }
+.subagent-item-actions :is(button, a) { display: inline-flex; min-height: 30px; align-items: center; justify-content: center; gap: 5px; padding: 5px 8px; font-size: 11px; }
 .subagent-header-button { position: relative; }
 .subagent-header-button .chat-subagent-badge { position: absolute; top: -4px; right: -4px; }
 .subagent-filter-bar { display: flex; gap: 6px; padding: 8px 14px; border-bottom: 1px solid var(--border); background: #fff; overflow-x: auto; }

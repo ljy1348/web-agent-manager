@@ -166,7 +166,7 @@ export interface AutomaticMessage {
   body: string;
 }
 
-const DELEGATION_FOOTER = /\s+---\s+\[WAM 위임 안내\] 부모 채팅은 #(\d+)입니다\.[\s\S]*$/;
+const DELEGATION_FOOTER = /\s+---\s+\[WAM 위임 안내\] 부모 채팅은 (메인 WAM(?:의 채팅 #\d+)?|#\d+)입니다\.[\s\S]*$/;
 
 // WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#106).
 export function automaticMessage(message: DisplayMessage): AutomaticMessage | null {
@@ -177,13 +177,13 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   if (result) return { label: "토론 결과", summary: `${result[1]} · ${result[2]}라운드`, body };
   const round = body.match(/^\[WAM 토론 (\d+)라운드 · ([^\]]+)\] 당신은 참가자|^\[WAM 토론 (\d+)라운드 · ([^\]]+)\] 다른 참가자/);
   if (round) return { label: "토론 질문", summary: `${round[1] ?? round[3]}라운드 · ${round[2] ?? round[4]}`, body };
-  if (/^\[WAM 위임\] 부모 채팅 #\S+이 질문에 답했습니다/.test(body)) return { label: "부모 채팅의 답변", summary: line("답변") || "답변 보기", body };
-  const child = body.match(/^\[WAM 위임\] 작업을 맡긴 자식 채팅 #(\d+)/);
+  if (/^\[WAM 위임\] (?:부모 채팅 #\S+|메인 WAM(?:의 채팅 #\d+)?)이 질문에 답했습니다/.test(body)) return { label: "부모 채팅의 답변", summary: line("답변") || "답변 보기", body };
+  const child = body.match(/^\[WAM 위임\] (?:작업을 맡긴|.+? 컴퓨터에서 작업하는) 자식 채팅 #(\d+)/);
   if (child) return { label: `자식 채팅 #${child[1]}의 질문`, summary: line("질문") || "질문 보기", body };
   const continued = body.match(/^\[WAM 이어하기\] 채팅 #(\d+)/);
   if (continued) return { label: `채팅 #${continued[1]}에서 이어받음`, summary: line("이어서 할 일") || "지난 대화를 읽고 정리", body };
   const footer = body.match(DELEGATION_FOOTER);
-  if (footer) return { label: `채팅 #${footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
+  if (footer) return { label: `${footer[1].startsWith("#") ? `채팅 ${footer[1]}` : footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
   return null;
 }
 

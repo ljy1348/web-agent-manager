@@ -1,0 +1,302 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import { promisify } from "node:util";
+import type { AppDatabase } from "../core/database";
+import { writeAudit } from "../core/audit";
+import type { FederationService } from "./federation";
+import type { SessionManager } from "./session-manager";
+
+const run = promisify(execFile);
+// 새 채팅의 CLI가 뜰 때까지 기다리므로 넉넉히 둔다. 시간이 지나도 같은 요청 키로 다시 보내 중복 없이 확인한다.
+export const REMOTE_SEND_TIMEOUT_MS = 150_000;
+const STATUS_TIMEOUT_MS = 15_000;
+const WAIT_POLL_MS = 2_000;
+const RESEND_LIMIT_MS = 15 * 60_000;
+const SEEN_REMINDER_MS = 10 * 60_000;
+
+interface RemoteRow {
+  id: string; source_chat_id: number | null; project_id: number | null; node_id: string; node_name: string;
+  remote_delegation_id: string | null; remote_chat_id: number | null; provider: string | null; title: string | null;
+  prompt: string; request_json: string; status: "pending" | "sent" | "completed" | "failed"; error: string | null; result_json: string | null;
+  question_id: string | null; question: string | null; question_seen_at: string | null; question_notified_at: string | null;
+  offline_since: string | null; created_at: string; updated_at: string; completed_at: string | null;
+}
+interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean }
+interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown }
+
+interface RemoteDependencies {
+  database: AppDatabase;
+  federation: Pick<FederationService, "list" | "request">;
+  sessions: Partial<Pick<SessionManager, "sendPromptIfRunning">>;
+  now?: () => number;
+}
+
+// 응답 JSON을 읽는다. 옛 버전은 화면 HTML을 돌려줄 수 있어 읽지 못하면 빈 값으로 본다.
+function parseReply(body: Uint8Array): RemoteReply {
+  try {
+    const parsed = JSON.parse(Buffer.from(body).toString("utf8")) as unknown;
+    return parsed && typeof parsed === "object" ? parsed as RemoteReply : {};
+  } catch { return {}; }
+}
+
+// 같은 저장소면 SSH·HTTPS 주소와 로그인 정보가 달라도 같은 값이 되게 줄인다.
+export function normalizeGitRemote(url: string): string | null {
+  const match = url.trim().match(/^(?:[a-z+]+:\/\/)?(?:[^@/]+@)?([^:/]+)(?::\d+(?=\/))?[:/]+(.+?)(?:\.git)?\/*$/i);
+  return match && match[1].includes(".") ? `${match[1]}/${match[2]}`.toLowerCase() : null;
+}
+
+// 프로젝트 폴더의 Git 원격 저장소를 읽는다. 저장소가 아니거나 원격이 없으면 null이다.
+async function gitRemote(directory: string): Promise<string | null> {
+  try {
+    const { stdout } = await run("git", ["-C", directory, "config", "--get", "remote.origin.url"], { timeout: 5_000 });
+    return normalizeGitRemote(stdout);
+  } catch { return null; }
+}
+
+// 메인의 프로젝트와 같은 프로젝트를 이 컴퓨터에서 찾는다. 엉뚱한 폴더에서 작업하지 않도록 확실할 때만 고른다(#168).
+export async function resolveMatchingProject(database: AppDatabase, hint: unknown): Promise<number> {
+  const { name, remoteUrl, path } = (hint ?? {}) as ProjectHint;
+  const projects = database.prepare("SELECT id, name, path FROM projects WHERE active = 1").all() as Array<{ id: number; name: string; path: string }>;
+  if (typeof path === "string" && path) {
+    const exact = projects.find((project) => project.path === path);
+    if (exact) return exact.id;
+    throw new Error(`이 컴퓨터에 등록된 프로젝트가 아닙니다: ${path}`);
+  }
+  const wanted = typeof remoteUrl === "string" ? remoteUrl : null;
+  let candidates = projects.filter((project) => project.name === name);
+  if (wanted) {
+    const remotes = await Promise.all(projects.map((project) => gitRemote(project.path)));
+    const sameRepository = projects.filter((_project, index) => remotes[index] === wanted);
+    if (sameRepository.length) candidates = sameRepository.length > 1 && candidates.some((item) => sameRepository.includes(item)) ? candidates.filter((item) => sameRepository.includes(item)) : sameRepository;
+    // 이름만 같고 다른 저장소인 폴더에는 맡기지 않는다. 원격 주소가 없는 폴더는 이름으로 인정한다.
+    else candidates = candidates.filter((project) => remotes[projects.indexOf(project)] === null);
+  }
+  if (candidates.length === 1) return candidates[0].id;
+  if (candidates.length) throw new Error(`같은 프로젝트가 여러 개라 고를 수 없습니다. remoteProjectPath로 지정하세요: ${candidates.map((item) => item.path).join(", ")}`);
+  throw new Error(`이 컴퓨터에 "${String(name ?? "")}" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.`);
+}
+
+// 프로젝트의 채팅이 다른 컴퓨터에 맡긴 작업 목록. 화면에 보일 값만 고른다.
+export function listRemoteDelegations(database: AppDatabase, projectId: number): unknown[] {
+  return database.prepare(`
+    SELECT r.id, r.source_chat_id, r.node_id, r.node_name, r.remote_chat_id, r.provider, r.title, r.prompt, r.status, r.error,
+           r.question AS open_question, r.offline_since, r.created_at, r.updated_at, r.completed_at
+    FROM remote_delegations r WHERE r.project_id = ? ORDER BY r.updated_at DESC LIMIT 50
+  `).all(projectId);
+}
+
+// 연결된 다른 컴퓨터에 작업을 맡기고, 그쪽의 질문과 결과를 가져와 부모 채팅에 전한다(#168).
+export class RemoteDelegationService {
+  private readonly inFlight = new Map<string, Promise<void>>();
+  private readonly notifying = new Set<string>();
+  private readonly now: () => number;
+
+  constructor(private readonly dependencies: RemoteDependencies) { this.now = dependencies.now ?? Date.now; }
+
+  // 맡길 수 있는 컴퓨터와 지금 연결돼 있는지를 알려 준다.
+  async computers(): Promise<Array<{ id: string; name: string; online: boolean }>> {
+    return Promise.all(this.dependencies.federation.list().map(async (node) => ({
+      id: node.id, name: node.name,
+      online: await this.dependencies.federation.request(node.id, "/federation/ping", "GET", undefined, 5_000).then((reply) => reply.status === 200, () => false),
+    })));
+  }
+
+  // 다른 컴퓨터에서 쓸 수 있는 모델 목록. 컴퓨터마다 로그인한 계정과 버전이 달라 그쪽에 물어본다.
+  async models(params: Record<string, unknown>): Promise<unknown> {
+    const node = this.findComputer(params.computer);
+    const query = typeof params.provider === "string" ? `?provider=${encodeURIComponent(params.provider)}` : "";
+    const reply = await this.dependencies.federation.request(node.id, `/agent-delegations/models${query}`, "GET", undefined, STATUS_TIMEOUT_MS);
+    const body = parseReply(reply.body) as { providers?: unknown; error?: string };
+    if (!body.providers) throw new Error(body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
+    return { computer: node.name, ...body };
+  }
+
+  // 이름이나 번호로 연결된 컴퓨터를 찾는다.
+  private findComputer(value: unknown): { id: string; name: string } {
+    const wanted = String(value).trim();
+    const nodes = this.dependencies.federation.list();
+    const node = nodes.find((item) => item.id === wanted) ?? nodes.find((item) => item.name.toLowerCase() === wanted.toLowerCase());
+    if (!node) throw new Error(`연결된 컴퓨터가 아닙니다: ${wanted}. 가능한 컴퓨터: ${nodes.map((item) => item.name).join(", ") || "없음"}`);
+    return node;
+  }
+
+  has(delegationId: string): boolean {
+    return Boolean(this.row(delegationId));
+  }
+
+  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null }): Promise<unknown> {
+    const { database } = this.dependencies;
+    const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
+    if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
+    const node = this.findComputer(params.computer);
+    const key = typeof params.idempotencyKey === "string" && params.idempotencyKey.trim() ? params.idempotencyKey.trim().slice(0, 200) : crypto.randomUUID();
+    const existing = database.prepare("SELECT id FROM remote_delegations WHERE idempotency_key = ?").get(key) as { id: string } | undefined;
+    if (existing) return { ...this.view(existing.id), duplicate: true };
+
+    const id = crypto.randomUUID();
+    const targetChatId = Number(params.targetChatId) || null;
+    const previous = targetChatId ? database.prepare("SELECT project_id FROM remote_delegations WHERE node_id = ? AND remote_chat_id = ? LIMIT 1").get(node.id, targetChatId) as { project_id: number | null } | undefined : undefined;
+    const project = context.project && {
+      name: context.project.name, remoteUrl: await gitRemote(context.project.path),
+      ...(typeof params.remoteProjectPath === "string" && params.remoteProjectPath ? { path: params.remoteProjectPath } : {}),
+    };
+    const request = {
+      idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort,
+      parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
+    };
+    const at = this.timestamp();
+    database.prepare(`INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+      .run(id, key, context.sourceChatId, context.project?.id ?? previous?.project_id ?? null, node.id, node.name, typeof params.provider === "string" ? params.provider : null, prompt, JSON.stringify(request), at, at);
+    writeAudit(database, null, "agent.delegate_remote", "federation_node", node.id, { delegationId: id, sourceChatId: context.sourceChatId });
+    await this.refresh(id);
+    const row = this.row(id)!;
+    if (row.status === "failed") throw new Error(`${node.name}에 작업을 맡기지 못했습니다: ${row.error}`);
+    return this.view(id);
+  }
+
+  // 메인이 맡긴 작업이 아니면 null을 돌려줘 이 컴퓨터의 위임으로 처리하게 한다.
+  async status(params: Record<string, unknown>): Promise<unknown | null> {
+    const id = String(params.delegationId ?? "");
+    if (!this.has(id)) return null;
+    await this.refresh(id);
+    return this.view(id);
+  }
+
+  // 끝나거나 질문이 올 때까지 기다린다. 연결이 끊겨도 기다리는 시간 안에서는 계속 확인한다.
+  async wait(id: string, deadline: number): Promise<unknown> {
+    for (;;) {
+      await this.refresh(id);
+      const row = this.row(id)!;
+      if (row.status === "completed" || row.status === "failed") return this.view(id);
+      if (row.question_id) {
+        this.markSeen(id);
+        return { ...this.view(id), guidance: "자식이 질문했습니다. web_agent_manager_answer_question으로 답한 뒤 이 delegationId로 다시 기다리세요. 사용자가 결정할 내용이면 먼저 사용자에게 물어보세요." };
+      }
+      if (this.now() >= deadline) return { ...this.view(id), timedOut: true };
+      await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS));
+    }
+  }
+
+  async answer(params: Record<string, unknown>): Promise<unknown | null> {
+    const row = this.dependencies.database.prepare("SELECT * FROM remote_delegations WHERE question_id = ?").get(String(params.questionId ?? "")) as RemoteRow | undefined;
+    if (!row) return null;
+    if (params.sourceChatId !== undefined && Number(params.sourceChatId) !== row.source_chat_id) throw new Error("이 작업을 맡긴 부모 채팅에서만 답할 수 있습니다.");
+    const reply = await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}/answer`, "POST", { questionId: row.question_id, answer: params.answer });
+    if (reply.status !== 200) throw new Error(reply.body.error ?? "답을 전달하지 못했습니다.");
+    this.update(row.id, { question_id: null, question: null, question_seen_at: null, question_notified_at: null });
+    return { questionId: params.questionId, delegationId: row.id, status: "answered", guidance: "답을 자식 채팅에 전달하고 작업을 이어갑니다. 결과는 web_agent_manager_wait_delegation에 delegationId를 넣어 받으세요." };
+  }
+
+  // 끝나지 않은 작업을 확인하고 새 질문을 부모에게 알린다. 브리지 주기 작업에서 부른다.
+  async sync(): Promise<void> {
+    const rows = this.dependencies.database.prepare("SELECT id FROM remote_delegations WHERE status IN ('pending', 'sent')").all() as Array<{ id: string }>;
+    // 응답이 느린 컴퓨터 하나가 다른 컴퓨터의 질문 알림을 막지 않게 먼저 알린다.
+    await this.notifyQuestions();
+    await Promise.all(rows.map(({ id }) => this.refresh(id)));
+  }
+
+  // 같은 작업을 동시에 두 번 확인하지 않는다.
+  private refresh(id: string): Promise<void> {
+    const running = this.inFlight.get(id);
+    if (running) return running;
+    const task = this.refreshOnce(id).finally(() => this.inFlight.delete(id));
+    this.inFlight.set(id, task);
+    return task;
+  }
+
+  private async refreshOnce(id: string): Promise<void> {
+    const row = this.row(id);
+    if (!row || row.status === "completed" || row.status === "failed") return;
+    if (!this.dependencies.federation.list().some((node) => node.id === row.node_id)) return this.fail(id, "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다.");
+    let reply: { status: number; body: RemoteReply };
+    try {
+      reply = row.remote_delegation_id
+        ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
+        : await this.call(row, "/agent-delegations/external", "POST", JSON.parse(row.request_json));
+    } catch (error) {
+      const name = (error as Error).name;
+      // 응답 시간이 지난 요청은 저쪽에서 시작됐을 수 있다. 같은 키로 다시 물어 확인한다.
+      const uncertain = name === "TimeoutError" || name === "AbortError" || this.now() - Date.parse(row.created_at) > REMOTE_SEND_TIMEOUT_MS;
+      if (row.status === "pending" && (!uncertain || this.now() - Date.parse(row.created_at) > RESEND_LIMIT_MS)) return this.fail(id, `컴퓨터에 연결하지 못했습니다. ${(error as Error).message}`);
+      if (!row.offline_since) this.update(id, { offline_since: this.timestamp() });
+      return;
+    }
+    const { status, body } = reply;
+    if (status === 502 || status === 503 || status === 504) { if (!row.offline_since) this.update(id, { offline_since: this.timestamp() }); return; }
+    if (!body.delegation) {
+      if (row.status === "pending") return this.fail(id, body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
+      if (body.missing) return this.fail(id, "맡긴 채팅이 그 컴퓨터에서 삭제됐습니다.");
+      return;
+    }
+    const done = body.delegation.status === "completed" || Boolean(body.delegation.completed_at);
+    const failed = body.delegation.status === "failed";
+    const questionId = !done && !failed && body.question ? body.question.id : null;
+    this.update(id, {
+      remote_delegation_id: String(body.delegation.id), remote_chat_id: Number(body.delegation.target_chat_id),
+      provider: String(body.delegation.provider ?? row.provider ?? ""), title: body.delegation.title ? String(body.delegation.title) : row.title,
+      status: done ? "completed" : failed ? "failed" : "sent", error: failed ? String(body.delegation.error ?? "작업이 실패했습니다.") : null, offline_since: null,
+      ...(done ? { result_json: JSON.stringify(body.result ?? null) } : {}), ...(done || failed ? { completed_at: this.timestamp() } : {}),
+      question_id: questionId, question: questionId ? body.question!.question : null,
+      ...(questionId !== row.question_id ? { question_seen_at: null, question_notified_at: null } : {}),
+    });
+  }
+
+  // 부모가 한가할 때 한 번만 알린다. 대기 도구로 이미 받아 갔으면 잠시 기다린다.
+  private async notifyQuestions(): Promise<void> {
+    const { database, sessions } = this.dependencies;
+    if (!sessions.sendPromptIfRunning) return;
+    const rows = database.prepare(`
+      SELECT r.* FROM remote_delegations r JOIN chats p ON p.id = r.source_chat_id
+      WHERE r.question_id IS NOT NULL AND r.question_notified_at IS NULL AND (r.question_seen_at IS NULL OR r.question_seen_at <= ?)
+        AND p.status = 'running' AND COALESCE(p.busy, 0) = 0
+        AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = p.id AND a.status = 'pending')
+        AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = p.id)
+    `).all(new Date(this.now() - SEEN_REMINDER_MS).toISOString()) as RemoteRow[];
+    for (const row of rows) {
+      if (this.notifying.has(row.id)) continue;
+      this.notifying.add(row.id);
+      try {
+        const sent = await sessions.sendPromptIfRunning(row.source_chat_id!, [
+          `[WAM 위임] ${row.node_name} 컴퓨터에서 작업하는 자식 채팅 #${row.remote_chat_id}(${row.title ?? "제목 없음"})이 질문하고 답을 기다립니다.`,
+          `질문: ${row.question}`,
+          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.question_id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. 답한 뒤 결과는 web_agent_manager_wait_delegation(delegationId: ${row.id})으로 받으세요.`,
+        ].join("\n\n"), null);
+        if (sent) this.update(row.id, { question_notified_at: this.timestamp() });
+      } catch { this.markSeen(row.id); } finally { this.notifying.delete(row.id); }
+    }
+  }
+
+  private async call(row: RemoteRow, path: string, method: string, body?: unknown): Promise<{ status: number; body: RemoteReply }> {
+    const reply = await this.dependencies.federation.request(row.node_id, path, method, body, method === "GET" ? STATUS_TIMEOUT_MS : REMOTE_SEND_TIMEOUT_MS);
+    return { status: reply.status, body: parseReply(reply.body) };
+  }
+
+  private view(id: string): Record<string, unknown> {
+    const row = this.row(id)!;
+    return {
+      delegation: {
+        id: row.id, computer: row.node_name, source_chat_id: row.source_chat_id, target_chat_id: row.remote_chat_id, provider: row.provider, title: row.title,
+        status: row.question_id ? "waiting_answer" : row.status, error: row.error, offline_since: row.offline_since, created_at: row.created_at, updated_at: row.updated_at, completed_at: row.completed_at,
+      },
+      result: row.result_json ? JSON.parse(row.result_json) as unknown : null,
+      ...(row.question_id ? { question: { id: row.question_id, question: row.question } } : {}),
+      ...(row.status === "completed" ? { note: `바뀐 파일은 ${row.node_name} 컴퓨터에 있습니다. 여기에서 쓰려면 그쪽 자식에게 브랜치를 푸시하게 한 뒤 가져오세요. 이어서 시키려면 computer와 targetChatId를 함께 넣으세요.` } : {}),
+      ...(row.offline_since ? { note: `${row.node_name} 컴퓨터와 연결이 끊겼습니다. 그쪽 작업은 계속되고 있을 수 있으며 다시 연결되면 결과를 가져옵니다.` } : {}),
+    };
+  }
+
+  private row(id: string): RemoteRow | undefined {
+    return this.dependencies.database.prepare("SELECT * FROM remote_delegations WHERE id = ?").get(id) as RemoteRow | undefined;
+  }
+
+  private update(id: string, values: Partial<RemoteRow>): void {
+    const keys = Object.keys(values) as Array<keyof RemoteRow>;
+    this.dependencies.database.prepare(`UPDATE remote_delegations SET ${keys.map((key) => `${key} = ?`).join(", ")}, updated_at = ? WHERE id = ?`)
+      .run(...keys.map((key) => values[key] ?? null), this.timestamp(), id);
+  }
+
+  private markSeen(id: string): void { this.update(id, { question_seen_at: this.timestamp() }); }
+  private fail(id: string, error: string): void { this.update(id, { status: "failed", error, completed_at: this.timestamp(), question_id: null, question: null }); }
+  private timestamp(): string { return new Date(this.now()).toISOString(); }
+}
