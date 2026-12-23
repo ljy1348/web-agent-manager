@@ -116,7 +116,7 @@ describe("CLI 업데이트 안내 화면 감지", () => {
 });
 
 // SessionManager가 감지한 화면을 정책에 따라 자동 확정하거나 카드로 안내하는지 확인한다.
-function createManager(options: { auto: boolean; screens: string[]; adapter?: ProviderAdapter }) {
+function createManager(options: { auto: boolean; screens: string[]; adapter?: ProviderAdapter; taskFolder?: boolean }) {
   const adapter = options.adapter ?? new CodexAdapter();
   const keys: string[] = [];
   const chat = { id: 7, provider: adapter.id, tmux_name: "chat_7", status: "starting" };
@@ -126,8 +126,9 @@ function createManager(options: { auto: boolean; screens: string[]; adapter?: Pr
   const database = {
     prepare: (sql: string) => ({
       get: () => sql.includes("FROM chats c JOIN projects") ? chat
-        : sql.includes("SELECT request_type FROM approvals WHERE id") ? { request_type: "cli_update" }
-          : sql.includes("SELECT status FROM chats") ? { status: chat.status } : undefined,
+        : sql.includes("SELECT request_type FROM approvals WHERE id") ? { request_type: created.at(-1)?.requestType }
+          : sql.includes("git_branch LIKE 'wam/%/%'") ? (options.taskFolder ? { 1: 1 } : undefined)
+            : sql.includes("SELECT status FROM chats") ? { status: chat.status } : undefined,
       run: () => ({ changes: 0 }),
       all: () => [],
     }),
@@ -190,6 +191,24 @@ describe("업데이트 안내 화면 처리(SessionManager)", () => {
   it("입력 준비 대기 중 자동화가 켜져 있으면 화면이 넘어갈 때까지 기다린다", async () => {
     const { manager } = createManager({ auto: true, screens: [CODEX_UPDATE_SCREEN, CODEX_UPDATE_SCREEN, CODEX_READY_SCREEN] });
     await expect((manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
+  });
+});
+
+describe("나눠 맡긴 작업의 폴더 신뢰 #170", () => {
+  const screen = fs.readFileSync(path.join(__dirname, "fixtures/trust/codex-0.160.0.txt"), "utf8");
+  it("WAM이 직접 만든 작업 폴더만 자동 설정과 관계없이 신뢰하고, 다른 폴더는 사람에게 묻는다", async () => {
+    for (const taskFolder of [true, false]) {
+      const { manager, chat, created, resolved } = createManager({ auto: false, screens: [screen], taskFolder });
+      const terminal = (manager as any).terminals.get(7);
+      (manager as any).detectTerminalApproval(chat, terminal, screen);
+      clearTimeout(terminal.approvalVerifyTimer);
+      (manager as any).confirmTerminalApproval(7, terminal.approvalCandidateFingerprint);
+      expect(created).toEqual([{ requestType: "trust_directory", notify: !taskFolder }]);
+      expect(resolved).toHaveLength(taskFolder ? 1 : 0);
+    }
+    // 보내기 전 준비를 기다리는 동안에도 같은 기준을 쓴다.
+    await expect((createManager({ auto: false, screens: [screen] }).manager as any).waitUntilReady(7, "codex")).rejects.toThrow(/신뢰/);
+    await expect((createManager({ auto: false, screens: [screen, CODEX_READY_SCREEN], taskFolder: true }).manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
   });
 });
 

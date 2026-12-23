@@ -638,9 +638,56 @@ CREATE TABLE IF NOT EXISTS remote_delegations (
   question_seen_at TEXT,
   question_notified_at TEXT,
   offline_since TEXT,
+  attention TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   completed_at TEXT
+);
+
+-- 큰 작업을 나눠 여러 컴퓨터에 맡긴 묶음(#170). 끝난 코드는 wam/<id 앞 8자>/main 브랜치에 모은다.
+CREATE TABLE IF NOT EXISTS orchestrations (
+  id TEXT PRIMARY KEY,
+  idempotency_key TEXT,
+  source_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('running', 'completed', 'cancelled')),
+  base_commit TEXT,
+  created_at TEXT NOT NULL,
+  completed_at TEXT,
+  reported_at TEXT,
+  stalled_since TEXT,
+  stall_notified_at TEXT
+);
+
+-- 나눈 작업 하나. attempt는 맡긴 횟수, turn은 같은 자식에게 이어서 시킨 횟수다.
+CREATE TABLE IF NOT EXISTS orchestration_tasks (
+  orchestration_id TEXT NOT NULL REFERENCES orchestrations(id) ON DELETE CASCADE,
+  key TEXT NOT NULL,
+  position INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  prompt TEXT NOT NULL,
+  depends_json TEXT NOT NULL,
+  options_json TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('waiting', 'running', 'completed', 'failed', 'cancelled')),
+  attempt INTEGER NOT NULL DEFAULT 0,
+  turn INTEGER NOT NULL DEFAULT 0,
+  delegation_id TEXT,
+  node_id TEXT,
+  node_name TEXT,
+  chat_id INTEGER,
+  branch TEXT,
+  start_commit TEXT,
+  resume_node TEXT,
+  conflict_rounds INTEGER NOT NULL DEFAULT 0,
+  commit_asked INTEGER NOT NULL DEFAULT 0,
+  route_json TEXT,
+  result TEXT,
+  note TEXT,
+  error TEXT,
+  started_at TEXT,
+  completed_at TEXT,
+  PRIMARY KEY(orchestration_id, key)
 );
 
 -- 위임받은 자식이 부모에게 남긴 질문. open(답 대기) → answered(답을 받았으나 자식에게 아직 못 넣음) → delivered.
@@ -1844,6 +1891,13 @@ export function openDatabase(config: AppConfig): AppDatabase {
   // 삭제를 요청한 채팅은 delete_requested_at으로 바로 숨기고, 서버가 뒤에서 백업·정리를 마친 뒤 행을 지운다(#112).
   for (const [name, type] of [["delete_requested_at", "TEXT"], ["delete_backup", "INTEGER"], ["delete_requested_by", "INTEGER"], ["delete_error", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
+  }
+  // 채팅마다 켜고 끄는 오케스트레이션(#170). 켠 사실은 에이전트에게 한 번만 알린다.
+  for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"]]) {
+    if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
+  }
+  if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "attention")) {
+    database.exec("ALTER TABLE remote_delegations ADD COLUMN attention TEXT");
   }
   const waitColumns = database.prepare("PRAGMA table_info(rate_limit_waits)").all() as Array<{ name: string }>;
   if (!waitColumns.some((column) => column.name === "resume_after")) {

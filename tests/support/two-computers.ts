@@ -1,0 +1,122 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import express from "express";
+import type { AppConfig } from "../../src/server/core/config";
+import type { AuthenticatedRequest } from "../../src/server/core/auth";
+import { openDatabase } from "../../src/server/core/database";
+import type { ProviderAdapter } from "../../src/server/providers/provider";
+import { createAgentDelegationRouter } from "../../src/server/routes/agent-delegation-routes";
+import { AgentBridge } from "../../src/server/services/agent-bridge";
+import type { AgentAccountService } from "../../src/server/services/agent-accounts";
+import { assertRemoteRoute } from "../../src/server/services/federation";
+import { GitWorkspaceService } from "../../src/server/services/git-workspaces";
+import type { HistoryCache } from "../../src/server/services/history-cache";
+import { RemoteDelegationService } from "../../src/server/services/remote-delegation";
+import type { SessionManager } from "../../src/server/services/session-manager";
+import { WorkRouter } from "../../src/server/services/work-router";
+
+interface Message { id: string; role: "user" | "assistant"; kind: string; content: string; createdAt: string }
+export interface Sent { delegation: { id: string; status: string; target_chat_id: number; offline_since: string | null; error: string | null }; result: { response: string } | null; question?: { id: string; question: string }; note?: string; timedOut?: boolean; duplicate?: boolean }
+
+const cleanups: Array<() => unknown> = [];
+export async function runCleanups(): Promise<void> { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); }
+
+// 저장소가 있는 프로젝트 폴더를 만든다.
+export function repository(root: string, name: string, remote?: string): string {
+  const directory = path.join(root, name);
+  fs.mkdirSync(directory, { recursive: true });
+  execFileSync("git", ["init", "-q", directory]);
+  if (remote) execFileSync("git", ["-C", directory, "remote", "add", "origin", remote]);
+  return directory;
+}
+
+// WAM 한 대의 DB·브리지와, 자식이 어떻게 답할지 정하는 가짜 CLI를 만든다.
+export function installation(projects: Array<{ name: string; remote?: string }>) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-remote-"));
+  const dataDir = path.join(root, "data"); fs.mkdirSync(dataDir);
+  const database = openDatabase({ dataDir } as AppConfig);
+  projects.forEach((project, index) => database.prepare("INSERT INTO projects(id, name, path) VALUES (?, ?, ?)").run(index + 1, project.name, repository(root, `${index}-${project.name}`, project.remote)));
+  const messages = new Map<number, Message[]>();
+  const state = { reply: (_chatId: number, _text: string): string | null => "끝냈습니다", received: [] as Array<{ chatId: number; text: string }>, nudged: [] as string[], stopped: [] as number[] };
+  const log = (chatId: number): Message[] => { if (!messages.has(chatId)) messages.set(chatId, []); return messages.get(chatId)!; };
+  const at = (): string => new Date().toISOString();
+  const sessions = {
+    start: (chatId: number) => { database.prepare("UPDATE chats SET status = 'running', history_file = ? WHERE id = ?").run(`${chatId}.jsonl`, chatId); },
+    sendPrompt: async (chatId: number, text: string) => {
+      state.received.push({ chatId, text });
+      log(chatId).push({ id: `u${log(chatId).length}`, role: "user", kind: "text", content: text, createdAt: at() });
+      const answer = state.reply(chatId, text);
+      // 실제 CLI 기록처럼 답 뒤에 턴 종료를 남긴다.
+      if (answer !== null) for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() });
+      return text;
+    },
+    stop: async (chatId: number) => { state.stopped.push(chatId); database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chatId); },
+    sendPromptIfRunning: async (_chatId: number, text: string) => { state.nudged.push(text); return true; },
+  } as unknown as Pick<SessionManager, "start" | "stop" | "sendPrompt" | "sendPromptIfRunning">;
+  const adapters = [{ id: "codex", displayLabel: "Codex" }, { id: "claude", displayLabel: "Claude" }] as unknown as ProviderAdapter[];
+  const historyCache = { get: (_adapter: ProviderAdapter, file: string) => ({ messages: [...log(Number.parseInt(path.basename(file), 10))], turnEndedAt: null }) } as unknown as HistoryCache;
+  // 자동 선택에 쓰는 계정·한도·모델(#169). 시험마다 값을 바꾼다.
+  const usage = { remaining: 60, models: [{ id: "gpt-6.3-astra", label: "Astra 6.3" }, { id: "gpt-6.1-terra", label: "Terra 6.1" }], signedIn: ["codex"] };
+  const accounts = {
+    list: (provider: string) => (provider === "codex" ? [{ id: 1, provider, label: "기본" }, { id: 2, provider, label: "회사" }] : [{ id: 3, provider, label: "기본" }]),
+    requireForProvider: (_provider: string, id: number) => ({ id }),
+  } as unknown as AgentAccountService;
+  const modelOptions = (provider: string) => provider === "codex" ? { models: usage.models, efforts: [{ id: "low", label: "낮음" }, { id: "high", label: "높음" }] } as never : null;
+  const launched: Array<{ chatId: number; launch: unknown }> = [];
+  Object.assign(sessions, { setLaunchModel: (chatId: number, launch: unknown) => { launched.push({ chatId, launch }); } });
+  const router = (federation: unknown = { list: () => [] }): WorkRouter => new WorkRouter({
+    database, adapters, accounts, federation: federation as never, homeDir: root, isAuthenticated: (provider) => usage.signedIn.includes(provider),
+    usage: { cachedModelOptions: modelOptions, list: () => [{ provider: "codex", account_id: 2, account_key: `${root}-2`, details_json: JSON.stringify({ windows: [{ id: "weekly", label: "주간", usedPercent: 100 - usage.remaining, remainingPercent: usage.remaining, resetAt: new Date(Date.now() + 3_600_000).toISOString() }] }) }, { provider: "codex", account_id: 1, account_key: `${root}-1`, details_json: JSON.stringify({ windows: [{ id: "weekly", label: "주간", usedPercent: 98, remainingPercent: 2, resetAt: new Date(Date.now() + 3_600_000).toISOString() }] }) }] as never },
+    metrics: { snapshot: () => ({ latest: null, recent: [] }) }, capacity: () => ({ cpuCores: 8, availableMemory: 8e9, cpuUsage: 0.1 }), benchmarks: { get: async () => ({ data: null, error: null }) },
+  });
+  const workspaces = new GitWorkspaceService(database, { dataDir });
+  const directory = (projectId: number): string => (database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path;
+  // 답을 미뤄 둔 자식이 나중에 턴을 마치게 한다.
+  const finish = (chatId: number, answer: string): void => { for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() }); };
+  const bridge = (remote?: RemoteDelegationService, federation?: unknown): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, router: router(federation), accounts, modelOptions, workspaces, federation: (federation ?? { list: () => [] }) as never, socketPath: path.join(dataDir, "agent.sock") });
+  cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  return { database, bridge, router, sessions, state, usage, launched, workspaces, directory, finish };
+}
+
+
+export type Installation = ReturnType<typeof installation>;
+
+// 메인과 다른 컴퓨터를 실제 HTTP 라우트로 잇는다. link로 끊김·옛 버전·인증 실패를 흉내 낸다.
+export async function connect(here: Installation, pc: Installation) {
+  here.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (7, 1, 'claude', 'chat_7', 'running', '부모', 0)").run();
+  const link = { online: true, authenticated: true, supported: true, nodes: [{ id: "node-1", name: "맥미니" }] };
+  const app = express();
+  app.use(express.json({ limit: "64mb" }));
+  app.use((request: AuthenticatedRequest, _response, next) => {
+    request.authUser = { id: 1, username: "admin", role: "admin" } as AuthenticatedRequest["authUser"];
+    request.federationAuthenticated = link.authenticated;
+    next();
+  });
+  pc.database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
+  app.get("/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+  app.use(createAgentDelegationRouter(pc.database, pc.bridge()));
+  app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  cleanups.push(() => new Promise((resolve) => server.close(resolve)));
+  const call = async (target: string, method = "GET", body?: unknown): Promise<{ status: number; body: Uint8Array }> => {
+    const reply = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${target}`, { method, headers: { "content-type": "application/json", connection: "close" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()) };
+  };
+  const federation = {
+    list: () => link.nodes,
+    request: async (_node: string, target: string, method?: string, body?: unknown) => {
+      // 실제 연결과 같은 허용 목록을 거쳐, 막힌 주소를 부르는 실수를 테스트가 놓치지 않게 한다(#173).
+      assertRemoteRoute(target);
+      if (!link.online) throw new Error("그 컴퓨터가 메인에 연결돼 있지 않습니다.");
+      if (!link.supported) return { status: 200, body: new TextEncoder().encode("<!doctype html>"), contentType: "text/html" };
+      return { ...await call(target, method, body), contentType: "application/json" };
+    },
+  };
+  const remote = new RemoteDelegationService({ database: here.database, federation: federation as never, sessions: here.sessions });
+  return { main: { ...here, bridge: here.bridge(remote, federation), remote, federation }, link, call };
+}

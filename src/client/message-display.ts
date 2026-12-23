@@ -166,7 +166,7 @@ export interface AutomaticMessage {
   body: string;
 }
 
-const DELEGATION_FOOTER = /\s+---\s+\[WAM 위임 안내\] 부모 채팅은 (메인 WAM(?:의 채팅 #\d+)?|#\d+)입니다\.[\s\S]*$/;
+const DELEGATION_FOOTER = /\s+---\s+(?:\[WAM 오케스트레이션 안내\][\s\S]*?\s+---\s+)?\[WAM 위임 안내\] 부모 채팅은 (메인 WAM(?:의 채팅 #\d+)?|#\d+)입니다\.[\s\S]*$/;
 
 // WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#106).
 export function automaticMessage(message: DisplayMessage): AutomaticMessage | null {
@@ -182,6 +182,14 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   if (child) return { label: `자식 채팅 #${child[1]}의 질문`, summary: line("질문") || "질문 보기", body };
   const continued = body.match(/^\[WAM 이어하기\] 채팅 #(\d+)/);
   if (continued) return { label: `채팅 #${continued[1]}에서 이어받음`, summary: line("이어서 할 일") || "지난 대화를 읽고 정리", body };
+  // 나눠 맡기기를 켰다는 알림, 멈춤·결과 알림, 자식에게 이어서 시킨 말(#170).
+  const split = body.match(/^\[WAM 오케스트레이션 결과\] (.+?) \(orchestrationId: /);
+  if (split) return { label: "나눠 맡긴 작업 결과", summary: split[1], body };
+  if (body.startsWith("[WAM 오케스트레이션] 사용자가 이 채팅의")) return { label: "오케스트레이션 켜짐", summary: "큰 작업을 나눠 맡길 수 있습니다", body };
+  const stalled = body.match(/^\[WAM 오케스트레이션\] "(.+?)"이 나아가지/);
+  if (stalled) return { label: "나눠 맡긴 작업이 멈춤", summary: stalled[1], body };
+  const again = body.match(/^\[WAM 오케스트레이션\] (.+)/);
+  if (again) return { label: "맡긴 작업 이어서 하기", summary: again[1], body };
   const footer = body.match(DELEGATION_FOOTER);
   if (footer) return { label: `${footer[1].startsWith("#") ? `채팅 ${footer[1]}` : footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
   return null;

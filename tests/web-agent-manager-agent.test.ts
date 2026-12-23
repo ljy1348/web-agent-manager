@@ -208,9 +208,9 @@ describe("MCP 도구 읽기 전용 표시", () => {
     const others = tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
 
     expect(readOnly).toEqual([
-      "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_models", "list_projects", "wait_delegation",
+      "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_models", "list_projects", "orchestration_status", "wait_delegation",
     ]);
-    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion"]);
+    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion", "start_orchestration", "update_orchestration"]);
   });
 });
 
@@ -218,7 +218,7 @@ describe("MCP 공급자 선택지", () => {
   // #100: 서버는 agy를 받는데 도구 선택지에 없어 위임·토론에 고를 수 없었다.
   it("공급자를 고르는 모든 도구가 agy까지 같은 목록을 제공한다", async () => {
     const lists = [...JSON.stringify(await listMcpTools()).matchAll(/"enum":(\["codex"[^\]]*\])/g)].map((match) => JSON.parse(match[1]!));
-    expect(lists).toHaveLength(5);
+    expect(lists).toHaveLength(7);
     for (const list of lists) expect(list).toEqual(["codex", "claude", "grok", "antigravity"]);
   });
 });
@@ -249,6 +249,9 @@ describe("MCP 질문·토론 도구 연결", () => {
       web_agent_manager_continue_discussion: "discussion.continue",
       web_agent_manager_discussion_status: "discussion.status",
       web_agent_manager_cancel_discussion: "discussion.cancel",
+      web_agent_manager_start_orchestration: "orchestration.start",
+      web_agent_manager_update_orchestration: "orchestration.update",
+      web_agent_manager_orchestration_status: "orchestration.status",
     };
     try {
       let stdout = "";

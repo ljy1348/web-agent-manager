@@ -28,6 +28,16 @@ describe("WAM 자동 메시지", () => {
   const id = "0e101a2a-5a6d-4095-ba76-95b22a529010";
   const read = (content: string, role = "user") => automaticMessage({ role, kind: "text", content });
 
+  it("나눠 맡긴 작업의 안내와 결과를 접어 보여 준다 #170", () => {
+    expect(read("[WAM 오케스트레이션] 사용자가 이 채팅의 오케스트레이션을 켰습니다. 앞으로…")).toMatchObject({ label: "오케스트레이션 켜짐" });
+    expect(read(`[WAM 오케스트레이션 결과] 주문 기능 — 완료 3개 (orchestrationId: ${id})\n\n작업별 결과`)).toMatchObject({ label: "나눠 맡긴 작업 결과", summary: "주문 기능 — 완료 3개" });
+    expect(read(`[WAM 오케스트레이션] "주문 기능"이 나아가지 못하고 있습니다(orchestrationId: ${id}).`)).toMatchObject({ label: "나눠 맡긴 작업이 멈춤", summary: "주문 기능" });
+    const footer = `\n\n---\n[WAM 위임 안내] 부모 채팅은 #7입니다. 결과가 달라질 만큼 (delegationId: ${id}).`;
+    expect(read(`[WAM 오케스트레이션] 커밋하지 않은 파일이 있습니다: a.ts${footer}`)).toMatchObject({ label: "맡긴 작업 이어서 하기", summary: "커밋하지 않은 파일이 있습니다: a.ts" });
+    // 맡은 채팅에서는 실제로 시킨 내용만 보이고 안내문은 감춘다.
+    expect(read(`API를 만드세요.\n\n---\n\n본문의 구분선\n\n---\n[WAM 오케스트레이션 안내] "주문 기능"을 나눈 작업입니다.\n- 규칙${footer}`)).toEqual({ label: "채팅 #7에서 맡긴 작업", summary: null, body: "API를 만드세요.\n\n---\n\n본문의 구분선" });
+  });
+
   it("토론·위임 메시지를 종류별로 알아보고 한 줄로 줄인다", () => {
     expect(read(`[WAM 토론 결과] 남은 쟁점이 없어 종료 (2라운드, discussionId: ${id})\n\n참가자:\n- A`)).toMatchObject({ label: "토론 결과", summary: "남은 쟁점이 없어 종료 · 2라운드" });
     expect(read("[WAM 토론 1라운드 · 독립 의견] 당신은 참가자 B입니다.")).toMatchObject({ label: "토론 질문", summary: "1라운드 · 독립 의견" });

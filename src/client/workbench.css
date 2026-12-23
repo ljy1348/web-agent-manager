@@ -753,3 +753,28 @@
   .work-routing-cell { grid-template-columns: 48px minmax(0, 1fr); align-items: start; }
   .work-routing-difficulty { padding-top: 11px; font-size: 13px; }
 }
+
+/* 나눠 맡긴 작업(#170) */
+.chat-detail-switch { display: flex; min-height: 36px; align-items: center; gap: 8px; cursor: pointer; }
+.chat-detail-switch input { flex: none; margin: 0; }
+.chat-detail p.chat-detail-error { margin-top: 6px; color: var(--danger); }
+.orchestration-progress { height: 5px; overflow: hidden; border-radius: 3px; background: #d3d8e2; }
+.orchestration-progress i { display: block; height: 100%; background: var(--accent); }
+.orchestration-tasks { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.orchestration-tasks > li { display: grid; min-width: 0; gap: 5px; padding: 10px 0; border-top: 1px solid var(--side-line); }
+.orchestration-tasks p { min-width: 0; margin: 0; overflow-wrap: anywhere; color: var(--muted); font-size: 12.5px; }
+.orchestration-tasks p.subagent-item-question { -webkit-line-clamp: 8; color: var(--text); }
+.orchestration-task-head { display: flex; min-width: 0; align-items: flex-start; justify-content: space-between; gap: 10px; }
+.orchestration-task-head strong { min-width: 0; overflow-wrap: anywhere; font-size: 14px; font-weight: 600; }
+.orchestration-task-actions { display: flex; flex-wrap: wrap; gap: 14px; }
+.orchestration-task-actions:empty { display: none; }
+.orchestration-task-actions :is(button, a) { display: inline-flex; min-height: 28px; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--accent); font-size: 12.5px; font-weight: 500; text-decoration: none; }
+.orchestration-task-actions button:disabled { color: var(--muted); }
+.orchestration-answer { display: grid; gap: 6px; }
+.orchestration-answer textarea { width: 100%; padding: 8px 10px; resize: vertical; }
+.orchestration-answer button { justify-self: end; }
+@media (max-width: 820px) {
+  .chat-detail-switch { min-height: 44px; font-size: 15px; }
+  .orchestration-task-actions :is(button, a) { min-height: 40px; font-size: 14px; }
+  .orchestration-answer textarea { font-size: 16px; }
+}

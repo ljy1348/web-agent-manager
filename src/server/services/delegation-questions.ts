@@ -29,6 +29,11 @@ export function askParentFooter(delegationId: string, parent: string): string {
   return `\n\n---\n[WAM 위임 안내] 부모 채팅은 ${parent}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요.`;
 }
 
+// 답한 뒤 할 일. 나눠 맡긴 작업은 서버가 결과를 모아 알려 주므로 부모가 기다리지 않게 한다(#170).
+export function afterAnswerGuidance(idempotencyKey: string, delegationId: string): string {
+  return idempotencyKey.startsWith("orchestration:") ? "답한 뒤에는 기다리지 말고 턴을 마치세요. 결과는 모든 작업이 끝나면 이 채팅으로 옵니다." : `답한 뒤 결과는 web_agent_manager_wait_delegation(delegationId: ${delegationId})으로 받습니다.`;
+}
+
 // 위임받은 자식의 질문을 부모에게 전달하고, 부모의 답을 자식의 새 메시지로 넣는다(#100).
 export class DelegationQuestionService {
   private readonly delivering = new Set<string>();
@@ -200,7 +205,7 @@ export class DelegationQuestionService {
     const { database, sessions } = this.dependencies;
     if (!sessions.sendPromptIfRunning) return;
     const rows = database.prepare(`
-      SELECT q.id, q.question, q.delegation_id, d.source_chat_id, d.target_chat_id, c.title
+      SELECT q.id, q.question, q.delegation_id, d.idempotency_key, d.source_chat_id, d.target_chat_id, c.title
       FROM delegation_questions q
       JOIN delegations d ON d.id = q.delegation_id
       JOIN chats c ON c.id = d.target_chat_id
@@ -210,7 +215,7 @@ export class DelegationQuestionService {
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = p.id AND a.status = 'pending')
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = p.id)
     `).all(new Date(this.now() - SEEN_REMINDER_MS).toISOString()) as Array<{
-      id: string; question: string; delegation_id: string; source_chat_id: number; target_chat_id: number; title: string | null;
+      id: string; question: string; delegation_id: string; idempotency_key: string; source_chat_id: number; target_chat_id: number; title: string | null;
     }>;
     for (const row of rows) {
       if (this.delivering.has(row.id)) continue;
@@ -219,7 +224,7 @@ export class DelegationQuestionService {
         const sent = await sessions.sendPromptIfRunning(row.source_chat_id, [
           `[WAM 위임] 작업을 맡긴 자식 채팅 #${row.target_chat_id}(${row.title ?? "제목 없음"})이 질문하고 답을 기다립니다.`,
           `질문: ${row.question}`,
-          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. 답한 뒤 결과는 web_agent_manager_wait_delegation(delegationId: ${row.delegation_id})으로 받습니다.`,
+          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. ${afterAnswerGuidance(row.idempotency_key, row.delegation_id)}`,
         ].join("\n\n"), null);
         if (sent) database.prepare("UPDATE delegation_questions SET notified_at = ? WHERE id = ?").run(new Date(this.now()).toISOString(), row.id);
       } catch (error) {

@@ -53,6 +53,25 @@ function changeSummary(change: Json): React.ReactNode {
   return status.includes("?") ? "새 파일" : status.includes("D") ? "삭제" : "수정";
 }
 
+// 큰 작업을 여러 에이전트에게 나눠 맡기는 기능을 채팅마다 켜고 끈다(#170).
+function OrchestrationToggle({ chat, onChanged, onOpen }: { chat: Json; onChanged: () => Promise<void> | void; onOpen?: () => void }): React.ReactElement {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const enabled = Boolean(chat.orchestration_enabled);
+  async function toggle(): Promise<void> {
+    setSaving(true); setError("");
+    try { await api(`/chats/${chat.id}/orchestration`, { method: "PUT", body: JSON.stringify({ enabled: !enabled }) }); await onChanged(); } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다.");
+    } finally { setSaving(false); }
+  }
+  return <section><h3>오케스트레이션</h3>
+    <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void toggle()} />큰 작업을 여러 에이전트에게 나눠 맡기기</label>
+    <p>{enabled ? "여러 계정의 한도를 함께 씁니다. 꺼도 하던 작업은 끝까지 합니다." : "켜면 에이전트가 큰 작업을 나눠 동시에 진행합니다."}</p>
+    {error && <p className="chat-detail-error" role="alert">{error}</p>}
+    {enabled && onOpen && <button type="button" className="chat-detail-more" onClick={onOpen}>진행 상황 보기</button>}
+  </section>;
+}
+
 interface ChatDetailPanelProps {
   project: Json;
   chat: Json;
@@ -73,6 +92,8 @@ interface ChatDetailPanelProps {
   onOpenProjectFile: (path: string) => void;
   onOpenGit?: () => void;
   controls: React.ReactNode;
+  // 관리자가 이 채팅의 오케스트레이션을 켜고 끄면 목록을 다시 읽는다. 없으면 칸을 숨긴다.
+  onOrchestrationChanged?: () => Promise<void> | void;
   branchControl?: React.ReactNode;
 }
 
@@ -99,6 +120,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
         {chat.permission_mode && <div><dt>권한</dt><dd>{chat.permission_mode}</dd></div>}
       </dl>{props.controls}</section>
       {props.branchControl && <section className="chat-detail-branch"><h3>브랜치</h3>{props.branchControl}</section>}
+      {props.onOrchestrationChanged && <OrchestrationToggle key={chat.id} chat={chat} onChanged={props.onOrchestrationChanged} onOpen={props.onOpenSubagents} />}
       {(background.length > 0 || props.nativeWorking > 0 || props.backgroundCommands.length > 0) && <section><h3>뒤에서 실행 중</h3><ul>
         {background.map((item) => {
           const state = delegationActivity(item);

@@ -151,10 +151,22 @@ export class WorkRouter {
   }
 
   // 작업에 맞는 곳을 고른다. 고를 수 없으면 이유를 모두 알려 직접 정할 수 있게 한다.
-  async route(value: unknown, options: { includeRemote: boolean; computerId?: string; project?: unknown; provider?: Provider; model?: string; effort?: string; account?: string }): Promise<WorkRouteResult> {
+  // limit은 컴퓨터마다 더 맡길 수 없는 이유를 돌려주고, avoid는 방금 한도가 끝난 계정을 모든 컴퓨터에서 뺀다(#170).
+  async route(value: unknown, options: {
+    includeRemote: boolean; computerId?: string; project?: unknown; provider?: Provider; model?: string; effort?: string; account?: string;
+    limit?: (computer: RoutingComputer) => string | null; avoid?: Array<{ computerId: string | null; provider: Provider; accountId: number }>;
+  }): Promise<WorkRouteResult> {
     const work = parseWorkRequest(value);
     if (options.effort && !options.model) throw new Error("추론 강도(effort)는 모델(model)과 함께 지정해야 합니다.");
     const [{ computers, unavailable }, benchmarks] = await Promise.all([this.computers(options.includeRemote || Boolean(options.computerId), options.project), this.benchmarks()]);
+    for (const computer of computers) computer.problem ??= options.limit?.(computer) ?? null;
+    const avoided = new Set((options.avoid ?? []).flatMap((item) => {
+      const account = computers.find((computer) => computer.id === item.computerId)?.providers.find((provider) => provider.provider === item.provider)?.accounts.find((entry) => entry.id === item.accountId);
+      return account ? [accountIdentity(item.computerId, item.provider, account)] : [];
+    }));
+    for (const computer of avoided.size ? computers : []) for (const provider of computer.providers) for (const account of provider.accounts) {
+      if (avoided.has(accountIdentity(computer.id, provider.provider, account))) account.available = false;
+    }
     const { choice, problems } = chooseRoute({
       work, benchmarks: benchmarks.index, settings: this.settings(), now: this.now(), assigned: this.assigned(computers),
       computers: options.computerId ? computers.filter((item) => item.id === options.computerId) : computers,

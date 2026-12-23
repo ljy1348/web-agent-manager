@@ -50,7 +50,7 @@ import { AgentBridge } from "./services/agent-bridge";
 import { installProjectAgentSkills } from "./services/agent-skill-installer";
 import { AgentIntegrationManager } from "./services/agent-integration";
 import { createAgentIntegrationRouter } from "./routes/agent-integration-routes";
-import { createAgentDelegationRouter } from "./routes/agent-delegation-routes";
+import { createAgentDelegationRouter, WORKSPACE_PREPARE_PATH } from "./routes/agent-delegation-routes";
 import { NativeSubagentService } from "./services/native-subagents";
 import { ChatPromptQueueService } from "./services/chat-prompt-queue";
 import { ConversationBranchService } from "./services/conversation-branch";
@@ -251,6 +251,7 @@ async function main(): Promise<void> {
     capacity: createCapacityReader(), benchmarks: new ModelBenchmarkService(config.dataDir),
     isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
   });
+  const gitWorkspaces = new GitWorkspaceService(database, config);
   const agentBridge = new AgentBridge({
     database,
     adapters,
@@ -260,18 +261,19 @@ async function main(): Promise<void> {
     remote: new RemoteDelegationService({ database, federation, sessions }),
     router: workRouter,
     accounts,
+    workspaces: gitWorkspaces,
+    federation,
     socketPath: agentSocketPath(config.dataDir),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);
   cliAuth = new CliAuthManager(config, realtime, accounts, undefined, (provider, accountId) => usage.notifyAuthenticated(provider, accountId));
-  const gitWorkspaces = new GitWorkspaceService(database, config);
   const promptScheduler = new PromptScheduler(database, sessions, adapters, accounts);
 
   app.disable("x-powered-by");
   app.use(createHttpSecurityHeaders(config.publicUrl, process.env.NODE_ENV !== "production"));
   // 설정 번들 수신 경로는 인증 뒤 라우트에서 큰 본문 파서로 읽는다. 인증 전에 큰 본문을 파싱하지 않기 위해서다.
   const defaultJson = express.json({ limit: "2mb" });
-  app.use((request: Request, response: Response, next: NextFunction) => request.path === PROVIDER_SETTINGS_APPLY_PATH ? next() : defaultJson(request, response, next));
+  app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, WORKSPACE_PREPARE_PATH].includes(request.path) ? next() : defaultJson(request, response, next));
   app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length)));
   app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720));
   app.use(authenticateFederationAgent(database));

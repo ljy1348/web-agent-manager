@@ -45,6 +45,32 @@ const WORK_SCHEMA = {
 
 const READ_ONLY_ANNOTATIONS = { readOnlyHint: true } as const;
 
+// 나눠 맡길 작업 하나(#170).
+const ORCHESTRATION_TASKS_SCHEMA = {
+  type: "array",
+  minItems: 1,
+  maxItems: 20,
+  description: "서로 다른 파일을 고치도록 나누세요. 같은 곳을 고쳐야 하면 dependsOn으로 순서를 정합니다.",
+  items: {
+    type: "object",
+    properties: {
+      key: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,29}$", description: "짧은 영문 이름. 브랜치 이름에 쓰입니다." },
+      title: { type: "string", maxLength: 120, description: "사용자에게 보일 짧은 제목." },
+      prompt: { type: "string", minLength: 1, maxLength: 50000, description: "맡은 에이전트는 이 대화를 모릅니다. 할 일, 배경, 관련 파일, 끝났다고 볼 기준과 확인 방법을 모두 적습니다." },
+      dependsOn: { type: "array", items: { type: "string" }, description: "먼저 끝나야 하는 작업의 key. 그 결과와 코드를 이어받아 시작합니다." },
+      work: WORK_SCHEMA,
+      sideEffects: { type: "boolean", description: "배포·메시지 전송·외부 서비스 변경처럼 두 번 하면 안 되는 작업이면 true. 자동으로 다시 하지 않습니다." },
+      computer: { type: "string", maxLength: 80, description: "사용자가 정했을 때만. 컴퓨터 이름 또는 local(이 컴퓨터만). 비우면 자동." },
+      provider: PROVIDER_SCHEMA,
+      model: { type: "string", maxLength: 80 },
+      effort: { type: "string", maxLength: 20 },
+      account: { type: "string", maxLength: 80 },
+    },
+    required: ["key", "title", "prompt", "work"],
+    additionalProperties: false,
+  },
+} as const;
+
 const TOOL_DEFINITIONS = [
   {
     name: "web_agent_manager_list_projects",
@@ -279,6 +305,48 @@ const TOOL_DEFINITIONS = [
       additionalProperties: false,
     },
   },
+  {
+    name: "web_agent_manager_start_orchestration",
+    description: "큰 작업을 여러 개로 나눠 여러 에이전트에게 동시에 맡깁니다. 서버가 작업마다 컴퓨터·계정·모델과 전용 브랜치를 정하고, 순서를 지켜 실행하고, 끝난 코드를 한 브랜치에 모은 뒤 결과를 현재 채팅에 새 메시지로 보냅니다. 사용자가 이 채팅에서 오케스트레이션을 켰을 때만 쓸 수 있습니다. 혼자 금방 끝낼 작업에는 쓰지 않습니다. 호출 뒤에는 기다리거나 반복 조회하지 말고 턴을 마칩니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        sourceChatId: { type: "integer", description: "결과를 받을 현재 채팅 번호." },
+        title: { type: "string", minLength: 1, maxLength: 120 },
+        tasks: ORCHESTRATION_TASKS_SCHEMA,
+        idempotencyKey: { type: "string", maxLength: 200 },
+      },
+      required: ["title", "tasks"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_update_orchestration",
+    description: "나눠 맡긴 작업에 새 작업을 더하거나, 실패한 작업을 다시 하거나, 취소합니다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        orchestrationId: { type: "string" },
+        sourceChatId: { type: "integer" },
+        add: ORCHESTRATION_TASKS_SCHEMA,
+        retry: { type: "array", items: { type: "string" }, description: "다시 할 작업의 key. 하던 폴더가 남아 있으면 이어서 합니다." },
+        cancel: { type: "array", items: { type: "string" }, description: "멈출 작업의 key." },
+        cancelAll: { type: "boolean", description: "전체를 멈춥니다. 사용자가 중단을 요청했을 때 씁니다." },
+      },
+      required: ["orchestrationId"],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "web_agent_manager_orchestration_status",
+    annotations: READ_ONLY_ANNOTATIONS,
+    description: "이 채팅에서 오케스트레이션이 켜져 있는지와, 나눠 맡긴 작업의 진행 상황을 조회합니다. 진행 중에는 결과가 새 메시지로 오므로 반복 조회하지 않습니다.",
+    inputSchema: {
+      type: "object",
+      properties: { orchestrationId: { type: "string", description: "생략하면 현재 채팅의 가장 최근 것." }, sourceChatId: { type: "integer" } },
+      additionalProperties: false,
+    },
+  },
 ] as const;
 
 const TOOL_METHODS: Record<string, string> = {
@@ -298,6 +366,9 @@ const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_continue_discussion: "discussion.continue",
   web_agent_manager_discussion_status: "discussion.status",
   web_agent_manager_cancel_discussion: "discussion.cancel",
+  web_agent_manager_start_orchestration: "orchestration.start",
+  web_agent_manager_update_orchestration: "orchestration.update",
+  web_agent_manager_orchestration_status: "orchestration.status",
 };
 
 // 새·기존 환경변수와 설치·소스 경로 후보에서 실행 중인 web-agent-manager Unix 소켓을 찾는다.
@@ -353,7 +424,7 @@ async function callBridge(method: string, params: Record<string, unknown>): Prom
     const requestedTimeout = Number(params.timeoutSeconds);
     const waitTimeout = method === "delegation.wait" || method === "delegation.send_wait"
       ? Math.min(900, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : 300)) * 1000 + 5_000
-      : params.computer || params.work ? 165_000 : 30_000;
+      : params.computer || params.work || method.startsWith("orchestration.") ? 165_000 : 30_000;
     socket.setTimeout(waitTimeout);
     socket.once("connect", () => {
       socket.write(`${JSON.stringify({ id, method, params: withCallerContext(params) })}\n`);

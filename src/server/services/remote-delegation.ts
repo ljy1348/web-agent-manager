@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import { promisify } from "node:util";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
+import { afterAnswerGuidance } from "./delegation-questions";
 import type { FederationService } from "./federation";
 import type { SessionManager } from "./session-manager";
 import type { WorkRouteResult } from "./work-router";
@@ -16,11 +17,11 @@ const RESEND_LIMIT_MS = 15 * 60_000;
 const SEEN_REMINDER_MS = 10 * 60_000;
 
 interface RemoteRow {
-  id: string; source_chat_id: number | null; project_id: number | null; node_id: string; node_name: string;
+  id: string; idempotency_key: string; source_chat_id: number | null; project_id: number | null; node_id: string; node_name: string;
   remote_delegation_id: string | null; remote_chat_id: number | null; provider: string | null; title: string | null;
   prompt: string; request_json: string; status: "pending" | "sent" | "completed" | "failed"; error: string | null; result_json: string | null;
   question_id: string | null; question: string | null; question_seen_at: string | null; question_notified_at: string | null;
-  offline_since: string | null; created_at: string; updated_at: string; completed_at: string | null;
+  offline_since: string | null; attention: string | null; created_at: string; updated_at: string; completed_at: string | null;
 }
 interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean }
 interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown }
@@ -86,7 +87,7 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
 export function listRemoteDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
     SELECT r.id, r.source_chat_id, r.node_id, r.node_name, r.remote_chat_id, r.provider, r.title, r.prompt, r.status, r.error,
-           r.question AS open_question, r.route_json, r.offline_since, r.created_at, r.updated_at, r.completed_at
+           r.question AS open_question, r.route_json, CASE WHEN r.idempotency_key LIKE 'orchestration:%' THEN substr(r.idempotency_key, 15, 36) END AS orchestration_id, r.offline_since, r.created_at, r.updated_at, r.completed_at
     FROM remote_delegations r WHERE r.project_id = ? ORDER BY r.updated_at DESC LIMIT 50
   `).all(projectId);
 }
@@ -130,7 +131,7 @@ export class RemoteDelegationService {
     return Boolean(this.row(delegationId));
   }
 
-  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult }): Promise<unknown> {
+  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string }): Promise<unknown> {
     const { database } = this.dependencies;
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
@@ -145,6 +146,7 @@ export class RemoteDelegationService {
     const project = context.project && await projectHint(context.project, params.remoteProjectPath);
     const request = {
       idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
+      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
     const at = this.timestamp();
@@ -239,6 +241,7 @@ export class RemoteDelegationService {
       remote_delegation_id: String(body.delegation.id), remote_chat_id: Number(body.delegation.target_chat_id),
       provider: String(body.delegation.provider ?? row.provider ?? ""), title: body.delegation.title ? String(body.delegation.title) : row.title,
       status: done ? "completed" : failed ? "failed" : "sent", error: failed ? String(body.delegation.error ?? "작업이 실패했습니다.") : null, offline_since: null,
+      attention: !done && !failed && body.delegation.attention ? String(body.delegation.attention) : null,
       ...(done ? { result_json: JSON.stringify(body.result ?? null) } : {}), ...(done || failed ? { completed_at: this.timestamp() } : {}),
       question_id: questionId, question: questionId ? body.question!.question : null,
       ...(questionId !== row.question_id ? { question_seen_at: null, question_notified_at: null } : {}),
@@ -263,7 +266,7 @@ export class RemoteDelegationService {
         const sent = await sessions.sendPromptIfRunning(row.source_chat_id!, [
           `[WAM 위임] ${row.node_name} 컴퓨터에서 작업하는 자식 채팅 #${row.remote_chat_id}(${row.title ?? "제목 없음"})이 질문하고 답을 기다립니다.`,
           `질문: ${row.question}`,
-          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.question_id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. 답한 뒤 결과는 web_agent_manager_wait_delegation(delegationId: ${row.id})으로 받으세요.`,
+          `web_agent_manager_answer_question 도구로 답하세요(questionId: ${row.question_id}). 사용자가 결정할 내용이면 먼저 사용자에게 물어보고 답하세요. ${afterAnswerGuidance(row.idempotency_key, row.id)}`,
         ].join("\n\n"), null);
         if (sent) this.update(row.id, { question_notified_at: this.timestamp() });
       } catch { this.markSeen(row.id); } finally { this.notifying.delete(row.id); }
@@ -280,7 +283,7 @@ export class RemoteDelegationService {
     return {
       delegation: {
         id: row.id, computer: row.node_name, source_chat_id: row.source_chat_id, target_chat_id: row.remote_chat_id, provider: row.provider, title: row.title,
-        status: row.question_id ? "waiting_answer" : row.status, error: row.error, offline_since: row.offline_since, created_at: row.created_at, updated_at: row.updated_at, completed_at: row.completed_at,
+        status: row.question_id ? "waiting_answer" : row.status, error: row.error, offline_since: row.offline_since, attention: row.attention, created_at: row.created_at, updated_at: row.updated_at, completed_at: row.completed_at,
       },
       result: row.result_json ? JSON.parse(row.result_json) as unknown : null,
       ...(row.question_id ? { question: { id: row.question_id, question: row.question } } : {}),

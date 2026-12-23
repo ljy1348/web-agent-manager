@@ -1,4 +1,4 @@
-import { Router, type NextFunction, type Response } from "express";
+import express, { Router, type NextFunction, type Response } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
@@ -10,6 +10,10 @@ import type { NativeSubagentService } from "../services/native-subagents";
 import type { WorkRouter } from "../services/work-router";
 import type { ChatRecord } from "../../shared/types";
 
+// 다른 컴퓨터가 보내는 코드 묶음은 커서, 기본 본문 제한 대신 인증을 마친 뒤 이 경로에서만 크게 읽는다(#170).
+export const WORKSPACE_PREPARE_PATH = "/api/agent-delegations/workspaces/prepare";
+const workspaceParser = express.json({ limit: "64mb" });
+
 // 프로젝트의 최근 위임 목록. 토론이 만든 위임에는 discussion_id를 붙여 화면이 맡긴 작업과 구분하게 한다.
 function listProjectDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
@@ -19,6 +23,8 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
            (SELECT q.question FROM delegation_questions q WHERE q.delegation_id = d.id AND q.status = 'open' LIMIT 1) AS open_question,
            CASE WHEN d.idempotency_key LIKE 'discussion:%'
              THEN (SELECT x.id FROM discussions x WHERE x.id = substr(d.idempotency_key, 12, 36)) END AS discussion_id,
+           CASE WHEN d.idempotency_key LIKE 'orchestration:%'
+             THEN (SELECT o.id FROM orchestrations o WHERE o.id = substr(d.idempotency_key, 15, 36)) END AS orchestration_id,
            source.provider AS source_provider, source.title AS source_title,
            target.provider AS target_provider, target.title AS target_title,
            target.status AS target_status, target.busy AS target_busy, target.model AS target_model
@@ -34,7 +40,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity">>,
+  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity" | "orchestrations" | "externalWorkspaces">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
   workRouter?: Pick<WorkRouter, "preview" | "save">,
@@ -102,6 +108,7 @@ export function createAgentDelegationRouter(
         delegations,
         discussions: listProjectDiscussions(database, chat.project_id),
         remoteDelegations: listRemoteDelegations(database, chat.project_id),
+        orchestrations: bridge.orchestrations?.listForProject(chat.project_id) ?? [],
       });
     } catch (error) {
       next(error);
@@ -196,6 +203,33 @@ export function createAgentDelegationRouter(
       } catch (error) { next(error); }
     });
   }
+  // 나눠 맡긴 작업의 코드를 컴퓨터끼리 주고받는다(#170).
+  for (const action of ["known", "prepare", "changes"] as const) {
+    router.post(`/agent-delegations/workspaces/${action}`, requireAdmin, requireMain, ...(action === "prepare" ? [workspaceParser] : []), (request, response, next) => {
+      if (!bridge.externalWorkspaces) { response.status(404).json({ error: "이 컴퓨터의 WAM은 나눠 맡긴 작업을 지원하지 않습니다." }); return; }
+      bridge.externalWorkspaces[action](request.body ?? {}).then((result) => response.json(result)).catch(next);
+    });
+  }
+  // 채팅마다 오케스트레이션을 켜고 끈다. 에이전트가 스스로 켤 수 없게 로그인한 웹 요청으로만 받는다(#170).
+  router.put("/chats/:id/orchestration", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!bridge.orchestrations) throw new Error("이 서버에서는 작업을 나눠 맡길 수 없습니다.");
+      if (typeof request.body?.enabled !== "boolean") throw new Error("켜거나 끄는 값이 필요합니다.");
+      response.json(bridge.orchestrations.setEnabled(Number(request.params.id), request.body.enabled, request.authUser!.id));
+    } catch (error) { next(error); }
+  });
+  // 나눠 맡긴 작업을 멈추거나 다시 한다.
+  router.post("/orchestrations/:id/act", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    if (!bridge.orchestrations) { response.status(404).json({ error: "나눠 맡긴 작업을 찾을 수 없습니다." }); return; }
+    bridge.orchestrations.act(String(request.params.id), request.body ?? {}, request.authUser!.id).then((result) => response.json(result)).catch(next);
+  });
+  // 자식의 질문에 사용자가 화면에서 바로 답한다.
+  router.post("/orchestrations/:id/answer", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!bridge.orchestrations?.hasQuestion(String(request.params.id), String(request.body?.questionId))) throw new Error("질문을 찾을 수 없습니다.");
+      bridge.execute({ method: "delegation.answer", params: { questionId: request.body.questionId, answer: request.body.answer } }).then((result) => response.json(result)).catch(next);
+    } catch (error) { next(error); }
+  });
   router.post("/agent-delegations/external", requireAdmin, requireMain, (request: AuthenticatedRequest, response, next) => {
     bridge.receiveExternal!(request.body ?? {}).then((result) => {
       const delegation = (result as { delegation: { id: string; target_chat_id: number } }).delegation;

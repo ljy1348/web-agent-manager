@@ -248,6 +248,14 @@ export class SessionManager {
     this.cliPrompts = automation;
   }
 
+  // 이 화면을 사람에게 묻지 않고 넘겨도 되는지 본다. WAM이 나눈 작업용으로 직접 만든 폴더는 원본과 같은 저장소라 신뢰 질문을 넘긴다(#170).
+  private autoResolves(chatId: number, hint: { requestType: string; executionPermission?: boolean }): boolean {
+    if (this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission)) return true;
+    return hint.requestType === "trust_directory" && Boolean(this.database.prepare(
+      "SELECT 1 FROM chats WHERE id = ? AND origin = 'delegation' AND worktree_path IS NOT NULL AND git_branch LIKE 'wam/%/%'",
+    ).get(chatId));
+  }
+
   // DB에 실행 중으로 남은 tmux 세션을 서버 시작 시 다시 연결한다.
   restore(): void {
     const chats = this.database.prepare(`
@@ -1160,7 +1168,7 @@ export class SessionManager {
       const pendingMenu = terminal ? adapter.detectApproval(snapshot) : null;
       // 자동 처리가 켜진 화면은 상태 스캔이 곧 넘기므로 실패시키지 않고 기다린다(#173·#174).
       // 정적 화면에서 idle poll(5초)만 기다리거나 stale fingerprint로 교착되지 않게 주기적으로 감지를 깨운다.
-      if (terminal && pendingMenu && this.cliPrompts?.shouldAutoResolve(pendingMenu.requestType, pendingMenu.executionPermission)) {
+      if (terminal && pendingMenu && this.autoResolves(chatId, pendingMenu)) {
         const now = Date.now();
         if (now - lastAutoApprovalKickAt >= 500) {
           lastAutoApprovalKickAt = now;
@@ -1609,7 +1617,7 @@ export class SessionManager {
     if (
       terminal.approvalFingerprint === fingerprint
       && hint.executionPermission
-      && this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission)
+      && this.autoResolves(chat.id, hint)
       && terminal.autoApprovedFingerprint === fingerprint
       && typeof terminal.autoApprovedAt === "number"
       && Date.now() - terminal.autoApprovedAt >= AUTO_APPROVE_STALE_RETRY_MS
@@ -1652,7 +1660,7 @@ export class SessionManager {
     // 한도 선택 화면은 사람이 누를 때까지 기다리지 않고 "재설정까지 대기"를 바로 자동 선택하므로, 볼
     // 새도 없이 곧바로 처리될 "승인 필요" 알림은 굳이 띄우지 않는다(notify=false).
     const isRateLimit = hint.requestType === "rate_limit_options";
-    const autoResolve = !isRateLimit && (this.cliPrompts?.shouldAutoResolve(hint.requestType, hint.executionPermission) ?? false);
+    const autoResolve = !isRateLimit && this.autoResolves(chat.id, hint);
     if (autoResolve && hint.executionPermission) {
       // 사용자가 방금 프롬프트를 붙여넣는 중이면 자동 승인 키("1" 등)를 끼워 넣지 않고 다음 스캔으로 넘긴다.
       if (this.promptPastingChats.has(chatId)) {

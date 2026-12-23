@@ -1,0 +1,338 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { parseTasks, type OrchestrationService } from "../src/server/services/orchestration";
+import { heavyTaskLimit, taskLimit, type MachineCapacity } from "../src/shared/work-routing";
+import { connect, installation, runCleanups, type Installation } from "./support/two-computers";
+
+interface TaskView { key: string; status: string; attempt: number; note: string | null; error: string | null; branch: string; computer: string; chatId: number; result: string | null; question: { id: string; question: string } | null }
+interface View { orchestration: { id: string; status: string; branch: string; tasks: TaskView[] }; warning?: string }
+
+let main: Awaited<ReturnType<typeof connect>>["main"];
+let pc: Installation;
+let link: Awaited<ReturnType<typeof connect>>["link"];
+let call: Awaited<ReturnType<typeof connect>>["call"];
+let service: OrchestrationService;
+const work = { kind: "implement", difficulty: "easy" };
+
+const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+type Side = Pick<Installation, "database">;
+const folder = (side: Side, chatId: number): string => (side.database.prepare("SELECT worktree_path AS path FROM chats WHERE id = ?").get(chatId) as { path: string }).path;
+// 자식이 맡은 폴더에서 파일을 고치고 커밋한다.
+function commit(side: Side, chatId: number, file: string, content: string): void {
+  const cwd = folder(side, chatId);
+  fs.writeFileSync(path.join(cwd, file), content); git(cwd, "add", file); git(cwd, "commit", "-q", "-m", file);
+}
+const later = (ms: number): void => { vi.setSystemTime(Date.now() + ms); };
+// 서버의 주기 작업을 차례로 돌린다.
+async function tick(times = 1): Promise<void> {
+  for (let index = 0; index < times; index += 1) { await main.bridge.settleOpenDelegations(); await main.remote.sync(); await service.advanceAll(); }
+}
+const start = (tasks: Array<Record<string, unknown>>, params: Record<string, unknown> = {}): Promise<View> => main.bridge.execute({ method: "orchestration.start", params: { sourceChatId: 7, title: "주문 기능", tasks: tasks.map((task) => ({ work, title: task.key, prompt: `${String(task.key)} 하기`, ...task })), ...params } }) as Promise<View>;
+const update = (id: string, params: Record<string, unknown>): Promise<View> => main.bridge.execute({ method: "orchestration.update", params: { orchestrationId: id, sourceChatId: 7, ...params } }) as Promise<View>;
+const status = async (): Promise<Record<string, TaskView>> => Object.fromEntries(((await main.bridge.execute({ method: "orchestration.status", params: { sourceChatId: 7 } })) as View).orchestration.tasks.map((task) => [task.key, task]));
+const keyOf = (text: string): string => text.match(/([a-z0-9-]+) 하기/)?.[1] ?? "";
+
+beforeEach(async () => {
+  vi.useFakeTimers({ toFake: ["Date"] });
+  const here = installation([{ name: "shop", remote: "git@github.com:team/shop.git" }]);
+  pc = installation([{ name: "shop", remote: "https://github.com/team/shop" }]);
+  for (const side of [here, pc]) for (const [key, value] of [["user.email", "test@example.com"], ["user.name", "test"]]) git(side.directory(1), "config", key, value);
+  fs.writeFileSync(path.join(here.directory(1), "base.txt"), "처음\n"); git(here.directory(1), "add", "."); git(here.directory(1), "commit", "-q", "-m", "처음");
+  git(pc.directory(1), "fetch", "-q", here.directory(1), "HEAD"); git(pc.directory(1), "reset", "-q", "--hard", "FETCH_HEAD");
+  // 메인에만 있는 커밋. 다른 컴퓨터에는 연결을 통해 전해져야 한다.
+  fs.writeFileSync(path.join(here.directory(1), "new.txt"), "메인에서 추가\n"); git(here.directory(1), "add", "."); git(here.directory(1), "commit", "-q", "-m", "추가");
+  ({ main, link, call } = await connect(here, pc));
+  service = main.bridge.orchestrations!;
+  service.setEnabled(7, true, null);
+  main.database.prepare("UPDATE chats SET orchestration_notified_at = 'x' WHERE id = 7").run();
+});
+afterEach(async () => { vi.useRealTimers(); await runCleanups(); });
+
+describe("켜고 끄기", () => {
+  it("기본은 꺼짐이고, 꺼져 있으면 서버가 나눠 맡기기를 막는다", async () => {
+    main.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (8, 1, 'claude', 'chat_8', 'running', '새 채팅', 0)").run();
+    await expect(start([{ key: "a" }], { sourceChatId: 8 })).rejects.toThrow("오케스트레이션이 꺼져 있어");
+    service.setEnabled(8, true, null);
+    await tick(2);
+    // 켠 사실은 한 번만 알리고, 껐다 켜도 다시 알리지 않는다.
+    expect(main.state.nudged.filter((text) => text.includes("켰습니다"))).toHaveLength(1);
+    service.setEnabled(8, false, null); service.setEnabled(8, true, null); await tick(2);
+    expect(main.state.nudged.filter((text) => text.includes("켰습니다"))).toHaveLength(1);
+  });
+
+  it("진행 중에 끄면 새 작업만 멈추고, 하던 작업은 끝까지 한다", async () => {
+    main.state.reply = () => null;
+    const { orchestration } = await start([{ key: "a" }, { key: "b", dependsOn: ["a"] }]);
+    await tick();
+    service.setEnabled(7, false, null);
+    const { a } = await status();
+    commit(main, a.chatId, "a.txt", "a"); main.finish(a.chatId, "끝");
+    await tick(2);
+    expect(await status()).toMatchObject({ a: { status: "completed" }, b: { status: "waiting" } });
+    expect(main.state.stopped).toEqual([]);
+    await expect(update(orchestration.id, { add: [{ key: "c", title: "c", prompt: "c", work }] })).rejects.toThrow("꺼져 있어");
+    service.setEnabled(7, true, null); await tick();
+    expect((await status()).b.status).toBe("running");
+  });
+});
+
+describe("나눠 맡기고 모으기", () => {
+  it("순서를 지켜 실행하고, 앞선 결과와 코드를 넘기고, 한 브랜치에 모아 알린다", async () => {
+    const seen: Record<string, string[]> = {};
+    for (const side of [main, pc]) side.state.reply = (chatId, text) => {
+      const key = keyOf(text);
+      seen[key] = fs.readdirSync(folder(side, chatId)).filter((name) => name.endsWith(".txt"));
+      commit(side, chatId, `${key}.txt`, key);
+      return `${key} 결과입니다`;
+    };
+    fs.writeFileSync(path.join(main.directory(1), "draft.txt"), "작성 중");
+    const head = git(main.directory(1), "rev-parse", "HEAD");
+    const started = await start([{ key: "api" }, { key: "ui" }, { key: "test", dependsOn: ["api", "ui"] }]);
+    expect(started.warning).toContain("draft.txt");
+    await expect(start([{ key: "x" }])).rejects.toThrow("아직 진행 중");
+    await tick(4);
+    // 놀고 있는 다른 컴퓨터에도 나눠 맡긴다.
+    expect(new Set(Object.values(await status()).map((task) => task.computer))).toEqual(new Set(["이 컴퓨터", "맥미니"]));
+    // 마지막 작업은 앞선 두 작업의 코드가 합쳐진 상태에서 시작한다.
+    expect(seen.api).toEqual(["base.txt", "new.txt"]);
+    expect(seen.test.sort()).toEqual(["api.txt", "base.txt", "new.txt", "ui.txt"]);
+    expect([...main.state.received, ...pc.state.received].find((item) => keyOf(item.text) === "test")!.text).toContain("## 먼저 끝난 작업: api\n\napi 결과입니다");
+    const report = main.state.nudged.find((text) => text.startsWith("[WAM 오케스트레이션 결과]"))!;
+    expect(report).toContain("완료 3개");
+    expect(report).toContain(started.orchestration.branch);
+    const file = path.join(main.directory(1), report.match(/\[첨부: (.+?)\]/)![1]);
+    expect(fs.readFileSync(file, "utf8")).toContain("test 결과입니다");
+    // 사용자의 폴더와 현재 브랜치는 그대로다.
+    expect(git(main.directory(1), "rev-parse", "HEAD")).toBe(head);
+    expect(fs.existsSync(path.join(main.directory(1), "api.txt"))).toBe(false);
+    expect(git(main.directory(1), "ls-tree", "--name-only", started.orchestration.branch).split("\n").sort()).toEqual(["api.txt", "base.txt", "new.txt", "test.txt", "ui.txt"]);
+    await tick(2);
+    expect(main.state.nudged.filter((text) => text.startsWith("[WAM 오케스트레이션 결과]"))).toHaveLength(1);
+  });
+
+  it("다른 컴퓨터에 코드를 보내고 돌려받으며, 충돌하면 맡은 에이전트가 정리한다", async () => {
+    main.usage.remaining = 3; // 이 컴퓨터의 한도가 부족해 다른 컴퓨터로 간다.
+    pc.state.reply = (chatId, text) => {
+      const cwd = folder(pc, chatId);
+      if (text.includes("충돌합니다")) {
+        const branch = text.match(/git merge (\S+?)`/)![1];
+        expect(() => git(cwd, "merge", branch)).toThrow();
+        fs.writeFileSync(path.join(cwd, "base.txt"), "둘 다\n"); git(cwd, "add", "."); git(cwd, "commit", "-q", "-m", "충돌 해결");
+        return "정리했습니다";
+      }
+      expect(fs.existsSync(path.join(cwd, "new.txt"))).toBe(true);
+      commit(pc, chatId, "base.txt", `${keyOf(text)}\n`);
+      return "고쳤습니다";
+    };
+    const { orchestration } = await start([{ key: "one" }, { key: "two" }]);
+    await tick(6);
+    const tasks = await status();
+    expect(tasks).toMatchObject({ one: { status: "completed", computer: "맥미니", result: "고쳤습니다" }, two: { status: "completed", computer: "맥미니" } });
+    expect(git(main.directory(1), "show", `${orchestration.branch}:base.txt`)).toBe("둘 다");
+    // 다른 컴퓨터의 원래 브랜치도 건드리지 않는다.
+    expect(fs.existsSync(path.join(pc.directory(1), "new.txt"))).toBe(false);
+    expect(pc.state.received.filter((item) => item.text.includes("충돌합니다"))).toHaveLength(1);
+  });
+
+  it("커밋을 빠뜨렸으면 한 번 더 시키고, 끝내 남은 파일은 알린다", async () => {
+    main.state.reply = (chatId) => { fs.writeFileSync(path.join(folder(main, chatId), "left.txt"), "x"); return "끝"; };
+    await start([{ key: "a" }]);
+    await tick(4);
+    expect(main.state.received.filter((item) => item.text.includes("커밋하지 않은 파일이 있습니다: left.txt"))).toHaveLength(1);
+    expect((await status()).a).toMatchObject({ status: "completed", note: expect.stringContaining("left.txt") });
+  });
+
+  it("Git 저장소가 아니면 이 컴퓨터에서 하나씩 하고 자동으로 다시 하지 않는다", async () => {
+    fs.rmSync(path.join(main.directory(1), ".git"), { recursive: true });
+    main.state.reply = () => null;
+    expect((await start([{ key: "a" }, { key: "b" }])).warning).toContain("하나씩");
+    await tick(2);
+    const tasks = await status();
+    expect(tasks).toMatchObject({ a: { status: "running", branch: null }, b: { status: "waiting" } });
+    main.database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(tasks.a.chatId);
+    await tick();
+    expect((await status()).a.status).toBe("failed");
+  });
+});
+
+describe("멈췄을 때", () => {
+  it("터미널이 죽으면 하던 폴더에서 이어 하고, 세 번 실패하면 그만둔다", async () => {
+    main.state.reply = () => null;
+    await start([{ key: "a" }, { key: "b", dependsOn: ["a"] }]);
+    await tick();
+    const first = (await status()).a;
+    commit(main, first.chatId, "half.txt", "절반");
+    for (let attempt = 1; attempt <= 3; attempt += 1) {
+      const { a } = await status();
+      expect(a).toMatchObject({ attempt, branch: first.branch, status: "running" });
+      expect(fs.existsSync(path.join(folder(main, a.chatId), "half.txt"))).toBe(true);
+      main.database.prepare("UPDATE chats SET status = 'error' WHERE id = ?").run(a.chatId);
+      await tick(); later(31_000); await tick();
+    }
+    expect(main.state.received[1].text).toContain("도중에 멈췄습니다");
+    expect(await status()).toMatchObject({ a: { status: "failed", attempt: 3 }, b: { status: "waiting" } });
+    const report = main.state.nudged.find((text) => text.startsWith("[WAM 오케스트레이션 결과]"))!;
+    expect(report).toContain("실패 1개, 시작 못 함 1개");
+    // 다시 하면 이어서 진행되고, 끝나면 새로 알린다.
+    main.state.reply = () => "끝";
+    const id = (main.database.prepare("SELECT id FROM orchestrations").get() as { id: string }).id;
+    await update(id, { retry: ["a"] }); await tick(4);
+    expect(await status()).toMatchObject({ a: { status: "completed" }, b: { status: "completed" } });
+    expect(main.state.nudged.filter((text) => text.startsWith("[WAM 오케스트레이션 결과]"))).toHaveLength(2);
+  });
+
+  it("바깥에 영향을 주는 작업은 자동으로 다시 하지 않는다", async () => {
+    main.state.reply = () => null;
+    await start([{ key: "deploy", sideEffects: true }]);
+    await tick();
+    main.database.prepare("UPDATE chats SET status = 'error' WHERE id = ?").run((await status()).deploy.chatId);
+    await tick(); later(60_000); await tick(2);
+    expect((await status()).deploy).toMatchObject({ status: "failed", attempt: 1 });
+    expect(main.state.received).toHaveLength(1);
+  });
+
+  it("한도가 끝나면 다른 곳으로 옮기고, 옮길 곳이 없으면 기다린다", async () => {
+    main.state.reply = () => null;
+    link.online = false;
+    await start([{ key: "a" }]);
+    await tick();
+    const first = (await status()).a;
+    main.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(first.chatId);
+    await tick();
+    expect((await status()).a).toMatchObject({ status: "running", note: expect.stringContaining("초기화를 기다립니다") });
+    expect(main.state.stopped).toEqual([]);
+    link.online = true; pc.state.reply = (chatId) => { commit(pc, chatId, "a.txt", "a"); return "끝"; };
+    later(31_000); await tick(3);
+    // 사용량 조회가 아직 옛 값이어도 방금 한도가 끝난 계정은 다시 고르지 않는다.
+    expect(main.state.stopped).toEqual([first.chatId]);
+    expect((await status()).a).toMatchObject({ status: "completed", computer: "맥미니", attempt: 2 });
+  });
+
+  it("연결이 끊긴 작업은 다시 맡기지 않고 기다리며, 오래가면 한 번 알린다", async () => {
+    main.usage.remaining = 3; pc.state.reply = () => null;
+    await start([{ key: "a" }]);
+    await tick();
+    link.online = false;
+    await tick(2); later(11 * 60_000); await tick(3);
+    expect((await status()).a).toMatchObject({ status: "running", attempt: 1, note: expect.stringContaining("연결이 끊겼습니다") });
+    expect(main.state.nudged.filter((text) => text.includes("나아가지 못하고"))).toHaveLength(1);
+    link.online = true;
+    const child = pc.database.prepare("SELECT id FROM chats").get() as { id: number };
+    commit(pc, child.id, "a.txt", "a"); pc.finish(child.id, "끝");
+    await tick(3);
+    expect((await status()).a.status).toBe("completed");
+    expect(pc.state.received).toHaveLength(1);
+  });
+
+  it("보내기 직전에 서버가 꺼졌으면 다시 켠 뒤 이어서 맡기고, 이미 보냈으면 두 번 보내지 않는다", async () => {
+    main.state.reply = () => null;
+    await start([{ key: "a" }]);
+    await tick();
+    const sent = (await status()).a;
+    main.database.prepare("UPDATE orchestration_tasks SET delegation_id = NULL, chat_id = NULL").run();
+    await tick(2);
+    expect((await status()).a).toMatchObject({ status: "running", attempt: 1, chatId: sent.chatId });
+    expect(main.state.received).toHaveLength(1);
+    main.database.prepare("DELETE FROM delegations").run();
+    main.database.prepare("UPDATE orchestration_tasks SET delegation_id = NULL, chat_id = NULL").run();
+    await tick(2);
+    expect((await status()).a).toMatchObject({ status: "running", attempt: 1 });
+    expect(main.state.received).toHaveLength(2);
+  });
+
+  it("자식의 질문을 화면에서 답할 수 있다", async () => {
+    main.state.reply = (_chatId, text) => text.includes("질문에 답했습니다") ? "끝" : null;
+    main.bridge.enableDelivery();
+    const { orchestration } = await start([{ key: "a" }]);
+    await tick();
+    const { chatId } = (await status()).a;
+    const { id } = main.database.prepare("SELECT id FROM delegations").get() as { id: string };
+    await main.bridge.execute({ method: "delegation.ask", params: { delegationId: id, sourceChatId: chatId, question: "색은?" } });
+    const { question } = (await status()).a;
+    expect(question!.question).toBe("색은?");
+    expect(service.hasQuestion(orchestration.id, question!.id)).toBe(true);
+    expect(service.hasQuestion(orchestration.id, "다른 질문")).toBe(false);
+    await main.bridge.execute({ method: "delegation.answer", params: { questionId: question!.id, answer: "파랑" } });
+    await vi.waitFor(async () => { await tick(); expect((await status()).a.status).toBe("completed"); });
+  });
+});
+
+describe("취소", () => {
+  it("전체를 멈추면 하던 채팅만 멈추고 새 작업은 시작하지 않는다", async () => {
+    main.state.reply = () => null;
+    const { orchestration } = await start([{ key: "a" }, { key: "b", dependsOn: ["a"] }]);
+    await tick();
+    const { a } = await status();
+    await update(orchestration.id, { cancelAll: true });
+    main.finish(a.chatId, "늦은 답"); await tick(3);
+    expect(main.state.stopped).toEqual([a.chatId]);
+    expect(await status()).toMatchObject({ a: { status: "cancelled" }, b: { status: "cancelled" } });
+    await expect(update(orchestration.id, { retry: ["a"] })).rejects.toThrow("새로 시작하세요");
+    await expect(update(orchestration.id, { sourceChatId: 99, cancelAll: true })).rejects.toThrow("이 채팅에서 나눠 맡긴 작업이 아닙니다");
+  });
+
+  it("맡기는 도중에 취소해도 자식이 남아 일하지 않는다", async () => {
+    let cancelled: Promise<unknown> | undefined;
+    main.state.reply = () => { cancelled ??= service.act((main.database.prepare("SELECT id FROM orchestrations").get() as { id: string }).id, { action: "cancel", task: "a" }, null); return null; };
+    await start([{ key: "a" }]);
+    await tick(); await cancelled;
+    expect((await status()).a.status).toBe("cancelled");
+    expect(main.state.stopped).toHaveLength(1);
+  });
+});
+
+describe("다른 컴퓨터가 받는 쪽", () => {
+  it("메인만 쓸 수 있고, 정해진 형식의 브랜치만 받는다", async () => {
+    const project = { name: "shop", remoteUrl: "github.com/team/shop" }; const head = git(pc.directory(1), "rev-parse", "HEAD");
+    const prepare = (value: Record<string, unknown>) => call("/agent-delegations/workspaces/prepare", "POST", { project, branch: "wam/12345678/a", source: "wam/12345678/main", commit: head, bundle: null, ...value });
+    for (const branch of ["main", "wam/12345678/../../x", "wam/zz/a", "--upload-pack=x"]) expect((await prepare({ branch })).status).toBe(400);
+    expect((await prepare({ source: "master" })).status).toBe(400);
+    expect((await prepare({ commit: "HEAD" })).status).toBe(400);
+    expect((await prepare({})).status).toBe(200);
+    link.authenticated = false;
+    for (const action of ["known", "prepare", "changes"]) expect((await call(`/agent-delegations/workspaces/${action}`, "POST", { project })).status).toBe(403);
+  });
+
+  it("옛 버전이면 이유를 남기고 실패로 끝낸다", async () => {
+    main.usage.remaining = 3; link.supported = false;
+    await start([{ key: "a" }]); await tick();
+    expect((await status()).a).toMatchObject({ status: "waiting", note: expect.stringContaining("WAM 업데이트가 필요합니다") });
+  });
+});
+
+describe("계획과 한도", () => {
+  const task = (key: string, dependsOn: string[] = []): Record<string, unknown> => ({ key, title: key, prompt: key, dependsOn, work });
+  it("잘못된 계획은 시작하지 않는다", () => {
+    expect(() => parseTasks([])).toThrow("하나 이상");
+    expect(() => parseTasks([task("a"), task("a")])).toThrow("겹칩니다");
+    expect(() => parseTasks([task("a", ["b"])])).toThrow("b가 없습니다");
+    expect(() => parseTasks([task("a", ["b"]), task("b", ["a"])])).toThrow("서로 기다리는");
+    expect(() => parseTasks([task("main")])).toThrow("main은 쓸 수 없습니다");
+    expect(() => parseTasks([task("../x")])).toThrow("영문 소문자");
+    expect(() => parseTasks(Array.from({ length: 21 }, (_item, index) => task(`t${index}`)))).toThrow("20개까지");
+    expect(() => parseTasks([{ ...task("a"), work: { kind: "implement" } }])).toThrow("난이도");
+    expect(parseTasks([task("b", ["a"])], ["a"])).toHaveLength(1);
+  });
+
+  it("동시에 할 작업 수를 컴퓨터 사양과 남은 메모리로 정한다", () => {
+    const machine = (cpuCores: number, gib: number): MachineCapacity => ({ os: "linux", cpuModel: null, cpuCores, cpuUsage: 0, totalMemory: 64 * 1024 ** 3, availableMemory: gib * 1024 ** 3, diskFree: null, gpu: null, busyChats: 0 });
+    expect([taskLimit(machine(2, 16), 0), taskLimit(machine(16, 32), 0), taskLimit(machine(16, 2), 0), taskLimit(machine(16, 0.2), 0), taskLimit(machine(16, 1), 3)]).toEqual([2, 8, 2, 1, 4]);
+    expect([heavyTaskLimit(machine(2, 8)), heavyTaskLimit(machine(16, 8))]).toEqual([1, 4]);
+  });
+
+  it("오래된 작업 폴더만 치우고 브랜치와 커밋하지 않은 변경은 남긴다", async () => {
+    link.nodes = [];
+    main.state.reply = (chatId, text) => { commit(main, chatId, `${keyOf(text)}.txt`, "x"); return "끝"; };
+    await start([{ key: "a" }, { key: "b" }]); await tick(4);
+    const { a, b } = await status(); const folders = [folder(main, a.chatId), folder(main, b.chatId)];
+    fs.writeFileSync(path.join(folders[1], "draft.txt"), "x");
+    main.database.prepare("UPDATE chats SET status = 'stopped' WHERE origin = 'delegation'").run();
+    expect(await main.workspaces.cleanOldTaskWorktrees()).toBe(0);
+    main.database.prepare("UPDATE chats SET updated_at = datetime('now', '-4 days') WHERE origin = 'delegation'").run();
+    expect(await main.workspaces.cleanOldTaskWorktrees()).toBe(1);
+    expect(folders.map((item) => fs.existsSync(item))).toEqual([false, true]);
+    expect(git(main.directory(1), "branch", "--list", a.branch)).toContain(a.branch);
+  });
+});

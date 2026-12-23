@@ -17,6 +17,10 @@ import { askParentFooter, DelegationQuestionService } from "./delegation-questio
 import { REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService, projectHint } from "./remote-delegation";
 import type { WorkRouter, WorkRouteResult } from "./work-router";
 import type { AgentAccountService } from "./agent-accounts";
+import type { FederationService } from "./federation";
+import type { GitWorkspaceService } from "./git-workspaces";
+import { chatAttention, OrchestrationService } from "./orchestration";
+import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 200;
@@ -25,6 +29,7 @@ const DEFAULT_DELEGATION_TIMEOUT_SECONDS = 300;
 const MAX_DELEGATION_TIMEOUT_SECONDS = 900;
 // 아무도 결과를 묻지 않는 fire-and-forget 위임이 completed_at 없이 남지 않도록 열린 기록만 주기 확정한다.
 const DELEGATION_SETTLE_INTERVAL_MS = 5_000;
+const WORKTREE_CLEAN_INTERVAL_MS = 60 * 60_000;
 
 export interface AgentBridgeRequest {
   id?: string | number;
@@ -56,6 +61,9 @@ interface AgentBridgeDependencies {
   // 작업에 맞는 컴퓨터·계정·모델을 고르는 서비스(#169).
   router?: Pick<WorkRouter, "route" | "describe">;
   accounts?: Pick<AgentAccountService, "list" | "requireForProvider">;
+  // 큰 작업을 나눠 맡길 때 쓰는 작업 폴더와 다른 컴퓨터 연결(#170). 없으면 나눠 맡길 수 없다.
+  workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees">;
+  federation?: Pick<FederationService, "list" | "request">;
   socketPath: string;
 }
 
@@ -104,6 +112,10 @@ export class AgentBridge {
   private readonly questions: DelegationQuestionService;
   // 사용자 의견·멈춤은 로그인한 웹 요청으로만 받는다. 소켓 메서드로 열면 에이전트가 사용자 말처럼 보낼 수 있다(#99).
   readonly discussions: DiscussionService;
+  // 켜고 끄기와 멈춤·다시 하기도 로그인한 웹 요청으로만 받는다(#170).
+  readonly orchestrations: OrchestrationService | null;
+  readonly externalWorkspaces: ExternalTaskWorkspaces | null;
+  private worktreesCleanedAt = 0;
 
   constructor(private readonly dependencies: AgentBridgeDependencies) {
     this.adapterById = new Map(dependencies.adapters.map((adapter) => [adapter.id, adapter]));
@@ -124,6 +136,18 @@ export class AgentBridge {
         resolveLaunchModel(provider, model, effort, dependencies.modelOptions?.(provider) ?? null);
       },
     });
+    const { database, sessions, workspaces, federation, router } = dependencies;
+    this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces) : null;
+    this.orchestrations = workspaces && federation && router ? new OrchestrationService({
+      database, sessions, workspaces, federation, router,
+      send: (params, { route, worktree, workspaceBranch }) => this.wantsRemote(params) ? this.sendRemote(params, route, workspaceBranch) : this.sendDelegation(params, { allowQuestions: true, route, worktree }),
+      status: async (delegationId) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
+    }) : null;
+  }
+
+  private requireOrchestrations(): OrchestrationService {
+    if (!this.orchestrations) throw new Error("이 서버에서는 작업을 나눠 맡길 수 없습니다.");
+    return this.orchestrations;
   }
 
   private requireString(value: unknown, label: string): string {
@@ -171,6 +195,11 @@ export class AgentBridge {
     void this.questions.flush().catch((error) => this.warnPeriodicFailure("questions", error));
     void this.dependencies.remote?.sync().catch((error) => this.warnPeriodicFailure("remote-delegations", error));
     void this.discussions.advanceAll().catch((error) => this.warnPeriodicFailure("discussions", error));
+    void this.orchestrations?.advanceAll().catch((error) => this.warnPeriodicFailure("orchestrations", error));
+    if (Date.now() - this.worktreesCleanedAt > WORKTREE_CLEAN_INTERVAL_MS) {
+      this.worktreesCleanedAt = Date.now();
+      void this.dependencies.workspaces?.cleanOldTaskWorktrees().catch((error) => this.warnPeriodicFailure("task-worktrees", error));
+    }
   }
 
   // 질문·토론 메시지의 자동 전송을 켠다. 재시작 뒤 기존 터미널을 다시 붙이기 전에 보내면 세션을 중복으로 열 수 있어 복구 뒤에 부른다.
@@ -242,7 +271,7 @@ export class AgentBridge {
       if (request.method === "delegation.wait" || request.method === "delegation.send_wait") {
         const timeoutSeconds = Math.min(MAX_DELEGATION_TIMEOUT_SECONDS, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : DEFAULT_DELEGATION_TIMEOUT_SECONDS));
         socket.setTimeout((timeoutSeconds + 5) * 1000, () => socket.destroy());
-      } else if (this.wantsRemote(request.params ?? {}) || request.params?.work) {
+      } else if (this.wantsRemote(request.params ?? {}) || request.params?.work || request.method.startsWith("orchestration.")) {
         // 다른 컴퓨터의 상태를 묻고 새 채팅의 CLI가 뜰 때까지 기다린다(#168, #169).
         socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
@@ -280,6 +309,9 @@ export class AgentBridge {
       case "discussion.continue": return this.discussions.continueByAgent(params);
       case "discussion.status": return this.discussions.status(params);
       case "discussion.cancel": return this.discussions.cancel(params);
+      case "orchestration.start": return this.requireOrchestrations().start(params);
+      case "orchestration.update": return this.requireOrchestrations().update(params);
+      case "orchestration.status": return this.requireOrchestrations().status(params);
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);
     }
   }
@@ -337,7 +369,7 @@ export class AgentBridge {
   }
 
   // 지정한 다른 컴퓨터로 작업을 보낸다. 깊이 제한은 메인에서 센 값을 이어 간다(#168).
-  private async sendRemote(params: Record<string, unknown>, route?: WorkRouteResult): Promise<unknown> {
+  private async sendRemote(params: Record<string, unknown>, route?: WorkRouteResult, workspaceBranch?: string): Promise<unknown> {
     const { remote } = this.dependencies;
     if (!remote) throw new Error("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
     const sourceChatId = this.resolveSourceChatId(params);
@@ -345,7 +377,7 @@ export class AgentBridge {
     const depth = lineage.depth + 1;
     if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
     const project = Number(params.targetChatId) ? null : this.resolveWorkProject(params, sourceChatId);
-    return remote.send(params, { sourceChatId, depth, project, route });
+    return remote.send(params, { sourceChatId, depth, project, route, workspaceBranch });
   }
 
   // 메인에 있는 부모가 맡긴 작업을 이 컴퓨터의 자식 채팅으로 시작한다(#168).
@@ -354,17 +386,23 @@ export class AgentBridge {
     const depth = Math.max(1, Math.trunc(Number(params.depth)) || 1);
     if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
     const projectId = Number(params.targetChatId) ? undefined : await resolveMatchingProject(this.dependencies.database, params.project);
+    // 나눠 맡긴 작업이면 메인이 미리 만들게 한 전용 폴더에서 한다(#170).
+    const branch = params.workspaceBranch ? assertTaskBranch(params.workspaceBranch) : null;
+    const worktree = branch && projectId && this.dependencies.workspaces ? { path: await this.dependencies.workspaces.ensureTaskWorktree(projectId, branch, null), branch } : undefined;
+    if (branch && !worktree) throw new Error("그 컴퓨터의 WAM이 나눠 맡긴 작업을 지원하지 않습니다.");
     // 받은 값 가운데 위임에 필요한 것만 넘긴다. 이 컴퓨터의 채팅을 부모로 꾸밀 수 없게 부모 번호는 받지 않는다.
     return this.sendDelegation({
       prompt: params.prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
       provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId, createNew: true,
-    }, { allowQuestions: true, external: { parent, depth } });
+    }, { allowQuestions: true, external: { parent, depth }, worktree });
   }
 
   // 메인이 맡긴 작업의 상태를 돌려준다. 메인이 맡긴 것이 아닌 작업은 없는 것으로 본다(#168).
   async externalStatus(delegationId: string): Promise<unknown | null> {
     if (!this.dependencies.database.prepare("SELECT 1 FROM delegations WHERE id = ? AND external_parent IS NOT NULL").get(delegationId)) return null;
-    return await this.resolveDelegationResult(delegationId) ?? this.getDelegation({ delegationId });
+    const view = await this.resolveDelegationResult(delegationId) ?? this.getDelegation({ delegationId }) as { delegation: { target_chat_id: number } };
+    const { delegation } = view as { delegation: { target_chat_id: number } };
+    return { ...view as object, delegation: { ...delegation, attention: chatAttention(this.dependencies.database, delegation.target_chat_id) } };
   }
 
   // 메인의 부모가 보낸 답을 자식에게 넣는다(#168).
@@ -558,15 +596,15 @@ export class AgentBridge {
   }
 
   // 대상 채팅이 없을 때 지정 프로젝트와 공급자로 새 위임 채팅 레코드를 만든다. 모델을 지정하면 그 모델로 시작한다(#169).
-  private createTargetChat(projectId: number, provider: Provider, launchModel: LaunchModel | null = null, accountId: number | null = null): BridgeChat {
+  private createTargetChat(projectId: number, provider: Provider, launchModel: LaunchModel | null = null, accountId: number | null = null, worktree?: { path: string; branch: string }): BridgeChat {
     const adapter = this.adapterById.get(provider);
     if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
     // 관리자가 끈 공급자로는 위임 채팅을 새로 만들지 않는다(#194).
     assertProviderEnabled(this.dependencies.database, provider, adapter.displayLabel);
     const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
     const created = this.dependencies.database.prepare(`
-      INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, origin) VALUES (?, ?, ?, ?, 'starting', ?, 'delegation')
-    `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`);
+      INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, origin, worktree_path, git_branch) VALUES (?, ?, ?, ?, 'starting', ?, 'delegation', ?, ?)
+    `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`, worktree?.path ?? null, worktree?.branch ?? null);
     const chatId = Number(created.lastInsertRowid);
     this.dependencies.database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(`web_agent_manager_chat_${chatId}`, chatId);
     if (launchModel) {
@@ -581,7 +619,7 @@ export class AgentBridge {
 
   // 명시한 대상 세션 또는 프로젝트의 공급자 세션에 작업을 중복 없이 전달한다.
   // allowQuestions가 false면 부모에게 묻는 방법을 붙이지 않는다(토론 참가자는 의견만 낸다).
-  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number }; route?: WorkRouteResult } = { allowQuestions: true }): Promise<unknown> {
+  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number }; route?: WorkRouteResult; worktree?: { path: string; branch: string } } = { allowQuestions: true }): Promise<unknown> {
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
     const validSourceChatId = options.external ? null : this.resolveSourceChatId(params);
@@ -606,7 +644,7 @@ export class AgentBridge {
       if (!this.isSupportedProvider(provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 필요합니다.`);
       if (params.createNew === true) {
         const launchModel = resolveLaunchModel(provider, params.model, params.effort, this.dependencies.modelOptions?.(provider) ?? null);
-        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null);
+        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, options.worktree);
       } else {
         if (wantsModel) throw new Error("모델·추론 강도·계정을 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`

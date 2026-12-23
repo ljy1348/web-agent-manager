@@ -320,6 +320,44 @@ describe("유휴 채팅 자동 종료", () => {
     database.close();
   });
 
+  it("나눠 맡긴 작업의 결과를 기다리는 부모 채팅은 닫지 않고, 알린 뒤에는 닫는다 #170", async () => {
+    const database = createDatabase();
+    const parent = seedChat(database, { hoursIdle: 40 });
+    const { reaper, stopped } = createReaper(database);
+    database.prepare("INSERT INTO orchestrations(id, source_chat_id, project_id, title, status, created_at) SELECT 'o1', id, project_id, '묶음', 'running', '2026-08-04T00:00:00.000Z' FROM chats WHERE id = ?").run(parent);
+    database.prepare("INSERT INTO orchestration_tasks(orchestration_id, key, position, title, prompt, depends_json, options_json, status) VALUES ('o1', 'a', 0, '작업', '작업', '[]', '{}', 'running')").run();
+    const set = (sql: string): unknown => database.prepare(sql).run();
+
+    // 도중에 꺼도 하던 작업이 있으면 기다린다.
+    expect(await reaper.sweep()).toBe(0);
+    // 켜져 있고 다음 작업을 기다리는 중이다.
+    set("UPDATE chats SET orchestration_enabled = 1");
+    set("UPDATE orchestration_tasks SET status = 'waiting'");
+    expect(await reaper.sweep()).toBe(0);
+    // 끝났지만 아직 결과를 전하지 못했다.
+    set("UPDATE orchestrations SET status = 'completed'");
+    expect(await reaper.sweep()).toBe(0);
+    set("UPDATE orchestrations SET reported_at = '2026-08-06T11:00:00.000Z'");
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([parent]);
+    database.close();
+  });
+
+  it("막혔다고 알렸거나 꺼진 채 시작할 작업만 남은 묶음은 채팅을 붙잡지 않는다 #170", async () => {
+    for (const change of ["UPDATE orchestrations SET stall_notified_at = '2026-08-06T11:00:00.000Z'", "UPDATE chats SET orchestration_enabled = 0"]) {
+      const database = createDatabase();
+      const parent = seedChat(database, { hoursIdle: 40 });
+      const { reaper } = createReaper(database);
+      database.prepare("UPDATE chats SET orchestration_enabled = 1").run();
+      database.prepare("INSERT INTO orchestrations(id, source_chat_id, project_id, title, status, created_at) SELECT 'o1', id, project_id, '묶음', 'running', '2026-08-04T00:00:00.000Z' FROM chats WHERE id = ?").run(parent);
+      database.prepare("INSERT INTO orchestration_tasks(orchestration_id, key, position, title, prompt, depends_json, options_json, status) VALUES ('o1', 'a', 0, '작업', '작업', '[]', '{}', 'waiting')").run();
+      expect(await reaper.sweep()).toBe(0);
+      database.prepare(change).run();
+      expect(await reaper.sweep()).toBe(1);
+      database.close();
+    }
+  });
+
   it("사람이 쓰기 시작해 승격된 채팅은 서브에이전트 규칙으로 정리하지 않는다", async () => {
     const database = createDatabase();
     const promoted = seedDelegationChat(database, { minutesIdle: 40, completed: true });

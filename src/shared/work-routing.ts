@@ -268,6 +268,13 @@ export function rateMachine(machine: MachineCapacity, work: WorkRequest): { scor
   return { score: Math.max(0, 0.6 * cpu + 0.4 * memory - 0.05 * machine.busyChats), blocked: null };
 }
 
+// 한 컴퓨터에서 나눈 작업을 동시에 몇 개까지 할지 정한다. 사양과 지금 남은 메모리로 계산한다(#170).
+export function taskLimit(machine: MachineCapacity, running: number): number {
+  return Math.max(1, Math.min(8, Math.ceil(machine.cpuCores), running + Math.floor(machine.availableMemory / (0.9 * GIB))));
+}
+// 빌드·전체 테스트처럼 무거운 작업은 코어 4개마다 하나씩만 함께 한다.
+export function heavyTaskLimit(machine: MachineCapacity): number { return Math.max(1, Math.floor(machine.cpuCores / 4)); }
+
 interface Candidate { computer: RoutingComputer; provider: RoutingProvider; account: RoutingAccount; model: RoutingModel | null; effort: string | null; rating: ModelRating | null; quota: QuotaRating; hardware: number }
 
 export interface RoutingInput {

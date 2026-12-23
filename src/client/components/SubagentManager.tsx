@@ -10,6 +10,7 @@ import { MessageBody } from "../lib/attachments";
 import { compactProviderLabel } from "../lib/providers";
 import { ApprovalCard } from "./ApprovalCard";
 import { DiscussionView, discussionRounds } from "./DiscussionView";
+import { OrchestrationCard, orchestrationTaskActivity } from "./OrchestrationCard";
 
 interface SubagentManagerProps {
   project: Json;
@@ -199,6 +200,7 @@ export function SubagentManager({
   const [delegations, setDelegations] = useState<Json[]>([]);
   const [discussions, setDiscussions] = useState<Json[]>([]);
   const [remoteDelegations, setRemoteDelegations] = useState<Json[]>([]);
+  const [orchestrations, setOrchestrations] = useState<Json[]>([]);
   const [computers, setComputers] = useState<Array<{ id: string; name: string; online: boolean }>>([]);
   const [computer, setComputer] = useState("");
   // 작업 종류를 고르면 모델과 계정을 서버가 정한다(#169).
@@ -234,6 +236,7 @@ export function SubagentManager({
     setDelegations(data.delegations || []);
     setDiscussions(data.discussions || []);
     setRemoteDelegations(data.remoteDelegations || []);
+    setOrchestrations(data.orchestrations || []);
     setNativeSubagents(data.nativeSubagents || []);
     setSwarm(data.swarm || null);
   }
@@ -248,6 +251,7 @@ export function SubagentManager({
         setDelegations(data.delegations || []);
         setDiscussions(data.discussions || []);
         setRemoteDelegations(data.remoteDelegations || []);
+        setOrchestrations(data.orchestrations || []);
         setNativeSubagents(data.nativeSubagents || []);
         setSwarm(data.swarm || null);
         setLoading(false);
@@ -364,9 +368,9 @@ export function SubagentManager({
     }
   }
 
-  // 토론이 만든 위임은 토론 카드로 묶어 보여주므로 위임 목록과 개수에서 뺀다(#99).
+  // 토론과 나눠 맡긴 작업이 만든 위임은 각각의 카드로 묶어 보여주므로 위임 목록과 개수에서 뺀다(#99, #170).
   const visibleDelegations = useMemo(
-    () => filterDelegationsForScope(delegations, selectedChat.id, showProjectWide).filter((item) => !item.discussion_id),
+    () => filterDelegationsForScope(delegations, selectedChat.id, showProjectWide).filter((item) => !item.discussion_id && !item.orchestration_id),
     [delegations, selectedChat.id, showProjectWide],
   );
   const visibleDiscussions = useMemo(
@@ -374,8 +378,12 @@ export function SubagentManager({
     [discussions, selectedChat.id, showProjectWide],
   );
   const visibleRemote = useMemo(
-    () => filterDelegationsForScope(remoteDelegations, selectedChat.id, showProjectWide),
+    () => filterDelegationsForScope(remoteDelegations, selectedChat.id, showProjectWide).filter((item) => !item.orchestration_id),
     [remoteDelegations, selectedChat.id, showProjectWide],
+  );
+  const visibleOrchestrations = useMemo(
+    () => orchestrations.filter((item) => showProjectWide || Number(item.sourceChatId) === Number(selectedChat.id)),
+    [orchestrations, selectedChat.id, showProjectWide],
   );
   const grouped = useMemo(
     () => (showProjectWide ? groupDelegationsForProjectView(visibleDelegations) : { parented: visibleDelegations, parentless: [] as Json[] }),
@@ -392,14 +400,16 @@ export function SubagentManager({
   const delegationWorkingCount = visibleDelegations.filter((item) => delegationActivity(item).className === "working").length;
   const discussionWorkingCount = visibleDiscussions.reduce((sum, item) => sum + (item.participants as Json[]).filter((participant) => discussionParticipantActivity(item, participant).className === "working").length, 0);
   const remoteWorkingCount = visibleRemote.filter((item) => remoteDelegationActivity(item).className === "working").length;
-  const workingCount = nativeWorkingCount + delegationWorkingCount + discussionWorkingCount + remoteWorkingCount;
+  const orchestrationTasks = visibleOrchestrations.flatMap((item) => (item.tasks as Json[]).map((task) => ({ task, state: orchestrationTaskActivity(task, item.tasks) })));
+  const workingCount = nativeWorkingCount + delegationWorkingCount + discussionWorkingCount + remoteWorkingCount + orchestrationTasks.filter(({ state }) => state.className === "working").length;
   const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => item.status === "pending" && Number(item.chat_id) === Number(chatId)).length;
   const attentionCount = visibleDelegations.filter((item) => delegationActivity(item).className === "error" || pendingApprovalCount(item.target_chat_id) > 0).length
     + visibleDiscussions.filter((item) => item.status === "failed" || (item.participants as Json[]).some((participant) => pendingApprovalCount(participant.chat_id) > 0)).length
     + visibleRemote.filter((item) => item.status === "failed").length
+    + orchestrationTasks.filter(({ task }) => task.question || (!task.nodeId && task.status === "running" && pendingApprovalCount(task.chatId) > 0)).length
     + visibleNative.filter((item) => item.status === "error").length;
 
-  const displayedTotal = (showNativeSection ? visibleNative.length : 0) + (showDelegationSection ? visibleDelegations.length + visibleRemote.length : 0) + (showDiscussionSection ? visibleDiscussions.length : 0);
+  const displayedTotal = (showNativeSection ? visibleNative.length : 0) + (showDelegationSection ? visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length : 0) + (showDiscussionSection ? visibleDiscussions.length : 0);
   const emptyLabel = showProjectWide
     ? "프로젝트에 WAM 위임이나 토론이 없습니다."
     : categoryFilter === "native"
@@ -681,7 +691,7 @@ export function SubagentManager({
       {detail?.kind === "discussion" ? <DiscussionView key={detail.id} chatId={selectedChat.id} discussionId={detail.id} activity={discussionActivity} approvals={approvals} decide={decide} onBack={() => setDetail(null)} /> : detail ? renderDetailView(detail) : <>
         <div className="subagent-overview">
           <div className="subagent-overview-copy">
-            <strong>{showProjectWide ? `위임 ${visibleDelegations.length + visibleRemote.length} · 토론 ${visibleDiscussions.length}` : `자동 ${visibleNative.length} · 위임 ${visibleDelegations.length + visibleRemote.length} · 토론 ${visibleDiscussions.length}`}</strong>
+            <strong>{showProjectWide ? `위임 ${visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length} · 토론 ${visibleDiscussions.length}` : `자동 ${visibleNative.length} · 위임 ${visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length} · 토론 ${visibleDiscussions.length}`}</strong>
             <span>{showProjectWide ? "프로젝트 전체" : `이 채팅 #${selectedChat.id}`} · {workingCount ? `${workingCount}개 작업 중` : "실행 중인 작업 없음"}{attentionCount ? ` · 확인 필요 ${attentionCount}` : ""}</span>
           </div>
           <div className="subagent-overview-actions">
@@ -696,9 +706,9 @@ export function SubagentManager({
           </div>
         </div>
         {!showProjectWide && <div className="subagent-filter-bar" role="tablist" aria-label="서브 에이전트 종류">
-          <button type="button" role="tab" aria-selected={categoryFilter === "all"} onClick={() => setCategoryFilter("all")}>전체 ({visibleNative.length + visibleDelegations.length + visibleRemote.length + visibleDiscussions.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "all"} onClick={() => setCategoryFilter("all")}>전체 ({visibleNative.length + visibleDelegations.length + visibleRemote.length + visibleDiscussions.length + visibleOrchestrations.length})</button>
           <button type="button" role="tab" aria-selected={categoryFilter === "native"} onClick={() => setCategoryFilter("native")}>자동·스웜 ({visibleNative.length})</button>
-          <button type="button" role="tab" aria-selected={categoryFilter === "delegation"} onClick={() => setCategoryFilter("delegation")}>WAM 위임 ({visibleDelegations.length + visibleRemote.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "delegation"} onClick={() => setCategoryFilter("delegation")}>WAM 위임 ({visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length})</button>
           <button type="button" role="tab" aria-selected={categoryFilter === "discussion"} onClick={() => setCategoryFilter("discussion")}>토론 ({visibleDiscussions.length})</button>
         </div>}
         {createOpen && <form className="subagent-create" onSubmit={(event) => { event.preventDefault(); void createSubagent(); }}>
@@ -744,6 +754,10 @@ export function SubagentManager({
           {loading && <div className="subagent-empty"><LoaderCircle className="spin" size={18} aria-hidden="true" />불러오는 중</div>}
           {!loading && showNativeSection && swarm && renderSwarmCard(swarm)}
           {!loading && displayedTotal === 0 && !(showNativeSection && swarm) && <div className="subagent-empty">{emptyLabel}</div>}
+          {!loading && showDelegationSection && visibleOrchestrations.length > 0 && <>
+            <div className="subagent-group-head"><h4>나눠 맡긴 작업</h4><span>{visibleOrchestrations.length}</span></div>
+            {visibleOrchestrations.map((item) => <OrchestrationCard key={item.id} item={item} approvals={approvals} decide={decide} onOpenChat={(chatId) => void openTargetChat(chatId)} onChanged={refresh} />)}
+          </>}
           {!loading && showNativeSection && visibleNative.length > 0 && <>
             {categoryFilter === "all" && <div className="subagent-group-head">
               <h4>자동 서브에이전트 · 스웜</h4><span>{visibleNative.length}</span>
