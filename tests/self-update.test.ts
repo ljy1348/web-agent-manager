@@ -52,7 +52,7 @@ function createService(world: World, change: Partial<SelfUpdateDependencies> = {
     if (input.includes("api.github.com")) return Response.json(world.released.map((version) => ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: [{ name: "SHA256SUMS" }] })));
     if (input.endsWith("update-policy.json") && world.noPolicy) return new Response("", { status: 404 });
     if (input.endsWith("update-policy.json")) return Response.json({ schema: 1, advisories: world.advisories });
-    const name = `web-agent-manager-v${/download\/v([\d.]+)\//.exec(input)![1]}-${releaseTarget()}.zip`;
+    const name = `web-agent-manager-server-v${/download\/v([\d.]+)\//.exec(input)![1]}-${releaseTarget()}.zip`;
     if (input.endsWith("SHA256SUMS")) return new Response(`${world.sum ?? createHash("sha256").update(world.zip).digest("hex")}  ${name}\n`);
     return input.endsWith(name) ? new Response(new Uint8Array(world.zip)) : new Response("", { status: 404 });
   }) as unknown as typeof fetch;

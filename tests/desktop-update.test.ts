@@ -24,10 +24,10 @@ const versionOf = (app: string): string => fs.readFileSync(path.join(app, "Conte
 
 describe("데스크톱 앱 업데이트 준비 (#148)", () => {
   // GitHub 릴리스를 흉내 내는 데스크톱용 업데이트 서비스를 만든다.
-  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null; current?: string; next?: string } = {}) {
+  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null; current?: string; next?: string; portable?: boolean } = {}) {
     const next = change.next ?? "0.9.1"; const root = tempDir(); const dataDir = path.join(root, "data"); const updateDir = change.updateDir === undefined ? path.join(root, "apps/.update-dir") : change.updateDir;
     put(path.join(root, "app/package.json"), JSON.stringify({ version: change.current ?? "0.9.0" })); fs.mkdirSync(dataDir);
-    const name = desktopAsset(next, platform, "arm64"); const body = Buffer.from("새 앱 파일"); const restart = vi.fn();
+    const name = desktopAsset(next, platform, "arm64", change.portable); const body = Buffer.from("새 앱 파일"); const restart = vi.fn();
     const fetcher = (async (input: string) => {
       if (input.includes("api.github.com")) return Response.json([{ tag_name: `v${next}`, draft: false, prerelease: next.includes("-"), assets: ["RELEASE-SHA256SUMS", ...(next.includes("-") ? [] : ["SHA256SUMS"]), ...(change.assets ?? [name])].map((asset) => ({ name: asset })) }]);
       if (input.endsWith("update-policy.json")) return new Response("", { status: 404 });
@@ -35,9 +35,13 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
       return input.endsWith(`/v${next}/${name}`) ? new Response(new Uint8Array(body)) : new Response("", { status: 404 });
     }) as unknown as typeof fetch;
     const service = new SelfUpdateService({
-      rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", fetcher, restart, isIdle: () => false,
+      rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", portable: change.portable, fetcher, restart, isIdle: () => false,
       notifications: { notify: async () => undefined } as never, backupDatabase: async (target) => { put(target, "db"); },
-      extractApp: async (_archive, directory) => fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? next),
+      extractApp: async (_archive, directory) => {
+        if (!change.portable) return fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? next);
+        for (const file of ["web-agent-manager.exe", "resources/app.asar", "resources/node/node.exe"]) put(path.join(directory, file));
+        put(path.join(directory, "resources/app.asar.unpacked/package.json"), JSON.stringify({ version: change.appVersion ?? next }));
+      },
     });
     return { service, dataDir, updateDir: updateDir ?? "", restart, name };
   }
@@ -53,6 +57,18 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
       expect(fs.existsSync(path.join(dataDir, ".update/before-update.sqlite"))).toBe(true);
       expect(fs.readdirSync(updateDir)).toEqual([platform === "darwin" ? "next" : name]);
     }
+  });
+
+  it("Windows 포터블은 설치 파일이 아니라 포터블 zip을 받아 풀어 두고, 버전이 다르면 멈춘다 (#179)", async () => {
+    const { service, updateDir, restart, name } = createService("win32", { portable: true });
+    expect(name).toBe("web-agent-manager-0.9.1-windows-portable.zip");
+    await service.check(); service.install("0.9.1");
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(fs.readdirSync(updateDir)).toEqual(["next"]);
+    const wrong = createService("win32", { portable: true, appVersion: "0.9.2" });
+    await wrong.service.check(); wrong.service.install("0.9.1");
+    await vi.waitFor(() => expect(wrong.service.status().installError).toContain("버전이나 구성"));
+    expect([wrong.restart.mock.calls.length, fs.existsSync(wrong.updateDir)]).toEqual([0, false]);
   });
 
   it("미리보기 앱은 미리보기로 공개한 새 빌드를 받고, 정식 앱에는 나오지 않는다 (#156)", async () => {

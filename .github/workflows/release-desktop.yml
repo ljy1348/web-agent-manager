@@ -89,6 +89,20 @@ jobs:
       - run: npx electron-builder ${{ matrix.builder_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # 실행 중인 파일을 잠그는 실제 Windows에서 포터블 앱이 스스로 바뀌는지, 시스템 tar로 zip이 풀리는지 확인한다(#179).
+      - name: Windows 포터블 업데이트 확인
+        if: matrix.platform == 'win'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          npx vitest run tests/portable-swap.test.ts
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory portable-check | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf (Get-ChildItem release/desktop/*-win.zip).FullName -C portable-check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($file in 'web-agent-manager.exe', 'resources/app.asar', 'resources/node/node.exe', 'resources/app.asar.unpacked/package.json') {
+            if (-not (Test-Path "portable-check/$file")) { Write-Error "포터블 zip에 $file 이 없습니다."; exit 1 }
+          }
       # 터미널 환경변수 없이 Finder처럼 켜서 서버가 응답하고 tmux를 찾는지 실제 macOS에서 확인한다(#142).
       - name: macOS 앱을 켜서 확인
         if: startsWith(matrix.platform, 'mac')
@@ -142,6 +156,9 @@ jobs:
             fi
             cp "$file" "release-files/$name"
           done < <(find release-assets -type f -print0)
+      # 설치 파일·포터블·서버용을 이름으로 구분한다. 업데이트가 찾는 파일 이름은 그대로 둔다(#178).
+      - name: 받는 사람이 구분할 수 있는 파일 이름으로 정리
+        run: node scripts/release-assets.mjs rename release-files
       - name: 전체 릴리즈 체크섬 생성
         run: node scripts/create-release-checksums.mjs release-files RELEASE-SHA256SUMS
       # 미리보기는 '최신 릴리스'로 표시하지 않고, 정식 버전을 쓰는 앱에는 나오지 않는다(#156).
@@ -151,16 +168,19 @@ jobs:
         run: |
           node scripts/mark-preview-version.mjs "$GITHUB_RUN_NUMBER"
           tag="v$(node -p "require('./package.json').version")"
-          mapfile -d '' assets < <(find release-files -maxdepth 1 -type f -print0)
-          gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
+          mapfile -d '' assets < <(node scripts/release-assets.mjs arguments release-files)
+          [[ ${#assets[@]} -gt 0 ]] || { echo "올릴 파일이 없습니다" >&2; exit 1; }
+          gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag$PLATFORM_LABEL" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
         env:
+          PLATFORM_LABEL: ${{ inputs.platform == 'windows' && ' (Windows)' || inputs.platform == 'mac' && ' (Mac)' || '' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - name: GitHub Release 생성 또는 설치 파일 갱신
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
-          mapfile -d '' assets < <(find release-files -maxdepth 1 -type f -print0)
+          mapfile -d '' assets < <(node scripts/release-assets.mjs arguments release-files)
+          [[ ${#assets[@]} -gt 0 ]] || { echo "올릴 파일이 없습니다" >&2; exit 1; }
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else

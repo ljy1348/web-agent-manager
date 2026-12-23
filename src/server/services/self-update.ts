@@ -63,6 +63,8 @@ export interface SelfUpdateDependencies {
   launcher?: boolean;
   // 데스크톱 앱이 스스로 교체할 수 있을 때, 새 버전을 준비해 둘 폴더(#148).
   desktopUpdateDir?: string | null;
+  // zip을 풀어 쓰는 Windows 앱이면 설치 파일 대신 포터블 zip을 받는다(#179).
+  portable?: boolean;
   platform?: NodeJS.Platform;
   arch?: string;
   extractApp?: (archive: string, directory: string) => Promise<void>;
@@ -91,8 +93,8 @@ export function releaseTarget(platform: NodeJS.Platform = process.platform, arch
 }
 
 // 이 컴퓨터에 맞는 데스크톱 앱 파일 이름. 릴리스에 올릴 때 이름의 공백은 점으로 바뀐다(#148).
-export function desktopAsset(version: string, platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
-  if (platform === "win32") return `web-agent-manager.Setup.${version}.exe`;
+export function desktopAsset(version: string, platform: NodeJS.Platform = process.platform, arch: string = process.arch, portable = false): string {
+  if (platform === "win32") return portable ? `web-agent-manager-${version}-windows-portable.zip` : `web-agent-manager.Setup.${version}.exe`;
   return `web-agent-manager-${version}${arch === "arm64" ? "-arm64" : ""}-mac.zip`;
 }
 
@@ -100,6 +102,15 @@ export function desktopAsset(version: string, platform: NodeJS.Platform = proces
 function extractMacApp(archive: string, directory: string): Promise<void> {
   return new Promise((resolve, reject) => {
     execFile("/usr/bin/ditto", ["-x", "-k", archive, directory], { timeout: INSTALL_TIMEOUT_MS }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
+  });
+}
+
+// Windows에 들어 있는 tar로 zip을 푼다. 500MB가 넘어 서버가 직접 풀면 그동안 화면이 멈춘다(#179).
+function extractWindowsApp(archive: string, directory: string): Promise<void> {
+  fs.mkdirSync(directory, { recursive: true });
+  const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
+  return new Promise((resolve, reject) => {
+    execFile(tar, ["-xf", archive, "-C", directory], { timeout: INSTALL_TIMEOUT_MS, windowsHide: true }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
   });
 }
 
@@ -118,6 +129,7 @@ export class SelfUpdateService {
   private readonly installKind: InstallKind;
   private readonly launcher: boolean;
   private readonly desktopUpdateDir: string | null;
+  private readonly portable: boolean;
   // 교체 기록과 DB 백업을 두는 곳. 데스크톱 앱은 앱 폴더째 바뀌므로 데이터 폴더에 둔다.
   private readonly updateRoot: string;
   private readonly fetcher: typeof fetch;
@@ -134,6 +146,7 @@ export class SelfUpdateService {
     this.installKind = dependencies.installKind ?? detectInstallKind(dependencies.rootDir);
     this.launcher = dependencies.launcher ?? process.env.WEB_AGENT_MANAGER_LAUNCHER === "1";
     this.desktopUpdateDir = this.installKind === "desktop" ? dependencies.desktopUpdateDir ?? (process.env.WEB_AGENT_MANAGER_DESKTOP_UPDATE_DIR || null) : null;
+    this.portable = dependencies.portable ?? process.env.WEB_AGENT_MANAGER_DESKTOP_PORTABLE === "1";
     this.updateRoot = this.installKind === "desktop" ? dependencies.dataDir : dependencies.rootDir;
     this.fetcher = dependencies.fetcher ?? fetch;
     this.stateFile = path.join(dependencies.dataDir, "updates.json");
@@ -286,7 +299,7 @@ export class SelfUpdateService {
     const { rootDir } = this.dependencies;
     const workDir = path.join(rootDir, UPDATE_DIR);
     const staged = path.join(workDir, "staged");
-    const name = `web-agent-manager-v${version}-${releaseTarget()}.zip`;
+    const name = `web-agent-manager-server-v${version}-${releaseTarget()}.zip`;
     const base = `https://github.com/${REPOSITORY}/releases/download/v${version}`;
     fs.rmSync(staged, { recursive: true, force: true });
     fs.mkdirSync(workDir, { recursive: true, mode: 0o700 });
@@ -305,7 +318,7 @@ export class SelfUpdateService {
   }
 
   private assetName(version: string): string {
-    return desktopAsset(version, this.dependencies.platform, this.dependencies.arch);
+    return desktopAsset(version, this.dependencies.platform, this.dependencies.arch, this.portable);
   }
 
   // 데스크톱 앱 파일을 받아 확인하고, 앱이 바로 교체할 수 있게 준비해 둔다. 교체와 재실행은 앱이 맡는다(#148).
@@ -319,13 +332,15 @@ export class SelfUpdateService {
     const [sums, digest] = await Promise.all([this.download(`${base}/RELEASE-SHA256SUMS`, 60_000), this.downloadTo(`${base}/${name}`, target, 30 * 60_000)]);
     const expected = sums.toString("utf8").split("\n").map((line) => line.trim().split(/\s+/)).find((parts) => parts[1] === name)?.[0];
     if (!expected || digest !== expected) throw new Error("내려받은 파일이 공개된 체크섬과 다릅니다.");
-    if ((this.dependencies.platform ?? process.platform) !== "darwin") return;
+    const mac = (this.dependencies.platform ?? process.platform) === "darwin";
+    if (!mac && !this.portable) return;
     this.progress = { version, step: "install" };
     const next = path.join(directory, "next");
-    await (this.dependencies.extractApp ?? extractMacApp)(target, next);
+    await (this.dependencies.extractApp ?? (mac ? extractMacApp : extractWindowsApp))(target, next);
     fs.rmSync(target, { force: true });
     const contents = path.join(next, "web-agent-manager.app", "Contents");
-    if (!fs.existsSync(path.join(contents, "MacOS", "web-agent-manager")) || readAppVersion(path.join(contents, "Resources", "app")) !== version) {
+    const required = mac ? [path.join(contents, "MacOS", "web-agent-manager")] : [path.join(next, "web-agent-manager.exe"), path.join(next, "resources", "app.asar"), path.join(next, "resources", "node", "node.exe")];
+    if (!required.every((file) => fs.existsSync(file)) || readAppVersion(mac ? path.join(contents, "Resources", "app") : path.join(next, "resources", "app.asar.unpacked")) !== version) {
       throw new Error("내려받은 앱의 버전이나 구성이 올바르지 않습니다.");
     }
   }

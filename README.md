@@ -79,7 +79,7 @@
 
 ### Windows와 macOS 데스크톱 앱
 
-1. [릴리스](https://github.com/ljy1348/web-agent-manager/releases)에서 설치 파일을 받습니다. Windows는 이름에 `Setup`이 있는 exe, Apple Silicon Mac은 `arm64.dmg`입니다.
+1. [릴리스](https://github.com/ljy1348/web-agent-manager/releases)에서 설치 파일을 받습니다. Windows는 이름에 `Setup`이 있는 exe, Apple Silicon Mac은 이름이 `mac-apple-silicon.dmg`로 끝나는 파일입니다. 파일마다 설명이 함께 나옵니다. Windows에서 설치 없이 쓰려면 `windows-portable.zip`을 받아 풀고 `web-agent-manager.exe`를 실행합니다.
 2. 앱을 열고 시작 방식을 고릅니다.
    - **이 PC에서 WAM 실행:** 이 컴퓨터에서 에이전트를 돌립니다. Node.js는 앱에 들어 있습니다.
    - **다른 WAM에 접속:** 이미 설치한 서버를 여는 창으로 씁니다.
@@ -94,7 +94,7 @@
 
 ### 압축 배포
 
-Node.js 22 이상을 설치하고 [릴리스](https://github.com/ljy1348/web-agent-manager/releases)에서 운영체제에 맞는 `web-agent-manager-v<버전>-…zip`을 받아 풉니다. 그 안에서 파일 하나만 실행하면 관리자 계정 만들기와 서버 실행까지 이어집니다.
+Node.js 22 이상을 설치하고 [릴리스](https://github.com/ljy1348/web-agent-manager/releases)에서 운영체제에 맞는 `web-agent-manager-server-v<버전>-…zip`을 받아 풉니다. 그 안에서 파일 하나만 실행하면 관리자 계정 만들기와 서버 실행까지 이어집니다.
 
 | 운영체제 | 실행할 파일 |
 | --- | --- |

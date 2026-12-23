@@ -21,7 +21,7 @@ const targets: ReleaseTarget[] = [
 
 // 한 대상의 production 빌드와 설치 진입점을 ZIP 배포 파일로 묶는다.
 async function createArchive(target: ReleaseTarget): Promise<void> {
-  const outputPath = path.join(releaseDir, `web-agent-manager-v${packageJson.version}-${target.id}.zip`);
+  const outputPath = path.join(releaseDir, `web-agent-manager-server-v${packageJson.version}-${target.id}.zip`);
   await new Promise<void>((resolve, reject) => {
     const output = fs.createWriteStream(outputPath);
     const archive = new ZipArchive({ zlib: { level: 9 } });
