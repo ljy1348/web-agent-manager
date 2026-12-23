@@ -1383,7 +1383,8 @@ function App(): React.ReactElement {
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);
   return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
-    {tab !== "computers" && <div className="project-bar">
+    {/* 메뉴마다 숨기거나 보이면 메뉴 줄이 좌우로 움직이므로 늘 보여준다(#139). */}
+    <div className="project-bar">
       {connectedComputers.length > 0 && <>
         <span className="project-bar-label">컴퓨터</span>
         <select
@@ -1432,7 +1433,7 @@ function App(): React.ReactElement {
         <b>원격 · {activeComputer.name}</b>
         <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>
       </span>}
-    </div>}
+    </div>
     <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attentionChats.length > 0 && <button type="button" className="header-attention" title={attentionChats[0].title} onClick={() => void openChatById(Number(attentionChats[0].id))}>답변 필요 {attentionChats.length}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}

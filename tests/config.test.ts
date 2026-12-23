@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { loadPrivateFcmEnv, parseAllowedRoots, readProductEnv, resolveHomeDir } from "../src/server/core/config";
+import { loadPrivateFcmEnv, loadServerEnv, parseAllowedRoots, readProductEnv, resolveHomeDir } from "../src/server/core/config";
 
 const temporaryDirectories: string[] = [];
 
@@ -29,6 +29,26 @@ describe("loadPrivateFcmEnv", () => {
 
     fs.chmodSync(filename, 0o640);
     expect(() => loadPrivateFcmEnv()).toThrow("현재 사용자만 읽을 수 있는 일반 파일");
+  });
+});
+
+describe("loadServerEnv", () => {
+  it("파일이 없으면 넘어가고, 있으면 읽되 이미 지정된 환경변수는 유지한다", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-server-env-"));
+    temporaryDirectories.push(dataDir);
+    vi.stubEnv("WEB_AGENT_MANAGER_DATA_DIR", dataDir);
+    vi.stubEnv("WEB_AGENT_MANAGER_PUBLIC_URL", undefined);
+    vi.stubEnv("WEB_AGENT_MANAGER_TRUSTED_PROXIES", "10.0.0.1");
+    expect(loadServerEnv()).toBe(false);
+
+    const filename = path.join(dataDir, "server.env");
+    fs.writeFileSync(filename, "WEB_AGENT_MANAGER_PUBLIC_URL=https://wam.example.com\nWEB_AGENT_MANAGER_TRUSTED_PROXIES=10.0.0.9\n", { mode: 0o600 });
+    expect(loadServerEnv()).toBe(true);
+    expect(process.env.WEB_AGENT_MANAGER_PUBLIC_URL).toBe("https://wam.example.com");
+    expect(process.env.WEB_AGENT_MANAGER_TRUSTED_PROXIES).toBe("10.0.0.1");
+
+    fs.chmodSync(filename, 0o644);
+    expect(() => loadServerEnv()).toThrow("서버 환경 파일은 현재 사용자만");
   });
 });
 

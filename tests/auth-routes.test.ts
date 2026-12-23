@@ -11,6 +11,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createRecentReauthenticationGuard, createSessionLoader, requireAuth, requireCsrf, requiresRecentReauthentication } from "../src/server/core/auth";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { hashPassword, hashToken, timingSafeEqualString, verifyPassword } from "../src/server/core/security";
+import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "../src/server/core/network";
 import { createAuthRouter } from "../src/server/routes/auth-routes";
 
 const cleanup: Array<() => void | Promise<void>> = [];
@@ -847,5 +848,36 @@ describe("인증 라우트 보안", () => {
     expect(terminal.status).toBe(403);
     expect(chat.status).toBe(200);
     expect((database.prepare("SELECT chat_view_mode FROM users WHERE username = 'plain-user'").get() as { chat_view_mode: string }).chat_view_mode).toBe("chat");
+  });
+});
+
+describe("대표 주소가 HTTPS일 때의 로그인 쿠키", () => {
+  it("도메인과 외부망은 HTTPS 전용으로, 내부망 IP 직접 접속은 HTTP에서도 쓰게 만든다", async () => {
+    const { database, config } = createTestContext();
+    config.publicUrl = "https://wam.example.com";
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('cookie-user', ?, 'admin')").run(await hashPassword("cookie-password-123"));
+    const app = express();
+    app.set("trust proxy", ["127.0.0.1"]);
+    app.use(express.json());
+    app.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS, true));
+    app.get("/network", (request: AuthenticatedRequest, response) => response.json({ trusted: request.networkOriginTrusted }));
+    app.use("/api/auth", createAuthRouter(database, config));
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(() => new Promise((resolve, reject) => { server.close((error) => error ? reject(error) : resolve()); }));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    // 전달 헤더를 붙여 로그인하고, 내부망 판정과 쿠키의 Secure 여부를 돌려준다.
+    const attempt = async (headers: Record<string, string>): Promise<{ trusted: boolean; secure: boolean }> => {
+      const network = await (await fetch(`${baseUrl}/network`, { headers })).json() as { trusted: boolean };
+      const response = await fetch(`${baseUrl}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ username: "cookie-user", password: "cookie-password-123" }) });
+      expect(response.status).toBe(200);
+      return { trusted: network.trusted, secure: /;\s*Secure/i.test(response.headers.get("set-cookie") ?? "") };
+    };
+
+    expect(await attempt({}), "IP 직접 접속").toEqual({ trusted: true, secure: false });
+    expect(await attempt({ "x-forwarded-for": "203.0.113.7, 104.16.0.1", "x-forwarded-proto": "https", "cf-connecting-ip": "203.0.113.7" }), "도메인").toEqual({ trusted: false, secure: true });
+    expect(await attempt({ "x-forwarded-for": "192.168.0.5, 203.0.113.7, 104.16.0.1", "x-forwarded-proto": "https" }), "내부망 주소를 꾸민 외부 접속").toEqual({ trusted: false, secure: true });
+    expect(await attempt({ "x-forwarded-for": "203.0.113.7", "x-forwarded-proto": "http" }), "외부망 HTTP").toEqual({ trusted: false, secure: true });
+    expect(await attempt({ "x-forwarded-for": "192.168.0.5", "x-forwarded-proto": "https" }), "내부망에서 도메인").toEqual({ trusted: true, secure: true });
   });
 });

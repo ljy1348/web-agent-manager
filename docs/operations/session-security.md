@@ -32,7 +32,7 @@ WebSocket은 메시지를 처리할 때마다 세션 행, 사용자 role·access
 
 production에서 외부 hostname/public IP의 `PUBLIC_URL`이 HTTP이면 서버는 `external_http_blocked`로 시작하지 않는다. 장애 복구 중 정말 필요한 경우에만 `WEB_AGENT_MANAGER_ALLOW_INSECURE_HTTP=1`로 명시 우회할 수 있지만 관리자 대시보드 경고는 계속 남고 전송은 암호화되지 않는다. loopback 개발 HTTP는 허용하며 production 사설망 HTTP, wildcard `PUBLIC_URL`, HTTPS인데 trusted proxy가 없는 구성은 서버 로그와 대시보드에 조치 문구를 표시한다.
 
-`PUBLIC_URL`은 자격증명·경로·query가 없는 단일 http(s) origin이어야 한다. HTTPS일 때만 로그인 cookie의 Secure 속성과 HSTS가 함께 켜진다. WAM HTTP 서버 앞에서 TLS를 끝내는 proxy의 주소는 넓은 대역이 아니라 정확한 `WEB_AGENT_MANAGER_TRUSTED_PROXIES` CIDR로 등록한다.
+`PUBLIC_URL`은 자격증명·경로·query가 없는 단일 http(s) origin이어야 한다. HTTPS일 때만 로그인 cookie의 Secure 속성과 HSTS가 함께 켜진다. 단, 내부망·VPN에서 `http://IP:포트`로 직접 연 접속은 Secure를 빼서 로그인할 수 있게 한다. 도메인과 외부망 접속은 항상 Secure다. WAM HTTP 서버 앞에서 TLS를 끝내는 proxy의 주소는 넓은 대역이 아니라 정확한 `WEB_AGENT_MANAGER_TRUSTED_PROXIES` CIDR로 등록한다.
 
 ## 점검
 

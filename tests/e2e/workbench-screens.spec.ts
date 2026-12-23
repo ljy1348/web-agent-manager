@@ -100,3 +100,18 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     });
   }
 }
+
+for (const width of [1440, 1100]) {
+  test(`${width}px: 어느 메뉴로 옮겨도 메뉴 줄이 움직이지 않는다`, async ({ page }) => {
+    await open(page, "overview", width, 900);
+    await expect(page.getByLabel("작업 프로젝트")).toHaveValue("local:1");
+    const nav = page.locator("header nav");
+    const left = async () => Math.round((await nav.locator("button").first().boundingBox())!.x + await nav.evaluate((element) => element.scrollLeft));
+    const before = await left();
+    for (const name of ["채팅", "파일", "지침", "GitHub", "예약", "도구", "컴퓨터", "설정"]) {
+      await nav.getByRole("button", { name, exact: true }).click();
+      await expect(nav.locator("button.active")).toHaveText(name);
+      expect(await left(), name).toBe(before);
+    }
+  });
+}

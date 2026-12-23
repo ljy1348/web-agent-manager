@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { loadConfig, loadPrivateFcmEnv } from "./core/config";
+import { loadConfig, loadPrivateFcmEnv, loadServerEnv } from "./core/config";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "./core/network";
 import { SelfUpdateService } from "./services/self-update";
 import { UPDATE_EXIT_CODE } from "./core/update-swap";
@@ -106,6 +106,7 @@ function removeLegacyAgentSocket(dataDir: string): void {
 
 // 서버 구성 요소를 연결하고 HTTP·WebSocket 서비스를 시작한다.
 async function main(): Promise<void> {
+  loadServerEnv();
   loadPrivateFcmEnv();
   const config = loadConfig();
   setTerminalBackend(config.terminalBackend ?? "tmux");

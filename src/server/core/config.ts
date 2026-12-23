@@ -53,11 +53,10 @@ export function readProductEnv(suffix: string): string | undefined {
   return process.env[`WEB_AGENT_MANAGER_${suffix}`] ?? process.env[`MYAGENT_${suffix}`];
 }
 
-// 감시 프로세스를 재구성하지 않고도 서버 전용 FCM 환경을 유지한다. 비밀 키 원문은 이 파일이 아닌
-// GOOGLE_APPLICATION_CREDENTIALS가 가리키는 별도 owner-only JSON에 보관한다.
-export function loadPrivateFcmEnv(): boolean {
+// 데이터 폴더의 환경 파일을 읽는다. 실행 계정만 읽을 수 있는 파일만 받고, 이미 지정된 환경변수는 덮어쓰지 않는다.
+function loadOwnerOnlyEnv(relativePath: string, label: string): boolean {
   const dataDir = path.resolve(readProductEnv("DATA_DIR") ?? path.join(process.cwd(), "data"));
-  const filename = path.join(dataDir, "secrets", "fcm.env");
+  const filename = path.join(dataDir, relativePath);
   let stat: fs.Stats;
   try { stat = fs.lstatSync(filename); }
   catch (error) {
@@ -65,10 +64,21 @@ export function loadPrivateFcmEnv(): boolean {
     throw error;
   }
   if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (typeof process.geteuid === "function" && stat.uid !== process.geteuid())) {
-    throw new Error("FCM 환경 파일은 현재 사용자만 읽을 수 있는 일반 파일이어야 합니다.");
+    throw new Error(`${label} 환경 파일은 현재 사용자만 읽을 수 있는 일반 파일이어야 합니다.`);
   }
   process.loadEnvFile(filename);
   return true;
+}
+
+// 감시 프로세스를 재구성하지 않고도 서버 전용 FCM 환경을 유지한다. 비밀 키 원문은 이 파일이 아닌
+// GOOGLE_APPLICATION_CREDENTIALS가 가리키는 별도 owner-only JSON에 보관한다.
+export function loadPrivateFcmEnv(): boolean {
+  return loadOwnerOnlyEnv(path.join("secrets", "fcm.env"), "FCM");
+}
+
+// 접속 주소·신뢰 프록시 같은 서버 설정을 감시 프로세스를 새로 띄우지 않고 재시작만으로 바꾼다(#140).
+export function loadServerEnv(): boolean {
+  return loadOwnerOnlyEnv("server.env", "서버");
 }
 
 // web-agent-manager 설치 경로(rootDir)에서 "/home/계정" 부분을 뽑아 설치 계정의 홈을 구한다. systemd 등으로

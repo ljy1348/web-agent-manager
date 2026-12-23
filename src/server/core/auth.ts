@@ -194,11 +194,17 @@ export function createWebSession(
   return { user: row, token, csrfToken, expiresAt: created.expires_at };
 }
 
+// 대표 주소가 HTTPS면 쿠키도 HTTPS 전용으로 만든다. 단, 내부망에서 IP로 직접 연 HTTP 접속은 그러면 로그인할 수 없으므로 뺀다(#140).
+function usesSecureCookie(request: AuthenticatedRequest, config: AppConfig): boolean {
+  if (!config.publicUrl.startsWith("https://")) return false;
+  return request.secure || request.networkOriginTrusted !== true;
+}
+
 // 비밀번호·기기 서명 로그인에 동일한 HttpOnly 웹 세션 쿠키 정책을 적용한다.
 export function setWebSessionCookie(response: Response, config: AppConfig, token: string, ttlMinutes = config.sessionTtlHours * 60): void {
   response.cookie("web_agent_manager_session", token, {
     httpOnly: true,
-    secure: config.publicUrl.startsWith("https://"),
+    secure: usesSecureCookie(response.req as AuthenticatedRequest, config),
     sameSite: "strict",
     path: "/",
     maxAge: ttlMinutes * 60 * 1000,
