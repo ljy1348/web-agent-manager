@@ -1,6 +1,7 @@
 // 업데이트 선택지와 필수 여부를 계산하는 순수 함수 모음(#118).
 
-export interface Version { major: number; minor: number; patch: number }
+// preview는 정식으로 나오기 전의 빌드(0.9.0-preview.12)라는 표시다.
+export interface Version { major: number; minor: number; patch: number; preview?: boolean }
 export type UpdateKind = "patch" | "minor" | "major";
 
 // 치명적인 문제 하나. fixedIn에는 고친 버전을 버전대(메이저.마이너)마다 하나씩 적는다.
@@ -22,9 +23,16 @@ export function parseVersion(value: string): Version | null {
   return match ? { major: Number(match[1]), minor: Number(match[2]), patch: Number(match[3]) } : null;
 }
 
-// a가 크면 양수, 같으면 0, 작으면 음수다.
+// 지금 쓰는 버전을 읽는다. 배포한 버전과 달리 미리보기 표시가 붙을 수 있다(#149).
+export function parseCurrentVersion(value: string): Version | null {
+  const [base, ...rest] = value.trim().split("-");
+  const version = parseVersion(base!);
+  return version && rest.length ? { ...version, preview: true } : version;
+}
+
+// a가 크면 양수, 같으면 0, 작으면 음수다. 미리보기는 같은 번호의 정식 버전보다 낮다.
 export function compareVersions(a: Version, b: Version): number {
-  return a.major - b.major || a.minor - b.minor || a.patch - b.patch;
+  return a.major - b.major || a.minor - b.minor || a.patch - b.patch || Number(b.preview ?? false) - Number(a.preview ?? false);
 }
 
 const sameLine = (a: Version, b: Version): boolean => a.major === b.major && a.minor === b.minor;
@@ -47,7 +55,7 @@ function kindOf(from: Version, to: Version): UpdateKind {
 
 // 현재 버전, 공개된 버전, 정책으로 선택지와 필수 여부를 정한다.
 export function evaluateUpdate(current: string, released: string[], policy: UpdatePolicy): UpdateEvaluation {
-  const from = parseVersion(current);
+  const from = parseCurrentVersion(current);
   if (!from) return { advisories: [], choices: [], required: false };
   const advisories = policy.advisories.filter((advisory) => !isFixed(from, advisory));
   const best = new Map<UpdateKind, { version: Version; label: string }>();

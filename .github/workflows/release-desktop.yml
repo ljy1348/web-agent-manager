@@ -61,6 +61,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # 태그 없이 만든 빌드는 정식 버전과 구분되게 번호 뒤에 미리보기 표시를 붙인다(#149).
+      - name: 미리보기 버전 표시
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: node scripts/mark-preview-version.mjs ${{ github.run_number }}
       - run: npm run build
       # Windows 설치 파일은 Node 설치 없이 서버를 띄우도록, 네이티브 모듈을 설치한 바로 그 node.exe를 함께 넣는다(#156).
       - name: Windows 설치 파일에 서버용 node.exe 포함

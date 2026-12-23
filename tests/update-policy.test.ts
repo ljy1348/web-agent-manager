@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,11 +13,24 @@ const evaluate = (current: string, released: string[], ...advisories: UpdateAdvi
   return { required, choices: choices.map((item) => `${item.kind}:${item.version}`) };
 };
 
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+
 describe("업데이트 선택지와 필수 판정", () => {
   it("필수가 아니면 패치·마이너·메이저의 최신 버전을 구분해 보여준다", () => {
     expect(evaluate("0.9.0", ["v0.8.9", "v0.9.0", "v0.9.1", "v0.9.10", "v0.9.2", "v0.10.0", "v1.0.0", "v1.1.0-beta.1"]))
       .toEqual({ required: false, choices: ["patch:0.9.10", "minor:0.10.0", "major:1.0.0"] });
     expect(evaluate("1.0.0", ["v0.9.9", "v1.0.0"])).toEqual({ required: false, choices: [] });
+  });
+
+  it("미리보기는 같은 번호의 정식 버전보다 낮고, 빌드 번호는 빌드마다 바뀐다 (#149)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-preview-")); dirs.push(dir);
+    fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "x", version: "0.9.0" }));
+    const mark = (build: string) => { const { status } = spawnSync(process.execPath, [path.resolve("scripts/mark-preview-version.mjs"), build], { cwd: dir }); return [status, JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8")).version]; };
+    expect([mark("12"), mark("13"), mark("")]).toEqual([[0, "0.9.0-preview.12"], [0, "0.9.0-preview.13"], [1, "0.9.0-preview.13"]]);
+    expect(evaluate("0.9.0-preview.12", ["v0.8.9", "v0.9.0"])).toEqual({ required: false, choices: ["patch:0.9.0"] });
+    expect(evaluate("0.9.0-preview.12", ["v0.8.9"])).toEqual({ required: false, choices: [] });
+    expect(evaluate("0.9.0-preview.12", ["v0.9.0"], advisory(["0.9.0"]))).toEqual({ required: true, choices: ["patch:0.9.0"] });
   });
 
   it("쓰던 버전대에 고친 패치가 있으면 패치와 새 마이너 중에서 고를 수 있다", () => {
@@ -53,8 +67,6 @@ describe("업데이트 선택지와 필수 판정", () => {
 });
 
 describe("릴리스 ZIP 풀기", () => {
-  const dirs: string[] = [];
-  afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
 
   // 릴리스를 만드는 것과 같은 라이브러리로 ZIP을 만든다.
   async function zip(entries: Record<string, { body: string; mode?: number }>): Promise<{ file: string; target: string }> {
