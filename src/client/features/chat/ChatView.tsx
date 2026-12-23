@@ -19,6 +19,7 @@ import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
 import { tokenUsageLabel } from "../../lib/token-usage";
 import { PromptQueuePanel } from "./PromptQueuePanel";
+import { QuickPromptMenu } from "./QuickPromptMenu";
 import { useComposerOpen } from "../../use-composer-open";
 import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
@@ -1454,6 +1455,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             {/* 버튼을 눌러도 입력창 포커스를 유지해 휴대폰 키보드가 닫히거나 창이 줄지 않게 한다. */}
             <div className="composer-actions" onMouseDown={(event) => event.preventDefault()}>
               <button type="button" className="attach-button" aria-label="파일 첨부" onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
+              <QuickPromptMenu draft={text}
+                onInsert={(value) => { setText((current) => current.trim() ? `${current.trimEnd()}\n${value}` : value); textarea.current?.focus(); }}
+                onSend={(value) => { setSendError(""); void send(value).catch((error: any) => setSendError(error?.message || "메시지 전송에 실패했습니다.")); }} />
               <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim()}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>

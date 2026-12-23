@@ -20,6 +20,8 @@ import { assertDeploymentSecurity, diagnoseDeploymentSecurity, dismissDeployment
 import { createAuthRouter } from "./routes/auth-routes";
 import { createProjectRouter } from "./routes/project-routes";
 import { createPromptScheduleRouter } from "./routes/prompt-schedule-routes";
+import { createQuickPromptRouter } from "./routes/quick-prompt-routes";
+import { QuickPromptService } from "./services/quick-prompts";
 import { createFileRouter } from "./routes/file-routes";
 import { createInstructionRouter } from "./routes/instruction-routes";
 import { createGitRouter } from "./routes/git-routes";
@@ -319,6 +321,7 @@ async function main(): Promise<void> {
   const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime);
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion));
   app.use("/api", createPromptScheduleRouter(promptScheduler));
+  app.use("/api", createQuickPromptRouter(new QuickPromptService(database)));
   app.use("/api", createFileRouter(database, gitWorkspaces));
   app.use("/api", createInstructionRouter(database, gitWorkspaces, { claudeHome: path.join(os.homedir(), ".claude"), codexHome: defaultCodexHome(config.homeDir) }));
   app.use("/api", createGitRouter(database, gitWorkspaces));

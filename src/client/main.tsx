@@ -48,7 +48,7 @@ const MOBILE_MORE_TABS: Tab[] = ["instructions", "schedules", "tools", "computer
 const TAB_LABELS: Record<Tab, string> = { overview: "대시보드", chat: "채팅", files: "파일", instructions: "지침", git: "GitHub", schedules: "예약", tools: "도구", computers: "컴퓨터", settings: "설정" };
 const MOBILE_MORE_DESCRIPTIONS: Partial<Record<Tab, string>> = {
   instructions: "프로젝트 규칙",
-  schedules: "매일·지정일 자동 입력",
+  schedules: "매일·매주·간격 자동 입력",
   tools: "명령·스킬·MCP",
   computers: "연결된 WAM 관리",
   settings: "알림·계정·운영",

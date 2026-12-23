@@ -209,6 +209,11 @@ CREATE TABLE IF NOT EXISTS prompt_schedules (
   timezone TEXT NOT NULL,
   -- 값이 있으면 이 현지 날짜에 한 번만 실행하고 끈다(#99). 비어 있으면 매일 반복한다.
   run_date TEXT,
+  -- 매주 실행할 요일(0=일요일). "1,3,5"처럼 저장하며 비어 있으면 매일이다(#161).
+  weekdays TEXT,
+  -- 값이 있으면 시각 대신 이 간격(분)마다 next_run_at에 실행한다(#161).
+  interval_minutes INTEGER,
+  next_run_at TEXT,
   enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
   last_run_date TEXT,
   last_run_at TEXT,
@@ -220,6 +225,15 @@ CREATE TABLE IF NOT EXISTS prompt_schedules (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 CREATE INDEX IF NOT EXISTS idx_prompt_schedules_due ON prompt_schedules(enabled, daily_time);
+
+-- 계정마다 저장한 자주 쓰는 문구(#160).
+CREATE TABLE IF NOT EXISTS quick_prompts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX IF NOT EXISTS idx_quick_prompts_user ON quick_prompts(user_id, id);
 
 CREATE TABLE IF NOT EXISTS approvals (
   id TEXT PRIMARY KEY,
@@ -1565,6 +1579,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   const promptScheduleColumns = database.prepare("PRAGMA table_info(prompt_schedules)").all() as Array<{ name: string }>;
   if (!promptScheduleColumns.some((column) => column.name === "run_date")) {
     database.exec("ALTER TABLE prompt_schedules ADD COLUMN run_date TEXT");
+  }
+  for (const [column, type] of [["weekdays", "TEXT"], ["interval_minutes", "INTEGER"], ["next_run_at", "TEXT"]]) {
+    if (!promptScheduleColumns.some((item) => item.name === column)) database.exec(`ALTER TABLE prompt_schedules ADD COLUMN ${column} ${type}`);
   }
   if (!userColumns.some((column) => column.name === "chat_view_mode")) {
     database.exec("ALTER TABLE users ADD COLUMN chat_view_mode TEXT NOT NULL DEFAULT 'chat' CHECK(chat_view_mode IN ('chat', 'terminal'))");

@@ -630,7 +630,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect(mobileMore.getByRole("button")).toHaveCount(5);
   await expect(mobileMore.getByRole("button", { name: /실험실/ })).toHaveCount(0);
   await expect(mobileMore.getByRole("button", { name: /작업/ })).toHaveCount(0);
-  await expect(mobileMore.getByRole("button", { name: /예약/ })).toContainText("매일·지정일 자동 입력");
+  await expect(mobileMore.getByRole("button", { name: /예약/ })).toContainText("매일·매주·간격 자동 입력");
   await page.screenshot({ path: "artifacts/ui-mobile-more.png", fullPage: true });
   await page.evaluate(() => window.history.back());
   await expect(mobileMore).toHaveCount(0);
@@ -1608,8 +1608,8 @@ test("예약 탭에서 새 채팅과 기존 채팅의 매일 입력 일정을 �
   await page.getByRole("button", { name: "일정 추가", exact: true }).click();
 
   expect(requests).toEqual([
-    { name: "매일 새 스터디", projectId: 1, mode: "new_chat", provider: "codex", accountId: null, chatId: null, dailyTime: "08:30", timezone: "Asia/Seoul", runDate: null, prompt: "오늘 학습 계획을 작성해줘", enabled: true },
-    { name: "기존 채팅 회고", projectId: 1, mode: "existing_chat", provider: null, accountId: null, chatId: 7, dailyTime: "21:10", timezone: "Asia/Seoul", runDate: null, prompt: "오늘 진행 상황을 회고해줘", enabled: true },
+    { name: "매일 새 스터디", projectId: 1, mode: "new_chat", provider: "codex", accountId: null, chatId: null, dailyTime: "08:30", timezone: "Asia/Seoul", runDate: null, weekdays: null, intervalMinutes: null, prompt: "오늘 학습 계획을 작성해줘", enabled: true },
+    { name: "기존 채팅 회고", projectId: 1, mode: "existing_chat", provider: null, accountId: null, chatId: 7, dailyTime: "21:10", timezone: "Asia/Seoul", runDate: null, weekdays: null, intervalMinutes: null, prompt: "오늘 진행 상황을 회고해줘", enabled: true },
   ]);
   await expect(page.getByText("기존 채팅 #7 기존 스터디 채팅")).toBeVisible();
 
@@ -1617,7 +1617,8 @@ test("예약 탭에서 새 채팅과 기존 채팅의 매일 입력 일정을 �
   await page.getByLabel("일정 이름").fill("전송 확인 재점검");
   await page.getByLabel("실행 방식").selectOption("new_chat");
   await page.getByLabel("공급자").selectOption("claude");
-  await page.getByLabel("실행 날짜(비우면 매일)").fill("2026-09-18");
+  await page.getByLabel("반복").selectOption("once");
+  await page.getByLabel("실행 날짜").fill("2026-09-18");
   await expect(page.getByText("지정한 날짜·시각에 한 번만 실행하고 자동으로 꺼집니다.", { exact: false })).toBeVisible();
   await page.getByLabel("실행 시각").fill("10:30");
   await page.getByLabel("시간대").fill("Asia/Seoul");

@@ -179,7 +179,23 @@
 /* 쓰지 않을 때는 왼쪽 첨부 버튼과 안내 글만 한 줄로 남긴다(#159). */
 .composer-row.is-idle { flex-direction: row; align-items: center; gap: 2px; padding: 3px 14px; cursor: text; }
 .composer-row.is-idle .composer-actions { order: -1; width: auto; }
-.composer-row.is-idle .send-button { display: none; }
+.composer-row.is-idle .send-button, .composer-row.is-idle .quick-prompts { display: none; }
+/* 자주 쓰는 문구(#160) */
+.composer-row { position: relative; }
+.quick-prompts .attach-button { margin-left: 0; }
+.quick-prompt-panel { position: absolute; left: 0; bottom: calc(100% + 6px); z-index: 6; display: flex; flex-direction: column; gap: 6px; width: min(420px, 100%); max-height: min(360px, 50dvh); padding: 10px; border: 1px solid var(--border-strong); border-radius: 12px; background: #fff; box-shadow: 0 8px 24px rgb(15 23 42 / 14%); color: var(--text); }
+.quick-prompt-head { display: flex; align-items: center; justify-content: space-between; padding-left: 6px; }
+.quick-prompt-head button { border: 0; background: transparent; color: var(--muted); }
+.quick-prompt-list { min-height: 0; overflow: auto; }
+.quick-prompt-list p, .quick-prompt-error { margin: 4px 6px; font-size: 14px; }
+.quick-prompt-error { color: #b42318; }
+.quick-prompt-row { display: flex; align-items: center; gap: 2px; }
+.quick-prompt-row button { display: grid; flex: none; width: 40px; min-height: 40px; place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); }
+.quick-prompt-row .quick-prompt-text { display: block; flex: 1; min-width: 0; padding: 0 6px; overflow: hidden; color: var(--text); font-size: 15px; font-weight: 400; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.quick-prompt-row button:hover { border-radius: 8px; background: var(--accent-soft); }
+.quick-prompt-add { min-height: 38px; }
+.quick-prompt-edit textarea { width: 100%; padding: 8px; border: 1px solid var(--border-strong); border-radius: 8px; font-size: 16px; resize: vertical; }
+.quick-prompt-edit > div { display: flex; justify-content: flex-end; gap: 6px; margin-top: 6px; }
 .composer-input-wrap { width: 100%; }
 .composer textarea { min-height: 28px; padding: 2px 0; border: 0; border-radius: 0 !important; background: transparent; font-size: 15.5px; line-height: 1.55; }
 .composer textarea:focus { background: transparent; box-shadow: none; outline: 0; }
@@ -578,6 +594,11 @@
 .schedule-layout .panel-title > span { color: var(--muted); font-size: 14px; }
 .schedule-editor label { font-size: 13px; }
 .schedule-editor :is(input, select, textarea) { font-size: 14.5px; }
+.schedule-interval { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.schedule-weekdays { display: flex; gap: 6px; margin: 0; padding: 0; border: 0; }
+.schedule-weekdays legend { margin-bottom: 6px; font-size: 13px; }
+.schedule-weekdays button { flex: 1; max-width: 48px; min-width: 0; min-height: 40px; padding: 0; }
+.schedule-weekdays button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .schedule-note { padding: 0; background: transparent; font-size: 13px; }
 .schedule-list { gap: 0; margin-top: 8px; }
 .schedule-card { gap: 6px; padding: 16px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }

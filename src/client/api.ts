@@ -2,7 +2,7 @@ let csrfToken = "";
 let activeFederationNodeId: string | null = null;
 
 // 중앙(로컬) WAM에만 존재하는 인증·연결 관리·모바일·허브 전용 API는 원격 컴퓨터 선택 중에도 로컬로 보낸다.
-const LOCAL_ONLY_API_PATH = /^\/(?:auth|federation|mobile|admin|webhook|project-transfers|logs\/client)(?:\/|\?|$)/;
+const LOCAL_ONLY_API_PATH = /^\/(?:auth|federation|mobile|admin|webhook|project-transfers|quick-prompts|logs\/client)(?:\/|\?|$)/;
 
 // 현재 워크스페이스가 가리키는 연결 컴퓨터 ID를 바꾼다(null이면 이 컴퓨터).
 export function setActiveFederationNode(nodeId: string | null): void {

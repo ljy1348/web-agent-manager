@@ -2,10 +2,12 @@ import React, { useEffect, useMemo, useState } from "react";
 import { MessageSquarePlus, Play, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api } from "../../api";
 import type { Json } from "../../types";
-import { scheduleTimingLabel } from "../../lib/schedules";
+import { scheduleTimingLabel, WEEKDAY_LABELS } from "../../lib/schedules";
 import { enabledProviders } from "../../lib/providers";
 
 type ScheduleMode = "new_chat" | "existing_chat";
+type Repeat = "daily" | "weekly" | "interval" | "once";
+const DEFAULT_WEEKDAYS = [1, 2, 3, 4, 5];
 
 function browserTimezone(): string {
   try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; }
@@ -31,7 +33,11 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
   const [chatId, setChatId] = useState("");
   const [dailyTime, setDailyTime] = useState("09:00");
   const [timezone, setTimezone] = useState(browserTimezone);
-  // 비우면 매일 반복, 날짜를 넣으면 그날 한 번만 실행한다(#99).
+  // 매일, 고른 요일(#161), 일정 간격(#161), 지정한 날 한 번(#99) 가운데 하나로 실행한다.
+  const [repeat, setRepeat] = useState<Repeat>("daily");
+  const [weekdays, setWeekdays] = useState<number[]>(DEFAULT_WEEKDAYS);
+  const [intervalAmount, setIntervalAmount] = useState("6");
+  const [intervalUnit, setIntervalUnit] = useState("60");
   const [runDate, setRunDate] = useState("");
   const [prompt, setPrompt] = useState("");
   const [enabled, setEnabled] = useState(true);
@@ -69,6 +75,10 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
     setDailyTime("09:00");
     setTimezone(browserTimezone());
     setRunDate("");
+    setRepeat("daily");
+    setWeekdays(DEFAULT_WEEKDAYS);
+    setIntervalAmount("6");
+    setIntervalUnit("60");
     setPrompt("");
     setEnabled(true);
     setError("");
@@ -85,6 +95,12 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
     setDailyTime(schedule.daily_time || "09:00");
     setTimezone(schedule.timezone || browserTimezone());
     setRunDate(schedule.run_date || "");
+    const minutes = Number(schedule.interval_minutes) || 0;
+    const unit = [1440, 60, 1].find((size) => minutes && minutes % size === 0) ?? 60;
+    setRepeat(schedule.run_date ? "once" : minutes ? "interval" : schedule.weekdays ? "weekly" : "daily");
+    setWeekdays(schedule.weekdays ? String(schedule.weekdays).split(",").map(Number) : DEFAULT_WEEKDAYS);
+    setIntervalAmount(minutes ? String(minutes / unit) : "6");
+    setIntervalUnit(String(unit));
     setPrompt(schedule.prompt || "");
     setEnabled(schedule.enabled === 1 || schedule.enabled === true);
     setError("");
@@ -100,7 +116,9 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
         name, projectId, mode, provider: mode === "new_chat" ? provider : null,
         accountId: mode === "new_chat" && accountId ? Number(accountId) : null,
         chatId: mode === "existing_chat" && chatId ? Number(chatId) : null,
-        dailyTime, timezone, runDate: runDate || null, prompt, enabled,
+        dailyTime, timezone, runDate: repeat === "once" ? runDate : null,
+        weekdays: repeat === "weekly" ? weekdays : null,
+        intervalMinutes: repeat === "interval" ? Number(intervalAmount) * Number(intervalUnit) : null, prompt, enabled,
       };
       await api(editingId ? `/prompt-schedules/${editingId}` : "/prompt-schedules", {
         method: editingId ? "PUT" : "POST",
@@ -146,17 +164,25 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
             <label>공급자<select value={provider} onChange={(event) => { setProvider(event.target.value); setAccountId(""); }}>{enabledProviders(providers).map((item: Json) => <option key={item.id} value={item.id}>{item.label || item.displayLabel || item.id}</option>)}</select></label>
             <label>계정<select value={accountId} onChange={(event) => setAccountId(event.target.value)}><option value="">기본 계정</option>{providerAccounts.filter((account: Json) => !account.is_default).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}</select></label>
           </> : <label className="full">대상 채팅<select value={chatId} onChange={(event) => setChatId(event.target.value)} required><option value="">채팅 선택</option>{chats.map((item) => <option key={item.id} value={item.id}>#{item.id} {item.title}</option>)}</select></label>}
-          <label>실행 날짜(비우면 매일)<input type="date" value={runDate} onChange={(event) => setRunDate(event.target.value)} /></label>
-          <label>{runDate ? "실행 시각" : "매일 시각"}<input type="time" value={dailyTime} onChange={(event) => setDailyTime(event.target.value)} required /></label>
+          <label>반복<select value={repeat} onChange={(event) => setRepeat(event.target.value as Repeat)}><option value="daily">매일</option><option value="weekly">매주 요일 선택</option><option value="interval">일정 간격마다</option><option value="once">한 번만</option></select></label>
+          {repeat === "once" && <label>실행 날짜<input type="date" value={runDate} onChange={(event) => setRunDate(event.target.value)} required /></label>}
+          {repeat === "interval"
+            ? <div className="schedule-interval"><label>간격<input type="number" inputMode="numeric" min={1} value={intervalAmount} onChange={(event) => setIntervalAmount(event.target.value)} required /></label>
+              <label>단위<select value={intervalUnit} onChange={(event) => setIntervalUnit(event.target.value)}><option value="1">분</option><option value="60">시간</option><option value="1440">일</option></select></label></div>
+            : <label>{repeat === "daily" ? "매일 시각" : "실행 시각"}<input type="time" value={dailyTime} onChange={(event) => setDailyTime(event.target.value)} required /></label>}
+          {repeat === "weekly" && <fieldset className="schedule-weekdays full"><legend>요일</legend>{WEEKDAY_LABELS.map((label, day) => <button key={label} type="button" aria-label={`${label}요일`} aria-pressed={weekdays.includes(day)}
+            onClick={() => setWeekdays((current) => current.includes(day) ? current.filter((item) => item !== day) : [...current, day].sort())}>{label}</button>)}</fieldset>}
           <label>시간대<input value={timezone} onChange={(event) => setTimezone(event.target.value)} required /></label>
         </div>
         <label>입력할 문구<textarea value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="매일 이 프로젝트의 진행 상황을 확인하고 다음 학습 계획을 정리해줘." required maxLength={100000} /></label>
         <label className="check-row"><input type="checkbox" checked={enabled} onChange={(event) => setEnabled(event.target.checked)} /><span>저장 후 일정 활성화</span></label>
-        <p className="schedule-note">{runDate
+        <p className="schedule-note">{repeat === "interval"
+          ? "저장한 때부터 간격을 셉니다. 최소 15분입니다. 지정한 채팅이 아직 작업 중이면 끝난 뒤에 실행합니다."
+          : repeat === "once"
           ? "지정한 날짜·시각에 한 번만 실행하고 자동으로 꺼집니다. 서버가 그때 꺼져 있었다면 다시 켜진 뒤 한 번 실행합니다."
           : "WAM 서버가 켜져 있으면 지정 시간대의 시각에 실행됩니다. 서버가 그 시각에 꺼져 있었다면 같은 날 다시 켜졌을 때 한 번 실행합니다."}</p>
         {error && <div className="error">{error}</div>}
-        <div className="dialog-actions">{editingId && <button type="button" onClick={resetForm}><RotateCcw size={15} />새 일정</button>}<button className="primary" disabled={!!busy || !projectId}><Save size={15} />{busy === "save" ? "저장 중…" : editingId ? "수정 저장" : "일정 추가"}</button></div>
+        <div className="dialog-actions">{editingId && <button type="button" onClick={resetForm}><RotateCcw size={15} />새 일정</button>}<button className="primary" disabled={!!busy || !projectId || (repeat === "weekly" && !weekdays.length)}><Save size={15} />{busy === "save" ? "저장 중…" : editingId ? "수정 저장" : "일정 추가"}</button></div>
       </form>
     </section>
 

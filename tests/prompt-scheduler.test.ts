@@ -219,4 +219,66 @@ describe("지정 날짜 1회 실행(#99)", () => {
     expect(isScheduleDue({ daily_time: "10:30", run_date: null, last_run_date: "2026-09-17" }, stamp)).toBe(true);
     expect(isScheduleDue({ daily_time: "10:31", run_date: null, last_run_date: null }, stamp)).toBe(false);
   });
+
+  it("고른 요일에만 실행하고, 그날 한 번만 실행한다 (#161)", async () => {
+    // 2026-09-01은 화요일이다.
+    const fixture = createFixture("2026-09-01T00:00:00.000Z");
+    fixture.scheduler.create({ name: "주간", projectId: 1, mode: "new_chat", provider: "codex", prompt: "점검", dailyTime: "09:00", timezone: "UTC", weekdays: [3, 1, 3] }, 1);
+    expect(fixture.scheduler.list()[0]).toMatchObject({ weekdays: "1,3", interval_minutes: null });
+    fixture.setNow("2026-09-01T10:00:00.000Z"); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(0);
+    fixture.setNow("2026-09-02T10:00:00.000Z"); await fixture.scheduler.tick(); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(1);
+    fixture.setNow("2026-09-03T10:00:00.000Z"); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(1);
+    fixture.setNow("2026-09-07T10:00:00.000Z"); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(2);
+  });
+
+  it("요일은 서버가 아니라 예약 시간대의 날짜로 판단한다 (#161)", () => {
+    // UTC로는 화요일 밤이지만 서울은 수요일 아침이다.
+    const stamp = localScheduleStamp(new Date("2026-09-01T23:30:00.000Z"), "Asia/Seoul");
+    expect(isScheduleDue({ daily_time: "08:00", run_date: null, last_run_date: null, weekdays: "3" }, stamp)).toBe(true);
+    expect(isScheduleDue({ daily_time: "08:00", run_date: null, last_run_date: null, weekdays: "2" }, stamp)).toBe(false);
+  });
+
+  it("간격마다 실행하고, 꺼져 있던 동안 밀린 횟수는 한 번으로 합친다 (#161)", async () => {
+    const fixture = createFixture("2026-09-01T00:00:00.000Z");
+    const schedule = fixture.scheduler.create({ name: "간격", projectId: 1, mode: "new_chat", provider: "codex", prompt: "확인", dailyTime: "", timezone: "UTC", intervalMinutes: 120 }, 1);
+    await fixture.scheduler.tick();
+    fixture.setNow("2026-09-01T01:59:00.000Z"); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(0);
+    fixture.setNow("2026-09-01T02:00:00.000Z"); await fixture.scheduler.tick(); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(1);
+    fixture.setNow("2026-09-01T12:30:00.000Z"); await fixture.scheduler.tick(); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(2);
+    expect(fixture.scheduler.list()[0]).toMatchObject({ next_run_at: "2026-09-01T14:30:00.000Z", enabled: 1 });
+    // 멈췄다 다시 켜면 그때부터 간격을 새로 센다.
+    fixture.scheduler.setEnabled(Number(schedule.id), false, 1);
+    fixture.setNow("2026-09-02T00:00:00.000Z"); await fixture.scheduler.tick();
+    fixture.scheduler.setEnabled(Number(schedule.id), true, 1); await fixture.scheduler.tick();
+    expect(fixture.sent).toHaveLength(2);
+    expect(fixture.scheduler.list()[0]).toMatchObject({ next_run_at: "2026-09-02T02:00:00.000Z" });
+  });
+
+  it("지정 채팅이 작업 중이면 간격 예약을 쌓지 않고 끝난 뒤 한 번 보낸다 (#161)", async () => {
+    const fixture = createFixture("2026-09-01T00:00:00.000Z");
+    const chatId = addChat(fixture.database);
+    fixture.scheduler.create({ name: "간격", projectId: 1, mode: "existing_chat", chatId, prompt: "이어서", dailyTime: "", timezone: "UTC", intervalMinutes: 30 }, 1);
+    fixture.database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
+    for (const time of ["00:30", "01:00", "01:30"]) { fixture.setNow(`2026-09-01T${time}:00.000Z`); await fixture.scheduler.tick(); }
+    expect(fixture.sent).toHaveLength(0);
+    fixture.database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
+    await fixture.scheduler.tick(); await fixture.scheduler.tick();
+    expect(fixture.sent).toEqual([{ chatId, text: "이어서" }]);
+  });
+
+  it("잘못된 요일과 간격, 함께 쓴 조건을 거부한다 (#161)", () => {
+    const fixture = createFixture();
+    const base = { name: "예약", projectId: 1, mode: "new_chat" as const, provider: "codex" as const, prompt: "확인", dailyTime: "09:00", timezone: "UTC" };
+    expect(() => fixture.scheduler.create({ ...base, weekdays: [7] }, 1)).toThrow("요일");
+    for (const intervalMinutes of [14, 1.5, 10_081, Number.NaN]) expect(() => fixture.scheduler.create({ ...base, intervalMinutes }, 1)).toThrow("15분 이상");
+    expect(() => fixture.scheduler.create({ ...base, weekdays: [1], intervalMinutes: 60 }, 1)).toThrow("하나만");
+    expect(fixture.scheduler.list()).toHaveLength(0);
+  });
 });

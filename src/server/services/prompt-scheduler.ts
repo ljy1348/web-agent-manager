@@ -19,6 +19,10 @@ export interface PromptScheduleInput {
   timezone: string;
   // 지정하면 이 현지 날짜(YYYY-MM-DD)에 한 번만 실행한다(#99). 비우면 매일 반복한다.
   runDate?: string | null;
+  // 매주 실행할 요일(0=일요일). 비우면 매일이다(#161).
+  weekdays?: number[] | null;
+  // 지정하면 시각 대신 이 간격(분)마다 실행한다(#161).
+  intervalMinutes?: number | null;
   enabled?: boolean;
 }
 
@@ -34,6 +38,9 @@ interface PromptScheduleRow {
   daily_time: string;
   timezone: string;
   run_date: string | null;
+  weekdays: string | null;
+  interval_minutes: number | null;
+  next_run_at: string | null;
   enabled: number;
   last_run_date: string | null;
 }
@@ -49,6 +56,9 @@ interface ScheduleAccountRuntime {
 
 const log = createLogger("prompt-scheduler");
 const TICK_MS = 15_000;
+// 간격 예약이 사용량을 빠르게 쓰지 않도록 15분보다 짧게는 받지 않는다. 상한은 7일이다.
+const MIN_INTERVAL_MINUTES = 15;
+const MAX_INTERVAL_MINUTES = 7 * 24 * 60;
 
 function assertTimezone(timezone: string): string {
   const value = timezone.trim();
@@ -72,14 +82,33 @@ function assertRunDate(date: string): string {
   return value;
 }
 
+// 요일 목록을 검증해 중복 없이 정렬한다. 7일 모두 고르면 매일과 같으므로 비운다.
+function normalizeWeekdays(value: unknown): number[] | null {
+  if (value == null || (Array.isArray(value) && !value.length)) return null;
+  if (!Array.isArray(value) || value.some((day) => !Number.isInteger(day) || day < 0 || day > 6)) throw new Error("요일은 0(일요일)부터 6(토요일)까지여야 합니다.");
+  const days = [...new Set(value as number[])].sort();
+  return days.length === 7 ? null : days;
+}
+
+function normalizeInterval(value: unknown): number | null {
+  if (value == null) return null;
+  if (!Number.isInteger(value) || (value as number) < MIN_INTERVAL_MINUTES || (value as number) > MAX_INTERVAL_MINUTES) throw new Error("실행 간격은 15분 이상 7일 이하여야 합니다.");
+  return value as number;
+}
+
+// 현지 날짜(YYYY-MM-DD)가 고른 요일인지 본다. 고른 요일이 없으면 매일이다.
+function matchesWeekday(weekdays: string | null | undefined, date: string): boolean {
+  return !weekdays || weekdays.split(",").includes(String(new Date(`${date}T00:00:00Z`).getUTCDay()));
+}
+
 // 예약이 지금 실행할 때가 됐는지 본다. 1회 예약은 지정 날짜의 시각이 지났으면(서버가 그날 꺼져 있었다면
 // 이후 첫 확인 때라도) 한 번 실행하고, 매일 예약은 오늘 시각이 지났고 오늘 아직 안 돌았을 때만 실행한다.
-export function isScheduleDue(schedule: { daily_time: string; run_date: string | null; last_run_date: string | null }, stamp: { date: string; time: string }): boolean {
+export function isScheduleDue(schedule: { daily_time: string; run_date: string | null; last_run_date: string | null; weekdays?: string | null }, stamp: { date: string; time: string }): boolean {
   if (schedule.run_date) {
     if (schedule.last_run_date) return false;
     return stamp.date > schedule.run_date || (stamp.date === schedule.run_date && stamp.time >= schedule.daily_time);
   }
-  return stamp.time >= schedule.daily_time && schedule.last_run_date !== stamp.date;
+  return matchesWeekday(schedule.weekdays, stamp.date) && stamp.time >= schedule.daily_time && schedule.last_run_date !== stamp.date;
 }
 
 // 한 시각을 지정 시간대의 YYYY-MM-DD와 HH:MM으로 바꿔 일일 중복 방지와 실행 판정에 함께 쓴다.
@@ -142,15 +171,16 @@ export class PromptScheduler {
     const normalized = this.validate(input);
     const lastRunDate = this.initialLastRunDate(normalized.enabled, normalized.dailyTime, normalized.timezone, normalized.runDate);
     const result = this.database.prepare(`
-      INSERT INTO prompt_schedules(name, project_id, mode, provider, account_id, chat_id, prompt, daily_time, timezone, run_date, enabled, last_run_date, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO prompt_schedules(name, project_id, mode, provider, account_id, chat_id, prompt, daily_time, timezone, run_date, weekdays, interval_minutes, next_run_at, enabled, last_run_date, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       normalized.name, normalized.projectId, normalized.mode, normalized.provider, normalized.accountId,
       normalized.chatId, normalized.prompt, normalized.dailyTime, normalized.timezone, normalized.runDate,
+      normalized.weekdays?.join(",") ?? null, normalized.intervalMinutes, this.nextRunAt(normalized.enabled, normalized.intervalMinutes),
       normalized.enabled ? 1 : 0, lastRunDate, userId,
     );
     const id = Number(result.lastInsertRowid);
-    writeAudit(this.database, userId, "prompt_schedule.create", "prompt_schedule", id, { mode: normalized.mode, dailyTime: normalized.dailyTime, timezone: normalized.timezone, runDate: normalized.runDate });
+    writeAudit(this.database, userId, "prompt_schedule.create", "prompt_schedule", id, { mode: normalized.mode, dailyTime: normalized.dailyTime, timezone: normalized.timezone, runDate: normalized.runDate, weekdays: normalized.weekdays, intervalMinutes: normalized.intervalMinutes });
     return this.get(id);
   }
 
@@ -160,14 +190,15 @@ export class PromptScheduler {
     const lastRunDate = this.initialLastRunDate(normalized.enabled, normalized.dailyTime, normalized.timezone, normalized.runDate);
     this.database.prepare(`
       UPDATE prompt_schedules SET name = ?, project_id = ?, mode = ?, provider = ?, account_id = ?, chat_id = ?,
-        prompt = ?, daily_time = ?, timezone = ?, run_date = ?, enabled = ?, last_run_date = ?, last_status = NULL,
+        prompt = ?, daily_time = ?, timezone = ?, run_date = ?, weekdays = ?, interval_minutes = ?, next_run_at = ?, enabled = ?, last_run_date = ?, last_status = NULL,
         last_error = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ?
     `).run(
       normalized.name, normalized.projectId, normalized.mode, normalized.provider, normalized.accountId,
       normalized.chatId, normalized.prompt, normalized.dailyTime, normalized.timezone, normalized.runDate,
+      normalized.weekdays?.join(",") ?? null, normalized.intervalMinutes, this.nextRunAt(normalized.enabled, normalized.intervalMinutes),
       normalized.enabled ? 1 : 0, lastRunDate, id,
     );
-    writeAudit(this.database, userId, "prompt_schedule.update", "prompt_schedule", id, { mode: normalized.mode, dailyTime: normalized.dailyTime, timezone: normalized.timezone, runDate: normalized.runDate });
+    writeAudit(this.database, userId, "prompt_schedule.update", "prompt_schedule", id, { mode: normalized.mode, dailyTime: normalized.dailyTime, timezone: normalized.timezone, runDate: normalized.runDate, weekdays: normalized.weekdays, intervalMinutes: normalized.intervalMinutes });
     return this.get(id);
   }
 
@@ -184,11 +215,16 @@ export class PromptScheduler {
     return enabled && stamp.time >= dailyTime ? stamp.date : null;
   }
 
+  // 간격 예약의 다음 실행 시각. 저장하거나 다시 켠 때부터 간격을 센다. 간격 예약이 아니거나 꺼져 있으면 null이다.
+  private nextRunAt(enabled: boolean, intervalMinutes: number | null): string | null {
+    return enabled && intervalMinutes ? new Date(this.now().getTime() + intervalMinutes * 60_000).toISOString() : null;
+  }
+
   setEnabled(id: number, enabled: boolean, userId: number): Record<string, unknown> {
     const schedule = this.require(id);
     const lastRunDate = this.initialLastRunDate(enabled, schedule.daily_time, schedule.timezone, schedule.run_date);
-    this.database.prepare("UPDATE prompt_schedules SET enabled = ?, last_run_date = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-      .run(enabled ? 1 : 0, lastRunDate, id);
+    this.database.prepare("UPDATE prompt_schedules SET enabled = ?, last_run_date = ?, next_run_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      .run(enabled ? 1 : 0, lastRunDate, this.nextRunAt(enabled, schedule.interval_minutes), id);
     writeAudit(this.database, userId, enabled ? "prompt_schedule.enable" : "prompt_schedule.disable", "prompt_schedule", id);
     return this.get(id);
   }
@@ -222,6 +258,10 @@ export class PromptScheduler {
       const executions: Promise<void>[] = [];
       for (const schedule of schedules) {
         if (this.running.has(schedule.id)) continue;
+        if (schedule.interval_minutes) {
+          if (this.claimInterval(schedule)) executions.push(this.execute(schedule));
+          continue;
+        }
         let stamp: { date: string; time: string };
         try { stamp = localScheduleStamp(this.now(), schedule.timezone); } catch (error) {
           this.markError(schedule.id, error);
@@ -241,6 +281,21 @@ export class PromptScheduler {
     } finally {
       this.ticking = false;
     }
+  }
+
+  // 간격 예약의 이번 실행을 선점하고 다음 시각을 정한다. 꺼져 있던 동안 밀린 횟수는 한 번으로 합치고,
+  // 지정 채팅이 아직 작업 중이면 같은 요청이 쌓이지 않게 끝날 때까지 미룬다(#161).
+  private claimInterval(schedule: PromptScheduleRow): boolean {
+    const now = this.now().toISOString();
+    if (schedule.next_run_at && schedule.next_run_at > now) return false;
+    if (schedule.mode === "existing_chat" && schedule.chat_id) {
+      const chat = this.database.prepare("SELECT busy FROM chats WHERE id = ?").get(schedule.chat_id) as { busy: number } | undefined;
+      if (chat?.busy) return false;
+    }
+    return this.database.prepare(`
+      UPDATE prompt_schedules SET next_run_at = ?, last_run_at = CURRENT_TIMESTAMP, last_status = 'running', last_error = NULL, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND enabled = 1 AND next_run_at IS ?
+    `).run(this.nextRunAt(true, schedule.interval_minutes), schedule.id, schedule.next_run_at).changes > 0;
   }
 
   private async execute(schedule: PromptScheduleRow): Promise<void> {
@@ -288,7 +343,7 @@ export class PromptScheduler {
     return chat.id;
   }
 
-  private validate(input: PromptScheduleInput): Required<Omit<PromptScheduleInput, "provider" | "accountId" | "chatId" | "runDate">> & { provider: Provider | null; accountId: number | null; chatId: number | null; runDate: string | null } {
+  private validate(input: PromptScheduleInput): Required<Omit<PromptScheduleInput, "provider" | "accountId" | "chatId" | "runDate" | "weekdays" | "intervalMinutes">> & { provider: Provider | null; accountId: number | null; chatId: number | null; runDate: string | null; weekdays: number[] | null; intervalMinutes: number | null } {
     const name = input.name.trim();
     const prompt = input.prompt.trim();
     if (!name || name.length > 120) throw new Error("일정 이름은 1자 이상 120자 이하여야 합니다.");
@@ -311,6 +366,10 @@ export class PromptScheduler {
       const chat = this.database.prepare("SELECT id FROM chats WHERE id = ? AND project_id = ? AND delete_requested_at IS NULL").get(chatId, input.projectId);
       if (!chat) throw new Error("선택한 프로젝트의 기존 채팅이 필요합니다.");
     }
+    const runDate = input.runDate && input.runDate.trim() ? assertRunDate(input.runDate) : null;
+    const weekdays = normalizeWeekdays(input.weekdays);
+    const intervalMinutes = normalizeInterval(input.intervalMinutes);
+    if ([runDate, input.weekdays?.length, intervalMinutes].filter(Boolean).length > 1) throw new Error("날짜, 요일, 간격 가운데 하나만 지정할 수 있습니다.");
     return {
       name,
       projectId: input.projectId,
@@ -319,9 +378,11 @@ export class PromptScheduler {
       accountId,
       chatId,
       prompt,
-      dailyTime: assertDailyTime(input.dailyTime),
+      dailyTime: assertDailyTime(intervalMinutes ? input.dailyTime || "00:00" : input.dailyTime),
       timezone: assertTimezone(input.timezone),
-      runDate: input.runDate && input.runDate.trim() ? assertRunDate(input.runDate) : null,
+      runDate,
+      weekdays,
+      intervalMinutes,
       enabled: input.enabled !== false,
     };
   }
