@@ -6,6 +6,8 @@
 - 삭제·변경 취소·PR 머지·프로필 변경은 신뢰 네트워크, 인증된 앱 기기, 또는 MFA로 최근 본인 확인을 한 세션에서만 허용한다(`requireTrustedNetworkOrMfa`). 전체 백업·웹훅 설정·MFA 등록은 MFA로 확인해도 외부망에서 막는다(`requireTrustedNetwork`). 비밀번호만 아는 사람이 외부에서 자기 MFA를 등록해 제한을 풀지 못하게 하기 위해서다.
 - 연결된 컴퓨터로 중계하는 요청도 같은 기준을 따른다. 중앙이 원래 접속자를 기준으로 먼저 검사하고, 외부망 여부와 MFA 확인 여부를 `X-WAM-Client-Network`로 원격에 알린다. 원격은 연결 토큰으로 인증된 요청에서만 이 값을 읽으며, 권한을 낮추는 데만 쓴다.
 - 일반 파일 API는 외부망에서 `.git`, `.env*`, `.codex`, `.claude`, 지침 파일과 그 밖의 모든 점 경로를 차단하며, symlink를 해석한 실제 경로에도 같은 규칙을 적용한다. 로그인 응답과 매 파일 요청의 신뢰 네트워크 capability가 true인 내부망 접속에서는 이 제한을 적용하지 않고 민감 경로도 일반 파일과 동일하게 목록·미리보기·다운로드·업로드할 수 있다. 프로젝트 경계와 symlink 실제 경로 검증은 내부망에서도 그대로 적용한다.
+- 외부망이어도 MFA로 본인 확인한 세션의 읽기 요청에는 민감하지 않은 점 경로를 연다(#131). `.git`, `.env*`, 에이전트 설정, `.ssh` 같은 키 폴더, 이름에 credential·token·secret·history가 들어가거나 `rc`로 끝나는 숨김 파일은 계속 막는다. 업로드·편집·삭제에는 적용하지 않는다.
+- Claude 임시 폴더(`claude-<uid>/s/<번호>/scratchpad`)의 주인은 Claude Code가 대화 기록에 남긴 `environment` 항목으로만 확인한다. 모델이 쓴 글이나 도구 결과에 적힌 경로로는 권한을 주지 않는다.
 - 업로드는 파일당·요청 총량·파일 수·처리 시간·동시 요청·남은 디스크를 제한한다. 중단·제한 초과 시 스트림과 임시 파일을 정리하고, 기본 저장은 hard link 기반 no-replace로 기존 파일을 원자적으로 보존하며 명시한 `overwrite=true`에서만 교체한다.
 - `.web-agent-manager-uploads`는 일반 파일 API에서 접근하지 않고 프로젝트와 채팅 소유권을 확인하는 전용 첨부 API만 사용한다. 파일 목록은 symlink를 노출하지 않는다.
 - inline 이미지·영상·오디오·PDF 미리보기는 허용 확장자와 매직 바이트가 모두 맞는 경우에만 허용하고 `X-Content-Type-Options: nosniff`, `Cache-Control: private, no-store`를 보낸다. ZIP·EPUB은 ZIP 시그니처 확인 후 압축파일 안내만 표시하며 콘텐츠를 inline으로 전송하지 않는다. HTML은 스크립트·연결·폼·프레임을 막는 CSP와 무권한 sandbox iframe에서만 렌더링하며 Markdown raw HTML은 실행하지 않는다. 미리보기 헤더의 다운로드 버튼은 현재 채팅 작업공간의 원본 파일을 attachment로 내려받는다.

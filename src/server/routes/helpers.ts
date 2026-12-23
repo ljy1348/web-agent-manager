@@ -4,9 +4,13 @@ import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 
 const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md"]);
-interface FilePathAccess {
+// 외부망에서 MFA로 확인했어도 열지 않는 숨김 경로. 로그인 정보·키·명령 기록이 들어 있는 이름들이다(#131).
+const SECRET_HIDDEN_SEGMENT = /^\.(?:ssh|aws|azure|gcloud|gnupg|kube|docker|config|gemini|grok|terraform.*|my\.cnf|pgpass|htpasswd)$|rc(?:\.[a-z]+)?$|credential|history|token|secret|passw/;
+export interface FilePathAccess {
   // 내부망 요청 여부. 참이면 숨김 경로와 민감 경로 제한을 모두 적용하지 않는다.
   allowHidden?: boolean;
+  // 외부망이지만 MFA로 본인 확인한 읽기 요청. 숨김 폴더는 열되 민감 경로는 계속 막는다.
+  allowSafeHidden?: boolean;
 }
 
 // 임시 파일에 먼저 쓰고 rename으로 교체해 중간에 실패해도 원본이 반쯤 덮인 상태로 남지 않게 한다.
@@ -86,7 +90,9 @@ export function assertNonSensitiveRelativePath(relativePath: string, access: Fil
   })) {
     throw new Error("일반 파일 기능으로 접근할 수 없는 경로입니다.");
   }
-  if (segments.some((segment) => segment.startsWith("."))) {
+  const hidden = segments.filter((segment) => segment.startsWith("."));
+  if (access.allowSafeHidden && !hidden.some((segment) => SECRET_HIDDEN_SEGMENT.test(segment.toLowerCase()))) return;
+  if (hidden.length) {
     throw new Error("외부 네트워크에서는 숨김 경로에 접근할 수 없습니다.");
   }
 }

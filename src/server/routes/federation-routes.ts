@@ -4,6 +4,19 @@ import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } f
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
 import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { PushEventJournal } from "../services/push-event-journal";
+import { createLogger } from "../core/logger";
+
+const log = createLogger("federation");
+
+// 연결된 컴퓨터가 거부한 이유를 응답 본문에서 읽는다. 이유는 그 컴퓨터의 기록에만 남아 이 서버에서는 원인을 알 수 없었다(#131).
+function upstreamError(body: Uint8Array): string | undefined {
+  try {
+    const message = JSON.parse(Buffer.from(body).toString("utf8")).error;
+    return typeof message === "string" ? message.slice(0, 300) : undefined;
+  } catch {
+    return undefined;
+  }
+}
 
 export function createFederationRouter(database: AppDatabase, federation: FederationService, pushEvents?: PushEventJournal): Router {
   const router = Router();
@@ -76,6 +89,7 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     void pending
       .then((result) => {
         if (result.status >= 300 && result.status < 400) return response.status(502).json({ error: "원격 WAM이 예상치 못한 리다이렉트를 반환했습니다." });
+        if (result.status >= 400) log.warn("연결된 컴퓨터가 요청 거부", { method: request.method, path: suffix.split("?", 1)[0], status: result.status, error: upstreamError(result.body) });
         response.set("X-WAM-Federation-Upstream", "1");
         if (result.contentDisposition) response.set("Content-Disposition", result.contentDisposition);
         response.status(result.status).type(result.contentType).send(Buffer.from(result.body));

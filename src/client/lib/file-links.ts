@@ -12,16 +12,17 @@ const INLINE_CODE_FORBIDDEN = /[\r\n|;&$(){}=<>*?"'`]/;
 const NON_FILE_SCHEME = /^[a-z][a-z0-9+.-]*:/i;
 const WINDOWS_DRIVE_PATH = /^[a-zA-Z]:[\\/]/;
 const HASH_LINE_FRAGMENT = /#L(\d+)(?:-L?\d+)?$/i;
-const COLON_LINE_SUFFIX = /:(\d+)(?::\d+)?$/;
+// :42, :42:3, :42-50, :15,21처럼 AI가 쓰는 줄 표기. 여러 줄이면 첫 줄로 이동한다(#131).
+const COLON_LINE_SUFFIX = /:(\d+)(?:[-:,]\d+)*$/;
 // 파일명 중간 확장자에서 잘려 다른 파일로 링크되지 않도록(예: app.apk.sha256 → app.apk, app.js.map → app.js)
 // 영숫자·슬래시·추가 확장자(.xxx)가 이어지면 매치를 거부한다. 문장 마침표(app.ts. 다음)는 허용한다.
 const FILE_END_BOUNDARY = "(?![A-Za-z0-9_/-]|\\.[A-Za-z0-9])";
 const FILE_URL_TOKEN = new RegExp(
-  `file://(?:[^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|[A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
+  `file://(?:[^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|[A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
   "gi",
 );
 const RELATIVE_PATH_TOKEN = new RegExp(
-  `(?:\\./)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9가-힣._-]+\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}`,
+  `(?:\\./)?(?:[A-Za-z0-9._-]+/)+[A-Za-z0-9가-힣._-]+\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}`,
   "gi",
 );
 
@@ -145,6 +146,16 @@ export function projectFileFromInlineCode(codeText: string, projectPath?: string
   return { path: resolved, line: extractFileLine(trimmed) };
 }
 
+// 폴더 없이 이름만 적은 인라인 코드(`styles.css:42`)를 실제 파일이 있는지 확인할 후보로 돌려준다.
+// 이름만으로는 `console.log` 같은 코드와 구분할 수 없어, 서버가 파일을 찾았을 때만 링크로 만든다(#131).
+export function bareFileNameFromInlineCode(codeText: string): { name: string; line?: number } | null {
+  const trimmed = codeText.trim();
+  if (!trimmed || trimmed.length > 200 || /\s/.test(trimmed) || INLINE_CODE_FORBIDDEN.test(trimmed)) return null;
+  const name = cleanLinkedPath(trimmed);
+  if (!name || name.includes("/") || NON_FILE_SCHEME.test(name) || /^\.env/i.test(name) || !HAS_KNOWN_FILE_EXTENSION.test(name)) return null;
+  return { name, line: extractFileLine(trimmed) };
+}
+
 export interface PlainTextFileMatch {
   start: number;
   end: number;
@@ -199,7 +210,7 @@ export function findPlainTextProjectFiles(text: string, projectPath?: string, wo
   for (const root of roots) {
     const escapedRoot = escapeRegex(root).replaceAll("/", "[/\\\\]");
     const absPattern = new RegExp(
-      `(?:${escapedRoot}[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|${escapedRoot}[/\\\\][A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
+      `(?:${escapedRoot}[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}|${escapedRoot}[/\\\\][A-Za-z0-9._/@:%+-]*[A-Za-z0-9._%+-](?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})`,
       WINDOWS_DRIVE_PATH.test(root) ? "gi" : "g",
     );
     collect(absPattern, false);
@@ -256,13 +267,15 @@ const SENSITIVE_ARTIFACT_EXTENSIONS = /\.(?:key|pem|p12|pfx|jks|keystore)$/i;
 // 서버는 os.tmpdir() 화이트리스트로 최종 권한을 검증하고, 클라이언트는 POSIX·macOS·Windows·커스텀 TMPDIR
 // 아래의 claude-<uid>/<slug>/<sessionId>/scratchpad 경로를 일관되게 인식한다.
 const CLAUDE_SCRATCHPAD_PATH = /^(?:\/|[a-zA-Z]:\/).+\/claude-\d+\/([^/]+)\/([A-Za-z0-9_-]{8,128})\/scratchpad\/(.+)$/i;
+// 새 Claude Code의 임시 폴더. 경로에 세션 ID가 없어 어느 채팅 것인지는 서버에 확인해야 한다(#131).
+const CLAUDE_NUMBERED_SCRATCHPAD_PATH = /^(?:\/|[a-zA-Z]:\/).+\/claude-\d+\/s\/\d+\/scratchpad\/(.+)$/i;
 const ANTIGRAVITY_BRAIN_PATH = /^(?:\/|[a-zA-Z]:\/).+\/\.gemini\/antigravity(?:-cli)?\/brain\/([A-Za-z0-9_-]{8,128})\/(.+)$/i;
 const CLAUDE_SCRATCHPAD_TOKEN = new RegExp(
-  `(?:(?:(?:/|[a-zA-Z]:[/\\\\])[^\\s"'<>()\\[\\]{}|,;]*[/\\\\]claude-\\d+[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})|(?:(?:/|[a-zA-Z]:[/\\\\])[A-Za-z0-9._/@:%+\\\\-]*[/\\\\]claude-\\d+[/\\\\][A-Za-z0-9._/@:%+\\\\-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}))`,
+  `(?:(?:(?:/|[a-zA-Z]:[/\\\\])[^\\s"'<>()\\[\\]{}|,;]*[/\\\\]claude-\\d+[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})|(?:(?:/|[a-zA-Z]:[/\\\\])[A-Za-z0-9._/@:%+\\\\-]*[/\\\\]claude-\\d+[/\\\\][A-Za-z0-9._/@:%+\\\\-]*[A-Za-z0-9._%+-](?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}))`,
   "gi",
 );
 const ANTIGRAVITY_BRAIN_TOKEN = new RegExp(
-  `(?:(?:(?:/|[a-zA-Z]:[/\\\\])[^\\s"'<>()\\[\\]{}|,;]*\\.gemini[/\\\\]antigravity(?:-cli)?[/\\\\]brain[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})|(?:(?:/|[a-zA-Z]:[/\\\\])[A-Za-z0-9._/@:%+\\\\-]*\\.gemini[/\\\\]antigravity(?:-cli)?[/\\\\]brain[/\\\\][A-Za-z0-9._/@:%+\\\\-]*[A-Za-z0-9._%+-](?::\\d+(?::\\d+)?|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}))`,
+  `(?:(?:(?:/|[a-zA-Z]:[/\\\\])[^\\s"'<>()\\[\\]{}|,;]*\\.gemini[/\\\\]antigravity(?:-cli)?[/\\\\]brain[/\\\\][^\\s"'<>()\\[\\]{}|,;]*\\.${KNOWN_FILE_EXT_PATTERN}(?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY})|(?:(?:/|[a-zA-Z]:[/\\\\])[A-Za-z0-9._/@:%+\\\\-]*\\.gemini[/\\\\]antigravity(?:-cli)?[/\\\\]brain[/\\\\][A-Za-z0-9._/@:%+\\\\-]*[A-Za-z0-9._%+-](?::\\d+(?:[-:,]\\d+)*|#L\\d+(?:-L?\\d+)?)?${FILE_END_BOUNDARY}))`,
   "gi",
 );
 
@@ -292,6 +305,11 @@ function hasSafeArtifactSubpath(subpath: string): boolean {
   return !SENSITIVE_ARTIFACT_EXTENSIONS.test(segments[segments.length - 1]);
 }
 
+// 이 채팅의 산출물인지 서버에 확인한 뒤에만 링크로 만들어야 하는 경로인지 판정한다.
+export function needsArtifactCheck(artifactPath: string): boolean {
+  return CLAUDE_NUMBERED_SCRATCHPAD_PATH.test(artifactPath);
+}
+
 // 링크·경로가 현재 채팅의 허용된 외부 세션 산출물(Claude scratchpad·Antigravity brain)이면 절대 경로를 반환한다.
 export function sessionArtifactPathFromHref(href: string | undefined, context: SessionArtifactContext): string | null {
   if (!href || !context.providerSessionId || href.startsWith("#")) return null;
@@ -301,6 +319,8 @@ export function sessionArtifactPathFromHref(href: string | undefined, context: S
   if (linkedPath.split("/").includes("..")) return null;
 
   if (!context.provider || context.provider === "claude") {
+    const numberedMatch = linkedPath.match(CLAUDE_NUMBERED_SCRATCHPAD_PATH);
+    if (numberedMatch) return hasSafeArtifactSubpath(numberedMatch[1]) ? linkedPath : null;
     const claudeMatch = linkedPath.match(CLAUDE_SCRATCHPAD_PATH);
     if (claudeMatch) {
       const [, slug, sessionId, subpath] = claudeMatch;

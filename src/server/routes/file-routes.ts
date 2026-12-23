@@ -7,10 +7,11 @@ import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
-import { assertNonSensitiveRelativePath, chatWorkspacePath, resolveNonSensitiveProjectPath, resolveProjectPath, writeFileAtomic } from "./helpers";
+import { assertNonSensitiveRelativePath, chatWorkspacePath, resolveNonSensitiveProjectPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { resolveSessionArtifactPath } from "../services/session-artifacts";
+import { resolveFileReference } from "../services/file-reference";
 
 // 재귀 압축의 민감 경로 필터링을 보강할 때까지 ZIP 다운로드를 차단한다.
 const archiveDownloadEnabled = false;
@@ -40,6 +41,11 @@ function fileAccess(request: AuthenticatedRequest): { allowHidden: boolean } {
   return { allowHidden: request.trustedNetwork === true };
 }
 
+// 읽기 요청은 외부망이어도 MFA로 본인 확인했으면 민감하지 않은 숨김 폴더까지 허용한다(#131).
+function fileReadAccess(request: AuthenticatedRequest): FilePathAccess {
+  return { ...fileAccess(request), allowSafeHidden: request.mfa === "verified" };
+}
+
 // 채팅 첨부를 저장할 때 붙인 `시각_난수_` 접두어를 빼고 사용자가 올린 이름을 돌려준다(#259).
 function attachmentFilename(target: string): string {
   return path.basename(target).replace(/^\d{13}_[0-9a-f]{8}_(?=.)/, "");
@@ -52,7 +58,7 @@ function inlineDisposition(filename: string): string {
 }
 
 // 디렉터리 항목을 웹 파일 탐색기용 메타데이터로 변환한다.
-function listDirectory(root: string, relativePath: string, access: { allowHidden: boolean }): Array<Record<string, unknown>> {
+function listDirectory(root: string, relativePath: string, access: FilePathAccess): Array<Record<string, unknown>> {
   const directory = resolveNonSensitiveProjectPath(root, relativePath, true, access);
   if (!fs.statSync(directory).isDirectory()) throw new Error("디렉터리가 아닙니다.");
   return fs.readdirSync(directory, { withFileTypes: true })
@@ -75,6 +81,7 @@ function listDirectory(root: string, relativePath: string, access: { allowHidden
 
 // 이름 검색이 무의미하게 오래 걸리지 않도록 재귀 탐색에서 건너뛸 무거운 디렉터리(민감 경로가 아니라 크기 때문).
 const SEARCH_SKIP_DIRS = new Set(["node_modules", "dist", "build", ".next", "target", "vendor", "__pycache__", ".venv", "venv", "coverage"]);
+const FILE_REFERENCE_BATCH_LIMIT = 20;
 const FILE_SEARCH_RESULT_LIMIT = 40;
 const FILE_SEARCH_MAX_SCANNED = 20000;
 
@@ -86,7 +93,7 @@ interface FileSearchMatch {
 // 채팅 입력창의 "@파일" 자동완성을 위해 프로젝트 트리를 이름 부분일치로 얕게 탐색한다. 폴더도
 // 이름이 일치하면 결과에 포함하되(선택하면 파일 탭에서 그 폴더를 바로 열 수 있게) 계속 재귀는 한다.
 // listDirectory와 동일한 민감 경로 정책을 항목마다 적용하고, 결과·스캔 수 상한으로 큰 트리에서도 응답이 늦어지지 않게 한다.
-function searchFiles(root: string, query: string, access: { allowHidden: boolean }): FileSearchMatch[] {
+function searchFiles(root: string, query: string, access: FilePathAccess): FileSearchMatch[] {
   const needle = query.trim().toLowerCase();
   const matches: FileSearchMatch[] = [];
   let scanned = 0;
@@ -215,7 +222,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const root = rootFor(request, Number(request.params.id));
       const relativePath = typeof request.query.path === "string" ? request.query.path : "";
-      response.json({ path: relativePath, entries: listDirectory(root, relativePath, fileAccess(request)), hiddenFilesVisible: request.trustedNetwork === true });
+      response.json({ path: relativePath, entries: listDirectory(root, relativePath, fileReadAccess(request)), hiddenFilesVisible: request.trustedNetwork === true });
     } catch (error) {
       next(error);
     }
@@ -225,10 +232,32 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const root = rootFor(request, Number(request.params.id));
       const query = typeof request.query.q === "string" ? request.query.q : "";
-      response.json({ query, matches: searchFiles(root, query, fileAccess(request)) });
+      response.json({ query, matches: searchFiles(root, query, fileReadAccess(request)) });
     } catch (error) {
       next(error);
     }
+  });
+  // AI가 답변에 쓴 파일 표기들이 실제로 가리키는 파일을 찾는다(#131). 이름만 알려 주므로 검색과 같은 권한으로 연다.
+  router.get("/projects/:id/files/resolve", (request: AuthenticatedRequest, response, next) => {
+    void (async () => {
+      const projectId = Number(request.params.id);
+      const root = rootFor(request, projectId);
+      const access = fileReadAccess(request);
+      const references = [request.query.ref ?? []].flat().filter((item): item is string => typeof item === "string" && item.length > 0 && item.length <= 500).slice(0, FILE_REFERENCE_BATCH_LIMIT);
+      const results = await Promise.all(references.map(async (reference) => {
+        if (!path.isAbsolute(reference) && !/^[a-zA-Z]:[\\/]/.test(reference)) return { ref: reference, matches: await resolveFileReference(root, reference, access) };
+        // 절대 경로는 이 채팅이 만든 임시 산출물인지만 답한다. 다른 위치의 파일이 있는지는 알려 주지 않는다.
+        let artifact = false;
+        try {
+          resolveSessionArtifactPath(database, workspaces, projectId, Number(request.query.chatId) || 0, reference);
+          artifact = true;
+        } catch {
+          // 이 채팅의 산출물이 아니면 링크로 만들지 않는다.
+        }
+        return { ref: reference, matches: [], artifact };
+      }));
+      response.json({ results });
+    })().catch(next);
   });
   router.post("/projects/:id/files/upload", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     const projectId = Number(request.params.id);
@@ -273,7 +302,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "");
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileAccess(request));
+      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
       if (!fs.statSync(target).isFile()) throw new Error("다운로드 대상이 파일이 아닙니다.");
       writeAudit(database, request.authUser!.id, "file.download", "project", projectId, { path: relativePath, size: fs.statSync(target).size });
       // res.download()은 항상 Content-Disposition: attachment를 보내 브라우저가 무조건 저장 창을
@@ -346,7 +375,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = wildcardPath(request.params.filePath);
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileAccess(request));
+      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
       if (!fs.statSync(target).isFile()) throw new Error("미리보기 대상이 파일이 아닙니다.");
       const kind = previewKind(target);
       if (!kind || kind === "archive") throw new Error("미리보기 콘텐츠를 제공하지 않는 파일 형식입니다.");
@@ -373,7 +402,13 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "");
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileAccess(request));
+      let target: string;
+      try {
+        target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("파일이 없습니다. 지워졌거나 옮겨졌을 수 있습니다.");
+        throw error;
+      }
       const stat = fs.statSync(target);
       if (!stat.isFile()) throw new Error("미리보기 대상이 파일이 아닙니다.");
       const kind = previewKind(target);

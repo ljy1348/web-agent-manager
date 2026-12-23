@@ -202,6 +202,10 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .repository-project-name strong, .repository-project-name span { overflow-wrap: anywhere; }
 .repository-project-name span { color: var(--muted); font-size: 12px; }
 .repository-project-dialog .dialog-actions .primary { display: inline-flex; align-items: center; gap: 6px; }
+/* 이름이 같은 파일 중에서 고르는 목록(#131). */
+.file-choice-list { display: grid; padding: 8px; }
+.file-choice-list button { min-height: 44px; border: 0; background: none; text-align: left; white-space: normal; overflow-wrap: anywhere; }
+.file-choice-list button:hover { background: var(--accent-soft); }
 .cli-auth-layout { display: grid; grid-template-columns: 190px minmax(0, 1fr); min-height: 520px; }
 .cli-auth-providers { display: flex; flex-direction: column; gap: 5px; padding: 12px; border-right: 1px solid var(--border); background: #f6f8f6; }
 .cli-auth-providers > span { display: inline-flex; align-items: center; gap: 6px; padding: 10px; color: var(--muted); font-size: 12px; }
