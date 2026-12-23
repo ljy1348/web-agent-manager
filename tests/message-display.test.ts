@@ -171,4 +171,12 @@ describe("뒤로 가 있던 동안 한 페이지보다 많이 쌓인 기록 (#12
     const settled = reconcileOptimisticMessages(waiting, [row(8), row(11, "user", "ㅇㅇ")]);
     expect(settled.map((item) => item.id)).toEqual(["m7", "m8", "m11", "optimistic:2"]);
   });
+
+  it("같은 문구를 두 번 보냈고 하나만 기록됐으면 나머지 하나는 남긴다", () => {
+    const waiting = replaceWithLatestMessages([row(1), bubble(9, "계속"), bubble(10, "계속")], [row(8), row(9, "user", "계속")]);
+    expect(waiting.map((item) => item.id)).toEqual(["m8", "m9", "optimistic:10"]);
+    const both = replaceWithLatestMessages([row(1), bubble(9, "계속"), bubble(10, "계속")], [row(8), row(9, "user", "계속"), row(10, "user", "계속")]);
+    expect(both.map((item) => item.id)).toEqual(["m8", "m9", "m10"]);
+    expect(reconcileOptimisticMessages(waiting, [row(9, "user", "계속"), row(10, "user", "계속")]).map((item) => item.id)).toEqual(["m8", "m9", "m10"]);
+  });
 });

@@ -99,14 +99,16 @@ export function hasMessageGap(current: Array<Record<string, any>>, incoming: Arr
 export function replaceWithLatestMessages(current: Array<Record<string, any>>, incoming: Array<Record<string, any>>): Array<Record<string, any>> {
   const oldest = Date.parse(String(incoming[0]?.createdAt ?? ""));
   let next = mergeMessages(incoming);
-  for (const item of current) {
-    if (!item.optimistic) continue;
+  // 같은 문구를 연달아 보냈을 때 기록 하나로 말풍선 여러 개를 지우지 않도록, 보낸 순서대로 하나씩 짝짓는다.
+  const unmatched = next.filter((message) => message.role === "user" && !message.optimistic);
+  for (const item of mergeMessages(current.filter((message) => message.optimistic))) {
     const sentAt = Date.parse(String(item.createdAt ?? ""));
     if (item.deliveryState !== "delivery_unknown" && sentAt < oldest) continue;
     const normalized = normalizePromptForMatch(item.content);
-    const recorded = incoming.some((message) => message.role === "user" && normalizePromptForMatch(message.content) === normalized
+    const recordedIndex = unmatched.findIndex((message) => normalizePromptForMatch(message.content) === normalized
       && Date.parse(String(message.createdAt ?? "")) >= sentAt - DISPATCH_RECORDED_SKEW_MS);
-    if (!recorded) next = [...next, { ...item, requiredRecordedCount: nextOptimisticTargetCount(next, item.content) }];
+    if (recordedIndex >= 0) unmatched.splice(recordedIndex, 1);
+    else next = [...next, { ...item, requiredRecordedCount: nextOptimisticTargetCount(next, item.content) }];
   }
   return next;
 }
