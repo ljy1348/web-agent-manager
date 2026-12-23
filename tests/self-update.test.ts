@@ -40,7 +40,7 @@ async function makeZip(files: Record<string, string>): Promise<Buffer> {
   return fs.readFileSync(file);
 }
 
-interface World { released: string[]; advisories: unknown[]; zip: Buffer; sum?: string; offline?: boolean }
+interface World { released: string[]; advisories: unknown[]; zip: Buffer; sum?: string; offline?: boolean; noPolicy?: boolean }
 
 // GitHub 응답을 흉내 내는 업데이트 서비스를 만든다.
 function createService(world: World, change: Partial<SelfUpdateDependencies> = {}) {
@@ -50,6 +50,7 @@ function createService(world: World, change: Partial<SelfUpdateDependencies> = {
   const fetcher = (async (input: string) => {
     if (world.offline) throw new Error("인터넷 연결 없음");
     if (input.includes("api.github.com")) return Response.json(world.released.map((version) => ({ tag_name: `v${version}`, draft: false, prerelease: false, assets: [{ name: "SHA256SUMS" }] })));
+    if (input.endsWith("update-policy.json") && world.noPolicy) return new Response("", { status: 404 });
     if (input.endsWith("update-policy.json")) return Response.json({ schema: 1, advisories: world.advisories });
     const name = `web-agent-manager-v${/download\/v([\d.]+)\//.exec(input)![1]}-${releaseTarget()}.zip`;
     if (input.endsWith("SHA256SUMS")) return new Response(`${world.sum ?? createHash("sha256").update(world.zip).digest("hex")}  ${name}\n`);
@@ -177,6 +178,18 @@ describe("업데이트 확인과 설치 준비", () => {
     const fresh = createService(world).service;
     await fresh.check();
     expect(fresh.status().required).toBe(false);
+  });
+
+  it("정책 파일이 없으면 새 버전만 알리고, 이미 확인한 필수 업데이트는 지우지 않는다 (#147)", async () => {
+    const world: World = { released: ["0.9.1"], advisories: [FIXED_091], zip: Buffer.alloc(0), noPolicy: true };
+    const { service } = createService(world);
+    await service.check();
+    expect(service.status()).toMatchObject({ required: false, checkError: null, choices: [{ kind: "patch", version: "0.9.1" }] });
+    world.noPolicy = false;
+    await service.check();
+    world.noPolicy = true;
+    await service.check();
+    expect(service.status()).toMatchObject({ required: true, checkError: null });
   });
 
   it("필수일 때 업데이트 API만 남기고 막으며, 확인을 끄면 막지 않는다", async () => {

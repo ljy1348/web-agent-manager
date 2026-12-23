@@ -160,13 +160,13 @@ export class SelfUpdateService {
 
   private async fetchLatest(): Promise<void> {
     try {
-      const [releases, policy] = await Promise.all([this.fetchJson(RELEASES_URL), this.fetchJson(POLICY_URL)]);
+      const [releases, policy] = await Promise.all([this.fetchJson(RELEASES_URL), this.fetchPolicy()]);
       if (!Array.isArray(releases)) throw new Error("릴리스 목록 형식을 알 수 없습니다.");
       const released = releases
         // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다.
         .filter((item) => item?.draft === false && item?.prerelease === false && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === "SHA256SUMS"))
         .map((item) => String(item.tag_name)).filter((tag) => parseVersion(tag));
-      this.saveState({ released, policy: parseUpdatePolicy(policy), checkedAt: new Date().toISOString() });
+      this.saveState({ released, policy, checkedAt: new Date().toISOString() });
       this.checkError = null;
       // 내려받기 같은 일시적인 실패는 다음 확인 뒤 다시 시도할 수 있게 한다.
       this.installError = null;
@@ -177,8 +177,22 @@ export class SelfUpdateService {
     }
   }
 
+  // 정책 파일이 아직 없으면(404) 전에 확인한 정책을 그대로 쓴다. 처음이면 필수 업데이트가 없는 상태다(#147).
+  private async fetchPolicy(): Promise<UpdatePolicy> {
+    const response = await this.request(POLICY_URL);
+    if (response.status === 404) return this.state.policy;
+    return parseUpdatePolicy(await this.readJson(response));
+  }
+
   private async fetchJson(url: string): Promise<any> {
-    const response = await this.fetcher(url, { headers: { "user-agent": "web-agent-manager" }, signal: AbortSignal.timeout(20_000) });
+    return this.readJson(await this.request(url));
+  }
+
+  private request(url: string): Promise<Response> {
+    return this.fetcher(url, { headers: { "user-agent": "web-agent-manager" }, signal: AbortSignal.timeout(20_000) });
+  }
+
+  private async readJson(response: Response): Promise<any> {
     if (!response.ok) throw new Error(`업데이트 정보를 읽지 못했습니다(HTTP ${response.status}).`);
     return response.json();
   }
