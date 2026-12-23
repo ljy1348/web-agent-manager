@@ -138,6 +138,21 @@ describe("세션 백업/삭제/복원", () => {
     expect(restoredSession?.messages.map((message) => message.content)).toContain("코덱스 백업 테스트");
   });
 
+  it("이름을 바꾼 계정의 삭제된 채팅 기록은 백업에 적힌 예전 이름으로 되돌아가지 않는다 (#134)", () => {
+    const { database, projectPath, historyRoot, service, projectId } = prepareService("codex");
+    const account = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex' AND is_default = 1").get() as { id: number };
+    database.prepare("UPDATE agent_accounts SET label = '예전 이름' WHERE id = ?").run(account.id);
+    const chatId = insertChat(database, projectId, "codex", writeCodexHistory(historyRoot, projectPath), "codex-session-1");
+    database.prepare("UPDATE chats SET account_id = ? WHERE id = ?").run(account.id, chatId);
+    service.backupChat(chatId, 1);
+    service.deleteChat(chatId, 1);
+    const labels = () => database.prepare("SELECT DISTINCT account_label FROM token_usage_events").all();
+    expect(labels()).toEqual([{ account_label: "예전 이름" }]);
+    database.prepare("UPDATE agent_accounts SET label = '새 이름' WHERE id = ?").run(account.id);
+    expect(service.backfillTokenUsage()).toBe(1);
+    expect(labels()).toEqual([{ account_label: "새 이름" }]);
+  });
+
   it("프로젝트 없는 채팅은 복원한 뒤에도 전용 폴더에서 이어진다 (#104)", () => {
     const { database, projectPath, historyRoot, service, projectId } = prepareService("claude");
     const workspace = path.join(projectPath, "2026-12-22", "chat-1-abc");

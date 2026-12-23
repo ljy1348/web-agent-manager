@@ -460,11 +460,13 @@ export class SessionBackupService {
           .get(metadata.provider, metadata.providerSessionId) as { id: number } | undefined;
         const currentSnapshot = currentChat ? tokenUsageSnapshotForChat(this.database, currentChat.id) : null;
         const project = this.database.prepare("SELECT id, name FROM projects WHERE path = ?").get(metadata.projectPath) as { id: number; name: string } | undefined;
-        const account = this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ? AND is_default = 1")
-          .get(metadata.provider) as { id: number; label: string } | undefined;
+        // 백업 뒤에 계정 이름이 바뀌었을 수 있어, 계정이 남아 있으면 지금 이름을 쓴다(#134).
+        const account = (metadata.accountId
+          ? this.database.prepare("SELECT id, label FROM agent_accounts WHERE id = ?").get(metadata.accountId)
+          : this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ? AND is_default = 1").get(metadata.provider)) as { id: number; label: string } | undefined;
         const snapshot: TokenUsageSnapshot = currentSnapshot ?? {
           accountId: metadata.accountId ?? account?.id ?? null,
-          accountLabel: metadata.accountLabel ?? account?.label ?? null,
+          accountLabel: account?.label ?? metadata.accountLabel ?? null,
           projectId: metadata.projectId ?? project?.id ?? null,
           projectName: metadata.projectName ?? project?.name ?? path.basename(metadata.projectPath),
           projectPath: metadata.projectPath,
