@@ -19,7 +19,7 @@ import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
 import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
-import { parseResetTime } from "./rate-limit-resume";
+import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
 import { promptCharacterCount } from "../../shared/chat-prompt";
@@ -59,6 +59,8 @@ interface ManagedTerminal {
 const TERMINAL_SCROLL_MAX_LINES = 200;
 const TERMINAL_STATE_SCAN_THROTTLE_MS = 500;
 const TERMINAL_STATE_IDLE_POLL_MS = 5_000;
+// 기록 보기를 끝낸 뒤 tmux가 현재 화면을 다시 그려 서버 화면에 반영될 때까지 기다리는 시간.
+const COPY_MODE_REDRAW_MS = 200;
 // 자동 승인 키 전송 뒤에도 동일한 실행 권한 프롬프트가 화면에 남아 있으면(직전과 같은 명령이 연속
 // 등장해 !hint 프레임을 놓쳤거나 TUI 전환 중 키가 씹힌 경우) 이 시간 뒤 제한 횟수 안에서 재시도한다.
 const AUTO_APPROVE_STALE_RETRY_MS = 3_000;
@@ -237,6 +239,7 @@ export class SessionManager {
       (chatId, _user, rows) => rows === undefined ? this.refreshTerminal(chatId) : this.resizeTerminal(chatId, rows),
       (chatId, lines) => this.scrollTerminal(chatId, lines),
       (chatId, rows) => this.resizeTerminal(chatId, rows),
+      (chatId) => this.releaseTerminalView(chatId),
     );
   }
 
@@ -767,6 +770,11 @@ export class SessionManager {
     // 명령이 작업을 시작했다면 낯선 화면이 그 작업의 질문일 수 있고 Escape가 작업을 중단시키므로 닫지 않는다.
     if (existingTerminal && this.slashCommands.get(chatId)?.worked === false) await this.closeSlashPanel(chatId, adapter, existingTerminal);
     this.slashCommands.delete(chatId);
+    // 기록 보기 중이면 화면이 과거 내용이라 입력 가능 여부를 잘못 판단한다. 먼저 현재 화면으로 돌린다(#172).
+    if (existingTerminal?.copyMode) {
+      this.leaveCopyMode(existingTerminal);
+      await new Promise((resolve) => setTimeout(resolve, COPY_MODE_REDRAW_MS));
+    }
     const currentSnapshot = alreadyRunning ? this.captureSnapshot(chatId) : "";
     // 이미 오류로 남은 채팅에서 또 idle 프롬프트를 기다리면, 매 전송이 15초를 기다렸다 실패하고 다시
     // 오류로 덮어써 사용자가 스스로 복구할 방법이 없는 교착이 된다. 실행 중인 터미널이 있으면 터미널에
@@ -1202,6 +1210,12 @@ export class SessionManager {
     terminal.copyMode = scrollTmuxHistory(terminal.tmuxName, amount);
   }
 
+  // 터미널 화면을 보는 사람이 없어지면 기록 보기를 끝낸다. 그대로 두면 한도·승인·작업중 판정이 멈춘다(#172).
+  private releaseTerminalView(chatId: number): void {
+    const terminal = this.terminals.get(chatId);
+    if (terminal) this.leaveCopyMode(terminal);
+  }
+
   // 데스크톱 패널 높이에 맞춰 PTY·tmux·서버 화면의 세로 행 수를 함께 바꾼다.
   resizeTerminal(chatId: number, rows: number): void {
     const terminal = this.terminals.get(chatId);
@@ -1429,6 +1443,8 @@ export class SessionManager {
       } catch (error) {
         terminalLog.warn("tmux 창 크기를 서버 터미널에 맞추지 못했습니다", { chatId: chat.id, error: error instanceof Error ? error.message : String(error) });
       }
+      // 이전 서버에서 위로 스크롤해 둔 상태가 남아 있으면 과거 화면을 현재로 읽고 보낸 글도 먹힌다(#172).
+      exitTmuxCopyMode(chat.tmux_name);
     }
     const child = direct ?? pty.spawn("tmux", ["attach-session", "-t", exactTmuxTarget(chat.tmux_name)], {
       name: "xterm-256color",
@@ -1715,7 +1731,7 @@ export class SessionManager {
   // session_limit_notice 둘 다 여기서 공통으로 처리한다. "한도에 걸렸다" 자체는 사람이 알아야 하는
   // 이벤트라(rate_limit_options는 승인 카드가 notify=false로 안 뜨므로 더더욱) 여기서 별도로 알린다.
   private registerRateLimitWait(chat: ChatWithProject, summary: string): void {
-    const resumeAfter = parseResetTime(summary, new Date())?.toISOString() ?? null;
+    const resumeAfter = parseLimitResetTime(summary, new Date())?.toISOString() ?? null;
     this.database.prepare(`
       INSERT INTO rate_limit_waits(chat_id, provider, resume_after, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
       ON CONFLICT(chat_id) DO UPDATE SET provider = excluded.provider, resume_after = excluded.resume_after, created_at = CURRENT_TIMESTAMP

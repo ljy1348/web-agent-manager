@@ -296,12 +296,18 @@ export function TerminalPanel({ chat, socket }: { chat: Json | null; socket: Web
       terminalRows.current = rows;
       return rows;
     };
-    return subscribeTerminalWhenReady({
+    const chatId = chat.id;
+    const stop = subscribeTerminalWhenReady({
       socket,
-      chatId: chat.id,
+      chatId,
       resolveRows,
       onReady: () => { terminal.current?.clear(); },
     });
+    // 화면을 떠났음을 알려 위로 스크롤해 둔 상태가 서버에 남지 않게 한다(#172).
+    return () => {
+      stop();
+      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "unsubscribe_terminal", chatId }));
+    };
   }, [chat?.id, socket]);
 
   return <div className="terminal-console">

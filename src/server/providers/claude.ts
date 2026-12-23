@@ -170,10 +170,12 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   const hasToolUse = type === "assistant" && hasToolUseBlock(rawContent);
   const isToolCallStep = type === "assistant" && (stopReason === "tool_use" || hasToolUse);
   const isTurnEndStep = type === "assistant" && stopReason === "end_turn" && !hasToolUse && !isProgressUpdate;
+  // 한도·API 오류로 끝난 턴은 CLI가 end_turn 없이 오류 안내만 남긴다. 완료는 아니지만 작업도 멈췄다(#172).
+  const isTurnErrorStep = type === "assistant" && record.isApiErrorMessage === true && !hasToolUse;
   return {
     id: String(record.uuid ?? record.messageId ?? message.id ?? fallbackId(line)),
     role,
-    kind: isToolResult ? "tool_result" : isTaskNotif ? "task_notification" : isLocalCmd ? "local_command" : isCompactSummary ? "compact_summary" : metaKind ? metaKind : isProgressUpdate ? "progress_update" : isToolCallStep ? "tool_call" : isTurnEndStep ? "turn_end" : String(record.subtype ?? "text"),
+    kind: isToolResult ? "tool_result" : isTaskNotif ? "task_notification" : isLocalCmd ? "local_command" : isCompactSummary ? "compact_summary" : metaKind ? metaKind : isProgressUpdate ? "progress_update" : isTurnErrorStep ? "turn_error" : isToolCallStep ? "tool_call" : isTurnEndStep ? "turn_end" : String(record.subtype ?? "text"),
     content,
     createdAt: String(record.timestamp ?? new Date().toISOString()),
     // 분리 기록된 진행 블록은 같은 API 응답의 본문·도구 레코드와 usage를 공유하므로 중복 집계하지 않는다.
@@ -526,7 +528,10 @@ function hasLivePromptOnlyAfter(lines: string[], anchorIndex: number): boolean {
 // 세션 리밋 배너 뒤에 새 대화 없이 Claude의 유휴 프롬프트와 상태줄만 남았는지 판정한다.
 function hasOnlyIdleChromeAfter(lines: string[], anchorIndex: number): boolean {
   let sawPrompt = false;
-  for (const line of lines.slice(anchorIndex + 1)) {
+  // 배너가 여러 줄이면(예: "You have a limit reset to use by …") 이어지는 줄은 다섯 칸 들여쓰기로 붙는다.
+  let start = anchorIndex + 1;
+  while (/^ {5}\S/.test(lines[start] ?? "")) start += 1;
+  for (const line of lines.slice(start)) {
     const trimmed = line.trim();
     if (!trimmed) continue;
     if (isClaudePromptLine(line)) {
@@ -991,7 +996,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     const markBusy = context.newMessages.some((message) => message.role === "user" && message.kind !== "tool_result")
       || context.newMessages.some((message) => message.role === "assistant" && (message.kind === "tool_call" || message.kind === "progress_update"));
     const notifyCompletion = context.newMessages.some((message) => message.role === "assistant" && message.kind === "turn_end");
-    const lastTurnEnded = context.last?.role === "assistant" && context.last.kind === "turn_end";
+    const lastTurnEnded = context.last?.role === "assistant" && ["turn_end", "turn_error"].includes(context.last.kind);
     return { markBusy, clearBusy: notifyCompletion || lastTurnEnded || context.isTurnEnd, notifyCompletion };
   }
 
@@ -1165,7 +1170,7 @@ export class ClaudeAdapter implements ProviderAdapter {
     // 기록 중간의 예전 배너도 현재 pane에 다시 그려질 수 있으므로, 배너 뒤에는 유휴 프롬프트·상태줄만
     // 있어야 한다. 사용자 입력·도구 결과·후속 답변이 하나라도 이어졌으면 이미 해소된 배너다. 문구도
     // 실제 배너처럼 줄 맨 앞(공백 제외)이 "⎿"로 시작하는 경우만 받아 코드·문서 출력 오탐을 막는다.
-    const sessionLimitIndex = lastMatchIndex(lines, /^\s*⎿\s+You(?:'|’)ve hit your session limit\b/i);
+    const sessionLimitIndex = lastMatchIndex(lines, /^\s*⎿\s+You(?:'|’)ve hit your (?:[\w-]+ ){0,3}limit\b/i);
     if (sessionLimitIndex >= 0 && hasOnlyIdleChromeAfter(lines, sessionLimitIndex)) {
       return { requestType: "session_limit_notice", summary: lines[sessionLimitIndex].trim() };
     }

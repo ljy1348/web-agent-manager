@@ -466,6 +466,33 @@ describe("Claude 세션 기록 파싱", () => {
     expect(hint?.requestType).toBe("session_limit_notice");
   });
 
+  it("주간 한도 배너와 이어지는 안내 줄도 유휴 화면에서 감지한다(#172)", () => {
+    const banner = ["  ⎿  You've hit your weekly limit · resets Dec 26, 1am (Asia/Seoul)", "     You have a limit reset to use by Dec 24: clau.de/reset"];
+    const idle = ["────────", "❯ ", "────────", "⏵⏵ auto mode on (shift+tab to cycle)"];
+    const adapter = new ClaudeAdapter("", {});
+    expect(adapter.detectApproval([...banner, ...idle].join("\n"))?.requestType).toBe("session_limit_notice");
+    expect(adapter.detectApproval([...banner, "● 이어서 작업했습니다.", ...idle].join("\n"))).toBeNull();
+  });
+
+  it("한도 오류로 끝난 턴은 완료로 알리지 않고 작업중 표시만 끈다(#172)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-claude-limit-"));
+    const file = path.join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
+    const base = { sessionId: "11111111-1111-4111-8111-111111111111", cwd: "/tmp/p" };
+    const record = (uuid: string, type: string, message: unknown, extra = {}) => JSON.stringify({ ...base, uuid, type, timestamp: "2026-12-23T14:24:45.000Z", message, ...extra });
+    fs.writeFileSync(file, [
+      record("u1", "user", { role: "user", content: "계속" }),
+      record("a1", "assistant", { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] }),
+      record("r1", "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }),
+      record("e1", "assistant", { role: "assistant", model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text: "You've hit your weekly limit · resets Dec 26, 1am (Asia/Seoul)" }] }, { isApiErrorMessage: true, error: "rate_limit" }),
+    ].join("\n") + "\n");
+    const adapter = new ClaudeAdapter("", {});
+    const session = adapter.parseHistoryFile(file)!;
+    const last = session.messages.at(-1)!;
+    expect(last).toMatchObject({ role: "assistant", kind: "turn_error" });
+    expect(adapter.evaluateHistorySync({ session, last, newMessages: session.messages, isTurnEnd: false })).toMatchObject({ clearBusy: true, notifyCompletion: false });
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("#190처럼 과거 세션 리밋 배너 뒤에 후속 대화가 있으면 다시 감지하지 않는다", () => {
     const resumed = [
       "  ⎿  You've hit your session limit · resets 1:20am (Asia/Seoul)",
