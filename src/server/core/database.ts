@@ -1945,16 +1945,27 @@ function migrateProviderCheckConstraint(database: AppDatabase): void {
   }
 }
 
+// 공급자 이름은 화면에서 따로 보이므로 기본 계정 이름에는 넣지 않는다(#134).
+const DEFAULT_ACCOUNT_LABEL = "기본";
+
 // 공급자별 기본 계정을 보장하고, 계정 개념 도입 이전에 만들어진 채팅·사용량 행을 그 기본 계정에 귀속시킨다.
 // 기본 계정은 config_dir가 NULL이라 환경변수를 주입하지 않으므로, 기존 ~/.claude·~/.codex·~/.grok·~/.gemini 인증이 그대로 쓰인다.
 function migrateAgentAccounts(database: AppDatabase): void {
-  const defaultLabels = { codex: "기본 Codex 계정", claude: "기본 Claude 계정", grok: "기본 Grok 계정", antigravity: "기본 Antigravity 계정" } as const;
+  // 예전 기본 이름은 공급자 이름과 겹쳐 보여 "기본"으로 줄인다. 사용자가 직접 바꾼 이름은 건드리지 않는다(#134).
+  const oldDefaultLabels = { codex: "기본 Codex 계정", claude: "기본 Claude 계정", grok: "기본 Grok 계정", antigravity: "기본 Antigravity 계정" } as const;
   for (const provider of ["codex", "claude", "grok", "antigravity"] as const) {
     database.prepare(`
       INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default)
       SELECT ?, ?, 'default', NULL, 1
       WHERE NOT EXISTS (SELECT 1 FROM agent_accounts WHERE provider = ? AND is_default = 1)
-    `).run(provider, defaultLabels[provider], provider);
+    `).run(provider, DEFAULT_ACCOUNT_LABEL, provider);
+    const renamed = database.prepare("UPDATE agent_accounts SET label = ?, updated_at = CURRENT_TIMESTAMP WHERE provider = ? AND is_default = 1 AND label = ?")
+      .run(DEFAULT_ACCOUNT_LABEL, provider, oldDefaultLabels[provider]);
+    // 토큰 통계는 기록할 때의 이름을 갖고 있어, 이름을 바꾼 그때 한 번만 함께 맞춘다.
+    if (renamed.changes) {
+      database.prepare("UPDATE token_usage_events SET account_label = ? WHERE provider = ? AND account_label = ?")
+        .run(DEFAULT_ACCOUNT_LABEL, provider, oldDefaultLabels[provider]);
+    }
   }
   const chatColumns = database.prepare("PRAGMA table_info(chats)").all() as Array<{ name: string }>;
   if (!chatColumns.some((column) => column.name === "account_id")) {

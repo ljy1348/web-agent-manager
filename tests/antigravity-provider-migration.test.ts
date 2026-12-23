@@ -67,7 +67,7 @@ describe("Antigravity 공급자 제약 마이그레이션 (#195)", () => {
     expect(reopened.prepare("SELECT title FROM chats WHERE id = 7").get()).toEqual({ title: "기존 Grok 채팅" });
     expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name = 'cleanup_orphaned_mcp_credential'").get()).toBeTruthy();
     expect(reopened.prepare("SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'idx_credential_vault_mcp_project'").get()).toBeTruthy();
-    expect(reopened.prepare("SELECT label, config_dir FROM agent_accounts WHERE provider = 'antigravity' AND is_default = 1").get()).toEqual({ label: "기본 Antigravity 계정", config_dir: null });
+    expect(reopened.prepare("SELECT label, config_dir FROM agent_accounts WHERE provider = 'antigravity' AND is_default = 1").get()).toEqual({ label: "기본", config_dir: null });
     expect(() => reopened.prepare("INSERT INTO chats(project_id, provider, tmux_name, title) VALUES (1, 'antigravity', 'wam-agy-1', 'Antigravity 채팅')").run()).not.toThrow();
     expect(reopened.pragma("foreign_key_check")).toEqual([]);
   });
