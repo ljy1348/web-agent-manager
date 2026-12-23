@@ -7,6 +7,7 @@ import { loadConfig, loadPrivateFcmEnv, loadServerEnv } from "./core/config";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "./core/network";
 import { SelfUpdateService } from "./services/self-update";
 import { UPDATE_EXIT_CODE } from "./core/update-swap";
+import { ensurePtyHelperExecutable } from "./core/pty-helper";
 import { createRequiredUpdateGate, createUpdateRouter } from "./routes/update-routes";
 import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger } from "./core/logger";
 import { createHttpSecurityHeaders } from "./core/http-security";
@@ -109,6 +110,7 @@ async function main(): Promise<void> {
   loadServerEnv();
   loadPrivateFcmEnv();
   const config = loadConfig();
+  ensurePtyHelperExecutable(config.rootDir);
   setTerminalBackend(config.terminalBackend ?? "tmux");
   initServerLogging(config.dataDir);
   const log = createLogger("server");

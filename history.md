@@ -1653,3 +1653,9 @@
 
 - 요청(사용자): CLI를 Homebrew로 설치했는지 확인해서 업데이트도 맞는 방법으로 한다.
 - 결정(Claude): 업데이트 직전에 실행 파일의 실제 경로를 보고, Homebrew 패키지면 `brew upgrade --cask <패키지>`를 쓴다. 다른 방법으로 설치한 CLI는 그대로 자체 업데이트를 쓴다.
+
+## 2026-12-23 Claude (Opus 5.6) - macOS에서 터미널이 뜨지 않는 문제 (#144)
+
+- 요청(사용자): 맥 앱에서 Claude 인증을 시작하자 `posix_spawnp failed.`가 나왔다.
+- 확인(Claude): node-pty의 `spawn-helper`에 실행 권한이 없고, 앱 안에서는 `app.asar.unpacked` 경로가 한 번 더 바뀌어 파일을 찾지 못한다.
+- 결정(Claude): macOS 앱은 asar 없이 묶고, 권한은 빌드할 때와 서버를 켤 때 준다. 빌드 확인에 터미널을 실제로 띄우는 검사를 넣는다.

@@ -142,6 +142,7 @@
       "category": "Development"
     },
     "mac": {
+      "asar": false,
       "target": [
         "dmg",
         "zip"

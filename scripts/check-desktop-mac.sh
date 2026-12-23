@@ -26,6 +26,17 @@ server_path="$(ps eww -o command= -p "$pid" | tr ' ' '\n' | sed -n 's/^PATH=//p'
 echo "PATH: $server_path"
 [[ ":$server_path:" == *":$(dirname "$(command -v tmux)"):"* ]] || { echo "tmux 폴더가 PATH에 없습니다."; exit 1; }
 
+# 앱과 같은 Node·같은 파일로 터미널을 실제로 띄운다. 서버 응답만 보면 posix_spawnp 실패를 놓친다(#144).
+root="$app/Contents/Resources/app"
+[ -x "$root/node_modules/node-pty/prebuilds/darwin-$(uname -m | sed 's/x86_64/x64/')/spawn-helper" ] || { echo "spawn-helper에 실행 권한이 없습니다."; exit 1; }
+"$app/Contents/Resources/node/node" -e '
+  const term = require(process.argv[1] + "/node_modules/node-pty").spawn("/bin/echo", ["terminal-ok"], { cwd: "/tmp" });
+  let out = "";
+  term.onData((data) => { out += data; });
+  term.onExit(() => { console.log("터미널: " + out.trim()); process.exit(out.includes("terminal-ok") ? 0 : 1); });
+  setTimeout(() => { console.log("터미널이 응답하지 않습니다."); process.exit(1); }, 15000);
+' "$PWD/$root"
+
 osascript -e 'tell application "web-agent-manager" to quit' || true
 for _ in $(seq 20); do curl -fs -m 1 "http://127.0.0.1:$port/health" >/dev/null || { echo "앱을 끄자 서버도 꺼졌습니다."; exit 0; }; sleep 1; done
 echo "앱을 껐지만 서버가 남아 있습니다."; exit 1

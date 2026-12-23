@@ -45,9 +45,9 @@ function setMode(next) {
   remoteMode = next === "remote";
 }
 
-// 패키지의 asar 외부 실행 파일 또는 개발 저장소에서 백엔드 루트를 찾는다.
+// 백엔드 루트를 찾는다. macOS는 node-pty가 app.asar 경로를 다시 바꿔 터미널을 못 띄우므로 asar 없이 묶어 개발 저장소와 같은 구조다(#144).
 function resolveBackendRoot() {
-  return app.isPackaged ? path.join(process.resourcesPath, "app.asar.unpacked") : path.resolve(__dirname, "..");
+  return app.isPackaged && process.platform !== "darwin" ? path.join(process.resourcesPath, "app.asar.unpacked") : path.resolve(__dirname, "..");
 }
 
 // 다른 로컬 프로세스의 고정 포트 선점 가능성을 줄인 데스크톱 전용 주소를 만든다.
