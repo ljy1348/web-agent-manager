@@ -58,6 +58,11 @@ echo "{\"from\":\"0.0.1\",\"to\":\"$version\"}" > "$data/data/.update/pending.js
 ' "$PWD/electron/desktop-update.cjs" "$app" "$update" "$version" 999999
 for _ in $(seq 90); do [ -e "$data/data/.update/result.json" ] && break; sleep 1; done
 echo "업데이트 결과: $(cat "$data/data/.update/result.json" 2>/dev/null || echo 없음)"
-grep -q '"ok":true' "$data/data/.update/result.json" && [ -e "$app/Contents/Resources/updated-copy" ] && [ ! -e "$update" ] \
-  || { echo "새 앱으로 바뀌지 않았습니다."; tail -50 "$data/server.log" || true; exit 1; }
+# 앱은 결과를 먼저 남기고 이전 앱을 지우므로 다 지울 때까지 기다린다.
+for _ in $(seq 60); do [ -e "$update" ] || break; sleep 1; done
+grep -q '"ok":true' "$data/data/.update/result.json" || { echo "업데이트 결과가 성공이 아닙니다."; tail -50 "$data/server.log" || true; exit 1; }
+[ -e "$app/Contents/Resources/updated-copy" ] || { echo "새 앱으로 바뀌지 않았습니다."; ls -la "$(dirname "$app")" "$update" || true; exit 1; }
+[ ! -e "$update" ] || { echo "준비 폴더가 남아 있습니다."; ls -la "$update"; exit 1; }
+curl -fs -m 5 "http://127.0.0.1:$port/health" >/dev/null || { echo "바뀐 앱의 서버가 응답하지 않습니다."; exit 1; }
+echo "업데이트 확인: 새 앱으로 바뀌고 이전 앱을 정리했습니다."
 osascript -e 'tell application "web-agent-manager" to quit' || true

@@ -97,7 +97,9 @@ jobs:
           bash scripts/check-desktop-mac.sh
       - if: matrix.platform == 'linux'
         run: npm run release:package
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      # 수동 빌드는 실행 확인이 실패해도 파일을 남긴다. 맥 배정을 오래 기다린 빌드를 버리지 않고 원인을 볼 수 있다.
+      - if: ${{ success() || (failure() && github.event_name == 'workflow_dispatch') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: web-agent-manager-${{ matrix.platform }}
           path: |
