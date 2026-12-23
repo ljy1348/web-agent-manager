@@ -70,9 +70,25 @@ jobs:
           New-Item -ItemType Directory -Force build-resources/win-node | Out-Null
           Copy-Item (Get-Command node).Source build-resources/win-node/node.exe
           & build-resources/win-node/node.exe --version
+      # macOS도 Node 설치 없이 더블클릭으로 켜지도록 같은 방식으로 넣는다(#142).
+      - name: macOS 설치 파일에 서버용 Node 포함
+        if: startsWith(matrix.platform, 'mac')
+        run: |
+          mkdir -p build-resources/mac-node
+          cp "$(node -p process.execPath)" build-resources/mac-node/node
+          chmod 755 build-resources/mac-node/node
+          otool -L build-resources/mac-node/node
+          build-resources/mac-node/node --version
       - run: npx electron-builder ${{ matrix.builder_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # 터미널 환경변수 없이 Finder처럼 켜서 서버가 응답하고 tmux를 찾는지 실제 macOS에서 확인한다(#142).
+      - name: macOS 앱을 켜서 확인
+        if: startsWith(matrix.platform, 'mac')
+        timeout-minutes: 8
+        run: |
+          command -v tmux || brew install tmux
+          bash scripts/check-desktop-mac.sh
       - if: matrix.platform == 'linux'
         run: npm run release:package
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7

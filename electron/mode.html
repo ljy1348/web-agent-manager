@@ -31,13 +31,13 @@
       </div>
       <section>
         <h2>이 PC에서 WAM 실행</h2>
-        <p>이 PC의 Claude Code·Codex 대화를 WAM으로 관리합니다. Node.js를 따로 설치할 필요가 없습니다.</p>
+        <p>이 PC의 Claude Code·Codex 대화를 WAM으로 관리합니다. Node.js를 따로 설치할 필요가 없습니다. Mac에는 tmux가 필요합니다(<code>brew install tmux</code>).</p>
         <form id="local-form">
           <label>포트<input id="port" type="number" min="1024" max="65535" value="4317" required /></label>
           <label class="check"><input id="allow-network" type="checkbox" checked /> 다른 컴퓨터(메인 WAM)에서 접속 허용</label>
           <div id="network-fields">
             <label>메인 WAM이 이 PC에 접속할 주소<select id="address"></select></label>
-            <small>Tailscale 주소(100.x)를 권장합니다. 처음 시작할 때 Windows 방화벽 창이 뜨면 "개인 네트워크"에 허용하세요.</small>
+            <small>Tailscale 주소(100.x)를 권장합니다. 처음 시작할 때 연결 허용을 묻는 창이 뜨면 허용하세요(Windows는 "개인 네트워크").</small>
           </div>
           <button id="local-submit" type="submit">이 PC에서 시작</button>
         </form>

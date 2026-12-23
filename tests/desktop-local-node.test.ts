@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import { afterEach, describe, expect, it } from "vitest";
 
 const require = createRequire(import.meta.url);
-const { readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode } = require("../electron/local-node.cjs");
+const { readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, parseShellPath, readLoginShellPath, macLaunchEnvironment, findCommand } = require("../electron/local-node.cjs");
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -48,12 +48,40 @@ describe("Windows 데스크톱 로컬 모드 설정 (#156)", () => {
     expect(readLocalConfig(dir)?.dataDir).toBe(path.join(dir, "data"));
   });
 
-  it("함께 넣은 node.exe는 Windows에서 파일이 있을 때만 쓴다", () => {
+  it("함께 넣은 Node는 Windows·macOS에서 파일이 있을 때만 쓴다", () => {
     const resources = userData();
     expect(bundledNode(resources, "win32")).toBeNull();
     fs.mkdirSync(path.join(resources, "node"));
     fs.writeFileSync(path.join(resources, "node", "node.exe"), "");
     expect(bundledNode(resources, "win32")).toBe(path.join(resources, "node", "node.exe"));
     expect(bundledNode(resources, "linux")).toBeNull();
+    expect(bundledNode(resources, "darwin")).toBeNull();
+    fs.writeFileSync(path.join(resources, "node", "node"), "");
+    expect(bundledNode(resources, "darwin")).toBe(path.join(resources, "node", "node"));
+  });
+});
+
+describe("macOS 앱의 실행 환경 (#142)", () => {
+  it("셸이 출력한 다른 글자 사이에서 PATH만 꺼낸다", async () => {
+    expect(parseShellPath("환영합니다\n__WAM_PATH__/opt/homebrew/bin:/usr/bin__WAM_PATH__\n끝")).toBe("/opt/homebrew/bin:/usr/bin");
+    expect(parseShellPath("")).toBe("");
+    expect(await readLoginShellPath("/bin/bash")).toContain("/bin");
+    expect(await readLoginShellPath("/no/such/shell")).toBe("");
+  });
+
+  it("셸 PATH를 앞에 두고 Homebrew·~/.local/bin을 더하며 중복과 상대 경로는 뺀다", () => {
+    expect(macLaunchEnvironment({ PATH: "/usr/bin:/bin" }, "/Users/sample/.volta/bin:/opt/homebrew/bin:.", "/Users/sample")).toEqual({
+      PATH: "/Users/sample/.volta/bin:/opt/homebrew/bin:/usr/local/bin:/Users/sample/.local/bin:/usr/bin:/bin",
+      LANG: "en_US.UTF-8",
+    });
+    expect(macLaunchEnvironment({ PATH: "/usr/bin", LANG: "ko_KR.UTF-8" }, "", "/Users/sample")).not.toHaveProperty("LANG");
+  });
+
+  it("실행할 수 있는 명령만 찾는다", () => {
+    const dir = userData();
+    fs.writeFileSync(path.join(dir, "tmux"), "", { mode: 0o644 });
+    expect(findCommand("tmux", dir)).toBeNull();
+    fs.chmodSync(path.join(dir, "tmux"), 0o755);
+    expect(findCommand("tmux", `/no/such/dir:${dir}`)).toBe(path.join(dir, "tmux"));
   });
 });

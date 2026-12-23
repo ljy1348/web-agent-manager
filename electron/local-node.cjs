@@ -1,3 +1,4 @@
+const { execFile } = require("node:child_process");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -74,11 +75,44 @@ function saveLocalConfig(userDataDir, config) {
   writeJson(path.join(userDataDir, LOCAL_FILE), { host: config.host, port: config.port, publicUrl: config.publicUrl });
 }
 
-// Windows 설치 파일에 함께 넣은 node.exe(없으면 null). 네이티브 모듈과 같은 Node 버전이다.
+// Windows·macOS 설치 파일에 함께 넣은 Node(없으면 null). 네이티브 모듈과 같은 Node 버전이다.
 function bundledNode(resourcesPath, platform = process.platform) {
-  if (platform !== "win32" || !resourcesPath) return null;
-  const candidate = path.join(resourcesPath, "node", "node.exe");
+  if (!["win32", "darwin"].includes(platform) || !resourcesPath) return null;
+  const candidate = path.join(resourcesPath, "node", platform === "win32" ? "node.exe" : "node");
   return fs.existsSync(candidate) ? candidate : null;
 }
 
-module.exports = { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode };
+const SHELL_PATH_MARK = "__WAM_PATH__";
+
+// 셸 시작 파일이 출력한 다른 글자 사이에서 표시로 감싼 PATH만 꺼낸다.
+function parseShellPath(output) {
+  return String(output).split(SHELL_PATH_MARK)[1]?.trim() ?? "";
+}
+
+// 로그인 셸이 쓰는 PATH를 읽는다. 셸이 느리거나 실패하면 빈 값을 돌려줘 기본 폴더만 쓴다(#142).
+function readLoginShellPath(shell = process.env.SHELL || "/bin/zsh") {
+  return new Promise((resolve) => {
+    const child = execFile(shell, ["-ilc", `printf '${SHELL_PATH_MARK}%s${SHELL_PATH_MARK}' "$PATH"`], { encoding: "utf8", timeout: 5000, killSignal: "SIGKILL" }, (_error, stdout) => resolve(parseShellPath(stdout)));
+    child.stdin?.end();
+  });
+}
+
+// Finder에서 켠 macOS 앱은 PATH가 짧고 언어 설정이 없어 tmux·CLI를 찾지 못하고 한글이 깨진다. 터미널과 같은 값을 만든다(#142).
+function macLaunchEnvironment(env, shellPath, homeDir) {
+  const directories = [...shellPath.split(":"), "/opt/homebrew/bin", "/usr/local/bin", path.posix.join(homeDir, ".local/bin"), ...(env.PATH || "").split(":")];
+  return {
+    PATH: [...new Set(directories.filter((directory) => directory.startsWith("/")))].join(":"),
+    ...(env.LC_ALL || env.LC_CTYPE || env.LANG ? {} : { LANG: "en_US.UTF-8" }),
+  };
+}
+
+// PATH에서 실행할 수 있는 명령을 찾는다(없으면 null).
+function findCommand(command, searchPath) {
+  for (const directory of (searchPath || "").split(path.delimiter).filter(Boolean)) {
+    const candidate = path.join(directory, command);
+    try { fs.accessSync(candidate, fs.constants.X_OK); return candidate; } catch { /* 다음 폴더를 본다. */ }
+  }
+  return null;
+}
+
+module.exports = { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, parseShellPath, readLoginShellPath, macLaunchEnvironment, findCommand };

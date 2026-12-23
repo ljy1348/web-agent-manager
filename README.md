@@ -59,7 +59,7 @@ macOS·iOS에서 문제가 있으면 [이슈](https://github.com/ljy1348/web-age
 
 **필요한 것**
 
-- Node.js 22 이상(Windows 데스크톱 앱과 Docker 이미지는 포함)
+- Node.js 22 이상(Windows·macOS 데스크톱 앱과 Docker 이미지는 포함)
 - 관리할 CLI 중 필요한 것. 아래는 개발에 쓰는 Linux 서버에서 실제로 사용하는 버전입니다(2026-12-23 기준).
 
 | CLI | 사용 중인 버전 | 참고 |

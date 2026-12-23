@@ -146,7 +146,16 @@
         "dmg",
         "zip"
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extraResources": [
+        {
+          "from": "build-resources/mac-node",
+          "to": "node",
+          "filter": [
+            "node"
+          ]
+        }
+      ]
     },
     "win": {
       "target": [

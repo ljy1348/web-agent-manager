@@ -2,10 +2,11 @@ const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell
 const { spawn, spawnSync } = require("node:child_process");
 const { randomInt } = require("node:crypto");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
-const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode } = require("./local-node.cjs");
+const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
 
 let mainWindow = null;
 let serverProcess = null;
@@ -14,27 +15,29 @@ let serverUrl = "";
 // "local": 앱 안에서 서버 실행, "remote": 다른 WAM에 접속(#139), "choose": 첫 실행 선택 화면(#156).
 let mode = "local";
 let remoteMode = false;
-// 저장된 로컬 서버 설정(Windows·선택형). null이면 Linux·macOS 기존 방식(임의 포트, 이 PC 전용)이다.
+// 저장된 로컬 서버 설정(Windows·macOS·선택형). null이면 Linux 기존 방식(임의 포트, 이 PC 전용)이다.
 let localConfig = null;
 let tray = null;
 let quitting = false;
+// 첫 창을 만든 뒤인지. 그 전에 온 activate가 창을 하나 더 만들지 않게 한다.
+let started = false;
 const startHidden = process.argv.includes("--hidden");
 
 const ENV_SERVER_URL = () => process.env.WEB_AGENT_MANAGER_SERVER_URL || process.env.MYAGENT_SERVER_URL || "";
 
-// 시작 방식을 정한다. 환경변수가 우선이고, Windows(또는 DESKTOP_MODE=choose)는 첫 실행에 사용자가 고른 방식을 저장해 쓴다.
-// Linux·macOS 기본은 예전처럼 앱 안의 로컬 서버다.
+// 시작 방식을 정한다. 환경변수가 우선이고, Windows·macOS(또는 DESKTOP_MODE=choose)는 첫 실행에 사용자가 고른 방식을 저장해 쓴다.
+// Linux 기본은 예전처럼 앱 안의 로컬 서버다.
 function resolveMode() {
   const forced = process.env.WEB_AGENT_MANAGER_DESKTOP_MODE;
   if (ENV_SERVER_URL() || forced === "remote") return "remote";
   if (forced === "local") return "local";
-  if (process.platform === "win32" || forced === "choose") return readSavedMode(app.getPath("userData")) ?? "choose";
+  if (usesChooser()) return readSavedMode(app.getPath("userData")) ?? "choose";
   return "local";
 }
 
-// 첫 실행 선택·트레이를 쓰는 설치본인지(Windows 또는 시험용 DESKTOP_MODE=choose).
+// 첫 실행 선택·트레이를 쓰는 설치본인지(Windows·macOS 또는 시험용 DESKTOP_MODE=choose).
 function usesChooser() {
-  return process.platform === "win32" || process.env.WEB_AGENT_MANAGER_DESKTOP_MODE === "choose";
+  return process.platform === "win32" || process.platform === "darwin" || process.env.WEB_AGENT_MANAGER_DESKTOP_MODE === "choose";
 }
 
 function setMode(next) {
@@ -80,7 +83,7 @@ function guardNavigation(event, url) {
   if (url.startsWith("https://") || url.startsWith("http://")) void shell.openExternal(url);
 }
 
-// 서버를 실행할 Node.js 22+ 경로. Windows 설치 파일은 함께 넣은 node.exe를 쓰고, 그 밖에는 시스템 Node를 찾는다.
+// 서버를 실행할 Node.js 경로. Windows·macOS 설치 파일은 함께 넣은 Node를 쓰고, 그 밖에는 시스템 Node를 찾는다.
 function resolveNodeCommand() {
   if (process.env.WEB_AGENT_MANAGER_NODE || process.env.MYAGENT_NODE) {
     return process.env.WEB_AGENT_MANAGER_NODE || process.env.MYAGENT_NODE;
@@ -132,6 +135,8 @@ async function assertPortFree() {
 // 패키지에 포함된 production 서버를 Node로 실행한다. 로컬 설정이 있으면 그 포트·접속 범위·주소를 쓴다.
 function startLocalServer() {
   if (serverProcess || remoteMode) return;
+  // Windows는 tmux 없이 동작한다. macOS는 없으면 채팅을 열 수 없으므로 서버를 띄우기 전에 알린다(#142).
+  if (process.platform === "darwin" && !findCommand("tmux", process.env.PATH)) throw new Error("tmux가 필요합니다. 터미널에서 brew install tmux를 실행한 뒤 다시 시작하세요.");
   const entry = path.join(backendRoot, "dist", "server", "src", "server", "index.js");
   if (!fs.existsSync(entry)) throw new Error(`web-agent-manager 서버 파일을 찾을 수 없습니다: ${entry}`);
   fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
@@ -344,8 +349,10 @@ function updateTray() {
     return;
   }
   if (!tray) {
-    tray = new Tray(nativeImage.createFromPath(path.join(__dirname, "tray.png")));
-    tray.on("click", showWindow);
+    const icon = nativeImage.createFromPath(path.join(__dirname, "tray.png"));
+    // macOS 메뉴 막대는 18px 높이이고, 누르면 메뉴가 열리므로 창을 함께 띄우지 않는다.
+    tray = new Tray(process.platform === "darwin" ? icon.resize({ width: 18, height: 18 }) : icon);
+    if (process.platform !== "darwin") tray.on("click", showWindow);
   }
   const running = Boolean(serverProcess);
   tray.setToolTip(`web-agent-manager — ${running ? publicServerUrl() : "서버 중지됨"}`);
@@ -446,6 +453,7 @@ if (!app.requestSingleInstanceLock()) {
 
   app.whenReady().then(async () => {
     backendRoot = resolveBackendRoot();
+    if (process.platform === "darwin") Object.assign(process.env, macLaunchEnvironment(process.env, await readLoginShellPath(), os.homedir()));
     setMode(resolveMode());
     if (mode === "local") {
       localConfig = usesChooser() ? readLocalConfig(app.getPath("userData")) : null;
@@ -453,6 +461,7 @@ if (!app.requestSingleInstanceLock()) {
     }
     serverUrl = mode === "local" ? (localConfig ? localAppUrl(localConfig) : createLocalServerUrl()) : "";
     createWindow();
+    started = true;
     installMenu();
     try {
       if (mode === "local") {
@@ -487,8 +496,10 @@ app.on("window-all-closed", () => {
 });
 
 app.on("activate", () => {
-  if (!mainWindow) {
-    createWindow();
-    void loadInitialPage();
-  }
+  // 창을 닫아 숨긴 상태에서 Dock 아이콘을 누르면 다시 보여준다.
+  if (mainWindow) return showWindow();
+  // macOS는 로그인 셸 PATH를 읽는 동안에도 activate가 온다. 시작 처리가 창을 만들 때까지 기다린다.
+  if (!started) return;
+  createWindow();
+  void loadInitialPage();
 });
