@@ -18,6 +18,20 @@ const chats = [
   chat(24, "grok", "배포 문서 오탈자 정리", { status: "stopped" }),
   chat(25, "codex", "장바구니 테스트 보강", { status: "stopped", git_branch: "feat/cart-tests" }),
 ];
+// 다른 프로젝트의 채팅까지 섞인 "실행 중" 목록. 위쪽 작업 수와 대시보드의 지금 진행 중에 쓰인다.
+const activeChats = [...chats.filter((item) => item.status === "running"),
+  chat(31, "claude", "디자인 토큰 이름 정리", { project_id: 2, project_name: "design-system", busy: 1 }), chat(32, "grok", "설치 안내서 영어로 옮기기", { project_id: 3, project_name: "docs" })];
+const approval = (id: string, chatId: number, provider: string, title: string, command: string) => ({ id, chat_id: chatId, chat_title: title, chat_project_id: 1, provider, status: "pending", request_type: "permission",
+  request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command } }), created_at: later(-0.05).slice(0, 19).replace("T", " ") });
+const queued = [{ id: "q1", chatId: 21, text: "환불 화면도 같은 방식으로 고쳐 주세요.", status: "queued", error: null }];
+const seat = (index: number, provider: string, model: string) => ({ seat: index, name: "AB"[index], provider, chat_id: 40 + index, title: `참가자 ${index + 1}`, model, chat_status: "running", busy: 0, turn_status: "done", dropped_reason: null });
+const discussion = { id: "t1", source_chat_id: 21, topic: "중복 결제를 화면에서만 막을지, 서버에서도 막을지 정한다.", max_rounds: 5, current_round: 2, status: "completed", end_reason: "converged", end_reason_label: "남은 쟁점이 없어 종료", open_issues: 0,
+  created_at: "2026-12-20T04:10:00.000Z", completed_at: "2026-12-20T04:16:00.000Z", participants: [seat(0, "claude", "Opus 5.6"), seat(1, "codex", "gpt-6.3-astra")] };
+const turn = (round: number, index: number, content: string, openIssues: number | null) => ({ round, seat: index, name: "AB"[index], status: "done", content, open_issues: openIssues, error: null, started_at: "2026-12-20T04:10:00.000Z" });
+const discussionDetail = { ...discussion, paused: 0, can_send: true,
+  turns: [turn(1, 0, "**화면에서 막으면 충분합니다.** 버튼을 잠그면 대부분의 중복 요청이 사라집니다.", 1), turn(1, 1, "**서버에서도 막아야 합니다.** 새로고침이나 네트워크 재시도는 버튼 잠금으로 막지 못합니다.", 1),
+    turn(2, 0, "재시도 지적을 받아들입니다. 주문 번호로 중복을 거르고, 버튼 잠금은 안내용으로 남깁니다.", 0), turn(2, 1, "동의합니다. 같은 키의 두 번째 요청에는 첫 결과를 돌려주면 됩니다.", 0)],
+  messages: [{ id: 1, round: 2, author: "user", content: "모바일에서 네트워크가 자주 끊기는 점도 고려해 주세요.", created_at: "2026-12-20T04:12:00.000Z" }] };
 const answer = `결제 버튼이 두 번 눌리면 요청도 두 번 나가던 문제였습니다. 고쳤고 테스트도 추가했습니다.
 
 | 파일 | 바꾼 내용 |
@@ -69,18 +83,20 @@ index 2b3c4d5..6e7f8a9 100644
 +  return post("/payments", { orderId }, { idempotencyKey: key });
  }`;
 
-async function mockApi(page: Page, approvals: unknown[] = []) {
+// 화면마다 필요한 승인 요청, 작업 상태, 대기 요청만 바꿔 넣는다.
+async function mockApi(page: Page, approvals: unknown[] = [], extra: { busy?: boolean; discussion?: boolean } = {}) {
   await page.routeWebSocket("**/ws", () => undefined);
   const pullRequest = { number: 42, title: "결제 버튼 중복 요청 방지", state: "OPEN", headRefName: "fix/double-payment", baseRefName: "main", author: { login: "sample-dev" }, updatedAt: "2026-12-20T05:00:00.000Z", body: "결제 버튼을 빠르게 두 번 누르면 요청이 두 번 나가는 문제를 고칩니다." };
   const responses: Record<string, unknown> = {
     "/api/auth/me": { user: { id: 1, username: "sample", role: "admin" }, csrfToken: "sample" },
     "/api/providers": { providers }, "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web", chat_count: 5 }] },
-    "/api/chats": { chats }, "/api/chats/21": { chat: chats[0] }, "/api/approvals": { approvals },
+    "/api/chats": { chats: extra.busy ? [{ ...chats[0], busy: 1 }, ...chats.slice(1)] : chats }, "/api/chats/21": { chat: { ...chats[0], busy: extra.busy ? 1 : 0 } }, "/api/approvals": { approvals },
     "/api/chats/21/messages": { messages: [
       { id: "m1", role: "user", kind: "text", content: "결제 버튼을 빠르게 누르면 결제가 두 번 됩니다. 고치고 테스트까지 돌려 주세요.", createdAt: "2026-12-20T04:00:00.000Z" },
-      { id: "m2", role: "assistant", kind: "turn_end", content: answer, createdAt: "2026-12-20T04:06:00.000Z" }], hasMore: false },
+      { id: "m2", role: "assistant", kind: "turn_end", content: answer, createdAt: "2026-12-20T04:06:00.000Z" }], hasMore: false, ...(extra.busy ? { queuedPrompts: queued } : {}) },
     "/api/chats/21/git/workspace": { isRepository: true, branch: "main", branches: ["main"], path: "/workspace/shop-web", mode: "shared", dirty: false },
-    "/api/chats/21/subagents": { chatId: 21, nativeSubagents: [], swarm: null, delegations: [], discussions: [] },
+    "/api/chats/21/subagents": { chatId: 21, nativeSubagents: [], swarm: null, delegations: [], discussions: extra.discussion ? [discussion] : [] },
+    "/api/chats/21/subagents/discussions/t1": { discussion: discussionDetail },
     "/api/projects/1/agent-delegations": { delegations: [], nativeWorkingByChatId: { 21: 2 } }, "/api/projects/1/session-backups": { backups: [] },
     "/api/models/claude": { options: { provider: "claude", models: [], efforts: [] } },
     "/api/usage": { usage }, "/api/system": { latest: system }, "/api/runtime": { claude: "2.1.355", codex: "0.179.0", grok: "1.0.116", antigravity: "1.6.2" },
@@ -93,7 +109,7 @@ async function mockApi(page: Page, approvals: unknown[] = []) {
   await page.route("**/api/**", async (route) => {
     const { pathname, searchParams } = new URL(route.request().url());
     // 실행 중 목록은 실제 서버처럼 종료된 채팅을 빼고 돌려준다.
-    if (pathname === "/api/chats" && searchParams.get("scope") === "active") return route.fulfill({ json: { chats: chats.filter((item) => item.status === "running") } });
+    if (pathname === "/api/chats" && searchParams.get("scope") === "active") return route.fulfill({ json: { chats: activeChats } });
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
 }
@@ -107,20 +123,47 @@ test("README 채팅 화면", async ({ page }) => {
   await page.screenshot({ path: "artifacts/readme-chat.png" });
 });
 
-test("README 모바일 승인 화면", async ({ page }) => {
+// 휴대폰 화면 세 장: 채팅 목록, 권한 승인, 작업 중 대기 요청.
+test("README 휴대폰 화면", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
-  await mockApi(page, [{ id: "a1", chat_id: 21, chat_project_id: 1, provider: "claude", status: "pending", request_type: "permission", request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm test -- checkout" } }), created_at: "2026-12-20 04:05:00" }]);
+  await mockApi(page, [approval("a1", 21, "claude", "결제 화면 오류 수정", "npm test -- checkout")]);
   await page.goto("/?project=1&chat=21");
   await expect(page.getByText("npm test -- checkout").first()).toBeVisible();
   await page.screenshot({ path: "artifacts/readme-mobile-approval.png" });
+  await page.getByRole("button", { name: "메뉴 열기" }).click();
+  await expect(page.getByLabel("모바일 메뉴").getByText("주문 목록 검색 속도 개선").first()).toBeVisible();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: "artifacts/readme-mobile-list.png" });
+});
+
+test("README 휴대폰 대기 요청 화면", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await mockApi(page, [], { busy: true });
+  await page.goto("/?project=1&chat=21");
+  await expect(page.getByRole("button", { name: "멈추고 보내기" })).toBeVisible();
+  await page.screenshot({ path: "artifacts/readme-mobile-queue.png" });
+});
+
+test("README 토론 화면", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApi(page, [], { discussion: true });
+  await page.goto("/?project=1&chat=21");
+  await page.getByRole("button", { name: /서브 에이전트/ }).first().click();
+  const manager = page.getByRole("dialog", { name: "서브 에이전트" });
+  await manager.getByRole("tab", { name: /토론/ }).click();
+  await manager.getByRole("button", { name: "토론 보기" }).first().click();
+  await expect(manager.locator(".discussion-body")).toContainText("첫 결과를 돌려주면 됩니다");
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: "artifacts/readme-discussion.png" });
 });
 
 test("README 대시보드 화면", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 1100 });
-  await mockApi(page);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await mockApi(page, [approval("a1", 22, "codex", "주문 목록 검색 속도 개선", "npm run db:migrate -- --env staging")]);
   await page.goto("/?project=1&tab=overview");
   await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
-  await expect(page.getByText("design-system")).toBeVisible();
+  await expect(page.getByText("npm run db:migrate")).toBeVisible();
+  await expect(page.locator(".dash-now-row").first()).toBeVisible();
   await page.screenshot({ path: "artifacts/readme-dashboard.png" });
 });
 
