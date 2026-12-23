@@ -82,7 +82,7 @@ CLI 로그인은 WAM이 토큰을 받는 방식이 아닙니다. 헤더의 키 �
 
 ### Docker (Linux 서버)
 
-앱과 Node.js·tmux·Git·GitHub CLI·Codex CLI·Claude Code·Grok CLI가 함께 들어 있는 이미지입니다. 이미지의 CLI는 고정된 버전이라, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트하는 것을 권장합니다. Antigravity CLI는 들어 있지 않습니다.
+앱과 Node.js·tmux·Git·GitHub CLI·Codex CLI·Claude Code·Grok CLI가 함께 들어 있는 이미지입니다. 이미지의 CLI는 고정된 버전이라, 로그인한 뒤 대시보드의 CLI 버전에서 업데이트하는 것을 권장합니다. Antigravity CLI는 들어 있지 않습니다.
 
 ```bash
 docker compose up -d --build

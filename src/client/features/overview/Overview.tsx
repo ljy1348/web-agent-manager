@@ -1,8 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { Ellipsis, RefreshCw } from "lucide-react";
 import { api } from "../../api";
-import { usageAccountLabel, bytes, formatUsageResetAt, usageErrorLabel, usageResetCredits, usageWindows } from "../../lib/format";
+import { ActionMenu } from "../../components/ActionMenu";
+import { usageAccountLabel, bytes, formatUsageResetAt, usageResetCredits } from "../../lib/format";
 import { compactTokenCount } from "../../lib/token-usage";
 import { ConnectedUsageCards } from "./ConnectedUsageCards";
+import { UsageRow } from "./UsageRow";
+import { WorkNow } from "./WorkNow";
 import type { Json } from "../../types";
 
 const TOKEN_USAGE_GROUPS = [
@@ -47,7 +51,7 @@ function TokenUsageAnalytics(): React.ReactElement {
   const summary = data?.summary ?? {};
   const rows = Array.isArray(data?.rows) ? data.rows : [];
   const cacheTotal = usageNumber(summary.cachedInputTokens) + usageNumber(summary.cacheCreationInputTokens) + usageNumber(summary.cacheReadInputTokens);
-  return <article className="card token-usage-card">
+  return <article className="dash-section token-usage-card">
     <div className="token-usage-head">
       <div><h3>토큰 사용량 기록</h3><p>삭제된 채팅도 포함합니다. 백업 없이 원장 도입 전에 이미 삭제된 기록은 집계할 수 없습니다.</p></div>
       <div className="token-usage-filters">
@@ -132,7 +136,7 @@ function groupProcesses(processes: Json[], sortKey: string, sortDir: "asc" | "de
 function formatTimestamp(value: string | null | undefined): string {
   if (!value) return "-";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString();
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 // 최소 단답을 보낸 원인을 대시보드용 짧은 한국어로 바꾼다.
@@ -156,8 +160,8 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
   </div>;
 }
 
-// 사용량과 호스트 자원 요약을 대시보드 카드로 표시한다.
-export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, refresh }: Json): React.ReactElement {
+// 기다리는 요청·진행 중 작업·사용 한도·서버 상태를 한 화면에 모은다.
+export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, projects, decide, openChat, refresh }: Json): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
   // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
   // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
@@ -309,84 +313,47 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
       setKillingGroup(null);
     }
   }
-  return <section className="content-grid">
-    <div className="section-head"><div><span className="eyebrow">실시간 현황</span><h2>운영 대시보드</h2></div><button onClick={() => { setRefreshKey((current) => current + 1); void Promise.resolve(refresh()).catch(() => undefined); }}>새로고침</button></div>
+  return <section className="content-grid dash">
+    <div className="section-head"><h2>대시보드</h2><button type="button" onClick={() => { setRefreshKey((current) => current + 1); void Promise.resolve(refresh()).catch(() => undefined); }}><RefreshCw size={15} aria-hidden="true" />새로고침</button></div>
     {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}</article>}
-    <div className="cards">
-      {usage.map((item: Json) => <article className="card usage-card" key={`${item.provider}:${item.account_id}`}>
-        <div className="card-top">
-          <span className={`provider ${item.provider}`}>{providerLabel(item.provider)}</span>{usageAccountLabel(usage, item) && <strong className="usage-account-label">{usageAccountLabel(usage, item)}</strong>}<span className={`dot ${item.data_status}`} />{item.monitor_status}
-          <button className="usage-refresh" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>
-            {item.monitor_status === "refreshing" ? "새로고침 중…" : "새로고침"}
-          </button>
-          <div className="usage-card-secondary-actions">
-            <button
-              className="usage-refresh"
-              disabled={restartingUsageMonitor === item.provider}
-              title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)."
-              onClick={() => void restartUsageMonitor(item.provider)}
-            >
-              {restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}
-            </button>
-            <button className="usage-refresh" onClick={() => void loadSnapshot(item.provider)}>조회 원본</button>
-          </div>
-          <details className="usage-card-more">
-            <summary aria-label={`${providerLabel(item.provider)} 추가 작업`} title="추가 작업">⋯</summary>
-            <div className="usage-card-more-menu">
-              <button
-                type="button"
-                disabled={restartingUsageMonitor === item.provider}
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  void restartUsageMonitor(item.provider);
-                }}
-              >
-                {restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}
-              </button>
-              <button
-                type="button"
-                onClick={(event) => {
-                  event.currentTarget.closest("details")?.removeAttribute("open");
-                  void loadSnapshot(item.provider);
-                }}
-              >
-                조회 원본
-              </button>
-            </div>
-          </details>
-        </div>
-        <p className="usage-parsed-at">마지막 조회 {formatTimestamp(item.last_checked_at)}{item.data_status === "stale" && ` · 마지막 직접 확인 ${formatTimestamp(item.last_success_at)}`}</p>
-        {item.error_code && <p className="usage-parsed-at">{usageErrorLabel(item.error_code)}</p>}
-        {item.keepalive_sent_at && <p className="usage-parsed-at">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
-        {usageWindows(item).map((window) => <div className="meter-row" key={window.id}>
-          <div><strong title={window.label || undefined}>{usageWindowLabel(item.provider, window)}</strong><span>{window.resetAt ? `초기화 ${formatUsageResetAt(window.resetAt)}` : ""}</span></div>
-          <div className="meter"><i style={{ width: `${window.usedPercent || 0}%` }} /></div><b>{window.usedPercent}%</b>
-        </div>)}
+    <div className="dash-columns">
+    <div className="dash-main">
+      <WorkNow approvals={approvals} activeChats={activeChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} />
+      <section className="dash-section dash-usage">
+      <h3>사용 한도</h3>
+      {usage.map((item: Json) => <UsageRow key={`${item.provider}:${item.account_id}`} item={item} windowLabel={usageWindowLabel} name={providerLabel(item.provider)} account={usageAccountLabel(usage, item)}
+        checkedText={item.monitor_status === "refreshing" ? "새로고침 중…" : item.data_status === "stale" ? `마지막 직접 확인 ${formatTimestamp(item.last_success_at)}` : `마지막 조회 ${formatTimestamp(item.last_checked_at)}`}
+        menu={<ActionMenu className="usage-card-more" label={`${providerLabel(item.provider)}${usageAccountLabel(usage, item) ? ` ${usageAccountLabel(usage, item)}` : ""} 사용량 메뉴`} trigger={<Ellipsis size={18} aria-hidden="true" />}>
+          <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>지금 다시 조회</button>
+          <button type="button" disabled={restartingUsageMonitor === item.provider} title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)." onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}</button>
+          <button type="button" onClick={() => void loadSnapshot(item.provider)}>조회 원본</button>
+        </ActionMenu>}>
         {(item.provider === "codex" || item.provider === "claude") && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === `${item.provider}:${item.account_id}`} onRedeem={() => void redeemResetCredit(item)} />}
-        {!usageWindows(item).length && !item.error_code && <p className="muted">조회 중</p>}
+        {item.keepalive_sent_at && <p className="usage-note">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
         {item.provider in snapshots && (snapshots[item.provider]
           ? <div className="usage-snapshot">
               <div className="git-box-head"><h4>사용량 조회 원본</h4><span>{formatTimestamp(snapshots[item.provider]!.capturedAt)}</span><button onClick={() => closeSnapshot(item.provider)}>닫기</button></div>
               <pre className="usage-snapshot-text">{snapshots[item.provider]!.text}</pre>
             </div>
           : <p className="muted">아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음). <button onClick={() => closeSnapshot(item.provider)}>닫기</button></p>)}
-      </article>)}
+      </UsageRow>)}
       {connectedComputers?.length > 0 && <ConnectedUsageCards computers={connectedComputers} mainUsage={usage} providerLabel={providerLabel} windowLabel={usageWindowLabel} formatTime={formatTimestamp} refreshKey={refreshKey} />}
-      <article className="card"><div className="card-top">호스트 자원</div>
-        <div className="stat-pair"><span>CPU<b>{latest ? `${latest.cpuPercent.toFixed(1)}%` : "-"}</b></span><span>메모리<b>{latest ? `${((latest.memory.total - latest.memory.available) / latest.memory.total * 100).toFixed(1)}%` : "-"}</b></span></div>
-        <div className="small-list">{latest?.disks?.slice(0, 3).map((disk: Json) => <span key={disk.mount}>{disk.mount} · {disk.usePercent.toFixed(0)}% · {bytes(disk.used)}</span>)}</div>
-      </article>
-      <article className="card"><div className="card-top">런타임</div><div className="small-list runtime-list">
+      </section>
+    </div>
+    <div className="dash-side">
+      <section className="dash-section"><h3>서버</h3><dl className="dash-facts">
+        <div><dt>CPU</dt><dd>{latest ? `${latest.cpuPercent.toFixed(1)}%` : "-"}</dd></div>
+        <div><dt>메모리</dt><dd>{latest ? `${((latest.memory.total - latest.memory.available) / latest.memory.total * 100).toFixed(1)}%` : "-"}</dd></div>
+        {latest?.disks?.slice(0, 3).map((disk: Json) => <div key={disk.mount}><dt>디스크 {disk.mount}</dt><dd>{disk.usePercent.toFixed(0)}% · {bytes(disk.used)} 사용</dd></div>)}
+      </dl></section>
+      <section className="dash-section"><h3>CLI 버전</h3><dl className="dash-facts">
         {Object.entries(runtime || {}).map(([name, value]) => {
           const provider = providerList.find((item: Json) => item.id === name);
-          return <span key={name}><span><b>{name}</b> {String(value || "없음")}</span>{user?.role === "admin" && provider?.supportsCliUpdate && <span className="runtime-actions">
-            <button type="button" disabled={updatingProvider !== null} title="공식 업데이트 명령을 실행합니다. 실행 중인 채팅은 끊지 않습니다." onClick={() => void updateProviderCli(name)}>{updatingProvider === name ? "업데이트 중…" : "업데이트"}</button>
-          </span>}</span>;
+          return <div key={name}><dt>{provider?.label || name}</dt><dd>{String(value || "없음")}{user?.role === "admin" && provider?.supportsCliUpdate &&
+            <button type="button" disabled={updatingProvider !== null} title="공식 업데이트 명령을 실행합니다. 실행 중인 채팅은 끊지 않습니다." onClick={() => void updateProviderCli(name)}>{updatingProvider === name ? "업데이트 중…" : "업데이트"}</button>}</dd></div>;
         })}
-      </div></article>
-    </div>
-    <TokenUsageAnalytics />
-    <article className="card process-card"><h3>에이전트 프로세스</h3><div className="table-wrap"><table><thead><tr>
+      </dl></section>
+  <article className="dash-section process-card"><h3>에이전트 프로세스</h3><div className="table-wrap"><table><thead><tr>
       <th className="sortable" onClick={() => toggleSort("name")}>묶음 / 프로세스{sortIndicator("name")}</th>
       <th className="sortable" onClick={() => toggleSort("pid")}>PID{sortIndicator("pid")}</th>
       <th className="sortable" onClick={() => toggleSort("cpu")}>CPU{sortIndicator("cpu")}</th>
@@ -428,5 +395,8 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
       </React.Fragment>)}
       {!processGroups.length && <tr><td colSpan={user?.role === "admin" ? 5 : 4} className="muted">표시할 프로세스가 없습니다.</td></tr>}
     </tbody></table></div></article>
+    </div>
+    </div>
+    <TokenUsageAnalytics />
   </section>;
 }

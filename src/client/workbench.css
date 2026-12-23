@@ -310,3 +310,124 @@
   .queued-prompts-panel { margin: 0 10px 8px; }
   .queued-prompt-actions button, .queue-group-head button { min-height: 40px; }
 }
+
+/* 대시보드: 상자 대신 구분선으로 나눈 두 줄 배치. 왼쪽은 할 일과 한도, 오른쪽은 서버 상태 */
+.tab-overview .main { background: #fff; }
+.dash small { font-weight: 400; }
+.dash { max-width: 1480px; gap: 36px; margin: 0 auto; padding: 12px 20px 40px; }
+.dash .section-head { margin: 0; }
+.dash .section-head h2 { margin: 0; color: var(--text); font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.dash .section-head > button { display: inline-flex; min-height: 36px; align-items: center; gap: 7px; font-size: 14px; }
+.dash-columns { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 36px 56px; }
+.dash-main, .dash-side { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 36px; }
+.dash h3, .dash .process-card h3, .dash .token-usage-head h3 { margin: 0 0 6px; color: var(--text); font-size: 16px; font-weight: 700; letter-spacing: 0; }
+.dash-empty { margin: 0; padding: 12px 0; font-size: 14px; }
+
+/* 답을 기다리는 요청: 화면에서 유일하게 바탕색을 쓴다 */
+.dash-waiting { padding: 16px 18px; border-radius: 12px; background: #fdf1e1; }
+.dash .dash-waiting h3 { color: var(--need); }
+.dash-waiting-item { padding: 12px 0; border-top: 1px solid #f0dcc0; }
+.dash-waiting-item:first-of-type { padding-top: 4px; border-top: 0; }
+.dash-waiting-item:last-child { padding-bottom: 0; }
+.dash-waiting-chat { display: block; width: 100%; min-height: 0; padding: 0; border: 0; background: transparent !important; text-align: left; white-space: normal; }
+.dash-waiting-chat strong { display: block; font-size: 15px; line-height: 1.45; overflow-wrap: anywhere; }
+.dash-waiting-chat:hover strong { text-decoration: underline; }
+.dash-waiting-chat small { color: var(--muted); font-size: 13px; }
+.dash-waiting .approval { margin: 8px 0 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.dash-waiting .approval > b { display: none; }
+.dash-waiting .approval pre { max-height: 160px; margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: #fff; color: var(--text); font-size: 13px; }
+.dash-waiting .approval button { min-height: 38px; padding: 6px 16px; border-radius: 8px; font-size: 14px; }
+
+.dash-now-row { display: grid; width: 100%; min-height: 0; grid-template-columns: 8px minmax(0, 1fr); align-items: center; gap: 2px 12px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; text-align: left; }
+.dash-now-row strong { overflow: hidden; font-size: 15px; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.dash-now-row:hover:not(:disabled) { background: transparent; border-color: var(--border); }
+.dash-now-row:hover strong { text-decoration: underline; }
+.dash-now-row small { overflow: hidden; grid-column: 2; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+
+/* 사용 한도: 이름 | 한도 두 칸 */
+.dash .usage-card { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 10px 24px; padding: 14px 0; border-bottom: 1px solid var(--border); }
+.usage-who { position: relative; min-width: 0; padding-right: 34px; }
+.usage-who > div:first-child { display: flex; min-width: 0; flex-wrap: wrap; align-items: baseline; gap: 0 6px; font-size: 15px; }
+.usage-who .usage-account-label { max-width: 100%; color: var(--muted); font-weight: 400; }
+.usage-who p { margin: 2px 0 0; color: var(--muted); font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+.usage-card.is-stale .usage-who p { color: var(--warning); }
+.usage-card .usage-card-more { position: absolute; top: -7px; right: 0; }
+.usage-windows { display: grid; min-width: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+.usage-window { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr) auto; align-items: baseline; gap: 5px 8px; font-size: 13px; }
+.usage-window > span { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.usage-window > b { font-size: 15px; font-variant-numeric: tabular-nums; }
+.usage-window .meter { height: 6px !important; grid-column: 1 / -1; background: #e6e8ed; }
+.usage-window .meter i { background: #3d4657; box-shadow: none; }
+.usage-window.near-limit > b { color: #c2410c; }
+.usage-window.near-limit .meter i { background: #c2410c; }
+.usage-window > small { grid-column: 1 / -1; color: var(--muted); font-size: 12.5px; }
+.usage-note { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
+.usage-card > .usage-note, .usage-card > .usage-reset-credits, .usage-card > .usage-snapshot, .usage-card > .muted { grid-column: 2; }
+.usage-card > .usage-reset-credits { display: flex; flex-wrap: wrap; gap: 4px 8px; margin: 0; padding: 0; border: 0; background: transparent; font-size: 13px; }
+.usage-reset-credits strong, .usage-reset-credits b { color: var(--text); font: inherit; font-weight: 600; }
+.usage-reset-credits span { font-size: 13px; }
+.usage-reset-redeem { min-height: 32px; margin-left: auto; padding: 4px 12px; border-color: var(--border-strong); color: var(--accent); font-size: 13px; }
+
+.dash-facts { margin: 0; }
+.dash-facts > div { display: flex; min-height: 47px; align-items: center; justify-content: space-between; gap: 12px; border-bottom: 1px solid var(--border); font-size: 14.5px; }
+.dash-facts dt { min-width: 0; overflow-wrap: anywhere; }
+.dash-facts dd { display: flex; min-width: 0; align-items: center; justify-content: flex-end; gap: 10px; margin: 0; color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; overflow-wrap: anywhere; }
+.dash-facts button { min-height: 32px; flex: none; padding: 4px 12px; font-size: 13px; }
+
+/* 토큰 기록과 프로세스 표 */
+.dash .token-usage-head p, .dash .token-usage-counts { font-size: 13px; }
+.dash .token-usage-filters label { font-size: 13px; }
+.dash .token-usage-filters select { min-height: 36px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
+.dash .token-usage-summary { gap: 0; margin: 14px 0 10px; border-block: 1px solid var(--border); }
+.dash .token-usage-summary > span { padding: 12px 0; border: 0; border-radius: 0; background: transparent; font-size: 13px; }
+.dash .token-usage-summary strong { margin-top: 2px; font-family: inherit; font-size: 20px; font-variant-numeric: tabular-nums; }
+.dash .token-usage-table, .dash .process-card table { font-family: inherit; font-size: 14px; font-variant-numeric: tabular-nums; }
+.dash :is(.token-usage-table, .process-card) :is(th, td) { border-color: var(--border); }
+.dash :is(.token-usage-table, .process-card) th { color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.dash .token-usage-table td:first-child strong { font-weight: 500; }
+.dash .token-usage-table td:first-child small, .dash .token-usage-deleted { font-family: inherit; font-size: 12.5px; }
+.dash :is(.token-usage-table, .process-card table) :is(th, td):first-child { padding-left: 0; }
+.dash .process-group-row > td { background: transparent; }
+.dash .process-group-toggle b { font-weight: 500; }
+.dash .process-group-badge { padding: 0; background: transparent !important; color: var(--muted); font: inherit; font-size: 13px; }
+.dash .process-group-count, .dash .process-protected { font-size: 13px; }
+.dash .process-actions button { min-height: 32px; font-size: 13px; }
+
+@media (min-width: 701px) {
+  .dash .process-card table { table-layout: fixed; }
+  .dash .process-card .process-actions { display: table-cell; white-space: nowrap; }
+  .dash .process-card .process-actions button + button { margin-left: 6px; }
+  .dash .process-card th:nth-child(2) { width: 72px; }
+  .dash .process-card th:nth-child(3) { width: 66px; }
+  .dash .process-card th:nth-child(4) { width: 92px; }
+  .dash .process-card th:nth-child(5) { width: 142px; }
+}
+
+/* 휴대폰 채팅 서랍 위쪽: 새 채팅 하나와 ⋯ 메뉴 */
+.mobile-project-select { font-size: 13px; }
+.mobile-project-select select { font-size: 15px; font-weight: 600; }
+.mobile-list-actions { display: flex; align-items: center; gap: 6px; }
+.mobile-list-actions .new-chat-menu .action-menu-trigger { min-height: 44px; }
+.mobile-list-actions .mobile-list-more .action-menu-trigger { min-width: 44px; min-height: 44px; }
+
+@media (max-width: 1240px) {
+  .dash-columns { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 700px) {
+  .dash, .dash-columns, .dash-main, .dash-side { gap: 30px; }
+  .dash { padding: 4px 4px 24px; }
+  .dash-waiting { margin: 0 -4px; padding: 14px; }
+  .dash-waiting .approval button { min-height: 44px; }
+  .dash .usage-card { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+  .usage-card > .usage-note, .usage-card > .usage-reset-credits, .usage-card > .usage-snapshot, .usage-card > .muted { grid-column: 1; }
+  .usage-windows { gap: 12px 18px; }
+  .dash .token-usage-head { gap: 12px; }
+  .dash .token-usage-filters { gap: 10px; }
+  .dash .process-card tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0; padding: 12px 0; border-color: var(--border); }
+  .dash .process-card thead tr { display: none; }
+  .dash .process-card td { display: block; width: auto; padding: 0; border: 0; color: var(--muted); font-size: 13px; }
+  .dash .process-card td:first-child { width: 100%; color: var(--text); font-size: 14px; }
+  .dash .process-card td::before { font-size: 13px; }
+  .dash .process-group-row td:nth-child(2) { display: none; }
+  .dash .process-card .process-actions { display: flex; margin-left: auto; }
+}

@@ -1113,6 +1113,13 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </div>;
     })}</div>;
   }
+  // 공급자·계정을 고르는 "새 채팅" 메뉴. PC 목록과 휴대폰 서랍이 함께 쓴다.
+  function newChatMenu(onCreated?: () => void): React.ReactElement | null {
+    if (!createTargets.length) return null;
+    return <ActionMenu className="new-chat-menu" align="left" label="새 채팅" trigger={<><span>새 채팅</span><Plus size={18} aria-hidden="true" /></>}>
+      {createTargets.map((target) => <button type="button" key={target.key} title={`새 ${target.label} 채팅`} onClick={() => { void createChat(target.provider, target.accountId); onCreated?.(); }}>{target.label}</button>)}
+    </ActionMenu>;
+  }
   function renderChatItem(chat: Json, mobile = false): React.ReactElement {
     const activity = activityOf(chat);
     const workingSubagents = workingSubagentCounts[chat.id] ?? 0;
@@ -1223,9 +1230,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   return <>
     <section className={`chat-layout${detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
     <aside className="chat-list"><div className="list-title"><h3 className="sr-only">채팅</h3>
-        {createTargets.length > 0 && !selectingChats && <ActionMenu className="new-chat-menu" align="left" label="새 채팅" trigger={<><span>새 채팅</span><Plus size={18} aria-hidden="true" /></>}>
-          {createTargets.map((target) => <button type="button" key={target.key} title={`새 ${target.label} 채팅`} onClick={() => void createChat(target.provider, target.accountId)}>{target.label}</button>)}
-        </ActionMenu>}
+        {!selectingChats && newChatMenu()}
         {!!(chats as Json[]).length && <button type="button" className="chat-select-toggle" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}
       </div>
       {selectingChats && <div className="chat-bulk-actions">
@@ -1465,14 +1470,18 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             ))}
           </select></label>
         : <label className="mobile-project-select"><span>프로젝트</span><select value={project?.id || ""} onChange={(event) => { setProject(projects.find((item: Json) => item.id === Number(event.target.value)) || null); setMenuOpen(false); }}><option value="">프로젝트 선택</option>{projects.map((item: Json) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
-      <button onClick={() => { addProject(); setMenuOpen(false); }}>+ 프로젝트 추가</button>
-      {project && !project.projectless && <button className="project-delete" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>🗑 현재 프로젝트 삭제</button>}
-      <div className="mobile-new-chat">
-        {createTargets.map((target, index: number) => <button key={target.key} title={`새 ${target.label} 채팅`} className={index === 0 ? "primary" : ""} onClick={() => { void createChat(target.provider, target.accountId); setMenuOpen(false); }}>새 {target.shortLabel} 채팅</button>)}
+      <div className="mobile-list-actions">
+        {!selectingChats && newChatMenu(() => setMenuOpen(false))}
+        {selectingChats
+          ? <button type="button" disabled={bulkDeleting} onClick={closeChatSelection}>취소</button>
+          : <ActionMenu className="mobile-list-more" label="목록 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
+            {!!(chats as Json[]).length && <button type="button" onClick={() => setSelectingChats(true)}>다중 선택</button>}
+            {!!sessionBackups?.length && <button type="button" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
+            <button type="button" onClick={() => { addProject(); setMenuOpen(false); }}>프로젝트 추가</button>
+            {project && !project.projectless && <><hr /><button type="button" className="danger" onClick={() => { void deleteProject(project); setMenuOpen(false); }}>현재 프로젝트를 목록에서 삭제</button></>}
+          </ActionMenu>}
       </div>
-      {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
       {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
-      <div className="mobile-chat-list-head"><h4>채팅 목록</h4>{!!(chats as Json[]).length && <button type="button" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}</div>
       {selectingChats && <div className="chat-bulk-actions">
         <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : "전체 선택"}</button></div>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>

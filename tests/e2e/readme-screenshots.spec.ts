@@ -119,7 +119,7 @@ test("README 대시보드 화면", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1100 });
   await mockApi(page);
   await page.goto("/?project=1&tab=overview");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect(page.getByText("design-system")).toBeVisible();
   await page.screenshot({ path: "artifacts/readme-dashboard.png" });
 });

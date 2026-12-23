@@ -35,7 +35,10 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
       await page.getByRole("button", { name: "채팅", exact: true }).first().click();
       await page.getByRole("button", { name: "메뉴 열기" }).click();
     }
-    const list = viewport.name === "mobile" ? page.locator("aside").filter({ has: page.locator(".mobile-chat-list-head") }) : page.locator(".chat-list");
+    const list = viewport.name === "mobile" ? page.getByLabel("모바일 메뉴") : page.locator(".chat-list");
+    // 휴대폰에서는 가끔 쓰는 동작이 목록 메뉴 안에 있다.
+    const openListMenu = async () => { if (viewport.name === "mobile") await list.getByRole("button", { name: "목록 메뉴" }).click(); };
+    await openListMenu();
     await list.getByRole("button", { name: "다중 선택", exact: true }).click();
     for (let id = 1; id <= 21; id += 1) await list.getByLabel(`채팅 #${id} 선택`, { exact: true }).check();
     let confirmText = "";
@@ -51,6 +54,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     chats = [...chats, { ...make(7), delete_error: "작업공간에 커밋하지 않은 변경이 있어 삭제할 수 없습니다." }];
     socket!.send(JSON.stringify({ type: "chat_delete_failed", payload: { chatId: 7, title: "채팅 7", message: "커밋하지 않은 변경" } }));
     await expect(list.locator(".chat-delete-error")).toHaveText("삭제하지 못함: 작업공간에 커밋하지 않은 변경이 있어 삭제할 수 없습니다.");
+    await openListMenu();
     await list.getByRole("button", { name: "백업 목록 보기 (1)" }).click();
     await expect(list.getByText("[자동] 오래된 대화")).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);

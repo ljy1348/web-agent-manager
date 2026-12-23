@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUsageResetAt, formatUsageResetCountdown, isUsageFallbackNotice, selectSummaryUsageWindow, usageErrorLabel, usageWindows } from "../src/client/lib/format";
+import { formatUsageResetAt, formatUsageResetCountdown, isUsageFallbackNotice, selectSummaryUsageWindow, usageErrorLabel, usageWindows, elapsedLabel } from "../src/client/lib/format";
 
 describe("사용량 초기화 시각 한국 시간 표시", () => {
   const now = new Date("2026-09-23T04:00:00.000Z");
@@ -89,5 +89,16 @@ describe("채팅 상단 요약 바 위젯식 사용량·초기화 카운트다�
       window: { id: "weekly_all", usedPercent: 95, resetAt: "2026-12-25T00:00:00.000Z" },
       isWeeklyFallback: true,
     });
+  });
+});
+
+describe("지난 시간 표기", () => {
+  it("DB의 시간대 없는 값은 UTC로 읽고 분·시간·일로 줄여 적는다 (#130)", () => {
+    const now = new Date("2026-12-23T12:00:00.000Z");
+    expect(elapsedLabel("2026-12-23 11:59:40", now)).toBe("방금부터");
+    expect(elapsedLabel("2026-12-23 11:57:00", now)).toBe("3분째");
+    expect(elapsedLabel("2026-12-23T09:30:00.000Z", now)).toBe("2시간째");
+    expect(elapsedLabel("2026-12-20 12:00:00", now)).toBe("3일째");
+    for (const value of [null, "", "알 수 없음"]) expect(elapsedLabel(value, now)).toBeNull();
   });
 });

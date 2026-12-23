@@ -183,6 +183,17 @@ export function usageErrorLabel(code: string | null | undefined): string {
   return labels[code] ?? code;
 }
 
+// 지난 시간을 "방금", "3분째", "2시간째"처럼 짧게 적는다. DB의 시간대 없는 값은 UTC다.
+export function elapsedLabel(value: unknown, now: Date = new Date()): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const date = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value.replace(" ", "T")}Z` : value);
+  const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
+  if (Number.isNaN(minutes)) return null;
+  if (minutes < 1) return "방금부터";
+  if (minutes < 60) return `${minutes}분째`;
+  return minutes < 1_440 ? `${Math.floor(minutes / 60)}시간째` : `${Math.floor(minutes / 1_440)}일째`;
+}
+
 // 최근 직접 확인값을 안전하게 보존한 Claude fallback은 사용자 quota 초과나 계정 장애가 아니다.
 export function isUsageFallbackNotice(code: string | null | undefined): boolean {
   return !!code && [

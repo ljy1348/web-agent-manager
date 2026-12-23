@@ -75,8 +75,8 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(select.locator("option").last()).toHaveText("프로젝트 없음");
     await select.selectOption({ label: "프로젝트 없음" });
     await openMenu();
-    if (name === "desktop") await page.getByRole("button", { name: "새 채팅", exact: true }).click();
-    await page.locator("button:visible").filter({ hasText: name === "mobile" ? "새 Claude 채팅" : "Claude" }).first().click();
+    await page.getByRole("button", { name: "새 채팅", exact: true }).click();
+    await page.locator("button:visible").filter({ hasText: "Claude" }).first().click();
     await expect.poll(() => created).toEqual([{ projectId: 9, provider: "claude", accountId: null }]);
     await expect(page.getByText("새 Claude 채팅").first()).toBeAttached();
     await openMenu();
