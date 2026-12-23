@@ -14,6 +14,7 @@ on:
         options:
           - all
           - windows
+          - mac
   push:
     tags:
       - "v*"
@@ -43,7 +44,10 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || '[
+          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[
+            {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
+            {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}
+          ]' || '[
             {"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"},
             {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
             {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"},
