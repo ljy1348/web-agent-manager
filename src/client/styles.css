@@ -586,7 +586,6 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .message-details summary { padding: 8px 10px; cursor: pointer; color: #56685e; font-size: 11px; user-select: none; }
 .message-details[open] summary { border-bottom: 1px solid #d9e0db; }
 .message-details pre { padding: 10px; background: #111815; color: #d9e7df; border-radius: 0 0 7px 7px; font: 12.5px/1.65 var(--font-code); }
-.message-detail-only { width: 100%; max-width: 100%; padding: 0; background: transparent; border: 0; }
 
 /* 프로젝트 위임 기록을 대상 채팅의 실제 상태와 함께 관리하는 우측 작업 서랍이다. */
 .subagent-backdrop {
@@ -907,24 +906,6 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .diff-token.italic { font-style: italic; }
 .diff-token.bold { font-weight: 700; }
 .diff-token.underline { text-decoration: underline; }
-/* 채팅 상세는 어두운 표면이라 diff 카드·줄 색을 그 위에서 읽히도록 뒤집는다. */
-.message-details .diff-file { border-color: #24312b; background: #111815; }
-.message-details .diff-file-head { background: #17211c; }
-.message-details .diff-file.open .diff-file-head { border-bottom-color: #24312b; }
-.message-details .diff-file-path { color: #d9e7df; }
-.message-details .diff-file-caret { color: #8fa398; }
-.message-details .diff-body { background: #111815; color: #d9e7df; }
-.message-details .diff-hunk-head { border-color: #24312b; background: #17211c; color: #8fa398; }
-.message-details .diff-num { border-right-color: #24312b; background: #111815; color: #7d8a82; }
-.message-details .diff-code i { color: #7d8a82; }
-.message-details .diff-row-add .diff-code, .message-details .diff-code.add { background: rgba(46,204,113,.16); }
-.message-details .diff-row-add .diff-num, .message-details .diff-num.add { background: rgba(46,204,113,.22); }
-.message-details .diff-row-remove .diff-code, .message-details .diff-code.remove { background: rgba(248,81,73,.16); }
-.message-details .diff-row-remove .diff-num, .message-details .diff-num.remove { background: rgba(248,81,73,.22); }
-.message-details .diff-num.empty, .message-details .diff-code.empty { background: #0e1512; }
-.message-details .diff-body-split .diff-code { border-right-color: #24312b; }
-.message-details .diff-plain, .message-details .diff-empty { color: #d9e7df; }
-.message-details .diff-token { color: var(--diff-token-dark); }
 .load-more-indicator { position: sticky; top: 0; z-index: 1; padding: 6px; text-align: center; font-size: 11px; color: var(--muted); background: rgba(247, 249, 247, .92); }
 .busy-indicator { display: flex; align-items: center; gap: 8px; padding: 7px 14px; border-top: 1px solid #eef1ee; font-size: 12px; color: #4c8b6d; }
 /* busy-indicator는 하단 고정바용(패딩·border-top 포함)이라, git-box-head처럼 제목 옆 한 줄에

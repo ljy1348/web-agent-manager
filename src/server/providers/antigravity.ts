@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
+import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
@@ -213,18 +213,26 @@ function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefine
   return null;
 }
 
-// 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#108).
+// 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108·#137).
 function backgroundWork(records: TranscriptRecord[]): BackgroundTaskState {
-  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
+  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null, backgroundCommands: [] };
   for (const record of records) {
     const content = extractContent(record.content);
     const at = recordTime(record) ?? new Date().toISOString();
     if ((record.type === "INVOKE_SUBAGENT" || record.type === "GENERIC") && content.includes("Created the following subagent")) {
       for (const match of content.matchAll(/"conversationId"\s*:\s*"([^"]+)"/g)) startBackgroundTask(state, match[1], at);
-    } else if (record.type === "SYSTEM_MESSAGE") {
+    } else if (record.type !== "SYSTEM_MESSAGE") {
+      const id = content.match(/^Tool is running as a background task with task id: (\S+)/m)?.[1];
+      if (id) startBackgroundCommand(state, id, content.match(/^Task Description: (.+)/m)?.[1] ?? "", at);
+    } else {
+      // 명령은 결과를, 타이머는 맡긴 문구를 보내고 끝난다. 아직 도는 중이라는 안내만 종료가 아니다.
+      for (const match of content.matchAll(/ sender=(\S+\/task-\d+) priority=\S+ content=(?!Background command is still running)/g)) endBackgroundCommand(state, match[1]);
       // 서브 에이전트가 보낸 메시지는 작업 번호 없이 그 대화 ID만 보낸 사람으로 남는다.
       endBackgroundTask(state, content.match(/\[Message\][^\n]*? sender=([^\s/]+) /)?.[1], at);
-      if (content.includes("subagents and background tasks have been stopped")) for (const task of state.backgroundTasks) endBackgroundTask(state, task.id, at);
+      if (content.includes("subagents and background tasks have been stopped")) {
+        for (const task of state.backgroundTasks) endBackgroundTask(state, task.id, at);
+        state.backgroundCommands = [];
+      }
     }
   }
   return state;

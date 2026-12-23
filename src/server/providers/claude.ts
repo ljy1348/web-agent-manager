@@ -3,9 +3,9 @@ import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-
 import os from "node:os";
 import path from "node:path";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
+import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
-import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
+import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { USAGE_KEEPALIVE_PROMPT } from "../../shared/usage-keepalive";
@@ -150,7 +150,7 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   const recordedContent = type === "assistant" ? extractClaudeContent(rawContent, message.model, record.thinkingDisplay)
     : type === "user" && !isToolResultOnly(rawContent) ? unwrapPastedContent(extractContent(rawContent)) : extractContent(rawContent);
   const typedSkill = type === "user" && !isToolResultOnly(rawContent) ? typedSkillCommand(recordedContent) : null;
-  const content = typedSkill ?? recordedContent;
+  const content = typedSkill ?? (type === "user" ? claudeFileDiff(record) : null) ?? recordedContent;
   if (!content) return null;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
   const isToolResult = type === "user" && isToolResultOnly(rawContent);
@@ -190,6 +190,29 @@ interface ClaudeHistoryState extends BackgroundTaskState {
   tokenEvents: HistoryTokenEvent[];
 }
 
+// 뒤로 보낸 명령의 이름을 그 명령을 호출한 기록에서 찾는다. 설명이 없으면 명령 자체를 쓴다.
+function claudeCommandLabel(messages: HistoryMessage[], record: Record<string, unknown>): string {
+  const callId = String(record.sourceToolAssistantUUID ?? record.parentUuid ?? "");
+  const call = messages.slice(-50).reverse().find((message) => message.id === callId)?.content ?? "";
+  const field = (name: string): string => {
+    const value = new RegExp(`"${name}": ("(?:[^"\\\\]|\\\\.)*")`).exec(call)?.[1];
+    return value ? String(JSON.parse(value)) : "";
+  };
+  return field("description") || field("command");
+}
+
+// 파일 수정 결과에 함께 기록된 변경을 diff로 바꾼다. 변경이 없는 결과면 null이다(#138).
+function claudeFileDiff(record: Record<string, unknown>): string | null {
+  const result = record.toolUseResult && typeof record.toolUseResult === "object" ? record.toolUseResult as Record<string, unknown> : null;
+  if (typeof result?.filePath !== "string" || !Array.isArray(result.structuredPatch)) return null;
+  const cwd = String(record.cwd ?? "");
+  if (result.structuredPatch.length) {
+    const hunks = result.structuredPatch as Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }>;
+    return fileChangeDiff(result.filePath, cwd, { body: hunks.map((hunk) => [`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`, ...hunk.lines].join("\n")).join("\n") });
+  }
+  return result.type === "create" && typeof result.content === "string" ? fileChangeDiff(result.filePath, cwd, { added: result.content }) : null;
+}
+
 // 뒤에서 도는 서브 에이전트의 시작과 종료 기록을 짝지어 남은 것을 추린다. 도구 출력 본문에 같은 태그가 섞일 수
 // 있어, CLI가 직접 남긴 필드와 태그로 시작하는 기록만 본다.
 function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<string, unknown>): void {
@@ -199,6 +222,8 @@ function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<s
     if (result.isAsync === true) startBackgroundTask(state, result.agentId, at);
     // TaskStop으로 멈춘 서브 에이전트는 종료 알림 없이 도구 결과만 남는다.
     endBackgroundTask(state, result.task_id, at);
+    endBackgroundCommand(state, result.task_id);
+    if (typeof result.backgroundTaskId === "string") startBackgroundCommand(state, result.backgroundTaskId, claudeCommandLabel(state.messages, record), at);
   }
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : null;
   const text = typeof record.content === "string" ? record.content : typeof message?.content === "string" ? message.content : "";
@@ -208,7 +233,10 @@ function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<s
     if (launch) startBackgroundTask(state, (JSON.parse(launch[1]) as { agentId?: unknown }).agentId, at);
   }
   if ((record.type === "queue-operation" || record.type === "user") && isTaskNotification(text) && text.includes("<status>")) {
-    for (const match of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) endBackgroundTask(state, match[1], at);
+    for (const match of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) {
+      endBackgroundTask(state, match[1], at);
+      endBackgroundCommand(state, match[1]);
+    }
   }
 }
 
@@ -300,6 +328,26 @@ export function readClaudePlanSidebarDraft(historyFile: string | null | undefine
   }
 }
 
+// 이 세션을 켜 둔 CLI가 시작된 시각을 CLI 세션 목록에서 찾는다. 여러 개면 가장 최근 것이다(#137).
+function readClaudeCliStartedAt(configDir: string | undefined, sessionId: string): number | null {
+  const dir = path.join(configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude"), "sessions");
+  let latest: number | null = null;
+  try {
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const data = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8")) as Record<string, unknown>;
+        if (data.sessionId === sessionId && typeof data.startedAt === "number") latest = Math.max(latest ?? 0, data.startedAt);
+      } catch {
+        // 기록 중이거나 손상된 파일은 건너뛴다.
+      }
+    }
+  } catch {
+    return null;
+  }
+  return latest;
+}
+
 export function readClaudeSessionDisplayNames(configDir?: string): Map<string, string> {
   const base = configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
   const dir = path.join(base, "sessions");
@@ -347,6 +395,7 @@ function parseClaudeHistory(file: string): HistorySession | null {
     tokenEvents: [],
     backgroundTasks: [],
     backgroundEndedAt: null,
+    backgroundCommands: [],
   };
   for (const line of lines) {
     try {
@@ -378,6 +427,7 @@ function parseClaudeHistory(file: string): HistorySession | null {
     tokenEvents: state.tokenEvents,
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
+    backgroundCommands: state.backgroundCommands,
   };
 }
 
@@ -392,6 +442,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     tokenEvents: [...(previous.tokenEvents ?? [])],
     backgroundTasks: previous.backgroundTasks ?? [],
     backgroundEndedAt: previous.backgroundEndedAt ?? null,
+    backgroundCommands: previous.backgroundCommands ?? [],
   };
   try {
     for (const line of lines) applyClaudeHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
@@ -410,6 +461,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     tokenEvents: state.tokenEvents,
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
+    backgroundCommands: state.backgroundCommands,
   };
 }
 
@@ -903,6 +955,10 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   // Claude 세션 기록 파일을 공통 세션 형태로 변환한다.
+  cliStartedAt(file: string, sessionId: string): number | null {
+    return readClaudeCliStartedAt(claudeConfigDirForHistoryFile(file), sessionId);
+  }
+
   parseHistoryFile(file: string): HistorySession | null {
     return parseClaudeHistory(file);
   }

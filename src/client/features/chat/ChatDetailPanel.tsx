@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { api } from "../../api";
 import { delegationActivity, isDelegationForChat } from "../../components/SubagentManager";
-import { formatUsageResetAt } from "../../lib/format";
+import { elapsedLabel, formatUsageResetAt } from "../../lib/format";
 import type { Json } from "../../types";
 
 // 넓은 화면에서 상세 정보 칸을 채팅 옆에 늘 펼쳐 두는 최소 폭.
@@ -65,6 +65,7 @@ interface ChatDetailPanelProps {
   usageWindowLabels?: Record<string, string>;
   delegations: Json[];
   nativeWorking: number;
+  backgroundCommands: Json[];
   docked: boolean;
   onClose: () => void;
   onOpenChat: (chatId: number) => void;
@@ -72,6 +73,7 @@ interface ChatDetailPanelProps {
   onOpenProjectFile: (path: string) => void;
   onOpenGit?: () => void;
   controls: React.ReactNode;
+  branchControl?: React.ReactNode;
 }
 
 // 채팅 옆(휴대폰은 아래에서 올라오는 창)에 상태·모델·뒤 작업·바뀐 파일·한도를 모아 보여준다.
@@ -94,15 +96,16 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
         <div><dt>지금</dt><dd className={`activity-text ${activity?.className ?? ""}`}>{activity?.label ?? chat.status}</dd></div>
         <div><dt>공급자</dt><dd>{props.providerLabel}{props.accountName ? ` · ${props.accountName}` : ""}</dd></div>
         <div><dt>모델</dt><dd>{chat.model || "감지 중…"}{props.effortLabel ? ` · ${props.effortLabel}` : ""}</dd></div>
-        {!project.projectless && chat.git_branch && <div><dt>브랜치</dt><dd title={chat.git_branch}>{chat.git_branch}</dd></div>}
         {chat.permission_mode && <div><dt>권한</dt><dd>{chat.permission_mode}</dd></div>}
       </dl>{props.controls}</section>
-      {(background.length > 0 || props.nativeWorking > 0) && <section><h3>뒤에서 실행 중</h3><ul>
+      {props.branchControl && <section className="chat-detail-branch"><h3>브랜치</h3>{props.branchControl}</section>}
+      {(background.length > 0 || props.nativeWorking > 0 || props.backgroundCommands.length > 0) && <section><h3>뒤에서 실행 중</h3><ul>
         {background.map((item) => {
           const state = delegationActivity(item);
           return <li key={item.id}><button type="button" onClick={() => props.onOpenChat(Number(item.target_chat_id))}><span>{item.target_title || `채팅 #${item.target_chat_id}`}</span><b className={`activity-text ${state.className}`}>{state.label}</b></button></li>;
         })}
         {props.nativeWorking > 0 && <li><button type="button" disabled={!props.onOpenSubagents} onClick={props.onOpenSubagents}><span>{props.providerLabel} 서브 에이전트</span><b className="activity-text working">{props.nativeWorking}개</b></button></li>}
+        {props.backgroundCommands.map((command) => <li key={command.id}><div title={command.label}><span>{command.label}</span><b>{elapsedLabel(command.startedAt)}</b></div></li>)}
       </ul></section>}
       {files && <section><h3>바뀐 파일{files.length > 0 && <small>{files.length}</small>}</h3>
         {files.length === 0 ? <p>커밋하지 않은 변경이 없습니다.</p> : <ul className="chat-detail-files">

@@ -5,7 +5,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
-import { attachTurnTokenUsage, extractContent, fallbackId } from "./history-utils";
+import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import { canonicalPath, isInsideRoot, stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
@@ -215,6 +215,15 @@ function lastCodexCumulative(events: HistoryTokenEvent[] | undefined): number | 
   return Number.isFinite(value) ? value : null;
 }
 
+// Codex가 남긴 파일 변경 항목을 diff로 바꾼다. 적용에 실패한 변경은 뺀다(#138).
+function codexFileDiff(item: Record<string, unknown>, cwd: string): string {
+  if (item.status !== "completed" || !item.changes || typeof item.changes !== "object") return "";
+  return Object.entries(item.changes as Record<string, Record<string, unknown>>).map(([file, change]) => fileChangeDiff(file, cwd,
+    change.type === "add" ? { added: String(change.content ?? "") }
+      : change.type === "delete" ? { deleted: String(change.content ?? "") }
+        : { body: String(change.unified_diff ?? ""), ...(typeof change.move_path === "string" ? { movedTo: change.move_path } : {}) })).join("\n");
+}
+
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyCodexHistoryRecord(
   state: CodexHistoryState,
@@ -243,6 +252,11 @@ function applyCodexHistoryRecord(
       const at = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
       if (item.kind === "started" || item.kind === "interacted") startBackgroundTask(state, item.agent_thread_id, at);
       else endBackgroundTask(state, item.agent_thread_id, at);
+    }
+    if (item?.type === "FileChange") {
+      const content = codexFileDiff(item, state.cwd);
+      if (content) state.messages.push({ id: `${String(item.id ?? fallbackId(line))}:diff`, role: "tool", kind: "file_change", content,
+        createdAt: String(record.timestamp ?? new Date().toISOString()), ...(state.currentTurnId ? { turnId: state.currentTurnId } : {}) });
     }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
       state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
@@ -577,6 +591,7 @@ function parseCodexHistory(file: string): HistorySession | null {
     lastCumulativeTokens: null,
     backgroundTasks: [],
     backgroundEndedAt: null,
+    backgroundCommands: [],
   };
   for (const entry of entries) {
     try {
@@ -623,6 +638,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     lastCumulativeTokens: previous.lastCumulativeTokens ?? lastCodexCumulative(previous.tokenEvents),
     backgroundTasks: previous.backgroundTasks ?? [],
     backgroundEndedAt: previous.backgroundEndedAt ?? null,
+    backgroundCommands: [],
   };
   try {
     for (const line of lines) applyCodexHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);

@@ -29,6 +29,7 @@ async function mockApi(page: Page) {
       const start = Math.max(0, end - PAGE);
       return route.fulfill({ json: { messages: state.all.slice(start, end), hasMore: start > 0, queuedPrompts: [] } });
     }
+    if (url.pathname === "/api/auth/chat-view-mode") return route.fulfill({ json: route.request().postDataJSON() });
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "five_hour", supportsPermissionMode: true }] },
@@ -91,6 +92,8 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
   });
 
   test(`위로 넘기는 동안 손가락이 움직인 만큼만 움직인다 (${viewport.name})`, async ({ page }) => {
+    // 50번을 차례로 재므로 서버가 바쁘면 기본 제한(30초)에 닿는다.
+    test.setTimeout(90_000);
     const state = await mockApi(page);
     await page.setViewportSize(viewport);
     await page.goto("/?chat=1");
@@ -102,6 +105,8 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
       const anchor = await readAnchor(page);
       await page.mouse.wheel(0, -300);
       await page.waitForTimeout(60);
+      // 서버가 바빠 휠이 아직 반영되지 않았으면 움직일 때까지 기다렸다가 잰다.
+      for (let wait = 0; wait < 40 && (await topOf(page, anchor.text)) === anchor.top; wait += 1) await page.waitForTimeout(25);
       const top = await topOf(page, anchor.text);
       errors.push(top === null ? Number.POSITIVE_INFINITY : Math.round(Math.abs(top - anchor.top - 300)));
       // 읽는 동안에도 답변이 계속 들어온다.
@@ -113,5 +118,47 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     const worst = Math.max(...errors);
     console.log(`${viewport.name} 넘기기 오차(px): 최대 ${worst}, 3px 넘은 횟수 ${errors.filter((value) => value > 3).length}/50, 이전 불러오기 ${state.olderRequests}번`);
     expect(worst).toBeLessThanOrEqual(3);
+  });
+}
+
+for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "desktop", width: 1440, height: 900 }]) {
+  test(`터미널과 대시보드를 거쳐 돌아와도 보던 자리에서 이어진다 (${viewport.name}, #136)`, async ({ page }) => {
+    await mockApi(page);
+    await page.setViewportSize(viewport);
+    await page.goto("/?chat=1");
+    const last = page.getByText(`[${TOTAL - 1}]`);
+    const mode = async (label: string): Promise<void> => {
+      if (viewport.name === "mobile") await page.getByRole("button", { name: "채팅 메뉴" }).click();
+      await page.getByRole("button", { name: label }).click();
+    };
+    const tab = (label: string): Promise<void> => page.getByRole("button", { name: label, exact: true }).first().click();
+    // 터미널 → 대시보드 → 채팅(터미널) → 채팅 모드를 차례로 거친다.
+    const roundTrip = async (): Promise<void> => {
+      await mode("터미널 모드");
+      await expect(page.locator(".terminal-panel")).toBeVisible();
+      await tab("대시보드");
+      await expect(page.locator(".conversation, .terminal-panel")).toHaveCount(0);
+      await tab("채팅");
+      await expect(page.locator(".terminal-panel")).toBeVisible();
+      await mode("채팅 모드");
+      await expect(page.locator(".conversation .messages [data-index]").first()).toBeVisible();
+      await page.waitForTimeout(700);
+    };
+    await expect(last).toBeVisible();
+    await page.waitForTimeout(600);
+    await roundTrip();
+    await expect(last).toBeInViewport();
+
+    await page.locator(".conversation .messages").hover();
+    for (let step = 0; step < 4; step += 1) { await page.mouse.wheel(0, -500); await page.waitForTimeout(150); }
+    await page.waitForTimeout(500);
+    const before = await readAnchor(page);
+    await roundTrip();
+    expect(Math.abs((await topOf(page, before.text))! - before.top)).toBeLessThan(4);
+    // 터미널을 거치지 않고 다른 화면만 다녀와도 같다.
+    await tab("대시보드");
+    await tab("채팅");
+    await page.waitForTimeout(700);
+    expect(Math.abs((await topOf(page, before.text))! - before.top)).toBeLessThan(4);
   });
 }

@@ -49,18 +49,18 @@ async function openChat(page: Page, width: number, height: number): Promise<void
   await page.setViewportSize({ width, height });
   await page.goto("/?chat=1233");
   await expect(page.locator(".conversation .messages .message").first()).toBeVisible();
-  await expect(page.locator(".git-branch-trigger code")).toContainText("worktree-cleanup");
+  await expect(page.locator(".workspace-meta .summary-usage")).toContainText("7%");
 }
 
 test("노트북 높이에서도 머리줄은 한 줄이고 대화 영역이 넓다", async ({ page }) => {
   await openChat(page, 1423, 726);
-  // 상태·브랜치·모드 전환이 모두 제목과 같은 줄에 있다(#130).
+  // 상태·모델·한도·모드 전환이 모두 제목과 같은 줄에 있다(#130).
   const title = (await box(page, ".workspace-head h2"))!;
   const center = (value: { top: number; bottom: number }) => (value.top + value.bottom) / 2;
   for (const selector of [".workspace-meta", ".chat-view-tabs"]) expect(Math.abs(center(title) - center((await box(page, selector))!))).toBeLessThan(6);
   await expect(page.locator(".workspace-status")).toHaveText("작업중");
-  await expect(page.locator(".composer .summary-usage")).toContainText("7%");
-  expect((await box(page, ".git-branch-trigger code"))!.width).toBeGreaterThan(60);
+  // 브랜치는 옆 상세 정보 칸에 있다.
+  await expect(page.locator(".chat-detail .git-branch-trigger code")).toContainText("worktree-cleanup");
   // 예전 배치는 같은 크기에서 366px, 한 줄로 합친 뒤에는 440px 남짓이었다.
   const messages = (await box(page, ".conversation .messages"))!;
   expect(messages.bottom - messages.top).toBeGreaterThan(470);
@@ -70,9 +70,9 @@ test("노트북 높이에서도 머리줄은 한 줄이고 대화 영역이 넓�
   await expect(page.locator(".chat-detail .model-bar")).toBeVisible();
 });
 
-test("좁은 노트북 폭에서도 긴 제목이 브랜치 이름을 밀어내지 않는다", async ({ page }) => {
+test("좁은 노트북 폭에서도 긴 제목이 모델과 한도를 밀어내지 않는다", async ({ page }) => {
   await openChat(page, 1000, 700);
-  expect((await box(page, ".git-branch-trigger code"))!.width).toBeGreaterThan(60);
+  expect((await box(page, ".summary-model"))!.width).toBeGreaterThan(40);
   expect((await box(page, ".workspace-head h2"))!.width).toBeGreaterThanOrEqual(119);
   expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
 });

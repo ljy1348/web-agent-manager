@@ -4,6 +4,7 @@ import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { AgentBridge } from "../services/agent-bridge";
 import { listProjectDiscussions } from "../services/agent-discussion";
+import type { HistorySynchronizer } from "../services/history-sync";
 import type { NativeSubagentService } from "../services/native-subagents";
 import type { ChatRecord } from "../../shared/types";
 
@@ -33,6 +34,7 @@ export function createAgentDelegationRouter(
   database: AppDatabase,
   bridge: Pick<AgentBridge, "execute" | "discussions">,
   nativeSubagents?: NativeSubagentService,
+  history?: Pick<HistorySynchronizer, "backgroundCommands">,
 ): Router {
   const router = Router();
 
@@ -52,7 +54,7 @@ export function createAgentDelegationRouter(
         `).all(projectId) as ChatRecord[];
         nativeWorkingByChatId = nativeSubagents.workingCountsForChats(recentChats);
       }
-      response.json({ delegations, nativeWorkingByChatId });
+      response.json({ delegations, nativeWorkingByChatId, backgroundCommandsByChatId: history?.backgroundCommands() ?? {} });
     } catch (error) {
       next(error);
     }

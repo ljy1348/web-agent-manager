@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage, hasMessageGap, replaceWithLatestMessages, summarizeToolSteps, toolStepTitle, withToolStepRows } from "../src/client/message-display";
+import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage, hasMessageGap, replaceWithLatestMessages, summarizeToolSteps, toolStepTitle, withoutToolDetails, withToolStepRows } from "../src/client/message-display";
 
 describe("채팅 메시지 표시", () => {
   it("응답에 섞인 도구 내용을 접을 상세로 분리한다", () => {
@@ -201,11 +201,18 @@ describe("숨은 도구 실행 요약(#130)", () => {
       { id: "a", role: "assistant", kind: "text", content: "고쳤습니다." },
     ]);
     expect(rows.map((row) => row.id)).toEqual(["u", "steps:u", "a"]);
-    expect(rows[1]).toMatchObject({ kind: "tool_steps", summary: "명령 1개 실행" });
+    expect(rows[1]).toMatchObject({ kind: "tool_steps", summary: "명령 1개 실행, 자동 기록 1개" });
+    expect((rows[1].details as Array<{ title: string }>).map((detail) => detail.title)).toEqual(["Bash · ls", "결과", "프로젝트 지침"]);
   });
 
   it("도구 이름을 남기지 않는 공급자는 실행 횟수만 센다", () => {
     const rows = withToolStepRows([{ id: "u", role: "user", content: "확인" }, { id: "t", role: "tool", kind: "tool_result", content: "출력" }]);
     expect(rows[1].summary).toBe("도구 1번 사용");
+  });
+
+  it("답변에 든 diff는 상세를 켰을 때 한 줄로 나오고, 끄면 글만 남는다", () => {
+    const messages = [{ id: "a", role: "assistant", kind: "text", content: "고쳤습니다.\n```diff\n+new\n```" }, tool("1", "Bash", { command: "ls" })];
+    expect(withToolStepRows(messages.slice(0, 1))[1].summary).toBe("변경 내용 1개");
+    expect(withoutToolDetails(messages).map((row) => row.id)).toEqual(["a"]);
   });
 });

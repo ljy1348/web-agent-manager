@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
+import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
@@ -141,9 +141,9 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
   return usages;
 }
 
-// updates.jsonl에서 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#108).
+// updates.jsonl에서 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108).
 function readGrokBackgroundWork(directory: string): BackgroundTaskState {
-  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
+  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null, backgroundCommands: [] };
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
@@ -151,13 +151,17 @@ function readGrokBackgroundWork(directory: string): BackgroundTaskState {
     return state;
   }
   for (const line of raw.split("\n")) {
-    if (!/"sessionUpdate":\s*"(?:subagent_spawned|subagent_finished)"/.test(line)) continue;
+    if (!/"sessionUpdate":\s*"(?:subagent_spawned|subagent_finished|task_backgrounded|task_completed|background_tasks)"/.test(line)) continue;
     try {
       const record = JSON.parse(line) as { timestamp?: number; params?: { update?: Record<string, unknown> } };
       const update = record.params?.update ?? {};
       const at = new Date(Number(record.timestamp) * 1_000 || Date.now()).toISOString();
       if (update.sessionUpdate === "subagent_spawned") startBackgroundTask(state, update.subagent_id, at);
       if (update.sessionUpdate === "subagent_finished") endBackgroundTask(state, update.subagent_id, at);
+      if (update.sessionUpdate === "task_backgrounded") startBackgroundCommand(state, update.task_id, String(update.command ?? ""), at);
+      if (update.sessionUpdate === "task_completed") endBackgroundCommand(state, (update.task_snapshot as { task_id?: unknown } | undefined)?.task_id);
+      // 세션을 다시 열면 남은 명령 목록을 통째로 알려준다. 비어 있으면 예전 명령은 모두 끝난 것이다.
+      if (update.sessionUpdate === "background_tasks" && Array.isArray(update.tasks) && !update.tasks.length) state.backgroundCommands = [];
     } catch {
       continue;
     }

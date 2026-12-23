@@ -93,9 +93,16 @@ export interface HistorySession {
   // 공급자가 과금 단위로 뽑은 토큰 사용량. 있으면 토큰 기록은 메시지 usage 대신 이 목록을 쓴다.
   tokenEvents?: HistoryTokenEvent[];
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).
-  // 뒤에 띄운 명령은 사용자 결정으로 세지 않는다.
+  // 뒤에 띄운 명령은 사용자 결정으로 완료 알림에서 세지 않고, 화면에만 보여준다(#137).
   backgroundTasks?: HistoryBackgroundTask[];
   backgroundEndedAt?: string | null;
+  backgroundCommands?: HistoryBackgroundCommand[];
+}
+
+export interface HistoryBackgroundCommand {
+  id: string;
+  label: string;
+  startedAt: string;
 }
 
 export interface HistoryBackgroundTask {
@@ -106,12 +113,24 @@ export interface HistoryBackgroundTask {
 export interface BackgroundTaskState {
   backgroundTasks: HistoryBackgroundTask[];
   backgroundEndedAt: string | null;
+  backgroundCommands: HistoryBackgroundCommand[];
 }
 
 // 뒤에서 도는 서브 에이전트의 시작을 기록한다. 같은 작업이 다시 시작 기록을 남겨도 한 번만 센다.
 export function startBackgroundTask(state: BackgroundTaskState, id: unknown, startedAt: string): void {
   if (typeof id !== "string" || !id || state.backgroundTasks.some((task) => task.id === id)) return;
   state.backgroundTasks = [...state.backgroundTasks, { id, startedAt }];
+}
+
+// 뒤에 띄운 명령의 시작을 기록한다. 이름은 화면 한 줄에 맞게 줄인다(#137).
+export function startBackgroundCommand(state: BackgroundTaskState, id: unknown, label: string, startedAt: string): void {
+  if (typeof id !== "string" || !id || state.backgroundCommands.some((command) => command.id === id)) return;
+  state.backgroundCommands = [...state.backgroundCommands, { id, label: label.replace(/\s+/g, " ").trim().slice(0, 120) || "명령", startedAt }];
+}
+
+// 뒤에 띄운 명령의 종료를 기록한다. 완료 알림과는 관계없다.
+export function endBackgroundCommand(state: BackgroundTaskState, id: unknown): void {
+  if (state.backgroundCommands.some((command) => command.id === id)) state.backgroundCommands = state.backgroundCommands.filter((command) => command.id !== id);
 }
 
 // 뒤에서 돌던 서브 에이전트의 종료를 기록한다. 시작을 본 적 없는 ID는 무시한다.
@@ -247,6 +266,8 @@ export interface ProviderAdapter {
   parseHistoryFile(file: string): HistorySession | null;
   // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#108).
   hasRunningBackgroundWork?(file: string): boolean | null;
+  // 지금 켜져 있는 CLI가 시작된 시각(ms). 그 전에 띄운 명령은 CLI와 함께 사라졌다고 본다. 모르면 null.
+  cliStartedAt?(file: string, sessionId: string): number | null;
   // append-only JSONL의 새 레코드만 기존 파싱 결과에 합친다. 불완전하면 undefined로 전체 재파싱을 요청한다.
   appendHistoryLines?(file: string, previous: HistorySession, lines: string[]): HistorySession | undefined;
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision;

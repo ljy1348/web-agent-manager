@@ -87,7 +87,7 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
     expect(appended).toMatchObject({ backgroundTasks: [], backgroundEndedAt: at(60) });
   });
 
-  it("Antigravity는 서브 에이전트만 짝짓고 백그라운드 명령은 세지 않는다", () => {
+  it("Antigravity는 서브 에이전트만 작업으로 세고, 명령은 화면용으로 따로 남긴다", () => {
     const root = makeDir();
     const logs = path.join(root, "brain", "c1", ".system_generated", "logs");
     fs.mkdirSync(logs, { recursive: true });
@@ -108,12 +108,15 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
     const write = (list: typeof steps) => fs.writeFileSync(file, jsonl(list.map(([type, status, content], index) => ({ step_index: index, type, status, content, created_at: at(index) }))));
     write(steps);
     const adapter = new AntigravityAdapter();
-    expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [{ id: "child-1" }], backgroundEndedAt: null });
+    expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [{ id: "child-1" }], backgroundEndedAt: null, backgroundCommands: [{ id: "c1/task-2", label: "npm test", startedAt: at(1) }] });
+    // 타이머는 맡긴 문구를 보내고 끝난다(#137).
+    write([...steps, ["SYSTEM_MESSAGE", "DONE", message("c1/task-2", "Check CI status")]]);
+    expect(adapter.parseHistoryFile(file)?.backgroundCommands).toEqual([]);
     expect(adapter.hasRunningBackgroundWork(file)).toBe(true);
     write([...steps, ["SYSTEM_MESSAGE", "DONE", message("child-1", "DONE")]]);
     expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [], backgroundEndedAt: at(7) });
     write([...steps, ["SYSTEM_MESSAGE", "DONE", message("system", "[Notice] All your subagents and background tasks have been stopped due to server restart")]]);
-    expect(adapter.parseHistoryFile(file)?.backgroundTasks).toEqual([]);
+    expect(adapter.parseHistoryFile(file)).toMatchObject({ backgroundTasks: [], backgroundCommands: [] });
     database.close();
   });
 
@@ -129,7 +132,13 @@ describe("뒤에서 도는 작업 기록 읽기", () => {
       update(4, { sessionUpdate: "subagent_finished", subagent_id: "g-done" }),
     ]));
     const session = new GrokAdapter().parseHistoryFile(path.join(directory, "chat_history.jsonl"));
-    expect(session).toMatchObject({ backgroundTasks: [{ id: "g-child", startedAt: at(2) }], backgroundEndedAt: at(4) });
+    expect(session).toMatchObject({ backgroundTasks: [{ id: "g-child", startedAt: at(2) }], backgroundEndedAt: at(4), backgroundCommands: [{ id: "t1", label: "npm run build", startedAt: at(1) }] });
+    const commandsAfter = (value: Record<string, unknown>) => {
+      fs.writeFileSync(path.join(directory, "updates.jsonl"), jsonl([update(1, { sessionUpdate: "task_backgrounded", task_id: "t1", command: "npm run build" }), update(5, value)]));
+      return new GrokAdapter().parseHistoryFile(path.join(directory, "chat_history.jsonl"))?.backgroundCommands;
+    };
+    expect(commandsAfter({ sessionUpdate: "task_completed", task_snapshot: { task_id: "t1" } })).toEqual([]);
+    expect(commandsAfter({ sessionUpdate: "background_tasks", tasks: [] })).toEqual([]);
   });
 });
 

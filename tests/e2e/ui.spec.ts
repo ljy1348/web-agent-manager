@@ -486,8 +486,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect(titleInput).toHaveCount(0);
   expect(renameRequests).toEqual([{ name: "리네임 테스트" }]);
   // 도구·diff 상세는 기본적으로 꺼져 있어 채팅창에 아예 나타나지 않는다.
-  await expect(page.getByText("변경사항 보기", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("도구 실행 내용 보기", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".tool-steps")).toHaveCount(0);
   expect(await page.locator(".messages").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   // 백업 목록에서 삭제 버튼으로 백업 사본만 지울 수 있어야 한다(원본 채팅과는 별개 — 확인 대화상자를 거침).
   await page.getByRole("button", { name: "백업 목록 보기 (1)" }).click();
@@ -515,7 +514,11 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.getByLabel("도구·diff 상세 보기").check();
   const changeContent = page.locator(".message-details pre").filter({ hasText: "+new line" });
   await expect(changeContent).toBeHidden();
-  const changeDetails = page.getByText("변경사항 보기", { exact: true });
+  // 켜면 "명령 1개 실행" 같은 한 줄이 나오고, 누르면 그 안의 내용이 나온다.
+  const steps = page.locator(".tool-steps > button").first();
+  await expect(steps).toHaveAttribute("aria-expanded", "false");
+  await steps.click();
+  const changeDetails = page.locator(".tool-steps-list summary").filter({ hasText: "변경 내용" }).first();
   await expect(changeDetails).toBeVisible();
   await changeDetails.click();
   await expect(changeContent).toBeVisible();
@@ -601,8 +604,8 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.setViewportSize({ width: 1440, height: 1000 });
   const desktopMessages = await messagesHeight();
   await page.setViewportSize({ width: 1440, height: 900 });
-  // 모델·사용량은 입력창 아래에 늘 보이고, 초기화 시각은 상세 정보 칸에 있다(#130).
-  await expect(page.locator(".composer .summary-usage")).toContainText("한도 12%");
+  // 모델·사용량·남은 시간은 제목 옆 상태 줄에 늘 보이고, 초기화 시각은 상세 정보 칸에 있다(#130).
+  await expect(page.locator(".workspace-meta .summary-usage")).toContainText("주간 12%");
   await expect(page.locator(".chat-detail")).toContainText("09월 23일 13:40 초기화");
   expect(Math.abs(await messagesHeight() - desktopMessages)).toBeLessThanOrEqual(100);
   expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
@@ -646,8 +649,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await composerTextarea.fill("");
   // 휴대폰에서는 모델 설정이 대화 자리를 차지하지 않고, 입력창의 모델 이름을 눌러야 열린다(#130).
   await expect(page.locator(".model-bar")).toHaveCount(0);
-  await expect(page.locator(".composer .summary-usage")).toContainText("한도 12%");
-  await expect(page.locator(".composer .summary-reset")).toBeHidden();
+  await expect(page.locator(".workspace-meta .summary-usage")).toContainText("주간 12%");
   await page.locator(".model-chip").click();
   await expect(page.locator(".model-bar")).toBeVisible();
   await page.getByRole("dialog", { name: "상세 정보" }).getByRole("button", { name: "닫기" }).click();
@@ -2088,8 +2090,8 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   expect(worktreeChatRequests).toEqual([{ projectId: 1, provider: "codex", accountId: null, branch: "feature/agent", worktreePath: "/workspace/agent-worktree", create: false, title: "feature/agent 작업" }]);
   await expect(page.getByText("Worktree profile·지침 검토 필요", { exact: true })).toBeVisible();
   await page.locator(".chat-list .chat-item").filter({ hasText: "브랜치 작업" }).click();
-  const chatControl = page.locator(".workspace .git-branch-control");
-  await expect(page.locator(".workspace > .git-branch-control")).toHaveCount(0);
+  const chatControl = page.locator(".chat-detail .git-branch-control");
+  await expect(page.locator(".workspace .git-branch-control")).toHaveCount(0);
   await expect(chatControl.locator(".git-branch-trigger code")).toHaveText("main");
   expect(await chatControl.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(45);
   await chatControl.getByRole("button", { name: "Git 작업공간 변경" }).click();
@@ -2615,7 +2617,7 @@ test("대시보드 런타임 카드에 Hook·JSONL 진단 경로를 표시하지
   await expect.poll(() => restartCount).toBe(1);
 });
 
-test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고, 세로 태블릿(768px)에서는 좌측 채팅 목록을 접고 펼칠 수 있다", async ({ page }) => {
+test("상세 정보의 브랜치는 접두어까지 1줄로 보이고, 세로 태블릿(768px)에서는 좌측 채팅 목록을 접고 펼칠 수 있다", async ({ page }) => {
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
@@ -2650,7 +2652,7 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
     };
   });
   expect(desktopBranch.prefixDisplay).toBe("inline");
-  expect(desktopBranch.height).toBeLessThanOrEqual(32);
+  expect(desktopBranch.height).toBeLessThanOrEqual(40);
 
   await page.setViewportSize({ width: 768, height: 1024 });
   const toggle = page.locator(".tablet-sidebar-toggle");
@@ -2674,12 +2676,10 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
   expect(after.sidebarVisible).toBe(false);
   expect(after.workspaceWidth).toBeGreaterThanOrEqual(700);
 
-  // 모바일에서는 접두어 숨김과 태블릿 토글 숨김이 유지된다.
+  // 모바일에서는 태블릿 토글을 숨긴다.
   await page.setViewportSize({ width: 390, height: 844 });
   const mobileState = await page.evaluate(() => ({
-    prefixDisplay: getComputedStyle(document.querySelector(".git-branch-trigger .git-branch-prefix")!).display,
     tabletToggleDisplay: getComputedStyle(document.querySelector(".tablet-sidebar-toggle")!).display,
   }));
-  expect(mobileState.prefixDisplay).toBe("none");
   expect(mobileState.tabletToggleDisplay).toBe("none");
 });

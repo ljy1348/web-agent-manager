@@ -34,7 +34,7 @@ import { effectiveChatViewMode } from "./lib/chat-view-mode";
 import { useDialogHistory } from "./lib/dialog-history";
 import { createClientUuid } from "./lib/client-uuid";
 import { createWebSocketConnectionManager } from "./lib/websocket-connection-manager";
-import type { Json, Tab } from "./types";
+import type { ChatScrollState, Json, Tab } from "./types";
 import type { CliQueueState } from "../shared/types";
 
 // 렌더 전에 콘솔 티·전역 오류 수집을 설치해 이후 모든 로그가 서버에도 남게 한다.
@@ -268,7 +268,7 @@ function App(): React.ReactElement {
   // ChatView는 tab이 바뀌면 언마운트되므로, 그 안의 useRef(사용자 스크롤 여부·이전 위치)로는 탭을 벗어났다
   // 돌아올 때 상태가 초기화되어 "채팅이 바뀐 것"으로 오인해 정렬이 처음부터 재실행되고 자동 로드가
   // 재발동하는 문제가 있었다. App은 언마운트되지 않으므로 여기서 들고 있다가 그대로 넘겨준다.
-  const chatScrollStateRef = useRef({ userScrolled: false, prevChatId: null as number | null, scrollTop: 0 });
+  const chatScrollStateRef = useRef<ChatScrollState>({ userScrolled: false, prevChatId: null, scrollTop: 0 });
   // WS chat_queue_updated와 send-now HTTP 응답이 같은 큐 항목을 중복 전달할 때 낙관적 말풍선을 두 번 추가하지 않도록 기록한다.
   const dispatchedQueueIdsRef = useRef<Map<number, Set<string>>>(new Map());
   const chatRef = useRef(chat);

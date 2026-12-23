@@ -39,6 +39,8 @@ for (const [name, viewport] of Object.entries({ mobile: { width: 360, height: 70
 
     gitError = "fatal: detected dubious ownership in repository at '/workspace/sample/very/long/path/that/does/not/fit'";
     await page.reload();
+    // Git 오류는 상세 정보의 브랜치 자리에 나온다. 휴대폰에서는 상태를 눌러 연다.
+    if (name === "mobile") await page.locator(".workspace-status").click();
     const error = page.locator(".git-branch-error").first();
     await expect(error).toHaveAttribute("title", gitError);
     expect((await error.boundingBox())!.height).toBeLessThan(30);

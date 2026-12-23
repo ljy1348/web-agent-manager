@@ -86,11 +86,12 @@ test("모바일 채팅 헤더 브랜치 칩은 긴 이름의 뒷부분을 보여
   await page.locator(".chat-list .chat-item").filter({ hasText: "브랜치 작업" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
-  const control = page.locator(".git-branch-control").first();
+  // 브랜치는 상태를 눌러 여는 상세 정보 창에 있다.
+  await page.locator(".workspace-status").click();
+  const control = page.locator(".chat-detail .git-branch-control");
   await expect(control).toBeVisible();
-  // 접두어·배지·화살표를 숨겨 좁은 칩에 이름 뒷부분이 60px 넘게 보여야 한다.
-  await expect(control.locator(".git-branch-prefix")).toBeHidden();
-  await expect(control.locator(".git-workspace-badge")).toBeHidden();
+  await expect(control.locator(".git-branch-prefix")).toBeVisible();
+  await expect(control.locator(".git-workspace-badge")).toBeVisible();
   expect(await control.locator(".git-branch-trigger code").evaluate((element) => element.getBoundingClientRect().width)).toBeGreaterThan(60);
   await page.screenshot({ path: "artifacts/ui-chat-branch-mobile-long.png" });
   await control.getByRole("button", { name: "Git 작업공간 변경" }).click();

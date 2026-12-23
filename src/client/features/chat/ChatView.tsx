@@ -9,12 +9,11 @@ import { GitBranchControl } from "../../components/GitBranchControl";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
 import { TerminalPanel } from "../terminal/TerminalPanel";
-import { automaticMessage, splitMessageContent, withoutCliQueued, withToolStepRows, type ToolStepRow } from "../../message-display";
+import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { chatActivity, withBackgroundWork } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
 import { attachmentUrl, isImagePath, MessageBody } from "../../lib/attachments";
-import { DiffView, looksLikeDiff } from "../../lib/diff-view";
 import type { Json } from "../../types";
 import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../shared/chat-prompt";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
@@ -102,12 +101,11 @@ function messageStatusBadge(message: Json, isActiveTurn: boolean): { className: 
 
 // 일반 응답은 바로 표시하고 도구·diff 상세는 접힌 상태로 렌더링한다. 본문에 첨부 표시가 있으면
 // 사람이 올렸든(파일 첨부) 세션이 검증용으로 남겼든 구분 없이 실제 이미지 썸네일로 바꿔 보여준다.
-export function MessageCard({ message, showDetails, isActiveTurn = false, project, chat, onOpenProjectFile, onOpenChat, onForkTurn, onRewindBeforeTurn }: { message: Json; showDetails: boolean; isActiveTurn?: boolean; project?: Json; chat?: Json; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void; onForkTurn?: (turnId: string) => void; onRewindBeforeTurn?: (turnId: string) => void }): React.ReactElement | null {
+export function MessageCard({ message, isActiveTurn = false, project, chat, onOpenProjectFile, onOpenChat, onForkTurn, onRewindBeforeTurn }: { message: Json; isActiveTurn?: boolean; project?: Json; chat?: Json; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void; onForkTurn?: (turnId: string) => void; onRewindBeforeTurn?: (turnId: string) => void }): React.ReactElement | null {
   const automatic = automaticMessage(message);
   const display = splitMessageContent(automatic ? { ...message, content: automatic.body } : message);
   const usageLabel = tokenUsageLabel(message.tokenUsage);
-  if (!display.primary && !display.details.length) return null;
-  if (!display.primary && !showDetails) return null;
+  if (!display.primary) return null;
   const statusBadge = messageStatusBadge(message, isActiveTurn);
   const stateClass = message.optimistic && message.deliveryState !== "command_sent"
     ? (message.deliveryState === "queued_busy" || message.queuedWhileBusy || message.deliveryState === "queued" ? " is-queued" : " is-sending")
@@ -116,15 +114,11 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
       : "";
   const turnId = typeof message.turnId === "string" && message.turnId ? message.turnId : null;
   const showTurnActions = Boolean(turnId && !message.optimistic && message.role === "user" && (onForkTurn || onRewindBeforeTurn));
-  return <article className={`message ${automatic ? "automatic" : message.role}${automatic || statusBadge ? "" : " no-head"}${stateClass}${display.primary ? "" : " message-detail-only"}`}>
+  return <article className={`message ${automatic ? "automatic" : message.role}${automatic || statusBadge ? "" : " no-head"}${stateClass}`}>
     <small className="message-head"><span className={automatic ? undefined : "sr-only"}>{automatic ? `WAM 자동 메시지 · ${automatic.label}` : message.role === "user" ? "나" : "답변"}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
     {display.primary && (automatic && automatic.summary !== null
       ? <details className="message-automatic"><summary>{automatic.summary}</summary><MessageBody content={automatic.body} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} /></details>
       : <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />)}
-    {/* 체크박스는 "이 상세들이 존재한다는 걸 보여줄지"만 결정한다. 전부 강제로 펼치면(open 고정)
-        diff가 많은 대화에서 스크롤이 감당 안 돼서, 각 항목은 기본 접힘 상태로 두고 클릭해서
-        개별로 펼치게 한다(<details>는 비제어 요소라 클릭 상태를 브라우저가 알아서 기억한다). */}
-    {showDetails && !(automatic && automatic.summary !== null) && display.details.map((detail, index) => <details className="message-details" key={`${message.id}:detail:${index}`}><summary>{display.detailLabel}</summary>{looksLikeDiff(detail) ? <DiffView diff={detail} /> : <pre>{detail}</pre>}</details>)}
     {usageLabel && <div className="message-token-usage" title="이 턴 전체의 토큰 사용량(모델 호출 합계)">{usageLabel}</div>}
     {/* 메시지마다 버튼이 보이면 읽기 어려워 머리줄의 ⋯ 하나로 접어 둔다(#123). */}
     {showTurnActions && <details className="message-turn-menu"><summary aria-label="이 메시지에서 분기·되감기" title="분기·되감기">⋯</summary><div className="message-turn-actions">
@@ -149,6 +143,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [subagentDelegations, setSubagentDelegations] = useState<Json[]>([]);
   const [nativeWorkingByChatId, setNativeWorkingByChatId] = useState<Record<number, number>>({});
+  const [backgroundCommandsByChatId, setBackgroundCommandsByChatId] = useState<Record<number, Json[]>>({});
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachmentStatus, setAttachmentStatus] = useState("");
   const [sendError, setSendError] = useState("");
@@ -288,6 +283,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     const borderWidth = element.offsetHeight - element.clientHeight;
     element.style.height = `${element.scrollHeight + borderWidth}px`;
   }, [text]);
+  // app-server 후보는 PTY를 만들지 않는다. 계정 기본값이 터미널이어도 이 채팅만 history 기반
+  // 채팅 화면으로 고정해 빈 터미널과 원시 입력 경로를 노출하지 않는다.
+  const structuredChat = selectedChat?.interactive_transport === "app_server";
+  const terminalMode = !structuredChat && effectiveChatViewMode(user?.role, chatViewMode) === "terminal";
   const scrollParent = useRef<HTMLDivElement>(null);
   // scrollState는 App이 들고 있는 객체라 이 컴포넌트가 언마운트(다른 탭 이동)됐다 다시 마운트돼도 유지된다.
   // 로컬 useRef로 두면 탭을 벗어났다 돌아올 때마다 "채팅이 바뀐 것"으로 오인해 매번 처음부터 다시 정렬하고,
@@ -306,6 +305,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (!project?.id || user?.role !== "admin") {
       setSubagentDelegations([]);
       setNativeWorkingByChatId({});
+      setBackgroundCommandsByChatId({});
       return;
     }
     let active = true;
@@ -314,10 +314,12 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         if (!active) return;
         setSubagentDelegations(data.delegations || []);
         setNativeWorkingByChatId(data.nativeWorkingByChatId || {});
+        setBackgroundCommandsByChatId(data.backgroundCommandsByChatId || {});
       }).catch(() => {
         if (!active) return;
         setSubagentDelegations([]);
         setNativeWorkingByChatId({});
+        setBackgroundCommandsByChatId({});
       });
     };
     poll();
@@ -689,9 +691,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 부풀려 "맨 아래로" 이동이 중간에서 멈추는 원인이 된다. 렌더링될 항목만 미리 걸러 카운트를 맞춘다.
   // CLI 대기열에 보이는 글은 아래 대기 요청 창에만 보여, 같은 글이 두 번 나오지 않게 한다(#133).
   const shownMessages = useMemo(() => withoutCliQueued(messages, cliQueue.items), [messages, cliQueue]);
-  const visibleMessages = useMemo(() => showToolDetails
-    ? shownMessages.filter((message: Json) => { const display = splitMessageContent(message); return !!display.primary || display.details.length > 0; })
-    : withToolStepRows(shownMessages), [shownMessages, showToolDetails]);
+  const visibleMessages = useMemo(() => (showToolDetails ? withToolStepRows : withoutToolDetails)(shownMessages), [shownMessages, showToolDetails]);
   // 대화가 길어져도 렉 없이 화면에 보이는 메시지만 렌더링한다. 실제 높이가 제각각이라 렌더 후 다시 측정한다.
   // id로 키를 잡아야 앞쪽에 이전 메시지가 붙어 인덱스가 밀려도 이미 측정한 높이가 엉키지 않는다.
   const activeTurnUserMessageId = useMemo(() => {
@@ -714,7 +714,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     // 앞이나 뒤에 메시지가 붙어도 지금 읽던 메시지를 같은 자리에 둔다(#132).
     anchorTo: "end",
     observeElementOffset: observeScrollOffset,
+    initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
+  useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
   // 이전 메시지 자동 로드는 실제로 사용자가 손으로 위로 스크롤했을 때만 허용한다. 그렇지 않으면 아래
   // "맨 아래 정렬"·"위치 유지"가 실행하는 프로그래밍적 스크롤 중에도 자동 로드가 발동해, 과거 메시지가
   // 앞에 붙어 배열이 바뀌고 다시 로드 조건에 걸리는 무한 로드로 이어졌다.
@@ -722,7 +724,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const programmaticScrollRef = useRef(0);
   // 모바일에서 스크롤하면 브라우저 주소창이 접히며 100dvh 기반 컨테이너 자체가 커지는데(아래 ResizeObserver
   // 참고), 그 순간 "맨 아래였는지"를 판단할 기준이 필요해 매 스크롤마다 갱신해둔다.
-  const wasNearBottomRef = useRef(true);
+  const wasNearBottomRef = useRef(!scrollState.userScrolled);
   // 실제 스크롤 입력이 시작되면 진행 중인 하단 정렬을 취소해 사용자가 고른 위치를 우선한다.
   function cancelAutomaticScroll(): void {
     if (programmaticScrollRef.current <= 0) return;
@@ -739,6 +741,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       // 하단까지 내려온 사용자는 다시 최신 응답 추적 상태로 전환한다. 예전에는 실제 스크롤 이벤트가
       // 한 번이라도 발생하면 영구히 true가 되어, 답변을 기다리며 맨 아래에 있어도 새 응답을 따라가지 않았다.
       scrollState.userScrolled = !nearBottom;
+      const top = rowVirtualizer.getVirtualItemForOffset(element.scrollTop);
+      scrollState.anchor = top && { key: top.key, offset: element.scrollTop - top.start };
       // 이 채팅이 계속 갱신 중이면 "맨 아래 정렬" 루프가 반복 트리거되는데, 그 루프가 실행되는 도중
       // 사용자가 실제로 스크롤을 시작하면 매 프레임 scrollToOffset이 사용자 스크롤을 계속 밀어내
       // "위로 스크롤해도 한참 안 먹히는" 것처럼 보였다. 사용자 스크롤이 감지되면 진행 중인 정렬을 즉시 취소한다.
@@ -753,25 +757,35 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 재마운트(다른 탭 갔다 옴) 직후에는 DOM이 새로 생겨 scrollTop이 0부터 시작한다. 아래 정렬 effect가
   // "채팅도 안 바뀌고 앞에 추가된 것도 없다"고 판단해 아무 스크롤도 하지 않을 조건(사용자가 과거를 보고
   // 있던 경우)에 원래 위치가 유지되도록, paint 전에 저장해둔 위치로 먼저 복원한다.
+  // 터미널 모드에서는 대화 목록이 없으므로 채팅 모드로 바뀔 때도 다시 맞춘다. 한 번만 하면 터미널 모드로 돌아온 뒤
+  // 채팅 모드로 바꿨을 때 맨 위에서 시작했다(#136).
   useLayoutEffect(() => {
     const element = scrollParent.current;
-    if (element && scrollState.userScrolled) element.scrollTop = scrollState.scrollTop;
-  }, []);
+    if (!element) return;
+    if (!scrollState.userScrolled) return settleToBottom();
+    element.scrollTop = scrollState.scrollTop;
+    // 다시 그린 메시지의 높이가 조금씩 달라지므로, 보던 메시지를 기준으로 위치를 맞춘다.
+    const { anchor } = scrollState;
+    if (anchor) settleTo(() => {
+      const row = rowVirtualizer.measurementsCache.find((item) => item.key === anchor.key);
+      return row ? row.start + anchor.offset : null;
+    });
+  }, [terminalMode]);
   // messages는 채팅 전환 직후(이전 채팅 데이터) → API 응답 도착(새 채팅 데이터) 순으로 매우 짧은 간격을 두고
   // 두 번 이상 바뀔 수 있어 이 effect도 연달아 여러 번 실행된다. 각 실행이 독립된 rAF 보정 루프를 새로 시작하면
   // 오래된 루프와 최신 루프가 서로 다른 total을 기준으로 스크롤을 다투게 되어 결과가 실행마다 달라진다.
   // 매 실행마다 토큰을 새로 발급해 이전 루프는 다음 프레임에 스스로 멈추게 한다.
   const settleTokenRef = useRef(0);
-  // settleToBottom은 여러 프레임에 걸쳐 반복 스크롤한다. 매 프레임마다 개별로
+  // settleTo는 여러 프레임에 걸쳐 반복 스크롤한다. 매 프레임마다 개별로
   // 표시하면, "1 증가 → 액션 → 다음 프레임에 1 감소"와 "다음 settle 프레임의 1 증가"가 경합하면서
   // 카운터가 잠깐 0으로 떨어지는 찰나가 생긴다. 그 순간 실제 브라우저 scroll 이벤트가 끼어들면
   // "사용자가 스크롤함"으로 오인해 자동 이전 메시지 로드가 재발동했다. 루프 전체를 하나의 프로그래밍적
   // 스크롤 구간으로 묶어 이 경합 자체를 없앤다.
-  function settleToBottom(): void {
+  function settleTo(target: () => number | null): void {
     const token = (settleTokenRef.current += 1);
     programmaticScrollRef.current += 1;
     let attempts = 0;
-    let lastTotal = -1;
+    let lastOffset = -1;
     let stableStreak = 0;
     const finish = (): void => {
       // 마지막 스크롤에 대한 브라우저 scroll 이벤트가 확실히 지나간 뒤에 표시를 해제한다.
@@ -779,19 +793,23 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     };
     const settle = (): void => {
       if (settleTokenRef.current !== token) { finish(); return; }
-      const total = rowVirtualizer.getTotalSize();
-      // scrollTop을 total로 설정하면 브라우저가 자동으로 실제 최대치(scrollHeight - clientHeight)로
-      // clamp하므로 항상 "그 시점에 알려진" 끝까지 정확히 이동한다.
-      rowVirtualizer.scrollToOffset(total);
+      const offset = target();
+      if (offset === null) { finish(); return; }
+      rowVirtualizer.scrollToOffset(offset);
       attempts += 1;
       // 실측 반영이 리렌더를 거쳐 한 프레임 늦게 나타날 수 있어, 한 번 변화 없음만으로는 끝난 것으로
       // 보지 않고 연속 여러 프레임 안정된 뒤에만 멈춘다.
-      stableStreak = total === lastTotal ? stableStreak + 1 : 0;
-      lastTotal = total;
+      stableStreak = offset === lastOffset ? stableStreak + 1 : 0;
+      lastOffset = offset;
       if (attempts < 60 && stableStreak < 5) { requestAnimationFrame(settle); return; }
       finish();
     };
     requestAnimationFrame(settle);
+  }
+  // 맨 아래로 맞춘다. 전체 높이를 넘기면 브라우저가 실제 최대치(scrollHeight - clientHeight)로 줄여, 그 시점에
+  // 알려진 끝까지 정확히 이동한다.
+  function settleToBottom(): void {
+    settleTo(() => rowVirtualizer.getTotalSize());
   }
   // 모바일(삼성 인터넷 등)에서 스크롤 중 브라우저 주소창이 접히거나 나타나면, 채팅 화면이 쓰는
   // 100dvh(동적 뷰포트 높이) 컨테이너 자체의 실제 픽셀 높이가 바뀐다. 이미 "맨 아래"로 스크롤해둔
@@ -805,7 +823,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     });
     observer.observe(element);
     return () => observer.disconnect();
-  }, []);
+  }, [terminalMode]);
   // 채팅을 바꿨거나 맨 아래를 보고 있었으면 맨 아래를 따라간다. 과거를 읽는 중이면 아무것도 하지 않는다.
   // 앞에 붙은 이전 메시지만큼 위치를 맞추는 일은 목록 라이브러리(anchorTo)가 한다(#132).
   useEffect(() => {
@@ -1070,14 +1088,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 채팅 기준으로는 갱신되지 않고 계속 예전 값을 "(현재)"로 보여줬다(드롭다운이 실제로 어떤 값을
   // 선택해둘지는 이미 preferredModelOption/Effort로 채팅 기준으로 맞춰져 있었는데, 라벨 텍스트만
   // 그걸 안 쓰고 있었음).
-  const structuredChat = selectedChat?.interactive_transport === "app_server";
   const preferredModel = modelOptions ? preferredModelOption(modelOptions, selectedChat) : null;
   // app-server 채팅의 모델이 이 PC의 목록에 없으면(앱이 더 새 모델을 쓴 경우) 다른 모델을 "(현재)"로 표시하지 않는다(#122).
   const currentModelOption = structuredChat && selectedChat?.model && preferredModel && normalizeModelLabel(preferredModel.label) !== normalizeModelLabel(selectedChat.model) ? null : preferredModel;
   const currentEffortOption = modelOptions ? preferredEffortOption(modelOptions, selectedChat) : null;
-  // app-server 후보는 PTY를 만들지 않는다. 계정 기본값이 터미널이어도 이 채팅만 history 기반
-  // 채팅 화면으로 고정해 빈 터미널과 원시 입력 경로를 노출하지 않는다.
-  const terminalMode = !structuredChat && effectiveChatViewMode(user?.role, chatViewMode) === "terminal";
   const allChatsSelected = !!(chats as Json[]).length && selectedChatIds.length === (chats as Json[]).length;
   // 프로젝트와 상관없이 실행 중인 채팅을 급한 순서로 묶어 보여준다(#100, #130). 다른 프로젝트 채팅은 onOpenChat이
   // 프로젝트 전환까지 하고, 상태는 현재 프로젝트로 걸러진 pendingApprovals가 아니라 전역 승인 목록으로 계산한다.
@@ -1107,7 +1121,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             onClick={() => { void onOpenChat(Number(chat.id)); if (mobile) setMenuOpen(false); }}>
             <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
             <span className="active-chat-title">{chat.title}</span>
-            <span className="active-chat-meta">{projectName} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></span>
+            <span className="active-chat-meta"><span className={`provider ${chat.provider}`}>{compactProviderLabel(chat.provider, providerFull)}</span> · {projectName} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></span>
           </button>;
         })}
       </div>;
@@ -1212,6 +1226,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         <button type="button" className="danger" onClick={() => void handleDeleteOnly()}>삭제</button>
         <button type="button" className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button>
   </>;
+  // 제목 옆 상태 줄에 늘 보이는 모델·사용량·초기화까지 남은 시간. 누르면 모델 설정이 열린다.
+  const usageSummary = selectedChat && <button type="button" className="model-chip" title={`${summaryUsageTitle ? `${summaryUsageTitle}\n` : ""}모델·추론 강도 바꾸기`} onClick={openModelSettings}>
+        <span className="summary-model">{selectedChat.model || "모델 확인 중"}{currentEffortOption && <span className="summary-effort"> · {currentEffortOption.label}</span>}</span>
+        {summaryUsageWindow && typeof summaryUsageWindow.usedPercent === "number" && <span className={`summary-usage${summaryUsageWindow.usedPercent >= 80 ? " hot" : ""}`}>{summaryUsageSelection?.isWeeklyFallback ? "주간" : "한도"} {summaryUsageWindow.usedPercent}%{summaryUsageResetIn && <span className="summary-reset"> · {summaryUsageResetIn}</span>}</span>}
+      </button>;
   const detailControls = selectedChat && <div className="model-bar">
         {!!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
           {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? " (현재)" : ""}</option>)}
@@ -1275,7 +1294,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         && <select className="chat-account-select" aria-label="이 채팅의 인증 계정" value={selectedChat.account_id ?? ""} onChange={(event) => void changeAccount(Number(event.target.value))}>
           {accountList.filter((account: Json) => account.provider === selectedChat.provider).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}
         </select>}
-      {selectedChat && project && !project.projectless && <GitBranchControl projectId={project.id} chat={selectedChat} canManage={user?.role === "admin"} variant="inline" onChanged={refreshChats} />}</div></div>{selectedChat && user?.role === "admin" && <div className="workspace-head-actions">
+      {selectedChat && usageSummary}</div></div>{selectedChat && user?.role === "admin" && <div className="workspace-head-actions">
         {!phone && modeTabs}
         {["stopped", "error"].includes(selectedChat.status) && <button type="button" className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? "세션 시작" : "터미널 시작"}</button>}
         <button type="button" className="icon-button subagent-header-button" aria-label="서브 에이전트 관리" title="서브 에이전트 · 스웜 관리" aria-expanded={subagentOpen} onClick={() => setSubagentOpen(true)}>
@@ -1315,7 +1334,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                 onToggle={() => { const id = visibleMessages[virtualRow.index].id; setOpenStepRows((current) => ({ ...current, [id]: !current[id] })); }}
               /> : <MessageCard
                 message={visibleMessages[virtualRow.index]}
-                showDetails={showToolDetails}
                 isActiveTurn={visibleMessages[virtualRow.index].id === activeTurnUserMessageId}
                 project={project}
                 chat={selectedChat}
@@ -1431,8 +1449,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             </div>
             <div className="composer-actions">
               <button type="button" className="attach-button" aria-label="파일 첨부" onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
-              <button type="button" className="model-chip" title="모델·추론 강도 바꾸기" onClick={openModelSettings}>{selectedChat.model || "모델 확인 중"}{currentEffortOption ? ` · ${currentEffortOption.label}` : ""}</button>
-              {summaryUsageWindow && typeof summaryUsageWindow.usedPercent === "number" && <span className="summary-usage" title={summaryUsageTitle}>{summaryUsageSelection?.isWeeklyFallback ? "주간 " : ""}한도 {summaryUsageWindow.usedPercent}%{summaryUsageResetIn && <span className="summary-reset"> · {summaryUsageResetIn}</span>}</span>}
               <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim()}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>
@@ -1440,9 +1456,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </div>}
     </div>
     {detailVisible && selectedChat && project && <ChatDetailPanel
+      branchControl={!project.projectless && <GitBranchControl projectId={project.id} chat={selectedChat} canManage={user?.role === "admin"} variant="inline" onChanged={refreshChats} />}
       project={project} chat={selectedChat} activity={selectedActivity} accountName={accountLabel(selectedChat)} providerLabel={selectedProvider.label}
       effortLabel={currentEffortOption?.label} busy={busy} usageWindows={selectedUsageWindows} usageWindowLabels={selectedProvider.usageWindowLabels}
-      delegations={subagentDelegations} nativeWorking={nativeWorkingByChatId[selectedChat.id] ?? 0} docked={detailDocked} onClose={closeDetail}
+      delegations={subagentDelegations} nativeWorking={nativeWorkingByChatId[selectedChat.id] ?? 0} backgroundCommands={backgroundCommandsByChatId[selectedChat.id] ?? []} docked={detailDocked} onClose={closeDetail}
       onOpenChat={(chatId) => { setDetailOpen(false); void onOpenChat(chatId); }}
       onOpenSubagents={user?.role === "admin" ? () => { setDetailOpen(false); setSubagentOpen(true); } : undefined}
       onOpenProjectFile={onOpenProjectFile} onOpenGit={onOpenGit} controls={testOnly ? null : detailControls}

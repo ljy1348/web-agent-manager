@@ -1,3 +1,5 @@
+import { parseDiffFiles } from "./lib/diff-parse";
+
 interface DisplayMessage {
   role?: string;
   kind?: string;
@@ -239,8 +241,18 @@ function toolTarget(detail: string): string {
   return value.replace(/\\n/g, " ").replace(/\\(.)/g, "$1").trim();
 }
 
+// 도구 결과가 파일 변경(diff)만 담고 있는지 본다. 명령 출력에 섞인 diff는 명령 결과로 둔다.
+export function isDiffDetail(detail: string): boolean {
+  return detail.startsWith("diff --git ");
+}
+
 // 펼친 목록에서 도구 실행 하나를 나타낼 제목.
 export function toolStepTitle(detail: string): string {
+  if (isDiffDetail(detail)) {
+    const files = parseDiffFiles(detail);
+    const total = (key: "additions" | "deletions"): number => files.reduce((sum, file) => sum + file[key], 0);
+    return `변경 내용 · ${files.length === 1 ? files[0].path : `파일 ${files.length}개`} +${total("additions")} −${total("deletions")}`;
+  }
   const name = /^\s*\[도구: ([^\]]+)\]/.exec(detail)?.[1];
   if (!name) return /^\s*\[도구 결과\]/.test(detail) ? "결과" : /(?:diff --git|Begin Patch|```(?:diff|patch))/.test(detail) ? "변경 내용" : "실행 결과";
   const target = toolTarget(detail);
@@ -260,25 +272,31 @@ export function summarizeToolSteps(details: string[]): string {
       else if (COMMAND_TOOL.test(call[1])) commands += 1;
       else others += 1;
     });
+    // 수정 도구 호출은 절대 경로, 그 결과의 diff는 상대 경로라 같은 파일을 두 번 세지 않게 맞춰 본다.
+    if (isDiffDetail(detail)) for (const { path } of parseDiffFiles(detail)) if (![...files].some((file) => file === path || file.endsWith(`/${path}`))) files.add(path);
   }
   const parts = [files.size && `파일 ${files.size}개 수정`, commands && `명령 ${commands}개 실행`, others && `도구 ${others}번 사용`].filter(Boolean);
   return parts.join(", ");
 }
 
-export interface ToolStepRow { id: string; kind: "tool_steps"; summary: string; details: string[] }
+export interface ToolStepDetail { title: string; body: string }
+export interface ToolStepRow { id: string; kind: "tool_steps"; summary: string; details: ToolStepDetail[] }
 
-// 도구 상세를 끈 화면에서 숨는 도구 실행을 앞 메시지 뒤의 한 줄로 모은다. 불러온 구간의 맨 앞은
+// 도구 상세를 켠 화면에서 도구 실행과 자동 기록을 앞 메시지 뒤의 한 줄로 모은다(#130). 끈 화면에서는 아예 보이지 않는다. 불러온 구간의 맨 앞은
 // 앞부분이 잘려 있을 수 있고, 이전 메시지를 불러오면 줄이 바뀌어 스크롤 위치가 흔들리므로 만들지 않는다.
 export function withToolStepRows(messages: Array<Record<string, any>>): Array<Record<string, any>> {
   const rows: Array<Record<string, any>> = [];
   let anchor: string | null = null;
-  let details: string[] = [];
+  let details: ToolStepDetail[] = [];
   let results = 0;
+  let notes = 0;
   const flush = (): void => {
-    const summary = summarizeToolSteps(details) || (results ? `도구 ${results}번 사용` : "");
+    const tools = summarizeToolSteps(details.map((detail) => detail.body)) || (results ? `도구 ${results}번 사용` : details.length > notes ? `변경 내용 ${details.length - notes}개` : "");
+    const summary = [tools, notes && `자동 기록 ${notes}개`].filter(Boolean).join(", ");
     if (anchor && summary) rows.push({ id: `steps:${anchor}`, kind: "tool_steps", summary, details } satisfies ToolStepRow);
     details = [];
     results = 0;
+    notes = 0;
   };
   for (const message of messages) {
     const display = splitMessageContent(message);
@@ -287,10 +305,16 @@ export function withToolStepRows(messages: Array<Record<string, any>>): Array<Re
       rows.push(message);
       anchor = String(message.id);
     }
-    if (message.role === "system") continue;
-    details.push(...display.details);
+    const system = message.role === "system";
+    details.push(...display.details.map((body) => ({ title: system ? display.detailLabel.replace(/ 보기(?=$|\()/, "") : toolStepTitle(body), body })));
+    if (system) notes += display.details.length;
     if (message.role === "tool") results += display.details.length;
   }
   flush();
   return rows;
+}
+
+// 도구 상세를 끈 화면: 사람과 AI가 쓴 글만 남긴다.
+export function withoutToolDetails(messages: Array<Record<string, any>>): Array<Record<string, any>> {
+  return messages.filter((message) => !!splitMessageContent(message).primary);
 }

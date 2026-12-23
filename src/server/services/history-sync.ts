@@ -3,7 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import type { HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
+import type { HistoryBackgroundCommand, HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
 import type { Provider } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
@@ -179,8 +179,8 @@ export class HistorySynchronizer {
   private readonly lastSeenTurnEnd = new Map<number, string>();
   // 부모 턴은 끝났지만 위임이 남아 아직 보내지 않은 완료 알림.
   private readonly heldCompletions = new Map<number, HeldCompletion>();
-  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#108·#108).
-  private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null }>();
+  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#108).
+  private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null; commands: HistoryBackgroundCommand[]; sessionId: string }>();
   // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수". 사이드카 갱신이 실제 토큰 추가인지 가린다.
   private readonly lastTokenUsageCount = new Map<string, number>();
   private activeTimer?: NodeJS.Timeout;
@@ -660,7 +660,7 @@ export class HistorySynchronizer {
     if (adapter.id === "claude" && decision.notifyCompletion) {
       this.approvals.closeCompletedClaudeApprovals(chatId, "Claude 응답이 완료되어 자동으로 정리되었습니다.");
     }
-    this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null });
+    this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null, commands: session.backgroundCommands ?? [], sessionId: session.sessionId });
     const completionEdge = decision.notifyCompletion && (!session.turnEndedAt || isTurnEndEdge);
     if (completionEdge) {
       this.considerCompletionNotification(chatId, session, last, notifyCompletion, chatState?.origin ?? "user");
@@ -672,6 +672,20 @@ export class HistorySynchronizer {
   // 답변이 끝난 뒤에도 서브 에이전트가 도는 채팅이 하나라도 있는지 알려준다. 자동 업데이트가 재시작을 미루는 데 쓴다(#118).
   hasBackgroundWork(): boolean {
     return [...this.backgroundByChat.keys()].some((chatId) => this.activeBackgroundTasks(chatId).length > 0);
+  }
+
+  // 화면에 보여줄, 채팅별로 뒤에서 도는 명령을 돌려준다. 꺼진 채팅과 CLI가 다시 켜지기 전에 띄운 명령은 뺀다(#137).
+  backgroundCommands(): Record<number, HistoryBackgroundCommand[]> {
+    const running = this.database.prepare("SELECT id FROM chats WHERE status = 'running'").all() as Array<{ id: number }>;
+    const byChat: Record<number, HistoryBackgroundCommand[]> = {};
+    for (const { id } of running) {
+      const background = this.backgroundByChat.get(id);
+      if (!background?.commands.length || background.adapter.hasRunningBackgroundWork?.(background.file) === false) continue;
+      const cliStartedAt = background.adapter.cliStartedAt?.(background.file, background.sessionId) ?? 0;
+      const commands = background.commands.filter((command) => Date.parse(command.startedAt) >= cliStartedAt);
+      if (commands.length) byChat[id] = commands;
+    }
+    return byChat;
   }
 
   // 채팅이 켜져 있고 한도를 넘지 않은, 뒤에서 도는 작업만 돌려준다. CLI가 꺼지면 작업도 함께 사라진다.

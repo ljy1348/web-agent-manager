@@ -336,7 +336,7 @@ async function main(): Promise<void> {
       return row?.config_dir ?? null;
     },
   });
-  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents));
+  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
   app.use("/api", createMobileTrustRouter(database, mobileTrust));

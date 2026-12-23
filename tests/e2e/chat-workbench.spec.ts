@@ -22,7 +22,8 @@ const tool = (id: string, name: string, input: unknown, minute: number) => ({ id
 const messages = [
   { id: "u1", role: "user", kind: "text", content: "결제 버튼을 빠르게 누르면 결제가 두 번 됩니다. 고치고 테스트까지 돌려 주세요.", createdAt: "2026-12-20T04:00:00.000Z" },
   tool("t1", "Edit", { file_path: "/workspace/shop-web/src/checkout/PayButton.tsx" }, 1), tool("t2", "Edit", { file_path: "/workspace/shop-web/src/api/payments.ts" }, 2),
-  tool("t3", "Bash", { command: "npm test -- checkout" }, 3), { id: "t4", role: "tool", kind: "tool_result", content: "[도구 결과]\n24 passed", createdAt: "2026-12-20T04:04:00.000Z" },
+  tool("t3", "Bash", { command: "npm test -- checkout" }, 3), { id: "d3", role: "tool", kind: "tool_result", content: "diff --git a/src/checkout/PayButton.tsx b/src/checkout/PayButton.tsx\n@@ -10,3 +10,4 @@\n export function PayButton() {\n-  const pay = () => request();\n+  const [busy, setBusy] = useState(false);\n+  const pay = () => { if (!busy) request(); };\n }", createdAt: "2026-12-20T04:03:30.000Z" },
+  { id: "t4", role: "tool", kind: "tool_result", content: "[도구 결과]\n24 passed", createdAt: "2026-12-20T04:04:00.000Z" },
   { id: "a1", role: "assistant", kind: "text", content: answer, createdAt: "2026-12-20T04:06:00.000Z" },
   { id: "u2", role: "user", kind: "text", content: "환불 쪽에도 같은 문제가 있는지 봐줘", createdAt: "2026-12-20T04:08:00.000Z" },
   tool("t5", "Read", { file_path: "/workspace/shop-web/src/api/refund.ts" }, 9),
@@ -39,7 +40,7 @@ async function open(page: Page, width: number, height: number, approvals: unknow
     "/api/providers": { providers: [["claude", "Claude"], ["codex", "Codex"], ["grok", "Grok"], ["antigravity", "Antigravity"]].map(([id, label]) => ({ id, label, usageWindowId: "five_hour", supportsPermissionMode: true, supportsFork: true, supportsSessionRename: true })) },
     "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }, { id: 2, name: "design-system", path: "/workspace/design-system" }] },
     "/api/approvals": { approvals }, "/api/chats/21/messages": { messages, hasMore: false }, "/api/projects/1/session-backups": { backups: [] },
-    "/api/projects/1/agent-delegations": { delegations: [{ id: "d1", source_chat_id: 21, target_chat_id: 90, target_title: "결제 변경 코드 리뷰", target_provider: "codex", status: "sent", target_busy: 1, target_status: "running" }], nativeWorkingByChatId: { 21: 1 } },
+    "/api/projects/1/agent-delegations": { delegations: [{ id: "d1", source_chat_id: 21, target_chat_id: 90, target_title: "결제 변경 코드 리뷰", target_provider: "codex", status: "sent", target_busy: 1, target_status: "running" }], backgroundCommandsByChatId: { 21: [{ id: "bg1", label: "결제 화면 전체 테스트와 빌드를 차례로 실행", startedAt: new Date(Date.now() - 12 * 60_000).toISOString() }] }, nativeWorkingByChatId: { 21: 1 } },
     "/api/models/claude": { options: { provider: "claude", models: [{ index: 1, id: "opus", label: "Opus 5.6" }, { index: 2, id: "sonnet", label: "Sonnet 5.6" }], efforts: [{ index: 1, id: "medium", label: "Medium" }, { index: 2, id: "high", label: "High" }] } },
     "/api/usage": { usage: [{ provider: "claude", data_status: "fresh", details_json: JSON.stringify({ windows }) }] },
     "/api/projects/1/git/workspaces": { workspaces: [] }, "/api/projects/1/git/workspace": { chatId: 21, branch: "main", path: "/workspace/shop-web", mode: "shared", dirty: true, canSwitch: true, branches: [{ name: "main", remote: false }] },
@@ -63,11 +64,25 @@ for (const [width, height] of [[1440, 900], [1920, 1080]]) {
     await expect(detail).toContainText("PayButton.tsx+12 −3");
     await expect(detail).toContainText("refund.test.ts새 파일");
     await expect(detail).toContainText("결제 변경 코드 리뷰작업 중");
+    await expect(detail).toContainText("결제 화면 전체 테스트와 빌드를 차례로 실행12분째");
     await expect(detail).toContainText("84%");
-    await expect(page.getByRole("button", { name: "파일 2개 수정, 명령 1개 실행" })).toBeVisible();
+    await expect(page.locator(".tool-steps")).toHaveCount(0);
     await page.screenshot({ path: `artifacts/303-chat-${width}.png` });
+    // 바로 쓸 수 있는 대기 중과 끝난 채팅은 점과 글자색이 모두 다르다.
+    const look = (state: string) => page.locator(`.chat-item:has(> .active-chat-dot.${state})`).first().evaluate((row) => [".active-chat-dot", "strong", ".activity-chip"]
+      .map((selector) => { const style = getComputedStyle(row.querySelector(selector)!); return selector === ".active-chat-dot" ? style.backgroundColor : style.color; }));
+    const [idle, stopped] = [await look("idle"), await look("stopped")];
+    idle.forEach((value, index) => expect(value).not.toBe(stopped[index]));
+    await page.locator(".chat-list").evaluate((list) => { list.scrollTop = list.scrollHeight; });
+    await page.locator(".chat-list").screenshot({ path: `artifacts/303-chat-list-${width}.png` });
+    // 도구·diff 상세 보기를 켜야 도구 실행 줄이 나오고, 누르면 내용이 펼쳐진다.
+    await page.getByLabel("도구·diff 상세 보기").check();
     await page.getByRole("button", { name: "파일 2개 수정, 명령 1개 실행" }).click();
     await expect(page.getByText("Bash · npm test -- checkout")).toBeVisible();
+    // 고친 파일은 이름과 줄 수가 제목에 나오고, 누르면 diff가 펼쳐진다(#138).
+    await page.getByText("변경 내용 · src/checkout/PayButton.tsx +2 −1").click();
+    await expect(page.locator(".diff-row-add")).toHaveCount(2);
+    await page.screenshot({ path: `artifacts/303-chat-diff-${width}.png` });
     const before = (await page.locator(".messages").boundingBox())!.width;
     await page.getByRole("button", { name: "상세 정보", exact: true }).click();
     await expect(detail).toHaveCount(0);
@@ -92,6 +107,7 @@ test("태블릿에서는 상세 정보가 눌러서 여는 창이다", async ({ 
 
 test("휴대폰에서는 상태를 눌러 상세 정보를 열고, 전환과 종료는 메뉴에 있다", async ({ page }) => {
   await open(page, 390, 844);
+  await expect(page.locator(".workspace-meta .summary-reset")).toBeVisible();
   await page.screenshot({ path: "artifacts/303-chat-mobile.png" });
   await page.getByRole("button", { name: /상세 정보 열기/ }).click();
   const detail = page.getByRole("dialog", { name: "상세 정보" });

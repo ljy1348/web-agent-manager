@@ -96,4 +96,28 @@ describe("연결된 컴퓨터 사용량 카드 고르기 (#121)", () => {
     ]);
     expect(cards.map((card) => [card.item.provider, card.computers])).toEqual([["claude", ["사무실"]], ["codex", ["사무실"]], ["claude", ["노트북"]]]);
   });
+
+  it("계정 비교값이 없으면 주간 초기화 시각이 같은 계정만 합친다 (#135)", () => {
+    const now = Date.parse("2026-12-23T04:00:00.000Z");
+    const codex = (key: string | null, weekly: string, fiveHour: string, percent = 57) => ({ provider: "codex", account_id: 1, account_key: key, details_json: JSON.stringify({ windows: [
+      { id: "weekly", usedPercent: percent, resetAt: weekly }, { id: "five_hour", usedPercent: 2, resetAt: fiveHour }] }) });
+    const main = codex("a", "2026-12-26T21:59:11.000Z", "2026-12-23T06:30:30.000Z");
+    const shown = (remote: ReturnType<typeof codex>, base = main) => connectedUsageCards([base], [{ name: "데스크탑", usage: [remote] }], now).length;
+    expect(shown(codex(null, "2026-12-26T21:59:40.000Z", "2026-12-23T06:30:30.000Z"))).toBe(0);
+    // 오래전에 조회해 5시간 창이 이미 지난 값은 주간 창만 비교한다.
+    expect(shown(codex(null, "2026-12-26T21:59:11.000Z", "2026-12-23T01:30:30.000Z"))).toBe(0);
+    expect(shown(codex(null, "2026-12-27T09:00:00.000Z", "2026-12-23T06:30:30.000Z"))).toBe(1);
+    expect(shown(codex(null, "2026-12-26T21:59:11.000Z", "2026-12-23T07:45:00.000Z"))).toBe(1);
+    // 비교값이 둘 다 있으면 시각이 같아도 비교값을 따른다.
+    expect(shown(codex("b", "2026-12-26T21:59:11.000Z", "2026-12-23T06:30:30.000Z"))).toBe(1);
+    // 0%인 주간 창은 초기화 시각이 계속 밀리므로 근거로 쓰지 않는다.
+    const unused = codex(null, "2026-12-30T04:00:00.000Z", "2026-12-23T06:30:30.000Z", 0);
+    expect(shown(unused, unused)).toBe(1);
+    // agy는 비교값이 없고, 쓰지 않은 모델 묶음은 초기화 시각이 없다.
+    const agy = (weekly: string) => ({ ...item("antigravity", null), details_json: JSON.stringify({ windows: [
+      { id: "gemini-weekly", usedPercent: 89.4, resetAt: weekly }, { id: "gemini-5h", usedPercent: 0.2, resetAt: "2026-12-23T07:28:23.000Z" }, { id: "3p-weekly", usedPercent: 0, resetAt: null }] }) });
+    const agyShown = (weekly: string) => connectedUsageCards([agy("2026-12-26T12:03:33.000Z")], [{ name: "데스크탑", usage: [agy(weekly)] }], now).length;
+    expect(agyShown("2026-12-26T12:03:33.000Z")).toBe(0);
+    expect(agyShown("2026-12-27T12:03:33.000Z")).toBe(1);
+  });
 });
