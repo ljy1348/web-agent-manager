@@ -9,6 +9,7 @@ import type { ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountRecord, Provider, UsageRecord, UsageWindow } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
 import { accountFingerprint } from "./account-fingerprint";
+import type { UsageAccountRow } from "../../shared/usage-account";
 import type { AgentAccountService } from "./agent-accounts";
 import { disabledProviders } from "./provider-preferences";
 import { TerminalScreen } from "./terminal-screen";
@@ -608,6 +609,8 @@ interface MonitorState {
   keepaliveFailures?: number;
   // exec가 끝나기 전에 재시도 타이머가 또 보내면 긴 답이 겹쳐 한도만 소모한다.
   keepaliveSendInFlight?: boolean;
+  // 연결된 메인이 이 계정을 맡고 있는지. 같은 상태를 매분 로그로 남기지 않으려고 기억한다.
+  keepaliveCovered?: boolean;
   // 파싱에 실제로 넘긴 원본 화면 텍스트를 매 조회마다 남겨, 파싱이 왜 실패·이상하게 됐는지 웹에서
   // 직접 확인할 수 있게 한다("숫자만 보지 말고 실제 CLI 화면을 보고 싶다"는 실사용 요청으로 추가함).
   lastSnapshot?: { text: string; capturedAt: string };
@@ -787,6 +790,7 @@ export function claudeUsageBackoffMs(fallbackStreak: number): number {
 
 // 공급자별 구조화 API/RPC를 1분마다 조회하고 실패한 주기에만 경량 PTY로 폴백한다.
 export class UsageMonitor {
+  private keepaliveCoverage?: (row: UsageAccountRow) => boolean;
   // 계정마다 독립 사용량 상태가 있으므로 "공급자:계정ID"를 키로 쓴다.
   private readonly monitors = new Map<string, MonitorState>();
   private readonly adapters: ProviderAdapter[];
@@ -1236,6 +1240,20 @@ export class UsageMonitor {
     monitor.keepaliveTimer.unref();
   }
 
+  // 연결된 메인이 같은 계정의 세션 유지를 맡고 있는지 묻는 함수를 받는다(#154).
+  setKeepaliveCoverage(covers: (row: UsageAccountRow) => boolean): void { this.keepaliveCoverage = covers; }
+
+  // 같은 계정을 메인이 맡고 있으면 이 컴퓨터는 단답을 보내지 않는다.
+  private isKeepaliveCovered(monitor: MonitorState): boolean {
+    if (!this.keepaliveCoverage) return false;
+    const row = this.database.prepare("SELECT provider, account_key, details_json FROM usage_status WHERE provider = ? AND account_id = ?")
+      .get(monitor.adapter.id, monitor.account.id) as UsageAccountRow | undefined;
+    const covered = !!row && this.keepaliveCoverage(row);
+    if (covered && !monitor.keepaliveCovered) usageLog.info("keepalive_covered_by_main", { provider: monitor.adapter.id, accountId: monitor.account.id });
+    monitor.keepaliveCovered = covered;
+    return covered;
+  }
+
   // 같은 0% 에피소드의 성공 기록이 있으면 쿨다운 동안 PTY 재시작 자체를 예약하지 않는다.
   private isStoredUsageKeepaliveDue(monitor: MonitorState, trigger: UsageKeepaliveTrigger): boolean {
     const row = this.database.prepare("SELECT sent_at, window_key FROM usage_keepalive_prompts WHERE provider = ? AND account_id = ?")
@@ -1280,7 +1298,7 @@ export class UsageMonitor {
       }
       return;
     }
-    if (!trigger) {
+    if (!trigger || this.isKeepaliveCovered(monitor)) {
       if (monitor.keepaliveTimer) clearTimeout(monitor.keepaliveTimer);
       monitor.keepaliveTimer = undefined;
       monitor.pendingKeepalive = undefined;
@@ -1323,6 +1341,13 @@ export class UsageMonitor {
     if (monitor.keepaliveSendInFlight) return;
     let trigger = monitor.pendingKeepalive;
     if (!trigger) return;
+    if (this.isKeepaliveCovered(monitor)) {
+      monitor.pendingKeepalive = undefined;
+      monitor.keepaliveNotBeforeAt = undefined;
+      monitor.keepalivePromptAttempt = undefined;
+      monitor.keepaliveFailures = undefined;
+      return;
+    }
     // 조회가 진행 중이면 끊지 않는다. finishUsage가 busy를 내린 직후 위 조정 함수를 호출해, 이미
     // 지난 not-before 시각의 같은 작업을 즉시 이어서 처리한다.
     if (monitor.busy) return;

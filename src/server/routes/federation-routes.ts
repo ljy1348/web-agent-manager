@@ -4,6 +4,7 @@ import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } f
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
 import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { PushEventJournal } from "../services/push-event-journal";
+import type { KeepaliveOwner } from "../services/keepalive-owner";
 import { createLogger } from "../core/logger";
 
 const log = createLogger("federation");
@@ -18,7 +19,7 @@ function upstreamError(body: Uint8Array): string | undefined {
   }
 }
 
-export function createFederationRouter(database: AppDatabase, federation: FederationService, pushEvents?: PushEventJournal): Router {
+export function createFederationRouter(database: AppDatabase, federation: FederationService, pushEvents?: PushEventJournal, keepaliveOwner?: KeepaliveOwner): Router {
   const router = Router();
   router.get("/federation/ping", (_request, response) => response.json({ protocol: 1 }));
   router.get("/federation/push-events", requireAdmin, (request, response) => {
@@ -26,6 +27,12 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     const raw = Number(request.query.after ?? 0);
     if (!Number.isSafeInteger(raw) || raw < 0) return response.status(400).json({ error: "잘못된 이벤트 위치입니다." });
     response.json({ latest: pushEvents.latest(), events: pushEvents.list(raw) });
+  });
+  // 메인이 맡은 세션 유지 계정을 받는다. 연결 토큰으로 온 요청만 받는다(#154).
+  router.post("/usage/keepalive-owner", requireAdmin, (request: AuthenticatedRequest, response) => {
+    if (!request.federationAuthenticated || !keepaliveOwner) return response.status(403).json({ error: "연결된 메인 WAM만 사용할 수 있습니다." });
+    try { keepaliveOwner.accept(request.body?.accounts); } catch (error) { return response.status(400).json({ error: (error as Error).message }); }
+    response.status(204).end();
   });
   router.post("/federation/agent-tokens", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     response.status(201).json({ token: createFederationAgentToken(database, request.authUser!.id) });

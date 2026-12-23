@@ -313,9 +313,18 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
       setKillingGroup(null);
     }
   }
+  // 지금 보이는 보안 안내를 이 컴퓨터의 모든 기기에서 다시 나오지 않게 한다(#153).
+  async function dismissSecurityWarning(): Promise<void> {
+    try {
+      await api("/security/deployment/dismiss", { method: "POST", body: JSON.stringify({ codes: deploymentSecurity.issues.map((issue: Json) => issue.code) }) });
+      await refresh();
+    } catch (error: any) {
+      window.alert(error?.message || "안내를 숨기지 못했습니다.");
+    }
+  }
   return <section className="content-grid dash">
     <div className="section-head"><h2>대시보드</h2><button type="button" onClick={() => { setRefreshKey((current) => current + 1); void Promise.resolve(refresh()).catch(() => undefined); }}><RefreshCw size={15} aria-hidden="true" />새로고침</button></div>
-    {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}</article>}
+    {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}<button type="button" onClick={() => void dismissSecurityWarning()}>다시 보지 않기</button></article>}
     <div className="dash-columns">
     <div className="dash-main">
       <WorkNow approvals={approvals} activeChats={activeChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} />

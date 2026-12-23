@@ -514,7 +514,15 @@ CREATE TABLE IF NOT EXISTS push_event_journal (
   seq INTEGER PRIMARY KEY AUTOINCREMENT,
   event_id TEXT NOT NULL UNIQUE,
   event_type TEXT NOT NULL,
+  title TEXT,
+  body TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 관리자가 다시 보지 않기로 한 외부 접속 보안 안내(#153).
+CREATE TABLE IF NOT EXISTS deployment_security_dismissals (
+  code TEXT PRIMARY KEY,
+  dismissed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 CREATE TABLE IF NOT EXISTS federation_push_cursors (
@@ -1713,6 +1721,11 @@ export function openDatabase(config: AppConfig): AppDatabase {
   // WAM이 끈 상태인 대화를 다른 앱(Claude·Codex 앱, 터미널)이 작업 중인지. 화면 표시에만 쓴다(#151).
   if (!chatColumns.some((column) => column.name === "external_busy")) {
     database.exec("ALTER TABLE chats ADD COLUMN external_busy INTEGER NOT NULL DEFAULT 0");
+  }
+  // 연결된 컴퓨터의 알림도 제목과 내용을 앱 푸시로 전한다(#152).
+  const pushEventColumns = database.prepare("PRAGMA table_info(push_event_journal)").all() as Array<{ name: string }>;
+  for (const name of ["title", "body"]) {
+    if (!pushEventColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE push_event_journal ADD COLUMN ${name} TEXT`);
   }
   // CLI가 실제 user turn을 기록하기 전에도 웹에서 보낸 질문은 사용자 활동이다. updated_at은 서버
   // 재부착·상태 변경에도 갱신되므로 유휴 종료 기준과 분리해 사람의 전송 시각만 따로 보존한다.

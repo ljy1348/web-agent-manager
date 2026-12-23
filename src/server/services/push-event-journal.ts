@@ -1,20 +1,25 @@
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
-import type { Notifier } from "./notifier";
+import { fcmTitle } from "./fcm";
+import type { NotificationPresentation, Notifier } from "./notifier";
 
 export interface PushEventRow {
   seq: number;
   event_id: string;
   event_type: string;
+  // 이 값을 남기기 전에 생긴 이벤트와 예전 버전 WAM에는 없다.
+  title?: string | null;
+  body?: string | null;
 }
 
-// 원격 집계용 최소 이벤트 기록. 알림 본문·채팅 내용은 원격 중앙에 전송하지 않는다.
+// 메인 WAM이 앱 푸시로 전할 알림 기록. 메인이 자기 채팅 알림과 똑같이 보여주도록 푸시 제목과 내용도 남긴다(#152).
 export class PushEventJournal implements Notifier {
   constructor(private readonly database: AppDatabase) {}
 
-  async notify(eventId: string, eventType: string): Promise<void> {
-    this.database.prepare("INSERT OR IGNORE INTO push_event_journal(event_id, event_type) VALUES (?, ?)")
-      .run(crypto.createHash("sha256").update(eventId).digest("hex"), eventType.slice(0, 80));
+  async notify(eventId: string, eventType: string, text: string, presentation?: NotificationPresentation): Promise<void> {
+    const title = presentation?.push?.title ?? presentation?.title ?? fcmTitle(eventType);
+    this.database.prepare("INSERT OR IGNORE INTO push_event_journal(event_id, event_type, title, body) VALUES (?, ?, ?, ?)")
+      .run(crypto.createHash("sha256").update(eventId).digest("hex"), eventType.slice(0, 80), title.slice(0, 200), (presentation?.push?.body ?? text).slice(0, 1_000));
   }
 
   latest(): number {
@@ -22,7 +27,7 @@ export class PushEventJournal implements Notifier {
   }
 
   list(after: number, limit = 100): PushEventRow[] {
-    return this.database.prepare("SELECT seq, event_id, event_type FROM push_event_journal WHERE seq > ? ORDER BY seq LIMIT ?")
+    return this.database.prepare("SELECT seq, event_id, event_type, title, body FROM push_event_journal WHERE seq > ? ORDER BY seq LIMIT ?")
       .all(after, Math.min(Math.max(limit, 1), 100)) as PushEventRow[];
   }
 

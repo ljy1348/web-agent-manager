@@ -878,4 +878,29 @@ describe("사용량 창 최소 턴 전송", () => {
     expect(saved.window_key).toBe(transition!.windowKey);
     database.close();
   });
+
+  it.each(["claude", "codex", "antigravity"] as const)("%s: 메인이 같은 계정을 맡으면 예약과 전송을 멈추고, 안 맡으면 예약한다(#154)", async (provider) => {
+    vi.useFakeTimers();
+    const { database, monitor, state, accountId } = buildMonitor(provider);
+    const windowId = provider === "claude" ? "session" : provider === "codex" ? "five_hour" : "gemini-5h";
+    const details = JSON.stringify({ windows: [{ id: windowId, usedPercent: 0, resetAt: null }] });
+    database.prepare("INSERT OR REPLACE INTO usage_status(provider, account_id, monitor_status, data_status, details_json, account_key) VALUES (?, ?, 'running', 'fresh', ?, 'same')").run(provider, accountId, details);
+    const trigger = detectUsageKeepaliveTrigger(provider, null, details);
+    const internals = monitor as unknown as { reconcileKeepaliveAfterUsage(state: object, trigger: unknown): Promise<void>; restartThenSendKeepalive(state: object): Promise<void>; maybeSendUsageKeepalive: unknown };
+    const send = vi.fn(async () => true); internals.maybeSendUsageKeepalive = send;
+    const target = state as unknown as { pendingKeepalive?: unknown; keepaliveTimer?: unknown };
+    let covered = false;
+    monitor.setKeepaliveCoverage((row) => covered && row.account_key === "same");
+    await internals.reconcileKeepaliveAfterUsage(state, trigger);
+    expect(target.pendingKeepalive).toBeTruthy();
+    covered = true;
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(send).not.toHaveBeenCalled(); expect(target.pendingKeepalive).toBeUndefined();
+    await internals.reconcileKeepaliveAfterUsage(state, trigger);
+    expect(target.keepaliveTimer).toBeUndefined();
+    covered = false;
+    await internals.reconcileKeepaliveAfterUsage(state, trigger);
+    expect(target.pendingKeepalive).toBeTruthy();
+    database.close();
+  });
 });

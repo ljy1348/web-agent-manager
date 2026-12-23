@@ -11,6 +11,7 @@ import { createSessionLoader, createWebSession, requireAuth, requireCsrf } from 
 import { authenticateFederationAgent, createFederationAgentToken, FederationService, normalizeFederationUrl } from "../src/server/services/federation";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { RealtimeHub } from "../src/server/services/realtime";
+import { KeepaliveOwner } from "../src/server/services/keepalive-owner";
 import { PushEventJournal } from "../src/server/services/push-event-journal";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS, requireTrustedNetworkOrMfa } from "../src/server/core/network";
@@ -111,7 +112,7 @@ describe("optional WAM federation", () => {
     }
   });
 
-  it("원격 알림 이벤트는 연결 토큰으로 조회하되 본문 없이 해시 ID만 전달한다", async () => {
+  it("원격 알림 이벤트는 연결 토큰으로만 제목·내용을 조회하고 원래 ID는 해시로 바꾼다", async () => {
     const node = fixture(); const hub = fixture();
     const token = createFederationAgentToken(node.database, 1);
     const journal = new PushEventJournal(node.database);
@@ -119,7 +120,10 @@ describe("optional WAM federation", () => {
     const app = express();
     app.use(authenticateFederationAgent(node.database));
     app.use("/api", requireAuth, requireCsrf);
-    app.use("/api", createFederationRouter(node.database, new FederationService(node.database, node.vault, node.config.publicUrl), journal));
+    const remoteFederation = new FederationService(node.database, node.vault, node.config.publicUrl);
+    const remoteOwner = new KeepaliveOwner(remoteFederation, () => []);
+    app.use(express.json());
+    app.use("/api", createFederationRouter(node.database, remoteFederation, journal, remoteOwner));
     const server = http.createServer(app);
     const baseUrl = await listen(server);
     const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
@@ -130,7 +134,12 @@ describe("optional WAM federation", () => {
       expect(result.events).toHaveLength(1);
       expect(result.events[0]).toMatchObject({ seq: 1, event_type: "approval_requested" });
       expect(result.events[0].event_id).toMatch(/^[0-9a-f]{64}$/);
-      expect(JSON.stringify(result)).not.toContain("비밀 승인 본문");
+      expect(result.events[0]).toMatchObject({ title: "권한 요청", body: "비밀 승인 본문" });
+      expect(JSON.stringify(result)).not.toContain("private-id");
+      const owner = await federation.request(registered.id, "/usage/keepalive-owner", "POST", { accounts: [{ provider: "claude", account_key: "same" }] });
+      expect(owner.status).toBe(204);
+      expect(remoteOwner.covers({ provider: "claude", account_key: "same" })).toBe(true);
+      expect((await fetch(`${baseUrl}/api/usage/keepalive-owner`, { method: "POST" })).status).toBe(401);
       node.database.prepare("UPDATE federation_agent_tokens SET revoked_at = CURRENT_TIMESTAMP").run();
       expect((await federation.request(registered.id, "/federation/push-events?after=0")).status).toBe(401);
     } finally {

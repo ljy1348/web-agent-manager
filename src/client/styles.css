@@ -142,6 +142,7 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .deployment-security-warning span { display: flex; flex-direction: column; gap: 2px; }
 .deployment-security-warning b { font-size: 12px; }
 .deployment-security-warning small { font-size: 10px; line-height: 1.45; }
+.deployment-security-warning > button { justify-self: end; min-height: 32px; padding: 0 12px; border: 1px solid #d8b55b; background: transparent; color: inherit; font-size: 12px; }
 .settings-status { margin-left: auto; padding: 3px 8px; border-radius: 999px; background: #edf0f4; color: var(--muted); font-size: 10px; }
 .settings-status.ready { background: #e5f6eb; color: #25713d; }
 .settings-card-copy { display: grid; grid-template-columns: 30px minmax(0, 1fr); align-items: start; gap: 9px; margin: 13px 0; color: var(--muted); }

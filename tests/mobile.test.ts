@@ -8,8 +8,8 @@ import { buildMobileWidgetSnapshot, formatResetCountdown } from "../src/server/r
 import { setProviderEnabled } from "../src/server/services/provider-preferences";
 import { FcmNotifier, fcmMessagePayload, fcmTitle } from "../src/server/services/fcm";
 import { CredentialVault } from "../src/server/services/credential-vault";
-import { FederationPushPoller } from "../src/server/services/federation-push-poller";
-import { PushEventJournal } from "../src/server/services/push-event-journal";
+import { FederationPushPoller, remotePushMessage } from "../src/server/services/federation-push-poller";
+import { PushEventJournal, type PushEventRow } from "../src/server/services/push-event-journal";
 import type { UsageRecord } from "../src/shared/types";
 
 const cleanup: Array<() => void> = [];
@@ -245,7 +245,13 @@ describe("Android 모바일 API 데이터", () => {
     expect(fcmTitle("usage_keepalive_exhausted")).toBe("세션 유지 실패");
   });
 
-  it("원격 WAM의 본문 없는 이벤트를 중앙 직접 FCM으로 보내고 일시 실패는 커서에서 재시도한다", async () => {
+  it("연결된 컴퓨터의 알림에서 채팅 번호를 빼고, 내용을 안 보내는 예전 버전은 알림 종류를 보여준다", () => {
+    const event = { seq: 1, event_id: "a", event_type: "task_completed" };
+    expect(remotePushMessage("맥미니", { ...event, title: "#42 · 로그인 #3 오류", body: "Codex · 끝" })).toEqual({ title: "맥미니 · 로그인 #3 오류", body: "Codex · 끝" });
+    expect(remotePushMessage("맥미니", event)).toEqual({ title: "맥미니 · 작업 완료", body: "내용을 보려면 이 컴퓨터의 WAM을 업데이트하세요." });
+  });
+
+  it("원격 WAM의 이벤트를 컴퓨터 이름과 함께 중앙 직접 FCM으로 보내고 일시 실패는 커서에서 재시도한다", async () => {
     const database = createDatabase();
     const userId = seedUser(database);
     const config = loadConfig();
@@ -255,15 +261,15 @@ describe("Android 모바일 API 데이터", () => {
     database.prepare("INSERT INTO federation_nodes(id, name, base_url, token_credential_id, created_by) VALUES ('remote', 'Remote', 'https://remote.example.test', ?, ?)")
       .run(credentialId, userId);
     const journal = new PushEventJournal(database);
-    await journal.notify("private-event-id", "approval_requested");
-    expect(journal.list(0)[0]).toMatchObject({ event_type: "approval_requested" });
+    await journal.notify("private-event-id", "approval_requested", "본문", { push: { title: "권한 요청 · #3 · 제목", body: "Claude · npm test", chatId: 3 } });
+    expect(journal.list(0)[0]).toMatchObject({ event_type: "approval_requested", title: "권한 요청 · #3 · 제목", body: "Claude · npm test" });
     expect(journal.list(0)[0].event_id).toMatch(/^[0-9a-f]{64}$/);
     expect(journal.list(0)[0].event_id).not.toBe("private-event-id");
 
     let latest = 1;
-    let events = [{ seq: 1, event_id: "old", event_type: "test" }];
+    let events: PushEventRow[] = [{ seq: 1, event_id: "old", event_type: "test" }];
     const federation = {
-      list: () => [{ id: "remote" }],
+      list: () => [{ id: "remote", name: "맥미니" }],
       request: async () => ({ status: 200, body: Buffer.from(JSON.stringify({ latest, events })) }),
     } as never;
     let fail = true;
@@ -279,14 +285,14 @@ describe("Android 모바일 API 데이터", () => {
     expect(sent).toEqual([]);
 
     latest = 2;
-    events = [{ seq: 2, event_id: "new", event_type: "approval_requested" }];
+    events = [{ seq: 2, event_id: "new", event_type: "approval_requested", title: "권한 요청 · #3 · 제목", body: "Claude · npm test" }];
     await poller.poll();
     expect((database.prepare("SELECT last_seq FROM federation_push_cursors WHERE node_id = 'remote'").get() as { last_seq: number }).last_seq).toBe(1);
     await poller.poll();
     await poller.poll();
     expect(sent).toEqual([
-      { title: "권한 요청", body: "연결된 컴퓨터에 새 알림이 있습니다." },
-      { title: "권한 요청", body: "연결된 컴퓨터에 새 알림이 있습니다." },
+      { title: "맥미니 · 권한 요청 · 제목", body: "Claude · npm test" },
+      { title: "맥미니 · 권한 요청 · 제목", body: "Claude · npm test" },
     ]);
     expect((database.prepare("SELECT last_seq FROM federation_push_cursors WHERE node_id = 'remote'").get() as { last_seq: number }).last_seq).toBe(2);
   });

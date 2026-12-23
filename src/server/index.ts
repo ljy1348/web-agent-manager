@@ -13,9 +13,10 @@ import { initServerLogging, createRequestLogger, createClientLogHandler, createL
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
-import { createRecentReauthenticationGuard, createSessionLoader, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations } from "./core/auth";
+import { createRecentReauthenticationGuard, createSessionLoader, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
 import { timingSafeEqualString } from "./core/security";
-import { assertDeploymentSecurity, diagnoseDeploymentSecurity } from "./core/deployment-security";
+import { writeAudit } from "./core/audit";
+import { assertDeploymentSecurity, diagnoseDeploymentSecurity, dismissDeploymentSecurity, visibleDeploymentSecurity } from "./core/deployment-security";
 import { createAuthRouter } from "./routes/auth-routes";
 import { createProjectRouter } from "./routes/project-routes";
 import { createPromptScheduleRouter } from "./routes/prompt-schedule-routes";
@@ -64,6 +65,7 @@ import { UsageResetNotifier } from "./services/usage-reset-notifier";
 import { FcmNotifier } from "./services/fcm";
 import { PushEventJournal } from "./services/push-event-journal";
 import { FederationPushPoller } from "./services/federation-push-poller";
+import { KeepaliveOwner } from "./services/keepalive-owner";
 import { createMobileRouter } from "./routes/mobile-routes";
 import { MobileDeviceTrustService } from "./services/mobile-device-trust";
 import { createMobileTrustBootstrapRouter, createMobileTrustRouter } from "./routes/mobile-trust-routes";
@@ -228,6 +230,8 @@ async function main(): Promise<void> {
   // codex·claude 모두 로그인 화면에 계속 걸리는 문제가 있어(실사용 보고), 인증된 계정만 조회한다.
   let cliAuth: CliAuthManager;
   const usage = new UsageMonitor(database, adapters, realtime, accounts, usageResetNotifier, (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId), notifications);
+  const keepaliveOwner = new KeepaliveOwner(federation, () => usage.list());
+  usage.setKeepaliveCoverage((row) => keepaliveOwner.covers(row));
   const metrics = new SystemMetricsService(realtime, database);
   const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters);
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
@@ -288,7 +292,12 @@ async function main(): Promise<void> {
     ? requireRecentReauthentication(request, response, next)
     : next());
   app.use("/api", createRequiredUpdateGate(selfUpdate), createUpdateRouter(database, selfUpdate));
-  app.get("/api/security/deployment", (_request, response) => response.json(deploymentSecurity));
+  app.get("/api/security/deployment", (_request, response) => response.json(visibleDeploymentSecurity(database, deploymentSecurity)));
+  app.post("/api/security/deployment/dismiss", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+    const codes = dismissDeploymentSecurity(database, deploymentSecurity, request.body?.codes);
+    writeAudit(database, request.authUser!.id, "deployment_security.dismiss", "deployment_security", null, { codes });
+    response.status(204).end();
+  });
   app.post("/api/logs/client", createClientLogHandler());
   app.get("/api/logs/server", requireAdmin, requireNonTemporarySession, createLogReadHandler());
   // 훅 도착 관찰 통계(#93). 폴링·추측 fallback을 걷을지 판단하는 근거라 관리자만 본다.
@@ -315,7 +324,7 @@ async function main(): Promise<void> {
   app.use("/api", createGitRouter(database, gitWorkspaces));
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
-  app.use("/api", createFederationRouter(database, federation, pushEvents));
+  app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
   const transferProjects = new GithubProjectService(database, config);
@@ -391,6 +400,7 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) promptScheduler.start();
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
+  keepaliveOwner.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
@@ -415,6 +425,7 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) promptScheduler.stop();
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
+    keepaliveOwner.stop();
     clearInterval(pushMaintenance);
     clearTimeout(firstAutoBackup);
     clearInterval(autoBackupTimer);

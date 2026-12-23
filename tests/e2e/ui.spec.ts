@@ -86,13 +86,15 @@ test("MFA 계정은 비밀번호만으로 앱에 들어가지 못하고 두 번�
 });
 
 test("외부 접속 보안 진단 경고를 관리자 대시보드와 모바일 폭에 표시한다", async ({ page }) => {
+  let dismissed: string[] = [];
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/security/deployment/dismiss") { dismissed = route.request().postDataJSON().codes; await route.fulfill({ status: 204 }); return; }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf" },
       "/api/providers": { providers: [] }, "/api/providers/capabilities": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" },
       "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
-      "/api/security/deployment": { status: "warning", issues: [{ code: "https_proxy_untrusted", severity: "warning", message: "HTTPS PUBLIC_URL이지만 trusted proxy가 설정되지 않았습니다.", remediation: "TLS proxy의 정확한 주소만 등록하세요." }] },
+      "/api/security/deployment": { status: "warning", issues: dismissed.length ? [] : [{ code: "https_proxy_untrusted", severity: "warning", message: "HTTPS PUBLIC_URL이지만 trusted proxy가 설정되지 않았습니다.", remediation: "TLS proxy의 정확한 주소만 등록하세요." }] },
     };
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
@@ -102,6 +104,9 @@ test("외부 접속 보안 진단 경고를 관리자 대시보드와 모바일 
   await expect(warning).toContainText("외부 접속 보안 설정을 확인하세요");
   await expect(warning).toContainText("trusted proxy가 설정되지 않았습니다");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: "다시 보지 않기" }).click();
+  await expect(warning).toHaveCount(0);
+  expect(dismissed).toEqual(["https_proxy_untrusted"]);
 });
 
 test("설정에서 세션 폐기와 비밀번호 변경을 즉시 피드백과 함께 처리한다", async ({ page }) => {
