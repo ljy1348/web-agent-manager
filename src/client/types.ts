@@ -16,6 +16,5 @@ export interface ChatActivity {
 export interface ChatScrollState {
   userScrolled: boolean;
   prevChatId: number | null;
-  prevFirstId: string | null;
   scrollTop: number;
 }

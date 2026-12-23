@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-queue";
 import os from "node:os";
 import path from "node:path";
 import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
@@ -954,6 +955,16 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 작업 중 입력이 JSONL 대기열 기록으로 남았는지 본다(#103).
   hasQueuedPrompt(historyFile: string, expectedPrompt: string, sinceMs: number): boolean {
     return claudeQueuedPromptRecorded(historyFile, expectedPrompt, sinceMs);
+  }
+
+  // Claude가 기록에 남긴 대기열 변화를 재생해 아직 기다리는 글을 돌려준다(#133).
+  readCliQueue({ historyFile }: { screen: string; historyFile: string | null }): string[] {
+    return historyFile ? readClaudeCliQueue(historyFile, unwrapPastedContent) : [];
+  }
+
+  // Claude 화면이 안내하는 "send now" 단축키를 찾는다(#133).
+  cliSendNowKey(screen: string): CliSendNowKey | null {
+    return claudeSendNowKey(screen);
   }
 
   // Claude /usage 화면에서 사용량 상태를 구조화한다.

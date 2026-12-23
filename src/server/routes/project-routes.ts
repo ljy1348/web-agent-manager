@@ -504,8 +504,9 @@ function resolvePinnedPreset(
       if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
       const adapter = adapterById.get(chat.provider);
       const queuedPrompts = promptQueue ? promptQueue.list(chatId) : [];
+      const cliQueue = sessions.cliQueue(chatId);
       if (!chat.history_file || !adapter) {
-        response.json({ messages: [], hasMore: false, queuedPrompts });
+        response.json({ messages: [], hasMore: false, queuedPrompts, cliQueue });
         return;
       }
       const all = historyCache.get(adapter, chat.history_file)?.messages ?? [];
@@ -517,7 +518,7 @@ function resolvePinnedPreset(
         if (cursor >= 0) endIndex = cursor;
       }
       const startIndex = Math.max(0, endIndex - limit);
-      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, queuedPrompts });
+      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, queuedPrompts, cliQueue });
     } catch (error) {
       next(error);
     }
@@ -732,6 +733,16 @@ function resolvePinnedPreset(
       const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_send_now", "chat", chatId, { entryId });
       response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId) });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // CLI가 받아 둔 글을 하던 작업을 멈추고 바로 실행시킨다(#133). 작업을 멈추므로 중단과 같은 권한이 필요하다.
+  router.post("/chats/:id/cli-queue/send-now", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const chatId = Number(request.params.id);
+      await sessions.sendCliQueueNow(chatId, request.authUser!);
+      response.status(202).json({ accepted: true, cliQueue: sessions.cliQueue(chatId) });
     } catch (error) {
       next(error);
     }

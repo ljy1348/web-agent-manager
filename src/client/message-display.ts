@@ -8,6 +8,13 @@ export function normalizePromptForMatch(value: unknown): string {
   return String(value ?? "").replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
 }
 
+// CLI 대기열에 들어 있는 글의 임시 말풍선을 숨긴다. 화면에서 읽은 글은 끝이 잘릴 수 있어 앞부분만 맞춰 본다(#133).
+export function withoutCliQueued(messages: Array<Record<string, any>>, queued: string[]): Array<Record<string, any>> {
+  const heads = queued.map((text) => normalizePromptForMatch(text).replace(/(…|\.\.\.)$/, "")).filter(Boolean);
+  if (!heads.length) return messages;
+  return messages.filter((message) => !message.optimistic || !heads.some((head) => normalizePromptForMatch(message.content).startsWith(head)));
+}
+
 // 현재 메시지 목록 기준으로, 새 낙관적 사용자 메시지가 JSONL에 확정되기 위해 필요한
 // 동일 내용(정규화 기준)의 누적 기록 개수를 계산한다.
 export function nextOptimisticTargetCount(

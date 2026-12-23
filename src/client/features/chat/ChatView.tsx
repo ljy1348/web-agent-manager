@@ -9,7 +9,7 @@ import { GitBranchControl } from "../../components/GitBranchControl";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
 import { TerminalPanel } from "../terminal/TerminalPanel";
-import { automaticMessage, splitMessageContent, withToolStepRows, type ToolStepRow } from "../../message-display";
+import { automaticMessage, splitMessageContent, withoutCliQueued, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { chatActivity, withBackgroundWork } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
@@ -19,11 +19,17 @@ import type { Json } from "../../types";
 import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../shared/chat-prompt";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
 import { tokenUsageLabel } from "../../lib/token-usage";
+import { PromptQueuePanel } from "./PromptQueuePanel";
+import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
 const TOP_LOAD_THRESHOLD_PX = 200;
+// 맨 위에 닿기 전에 미리 불러오도록 화면 한 개 반만큼 남았을 때부터 이전 메시지를 부른다(#132).
+function loadThreshold(element: HTMLElement): number {
+  return Math.max(TOP_LOAD_THRESHOLD_PX, element.clientHeight * 1.5);
+}
 // 공급자별 TUI가 쓰는 추론 강도 라벨을 API의 안정 ID로 정규화한다.
 const EFFORT_LABELS_BY_PROVIDER: Record<string, Record<string, string>> = {
   codex: { low: "low", medium: "medium", high: "high", "extra high": "extra-high", "extra-high": "extra-high" },
@@ -129,7 +135,7 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -146,9 +152,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachmentStatus, setAttachmentStatus] = useState("");
   const [sendError, setSendError] = useState("");
-  const [editingQueueId, setEditingQueueId] = useState<string | null>(null);
-  const [editingQueueText, setEditingQueueText] = useState("");
-  const [busyQueueId, setBusyQueueId] = useState<string | null>(null);
   const [branching, setBranching] = useState(false);
   const [rewinding, setRewinding] = useState(false);
   const [sessionActionStatus, setSessionActionStatus] = useState("");
@@ -161,6 +164,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 보이면 목록이 길어질수록 정작 자주 쓰는 채팅 목록·전송창을 가린다).
   const [showBackups, setShowBackups] = useState(false);
   const [loadingMore, setLoadingMore] = useState(false);
+  // 이전 구간을 붙인 횟수. 화면에 보이는 것이 없는 구간이었어도 이어서 불러올지 다시 판단하게 한다.
+  const [loadedPages, setLoadedPages] = useState(0);
   const [interrupting, setInterrupting] = useState(false);
   // Shift+Tab 전송 중 버튼 연타로 중복 요청이 나가지 않도록 잠깐 비활성화한다.
   const [cyclingMode, setCyclingMode] = useState(false);
@@ -287,7 +292,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // scrollState는 App이 들고 있는 객체라 이 컴포넌트가 언마운트(다른 탭 이동)됐다 다시 마운트돼도 유지된다.
   // 로컬 useRef로 두면 탭을 벗어났다 돌아올 때마다 "채팅이 바뀐 것"으로 오인해 매번 처음부터 다시 정렬하고,
   // 그 과정에서 자동 이전 메시지 로드가 재발동해 스크롤이 과거 쪽으로 튀는 문제가 있었다.
-  const prevFirstId = { get current(): string | null { return scrollState.prevFirstId; }, set current(value: string | null) { scrollState.prevFirstId = value; } };
   const prevChatId = { get current(): number | null { return scrollState.prevChatId; }, set current(value: number | null) { scrollState.prevChatId = value; } };
   // approvals는 App이 프로젝트 구분 없이 전역으로 불러온 목록이라, 그대로 쓰면 다른 프로젝트 채팅의
   // 승인 요청까지 여기 섞여 보였다(사용자가 실제로 겪음 — 다른 프로젝트 승인 카드를 이 프로젝트
@@ -683,9 +687,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 도구·상세 전용 메시지는 showToolDetails가 꺼져 있으면 아예 렌더링되지 않는데(MessageCard가 null 반환),
   // 이런 항목까지 가상 스크롤 카운트에 포함되면 실제로는 화면에 없는 항목이 추정 높이(90px)만큼 전체 높이를
   // 부풀려 "맨 아래로" 이동이 중간에서 멈추는 원인이 된다. 렌더링될 항목만 미리 걸러 카운트를 맞춘다.
+  // CLI 대기열에 보이는 글은 아래 대기 요청 창에만 보여, 같은 글이 두 번 나오지 않게 한다(#133).
+  const shownMessages = useMemo(() => withoutCliQueued(messages, cliQueue.items), [messages, cliQueue]);
   const visibleMessages = useMemo(() => showToolDetails
-    ? messages.filter((message: Json) => { const display = splitMessageContent(message); return !!display.primary || display.details.length > 0; })
-    : withToolStepRows(messages), [messages, showToolDetails]);
+    ? shownMessages.filter((message: Json) => { const display = splitMessageContent(message); return !!display.primary || display.details.length > 0; })
+    : withToolStepRows(shownMessages), [shownMessages, showToolDetails]);
   // 대화가 길어져도 렉 없이 화면에 보이는 메시지만 렌더링한다. 실제 높이가 제각각이라 렌더 후 다시 측정한다.
   // id로 키를 잡아야 앞쪽에 이전 메시지가 붙어 인덱스가 밀려도 이미 측정한 높이가 엉키지 않는다.
   const activeTurnUserMessageId = useMemo(() => {
@@ -705,6 +711,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     estimateSize: () => 90,
     overscan: 6,
     getItemKey: (index) => visibleMessages[index]?.id ?? index,
+    // 앞이나 뒤에 메시지가 붙어도 지금 읽던 메시지를 같은 자리에 둔다(#132).
+    anchorTo: "end",
+    observeElementOffset: observeScrollOffset,
   });
   // 이전 메시지 자동 로드는 실제로 사용자가 손으로 위로 스크롤했을 때만 허용한다. 그렇지 않으면 아래
   // "맨 아래 정렬"·"위치 유지"가 실행하는 프로그래밍적 스크롤 중에도 자동 로드가 발동해, 과거 메시지가
@@ -738,14 +747,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       // 노출 인덱스가 2 이하")로 판단하면 메시지 높이가 제각각이라 짧은 메시지가 많을 땐 살짝만
       // 스크롤해도 인덱스가 금방 낮아져 실제로는 맨 위 근처가 아닌데도 너무 일찍 로드가 걸렸다. 실제
       // 스크롤 위치(맨 위에서 남은 픽셀)로 판단해야 체감과 맞는다.
-      if (element.scrollTop <= TOP_LOAD_THRESHOLD_PX) triggerLoadMore();
+      if (element.scrollTop <= loadThreshold(element)) triggerLoadMore();
     }
-  }
-  // rowVirtualizer가 실행하는 스크롤 조작을 "프로그래밍적"으로 표시해 위 onScroll 핸들러가 무시하게 한다.
-  function programmaticScroll(action: () => void): void {
-    programmaticScrollRef.current += 1;
-    action();
-    requestAnimationFrame(() => { programmaticScrollRef.current = Math.max(0, programmaticScrollRef.current - 1); });
   }
   // 재마운트(다른 탭 갔다 옴) 직후에는 DOM이 새로 생겨 scrollTop이 0부터 시작한다. 아래 정렬 effect가
   // "채팅도 안 바뀌고 앞에 추가된 것도 없다"고 판단해 아무 스크롤도 하지 않을 조건(사용자가 과거를 보고
@@ -759,7 +762,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 오래된 루프와 최신 루프가 서로 다른 total을 기준으로 스크롤을 다투게 되어 결과가 실행마다 달라진다.
   // 매 실행마다 토큰을 새로 발급해 이전 루프는 다음 프레임에 스스로 멈추게 한다.
   const settleTokenRef = useRef(0);
-  // settleToBottom은 여러 프레임에 걸쳐 반복 스크롤한다. 매 프레임마다 programmaticScroll()로 개별
+  // settleToBottom은 여러 프레임에 걸쳐 반복 스크롤한다. 매 프레임마다 개별로
   // 표시하면, "1 증가 → 액션 → 다음 프레임에 1 감소"와 "다음 settle 프레임의 1 증가"가 경합하면서
   // 카운터가 잠깐 0으로 떨어지는 찰나가 생긴다. 그 순간 실제 브라우저 scroll 이벤트가 끼어들면
   // "사용자가 스크롤함"으로 오인해 자동 이전 메시지 로드가 재발동했다. 루프 전체를 하나의 프로그래밍적
@@ -803,48 +806,39 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     observer.observe(element);
     return () => observer.disconnect();
   }, []);
-  // 채팅 전환이면 무조건 맨 아래로. 앞쪽에 메시지가 추가됐으면(위로 스크롤해 이전 메시지를 불러온 경우)
-  // 그 위치를 유지. 그 외(뒤쪽에 새 메시지가 붙었거나 아무 변화 없음)에는 직전에 하단을 보고 있었으면
-  // 계속 따라가고, 과거를 읽는 중이면 보던 위치를 그대로 둔다(재마운트 시에는 위 useLayoutEffect가
-  // 복원해둔 위치가 유지된다).
+  // 채팅을 바꿨거나 맨 아래를 보고 있었으면 맨 아래를 따라간다. 과거를 읽는 중이면 아무것도 하지 않는다.
+  // 앞에 붙은 이전 메시지만큼 위치를 맞추는 일은 목록 라이브러리(anchorTo)가 한다(#132).
   useEffect(() => {
-    if (!visibleMessages.length) { prevFirstId.current = null; prevChatId.current = selectedChat?.id ?? null; return; }
+    if (!visibleMessages.length) { prevChatId.current = selectedChat?.id ?? null; return; }
     const chatChanged = prevChatId.current !== (selectedChat?.id ?? null);
     if (chatChanged) scrollState.userScrolled = false;
-    const keptIndex = chatChanged ? -1 : visibleMessages.findIndex((message: Json) => message.id === prevFirstId.current);
-    if (!chatChanged && keptIndex > 0) {
-      settleTokenRef.current += 1;
-      programmaticScroll(() => rowVirtualizer.scrollToIndex(keptIndex, { align: "start" }));
-    } else if (chatChanged || wasNearBottomRef.current || !scrollState.userScrolled) {
+    if (chatChanged || wasNearBottomRef.current || !scrollState.userScrolled) {
       settleToBottom();
     }
-    prevFirstId.current = visibleMessages[0].id;
     prevChatId.current = selectedChat?.id ?? null;
   }, [visibleMessages, selectedChat?.id, rowVirtualizer]);
-  // 로드 직후 "위치 유지" 스크롤(align:start)이 실제 DOM에 반영되기 전에 스크롤 위치가 잠깐 그대로
-  // 남아있어, 하나의 스크롤 동작에 짧은 시간 동안 여러 페이지가 연쇄 호출되는 문제가 있었다. 로드
-  // 직후 짧게 쉬어 위치가 안정된 뒤에만 다시 트리거되게 한다.
-  const loadCooldownRef = useRef(false);
+  // 불러오는 중에 또 부르지 않게 막는다. 실패했거나 더 나온 것이 없으면 잠시 쉬었다가 다시 시도하게 한다.
+  const loadBlockedRef = useRef(false);
+  // 이전 메시지 한 구간을 불러와 앞에 붙인다.
   function triggerLoadMore(): void {
-    if (!hasMoreMessages || loadingMore || loadCooldownRef.current) return;
+    if (!hasMoreMessages || loadingMore || loadBlockedRef.current) return;
     setLoadingMore(true);
-    loadCooldownRef.current = true;
-    void loadMoreMessages().finally(() => {
+    loadBlockedRef.current = true;
+    void loadMoreMessages().catch(() => 0).then((added: number) => {
       setLoadingMore(false);
-      setTimeout(() => { loadCooldownRef.current = false; }, 250);
+      if (!added) setTimeout(() => { loadBlockedRef.current = false; }, 3_000);
+      else requestAnimationFrame(() => { loadBlockedRef.current = false; setLoadedPages((current) => current + 1); });
     });
   }
-  // 도구·diff 상세를 꺼두면 그 메시지들이 visibleMessages에서 아예 빠져, 유저·assistant 대화만으로는
-  // 화면을 못 채워 스크롤 자체가 생기지 않는 채팅이 있다. 스크롤이 안 생기면 위 effect가 의존하는 실제
-  // 스크롤 이벤트도 영영 안 일어나 이전 메시지를 못 불러오게 되므로, 스크롤이 생길 때까지만 이어서
-  // 불러온다 — 화면이 차서 스크롤이 생기거나(scrollHeight > clientHeight), 더 불러올 대화가 없으면
-  // (hasMoreMessages는 triggerLoadMore 안에서 확인) 그대로 멈춘다. 전체 히스토리를 무조건 다 끌어오는
-  // 게 아니라, 딱 스크롤이 가능해질 때까지만이다.
+  // 화면이 아직 안 찼거나, 불러온 구간이 대부분 숨은 도구 기록이라 여전히 맨 위 근처면 이어서 불러온다.
+  // 두 경우 모두 스크롤 이벤트가 더 생기지 않아 사용자가 직접 불러올 방법이 없다.
   useEffect(() => {
     const element = scrollParent.current;
-    if (!element || element.scrollHeight > element.clientHeight) return;
+    if (!element) return;
+    const filled = element.scrollHeight > element.clientHeight;
+    if (filled && !(scrollState.userScrolled && element.scrollTop <= loadThreshold(element))) return;
     triggerLoadMore();
-  }, [visibleMessages, hasMoreMessages, loadingMore, loadMoreMessages]);
+  }, [visibleMessages, hasMoreMessages, loadedPages, loadMoreMessages]);
   // 채팅에 파일을 업로드해 프로젝트 폴더에 저장하고, 실제 터미널이 읽을 수 있는 상대 경로를 입력창에 덧붙인다.
   // 이미지면 보낸 뒤가 아니라 지금 바로 확인할 수 있도록 입력창 위에 썸네일도 같이 쌓아둔다.
   async function uploadAttachments(files: File[]): Promise<void> {
@@ -1307,8 +1301,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </div>}
       {terminalMode
         ? <section className="terminal-panel terminal-panel-full" aria-label="채팅 터미널"><div className="terminal-panel-head"><span>채팅 터미널</span><small>현재 CLI 세션에 직접 입력합니다</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">채팅을 선택하세요.</div>}</section>
-        : <div className="conversation"><div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={cancelAutomaticScroll} onPointerDown={cancelAutomaticScroll}>
-          {loadingMore && <div className="load-more-indicator">이전 메시지 불러오는 중…</div>}
+        : <div className="conversation">{loadingMore && <div className="load-more-indicator">이전 메시지 불러오는 중…</div>}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={cancelAutomaticScroll} onPointerDown={cancelAutomaticScroll}>
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
               {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
@@ -1344,78 +1337,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             </div>)}
           </div>
         </div>
-        {selectedChat && !testOnly && Array.isArray(queuedPrompts) && queuedPrompts.length > 0 && <section className="queued-prompts-panel" aria-label="대기 중인 요청">
-          <div className="queued-prompts-head">
-            <strong>대기 중인 요청 ({queuedPrompts.length})</strong>
-            <span>이전 작업이 끝나면 순서대로 자동 실행됩니다</span>
-          </div>
-          <div className="queued-prompts-list">
-            {queuedPrompts.map((item: Json, index: number) => {
-              const isEditing = editingQueueId === item.id;
-              const isSending = item.status === "sending" || busyQueueId === item.id;
-              const isNeedsConfirmation = item.status === "failed";
-              return <article className={`queued-prompt-card${isSending ? " is-sending" : ""}${isNeedsConfirmation ? " is-failed" : ""}`} key={item.id}>
-                <div className="queued-prompt-head">
-                  <span className={`delivery-state ${isSending ? "starting" : isNeedsConfirmation ? "delivery_unknown" : "queued_busy"}`}>
-                    {isSending ? "전송 중…" : isNeedsConfirmation ? "전달 확인 필요" : `대기 #${index + 1}`}
-                  </span>
-                  {!isEditing && <div className="queued-prompt-actions">
-                    <button type="button" disabled={isSending} onClick={() => { setEditingQueueId(item.id); setEditingQueueText(String(item.text || "")); setSendError(""); }}>수정</button>
-                    {sendQueuedPromptNow && <button type="button" disabled={isSending} onClick={async () => {
-                      setBusyQueueId(item.id);
-                      setSendError("");
-                      try { await sendQueuedPromptNow(selectedChat.id, item.id); }
-                      catch (error) { setSendError(error instanceof Error ? error.message : "대기 요청을 보내지 못했습니다."); }
-                      finally { setBusyQueueId(null); }
-                    }}>{isNeedsConfirmation ? "다시 보내기" : "즉시 보내기"}</button>}
-                    {cancelQueuedPrompt && <button type="button" className="danger" disabled={isSending} onClick={async () => {
-                      setBusyQueueId(item.id);
-                      setSendError("");
-                      try { await cancelQueuedPrompt(selectedChat.id, item.id); }
-                      catch (error) { setSendError(error instanceof Error ? error.message : "대기 요청을 취소하지 못했습니다."); }
-                      finally { setBusyQueueId(null); }
-                    }}>취소</button>}
-                  </div>}
-                </div>
-                {isEditing ? <div className="queued-prompt-editor">
-                  <textarea
-                    rows={3}
-                    value={editingQueueText}
-                    onChange={(event) => setEditingQueueText(event.target.value)}
-                    onKeyDown={(event) => {
-                      if ((event.ctrlKey || event.metaKey) && event.key === "Enter" && editingQueueText.trim() && editQueuedPrompt) {
-                        event.preventDefault();
-                        setBusyQueueId(item.id);
-                        void editQueuedPrompt(selectedChat.id, item.id, editingQueueText.trim())
-                          .then(() => { setEditingQueueId(null); setEditingQueueText(""); })
-                          .catch((error: unknown) => setSendError(error instanceof Error ? error.message : "대기 요청을 수정하지 못했습니다."))
-                          .finally(() => setBusyQueueId(null));
-                      }
-                    }}
-                  />
-                  <div className="queued-prompt-editor-actions">
-                    <button type="button" disabled={isSending} onClick={() => { setEditingQueueId(null); setEditingQueueText(""); }}>닫기</button>
-                    <button type="button" className="primary" disabled={isSending || !editingQueueText.trim()} onClick={async () => {
-                      if (!editQueuedPrompt || !editingQueueText.trim()) return;
-                      setBusyQueueId(item.id);
-                      setSendError("");
-                      try {
-                        await editQueuedPrompt(selectedChat.id, item.id, editingQueueText.trim());
-                        setEditingQueueId(null);
-                        setEditingQueueText("");
-                      } catch (error) {
-                        setSendError(error instanceof Error ? error.message : "대기 요청을 수정하지 못했습니다.");
-                      } finally {
-                        setBusyQueueId(null);
-                      }
-                    }}>저장</button>
-                  </div>
-                </div> : <p className="queued-prompt-text">{item.text}</p>}
-                {item.error && <div className="queued-prompt-error">{item.error}</div>}
-              </article>;
-            })}
-          </div>
-        </section>}
+        {selectedChat && !testOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt={user?.role === "admin"} onError={setSendError}
+          onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)}
+          onCancel={(entryId) => cancelQueuedPrompt(selectedChat.id, entryId)} onSendCliNow={() => sendCliQueueNow(selectedChat.id)} />}
         {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>작업중…</span>{!testOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
                   setInterrupting(true);
                   // 터미널에서도 취소된 질문이 입력창으로 복구되는 것과 동일하게, 웹 입력창이 비어 있을 때만

@@ -163,6 +163,9 @@
 | `src/client/components/ProjectDialog.tsx` | `ProjectDialog` | `document.body` portal 팝업에서 워크스페이스 기반 새 Git 프로젝트 생성, 기존 로컬 절대 경로 등록, GitHub 저장소 clone을 세 탭으로 제공. 새 프로젝트·기존 폴더의 선택적 GitHub 저장소 생성·origin 연결과 Private/Public/Internal 선택 포함 |
 | `src/client/components/ActionMenu.tsx` | `ActionMenu` | 버튼을 눌러 여는 메뉴. 항목을 고르거나 바깥을 누르거나 Esc를 누르면 닫힌다(#130) |
 | `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 옆 상세 정보 칸. 상태·모델 설정·뒤 작업·바뀐 파일·한도를 모으고, 작업 중에는 20초마다 바뀐 파일을 다시 읽는다(#130) |
+| `src/client/features/chat/PromptQueuePanel.tsx`, `src/client/message-display.ts` | `PromptQueuePanel`, `withoutCliQueued` | WAM 대기열과 CLI 대기열을 나눠 보여주는 창. 접은 상태를 기억하고, CLI 대기열에 있는 글의 임시 말풍선은 숨긴다(#133) |
+| `src/client/lib/scroll-offset.ts` | `observeScrollOffset` | 목록 라이브러리에 실제 스크롤 위치를 알려, 높이를 잰 뒤 화면이 튀지 않게 한다(#132) |
+| `src/server/providers/cli-queue.ts`, `src/server/services/session-manager.ts` | `readClaudeCliQueue`, `readCodexCliQueue`, `claudeSendNowKey`, `codexSendNowKey`, `cliQueue`, `sendCliQueueNow` | CLI가 받아 둔 글을 Claude는 기록 파일, Codex는 화면에서 읽고, CLI가 단축키를 안내할 때만 하던 작업을 멈추고 바로 보낸다(#133) |
 | `src/client/features/chat/ToolSteps.tsx` | `ToolSteps` | 숨은 도구 실행을 한 줄 요약으로 보여주고 누르면 펼친다(#130) |
 | `src/client/components/FileChoiceDialog.tsx` | `FileChoiceDialog` | 이름이 같은 파일이 여러 개일 때 열 파일을 고르는 창(#131) |
 | `src/client/components/ContinueChatDialog.tsx` | `ContinueChatDialog` | 이어받을 계정·공급자와 이어서 할 일을 고르는 창(#127) |
@@ -344,6 +347,8 @@
 | `tests/chat-prompt.test.ts` | 장문 프롬프트 테스트 | 1,000자 임계값, 원문 `.txt` 보존, worktree 복제, 슬래시·셸 명령 예외, Unicode 문자 수와 symlink 경계 검증 |
 | `tests/attachments.test.ts` | 첨부 미리보기 유틸 테스트 | SVG 제외 이미지 확장자 판정, 업로드 다운로드 URL 인코딩, 프로젝트·worktree 상대/절대 이미지 첨부 렌더링과 프로젝트 밖 절대경로 차단, `chat:` 링크가 `onOpenChat` 유무에 따라 채팅 이동 링크·외부 링크로 갈리는지, 파일 줄 링크(`#L줄`)가 프로젝트 파일 링크로 인식되는지 검증 |
 | `tests/git-numstat.test.ts` | 변경 줄 수 테스트 | 이름 변경·바이너리·한글 경로의 추가·삭제 줄 수(#130) |
+| `tests/cli-queue.test.ts`, `tests/e2e/prompt-queue.spec.ts` | 대기열 구분 테스트 | Claude 기록 재생·Codex 화면 판독, 두 묶음 표시, 확인창 거절, 접은 상태 기억(#133) |
+| `tests/e2e/history-scroll-position.spec.ts` | 스크롤 위치 테스트 | 이전 메시지를 불러오거나 답변이 들어올 때 읽던 메시지가 움직인 픽셀을 잰다(#132) |
 | `tests/e2e/chat-workbench.spec.ts` | 채팅 화면 디자인 테스트 | 1440·1920·1024·390px에서 상세 정보 칸, 도구 요약 줄, `⋯` 메뉴, 넘침을 확인(#130) |
 | `tests/file-reference.test.ts`, `tests/e2e/file-reference.spec.ts` | 답변의 파일 표기 테스트 | 하위 폴더·이름·줄 범위·중복 이름 찾기, 프로젝트 밖 차단, MFA 숨김 폴더 범위, 임시 폴더 소유 확인, 휴대폰 화면에서 열기(#131) |
 | `tests/file-links.test.ts` | 프로젝트 파일 링크 테스트 | 절대·상대 경로와 줄 번호 변환, Markdown 기준 디렉터리 해석, 외부 URL·프로젝트 밖 경로 거부, 인코딩된 채팅 작업공간 콘텐츠·다운로드 URL 검증 |

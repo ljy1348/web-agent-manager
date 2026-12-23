@@ -196,6 +196,12 @@ export interface NativeSubagentDetail {
 
 export type QueuedPromptStatus = "queued" | "sending" | "failed";
 
+// CLI가 받아 두고 아직 시작하지 않은 글. canSendNow는 CLI가 바로 보내기 단축키를 안내하고 있는지다(#133).
+export interface CliQueueState {
+  items: string[];
+  canSendNow: boolean;
+}
+
 export interface QueuedPromptItem {
   id: string;
   chatId: number;

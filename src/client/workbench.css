@@ -117,6 +117,9 @@
 .workspace > .session-action-status { margin: 0; padding: 8px 24px; border-bottom: 1px solid var(--border); background: var(--surface-muted); color: var(--text); font-size: 13px; }
 
 /* 대화: 답변은 상자 없이 본문으로, 내 말만 옅은 파란 말풍선으로 */
+.conversation { position: relative; }
+/* 목록 안에 끼우면 나타났다 사라질 때마다 읽던 자리가 밀리므로 위에 겹쳐 띄운다(#132). */
+.load-more-indicator { position: absolute; top: 8px; left: 50%; padding: 4px 12px; border: 1px solid var(--border); border-radius: 999px; background: #fff; font-size: 12px; pointer-events: none; transform: translateX(-50%); }
 .conversation .messages { padding: 22px 24px; background: #fff; }
 .message, .message.assistant { width: 100%; max-width: 100%; margin: 0; padding: 10px 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; font-size: 15.5px; line-height: 1.7; }
 .message.user { width: fit-content; max-width: min(80%, 760px); margin: 12px 0 12px auto; padding: 10px 15px; border: 0; border-radius: 12px; background: var(--accent-soft); color: var(--text); box-shadow: none; }
@@ -279,4 +282,31 @@
   .mobile-tabbar button.active { background: transparent; color: var(--text); font-weight: 700; }
   .mobile-tabbar button.active svg { color: var(--text); }
   .mobile-auth-dot { border-color: #fff; }
+}
+
+/* 대기 요청 창: WAM 대기열과 CLI 대기열을 나누고, 접으면 한 줄만 남긴다(#133) */
+.queued-prompts-panel { gap: 0; padding: 0; margin: 0 24px 8px; border: 1px solid var(--border); border-radius: 12px; background: #fff; max-height: min(42vh, 360px); flex-shrink: 0; }
+.queue-toggle { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 0 12px; border: 0; background: transparent; font-size: 14px; text-align: left; }
+.queue-toggle:hover { background: transparent; }
+.queue-toggle strong { font-weight: 600; }
+.queue-toggle span { color: var(--muted); }
+.queue-toggle em { color: var(--need); font-style: normal; }
+.queue-toggle i { display: flex; align-items: center; gap: 4px; margin-left: auto; color: var(--muted); font-size: 13px; font-style: normal; }
+.queued-prompts-list { gap: 0; padding: 0 12px 10px; }
+.queue-group { display: flex; flex-direction: column; gap: 8px; padding: 10px 0; border-top: 1px solid var(--border); }
+.queue-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 13px; }
+.queue-group-head strong { font-weight: 600; }
+.queue-group-head small { flex: 1 1 200px; color: var(--muted); font-size: 13px; }
+.queued-prompt-card { flex-direction: row; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; padding: 0; border: 0; border-radius: 0; background: transparent; }
+.queued-prompt-text { display: -webkit-box; flex: 1 1 260px; min-width: 0; margin: 0; overflow: hidden; color: inherit; font-size: 15px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
+.queued-prompt-text .delivery-state { margin-right: 8px; }
+.queue-group > .queued-prompt-text { flex: none; }
+.queued-prompt-actions { gap: 6px; }
+.queued-prompt-actions button, .queue-group-head button { min-height: 32px; padding: 0 10px; border-radius: 8px; font-size: 13px; }
+.queued-prompt-editor { flex: 1 1 100%; }
+.queued-prompt-editor textarea { font-size: 16px; }
+.queued-prompt-error { flex: 1 1 100%; }
+@media (max-width: 760px) {
+  .queued-prompts-panel { margin: 0 10px 8px; }
+  .queued-prompt-actions button, .queue-group-head button { min-height: 40px; }
 }

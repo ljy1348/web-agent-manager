@@ -1,3 +1,4 @@
+import type { CliSendNowKey } from "./cli-queue";
 import type { Provider, UsageRecord } from "../../shared/types";
 import type { ProviderUsageCollector } from "./usage-collector";
 import type { ProviderModelOptionsCollector } from "./model-options-collector";
@@ -260,6 +261,10 @@ export interface ProviderAdapter {
   // 작업 중 입력이 CLI 대기열에 들어갔다는 기록(sinceMs 이후·같은 내용)이 세션 기록 파일에 있는지 본다(#103).
   // 작업 중 입력은 UserPromptSubmit 훅도 user 기록도 바로 생기지 않아 제출 증거가 따로 필요하다.
   hasQueuedPrompt?(historyFile: string, expectedPrompt: string, sinceMs: number): boolean;
+  // CLI가 받아 두고 아직 시작하지 않은 글 목록. WAM 대기열과는 별개다(#133).
+  readCliQueue?(context: { screen: string; historyFile: string | null }): string[];
+  // 하던 작업을 멈추고 CLI 대기열을 바로 보내는 키. CLI가 화면에서 안내할 때만 돌려준다.
+  cliSendNowKey?(screen: string): CliSendNowKey | null;
   parseUsage(output: string, now?: Date): Partial<UsageRecord>;
   // 계정별 구조화 사용량 조회. UsageMonitor는 이 경로를 먼저 시도하고 실패할 때만 아래 TUI
   // usageCommands/parseUsage 계약으로 폴백한다.

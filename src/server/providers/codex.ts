@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { codexSendNowKey, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -935,6 +936,16 @@ export class CodexAdapter implements ProviderAdapter {
 
   isInitializing(output: string): boolean {
     return isCodexInitializing(output);
+  }
+
+  // Codex 화면의 대기 목록을 읽는다(#133).
+  readCliQueue({ screen }: { screen: string; historyFile: string | null }): string[] {
+    return readCodexCliQueue(screen);
+  }
+
+  // Codex가 "멈추고 바로 보내기"를 안내할 때만 Esc를 쓴다(#133).
+  cliSendNowKey(screen: string): CliSendNowKey | null {
+    return codexSendNowKey(screen);
   }
 
   // Codex도 Claude·Grok과 같은 미전송 초안 덮어쓰기 계약을 제공한다.

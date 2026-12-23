@@ -69,6 +69,7 @@ function createSetup() {
     {
       sendPrompt,
       interrupt,
+      cliQueue: () => ({ items: ["CLI가 받은 글"], canSendNow: false }),
       deliveryContext: () => ({ adapter: "tui", evidenceType: "tui_submission_confirmation", supportsQueue: true }),
     } as unknown as SessionManager,
     [],
@@ -146,8 +147,10 @@ describe("ChatPromptQueueService 및 대기열 API", () => {
 
     // 5) GET /chats/1/messages에서도 대기열 목록이 함께 반환된다.
     const rMsgs = await fetch(`${baseUrl}/chats/1/messages`);
-    const jMsgs = await rMsgs.json() as { queuedPrompts: Array<{ text: string }> };
+    const jMsgs = await rMsgs.json() as { queuedPrompts: Array<{ text: string }>; cliQueue: { items: string[] } };
     expect(jMsgs.queuedPrompts.map((item) => item.text)).toEqual(["수정된 첫 번째 요청"]);
+    // CLI 대기열은 WAM 대기열과 섞지 않고 따로 내려준다(#133).
+    expect(jMsgs.cliQueue.items).toEqual(["CLI가 받은 글"]);
 
     // 6) 즉시 보내기 실패 시 항목은 사라지지 않고 에러와 함께 queued로 복구된다.
     setFailNext();

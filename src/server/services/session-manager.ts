@@ -6,7 +6,7 @@ import type { IPty } from "node-pty";
 import { configuredExecutable } from "../core/windows-command";
 import type { AppDatabase } from "../core/database";
 import type { ApprovalHint, ProviderAdapter, ProviderLaunch, TmuxIO } from "../providers/provider";
-import type { AuthUser, ChatRecord, Provider } from "../../shared/types";
+import type { AuthUser, ChatRecord, CliQueueState, Provider } from "../../shared/types";
 import type { CliPromptAutomation } from "./cli-prompt-automation";
 import type { RealtimeHub } from "./realtime";
 import type { ApprovalService, PlanReview } from "./approval";
@@ -17,7 +17,7 @@ import { writeAudit } from "../core/audit";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
-import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
+import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -1274,6 +1274,34 @@ export class SessionManager {
         return;
       }
     }
+  }
+
+  // CLI가 받아 두고 아직 시작하지 않은 글을 읽는다. 쉬는 중에는 CLI 대기열이 남지 않으므로 작업 중일 때만 본다(#133).
+  cliQueue(chatId: number): CliQueueState {
+    const empty = { items: [], canSendNow: false };
+    const chat = this.database.prepare("SELECT provider, busy, history_file FROM chats WHERE id = ?").get(chatId) as { provider: Provider; busy: number; history_file: string | null } | undefined;
+    const adapter = chat && this.adapters.get(chat.provider);
+    if (!chat?.busy || !adapter?.readCliQueue || !this.terminals.has(chatId)) return empty;
+    const screen = this.captureSnapshot(chatId);
+    const items = adapter.readCliQueue({ screen, historyFile: chat.history_file });
+    return { items, canSendNow: items.length > 0 && Boolean(adapter.cliSendNowKey?.(screen)) };
+  }
+
+  // 하던 작업을 멈추고 CLI 대기열을 바로 보낸다. CLI가 단축키를 안내하는 화면에서만 누르고, 실제로 비워졌는지 확인한다(#133).
+  async sendCliQueueNow(chatId: number, user: AuthUser): Promise<void> {
+    const terminal = this.terminals.get(chatId);
+    if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
+    this.leaveCopyMode(terminal);
+    const key = this.getAdapter(this.getChat(chatId).provider).cliSendNowKey?.(this.captureSnapshot(chatId));
+    if (!key || !this.cliQueue(chatId).items.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
+    if (key === "escape") sendTmuxEscape(terminal.tmuxName);
+    else sendTmuxClaudeSendNow(terminal.tmuxName);
+    writeAudit(this.database, user.id, "chat.cli_queue_send_now", "chat", chatId);
+    for (let attempt = 0; attempt < 25; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 200));
+      if (!this.cliQueue(chatId).items.length) return;
+    }
+    throw new Error("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
   }
 
   // Shift+Tab을 보내 Claude Code CLI의 기본(권한 요청)·auto-accept edits·plan mode를 다음 순서로 전환한다.

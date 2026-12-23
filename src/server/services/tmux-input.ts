@@ -54,6 +54,13 @@ export function sendTmuxEscape(tmuxName: string): void {
   assertTmuxSuccess(result, "tmux에 Escape 키를 보내지 못했습니다.");
 }
 
+// Claude의 "대기 중인 글 바로 보내기" 단축키(Ctrl+X, Ctrl+S)를 보낸다(#133).
+export function sendTmuxClaudeSendNow(tmuxName: string): void {
+  if (writeDirectTerminal(tmuxName, "\x18\x13")) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "C-x", "C-s"], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
+}
+
 // tmux pane에 실제 Backspace 키 이벤트를 count번 보낸다.
 export function sendTmuxBackspace(tmuxName: string, count: number): void {
   if (count <= 0) return;

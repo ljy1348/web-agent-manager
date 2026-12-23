@@ -35,6 +35,7 @@ import { useDialogHistory } from "./lib/dialog-history";
 import { createClientUuid } from "./lib/client-uuid";
 import { createWebSocketConnectionManager } from "./lib/websocket-connection-manager";
 import type { Json, Tab } from "./types";
+import type { CliQueueState } from "../shared/types";
 
 // 렌더 전에 콘솔 티·전역 오류 수집을 설치해 이후 모든 로그가 서버에도 남게 한다.
 initClientLogging();
@@ -212,12 +213,15 @@ function createForegroundResume(options: {
 }
 // end createForegroundResume
 
+// CLI가 받아 둔 글이 없는 상태. 같은 객체를 써서 불필요한 다시 그리기를 막는다.
+const EMPTY_CLI_QUEUE: CliQueueState = { items: [], canSendNow: false };
+
 // 전체 관리 화면 상태와 실시간 갱신을 조정한다.
 function App(): React.ReactElement {
   const initialNavigation = useRef<NavigationLocation>(navigationFromLocation());
   const [securityBlock, setSecurityBlock] = useState<SecurityBlockRequest | null>(null); const securityBlockResolveRef = useRef<((reauthenticated: boolean) => void) | null>(null);
   const [user, setUser] = useState<Json | null>(null); const [temporary, setTemporary] = useState(false); const [loading, setLoading] = useState(true); const [tab, setTab] = useState<Tab>(initialNavigation.current.tab);
-  const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [queuedPrompts, setQueuedPrompts] = useState<Json[]>([]); const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [queuedPrompts, setQueuedPrompts] = useState<Json[]>([]); const [cliQueue, setCliQueue] = useState<CliQueueState>(EMPTY_CLI_QUEUE); const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [targetChatId, setTargetChatId] = useState<number | null>(initialNavigation.current.chatId);
   const [usage, setUsage] = useState<Json[]>([]); const [system, setSystem] = useState<Json>({}); const [runtime, setRuntime] = useState<Json>({}); const [slack, setSlack] = useState<Json>({}); const [ntfy, setNtfy] = useState<Json>({}); const [approvals, setApprovals] = useState<Json[]>([]); const [sessionBackups, setSessionBackups] = useState<Json[]>([]); const [socket, setSocket] = useState<WebSocket | null>(null); const [error, setError] = useState("");
   const [providerCapabilities, setProviderCapabilities] = useState<Json[]>([]);
@@ -264,7 +268,7 @@ function App(): React.ReactElement {
   // ChatView는 tab이 바뀌면 언마운트되므로, 그 안의 useRef(사용자 스크롤 여부·이전 위치)로는 탭을 벗어났다
   // 돌아올 때 상태가 초기화되어 "채팅이 바뀐 것"으로 오인해 정렬이 처음부터 재실행되고 자동 로드가
   // 재발동하는 문제가 있었다. App은 언마운트되지 않으므로 여기서 들고 있다가 그대로 넘겨준다.
-  const chatScrollStateRef = useRef({ userScrolled: false, prevChatId: null as number | null, prevFirstId: null as string | null, scrollTop: 0 });
+  const chatScrollStateRef = useRef({ userScrolled: false, prevChatId: null as number | null, scrollTop: 0 });
   // WS chat_queue_updated와 send-now HTTP 응답이 같은 큐 항목을 중복 전달할 때 낙관적 말풍선을 두 번 추가하지 않도록 기록한다.
   const dispatchedQueueIdsRef = useRef<Map<number, Set<string>>>(new Map());
   const chatRef = useRef(chat);
@@ -579,6 +583,7 @@ function App(): React.ReactElement {
       setHasMoreMessages((current: boolean) => current || data.hasMore);
     }
     if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
+    setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
   }
   // "작업중" 여부는 서버가 채팅별로 DB에 영속화해 관리한다(core/chat-busy.ts) — 클라이언트는 그 값을
   // 그대로 표시만 한다. 예전엔 웹소켓 chat_busy 이벤트만으로 별도 Set을 관리했는데, 모바일에서
@@ -974,6 +979,7 @@ function App(): React.ReactElement {
     if (!chat) {
       setMessages([]);
       setQueuedPrompts([]);
+      setCliQueue(EMPTY_CLI_QUEUE);
       setHasMoreMessages(false);
       return;
     }
@@ -985,6 +991,7 @@ function App(): React.ReactElement {
       if (!active || chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) return;
       setMessages(data.messages);
       setQueuedPrompts(Array.isArray(data.queuedPrompts) ? data.queuedPrompts : []);
+      setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
       setHasMoreMessages(data.hasMore);
     });
     return () => { active = false; };
@@ -999,10 +1006,10 @@ function App(): React.ReactElement {
     const data = await api(`/chats/${requestChatId}/messages?before=${encodeURIComponent(messages[0].id)}&limit=200`);
     if (chatRef.current?.id !== requestChatId || selectionVersionRef.current !== selectionVersion) return 0;
     setHasMoreMessages(data.hasMore);
-    const merged = mergeMessages(data.messages, messages);
-    const added = merged.length - messages.length;
-    setMessages(merged);
-    return added;
+    // 불러오는 동안 새로 들어온 답변이 사라지지 않게 그 시점의 목록에 붙인다.
+    setMessages((current: Json[]) => mergeMessages(data.messages, current));
+    const known = new Set(messages.map((message: Json) => message.id));
+    return data.messages.filter((message: Json) => !known.has(message.id)).length;
   }
   // accountId를 주면 그 인증 계정으로 채팅을 만든다(생략하면 공급자의 기본 계정).
   async function createChat(provider: string, accountId?: number | null): Promise<void> { if (!project) return; const data = await api("/chats", { method: "POST", body: JSON.stringify({ projectId: project.id, provider, accountId: accountId ?? null }) }); setChats((items) => [data.chat, ...items]); selectChat(data.chat); }
@@ -1118,6 +1125,12 @@ function App(): React.ReactElement {
     }
     setMessages((current: Json[]) => appendDispatchedOptimisticMessage(current, { id: entryId, text, sentAt }));
   }
+  // CLI가 받아 둔 글을 하던 작업을 멈추고 바로 실행시킨다(#133).
+  async function sendCliQueueNow(chatId: number): Promise<void> {
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${chatId}/cli-queue/send-now`, { method: "POST" });
+    if (chatRef.current?.id === chatId && selectionVersionRef.current === selectionVersion) setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
+  }
   async function sendQueuedPromptNow(chatId: number, entryId: string): Promise<void> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
@@ -1176,6 +1189,7 @@ function App(): React.ReactElement {
         setMessages(refreshed.messages || []);
         setHasMoreMessages(!!refreshed.hasMore);
         if (Array.isArray(refreshed.queuedPrompts)) setQueuedPrompts(refreshed.queuedPrompts);
+        setCliQueue(refreshed.cliQueue ?? EMPTY_CLI_QUEUE);
       }
       await refetchChats();
     }
@@ -1424,7 +1438,7 @@ function App(): React.ReactElement {
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} accounts={accounts} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}
