@@ -52,7 +52,7 @@ npm run desktop:package
 
 `android/`는 서버와 별도로 설치하는 Android 6(API 23) 이상 클라이언트다. 첫 실행에서 web-agent-manager 서버 주소를 입력하면 기존 웹 로그인과 모바일 UI를 그대로 사용한다. 상태바·화면 컷아웃·하단 내비게이션바·화면 키보드의 실제 여백은 네이티브 Activity가 반영해 웹 헤더·채팅 입력창과 겹치지 않게 한다. 설정 톱니는 드래그하면 가까운 좌우 가장자리에 붙고 위치를 저장하며, 길게 누르거나 설정의 `설정 버튼 숨기기`를 선택하면 작은 가장자리 복원 탭으로 접힌다. 동일 서버에서 내려받은 파일은 로그인 쿠키를 유지한 채 시스템 공용 `Downloads` 폴더에 저장해 `내 파일 > 다운로드`에서 바로 확인할 수 있다. HTTPS는 모든 호스트에 허용하고, 평문 HTTP는 앱 코드에서 loopback·RFC1918·CGNAT(Tailscale 포함)·IPv6 ULA/link-local·`.local`·`.lan` 주소로 제한한다. 인증서 오류를 무시하는 코드는 없으며 설정 서버 밖 링크는 시스템 브라우저로 연다.
 
-Android 앱 버전은 서버 패키지와 같은 버전(현재 `0.9.0`, versionCode 19)을 쓴다. CI는 공식 Gradle wrapper JAR과 배포 ZIP 체크섬을 검증한 뒤 API 36에서 debug·release 빌드와 lint를 실행한다. Android 소스와 Gradle 구성은 저장소에 포함하지만 공개 GitHub Release에는 서명 APK를 자동 첨부하지 않는다. 기본 `assembleRelease` 결과는 서명되지 않으며 실제 배포 APK는 운영자가 별도 release signing 환경에서 생성해야 한다. keystore·비밀번호·Firebase 설정 파일은 저장소와 릴리즈 자산에 포함하지 않는다.
+Android 앱 버전은 서버 패키지와 같은 버전(현재 `0.9.0`, versionCode 20)을 쓴다. CI는 공식 Gradle wrapper JAR과 배포 ZIP 체크섬을 검증한 뒤 API 36에서 debug·release 빌드와 lint를 실행한다. Android 소스와 Gradle 구성은 저장소에 포함하지만 CI가 APK를 자동으로 릴리즈에 올리지는 않는다. 미리보기 릴리즈의 APK는 운영자가 따로 빌드하고 서명해 올린 것이며, Firebase 설정이 없어 푸시 알림은 오지 않는다(#177). 직접 빌드한 앱과는 서명이 달라 그 위에 덮어 설치할 수 없다. 기본 `assembleRelease` 결과는 서명되지 않으며 실제 배포 APK는 운영자가 별도 release signing 환경에서 생성해야 한다. keystore·비밀번호·Firebase 설정 파일은 저장소와 릴리즈 자산에 포함하지 않는다.
 
 ```bash
 cd android
