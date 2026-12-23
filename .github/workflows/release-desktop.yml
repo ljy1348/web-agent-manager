@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: 빌드할 플랫폼
+        description: 빌드할 플랫폼(mac은 Apple Silicon만, all은 Intel 포함)
         type: choice
         default: all
         options:
@@ -44,10 +44,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[
-            {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
-            {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}
-          ]' || '[
+          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[{"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || '[
             {"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"},
             {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
             {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"},
