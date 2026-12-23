@@ -87,7 +87,10 @@ jobs:
         if: startsWith(matrix.platform, 'mac')
         timeout-minutes: 8
         run: |
-          command -v tmux || brew install tmux
+          # Intel에서는 Homebrew가 tmux를 소스부터 빌드해 오래 걸린다. 경로를 찾는지만 보면 되므로 이름만 같은 파일을 둔다.
+          if ! command -v tmux; then
+            if [ "$(uname -m)" = arm64 ]; then brew install tmux; else printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/tmux; chmod 755 /usr/local/bin/tmux; fi
+          fi
           bash scripts/check-desktop-mac.sh
       - if: matrix.platform == 'linux'
         run: npm run release:package
