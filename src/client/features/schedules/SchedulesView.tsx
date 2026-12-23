@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { CalendarClock, MessageSquarePlus, Play, RotateCcw, Save, Trash2 } from "lucide-react";
+import { MessageSquarePlus, Play, RotateCcw, Save, Trash2 } from "lucide-react";
 import { api } from "../../api";
 import type { Json } from "../../types";
 import { scheduleTimingLabel } from "../../lib/schedules";
@@ -136,7 +136,7 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
 
   return <div className="schedule-layout">
     <section className="panel schedule-editor">
-      <div className="panel-title"><div><span className="eyebrow">WAM Scheduler</span><h2>{editingId ? "일정 수정" : "예약 입력"}</h2></div><CalendarClock size={22} /></div>
+      <div className="panel-title"><div><h2>{editingId ? "일정 수정" : "예약 입력"}</h2></div></div>
       <form onSubmit={submit}>
         <label>일정 이름<input value={name} onChange={(event) => setName(event.target.value)} placeholder="매일 아침 스터디" required maxLength={120} /></label>
         <div className="schedule-form-grid">
@@ -161,7 +161,7 @@ export function SchedulesView({ user, project, projects, providers, accounts, on
     </section>
 
     <section className="panel schedule-list-panel">
-      <div className="panel-title"><div><span className="eyebrow">Daily jobs</span><h2>등록된 일정</h2></div><span>{schedules.length}개</span></div>
+      <div className="panel-title"><div><h2>등록된 일정</h2></div><span>{schedules.length}개</span></div>
       <div className="schedule-list">{schedules.length ? schedules.map((schedule) => {
         const active = schedule.enabled === 1 || schedule.enabled === true;
         return <article className={`schedule-card${active ? "" : " disabled"}`} key={schedule.id}>

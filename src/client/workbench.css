@@ -456,3 +456,234 @@
   .dash .process-group-row td:nth-child(2) { display: none; }
   .dash .process-card .process-actions { display: flex; margin-left: auto; }
 }
+
+/* 나머지 화면(파일·지침·GitHub·예약·도구·컴퓨터·설정): 바깥 상자를 없애고, 목록은 회색 칸·내용은 흰 칸으로 채팅과 맞춘다. */
+.main > :is(.panel, .tools-shell, .settings-page, .federation-page, .schedule-layout) { width: 100%; max-width: 1480px; margin: 0 auto; }
+.main > .panel, .schedule-layout > .panel { min-height: 0; padding: 12px 0 32px; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+.main > :is(.tools-shell, .settings-page, .federation-page) { min-height: 0; padding: 12px 0 32px; }
+.main .section-head { margin: 0 0 18px; padding: 0; border: 0; background: transparent; }
+.main .section-head h2, .schedule-layout h2, .federation-head h2 { margin: 0; color: var(--text); font-size: 22px; font-weight: 700; letter-spacing: -.01em; line-height: 1.35; }
+.main .section-head p, .federation-head p { margin: 4px 0 0; color: var(--muted); font-size: 14px; }
+.main :is(.section-head, .federation-head, .panel-title) button { min-height: 36px; font-size: 14px; }
+.inline-status { font-size: 13px; }
+
+/* 파일 */
+.breadcrumb { gap: 2px; margin: 0 0 12px; }
+.breadcrumb button { min-height: 32px; padding: 0 6px; font-size: 14px; font-weight: 500; }
+.breadcrumb button:last-child { color: var(--text); font-weight: 700; }
+.file-list { border: 0; border-radius: 0; background: transparent; }
+.file-list-head, .file-row { grid-template-columns: minmax(200px, 1fr) 90px 170px 84px; padding: 0 4px; }
+.file-list-head { min-height: 36px; border-color: var(--border); background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.file-list-head span:last-child { text-align: center; }
+.file-row { min-height: 46px; border-color: var(--border); border-radius: 0; }
+.file-row:hover { background: var(--surface-muted); }
+.file-row.active { background: var(--accent-soft); box-shadow: inset 3px 0 var(--accent); }
+.file-row-open b { font-size: 14.5px; font-weight: 500; }
+.file-row-icon { color: var(--muted); }
+.file-folder .file-row-icon { color: var(--accent); }
+.file-row-size, .file-row-modified { color: var(--muted); font-size: 13px; font-variant-numeric: tabular-nums; }
+.file-actions { gap: 2px; justify-content: flex-end; }
+:is(.file-actions, .file-preview .git-box-head) :is(button, a) { width: 36px; height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); }
+:is(.file-actions, .file-preview .git-box-head) :is(button, a):hover { background: #e6e9f0; color: var(--text); }
+:is(.file-actions, .file-preview .git-box-head) button.danger:hover { background: #fdecee; color: var(--danger); }
+.file-list-empty { font-size: 14px; }
+.file-browser.has-preview { gap: 28px; }
+.file-preview { padding: 12px 16px 16px; border: 1px solid var(--side-line); border-radius: 12px; }
+.file-preview .git-box-head { margin-bottom: 4px; }
+.file-preview .git-box-head h3 { font-size: 16px; }
+.file-preview strong { font: 500 13px var(--font-code); color: var(--muted); }
+.file-preview-lines, .file-preview pre, .file-preview-editor, .code-editor { border: 1px solid var(--side-line); border-radius: 8px; background: var(--surface-muted); color: var(--text); font: 13px/1.65 var(--font-code); }
+.file-preview-lines { padding: 8px 0; }
+.file-preview-line button { min-height: 0; }
+.file-preview-line-number { color: #747b88; }
+.file-preview-line:hover, .file-preview-line:focus-within { background: #e9ecf2; }
+.file-preview-line.target { background: #fff1c9; }
+.file-preview-line-link { color: var(--accent); }
+.file-preview-line-link:hover { background: #dbe2f3; }
+
+/* 지침 */
+.editor-toolbar select { height: 38px; border-radius: 8px; font-size: 14px; }
+.code-editor { min-height: 60vh; padding: 18px 20px; font-size: 14px; }
+
+/* GitHub */
+.git-page .section-head { padding: 0; background: transparent; }
+.git-refresh-controls span { font-family: inherit; font-size: 13px; }
+.git-tabs, .git-subtabs { gap: 0; padding: 0; border-bottom: 1px solid var(--border); background: transparent; }
+:is(.git-tabs, .git-subtabs) button, :is(.git-tabs, .git-subtabs) button:hover { min-height: 40px; padding: 0 14px; border: 0; border-radius: 0; background: transparent; color: var(--muted); font-size: 14px; font-weight: 500; }
+:is(.git-tabs, .git-subtabs) button:hover { color: var(--text); }
+:is(.git-tabs, .git-subtabs) button.active, :is(.git-tabs, .git-subtabs) button.active:hover { background: transparent; color: var(--text); font-weight: 700; box-shadow: inset 0 -2px var(--text); }
+.git-page .git-branch-control.bar { padding: 10px 0; border: 0; background: transparent; }
+.git-page .git-branch-trigger { min-height: 36px; }
+.git-page .git-branch-trigger :is(code, span) { font-size: 13px; }
+.git-layout { border: 1px solid var(--side-line); border-radius: 12px; overflow: hidden; }
+.git-sidebar { border-color: var(--side-line); background: var(--side); }
+.git-box { padding: 18px 20px; border-color: var(--border); }
+.git-box h3 { font-size: 15px; }
+.git-box small, .git-box-head span, .hunk-review-box > .git-box-head small { font-size: 13px; }
+.git-file-actions button { min-height: 32px; background: #fff; font-size: 13px; }
+.git-file-list, .git-file-group, .commit-list { gap: 0; }
+.git-file-list label, .commit-list button { min-height: 36px; padding: 6px 8px; border: 0; border-radius: 7px; background: transparent; }
+.git-file-list label:hover, .commit-list button:hover { border: 0; background: #e0e4ec; }
+.git-file-list label.active, .commit-list button.active { border: 0; background: #fff; box-shadow: inset 3px 0 var(--accent); }
+.git-file-list span { font: 500 13px var(--font-code); }
+.git-file-group-head span { color: var(--muted); }
+.git-file-list b { padding: 0; background: transparent; color: var(--muted); font-size: 12.5px; font-weight: 500; }
+.commit-list button { font-size: 13.5px; font-weight: 400; }
+.commit-list button :is(code, small, span) { font-size: 12.5px; }
+.workspace-picker { padding: 10px 20px; background: transparent; }
+.workspace-picker label, .workspace-picker-note { font-family: inherit; font-size: 13px; font-weight: 500; }
+.workspace-picker select { height: 36px; flex-basis: 180px; border-radius: 8px; font: 13px var(--font-code); }
+.workspace-picker button { min-height: 36px; padding: 0 12px; font-size: 13px; }
+.diff-file-head { height: auto; min-height: 42px; }
+.diff-file .diff-status, .commit-file-item .diff-status { font-size: 12.5px; }
+.diff-hunk-head, .diff-stat { font-size: 12.5px; }
+.diff-num { font-size: 12.5px; }
+.diff-hunk-actions button, .diff-hunk-head button, .diff-mode-toggle button, .diff-expander button { font-size: 12.5px; }
+.diff-body .diff-comment-trigger { font-size: 13px; }
+.list-more { min-height: 36px; font-size: 13px; }
+.github-tab { padding: 0; }
+.github-tab > .git-subtabs { margin: 0; }
+.github-repo { padding: 14px 0 6px; font-size: 14px; }
+.github-repo a { font-size: 15px; }
+.github-repo span { font-size: 13px; }
+.github-split { grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: 0; margin-top: 14px; padding: 0; align-items: stretch; border: 1px solid var(--side-line); border-radius: 12px; overflow: hidden; }
+.github-list { gap: 0; padding: 10px; background: var(--side); }
+.github-list > button { margin: 1px 0; padding: 10px; border: 0; border-radius: 8px; background: transparent; }
+.github-list > button:hover { border: 0; background: #e0e4ec; }
+.github-list > button.active { border: 0; background: #fff; box-shadow: inset 3px 0 var(--accent), 0 1px 3px rgba(27, 30, 36, .12); }
+.github-list > button :is(b, strong, span) { font-size: 14px; font-weight: 500; line-height: 1.45; }
+.github-list > button small { font-size: 13px; font-weight: 400; }
+.github-create { margin: 0 0 8px; padding: 12px; border: 1px solid var(--side-line); border-radius: 10px; background: #fff; }
+.github-create :is(strong, b, label) { font-size: 14px; }
+.github-detail { padding: 22px 24px; border: 0; border-radius: 0; }
+.github-detail :is(small, span, label), .github-comments article :is(small, span, b), .github-detail .github-comments article b { font-size: 13px; }
+.github-detail :is(a, strong, b) { font-size: 14px; }
+.github-detail h3 { font-size: 18px; }
+.github-body, .pr-merge-monitor { padding: 14px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
+.github-detail .state-badge, .state-badge { padding: 0; background: transparent; font-size: 13px; font-weight: 700; }
+.github-action-grid form { border-color: var(--border); background: transparent; }
+.github-run-list article { border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+.github-run-list article :is(span, small, b) { font-size: 13.5px; }
+
+/* 예약 */
+.schedule-layout { grid-template-columns: minmax(320px, 420px) minmax(0, 1fr); gap: 48px; }
+.schedule-layout .panel-title { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin: 0; }
+.schedule-layout .panel-title > span { color: var(--muted); font-size: 14px; }
+.schedule-editor label { font-size: 13px; }
+.schedule-editor :is(input, select, textarea) { font-size: 14.5px; }
+.schedule-note { padding: 0; background: transparent; font-size: 13px; }
+.schedule-list { gap: 0; margin-top: 8px; }
+.schedule-card { gap: 6px; padding: 16px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; }
+.schedule-card:first-child { border-top: 0; }
+.schedule-card.disabled { background: transparent; opacity: 1; }
+.schedule-card.disabled :is(.schedule-card-head strong, p) { color: var(--muted); }
+.schedule-card-head strong { font-size: 15px; font-weight: 600; }
+.schedule-card-head span, .schedule-card small { font-size: 13px; font-weight: 400; }
+.schedule-card p { color: var(--text); font-size: 14px; }
+.schedule-status, .schedule-status.success, .schedule-status.error, .schedule-status.running { padding: 0; background: transparent; font-size: 13px !important; font-weight: 600; }
+.schedule-status.success { color: #1f7a4a; }
+.schedule-status.error { color: var(--danger); }
+.schedule-status.running { color: var(--accent); }
+.schedule-card .error.compact { font-size: 13px; }
+.schedule-actions button { min-height: 34px; padding: 0 12px; font-size: 13.5px; }
+
+/* 도구 */
+.segmented { padding: 3px; border: 0; border-radius: 8px; background: var(--surface-muted); }
+.segmented button { min-height: 32px; border-radius: 6px; font-size: 14px; font-weight: 500; }
+.segmented button.active { color: var(--text); font-weight: 700; box-shadow: 0 0 0 1px var(--border); }
+.tools-grid { border: 1px solid var(--side-line); border-radius: 12px; box-shadow: none; }
+.tool-list { gap: 0; padding: 10px; background: var(--side); }
+.tool-row { min-height: 0; margin: 1px 0; padding: 9px 10px; border: 0; border-radius: 8px; background: transparent; }
+.tool-row:hover, .tool-row.active:hover { border: 0; background: #e0e4ec; box-shadow: none; }
+.tool-row.active, .tool-row.active:hover { border: 0; background: #fff; box-shadow: inset 3px 0 var(--accent), 0 1px 3px rgba(27, 30, 36, .12); }
+.tool-row .provider { display: none; }
+.tool-row strong { font-size: 14.5px; font-weight: 500; }
+.tool-row small { font-size: 13px; font-weight: 400; }
+.tool-status, .tool-status:is(.active, .disabled, .needs_auth, .error, .incompatible, .not_installed) { padding: 0; background: transparent; color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 600; }
+.tool-status:is(.active, .error).active { color: #1f7a4a; }
+/* 목록에서는 정상인 항목의 '활성'을 빼고 손볼 것만 보여준다. */
+.tool-row .tool-status.active { display: none; }
+.tool-status:is(.active, .needs_auth).needs_auth { color: var(--need); }
+.tool-status:is(.active, .error, .incompatible).error, .tool-status:is(.active, .error, .incompatible).incompatible { color: var(--danger); }
+.tool-detail { padding: 22px 24px; }
+.tool-detail-head h3 { margin: 0; font-size: 18px; }
+.tool-detail-list { padding: 0; border: 0; border-radius: 0; background: transparent; }
+.tool-detail-list :is(dt, dd) { font-size: 14px; }
+.tool-detail-list :is(code, .provider) { padding: 0; background: transparent; font-size: 13.5px; letter-spacing: 0; }
+.tool-detail-list .provider { color: var(--text); font-family: inherit; text-transform: capitalize; }
+.mcp-editor { padding: 16px 0 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
+.mcp-editor label { font-size: 13px; }
+
+/* 컴퓨터 */
+.federation-head { align-items: flex-start; }
+.federation-cards-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+.federation-computer-card, .federation-computer-card.current { padding: 22px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.federation-card-title-row { justify-content: flex-start; gap: 10px; }
+.federation-card-title-row h3 { font-size: 17px; }
+.federation-node-url { font-size: 13px; }
+.settings-status, .settings-status.ready, .remote-host-badge { padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+.settings-status.ready { color: #1f7a4a; }
+.remote-host-badge { color: var(--accent); }
+.federation-card-actions button { min-height: 36px; font-size: 14px; }
+.federation-card-section { border: 0; }
+.federation-card-section > strong { color: var(--text); font-size: 14px; }
+.federation-computer-card .global-error { margin: 0; font-size: 14px; }
+.federation-computer-card .approval :is(b, button) { font-size: 13px; }
+.federation-computer-card .approval button { min-height: 34px; padding: 4px 12px; }
+.federation-project-chip { min-height: 36px; border-color: var(--border); background: #fff; }
+.federation-project-chip b { font-size: 14px; font-weight: 500; }
+.federation-project-chip small, .federation-usage :is(b, span) { font-size: 13px; }
+
+/* 설정: 전용 스타일 파일이 나중에 읽히므로 화면 이름까지 묶어 우선한다. */
+.settings-page .settings-layout { grid-template-columns: minmax(270px, 320px) minmax(0, 1fr); gap: 36px; }
+.settings-page .settings-menu { gap: 14px; padding: 12px 10px; border-radius: 12px; background: var(--side); }
+.settings-page .settings-menu-group h3 { margin: 0; padding: 4px 8px; font-size: 13px; font-weight: 500; letter-spacing: 0; }
+.settings-page .settings-menu-group ul { gap: 1px; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.settings-page .settings-menu-item { min-height: 50px; grid-template-columns: 20px minmax(0, 1fr) auto 16px; padding: 7px 8px; border-radius: 8px; }
+.settings-page .settings-menu .settings-menu-item:hover:not(:disabled) { background: #e0e4ec; }
+.settings-page .settings-menu .settings-menu-item[aria-current="true"], .settings-page .settings-menu .settings-menu-item[aria-current="true"]:hover { background: #fff; box-shadow: inset 3px 0 var(--accent), 0 1px 3px rgba(27, 30, 36, .12); }
+.settings-page .settings-menu-icon, .settings-page .settings-menu-item[aria-current="true"] .settings-menu-icon { width: 20px; height: 20px; background: transparent; color: var(--muted); }
+.settings-page .settings-menu-item[aria-current="true"] .settings-menu-icon { color: var(--accent); }
+.settings-page .settings-menu-text b { font-size: 14.5px; font-weight: 500; }
+.settings-page .settings-menu-text small { font-size: 13px; font-weight: 400; }
+.settings-page .settings-detail > .card { padding: 0; border: 0; border-radius: 0; box-shadow: none; }
+.settings-page .settings-detail .card-top { margin-bottom: 12px; color: var(--text); font-family: inherit; font-size: 18px; letter-spacing: 0; text-transform: none; }
+.settings-page .settings-detail :is(p, small, label, .muted, li, summary strong, td, th) { font-size: 13.5px; }
+.settings-page .settings-detail strong { font-size: 14px; }
+.settings-page .session-security-list { max-height: 420px; gap: 0; }
+.settings-page .session-security-card > button { margin-bottom: 16px; }
+.settings-page .session-security-row { padding: 12px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; }
+.settings-page .session-security-row i { padding: 0; background: transparent; color: #1f7a4a; font-size: 13px; font-weight: 600; }
+
+@media (min-width: 901px) {
+  .tool-list { max-height: none; }
+}
+@media (max-width: 900px) {
+  .schedule-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}
+@media (max-width: 700px) {
+  .main { background: #fff; }
+  .main > :is(.panel, .tools-shell, .settings-page, .federation-page), .schedule-layout > .panel { padding: 4px 4px 20px; }
+  .file-list-head { display: none; }
+  .file-row { grid-template-columns: minmax(0, 1fr) auto; min-height: 62px; padding: 6px 0 9px; }
+  .file-row-size, .file-row-modified { padding-left: 49px; font-size: 13px; }
+  .file-row-modified { margin-left: 74px; }
+  .file-folder .file-row-size { display: none; }
+  .file-folder .file-row-modified { margin-left: 0; }
+  .file-preview { border: 0; border-radius: 0; }
+  .git-page .section-head { flex-wrap: wrap; }
+  .git-refresh-controls { width: 100%; justify-content: space-between; }
+  .git-sidebar-toggle, .github-list-toggle { min-height: 44px; border: 0; border-bottom: 1px solid var(--side-line); border-radius: 0; background: var(--side); font-family: inherit; font-size: 14px; }
+  .diff-body, .diff-file-path { font-size: 12.5px; }
+  :is(.file-actions, .file-preview .git-box-head) :is(button, a) { width: 40px; height: 40px; }
+  .git-layout, .github-split { grid-template-columns: minmax(0, 1fr); }
+  .git-box, .workspace-picker { padding: 14px; }
+  .github-detail { padding: 16px 14px; }
+  .tools-grid { border-radius: 12px; }
+  .main > .settings-page { padding-bottom: 28px; }
+  .settings-page .settings-menu { padding: 0; background: transparent; }
+  .settings-page .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  .settings-page .settings-menu-item { min-height: 58px; padding: 8px 4px; }
+  .settings-page .settings-menu-group h3 { padding: 4px; }
+  .settings-menu-group li + li { border-top: 1px solid var(--border); }
+}

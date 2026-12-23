@@ -886,7 +886,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     onComment: startLineComment,
   } : undefined;
 
-  return <section className="panel git-page"><div className="section-head"><div><span className="eyebrow">버전 관리</span><h2>GitHub</h2></div>{tab !== "repositories" && <div className="git-refresh-controls">{git.cachedAt && <span className="git-cached-at">{shortDate(git.cachedAt)} 기준 · 1분마다 자동 갱신</span>}<button onClick={() => void refreshCurrent()} disabled={!project || refreshing}>{refreshing ? "갱신 중..." : "새로고침"}</button></div>}</div>
+  return <section className="panel git-page"><div className="section-head"><div><h2>GitHub</h2></div>{tab !== "repositories" && <div className="git-refresh-controls">{git.cachedAt && <span className="git-cached-at">{shortDate(git.cachedAt)} 기준 · 1분마다 자동 갱신</span>}<button onClick={() => void refreshCurrent()} disabled={!project || refreshing}>{refreshing ? "갱신 중..." : "새로고침"}</button></div>}</div>
     <div className="git-tabs"><button className={tab === "diff" ? "active" : ""} disabled={!project} onClick={() => setTab("diff")}>로컬</button><button className={tab === "github" ? "active" : ""} disabled={!project} onClick={() => { setTab("github"); void loadGithub(); }}>깃허브</button><button className={tab === "repositories" ? "active" : ""} onClick={() => setTab("repositories")}>저장소</button></div>
     {tab === "repositories" && <div className="github-repositories-tab"><GithubRepositoryList onProject={onOpenProject} /></div>}
     {/* GitHub 탭은 변경 내역을 확인하는 화면이라 실제 브랜치를 바꾸지 않는다. 전환 UI는 채팅 화면에만

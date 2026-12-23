@@ -1716,7 +1716,7 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   await expect(page.getByText("guide.md", { exact: true })).toBeVisible();
   expect(fileRequests).toContain("");
   expect(fileRequests).toContain("docs");
-  await page.getByRole("button", { name: "root", exact: true }).click();
+  await page.getByRole("button", { name: "맨 위 폴더", exact: true }).click();
   await expect(page.locator(".file-preview")).toHaveCount(0);
   await expect(page.locator(".file-row")).toHaveCount(rootEntries.length);
   await page.goBack();
@@ -2170,7 +2170,7 @@ test("지침 편집기와 도구 상세를 데스크톱·모바일에서 렌더�
 
   await page.goto("/");
   await page.getByRole("button", { name: "지침", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "AGENTS.md · CLAUDE.md" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "지침", exact: true })).toBeVisible();
   await expect(page.locator(".code-editor")).toContainText("변경 전 화면을 직접 확인합니다.");
   await page.screenshot({ path: "artifacts/ui-instructions.png", fullPage: true });
 

@@ -108,8 +108,7 @@ export function ConnectedComputersView({
   return <section className="content-grid federation-page">
     <div className="federation-head">
       <div className="federation-head-title">
-        <span className="eyebrow">연결된 WAM</span>
-        <h2>컴퓨터 관리</h2>
+        <h2>컴퓨터</h2>
         <p className="muted">연결된 컴퓨터나 프로젝트를 고르면 기존 채팅·파일·GitHub·지침·도구·대시보드 화면 그대로 관리합니다.</p>
       </div>
       <div className="federation-toolbar">

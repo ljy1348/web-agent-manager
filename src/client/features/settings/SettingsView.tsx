@@ -686,7 +686,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
   useLayoutEffect(() => { if (narrow) pageRef.current?.scrollIntoView({ block: "start" }); }, [narrow, selectedId]);
 
   return <section className="content-grid settings-page" ref={pageRef}>
-    {!detailOpenOnMobile && <div className="section-head"><div><span className="eyebrow">환경과 연결</span><h2>설정</h2><p>알림 채널, 계정 인증과 운영 정책을 한곳에서 관리합니다.</p></div></div>}
+    {!detailOpenOnMobile && <div className="section-head"><div><h2>설정</h2><p>알림 채널, 계정 인증과 운영 정책을 한곳에서 관리합니다.</p></div></div>}
     <div className="settings-layout">
       {/* <nav>이면 헤더 탭용 전역 `nav button` 스타일(hover 흰 글자 등)이 새므로 역할만 부여한다. */}
       {!detailOpenOnMobile && <div className="settings-menu" role="navigation" aria-label="설정 항목">

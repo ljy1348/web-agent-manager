@@ -207,7 +207,7 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
   useEffect(() => { setSelectedId(""); setCreatingMcp(false); }, [provider, kind, query, project?.id]);
 
   return <section className="tools-shell">
-    <div className="section-head"><div><span className="eyebrow">Provider tools</span><h2>Commands · Skills · Marketplace · MCP</h2></div><div className="action-row">{kind === "mcp" && <button type="button" className="primary" onClick={() => setCreatingMcp(true)}>새 MCP</button>}<button type="button" disabled={loading} onClick={() => void load()}>{loading && <LoaderCircle className="spin" size={14} aria-hidden="true" />}{loading ? "불러오는 중" : "새로고침"}</button></div></div>
+    <div className="section-head"><div><h2>도구</h2></div><div className="action-row">{kind === "mcp" && <button type="button" className="primary" onClick={() => setCreatingMcp(true)}>새 MCP</button>}<button type="button" disabled={loading} onClick={() => void load()}>{loading && <LoaderCircle className="spin" size={14} aria-hidden="true" />}{loading ? "불러오는 중" : "새로고침"}</button></div></div>
     <div className="tools-toolbar">
       <div className="segmented">{PROVIDERS.map((item) => <button key={item.id} type="button" className={provider === item.id ? "active" : ""} onClick={() => setProvider(item.id)}>{item.label}</button>)}</div>
       <div className="segmented">{KINDS.map((item) => <button key={item.id} type="button" className={kind === item.id ? "active" : ""} onClick={() => setKind(item.id)}>{item.label}</button>)}</div>
@@ -228,7 +228,7 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
       </aside>
       <section className="tool-detail">
         {creatingMcp || selected ? <>
-          <div className="tool-detail-head"><div><span className="eyebrow">{creatingMcp ? "mcp" : selected.kind}</span><h3>{creatingMcp ? `새 ${provider} MCP` : selected.label}</h3></div>{!creatingMcp && selected && <span className={`tool-status ${selected.status}`}>{STATUS_LABELS[selected.status] || selected.status}</span>}</div>
+          <div className="tool-detail-head"><div><h3>{creatingMcp ? `새 ${provider} MCP` : selected.label}</h3></div>{!creatingMcp && selected && <span className={`tool-status ${selected.status}`}>{STATUS_LABELS[selected.status] || selected.status}</span>}</div>
           {!creatingMcp && selected && <p>{selected.description}</p>}
           {!creatingMcp && selected && detailRows(selected)}
           {kind === "mcp" && !selectedMcpReadOnly && <McpEditor provider={provider} project={project} selected={creatingMcp ? null : selected} creating={creatingMcp} reload={load} cancelCreate={() => setCreatingMcp(false)} />}

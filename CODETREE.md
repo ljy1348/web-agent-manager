@@ -352,6 +352,7 @@
 | `tests/cli-queue.test.ts`, `tests/e2e/prompt-queue.spec.ts` | 대기열 구분 테스트 | Claude 기록 재생·Codex 화면 판독, 두 묶음 표시, 확인창 거절, 접은 상태 기억(#133) |
 | `tests/e2e/history-scroll-position.spec.ts` | 스크롤 위치 테스트 | 이전 메시지를 불러오거나 답변이 들어올 때 읽던 메시지가 움직인 픽셀을 재고, 터미널·대시보드를 거쳐 돌아온 자리를 확인한다(#132·#136) |
 | `tests/e2e/chat-workbench.spec.ts` | 채팅 화면 디자인 테스트 | 1440·1920·1024·390px에서 상세 정보 칸, 도구 요약 줄, `⋯` 메뉴, 넘침을 확인(#130) |
+| `tests/e2e/workbench-screens.spec.ts` | 나머지 화면 디자인 테스트 | 파일·GitHub·예약·지침·도구·컴퓨터·설정을 390·1440px에서 열어 작은 글자와 넘침을 확인(#130) |
 | `tests/e2e/dashboard.spec.ts` | 대시보드 디자인 테스트 | 390·820·1440·1920px에서 넘침과 작은 글자, 기다리는 요청에 답하기, 다시 조회, 채팅 열기, 휴대폰 목록 위쪽 메뉴를 확인(#130) |
 | `tests/file-reference.test.ts`, `tests/e2e/file-reference.spec.ts` | 답변의 파일 표기 테스트 | 하위 폴더·이름·줄 범위·중복 이름 찾기, 프로젝트 밖 차단, MFA 숨김 폴더 범위, 임시 폴더 소유 확인, 휴대폰 화면에서 열기(#131) |
 | `tests/file-links.test.ts` | 프로젝트 파일 링크 테스트 | 절대·상대 경로와 줄 번호 변환, Markdown 기준 디렉터리 해석, 외부 URL·프로젝트 밖 경로 거부, 인코딩된 채팅 작업공간 콘텐츠·다운로드 URL 검증 |
