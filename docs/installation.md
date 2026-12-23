@@ -37,7 +37,7 @@ Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, �
 
 ## Electron 데스크톱
 
-macOS 앱은 Windows 앱처럼 Node를 포함해 더블클릭으로 켜지고, 첫 실행에서 "이 PC에서 WAM 실행"과 "다른 WAM에 접속"을 고른다. 이 PC에서 실행하려면 tmux(`brew install tmux`)와 사용할 터미널용 CLI가 필요하다. Homebrew에서는 `brew install --cask claude-code codex antigravity-cli`로 설치한다. 창을 닫아도 메뉴 막대에 남아 서버가 계속 돈다. 개발자 인증을 받지 않은 앱이라 macOS가 막으면 `xattr -dr com.apple.quarantine /Applications/web-agent-manager.app`을 실행한다.
+macOS 앱은 Windows 앱처럼 Node를 포함해 더블클릭으로 켜지고, 첫 실행에서 "이 PC에서 WAM 실행"과 "다른 WAM에 접속"을 고른다. 이 PC에서 실행하려면 tmux(`brew install tmux`)와 사용할 터미널용 CLI가 필요하다. Homebrew에서는 `brew install --cask claude-code codex antigravity-cli`로 설치한다. 데스크톱 앱과 이름·위치가 달라 함께 써도 된다. 이렇게 설치한 CLI는 WAM의 업데이트 버튼도 `brew upgrade --cask`를 쓴다. 창을 닫아도 메뉴 막대에 남아 서버가 계속 돈다. 개발자 인증을 받지 않은 앱이라 macOS가 막으면 `xattr -dr com.apple.quarantine /Applications/web-agent-manager.app`을 실행한다.
 
 Electron 패키지는 production 서버와 같은 웹 UI를 포함해 기능이 분기되지 않는다. 첫 실행에서 관리자 계정을 만들고, 설치된 Codex·Claude CLI가 있으면 스킬과 `web-agent-manager` MCP 연결도 자동 보정한다. Linux 패키지는 시스템 Node.js 22와 tmux가 필요하다.
 

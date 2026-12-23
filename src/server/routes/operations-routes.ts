@@ -17,6 +17,7 @@ import { ProviderCapabilityRegistry } from "../services/provider-capabilities";
 import type { CodexStructuredShadowService } from "../services/codex-structured-shadow";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
+import { resolveCliUpdate } from "../services/homebrew-update";
 
 const runFile = promisify(execFile);
 
@@ -34,6 +35,7 @@ async function version(command: string, args: string[]): Promise<string | null> 
 // 어댑터가 선언한 고정 명령만 직접 실행한다. 셸을 거치지 않아 공급자·요청값이 임의 명령으로
 // 해석되지 않으며, 설치 파일 다운로드 시간을 고려해 버전 조회보다 긴 제한을 둔다.
 async function updateCli(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+  ({ command, args, env } = resolveCliUpdate({ command, args, env }));
   const resolved = resolveExecutableCommand(command, args, findExecutable);
   await runFile(resolved.command, resolved.args, { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
