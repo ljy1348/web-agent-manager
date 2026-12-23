@@ -1999,6 +1999,8 @@ function migrateAgentAccounts(database: AppDatabase): void {
       database.exec("DROP TABLE usage_status_legacy");
     })();
   }
+  // 여러 컴퓨터의 사용량이 같은 계정인지 비교할 해시(#121).
+  if (!usageColumns.some((column) => column.name === "account_key")) database.exec("ALTER TABLE usage_status ADD COLUMN account_key TEXT");
   database.prepare("INSERT OR IGNORE INTO usage_monitor_settings(id, scope) VALUES (1, 'default')").run();
   database.exec(`
     CREATE TABLE IF NOT EXISTS chat_prompt_queue (

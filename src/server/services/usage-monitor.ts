@@ -8,6 +8,7 @@ import type { AppDatabase } from "../core/database";
 import type { ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountRecord, Provider, UsageRecord, UsageWindow } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
+import { accountFingerprint } from "./account-fingerprint";
 import type { AgentAccountService } from "./agent-accounts";
 import { disabledProviders } from "./provider-preferences";
 import { TerminalScreen } from "./terminal-screen";
@@ -1885,8 +1886,8 @@ export class UsageMonitor {
   // 사용량 상태의 변경 필드만 upsert하고 웹에 알린다.
   private update(monitor: MonitorState, patch: Partial<UsageRecord>): void {
     this.database.prepare(`
-      INSERT INTO usage_status(provider, account_id, monitor_status, data_status, error_code, summary, used_percent, remaining_percent, reset_at, details_json, last_checked_at, last_success_at)
-      VALUES (@provider, @account_id, COALESCE(@monitor_status, 'starting'), COALESCE(@data_status, 'unavailable'), @error_code, @summary, @used_percent, @remaining_percent, @reset_at, @details_json, @last_checked_at, @last_success_at)
+      INSERT INTO usage_status(provider, account_id, monitor_status, data_status, error_code, summary, used_percent, remaining_percent, reset_at, details_json, last_checked_at, last_success_at, account_key)
+      VALUES (@provider, @account_id, COALESCE(@monitor_status, 'starting'), COALESCE(@data_status, 'unavailable'), @error_code, @summary, @used_percent, @remaining_percent, @reset_at, @details_json, @last_checked_at, @last_success_at, @account_key)
       ON CONFLICT(provider, account_id) DO UPDATE SET
         monitor_status = COALESCE(@monitor_status, monitor_status),
         data_status = COALESCE(@data_status, data_status),
@@ -1897,7 +1898,8 @@ export class UsageMonitor {
         reset_at = COALESCE(@reset_at, reset_at),
         details_json = COALESCE(@details_json, details_json),
         last_checked_at = COALESCE(@last_checked_at, last_checked_at),
-        last_success_at = COALESCE(@last_success_at, last_success_at)
+        last_success_at = COALESCE(@last_success_at, last_success_at),
+        account_key = CASE WHEN @last_success_at IS NULL THEN account_key ELSE @account_key END
     `).run({
       provider: monitor.adapter.id,
       account_id: monitor.account.id,
@@ -1912,6 +1914,8 @@ export class UsageMonitor {
       details_json: patch.details_json ?? null,
       last_checked_at: patch.last_checked_at ?? null,
       last_success_at: patch.last_success_at ?? null,
+      // 조회에 성공한 숫자와 그때의 계정을 함께 저장해, 계정을 바꾼 직후에도 서로 어긋나지 않게 한다.
+      account_key: patch.last_success_at ? accountFingerprint(monitor.adapter.id, this.accounts.environment(monitor.account)) : null,
     });
     this.realtime.broadcast("usage_updated", { provider: monitor.adapter.id, accountId: monitor.account.id });
   }

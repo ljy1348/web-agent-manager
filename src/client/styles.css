@@ -2507,3 +2507,4 @@ input, select, textarea { border-radius: 10px !important; }
 .app-update-card .slack-settings-actions { margin-top: 12px; }
 .app-update-card .slack-settings-actions button { display: inline-flex; align-items: center; gap: 6px; }
 .usage-account-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.connected-usage-failed { grid-column: 1 / -1; margin: 0; font-size: 12px; }

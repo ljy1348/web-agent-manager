@@ -98,6 +98,8 @@ export interface UsageRecord {
   account_id: number;
   // 같은 공급자의 카드가 여럿일 때 구분할 계정 이름. 목록을 읽을 때만 채운다(#119).
   account_label?: string | null;
+  // 다른 컴퓨터의 사용량과 같은 계정인지 비교할 해시. 알 수 없으면 null이다(#121).
+  account_key?: string | null;
   monitor_status: "starting" | "ready" | "refreshing" | "error" | "stopped";
   data_status: "fresh" | "stale" | "unavailable";
   error_code:

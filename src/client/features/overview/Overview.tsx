@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../../api";
 import { usageAccountLabel, bytes, formatUsageResetAt, usageErrorLabel, usageResetCredits, usageWindows } from "../../lib/format";
 import { compactTokenCount } from "../../lib/token-usage";
+import { ConnectedUsageCards } from "./ConnectedUsageCards";
 import type { Json } from "../../types";
 
 const TOKEN_USAGE_GROUPS = [
@@ -156,7 +157,8 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
 }
 
 // 사용량과 호스트 자원 요약을 대시보드 카드로 표시한다.
-export function Overview({ user, deploymentSecurity, providers, usage, system, runtime, refresh }: Json): React.ReactElement {
+export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, refresh }: Json): React.ReactElement {
+  const [refreshKey, setRefreshKey] = useState(0);
   // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
   // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
   async function refreshUsage(provider: string): Promise<void> {
@@ -308,7 +310,7 @@ export function Overview({ user, deploymentSecurity, providers, usage, system, r
     }
   }
   return <section className="content-grid">
-    <div className="section-head"><div><span className="eyebrow">실시간 현황</span><h2>운영 대시보드</h2></div><button onClick={() => void Promise.resolve(refresh()).catch(() => undefined)}>새로고침</button></div>
+    <div className="section-head"><div><span className="eyebrow">실시간 현황</span><h2>운영 대시보드</h2></div><button onClick={() => { setRefreshKey((current) => current + 1); void Promise.resolve(refresh()).catch(() => undefined); }}>새로고침</button></div>
     {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}</article>}
     <div className="cards">
       {usage.map((item: Json) => <article className="card usage-card" key={`${item.provider}:${item.account_id}`}>
@@ -369,6 +371,7 @@ export function Overview({ user, deploymentSecurity, providers, usage, system, r
             </div>
           : <p className="muted">아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음). <button onClick={() => closeSnapshot(item.provider)}>닫기</button></p>)}
       </article>)}
+      {connectedComputers?.length > 0 && <ConnectedUsageCards computers={connectedComputers} mainUsage={usage} providerLabel={providerLabel} windowLabel={usageWindowLabel} formatTime={formatTimestamp} refreshKey={refreshKey} />}
       <article className="card"><div className="card-top">호스트 자원</div>
         <div className="stat-pair"><span>CPU<b>{latest ? `${latest.cpuPercent.toFixed(1)}%` : "-"}</b></span><span>메모리<b>{latest ? `${((latest.memory.total - latest.memory.available) / latest.memory.total * 100).toFixed(1)}%` : "-"}</b></span></div>
         <div className="small-list">{latest?.disks?.slice(0, 3).map((disk: Json) => <span key={disk.mount}>{disk.mount} · {disk.usePercent.toFixed(0)}% · {bytes(disk.used)}</span>)}</div>
