@@ -19,6 +19,7 @@ import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
 import { tokenUsageLabel } from "../../lib/token-usage";
 import { PromptQueuePanel } from "./PromptQueuePanel";
+import { useComposerOpen } from "../../use-composer-open";
 import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
@@ -270,6 +271,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const mentionResults: Json[] = mention?.type === "file" ? fileMentionResults : mention?.type === "chat" ? chatMentionResults : [];
   const fileInput = useRef<HTMLInputElement>(null);
   const textarea = useRef<HTMLTextAreaElement>(null);
+  const composer = useComposerOpen();
+  // 쓰던 글이나 첨부가 있으면 전송 버튼이 필요하므로 줄이지 않는다(#159).
+  const composerIdle = !composer.open && !text && !attachmentPreviews.length;
   // 한글 등 IME 조합 중에 받은 Ctrl/Alt+Enter 전송을 조합 확정 직후로 미뤄두는 예약 표시(#191).
   const submitAfterComposition = useRef(false);
   // placeholder 문구 때문에 빈 입력창이 항상 여러 줄 자리를 차지하지 않도록, 안내문은 짧게 두고 대신
@@ -1399,7 +1403,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             <img src={attachmentUrl(project.id, item.path)} alt={item.name} />
             <button type="button" aria-label={`${item.name} 첨부 제거`} onClick={() => removeAttachmentPreview(item.path)}>×</button>
           </div>)}</div>}
-          <div className="composer-row">
+          <div className={`composer-row${composerIdle ? " is-idle" : ""}`} onFocus={composer.onFocus} onBlur={composer.onBlur} onClick={(event) => { if (composerIdle && !(event.target as Element).closest("button, input")) textarea.current?.focus(); }}>
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => { void uploadAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
             <div className="composer-input-wrap">
               {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
@@ -1447,7 +1451,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                 rows={1}
               />
             </div>
-            <div className="composer-actions">
+            {/* 버튼을 눌러도 입력창 포커스를 유지해 휴대폰 키보드가 닫히거나 창이 줄지 않게 한다. */}
+            <div className="composer-actions" onMouseDown={(event) => event.preventDefault()}>
               <button type="button" className="attach-button" aria-label="파일 첨부" onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
               <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim()}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>

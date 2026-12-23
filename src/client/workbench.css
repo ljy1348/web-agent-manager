@@ -176,6 +176,10 @@
 .composer { gap: 8px; padding: 4px 24px 18px; border: 0; }
 .composer-row { display: flex; flex-direction: column; gap: 6px; padding: 10px 10px 8px 14px; border: 1px solid var(--border-strong); border-radius: 12px; background: #fff; }
 .composer-row:focus-within { border-color: var(--accent); }
+/* 쓰지 않을 때는 왼쪽 첨부 버튼과 안내 글만 한 줄로 남긴다(#159). */
+.composer-row.is-idle { flex-direction: row; align-items: center; gap: 2px; padding: 3px 14px; cursor: text; }
+.composer-row.is-idle .composer-actions { order: -1; width: auto; }
+.composer-row.is-idle .send-button { display: none; }
 .composer-input-wrap { width: 100%; }
 .composer textarea { min-height: 28px; padding: 2px 0; border: 0; border-radius: 0 !important; background: transparent; font-size: 15.5px; line-height: 1.55; }
 .composer textarea:focus { background: transparent; box-shadow: none; outline: 0; }
