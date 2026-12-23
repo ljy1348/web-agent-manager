@@ -28,6 +28,21 @@ const PROVIDER_SCHEMA = {
 
 // 바깥 상태를 바꾸지 않는 조회 도구 표시. Codex는 이 표시가 없는 MCP 도구를 쓰기 가능으로 보고
 // 호출마다 승인을 묻는다(#168). 위임·스냅샷처럼 상태를 바꾸는 도구에는 붙이지 않는다.
+// 맡길 작업의 성격. 이 값으로 서버가 컴퓨터·계정·모델을 고른다(#169).
+const WORK_SCHEMA = {
+  type: "object",
+  description: "새 작업을 맡길 때 알맞은 모델과 계정을 서버가 고르게 합니다. 사용자가 공급자·모델·계정을 정했으면 그 값을 함께 넣으면 그대로 지킵니다. 고른 결과와 이유는 route로 돌아옵니다.",
+  properties: {
+    kind: { type: "string", enum: ["implement", "debug", "ui", "review", "research", "docs"], description: "코드 구현, 오류 수정, 화면 개발, 코드 검토, 조사·분석, 문서·글쓰기." },
+    difficulty: { type: "string", enum: ["easy", "medium", "hard"], description: "easy는 방법이 정해진 작은 수정, medium은 보통 기능 하나, hard는 설계나 원인 분석이 필요한 작업." },
+    load: { type: "string", enum: ["light", "heavy"], description: "빌드·전체 테스트처럼 CPU와 메모리를 많이 쓰면 heavy. 기본 light." },
+    os: { type: "string", enum: ["macos", "windows", "linux"], description: "특정 운영체제에서만 할 수 있을 때." },
+    gpu: { type: "boolean", description: "GPU가 꼭 필요할 때." },
+  },
+  required: ["kind", "difficulty"],
+  additionalProperties: false,
+} as const;
+
 const READ_ONLY_ANNOTATIONS = { readOnlyHint: true } as const;
 
 const TOOL_DEFINITIONS = [
@@ -101,7 +116,7 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
-        computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
+        computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). \"auto\"면 work에 맞는 컴퓨터를 연결된 컴퓨터까지 포함해 고릅니다. 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
         remoteProjectPath: { type: "string", description: "그 컴퓨터에 같은 저장소가 여러 개일 때 쓸 프로젝트 경로." },
         targetChatId: { type: "integer" },
         sourceChatId: { type: "integer" },
@@ -114,6 +129,8 @@ const TOOL_DEFINITIONS = [
         createNew: { type: "boolean", description: "기존 채팅 대신 새 자식 채팅을 생성합니다." },
         model: { type: "string", maxLength: 80, description: "새 자식 채팅(createNew)의 모델 ID. web_agent_manager_list_models에 있는 값만 쓸 수 있습니다." },
         effort: { type: "string", maxLength: 20, description: "새 자식 채팅의 추론 강도(model과 함께). web_agent_manager_list_models의 efforts 값." },
+        account: { type: "string", maxLength: 80, description: "새 자식 채팅을 실행할 계정 이름. web_agent_manager_list_models의 accounts 값." },
+        work: WORK_SCHEMA,
       },
       required: ["prompt"],
       additionalProperties: false,
@@ -125,7 +142,7 @@ const TOOL_DEFINITIONS = [
     inputSchema: {
       type: "object",
       properties: {
-        computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
+        computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). \"auto\"면 work에 맞는 컴퓨터를 연결된 컴퓨터까지 포함해 고릅니다. 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
         remoteProjectPath: { type: "string", description: "그 컴퓨터에 같은 저장소가 여러 개일 때 쓸 프로젝트 경로." },
         targetChatId: { type: "integer" },
         sourceChatId: { type: "integer" },
@@ -138,6 +155,8 @@ const TOOL_DEFINITIONS = [
         createNew: { type: "boolean", description: "기본값 true. false면 최근 공급자 채팅을 재사용합니다." },
         model: { type: "string", maxLength: 80, description: "새 자식 채팅(createNew)의 모델 ID. web_agent_manager_list_models에 있는 값만 쓸 수 있습니다." },
         effort: { type: "string", maxLength: 20, description: "새 자식 채팅의 추론 강도(model과 함께). web_agent_manager_list_models의 efforts 값." },
+        account: { type: "string", maxLength: 80, description: "새 자식 채팅을 실행할 계정 이름. web_agent_manager_list_models의 accounts 값." },
+        work: WORK_SCHEMA,
         timeoutSeconds: { type: "integer", minimum: 1, maximum: 900 },
       },
       required: ["prompt"],
@@ -334,7 +353,7 @@ async function callBridge(method: string, params: Record<string, unknown>): Prom
     const requestedTimeout = Number(params.timeoutSeconds);
     const waitTimeout = method === "delegation.wait" || method === "delegation.send_wait"
       ? Math.min(900, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : 300)) * 1000 + 5_000
-      : params.computer ? 165_000 : 30_000;
+      : params.computer || params.work ? 165_000 : 30_000;
     socket.setTimeout(waitTimeout);
     socket.once("connect", () => {
       socket.write(`${JSON.stringify({ id, method, params: withCallerContext(params) })}\n`);

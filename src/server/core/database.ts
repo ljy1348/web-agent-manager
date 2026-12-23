@@ -597,12 +597,21 @@ CREATE TABLE IF NOT EXISTS delegations (
   history_prompt TEXT,
   -- 다른 컴퓨터(메인)의 채팅이 맡긴 작업이면 그 부모를 알아볼 이름(#168). 부모가 이 DB에 없으므로 source_chat_id는 비어 있다.
   external_parent TEXT,
+  -- 자동으로 고른 컴퓨터·계정·모델과 이유(#169). 직접 정해 맡겼으면 비어 있다.
+  route_json TEXT,
   status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'failed')),
   error TEXT,
   baseline_message_count INTEGER NOT NULL DEFAULT 0,
   result_json TEXT,
   completed_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 맡길 작업에 맞는 컴퓨터·계정·모델을 고르는 기준과 직접 정한 모델 표(#169).
+CREATE TABLE IF NOT EXISTS work_routing_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  settings_json TEXT NOT NULL,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -620,6 +629,7 @@ CREATE TABLE IF NOT EXISTS remote_delegations (
   title TEXT,
   prompt TEXT NOT NULL,
   request_json TEXT NOT NULL,
+  route_json TEXT,
   status TEXT NOT NULL CHECK(status IN ('pending', 'sent', 'completed', 'failed')),
   error TEXT,
   result_json TEXT,
@@ -1857,6 +1867,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   if (!delegationColumns.some((column) => column.name === "external_parent")) {
     database.exec("ALTER TABLE delegations ADD COLUMN external_parent TEXT");
+  }
+  if (!delegationColumns.some((column) => column.name === "route_json")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN route_json TEXT");
   }
   if (!delegationColumns.some((column) => column.name === "history_prompt")) {
     database.exec("ALTER TABLE delegations ADD COLUMN history_prompt TEXT");

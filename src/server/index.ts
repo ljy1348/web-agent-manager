@@ -86,6 +86,9 @@ import { setChatBusy } from "./core/chat-busy";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
 import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
 import { RemoteDelegationService } from "./services/remote-delegation";
+import { WorkRouter } from "./services/work-router";
+import { ModelBenchmarkService } from "./services/model-benchmarks";
+import { createCapacityReader } from "./core/server-capacity";
 import { FederationPairingService, FederationUplinkService } from "./services/federation-pairing";
 import { ProviderSettingsService } from "./services/provider-settings";
 import { defaultCodexHome } from "./services/agent-accounts";
@@ -243,6 +246,11 @@ async function main(): Promise<void> {
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
   sessions.setCliPromptAutomation(cliPrompts);
   const idleChatReaper = new IdleChatReaper(database, (chatId) => sessions.stop(chatId, null), Date.now, (chatId) => sessions.hasLiveTerminal(chatId));
+  const workRouter = new WorkRouter({
+    database, adapters, accounts, usage, metrics, federation, homeDir: config.homeDir,
+    capacity: createCapacityReader(), benchmarks: new ModelBenchmarkService(config.dataDir),
+    isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
+  });
   const agentBridge = new AgentBridge({
     database,
     adapters,
@@ -250,6 +258,8 @@ async function main(): Promise<void> {
     sessions,
     modelOptions: (provider) => usage.cachedModelOptions(provider),
     remote: new RemoteDelegationService({ database, federation, sessions }),
+    router: workRouter,
+    accounts,
     socketPath: agentSocketPath(config.dataDir),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);
@@ -359,7 +369,7 @@ async function main(): Promise<void> {
       return row?.config_dir ?? null;
     },
   });
-  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history));
+  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
   app.use("/api", createMobileTrustRouter(database, mobileTrust));

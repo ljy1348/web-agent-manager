@@ -728,3 +728,28 @@
   .settings-page .settings-menu-group h3 { padding: 4px; }
   .settings-menu-group li + li { border-top: 1px solid var(--border); }
 }
+
+/* 작업 자동 배정(#169) */
+.work-routing-card h4 { margin: 18px 0 8px; font-size: 14px; }
+.work-routing-card select, .work-routing-card input[type="number"] { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; font-size: 14px; }
+.work-routing-options { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin: 12px 0 18px; }
+.work-routing-options label { display: grid; gap: 5px; font-size: 13px; }
+.work-routing-table section { display: grid; grid-template-columns: 104px repeat(3, minmax(0, 1fr)); gap: 12px; padding: 12px 0; border-top: 1px solid var(--border); }
+.work-routing-table h4 { margin: 10px 0 0; }
+.work-routing-cell { display: grid; gap: 5px; align-content: start; min-width: 0; }
+.work-routing-difficulty { color: var(--muted); font-size: 12px; }
+.work-routing-choice { display: grid; gap: 5px; min-width: 0; }
+.work-routing-choice small { color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.work-routing-computers { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.work-routing-computers li { display: grid; gap: 2px; }
+.work-routing-computers span { color: var(--muted); overflow-wrap: anywhere; }
+.work-routing-source { margin: 16px 0 0; font-size: 12px; }
+.subagent-work { display: grid; grid-column: 1 / -1; gap: 8px; }
+.subagent-work label { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.subagent-item-route { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+@media (max-width: 760px) {
+  .work-routing-table section { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .work-routing-table h4 { margin: 0; }
+  .work-routing-cell { grid-template-columns: 48px minmax(0, 1fr); align-items: start; }
+  .work-routing-difficulty { padding-top: 11px; font-size: 13px; }
+}

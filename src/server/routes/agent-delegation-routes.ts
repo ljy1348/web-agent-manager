@@ -7,6 +7,7 @@ import { listProjectDiscussions } from "../services/agent-discussion";
 import { listRemoteDelegations } from "../services/remote-delegation";
 import type { HistorySynchronizer } from "../services/history-sync";
 import type { NativeSubagentService } from "../services/native-subagents";
+import type { WorkRouter } from "../services/work-router";
 import type { ChatRecord } from "../../shared/types";
 
 // 프로젝트의 최근 위임 목록. 토론이 만든 위임에는 discussion_id를 붙여 화면이 맡긴 작업과 구분하게 한다.
@@ -14,7 +15,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
   return database.prepare(`
     SELECT d.id, d.parent_delegation_id, d.depth, d.source_chat_id, d.target_chat_id,
            d.prompt, CASE WHEN d.completed_at IS NOT NULL THEN 'completed' ELSE d.status END AS status,
-           d.error, d.completed_at, d.created_at, d.updated_at,
+           d.error, d.route_json, d.completed_at, d.created_at, d.updated_at,
            (SELECT q.question FROM delegation_questions q WHERE q.delegation_id = d.id AND q.status = 'open' LIMIT 1) AS open_question,
            CASE WHEN d.idempotency_key LIKE 'discussion:%'
              THEN (SELECT x.id FROM discussions x WHERE x.id = substr(d.idempotency_key, 12, 36)) END AS discussion_id,
@@ -33,9 +34,10 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal">>,
+  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
+  workRouter?: Pick<WorkRouter, "preview" | "save">,
 ): Router {
   const router = Router();
 
@@ -179,6 +181,21 @@ export function createAgentDelegationRouter(
   router.get("/agent-delegations/models", requireAdmin, (request, response, next) => {
     bridge.execute({ method: "models.list", params: typeof request.query.provider === "string" ? { provider: request.query.provider } : {} }).then((result) => response.json(result)).catch(next);
   });
+  // 메인이 맡길 곳을 고를 때 이 컴퓨터의 사양·한도·프로젝트를 확인한다(#169).
+  router.post("/agent-delegations/capacity", requireAdmin, requireMain, (request, response, next) => {
+    bridge.capacity!(request.body?.project).then((result) => response.json(result)).catch(next);
+  });
+  if (workRouter) {
+    // 자동 선택 기준과, 작업 종류·난이도마다 지금 뽑힐 모델(#169).
+    router.get("/admin/work-routing", requireAdmin, (_request, response, next) => { workRouter.preview().then((result) => response.json(result)).catch(next); });
+    router.put("/admin/work-routing", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+      try {
+        const settings = workRouter.save(request.body);
+        writeAudit(database, request.authUser!.id, "work_routing.settings.update", "work_routing_settings", "1", { preference: settings.preference, reservePercent: settings.reservePercent, rules: Object.keys(settings.rules).length });
+        workRouter.preview().then((result) => response.json(result)).catch(next);
+      } catch (error) { next(error); }
+    });
+  }
   router.post("/agent-delegations/external", requireAdmin, requireMain, (request: AuthenticatedRequest, response, next) => {
     bridge.receiveExternal!(request.body ?? {}).then((result) => {
       const delegation = (result as { delegation: { id: string; target_chat_id: number } }).delegation;
@@ -209,6 +226,7 @@ export function createAgentDelegationRouter(
           idempotencyKey: request.body?.idempotencyKey,
           createNew: request.body?.createNew === true,
           ...(typeof request.body?.computer === "string" && request.body.computer ? { computer: request.body.computer } : {}),
+          ...(request.body?.work ? { work: request.body.work } : {}),
         },
       });
       const delegation = (result as { delegation?: { id?: string; target_chat_id?: number } })?.delegation;

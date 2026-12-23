@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon } from "lucide-react";
+import { Bell, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
+import { WorkRoutingCard } from "./WorkRoutingCard";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
 import { AppUpdateCard } from "../../components/AppUpdate";
 import { ServerLogCard } from "./ServerLogCard";
@@ -661,6 +662,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "ntfy", group: "알림", title: "ntfy 알림", description: "ntfy 토픽 푸시", icon: Radio, status: { label: ntfy?.enabled ? "연결됨" : "미설정", ready: !!ntfy?.enabled }, render: () => <NtfySettingsCard connected={!!ntfy?.enabled} /> },
       { id: "webhook", group: "알림", title: "Webhook", description: "서명된 외부 webhook 전송", icon: Webhook, render: () => <WebhookSettingsCard /> },
       { id: "providers", group: "운영", title: "공급자 사용", description: "안 쓰는 공급자 끄기(인증 안내·사용량 조회 중지)", icon: Power, render: () => <ProviderUsageSettingsCard onChanged={onProvidersChanged} /> },
+      { id: "work-routing", group: "운영", title: "작업 자동 배정", description: "작업 종류·난이도별 모델, 계정·컴퓨터 고르는 기준", icon: Route, render: () => <WorkRoutingCard /> },
       { id: "idle", group: "운영", title: "유휴 채팅 자동 종료", description: "오래 쉬는 채팅의 터미널 정리", icon: Timer, render: () => <IdleChatSettingsCard /> },
       { id: "cli-prompts", group: "운영", title: "권한 요청 및 시작 화면", description: "자동 승인·업데이트·폴더 신뢰", icon: FastForward, render: () => <CliPromptSettingsCard /> },
       { id: "app-update", group: "운영", title: "앱 업데이트", description: "새 버전 확인·설치, 패치 자동 업데이트", icon: CircleArrowUp, status: updateAvailable ? { label: "새 버전", ready: true } : undefined, render: () => <AppUpdateCard /> },

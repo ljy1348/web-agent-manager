@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "./federation";
 import type { SessionManager } from "./session-manager";
+import type { WorkRouteResult } from "./work-router";
 
 const run = promisify(execFile);
 // 새 채팅의 CLI가 뜰 때까지 기다리므로 넉넉히 둔다. 시간이 지나도 같은 요청 키로 다시 보내 중복 없이 확인한다.
@@ -53,6 +54,11 @@ async function gitRemote(directory: string): Promise<string | null> {
   } catch { return null; }
 }
 
+// 다른 컴퓨터에서 같은 프로젝트를 찾을 때 쓸 정보를 만든다.
+export async function projectHint(project: { name: string; path: string }, remoteProjectPath: unknown): Promise<ProjectHint> {
+  return { name: project.name, remoteUrl: await gitRemote(project.path), ...(typeof remoteProjectPath === "string" && remoteProjectPath ? { path: remoteProjectPath } : {}) };
+}
+
 // 메인의 프로젝트와 같은 프로젝트를 이 컴퓨터에서 찾는다. 엉뚱한 폴더에서 작업하지 않도록 확실할 때만 고른다(#168).
 export async function resolveMatchingProject(database: AppDatabase, hint: unknown): Promise<number> {
   const { name, remoteUrl, path } = (hint ?? {}) as ProjectHint;
@@ -80,7 +86,7 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
 export function listRemoteDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
     SELECT r.id, r.source_chat_id, r.node_id, r.node_name, r.remote_chat_id, r.provider, r.title, r.prompt, r.status, r.error,
-           r.question AS open_question, r.offline_since, r.created_at, r.updated_at, r.completed_at
+           r.question AS open_question, r.route_json, r.offline_since, r.created_at, r.updated_at, r.completed_at
     FROM remote_delegations r WHERE r.project_id = ? ORDER BY r.updated_at DESC LIMIT 50
   `).all(projectId);
 }
@@ -112,7 +118,7 @@ export class RemoteDelegationService {
   }
 
   // 이름이나 번호로 연결된 컴퓨터를 찾는다.
-  private findComputer(value: unknown): { id: string; name: string } {
+  findComputer(value: unknown): { id: string; name: string } {
     const wanted = String(value).trim();
     const nodes = this.dependencies.federation.list();
     const node = nodes.find((item) => item.id === wanted) ?? nodes.find((item) => item.name.toLowerCase() === wanted.toLowerCase());
@@ -124,7 +130,7 @@ export class RemoteDelegationService {
     return Boolean(this.row(delegationId));
   }
 
-  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null }): Promise<unknown> {
+  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult }): Promise<unknown> {
     const { database } = this.dependencies;
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
@@ -136,18 +142,15 @@ export class RemoteDelegationService {
     const id = crypto.randomUUID();
     const targetChatId = Number(params.targetChatId) || null;
     const previous = targetChatId ? database.prepare("SELECT project_id FROM remote_delegations WHERE node_id = ? AND remote_chat_id = ? LIMIT 1").get(node.id, targetChatId) as { project_id: number | null } | undefined : undefined;
-    const project = context.project && {
-      name: context.project.name, remoteUrl: await gitRemote(context.project.path),
-      ...(typeof params.remoteProjectPath === "string" && params.remoteProjectPath ? { path: params.remoteProjectPath } : {}),
-    };
+    const project = context.project && await projectHint(context.project, params.remoteProjectPath);
     const request = {
-      idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort,
+      idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
     const at = this.timestamp();
-    database.prepare(`INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, status, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
-      .run(id, key, context.sourceChatId, context.project?.id ?? previous?.project_id ?? null, node.id, node.name, typeof params.provider === "string" ? params.provider : null, prompt, JSON.stringify(request), at, at);
+    database.prepare(`INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, route_json, status, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
+      .run(id, key, context.sourceChatId, context.project?.id ?? previous?.project_id ?? null, node.id, node.name, typeof params.provider === "string" ? params.provider : null, prompt, JSON.stringify(request), context.route ? JSON.stringify(context.route) : null, at, at);
     writeAudit(database, null, "agent.delegate_remote", "federation_node", node.id, { delegationId: id, sourceChatId: context.sourceChatId });
     await this.refresh(id);
     const row = this.row(id)!;

@@ -1,3 +1,4 @@
+import { DIFFICULTIES, WORK_KINDS, type Difficulty, type RoutingChoice, type WorkKind } from "../../shared/work-routing";
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Bot, ChevronDown, ChevronRight, ExternalLink, Eye, Layers, LoaderCircle, MessageSquare, Pause, Play, Plus, RefreshCw, Send, Square, X } from "lucide-react";
 import { api } from "../api";
@@ -169,6 +170,14 @@ export function remoteDelegationActivity(item: Json): { label: string; className
   return { label: item.status === "pending" ? "시작 중" : "작업 중", className: "working" };
 }
 
+// 자동으로 고른 모델·계정과 이유를 한 줄로 만든다(#169).
+export function routeSummary(routeJson: string): string {
+  try {
+    const route = JSON.parse(routeJson) as RoutingChoice;
+    return `자동 선택: ${route.modelLabel} · ${route.accountLabel} 계정 — ${route.reasons.join(", ")}`;
+  } catch { return ""; }
+}
+
 export function SubagentManager({
   project,
   selectedChat,
@@ -192,6 +201,10 @@ export function SubagentManager({
   const [remoteDelegations, setRemoteDelegations] = useState<Json[]>([]);
   const [computers, setComputers] = useState<Array<{ id: string; name: string; online: boolean }>>([]);
   const [computer, setComputer] = useState("");
+  // 작업 종류를 고르면 모델과 계정을 서버가 정한다(#169).
+  const [workKind, setWorkKind] = useState<WorkKind | "">("");
+  const [difficulty, setDifficulty] = useState<Difficulty>("medium");
+  const [heavy, setHeavy] = useState(false);
   const [nativeSubagents, setNativeSubagents] = useState<NativeSubagentSummary[]>([]);
   const [swarm, setSwarm] = useState<SwarmSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -272,7 +285,7 @@ export function SubagentManager({
         body: JSON.stringify({
           sourceChatId: selectedChat.id,
           projectId: project.id,
-          provider,
+          ...(workKind ? { work: { kind: workKind, difficulty, load: heavy ? "heavy" : "light" } } : { provider }),
           prompt: task,
           createNew: true,
           ...(computer ? { computer } : {}),
@@ -446,6 +459,7 @@ export function SubagentManager({
         {item.target_model && <span className="subagent-tag mono">{item.target_model}</span>}
         <span>최근 업데이트</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
       </div>
+      {item.route_json && <p className="subagent-item-route">{routeSummary(item.route_json)}</p>}
       {item.error && <div className="subagent-item-error">{item.error}</div>}
       {(nestedNative.length > 0 || nestedSwarm) && <div className="subagent-nested">
         <div className="subagent-nested-head">
@@ -506,6 +520,7 @@ export function SubagentManager({
         {showProjectWide && item.source_chat_id != null && <span className="subagent-tag">부모 #{item.source_chat_id}</span>}
         <span>최근 업데이트</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
       </div>
+      {item.route_json && <p className="subagent-item-route">{routeSummary(item.route_json)}</p>}
       {item.error && <div className="subagent-item-error">{item.error}</div>}
       {canOpen && <div className="subagent-item-actions"><a href={`/?node=${encodeURIComponent(item.node_id)}&chat=${item.remote_chat_id}`}><ExternalLink size={14} aria-hidden="true" />채팅 열기</a></div>}
     </article>;
@@ -690,13 +705,25 @@ export function SubagentManager({
           <div className="subagent-create-head">
             <div><strong>교차 공급자 작업 위임 (WAM)</strong><span>부모 채팅 #{selectedChat.id} · {selectedChat.title}</span></div>
           </div>
-          <label className="subagent-create-label">실행 에이전트</label>
-          <div className="subagent-provider" role="group" aria-label="서브 에이전트 공급자">
+          <label className="subagent-create-label">모델 고르기
+            <select value={workKind} onChange={(event) => { setWorkKind(event.target.value as WorkKind | ""); if (!event.target.value && computer === "auto") setComputer(""); }}>
+              <option value="">직접 선택</option>
+              <optgroup label="작업에 맞춰 자동 선택">{WORK_KINDS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>
+            </select>
+          </label>
+          {workKind && <div className="subagent-work">
+            <div className="subagent-provider" role="group" aria-label="난이도">
+              {DIFFICULTIES.map((item) => <button key={item.id} type="button" aria-pressed={difficulty === item.id} onClick={() => setDifficulty(item.id)}>{item.label}</button>)}
+            </div>
+            <label><input type="checkbox" checked={heavy} onChange={(event) => setHeavy(event.target.checked)} />빌드·전체 테스트처럼 무거운 작업</label>
+          </div>}
+          {!workKind && <div className="subagent-provider" role="group" aria-label="서브 에이전트 공급자">
             {availableProviders.map((item) => <button key={item.id} type="button" aria-pressed={provider === item.id} onClick={() => setProvider(item.id)}>{item.label}</button>)}
-          </div>
+          </div>}
           {computers.length > 0 && <label className="subagent-create-label">실행할 컴퓨터
             <select value={computer} onChange={(event) => setComputer(event.target.value)}>
               <option value="">이 컴퓨터</option>
+              {workKind && <option value="auto">자동 (알맞은 컴퓨터)</option>}
               {computers.map((item) => <option key={item.id} value={item.id} disabled={!item.online}>{item.name}{item.online ? "" : " · 연결 안 됨"}</option>)}
             </select>
           </label>}

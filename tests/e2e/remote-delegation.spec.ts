@@ -5,7 +5,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
   test(`다른 컴퓨터에 작업 맡기기 (${name})`, async ({ page }) => {
     const base = { source_chat_id: 146, node_id: "node-1", node_name: "맥미니", error: null, open_question: null, offline_since: null, created_at: "2026-12-23T12:00:00.000Z", updated_at: "2026-12-23T12:10:00.000Z" };
     const remoteDelegations: Array<Record<string, unknown>> = [
-      { ...base, id: "r1", remote_chat_id: 12, provider: "codex", title: "iOS 빌드 오류 고치기", prompt: "Xcode에서만 나는 빌드 오류를 재현하고 고쳐 주세요. 기준 브랜치는 main입니다.", status: "sent" },
+      { ...base, id: "r1", remote_chat_id: 12, provider: "codex", title: "iOS 빌드 오류 고치기", prompt: "Xcode에서만 나는 빌드 오류를 재현하고 고쳐 주세요. 기준 브랜치는 main입니다.", status: "sent", route_json: JSON.stringify({ modelLabel: "GPT-6.3-Astra", accountLabel: "회사", reasons: ["지금 여유가 큰 컴퓨터", "오류 수정·어려움 벤치마크로 고름", "한도 62% 남음, 9시간 뒤 초기화"] }) },
       { ...base, id: "r2", remote_chat_id: 13, provider: "claude", title: "결제 화면 문구 정리", prompt: "결제 화면 문구를 정리해 주세요.", status: "sent", open_question: "영어 문구도 함께 바꿀까요, 한국어만 바꿀까요?" },
       { ...base, id: "r3", remote_chat_id: 4, node_name: "회사 데스크탑", provider: "grok", title: "로그 분석", prompt: "지난주 오류 로그를 분석해 주세요.", status: "sent", offline_since: "2026-12-23T12:09:00.000Z" },
       { ...base, id: "r4", remote_chat_id: null, provider: "antigravity", title: null, prompt: "문서를 번역해 주세요.", status: "failed", error: "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다." },
@@ -48,6 +48,21 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await panel.getByRole("button", { name: "작업 시작" }).click();
     await expect.poll(() => posted.length).toBe(1);
+    // 작업 종류를 고르면 공급자 대신 작업 정보만 보낸다(#169).
+    await expect(panel.getByText("자동 선택: GPT-6.3-Astra · 회사 계정")).toBeVisible();
+    await panel.getByRole("button", { name: "새 위임" }).click();
+    await panel.getByLabel("모델 고르기").selectOption({ label: "코드 구현" });
+    await expect(panel.getByRole("group", { name: "서브 에이전트 공급자" })).toHaveCount(0);
+    await panel.getByRole("group", { name: "난이도" }).getByRole("button", { name: "어려움" }).click();
+    await panel.getByLabel("빌드·전체 테스트처럼 무거운 작업").check();
+    await panel.getByLabel("실행할 컴퓨터").selectOption("auto");
+    await panel.getByLabel("서브 에이전트 작업").fill("결제 오류를 고쳐 주세요.");
+    await page.screenshot({ path: `artifacts/351-auto-delegation-${name}.png` });
+    expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await panel.getByRole("button", { name: "작업 시작" }).click();
+    await expect.poll(() => posted.length).toBe(2);
+    expect(posted[1]).toMatchObject({ computer: "auto", work: { kind: "implement", difficulty: "hard", load: "heavy" } });
+    expect(posted[1]).not.toHaveProperty("provider");
     expect(posted[0]).toMatchObject({ computer: "node-1", sourceChatId: 146, projectId: 1, prompt: "앱을 빌드해 주세요.", createNew: true });
   });
 }

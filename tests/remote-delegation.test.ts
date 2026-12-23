@@ -15,6 +15,8 @@ import { AgentBridge } from "../src/server/services/agent-bridge";
 import type { HistoryCache } from "../src/server/services/history-cache";
 import { normalizeGitRemote, RemoteDelegationService } from "../src/server/services/remote-delegation";
 import type { SessionManager } from "../src/server/services/session-manager";
+import type { AgentAccountService } from "../src/server/services/agent-accounts";
+import { WorkRouter, parseRoutingSettings } from "../src/server/services/work-router";
 
 interface Message { id: string; role: "user" | "assistant"; kind: string; content: string; createdAt: string }
 interface Sent { delegation: { id: string; status: string; target_chat_id: number; offline_since: string | null; error: string | null }; result: { response: string } | null; question?: { id: string; question: string }; note?: string; timedOut?: boolean; duplicate?: boolean }
@@ -55,12 +57,26 @@ function installation(projects: Array<{ name: string; remote?: string }>) {
   } as unknown as Pick<SessionManager, "start" | "sendPrompt" | "sendPromptIfRunning">;
   const adapters = [{ id: "codex", displayLabel: "Codex" }, { id: "claude", displayLabel: "Claude" }] as unknown as ProviderAdapter[];
   const historyCache = { get: (_adapter: ProviderAdapter, file: string) => ({ messages: [...log(Number.parseInt(path.basename(file), 10))], turnEndedAt: null }) } as unknown as HistoryCache;
-  const bridge = (remote?: RemoteDelegationService): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, socketPath: path.join(dataDir, "agent.sock") });
+  // 자동 선택에 쓰는 계정·한도·모델(#169). 시험마다 값을 바꾼다.
+  const usage = { remaining: 60, models: [{ id: "gpt-6.3-astra", label: "Astra 6.3" }, { id: "gpt-6.1-terra", label: "Terra 6.1" }], signedIn: ["codex"] };
+  const accounts = {
+    list: (provider: string) => (provider === "codex" ? [{ id: 1, provider, label: "기본" }, { id: 2, provider, label: "회사" }] : [{ id: 3, provider, label: "기본" }]),
+    requireForProvider: (_provider: string, id: number) => ({ id }),
+  } as unknown as AgentAccountService;
+  const modelOptions = (provider: string) => provider === "codex" ? { models: usage.models, efforts: [{ id: "low", label: "낮음" }, { id: "high", label: "높음" }] } as never : null;
+  const launched: Array<{ chatId: number; launch: unknown }> = [];
+  Object.assign(sessions, { setLaunchModel: (chatId: number, launch: unknown) => { launched.push({ chatId, launch }); } });
+  const router = (federation: unknown = { list: () => [] }): WorkRouter => new WorkRouter({
+    database, adapters, accounts, federation: federation as never, homeDir: root, isAuthenticated: (provider) => usage.signedIn.includes(provider),
+    usage: { cachedModelOptions: modelOptions, list: () => [{ provider: "codex", account_id: 2, account_key: `${root}-2`, details_json: JSON.stringify({ windows: [{ id: "weekly", label: "주간", usedPercent: 100 - usage.remaining, remainingPercent: usage.remaining, resetAt: new Date(Date.now() + 3_600_000).toISOString() }] }) }, { provider: "codex", account_id: 1, account_key: `${root}-1`, details_json: JSON.stringify({ windows: [{ id: "weekly", label: "주간", usedPercent: 98, remainingPercent: 2, resetAt: new Date(Date.now() + 3_600_000).toISOString() }] }) }] as never },
+    metrics: { snapshot: () => ({ latest: null, recent: [] }) }, capacity: () => ({ cpuCores: 8, availableMemory: 8e9, cpuUsage: 0.1 }), benchmarks: { get: async () => ({ data: null, error: null }) },
+  });
+  const bridge = (remote?: RemoteDelegationService, federation?: unknown): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, router: router(federation), accounts, modelOptions, socketPath: path.join(dataDir, "agent.sock") });
   cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  return { database, bridge, sessions, state };
+  return { database, bridge, router, sessions, state, usage, launched };
 }
 
-let main: { database: AppDatabase; bridge: AgentBridge; remote: RemoteDelegationService; state: { nudged: string[] } };
+let main: Omit<ReturnType<typeof installation>, "bridge"> & { bridge: AgentBridge; remote: RemoteDelegationService };
 let pc: ReturnType<typeof installation>;
 let link: { online: boolean; authenticated: boolean; supported: boolean; nodes: Array<{ id: string; name: string }> };
 let call: (path: string, method?: string, body?: unknown) => Promise<{ status: number; body: Uint8Array }>;
@@ -97,7 +113,7 @@ beforeEach(async () => {
     },
   };
   const remote = new RemoteDelegationService({ database: here.database, federation: federation as never, sessions: here.sessions });
-  main = { database: here.database, bridge: here.bridge(remote), remote, state: here.state };
+  main = { ...here, bridge: here.bridge(remote, federation), remote };
 });
 
 const send = (params: Record<string, unknown> = {}): Promise<Sent> => main.bridge.execute({ method: "delegation.send", params: { computer: "맥미니", sourceChatId: 7, provider: "codex", prompt: "테스트를 고쳐 주세요.", ...params } }) as Promise<Sent>;
@@ -182,5 +198,56 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     const same = ["git@github.com:team/shop.git", "https://github.com/Team/shop", "https://user:pw@github.com/team/shop.git/", "ssh://git@github.com:22/team/shop.git"];
     expect(new Set(same.map(normalizeGitRemote))).toEqual(new Set(["github.com/team/shop"]));
     expect(normalizeGitRemote("/srv/repo.git")).toBeNull();
+  });
+});
+
+describe("작업에 맞는 곳을 골라 맡기기 #169", () => {
+  const work = { kind: "implement", difficulty: "easy" };
+  const auto = (params: Record<string, unknown>): Promise<Sent & { route?: Record<string, unknown> }> => main.bridge.execute({ method: "delegation.send", params: { sourceChatId: 7, prompt: "테스트를 고쳐 주세요.", work, ...params } }) as never;
+
+  it("한도가 남은 계정과 설정한 모델로 새 채팅을 시작하고 이유를 남긴다", async () => {
+    main.router().save({ preference: "balanced", reservePercent: 10, rules: { "implement:easy": { provider: "codex", model: "gpt-6.1-terra", effort: "low" } } });
+    const sent = await auto({ idempotencyKey: "auto" });
+    expect(sent.route).toMatchObject({ computerId: null, provider: "codex", accountLabel: "회사", model: "gpt-6.1-terra", effort: "low" });
+    expect(main.database.prepare("SELECT account_id, provider FROM chats WHERE id = ?").get(sent.delegation.target_chat_id)).toEqual({ account_id: 2, provider: "codex" });
+    expect(main.launched).toEqual([{ chatId: sent.delegation.target_chat_id, launch: { model: "gpt-6.1-terra", effort: "low" } }]);
+    expect(JSON.parse((main.database.prepare("SELECT route_json FROM delegations").get() as { route_json: string }).route_json).reasons).toContain("설정에서 정한 모델(코드 구현·쉬움)");
+    // 같은 요청을 다시 보내면 새로 고르지 않는다.
+    main.usage.remaining = 0;
+    expect((await auto({ idempotencyKey: "auto" })).duplicate).toBe(true);
+    await expect(auto({})).rejects.toThrow("한도가 0% 남았습니다");
+  });
+
+  it("computer: auto면 같은 프로젝트가 있는 다른 컴퓨터까지 보고 고른다", async () => {
+    main.usage.remaining = 3;
+    const sent = await auto({ computer: "auto" });
+    expect(sent.route).toMatchObject({ computerId: "node-1", computerName: "맥미니", accountLabel: "회사" });
+    expect(pc.database.prepare("SELECT p.name, c.account_id FROM chats c JOIN projects p ON p.id = c.project_id").all()).toEqual([{ name: "shop-work", account_id: 2 }]);
+    expect(main.database.prepare("SELECT COUNT(*) AS count FROM remote_delegations WHERE route_json IS NOT NULL").get()).toEqual({ count: 1 });
+    // computer를 비우면 다른 컴퓨터로 보내지 않는다.
+    await expect(auto({})).rejects.toThrow("이 컴퓨터 Codex 회사: 주간 한도가 3% 남았습니다");
+    // 저쪽에 없는 프로젝트는 맡기지 않는다.
+    await expect(auto({ computer: "auto", projectId: 2 })).rejects.toThrow("맥미니: 이 컴퓨터에 \"notes\" 프로젝트가 없습니다");
+    link.supported = false;
+    await expect(auto({ computer: "auto" })).rejects.toThrow("맥미니: WAM 업데이트가 필요합니다");
+  });
+
+  it("계정을 직접 정할 수 있고, 잘못된 작업 정보와 설정은 거절한다", async () => {
+    const sent = await main.bridge.execute({ method: "delegation.send", params: { sourceChatId: 7, projectId: 1, prompt: "x", provider: "codex", createNew: true, account: "회사" } }) as Sent;
+    expect(main.database.prepare("SELECT account_id FROM chats WHERE id = ?").get(sent.delegation.target_chat_id)).toEqual({ account_id: 2 });
+    await expect(main.bridge.execute({ method: "delegation.send", params: { sourceChatId: 7, projectId: 1, prompt: "x", provider: "codex", createNew: true, account: "없음" } })).rejects.toThrow("가능: 기본, 회사");
+    await expect(auto({ work: { kind: "코딩", difficulty: "easy" } })).rejects.toThrow("implement(코드 구현)");
+    await expect(auto({ work: undefined, computer: "auto" })).rejects.toThrow("work(작업 종류와 난이도)");
+    expect(() => parseRoutingSettings({ preference: "balanced", rules: { "implement:easy": { provider: "codex", model: "m", effort: "--bad" } } })).toThrow("작업별 모델");
+    link.authenticated = false;
+    expect((await call("/agent-delegations/capacity", "POST", {})).status).toBe(403);
+  });
+
+  it("설정 화면에 칸마다 지금 뽑힐 모델과 컴퓨터 상태를 보낸다", async () => {
+    const preview = await main.router().preview() as { automatic: Record<string, unknown>; computers: Array<{ name: string }>; providers: Array<{ provider: string }> };
+    expect(Object.keys(preview.automatic)).toHaveLength(18);
+    expect(preview.automatic["docs:easy"]).toMatchObject({ providerLabel: "Codex", modelLabel: "기본 모델" });
+    expect(preview.computers.map((item) => item.name)).toEqual(["이 컴퓨터"]);
+    expect(preview.providers.map((item) => item.provider)).toEqual(["codex"]);
   });
 });
