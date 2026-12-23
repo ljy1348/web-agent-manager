@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage } from "../src/client/message-display";
+import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage, hasMessageGap, replaceWithLatestMessages } from "../src/client/message-display";
 
 describe("채팅 메시지 표시", () => {
   it("응답에 섞인 도구 내용을 접을 상세로 분리한다", () => {
@@ -145,5 +145,30 @@ describe("메시지 병합", () => {
     });
     expect(appended).toHaveLength(3);
     expect(appended[2]).toMatchObject({ id: "optimistic:queue:queue-2", requiredRecordedCount: 2, optimistic: true });
+  });
+});
+
+describe("뒤로 가 있던 동안 한 페이지보다 많이 쌓인 기록 (#128)", () => {
+  const at = (minute: number) => `2026-12-23T00:${String(minute).padStart(2, "0")}:00.000Z`;
+  const row = (minute: number, role = "assistant", content = `기록 ${minute}`) => ({ id: `m${minute}`, role, content, createdAt: at(minute) });
+  const bubble = (minute: number, content: string, deliveryState = "starting") => ({ id: `optimistic:${minute}`, role: "user", content, createdAt: at(minute), optimistic: true, deliveryState, requiredRecordedCount: 3 });
+
+  it("이어지지 않는 페이지만 빈 구간으로 본다", () => {
+    expect(hasMessageGap([row(1), row(2)], [row(2), row(3)])).toBe(false);
+    expect(hasMessageGap([row(1), row(2)], [row(8), row(9)])).toBe(true);
+    expect(hasMessageGap([bubble(1, "ㅇㅇ")], [row(8)])).toBe(false);
+    expect(hasMessageGap([row(1)], [])).toBe(false);
+  });
+
+  it("빈 구간에서 처리된 말풍선은 지우고 최신 구간으로 바꾼다", () => {
+    const next = replaceWithLatestMessages([row(1), bubble(2, "ㅇㅇ")], [row(8), row(9)]);
+    expect(next.map((item) => item.id)).toEqual(["m8", "m9"]);
+  });
+
+  it("아직 기록되지 않은 말풍선과 전달이 불확실한 말풍선은 남기고, 새 구간 기준으로 확정한다", () => {
+    const waiting = replaceWithLatestMessages([row(1), bubble(2, "확인해줘", "delivery_unknown"), bubble(10, "ㅇㅇ")], [row(7, "user", "ㅇㅇ"), row(8)]);
+    expect(waiting.map((item) => item.id)).toEqual(["m7", "m8", "optimistic:2", "optimistic:10"]);
+    const settled = reconcileOptimisticMessages(waiting, [row(8), row(11, "user", "ㅇㅇ")]);
+    expect(settled.map((item) => item.id)).toEqual(["m7", "m8", "m11", "optimistic:2"]);
   });
 });

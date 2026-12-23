@@ -252,6 +252,7 @@
 | `tests/usage-rejection-adopt.test.ts` | 연속 거부 탈출 테스트 | 같은 창에서 값이 줄어드는 응답이 계속 올 때 4회까지는 마지막 정상값과 stale을 지키고 5회째에 최신값을 fresh로 반영하는지, 거부가 끊기면 연속 횟수가 0으로 돌아가는지 실제 `UsageMonitor`와 임시 DB로 검증 |
 | `tests/usage-keepalive.test.ts` | 사용량 최소 턴 테스트 | 계정별 초기화 창 DB 중복 방지, 기존 스키마·행 승계, 새 창 즉시 전송, 실패 원복과 고정 프롬프트·Enter의 분리 입력을 검증하며, 조건 판정과 공급자별 내부 기록 숨김은 사용량·기록 파서 테스트에서 함께 검증 |
 | `tests/chat-continuation.test.ts`, `tests/e2e/chat-continue.spec.ts` | 이어하기 테스트 | 도구 출력 제외, 분량 제한, 원래 채팅 보존, 실패 때 새 채팅 정리, 폴더 신뢰 확인 동안 첫 메시지 보류, 휴대폰·PC 화면 |
+| `src/client/message-display.ts`의 `hasMessageGap`·`replaceWithLatestMessages`, `tests/e2e/chat-resume-gap.spec.ts` | 복귀 뒤 빈 구간 처리 | 앱이 뒤로 가 있는 동안 한 페이지보다 많이 쌓인 기록을 다시 받아 이어 붙이고, 이미 처리된 말풍선을 확정한다(#128) |
 | `tests/codex-rate-limits.test.ts` | Codex 초기화권 파서·사용 테스트 | app-server 응답과 `/usage` Full reset 화면의 잔여 개수·기한 추출, 첫 available 선택, consume 멱등성 키·잔여량 재조회·응답 유실 복구, 만료 임박 사용의 가장 이른 만료 선택·기준보다 늦은 만료 거부, 상세 Loading 완료 판정과 잘못된 응답 격리 검증 |
 | `tests/usage-reset-credit-auto.test.ts` | Codex 초기화권 자동 사용 테스트 | 가장 이른 만료 30분 전 예약·같은 기한 중복 예약 방지·실시간 재확인 기준 시각, 0개·기한 없음 시 예약 취소, 실패 사유 알림, 모니터 정리 시 취소 검증(#167) |
 | `tests/usage-reset-notifier.test.ts` | 사용량 초기화 알림 테스트 | 예정 시각만 지난 상태의 무알림과 정상 스냅샷 전환 확인 후 발송, Claude 5시간 창의 경계 전 누락 보존·경계 후 누락 즉시 발송·0% 재등장 중복 방지, Claude·Codex의 5시간·주간 독립 알림과 Grok 단일 창의 주간 문구, 0% 리셋 시각이 13:50부터 14:08까지 매분 밀려도 한 번만 발송, 옛·새 값 교차와 재시작 중복 방지, 공급자 단일 키에서 계정·창 복합 키 마이그레이션, 날짜·타임존 절대 시각 변환을 검증 |

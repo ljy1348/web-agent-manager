@@ -88,6 +88,29 @@ export function mergeMessages(...batches: Array<Array<Record<string, any>>>): Ar
   return [...recorded, ...optimistic];
 }
 
+// 새로 받은 최신 페이지가 지금 목록과 이어지지 않는지 본다. 앱이 뒤로 가 있는 동안 한 페이지보다 많이 쌓이면 사이가 빈다(#128).
+export function hasMessageGap(current: Array<Record<string, any>>, incoming: Array<Record<string, any>>): boolean {
+  const recordedIds = new Set(current.filter((item) => !item.optimistic).map((item) => item.id));
+  return recordedIds.size > 0 && incoming.length > 0 && !incoming.some((item) => recordedIds.has(item.id));
+}
+
+// 사이가 끝내 이어지지 않으면 최신 구간으로 바꾼다. 그 구간보다 먼저 보낸 말풍선의 기록은 빈 구간에 있으므로 지우고,
+// 남은 말풍선은 새 구간을 기준으로 다시 짝짓는다. 전달 여부가 불확실한 메시지는 사용자가 확인하도록 남긴다.
+export function replaceWithLatestMessages(current: Array<Record<string, any>>, incoming: Array<Record<string, any>>): Array<Record<string, any>> {
+  const oldest = Date.parse(String(incoming[0]?.createdAt ?? ""));
+  let next = mergeMessages(incoming);
+  for (const item of current) {
+    if (!item.optimistic) continue;
+    const sentAt = Date.parse(String(item.createdAt ?? ""));
+    if (item.deliveryState !== "delivery_unknown" && sentAt < oldest) continue;
+    const normalized = normalizePromptForMatch(item.content);
+    const recorded = incoming.some((message) => message.role === "user" && normalizePromptForMatch(message.content) === normalized
+      && Date.parse(String(message.createdAt ?? "")) >= sentAt - DISPATCH_RECORDED_SKEW_MS);
+    if (!recorded) next = [...next, { ...item, requiredRecordedCount: nextOptimisticTargetCount(next, item.content) }];
+  }
+  return next;
+}
+
 // 새로 기록된 실제 user 메시지와 일치하는 낙관적 메시지만 하나씩 확정해 나머지 큐 입력을 보존한다.
 // 공백·줄바꿈 차이나 시계 편차·폴링 경합으로 같은 메시지가 중복 남는 일을 방지한다.
 export function reconcileOptimisticMessages(

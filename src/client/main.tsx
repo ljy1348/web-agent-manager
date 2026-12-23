@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
-import { appendDispatchedOptimisticMessage, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages } from "./message-display";
+import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
 import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
@@ -267,6 +267,8 @@ function App(): React.ReactElement {
   const dispatchedQueueIdsRef = useRef<Map<number, Set<string>>>(new Map());
   const chatRef = useRef(chat);
   chatRef.current = chat;
+  const messagesRef = useRef<Json[]>([]);
+  messagesRef.current = messages;
   const projectRef = useRef(project);
   projectRef.current = project;
   const targetChatIdRef = useRef(targetChatId);
@@ -560,7 +562,9 @@ function App(): React.ReactElement {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
     if (!requestChatId) return;
-    const data = await api(`/chats/${requestChatId}/messages`);
+    let data = await api(`/chats/${requestChatId}/messages`);
+    // 뒤로 가 있던 동안 한 페이지보다 많이 쌓였으면 서버가 주는 최대 크기로 다시 받아 빈 구간을 메운다(#128).
+    if (!options.replace && data.hasMore && hasMessageGap(messagesRef.current, data.messages)) data = await api(`/chats/${requestChatId}/messages?limit=200`);
     if (chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) {
       logChatTrace("messages:discard-stale", { requestChatId, currentChatId: chatRef.current?.id ?? null, selectionVersion });
       return;
@@ -569,7 +573,7 @@ function App(): React.ReactElement {
       setMessages(data.messages);
       setHasMoreMessages(Boolean(data.hasMore));
     } else {
-      setMessages((current: Json[]) => reconcileOptimisticMessages(current, data.messages));
+      setMessages((current: Json[]) => (hasMessageGap(current, data.messages) ? replaceWithLatestMessages : reconcileOptimisticMessages)(current, data.messages));
       setHasMoreMessages((current: boolean) => current || data.hasMore);
     }
     if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
