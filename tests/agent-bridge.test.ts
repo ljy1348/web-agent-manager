@@ -502,7 +502,7 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
-  // #255: 입력창에 남아 있던 글 뒤에 요청이 붙어 전송되면 기록이 요청과 달라 완료를 끝내 알아채지 못했다.
+  // #100: 입력창에 남아 있던 글 뒤에 요청이 붙어 전송되면 기록이 요청과 달라 완료를 끝내 알아채지 못했다.
   it("앞에 다른 글이 붙어 기록된 요청도 끝이 같으면 완료하고, 짧은 요청은 정확히 같을 때만 인정한다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-prefix-data-");
     const projectPath = createRoot("web-agent-manager-bridge-prefix-project-");

@@ -135,7 +135,7 @@ describe("Claude 세션 기록 파싱", () => {
     expect(session?.title).toBe("ㅎㅇ");
   });
 
-  // #247: 새 Claude Code(2.1.346~)는 여러 줄 입력을 태그로 감싸 기록한다(실측 형태). 원문과 달라지면 위임 완료를 못 알아본다.
+  // #100: 새 Claude Code(2.1.346~)는 여러 줄 입력을 태그로 감싸 기록한다(실측 형태). 원문과 달라지면 위임 완료를 못 알아본다.
   it("pasted_content 태그로 감싼 입력은 보낸 원문으로 되돌리고, 도구 결과와 짝이 안 맞는 태그는 그대로 둔다", () => {
     const file = writeFixture();
     const prompt = "[WAM 토론 1라운드]\n\n주제:\n가격은 $1 입니다\n- 규칙";

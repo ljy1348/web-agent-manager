@@ -39,7 +39,7 @@ afterEach(() => {
 });
 
 describe("서브 에이전트 관리 API", () => {
-  // #248: 토론 참가자의 라운드별 위임이 맡긴 작업과 섞여 보였다.
+  // #99: 토론 참가자의 라운드별 위임이 맡긴 작업과 섞여 보였다.
   it("토론은 참가자 상태와 함께 따로 돌려주고, 토론이 만든 위임에만 토론 번호를 붙인다", async () => {
     const { database, root } = createDatabase();
     const running = "11111111-1111-4111-8111-111111111111";
@@ -78,7 +78,7 @@ describe("서브 에이전트 관리 API", () => {
     await once(server, "listening");
     const { port } = server.address() as AddressInfo;
     const body = await (await fetch(`http://127.0.0.1:${port}/chats/1/subagents`)).json() as { delegations: Array<Record<string, unknown>>; discussions: Array<Record<string, unknown>> };
-    // #253: 같은 프로젝트의 토론만 읽고 의견을 보낼 수 있다.
+    // #99: 같은 프로젝트의 토론만 읽고 의견을 보낼 수 있다.
     const post = (id: string, action: string, payload: unknown) => fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${id}/${action}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(payload) });
     const other = "33333333-3333-4333-8333-333333333333";
     expect(await (await fetch(`http://127.0.0.1:${port}/chats/1/subagents/discussions/${running}`)).json()).toEqual({ discussion: { id: running } });

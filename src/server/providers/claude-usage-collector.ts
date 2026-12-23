@@ -11,7 +11,7 @@ import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, Co
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 
-// 1분마다 쓰는 기본 조회. 초기화권 옵션과 CLI User-Agent를 함께 보내기 시작한 뒤 약 2분에 한 번만 통과해(#261)
+// 1분마다 쓰는 기본 조회. 초기화권 옵션과 CLI User-Agent를 함께 보내기 시작한 뒤 약 2분에 한 번만 통과해(#105)
 // 거절이 없던 예전 요청을 그대로 쓰고, 초기화권까지 보는 조회는 따로 가끔만 보낸다.
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_USAGE_USER_AGENT = "claude-code/2.1.0";

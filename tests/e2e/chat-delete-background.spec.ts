@@ -1,6 +1,6 @@
 import { expect, test, type WebSocketRoute } from "@playwright/test";
 
-// 21개를 한 번에 지우면 목록에서 바로 사라지고, 서버가 지우지 못한 채팅만 이유와 함께 돌아온다(#280).
+// 21개를 한 번에 지우면 목록에서 바로 사라지고, 서버가 지우지 못한 채팅만 이유와 함께 돌아온다(#112).
 for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "desktop", width: 1440, height: 900 }]) {
   test.setTimeout(25_000);
   test(`여러 채팅 삭제를 서버에 맡긴다 (${viewport.name})`, async ({ page }) => {

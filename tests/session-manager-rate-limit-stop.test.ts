@@ -87,7 +87,7 @@ describe("SessionManager 상태 판정 캐시", () => {
   });
 });
 
-describe("SessionManager 작업 폴더 확인(#260)", () => {
+describe("SessionManager 작업 폴더 확인(#104)", () => {
   it("앱이 작업 폴더를 지운 채팅은 다른 위치에서 시작하지 않고 이유를 알리며 기록 연결을 유지한다", () => {
     const { dataDir, database, manager, chatId } = buildManager();
     const missing = path.join(dataDir, "scratch-gone");

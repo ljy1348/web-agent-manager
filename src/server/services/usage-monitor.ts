@@ -566,7 +566,7 @@ interface MonitorState {
   // 허용할 시각과 연속 fallback 횟수를 기억한다. 사용자가 누른 수동 새로고침은 이 시각을 우회한다.
   usagePollNotBeforeAt?: number;
   usageFallbackStreak?: number;
-  // 공급자가 요청 제한을 알린 동안은 수동 새로고침도 보내지 않는다(#261).
+  // 공급자가 요청 제한을 알린 동안은 수동 새로고침도 보내지 않는다(#105).
   usageThrottledUntil?: number;
   resetCreditsCheckedAt?: number;
   // keepalive 타이머가 실행될 때 가장 최근 관측이 fresh였는지 확인한다. false면 보존 DB 숫자를
@@ -753,7 +753,7 @@ const REJECTED_ADOPT_STREAK = 5;
 
 const CLAUDE_USAGE_BACKOFF_BASE_MS = 2 * 60_000;
 const CLAUDE_USAGE_BACKOFF_MAX_MS = 15 * 60_000;
-// 거절 응답이 알려준 대기 시간을 따르되, 비정상적으로 긴 값 때문에 조회가 멈추지 않게 하는 상한(#261).
+// 거절 응답이 알려준 대기 시간을 따르되, 비정상적으로 긴 값 때문에 조회가 멈추지 않게 하는 상한(#105).
 const USAGE_RETRY_AFTER_MAX_MS = 60 * 60_000;
 // 거절돼도 마지막 정상 값이 이보다 새로우면 실패로 표시하지 않는다.
 const USAGE_RECENT_SUCCESS_MS = 10 * 60_000;
@@ -1499,7 +1499,7 @@ export class UsageMonitor {
   }
 
   // 요청 제한으로 거절되면 마지막 정상 값을 유지하고 기다린다. CLI 화면 조회도 같은 서버에 묻기 때문에
-  // 바로 대신 실행하면 제한만 길어진다. 보여줄 값이 아직 없을 때만 false를 돌려 기존 폴백을 쓴다(#261).
+  // 바로 대신 실행하면 제한만 길어진다. 보여줄 값이 아직 없을 때만 false를 돌려 기존 폴백을 쓴다(#105).
   private holdThrottledUsage(monitor: MonitorState, error: UsageThrottledError): boolean {
     const previous = this.database.prepare("SELECT details_json, last_success_at FROM usage_status WHERE provider = ? AND account_id = ?")
       .get(monitor.adapter.id, monitor.account.id) as { details_json: string | null; last_success_at: string | null } | undefined;

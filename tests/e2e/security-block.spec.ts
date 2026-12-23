@@ -87,7 +87,7 @@ test("외부망 차단은 원인과 해결 방법을 중앙 안내창으로 보�
   await expect(dialog).toBeHidden();
 });
 
-test("MFA로 풀 수 있는 작업이면 2단계 인증을 해결 방법으로 함께 안내한다(#278)", async ({ page }) => {
+test("MFA로 풀 수 있는 작업이면 2단계 인증을 해결 방법으로 함께 안내한다(#111)", async ({ page }) => {
   await mockApi(page, () => ({ status: 403, json: { error: "외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다.", networkRestricted: true, mfaUnlocks: true } }), []);
   await page.setViewportSize({ width: 390, height: 844 });
   await openSettingsAndSendWebhookTest(page);

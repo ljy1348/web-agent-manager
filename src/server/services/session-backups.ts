@@ -24,7 +24,7 @@ interface ChatBackupMetadata {
   projectPath: string;
   projectName?: string;
   projectId?: number;
-  // 프로젝트 없는 채팅의 전용 폴더. 복원한 뒤 이 폴더에서 이어 실행해야 한다(#262).
+  // 프로젝트 없는 채팅의 전용 폴더. 복원한 뒤 이 폴더에서 이어 실행해야 한다(#104).
   workspacePath?: string | null;
   accountId?: number | null;
   accountLabel?: string | null;
@@ -34,7 +34,7 @@ interface ChatBackupMetadata {
   backedUpAt: string;
   createdAt: string;
   updatedAt: string;
-  // Claude Code가 오래된 기록을 지우기 전에 WAM이 만든 백업(#281).
+  // Claude Code가 오래된 기록을 지우기 전에 WAM이 만든 백업(#112).
   auto?: true;
 }
 
@@ -158,7 +158,7 @@ export class SessionBackupService {
     return { ...metadata, chatExists: true };
   }
 
-  // 삭제 직전에 백업한다. 백업할 기록이 없으면 null이고, 마지막 대화 뒤에 만든 백업이 이미 있으면 다시 만들지 않는다(#280).
+  // 삭제 직전에 백업한다. 백업할 기록이 없으면 null이고, 마지막 대화 뒤에 만든 백업이 이미 있으면 다시 만들지 않는다(#112).
   backupForDeletion(chatId: number, userId: number | null): SessionBackupSummary | null {
     const chat = this.getChat(chatId);
     if (!chat.provider_session_id || !chat.history_file) return null;
@@ -168,7 +168,7 @@ export class SessionBackupService {
     return this.currentBackup(chat, this.backupsBySession()) ?? this.backupChat(chatId, userId);
   }
 
-  // Claude Code는 보관 기간(기본 30일)이 지난 기록을 지운다. 그 3분의 2가 지나도록 쓰지 않은 채팅을 미리 백업한다(#281).
+  // Claude Code는 보관 기간(기본 30일)이 지난 기록을 지운다. 그 3분의 2가 지나도록 쓰지 않은 채팅을 미리 백업한다(#112).
   async backupExpiringClaudeChats(now = Date.now()): Promise<number> {
     const chats = this.database.prepare("SELECT id FROM chats WHERE provider = 'claude' AND provider_session_id IS NOT NULL AND history_file IS NOT NULL AND delete_requested_at IS NULL")
       .all() as Array<{ id: number }>;
@@ -436,7 +436,7 @@ export class SessionBackupService {
     return metadata;
   }
 
-  // 채팅과 원본 기록이 모두 있는지 확인한다. 원본만 지워진 채팅은 백업에서 복원할 수 있어야 한다(#281).
+  // 채팅과 원본 기록이 모두 있는지 확인한다. 원본만 지워진 채팅은 백업에서 복원할 수 있어야 한다(#112).
   private chatExists(provider: Provider, sessionId: string): boolean {
     const row = this.database.prepare("SELECT history_file FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, sessionId) as { history_file: string | null } | undefined;
     return !!row && (!row.history_file || fs.existsSync(row.history_file));

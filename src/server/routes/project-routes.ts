@@ -77,7 +77,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     const projects = database.prepare(`
       SELECT p.*, COUNT(c.id) AS chat_count FROM projects p LEFT JOIN chats c ON c.project_id = p.id AND c.delete_requested_at IS NULL
       WHERE p.active = 1
-      -- '프로젝트 없음'은 처음 열 때 기본으로 골라지지 않게 항상 맨 아래에 둔다(#262).
+      -- '프로젝트 없음'은 처음 열 때 기본으로 골라지지 않게 항상 맨 아래에 둔다(#104).
       GROUP BY p.id ORDER BY p.projectless, p.updated_at DESC
     `).all();
     // 프로젝트 추가 프롬프트 기본값·경로 표시 축약 기준: web-agent-manager가 설치된 계정의 홈 디렉터리(config.homeDir).
@@ -810,7 +810,7 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  // 삭제는 표시만 하고 바로 답한다. 백업과 정리는 ChatDeletionService가 뒤에서 마무리한다(#280).
+  // 삭제는 표시만 하고 바로 답한다. 백업과 정리는 ChatDeletionService가 뒤에서 마무리한다(#112).
   const requestDeletion = (request: AuthenticatedRequest, chatIds: unknown, backup: boolean): number[] => {
     if (!chatDeletion) throw new Error("채팅 삭제 서비스가 준비되지 않았습니다.");
     return chatDeletion.request(chatIds, backup, request.authUser!);

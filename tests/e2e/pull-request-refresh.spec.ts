@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-test("PR 자동 새로고침의 늦은 응답이 그사이 연 다른 PR 화면을 되돌리지 않는다(#277)", async ({ page }) => {
+test("PR 자동 새로고침의 늦은 응답이 그사이 연 다른 PR 화면을 되돌리지 않는다(#110)", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.clock.install();
   const pull = (number: number) => ({ number, title: `PR ${number} 제목`, state: "OPEN", url: "https://github.com/o/r", headRefName: "b", baseRefName: "main", author: { login: "a" }, comments: [] });

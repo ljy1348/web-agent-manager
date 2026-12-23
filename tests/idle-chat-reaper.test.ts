@@ -274,7 +274,7 @@ describe("유휴 채팅 자동 종료", () => {
 
   it("맡긴 위임이 끝난 서브에이전트 채팅은 기준 시간을 기다리지 않고 정리한다", async () => {
     const database = createDatabase();
-    // 완료 시점에는 닫지 않으므로 주기 스윕이 유예 뒤에 닫아야 한다. 유예 안의 채팅은 후속 작업을 받을 수 있게 둔다(#244).
+    // 완료 시점에는 닫지 않으므로 주기 스윕이 유예 뒤에 닫아야 한다. 유예 안의 채팅은 후속 작업을 받을 수 있게 둔다(#100).
     seedDelegationChat(database, { minutesIdle: 20, completed: true });
     const done = seedDelegationChat(database, { minutesIdle: 40, completed: true });
     const { reaper, stopped } = createReaper(database);

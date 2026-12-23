@@ -18,7 +18,7 @@ describe("클라이언트 활성 컴퓨터 API 경로 분기", () => {
     expect(projectFileDownloadUrl(3, "src/app.ts", 5)).toBe("/api/projects/3/files/download/app.ts?path=src%2Fapp.ts&chatId=5");
   });
 
-  // #259: 안드로이드 앱은 헤더의 한글 이름을 못 읽으면 주소 끝을 저장할 이름으로 쓴다.
+  // #103: 안드로이드 앱은 헤더의 한글 이름을 못 읽으면 주소 끝을 저장할 이름으로 쓴다.
   it("다운로드 주소는 실제 파일 이름으로 끝나고 첨부의 저장용 접두어는 뺀다", () => {
     const lastSegment = (url: string): string => decodeURIComponent(url.split("?")[0]!.split("/").pop()!);
     expect(lastSegment(projectFileDownloadUrl(3, "문서/보고서 최종.pdf"))).toBe("보고서 최종.pdf");

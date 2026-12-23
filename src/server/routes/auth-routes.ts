@@ -88,7 +88,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     auditLoginFailure(database, username, reason, details);
     maybePruneAuthAudits();
   };
-  // 로그인된 사용자의 비밀번호·인증 코드 재확인을 `/reauth`와 같은 횟수로 제한한다. 경로를 바꿔 가며 시도해도 함께 센다(#269).
+  // 로그인된 사용자의 비밀번호·인증 코드 재확인을 `/reauth`와 같은 횟수로 제한한다. 경로를 바꿔 가며 시도해도 함께 센다(#109).
   const passwordCheckAllowed = (request: AuthenticatedRequest, response: Response): boolean => {
     const limit = loginRateLimiter.begin(loginClientAddress(request), `reauth-user:${request.authUser!.id}`);
     if (limit.allowed) return true;
@@ -336,7 +336,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       response.json({ reauthenticatedAt: timing.reauthenticated_at, validUntil: timing.valid_until });
     } catch (error) { next(error); }
   });
-  // 비밀번호만 아는 사람이 외부에서 자기 MFA를 등록해 외부망 제한을 풀지 못하게, 등록은 내부망·인증된 앱 기기에서만 받는다(#278).
+  // 비밀번호만 아는 사람이 외부에서 자기 MFA를 등록해 외부망 제한을 풀지 못하게, 등록은 내부망·인증된 앱 기기에서만 받는다(#111).
   router.post("/mfa/setup", requireAuth, requireCsrf, requireNonTemporarySession, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
     try {
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";

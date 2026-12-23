@@ -254,7 +254,7 @@ describe("Android 지문 본인 확인", () => {
 
     expect(trust.revoke(userId, deviceId)).toBe(true);
     expect(database.prepare("SELECT biometric_public_key FROM mobile_trusted_devices WHERE id = ?").get(deviceId)).toEqual({ biometric_public_key: null });
-    // 취소한 기기의 지문 확인이 남아 외부망 제한을 푸는 MFA 확인으로 오인되지 않게 한다(#278).
+    // 취소한 기기의 지문 확인이 남아 외부망 제한을 푸는 MFA 확인으로 오인되지 않게 한다(#111).
     expect(database.prepare("SELECT reauthenticated_at FROM web_sessions WHERE id = ?").get(sessionId)).toEqual({ reauthenticated_at: null });
   });
 

@@ -152,7 +152,7 @@ export class ProviderSettingsService {
       .map((entry) => entry.name).sort();
   }
 
-  // 지침 파일은 dotfiles 저장소를 가리키는 링크일 수 있어, 링크를 따라간 내용이 파일이면 있는 것으로 본다(#274).
+  // 지침 파일은 dotfiles 저장소를 가리키는 링크일 수 있어, 링크를 따라간 내용이 파일이면 있는 것으로 본다(#110).
   private hasInstruction(file: string): boolean {
     return fs.statSync(this.abs(file), { throwIfNoEntry: false })?.isFile() ?? false;
   }

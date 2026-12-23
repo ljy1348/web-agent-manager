@@ -141,7 +141,7 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
   return usages;
 }
 
-// updates.jsonl에서 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#267).
+// updates.jsonl에서 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#108).
 function readGrokBackgroundWork(directory: string): BackgroundTaskState {
   const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
   let raw: string;

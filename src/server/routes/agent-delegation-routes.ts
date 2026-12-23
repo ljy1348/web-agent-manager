@@ -136,7 +136,7 @@ export function createAgentDelegationRouter(
     return row.id;
   }
 
-  // 토론 한 건을 라운드별 의견과 사용자 의견까지 모두 읽는다(#253).
+  // 토론 한 건을 라운드별 의견과 사용자 의견까지 모두 읽는다(#99).
   router.get("/chats/:id/subagents/discussions/:discussionId", requireAdmin, (request, response, next) => {
     try {
       response.json({ discussion: bridge.discussions.read(requireDiscussion(Number(request.params.id), String(request.params.discussionId))) });
@@ -145,7 +145,7 @@ export function createAgentDelegationRouter(
     }
   });
 
-  // 사용자가 토론에 의견을 보내거나 끝난 토론을 이어간다. 의견은 다음 라운드에 참가자 모두에게 전달된다(#253, #258).
+  // 사용자가 토론에 의견을 보내거나 끝난 토론을 이어간다. 의견은 다음 라운드에 참가자 모두에게 전달된다(#99).
   router.post("/chats/:id/subagents/discussions/:discussionId/continue", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const id = requireDiscussion(Number(request.params.id), String(request.params.discussionId));
@@ -155,7 +155,7 @@ export function createAgentDelegationRouter(
     }
   });
 
-  // 이번 라운드 뒤에 멈추거나 멈춘 토론을 이어간다(#253).
+  // 이번 라운드 뒤에 멈추거나 멈춘 토론을 이어간다(#99).
   router.post("/chats/:id/subagents/discussions/:discussionId/pause", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const id = requireDiscussion(Number(request.params.id), String(request.params.discussionId));

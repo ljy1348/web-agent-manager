@@ -186,7 +186,7 @@ export class MobileDeviceTrustService {
       this.database.prepare("DELETE FROM mobile_trust_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_trust_login_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_biometric_challenges WHERE device_id = ?").run(deviceId);
-      // 이 기기의 지문으로 한 본인 확인도 함께 무효로 한다. 남겨 두면 MFA 확인으로 오인돼 외부망 제한이 풀린다(#278).
+      // 이 기기의 지문으로 한 본인 확인도 함께 무효로 한다. 남겨 두면 MFA 확인으로 오인돼 외부망 제한이 풀린다(#111).
       this.database.prepare("UPDATE web_sessions SET mobile_trusted_device_id = NULL, reauthenticated_at = NULL WHERE user_id = ? AND mobile_trusted_device_id = ?").run(userId, deviceId);
       // 재등록 시 예전 지문 키가 되살아나지 않도록 해제와 함께 지운다.
       this.database.prepare("UPDATE mobile_trusted_devices SET active = 0, biometric_public_key = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").run(deviceId, userId);

@@ -213,7 +213,7 @@ export class SessionManager {
   private readonly promptSubmittedAt = new Map<number, number>();
   // 마지막으로 보낸 입력이 슬래시 명령인 채팅. `/status`처럼 창이 열리는 명령은 작업도 대기도 아닌 화면이 남아
   // busy가 풀리지 않고 다음 입력도 막히므로, 창으로 볼 근거로 쓴다. clearBusy는 이 명령이
-  // busy를 켠 경우만 true이고, worked는 명령 뒤 작업 화면을 본 적이 있다는 뜻이다(#264).
+  // busy를 켠 경우만 true이고, worked는 명령 뒤 작업 화면을 본 적이 있다는 뜻이다(#107).
   private readonly slashCommands = new Map<number, { sentAt: number; clearBusy: boolean; worked: boolean }>();
   // 붙여넣기~Enter 직전 구간에 자동 승인 키("1" 등)가 끼어들지 않도록 보호하는 채팅 집합.
   private readonly promptPastingChats = new Set<number>();
@@ -270,11 +270,11 @@ export class SessionManager {
 
   // 새 채팅 또는 저장된 공급자 세션을 tmux에서 시작한다. 예약 ID만 있고 실제 기록이 없는 빈 채팅은
   // resume하면 CLI가 즉시 종료되므로, 기록을 검증한 뒤 새 세션으로 안전하게 되돌린다.
-  // userConfirmed는 사용자가 화면에서 직접 시작했다는 뜻으로, 확인 필요로 잠긴 app-server 채팅을 이어서 쓰게 한다(#271).
+  // userConfirmed는 사용자가 화면에서 직접 시작했다는 뜻으로, 확인 필요로 잠긴 app-server 채팅을 이어서 쓰게 한다(#110).
   start(chatId: number, resume = false, userConfirmed = false): void {
     this.assertNotDeleting(chatId);
     let chat = this.getChat(chatId);
-    // Claude 앱은 세션을 지우면 폴더도 지운다. 없는 폴더로 띄우면 엉뚱한 위치에서 새 대화가 시작되므로 먼저 알린다(#260).
+    // Claude 앱은 세션을 지우면 폴더도 지운다. 없는 폴더로 띄우면 엉뚱한 위치에서 새 대화가 시작되므로 먼저 알린다(#104).
     if (chat.workspace_path !== chat.project_path && !fs.existsSync(chat.workspace_path) && !this.terminals.has(chatId) && !tmuxExists(chat.tmux_name)) {
       throw new Error(`이 채팅의 작업 폴더가 없어 이어서 실행할 수 없습니다: ${chat.workspace_path}`);
     }
@@ -469,7 +469,7 @@ export class SessionManager {
     if (claimId !== null) this.database.prepare("DELETE FROM chat_history_claims WHERE id = ?").run(claimId);
   }
 
-  // 다시 시작한 채팅을 지우지 않도록 예약해 둔 빈 채팅 정리를 취소한다(#270).
+  // 다시 시작한 채팅을 지우지 않도록 예약해 둔 빈 채팅 정리를 취소한다(#110).
   private cancelEmptyChatCleanup(chatId: number): void {
     const timer = this.emptyExitCleanupTimers.get(chatId);
     if (timer) clearTimeout(timer);
@@ -544,7 +544,7 @@ export class SessionManager {
     return await queued;
   }
 
-  // 삭제를 요청한 채팅은 뒤에서 정리하는 동안 다시 켜지거나 새 입력을 받지 않게 한다(#280).
+  // 삭제를 요청한 채팅은 뒤에서 정리하는 동안 다시 켜지거나 새 입력을 받지 않게 한다(#112).
   private assertNotDeleting(chatId: number): void {
     if (this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NOT NULL").get(chatId)) throw new Error("삭제 중인 채팅입니다.");
   }
@@ -761,7 +761,7 @@ export class SessionManager {
     // 않았습니다" 오류로 전송 자체가 씹혀버린다. 다만 start()는 TUI 준비 전에 terminal map과
     // running 상태를 먼저 만들므로, busy도 ready도 아닌 화면은 새 세션 초기화 중으로 보고 기다린다.
     const existingTerminal = this.terminals.get(chatId);
-    // 앞서 보낸 슬래시 명령의 창이 열려 있으면 닫는다. 그대로 두면 입력창이 없어 준비 시간 초과로 실패한다(#264).
+    // 앞서 보낸 슬래시 명령의 창이 열려 있으면 닫는다. 그대로 두면 입력창이 없어 준비 시간 초과로 실패한다(#107).
     // 명령이 작업을 시작했다면 낯선 화면이 그 작업의 질문일 수 있고 Escape가 작업을 중단시키므로 닫지 않는다.
     if (existingTerminal && this.slashCommands.get(chatId)?.worked === false) await this.closeSlashPanel(chatId, adapter, existingTerminal);
     this.slashCommands.delete(chatId);
@@ -820,7 +820,7 @@ export class SessionManager {
             } else {
               sendTmuxEnter(terminal.tmuxName);
               // 예전 Codex는 첫 Enter가 자동완성 확정이라 한 번 더 필요했지만, 새 버전은 한 번에 실행된다. 무조건 두 번
-              // 보내면 방금 열린 메뉴의 첫 항목이 선택되므로(`/permissions`) 명령이 입력창에 남아 있을 때만 보낸다(#264).
+              // 보내면 방금 열린 메뉴의 첫 항목이 선택되므로(`/permissions`) 명령이 입력창에 남아 있을 때만 보낸다(#107).
               const slashDelay = adapter.promptQuirks?.slashCommandConfirmDelayMs;
               if (slashDelay && slashCommand && await this.slashCommandStillTyped(chatId, adapter, slashDelay)) sendTmuxEnter(terminal.tmuxName);
             }
@@ -947,7 +947,7 @@ export class SessionManager {
   // 입력창에 남아 있던 미전송 초안을 지운다. 취소된 질문이 CLI에 복구되어 있거나 앞선 전송의 Enter가
   // 먹지 않아 글자가 남은 상태에서 그대로 붙여넣으면 두 입력이 한 줄로 이어붙어 엉뚱한 질문이 전송된다.
   // 웹 채팅 입력은 "지금 보낸 것"이 그대로 전송돼야 하므로 남은 초안은 새 입력으로 덮어쓴다.
-  // Codex·Claude·Grok은 화면에서 초안의 첫 줄만 읽으므로 그 글자 수만 지우면 여러 줄 초안의 앞부분이 남는다(#255:
+  // Codex·Claude·Grok은 화면에서 초안의 첫 줄만 읽으므로 그 글자 수만 지우면 여러 줄 초안의 앞부분이 남는다(#100:
   // 남은 앞부분 뒤에 새 글이 붙어 위임 완료를 알아채지 못했다). 빈 입력창이 될 때까지 지우는 수를 늘려 반복한다.
   private async clearPromptDraft(chatId: number, adapter: ProviderAdapter, tmuxName: string): Promise<void> {
     for (let pass = 0; pass < DRAFT_CLEAR_PASSES; pass += 1) {
@@ -1507,7 +1507,7 @@ export class SessionManager {
       return;
     }
     terminal.readySince = undefined;
-    // `/status`처럼 창만 연 명령은 작업이 아니므로 작업 중 표시를 푼다(#264).
+    // `/status`처럼 창만 연 명령은 작업이 아니므로 작업 중 표시를 푼다(#107).
     if (slash?.clearBusy && !slash.worked && Date.now() - slash.sentAt >= 1_500 && this.isSlashPanel(adapter, snapshot)) {
       setChatBusy(this.database, this.realtime, chat.id, false);
     }

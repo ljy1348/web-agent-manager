@@ -3,7 +3,7 @@ import { requestChatDeletion } from "../src/client/lib/chat-bulk-delete";
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
-describe("채팅 삭제 요청(#280)", () => {
+describe("채팅 삭제 요청(#112)", () => {
   afterEach(() => vi.unstubAllGlobals());
 
   it("선택한 채팅 번호를 한 번에 보낸다", async () => {

@@ -175,7 +175,7 @@ export class GithubProjectService {
       try {
         repository = await this.createGithubRepository(projectPath, input.repository || directoryName, input.visibility, input.description);
       } catch (error) {
-        // 폴더만 남으면 같은 이름으로 다시 만들 수 없으므로 로컬 프로젝트로 등록해 두고 이유를 알린다(#275).
+        // 폴더만 남으면 같은 이름으로 다시 만들 수 없으므로 로컬 프로젝트로 등록해 두고 이유를 알린다(#110).
         this.saveProject(projectPath, input.name?.trim() || directoryName);
         throw new Error(`프로젝트 폴더는 만들어 등록했지만 GitHub 저장소는 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
       }

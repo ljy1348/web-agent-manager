@@ -31,7 +31,7 @@ async function mockApi(page: Page) {
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
-    // 토론 한 건 조회·의견 보내기·멈추기를 실제 서버처럼 상태를 바꿔 가며 돌려준다(#253).
+    // 토론 한 건 조회·의견 보내기·멈추기를 실제 서버처럼 상태를 바꿔 가며 돌려준다(#99).
     const matched = pathname.match(/^\/api\/chats\/146\/subagents\/discussions\/(\w+)(?:\/(continue|pause))?$/);
     if (matched) {
       const detail = details[matched[1]!]!;
@@ -77,7 +77,7 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await page.screenshot({ path: `artifacts/ui-245-delegation-question-${name}.png` });
   });
 
-  // #248: 토론은 맡긴 작업과 섞이지 않고 토론 하나가 카드 하나로 보인다.
+  // #99: 토론은 맡긴 작업과 섞이지 않고 토론 하나가 카드 하나로 보인다.
   test(`토론을 맡긴 작업과 구분해 묶어 보여준다(${name})`, async ({ page }) => {
     await mockApi(page);
     await page.setViewportSize(viewport);
@@ -95,7 +95,7 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(cards.first().locator(".subagent-item-head .activity-chip")).toHaveText("권한 요청");
     await expect(cards.first().locator(".subagent-item-approvals")).toContainText("rg cache src");
     await expect(cards.nth(1)).toContainText("정해진 라운드를 모두 마침");
-    // 라운드를 다 써서 끝난 토론이 합의된 것처럼 보이지 않아야 한다(#251).
+    // 라운드를 다 써서 끝난 토론이 합의된 것처럼 보이지 않아야 한다(#99).
     await expect(cards.nth(1).locator(".subagent-item-head .activity-chip")).toHaveText("쟁점 1개 남음");
     expect(await manager.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await page.screenshot({ path: `artifacts/ui-248-discussion-${name}.png` });
@@ -112,7 +112,7 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
   });
 }
 
-// #253: 토론을 대화처럼 보고 라운드 사이에 끼어든다.
+// #99: 토론을 대화처럼 보고 라운드 사이에 끼어든다.
 for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mobile", { width: 390, height: 844 }]] as const) {
   test(`토론을 대화처럼 보고 의견을 보내거나 멈출 수 있다(${name})`, async ({ page }) => {
     await mockApi(page);
@@ -162,7 +162,7 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await manager.getByRole("button", { name: "목록" }).click();
     await manager.getByRole("button", { name: "토론 보기" }).nth(1).click();
     await expect(body.locator(".discussion-round.end")).toContainText("쟁점 1개 남음");
-    // #258: 쟁점이 남은 토론은 의견 없이도 이어가고, 쟁점이 없을 때까지로 바꿀 수 있다.
+    // #99: 쟁점이 남은 토론은 의견 없이도 이어가고, 쟁점이 없을 때까지로 바꿀 수 있다.
     await expect(manager.getByText("의견 없이도 이어갈 수 있습니다. 최대 5라운드 더 토론합니다.")).toBeVisible();
     await manager.getByRole("checkbox", { name: "쟁점이 없을 때까지" }).check();
     await expect(manager.getByText("의견 없이도 이어갈 수 있습니다. 쟁점이 없을 때까지 토론합니다.")).toBeVisible();
@@ -178,7 +178,7 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
   });
 }
 
-// #249: 패널 뒤의 막이 button이라 공통 hover 배경(흰색)이 적용돼 채팅 화면이 하얗게 가려졌다.
+// #102: 패널 뒤의 막이 button이라 공통 hover 배경(흰색)이 적용돼 채팅 화면이 하얗게 가려졌다.
 test("서브 에이전트 패널을 열고 채팅 영역에 마우스를 올려도 화면이 하얗게 가려지지 않는다", async ({ page }) => {
   await mockApi(page);
   await page.setViewportSize({ width: 1423, height: 726 });

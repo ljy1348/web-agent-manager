@@ -125,7 +125,7 @@ describe("TOTP MFA", () => {
     expect((await post(baseUrl, "/login", { username: "mfa-admin", password: "correct-password" })).status).toBe(200);
   });
 
-  it("외부망에서는 MFA로 확인한 세션만 삭제할 수 있고, 전체 백업과 MFA 등록은 계속 막는다(#278)", async () => {
+  it("외부망에서는 MFA로 확인한 세션만 삭제할 수 있고, 전체 백업과 MFA 등록은 계속 막는다(#111)", async () => {
     const { database, config } = context();
     database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("mfa-remote", await hashPassword("correct-password"));
     let trusted = false;
@@ -159,7 +159,7 @@ describe("TOTP MFA", () => {
     expect((await probe("delete")).status).toBe(200);
   });
 
-  it("MFA로 풀리는 경로는 모두 최근 본인 확인을 요구하고, 중계 검사 목록과 정확히 같다(#278, #279)", () => {
+  it("MFA로 풀리는 경로는 모두 최근 본인 확인을 요구하고, 중계 검사 목록과 정확히 같다(#111)", () => {
     const paths: Array<[string, string]> = [];
     const others: Array<[string, string]> = [];
     const directory = path.resolve("src/server/routes");
@@ -177,7 +177,7 @@ describe("TOTP MFA", () => {
     expect(others.filter(([method, route]) => requiresTrustedNetworkOrMfa(method, route))).toEqual([]);
   });
 
-  it("맞는 비밀번호로 MFA 등록을 번갈아 호출해도 인증 코드 실패 횟수는 되돌아가지 않는다(#269)", async () => {
+  it("맞는 비밀번호로 MFA 등록을 번갈아 호출해도 인증 코드 실패 횟수는 되돌아가지 않는다(#109)", async () => {
     const { database, config } = context();
     database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("mfa-guess", await hashPassword("correct-password"));
     const baseUrl = await serve(database, config);

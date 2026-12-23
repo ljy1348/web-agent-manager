@@ -316,7 +316,7 @@ describe("에이전트 토론", () => {
     expect(status.discussion).toMatchObject({ status: "completed", currentRound: 2, endReason: "남은 쟁점이 없어 종료" });
     const [first, second] = status.participants.map((item: { chatId: number }) => item.chatId) as [number, number];
     expect(first).not.toBe(second);
-    // 주제·의견은 파일로 두고 채팅에는 읽을 파일만 짧게 보낸다(#252).
+    // 주제·의견은 파일로 두고 채팅에는 읽을 파일만 짧게 보낸다(#99).
     for (const message of harness.sent.slice(0, 2)) {
       expect(readFiles(harness, message.text)["topic.md"]).toContain("캐시를 둘까?");
       expect(message.text).not.toContain("캐시를 둘까?");
@@ -344,7 +344,7 @@ describe("에이전트 토론", () => {
     expect(harness.sent).toHaveLength(10);
   });
 
-  // #251·#252: 끝에 있는 결론이 잘리거나, 앞 라운드에서 철회한 주장을 최종 입장으로 읽지 않게 한다.
+  // #99·#99: 끝에 있는 결론이 잘리거나, 앞 라운드에서 철회한 주장을 최종 입장으로 읽지 않게 한다.
   it("결과는 최종 의견과 이전 라운드를 다른 파일로 나누고 긴 의견도 자르지 않는다", async () => {
     const harness = createHarness(({ chatId }, round) => round === 1 ? `첫의견-${chatId}` : `앞부분-${chatId}${"가".repeat(9_000)}끝결론-${chatId}\n남은 쟁점: 2`);
     await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two, maxRounds: 2 });
@@ -401,7 +401,7 @@ describe("에이전트 토론", () => {
     expect(pair.pushed).toHaveLength(1);
   });
 
-  // #253: 사용자가 토론에 끼어들기
+  // #99: 사용자가 토론에 끼어들기
   it("라운드 중에 보낸 사용자 의견은 합의했더라도 다음 라운드에 참가자 모두에게 같은 파일로 전달한다", async () => {
     const harness = createHarness(() => null);
     const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two });
@@ -439,7 +439,7 @@ describe("에이전트 토론", () => {
     expect(readFiles(harness, harness.pushed[1]!.text)["result.md"]).toContain("의견 7");
   });
 
-  // #258: 이어하기
+  // #99: 이어하기
   it("쟁점이 없을 때까지 진행하면 5라운드를 넘어도 이어가고, 끝내 갈리면 안전 상한에서 멈춘다", async () => {
     const harness = createHarness((_sent, round) => `의견\n남은 쟁점: ${round < 8 ? 1 : 0}`);
     const { discussion: { id } } = await harness.call("discussion.start", { sourceChatId: PARENT, topic: "주제", participants: two, untilResolved: true });

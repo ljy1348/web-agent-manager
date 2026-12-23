@@ -364,7 +364,7 @@ export class GitWorkspaceService {
     const row = this.database.prepare(`
       SELECT c.*, p.path AS project_path, p.projectless FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
     `).get(chatId) as (ChatWorkspaceRow & { projectless: number }) | undefined;
-    // 프로젝트 없는 대화의 폴더는 앱의 것이거나 사용자의 결과물이 든 곳이라 Git 검사도 정리도 하지 않는다(#260, #262).
+    // 프로젝트 없는 대화의 폴더는 앱의 것이거나 사용자의 결과물이 든 곳이라 Git 검사도 정리도 하지 않는다(#104).
     if (!row?.worktree_path || row.projectless) return { worktreeRemoved: false, worktreePath: null, branch: null };
     // 마지막 사용 채팅인지 미리 확인해, 폴더까지 정리됐는지 화면에 알릴 수 있게 한다.
     const others = this.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE worktree_path = ? AND id != ?")

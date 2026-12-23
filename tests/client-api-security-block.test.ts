@@ -70,7 +70,7 @@ describe("api() 403 차단 원인 처리", () => {
     expect(handler).toHaveBeenCalledWith("network", "되돌릴 수 없는 작업은 내부망에서만 할 수 있습니다.");
   });
 
-  it("MFA로 풀 수 있는 외부망 차단은 MFA 안내를 띄운다(#278)", async () => {
+  it("MFA로 풀 수 있는 외부망 차단은 MFA 안내를 띄운다(#111)", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(403, { error: "외부망", networkRestricted: true, mfaUnlocks: true })));
     const handler = vi.fn().mockResolvedValue(false);
     setSecurityBlockHandler(handler);

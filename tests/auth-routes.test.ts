@@ -314,7 +314,7 @@ describe("인증 라우트 보안", () => {
       headers: { "content-type": "application/json", cookie: second.cookie, "x-csrf-token": second.csrfToken },
       body: JSON.stringify({ currentPassword: "incorrect-password", newPassword: "new-correct-password" }),
     });
-    // 401이면 화면이 세션 만료로 보고 로그인 화면으로 보낸다(#269).
+    // 401이면 화면이 세션 만료로 보고 로그인 화면으로 보낸다(#109).
     expect(denied.status).toBe(403);
     expect((database.prepare("SELECT COUNT(*) AS count FROM web_sessions").get() as { count: number }).count).toBe(2);
 

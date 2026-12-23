@@ -29,7 +29,7 @@ export function askParentFooter(delegationId: string, sourceChatId: number): str
   return `\n\n---\n[WAM 위임 안내] 부모 채팅은 #${sourceChatId}입니다. 결과가 달라질 만큼 요구가 애매하면 추측하지 말고 web_agent_manager_ask_parent 도구로 질문하세요(delegationId: ${delegationId}). 질문한 뒤에는 턴을 마치면 되고, 답은 이 채팅에 새 메시지로 옵니다. 도구가 없으면 질문을 최종 답변에 적고 마치세요. 사소한 선택은 직접 정하고 결과에 밝히세요.`;
 }
 
-// 위임받은 자식의 질문을 부모에게 전달하고, 부모의 답을 자식의 새 메시지로 넣는다(#245).
+// 위임받은 자식의 질문을 부모에게 전달하고, 부모의 답을 자식의 새 메시지로 넣는다(#100).
 export class DelegationQuestionService {
   private readonly delivering = new Set<string>();
   private readonly now: () => number;

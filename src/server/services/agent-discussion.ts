@@ -14,9 +14,9 @@ const PARTICIPANT_CEILING = 6;
 // 사용자가 토론에 보내는 의견 하나의 최대 길이.
 const MAX_MESSAGE_LENGTH = 20_000;
 const MIN_ROUNDS = 2;
-// 시작할 때와 이어갈 때의 기본값이자 최대값(#250·#258, 사용자 결정). 남은 쟁점이 없으면 더 일찍 끝난다.
+// 시작할 때와 이어갈 때의 기본값이자 최대값(#99·#99, 사용자 결정). 남은 쟁점이 없으면 더 일찍 끝난다.
 const MAX_ROUNDS = 5;
-// '쟁점이 없을 때까지'를 켜도 한 번에 넘지 않는 라운드 수. 의견이 끝내 갈리면 사용량을 끝없이 쓰게 된다(#258).
+// '쟁점이 없을 때까지'를 켜도 한 번에 넘지 않는 라운드 수. 의견이 끝내 갈리면 사용량을 끝없이 쓰게 된다(#99).
 const UNTIL_RESOLVED_ROUNDS = 30;
 // 한 참가자가 답하지 않아도 토론 전체가 멈추지 않도록, 이 시간이 지나면 그 참가자를 빼고 진행한다.
 const TURN_TIMEOUT_MS = 30 * 60_000;
@@ -148,7 +148,7 @@ function compactOpinion(content: string): string {
   return `${content.slice(0, OPINION_MAX_CHARS)}\n…(${(content.length - OPINION_MAX_CHARS).toLocaleString("en-US")}자 생략)`;
 }
 
-// 서브 에이전트 패널에 보일 프로젝트의 토론 목록. 원래 채팅이 삭제된 토론은 참가자 채팅으로 프로젝트를 찾는다(#248).
+// 서브 에이전트 패널에 보일 프로젝트의 토론 목록. 원래 채팅이 삭제된 토론은 참가자 채팅으로 프로젝트를 찾는다(#99).
 export function listProjectDiscussions(database: AppDatabase, projectId: number): unknown[] {
   const rows = database.prepare(`
     SELECT d.id, d.source_chat_id, substr(d.topic, 1, 500) AS topic, d.max_rounds, d.current_round, d.status, d.end_reason, d.paused, d.until_resolved,
@@ -182,7 +182,7 @@ function withParticipants<T extends { id: string; current_round: number; end_rea
   };
 }
 
-// 라운드 진행·종료 조건·결과 전달을 서버가 맡는 에이전트 토론(#243). 실제 대화는 위임으로 만든 자식 채팅에서 한다.
+// 라운드 진행·종료 조건·결과 전달을 서버가 맡는 에이전트 토론(#99). 실제 대화는 위임으로 만든 자식 채팅에서 한다.
 export class DiscussionService {
   private readonly advancing = new Set<string>();
   // 서버가 바빠 질문 전송을 미루기 시작한 시각.
@@ -213,7 +213,7 @@ export class DiscussionService {
     return this.dependencies.database.prepare("SELECT id, round, author, content, created_at FROM discussion_messages WHERE discussion_id = ? ORDER BY id").all(id) as MessageRow[];
   }
 
-  // 토론 화면에 보일 전체 내용. 의견을 자르지 않고 사용자 의견과 함께 돌려준다(#253).
+  // 토론 화면에 보일 전체 내용. 의견을 자르지 않고 사용자 의견과 함께 돌려준다(#99).
   read(id: string): unknown {
     const discussion = this.find(this.resolveId({ discussionId: id }))!;
     return {
@@ -230,14 +230,14 @@ export class DiscussionService {
       && this.participants(discussion.id).filter((item) => !item.dropped_reason && item.chat_id).length >= MIN_PARTICIPANTS;
   }
 
-  // 사용자가 화면에서 의견을 보내거나 토론을 이어간다(#253, #258).
+  // 사용자가 화면에서 의견을 보내거나 토론을 이어간다(#99).
   continueByUser(id: string, input: ContinueInput, userId: number | null): unknown {
     const discussion = this.find(this.resolveId({ discussionId: id }))!;
     this.extend(discussion, input, "user", userId);
     return this.read(discussion.id);
   }
 
-  // 토론을 시작한 채팅의 에이전트가 끝난 토론을 이어가거나 진행 중인 토론의 조건을 바꾼다(#258).
+  // 토론을 시작한 채팅의 에이전트가 끝난 토론을 이어가거나 진행 중인 토론의 조건을 바꾼다(#99).
   continueByAgent(params: Record<string, unknown>): unknown {
     const discussion = this.find(this.resolveId(params))!;
     // 참가자나 다른 채팅이 토론을 늘리지 못하게 한다. 결과도 원래 채팅으로만 간다.
@@ -284,7 +284,7 @@ export class DiscussionService {
     void this.advanceAll();
   }
 
-  // 이번 라운드가 끝나면 다음 라운드로 넘어가지 않고 멈추거나, 멈춘 토론을 이어간다(#253).
+  // 이번 라운드가 끝나면 다음 라운드로 넘어가지 않고 멈추거나, 멈춘 토론을 이어간다(#99).
   setPaused(id: string, paused: boolean, userId: number | null): unknown {
     const { database } = this.dependencies;
     const discussion = this.find(this.resolveId({ discussionId: id }))!;
@@ -476,7 +476,7 @@ export class DiscussionService {
     // 참가자를 닫는 동안 사용자가 멈추거나 의견을 보냈을 수 있어 지금 상태를 다시 읽는다.
     const latest = this.find(id)!;
     if (latest.status !== "running" || latest.paused) return false;
-    // 새로 보낸 의견이 있으면 합의나 최대 라운드와 관계없이 더 진행한다(#253). 마지막 라운드였다면 기본 라운드만큼 늘린다(#258).
+    // 새로 보낸 의견이 있으면 합의나 최대 라운드와 관계없이 더 진행한다(#99). 마지막 라운드였다면 기본 라운드만큼 늘린다(#99).
     const hasMessage = this.messages(id).some((message) => message.round === null);
     // 1라운드는 서로의 의견을 보기 전이라 쟁점 수를 판단에 쓰지 않는다.
     if (!hasMessage && round > 1 && done.every((turn) => turn.open_issues === 0)) {
@@ -597,7 +597,7 @@ export class DiscussionService {
     writeAudit(this.dependencies.database, null, "agent.discussion_finish", "discussion", id, { status, reason });
   }
 
-  // 토론 파일을 프로젝트와 원래 채팅의 작업 폴더에 쓰고 첨부 표기를 돌려준다. 내용은 DB에서 다시 만들 수 있어 덮어써도 된다(#252).
+  // 토론 파일을 프로젝트와 원래 채팅의 작업 폴더에 쓰고 첨부 표기를 돌려준다. 내용은 DB에서 다시 만들 수 있어 덮어써도 된다(#99).
   private writeFile(discussion: DiscussionRow, name: string, content: string): string {
     const source = this.dependencies.database.prepare(`
       SELECT p.path AS project_path, COALESCE(c.worktree_path, p.path) AS workspace_path
@@ -635,7 +635,7 @@ export class DiscussionService {
     ].join("\n\n");
   }
 
-  // 라운드에 맞는 짧은 질문을 만든다. 주제와 상대 의견은 파일로 두고 읽을 파일만 알려 준다(#252).
+  // 라운드에 맞는 짧은 질문을 만든다. 주제와 상대 의견은 파일로 두고 읽을 파일만 알려 준다(#99).
   private buildPrompt(discussion: DiscussionRow, participant: ParticipantRow): string {
     const round = discussion.current_round;
     if (round === 1) {
@@ -680,7 +680,7 @@ export class DiscussionService {
     if (sent) database.prepare("UPDATE discussions SET reported_at = ? WHERE id = ? AND status <> 'running'").run(this.timestamp(), id);
   }
 
-  // 원래 채팅에 보낼 짧은 안내를 만든다. 최종 의견과 이전 라운드를 다른 파일로 나눠 평소에는 최종 의견만 읽게 한다(#251, #252).
+  // 원래 채팅에 보낼 짧은 안내를 만든다. 최종 의견과 이전 라운드를 다른 파일로 나눠 평소에는 최종 의견만 읽게 한다(#99).
   private buildReport(discussion: DiscussionRow): string {
     const participants = this.participants(discussion.id);
     const turns = this.turns(discussion.id).filter((turn) => turn.status === "done");

@@ -236,7 +236,7 @@ export function projectFileContentUrl(projectId: number, filePath: string, chatI
   return resolveApiUrl(`/projects/${projectId}/files/content/${encodedPath}${chatId ? `?chatId=${chatId}` : ""}`);
 }
 
-// 다운로드 주소 끝에 붙일 실제 파일 이름을 만든다. 안드로이드 앱은 헤더의 한글 이름을 못 읽으면 주소 끝을 이름으로 쓴다(#259).
+// 다운로드 주소 끝에 붙일 실제 파일 이름을 만든다. 안드로이드 앱은 헤더의 한글 이름을 못 읽으면 주소 끝을 이름으로 쓴다(#103).
 export function downloadNameSegment(filePath: string): string {
   const name = filePath.replaceAll("\\", "/").split("/").pop();
   return name ? `/${encodeURIComponent(name)}` : "";

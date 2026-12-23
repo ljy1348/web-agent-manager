@@ -77,7 +77,7 @@ interface BridgeDelegation {
   completed_at: string | null;
 }
 
-// 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#255)도 우리 요청이 온전히
+// 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#100)도 우리 요청이 온전히
 // 끝에 있으면 인정한다. 짧은 요청은 다른 입력의 끝과 우연히 같을 수 있어 정확히 같은 것만 인정한다.
 function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
   const content = recorded.replace(/\r\n/g, "\n").trim();
@@ -94,7 +94,7 @@ export class AgentBridge {
   private settling = false;
   private deliveryEnabled = false;
   private readonly questions: DelegationQuestionService;
-  // 사용자 의견·멈춤은 로그인한 웹 요청으로만 받는다. 소켓 메서드로 열면 에이전트가 사용자 말처럼 보낼 수 있다(#253).
+  // 사용자 의견·멈춤은 로그인한 웹 요청으로만 받는다. 소켓 메서드로 열면 에이전트가 사용자 말처럼 보낼 수 있다(#99).
   readonly discussions: DiscussionService;
 
   constructor(private readonly dependencies: AgentBridgeDependencies) {
@@ -626,7 +626,7 @@ export class AgentBridge {
         WHERE id = ?
       `).run(JSON.stringify(result), delegationId);
       this.turnEndedAtAtDelivery.delete(delegationId);
-      // 같은 자식에게 이어서 시킬 수 있도록 터미널을 바로 닫지 않는다(#244). 쉬는 자식은 IdleChatReaper가 유예 뒤 닫는다.
+      // 같은 자식에게 이어서 시킬 수 있도록 터미널을 바로 닫지 않는다(#100). 쉬는 자식은 IdleChatReaper가 유예 뒤 닫는다.
       return this.getDelegation({ delegationId });
     }
     if (!chat.busy && ["stopped", "error"].includes(chat.status)) {

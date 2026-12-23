@@ -5,7 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { canonicalPath } from "../core/security";
 
 // Codex·Claude 데스크톱 앱은 프로젝트 없이 시작해도 대화마다 전용 폴더를 만든다. 폴더마다 프로젝트로
-// 등록하면 목록이 대화 수만큼 늘어나므로, 앱이 만드는 폴더 모양을 알아보고 한 프로젝트로 모은다(#260).
+// 등록하면 목록이 대화 수만큼 늘어나므로, 앱이 만드는 폴더 모양을 알아보고 한 프로젝트로 모은다(#104).
 const PROJECTLESS_NAME = "프로젝트 없음";
 const PROJECTLESS_DIRNAME = "wam-no-project";
 // Codex 기본 위치: <홈>/Documents/Codex/<날짜>/<대화 이름>
@@ -47,7 +47,7 @@ function findProjectlessProject(database: AppDatabase): { id: number; path: stri
   return database.prepare("SELECT id, path FROM projects WHERE projectless = 1").get() as { id: number; path: string } | undefined;
 }
 
-// 프로젝트 없는 대화를 모으는 프로젝트를 찾거나 만든다. 새 채팅을 시작하는 기본 항목이라 삭제할 수 없다(#262).
+// 프로젝트 없는 대화를 모으는 프로젝트를 찾거나 만든다. 새 채팅을 시작하는 기본 항목이라 삭제할 수 없다(#104).
 export function projectlessProject(database: AppDatabase, config: Pick<AppConfig, "dataDir" | "projectsDir">): { id: number; path: string } {
   const existing = findProjectlessProject(database);
   if (existing) return existing;
@@ -60,7 +60,7 @@ export function projectlessProject(database: AppDatabase, config: Pick<AppConfig
   return findProjectlessProject(database)!;
 }
 
-// WAM에서 프로젝트 없이 시작한 채팅의 전용 폴더를 만든다. 채팅끼리 파일이 섞이지 않게 매번 새 폴더를 쓴다(#262).
+// WAM에서 프로젝트 없이 시작한 채팅의 전용 폴더를 만든다. 채팅끼리 파일이 섞이지 않게 매번 새 폴더를 쓴다(#104).
 export function createProjectlessWorkspace(root: string, chatId: number, now = new Date()): string {
   const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
   const directory = path.join(root, date);

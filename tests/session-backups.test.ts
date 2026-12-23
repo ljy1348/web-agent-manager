@@ -138,7 +138,7 @@ describe("세션 백업/삭제/복원", () => {
     expect(restoredSession?.messages.map((message) => message.content)).toContain("코덱스 백업 테스트");
   });
 
-  it("프로젝트 없는 채팅은 복원한 뒤에도 전용 폴더에서 이어진다 (#262)", () => {
+  it("프로젝트 없는 채팅은 복원한 뒤에도 전용 폴더에서 이어진다 (#104)", () => {
     const { database, projectPath, historyRoot, service, projectId } = prepareService("claude");
     const workspace = path.join(projectPath, "2026-12-22", "chat-1-abc");
     fs.mkdirSync(workspace, { recursive: true });

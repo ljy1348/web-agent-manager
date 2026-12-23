@@ -179,7 +179,7 @@ export class HistorySynchronizer {
   private readonly lastSeenTurnEnd = new Map<number, string>();
   // 부모 턴은 끝났지만 위임이 남아 아직 보내지 않은 완료 알림.
   private readonly heldCompletions = new Map<number, HeldCompletion>();
-  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#266·#267).
+  // 채팅별로 뒤에서 도는 작업과 마지막 종료 시각(#108·#108).
   private readonly backgroundByChat = new Map<number, { adapter: ProviderAdapter; file: string; tasks: HistoryBackgroundTask[]; endedAt: string | null }>();
   // 본문 파일별로 마지막에 확인한 "토큰이 붙은 메시지 수". 사이드카 갱신이 실제 토큰 추가인지 가린다.
   private readonly lastTokenUsageCount = new Map<string, number>();
@@ -207,7 +207,7 @@ export class HistorySynchronizer {
     this.releaseAbsorbedChats();
     mergeProjectlessProjects(this.database, this.config);
     try {
-      // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#262).
+      // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#104).
       projectlessProject(this.database, this.config);
     } catch (error) {
       // 폴더를 만들지 못해도 다른 프로젝트는 그대로 써야 하므로 서버 시작을 막지 않는다.
@@ -457,7 +457,7 @@ export class HistorySynchronizer {
         WHERE c.worktree_path = ? AND c.provider = ? AND c.worktree_path <> p.path
         ORDER BY c.id DESC LIMIT 1
       `).get(normalizedPath, session.provider) as { id: number; projectId: number; branch: string | null } | undefined;
-      // 앱이 프로젝트 없는 대화용으로 만든 폴더는 한 프로젝트로 모으고 폴더는 채팅에 남긴다(#260).
+      // 앱이 프로젝트 없는 대화용으로 만든 폴더는 한 프로젝트로 모으고 폴더는 채팅에 남긴다(#104).
       const projectless = registeredProject || worktreeOwner ? null : this.projectlessTarget(session, normalizedPath);
       const project: { id: number } = registeredProject ?? (worktreeOwner ? { id: worktreeOwner.projectId } : projectless?.project ?? this.discoverProject(normalizedPath));
       if (registeredProject) {

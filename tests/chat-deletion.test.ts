@@ -67,7 +67,7 @@ function fixture() {
 }
 const admin = { id: 1, username: "admin", role: "admin" } as never;
 
-describe("채팅 삭제를 뒤에서 마무리(#280)", () => {
+describe("채팅 삭제를 뒤에서 마무리(#112)", () => {
   it("요청 즉시 숨기고, 기록이 없는 채팅은 백업 없이 지우며, 지우지 못한 채팅은 이유와 함께 되돌린다", async () => {
     const value = fixture();
     const [normal, noHistory, dirty, kept] = [value.chat({ status: "running" }), value.chat({ history: false }), value.chat(), value.chat()];
@@ -135,7 +135,7 @@ describe("채팅 삭제를 뒤에서 마무리(#280)", () => {
   });
 });
 
-describe("Claude 기록 자동 백업(#281)", () => {
+describe("Claude 기록 자동 백업(#112)", () => {
   it("보관 기간의 3분의 2가 지난 채팅만 한 번 백업하고, 원본이 지워지면 복원할 수 있다", async () => {
     const value = fixture();
     const [old, recent] = [value.chat({ ageDays: 21 }), value.chat({ ageDays: 19 })];
@@ -184,7 +184,7 @@ describe("Claude 기록 자동 백업(#281)", () => {
   });
 });
 
-it("Codex 의존 관계는 파일 전체를 읽지 않고 첫 줄로 확인한다(#280)", () => {
+it("Codex 의존 관계는 파일 전체를 읽지 않고 첫 줄로 확인한다(#112)", () => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wam-rollout-")));
   cleanup.push(() => fs.rmSync(root, { recursive: true, force: true }));
   const directory = path.join(root, "sessions", "2026", "12", "01"); fs.mkdirSync(directory, { recursive: true });

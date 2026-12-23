@@ -83,7 +83,7 @@ function safeFailure(error: unknown): string {
 export async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number }> {
   const dispatcher = new Agent({
     connect: {
-      // Node 20부터는 all: true로 호출해 주소 배열을 기대한다(#272).
+      // Node 20부터는 all: true로 호출해 주소 배열을 기대한다(#110).
       lookup: (_hostname, options, callback) => options.all
         ? callback(null, [{ address: target.address, family: target.family }])
         : callback(null, target.address, target.family),

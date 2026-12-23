@@ -200,7 +200,7 @@ describe("파일 API", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  // #259: 한글 이름이 깨지거나 정해진 이름으로 바뀌지 않아야 한다.
+  // #103: 한글 이름이 깨지거나 정해진 이름으로 바뀌지 않아야 한다.
   it("한글 파일 이름을 그대로 저장하고 내려준다", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     const stored = "1797904516630_dcd6b7a2_스크린샷 (1).png";

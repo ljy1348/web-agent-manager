@@ -6,7 +6,7 @@ export interface BuiltinCommand { provider: Provider; source: string; name: stri
 type Row = [name: string, description: string, args?: true];
 
 // 실제 CLI의 `/` 자동완성에서 확인한 명령(2026-12-22, Codex 0.179.0 · Claude Code 2.1.355 · Antigravity 1.6.2).
-// Grok은 로그인이 풀려 있어 설치본에 든 공식 문서(04-slash-commands.md)를 기준으로 했다(#264).
+// Grok은 로그인이 풀려 있어 설치본에 든 공식 문서(04-slash-commands.md)를 기준으로 했다(#107).
 const CLAUDE: Row[] = [
   ["autocompact", "문맥이 얼마나 찼을 때 자동으로 요약할지 정합니다.", true],
   ["bug", "버그를 신고하거나 세션을 공유합니다."],

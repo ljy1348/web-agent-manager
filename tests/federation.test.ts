@@ -139,7 +139,7 @@ describe("optional WAM federation", () => {
     }
   });
 
-  it("외부망 접속자는 연결된 컴퓨터에서도 숨김 파일을 못 보고, MFA로 확인해야 삭제할 수 있다(#279)", async () => {
+  it("외부망 접속자는 연결된 컴퓨터에서도 숨김 파일을 못 보고, MFA로 확인해야 삭제할 수 있다(#111)", async () => {
     const node = fixture(); const hub = fixture();
     const project = path.join(node.root, "project"); fs.mkdirSync(project);
     fs.writeFileSync(path.join(project, ".env"), "SECRET=1"); fs.writeFileSync(path.join(project, "a.txt"), "a");
@@ -191,7 +191,7 @@ describe("optional WAM federation", () => {
     }
   });
 
-  // #259: 예전 버전 노드는 이름이 붙은 다운로드 주소를 모르므로 중계할 때 뗀다.
+  // #103: 예전 버전 노드는 이름이 붙은 다운로드 주소를 모르므로 중계할 때 뗀다.
   it("다운로드 주소 끝의 파일 이름은 떼고 원격에 전달한다", async () => {
     const paths: string[] = [];
     const stub = { request: async (_id: string, path: string) => { paths.push(path); return { status: 200, body: new Uint8Array(), contentType: "text/plain" }; } };

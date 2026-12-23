@@ -44,7 +44,7 @@ const RECENT_WORKING_WINDOW_MS = 2 * 60 * 1000;
 const UNFINISHED_WINDOW_MS = 15 * 60 * 1000;
 const TAIL_BYTES = 256 * 1024;
 
-// 부모 CLI가 켜져 있는지 확인한다. 뒤에서 도는 작업은 부모가 쉬는 동안에도 계속되므로 busy만으로 판정하지 않는다(#265).
+// 부모 CLI가 켜져 있는지 확인한다. 뒤에서 도는 작업은 부모가 쉬는 동안에도 계속되므로 busy만으로 판정하지 않는다(#108).
 function isChatAlive(chat: ChatRecord): boolean {
   return chat.busy === 1 || chat.status === "running";
 }
@@ -383,7 +383,7 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
             || (nickname && agentPath ? `${nickname} (${path.posix.basename(agentPath)})` : null)
             || role
             || `Codex 에이전트 ${childId.slice(0, 8)}`;
-          // edge_status는 자식이 도는 중에도 끝난 뒤에도 `open`이라(실측) 자식 기록의 마지막 턴을 먼저 본다(#268).
+          // edge_status는 자식이 도는 중에도 끝난 뒤에도 `open`이라(실측) 자식 기록의 마지막 턴을 먼저 본다(#108).
           const status = (rolloutFile && codexRolloutStatus(chat, rolloutFile)) || mapGenericStatus(row.edge_status, "completed");
           const stat = rolloutFile ? statIso(rolloutFile) : { birthtime: null, mtime: null, mtimeMs: 0 };
           results.set(childId, {

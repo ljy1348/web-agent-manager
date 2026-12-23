@@ -119,7 +119,7 @@ function shortProjectPath(projectPath: string, home: string): string {
   return projectPath;
 }
 
-// 프로젝트 선택 목록의 문구. '프로젝트 없음'의 폴더는 WAM이 만든 내부용이라 경로를 보이지 않는다(#260).
+// 프로젝트 선택 목록의 문구. '프로젝트 없음'의 폴더는 WAM이 만든 내부용이라 경로를 보이지 않는다(#104).
 function projectOptionLabel(item: Json, home: string): string {
   return item.projectless ? item.name : `${item.name} · ${shortProjectPath(item.path, home)}`;
 }
@@ -756,7 +756,7 @@ function App(): React.ReactElement {
           if (chatRef.current?.id === message.payload.chatId) setChat(null);
         }
         if (message.type === "session_backups_updated") void loadSessionBackups(projectRef.current?.id).catch(() => undefined);
-        // 서버가 끝내 지우지 못한 채팅은 이유와 함께 목록에 돌아온다(#280).
+        // 서버가 끝내 지우지 못한 채팅은 이유와 함께 목록에 돌아온다(#112).
         if (message.type === "chat_delete_failed") {
           scheduleChatRefresh();
           showNotification("채팅을 삭제하지 못했습니다", `${message.payload?.title || ""} · ${message.payload?.message || ""}`);

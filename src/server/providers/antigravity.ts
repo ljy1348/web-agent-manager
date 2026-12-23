@@ -15,7 +15,7 @@ import { isAntigravityUsageKeepalivePrompt } from "../../shared/usage-keepalive"
 // transcriptPath와 같은 파일). 원본 `conversations/<ID>.db`는 스키마가 공개되지 않은 protobuf라 이 JSONL만 읽는다.
 const TRANSCRIPT_FILE = "transcript.jsonl";
 // transcript.jsonl은 약 4KB가 넘는 글의 가운데를 `<truncated N bytes>`로 자르고 truncated_fields에 표시한다. 같은 단계의
-// 잘리지 않은 글은 이 파일에 있다(#254).
+// 잘리지 않은 글은 이 파일에 있다(#101).
 const FULL_TRANSCRIPT_FILE = "transcript_full.jsonl";
 // 잘리면 안 되는 단계. 도구 출력은 수십 KB씩이라 잘린 채로 둔다(전체본이 10MB를 넘는 대화도 있다).
 const RESTORED_STEP_TYPES = new Set(["USER_INPUT", "PLANNER_RESPONSE", "ERROR_MESSAGE"]);
@@ -213,7 +213,7 @@ function turnEndedAt(records: TranscriptRecord[], summary: AgySummary | undefine
   return null;
 }
 
-// 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#267).
+// 뒤에서 도는 서브 에이전트의 시작과 종료를 짝지어 남은 것을 추린다(#108).
 function backgroundWork(records: TranscriptRecord[]): BackgroundTaskState {
   const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null };
   for (const record of records) {

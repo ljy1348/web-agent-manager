@@ -360,7 +360,7 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
     const poll = async () => {
       if (disposed || running || document.visibilityState !== "visible") return;
       running = true;
-      // 응답을 기다리는 사이 다른 PR·이슈로 옮겼으면 늦은 응답으로 화면을 되돌리지 않는다(#277).
+      // 응답을 기다리는 사이 다른 PR·이슈로 옮겼으면 늦은 응답으로 화면을 되돌리지 않는다(#110).
       const number = Number(selectedPullRequest.number);
       try {
         const detail = await api(withQuery(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId), "refresh", 1));

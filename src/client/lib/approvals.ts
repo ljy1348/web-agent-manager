@@ -202,7 +202,7 @@ export function approvalActions(item: Json): ApprovalAction[] {
   ];
 }
 
-// 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트가 있으면 따로 알린다(#266). 다른 상태는 그대로 둔다.
+// 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트가 있으면 따로 알린다(#108). 다른 상태는 그대로 둔다.
 export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatActivity {
   return activity.className === "idle" && subagents > 0 ? { label: `뒤에서 작업중 ${subagents}`, className: "background" } : activity;
 }

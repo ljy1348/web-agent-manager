@@ -69,7 +69,7 @@ describe("history-sync 외부 대화 표시 (#142)", () => {
   }
 });
 
-describe("프로젝트 없는 데스크톱 앱 대화 (#260)", () => {
+describe("프로젝트 없는 데스크톱 앱 대화 (#104)", () => {
   // 앱이 만드는 폴더 모양과 홈 폴더를 갖춘 임시 환경을 만든다.
   function setup(showExternalChats = true) {
     const root = makeDir("wam-projectless-");
@@ -106,7 +106,7 @@ describe("프로젝트 없는 데스크톱 앱 대화 (#260)", () => {
     expect(database.prepare("SELECT p.name FROM chats c JOIN projects p ON p.id = c.project_id WHERE provider_session_id = 's3'").get()).toEqual({ name: "직접 등록" });
   });
 
-  it("WAM에서 시작한 채팅에 기록을 붙이고, 채팅 없이 남은 기록도 전용 폴더에서 이어지게 한다 (#262)", () => {
+  it("WAM에서 시작한 채팅에 기록을 붙이고, 채팅 없이 남은 기록도 전용 폴더에서 이어지게 한다 (#104)", () => {
     const { config, historyRoot, database, sync } = setup();
     const project = projectlessProject(database, config);
     const insert = (name: string) => Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title) VALUES (?, 'claude', ?, 'running', '새 채팅')").run(project.id, name).lastInsertRowid);
@@ -131,7 +131,7 @@ describe("프로젝트 없는 데스크톱 앱 대화 (#260)", () => {
   });
 
   // agy는 작업 폴더를 기록 파일이 아니라 요약 DB에만 남기고 대화 ID도 미리 정할 수 없어 따로 확인한다.
-  it("agy로 시작한 채팅도 폴더로 구분해 각자에게 기록을 붙인다 (#262)", () => {
+  it("agy로 시작한 채팅도 폴더로 구분해 각자에게 기록을 붙인다 (#104)", () => {
     const root = makeDir("wam-projectless-");
     const appData = makeDir("wam-agy-");
     const config = { dataDir: makeDir("wam-data-"), projectsDir: root, homeDir: root, allowedRoots: [root] } as unknown as AppConfig;
@@ -162,7 +162,7 @@ describe("프로젝트 없는 데스크톱 앱 대화 (#260)", () => {
     expect(database.prepare("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
   });
 
-  it("서버를 시작하면 채팅이 없어도 '프로젝트 없음'이 준비된다 (#262)", () => {
+  it("서버를 시작하면 채팅이 없어도 '프로젝트 없음'이 준비된다 (#104)", () => {
     const { database, sync } = setup();
     sync.start(60_000, 60_000);
     sync.stop();

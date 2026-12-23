@@ -392,7 +392,7 @@ async function main(): Promise<void> {
     pushEvents.prune();
   }, 300_000);
   pushMaintenance.unref();
-  // Claude Code가 오래된 기록을 지우기 전에 하루 네 번 확인해 백업한다(#281). 시작 직후는 바쁘므로 5분 뒤에 처음 확인한다.
+  // Claude Code가 오래된 기록을 지우기 전에 하루 네 번 확인해 백업한다(#112). 시작 직후는 바쁘므로 5분 뒤에 처음 확인한다.
   const backupExpiring = (): void => { void backups.backupExpiringClaudeChats().catch((error) => log.error("자동 백업을 실행하지 못했습니다", { error })); };
   const firstAutoBackup = setTimeout(backupExpiring, 5 * 60_000);
   const autoBackupTimer = setInterval(backupExpiring, 6 * 60 * 60_000);

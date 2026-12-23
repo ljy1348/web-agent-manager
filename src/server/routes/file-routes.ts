@@ -46,7 +46,7 @@ function fileReadAccess(request: AuthenticatedRequest): FilePathAccess {
   return { ...fileAccess(request), allowSafeHidden: request.mfa === "verified" };
 }
 
-// 채팅 첨부를 저장할 때 붙인 `시각_난수_` 접두어를 빼고 사용자가 올린 이름을 돌려준다(#259).
+// 채팅 첨부를 저장할 때 붙인 `시각_난수_` 접두어를 빼고 사용자가 올린 이름을 돌려준다(#103).
 function attachmentFilename(target: string): string {
   return path.basename(target).replace(/^\d{13}_[0-9a-f]{8}_(?=.)/, "");
 }
@@ -297,7 +297,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       next(error);
     }
   });
-  // 주소 끝의 이름은 헤더의 한글 이름을 못 읽는 안드로이드 앱이 저장할 이름으로 쓴다. 서버는 path만 사용한다(#259).
+  // 주소 끝의 이름은 헤더의 한글 이름을 못 읽는 안드로이드 앱이 저장할 이름으로 쓴다. 서버는 path만 사용한다(#103).
   router.get(["/projects/:id/files/download", "/projects/:id/files/download/:filename"], requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);

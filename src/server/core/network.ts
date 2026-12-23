@@ -79,7 +79,7 @@ export function requireTrustedNetwork(request: AuthenticatedRequest, response: R
   next();
 }
 
-// 삭제처럼 되돌릴 수 없는 작업은 내부망이 아니어도 MFA로 본인 확인한 세션이면 허용한다(#278).
+// 삭제처럼 되돌릴 수 없는 작업은 내부망이 아니어도 MFA로 본인 확인한 세션이면 허용한다(#111).
 // 확인한 지 오래됐는지는 앞단의 재인증 가드가 검사하므로, 이 가드를 쓰는 경로는 requiresRecentReauthentication에도 있어야 한다.
 export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.trustedNetwork === true || request.mfa === "verified") return next();
@@ -91,7 +91,7 @@ export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, respon
   response.status(403).json({ error: "외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다.", networkRestricted: true, mfaUnlocks: true });
 }
 
-// requireTrustedNetworkOrMfa를 쓰는 경로. 연결된 컴퓨터로 중계할 때 이 서버가 먼저 검사해 상대가 구버전이어도 막는다(#279).
+// requireTrustedNetworkOrMfa를 쓰는 경로. 연결된 컴퓨터로 중계할 때 이 서버가 먼저 검사해 상대가 구버전이어도 막는다(#111).
 // 라우트와 어긋나지 않는지는 tests/mfa.test.ts가 확인한다.
 const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["DELETE", /^\/tools\/mcp\/[^/]+\/[^/]+\/[^/]+$/],
@@ -112,13 +112,13 @@ export function requiresTrustedNetworkOrMfa(method: string, rawPath: string): bo
 // 연결된 컴퓨터로 중계하는 요청에 붙이는, 원래 접속자의 접속망 정보. 내부망이면 붙이지 않는다.
 export const CLIENT_NETWORK_HEADER = "x-wam-client-network";
 
-// 접속자가 외부망이면 상대에게 알릴 헤더를 만든다(#279).
+// 접속자가 외부망이면 상대에게 알릴 헤더를 만든다(#111).
 export function clientNetworkHeaders(request: AuthenticatedRequest): Record<string, string> {
   if (request.trustedNetwork === true) return {};
   return { [CLIENT_NETWORK_HEADER]: request.mfa === "verified" ? "external-mfa" : "external" };
 }
 
-// 중계받은 요청을 원래 접속자의 접속망으로 판정한다. 권한을 낮추기만 하므로 헤더를 위조해도 얻는 것이 없다(#279).
+// 중계받은 요청을 원래 접속자의 접속망으로 판정한다. 권한을 낮추기만 하므로 헤더를 위조해도 얻는 것이 없다(#111).
 export function applyClientNetwork(request: AuthenticatedRequest): void {
   const origin = request.headers[CLIENT_NETWORK_HEADER];
   if (!origin) return;

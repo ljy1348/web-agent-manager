@@ -91,7 +91,7 @@ export interface HistorySession {
   displayTitle?: string | null;
   // 공급자가 과금 단위로 뽑은 토큰 사용량. 있으면 토큰 기록은 메시지 usage 대신 이 목록을 쓴다.
   tokenEvents?: HistoryTokenEvent[];
-  // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#267).
+  // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).
   // 뒤에 띄운 명령은 사용자 결정으로 세지 않는다.
   backgroundTasks?: HistoryBackgroundTask[];
   backgroundEndedAt?: string | null;
@@ -222,7 +222,7 @@ export interface ProviderAdapter {
     // 명령이 모델 이름으로 먹혀 "Unknown model: /usage show"가 된다(실측).
     modelOptionsWithoutMenu?: boolean;
   };
-  // 슬래시 명령보다 먼저 보내야 하는 준비 명령이 있으면 돌려준다. applied는 준비가 끝난 화면인지 판정한다(#264).
+  // 슬래시 명령보다 먼저 보내야 하는 준비 명령이 있으면 돌려준다. applied는 준비가 끝난 화면인지 판정한다(#107).
   slashCommandPrelude?(text: string, screen: string): { command: string; applied(screen: string): boolean } | null;
   // 새 대화에 `--session-id`로 UUID를 지정할 수 있으면 true. Codex처럼 없으면 생략한다.
   supportsNewSessionId?: boolean;
@@ -244,7 +244,7 @@ export interface ProviderAdapter {
   // 추가 계정의 설정 폴더에서 첫 실행 안내를 넘긴다. trustedWorkspace는 WAM 자신의 폴더를 여는 조회용 실행에만 준다(#125).
   prepareAccountConfig?(configDir: string, trustedWorkspace?: string): void;
   parseHistoryFile(file: string): HistorySession | null;
-  // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#267).
+  // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#108).
   hasRunningBackgroundWork?(file: string): boolean | null;
   // append-only JSONL의 새 레코드만 기존 파싱 결과에 합친다. 불완전하면 undefined로 전체 재파싱을 요청한다.
   appendHistoryLines?(file: string, previous: HistorySession, lines: string[]): HistorySession | undefined;

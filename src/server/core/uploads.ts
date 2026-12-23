@@ -81,7 +81,7 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
       try {
         parser = Busboy({
           headers: request.headers,
-          // 브라우저는 파일명을 UTF-8로 보내지만 busboy 기본값은 latin1이라 한글 이름이 깨진다(#259).
+          // 브라우저는 파일명을 UTF-8로 보내지만 busboy 기본값은 latin1이라 한글 이름이 깨진다(#103).
           defParamCharset: "utf8",
           limits: {
             fileSize: limits.maxFileBytes,

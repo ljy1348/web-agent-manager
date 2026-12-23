@@ -24,7 +24,7 @@ function accountBlockMs(failures: number, limit: number, options: LoginRateLimit
   return Math.min(options.accountMaxBlockMs, options.accountBaseBlockMs * (2 ** (failures - limit)));
 }
 
-// 같은 계정이라도 IP마다 따로 잠가, 외부인의 실패가 정상 사용자의 로그인을 막지 않게 한다(#269).
+// 같은 계정이라도 IP마다 따로 잠가, 외부인의 실패가 정상 사용자의 로그인을 막지 않게 한다(#109).
 function pairKey(ip: string, username: string): string {
   return hashToken(`${ip.slice(0, 128)}\n${username.toLowerCase().slice(0, 64)}`);
 }

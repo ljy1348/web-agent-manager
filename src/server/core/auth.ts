@@ -10,7 +10,7 @@ export interface AuthenticatedRequest extends Request {
   networkOriginTrusted?: boolean;
   appTrusted?: boolean;
   trustedNetwork?: boolean;
-  // 이 세션이 MFA로 외부망 제한을 풀 수 있는지. verified는 MFA를 켠 뒤 코드까지 확인한 세션이다(#278).
+  // 이 세션이 MFA로 외부망 제한을 풀 수 있는지. verified는 MFA를 켠 뒤 코드까지 확인한 세션이다(#111).
   mfa?: "enabled" | "verified";
   federationAuthenticated?: boolean;
 }
@@ -134,7 +134,7 @@ export function createRecentReauthenticationGuard(database: AppDatabase, windowM
   };
 }
 
-// 최근 본인 확인이 필요한 작업인지 판정한다. Express는 끝 슬래시와 대소문자를 구분하지 않으므로 같은 기준으로 맞춘 뒤 비교한다(#269).
+// 최근 본인 확인이 필요한 작업인지 판정한다. Express는 끝 슬래시와 대소문자를 구분하지 않으므로 같은 기준으로 맞춘 뒤 비교한다(#109).
 export function requiresRecentReauthentication(method: string, rawPath: string): boolean {
   const requestPath = rawPath.toLowerCase().replace(/(?<=.)\/$/, "");
   const remotePath = requestPath.replace(/^\/federation\/nodes\/[^/]+\/api(?=\/)/, "");

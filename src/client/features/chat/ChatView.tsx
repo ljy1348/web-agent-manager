@@ -152,7 +152,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [branching, setBranching] = useState(false);
   const [rewinding, setRewinding] = useState(false);
   const [sessionActionStatus, setSessionActionStatus] = useState("");
-  // 보던 채팅을 지워 다음 채팅으로 넘어갈 때 삭제 결과 안내까지 지워지지 않게 한다(#280).
+  // 보던 채팅을 지워 다음 채팅으로 넘어갈 때 삭제 결과 안내까지 지워지지 않게 한다(#112).
   const keepActionStatusRef = useRef(false);
   const [selectingChats, setSelectingChats] = useState(false);
   const [selectedChatIds, setSelectedChatIds] = useState<number[]>([]);
@@ -340,7 +340,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const chatGroups = useMemo(() => {
     const groups = new Map<string, { key: string; label: string; branch: string | null; worktreePath: string | null; chats: Json[] }>();
     for (const item of chats as Json[]) {
-      // 프로젝트 없는 대화는 채팅마다 폴더가 달라 폴더별로 묶지 않는다(#260).
+      // 프로젝트 없는 대화는 채팅마다 폴더가 달라 폴더별로 묶지 않는다(#104).
       const worktreePath = project?.projectless ? null : item.worktree_path || null;
       const key = worktreePath ?? "__project__";
       const label = worktreePath ? `${item.git_branch || "worktree"} 워크트리` : project?.projectless ? "프로젝트 없는 채팅" : "프로젝트 채팅";
@@ -580,7 +580,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     }
   }
   // 선택된 채팅을 백업 없이 앱과 공급자 기록에서 삭제한다.
-  // 삭제를 맡긴 뒤 결과를 짧게 알린다. 백업과 정리는 서버가 뒤에서 이어서 한다(#280).
+  // 삭제를 맡긴 뒤 결과를 짧게 알린다. 백업과 정리는 서버가 뒤에서 이어서 한다(#112).
   async function requestDelete(ids: number[], backup: boolean): Promise<boolean> {
     setSessionActionStatus("삭제 요청 중…");
     try {
@@ -603,7 +603,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 되돌릴 수 없는 일이라 지우기 전에 그 사실을 확인 문구에 함께 보여준다.
   function deleteConfirmMessage(base: string): string {
     const worktreePath = selectedChat?.worktree_path;
-    // 프로젝트 없는 대화의 폴더에는 앱이나 사용자의 결과물이 있어 WAM이 지우지 않는다(#260, #262).
+    // 프로젝트 없는 대화의 폴더에는 앱이나 사용자의 결과물이 있어 WAM이 지우지 않는다(#104).
     if (worktreePath && project?.projectless) return `${base}\n\n작업 폴더와 파일은 그대로 남습니다.\n${worktreePath}`;
     if (!worktreePath) return base;
     const sharing = (chats as Json[]).filter((item: Json) => item.worktree_path === worktreePath).length;

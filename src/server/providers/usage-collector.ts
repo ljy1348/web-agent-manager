@@ -10,11 +10,11 @@ export interface UsageCollectorContext {
   environment: Record<string, string>;
   signal?: AbortSignal;
   now?: Date;
-  // 초기화권까지 확인할지. Claude는 이 조회가 요청 제한에 쉽게 걸려 가끔만 켠다(#261).
+  // 초기화권까지 확인할지. Claude는 이 조회가 요청 제한에 쉽게 걸려 가끔만 켠다(#105).
   includeResetCredits?: boolean;
 }
 
-// 공급자가 요청이 잦다며 조회를 거절했음을 알린다. 다른 경로로 바로 다시 묻지 않고 기다려야 한다(#261).
+// 공급자가 요청이 잦다며 조회를 거절했음을 알린다. 다른 경로로 바로 다시 묻지 않고 기다려야 한다(#105).
 export class UsageThrottledError extends Error {
   constructor(message: string, readonly retryAfterMs: number | null) {
     super(message);

@@ -204,7 +204,7 @@ export class PromptScheduler {
     const schedule = this.require(id);
     if (this.running.has(id)) throw new Error("이미 실행 중인 일정입니다.");
     const stamp = localScheduleStamp(this.now(), schedule.timezone);
-    // 1회 예약을 즉시 실행하면 그 한 번을 쓴 것으로 보고 끈다. 매일 예약은 오늘 몫을 쓴 것으로 치지 않아 정해진 시각에도 실행한다(#276).
+    // 1회 예약을 즉시 실행하면 그 한 번을 쓴 것으로 보고 끈다. 매일 예약은 오늘 몫을 쓴 것으로 치지 않아 정해진 시각에도 실행한다(#110).
     this.database.prepare(`
       UPDATE prompt_schedules SET last_run_date = CASE WHEN run_date IS NULL THEN last_run_date ELSE ? END, last_run_at = CURRENT_TIMESTAMP, last_status = 'running', last_error = NULL,
         enabled = CASE WHEN run_date IS NULL THEN enabled ELSE 0 END, updated_at = CURRENT_TIMESTAMP WHERE id = ?

@@ -19,7 +19,7 @@ interface JsonRpcRequest {
   params?: Record<string, unknown>;
 }
 
-// 도구에서 고를 수 있는 공급자. 서버의 어댑터 목록과 같아야 한다(#257: agy가 빠져 위임·토론에 고를 수 없었다).
+// 도구에서 고를 수 있는 공급자. 서버의 어댑터 목록과 같아야 한다(#100: agy가 빠져 위임·토론에 고를 수 없었다).
 const PROVIDER_SCHEMA = {
   type: "string",
   enum: ["codex", "claude", "grok", "antigravity"],

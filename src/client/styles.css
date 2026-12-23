@@ -37,7 +37,7 @@ button {
   white-space: nowrap;
   transition: background .12s ease, border-color .12s ease, color .12s ease;
 }
-/* 화면을 덮는 막은 제외한다(#249). :where라 다른 버튼과의 우선순위는 그대로다. */
+/* 화면을 덮는 막은 제외한다(#102). :where라 다른 버튼과의 우선순위는 그대로다. */
 button:hover:not(:where(.subagent-backdrop, .mobile-menu-backdrop, .mobile-more-backdrop)) { border-color: #82958a; background: #fbfcfb; }
 button:disabled { cursor: not-allowed; opacity: .55; }
 input, select, textarea { color: var(--text); }
@@ -1794,7 +1794,7 @@ button {
   font-weight: 600;
   transition: transform .14s ease, box-shadow .14s ease, background .14s ease, border-color .14s ease, color .14s ease;
 }
-/* 화면을 덮는 막도 button이라 제외한다. 포함하면 마우스를 올릴 때 화면 전체가 하얗게 가려진다(#249). */
+/* 화면을 덮는 막도 button이라 제외한다. 포함하면 마우스를 올릴 때 화면 전체가 하얗게 가려진다(#102). */
 button:hover:not(:disabled, .subagent-backdrop, .mobile-menu-backdrop, .mobile-more-backdrop) { border-color: #9ba7b8; background: #f8fafc; }
 button:active:not(:disabled) { transform: translateY(1px); }
 button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-visible, a:focus-visible {
@@ -1995,7 +1995,7 @@ input, select, textarea { border-radius: 10px !important; }
 .message.user small { color: #eaf0ff; }
 .message small { color: #1f4fd1; }
 .message-details { border-radius: 10px; }
-/* WAM이 대신 넣은 토론·위임 메시지(#263). 사용자 말풍선과 헷갈리지 않게 왼쪽에 옅은 점선 카드로 둔다. */
+/* WAM이 대신 넣은 토론·위임 메시지(#106). 사용자 말풍선과 헷갈리지 않게 왼쪽에 옅은 점선 카드로 둔다. */
 .message.automatic { border: 1px dashed #cfd6e1; border-radius: 10px; background: #f8f9fc; box-shadow: none; color: #475569; }
 .message.automatic small { color: #64748b; text-transform: none; }
 .message-automatic summary { cursor: pointer; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }

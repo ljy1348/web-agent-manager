@@ -54,7 +54,7 @@ export function isImagePath(path: string): boolean {
 
 // 채팅·프로젝트 소속을 검증하는 첨부 전용 API URL을 만든다.
 export function attachmentUrl(projectId: number, path: string, download = false): string {
-  // 저장할 때 붙은 `시각_난수_` 접두어는 내려받을 이름에서 뺀다(#259).
+  // 저장할 때 붙은 `시각_난수_` 접두어는 내려받을 이름에서 뺀다(#103).
   const name = downloadNameSegment(path).replace(/^\/\d{13}_[0-9a-f]{8}_(?=.)/, "/");
   return resolveApiUrl(`/projects/${projectId}/attachments/content${name}?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`);
 }

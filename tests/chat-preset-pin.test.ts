@@ -75,7 +75,7 @@ function createPreset(database: AppDatabase, projectId: number, model: string, p
   return { presetId, versionId };
 }
 
-describe("프로젝트 없이 새 채팅 시작 (#262)", () => {
+describe("프로젝트 없이 새 채팅 시작 (#104)", () => {
   it("채팅마다 서로 다른 빈 폴더를 만들고, 일반 프로젝트에는 만들지 않는다", async () => {
     const { base, database, projectId } = await startServer();
     const root = path.join(path.dirname((database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path), "wam-no-project");

@@ -12,7 +12,7 @@ const MAX_CHATS_PER_REQUEST = 1_000;
 
 interface PendingChat { id: number; provider: string; provider_session_id: string | null; title: string; status: string; delete_backup: number; delete_requested_by: number | null }
 
-// 삭제 요청을 DB에 표시해 목록에서 바로 숨기고, 백업·기록 삭제·작업공간 정리는 뒤에서 한 건씩 마무리한다(#280).
+// 삭제 요청을 DB에 표시해 목록에서 바로 숨기고, 백업·기록 삭제·작업공간 정리는 뒤에서 한 건씩 마무리한다(#112).
 // 표시가 DB에 남으므로 앱을 끄거나 서버가 재시작돼도 이어서 처리한다.
 export class ChatDeletionService {
   private draining: Promise<void> | null = null;

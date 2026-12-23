@@ -52,7 +52,7 @@ async function listen(handler: http.RequestListener): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
-describe("알림 전송 (#272)", () => {
+describe("알림 전송 (#110)", () => {
   it("호스트 이름 웹훅을 미리 검사한 주소로 보낸다", async () => {
     const hosts: Array<string | undefined> = [];
     const port = await listen((request, response) => { hosts.push(request.headers.host); response.end("ok"); });
@@ -91,7 +91,7 @@ describe("알림 전송 (#272)", () => {
   });
 });
 
-it("KST 서버에서도 접수 전에 보낸 같은 문구를 새 메시지의 전달 증거로 쓰지 않는다 (#273)", () => {
+it("KST 서버에서도 접수 전에 보낸 같은 문구를 새 메시지의 전달 증거로 쓰지 않는다 (#110)", () => {
   const previous = process.env.TZ;
   process.env.TZ = "Asia/Seoul";
   cleanup.push(() => { if (previous === undefined) delete process.env.TZ; else process.env.TZ = previous; });
@@ -111,7 +111,7 @@ it("KST 서버에서도 접수 전에 보낸 같은 문구를 새 메시지의 �
   expect(database.prepare("SELECT state FROM prompt_commands").get()).toEqual({ state: "delivery_unknown" });
 });
 
-it("종료 직후 다시 시작한 채팅은 빈 채팅 정리에서 지우지 않는다 (#270)", () => {
+it("종료 직후 다시 시작한 채팅은 빈 채팅 정리에서 지우지 않는다 (#110)", () => {
   vi.useFakeTimers();
   const { database, accounts, chat } = fixture();
   const sessions = new SessionManager(database, [{ id: "codex", displayLabel: "Codex" } as ProviderAdapter], { broadcast: () => undefined, terminal: () => undefined, setTerminalHandlers: () => undefined } as never,
@@ -125,7 +125,7 @@ it("종료 직후 다시 시작한 채팅은 빈 채팅 정리에서 지우지 �
   expect(database.prepare("SELECT id FROM chats").all()).toEqual([{ id: restarted }]);
 });
 
-describe("설정 (#274)", () => {
+describe("설정 (#110)", () => {
   it("링크로 관리하는 지침 파일은 내용을 백업하고, 복원해도 링크를 지우지 않는다", () => {
     const root = makeDir();
     const home = path.join(root, "home");
@@ -162,7 +162,7 @@ describe("설정 (#274)", () => {
   });
 });
 
-describe("프로젝트 (#275)", () => {
+describe("프로젝트 (#110)", () => {
   it("GitHub 저장소를 못 만들어도 만든 폴더는 프로젝트로 등록하고, 잘못된 이름이면 폴더를 만들지 않는다", async () => {
     const { root, config, database } = fixture();
     const service = new GithubProjectService(database, config, { run: async (command) => { if (command === "gh") throw new Error("gh 인증 만료"); return ""; } });
@@ -188,7 +188,7 @@ describe("프로젝트 (#275)", () => {
   });
 });
 
-it("매일 예약을 미리 수동 실행해도 정해진 시각에 다시 실행한다 (#276)", async () => {
+it("매일 예약을 미리 수동 실행해도 정해진 시각에 다시 실행한다 (#110)", async () => {
   const { database } = fixture();
   let now = new Date("2026-12-22T00:00:00Z");
   const sent: string[] = [];
@@ -202,7 +202,7 @@ it("매일 예약을 미리 수동 실행해도 정해진 시각에 다시 실�
   expect(sent).toEqual(["2026-12-22T00:00:00.000Z", "2026-12-22T09:00:30.000Z"]);
 });
 
-describe("Codex app-server 채팅 복구 (#271)", () => {
+describe("Codex app-server 채팅 복구 (#110)", () => {
   function build() {
     const base = fixture();
     const links: Array<{ alive: boolean; drop: () => void }> = [];

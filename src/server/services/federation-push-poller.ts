@@ -51,7 +51,7 @@ export class FederationPushPoller {
       try {
         await this.fcm.notify(eventId, event.event_type, "연결된 컴퓨터에 새 알림이 있습니다.");
       } catch (error) {
-        // 한 대라도 받았으면 다음 알림으로 넘어간다. 계속 실패하는 기기 하나가 다른 기기의 이후 알림까지 막지 않게 한다(#272).
+        // 한 대라도 받았으면 다음 알림으로 넘어간다. 계속 실패하는 기기 하나가 다른 기기의 이후 알림까지 막지 않게 한다(#110).
         if (!this.database.prepare("SELECT 1 FROM fcm_deliveries WHERE event_id = ? AND status = 'sent' LIMIT 1").get(eventId)) throw error;
       }
       this.database.prepare("UPDATE federation_push_cursors SET last_seq = ?, updated_at = CURRENT_TIMESTAMP WHERE node_id = ?")

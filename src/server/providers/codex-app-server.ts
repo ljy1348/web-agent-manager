@@ -44,7 +44,7 @@ export interface CodexAppServerClientOptions {
   spawnProcess?: CodexAppServerSpawn;
   onNotification?: (notification: CodexAppServerNotification) => void;
   onServerRequest?: (request: { id: CodexAppServerRequestId; method: string; params: unknown }) => Promise<unknown>;
-  // close()를 부르지 않았는데 프로세스나 연결이 끊겼을 때 한 번 알린다(#271).
+  // close()를 부르지 않았는데 프로세스나 연결이 끊겼을 때 한 번 알린다(#110).
   onDisconnect?: () => void;
 }
 

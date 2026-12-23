@@ -67,7 +67,7 @@ async function startServer(): Promise<{ base: string; database: AppDatabase; pro
 }
 
 describe("프로젝트 삭제 API", () => {
-  // #262: 새 채팅을 시작하는 기본 항목이라 채팅이 없어도 보여야 하고, 처음 열 때 먼저 골라지면 안 된다.
+  // #104: 새 채팅을 시작하는 기본 항목이라 채팅이 없어도 보여야 하고, 처음 열 때 먼저 골라지면 안 된다.
   it("'프로젝트 없음'은 항상 맨 아래에 보여주고 삭제하지 못하게 한다", async () => {
     const { base, database, projectPath, homeDir } = await startServer();
     const id = Number(database.prepare("INSERT INTO projects(name, path, source, projectless, updated_at) VALUES ('프로젝트 없음', ?, 'discovered', 1, '2099-01-01')").run(projectPath).lastInsertRowid);

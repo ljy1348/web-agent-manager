@@ -560,7 +560,7 @@ CREATE TABLE IF NOT EXISTS delegations (
 );
 
 -- 위임받은 자식이 부모에게 남긴 질문. open(답 대기) → answered(답을 받았으나 자식에게 아직 못 넣음) → delivered.
--- 답이 전달될 때까지 해당 위임은 완료·실패로 확정하지 않는다(#245).
+-- 답이 전달될 때까지 해당 위임은 완료·실패로 확정하지 않는다(#100).
 CREATE TABLE IF NOT EXISTS delegation_questions (
   id TEXT PRIMARY KEY,
   delegation_id TEXT NOT NULL REFERENCES delegations(id) ON DELETE CASCADE,
@@ -573,7 +573,7 @@ CREATE TABLE IF NOT EXISTS delegation_questions (
   answered_at TEXT
 );
 
--- 서버가 라운드를 진행하는 에이전트 토론(#243). 재시작해도 이어지도록 진행 상태를 모두 여기 둔다.
+-- 서버가 라운드를 진행하는 에이전트 토론(#99). 재시작해도 이어지도록 진행 상태를 모두 여기 둔다.
 CREATE TABLE IF NOT EXISTS discussions (
   id TEXT PRIMARY KEY,
   source_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
@@ -613,7 +613,7 @@ CREATE TABLE IF NOT EXISTS discussion_turns (
   PRIMARY KEY (discussion_id, round, seat)
 );
 
--- 사용자(user)나 원래 채팅의 에이전트(agent, #258)가 토론에 보낸 의견(#253). round는 참가자에게 전달한 라운드이고, 아직 전달하지 않았으면 NULL이다.
+-- 사용자(user)나 원래 채팅의 에이전트(agent)가 토론에 보낸 의견(#99). round는 참가자에게 전달한 라운드이고, 아직 전달하지 않았으면 NULL이다.
 CREATE TABLE IF NOT EXISTS discussion_messages (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   discussion_id TEXT NOT NULL REFERENCES discussions(id) ON DELETE CASCADE,
@@ -1742,7 +1742,7 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!chatColumns.some((column) => column.name === "origin")) {
     database.exec("ALTER TABLE chats ADD COLUMN origin TEXT NOT NULL DEFAULT 'user' CHECK(origin IN ('user', 'delegation'))");
   }
-  // 삭제를 요청한 채팅은 delete_requested_at으로 바로 숨기고, 서버가 뒤에서 백업·정리를 마친 뒤 행을 지운다(#280).
+  // 삭제를 요청한 채팅은 delete_requested_at으로 바로 숨기고, 서버가 뒤에서 백업·정리를 마친 뒤 행을 지운다(#112).
   for (const [name, type] of [["delete_requested_at", "TEXT"], ["delete_backup", "INTEGER"], ["delete_requested_by", "INTEGER"], ["delete_error", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
@@ -2017,17 +2017,17 @@ function migrateAgentAccounts(database: AppDatabase): void {
     );
     CREATE INDEX IF NOT EXISTS idx_chat_prompt_queue_chat ON chat_prompt_queue(chat_id, status, created_at);
   `);
-  // 데스크톱 앱의 프로젝트 없는 대화를 모으는 프로젝트를 표시한다(#260).
+  // 데스크톱 앱의 프로젝트 없는 대화를 모으는 프로젝트를 표시한다(#104).
   const projectColumns = database.prepare("PRAGMA table_info(projects)").all() as Array<{ name: string }>;
   if (!projectColumns.some((column) => column.name === "projectless")) {
     database.exec("ALTER TABLE projects ADD COLUMN projectless INTEGER NOT NULL DEFAULT 0");
   }
-  // 토론 1단계로 이미 만들어진 DB에 멈춤 상태를 추가한다(#253).
+  // 토론 1단계로 이미 만들어진 DB에 멈춤 상태를 추가한다(#99).
   const discussionColumns = database.prepare("PRAGMA table_info(discussions)").all() as Array<{ name: string }>;
   if (!discussionColumns.some((column) => column.name === "paused")) {
     database.exec("ALTER TABLE discussions ADD COLUMN paused INTEGER NOT NULL DEFAULT 0");
   }
-  // 쟁점이 없을 때까지 이어가는 옵션과 의견을 보낸 주체를 추가한다(#258).
+  // 쟁점이 없을 때까지 이어가는 옵션과 의견을 보낸 주체를 추가한다(#99).
   if (!discussionColumns.some((column) => column.name === "until_resolved")) {
     database.exec("ALTER TABLE discussions ADD COLUMN until_resolved INTEGER NOT NULL DEFAULT 0");
   }

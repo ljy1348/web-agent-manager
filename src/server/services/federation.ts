@@ -132,7 +132,7 @@ export class FederationService {
   ): Promise<{ status: number; body: Uint8Array; contentType: string; contentDisposition?: string }> {
     const node = this.resolveRemote(nodeId, path);
     let result!: { status: number; body: Uint8Array; contentType: string; contentDisposition?: string };
-    // fetch는 지정한 제한 시간과 별개로 응답 헤더를 5분만 기다린다. 압축 해제처럼 더 오래 걸리는 요청은 그 한도를 함께 늘린다(#275).
+    // fetch는 지정한 제한 시간과 별개로 응답 헤더를 5분만 기다린다. 압축 해제처럼 더 오래 걸리는 요청은 그 한도를 함께 늘린다(#110).
     const dispatcher = timeoutMs > FETCH_HEADERS_TIMEOUT_MS ? new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs }) : undefined;
     await this.vault.withSecret(node.token_credential_id, `federation:${nodeId}`, async (token) => {
       try {

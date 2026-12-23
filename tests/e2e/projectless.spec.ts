@@ -1,6 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-// 데스크톱 앱에서 프로젝트 없이 시작한 대화 여러 개가 폴더별로 흩어지지 않고 한 묶음으로 보이는지 확인한다(#260).
+// 데스크톱 앱에서 프로젝트 없이 시작한 대화 여러 개가 폴더별로 흩어지지 않고 한 묶음으로 보이는지 확인한다(#104).
 for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mobile", { width: 390, height: 844 }]] as const) {
   test(`프로젝트 없는 대화를 한 묶음으로 보여주고 삭제할 때 폴더가 남는다고 알린다(${name})`, async ({ page }) => {
     const folder = (index: number) => index % 2 ? `C:\\Users\\me\\Documents\\Codex\\2026-12-${10 + index}\\new-chat-${index}` : `C:\\Users\\me\\AppData\\Local\\Claude-Data\\claude_x\\scratch-workspaces\\a\\b\\scratch-2026-12-${10 + index}-1b9ecc`;

@@ -61,13 +61,13 @@ function isLocalCommand(content: string): boolean {
 }
 
 // 직접 입력한 스킬·사용자 정의 명령(`/이름 내용`)을 친 그대로 되돌린다. /exit 같은 내장 명령은 command-name이 먼저 오지만,
-// 모델에 전달되는 이 형식은 command-message가 먼저 온다. 그대로 두면 사용자가 쓴 문장이 로컬 명령으로 숨는다(#263).
+// 모델에 전달되는 이 형식은 command-message가 먼저 온다. 그대로 두면 사용자가 쓴 문장이 로컬 명령으로 숨는다(#106).
 function typedSkillCommand(content: string): string | null {
   const match = content.match(/^\s*<command-message>[\s\S]*?<\/command-message>\s*<command-name>([\s\S]*?)<\/command-name>(?:\s*<command-args>([\s\S]*?)<\/command-args>)?\s*$/);
   return match ? `${match[1].trim()} ${match[2]?.trim() ?? ""}`.trim() : null;
 }
 
-// CLI가 스스로 넣은 isMeta 턴의 종류를 정한다. 스킬 설명문은 따로 이름을 붙여 보여준다(#263).
+// CLI가 스스로 넣은 isMeta 턴의 종류를 정한다. 스킬 설명문은 따로 이름을 붙여 보여준다(#106).
 function claudeMetaKind(content: string): string {
   if (/^\s*<local-command-caveat>/.test(content)) return "local_command";
   return /^\s*(?:Base directory for this skill:|\(Re-invocation of \/)/.test(content) ? "skill_instructions" : "cli_note";
@@ -98,7 +98,7 @@ function parseClaudeTokenUsage(value: unknown): HistoryTokenUsage | undefined {
 // Opus 5.5부터 도구 사이의 공개 진행 설명(터미널의 "· summary" 줄)을 thinking 블록에 반환한다. 이 문자열은
 // 표시용 요약이며 내부 추론은 signature에 담긴다. CLI가 이미 기록한 표시 문자열만 보존한다.
 // https://platform.claude.com/docs/en/models/opus-5-5/migration-guide
-// 모델 이름으로만 고르면 새 모델마다 빠지므로(#256: Opus 5.6) CLI가 남기는 표시 방식(thinkingDisplay)을 기준으로 본다.
+// 모델 이름으로만 고르면 새 모델마다 빠지므로(#101: Opus 5.6) CLI가 남기는 표시 방식(thinkingDisplay)을 기준으로 본다.
 // 모델 이름은 그 필드가 없던 이전 기록용이다. 다른 thinking 처리와 공통 파서(Codex·Grok)는 기존대로 유지한다.
 function extractClaudeContent(value: unknown, model: unknown, thinkingDisplay: unknown): string {
   if ((thinkingDisplay !== "updates" && model !== "claude-opus-5-5") || !Array.isArray(value)) return extractContent(value);
@@ -113,7 +113,7 @@ function extractClaudeContent(value: unknown, model: unknown, thinkingDisplay: u
 }
 
 // 새 Claude Code(2.1.346~)가 여러 줄 입력을 감싸는 pasted_content 태그를 벗겨 보낸 원문으로 되돌린다. 원문과 달라지면
-// 위임 완료 판정과 화면의 전송 확인이 짝을 못 찾는다(#247). 여닫는 태그의 id가 같은 경우만 벗긴다.
+// 위임 완료 판정과 화면의 전송 확인이 짝을 못 찾는다(#100). 여닫는 태그의 id가 같은 경우만 벗긴다.
 function unwrapPastedContent(text: string): string {
   if (!text.includes("<pasted_content id=")) return text;
   const unwrapped = text.replace(/<pasted_content id="([^"]+)">\n?([\s\S]*?)\n?<\/pasted_content id="\1">/g, "$2");
@@ -160,7 +160,7 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   // 사람이 그 긴 요약문 전체를 직접 친 것처럼 채팅 말풍선에 보였다(실사용 보고로 확인). CLI가 정확히
   // 이런 합성 턴을 구분하려고 남기는 isCompactSummary 플래그로 걸러 시스템 항목으로 뺀다.
   const isCompactSummary = type === "user" && !isToolResult && record.isCompactSummary === true;
-  // 스킬 설명문·이미지 크기 안내처럼 CLI가 넣은 턴은 isMeta로 표시된다. 사람이 쓴 글이 아니므로 시스템 항목으로 뺀다(#263).
+  // 스킬 설명문·이미지 크기 안내처럼 CLI가 넣은 턴은 isMeta로 표시된다. 사람이 쓴 글이 아니므로 시스템 항목으로 뺀다(#106).
   const metaKind = type === "user" && record.isMeta === true && !isToolResult && !isTaskNotif && !isLocalCmd && !isCompactSummary ? claudeMetaKind(content) : null;
   const role = type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary || metaKind ? "system" : type === "user" ? "user" : "system";
   // stop_reason이 "tool_use"면 도구 호출을 위해 멈춘 중간 턴이라 실제 응답 완료가 아니다.

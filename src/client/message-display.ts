@@ -79,7 +79,7 @@ export function mergeMessages(...batches: Array<Array<Record<string, any>>>): Ar
   const recorded: Array<Record<string, any>> = [];
   const optimistic: Array<Record<string, any>> = [];
   for (const message of byId.values()) {
-    // 창만 여는 슬래시 명령은 기록에 남지 않아 확정되지 않는다. 맨 아래에 붙박이지 않게 보낸 시각 자리에 둔다(#264).
+    // 창만 여는 슬래시 명령은 기록에 남지 않아 확정되지 않는다. 맨 아래에 붙박이지 않게 보낸 시각 자리에 둔다(#107).
     if (message.optimistic && message.deliveryState !== "command_sent") optimistic.push(message);
     else recorded.push(message);
   }
@@ -159,7 +159,7 @@ export interface AutomaticMessage {
 
 const DELEGATION_FOOTER = /\s+---\s+\[WAM 위임 안내\] 부모 채팅은 #(\d+)입니다\.[\s\S]*$/;
 
-// WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#263).
+// WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#106).
 export function automaticMessage(message: DisplayMessage): AutomaticMessage | null {
   if (message.role !== "user") return null;
   const body = String(message.content ?? "").trim();

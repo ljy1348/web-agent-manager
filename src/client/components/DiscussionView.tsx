@@ -31,7 +31,7 @@ function Speech({ className, head, content }: { className: string; head: React.R
   </article>;
 }
 
-// 진행한 라운드를 보여준다. 쟁점이 없을 때까지 진행하는 토론은 전체 라운드 수가 의미 없어 뺀다(#258).
+// 진행한 라운드를 보여준다. 쟁점이 없을 때까지 진행하는 토론은 전체 라운드 수가 의미 없어 뺀다(#99).
 export function discussionRounds(discussion: Json): string {
   return discussion.until_resolved ? `${discussion.current_round}라운드 · 쟁점 없을 때까지` : `${discussion.current_round}/${discussion.max_rounds}라운드`;
 }
@@ -46,7 +46,7 @@ function composerHint(discussion: Json, untilResolved: boolean): string {
   return "이번 라운드가 끝나면 모두에게 전달합니다.";
 }
 
-// 토론 한 건의 주제·라운드별 의견·사용자 의견을 대화처럼 이어 보여주고, 사용자가 의견을 보내거나 멈출 수 있게 한다(#253).
+// 토론 한 건의 주제·라운드별 의견·사용자 의견을 대화처럼 이어 보여주고, 사용자가 의견을 보내거나 멈출 수 있게 한다(#99).
 export function DiscussionView({ chatId, discussionId, activity, approvals, decide, onBack }: DiscussionViewProps): React.ReactElement {
   const base = `/chats/${chatId}/subagents/discussions/${encodeURIComponent(discussionId)}`;
   const [discussion, setDiscussion] = useState<Json | null>(null);

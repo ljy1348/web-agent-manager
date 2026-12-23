@@ -49,7 +49,7 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
   router.delete("/federation/nodes/:id", requireAdmin, requireNonTemporarySession, (request, response) => {
     response.status(federation.remove(String(request.params.id)) ? 204 : 404).end();
   });
-  // 두 컴퓨터가 사설망으로 이어져 있으면 상대는 모든 중계 요청을 내부망으로 본다. 그래서 이 서버에서 원래 접속자를 기준으로 검사한다(#279).
+  // 두 컴퓨터가 사설망으로 이어져 있으면 상대는 모든 중계 요청을 내부망으로 본다. 그래서 이 서버에서 원래 접속자를 기준으로 검사한다(#111).
   const guardRelayedPath = (request: Request, response: Response, next: NextFunction): void => {
     const path = request.path.replace(/^\/federation\/nodes\/[^/]+\/api(?=\/)/i, "");
     if (requiresTrustedNetworkOrMfa(request.method, path)) requireTrustedNetworkOrMfa(request, response, next);
@@ -57,7 +57,7 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
   };
   router.all("/federation/nodes/:id/api/*path", requireAdmin, requireNonTemporarySession, guardRelayedPath, (request: Request, response: Response, next: NextFunction) => {
     const marker = `/api/federation/nodes/${request.params.id}/api`;
-    // 다운로드 주소 끝의 파일 이름은 이 서버의 앱만 쓴다. 이름 없는 주소만 아는 예전 버전에도 통하도록 떼고 넘긴다(#259).
+    // 다운로드 주소 끝의 파일 이름은 이 서버의 앱만 쓴다. 이름 없는 주소만 아는 예전 버전에도 통하도록 떼고 넘긴다(#103).
     const suffix = request.originalUrl.slice(marker.length)
       .replace(/^(\/projects\/\d+\/(?:files\/download|attachments\/content|chats\/\d+\/artifacts\/content))\/[^/?]+(?=\?|$)/, "$1");
     if (!request.originalUrl.startsWith(marker) || !suffix.startsWith("/")) return response.status(400).json({ error: "원격 API 경로가 올바르지 않습니다." });

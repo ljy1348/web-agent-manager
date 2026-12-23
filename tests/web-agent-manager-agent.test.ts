@@ -215,7 +215,7 @@ describe("MCP 도구 읽기 전용 표시", () => {
 });
 
 describe("MCP 공급자 선택지", () => {
-  // #257: 서버는 agy를 받는데 도구 선택지에 없어 위임·토론에 고를 수 없었다.
+  // #100: 서버는 agy를 받는데 도구 선택지에 없어 위임·토론에 고를 수 없었다.
   it("공급자를 고르는 모든 도구가 agy까지 같은 목록을 제공한다", async () => {
     const lists = [...JSON.stringify(await listMcpTools()).matchAll(/"enum":(\["codex"[^\]]*\])/g)].map((match) => JSON.parse(match[1]!));
     expect(lists).toHaveLength(5);
@@ -224,7 +224,7 @@ describe("MCP 공급자 선택지", () => {
 });
 
 describe("MCP 질문·토론 도구 연결", () => {
-  // 도구 이름이 브리지 메서드로 이어지고, 자식 채팅 번호가 환경변수에서 붙는지 실제 프로세스로 확인한다(#243, #245).
+  // 도구 이름이 브리지 메서드로 이어지고, 자식 채팅 번호가 환경변수에서 붙는지 실제 프로세스로 확인한다(#99, #100).
   it("도구 호출을 맞는 브리지 메서드로 보낸다", async () => {
     const root = createRoot("web-agent-manager-mcp-discussion-");
     const socketPath = path.join(root, "bridge.sock");

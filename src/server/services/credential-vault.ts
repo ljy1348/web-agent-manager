@@ -81,7 +81,7 @@ export class CredentialVault {
   // 즉시 해제되지만, 자식 CLI 환경은 해당 세션 수명 동안 값을 보유한다.
   withMcpEnvironment<T>(provider: Provider, projectId: number, consumer: string, callback: (environment: Record<string, string>) => T): T {
     // Claude MCP는 프로젝트 파일에 저장되지만 Codex·Grok은 모든 프로젝트가 같은 전역 설정을 읽는다. 그래서 두 공급자는
-    // 다른 프로젝트에서 등록한 값도 넣되, 이름이 겹치면 이 프로젝트의 값, 그다음 최근에 저장한 값을 쓴다(#274).
+    // 다른 프로젝트에서 등록한 값도 넣되, 이름이 겹치면 이 프로젝트의 값, 그다음 최근에 저장한 값을 쓴다(#110).
     const rows = this.database.prepare(`SELECT e.*,
         b.env_var AS binding_env_var, b.project_id AS binding_project_id
       FROM credential_vault_mcp_bindings b
@@ -145,7 +145,7 @@ export class CredentialVault {
     return result;
   }
 
-  // MCP 서버의 비밀을 지운다. Codex·Grok은 전역 설정이라 어느 프로젝트에서 등록했든 같은 이름을 모두 지운다(#274).
+  // MCP 서버의 비밀을 지운다. Codex·Grok은 전역 설정이라 어느 프로젝트에서 등록했든 같은 이름을 모두 지운다(#110).
   removeMcpServer(provider: Provider, projectId: number | null, serverName: string): void {
     const ids = this.database.prepare(`DELETE FROM credential_vault_mcp_bindings
       WHERE provider = ? AND server_name = ? AND (project_id = ? OR provider <> 'claude') RETURNING credential_id`).all(provider, serverName, projectId) as Array<{ credential_id: string }>;

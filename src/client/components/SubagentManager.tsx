@@ -40,7 +40,7 @@ export function delegationActivity(item: Json): { label: string; className: stri
   if (item.status === "failed" || item.target_status === "error") return { label: "오류", className: "error" };
   if (item.status === "completed") return { label: "완료", className: "completed" };
   if (item.target_busy) return { label: "작업 중", className: "working" };
-  // 질문을 남긴 자식은 유휴 정리로 닫혀도 답이 오면 이어서 일하므로 '종료됨'보다 먼저 판정한다(#245).
+  // 질문을 남긴 자식은 유휴 정리로 닫혀도 답이 오면 이어서 일하므로 '종료됨'보다 먼저 판정한다(#100).
   if (item.open_question) return { label: "답변 대기", className: "needs-approval" };
   if (["stopped", "error"].includes(item.target_status)) return { label: "종료됨", className: "stopped" };
   if (["starting", "resuming"].includes(item.target_status)) return { label: "시작 중", className: "working" };
@@ -57,7 +57,7 @@ export function discussionActivity(item: Json): { label: string; className: stri
   if (item.status === "failed") return { label: "실패", className: "error" };
   if (item.status === "cancelled") return { label: "중단됨", className: "stopped" };
   if (item.end_reason === "converged") return { label: "합의", className: "completed" };
-  // 라운드를 다 써서 끝난 것은 합의가 아니므로 '완료'로 뭉뚱그리지 않는다(#251).
+  // 라운드를 다 써서 끝난 것은 합의가 아니므로 '완료'로 뭉뚱그리지 않는다(#99).
   if (item.end_reason === "max_rounds") return { label: item.open_issues > 0 ? `쟁점 ${item.open_issues}개 남음` : "합의 미확인", className: "needs-approval" };
   return { label: "조기 종료", className: "stopped" };
 }
@@ -328,7 +328,7 @@ export function SubagentManager({
     }
   }
 
-  // 토론이 만든 위임은 토론 카드로 묶어 보여주므로 위임 목록과 개수에서 뺀다(#248).
+  // 토론이 만든 위임은 토론 카드로 묶어 보여주므로 위임 목록과 개수에서 뺀다(#99).
   const visibleDelegations = useMemo(
     () => filterDelegationsForScope(delegations, selectedChat.id, showProjectWide).filter((item) => !item.discussion_id),
     [delegations, selectedChat.id, showProjectWide],

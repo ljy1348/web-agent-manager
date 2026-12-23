@@ -13,7 +13,7 @@ function headerValue(request: IncomingMessage, name: string, limit = 256): strin
 export function loginClientIp(request: IncomingMessage & { ip?: string }): string {
   const ip = (request.ip || request.socket?.remoteAddress || "unknown").slice(0, 128);
   // 신뢰 프록시를 설정하지 않은 프록시 뒤에서는 모든 외부 사용자가 프록시 주소 하나로 보인다. 그대로 쓰면 한 사람의 실패가
-  // 모두를 막으므로, 사설망의 프록시가 전달한 원래 주소로 구분한다(#269). 위조될 수 있어 내부망 판정에는 쓰지 않는다.
+  // 모두를 막으므로, 사설망의 프록시가 전달한 원래 주소로 구분한다(#109). 위조될 수 있어 내부망 판정에는 쓰지 않는다.
   if (ip !== request.socket?.remoteAddress || !isTrustedNetworkAddress(ip, DEFAULT_TRUSTED_NETWORKS)) return ip;
   return headerValue(request, "cf-connecting-ip", 128) || headerValue(request, "x-forwarded-for")?.split(",").at(-1)?.trim() || ip;
 }

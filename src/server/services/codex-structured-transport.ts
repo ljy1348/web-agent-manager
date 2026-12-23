@@ -407,7 +407,7 @@ export class CodexStructuredTransportService {
     return connecting;
   }
 
-  // app-server가 예기치 않게 끝나면 죽은 연결을 버린다. 다음 전송 때 같은 thread를 새 연결로 이어간다(#271).
+  // app-server가 예기치 않게 끝나면 죽은 연결을 버린다. 다음 전송 때 같은 thread를 새 연결로 이어간다(#110).
   private handleDisconnect(chatId: number, adapter: CodexStructuredSessionAdapter): void {
     const row = this.row(chatId);
     // 연결 중에 끊긴 경우는 connect()의 오류 처리가 맡는다.
@@ -428,7 +428,7 @@ export class CodexStructuredTransportService {
     this.callbacks.onStatus(chatId, "stopped", interrupted ? "Codex app-server가 종료되어 응답이 중단되었습니다. 메시지를 보내면 다시 연결합니다." : null);
   }
 
-  // 사용자가 화면에서 직접 다시 시작했을 때만 확인 필요 상태를 푼다. 불확실한 메시지는 다시 보내지 않고 기록도 그대로 둔다(#271).
+  // 사용자가 화면에서 직접 다시 시작했을 때만 확인 필요 상태를 푼다. 불확실한 메시지는 다시 보내지 않고 기록도 그대로 둔다(#110).
   acknowledge(chatId: number): void {
     this.database.prepare(`UPDATE codex_structured_transports SET state='stopped', current_turn_id=NULL, error_code=NULL, updated_at=?
       WHERE chat_id=? AND state IN ('delivery_unknown', 'error')`).run(this.now().toISOString(), chatId);
