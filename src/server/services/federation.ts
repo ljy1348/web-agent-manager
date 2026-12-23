@@ -51,7 +51,19 @@ export function createFederationAgentToken(database: AppDatabase, userId: number
 const FETCH_HEADERS_TIMEOUT_MS = 5 * 60_000;
 const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage)";
 const FEDERATION_AUTH_URL_PATTERN = new RegExp(`^\\/api\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|\\?|$)`);
-const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX.replace("ping|", "")}(?:\\/|$)`);
+const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|$)`);
+
+// 다른 컴퓨터에 보낼 수 있는 API 주소인지 확인한다. 허용 목록에 없거나 경로를 속이는 주소는 막는다.
+export function assertRemoteRoute(path: string): void {
+  if (!path.startsWith("/") || path.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(path)) throw new Error("잘못된 원격 API 경로입니다.");
+  const route = path.split("?", 1)[0];
+  let decodedRoute: string;
+  try { decodedRoute = decodeURIComponent(route); } catch { throw new Error("잘못된 원격 API 경로입니다."); }
+  if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new Error("잘못된 원격 API 경로입니다.");
+  if (!FEDERATION_REMOTE_ROUTE_PATTERN.test(route)) {
+    throw Object.assign(new Error("이 API는 원격 관리 경로에서 사용할 수 없습니다."), { statusCode: 403 });
+  }
+}
 
 export function authenticateFederationAgent(database: AppDatabase) {
   return (request: AuthenticatedRequest, _response: Response, next: NextFunction): void => {
@@ -158,14 +170,7 @@ export class FederationService {
   private resolveRemote(nodeId: string, path: string): FederationNode {
     const node = this.get(nodeId);
     if (!node) throw Object.assign(new Error("연결된 컴퓨터를 찾을 수 없습니다."), { statusCode: 404 });
-    if (!path.startsWith("/") || path.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(path)) throw new Error("잘못된 원격 API 경로입니다.");
-    const route = path.split("?", 1)[0];
-    let decodedRoute: string;
-    try { decodedRoute = decodeURIComponent(route); } catch { throw new Error("잘못된 원격 API 경로입니다."); }
-    if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new Error("잘못된 원격 API 경로입니다.");
-    if (!FEDERATION_REMOTE_ROUTE_PATTERN.test(route)) {
-      throw Object.assign(new Error("이 API는 원격 관리 경로에서 사용할 수 없습니다."), { statusCode: 403 });
-    }
+    assertRemoteRoute(path);
     return node;
   }
 

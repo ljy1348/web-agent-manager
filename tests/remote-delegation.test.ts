@@ -17,6 +17,7 @@ import { normalizeGitRemote, RemoteDelegationService } from "../src/server/servi
 import type { SessionManager } from "../src/server/services/session-manager";
 import type { AgentAccountService } from "../src/server/services/agent-accounts";
 import { WorkRouter, parseRoutingSettings } from "../src/server/services/work-router";
+import { assertRemoteRoute } from "../src/server/services/federation";
 
 interface Message { id: string; role: "user" | "assistant"; kind: string; content: string; createdAt: string }
 interface Sent { delegation: { id: string; status: string; target_chat_id: number; offline_since: string | null; error: string | null }; result: { response: string } | null; question?: { id: string; question: string }; note?: string; timedOut?: boolean; duplicate?: boolean }
@@ -107,6 +108,8 @@ beforeEach(async () => {
   const federation = {
     list: () => link.nodes,
     request: async (_node: string, target: string, method?: string, body?: unknown) => {
+      // 실제 연결과 같은 허용 목록을 거쳐, 막힌 주소를 부르는 실수를 테스트가 놓치지 않게 한다(#173).
+      assertRemoteRoute(target);
       if (!link.online) throw new Error("그 컴퓨터가 메인에 연결돼 있지 않습니다.");
       if (!link.supported) return { status: 200, body: new TextEncoder().encode("<!doctype html>"), contentType: "text/html" };
       return { ...await call(target, method, body), contentType: "application/json" };
