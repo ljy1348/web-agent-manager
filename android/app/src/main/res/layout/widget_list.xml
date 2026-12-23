@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/widget_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/widget_background"
+    android:orientation="vertical">
+
+    <LinearLayout android:id="@+id/usage_rows" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:orientation="vertical" />
+
+    <LinearLayout android:id="@+id/widget_footer" android:layout_width="match_parent" android:layout_height="20dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:id="@+id/widget_status" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:ellipsize="end" android:maxLines="1" android:textColor="#FF9CA3AF" android:textSize="10sp" />
+        <TextView android:id="@+id/widget_refresh" android:layout_width="24dp" android:layout_height="match_parent" android:contentDescription="@string/refresh" android:gravity="center" android:text="↻" android:textColor="#FFB8FF63" android:textSize="14sp" />
+    </LinearLayout>
+</LinearLayout>

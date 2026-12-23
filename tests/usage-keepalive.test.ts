@@ -310,6 +310,24 @@ describe("사용량 창 최소 턴 전송", () => {
     migrated.close();
   });
 
+  it("Claude 세션 유지가 계속 실패하면 재시도 간격을 늘리고, 성공하면 되돌린다", async () => {
+    vi.useFakeTimers();
+    const { database, monitor, state } = buildMonitor();
+    (state as any).terminal.kill = vi.fn();
+    const send = vi.fn(async () => false);
+    (monitor as any).maybeSendUsageKeepalive = send;
+    (monitor as any).scheduleKeepaliveAfterRestart(state, { reason: "claude_session_zero", windowKey: null });
+    await vi.advanceTimersByTimeAsync(3 * 60 * 60_000);
+    // 고정 1분 간격이면 160번 넘게 보낸다. 1·2·4·8·16·30분으로 늘어 3시간에 10번 남짓이어야 한다.
+    expect(send.mock.calls.length).toBeGreaterThanOrEqual(8);
+    expect(send.mock.calls.length).toBeLessThanOrEqual(11);
+    (monitor as any).maybeSendUsageKeepalive = vi.fn(async () => true);
+    await vi.advanceTimersByTimeAsync(31 * 60_000);
+    expect((state as any).keepaliveFailures).toBeUndefined();
+    expect((state as any).pendingKeepalive).toBeUndefined();
+    database.close();
+  });
+
   it("Claude는 누적 조회 세션 대신 새 PTY에 고정 프롬프트를 보내고 응답 뒤 폐기한다", async () => {
     vi.useFakeTimers();
     const { database, monitor, state } = buildMonitor();

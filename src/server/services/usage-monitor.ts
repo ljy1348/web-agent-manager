@@ -59,6 +59,8 @@ const KEEPALIVE_READY_TIMEOUT_MS = 90_000;
 // 전송 또는 사후 고정 확인이 실패했을 때 다음 시도까지 한 번의 조회 주기를 둔다. 첫 시도는
 // KEEPALIVE_RESTART_DELAY_MS 뒤 그대로 나가고, 실패한 0% 창은 1분 뒤 더 긴 문구로 재시도한다.
 const KEEPALIVE_RETRY_INTERVAL_MS = 60_000;
+// 실패가 이어지면 간격을 두 배씩 늘린다. 스스로 풀리지 않는 실패가 CLI를 끝없이 띄우지 않게 한다(#125).
+const KEEPALIVE_RETRY_MAX_MS = 30 * 60_000;
 // Codex 응답 뒤 첫 사용량 재확인을 당기는 시간과, 0% reset 시각이 정말 멈췄는지 보는 최소 간격.
 const KEEPALIVE_VERIFY_DELAY_MS = 10_000;
 // reset 표시는 분 단위라 60초보다 길게 떨어져야, 계속 미끄러지는 창을 같은 문자열로 오인하지 않는다.
@@ -591,6 +593,8 @@ interface MonitorState {
   keepaliveConfirmation?: CodexKeepaliveConfirmation;
   keepaliveVerificationTimer?: NodeJS.Timeout;
   keepalivePromptAttempt?: number;
+  // Codex 외 공급자의 세션 유지가 연달아 실패한 횟수. 성공하거나 보낼 필요가 없어지면 지운다.
+  keepaliveFailures?: number;
   // exec가 끝나기 전에 재시도 타이머가 또 보내면 긴 답이 겹쳐 한도만 소모한다.
   keepaliveSendInFlight?: boolean;
   // 파싱에 실제로 넘긴 원본 화면 텍스트를 매 조회마다 남겨, 파싱이 왜 실패·이상하게 됐는지 웹에서
@@ -1123,6 +1127,7 @@ export class UsageMonitor {
   // 계정 환경을 적용한 공급자 상태 조회용 PTY를 새로 만든다.
   private spawnProviderTerminal(monitor: MonitorState): IPty {
     const launch = monitor.adapter.createMonitorLaunch?.(process.cwd()) ?? monitor.adapter.createLaunch(process.cwd());
+    if (monitor.account.config_dir) monitor.adapter.prepareAccountConfig?.(monitor.account.config_dir, process.cwd());
     const resolved = resolvePtyCommand(resolveTerminalExecutable(launch.command), launch.args);
     return pty.spawn(resolved.file, resolved.args as string[], {
       name: "xterm-256color",
@@ -1322,6 +1327,7 @@ export class UsageMonitor {
       if (!latestTrigger) {
         monitor.pendingKeepalive = undefined;
         monitor.keepaliveNotBeforeAt = undefined;
+        monitor.keepaliveFailures = undefined;
         return;
       }
       // 최초 양수→0% 전환에서 만든 새 창 키는 latest/latest 재검사로는 다시 만들 수 없다. 예약된
@@ -1348,12 +1354,14 @@ export class UsageMonitor {
         monitor.pendingKeepalive = undefined;
         monitor.keepaliveNotBeforeAt = undefined;
         monitor.keepalivePromptAttempt = undefined;
+        monitor.keepaliveFailures = undefined;
       } else if (result === false) {
         if (monitor.adapter.id === "codex") {
           this.continueOrFinishCodexKeepalive(monitor, trigger);
           return;
         }
-        monitor.keepaliveNotBeforeAt = Date.now() + KEEPALIVE_RETRY_INTERVAL_MS;
+        const failures = monitor.keepaliveFailures = (monitor.keepaliveFailures ?? 0) + 1;
+        monitor.keepaliveNotBeforeAt = Date.now() + Math.min(KEEPALIVE_RETRY_MAX_MS, KEEPALIVE_RETRY_INTERVAL_MS * 2 ** (failures - 1));
         this.scheduleKeepaliveAfterRestart(monitor, trigger);
       } else {
         // 응답은 왔지만 사용량 사후 확인 전이다. 10초 뒤 조회만 당기며, 확인 결과가 명시적으로

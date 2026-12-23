@@ -393,6 +393,7 @@ export class SessionManager {
     this.cancelEmptyChatCleanup(chat.id);
     this.setStatus(chat.id, initialStatus, null);
     const spawnTerminal = (mcpEnvironment: Record<string, string>) => {
+      if (account.config_dir) this.getAdapter(chat.provider).prepareAccountConfig?.(account.config_dir);
       const launchEnv = {
         ...(launch.env ?? {}),
         ...this.accounts.environment(account),

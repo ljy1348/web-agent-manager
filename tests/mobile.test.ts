@@ -177,8 +177,8 @@ describe("Android 모바일 API 데이터", () => {
       { ...normalUsage[0], provider: "claude", account_id: claudeAccount.id, used_percent: 11 },
     ], { latest: null, recent: [] }, [], nowMs);
     expect(mixed.usage.map((row) => row.provider)).toEqual(["claude", "claude", "codex", "antigravity"]);
-    expect(mixed.usage[0]).toMatchObject({ provider: "claude", accountLabel: claudeAccount.label });
-    expect(mixed.usage[1]).toMatchObject({ provider: "claude", accountLabel: "보조 Claude" });
+    expect(mixed.usage[0]).toMatchObject({ provider: "claude", accountLabel: claudeAccount.label, accountName: null });
+    expect(mixed.usage[1]).toMatchObject({ provider: "claude", accountLabel: "보조 Claude", accountName: "보조 Claude" });
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {

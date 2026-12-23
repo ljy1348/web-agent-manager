@@ -1045,4 +1045,16 @@ describe("Claude 온보딩·작업공간 신뢰 사전 처리", () => {
     expect(config.projects["/opt/web-agent-manager"].hasTrustDialogAccepted).toBe(true);
     expect(config.projects["/other/project"]).toEqual({ hasTrustDialogAccepted: false, allowedTools: ["Bash"] });
   });
+
+  // 추가 계정은 CLAUDE_CONFIG_DIR의 .claude.json을 읽어, 기본 계정만 처리하면 첫 화면에서 멈춘다(#125).
+  it("추가 계정 폴더도 첫 실행을 처리하되, 폴더 신뢰는 조회용 실행에서만 한다", () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-account-"));
+    const file = path.join(configDir, ".claude.json");
+    fs.writeFileSync(file, JSON.stringify({ userID: "keep-me" }));
+    const adapter = new ClaudeAdapter("/tmp/settings.json", {});
+    adapter.prepareAccountConfig(configDir);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ userID: "keep-me", hasCompletedOnboarding: true });
+    adapter.prepareAccountConfig(configDir, "/opt/web-agent-manager");
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).projects["/opt/web-agent-manager"].hasTrustDialogAccepted).toBe(true);
+  });
 });

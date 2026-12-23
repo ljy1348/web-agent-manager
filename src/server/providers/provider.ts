@@ -241,6 +241,8 @@ export interface ProviderAdapter {
   createForkLaunch?(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch;
   // 사용량·모델 조회 전용 CLI에 더 가벼운 실행 모드가 있으면 일반 채팅 실행과 분리해 제공한다.
   createMonitorLaunch?(cwd: string): ProviderLaunch;
+  // 추가 계정의 설정 폴더에서 첫 실행 안내를 넘긴다. trustedWorkspace는 WAM 자신의 폴더를 여는 조회용 실행에만 준다(#125).
+  prepareAccountConfig?(configDir: string, trustedWorkspace?: string): void;
   parseHistoryFile(file: string): HistorySession | null;
   // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#267).
   hasRunningBackgroundWork?(file: string): boolean | null;

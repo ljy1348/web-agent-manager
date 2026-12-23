@@ -112,6 +112,23 @@ describe("SessionManager 새 세션 ID 예약", () => {
     manager.close();
   });
 
+  // 추가 계정은 자기 설정 폴더를 읽어, 첫 실행 처리를 하지 않으면 채팅이 테마 선택 화면에서 시작한다(#125).
+  it("추가 계정 채팅은 그 계정 폴더의 첫 실행을 처리하고 폴더 신뢰는 넘기지 않는다", () => {
+    const { manager, chatId } = buildManager("claude", true);
+    const prepareAccountConfig = vi.fn();
+    Object.assign((manager as any).getAdapter("claude"), { prepareAccountConfig });
+    manager.start(chatId, false);
+    expect(prepareAccountConfig).not.toHaveBeenCalled();
+    manager.close();
+
+    const added = buildManager("claude", true);
+    Object.assign((added.manager as any).getAdapter("claude"), { prepareAccountConfig });
+    (added.manager as any).accounts.resolveForChat = () => ({ id: 5, config_dir: "/data/accounts/work" });
+    added.manager.start(added.chatId, false);
+    expect(prepareAccountConfig.mock.calls).toEqual([["/data/accounts/work"]]);
+    added.manager.close();
+  });
+
   it("Grok 새 채팅은 시작 전에 UUID를 저장하고 --session-id로 실행한다", () => {
     const { database, manager, chatId, createLaunch } = buildManager("grok", true);
     manager.start(chatId, false);

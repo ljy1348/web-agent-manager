@@ -785,7 +785,7 @@ function parseClaudeWindows(text: string): UsageWindow[] {
 // 로그인만 끝내도(claude auth login/status는 정상 인증됨을 보여줌) 대화형으로 실행할 때마다 "Let's
 // get started" 마법사가 다시 뜬다(실사용 보고로 재현·확인, Claude Code 커뮤니티에도 알려진 동작 —
 // https://github.com/anthropics/claude-code/issues/4714). 실행 전에 이 플래그를 직접 채워 마법사를
-// 건너뛴다. 계정 슬롯별 CLAUDE_CONFIG_DIR을 쓰는 경우는 아직 대상이 아니다(기본 계정만 확인됨).
+// 건너뛴다. CLAUDE_CONFIG_DIR을 쓰는 추가 계정은 그 폴더의 .claude.json을 따로 읽으므로 prepareAccountConfig가 처리한다(#125).
 export function ensureClaudeOnboardingComplete(homeDir: string): void {
   const filePath = path.join(homeDir, ".claude.json");
   let existing: Record<string, unknown> = {};
@@ -893,6 +893,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     ensureClaudeOnboardingComplete(os.homedir());
     ensureClaudeWorkspaceTrusted(os.homedir(), cwd);
     return { command: "claude", args: ["--safe-mode", "--ax-screen-reader"] };
+  }
+
+  // 추가 계정은 자기 폴더의 .claude.json을 읽으므로, 기본 계정에 하던 첫 실행 처리를 그 폴더에도 한다(#125).
+  prepareAccountConfig(configDir: string, trustedWorkspace?: string): void {
+    ensureClaudeOnboardingComplete(configDir);
+    if (trustedWorkspace) ensureClaudeWorkspaceTrusted(configDir, trustedWorkspace);
   }
 
   // Claude 세션 기록 파일을 공통 세션 형태로 변환한다.
