@@ -77,3 +77,20 @@ test("필수 업데이트 화면에서도 본인 확인을 하고 설치를 이�
   await expect(page.getByRole("status")).toContainText("v0.9.1 내려받는 중");
   expect(installs).toEqual([false, true]);
 });
+
+for (const [name, width, height] of [["desktop", 1280, 800], ["mobile", 390, 844]] as const) {
+  test(`데스크톱 앱에서도 바로 설치하고, 작업이 중단될 때는 먼저 묻는다(${name}, #148)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const { sent } = await open(page, { installKind: "desktop", busy: true, restartStopsChats: true, required: true, advisories: [ADVISORY], choices: [PATCH, MINOR] });
+    await expect(page.getByText("설치하면 앱이 꺼졌다가 새 버전으로 다시 열립니다.")).toBeVisible();
+    await page.screenshot({ path: `artifacts/ui-321-desktop-update-${name}.png` });
+    const install = page.getByRole("listitem").filter({ hasText: "v0.9.1" }).getByRole("button", { name: "설치" });
+    page.once("dialog", (dialog) => void dialog.dismiss());
+    await install.click();
+    expect(sent).toEqual([]);
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("그 작업이 중단됩니다"); void dialog.accept(); });
+    await install.click();
+    await expect(page.getByRole("status")).toContainText("v0.9.1 내려받는 중");
+    expect(sent).toHaveLength(1);
+  });
+}

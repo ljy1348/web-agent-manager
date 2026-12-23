@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
+const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
 
 let mainWindow = null;
@@ -21,7 +22,11 @@ let tray = null;
 let quitting = false;
 // 첫 창을 만든 뒤인지. 그 전에 온 activate가 창을 하나 더 만들지 않게 한다.
 let started = false;
-const startHidden = process.argv.includes("--hidden");
+let startHidden = process.argv.includes("--hidden");
+// 스스로 교체할 수 있는 앱이면 바꿀 대상과 준비 폴더(#148).
+let updateTarget = null;
+// 방금 새 버전으로 바뀌어 서버가 뜨는지 확인하는 중인지.
+let justUpdated = false;
 
 const ENV_SERVER_URL = () => process.env.WEB_AGENT_MANAGER_SERVER_URL || process.env.MYAGENT_SERVER_URL || "";
 
@@ -146,6 +151,7 @@ function startLocalServer() {
       ...process.env,
       NODE_ENV: "production",
       WEB_AGENT_MANAGER_INSTALL_KIND: "desktop",
+      WEB_AGENT_MANAGER_DESKTOP_UPDATE_DIR: updateTarget?.directory ?? "",
       WEB_AGENT_MANAGER_HOST: localConfig?.host ?? "127.0.0.1",
       WEB_AGENT_MANAGER_PORT: String(localConfig?.port ?? new URL(serverUrl).port),
       WEB_AGENT_MANAGER_PUBLIC_URL: publicServerUrl(),
@@ -158,10 +164,47 @@ function startLocalServer() {
   child.stdout.on("data", appendServerLog);
   child.stderr.on("data", appendServerLog);
   child.once("error", (error) => appendServerLog(`서버 실행 실패: ${error.message}\n`));
-  child.once("exit", () => {
-    if (serverProcess === child) serverProcess = null;
+  child.once("exit", (code) => {
+    const stoppedItself = serverProcess === child;
+    if (stoppedItself) serverProcess = null;
     updateTray();
+    if (stoppedItself && code === UPDATE_EXIT_CODE && !quitting) void applyUpdate();
   });
+}
+
+// 서버가 새 버전을 준비하고 끝나면 앱을 바꾸고 다시 켠다. 바꾸지 못하면 이전 버전의 서버를 다시 띄운다(#148).
+async function applyUpdate() {
+  try {
+    const pending = readPending(dataDir());
+    if (!pending || !updateTarget) throw new Error("준비된 새 버전이 없습니다.");
+    // 창을 숨겨 두고 쓰던 앱은 새 버전도 숨긴 채 켠다.
+    writePending(dataDir(), { ...pending, hidden: !mainWindow?.isVisible() });
+    await launchUpdate({ target: updateTarget, version: pending.to });
+    quitting = true;
+    app.quit();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    appendServerLog(`업데이트 실패: ${message}\n`);
+    try { finishUpdate(dataDir(), updateTarget, message); } catch { /* 서버를 다시 띄우는 것이 먼저다. */ }
+    try { startLocalServer(); await loadInitialPage(); }
+    catch (failure) { await dialog.showMessageBox({ type: "error", title: "web-agent-manager 시작 실패", message: failure instanceof Error ? failure.message : String(failure) }); }
+  }
+}
+
+// 새 버전의 서버가 뜨지 않으면 이전 버전으로 되돌릴지 묻는다. 되돌리기로 했으면 true.
+async function offerRevert(message) {
+  if (!justUpdated || !hasPrevious(updateTarget)) return false;
+  const { response } = await dialog.showMessageBox(mainWindow, {
+    type: "error", title: "새 버전 시작 실패", message: `새 버전을 시작하지 못했습니다.\n${message}`,
+    buttons: ["이전 버전으로 되돌리기", "그대로 두기"], defaultId: 0, cancelId: 1,
+  });
+  if (response !== 0) return false;
+  stopLocalServer();
+  await launchRevert({ target: updateTarget });
+  finishUpdate(dataDir(), null, "새 버전이 시작되지 않아 이전 버전으로 되돌렸습니다.");
+  quitting = true;
+  app.quit();
+  return true;
 }
 
 // 로컬 서버를 끈다. Windows는 Volta 등 대리 실행 파일이 실제 node를 자식으로 띄우므로 프로세스 트리째 끈다(대리만 끄면 서버가 포트를 잡은 채 남는다).
@@ -376,6 +419,7 @@ async function loadInitialPage() {
   if (!ready) {
     throw new Error(`web-agent-manager 서버가 시작되지 않았습니다. 로그: ${path.join(app.getPath("userData"), "server.log")}`);
   }
+  if (justUpdated) { finishUpdate(dataDir(), updateTarget, null); justUpdated = false; }
   updateTray();
   await installAgentIntegrations();
   if (await setupRequired()) await mainWindow.loadFile(path.join(__dirname, "setup.html"));
@@ -415,6 +459,7 @@ ipcMain.handle("web-agent-manager:choose-local", async (_event, input) => {
   saveLocalConfig(app.getPath("userData"), next);
   saveMode(app.getPath("userData"), "local");
   setMode("local");
+  updateTarget = findUpdateTarget({ packaged: app.isPackaged, execPath: process.execPath, dataDir: dataDir() });
   installMenu();
   startLocalServer();
   await loadInitialPage();
@@ -459,6 +504,11 @@ if (!app.requestSingleInstanceLock()) {
       localConfig = usesChooser() ? readLocalConfig(app.getPath("userData")) : null;
       if (usesChooser() && !localConfig) setMode("choose");
     }
+    if (mode === "local") {
+      updateTarget = findUpdateTarget({ packaged: app.isPackaged, execPath: process.execPath, dataDir: dataDir() });
+      if (readPending(dataDir())?.hidden) startHidden = true;
+      justUpdated = settleOnStart(dataDir(), updateTarget, app.getVersion());
+    }
     serverUrl = mode === "local" ? (localConfig ? localAppUrl(localConfig) : createLocalServerUrl()) : "";
     createWindow();
     started = true;
@@ -472,6 +522,7 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) {
       showWindow();
       const message = error instanceof Error ? error.message : String(error);
+      if (await offerRevert(message)) return;
       // 선택형 설치본은 앱을 끄지 않고 시작 방식 화면으로 돌아가 포트 등을 바꿀 수 있게 한다.
       if (usesChooser()) {
         await dialog.showMessageBox(mainWindow, { type: "error", title: "web-agent-manager 시작 실패", message });

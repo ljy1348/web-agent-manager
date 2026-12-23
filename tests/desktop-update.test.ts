@@ -1,0 +1,160 @@
+import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
+import fs from "node:fs";
+import { createRequire } from "node:module";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { readPending, readUpdateResult, UPDATE_EXIT_CODE } from "../src/server/core/update-swap";
+import { desktopAsset, SelfUpdateService } from "../src/server/services/self-update";
+
+const require = createRequire(import.meta.url);
+const desktop = require("../electron/desktop-update.cjs");
+const dirs: string[] = [];
+afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
+function tempDir(): string { const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-desktop-update-")); dirs.push(dir); return dir; }
+function put(file: string, content = ""): void { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content); }
+
+// 버전만 다른 가짜 macOS 앱을 만든다.
+function fakeApp(app: string, version: string): void {
+  put(path.join(app, "Contents/MacOS/web-agent-manager"), version);
+  put(path.join(app, "Contents/Resources/app/package.json"), JSON.stringify({ version }));
+}
+const versionOf = (app: string): string => fs.readFileSync(path.join(app, "Contents/MacOS/web-agent-manager"), "utf8");
+
+describe("데스크톱 앱 업데이트 준비 (#148)", () => {
+  // GitHub 릴리스를 흉내 내는 데스크톱용 업데이트 서비스를 만든다.
+  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null } = {}) {
+    const root = tempDir(); const dataDir = path.join(root, "data"); const updateDir = change.updateDir === undefined ? path.join(root, "apps/.update-dir") : change.updateDir;
+    put(path.join(root, "app/package.json"), JSON.stringify({ version: "0.9.0" })); fs.mkdirSync(dataDir);
+    const name = desktopAsset("0.9.1", platform, "arm64"); const body = Buffer.from("새 앱 파일"); const restart = vi.fn();
+    const fetcher = (async (input: string) => {
+      if (input.includes("api.github.com")) return Response.json([{ tag_name: "v0.9.1", draft: false, prerelease: false, assets: ["SHA256SUMS", ...(change.assets ?? [name])].map((asset) => ({ name: asset })) }]);
+      if (input.endsWith("update-policy.json")) return new Response("", { status: 404 });
+      if (input.endsWith("/RELEASE-SHA256SUMS")) return new Response(`${change.sum ?? createHash("sha256").update(body).digest("hex")}  ${name}\n`);
+      return input.endsWith(`/v0.9.1/${name}`) ? new Response(new Uint8Array(body)) : new Response("", { status: 404 });
+    }) as unknown as typeof fetch;
+    const service = new SelfUpdateService({
+      rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", fetcher, restart, isIdle: () => false,
+      notifications: { notify: async () => undefined } as never, backupDatabase: async (target) => { put(target, "db"); },
+      extractApp: async (_archive, directory) => fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? "0.9.1"),
+    });
+    return { service, dataDir, updateDir: updateDir ?? "", restart, name };
+  }
+
+  it("macOS는 앱을 풀어 두고 Windows는 설치 파일을 둔 뒤 재시작을 요청한다", async () => {
+    for (const platform of ["darwin", "win32"] as const) {
+      const { service, dataDir, updateDir, restart, name } = createService(platform);
+      await service.check();
+      expect(service.status()).toMatchObject({ canInstall: true, busy: true, choices: [{ version: "0.9.1" }] });
+      service.install("0.9.1");
+      await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce(), { timeout: 5_000 });
+      expect(readPending(dataDir)).toEqual({ from: "0.9.0", to: "0.9.1" });
+      expect(fs.existsSync(path.join(dataDir, ".update/before-update.sqlite"))).toBe(true);
+      expect(fs.readdirSync(updateDir)).toEqual([platform === "darwin" ? "next" : name]);
+    }
+  });
+
+  it("체크섬이나 앱 버전이 다르면 재시작하지 않고 받은 파일을 지운다", async () => {
+    for (const change of [{ sum: "0".repeat(64) }, { appVersion: "0.9.2" }]) {
+      const { service, dataDir, updateDir, restart } = createService("darwin", change);
+      await service.check();
+      service.install("0.9.1");
+      await vi.waitFor(() => expect(service.status().installError).toBeTruthy());
+      expect([readPending(dataDir), fs.existsSync(updateDir), restart.mock.calls.length]).toEqual([null, false, 0]);
+    }
+  });
+
+  it("이 컴퓨터용 파일이 없는 릴리스는 내놓지 않고, 스스로 바꿀 수 없는 앱은 안내만 한다", async () => {
+    const missing = createService("darwin", { assets: ["web-agent-manager.Setup.0.9.1.exe"] }).service;
+    await missing.check();
+    expect(missing.status().choices).toEqual([]);
+    const manual = createService("darwin", { updateDir: null }).service;
+    await manual.check();
+    expect(manual.status()).toMatchObject({ canInstall: false, choices: [{ version: "0.9.1" }] });
+  });
+
+  it("릴리스 파일 이름이 실제로 올라가는 이름과 같다", () => {
+    expect([desktopAsset("0.8.2", "darwin", "arm64"), desktopAsset("0.8.2", "darwin", "x64"), desktopAsset("0.8.2", "win32", "x64")])
+      .toEqual(["web-agent-manager-0.8.2-arm64-mac.zip", "web-agent-manager-0.8.2-mac.zip", "web-agent-manager.Setup.0.8.2.exe"]);
+  });
+});
+
+describe("데스크톱 앱 교체 (#148)", () => {
+  it("쓸 수 있는 폴더에 설치한 앱만 스스로 바꾼다", () => {
+    const root = tempDir(); const dataDir = path.join(root, "data");
+    const find = (platform: string, execPath: string, packaged = true) => desktop.findUpdateTarget({ platform, execPath, packaged, dataDir });
+    const app = path.join(root, "Applications/web-agent-manager.app"); fakeApp(app, "0.9.0");
+    const exec = path.join(app, "Contents/MacOS/web-agent-manager");
+    expect(find("darwin", exec)).toEqual({ app, directory: path.join(root, "Applications/.web-agent-manager-update") });
+    expect([find("darwin", exec, false), find("linux", exec)]).toEqual([null, null]);
+    const moved = path.join(root, "AppTranslocation/x/d/web-agent-manager.app"); fakeApp(moved, "0.9.0");
+    expect(find("darwin", path.join(moved, "Contents/MacOS/web-agent-manager"))).toBeNull();
+    const exe = path.join(root, "win/web-agent-manager.exe"); put(exe);
+    expect(find("win32", exe)).toBeNull();
+    put(path.join(root, "win/Uninstall web-agent-manager.exe"));
+    expect(find("win32", exe)).toMatchObject({ app: exe });
+    expect(fs.readdirSync(path.join(root, "win"))).toHaveLength(2);
+    expect(desktop.UPDATE_EXIT_CODE).toBe(UPDATE_EXIT_CODE);
+  });
+
+  // 실제 교체 스크립트를 가짜 앱과 가짜 open 명령으로 돌린다.
+  async function swap(onOpen: string, change: { withoutNext?: boolean; revert?: boolean } = {}) {
+    const root = tempDir(); const app = path.join(root, "web-agent-manager.app"); const directory = path.join(root, ".web-agent-manager-update"); const target = { app, directory };
+    fakeApp(app, "0.9.0"); fakeApp(path.join(directory, "next/web-agent-manager.app"), "0.9.1");
+    if (change.revert) fakeApp(path.join(directory, "previous.app"), "0.8.9");
+    put(path.join(root, "bin/open"), `#!/bin/sh\ncat "$2/Contents/MacOS/web-agent-manager" >> "${root}/opened"; echo >> "${root}/opened"\n${onOpen.replaceAll("DIR", directory)}\n`);
+    fs.chmodSync(path.join(root, "bin/open"), 0o755);
+    const running = spawn("sleep", ["0.5"]); const saved = process.env.PATH; process.env.PATH = `${root}/bin:${saved}`;
+    try {
+      if (change.revert) await desktop.launchRevert({ target, pid: running.pid });
+      else await desktop.launchUpdate({ platform: "darwin", target, version: "0.9.1", pid: running.pid, timeoutSeconds: 1 });
+    } finally { process.env.PATH = saved; }
+    expect(versionOf(app)).toBe("0.9.0");
+    const opened = (): string[] => fs.existsSync(path.join(root, "opened")) ? fs.readFileSync(path.join(root, "opened"), "utf8").trim().split("\n") : [];
+    return { app, directory, opened };
+  }
+
+  it("앱이 꺼진 뒤 새 앱으로 바꿔 켜고, 이전 앱은 서버가 뜰 때까지 남긴다", async () => {
+    const { app, directory, opened } = await swap('touch "DIR/launched"');
+    await vi.waitFor(() => expect(opened()).toEqual(["0.9.1"]), { timeout: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect([versionOf(app), versionOf(path.join(directory, "previous.app")), opened()]).toEqual(["0.9.1", "0.9.0", ["0.9.1"]]);
+  });
+
+  it("새 앱이 먼저 정리를 끝내 표시가 없어져도 되돌리지 않는다", async () => {
+    const { app, opened } = await swap('rm -rf "DIR"');
+    await vi.waitFor(() => expect(opened()).toEqual(["0.9.1"]), { timeout: 5_000 });
+    await new Promise((resolve) => setTimeout(resolve, 1_500));
+    expect([versionOf(app), opened()]).toEqual(["0.9.1", ["0.9.1"]]);
+  });
+
+  it("새 앱이 켜지지 않으면 이전 앱으로 되돌려 켠다", async () => {
+    for (const onOpen of ["exit 0", "exit 1"]) {
+      const { app, opened } = await swap(onOpen);
+      await vi.waitFor(() => expect(opened()).toEqual(["0.9.1", "0.9.0"]), { timeout: 8_000 });
+      expect(versionOf(app)).toBe("0.9.0");
+    }
+  });
+
+  it("서버가 뜨지 않은 새 버전은 보관한 이전 앱으로 되돌린다", async () => {
+    const { app, opened } = await swap("exit 0", { revert: true });
+    await vi.waitFor(() => expect(opened()).toEqual(["0.8.9"]), { timeout: 5_000 });
+    expect(versionOf(app)).toBe("0.8.9");
+  });
+
+  it("켤 때 성공과 실패를 가려 결과를 남기고 준비 폴더를 치운다", () => {
+    const start = (version: string) => {
+      const root = tempDir(); const dataDir = path.join(root, "data"); const target = { app: "", directory: path.join(root, "update") };
+      put(path.join(dataDir, ".update/pending.json"), JSON.stringify({ from: "0.9.0", to: "0.9.1", hidden: true })); put(path.join(target.directory, "previous.app/x"));
+      return { dataDir, target, updated: desktop.settleOnStart(dataDir, target, version) };
+    };
+    const good = start("0.9.1");
+    expect([good.updated, desktop.hasPrevious(good.target), fs.existsSync(path.join(good.target.directory, "launched")), readUpdateResult(good.dataDir)]).toEqual([true, true, true, null]);
+    desktop.finishUpdate(good.dataDir, good.target, null);
+    expect(readUpdateResult(good.dataDir)).toMatchObject({ from: "0.9.0", to: "0.9.1", ok: true, error: null });
+    expect([readPending(good.dataDir), fs.existsSync(good.target.directory)]).toEqual([null, false]);
+    const bad = start("0.9.0");
+    expect([bad.updated, readUpdateResult(bad.dataDir)?.ok, readPending(bad.dataDir), fs.existsSync(bad.target.directory)]).toEqual([false, false, null, false]);
+  });
+});

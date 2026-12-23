@@ -48,6 +48,7 @@ function UpdateChoices({ status, admin, onStatus }: { status: Json; admin: boole
   if (!status.choices?.length) return null;
   // 고른 버전의 설치를 시작한다. 이후 진행 상태는 주기 조회로 받는다.
   async function install(version: string): Promise<void> {
+    if (status.busy && status.restartStopsChats && !window.confirm("작업 중인 채팅이 있습니다. 지금 설치하면 그 작업이 중단됩니다. 설치할까요?")) return;
     setBusy(true); setError("");
     try { onStatus(await api("/admin/updates/install", { method: "POST", body: JSON.stringify({ version }) })); }
     catch (caught: any) { setError(caught?.message || "업데이트를 시작하지 못했습니다."); }
@@ -59,7 +60,7 @@ function UpdateChoices({ status, admin, onStatus }: { status: Json; admin: boole
         <a href={`${status.releasesUrl}/tag/v${choice.version}`} target="_blank" rel="noreferrer">변경 내역</a></div>
       {admin && status.canInstall && <button type="button" className="primary" disabled={busy || Boolean(status.progress)} onClick={() => void install(choice.version)}><Download size={15} aria-hidden="true" /> 설치</button>}
     </li>)}</ul>
-    {admin && status.canInstall && <p className="muted">설치하면 서버가 다시 시작됩니다. {status.restartStopsChats ? "실행 중인 채팅도 꺼지며, 다시 열어 이어갈 수 있습니다." : "실행 중인 채팅은 유지됩니다."}</p>}
+    {admin && status.canInstall && <p className="muted">{status.installKind === "desktop" ? "설치하면 앱이 꺼졌다가 새 버전으로 다시 열립니다." : "설치하면 서버가 다시 시작됩니다."} {status.restartStopsChats ? "실행 중인 채팅도 꺼지며, 다시 열어 이어갈 수 있습니다." : "실행 중인 채팅은 유지됩니다."}</p>}
     {admin && !status.canInstall && <><ManualGuide status={status} /><a href={status.releasesUrl} target="_blank" rel="noreferrer">설치 파일 받기</a></>}
     {status.progress && <p className="app-update-progress" role="status">v{status.progress.version} {STEP_LABEL[status.progress.step]}</p>}
     {(error || status.installError) && <p className="error-text" role="alert">{error || status.installError}</p>}

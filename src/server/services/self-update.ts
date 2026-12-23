@@ -2,6 +2,8 @@ import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createLogger } from "../core/logger";
 import { extractZip } from "../core/unzip";
 import { evaluateUpdate, parseUpdatePolicy, parseVersion, type UpdateAdvisory, type UpdateChoice, type UpdatePolicy } from "../core/update-policy";
@@ -19,7 +21,7 @@ const AUTO_RETRY_INTERVAL_MS = 5 * 60_000;
 const IDLE_POLL_MS = 5_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
-// 설치 방식. 압축 배포(archive)만 스스로 교체하고 나머지는 방법을 안내한다.
+// 설치 방식. 압축 배포(archive)와 macOS·Windows 데스크톱 앱은 스스로 교체하고 나머지는 방법을 안내한다.
 export type InstallKind = "archive" | "desktop" | "docker" | "source";
 
 interface UpdateState { autoPatch: boolean; checkedAt: string | null; released: string[]; policy: UpdatePolicy }
@@ -32,6 +34,8 @@ export interface UpdateStatus {
   canInstall: boolean;
   // 재시작하면 실행 중인 채팅의 CLI도 꺼지는지(tmux를 쓰지 않는 Windows).
   restartStopsChats: boolean;
+  // 지금 작업 중인 채팅이 있는지.
+  busy: boolean;
   autoPatch: boolean;
   checkedAt: string | null;
   checkError: string | null;
@@ -57,6 +61,11 @@ export interface SelfUpdateDependencies {
   restartStopsChats?: boolean;
   installKind?: InstallKind;
   launcher?: boolean;
+  // 데스크톱 앱이 스스로 교체할 수 있을 때, 새 버전을 준비해 둘 폴더(#148).
+  desktopUpdateDir?: string | null;
+  platform?: NodeJS.Platform;
+  arch?: string;
+  extractApp?: (archive: string, directory: string) => Promise<void>;
   fetcher?: typeof fetch;
   installPackages?: (directory: string) => Promise<void>;
   idlePollMs?: number;
@@ -81,6 +90,19 @@ export function releaseTarget(platform: NodeJS.Platform = process.platform, arch
   return "linux-x64";
 }
 
+// 이 컴퓨터에 맞는 데스크톱 앱 파일 이름. 릴리스에 올릴 때 이름의 공백은 점으로 바뀐다(#148).
+export function desktopAsset(version: string, platform: NodeJS.Platform = process.platform, arch: string = process.arch): string {
+  if (platform === "win32") return `web-agent-manager.Setup.${version}.exe`;
+  return `web-agent-manager-${version}${arch === "arm64" ? "-arm64" : ""}-mac.zip`;
+}
+
+// macOS 앱은 심볼릭 링크와 실행 권한을 지켜야 해서 시스템 도구로 푼다.
+function extractMacApp(archive: string, directory: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    execFile("/usr/bin/ditto", ["-x", "-k", archive, directory], { timeout: INSTALL_TIMEOUT_MS }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
+  });
+}
+
 // lockfile 그대로 운영 의존성을 설치한다.
 function npmInstall(directory: string): Promise<void> {
   const resolved = resolveExecutableCommand("npm", ["ci", "--omit=dev"], findExecutable);
@@ -95,6 +117,9 @@ export class SelfUpdateService {
   readonly current: string;
   private readonly installKind: InstallKind;
   private readonly launcher: boolean;
+  private readonly desktopUpdateDir: string | null;
+  // 교체 기록과 DB 백업을 두는 곳. 데스크톱 앱은 앱 폴더째 바뀌므로 데이터 폴더에 둔다.
+  private readonly updateRoot: string;
   private readonly fetcher: typeof fetch;
   private readonly stateFile: string;
   private state: UpdateState;
@@ -108,6 +133,8 @@ export class SelfUpdateService {
     this.current = readAppVersion(dependencies.rootDir);
     this.installKind = dependencies.installKind ?? detectInstallKind(dependencies.rootDir);
     this.launcher = dependencies.launcher ?? process.env.WEB_AGENT_MANAGER_LAUNCHER === "1";
+    this.desktopUpdateDir = this.installKind === "desktop" ? dependencies.desktopUpdateDir ?? (process.env.WEB_AGENT_MANAGER_DESKTOP_UPDATE_DIR || null) : null;
+    this.updateRoot = this.installKind === "desktop" ? dependencies.dataDir : dependencies.rootDir;
     this.fetcher = dependencies.fetcher ?? fetch;
     this.stateFile = path.join(dependencies.dataDir, "updates.json");
     this.state = this.readState();
@@ -139,9 +166,9 @@ export class SelfUpdateService {
     const { enabled } = this.dependencies;
     const evaluated = enabled ? evaluateUpdate(this.current, this.state.released, this.state.policy) : { advisories: [], choices: [], required: false };
     return {
-      enabled, current: this.current, installKind: this.installKind, canInstall: enabled && this.installKind === "archive" && this.launcher,
-      restartStopsChats: this.dependencies.restartStopsChats === true, autoPatch: this.state.autoPatch, checkedAt: this.state.checkedAt, checkError: this.checkError, ...evaluated,
-      progress: this.progress, installError: this.installError, lastResult: readUpdateResult(this.dependencies.rootDir),
+      enabled, current: this.current, installKind: this.installKind, canInstall: enabled && (this.installKind === "archive" ? this.launcher : this.desktopUpdateDir !== null),
+      restartStopsChats: this.dependencies.restartStopsChats === true, busy: !this.dependencies.isIdle(), autoPatch: this.state.autoPatch, checkedAt: this.state.checkedAt, checkError: this.checkError, ...evaluated,
+      progress: this.progress, installError: this.installError, lastResult: readUpdateResult(this.updateRoot),
       releasesUrl: `https://github.com/${REPOSITORY}/releases`,
     };
   }
@@ -165,6 +192,8 @@ export class SelfUpdateService {
       const released = releases
         // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다.
         .filter((item) => item?.draft === false && item?.prerelease === false && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === "SHA256SUMS"))
+        // 데스크톱 앱은 이 컴퓨터용 파일이 올라온 릴리스만 설치할 수 있다.
+        .filter((item) => !this.desktopUpdateDir || item.assets.some((asset: any) => asset?.name === this.assetName(String(item.tag_name).replace(/^v/, ""))))
         .map((item) => String(item.tag_name)).filter((tag) => parseVersion(tag));
       this.saveState({ released, policy, checkedAt: new Date().toISOString() });
       this.checkError = null;
@@ -218,7 +247,8 @@ export class SelfUpdateService {
     void this.prepare(version).then(() => this.restartWhenReady(version, automatic)).catch((error) => {
       this.progress = null;
       this.installError = error instanceof Error ? error.message : String(error);
-      fs.rmSync(path.join(this.dependencies.rootDir, UPDATE_DIR, "staged"), { recursive: true, force: true });
+      fs.rmSync(path.join(this.updateRoot, UPDATE_DIR, "staged"), { recursive: true, force: true });
+      if (this.desktopUpdateDir) fs.rmSync(this.desktopUpdateDir, { recursive: true, force: true });
       log.error("업데이트를 준비하지 못했습니다", { version, error: this.installError });
     });
     return this.status();
@@ -226,7 +256,7 @@ export class SelfUpdateService {
 
   // DB를 백업하고 재시작한다. 자동 설치는 준비·백업하는 사이에 작업이 시작되거나 설정이 꺼질 수 있어 매번 다시 확인한다.
   private async restartWhenReady(version: string, automatic: boolean): Promise<void> {
-    const { rootDir, backupDatabase, isIdle, restart, idlePollMs = IDLE_POLL_MS } = this.dependencies;
+    const { backupDatabase, isIdle, restart, idlePollMs = IDLE_POLL_MS } = this.dependencies;
     const assertStillWanted = (): void => {
       if (automatic && !this.state.autoPatch) throw new Error("자동 업데이트를 꺼서 설치를 취소했습니다.");
     };
@@ -237,10 +267,10 @@ export class SelfUpdateService {
         await new Promise((resolve) => setTimeout(resolve, idlePollMs).unref());
         assertStillWanted();
       }
-      await backupDatabase(path.join(rootDir, UPDATE_DIR, "before-update.sqlite"));
+      await backupDatabase(path.join(this.updateRoot, UPDATE_DIR, "before-update.sqlite"));
       assertStillWanted();
     } while (automatic && !isIdle());
-    writePending(rootDir, { from: this.current, to: version });
+    writePending(this.updateRoot, { from: this.current, to: version });
     this.progress = { version, step: "restart" };
     if (automatic) return restart();
     // 직접 설치할 때는 화면이 재시작 단계를 읽을 시간을 준다.
@@ -249,6 +279,7 @@ export class SelfUpdateService {
 
   // 내려받아 체크섬을 확인하고, 옆 폴더에 완전히 설치한다.
   private async prepare(version: string): Promise<void> {
+    if (this.desktopUpdateDir) return this.prepareDesktop(version, this.desktopUpdateDir);
     const { rootDir } = this.dependencies;
     const workDir = path.join(rootDir, UPDATE_DIR);
     const staged = path.join(workDir, "staged");
@@ -268,6 +299,42 @@ export class SelfUpdateService {
     }
     this.progress = { version, step: "install" };
     await (this.dependencies.installPackages ?? npmInstall)(staged);
+  }
+
+  private assetName(version: string): string {
+    return desktopAsset(version, this.dependencies.platform, this.dependencies.arch);
+  }
+
+  // 데스크톱 앱 파일을 받아 확인하고, 앱이 바로 교체할 수 있게 준비해 둔다. 교체와 재실행은 앱이 맡는다(#148).
+  private async prepareDesktop(version: string, directory: string): Promise<void> {
+    const name = this.assetName(version);
+    const base = `https://github.com/${REPOSITORY}/releases/download/v${version}`;
+    fs.rmSync(directory, { recursive: true, force: true });
+    fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+    fs.mkdirSync(path.join(this.updateRoot, UPDATE_DIR), { recursive: true, mode: 0o700 });
+    const target = path.join(directory, name);
+    const [sums, digest] = await Promise.all([this.download(`${base}/RELEASE-SHA256SUMS`, 60_000), this.downloadTo(`${base}/${name}`, target, 30 * 60_000)]);
+    const expected = sums.toString("utf8").split("\n").map((line) => line.trim().split(/\s+/)).find((parts) => parts[1] === name)?.[0];
+    if (!expected || digest !== expected) throw new Error("내려받은 파일이 공개된 체크섬과 다릅니다.");
+    if ((this.dependencies.platform ?? process.platform) !== "darwin") return;
+    this.progress = { version, step: "install" };
+    const next = path.join(directory, "next");
+    await (this.dependencies.extractApp ?? extractMacApp)(target, next);
+    fs.rmSync(target, { force: true });
+    const contents = path.join(next, "web-agent-manager.app", "Contents");
+    if (!fs.existsSync(path.join(contents, "MacOS", "web-agent-manager")) || readAppVersion(path.join(contents, "Resources", "app")) !== version) {
+      throw new Error("내려받은 앱의 버전이나 구성이 올바르지 않습니다.");
+    }
+  }
+
+  // 큰 파일을 메모리에 모두 올리지 않고 저장하면서 체크섬을 구한다.
+  private async downloadTo(url: string, target: string, timeoutMs: number): Promise<string> {
+    const response = await this.fetcher(url, { headers: { "user-agent": "web-agent-manager" }, signal: AbortSignal.timeout(timeoutMs) });
+    if (!response.ok || !response.body) throw new Error(`설치 파일을 내려받지 못했습니다(HTTP ${response.status}).`);
+    const hash = createHash("sha256");
+    const hashing = new Transform({ transform(chunk, _encoding, done) { hash.update(chunk); done(null, chunk); } });
+    await pipeline(Readable.fromWeb(response.body as never), hashing, fs.createWriteStream(target, { mode: 0o600 }));
+    return hash.digest("hex");
   }
 
   private async download(url: string, timeoutMs: number): Promise<Buffer> {

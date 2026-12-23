@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 빌드한 macOS 앱을 Finder와 같은 환경으로 켜서, 함께 넣은 Node로 서버가 뜨고 tmux 폴더가 PATH에 있는지 확인한다(#142).
+# 빌드한 macOS 앱을 Finder와 같은 환경으로 켜서, 함께 넣은 Node로 서버가 뜨고 tmux 폴더가 PATH에 있는지 확인한다(#142). 앱이 스스로 새 버전으로 바뀌는 과정도 실제로 돌린다(#148).
 # GitHub 빌드 컴퓨터 전용이다. 앱 설정 폴더에 시작 방식을 직접 쓰므로 실제 쓰는 Mac에서는 실행하지 않는다.
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "GitHub Actions에서만 실행합니다."; exit 1; }
@@ -38,5 +38,26 @@ root="$app/Contents/Resources/app"
 ' "$PWD/$root"
 
 osascript -e 'tell application "web-agent-manager" to quit' || true
-for _ in $(seq 20); do curl -fs -m 1 "http://127.0.0.1:$port/health" >/dev/null || { echo "앱을 끄자 서버도 꺼졌습니다."; exit 0; }; sleep 1; done
-echo "앱을 껐지만 서버가 남아 있습니다."; exit 1
+stopped=0
+for _ in $(seq 20); do curl -fs -m 1 "http://127.0.0.1:$port/health" >/dev/null || { stopped=1; break; }; sleep 1; done
+[ "$stopped" = 1 ] || { echo "앱을 껐지만 서버가 남아 있습니다."; exit 1; }
+echo "앱을 끄자 서버도 꺼졌습니다."
+
+# 같은 앱을 새 버전 자리에 두고, 앱이 쓰는 교체 프로그램으로 실제로 바꿔 켠다(#148).
+app="$PWD/$app"; root="$PWD/$root"
+update="$(dirname "$app")/.web-agent-manager-update"
+version="$("$app/Contents/Resources/node/node" -p "require(process.argv[1]).version" "$root/package.json")"
+echo "앱 버전: $version"
+mkdir -p "$update/next" "$data/data/.update"
+ditto "$app" "$update/next/web-agent-manager.app"
+touch "$update/next/web-agent-manager.app/Contents/Resources/updated-copy"
+echo "{\"from\":\"0.0.1\",\"to\":\"$version\"}" > "$data/data/.update/pending.json"
+"$app/Contents/Resources/node/node" -e '
+  const [script, app, directory, version, pid] = process.argv.slice(1);
+  require(script).launchUpdate({ target: { app, directory }, version, pid }).catch((error) => { console.error(error); process.exit(1); });
+' "$PWD/electron/desktop-update.cjs" "$app" "$update" "$version" 999999
+for _ in $(seq 90); do [ -e "$data/data/.update/result.json" ] && break; sleep 1; done
+echo "업데이트 결과: $(cat "$data/data/.update/result.json" 2>/dev/null || echo 없음)"
+grep -q '"ok":true' "$data/data/.update/result.json" && [ -e "$app/Contents/Resources/updated-copy" ] && [ ! -e "$update" ] \
+  || { echo "새 앱으로 바뀌지 않았습니다."; tail -50 "$data/server.log" || true; exit 1; }
+osascript -e 'tell application "web-agent-manager" to quit' || true
