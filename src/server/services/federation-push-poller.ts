@@ -1,3 +1,4 @@
+import { REMOTE_CHAT_LINK_BASE } from "../../shared/remote-chat-link";
 import type { AppDatabase } from "../core/database";
 import type { FederationService } from "./federation";
 import { fcmTitle, type FcmNotifier } from "./fcm";
@@ -9,6 +10,20 @@ export function remotePushMessage(computer: string, event: PushEventRow): { titl
   const title = typeof event.title === "string" && event.title ? event.title.replace(/(^|· )#\d+ · /, "$1") : fcmTitle(event.event_type);
   const body = typeof event.body === "string" && event.body ? event.body : "내용을 보려면 이 컴퓨터의 WAM을 업데이트하세요.";
   return { title: `${computer} · ${title}`.slice(0, 250), body: body.slice(0, 1_000) };
+}
+
+// 연결된 컴퓨터의 채팅을 가리키는 번호를 만든다. 같은 채팅은 늘 같은 번호다(#155).
+export function remoteChatLink(database: AppDatabase, nodeId: string, chatId: unknown): number | undefined {
+  if (!Number.isSafeInteger(chatId) || Number(chatId) <= 0) return undefined;
+  database.prepare("INSERT OR IGNORE INTO federation_chat_links(node_id, chat_id) VALUES (?, ?)").run(nodeId, chatId);
+  const row = database.prepare("SELECT id FROM federation_chat_links WHERE node_id = ? AND chat_id = ?").get(nodeId, chatId) as { id: number };
+  return REMOTE_CHAT_LINK_BASE + row.id;
+}
+
+// 알림에 실었던 번호가 어느 컴퓨터의 어느 채팅인지 찾는다.
+export function resolveRemoteChatLink(database: AppDatabase, link: number): { nodeId: string; chatId: number } | null {
+  return database.prepare("SELECT node_id AS nodeId, chat_id AS chatId FROM federation_chat_links WHERE id = ?")
+    .get(link - REMOTE_CHAT_LINK_BASE) as { nodeId: string; chatId: number } | undefined ?? null;
 }
 
 // 중앙 WAM만 원격 이벤트의 커서를 가진다. 연결이 끊기면 커서를 유지해 복귀 뒤 재개한다.
@@ -56,7 +71,7 @@ export class FederationPushPoller {
         throw new Error("원격 알림 이벤트 형식 오류");
       }
       const eventId = `remote:${nodeId}:${event.event_id}`;
-      const push = remotePushMessage(computer, event);
+      const push = { ...remotePushMessage(computer, event), chatId: remoteChatLink(this.database, nodeId, event.chat_id) };
       try {
         await this.fcm.notify(eventId, event.event_type, push.body, { push });
       } catch (error) {

@@ -4,6 +4,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import "./workbench.css";
 import { chatActivity } from "./lib/approvals";
+import { isRemoteChatLink } from "../shared/remote-chat-link";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
 import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
@@ -89,7 +90,13 @@ function logChatTrace(event: string, details: Record<string, unknown>): void {
 function chatIdFromLocation(): number | null {
   const value = new URLSearchParams(window.location.search).get("chat");
   const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  return Number.isInteger(id) && id > 0 && !isRemoteChatLink(id) ? id : null;
+}
+
+// 꺼져 있던 앱을 연결된 컴퓨터의 알림으로 열었을 때 주소창에 들어온 번호를 읽는다(#155).
+function remoteChatLinkFromLocation(): number | null {
+  const id = Number(new URLSearchParams(window.location.search).get("chat"));
+  return isRemoteChatLink(id) ? id : null;
 }
 
 // 현재 URL의 탐색 상태를 복원하고 삭제되었거나 유효하지 않은 탭은 기본 화면으로 돌린다.
@@ -1300,9 +1307,31 @@ function App(): React.ReactElement {
       window.alert(error?.message || "채팅을 찾을 수 없습니다.");
     }
   }
-  // 알림을 누른 Android 앱이 이 함수로 채팅을 연다. 매 렌더의 최신 openChatById를 가리키게 다시 등록한다(#151).
+  // 알림의 채팅을 연다. 연결된 컴퓨터의 채팅이면 그 컴퓨터로, 이 서버의 채팅이면 이 컴퓨터로 먼저 바꾼다(#155).
+  async function openNotificationChat(number: number): Promise<void> {
+    let target: { nodeId: string | null; chatId: number } = { nodeId: null, chatId: number };
+    if (isRemoteChatLink(number)) {
+      try {
+        target = await api(`/federation/chat-links/${number}`);
+      } catch (error: any) {
+        window.alert(error?.message || "알림의 채팅을 찾을 수 없습니다.");
+        return;
+      }
+    }
+    if (target.nodeId === activeNodeIdRef.current) return openChatById(target.chatId);
+    writeNavigation({ nodeId: target.nodeId, tab: "chat", chatId: target.chatId, projectId: null, filePath: null }, "push");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
+  const pendingChatLink = useRef(remoteChatLinkFromLocation());
   useEffect(() => {
-    const open = (chatId: number): void => { if (Number.isInteger(chatId) && chatId > 0) void openChatById(chatId); };
+    if (loading || !user || pendingChatLink.current === null) return;
+    const link = pendingChatLink.current;
+    pendingChatLink.current = null;
+    void openNotificationChat(link);
+  }, [loading, user?.id]);
+  // 알림을 누른 Android 앱이 이 함수로 채팅을 연다. 매 렌더의 최신 함수를 가리키게 다시 등록한다(#151).
+  useEffect(() => {
+    const open = (chatId: number): void => { if (Number.isInteger(chatId) && chatId > 0) void openNotificationChat(chatId); };
     window.__webAgentManagerOpenChat__ = open;
     return () => { if (window.__webAgentManagerOpenChat__ === open) delete window.__webAgentManagerOpenChat__; };
   });

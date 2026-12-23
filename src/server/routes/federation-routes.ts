@@ -5,6 +5,8 @@ import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetwor
 import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { PushEventJournal } from "../services/push-event-journal";
 import type { KeepaliveOwner } from "../services/keepalive-owner";
+import { resolveRemoteChatLink } from "../services/federation-push-poller";
+import { isRemoteChatLink } from "../../shared/remote-chat-link";
 import { createLogger } from "../core/logger";
 
 const log = createLogger("federation");
@@ -27,6 +29,13 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     const raw = Number(request.query.after ?? 0);
     if (!Number.isSafeInteger(raw) || raw < 0) return response.status(400).json({ error: "잘못된 이벤트 위치입니다." });
     response.json({ latest: pushEvents.latest(), events: pushEvents.list(raw) });
+  });
+  // 휴대폰 알림에 실린 번호를 연결된 컴퓨터와 그 채팅으로 바꾼다(#155).
+  router.get("/federation/chat-links/:link", requireAdmin, requireNonTemporarySession, (request, response) => {
+    const link = Number(request.params.link);
+    const target = isRemoteChatLink(link) ? resolveRemoteChatLink(database, link) : null;
+    if (!target) return response.status(404).json({ error: "연결이 해제됐거나 알 수 없는 채팅입니다." });
+    response.json(target);
   });
   // 메인이 맡은 세션 유지 계정을 받는다. 연결 토큰으로 온 요청만 받는다(#154).
   router.post("/usage/keepalive-owner", requireAdmin, (request: AuthenticatedRequest, response) => {

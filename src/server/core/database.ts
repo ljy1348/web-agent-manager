@@ -516,6 +516,7 @@ CREATE TABLE IF NOT EXISTS push_event_journal (
   event_type TEXT NOT NULL,
   title TEXT,
   body TEXT,
+  chat_id INTEGER,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -523,6 +524,14 @@ CREATE TABLE IF NOT EXISTS push_event_journal (
 CREATE TABLE IF NOT EXISTS deployment_security_dismissals (
   code TEXT PRIMARY KEY,
   dismissed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 연결된 컴퓨터의 채팅마다 앱 푸시에 실을 번호를 하나씩 정한다(#155).
+CREATE TABLE IF NOT EXISTS federation_chat_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  node_id TEXT NOT NULL REFERENCES federation_nodes(id) ON DELETE CASCADE,
+  chat_id INTEGER NOT NULL,
+  UNIQUE(node_id, chat_id)
 );
 
 CREATE TABLE IF NOT EXISTS federation_push_cursors (
@@ -1724,8 +1733,8 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   // 연결된 컴퓨터의 알림도 제목과 내용을 앱 푸시로 전한다(#152).
   const pushEventColumns = database.prepare("PRAGMA table_info(push_event_journal)").all() as Array<{ name: string }>;
-  for (const name of ["title", "body"]) {
-    if (!pushEventColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE push_event_journal ADD COLUMN ${name} TEXT`);
+  for (const [name, type] of [["title", "TEXT"], ["body", "TEXT"], ["chat_id", "INTEGER"]]) {
+    if (!pushEventColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE push_event_journal ADD COLUMN ${name} ${type}`);
   }
   // CLI가 실제 user turn을 기록하기 전에도 웹에서 보낸 질문은 사용자 활동이다. updated_at은 서버
   // 재부착·상태 변경에도 갱신되므로 유휴 종료 기준과 분리해 사람의 전송 시각만 따로 보존한다.
