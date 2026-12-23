@@ -322,6 +322,9 @@
 .queue-group-head { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; font-size: 13px; }
 .queue-group-head strong { font-weight: 600; }
 .queue-group-head small { flex: 1 1 200px; color: var(--muted); font-size: 13px; }
+.queue-group-head.is-closed { flex-wrap: nowrap; }
+.queue-group-head.is-closed strong, .queue-group-head.is-closed button { flex: none; }
+.queue-group-head.is-closed small { flex: 1 1 0; }
 .queued-prompt-card { flex-direction: row; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 6px 12px; padding: 0; border: 0; border-radius: 0; background: transparent; }
 .queued-prompt-text { display: -webkit-box; flex: 1 1 260px; min-width: 0; margin: 0; overflow: hidden; color: inherit; font-size: 15px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 3; }
 .queued-prompt-text .delivery-state { margin-right: 8px; }

@@ -1361,7 +1361,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           </div>
         </div>
         {selectedChat && !testOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt={user?.role === "admin"} onError={setSendError}
-          onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)}
+          onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)} onInterruptSend={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId, true)}
           onCancel={(entryId) => cancelQueuedPrompt(selectedChat.id, entryId)} onSendCliNow={() => sendCliQueueNow(selectedChat.id)} />}
         {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>작업중…</span>{!testOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
                   setInterrupting(true);

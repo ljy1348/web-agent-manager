@@ -737,6 +737,33 @@ function resolvePinnedPreset(
       next(error);
     }
   });
+  // 하던 작업을 멈추고 대기 요청 하나를 한 번에 보낸다(#157). 작업을 멈추므로 중단과 같은 권한이 필요하다.
+  router.post("/chats/:id/queue/:entryId/interrupt-send", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
+      const chatId = Number(request.params.id);
+      const entryId = String(request.params.entryId ?? "").trim();
+      // 이미 나갔거나 취소된 요청 때문에 방금 시작한 작업을 멈추지 않도록 먼저 확인한다.
+      const entry = promptQueue.list(chatId).find((item) => item.id === entryId);
+      if (!entry || entry.status === "sending") {
+        response.status(entry ? 409 : 404).json({ error: entry ? "이미 전송 중인 요청입니다." : "대기 중인 요청을 찾을 수 없습니다." });
+        return;
+      }
+      const busy = (database.prepare("SELECT busy FROM chats WHERE id = ?").get(chatId) as { busy: number } | undefined)?.busy === 1;
+      const viaCli = busy && sessions.supportsCliSendNow(chatId);
+      if (busy && !viaCli) {
+        // 멈춘 순간 다른 대기 요청이 먼저 나가지 않게 자동 전달을 잠시 세운다. 아래 sendNow가 다시 켠다.
+        promptQueue.noteManualInterrupt(chatId);
+        try { await sessions.interrupt(chatId, request.authUser!); } catch (error) { promptQueue.resumeAutoDrain(chatId); throw error; }
+      }
+      const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
+      writeAudit(database, request.authUser!.id, "chat.prompt_queue_interrupt_send", "chat", chatId, { entryId });
+      if (viaCli && dispatched) await sessions.sendCliQueueNowWhenListed(chatId, request.authUser!);
+      response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId), cliQueue: sessions.cliQueue(chatId) });
+    } catch (error) {
+      next(error);
+    }
+  });
   // CLI가 받아 둔 글을 하던 작업을 멈추고 바로 실행시킨다(#133). 작업을 멈추므로 중단과 같은 권한이 필요하다.
   router.post("/chats/:id/cli-queue/send-now", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {

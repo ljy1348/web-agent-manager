@@ -167,9 +167,9 @@
 | `src/client/components/ProjectDialog.tsx` | `ProjectDialog` | `document.body` portal 팝업에서 워크스페이스 기반 새 Git 프로젝트 생성, 기존 로컬 절대 경로 등록, GitHub 저장소 clone을 세 탭으로 제공. 새 프로젝트·기존 폴더의 선택적 GitHub 저장소 생성·origin 연결과 Private/Public/Internal 선택 포함 |
 | `src/client/components/ActionMenu.tsx` | `ActionMenu` | 버튼을 눌러 여는 메뉴. 항목을 고르거나 바깥을 누르거나 Esc를 누르면 닫힌다(#130) |
 | `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 옆 상세 정보 칸. 상태·모델 설정·브랜치·뒤 작업·바뀐 파일·한도를 모으고, 작업 중에는 20초마다 바뀐 파일을 다시 읽는다(#130) |
-| `src/client/features/chat/PromptQueuePanel.tsx`, `src/client/message-display.ts` | `PromptQueuePanel`, `withoutCliQueued` | WAM 대기열과 CLI 대기열을 나눠 보여주는 창. 접은 상태를 기억하고, CLI 대기열에 있는 글의 임시 말풍선은 숨긴다(#133) |
+| `src/client/features/chat/PromptQueuePanel.tsx`, `src/client/message-display.ts` | `PromptQueuePanel`, `withoutCliQueued` | WAM 대기열과 CLI 대기열을 나눠 보여주는 창. 접은 상태를 기억하고, CLI 대기열에 있는 글의 임시 말풍선은 숨긴다(#133). CLI 대기열은 접힌 채로 나오고, `멈추고 보내기`는 한 번에 멈추고 보낸다(#157) |
 | `src/client/lib/scroll-offset.ts` | `observeScrollOffset` | 목록 라이브러리에 실제 스크롤 위치를 알려, 높이를 잰 뒤 화면이 튀지 않게 한다(#132) |
-| `src/server/providers/cli-queue.ts`, `src/server/services/session-manager.ts` | `readClaudeCliQueue`, `readCodexCliQueue`, `claudeSendNowKey`, `codexSendNowKey`, `cliQueue`, `sendCliQueueNow` | CLI가 받아 둔 글을 Claude는 기록 파일, Codex는 화면에서 읽고, CLI가 단축키를 안내할 때만 하던 작업을 멈추고 바로 보낸다(#133) |
+| `src/server/providers/cli-queue.ts`, `src/server/services/session-manager.ts` | `readClaudeCliQueue`, `readCodexCliQueue`, `claudeSendNowKey`, `codexSendNowKey`, `cliQueue`, `sendCliQueueNow`, `sendCliQueueNowWhenListed`, `supportsCliSendNow` | CLI가 받아 둔 글을 Claude는 기록 파일, Codex는 화면에서 읽고, CLI가 단축키를 안내할 때만 하던 작업을 멈추고 바로 보낸다(#133). `POST /chats/:id/queue/:entryId/interrupt-send`는 이 키가 없는 CLI면 먼저 멈추고 보낸다(#157) |
 | `src/client/features/chat/ToolSteps.tsx` | `ToolSteps` | 도구 상세를 켰을 때 도구 실행을 한 줄 요약으로 보여주고 누르면 펼친다(#130) |
 | `src/client/components/FileChoiceDialog.tsx` | `FileChoiceDialog` | 이름이 같은 파일이 여러 개일 때 열 파일을 고르는 창(#131) |
 | `src/client/components/ContinueChatDialog.tsx` | `ContinueChatDialog` | 이어받을 계정·공급자와 이어서 할 일을 고르는 창(#127) |
@@ -291,7 +291,7 @@
 | `tests/process-kill.test.ts` | 운영 API 테스트 | 공급자 메타 응답, 초기화권 사용의 관리자 성공·일반 사용자 거부·서비스 오류 전달, 자기 자신·pid 1 종료 거부, 이미 종료된 프로세스 안내 검증, 시스템 묶음 프로세스 종료 거부와 채팅 묶음은 통과하는지 검증 |
 | `tests/provider-preferences.test.ts`, `tests/e2e/provider-toggle.spec.ts` | 공급자 사용 안 함 테스트 | 실제 DB로 끈 공급자의 사용량 조회 대상·목록 제외, 켜기·끄기 API의 감사·재구성·마지막 공급자 거부·권한 경계, CLI 인증 상태 필터를 검증하고, Chrome에서 미인증 Grok의 인증 창 자동 표시 → 설정에서 끄기 → 새 채팅 버튼 제외·기존 채팅 유지·새로고침 후 인증 창 미표시, 390px 마지막 공급자 비활성·가로 넘침 없음을 확인(#194) |
 | `tests/message-display.test.ts` | 메시지 표시 테스트 | 도구·diff 분리와 상세 라벨, 페이지 병합, 실제 기록 전까지 작업 중 큐의 낙관적 입력 보존 검증 |
-| `tests/e2e/readme-screenshots.spec.ts` | README 사진 촬영 | 예시 데이터로 채팅·모바일 승인·대시보드·PR diff 화면을 띄워 `artifacts/readme-*.png`로 저장한다. README의 토론 사진(`ui-discussion-view.png`)은 `delegation-question.spec.ts`가 만든 사진을 복사한다 |
+| `tests/e2e/readme-screenshots.spec.ts` | README 사진 촬영 | 예시 데이터로 채팅·휴대폰(목록·승인·대기 요청)·토론·대시보드·PR diff 화면을 띄워 `artifacts/readme-*.png`로 저장한다. README의 토론 사진(`ui-discussion-view.png`)은 `delegation-question.spec.ts`가 만든 사진을 복사한다 |
 | `tests/e2e/automatic-message.spec.ts` | 자동 메시지 화면 테스트 | 토론·위임 메시지가 사용자 말풍선과 구분돼 접히는지 데스크톱·모바일 폭에서 검증 |
 | `tests/diff-view.test.ts` | diff 표시 테스트 | git/unified/Codex 패치 판정, 분할 변환의 삭제·추가 블록 좌우 정렬·줄 번호 계산, 파일 언어·패치 경로 판정과 밝은·어두운 문법 토큰 생성 검증 |
 | `tests/codex-history.test.ts` | Codex 기록 파싱 테스트 | event_msg 중복 제거, AGENTS.md 지침 분리, 내부 권한 상승 검토 세션 숨김과 일반 언급 오탐 방지, turn_context·하단 상태줄 모델 감지, `/model` 모델·effort 파싱, 턴 종료 시각 기록, 승인 감지 오탐 방지, 경량 모델 전환·디렉터리 신뢰 확인 화면 감지·입력 매핑 회귀 검증, 요일 없는 전체 날짜까지 찍는 새 사용량 한도 문구("try again at Jul 13th, 2026 12:14 AM")도 리밋 대기로 감지하는지 검증 |
@@ -358,7 +358,7 @@
 | `tests/chat-prompt.test.ts` | 장문 프롬프트 테스트 | 1,000자 임계값, 원문 `.txt` 보존, worktree 복제, 슬래시·셸 명령 예외, Unicode 문자 수와 symlink 경계 검증 |
 | `tests/attachments.test.ts` | 첨부 미리보기 유틸 테스트 | SVG 제외 이미지 확장자 판정, 업로드 다운로드 URL 인코딩, 프로젝트·worktree 상대/절대 이미지 첨부 렌더링과 프로젝트 밖 절대경로 차단, `chat:` 링크가 `onOpenChat` 유무에 따라 채팅 이동 링크·외부 링크로 갈리는지, 파일 줄 링크(`#L줄`)가 프로젝트 파일 링크로 인식되는지 검증 |
 | `tests/git-numstat.test.ts` | 변경 줄 수 테스트 | 이름 변경·바이너리·한글 경로의 추가·삭제 줄 수(#130) |
-| `tests/cli-queue.test.ts`, `tests/e2e/prompt-queue.spec.ts` | 대기열 구분 테스트 | Claude 기록 재생·Codex 화면 판독, 두 묶음 표시, 확인창 거절, 접은 상태 기억(#133) |
+| `tests/cli-queue.test.ts`, `tests/e2e/prompt-queue.spec.ts` | 대기열 구분 테스트 | Claude 기록 재생·Codex 화면 판독, 두 묶음 표시, 확인창 거절, 접은 상태 기억(#133), 한 번에 멈추고 보내기와 접힌 CLI 대기열(#157) |
 | `tests/e2e/history-scroll-position.spec.ts` | 스크롤 위치 테스트 | 이전 메시지를 불러오거나 답변이 들어올 때 읽던 메시지가 움직인 픽셀을 재고, 터미널·대시보드를 거쳐 돌아온 자리를 확인한다(#132·#136) |
 | `tests/e2e/chat-workbench.spec.ts` | 채팅 화면 디자인 테스트 | 1440·1920·1024·390px에서 상세 정보 칸, 도구 요약 줄, `⋯` 메뉴, 넘침을 확인(#130) |
 | `tests/e2e/workbench-screens.spec.ts` | 나머지 화면 디자인 테스트 | 파일·GitHub·예약·지침·도구·컴퓨터·설정을 390·1440px에서 열어 작은 글자와 넘침을 확인하고, 메뉴를 옮겨도 메뉴 줄이 움직이지 않는지 잰다(#130·#139) |

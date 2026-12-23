@@ -1292,6 +1292,24 @@ export class SessionManager {
     return { items, canSendNow: items.length > 0 && Boolean(adapter.cliSendNowKey?.(screen)) };
   }
 
+  // 이 채팅의 CLI가 대기열을 바로 보내는 키를 갖고 있는지 본다. 없으면 작업을 멈춘 뒤 보내야 한다(#157).
+  supportsCliSendNow(chatId: number): boolean {
+    return this.terminals.has(chatId) && Boolean(this.getAdapter(this.getChat(chatId).provider).cliSendNowKey);
+  }
+
+  // 방금 CLI에 넣은 요청이 대기열에 보일 때까지 기다렸다가 바로 보낸다. 그 사이 CLI가 스스로 시작했으면 할 일이 없다(#157).
+  async sendCliQueueNowWhenListed(chatId: number, user: AuthUser, timeoutMs = 5_000): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (!this.cliQueue(chatId).canSendNow) {
+      if (Date.now() >= deadline) {
+        if (!this.cliQueue(chatId).items.length) return;
+        throw new Error("요청은 CLI 대기열에 넣었지만 하던 작업을 멈추지 못했습니다. 지금 작업이 끝나면 실행됩니다.");
+      }
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
+    await this.sendCliQueueNow(chatId, user);
+  }
+
   // 하던 작업을 멈추고 CLI 대기열을 바로 보낸다. CLI가 단축키를 안내하는 화면에서만 누르고, 실제로 비워졌는지 확인한다(#133).
   async sendCliQueueNow(chatId: number, user: AuthUser): Promise<void> {
     const terminal = this.terminals.get(chatId);

@@ -1144,15 +1144,17 @@ function App(): React.ReactElement {
     const data = await api(`/chats/${chatId}/cli-queue/send-now`, { method: "POST" });
     if (chatRef.current?.id === chatId && selectionVersionRef.current === selectionVersion) setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
   }
-  async function sendQueuedPromptNow(chatId: number, entryId: string): Promise<void> {
+  // 대기 요청을 CLI로 보낸다. interrupt면 하던 작업을 멈추고 바로 실행시킨다(#157).
+  async function sendQueuedPromptNow(chatId: number, entryId: string, interrupt = false): Promise<void> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
-    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/send-now`, { method: "POST" });
+    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/${interrupt ? "interrupt-send" : "send-now"}`, { method: "POST" });
     const sameContext = chatRef.current?.id === chatId
       && activeNodeIdRef.current === requestNodeId
       && selectionVersionRef.current === selectionVersion;
     if (sameContext) {
       if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
+      if (data.cliQueue) setCliQueue(data.cliQueue);
       if (data.dispatched?.id && typeof data.dispatched?.text === "string") {
         chatScrollStateRef.current.userScrolled = false;
         appendDispatchedQueueMessage(chatId, String(data.dispatched.id), data.dispatched.text, typeof data.dispatched.sentAt === "string" ? data.dispatched.sentAt : undefined);
