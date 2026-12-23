@@ -79,6 +79,19 @@ export function resolveProjectPath(projectRoot: string, relativePath: string, mu
   return candidate;
 }
 
+// 심볼릭 링크를 거친 경로와 프로젝트 폴더 자체를 거부한다. 링크를 따라가 다른 파일을 읽거나 지우지 않게 한다(#176).
+export function assertNoSymlinkPath(projectRoot: string, relativePath: string): void {
+  const actualRoot = fs.realpathSync(projectRoot);
+  const target = path.resolve(actualRoot, relativePath);
+  assertInsideProject(actualRoot, target);
+  if (target === actualRoot) throw new Error("프로젝트 폴더 자체는 이 기능의 대상이 아닙니다.");
+  let current = actualRoot;
+  for (const segment of path.relative(actualRoot, target).split(path.sep)) {
+    current = path.join(current, segment);
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("symlink를 거친 경로는 사용할 수 없습니다.");
+  }
+}
+
 // 일반 파일 API에서 접근하면 안 되는 민감 경로를 거부한다.
 // 내부망(allowHidden) 요청은 사용자 결정에 따라 .env·.git 등 민감 경로까지 일반 파일처럼 다룬다.
 export function assertNonSensitiveRelativePath(relativePath: string, access: FilePathAccess = {}): void {

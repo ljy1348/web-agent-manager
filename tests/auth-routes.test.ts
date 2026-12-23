@@ -147,6 +147,18 @@ describe("인증 라우트 보안", () => {
     expect(auditRows.some((row) => row.details.includes("wrong-password"))).toBe(false);
   });
 
+  it("로그인 아이디 칸에 내부 제한 키를 넣어도 본인 확인을 잠그지 못한다 (#176)", async () => {
+    const { database, config } = createTestContext();
+    const id = database.prepare("INSERT INTO users (username, password_hash, role) VALUES ('admin', ?, 'admin')").run(await hashPassword("correct-password")).lastInsertRowid;
+    const baseUrl = await serveAuth(database, config);
+    const { cookie, csrfToken } = await loginAccount(baseUrl, "admin", "correct-password");
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await fetch(`${baseUrl}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: `reauth-user:${id}`, password: "wrong" }) });
+    }
+    const reauth = await fetch(`${baseUrl}/api/auth/reauth`, { method: "POST", headers: { "content-type": "application/json", cookie, "x-csrf-token": csrfToken }, body: JSON.stringify({ currentPassword: "correct-password" }) });
+    expect(reauth.status).toBe(200);
+  });
+
   it("과도하게 긴 로그인 입력을 저장하지 않고 IP 제한에는 포함한다", async () => {
     const { database, config } = createTestContext();
     const baseUrl = await serveAuth(database, config);

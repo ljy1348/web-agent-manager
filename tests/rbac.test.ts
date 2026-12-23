@@ -85,6 +85,26 @@ describe("RBAC 가드", () => {
   });
 
 
+  it("일회용 코드 손님은 채팅에 쓰거나 Git으로 파일 내용을 읽을 수 없다 (#176)", async () => {
+    const sendPrompt = vi.fn();
+    const app = express();
+    app.use(express.json());
+    app.use((request: AuthenticatedRequest, _response, next) => {
+      request.authUser = { id: 2, username: "임시-abcd1234", role: "user" };
+      request.authSession = { id: 9, csrfToken: "csrf", expiresAt: "2999-01-01 00:00:00", temporary: true };
+      next();
+    });
+    app.use(createProjectRouter({} as AppDatabase, { allowedRoots: [] } as never, { sendPrompt } as never, [], {} as never, {} as never));
+    app.use(createGitRouter({} as AppDatabase));
+    const baseUrl = await serve(app);
+    const responses = await Promise.all(([
+      ["POST", "/chats/1/messages"], ["POST", "/prompt-commands/1/reconcile"], ["PATCH", "/chats/1/queue/1"],
+      ["DELETE", "/chats/1/queue/1"], ["POST", "/chats/1/queue/1/send-now"], ["GET", "/projects/1/git/blob?path=a.txt"],
+    ] as const).map(([method, url]) => fetch(`${baseUrl}${url}`, { method, ...(method === "GET" ? {} : { headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "실행" }) }) })));
+    expect(responses.map((response) => response.status)).toEqual([403, 403, 403, 403, 403, 403]);
+    expect(sendPrompt).not.toHaveBeenCalled();
+  });
+
   it("일반 사용자의 관리자 전용 HTTP 변경 작업을 거부한다", async () => {
     const app = appForRole("user");
     app.use(createProjectRouter({} as AppDatabase, { allowedRoots: [] } as never, {} as never, [], {} as never, {} as never));

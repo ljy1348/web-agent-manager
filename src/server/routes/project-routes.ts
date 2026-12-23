@@ -7,7 +7,7 @@ import type { AppDatabase } from "../core/database";
 import { safeBasename } from "../core/security";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { writeAudit } from "../core/audit";
-import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
+import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
 import type { Provider } from "../../shared/types";
@@ -523,7 +523,7 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  router.post("/chats/:id/messages", async (request: AuthenticatedRequest, response, next) => {
+  router.post("/chats/:id/messages", requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
     try {
       const chatId = Number(request.params.id);
       const text = typeof request.body?.text === "string" ? request.body.text.trim() : "";
@@ -588,7 +588,7 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  router.post("/prompt-commands/:id/reconcile", async (request: AuthenticatedRequest, response, next) => {
+  router.post("/prompt-commands/:id/reconcile", requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
     try {
       const resolution = request.body?.resolution;
       if (resolution !== "delivered" && resolution !== "failed") throw new Error("resolution은 delivered 또는 failed여야 합니다.");
@@ -698,7 +698,7 @@ function resolvePinnedPreset(
     }
   });
   // 대기 중인 후속 요청의 내용을 수정한다.
-  router.patch("/chats/:id/queue/:entryId", (request: AuthenticatedRequest, response, next) => {
+  router.patch("/chats/:id/queue/:entryId", requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
     try {
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
@@ -712,7 +712,7 @@ function resolvePinnedPreset(
     }
   });
   // 대기 중인 후속 요청을 취소한다.
-  router.delete("/chats/:id/queue/:entryId", (request: AuthenticatedRequest, response, next) => {
+  router.delete("/chats/:id/queue/:entryId", requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
     try {
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
@@ -725,7 +725,7 @@ function resolvePinnedPreset(
     }
   });
   // 대기 중인 후속 요청을 이전 턴 종료를 기다리지 않고 즉시 전달한다.
-  router.post("/chats/:id/queue/:entryId/send-now", async (request: AuthenticatedRequest, response, next) => {
+  router.post("/chats/:id/queue/:entryId/send-now", requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);

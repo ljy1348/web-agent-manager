@@ -4,7 +4,7 @@ const { randomInt } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
-const { pathToFileURL } = require("node:url");
+const { fileURLToPath, pathToFileURL } = require("node:url");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
@@ -493,13 +493,24 @@ async function loadInitialPage() {
   else await mainWindow.loadURL(serverUrl);
 }
 
-ipcMain.handle("web-agent-manager:inspect-server-url", (_event, input) => {
+// 앱에 든 화면이 부른 요청만 처리한다. 같은 창에 열리는 WAM 웹 화면은 앱 설정을 바꿀 수 없다(#176).
+function handleFrom(page, channel, handler) {
+  ipcMain.handle(channel, (event, input) => {
+    const frame = event.senderFrame;
+    let file = "";
+    try { file = fileURLToPath(new URL(frame.url)); } catch { /* 앱 파일이 아닌 화면 */ }
+    if (!frame || frame.parent || file !== path.join(__dirname, page)) throw new Error("이 화면에서는 사용할 수 없는 기능입니다.");
+    return handler(event, input);
+  });
+}
+
+handleFrom("connect.html", "web-agent-manager:inspect-server-url", (_event, input) => {
   const normalized = normalizeServerUrl(input);
   return { normalized, insecure: isUnencryptedPublic(normalized) };
 });
 
 // 연결 화면에서 입력한 주소를 확인·저장하고 접속한다. 성공한 주소만 저장한다.
-ipcMain.handle("web-agent-manager:connect-server", async (_event, input) => {
+handleFrom("connect.html", "web-agent-manager:connect-server", async (_event, input) => {
   if (!remoteMode) throw new Error("이 앱은 로컬 서버 모드로 실행 중입니다.");
   const url = normalizeServerUrl(input);
   await openRemoteServer(url);
@@ -508,13 +519,13 @@ ipcMain.handle("web-agent-manager:connect-server", async (_event, input) => {
 });
 
 // 선택 화면 기본값: 저장된 포트와 이 PC의 Tailscale·사설망 주소 후보.
-ipcMain.handle("web-agent-manager:local-defaults", () => ({
+handleFrom("mode.html", "web-agent-manager:local-defaults", () => ({
   port: readLocalConfig(app.getPath("userData"))?.port ?? DEFAULT_PORT,
   addresses: detectAddresses(),
 }));
 
 // "이 PC에서 WAM 실행"을 고르면 설정을 저장하고 서버를 띄운다. 포트가 이미 쓰이면 저장 전에 알린다.
-ipcMain.handle("web-agent-manager:choose-local", async (_event, input) => {
+handleFrom("mode.html", "web-agent-manager:choose-local", async (_event, input) => {
   if (!usesChooser()) throw new Error("이 설치본은 시작 방식을 바꿀 수 없습니다.");
   const next = normalizeLocalConfig(input, app.getPath("userData"));
   const previousUrl = serverProcess ? serverUrl : null;
@@ -534,7 +545,7 @@ ipcMain.handle("web-agent-manager:choose-local", async (_event, input) => {
 });
 
 // "다른 WAM에 접속"을 고르면 로컬 서버를 멈추고 연결 화면을 연다.
-ipcMain.handle("web-agent-manager:choose-remote", async () => {
+handleFrom("mode.html", "web-agent-manager:choose-remote", async () => {
   if (!usesChooser()) throw new Error("이 설치본은 시작 방식을 바꿀 수 없습니다.");
   stopLocalServer();
   saveMode(app.getPath("userData"), "remote");
@@ -546,7 +557,7 @@ ipcMain.handle("web-agent-manager:choose-remote", async () => {
   return { ok: true };
 });
 
-ipcMain.handle("web-agent-manager:create-admin", async (_event, credentials) => {
+handleFrom("setup.html", "web-agent-manager:create-admin", async (_event, credentials) => {
   if (remoteMode) throw new Error("중계 모드에서는 관리자 계정을 만들 수 없습니다. 서버 컴퓨터에서 초기 설정을 하세요.");
   if (!(await setupRequired())) throw new Error("초기 관리자 설정이 이미 완료됐습니다.");
   const username = typeof credentials?.username === "string" ? credentials.username.trim() : "";

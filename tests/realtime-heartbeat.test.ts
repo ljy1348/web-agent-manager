@@ -3,7 +3,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import type { AddressInfo } from "node:net";
+import net, { type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import type { AppConfig } from "../src/server/core/config";
@@ -236,5 +236,30 @@ describe("실시간 연결 하트비트", () => {
     realtime.close();
     // 닫힌 뒤에는 더 이상 ping이 오지 않아야 한다.
     expect(await waitForMessage(client, "ping", 300)).toBe(false);
+  });
+
+  it("깨진 연결 요청과 잘못된 프레임은 그 연결만 끊고 서버는 계속 돈다 (#176)", async () => {
+    const hub = await serve({ intervalMs: 60_000, timeoutMs: 60_000 });
+    const crashes: unknown[] = [];
+    const record = (error: unknown): void => { crashes.push(error); };
+    process.on("uncaughtException", record);
+    try {
+      const client = await hub.connect();
+      const port = Number(new URL(client.url).port);
+      const upgrade = "Host: x\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n";
+      for (const request of [`GET /ws HTTP/1.1\r\n${upgrade}Cookie: a=%\r\n\r\n`, `GET // HTTP/1.1\r\n${upgrade}\r\n`]) {
+        const socket = net.connect(port, "127.0.0.1", () => socket.write(request));
+        socket.on("error", () => undefined);
+        await once(socket, "close");
+      }
+      // 로그인한 연결이 규격에 어긋난 프레임(예약 비트)을 보내도 마찬가지다.
+      (client as unknown as { _socket: net.Socket })._socket.write(Buffer.from([0xf1, 0x80, 0, 0, 0, 0]));
+      expect(await waitForClose(client)).toBe(true);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(crashes).toEqual([]);
+      expect((await hub.connect()).readyState).toBe(WebSocket.OPEN);
+    } finally {
+      process.off("uncaughtException", record);
+    }
   });
 });

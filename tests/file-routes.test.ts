@@ -416,6 +416,27 @@ describe("파일 API", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("심볼릭 링크로 프로젝트 전체를 지우거나 첨부로 민감한 파일을 읽지 못한다 (#176)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
+    fs.writeFileSync(path.join(root, ".env"), "TOKEN=secret");
+    fs.mkdirSync(path.join(root, "sub"));
+    fs.writeFileSync(path.join(root, "sub", "inner.txt"), "안");
+    fs.symlinkSync(".", path.join(root, "cleanup"));
+    fs.symlinkSync("sub", path.join(root, "alias"));
+    fs.mkdirSync(path.join(root, ".web-agent-manager-uploads", "41"), { recursive: true });
+    fs.symlinkSync("../../.env", path.join(root, ".web-agent-manager-uploads", "41", "note.txt"));
+    const database = { prepare: () => ({ get: () => ({ id: 41, path: root }), run: () => undefined }) } as unknown as AppDatabase;
+    const baseUrl = await startFileApi(database, true);
+    for (const target of ["cleanup", "alias", "alias/inner.txt"]) {
+      expect((await fetch(`${baseUrl}/projects/1/files?path=${encodeURIComponent(target)}`, { method: "DELETE" })).status).toBe(400);
+    }
+    expect(fs.existsSync(path.join(root, "sub", "inner.txt"))).toBe(true);
+    const attachment = await fetch(`${baseUrl}/projects/1/attachments/content?path=${encodeURIComponent(".web-agent-manager-uploads/41/note.txt")}&download=1`);
+    expect(attachment.status).toBe(400);
+    expect(await attachment.text()).not.toContain("secret");
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it("외부망에서는 민감 경로 편집을 거부하고 크기 초과 파일도 저장하지 않는다", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     fs.writeFileSync(path.join(root, ".env"), "TOKEN=old");

@@ -95,29 +95,35 @@ export class RealtimeHub {
     this.authTimer = setInterval(() => this.sweepAuthorization(), heartbeat?.authRevalidateMs ?? AUTH_REVALIDATE_INTERVAL_MS);
     this.authTimer.unref();
     httpServer.on("upgrade", (request, socket, head) => {
-      const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-      // 다른 컴퓨터가 메인으로 걸어 온 통로. 브라우저 세션이 아니라 등록된 접속 토큰으로 확인한다(#167).
-      if (pathname === "/ws/tunnel" && this.federation && !isTunnelSocket(request.socket)) {
-        this.federation.acceptTunnel(request, socket, head).catch(() => socket.destroy());
-        return;
-      }
-      if (!["/ws", "/ws/federation"].includes(pathname) || (isTunnelSocket(request.socket) && pathname !== "/ws/federation") || !isSameOrigin(request, publicUrl)) {
+      // 로그인 전에 도달하는 경로다. 끊긴 소켓이나 깨진 요청 하나가 서버 전체를 끝내지 못하게 한다(#176).
+      socket.on("error", () => socket.destroy());
+      try {
+        const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+        // 다른 컴퓨터가 메인으로 걸어 온 통로. 브라우저 세션이 아니라 등록된 접속 토큰으로 확인한다(#167).
+        if (pathname === "/ws/tunnel" && this.federation && !isTunnelSocket(request.socket)) {
+          this.federation.acceptTunnel(request, socket, head).catch(() => socket.destroy());
+          return;
+        }
+        if (!["/ws", "/ws/federation"].includes(pathname) || (isTunnelSocket(request.socket) && pathname !== "/ws/federation") || !isSameOrigin(request, publicUrl)) {
+          socket.destroy();
+          return;
+        }
+        const session = this.authenticate(request);
+        if (!session) {
+          socket.destroy();
+          return;
+        }
+        const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
+        if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
+          socket.destroy();
+          return;
+        }
+        this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
+          ? this.acceptProxy(webSocket, session, nodeId)
+          : this.accept(webSocket, session));
+      } catch {
         socket.destroy();
-        return;
       }
-      const session = this.authenticate(request);
-      if (!session) {
-        socket.destroy();
-        return;
-      }
-      const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
-      if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
-        socket.destroy();
-        return;
-      }
-      this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
-        ? this.acceptProxy(webSocket, session, nodeId)
-        : this.accept(webSocket, session));
     });
   }
 
@@ -252,6 +258,8 @@ export class RealtimeHub {
     const user = session.user;
     const client: ClientState = { socket, user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     this.clients.add(client);
+    // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
+    socket.on("error", () => socket.terminate());
     socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
@@ -340,6 +348,8 @@ export class RealtimeHub {
   private acceptProxy(socket: WebSocket, session: AuthenticatedSocketSession, nodeId: string): void {
     const client: ClientState = { socket, user: session.user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: false, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), proxyNodeId: nodeId };
     this.clients.add(client);
+    // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
+    socket.on("error", () => socket.terminate());
     socket.on("close", () => this.clients.delete(client));
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     socket.on("message", () => { client.lastSeenAt = Date.now(); if (!this.isUsable(client, true)) socket.terminate(); });

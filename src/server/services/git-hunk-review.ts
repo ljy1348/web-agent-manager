@@ -85,10 +85,10 @@ async function noIndexDiff(cwd: string, path: string): Promise<string> {
 }
 
 async function currentPatch(cwd: string, path: string): Promise<string> {
-  const status = await runGit(cwd, ["status", "--porcelain=v1", "-z", "--", path]);
+  const status = await runGit(cwd, ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", path]);
   if (status.startsWith("?? ")) return noIndexDiff(cwd, path);
   // index가 아니라 index→worktree만 비교해야 accept가 정확히 선택 hunk만 stage한다.
-  return runGit(cwd, ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--unified=3", "--", path]);
+  return runGit(cwd, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--unified=3", "--", path]);
 }
 
 function applyPatch(cwd: string, patch: string, decision: HunkDecision): Promise<void> {

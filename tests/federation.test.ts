@@ -218,6 +218,28 @@ describe("optional WAM federation", () => {
     } finally { await close(server); }
   });
 
+  it("원격이 보낸 문서와 스크립트를 이 서버의 화면 권한으로 실행하지 않는다 (#176)", async () => {
+    let contentType = "";
+    const stub = { request: async () => ({ status: 200, body: new Uint8Array(), contentType }) };
+    const app = express();
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
+    app.use("/api", createFederationRouter({} as never, stub as never));
+    const server = http.createServer(app);
+    const baseUrl = await listen(server);
+    const relayed = async (type: string): Promise<[string | null, string | null]> => {
+      contentType = type;
+      const { headers } = await fetch(`${baseUrl}/api/federation/nodes/n/api/projects/3/files/content/a`);
+      return [headers.get("content-type"), headers.get("content-security-policy")];
+    };
+    try {
+      for (const type of ["text/html; charset=utf-8", "image/svg+xml", "application/json; charset=utf-8", "image/png"]) {
+        expect(await relayed(type)).toEqual([type, expect.stringMatching(/^sandbox; default-src 'none';.*script-src 'none'/)]);
+      }
+      for (const type of ["text/javascript; charset=utf-8", "application/ecmascript"]) expect((await relayed(type))[0]).toBe("text/plain; charset=utf-8");
+      expect(await relayed("application/pdf")).toEqual(["application/pdf", "default-src 'none'; frame-ancestors 'self'"]);
+    } finally { await close(server); }
+  });
+
   it("relays terminal events over authenticated WebSockets and stops on token revocation", async () => {
     const node = fixture(); const hub = fixture();
     const token = createFederationAgentToken(node.database, 1);

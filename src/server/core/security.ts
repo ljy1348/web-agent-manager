@@ -48,13 +48,18 @@ export function timingSafeEqualString(actual: string, expected: string): boolean
   return crypto.timingSafeEqual(actualDigest, expectedDigest);
 }
 
+// Cookie 값을 디코딩한다. 형식이 깨진 값은 예외를 던지지 않고 원문 그대로 둔다(#176).
+function decodeCookieValue(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
 // Cookie 헤더를 키와 값의 객체로 변환한다.
 export function parseCookies(header: string | undefined): Record<string, string> {
   if (!header) return {};
   return Object.fromEntries(header.split(";").map((part) => {
     const index = part.indexOf("=");
     if (index < 0) return [part.trim(), ""];
-    return [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1))];
+    return [part.slice(0, index).trim(), decodeCookieValue(part.slice(index + 1))];
   }));
 }
 

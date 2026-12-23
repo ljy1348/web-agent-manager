@@ -45,7 +45,7 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
   router.post("/mobile/trust/session/challenge", (request, response, next) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, deviceId || "<invalid>");
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`);
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -53,17 +53,17 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
     try {
       const publicKey = typeof request.body?.publicKey === "string" ? request.body.publicKey : "";
       const challenge = trust.createLoginChallenge(deviceId, publicKey, requestOrigin(request as AuthenticatedRequest, config));
-      rateLimiter.resetAccount(clientAddress, deviceId || "<invalid>");
+      rateLimiter.resetAccount(clientAddress, `device:${deviceId || "<invalid>"}`);
       response.json({ challenge });
     } catch (error) {
-      rateLimiter.recordFailure(clientAddress, deviceId || "<invalid>");
+      rateLimiter.recordFailure(clientAddress, `device:${deviceId || "<invalid>"}`);
       next(error);
     }
   });
   router.post("/mobile/trust/session/activate", (request, response) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, deviceId || "<invalid>");
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`);
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -72,10 +72,10 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
     const identity = trust.consumeLoginChallenge(deviceId, challenge, signature);
     if (!identity) {
-      rateLimiter.recordFailure(clientAddress, deviceId || "<invalid>");
+      rateLimiter.recordFailure(clientAddress, `device:${deviceId || "<invalid>"}`);
       return response.status(403).json({ error: "앱 기기 로그인 서명 인증에 실패했습니다." });
     }
-    rateLimiter.resetAccount(clientAddress, deviceId || "<invalid>");
+    rateLimiter.resetAccount(clientAddress, `device:${deviceId || "<invalid>"}`);
     const session = createWebSession(database, config, identity.userId, identity.deviceId, { reauthenticated: false });
     if (!session) return response.status(403).json({ error: "앱 기기 로그인 계정을 찾을 수 없습니다." });
     setWebSessionCookie(response, config, session.token);

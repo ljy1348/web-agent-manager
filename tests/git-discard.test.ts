@@ -91,6 +91,23 @@ describe("Git 롤백: 선택 파일·폴더의 미커밋 변경을 되돌린다"
     expect(fs.readFileSync(path.join(repoPath, "tracked.txt"), "utf8")).toBe("원본 내용\n");
   });
 
+  it("이름의 대괄호를 패턴으로 읽어 고르지 않은 파일을 지우거나 커밋하지 않는다 (#176)", async () => {
+    const { database, repoPath, baseUrl } = createHarness();
+    const project = database.prepare("SELECT id FROM projects WHERE path = ?").get(repoPath) as { id: number };
+    const file = (name: string): string => path.join(repoPath, name);
+    for (const name of ["[id].tsx", "i.tsx"]) fs.writeFileSync(file(name), "새 파일\n");
+
+    expect((await discard(baseUrl, project.id, ["[id].tsx"])).status).toBe(204);
+    expect([fs.existsSync(file("[id].tsx")), fs.existsSync(file("i.tsx"))]).toEqual([false, true]);
+
+    fs.writeFileSync(file("[id].tsx"), "새 파일\n");
+    const commit = await fetch(`${baseUrl}/api/projects/${project.id}/git/commit`, {
+      method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ files: ["[id].tsx"], message: "하나만" }),
+    });
+    expect(commit.status).toBe(200);
+    expect(execFileSync("git", ["show", "--name-only", "--format=", "HEAD"], { cwd: repoPath, encoding: "utf8" }).trim()).toBe("[id].tsx");
+  });
+
   it("삭제된 추적 파일은 다시 살아난다", async () => {
     const { database, repoPath, baseUrl } = createHarness();
     const project = database.prepare("SELECT id FROM projects WHERE path = ?").get(repoPath) as { id: number };

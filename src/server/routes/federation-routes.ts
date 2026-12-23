@@ -12,6 +12,10 @@ import { resolveRemoteChatLink } from "../services/federation-push-poller";
 import { isRemoteChatLink } from "../../shared/remote-chat-link";
 import { createLogger } from "../core/logger";
 
+// 중계한 콘텐츠에 붙이는 정책. 파일 API의 HTML·PDF 미리보기와 같은 기준이다.
+const RELAYED_CONTENT_POLICY = "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; frame-ancestors 'self'";
+const RELAYED_PDF_POLICY = "default-src 'none'; frame-ancestors 'self'";
+
 const log = createLogger("federation");
 
 // 연결된 컴퓨터가 거부한 이유를 응답 본문에서 읽는다. 이유는 그 컴퓨터의 기록에만 남아 이 서버에서는 원인을 알 수 없었다(#131).
@@ -154,7 +158,10 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
         if (result.status >= 400) log.warn("연결된 컴퓨터가 요청 거부", { method: request.method, path: suffix.split("?", 1)[0], status: result.status, error: upstreamError(result.body) });
         response.set("X-WAM-Federation-Upstream", "1");
         if (result.contentDisposition) response.set("Content-Disposition", result.contentDisposition);
-        response.status(result.status).type(result.contentType).send(Buffer.from(result.body));
+        // 원격이 보낸 문서가 이 서버의 화면 권한으로 스크립트를 실행하지 못하게 한다. 원격의 헤더는 믿지 않는다(#176).
+        const pdf = /^application\/pdf\b/i.test(result.contentType);
+        response.set("Content-Security-Policy", pdf ? RELAYED_PDF_POLICY : RELAYED_CONTENT_POLICY);
+        response.status(result.status).type(/script/i.test(result.contentType) ? "text/plain; charset=utf-8" : result.contentType).send(Buffer.from(result.body));
       }).catch(next);
   });
   return router;

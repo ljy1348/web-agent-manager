@@ -135,25 +135,27 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const password = typeof request.body?.password === "string" ? request.body.password : "";
       const validInput = /^[^\s\x00-\x1f]{2,64}$/.test(username) && password.length >= 1 && password.length <= 256;
       const rateLimitUsername = validInput ? username : "<invalid>";
+      // 내부에서 쓰는 제한 키(mfa-user·reauth-user)와 겹치지 않게 접두어를 붙인다(#176).
+      const limiterKey = `login:${rateLimitUsername}`;
       const clientAddress = loginClientAddress(request as AuthenticatedRequest);
-      const limit = loginRateLimiter.begin(clientAddress, rateLimitUsername, undefined, validInput && hasRecentLoginFrom(database, username, clientAddress));
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, validInput && hasRecentLoginFrom(database, username, clientAddress));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit(rateLimitUsername, "rate_limited", { method: "password", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
         return response.status(429).json({ error: "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
       }
       if (!validInput) {
-        const failure = loginRateLimiter.recordFailure(clientAddress, rateLimitUsername);
+        const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit(rateLimitUsername, "invalid", { method: "password", reason: "invalid_format", ...failure, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         return response.status(400).json({ error: "로그인 정보 형식이 올바르지 않습니다." });
       }
       const user = await verifyLoginCredentials(database, username, password);
       if (!user) {
-        const failure = loginRateLimiter.recordFailure(clientAddress, username);
+        const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit(username, "invalid", { method: "password", reason: "bad_credentials", ...failure, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         return response.status(401).json({ error: "로그인 정보가 올바르지 않습니다." });
       }
-      loginRateLimiter.resetAccount(clientAddress, username);
+      loginRateLimiter.resetAccount(clientAddress, limiterKey);
       if (mfa.enabled(user.id)) {
         const challenge = mfa.createLoginChallenge(user.id);
         writeAudit(database, user.id, "auth.login.mfa_pending", "user", user.id, { method: "password", username: user.username, challengeExpiresAt: challenge.expiresAt, ...loginRequestIdentifiers(request as AuthenticatedRequest) });

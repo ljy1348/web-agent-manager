@@ -147,7 +147,8 @@ public final class AppTrustManager {
         AuthenticatedApiClient.Response challengeResponse = AuthenticatedApiClient.request(session, "/api/mobile/trust/challenge", "POST", challengeBody);
         if (challengeResponse.status != 200) throw new IllegalStateException(errorMessage(challengeResponse, "앱 인증 challenge를 받지 못했습니다."));
         String challenge = challengeResponse.json().optString("challenge", "");
-        if (challenge.isEmpty()) throw new IllegalStateException("앱 인증 challenge가 비어 있습니다.");
+        // 다른 용도의 서명문(여러 줄)을 challenge로 속여 받아 가지 못하게, 임의 토큰 형식만 서명한다(#176).
+        if (!challenge.matches("[A-Za-z0-9_-]{32,128}")) throw new IllegalStateException("앱 인증 challenge 형식이 올바르지 않습니다.");
 
         JSONObject activationBody = new JSONObject();
         activationBody.put("deviceId", deviceId);
