@@ -6,6 +6,7 @@ const path = require("node:path");
 // 데스크톱 앱의 실행 모드와 로컬 WAM 서버 설정(#156). 비밀 값은 저장하지 않는다.
 const MODE_FILE = "desktop-mode.json";
 const LOCAL_FILE = "local-node.json";
+const KEEP_AWAKE_FILE = "keep-awake.json";
 const DEFAULT_PORT = 4317;
 
 function readJson(file) {
@@ -75,6 +76,15 @@ function saveLocalConfig(userDataDir, config) {
   writeJson(path.join(userDataDir, LOCAL_FILE), { host: config.host, port: config.port, publicUrl: config.publicUrl });
 }
 
+// 절전 방지를 켜 두었는지. 배터리를 쓰므로 기본은 꺼짐이다(#175).
+function readKeepAwake(userDataDir) {
+  return readJson(path.join(userDataDir, KEEP_AWAKE_FILE))?.enabled === true;
+}
+
+function saveKeepAwake(userDataDir, enabled) {
+  writeJson(path.join(userDataDir, KEEP_AWAKE_FILE), { enabled: enabled === true });
+}
+
 // Windows·macOS 설치 파일에 함께 넣은 Node(없으면 null). 네이티브 모듈과 같은 Node 버전이다.
 function bundledNode(resourcesPath, platform = process.platform) {
   if (!["win32", "darwin"].includes(platform) || !resourcesPath) return null;
@@ -115,4 +125,4 @@ function findCommand(command, searchPath) {
   return null;
 }
 
-module.exports = { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, parseShellPath, readLoginShellPath, macLaunchEnvironment, findCommand };
+module.exports = { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, parseShellPath, readLoginShellPath, macLaunchEnvironment, findCommand };

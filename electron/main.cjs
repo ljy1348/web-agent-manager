@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, shell, Tray } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, shell, Tray } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
 const { randomInt } = require("node:crypto");
 const fs = require("node:fs");
@@ -7,7 +7,7 @@ const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
-const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
+const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
 
 let mainWindow = null;
 let serverProcess = null;
@@ -20,6 +20,8 @@ let remoteMode = false;
 let localConfig = null;
 let tray = null;
 let quitting = false;
+// 절전을 막고 있으면 그 요청 번호(#175).
+let sleepBlocker = null;
 // 첫 창을 만든 뒤인지. 그 전에 온 activate가 창을 하나 더 만들지 않게 한다.
 let started = false;
 let startHidden = process.argv.includes("--hidden");
@@ -170,6 +172,7 @@ function startLocalServer() {
     updateTray();
     if (stoppedItself && code === UPDATE_EXIT_CODE && !quitting) void applyUpdate();
   });
+  updateTray();
 }
 
 // 서버가 새 버전을 준비하고 끝나면 앱을 바꾸고 다시 켠다. 바꾸지 못하면 이전 버전의 서버를 다시 띄운다(#148).
@@ -294,6 +297,31 @@ function showWindow() {
   mainWindow.focus();
 }
 
+// 창만 숨기고 앱은 트레이(macOS는 메뉴 막대)에서 계속 돌린다(#174).
+function hideWindow() {
+  if (!mainWindow) return;
+  if (process.platform === "darwin" && mainWindow.isFullScreen()) {
+    // 전체 화면인 창을 바로 숨기면 검은 화면이 남으므로 먼저 빠져나온다.
+    mainWindow.once("leave-full-screen", () => mainWindow?.hide());
+    mainWindow.setFullScreen(false);
+  } else {
+    mainWindow.hide();
+  }
+  noticeStillRunning();
+}
+
+// 처음 창을 닫았을 때 한 번만 앱이 꺼진 것이 아님을 알린다(#174).
+function noticeStillRunning() {
+  const marker = path.join(app.getPath("userData"), "background-notice-shown");
+  if (fs.existsSync(marker)) return;
+  try { fs.writeFileSync(marker, ""); } catch { return; }
+  const place = process.platform === "darwin" ? "화면 위쪽 메뉴 막대" : "작업 표시줄 오른쪽 트레이(숨겨진 아이콘 ^ 안에 있을 수 있음)";
+  void dialog.showMessageBox({
+    type: "info", title: "web-agent-manager", message: "창을 닫아도 계속 실행됩니다.",
+    detail: `${place}의 WAM 아이콘에서 다시 열거나 완전히 종료할 수 있습니다.`, buttons: ["확인"],
+  });
+}
+
 // 외부 탐색을 막은 데스크톱 창에서 WAM UI만 연다.
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -322,11 +350,11 @@ function createWindow() {
     if (!remoteMode || !isMainFrame || code === -3 || !serverUrl || !url.startsWith(serverUrl)) return;
     void showConnectPage(`${serverUrl}에 연결할 수 없습니다(${description}). 서버 상태를 확인하거나 다른 주소를 입력하세요.`, serverUrl);
   });
-  // 로컬 서버를 트레이로 계속 돌리는 동안 창을 닫으면 끄지 않고 숨긴다(#156). 트레이의 "종료"로만 끝낸다.
+  // 트레이가 있으면 창을 닫아도 끄지 않고 숨긴다(#156, #174). 트레이의 "종료"로 끝낸다.
   mainWindow.on("close", (event) => {
-    if (tray && !quitting && mode === "local") {
+    if (tray && !quitting) {
       event.preventDefault();
-      mainWindow.hide();
+      hideWindow();
     }
   });
   mainWindow.on("closed", () => {
@@ -338,6 +366,7 @@ function createWindow() {
 // 중계 모드 연결 화면을 연다. 직전 오류와 입력하던 주소를 함께 보여준다.
 async function showConnectPage(error = "", url = serverUrl) {
   serverUrl = url || "";
+  updateTray();
   await mainWindow.loadFile(path.join(__dirname, "connect.html"), { query: { ...(url ? { url } : {}), ...(error ? { error } : {}) } });
 }
 
@@ -352,6 +381,7 @@ async function openRemoteServer(url) {
   const { setupRequired: needsSetup } = await probeServer(url);
   if (needsSetup) throw new Error(`${url}에 아직 관리자 계정이 없습니다. 서버 컴퓨터에서 초기 설정(관리자 생성)을 먼저 마치세요.`);
   serverUrl = url;
+  updateTray();
   await mainWindow.loadURL(serverUrl);
 }
 
@@ -366,6 +396,27 @@ async function loadRemoteStartPage() {
   catch (error) { await showConnectPage(error instanceof Error ? error.message : String(error), target); }
 }
 
+// macOS 앱 메뉴. ⌘Q를 눌러도 작업이 멈추지 않게 창만 닫고, 완전히 끄는 항목을 따로 둔다(#174).
+// 종료 요청(before-quit)은 막지 않는다. 막으면 컴퓨터 끄기와 로그아웃이 멈춘다.
+function macAppMenu() {
+  if (!staysInBackground()) return { role: "appMenu" };
+  return {
+    label: app.name,
+    submenu: [
+      { role: "about" },
+      { type: "separator" },
+      { role: "services" },
+      { type: "separator" },
+      { role: "hide" },
+      { role: "hideOthers" },
+      { role: "unhide" },
+      { type: "separator" },
+      { label: "창 닫기(계속 실행)", accelerator: "Command+Q", click: hideWindow },
+      { label: remoteMode ? "완전히 종료" : "완전히 종료(서버도 멈춤)", click: () => { quitting = true; app.quit(); } },
+    ],
+  };
+}
+
 // 메뉴. 중계 모드는 연결 서버 변경, 선택형 설치본은 시작 방식 변경·로그 폴더를 둔다.
 function installMenu() {
   const wamItems = [
@@ -374,7 +425,7 @@ function installMenu() {
     { label: "로그 폴더 열기", click: () => { void shell.openPath(app.getPath("userData")); } },
   ];
   const template = [
-    ...(process.platform === "darwin" ? [{ role: "appMenu" }] : []),
+    ...(process.platform === "darwin" ? [macAppMenu()] : []),
     { label: remoteMode ? "연결" : "WAM", submenu: wamItems },
     { role: "editMenu" },
     { role: "viewMenu" },
@@ -383,10 +434,25 @@ function installMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// 로컬 서버를 쓰는 선택형 설치본은 트레이에 남아 서버를 계속 돌린다(#156).
+// 창을 닫아도 트레이에 남는지. 선택형 설치본에서 시작 방식을 고른 뒤부터다(#156, #174).
+function staysInBackground() {
+  return usesChooser() && mode !== "choose";
+}
+
+// 이 PC에서 WAM을 돌리는 동안만, 사용자가 켜 두었으면 절전을 막는다. 화면은 평소처럼 꺼진다(#175).
+function applyKeepAwake() {
+  const wanted = staysInBackground() && mode === "local" && readKeepAwake(app.getPath("userData"));
+  if (wanted && sleepBlocker === null) sleepBlocker = powerSaveBlocker.start("prevent-app-suspension");
+  if (!wanted && sleepBlocker !== null) {
+    powerSaveBlocker.stop(sleepBlocker);
+    sleepBlocker = null;
+  }
+}
+
+// 트레이 아이콘과 메뉴, 절전 방지를 지금 상태에 맞춘다.
 function updateTray() {
-  const wanted = usesChooser() && mode === "local";
-  if (!wanted) {
+  applyKeepAwake();
+  if (!staysInBackground()) {
     tray?.destroy();
     tray = null;
     return;
@@ -397,17 +463,18 @@ function updateTray() {
     tray = new Tray(process.platform === "darwin" ? icon.resize({ width: 18, height: 18 }) : icon);
     if (process.platform !== "darwin") tray.on("click", showWindow);
   }
-  const running = Boolean(serverProcess);
-  tray.setToolTip(`web-agent-manager — ${running ? publicServerUrl() : "서버 중지됨"}`);
+  const state = remoteMode ? serverUrl || "연결 안 됨" : serverProcess ? publicServerUrl() : "서버 중지됨";
+  tray.setToolTip(`web-agent-manager — ${state}`);
   const openAtLogin = app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "WAM 열기", click: showWindow },
-    { label: `접속 주소 복사 (${publicServerUrl()})`, enabled: Boolean(serverUrl), click: () => clipboard.writeText(publicServerUrl()) },
+    { label: serverUrl ? `접속 주소 복사 (${publicServerUrl()})` : "접속 주소 복사", enabled: Boolean(serverUrl), click: () => clipboard.writeText(publicServerUrl()) },
     { type: "separator" },
+    ...(remoteMode ? [] : [{ label: "절전 방지(화면은 꺼짐)", type: "checkbox", checked: sleepBlocker !== null, click: (item) => { saveKeepAwake(app.getPath("userData"), item.checked); updateTray(); } }]),
     { label: "로그온 시 자동 시작", type: "checkbox", checked: openAtLogin, click: (item) => { app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] }); updateTray(); } },
     { label: "로그 폴더 열기", click: () => { void shell.openPath(app.getPath("userData")); } },
     { type: "separator" },
-    { label: "종료(서버도 멈춤)", click: () => { quitting = true; app.quit(); } },
+    { label: remoteMode ? "종료" : "종료(서버도 멈춤)", click: () => { quitting = true; app.quit(); } },
   ]));
 }
 
@@ -513,6 +580,7 @@ if (!app.requestSingleInstanceLock()) {
     createWindow();
     started = true;
     installMenu();
+    updateTray();
     try {
       if (mode === "local") {
         if (localConfig) await assertPortFree();
