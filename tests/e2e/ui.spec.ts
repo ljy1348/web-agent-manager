@@ -1,24 +1,51 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-test("로그인 후 대시보드와 채팅 화면을 렌더링한다", async ({ page }) => {
-  const username = process.env.WEB_AGENT_MANAGER_TEST_USERNAME ?? process.env.MYAGENT_TEST_USERNAME;
-  const password = process.env.WEB_AGENT_MANAGER_TEST_PASSWORD ?? process.env.MYAGENT_TEST_PASSWORD;
-  if (!username || !password) { test.skip(true, "테스트 계정 환경변수가 없습니다."); return; }
+test("비밀번호로 로그인하면 대시보드와 프로젝트를 바로 보여주고, 틀리면 이유를 알린다", async ({ page }) => {
+  const logins: Array<Record<string, unknown>> = [];
+  const session = { user: { id: 1, username: "ui-test", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false };
+  let loggedIn = false;
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth/me" && loggedIn) { await route.fulfill({ json: session }); return; }
+    if (pathname === "/api/auth/me") { await route.fulfill({ status: 401, json: { error: "로그인이 필요합니다." } }); return; }
+    if (pathname === "/api/auth/setup-status") { await route.fulfill({ json: { setupRequired: false } }); return; }
+    if (pathname === "/api/auth/login" && route.request().method() === "POST") {
+      const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
+      logins.push(body);
+      if (body.password !== "correct-password") { await route.fulfill({ status: 401, json: { error: "아이디 또는 비밀번호가 올바르지 않습니다." } }); return; }
+      loggedIn = true;
+      await route.fulfill({ json: session }); return;
+    }
+    const responses: Record<string, unknown> = {
+      "/api/providers": { providers: [] }, "/api/projects": { projects: [{ id: 1, name: "샘플 프로젝트", path: "/workspace/sample" }] }, "/api/chats": { chats: [] }, "/api/usage": { usage: [] },
+      "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
+    };
+    await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
+  });
   await page.goto("/");
-  await page.getByLabel("아이디").fill(username);
-  await page.getByLabel("비밀번호").fill(password);
-  await page.getByRole("button", { name: "로그인" }).click();
+  await page.getByLabel("아이디", { exact: true }).fill("ui-test");
+  await page.getByLabel("비밀번호", { exact: true }).fill("wrong-password");
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  await expect(page.getByText("아이디 또는 비밀번호가 올바르지 않습니다.")).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveCount(0);
+  await page.getByLabel("비밀번호", { exact: true }).fill("correct-password");
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
   await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
-  await expect(page.locator(".project-bar select")).not.toHaveValue("");
-  fs.mkdirSync("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/ui-dashboard.png", fullPage: true });
+  await expect(page.locator(".project-bar select")).toHaveValue("1");
+  expect(logins.map((body) => body.username)).toEqual(["ui-test", "ui-test"]);
 });
 
 test("MFA 계정은 비밀번호만으로 앱에 들어가지 못하고 두 번째 단계 진행을 즉시 표시한다", async ({ page }) => {
   const mfaRequests: Array<Record<string, unknown>> = [];
+  const session = { user: { id: 1, username: "mfa-user", role: "admin", access_scope: "standard" }, csrfToken: "mfa-csrf", temporary: false };
+  // 로그인한 뒤에는 실제 서버처럼 세션을 인정해야 한다. 계속 401이면 실시간 연결을 확인하다 로그인 화면으로 돌아간다.
+  let loggedIn = false;
+  await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth/me" && loggedIn) { await route.fulfill({ json: session }); return; }
     if (pathname === "/api/auth/me") { await route.fulfill({ status: 401, json: { error: "로그인이 필요합니다." } }); return; }
     if (pathname === "/api/auth/setup-status") { await route.fulfill({ json: { setupRequired: false } }); return; }
     if (pathname === "/api/auth/login" && route.request().method() === "POST") {
@@ -27,7 +54,8 @@ test("MFA 계정은 비밀번호만으로 앱에 들어가지 못하고 두 번�
     if (pathname === "/api/auth/login/mfa" && route.request().method() === "POST") {
       mfaRequests.push(JSON.parse(route.request().postData() || "{}"));
       await new Promise((resolve) => setTimeout(resolve, 350));
-      await route.fulfill({ json: { user: { id: 1, username: "mfa-user", role: "admin", access_scope: "standard" }, csrfToken: "mfa-csrf", temporary: false } }); return;
+      loggedIn = true;
+      await route.fulfill({ json: session }); return;
     }
     const responses: Record<string, unknown> = {
       "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" }, "/api/usage": { usage: [] },
@@ -1031,7 +1059,8 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
       ] } });
       return;
     }
-    if (pathname === "/api/projects/1/agent-delegations") {
+    // 창은 채팅별 주소에서 자동 서브에이전트·위임·토론을 한 번에 받는다.
+    if (pathname === "/api/chats/1/subagents" || pathname === "/api/projects/1/agent-delegations") {
       await route.fulfill({ json: { delegations: [
         ...(childCreated ? [{
           id: "delegation-new", source_chat_id: 1, target_chat_id: 3, prompt: "테스트를 병렬로 수행하세요.",
@@ -1075,7 +1104,7 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
   await expect(page.locator(".approval-list")).toHaveCount(0);
   await expect(manager).toContainText("검증 에이전트");
   await expect(manager).toContainText("1개 작업 중");
-  await manager.getByRole("button", { name: "새 작업" }).click();
+  await manager.getByRole("button", { name: "새 위임" }).click();
   await manager.getByRole("button", { name: "Claude", exact: true }).click();
   await manager.getByLabel("서브 에이전트 작업").fill("테스트를 병렬로 수행하세요.");
   await manager.getByRole("button", { name: "작업 시작" }).click();
