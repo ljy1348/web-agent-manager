@@ -47,9 +47,10 @@ test("one computer keeps the usual tabs; adding a WAM reveals remote chat manage
   await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /컴퓨터 연결/ }).click();
   const card = page.locator(".federation-settings-card");
   await expect(card).toContainText("이 컴퓨터만 사용");
+  await card.getByText("주소와 토큰으로 직접 연결").click();
   await card.getByRole("button", { name: "이 컴퓨터의 연결 토큰 만들기" }).click();
   await expect(card).toContainText("test-token-012345678901234567890123456789");
-  await card.getByLabel("이름").fill("작업용 PC");
+  await card.getByLabel("이름", { exact: true }).fill("작업용 PC");
   await card.getByLabel("원격 WAM 주소").fill("https://remote.example.test/");
   await card.getByLabel("원격 컴퓨터에서 만든 연결 토큰").fill("test-token-012345678901234567890123456789");
   await card.getByRole("button", { name: "연결 확인·추가" }).click();

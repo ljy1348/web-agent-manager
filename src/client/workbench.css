@@ -594,6 +594,14 @@
 .schedule-layout .panel-title > span { color: var(--muted); font-size: 14px; }
 .schedule-editor label { font-size: 13px; }
 .schedule-editor :is(input, select, textarea) { font-size: 14.5px; }
+/* 링크로 컴퓨터 연결(#167) */
+.federation-link { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.federation-link p { margin: 0; }
+.federation-link .mfa-secret { display: flex; flex-wrap: wrap; gap: 8px; }
+.federation-link .mfa-secret :is(small, code) { flex: 1 0 100%; min-width: 0; }
+.federation-link .mfa-secret code { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.federation-manual { margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border); }
+.federation-manual summary { cursor: pointer; color: var(--muted); }
 .schedule-interval { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
 .schedule-weekdays { display: flex; gap: 6px; margin: 0; padding: 0; border: 0; }
 .schedule-weekdays legend { margin-bottom: 6px; font-size: 13px; }

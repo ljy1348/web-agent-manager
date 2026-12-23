@@ -1,0 +1,104 @@
+import type { Server } from "node:http";
+import type { Duplex } from "node:stream";
+import { WebSocket } from "ws";
+import { securePcSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
+
+export type UplinkState = "connecting" | "connected" | "rejected";
+export interface UplinkTarget { mainUrl: string; nodeId: string; psk: Buffer; token: string }
+
+const IDLE_CONNECTIONS = 3;
+const MAX_CONNECTIONS = 48;
+const MAX_RETRY_MS = 60_000;
+// 메인이 연결을 해제했을 때의 재시도 간격. 메인이 잘못 응답한 경우를 위해 완전히 멈추지는 않는다.
+const REJECTED_RETRY_MS = 10 * 60_000;
+
+const tunnelSockets = new WeakSet<object>();
+
+// 통로로 들어온 연결인지 본다. 서버는 이런 연결에서 연결 토큰이 있는 요청만 받는다.
+export function isTunnelSocket(socket: unknown): boolean {
+  return typeof socket === "object" && socket !== null && tunnelSockets.has(socket);
+}
+
+// PC 쪽 통로. 메인으로 연결 몇 개를 먼저 걸어 두고, 메인이 쓰기 시작하면 이 서버로 넘긴 뒤 새로 채운다(#167).
+export class TunnelUplink {
+  private readonly sockets = new Set<WebSocket>();
+  private waiting = 0;
+  private failures = 0;
+  private retryTimer?: NodeJS.Timeout;
+  private closed = false;
+  private currentState: UplinkState = "connecting";
+
+  constructor(private readonly target: UplinkTarget, private readonly server: Server, private readonly silenceMs = 70_000) {}
+
+  get state(): UplinkState { return this.currentState; }
+
+  start(): void { this.fill(); }
+
+  close(): void {
+    this.closed = true;
+    clearTimeout(this.retryTimer);
+    for (const socket of this.sockets) socket.terminate();
+    this.sockets.clear();
+  }
+
+  private fill(): void {
+    while (!this.closed && !this.retryTimer && this.waiting < IDLE_CONNECTIONS && this.sockets.size < MAX_CONNECTIONS) this.dial();
+  }
+
+  // 연결이 실패하면 간격을 늘려 다시 건다. 한꺼번에 몰리지 않게 조금씩 어긋나게 한다.
+  private retryLater(rejected: boolean): void {
+    if (this.closed || this.retryTimer) return;
+    this.currentState = rejected ? "rejected" : "connecting";
+    this.failures += 1;
+    const delay = rejected ? REJECTED_RETRY_MS : Math.min(MAX_RETRY_MS, 1_000 * 2 ** Math.min(this.failures - 1, 6)) * (0.5 + Math.random() / 2);
+    this.retryTimer = setTimeout(() => { this.retryTimer = undefined; this.fill(); }, delay);
+    this.retryTimer.unref();
+  }
+
+  private dial(): void {
+    const { mainUrl, nodeId, psk, token } = this.target;
+    const webSocket = new WebSocket(`${mainUrl.replace(/^http/, "ws")}/ws/tunnel`, {
+      headers: { Authorization: `Bearer ${nodeId}.${token}` }, handshakeTimeout: 15_000, perMessageDeflate: false, followRedirects: false, maxPayload: TUNNEL_MAX_PAYLOAD,
+    });
+    this.sockets.add(webSocket);
+    this.waiting += 1;
+    let ready = false;
+    let used = false;
+    let rejected = false;
+    let stream: Duplex | undefined;
+    // 메인의 확인 신호가 끊기면 절전이나 망 변경으로 죽은 연결로 보고 새로 건다.
+    let silence = setTimeout(() => webSocket.terminate(), this.silenceMs);
+    webSocket.on("ping", () => { clearTimeout(silence); silence = setTimeout(() => webSocket.terminate(), this.silenceMs); });
+    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; response.resume(); webSocket.terminate(); });
+    webSocket.on("error", () => webSocket.terminate());
+    webSocket.on("close", () => {
+      clearTimeout(silence);
+      stream?.destroy();
+      this.sockets.delete(webSocket);
+      if (!used) this.waiting -= 1;
+      if (this.closed) return;
+      if (ready) { if (!this.sockets.size) this.currentState = "connecting"; this.fill(); } else this.retryLater(rejected);
+    });
+    webSocket.on("open", () => {
+      stream = tunnelByteStream(webSocket);
+      stream.on("error", () => webSocket.terminate());
+      const secure = securePcSide(stream, nodeId, psk);
+      secure.on("error", () => webSocket.terminate());
+      secure.on("close", () => webSocket.terminate());
+      secure.once("secureConnect", () => { ready = true; this.failures = 0; this.currentState = "connected"; });
+      // 메인이 첫 요청을 보내면 이 서버의 새 연결로 넘긴다. 미리 넘기면 서버가 빈 연결로 보고 끊는다.
+      secure.once("readable", () => {
+        const first = secure.read() as Buffer | null;
+        if (!first) return webSocket.terminate();
+        used = true;
+        this.waiting -= 1;
+        secure.unshift(first);
+        tunnelSockets.add(secure);
+        // 원래 접속자의 접속망은 메인이 헤더로 따로 알린다. 통로 자체는 내부 연결로 본다.
+        Object.defineProperty(secure, "remoteAddress", { value: "127.0.0.1" });
+        this.server.emit("connection", secure);
+        this.fill();
+      });
+    });
+  }
+}

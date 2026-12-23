@@ -409,6 +409,17 @@ CREATE TABLE IF NOT EXISTS federation_agent_tokens (
   revoked_at TEXT
 );
 
+-- 이 컴퓨터가 먼저 접속해 둘 메인 WAM(#167). 통로 열쇠와 접속 토큰은 credential vault에만 둔다.
+CREATE TABLE IF NOT EXISTS federation_uplinks (
+  id TEXT PRIMARY KEY,
+  main_url TEXT NOT NULL,
+  node_id TEXT NOT NULL,
+  secret_credential_id TEXT NOT NULL REFERENCES credential_vault_entries(id) ON DELETE RESTRICT,
+  agent_token_id TEXT NOT NULL REFERENCES federation_agent_tokens(id) ON DELETE CASCADE,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS federation_nodes (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,
@@ -416,6 +427,9 @@ CREATE TABLE IF NOT EXISTS federation_nodes (
   token_credential_id TEXT NOT NULL REFERENCES credential_vault_entries(id) ON DELETE RESTRICT,
   -- 공급자 설정 동기화 모드(#136). follow만 메인 설정을 받는다. 기존 연결이 덮어써지지 않게 기본은 independent.
   settings_mode TEXT NOT NULL DEFAULT 'independent' CHECK(settings_mode IN ('follow', 'independent')),
+  -- 링크로 연결한 컴퓨터만 값이 있다. 그 컴퓨터가 메인으로 먼저 접속한다(#167).
+  tunnel_key_credential_id TEXT REFERENCES credential_vault_entries(id) ON DELETE RESTRICT,
+  tunnel_token_hash TEXT,
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -1558,6 +1572,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE remote_worker_hosts ADD COLUMN workspace_root TEXT");
   }
   const federationNodeColumns = database.prepare("PRAGMA table_info(federation_nodes)").all() as Array<{ name: string }>;
+  for (const column of ["tunnel_key_credential_id", "tunnel_token_hash"]) {
+    if (!federationNodeColumns.some((item) => item.name === column)) database.exec(`ALTER TABLE federation_nodes ADD COLUMN ${column} TEXT`);
+  }
   if (!federationNodeColumns.some((column) => column.name === "settings_mode")) {
     database.exec("ALTER TABLE federation_nodes ADD COLUMN settings_mode TEXT NOT NULL DEFAULT 'independent' CHECK(settings_mode IN ('follow', 'independent'))");
   }

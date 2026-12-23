@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { hashToken, parseCookies } from "../core/security";
 import type { AuthUser } from "../../shared/types";
 import type { FederationService } from "./federation";
+import { isTunnelSocket } from "./tunnel-uplink";
 
 interface ClientState {
   socket: WebSocket;
@@ -94,7 +95,12 @@ export class RealtimeHub {
     this.authTimer.unref();
     httpServer.on("upgrade", (request, socket, head) => {
       const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-      if (!["/ws", "/ws/federation"].includes(pathname) || !isSameOrigin(request, publicUrl)) {
+      // 다른 컴퓨터가 메인으로 걸어 온 통로. 브라우저 세션이 아니라 등록된 접속 토큰으로 확인한다(#167).
+      if (pathname === "/ws/tunnel" && this.federation && !isTunnelSocket(request.socket)) {
+        this.federation.acceptTunnel(request, socket, head).catch(() => socket.destroy());
+        return;
+      }
+      if (!["/ws", "/ws/federation"].includes(pathname) || (isTunnelSocket(request.socket) && pathname !== "/ws/federation") || !isSameOrigin(request, publicUrl)) {
         socket.destroy();
         return;
       }

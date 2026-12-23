@@ -171,6 +171,10 @@
 | `src/client/use-composer-open.ts` | `useComposerOpen` | 채팅 입력창을 쓰는 동안만 펼친다. 누르고 있던 손을 뗀 뒤에 줄여 클릭이 빗나가지 않게 한다(#159) |
 | `src/client/features/chat/QuickPromptMenu.tsx` | `QuickPromptMenu` | 자주 쓰는 문구를 골라 넣거나 바로 보내고, 추가·수정·삭제한다(#160) |
 | `src/server/services/quick-prompts.ts` | `QuickPromptService` | 계정마다 자주 쓰는 문구를 저장한다. API는 `routes/quick-prompt-routes.ts`(#160) |
+| `src/server/services/federation-pairing.ts` | `FederationPairingService`, `FederationUplinkService` | 일회용 링크로 짝을 맺고, 추가한 컴퓨터에서 메인으로 가는 연결을 저장·유지·해제한다(#167) |
+| `src/server/services/tunnel-hub.ts` | `TunnelHub` | 메인 쪽 통로. 컴퓨터가 걸어 둔 연결을 모아 HTTP·WebSocket 요청마다 꺼내 쓴다(#167) |
+| `src/server/services/tunnel-uplink.ts` | `TunnelUplink`, `isTunnelSocket` | 추가한 컴퓨터 쪽 통로. 메인으로 먼저 접속하고 끊기면 다시 건다(#167) |
+| `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
 | `src/client/features/chat/PromptQueuePanel.tsx`, `src/client/message-display.ts` | `PromptQueuePanel`, `withoutCliQueued` | WAM 대기열과 CLI 대기열을 나눠 보여주는 창. 접은 상태를 기억하고, CLI 대기열에 있는 글의 임시 말풍선은 숨긴다(#133). CLI 대기열은 접힌 채로 나오고, `멈추고 보내기`는 한 번에 멈추고 보낸다(#157) |
 | `src/client/lib/scroll-offset.ts` | `observeScrollOffset` | 목록 라이브러리에 실제 스크롤 위치를 알려, 높이를 잰 뒤 화면이 튀지 않게 한다(#132) |
 | `src/server/providers/cli-queue.ts`, `src/server/services/session-manager.ts` | `readClaudeCliQueue`, `readCodexCliQueue`, `claudeSendNowKey`, `codexSendNowKey`, `cliQueue`, `sendCliQueueNow`, `sendCliQueueNowWhenListed`, `supportsCliSendNow` | CLI가 받아 둔 글을 Claude는 기록 파일, Codex는 화면에서 읽고, CLI가 단축키를 안내할 때만 하던 작업을 멈추고 바로 보낸다(#133). `POST /chats/:id/queue/:entryId/interrupt-send`는 이 키가 없는 CLI면 먼저 멈추고 보낸다(#157) |

@@ -3,6 +3,9 @@ import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
 import { createFederationAgentToken, FederationService } from "../services/federation";
+import type { FederationPairingService, FederationUplinkService } from "../services/federation-pairing";
+import { isTunnelSocket } from "../services/tunnel-uplink";
+import { writeAudit } from "../core/audit";
 import type { PushEventJournal } from "../services/push-event-journal";
 import type { KeepaliveOwner } from "../services/keepalive-owner";
 import { resolveRemoteChatLink } from "../services/federation-push-poller";
@@ -19,6 +22,49 @@ function upstreamError(body: Uint8Array): string | undefined {
   } catch {
     return undefined;
   }
+}
+
+// 통로로 들어온 요청은 연결 토큰으로 인증된 것만 받는다. 메인이 침해돼도 로그인·내부 훅 주소에는 닿지 못한다(#167).
+export function restrictTunnelRequests(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
+  if (isTunnelSocket(request.socket) && !request.federationAuthenticated) { response.status(401).json({ error: "연결 토큰이 필요합니다." }); return; }
+  next();
+}
+
+// 링크를 붙여넣은 컴퓨터가 로그인 없이 부르는 짝 맺기 API. 일회용 링크를 아는 상대만 통과한다(#167).
+export function createFederationPairRouter(database: AppDatabase, pairing: FederationPairingService): Router {
+  const router = Router();
+  router.post("/federation/pair", (request, response, next) => {
+    try {
+      const { sealed, node } = pairing.accept(request.body);
+      writeAudit(database, null, "federation.pair", "federation_node", node.id, { name: node.name });
+      response.status(201).json({ sealed });
+    } catch (error) { next(error); }
+  });
+  return router;
+}
+
+// 연결 링크 만들기(메인)와 받은 링크로 연결하기(PC) API를 만든다(#167).
+export function createFederationLinkRouter(database: AppDatabase, pairing: FederationPairingService, uplinks: FederationUplinkService): Router {
+  const router = Router();
+  router.post("/federation/pairings", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+    try { response.status(201).json(pairing.createLink(request.authUser!.id)); } catch (error) { next(error); }
+  });
+  router.get("/federation/uplinks", requireAdmin, (_request, response) => response.json({ uplinks: uplinks.list() }));
+  router.post("/federation/uplinks", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+    const { link, name } = request.body ?? {};
+    if (typeof link !== "string" || link.length > 2_000) return response.status(400).json({ error: "연결 링크를 붙여넣어 주세요." });
+    void uplinks.connect(link, typeof name === "string" ? name.slice(0, 80) : "", request.authUser!.id).then((uplink) => {
+      writeAudit(database, request.authUser!.id, "federation.uplink.create", "federation_uplink", uplink.id, { mainUrl: uplink.mainUrl });
+      response.status(201).json({ uplink });
+    }).catch(next);
+  });
+  router.delete("/federation/uplinks/:id", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+    const id = String(request.params.id);
+    if (!uplinks.remove(id)) return response.status(404).end();
+    writeAudit(database, request.authUser!.id, "federation.uplink.delete", "federation_uplink", id);
+    response.status(204).end();
+  });
+  return router;
 }
 
 export function createFederationRouter(database: AppDatabase, federation: FederationService, pushEvents?: PushEventJournal, keepaliveOwner?: KeepaliveOwner): Router {

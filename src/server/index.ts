@@ -84,7 +84,8 @@ import { createWebhookRouter } from "./routes/webhook-routes";
 import { CodexStructuredTransportService } from "./services/codex-structured-transport";
 import { setChatBusy } from "./core/chat-busy";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
-import { createFederationRouter } from "./routes/federation-routes";
+import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
+import { FederationPairingService, FederationUplinkService } from "./services/federation-pairing";
 import { ProviderSettingsService } from "./services/provider-settings";
 import { defaultCodexHome } from "./services/agent-accounts";
 import { createProviderSettingsRouter, PROVIDER_SETTINGS_APPLY_PATH } from "./routes/provider-settings-routes";
@@ -124,6 +125,7 @@ async function main(): Promise<void> {
   const database = openDatabase(config);
   const credentialVault = new CredentialVault(database, config.dataDir);
   const federation = new FederationService(database, credentialVault, config.publicUrl);
+  const federationPairing = new FederationPairingService(federation, config.publicUrl);
   const fullBackups = new FullBackupService(database, config.dataDir);
   // 일회용 코드 시크릿을 여기서 확정한다. 첫 로그인 요청 때 만들면 잘못된 설정을 그때야 알게 된다.
   ensureOneTimeCodeSecret(config);
@@ -131,6 +133,7 @@ async function main(): Promise<void> {
   const app = express();
   if (config.trustedProxies?.length) app.set("trust proxy", config.trustedProxies);
   const server = http.createServer(app);
+  const federationUplinks = new FederationUplinkService(database, credentialVault, config.publicUrl, server);
   const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation);
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);
@@ -260,6 +263,7 @@ async function main(): Promise<void> {
   app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length)));
   app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720));
   app.use(authenticateFederationAgent(database));
+  app.use(restrictTunnelRequests);
   app.use(createRequestLogger());
   app.get("/health", (_request, response) => response.json({ ok: true }));
   app.use("/api/auth", createAuthRouter(database, config));
@@ -287,6 +291,7 @@ async function main(): Promise<void> {
     backupDatabase: (target) => { fs.rmSync(target, { force: true }); return database.backup(target); },
     restart: () => shutdown(UPDATE_EXIT_CODE),
   });
+  app.use("/api", createFederationPairRouter(database, federationPairing));
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
   const requireRecentReauthentication = createRecentReauthenticationGuard(database, config.reauthenticationWindowMinutes ?? 15);
@@ -328,6 +333,7 @@ async function main(): Promise<void> {
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
+  app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
   const transferProjects = new GithubProjectService(database, config);
@@ -403,6 +409,7 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) promptScheduler.start();
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
+  void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
@@ -457,6 +464,7 @@ async function main(): Promise<void> {
     // server.close는 새 연결만 막고 이미 열린 연결이 모두 끊겨야 콜백을 부른다. 웹 화면이 붙어 있으면
     // 승격된 WebSocket이 남아 콜백이 호출되지 않으므로 실시간 연결과 유휴 keep-alive 연결을 먼저 끊는다.
     realtime.close();
+    federationUplinks.close();
     federation.close();
     server.close(finalize);
     server.closeIdleConnections();

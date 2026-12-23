@@ -155,7 +155,7 @@ export function requiresRecentReauthentication(method: string, rawPath: string):
     /^\/agent-integrations\//,
     /^\/admin\/full-backups(?:\/|$)/,
     /^\/projects\/\d+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/,
-    /^\/federation\/(?:agent-tokens|nodes)(?:\/[^/]+)?$/,
+    /^\/federation\/(?:agent-tokens|nodes|pairings|uplinks)(?:\/[^/]+)?$/,
     /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/,
     /^\/provider-settings\/(?:apply|backups\/[^/]+\/restore)$/,
     /^\/projects\/\d+\/transfer$/,

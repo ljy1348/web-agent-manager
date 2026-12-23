@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
-import type { ConnectedComputer } from "../federation/FederationSettingsCard";
+import { computerAddressLabel, type ConnectedComputer } from "../federation/FederationSettingsCard";
 import "./provider-settings-card.css";
 
 type Provider = "claude" | "codex" | "grok";
@@ -110,7 +110,7 @@ export function ProviderSettingsCard({ nodes, refresh }: { nodes: ConnectedCompu
       <strong>연결 컴퓨터로 보내기</strong>
       <p className="muted">'메인 따르기' 컴퓨터에만 이 WAM의 설정을 보낼 수 있습니다. '따로 구성'은 그 컴퓨터의 설정을 그대로 둡니다. 대상 컴퓨터도 이 기능이 있는 버전이어야 합니다.</p>
       {nodes.map((node) => <div className="session-security-row" key={node.id}>
-        <span><strong>{node.name}</strong><small>{node.base_url}</small></span>
+        <span><strong>{node.name}</strong><small>{computerAddressLabel(node)}</small></span>
         <span className="provider-settings-row-actions">
           <select aria-label={`${node.name} 설정 모드`} value={node.settings_mode ?? "independent"} disabled={busy} onChange={(event) => void setMode(node, event.target.value as "follow" | "independent")}>
             <option value="follow">메인 따르기</option><option value="independent">따로 구성</option>

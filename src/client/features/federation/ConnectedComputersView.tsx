@@ -3,7 +3,7 @@ import { api } from "../../api";
 import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/format";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
-import type { ConnectedComputer } from "./FederationSettingsCard";
+import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
 
 export interface ComputerWorkspaceLaunch {
   tab?: Tab;
@@ -131,7 +131,7 @@ export function ConnectedComputersView({
                 </span>
                 {isCurrent && <span className="remote-host-badge">현재 작업 중</span>}
               </div>
-              <small className="federation-node-url">{node.base_url}</small>
+              <small className="federation-node-url">{computerAddressLabel(node)}</small>
             </div>
             <div className="federation-card-actions">
               <button type="button" className="primary" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat" })}>워크스페이스 열기</button>
