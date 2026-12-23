@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import * as pty from "node-pty";
 import type { IPty } from "node-pty";
+import { configuredExecutable } from "../core/windows-command";
 import type { AppDatabase } from "../core/database";
 import type { ApprovalHint, ProviderAdapter, ProviderLaunch, TmuxIO } from "../providers/provider";
 import type { AuthUser, ChatRecord, Provider } from "../../shared/types";
@@ -412,7 +413,7 @@ export class SessionManager {
       }
       const args = ["new-session", "-d", "-s", chat.tmux_name, "-x", String(DEFAULT_COLS), "-y", String(DEFAULT_ROWS), "-c", chat.workspace_path];
       for (const [key, value] of Object.entries(launchEnv)) args.push("-e", `${key}=${value}`);
-      args.push("--", launch.command, ...launch.args);
+      args.push("--", configuredExecutable(launch.command) ?? launch.command, ...launch.args);
       return spawnSync("tmux", args, { encoding: "utf8", env: { ...process.env, ...launchEnv } });
     };
     const result = this.credentialVault

@@ -110,7 +110,7 @@ WSL 없는 Windows PC의 Claude 앱(Code)·Codex 앱 프로젝트를 복사하�
 - 2단계(#143, Codex 이어서 작업): Windows 노드는 Codex 채팅을 tmux 대신 항상 `codex app-server`로 실행한다(`WEB_AGENT_MANAGER_CODEX_APP_SERVER_ONLY=1/0`, Windows 기본 켜짐). Codex 앱·CLI에서 하던 기존 대화는 같은 thread로 재개한다. 채팅 헤더에 `app-server` 배지가 붙고, 터미널 모드는 쓰지 않는다. 연결·응답 실패(예: Codex 로그인 필요) 사유는 입력창 위에 표시된다. Windows의 `codex.cmd`·`claude.cmd` 같은 스크립트형 CLI는 `cmd.exe`로 감싸 실행한다.
 - 설정 맞추기(#140): Windows 노드도 `공급자 설정 백업·동기화`의 `메인 따르기`로 메인의 지침·스킬·훅을 받는다(Claude는 `%USERPROFILE%\\.claude`, Codex는 `%USERPROFILE%\\.codex`). Linux 경로나 bash/sh를 쓰는 훅 명령, 스킬 안의 `.sh` 스크립트는 적용하되 Windows에서 동작하지 않을 수 있다는 경고를 결과에 보여준다.
 - 3단계(#144, Claude Code 이어서 작업): Windows 노드는 tmux 대신 CLI를 node-pty(ConPTY)로 직접 띄운다(`WEB_AGENT_MANAGER_TERMINAL_BACKEND=direct|tmux`, Windows 기본 `direct`). Claude 앱·CLI에서 하던 기존 대화는 `--resume`으로 이어지고, 웹 터미널·채팅 모드·입력·종료는 기존과 같다. 한계: tmux처럼 서버 밖에서 살아남지 않아 WAM 서버를 재시작하면 실행 중이던 CLI도 끝난다(대화는 다시 이어 열 수 있음). 웹 터미널의 휠 기록 보기(tmux copy-mode)는 직접 모드에서 쓰지 않는다.  claude.ai 일반 채팅은 클라우드 전용이라 범위 밖이다.
-- Codex 앱에서 쓰던 모델을 그 PC의 Codex CLI가 모르면 `모델을 쓸 수 없습니다` 오류가 난다. 앱과 CLI는 따로 업데이트되므로 CLI를 최신 버전으로 올리고 WAM을 다시 시작하거나, 채팅 위에서 다른 모델을 적용한다. `codex`를 PATH에서 찾지 못하면 `CODEX_CLI_PATH`로 실행 파일을 지정할 수 있다(#122).
+- Codex 앱에서 쓰던 모델을 그 PC의 Codex CLI가 모르면 `모델을 쓸 수 없습니다` 오류가 난다. 앱과 CLI는 따로 업데이트되므로 CLI를 최신 버전으로 올리고 WAM을 다시 시작하거나, 채팅 위에서 다른 모델을 적용한다. `codex`를 PATH에서 찾지 못하면 `CODEX_CLI_PATH`로 실행 파일을 지정할 수 있다. Linux와 macOS에서도 쓸 수 있다(#122).
 - 0.8.2 이전 버전이 홈 폴더(또는 그 상위 폴더) 프로젝트에 묶은 채팅은 서버를 켤 때 대화를 시작한 폴더의 프로젝트로 옮긴다. 실행 중인 채팅과 폴더가 없어진 채팅은 그대로 둔다(#122).
 - 검증 범위: Linux에서 tmux 없는 PATH·`/home` 밖 작업 폴더·가짜 HOME으로 Windows와 비슷한 조건을 만들어 확인했다. 실제 Windows 실행은 아직 확인하지 않았다.
 

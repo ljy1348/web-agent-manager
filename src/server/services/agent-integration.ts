@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { agentSocketPath } from "../core/agent-socket";
-import { resolveCommand } from "../core/windows-command";
+import { configuredExecutable, resolveCommand } from "../core/windows-command";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { globalAgentSkillsInstalled, installGlobalAgentSkills, type AgentSkillProvider, type SkillInstallResult } from "./agent-skill-installer";
@@ -61,8 +61,8 @@ export function windowsExtraBinDirs(
 // PATH의 실행 파일을 셸 없이 찾아 공급자 CLI 설치 여부를 판정한다.
 export function findExecutable(command: string): string | null {
   // Codex 앱과 같은 환경변수로 실행 파일을 직접 지정할 수 있다(#122).
-  const configured = command === "codex" ? process.env.CODEX_CLI_PATH?.trim() : "";
-  if (configured && fs.existsSync(configured)) return configured;
+  const configured = configuredExecutable(command);
+  if (configured) return configured;
   const directories = [
     ...(process.env.PATH || "").split(path.delimiter).filter(Boolean),
     ...windowsExtraBinDirs(),

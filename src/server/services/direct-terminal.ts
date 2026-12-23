@@ -1,6 +1,6 @@
 import * as pty from "node-pty";
 import type { IPty } from "node-pty";
-import { killProcessTree, resolvePtyCommand } from "../core/windows-command";
+import { configuredExecutable, killProcessTree, resolvePtyCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 
 // tmux가 없는 Windows 노드에서 CLI를 node-pty(ConPTY)로 직접 띄우는 터미널 백엔드(#144).
@@ -30,7 +30,7 @@ export function getDirectTerminal(name: string): IPty | undefined {
 // Windows node-pty는 경로 없는 이름을 PATH에서 확장자 그대로만 찾아 claude.cmd·claude.exe를 못 찾는다("File not found: ", Windows 실측).
 // 그래서 .exe→.cmd→.bat 순서로 실제 파일 경로를 먼저 찾는다(#155와 같은 탐색).
 export function resolveTerminalExecutable(command: string, platform: NodeJS.Platform = process.platform, find: (name: string) => string | null = findExecutable): string {
-  if (platform !== "win32" || /[\\/]/.test(command)) return command;
+  if (platform !== "win32" || /[\\/]/.test(command)) return configuredExecutable(command) ?? command;
   const found = find(command);
   if (!found) throw new Error(`${command} 실행 파일을 PATH에서 찾지 못했습니다. 이 PC에 설치되어 있는지 확인하세요.`);
   return found;

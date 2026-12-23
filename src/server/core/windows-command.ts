@@ -2,6 +2,7 @@
 // (spawn/execFile이 EINVAL). 스크립트형 실행 파일만 cmd.exe로 감싸 실행하는 인자를 만든다(#143).
 // 인자는 앱이 정한 고정 값만 들어오므로, 공백·따옴표만 cmd 규칙대로 감싼다.
 import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 
 export interface ResolvedCommand {
   command: string;
@@ -27,6 +28,12 @@ export function resolveCommand(executable: string, args: string[], platform: Nod
   return { command: comspec, args: ["/d", "/s", "/c", `"${commandLine}"`], verbatim: true };
 }
 
+// CODEX_CLI_PATH로 지정한 codex 실행 파일. 찾기와 실행이 어긋나지 않게 모든 플랫폼의 실행 경로가 이 함수를 쓴다(#122).
+export function configuredExecutable(command: string): string | null {
+  const configured = command === "codex" ? process.env.CODEX_CLI_PATH?.trim() : "";
+  return configured && existsSync(configured) ? configured : null;
+}
+
 // Windows에서 경로 없는 실행 이름(claude·codex·agy·gh 등)을 실제 파일(.exe/.cmd/.bat)로 찾은 뒤 필요 시 cmd.exe로 감싼다.
 export function resolveExecutableCommand(
   command: string,
@@ -35,7 +42,7 @@ export function resolveExecutableCommand(
   platform: NodeJS.Platform = process.platform,
   comspec = process.env.ComSpec || "cmd.exe",
 ): ResolvedCommand {
-  const executable = platform === "win32" && !/[\\/]/.test(command) ? (find(command) ?? command) : command;
+  const executable = configuredExecutable(command) ?? (platform === "win32" && !/[\\/]/.test(command) ? (find(command) ?? command) : command);
   return resolveCommand(executable, args, platform, comspec);
 }
 
