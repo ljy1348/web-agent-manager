@@ -324,6 +324,21 @@ export class ChatPromptQueueService {
     this.drainTimers.set(chatId, timer);
   }
 
+  // 막 만든 채팅은 유휴 신호가 없어 자동 전달이 시작되지 않는다. 입력을 받을 수 있을 때까지 살펴 첫 요청을 보낸다(#127).
+  // 폴더 신뢰 확인처럼 사용자가 골라야 하는 화면이 떠 있으면 요청은 대기열에 남아 있다가 확인한 뒤 나간다.
+  async deliverFirst(chatId: number, entryId: string, options: { timeoutMs?: number; intervalMs?: number } = {}): Promise<boolean> {
+    const deadline = Date.now() + (options.timeoutMs ?? 10 * 60_000);
+    while (Date.now() < deadline) {
+      const row = this.database.prepare("SELECT status FROM chat_prompt_queue WHERE id = ? AND chat_id = ?").get(entryId, chatId) as { status: string } | undefined;
+      if (row?.status === "sent") return true;
+      // 실패했거나 사용자가 취소한 요청은 더 시도하지 않는다.
+      if (row?.status !== "queued" && row?.status !== "sending") return false;
+      if (row.status === "queued") await this.drainNext(chatId);
+      await new Promise<void>((resolve) => { setTimeout(resolve, options.intervalMs ?? 2_000).unref(); });
+    }
+    return false;
+  }
+
   // 현재 턴이 유휴가 됐을 때 가장 오래된 대기 요청 1건을 꺼내 자동 전달한다.
   async drainNext(chatId: number): Promise<boolean> {
     if (this.isAutoDrainPaused(chatId)) return false;

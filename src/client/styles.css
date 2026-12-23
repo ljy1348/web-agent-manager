@@ -178,6 +178,7 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .structured-chat-error { margin: 0 12px 8px; overflow-wrap: anywhere; }
 .project-form label { display: flex; flex-direction: column; gap: 5px; min-width: 0; color: #4a5a51; font-size: 12px; }
 .project-form input, .project-form select, .repository-toolbar input, .repository-toolbar select { width: 100%; min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: #fff; }
+.project-form textarea { padding: 8px 10px; border: 1px solid var(--border-strong); font: inherit; font-size: 13px; }
 .project-form .check-row { flex-direction: row; align-items: center; gap: 8px; }
 .project-form .check-row input { width: 16px; height: 16px; }
 .github-create-options { display: grid; grid-template-columns: minmax(0, 2fr) minmax(150px, 1fr); gap: 12px; padding: 14px; border: 1px solid #dfe6e1; border-radius: 8px; background: #f8faf8; }

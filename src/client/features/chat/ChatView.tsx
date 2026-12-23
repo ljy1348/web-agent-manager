@@ -3,6 +3,7 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { Bot, PanelLeftClose, PanelLeftOpen } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
+import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { automaticMessage, splitMessageContent } from "../../message-display";
@@ -125,7 +126,7 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -435,6 +436,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 새 채팅 만들기 선택지. 인증 계정이 하나뿐인 공급자는 지금까지처럼 버튼 하나("+ Claude")로 두고,
   // 계정이 여럿이면 계정별로 나눠 어떤 인증으로 시작할지 고를 수 있게 한다.
   const accountList: Json[] = Array.isArray(accounts) ? accounts : [];
+  const [continuing, setContinuing] = useState(false);
   type CreateTarget = { key: string; provider: string; accountId: number | null; label: string; shortLabel: string };
   const createTargets: CreateTarget[] = enabledProviders(providerList).flatMap((provider: Json): CreateTarget[] => {
     const own = accountList.filter((account: Json) => account.provider === provider.id);
@@ -442,6 +444,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (own.length < 2) return [{ key: provider.id, provider: provider.id, accountId: null, label: provider.label, shortLabel: shortName }];
     return own.map((account: Json) => ({ key: `${provider.id}:${account.id}`, provider: provider.id, accountId: account.id as number, label: `${provider.label} · ${account.label}`, shortLabel: `${shortName} · ${account.label}` }));
   });
+  // 지금 쓰는 계정은 맨 뒤로 보내 다른 계정이 먼저 골라지게 한다.
+  const usesCurrentAccount = (target: CreateTarget): boolean => target.provider === selectedChat?.provider && (target.accountId === null || target.accountId === selectedChat?.account_id);
+  const continueTargets = [...createTargets].sort((left, right) => Number(usesCurrentAccount(left)) - Number(usesCurrentAccount(right)));
   const accountLabel = (chat: Json | null): string => {
     const account = accountList.find((item: Json) => item.id === chat?.account_id);
     return account && !account.is_default ? account.label : "";
@@ -1205,6 +1210,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
       {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>백업</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}</div>}
     </aside>
+    {continuing && selectedChat && continueChat && <ContinueChatDialog targets={continueTargets} onClose={() => setContinuing(false)} onContinue={(target, instruction) => continueChat(selectedChat.id, { provider: target.provider, accountId: target.accountId, instruction })} />}
     <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button><button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
       {editingTitle
         ? <form className="title-edit" onSubmit={(event) => { event.preventDefault(); void submitRename(); }}>
@@ -1268,6 +1274,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           setBranching(true);
           void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || "대화 분기에 실패했습니다.")).finally(() => setBranching(false));
         }}>{branching ? "분기 중…" : "대화 분기"}</button>}
+        {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title="지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다" onClick={() => setContinuing(true)}>다른 계정·공급자로 이어하기</button>}
         {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? "Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다" : "Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다"} onClick={() => {
           setRewinding(true);
           void rewindChat(selectedChat.id, { mode: "tui" }).catch((error: any) => window.alert(error?.message || "되감기 피커를 열지 못했습니다.")).finally(() => setRewinding(false));

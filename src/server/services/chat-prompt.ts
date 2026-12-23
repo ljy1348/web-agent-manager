@@ -12,6 +12,18 @@ export interface PreparedChatPrompt {
   cleanup(): void;
 }
 
+// WAM이 만든 자료를 프로젝트와 채팅 작업 폴더의 첨부 폴더에 쓰고 첨부 표기를 돌려준다.
+// 화면의 첨부 링크가 `업로드 폴더/채팅 번호/파일` 형태만 열어 주므로 그 형태를 지킨다.
+export function writeChatAttachment(chatId: number, projectPath: string, workspacePath: string, filename: string, content: string): string {
+  const relativePath = path.join(ATTACHMENTS_DIRNAME, String(chatId), filename);
+  for (const root of new Set([projectPath, workspacePath].map((item) => fs.realpathSync(item)))) {
+    const target = resolveProjectPath(root, relativePath, false);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    writeFileAtomic(target, content);
+  }
+  return `[첨부: ${relativePath.split(path.sep).join("/")}]`;
+}
+
 // 장문 일반 메시지를 프로젝트와 채팅 작업공간의 텍스트 첨부로 저장하고 짧은 참조문을 만든다.
 export function prepareChatPrompt(chatId: number, projectPath: string, workspacePath: string, text: string): PreparedChatPrompt {
   const command = text.trimStart();

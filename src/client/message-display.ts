@@ -146,6 +146,8 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   if (/^\[WAM 위임\] 부모 채팅 #\S+이 질문에 답했습니다/.test(body)) return { label: "부모 채팅의 답변", summary: line("답변") || "답변 보기", body };
   const child = body.match(/^\[WAM 위임\] 작업을 맡긴 자식 채팅 #(\d+)/);
   if (child) return { label: `자식 채팅 #${child[1]}의 질문`, summary: line("질문") || "질문 보기", body };
+  const continued = body.match(/^\[WAM 이어하기\] 채팅 #(\d+)/);
+  if (continued) return { label: `채팅 #${continued[1]}에서 이어받음`, summary: line("이어서 할 일") || "지난 대화를 읽고 정리", body };
   const footer = body.match(DELEGATION_FOOTER);
   if (footer) return { label: `채팅 #${footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
   return null;

@@ -1131,13 +1131,14 @@ function App(): React.ReactElement {
       patchChatBusy(chatId, true);
     }
   }
-  async function forkChat(chatId: number, options: { turnId?: string; title?: string } = {}): Promise<Json> {
+  // 원래 채팅에서 만든 새 채팅을 목록에 넣고, 그 사이 다른 곳으로 옮기지 않았으면 연다.
+  async function openDerivedChat(chatId: number, action: "fork" | "continue", body: Json): Promise<Json> {
     const requestNodeId = activeNodeIdRef.current;
     const requestProjectId = projectRef.current?.id ?? null;
     const selectionVersion = selectionVersionRef.current;
-    const data = await api(`/chats/${chatId}/fork`, {
+    const data = await api(`/chats/${chatId}/${action}`, {
       method: "POST",
-      body: JSON.stringify(options),
+      body: JSON.stringify(body),
     });
     const sameContext = activeNodeIdRef.current === requestNodeId
       && (projectRef.current?.id ?? null) === requestProjectId
@@ -1151,6 +1152,8 @@ function App(): React.ReactElement {
     }
     return data.chat;
   }
+  const forkChat = (chatId: number, options: { turnId?: string; title?: string } = {}): Promise<Json> => openDerivedChat(chatId, "fork", options);
+  const continueChat = (chatId: number, options: { provider: string; accountId: number | null; instruction: string }): Promise<Json> => openDerivedChat(chatId, "continue", options);
   async function rewindChat(chatId: number, options: { beforeTurnId?: string; mode?: "revert" | "tui" } = {}): Promise<Json> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
@@ -1410,7 +1413,7 @@ function App(): React.ReactElement {
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} accounts={accounts} usage={usage} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}

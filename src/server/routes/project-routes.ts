@@ -770,6 +770,24 @@ function resolvePinnedPreset(
       next(error);
     }
   });
+  // 지난 대화를 정리해 다른 계정·공급자의 새 채팅으로 이어받는다(#127). 첫 메시지는 대기열에 넣고 뒤에서 전달한다.
+  router.post("/chats/:id/continue", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!branches || !promptQueue) throw new Error("이어하기 서비스가 준비되지 않았습니다.");
+      const instruction = typeof request.body?.instruction === "string" ? request.body.instruction : "";
+      if (instruction.length > 20_000) throw new Error("이어서 할 일은 20,000자 이하여야 합니다.");
+      const { chat, prompt } = branches.continueChat(Number(request.params.id), request.authUser!, {
+        provider: request.body?.provider as Provider,
+        accountId: request.body?.accountId != null ? Number(request.body.accountId) : null,
+        instruction,
+      });
+      const item = promptQueue.enqueue(chat.id, prompt, request.authUser!);
+      void promptQueue.deliverFirst(chat.id, item.id).catch((error) => logChatServer("chats:continue-deliver-failed", { chatId: chat.id, error: String(error) }));
+      response.status(201).json({ chat });
+    } catch (error) {
+      next(error);
+    }
+  });
   // 공급자 네이티브 되감기(Codex thread/revert 또는 Claude /rewind · Antigravity Esc×2 피커)를 실행한다.
   router.post("/chats/:id/rewind", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {

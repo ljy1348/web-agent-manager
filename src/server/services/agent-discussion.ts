@@ -5,8 +5,7 @@ import type { AppDatabase } from "../core/database";
 import type { ServerCapacity } from "../core/server-capacity";
 import { writeAudit } from "../core/audit";
 import type { SessionManager } from "./session-manager";
-import { ATTACHMENTS_DIRNAME } from "./chat-prompt";
-import { resolveProjectPath, writeFileAtomic } from "../routes/helpers";
+import { writeChatAttachment } from "./chat-prompt";
 
 const MAX_TOPIC_LENGTH = 50_000;
 const MIN_PARTICIPANTS = 2;
@@ -599,19 +598,12 @@ export class DiscussionService {
   }
 
   // 토론 파일을 프로젝트와 원래 채팅의 작업 폴더에 쓰고 첨부 표기를 돌려준다. 내용은 DB에서 다시 만들 수 있어 덮어써도 된다(#252).
-  // 화면의 첨부 링크가 `업로드 폴더/채팅 번호/파일` 형태만 열어 주므로 원래 채팅의 첨부 폴더를 쓴다.
   private writeFile(discussion: DiscussionRow, name: string, content: string): string {
     const source = this.dependencies.database.prepare(`
       SELECT p.path AS project_path, COALESCE(c.worktree_path, p.path) AS workspace_path
       FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
     `).get(discussion.source_chat_id) as { project_path: string; workspace_path: string };
-    const relativePath = path.join(ATTACHMENTS_DIRNAME, String(discussion.source_chat_id), `discussion-${discussion.id.slice(0, 8)}-${name}`);
-    for (const root of new Set([source.project_path, source.workspace_path].map((item) => fs.realpathSync(item)))) {
-      const target = resolveProjectPath(root, relativePath, false);
-      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-      writeFileAtomic(target, content);
-    }
-    return `[첨부: ${relativePath.split(path.sep).join("/")}]`;
+    return writeChatAttachment(Number(discussion.source_chat_id), source.project_path, source.workspace_path, `discussion-${discussion.id.slice(0, 8)}-${name}`, content);
   }
 
   // 참가자가 1라운드에 한 번만 읽는 주제·규칙 파일의 내용.
