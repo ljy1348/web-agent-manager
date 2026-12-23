@@ -1751,3 +1751,4 @@
 
 - 요청(사용자): macOS·Windows 앱과 함께 Android APK도 올려 달라고 했다.
 - 결정(Claude): 공개 APK에는 Firebase 설정을 넣지 않는다. 기존 설치 위에 올라가도록 versionCode를 20으로 올린다.
+- 변경(사용자): 공개 릴리스에는 APK를 올리지 않기로 했다. 안내를 되돌리고 versionCode 20만 남긴다.

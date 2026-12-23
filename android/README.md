@@ -2,10 +2,6 @@
 
 기존 web-agent-manager 서버에 연결하는 Android 6(API 23) 이상 클라이언트다. 앱 자체에 서버 데이터나 로그인 비밀번호를 넣지 않고 WebView 쿠키와 서버 권한을 그대로 사용한다.
 
-## 받아서 설치하기
-
-[릴리즈 페이지](https://github.com/ljy1348/web-agent-manager/releases)의 미리보기에 올라온 `web-agent-manager-android-*.apk`를 휴대폰에서 받아 연다. Firebase 설정이 없는 앱이라 푸시 알림은 오지 않는다. 푸시가 필요하면 아래처럼 직접 빌드한다(#177).
-
 ## 기본 APK 빌드
 
 JDK 17과 Android SDK Platform 36·Build Tools 36.0.0을 준비한다.
