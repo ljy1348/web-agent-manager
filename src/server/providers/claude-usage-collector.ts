@@ -16,7 +16,8 @@ import { findExecutable } from "../services/agent-integration";
 const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
 const CLAUDE_USAGE_USER_AGENT = "claude-code/2.1.0";
 const CLAUDE_USAGE_WITH_CREDITS_URL = `${CLAUDE_USAGE_URL}?cedar_ember=1&at_wall=1&skip_spend=1`;
-const CLAUDE_RESET_RATE_LIMITS_BASE = "https://api.anthropic.com/api/oauth/organizations";
+const CLAUDE_RESET_RATE_LIMITS_BASE = "https://api.anthropic.com/api/organizations";
+const CLAUDE_JUNIPER_RESET_BASE = "https://api.anthropic.com/api/oauth/organizations";
 const CLAUDE_MODEL_SELECTOR_URL = "https://api.anthropic.com/api/model_selector/cc";
 // Claude OAuth usage의 초기화권(cedar_ember·juniper_tide) 블록은 공식 CLI User-Agent에서만
 // surface 제한 없이 응답한다(Claude Code 2.1.353 실측).
@@ -349,7 +350,7 @@ function parseClaudeConsumeOutcome(ok: boolean, body: unknown): CodexResetCredit
   return null;
 }
 
-// Claude OAuth 사용량 API를 실시간 확인한 뒤 공식 reset_rate_limits 경로로 초기화권 하나를 사용한다.
+// 실시간 잔여량을 확인한 뒤 초기화권 종류에 맞는 경로로 한 번만 사용을 요청한다.
 export async function consumeClaudeResetCredit(
   environment: Record<string, string>,
   fetcher?: ClaudeResetCreditFetcher,
@@ -377,12 +378,16 @@ export async function consumeClaudeResetCredit(
   if (selection.source === "cedar_ember" && !selection.grantId) {
     throw new Error("사용할 Claude 초기화권 ID를 확인할 수 없습니다.");
   }
-  const body: Record<string, unknown> = { request_id: randomUUID() };
-  if (selection.grantId) body.grant_id = selection.grantId;
+  // Claude Code의 부여형 초기화권은 조직 경로와 program을 쓰고, 5시간 전용은 기존 요청을 유지한다.
+  const isGrant = selection.source === "cedar_ember";
+  const base = isGrant ? CLAUDE_RESET_RATE_LIMITS_BASE : CLAUDE_JUNIPER_RESET_BASE;
+  const body = isGrant
+    ? { program: selection.source, grant_id: selection.grantId, request_id: randomUUID() }
+    : { request_id: randomUUID() };
   let outcome: CodexResetCreditConsumeOutcome | null = null;
   try {
     const response = await request(
-      `${CLAUDE_RESET_RATE_LIMITS_BASE}/${encodeURIComponent(organizationUuid)}/reset_rate_limits`,
+      `${base}/${encodeURIComponent(organizationUuid)}/reset_rate_limits`,
       { method: "POST", headers: claudeOAuthHeaders(token, true), body: JSON.stringify(body) },
     );
     const parsedBody = await response.json().catch(() => null);
