@@ -2,6 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
+import "./workbench.css";
+import { chatActivity } from "./lib/approvals";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
 import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
@@ -1002,7 +1004,6 @@ function App(): React.ReactElement {
     setMessages(merged);
     return added;
   }
-  const activeChats = useMemo(() => chats.filter((item) => ["running", "starting", "resuming"].includes(item.status)).length, [chats]);
   // accountId를 주면 그 인증 계정으로 채팅을 만든다(생략하면 공급자의 기본 계정).
   async function createChat(provider: string, accountId?: number | null): Promise<void> { if (!project) return; const data = await api("/chats", { method: "POST", body: JSON.stringify({ projectId: project.id, provider, accountId: accountId ?? null }) }); setChats((items) => [data.chat, ...items]); selectChat(data.chat); }
   // 실제 응답 도착은 history_updated 웹소켓 알림으로 반영되므로 여기서는 전송만 담당한다.
@@ -1359,10 +1360,15 @@ function App(): React.ReactElement {
   if (appUpdate.status?.required) return <><RequiredUpdateScreen status={appUpdate.status} admin={user.role === "admin" && !temporary} onStatus={appUpdate.setStatus}
     onLogout={() => { void api("/auth/logout", { method: "POST" }).catch(() => undefined).then(() => window.location.reload()); }} />{securityDialog}</>;
   const testOnly = user.access_scope === "test_only";
+  // 위쪽 메뉴에 모든 프로젝트의 답변 필요·작업 중 채팅 수를 보여준다(#130).
+  const pendingApprovalList = approvals.filter((item) => item.status === "pending");
+  const activeStates = allProjectActiveChats.map((item) => ({ chat: item, state: chatActivity(item, pendingApprovalList).className }));
+  const attentionChats = activeStates.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.state)).map((item) => item.chat);
+  const workingChatCount = activeStates.filter((item) => item.state === "working").length;
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);
-  return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div><nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta"><span className="live"><i />{activeChats} 실행 중</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
+  return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
     {tab !== "computers" && <div className="project-bar">
       {connectedComputers.length > 0 && <>
         <span className="project-bar-label">컴퓨터</span>
@@ -1413,11 +1419,12 @@ function App(): React.ReactElement {
         <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>
       </span>}
     </div>}
+    <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attentionChats.length > 0 && <button type="button" className="header-attention" title={attentionChats[0].title} onClick={() => void openChatById(Number(attentionChats[0].id))}>답변 필요 {attentionChats.length}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} accounts={accounts} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}

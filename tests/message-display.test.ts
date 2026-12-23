@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage, hasMessageGap, replaceWithLatestMessages } from "../src/client/message-display";
+import { automaticMessage, splitMessageContent, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, appendDispatchedOptimisticMessage, hasMessageGap, replaceWithLatestMessages, summarizeToolSteps, toolStepTitle, withToolStepRows } from "../src/client/message-display";
 
 describe("채팅 메시지 표시", () => {
   it("응답에 섞인 도구 내용을 접을 상세로 분리한다", () => {
@@ -178,5 +178,34 @@ describe("뒤로 가 있던 동안 한 페이지보다 많이 쌓인 기록 (#12
     const both = replaceWithLatestMessages([row(1), bubble(9, "계속"), bubble(10, "계속")], [row(8), row(9, "user", "계속"), row(10, "user", "계속")]);
     expect(both.map((item) => item.id)).toEqual(["m8", "m9", "m10"]);
     expect(reconcileOptimisticMessages(waiting, [row(9, "user", "계속"), row(10, "user", "계속")]).map((item) => item.id)).toEqual(["m8", "m9", "m10"]);
+  });
+});
+
+describe("숨은 도구 실행 요약(#130)", () => {
+  const tool = (id: string, name: string, input: unknown) => ({ id, role: "assistant", kind: "tool_use", content: `[도구: ${name}]\n${JSON.stringify(input, null, 2)}` });
+
+  it("같은 파일을 여러 번 고쳐도 파일 하나로 세고 명령과 나머지를 나눈다", () => {
+    const details = [tool("1", "Edit", { file_path: "/w/a.ts" }), tool("2", "Edit", { file_path: "/w/a.ts" }), tool("3", "Write", { file_path: "/w/b.ts" }), tool("4", "Bash", { command: "npm test" }), tool("5", "Read", { file_path: "/w/c.ts" })].map((item) => item.content);
+    expect(summarizeToolSteps(details)).toBe("파일 2개 수정, 명령 1개 실행, 도구 1번 사용");
+    expect(toolStepTitle(details[3])).toBe("Bash · npm test");
+    expect(toolStepTitle("[도구 결과]\nok")).toBe("결과");
+  });
+
+  it("앞 메시지 뒤에 한 줄로 모으고, 불러온 구간의 맨 앞은 만들지 않는다", () => {
+    const rows = withToolStepRows([
+      tool("0", "Bash", { command: "앞부분이 잘린 실행" }),
+      { id: "u", role: "user", kind: "text", content: "고쳐줘" },
+      tool("1", "Bash", { command: "ls" }),
+      { id: "r", role: "tool", kind: "tool_result", content: "[도구 결과]\na" },
+      { id: "s", role: "system", kind: "project_instructions", content: "지침" },
+      { id: "a", role: "assistant", kind: "text", content: "고쳤습니다." },
+    ]);
+    expect(rows.map((row) => row.id)).toEqual(["u", "steps:u", "a"]);
+    expect(rows[1]).toMatchObject({ kind: "tool_steps", summary: "명령 1개 실행" });
+  });
+
+  it("도구 이름을 남기지 않는 공급자는 실행 횟수만 센다", () => {
+    const rows = withToolStepRows([{ id: "u", role: "user", content: "확인" }, { id: "t", role: "tool", kind: "tool_result", content: "출력" }]);
+    expect(rows[1].summary).toBe("도구 1번 사용");
   });
 });

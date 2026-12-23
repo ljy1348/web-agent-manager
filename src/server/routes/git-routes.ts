@@ -90,6 +90,20 @@ function parseStatus(output: string): GitChange[] {
   return changes;
 }
 
+// `git diff --numstat -z` 출력을 경로별 추가·삭제 줄 수로 바꾼다. 바이너리 파일은 줄 수가 없어 뺀다.
+export function parseNumstat(output: string): Map<string, { additions: number; deletions: number }> {
+  const tokens = output.split("\0");
+  const stats = new Map<string, { additions: number; deletions: number }>();
+  for (let index = 0; index < tokens.length; index += 1) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(tokens[index]);
+    if (!match) continue;
+    // 이름이 바뀐 파일은 경로가 비고, 이어지는 두 칸이 옛 이름과 새 이름이다.
+    const path = match[3] || tokens[index += 2];
+    if (match[1] !== "-" && path) stats.set(path, { additions: Number(match[1]), deletions: Number(match[2]) });
+  }
+  return stats;
+}
+
 // git log TSV 출력을 최근 커밋 목록 UI가 바로 쓸 수 있는 구조로 변환한다.
 function parseLog(output: string): GitCommit[] {
   return output.split("\n").filter(Boolean).map((line) => {
@@ -211,9 +225,14 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
-      const cached = await cache.read("git-changes", projectId, cwd, async () => ({
-        changes: parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd)),
-      }), forceRefresh(request));
+      // 채팅 옆 상세 정보 칸은 파일별 줄 수도 함께 보여준다(#130).
+      const withStats = request.query.stats === "1";
+      const cached = await cache.read(withStats ? "git-changes-stats" : "git-changes", projectId, cwd, async () => {
+        const changes = parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd));
+        // 첫 커밋 전이면 비교할 HEAD가 없으므로 줄 수 없이 목록만 돌려준다.
+        const stats = withStats && changes.length ? parseNumstat(await run("git", ["diff", "--numstat", "-z", "HEAD"], cwd).catch(() => "")) : null;
+        return { changes: stats ? changes.map((change) => ({ ...change, ...stats.get(change.path) })) : changes };
+      }, forceRefresh(request));
       response.json({ ...cached.value, cachedAt: new Date(cached.cachedAt).toISOString() });
     } catch (error) {
       next(error);

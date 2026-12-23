@@ -1,0 +1,123 @@
+import React, { useEffect, useState } from "react";
+import { X } from "lucide-react";
+import { api } from "../../api";
+import { delegationActivity, isDelegationForChat } from "../../components/SubagentManager";
+import { formatUsageResetAt } from "../../lib/format";
+import type { Json } from "../../types";
+
+// 넓은 화면에서 상세 정보 칸을 채팅 옆에 늘 펼쳐 두는 최소 폭.
+export const DETAIL_PANEL_DOCKED_QUERY = "(min-width: 1280px)";
+const CHANGED_FILES_POLL_MS = 20_000;
+const VISIBLE_CHANGED_FILES = 8;
+
+// 미디어 조건이 지금 맞는지 알려 주고 창 크기가 바뀌면 다시 그린다.
+export function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches);
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = (): void => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+  return matches;
+}
+
+// 채팅 작업공간에서 아직 커밋하지 않은 파일을 읽는다. Git 저장소가 아니면 null이라 칸을 숨긴다.
+function useChangedFiles(projectId: number | undefined, chatId: number | undefined, busy: boolean): Json[] | null {
+  const [files, setFiles] = useState<Json[] | null>(null);
+  useEffect(() => { setFiles(null); }, [projectId, chatId]);
+  useEffect(() => {
+    if (!projectId || !chatId) return;
+    let active = true;
+    const load = (): void => {
+      if (document.visibilityState === "hidden") return;
+      void api(`/projects/${projectId}/git/changes?chatId=${chatId}&stats=1`)
+        .then((data) => { if (active) setFiles(Array.isArray(data.changes) ? data.changes : null); })
+        .catch(() => { if (active) setFiles(null); });
+    };
+    load();
+    // 답변이 끝나면 busy가 바뀌어 한 번 더 읽으므로, 작업 중일 때만 주기적으로 확인한다.
+    const timer = busy ? window.setInterval(load, CHANGED_FILES_POLL_MS) : undefined;
+    return () => { active = false; window.clearInterval(timer); };
+  }, [projectId, chatId, busy]);
+  return files;
+}
+
+// 파일 상태를 줄 수로, 줄 수가 없으면 새 파일·삭제 같은 말로 보여준다.
+function changeSummary(change: Json): React.ReactNode {
+  if (typeof change.additions === "number" && typeof change.deletions === "number") {
+    return <><i className="added">+{change.additions}</i> <i className="deleted">−{change.deletions}</i></>;
+  }
+  const status = `${change.indexStatus ?? ""}${change.worktreeStatus ?? ""}`;
+  return status.includes("?") ? "새 파일" : status.includes("D") ? "삭제" : "수정";
+}
+
+interface ChatDetailPanelProps {
+  project: Json;
+  chat: Json;
+  activity: { label: string; className: string } | null;
+  accountName: string;
+  providerLabel: string;
+  effortLabel?: string;
+  busy: boolean;
+  usageWindows: Json[];
+  usageWindowLabels?: Record<string, string>;
+  delegations: Json[];
+  nativeWorking: number;
+  docked: boolean;
+  onClose: () => void;
+  onOpenChat: (chatId: number) => void;
+  onOpenSubagents?: () => void;
+  onOpenProjectFile: (path: string) => void;
+  onOpenGit?: () => void;
+  controls: React.ReactNode;
+}
+
+// 채팅 옆(휴대폰은 아래에서 올라오는 창)에 상태·모델·뒤 작업·바뀐 파일·한도를 모아 보여준다.
+export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement {
+  const { project, chat, activity, docked, onClose } = props;
+  const files = useChangedFiles(project.projectless ? undefined : project.id, chat.id, props.busy);
+  const background = props.delegations.filter((item) => isDelegationForChat(item, Number(chat.id))
+    && ["working", "needs-approval"].includes(delegationActivity(item).className));
+  useEffect(() => {
+    if (docked) return;
+    const close = (event: KeyboardEvent): void => { if (event.key === "Escape") onClose(); };
+    window.addEventListener("keydown", close);
+    return () => window.removeEventListener("keydown", close);
+  }, [docked, onClose]);
+  return <>
+    {!docked && <button type="button" className="chat-detail-backdrop" aria-label="상세 정보 닫기" onClick={onClose} />}
+    <aside className={`chat-detail${docked ? "" : " floating"}`} aria-label="상세 정보" {...(docked ? {} : { role: "dialog", "aria-modal": true })}>
+      <button type="button" className="chat-detail-close" aria-label={docked ? "상세 정보 접기" : "닫기"} title={docked ? "상세 정보 접기" : "닫기"} onClick={onClose}><X size={18} aria-hidden="true" /></button>
+      <section><h3>상태</h3><dl>
+        <div><dt>지금</dt><dd className={`activity-text ${activity?.className ?? ""}`}>{activity?.label ?? chat.status}</dd></div>
+        <div><dt>공급자</dt><dd>{props.providerLabel}{props.accountName ? ` · ${props.accountName}` : ""}</dd></div>
+        <div><dt>모델</dt><dd>{chat.model || "감지 중…"}{props.effortLabel ? ` · ${props.effortLabel}` : ""}</dd></div>
+        {!project.projectless && chat.git_branch && <div><dt>브랜치</dt><dd title={chat.git_branch}>{chat.git_branch}</dd></div>}
+        {chat.permission_mode && <div><dt>권한</dt><dd>{chat.permission_mode}</dd></div>}
+      </dl>{props.controls}</section>
+      {(background.length > 0 || props.nativeWorking > 0) && <section><h3>뒤에서 실행 중</h3><ul>
+        {background.map((item) => {
+          const state = delegationActivity(item);
+          return <li key={item.id}><button type="button" onClick={() => props.onOpenChat(Number(item.target_chat_id))}><span>{item.target_title || `채팅 #${item.target_chat_id}`}</span><b className={`activity-text ${state.className}`}>{state.label}</b></button></li>;
+        })}
+        {props.nativeWorking > 0 && <li><button type="button" disabled={!props.onOpenSubagents} onClick={props.onOpenSubagents}><span>{props.providerLabel} 서브 에이전트</span><b className="activity-text working">{props.nativeWorking}개</b></button></li>}
+      </ul></section>}
+      {files && <section><h3>바뀐 파일{files.length > 0 && <small>{files.length}</small>}</h3>
+        {files.length === 0 ? <p>커밋하지 않은 변경이 없습니다.</p> : <ul className="chat-detail-files">
+          {files.slice(0, VISIBLE_CHANGED_FILES).map((change) => <li key={change.path}><button type="button" title={change.path} disabled={String(change.worktreeStatus).includes("D") || String(change.path).endsWith("/")} onClick={() => props.onOpenProjectFile(String(change.path))}>
+            <span>{String(change.path).replace(/\/$/, "").split("/").pop()}</span><b>{changeSummary(change)}</b></button></li>)}
+        </ul>}
+        {files.length > 0 && props.onOpenGit && <button type="button" className="chat-detail-more" onClick={props.onOpenGit}>{files.length > VISIBLE_CHANGED_FILES ? `외 ${files.length - VISIBLE_CHANGED_FILES}개 · ` : ""}변경 내용 보기</button>}
+      </section>}
+      {props.usageWindows.length > 0 && <section><h3>{props.providerLabel} 한도</h3>
+        {props.usageWindows.filter((window) => typeof window.usedPercent === "number").map((window) => <div className="chat-detail-usage" key={window.id}>
+          <div><span>{props.usageWindowLabels?.[window.id] || window.label || "사용량"}</span><b className={window.usedPercent >= 80 ? "hot" : ""}>{window.usedPercent}%</b></div>
+          <div className="chat-detail-bar"><i className={window.usedPercent >= 80 ? "hot" : ""} style={{ width: `${Math.min(100, Math.max(0, window.usedPercent))}%` }} /></div>
+          {window.resetAt && <small>{formatUsageResetAt(window.resetAt)} 초기화</small>}
+        </div>)}
+      </section>}
+    </aside>
+  </>;
+}

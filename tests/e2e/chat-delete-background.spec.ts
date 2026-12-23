@@ -41,7 +41,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     let confirmText = "";
     page.once("dialog", (dialog) => { confirmText = dialog.message(); void dialog.accept(); });
     await list.getByRole("button", { name: "선택 백업 후 삭제" }).click();
-    await expect(list.getByText("21개 채팅을 목록에서 지웠습니다. 백업과 정리는 서버가 이어서 합니다.")).toBeVisible();
+    await expect((viewport.name === "desktop" ? page.locator(".workspace") : list).getByText("21개 채팅을 목록에서 지웠습니다. 백업과 정리는 서버가 이어서 합니다.")).toBeVisible();
     expect(confirmText).toContain("백업할 기록이 없는 채팅은 그냥 삭제합니다");
     await expect(list.locator(".chat-item")).toHaveCount(3);
     expect(requests).toEqual([{ chatIds: Array.from({ length: 21 }, (_, index) => index + 1), backup: true }]);

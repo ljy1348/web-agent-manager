@@ -36,15 +36,15 @@ for (const [name, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844
       await expect(chip("알림 설정 화면 정리")).toHaveText("뒤에서 작업중 2");
       await expect(chip("빌드 시간 줄이기")).toHaveText("작업중");
       await expect(chip("문서 오탈자 정리")).toHaveText("대기중");
-      await expect(page.locator(".active-chat-dot.background")).toHaveCount(2);
+      await expect(page.locator(".active-chats-group .active-chat-dot.background")).toHaveCount(2);
     } else {
-      await expect(page.locator(".model-bar-summary .activity-text")).toHaveText("뒤에서 작업중 1");
+      await expect(page.locator(".workspace-status")).toHaveText("뒤에서 작업중 1");
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
     }
     await page.screenshot({ path: test.info().outputPath(`background-${name}.png`) });
     running = false;
     await page.reload();
-    await expect(page.locator(name === "desktop" ? ".chat-item.active .activity-chip" : ".model-bar-summary .activity-text").first()).toHaveText("대기중");
+    await expect(page.locator(name === "desktop" ? ".chat-item.active .activity-chip" : ".workspace-status").first()).toHaveText("대기중");
     await expect(page.locator(".busy-indicator.background")).toHaveCount(0);
   });
 }

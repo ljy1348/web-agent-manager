@@ -1,12 +1,15 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { Bot, PanelLeftClose, PanelLeftOpen } from "lucide-react";
+import { ArrowUp, Bot, Ellipsis, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Square } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
+import { ActionMenu } from "../../components/ActionMenu";
 import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
+import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
+import { ToolSteps } from "./ToolSteps";
 import { TerminalPanel } from "../terminal/TerminalPanel";
-import { automaticMessage, splitMessageContent } from "../../message-display";
+import { automaticMessage, splitMessageContent, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { chatActivity, withBackgroundWork } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
@@ -107,8 +110,8 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
       : "";
   const turnId = typeof message.turnId === "string" && message.turnId ? message.turnId : null;
   const showTurnActions = Boolean(turnId && !message.optimistic && message.role === "user" && (onForkTurn || onRewindBeforeTurn));
-  return <article className={`message ${automatic ? "automatic" : message.role}${stateClass}${display.primary ? "" : " message-detail-only"}`}>
-    <small className="message-head"><span>{automatic ? `WAM 자동 메시지 · ${automatic.label}` : message.role}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
+  return <article className={`message ${automatic ? "automatic" : message.role}${automatic || statusBadge ? "" : " no-head"}${stateClass}${display.primary ? "" : " message-detail-only"}`}>
+    <small className="message-head"><span className={automatic ? undefined : "sr-only"}>{automatic ? `WAM 자동 메시지 · ${automatic.label}` : message.role === "user" ? "나" : "답변"}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
     {display.primary && (automatic && automatic.summary !== null
       ? <details className="message-automatic"><summary>{automatic.summary}</summary><MessageBody content={automatic.body} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} /></details>
       : <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />)}
@@ -126,7 +129,7 @@ export function MessageCard({ message, showDetails, isActiveTurn = false, projec
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -167,10 +170,14 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [modelRefreshing, setModelRefreshing] = useState(false);
   const [selectedModelIndex, setSelectedModelIndex] = useState("");
   const [selectedEffortId, setSelectedEffortId] = useState("");
-  // 모델·사용량·모델 전환 등을 담은 상태바가 좁은 화면(≤700px)에서는 컨트롤이 많아 여러 줄로 밀려
-  // 채팅 내용이 나오기도 전에 화면 대부분을 차지했다 — 모바일에서는 기본적으로 한 줄 요약만 보여주고,
-  // 눌러야 기존 전체 컨트롤이 펼쳐지게 한다(데스크톱은 이 상태와 무관하게 항상 펼쳐져 있음).
-  const [modelBarExpanded, setModelBarExpanded] = useState(false);
+  // 상태·모델·바뀐 파일·한도는 상세 정보 칸에 모은다. 넓은 화면은 채팅 옆에 늘 두고, 좁은 화면은 눌러서 연다(#130).
+  const detailDocked = useMediaQuery(DETAIL_PANEL_DOCKED_QUERY);
+  const phone = useMediaQuery("(max-width: 700px)");
+  const [detailOpen, setDetailOpen] = useState(false);
+  // 넓은 화면에서 접어 둔 상태는 다음에 열 때도 유지한다.
+  const [detailCollapsed, setDetailCollapsed] = useState(() => localStorage.getItem("web_agent_manager_detail_collapsed") === "1");
+  const detailVisible = detailDocked ? !detailCollapsed : detailOpen;
+  const [openStepRows, setOpenStepRows] = useState<Record<string, boolean>>({});
   // 태블릿(701px~1180px)에서 긴 코드·diff 열람 시 좌측 채팅 목록을 접어 본문 폭을 넓힐 수 있게 한다.
   const [tabletSidebarCollapsed, setTabletSidebarCollapsed] = useState(false);
   // Claude·Codex 둘 다 CLI 자체 /rename 명령을 지원해, 채팅 제목을 눌러 바로 그 명령을 보낼 수 있게 한다.
@@ -424,7 +431,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   ));
   // 모바일 메뉴 목록은 선택된 채팅 것을 빼서 보여준다 — 그건 이미 대화창 안(inline-approvals)에 떠
   // 있어서 메뉴에도 또 나오면 같은 카드가 두 번 보였다(모바일에서 "2장씩" 보고된 원인).
-  const otherPendingApprovals = pendingApprovals.filter((item: Json) => item.chat_id !== selectedChat?.id);
+  // 이 채팅이 맡긴 작업의 요청도 대화 안에 따로 보이므로 뺀다.
+  const otherPendingApprovals = pendingApprovals.filter((item: Json) => item.chat_id !== selectedChat?.id && !delegatedApprovals.includes(item));
   // 채팅 상태에 뒤에서 도는 서브 에이전트를 합쳐 표시한다.
   const activityOf = (chat: Json) => withBackgroundWork(chatActivity(chat, pendingApprovals), workingSubagentCounts[chat.id]);
   const selectedActivity = selectedChat ? activityOf(selectedChat) : null;
@@ -459,12 +467,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     : undefined)
     ?? usage.find((item: Json) => item.provider === selectedChat?.provider);
   const selectedUsageWindows = usageRecord ? usageWindows(usageRecord) : [];
-  const primaryUsageWindow = selectedUsageWindows.find((window: Json) => window.id === selectedProvider.usageWindowId)
-    ?? selectedUsageWindows.find((window: Json) => window.id === "weekly" || window.id.startsWith("weekly_"))
-    ?? selectedUsageWindows[0];
-  const primaryUsageLabel = primaryUsageWindow
-    ? selectedProvider.usageWindowLabels?.[primaryUsageWindow.id] || primaryUsageWindow.label || "사용량"
-    : null;
   const [countdownNow, setCountdownNow] = useState(() => new Date());
   useEffect(() => {
     const timer = window.setInterval(() => setCountdownNow(new Date()), 60_000);
@@ -681,10 +683,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 도구·상세 전용 메시지는 showToolDetails가 꺼져 있으면 아예 렌더링되지 않는데(MessageCard가 null 반환),
   // 이런 항목까지 가상 스크롤 카운트에 포함되면 실제로는 화면에 없는 항목이 추정 높이(90px)만큼 전체 높이를
   // 부풀려 "맨 아래로" 이동이 중간에서 멈추는 원인이 된다. 렌더링될 항목만 미리 걸러 카운트를 맞춘다.
-  const visibleMessages = useMemo(() => messages.filter((message: Json) => {
-    const display = splitMessageContent(message);
-    return !!display.primary || (showToolDetails && display.details.length > 0);
-  }), [messages, showToolDetails]);
+  const visibleMessages = useMemo(() => showToolDetails
+    ? messages.filter((message: Json) => { const display = splitMessageContent(message); return !!display.primary || display.details.length > 0; })
+    : withToolStepRows(messages), [messages, showToolDetails]);
   // 대화가 길어져도 렉 없이 화면에 보이는 메시지만 렌더링한다. 실제 높이가 제각각이라 렌더 후 다시 측정한다.
   // id로 키를 잡아야 앞쪽에 이전 메시지가 붙어 인덱스가 밀려도 이미 측정한 높이가 엉키지 않는다.
   const activeTurnUserMessageId = useMemo(() => {
@@ -1084,50 +1085,39 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 채팅 화면으로 고정해 빈 터미널과 원시 입력 경로를 노출하지 않는다.
   const terminalMode = !structuredChat && effectiveChatViewMode(user?.role, chatViewMode) === "terminal";
   const allChatsSelected = !!(chats as Json[]).length && selectedChatIds.length === (chats as Json[]).length;
-  // 프로젝트와 상관없이 실행 중인 채팅 패널(#100). 프로젝트 채팅 카드와 섞여 보이지 않게 프로젝트별 한 줄 행으로
-  // 촘촘히 보여준다. 다른 프로젝트 채팅은 onOpenChat이 프로젝트 전환까지 하고, 상태는 현재 프로젝트로 걸러진
-  // pendingApprovals가 아니라 전역 승인 목록으로 계산한다.
+  // 프로젝트와 상관없이 실행 중인 채팅을 급한 순서로 묶어 보여준다(#100, #130). 다른 프로젝트 채팅은 onOpenChat이
+  // 프로젝트 전환까지 하고, 상태는 현재 프로젝트로 걸러진 pendingApprovals가 아니라 전역 승인 목록으로 계산한다.
   function renderActiveChatsGroup(mobile = false): React.ReactElement | null {
     const items = (activeChats || []) as Json[];
     if (!items.length || selectingChats) return null;
-    const key = "active-all-projects";
-    const collapsed = !!collapsedGroups[key];
     const pending = (approvals || []).filter((item: Json) => item.status === "pending");
-    const attentionClasses = ["needs-approval", "rate-limited", "error"];
-    const byProject: { id: string; name: string; chats: Json[] }[] = [];
+    const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string } }> }> = [
+      { key: "active-attention", label: "답변 필요", chats: [] }, { key: "active-working", label: "작업 중", chats: [] }, { key: "active-idle", label: "열려 있음", chats: [] },
+    ];
     for (const chat of items) {
-      let entry = byProject.find((item) => item.id === String(chat.project_id));
-      if (!entry) { entry = { id: String(chat.project_id), name: chat.project_name || "프로젝트", chats: [] }; byProject.push(entry); }
-      entry.chats.push(chat);
+      const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id]);
+      const index = ["needs-approval", "rate-limited", "error"].includes(activity.className) ? 0 : ["working", "background"].includes(activity.className) ? 1 : 2;
+      sections[index].chats.push({ chat, activity });
     }
-    const attention = items.filter((chat) => attentionClasses.includes(chatActivity(chat, pending).className)).length;
-    return <div className="active-chats-group">
-      <button type="button" className="active-chats-head" aria-expanded={!collapsed} onClick={() => setCollapsedGroups((current) => ({ ...current, [key]: !current[key] }))}>
-        <span className="chat-group-caret">{collapsed ? "▸" : "▾"}</span>
-        <b>실행 중</b>
-        <small>전체 프로젝트</small>
-        {collapsed && attention > 0 && <span className="activity-chip needs-approval">확인 {attention}</span>}
-        <span className="active-chats-count">{items.length}</span>
-      </button>
-      {!collapsed && byProject.map((group) => <div className="active-chats-project" key={group.id}>
-        <span className="active-chats-project-name">{group.name}</span>
-        {group.chats.map((chat: Json) => {
-          const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id]);
+    return <div className="active-chats-group">{sections.filter((section) => section.chats.length).map((section) => {
+      const collapsed = !!collapsedGroups[section.key];
+      return <div className="active-chats-section" key={section.key}>
+        <button type="button" className="active-chats-head" aria-expanded={!collapsed} onClick={() => setCollapsedGroups((current) => ({ ...current, [section.key]: !current[section.key] }))}>
+          <span className="chat-group-caret">{collapsed ? "▸" : "▾"}</span><b>{section.label}</b><span className="active-chats-count">{section.chats.length}</span>
+        </button>
+        {!collapsed && section.chats.map(({ chat, activity }) => {
           const providerFull = providerMeta(chat.provider).label;
-          const provider = compactProviderLabel(chat.provider, providerFull);
+          const projectName = chat.project_name || "프로젝트";
           return <button type="button" className={`active-chat-row${selectedChat?.id === chat.id ? " active" : ""}`} key={chat.id}
-            aria-label={`${chat.title} · ${group.name} · ${providerFull} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
+            aria-label={`${chat.title} · ${projectName} · ${providerFull} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
             onClick={() => { void onOpenChat(Number(chat.id)); if (mobile) setMenuOpen(false); }}>
             <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
             <span className="active-chat-title">{chat.title}</span>
-            {/* 좁은 사이드바에서 제목이 너무 잘리지 않게, 확인이 필요한 칩이 붙는 행은 제공자 표시를 뺀다. */}
-            {attentionClasses.includes(activity.className)
-              ? <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
-              : <span className="active-chat-provider" title={providerFull}>{provider}</span>}
+            <span className="active-chat-meta">{projectName} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></span>
           </button>;
         })}
-      </div>)}
-    </div>;
+      </div>;
+    })}</div>;
   }
   function renderChatItem(chat: Json, mobile = false): React.ReactElement {
     const activity = activityOf(chat);
@@ -1135,10 +1125,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     const selectedForBulk = selectedChatIds.includes(Number(chat.id));
     const providerFull = providerMeta(chat.provider).label;
     const content = <>
-      <span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span>
+      <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
       <strong>{chat.title}</strong>
       <span className="chat-item-id"><span className="chat-id">#{chat.id}</span>{workingSubagents > 0 && <span className="chat-subagent-badge" title="진행 중 서브에이전트" aria-label={`진행 중 서브에이전트 ${workingSubagents}개`}>{workingSubagents}</span>}</span>
-      <small><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{chat.git_branch || "프로젝트 공유"}</span>}</small>
+      <small><span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{chat.git_branch || "프로젝트 공유"}</span>}</small>
       {chat.delete_error && <small className="chat-delete-error">삭제하지 못함: {chat.delete_error}</small>}
     </>;
     if (selectingChats) return <div className={`chat-select-row${selectedForBulk ? " selected" : ""}`} key={chat.id}>
@@ -1175,20 +1165,81 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       link.click();
       link.remove();
       setTerminalSnapshotFilename(String(snapshot.filename));
+      setSessionActionStatus("터미널 스냅샷을 저장했습니다.");
     } catch (error: any) {
       window.alert(error?.message || "터미널 스냅샷을 저장하지 못했습니다.");
     } finally {
       setTerminalSnapshotSaving(false);
     }
   }
+  // 상세 정보 칸을 연다.
+  function openDetail(): void {
+    if (!detailVisible) toggleDetail();
+  }
+  // 입력창의 모델 이름을 누르면 상세 정보 칸을 열고 모델 선택으로 옮겨 간다.
+  function openModelSettings(): void {
+    openDetail();
+    requestAnimationFrame(() => document.querySelector<HTMLElement>(".chat-detail .model-bar select")?.focus());
+  }
+  // 상세 정보 칸을 펼치거나 접는다. 넓은 화면의 선택은 저장한다.
+  function toggleDetail(): void {
+    if (!detailDocked) { setDetailOpen((value) => !value); return; }
+    localStorage.setItem("web_agent_manager_detail_collapsed", detailCollapsed ? "0" : "1");
+    setDetailCollapsed(!detailCollapsed);
+  }
+  const closeDetail = detailDocked ? toggleDetail : () => setDetailOpen(false);
+  // 채팅·터미널 전환. 휴대폰에서는 대화 자리를 넓히려고 ⋯ 메뉴 안에 둔다.
+  const modeTabs = user?.role === "admin" && <nav className="chat-view-tabs" aria-label="채팅 화면 모드">
+        <button type="button" aria-pressed={!terminalMode} aria-label="채팅 모드" disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>채팅</button>
+        <button type="button" aria-pressed={terminalMode} disabled={viewModeSaving || structuredChat} title={structuredChat ? "app-server 후보 채팅은 PTY 터미널을 만들지 않습니다." : undefined} aria-label="터미널 모드" onClick={() => void selectViewMode("terminal")}>터미널</button>
+      </nav>;
+  // 가끔 쓰는 동작은 ⋯ 메뉴에 모은다. 종료·삭제는 아래쪽에 따로 둔다.
+  const chatActions = selectedChat && <>
+        {terminalMode && selectedChat && <button type="button" aria-label="현재 터미널 스냅샷 저장" title={terminalSnapshotFilename ? `서버 저장 및 다운로드 완료: ${terminalSnapshotFilename}` : "현재 터미널 화면과 상태 판정을 서버에 저장하고 JSON으로 내려받습니다"} disabled={terminalSnapshotSaving} onClick={() => void saveTerminalSnapshot()}>{terminalSnapshotSaving ? "저장 중…" : terminalSnapshotFilename ? "저장됨 ✓" : "스냅샷"}</button>}
+        {user?.role === "admin" && forkChat && selectedProvider.supportsFork && selectedChat.provider_session_id && <button type="button" disabled={busy || branching} title="현재 대화 시점을 공급자 네이티브 세션으로 분기해 새 채팅을 엽니다" onClick={() => {
+          setBranching(true);
+          void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || "대화 분기에 실패했습니다.")).finally(() => setBranching(false));
+        }}>{branching ? "분기 중…" : "대화 분기"}</button>}
+        {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title="지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다" onClick={() => setContinuing(true)}>다른 계정·공급자로 이어하기</button>}
+        {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? "Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다" : "Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다"} onClick={() => {
+          setRewinding(true);
+          void rewindChat(selectedChat.id, { mode: "tui" }).catch((error: any) => window.alert(error?.message || "되감기 피커를 열지 못했습니다.")).finally(() => setRewinding(false));
+        }}>{rewinding ? "여는 중…" : "되감기(터미널)"}</button>}
+        <button type="button" onClick={() => void handleBackup()}>세션 백업</button>
+        <hr />
+        {!["stopped", "error"].includes(selectedChat.status) && <button type="button" className="danger" onClick={() => stop(selectedChat.id)}>{structuredChat ? "세션 종료" : "터미널 종료"}</button>}
+        <button type="button" className="danger" onClick={() => void handleDeleteOnly()}>삭제</button>
+        <button type="button" className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button>
+  </>;
+  const detailControls = selectedChat && <div className="model-bar">
+        {!!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
+          {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? " (현재)" : ""}</option>)}
+        </select>}
+        {!!modelOptions?.efforts?.length && <select aria-label="추론 강도 선택" value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
+          {modelOptions.efforts.map((item: Json) => <option key={item.id} value={item.id}>{item.label}{item.id === currentEffortOption?.id ? " (현재)" : ""}</option>)}
+        </select>}
+        <button type="button" className="model-apply" disabled={modelLoading || modelApplying || !selectedModelIndex} onClick={() => void applyModelSelection()}>{modelApplying ? "적용 중…" : modelLoading ? "모델 확인 중…" : "모델 적용"}</button>
+        <button type="button" disabled={modelRefreshing} title="공급자의 direct 카탈로그를 다시 읽고 실패 시에만 TUI로 확인합니다" onClick={() => void refreshModelOptions()}>{modelRefreshing ? "새로고침 중…" : "모델 목록 새로고침"}</button>
+        {!structuredChat && selectedProvider.supportsPermissionMode && selectedChat.status === "running" && <button type="button" disabled={cyclingMode} title="기본(권한 요청)·auto-accept edits·plan mode 순으로 전환합니다" onClick={() => {
+          setCyclingMode(true);
+          void cycleMode(selectedChat.id).catch((error: any) => window.alert(error?.message || "모드 전환에 실패했습니다.")).finally(() => setCyclingMode(false));
+        }}>{cyclingMode ? "전환 중…" : "모드 전환"}</button>}
+        <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
+  </div>;
   return <>
-    <section className={`chat-layout${pendingApprovals.length ? " has-approvals" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-    <aside className="chat-list"><div className="list-title"><h3>채팅</h3><div>{!selectingChats && createTargets.map((target) => <button key={target.key} title={`새 ${target.label} 채팅`} onClick={() => createChat(target.provider, target.accountId)}>+ {target.shortLabel}</button>)}{!!(chats as Json[]).length && <button type="button" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}</div></div>
+    <section className={`chat-layout${detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+    <aside className="chat-list"><div className="list-title"><h3 className="sr-only">채팅</h3>
+        {createTargets.length > 0 && !selectingChats && <ActionMenu className="new-chat-menu" align="left" label="새 채팅" trigger={<><span>새 채팅</span><Plus size={18} aria-hidden="true" /></>}>
+          {createTargets.map((target) => <button type="button" key={target.key} title={`새 ${target.label} 채팅`} onClick={() => void createChat(target.provider, target.accountId)}>{target.label}</button>)}
+        </ActionMenu>}
+        {!!(chats as Json[]).length && <button type="button" className="chat-select-toggle" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}
+      </div>
       {selectingChats && <div className="chat-bulk-actions">
         <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : "전체 선택"}</button></div>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? "처리 중…" : "선택 백업 후 삭제"}</button>
       </div>}
+      {!!otherPendingApprovals.length && <section className="approval-list"><h3>권한 요청</h3>{otherPendingApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</section>}
       {renderActiveChatsGroup()}
       {!project && <p className="muted">프로젝트를 먼저 선택하세요.</p>}
       {chatGroups.map((group) => <div className="chat-group" key={group.key}>
@@ -1205,13 +1256,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           {group.chats.map((chat: Json) => renderChatItem(chat))}
         </>}
       </div>)}
-      {selectedChat && !selectingChats && <div className="session-actions"><button onClick={() => void handleBackup()}>세션 백업</button><button className="danger" onClick={() => void handleDeleteOnly()}>삭제</button><button className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button></div>}
       {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
-      {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
       {showBackups && !!sessionBackups?.length && <div className="backup-list"><h4>백업</h4>{sessionBackups.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}</div>}
     </aside>
     {continuing && selectedChat && continueChat && <ContinueChatDialog targets={continueTargets} onClose={() => setContinuing(false)} onContinue={(target, instruction) => continueChat(selectedChat.id, { provider: target.provider, accountId: target.accountId, instruction })} />}
-    <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}>☰</button><button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
+    <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={22} aria-hidden="true" /></button><button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
       {editingTitle
         ? <form className="title-edit" onSubmit={(event) => { event.preventDefault(); void submitRename(); }}>
             <input autoFocus aria-label="채팅 이름" value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditingTitle(false); }} />
@@ -1219,7 +1268,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             <button type="button" onClick={() => setEditingTitle(false)}>취소</button>
           </form>
         : <h2><span className="title-text">{selectedChat?.title || "에이전트 채팅"}</span>{selectedChat && !structuredChat && selectedProvider.supportsSessionRename && <button type="button" className="title-edit-button" aria-label="채팅 이름 변경" title="이름 변경 (CLI /rename)" onClick={() => { setRenameValue(selectedChat.title || ""); setEditingTitle(true); }}>✎</button>}</h2>}
-      <div className="workspace-meta"><span>{selectedChat ? `${selectedProvider.label}${accountLabel(selectedChat) ? ` · ${accountLabel(selectedChat)}` : ""} · ${selectedActivity?.label ?? selectedChat.status}` : ""}</span>
+      <div className="workspace-meta">{selectedChat && <button type="button" className={`workspace-status activity-text ${selectedActivity?.className ?? ""}`} aria-label={`상세 정보 열기 · ${selectedActivity?.label ?? selectedChat.status}`} aria-expanded={detailVisible} onClick={openDetail}>{selectedActivity?.label ?? selectedChat.status}</button>}
       {structuredChat && (selectedChat.transport_cohort === "app-server-only"
         ? <span className="transport-badge" title="이 컴퓨터는 tmux 없이 Codex app-server로 채팅합니다(Windows 노드).">app-server</span>
         : <span className="transport-badge" title={`limited cohort: ${selectedChat.transport_cohort || "미상"}`}>app-server 후보</span>)}
@@ -1228,58 +1277,19 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           {accountList.filter((account: Json) => account.provider === selectedChat.provider).map((account: Json) => <option key={account.id} value={account.id}>{account.label}</option>)}
         </select>}
       {selectedChat && project && !project.projectless && <GitBranchControl projectId={project.id} chat={selectedChat} canManage={user?.role === "admin"} variant="inline" onChanged={refreshChats} />}</div></div>{selectedChat && user?.role === "admin" && <div className="workspace-head-actions">
+        {!phone && modeTabs}
+        {["stopped", "error"].includes(selectedChat.status) && <button type="button" className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? "세션 시작" : "터미널 시작"}</button>}
         <button type="button" className="icon-button subagent-header-button" aria-label="서브 에이전트 관리" title="서브 에이전트 · 스웜 관리" aria-expanded={subagentOpen} onClick={() => setSubagentOpen(true)}>
-          <Bot size={17} aria-hidden="true" />
+          <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}
         </button>
-        {["stopped", "error"].includes(selectedChat.status)
-          ? <button className="primary" onClick={() => startChat(selectedChat.id)}>{structuredChat ? "세션 시작" : "터미널 시작"}</button>
-          : <button className="danger" onClick={() => stop(selectedChat.id)}>{structuredChat ? "세션 종료" : "터미널 종료"}</button>}
+        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible} onClick={toggleDetail}><PanelRight size={19} aria-hidden="true" /></button>}
+        <ActionMenu className="chat-actions-menu" label="채팅 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
+          {phone && modeTabs}
+          {chatActions}
+        </ActionMenu>
       </div>}</div>
-      {/* 기본은 display: contents라 배치에 영향이 없고, 짧은 데스크톱 화면에서만 탭과 모델 요약을 한 줄로 합쳐 대화 영역을 넓힌다(#237). */}
-      <div className="chat-toolbar">
-      {user?.role === "admin" && <nav className="chat-view-tabs" aria-label="채팅 화면 모드">
-        <button type="button" aria-pressed={!terminalMode} disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>채팅 모드</button>
-        <button type="button" aria-pressed={terminalMode} disabled={viewModeSaving || structuredChat} title={structuredChat ? "app-server 후보 채팅은 PTY 터미널을 만들지 않습니다." : undefined} onClick={() => void selectViewMode("terminal")}>터미널 모드</button>
-        {terminalMode && selectedChat && <button type="button" aria-label="현재 터미널 스냅샷 저장" title={terminalSnapshotFilename ? `서버 저장 및 다운로드 완료: ${terminalSnapshotFilename}` : "현재 터미널 화면과 상태 판정을 서버에 저장하고 JSON으로 내려받습니다"} disabled={terminalSnapshotSaving} onClick={() => void saveTerminalSnapshot()}>{terminalSnapshotSaving ? "저장 중…" : terminalSnapshotFilename ? "저장됨 ✓" : "스냅샷"}</button>}
-      </nav>}
-      {selectedChat && <div className="model-bar-summary">
-        <b>{selectedChat.model || "감지 중…"}</b>
-        {selectedActivity && <b className={`activity-text ${selectedActivity.className}`}>{selectedActivity.label}</b>}
-        {summaryUsageWindow && typeof summaryUsageWindow.usedPercent === "number" && <span className="summary-usage" title={summaryUsageTitle}>
-          {summaryUsageSelection?.isWeeklyFallback ? "주간 " : ""}{summaryUsageWindow.usedPercent}%{summaryUsageResetIn ? ` · ${summaryUsageResetIn}` : ""}
-        </span>}
-        <button type="button" aria-expanded={modelBarExpanded} onClick={() => setModelBarExpanded((value) => !value)}>{modelBarExpanded ? "접기 ▴" : "자세히 ▾"}</button>
-      </div>}
-      </div>
-      {selectedChat && <div className={`model-bar${modelBarExpanded ? " expanded" : ""}`}>
-        <span>모델 <b>{selectedChat.model || "감지 중…"}</b></span>
-        {selectedActivity && <span>상태 <b className={`activity-text ${selectedActivity.className}`}>{selectedActivity.label}</b></span>}
-        {primaryUsageWindow && <span>{primaryUsageLabel} 사용량 <b>{primaryUsageWindow.usedPercent}%</b>{primaryUsageWindow.resetAt && ` · 초기화 ${formatUsageResetAt(primaryUsageWindow.resetAt)}`}</span>}
-        <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
-        {!!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
-          {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? " (현재)" : ""}</option>)}
-        </select>}
-        {!!modelOptions?.efforts?.length && <select aria-label="추론 강도 선택" value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
-          {modelOptions.efforts.map((item: Json) => <option key={item.id} value={item.id}>{item.label}{item.id === currentEffortOption?.id ? " (현재)" : ""}</option>)}
-        </select>}
-        <button type="button" disabled={modelLoading || modelApplying || !selectedModelIndex} onClick={() => void applyModelSelection()}>{modelApplying ? "적용 중…" : modelLoading ? "모델 확인 중…" : "모델 적용"}</button>
-        <button type="button" disabled={modelRefreshing} title="공급자의 direct 카탈로그를 다시 읽고 실패 시에만 TUI로 확인합니다" onClick={() => void refreshModelOptions()}>{modelRefreshing ? "새로고침 중…" : "모델 목록 새로고침"}</button>
-        {selectedProvider.supportsPermissionMode && selectedChat.permission_mode && <span>권한 모드 <b>{selectedChat.permission_mode}</b></span>}
-        {!structuredChat && selectedProvider.supportsPermissionMode && selectedChat.status === "running" && <button type="button" disabled={cyclingMode} title="기본(권한 요청)·auto-accept edits·plan mode 순으로 전환합니다" onClick={() => {
-          setCyclingMode(true);
-          void cycleMode(selectedChat.id).catch((error: any) => window.alert(error?.message || "모드 전환에 실패했습니다.")).finally(() => setCyclingMode(false));
-        }}>{cyclingMode ? "전환 중…" : "모드 전환"}</button>}
-        {user?.role === "admin" && forkChat && selectedProvider.supportsFork && selectedChat.provider_session_id && <button type="button" disabled={busy || branching} title="현재 대화 시점을 공급자 네이티브 세션으로 분기해 새 채팅을 엽니다" onClick={() => {
-          setBranching(true);
-          void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || "대화 분기에 실패했습니다.")).finally(() => setBranching(false));
-        }}>{branching ? "분기 중…" : "대화 분기"}</button>}
-        {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title="지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다" onClick={() => setContinuing(true)}>다른 계정·공급자로 이어하기</button>}
-        {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? "Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다" : "Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다"} onClick={() => {
-          setRewinding(true);
-          void rewindChat(selectedChat.id, { mode: "tui" }).catch((error: any) => window.alert(error?.message || "되감기 피커를 열지 못했습니다.")).finally(() => setRewinding(false));
-        }}>{rewinding ? "여는 중…" : "되감기(터미널)"}</button>}
-      </div>}
+      {sessionActionStatus && !menuOpen && <div className="session-action-status" role="status">{sessionActionStatus}</div>}
       {selectedChat?.worktree_path && selectedChat.workspace_validation_status && <div className={`workspace-validation ${selectedChat.workspace_validation_status === "valid" ? "valid" : "needs-review"}`} role="status">
         <strong>Worktree profile·지침 {selectedChat.workspace_validation_status === "valid" ? "검증됨" : "검토 필요"}</strong>
         <span>{selectedChat.workspace_validation_status === "valid" ? "고정 profile과 로컬 지침이 생성 시점에 일치했습니다." : "profile 미고정 또는 지침 누락·변경이 있습니다. 터미널 실행 전 확인하세요."}</span>
@@ -1301,7 +1311,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           {loadingMore && <div className="load-more-indicator">이전 메시지 불러오는 중…</div>}
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
-              <MessageCard
+              {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
+                row={visibleMessages[virtualRow.index] as ToolStepRow}
+                open={!!openStepRows[visibleMessages[virtualRow.index].id]}
+                onToggle={() => { const id = visibleMessages[virtualRow.index].id; setOpenStepRows((current) => ({ ...current, [id]: !current[id] })); }}
+              /> : <MessageCard
                 message={visibleMessages[virtualRow.index]}
                 showDetails={showToolDetails}
                 isActiveTurn={visibleMessages[virtualRow.index].id === activeTurnUserMessageId}
@@ -1326,7 +1340,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                       .finally(() => setRewinding(false));
                   }
                   : undefined}
-              />
+              />}
             </div>)}
           </div>
         </div>
@@ -1402,7 +1416,15 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             })}
           </div>
         </section>}
-        {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span>작업중…</div>}
+        {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>작업중…</span>{!testOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
+                  setInterrupting(true);
+                  // 터미널에서도 취소된 질문이 입력창으로 복구되는 것과 동일하게, 웹 입력창이 비어 있을 때만
+                  // 방금 보낸 질문을 되돌려준다(이미 다른 입력이 있으면 덮어쓰지 않는다). 터미널 쪽에는
+                  // ESC 외에 아무것도 더 보내지 않으므로 실제 PTY에는 사용자가 직접 입력한 것만 들어간다.
+                  const lastSent = lastSentByChatId[selectedChat.id];
+                  if (lastSent && !text.trim()) setText(lastSent);
+                  void interrupt(selectedChat.id).catch(() => setInterrupting(false));
+                }}><Square size={13} aria-hidden="true" />{interrupting ? "중지 중…" : "중지"}</button>}</div>}
         {backgroundSummary && <div className="busy-indicator background" role="status"><span className="busy-dots"><i /><i /><i /></span>답변은 끝났고 뒤에서 작업중 · {backgroundSummary}</div>}
         {/* app-server 채팅은 터미널이 없어 연결·응답 실패 사유를 여기서만 볼 수 있다(#143). */}
         {selectedChat && structuredChat && selectedChat.last_error && <div className="error compact structured-chat-error" role="alert">{selectedChat.last_error}</div>}
@@ -1432,7 +1454,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           </div>)}</div>}
           <div className="composer-row">
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => { void uploadAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-            <button type="button" className="attach-button" aria-label="파일 첨부" onClick={() => fileInput.current?.click()}>📎</button>
             <div className="composer-input-wrap">
               {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
                 {filteredCommands.length ? filteredCommands.map((item: Json, index: number) => <button key={item.id} ref={index === commandIndex ? activeCommandRowRef : undefined} type="button" role="option" aria-selected={index === commandIndex} className={index === commandIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); insertSlashCommand(item); }}>
@@ -1480,22 +1501,23 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
               />
             </div>
             <div className="composer-actions">
-              {busy && <button type="button" className="danger" disabled={interrupting} onClick={() => {
-                  setInterrupting(true);
-                  // 터미널에서도 취소된 질문이 입력창으로 복구되는 것과 동일하게, 웹 입력창이 비어 있을 때만
-                  // 방금 보낸 질문을 되돌려준다(이미 다른 입력이 있으면 덮어쓰지 않는다). 터미널 쪽에는
-                  // ESC 외에 아무것도 더 보내지 않으므로 실제 PTY에는 사용자가 직접 입력한 것만 들어간다.
-                  const lastSent = lastSentByChatId[selectedChat.id];
-                  if (lastSent && !text.trim()) setText(lastSent);
-                  void interrupt(selectedChat.id).catch(() => setInterrupting(false));
-                }}>{interrupting ? "중지 중…" : "중지"}</button>}
-              <button className="primary" disabled={!text.trim()}>전송</button>
+              <button type="button" className="attach-button" aria-label="파일 첨부" onClick={() => fileInput.current?.click()}><Paperclip size={20} aria-hidden="true" /></button>
+              <button type="button" className="model-chip" title="모델·추론 강도 바꾸기" onClick={openModelSettings}>{selectedChat.model || "모델 확인 중"}{currentEffortOption ? ` · ${currentEffortOption.label}` : ""}</button>
+              {summaryUsageWindow && typeof summaryUsageWindow.usedPercent === "number" && <span className="summary-usage" title={summaryUsageTitle}>{summaryUsageSelection?.isWeeklyFallback ? "주간 " : ""}한도 {summaryUsageWindow.usedPercent}%{summaryUsageResetIn && <span className="summary-reset"> · {summaryUsageResetIn}</span>}</span>}
+              <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim()}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>
         </form>}
       </div>}
     </div>
-    {!!pendingApprovals.length && <aside className="approval-list"><h3>권한 요청</h3>{pendingApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</aside>}
+    {detailVisible && selectedChat && project && <ChatDetailPanel
+      project={project} chat={selectedChat} activity={selectedActivity} accountName={accountLabel(selectedChat)} providerLabel={selectedProvider.label}
+      effortLabel={currentEffortOption?.label} busy={busy} usageWindows={selectedUsageWindows} usageWindowLabels={selectedProvider.usageWindowLabels}
+      delegations={subagentDelegations} nativeWorking={nativeWorkingByChatId[selectedChat.id] ?? 0} docked={detailDocked} onClose={closeDetail}
+      onOpenChat={(chatId) => { setDetailOpen(false); void onOpenChat(chatId); }}
+      onOpenSubagents={user?.role === "admin" ? () => { setDetailOpen(false); setSubagentOpen(true); } : undefined}
+      onOpenProjectFile={onOpenProjectFile} onOpenGit={onOpenGit} controls={testOnly ? null : detailControls}
+    />}
     </section>
     {menuOpen && <><button className="mobile-menu-backdrop" aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label="모바일 메뉴">
       <div className="mobile-menu-head"><strong>{activeNodeId ? `${activeComputerName || "원격 컴퓨터"} · WAM` : "web-agent-manager"}</strong><button aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)}>×</button></div>
@@ -1524,7 +1546,6 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       <div className="mobile-new-chat">
         {createTargets.map((target, index: number) => <button key={target.key} title={`새 ${target.label} 채팅`} className={index === 0 ? "primary" : ""} onClick={() => { void createChat(target.provider, target.accountId); setMenuOpen(false); }}>새 {target.shortLabel} 채팅</button>)}
       </div>
-      {selectedChat && !selectingChats && <div className="session-actions"><button onClick={() => void handleBackup()}>세션 백업</button><button className="danger" onClick={() => void handleDeleteOnly()}>삭제</button><button className="danger" onClick={() => void handleDelete()}>백업 후 삭제</button></div>}
       {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
       {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
       <div className="mobile-chat-list-head"><h4>채팅 목록</h4>{!!(chats as Json[]).length && <button type="button" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}</div>

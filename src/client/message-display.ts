@@ -221,3 +221,69 @@ export function splitMessageContent(message: DisplayMessage): MessageDisplay {
   const detailLabel = /(?:diff|patch|변경|Begin Patch)/i.test(detailText) ? "변경사항 보기" : "도구 실행 내용 보기";
   return { primary: primary.trim(), details, detailLabel };
 }
+
+const TOOL_CALL = /(?:^|\n)\[도구: ([^\]]+)\]\n?/g;
+const EDIT_TOOL = /^(?:edit|multiedit|write|notebookedit|apply_patch|write_file|replace|search_replace)$/i;
+const COMMAND_TOOL = /^(?:bash|shell|local_shell|exec_command|run_command|run_shell_command|run_terminal_cmd)$/i;
+
+// 도구 호출이 다룬 파일·명령·설명 중 알아보기 쉬운 값을 고른다.
+function toolTarget(detail: string): string {
+  const value = detail.match(/"(?:description|file_path|path|command|cmd|pattern|query)":\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? "";
+  return value.replace(/\\n/g, " ").replace(/\\(.)/g, "$1").trim();
+}
+
+// 펼친 목록에서 도구 실행 하나를 나타낼 제목.
+export function toolStepTitle(detail: string): string {
+  const name = /^\s*\[도구: ([^\]]+)\]/.exec(detail)?.[1];
+  if (!name) return /^\s*\[도구 결과\]/.test(detail) ? "결과" : /(?:diff --git|Begin Patch|```(?:diff|patch))/.test(detail) ? "변경 내용" : "실행 결과";
+  const target = toolTarget(detail);
+  return target ? `${name} · ${target.slice(0, 120)}` : name;
+}
+
+// 도구 실행 기록을 고친 파일 수와 실행한 명령 수로 줄인다. 도구 실행이 없으면 빈 문자열이다.
+export function summarizeToolSteps(details: string[]): string {
+  const files = new Set<string>();
+  let commands = 0;
+  let others = 0;
+  for (const detail of details) {
+    const calls = [...detail.matchAll(TOOL_CALL)];
+    calls.forEach((call, index) => {
+      const body = detail.slice(call.index, calls[index + 1]?.index);
+      if (EDIT_TOOL.test(call[1])) files.add(body.match(/"(?:file_path|notebook_path|path)":\s*"([^"]+)"/)?.[1] ?? `${files.size}`);
+      else if (COMMAND_TOOL.test(call[1])) commands += 1;
+      else others += 1;
+    });
+  }
+  const parts = [files.size && `파일 ${files.size}개 수정`, commands && `명령 ${commands}개 실행`, others && `도구 ${others}번 사용`].filter(Boolean);
+  return parts.join(", ");
+}
+
+export interface ToolStepRow { id: string; kind: "tool_steps"; summary: string; details: string[] }
+
+// 도구 상세를 끈 화면에서 숨는 도구 실행을 앞 메시지 뒤의 한 줄로 모은다. 불러온 구간의 맨 앞은
+// 앞부분이 잘려 있을 수 있고, 이전 메시지를 불러오면 줄이 바뀌어 스크롤 위치가 흔들리므로 만들지 않는다.
+export function withToolStepRows(messages: Array<Record<string, any>>): Array<Record<string, any>> {
+  const rows: Array<Record<string, any>> = [];
+  let anchor: string | null = null;
+  let details: string[] = [];
+  let results = 0;
+  const flush = (): void => {
+    const summary = summarizeToolSteps(details) || (results ? `도구 ${results}번 사용` : "");
+    if (anchor && summary) rows.push({ id: `steps:${anchor}`, kind: "tool_steps", summary, details } satisfies ToolStepRow);
+    details = [];
+    results = 0;
+  };
+  for (const message of messages) {
+    const display = splitMessageContent(message);
+    if (display.primary) {
+      flush();
+      rows.push(message);
+      anchor = String(message.id);
+    }
+    if (message.role === "system") continue;
+    details.push(...display.details);
+    if (message.role === "tool") results += display.details.length;
+  }
+  flush();
+  return rows;
+}

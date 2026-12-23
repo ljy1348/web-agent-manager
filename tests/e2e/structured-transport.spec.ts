@@ -76,7 +76,9 @@ test("app-server 후보 채팅은 느린 ACK 중에도 즉시 반응하고 TUI �
   await expect(page.locator(".conversation")).toBeVisible();
   await expect(page.locator(".terminal-panel")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "터미널 모드", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "채팅 메뉴" }).click();
   await expect(page.getByRole("button", { name: "세션 종료", exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "채팅 이름 변경" })).toHaveCount(0);
   await expect(page.getByLabel("이 채팅의 인증 계정")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "모델 적용", exact: true })).toBeVisible();

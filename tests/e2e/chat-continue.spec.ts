@@ -36,7 +36,7 @@ for (const [name, viewport] of Object.entries({ mobile: { width: 360, height: 70
     });
     await page.goto("/?tab=chat");
     await expect(page.getByText("결제 화면 오류 고쳐줘")).toBeVisible();
-    await page.getByText("자세히", { exact: false }).first().click();
+    await page.getByRole("button", { name: "채팅 메뉴" }).click();
     await page.getByRole("button", { name: "다른 계정·공급자로 이어하기" }).click();
     const dialog = page.getByRole("dialog", { name: "채팅 이어하기" });
     // 지금 쓰는 계정이 아닌 계정이 먼저 골라져 있다.

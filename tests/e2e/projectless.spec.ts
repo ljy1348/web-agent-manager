@@ -36,7 +36,9 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await page.screenshot({ path: `artifacts/ui-260-projectless-${name}.png` });
     let message = "";
     page.once("dialog", (dialog) => { message = dialog.message(); void dialog.dismiss(); });
-    await page.locator(".session-actions:visible").getByRole("button", { name: "삭제", exact: true }).click();
+    if (name === "mobile") await page.getByRole("button", { name: "메뉴 닫기" }).last().click();
+    await page.getByRole("button", { name: "채팅 메뉴" }).click();
+    await page.locator(".action-menu-panel").getByRole("button", { name: "삭제", exact: true }).click();
     expect(message).toContain("작업 폴더와 파일은 그대로 남습니다");
     expect(message).not.toContain("함께 정리");
   });
@@ -73,7 +75,8 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(select.locator("option").last()).toHaveText("프로젝트 없음");
     await select.selectOption({ label: "프로젝트 없음" });
     await openMenu();
-    await page.locator("button:visible").filter({ hasText: name === "mobile" ? "새 Claude 채팅" : "+ Claude" }).first().click();
+    if (name === "desktop") await page.getByRole("button", { name: "새 채팅", exact: true }).click();
+    await page.locator("button:visible").filter({ hasText: name === "mobile" ? "새 Claude 채팅" : "Claude" }).first().click();
     await expect.poll(() => created).toEqual([{ projectId: 9, provider: "claude", accountId: null }]);
     await expect(page.getByText("새 Claude 채팅").first()).toBeAttached();
     await openMenu();

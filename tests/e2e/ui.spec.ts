@@ -428,7 +428,6 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "운영 요약" })).toHaveCount(0);
   await page.getByRole("button", { name: "채팅", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "채팅", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "채팅 모드" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".terminal-panel-full")).toHaveCount(0);
   await expect(page.getByText("프로젝트와 새 채팅은 햄버거 메뉴에서 관리할 수 있습니다.", { exact: false })).toBeVisible();
@@ -511,10 +510,11 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.keyboard.type("pwd");
   await expect.poll(() => terminalInputs.join("")).toContain("pwd");
   const snapshotDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "채팅 메뉴" }).click();
   await page.getByRole("button", { name: "현재 터미널 스냅샷 저장" }).click();
   expect((await snapshotDownload).suggestedFilename()).toBe(terminalSnapshotFilename);
   expect(terminalSnapshotRequests).toEqual(["/api/chats/1/terminal-snapshots"]);
-  await expect(page.getByRole("button", { name: "현재 터미널 스냅샷 저장" })).toContainText("저장됨");
+  await expect(page.locator(".workspace .session-action-status")).toContainText("저장했습니다");
   await expect(page.locator(".conversation")).toHaveCount(0);
   await expect(page.locator(".terminal-panel-full")).toHaveCSS("flex-grow", "1");
   expect(chatViewModeRequests).toEqual(["terminal"]);
@@ -573,18 +573,13 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.setViewportSize({ width: 1440, height: 1000 });
   const desktopMessages = await messagesHeight();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(page.locator(".model-bar-summary")).toBeVisible();
-  await expect(page.locator(".model-bar")).toBeHidden();
-  // 접어도 사용량과 초기화 시각은 남아야 한다(펼쳐야만 보이면 평소 확인하던 값이 사라진다).
-  await expect(page.locator(".model-bar-summary")).toContainText("사용량 12% · 초기화 09월 23일 13:40");
-  expect(await messagesHeight()).toBeGreaterThan(desktopMessages);
+  // 모델·사용량은 입력창 아래에 늘 보이고, 초기화 시각은 상세 정보 칸에 있다(#130).
+  await expect(page.locator(".composer .summary-usage")).toContainText("한도 12%");
+  await expect(page.locator(".chat-detail")).toContainText("09월 23일 13:40 초기화");
+  expect(Math.abs(await messagesHeight() - desktopMessages)).toBeLessThanOrEqual(100);
   expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
   await page.screenshot({ path: "artifacts/ui-chat-laptop.png", fullPage: true });
-  // 접어둔 model-bar는 요약 줄의 '자세히'로 그대로 펼쳐 모델·권한 설정을 쓸 수 있어야 한다.
-  await page.getByRole("button", { name: "자세히 ▾" }).click();
-  await expect(page.locator(".model-bar")).toBeVisible();
   await expect(page.getByLabel("도구·diff 상세 보기")).toBeVisible();
-  await page.getByRole("button", { name: "접기 ▴" }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -621,20 +616,14 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await mobileTabbar.getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.locator(".composer textarea")).toHaveValue("탭을 왕복해도 남아야 하는 채팅 초안");
   await composerTextarea.fill("");
-  // 모델·사용량·모델 전환 컨트롤을 담은 상태바가 좁은 화면에서 컨트롤 개수 때문에 4줄까지 밀려
-  // 채팅 내용이 나오기도 전에 화면 대부분을 차지했다(실기기 스크린샷으로 확인) — 모바일에서는 한 줄
-  // 요약만 보이고, 눌러야 기존 전체 컨트롤이 펼쳐져야 한다.
-  await expect(page.locator(".model-bar-summary")).toBeVisible();
-  await expect(page.locator(".model-bar")).toBeHidden();
-  const summaryHeight = await page.locator(".model-bar-summary").evaluate((element) => element.getBoundingClientRect().height);
-  expect(summaryHeight).toBeLessThan(50);
-  // 390px에서는 초기화 시각까지 넣으면 한 줄을 넘겨 모델명이 과하게 잘리므로 퍼센트만 남긴다.
-  await expect(page.locator(".model-bar-summary")).toContainText("사용량 12%");
-  await expect(page.locator(".model-bar-summary .summary-reset")).toBeHidden();
-  await page.locator(".model-bar-summary button").click();
+  // 휴대폰에서는 모델 설정이 대화 자리를 차지하지 않고, 입력창의 모델 이름을 눌러야 열린다(#130).
+  await expect(page.locator(".model-bar")).toHaveCount(0);
+  await expect(page.locator(".composer .summary-usage")).toContainText("한도 12%");
+  await expect(page.locator(".composer .summary-reset")).toBeHidden();
+  await page.locator(".model-chip").click();
   await expect(page.locator(".model-bar")).toBeVisible();
-  await page.locator(".model-bar-summary button").click();
-  await expect(page.locator(".model-bar")).toBeHidden();
+  await page.getByRole("dialog", { name: "상세 정보" }).getByRole("button", { name: "닫기" }).click();
+  await expect(page.locator(".model-bar")).toHaveCount(0);
   await page.getByRole("button", { name: "메뉴 열기" }).click();
   await expect(page.getByLabel("모바일 메뉴")).toBeVisible();
   await expect(page.locator(".mobile-menu-head strong")).toHaveText("web-agent-manager");
@@ -650,6 +639,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await mobileMenu.getByRole("button", { name: "취소", exact: true }).click();
   await page.screenshot({ path: "artifacts/ui-mobile-menu.png", fullPage: true });
   await page.locator(".mobile-menu-head").getByRole("button", { name: "메뉴 닫기" }).click();
+  await page.getByRole("button", { name: "채팅 메뉴" }).click();
   await page.getByRole("button", { name: "터미널 모드" }).click();
   await expect(page.locator(".mobile-chat-menu")).toHaveCount(0);
   await expect(page.getByLabel("채팅 터미널")).toBeVisible();
@@ -1116,8 +1106,8 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
   approvalPending = true;
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
-  await expect(page.locator(".approval-list")).toBeVisible();
-  await expect(page.locator(".chat-layout")).toHaveClass(/has-approvals/);
+  // 맡긴 작업의 요청은 부모 대화 안에만 보이고 목록에 겹쳐 나오지 않는다.
+  await expect(page.locator(".approval-list")).toHaveCount(0);
   const delegatedApproval = page.locator(".delegated-approvals");
   await expect(delegatedApproval).toContainText("서브 에이전트 권한 요청");
   await expect(delegatedApproval).toContainText("검증 에이전트");
@@ -2376,7 +2366,8 @@ test("Codex 훅 승인 카드는 세션 허용 없이 1회 허용·거부만 보
   await page.goto("/?chat=5");
   const list = page.locator(".approval-list");
   await expect(list).toBeVisible();
-  const codexCard = list.locator(".approval-card, article, li, div").filter({ hasText: "touch /tmp/wam-perm-test.txt" }).last();
+  // 지금 보는 채팅의 요청은 대화 안에, 다른 채팅의 요청은 목록에 보인다.
+  const codexCard = page.locator(".inline-approvals").locator(".approval-card, article, li, div").filter({ hasText: "touch /tmp/wam-perm-test.txt" }).last();
   const claudeCard = list.locator(".approval-card, article, li, div").filter({ hasText: "npm test" }).last();
   await expect(codexCard.getByRole("button", { name: "1회 허용" })).toBeVisible();
   await expect(codexCard.getByRole("button", { name: "거부" })).toBeVisible();
@@ -2420,20 +2411,19 @@ test("채팅 목록 맨 위에서 프로젝트와 상관없이 실행 중인 채
 
   await page.goto("/?chat=11");
   const group = page.locator(".chat-list .active-chats-group");
-  const head = group.getByRole("button", { name: /실행 중/ });
-  await expect(head).toContainText("2");
-  // 프로젝트 이름은 소제목으로 묶고, 행은 한 줄로 제목과 상태만 보여준다.
-  const betaItem = group.locator(".active-chats-project", { hasText: "베타 프로젝트" }).getByRole("button", { name: /베타 배포/ });
+  // 급한 순서로 묶고, 행마다 프로젝트 이름과 상태를 보여준다(#130).
+  const attention = group.getByRole("button", { name: /^.?\s*답변 필요\s*1$/ });
+  const betaItem = group.locator(".active-chats-section", { hasText: "답변 필요" }).getByRole("button", { name: /베타 배포/ });
   // 승인 요청은 현재 프로젝트가 아니어도 전역 승인 목록으로 표시한다.
-  await expect(betaItem).toContainText("권한 요청");
-  await expect(group.locator(".active-chats-project", { hasText: "알파 프로젝트" }).getByRole("button", { name: /알파 작업.*작업중/ })).toBeVisible();
+  await expect(betaItem).toContainText("베타 프로젝트 · 권한 요청");
+  await expect(group.locator(".active-chats-section", { hasText: "작업 중" }).getByRole("button", { name: /알파 작업.*작업중/ })).toBeVisible();
   fs.mkdirSync("artifacts", { recursive: true });
   await page.locator(".chat-list").screenshot({ path: "artifacts/ui-active-chats-desktop.png" });
   // 접어도 확인이 필요한 채팅 수는 헤더에 남는다.
-  await head.click();
-  await expect(head).toContainText("확인 1");
+  await attention.click();
+  await expect(attention).toContainText("1");
   await expect(betaItem).toHaveCount(0);
-  await head.click();
+  await attention.click();
 
   await betaItem.click();
   await expect(page).toHaveURL(/chat=22/);
@@ -2443,7 +2433,7 @@ test("채팅 목록 맨 위에서 프로젝트와 상관없이 실행 중인 채
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "메뉴 열기" }).click();
   const mobileGroup = page.locator(".mobile-chat-menu .active-chats-group");
-  await expect(mobileGroup.locator(".active-chats-project", { hasText: "알파 프로젝트" }).getByRole("button", { name: /알파 작업/ })).toBeVisible();
+  await expect(mobileGroup.locator(".active-chats-section", { hasText: "작업 중" }).getByRole("button", { name: /알파 작업/ })).toBeVisible();
   await page.locator(".mobile-chat-menu").screenshot({ path: "artifacts/ui-active-chats-mobile.png" });
 });
 
@@ -2623,7 +2613,9 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
   await page.goto("/?chat=5");
   await expect(page.locator(".chat-list .chat-item .provider.antigravity")).toHaveText("AGY");
   await expect(page.locator(".chat-list .chat-item .provider.antigravity")).toHaveAttribute("title", "Antigravity");
-  await expect(page.locator(".chat-list .list-title").getByRole("button", { name: "+ AGY" })).toHaveAttribute("title", "새 Antigravity 채팅");
+  await page.getByRole("button", { name: "새 채팅", exact: true }).click();
+  await expect(page.locator(".new-chat-menu").getByRole("button", { name: "Antigravity" })).toHaveAttribute("title", "새 Antigravity 채팅");
+  await page.keyboard.press("Escape");
   await expect(page.locator(".git-branch-trigger")).toBeVisible();
   const desktopBranch = await page.evaluate(() => {
     const trigger = document.querySelector(".git-branch-trigger")!;
