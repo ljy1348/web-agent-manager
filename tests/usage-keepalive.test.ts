@@ -7,7 +7,7 @@ import type { AppConfig } from "../src/server/core/config";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, CODEX_USAGE_KEEPALIVE_MAX_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_MIN_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_RETRY_MIN_RESPONSE_CHARS, CODEX_USAGE_KEEPALIVE_RETRY_PROMPT, USAGE_KEEPALIVE_PROMPT, usageKeepaliveHasRemainingAttempts, usageKeepaliveMinimumResponseChars, usageKeepalivePrompt } from "../src/shared/usage-keepalive";
 import { openDatabase } from "../src/server/core/database";
-import { antigravityKeepaliveExecArgs, codexKeepaliveExecArgs, detectUsageKeepaliveTrigger, evaluateCodexKeepaliveConfirmation, parseCodexKeepaliveExecOutput, pinnedCodexKeepaliveTrigger, UsageMonitor } from "../src/server/services/usage-monitor";
+import { antigravityKeepaliveExecArgs, codexKeepaliveExecArgs, detectUsageKeepaliveTrigger, evaluateCodexKeepaliveConfirmation, keepaliveScreenTail, parseCodexKeepaliveExecOutput, pinnedCodexKeepaliveTrigger, UsageMonitor } from "../src/server/services/usage-monitor";
 
 const temporaryDirectories: string[] = [];
 
@@ -351,6 +351,59 @@ describe("사용량 창 최소 턴 전송", () => {
     expect(freshTerminal.kill).toHaveBeenCalledTimes(1);
     database.close();
   });
+
+  // 입력창이 뜨지 않는 화면을 흉내 내는 PTY. ready가 참이면 정상 입력창과 응답을 보여준다.
+  function fakeTerminal(ready: boolean, firstScreen: string) {
+    let receive: ((data: string) => void) | undefined;
+    return {
+      write: vi.fn((value: string) => { if (ready && value === "\r") receive?.("1\r\n$"); }),
+      onData: vi.fn((callback: (data: string) => void) => { receive = callback; callback(firstScreen); }),
+      onExit: vi.fn(),
+      kill: vi.fn(),
+    };
+  }
+
+  it("입력창이 뜨지 않으면 화면을 남기고 새 터미널로 한 번 더 시도한다", async () => {
+    vi.useFakeTimers();
+    const { database, monitor, state } = buildMonitor();
+    (state.adapter as any).isReady = (text: string) => text.includes("$");
+    const blocked = fakeTerminal(false, "Choose an option\r\n1. Yes");
+    const healthy = fakeTerminal(true, "$");
+    const spawn = vi.fn().mockReturnValueOnce(blocked).mockReturnValueOnce(healthy);
+    (monitor as any).spawnProviderTerminal = spawn;
+    const sending = (monitor as any).sendUsageKeepalivePrompt(state);
+    await vi.advanceTimersByTimeAsync(35_000);
+    await sending;
+
+    expect(spawn).toHaveBeenCalledTimes(2);
+    expect(blocked.write).not.toHaveBeenCalled();
+    expect(blocked.kill).toHaveBeenCalledTimes(1);
+    expect(healthy.write.mock.calls.map((call) => call[0])).toEqual([USAGE_KEEPALIVE_PROMPT, "\r"]);
+    expect(healthy.kill).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  it("두 번 다 뜨지 않으면 아무것도 입력하지 않고 실패로 끝낸다", async () => {
+    vi.useFakeTimers();
+    const { database, monitor, state } = buildMonitor();
+    (state.adapter as any).isReady = () => false;
+    const terminals = [fakeTerminal(false, "a"), fakeTerminal(false, "b")];
+    const spawn = vi.fn(() => terminals[spawn.mock.calls.length - 1]);
+    (monitor as any).spawnProviderTerminal = spawn;
+    const failed = expect((monitor as any).sendUsageKeepalivePrompt(state)).rejects.toThrow("준비되지 않았습니다");
+    await vi.advanceTimersByTimeAsync(95_000);
+    await failed;
+    expect(spawn).toHaveBeenCalledTimes(2);
+    for (const terminal of terminals) { expect(terminal.write).not.toHaveBeenCalled(); expect(terminal.kill).toHaveBeenCalledTimes(1); }
+    database.close();
+  });
+
+  it("로그에 남기는 화면은 끝부분만 쓰고 개인정보를 가린다", () => {
+    const tail = keepaliveScreenTail([...Array.from({ length: 20 }, (_, index) => `줄 ${index}`), "", "Logged in as someone@example.com", "https://claude.ai/login?code=abc123", "/home/sample/project", "key sk-ant-0123456789abcdefghijklmnop"].join("\n"));
+    expect(tail).toHaveLength(12);
+    expect(tail.slice(-4)).toEqual(["Logged in as <이메일>", "https://claude.ai/login?<생략>", "/home/<계정>/project", "key <토큰>"]);
+  });
+
   // 사용자 요청(#57): 초기화 감지 즉시 보내지 말고, 1분 뒤 조회 PTY를 재시작한 뒤에 보낸다.
   // 감지 즉시 보내면 CLI가 아직 옛 창을 들고 있는 경계 구간에 걸릴 수 있다(#52·#56에서 실측).
   it("초기화 감지 후 1분 뒤에 조회 PTY를 재시작하고 그 다음 고정 메시지를 보낸다", async () => {

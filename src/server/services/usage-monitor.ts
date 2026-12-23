@@ -27,6 +27,16 @@ import { CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, USAGE_KEEPALIVE_COOLDOWN_MS, usageK
 
 const usageLog = createLogger("usage-check");
 
+// 실패 원인을 볼 수 있게 화면 끝부분만 로그용으로 뽑는다. 이메일·주소의 쿼리·긴 토큰·계정 폴더 이름은 가린다(#141).
+export function keepaliveScreenTail(text: string): string[] {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).slice(-12).map((line) => line
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<이메일>")
+    .replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1?<생략>")
+    .replace(/(\/home\/|\/Users\/|\\Users\\)[^/\\\s]+/g, "$1<계정>")
+    .replace(/[A-Za-z0-9_-]{24,}/g, "<토큰>")
+    .slice(0, 160));
+}
+
 // Claude 5시간 세션 창이 리셋 시각을 지난 직후, 실제 대화 없이 상태 조회 전용 PTY만 조용히 /usage를
 // 반복 조회하면 "Current session" 블록이 사라지는 게 아니라 리셋 전 마지막 스냅샷을 그대로 계속
 // 돌려준다(실측: 화면 자체엔 여전히 session 항목이 있지만 숫자·리셋 시각이 갱신 안 됨). 기존
@@ -55,8 +65,8 @@ const MONITOR_PTY_MAX_AGE_MS = 3 * 60 * 60_000;
 // 초기화 감지 뒤 고정 메시지를 보내기까지 두는 간격. 이 사이에 조회 PTY를 새로 띄워, CLI가 아직
 // 옛 창을 들고 있는 경계 구간을 지나 새 창을 정확히 잡은 상태에서 고정하도록 한다(#57).
 const KEEPALIVE_RESTART_DELAY_MS = 60_000;
-// 고정용 임시 PTY가 뜨기를 기다리는 한계. Codex는 15초 안에 준비되지 않아 고정이 통째로 실패했다.
-const KEEPALIVE_READY_TIMEOUT_MS = 90_000;
+// 고정용 임시 PTY가 뜨기를 기다리는 한계. 정상이면 몇 초면 뜨므로, 첫 창에서 안 뜨면 새로 띄워 더 길게 기다린다(#141).
+const KEEPALIVE_READY_TIMEOUTS_MS = [30_000, 60_000];
 // 전송 또는 사후 고정 확인이 실패했을 때 다음 시도까지 한 번의 조회 주기를 둔다. 첫 시도는
 // KEEPALIVE_RESTART_DELAY_MS 뒤 그대로 나가고, 실패한 0% 창은 1분 뒤 더 긴 문구로 재시도한다.
 const KEEPALIVE_RETRY_INTERVAL_MS = 60_000;
@@ -1835,18 +1845,26 @@ export class UsageMonitor {
       });
       return;
     }
+    for (const [index, timeoutMs] of KEEPALIVE_READY_TIMEOUTS_MS.entries()) {
+      if (await this.runTerminalKeepalive(monitor, attempt, timeoutMs, index + 1)) return;
+    }
+    throw new Error("세션 유지용 터미널이 준비되지 않았습니다.");
+  }
+
+  // 새 PTY에 고정 문구를 보내고 응답을 기다린다. 입력창이 뜨지 않으면 화면을 로그에 남기고 false를 돌려준다.
+  private async runTerminalKeepalive(monitor: MonitorState, attempt: number, readyTimeoutMs: number, launchCount: number): Promise<boolean> {
     const terminal = this.spawnProviderTerminal(monitor);
     const screen = new TerminalScreen();
     let exited = false;
     terminal.onData((data) => screen.write(data));
     terminal.onExit(() => { exited = true; });
     try {
-      // 15초로는 Codex가 뜨기 전에 포기해 초기화 고정이 통째로 실패했다(실측 #57: keepalive_failed
-      // "세션 유지용 터미널이 준비되지 않았습니다"가 반복되고 그 창은 끝내 고정되지 못함).
-      // 초기화 창마다 한 번뿐인 동작이라 넉넉히 기다리는 편이 비용이 훨씬 싸다.
-      const readyDeadline = Date.now() + KEEPALIVE_READY_TIMEOUT_MS;
+      const readyDeadline = Date.now() + readyTimeoutMs;
       while (!exited && !monitor.adapter.isReady(screen.text()) && Date.now() < readyDeadline) await wait(100);
-      if (exited || !monitor.adapter.isReady(screen.text())) throw new Error("세션 유지용 터미널이 준비되지 않았습니다.");
+      if (exited || !monitor.adapter.isReady(screen.text())) {
+        usageLog.warn("keepalive_terminal_not_ready", { provider: monitor.adapter.id, accountId: monitor.account.id, launchCount, exited, screen: keepaliveScreenTail(screen.text()) });
+        return false;
+      }
       await wait(250);
       screen.reset();
       terminal.write(usageKeepalivePrompt(monitor.adapter.id, attempt));
@@ -1868,7 +1886,7 @@ export class UsageMonitor {
         // 무엇을 물었든 모델이 턴을 돌면 기준선(프롬프트 에코만 있는 화면)보다 내용이 늘어나므로
         // 그것으로 판정한다(#57). 조기 판정은 아래 300ms 하한이 막는다.
         const answered = screen.text().trim().length > baseline.length;
-        if (monitor.adapter.isReady(snapshot) && (sawBusy || answered) && Date.now() - startedAt >= 300) return;
+        if (monitor.adapter.isReady(snapshot) && (sawBusy || answered) && Date.now() - startedAt >= 300) return true;
         if (!retried && Date.now() - startedAt >= 1_000 && !busy) {
           terminal.write("\r");
           retried = true;
