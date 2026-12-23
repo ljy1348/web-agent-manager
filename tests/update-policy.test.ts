@@ -33,6 +33,15 @@ describe("업데이트 선택지와 필수 판정", () => {
     expect(evaluate("0.9.0-preview.12", ["v0.9.0"], advisory(["0.9.0"]))).toEqual({ required: true, choices: ["patch:0.9.0"] });
   });
 
+  it("미리보기를 쓰는 동안만 같은 버전대의 새 미리보기를 찾고, 정식 버전이 나오면 정식으로 올라간다 (#156)", () => {
+    const released = ["v0.8.2", "v0.9.0-preview.9", "v0.9.0-preview.28", "v0.9.0-preview.100", "v0.10.0-preview.1", "v0.9.0-beta.200"];
+    expect(evaluate("0.9.0-preview.28", released)).toEqual({ required: false, choices: ["patch:0.9.0-preview.100"] });
+    expect(evaluate("0.9.0-preview.100", released)).toEqual({ required: false, choices: [] });
+    expect(evaluate("0.9.0-preview.28", [...released, "v0.9.0"])).toEqual({ required: false, choices: ["patch:0.9.0"] });
+    expect(evaluate("0.9.0", [...released, "v0.9.0", "v0.9.1-preview.120"])).toEqual({ required: false, choices: [] });
+    expect(evaluate("0.8.2", released)).toEqual({ required: false, choices: [] });
+  });
+
   it("쓰던 버전대에 고친 패치가 있으면 패치와 새 마이너 중에서 고를 수 있다", () => {
     expect(evaluate("0.8.2", ["v0.8.3", "v0.9.0", "v0.9.1"], advisory(["0.8.3", "0.9.1"])))
       .toEqual({ required: true, choices: ["patch:0.8.3", "minor:0.9.1"] });

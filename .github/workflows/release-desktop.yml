@@ -15,6 +15,10 @@ on:
           - all
           - windows
           - mac
+      publish:
+        description: 미리보기로 공개해 미리보기 앱의 업데이트 버튼에 보이기
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -113,7 +117,7 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -140,7 +144,20 @@ jobs:
           done < <(find release-assets -type f -print0)
       - name: 전체 릴리즈 체크섬 생성
         run: node scripts/create-release-checksums.mjs release-files RELEASE-SHA256SUMS
+      # 미리보기는 '최신 릴리스'로 표시하지 않고, 정식 버전을 쓰는 앱에는 나오지 않는다(#156).
+      - name: 미리보기 공개
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        shell: bash
+        run: |
+          node scripts/mark-preview-version.mjs "$GITHUB_RUN_NUMBER"
+          tag="v$(node -p "require('./package.json').version")"
+          mapfile -d '' assets < <(find release-files -maxdepth 1 -type f -print0)
+          gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
       - name: GitHub Release 생성 또는 설치 파일 갱신
+        if: startsWith(github.ref, 'refs/tags/')
         shell: bash
         run: |
           mapfile -d '' assets < <(find release-files -maxdepth 1 -type f -print0)

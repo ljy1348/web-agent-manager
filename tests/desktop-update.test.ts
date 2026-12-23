@@ -24,20 +24,20 @@ const versionOf = (app: string): string => fs.readFileSync(path.join(app, "Conte
 
 describe("데스크톱 앱 업데이트 준비 (#148)", () => {
   // GitHub 릴리스를 흉내 내는 데스크톱용 업데이트 서비스를 만든다.
-  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null } = {}) {
-    const root = tempDir(); const dataDir = path.join(root, "data"); const updateDir = change.updateDir === undefined ? path.join(root, "apps/.update-dir") : change.updateDir;
-    put(path.join(root, "app/package.json"), JSON.stringify({ version: "0.9.0" })); fs.mkdirSync(dataDir);
-    const name = desktopAsset("0.9.1", platform, "arm64"); const body = Buffer.from("새 앱 파일"); const restart = vi.fn();
+  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null; current?: string; next?: string } = {}) {
+    const next = change.next ?? "0.9.1"; const root = tempDir(); const dataDir = path.join(root, "data"); const updateDir = change.updateDir === undefined ? path.join(root, "apps/.update-dir") : change.updateDir;
+    put(path.join(root, "app/package.json"), JSON.stringify({ version: change.current ?? "0.9.0" })); fs.mkdirSync(dataDir);
+    const name = desktopAsset(next, platform, "arm64"); const body = Buffer.from("새 앱 파일"); const restart = vi.fn();
     const fetcher = (async (input: string) => {
-      if (input.includes("api.github.com")) return Response.json([{ tag_name: "v0.9.1", draft: false, prerelease: false, assets: ["SHA256SUMS", ...(change.assets ?? [name])].map((asset) => ({ name: asset })) }]);
+      if (input.includes("api.github.com")) return Response.json([{ tag_name: `v${next}`, draft: false, prerelease: next.includes("-"), assets: ["RELEASE-SHA256SUMS", ...(next.includes("-") ? [] : ["SHA256SUMS"]), ...(change.assets ?? [name])].map((asset) => ({ name: asset })) }]);
       if (input.endsWith("update-policy.json")) return new Response("", { status: 404 });
       if (input.endsWith("/RELEASE-SHA256SUMS")) return new Response(`${change.sum ?? createHash("sha256").update(body).digest("hex")}  ${name}\n`);
-      return input.endsWith(`/v0.9.1/${name}`) ? new Response(new Uint8Array(body)) : new Response("", { status: 404 });
+      return input.endsWith(`/v${next}/${name}`) ? new Response(new Uint8Array(body)) : new Response("", { status: 404 });
     }) as unknown as typeof fetch;
     const service = new SelfUpdateService({
       rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", fetcher, restart, isIdle: () => false,
       notifications: { notify: async () => undefined } as never, backupDatabase: async (target) => { put(target, "db"); },
-      extractApp: async (_archive, directory) => fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? "0.9.1"),
+      extractApp: async (_archive, directory) => fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? next),
     });
     return { service, dataDir, updateDir: updateDir ?? "", restart, name };
   }
@@ -53,6 +53,20 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
       expect(fs.existsSync(path.join(dataDir, ".update/before-update.sqlite"))).toBe(true);
       expect(fs.readdirSync(updateDir)).toEqual([platform === "darwin" ? "next" : name]);
     }
+  });
+
+  it("미리보기 앱은 미리보기로 공개한 새 빌드를 받고, 정식 앱에는 나오지 않는다 (#156)", async () => {
+    const next = "0.9.0-preview.28";
+    const { service, dataDir, updateDir, restart } = createService("darwin", { current: "0.9.0-preview.25", next });
+    await service.check();
+    expect(service.status().choices).toEqual([{ kind: "patch", version: next }]);
+    service.install(next);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(readPending(dataDir)).toEqual({ from: "0.9.0-preview.25", to: next });
+    expect(fs.readdirSync(updateDir)).toEqual(["next"]);
+    const stable = createService("darwin", { current: "0.8.2", next }).service;
+    await stable.check();
+    expect(stable.status().choices).toEqual([]);
   });
 
   it("체크섬이나 앱 버전이 다르면 재시작하지 않고 받은 파일을 지운다", async () => {

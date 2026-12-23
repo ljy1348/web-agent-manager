@@ -6,7 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createLogger } from "../core/logger";
 import { extractZip } from "../core/unzip";
-import { evaluateUpdate, parseUpdatePolicy, parseVersion, type UpdateAdvisory, type UpdateChoice, type UpdatePolicy } from "../core/update-policy";
+import { evaluateUpdate, parseCurrentVersion, parseUpdatePolicy, type UpdateAdvisory, type UpdateChoice, type UpdatePolicy } from "../core/update-policy";
 import { readUpdateResult, UPDATE_DIR, writePending, type UpdateResult } from "../core/update-swap";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
@@ -14,7 +14,7 @@ import type { Notifier } from "./notifier";
 
 const log = createLogger("self-update");
 const REPOSITORY = "ljy1348/web-agent-manager";
-const RELEASES_URL = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=50`;
+const RELEASES_URL = `https://api.github.com/repos/${REPOSITORY}/releases?per_page=100`;
 const POLICY_URL = `https://raw.githubusercontent.com/${REPOSITORY}/main/update-policy.json`;
 const CHECK_INTERVAL_MS = 6 * 60 * 60_000;
 const AUTO_RETRY_INTERVAL_MS = 5 * 60_000;
@@ -189,12 +189,15 @@ export class SelfUpdateService {
     try {
       const [releases, policy] = await Promise.all([this.fetchJson(RELEASES_URL), this.fetchPolicy()]);
       if (!Array.isArray(releases)) throw new Error("릴리스 목록 형식을 알 수 없습니다.");
+      // 미리보기를 쓰는 동안은 새 미리보기도 찾는다. 정식 버전으로 올라가면 정식 버전만 찾는다(#156).
+      const preview = parseCurrentVersion(this.current)?.preview !== undefined;
+      const checksums = this.desktopUpdateDir ? "RELEASE-SHA256SUMS" : "SHA256SUMS";
       const released = releases
         // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다.
-        .filter((item) => item?.draft === false && item?.prerelease === false && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === "SHA256SUMS"))
+        .filter((item) => item?.draft === false && (preview || item?.prerelease === false) && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === checksums))
         // 데스크톱 앱은 이 컴퓨터용 파일이 올라온 릴리스만 설치할 수 있다.
         .filter((item) => !this.desktopUpdateDir || item.assets.some((asset: any) => asset?.name === this.assetName(String(item.tag_name).replace(/^v/, ""))))
-        .map((item) => String(item.tag_name)).filter((tag) => parseVersion(tag));
+        .map((item) => String(item.tag_name)).filter((tag) => parseCurrentVersion(tag));
       this.saveState({ released, policy, checkedAt: new Date().toISOString() });
       this.checkError = null;
       // 내려받기 같은 일시적인 실패는 다음 확인 뒤 다시 시도할 수 있게 한다.
