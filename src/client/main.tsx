@@ -387,23 +387,20 @@ function App(): React.ReactElement {
       return;
     }
     let cancelled = false;
-    async function loadAllComputerProjects(): Promise<void> {
+    function loadAllComputerProjects(): void {
       if (activeNodeIdRef.current !== null) {
         void fetch("/api/projects").then((res) => res.ok ? res.json() : null).then((data) => {
           if (!cancelled && data) setLocalProjectsSnapshot({ projects: data.projects || [], defaultPath: data.defaultPath || "" });
         }).catch(() => undefined);
       }
-      const entries = await Promise.all(connectedComputers.map(async (node) => {
-        try {
-          const data = await api(`/federation/nodes/${encodeURIComponent(node.id)}/api/projects`);
-          return [node.id, { projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }] as const;
-        } catch {
-          return [node.id, { projects: [], defaultPath: "", online: false }] as const;
-        }
-      }));
-      if (!cancelled) setRemoteProjectsByNode(Object.fromEntries(entries));
+      // 꺼진 컴퓨터는 답이 10초 넘게 걸리므로 기다리지 않고 답이 온 컴퓨터부터 채운다(#188).
+      for (const node of connectedComputers) {
+        void api(`/federation/nodes/${encodeURIComponent(node.id)}/api/projects`)
+          .then((data) => ({ projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }), () => ({ projects: [], defaultPath: "", online: false }))
+          .then((entry) => { if (!cancelled) setRemoteProjectsByNode((current) => ({ ...current, [node.id]: entry })); });
+      }
     }
-    void loadAllComputerProjects();
+    loadAllComputerProjects();
     return () => { cancelled = true; };
   }, [user?.id, user?.role, temporary, connectedComputers.map((node) => node.id).join(","), activeNodeId]);
 

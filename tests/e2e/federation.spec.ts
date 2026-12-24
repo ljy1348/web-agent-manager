@@ -65,3 +65,30 @@ test("one computer keeps the usual tabs; adding a WAM reveals remote chat manage
   await page.locator(".composer").getByRole("button", { name: "전송", exact: true }).click();
   await expect.poll(() => sent).toEqual(["두 번째 컴퓨터에서 실행해줘"]);
 });
+
+test("꺼진 컴퓨터를 기다리지 않고 답이 온 컴퓨터의 프로젝트부터 보여준다 (#188)", async ({ page }) => {
+  let failOffline = (): void => undefined;
+  const offlineAnswer = new Promise<void>((resolve) => { failOffline = resolve; });
+  await page.routeWebSocket("**/ws*", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const { pathname } = new URL(route.request().url());
+    if (pathname === "/api/federation/nodes/off/api/projects") { await offlineAnswer; return route.fulfill({ status: 400, json: { error: "fetch failed" } }); }
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
+      "/api/federation/nodes": { nodes: [{ id: "off", name: "꺼진 PC", base_url: "http://10.0.0.9:4317" }, { id: "mac", name: "맥", base_url: "http://10.0.0.8:4317" }] },
+      "/api/federation/nodes/mac/api/projects": { projects: [{ id: 3, name: "맥 프로젝트", path: "/work" }] },
+      "/api/projects": { projects: [], defaultPath: "/work" }, "/api/providers": { providers: [] }, "/api/usage": { usage: [] }, "/api/approvals": { approvals: [] },
+      "/api/security/deployment": { issues: [] },
+    };
+    return route.fulfill({ json: responses[pathname] ?? {} });
+  });
+  await page.goto("/");
+  const projects = page.getByLabel("작업 프로젝트").locator("option");
+  const computers = page.getByLabel("작업 컴퓨터").locator("option");
+  // 꺼진 컴퓨터는 아직 답하지 않았다.
+  await expect(projects.filter({ hasText: "맥 프로젝트" })).toHaveCount(1);
+  await expect(computers.filter({ hasText: "꺼진 PC" })).toHaveText("꺼진 PC");
+  failOffline();
+  await expect(computers.filter({ hasText: "꺼진 PC" })).toHaveText("꺼진 PC (오프라인)");
+  await expect(projects.filter({ hasText: "맥 프로젝트" })).toHaveCount(1);
+});
