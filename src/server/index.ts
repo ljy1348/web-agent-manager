@@ -65,6 +65,8 @@ import { createAgentIntegrationRouter } from "./routes/agent-integration-routes"
 import { createAgentDelegationRouter, WORKSPACE_PREPARE_PATH } from "./routes/agent-delegation-routes";
 import { NativeSubagentService } from "./services/native-subagents";
 import { removeUsageOnlyRecords } from "./services/usage-record-cleanup";
+import { removeAutomaticSessions } from "./services/cli-record-cleanup";
+import { isProviderEnabled } from "./services/provider-preferences";
 import { ChatPromptQueueService } from "./services/chat-prompt-queue";
 import { ConversationBranchService } from "./services/conversation-branch";
 import { CliAuthManager } from "./services/cli-auth";
@@ -474,13 +476,24 @@ async function main(): Promise<void> {
   // Claude Code가 오래된 기록을 지우기 전에 하루 네 번 확인해 백업한다(#112). 시작 직후는 바쁘므로 5분 뒤에 처음 확인한다.
   const backupExpiring = (): void => { void backups.backupExpiringClaudeChats().catch((error) => log.error("자동 백업을 실행하지 못했습니다", { error })); };
   // 예전 버전이 사용량을 읽으며 남긴 빈 Claude 기록도 이때 정리한다(#185).
-  const cleanUsageRecords = (): void => {
+  const cleanUsageRecords = async (): Promise<void> => {
     const roots = adapters.filter((adapter) => adapter.id === "claude").flatMap((adapter) => accounts.list("claude").map((account) => adapter.historyRootFor(accounts.cliConfigDir(account))));
-    void removeUsageOnlyRecords(database, roots)
+    await removeUsageOnlyRecords(database, roots)
       .then((count) => { if (count) log.info("사용량 조회만 남은 Claude 기록을 정리했습니다", { count }); })
       .catch((error) => log.error("Claude 기록을 정리하지 못했습니다", { error }));
+    // Grok의 빈 기록과 Codex의 세션 유지 기록도 한 계정씩 차례로 정리한다(#186).
+    for (const provider of ["codex", "grok"] as const) {
+      const adapter = adapters.find((item) => item.id === provider);
+      if (!adapter || !isProviderEnabled(database, provider)) continue;
+      for (const account of accounts.list(provider)) {
+        try {
+          const count = await removeAutomaticSessions(database, { provider, root: adapter.historyRootFor(accounts.cliConfigDir(account)), env: accounts.environment(account) });
+          if (count) log.info("자동으로 생긴 기록을 정리했습니다", { provider, accountId: account.id, count });
+        } catch (error) { log.warn("자동으로 생긴 기록을 정리하지 못했습니다", { provider, accountId: account.id, error }); }
+      }
+    }
   };
-  const historyMaintenance = (): void => { backupExpiring(); cleanUsageRecords(); };
+  const historyMaintenance = (): void => { backupExpiring(); void cleanUsageRecords(); };
   const firstAutoBackup = setTimeout(historyMaintenance, 5 * 60_000);
   const autoBackupTimer = setInterval(historyMaintenance, 6 * 60 * 60_000);
   firstAutoBackup.unref();

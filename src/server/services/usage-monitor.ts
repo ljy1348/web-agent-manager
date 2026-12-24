@@ -95,6 +95,7 @@ export function codexKeepaliveExecArgs(isolatedDirectory: string, prompt: string
     "--skip-git-repo-check",
     "--ignore-user-config",
     "--ignore-rules",
+    "--ephemeral",
     "--sandbox", "read-only",
     "--color", "never",
     "--json",
@@ -137,8 +138,8 @@ export function parseCodexKeepaliveExecOutput(output: string, minimumResponseCha
   return { responseChars, usage };
 }
 
-// 계정 인증 환경만 전달하고 매 실행마다 빈 임시 cwd를 만든다. 세션 JSONL은 보존해 이후에도 실제
-// 질문·답변을 감사할 수 있지만, 정확한 keepalive 문구라 history-sync가 일반 채팅에서는 숨긴다.
+// 계정 인증 환경만 전달하고 매 실행마다 빈 임시 cwd를 만든다. 실행할 때마다 대화 기록이 쌓이지 않게
+// --ephemeral로 돌리며(#186), 보낸 시각과 응답 글자 수는 서버 로그에 남는다.
 export async function runCodexKeepaliveExec(options: {
   command: string;
   env: Record<string, string>;

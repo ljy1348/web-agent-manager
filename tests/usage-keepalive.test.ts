@@ -70,6 +70,7 @@ describe("사용량 창 최소 턴 전송", () => {
       "--skip-git-repo-check",
       "--ignore-user-config",
       "--ignore-rules",
+      "--ephemeral",
       "--sandbox", "read-only",
       "--color", "never",
       "--json",
