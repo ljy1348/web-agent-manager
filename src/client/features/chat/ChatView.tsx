@@ -275,7 +275,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composer = useComposerOpen();
   // 쓰던 글이나 첨부가 있으면 전송 버튼이 필요하므로 줄이지 않는다(#159).
-  const composerIdle = !composer.open && !text && !attachmentPreviews.length;
+  // 넓은 화면에서는 누를 때마다 높이가 바뀌면 불편하므로 좁은 화면에서만 줄인다(#187).
+  const composerIdle = phone && !composer.open && !text && !attachmentPreviews.length;
   // 한글 등 IME 조합 중에 받은 Ctrl/Alt+Enter 전송을 조합 확정 직후로 미뤄두는 예약 표시(#191).
   const submitAfterComposition = useRef(false);
   // placeholder 문구 때문에 빈 입력창이 항상 여러 줄 자리를 차지하지 않도록, 안내문은 짧게 두고 대신
