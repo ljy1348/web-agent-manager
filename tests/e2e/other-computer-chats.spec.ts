@@ -1,0 +1,76 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const local = { id: 1, project_id: 1, project_name: "shop-web", provider: "claude", status: "running", title: "메인 작업", busy: 1 };
+// 메인 채팅과 번호가 같은 원격 채팅도 따로 보여야 한다.
+const remoteChats = [
+  { id: 1, project_id: 5, project_name: "ios-app", provider: "codex", status: "running", title: "맥에서 빌드 고치기", busy: 1 },
+  { id: 2, project_id: 5, project_name: "ios-app", provider: "claude", status: "running", title: "권한을 기다리는 채팅", busy: 1 },
+  { id: 3, project_id: 5, project_name: "ios-app", provider: "claude", status: "running", title: "열려만 있는 채팅", busy: 0 },
+];
+
+// 메인 한 대, 켜진 맥, 꺼진 PC가 연결된 화면을 연다.
+async function open(page: Page, width: number, height: number): Promise<{ offline: number }> {
+  const calls = { offline: 0 };
+  await page.setViewportSize({ width, height });
+  await page.routeWebSocket("**/ws*", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname.startsWith("/api/federation/nodes/off/")) { if (searchParams.get("scope") === "active") calls.offline += 1; return route.fulfill({ status: 400, json: { error: "fetch failed" } }); }
+    const mac = pathname.startsWith("/api/federation/nodes/mac/api/");
+    const path = mac ? pathname.replace("/api/federation/nodes/mac", "") : pathname;
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
+      "/api/federation/nodes": { nodes: [{ id: "mac", name: "작업용 맥", base_url: "http://tunnel.invalid", tunnel: true }, { id: "off", name: "꺼진 PC", base_url: "http://10.0.0.9:4317" }] },
+      "/api/projects": { projects: mac ? [{ id: 5, name: "ios-app", path: "/work/ios" }] : [{ id: 1, name: "shop-web", path: "/work/shop" }] },
+      "/api/providers": { providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] },
+      "/api/chats": { chats: mac ? remoteChats : [local] },
+      "/api/chats/1": { chat: mac ? remoteChats[0] : local }, "/api/chats/2": { chat: remoteChats[1] },
+      "/api/chats/1/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: mac ? "맥에서 온 답변" : "메인에서 온 답변" }], hasMore: false },
+      "/api/approvals": { approvals: mac ? [{ id: "a1", chat_id: 2, status: "pending", project_id: 5, provider: "claude", tool: "Bash", request: "{}" }] : [] },
+      "/api/usage": { usage: [] }, "/api/security/deployment": { issues: [] },
+    };
+    return route.fulfill({ json: responses[path] ?? {} });
+  });
+  await page.goto("/?chat=1");
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+  return calls;
+}
+
+test("다른 컴퓨터에서 작업 중인 채팅을 보여주고 누르면 그 컴퓨터의 채팅을 연다 (#193)", async ({ page }) => {
+  const calls = await open(page, 1440, 900);
+  const group = page.locator(".active-chats-group:visible");
+  const remote = group.getByRole("button", { name: /맥에서 빌드 고치기/ });
+  await expect(remote).toContainText("작업용 맥");
+  await expect(remote).toContainText("ios-app");
+  await expect(remote).toContainText("작업중");
+  // 번호가 같은 메인 채팅만 선택된 것으로 보인다.
+  await expect(group.locator(".active-chat-row.active")).toHaveCount(1);
+  await expect(group.locator(".active-chat-row.active")).toContainText("메인 작업");
+  await expect(group.getByRole("button", { name: /권한을 기다리는 채팅/ })).toContainText("권한 요청");
+  await expect(group.getByText("열려만 있는 채팅")).toHaveCount(0);
+  await expect(page.locator("header .live")).toHaveText("작업 중 2");
+  await expect(page.locator("header .header-attention")).toHaveText("답변 필요 1");
+  await page.screenshot({ path: "artifacts/193-other-computers-desktop.png" });
+  expect(calls.offline).toBeLessThanOrEqual(2);
+
+  // 대시보드의 진행 중 목록에도 나온다.
+  await page.locator("header nav").getByRole("button", { name: "대시보드", exact: true }).click();
+  await expect(page.locator(".dash-now-row", { hasText: "맥에서 빌드 고치기" })).toContainText("작업용 맥");
+  await page.screenshot({ path: "artifacts/193-other-computers-dashboard.png" });
+  await page.locator(".dash-now-row", { hasText: "맥에서 빌드 고치기" }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
+  // 이제는 메인에서 작업 중인 채팅이 다른 컴퓨터의 것으로 보인다.
+  await expect(group.getByRole("button", { name: /메인 작업/ })).toContainText("이 컴퓨터");
+  await expect(group.getByRole("button", { name: /맥에서 빌드 고치기/ })).toHaveCount(1);
+});
+
+test("휴대폰의 채팅 목록에서도 다른 컴퓨터의 채팅을 연다 (#193)", async ({ page }) => {
+  await open(page, 390, 844);
+  await page.getByRole("button", { name: "메뉴 열기" }).click();
+  const remote = page.locator(".active-chat-row:visible", { hasText: "맥에서 빌드 고치기" });
+  await expect(remote).toContainText("작업용 맥");
+  await page.screenshot({ path: "artifacts/193-other-computers-mobile.png" });
+  await remote.click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+});

@@ -22,6 +22,7 @@ import { tokenUsageLabel } from "../../lib/token-usage";
 import { PromptQueuePanel } from "./PromptQueuePanel";
 import { QuickPromptMenu } from "./QuickPromptMenu";
 import { useComposerOpen } from "../../use-composer-open";
+import type { OtherComputerChat } from "../../use-other-computer-chats";
 import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
@@ -132,7 +133,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -1156,9 +1157,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 프로젝트 전환까지 하고, 상태는 현재 프로젝트로 걸러진 pendingApprovals가 아니라 전역 승인 목록으로 계산한다.
   function renderActiveChatsGroup(mobile = false): React.ReactElement | null {
     const items = (activeChats || []) as Json[];
-    if (!items.length || selectingChats) return null;
+    const elsewhere = (otherComputerChats || []) as OtherComputerChat[];
+    if ((!items.length && !elsewhere.length) || selectingChats) return null;
     const pending = (approvals || []).filter((item: Json) => item.status === "pending");
-    const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string } }> }> = [
+    const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string }; other?: OtherComputerChat }> }> = [
       { key: "active-attention", label: "답변 필요", chats: [] }, { key: "active-working", label: "작업 중", chats: [] }, { key: "active-idle", label: "열려 있음", chats: [] },
     ];
     for (const chat of items) {
@@ -1166,18 +1168,20 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       const index = ["needs-approval", "rate-limited", "error"].includes(activity.className) ? 0 : ["working", "background"].includes(activity.className) ? 1 : 2;
       sections[index].chats.push({ chat, activity });
     }
+    // 다른 컴퓨터의 채팅은 같은 묶음 뒤에 컴퓨터 이름과 함께 보여준다(#193).
+    for (const other of elsewhere) sections[other.activity.className === "working" ? 1 : 0].chats.push({ chat: other.chat, activity: other.activity, other });
     return <div className="active-chats-group">{sections.filter((section) => section.chats.length).map((section) => {
       const collapsed = !!collapsedGroups[section.key];
       return <div className="active-chats-section" key={section.key}>
         <button type="button" className="active-chats-head" aria-expanded={!collapsed} onClick={() => setCollapsedGroups((current) => ({ ...current, [section.key]: !current[section.key] }))}>
           <span className="chat-group-caret">{collapsed ? "▸" : "▾"}</span><b>{section.label}</b><span className="active-chats-count">{section.chats.length}</span>
         </button>
-        {!collapsed && section.chats.map(({ chat, activity }) => {
+        {!collapsed && section.chats.map(({ chat, activity, other }) => {
           const providerFull = providerMeta(chat.provider).label;
-          const projectName = chat.project_name || "프로젝트";
-          return <button type="button" className={`active-chat-row${selectedChat?.id === chat.id ? " active" : ""}`} key={chat.id}
+          const projectName = `${other ? `${other.computer} · ` : ""}${chat.project_name || "프로젝트"}`;
+          return <button type="button" className={`active-chat-row${!other && selectedChat?.id === chat.id ? " active" : ""}`} key={other ? `${other.nodeId ?? ""}:${chat.id}` : chat.id}
             aria-label={`${chat.title} · ${projectName} · ${providerFull} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
-            onClick={() => { void onOpenChat(Number(chat.id)); if (mobile) setMenuOpen(false); }}>
+            onClick={() => { void (other ? onOpenComputerChat(other.nodeId, Number(chat.id)) : onOpenChat(Number(chat.id))); if (mobile) setMenuOpen(false); }}>
             <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
             <span className="active-chat-title">{chat.title}</span>
             <span className="active-chat-meta"><span className={`provider ${chat.provider}`}>{compactProviderLabel(chat.provider, providerFull)}</span> · {projectName} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></span>

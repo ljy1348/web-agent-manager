@@ -161,7 +161,7 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
 }
 
 // 기다리는 요청·진행 중 작업·사용 한도·서버 상태를 한 화면에 모은다.
-export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, projects, decide, openChat, refresh }: Json): React.ReactElement {
+export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
   // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
   // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
@@ -327,7 +327,7 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
     {user.role === "admin" && deploymentSecurity?.issues?.length > 0 && <article className="deployment-security-warning" role="alert"><strong>외부 접속 보안 설정을 확인하세요</strong>{deploymentSecurity.issues.map((issue: Json) => <span key={issue.code}><b>{issue.message}</b><small>{issue.remediation}</small></span>)}<button type="button" onClick={() => void dismissSecurityWarning()}>다시 보지 않기</button></article>}
     <div className="dash-columns">
     <div className="dash-main">
-      <WorkNow approvals={approvals} activeChats={activeChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} />
+      <WorkNow approvals={approvals} activeChats={activeChats} otherComputerChats={otherComputerChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} openComputerChat={openComputerChat} />
       <section className="dash-section dash-usage">
       <h3>사용 한도</h3>
       {usage.map((item: Json) => <UsageRow key={`${item.provider}:${item.account_id}`} item={item} windowLabel={usageWindowLabel} name={providerLabel(item.provider)} account={usageAccountLabel(usage, item)}
