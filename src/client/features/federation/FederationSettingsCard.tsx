@@ -11,17 +11,19 @@ export interface ConnectedComputer {
   settings_mode?: "follow" | "independent";
   // 링크로 연결한 컴퓨터는 주소 없이 그 컴퓨터가 걸어 둔 통로를 쓴다(#167).
   tunnel?: number;
+  // 메인 주소를 거치지 않고 두 컴퓨터가 직접 통신하는 중인지.
+  direct?: boolean;
   created_at: string;
   updated_at: string;
 }
 
-interface Uplink { id: string; main_url: string; created_at: string; state: "connecting" | "connected" | "rejected"; error?: string | null }
+interface Uplink { id: string; main_url: string; created_at: string; state: "connecting" | "connected" | "rejected"; error?: string | null; direct?: boolean }
 
 const UPLINK_STATE_LABELS: Record<Uplink["state"], string> = { connecting: "연결하는 중", connected: "연결됨", rejected: "메인에서 연결을 해제함" };
 
 // 컴퓨터 목록에 보일 연결 방법. 링크로 연결한 컴퓨터는 주소가 없다.
 export function computerAddressLabel(node: ConnectedComputer): string {
-  return node.tunnel ? "링크로 연결 · 암호화" : node.base_url;
+  return node.tunnel ? `링크로 연결 · 암호화${node.direct ? " · 직접 통신 중" : ""}` : node.base_url;
 }
 
 export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedComputer[]; refresh(): Promise<void> }): React.ReactElement {
@@ -34,17 +36,19 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
   const [receivedLink, setReceivedLink] = useState("");
   const [ownName, setOwnName] = useState("");
   const [uplinks, setUplinks] = useState<Uplink[]>([]);
+  const [direct, setDirect] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const loadTokens = (): void => { void api("/federation/agent-tokens").then((data) => setTokens(data.tokens || [])).catch(() => undefined); };
   useEffect(loadTokens, []);
+  useEffect(() => { void api("/federation/settings").then((data) => setDirect(data.direct === true)).catch(() => undefined); }, []);
   const loadUplinks = (): void => { void api("/federation/uplinks").then((data) => setUplinks(data.uplinks || [])).catch(() => undefined); };
   useEffect(() => {
     loadUplinks();
-    // 링크를 보여 주는 동안에는 상대가 연결했는지, 연결 중일 때는 상태가 바뀌었는지 확인한다.
-    const timer = window.setInterval(() => { if (document.hidden) return; if (link) void refresh().catch(() => undefined); if (uplinks.length) loadUplinks(); }, 5_000);
+    // 링크를 보여 주는 동안에는 상대가 연결했는지, 연결 중일 때는 상태와 직접 통신 여부가 바뀌었는지 확인한다.
+    const timer = window.setInterval(() => { if (document.hidden) return; if (link || nodes.some((node) => node.tunnel)) void refresh().catch(() => undefined); if (uplinks.length) loadUplinks(); }, 5_000);
     return () => window.clearInterval(timer);
-  }, [link, uplinks.length]);
+  }, [link, uplinks.length, nodes.length]);
 
   // 다른 컴퓨터에 붙여넣을 일회용 링크를 만든다.
   async function createLink(): Promise<void> {
@@ -62,6 +66,14 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       setReceivedLink(""); setOwnName(""); loadUplinks(); loadTokens();
       setStatus(`메인에 "${data.uplink.name}"(으)로 연결했습니다.`);
     } catch (error: any) { setStatus(error?.message || "메인에 연결하지 못했습니다."); }
+    finally { setBusy(false); }
+  }
+
+  // 직접 통신을 켜고 끈다. 꺼도 연결은 메인 주소를 거쳐 이어진다.
+  async function changeDirect(value: boolean): Promise<void> {
+    setBusy(true); setStatus("");
+    try { setDirect((await api("/federation/settings", { method: "PUT", body: JSON.stringify({ direct: value }) })).direct); setStatus(value ? "가능하면 직접 통신합니다." : "항상 메인 주소를 거칩니다."); }
+    catch (error: any) { setStatus(error?.message || "저장하지 못했습니다."); }
     finally { setBusy(false); }
   }
 
@@ -128,7 +140,11 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       <label>메인에 보일 이름<input value={ownName} onChange={(event) => setOwnName(event.target.value)} placeholder="비우면 컴퓨터 이름" maxLength={76} /></label>
       <div className="slack-settings-actions"><button disabled={busy || !receivedLink.trim()}>연결</button></div>
     </form>
-    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>메인 {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.error ? ` · ${uplink.error}` : ""}</small></span><button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>연결 끊기</button></div>)}
+    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>메인 {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.direct ? " · 직접 통신 중" : ""}{uplink.error ? ` · ${uplink.error}` : ""}</small></span><button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>연결 끊기</button></div>)}
+    {direct !== null && (nodes.some((node) => node.tunnel) || uplinks.length > 0) && <>
+      <label className="idle-toggle"><input type="checkbox" checked={direct} disabled={busy} onChange={(event) => void changeDirect(event.target.checked)} />가능하면 두 컴퓨터가 직접 통신</label>
+      <p className="muted idle-note">파일과 화면이 메인 주소를 거치지 않아 빨라집니다. 안 되는 망이면 지금처럼 메인 주소를 거칩니다. 서로의 위치를 찾을 때 Cloudflare와 Google의 공개 서버에 IP 주소가 보이지만, 채팅이나 파일 내용은 보내지 않습니다.</p>
+    </>}
     <details className="federation-manual"><summary>주소와 토큰으로 직접 연결 (같은 내부망·Tailscale)</summary>
     <div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void issueToken()}>이 컴퓨터의 연결 토큰 만들기</button></div>
     {issuedToken && <div className="mfa-secret"><small>한 번만 표시되는 연결 토큰</small><code>{issuedToken}</code><button type="button" onClick={() => { copyText(issuedToken); setStatus("토큰을 복사했습니다."); }}>복사</button><button type="button" onClick={() => setIssuedToken("")}>가리기</button></div>}

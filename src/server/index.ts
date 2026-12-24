@@ -84,6 +84,8 @@ import { WebhookNotifier } from "./services/webhook";
 import { createWebhookRouter } from "./routes/webhook-routes";
 import { CodexStructuredTransportService } from "./services/codex-structured-transport";
 import { setChatBusy } from "./core/chat-busy";
+import { DirectLinkSettings } from "./services/direct-links";
+import { DirectTransport } from "./services/direct-transport";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
 import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
 import { RemoteDelegationService } from "./services/remote-delegation";
@@ -139,6 +141,10 @@ async function main(): Promise<void> {
   if (config.trustedProxies?.length) app.set("trust proxy", config.trustedProxies);
   const server = http.createServer(app);
   const federationUplinks = new FederationUplinkService(database, credentialVault, config.publicUrl, server);
+  // 링크로 연결한 컴퓨터와 가능하면 직접 통신한다. 안 되면 메인 주소를 거치는 기존 통로를 쓴다(#167).
+  const directTransport = new DirectTransport(config.rootDir);
+  const directSettings = new DirectLinkSettings(database);
+  const directLinks = federation.enableDirect(directTransport, directSettings);
   const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation);
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);
@@ -348,7 +354,7 @@ async function main(): Promise<void> {
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
-  app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks));
+  app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
   const transferProjects = new GithubProjectService(database, config);
@@ -481,6 +487,7 @@ async function main(): Promise<void> {
     realtime.close();
     federationUplinks.close();
     federation.close();
+    directTransport.close();
     server.close(finalize);
     server.closeIdleConnections();
 

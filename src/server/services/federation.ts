@@ -9,6 +9,8 @@ import { Agent } from "undici";
 import { WebSocket } from "ws";
 import { Readable, type Duplex } from "node:stream";
 import type { IncomingMessage } from "node:http";
+import { DirectLinks, type DirectLinkSettings } from "./direct-links";
+import type { DirectTransport } from "./direct-transport";
 import { TunnelHub } from "./tunnel-hub";
 
 export interface FederationNode {
@@ -49,7 +51,7 @@ export function createFederationAgentToken(database: AppDatabase, userId: number
 // 원격 WAM에 중계·토큰 인증을 허용하는 워크스페이스 API 경로. 인증·관리자 보안·클라이언트 로그는 제외한다.
 // Node fetch(undici)가 응답 헤더를 기다리는 기본 한도.
 const FETCH_HEADERS_TIMEOUT_MS = 5 * 60_000;
-const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage|admin\\/(?:updates|problem-report))";
+const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events|direct)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage|admin\\/(?:updates|problem-report))";
 const FEDERATION_AUTH_URL_PATTERN = new RegExp(`^\\/api\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|\\?|$)`);
 const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|$)`);
 
@@ -89,6 +91,7 @@ export function authenticateFederationAgent(database: AppDatabase) {
 export class FederationService {
   private readonly sockets = new Set<WebSocket>();
   private readonly tunnelKeys = new Map<string, Buffer>();
+  private direct?: DirectLinks;
   constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string, private readonly tunnels = new TunnelHub()) {}
 
   list(): FederationNodeSummary[] {
@@ -285,7 +288,20 @@ export class FederationService {
     });
   }
 
+  // 직접 연결을 켠다. 접속 정보는 이미 있는 통로로 주고받으므로 다른 사람이 끼어들 수 없다(#167).
+  enableDirect(transport: DirectTransport, settings: DirectLinkSettings, stun?: string[]): DirectLinks {
+    this.direct = new DirectLinks(transport, this.tunnels, settings, (nodeId) => this.tunnelKeys.get(nodeId), async (nodeId, sdp) => {
+      const reply = await this.request(nodeId, "/federation/direct", "POST", { sdp }, 25_000);
+      const body = reply.status === 200 ? JSON.parse(Buffer.from(reply.body).toString("utf8")) as { sdp?: unknown } : {};
+      return { status: reply.status, ...(typeof body.sdp === "string" ? { sdp: body.sdp } : {}) };
+    }, stun);
+    return this.direct;
+  }
+
+  isDirect(nodeId: string): boolean { return this.direct?.isOpen(nodeId) ?? false; }
+
   close(): void {
+    this.direct?.close();
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();
     this.tunnels.close();

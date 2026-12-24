@@ -420,6 +420,13 @@ CREATE TABLE IF NOT EXISTS federation_uplinks (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 컴퓨터 연결 설정. direct는 링크로 연결한 컴퓨터와 가능하면 직접 통신할지다(#167).
+CREATE TABLE IF NOT EXISTS federation_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  direct INTEGER NOT NULL DEFAULT 1,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS federation_nodes (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL UNIQUE,

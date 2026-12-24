@@ -22,7 +22,7 @@
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "CHOKIDAR_USEPOLLING=true CHOKIDAR_INTERVAL=300 tsx watch src/server/index.ts",
-    "build": "cross-env NODE_ENV=production vite build && cross-env NODE_ENV=production tsup src/server/index.ts scripts/create-admin.ts scripts/create-test-user.ts scripts/create-full-backup.ts scripts/check-deployment-readiness.ts scripts/drill-deployment.ts scripts/run-approved-deployment.ts scripts/restore-full-backup.ts scripts/drill-full-backup.ts scripts/claude-permission-bridge.ts scripts/hook-event-bridge.ts scripts/install-agent-integrations.ts scripts/web-agent-manager-agent.ts scripts/myagent-agent.ts scripts/start-server.ts --format esm --external vite --out-dir dist/server --sourcemap --clean && node scripts/check-public-build.mjs",
+    "build": "cross-env NODE_ENV=production vite build && cross-env NODE_ENV=production tsup src/server/index.ts src/server/services/direct-worker.ts scripts/create-admin.ts scripts/create-test-user.ts scripts/create-full-backup.ts scripts/check-deployment-readiness.ts scripts/drill-deployment.ts scripts/run-approved-deployment.ts scripts/restore-full-backup.ts scripts/drill-full-backup.ts scripts/claude-permission-bridge.ts scripts/hook-event-bridge.ts scripts/install-agent-integrations.ts scripts/web-agent-manager-agent.ts scripts/myagent-agent.ts scripts/start-server.ts --format esm --external vite --out-dir dist/server --sourcemap --clean && node scripts/check-public-build.mjs",
     "release:package": "npm run build && tsx scripts/package-release.ts",
     "desktop": "electron .",
     "desktop:package": "npm run build && electron-builder --publish never",
@@ -71,6 +71,7 @@
     "express": "^5.2.1",
     "google-auth-library": "^11.0.0",
     "lucide-react": "^1.28.0",
+    "node-datachannel": "^0.33.7",
     "node-pty": "^1.1.0",
     "pixelmatch": "^7.2.0",
     "playwright-core": "^1.62.1",

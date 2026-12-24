@@ -174,6 +174,10 @@
 | `src/server/services/quick-prompts.ts` | `QuickPromptService` | 계정마다 자주 쓰는 문구를 저장한다. API는 `routes/quick-prompt-routes.ts`(#160) |
 | `src/server/services/federation-pairing.ts` | `FederationPairingService`, `FederationUplinkService` | 일회용 링크로 짝을 맺고, 추가한 컴퓨터에서 메인으로 가는 연결을 저장·유지·해제한다(#167) |
 | `src/server/services/tunnel-hub.ts` | `TunnelHub` | 메인 쪽 통로. 컴퓨터가 걸어 둔 연결을 모아 HTTP·WebSocket 요청마다 꺼내 쓴다(#167) |
+| `src/server/services/direct-links.ts`, `tests/direct-link.test.ts` | `DirectLinks`, `DirectLinkSettings`, `stunServers` | 메인이 링크로 연결한 컴퓨터마다 직접 통신을 시도하고 끊기면 기존 통로로 돌린다(#167) |
+| `src/server/services/direct-transport.ts` | `DirectTransport` | 직접 통신 프로세스를 켜고 접속 정보와 통로를 주고받는다(#167) |
+| `src/server/services/direct-worker.ts` | - | `node-datachannel`로 직접 통신하는 별도 프로세스. 암호화된 내용만 옮기고, 받는 쪽이 느리면 보내기를 멈춘다(#167) |
+| `scripts/check-direct-nat.sh`, `scripts/check-direct-nat.ts` | - | 공유기 두 대를 흉내 내 직접 통신을 확인하는 시험. 관리자 권한이 필요해 GitHub Actions에서 돌린다(#167) |
 | `src/server/services/tunnel-uplink.ts` | `TunnelUplink`, `isTunnelSocket` | 추가한 컴퓨터 쪽 통로. 메인으로 먼저 접속하고 끊기면 다시 건다(#167) |
 | `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
 | `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |

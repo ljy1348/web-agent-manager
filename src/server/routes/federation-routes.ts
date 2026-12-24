@@ -4,13 +4,15 @@ import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } f
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
 import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { FederationPairingService, FederationUplinkService } from "../services/federation-pairing";
-import { isTunnelSocket } from "../services/tunnel-uplink";
+import { isTunnelSocket, uplinkOf } from "../services/tunnel-uplink";
 import { writeAudit } from "../core/audit";
 import type { PushEventJournal } from "../services/push-event-journal";
 import type { KeepaliveOwner } from "../services/keepalive-owner";
 import { resolveRemoteChatLink } from "../services/federation-push-poller";
 import { isRemoteChatLink } from "../../shared/remote-chat-link";
 import { createLogger } from "../core/logger";
+import { stunServers, type DirectLinks, type DirectLinkSettings } from "../services/direct-links";
+import type { DirectTransport } from "../services/direct-transport";
 
 // 중계한 콘텐츠에 붙이는 정책. 파일 API의 HTML·PDF 미리보기와 같은 기준이다.
 const RELAYED_CONTENT_POLICY = "sandbox; default-src 'none'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; script-src 'none'; connect-src 'none'; frame-src 'none'; form-action 'none'; frame-ancestors 'self'";
@@ -48,8 +50,26 @@ export function createFederationPairRouter(database: AppDatabase, pairing: Feder
 }
 
 // 연결 링크 만들기(메인)와 받은 링크로 연결하기(PC) API를 만든다(#167).
-export function createFederationLinkRouter(database: AppDatabase, pairing: FederationPairingService, uplinks: FederationUplinkService): Router {
+export function createFederationLinkRouter(database: AppDatabase, pairing: FederationPairingService, uplinks: FederationUplinkService, direct?: { transport: DirectTransport; settings: DirectLinkSettings; links: DirectLinks }): Router {
   const router = Router();
+  // 메인이 보낸 접속 정보에 답한다. 링크로 만든 통로로 온 요청만 받는다(#167).
+  router.post("/federation/direct", (request: AuthenticatedRequest, response) => {
+    const uplink = uplinkOf(request.socket);
+    if (!uplink || !request.federationAuthenticated) return response.status(404).json({ error: "링크로 연결한 메인만 요청할 수 있습니다." });
+    if (!direct?.settings.enabled) return response.status(409).json({ error: "이 컴퓨터에서 직접 연결을 꺼 두었습니다." });
+    const sdp = request.body?.sdp;
+    if (typeof sdp !== "string") return response.status(400).json({ error: "접속 정보가 필요합니다." });
+    uplink.answerDirect(direct.transport, sdp, stunServers()).then((answer) => response.json({ sdp: answer }), (error: Error) => response.status(502).json({ error: error.message }));
+  });
+  router.get("/federation/settings", requireAdmin, (_request, response) => response.json({ direct: direct?.settings.enabled ?? false }));
+  router.put("/federation/settings", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+    if (typeof request.body?.direct !== "boolean" || !direct) return response.status(400).json({ error: "설정 값을 확인해 주세요." });
+    direct.settings.enabled = request.body.direct;
+    direct.links.applySettings();
+    if (!request.body.direct) uplinks.closeDirect();
+    writeAudit(database, request.authUser!.id, "federation.settings.update", "federation_settings", "1", { direct: request.body.direct });
+    response.json({ direct: request.body.direct });
+  });
   router.post("/federation/pairings", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
     try { response.status(201).json(pairing.createLink(request.authUser!.id)); } catch (error) { next(error); }
   });
@@ -104,7 +124,7 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     const changed = database.prepare("UPDATE federation_agent_tokens SET revoked_at = CURRENT_TIMESTAMP WHERE id = ? AND revoked_at IS NULL").run(request.params.id).changes;
     response.status(changed ? 204 : 404).end();
   });
-  router.get("/federation/nodes", requireAdmin, (_request, response) => response.json({ nodes: federation.list() }));
+  router.get("/federation/nodes", requireAdmin, (_request, response) => response.json({ nodes: federation.list().map((node) => ({ ...node, direct: federation.isDirect(node.id) })) }));
   router.post("/federation/nodes", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
     const { name, url, token } = request.body ?? {};
     if (typeof name !== "string" || typeof url !== "string" || typeof token !== "string") return response.status(400).json({ error: "컴퓨터 이름, WAM 주소, 연결 토큰이 필요합니다." });

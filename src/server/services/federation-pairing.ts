@@ -67,8 +67,8 @@ export class FederationUplinkService {
     for (const row of this.rows()) await this.open(row);
   }
 
-  list(): Array<{ id: string; main_url: string; created_at: string; state: UplinkState; error: string | null }> {
-    return this.rows().map((row) => ({ id: row.id, main_url: row.main_url, created_at: row.created_at, state: this.uplinks.get(row.id)?.state ?? "connecting", error: this.uplinks.get(row.id)?.error ?? null }));
+  list(): Array<{ id: string; main_url: string; created_at: string; state: UplinkState; error: string | null; direct: boolean }> {
+    return this.rows().map((row) => ({ id: row.id, main_url: row.main_url, created_at: row.created_at, state: this.uplinks.get(row.id)?.state ?? "connecting", error: this.uplinks.get(row.id)?.error ?? null, direct: this.uplinks.get(row.id)?.isDirect ?? false }));
   }
 
   // 링크로 메인에 이 컴퓨터를 등록한다. 메인에는 이 컴퓨터를 다룰 연결 토큰을 암호화해 넘긴다.
@@ -116,6 +116,9 @@ export class FederationUplinkService {
     })();
     return true;
   }
+
+  // 설정을 끄면 메인과의 직접 연결을 닫는다. 연결 자체는 메인 주소를 거쳐 이어진다.
+  closeDirect(): void { for (const uplink of this.uplinks.values()) uplink.closeDirect(); }
 
   close(): void {
     for (const uplink of this.uplinks.values()) uplink.close();

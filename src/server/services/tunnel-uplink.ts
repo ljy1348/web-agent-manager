@@ -1,7 +1,10 @@
+import crypto from "node:crypto";
 import type { Server } from "node:http";
 import type { Duplex } from "node:stream";
+import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
 import { createLogger } from "../core/logger";
+import type { DirectTransport } from "./direct-transport";
 import { securePcSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
 
 export type UplinkState = "connecting" | "connected" | "rejected";
@@ -17,11 +20,16 @@ const log = createLogger("tunnel");
 // 같은 이유로 계속 실패하면 이 간격으로만 기록한다.
 const SAME_REASON_LOG_MS = 60 * 60_000;
 
-const tunnelSockets = new WeakSet<object>();
+const tunnelSockets = new WeakMap<object, TunnelUplink>();
 
 // 통로로 들어온 연결인지 본다. 서버는 이런 연결에서 연결 토큰이 있는 요청만 받는다.
 export function isTunnelSocket(socket: unknown): boolean {
   return typeof socket === "object" && socket !== null && tunnelSockets.has(socket);
+}
+
+// 이 요청이 들어온 통로가 어느 메인과의 연결인지 찾는다.
+export function uplinkOf(socket: unknown): TunnelUplink | undefined {
+  return typeof socket === "object" && socket !== null ? tunnelSockets.get(socket) : undefined;
 }
 
 // PC 쪽 통로. 메인으로 연결 몇 개를 먼저 걸어 두고, 메인이 쓰기 시작하면 이 서버로 넘긴 뒤 새로 채운다(#167).
@@ -32,6 +40,7 @@ export class TunnelUplink {
   private retryTimer?: NodeJS.Timeout;
   private closed = false;
   private currentState: UplinkState = "connecting";
+  private direct?: { link: string; open: boolean; transport: DirectTransport };
   private failure: { reason: string; loggedAt: number } | null = null;
 
   constructor(private readonly target: UplinkTarget, private readonly server: Server, private readonly silenceMs = 70_000) {}
@@ -57,6 +66,7 @@ export class TunnelUplink {
 
   close(): void {
     this.closed = true;
+    this.closeDirect();
     clearTimeout(this.retryTimer);
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();
@@ -107,23 +117,48 @@ export class TunnelUplink {
     webSocket.on("open", () => {
       stream = tunnelByteStream(webSocket);
       stream.on("error", () => webSocket.terminate());
-      const secure = securePcSide(stream, nodeId, psk);
+      const secure = this.serve(stream, () => { used = true; this.waiting -= 1; this.fill(); });
       secure.on("error", (error) => { reason ||= `암호화 연결 실패: ${error.message}`; webSocket.terminate(); });
       secure.on("close", () => webSocket.terminate());
       secure.once("secureConnect", () => { ready = true; this.failures = 0; this.noteConnected(); this.currentState = "connected"; });
-      // 메인이 첫 요청을 보내면 이 서버의 새 연결로 넘긴다. 미리 넘기면 서버가 빈 연결로 보고 끊는다.
-      secure.once("readable", () => {
-        const first = secure.read() as Buffer | null;
-        if (!first) return webSocket.terminate();
-        used = true;
-        this.waiting -= 1;
-        secure.unshift(first);
-        tunnelSockets.add(secure);
-        // 원래 접속자의 접속망은 메인이 헤더로 따로 알린다. 통로 자체는 내부 연결로 본다.
-        Object.defineProperty(secure, "remoteAddress", { value: "127.0.0.1" });
-        this.server.emit("connection", secure);
-        this.fill();
-      });
     });
   }
+  // 통로 하나를 암호화하고, 메인이 첫 요청을 보내면 이 서버의 새 연결로 넘긴다. 미리 넘기면 서버가 빈 연결로 보고 끊는다.
+  // 직접 연결로 열린 통로도 같은 방식으로 받는다.
+  serve(stream: Duplex, used: () => void = () => undefined): TLSSocket {
+    const secure = securePcSide(stream, this.target.nodeId, this.target.psk);
+    secure.on("error", () => stream.destroy());
+    secure.once("readable", () => {
+      const first = secure.read() as Buffer | null;
+      if (!first) { stream.destroy(); return; }
+      used();
+      secure.unshift(first);
+      tunnelSockets.set(secure, this);
+      // 원래 접속자의 접속망은 메인이 헤더로 따로 알린다. 통로 자체는 내부 연결로 본다.
+      Object.defineProperty(secure, "remoteAddress", { value: "127.0.0.1" });
+      this.server.emit("connection", secure);
+    });
+    return secure;
+  }
+
+  // 메인이 보낸 접속 정보를 받아 직접 연결을 시작한다. 메인마다 하나만 두고, 새로 요청하면 이전 것을 닫는다(#167).
+  async answerDirect(transport: DirectTransport, offer: string, stun: string[]): Promise<string> {
+    this.closeDirect();
+    const link = crypto.randomUUID();
+    const direct = { link, open: false, transport };
+    this.direct = direct;
+    return transport.start(link, {
+      opened: () => { direct.open = true; },
+      closed: () => { if (this.direct === direct) this.direct = undefined; },
+      stream: (socket) => { if (this.closed) socket.destroy(); else { const secure = this.serve(socket); secure.on("close", () => socket.destroy()); } },
+    }, stun, offer);
+  }
+
+  closeDirect(): void {
+    const direct = this.direct;
+    this.direct = undefined;
+    direct?.transport.drop(direct.link);
+  }
+
+  get isDirect(): boolean { return Boolean(this.direct?.open); }
 }
