@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { AuthUser, QueuedPromptItem } from "../../shared/types";
+import type { AuthUser, CliQueueState, QueuedPromptItem } from "../../shared/types";
 import type { AppDatabase } from "../core/database";
 import { onChatIdle } from "../core/chat-busy";
 import type { RealtimeHub } from "./realtime";
@@ -58,7 +58,7 @@ export class ChatPromptQueueService {
     private readonly database: AppDatabase,
     private readonly realtime: Pick<RealtimeHub, "broadcast">,
     private readonly dispatch: PromptQueueDispatcher,
-    options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean } = {},
+    private readonly options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean; cliQueue?: (chatId: number) => CliQueueState } = {},
   ) {
     const delayMs = options.autoDrainDelayMs ?? AUTO_DRAIN_DELAY_MS;
     this.autoDrainDelayMs = delayMs;
@@ -120,10 +120,15 @@ export class ChatPromptQueueService {
     return rows.map(toItem);
   }
 
+  // CLI로 넘어간 요청이 말풍선으로 잠깐 떴다 사라지지 않게 CLI 대기열도 같은 알림에 싣는다(#184).
   private broadcast(chatId: number, dispatched?: { id: string; text: string; sentAt: string }): void {
+    let cliQueue: CliQueueState | undefined;
+    // 화면 표시용 값이라 읽지 못해도 요청 전달을 실패로 만들지 않는다.
+    try { cliQueue = this.options.cliQueue?.(chatId); } catch { cliQueue = undefined; }
     this.realtime.broadcast("chat_queue_updated", {
       chatId,
       queuedPrompts: this.list(chatId),
+      ...(cliQueue ? { cliQueue } : {}),
       ...(dispatched ? { dispatched } : {}),
     });
   }

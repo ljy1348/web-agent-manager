@@ -810,6 +810,7 @@ function App(): React.ReactElement {
         if (message.type === "chat_busy" && Number.isInteger(message.payload?.chatId)) patchChatBusy(message.payload.chatId, !!message.payload.busy);
         if (message.type === "chat_queue_updated" && message.payload?.chatId === chatRef.current?.id && Array.isArray(message.payload?.queuedPrompts)) {
           setQueuedPrompts(message.payload.queuedPrompts);
+          if (message.payload.cliQueue) setCliQueue(message.payload.cliQueue);
           const dispatched = message.payload?.dispatched;
           if (dispatched?.id && typeof dispatched?.text === "string" && dispatched.text.trim()) {
             appendDispatchedQueueMessage(Number(message.payload.chatId), String(dispatched.id), dispatched.text, typeof dispatched.sentAt === "string" ? dispatched.sentAt : undefined);
@@ -1198,17 +1199,21 @@ function App(): React.ReactElement {
     }
     setMessages((current: Json[]) => appendDispatchedOptimisticMessage(current, { id: entryId, text, sentAt }));
   }
+  // 바로 보내지 못하면 요청이 CLI 대기열에 남아 있을 수 있어 실제 상태를 다시 보여준다(#184).
+  async function withQueueRefreshOnError(request: () => Promise<any>): Promise<any> {
+    try { return await request(); } catch (error) { void refetchCurrentMessages().catch(() => undefined); throw error; }
+  }
   // CLI가 받아 둔 글을 하던 작업을 멈추고 바로 실행시킨다(#133).
   async function sendCliQueueNow(chatId: number): Promise<void> {
     const selectionVersion = selectionVersionRef.current;
-    const data = await api(`/chats/${chatId}/cli-queue/send-now`, { method: "POST" });
+    const data = await withQueueRefreshOnError(() => api(`/chats/${chatId}/cli-queue/send-now`, { method: "POST" }));
     if (chatRef.current?.id === chatId && selectionVersionRef.current === selectionVersion) setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
   }
   // 대기 요청을 CLI로 보낸다. interrupt면 하던 작업을 멈추고 바로 실행시킨다(#157).
   async function sendQueuedPromptNow(chatId: number, entryId: string, interrupt = false): Promise<void> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
-    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/${interrupt ? "interrupt-send" : "send-now"}`, { method: "POST" });
+    const data = await withQueueRefreshOnError(() => api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/${interrupt ? "interrupt-send" : "send-now"}`, { method: "POST" }));
     const sameContext = chatRef.current?.id === chatId
       && activeNodeIdRef.current === requestNodeId
       && selectionVersionRef.current === selectionVersion;

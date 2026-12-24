@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 
 // 대기 요청 창이 WAM 대기열과 CLI 대기열을 나눠 보여주고, 접은 상태를 기억하는지 확인한다(#133).
 const QUEUED = [
@@ -9,12 +9,14 @@ const CLI_ITEMS = ["주문 번호가 비어 있을 때도 확인해 줘", "로�
 
 // 작업 중인 채팅과 두 대기열을 흉내 낸다.
 async function mockApi(page: Page) {
-  const state = { queued: [...QUEUED], cli: { items: [...CLI_ITEMS], canSendNow: true }, calls: [] as string[] };
-  await page.routeWebSocket("**/ws", () => undefined);
+  const state = { queued: [...QUEUED], cli: { items: [...CLI_ITEMS], canSendNow: true }, calls: [] as string[], socket: null as WebSocketRoute | null, handle: null as ((pathname: string) => Promise<{ status: number; json: object } | null>) | null };
+  await page.routeWebSocket("**/ws", (socket) => { state.socket = socket; });
   await page.route("**/api/**", async (route) => {
     const request = route.request();
     const { pathname } = new URL(request.url());
     if (request.method() !== "GET") state.calls.push(`${request.method()} ${pathname}`);
+    const handled = await state.handle?.(pathname);
+    if (handled) return route.fulfill(handled);
     if (pathname === "/api/chats/1/cli-queue/send-now") { state.cli = { items: [], canSendNow: false }; return route.fulfill({ status: 202, json: { accepted: true, cliQueue: state.cli } }); }
     if (pathname === "/api/chats/1/queue/q1/send-now") { state.queued = []; state.cli = { items: [QUEUED[0].text], canSendNow: true }; return route.fulfill({ status: 202, json: { accepted: true, queuedPrompts: [], cliQueue: state.cli } }); }
     if (pathname === "/api/chats/1/queue/q1/interrupt-send") { state.queued = state.queued.filter((item) => item.id !== "q1"); state.cli = { items: [], canSendNow: false }; return route.fulfill({ status: 202, json: { accepted: true, queuedPrompts: state.queued, cliQueue: state.cli } }); }
@@ -101,4 +103,71 @@ test("한 번에 멈추고 보내며, CLI로만 보내면 뒤에 뜨는 창은 �
   await page.screenshot({ path: "artifacts/339-queue-cli-only-mobile.png" });
   await panel.getByRole("button", { name: /대기 요청/ }).click();
   await expect(panel.getByRole("button", { name: "멈추고 바로 실행" })).toBeVisible();
+});
+
+// 화면이 바뀔 때마다 대기 요청 창의 글과 보낸 말풍선 수를 기록한다.
+async function recordFrames(page: Page, text: string): Promise<() => Promise<string[]>> {
+  await page.evaluate((needle) => {
+    const frames: string[] = [];
+    (window as unknown as { frames: string[] }).frames = frames;
+    const tick = (): void => {
+      const panel = document.querySelector(".queued-prompts-panel");
+      const bubbles = [...document.querySelectorAll("body *")].filter((item) => !item.children.length && item.textContent?.includes(needle) && !item.closest(".queued-prompts-panel")).length;
+      const summary = panel?.querySelector(".queue-toggle span")?.textContent ?? "";
+      const frame = `창:${summary || "없음"} 말풍선:${bubbles}`;
+      if (frames.at(-1) !== frame) frames.push(frame);
+      requestAnimationFrame(tick);
+    };
+    tick();
+  }, text);
+  return () => page.evaluate(() => (window as unknown as { frames: string[] }).frames);
+}
+
+for (const action of ["멈추고 보내기", "CLI로 보내기"] as const) {
+  test(`${action}를 누르면 창과 말풍선이 한 번만 바뀐다 (#184)`, async ({ page }) => {
+    const state = await mockApi(page);
+    const item = QUEUED[1];
+    const interrupt = action === "멈추고 보내기";
+    const empty = { items: [] as string[], canSendNow: false };
+    state.queued = [item];
+    state.cli = empty;
+    const push = (type: string, payload: object): void => state.socket!.send(JSON.stringify({ type, payload }));
+    // 서버처럼 보내는 도중에 대화 갱신 알림이 끼어든다. 멈추고 보낼 때는 거쳐 가는 CLI 대기열을 비어 있다고 알린다.
+    state.handle = async (pathname) => {
+      if (!pathname.endsWith("send-now") && !pathname.endsWith("interrupt-send")) return null;
+      push("chat_queue_updated", { chatId: 1, queuedPrompts: [{ ...item, status: "sending" }], cliQueue: empty });
+      await page.waitForTimeout(200);
+      const dispatched = { id: item.id, text: item.text, sentAt: new Date().toISOString() };
+      state.queued = [];
+      state.cli = interrupt ? empty : { items: [item.text], canSendNow: true };
+      push("chat_queue_updated", { chatId: 1, queuedPrompts: [], cliQueue: state.cli, dispatched });
+      push("history_updated", { chatId: 1 });
+      await page.waitForTimeout(400);
+      return { status: 202, json: { accepted: true, dispatched, queuedPrompts: [], cliQueue: state.cli } };
+    };
+    await page.goto("/?chat=1");
+    const button = page.getByRole("button", { name: action });
+    await expect(button).toBeVisible();
+    const frames = await recordFrames(page, item.text);
+    await button.click();
+    await page.waitForTimeout(1_200);
+    expect(await frames()).toEqual(["창:WAM 1 말풍선:0", interrupt ? "창:없음 말풍선:1" : "창:Claude 1 말풍선:0"]);
+  });
+}
+
+test("멈추지 못하면 CLI에 남은 요청과 이유를 보여준다 (#184)", async ({ page }) => {
+  const state = await mockApi(page);
+  const item = QUEUED[1];
+  state.queued = [item];
+  state.cli = { items: [], canSendNow: false };
+  state.handle = async (pathname) => {
+    if (!pathname.endsWith("interrupt-send")) return null;
+    state.queued = [];
+    state.cli = { items: [item.text], canSendNow: true };
+    return { status: 400, json: { error: "하던 작업을 멈추지 못했습니다." } };
+  };
+  await page.goto("/?chat=1");
+  await page.getByRole("button", { name: "멈추고 보내기" }).click();
+  await expect(page.getByRole("region", { name: "대기 중인 요청" })).toContainText("Claude 1");
+  await expect(page.getByText("하던 작업을 멈추지 못했습니다.")).toBeVisible();
 });

@@ -209,6 +209,7 @@ export class SessionManager {
   private readonly terminals = new Map<number, ManagedTerminal>();
   private readonly adapters: Map<Provider, ProviderAdapter>;
   private readonly inputQueues = new Map<number, Promise<unknown>>();
+  private readonly cliQueueHolds = new Map<number, number>();
   private readonly emptyExitCleanupTimers = new Map<number, NodeJS.Timeout>();
   // 중단 시 Claude가 자기 입력창에 복구해두는 텍스트를 정확한 길이만큼 Backspace로 지우기 위해 기억해둔다.
   private readonly lastPromptText = new Map<number, string>();
@@ -1311,7 +1312,25 @@ export class SessionManager {
   }
 
   // CLI가 받아 두고 아직 시작하지 않은 글을 읽는다. 쉬는 중에는 CLI 대기열이 남지 않으므로 작업 중일 때만 본다(#133).
+  // 바로 보내는 중에는 곧 사라질 중간 상태라 비어 있다고 알린다(#184).
   cliQueue(chatId: number): CliQueueState {
+    return this.cliQueueHolds.has(chatId) ? { items: [], canSendNow: false } : this.readCliQueue(chatId);
+  }
+
+  // 요청을 CLI에 넣고 바로 실행시키는 동안, 화면이 잠깐 거치는 CLI 대기열을 보여주지 않게 한다(#184).
+  async withCliQueueHidden<T>(chatId: number, action: () => Promise<T>): Promise<T> {
+    this.cliQueueHolds.set(chatId, (this.cliQueueHolds.get(chatId) ?? 0) + 1);
+    try {
+      return await action();
+    } finally {
+      const left = this.cliQueueHolds.get(chatId)! - 1;
+      if (left) this.cliQueueHolds.set(chatId, left);
+      else this.cliQueueHolds.delete(chatId);
+    }
+  }
+
+  // CLI 대기열을 실제로 읽는다. 바로 보내기의 진행 확인은 숨긴 동안에도 이 값을 쓴다.
+  private readCliQueue(chatId: number): CliQueueState {
     const empty = { items: [], canSendNow: false };
     const chat = this.database.prepare("SELECT provider, busy, history_file FROM chats WHERE id = ?").get(chatId) as { provider: Provider; busy: number; history_file: string | null } | undefined;
     const adapter = chat && this.adapters.get(chat.provider);
@@ -1329,9 +1348,9 @@ export class SessionManager {
   // 방금 CLI에 넣은 요청이 대기열에 보일 때까지 기다렸다가 바로 보낸다. 그 사이 CLI가 스스로 시작했으면 할 일이 없다(#157).
   async sendCliQueueNowWhenListed(chatId: number, user: AuthUser, timeoutMs = 5_000): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (!this.cliQueue(chatId).canSendNow) {
+    while (!this.readCliQueue(chatId).canSendNow) {
       if (Date.now() >= deadline) {
-        if (!this.cliQueue(chatId).items.length) return;
+        if (!this.readCliQueue(chatId).items.length) return;
         throw new Error("요청은 CLI 대기열에 넣었지만 하던 작업을 멈추지 못했습니다. 지금 작업이 끝나면 실행됩니다.");
       }
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -1345,13 +1364,13 @@ export class SessionManager {
     if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
     this.leaveCopyMode(terminal);
     const key = this.getAdapter(this.getChat(chatId).provider).cliSendNowKey?.(this.captureSnapshot(chatId));
-    if (!key || !this.cliQueue(chatId).items.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
+    if (!key || !this.readCliQueue(chatId).items.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
     if (key === "escape") sendTmuxEscape(terminal.tmuxName);
     else sendTmuxClaudeSendNow(terminal.tmuxName);
     writeAudit(this.database, user.id, "chat.cli_queue_send_now", "chat", chatId);
     for (let attempt = 0; attempt < 25; attempt += 1) {
       await new Promise((resolve) => setTimeout(resolve, 200));
-      if (!this.cliQueue(chatId).items.length) return;
+      if (!this.readCliQueue(chatId).items.length) return;
     }
     throw new Error("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
   }

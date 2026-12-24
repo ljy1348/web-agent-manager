@@ -399,6 +399,7 @@
 | `tests/attachments.test.ts` | 첨부 미리보기 유틸 테스트 | SVG 제외 이미지 확장자 판정, 업로드 다운로드 URL 인코딩, 프로젝트·worktree 상대/절대 이미지 첨부 렌더링과 프로젝트 밖 절대경로 차단, `chat:` 링크가 `onOpenChat` 유무에 따라 채팅 이동 링크·외부 링크로 갈리는지, 파일 줄 링크(`#L줄`)가 프로젝트 파일 링크로 인식되는지 검증 |
 | `tests/git-numstat.test.ts` | 변경 줄 수 테스트 | 이름 변경·바이너리·한글 경로의 추가·삭제 줄 수(#130) |
 | `tests/cli-queue.test.ts`, `tests/e2e/prompt-queue.spec.ts` | 대기열 구분 테스트 | Claude 기록 재생·Codex 화면 판독, 두 묶음 표시, 확인창 거절, 접은 상태 기억(#133), 한 번에 멈추고 보내기와 접힌 CLI 대기열(#157) |
+| `tests/cli-queue-hidden.test.ts` | 바로 보내기 중간 상태 테스트 | 보내는 동안 CLI 대기열을 숨기고, 겹치거나 실패해도 숨김이 남지 않는지(#184) |
 | `tests/e2e/history-scroll-position.spec.ts` | 스크롤 위치 테스트 | 이전 메시지를 불러오거나 답변이 들어올 때 읽던 메시지가 움직인 픽셀을 재고, 터미널·대시보드를 거쳐 돌아온 자리를 확인한다(#132·#136) |
 | `tests/e2e/chat-workbench.spec.ts` | 채팅 화면 디자인 테스트 | 1440·1920·1024·390px에서 상세 정보 칸, 도구 요약 줄, `⋯` 메뉴, 넘침을 확인(#130) |
 | `tests/e2e/workbench-screens.spec.ts` | 나머지 화면 디자인 테스트 | 파일·GitHub·예약·지침·도구·컴퓨터·설정을 390·1440px에서 열어 작은 글자와 넘침을 확인하고, 메뉴를 옮겨도 메뉴 줄이 움직이지 않는지 잰다(#130·#139) |

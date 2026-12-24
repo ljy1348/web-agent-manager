@@ -721,7 +721,7 @@ function resolvePinnedPreset(
       const entryId = String(request.params.entryId ?? "").trim();
       const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_send_now", "chat", chatId, { entryId });
-      response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId) });
+      response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId), cliQueue: sessions.cliQueue(chatId) });
     } catch (error) {
       next(error);
     }
@@ -745,9 +745,13 @@ function resolvePinnedPreset(
         promptQueue.noteManualInterrupt(chatId);
         try { await sessions.interrupt(chatId, request.authUser!); } catch (error) { promptQueue.resumeAutoDrain(chatId); throw error; }
       }
-      const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
-      writeAudit(database, request.authUser!.id, "chat.prompt_queue_interrupt_send", "chat", chatId, { entryId });
-      if (viaCli && dispatched) await sessions.sendCliQueueNowWhenListed(chatId, request.authUser!);
+      const queue = promptQueue;
+      const dispatched = await sessions.withCliQueueHidden(chatId, async () => {
+        const sent = await queue.sendNow(chatId, entryId, request.authUser!);
+        writeAudit(database, request.authUser!.id, "chat.prompt_queue_interrupt_send", "chat", chatId, { entryId });
+        if (viaCli && sent) await sessions.sendCliQueueNowWhenListed(chatId, request.authUser!);
+        return sent;
+      });
       response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId), cliQueue: sessions.cliQueue(chatId) });
     } catch (error) {
       next(error);
@@ -757,7 +761,7 @@ function resolvePinnedPreset(
   router.post("/chats/:id/cli-queue/send-now", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       const chatId = Number(request.params.id);
-      await sessions.sendCliQueueNow(chatId, request.authUser!);
+      await sessions.withCliQueueHidden(chatId, () => sessions.sendCliQueueNow(chatId, request.authUser!));
       response.status(202).json({ accepted: true, cliQueue: sessions.cliQueue(chatId) });
     } catch (error) {
       next(error);

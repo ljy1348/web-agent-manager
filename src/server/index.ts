@@ -357,7 +357,7 @@ async function main(): Promise<void> {
       (commandId) => sessions.sendPrompt(chatId, text, user, { trackedDelivery: true, commandId }),
       () => sessions.deliveryContext(chatId),
     );
-  }, { autoRecoverDrains: false });
+  }, { autoRecoverDrains: false, cliQueue: (chatId) => sessions.cliQueue(chatId) });
   const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
   const chatSearch = new ChatSearchService(database, config.dataDir, config.rootDir,
     (provider, file) => adapters.find((adapter) => adapter.id === provider)?.isHiddenHistoryFile?.(file) ?? false);
