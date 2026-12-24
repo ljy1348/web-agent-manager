@@ -298,6 +298,7 @@ export class HistorySynchronizer {
     const now = Date.now();
     const managed = this.database.prepare("SELECT id FROM chats WHERE status NOT IN ('stopped', 'error')").all() as Array<{ id: number }>;
     for (const { id } of managed) { this.lastManagedAt.set(id, now); this.openTurns.delete(id); }
+    this.database.prepare("UPDATE chats SET external_done_at = NULL WHERE external_done_at IS NOT NULL AND status NOT IN ('stopped', 'error')").run();
     const working = new Set<number>();
     for (const [chatId, { adapter, file, sessionId }] of this.openTurns) {
       const reported = adapter.isWorkingElsewhere?.(file, sessionId) ?? null;
@@ -727,6 +728,13 @@ export class HistorySynchronizer {
     }
     this.backgroundByChat.set(chatId, { adapter, file: session.historyFile, tasks: session.backgroundTasks ?? [], endedAt: session.backgroundEndedAt ?? null, commands: session.backgroundCommands ?? [], sessionId: session.sessionId });
     const completionEdge = decision.notifyCompletion && (!session.turnEndedAt || isTurnEndEdge);
+    // WAM이 켜지 않은 대화의 답변이 방금 끝났으면 '앱 완료'로 보여준다(#197). WAM이 막 끈 채팅과 사용자가 멈춘 답변은 뺀다.
+    if (completionEdge && notifyCompletion && chatState?.status === "stopped" && last && !INTERRUPTED_BY_USER.test(last.content)
+      && Date.now() > (this.lastManagedAt.get(chatId) ?? 0) + EXTERNAL_STOP_GRACE_MS) {
+      const doneAt = new Date().toISOString();
+      this.database.prepare("UPDATE chats SET external_busy = 0, external_done_at = ? WHERE id = ?").run(doneAt, chatId);
+      this.realtime.broadcast("chat_external_busy", { chatId, busy: false, doneAt });
+    }
     if (completionEdge) {
       this.considerCompletionNotification(chatId, session, last, notifyCompletion, chatState?.origin ?? "user");
       // 시작 스캔의 과거 턴과 종료된 외부 채팅은 훅 대조 대상이 아니므로 실시간 주기의 실행 중 채팅만 센다.

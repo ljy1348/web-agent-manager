@@ -1967,6 +1967,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!chatColumns.some((column) => column.name === "external_busy")) {
     database.exec("ALTER TABLE chats ADD COLUMN external_busy INTEGER NOT NULL DEFAULT 0");
   }
+  // 다른 앱에서 답변이 끝난 시각. WAM에서 켜면 지운다(#197).
+  if (!chatColumns.some((column) => column.name === "external_done_at")) {
+    database.exec("ALTER TABLE chats ADD COLUMN external_done_at TEXT");
+  }
   // 연결된 컴퓨터의 알림도 제목과 내용을 앱 푸시로 전한다(#152).
   const pushEventColumns = database.prepare("PRAGMA table_info(push_event_journal)").all() as Array<{ name: string }>;
   for (const [name, type] of [["title", "TEXT"], ["body", "TEXT"], ["chat_id", "INTEGER"]]) {

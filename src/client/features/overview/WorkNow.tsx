@@ -28,7 +28,7 @@ export function WorkNow({ approvals, activeChats, otherComputerChats, projects, 
     .map((chat) => ({ chat, activity: chatActivity(chat, pending) }))
     .filter(({ activity }) => activity.className === "working" || ATTENTION_STATES.includes(activity.className))
     .sort((left, right) => Number(ATTENTION_STATES.includes(right.activity.className)) - Number(ATTENTION_STATES.includes(left.activity.className)));
-  const elsewhere = otherComputerChats.filter(({ activity }) => activity.className !== "idle");
+  const elsewhere = otherComputerChats.filter(({ activity }) => !["idle", "completed"].includes(activity.className));
   const idleCount = activeChats.filter((chat) => chatActivity(chat, pending).className === "idle").length + otherComputerChats.length - elsewhere.length;
   return <>
     {pending.length > 0 && <section className="dash-waiting" aria-label="답을 기다리는 요청">

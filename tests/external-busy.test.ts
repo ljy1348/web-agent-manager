@@ -130,6 +130,39 @@ describe("다른 앱에서 작업 중인 대화 (#151)", () => {
     }
   });
 
+  it("Codex 앱의 답변이 끝나면 완료 시각을 알리고, 답변 없이 끝난 턴은 알리지 않는다 (#197)", () => {
+    const { createSync, append, state, events } = setup("codex");
+    const reply = { type: "response_item", payload: { type: "message", id: "r1", role: "assistant", content: [{ type: "output_text", text: "답변" }] } };
+    const sync = createSync(); later(1);
+    append({ ...codexMeta, payload: { ...codexMeta.payload, cwd: path.join(roots[0]!, "project") } }, codexEvent("task_started"), codexUser("1")); sync.syncAll(true);
+    later(2); append(reply, codexEvent("task_complete")); sync.syncActive(true);
+    expect(state()).toEqual(OFF);
+    expect(events.at(-1)).toEqual({ chatId: 1, busy: false, doneAt: "2026-12-23T10:00:03.000Z" });
+    later(60); append(codexEvent("task_started"), codexUser("2")); sync.syncActive(true);
+    later(2); append(codexEvent("task_complete")); sync.syncActive(true);
+    expect(events.at(-1)).toEqual({ chatId: 1, busy: false });
+  });
+
+  it("앱에서 끝난 답변만 완료 시각을 남기고, WAM에서 켜면 지운다 (#197)", () => {
+    const { database, createSync, append } = setup("claude");
+    const doneAt = () => (database.prepare("SELECT external_done_at AS at FROM chats").get() as { at: string | null }).at;
+    const sync = createSync(); later(1); append(user("예전 질문"), answer("예전 답변", "end_turn")); sync.syncAll(false);
+    // 서버를 켤 때 읽은 지난 답변은 방금 끝난 것이 아니다.
+    expect(doneAt()).toBeNull();
+    later(60); append(user("질문")); sync.syncActive(true);
+    later(10); append(answer("끝", "end_turn")); sync.syncActive(true);
+    expect(doneAt()).toBe(new Date().toISOString());
+    database.prepare("UPDATE chats SET status = 'running'").run(); sync.syncActive(true);
+    expect(doneAt()).toBeNull();
+    // WAM에서 끝낸 답변은 앱 완료가 아니다.
+    later(10); append(user("WAM 질문"), answer("WAM 답변", "end_turn")); sync.syncActive(true);
+    database.prepare("UPDATE chats SET status = 'stopped'").run(); later(10); sync.syncActive(true);
+    expect(doneAt()).toBeNull();
+    later(60); append(user("다시 앱에서")); sync.syncActive(true);
+    later(5); append(user("[Request interrupted by user]")); sync.syncActive(true);
+    expect(doneAt()).toBeNull();
+  });
+
   it("WAM에서 답변 도중 끈 채팅은 작업 중으로 보지 않고, 그 뒤 앱에서 이어 쓰면 보인다", () => {
     const { database, createSync, append, state } = setup("claude");
     const sync = createSync(); later(1); append(user("질문")); sync.syncAll(true);

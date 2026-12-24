@@ -827,7 +827,7 @@ function App(): React.ReactElement {
         }
         // 다른 앱에서 작업을 시작하거나 끝낸 대화(#151).
         if (message.type === "chat_external_busy" && Number.isInteger(message.payload?.chatId)) {
-          const patch = (item: Json): Json => item.id === message.payload.chatId ? { ...item, external_busy: message.payload.busy ? 1 : 0 } : item;
+          const patch = (item: Json): Json => item.id === message.payload.chatId ? { ...item, external_busy: message.payload.busy ? 1 : 0, ...(message.payload.doneAt ? { external_done_at: message.payload.doneAt } : {}) } : item;
           setChats((items: Json[]) => items.map(patch));
           setChat((currentChat: Json | null) => currentChat ? patch(currentChat) : currentChat);
         }
