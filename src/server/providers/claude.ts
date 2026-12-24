@@ -962,7 +962,8 @@ export class ClaudeAdapter implements ProviderAdapter {
   createMonitorLaunch(cwd: string): ProviderLaunch {
     ensureClaudeOnboardingComplete(os.homedir());
     ensureClaudeWorkspaceTrusted(os.homedir(), cwd);
-    return { command: "claude", args: ["--safe-mode", "--ax-screen-reader"] };
+    // /usage를 열고 닫기만 해도 대화 기록이 남아, Claude 앱 목록에 제목 없는 세션이 쌓였다(#183).
+    return { command: "claude", args: ["--safe-mode", "--ax-screen-reader"], env: { CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1" } };
   }
 
   // 추가 계정은 자기 폴더의 .claude.json을 읽으므로, 기본 계정에 하던 첫 실행 처리를 그 폴더에도 한다(#125).

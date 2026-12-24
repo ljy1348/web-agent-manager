@@ -93,7 +93,10 @@ describe("Claude 세션 기록 파싱", () => {
 
   it("상태 조회 전용 실행은 인증과 내장 명령만 남기는 경량 모드를 사용한다", () => {
     const adapter = new ClaudeAdapter("/tmp/settings.json", { WAM_HOOK: "enabled" });
-    expect(adapter.createMonitorLaunch("/tmp")).toEqual({ command: "claude", args: ["--safe-mode", "--ax-screen-reader"] });
+    // 조회용 실행은 대화 기록을 남기지 않는다. 남기면 Claude 앱에 제목 없는 세션이 쌓인다(#183).
+    expect(adapter.createMonitorLaunch("/tmp")).toEqual({ command: "claude", args: ["--safe-mode", "--ax-screen-reader"], env: { CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1" } });
+    // 사용자가 시작한 채팅은 기록이 있어야 이어서 할 수 있다.
+    expect(adapter.createLaunch("/tmp").env ?? {}).not.toHaveProperty("CLAUDE_CODE_SKIP_PROMPT_HISTORY");
     expect(adapter.createLaunch("/tmp").args).toEqual(["--settings", "/tmp/settings.json"]);
     expect(adapter.supportsNewSessionId).toBe(true);
     expect(adapter.createLaunch("/tmp", undefined, "11111111-1111-4111-8111-111111111111").args).toEqual([
