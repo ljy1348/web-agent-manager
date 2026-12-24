@@ -32,7 +32,7 @@ interface GitCommit {
 type GhObject = Record<string, unknown>;
 
 // 지정 작업 디렉터리에서 인자 배열 기반 명령을 실행한다.
-async function run(command: string, args: string[], cwd: string): Promise<string> {
+export async function run(command: string, args: string[], cwd: string): Promise<string> {
   const { stdout } = await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
   return stdout.trim();
 }

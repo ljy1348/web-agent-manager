@@ -4,6 +4,7 @@ import { api } from "../../api";
 import { delegationActivity, isDelegationForChat } from "../../components/SubagentManager";
 import { elapsedLabel, formatUsageResetAt } from "../../lib/format";
 import type { Json } from "../../types";
+import { PrWatchToggle } from "./PrWatchToggle";
 
 // 넓은 화면에서 상세 정보 칸을 채팅 옆에 늘 펼쳐 두는 최소 폭.
 export const DETAIL_PANEL_DOCKED_QUERY = "(min-width: 1280px)";
@@ -121,6 +122,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
       </dl>{props.controls}</section>
       {props.branchControl && <section className="chat-detail-branch"><h3>브랜치</h3>{props.branchControl}</section>}
       {props.onOrchestrationChanged && <OrchestrationToggle key={chat.id} chat={chat} onChanged={props.onOrchestrationChanged} onOpen={props.onOpenSubagents} />}
+      {props.onOrchestrationChanged && !project.projectless && <PrWatchToggle key={`pr:${chat.id}`} chatId={Number(chat.id)} />}
       {(background.length > 0 || props.nativeWorking > 0 || props.backgroundCommands.length > 0) && <section><h3>뒤에서 실행 중</h3><ul>
         {background.map((item) => {
           const state = delegationActivity(item);

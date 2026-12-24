@@ -807,3 +807,12 @@
 .return-latest { display: flex; flex: none; justify-content: center; padding: 6px 0; }
 .return-latest button { min-height: 36px; padding: 4px 16px; border: 1px solid var(--border-strong); border-radius: 999px; background: #fff; font-size: 14px; }
 @media (max-width: 760px) { .chat-search-dialog { height: 100dvh; } .chat-search-form { padding: 14px 16px 0; } .chat-search-status { padding: 10px 16px; } }
+
+/* PR 리뷰 받기 (#163) */
+.chat-detail .pr-watch-link { display: block; overflow: hidden; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.pr-watch-options { display: grid; gap: 8px; margin-top: 8px; }
+.pr-watch-options label { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
+.pr-watch-options form { display: flex; align-items: center; gap: 8px; }
+.pr-watch-options :is(select, input) { width: 96px; min-height: 34px; }
+.pr-watch-options button { min-height: 34px; flex: none; padding: 4px 12px; font-size: 13px; }
+@media (max-width: 760px) { .pr-watch-options :is(select, input, button) { min-height: 44px; font-size: 16px; } }

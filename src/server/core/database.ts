@@ -347,6 +347,24 @@ CREATE TABLE IF NOT EXISTS messenger_approvals (
   PRIMARY KEY (approval_id, thread_ref)
 );
 
+-- 채팅의 PR에 온 새 리뷰와 실패한 검사를 그 채팅에 넘기는 설정(#163). seen은 이미 넘긴 의견, failed_sha는 실패를 알린 커밋이다.
+CREATE TABLE IF NOT EXISTS pr_watches (
+  chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  pr_number INTEGER,
+  manual INTEGER NOT NULL DEFAULT 0,
+  pr_url TEXT NOT NULL DEFAULT '',
+  pr_title TEXT NOT NULL DEFAULT '',
+  max_rounds INTEGER NOT NULL,
+  rounds INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'watching', 'limit', 'closed', 'error')),
+  detail TEXT NOT NULL DEFAULT '',
+  seen TEXT,
+  failed_sha TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  checked_at TEXT
+);
+
 -- 같은 메시지를 두 번 실행하지 않게 받은 메시지 ID를 남기고, 꺼져 있던 동안 온 것을 찾을 기준으로 쓴다.
 CREATE TABLE IF NOT EXISTS messenger_events (
   service TEXT NOT NULL,

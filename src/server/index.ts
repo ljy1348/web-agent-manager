@@ -25,7 +25,7 @@ import { createQuickPromptRouter } from "./routes/quick-prompt-routes";
 import { QuickPromptService } from "./services/quick-prompts";
 import { createFileRouter } from "./routes/file-routes";
 import { createInstructionRouter } from "./routes/instruction-routes";
-import { createGitRouter } from "./routes/git-routes";
+import { createGitRouter, run as runCommand } from "./routes/git-routes";
 import { createOperationsRouter } from "./routes/operations-routes";
 import { createToolRouter } from "./routes/tool-routes";
 import { installGrokHooks, prepareRuntimeFiles } from "./services/runtime-files";
@@ -51,6 +51,8 @@ import { SystemMetricsService } from "./services/system-metrics";
 import { SessionBackupService } from "./services/session-backups";
 import { ChatDeletionService } from "./services/chat-deletion";
 import { ChatSearchService } from "./services/chat-search";
+import { PrWatchService } from "./services/pr-watch";
+import { createPrWatchRouter } from "./routes/pr-watch-routes";
 import { createChatSearchRouter } from "./routes/chat-search-routes";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
 import { AgentBridge } from "./services/agent-bridge";
@@ -356,6 +358,8 @@ async function main(): Promise<void> {
   const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime, (chatId) => chatSearch.forget(chatId));
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
+  const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
+  app.use("/api", createPrWatchRouter(prWatches));
   const messengers = new MessengerService({
     database, vault: credentialVault, adapters, accounts, sessions, queue: chatPromptQueue, approvals, history: historyCache, publicUrl: config.publicUrl,
     connect: (service, secrets, handlers) => service === "slack" ? new SlackConnection(secrets, handlers) : new DiscordConnection(secrets, handlers),
@@ -450,6 +454,7 @@ async function main(): Promise<void> {
   keepaliveOwner.start();
   messengers.start();
   chatSearch.start();
+  prWatches.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
@@ -477,6 +482,7 @@ async function main(): Promise<void> {
     keepaliveOwner.stop();
     messengers.close();
     chatSearch.close();
+    prWatches.close();
     clearInterval(pushMaintenance);
     clearTimeout(firstAutoBackup);
     clearInterval(autoBackupTimer);
