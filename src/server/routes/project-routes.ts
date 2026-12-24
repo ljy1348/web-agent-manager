@@ -230,6 +230,34 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       response.json({ chats: visibleChats(active, adapterById) });
       return;
     }
+    // 최근 채팅부터 나눠 받는다(#199). 열려 있거나 승인을 기다리는 채팅과 작업공간별 채팅은 개수와 상관없이 모두 준다.
+    // 화면이 이 목록으로 승인 카드를 거르고, 작업공간의 마지막 채팅인지도 세기 때문이다.
+    const limit = Number(request.query.limit);
+    if (Number.isInteger(projectId) && projectId > 0 && Number.isInteger(limit) && limit > 0) {
+      const include = String(request.query.include ?? "").split(",").map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 10);
+      const listed = "project_id = ? AND origin = 'user' AND delete_requested_at IS NULL";
+      const projectless = (database.prepare("SELECT projectless FROM projects WHERE id = ?").get(projectId) as { projectless: number } | undefined)?.projectless === 1;
+      const recent = database.prepare(`SELECT id FROM chats WHERE ${listed} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY updated_at DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
+      const always = database.prepare(`
+        SELECT id FROM chats WHERE ${listed} AND (
+          ${projectless ? "" : "worktree_path IS NOT NULL OR"} status NOT IN ('stopped', 'error') OR busy = 1
+          OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM approvals WHERE status = 'pending')
+          OR id IN (SELECT value FROM json_each(?))
+        )
+      `).all(projectId, JSON.stringify(include)) as Array<{ id: number }>;
+      const rows = database.prepare(`
+        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+          CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
+          st.state AS transport_state, st.cohort AS transport_cohort
+        FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
+        LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
+        WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY c.updated_at DESC
+      `).all(JSON.stringify([...recent, ...always].map((row) => row.id))) as Array<Record<string, unknown>>;
+      const { total } = database.prepare(`SELECT COUNT(*) AS total FROM chats WHERE ${listed}`).get(projectId) as { total: number };
+      const visible = visibleChats(rows, adapterById);
+      response.json({ chats: visible, total: total - (rows.length - visible.length) });
+      return;
+    }
     // 위임으로 만든 자식 채팅은 목록에서만 빼고, 단건 조회는 origin을 보지 않는다.
     const chats = Number.isInteger(projectId) && projectId > 0
       ? database.prepare(`

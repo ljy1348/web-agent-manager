@@ -103,6 +103,30 @@ function createBridge(database: AppDatabase, dataDir: string): {
   return { bridge, started, sent };
 }
 
+describe("채팅 목록 나눠 받기 (#199)", () => {
+  it("최근 채팅만 주되 작업공간·실행 중·승인 대기·보고 있는 채팅은 오래됐어도 함께 준다", async () => {
+    const { base, database, projectId } = await startServer();
+    const add = (title: string, minute: number, extra: Record<string, unknown> = {}): number => {
+      const row: Record<string, unknown> = { project_id: projectId, provider: "claude", tmux_name: title, status: "stopped", title, updated_at: new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString(), ...extra };
+      return Number(database.prepare(`INSERT INTO chats(${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`).run(...Object.values(row)).lastInsertRowid);
+    };
+    add("작업공간", 1, { worktree_path: "/tmp/w" }); add("실행 중", 2, { status: "running" }); const viewing = add("보는 중", 3); const waiting = add("승인 대기", 4);
+    add("위임", 50, { origin: "delegation" }); for (let index = 0; index < 5; index += 1) add(`일반 ${index}`, 10 + index);
+    database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload, status) VALUES ('a1', ?, 'claude', 'terminal_approval', '{}', 'pending')").run(waiting);
+    const read = async (query: string): Promise<{ titles: string[]; total?: number }> => {
+      const data = await (await fetch(`${base}/chats?projectId=${projectId}${query}`)).json() as { chats: Array<{ title: string }>; total?: number };
+      return { titles: data.chats.map((chat) => chat.title), total: data.total };
+    };
+    expect(await read(`&limit=2&include=${viewing}`)).toEqual({ titles: ["일반 4", "일반 3", "승인 대기", "보는 중", "실행 중", "작업공간"], total: 9 });
+    expect((await read("&limit=100")).titles).toHaveLength(9);
+    // 개수를 말하지 않는 이전 화면에는 지금까지처럼 모두 준다.
+    expect(await read("")).toMatchObject({ total: undefined, titles: { length: 9 } });
+    // 프로젝트 없는 대화는 채팅마다 폴더가 있으므로 폴더가 있어도 나눠 준다.
+    database.prepare("UPDATE projects SET projectless = 1 WHERE id = ?").run(projectId); database.prepare("UPDATE chats SET worktree_path = '/tmp/' || id").run();
+    expect((await read("&limit=1")).titles).toEqual(["일반 4", "승인 대기", "실행 중"]);
+  });
+});
+
 describe("위임 채팅 origin", () => {
   it("기존 채팅은 origin이 user이고 누락 컬럼은 기본값 user로 채워진다", async () => {
     const { database, projectId } = await startServer();

@@ -4,6 +4,7 @@ import { ArrowUp, Bot, Ellipsis, Menu, PanelLeftClose, PanelLeftOpen, PanelRight
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
 import { ActionMenu } from "../../components/ActionMenu";
+import { MoreChats } from "../../components/MoreChats";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
@@ -133,7 +134,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -1317,7 +1318,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         {!!(chats as Json[]).length && <button type="button" className="chat-select-toggle" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}
       </div>
       {selectingChats && <div className="chat-bulk-actions">
-        <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : "전체 선택"}</button></div>
+        <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : unloadedChatCount ? "불러온 채팅 선택" : "전체 선택"}</button></div>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? "처리 중…" : "선택 백업 후 삭제"}</button>
       </div>}
@@ -1328,7 +1329,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         <button type="button" className="chat-group-head" aria-expanded={!collapsedGroups[group.key]} onClick={() => setCollapsedGroups((current) => ({ ...current, [group.key]: !current[group.key] }))}>
           <span className="chat-group-caret">{collapsedGroups[group.key] ? "▸" : "▾"}</span>
           <b>{group.label}</b>
-          <span className="chat-group-count">{group.chats.length}</span>
+          <span className="chat-group-count">{group.chats.length + (group.worktreePath ? 0 : unloadedChatCount)}</span>
         </button>
         {!collapsedGroups[group.key] && <>
           {group.worktreePath && <div className="chat-group-actions">{createTargets.map((target) => (
@@ -1336,6 +1337,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           ))}</div>}
           {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>채팅 없는 작업공간입니다.</p>}
           {group.chats.map((chat: Json) => renderChatItem(chat))}
+          {!group.worktreePath && <MoreChats remaining={unloadedChatCount} load={loadMoreChats} />}
         </>}
       </div>)}
       {!!sessionBackups?.length && <button className="backup-toggle" aria-pressed={showBackups} onClick={() => setShowBackups((open) => !open)}>백업 목록 {showBackups ? "숨기기" : `보기 (${sessionBackups.length})`}</button>}
@@ -1571,7 +1573,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </div>
       {sessionActionStatus && <span className="session-action-status">{sessionActionStatus}</span>}
       {selectingChats && <div className="chat-bulk-actions">
-        <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : "전체 선택"}</button></div>
+        <div><strong>{selectedChatIds.length}개 선택</strong><button type="button" disabled={bulkDeleting} onClick={toggleAllChats}>{allChatsSelected ? "전체 해제" : unloadedChatCount ? "불러온 채팅 선택" : "전체 선택"}</button></div>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? "처리 중…" : "선택 백업 후 삭제"}</button>
       </div>}
@@ -1580,7 +1582,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         <button type="button" className="chat-group-head" aria-expanded={!collapsedGroups[group.key]} onClick={() => setCollapsedGroups((current) => ({ ...current, [group.key]: !current[group.key] }))}>
           <span className="chat-group-caret">{collapsedGroups[group.key] ? "▸" : "▾"}</span>
           <b>{group.label}</b>
-          <span className="chat-group-count">{group.chats.length}</span>
+          <span className="chat-group-count">{group.chats.length + (group.worktreePath ? 0 : unloadedChatCount)}</span>
         </button>
         {!collapsedGroups[group.key] && <>
           {group.worktreePath && <div className="chat-group-actions">{createTargets.map((target) => (
@@ -1588,6 +1590,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           ))}</div>}
           {!group.chats.length && <p className="chat-group-empty" title={group.worktreePath || ""}>채팅 없는 작업공간입니다.</p>}
           {group.chats.map((chat: Json) => renderChatItem(chat, true))}
+          {!group.worktreePath && <MoreChats remaining={unloadedChatCount} load={loadMoreChats} />}
         </>}
       </div>)}
       {showBackups && !!sessionBackups?.length && <h4>백업</h4>}

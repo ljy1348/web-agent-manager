@@ -86,6 +86,7 @@
 .chat-select-row.selected .chat-item, .chat-item.bulk-selected { background: var(--accent-soft); }
 .chat-group-actions { padding: 0 8px 4px 26px; }
 .chat-group-actions button { min-height: 28px; padding: 2px 10px; background: #fff; font-family: inherit; font-size: 12.5px; font-weight: 500; }
+.chat-group-more { width: 100%; min-height: 40px; border: 0; background: transparent; color: var(--muted); font-size: 13px; }
 .chat-group-empty { padding: 0 8px 4px 26px; font-family: inherit; font-size: 13px; font-weight: 400; }
 
 /* 상태 색: 답변 필요는 주황, 작업 중은 파랑, 나머지는 회색 */
