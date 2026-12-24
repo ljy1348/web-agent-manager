@@ -95,11 +95,26 @@ describe("Windows 포터블 앱 교체 (#179)", () => {
     expect([world.version(), fs.readdirSync(world.directory).sort(), fs.readdirSync(path.join(world.directory, "locales"))]).toEqual(["0.9.0", before, ["old.pak"]]);
   });
 
-  it.runIf(process.platform === "win32")("다른 프로그램이 잠깐 잡고 있는 폴더는 풀릴 때까지 기다린다", async () => {
-    const world = createWorld(); const holder = spawn(process.execPath, ["-e", "setTimeout(()=>{},2500)"], { cwd: path.join(world.directory, "resources"), stdio: "ignore" });
-    await new Promise((resolve) => holder.once("spawn", resolve));
-    expect(() => fs.renameSync(path.join(world.directory, "resources"), path.join(world.directory, "moved"))).toThrow();
-    await swapEntries({ directory: world.directory, exe: EXE, next: world.next, previous: path.join(world.target.directory, "previous"), retryMs: 20_000 });
+  it("잠깐 사용 중인 파일은 풀릴 때까지 다시 시도한다", async () => {
+    const world = createWorld(); let busy = 3;
+    const rename = (from: string, to: string): void => {
+      if (path.basename(from) === "resources" && busy-- > 0) throw Object.assign(new Error("사용 중"), { code: "EPERM" });
+      fs.renameSync(from, to);
+    };
+    await swapEntries({ directory: world.directory, exe: EXE, next: world.next, previous: path.join(world.target.directory, "previous"), retryMs: 10_000, rename });
+    expect([world.version(), busy]).toEqual(["0.9.1", -2]);
+  });
+
+  // 실제 앱처럼 resources 안의 node.exe가 파일을 연 채 돌고 있을 때를 본다. Windows가 실제로 막았는지는 버전마다 다를 수 있어 기록만 남긴다.
+  it.runIf(process.platform === "win32")("실제 Windows에서 앱 폴더의 프로그램이 아직 돌고 있어도 끝난 뒤 바꾼다", async () => {
+    const world = createWorld(); const resources = path.join(world.directory, "resources");
+    const holder = spawn(path.join(resources, "node/node.exe"), ["-e", "require('fs').openSync('version.txt','r');console.log('ready');setTimeout(()=>{},2500)"], { cwd: resources, stdio: ["ignore", "pipe", "ignore"] });
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+    const started = Date.now(); let refused = 0;
+    const rename = (from: string, to: string): void => { try { fs.renameSync(from, to); } catch (error) { refused += 1; throw error; } };
+    await swapEntries({ directory: world.directory, exe: EXE, next: world.next, previous: path.join(world.target.directory, "previous"), retryMs: 20_000, rename });
+    console.log(`사용 중이라 거부된 횟수 ${refused}, 걸린 시간 ${Date.now() - started}ms`);
     expect(world.version()).toBe("0.9.1");
+    if (holder.exitCode === null) await new Promise((resolve) => holder.once("exit", resolve));
   }, 40_000);
 });
