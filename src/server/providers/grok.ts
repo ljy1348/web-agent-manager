@@ -8,6 +8,7 @@ import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { collectGrokModelOptions, collectGrokUsage } from "./grok-usage-collector";
+import { readShellModeDraft } from "./shell-mode";
 
 // Grok은 세션 하나를 파일이 아니라 디렉터리로 저장한다(`<기록루트>/<URL인코딩 cwd>/<세션UUID>/`).
 // 대화 본문은 chat_history.jsonl, 턴 종료는 events.jsonl, 턴 토큰은 updates.jsonl에 있으므로
@@ -575,6 +576,8 @@ export class GrokAdapter implements ProviderAdapter {
   readPromptDraft(output: string): string | null {
     const lines = grokScreenLines(output);
     if (approvalScreenIndex(lines) >= 0) return null;
+    const shellDraft = readShellModeDraft(output);
+    if (shellDraft !== null) return shellDraft;
     // 입력창은 테두리 안에 "│ ❯ <내용>" 형태로 그려진다. 상태줄 위쪽에서 가장 마지막 것을 본다.
     for (let index = lines.length - 1; index >= 0; index -= 1) {
       const match = lines[index].match(/^\s*[│|]\s*❯\s?(.*?)\s*[│|]\s*$/);

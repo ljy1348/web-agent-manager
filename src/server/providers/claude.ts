@@ -7,6 +7,7 @@ import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startB
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
+import { readShellModeDraft } from "./shell-mode";
 import { isExpiredResetTime } from "./usage-utils";
 import { USAGE_KEEPALIVE_PROMPT } from "../../shared/usage-keepalive";
 import { collectClaudeModelOptions, collectClaudeUsage } from "./claude-usage-collector";
@@ -27,7 +28,7 @@ function hasToolUseBlock(rawContent: unknown): boolean {
 // /exit, /clear 같은 로컬 슬래시 명령은 모델로 전달되지 않고 CLI가 직접 처리하지만, 그 실행 자체와
 // 결과 출력도 "user" 역할 턴으로 JSONL에 남는다(웹에서 "터미널 종료" 시 보내는 /exit도 동일). 실제
 // 사람의 대화 내용이 아니라 명령 실행 로그이므로 일반 채팅 말풍선으로 보이면 혼란스러워 시스템 항목으로 뺀다.
-const LOCAL_COMMAND_PATTERN = /<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>/;
+const LOCAL_COMMAND_PATTERN = /<(command-name|command-message|command-args|local-command-stdout|local-command-stderr)>|^\s*<bash-(?:stdout|stderr)>/;
 // 실제 CLI의 /model 화면 effort 게이지는 Low·Medium·High·xHigh·Max 5단계이고 xHigh와 Max는 서로 다른
 // 위치(Max만 별도 경고 문구 있음)라, 예전에 xHigh를 max로 합쳐 4단계로 취급하던 코드는 화살표 이동
 // 칸수 계산이 실제 게이지와 어긋나 엉뚱한 단계에 저장되는 문제가 있었다(실제 CLI로 재현·확인함).
@@ -66,6 +67,12 @@ function isLocalCommand(content: string): boolean {
 function typedSkillCommand(content: string): string | null {
   const match = content.match(/^\s*<command-message>[\s\S]*?<\/command-message>\s*<command-name>([\s\S]*?)<\/command-name>(?:\s*<command-args>([\s\S]*?)<\/command-args>)?\s*$/);
   return match ? `${match[1].trim()} ${match[2]?.trim() ?? ""}`.trim() : null;
+}
+
+// `! 명령`으로 실행한 셸 명령도 친 그대로 되돌린다(#195).
+function typedShellCommand(content: string): string | null {
+  const match = content.match(/^\s*<bash-input>([\s\S]*)<\/bash-input>\s*$/);
+  return match ? `!${match[1].trimEnd()}` : null;
 }
 
 // CLI가 스스로 넣은 isMeta 턴의 종류를 정한다. 스킬 설명문은 따로 이름을 붙여 보여준다(#106).
@@ -149,7 +156,7 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   const rawContent = message.content ?? record.content;
   const recordedContent = type === "assistant" ? extractClaudeContent(rawContent, message.model, record.thinkingDisplay)
     : type === "user" && !isToolResultOnly(rawContent) ? unwrapPastedContent(extractContent(rawContent)) : extractContent(rawContent);
-  const typedSkill = type === "user" && !isToolResultOnly(rawContent) ? typedSkillCommand(recordedContent) : null;
+  const typedSkill = type === "user" && !isToolResultOnly(rawContent) ? typedSkillCommand(recordedContent) ?? typedShellCommand(recordedContent) : null;
   const content = typedSkill ?? (type === "user" ? claudeFileDiff(record) : null) ?? recordedContent;
   if (!content) return null;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
@@ -729,6 +736,8 @@ function isClaudeReady(output: string): boolean {
 // 선택 메뉴의 커서 줄("❯ 1. Yes")은 입력창이 아니므로 제외하고, dim 스타일 자동 제안과 "Try ..." 안내는
 // 실제로 입력된 글자가 아니라 지울 대상이 없으므로 빈 문자열로 본다.
 function readClaudePromptDraft(output: string): string | null {
+  const shellDraft = readShellModeDraft(output);
+  if (shellDraft !== null) return shellDraft;
   const lines = claudeScreenLines(output);
   for (let index = lines.length - 1; index >= 0 && index >= lines.length - 6; index -= 1) {
     const line = lines[index];

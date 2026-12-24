@@ -207,6 +207,7 @@
 | `src/client/features/chat/PromptQueuePanel.tsx`, `src/client/message-display.ts` | `PromptQueuePanel`, `withoutCliQueued` | WAM 대기열과 CLI 대기열을 나눠 보여주는 창. 접은 상태를 기억하고, CLI 대기열에 있는 글의 임시 말풍선은 숨긴다(#133). CLI 대기열은 접힌 채로 나오고, `멈추고 보내기`는 한 번에 멈추고 보낸다(#157) |
 | `src/client/lib/scroll-offset.ts` | `observeScrollOffset` | 목록 라이브러리에 실제 스크롤 위치를 알려, 높이를 잰 뒤 화면이 튀지 않게 한다(#132) |
 | `src/server/providers/cli-queue.ts`, `src/server/services/session-manager.ts` | `readClaudeCliQueue`, `readCodexCliQueue`, `claudeSendNowKey`, `codexSendNowKey`, `cliQueue`, `sendCliQueueNow`, `sendCliQueueNowWhenListed`, `supportsCliSendNow` | CLI가 받아 둔 글을 Claude는 기록 파일, Codex는 화면에서 읽고, CLI가 단축키를 안내할 때만 하던 작업을 멈추고 바로 보낸다(#133). `POST /chats/:id/queue/:entryId/interrupt-send`는 이 키가 없는 CLI면 먼저 멈추고 보낸다(#157) |
+| `src/server/providers/shell-mode.ts`, `tests/shell-mode.test.ts` | `readShellModeDraft` | `!`로 바뀐 Claude·Codex·Grok 셸 모드 입력창의 글을 읽는다(#195) |
 | `src/client/features/chat/ToolSteps.tsx` | `ToolSteps` | 도구 상세를 켰을 때 도구 실행을 한 줄 요약으로 보여주고 누르면 펼친다(#130) |
 | `src/client/components/FileChoiceDialog.tsx` | `FileChoiceDialog` | 이름이 같은 파일이 여러 개일 때 열 파일을 고르는 창(#131) |
 | `src/client/components/ContinueChatDialog.tsx` | `ContinueChatDialog` | 이어받을 계정·공급자와 이어서 할 일을 고르는 창(#127) |

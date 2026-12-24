@@ -1154,7 +1154,7 @@ function App(): React.ReactElement {
       }
       const nextState = result.command?.state === "delivery_unknown"
         ? "delivery_unknown"
-        : text.trimStart().startsWith("/")
+        : /^\s*[/!]/.test(text)
           ? "command_sent"
           : queuedWhileBusy
           ? "queued_busy"

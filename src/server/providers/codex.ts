@@ -14,6 +14,7 @@ import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./
 import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 import { collectCodexModelOptions, collectCodexUsage } from "./codex-usage-collector";
 import { findExecutable } from "../services/agent-integration";
+import { readShellModeDraft } from "./shell-mode";
 
 // Codex가 세션 시작 시 AGENTS.md 등 프로젝트 지침을 첫 user 턴으로 자동 주입할 때 붙이는 고정 헤더.
 const PROJECT_INSTRUCTIONS_MARKER = /^#\s+[\w.-]+\.md instructions\b/i;
@@ -55,6 +56,8 @@ function isCodexComposerPlaceholder(content: string): boolean {
 // 현재 화면의 마지막 › 줄을 composer로 읽는다. 번호 선택 메뉴는 같은 기호를 쓰므로 입력창이
 // 아니라고 명시해야 웹 질문이 승인·모델 선택 화면에 흘러들지 않는다.
 function readCodexPromptDraft(output: string): string | null {
+  const shellDraft = readShellModeDraft(output);
+  if (shellDraft !== null) return shellDraft;
   const lines = stripAnsi(output).replace(/\r/g, "").split("\n").map((line) => line.trim()).filter(Boolean);
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     if (!/^›(?:\s|$)/.test(lines[index])) continue;
