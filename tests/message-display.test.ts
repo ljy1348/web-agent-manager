@@ -65,6 +65,22 @@ describe("메시지 병합", () => {
     expect(mergeMessages(recorded, [command, pending]).map((item) => item.id)).toEqual(["a", "optimistic:1", "b", "optimistic:2"]);
   });
 
+  it("뒤에 보낸 글이 먼저 기록되면 앞의 글을 보낸 자리에 전달 확인 필요로 둔다 (#194)", () => {
+    const lost = { id: "optimistic:1", role: "user", content: "묻힌 글", optimistic: true, deliveryState: "starting", requiredRecordedCount: 1, createdAt: "2026-12-24T09:00:00.000Z" };
+    const later = { id: "b", role: "user", content: "다시 보낸 글", createdAt: "2026-12-24T09:01:00.000Z" };
+    const answer = { id: "c", role: "assistant", content: "답변", createdAt: "2026-12-24T09:01:10.000Z" };
+    const merged = reconcileOptimisticMessages([lost], [later, answer]);
+    expect(merged.map((item) => item.id)).toEqual(["optimistic:1", "b", "c"]);
+    expect(merged[0].deliveryState).toBe("delivery_unknown");
+    // 다음 갱신에서도 자리를 지키고, 늦게라도 기록되면 사라진다.
+    expect(reconcileOptimisticMessages(merged, []).map((item) => item.id)).toEqual(["optimistic:1", "b", "c"]);
+    const recorded = { id: "a", role: "user", content: "묻힌 글", createdAt: "2026-12-24T09:01:20.000Z" };
+    expect(reconcileOptimisticMessages(merged, [recorded]).map((item) => item.id)).toEqual(["b", "c", "a"]);
+    // 앞서 보낸 글만 기록됐으면 아직 기다리는 중이다.
+    const earlier = { id: "z", role: "user", content: "앞의 글", createdAt: "2026-12-24T08:59:00.000Z" };
+    expect(reconcileOptimisticMessages([lost], [earlier])[1].deliveryState).toBe("starting");
+  });
+
   it("겹치는 페이지를 id로 중복 제거하고 시간순 정렬한다", () => {
     const older = [{ id: "a", createdAt: "2026-07-07T00:00:00.000Z" }, { id: "b", createdAt: "2026-07-07T00:00:01.000Z" }];
     const latest = [{ id: "b", createdAt: "2026-07-07T00:00:01.000Z" }, { id: "c", createdAt: "2026-07-07T00:00:02.000Z" }];
@@ -179,7 +195,8 @@ describe("뒤로 가 있던 동안 한 페이지보다 많이 쌓인 기록 (#12
     const waiting = replaceWithLatestMessages([row(1), bubble(2, "확인해줘", "delivery_unknown"), bubble(10, "ㅇㅇ")], [row(7, "user", "ㅇㅇ"), row(8)]);
     expect(waiting.map((item) => item.id)).toEqual(["m7", "m8", "optimistic:2", "optimistic:10"]);
     const settled = reconcileOptimisticMessages(waiting, [row(8), row(11, "user", "ㅇㅇ")]);
-    expect(settled.map((item) => item.id)).toEqual(["m7", "m8", "m11", "optimistic:2"]);
+    // 전달이 불확실한 글은 지우지 않되, 뒤의 글이 기록됐으므로 보낸 시각 자리에 둔다(#194).
+    expect(settled.map((item) => item.id)).toEqual(["optimistic:2", "m7", "m8", "m11"]);
   });
 
   it("같은 문구를 두 번 보냈고 하나만 기록됐으면 나머지 하나는 남긴다", () => {

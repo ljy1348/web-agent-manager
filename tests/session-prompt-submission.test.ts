@@ -214,8 +214,9 @@ describe("슬래시 명령 전송", () => {
 
 describe("Codex 채팅 제출 확인", () => {
   it("resume 초기화 화면이 끝나기 전에는 composer가 보여도 질문을 붙여넣지 않는다", async () => {
-    const draftReader = (output: string): string | null => output.trim() === "initializing" || output.trim() === "ready" ? "" : null;
+    const draftReader = (output: string): string | null => output.startsWith("> ") ? output.slice(2) : output.trim() === "initializing" || output.trim() === "ready" ? "" : null;
     const { database, manager, chatId, setScreen } = buildManager("initializing", "codex", draftReader);
+    tmuxMocks.pastePromptToTmux.mockImplementation((_name: string, text: string) => setScreen(`> ${text}`));
     setTimeout(() => setScreen("ready"), 300);
     tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
 
@@ -604,6 +605,48 @@ describe("전송 확인 증거 확대(#98)", () => {
     await sending;
 
     expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  // 초기화 화면에서 전송을 시작해, 글을 늦게 보여주거나 놓치는 막 켜진 CLI를 흉내 낸다(#194).
+  function openingTerminal(onPaste: (count: number, setScreen: (value: string) => void) => void) {
+    const built = buildManager("initializing", "claude", (output) => output.startsWith("> ") ? output.slice(2) : output === "ready" ? "" : null);
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => onPaste(tmuxMocks.pastePromptToTmux.mock.calls.length, built.setScreen));
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => built.setScreen("busy"));
+    setTimeout(() => built.setScreen("ready"), 300);
+    return built;
+  }
+
+  it("막 켜진 CLI가 글을 1초 넘게 늦게 보여줘도 보인 뒤에만 Enter를 누른다 (#194)", async () => {
+    const { database, manager, chatId } = openingTerminal((_count, setScreen) => { setTimeout(() => setScreen("> 이어서 해줘"), 3_000); });
+    const sending = manager.sendPrompt(chatId, "이어서 해줘", null);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledOnce();
+    expect(tmuxMocks.sendTmuxEnter).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await sending;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledOnce();
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledOnce();
+    database.close();
+  });
+
+  it("막 켜진 CLI가 첫 붙여넣기를 놓치면 한 번 더 붙여 넣는다 (#194)", async () => {
+    const { database, manager, chatId } = openingTerminal((count, setScreen) => { if (count === 2) setScreen("> 이어서 해줘"); });
+    const sending = manager.sendPrompt(chatId, "이어서 해줘", null);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await sending;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(2);
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledOnce();
+    database.close();
+  });
+
+  it("끝내 글이 들어가지 않으면 전송 성공으로 보지 않고 오류를 알린다 (#194)", async () => {
+    const { database, manager, chatId } = openingTerminal(() => undefined);
+    const sending = expect(manager.sendPrompt(chatId, "이어서 해줘", null)).rejects.toThrow("아직 켜지는 중이라");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await sending;
+    expect(tmuxMocks.sendTmuxEnter).not.toHaveBeenCalled();
+    expect(chatBusy(database, chatId)).toBe(0);
     database.close();
   });
 

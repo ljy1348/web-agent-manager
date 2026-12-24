@@ -142,6 +142,9 @@ type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 // 사용자가 기다리는 동안 CLI 대기열이 바뀌었는지 보는 간격(#191).
 const CLI_QUEUE_POLL_MS = 60;
 const DRAFT_CLEAR_PASSES = 6;
+// 붙여 넣은 글이 입력창에 보이기를 기다리는 시간. 막 켜진 CLI는 1초 가까이 늦게 그리기도 해 더 오래 기다린다(#194).
+const PASTE_VISIBLE_MS = 800;
+const PASTE_VISIBLE_AFTER_OPEN_MS = 10_000;
 
 // 화면에 입력창이 있는지(초안이 남아 있어도 포함) 확인한다. 판정을 제공하지 않는 공급자는 false를 돌려
 // 기존 isReady 경로만 쓰게 한다.
@@ -804,9 +807,8 @@ export class SessionManager {
     // 상태일 수 있으므로, chat.busy만 보고 바로 붙여넣지 않고 입력창이 보일 때만 즉시 입력한다.
     const promptBoxVisible = !adapter.readPromptDraft || hasPromptBox(adapter, currentSnapshot);
     const canTypeDirectly = !menuOpen && promptBoxVisible && (chat.busy || chat.status === "error" || adapter.isBusy(currentSnapshot) || adapter.isReady(currentSnapshot));
-    let terminal = alreadyRunning && existingTerminal && canTypeDirectly
-      ? existingTerminal
-      : await this.waitUntilReady(chatId, chat.provider);
+    const readyTerminal = alreadyRunning && existingTerminal && canTypeDirectly ? existingTerminal : null;
+    let terminal = readyTerminal ?? await this.waitUntilReady(chatId, chat.provider);
     // waitUntilReady를 건너뛴 경우에도, 이전에 타임아웃으로 남은 오류 상태는 여기서 정상으로 되돌린다
     // (실제 전송이 되고 있다는 뜻이므로 더 이상 오류가 아니다).
     if (alreadyRunning && chat.status === "error") this.setStatus(chatId, "running", null);
@@ -825,6 +827,7 @@ export class SessionManager {
       for (let attempt = 0; attempt < 2; attempt += 1) {
         this.promptPastingChats.add(chatId);
         let interruptedByMenu = false;
+        let pasteLost = false;
         try {
           await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
           pastePromptToTmux(terminal.tmuxName, terminalText);
@@ -832,10 +835,14 @@ export class SessionManager {
           // 처리할 수 있다(#98). 초안이 보일 때까지 짧게 기다리되, 그 사이에 승인 메뉴가 뜨거나 입력창이
           // 사라지면 즉시 중단하고 자동 승인 완료 뒤 다시 붙여넣는다.
           const pasteCheck = !slashCommand
-            ? await this.waitForPastedDraft(chatId, adapter, 800)
+            ? await this.waitForPastedDraft(chatId, adapter, readyTerminal ? PASTE_VISIBLE_MS : PASTE_VISIBLE_AFTER_OPEN_MS)
             : { sawDraft: true, interruptedByMenu: false };
           if (pasteCheck.interruptedByMenu) {
             interruptedByMenu = true;
+          } else if (!readyTerminal && adapter.readPromptDraft && !pasteCheck.sawDraft && !/^\s*Try\s+"/i.test(terminalText)) {
+            // 막 켜진 CLI가 글을 받지 못했다. 여기서 Enter를 누르면 빈 입력창을 전송 성공으로 잘못 본다(#194).
+            // 'Try "'로 시작하는 글은 입력창에 있어도 안내 문구로 읽히므로 제외한다.
+            pasteLost = true;
           } else {
             const pasteDelay = adapter.promptQuirks?.pasteSubmitDelayMs;
             if (pasteDelay) await new Promise((resolve) => setTimeout(resolve, pasteDelay));
@@ -856,8 +863,9 @@ export class SessionManager {
         } finally {
           this.promptPastingChats.delete(chatId);
         }
-        if (!interruptedByMenu) break;
+        if (!interruptedByMenu && !pasteLost) break;
         if (attempt === 1) {
+          if (pasteLost) throw new Error(`${adapter.displayLabel}가 아직 켜지는 중이라 메시지를 보내지 못했습니다. 잠시 뒤 다시 보내주세요.`);
           throw new Error(`${adapter.displayLabel} 승인 화면과 입력이 겹쳐 메시지를 보내지 못했습니다. 다시 시도해주세요.`);
         }
         terminal = await this.waitUntilReady(chatId, chat.provider);

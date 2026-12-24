@@ -87,7 +87,17 @@ export function mergeMessages(...batches: Array<Array<Record<string, any>>>): Ar
   for (const batch of batches) for (const message of batch) byId.set(message.id, message);
   const recorded: Array<Record<string, any>> = [];
   const optimistic: Array<Record<string, any>> = [];
+  let lastRecordedUserAt = -Infinity;
   for (const message of byId.values()) {
+    if (message.role === "user" && !message.optimistic) lastRecordedUserAt = Math.max(lastRecordedUserAt, Date.parse(String(message.createdAt ?? "")) || -Infinity);
+  }
+  for (const message of byId.values()) {
+    // 뒤에 보낸 글이 먼저 기록됐으면 이 글은 전달되지 않았을 수 있다. 맨 아래에 붙박이지 않게 보낸 자리에 둔다(#194).
+    if (message.optimistic && ["starting", "delivery_unknown"].includes(message.deliveryState)
+      && lastRecordedUserAt > Date.parse(String(message.createdAt ?? "")) + DISPATCH_RECORDED_SKEW_MS) {
+      recorded.push({ ...message, deliveryState: "delivery_unknown", queuedWhileBusy: false });
+      continue;
+    }
     // 창만 여는 슬래시 명령은 기록에 남지 않아 확정되지 않는다. 맨 아래에 붙박이지 않게 보낸 시각 자리에 둔다(#107).
     if (message.optimistic && message.deliveryState !== "command_sent") optimistic.push(message);
     else recorded.push(message);
