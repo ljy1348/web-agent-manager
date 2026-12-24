@@ -73,6 +73,15 @@ async function pair() {
 }
 
 describe("컴퓨터끼리 직접 연결 #167", () => {
+  it("직접 연결이 막 열린 순간에 요청이 몰려도 메인 주소로 흘러가지 않는다", async () => {
+    const { main, node } = await pair();
+    await expect.poll(() => main.federation.isDirect(node.id), { timeout: 20_000, interval: 1 }).toBe(true);
+    const before = main.relayed();
+    const results = await Promise.all([...Array.from({ length: 30 }, () => main.federation.request(node.id, "/projects")), main.federation.request(node.id, "/files/big")]);
+    expect(results.every((result) => result.status === 200)).toBe(true);
+    expect(main.relayed() - before).toBeLessThan(200_000);
+  }, 60_000);
+
   it("링크로 이으면 스스로 직접 연결하고, 파일과 실시간 통신이 메인 주소를 거치지 않는다", async () => {
     const { main, pc, node } = await pair();
     expect(json(await main.federation.request(node.id, "/projects"))).toEqual({ user: "admin", trusted: true });
