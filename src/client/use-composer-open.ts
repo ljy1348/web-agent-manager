@@ -4,7 +4,7 @@ const CLOSE_DELAY_MS = 150;
 
 // 입력창을 쓰는 동안만 펼친다(#159). 포커스를 잃자마자 줄이면 위쪽 버튼이 움직여 누르던 클릭이 빗나가므로,
 // 누르고 있던 손을 뗀 뒤에 줄인다.
-export function useComposerOpen(): { open: boolean; onFocus: () => void; onBlur: () => void } {
+export function useComposerOpen(): { open: boolean; onFocus: () => void; onBlur: () => void; collapse: () => void } {
   const [open, setOpen] = useState(false);
   const pressed = useRef(false);
   const focused = useRef(false);
@@ -31,5 +31,7 @@ export function useComposerOpen(): { open: boolean; onFocus: () => void; onBlur:
     open,
     onFocus: () => { focused.current = true; clearTimeout(timer.current); setOpen(true); },
     onBlur: () => { focused.current = false; scheduleClose(); },
+    // 손을 떼기를 기다리지 않고 바로 줄인다. 대화를 스크롤할 때 쓴다(#189).
+    collapse: () => { focused.current = false; clearTimeout(timer.current); setOpen(false); },
   };
 }

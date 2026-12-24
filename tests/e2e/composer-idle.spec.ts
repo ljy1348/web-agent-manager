@@ -94,3 +94,41 @@ test("PC에서는 눌러도, 다른 곳을 눌러도 입력창 높이가 그대�
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByRole("button", { name: "전송" })).toBeHidden();
 });
+
+test.describe("휴대폰에서 대화를 스크롤할 때 (#189)", () => {
+  test.use({ hasTouch: true, isMobile: true });
+
+  // 손가락으로 대화를 끌어내린다.
+  async function drag(page: Page, distance: number): Promise<void> {
+    const client = await page.context().newCDPSession(page);
+    const box = (await page.locator(".messages").boundingBox())!;
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 3];
+    await client.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x, y }] });
+    for (let step = 1; step <= 5; step += 1) await client.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x, y: y + (distance * step) / 5 }] });
+    await client.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  }
+
+  test("입력창을 한 줄로 줄이고 키보드를 닫는다. 쓰던 글이 있으면 그대로 둔다", async ({ page }) => {
+    await open(page, 390, 844);
+    const input = page.getByPlaceholder("질문을 입력하세요");
+    const send = page.getByRole("button", { name: "전송" });
+    const scrollTop = () => page.locator(".messages").evaluate((element) => element.scrollTop);
+    await input.tap();
+    await expect(send).toBeVisible();
+    await expect(input).toBeFocused();
+    const before = await scrollTop();
+    await drag(page, 200);
+    await expect(send).toBeHidden();
+    await expect(input).not.toBeFocused();
+    expect((await page.locator(".composer-row").boundingBox())!.height).toBeLessThanOrEqual(50);
+    // 스크롤도 그대로 된다.
+    await expect.poll(scrollTop).toBeLessThan(before);
+
+    await input.tap();
+    await input.fill("아직 쓰는 중");
+    await drag(page, 150);
+    await page.waitForTimeout(300);
+    await expect(send).toBeVisible();
+    await expect(input).toHaveValue("아직 쓰는 중");
+  });
+});

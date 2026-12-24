@@ -277,6 +277,13 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 쓰던 글이나 첨부가 있으면 전송 버튼이 필요하므로 줄이지 않는다(#159).
   // 넓은 화면에서는 누를 때마다 높이가 바뀌면 불편하므로 좁은 화면에서만 줄인다(#187).
   const composerIdle = phone && !composer.open && !text && !attachmentPreviews.length;
+  const messagesTouchY = useRef(0);
+  // 휴대폰에서 손으로 대화를 스크롤하면 키보드를 닫고 입력창을 한 줄로 줄인다. 쓰던 글이 있으면 그대로 둔다(#189).
+  function collapseComposerOnScroll(event: React.TouchEvent): void {
+    if (!phone || !composer.open || text || attachmentPreviews.length || Math.abs(event.touches[0].clientY - messagesTouchY.current) < 10) return;
+    textarea.current?.blur();
+    composer.collapse();
+  }
   // 한글 등 IME 조합 중에 받은 Ctrl/Alt+Enter 전송을 조합 확정 직후로 미뤄두는 예약 표시(#191).
   const submitAfterComposition = useRef(false);
   // placeholder 문구 때문에 빈 입력창이 항상 여러 줄 자리를 차지하지 않도록, 안내문은 짧게 두고 대신
@@ -1379,7 +1386,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </div>}
       {terminalMode
         ? <section className="terminal-panel terminal-panel-full" aria-label="채팅 터미널"><div className="terminal-panel-head"><span>채팅 터미널</span><small>현재 CLI 세션에 직접 입력합니다</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">채팅을 선택하세요.</div>}</section>
-        : <div className="conversation">{loadingMore && <div className="load-more-indicator">이전 메시지 불러오는 중…</div>}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={cancelAutomaticScroll} onPointerDown={cancelAutomaticScroll}>
+        : <div className="conversation">{loadingMore && <div className="load-more-indicator">이전 메시지 불러오는 중…</div>}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
               {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
