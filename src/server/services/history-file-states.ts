@@ -18,10 +18,18 @@ export interface HistoryFileState {
   unfinished: boolean;
 }
 
+// 빌드할 때 계산해 둔 지문 파일 이름. scripts/write-history-reader.ts가 dist/server에 만든다.
+export const HISTORY_READER_FILE = "history-reader.txt";
+
 // 기록을 읽는 코드의 지문. 읽는 방법이 바뀐 버전으로 올리면 모든 기록을 한 번 다시 읽는다.
-export function historyReaderFingerprint(): string {
-  const here = path.dirname(fileURLToPath(import.meta.url));
+export function historyReaderFingerprint(self = fileURLToPath(import.meta.url)): string {
+  const here = path.dirname(self);
   const hash = crypto.createHash("sha256");
+  // 빌드한 서버에는 소스 폴더가 없다. 빌드 때 남긴 지문을 쓰고, 그것도 없으면 실행 파일 전체를 지문으로 삼는다.
+  if (!fs.existsSync(path.join(here, "../providers"))) {
+    const built = [here, path.join(here, "../..")].map((directory) => path.join(directory, HISTORY_READER_FILE)).find((file) => fs.existsSync(file));
+    return built ? fs.readFileSync(built, "utf8").trim() : hash.update(fs.readFileSync(self)).digest("hex").slice(0, 16);
+  }
   const files = [path.join(here, "../providers"), path.join(here, "../../shared")]
     .flatMap((directory) => fs.readdirSync(directory).sort().map((name) => path.join(directory, name)))
     .concat(fs.readdirSync(here).filter((name) => /^(?:history-|command-runs|projectless)/.test(name)).sort().map((name) => path.join(here, name)));

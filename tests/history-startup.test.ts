@@ -8,6 +8,7 @@ import { ClaudeAdapter } from "../src/server/providers/claude";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { ApprovalService } from "../src/server/services/approval";
 import { HistoryCache } from "../src/server/services/history-cache";
+import { HISTORY_READER_FILE, historyReaderFingerprint } from "../src/server/services/history-file-states";
 import { HistorySynchronizer } from "../src/server/services/history-sync";
 import type { Notifier } from "../src/server/services/notifier";
 import type { RealtimeHub } from "../src/server/services/realtime";
@@ -120,5 +121,14 @@ describe("기록 보관 한도 (#198)", () => {
     cache.get(adapter, file("b")); expect(parse).toHaveBeenCalledTimes(4);
     const small = new HistoryCache(10); small.get(adapter, file("a")); small.get(adapter, file("a"));
     expect(parse).toHaveBeenCalledTimes(5);
+  });
+
+  it("빌드한 서버처럼 소스 폴더가 없으면 빌드 때 남긴 지문을 쓴다", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-reader-")); cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+    const self = path.join(root, "src/server/index.js"); fs.mkdirSync(path.dirname(self), { recursive: true }); fs.writeFileSync(self, "one");
+    const alone = historyReaderFingerprint(self); expect(alone).toMatch(/^[0-9a-f]{16}$/);
+    fs.writeFileSync(self, "two"); expect(historyReaderFingerprint(self)).not.toBe(alone);
+    fs.writeFileSync(path.join(root, HISTORY_READER_FILE), `${historyReaderFingerprint()}\n`);
+    expect(historyReaderFingerprint(self)).toBe(historyReaderFingerprint());
   });
 });

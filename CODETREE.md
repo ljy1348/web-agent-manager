@@ -145,6 +145,7 @@
 | `src/shared/external-done.ts` | `recentlyDoneInApp`, `EXTERNAL_DONE_VISIBLE_MS` | 앱에서 최근에 답변이 끝난 대화를 `앱 완료`로 보여줄지 정한다(#197) |
 | `src/server/services/command-runs.ts` | `findCommandRunSource`, `linkCommandRun` | 에이전트가 직접 실행한 `codex exec` 기록의 시킨 채팅을 찾아 끝난 위임으로 묶는다(#201) |
 | `src/server/services/history-file-states.ts` | `HistoryFileStates`, `historyReaderFingerprint` | 기록 파일을 마지막으로 읽은 결과를 보관해, 서버를 켤 때 바뀐 기록만 읽게 한다(#198) |
+| `scripts/write-history-reader.ts`, `scripts/check-built-server.mjs` | `npm run build`, `npm run test:built` | 기록 읽는 코드의 지문을 빌드 결과에 남기고, 빌드한 서버를 빈 임시 폴더에서 실제로 켜 본다(#198) |
 | `src/client/components/MoreChats.tsx`, `src/server/routes/project-routes.ts`의 `GET /chats?limit=` | `MoreChats` | 채팅 목록을 최근 것부터 나눠 받는다(#199) |
 | `src/server/core/agent-socket.ts` | `agentSocketPath`, `isNamedPipe` | 에이전트 브리지 소켓 주소. Linux·macOS는 데이터 폴더의 Unix 소켓, Windows는 데이터 폴더별 고유 이름 있는 파이프. 서버·MCP 연동 설정·`web-agent-manager-agent` 스크립트가 함께 써 경로 규칙이 한곳에만 있다. 브리지를 못 열어도 서버는 오류 로그만 남기고 계속 뜬다(#142). |
 | `src/server/core/windows-command.ts` | `resolveCommand`, `resolvePtyCommand`, `isWindowsScript` | Windows의 `codex.cmd`·`claude.cmd` 같은 스크립트형 CLI를 Node가 셸 없이 실행하지 못하는 문제(EINVAL)를 피해 `cmd.exe /d /s /c`로 감싼다. Codex app-server 실행·CLI 인증 상태/로그인 터미널·에이전트 연동 명령이 함께 쓴다(#143). |
