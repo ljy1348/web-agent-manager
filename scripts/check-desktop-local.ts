@@ -109,6 +109,8 @@ try {
   const awake = (): Promise<boolean> => app.evaluate(({ powerSaveBlocker }) => [0, 1, 2].some((id) => powerSaveBlocker.isStarted(id)));
   fs.writeFileSync(path.join(configHome, "web-agent-manager", "keep-awake.json"), "{\"enabled\":true}");
   ({ app, page } = await launch());
+  // 서버가 켜지기 전에도 시작 안내가 보여야 한다(#192).
+  await page.getByText("시작하는 중입니다").waitFor({ timeout: 5_000 });
   await page.waitForURL(`http://127.0.0.1:${port}/**`, { timeout: 30_000 });
   progress(`단계 ${results.length + 1} 완료`); results.push("재실행 시 저장된 설정으로 자동 시작");
   assert.equal(await awake(), true);

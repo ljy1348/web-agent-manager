@@ -512,6 +512,13 @@ function updateTray() {
   ]));
 }
 
+const INTEGRATION_WAIT_MS = 1_500;
+
+// 서버가 켜질 때까지 앱이 멈춘 것처럼 보이지 않게 시작 안내를 먼저 띄운다(#192).
+async function showLoadingPage() {
+  if (mode !== "choose") await mainWindow.loadFile(path.join(__dirname, "loading.html"));
+}
+
 // 서버·초기 설정 상태에 맞는 화면을 데스크톱 창에 표시한다.
 async function loadInitialPage() {
   if (mode === "choose") return showModePage();
@@ -522,7 +529,8 @@ async function loadInitialPage() {
   }
   if (justUpdated) { finishUpdate(dataDir(), updateTarget, null); justUpdated = false; }
   updateTray();
-  await installAgentIntegrations();
+  // 연동 확인은 CLI를 실행해 오래 걸릴 수 있다. 화면을 먼저 열고 확인은 뒤에서 마친다(#192).
+  await Promise.race([installAgentIntegrations(), new Promise((resolve) => setTimeout(resolve, INTEGRATION_WAIT_MS))]);
   if (await setupRequired()) await mainWindow.loadFile(path.join(__dirname, "setup.html"));
   else await mainWindow.loadURL(serverUrl);
 }
@@ -646,6 +654,7 @@ if (!app.requestSingleInstanceLock()) {
         if (localConfig) await assertPortFree();
         startLocalServer();
       }
+      await showLoadingPage();
       await loadInitialPage();
     } catch (error) {
       showWindow();
