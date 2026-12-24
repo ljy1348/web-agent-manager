@@ -18,7 +18,7 @@ const workspaceParser = express.json({ limit: "64mb" });
 function listProjectDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
     SELECT d.id, d.parent_delegation_id, d.depth, d.source_chat_id, d.target_chat_id,
-           d.prompt, CASE WHEN d.completed_at IS NOT NULL THEN 'completed' ELSE d.status END AS status,
+           d.prompt, CASE WHEN d.idempotency_key LIKE 'command:%' AND target.external_busy = 1 THEN 'sent' WHEN d.completed_at IS NOT NULL THEN 'completed' ELSE d.status END AS status,
            d.error, d.route_json, d.completed_at, d.created_at, d.updated_at,
            (SELECT q.question FROM delegation_questions q WHERE q.delegation_id = d.id AND q.status = 'open' LIMIT 1) AS open_question,
            CASE WHEN d.idempotency_key LIKE 'discussion:%'
@@ -27,14 +27,14 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
              THEN (SELECT o.id FROM orchestrations o WHERE o.id = substr(d.idempotency_key, 15, 36)) END AS orchestration_id,
            source.provider AS source_provider, source.title AS source_title,
            target.provider AS target_provider, target.title AS target_title,
-           target.status AS target_status, target.busy AS target_busy, target.model AS target_model
+           target.status AS target_status, MAX(target.busy, target.external_busy) AS target_busy, target.model AS target_model
     FROM delegations d
     LEFT JOIN chats source ON source.id = d.source_chat_id
     JOIN chats target ON target.id = d.target_chat_id
-    WHERE target.project_id = ? AND target.delete_requested_at IS NULL
+    WHERE (target.project_id = ? OR source.project_id = ?) AND target.delete_requested_at IS NULL
     ORDER BY d.updated_at DESC
     LIMIT 100
-  `).all(projectId);
+  `).all(projectId, projectId);
 }
 
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.

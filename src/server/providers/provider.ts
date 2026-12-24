@@ -92,6 +92,8 @@ export interface HistorySession {
   displayTitle?: string | null;
   // 공급자가 과금 단위로 뽑은 토큰 사용량. 있으면 토큰 기록은 메시지 usage 대신 이 목록을 쓴다.
   tokenEvents?: HistoryTokenEvent[];
+  // 대화가 아니라 `codex exec` 같은 한 번짜리 명령으로 실행한 기록인지(#201).
+  commandRun?: boolean;
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).
   // 뒤에 띄운 명령은 사용자 결정으로 완료 알림에서 세지 않고, 화면에만 보여준다(#137).
   backgroundTasks?: HistoryBackgroundTask[];

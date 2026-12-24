@@ -6,6 +6,7 @@ import type { AppDatabase } from "../core/database";
 import type { HistoryBackgroundCommand, HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
 import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { Provider } from "../../shared/types";
+import { linkCommandRun } from "./command-runs";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
@@ -202,6 +203,8 @@ export class HistorySynchronizer {
   // WAM이 그 채팅을 마지막으로 켜 두고 있던 시각.
   private readonly lastManagedAt = new Map<number, number>();
   private readonly createdAt = Date.now();
+  // 이번 확인에서 새로 읽은, 시킨 채팅을 아직 찾지 않은 명령 실행.
+  private readonly commandRuns = new Map<number, HistorySession>();
   private activeTimer?: NodeJS.Timeout;
   private discoveryTimer?: NodeJS.Timeout;
 
@@ -323,7 +326,21 @@ export class HistorySynchronizer {
     }
   }
 
+  // 새로 읽은 `codex exec` 실행을 시킨 채팅에 묶는다(#201). 시킨 쪽 기록이 뒤에 읽힐 수 있어 한 바퀴를 다 읽은 뒤에 찾는다.
+  private linkCommandRuns(): void {
+    for (const [chatId, run] of this.commandRuns) {
+      const source = linkCommandRun(this.database, chatId, run, (provider, file) => {
+        const adapter = this.adapters.find((item) => item.id === provider);
+        return adapter ? this.historyCache.get(adapter, file)?.messages ?? [] : [];
+      });
+      // 목록에서 빠지고 서브에이전트로 옮겨진 것을 화면이 바로 다시 읽게 한다.
+      if (source !== null) this.realtime.broadcast("history_updated", { chatId });
+    }
+    this.commandRuns.clear();
+  }
+
   private finishSyncCycle(notifyCompletion: boolean, recoverStuckBusy = true): void {
+    this.linkCommandRuns();
     this.refreshExternalBusy();
     // 변경된 활성 파일은 persist가 busy를 바로 갱신한다. 고착 복구는 캐시를 강제로 버리고 기록 전체를
     // 다시 읽으므로 시작·30초 발견 주기에만 실행한다 — 큰 진행 중 JSONL을 2초마다 재파싱하면 전체
@@ -432,6 +449,7 @@ export class HistorySynchronizer {
     this.database.prepare(`
       UPDATE chats SET origin = 'user'
       WHERE origin = 'delegation' AND history_file IS NOT NULL AND tmux_name GLOB ?
+        AND id NOT IN (SELECT target_chat_id FROM delegations)
     `).run(`web_agent_manager_${"[0-9a-f]".repeat(16)}`);
   }
 
@@ -673,6 +691,7 @@ export class HistorySynchronizer {
     if (!persisted) return;
     const { chatId } = persisted;
     this.taskCommands?.observeHistoryMessages(chatId, session.messages);
+    if (session.commandRun) this.commandRuns.set(chatId, session);
     const usageSnapshot = tokenUsageSnapshotForChat(this.database, chatId);
     if (usageSnapshot) this.tokenUsage?.recordSession(session, usageSnapshot);
     console.debug("[web-agent-manager:chat:server]", "history:updated", { at: new Date().toISOString(), chatId, provider: session.provider, messageCount: session.messages.length, turnEndedAt: session.turnEndedAt ?? null });

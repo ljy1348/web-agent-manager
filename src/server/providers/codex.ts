@@ -179,6 +179,8 @@ interface CodexHistoryState extends BackgroundTaskState {
   tokenEvents: HistoryTokenEvent[];
   // 마지막으로 센 token_count의 세션 누적 토큰. 모델 호출 없이 반복된 token_count를 거른다.
   lastCumulativeTokens: number | null;
+  // `codex exec`로 실행한 기록인지(#201).
+  commandRun?: boolean;
 }
 
 // token_count의 세션 누적 토큰(total_token_usage.total_tokens)을 꺼낸다.
@@ -216,6 +218,7 @@ function applyCodexHistoryRecord(
     state.sessionId = String(payload.id ?? payload.session_id ?? state.sessionId);
     if (typeof payload.cwd === "string" && payload.cwd) state.cwd = stripWindowsVerbatimPrefix(payload.cwd);
     state.createdAt = String(payload.timestamp ?? record.timestamp ?? state.createdAt);
+    state.commandRun = payload.source === "exec";
   }
   if (record.type === "turn_context" && record.payload && typeof record.payload === "object") {
     const payload = record.payload as Record<string, unknown>;
@@ -600,6 +603,7 @@ function parseCodexHistory(file: string): HistorySession | null {
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
+    ...(state.commandRun ? { commandRun: true } : {}),
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
   };
