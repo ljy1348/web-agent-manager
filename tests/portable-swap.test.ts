@@ -11,7 +11,13 @@ const desktop = require("../electron/desktop-update.cjs");
 const { swapEntries } = require("../electron/portable-swap.cjs");
 const EXE = "web-agent-manager.exe";
 const dirs: string[] = [];
-afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 200 }); });
+// Windows는 막 끝나는 교체 프로그램이 폴더를 잠깐 잡고 있어, 지워질 때까지 기다린다. rmSync의 maxRetries는 이 경우에 다시 시도하지 않았다.
+afterEach(async () => {
+  for (const dir of dirs.splice(0)) for (const until = Date.now() + 15_000; ;) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); break; }
+    catch (error) { if (Date.now() > until) throw error; await new Promise((resolve) => setTimeout(resolve, 200)); }
+  }
+}, 20_000);
 function put(file: string, content = ""): void { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, content); }
 const read = (file: string): string => fs.readFileSync(file, "utf8");
 
