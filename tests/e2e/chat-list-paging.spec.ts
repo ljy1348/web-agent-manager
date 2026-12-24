@@ -34,7 +34,7 @@ for (const [name, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844
     const more = page.getByRole("button", { name: /이전 채팅 .*개 더 보기/ });
     await expect(more.filter({ visible: true })).toHaveText("이전 채팅 149개 더 보기");
     await more.filter({ visible: true }).scrollIntoViewIfNeeded();
-    await page.screenshot({ path: `artifacts/ui-381-chat-paging-${name}.png` });
+    await page.screenshot({ path: `artifacts/ui-199-chat-paging-${name}.png` });
     await expect(rows).toHaveCount(201);
     await rows.last().scrollIntoViewIfNeeded();
     await expect(rows).toHaveCount(250);
