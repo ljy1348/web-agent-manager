@@ -34,6 +34,12 @@ export class HistoryCache {
     }
   }
 
+  // 한 번만 볼 옛 기록을 보관하지 않고 읽는다. 보관하면 열어 둔 큰 채팅이 밀려나 조회할 때마다 다시 읽게 된다(#202).
+  readOnce(adapter: ProviderAdapter, requested: string): HistorySession | null {
+    const file = currentRolloutFile(requested);
+    return this.entries.has(file) ? this.get(adapter, file) : adapter.parseHistoryFile(file);
+  }
+
   get(adapter: ProviderAdapter, requested: string): HistorySession | null {
     const file = currentRolloutFile(requested);
     let stat: fs.Stats;

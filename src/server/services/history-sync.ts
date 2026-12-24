@@ -372,7 +372,8 @@ export class HistorySynchronizer {
   private syncFile(adapter: ProviderAdapter, accountId: number, requested: string, notifyCompletion: boolean): void {
     const file = currentRolloutFile(requested);
     // 켤 때 미뤄 둔 기록은 이미 지난 일이라 알리지 않는다.
-    if (this.startupFiles.delete(file)) notifyCompletion = false;
+    const deferred = this.startupFiles.delete(file);
+    if (deferred) notifyCompletion = false;
     let stat: fs.Stats;
     try {
       stat = fs.statSync(file);
@@ -390,7 +391,7 @@ export class HistorySynchronizer {
       this.fileStates.save(file, stat, { outcome: "hidden" });
       return;
     }
-    const session = this.historyCache.get(adapter, file);
+    const session = deferred ? this.historyCache.readOnce(adapter, file) : this.historyCache.get(adapter, file);
     if (!session) {
       if (Date.now() - mtime < EMPTY_SETTLED_MS) return;
       this.seenMtime.set(file, mtime);

@@ -102,6 +102,9 @@ describe("서버를 켤 때 기록 읽기 (#198)", () => {
     append("long", [user("질문"), answer("진행", "tool_use")]);
     const { sync, reads, settled } = boot(); await settled(); reads.length = 0;
     database.prepare("UPDATE chats SET status = 'running', busy = 1").run();
+    // 켤 때 읽은 옛 기록은 보관하지 않으므로 다시 쓰기 시작할 때 한 번만 전체를 읽는다(#202).
+    append("long", [answer("이어서", "tool_use")], Date.now() - 1_000); sync.syncAll(true);
+    expect(reads.splice(0)).toEqual(["long"]);
     append("long", [answer("더 진행", "tool_use")], Date.now()); sync.syncAll(true); sync.syncAll(true);
     expect(reads).toEqual([]);
     append("long", [answer("멈춤", "tool_use")], Date.now() - 60_000); sync.syncAll(true); reads.length = 0;
@@ -121,6 +124,15 @@ describe("기록 보관 한도 (#198)", () => {
     cache.get(adapter, file("b")); expect(parse).toHaveBeenCalledTimes(4);
     const small = new HistoryCache(10); small.get(adapter, file("a")); small.get(adapter, file("a"));
     expect(parse).toHaveBeenCalledTimes(5);
+  });
+
+  it("한 번만 볼 옛 기록은 열어 둔 채팅을 밀어내지 않는다 (#202)", () => {
+    const { append, file } = setup(); const adapter = new ClaudeAdapter("", {}); const parse = vi.spyOn(adapter, "parseHistoryFile");
+    for (const id of ["open", "a", "b"]) append(id, [user("x".repeat(1000))]);
+    const cache = new HistoryCache(fs.statSync(file("open")).size + 10); cache.get(adapter, file("open"));
+    for (const id of ["a", "b"]) expect(cache.readOnce(adapter, file(id))?.messages).toHaveLength(1);
+    cache.get(adapter, file("open")); cache.readOnce(adapter, file("open"));
+    expect(parse).toHaveBeenCalledTimes(3);
   });
 
   it("빌드한 서버처럼 소스 폴더가 없으면 빌드 때 남긴 지문을 쓴다", () => {
