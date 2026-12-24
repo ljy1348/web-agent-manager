@@ -40,6 +40,8 @@ for side in main pc; do
   in_ns "nat-$side" iptables -P FORWARD DROP
   in_ns "nat-$side" iptables -A FORWARD -i lan -j ACCEPT
   in_ns "nat-$side" iptables -A FORWARD -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+  # 공유기 자신에게 온 신호도 버린다. 받아 두면 리눅스가 그 포트를 쓰는 중으로 기록해, 안에서 나가는 연결의 포트가 바뀐다.
+  in_ns "nat-$side" iptables -A INPUT -i "w$number$$" -m conntrack ! --ctstate ESTABLISHED,RELATED -j DROP
   number=$((number + 1))
 done
 # 두 컴퓨터는 서로의 안쪽 주소에 닿지 못해야 한다. 닿으면 시험이 의미가 없다.
@@ -51,6 +53,7 @@ in_ns main npx tsx scripts/check-direct-nat.ts main "$work" stun:203.0.113.10:34
 in_ns pc npx tsx scripts/check-direct-nat.ts pc "$work" stun:203.0.113.10:3478 & pids+=($!)
 wait "$main" || true
 for _ in $(seq 50); do [ -f "$work/result-pc" ] && break; sleep 0.1; done
+for name in offer answer; do echo "$name 주소 종류: $(grep -oE 'typ [a-z]+' "$work/$name" 2>/dev/null | sort | uniq -c | tr '\n' ' ')"; done
 echo "공유기 종류 $kind / 메인: $(cat "$work/result-main" 2>/dev/null || echo 없음) / PC: $(cat "$work/result-pc" 2>/dev/null || echo 없음) / 경로: $(cat "$work/via-main" 2>/dev/null || echo 없음)"
 if [ "$kind" = cone ]; then
   cmp "$work/hash" "$work/received"
