@@ -208,9 +208,9 @@ describe("MCP 도구 읽기 전용 표시", () => {
     const others = tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
 
     expect(readOnly).toEqual([
-      "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_models", "list_projects", "orchestration_status", "wait_delegation",
+      "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_memories", "list_models", "list_projects", "orchestration_status", "wait_delegation",
     ]);
-    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "snapshot_context", "start_discussion", "start_orchestration", "update_orchestration"]);
+    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "remember", "snapshot_context", "start_discussion", "start_orchestration", "update_orchestration"]);
   });
 });
 
@@ -252,6 +252,8 @@ describe("MCP 질문·토론 도구 연결", () => {
       web_agent_manager_start_orchestration: "orchestration.start",
       web_agent_manager_update_orchestration: "orchestration.update",
       web_agent_manager_orchestration_status: "orchestration.status",
+      web_agent_manager_remember: "memory.save",
+      web_agent_manager_list_memories: "memory.list",
     };
     try {
       let stdout = "";

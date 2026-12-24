@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { Json } from "../../types";
+import { SharedMemoryPanel } from "./SharedMemoryPanel";
 
 // 프로젝트·전역 지침 파일을 허용 목록 안에서 편집한다.
-export function InstructionsView({ project, chat }: { project: Json | null; chat?: Json | null }): React.ReactElement {
+export function InstructionsView({ project, chat, canManage = false }: { project: Json | null; chat?: Json | null; canManage?: boolean }): React.ReactElement {
   const [scope, setScope] = useState("project");
   const [catalog, setCatalog] = useState<Json>({ project: [], global: [] });
   const [name, setName] = useState("AGENTS.md");
@@ -22,5 +23,5 @@ export function InstructionsView({ project, chat }: { project: Json | null; chat
     setContent(data.content);
     setStatus(data.saved ? "CLAUDE.md에 AGENTS.md import를 추가했습니다." : "이미 AGENTS.md import가 설정되어 있습니다.");
   }
-  return <section className="panel editor-panel"><div className="section-head"><div><h2>지침</h2><p>AI가 작업 전에 읽는 AGENTS.md와 CLAUDE.md를 고칩니다.</p></div><div className="action-row"><button type="button" onClick={unifyInstructions} disabled={scope === "project" && !project}>AGENTS.md 공통화</button><button className="primary" onClick={save}>저장</button></div></div><div className="editor-toolbar"><select value={scope} onChange={(event) => { setScope(event.target.value); setName(event.target.value === "global" ? "codex/AGENTS.md" : "AGENTS.md"); }}><option value="project">프로젝트</option><option value="global">전역</option></select><select value={name} onChange={(event) => setName(event.target.value)}>{(catalog[scope] || []).map((item: string) => <option key={item}>{item}</option>)}</select>{status && <span className="inline-status">{status}</span>}</div><textarea className="code-editor" value={content} onChange={(event) => setContent(event.target.value)} spellCheck={false} /></section>;
+  return <><SharedMemoryPanel key={project?.id ?? 0} project={project?.projectless ? null : project} canManage={canManage} /><section className="panel editor-panel"><div className="section-head"><div><h2>지침</h2><p>AI가 작업 전에 읽는 AGENTS.md와 CLAUDE.md를 고칩니다.</p></div><div className="action-row"><button type="button" onClick={unifyInstructions} disabled={scope === "project" && !project}>AGENTS.md 공통화</button><button className="primary" onClick={save}>저장</button></div></div><div className="editor-toolbar"><select value={scope} onChange={(event) => { setScope(event.target.value); setName(event.target.value === "global" ? "codex/AGENTS.md" : "AGENTS.md"); }}><option value="project">프로젝트</option><option value="global">전역</option></select><select value={name} onChange={(event) => setName(event.target.value)}>{(catalog[scope] || []).map((item: string) => <option key={item}>{item}</option>)}</select>{status && <span className="inline-status">{status}</span>}</div><textarea className="code-editor" value={content} onChange={(event) => setContent(event.target.value)} spellCheck={false} /></section></>;
 }

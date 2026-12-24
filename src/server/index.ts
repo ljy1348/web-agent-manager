@@ -54,6 +54,8 @@ import { ChatSearchService } from "./services/chat-search";
 import { PrWatchService } from "./services/pr-watch";
 import { createPrWatchRouter } from "./routes/pr-watch-routes";
 import { createGoalRouter } from "./routes/goal-routes";
+import { createSharedMemoryRouter } from "./routes/shared-memory-routes";
+import { sharedMemoryHookOutput, SharedMemoryService } from "./services/shared-memory";
 import { createChatSearchRouter } from "./routes/chat-search-routes";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
 import { AgentBridge } from "./services/agent-bridge";
@@ -239,6 +241,8 @@ async function main(): Promise<void> {
   const backups = new SessionBackupService(config, database, adapters, historyCache, accounts, tokenUsage);
   const hookObserver = new HookObserver();
   history = new HistorySynchronizer(config, database, adapters, realtime, notifications, historyCache, approvals, accounts, tokenUsage, hookObserver, taskCommands);
+  const sharedMemory = new SharedMemoryService(database, config.dataDir);
+  sessions.setSharedMemory(sharedMemory);
   const agentHookEvents = new AgentHookEventService(database, realtime, () => history.syncActive(true), {
     releaseHistoryFile: (file) => history.forgetHistoryFile(file),
     observer: hookObserver,
@@ -270,6 +274,7 @@ async function main(): Promise<void> {
   const gitWorkspaces = new GitWorkspaceService(database, config);
   const agentBridge = new AgentBridge({
     database,
+    sharedMemory,
     adapters,
     historyCache,
     sessions,
@@ -308,12 +313,12 @@ async function main(): Promise<void> {
     if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
     void approvals.handleCodexHook(request.body, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER])).then((result) => response.json(result)).catch(next);
   });
-  // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로 항상 빈 JSON만 돌려준다.
+  // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로, 시작 훅의 공용 기억(#165) 말고는 빈 JSON만 돌려준다.
   for (const provider of ["claude", "codex", "grok"] as const) {
     app.post(`/internal/${provider}/hook-event`, (request, response) => {
       if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
       agentHookEvents.handle(provider, request.headers[HOOK_CHAT_ID_HEADER], request.body ?? {});
-      response.json({});
+      response.json(sharedMemoryHookOutput(sharedMemory, provider, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER]), request.body ?? {}));
     });
   }
   const selfUpdate = new SelfUpdateService({
@@ -361,6 +366,7 @@ async function main(): Promise<void> {
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
     (chatId, user) => void agentBridge.goals.stop(chatId, user, "사용자가 작업을 중단해 멈췄습니다.")));
   app.use("/api", createGoalRouter(agentBridge.goals));
+  app.use("/api", createSharedMemoryRouter(sharedMemory));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
   app.use("/api", createPrWatchRouter(prWatches));

@@ -1,8 +1,8 @@
 import process from "node:process";
 
 // Claude·Codex 관찰용 command 훅이 받은 JSON을 로컬 WAM 서버로 전달한다. 사용: hook-event-bridge <URL>
-// 관찰 전용이라 결정 출력을 내지 않는다 — SessionStart 훅의 stdout은 모델 문맥에 추가되므로 아무것도
-// 쓰지 않고, 어떤 실패도 CLI 작업을 막지 않게 항상 0으로 끝낸다.
+// SessionStart 훅의 stdout은 모델 문맥에 추가되므로 서버가 돌려준 공용 기억(#165)만 쓰고, 그 밖에는 아무것도
+// 쓰지 않는다. 어떤 실패도 CLI 작업을 막지 않게 항상 0으로 끝낸다.
 async function readInput(): Promise<string> {
   const chunks: Buffer[] = [];
   for await (const chunk of process.stdin) chunks.push(Buffer.from(chunk));
@@ -16,12 +16,14 @@ async function main(): Promise<void> {
   const chatId = process.env.WEB_AGENT_MANAGER_CHAT_ID;
   // 사용량 조회 PTY나 사용자가 직접 띄운 세션처럼 WAM 채팅이 아니면 보낼 대상이 없다.
   if (!url || !token || !chatId) return;
-  await fetch(url, {
+  const response = await fetch(url, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "X-WAM-Chat-Id": chatId },
     body: await readInput(),
     signal: AbortSignal.timeout(3_000),
   });
+  const result = await response.json() as { hookSpecificOutput?: unknown };
+  if (response.ok && result?.hookSpecificOutput) process.stdout.write(JSON.stringify({ hookSpecificOutput: result.hookSpecificOutput }));
 }
 
 main().catch(() => undefined).finally(() => { process.exitCode = 0; });

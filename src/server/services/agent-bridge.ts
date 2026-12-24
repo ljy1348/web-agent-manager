@@ -22,6 +22,7 @@ import type { GitWorkspaceService } from "./git-workspaces";
 import { chatAttention, OrchestrationService } from "./orchestration";
 import { GoalLoopService } from "./goal-loop";
 import type { Notifier } from "./notifier";
+import type { SharedMemoryService } from "./shared-memory";
 import { BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 
@@ -68,6 +69,8 @@ interface AgentBridgeDependencies {
   workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees">;
   federation?: Pick<FederationService, "list" | "request">;
   notifications?: Notifier;
+  // 네 공급자가 함께 쓰는 규칙(#165).
+  sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
   socketPath: string;
 }
 
@@ -317,6 +320,8 @@ export class AgentBridge {
       case "context.get": return this.getContext(params);
       case "context.snapshot": return this.createSnapshot(params);
       case "computers.list": return { computers: await this.dependencies.remote?.computers() ?? [] };
+      case "memory.save": return this.memory().remember(params, this.memoryChat(params));
+      case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
       case "delegation.send": return this.dispatch(params);
       case "delegation.send_wait": return this.sendDelegationAndWait(params);
       case "delegation.wait": return this.waitForDelegation(params);
@@ -555,6 +560,17 @@ export class AgentBridge {
   // 채팅의 현재 공급자 기록을 읽고 아직 기록 파일이 없으면 빈 목록을 반환한다.
   private historyMessages(chat: BridgeChat): HistoryMessage[] {
     return this.historySession(chat)?.messages ?? [];
+  }
+
+  private memory(): Pick<SharedMemoryService, "remember" | "list"> {
+    if (!this.dependencies.sharedMemory) throw new Error("이 서버에서는 공용 기억을 쓸 수 없습니다.");
+    return this.dependencies.sharedMemory;
+  }
+
+  // 공용 기억은 WAM 채팅이 자기 프로젝트에만 쓴다.
+  private memoryChat(params: Record<string, unknown>): BridgeChat {
+    if (!Number.isInteger(params.sourceChatId)) throw new Error("WAM 채팅에서만 공용 기억을 쓸 수 있습니다.");
+    return this.resolveChat({ chatId: params.sourceChatId });
   }
 
   // 채팅에 넣은 글의 답이 끝났으면 마지막 답을 준다. 아직이면 null이다(#164).

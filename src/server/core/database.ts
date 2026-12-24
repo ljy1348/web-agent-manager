@@ -347,6 +347,18 @@ CREATE TABLE IF NOT EXISTS messenger_approvals (
   PRIMARY KEY (approval_id, thread_ref)
 );
 
+-- 네 공급자의 채팅이 함께 따르는 규칙과 결정(#165). project_id가 없으면 모든 프로젝트에 적용한다. active가 0이면 사용자의 확인을 기다린다.
+CREATE TABLE IF NOT EXISTS shared_memories (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  text TEXT NOT NULL,
+  project_id INTEGER REFERENCES projects(id) ON DELETE CASCADE,
+  source TEXT NOT NULL CHECK (source IN ('user', 'agent')),
+  chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  active INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 목표와 완료 기준을 정해 작업과 평가를 되풀이한 기록(#164). 채팅마다 하나만 진행한다.
 CREATE TABLE IF NOT EXISTS goal_runs (
   id TEXT PRIMARY KEY,

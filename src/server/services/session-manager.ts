@@ -221,6 +221,8 @@ export class SessionManager {
   // 붙여넣기~Enter 직전 구간에 자동 승인 키("1" 등)가 끼어들지 않도록 보호하는 채팅 집합.
   private readonly promptPastingChats = new Set<number>();
 
+  private sharedMemory?: { launchArgs(provider: Provider, projectId: number): string[] };
+
   constructor(
     private readonly database: AppDatabase,
     adapters: ProviderAdapter[],
@@ -242,6 +244,9 @@ export class SessionManager {
       (chatId) => this.releaseTerminalView(chatId),
     );
   }
+
+  // 시작 훅으로 공용 기억을 받지 못하는 공급자에 넘길 실행 인자를 연결한다(#165).
+  setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number): string[] }): void { this.sharedMemory = memory; }
 
   // 권한 요청과 CLI 시작 화면에 관리자 자동 처리 정책을 연결한다.
   setCliPromptAutomation(automation: Pick<CliPromptAutomation, "shouldAutoResolve" | "requestUpdate">): void {
@@ -405,6 +410,8 @@ export class SessionManager {
   ): void {
     this.cancelEmptyChatCleanup(chat.id);
     this.setStatus(chat.id, initialStatus, null);
+    // 규칙을 넘기지 못해도 채팅은 시작한다.
+    try { launch = { ...launch, args: [...launch.args, ...this.sharedMemory?.launchArgs(chat.provider, chat.project_id) ?? []] }; } catch (error) { terminalLog.warn("shared_memory_failed", { chatId: chat.id, error: String(error) }); }
     const spawnTerminal = (mcpEnvironment: Record<string, string>) => {
       if (account.config_dir) this.getAdapter(chat.provider).prepareAccountConfig?.(account.config_dir);
       const launchEnv = {

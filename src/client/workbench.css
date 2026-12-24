@@ -827,3 +827,16 @@
 .goal-panel-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .goal-panel-actions button { min-height: 34px; padding: 4px 14px; font-size: 13px; }
 @media (max-width: 760px) { .goal-panel textarea { font-size: 16px; } .goal-panel-actions button, .goal-panel summary { min-height: 44px; } .goal-panel summary { line-height: 44px; } }
+.memory-panel { margin-bottom: 16px; }
+.memory-panel ul { display: grid; gap: 0; margin: 12px 0 0; padding: 0; list-style: none; }
+.memory-panel li { padding: 12px 0; border-top: 1px solid var(--border); }
+.memory-panel li > p { margin: 0 0 6px; overflow-wrap: anywhere; white-space: pre-wrap; }
+.memory-panel li.pending > p { color: var(--muted); }
+.memory-actions { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.memory-actions small { flex: 1 1 200px; color: var(--muted); }
+.memory-actions select { margin-right: auto; }
+.memory-actions :is(button, select) { min-height: 34px; padding: 4px 12px; font-size: 13px; }
+.memory-form { margin-top: 12px; }
+.memory-form textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px 10px; resize: vertical; }
+.memory-panel .memory-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
+@media (max-width: 760px) { .memory-actions :is(button, select) { min-height: 44px; } .memory-form textarea, .memory-actions select { font-size: 16px; } }
