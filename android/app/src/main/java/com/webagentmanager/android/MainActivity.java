@@ -417,6 +417,15 @@ public final class MainActivity extends Activity {
         webView.evaluateJavascript(FOREGROUND_RESUME_SCRIPT, null);
     }
 
+    // 화면이 활성화됐는데도 WebView가 멈춰 있으면 요청과 그리기가 묶여 흰 화면이 남는다. 창이 포커스를 얻을 때마다 다시 깨운다(#203).
+    @Override
+    public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (!hasFocus || webView == null) return;
+        webView.resumeTimers();
+        webView.onResume();
+    }
+
     // WebView 자원을 Activity 종료 시 해제한다.
     @Override
     protected void onDestroy() {
