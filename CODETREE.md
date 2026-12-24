@@ -112,6 +112,10 @@
 | `src/server/routes/agent-account-routes.ts` | `createAgentAccountRouter` | 계정 슬롯 CRUD(관리자 전용, 삭제는 되돌릴 수 없어 `requireTrustedNetworkOrMfa` 적용), 계정별 로그인 상태·채팅 수를 합친 목록 조회, 사용량 조회 범위 변경(변경 즉시 `UsageMonitor.applyScopeChange`로 PTY 재구성), 채팅의 인증 계정 변경(`PUT /chats/:id/account`) |
 | `src/server/services/notifier.ts` | `Notifier`, `NotificationHub` | 알림 채널 공통 계약과, 등록된 채널 전부에 동시에 보내는 허브(한 채널 실패가 다른 채널에 영향 없음) — 각 서비스는 이 허브 하나만 주입받으면 됨 `NotificationPresentation.push`는 FCM만 읽는 앱 알림 제목·본문·채팅 ID로, Slack·ntfy 문구는 바꾸지 않는다. |
 | `src/server/services/slack.ts` | `SlackNotifier` | bot token 기반 중복 방지 Slack 알림, DB에 저장된 관리자 설정을 우선 쓰고 없으면 환경변수로 대체 |
+| `src/server/services/messenger.ts`, `src/server/routes/messenger-routes.ts`, `tests/messenger.test.ts` | `MessengerService`, `parseMessengerRequest`, `createMessengerRouter` | Slack·Discord에서 온 요청을 허용 목록으로 거른 뒤 채팅 대기열로 보내고, 답과 권한 요청을 같은 스레드에 돌려준다. 놓친 답과 끝난 승인 버튼을 15초마다 정리(#166) |
+| `src/server/services/messenger-connection.ts`, `messenger-slack.ts`, `messenger-discord.ts` | `SlackConnection`, `DiscordConnection`, `splitText`, `toSlackText`, `reconnectDelay` | Slack Socket Mode와 Discord Gateway 연결, 재접속, 글 나누기와 표기 변환 |
+| `src/server/services/chat-creation.ts` | `createUserChat` | 사용자가 시작하는 새 채팅 만들기. 웹과 메신저가 함께 사용 |
+| `src/client/features/settings/MessengerSettingsCard.tsx`, `tests/e2e/messenger-settings.spec.ts` | `MessengerSettingsCard` | Slack·Discord 연동 설정 화면 |
 | `src/server/services/ntfy.ts` | `NtfyNotifier` | ntfy(topic 기반 푸시) JSON 발행 API로 중복 방지 알림, DB에 저장된 topic·서버 URL을 우선 쓰고 없으면 환경변수로 대체, 이벤트 유형별 제목·이모지 태그·우선순위 매핑 |
 | `src/server/routes/auth-routes.ts` | `createAuthRouter` | 입력 길이 검증, SQLite에 SHA-256 bucket으로 유지하는 IP 전체·계정 전체 로그인 제한과 상한 있는 실패 감사 로그, 로그아웃, 현재 사용자·최근 세션 목록(100개 상한)·다른 세션 폐기·비밀번호 변경 후 전체 폐기, 비밀번호+선택 MFA 중요 작업 재인증, 마지막 세션·웹 사용자별 채팅/터미널 화면 모드 저장 API. 사용자가 없을 때만 신뢰 네트워크에서 트랜잭션으로 첫 관리자 생성 |
 | `src/server/core/mfa.ts` | `MfaService`, `totpCode` | RFC 6238 SHA-1/30초 TOTP, AES-256-GCM seed 저장과 소유자 전용 master key 기동 검증, 10분 등록 확인, 계정당 5분 로그인 challenge, time-step replay 차단과 SHA-256 일회용 복구 코드 10개를 제공 |

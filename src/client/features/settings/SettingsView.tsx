@@ -5,6 +5,7 @@ import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { WorkRoutingCard } from "./WorkRoutingCard";
+import { MessengerSettingsCard } from "./MessengerSettingsCard";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
 import { AppUpdateCard } from "../../components/AppUpdate";
 import { ProblemReportCard } from "./ProblemReportCard";
@@ -663,6 +664,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "ntfy", group: "알림", title: "ntfy 알림", description: "ntfy 토픽 푸시", icon: Radio, status: { label: ntfy?.enabled ? "연결됨" : "미설정", ready: !!ntfy?.enabled }, render: () => <NtfySettingsCard connected={!!ntfy?.enabled} /> },
       { id: "webhook", group: "알림", title: "Webhook", description: "서명된 외부 webhook 전송", icon: Webhook, render: () => <WebhookSettingsCard /> },
       { id: "providers", group: "운영", title: "공급자 사용", description: "안 쓰는 공급자 끄기(인증 안내·사용량 조회 중지)", icon: Power, render: () => <ProviderUsageSettingsCard onChanged={onProvidersChanged} /> },
+      { id: "messenger", group: "운영", title: "Slack·Discord에서 일 시키기", description: "메신저로 채팅 시작, 답과 권한 요청 받기", icon: MessageSquare, render: () => <MessengerSettingsCard /> },
       { id: "work-routing", group: "운영", title: "작업 자동 배정", description: "작업 종류·난이도별 모델, 계정·컴퓨터 고르는 기준", icon: Route, render: () => <WorkRoutingCard /> },
       { id: "idle", group: "운영", title: "유휴 채팅 자동 종료", description: "오래 쉬는 채팅의 터미널 정리", icon: Timer, render: () => <IdleChatSettingsCard /> },
       { id: "cli-prompts", group: "운영", title: "권한 요청 및 시작 화면", description: "자동 승인·업데이트·폴더 신뢰", icon: FastForward, render: () => <CliPromptSettingsCard /> },

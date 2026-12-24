@@ -21,7 +21,7 @@ interface ClaudeHookRequest {
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 질문·계획 전환도 같은 훅으로 오므로 실행 권한을 요청하는 호출만 허용한다.
-function isExecutionPermission(input: ClaudeHookRequest): boolean {
+export function isExecutionPermission(input: ClaudeHookRequest): boolean {
   if (input.hook_event_name && input.hook_event_name !== "PermissionRequest") return false;
   if (input.subtype && input.subtype !== "can_use_tool") return false;
   const name = input.tool_name;
@@ -34,7 +34,7 @@ function isExecutionPermission(input: ClaudeHookRequest): boolean {
 }
 
 // 승인 요청 알림에 넣을 짧은 설명을 요청 payload에서 뽑는다.
-function approvalNotificationDetail(requestType: string, payload: unknown): string | null {
+export function approvalNotificationDetail(requestType: string, payload: unknown): string | null {
   if (payload && typeof payload === "object") {
     const record = payload as Record<string, unknown>;
     if (typeof record.summary === "string" && record.summary.trim()) return record.summary.trim().split("\n").slice(0, 8).join("\n");

@@ -163,6 +163,7 @@ export function requiresRecentReauthentication(method: string, rawPath: string):
     /^\/federation\/nodes\/[^/]+\/credentials\/[^/]+\/sync$/,
     /^\/credential-sync\//,
     /^\/admin\/webhook-settings$/,
+    /^\/admin\/messengers\/[a-z]+$/,
     /^\/webhook\/test$/,
     /^\/projects\/\d+\/git\/hunks\/decision$/,
     /^\/projects\/\d+\/git\/(?:discard|push)$/,

@@ -35,6 +35,10 @@ import { GrokAdapter } from "./providers/grok";
 import { AntigravityAdapter } from "./providers/antigravity";
 import { RealtimeHub } from "./services/realtime";
 import { SlackNotifier } from "./services/slack";
+import { MessengerService } from "./services/messenger";
+import { SlackConnection } from "./services/messenger-slack";
+import { DiscordConnection } from "./services/messenger-discord";
+import { createMessengerRouter } from "./routes/messenger-routes";
 import { NtfyNotifier } from "./services/ntfy";
 import { NotificationHub } from "./services/notifier";
 import { ApprovalService } from "./services/approval";
@@ -346,6 +350,13 @@ async function main(): Promise<void> {
   const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
   const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime);
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion));
+  // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
+  const messengers = new MessengerService({
+    database, vault: credentialVault, adapters, accounts, sessions, queue: chatPromptQueue, approvals, history: historyCache, publicUrl: config.publicUrl,
+    connect: (service, secrets, handlers) => service === "slack" ? new SlackConnection(secrets, handlers) : new DiscordConnection(secrets, handlers),
+  });
+  notifications.add(messengers);
+  app.use("/api", createMessengerRouter(database, messengers));
   app.use("/api", createPromptScheduleRouter(promptScheduler));
   app.use("/api", createQuickPromptRouter(new QuickPromptService(database)));
   app.use("/api", createFileRouter(database, gitWorkspaces));
@@ -432,6 +443,7 @@ async function main(): Promise<void> {
   federationPush.start();
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
+  messengers.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
@@ -457,6 +469,7 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
     keepaliveOwner.stop();
+    messengers.close();
     clearInterval(pushMaintenance);
     clearTimeout(firstAutoBackup);
     clearInterval(autoBackupTimer);

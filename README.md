@@ -21,6 +21,7 @@
 | <img src="artifacts/readme-mobile-list.png" alt="휴대폰의 채팅 목록" width="250"> | <img src="artifacts/readme-mobile-approval.png" alt="휴대폰에서 권한 요청에 답하는 화면" width="250"> | <img src="artifacts/readme-mobile-queue.png" alt="작업 중에 보낸 요청이 대기하는 화면" width="250"> |
 
 - 작업 완료, 권한 요청, 사용량 초기화를 브라우저, Slack, ntfy, Android 푸시로 알려 줍니다.
+- Slack과 Discord에서 채팅을 시작하고, 답과 권한 요청을 스레드에서 받습니다. [설정 방법](docs/operations/messengers.md)
 - 작업 중에 보낸 글은 대기했다가 차례로 나갑니다. 급하면 `멈추고 보내기`로 바로 시킵니다.
 - 이미지와 파일을 첨부하고, 에이전트가 만든 파일을 열거나 내려받습니다.
 

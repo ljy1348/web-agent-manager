@@ -304,6 +304,60 @@ CREATE TABLE IF NOT EXISTS notification_deliveries (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Slack·Discord에서 일을 시키는 연동(#166). 토큰은 credential vault에만 두고 여기에는 ID만 둔다.
+CREATE TABLE IF NOT EXISTS messenger_settings (
+  service TEXT PRIMARY KEY CHECK (service IN ('slack', 'discord')),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  bot_token_vault_id TEXT REFERENCES credential_vault_entries(id) ON DELETE SET NULL,
+  app_token_vault_id TEXT REFERENCES credential_vault_entries(id) ON DELETE SET NULL,
+  allowed_users TEXT NOT NULL DEFAULT '[]',
+  approvers TEXT NOT NULL DEFAULT '[]',
+  allowed_channels TEXT NOT NULL DEFAULT '[]',
+  project_id INTEGER REFERENCES projects(id) ON DELETE SET NULL,
+  provider TEXT NOT NULL DEFAULT 'claude',
+  owner_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 메신저 스레드와 WAM 채팅의 짝. Discord DM은 스레드가 없어 thread_id가 빈 문자열이다.
+CREATE TABLE IF NOT EXISTS messenger_threads (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  service TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(service, channel_id, thread_id)
+);
+
+-- 메신저로 보낸 요청 가운데 답을 아직 올리지 않은 것.
+CREATE TABLE IF NOT EXISTS messenger_prompts (
+  entry_id TEXT PRIMARY KEY REFERENCES chat_prompt_queue(id) ON DELETE CASCADE,
+  thread_ref INTEGER NOT NULL REFERENCES messenger_threads(id) ON DELETE CASCADE,
+  chat_id INTEGER NOT NULL,
+  state TEXT NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'done')),
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 허용·거부 버튼을 붙여 보낸 메시지. 다른 곳에서 처리되면 버튼을 지운다.
+CREATE TABLE IF NOT EXISTS messenger_approvals (
+  approval_id TEXT NOT NULL,
+  thread_ref INTEGER NOT NULL REFERENCES messenger_threads(id) ON DELETE CASCADE,
+  message_id TEXT NOT NULL,
+  PRIMARY KEY (approval_id, thread_ref)
+);
+
+-- 같은 메시지를 두 번 실행하지 않게 받은 메시지 ID를 남기고, 꺼져 있던 동안 온 것을 찾을 기준으로 쓴다.
+CREATE TABLE IF NOT EXISTS messenger_events (
+  service TEXT NOT NULL,
+  message_key TEXT NOT NULL,
+  channel_id TEXT NOT NULL,
+  thread_id TEXT NOT NULL DEFAULT '',
+  message_id TEXT NOT NULL,
+  received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (service, message_key)
+);
+
 CREATE TABLE IF NOT EXISTS slack_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   bot_token TEXT,

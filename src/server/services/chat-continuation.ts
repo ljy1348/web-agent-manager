@@ -13,7 +13,7 @@ interface ContinuationSource {
 }
 
 // 메시지에서 도구 표기를 떼고 긴 글을 줄인다. 남는 글이 없으면 빈 문자열이다.
-function messageText(message: HistoryMessage): string {
+export function messageText(message: HistoryMessage): string {
   const content = String(message.content ?? "");
   const toolIndex = content.search(TOOL_MARKER);
   const text = (toolIndex >= 0 ? content.slice(0, toolIndex) : content).trim();

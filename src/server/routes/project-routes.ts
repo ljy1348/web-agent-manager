@@ -18,7 +18,7 @@ import type { HistoryCache } from "../services/history-cache";
 import type { SessionBackupService } from "../services/session-backups";
 import { installProjectAgentSkills } from "../services/agent-skill-installer";
 import { GithubProjectService } from "../services/github-projects";
-import { createProjectlessWorkspace } from "../services/projectless";
+import { createUserChat } from "../services/chat-creation";
 import { assertProviderEnabled } from "../services/provider-preferences";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import type { AgentAccountService } from "../services/agent-accounts";
@@ -411,27 +411,9 @@ function resolvePinnedPreset(
       const account = accounts.requireForProvider(provider, request.body?.accountId != null ? Number(request.body.accountId) : null);
       const gitBranch = gitWorkspaces && !project.projectless ? await gitWorkspaces.projectBranch(projectId).catch(() => null) : null;
       const pinned = resolvePinnedPreset(database, projectId, provider, request.body ?? {});
-      const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
-      const result = database.prepare(`
-        INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, git_branch, preset_version_id, preset_config_json, model)
-        VALUES (?, ?, ?, ?, 'starting', ?, ?, ?, ?, ?)
-      `).run(
-        projectId, provider, account.id, placeholder, `새 ${adapter.displayLabel} 채팅`, gitBranch,
-        pinned?.versionId ?? null, pinned?.config ?? null, pinned?.model ?? null,
-      );
-      const chatId = Number(result.lastInsertRowid);
-      const tmuxName = `web_agent_manager_chat_${chatId}`;
-      database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(tmuxName, chatId);
-      if (project.projectless) {
-        try {
-          database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(createProjectlessWorkspace(project.path, chatId), chatId);
-        } catch (error) {
-          // 폴더를 못 만들면 실행할 수 없는 빈 채팅만 남으므로 되돌린다.
-          database.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
-          throw error;
-        }
-      }
-      sessions.start(chatId, false);
+      const chatId = createUserChat(database, sessions, {
+        project: { id: projectId, ...project }, provider, label: adapter.displayLabel, accountId: account.id, gitBranch, preset: pinned,
+      });
       logChatServer("chats:create", { userId: request.authUser!.id, projectId, provider, chatId });
       writeAudit(database, request.authUser!.id, "chat.create", "chat", chatId, { provider, projectId, profileVersionId: pinned?.versionId ?? null });
       response.status(201).json({ chat: database.prepare(`SELECT c.*,
