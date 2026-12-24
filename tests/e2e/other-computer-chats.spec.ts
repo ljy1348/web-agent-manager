@@ -65,7 +65,7 @@ test("다른 컴퓨터에서 작업 중인 채팅을 보여주고 누르면 그 
   await expect(page.getByText("맥에서 온 답변")).toBeVisible();
   expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
   // 이제는 메인에서 작업 중인 채팅이 다른 컴퓨터의 것으로 보인다.
-  await expect(group.getByRole("button", { name: /메인 작업/ })).toContainText("이 컴퓨터");
+  await expect(group.getByRole("button", { name: /메인 작업/ })).toContainText("메인 · ");
   await expect(group.getByRole("button", { name: /맥에서 빌드 고치기/ })).toHaveCount(1);
 });
 

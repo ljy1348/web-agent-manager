@@ -21,7 +21,7 @@ async function read(nodeId: string | null, path: string): Promise<any> {
 export function useOtherComputerChats(computers: Array<{ id: string; name: string }>, activeNodeId: string | null, enabled: boolean): OtherComputerChat[] {
   const [chatsByComputer, setChatsByComputer] = useState<Record<string, OtherComputerChat[]>>({});
   const others: Array<{ id: string | null; name: string }> = !enabled ? [] : [
-    ...(activeNodeId === null || !computers.length ? [] : [{ id: null, name: "이 컴퓨터" }]),
+    ...(activeNodeId === null || !computers.length ? [] : [{ id: null, name: "메인" }]),
     ...computers.filter((computer) => computer.id !== activeNodeId),
   ];
   const key = others.map((computer) => `${computer.id ?? ""}:${computer.name}`).join("\n");
