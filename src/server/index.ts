@@ -10,7 +10,7 @@ import { UPDATE_EXIT_CODE } from "./core/update-swap";
 import { ensurePtyHelperExecutable } from "./core/pty-helper";
 import { createProblemReportRouter } from "./routes/problem-report-routes";
 import { createRequiredUpdateGate, createUpdateRouter } from "./routes/update-routes";
-import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger } from "./core/logger";
+import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger, loggedPath } from "./core/logger";
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
@@ -50,6 +50,8 @@ import { UsageMonitor } from "./services/usage-monitor";
 import { SystemMetricsService } from "./services/system-metrics";
 import { SessionBackupService } from "./services/session-backups";
 import { ChatDeletionService } from "./services/chat-deletion";
+import { ChatSearchService } from "./services/chat-search";
+import { createChatSearchRouter } from "./routes/chat-search-routes";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
 import { AgentBridge } from "./services/agent-bridge";
 import { installProjectAgentSkills } from "./services/agent-skill-installer";
@@ -348,7 +350,10 @@ async function main(): Promise<void> {
     );
   }, { autoRecoverDrains: false });
   const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
-  const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime);
+  const chatSearch = new ChatSearchService(database, config.dataDir, config.rootDir,
+    (provider, file) => adapters.find((adapter) => adapter.id === provider)?.isHiddenHistoryFile?.(file) ?? false);
+  app.use("/api", createChatSearchRouter(chatSearch));
+  const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime, (chatId) => chatSearch.forget(chatId));
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const messengers = new MessengerService({
@@ -410,7 +415,7 @@ async function main(): Promise<void> {
     const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === "number"
       ? (error as { statusCode: number }).statusCode
       : 400;
-    log.error("API 오류 응답", { method: request.method, path: request.originalUrl, error });
+    log.error("API 오류 응답", { method: request.method, path: loggedPath(request.originalUrl), error });
     response.status(statusCode).json({ error: message });
   });
 
@@ -444,6 +449,7 @@ async function main(): Promise<void> {
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
   messengers.start();
+  chatSearch.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
@@ -470,6 +476,7 @@ async function main(): Promise<void> {
     federationPush.stop();
     keepaliveOwner.stop();
     messengers.close();
+    chatSearch.close();
     clearInterval(pushMaintenance);
     clearTimeout(firstAutoBackup);
     clearInterval(autoBackupTimer);

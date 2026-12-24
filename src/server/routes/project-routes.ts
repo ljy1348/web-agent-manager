@@ -499,8 +499,14 @@ function resolvePinnedPreset(
         const cursor = all.findIndex((message) => message.id === before);
         if (cursor >= 0) endIndex = cursor;
       }
-      const startIndex = Math.max(0, endIndex - limit);
-      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, queuedPrompts, cliQueue });
+      let startIndex = Math.max(0, endIndex - limit);
+      // 검색으로 찾은 글 주변(around)이나 그 뒤로 이어지는 구간(after)을 준다. 없는 글이면 최신 구간이다(#162).
+      const at = (value: unknown): number => typeof value === "string" && value ? all.findIndex((message) => message.id === value) : -1;
+      const around = at(request.query.around);
+      const after = at(request.query.after);
+      if (around >= 0) { startIndex = Math.max(0, around - Math.floor(limit / 2)); endIndex = Math.min(all.length, startIndex + limit); }
+      else if (after >= 0) { startIndex = after + 1; endIndex = Math.min(all.length, startIndex + limit); }
+      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, hasNewer: endIndex < all.length, ...(request.query.around ? { found: around >= 0 } : {}), queuedPrompts, cliQueue });
     } catch (error) {
       next(error);
     }

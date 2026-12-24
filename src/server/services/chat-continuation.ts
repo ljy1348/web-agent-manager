@@ -3,7 +3,7 @@ import type { HistoryMessage } from "../providers/provider";
 // 새 채팅이 한 번에 읽을 만한 양으로 제한한다. 넘치면 최근 대화를 남기고 앞쪽을 뺀다.
 export const CONTINUATION_MAX_CHARACTERS = 40_000;
 const MESSAGE_MAX_CHARACTERS = 8_000;
-const EXCLUDED_KINDS = new Set(["tool_result", "tool_call", "progress_update", "local_command", "task_notification", "project_instructions", "skill_instructions"]);
+export const EXCLUDED_KINDS = new Set(["tool_result", "tool_call", "progress_update", "local_command", "task_notification", "project_instructions", "skill_instructions"]);
 // 답변 뒤에 붙는 도구 호출 표기(message-display의 TOOL_MARKER와 같은 형식).
 const TOOL_MARKER = /(?:^|\n)\[(?:도구(?::[^\]]+)?|도구 결과)\]/m;
 

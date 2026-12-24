@@ -66,5 +66,18 @@ describe("메시지 커서 페이지네이션 API", () => {
     const second = await (await fetch(`${base}/chats/1/messages?limit=4&before=${oldestId}`)).json();
     expect(second.messages.map((message: any) => message.content)).toEqual(["turn-2", "turn-3", "turn-4", "turn-5"]);
     expect(second.hasMore).toBe(true);
+    expect([first.hasNewer, second.hasNewer]).toEqual([false, true]);
+
+    // 검색으로 찾은 글은 그 주변을 받고, 이어서 뒤쪽을 빠짐없이 받는다(#162).
+    const target = second.messages[1].id;
+    const around = await (await fetch(`${base}/chats/1/messages?limit=4&around=${target}`)).json();
+    expect(around.messages.map((message: any) => message.content)).toEqual(["turn-1", "turn-2", "turn-3", "turn-4"]);
+    expect(around).toMatchObject({ found: true, hasMore: true, hasNewer: true });
+    const after = await (await fetch(`${base}/chats/1/messages?limit=5&after=${around.messages.at(-1).id}`)).json();
+    expect(after.messages.map((message: any) => message.content)).toEqual(["turn-5", "turn-6", "turn-7", "turn-8", "turn-9"]);
+    expect(after).toMatchObject({ hasMore: true, hasNewer: false });
+    const missing = await (await fetch(`${base}/chats/1/messages?limit=4&around=gone`)).json();
+    expect(missing).toMatchObject({ found: false, hasNewer: false });
+    expect(missing.messages.at(-1).content).toBe("turn-9");
   });
 });

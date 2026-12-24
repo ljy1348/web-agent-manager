@@ -4,7 +4,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Request, Response } from "express";
-import { appLogFiles, createRequestLogger, defaultLogLevel, forwardedClientHint, keepDays, listLogDates, parseLogQuery, pruneLogsIn, readLogLines, requestLogLevel } from "../src/server/core/logger";
+import { appLogFiles, createRequestLogger, defaultLogLevel, loggedPath, forwardedClientHint, keepDays, listLogDates, parseLogQuery, pruneLogsIn, readLogLines, requestLogLevel } from "../src/server/core/logger";
 
 const temporaryDirectories: string[] = [];
 const savedEnv = { ...process.env };
@@ -160,5 +160,14 @@ describe("로그 조회", () => {
     const result = await readLogLines(makeLogs(), parseLogQuery({ date: "2026-01-01" }));
     expect(result.lines).toEqual([]);
     expect(result.dates).toEqual(["2026-09-26", "2026-09-25"]);
+  });
+});
+
+describe("로그에 남기는 주소 (#162)", () => {
+  it("대화 검색어는 남기지 않고 다른 주소는 그대로 둔다", () => {
+    expect(loggedPath("/api/chats/search?q=%EB%B9%84%EB%B0%80&projectId=1")).toBe("/api/chats/search?…");
+    expect(loggedPath("/api/federation/nodes/abc/proxy/chats/search?q=secret")).toBe("/api/federation/nodes/abc/proxy/chats/search?…");
+    expect(loggedPath("/api/federation/proxy?path=chats%2Fsearch%3Fq%3Dsecret")).toBe("/api/federation/proxy?path=chats%2Fsearch?…");
+    expect(loggedPath("/api/chats/1/messages?limit=60")).toBe("/api/chats/1/messages?limit=60");
   });
 });

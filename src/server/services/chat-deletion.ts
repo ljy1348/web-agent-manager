@@ -24,6 +24,7 @@ export class ChatDeletionService {
     private readonly sessions: Pick<SessionManager, "stop">,
     private readonly gitWorkspaces: Pick<GitWorkspaceService, "removeChatWorktree"> | undefined,
     private readonly realtime: Pick<RealtimeHub, "broadcast">,
+    private readonly onDeleted: (chatId: number) => void = () => undefined,
   ) {}
 
   // 삭제할 채팅을 표시하고 바로 돌려준다. 이미 삭제 중이거나 없는 번호는 건너뛴다.
@@ -84,6 +85,7 @@ export class ChatDeletionService {
     await this.gitWorkspaces?.removeChatWorktree(chat.id);
     if (!this.exists(chat.id)) return;
     this.backups.deleteChat(chat.id, chat.delete_requested_by);
+    this.onDeleted(chat.id);
     // 백업 없이 지우기로 했으면 자동으로 만들어 둔 사본도 남기지 않는다.
     if (!chat.delete_backup && chat.provider_session_id) this.backups.deleteAutoBackups(chat.provider, chat.provider_session_id);
   }

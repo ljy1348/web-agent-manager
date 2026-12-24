@@ -22,4 +22,6 @@ export interface ChatScrollState {
   measurements?: VirtualItem[];
   // 화면 맨 위에 걸친 메시지와, 그 메시지 안에서 몇 px 내려와 있는지.
   anchor?: { key: VirtualItem["key"]; offset: number };
+  // 마지막으로 이동을 마친 검색 결과. 다른 탭에 다녀와도 같은 자리로 다시 끌려가지 않게 한다(#162).
+  focusNonce?: number;
 }

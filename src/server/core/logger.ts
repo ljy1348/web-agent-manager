@@ -171,6 +171,11 @@ export function forwardedClientHint(headers: Record<string, string | string[] | 
   return undefined;
 }
 
+// 로그에 남길 요청 주소. 대화 검색어는 사적인 내용이라 빼고, 연결된 컴퓨터를 거치는 주소도 똑같이 가린다(#162).
+export function loggedPath(url: string): string {
+  return /chats(?:\/|%2f)search/i.test(url) ? url.replace(/(chats(?:\/|%2f)search).*$/i, "$1?…") : url;
+}
+
 // 헬스 체크를 뺀 모든 HTTP 요청의 메서드·경로·상태·소요시간·사용자·출처 참고값을 기록하는 미들웨어를 만든다.
 export function createRequestLogger(): RequestHandler {
   const requestLog = createLogger("http");
@@ -181,7 +186,7 @@ export function createRequestLogger(): RequestHandler {
       const user = (request as AuthenticatedRequest).authUser?.username ?? "-";
       const fwd = forwardedClientHint(request.headers);
       const ua = request.headers["user-agent"]?.slice(0, MAX_HEADER_LOG_LENGTH);
-      const details = { method: request.method, path: request.originalUrl, status: response.statusCode, ms: Date.now() - startedAt, user, ip: request.ip, ...(fwd ? { fwd } : {}), ...(ua ? { ua } : {}) };
+      const details = { method: request.method, path: loggedPath(request.originalUrl), status: response.statusCode, ms: Date.now() - startedAt, user, ip: request.ip, ...(fwd ? { fwd } : {}), ...(ua ? { ua } : {}) };
       const level = requestLogLevel(response.statusCode);
       if (level === "error") requestLog.error("요청 실패", details);
       else if (level === "warn") requestLog.warn("요청 거부", details);
