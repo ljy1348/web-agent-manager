@@ -60,7 +60,7 @@ export function createFederationLinkRouter(database: AppDatabase, pairing: Feder
     void uplinks.connect(link, typeof name === "string" ? name.slice(0, 80) : "", request.authUser!.id).then((uplink) => {
       writeAudit(database, request.authUser!.id, "federation.uplink.create", "federation_uplink", uplink.id, { mainUrl: uplink.mainUrl });
       response.status(201).json({ uplink });
-    }).catch(next);
+    }).catch((error) => { log.warn("메인에 연결하지 못했습니다", { reason: error instanceof Error ? error.message : String(error) }); next(error); });
   });
   router.delete("/federation/uplinks/:id", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     const id = String(request.params.id);

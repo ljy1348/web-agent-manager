@@ -4,7 +4,7 @@ import path from "node:path";
 import { EventEmitter } from "node:events";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Request, Response } from "express";
-import { createRequestLogger, defaultLogLevel, forwardedClientHint, keepDays, listLogDates, parseLogQuery, pruneLogsIn, readLogLines, requestLogLevel } from "../src/server/core/logger";
+import { appLogFiles, createRequestLogger, defaultLogLevel, forwardedClientHint, keepDays, listLogDates, parseLogQuery, pruneLogsIn, readLogLines, requestLogLevel } from "../src/server/core/logger";
 
 const temporaryDirectories: string[] = [];
 const savedEnv = { ...process.env };
@@ -139,6 +139,21 @@ describe("로그 조회", () => {
     const limited = await readLogLines(directory, parseLogQuery({ date: "2026-09-26", limit: "2" }));
     expect(limited.lines).toEqual(["2026-09-26T00:00:04.000Z DEBUG [state-check] busy", "2026-09-26T00:00:05.000Z INFO  [http] 요청 처리 {\"path\":\"/b\"}"]);
     expect(limited.truncated).toBe(true);
+  });
+
+  it("앱이 남긴 app.log와 server.log를 날짜 없이 이전 파일부터 이어 읽는다(#182)", async () => {
+    const directory = makeLogs(); const app = path.join(directory, "app"); fs.mkdirSync(app);
+    fs.writeFileSync(path.join(app, "app.log.1"), "2026-09-20T00:00:00.000Z ERROR [start] 포트 사용 중\n"); fs.writeFileSync(path.join(app, "app.log"), "2026-09-26T00:00:00.000Z INFO  [update] 바꿨습니다\n"); fs.writeFileSync(path.join(app, "server.log"), "listening\n");
+    const saved = process.env.WEB_AGENT_MANAGER_APP_LOG_DIR;
+    try {
+      delete process.env.WEB_AGENT_MANAGER_APP_LOG_DIR;
+      expect([appLogFiles("app"), (await readLogLines(directory, parseLogQuery({ kind: "app" }))).lines]).toEqual([[], []]);
+      process.env.WEB_AGENT_MANAGER_APP_LOG_DIR = app;
+      expect((await readLogLines(directory, parseLogQuery({ kind: "app", date: "2026-09-26" })))).toMatchObject({ kind: "app", dates: [], matched: 2, lines: [expect.stringContaining("포트 사용 중"), expect.stringContaining("바꿨습니다")] });
+      expect((await readLogLines(directory, parseLogQuery({ kind: "app", level: "warn" }))).matched).toBe(1);
+      expect((await readLogLines(directory, parseLogQuery({ kind: "boot" }))).lines).toEqual(["listening"]);
+      expect(parseLogQuery({ kind: "../x" }).kind).toBe("server");
+    } finally { if (saved === undefined) delete process.env.WEB_AGENT_MANAGER_APP_LOG_DIR; else process.env.WEB_AGENT_MANAGER_APP_LOG_DIR = saved; }
   });
 
   it("없는 날짜는 빈 결과와 날짜 목록을 돌려준다", async () => {

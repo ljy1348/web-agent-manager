@@ -102,11 +102,11 @@ async function launchPortableSwap(target, pid, options) {
 }
 
 // 준비된 새 버전으로 바꾸는 프로그램을 띄운다. 부른 쪽은 바로 앱을 끝내야 한다.
-async function launchUpdate({ platform = process.platform, target, version, pid = process.pid, timeoutSeconds = 90 }) {
+async function launchUpdate({ platform = process.platform, target, version, pid = process.pid, timeoutSeconds = 90, logFile = "" }) {
   if (target.portable) {
     const next = path.join(target.directory, "next");
     if (!fs.existsSync(path.join(next, path.basename(target.app)))) throw new Error("준비된 새 앱이 없습니다.");
-    return launchPortableSwap(target, pid, { next, previous: path.join(target.directory, "previous"), launched: path.join(target.directory, "launched"), timeoutSeconds });
+    return launchPortableSwap(target, pid, { next, previous: path.join(target.directory, "previous"), launched: path.join(target.directory, "launched"), timeoutSeconds, logFile });
   }
   if (platform === "win32") {
     const installer = path.join(target.directory, `${APP_NAME}.Setup.${version}.exe`);

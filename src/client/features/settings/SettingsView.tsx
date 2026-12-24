@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
+import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
@@ -7,6 +7,7 @@ import { useDialogHistory } from "../../lib/dialog-history";
 import { WorkRoutingCard } from "./WorkRoutingCard";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
 import { AppUpdateCard } from "../../components/AppUpdate";
+import { ProblemReportCard } from "./ProblemReportCard";
 import { ServerLogCard } from "./ServerLogCard";
 import { ProviderSettingsCard } from "./ProviderSettingsCard";
 import { ProjectTransferCard } from "./ProjectTransferCard";
@@ -670,6 +671,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       ...(!temporary ? [
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
         { id: "logs", group: "운영", title: "서버 로그", description: "이 WAM·연결 컴퓨터 로그 조회", icon: ScrollText, render: () => <ServerLogCard nodes={connectedComputers} /> },
+        { id: "problem-report", group: "운영", title: "문제 신고", description: "최근 오류를 모아 GitHub에 신고", icon: Bug, render: () => <ProblemReportCard nodes={connectedComputers} /> },
         { id: "provider-settings", group: "운영", title: "공급자 설정 백업·동기화", description: "전역 지침·스킬·훅 백업·복원, 연결 컴퓨터로 보내기", icon: FolderSync, render: () => <ProviderSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
         ...(connectedComputers.length ? [{ id: "project-transfer", group: "운영", title: "프로젝트 이동", description: "프로젝트를 연결 컴퓨터로 복사하고 실행 환경 재설치", icon: FolderInput, render: () => <ProjectTransferCard nodes={connectedComputers} /> } as SettingsItem,
           { id: "credential-sync", group: "운영", title: "인증 동기화", description: "연결 컴퓨터에 gh·Codex 로그인 복사, Claude 원격 로그인", icon: KeyRound, render: () => <CredentialSyncCard nodes={connectedComputers} /> } as SettingsItem] : []),

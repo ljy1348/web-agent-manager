@@ -77,6 +77,13 @@ describe("Windows 포터블 앱 교체 (#179)", () => {
     expect([world.version(), fs.readdirSync(path.join(world.directory, "locales")), fs.existsSync(path.join(world.directory, "added.dll"))]).toEqual(["0.9.0", ["old.pak"], false]);
   }, 40_000);
 
+  it("바꾸지 못한 이유를 앱 기록에 남긴다(#180)", async () => {
+    const world = createWorld("crash"); const logFile = path.join(world.root, "app.log");
+    await launch(world, (pid) => desktop.launchUpdate({ platform: "win32", target: world.target, version: "0.9.1", pid, logFile }));
+    await vi.waitFor(() => expect(world.opened()).toEqual(["0.9.1", "0.9.0"]), { timeout: 20_000 });
+    expect(read(logFile)).toMatch(/^\S+Z ERROR \[update\] 새 앱이 바로 꺼져 이전 버전으로 되돌립니다\.$/m);
+  }, 40_000);
+
   it("늦게 켜지는 새 앱은 켜져 있는 동안 되돌리지 않는다", async () => {
     const world = createWorld("hang");
     await launch(world, (pid) => desktop.launchUpdate({ platform: "win32", target: world.target, version: "0.9.1", pid, timeoutSeconds: 1 }));

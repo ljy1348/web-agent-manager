@@ -215,7 +215,8 @@ export function createClientLogHandler(): RequestHandler {
   };
 }
 
-export type LogKind = "server" | "client";
+// app·boot는 데스크톱 앱이 서버를 켜기 전부터 남기는 app.log와 server.log다(#182).
+export type LogKind = "server" | "client" | "app" | "boot";
 
 export interface LogQuery {
   kind: LogKind;
@@ -242,7 +243,7 @@ const MAX_READ_LIMIT = 2000;
 // 쿼리 문자열을 검증된 로그 조회 조건으로 바꾼다. 날짜 형식만 허용해 경로 조작을 막는다.
 export function parseLogQuery(query: Record<string, unknown>, today = new Date().toISOString().slice(0, 10)): LogQuery {
   const text = (value: unknown): string => (typeof value === "string" ? value : "");
-  const kind: LogKind = text(query.kind) === "client" ? "client" : "server";
+  const kind = (["client", "app", "boot"] as const).find((item) => item === text(query.kind)) ?? "server";
   const date = LOG_DATE_PATTERN.test(text(query.date)) ? text(query.date) : today;
   const level = text(query.level).toLowerCase();
   const minLevel = (LEVEL_ORDER as string[]).includes(level) ? level as LogLevel : "debug";
@@ -261,19 +262,39 @@ export function listLogDates(directory: string, kind: LogKind): string[] {
   }
 }
 
+// 데스크톱 앱이 남긴 기록 파일을 오래된 것부터 돌려준다. 앱이 띄운 서버가 아니면 없다.
+export function appLogFiles(kind: "app" | "boot", directory = process.env.WEB_AGENT_MANAGER_APP_LOG_DIR ?? ""): string[] {
+  const name = kind === "app" ? "app.log" : "server.log";
+  return directory ? [`${name}.1`, name].map((item) => path.join(directory, item)).filter((file) => fs.existsSync(file)) : [];
+}
+
+// 문제 신고에 쓸 최근 기록의 끝부분을 읽는다. 날짜가 막 바뀌었어도 비지 않게 가장 최근 날짜를 쓴다.
+export async function readRecentLogs(maxBytes = 512 * 1024): Promise<Array<{ kind: LogKind; text: string }>> {
+  const recent = (kind: "server" | "client"): string | undefined => {
+    const date = logsDir ? listLogDates(logsDir, kind)[0] : undefined;
+    return date && path.join(logsDir!, `${kind}-${date}.log`);
+  };
+  const files: Array<[LogKind, string | undefined]> = [["app", appLogFiles("app").at(-1)], ["server", recent("server")], ["client", recent("client")]];
+  return Promise.all(files.filter((item): item is [LogKind, string] => Boolean(item[1])).map(async ([kind, file]) => {
+    const { size } = await fs.promises.stat(file);
+    const chunks: Buffer[] = [];
+    for await (const chunk of fs.createReadStream(file, { start: Math.max(0, size - maxBytes) })) chunks.push(chunk as Buffer);
+    return { kind, text: Buffer.concat(chunks).toString("utf8") };
+  }));
+}
+
 // 날짜별 로그 파일을 스트림으로 읽어 레벨·검색 조건에 맞는 마지막 limit줄을 돌려준다.
 // 스택처럼 시각이 없는 줄은 앞 줄의 레벨을 이어받는다.
 export async function readLogLines(directory: string, query: LogQuery): Promise<LogReadResult> {
-  const dates = listLogDates(directory, query.kind);
-  const base = { kind: query.kind, date: query.date, dates };
-  const file = path.join(directory, `${query.kind}-${query.date}.log`);
-  if (!dates.includes(query.date)) return { ...base, lines: [], matched: 0, truncated: false };
+  const own = query.kind === "app" || query.kind === "boot" ? appLogFiles(query.kind) : null;
+  const dates = own ? [] : listLogDates(directory, query.kind);
+  const base = { kind: query.kind, date: own ? "" : query.date, dates };
+  const files = own ?? (dates.includes(query.date) ? [path.join(directory, `${query.kind}-${query.date}.log`)] : []);
   const minIndex = LEVEL_ORDER.indexOf(query.minLevel);
   const lines: string[] = [];
   let matched = 0;
   let currentLevel: LogLevel = "info";
-  const reader = readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity });
-  for await (const line of reader) {
+  for (const file of files) for await (const line of readline.createInterface({ input: fs.createReadStream(file, { encoding: "utf8" }), crlfDelay: Infinity })) {
     const level = line.match(LOG_LINE_LEVEL)?.[1];
     if (level) currentLevel = level.toLowerCase() as LogLevel;
     if (LEVEL_ORDER.indexOf(currentLevel) < minIndex) continue;

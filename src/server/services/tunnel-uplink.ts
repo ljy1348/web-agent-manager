@@ -1,6 +1,7 @@
 import type { Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocket } from "ws";
+import { createLogger } from "../core/logger";
 import { securePcSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
 
 export type UplinkState = "connecting" | "connected" | "rejected";
@@ -11,6 +12,10 @@ const MAX_CONNECTIONS = 48;
 const MAX_RETRY_MS = 60_000;
 // 메인이 연결을 해제했을 때의 재시도 간격. 메인이 잘못 응답한 경우를 위해 완전히 멈추지는 않는다.
 const REJECTED_RETRY_MS = 10 * 60_000;
+
+const log = createLogger("tunnel");
+// 같은 이유로 계속 실패하면 이 간격으로만 기록한다.
+const SAME_REASON_LOG_MS = 60 * 60_000;
 
 const tunnelSockets = new WeakSet<object>();
 
@@ -27,10 +32,26 @@ export class TunnelUplink {
   private retryTimer?: NodeJS.Timeout;
   private closed = false;
   private currentState: UplinkState = "connecting";
+  private failure: { reason: string; loggedAt: number } | null = null;
 
   constructor(private readonly target: UplinkTarget, private readonly server: Server, private readonly silenceMs = 70_000) {}
 
   get state(): UplinkState { return this.currentState; }
+  // 연결하지 못하고 있으면 마지막 이유(#180).
+  get error(): string | null { return this.currentState === "connected" ? null : this.failure?.reason ?? null; }
+
+  // 연결하지 못한 이유를 기억하고 바뀌었을 때만 기록한다.
+  private noteFailure(reason: string): void {
+    if (this.failure?.reason === reason && Date.now() - this.failure.loggedAt < SAME_REASON_LOG_MS) return;
+    this.failure = { reason, loggedAt: Date.now() };
+    log.warn("메인에 연결하지 못했습니다", { main: this.target.mainUrl, reason });
+  }
+
+  private noteConnected(): void {
+    if (this.currentState === "connected") return;
+    log.info(this.failure ? "메인에 다시 연결했습니다" : "메인에 연결했습니다", { main: this.target.mainUrl });
+    this.failure = null;
+  }
 
   start(): void { this.fill(); }
 
@@ -65,27 +86,31 @@ export class TunnelUplink {
     let ready = false;
     let used = false;
     let rejected = false;
+    let reason = "";
     let stream: Duplex | undefined;
     // 메인의 확인 신호가 끊기면 절전이나 망 변경으로 죽은 연결로 보고 새로 건다.
-    let silence = setTimeout(() => webSocket.terminate(), this.silenceMs);
-    webSocket.on("ping", () => { clearTimeout(silence); silence = setTimeout(() => webSocket.terminate(), this.silenceMs); });
-    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; response.resume(); webSocket.terminate(); });
-    webSocket.on("error", () => webSocket.terminate());
+    const goneSilent = (): void => { reason = "메인의 응답이 끊겼습니다."; webSocket.terminate(); };
+    let silence = setTimeout(goneSilent, this.silenceMs);
+    webSocket.on("ping", () => { clearTimeout(silence); silence = setTimeout(goneSilent, this.silenceMs); });
+    webSocket.on("unexpected-response", (_request, response) => { rejected = response.statusCode === 401; reason = rejected ? "메인이 이 컴퓨터의 연결을 거부했습니다(HTTP 401)." : `메인이 HTTP ${response.statusCode}로 응답했습니다.`; response.resume(); webSocket.terminate(); });
+    webSocket.on("error", (error) => { reason ||= error.message; webSocket.terminate(); });
     webSocket.on("close", () => {
       clearTimeout(silence);
       stream?.destroy();
       this.sockets.delete(webSocket);
       if (!used) this.waiting -= 1;
       if (this.closed) return;
-      if (ready) { if (!this.sockets.size) this.currentState = "connecting"; this.fill(); } else this.retryLater(rejected);
+      if (!ready) { this.noteFailure(reason || "연결이 바로 끊겼습니다."); return this.retryLater(rejected); }
+      if (!this.sockets.size) { this.currentState = "connecting"; this.noteFailure(reason || "메인과의 연결이 끊겼습니다."); }
+      this.fill();
     });
     webSocket.on("open", () => {
       stream = tunnelByteStream(webSocket);
       stream.on("error", () => webSocket.terminate());
       const secure = securePcSide(stream, nodeId, psk);
-      secure.on("error", () => webSocket.terminate());
+      secure.on("error", (error) => { reason ||= `암호화 연결 실패: ${error.message}`; webSocket.terminate(); });
       secure.on("close", () => webSocket.terminate());
-      secure.once("secureConnect", () => { ready = true; this.failures = 0; this.currentState = "connected"; });
+      secure.once("secureConnect", () => { ready = true; this.failures = 0; this.noteConnected(); this.currentState = "connected"; });
       // 메인이 첫 요청을 보내면 이 서버의 새 연결로 넘긴다. 미리 넘기면 서버가 빈 연결로 보고 끊는다.
       secure.once("readable", () => {
         const first = secure.read() as Buffer | null;

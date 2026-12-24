@@ -131,6 +131,18 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(path.join(configHome, "web-agent-manager", "local-node.json"), "utf8")).port, port);
   progress(`단계 ${results.length + 1} 완료`); results.push("포트 충돌 안내·설정 유지");
 
+  // 창에만 떴던 이유가 기록에 남고, 메뉴의 문제 신고가 가린 내용을 보여준다(#180, #181).
+  assert.match(fs.readFileSync(path.join(configHome, "web-agent-manager", "app.log"), "utf8"), /ERROR \[start\] 시작 실패: .*이미 다른 프로그램/);
+  const reportWindow = app.waitForEvent("window");
+  await app.evaluate(({ Menu }) => { Menu.getApplicationMenu()?.items.find((menu) => menu.label === "WAM")?.submenu?.items.find((entry) => entry.label.startsWith("문제 신고"))?.click(); });
+  const report = await reportWindow;
+  await report.waitForFunction(() => (document.querySelector("#report") as HTMLTextAreaElement | null)?.value.includes("이미 다른 프로그램"), undefined, { timeout: 10_000 });
+  const reported = await report.inputValue("#report");
+  for (const secret of [work, os.hostname(), "10.255.255.1"]) assert.equal(reported.includes(secret), false, `신고 내용에 ${secret}이(가) 남았습니다.`);
+  await report.screenshot({ path: path.join(shots, "363-desktop-report.png") });
+  await report.close();
+  progress("문제 신고 창 완료"); results.push("시작 실패 기록·가린 문제 신고 창");
+
   // 8) 다른 WAM에 접속으로 바꾸면 로컬 서버를 멈추고 연결 화면을 연다
   await page.click("#remote");
   await page.waitForSelector("#connect-form");

@@ -49,7 +49,7 @@ export function createFederationAgentToken(database: AppDatabase, userId: number
 // 원격 WAM에 중계·토큰 인증을 허용하는 워크스페이스 API 경로. 인증·관리자 보안·클라이언트 로그는 제외한다.
 // Node fetch(undici)가 응답 헤더를 기다리는 기본 한도.
 const FETCH_HEADERS_TIMEOUT_MS = 5 * 60_000;
-const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage)";
+const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage|admin\\/(?:updates|problem-report))";
 const FEDERATION_AUTH_URL_PATTERN = new RegExp(`^\\/api\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|\\?|$)`);
 const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|$)`);
 

@@ -192,3 +192,29 @@ describe("링크로 연결하는 통로 #167", () => {
     expect(() => deriveTunnelSecrets(main.privateKey, "short", "Y29kZQ", [])).toThrow(/형식/);
   });
 });
+
+describe("연결하지 못한 이유 #180", () => {
+  it("이유를 상태로 알려 주고, 다시 연결되면 지운다", async () => {
+    // 처음에는 401, 다음에는 503으로 답하는 메인.
+    let status = 503;
+    const main = http.createServer();
+    main.on("upgrade", (_request, socket) => socket.end(`HTTP/1.1 ${status} X\r\nContent-Length: 0\r\nConnection: close\r\n\r\n`));
+    await new Promise<void>((resolve) => main.listen(0, "127.0.0.1", resolve));
+    const port = (main.address() as AddressInfo).port;
+    cleanups.push(() => { main.closeAllConnections(); main.close(); });
+    const start = (target: string): TunnelUplink => { const uplink = new TunnelUplink({ mainUrl: target, nodeId: "n", psk: Buffer.alloc(32), token: "t" }, http.createServer()); uplink.start(); cleanups.push(() => uplink.close()); return uplink; };
+    const busy = start(`http://127.0.0.1:${port}`);
+    await expect.poll(() => busy.error).toBe("메인이 HTTP 503로 응답했습니다.");
+    expect(busy.state).toBe("connecting");
+    status = 401;
+    const refused = start(`http://127.0.0.1:${port}`);
+    await expect.poll(() => refused.error).toContain("거부");
+    expect(refused.state).toBe("rejected");
+    const missing = start("http://127.0.0.1:1");
+    await expect.poll(() => missing.error).toContain("ECONNREFUSED");
+
+    const [hub, pc] = [await installation(), await installation()];
+    await pc.uplinks.connect(hub.link(), "맥미니", 1);
+    await expect.poll(() => pc.uplinks.list()[0]).toMatchObject({ state: "connected", error: null });
+  }, 20_000);
+});

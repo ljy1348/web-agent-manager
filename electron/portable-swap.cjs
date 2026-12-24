@@ -56,15 +56,16 @@ function openApp(directory, exe) {
 }
 
 // 앱이 꺼지길 기다렸다가 바꾸고 켠다. 새 앱이 켜졌다는 표시 없이 꺼지면 이전 버전으로 되돌려 켠다.
-async function run({ pid, directory, exe, next, previous, launched, timeoutSeconds, retryMs }) {
+async function run({ pid, directory, exe, next, previous, launched, timeoutSeconds, retryMs, logFile }) {
+  const note = (message) => { if (logFile) try { fs.appendFileSync(logFile, `${new Date().toISOString()} ERROR [update] ${message}\n`); } catch { /* 기록하지 못해도 되돌리기는 계속한다. */ } };
   const until = Date.now() + 60_000;
-  while (isAlive(pid)) { if (Date.now() > until) return; await wait(200); }
+  while (isAlive(pid)) { if (Date.now() > until) return note("앱이 60초 안에 꺼지지 않아 바꾸지 않았습니다."); await wait(200); }
   if (launched) fs.rmSync(launched, { force: true });
   let undo;
   try { undo = await swapEntries({ directory, exe, next, previous, retryMs }); }
-  catch { await openApp(directory, exe); return; }
+  catch (error) { note(`파일을 바꾸지 못해 되돌렸습니다: ${error.message}`); await openApp(directory, exe); return; }
   let opened = null;
-  try { opened = await openApp(directory, exe); } catch { /* 아래에서 되돌린다. */ }
+  try { opened = await openApp(directory, exe); } catch (error) { note(`새 앱을 켜지 못했습니다: ${error.message}`); }
   if (opened !== null) {
     if (!launched) return;
     const limit = Date.now() + timeoutSeconds * 1000;
@@ -72,6 +73,7 @@ async function run({ pid, directory, exe, next, previous, launched, timeoutSecon
     while (Date.now() < limit && isAlive(opened)) { if (fs.existsSync(launched) || !fs.existsSync(previous)) return; await wait(250); }
     if (isAlive(opened) || fs.existsSync(launched) || !fs.existsSync(previous)) return;
   }
+  note("새 앱이 바로 꺼져 이전 버전으로 되돌립니다.");
   await undo();
   await openApp(directory, exe);
 }

@@ -75,6 +75,9 @@ describe("optional WAM federation", () => {
     app.get("/api/token-usage/summary", (_request, response) => response.json({ totalTokens: 0 }));
     app.get("/api/agent-delegations", (_request, response) => response.json({ delegations: [] }));
     app.get("/api/agent-integrations", (_request, response) => response.json({ providers: [] }));
+    app.get("/api/admin/updates", (_request, response) => response.json({ current: "0.9.0" }));
+    app.post("/api/admin/updates/install", (request, response) => response.status(202).json({ progress: { version: request.body.version } }));
+    app.get("/api/admin/problem-report", (_request, response) => response.json({ report: "내용" }));
     app.get("/api/logs/server", (request, response) => response.json({ date: request.query.date }));
     const server = http.createServer(app);
     const baseUrl = await listen(server);
@@ -89,10 +92,12 @@ describe("optional WAM federation", () => {
       const sent = await federation.request(nodeRecord.id, "/chats/9/messages", "POST", { text: "hello" }, 10_000, { "Idempotency-Key": "idem-123" });
       expect(sent.status).toBe(202);
       expect(JSON.parse(Buffer.from(sent.body).toString())).toEqual({ text: "hello", idempotencyKey: "idem-123" });
-      for (const workspacePath of ["/models/claude", "/instructions", "/github/repositories", "/prompt-schedules", "/tools/commands", "/token-usage/summary", "/agent-delegations", "/agent-integrations"]) {
+      for (const workspacePath of ["/models/claude", "/instructions", "/github/repositories", "/prompt-schedules", "/tools/commands", "/token-usage/summary", "/agent-delegations", "/agent-integrations", "/admin/updates", "/admin/problem-report"]) {
         expect((await federation.request(nodeRecord.id, workspacePath)).status).toBe(200);
       }
-      for (const blockedPath of ["/auth/sessions", "/admin/idle-chat-settings", "/mobile/push", "/federation/nodes"]) {
+      // 메인에서 연결된 컴퓨터를 업데이트한다(#182). 다른 관리자 설정은 계속 막는다.
+      expect((await federation.request(nodeRecord.id, "/admin/updates/install", "POST", { version: "0.9.1" })).status).toBe(202);
+      for (const blockedPath of ["/auth/sessions", "/admin/idle-chat-settings", "/admin/full-backups", "/admin/updates-x", "/mobile/push", "/federation/nodes"]) {
         await expect(federation.request(nodeRecord.id, blockedPath)).rejects.toThrow(/사용할 수 없습니다/);
       }
       // 로그 조회(#116)는 읽기 경로만 중계하고 로그 쓰기 경로는 계속 막는다.

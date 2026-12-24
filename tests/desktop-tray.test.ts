@@ -31,7 +31,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   const trays: any[] = [];
   const handlers = new Map<string, (event: unknown, input?: unknown) => Promise<unknown>>();
   const blockers = new Set<number>();
-  const state = { quit: 0, killed: 0, notices: [] as any[], appMenu: [] as Item[] };
+  const state = { quit: 0, killed: 0, notices: [] as any[], appMenu: [] as Item[], opened: [] as string[], copied: "" };
   class FakeWindow extends EventEmitter {
     visible = false;
     fullScreen = false;
@@ -72,7 +72,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
     quit: () => { state.quit += 1; app.emit("before-quit"); },
   });
   const electron = {
-    app, BrowserWindow: FakeWindow, Tray: FakeTray, clipboard: {}, shell: {}, ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<unknown>) => { handlers.set(channel, handler); } },
+    app, BrowserWindow: FakeWindow, Tray: FakeTray, clipboard: { writeText: (text: string) => { state.copied = text; } }, shell: { openExternal: async (url: string) => { state.opened.push(url); } }, ipcMain: { handle: (channel: string, handler: (event: unknown, input?: unknown) => Promise<unknown>) => { handlers.set(channel, handler); } },
     powerSaveBlocker: { start: (type: string) => { expect(type).toBe("prevent-app-suspension"); blockers.add(0); return 0; }, stop: (id: number) => blockers.delete(id) },
     dialog: { showMessageBox: async (...args: any[]) => { state.notices.push(args.at(-1)); return { response: 0 }; } },
     Menu: { buildFromTemplate: (items: Item[]) => items, setApplicationMenu: (items: Item[]) => { state.appMenu = items; } },
@@ -89,13 +89,13 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   // 처음 상태 확인은 포트가 비었는지 보는 것이라 실패해야 한다.
   let calls = 0;
   const fakeFetch = async () => { calls += 1; if (calls === 1) throw new Error("연결 안 됨"); return { ok: true, json: async () => ({ setupRequired: false }) }; };
-  const fakeProcess = { platform, argv: [], env: {}, resourcesPath: path.join(root, "resources"), execPath: "/app", exit: () => undefined };
+  const fakeProcess = { platform, argv: [], env: {}, resourcesPath: path.join(root, "resources"), execPath: "/app", exit: () => undefined, on: () => undefined };
   const run = new Function("require", "__dirname", "process", "fetch", fs.readFileSync(path.join(electronDir, "main.cjs"), "utf8"));
   run((name: string) => modules[name] ?? realRequire(name), path.join(root, "electron"), fakeProcess, fakeFetch);
   await vi.waitFor(() => { expect(windows[0]?.visible).toBe(true); });
   // 앱에 든 화면에서 부른 것처럼 요청한다.
   const invoke = (page: string, channel: string, input?: unknown) => handlers.get(channel)!({ senderFrame: { url: pathToFileURL(path.join(root, "electron", page)).href, parent: null } }, input);
-  return { app, window: windows[0], trays, state, blockers, invoke, keepAwake: () => localNode.readKeepAwake(userData) };
+  return { app, userData, windows, window: windows[0], trays, state, blockers, invoke, keepAwake: () => localNode.readKeepAwake(userData) };
 }
 
 const find = (items: Item[], text: string): Item | undefined => items.flatMap((item) => [item, ...(item.submenu ?? [])]).find((item) => item.label?.startsWith(text));
@@ -189,5 +189,31 @@ describe("절전 방지 #175", () => {
     // 선택은 남아 있어 이 PC에서 다시 실행하면 이어진다.
     expect(keepAwake()).toBe(true);
     expect((await launch("darwin", "remote", true)).blockers.size).toBe(0);
+  });
+});
+
+describe("앱 기록과 문제 신고 #180 #181", () => {
+  it("창이 꺼진 원인을 남기고, 메뉴의 문제 신고는 사용자가 누를 때만 가린 내용으로 GitHub을 연다", async () => {
+    const { userData, window, windows, state, invoke } = await launch("darwin", "local");
+    window.webContents.emit("render-process-gone", {}, { reason: "oom", exitCode: 5 });
+    window.webContents.emit("render-process-gone", {}, { reason: "clean-exit", exitCode: 0 });
+    fs.appendFileSync(path.join(userData, "app.log"), "2026-12-24T00:00:00.000Z WARN  [connect] https://wam.private.example 연결 실패 token=abcdef /home/someone/secret\n");
+    const log = fs.readFileSync(path.join(userData, "app.log"), "utf8");
+    expect(log).toMatch(/^\S+Z ERROR \[window\] 화면이 꺼졌습니다: oom\(5\)$/m);
+    expect(log).not.toContain("clean-exit");
+
+    find(state.appMenu, "문제 신고")!.click!();
+    expect(windows).toHaveLength(2);
+    const report = await invoke("report.html", "web-agent-manager:problem-report") as string;
+    expect(report).toContain("oom(5)");
+    for (const secret of ["wam.private.example", "abcdef", "someone"]) expect(report).not.toContain(secret);
+    expect(state.opened).toEqual([]);
+    await invoke("report.html", "web-agent-manager:open-issue", `${report}\n내가 적은 설명`);
+    expect(state.opened).toHaveLength(1);
+    expect(new URL(state.opened[0]).searchParams.get("body")).toContain("내가 적은 설명");
+    await invoke("report.html", "web-agent-manager:copy-report", report);
+    expect(state.copied).toBe(report);
+    // 다른 화면에서는 부를 수 없다.
+    expect(() => invoke("connect.html", "web-agent-manager:problem-report")).toThrow(/사용할 수 없는/);
   });
 });

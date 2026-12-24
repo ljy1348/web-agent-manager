@@ -8,6 +8,7 @@ import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "./core/networ
 import { SelfUpdateService } from "./services/self-update";
 import { UPDATE_EXIT_CODE } from "./core/update-swap";
 import { ensurePtyHelperExecutable } from "./core/pty-helper";
+import { createProblemReportRouter } from "./routes/problem-report-routes";
 import { createRequiredUpdateGate, createUpdateRouter } from "./routes/update-routes";
 import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger } from "./core/logger";
 import { createHttpSecurityHeaders } from "./core/http-security";
@@ -312,7 +313,7 @@ async function main(): Promise<void> {
   app.use("/api", (request: Request, response: Response, next: NextFunction) => requiresRecentReauthentication(request.method, request.path)
     ? requireRecentReauthentication(request, response, next)
     : next());
-  app.use("/api", createRequiredUpdateGate(selfUpdate), createUpdateRouter(database, selfUpdate));
+  app.use("/api", createRequiredUpdateGate(selfUpdate), createUpdateRouter(database, selfUpdate), createProblemReportRouter(database, { version: selfUpdate.current, installKind: selfUpdate.status().installKind }));
   app.get("/api/security/deployment", (_request, response) => response.json(visibleDeploymentSecurity(database, deploymentSecurity)));
   app.post("/api/security/deployment/dismiss", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     const codes = dismissDeploymentSecurity(database, deploymentSecurity, request.body?.codes);

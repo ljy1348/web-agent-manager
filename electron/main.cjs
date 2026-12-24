@@ -5,8 +5,10 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
+const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
+const { buildReport, issueUrl } = require("./problem-report.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
 
 let mainWindow = null;
@@ -109,9 +111,18 @@ function dataDir() {
 
 // 서버 자식 프로세스 출력을 Electron 사용자 데이터 로그에 이어 쓴다.
 function appendServerLog(chunk) {
-  const logPath = path.join(app.getPath("userData"), "server.log");
-  fs.appendFile(logPath, String(chunk), () => undefined);
+  appendCapped(path.join(app.getPath("userData"), "server.log"), String(chunk));
 }
+
+// 앱에서 난 문제를 app.log에 남긴다. 창에만 떴다 사라지던 시작·연결 실패도 나중에 볼 수 있다(#180).
+let writeAppLog = null;
+function appLog(level, scope, message) {
+  writeAppLog ??= createAppLog(app.getPath("userData"));
+  writeAppLog(level, scope, message);
+}
+
+// 처리하지 못한 예외를 기록만 한다. 오류 창 같은 기본 동작은 그대로 둔다.
+process.on("uncaughtExceptionMonitor", (error, origin) => appLog("error", "app", `${origin}: ${error instanceof Error ? error.stack || error.message : String(error)}`));
 
 // 로컬 web-agent-manager 서버가 응답할 때까지 제한 시간 동안 기다린다. Windows 첫 실행은 백신 검사로 느릴 수 있어 넉넉히 둔다.
 async function waitForServer(timeoutMs = 60_000) {
@@ -159,6 +170,8 @@ function startLocalServer() {
       WEB_AGENT_MANAGER_PORT: String(localConfig?.port ?? new URL(serverUrl).port),
       WEB_AGENT_MANAGER_PUBLIC_URL: publicServerUrl(),
       WEB_AGENT_MANAGER_DATA_DIR: dataDir(),
+      // 서버의 로그 화면과 연결된 메인이 앱 기록도 읽게 한다(#182).
+      WEB_AGENT_MANAGER_APP_LOG_DIR: app.getPath("userData"),
     },
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
@@ -166,10 +179,11 @@ function startLocalServer() {
   serverProcess = child;
   child.stdout.on("data", appendServerLog);
   child.stderr.on("data", appendServerLog);
-  child.once("error", (error) => appendServerLog(`서버 실행 실패: ${error.message}\n`));
+  child.once("error", (error) => appLog("error", "server", `서버 실행 실패: ${error.message}`));
   child.once("exit", (code) => {
     const stoppedItself = serverProcess === child;
     if (stoppedItself) serverProcess = null;
+    if (stoppedItself && !quitting && code !== UPDATE_EXIT_CODE) appLog("error", "server", `서버가 스스로 꺼졌습니다(종료 코드 ${code ?? "없음"}). 자세한 내용은 server.log에 있습니다.`);
     updateTray();
     if (stoppedItself && code === UPDATE_EXIT_CODE && !quitting) void applyUpdate();
   });
@@ -183,12 +197,12 @@ async function applyUpdate() {
     if (!pending || !updateTarget) throw new Error("준비된 새 버전이 없습니다.");
     // 창을 숨겨 두고 쓰던 앱은 새 버전도 숨긴 채 켠다.
     writePending(dataDir(), { ...pending, hidden: !mainWindow?.isVisible() });
-    await launchUpdate({ target: updateTarget, version: pending.to });
+    await launchUpdate({ target: updateTarget, version: pending.to, logFile: path.join(app.getPath("userData"), "app.log") });
     quitting = true;
     app.quit();
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    appendServerLog(`업데이트 실패: ${message}\n`);
+    appLog("error", "update", `업데이트 실패: ${message}`);
     try { finishUpdate(dataDir(), updateTarget, message); } catch { /* 서버를 다시 띄우는 것이 먼저다. */ }
     try { startLocalServer(); await loadInitialPage(); }
     catch (failure) { await dialog.showMessageBox({ type: "error", title: "web-agent-manager 시작 실패", message: failure instanceof Error ? failure.message : String(failure) }); }
@@ -198,6 +212,7 @@ async function applyUpdate() {
 // 새 버전의 서버가 뜨지 않으면 이전 버전으로 되돌릴지 묻는다. 되돌리기로 했으면 true.
 async function offerRevert(message) {
   if (!justUpdated || !hasPrevious(updateTarget)) return false;
+  appLog("error", "update", `새 버전 v${app.getVersion()}을(를) 시작하지 못했습니다: ${message}`);
   const { response } = await dialog.showMessageBox(mainWindow, {
     type: "error", title: "새 버전 시작 실패", message: `새 버전을 시작하지 못했습니다.\n${message}`,
     buttons: ["이전 버전으로 되돌리기", "그대로 두기"], defaultId: 0, cancelId: 1,
@@ -344,6 +359,7 @@ function createWindow() {
     if (url.startsWith("https://") || url.startsWith("http://")) void shell.openExternal(url);
     return { action: "deny" };
   });
+  mainWindow.webContents.on("render-process-gone", (_event, details) => { if (details.reason !== "clean-exit") appLog("error", "window", `화면이 꺼졌습니다: ${details.reason}(${details.exitCode})`); });
   mainWindow.webContents.on("will-navigate", guardNavigation);
   mainWindow.webContents.on("will-redirect", guardNavigation);
   // 중계 모드에서 서버가 꺼졌거나 네트워크가 끊겨 화면을 못 열면 연결 화면으로 돌아간다(-3은 사용자 이동에 따른 취소).
@@ -366,6 +382,7 @@ function createWindow() {
 
 // 중계 모드 연결 화면을 연다. 직전 오류와 입력하던 주소를 함께 보여준다.
 async function showConnectPage(error = "", url = serverUrl) {
+  if (error) appLog("warn", "connect", `${url || "주소 없음"}: ${error}`);
   serverUrl = url || "";
   updateTray();
   await mainWindow.loadFile(path.join(__dirname, "connect.html"), { query: { ...(url ? { url } : {}), ...(error ? { error } : {}) } });
@@ -418,12 +435,27 @@ function macAppMenu() {
   };
 }
 
+// 신고 내용을 확인하고 고치는 창을 연다. 서버가 켜지지 않아도 쓸 수 있게 앱에 든 화면을 쓴다(#181).
+let reportWindow = null;
+function openReportWindow() {
+  if (reportWindow) return reportWindow.focus();
+  reportWindow = new BrowserWindow({
+    width: 760, height: 720, minWidth: 360, minHeight: 420, title: "문제 신고", backgroundColor: "#f3f5f2", icon: path.join(__dirname, "icon.png"),
+    webPreferences: { contextIsolation: true, nodeIntegration: false, sandbox: true, preload: path.join(__dirname, "preload.cjs") },
+  });
+  reportWindow.webContents.setWindowOpenHandler(() => ({ action: "deny" }));
+  reportWindow.webContents.on("will-navigate", (event) => event.preventDefault());
+  reportWindow.on("closed", () => { reportWindow = null; });
+  void reportWindow.loadFile(path.join(__dirname, "report.html"));
+}
+
 // 메뉴. 중계 모드는 연결 서버 변경, 선택형 설치본은 시작 방식 변경·로그 폴더를 둔다.
 function installMenu() {
   const wamItems = [
     ...(remoteMode ? [{ label: "연결 서버 변경…", click: () => { if (mainWindow) void showConnectPage("", serverUrl); } }] : []),
     ...(usesChooser() ? [{ label: "시작 방식 변경…", click: () => { if (mainWindow) void showModePage(); } }] : []),
     { label: "로그 폴더 열기", click: () => { void shell.openPath(app.getPath("userData")); } },
+    { label: "문제 신고…", click: openReportWindow },
   ];
   const template = [
     ...(process.platform === "darwin" ? [macAppMenu()] : []),
@@ -474,6 +506,7 @@ function updateTray() {
     ...(remoteMode ? [] : [{ label: "절전 방지(화면은 꺼짐)", type: "checkbox", checked: sleepBlocker !== null, click: (item) => { saveKeepAwake(app.getPath("userData"), item.checked); updateTray(); } }]),
     { label: "로그온 시 자동 시작", type: "checkbox", checked: openAtLogin, click: (item) => { app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] }); updateTray(); } },
     { label: "로그 폴더 열기", click: () => { void shell.openPath(app.getPath("userData")); } },
+    { label: "문제 신고…", click: openReportWindow },
     { type: "separator" },
     { label: remoteMode ? "종료" : "종료(서버도 멈춤)", click: () => { quitting = true; app.quit(); } },
   ]));
@@ -514,7 +547,7 @@ handleFrom("connect.html", "web-agent-manager:inspect-server-url", (_event, inpu
 handleFrom("connect.html", "web-agent-manager:connect-server", async (_event, input) => {
   if (!remoteMode) throw new Error("이 앱은 로컬 서버 모드로 실행 중입니다.");
   const url = normalizeServerUrl(input);
-  await openRemoteServer(url);
+  try { await openRemoteServer(url); } catch (error) { appLog("warn", "connect", `${url}: ${error.message}`); throw error; }
   saveServer(app.getPath("userData"), url);
   return { ok: true, serverUrl: url };
 });
@@ -533,7 +566,7 @@ handleFrom("mode.html", "web-agent-manager:choose-local", async (_event, input) 
   stopLocalServer();
   if (previousUrl) await waitUntilStopped(previousUrl);
   serverUrl = localAppUrl(next);
-  await assertPortFree();
+  try { await assertPortFree(); } catch (error) { appLog("error", "start", `시작 실패: ${error.message}`); throw error; }
   localConfig = next;
   saveLocalConfig(app.getPath("userData"), next);
   saveMode(app.getPath("userData"), "local");
@@ -544,6 +577,19 @@ handleFrom("mode.html", "web-agent-manager:choose-local", async (_event, input) 
   await loadInitialPage();
   return { ok: true, serverUrl };
 });
+
+// 앱과 서버의 최근 오류로 신고 내용을 만든다. 보내는 일은 사용자가 GitHub 화면에서 직접 한다(#181).
+handleFrom("report.html", "web-agent-manager:problem-report", () => {
+  const folder = app.getPath("userData"); const logs = path.join(dataDir(), "logs"); const today = new Date().toISOString().slice(0, 10);
+  return buildReport({
+    version: app.getVersion(), installKind: remoteMode ? "데스크톱 앱(다른 WAM에 접속)" : updateTarget?.portable ? "데스크톱 앱(포터블)" : "데스크톱 앱", release: os.release(),
+    logs: [["앱 기록", path.join(folder, "app.log")], ["서버 시작 기록", path.join(folder, "server.log")], ["서버 기록", path.join(logs, `server-${today}.log`)], ["화면 기록", path.join(logs, `client-${today}.log`)]]
+      .map(([title, file]) => ({ title, text: readTail(file) })),
+    names: [os.hostname(), os.userInfo().username],
+  });
+});
+handleFrom("report.html", "web-agent-manager:open-issue", (_event, report) => shell.openExternal(issueUrl(String(report).slice(0, 200_000))));
+handleFrom("report.html", "web-agent-manager:copy-report", (_event, report) => clipboard.writeText(String(report).slice(0, 200_000)));
 
 // "다른 WAM에 접속"을 고르면 로컬 서버를 멈추고 연결 화면을 연다.
 handleFrom("mode.html", "web-agent-manager:choose-remote", async () => {
@@ -586,7 +632,9 @@ if (!app.requestSingleInstanceLock()) {
     if (mode === "local") {
       updateTarget = findUpdateTarget({ packaged: app.isPackaged, execPath: process.execPath, dataDir: dataDir() });
       if (readPending(dataDir())?.hidden) startHidden = true;
+      const failed = readPending(dataDir());
       justUpdated = settleOnStart(dataDir(), updateTarget, app.getVersion());
+      if (failed) appLog(justUpdated ? "info" : "error", "update", justUpdated ? `v${failed.from}에서 v${failed.to}(으)로 바꿨습니다.` : `v${failed.to}(으)로 바꾸지 못해 v${app.getVersion()}을(를) 그대로 씁니다.`);
     }
     serverUrl = mode === "local" ? (localConfig ? localAppUrl(localConfig) : createLocalServerUrl()) : "";
     createWindow();
@@ -602,6 +650,7 @@ if (!app.requestSingleInstanceLock()) {
     } catch (error) {
       showWindow();
       const message = error instanceof Error ? error.message : String(error);
+      appLog("error", "start", `시작 실패: ${message}`);
       if (await offerRevert(message)) return;
       // 선택형 설치본은 앱을 끄지 않고 시작 방식 화면으로 돌아가 포트 등을 바꿀 수 있게 한다.
       if (usesChooser()) {

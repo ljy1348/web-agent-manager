@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
+import { RemoteUpdate } from "./RemoteUpdate";
 
 export interface ConnectedComputer {
   id: string;
@@ -14,7 +15,7 @@ export interface ConnectedComputer {
   updated_at: string;
 }
 
-interface Uplink { id: string; main_url: string; created_at: string; state: "connecting" | "connected" | "rejected" }
+interface Uplink { id: string; main_url: string; created_at: string; state: "connecting" | "connected" | "rejected"; error?: string | null }
 
 const UPLINK_STATE_LABELS: Record<Uplink["state"], string> = { connecting: "연결하는 중", connected: "연결됨", rejected: "메인에서 연결을 해제함" };
 
@@ -127,7 +128,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       <label>메인에 보일 이름<input value={ownName} onChange={(event) => setOwnName(event.target.value)} placeholder="비우면 컴퓨터 이름" maxLength={76} /></label>
       <div className="slack-settings-actions"><button disabled={busy || !receivedLink.trim()}>연결</button></div>
     </form>
-    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>메인 {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}</small></span><button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>연결 끊기</button></div>)}
+    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>메인 {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.error ? ` · ${uplink.error}` : ""}</small></span><button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>연결 끊기</button></div>)}
     <details className="federation-manual"><summary>주소와 토큰으로 직접 연결 (같은 내부망·Tailscale)</summary>
     <div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void issueToken()}>이 컴퓨터의 연결 토큰 만들기</button></div>
     {issuedToken && <div className="mfa-secret"><small>한 번만 표시되는 연결 토큰</small><code>{issuedToken}</code><button type="button" onClick={() => { copyText(issuedToken); setStatus("토큰을 복사했습니다."); }}>복사</button><button type="button" onClick={() => setIssuedToken("")}>가리기</button></div>}
@@ -141,7 +142,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       <div className="slack-settings-actions"><button className="primary" disabled={busy}>연결 확인·추가</button></div>
     </form>
     </details>
-    {nodes.map((node) => <div className="session-security-row" key={node.id}><span><strong>{node.name}</strong><small>{computerAddressLabel(node)}</small></span><button type="button" disabled={busy} onClick={() => void removeNode(node)}>연결 해제</button></div>)}
+    {nodes.map((node) => <div className="session-security-row" key={node.id}><span><strong>{node.name}</strong><small>{computerAddressLabel(node)}</small><RemoteUpdate node={node} /></span><button type="button" disabled={busy} onClick={() => void removeNode(node)}>연결 해제</button></div>)}
     {status && <span className="attachment-status" aria-live="polite">{status}</span>}
   </article>;
 }

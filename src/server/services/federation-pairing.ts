@@ -67,8 +67,8 @@ export class FederationUplinkService {
     for (const row of this.rows()) await this.open(row);
   }
 
-  list(): Array<{ id: string; main_url: string; created_at: string; state: UplinkState }> {
-    return this.rows().map((row) => ({ id: row.id, main_url: row.main_url, created_at: row.created_at, state: this.uplinks.get(row.id)?.state ?? "connecting" }));
+  list(): Array<{ id: string; main_url: string; created_at: string; state: UplinkState; error: string | null }> {
+    return this.rows().map((row) => ({ id: row.id, main_url: row.main_url, created_at: row.created_at, state: this.uplinks.get(row.id)?.state ?? "connecting", error: this.uplinks.get(row.id)?.error ?? null }));
   }
 
   // 링크로 메인에 이 컴퓨터를 등록한다. 메인에는 이 컴퓨터를 다룰 연결 토큰을 암호화해 넘긴다.

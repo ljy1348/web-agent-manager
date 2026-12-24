@@ -2390,6 +2390,17 @@ input, select, textarea { border-radius: 10px !important; }
   overflow: auto;
 }
 
+/* 문제 신고(#181)와 연결된 컴퓨터 업데이트(#182) */
+.problem-report-card { grid-column: 1 / -1; min-width: 0; }
+.problem-report-card textarea { width: 100%; min-height: 46vh; padding: 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: var(--surface-muted); color: var(--text); font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; resize: vertical; }
+.problem-report-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: end; margin: 10px 0; }
+.problem-report-actions label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
+.problem-report-actions select { min-height: 40px; max-width: 100%; }
+.problem-report-actions a { display: inline-flex; align-items: center; min-height: 40px; padding: 0 14px; border-radius: 8px; font-weight: 600; text-decoration: none; }
+.problem-report-actions a.disabled { opacity: .5; pointer-events: none; }
+.remote-update { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 4px; }
+.session-security-row .remote-update span { display: inline; }
+
 /* 서버 로그 조회 카드(#116): 로그 줄이 길어 설정 그리드 한 줄 전체를 쓴다. */
 .server-log-card { grid-column: 1 / -1; min-width: 0; }
 .server-log-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }
