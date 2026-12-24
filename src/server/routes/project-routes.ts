@@ -10,7 +10,7 @@ import { writeAudit } from "../core/audit";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
-import type { Provider } from "../../shared/types";
+import type { AuthUser, Provider } from "../../shared/types";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../shared/chat-attachments";
 import type { SessionManager } from "../services/session-manager";
 import type { ProviderAdapter } from "../providers/provider";
@@ -63,6 +63,7 @@ function visibleChats(chats: Array<Record<string, unknown>>, adapterById: Map<Pr
 // 프로젝트·채팅·메시지 생명주기 API를 구성한다.
 export function createProjectRouter(database: AppDatabase, config: AppConfig, sessions: SessionManager, adapters: ProviderAdapter[], accounts: AgentAccountService, historyCache: HistoryCache, backups?: SessionBackupService, gitWorkspaces?: GitWorkspaceService, commandService?: TaskCommandService, promptQueue?: ChatPromptQueueService, branches?: ConversationBranchService,
   chatDeletion?: ChatDeletionService,
+  onInterrupted?: (chatId: number, user: AuthUser) => void,
 ): Router {
   const router = Router();
   const taskCommands = commandService ?? new TaskCommandService(database);
@@ -767,6 +768,7 @@ function resolvePinnedPreset(
     try {
       const chatId = Number(request.params.id);
       promptQueue?.noteManualInterrupt(chatId);
+      onInterrupted?.(chatId, request.authUser!);
       await sessions.interrupt(chatId, request.authUser!);
       response.status(204).end();
     } catch (error) {

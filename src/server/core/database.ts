@@ -347,6 +347,31 @@ CREATE TABLE IF NOT EXISTS messenger_approvals (
   PRIMARY KEY (approval_id, thread_ref)
 );
 
+-- 목표와 완료 기준을 정해 작업과 평가를 되풀이한 기록(#164). 채팅마다 하나만 진행한다.
+CREATE TABLE IF NOT EXISTS goal_runs (
+  id TEXT PRIMARY KEY,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  goal TEXT NOT NULL,
+  criteria TEXT NOT NULL,
+  judge_provider TEXT NOT NULL,
+  max_rounds INTEGER NOT NULL,
+  round INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'rounds', 'usage', 'question', 'stopped', 'failed')),
+  phase TEXT NOT NULL DEFAULT 'sending' CHECK (phase IN ('sending', 'working', 'judging')),
+  prompt TEXT NOT NULL DEFAULT '',
+  prompt_at TEXT,
+  idle_since TEXT,
+  judge_chat_id INTEGER,
+  delegation_id TEXT,
+  judge_failures INTEGER NOT NULL DEFAULT 0,
+  verdict TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS goal_runs_running ON goal_runs(chat_id) WHERE status = 'running';
+
 -- 채팅의 PR에 온 새 리뷰와 실패한 검사를 그 채팅에 넘기는 설정(#163). seen은 이미 넘긴 의견, failed_sha는 실패를 알린 커밋이다.
 CREATE TABLE IF NOT EXISTS pr_watches (
   chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,

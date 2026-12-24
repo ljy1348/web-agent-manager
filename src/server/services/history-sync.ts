@@ -108,7 +108,7 @@ interface HeldCompletion {
 }
 
 // 뒤에서 도는 서브 에이전트를 기다려 완료 알림을 미루는 한도. 종료 기록이 빠져도 알림이 영영 막히지 않게 한다.
-const BACKGROUND_HOLD_MS = 60 * 60_000;
+export const BACKGROUND_HOLD_MS = 60 * 60_000;
 // 작업이 끝나면 CLI가 결과를 받아 새 턴을 시작한다. 그 사이의 짧은 틈에 완료 알림이 나가지 않게 기다리는 시간.
 const BACKGROUND_FOLLOW_UP_MS = 10_000;
 // 작업 중에도 긴 명령을 기다리는 동안은 기록이 늘지 않는다. 이보다 오래 멈추면 앱이 꺼진 것으로 본다(#151).
@@ -773,6 +773,8 @@ export class HistorySynchronizer {
     origin: string,
   ): void {
     if (origin === "delegation") return;
+    // 목표를 반복하는 동안에는 회차마다 알리지 않고 끝났을 때 한 번 알린다(#164).
+    if (this.database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) return;
     const completionKey = session.turnEndedAt ?? last?.id ?? session.updatedAt;
     const held: HeldCompletion = {
       chatId,

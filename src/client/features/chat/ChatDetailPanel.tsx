@@ -4,6 +4,7 @@ import { api } from "../../api";
 import { delegationActivity, isDelegationForChat } from "../../components/SubagentManager";
 import { elapsedLabel, formatUsageResetAt } from "../../lib/format";
 import type { Json } from "../../types";
+import { GoalPanel } from "./GoalPanel";
 import { PrWatchToggle } from "./PrWatchToggle";
 
 // 넓은 화면에서 상세 정보 칸을 채팅 옆에 늘 펼쳐 두는 최소 폭.
@@ -96,6 +97,8 @@ interface ChatDetailPanelProps {
   // 관리자가 이 채팅의 오케스트레이션을 켜고 끄면 목록을 다시 읽는다. 없으면 칸을 숨긴다.
   onOrchestrationChanged?: () => Promise<void> | void;
   branchControl?: React.ReactNode;
+  // 목표 평가를 맡길 수 있는 공급자 목록.
+  providers: Json[];
 }
 
 // 채팅 옆(휴대폰은 아래에서 올라오는 창)에 상태·모델·뒤 작업·바뀐 파일·한도를 모아 보여준다.
@@ -122,6 +125,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
       </dl>{props.controls}</section>
       {props.branchControl && <section className="chat-detail-branch"><h3>브랜치</h3>{props.branchControl}</section>}
       {props.onOrchestrationChanged && <OrchestrationToggle key={chat.id} chat={chat} onChanged={props.onOrchestrationChanged} onOpen={props.onOpenSubagents} />}
+      {props.onOrchestrationChanged && !project.projectless && <GoalPanel key={`goal:${chat.id}`} chatId={Number(chat.id)} provider={chat.provider} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
       {props.onOrchestrationChanged && !project.projectless && <PrWatchToggle key={`pr:${chat.id}`} chatId={Number(chat.id)} />}
       {(background.length > 0 || props.nativeWorking > 0 || props.backgroundCommands.length > 0) && <section><h3>뒤에서 실행 중</h3><ul>
         {background.map((item) => {

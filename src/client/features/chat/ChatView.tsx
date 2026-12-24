@@ -1521,7 +1521,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       onOpenChat={(chatId) => { setDetailOpen(false); void onOpenChat(chatId); }}
       onOpenSubagents={user?.role === "admin" ? () => { setDetailOpen(false); setSubagentOpen(true); } : undefined}
       onOpenProjectFile={onOpenProjectFile} onOpenGit={onOpenGit} controls={testOnly ? null : detailControls}
-      onOrchestrationChanged={user?.role === "admin" && !testOnly ? refreshChats : undefined}
+      onOrchestrationChanged={user?.role === "admin" && !testOnly ? refreshChats : undefined} providers={enabledProviders(providerList)}
     />}
     </section>
     {menuOpen && <><button className="mobile-menu-backdrop" aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label="모바일 메뉴">

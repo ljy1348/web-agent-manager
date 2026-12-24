@@ -9,7 +9,7 @@ import type { Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
-import { assertProviderEnabled } from "./provider-preferences";
+import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
 import { createCapacityReader, type ServerCapacity } from "../core/server-capacity";
 import { DiscussionService } from "./agent-discussion";
@@ -20,6 +20,9 @@ import type { AgentAccountService } from "./agent-accounts";
 import type { FederationService } from "./federation";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { chatAttention, OrchestrationService } from "./orchestration";
+import { GoalLoopService } from "./goal-loop";
+import type { Notifier } from "./notifier";
+import { BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
@@ -64,6 +67,7 @@ interface AgentBridgeDependencies {
   // 큰 작업을 나눠 맡길 때 쓰는 작업 폴더와 다른 컴퓨터 연결(#170). 없으면 나눠 맡길 수 없다.
   workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees">;
   federation?: Pick<FederationService, "list" | "request">;
+  notifications?: Notifier;
   socketPath: string;
 }
 
@@ -112,6 +116,7 @@ export class AgentBridge {
   private readonly questions: DelegationQuestionService;
   // 사용자 의견·멈춤은 로그인한 웹 요청으로만 받는다. 소켓 메서드로 열면 에이전트가 사용자 말처럼 보낼 수 있다(#99).
   readonly discussions: DiscussionService;
+  readonly goals: GoalLoopService;
   // 켜고 끄기와 멈춤·다시 하기도 로그인한 웹 요청으로만 받는다(#170).
   readonly orchestrations: OrchestrationService | null;
   readonly externalWorkspaces: ExternalTaskWorkspaces | null;
@@ -135,6 +140,18 @@ export class AgentBridge {
         assertProviderEnabled(dependencies.database, provider, this.adapterById.get(provider)!.displayLabel);
         resolveLaunchModel(provider, model, effort, dependencies.modelOptions?.(provider) ?? null);
       },
+    });
+    this.goals = new GoalLoopService({
+      database: dependencies.database, sessions: dependencies.sessions, notifications: dependencies.notifications,
+      sendDelegation: (params) => this.sendDelegation(params, { allowQuestions: false }),
+      getDelegation: (delegationId) => this.getDelegation({ delegationId }),
+      finishedAnswer: (chatId, prompt, since) => this.finishedAnswer(chatId, prompt, since),
+      hasOpenWork: (chatId) => this.hasOpenWork(chatId),
+      validateProvider: (provider): asserts provider is Provider => {
+        if (!this.isSupportedProvider(provider)) throw new Error(`평가할 공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
+        assertProviderEnabled(dependencies.database, provider, this.adapterById.get(provider)!.displayLabel);
+      },
+      defaultJudge: (provider) => this.defaultJudge(provider),
     });
     const { database, sessions, workspaces, federation, router } = dependencies;
     this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces) : null;
@@ -194,6 +211,7 @@ export class AgentBridge {
     // 전송은 CLI 준비를 기다리느라 오래 걸릴 수 있어 서로 기다리지 않는다. 중복 실행은 각 서비스가 막는다.
     void this.questions.flush().catch((error) => this.warnPeriodicFailure("questions", error));
     void this.dependencies.remote?.sync().catch((error) => this.warnPeriodicFailure("remote-delegations", error));
+    void this.goals.advanceAll().catch((error) => this.warnPeriodicFailure("goals", error));
     void this.discussions.advanceAll().catch((error) => this.warnPeriodicFailure("discussions", error));
     void this.orchestrations?.advanceAll().catch((error) => this.warnPeriodicFailure("orchestrations", error));
     if (Date.now() - this.worktreesCleanedAt > WORKTREE_CLEAN_INTERVAL_MS) {
@@ -537,6 +555,35 @@ export class AgentBridge {
   // 채팅의 현재 공급자 기록을 읽고 아직 기록 파일이 없으면 빈 목록을 반환한다.
   private historyMessages(chat: BridgeChat): HistoryMessage[] {
     return this.historySession(chat)?.messages ?? [];
+  }
+
+  // 채팅에 넣은 글의 답이 끝났으면 마지막 답을 준다. 아직이면 null이다(#164).
+  private finishedAnswer(chatId: number, prompt: string, since: string): string | null {
+    const session = this.historySession(this.resolveChat({ chatId }));
+    const messages = session?.messages ?? [];
+    // CLI와 서버의 시각이 조금 달라도 찾도록 1분 여유를 둔다.
+    const from = Date.parse(since) - 60_000;
+    let index = messages.length - 1;
+    while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && matchesDeliveredPrompt(messages[index].content, prompt.trim()))) index -= 1;
+    if (index < 0) return null;
+    const after = messages.slice(index + 1);
+    const answer = [...after].reverse().find((message) => message.role === "assistant" && message.content.trim());
+    const ended = after.some((message) => message.role === "assistant" && message.kind === "turn_end") || Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt));
+    return answer && ended ? answer.content : null;
+  }
+
+  // 맡긴 작업이나 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
+  private hasOpenWork(chatId: number): boolean {
+    const { database } = this.dependencies;
+    return listOpenSourceDelegations(database, chatId).length > 0
+      || Boolean(database.prepare("SELECT 1 FROM orchestrations WHERE source_chat_id = ? AND (status = 'running' OR (status = 'completed' AND reported_at IS NULL))").get(chatId))
+      || (this.historySession(this.resolveChat({ chatId }))?.backgroundTasks ?? []).some((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS);
+  }
+
+  // 같은 모델의 버릇을 피하려고 이 컴퓨터에서 써 본 다른 공급자에게 평가를 맡긴다. 없으면 같은 공급자의 새 채팅이 한다.
+  private defaultJudge(provider: Provider): Provider {
+    const used = this.dependencies.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND history_file IS NOT NULL LIMIT 1");
+    return (["codex", "claude", "grok", "antigravity"] as Provider[]).find((id) => id !== provider && this.isSupportedProvider(id) && isProviderEnabled(this.dependencies.database, id) && used.get(id)) ?? provider;
   }
 
   // 이번 위임 프롬프트에 대한 턴이 실제로 끝났는지 확인한다.

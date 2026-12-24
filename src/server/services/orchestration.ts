@@ -89,6 +89,15 @@ export function parseTasks(value: unknown, existing: string[] = []): Array<{ key
   return tasks;
 }
 
+// 채팅이 켜져 있고 하던 일, 권한 요청, 한도 대기가 없어 새 글을 받을 수 있는지 본다.
+export function isChatIdle(database: AppDatabase, chatId: number): boolean {
+  return Boolean(database.prepare(`
+    SELECT 1 FROM chats c WHERE c.id = ? AND c.status = 'running' AND COALESCE(c.busy, 0) = 0
+      AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
+      AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
+  `).get(chatId));
+}
+
 // 큰 작업을 여러 개로 나눠 여러 컴퓨터에 맡기고, 끝난 코드를 한 브랜치로 모은다(#170).
 export class OrchestrationService {
   private advancing = false;
@@ -523,13 +532,7 @@ export class OrchestrationService {
     }
   }
 
-  private isIdle(chatId: number): boolean {
-    return Boolean(this.dependencies.database.prepare(`
-      SELECT 1 FROM chats c WHERE c.id = ? AND c.status = 'running' AND COALESCE(c.busy, 0) = 0
-        AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
-        AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
-    `).get(chatId));
-  }
+  private isIdle(chatId: number): boolean { return isChatIdle(this.dependencies.database, chatId); }
 
   private async cancel(id: string): Promise<unknown> {
     const row = this.find(id)!;

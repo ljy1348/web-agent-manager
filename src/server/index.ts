@@ -53,6 +53,7 @@ import { ChatDeletionService } from "./services/chat-deletion";
 import { ChatSearchService } from "./services/chat-search";
 import { PrWatchService } from "./services/pr-watch";
 import { createPrWatchRouter } from "./routes/pr-watch-routes";
+import { createGoalRouter } from "./routes/goal-routes";
 import { createChatSearchRouter } from "./routes/chat-search-routes";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
 import { AgentBridge } from "./services/agent-bridge";
@@ -278,6 +279,7 @@ async function main(): Promise<void> {
     accounts,
     workspaces: gitWorkspaces,
     federation,
+    notifications,
     socketPath: agentSocketPath(config.dataDir),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);
@@ -356,12 +358,15 @@ async function main(): Promise<void> {
     (provider, file) => adapters.find((adapter) => adapter.id === provider)?.isHiddenHistoryFile?.(file) ?? false);
   app.use("/api", createChatSearchRouter(chatSearch));
   const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime, (chatId) => chatSearch.forget(chatId));
-  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion));
+  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
+    (chatId, user) => void agentBridge.goals.stop(chatId, user, "사용자가 작업을 중단해 멈췄습니다.")));
+  app.use("/api", createGoalRouter(agentBridge.goals));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
   app.use("/api", createPrWatchRouter(prWatches));
   const messengers = new MessengerService({
     database, vault: credentialVault, adapters, accounts, sessions, queue: chatPromptQueue, approvals, history: historyCache, publicUrl: config.publicUrl,
+    onInterrupted: (chatId, user) => void agentBridge.goals.stop(chatId, user, "사용자가 작업을 중단해 멈췄습니다."),
     connect: (service, secrets, handlers) => service === "slack" ? new SlackConnection(secrets, handlers) : new DiscordConnection(secrets, handlers),
   });
   notifications.add(messengers);

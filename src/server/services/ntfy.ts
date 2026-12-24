@@ -12,6 +12,8 @@ interface NtfySettingsRow {
 function presentationFor(eventType: string): { title: string; tags: string[]; priority: number } {
   if (eventType === "task_completed") return { title: "작업 완료", tags: ["white_check_mark"], priority: 3 };
   if (eventType === "approval_requested") return { title: "권한 요청", tags: ["warning"], priority: 4 };
+  if (eventType === "goal_done") return { title: "목표 달성", tags: ["dart"], priority: 3 };
+  if (eventType === "goal_stopped") return { title: "목표 반복 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "pr_watch_limit") return { title: "PR 자동 전달 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "rate_limit_hit") return { title: "사용량 한도 도달", tags: ["hourglass"], priority: 4 };
   if (eventType === "rate_limit_reset") return { title: "사용량 한도 초기화", tags: ["large_green_circle"], priority: 3 };

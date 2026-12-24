@@ -57,6 +57,7 @@ export interface MessengerDependencies {
   accounts: Pick<AgentAccountService, "requireForProvider">;
   sessions: Pick<SessionManager, "start" | "interrupt">;
   queue: Pick<ChatPromptQueueService, "enqueueIdempotent" | "deliverFirst">;
+  onInterrupted?: (chatId: number, user: AuthUser) => void;
   approvals: Pick<ApprovalService, "decide">;
   history: Pick<HistoryCache, "get">;
   publicUrl: string;
@@ -269,6 +270,7 @@ export class MessengerService implements Notifier {
       const chat = known && this.chat(known.chat_id);
       if (!chat) return void await connection.send(here, "이 자리에 연결된 채팅이 없습니다. 하고 싶은 일을 적으면 새로 시작합니다.");
       if (request.command === "stop") {
+        this.dependencies.onInterrupted?.(chat.id, user);
         await sessions.interrupt(chat.id, user);
         writeAudit(database, user.id, "messenger.interrupt", "chat", chat.id, { service, externalUserId: message.userId });
         return void await connection.send(here, `채팅 #${chat.id}의 작업을 중단했습니다.`);

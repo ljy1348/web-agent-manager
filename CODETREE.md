@@ -121,6 +121,8 @@
 | `src/client/components/ChatSearchDialog.tsx`, `tests/e2e/chat-search.spec.ts` | `ChatSearchDialog`, `markTerms` | 대화 검색 창. 고른 글로 이동하는 일은 `main.tsx`의 `openSearchResult`와 `ChatView`의 `scrollToMessage`가 맡음 |
 | `src/server/services/pr-watch.ts`, `src/server/routes/pr-watch-routes.ts`, `tests/pr-watch.test.ts` | `PrWatchService`, `acceptsFeedback`, `failedChecks`, `buildPrPrompt` | 채팅의 PR에 온 새 리뷰와 실패한 검사를 그 채팅에 넘김(#163). 반복 횟수 제한, 머지하지 않음 |
 | `src/client/features/chat/PrWatchToggle.tsx`, `tests/e2e/pr-watch.spec.ts` | `PrWatchToggle`, `prWatchStatus` | 채팅 상세 정보의 `PR 리뷰 받기` 칸 |
+| `src/server/services/goal-loop.ts`, `src/server/routes/goal-routes.ts`, `tests/goal-loop.test.ts` | `GoalLoopService`, `parseVerdict` | 목표를 달성할 때까지 작업과 평가를 되풀이(#164). 평가는 위임으로 새 채팅에 맡기고, 답이 끝났는지는 `AgentBridge`가 판단 |
+| `src/client/features/chat/GoalPanel.tsx`, `tests/e2e/goal-loop.spec.ts` | `GoalPanel`, `goalStatus` | 채팅 상세 정보의 `목표까지 반복` 칸 |
 | `src/server/services/ntfy.ts` | `NtfyNotifier` | ntfy(topic 기반 푸시) JSON 발행 API로 중복 방지 알림, DB에 저장된 topic·서버 URL을 우선 쓰고 없으면 환경변수로 대체, 이벤트 유형별 제목·이모지 태그·우선순위 매핑 |
 | `src/server/routes/auth-routes.ts` | `createAuthRouter` | 입력 길이 검증, SQLite에 SHA-256 bucket으로 유지하는 IP 전체·계정 전체 로그인 제한과 상한 있는 실패 감사 로그, 로그아웃, 현재 사용자·최근 세션 목록(100개 상한)·다른 세션 폐기·비밀번호 변경 후 전체 폐기, 비밀번호+선택 MFA 중요 작업 재인증, 마지막 세션·웹 사용자별 채팅/터미널 화면 모드 저장 API. 사용자가 없을 때만 신뢰 네트워크에서 트랜잭션으로 첫 관리자 생성 |
 | `src/server/core/mfa.ts` | `MfaService`, `totpCode` | RFC 6238 SHA-1/30초 TOTP, AES-256-GCM seed 저장과 소유자 전용 master key 기동 검증, 10분 등록 확인, 계정당 5분 로그인 challenge, time-step replay 차단과 SHA-256 일회용 복구 코드 10개를 제공 |

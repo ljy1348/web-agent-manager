@@ -816,3 +816,14 @@
 .pr-watch-options :is(select, input) { width: 96px; min-height: 34px; }
 .pr-watch-options button { min-height: 34px; flex: none; padding: 4px 12px; font-size: 13px; }
 @media (max-width: 760px) { .pr-watch-options :is(select, input, button) { min-height: 44px; font-size: 16px; } }
+.goal-panel-text { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }
+.goal-panel details .goal-panel-text { display: block; max-height: 260px; overflow-y: auto; }
+.goal-panel summary { min-height: 32px; cursor: pointer; font-size: 13px; line-height: 32px; }
+.goal-panel form > label { display: grid; gap: 4px; margin-top: 8px; font-size: 13px; }
+.goal-panel textarea { width: 100%; box-sizing: border-box; padding: 8px 10px; line-height: 1.45; resize: vertical; font-size: 13px; }
+.goal-panel [role="status"] { margin-top: 6px; color: var(--text); }
+.goal-panel form > p { margin-top: 8px; }
+.goal-panel .pr-watch-options select { width: auto; max-width: 190px; }
+.goal-panel-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
+.goal-panel-actions button { min-height: 34px; padding: 4px 14px; font-size: 13px; }
+@media (max-width: 760px) { .goal-panel textarea { font-size: 16px; } .goal-panel-actions button, .goal-panel summary { min-height: 44px; } .goal-panel summary { line-height: 44px; } }
