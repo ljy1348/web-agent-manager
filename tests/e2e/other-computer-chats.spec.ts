@@ -47,16 +47,20 @@ test("다른 컴퓨터에서 작업 중인 채팅을 보여주고 누르면 그 
   await expect(group.locator(".active-chat-row.active")).toHaveCount(1);
   await expect(group.locator(".active-chat-row.active")).toContainText("메인 작업");
   await expect(group.getByRole("button", { name: /권한을 기다리는 채팅/ })).toContainText("권한 요청");
-  await expect(group.getByText("열려만 있는 채팅")).toHaveCount(0);
+  // 대기 중인 채팅은 '열려 있음'에 나오고 상단 숫자에는 들어가지 않는다(#196).
+  const idle = group.locator(".active-chats-section", { hasText: "열려 있음" }).getByRole("button", { name: /열려만 있는 채팅/ });
+  await expect(idle).toContainText("작업용 맥");
+  await expect(idle).toContainText("대기중");
   await expect(page.locator("header .live")).toHaveText("작업 중 2");
   await expect(page.locator("header .header-attention")).toHaveText("답변 필요 1");
-  await page.screenshot({ path: "artifacts/193-other-computers-desktop.png" });
+  await page.screenshot({ path: "artifacts/196-other-computers-desktop.png" });
   expect(calls.offline).toBeLessThanOrEqual(2);
 
   // 대시보드의 진행 중 목록에도 나온다.
   await page.locator("header nav").getByRole("button", { name: "대시보드", exact: true }).click();
   await expect(page.locator(".dash-now-row", { hasText: "맥에서 빌드 고치기" })).toContainText("작업용 맥");
-  await page.screenshot({ path: "artifacts/193-other-computers-dashboard.png" });
+  await expect(page.locator(".dash-now-row", { hasText: "열려만 있는 채팅" })).toHaveCount(0);
+  await expect(page.getByText("쉬고 있는 채팅 1개")).toBeVisible();
   await page.locator(".dash-now-row", { hasText: "맥에서 빌드 고치기" }).click();
   await expect(page.getByText("맥에서 온 답변")).toBeVisible();
   expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
@@ -70,7 +74,8 @@ test("휴대폰의 채팅 목록에서도 다른 컴퓨터의 채팅을 연다 (
   await page.getByRole("button", { name: "메뉴 열기" }).click();
   const remote = page.locator(".active-chat-row:visible", { hasText: "맥에서 빌드 고치기" });
   await expect(remote).toContainText("작업용 맥");
-  await page.screenshot({ path: "artifacts/193-other-computers-mobile.png" });
+  await page.screenshot({ path: "artifacts/196-other-computers-mobile.png" });
+  await expect(page.locator(".active-chat-row:visible", { hasText: "열려만 있는 채팅" })).toContainText("대기중");
   await remote.click();
   await expect(page.getByText("맥에서 온 답변")).toBeVisible();
 });

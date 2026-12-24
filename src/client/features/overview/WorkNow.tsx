@@ -9,7 +9,7 @@ interface Props {
   approvals: Json[];
   // 모든 프로젝트의 켜져 있는 채팅.
   activeChats: Json[];
-  // 지금 보고 있지 않은 컴퓨터에서 작업 중이거나 답을 기다리는 채팅(#193).
+  // 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅(#193).
   otherComputerChats: OtherComputerChat[];
   projects: Json[];
   providerLabel: (provider: string) => string;
@@ -28,7 +28,8 @@ export function WorkNow({ approvals, activeChats, otherComputerChats, projects, 
     .map((chat) => ({ chat, activity: chatActivity(chat, pending) }))
     .filter(({ activity }) => activity.className === "working" || ATTENTION_STATES.includes(activity.className))
     .sort((left, right) => Number(ATTENTION_STATES.includes(right.activity.className)) - Number(ATTENTION_STATES.includes(left.activity.className)));
-  const idleCount = activeChats.filter((chat) => chatActivity(chat, pending).className === "idle").length;
+  const elsewhere = otherComputerChats.filter(({ activity }) => activity.className !== "idle");
+  const idleCount = activeChats.filter((chat) => chatActivity(chat, pending).className === "idle").length + otherComputerChats.length - elsewhere.length;
   return <>
     {pending.length > 0 && <section className="dash-waiting" aria-label="답을 기다리는 요청">
       <h3>답을 기다리는 요청 <span>{pending.length}</span></h3>
@@ -47,12 +48,12 @@ export function WorkNow({ approvals, activeChats, otherComputerChats, projects, 
         <strong>{chat.title}</strong>
         <small>{providerLabel(chat.provider)} · {chat.project_name || projectName(chat.project_id)} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></small>
       </button>)}
-      {otherComputerChats.map(({ nodeId, computer, chat, activity }) => <button type="button" className="dash-now-row" key={`${nodeId ?? ""}:${chat.id}`} onClick={() => openComputerChat(nodeId, Number(chat.id))}>
+      {elsewhere.map(({ nodeId, computer, chat, activity }) => <button type="button" className="dash-now-row" key={`${nodeId ?? ""}:${chat.id}`} onClick={() => openComputerChat(nodeId, Number(chat.id))}>
         <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
         <strong>{chat.title}</strong>
         <small>{providerLabel(chat.provider)} · {computer} · {chat.project_name || "프로젝트"} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></small>
       </button>)}
-      {!rows.length && !otherComputerChats.length && <p className="muted dash-empty">지금 돌고 있는 작업이 없습니다.</p>}
+      {!rows.length && !elsewhere.length && <p className="muted dash-empty">지금 돌고 있는 작업이 없습니다.</p>}
       {idleCount > 0 && <p className="muted dash-empty">쉬고 있는 채팅 {idleCount}개</p>}
     </section>
   </>;

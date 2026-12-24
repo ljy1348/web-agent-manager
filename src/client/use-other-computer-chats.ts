@@ -16,7 +16,7 @@ async function read(nodeId: string | null, path: string): Promise<any> {
   return response.json();
 }
 
-// 지금 보고 있지 않은 컴퓨터에서 답을 기다리거나 작업 중인 채팅을 모은다(#193). 화면을 보는 동안만 다시 묻고,
+// 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅을 모은다(#193). 대기 중인 채팅도 넣는다(#196). 화면을 보는 동안만 다시 묻고,
 // 꺼진 컴퓨터는 답이 늦으므로 드물게 묻는다.
 export function useOtherComputerChats(computers: Array<{ id: string; name: string }>, activeNodeId: string | null, enabled: boolean): OtherComputerChat[] {
   const [chatsByComputer, setChatsByComputer] = useState<Record<string, OtherComputerChat[]>>({});
@@ -34,11 +34,13 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
       for (const { id, name } of others) {
         if (Date.now() < (nextAt.get(id) ?? 0)) continue;
         nextAt.set(id, Infinity);
-        void Promise.all([read(id, "/chats?scope=active"), read(id, "/approvals")]).then(([chatData, approvalData]) => {
+        // 꺼진 컴퓨터에 요청을 두 번 보내지 않게, 채팅을 받은 뒤에 승인 요청을 묻는다.
+        void read(id, "/chats?scope=active").then(async (chatData) => {
+          const approvalData = await read(id, "/approvals");
           nextAt.set(id, 0);
           const pending = (approvalData.approvals || []).filter((item: Json) => item.status === "pending");
           return (chatData.chats || []).map((chat: Json) => ({ nodeId: id, computer: name, chat, activity: chatActivity(chat, pending) }))
-            .filter((item: OtherComputerChat) => ["needs-approval", "rate-limited", "error", "working"].includes(item.activity.className));
+            .filter((item: OtherComputerChat) => item.activity.className !== "stopped");
         }, () => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); return []; })
           .then((chats: OtherComputerChat[]) => { if (active) setChatsByComputer((current) => ({ ...current, [id ?? ""]: chats })); });
       }

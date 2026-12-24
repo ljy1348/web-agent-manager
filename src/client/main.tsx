@@ -1495,8 +1495,9 @@ function App(): React.ReactElement {
   const pendingApprovalList = approvals.filter((item) => item.status === "pending");
   const activeStates = allProjectActiveChats.map((item) => ({ chat: item, state: chatActivity(item, pendingApprovalList).className }));
   const attentionChats = activeStates.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.state)).map((item) => item.chat);
-  const attentionElsewhere = otherComputerChats.filter((item) => item.activity.className !== "working");
-  const workingChatCount = activeStates.filter((item) => item.state === "working").length + otherComputerChats.length - attentionElsewhere.length;
+  const attentionElsewhere = otherComputerChats.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.activity.className));
+  const workingChatCount = activeStates.filter((item) => item.state === "working").length
+    + otherComputerChats.filter((item) => item.activity.className === "working").length;
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);

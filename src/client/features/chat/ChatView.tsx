@@ -1163,13 +1163,13 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string }; other?: OtherComputerChat }> }> = [
       { key: "active-attention", label: "답변 필요", chats: [] }, { key: "active-working", label: "작업 중", chats: [] }, { key: "active-idle", label: "열려 있음", chats: [] },
     ];
+    const sectionOf = ({ className }: { className: string }): number => ["needs-approval", "rate-limited", "error"].includes(className) ? 0 : ["working", "background"].includes(className) ? 1 : 2;
     for (const chat of items) {
       const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id]);
-      const index = ["needs-approval", "rate-limited", "error"].includes(activity.className) ? 0 : ["working", "background"].includes(activity.className) ? 1 : 2;
-      sections[index].chats.push({ chat, activity });
+      sections[sectionOf(activity)].chats.push({ chat, activity });
     }
     // 다른 컴퓨터의 채팅은 같은 묶음 뒤에 컴퓨터 이름과 함께 보여준다(#193).
-    for (const other of elsewhere) sections[other.activity.className === "working" ? 1 : 0].chats.push({ chat: other.chat, activity: other.activity, other });
+    for (const other of elsewhere) sections[sectionOf(other.activity)].chats.push({ chat: other.chat, activity: other.activity, other });
     return <div className="active-chats-group">{sections.filter((section) => section.chats.length).map((section) => {
       const collapsed = !!collapsedGroups[section.key];
       return <div className="active-chats-section" key={section.key}>

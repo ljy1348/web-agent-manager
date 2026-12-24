@@ -186,7 +186,7 @@
 | `src/client/components/ActionMenu.tsx` | `ActionMenu` | 버튼을 눌러 여는 메뉴. 항목을 고르거나 바깥을 누르거나 Esc를 누르면 닫힌다(#130) |
 | `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 옆 상세 정보 칸. 상태·모델 설정·브랜치·뒤 작업·바뀐 파일·한도를 모으고, 작업 중에는 20초마다 바뀐 파일을 다시 읽는다(#130) 오케스트레이션을 켜고 끄는 `OrchestrationToggle`도 있다(#170). |
 | `src/client/use-composer-open.ts` | `useComposerOpen` | 채팅 입력창을 쓰는 동안만 펼친다. 누르고 있던 손을 뗀 뒤에 줄여 클릭이 빗나가지 않게 한다(#159). `collapse`는 대화를 스크롤할 때 바로 줄인다(#189) |
-| `src/client/use-other-computer-chats.ts`, `tests/e2e/other-computer-chats.spec.ts` | `useOtherComputerChats` | 지금 보고 있지 않은 컴퓨터에서 작업 중이거나 답변이 필요한 채팅을 모은다(#193) |
+| `src/client/use-other-computer-chats.ts`, `tests/e2e/other-computer-chats.spec.ts` | `useOtherComputerChats` | 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅을 모은다(#193·#196) |
 | `src/client/features/chat/QuickPromptMenu.tsx` | `QuickPromptMenu` | 자주 쓰는 문구를 골라 넣거나 바로 보내고, 추가·수정·삭제한다(#160) |
 | `src/server/services/quick-prompts.ts` | `QuickPromptService` | 계정마다 자주 쓰는 문구를 저장한다. API는 `routes/quick-prompt-routes.ts`(#160) |
 | `src/server/services/federation-pairing.ts` | `FederationPairingService`, `FederationUplinkService` | 일회용 링크로 짝을 맺고, 추가한 컴퓨터에서 메인으로 가는 연결을 저장·유지·해제한다(#167) |
