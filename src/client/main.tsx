@@ -495,10 +495,8 @@ function App(): React.ReactElement {
     const selectionVersion = selectionVersionRef.current;
     const preferredChatId = targetChatIdRef.current ?? (requestNodeId === null && !chatRef.current ? Number(userRef.current?.last_chat_id || 0) || null : null);
     logChatTrace("loadCore:start", { nodeId: requestNodeId, preferredChatId, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, selectionVersion, userLastChatId: userRef.current?.last_chat_id ?? null });
-    const [providerData, capabilityData, projectData, usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData, preferredChatData] = await Promise.all([
-      api("/providers"),
-      api("/providers/capabilities").catch(() => ({ providers: [] })),
-      api("/projects"),
+    // 채팅을 여는 데 필요 없는 정보는 함께 요청하되 기다리지 않는다. 휴대폰에서는 이 대기만 1초였다(#190).
+    const secondary = Promise.all([
       api("/usage"),
       api("/system"),
       api("/runtime"),
@@ -506,6 +504,12 @@ function App(): React.ReactElement {
       api("/ntfy").catch(() => ({})),
       api("/approvals"),
       api("/security/deployment").catch(() => ({ issues: [] })),
+    ]);
+    secondary.catch(() => undefined);
+    const [providerData, capabilityData, projectData, preferredChatData] = await Promise.all([
+      api("/providers"),
+      api("/providers/capabilities").catch(() => ({ providers: [] })),
+      api("/projects"),
       preferredChatId ? api(`/chats/${preferredChatId}`).catch(() => null) : Promise.resolve(null),
     ]);
     if (activeNodeIdRef.current !== requestNodeId) return;
@@ -528,7 +532,6 @@ function App(): React.ReactElement {
     if (pendingProjectId !== null && preferredProject) pendingProjectIdRef.current = null;
     setProviders(providerData.providers || []);
     setProviderCapabilities(capabilityData.providers || []);
-    setDeploymentSecurity(securityData);
     // 계정 목록은 관리자 전용 API라 일반 사용자에게는 비워둔다(계정 선택 UI 자체가 나타나지 않는다).
     if (userRef.current?.role === "admin") void api("/agent-accounts").then((data) => { if (activeNodeIdRef.current === requestNodeId) setAccounts(data.accounts || []); }).catch(() => undefined);
     setProjects(projectList);
@@ -547,7 +550,15 @@ function App(): React.ReactElement {
     if (projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion && preferredChatData?.chat && !chatRef.current && targetChatIdRef.current === null) {
       logChatTrace("loadCore:set-target", { reason: "empty-current", targetChatId: preferredChatData.chat.id, currentChatId: null, selectionVersion });
       setPendingChatTarget(preferredChatData.chat.id);
+      // 채팅 목록을 기다리지 않고 바로 열어 내용을 함께 받는다(#190).
+      if (preferredProject?.id === preferredChatData.chat.project_id) {
+        chatRef.current = preferredChatData.chat;
+        setChat(preferredChatData.chat);
+      }
     }
+    const [usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData] = await secondary;
+    if (activeNodeIdRef.current !== requestNodeId) return;
+    setDeploymentSecurity(securityData);
     setUsage(usageData.usage); setSystem(systemData); setRuntime(runtimeData); setSlack(slackData); setNtfy(ntfyData); setApprovals(approvalData.approvals);
   }
   // 떠 있는 차단 안내창을 닫고 기다리던 요청에 재인증 여부를 알린다.
