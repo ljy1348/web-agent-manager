@@ -139,6 +139,8 @@ function approvalFingerprint(hint: ApprovalHint): string {
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 남은 초안을 지우는 최대 반복 횟수. 두 번째부터 200·400·800…자를 지워 6,000자가 넘는 초안까지 비운다.
+// 사용자가 기다리는 동안 CLI 대기열이 바뀌었는지 보는 간격(#191).
+const CLI_QUEUE_POLL_MS = 60;
 const DRAFT_CLEAR_PASSES = 6;
 
 // 화면에 입력창이 있는지(초안이 남아 있어도 포함) 확인한다. 판정을 제공하지 않는 공급자는 false를 돌려
@@ -1353,7 +1355,7 @@ export class SessionManager {
         if (!this.readCliQueue(chatId).items.length) return;
         throw new Error("요청은 CLI 대기열에 넣었지만 하던 작업을 멈추지 못했습니다. 지금 작업이 끝나면 실행됩니다.");
       }
-      await new Promise((resolve) => setTimeout(resolve, 200));
+      await new Promise((resolve) => setTimeout(resolve, CLI_QUEUE_POLL_MS));
     }
     await this.sendCliQueueNow(chatId, user);
   }
@@ -1368,8 +1370,8 @@ export class SessionManager {
     if (key === "escape") sendTmuxEscape(terminal.tmuxName);
     else sendTmuxClaudeSendNow(terminal.tmuxName);
     writeAudit(this.database, user.id, "chat.cli_queue_send_now", "chat", chatId);
-    for (let attempt = 0; attempt < 25; attempt += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 200));
+    for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
+      await new Promise((resolve) => setTimeout(resolve, CLI_QUEUE_POLL_MS));
       if (!this.readCliQueue(chatId).items.length) return;
     }
     throw new Error("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
