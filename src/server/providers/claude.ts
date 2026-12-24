@@ -1010,6 +1010,11 @@ export class ClaudeAdapter implements ProviderAdapter {
     return { markBusy, clearBusy: notifyCompletion || lastTurnEnded || context.isTurnEnd, notifyCompletion };
   }
 
+  // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
+  rememberVisibleHistoryFile(file: string): void {
+    this.hiddenHistoryVerdicts.set(file, { mtimeMs: 0, hidden: false });
+  }
+
   // 실제 사용자 대화가 없는 Claude 내부 기록인지 판정한다.
   isHiddenHistoryFile(file: string): boolean {
     const cached = this.hiddenHistoryVerdicts.get(file);

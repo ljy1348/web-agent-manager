@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import v8 from "node:v8";
 import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { ProviderAdapter, HistorySession } from "../providers/provider";
 
@@ -8,10 +9,30 @@ interface CacheEntry {
   session: HistorySession | null;
 }
 
+// 보관할 기록의 크기 한도. Node가 쓸 수 있는 메모리는 서버 사양에 따라 정해지므로 그 일부로 잡는다(#198).
+function defaultBudget(): number {
+  return v8.getHeapStatistics().heap_size_limit / 8;
+}
+
 // 파일 mtime이 그대로면 다시 파싱하지 않고 마지막 결과를 재사용한다.
 // 메시지를 DB에 미러링하지 않고 매 요청 JSONL을 신뢰 가능한 단일 소스로 쓰기 위한 캐시다.
 export class HistoryCache {
+  // 오래 쓰지 않은 것이 앞에 온다.
   private readonly entries = new Map<string, CacheEntry>();
+  private bytes = 0;
+
+  constructor(private readonly budget = defaultBudget()) {}
+
+  // 결과를 가장 최근 것으로 보관하고, 한도를 넘으면 오래 쓰지 않은 것부터 비운다. 방금 읽은 것은 커도 남긴다.
+  private store(file: string, entry: CacheEntry): void {
+    this.invalidate(file);
+    this.entries.set(file, entry);
+    this.bytes += entry.session ? entry.size : 0;
+    for (const oldest of this.entries.keys()) {
+      if (this.bytes <= this.budget || oldest === file) break;
+      this.invalidate(oldest);
+    }
+  }
 
   get(adapter: ProviderAdapter, requested: string): HistorySession | null {
     const file = currentRolloutFile(requested);
@@ -19,11 +40,15 @@ export class HistoryCache {
     try {
       stat = fs.statSync(file);
     } catch {
-      this.entries.delete(file);
+      this.invalidate(file);
       return null;
     }
     const cached = this.entries.get(file);
-    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.session;
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      this.entries.delete(file);
+      this.entries.set(file, cached);
+      return cached.session;
+    }
     if (cached?.session && adapter.appendHistoryLines && stat.size > cached.size) {
       const descriptor = fs.openSync(file, "r");
       try {
@@ -32,7 +57,7 @@ export class HistoryCache {
         const lines = appended.toString("utf8").split("\n").filter(Boolean);
         const session = adapter.appendHistoryLines(file, cached.session, lines);
         if (session) {
-          this.entries.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, session });
+          this.store(file, { mtimeMs: stat.mtimeMs, size: stat.size, session });
           return session;
         }
       } finally {
@@ -40,12 +65,14 @@ export class HistoryCache {
       }
     }
     const session = adapter.parseHistoryFile(file);
-    this.entries.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, session });
+    this.store(file, { mtimeMs: stat.mtimeMs, size: stat.size, session });
     return session;
   }
 
   // 기록 파일이 삭제·복원되면 다음 조회에서 반드시 다시 파싱하게 한다.
   invalidate(file: string): void {
+    const entry = this.entries.get(file);
+    if (entry?.session) this.bytes -= entry.size;
     this.entries.delete(file);
   }
 }

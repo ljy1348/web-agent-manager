@@ -327,4 +327,6 @@ export interface ProviderAdapter {
   usageDetails?: { command: string; openInput: string; timeoutMs: number; isReady(screen: string): boolean; closeInput?: string };
   // 공급자 내부 작업용 기록처럼 웹 채팅 목록에 노출하지 않을 기록 파일인지 확인한다.
   isHiddenHistoryFile?(file: string): boolean;
+  // 지난번에 이미 보여주기로 판정한 기록이면 다시 열어 보지 않게 알려준다(#198).
+  rememberVisibleHistoryFile?(file: string): void;
 }

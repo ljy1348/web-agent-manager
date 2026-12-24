@@ -524,6 +524,11 @@ export class AntigravityAdapter implements ProviderAdapter {
     try { return Date.parse(summary.lastModifiedAt) + 2_000 >= fs.statSync(file).mtimeMs ? false : null; } catch { return null; }
   }
 
+  // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
+  rememberVisibleHistoryFile(file: string): void {
+    this.hiddenVerdicts.set(file, { mtimeMs: 0, hidden: false });
+  }
+
   // 대화 transcript가 아닌 JSONL(brain 아래 작업 산출물 등), 다른 대화가 띄운 하위 에이전트 대화, 사람 입력이 없는
   // 대화는 채팅 목록에 올리지 않는다.
   isHiddenHistoryFile(file: string): boolean {

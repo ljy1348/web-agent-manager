@@ -985,6 +985,11 @@ export class CodexAdapter implements ProviderAdapter {
     };
   }
 
+  // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
+  rememberVisibleHistoryFile(file: string): void {
+    this.hiddenHistoryVerdicts.set(file, false);
+  }
+
   // Codex 내부 승인 검토·사용량 창 활성화·서브에이전트 자식 세션은 웹 최상위 채팅 목록에서 제외한다.
   isHiddenHistoryFile(file: string): boolean {
     const cached = this.hiddenHistoryVerdicts.get(file);

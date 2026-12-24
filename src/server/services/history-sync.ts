@@ -7,6 +7,7 @@ import type { HistoryBackgroundCommand, HistoryBackgroundTask, ProviderAdapter, 
 import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { Provider } from "../../shared/types";
 import { linkCommandRun } from "./command-runs";
+import { HistoryFileStates } from "./history-file-states";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
@@ -116,6 +117,13 @@ const BACKGROUND_FOLLOW_UP_MS = 10_000;
 const EXTERNAL_SILENCE_MS = 10 * 60_000;
 // WAM이 채팅을 끈 직후 CLI가 마저 쓰는 기록은 다른 앱의 작업으로 보지 않는다.
 const EXTERNAL_STOP_GRACE_MS = 5_000;
+// 대화가 없는 기록이 이만큼 그대로면 더 확인하지 않는다. 방금 만든 기록은 옆 파일이 먼저 생길 수 있어 다시 본다(#198).
+const EMPTY_SETTLED_MS = 10 * 60_000;
+// 작업 중 표시가 굳었는지 의심하기 전에 기록이 멈춰 있어야 하는 시간.
+const BUSY_QUIET_MS = 30_000;
+// 서버를 켠 뒤 남은 기록을 읽을 때, 한 번에 이만큼만 읽고 다른 요청에 차례를 넘긴다.
+const STARTUP_SLICE_MS = 40;
+const STARTUP_PAUSE_MS = 15;
 // 다른 앱에서 이 시간 안에 쓴 대화는 2초마다 확인한다.
 const EXTERNAL_WATCH_MS = 60 * 60_000;
 const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
@@ -205,6 +213,14 @@ export class HistorySynchronizer {
   private readonly createdAt = Date.now();
   // 이번 확인에서 새로 읽은, 시킨 채팅을 아직 찾지 않은 명령 실행.
   private readonly commandRuns = new Map<number, HistorySession>();
+  private readonly fileStates: HistoryFileStates;
+  // 허용되지 않은 폴더라 채팅으로 만들지 않은 기록과 그 폴더. 폴더만 다시 확인한다.
+  private readonly blockedFiles = new Map<string, { mtimeMs: number; cwd: string }>();
+  // 굳은 작업 중 표시를 확인하려고 전체를 다시 읽은 기록의 수정 시각.
+  private readonly recheckedBusy = new Map<number, number>();
+  // 켠 뒤에 이어서 읽을 기록 파일(#198).
+  private readonly startupFiles = new Map<string, { adapter: ProviderAdapter; accountId: number }>();
+  private startupTimer?: NodeJS.Timeout;
   private activeTimer?: NodeJS.Timeout;
   private discoveryTimer?: NodeJS.Timeout;
 
@@ -221,7 +237,9 @@ export class HistorySynchronizer {
     // 폴링이 찾은 턴 종료를 훅 도착과 대조하는 관찰기(#93). 없으면 관찰하지 않는다.
     private readonly hookObserver?: Pick<HookObserver, "recordPollingTurnEnd">,
     private readonly taskCommands?: Pick<TaskCommandService, "observeHistoryMessages">,
-  ) {}
+  ) {
+    this.fileStates = new HistoryFileStates(database);
+  }
 
   // 초기 전체 스캔 뒤 활성 채팅은 빠르게, 새 외부 세션 발견은 느리게 나눠 동기화한다. 예전에는 2초마다
   // 수백 개의 과거 JSONL을 전부 재귀 열거·stat해 4 vCPU 서버 기준 약 3~4% CPU를 상시 사용했다.
@@ -237,7 +255,7 @@ export class HistorySynchronizer {
       // 폴더를 만들지 못해도 다른 프로젝트는 그대로 써야 하므로 서버 시작을 막지 않는다.
       console.warn("[web-agent-manager:history]", "projectless-project-failed", error instanceof Error ? error.message : String(error));
     }
-    this.syncAll(false);
+    this.startupSync();
     this.activeTimer = setInterval(() => this.syncActive(true), activeIntervalMs);
     this.activeTimer.unref();
     this.discoveryTimer = setInterval(() => this.syncAll(true), discoveryIntervalMs);
@@ -248,6 +266,100 @@ export class HistorySynchronizer {
   stop(): void {
     if (this.activeTimer) clearInterval(this.activeTimer);
     if (this.discoveryTimer) clearInterval(this.discoveryTimer);
+    if (this.startupTimer) clearTimeout(this.startupTimer);
+  }
+
+  // 서버를 켤 때 바뀌지 않은 기록은 지난 결과로 이어 간다. 바뀐 것은 열려 있거나 처리 중인 채팅만 바로 읽고,
+  // 나머지는 서버가 응답하기 시작한 뒤 나눠 읽는다(#198). 기록이 많아도 기동 제한 시간을 넘기지 않게 한다.
+  private startupSync(): void {
+    const attention = this.database.prepare(`
+      SELECT id, history_file AS historyFile, created_at AS createdAt FROM chats
+      WHERE status NOT IN ('stopped', 'error') OR busy = 1
+        OR id IN (SELECT chat_id FROM prompt_commands WHERE state IN ('dispatching', 'delivered', 'queued', 'delivery_unknown'))
+        OR id IN (SELECT target_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
+        OR id IN (SELECT source_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
+        OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM goal_runs WHERE status = 'running')
+    `).all() as Array<{ id: number; historyFile: string | null; createdAt: string }>;
+    const chatIds = new Set(attention.map((chat) => chat.id));
+    const files = new Set(attention.map((chat) => chat.historyFile));
+    // 아직 기록이 연결되지 않은 채팅이 있으면 그 뒤에 쓴 기록에서 바로 찾는다.
+    const unboundSince = Math.min(...attention.filter((chat) => !chat.historyFile)
+      .map((chat) => Date.parse(chat.createdAt.includes("T") ? chat.createdAt : `${chat.createdAt.replace(" ", "T")}Z`)));
+    this.eachHistoryFile((adapter, accountId, file) => {
+      const current = currentRolloutFile(file);
+      let stat: fs.Stats;
+      try { stat = fs.statSync(current); } catch { return; }
+      if (this.resumeUnchanged(adapter, current, stat, chatIds)) return;
+      if (files.has(file) || files.has(current) || stat.mtimeMs >= unboundSince) this.syncFile(adapter, accountId, file, false);
+      else this.startupFiles.set(current, { adapter, accountId });
+    });
+    // 열려 있는 채팅은 방금 읽었으므로 굳은 표시를 찾느라 다시 읽지 않는다.
+    this.finishSyncCycle(false, false);
+    this.startupTimer = setTimeout(() => this.continueStartup(), STARTUP_PAUSE_MS);
+    this.startupTimer.unref();
+  }
+
+  // 지난번에 읽은 뒤 바뀌지 않은 기록이면 읽지 않고 그때의 결과를 이어 쓴다.
+  private resumeUnchanged(adapter: ProviderAdapter, file: string, stat: fs.Stats, attention: Set<number>): boolean {
+    const state = this.fileStates.unchanged(file, stat);
+    if (!state) return false;
+    if (state.outcome === "blocked") {
+      if (!state.cwd || isAllowedProject(state.cwd, this.config.allowedRoots)) return false;
+      this.blockedFiles.set(file, { mtimeMs: stat.mtimeMs, cwd: state.cwd });
+      return true;
+    }
+    if (state.outcome === "chat") {
+      const { chatId, historyFile, sessionId } = state;
+      if (chatId === null || !historyFile || !sessionId || attention.has(chatId)) return false;
+      // 그 사이 채팅이 지워졌거나 다른 세션으로 옮겨졌으면 처음부터 다시 확인한다.
+      if (!this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND provider_session_id = ? AND history_file = ?").get(chatId, sessionId, historyFile)) return false;
+      if (state.lastMessageId) this.lastSeenMessageId.set(chatId, state.lastMessageId);
+      if (state.turnEndedAt) this.lastSeenTurnEnd.set(chatId, state.turnEndedAt);
+      if (state.unfinished) this.openTurns.set(chatId, { adapter, file: historyFile, sessionId });
+      this.rememberSource(historyFile, file);
+      adapter.rememberVisibleHistoryFile?.(file);
+    }
+    this.seenMtime.set(file, stat.mtimeMs);
+    return true;
+  }
+
+  // 남은 기록을 조금씩 읽는다. 다 읽으면 사라진 파일의 지난 결과를 정리한다.
+  private continueStartup(): void {
+    const until = Date.now() + STARTUP_SLICE_MS;
+    const startedAt = performance.now();
+    for (const [file, { adapter, accountId }] of this.startupFiles) {
+      this.syncFile(adapter, accountId, file, false);
+      if (Date.now() >= until || performance.now() - startedAt >= STARTUP_SLICE_MS) break;
+    }
+    if (this.startupFiles.size) {
+      this.startupTimer = setTimeout(() => this.continueStartup(), STARTUP_PAUSE_MS);
+      this.startupTimer.unref();
+      return;
+    }
+    this.finishSyncCycle(false, false);
+    const existing = new Set<string>();
+    this.eachHistoryFile((_adapter, _accountId, file) => { existing.add(currentRolloutFile(file)); });
+    this.fileStates.prune(existing);
+  }
+
+  // 한 세션이 여러 파일로 나뉘는 공급자를 위해 본문 파일에 딸린 파일을 기억한다.
+  private rememberSource(historyFile: string, file: string): void {
+    const sources = this.sourceFilesByHistoryFile.get(historyFile) ?? new Set<string>();
+    sources.add(file);
+    // 주 기록 자체가 이번 전체 스캔에서 별도 입구로 나오지 않는 공급자도 빠른 확인 대상에 포함한다.
+    sources.add(historyFile);
+    this.sourceFilesByHistoryFile.set(historyFile, sources);
+  }
+
+  // 모든 공급자·계정의 기록 파일을 차례로 넘긴다. 계정마다 설정 디렉터리가 갈라지므로 등록된 계정 전부를 훑는다.
+  private eachHistoryFile(visit: (adapter: ProviderAdapter, accountId: number, file: string) => void): void {
+    for (const adapter of this.adapters) {
+      for (const account of this.accounts.list(adapter.id)) {
+        const configDir = this.accounts.cliConfigDir(account);
+        const roots = adapter.historyRootsFor ? adapter.historyRootsFor(configDir) : [adapter.historyRootFor(configDir)];
+        for (const root of new Set(roots)) for (const file of findJsonlFiles(root)) visit(adapter, account.id, file);
+      }
+    }
   }
 
   // 채팅 연결이 끊긴 기록 파일을 다음 전체 스캔에서 다시 반영하게 한다. 파일이 바뀌지 않으면 syncFile이
@@ -259,25 +371,38 @@ export class HistorySynchronizer {
   // 파일 하나의 변경을 확인하고, 바뀐 경우에만 파싱·DB 반영한다.
   private syncFile(adapter: ProviderAdapter, accountId: number, requested: string, notifyCompletion: boolean): void {
     const file = currentRolloutFile(requested);
-    let mtime: number;
+    // 켤 때 미뤄 둔 기록은 이미 지난 일이라 알리지 않는다.
+    if (this.startupFiles.delete(file)) notifyCompletion = false;
+    let stat: fs.Stats;
     try {
-      mtime = fs.statSync(file).mtimeMs;
+      stat = fs.statSync(file);
     } catch {
       return;
     }
+    const mtime = stat.mtimeMs;
     if (this.seenMtime.get(file) === mtime) return;
+    const blocked = this.blockedFiles.get(file);
+    if (blocked?.mtimeMs === mtime && !isAllowedProject(blocked.cwd, this.config.allowedRoots)) return;
+    this.blockedFiles.delete(file);
     if (adapter.isHiddenHistoryFile?.(file)) {
       this.removeHiddenChat(adapter, file);
       this.seenMtime.set(file, mtime);
+      this.fileStates.save(file, stat, { outcome: "hidden" });
       return;
     }
     const session = this.historyCache.get(adapter, file);
-    if (!session || !isAllowedProject(session.cwd, this.config.allowedRoots)) return;
-    const sources = this.sourceFilesByHistoryFile.get(session.historyFile) ?? new Set<string>();
-    sources.add(file);
-    // 주 기록 자체가 이번 전체 스캔에서 별도 입구로 나오지 않는 공급자도 빠른 확인 대상에 포함한다.
-    sources.add(session.historyFile);
-    this.sourceFilesByHistoryFile.set(session.historyFile, sources);
+    if (!session) {
+      if (Date.now() - mtime < EMPTY_SETTLED_MS) return;
+      this.seenMtime.set(file, mtime);
+      this.fileStates.save(file, stat, { outcome: "empty" });
+      return;
+    }
+    if (!isAllowedProject(session.cwd, this.config.allowedRoots)) {
+      this.blockedFiles.set(file, { mtimeMs: mtime, cwd: session.cwd });
+      this.fileStates.save(file, stat, { outcome: "blocked", cwd: session.cwd });
+      return;
+    }
+    this.rememberSource(session.historyFile, file);
     // 한 세션이 본문 파일과 사이드카 파일(턴 종료·턴 토큰)로 나뉘는 공급자(Grok)에서는, 사이드카만
     // 바뀌어도 채팅 API가 읽는 본문 파일 캐시에는 새 토큰이 반영되지 않는다. 다만 사이드카는 턴
     // 중에도 계속 쌓이므로 실제 토큰 추가일 때만 본문 캐시를 버린다.
@@ -290,10 +415,14 @@ export class HistorySynchronizer {
     }
     if (isLabWorkspace(session.cwd, this.config.dataDir)) {
       this.seenMtime.set(file, mtime);
+      this.fileStates.save(file, stat, { outcome: "hidden" });
       return;
     }
-    this.persist(adapter, session, notifyCompletion, accountId);
+    const persisted = this.persist(adapter, session, notifyCompletion, accountId);
     this.seenMtime.set(file, mtime);
+    if (!persisted) this.fileStates.forget(file);
+    else this.fileStates.save(file, stat, { outcome: "chat", chatId: persisted.chatId, historyFile: session.historyFile, sessionId: session.sessionId,
+      lastMessageId: session.messages.at(-1)?.id, turnEndedAt: session.turnEndedAt, unfinished: persisted.unfinished });
   }
 
   // 꺼진 채팅 가운데 다른 앱이 답변을 만드는 중인 것을 표시한다. busy와 달리 화면에만 쓴다(#151).
@@ -352,17 +481,8 @@ export class HistorySynchronizer {
   // 모든 공급자의 변경된 JSONL 파일을 발견·동기화한다. 계정마다 설정 디렉터리가 갈라지므로 등록된
   // 계정 전부를 훑되, 정상 운영에서는 30초 발견 주기와 시작 시 한 번만 이 전체 경로를 탄다.
   syncAll(notifyCompletion = false): void {
-    for (const adapter of this.adapters) {
-      for (const account of this.accounts.list(adapter.id)) {
-        const configDir = this.accounts.cliConfigDir(account);
-        const roots = adapter.historyRootsFor ? adapter.historyRootsFor(configDir) : [adapter.historyRootFor(configDir)];
-        for (const root of new Set(roots)) {
-          for (const file of findJsonlFiles(root)) {
-            this.syncFile(adapter, account.id, file, notifyCompletion);
-          }
-        }
-      }
-    }
+    // 켤 때 미뤄 둔 기록은 나눠 읽는 쪽에 맡긴다.
+    this.eachHistoryFile((adapter, accountId, file) => { if (!this.startupFiles.size || !this.startupFiles.has(currentRolloutFile(file))) this.syncFile(adapter, accountId, file, notifyCompletion); });
     this.finishSyncCycle(notifyCompletion);
   }
 
@@ -414,7 +534,13 @@ export class HistorySynchronizer {
       if (!shouldHealStuckBusy(row.id)) continue;
       const adapter = this.adapters.find((item) => item.id === row.provider);
       if (!adapter) continue;
-      this.historyCache.invalidate(row.historyFile);
+      let mtimeMs: number;
+      try { mtimeMs = fs.statSync(currentRolloutFile(row.historyFile)).mtimeMs; } catch { continue; }
+      // 기록이 계속 쌓이는 채팅은 읽어 둔 내용으로 판정하고, 멈춘 기록만 한 번 전체를 다시 읽는다. 긴 대화는 한 번에 몇 초씩 서버를 멈춘다(#198).
+      if (Date.now() - mtimeMs >= BUSY_QUIET_MS && this.recheckedBusy.get(row.id) !== mtimeMs) {
+        this.historyCache.invalidate(row.historyFile);
+        this.recheckedBusy.set(row.id, mtimeMs);
+      }
       const session = this.historyCache.get(adapter, row.historyFile);
       if (!session) continue;
       const last = session.messages[session.messages.length - 1];
@@ -518,7 +644,7 @@ export class HistorySynchronizer {
 
   // 파싱한 세션과 메시지를 중복 없이 데이터베이스에 반영한다.
   // accountId는 이 기록 파일이 발견된 계정 슬롯으로, 채팅이 어느 계정에서 만들어졌는지의 실제 근거다.
-  private persist(adapter: ProviderAdapter, session: HistorySession, notifyCompletion: boolean, accountId: number): void {
+  private persist(adapter: ProviderAdapter, session: HistorySession, notifyCompletion: boolean, accountId: number): { chatId: number; unfinished: boolean } | null {
     const transaction = this.database.transaction(() => {
       const normalizedPath = canonicalPath(session.cwd);
       // 채팅 전용 worktree에서 실행하면 세션 cwd가 worktree 경로다. 그 경로로 프로젝트를 새로 만들면
@@ -688,7 +814,7 @@ export class HistorySynchronizer {
     });
     const persisted = transaction();
     // 정리된 프로젝트의 세션은 채팅을 만들지 않았으므로 이후 갱신·알림도 건너뛴다.
-    if (!persisted) return;
+    if (!persisted) return null;
     const { chatId } = persisted;
     this.taskCommands?.observeHistoryMessages(chatId, session.messages);
     if (session.commandRun) this.commandRuns.set(chatId, session);
@@ -731,11 +857,12 @@ export class HistorySynchronizer {
     // error도 같이 내린다. setStatus는 오류 시 busy를 내리지만 곧바로 여기서 다시 올려버려
     // `status='error' + busy=1`이 남았고, 그 조합에서는 사용자가 작업중 표시를 보면서도 전송이 계속
     // 실패해 스스로 복구할 방법이 없었다(실사용 보고, 2026-08-14 채팅 #257).
+    const settled = adapter.evaluateHistorySync({ session, last, newMessages: [], isTurnEnd: currentTurnComplete }).clearBusy;
+    const unfinished = Boolean(last && !settled && !INTERRUPTED_BY_USER.test(last.content));
     if (chatState?.status === "stopped" || chatState?.status === "error") {
       setChatBusy(this.database, this.realtime, chatId, false);
       // 답변이 끝나지 않은 채 멈춘 기록만 다른 앱에서 작업 중인지 따로 확인한다(#151).
-      const settled = adapter.evaluateHistorySync({ session, last, newMessages: [], isTurnEnd: currentTurnComplete }).clearBusy;
-      if (last && !settled && !INTERRUPTED_BY_USER.test(last.content)) this.openTurns.set(chatId, { adapter, file: session.historyFile, sessionId: session.sessionId });
+      if (unfinished) this.openTurns.set(chatId, { adapter, file: session.historyFile, sessionId: session.sessionId });
       else this.openTurns.delete(chatId);
     } else {
       if (decision.markBusy) setChatBusy(this.database, this.realtime, chatId, true);
@@ -759,6 +886,7 @@ export class HistorySynchronizer {
       // 시작 스캔의 과거 턴과 종료된 외부 채팅은 훅 대조 대상이 아니므로 실시간 주기의 실행 중 채팅만 센다.
       if (notifyCompletion && chatState && chatState.status !== "stopped") this.hookObserver?.recordPollingTurnEnd(adapter.id, chatId);
     }
+    return { chatId, unfinished };
   }
 
   // 답변이 끝난 뒤에도 서브 에이전트가 도는 채팅이 하나라도 있는지 알려준다. 자동 업데이트가 재시작을 미루는 데 쓴다(#118).

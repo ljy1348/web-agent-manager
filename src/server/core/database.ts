@@ -187,6 +187,23 @@ CREATE TABLE IF NOT EXISTS chats (
 -- Codex처럼 새 session ID를 실행 전에 지정할 수 없는 공급자의 첫 기록을 정확한 웹 채팅에 붙인다.
 -- 같은 프로젝트에 빈 터미널이 여러 개 떠 있어도 생성 순서나 일시적인 busy 상태로 추측하지 않고,
 -- 실제로 그 채팅에 전달한 첫 프롬프트와 JSONL의 첫 user 메시지를 대조한다.
+-- 기록 파일을 마지막으로 읽은 결과. 바뀌지 않은 파일을 서버를 켤 때마다 다시 읽지 않는 데 쓴다(#198).
+CREATE TABLE IF NOT EXISTS history_file_states (
+  file TEXT PRIMARY KEY,
+  mtime_ms REAL NOT NULL,
+  size INTEGER NOT NULL,
+  -- 읽는 코드의 지문. 다르면 다시 읽는다.
+  reader TEXT NOT NULL,
+  outcome TEXT NOT NULL CHECK(outcome IN ('chat', 'hidden', 'empty', 'blocked')),
+  chat_id INTEGER,
+  history_file TEXT,
+  session_id TEXT,
+  cwd TEXT,
+  last_message_id TEXT,
+  turn_ended_at TEXT,
+  unfinished INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS chat_history_claims (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,

@@ -520,6 +520,11 @@ export class GrokAdapter implements ProviderAdapter {
     return parseGrokHistory(path.dirname(file));
   }
 
+  // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
+  rememberVisibleHistoryFile(file: string): void {
+    this.hiddenHistoryVerdicts.set(path.join(path.dirname(file), CHAT_HISTORY_FILE), { mtimeMs: 0, hidden: false });
+  }
+
   // 대화·턴 종료·턴 토큰과 무관한 Grok 내부 기록은 채팅 목록에 올리지 않는다(prompt_history.jsonl,
   // rewind_points.jsonl, hunk_records.jsonl 등).
   //
