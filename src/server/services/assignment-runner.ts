@@ -10,6 +10,8 @@ import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import type { SessionManager } from "./session-manager";
 import { exportHead, headCommit, hideManagedFiles, repositoryPrefix, uncommittedFiles } from "./task-workspaces";
+import type { DockerState } from "../../shared/work-routing";
+import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest } from "./verification-tasks";
 
 const log = createLogger("assignment");
 const MAX_TASK = 60_000;
@@ -32,9 +34,6 @@ export interface AssignmentView {
   id: string; task: string; settings: AssignmentSettings; startedAt: string; deadlineAt: string; wrapUpAt: string; phase: Phase; step: Step; status: AssignmentStatus; round: number;
   plan: string; checks: Array<Pick<Check, "place" | "name" | "state" | "chatId" | "verdict" | "report">>; report: string; summary: string; detail: string; endedAt: string | null;
 }
-interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null }; result?: { response?: string } | null }
-
-export interface VerificationRequest { chatId: number; place: string; branch: string; bundle: string; prompt: string; provider: Provider; key: string }
 
 interface Dependencies {
   database: AppDatabase;
@@ -45,7 +44,8 @@ interface Dependencies {
   // 커밋한 코드를 새 폴더에 받아 확인할 채팅을 연다. 같은 키로 다시 부르면 이미 연 것을 돌려준다.
   startVerification(request: VerificationRequest): Promise<unknown>;
   verificationStatus(delegationId: string): Promise<unknown>;
-  computers(): Promise<Array<{ id: string; name: string; online: boolean }>>;
+  computers(): Promise<Computer[]>;
+  docker(place: string): Promise<DockerState | null>;
   validateProvider(provider: unknown): asserts provider is Provider;
   defaultJudge(provider: Provider): Provider;
   // 과제를 시작한 뒤의 대화를 비밀값을 가려 글로 만든다. 옮길 대화가 없으면 null이다.
@@ -74,7 +74,7 @@ export class AssignmentService {
     const saved = this.dependencies.database.prepare("SELECT type, settings_json FROM assignment_presets").all() as Array<{ type: string; settings_json: string }>;
     return {
       types: ASSIGNMENT_TYPES.map((type) => ({ ...type, ...JSON.parse(saved.find((item) => item.type === type.id)?.settings_json ?? "{}") as object })),
-      deliverables: DELIVERABLES, aiPolicies: AI_POLICIES, computers: await this.dependencies.computers().catch(() => []),
+      deliverables: DELIVERABLES, aiPolicies: AI_POLICIES, ...await placeOptions(this.dependencies),
     };
   }
 
@@ -94,9 +94,9 @@ export class AssignmentService {
     const known = places.some(Boolean) ? (await this.dependencies.computers()).map((item) => item.id) : [];
     if (!places.length || places.some((place) => place && !known.includes(place))) throw new Error("확인할 컴퓨터를 골라주세요.");
     if (this.running(chatId) || database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw Object.assign(new Error("이 채팅에서 이미 과제나 목표 반복을 진행하고 있습니다."), { statusCode: 409 });
-    const settings: AssignmentSettings = { type: type.id, typeLabel: type.label, checks, deliverables, aiPolicy, judgeProvider: judge, places, reviewPlan: input.reviewPlan === true };
+    const settings: AssignmentSettings = { type: type.id, typeLabel: type.label, checks, deliverables, aiPolicy, judgeProvider: judge, places, reviewPlan: input.reviewPlan === true, docker: input.docker === undefined ? type.docker : input.docker === true };
     if (input.saveDefaults === true) {
-      database.prepare("INSERT INTO assignment_presets(type, settings_json) VALUES (?, ?) ON CONFLICT(type) DO UPDATE SET settings_json = excluded.settings_json, updated_at = CURRENT_TIMESTAMP").run(type.id, JSON.stringify({ checks, deliverables }));
+      database.prepare("INSERT INTO assignment_presets(type, settings_json) VALUES (?, ?) ON CONFLICT(type) DO UPDATE SET settings_json = excluded.settings_json, updated_at = CURRENT_TIMESTAMP").run(type.id, JSON.stringify({ checks, deliverables, docker: settings.docker }));
     }
     const id = crypto.randomUUID();
     database.prepare("INSERT INTO assignment_runs(id, chat_id, task, settings_json, started_at, deadline_at, wrap_up_at, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -270,30 +270,14 @@ export class AssignmentService {
     save();
   }
 
-  // 확인 채팅의 답을 읽는다. 꺼지거나 연결이 끊겨 답할 수 없으면 건너뛴다.
   private async readCheck(check: Check): Promise<void> {
-    const { delegation, result } = await this.dependencies.verificationStatus(check.delegationId!) as DelegationState;
-    check.chatId = delegation.target_chat_id;
-    if (delegation.status === "completed") {
-      const report = result?.response ?? "";
-      Object.assign(check, { state: "done", verdict: parseVerdict(report) ?? "question", report });
-      return;
-    }
-    if (delegation.status === "failed") { Object.assign(check, { state: "skipped", report: `확인하지 못했습니다. ${delegation.error ?? ""}`.trim() }); return; }
-    const alive = check.place ? !delegation.offline_since
-      : this.dependencies.database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(check.chatId);
-    if (alive) check.idleSince = null;
-    else if (!check.idleSince) check.idleSince = this.now();
-    else if (this.now() - check.idleSince > STALL_MS) Object.assign(check, { state: "skipped", report: check.place ? "그 컴퓨터와 연결이 끊겨 확인하지 못했습니다." : "확인하던 채팅이 답을 끝내지 않고 멈췄습니다." });
+    const { response, error } = await readVerification(this.dependencies.database, check, (id) => this.dependencies.verificationStatus(id), this.now());
+    if (response !== undefined) Object.assign(check, { state: "done", verdict: parseVerdict(response) ?? "question", report: response });
+    else if (error) Object.assign(check, { state: "skipped", report: error });
   }
 
-  // 이 컴퓨터에서 연 확인 채팅을 닫는다. 다른 컴퓨터의 채팅은 그쪽에서 쉬면 스스로 닫힌다.
   private async stopChecks(checks: Check[]): Promise<void> {
-    await Promise.all(checks.filter((check) => !check.place && check.chatId).map((check) => {
-      // 사용자가 이어 쓰고 있는 채팅은 닫지 않는다.
-      if (!this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'delegation' AND status NOT IN ('stopped', 'stopping')").get(check.chatId)) return undefined;
-      return this.dependencies.sessions.stop?.(check.chatId!, null).catch((error: unknown) => log.warn("verify_stop_failed", { chatId: check.chatId, error: messageOf(error) }));
-    }));
+    await stopVerifications(this.dependencies.database, this.dependencies.sessions, checks, (chatId, error) => log.warn("verify_stop_failed", { chatId, error: messageOf(error) }));
   }
 
   private complete(row: AssignmentRow, dirty: string[]): void {

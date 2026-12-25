@@ -429,6 +429,30 @@ CREATE TABLE IF NOT EXISTS assignment_runs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS assignment_runs_running ON assignment_runs(chat_id) WHERE status = 'running';
 
+-- 내 프로젝트의 취약점을 찾고 확인하고 고친 기록(#213). 채팅마다 하나만 진행한다. 결과는 이 컴퓨터에만 둔다.
+CREATE TABLE IF NOT EXISTS security_scans (
+  id TEXT PRIMARY KEY,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  settings_json TEXT NOT NULL,
+  head_commit TEXT,
+  phase TEXT NOT NULL DEFAULT 'map' CHECK (phase IN ('map', 'find', 'confirm', 'fix', 'retest')),
+  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'stopped', 'failed')),
+  tasks_json TEXT NOT NULL DEFAULT '[]',
+  findings_json TEXT NOT NULL DEFAULT '[]',
+  overview TEXT NOT NULL DEFAULT '',
+  notes_json TEXT NOT NULL DEFAULT '[]',
+  repeat INTEGER NOT NULL DEFAULT 0, -- 1이면 고른 것이 모두 해결될 때까지 고치기를 되풀이한다(#215).
+  round INTEGER NOT NULL DEFAULT 0,
+  prompt TEXT NOT NULL DEFAULT '',
+  prompt_at TEXT,
+  idle_since TEXT,
+  detail TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL,
+  ended_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS security_scans_running ON security_scans(chat_id) WHERE status = 'running';
+
 -- 과제 종류마다 사용자가 저장해 둔 확인 항목과 제출물(#211).
 CREATE TABLE IF NOT EXISTS assignment_presets (
   type TEXT PRIMARY KEY,

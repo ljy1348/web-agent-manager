@@ -1,0 +1,363 @@
+import crypto from "node:crypto";
+import type { AuthUser, Provider } from "../../shared/types";
+import { writeAudit } from "../core/audit";
+import type { AppDatabase } from "../core/database";
+import { createLogger } from "../core/logger";
+import type { ServerCapacity } from "../core/server-capacity";
+import type { Notifier } from "./notifier";
+import { isChatIdle } from "./orchestration";
+import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
+import type { SessionManager } from "./session-manager";
+import { changeBase, exportSnapshot, headCommit } from "./task-workspaces";
+import type { DockerState } from "../../shared/work-routing";
+import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
+
+const log = createLogger("security-scan");
+const LOCAL_NAME = "이 컴퓨터";
+const STALL_MS = 3 * 60_000;
+// 한 채팅이 답하지 않고 계속 일하는 한도. 끝없이 사용량을 쓰지 않게 한다.
+const TASK_LIMIT_MS = 90 * 60_000;
+const BATCH = 8;
+// 모두 해결될 때까지 고칠 때의 안전 한도와, 의견이 갈렸다고 보는 횟수(#215).
+const MAX_FIX_ROUNDS = 5;
+const MAX_DISPUTES = 2;
+
+// 깊이마다 나눠 볼 분야 수. 1이면 정리 없이 한 번에 찾는다.
+export const SCAN_DEPTHS = [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }] as const;
+
+type Phase = "map" | "find" | "confirm" | "fix" | "retest";
+export type ScanStatus = "running" | "done" | "stopped" | "failed";
+interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finder: Provider; judge: Provider }
+interface Task extends VerificationRun { key: string; name: string; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; error: string }
+interface ScanRow {
+  id: string; chat_id: number; settings_json: string; head_commit: string | null; phase: Phase; status: ScanStatus; tasks_json: string; findings_json: string; overview: string; notes_json: string; repeat: number; round: number;
+  prompt: string; prompt_at: string | null; idle_since: string | null; detail: string; created_by: number | null; created_at: string; ended_at: string | null;
+}
+export interface ScanView {
+  id: string; status: ScanStatus; phase: Phase; settings: Settings; findings: Finding[]; overview: string; notes: string[]; repeat: boolean; round: number; detail: string; createdAt: string; endedAt: string | null;
+  tasks: Array<Pick<Task, "name" | "state" | "place" | "chatId" | "error">>;
+}
+
+interface Dependencies {
+  database: AppDatabase;
+  sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning">>;
+  notifications?: Notifier;
+  finishedAnswer(chatId: number, prompt: string, since: string): string | null;
+  hasOpenWork(chatId: number): boolean;
+  startVerification(request: VerificationRequest): Promise<unknown>;
+  verificationStatus(delegationId: string): Promise<unknown>;
+  computers(): Promise<Computer[]>;
+  docker(place: string): Promise<DockerState | null>;
+  validateProvider(provider: unknown): asserts provider is Provider;
+  defaultJudge(provider: Provider): Provider;
+  capacity(): ServerCapacity;
+  now?: () => number;
+}
+
+const FRESH = { retest: null, retestNote: "", reply: "", disputed: false, disputes: 0, blocked: false } as const;
+const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
+const fail = (message: string, statusCode: number): Error => Object.assign(new Error(message), { statusCode });
+const batches = <Item>(items: Item[]): Item[][] => Array.from({ length: Math.ceil(items.length / BATCH) }, (_, index) => items.slice(index * BATCH, (index + 1) * BATCH));
+
+// 내 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 확인하고, 고른 것을 고친 뒤 다시 확인한다(#213).
+export class SecurityScanService {
+  private readonly advancing = new Set<string>();
+  private readonly now: () => number;
+
+  constructor(private readonly dependencies: Dependencies) { this.now = dependencies.now ?? Date.now; }
+
+  latest(chatId: number): ScanView | null { const row = this.latestRow(chatId); return row ? this.view(row) : null; }
+
+  async options(): Promise<unknown> { return { depths: SCAN_DEPTHS, ...await placeOptions(this.dependencies) }; }
+
+  async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
+    const { database } = this.dependencies;
+    const chat = database.prepare("SELECT c.provider, c.project_id, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.delete_requested_at IS NULL").get(chatId) as { provider: Provider; project_id: number; workspace: string } | undefined;
+    if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
+    const depth = SCAN_DEPTHS.find((item) => item.id === (input.depth ?? "normal"));
+    if (!depth || !["all", "recent"].includes(String(input.scope ?? "all"))) throw fail("검사 범위와 깊이를 골라주세요.", 400);
+    const place = String(input.place ?? "");
+    const computer = place ? (await this.dependencies.computers()).find((item) => item.id === place) : { name: LOCAL_NAME };
+    if (!computer) throw fail("검사할 컴퓨터를 골라주세요.", 400);
+    const finder: unknown = input.finder || chat.provider; this.dependencies.validateProvider(finder);
+    const judge: unknown = input.judge || this.dependencies.defaultJudge(finder); this.dependencies.validateProvider(judge);
+    let base: string | null = null;
+    if (input.scope === "recent") {
+      // 같은 프로젝트를 끝까지 검사한 적이 있으면 그 뒤에 바뀐 것만 본다.
+      const previous = database.prepare("SELECT s.head_commit AS head FROM security_scans s JOIN chats c ON c.id = s.chat_id WHERE c.project_id = ? AND s.status = 'done' AND s.head_commit IS NOT NULL ORDER BY s.created_at DESC LIMIT 1").get(chat.project_id) as { head: string } | undefined;
+      base = await changeBase(chat.workspace, previous?.head ?? null);
+      if (!base) throw fail("바뀐 코드를 찾지 못했습니다. 전체를 검사해주세요.", 400);
+    }
+    // 보낼 수 있는 폴더인지 먼저 확인해, 채팅을 열기 전에 이유를 알린다.
+    await exportSnapshot(chat.workspace, base).catch((error: unknown) => { throw fail(/not a git repository/i.test(messageOf(error)) ? "Git 저장소가 아니어서 검사할 수 없습니다. 채팅에서 `git init`을 먼저 해주세요." : messageOf(error), 400); });
+    if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
+    const settings: Settings = { depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finder, judge };
+    const quick = depth.areas === 1; const id = crypto.randomUUID();
+    const task = quick ? this.task(place, "전체") : this.task(place, "위험한 곳 정리");
+    database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, head_commit, phase, tasks_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(id, chatId, JSON.stringify(settings), await headCommit(chat.workspace), quick ? "find" : "map", JSON.stringify([task]), user.id, this.timestamp());
+    writeAudit(database, user.id, "chat.security_scan.start", "chat", chatId, { scanId: id, depth: depth.id, scope: settings.scope, remote: Boolean(place) });
+    void this.advanceAll().catch(() => undefined);
+    return this.view(this.find(id)!);
+  }
+
+  // 고른 취약점을 이 채팅에서 고치게 하고, 끝나면 새 사본에서 다시 확인한다. repeat이면 모두 해결될 때까지 되풀이하고, 고르지 않으면 남은 것 전부다(#215).
+  fix(chatId: number, input: Record<string, unknown>, user: AuthUser): ScanView {
+    const { database } = this.dependencies;
+    const row = this.latestRow(chatId);
+    if (!row) throw fail("검사한 결과가 없습니다.", 404);
+    if (row.status === "running") throw fail("검사가 끝난 뒤 고칠 수 있습니다.", 409);
+    const findings = this.findings(row); const repeat = input.repeat === true; const ids = Array.isArray(input.ids) ? input.ids.map(Number) : repeat ? findings.map((item) => item.id) : [];
+    const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
+    if (!chosen.length) throw fail("고칠 항목을 골라주세요.", 400);
+    if ((database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string }).status !== "running") throw fail("터미널을 시작한 뒤 다시 눌러주세요.", 400);
+    if (database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) throw fail("이 채팅에서 진행 중인 과제나 목표 반복이 끝난 뒤 고칠 수 있습니다.", 409);
+    for (const item of chosen) Object.assign(item, { ...FRESH, retest: "fixing" });
+    database.prepare("UPDATE security_scans SET status = 'running', phase = 'fix', repeat = ?, round = 1, tasks_json = '[]', findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'").run(repeat ? 1 : 0, JSON.stringify(findings), row.id);
+    writeAudit(database, user.id, "chat.security_scan.fix", "chat", chatId, { scanId: row.id, count: chosen.length, repeat });
+    void this.advanceAll().catch(() => undefined);
+    return this.latest(chatId)!;
+  }
+
+  // 사용자가 문제가 아니라고 정한다. 두 에이전트의 의견이 갈렸을 때 목록에서 뺀다.
+  dismiss(chatId: number, input: Record<string, unknown>, user: AuthUser): ScanView {
+    const row = this.latestRow(chatId); const findings = row ? this.findings(row) : [];
+    const finding = findings.find((item) => item.id === Number(input.id) && item.status !== "false");
+    if (!row || !finding) throw fail("취약점을 찾을 수 없습니다.", 404);
+    if (row.status === "running") throw fail("검사가 끝난 뒤 바꿀 수 있습니다.", 409);
+    Object.assign(finding, { status: "false", retest: null, evidence: "사용자가 문제가 아니라고 정했습니다." });
+    this.dependencies.database.prepare("UPDATE security_scans SET findings_json = ? WHERE id = ? AND status <> 'running'").run(JSON.stringify(findings), row.id);
+    writeAudit(this.dependencies.database, user.id, "chat.security_scan.dismiss", "chat", chatId, { scanId: row.id, findingId: finding.id });
+    return this.latest(chatId)!;
+  }
+
+  // 검사를 멈춘다. 작업 채팅이 하던 일은 끊지 않고, 검사하던 채팅은 닫는다. 찾은 것은 남긴다.
+  async stop(chatId: number, user: AuthUser | null, detail = "사용자가 멈췄습니다."): Promise<ScanView | null> {
+    const row = this.running(chatId);
+    if (row) {
+      this.end(row, "stopped", detail);
+      writeAudit(this.dependencies.database, user?.id ?? null, "chat.security_scan.stop", "chat", chatId, { scanId: row.id, phase: row.phase });
+      await this.stopTasks(this.tasks(row));
+    }
+    return this.latest(chatId);
+  }
+
+  // 작업 채팅을 중단했을 때는 고치던 것만 멈춘다. 따로 도는 검사는 그대로 둔다.
+  async stopFix(chatId: number, user: AuthUser | null, detail: string): Promise<void> { if (this.running(chatId)?.phase === "fix") await this.stop(chatId, user, detail); }
+
+  async advanceAll(): Promise<void> {
+    const rows = this.dependencies.database.prepare("SELECT id FROM security_scans WHERE status = 'running'").all() as Array<{ id: string }>;
+    await Promise.all(rows.map(async ({ id }) => {
+      if (this.advancing.has(id)) return;
+      this.advancing.add(id);
+      try { await this.advance(this.find(id)!); } catch (error) { this.finish(id, "failed", messageOf(error)); } finally { this.advancing.delete(id); }
+    }));
+  }
+
+  private async advance(row: ScanRow): Promise<void> {
+    const { database } = this.dependencies;
+    const chat = database.prepare("SELECT c.status, c.delete_requested_at, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(row.chat_id) as { status: string; delete_requested_at: string | null; workspace: string } | undefined;
+    if (!chat || chat.delete_requested_at) return this.finish(row.id, "stopped", "채팅을 지워 멈췄습니다.");
+    if (row.phase === "fix") return this.advanceFix(row, chat.status);
+    const settings = this.settings(row); const tasks = this.tasks(row); const findings = this.findings(row);
+    const save = (): boolean => this.update(row.id, { tasks_json: JSON.stringify(tasks), findings_json: JSON.stringify(findings) });
+    await Promise.all(tasks.filter((task) => task.state === "running").map((task) => this.readTask(row, task, tasks, findings)));
+    // 나눠 볼 분야가 정해지면 바로 찾기로 넘어간다. 그대로 두면 분야마다 정리를 다시 시킨다.
+    if (row.phase === "map" && tasks.some((task) => task.area)) { if (save()) this.nextPhase(this.find(row.id)!, tasks, findings); return; }
+    // 이 컴퓨터에서는 코어 수에 맞춰 함께 돌린다. 다른 컴퓨터의 사양은 모르므로 하나씩 한다.
+    const limit = settings.place ? 1 : Math.max(1, Math.min(3, Math.floor(this.dependencies.capacity().cpuCores / 2)));
+    const free = limit - tasks.filter((task) => task.state === "running").length;
+    const next = tasks.filter((task) => task.state === "pending").slice(0, Math.max(0, free));
+    if (next.length) {
+      if (!save()) return this.stopTasks(tasks);
+      const bundle = await exportSnapshot(chat.workspace, row.phase === "retest" ? null : settings.base);
+      await Promise.all(next.map((task) => this.openTask(row, task, bundle, findings)));
+    }
+    // 맡기는 사이 사용자가 멈췄으면 막 연 채팅을 닫는다.
+    if (!save()) return this.stopTasks(tasks);
+    if (tasks.some((task) => task.state === "pending" || task.state === "running")) return;
+    this.nextPhase(this.find(row.id)!, tasks, findings);
+  }
+
+  private async openTask(row: ScanRow, task: Task, bundle: string, findings: Finding[]): Promise<void> {
+    const { finder, judge, scope } = this.settings(row); const recent = scope === "recent"; const mine = findings.filter((item) => task.ids.includes(item.id));
+    const prompt = row.phase === "map" ? mapPrompt(this.areaLimit(row), recent) : row.phase === "find" ? findPrompt(task.area, row.overview, recent) : row.phase === "confirm" ? confirmPrompt(mine) : retestPrompt(mine);
+    task.startedAt = this.now();
+    try {
+      const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: `wam/${row.id.slice(0, 8)}/scan-${task.key.slice(0, 8)}`, bundle, prompt, provider: row.phase === "map" || row.phase === "find" ? finder : judge, key: `scan:${task.key}` }) as DelegationState;
+      Object.assign(task, { state: "running", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
+    } catch (error) {
+      log.warn("task_start_failed", { scanId: row.id, phase: row.phase, remote: Boolean(task.place), error: messageOf(error) });
+      Object.assign(task, { state: "failed", error: `검사를 시작하지 못했습니다. ${messageOf(error)}` });
+    }
+  }
+
+  // 답을 읽어 결과를 모은다. 형식을 읽지 못하면 같은 채팅에 한 번만 다시 묻는다.
+  private async readTask(row: ScanRow, task: Task, tasks: Task[], findings: Finding[]): Promise<void> {
+    let { response, error } = await readVerification(this.dependencies.database, task, (id) => this.dependencies.verificationStatus(id), this.now());
+    if (response === undefined && !error && this.now() - task.startedAt! > TASK_LIMIT_MS) error = "너무 오래 걸려 멈췄습니다.";
+    if (response === undefined && !error) return;
+    if (response !== undefined) {
+      if (this.accept(row, task, response, tasks, findings)) { task.state = "done"; await this.stopTasks([task]); return; }
+      if (!task.retried && task.chatId) {
+        task.retried = true;
+        try {
+          const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: "", bundle: "", prompt: RETRY_PROMPT, provider: this.settings(row).finder, key: `scan:${task.key}:again`, targetChatId: task.chatId }) as DelegationState;
+          Object.assign(task, { delegationId: sent.delegation.id, idleSince: null });
+          return;
+        } catch (caught) { error = messageOf(caught); }
+      }
+      error ??= "검사 결과를 읽지 못했습니다.";
+    }
+    Object.assign(task, { state: "failed", error });
+    await this.stopTasks([task]);
+  }
+
+  private accept(row: ScanRow, task: Task, response: string, tasks: Task[], findings: Finding[]): boolean {
+    if (row.phase === "map") {
+      const map = parseMap(response, this.areaLimit(row));
+      if (!map) return false;
+      this.update(row.id, { overview: map.overview });
+      task.area = null;
+      tasks.push(...map.areas.map((area) => ({ ...this.task(task.place, area.name), area, state: "pending" as const })));
+      return true;
+    }
+    if (row.phase === "find") {
+      const found = parseFindings(response);
+      if (!found) return false;
+      this.note(row.id, `${task.name}: ${found.covered || "본 범위를 적지 않았습니다."}`);
+      for (const item of found.findings) {
+        // 나눠 찾은 에이전트가 같은 곳을 함께 적으면 하나로 합치고 더 심각한 쪽을 따른다.
+        const same = findings.find((other) => other.file === item.file && other.line !== null && other.line === item.line);
+        if (same) { if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(same.severity)) Object.assign(same, item); continue; }
+        findings.push({ ...item, id: findings.length + 1, status: "new", evidence: "", ...FRESH });
+      }
+      return true;
+    }
+    const results = parseJudgements(response, row.phase === "confirm" ? ["confirmed", "unconfirmed", "false"] : ["fixed", "false", "open", "unknown"]);
+    if (!results) return false;
+    for (const result of results.filter((item) => task.ids.includes(item.id))) {
+      const finding = findings.find((item) => item.id === result.id)!;
+      if (row.phase === "confirm") Object.assign(finding, { status: result.verdict, evidence: result.evidence, severity: result.severity ?? finding.severity });
+      else if (result.verdict === "false") Object.assign(finding, { status: "false", retest: null, evidence: result.evidence || finding.reply });
+      else Object.assign(finding, { retest: result.verdict, retestNote: result.evidence, disputes: finding.disputes + (finding.disputed && result.verdict === "open" ? 1 : 0) });
+    }
+    // 고치다가 새로 생긴 문제도 목록에 넣어 이어서 해결한다.
+    if (row.phase === "retest") for (const item of parseFindings(response)?.findings ?? []) {
+      if (!findings.some((other) => other.title === item.title && other.file === item.file)) findings.push({ ...item, id: findings.length + 1, status: "unconfirmed", evidence: "고친 뒤 다시 확인하다가 찾았습니다.", ...FRESH, retest: "open" });
+    }
+    return true;
+  }
+
+  private nextPhase(row: ScanRow, tasks: Task[], findings: Finding[]): void {
+    const errors = tasks.filter((task) => task.state === "failed"); const place = this.settings(row).place;
+    for (const task of errors) this.note(row.id, `${task.name}: ${task.error}`);
+    if (row.phase === "map") {
+      const areas = tasks.filter((task) => task.area);
+      if (!areas.length) return this.finish(row.id, "failed", errors[0]?.error ?? "검사할 곳을 정하지 못했습니다.");
+      this.update(row.id, { phase: "find", tasks_json: JSON.stringify(areas) });
+      return;
+    }
+    if (row.phase === "find") {
+      if (errors.length === tasks.length) return this.finish(row.id, "failed", errors[0].error);
+      if (!findings.length) return this.finish(row.id, "done", `취약점을 찾지 못했습니다.${errors.length ? ` ${errors.length}개 분야는 검사하지 못했습니다.` : ""} 안전하다는 보장은 아닙니다.`);
+      const sorted = [...findings].sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)).map((item) => item.id);
+      this.update(row.id, { phase: "confirm", tasks_json: JSON.stringify(batches(sorted).map((ids, index) => ({ ...this.task(place, `확인 ${index + 1}`), ids }))) });
+      return;
+    }
+    if (row.phase === "confirm") {
+      for (const item of findings) if (item.status === "new") Object.assign(item, { status: "unconfirmed", evidence: "다른 에이전트가 확인하지 못했습니다." });
+      this.update(row.id, { findings_json: JSON.stringify(findings) });
+      const count = (status: string): number => findings.filter((item) => item.status === status).length;
+      const skipped = (JSON.parse(this.find(row.id)!.notes_json) as string[]).length > 0 && errors.length ? " 일부는 확인하지 못했습니다." : "";
+      return this.finish(row.id, "done", count("confirmed") + count("unconfirmed") ? `확인된 취약점 ${count("confirmed")}개, 더 봐야 할 것 ${count("unconfirmed")}개입니다.${skipped}` : "찾은 후보가 모두 문제가 아니었습니다. 안전하다는 보장은 아닙니다.");
+    }
+    for (const item of findings) if (item.retest === "fixing") Object.assign(item, { retest: "unknown", retestNote: "다시 확인하지 못했습니다." });
+    const left = findings.filter((item) => item.retest === "open");
+    const again = left.filter((item) => !item.blocked && item.disputes < MAX_DISPUTES);
+    if (row.repeat && again.length && row.round < MAX_FIX_ROUNDS) {
+      for (const item of again) item.retest = "fixing";
+      this.update(row.id, { phase: "fix", round: row.round + 1, tasks_json: "[]", findings_json: JSON.stringify(findings), prompt: "", prompt_at: null, idle_since: null });
+      return;
+    }
+    this.update(row.id, { findings_json: JSON.stringify(findings) });
+    const count = (items: Finding[]): string => `${items.length}개`;
+    const fixed = findings.filter((item) => item.retest === "fixed"); const split = left.filter((item) => item.disputes >= MAX_DISPUTES); const unknown = findings.filter((item) => item.retest === "unknown"); const rest = left.filter((item) => !split.includes(item));
+    this.finish(row.id, "done", [`막은 것을 확인한 취약점은 ${count(fixed)}입니다.`, ...(split.length ? [`${count(split)}는 의견이 갈려 직접 정해주세요.`] : []), ...(rest.length ? [`${count(rest)}는 아직 남았습니다.`] : []), ...(unknown.length ? [`${count(unknown)}는 확인하지 못했습니다.`] : []),
+      ...(!left.length && !unknown.length && !findings.some((item) => item.status !== "false" && item.retest !== "fixed") ? ["남은 취약점이 없습니다."] : [])].join(" "));
+  }
+
+  // 작업 채팅이 쉬면 고칠 것을 보내고, 답을 마치면 다시 확인으로 넘어간다.
+  private async advanceFix(row: ScanRow, status: string): Promise<void> {
+    const { database } = this.dependencies;
+    if (["stopped", "stopping", "error"].includes(status)) return this.finish(row.id, "stopped", "채팅이 종료되어 고치기를 멈췄습니다.");
+    const queued = database.prepare("SELECT 1 FROM chat_prompt_queue q WHERE q.chat_id = ? AND q.status IN ('queued', 'sending') AND NOT EXISTS (SELECT 1 FROM chat_prompt_queue_pauses p WHERE p.chat_id = q.chat_id)").get(row.chat_id);
+    if (!isChatIdle(database, row.chat_id) || queued || this.dependencies.hasOpenWork(row.chat_id)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
+    const fixing = this.findings(row).filter((item) => item.retest === "fixing");
+    if (!row.prompt_at) {
+      const prompt = fixPrompt(fixing, row.round);
+      // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
+      if (!this.update(row.id, { prompt, prompt_at: this.timestamp() })) return;
+      const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
+      this.update(row.id, delivered ? { prompt: delivered } : { prompt: "", prompt_at: null });
+      return;
+    }
+    const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at);
+    if (answer !== null) {
+      // 답의 모양을 읽지 못하면 고친 것으로 보고 모두 다시 확인한다.
+      const replies = parseJudgements(answer, ["fixed", "rejected", "blocked"]) ?? []; const findings = this.findings(row);
+      for (const item of findings.filter((entry) => entry.retest === "fixing")) { const reply = replies.find((entry) => entry.id === item.id); Object.assign(item, { reply: reply?.evidence ?? "", disputed: reply?.verdict === "rejected", blocked: reply?.verdict === "blocked" }); }
+      this.update(row.id, { findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(batches(fixing.map((item) => item.id)).map((ids, index) => ({ ...this.task(this.settings(row).place, `다시 확인 ${index + 1}`), ids }))) });
+      return;
+    }
+    if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
+    else if (this.now() - Date.parse(row.idle_since) > STALL_MS) this.finish(row.id, "stopped", "채팅이 답을 끝내지 않고 멈췄습니다. 채팅을 확인해 주세요.");
+  }
+
+  private stopTasks(tasks: Task[]): Promise<void> {
+    return stopVerifications(this.dependencies.database, this.dependencies.sessions, tasks, (chatId, error) => log.warn("task_stop_failed", { chatId, error: messageOf(error) }));
+  }
+
+  private task(place: string, name: string): Task { return { key: crypto.randomUUID(), name, area: null, ids: [], place, state: "pending", delegationId: null, chatId: null, idleSince: null, startedAt: null, retried: false, error: "" }; }
+  private areaLimit(row: ScanRow): number { return SCAN_DEPTHS.find((item) => item.id === this.settings(row).depth)!.areas; }
+  // 어디까지 봤는지와 못 본 이유를 남긴다. 찾지 못한 것을 안전하다고 오해하지 않게 한다.
+  private note(id: string, note: string): void { const row = this.find(id)!; this.update(id, { notes_json: JSON.stringify([...JSON.parse(row.notes_json) as string[], note].slice(-40)) }); }
+
+  // 끝난 이유를 적는다. 고치다 멈춘 항목은 다시 고를 수 있게 되돌린다. 이미 끝났으면 false다.
+  private end(row: ScanRow, status: Exclude<ScanStatus, "running">, detail: string): boolean {
+    const findings = this.findings(row).map((item) => item.retest === "fixing" ? { ...item, retest: null } : item.status === "new" ? { ...item, status: "unconfirmed" as const, evidence: "확인하기 전에 멈췄습니다." } : item);
+    return this.update(row.id, { status, detail: detail.slice(0, 500), findings_json: JSON.stringify(findings), ended_at: this.timestamp() });
+  }
+
+  // 끝난 것을 한 번 알린다. 알림에는 취약점 내용을 넣지 않는다.
+  private finish(id: string, status: Exclude<ScanStatus, "running">, detail: string): void {
+    const row = this.find(id)!;
+    if (!this.end(row, status, detail)) return;
+    log.info("ended", { scanId: id, chatId: row.chat_id, status, phase: row.phase });
+    void this.stopTasks(this.tasks(row));
+    const title = (this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(row.chat_id) as { title: string | null } | undefined)?.title || `채팅 #${row.chat_id}`;
+    const heading = status === "done" ? "취약점 검사 끝" : "취약점 검사 멈춤";
+    void this.dependencies.notifications?.notify(`scan:${id}:${row.phase}:${this.now()}`, status === "done" ? "security_scan_done" : "security_scan_stopped", `${heading}\n${title}\n${detail}`, { push: { title: `#${row.chat_id} · ${title}`, body: `${heading} · ${detail}`, chatId: row.chat_id } });
+  }
+
+  private settings(row: ScanRow): Settings { return JSON.parse(row.settings_json) as Settings; }
+  private tasks(row: ScanRow): Task[] { return JSON.parse(row.tasks_json) as Task[]; }
+  private findings(row: ScanRow): Finding[] { return JSON.parse(row.findings_json) as Finding[]; }
+  private latestRow(chatId: number): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(chatId) as ScanRow | undefined; }
+  private find(id: string): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE id = ?").get(id) as ScanRow | undefined; }
+  private running(chatId: number): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE chat_id = ? AND status = 'running'").get(chatId) as ScanRow | undefined; }
+  private timestamp(): string { return new Date(this.now()).toISOString(); }
+
+  // 진행 중일 때만 고친다. 그사이 멈췄으면 false다.
+  private update(id: string, values: Partial<ScanRow>): boolean {
+    const names = Object.keys(values);
+    return this.dependencies.database.prepare(`UPDATE security_scans SET ${names.map((name) => `${name} = ?`).join(", ")} WHERE id = ? AND status = 'running'`).run(...Object.values(values), id).changes > 0;
+  }
+
+  private view(row: ScanRow): ScanView {
+    return {
+      id: row.id, status: row.status, phase: row.phase, settings: this.settings(row), findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
+      notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, state, place, chatId, error }) => ({ name, state, place, chatId, error })),
+    };
+  }
+}

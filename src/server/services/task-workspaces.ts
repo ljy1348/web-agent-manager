@@ -29,9 +29,9 @@ export function assertCommit(value: unknown): string {
   return value;
 }
 
-async function git(cwd: string, args: string[]): Promise<string> {
+async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
   try {
-    return (await run("git", ["-c", "core.quotePath=false", ...args], { cwd, timeout: GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.trim();
+    return (await run("git", ["-c", "core.quotePath=false", ...args], { cwd, env: env ? { ...process.env, ...env } : process.env, timeout: GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.trim();
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
     throw new Error(detail.stderr?.trim().slice(0, 1_000) || detail.message || "Git 명령을 실행하지 못했습니다.");
@@ -103,12 +103,48 @@ export async function exportHead(cwd: string): Promise<string> {
   return createBundle(cwd, ["HEAD"], "큰 파일을 저장소에서 빼 주세요.");
 }
 
+// 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 지난 커밋 기록은 넣지 않는다(#213).
+// base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다.
+export async function exportSnapshot(cwd: string, base: string | null): Promise<string> {
+  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
+  const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
+  const env = { ...identity, GIT_INDEX_FILE: path.join(directory, "index") };
+  const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
+  try {
+    if (await headCommit(top)) await git(top, ["read-tree", "HEAD"], env);
+    await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`], env);
+    const tree = await git(top, ["write-tree"], env);
+    const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
+    const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
+    await git(top, ["update-ref", ref, commit]);
+    return await createBundle(top, [ref], "큰 파일을 .gitignore에 넣어 주세요.");
+  } finally {
+    await git(top, ["update-ref", "-d", ref]).catch(() => undefined);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// 바뀐 곳만 볼 때 견줄 커밋을 찾는다. 지난 검사 때 커밋이 먼저고, 없으면 기본 브랜치와 갈라진 곳이다. 바뀐 것이 없으면 null이다.
+export async function changeBase(cwd: string, previous: string | null): Promise<string | null> {
+  const head = await headCommit(cwd);
+  if (!head) return null;
+  const dirty = (await uncommittedFiles(cwd)).length > 0;
+  if (previous && await git(cwd, ["merge-base", "--is-ancestor", assertCommit(previous), "HEAD"]).then(() => true, () => false)) return previous !== head || dirty ? previous : null;
+  for (const branch of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
+    const base = await git(cwd, ["merge-base", branch, "HEAD"]).catch(() => null);
+    if (base && base !== head) return base;
+  }
+  return dirty ? head : null;
+}
+
 // 묶음을 빈 폴더에 새로 받은 저장소로 푼다.
 export async function checkoutBundle(folder: string, branch: string, bundle: string): Promise<void> {
   await withTemporaryFile(async (file) => {
     fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
     await git(folder, ["init", "--quiet"]);
-    await git(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `HEAD:refs/heads/${branch}`]);
+    const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
+    await git(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `${ref}:refs/heads/${branch}`]);
     await git(folder, ["checkout", "--quiet", branch]);
   });
 }

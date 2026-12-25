@@ -15,8 +15,8 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
         { provider: "antigravity", label: "Antigravity", models: [{ id: "gemini-4-neon-high", label: "Gemini Neon (High)" }], efforts: [] },
       ],
       computers: [
-        { id: null, name: "이 컴퓨터", machine: { os: "linux", cpuModel: "x", cpuCores: 2, cpuUsage: 0.42, totalMemory: 16 * gib, availableMemory: 6.2 * gib, diskFree: 1e11, gpu: null, busyChats: 3 } },
-        { id: "n1", name: "맥미니", machine: { os: "macos", cpuModel: "x", cpuCores: 10, cpuUsage: 0.08, totalMemory: 24 * gib, availableMemory: 15 * gib, diskFree: 1e11, gpu: "Apple M4", busyChats: 0 } },
+        { id: null, name: "이 컴퓨터", machine: { os: "linux", cpuModel: "x", cpuCores: 2, cpuUsage: 0.42, totalMemory: 16 * gib, availableMemory: 6.2 * gib, diskFree: 1e11, gpu: null, docker: "missing", busyChats: 3 } },
+        { id: "n1", name: "맥미니", machine: { os: "macos", cpuModel: "x", cpuCores: 10, cpuUsage: 0.08, totalMemory: 24 * gib, availableMemory: 15 * gib, diskFree: 1e11, gpu: "Apple M4", docker: "ready", busyChats: 0 } },
       ],
       unavailable: [{ id: "n2", name: "회사 데스크탑", reason: "연결되지 않습니다" }],
       benchmarks: { fetchedAt: "2026-12-23T03:00:00.000Z", error: null, source: { name: "Epoch AI, Capabilities & benchmarking", url: "https://epoch.ai/benchmarks", license: "CC BY 4.0" } },

@@ -38,6 +38,7 @@ const WORK_SCHEMA = {
     load: { type: "string", enum: ["light", "heavy"], description: "빌드·전체 테스트처럼 CPU와 메모리를 많이 쓰면 heavy. 기본 light." },
     os: { type: "string", enum: ["macos", "windows", "linux"], description: "특정 운영체제에서만 할 수 있을 때." },
     gpu: { type: "boolean", description: "GPU가 꼭 필요할 때." },
+    docker: { type: "boolean", description: "도커로 DB나 서버를 띄워야 할 때. 도커를 쓸 수 있는 컴퓨터만 고릅니다." },
   },
   required: ["kind", "difficulty"],
   additionalProperties: false,
@@ -110,7 +111,7 @@ const TOOL_DEFINITIONS = [
   {
     name: "web_agent_manager_list_computers",
     annotations: READ_ONLY_ANNOTATIONS,
-    description: "작업을 맡길 수 있는 연결된 다른 컴퓨터의 이름과 지금 연결돼 있는지를 조회합니다.",
+    description: "작업을 맡길 수 있는 연결된 다른 컴퓨터의 이름, 지금 연결돼 있는지, 도커를 쓸 수 있는지(ready·stopped·missing, 모르면 null)를 조회합니다. localDocker는 이 컴퓨터의 도커 상태입니다.",
     inputSchema: { type: "object", properties: {}, additionalProperties: false },
   },
   {

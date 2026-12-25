@@ -17,6 +17,8 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "assignment_question") return { title: "과제 확인 필요", tags: ["question"], priority: 4 };
   if (eventType === "assignment_done") return { title: "과제 제출 준비 완료", tags: ["dart"], priority: 4 };
   if (eventType === "assignment_stopped") return { title: "과제 진행 멈춤", tags: ["hand"], priority: 4 };
+  if (eventType === "security_scan_done") return { title: "취약점 검사 끝", tags: ["shield"], priority: 4 };
+  if (eventType === "security_scan_stopped") return { title: "취약점 검사 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "pr_watch_limit") return { title: "PR 자동 전달 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "rate_limit_hit") return { title: "사용량 한도 도달", tags: ["hourglass"], priority: 4 };
   if (eventType === "rate_limit_reset") return { title: "사용량 한도 초기화", tags: ["large_green_circle"], priority: 3 };

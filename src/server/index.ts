@@ -56,6 +56,7 @@ import { PrWatchService } from "./services/pr-watch";
 import { createPrWatchRouter } from "./routes/pr-watch-routes";
 import { projectlessProject } from "./services/projectless";
 import { createAssignmentRouter } from "./routes/assignment-routes";
+import { createSecurityScanRouter } from "./routes/security-scan-routes";
 import { createGoalRouter } from "./routes/goal-routes";
 import { createSharedMemoryRouter } from "./routes/shared-memory-routes";
 import { sharedMemoryHookOutput, SharedMemoryService } from "./services/shared-memory";
@@ -377,6 +378,7 @@ async function main(): Promise<void> {
     (chatId, user) => agentBridge.stopLoops(chatId, user)));
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
+  app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });

@@ -200,6 +200,9 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   if (stalled) return { label: "나눠 맡긴 작업이 멈춤", summary: stalled[1], body };
   const again = body.match(/^\[WAM 오케스트레이션\] (.+)/);
   if (again) return { label: "맡긴 작업 이어서 하기", summary: again[1], body };
+  // 취약점 검사가 보내는 글(#213).
+  const scan = body.match(/^\[WAM 취약점 검사(?: · ([^\]]+))?\] (.+)/);
+  if (scan) return { label: `취약점 검사${scan[1] ? ` · ${scan[1]}` : ""}`, summary: scan[2], body };
   // 과제 모드가 단계마다 보내는 글(#211).
   const assignment = body.match(/^\[WAM 과제 · ([^\]]+)\] (.+)/);
   if (assignment) return { label: `과제 · ${assignment[1]}`, summary: assignment[2], body };

@@ -20,10 +20,14 @@ import type { AgentAccountService } from "./agent-accounts";
 import type { FederationService } from "./federation";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { chatAttention, OrchestrationService, WORKSPACE_TIMEOUT_MS } from "./orchestration";
-import { AssignmentService, type VerificationRequest } from "./assignment-runner";
+import { AssignmentService } from "./assignment-runner";
 import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
+import { SecurityScanService } from "./security-scan";
+import { placeOptions, type VerificationRequest } from "./verification-tasks";
+import type { DockerState } from "../../shared/work-routing";
+import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
 import type { Notifier } from "./notifier";
 import type { SharedMemoryService } from "./shared-memory";
@@ -38,6 +42,7 @@ const MAX_DELEGATION_TIMEOUT_SECONDS = 900;
 // 아무도 결과를 묻지 않는 fire-and-forget 위임이 completed_at 없이 남지 않도록 열린 기록만 주기 확정한다.
 const DELEGATION_SETTLE_INTERVAL_MS = 5_000;
 const WORKTREE_CLEAN_INTERVAL_MS = 60 * 60_000;
+const DOCKER_CLEAN_INTERVAL_MS = 10 * 60_000;
 
 export interface AgentBridgeRequest {
   id?: string | number;
@@ -127,10 +132,12 @@ export class AgentBridge {
   readonly discussions: DiscussionService;
   readonly goals: GoalLoopService;
   readonly assignments: AssignmentService;
+  readonly securityScans: SecurityScanService;
   // 켜고 끄기와 멈춤·다시 하기도 로그인한 웹 요청으로만 받는다(#170).
   readonly orchestrations: OrchestrationService | null;
   readonly externalWorkspaces: ExternalTaskWorkspaces | null;
   private worktreesCleanedAt = 0;
+  private dockerCleanedAt = 0;
 
   constructor(private readonly dependencies: AgentBridgeDependencies) {
     this.adapterById = new Map(dependencies.adapters.map((adapter) => [adapter.id, adapter]));
@@ -162,15 +169,21 @@ export class AgentBridge {
     });
     const { database, sessions, workspaces, federation, router, projectlessProject } = dependencies;
     this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces, projectlessProject && ((input) => createVerificationWorkspace(projectlessProject().path, input))) : null;
-    this.assignments = new AssignmentService({
+    // 받은 코드로 다른 채팅이 확인하는 두 기능(#211, #213)이 함께 쓴다.
+    const verification = {
       database, sessions, notifications: dependencies.notifications,
-      finishedAnswer: (chatId, prompt, since) => this.finishedAnswer(chatId, prompt, since),
-      hasOpenWork: (chatId) => this.hasOpenWork(chatId),
-      startVerification: (request) => this.startVerification(request),
-      verificationStatus: async (delegationId) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
+      finishedAnswer: (chatId: number, prompt: string, since: string) => this.finishedAnswer(chatId, prompt, since),
+      hasOpenWork: (chatId: number) => this.hasOpenWork(chatId),
+      startVerification: (request: VerificationRequest) => this.startVerification(request),
+      verificationStatus: async (delegationId: string) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
       computers: async () => await dependencies.remote?.computers() ?? [],
-      validateProvider: (provider): asserts provider is Provider => this.validateJudge(provider),
-      defaultJudge: (provider) => this.defaultJudge(provider),
+      docker: (place: string) => this.dockerAt(place),
+      validateProvider: (provider: unknown): asserts provider is Provider => this.validateJudge(provider),
+      defaultJudge: (provider: Provider) => this.defaultJudge(provider),
+    };
+    this.securityScans = new SecurityScanService({ ...verification, capacity: dependencies.capacity ?? createCapacityReader() });
+    this.assignments = new AssignmentService({
+      ...verification,
       transcript: (chatId, since) => {
         const chat = this.resolveChat({ chatId });
         return buildAssignmentTranscript(database, chat, this.adapterById.get(chat.provider)!.displayLabel, this.historyMessages(chat), since);
@@ -190,7 +203,7 @@ export class AgentBridge {
   // 사용자가 작업을 중단하면 그 채팅에서 자동으로 이어 가던 것도 멈춘다.
   stopLoops(chatId: number, user: AuthUser | null): void {
     const detail = "사용자가 작업을 중단해 멈췄습니다.";
-    for (const loop of [this.goals, this.assignments]) void loop.stop(chatId, user, detail).catch((error: unknown) => this.warnPeriodicFailure("stop-loop", error));
+    for (const stopped of [this.goals.stop(chatId, user, detail), this.assignments.stop(chatId, user, detail), this.securityScans.stopFix(chatId, user, detail)]) void stopped.catch((error: unknown) => this.warnPeriodicFailure("stop-loop", error));
   }
 
   private validateJudge(provider: unknown): asserts provider is Provider {
@@ -249,8 +262,14 @@ export class AgentBridge {
     void this.dependencies.remote?.sync().catch((error) => this.warnPeriodicFailure("remote-delegations", error));
     void this.goals.advanceAll().catch((error) => this.warnPeriodicFailure("goals", error));
     void this.assignments.advanceAll().catch((error) => this.warnPeriodicFailure("assignments", error));
+    void this.securityScans.advanceAll().catch((error) => this.warnPeriodicFailure("security-scans", error));
     void this.discussions.advanceAll().catch((error) => this.warnPeriodicFailure("discussions", error));
     void this.orchestrations?.advanceAll().catch((error) => this.warnPeriodicFailure("orchestrations", error));
+    if (Date.now() - this.dockerCleanedAt > DOCKER_CLEAN_INTERVAL_MS) {
+      this.dockerCleanedAt = Date.now();
+      const project = this.dependencies.projectlessProject?.();
+      if (project) void cleanDockerLeftovers(this.dependencies.database, project.path).catch((error) => this.warnPeriodicFailure("docker-leftovers", error));
+    }
     if (Date.now() - this.worktreesCleanedAt > WORKTREE_CLEAN_INTERVAL_MS) {
       this.worktreesCleanedAt = Date.now();
       void this.dependencies.workspaces?.cleanOldTaskWorktrees().catch((error) => this.warnPeriodicFailure("task-worktrees", error));
@@ -355,7 +374,7 @@ export class AgentBridge {
       case "models.list": return this.wantsRemote(params) && this.dependencies.remote ? this.dependencies.remote.models(params) : this.listModels(params);
       case "context.get": return this.getContext(params);
       case "context.snapshot": return this.createSnapshot(params);
-      case "computers.list": return { computers: await this.dependencies.remote?.computers() ?? [] };
+      case "computers.list": return placeOptions({ computers: async () => await this.dependencies.remote?.computers() ?? [], docker: (place) => this.dockerAt(place) });
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
       case "delegation.send": return this.dispatch(params);
@@ -440,20 +459,29 @@ export class AgentBridge {
   }
 
   // 커밋한 코드를 새 폴더에 받고 그 폴더에서 확인할 채팅을 연다(#211). 다른 컴퓨터면 코드를 직접 보낸다.
-  private async startVerification({ chatId, place, branch, bundle, prompt, provider, key }: VerificationRequest): Promise<unknown> {
+  // 그 컴퓨터에서 도커를 쓸 수 있는지 묻는다. 이 기능이 없는 옛 버전이면 null이다.
+  async dockerAt(place: string): Promise<DockerState | null> {
+    if (!place) return localDockerState();
+    const reply = await this.dependencies.federation?.request(place, "/agent-delegations/docker", "GET", undefined, 8_000);
+    if (reply?.status !== 200) return null;
+    try { return (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { state?: DockerState }).state ?? null; } catch { return null; }
+  }
+
+  private async startVerification({ chatId, place, branch, bundle, prompt, provider, key, targetChatId }: VerificationRequest): Promise<unknown> {
     const { database, remote, federation, projectlessProject } = this.dependencies;
-    const params = { sourceChatId: chatId, createNew: true, prompt, provider, idempotencyKey: key };
+    const params = { sourceChatId: chatId, prompt, idempotencyKey: key, ...(targetChatId ? { targetChatId } : { createNew: true, provider }) };
     if (place) {
       if (!remote || !federation) throw new Error("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
-      if (database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, context);
+      if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, context);
       const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS);
       let received: { folder?: string; error?: string } = {};
       try { received = JSON.parse(Buffer.from(reply.body).toString("utf8")) as typeof received; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
       if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? "그 컴퓨터의 WAM 업데이트가 필요합니다.");
       return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder });
     }
-    if (!projectlessProject) throw new Error("이 서버에서는 과제를 확인할 수 없습니다.");
+    if (targetChatId) return this.sendDelegation(params, { allowQuestions: false });
+    if (!projectlessProject) throw new Error("이 서버에서는 받은 코드를 확인할 수 없습니다.");
     const project = projectlessProject();
     const sent = database.prepare("SELECT 1 FROM delegations WHERE idempotency_key = ?").get(key);
     const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, { branch, bundle }), branch };

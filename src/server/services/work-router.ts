@@ -3,6 +3,7 @@ import os from "node:os";
 import si from "systeminformation";
 import type { AppDatabase } from "../core/database";
 import type { ServerCapacity } from "../core/server-capacity";
+import { localDockerState } from "./docker";
 import type { ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { Provider, UsageWindow } from "../../shared/types";
 import {
@@ -49,7 +50,7 @@ export function parseWorkRequest(value: unknown): WorkRequest {
   if (work.os !== undefined && !["macos", "windows", "linux"].includes(String(work.os))) throw new Error("운영체제는 macos, windows, linux 가운데 하나여야 합니다.");
   return {
     kind: pick(WORK_KINDS, work.kind, "작업 종류(kind)") as WorkKind, difficulty: pick(DIFFICULTIES, work.difficulty, "난이도(difficulty)") as Difficulty,
-    heavy: work.load === "heavy" || work.heavy === true, ...(work.os ? { os: work.os as WorkRequest["os"] } : {}), ...(work.gpu === true ? { gpu: true } : {}),
+    heavy: work.load === "heavy" || work.heavy === true, ...(work.os ? { os: work.os as WorkRequest["os"] } : {}), ...(work.gpu === true ? { gpu: true } : {}), ...(work.docker === true ? { docker: true } : {}),
   };
 }
 
@@ -125,7 +126,7 @@ export class WorkRouter {
     return {
       os: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux", cpuModel: os.cpus()[0]?.model.trim() ?? null,
       cpuCores: capacity.cpuCores, cpuUsage: measured ? measured.cpuPercent / 100 : capacity.cpuUsage,
-      totalMemory: os.totalmem(), availableMemory: measured ? measured.memory.available : capacity.availableMemory, diskFree, gpu: await this.gpu,
+      totalMemory: os.totalmem(), availableMemory: measured ? measured.memory.available : capacity.availableMemory, diskFree, gpu: await this.gpu, docker: await localDockerState(),
       busyChats: (this.dependencies.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE busy = 1").get() as { count: number }).count,
     };
   }

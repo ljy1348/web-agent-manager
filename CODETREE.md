@@ -129,8 +129,13 @@
 | `src/server/services/assignment-runner.ts`, `src/server/routes/assignment-routes.ts`, `tests/assignment-runner.test.ts` | `AssignmentService` | 제한시간이 있는 과제를 계획·구현·확인·제출 준비로 진행(#211). 확인 채팅을 여는 일은 `AgentBridge.startVerification`이 한다 |
 | `src/server/services/assignment-settings.ts`, `src/server/services/assignment-prompts.ts` | `ASSIGNMENT_TYPES`, `parseTimes`, `closeTime`, `planPrompt`, `verifyPrompt`, `parsePlanState` | 과제 종류별 기본값, 시간 배분, 단계마다 보내는 글(#211) |
 | `src/server/services/assignment-transcript.ts` | `buildAssignmentTranscript` | 과제를 시작한 뒤의 대화를 비밀값을 가려 제출용 글로 만들기(#211) |
-| `src/server/services/verification-workspaces.ts` | `createVerificationWorkspace`, `requireVerificationWorkspace`, `cleanVerificationWorkspaces` | 받은 코드를 푸는 확인용 폴더 만들기·검사·치우기(#211) |
+| `src/server/services/verification-workspaces.ts` | `createVerificationWorkspace`, `requireVerificationWorkspace`, `cleanVerificationWorkspaces`, `listVerificationFolders` | 받은 코드를 푸는 확인용 폴더 만들기·검사·치우기(#211) |
 | `src/client/features/chat/AssignmentPanel.tsx`, `src/client/features/chat/AssignmentDialog.tsx`, `tests/e2e/assignment-mode.spec.ts` | `AssignmentPanel`, `AssignmentDialog`, `assignmentStatus`, `timeLeft` | 채팅 상세 정보의 `과제 모드` 칸과 시작 창(#211) |
+| `src/server/services/verification-tasks.ts` | `readVerification`, `stopVerifications`, `placeOptions` | 사본으로 일하는 확인 채팅의 답 읽기·닫기, 고를 수 있는 컴퓨터와 도커 상태. 과제 모드와 취약점 검사가 함께 쓴다(#213, #214) |
+| `src/server/services/security-scan.ts`, `src/server/routes/security-scan-routes.ts`, `tests/security-scan.test.ts` | `SecurityScanService`, `SCAN_DEPTHS` | 내 프로젝트의 취약점을 정리·찾기·확인·고치기·다시 확인으로 진행(#213) |
+| `src/server/services/security-scan-prompts.ts` | `mapPrompt`, `findPrompt`, `confirmPrompt`, `fixPrompt`, `retestPrompt`, `parseFindings`, `parseJudgements` | 검사 단계마다 보내는 글과 답의 json 읽기(#213) |
+| `src/server/services/docker.ts`, `tests/docker.test.ts` | `dockerState`, `localDockerState`, `cleanDockerLeftovers`, `DOCKER_CHECK_RULES` | 도커를 쓸 수 있는지 확인하고, 끝난 확인 채팅이 띄운 것만 치우기(#214) |
+| `src/client/features/chat/SecurityScanPanel.tsx`, `src/client/features/chat/SecurityScanDialog.tsx`, `tests/e2e/security-scan.spec.ts` | `SecurityScanPanel`, `SecurityScanDialog`, `findingState` | 채팅 상세 정보의 `취약점 검사` 칸과 시작 창(#213) |
 | `src/client/features/chat/GoalPanel.tsx`, `tests/e2e/goal-loop.spec.ts` | `GoalPanel`, `goalStatus` | 채팅 상세 정보의 `목표까지 반복` 칸 |
 | `src/server/services/shared-memory.ts`, `src/server/routes/shared-memory-routes.ts`, `tests/shared-memory.test.ts` | `SharedMemoryService`, `sharedMemoryHookOutput`, `containsSecret` | 네 공급자가 함께 따르는 규칙(#165). Claude·Codex는 시작 훅 응답, Grok은 `--rules`, agy는 `--add-dir`로 받음 |
 | `src/client/features/instructions/SharedMemoryPanel.tsx`, `tests/e2e/shared-memory.spec.ts` | `SharedMemoryPanel` | 지침 화면의 `공용 기억` 칸 |

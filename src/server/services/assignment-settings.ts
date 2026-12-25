@@ -17,15 +17,16 @@ export const DELIVERABLES = [
 export type Deliverable = typeof DELIVERABLES[number]["id"];
 
 const COMMON = ["새로 받은 폴더에서 README만 보고 실행된다", "비밀번호나 키가 커밋에 들어 있지 않다"];
-export interface AssignmentType { id: string; label: string; checks: string[]; deliverables: Deliverable[] }
+// docker는 도커로 실행하고 확인할지의 기본값이다(#214).
+export interface AssignmentType { id: string; label: string; docker: boolean; checks: string[]; deliverables: Deliverable[] }
 // 과제 종류마다 처음 채워 주는 값. 화면에서 고칠 수 있다.
 export const ASSIGNMENT_TYPES: AssignmentType[] = [
-  { id: "backend", label: "백엔드", deliverables: ["readme", "tests", "decisions", "limits"], checks: [COMMON[0], "DB와 초기 데이터가 명령 한 번으로 준비된다", "요구한 API가 정상 요청과 잘못된 요청에 모두 맞게 응답한다", "같은 요청이 겹치거나 동시에 들어와도 데이터가 어긋나지 않는다", "자동 테스트가 모두 통과한다", COMMON[1]] },
-  { id: "web", label: "웹 화면", deliverables: ["readme", "tests", "decisions", "limits"], checks: [COMMON[0], "요구한 화면과 동작이 실제 브라우저에서 된다", "휴대폰 폭에서도 화면이 깨지지 않는다", "불러오는 중, 비어 있음, 오류 상태가 보인다", "빌드와 자동 테스트가 통과한다", COMMON[1]] },
-  { id: "fullstack", label: "풀스택", deliverables: ["readme", "tests", "decisions", "limits"], checks: [COMMON[0], "화면에서 한 일이 서버와 DB에 저장되고 다시 열어도 남아 있다", "잘못된 입력과 서버 오류를 화면에서 알 수 있다", "휴대폰 폭에서도 화면이 깨지지 않는다", "빌드와 자동 테스트가 통과한다", COMMON[1]] },
-  { id: "algorithm", label: "알고리즘", deliverables: ["readme", "tests", "decisions"], checks: ["문제의 예제 입력과 출력이 모두 맞는다", "빈 값, 최솟값, 최댓값 같은 경계에서도 맞는다", "가장 큰 입력에서 시간과 메모리 제한을 지킨다", "시간·공간 복잡도 설명이 코드와 맞는다"] },
-  { id: "data", label: "데이터·AI", deliverables: ["readme", "decisions", "limits"], checks: [COMMON[0], "같은 데이터로 다시 돌리면 같은 결과가 나온다", "학습과 평가 데이터가 섞이지 않는다", "결과 수치와 설명이 실제 출력과 맞는다", COMMON[1]] },
-  { id: "other", label: "기타", deliverables: ["readme", "limits"], checks: [...COMMON] },
+  { id: "backend", label: "백엔드", docker: true, deliverables: ["readme", "tests", "decisions", "limits"], checks: [COMMON[0], "DB와 초기 데이터가 명령 한 번으로 준비된다", "요구한 API가 정상 요청과 잘못된 요청에 모두 맞게 응답한다", "같은 요청이 겹치거나 동시에 들어와도 데이터가 어긋나지 않는다", "자동 테스트가 모두 통과한다", COMMON[1]] },
+  { id: "web", label: "웹 화면", docker: false, deliverables: ["readme", "tests", "decisions", "limits"], checks: [COMMON[0], "요구한 화면과 동작이 실제 브라우저에서 된다", "휴대폰 폭에서도 화면이 깨지지 않는다", "불러오는 중, 비어 있음, 오류 상태가 보인다", "빌드와 자동 테스트가 통과한다", COMMON[1]] },
+  { id: "fullstack", label: "풀스택", docker: true, deliverables: ["readme", "tests", "decisions", "limits"], checks: [COMMON[0], "화면에서 한 일이 서버와 DB에 저장되고 다시 열어도 남아 있다", "잘못된 입력과 서버 오류를 화면에서 알 수 있다", "휴대폰 폭에서도 화면이 깨지지 않는다", "빌드와 자동 테스트가 통과한다", COMMON[1]] },
+  { id: "algorithm", label: "알고리즘", docker: false, deliverables: ["readme", "tests", "decisions"], checks: ["문제의 예제 입력과 출력이 모두 맞는다", "빈 값, 최솟값, 최댓값 같은 경계에서도 맞는다", "가장 큰 입력에서 시간과 메모리 제한을 지킨다", "시간·공간 복잡도 설명이 코드와 맞는다"] },
+  { id: "data", label: "데이터·AI", docker: false, deliverables: ["readme", "decisions", "limits"], checks: [COMMON[0], "같은 데이터로 다시 돌리면 같은 결과가 나온다", "학습과 평가 데이터가 섞이지 않는다", "결과 수치와 설명이 실제 출력과 맞는다", COMMON[1]] },
+  { id: "other", label: "기타", docker: false, deliverables: ["readme", "limits"], checks: [...COMMON] },
 ];
 
 export const AI_POLICIES = [
@@ -45,6 +46,7 @@ export interface AssignmentSettings {
   // 확인할 곳. 빈 글은 이 컴퓨터, 나머지는 연결된 컴퓨터 번호다.
   places: string[];
   reviewPlan: boolean;
+  docker?: boolean;
 }
 
 export interface AssignmentTimes { startedAt: number; deadlineAt: number; wrapUpAt: number }

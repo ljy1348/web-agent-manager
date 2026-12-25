@@ -8,7 +8,8 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import type { HistoryMessage } from "../src/server/providers/provider";
 import { parsePlanState } from "../src/server/services/assignment-prompts";
-import { AssignmentService, type VerificationRequest } from "../src/server/services/assignment-runner";
+import { AssignmentService } from "../src/server/services/assignment-runner";
+import type { VerificationRequest } from "../src/server/services/verification-tasks";
 import { closeTime, parseTimes } from "../src/server/services/assignment-settings";
 import { buildAssignmentTranscript } from "../src/server/services/assignment-transcript";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "../src/server/services/verification-workspaces";
@@ -55,7 +56,7 @@ function setup() {
       return { delegation: { id: `d${id}`, status: "sent", target_chat_id: id } };
     },
     verificationStatus: async (id) => { const { response, ...state } = world.states.get(id)!; return { delegation: { id, target_chat_id: Number(id.slice(1)), ...state }, result: response ? { response } : null }; },
-    computers: async () => [{ id: "mac", name: "맥미니", online: true }],
+    computers: async () => [{ id: "mac", name: "맥미니", online: true }], docker: async (place) => place ? "ready" : "missing",
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
     defaultJudge: () => "codex", transcript: () => world.transcript, attach: (_chat, name, content) => `[첨부: ${name}:${content.length}]`,
   });
@@ -109,6 +110,14 @@ describe("과제 모드 (#211)", () => {
     expect(prompts).toHaveLength(4);
     expect(notifications.notify).toHaveBeenCalledTimes(1);
     expect(notifications.notify.mock.calls[0][1]).toBe("assignment_done");
+  });
+
+  it("백엔드는 도커로 만들고 확인하게 하고, 끄면 도커 지시를 넣지 않는다 (#214)", async () => {
+    const on = setup(); await on.toVerify();
+    expect(on.prompts[0]).toContain("docker pull"); expect(on.prompts[1]).toContain("compose.yaml");
+    expect(on.requests[0].prompt).toContain("docker compose -p <현재 폴더 이름>");
+    const off = setup(); await off.toVerify({ docker: false });
+    for (const text of [...off.prompts, off.requests[0].prompt]) expect(text).not.toMatch(/docker|도커/);
   });
 
   it("질문이 있으면 기다리고, 사용자가 답해 계획이 바뀌거나 이대로 진행을 누르면 이어 간다", async () => {
@@ -272,11 +281,11 @@ describe("과제 모드 (#211)", () => {
 
   it("고친 확인 항목을 종류별 기본값으로 저장해 다음에 채워 준다", async () => {
     const { service, begin } = setup();
-    await begin({ checks: ["내 항목"], deliverables: ["readme"], saveDefaults: true });
+    await begin({ checks: ["내 항목"], deliverables: ["readme"], saveDefaults: true, docker: false });
     const options = await service.options() as { types: Array<{ id: string; checks: string[] }>; computers: unknown[] };
-    expect(options.types.find((item) => item.id === "backend")).toMatchObject({ checks: ["내 항목"], deliverables: ["readme"] });
+    expect(options.types.find((item) => item.id === "backend")).toMatchObject({ checks: ["내 항목"], deliverables: ["readme"], docker: false });
     expect(options.types.find((item) => item.id === "web")!.checks.length).toBeGreaterThan(3);
-    expect(options.computers).toHaveLength(1);
+    expect(options).toMatchObject({ localDocker: "missing", computers: [{ id: "mac", docker: "ready" }] });
   });
 
   it("대화 기록을 고르면 가린 파일을 넘기고, 고르지 않으면 넘기지 않는다", async () => {

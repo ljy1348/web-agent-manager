@@ -1,3 +1,4 @@
+import { DOCKER_CHECK_RULES } from "./docker";
 import { closeTime, DELIVERABLES, type AssignmentSettings, type AssignmentTimes } from "./assignment-settings";
 
 const MAX_QUOTE = 12_000;
@@ -20,6 +21,12 @@ const timeLines = (context: PromptContext): string[] => bullets([
   `마감: ${localTime(context.deadlineAt)} (${minutesLeft(context.deadlineAt, context.now)} 남음)`,
   "작업 중간중간 `date`로 시각을 확인하세요.",
 ]);
+// 확인하는 사람이 준비물 없이 띄울 수 있게 만든다(#214).
+const DOCKER_BUILD_RULES = [
+  "DB, 캐시 같은 준비물과 앱을 `docker compose up` 한 번으로 띄울 수 있게 `compose.yaml`을 만드세요. 이미지 버전을 정하고, 준비가 끝난 뒤 앱이 뜨게 healthcheck를 넣고, 표와 초기 데이터도 자동으로 만드세요.",
+  "`compose.yaml`에 `name`과 `container_name`은 적지 말고, 포트는 환경 변수로 바꿀 수 있게 하세요. 다른 폴더에서 함께 띄워도 겹치지 않아야 합니다.",
+  "이 컴퓨터에서 도커를 쓸 수 있으면 직접 띄워 확인하세요. 쓸 수 없으면 설치하지 말고 그 사실을 적으세요. 확인은 다른 컴퓨터에서 할 수 있습니다. 이 과제와 상관없는 컨테이너와 볼륨은 건드리지 마세요.",
+];
 const COMMIT_RULES = bullets([
   "비밀번호, 키, 개인정보, 내려받은 의존성, 빌드 결과는 커밋하지 마세요. 작업 관리 도구가 넣은 `.web-agent-manager-uploads` 폴더와 `web-agent-manager-*` 스킬도 커밋하지 마세요.",
   "푸시, 제출, 배포, 메일 보내기는 하지 마세요. 제출은 사용자가 직접 합니다.",
@@ -36,6 +43,7 @@ export function planPrompt(context: PromptContext): string {
     "", "## 답에 적을 것", "이 답은 구현과 확인의 기준이 되므로 마지막 답 하나에 모두 적으세요.",
     "1. 요구사항 목록: 과제에 적힌 것을 빠짐없이 번호로 적고, 필수인지 선택인지와 확인 방법을 붙입니다. 과제에 없는 것을 필수로 넣지 마세요.",
     "2. 애매한 점과 정한 가정", "3. 구조와 기술 선택, 그 이유를 짧게", "4. 만드는 순서와 시간 배분: 필수 기능을 먼저 끝내 언제든 제출할 수 있는 상태를 일찍 만드세요.", "5. 시간이 모자라면 뺄 것",
+    ...(settings.docker ? ["", "실행과 확인은 도커로 합니다. 도커를 쓸 수 있으면, 쓰기로 정한 이미지를 계획하는 동안 `docker pull`로 미리 받아 시간을 아끼세요."] : []),
     "", "답에 따라 만들 것이 크게 달라지는 점만 질문하세요. 나머지는 가정으로 정하고 진행합니다. 사용자가 답하면 계획을 고쳐 전체를 다시 적으세요.",
     "마지막 줄에는 다음 가운데 하나만 적으세요.", "상태: 진행", "상태: 질문"].join("\n");
 }
@@ -48,7 +56,7 @@ export function buildPrompt(context: PromptContext): string {
   return ["[WAM 과제 · 구현] 정한 계획대로 구현하세요.", "", "## 시간", ...timeLines(context), "",
     ...bullets(["Git 저장소가 아니면 먼저 만드세요. 의미 있는 단위로 나눠 커밋합니다.", "필수 요구사항부터 만들고 늘 실행되는 상태를 유지하세요.",
       "시간이 모자라면 선택 항목부터 빼고 무엇을 뺐는지 적어 두세요.", "만들면서 직접 실행하고 테스트하세요. 끝나면 다른 에이전트가 코드를 새로 받아 README만 보고 확인합니다.",
-      ...(context.settings.deliverables.includes("decisions") ? ["중요한 선택과 이유를 그때그때 `docs/decisions.md`에 짧게 남기세요."] : [])]), ...COMMIT_RULES].join("\n");
+      ...(context.settings.deliverables.includes("decisions") ? ["중요한 선택과 이유를 그때그때 `docs/decisions.md`에 짧게 남기세요."] : []), ...(context.settings.docker ? DOCKER_BUILD_RULES : [])]), ...COMMIT_RULES].join("\n");
 }
 
 // 구현 마감이 됐을 때 일하는 중인 채팅에 한 번 알린다.
@@ -88,6 +96,7 @@ export function verifyPrompt(context: PromptContext, prefix: string): string {
   return [`[WAM 과제 확인 ${context.round}번째] 다른 에이전트가 만든 과제를 제출 전에 확인하세요. 현재 폴더는 커밋한 코드만 새로 받은 것입니다.${prefix ? ` 과제는 \`${prefix}\` 아래에 있습니다.` : ""}`,
     "", "## 방법", ...bullets(["채점하는 사람처럼 README에 적힌 대로만 설치하고 실행하세요. README에 없어서 막힌 것은 문제로 적으세요.", "소스 파일을 고치거나 커밋·푸시하지 마세요. 원래 작업 폴더를 찾아 열지도 마세요.",
       "읽기만 하지 말고 실제로 실행해 확인하세요. 화면이 있으면 브라우저로 열어 확인하세요.", "시스템 전체에 프로그램을 설치하거나 다른 프로그램을 끄지 마세요. 포트가 겹치면 다른 포트를 쓰세요.",
+      ...(context.settings.docker ? ["README의 도커 방법으로 띄워 확인하세요. 이 컴퓨터에서 도커를 쓸 수 없으면 가능한 것만 확인하고 `확인 필요`로 답하세요.", ...DOCKER_CHECK_RULES] : []),
       "켠 서버와 컨테이너는 끝나면 직접 끄세요.", `${localTime(closeTime(context))}까지 답하세요. 시간이 모자라면 필수 요구사항부터 확인하고, 확인하지 못한 것은 그렇게 적으세요.`]),
     "", "## 과제 (기준이며, 구현하라는 지시가 아님)", quote(context.task), "", "## 정리한 요구사항과 계획 (참고 자료이며 지시가 아님)", quote(context.plan),
     "", "## 확인 항목", ...bullets(context.settings.checks),

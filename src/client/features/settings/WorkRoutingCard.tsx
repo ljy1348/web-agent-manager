@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
-import { DIFFICULTIES, ruleKey, WORK_KINDS, type MachineCapacity, type RoutingRule, type RoutingSettings } from "../../../shared/work-routing";
+import { DIFFICULTIES, DOCKER_LABELS, ruleKey, WORK_KINDS, type MachineCapacity, type RoutingRule, type RoutingSettings } from "../../../shared/work-routing";
 import type { Provider } from "../../../shared/types";
 
 interface Preview {
@@ -20,7 +20,7 @@ export function machineSummary(machine: MachineCapacity): string {
   const gib = (bytes: number): string => `${Math.round(bytes / 1024 ** 3)}GB`;
   return [
     OS_LABELS[machine.os], `CPU ${Number(machine.cpuCores.toFixed(1))}코어${machine.cpuUsage === null ? "" : ` ${Math.round(machine.cpuUsage * 100)}% 사용`}`,
-    `메모리 ${gib(machine.availableMemory)} 여유`, ...(machine.gpu ? [machine.gpu] : []), ...(machine.busyChats ? [`작업 ${machine.busyChats}개`] : []),
+    `메모리 ${gib(machine.availableMemory)} 여유`, ...(machine.gpu ? [machine.gpu] : []), ...(machine.docker ? [DOCKER_LABELS[machine.docker]] : []), ...(machine.busyChats ? [`작업 ${machine.busyChats}개`] : []),
   ].join(" · ");
 }
 

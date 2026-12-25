@@ -41,7 +41,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity" | "orchestrations" | "externalWorkspaces">>,
+  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity" | "dockerAt" | "orchestrations" | "externalWorkspaces">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
   workRouter?: Pick<WorkRouter, "preview" | "save">,
@@ -193,6 +193,8 @@ export function createAgentDelegationRouter(
   router.post("/agent-delegations/capacity", requireAdmin, requireMain, (request, response, next) => {
     bridge.capacity!(request.body?.project).then((result) => response.json(result)).catch(next);
   });
+  // 메인이 확인할 곳을 고를 때 이 컴퓨터에서 도커를 쓸 수 있는지 묻는다(#214).
+  router.get("/agent-delegations/docker", requireAdmin, requireMain, (_request, response, next) => { bridge.dockerAt!("").then((state) => response.json({ state })).catch(next); });
   if (workRouter) {
     // 자동 선택 기준과, 작업 종류·난이도마다 지금 뽑힐 모델(#169).
     router.get("/admin/work-routing", requireAdmin, (_request, response, next) => { workRouter.preview().then((result) => response.json(result)).catch(next); });

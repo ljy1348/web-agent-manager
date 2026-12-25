@@ -83,7 +83,7 @@ describe("작업에 맞는 컴퓨터·모델·계정 고르기(#169)", () => {
   it("무거운 작업은 여유가 큰 컴퓨터로, 가벼운 작업은 한도가 넉넉한 곳으로 보낸다", () => {
     const computers = [
       computer({ machine: machine({ cpuCores: 2, cpuUsage: 0.6, availableMemory: 3 * GIB }), providers: [codex([account(1, "서버", 90, 20)])] }),
-      computer({ id: "mac", name: "맥미니", machine: machine({ os: "macos", cpuCores: 10, availableMemory: 20 * GIB, gpu: "Apple M4" }), providers: [codex([account(5, "맥", 40, 100)])] }),
+      computer({ id: "mac", name: "맥미니", machine: machine({ os: "macos", cpuCores: 10, availableMemory: 20 * GIB, gpu: "Apple M4", docker: "ready" }), providers: [codex([account(5, "맥", 40, 100)])] }),
     ];
     const choose = (work: object, computer: "auto" | "power" | "quota" = "auto") => route({ computers, settings: { ...DEFAULT_ROUTING_SETTINGS, computer }, work: { kind: "implement", difficulty: "medium", heavy: false, ...work } }).choice!.computerId;
     expect(choose({ heavy: true })).toBe("mac");
@@ -92,6 +92,7 @@ describe("작업에 맞는 컴퓨터·모델·계정 고르기(#169)", () => {
     expect(choose({ heavy: true }, "quota")).toBeNull();
     expect(choose({ os: "macos" })).toBe("mac");
     expect(choose({ gpu: true })).toBe("mac");
+    expect(choose({ docker: true })).toBe("mac");
   });
 
   it("맡길 수 없는 컴퓨터는 이유를 알리고, 점수를 받지 못했으면 기본 모델을 쓴다", () => {

@@ -2,24 +2,32 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Paperclip, X } from "lucide-react";
 import { api, uploadFile } from "../../api";
+import { DOCKER_LABELS, type DockerState } from "../../../shared/work-routing";
 import { useDialogHistory } from "../../lib/dialog-history";
 import type { Json } from "../../types";
 
 const DURATIONS = [[60, "1시간"], [90, "1시간 30분"], [120, "2시간"], [180, "3시간"], [240, "4시간"], [360, "6시간"], [480, "8시간"], [1_440, "1일"], [4_320, "3일"], [10_080, "7일"]] as const;
 
+// 컴퓨터 이름 뒤에 연결과 도커 상태를 붙인다. 옛 버전 컴퓨터는 도커 상태를 알 수 없어 적지 않는다(#214).
+export const placeLabel = (item: Json, docker: boolean): string => `${item.name}${item.online ? "" : " (연결 안 됨)"}${docker && item.docker ? ` · ${DOCKER_LABELS[item.docker as DockerState]}` : ""}`;
+
 // 과제 내용, 제한시간, 확인할 곳을 정하는 창(#211). 종류를 고르면 확인 항목과 제출물을 채운다.
 export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { chatId: number; providers: Json[]; onClose: () => void; onStarted: (assignment: Json) => void }): React.ReactElement {
   const [options, setOptions] = useState<Json | null>(null);
-  const [form, setForm] = useState({ task: "", minutes: "180", deadline: "", type: "backend", checks: "", deliverables: [] as string[], aiPolicy: "", places: [""], wrapUpMinutes: "", judgeProvider: "", reviewPlan: false, saveDefaults: false });
+  const [form, setForm] = useState({ task: "", minutes: "180", deadline: "", type: "backend", checks: "", deliverables: [] as string[], aiPolicy: "", places: [""], wrapUpMinutes: "", judgeProvider: "", reviewPlan: false, docker: false, saveDefaults: false });
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const input = useRef<HTMLInputElement>(null);
   const dismiss = useDialogHistory(true, onClose, "assignment");
   const change = (values: Partial<typeof form>): void => setForm((current) => ({ ...current, ...values }));
-  const fill = (type: Json): Partial<typeof form> => ({ type: type.id, checks: type.checks.join("\n"), deliverables: type.deliverables });
+  const fill = (type: Json): Partial<typeof form> => ({ type: type.id, checks: type.checks.join("\n"), deliverables: type.deliverables, docker: type.docker === true });
   useEffect(() => {
     let current = true;
-    api(`/chats/${chatId}/assignment/options`).then((data) => { if (!current) return; setOptions(data); change(fill(data.types[0])); }).catch((caught) => { if (current) setError(caught instanceof Error ? caught.message : "설정을 불러오지 못했습니다."); });
+    api(`/chats/${chatId}/assignment/options`).then((data) => { if (!current) return; setOptions(data);
+      // 이 컴퓨터에서 도커를 쓸 수 없으면 쓸 수 있는 컴퓨터를 먼저 골라 둔다.
+      const other = data.localDocker === "ready" ? null : data.computers.find((item: Json) => item.docker === "ready");
+      change({ ...fill(data.types[0]), ...(data.types[0].docker && other ? { places: [other.id] } : {}) });
+    }).catch((caught) => { if (current) setError(caught instanceof Error ? caught.message : "설정을 불러오지 못했습니다."); });
     return () => { current = false; };
   }, [chatId]);
 
@@ -50,6 +58,8 @@ export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { ch
     } catch (caught) { setError(caught instanceof Error ? caught.message : "시작하지 못했습니다."); setBusy(""); }
   }
   const banned = form.aiPolicy === "banned";
+  const places: Json[] = options ? [{ id: "", name: "이 컴퓨터", online: true, docker: options.localDocker }, ...options.computers] : [];
+  const noDocker = form.docker && form.places.length > 0 && places.filter((item) => form.places.includes(item.id)).every((item) => item.docker === "missing" || item.docker === "stopped");
   return createPortal(<div className="modal-backdrop" role="presentation">
     <section className="repository-project-dialog assignment-dialog" role="dialog" aria-modal="true" aria-labelledby="assignment-title">
       <header><h2 id="assignment-title">과제 시작</h2><button type="button" className="icon-button" aria-label="닫기" disabled={Boolean(busy)} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
@@ -67,7 +77,9 @@ export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { ch
         {form.aiPolicy === "unknown" && <p className="project-form-note assignment-warning">제출하는 곳에 AI를 써도 되는지 먼저 물어보는 것이 안전합니다.</p>}
         <label>확인 항목 (한 줄에 하나)<textarea required rows={6} value={form.checks} onChange={(event) => change({ checks: event.target.value })} /></label>
         <fieldset><legend>확인할 곳</legend>
-          {[{ id: "", name: "이 컴퓨터", online: true }, ...options.computers].map((item: Json) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.places.includes(item.id)} onChange={(event) => change({ places: toggle(form.places, item.id, event.target.checked) })} />{item.name}{!item.online && " (연결 안 됨)"}</label>)}
+          <label className="check-row"><input type="checkbox" checked={form.docker} onChange={(event) => change({ docker: event.target.checked })} />도커로 실행하고 확인</label>
+          {places.map((item) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.places.includes(item.id)} onChange={(event) => change({ places: toggle(form.places, item.id, event.target.checked) })} />{placeLabel(item, form.docker)}</label>)}
+          {noDocker && <p className="project-form-note assignment-warning">고른 컴퓨터에서 지금 도커를 쓸 수 없습니다. 도커를 켜거나 다른 컴퓨터를 골라주세요.</p>}
           <p className="project-form-note">커밋한 코드만 새 폴더에 받아 README대로 실행해 봅니다. 다른 컴퓨터를 고르면 코드를 그 컴퓨터로 직접 보냅니다.</p>
         </fieldset>
         <details><summary>세부 설정</summary><div className="assignment-more">
@@ -77,7 +89,7 @@ export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { ch
             <label>확인할 에이전트<select value={form.judgeProvider} onChange={(event) => change({ judgeProvider: event.target.value })}><option value="">자동 (다른 공급자 우선)</option>{providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
           </div>
           <label className="check-row"><input type="checkbox" checked={form.reviewPlan} onChange={(event) => change({ reviewPlan: event.target.checked })} />계획을 내가 보고 나서 구현하기</label>
-          <label className="check-row"><input type="checkbox" checked={form.saveDefaults} onChange={(event) => change({ saveDefaults: event.target.checked })} />확인 항목과 제출물을 이 종류의 기본값으로 저장</label>
+          <label className="check-row"><input type="checkbox" checked={form.saveDefaults} onChange={(event) => change({ saveDefaults: event.target.checked })} />확인 항목, 제출물, 도커 사용을 이 종류의 기본값으로 저장</label>
         </div></details>
         <p className="project-form-note">푸시와 제출은 하지 않습니다. 끝나면 알려드리니 직접 보고 제출하세요.</p>
         {error && <div className="error" role="alert">{error}</div>}

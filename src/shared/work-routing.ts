@@ -21,7 +21,10 @@ export type RoutingPreference = "quality" | "balanced" | "saver";
 // auto는 무거운 작업만 사양으로 고르고, power는 항상 사양, quota는 항상 한도로 고른다.
 export type ComputerPreference = "auto" | "power" | "quota";
 
-export interface WorkRequest { kind: WorkKind; difficulty: Difficulty; heavy: boolean; os?: "macos" | "windows" | "linux"; gpu?: boolean }
+export interface WorkRequest { kind: WorkKind; difficulty: Difficulty; heavy: boolean; os?: "macos" | "windows" | "linux"; gpu?: boolean; docker?: boolean }
+// ready: 쓸 수 있음, stopped: 설치했지만 꺼져 있거나 권한이 없음, missing: 설치하지 않음(#214).
+export type DockerState = "ready" | "stopped" | "missing";
+export const DOCKER_LABELS: Record<DockerState, string> = { ready: "도커 사용 가능", stopped: "도커 꺼져 있음", missing: "도커 없음" };
 export interface RoutingRule { provider: Provider; model: string; effort: string | null }
 export interface RoutingSettings {
   preference: RoutingPreference;
@@ -39,6 +42,8 @@ export interface BenchmarkData { fetchedAt: string; rows: BenchmarkRow[] }
 export interface MachineCapacity {
   os: "macos" | "windows" | "linux"; cpuModel: string | null; cpuCores: number; cpuUsage: number | null;
   totalMemory: number; availableMemory: number; diskFree: number | null; gpu: string | null; busyChats: number;
+  // 옛 버전 컴퓨터는 알려 주지 않는다.
+  docker?: DockerState;
 }
 export interface RoutingAccount { id: number; label: string; key: string | null; available: boolean; windows: UsageWindow[] }
 export interface RoutingModel { id: string; cliModel: string; label: string }
@@ -258,6 +263,7 @@ export function rateQuota(provider: Provider, cliModel: string | null, account: 
 export function rateMachine(machine: MachineCapacity, work: WorkRequest): { score: number; blocked: string | null } {
   if (work.os && machine.os !== work.os) return { score: 0, blocked: "필요한 운영체제가 아닙니다" };
   if (work.gpu && !machine.gpu) return { score: 0, blocked: "GPU가 없습니다" };
+  if (work.docker && machine.docker !== "ready") return { score: 0, blocked: machine.docker ? DOCKER_LABELS[machine.docker] : "도커를 쓸 수 있는지 알 수 없습니다. WAM 업데이트가 필요합니다" };
   const usage = machine.cpuUsage ?? 0;
   if (machine.availableMemory < (work.heavy ? 1.5 : 0.6) * GIB) return { score: 0, blocked: "남은 메모리가 부족합니다" };
   if (machine.diskFree !== null && machine.diskFree < (work.heavy ? 5 : 1) * GIB) return { score: 0, blocked: "남은 디스크가 부족합니다" };

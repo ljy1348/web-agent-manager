@@ -83,7 +83,7 @@ export function listOpenSourceDelegations(database: AppDatabase, chatId: number)
     SELECT d.id, d.status, d.completed_at, d.created_at, c.busy, c.status AS chatStatus
     FROM delegations d
     JOIN chats c ON c.id = d.target_chat_id
-    WHERE d.source_chat_id = ?
+    WHERE d.source_chat_id = ? AND COALESCE(d.idempotency_key, '') NOT LIKE 'scan:%' -- 취약점 검사는 채팅의 작업과 따로 돈다(#213).
   `).all(chatId) as SourceDelegationRow[];
   return rows.filter(isOpenSourceDelegation);
 }

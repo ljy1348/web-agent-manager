@@ -846,6 +846,14 @@
 .assignment-attach { display: inline-flex; align-items: center; justify-self: start; align-self: flex-start; gap: 6px; font-size: 13px; }
 .assignment-loading { padding: 20px; }
 .project-form-note.assignment-warning { color: #a33b1f; }
+.security-panel .security-findings { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.security-findings > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; padding-top: 8px; border-top: 1px solid var(--border-strong); }
+.security-findings input, .security-spacer { width: 18px; height: 18px; margin: 3px 0 0; }
+.security-findings summary { min-height: 24px; cursor: pointer; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.security-findings summary b { margin-right: 6px; }
+.security-findings .hot { color: var(--need); }
+.security-findings small { display: block; color: var(--muted); overflow-wrap: anywhere; }
+@media (max-width: 760px) { .security-findings input, .security-spacer { width: 24px; height: 24px; } .security-findings summary { min-height: 44px; } }
 @media (max-width: 760px) { .assignment-dialog fieldset { gap: 0; } .assignment-dialog :is(input:not([type="checkbox"]), select, textarea) { min-height: 44px; font-size: 16px; } .assignment-dialog .check-row, .assignment-dialog summary { min-height: 44px; } .assignment-dialog summary { line-height: 44px; } .assignment-attach { min-height: 44px; } }
 .memory-panel { margin-bottom: 16px; }
 .memory-panel ul { display: grid; gap: 0; margin: 12px 0 0; padding: 0; list-style: none; }

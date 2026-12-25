@@ -3,10 +3,11 @@ import { expect, test, type Page } from "@playwright/test";
 // 채팅 상세 정보에서 과제를 시작하고, 단계·확인 결과·이어서 하기에 맞는 안내와 버튼이 나오는지 확인한다(#211).
 const CHECKS = ["새로 받은 폴더에서 README만 보고 실행된다", "DB와 초기 데이터가 명령 한 번으로 준비된다", "요구한 API가 정상 요청과 잘못된 요청에 모두 맞게 응답한다", "같은 요청이 겹치거나 동시에 들어와도 데이터가 어긋나지 않는다", "자동 테스트가 모두 통과한다", "비밀번호나 키가 커밋에 들어 있지 않다"];
 const OPTIONS = {
-  types: [{ id: "backend", label: "백엔드", checks: CHECKS, deliverables: ["readme", "tests"] }, { id: "algorithm", label: "알고리즘", checks: ["예제 입력과 출력이 모두 맞는다"], deliverables: ["readme"] }],
+  types: [{ id: "backend", label: "백엔드", docker: true, checks: CHECKS, deliverables: ["readme", "tests"] }, { id: "algorithm", label: "알고리즘", checks: ["예제 입력과 출력이 모두 맞는다"], deliverables: ["readme"] }],
   deliverables: [{ id: "readme", label: "README (실행 방법)" }, { id: "tests", label: "자동 테스트" }, { id: "decisions", label: "설계 결정과 이유" }, { id: "limits", label: "시간 때문에 못한 것" }, { id: "transcript", label: "AI 대화 기록" }],
   aiPolicies: [{ id: "allowed", label: "써도 됨" }, { id: "disclose", label: "써도 되고 사용 내역 제출" }, { id: "unknown", label: "안내에 없음" }, { id: "banned", label: "쓰면 안 됨" }],
-  computers: [{ id: "node-1", name: "거실 맥미니", online: true }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false }],
+  localDocker: "missing",
+  computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false }],
 };
 const PLAN = "1. (필수) POST /orders: 주문을 만든다. 같은 요청 번호면 처음 결과를 돌려준다. 통합 테스트로 확인.\n2. (필수) GET /orders/{id}: 없는 번호면 404.\n3. (선택) 주문 목록 페이지 나누기.\n\n가정: 재고는 0보다 작아질 수 없다.\n시간이 모자라면 3번을 뺀다.\n\n상태: 질문";
 async function mockApi(page: Page) {
@@ -62,6 +63,14 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await dialog.getByLabel("AI 사용 규칙").selectOption("banned");
     await expect(dialog.getByRole("button", { name: "시작", exact: true })).toBeDisabled();
     await dialog.getByLabel("AI 사용 규칙").selectOption("disclose");
+    // 이 컴퓨터에 도커가 없으면 도커가 있는 컴퓨터를 먼저 골라 둔다(#214).
+    await expect(dialog.getByLabel("거실 맥미니 · 도커 사용 가능")).toBeChecked();
+    await expect(dialog.getByLabel("이 컴퓨터 · 도커 없음")).not.toBeChecked();
+    await dialog.getByLabel("거실 맥미니").uncheck(); await dialog.getByLabel("이 컴퓨터").check();
+    await expect(dialog.getByText("고른 컴퓨터에서 지금 도커를 쓸 수 없습니다.")).toBeVisible();
+    await dialog.getByLabel("도커로 실행하고 확인").uncheck();
+    await expect(dialog.getByText("고른 컴퓨터에서 지금 도커를 쓸 수 없습니다.")).toHaveCount(0);
+    await dialog.getByLabel("도커로 실행하고 확인").check();
     await dialog.getByLabel("거실 맥미니").check();
     await page.screenshot({ path: `artifacts/211-assignment-form-${viewport.name}.png` });
     await dialog.getByText("세부 설정").click();
@@ -75,7 +84,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     state.fail = "";
     await dialog.getByRole("button", { name: "시작", exact: true }).click();
     await expect(dialog).toHaveCount(0);
-    expect(state.posted.at(-1)).toMatchObject({ type: "backend", minutes: 180, aiPolicy: "disclose", places: ["", "node-1"], checks: CHECKS, deliverables: ["readme", "tests", "transcript"], reviewPlan: false });
+    expect(state.posted.at(-1)).toMatchObject({ type: "backend", minutes: 180, aiPolicy: "disclose", places: ["", "node-1"], docker: true, checks: CHECKS, deliverables: ["readme", "tests", "transcript"], reviewPlan: false });
     expect(state.posted.at(-1)).not.toHaveProperty("judgeProvider");
     await expect(panel.getByRole("status")).toHaveText("요구사항을 정리하고 계획을 세우는 중");
     await expect(panel.getByRole("heading")).toContainText("2시간 59분 남음");
