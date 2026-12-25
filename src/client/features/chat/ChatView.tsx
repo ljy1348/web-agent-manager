@@ -65,14 +65,20 @@ function detectMention(value: string, caret: number): { type: "file" | "chat"; s
   return { type: match[1] === "@" ? "file" : "chat", start: caret - match[2].length - 1, query: match[2] };
 }
 
-// 모델 옵션 중 선택된 채팅의 저장 모델명과 가장 잘 맞는 항목을 고른다.
+// 모델 옵션 중 이 채팅이 실제로 쓰는 항목을 고른다. 항목의 current는 새 채팅에 쓰는 전역 기본값일 뿐이라, 채팅 모델을 모를 때만 따른다.
+// 채팅 모델이 목록에 없으면 null이다. 엉뚱한 모델이 "(현재)"로 골라져 그대로 적용되지 않게 한다(#294, #237).
 function preferredModelOption(options: Json, selectedChat: Json): Json | null {
-  const models = options.models ?? [];
-  const chatModel = normalizeModelLabel(selectedChat?.model);
-  return models.find((item: Json) => chatModel && normalizeModelLabel(item.label) === chatModel)
-    || models.find((item: Json) => item.current)
-    || models.find((item: Json) => chatModel && normalizeModelLabel(item.resolvedLabel) === chatModel)
-    || models[0]
+  const models: Json[] = options.models ?? [];
+  const raw = String(selectedChat?.model ?? "").trim();
+  // Codex·Grok은 이름 뒤에 추론 강도를 붙여 저장하고, agy는 강도까지 든 ID를 저장한다.
+  const chatModel = normalizeModelLabel(selectedChat?.provider === "codex" || selectedChat?.provider === "grok" ? raw.split(" ")[0] : raw);
+  if (!chatModel) return models.find((item) => item.current) || models[0] || null;
+  const resolved = models.filter((item) => normalizeModelLabel(item.resolvedLabel) === chatModel);
+  return models.find((item) => item.id === raw)
+    || models.find((item) => normalizeModelLabel(item.label) === chatModel || normalizeModelLabel(item.id) === chatModel)
+    || resolved.find((item) => item.current)
+    || resolved.find((item) => item.selectionKind !== "default")
+    || resolved[0]
     || null;
 }
 
@@ -1172,9 +1178,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 채팅 기준으로는 갱신되지 않고 계속 예전 값을 "(현재)"로 보여줬다(드롭다운이 실제로 어떤 값을
   // 선택해둘지는 이미 preferredModelOption/Effort로 채팅 기준으로 맞춰져 있었는데, 라벨 텍스트만
   // 그걸 안 쓰고 있었음).
-  const preferredModel = modelOptions ? preferredModelOption(modelOptions, selectedChat) : null;
-  // app-server 채팅의 모델이 이 PC의 목록에 없으면(앱이 더 새 모델을 쓴 경우) 다른 모델을 "(현재)"로 표시하지 않는다(#122).
-  const currentModelOption = structuredChat && selectedChat?.model && preferredModel && normalizeModelLabel(preferredModel.label) !== normalizeModelLabel(selectedChat.model) ? null : preferredModel;
+  const currentModelOption = modelOptions ? preferredModelOption(modelOptions, selectedChat) : null;
   const currentEffortOption = modelOptions ? preferredEffortOption(modelOptions, selectedChat) : null;
   const allChatsSelected = !!(chats as Json[]).length && selectedChatIds.length === (chats as Json[]).length;
   // 프로젝트와 상관없이 실행 중인 채팅을 급한 순서로 묶어 보여준다(#100, #130). 다른 프로젝트 채팅은 onOpenChat이
@@ -1320,6 +1324,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </button>;
   const detailControls = selectedChat && <div className="model-bar">
         {!!modelOptions?.models?.length && <select aria-label="모델 선택" value={selectedModelIndex} onChange={(event) => setSelectedModelIndex(event.target.value)}>
+          {!currentModelOption && <option value="" disabled>{selectedChat.model ? `${selectedChat.model} (현재)` : "모델 선택"}</option>}
           {modelOptions.models.map((item: Json) => <option key={item.index} value={item.index}>{item.label}{item.resolvedLabel && normalizeModelLabel(item.resolvedLabel) !== normalizeModelLabel(item.label) ? ` — ${item.resolvedLabel}` : ""}{item.index === currentModelOption?.index ? " (현재)" : ""}</option>)}
         </select>}
         {!!modelOptions?.efforts?.length && <select aria-label="추론 강도 선택" value={selectedEffortId} onChange={(event) => setSelectedEffortId(event.target.value)}>
