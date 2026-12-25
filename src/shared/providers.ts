@@ -1,6 +1,7 @@
 // 공급자에 관한 사실을 한 곳에서 관리한다(#229). 목록·이름·명령을 다른 파일에 다시 적지 않는다.
 // 새 공급자를 추가하면 여기부터 고친다. tests/provider-registry.test.ts가 다른 곳에 적힌 목록과 사유 없는 누락을 잡는다.
-export const PROVIDER_IDS = ["claude", "codex", "grok", "antigravity"] as const;
+// 순서에도 뜻이 있다: 다른 공급자에게 평가를 맡길 때(defaultJudge) 앞의 것부터 고르고, 화면 목록도 이 순서다.
+export const PROVIDER_IDS = ["codex", "claude", "grok", "antigravity"] as const;
 export type Provider = typeof PROVIDER_IDS[number];
 
 interface ProviderInfo {
@@ -10,8 +11,8 @@ interface ProviderInfo {
 }
 
 export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
-  claude: { label: "Claude", command: "claude" },
   codex: { label: "Codex", command: "codex" },
+  claude: { label: "Claude", command: "claude" },
   grok: { label: "Grok", command: "grok" },
   antigravity: { label: "Antigravity", command: "agy" },
 };

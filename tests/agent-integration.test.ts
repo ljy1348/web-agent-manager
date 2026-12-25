@@ -129,7 +129,7 @@ describe("예전 위치의 연동 성공 기록 (#148)", () => {
     fixture.database.prepare("INSERT INTO agent_integration_status(provider, cli_path, version, verified_at) VALUES ('claude', '/usr/local/bin/claude', NULL, CURRENT_TIMESTAMP), ('codex', '/usr/local/bin/codex', NULL, CURRENT_TIMESTAMP)").run();
     const manager = new AgentIntegrationManager(fixture.config, fixture.database, fakeRuntime(new Set(["claude", "codex"]), fixture.installedMcp, fixture.calls), processHome);
     const { integrations } = await manager.status();
-    expect(integrations.filter((item) => ["claude", "codex"].includes(item.provider)).map((item) => [item.provider, item.ready])).toEqual([["claude", false], ["codex", false]]);
+    expect(integrations.filter((item) => ["claude", "codex"].includes(item.provider)).map((item) => [item.provider, item.ready])).toEqual([["codex", false], ["claude", false]]);
     expect(fixture.calls.length).toBeGreaterThan(0);
     expect(fixture.database.prepare("SELECT COUNT(*) AS n FROM agent_integration_status").get()).toEqual({ n: 0 });
 
@@ -166,8 +166,8 @@ describe("에이전트 전역 연동 관리", () => {
     const manager = new AgentIntegrationManager(fixture.config, fixture.database, runtime, fixture.config.homeDir);
 
     expect((await manager.status()).integrations).toEqual([
-      expect.objectContaining({ provider: "claude", cliInstalled: false, ready: false }),
       expect.objectContaining({ provider: "codex", cliInstalled: true, ready: false }),
+      expect.objectContaining({ provider: "claude", cliInstalled: false, ready: false }),
       expect.objectContaining({ provider: "grok", cliInstalled: false, ready: false }),
       expect.objectContaining({ provider: "antigravity", cliInstalled: false, ready: false }),
     ]);
@@ -296,7 +296,7 @@ describe("에이전트 전역 연동 관리", () => {
       fakeRuntime(new Set(["claude"]), fixture.installedMcp, fixture.calls), fixture.config.homeDir,
     );
 
-    expect((await manager.status()).integrations[0]).toMatchObject({ provider: "claude", cliInstalled: true, ready: false });
+    expect((await manager.status()).integrations[1]).toMatchObject({ provider: "claude", cliInstalled: true, ready: false });
     expect(fixture.calls).toHaveLength(1);
     await manager.status();
     await manager.status();
@@ -319,7 +319,7 @@ describe("에이전트 전역 연동 관리", () => {
       fixture.database,
       fakeRuntime(installedProviders, fixture.installedMcp, fixture.calls), fixture.config.homeDir,
     );
-    expect((await restarted.status()).integrations[1]).toMatchObject({ provider: "codex", ready: true });
+    expect((await restarted.status()).integrations[0]).toMatchObject({ provider: "codex", ready: true });
     expect(fixture.calls).toHaveLength(0);
   });
 

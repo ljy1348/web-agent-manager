@@ -80,6 +80,7 @@ function createSetup() {
       supportsCliSendNow,
       sendCliQueueNowWhenListed,
       cliQueue,
+      promptSuggestion: () => null,
       withCliQueueHidden,
       deliveryContext: () => ({ adapter: "tui", evidenceType: "tui_submission_confirmation", supportsQueue: true }),
     } as unknown as SessionManager,

@@ -31,6 +31,7 @@ describe("공급자 공통 정의(#229)", () => {
   });
 
   it("공급자마다 이름과 명령이 있고, 기능에서 빠진 공급자에는 사유가 있다", () => {
+    expect(PROVIDER_IDS).toEqual(["codex", "claude", "grok", "antigravity"]);
     for (const id of PROVIDER_IDS) {
       expect(PROVIDER_INFO[id].label).toBeTruthy();
       expect(PROVIDER_INFO[id].command).toBeTruthy();
@@ -39,12 +40,12 @@ describe("공급자 공통 정의(#229)", () => {
       expect(isProvider(provider), feature).toBe(true);
       expect(reason.length, `${feature}.${provider}`).toBeGreaterThan(10);
     }
-    expect(providersWith("extraAccounts")).toEqual(["claude", "codex", "grok"]);
+    expect(providersWith("extraAccounts")).toEqual(["codex", "claude", "grok"]);
     expect(isProvider("github")).toBe(false);
   });
 
   it("어댑터가 기능을 빠뜨리면 공통 파일에 사유가 있어야 한다", () => {
-    const adapters: ProviderAdapter[] = [new ClaudeAdapter("", {}), new CodexAdapter([], {}), new GrokAdapter(), new AntigravityAdapter()];
+    const adapters: ProviderAdapter[] = [new CodexAdapter([], {}), new ClaudeAdapter("", {}), new GrokAdapter(), new AntigravityAdapter()];
     expect(adapters.map((adapter) => adapter.id)).toEqual([...PROVIDER_IDS]);
     const having = (check: (adapter: ProviderAdapter) => unknown) => adapters.filter(check).map((adapter) => adapter.id);
     expect(having((adapter) => adapter.supportsFork)).toEqual(providersWith("fork"));
