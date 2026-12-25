@@ -21,7 +21,7 @@ export function joinDraft({ body, attachments }: DraftParts): string {
   return [...(body ? [body] : []), ...attachments.map((path) => `[첨부: ${path}]`)].join("\n");
 }
 
-// 저장할 때 붙은 `시각_난수_`를 뺀 원래 파일 이름을 돌려준다(#259).
+// 저장할 때 붙은 `시각_난수_`를 뺀 원래 파일 이름을 돌려준다(#103).
 export function attachmentName(path: string): string {
   return (path.replaceAll("\\", "/").split("/").pop() ?? path).replace(/^\d{13}_[0-9a-f]{8}_(?=.)/, "");
 }

@@ -66,7 +66,7 @@ function detectMention(value: string, caret: number): { type: "file" | "chat"; s
 }
 
 // 모델 옵션 중 이 채팅이 실제로 쓰는 항목을 고른다. 항목의 current는 새 채팅에 쓰는 전역 기본값일 뿐이라, 채팅 모델을 모를 때만 따른다.
-// 채팅 모델이 목록에 없으면 null이다. 엉뚱한 모델이 "(현재)"로 골라져 그대로 적용되지 않게 한다(#294, #237).
+// 채팅 모델이 목록에 없으면 null이다. 엉뚱한 모델이 "(현재)"로 골라져 그대로 적용되지 않게 한다(#122, #237).
 function preferredModelOption(options: Json, selectedChat: Json): Json | null {
   const models: Json[] = options.models ?? [];
   const raw = String(selectedChat?.model ?? "").trim();

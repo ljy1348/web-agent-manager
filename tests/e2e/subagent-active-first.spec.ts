@@ -39,7 +39,7 @@ for (const [name, viewport] of [["desktop", { width: 1423, height: 726 }], ["mob
     await expect(manager.locator(".subagent-item").nth(2)).toContainText("지금 도는 조사");
     await expect(manager.locator(".subagent-item").first()).toBeInViewport();
     expect(await manager.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await page.screenshot({ path: `artifacts/ui-405-active-first-${name}.png` });
+    await page.screenshot({ path: `artifacts/ui-223-active-first-${name}.png` });
     // 종류를 고르면 그 종류의 진행 중 항목만 위에 남는다.
     await manager.getByRole("tab", { name: /자동·스웜/ }).click();
     await expect(manager.locator(".subagent-item").first()).toContainText("지금 도는 조사");

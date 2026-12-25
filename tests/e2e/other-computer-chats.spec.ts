@@ -105,7 +105,7 @@ test("화면 한 곳에서 오류가 나도 메뉴가 남고 다시 열 수 있�
   await page.goto("/?tab=overview");
   await expect(page.getByText("이 화면을 표시하지 못했습니다")).toBeVisible();
   await expect(page.locator("header")).toBeVisible();
-  await page.screenshot({ path: "artifacts/421-screen-error-mobile.png" });
+  await page.screenshot({ path: "artifacts/239-screen-error-mobile.png" });
   broken = false;
   await page.getByRole("button", { name: "새로고침" }).click();
   await expect(page.locator("header")).toBeVisible();
