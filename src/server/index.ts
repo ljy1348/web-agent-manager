@@ -83,6 +83,7 @@ import { FcmNotifier } from "./services/fcm";
 import { PushEventJournal } from "./services/push-event-journal";
 import { FederationPushPoller } from "./services/federation-push-poller";
 import { KeepaliveOwner } from "./services/keepalive-owner";
+import { ClaudeKeychain } from "./services/claude-keychain";
 import { createMobileRouter } from "./routes/mobile-routes";
 import { MobileDeviceTrustService } from "./services/mobile-device-trust";
 import { createMobileTrustBootstrapRouter, createMobileTrustRouter } from "./routes/mobile-trust-routes";
@@ -262,6 +263,7 @@ async function main(): Promise<void> {
   // codex·claude 모두 로그인 화면에 계속 걸리는 문제가 있어(실사용 보고), 인증된 계정만 조회한다.
   let cliAuth: CliAuthManager;
   const usage = new UsageMonitor(database, adapters, realtime, accounts, usageResetNotifier, (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId), notifications);
+  usage.setClaudeKeychain(new ClaudeKeychain(database));
   const keepaliveOwner = new KeepaliveOwner(federation, () => usage.list());
   usage.setKeepaliveCoverage((row) => keepaliveOwner.covers(row));
   const metrics = new SystemMetricsService(realtime, database);

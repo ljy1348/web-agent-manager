@@ -100,6 +100,8 @@ export interface UsageRecord {
   account_label?: string | null;
   // 다른 컴퓨터의 사용량과 같은 계정인지 비교할 해시. 알 수 없으면 null이다(#121).
   account_key?: string | null;
+  // macOS에서 Claude 로그인 정보를 키체인에서 읽는지. macOS가 아니거나 Claude가 아니면 없다(#207).
+  claude_keychain?: "off" | "on" | "blocked" | null;
   monitor_status: "starting" | "ready" | "refreshing" | "error" | "stopped";
   data_status: "fresh" | "stale" | "unavailable";
   error_code:

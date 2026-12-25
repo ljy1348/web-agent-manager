@@ -109,6 +109,24 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     expect(consume).not.toHaveBeenCalled();
   });
 
+  it("같은 계정을 메인 컴퓨터가 맡고 있으면 쓰지 않고, 메인이 꺼지면 다음 조회 때 대신 쓴다(#207)", async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-10-05T00:00:00.000Z"));
+    const { monitor, state, details, consume, notifications } = buildMonitor({ availableCount: 1, expiresAt: "2026-10-05T00:20:00.000Z" });
+    let covered = true;
+    monitor.setKeepaliveCoverage(() => covered);
+
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(consume).not.toHaveBeenCalled();
+    expect(notifications.notify).not.toHaveBeenCalled();
+
+    covered = false;
+    (monitor as any).scheduleResetCreditAutoRedeem(state, details);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(consume).toHaveBeenCalledTimes(1);
+  });
+
   it("Claude 초기화권도 만료 30분 전에 자동으로 사용하고 알린다", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-12-19T00:00:00.000Z"));

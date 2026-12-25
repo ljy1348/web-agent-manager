@@ -123,6 +123,20 @@ describe("초기화권 사용 API 안전장치", () => {
     await expect(response.json()).resolves.toEqual({ error: "유효한 Codex 계정을 지정해주세요." });
   });
 
+  it("키체인 읽기는 관리자만 켜고 끌 수 있다(#207)", async () => {
+    const calls: boolean[] = [];
+    const usage = { list: () => [], setClaudeKeychainEnabled: (enabled: boolean) => { calls.push(enabled); } } as unknown as UsageMonitor;
+    const put = async (port: number, body: object) => (await fetch(`http://127.0.0.1:${port}/usage/claude/keychain`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })).status;
+
+    expect(await put(await listen(buildApp("user", undefined, undefined, true, usage)), { enabled: true })).toBe(403);
+    await closeServer?.();
+    const port = await listen(buildApp("admin", undefined, undefined, true, usage));
+    expect(await put(port, { enabled: "yes" })).toBe(400);
+    expect(calls).toEqual([]);
+    expect(await put(port, { enabled: true })).toBe(200);
+    expect(calls).toEqual([true]);
+  });
+
   it("관리자는 Claude 초기화권 사용 결과를 받는다", async () => {
     const calls: string[] = [];
     const usage = {

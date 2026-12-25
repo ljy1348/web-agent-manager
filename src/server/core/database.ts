@@ -911,6 +911,13 @@ CREATE TABLE IF NOT EXISTS usage_monitor_settings (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- macOS에서 Claude 로그인 정보를 키체인에서 읽어도 되는지(#207). 행이 없으면 읽지 않는다.
+CREATE TABLE IF NOT EXISTS claude_keychain_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL DEFAULT 0 CHECK (enabled IN (0, 1)),
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 관리자가 "사용 안 함"으로 끈 공급자(#194). 행이 없으면 사용 중으로 본다. 공급자 추가 때마다
 -- CHECK 제약 마이그레이션이 필요하지 않도록 공급자 이름 검증은 코드(어댑터 목록)에서 한다.
 CREATE TABLE IF NOT EXISTS provider_preferences (

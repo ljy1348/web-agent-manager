@@ -5,7 +5,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
-import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
+import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type CredentialsReader, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
 import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, CodexResetCreditConsumeResult, CodexResetCredits } from "./codex-rate-limits";
 import { resolveExecutableCommand } from "../core/windows-command";
@@ -289,10 +289,22 @@ export function parseClaudeOAuthUsage(payload: ClaudeUsagePayload): Partial<Usag
   };
 }
 
-async function readClaudeOAuthCredentials(environment: Record<string, string>): Promise<{ token: string; organizationUuid: string | null }> {
-  const configDir = environment.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const raw = await fs.readFile(path.join(configDir, ".credentials.json"), "utf8");
-  const parsed = JSON.parse(raw) as ClaudeCredentialFile;
+// Claude 로그인 정보를 파일에서 읽고, 파일이 없을 때만 허용된 키체인에서 읽는다(#207).
+async function readClaudeOAuthCredentials(environment: Record<string, string>, readCredentials?: CredentialsReader): Promise<{ token: string; organizationUuid: string | null }> {
+  const customDir = environment.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null;
+  const configDir = customDir ?? path.join(os.homedir(), ".claude");
+  const raw = await fs.readFile(path.join(configDir, ".credentials.json"), "utf8").catch(async (error: NodeJS.ErrnoException) => {
+    const stored = error.code === "ENOENT" ? await readCredentials?.(customDir) : null;
+    if (!stored) throw error;
+    return stored;
+  });
+  let parsed: ClaudeCredentialFile;
+  try {
+    parsed = JSON.parse(raw) as ClaudeCredentialFile;
+  } catch {
+    // JSON 오류 문구에는 원문 일부가 들어가 토큰이 로그에 남을 수 있어 바꿔서 알린다.
+    throw new Error("Claude login information is not valid JSON");
+  }
   const token = parsed.claudeAiOauth?.accessToken;
   if (typeof token !== "string" || !token.trim()) throw new Error("Claude OAuth access token is unavailable");
   let organizationUuid = typeof parsed.claudeAiOauth?.organizationUuid === "string" && parsed.claudeAiOauth.organizationUuid.trim()
@@ -311,8 +323,8 @@ async function readClaudeOAuthCredentials(environment: Record<string, string>): 
   return { token, organizationUuid };
 }
 
-async function readClaudeAccessToken(environment: Record<string, string>): Promise<string> {
-  return (await readClaudeOAuthCredentials(environment)).token;
+async function readClaudeAccessToken(environment: Record<string, string>, readCredentials?: CredentialsReader): Promise<string> {
+  return (await readClaudeOAuthCredentials(environment, readCredentials)).token;
 }
 
 function claudeOAuthHeaders(token: string, jsonBody = false): Record<string, string> {
@@ -326,7 +338,7 @@ function claudeOAuthHeaders(token: string, jsonBody = false): Record<string, str
 
 // Claude 사용량을 직접 조회한다. 초기화권은 요청받았을 때만 함께 확인한다.
 export async function collectClaudeUsage(context: UsageCollectorContext): Promise<UsageCollection> {
-  const token = await readClaudeAccessToken(context.environment);
+  const token = await readClaudeAccessToken(context.environment, context.readCredentials);
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
   const response = await fetch(context.includeResetCredits ? CLAUDE_USAGE_WITH_CREDITS_URL : CLAUDE_USAGE_URL, {
@@ -355,8 +367,9 @@ export async function consumeClaudeResetCredit(
   environment: Record<string, string>,
   fetcher?: ClaudeResetCreditFetcher,
   options: CodexResetCreditConsumeOptions = {},
+  readCredentials?: CredentialsReader,
 ): Promise<CodexResetCreditConsumeResult> {
-  const { token, organizationUuid } = await readClaudeOAuthCredentials(environment);
+  const { token, organizationUuid } = await readClaudeOAuthCredentials(environment, readCredentials);
   const request: ClaudeResetCreditFetcher = fetcher ?? ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
   const readUsage = async (): Promise<ClaudeUsagePayload | null> => {
     try {

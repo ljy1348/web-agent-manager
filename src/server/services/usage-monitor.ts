@@ -21,6 +21,7 @@ import type { UsageResetNotifier } from "./usage-reset-notifier";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 import { consumeCodexResetCredit, readCodexResetCredits, type CodexResetCredits, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
 import { consumeClaudeResetCredit } from "../providers/claude-usage-collector";
+import type { ClaudeKeychain } from "./claude-keychain";
 import { killProcessTree, resolveExecutableCommand, resolvePtyCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import { resolveTerminalExecutable } from "./direct-terminal";
@@ -792,6 +793,7 @@ export function claudeUsageBackoffMs(fallbackStreak: number): number {
 // 공급자별 구조화 API/RPC를 1분마다 조회하고 실패한 주기에만 경량 PTY로 폴백한다.
 export class UsageMonitor {
   private keepaliveCoverage?: (row: UsageAccountRow) => boolean;
+  private claudeKeychain?: ClaudeKeychain;
   // 계정마다 독립 사용량 상태가 있으므로 "공급자:계정ID"를 키로 쓴다.
   private readonly monitors = new Map<string, MonitorState>();
   private readonly adapters: ProviderAdapter[];
@@ -801,6 +803,8 @@ export class UsageMonitor {
   private consumeResetCredit = consumeCodexResetCredit;
   private consumeClaudeResetCredit = consumeClaudeResetCredit;
   private stopping = false;
+  // 로그인 파일이 없을 때 수집기가 부른다. 허용되지 않았으면 null이다.
+  private readonly readClaudeCredentials = async (configDir: string | null): Promise<string | null> => await this.claudeKeychain?.read(configDir) ?? null;
 
   constructor(
     private readonly database: AppDatabase,
@@ -895,7 +899,20 @@ export class UsageMonitor {
       LEFT JOIN usage_keepalive_prompts USING(provider, account_id)
       ORDER BY usage_status.provider, usage_status.account_id
     `).all() as UsageRecord[];
-    return rows.filter((row) => !disabled.has(row.provider));
+    const keychain = this.claudeKeychain?.state() ?? null;
+    return rows.filter((row) => !disabled.has(row.provider)).map((row) => (keychain && row.provider === "claude" ? { ...row, claude_keychain: keychain } : row));
+  }
+
+  // macOS 키체인에서 Claude 로그인 정보를 읽는 기능을 연결한다(#207).
+  setClaudeKeychain(keychain: ClaudeKeychain): void { this.claudeKeychain = keychain; }
+
+  // 키체인 읽기를 켜거나 끄고, 켰으면 1시간 간격을 기다리지 않고 초기화권까지 바로 확인한다.
+  setClaudeKeychainEnabled(enabled: boolean): void {
+    if (!this.claudeKeychain) throw new Error("키체인 읽기를 사용할 수 없습니다.");
+    this.claudeKeychain.setEnabled(enabled);
+    if (!enabled) return;
+    for (const monitor of this.monitors.values()) if (monitor.adapter.id === "claude") monitor.resetCreditsCheckedAt = undefined;
+    this.refresh("claude");
   }
 
   // 가장 최근 사용량 조회 때 파서에 실제로 넘어간 원본 화면 텍스트를 반환한다(터미널 스냅샷 보기용).
@@ -957,7 +974,7 @@ export class UsageMonitor {
     try {
       const environment = this.accounts.environment(monitor.account);
       const result = provider === "claude"
-        ? await this.consumeClaudeResetCredit(environment, undefined, options)
+        ? await this.consumeClaudeResetCredit(environment, undefined, options, this.readClaudeCredentials)
         : await this.consumeResetCredit(environment, undefined, options);
       if (result.outcome === "nothingToReset") throw new Error("현재 사용량은 초기화가 필요하지 않습니다.");
       if (result.outcome === "noCredit") throw new Error(`사용 가능한 ${label} 초기화권이 없습니다.`);
@@ -1013,6 +1030,8 @@ export class UsageMonitor {
     if (this.stopping) return;
     const provider = monitor.adapter.id;
     if (provider !== "codex" && provider !== "claude") return;
+    // 같은 계정을 메인이 맡고 있으면 메인만 쓴다. 메인이 꺼지면 다음 조회 때 다시 예약돼 이 컴퓨터가 쓴다(#207).
+    if (this.isKeepaliveCovered(monitor)) return;
     const label = provider === "claude" ? "Claude" : "Codex";
     const expiringBefore = new Date(Date.now() + RESET_CREDIT_AUTO_REDEEM_LEAD_MS + RESET_CREDIT_AUTO_REDEEM_SLACK_MS);
     const eventId = `${provider}-reset-credit-auto:${monitor.account.id}:${expiresAt}`;
@@ -1517,7 +1536,7 @@ export class UsageMonitor {
       const includeResetCredits = !monitor.resetCreditsCheckedAt || Date.now() - monitor.resetCreditsCheckedAt >= CLAUDE_RESET_CREDITS_INTERVAL_MS;
       // 거절돼도 다음 주기에 같은 조회를 되풀이하지 않도록 보내기 전에 기록한다.
       if (includeResetCredits) monitor.resetCreditsCheckedAt = Date.now();
-      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account), includeResetCredits }).then(
+      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account), includeResetCredits, readCredentials: this.readClaudeCredentials }).then(
         (collection) => this.finishUsageRecord(monitor, collection.record, collection.snapshot, "direct"),
         (error) => {
           if (error instanceof UsageThrottledError && this.holdThrottledUsage(monitor, error)) return;

@@ -244,6 +244,18 @@ export function createOperationsRouter(
       next(error);
     }
   });
+  // macOS 키체인에서 Claude 로그인 정보를 읽어도 되는지 관리자가 정한다(#207).
+  router.put("/usage/claude/keychain", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const enabled = request.body?.enabled;
+      if (typeof enabled !== "boolean") return void response.status(400).json({ error: "켜고 끄는 값이 필요합니다." });
+      usage.setClaudeKeychainEnabled(enabled);
+      writeAudit(database, request.authUser!.id, "usage.claude_keychain", "provider", "claude", { enabled });
+      response.json({ enabled });
+    } catch (error) {
+      next(error);
+    }
+  });
   // 가치가 있는 초기화권 소모는 관리자만 가능하며, 서비스가 실제 잔여량과 중복 요청을 다시 검증한다.
   router.post("/usage/:provider/reset-credit/redeem", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {

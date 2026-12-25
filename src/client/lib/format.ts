@@ -151,6 +151,17 @@ export function usageResetCredits(record: Json): Json | null {
   }
 }
 
+// 맥에서 Claude 로그인 정보를 읽지 못해 초기화권을 모르는 상태인지 본다. 직접 조회가 되는 계정은 제외한다(#207).
+export function needsClaudeKeychain(record: Json): boolean {
+  if (record.claude_keychain !== "off" && record.claude_keychain !== "blocked") return false;
+  try {
+    const details = JSON.parse(record.details_json || "{}");
+    return details.source !== "oauth" && !details.rateLimitResetCredits;
+  } catch {
+    return true;
+  }
+}
+
 // 바이트 값을 사람이 읽을 수 있는 단위로 표시한다.
 export function bytes(value: number): string {
   if (!Number.isFinite(value)) return "-";

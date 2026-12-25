@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Ellipsis, RefreshCw } from "lucide-react";
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
-import { usageAccountLabel, bytes, formatUsageResetAt, usageResetCredits } from "../../lib/format";
+import { usageAccountLabel, bytes, formatUsageResetAt, needsClaudeKeychain, usageResetCredits } from "../../lib/format";
 import { compactTokenCount } from "../../lib/token-usage";
 import { ConnectedUsageCards } from "./ConnectedUsageCards";
 import { UsageRow } from "./UsageRow";
@@ -160,6 +160,16 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
   </div>;
 }
 
+// 맥에서 Claude 초기화권을 읽지 못할 때 이유와 허용 버튼을 보여준다(#207).
+function KeychainNotice({ record, canAllow, onAllow }: { record: Json; canAllow: boolean; onAllow(): void }): React.ReactElement | null {
+  if (!needsClaudeKeychain(record)) return null;
+  return <div className="usage-reset-credits">
+    <strong>초기화권</strong>
+    <span>{record.claude_keychain === "blocked" ? "맥이 키체인 접근을 막았습니다" : "키체인 읽기를 허용하면 볼 수 있습니다"}</span>
+    {canAllow && <button type="button" className="usage-reset-redeem" onClick={onAllow}>{record.claude_keychain === "blocked" ? "다시 시도" : "허용"}</button>}
+  </div>;
+}
+
 // 기다리는 요청·진행 중 작업·사용 한도·서버 상태를 한 화면에 모은다.
 export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
@@ -187,6 +197,17 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
   }
   const [redeemingResetCreditKey, setRedeemingResetCreditKey] = useState<string | null>(null);
   const [updatingProvider, setUpdatingProvider] = useState<string | null>(null);
+  // 맥 키체인 읽기를 켜거나 끈다. 켤 때는 무엇을 읽는지 먼저 알린다(#207).
+  async function setClaudeKeychain(enabled: boolean): Promise<void> {
+    if (enabled && !window.confirm("맥 키체인에 있는 Claude 로그인 정보를 WAM이 읽도록 허용할까요?\n\n사용량과 초기화권을 조회하고 초기화권을 쓸 때만 읽고, 저장하거나 다른 컴퓨터로 보내지 않습니다. 맥 화면에 허용 창이 뜰 수 있습니다.")) return;
+    try {
+      await api("/usage/claude/keychain", { method: "PUT", body: JSON.stringify({ enabled }) });
+      await refresh();
+    } catch (error: any) {
+      window.alert(error?.message || "키체인 설정을 바꾸지 못했습니다.");
+    }
+  }
+
   // 확인창 뒤 Codex·Claude 초기화권 하나를 사용하고 대시보드 데이터를 다시 읽는다.
   async function redeemResetCredit(record: Json): Promise<void> {
     const credits = usageResetCredits(record);
@@ -336,8 +357,10 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
           <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>지금 다시 조회</button>
           <button type="button" disabled={restartingUsageMonitor === item.provider} title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)." onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}</button>
           <button type="button" onClick={() => void loadSnapshot(item.provider)}>조회 원본</button>
+          {user?.role === "admin" && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>키체인 읽기 끄기</button>}
         </ActionMenu>}>
         {(item.provider === "codex" || item.provider === "claude") && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === `${item.provider}:${item.account_id}`} onRedeem={() => void redeemResetCredit(item)} />}
+        <KeychainNotice record={item} canAllow={user?.role === "admin"} onAllow={() => void setClaudeKeychain(true)} />
         {item.keepalive_sent_at && <p className="usage-note">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
         {item.provider in snapshots && (snapshots[item.provider]
           ? <div className="usage-snapshot">
