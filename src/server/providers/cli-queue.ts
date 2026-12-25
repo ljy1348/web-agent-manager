@@ -85,7 +85,35 @@ export function readCodexCliQueue(screen: string): string[] {
 }
 
 // CLI가 지금 화면에서 안내하는 "바로 보내기" 키. 안내가 없으면 Esc가 쌓인 글을 입력창으로 되돌리기만 할 수 있어 null이다.
-export type CliSendNowKey = "claude_send_now" | "escape";
+export type CliSendNowKey = "claude_send_now" | "agy_send_now" | "escape";
+
+const AGY_QUEUE_HINT = /\s*\(alt\+m to send immediately\)\s*$/;
+// 대기 중인 글이 있으면 agy의 맨 아랫줄이 이 안내로 바뀐다(실측).
+export const AGY_QUEUE_FOOTER = /^\s*Press \S+ to edit queued messages\b/;
+// 바로 보내기를 누른 뒤 agy가 글을 넘기는 동안 보이는 줄. 이때는 이미 보낸 것이다.
+export const AGY_QUEUE_SENDING = /^\s*⎿\s+(?:Sending to agent|Sends once the cancel finishes)/m;
+
+// agy는 대기열을 기록에 남기지 않아 입력창 바로 위의 "▸ 글" 줄에서 읽는다(#226). 여러 줄 글은 첫 줄만 보인다.
+export function readAgyCliQueue(screen: string): string[] {
+  const lines = screen.split("\n").filter((line) => line.trim());
+  if (!AGY_QUEUE_FOOTER.test(lines.at(-1) ?? "")) return [];
+  const rules = lines.flatMap((line, index) => /^\s*─{8,}\s*$/.test(line) ? [index] : []);
+  const top = rules.at(-2);
+  if (top === undefined) return [];
+  const items: string[] = [];
+  for (let index = top - 1; index >= 0; index -= 1) {
+    if (/^\s*⎿\s+Send/.test(lines[index]) || /^\s*[↑↓] \d+ more lines/.test(lines[index])) continue;
+    const text = /^\s*▸\s+(.*\S)\s*$/.exec(lines[index])?.[1];
+    // 생각 요약 줄도 같은 기호를 쓴다.
+    if (!text || /^Thought for \d/.test(text)) break;
+    items.unshift(text.replace(AGY_QUEUE_HINT, ""));
+  }
+  return items;
+}
+
+export function agySendNowKey(screen: string): CliSendNowKey | null {
+  return /\(alt\+m to send immediately\)/.test(screen) && !AGY_QUEUE_SENDING.test(screen) ? "agy_send_now" : null;
+}
 
 export function claudeSendNowKey(screen: string): CliSendNowKey | null {
   return /Queued\s+·\s+ctrl\+x ctrl\+s to send now/.test(screen) ? "claude_send_now" : null;

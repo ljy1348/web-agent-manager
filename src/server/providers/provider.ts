@@ -161,6 +161,8 @@ export interface ApprovalHintOption {
   index: string;
   label: string;
   description?: string;
+  // 복수 선택 질문에서 터미널에 이미 체크된 항목.
+  checked?: boolean;
 }
 
 export interface ApprovalHint {
@@ -171,6 +173,8 @@ export interface ApprovalHint {
   // 터미널 번호 선택형 질문(예: Antigravity ask_question)의 질문 제목과 선택지 목록.
   question?: string;
   options?: ApprovalHintOption[];
+  // 여러 개를 고를 수 있는 질문. 번호 키는 체크만 하고 Enter가 제출한다(agy 실측).
+  multiSelect?: boolean;
   // 터미널 플랜 사이드바 검토 화면(Claude 2.1.353 auto mode 등)에서 추출한 계획 본문 및 포커스 상태.
   plan?: string;
   planSidebarFocused?: boolean;

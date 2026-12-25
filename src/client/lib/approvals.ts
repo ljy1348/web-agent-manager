@@ -112,6 +112,7 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
           questions: [{
             question: typeof payload.question === "string" && payload.question.trim() ? payload.question.trim() : "선택지를 골라주세요",
             options,
+            multiSelect: payload.multiSelect === true,
             isOther: options.some((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label)),
           }],
         };

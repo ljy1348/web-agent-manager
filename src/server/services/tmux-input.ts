@@ -61,6 +61,13 @@ export function sendTmuxClaudeSendNow(tmuxName: string): void {
   assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
 }
 
+// agy의 "대기 중인 글 바로 보내기" 단축키(Alt+M)를 보낸다. 쌓인 글을 모두 한 메시지로 합쳐 보낸다(#226).
+export function sendTmuxAgySendNow(tmuxName: string): void {
+  if (writeDirectTerminal(tmuxName, "\x1bm")) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "M-m"], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
+}
+
 // tmux pane에 실제 Backspace 키 이벤트를 count번 보낸다.
 export function sendTmuxBackspace(tmuxName: string, count: number): void {
   if (count <= 0) return;

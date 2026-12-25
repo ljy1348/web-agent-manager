@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import { AGY_QUEUE_FOOTER, agySendNowKey, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
@@ -33,6 +34,8 @@ const RULE_LINE_PATTERN = /^\s*─{8,}\s*$/;
 const SPINNER_LINE_PATTERN = /^\s*[⠀-⣿]\s+\S/;
 // 메뉴·승인·자동완성 화면의 조작 안내. 이 안내가 있으면 맨 아래 "esc to cancel"은 작업 중이 아니라 메뉴 닫기다(실측).
 const MENU_HINT_PATTERN = /↑\/↓ Navigate|tab Complete|enter Select|enter Confirm|esc Go Back/;
+// agy의 질문 제목("Question 2/3: …").
+const QUESTION_TITLE_PATTERN = /^\s*Question \d+\/\d+:/;
 // 승인 선택지 한 줄("> 1. Yes, run command" / "  4. No, cancel").
 const APPROVAL_OPTION_PATTERN = /^\s*(?:>\s*)?(\d+)\.\s+(.+?)\s*$/;
 
@@ -385,40 +388,46 @@ function quotaLimitPrompt(lines: string[]): { summary: string } | null {
   return null;
 }
 
-// agy 1.6.1의 ToolConfirmationModel.View와 choices에서 확인한 일회성 승인 쌍이다.
-// AskQuestionModel, 관리자 권한 상승, 대화 전체 허용, Auto 전환, 영구 저장은 포함하지 않는다.
+// agy 1.6.4 실행 파일의 ToolConfirmationModel(copyFor·choices·View)에서 뽑은 일회성 승인 쌍이다(#225).
+// 질문, 관리자 권한 상승, 권한 부여, 대화 전체 허용, Auto 전환, 영구 저장은 포함하지 않는다.
 const AGY_ONCE_CHOICES = new Map([
-  ["Run this command?", "Yes, run command"],
-  ["Accept this file edit?", "Yes, accept this change"],
-  ["Allow access to this file?", "Yes, allow access"],
-  ["Allow creation of this file?", "Yes, allow creation"],
-  ["Allow calling this tool?", "Yes, allow once"],
+  ["Run this command?", ["Yes, run command"]],
+  ["Accept this file edit?", ["Yes, accept this change"]],
+  ["Allow access to this file?", ["Yes, allow access"]],
+  ["Allow creation of this file?", ["Yes, allow creation"]],
+  ["Allow access to this URL?", ["Yes, allow access"]],
+  ["Allow calling this tool?", ["Yes, allow once", "Yes, allow tool call"]],
 ]);
 
 // 맨 아래 번호 메뉴를 읽는다. 긴 명령이 세션·영구 허용 항목에서 여러 줄로 접혀도 번호만 센다.
 // 작업 폴더 밖 파일을 묻는 화면은 안내줄이 "↑/↓ Navigate"나 "↑/↓ Navigate · f full diff"뿐이다(#219).
 // 질문이 여러 개면 마지막 화면만 "enter Submit All"로 끝난다(실측).
-// 이 짧은 안내줄은 다른 메뉴에도 쓰일 수 있어 Yes와 No 선택지가 모두 있을 때만 승인으로 본다.
-function approvalPrompt(lines: string[]): { footer: number; options: Array<{ index: string; label: string }>; once: string | null } | null {
+// 복수 선택은 "space Toggle · enter Submit"이다. 안내줄 문구는 상황마다 달라지므로, 아는 안내줄이 아니어도
+// Yes와 No 선택지가 모두 있거나 "Question N/M:" 제목이 있으면 답을 기다리는 화면으로 본다(#225).
+function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHintOption[]; multiSelect: boolean; once: string | null } | null {
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
-    const short = /^\s*↑\/↓ Navigate(?: · f full diff)?\s*$/.test(lines[footer]);
-    if (!short && (!/↑\/↓ Navigate/.test(lines[footer]) || !/tab Amend|enter (?:Select|Confirm|Submit)/.test(lines[footer]))) continue;
-    const options: Array<{ index: string; label: string }> = [];
+    if (!/↑\/↓ Navigate/.test(lines[footer])) continue;
+    const knownFooter = /tab Amend|enter (?:Select|Confirm)/.test(lines[footer]);
+    const options: ApprovalHintOption[] = [];
+    let multiSelect = false;
     for (let i = footer - 1; i >= Math.max(0, footer - 32); i--) {
       const match = lines[i].match(APPROVAL_OPTION_PATTERN);
       if (!match) continue;
-      options.unshift({ index: match[1], label: match[2] });
+      const box = match[2].match(/^\[([ x])\]\s+(.+)$/);
+      if (box) multiSelect = true;
+      options.unshift(box ? { index: match[1], label: box[2], checked: box[1] === "x" } : { index: match[1], label: match[2] });
       if (match[1] !== "1") continue;
       if (options.length < 2) return null;
-      if (short && !(options.some(({ label }) => /^Yes\b/.test(label)) && options.some(({ label }) => /^No\b/.test(label)))) return null;
+      const yesNo = options.some(({ label }) => /^Yes\b/.test(label)) && options.some(({ label }) => /^No\b/.test(label));
+      if (!knownFooter && !yesNo && !lines.slice(Math.max(0, i - 8), i).some((line) => QUESTION_TITLE_PATTERN.test(line))) return null;
       const title = lastLine(lines.slice(0, i)).trim();
-      const onceLabel = AGY_ONCE_CHOICES.get(title);
+      const onceLabels = AGY_ONCE_CHOICES.get(title) ?? [];
       const numbered = options.every((option, index) => Number(option.index) === index + 1);
       const once = numbered && options.some(({ label }) => /^No\b/.test(label))
-        ? options.find(({ label }) => label === onceLabel)?.index ?? null : null;
-      return { footer, options, once };
+        ? options.find(({ label }) => onceLabels.includes(label))?.index ?? null : null;
+      return { footer, options, multiSelect, once };
     }
-    return !short && options.length >= 2 ? { footer, options, once: null } : null;
+    return knownFooter && options.length >= 2 ? { footer, options, multiSelect, once: null } : null;
   }
   return null;
 }
@@ -579,8 +588,18 @@ export class AntigravityAdapter implements ProviderAdapter {
     if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return false;
     const tail = lines.slice(-4);
     if (tail.some((line) => MENU_HINT_PATTERN.test(line))) return false;
-    if (/^\s*esc to cancel\b/.test(lastLine(lines))) return true;
+    if (/^\s*esc to cancel\b/.test(lastLine(lines)) || AGY_QUEUE_FOOTER.test(lastLine(lines))) return true;
     return lines.slice(-10).some((line) => SPINNER_LINE_PATTERN.test(line));
+  }
+
+  // 작업 중에 받아 둔 글 목록을 화면에서 읽는다(#226).
+  readCliQueue({ screen }: { screen: string; historyFile: string | null }): string[] {
+    return readAgyCliQueue(screenLines(screen).join("\n"));
+  }
+
+  // agy가 Alt+M을 안내할 때만 바로 보내기를 쓴다(#226).
+  cliSendNowKey(screen: string): CliSendNowKey | null {
+    return agySendNowKey(screenLines(screen).join("\n"));
   }
 
   // 입력창(맨 아래 두 가로줄 사이)의 미전송 텍스트를 읽는다. 메뉴·승인처럼 입력창 구조가 아니면 null이다.
@@ -644,10 +663,12 @@ export class AntigravityAdapter implements ProviderAdapter {
       const question = headerSlice.map((line) => line.trim()).filter(Boolean).join("\n") || undefined;
       return {
         requestType: "tool_permission_prompt",
-        summary,
+        // 체크하거나 커서를 옮겨도 같은 질문으로 보도록 표시를 지운다.
+        summary: approval.multiSelect ? summary.replace(/^\s*(?:>\s*)?(\d+\.\s+)\[[ x]\]/gm, "  $1[ ]").replace(/^\s*>\s*(?=\d+\.\s)/gm, "  ") : summary,
         executionPermission,
         question,
         options: approval.options,
+        ...(approval.multiSelect ? { multiSelect: true } : {}),
       };
     }
     return { requestType: "tool_permission_prompt", summary, executionPermission };

@@ -18,7 +18,8 @@ import { writeAudit } from "../core/audit";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
-import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
+import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
+import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -1390,11 +1391,12 @@ export class SessionManager {
     const key = this.getAdapter(this.getChat(chatId).provider).cliSendNowKey?.(this.captureSnapshot(chatId));
     if (!key || !this.readCliQueue(chatId).items.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
     if (key === "escape") sendTmuxEscape(terminal.tmuxName);
+    else if (key === "agy_send_now") sendTmuxAgySendNow(terminal.tmuxName);
     else sendTmuxClaudeSendNow(terminal.tmuxName);
     writeAudit(this.database, user.id, "chat.cli_queue_send_now", "chat", chatId);
     for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
       await new Promise((resolve) => setTimeout(resolve, CLI_QUEUE_POLL_MS));
-      if (!this.readCliQueue(chatId).items.length) return;
+      if (!this.readCliQueue(chatId).items.length || (key === "agy_send_now" && AGY_QUEUE_SENDING.test(this.captureSnapshot(chatId)))) return;
     }
     throw new Error("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
   }
@@ -1753,7 +1755,7 @@ export class SessionManager {
     }
     let extraPayload: Record<string, unknown> | undefined;
     if (!hint.executionPermission && hint.options?.length) {
-      extraPayload = { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options };
+      extraPayload = { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options, ...(hint.multiSelect ? { multiSelect: true } : {}) };
     } else if (hint.requestType === "plan_sidebar_review") {
       const { plan, title } = this.planReviewOf(chat, hint);
       extraPayload = { plan, title };
@@ -1885,11 +1887,17 @@ export class SessionManager {
     // 터미널 번호 선택형 질문 카드(Antigravity ask_question 등)에서 고른 선택지 번호·직접 입력을 그대로 전달한다.
     if (terminal && answer && requestType === "tool_permission_prompt" && (decision === "accept" || decision === "acceptForSession")) {
       try {
-        const parsed = JSON.parse(answer) as { selectedIndex?: string; customText?: string };
+        const parsed = JSON.parse(answer) as { selectedIndex?: string; selectedIndexes?: unknown; customText?: string };
         const selectedIndex = typeof parsed.selectedIndex === "string" && /^\d+$/.test(parsed.selectedIndex.trim())
           ? parsed.selectedIndex.trim()
           : null;
         const customText = typeof parsed.customText === "string" ? parsed.customText.trim() : "";
+        const selectedIndexes = Array.isArray(parsed.selectedIndexes)
+          ? parsed.selectedIndexes.filter((index): index is string => typeof index === "string" && /^\d+$/.test(index)) : [];
+        if (selectedIndexes.length || (Array.isArray(parsed.selectedIndexes) && customText)) {
+          this.answerMultiSelect(chatId, terminal, requestType, selectedIndexes, customText);
+          return;
+        }
         if (selectedIndex) {
           // 터미널에서 이미 질문이 답해졌거나 닫힌 뒤 지연된 웹 응답이 일반 프롬프트로 오입력되지 않게 현재 화면을 재검증한다.
           const liveHint = adapter?.detectApproval(this.captureSnapshot(chatId));
@@ -1931,6 +1939,27 @@ export class SessionManager {
     const input = needsScreen ? resolveFromScreen() : adapter?.approvalInput(decision, requestType);
     if (!terminal || !input) return;
     this.sendApprovalInput(terminal, input);
+  }
+
+  // 복수 선택 질문에 답한다. 번호 키는 체크를 뒤집으므로 지금 화면과 다른 항목만 누르고, 마지막에 Enter로 제출한다(#225).
+  private answerMultiSelect(chatId: number, terminal: ManagedTerminal, requestType: string, selected: string[], customText: string): void {
+    const hint = this.adapters.get(this.getChat(chatId).provider)?.detectApproval(this.captureSnapshot(chatId));
+    // 이미 답했거나 다른 질문으로 넘어갔으면 아무 키도 보내지 않는다.
+    if (!hint?.multiSelect || hint.requestType !== requestType || !hint.options) return;
+    if (terminal.approvalFingerprint && approvalFingerprint(hint) !== terminal.approvalFingerprint) return;
+    const boxes = hint.options.filter((option) => option.checked !== undefined);
+    const writeIn = hint.options.find((option) => option.checked === undefined);
+    const steps: Array<() => void> = boxes.filter((option) => option.checked !== selected.includes(option.index))
+      .map((option) => () => this.sendApprovalInput(terminal, option.index));
+    if (customText && writeIn) {
+      steps.push(() => this.sendApprovalInput(terminal, writeIn.index), () => pastePromptToTmux(terminal.tmuxName, customText));
+    }
+    steps.push(() => sendTmuxEnter(terminal.tmuxName));
+    steps.forEach((step, index) => {
+      setTimeout(() => {
+        try { if (this.terminals.get(chatId) === terminal) step(); } catch { /* 세션이 이미 끝났으면 보낼 곳이 없다 */ }
+      }, index * 220).unref();
+    });
   }
 
   // 수동·자동 승인 모두 현재 화면에서 검증한 입력만 같은 경로로 보낸다.

@@ -152,8 +152,16 @@ export function reconcileOptimisticMessages(
     .filter((item) => item.role === "user" && !knownIds.has(item.id))
     .map((item) => normalizePromptForMatch(item.content));
 
+  // CLI가 대기열에 쌓인 글을 한 메시지로 합쳐 기록하면 보낸 글마다 같은 기록이 없다. 줄 단위로 들어 있는지 본다(#226).
+  const lines = (value: unknown): string => `\n${String(value ?? "").trim().split(/\r?\n/).map((line) => line.trim()).join("\n")}\n`;
+  const newlyRecorded = incoming.filter((item) => item.role === "user" && !knownIds.has(item.id));
+  const wasMerged = (item: Record<string, any>): boolean => item.queuedWhileBusy === true && newlyRecorded.some((record) =>
+    normalizePromptForMatch(record.content) !== normalizePromptForMatch(item.content)
+    && Date.parse(String(record.createdAt ?? "")) >= Date.parse(String(item.createdAt ?? "")) - DISPATCH_RECORDED_SKEW_MS
+    && lines(record.content).includes(lines(item.content)));
+
   const pendingOptimistic = current.filter((item) => {
-    if (!item.optimistic) return false;
+    if (!item.optimistic || wasMerged(item)) return false;
     const normalized = normalizePromptForMatch(item.content);
     if (typeof item.requiredRecordedCount === "number" && Number.isFinite(item.requiredRecordedCount)) {
       return (recordedCountByText.get(normalized) ?? 0) < item.requiredRecordedCount;

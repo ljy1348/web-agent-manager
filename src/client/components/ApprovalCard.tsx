@@ -102,6 +102,18 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         const chosenIndex = (selections[0] ?? [])[0];
         const otherOpt = q.options.find((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label));
         const typed = customText.trim();
+        if (q.multiSelect) {
+          const selectedIndexes = (selections[0] ?? []).filter((index) => index !== otherOpt?.index);
+          if (!selectedIndexes.length && !typed) {
+            setSubmitting(false);
+            setError("선택지를 고르거나 직접 입력해 주세요.");
+            return;
+          }
+          void decide(item.id, "accept", JSON.stringify({ selectedIndexes, ...(typed ? { customText: typed } : {}) }))
+            .catch((caught: any) => setError(caught?.message || "선택을 전달하지 못했습니다."))
+            .finally(() => setSubmitting(false));
+          return;
+        }
         const selectedIndex = chosenIndex || (typed && otherOpt?.index ? otherOpt.index : undefined);
         if (!selectedIndex) {
           setSubmitting(false);
