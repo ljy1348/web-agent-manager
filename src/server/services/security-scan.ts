@@ -10,7 +10,7 @@ import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseFindings, parseJu
 import type { SessionManager } from "./session-manager";
 import { changeBase, exportSnapshot, headCommit } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
-import { placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
+import { OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
 const log = createLogger("security-scan");
 const LOCAL_NAME = "이 컴퓨터";
@@ -79,6 +79,7 @@ export class SecurityScanService {
     const place = String(input.place ?? "");
     const computer = place ? (await this.dependencies.computers()).find((item) => item.id === place) : { name: LOCAL_NAME };
     if (!computer) throw fail("검사할 컴퓨터를 골라주세요.", 400);
+    if (place && await this.dependencies.docker(place).catch(() => undefined) === null) throw fail(OUTDATED_COMPUTER, 400);
     const finder: unknown = input.finder || chat.provider; this.dependencies.validateProvider(finder);
     const judge: unknown = input.judge || this.dependencies.defaultJudge(finder); this.dependencies.validateProvider(judge);
     let base: string | null = null;

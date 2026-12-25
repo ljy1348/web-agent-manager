@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#213).
-const OPTIONS = { depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }] };
+const OPTIONS = { depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
 const finding = (id: number, values: Record<string, unknown>): Record<string, unknown> => ({ id, line: 42, summary: "주문을 조회할 때 로그인한 사람의 주문인지 확인하지 않습니다.", scenario: "로그인한 사용자가 주소의 번호만 바꿔 다른 사람의 주문과 주소를 볼 수 있습니다.", fix: "조회 조건에 주문한 사람을 넣으세요.", reply: "", disputes: 0, evidence: "두 계정을 만들어 다른 계정의 주문 번호로 요청했고 200과 주소가 돌아왔습니다.", status: "confirmed", retest: null, retestNote: "", ...values });
 const FINDINGS = [
   finding(2, { title: "상품 검색에서 SQL 주입", severity: "critical", file: "src/main/java/com/example/product/ProductRepository.java", line: 88 }),
@@ -52,6 +52,8 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await expect(dialog.getByText("최대 3개 분야로 나눠")).toBeVisible();
     await dialog.getByLabel("검사할 컴퓨터").selectOption({ label: "거실 맥미니 · 도커 사용 가능" });
     await page.screenshot({ path: `artifacts/213-security-form-${viewport.name}.png` });
+    // 코드를 받을 수 없는 옛 버전은 이유와 함께 고를 수 없게 한다(#241).
+    await expect(dialog.getByRole("option", { name: "옛 버전 맥 (앱 업데이트 필요)" })).toHaveAttribute("disabled", "");
     expect(await fits(dialog)).toBe(true);
     state.fail = "Git 저장소가 아니어서 검사할 수 없습니다.";
     await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog.getByRole("alert")).toHaveText(state.fail);

@@ -373,7 +373,7 @@ describe("연결된 컴퓨터에서 과제 확인 (#211)", () => {
     const { link, assignments, run } = await world(); link.supported = false;
     await assignments.start(7, { task: "주문 API", aiPolicy: "allowed", minutes: 120, places: ["node-1"], judgeProvider: "codex" }, user);
     await run(() => assignments.latest(7)!.status !== "running");
-    expect(assignments.latest(7)).toMatchObject({ status: "done", checks: [{ state: "skipped", report: expect.stringContaining("업데이트가 필요합니다") }, { place: "", verdict: "met" }] });
+    expect(assignments.latest(7)).toMatchObject({ status: "done", checks: [{ state: "skipped", report: expect.stringContaining("먼저 업데이트해주세요") }, { place: "", verdict: "met" }] });
   });
 
   it("로그인만 한 사용자는 코드를 보내 새 폴더를 만들 수 없다", async () => {

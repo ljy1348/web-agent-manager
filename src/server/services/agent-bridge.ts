@@ -26,7 +26,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { placeOptions, type VerificationRequest } from "./verification-tasks";
+import { OUTDATED_COMPUTER, placeOptions, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
@@ -472,6 +472,7 @@ export class AgentBridge {
   async dockerAt(place: string): Promise<DockerState | null> {
     if (!place) return localDockerState();
     const reply = await this.dependencies.federation?.request(place, "/agent-delegations/docker", "GET", undefined, 8_000);
+    if (reply && reply.status >= 500) throw new Error("그 컴퓨터가 응답하지 않습니다.");
     if (reply?.status !== 200) return null;
     try { return (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { state?: DockerState }).state ?? null; } catch { return null; }
   }
@@ -486,7 +487,9 @@ export class AgentBridge {
       const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS);
       let received: { folder?: string; error?: string } = {};
       try { received = JSON.parse(Buffer.from(reply.body).toString("utf8")) as typeof received; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
-      if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? "그 컴퓨터의 WAM 업데이트가 필요합니다.");
+      // 옛 버전은 이 주소를 몰라 본문 크기 오류(413)나 화면 HTML로 답한다(#241).
+      if (reply.status === 413) throw new Error(OUTDATED_COMPUTER);
+      if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? OUTDATED_COMPUTER);
       return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder });
     }
     if (targetChatId) return this.sendDelegation(params, { allowQuestions: false });

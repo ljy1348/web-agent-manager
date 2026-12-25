@@ -31,7 +31,7 @@ function setup(cores = 4) {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
-  const world = { now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string }>() };
+  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string }>() };
   const requests: VerificationRequest[] = []; const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
@@ -45,7 +45,7 @@ function setup(cores = 4) {
       return { delegation: { id: key, status: "sent", target_chat_id: id } };
     },
     verificationStatus: async (id) => { const { response, ...state } = world.states.get(id)!; return { delegation: { id, target_chat_id: Number(id.split("-")[1]), ...state }, result: response === undefined ? null : { response } }; },
-    computers: async () => [{ id: "mac", name: "맥미니", online: true }], docker: async () => null,
+    computers: async () => [{ id: "mac", name: "맥미니", online: true }], docker: async () => world.docker(),
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
     defaultJudge: () => "codex", capacity: () => ({ cpuCores: cores, availableMemory: 8e9, cpuUsage: 0 }),
   });
@@ -69,6 +69,17 @@ describe("취약점 검사 답 읽기 (#213)", () => {
 });
 
 describe("취약점 검사 (#213)", () => {
+  it("코드를 받을 수 없는 옛 버전 컴퓨터는 고르기 전에 알리고 시작하지 않는다 (#241)", async () => {
+    const { service, world, requests, latest, start } = setup();
+    world.docker = () => null;
+    expect(await service.options()).toMatchObject({ computers: [{ id: "mac", outdated: true }] });
+    await expect(start({ place: "mac" })).rejects.toThrow("먼저 업데이트");
+    expect(requests).toHaveLength(0); expect(latest()).toBeNull();
+    // 잠깐 대답이 없는 것은 옛 버전으로 보지 않는다.
+    world.docker = () => { throw new Error("시간 초과"); };
+    expect(await service.options()).toMatchObject({ computers: [{ id: "mac", outdated: false }] });
+  });
+
   it("정리, 찾기, 다른 에이전트의 확인을 차례로 하고 한 번만 알린다", async () => {
     const { start, reply, requests, latest, notify, sessions, work, service } = setup();
     await start();

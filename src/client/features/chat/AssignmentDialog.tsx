@@ -11,7 +11,7 @@ import { AttachmentCards } from "../../components/AttachmentCards";
 const DURATIONS = [[60, "1시간"], [90, "1시간 30분"], [120, "2시간"], [180, "3시간"], [240, "4시간"], [360, "6시간"], [480, "8시간"], [1_440, "1일"], [4_320, "3일"], [10_080, "7일"]] as const;
 
 // 컴퓨터 이름 뒤에 연결과 도커 상태를 붙인다. 옛 버전 컴퓨터는 도커 상태를 알 수 없어 적지 않는다(#214).
-export const placeLabel = (item: Json, docker: boolean): string => `${item.name}${item.online ? "" : " (연결 안 됨)"}${docker && item.docker ? ` · ${DOCKER_LABELS[item.docker as DockerState]}` : ""}`;
+export const placeLabel = (item: Json, docker: boolean): string => `${item.name}${item.online ? item.outdated ? " (앱 업데이트 필요)" : "" : " (연결 안 됨)"}${docker && item.docker ? ` · ${DOCKER_LABELS[item.docker as DockerState]}` : ""}`;
 
 // 과제 내용, 제한시간, 확인할 곳을 정하는 창(#211). 종류를 고르면 확인 항목과 제출물을 채운다.
 export function AssignmentDialog({ chatId, projectId, providers, onClose, onStarted }: { chatId: number; projectId: number; providers: Json[]; onClose: () => void; onStarted: (assignment: Json) => void }): React.ReactElement {
@@ -82,7 +82,7 @@ export function AssignmentDialog({ chatId, projectId, providers, onClose, onStar
         <label>확인 항목 (한 줄에 하나)<textarea required rows={6} value={form.checks} onChange={(event) => change({ checks: event.target.value })} /></label>
         <fieldset><legend>확인할 곳</legend>
           <label className="check-row"><input type="checkbox" checked={form.docker} onChange={(event) => change({ docker: event.target.checked })} />도커로 실행하고 확인</label>
-          {places.map((item) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.places.includes(item.id)} onChange={(event) => change({ places: toggle(form.places, item.id, event.target.checked) })} />{placeLabel(item, form.docker)}</label>)}
+          {places.map((item) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.places.includes(item.id)} disabled={Boolean(item.outdated)} onChange={(event) => change({ places: toggle(form.places, item.id, event.target.checked) })} />{placeLabel(item, form.docker)}</label>)}
           {noDocker && <p className="project-form-note assignment-warning">고른 컴퓨터에서 지금 도커를 쓸 수 없습니다. 도커를 켜거나 다른 컴퓨터를 골라주세요.</p>}
           <p className="project-form-note">커밋한 코드만 새 폴더에 받아 README대로 실행해 봅니다. 다른 컴퓨터를 고르면 코드를 그 컴퓨터로 직접 보냅니다.</p>
         </fieldset>

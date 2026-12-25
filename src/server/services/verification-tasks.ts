@@ -12,11 +12,19 @@ export interface DelegationState { delegation: { id: string; status: string; err
 export interface VerificationRun { place: string; delegationId: string | null; chatId: number | null; idleSince: number | null }
 
 export interface Computer { id: string; name: string; online: boolean }
-// 확인할 수 있는 컴퓨터와 도커를 쓸 수 있는지를 함께 알려 준다(#214). 옛 버전 컴퓨터는 알 수 없어 null이다.
-export async function placeOptions({ computers, docker }: { computers(): Promise<Computer[]>; docker(place: string): Promise<DockerState | null> }): Promise<{ computers: Array<Computer & { docker: DockerState | null }>; localDocker: DockerState | null }> {
-  const at = (place: string): Promise<DockerState | null> => docker(place).catch(() => null);
-  const [localDocker, others] = await Promise.all([at(""), computers().catch(() => []).then((items) => Promise.all(items.map(async (item) => ({ ...item, docker: item.online ? await at(item.id) : null }))))]);
-  return { computers: others, localDocker };
+// 코드를 받을 수 없는 옛 버전 컴퓨터에 맡기려 할 때의 안내(#241).
+export const OUTDATED_COMPUTER = "그 컴퓨터의 WAM이 옛 버전이라 코드를 받을 수 없습니다. 그 컴퓨터의 앱을 먼저 업데이트해주세요.";
+export interface PlaceOption extends Computer { docker: DockerState | null; outdated: boolean }
+
+// 확인할 수 있는 컴퓨터와 도커를 쓸 수 있는지를 함께 알려 준다(#214). 도커 상태를 모르는 버전은 코드 받기도 없으므로 outdated다.
+export async function placeOptions({ computers, docker }: { computers(): Promise<Computer[]>; docker(place: string): Promise<DockerState | null> }): Promise<{ computers: PlaceOption[]; localDocker: DockerState | null }> {
+  // 대답을 못 들은 것(undefined)과 옛 버전의 대답(null)은 다르다.
+  const at = (place: string): Promise<DockerState | null | undefined> => docker(place).catch(() => undefined);
+  const [localDocker, others] = await Promise.all([at(""), computers().catch(() => []).then((items) => Promise.all(items.map(async (item) => {
+    const state = item.online ? await at(item.id) : undefined;
+    return { ...item, docker: state ?? null, outdated: state === null };
+  })))]);
+  return { computers: others, localDocker: localDocker ?? null };
 }
 
 // 맡긴 채팅의 답을 읽는다. 답이 왔으면 response, 꺼지거나 끊겨 답할 수 없으면 error, 아직이면 빈 값이다.
