@@ -847,7 +847,20 @@ CREATE TABLE IF NOT EXISTS screen_control_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   enabled INTEGER NOT NULL DEFAULT 0,
   admin INTEGER NOT NULL DEFAULT 0,
+  driver INTEGER NOT NULL DEFAULT 0,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 화면 조작 비교 시험 결과(#216). runner는 누가 했는지, steps는 과제별로 걸린 시간이다.
+CREATE TABLE IF NOT EXISTS screen_benchmark_results (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  runner TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  total_ms INTEGER NOT NULL,
+  done INTEGER NOT NULL,
+  mistakes INTEGER NOT NULL,
+  steps_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
 -- 연결된 다른 컴퓨터에 맡긴 작업(#168). 실제 자식 채팅과 위임 기록은 그 컴퓨터에 있고 여기에는 상태와 결과만 둔다.

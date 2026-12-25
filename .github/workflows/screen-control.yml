@@ -1,9 +1,9 @@
 name: 화면 조작 검사
-# 화면 도우미가 바뀐 때만 공개 저장소에서 실제 윈도우와 맥으로 확인한다(#216).
+# 화면 도우미가 바뀐 때만 공개 저장소에서 실제 윈도우, 맥, 리눅스로 확인한다(#216).
 on:
   push:
     branches: ["preview/**"]
-    paths: ["src/server/services/screen/**", "scripts/check-screen-control.ts", ".github/workflows/screen-control.yml"]
+    paths: ["src/server/services/screen/**", "scripts/check-screen-*.ts", ".github/workflows/screen-control.yml"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -12,7 +12,7 @@ jobs:
     if: ${{ !github.event.repository.private }}
     strategy:
       fail-fast: false
-      matrix: { os: [windows-latest, macos-latest] }
+      matrix: { os: [windows-latest, macos-latest, ubuntu-latest] }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:
@@ -20,7 +20,18 @@ jobs:
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with: { node-version: 22, cache: npm }
       - run: npm ci --ignore-scripts
-      - run: npx tsx scripts/check-screen-control.ts
+      - run: npx tsx scripts/check-screen-speech.ts
+        timeout-minutes: 5
+      - name: 리눅스 화면 준비
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -yq xvfb openbox dbus-x11 at-spi2-core python3-gi gir1.2-atspi-2.0 gir1.2-gtk-3.0 libxtst6 fonts-nanum
+      - name: 리눅스 화면 조작 확인
+        if: always() && runner.os == 'Linux'
+        run: xvfb-run -a -s "-screen 0 1280x800x24" dbus-run-session -- sh -c 'openbox & sleep 1; npx tsx scripts/check-screen-control.ts'
+        timeout-minutes: 3
+      - name: 화면 조작 확인
+        if: always() && runner.os != 'Linux'
+        run: npx tsx scripts/check-screen-control.ts
         timeout-minutes: 3
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         if: always()

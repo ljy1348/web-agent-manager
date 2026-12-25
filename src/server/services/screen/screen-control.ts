@@ -3,6 +3,7 @@ import path from "node:path";
 import type { AppDatabase } from "../../core/database";
 import { writeAudit } from "../../core/audit";
 import type { DecisionModelService } from "../decision-model";
+import { InputDriverService, type InputDriverState } from "./input-driver";
 import { matchTarget, parseScreenCommand, targetCandidates } from "./screen-command";
 import { ScreenHelper, type ScreenElement, type ScreenStep, type ScreenView } from "./screen-helper";
 
@@ -10,6 +11,8 @@ const IDLE_MS = 10 * 60_000;
 const IMAGE_SIDE = 1_400;
 const MAX_STEPS = 20;
 const SETTLE_MS = 350;
+// 이보다 최근에 읽은 화면은 다시 읽지 않고 쓴다. 누르기 직전에 앞 창이 그대로인지는 도우미가 확인한다.
+const FRESH_MS = 800;
 const SURE = 0.7;
 // 잘못 고르면 되돌리기 어려운 이름. 결정 모델의 짐작만으로는 누르지 않는다.
 const RISKY = /삭제|지우|결제|구매|주문|송금|이체|보내|전송|탈퇴|초기화|제출|게시|delete|remove|pay|buy|order|send|submit|publish|post|reset/i;
@@ -17,18 +20,18 @@ const RISKY = /삭제|지우|결제|구매|주문|송금|이체|보내|전송|�
 const WAM = /web-agent-manager/i;
 const SWITCH_KEYS = /^(?:(?:alt|cmd)(?: shift)? tab|win(?: [a-z0-9])?|cmd space)$/i;
 
-export interface ScreenSettings { enabled: boolean; admin: boolean }
+export interface ScreenSettings { enabled: boolean; admin: boolean; driver: boolean }
 export interface ScreenControlState {
-  supported: boolean; os: "windows" | "macos" | "other"; settings: ScreenSettings;
+  supported: boolean; os: "windows" | "macos" | "linux"; reason: string; settings: ScreenSettings; driver: InputDriverState;
   session: { chatId: number; expiresAt: string; last: string } | null;
 }
-type HelperLike = Pick<ScreenHelper, "list" | "shot" | "act" | "stop"> & { useAdmin?(admin: boolean): void };
+type HelperLike = Pick<ScreenHelper, "list" | "shot" | "act" | "stop"> & { configure?(admin: boolean, driver: string | null): void; readonly driverError?: string };
 interface Dependencies {
-  database: AppDatabase; dataDir: string; decisions?: Pick<DecisionModelService, "decide">; helper?: HelperLike; platform?: NodeJS.Platform;
+  database: AppDatabase; dataDir: string; decisions?: Pick<DecisionModelService, "decide">; helper?: HelperLike; platform?: NodeJS.Platform; environment?: NodeJS.ProcessEnv; driver?: InputDriverService;
   // 조작을 시작하고 끝낼 때 데스크톱 앱이 화면에 표시를 띄우게 한다.
   onActive?: (active: boolean) => void;
 }
-interface Session { chatId: number; userId: number; lastAt: number; last: string; view: ScreenView | null; scale: number; password: boolean }
+interface Session { chatId: number; userId: number; lastAt: number; last: string; view: ScreenView | null; viewedAt: number; preparing: boolean; scale: number; password: boolean }
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -36,6 +39,7 @@ const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(
 export class ScreenControlService {
   private readonly helper: HelperLike;
   private readonly platform: NodeJS.Platform;
+  readonly driver: InputDriverService;
   private session: Session | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -43,18 +47,20 @@ export class ScreenControlService {
   constructor(private readonly dependencies: Dependencies) {
     this.platform = dependencies.platform ?? process.platform;
     this.helper = dependencies.helper ?? new ScreenHelper(dependencies.dataDir);
+    this.driver = dependencies.driver ?? new InputDriverService({ dataDir: dependencies.dataDir, platform: this.platform });
   }
 
   settings(): ScreenSettings {
-    const row = this.dependencies.database.prepare("SELECT enabled, admin FROM screen_control_settings WHERE id = 1").get() as { enabled: number; admin: number } | undefined;
-    return { enabled: row?.enabled === 1, admin: row?.admin === 1 };
+    const row = this.dependencies.database.prepare("SELECT enabled, admin, driver FROM screen_control_settings WHERE id = 1").get() as { enabled: number; admin: number; driver: number } | undefined;
+    return { enabled: row?.enabled === 1, admin: row?.admin === 1, driver: row?.driver === 1 };
   }
 
-  save(value: { enabled?: unknown; admin?: unknown }): ScreenControlState {
-    if (!this.supported()) throw new Error("화면 조작은 윈도우와 맥에서 쓸 수 있습니다.");
-    const next = { enabled: value.enabled === true, admin: value.admin === true && this.platform === "win32" };
-    this.dependencies.database.prepare("INSERT INTO screen_control_settings(id, enabled, admin) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, admin = excluded.admin, updated_at = CURRENT_TIMESTAMP").run(Number(next.enabled), Number(next.admin));
-    // 권한이 바뀌면 도우미를 새로 켜야 한다.
+  save(value: { enabled?: unknown; admin?: unknown; driver?: unknown }): ScreenControlState {
+    const problem = this.problem(); if (problem) throw new Error(problem);
+    const windows = this.platform === "win32";
+    const next = { enabled: value.enabled === true, admin: value.admin === true && windows, driver: value.driver === true && windows };
+    this.dependencies.database.prepare("INSERT INTO screen_control_settings(id, enabled, admin, driver) VALUES (1, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, admin = excluded.admin, driver = excluded.driver, updated_at = CURRENT_TIMESTAMP").run(Number(next.enabled), Number(next.admin), Number(next.driver));
+    // 권한과 입력 방식이 바뀌면 도우미를 새로 켜야 한다.
     this.stop();
     return this.state();
   }
@@ -63,27 +69,30 @@ export class ScreenControlService {
     this.endWithChat();
     const session = this.session;
     return {
-      supported: this.supported(), os: this.platform === "win32" ? "windows" : this.platform === "darwin" ? "macos" : "other", settings: this.settings(),
+      supported: !this.problem(), reason: this.problem(), os: this.platform === "win32" ? "windows" : this.platform === "darwin" ? "macos" : "linux", settings: this.settings(), driver: this.driver.state(),
       session: session ? { chatId: session.chatId, expiresAt: new Date(session.lastAt + IDLE_MS).toISOString(), last: session.last } : null,
     };
   }
 
   // 화면을 한 번 읽어 권한까지 확인한 뒤에 켠다. 한 번에 채팅 하나만 조작한다.
   async start(chatId: number, userId: number): Promise<ScreenControlState> {
-    if (!this.supported()) throw new Error("화면 조작은 윈도우와 맥에서 쓸 수 있습니다.");
+    const problem = this.problem(); if (problem) throw new Error(problem);
     if (!this.settings().enabled) throw new Error("설정 → 화면 조작에서 먼저 켜세요.");
     if (!this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)) throw new Error("채팅을 찾을 수 없습니다.");
     if (this.session && this.session.chatId !== chatId) throw new Error(`채팅 #${this.session.chatId}이 화면을 조작하고 있습니다. 먼저 멈추세요.`);
-    const session: Session = this.session ?? { chatId, userId, lastAt: Date.now(), last: "", view: null, scale: 1, password: false };
+    const session: Session = this.session ?? { chatId, userId, lastAt: Date.now(), last: "", view: null, viewedAt: 0, preparing: false, scale: 1, password: false };
     this.session = session;
     try {
-      this.helper.useAdmin?.(this.settings().admin);
+      const { admin, driver } = this.settings(); const useDriver = driver && this.driver.state().installed;
+      this.helper.configure?.(admin, useDriver ? this.driver.library : null);
       await this.enqueue(() => this.helper.list(1));
     } catch (error) {
       // 앞에 창이 없는 것은 문제가 아니다. 바탕 화면만 떠 있을 수 있다.
       if (!/앞에 열린 창이 없/.test(String(error))) { if (this.session === session) this.stop(); throw error; }
     }
     if (this.session !== session) throw new Error("화면 조작을 멈췄습니다.");
+    // 드라이버를 골랐는데 켜지지 않았으면 조용히 다른 방식으로 바꾸지 않고 알린다.
+    if (this.settings().driver && (this.helper.driverError || !this.driver.state().installed)) { const reason = this.helper.driverError || "하드웨어 입력 드라이버가 설치되지 않았습니다."; this.stop(); throw new Error(`${reason} 설정 → 화면 조작에서 끄거나 다시 설치하세요.`); }
     this.touch(session);
     this.dependencies.onActive?.(true);
     writeAudit(this.dependencies.database, userId, "screen_control.start", "chat", chatId, { admin: this.settings().admin });
@@ -128,12 +137,13 @@ export class ScreenControlService {
   }
 
   // 사용자가 직접 적은 쉬운 명령을 바로 실행한다. 확실하지 않으면 handled: false로 돌려 채팅의 AI가 처리하게 한다.
-  async command(chatId: number, said: string): Promise<{ handled: boolean; did?: string; by?: "rule" | "model" }> {
+  async command(chatId: number, said: string, fresh = false): Promise<{ handled: boolean; did?: string; by?: "rule" | "model" }> {
     const session = this.require(chatId);
     const command = parseScreenCommand(said, this.platform === "darwin");
     if (!command) return { handled: false };
     return this.enqueue(async () => {
-      const view = await this.look(session);
+      // 말하는 동안 미리 읽어 둔 화면이 있으면 다시 읽지 않는다.
+      const view = !fresh && session.view && Date.now() - session.viewedAt < FRESH_MS ? session.view : await this.look(session);
       if (this.isWam(view)) return { handled: false };
       if (command.kind === "steps") { await this.perform(session, command.steps); session.last = command.did; return { handled: true, did: command.did, by: "rule" as const }; }
       const candidates = targetCandidates(view.elements, command.text !== undefined);
@@ -149,7 +159,25 @@ export class ScreenControlService {
     });
   }
 
-  private supported(): boolean { return this.platform === "win32" || this.platform === "darwin"; }
+  active(chatId: number): boolean { this.endWithChat(); return this.session?.chatId === chatId; }
+
+  // 명령이 다 들리기 전에 화면을 미리 읽어 둔다. 실패하면 명령을 할 때 다시 읽는다.
+  prepare(chatId: number): void {
+    if (!this.active(chatId)) return;
+    const session = this.require(chatId);
+    if (session.preparing || Date.now() - session.viewedAt < FRESH_MS / 2) return;
+    session.preparing = true;
+    void this.enqueue(() => this.look(session)).catch(() => undefined).finally(() => { session.preparing = false; });
+  }
+
+  // 이 컴퓨터에서 쓸 수 없는 이유. 쓸 수 있으면 빈 글이다.
+  private problem(): string {
+    if (this.platform === "win32" || this.platform === "darwin") return "";
+    const environment = this.dependencies.environment ?? process.env;
+    if (this.platform !== "linux" || !(environment.DISPLAY || environment.WAYLAND_DISPLAY)) return "화면이 연결된 윈도우, 맥, 리눅스 데스크톱에서 쓸 수 있습니다.";
+    if (environment.WAYLAND_DISPLAY || environment.XDG_SESSION_TYPE === "wayland") return "Wayland 화면은 아직 지원하지 않습니다. 로그인 화면에서 Xorg를 고르면 쓸 수 있습니다.";
+    return "";
+  }
 
   // 켠 채팅이 종료되거나 지워졌으면 화면 조작도 끝낸다.
   private endWithChat(): void {
@@ -185,7 +213,9 @@ export class ScreenControlService {
   private async look(session: Session): Promise<ScreenView> {
     const view = await this.helper.list();
     this.requireActive(session);
-    session.view = view; session.password = false;
+    // 비밀번호 칸을 누른 뒤 화면만 다시 읽었으면 여전히 그 칸에 있다.
+    if (session.view?.window.id !== view.window.id) session.password = false;
+    session.view = view; session.viewedAt = Date.now();
     session.scale = Math.min(1, IMAGE_SIDE / Math.max(1, view.window.box[2], view.window.box[3]));
     return view;
   }
@@ -225,9 +255,11 @@ export class ScreenControlService {
     if (view.window.blocked) throw new Error("관리자 권한으로 실행한 창이라 입력할 수 없습니다. 설정 → 화면 조작에서 관리자 권한을 켜세요.");
     for (const step of steps) {
       if (step.type === "click") session.password = this.isPassword(view.elements, step);
+      if (step.type === "key" && /\b(?:tab|enter|esc)\b/i.test(step.keys)) session.password = false;
       if (step.type === "text" && session.password) throw new Error("비밀번호 칸에는 입력하지 않습니다. 사용자가 직접 입력해야 합니다.");
     }
-    await this.helper.act(steps);
+    // 누르고 나면 화면이 바뀌므로 읽어 둔 것을 더 쓰지 않는다.
+    try { await this.helper.act(steps); } finally { session.viewedAt = 0; }
     this.requireActive(session);
   }
 

@@ -3,7 +3,10 @@ import { createHash, randomBytes } from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import { DRIVER_LIBRARY_SHA256 } from "./input-driver";
+import { LINUX_SCREEN_HELPER } from "./linux-helper";
 import { MAC_SCREEN_HELPER } from "./mac-helper";
+import { encodePowerShell } from "./powershell";
 import { WINDOWS_SCREEN_HELPER } from "./windows-helper";
 
 export interface ScreenElement { id: number; role: string; name: string; enabled: boolean; action: boolean; password: boolean; box: [number, number, number, number] }
@@ -21,6 +24,7 @@ export type ScreenStep =
 const HELPERS: Partial<Record<NodeJS.Platform, { name: string; source: string; file: string; args: string[] }>> = {
   win32: { name: "screen-helper.ps1", source: WINDOWS_SCREEN_HELPER, file: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"] },
   darwin: { name: "screen-helper.js", source: MAC_SCREEN_HELPER, file: "/usr/bin/osascript", args: ["-l", "JavaScript"] },
+  linux: { name: "screen-helper.py", source: LINUX_SCREEN_HELPER, file: "python3", args: ["-I"] },
 };
 
 interface Link { write(line: string): void; end(message: string): void }
@@ -30,10 +34,14 @@ interface Pending { resolve: (value: unknown) => void; reject: (error: Error) =>
 export class ScreenHelper {
   private link: Link | null = null;
   private wantAdmin = false;
+  private driver: string | null = null;
   private starting: Promise<void> | null = null;
   private pending = new Map<number, Pending>();
   private next = 1;
   admin = false;
+  // 하드웨어 입력 드라이버가 실제로 켜졌는지와, 켜지지 않은 이유.
+  driverReady = false;
+  driverError = "";
 
   constructor(private readonly dataDir: string, private readonly command?: { file: string; args: string[] }) {}
 
@@ -54,8 +62,8 @@ export class ScreenHelper {
     return { file: helper.file, args: [...helper.args, file] };
   }
 
-  // 다음에 켤 때 관리자 권한을 받을지 정한다. 바뀌면 지금 켜 둔 도우미를 끈다.
-  useAdmin(admin: boolean): void { if (this.wantAdmin !== admin) { this.wantAdmin = admin; this.stop(); } }
+  // 다음에 켤 때 관리자 권한과 입력 드라이버를 쓸지 정한다. 바뀌면 지금 켜 둔 도우미를 끈다.
+  configure(admin: boolean, driver: string | null = null): void { if (this.wantAdmin !== admin || this.driver !== driver) { this.wantAdmin = admin; this.driver = driver; this.stop(); } }
 
   private start(): Promise<void> {
     this.starting ??= new Promise<void>((resolve, reject) => {
@@ -77,9 +85,10 @@ export class ScreenHelper {
         buffer += chunk;
         for (let end = buffer.indexOf("\n"); end >= 0 && !ended; end = buffer.indexOf("\n")) {
           const line = buffer.slice(0, end).trim(); buffer = buffer.slice(end + 1);
-          let reply: { ready?: boolean; admin?: boolean; id?: number; result?: unknown; error?: string };
+          let reply: { ready?: boolean; fatal?: string; admin?: boolean; driver?: boolean; driverError?: string; id?: number; result?: unknown; error?: string };
           try { reply = JSON.parse(line); } catch { continue; }
-          if (reply.ready) { clearTimeout(timer); this.admin = reply.admin === true; resolve(); continue; }
+          if (reply.fatal) { link.end(reply.fatal); return; }
+          if (reply.ready) { clearTimeout(timer); this.admin = reply.admin === true; this.driverReady = reply.driver === true; this.driverError = reply.driverError ?? ""; resolve(); continue; }
           const item = this.pending.get(Number(reply.id)); if (!item) continue;
           this.pending.delete(Number(reply.id)); clearTimeout(item.timer);
           if (reply.error) item.reject(new Error(reply.error)); else item.resolve(reply.result);
@@ -101,7 +110,7 @@ export class ScreenHelper {
           closers.push(() => server.close());
           const { args } = this.prepare(); const file = args.at(-1)!;
           server.listen(`\\\\.\\pipe\\${pipe}`, () => {
-            const launcher = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(elevationScript(file, WINDOWS_SCREEN_HELPER, pipe))], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+            const launcher = spawn("powershell.exe", ["-NoProfile", "-NonInteractive", "-EncodedCommand", encodePowerShell(elevationScript(file, WINDOWS_SCREEN_HELPER, pipe, this.driver))], { windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
             launcher.stderr!.setEncoding("utf8").on("data", (chunk: string) => { errors = (errors + chunk).slice(-1_000); });
             launcher.on("error", (error) => link.end(`화면 도우미를 켜지 못했습니다: ${error.message}`));
             launcher.on("exit", (code) => { if (code) link.end("관리자 권한을 받지 못했습니다. 그 컴퓨터 화면의 확인 창에서 '예'를 눌러야 합니다."); });
@@ -109,7 +118,7 @@ export class ScreenHelper {
           return;
         }
         const { file, args } = this.prepare();
-        const child = spawn(file, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+        const child = spawn(file, args, { windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: { ...process.env, ...(this.driver ? { WAM_SCREEN_DRIVER: this.driver, WAM_SCREEN_DRIVER_SHA256: DRIVER_LIBRARY_SHA256 } : {}) } });
         closers.push(() => child.kill());
         write = (line) => { child.stdin!.write(line); };
         child.stdout!.setEncoding("utf8").on("data", read);
@@ -138,16 +147,14 @@ export class ScreenHelper {
   stop(): void { this.link?.end("화면 도우미를 껐습니다."); }
 }
 
-const encodePowerShell = (script: string): string => Buffer.from(script, "utf16le").toString("base64");
-
 // 관리자 권한으로 도우미를 켜는 명령(#216). 파일을 쓴 뒤 다른 프로그램이 바꿔치기하면 관리자 권한을 빼앗기므로,
 // 읽은 내용의 지문이 우리가 쓴 것과 같을 때만 그 내용을 실행한다.
-export function elevationScript(file: string, source: string, pipe: string): string {
+export function elevationScript(file: string, source: string, pipe: string, driver: string | null = null): string {
   const quote = (value: string): string => `'${value.replace(/'/g, "''")}'`;
   const digest = createHash("sha256").update(source, "utf8").digest("hex");
   const inner = `$bytes = [IO.File]::ReadAllBytes(${quote(file)}); $hash = -join ([Security.Cryptography.SHA256]::Create().ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') })
 if ($hash -ne '${digest}') { exit 1 }
-$env:WAM_SCREEN_PIPE = ${quote(pipe)}
+$env:WAM_SCREEN_PIPE = ${quote(pipe)}${driver ? `; $env:WAM_SCREEN_DRIVER = ${quote(driver)}; $env:WAM_SCREEN_DRIVER_SHA256 = '${DRIVER_LIBRARY_SHA256}'` : ""}
 Invoke-Expression ([Text.Encoding]::UTF8.GetString($bytes).TrimStart([char]0xFEFF))`;
   return `$ErrorActionPreference = 'Stop'; $ProgressPreference = 'SilentlyContinue'
 try { Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile','-ExecutionPolicy','Bypass','-EncodedCommand','${encodePowerShell(inner)}' } catch { exit 5 }`;

@@ -151,7 +151,8 @@
       ],
       "category": "public.app-category.developer-tools",
       "extendInfo": {
-        "NSLocalNetworkUsageDescription": "연결된 다른 컴퓨터와 같은 네트워크의 기기에 접속할 때 사용합니다."
+        "NSLocalNetworkUsageDescription": "연결된 다른 컴퓨터와 같은 네트워크의 기기에 접속할 때 사용합니다.",
+        "NSMicrophoneUsageDescription": "화면 조작을 음성으로 시킬 때 사용합니다."
       },
       "extraResources": [
         {
@@ -183,5 +184,8 @@
       "oneClick": false,
       "allowToChangeInstallationDirectory": true
     }
+  },
+  "optionalDependencies": {
+    "sherpa-onnx-node": "2.0.4"
   }
 }

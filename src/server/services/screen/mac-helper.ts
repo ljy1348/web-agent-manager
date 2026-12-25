@@ -96,7 +96,7 @@ function launch(command, args) { const task = $.NSTask.launchedTaskWithLaunchPat
 function shot(file, box, size) {
   if (!launch("/usr/sbin/screencapture", box ? ["-x", "-t", "jpg", "-R", box.join(","), file] : ["-x", file])) throw new Error("화면을 찍지 못했습니다. 시스템 설정 → 개인정보 보호 및 보안 → 화면 기록에서 허용해 주세요.");
   // 레티나 화면은 두 배로 찍히므로 요소 위치와 맞게 줄인다.
-  if (box) { launch("/usr/bin/sips", ["-z", String(size[1]), String(size[0]), file]); return { file, box }; } const size = $.CGDisplayBounds($.CGMainDisplayID()); return { file, box: [0, 0, size.size.width, size.size.height] };
+  if (box) { launch("/usr/bin/sips", ["-z", String(size[1]), String(size[0]), file]); return { file, box }; } const whole = $.CGDisplayBounds($.CGMainDisplayID()); return { file, box: [0, 0, whole.size.width, whole.size.height] };
 }
 function handle(request) {
   if (request.op === "list") return list(request.limit || 400);

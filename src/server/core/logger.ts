@@ -180,7 +180,8 @@ export function loggedPath(url: string): string {
 export function createRequestLogger(): RequestHandler {
   const requestLog = createLogger("http");
   return (request: Request, response: Response, next: NextFunction) => {
-    if (UNLOGGED_PATHS.has(request.path)) return next();
+    // 음성은 1초에 여러 번 오므로 남기지 않는다. 다른 컴퓨터를 거쳐 온 요청도 같다.
+    if (UNLOGGED_PATHS.has(request.path) || request.path.endsWith("/system/screen-speech/audio")) return next();
     const startedAt = Date.now();
     response.on("finish", () => {
       const user = (request as AuthenticatedRequest).authUser?.username ?? "-";

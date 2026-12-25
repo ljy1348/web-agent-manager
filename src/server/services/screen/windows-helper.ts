@@ -39,8 +39,40 @@ public static class WamScreen {
     int number; if (key.Length > 1 && key[0] == 'f' && int.TryParse(key.Substring(1), out number) && number >= 1 && number <= 24) return (ushort)(0x6F + number);
     throw new Exception("모르는 키입니다: " + key);
   }
+  // 사용자가 설치한 하드웨어 입력 드라이버(Interception). 없으면 SendInput을 쓴다.
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr LoadLibraryW(string file);
+  [DllImport("interception.dll", CallingConvention = CallingConvention.Cdecl)] static extern IntPtr interception_create_context();
+  [DllImport("interception.dll", CallingConvention = CallingConvention.Cdecl)] static extern int interception_send(IntPtr context, int device, byte[] stroke, uint count);
+  [DllImport("interception.dll", CallingConvention = CallingConvention.Cdecl)] static extern uint interception_get_hardware_id(IntPtr context, int device, byte[] buffer, uint size);
+  static IntPtr Driver = IntPtr.Zero; static int DriverKeyboard, DriverMouse; static string DriverError = "";
+  static void OpenDriver(string file) {
+    try {
+      byte[] hash; using (System.Security.Cryptography.SHA256 sha = System.Security.Cryptography.SHA256.Create()) hash = sha.ComputeHash(File.ReadAllBytes(file));
+      if (BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant() != Environment.GetEnvironmentVariable("WAM_SCREEN_DRIVER_SHA256")) { DriverError = "드라이버 파일이 확인된 것과 다릅니다."; return; }
+      if (LoadLibraryW(file) == IntPtr.Zero) { DriverError = "드라이버 파일을 열지 못했습니다."; return; }
+      IntPtr context = interception_create_context(); if (context == IntPtr.Zero) { DriverError = "드라이버가 켜져 있지 않습니다. 컴퓨터를 다시 시작해 주세요."; return; }
+      byte[] id = new byte[1000]; for (int device = 1; device <= 20; device++) if (interception_get_hardware_id(context, device, id, 1000) > 0) { if (device <= 10) { if (DriverKeyboard == 0) DriverKeyboard = device; } else if (DriverMouse == 0) DriverMouse = device; }
+      if (DriverKeyboard == 0 || DriverMouse == 0) { DriverError = "드라이버가 키보드와 마우스를 찾지 못했습니다."; return; }
+      Driver = context;
+    } catch (Exception error) { DriverError = error.Message; }
+  }
+  // 키보드·마우스 신호를 드라이버의 형식으로 바꾼다. 글자(유니코드) 입력은 실제 키가 아니라서 드라이버로 보낼 수 없다.
+  static void SendDriver(INPUT input) {
+    byte[] stroke = new byte[20]; int device;
+    if (input.type == 1) { device = DriverKeyboard; BitConverter.GetBytes(input.u.key.scan).CopyTo(stroke, 0); BitConverter.GetBytes((ushort)(((input.u.key.flags & 2) != 0 ? 1 : 0) | ((input.u.key.flags & 1) != 0 ? 2 : 0))).CopyTo(stroke, 2); }
+    else {
+      device = DriverMouse; uint flags = input.u.mouse.dwFlags; ushort state = 0;
+      if ((flags & 0x2) != 0) state |= 0x1; if ((flags & 0x4) != 0) state |= 0x2; if ((flags & 0x8) != 0) state |= 0x4; if ((flags & 0x10) != 0) state |= 0x8; if ((flags & 0x800) != 0) state |= 0x80;
+      BitConverter.GetBytes(state).CopyTo(stroke, 0); BitConverter.GetBytes((ushort)((flags & 0x8000) != 0 ? 3 : 0)).CopyTo(stroke, 2); BitConverter.GetBytes(unchecked((short)input.u.mouse.mouseData)).CopyTo(stroke, 4);
+      BitConverter.GetBytes(input.u.mouse.dx).CopyTo(stroke, 8); BitConverter.GetBytes(input.u.mouse.dy).CopyTo(stroke, 12);
+    }
+    if (interception_send(Driver, device, stroke, 1) != 1) throw new Exception("드라이버가 입력을 보내지 못했습니다.");
+  }
   // 보낸 수가 모자라면 막힌 것이다. 권한이 더 높은 창이면 윈도우가 이유 없이 무시한다.
-  static void Send(params INPUT[] inputs) { if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) throw new Exception("윈도우가 입력을 막았습니다."); }
+  static void Send(params INPUT[] inputs) {
+    if (Driver != IntPtr.Zero && (inputs[0].type == 0 || (inputs[0].u.key.flags & 0x4) == 0)) { foreach (INPUT input in inputs) SendDriver(input); return; }
+    if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) throw new Exception("윈도우가 입력을 막았습니다.");
+  }
   static INPUT KeyInput(ushort vk, bool up) {
     INPUT input = new INPUT(); input.type = 1; input.u.key.scan = (ushort)MapVirtualKey(vk, 0);
     input.u.key.flags = 0x8u | (up ? 0x2u : 0u) | (Extended.Contains(vk) ? 0x1u : 0u); return input;
@@ -157,7 +189,8 @@ public static class WamScreen {
     if (String.IsNullOrEmpty(pipe)) { from = Console.OpenStandardInput(); to = Console.OpenStandardOutput(); }
     else { NamedPipeClientStream client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut); client.Connect(10000); from = client; to = client; }
     StreamReader input = new StreamReader(from, utf8); StreamWriter output = new StreamWriter(to, utf8); output.AutoFlush = true;
-    output.WriteLine(json.Serialize(new { ready = true, admin = Admin() })); string line;
+    string driver = Environment.GetEnvironmentVariable("WAM_SCREEN_DRIVER"); if (!String.IsNullOrEmpty(driver)) OpenDriver(driver);
+    output.WriteLine(json.Serialize(new { ready = true, admin = Admin(), driver = Driver != IntPtr.Zero, driverError = DriverError })); string line;
     while ((line = input.ReadLine()) != null) {
       if (line.Trim() == "") continue; object id = null; Stopwatch watch = Stopwatch.StartNew();
       try { Dictionary<string, object> request = json.Deserialize<Dictionary<string, object>>(line); request.TryGetValue("id", out id); object result = Handle(request); output.WriteLine(json.Serialize(new { id = id, ms = watch.ElapsedMilliseconds, result = result })); }

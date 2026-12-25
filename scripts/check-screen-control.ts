@@ -17,9 +17,23 @@ $other.Add_Click({ [IO.File]::WriteAllText("${output.replaceAll("\\", "\\\\")}",
 $form.Add_Shown({ $form.Activate(); $box.Focus() }); [Windows.Forms.Application]::Run($form)
 `;
 const MAC = process.platform === "darwin";
-const script = path.join(root, "window.ps1"); fs.writeFileSync(script, WINDOW);
+const LINUX = process.platform === "linux";
+// 리눅스 시험 창. 도우미와 같은 GTK로 만든다.
+const GTK = `import gi, sys
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk
+window = Gtk.Window(title="WAM 화면 시험"); window.set_default_size(480, 240); window.set_position(Gtk.WindowPosition.CENTER)
+box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12, margin=20); window.add(box)
+entry = Gtk.Entry(); entry.get_accessible().set_name("이름"); box.pack_start(entry, False, False, 0)
+row = Gtk.Box(spacing=12); box.pack_start(row, False, False, 0)
+def write(value): open(sys.argv[1], "w", encoding="utf-8").write(value)
+save = Gtk.Button(label="저장"); save.connect("clicked", lambda _: write("저장:" + entry.get_text())); row.pack_start(save, False, False, 0)
+cancel = Gtk.Button(label="취소"); cancel.connect("clicked", lambda _: write("취소")); row.pack_start(cancel, False, False, 0)
+window.connect("destroy", Gtk.main_quit); window.show_all(); window.present(); Gtk.main()
+`;
+const script = path.join(root, LINUX ? "window.py" : "window.ps1"); fs.writeFileSync(script, LINUX ? GTK : WINDOW);
 const window = MAC ? spawn("/usr/bin/osascript", ["-e", 'activate', "-e", 'display dialog "이름" default answer "" buttons {"취소", "저장"} with title "WAM 화면 시험"'], { stdio: ["ignore", "pipe", "inherit"] })
-  : spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { stdio: "inherit" });
+  : LINUX ? spawn("python3", [script, output], { stdio: "inherit" }) : spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { stdio: "inherit" });
 let answer = ""; window.stdout?.setEncoding("utf8").on("data", (chunk: string) => { answer += chunk; });
 const helper = new ScreenHelper(root);
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
@@ -52,9 +66,9 @@ async function main(): Promise<void> {
   const saved = MAC ? answer.trim() : fs.existsSync(output) ? fs.readFileSync(output, "utf8") : "(없음)";
   console.log("결과", saved, "관리자", helper.admin);
   if (saved !== (MAC ? "button returned:저장, text returned:한글 abc 😀1" : "저장:한글 abc 😀1")) throw new Error("입력한 글이 다릅니다.");
-  if (!MAC) {
+  if (process.platform === "win32") {
     // 관리자 권한으로 켜서 파이프로 주고받는지 본다. GitHub 윈도우는 확인 창 없이 관리자 권한을 준다.
-    helper.useAdmin(true);
+    helper.configure(true);
     view = await timed("관리자로 켜고 읽기", () => helper.list());
     await helper.act([{ type: "click", element: find("이름", "edit") }, { type: "key", keys: "shift home" }, { type: "text", text: "관리자 입력" }, { type: "click", element: find("저장", "button") }]);
     await wait(500);

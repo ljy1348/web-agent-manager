@@ -118,6 +118,8 @@ import { RemoteDelegationService } from "./services/remote-delegation";
 import type { Provider } from "../shared/types";
 import { WorkRouter } from "./services/work-router";
 import { DecisionModelService } from "./services/decision-model";
+import { ScreenBenchmarkService } from "./services/screen/screen-benchmark";
+import { SpeechService } from "./services/screen/speech";
 import { ScreenControlService } from "./services/screen/screen-control";
 import { connectDesktopIndicator } from "./services/screen/desktop-indicator";
 import { ModelBenchmarkService } from "./services/model-benchmarks";
@@ -306,6 +308,8 @@ async function main(): Promise<void> {
   const decisionModels = new DecisionModelService({ database, machine: () => workRouter.machine() });
   const desktopIndicator = connectDesktopIndicator(() => screenControl.stop());
   const screenControl: ScreenControlService = new ScreenControlService({ database, dataDir: config.dataDir, decisions: decisionModels, onActive: desktopIndicator });
+  const speech = new SpeechService({ dataDir: config.dataDir, cpuCores: () => os.availableParallelism() });
+  const screenBenchmark = new ScreenBenchmarkService({ database });
   const gitWorkspaces = new GitWorkspaceService(database, config);
   const agentBridge = new AgentBridge({
     database,
@@ -415,7 +419,7 @@ async function main(): Promise<void> {
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
   app.use("/api", createDecisionModelRouter(database, decisionModels));
-  app.use("/api", createScreenControlRouter(database, screenControl));
+  app.use("/api", createScreenControlRouter(database, screenControl, speech, screenBenchmark));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
@@ -553,6 +557,8 @@ async function main(): Promise<void> {
     shuttingDown = true;
     selfUpdate.stop();
     screenControl.stop();
+    speech.stop();
+    screenBenchmark.stop();
     decisionModels.stop();
     if (config.runtimeEnabled) usage.stop();
     if (config.runtimeEnabled) usageResetNotifier.stop();

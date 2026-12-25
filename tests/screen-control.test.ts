@@ -16,19 +16,19 @@ const element = (id: number, name: string, patch: Partial<ScreenElement> = {}): 
 const view = (elements: ScreenElement[], patch: Partial<ScreenView["window"]> = {}): ScreenView => ({ window: { id: "7", title: "문서", app: "notepad", blocked: false, box: [100, 100, 2800, 1400], ...patch }, elements });
 
 // 가짜 도우미와 함께 서비스를 연다. 채팅 1과 2가 있다.
-function setup(options: { view?: ScreenView; platform?: NodeJS.Platform; decide?: { choice: string; probability: number } | null; enabled?: boolean } = {}) {
+function setup(options: { view?: ScreenView; platform?: NodeJS.Platform; decide?: { choice: string; probability: number } | null; enabled?: boolean; environment?: NodeJS.ProcessEnv } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-screen-"));
   const database = openDatabase({ dataDir: root, homeDir: root } as AppConfig);
   database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'a', 'x', 'admin'); INSERT INTO projects(id, name, path, source) VALUES (1, 'p', '/p', 'manual'); INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'codex', 'a', 'running', 'x'), (2, 1, 'grok', 'b', 'running', 'y')");
   const state = { view: options.view ?? view([element(1, "저장(S)"), element(2, "취소"), element(3, "이름", { role: "edit" })]) };
   const helper = {
-    list: vi.fn(async () => state.view), stop: vi.fn(), useAdmin: vi.fn(),
+    list: vi.fn(async () => state.view), stop: vi.fn(), configure: vi.fn(), driverError: "",
     act: vi.fn(async (steps: ScreenStep[]) => ({ done: steps.length })),
     shot: vi.fn(async (file: string, crop?: { box: number[]; size: number[] }) => { fs.writeFileSync(file, "그림"); return { file, box: crop?.box ?? [] }; }),
   };
   const active: boolean[] = [];
   const decide = vi.fn(async () => options.decide ? { ...options.decide, ms: 1 } : null);
-  const service = new ScreenControlService({ database, dataDir: root, helper, platform: options.platform ?? "win32", decisions: { decide }, onActive: (value) => active.push(value) });
+  const service = new ScreenControlService({ database, dataDir: root, helper, platform: options.platform ?? "win32", environment: options.environment ?? {}, decisions: { decide }, onActive: (value) => active.push(value) });
   if (options.enabled !== false && (options.platform ?? "win32") !== "linux") service.save({ enabled: true });
   helper.stop.mockClear();
   cleanups.push(() => { service.stop(); database.close(); fs.rmSync(root, { recursive: true, force: true }); });
@@ -79,7 +79,7 @@ describe("화면 조작 관리(#216)", () => {
     await expect(service.read(1, {})).rejects.toThrow("화면 조작 시작");
     service.save({ enabled: true, admin: true });
     await service.start(1, 1);
-    expect(helper.useAdmin).toHaveBeenLastCalledWith(true);
+    expect(helper.configure).toHaveBeenLastCalledWith(true, null);
     expect(service.state().session?.chatId).toBe(1);
     await expect(service.read(2, {})).rejects.toThrow("화면 조작 시작");
     await expect(service.start(2, 1)).rejects.toThrow("#1");
@@ -88,10 +88,19 @@ describe("화면 조작 관리(#216)", () => {
     await expect(service.act(1, { steps: [{ type: "key", keys: "enter" }] })).rejects.toThrow("화면 조작 시작");
   });
 
-  it("리눅스 서버에서는 지원하지 않는다고 알린다", async () => {
-    const { service } = setup({ platform: "linux" });
-    expect(service.state().supported).toBe(false);
-    await expect(service.start(1, 1)).rejects.toThrow("윈도우와 맥");
+  it("화면이 없는 리눅스 서버와 Wayland에서는 이유를 알리고, Xorg에서는 쓸 수 있다", async () => {
+    const at = (environment: NodeJS.ProcessEnv) => setup({ platform: "linux", environment }).service;
+    expect(at({}).state()).toMatchObject({ supported: false, reason: expect.stringContaining("화면이 연결된") });
+    await expect(at({ DISPLAY: ":0", WAYLAND_DISPLAY: "wayland-0" }).start(1, 1)).rejects.toThrow("Xorg");
+    const xorg = at({ DISPLAY: ":0" }); xorg.save({ enabled: true });
+    expect((await xorg.start(1, 1)).session?.chatId).toBe(1);
+  });
+
+  it("하드웨어 입력을 골랐는데 드라이버가 없으면 다른 방식으로 몰래 바꾸지 않는다", async () => {
+    const { service } = setup();
+    service.save({ enabled: true, driver: true });
+    await expect(service.start(1, 1)).rejects.toThrow("드라이버가 설치되지 않았습니다");
+    expect(service.state().session).toBeNull();
   });
 
   it("위치는 줄인 그림의 점으로 알리고, 받은 점은 실제 화면 위치로 되돌린다", async () => {
