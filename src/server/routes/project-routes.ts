@@ -829,7 +829,7 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  // 공급자 네이티브 분기(Codex thread/fork, Claude·Grok --fork-session)로 새 채팅을 만든다.
+  // 공급자 네이티브 분기(Codex thread/fork, Claude·Grok --fork-session, Antigravity /fork)로 새 채팅을 만든다.
   router.post("/chats/:id/fork", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!branches) throw new Error("대화 분기 서비스가 준비되지 않았습니다.");

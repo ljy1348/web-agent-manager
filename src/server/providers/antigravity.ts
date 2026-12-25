@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
+import { agyForkOrigin, agyTranscriptFile, findAgyFork } from "./antigravity-fork";
 import { AGY_QUEUE_FOOTER, agySendNowKey, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
 import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
@@ -299,15 +300,37 @@ function restoreTruncatedContent(file: string, records: TranscriptRecord[]): Tra
   return records.map((record) => isTruncated(record) && found.has(stepKey(record)) ? { ...record, content: found.get(stepKey(record)) } : record);
 }
 
+// 분기한 대화의 기록에는 분기 뒤의 단계만 남는다(실측). 원래 대화에서 분기 지점까지의 기록을 찾아 돌려준다(#231).
+// 분기한 대화를 다시 분기했을 수 있어 거슬러 올라가되, 잘못된 기록에 갇히지 않게 깊이를 제한한다.
+function inheritedRecords(appDataDir: string, conversationId: string, depth = 0): TranscriptRecord[] {
+  const origin = depth < 20 ? agyForkOrigin(appDataDir, conversationId) : null;
+  if (!origin) return [];
+  const file = agyTranscriptFile(appDataDir, origin.conversationId);
+  const own = restoreTruncatedContent(file, readTranscript(file) ?? []);
+  const earlier = startsAtBeginning(own) ? [] : inheritedRecords(appDataDir, origin.conversationId, depth + 1);
+  return [...earlier, ...own].filter((record) => typeof record.step_index === "number" && record.step_index <= origin.lastStep);
+}
+
+// 첫 단계부터 적힌 기록은 분기한 대화가 아니므로 대화 DB를 열지 않는다.
+function startsAtBeginning(records: TranscriptRecord[]): boolean {
+  return records.length > 0 && (typeof records[0].step_index !== "number" || records[0].step_index === 0);
+}
+
 // transcript.jsonl과 요약 DB로 공통 세션을 만든다. 작업 폴더를 모르면(요약 행 없음) 채팅에 연결할 수 없어 null이다.
 function parseTranscript(file: string): HistorySession | null {
   const location = transcriptLocation(file);
   if (!location) return null;
   const transcript = readTranscript(file);
-  if (!transcript) return null;
-  const summary = readSummaries(location.appDataDir).get(location.conversationId);
-  if (!summary?.cwd) return null;
-  const records = restoreTruncatedContent(file, transcript);
+  // 분기만 하고 아직 말하지 않은 대화는 기록 파일이 없다.
+  const inherited = transcript && startsAtBeginning(transcript) ? [] : inheritedRecords(location.appDataDir, location.conversationId);
+  if (!transcript && !inherited.length) return null;
+  const summaries = readSummaries(location.appDataDir);
+  const summary = summaries.get(location.conversationId);
+  // 분기 직후에는 요약 행이 아직 없다. 분기한 대화의 작업 폴더는 원래 대화와 같다.
+  const cwd = summary?.cwd || (inherited.length ? summaries.get(agyForkOrigin(location.appDataDir, location.conversationId)!.conversationId)?.cwd : "");
+  if (!cwd) return null;
+  const own = restoreTruncatedContent(file, transcript ?? []);
+  const records = inherited.length ? [...inherited, ...own] : own;
   const messages: HistoryMessage[] = [];
   const tokenEvents: HistoryTokenEvent[] = [];
   let model: string | null = null;
@@ -316,6 +339,8 @@ function parseTranscript(file: string): HistorySession | null {
     if (message) messages.push(message);
     if (record.type !== "PLANNER_RESPONSE") return;
     if (typeof record.model === "string" && record.model) model = record.model;
+    // 이어받은 답변의 토큰은 원래 대화에서 이미 셌다.
+    if (index < inherited.length) return;
     const usage = plannerTokenUsage(record);
     const occurredAt = recordTime(record);
     // 도구만 부른 단계도 과금되므로 내용 유무와 상관없이 모델 호출마다 토큰 이벤트를 남긴다(#134 방식).
@@ -324,22 +349,23 @@ function parseTranscript(file: string): HistorySession | null {
     }
   });
   const firstUser = messages.find((message) => message.role === "user");
-  const createdAt = recordTime(records[0]) ?? summary.lastModifiedAt ?? new Date().toISOString();
+  const createdAt = recordTime(records[0]) ?? summary?.lastModifiedAt ?? new Date().toISOString();
   const updatedAt = recordTime(records.at(-1)) ?? createdAt;
   return {
     provider: "antigravity",
     sessionId: location.conversationId,
-    cwd: summary.cwd,
-    title: (firstUser?.content ?? "").slice(0, 80) || summary.title || "Antigravity 대화",
+    cwd,
+    title: (firstUser?.content ?? "").slice(0, 80) || summary?.title || "Antigravity 대화",
     historyFile: file,
     createdAt,
     updatedAt,
     messages,
     model,
     turnEndedAt: turnEndedAt(records, summary),
-    ...backgroundWork(records),
+    // 뒤에서 도는 작업은 원래 대화에 남으므로 이 대화의 기록만 본다.
+    ...backgroundWork(own),
     tokenEvents,
-    displayTitle: summary.title || null,
+    displayTitle: summary?.title || null,
   };
 }
 
@@ -461,6 +487,17 @@ export class AntigravityAdapter implements ProviderAdapter {
   readonly displayLabel = "Antigravity";
   readonly rewindTuiTrigger = "double_escape" as const;
   readonly supportsSessionRename = true;
+  readonly supportsFork = true;
+  // agy에는 분기해서 시작하는 실행 인자가 없고, `--prompt-interactive /fork`는 모델에게 보내는 말이 된다(실측).
+  // 원래 대화를 연 화면에 `/fork`를 넣으면 그 자리에서 새 대화로 바뀐다(#231).
+  readonly forkInTerminal = {
+    command: "/fork",
+    find: (sourceSessionId: string, since: number): { sessionId: string; historyFile: string } | null => {
+      const appDataDir = path.dirname(this.historyRoot);
+      const sessionId = findAgyFork(appDataDir, sourceSessionId, since);
+      return sessionId ? { sessionId, historyFile: agyTranscriptFile(appDataDir, sessionId) } : null;
+    },
+  };
   readonly collectUsage = collectAntigravityUsage;
   readonly collectModelOptions = collectAntigravityModelOptions;
   readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;
@@ -521,6 +558,11 @@ export class AntigravityAdapter implements ProviderAdapter {
 
   // transcript.jsonl만 대화 기록으로 받는다. 같은 폴더의 transcript_full.jsonl은 잘린 글을 채울 때만 읽는다.
   parseHistoryFile(file: string): HistorySession | null {
+    return parseTranscript(file);
+  }
+
+  // 분기만 하고 아직 말하지 않은 대화처럼, 기록 파일이 생기기 전에도 보여줄 대화가 있으면 돌려준다(#231).
+  readUnwrittenHistory(file: string): HistorySession | null {
     return parseTranscript(file);
   }
 

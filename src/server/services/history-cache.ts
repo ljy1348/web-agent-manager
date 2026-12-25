@@ -182,7 +182,7 @@ export class HistoryCache {
       stat = fs.statSync(file);
     } catch {
       this.invalidate(file);
-      return null;
+      return adapter.readUnwrittenHistory?.(file) ?? null;
     }
     const cached = this.current(file);
     if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {

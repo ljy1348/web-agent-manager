@@ -274,12 +274,16 @@ export interface ProviderAdapter {
   createLaunch(cwd: string, resumeSessionId?: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch;
   // 기존 세션을 새 세션 ID로 네이티브 분기(`--fork-session` 등)해 시작하는 실행 인자를 만든다.
   createForkLaunch?(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch;
+  // 분기 실행 인자가 없는 공급자(Antigravity): 원래 대화를 연 화면에 command를 넣고, since 뒤에 생긴 새 세션을 find로 찾는다(#231).
+  forkInTerminal?: { command: string; find(sourceSessionId: string, since: number): { sessionId: string; historyFile: string } | null };
   // 사용량·모델 조회 전용 CLI에 더 가벼운 실행 모드가 있으면 일반 채팅 실행과 분리해 제공한다.
   createMonitorLaunch?(cwd: string): ProviderLaunch;
   // 추가 계정의 설정 폴더에서 첫 실행 안내를 넘긴다. trustedWorkspace는 WAM 자신의 폴더를 여는 조회용 실행에만 준다(#125).
   prepareAccountConfig?(configDir: string, trustedWorkspace?: string): void;
   // 이어 읽기를 지원하는 공급자는 endByteOffset까지만 읽는다. 다른 공급자는 무시한다.
   parseHistoryFile(file: string, endByteOffset?: number): HistorySession | null;
+  // 기록 파일이 아직 없어도 이어받은 대화가 있으면 돌려준다. 분기 직후의 Antigravity 대화가 그렇다(#231).
+  readUnwrittenHistory?(file: string): HistorySession | null;
   // 기록과 별도로 "아직 다 쉬는 게 아님"을 실시간으로 알려주는 공급자(Antigravity)의 값. 모르면 null이다(#108).
   hasRunningBackgroundWork?(file: string): boolean | null;
   // 지금 켜져 있는 CLI가 시작된 시각(ms). 그 전에 띄운 명령은 CLI와 함께 사라졌다고 본다. 모르면 null.

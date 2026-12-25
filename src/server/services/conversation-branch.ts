@@ -29,7 +29,7 @@ export type CodexBranchClientFactory = (environment: Record<string, string>) => 
 export interface ConversationBranchSessionController {
   isAttached(chatId: number): boolean;
   start(chatId: number, resume?: boolean): void;
-  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void;
+  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void | Promise<void>;
   stop(chatId: number, user: AuthUser | null): Promise<void>;
   triggerRewindTui(chatId: number): Promise<"slash_rewind" | "double_escape">;
 }
@@ -133,14 +133,14 @@ export class ConversationBranchService {
     if (turnId) {
       throw new Error(`${adapter.displayLabel}는 특정 턴 지정 분기를 CLI에서 지원하지 않습니다. 현재 시점 분기만 가능합니다.`);
     }
-    if (!adapter.createForkLaunch) {
+    if (!adapter.createForkLaunch && !adapter.forkInTerminal) {
       throw new Error(`${adapter.displayLabel} 대화 분기 실행기가 준비되지 않았습니다.`);
     }
 
     const newSessionId = adapter.supportsNewSessionId ? crypto.randomUUID() : null;
     const createdId = this.insertForkedChatRow(source, title, newSessionId, null);
     try {
-      this.sessions.startForked(createdId, source.provider_session_id, newSessionId ?? undefined);
+      await this.sessions.startForked(createdId, source.provider_session_id, newSessionId ?? undefined);
     } catch (error) {
       this.database.prepare("DELETE FROM chats WHERE id = ?").run(createdId);
       throw error;

@@ -70,6 +70,9 @@ const AUTO_APPROVE_MAX_RETRIES = 3;
 // 웹 질문을 막 제출한 직후 CLI가 끝나면 history-sync의 다음 전체 발견(30초)보다 종료 이벤트가 먼저
 // 올 수 있다. 그 채팅만 한 주기 기다렸다가 실제 기록이 붙었는지 재확인한다.
 const EMPTY_CHAT_ACTIVITY_GRACE_MS = 35_000;
+// 화면에서 분기하는 동안만 쓰는 임시 세션 ID 머리말과, 새 대화를 기다리는 시간(실측 0.5초 안, #231).
+const FORK_PENDING = "fork-pending:";
+const FORK_CONFIRM_MS = 10_000;
 // 같은 판정 결과에서 스피너·경과 시간만 바뀌는 화면은 이 간격보다 자주 상세 로그를 남기지 않는다.
 // debug 운영에서 0.5초마다 화면 전체가 직렬화되어 서버 힙과 로그 파일이 함께 커진 실측을 막는다.
 const TERMINAL_STATE_LOG_INTERVAL_MS = 30_000;
@@ -366,9 +369,15 @@ export class SessionManager {
   }
 
   // 기존 세션을 공급자 네이티브 분기 플래그(`--fork-session` / `codex fork`)로 새 tmux/PTY 세션에서 연다.
-  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void {
+  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void | Promise<void> {
     const chat = this.getChat(chatId);
     if (this.terminals.has(chatId)) return;
+    if (this.adapters.get(chat.provider)?.forkInTerminal) {
+      const forked = this.forkInsideTerminal(chat, sourceSessionId);
+      // 분기하는 동안 온 메시지는 끝난 뒤 새 대화에 보낸다.
+      this.inputQueues.set(chatId, forked.catch(() => undefined));
+      return forked;
+    }
     if (tmuxExists(chat.tmux_name)) {
       this.attach(chat);
       return;
@@ -387,6 +396,35 @@ export class SessionManager {
     }
     const account = this.accounts.resolveForChat(chat.provider, chat.account_id);
     this.launchTerminal(chat, launch, account, "starting", newSessionId);
+  }
+
+  // 원래 대화를 열어 CLI 분기 명령을 넣고, 새 대화가 확인된 뒤에만 채팅에 연결한다(#231).
+  // 확인 전에는 화면이 아직 원래 대화이므로, 그동안 온 메시지가 원래 대화에 들어가지 않게 표시해 둔다.
+  private async forkInsideTerminal(chat: ChatWithProject, sourceSessionId: string): Promise<void> {
+    const adapter = this.getAdapter(chat.provider);
+    const fork = adapter.forkInTerminal!;
+    this.database.prepare("UPDATE chats SET provider_session_id = ? WHERE id = ?").run(`${FORK_PENDING}${chat.id}`, chat.id);
+    try {
+      const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
+      this.launchTerminal(chat, adapter.createLaunch(chat.workspace_path, sourceSessionId, undefined, profile), this.accounts.resolveForChat(chat.provider, chat.account_id), "starting");
+      const terminal = await this.waitUntilReady(chat.id, chat.provider);
+      const since = Date.now() - 1_000;
+      pastePromptToTmux(terminal.tmuxName, fork.command);
+      await new Promise((resolve) => setTimeout(resolve, adapter.promptQuirks?.pasteSubmitDelayMs ?? 120));
+      sendTmuxEnter(terminal.tmuxName);
+      const deadline = Date.now() + FORK_CONFIRM_MS;
+      let created = fork.find(sourceSessionId, since);
+      while (!created && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        created = fork.find(sourceSessionId, since);
+      }
+      if (!created) throw new Error(`${adapter.displayLabel} CLI가 대화를 분기하지 않았습니다. 잠시 뒤 다시 시도해주세요.`);
+      this.database.prepare("UPDATE chats SET provider_session_id = ?, history_file = ? WHERE id = ?").run(created.sessionId, created.historyFile, chat.id);
+      this.realtime.broadcast("history_updated", { chatId: chat.id });
+    } catch (error) {
+      if (this.terminals.has(chat.id) || tmuxExists(chat.tmux_name)) await this.stop(chat.id, null).catch(() => undefined);
+      throw error;
+    }
   }
 
   // Claude `/rewind` 또는 Antigravity `Esc×2` 네이티브 TUI 되감기 피커를 연다.
@@ -465,6 +503,7 @@ export class SessionManager {
     if (!chat.provider_session_id || !chat.history_file) return false;
     try {
       const historyFile = currentRolloutFile(chat.history_file);
+      if (!fs.existsSync(historyFile)) return adapter.readUnwrittenHistory?.(historyFile)?.sessionId === chat.provider_session_id;
       if (!fs.statSync(historyFile).isFile()) return false;
       return adapter.parseHistoryFile(historyFile)?.sessionId === chat.provider_session_id;
     } catch {
@@ -761,6 +800,8 @@ export class SessionManager {
   private async sendPromptNow(chatId: number, text: string, user: AuthUser | null, options: PromptDispatchOptions = {}): Promise<string> {
     let chat = this.getChat(chatId);
     let adapter = this.getAdapter(chat.provider);
+    // 분기 중에 서버가 꺼졌던 채팅이다. 화면이 원래 대화일 수 있어 보내지 않는다(#231).
+    if (chat.provider_session_id?.startsWith(FORK_PENDING)) throw new Error("분기를 마치지 못한 채팅입니다. 이 채팅을 지우고 원래 채팅에서 다시 분기해주세요.");
     if (this.structuredTransport?.ownsForSend(chatId)) {
       const prepared = prepareChatPrompt(chatId, chat.project_path, chat.workspace_path, text);
       try {

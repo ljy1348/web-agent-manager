@@ -50,6 +50,7 @@ function createTestEnv() {
     rpc: [] as Array<{ method: string; params?: Record<string, unknown> }>,
   };
   let attachedIds = new Set<number>();
+  let forkError = "";
   const sessions: ConversationBranchSessionController = {
     isAttached: (chatId) => attachedIds.has(chatId),
     start: (chatId, resume) => {
@@ -58,6 +59,7 @@ function createTestEnv() {
       database.prepare("UPDATE chats SET status = 'running' WHERE id = ?").run(chatId);
     },
     startForked: (chatId, sourceSessionId, newSessionId) => {
+      if (forkError) return Promise.reject(new Error(forkError));
       calls.forked.push({ chatId, sourceSessionId, newSessionId });
       attachedIds.add(chatId);
       database.prepare("UPDATE chats SET status = 'running' WHERE id = ?").run(chatId);
@@ -86,7 +88,7 @@ function createTestEnv() {
     close: vi.fn(),
   }));
   const service = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime, connectCodex);
-  return { dir, projectDir, config, database, projectId, user, adapters, accounts, historyCache, broadcasts, calls, attachedIds, service };
+  return { dir, projectDir, config, database, projectId, user, adapters, accounts, historyCache, broadcasts, calls, attachedIds, service, failFork: (message: string) => { forkError = message; } };
 }
 
 describe("ConversationBranchService (네이티브 Fork · Rewind)", () => {
@@ -173,7 +175,7 @@ describe("ConversationBranchService (네이티브 Fork · Rewind)", () => {
     env.database.close();
   });
 
-  it("Claude는 --fork-session과 /rewind TUI 트리거를, Antigravity는 Esc×2 피커를 실행하며 미지원 분기는 명확히 거부한다", async () => {
+  it("Claude는 --fork-session과 /rewind TUI 트리거를, Antigravity는 화면 분기와 Esc×2 피커를 실행한다", async () => {
     const env = createTestEnv();
     const claudeChatId = Number(env.database.prepare(`
       INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, busy)
@@ -203,8 +205,14 @@ describe("ConversationBranchService (네이티브 Fork · Rewind)", () => {
     const agyRewind = await env.service.rewindChat(agyChatId, env.user, { mode: "tui" });
     expect(agyRewind).toMatchObject({ rewound: true, mode: "tui", trigger: "double_escape", openTerminal: true });
 
-    // Antigravity는 CLI/API 분기 미지원 오류를 명확히 낸다.
-    await expect(env.service.forkChat(agyChatId, env.user)).rejects.toThrow("지원하지 않습니다");
+    // Antigravity는 화면에 `/fork`를 넣어 분기한다. 실패하면 만들던 채팅을 남기지 않는다(#231).
+    const agyFork = await env.service.forkChat(agyChatId, env.user);
+    expect(agyFork).toMatchObject({ provider: "antigravity", title: "AGY 대화 (분기)" });
+    expect(env.calls.forked.at(-1)).toMatchObject({ chatId: agyFork.id, sourceSessionId: "agy-sess-1", newSessionId: undefined });
+    const before = env.database.prepare("SELECT COUNT(*) AS count FROM chats").get();
+    env.failFork("분기하지 않았습니다");
+    await expect(env.service.forkChat(agyChatId, env.user)).rejects.toThrow("분기하지 않았습니다");
+    expect(env.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual(before);
 
     // HTTP 라우트 통합 확인 (POST /chats/:id/fork, POST /chats/:id/rewind)
     const app = express();

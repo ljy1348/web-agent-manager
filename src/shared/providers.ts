@@ -30,7 +30,6 @@ export function isProvider(value: unknown): value is Provider {
 export const PROVIDER_EXCEPTIONS = {
   extraAccounts: { antigravity: "CLI에 데이터 폴더를 따로 지정하는 설정이 없어 기본 계정만 쓴다(#195)." },
   resetCredits: { grok: "CLI에 사용량 초기화권이 없다.", antigravity: "CLI에 사용량 초기화권이 없다." },
-  fork: { antigravity: "분기한 대화의 기록에 이전 내용이 없어, 이어 붙이는 작업을 마친 뒤 넣는다." },
   planReview: { antigravity: "CLI에 계획을 확인받는 화면이 없다." },
   promptSuggestion: { codex: "CLI에 다음 문장을 제안하는 기능이 없다.", antigravity: "CLI에 다음 문장을 제안하는 기능이 없다." },
   turnHooks: { antigravity: "훅 파일(hooks.json)이 사용자와 함께 쓰는 하나뿐이라 고치지 않고, 요약 DB와 화면으로 작업 상태를 안다." },

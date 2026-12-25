@@ -48,11 +48,11 @@ describe("공급자 공통 정의(#229)", () => {
     const adapters: ProviderAdapter[] = [new CodexAdapter([], {}), new ClaudeAdapter("", {}), new GrokAdapter(), new AntigravityAdapter()];
     expect(adapters.map((adapter) => adapter.id)).toEqual([...PROVIDER_IDS]);
     const having = (check: (adapter: ProviderAdapter) => unknown) => adapters.filter(check).map((adapter) => adapter.id);
-    expect(having((adapter) => adapter.supportsFork)).toEqual(providersWith("fork"));
     expect(having((adapter) => adapter.readPromptSuggestion)).toEqual(providersWith("promptSuggestion"));
     // 모든 공급자가 갖춰야 하는 기능
     for (const [name, check] of Object.entries<(adapter: ProviderAdapter) => unknown>({
       "이름 바꾸기": (adapter) => adapter.supportsSessionRename,
+      "대화 분기": (adapter) => adapter.supportsFork,
       "CLI 대기열": (adapter) => adapter.readCliQueue,
       "바로 보내기": (adapter) => adapter.cliSendNowKey,
       "승인과 질문 답변": (adapter) => adapter.resolveApprovalInput,
