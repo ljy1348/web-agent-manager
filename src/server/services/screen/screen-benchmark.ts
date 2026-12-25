@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
 import http from "node:http";
 import { spawn } from "node:child_process";
+import { PROVIDER_IDS } from "../../../shared/providers";
 import type { AppDatabase } from "../../core/database";
 import { BENCHMARK_PAGE, BENCHMARK_TASKS } from "./benchmark-page";
 
 const OPEN_MS = 30 * 60_000;
-export const BENCHMARK_RUNNERS = ["quick", "claude", "codex", "grok", "antigravity", "skydive", "person"] as const;
+// 공급자 말고도 바로 시키기, Skydive, 사람이 같은 과제를 할 수 있다.
+export const BENCHMARK_RUNNERS = ["quick", ...PROVIDER_IDS, "skydive", "person"] as const;
 export type BenchmarkRunner = typeof BENCHMARK_RUNNERS[number];
 export interface BenchmarkResult { id: number; runner: BenchmarkRunner; model: string; totalMs: number; done: number; mistakes: number; steps: number[]; createdAt: string }
 export interface BenchmarkState { open: { runner: BenchmarkRunner; url: string } | null; tasks: string[]; prompt: string; results: BenchmarkResult[] }

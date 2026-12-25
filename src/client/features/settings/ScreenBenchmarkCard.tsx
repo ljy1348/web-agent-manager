@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
+import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import { copyText } from "../../lib/clipboard";
 
 interface Result { id: number; runner: string; model: string; totalMs: number; done: number; mistakes: number; steps: number[]; createdAt: string }
 interface BenchmarkInfo { open: { runner: string; url: string } | null; tasks: string[]; prompt: string; results: Result[] }
-const RUNNERS: Array<[string, string]> = [["quick", "바로 시키기"], ["claude", "Claude"], ["codex", "Codex"], ["grok", "Grok"], ["antigravity", "Antigravity"], ["skydive", "Skydive"], ["person", "직접 하기"]];
+const RUNNERS: Array<[string, string]> = [["quick", "바로 시키기"], ...PROVIDER_OPTIONS.map(({ id, label }): [string, string] => [id, label]), ["skydive", "Skydive"], ["person", "직접 하기"]];
 const nameOf = (runner: string): string => RUNNERS.find(([id]) => id === runner)?.[1] ?? runner;
 const seconds = (ms: number): string => `${(ms / 1000).toFixed(1)}초`;
 const HOW: Record<string, string> = { quick: "채팅에서 화면 조작을 시작하고, 과제를 하나씩 말하거나 적으세요.", skydive: "아래 글을 Skydive에 말하거나 붙여넣으세요.", person: "열린 창에서 직접 과제를 하세요." };
