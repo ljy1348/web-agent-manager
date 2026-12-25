@@ -34,6 +34,14 @@ export class ApiError extends Error {
   }
 }
 
+// 성공 응답을 받다가 연결이 끊긴 경우. fetch의 네트워크 오류와 똑같이 다루도록 TypeError로 둔다(#242).
+export class InterruptedResponseError extends TypeError {
+  constructor() {
+    super("응답을 받는 중에 연결이 끊겼습니다. 다시 시도해 주세요.");
+    this.name = "InterruptedResponseError";
+  }
+}
+
 export function notifyAuthenticationRequired(): void {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(AUTHENTICATION_REQUIRED_EVENT));
 }
@@ -82,7 +90,11 @@ function maskForLog(value: unknown): string {
 
 // 인증·CSRF를 포함해 JSON API를 호출한다.
 export function api(path: string, options: RequestInit = {}): Promise<any> {
-  return requestApi(path, options, false);
+  return requestApi(path, options, false).catch((error: unknown) => {
+    // 조회는 다시 해도 안전하므로 끊긴 응답이면 한 번 더 받는다.
+    if (error instanceof InterruptedResponseError && ["GET", "HEAD"].includes(options.method ?? "GET")) return requestApi(path, options, false);
+    throw error;
+  });
 }
 
 // 재인증 후 재시도는 1회만 하도록 retried로 구분한다. 재인증 가드는 라우트 실행 전에 막으므로 재시도해도 작업이 두 번 실행되지 않는다.
@@ -104,7 +116,11 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
     console.debug("[web-agent-manager:api]", method, path, 204, { ms: Date.now() - startedAt, in: requestBody, out: "" });
     return null;
   }
-  const data = await response.json().catch(() => ({}));
+  // 앱을 뒤로 보내면 본문이 중간에 끊긴다. 빈 성공 응답으로 넘기면 화면이 없는 값을 읽다 멈춘다(#242).
+  const data = await response.text().then((text) => (text ? JSON.parse(text) : {})).catch(() => {
+    if (response.ok) throw new InterruptedResponseError();
+    return {};
+  });
   console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: maskForLog(data) });
   if (!response.ok) {
     const message = data.error || `HTTP ${response.status}`;

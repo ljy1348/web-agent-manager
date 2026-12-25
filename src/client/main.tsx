@@ -1610,4 +1610,4 @@ function App(): React.ReactElement {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode><ScreenErrorBoundary resetKey="app"><App /></ScreenErrorBoundary></React.StrictMode>);
