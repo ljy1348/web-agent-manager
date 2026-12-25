@@ -9,6 +9,7 @@ const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
 const { buildReport, issueUrl } = require("./problem-report.cjs");
+const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
 
 let mainWindow = null;
@@ -154,10 +155,18 @@ async function assertPortFree() {
 function startLocalServer() {
   if (serverProcess || remoteMode) return;
   // Windows는 tmux 없이 동작한다. macOS는 없으면 채팅을 열 수 없으므로 서버를 띄우기 전에 알린다(#142).
-  if (process.platform === "darwin" && !findCommand("tmux", process.env.PATH)) throw new Error("tmux가 필요합니다. 터미널에서 brew install tmux를 실행한 뒤 다시 시작하세요.");
+  const tmux = process.platform === "darwin" ? findCommand("tmux", process.env.PATH) : null;
+  if (process.platform === "darwin" && !tmux) throw new Error("tmux가 필요합니다. 터미널에서 brew install tmux를 실행한 뒤 다시 시작하세요.");
   const entry = path.join(backendRoot, "dist", "server", "src", "server", "index.js");
   if (!fs.existsSync(entry)) throw new Error(`web-agent-manager 서버 파일을 찾을 수 없습니다: ${entry}`);
   fs.mkdirSync(dataDir(), { recursive: true, mode: 0o700 });
+  // 채팅이 같은 네트워크의 기기에 접속할 수 있게 tmux를 터미널 앱으로 먼저 켠다. 서버 시작은 기다리게 하지 않는다(#206).
+  if (tmux) {
+    void ensureTmuxFromTerminal({ tmux, directory: app.getPath("userData") }).then((result) => {
+      if (result === "started") appLog("info", "tmux", "터미널 앱으로 tmux를 켰습니다.");
+      if (result === "failed") appLog("warn", "tmux", "터미널 앱으로 tmux를 켜지 못했습니다. 채팅은 열리지만 같은 네트워크의 기기에 접속하지 못할 수 있습니다.");
+    }).catch((error) => appLog("warn", "tmux", error));
+  }
   const child = spawn(resolveNodeCommand(), [entry], {
     cwd: backendRoot,
     env: {

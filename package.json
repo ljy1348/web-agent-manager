@@ -150,6 +150,9 @@
         "zip"
       ],
       "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "연결된 다른 컴퓨터와 같은 네트워크의 기기에 접속할 때 사용합니다."
+      },
       "extraResources": [
         {
           "from": "build-resources/mac-node",

@@ -31,7 +31,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   const trays: any[] = [];
   const handlers = new Map<string, (event: unknown, input?: unknown) => Promise<unknown>>();
   const blockers = new Set<number>();
-  const state = { quit: 0, killed: 0, notices: [] as any[], appMenu: [] as Item[], opened: [] as string[], copied: "" };
+  const state = { quit: 0, killed: 0, tmuxStarts: 0, notices: [] as any[], appMenu: [] as Item[], opened: [] as string[], copied: "" };
   class FakeWindow extends EventEmitter {
     visible = false;
     fullScreen = false;
@@ -85,6 +85,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   const modules: Record<string, unknown> = {
     electron, "node:child_process": childProcess,
     "./local-node.cjs": { ...localNode, readLoginShellPath: async () => "/usr/bin", findCommand: () => "/usr/bin/tmux" },
+    "./mac-tmux.cjs": { ensureTmuxFromTerminal: async () => { state.tmuxStarts += 1; return "running"; } },
   };
   // 처음 상태 확인은 포트가 비었는지 보는 것이라 실패해야 한다.
   let calls = 0;
@@ -107,7 +108,8 @@ describe("창을 닫아도 계속 실행 #174", () => {
         const { app, window, trays, state } = await launch(platform, mode);
         window.close();
         expect(window.visible).toBe(false);
-        expect(state).toMatchObject({ quit: 0, killed: 0 });
+        // 이 맥에서 서버를 띄울 때만 tmux를 준비한다(#206).
+        expect(state).toMatchObject({ quit: 0, killed: 0, tmuxStarts: platform === "darwin" && mode === "local" ? 1 : 0 });
         // 꺼진 것이 아니라는 안내는 처음 한 번만 한다.
         expect(state.notices).toHaveLength(1);
         expect(state.notices[0].detail).toContain(platform === "darwin" ? "메뉴 막대" : "트레이");

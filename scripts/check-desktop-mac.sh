@@ -26,6 +26,18 @@ server_path="$(ps eww -o command= -p "$pid" | tr ' ' '\n' | sed -n 's/^PATH=//p'
 echo "PATH: $server_path"
 [[ ":$server_path:" == *":$(dirname "$(command -v tmux)"):"* ]] || { echo "tmux 폴더가 PATH에 없습니다."; exit 1; }
 
+# 앱이 tmux를 터미널 앱으로 켰는지, macOS가 그 책임 프로그램을 터미널로 보는지 확인한다. 아니면 채팅에서 같은 네트워크 기기에 접속하지 못한다(#206).
+if tmux -V >/dev/null 2>&1; then
+  for _ in $(seq 20); do tmux has-session -t wam-keep 2>/dev/null && break; sleep 1; done
+  tmux has-session -t wam-keep || { echo "tmux가 켜지지 않았습니다."; cat "$data/app.log" || true; exit 1; }
+  tmux_pid="$(tmux display-message -p -t wam-keep '#{pid}')"
+  responsible="$(sudo launchctl procinfo "$tmux_pid" 2>/dev/null | sed -n 's/^responsible path = //p' | head -1)"
+  echo "터미널 tmux 책임 프로그램: ${responsible:-알 수 없음}"
+  [[ "$responsible" == *"/Terminal.app/"* ]] || { echo "tmux가 터미널 앱 소속이 아닙니다."; exit 1; }
+  sleep 4
+  echo "터미널 창 수: $(osascript -e 'tell application "Terminal" to count windows' 2>&1 || true)"
+fi
+
 # 앱과 같은 Node·같은 파일로 터미널을 실제로 띄운다. 서버 응답만 보면 posix_spawnp 실패를 놓친다(#144).
 root="$app/Contents/Resources/app"
 [ -x "$root/node_modules/node-pty/prebuilds/darwin-$(uname -m | sed 's/x86_64/x64/')/spawn-helper" ] || { echo "spawn-helper에 실행 권한이 없습니다."; exit 1; }
