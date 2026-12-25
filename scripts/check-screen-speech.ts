@@ -24,9 +24,13 @@ function distance(left: string, right: string): number {
 
 // WAV에서 16비트 한 채널 소리만 꺼낸다.
 function samples(file: Buffer): Buffer {
-  if (file.readUInt16LE(22) !== 1 || file.readUInt32LE(24) !== 16_000 || file.readUInt16LE(34) !== 16) throw new Error("시험 음성의 형식이 다릅니다.");
-  for (let at = 12; at < file.length - 8; at += 8 + file.readUInt32LE(at + 4)) if (file.toString("latin1", at, at + 4) === "data") return file.subarray(at + 8, at + 8 + file.readUInt32LE(at + 4));
-  throw new Error("시험 음성에 소리가 없습니다.");
+  let right = false;
+  for (let at = 12; at < file.length - 8; at += 8 + file.readUInt32LE(at + 4) + file.readUInt32LE(at + 4) % 2) {
+    const name = file.toString("latin1", at, at + 4);
+    if (name === "fmt ") right = file.readUInt16LE(at + 10) === 1 && file.readUInt32LE(at + 12) === 16_000 && file.readUInt16LE(at + 22) === 16;
+    if (name === "data") { if (!right) break; return file.subarray(at + 8, at + 8 + file.readUInt32LE(at + 4)); }
+  }
+  throw new Error("시험 음성의 형식이 다릅니다.");
 }
 
 // 조용한 꼬리를 뺀 실제 말소리의 끝 위치.
