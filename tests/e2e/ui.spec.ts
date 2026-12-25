@@ -494,6 +494,9 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect(page.locator(".tool-steps")).toHaveCount(0);
   expect(await page.locator(".messages").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   // 백업 목록에서 삭제 버튼으로 백업 사본만 지울 수 있어야 한다(원본 채팅과는 별개 — 확인 대화상자를 거침).
+  // 화면이 갱신돼도 답변 속 그림을 새로 만들거나 다시 요청하지 않아야 한다(#244).
+  const keptThumb = await page.locator(".attachment-thumb-broken").elementHandle();
+  const imageRequestsBefore = projectImageRequests.length;
   await page.getByRole("button", { name: "백업 목록 보기 (1)" }).click();
   await expect(page.getByText("백업된 세션")).toBeVisible();
   fs.mkdirSync("artifacts", { recursive: true });
@@ -502,6 +505,8 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.locator(".backup-item").getByRole("button", { name: "삭제", exact: true }).click();
   await expect(page.getByText("백업된 세션")).toHaveCount(0);
   expect(deleteBackupRequests).toEqual(["/api/session-backups/codex-backup-1"]);
+  expect(await keptThumb!.evaluate((element) => element.isConnected)).toBe(true);
+  expect(projectImageRequests.length).toBe(imageRequestsBefore);
   // 원본 파일이 삭제되는 등으로 첨부 이미지 로딩이 실패해도(404) 깨진 이미지 대신 고정 크기 안내
   // 박스로 바뀌어야 한다 — 크기 없는 img가 로딩 실패 순간 크기 변하며 채팅창이 들썩이던 문제 재현·검증.
   const brokenThumb = page.locator(".attachment-thumb-broken");

@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { resolveApiUrl } from "../api";
@@ -421,77 +421,87 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
     return defaultUrlTransform(value);
   }
 
+  // 부품을 렌더링마다 새로 만들면 React가 다른 부품으로 보고 그림·링크·코드 상자를 통째로 갈아 끼운다.
+  // 그림을 다시 요청하며 깜빡이므로 한 번만 만들고, 자주 바뀌는 콜백은 ref로 부른다(#244).
+  const handlers = useRef({ onOpenProjectFile, onOpenChat });
+  handlers.current = { onOpenProjectFile, onOpenChat };
+  const hasOpenChat = Boolean(onOpenChat);
+  const components = useMemo<Components>(() => {
+    const openProjectFile = hasOpenProjectFile ? (path: string, line?: number): void => handlers.current.onOpenProjectFile?.(path, line) : undefined;
+    return {
+      pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
+      code: ({ className, children }) => (
+        <InlineCodeOrFileLink
+          className={className}
+          projectId={projectId}
+          projectPath={projectPath}
+          workspacePath={workspacePath}
+          chatId={chatId}
+          linkBasePath={linkBasePath}
+          artifactContext={artifactContext}
+          onOpenProjectFile={openProjectFile}
+        >
+          {children}
+        </InlineCodeOrFileLink>
+      ),
+      img: ({ src, alt }) => {
+        const source = String(src ?? "");
+        const projectFile = isAttachmentUrl(source, projectId) ? null : resolveMessageProjectFile(source, projectPath, workspacePath, linkBasePath);
+        if (projectFile !== null && projectId) {
+          return <ProjectImage projectFile={projectFile} alt={alt} projectId={projectId} chatId={chatId} onOpenProjectFile={openProjectFile} />;
+        }
+        const artifactPath = hasArtifactAccess && !isAttachmentUrl(source, projectId) ? sessionArtifactPathFromHref(source, artifactContext) : null;
+        if (artifactPath && projectId && chatId) {
+          return <AttachmentImage
+            src={sessionArtifactUrl(projectId, chatId, artifactPath, false)}
+            alt={alt}
+            downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)}
+          />;
+        }
+        const attachmentDownload = isAttachmentUrl(source, projectId)
+          ? (source.includes("download=1") ? source : `${source}${source.includes("?") ? "&" : "?"}download=1`)
+          : undefined;
+        return <AttachmentImage src={source} alt={alt} downloadUrl={attachmentDownload} projectFile={null} onOpenProjectFile={openProjectFile} />;
+      },
+      a: ({ node, href, children }) => {
+        const chatMatch = href ? href.match(CHAT_LINK) : null;
+        if (chatMatch && hasOpenChat) {
+          const targetChatId = Number(chatMatch[1]);
+          return <a href={href} className="project-file-link" onClick={(event) => { event.preventDefault(); handlers.current.onOpenChat?.(targetChatId); }}><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
+        }
+        const nestedImage = hasHastImageChild(node as HastLikeNode | undefined);
+        const projectFile = href && isAttachmentUrl(href, projectId) ? null : resolveMessageProjectFile(href, projectPath, workspacePath, linkBasePath);
+        if (projectFile !== null && openProjectFile) {
+          return <ProjectFileAnchor
+            href={href ?? "#"}
+            projectFile={projectFile}
+            line={extractFileLine(href)}
+            projectId={projectId}
+            chatId={chatId}
+            onOpenProjectFile={openProjectFile}
+            hasNestedImage={nestedImage}
+          >
+            {children}
+          </ProjectFileAnchor>;
+        }
+        const artifactPath = hasArtifactAccess && href && !isAttachmentUrl(href, projectId) ? sessionArtifactPathFromHref(href, artifactContext) : null;
+        if (artifactPath && projectId && chatId) {
+          return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId} hasNestedImage={nestedImage}>
+            {children}
+          </SessionArtifactAnchor>;
+        }
+        // 프로젝트 밖의 로컬 경로는 브라우저가 WAM 주소로 잘못 해석해 엉뚱한 화면을 열므로 링크로 만들지 않는다(#131).
+        if (!href || FILE_SCHEME.test(href) || /^(?:\/(?!api\/)|~\/)/.test(href)) return <span>{children}</span>;
+        return <a href={href} target="_blank" rel="noreferrer"><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
+      },
+    };
+  }, [projectId, projectPath, workspacePath, chatId, linkBasePath, artifactContext, hasArtifactAccess, hasOpenProjectFile, hasOpenChat]);
+
   return <div className="message-body markdown-body">
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       urlTransform={urlTransform}
-      components={{
-        pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
-        code: ({ className, children }) => (
-          <InlineCodeOrFileLink
-            className={className}
-            projectId={projectId}
-            projectPath={projectPath}
-            workspacePath={workspacePath}
-            chatId={chatId}
-            linkBasePath={linkBasePath}
-            artifactContext={artifactContext}
-            onOpenProjectFile={onOpenProjectFile}
-          >
-            {children}
-          </InlineCodeOrFileLink>
-        ),
-        img: ({ src, alt }) => {
-          const source = String(src ?? "");
-          const projectFile = isAttachmentUrl(source, projectId) ? null : resolveMessageProjectFile(source, projectPath, workspacePath, linkBasePath);
-          if (projectFile !== null && projectId) {
-            return <ProjectImage projectFile={projectFile} alt={alt} projectId={projectId} chatId={chatId} onOpenProjectFile={onOpenProjectFile} />;
-          }
-          const artifactPath = hasArtifactAccess && !isAttachmentUrl(source, projectId) ? sessionArtifactPathFromHref(source, artifactContext) : null;
-          if (artifactPath && projectId && chatId) {
-            return <AttachmentImage
-              src={sessionArtifactUrl(projectId, chatId, artifactPath, false)}
-              alt={alt}
-              downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)}
-            />;
-          }
-          const attachmentDownload = isAttachmentUrl(source, projectId)
-            ? (source.includes("download=1") ? source : `${source}${source.includes("?") ? "&" : "?"}download=1`)
-            : undefined;
-          return <AttachmentImage src={source} alt={alt} downloadUrl={attachmentDownload} projectFile={null} onOpenProjectFile={onOpenProjectFile} />;
-        },
-        a: ({ node, href, children }) => {
-          const chatMatch = href ? href.match(CHAT_LINK) : null;
-          if (chatMatch && onOpenChat) {
-            const targetChatId = Number(chatMatch[1]);
-            return <a href={href} className="project-file-link" onClick={(event) => { event.preventDefault(); onOpenChat(targetChatId); }}><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
-          }
-          const nestedImage = hasHastImageChild(node as HastLikeNode | undefined);
-          const projectFile = href && isAttachmentUrl(href, projectId) ? null : resolveMessageProjectFile(href, projectPath, workspacePath, linkBasePath);
-          if (projectFile !== null && onOpenProjectFile) {
-            return <ProjectFileAnchor
-              href={href ?? "#"}
-              projectFile={projectFile}
-              line={extractFileLine(href)}
-              projectId={projectId}
-              chatId={chatId}
-              onOpenProjectFile={onOpenProjectFile}
-              hasNestedImage={nestedImage}
-            >
-              {children}
-            </ProjectFileAnchor>;
-          }
-          const artifactPath = hasArtifactAccess && href && !isAttachmentUrl(href, projectId) ? sessionArtifactPathFromHref(href, artifactContext) : null;
-          if (artifactPath && projectId && chatId) {
-            return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId} hasNestedImage={nestedImage}>
-              {children}
-            </SessionArtifactAnchor>;
-          }
-          // 프로젝트 밖의 로컬 경로는 브라우저가 WAM 주소로 잘못 해석해 엉뚱한 화면을 열므로 링크로 만들지 않는다(#131).
-          if (!href || FILE_SCHEME.test(href) || /^(?:\/(?!api\/)|~\/)/.test(href)) return <span>{children}</span>;
-          return <a href={href} target="_blank" rel="noreferrer"><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
-        },
-      }}
+      components={components}
     >
       {substituteAttachments(content, projectId, projectPath, workspacePath, linkBasePath)}
     </ReactMarkdown>
