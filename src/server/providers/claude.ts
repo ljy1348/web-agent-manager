@@ -1,3 +1,4 @@
+import { emptyLostRecordState, recoverLostRecords, type LostRecordState } from "./claude-lost-records";
 import fs from "node:fs";
 import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-queue";
 import os from "node:os";
@@ -197,6 +198,7 @@ interface ClaudeHistoryState extends BackgroundTaskState {
   aiTitle: string | null;
   messages: HistoryMessage[];
   tokenEvents: HistoryTokenEvent[];
+  lost: LostRecordState;
 }
 
 // 뒤로 보낸 명령의 이름을 그 명령을 호출한 기록에서 찾는다. 설명이 없으면 명령 자체를 쓴다.
@@ -254,6 +256,11 @@ const SYNTHETIC_MODEL = "<synthetic>";
 
 // Claude JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyClaudeHistoryRecord(state: ClaudeHistoryState, record: Record<string, unknown>, line: string): void {
+  const { skip, records } = recoverLostRecords(state.lost, record);
+  for (const recovered of records) {
+    const message = parseClaudeMessage(recovered, line);
+    if (message) state.messages.push(message);
+  }
   applyClaudeBackgroundRecord(state, record);
   state.sessionId = String(record.sessionId ?? state.sessionId);
   state.cwd = stripWindowsVerbatimPrefix(String(record.cwd ?? state.cwd));
@@ -270,7 +277,7 @@ function applyClaudeHistoryRecord(state: ClaudeHistoryState, record: Record<stri
     upsertTokenEvent(state.tokenEvents, { ...usage, key: `claude:${responseId}`, occurredAt: record.timestamp, model: modelId ? formatClaudeModelId(modelId) : null });
   }
   if (typeof record.aiTitle === "string" && record.aiTitle.trim()) state.aiTitle = record.aiTitle.trim();
-  const message = parseClaudeMessage(record, line);
+  const message = skip ? null : parseClaudeMessage(record, line);
   if (message) state.messages.push({ ...message, tokenUsage: undefined });
   // 화면에는 턴 전체 사용량을 최신 답변에 표시한다. 같은 API 응답의 분할 레코드는 다시 더하지 않는다.
   if (usage && record.type === "assistant") attachTurnTokenUsage(state.messages, usageAlreadyCounted ? null : usage);
@@ -417,6 +424,7 @@ function parseClaudeHistory(file: string, endByteOffset?: number): HistorySessio
     backgroundTasks: [],
     backgroundEndedAt: null,
     backgroundCommands: [],
+    lost: emptyLostRecordState(),
   };
   for (const line of lines) {
     try {
@@ -449,6 +457,7 @@ function parseClaudeHistory(file: string, endByteOffset?: number): HistorySessio
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
     backgroundCommands: state.backgroundCommands,
+    lost: state.lost,
   };
 }
 
@@ -464,6 +473,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     backgroundTasks: previous.backgroundTasks ?? [],
     backgroundEndedAt: previous.backgroundEndedAt ?? null,
     backgroundCommands: previous.backgroundCommands ?? [],
+    lost: structuredClone((previous.lost as LostRecordState | undefined) ?? emptyLostRecordState()),
   };
   try {
     for (const line of lines) applyClaudeHistoryRecord(state, JSON.parse(line) as Record<string, unknown>, line);
@@ -483,6 +493,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
     backgroundCommands: state.backgroundCommands,
+    lost: state.lost,
   };
 }
 

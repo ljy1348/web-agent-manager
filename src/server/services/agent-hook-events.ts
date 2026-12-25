@@ -21,6 +21,8 @@ export interface AgentHookEvent {
   // Grok은 턴 ID를 camelCase로만 보낸다(session_id는 snake_case도 함께 온다, 실측).
   promptId?: string;
   sessionId?: string;
+  // Claude가 턴을 끝낼 때 주는 마지막 답(#217).
+  last_assistant_message?: string;
 }
 
 export interface AgentHookEventOptions {
@@ -34,6 +36,9 @@ export interface AgentHookEventOptions {
   onPromptSubmit?: (chatId: number) => void;
   onNormalizedEvent?: (event: NormalizedAgentEvent) => void;
   rateLimitDelayMs?: number;
+  // 턴의 마지막 답(#217). 기록 파일이 써질 시간을 준 뒤 부른다.
+  onTurnReply?: (chatId: number, reply: string, at: string) => void;
+  turnReplyDelayMs?: number;
 }
 
 // 턴 종료로 보는 훅. StopFailure는 오류로 끝난 턴(Claude·Grok), StopCancelled는 사용자 중단(Grok)이다.
@@ -198,6 +203,8 @@ export class AgentHookEventService {
       onPromptSubmit: options.onPromptSubmit ?? (() => undefined),
       onNormalizedEvent: options.onNormalizedEvent ?? (() => undefined),
       rateLimitDelayMs: options.rateLimitDelayMs ?? 5_000,
+      onTurnReply: options.onTurnReply ?? (() => undefined),
+      turnReplyDelayMs: options.turnReplyDelayMs ?? 3_000,
       observer: options.observer,
     };
   }
@@ -237,6 +244,7 @@ export class AgentHookEventService {
     if (eventName === "SessionStart" && sessionId && sessionId !== chat.sessionId) {
       this.bindSession(provider, chatId, chat.sessionId, chat.historyFile, sessionId, event.source ?? null);
     }
+    if (provider === "claude" && eventName === "Stop" && typeof event.last_assistant_message === "string" && event.last_assistant_message.trim()) this.scheduleTurnReply(chatId, event.last_assistant_message);
     this.applyBusy(chatId, chat.status, eventName, turnId);
     hookLog.debug("event", { provider, eventName, chatId });
     if (SYNC_TRIGGER_EVENTS[provider].has(eventName)) this.scheduleSync();
@@ -288,6 +296,14 @@ export class AgentHookEventService {
       }
     }, this.options.rateLimitDelayMs);
     timer.unref();
+  }
+
+  // 기록 파일은 훅보다 늦게 써질 수 있어 잠시 뒤에 마지막 답이 있는지 확인하게 한다.
+  private scheduleTurnReply(chatId: number, reply: string): void {
+    const at = new Date().toISOString();
+    setTimeout(() => {
+      try { this.options.onTurnReply(chatId, reply, at); } catch (error) { hookLog.error("turn_reply_failed", { chatId, error: error instanceof Error ? error.message : String(error) }); }
+    }, this.options.turnReplyDelayMs).unref();
   }
 
   // 같은 틱에 몰린 이벤트는 동기화 한 번으로 합친다. HTTP 응답을 먼저 보내 CLI를 붙잡지 않는다.

@@ -108,6 +108,7 @@ import { DirectTransport } from "./services/direct-transport";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
 import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
 import { RemoteDelegationService } from "./services/remote-delegation";
+import type { Provider } from "../shared/types";
 import { WorkRouter } from "./services/work-router";
 import { ModelBenchmarkService } from "./services/model-benchmarks";
 import { createCapacityReader } from "./core/server-capacity";
@@ -246,6 +247,7 @@ async function main(): Promise<void> {
   }
   const historyMessages = new HistoryMessageStore(path.join(config.dataDir, "history-messages.sqlite"));
   const historyCache = new HistoryCache(undefined, historyMessages);
+  historyCache.useReplyStore(database);
   const tokenUsage = new TokenUsageLedger(database);
   const backups = new SessionBackupService(config, database, adapters, historyCache, accounts, tokenUsage);
   const hookObserver = new HookObserver();
@@ -257,6 +259,15 @@ async function main(): Promise<void> {
     observer: hookObserver,
     onRateLimit: (chatId, details) => { sessions.registerRateLimitWaitFromHook(chatId, details); },
     onPromptSubmit: (chatId) => sessions.notePromptSubmitted(chatId),
+    onTurnReply: (chatId, reply, at) => {
+      const chat = database.prepare("SELECT provider, history_file AS file FROM chats WHERE id = ?").get(chatId) as { provider: Provider; file: string | null } | undefined;
+      const adapter = adapters.find((item) => item.id === chat?.provider);
+      if (!chat?.file || !adapter || !historyCache.noteLastReply(adapter, chat.file, reply, at)) return;
+      createLogger("agent-hook").warn("reply_missing_from_history", { chatId });
+      history.forgetHistoryFile(chat.file);
+      history.syncActive(true);
+      realtime.broadcast("history_updated", { chatId });
+    },
     onNormalizedEvent: (event) => {
       providerEvents.record(event);
       taskCommands.observeProviderEvent(event);

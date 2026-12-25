@@ -2,6 +2,8 @@ import fs from "node:fs";
 import v8 from "node:v8";
 import { currentRolloutFile, isCompressedRollout } from "../providers/codex-rollout-file";
 import type { ProviderAdapter, HistorySession } from "../providers/provider";
+import { lostReplyId } from "../providers/claude-lost-records";
+import type { AppDatabase } from "../core/database";
 import { historyTail, isStoredMessage, type HistoryMessageStore } from "./history-messages";
 
 interface CacheEntry {
@@ -21,6 +23,9 @@ const MESSAGE_OVERHEAD = 400;
 const EVENT_COST = 250;
 // 이보다 작은 기록은 다시 읽어도 금방이라 DB 사본을 만들지 않는다.
 const STORE_FROM_BYTES = 1024 * 1024;
+
+interface LastReply { content: string; at: string }
+const plain = (text: string): string => text.replace(/\s+/g, "");
 
 // 보관한 대화가 메모리를 얼마나 쓰는지 어림한다. 기록 파일에는 버리는 도구 결과가 많아 파일 크기로 재면
 // 실제의 6배로 잡혀, 큰 채팅 하나가 한도를 채우고 다른 채팅을 열 때마다 밀려났다(#209).
@@ -42,6 +47,9 @@ export class HistoryCache {
   // 오래 쓰지 않은 것이 앞에 온다.
   private readonly entries = new Map<string, CacheEntry>();
   private bytes = 0;
+  // CLI가 기록 파일에 쓰지 않은 턴의 마지막 답(#217). 다음 요청이 남으면 기록에서 되살아나므로 그때 지운다.
+  private readonly lastReplies = new Map<string, LastReply & { from?: HistorySession; merged?: HistorySession }>();
+  private replies: AppDatabase | null = null;
 
   constructor(private readonly budget?: number, private readonly messages?: HistoryMessageStore) {}
 
@@ -121,8 +129,54 @@ export class HistoryCache {
     return this.read(adapter, file, stat, undefined).session;
   }
 
+  // 서버를 다시 켜도 빠진 마지막 답이 남게 DB에 둔다.
+  useReplyStore(database: AppDatabase): void {
+    this.replies = database;
+    for (const { file, content, at } of database.prepare("SELECT history_file AS file, content, created_at AS at FROM lost_replies").all() as Array<LastReply & { file: string }>) this.lastReplies.set(file, { content, at });
+  }
+
+  // 턴이 끝날 때 받은 마지막 답이 기록에 없으면 기억했다가 함께 보여 준다. 기록에 이미 있으면 false다.
+  noteLastReply(adapter: ProviderAdapter, requested: string, content: string, at: string): boolean {
+    const file = currentRolloutFile(requested);
+    this.forgetReply(file);
+    const session = this.get(adapter, file);
+    if (!content.trim() || !session || this.hasReply(session, content)) return false;
+    this.lastReplies.set(file, { content, at });
+    this.replies?.prepare("INSERT INTO lost_replies(history_file, content, created_at) VALUES (?, ?, ?) ON CONFLICT(history_file) DO UPDATE SET content = excluded.content, created_at = excluded.created_at").run(file, content, at);
+    return true;
+  }
+
+  private forgetReply(file: string): void {
+    if (this.lastReplies.delete(file)) this.replies?.prepare("DELETE FROM lost_replies WHERE history_file = ?").run(file);
+  }
+
+  // 최근 답에 같은 글이 있는지 본다. 한 답이 여러 줄로 나뉘어 있을 수 있어 뒤쪽 답을 이어 붙여 견준다.
+  private hasReply(session: HistorySession, content: string): boolean {
+    const recent = session.messages.slice(-60).filter((message) => message.role === "assistant").map((message) => plain(message.content)).join("");
+    return recent.includes(plain(content));
+  }
+
+  private withLastReply(file: string, session: HistorySession | null): HistorySession | null {
+    const reply = this.lastReplies.get(file);
+    if (!reply || !session) return session;
+    if (reply.from === session) return reply.merged!;
+    if (this.hasReply(session, reply.content)) { this.forgetReply(file); return session; }
+    const id = lostReplyId(reply.content);
+    const last = session.messages.at(-1);
+    // 새 말이 먼저 기록됐으면 그 앞에 둔다.
+    const index = last && last.createdAt > reply.at ? session.messages.findIndex((message, order) => order >= session.messages.length - 60 && message.createdAt > reply.at) : session.messages.length;
+    const messages = [...session.messages];
+    messages.splice(index, 0, { id, role: "assistant", kind: "turn_end", content: reply.content, createdAt: reply.at });
+    reply.from = session; reply.merged = { ...session, messages };
+    return reply.merged;
+  }
+
   get(adapter: ProviderAdapter, requested: string): HistorySession | null {
     const file = currentRolloutFile(requested);
+    return this.withLastReply(file, this.recorded(adapter, file));
+  }
+
+  private recorded(adapter: ProviderAdapter, file: string): HistorySession | null {
     let stat: fs.Stats;
     try {
       stat = fs.statSync(file);

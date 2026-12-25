@@ -807,6 +807,13 @@ CREATE TABLE IF NOT EXISTS work_routing_settings (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Claude CLI가 기록 파일에 쓰지 않은 턴의 마지막 답(#217). 기록에서 되살아나면 지운다.
+CREATE TABLE IF NOT EXISTS lost_replies (
+  history_file TEXT PRIMARY KEY,
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
 -- 연결된 다른 컴퓨터에 맡긴 작업(#168). 실제 자식 채팅과 위임 기록은 그 컴퓨터에 있고 여기에는 상태와 결과만 둔다.
 CREATE TABLE IF NOT EXISTS remote_delegations (
   id TEXT PRIMARY KEY,
