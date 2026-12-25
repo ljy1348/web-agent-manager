@@ -223,6 +223,40 @@ describe("optional WAM federation", () => {
     } finally { await close(server); }
   });
 
+  it("다른 컴퓨터 채팅의 첨부 사진과 파일 링크를 중계하고, 경로를 속이는 주소는 막는다(#208)", async () => {
+    const node = fixture(); const hub = fixture();
+    const received: string[] = [];
+    const remoteApp = express();
+    remoteApp.use(authenticateFederationAgent(node.database)); remoteApp.use("/api", requireAuth);
+    remoteApp.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    remoteApp.get("/api/projects/3/attachments/content", (request, response) => { received.push(String(request.query.path)); response.type("image/jpeg").send(Buffer.from([0xff, 0xd8, 0xff])); });
+    remoteApp.get("/api/projects/3/files/resolve", (request, response) => { received.push(...(request.query.ref as string[])); response.json({ files: [] }); });
+    const remoteServer = http.createServer(remoteApp);
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    const app = express();
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
+    app.use("/api", createFederationRouter(hub.database, federation));
+    app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
+    const hubServer = http.createServer(app);
+    try {
+      const record = await federation.add("workstation", await listen(remoteServer), createFederationAgentToken(node.database, 1), 1);
+      const base = `${await listen(hubServer)}/api/federation/nodes/${record.id}/api/projects/3`;
+      const image = await fetch(`${base}/attachments/content/a.jpg?path=${encodeURIComponent(".web-agent-manager-uploads/40/100% 사진..jpg")}`);
+      expect(image.status).toBe(200);
+      expect(image.headers.get("content-type")).toContain("image/jpeg");
+      expect((await image.arrayBuffer()).byteLength).toBe(3);
+      expect((await fetch(`${base}/files/resolve?ref=${encodeURIComponent("src/a.ts")}&ref=${encodeURIComponent("../b.ts")}`)).status).toBe(200);
+      expect(received).toEqual([".web-agent-manager-uploads/40/100% 사진..jpg", "src/a.ts", "../b.ts"]);
+      for (const route of ["/projects/..%2fauth/sessions", "/projects/%2e%2e/auth", "/projects%2f..%2fauth?path=a", "/projects/a\\b", "/projects/%252e", "//evil.test/projects", "/auth/sessions?path=/projects"]) {
+        await expect(federation.request(record.id, route), route).rejects.toThrow();
+      }
+      expect(received).toHaveLength(3);
+    } finally {
+      federation.close(); await close(hubServer); await close(remoteServer); node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
+  });
+
   it("원격이 보낸 문서와 스크립트를 이 서버의 화면 권한으로 실행하지 않는다 (#176)", async () => {
     let contentType = "";
     const stub = { request: async () => ({ status: 200, body: new Uint8Array(), contentType }) };

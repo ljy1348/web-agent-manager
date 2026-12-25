@@ -57,8 +57,9 @@ const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PRE
 
 // 다른 컴퓨터에 보낼 수 있는 API 주소인지 확인한다. 허용 목록에 없거나 경로를 속이는 주소는 막는다.
 export function assertRemoteRoute(path: string): void {
-  if (!path.startsWith("/") || path.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(path)) throw new Error("잘못된 원격 API 경로입니다.");
+  // 물음표 뒤의 값은 어떤 API로 갈지 바꾸지 못한다. 첨부 사진처럼 파일 경로가 담겨 오므로 검사하지 않는다(#208).
   const route = path.split("?", 1)[0];
+  if (!route.startsWith("/") || route.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(route)) throw new Error("잘못된 원격 API 경로입니다.");
   let decodedRoute: string;
   try { decodedRoute = decodeURIComponent(route); } catch { throw new Error("잘못된 원격 API 경로입니다."); }
   if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new Error("잘못된 원격 API 경로입니다.");
