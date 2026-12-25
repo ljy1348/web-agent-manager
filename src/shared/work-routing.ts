@@ -42,6 +42,8 @@ export interface BenchmarkData { fetchedAt: string; rows: BenchmarkRow[] }
 export interface MachineCapacity {
   os: "macos" | "windows" | "linux"; cpuModel: string | null; cpuCores: number; cpuUsage: number | null;
   totalMemory: number; availableMemory: number; diskFree: number | null; gpu: string | null; busyChats: number;
+  // 그래픽카드 전용 메모리(바이트). 알 수 없거나 옛 버전이면 비어 있다(#216).
+  gpuMemory?: number | null;
   // 옛 버전 컴퓨터는 알려 주지 않는다.
   docker?: DockerState;
 }

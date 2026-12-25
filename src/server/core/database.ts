@@ -835,6 +835,13 @@ CREATE TABLE IF NOT EXISTS lost_replies (
   created_at TEXT NOT NULL
 );
 
+-- 화면 조작에서 누를 곳을 고르는 결정 모델 설정(#216).
+CREATE TABLE IF NOT EXISTS decision_model_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  settings_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 연결된 다른 컴퓨터에 맡긴 작업(#168). 실제 자식 채팅과 위임 기록은 그 컴퓨터에 있고 여기에는 상태와 결과만 둔다.
 CREATE TABLE IF NOT EXISTS remote_delegations (
   id TEXT PRIMARY KEY,
