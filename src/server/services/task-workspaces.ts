@@ -86,11 +86,51 @@ async function withTemporaryFile<Result>(work: (file: string) => Promise<Result>
 export async function exportBranch(cwd: string, branch: string, known: string | null): Promise<string | null> {
   const range = [`refs/heads/${branch}`, ...(known ? [`^${known}`] : [])];
   if (await git(cwd, ["rev-list", "--count", ...range]) === "0") return null;
+  return createBundle(cwd, range, "그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요.");
+}
+
+// 커밋을 파일 하나로 묶어 base64로 돌려준다. 너무 크면 할 일을 함께 알린다.
+async function createBundle(cwd: string, range: string[], hint: string): Promise<string> {
   return withTemporaryFile(async (file) => {
     await git(cwd, ["bundle", "create", file, ...range]);
-    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new Error(`컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 ${MAX_BUNDLE_BYTES / 1024 / 1024}MB). 그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요.`);
+    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new Error(`컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 ${MAX_BUNDLE_BYTES / 1024 / 1024}MB). ${hint}`);
     return fs.readFileSync(file).toString("base64");
   });
+}
+
+// 현재 커밋까지의 기록 전체를 묶는다. 저장소가 없는 곳에서도 새로 받은 것처럼 열 수 있다(#211).
+export async function exportHead(cwd: string): Promise<string> {
+  return createBundle(cwd, ["HEAD"], "큰 파일을 저장소에서 빼 주세요.");
+}
+
+// 묶음을 빈 폴더에 새로 받은 저장소로 푼다.
+export async function checkoutBundle(folder: string, branch: string, bundle: string): Promise<void> {
+  await withTemporaryFile(async (file) => {
+    fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
+    await git(folder, ["init", "--quiet"]);
+    await git(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `HEAD:refs/heads/${branch}`]);
+    await git(folder, ["checkout", "--quiet", branch]);
+  });
+}
+
+// WAM이 넣은 첨부와 스킬 링크가 제출물에 섞이지 않게 이 저장소에서만 숨긴다. 이미 커밋된 것은 목록으로 돌려준다(#211).
+export async function hideManagedFiles(cwd: string): Promise<string[]> {
+  const patterns = [`${ATTACHMENTS_DIRNAME}/`, "skills/web-agent-manager-*"].map((item) => `**/${item}`);
+  const relative = await git(cwd, ["rev-parse", "--git-path", "info/exclude"]).catch(() => null);
+  if (!relative) return [];
+  const file = path.resolve(cwd, relative);
+  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const missing = patterns.filter((pattern) => !current.split(/\r?\n/).includes(pattern));
+  if (missing.length) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`);
+  }
+  return (await git(cwd, ["ls-files", "-z", "--", `:(glob)**/${ATTACHMENTS_DIRNAME}/**`, ":(glob)**/skills/web-agent-manager-*", ":(glob)**/skills/web-agent-manager-*/**"])).split("\0").filter(Boolean);
+}
+
+// 저장소 안에서 이 폴더가 있는 위치. 맨 위 폴더면 빈 글이다.
+export async function repositoryPrefix(cwd: string): Promise<string> {
+  return git(cwd, ["rev-parse", "--show-prefix"]);
 }
 
 // 받은 묶음에서 정해진 브랜치 하나만 가져온다.
@@ -112,7 +152,7 @@ export async function changeSummary(cwd: string, from: string, to: string): Prom
 
 // 메인이 나눠 맡긴 작업의 코드를 이 컴퓨터에서 받고 돌려준다. GitHub를 거치지 않는다(#170).
 export class ExternalTaskWorkspaces {
-  constructor(private readonly database: AppDatabase, private readonly workspaces: Pick<GitWorkspaceService, "ensureTaskWorktree" | "workspacePath">) {}
+  constructor(private readonly database: AppDatabase, private readonly workspaces: Pick<GitWorkspaceService, "ensureTaskWorktree" | "workspacePath">, private readonly createFolder?: (input: Record<string, unknown>) => Promise<string>) {}
 
   private async project(hint: unknown): Promise<{ id: number; path: string }> {
     const id = await resolveMatchingProject(this.database, hint);
@@ -132,6 +172,12 @@ export class ExternalTaskWorkspaces {
     else await git(project.path, ["update-ref", `refs/heads/${source}`, commit]);
     if (input.branch) await this.workspaces.ensureTaskWorktree(project.id, assertTaskBranch(input.branch), commit);
     return { ready: true };
+  }
+
+  // 프로젝트로 등록하지 않은 코드를 새 폴더에 받는다. 제출할 과제를 이 컴퓨터에서 확인할 때 쓴다(#211).
+  async receive(input: Record<string, unknown>): Promise<{ folder: string }> {
+    if (!this.createFolder) throw new Error("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
+    return { folder: await this.createFolder(input) };
   }
 
   // 작업 브랜치에 새로 생긴 커밋과, 아직 커밋하지 않은 파일을 돌려준다.

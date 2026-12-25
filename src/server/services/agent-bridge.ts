@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } from "../providers/provider";
-import type { Provider } from "../../shared/types";
+import type { AuthUser, Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
@@ -19,8 +19,12 @@ import type { WorkRouter, WorkRouteResult } from "./work-router";
 import type { AgentAccountService } from "./agent-accounts";
 import type { FederationService } from "./federation";
 import type { GitWorkspaceService } from "./git-workspaces";
-import { chatAttention, OrchestrationService } from "./orchestration";
+import { chatAttention, OrchestrationService, WORKSPACE_TIMEOUT_MS } from "./orchestration";
+import { AssignmentService, type VerificationRequest } from "./assignment-runner";
+import { buildAssignmentTranscript } from "./assignment-transcript";
+import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
+import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
 import type { Notifier } from "./notifier";
 import type { SharedMemoryService } from "./shared-memory";
 import { BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
@@ -55,7 +59,7 @@ interface AgentBridgeDependencies {
   database: AppDatabase;
   adapters: ProviderAdapter[];
   historyCache: HistoryCache;
-  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel" | "sendPromptIfRunning">>;
+  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel" | "deliverPromptIfRunning" | "sendPromptIfRunning">>;
   // 공급자별 캐시된 모델·추론 강도 목록. 위임 모델 검증과 models.list에 쓴다(#169).
   modelOptions?: (provider: Provider) => ModelOptions | null;
   // 서버 사양·부하 조회. 토론 한도 계산에 쓰며 생략하면 실제 서버 값을 읽는다.
@@ -67,6 +71,8 @@ interface AgentBridgeDependencies {
   accounts?: Pick<AgentAccountService, "list" | "requireForProvider">;
   // 큰 작업을 나눠 맡길 때 쓰는 작업 폴더와 다른 컴퓨터 연결(#170). 없으면 나눠 맡길 수 없다.
   workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees">;
+  // 확인용 폴더를 만들 '프로젝트 없음' 프로젝트(#211). 없으면 과제를 확인할 수 없다.
+  projectlessProject?: () => { id: number; path: string };
   federation?: Pick<FederationService, "list" | "request">;
   notifications?: Notifier;
   // 네 공급자가 함께 쓰는 규칙(#165).
@@ -120,6 +126,7 @@ export class AgentBridge {
   // 사용자 의견·멈춤은 로그인한 웹 요청으로만 받는다. 소켓 메서드로 열면 에이전트가 사용자 말처럼 보낼 수 있다(#99).
   readonly discussions: DiscussionService;
   readonly goals: GoalLoopService;
+  readonly assignments: AssignmentService;
   // 켜고 끄기와 멈춤·다시 하기도 로그인한 웹 요청으로만 받는다(#170).
   readonly orchestrations: OrchestrationService | null;
   readonly externalWorkspaces: ExternalTaskWorkspaces | null;
@@ -150,19 +157,45 @@ export class AgentBridge {
       getDelegation: (delegationId) => this.getDelegation({ delegationId }),
       finishedAnswer: (chatId, prompt, since) => this.finishedAnswer(chatId, prompt, since),
       hasOpenWork: (chatId) => this.hasOpenWork(chatId),
-      validateProvider: (provider): asserts provider is Provider => {
-        if (!this.isSupportedProvider(provider)) throw new Error(`평가할 공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
-        assertProviderEnabled(dependencies.database, provider, this.adapterById.get(provider)!.displayLabel);
-      },
+      validateProvider: (provider): asserts provider is Provider => this.validateJudge(provider),
       defaultJudge: (provider) => this.defaultJudge(provider),
     });
-    const { database, sessions, workspaces, federation, router } = dependencies;
-    this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces) : null;
+    const { database, sessions, workspaces, federation, router, projectlessProject } = dependencies;
+    this.externalWorkspaces = workspaces ? new ExternalTaskWorkspaces(database, workspaces, projectlessProject && ((input) => createVerificationWorkspace(projectlessProject().path, input))) : null;
+    this.assignments = new AssignmentService({
+      database, sessions, notifications: dependencies.notifications,
+      finishedAnswer: (chatId, prompt, since) => this.finishedAnswer(chatId, prompt, since),
+      hasOpenWork: (chatId) => this.hasOpenWork(chatId),
+      startVerification: (request) => this.startVerification(request),
+      verificationStatus: async (delegationId) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
+      computers: async () => await dependencies.remote?.computers() ?? [],
+      validateProvider: (provider): asserts provider is Provider => this.validateJudge(provider),
+      defaultJudge: (provider) => this.defaultJudge(provider),
+      transcript: (chatId, since) => {
+        const chat = this.resolveChat({ chatId });
+        return buildAssignmentTranscript(database, chat, this.adapterById.get(chat.provider)!.displayLabel, this.historyMessages(chat), since);
+      },
+      attach: (chatId, filename, content) => {
+        const chat = database.prepare("SELECT p.path AS project, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { project: string; workspace: string };
+        return writeChatAttachment(chatId, chat.project, chat.workspace, filename, content);
+      },
+    });
     this.orchestrations = workspaces && federation && router ? new OrchestrationService({
       database, sessions, workspaces, federation, router,
       send: (params, { route, worktree, workspaceBranch }) => this.wantsRemote(params) ? this.sendRemote(params, route, workspaceBranch) : this.sendDelegation(params, { allowQuestions: true, route, worktree }),
       status: async (delegationId) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
     }) : null;
+  }
+
+  // 사용자가 작업을 중단하면 그 채팅에서 자동으로 이어 가던 것도 멈춘다.
+  stopLoops(chatId: number, user: AuthUser | null): void {
+    const detail = "사용자가 작업을 중단해 멈췄습니다.";
+    for (const loop of [this.goals, this.assignments]) void loop.stop(chatId, user, detail).catch((error: unknown) => this.warnPeriodicFailure("stop-loop", error));
+  }
+
+  private validateJudge(provider: unknown): asserts provider is Provider {
+    if (!this.isSupportedProvider(provider)) throw new Error(`평가할 공급자(${this.supportedProviders()})가 올바르지 않습니다.`);
+    assertProviderEnabled(this.dependencies.database, provider, this.adapterById.get(provider)!.displayLabel);
   }
 
   private requireOrchestrations(): OrchestrationService {
@@ -215,11 +248,14 @@ export class AgentBridge {
     void this.questions.flush().catch((error) => this.warnPeriodicFailure("questions", error));
     void this.dependencies.remote?.sync().catch((error) => this.warnPeriodicFailure("remote-delegations", error));
     void this.goals.advanceAll().catch((error) => this.warnPeriodicFailure("goals", error));
+    void this.assignments.advanceAll().catch((error) => this.warnPeriodicFailure("assignments", error));
     void this.discussions.advanceAll().catch((error) => this.warnPeriodicFailure("discussions", error));
     void this.orchestrations?.advanceAll().catch((error) => this.warnPeriodicFailure("orchestrations", error));
     if (Date.now() - this.worktreesCleanedAt > WORKTREE_CLEAN_INTERVAL_MS) {
       this.worktreesCleanedAt = Date.now();
       void this.dependencies.workspaces?.cleanOldTaskWorktrees().catch((error) => this.warnPeriodicFailure("task-worktrees", error));
+      const project = this.dependencies.projectlessProject?.();
+      if (project) void cleanVerificationWorkspaces(this.dependencies.database, project.path).catch((error) => this.warnPeriodicFailure("verification-workspaces", error));
     }
   }
 
@@ -403,11 +439,38 @@ export class AgentBridge {
     return remote.send(params, { sourceChatId, depth, project, route, workspaceBranch });
   }
 
+  // 커밋한 코드를 새 폴더에 받고 그 폴더에서 확인할 채팅을 연다(#211). 다른 컴퓨터면 코드를 직접 보낸다.
+  private async startVerification({ chatId, place, branch, bundle, prompt, provider, key }: VerificationRequest): Promise<unknown> {
+    const { database, remote, federation, projectlessProject } = this.dependencies;
+    const params = { sourceChatId: chatId, createNew: true, prompt, provider, idempotencyKey: key };
+    if (place) {
+      if (!remote || !federation) throw new Error("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
+      const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
+      if (database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, context);
+      const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS);
+      let received: { folder?: string; error?: string } = {};
+      try { received = JSON.parse(Buffer.from(reply.body).toString("utf8")) as typeof received; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
+      if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? "그 컴퓨터의 WAM 업데이트가 필요합니다.");
+      return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder });
+    }
+    if (!projectlessProject) throw new Error("이 서버에서는 과제를 확인할 수 없습니다.");
+    const project = projectlessProject();
+    const sent = database.prepare("SELECT 1 FROM delegations WHERE idempotency_key = ?").get(key);
+    const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, { branch, bundle }), branch };
+    return this.sendDelegation({ ...params, projectId: project.id }, { allowQuestions: false, worktree });
+  }
+
   // 메인에 있는 부모가 맡긴 작업을 이 컴퓨터의 자식 채팅으로 시작한다(#168).
   async receiveExternal(params: Record<string, unknown>): Promise<unknown> {
     const parent = this.requireString(params.parentLabel, "부모 이름").slice(0, 200);
     const depth = Math.max(1, Math.trunc(Number(params.depth)) || 1);
     if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
+    if (params.workspaceFolder) {
+      const project = this.dependencies.projectlessProject?.();
+      if (!project) throw new Error("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
+      return this.sendDelegation({ prompt: params.prompt, idempotencyKey: params.idempotencyKey, projectId: project.id, provider: params.provider, createNew: true },
+        { allowQuestions: false, external: { parent, depth }, worktree: { path: requireVerificationWorkspace(this.dependencies.database, params.workspaceFolder), branch: assertTaskBranch(params.workspaceBranch) } });
+    }
     const projectId = Number(params.targetChatId) ? undefined : await resolveMatchingProject(this.dependencies.database, params.project);
     // 나눠 맡긴 작업이면 메인이 미리 만들게 한 전용 폴더에서 한다(#170).
     const branch = params.workspaceBranch ? assertTaskBranch(params.workspaceBranch) : null;

@@ -212,7 +212,7 @@
 .chat-detail h3 small { margin-left: 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
 .chat-detail p { margin: 0; color: var(--muted); font-size: 13.5px; }
 .chat-detail dl, .chat-detail ul { margin: 0; padding: 0; list-style: none; }
-.chat-detail dl > div, .chat-detail li > :is(button, div) { display: flex; width: 100%; min-height: 32px; align-items: center; justify-content: space-between; gap: 14px; }
+.chat-detail dl > div, .chat-detail li > :is(button, div, a) { display: flex; width: 100%; min-height: 32px; align-items: center; justify-content: space-between; gap: 14px; }
 .chat-detail dt { flex: none; color: var(--muted); }
 .chat-detail dd { min-width: 0; margin: 0; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
 .chat-detail li > button { margin-inline: -8px; width: calc(100% + 16px); padding: 0 8px; border: 0; border-radius: 7px; background: transparent; font-size: 14px; font-weight: 400; text-align: left; }
@@ -316,7 +316,7 @@
   .composer .send-button { width: 40px; min-height: 40px; padding: 0; }
   .attach-button { width: 40px; min-height: 40px; }
   .chat-detail.floating { inset: auto 0 0; width: 100%; max-height: 82dvh; padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); border: 0; border-radius: 16px 16px 0 0; font-size: 15px; }
-  .chat-detail dl > div, .chat-detail li > :is(button, div) { min-height: 40px; font-size: 15px; }
+  .chat-detail dl > div, .chat-detail li > :is(button, div, a) { min-height: 40px; font-size: 15px; }
   .chat-detail .model-bar select, .chat-detail .model-bar button { min-height: 44px; font-size: 16px; }
   .chat-detail .model-bar button:not(.model-apply) { font-size: 14px; }
   :is(.approval-list, .inline-approvals) .approval button { min-height: 40px; padding-inline: 14px; font-size: 14px; }
@@ -828,6 +828,25 @@
 .goal-panel-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 8px; }
 .goal-panel-actions button { min-height: 34px; padding: 4px 14px; font-size: 13px; }
 @media (max-width: 760px) { .goal-panel textarea { font-size: 16px; } .goal-panel-actions button, .goal-panel summary { min-height: 44px; } .goal-panel summary { line-height: 44px; } }
+/* 과제 모드 (#211) */
+.assignment-phases { display: flex; gap: 4px; margin: 0 0 6px; padding: 0; list-style: none; }
+.assignment-phases li { flex: 1; padding-top: 6px; border-top: 3px solid var(--border-strong); color: var(--muted); font-size: 12px; text-align: center; white-space: nowrap; }
+.assignment-phases .done { border-color: var(--accent); }
+.assignment-phases .current { border-color: var(--accent); color: var(--text); font-weight: 700; }
+.assignment-panel .assignment-go { width: 100%; min-height: 40px; margin-top: 8px; }
+.assignment-panel .assignment-checks a { color: inherit; text-decoration: none; }
+.assignment-panel .assignment-checks .hot { color: var(--need); }
+.assignment-dialog fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.assignment-dialog legend { margin-bottom: 6px; padding: 0; color: #4a5a51; font-size: 12px; }
+.assignment-dialog .check-row { font-size: 14px; }
+.assignment-dialog textarea { line-height: 1.5; resize: vertical; }
+.assignment-dialog summary { min-height: 32px; cursor: pointer; font-size: 14px; line-height: 32px; }
+.assignment-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.assignment-more { display: grid; gap: 13px; padding-top: 8px; }
+.assignment-attach { display: inline-flex; align-items: center; justify-self: start; align-self: flex-start; gap: 6px; font-size: 13px; }
+.assignment-loading { padding: 20px; }
+.project-form-note.assignment-warning { color: #a33b1f; }
+@media (max-width: 760px) { .assignment-dialog fieldset { gap: 0; } .assignment-dialog :is(input:not([type="checkbox"]), select, textarea) { min-height: 44px; font-size: 16px; } .assignment-dialog .check-row, .assignment-dialog summary { min-height: 44px; } .assignment-dialog summary { line-height: 44px; } .assignment-attach { min-height: 44px; } }
 .memory-panel { margin-bottom: 16px; }
 .memory-panel ul { display: grid; gap: 0; margin: 12px 0 0; padding: 0; list-style: none; }
 .memory-panel li { padding: 12px 0; border-top: 1px solid var(--border); }

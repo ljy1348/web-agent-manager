@@ -401,6 +401,41 @@ CREATE TABLE IF NOT EXISTS goal_runs (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS goal_runs_running ON goal_runs(chat_id) WHERE status = 'running';
 
+-- 제한시간이 있는 과제를 계획·구현·검증·제출 준비로 나눠 진행한 기록(#211). 채팅마다 하나만 진행한다.
+CREATE TABLE IF NOT EXISTS assignment_runs (
+  id TEXT PRIMARY KEY,
+  chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+  task TEXT NOT NULL,
+  settings_json TEXT NOT NULL,
+  started_at TEXT NOT NULL,
+  deadline_at TEXT NOT NULL,
+  wrap_up_at TEXT NOT NULL,
+  phase TEXT NOT NULL DEFAULT 'plan' CHECK (phase IN ('plan', 'build', 'verify', 'package')),
+  step TEXT NOT NULL DEFAULT 'sending' CHECK (step IN ('sending', 'working', 'waiting')),
+  status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'done', 'expired', 'stopped', 'failed')),
+  round INTEGER NOT NULL DEFAULT 1,
+  prompt TEXT NOT NULL DEFAULT '',
+  prompt_at TEXT,
+  idle_since TEXT,
+  reminded INTEGER NOT NULL DEFAULT 0,
+  commit_asks INTEGER NOT NULL DEFAULT 0,
+  plan TEXT NOT NULL DEFAULT '',
+  checks_json TEXT NOT NULL DEFAULT '[]',
+  report TEXT NOT NULL DEFAULT '',
+  summary TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  ended_at TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS assignment_runs_running ON assignment_runs(chat_id) WHERE status = 'running';
+
+-- 과제 종류마다 사용자가 저장해 둔 확인 항목과 제출물(#211).
+CREATE TABLE IF NOT EXISTS assignment_presets (
+  type TEXT PRIMARY KEY,
+  settings_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 채팅의 PR에 온 새 리뷰와 실패한 검사를 그 채팅에 넘기는 설정(#163). seen은 이미 넘긴 의견, failed_sha는 실패를 알린 커밋이다.
 CREATE TABLE IF NOT EXISTS pr_watches (
   chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,

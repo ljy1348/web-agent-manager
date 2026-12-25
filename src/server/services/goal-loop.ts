@@ -94,6 +94,7 @@ export class GoalLoopService {
     const judge: unknown = input.judgeProvider || this.dependencies.defaultJudge(chat.provider);
     this.dependencies.validateProvider(judge);
     if (this.running(chatId)) throw Object.assign(new Error("이미 목표를 진행하고 있습니다."), { statusCode: 409 });
+    if (database.prepare("SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) throw Object.assign(new Error("과제를 진행하는 중에는 목표 반복을 함께 쓸 수 없습니다."), { statusCode: 409 });
     const id = crypto.randomUUID();
     database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, chatId, goal, criteria, judge, maxRounds, user.id, this.timestamp());
     writeAudit(database, user.id, "chat.goal.start", "chat", chatId, { goalId: id, maxRounds, judgeProvider: judge });

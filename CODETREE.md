@@ -126,6 +126,11 @@
 | `src/server/services/pr-watch.ts`, `src/server/routes/pr-watch-routes.ts`, `tests/pr-watch.test.ts` | `PrWatchService`, `acceptsFeedback`, `failedChecks`, `buildPrPrompt` | 채팅의 PR에 온 새 리뷰와 실패한 검사를 그 채팅에 넘김(#163). 반복 횟수 제한, 머지하지 않음 |
 | `src/client/features/chat/PrWatchToggle.tsx`, `tests/e2e/pr-watch.spec.ts` | `PrWatchToggle`, `prWatchStatus` | 채팅 상세 정보의 `PR 리뷰 받기` 칸 |
 | `src/server/services/goal-loop.ts`, `src/server/routes/goal-routes.ts`, `tests/goal-loop.test.ts` | `GoalLoopService`, `parseVerdict` | 목표를 달성할 때까지 작업과 평가를 되풀이(#164). 평가는 위임으로 새 채팅에 맡기고, 답이 끝났는지는 `AgentBridge`가 판단 |
+| `src/server/services/assignment-runner.ts`, `src/server/routes/assignment-routes.ts`, `tests/assignment-runner.test.ts` | `AssignmentService` | 제한시간이 있는 과제를 계획·구현·확인·제출 준비로 진행(#211). 확인 채팅을 여는 일은 `AgentBridge.startVerification`이 한다 |
+| `src/server/services/assignment-settings.ts`, `src/server/services/assignment-prompts.ts` | `ASSIGNMENT_TYPES`, `parseTimes`, `closeTime`, `planPrompt`, `verifyPrompt`, `parsePlanState` | 과제 종류별 기본값, 시간 배분, 단계마다 보내는 글(#211) |
+| `src/server/services/assignment-transcript.ts` | `buildAssignmentTranscript` | 과제를 시작한 뒤의 대화를 비밀값을 가려 제출용 글로 만들기(#211) |
+| `src/server/services/verification-workspaces.ts` | `createVerificationWorkspace`, `requireVerificationWorkspace`, `cleanVerificationWorkspaces` | 받은 코드를 푸는 확인용 폴더 만들기·검사·치우기(#211) |
+| `src/client/features/chat/AssignmentPanel.tsx`, `src/client/features/chat/AssignmentDialog.tsx`, `tests/e2e/assignment-mode.spec.ts` | `AssignmentPanel`, `AssignmentDialog`, `assignmentStatus`, `timeLeft` | 채팅 상세 정보의 `과제 모드` 칸과 시작 창(#211) |
 | `src/client/features/chat/GoalPanel.tsx`, `tests/e2e/goal-loop.spec.ts` | `GoalPanel`, `goalStatus` | 채팅 상세 정보의 `목표까지 반복` 칸 |
 | `src/server/services/shared-memory.ts`, `src/server/routes/shared-memory-routes.ts`, `tests/shared-memory.test.ts` | `SharedMemoryService`, `sharedMemoryHookOutput`, `containsSecret` | 네 공급자가 함께 따르는 규칙(#165). Claude·Codex는 시작 훅 응답, Grok은 `--rules`, agy는 `--add-dir`로 받음 |
 | `src/client/features/instructions/SharedMemoryPanel.tsx`, `tests/e2e/shared-memory.spec.ts` | `SharedMemoryPanel` | 지침 화면의 `공용 기억` 칸 |
@@ -205,7 +210,7 @@
 | `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
 | `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |
 | `src/server/services/orchestration.ts` | `OrchestrationService`, `parseTasks`, `chatAttention` | 큰 작업을 나눠 순서·동시 실행 수를 지키며 맡기고, 한도·종료·끊김을 구분해 다시 맡기고, 끝난 코드를 한 브랜치에 모아 부모에게 알린다(#170) |
-| `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `mergeBranch`, `exportBranch`, `importBranch`, `uncommittedFiles` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170) |
+| `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `mergeBranch`, `exportBranch`, `importBranch`, `exportHead`, `checkoutBundle`, `hideManagedFiles`, `uncommittedFiles` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170) |
 | `src/client/components/OrchestrationCard.tsx` | `OrchestrationCard`, `orchestrationActivity`, `orchestrationTaskActivity` | 서브 에이전트 창의 나눠 맡긴 작업 카드. 진행 상황·멈추기·다시 하기·답하기(#170) |
 | `src/server/services/work-router.ts` | `WorkRouter`, `parseWorkRequest`, `parseRoutingSettings` | 이 컴퓨터와 연결된 컴퓨터의 사양·한도·모델을 모아 맡길 곳을 고르고, 자동 배정 설정을 저장한다(#169) |
 | `src/server/services/model-benchmarks.ts` | `ModelBenchmarkService`, `parseBenchmarkArchive`, `readZipEntries`, `parseCsv` | 공개 벤치마크를 하루에 한 번 받아 저장하고, 실패하면 마지막 자료를 쓴다(#169) |

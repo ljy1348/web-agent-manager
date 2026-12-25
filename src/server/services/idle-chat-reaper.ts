@@ -85,7 +85,7 @@ function latestTimestampInTail(file: string): number {
 }
 
 // 나눠 맡긴 작업(#170)의 결과를 기다리는 부모 채팅은 닫지 않는다. 닫히면 결과를 받지 못한다.
-// 목표를 반복하는 채팅(#164)도 평가를 기다리는 중이라 닫지 않는다.
+// 목표를 반복하거나(#164) 과제를 진행하는(#211) 채팅도 평가를 기다리는 중이라 닫지 않는다.
 // 막혔다고 이미 알렸거나, 오케스트레이션이 꺼져 시작할 작업만 남은 묶음은 끝없이 열어 두지 않도록 제외한다.
 const NOT_AWAITING_ORCHESTRATION = `NOT EXISTS (
           SELECT 1 FROM orchestrations o WHERE o.source_chat_id = c.id AND (
@@ -96,7 +96,8 @@ const NOT_AWAITING_ORCHESTRATION = `NOT EXISTS (
             ))
           )
         )
-        AND NOT EXISTS (SELECT 1 FROM goal_runs g WHERE g.chat_id = c.id AND g.status = 'running')`;
+        AND NOT EXISTS (SELECT 1 FROM goal_runs g WHERE g.chat_id = c.id AND g.status = 'running')
+        AND NOT EXISTS (SELECT 1 FROM assignment_runs a WHERE a.chat_id = c.id AND a.status = 'running')`;
 
 // 하루 넘게 아무 활동이 없는 채팅 터미널을 주기적으로 종료한다.
 // 되돌릴 수 없는 동작이라 "정말 노는 중"이라는 근거가 뚜렷한 채팅만 고른다 — 작업 중이거나 리밋 재개를

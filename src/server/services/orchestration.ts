@@ -19,7 +19,7 @@ const MAX_CONFLICT_ROUNDS = 2;
 const ROUTE_RETRY_MS = 30_000;
 // 아무 작업도 나아가지 못한 채 이 시간이 지나면 부모에게 한 번 알린다.
 const STALL_NOTICE_MS = 10 * 60_000;
-const WORKSPACE_TIMEOUT_MS = 180_000;
+export const WORKSPACE_TIMEOUT_MS = 180_000;
 const RESULT_PREVIEW = 1_500;
 
 type TaskStatus = "waiting" | "running" | "completed" | "failed" | "cancelled";

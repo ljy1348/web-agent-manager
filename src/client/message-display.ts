@@ -200,6 +200,9 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   if (stalled) return { label: "나눠 맡긴 작업이 멈춤", summary: stalled[1], body };
   const again = body.match(/^\[WAM 오케스트레이션\] (.+)/);
   if (again) return { label: "맡긴 작업 이어서 하기", summary: again[1], body };
+  // 과제 모드가 단계마다 보내는 글(#211).
+  const assignment = body.match(/^\[WAM 과제 · ([^\]]+)\] (.+)/);
+  if (assignment) return { label: `과제 · ${assignment[1]}`, summary: assignment[2], body };
   const footer = body.match(DELEGATION_FOOTER);
   if (footer) return { label: `${footer[1].startsWith("#") ? `채팅 ${footer[1]}` : footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
   return null;

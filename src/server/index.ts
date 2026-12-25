@@ -54,6 +54,8 @@ import { ChatDeletionService } from "./services/chat-deletion";
 import { ChatSearchService } from "./services/chat-search";
 import { PrWatchService } from "./services/pr-watch";
 import { createPrWatchRouter } from "./routes/pr-watch-routes";
+import { projectlessProject } from "./services/projectless";
+import { createAssignmentRouter } from "./routes/assignment-routes";
 import { createGoalRouter } from "./routes/goal-routes";
 import { createSharedMemoryRouter } from "./routes/shared-memory-routes";
 import { sharedMemoryHookOutput, SharedMemoryService } from "./services/shared-memory";
@@ -63,7 +65,7 @@ import { AgentBridge } from "./services/agent-bridge";
 import { installProjectAgentSkills } from "./services/agent-skill-installer";
 import { AgentIntegrationManager } from "./services/agent-integration";
 import { createAgentIntegrationRouter } from "./routes/agent-integration-routes";
-import { createAgentDelegationRouter, WORKSPACE_PREPARE_PATH } from "./routes/agent-delegation-routes";
+import { createAgentDelegationRouter, WORKSPACE_UPLOAD_PATHS } from "./routes/agent-delegation-routes";
 import { NativeSubagentService } from "./services/native-subagents";
 import { removeUsageOnlyRecords } from "./services/usage-record-cleanup";
 import { removeAutomaticSessions } from "./services/cli-record-cleanup";
@@ -290,6 +292,7 @@ async function main(): Promise<void> {
     router: workRouter,
     accounts,
     workspaces: gitWorkspaces,
+    projectlessProject: () => projectlessProject(database, config),
     federation,
     notifications,
     socketPath: agentSocketPath(config.dataDir),
@@ -302,7 +305,7 @@ async function main(): Promise<void> {
   app.use(createHttpSecurityHeaders(config.publicUrl, process.env.NODE_ENV !== "production"));
   // 설정 번들 수신 경로는 인증 뒤 라우트에서 큰 본문 파서로 읽는다. 인증 전에 큰 본문을 파싱하지 않기 위해서다.
   const defaultJson = express.json({ limit: "2mb" });
-  app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, WORKSPACE_PREPARE_PATH].includes(request.path) ? next() : defaultJson(request, response, next));
+  app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, ...WORKSPACE_UPLOAD_PATHS].includes(request.path) ? next() : defaultJson(request, response, next));
   app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length)));
   app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720));
   app.use(authenticateFederationAgent(database));
@@ -371,15 +374,16 @@ async function main(): Promise<void> {
   app.use("/api", createChatSearchRouter(chatSearch));
   const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime, (chatId) => chatSearch.forget(chatId));
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
-    (chatId, user) => void agentBridge.goals.stop(chatId, user, "사용자가 작업을 중단해 멈췄습니다.")));
+    (chatId, user) => agentBridge.stopLoops(chatId, user)));
   app.use("/api", createGoalRouter(agentBridge.goals));
+  app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
   app.use("/api", createPrWatchRouter(prWatches));
   const messengers = new MessengerService({
     database, vault: credentialVault, adapters, accounts, sessions, queue: chatPromptQueue, approvals, history: historyCache, publicUrl: config.publicUrl,
-    onInterrupted: (chatId, user) => void agentBridge.goals.stop(chatId, user, "사용자가 작업을 중단해 멈췄습니다."),
+    onInterrupted: (chatId, user) => agentBridge.stopLoops(chatId, user),
     connect: (service, secrets, handlers) => service === "slack" ? new SlackConnection(secrets, handlers) : new DiscordConnection(secrets, handlers),
   });
   notifications.add(messengers);

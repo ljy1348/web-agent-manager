@@ -15,6 +15,7 @@ import type { AgentAccountService } from "../../src/server/services/agent-accoun
 import { assertRemoteRoute } from "../../src/server/services/federation";
 import { GitWorkspaceService } from "../../src/server/services/git-workspaces";
 import type { HistoryCache } from "../../src/server/services/history-cache";
+import { projectlessProject } from "../../src/server/services/projectless";
 import { RemoteDelegationService } from "../../src/server/services/remote-delegation";
 import type { SessionManager } from "../../src/server/services/session-manager";
 import { WorkRouter } from "../../src/server/services/work-router";
@@ -56,7 +57,8 @@ export function installation(projects: Array<{ name: string; remote?: string }>)
     },
     stop: async (chatId: number) => { state.stopped.push(chatId); database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chatId); },
     sendPromptIfRunning: async (_chatId: number, text: string) => { state.nudged.push(text); return true; },
-  } as unknown as Pick<SessionManager, "start" | "stop" | "sendPrompt" | "sendPromptIfRunning">;
+    deliverPromptIfRunning: async (chatId: number, text: string) => sessions.sendPrompt(chatId, text, null),
+  } as unknown as Pick<SessionManager, "start" | "stop" | "sendPrompt" | "sendPromptIfRunning" | "deliverPromptIfRunning">;
   const adapters = [{ id: "codex", displayLabel: "Codex" }, { id: "claude", displayLabel: "Claude" }] as unknown as ProviderAdapter[];
   const historyCache = { get: (_adapter: ProviderAdapter, file: string) => ({ messages: [...log(Number.parseInt(path.basename(file), 10))], turnEndedAt: null }) } as unknown as HistoryCache;
   // 자동 선택에 쓰는 계정·한도·모델(#169). 시험마다 값을 바꾼다.
@@ -77,7 +79,7 @@ export function installation(projects: Array<{ name: string; remote?: string }>)
   const directory = (projectId: number): string => (database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path;
   // 답을 미뤄 둔 자식이 나중에 턴을 마치게 한다.
   const finish = (chatId: number, answer: string): void => { for (const kind of ["text", "turn_end"]) log(chatId).push({ id: `a${log(chatId).length}`, role: "assistant", kind, content: kind === "text" ? answer : "", createdAt: at() }); };
-  const bridge = (remote?: RemoteDelegationService, federation?: unknown): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, router: router(federation), accounts, modelOptions, workspaces, federation: (federation ?? { list: () => [] }) as never, socketPath: path.join(dataDir, "agent.sock") });
+  const bridge = (remote?: RemoteDelegationService, federation?: unknown): AgentBridge => new AgentBridge({ database, adapters, historyCache, sessions, remote, router: router(federation), accounts, modelOptions, workspaces, projectlessProject: () => projectlessProject(database, { dataDir }), federation: (federation ?? { list: () => [] }) as never, socketPath: path.join(dataDir, "agent.sock") });
   cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return { database, bridge, router, sessions, state, usage, launched, workspaces, directory, finish };
 }

@@ -279,6 +279,7 @@ export class HistorySynchronizer {
         OR id IN (SELECT target_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
         OR id IN (SELECT source_chat_id FROM delegations WHERE completed_at IS NULL AND status <> 'failed')
         OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM goal_runs WHERE status = 'running')
+        OR id IN (SELECT chat_id FROM assignment_runs WHERE status = 'running')
     `).all() as Array<{ id: number; historyFile: string | null; createdAt: string }>;
     const chatIds = new Set(attention.map((chat) => chat.id));
     const files = new Set(attention.map((chat) => chat.historyFile));
@@ -929,8 +930,8 @@ export class HistorySynchronizer {
     origin: string,
   ): void {
     if (origin === "delegation") return;
-    // 목표를 반복하는 동안에는 회차마다 알리지 않고 끝났을 때 한 번 알린다(#164).
-    if (this.database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running'").get(chatId)) return;
+    // 목표를 반복하거나 과제를 진행하는 동안에는 단계마다 알리지 않고 답이 필요하거나 끝났을 때 알린다(#164, #211).
+    if (this.database.prepare("SELECT 1 FROM goal_runs WHERE chat_id = ? AND status = 'running' UNION ALL SELECT 1 FROM assignment_runs WHERE chat_id = ? AND status = 'running'").get(chatId, chatId)) return;
     const completionKey = session.turnEndedAt ?? last?.id ?? session.updatedAt;
     const held: HeldCompletion = {
       chatId,

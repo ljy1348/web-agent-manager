@@ -11,7 +11,8 @@ import type { WorkRouter } from "../services/work-router";
 import type { ChatRecord } from "../../shared/types";
 
 // 다른 컴퓨터가 보내는 코드 묶음은 커서, 기본 본문 제한 대신 인증을 마친 뒤 이 경로에서만 크게 읽는다(#170).
-export const WORKSPACE_PREPARE_PATH = "/api/agent-delegations/workspaces/prepare";
+// 코드를 받는 경로는 본문이 커서 인증 뒤에 따로 읽는다.
+export const WORKSPACE_UPLOAD_PATHS = ["/api/agent-delegations/workspaces/prepare", "/api/agent-delegations/workspaces/receive"];
 const workspaceParser = express.json({ limit: "64mb" });
 
 // 프로젝트의 최근 위임 목록. 토론이 만든 위임에는 discussion_id를 붙여 화면이 맡긴 작업과 구분하게 한다.
@@ -204,8 +205,8 @@ export function createAgentDelegationRouter(
     });
   }
   // 나눠 맡긴 작업의 코드를 컴퓨터끼리 주고받는다(#170).
-  for (const action of ["known", "prepare", "changes"] as const) {
-    router.post(`/agent-delegations/workspaces/${action}`, requireAdmin, requireMain, ...(action === "prepare" ? [workspaceParser] : []), (request, response, next) => {
+  for (const action of ["known", "prepare", "changes", "receive"] as const) {
+    router.post(`/agent-delegations/workspaces/${action}`, requireAdmin, requireMain, ...(action === "prepare" || action === "receive" ? [workspaceParser] : []), (request, response, next) => {
       if (!bridge.externalWorkspaces) { response.status(404).json({ error: "이 컴퓨터의 WAM은 나눠 맡긴 작업을 지원하지 않습니다." }); return; }
       bridge.externalWorkspaces[action](request.body ?? {}).then((result) => response.json(result)).catch(next);
     });

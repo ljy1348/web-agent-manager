@@ -131,7 +131,7 @@ export class RemoteDelegationService {
     return Boolean(this.row(delegationId));
   }
 
-  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string }): Promise<unknown> {
+  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string; workspaceFolder?: string }): Promise<unknown> {
     const { database } = this.dependencies;
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
@@ -143,10 +143,11 @@ export class RemoteDelegationService {
     const id = crypto.randomUUID();
     const targetChatId = Number(params.targetChatId) || null;
     const previous = targetChatId ? database.prepare("SELECT project_id FROM remote_delegations WHERE node_id = ? AND remote_chat_id = ? LIMIT 1").get(node.id, targetChatId) as { project_id: number | null } | undefined : undefined;
-    const project = context.project && await projectHint(context.project, params.remoteProjectPath);
+    // 확인용 폴더를 따로 보냈으면 그 컴퓨터에 같은 프로젝트가 없어도 된다(#211).
+    const project = context.project && !context.workspaceFolder && await projectHint(context.project, params.remoteProjectPath);
     const request = {
       idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
-      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}),
+      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
     const at = this.timestamp();
