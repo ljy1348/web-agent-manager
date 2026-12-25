@@ -9,8 +9,9 @@ const remoteChats = [
 ];
 
 // 메인 한 대, 켜진 맥, 꺼진 PC가 연결된 화면을 연다.
-async function open(page: Page, width: number, height: number): Promise<{ offline: number }> {
+async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean } = {}): Promise<{ offline: number }> {
   const calls = { offline: 0 };
+  const slow = options.slowProjects;
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws*", () => undefined);
   await page.route("**/api/**", async (route) => {
@@ -29,6 +30,7 @@ async function open(page: Page, width: number, height: number): Promise<{ offlin
       "/api/approvals": { approvals: mac ? [{ id: "a1", chat_id: 2, status: "pending", project_id: 5, provider: "claude", tool: "Bash", request: "{}" }] : [] },
       "/api/usage": { usage: [] }, "/api/security/deployment": { issues: [] },
     };
+    if (slow && mac && path === "/api/projects") await new Promise((resolve) => setTimeout(resolve, 1500));
     return route.fulfill({ json: responses[path] ?? {} });
   });
   await page.goto("/?chat=1");
@@ -78,4 +80,34 @@ test("휴대폰의 채팅 목록에서도 다른 컴퓨터의 채팅을 연다 (
   await expect(page.locator(".active-chat-row:visible", { hasText: "열려만 있는 채팅" })).toContainText("대기중");
   await remote.click();
   await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+});
+
+for (const [name, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) {
+  test(`프로젝트 정보가 늦게 와도 다른 컴퓨터의 채팅이 흰 화면이 되지 않는다 (#239, ${name})`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await open(page, width, height, { slowProjects: true });
+    if (name === "mobile") await page.getByRole("button", { name: "메뉴 열기" }).click();
+    await page.locator(".active-chat-row:visible", { hasText: "맥에서 빌드 고치기" }).click();
+    await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+    await expect(page.locator(".composer")).toBeVisible();
+    await page.waitForTimeout(1800);
+    await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("화면 한 곳에서 오류가 나도 메뉴가 남고 다시 열 수 있다 (#239)", async ({ page }) => {
+  await open(page, 390, 844);
+  // 화면이 다루지 못하는 응답을 한 번만 보내 그리기 오류를 일으킨다.
+  let broken = true;
+  await page.route("**/api/usage", (route) => route.fulfill({ json: { usage: broken ? [null] : [] } }));
+  await page.goto("/?tab=overview");
+  await expect(page.getByText("이 화면을 표시하지 못했습니다")).toBeVisible();
+  await expect(page.locator("header")).toBeVisible();
+  await page.screenshot({ path: "artifacts/421-screen-error-mobile.png" });
+  broken = false;
+  await page.getByRole("button", { name: "새로고침" }).click();
+  await expect(page.locator("header")).toBeVisible();
+  await expect(page.getByText("이 화면을 표시하지 못했습니다")).toHaveCount(0);
 });

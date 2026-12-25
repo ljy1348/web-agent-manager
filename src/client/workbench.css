@@ -918,3 +918,7 @@
   .token-usage-filters select:last-child:not(:first-child) { flex: 1; }
   .token-usage-groups button { min-height: 40px; }
 }
+
+/* 화면 한 곳이 그려지지 않을 때 그 자리에 보이는 안내(#239) */
+.screen-error { display: grid; gap: 10px; justify-items: center; align-content: center; min-height: 50vh; padding: 24px; text-align: center; }
+.screen-error p { margin: 0; color: var(--muted); }

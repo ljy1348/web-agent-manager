@@ -167,6 +167,7 @@
 | `src/shared/providers.ts`, `src/server/core/provider-labels.ts` | `PROVIDER_IDS`, `PROVIDER_INFO`, `PROVIDER_LABELS`, `PROVIDER_OPTIONS`, `isProvider`, `PROVIDER_EXCEPTIONS`, `providersWith`, `supportsFeature` | 공급자 목록·이름·CLI 명령과, 기능에서 빠진 공급자의 이유를 관리하는 유일한 곳. 서버·화면·MCP 도구가 모두 여기서 가져온다(#229) |
 | `src/client/features/overview/TokenUsageSection.tsx` | `TokenUsageSection`, `usageRows`, `usageText` | 대시보드 토큰 사용량. 새로 쓴 양(입력·캐시 쓰기·출력)과 캐시 읽기를 나눠 계정·모델·프로젝트·채팅·날짜로 보여주고 글로 복사한다(#236) |
 | `src/server/services/token-prices.ts` | `TOKEN_PRICES`, `costSql`, `PRICES_CHECKED_ON` | 모델별 API 정가와 원장 한 줄의 금액을 구하는 SQL. 새 모델이 나오면 단가를 여기에 더한다(#236) |
+| `src/client/components/ScreenErrorBoundary.tsx` | `ScreenErrorBoundary` | 화면 한 곳의 오류가 앱 전체를 흰 화면으로 만들지 않게 막고 `다시 열기`를 보여준다. 오류는 브라우저 로그로 남긴다(#239) |
 | `src/server/services/subagent-usage.ts` | `SubagentUsageService` | 공급자가 안에서 띄운 서브에이전트의 기록을 읽어 원래 채팅의 토큰 사용량에 합친다. 바뀐 파일만 다시 읽고, 지난 채팅은 하나씩 나눠 한 번만 훑는다. Grok은 부모 턴에 이미 들어 있어 뺀다(#238) |
 | `src/server/services/limit-handover.ts`, `src/server/routes/limit-handover-routes.ts`, `src/client/features/chat/LimitHandover.tsx` | `LimitHandoverService`, `LimitHandoverToggle`, `LimitHandoverNotice` | 한도에 걸린 채팅을 정해 둔 다른 계정이나 AI의 새 채팅으로 넘기고 원래 채팅은 멈춘다. 설정은 `limit_handovers` 표에 채팅마다 저장한다(#234) |
 | `src/client/components/AttachmentCards.tsx`, `src/client/lib/draft-attachments.ts` | `AttachmentCards`, `splitDraft`, `joinDraft`, `attachmentName` | 보내기 전 첨부를 사진 미리보기나 이름 카드로 보여준다. 초안의 `[첨부: 경로]` 줄을 글과 파일로 나누고 다시 합친다(#233) |

@@ -49,7 +49,9 @@ const AUTH_COMMANDS: Record<CliAuthProvider, { executable: string; args: string[
   codex: { executable: "codex", args: ["login", "--device-auth"] },
   claude: { executable: "claude", args: ["auth", "login", "--claudeai"] },
   grok: { executable: "grok", args: ["login"] },
-  antigravity: { executable: "agy", args: ["login"] },
+  // 화면이 있는 컴퓨터(맥·윈도우)에서 agy는 localhost로 돌아오는 브라우저 로그인을 써서 휴대폰으로는 끝낼 수 없다.
+  // 코드를 붙여 넣는 방식은 어느 기기에서나 된다(#240).
+  antigravity: { executable: "agy", args: ["login", "--no-browser"] },
   github: { executable: "gh", args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key"] },
 };
 

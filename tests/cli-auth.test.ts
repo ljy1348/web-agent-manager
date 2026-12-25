@@ -193,6 +193,19 @@ describe("CLI 인증 상태 캐시", () => {
     expect(spawnEnvs[0]?.CODEX_HOME).toBe(path.join(config().homeDir, ".codex"));
   });
 
+  // localhost로 돌아오는 브라우저 로그인은 휴대폰에서 끝낼 수 없다(#240).
+  it("모든 공급자의 로그인은 다른 기기에서도 끝낼 수 있는 방식으로 시작한다", async () => {
+    const started: string[] = [];
+    const runtime: CliAuthRuntime = {
+      findExecutable: (command) => `/usr/local/bin/${command}`,
+      commandSucceeds: async () => false,
+      spawn: (command, args) => { started.push([path.basename(command), ...args].join(" ")); return terminal(() => undefined); },
+    };
+    const manager = new CliAuthManager(config(), realtime([]), { list: () => [], requireForProvider: () => ({ id: 1, label: "기본", config_dir: null }) } as never, runtime);
+    for (const provider of ["codex", "claude", "grok", "antigravity"] as const) manager.start(provider, null);
+    expect(started).toEqual(["codex login --device-auth", "claude auth login --claudeai", "grok login", "agy login --no-browser"]);
+  });
+
   it("로그인 PTY가 안 끝나도 살아있는 동안 주기적으로 재확인해 인증 완료를 반영한다", async () => {
     vi.useFakeTimers();
     const events: Array<{ type: string; payload: unknown }> = [];

@@ -1494,7 +1494,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           {sendError && <span className="attachment-status send-error">{sendError}</span>}
           <div className={`composer-row${composerIdle ? ` is-idle${promptSuggestion ? " has-suggestion" : ""}` : ""}`} onFocus={composer.onFocus} onBlur={composer.onBlur} onClick={(event) => { if (composerIdle && !(event.target as Element).closest("button, input")) textarea.current?.focus(); }}>
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => { void uploadAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
-            <AttachmentCards projectId={project.id} paths={attachments} pending={chatUploads} onRemove={removeAttachment} />
+            {/* 다른 컴퓨터의 채팅으로 옮기는 동안에는 프로젝트 정보가 아직 없을 수 있다(#239). */}
+            {project && <AttachmentCards projectId={project.id} paths={attachments} pending={chatUploads} onRemove={removeAttachment} />}
             <div className="composer-input-wrap">
               {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
                 {filteredCommands.length ? filteredCommands.map((item: Json, index: number) => <button key={item.id} ref={index === commandIndex ? activeCommandRowRef : undefined} type="button" role="option" aria-selected={index === commandIndex} className={index === commandIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); insertSlashCommand(item); }}>
