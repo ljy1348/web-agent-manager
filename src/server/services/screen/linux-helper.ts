@@ -44,15 +44,20 @@ def window_property(window, name):
     if get_property(display, window, intern(display, name, 0), 0, 1, 0, 0, ctypes.byref(kind), ctypes.byref(form), ctypes.byref(count), ctypes.byref(rest), ctypes.byref(data)) != 0 or not data.value: return 0
     value = ctypes.cast(data, ctypes.POINTER(L))[0] if count.value else 0; free(data); return value
 
+def measure(window):
+    parent, x, y, width, height, border, depth = L(), I(), I(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint()
+    return (width.value, height.value) if geometry(display, window, ctypes.byref(parent), ctypes.byref(x), ctypes.byref(y), ctypes.byref(width), ctypes.byref(height), ctypes.byref(border), ctypes.byref(depth)) else None
+
 def front():
     window = window_property(root, b"_NET_ACTIVE_WINDOW")
-    if not window: raise Exception("앞에 열린 창이 없습니다.")
+    # 창 관리자가 닫힌 창의 번호를 그대로 남겨 두기도 해서 실제로 있는 창인지 본다.
+    if not window or not measure(window): raise Exception("앞에 열린 창이 없습니다.")
     return window
 
 def window_box(window):
-    parent, x, y, width, height, border, depth, child = L(), I(), I(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), ctypes.c_uint(), L()
-    if not geometry(display, window, ctypes.byref(parent), ctypes.byref(x), ctypes.byref(y), ctypes.byref(width), ctypes.byref(height), ctypes.byref(border), ctypes.byref(depth)): raise Exception("창 위치를 읽지 못했습니다.")
-    translate(display, window, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child)); return [x.value, y.value, width.value, height.value]
+    size = measure(window); x, y, child = I(), I(), L()
+    if not size: raise Exception("창 위치를 읽지 못했습니다.")
+    translate(display, window, root, 0, 0, ctypes.byref(x), ctypes.byref(y), ctypes.byref(child)); return [x.value, y.value, size[0], size[1]]
 
 def clip(box, bounds):
     x, y = max(box[0], bounds[0]), max(box[1], bounds[1]); right, bottom = min(box[0] + box[2], bounds[0] + bounds[2]), min(box[1] + box[3], bounds[1] + bounds[3])

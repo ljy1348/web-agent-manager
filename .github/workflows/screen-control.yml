@@ -14,7 +14,8 @@ jobs:
       fail-fast: false
       matrix: { os: [windows-latest, macos-latest, ubuntu-latest] }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # 맥은 실행할 컴퓨터를 기다리는 시간까지 세므로 넉넉히 둔다.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7

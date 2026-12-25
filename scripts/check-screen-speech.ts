@@ -29,6 +29,9 @@ function samples(file: Buffer): Buffer {
   throw new Error("시험 음성에 소리가 없습니다.");
 }
 
+// 조용한 꼬리를 뺀 실제 말소리의 끝 위치.
+function voiced(audio: Buffer): number { let end = audio.length; while (end > 2 && Math.abs(audio.readInt16LE(end - 2)) < 500) end -= 2; return end; }
+
 async function main(): Promise<void> {
   if (!service.state().supported) throw new Error("음성 엔진이 설치되지 않았습니다.");
   service.install();
@@ -38,12 +41,13 @@ async function main(): Promise<void> {
   let wrong = 0, letters = 0; const times: number[] = [];
   for (const [name, expected] of SAMPLES) {
     const audio = samples(Buffer.from(await (await fetch(AUDIO + name)).arrayBuffer())); console.log(name, createHash("sha256").update(audio).digest("hex").slice(0, 8), `${(audio.length / 32_000).toFixed(1)}초`);
-    const block = 32 * BLOCK_MS, quiet = Buffer.alloc(block); let heard = "", finals = 0;
+    const block = 32 * BLOCK_MS, quiet = Buffer.alloc(block); let heard = "", finals = 0, latest = "", changed = 0;
     // 말이 끝난 뒤 조용해지면 스스로 끝을 알아채는지도 본다.
     for (let from = 0, extra = 0; extra < 24; from += block) {
       const part = from < audio.length ? audio.subarray(from, from + block) : quiet; if (part === quiet) extra += 1;
       at = performance.now(); const result = await service.feed(name.padEnd(8, "-"), Buffer.from(part)); times.push(performance.now() - at);
-      if (result.final && result.text) { heard += ` ${result.text}`; finals += 1; if (part === quiet) { console.log(`말이 끝나고 ${extra * BLOCK_MS}ms 뒤 확정`); break; } }
+      if (result.text && result.text !== latest) { latest = result.text; changed = (from + part.length - voiced(audio)) / 32; }
+      if (result.final && result.text) { heard += ` ${result.text}`; finals += 1; if (part === quiet) { console.log(`말이 끝나고 ${extra * BLOCK_MS}ms 뒤 확정, 마지막 글자는 소리가 끝나고 ${changed.toFixed(0)}ms에 나옴`); break; } }
     }
     const errors = distance(plain(heard), plain(expected)); wrong += errors; letters += plain(expected).length;
     console.log(`  들은 글: ${heard.trim()}\n  원래 글: ${expected}\n  다른 글자 ${errors}, 확정 ${finals}번`);
