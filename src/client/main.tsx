@@ -7,6 +7,7 @@ import { chatActivity } from "./lib/approvals";
 import { isRemoteChatLink } from "../shared/remote-chat-link";
 import { useOtherComputerChats } from "./use-other-computer-chats";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
+import { clearLastViews } from "./lib/last-view";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
 import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
@@ -355,6 +356,7 @@ function App(): React.ReactElement {
     setShowCliAuth(false);
     setShowMobileMore(false);
     setError("");
+    clearLastViews();
     setUser(null);
   }
 

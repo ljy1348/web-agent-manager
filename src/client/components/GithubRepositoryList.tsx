@@ -1,14 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { FolderGit2, Globe2, LoaderCircle, LockKeyhole, RefreshCw, X } from "lucide-react";
-import { api } from "../api";
+import { api, getActiveFederationNode } from "../api";
 import type { Json } from "../types";
+import { lastView, rememberView } from "../lib/last-view";
 import { useDialogHistory } from "../lib/dialog-history";
 
 // GitHub 저장소 목록에서 기존 프로젝트 이동 또는 새 clone 프로젝트 생성을 제공한다.
 export function GithubRepositoryList({ onProject }: { onProject: (project: Json) => void }): React.ReactElement {
-  const [repositories, setRepositories] = useState<Json[]>([]);
-  const [owners, setOwners] = useState<Json[]>([]);
+  const [repositories, setRepositories] = useState<Json[]>(() => lastView<Json>("repositories")?.repositories ?? []);
+  const [owners, setOwners] = useState<Json[]>(() => lastView<Json>("repositories")?.owners ?? []);
   const [owner, setOwner] = useState("");
   const [query, setQuery] = useState("");
   const [loading, setLoading] = useState(true);
@@ -24,11 +25,13 @@ export function GithubRepositoryList({ onProject }: { onProject: (project: Json)
   }), [repositories, owner, query]);
 
   // 인증된 gh 계정의 저장소와 WAM 연결 상태를 새로 읽는다.
-  async function load(): Promise<void> {
+  async function load(force = false): Promise<void> {
     setLoading(true);
     setError("");
     try {
-      const data = await api("/github/repositories");
+      const node = getActiveFederationNode();
+      const data = await api(`/github/repositories${force ? "?refresh=1" : ""}`);
+      rememberView("repositories", { repositories: data.repositories || [], owners: data.owners || [] }, node);
       setRepositories(data.repositories || []);
       setOwners(data.owners || []);
     } catch (caught) {
@@ -74,10 +77,10 @@ export function GithubRepositoryList({ onProject }: { onProject: (project: Json)
         {owners.map((item) => <option value={item.login} key={item.login}>{item.login} · {item.type === "organization" ? "조직" : "개인"}</option>)}
       </select>
       <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="저장소 이름 검색" aria-label="GitHub 저장소 검색" />
-      <button type="button" title="저장소 새로고침" onClick={() => void load()} disabled={loading}><RefreshCw className={loading ? "spin" : ""} size={16} /></button>
+      <button type="button" title="저장소 새로고침" onClick={() => void load(true)} disabled={loading}><RefreshCw className={loading ? "spin" : ""} size={16} /></button>
     </div>
     {error && <div className="error">{error}</div>}
-    {loading ? <div className="resource-loading"><LoaderCircle className="spin" size={18} /> 저장소 불러오는 중</div> : <div className="repository-list">
+    {loading && !repositories.length ? <div className="resource-loading"><LoaderCircle className="spin" size={18} /> 저장소 불러오는 중</div> : <div className="repository-list">
       {filtered.length ? filtered.map((repository) => <div className="repository-row" key={repository.nameWithOwner}>
         <span className="repository-visibility" title={repository.isPrivate ? "비공개 저장소" : "공개 저장소"}>{repository.isPrivate ? <LockKeyhole size={16} /> : <Globe2 size={16} />}</span>
         <div><strong>{repository.nameWithOwner}</strong><span>{repository.description || "설명 없음"}</span><small>{repository.projectId ? `연결됨 · ${repository.localPath}` : repository.localPath}</small></div>

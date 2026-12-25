@@ -179,9 +179,9 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     } catch (error) { next(error); }
   });
   // 인증된 GitHub 계정의 저장소와 프로젝트 연결 여부를 조회한다.
-  router.get("/github/repositories", requireAdmin, async (_request, response, next) => {
+  router.get("/github/repositories", requireAdmin, async (request, response, next) => {
     try {
-      response.json(await githubProjects.listRepositories());
+      response.json(await githubProjects.listRepositories(request.query.refresh === "1"));
     } catch (error) {
       next(error);
     }

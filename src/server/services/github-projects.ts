@@ -6,6 +6,7 @@ import type { AppDatabase } from "../core/database";
 import { assertAllowedPath, safeBasename } from "../core/security";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
+import { GitDataCache } from "./git-cache";
 
 export interface GithubRepository {
   id?: string;
@@ -98,8 +99,11 @@ export class GithubProjectService {
     private readonly runtime: ProjectCommandRuntime = DEFAULT_RUNTIME,
   ) {}
 
-  // 현재 gh 계정과 소속 조직의 저장소를 프로젝트 연결 상태와 함께 반환한다.
-  async listRepositories(): Promise<{ repositories: GithubRepositoryItem[]; owners: GithubOwner[]; defaultCloneRoot: string }> {
+  // GitHub에서 받은 저장소 목록만 저장해 둔다. 프로젝트 연결 상태는 바로 바뀌므로 매번 새로 계산한다(#232).
+  private readonly repositoryCache = new GitDataCache();
+
+  // 현재 gh 계정과 소속 조직의 저장소를 GitHub에서 읽는다.
+  private async fetchRepositories(): Promise<{ repositories: GithubRepository[]; owners: GithubOwner[] }> {
     const [viewer, organizationOutput] = await Promise.all([
       this.runtime.run("gh", ["api", "user", "--jq", ".login"], this.config.homeDir),
       this.runtime.run("gh", ["api", "user/orgs", "--paginate", "--jq", ".[].login"], this.config.homeDir),
@@ -115,11 +119,17 @@ export class GithubProjectService {
         repositoryMap.set(repository.id || repository.nameWithOwner.toLowerCase(), repository);
       }
     }
-    const repositories = [...repositoryMap.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    return { owners, repositories: [...repositoryMap.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)) };
+  }
+
+  // 저장소 목록을 프로젝트 연결 상태와 함께 반환한다. 저장해 둔 목록이 있으면 바로 주고 뒤에서 새로 읽는다.
+  async listRepositories(force = false): Promise<{ repositories: GithubRepositoryItem[]; owners: GithubOwner[]; defaultCloneRoot: string }> {
+    const { repositories, owners } = (await this.repositoryCache.read("repositories", 0, "", () => this.fetchRepositories(), force)).value;
     const projects = this.database.prepare("SELECT id, name, path, active FROM projects").all() as ProjectRecord[];
     const linked = new Map<string, ProjectRecord>();
-    for (const project of projects) {
-      const remote = await this.gitRemote(project.path);
+    const remotes = await Promise.all(projects.map((project) => this.gitRemote(project.path)));
+    for (const [index, project] of projects.entries()) {
+      const remote = remotes[index];
       const name = remote ? githubRepositoryName(remote) : null;
       if (name) linked.set(name, project);
     }
@@ -237,6 +247,7 @@ export class GithubProjectService {
     const args = ["repo", "create", repositoryName, "--source", projectPath, "--remote", "origin", `--${visibility}`];
     if (description?.trim()) args.push("--description", description.trim().slice(0, 350));
     await this.runtime.run("gh", args, projectPath);
+    this.repositoryCache.invalidateProject(0);
     const output = await this.runtime.run("gh", ["repo", "view", "--json", "name,nameWithOwner,url,description,isPrivate,updatedAt,defaultBranchRef"], projectPath);
     return JSON.parse(output) as GithubRepository;
   }

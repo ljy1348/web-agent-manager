@@ -196,6 +196,25 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  // #230: 다른 AI가 결과를 기다리며 연결을 물고 있으면 서버가 꺼지지 못하고 강제 종료됐다.
+  it("결과를 기다리는 연결이 남아 있어도 바로 닫힌다", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-close-");
+    const database = openDatabase({ rootDir: dataDir, dataDir } as never);
+    const socketPath = path.join(dataDir, "bridge.sock");
+    const bridge = new AgentBridge({ database, adapters: [], historyCache: {} as HistoryCache, sessions: {} as SessionManager, socketPath });
+    await bridge.start();
+    const waiting = net.createConnection(socketPath);
+    waiting.on("error", () => undefined);
+    await once(waiting, "connect");
+    const closed = once(waiting, "close");
+    const startedAt = Date.now();
+    await bridge.close();
+    await closed;
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(fs.existsSync(socketPath)).toBe(false);
+    database.close();
+  });
+
   it("부모 ID가 없어도 A→B 다음 B→A 순환 위임을 거부한다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-cycle-data-");
     const projectPath = createRoot("web-agent-manager-bridge-cycle-project-");

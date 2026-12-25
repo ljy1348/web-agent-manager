@@ -267,6 +267,11 @@ describe("GitWorkspaceService tmux 연결 동기화", () => {
     process.env.PATH = `${fakeBin}${path.delimiter}${originalPath}`;
     cleanups.push(() => { process.env.PATH = originalPath; });
 
+    // 연결할 worktree가 없으면 터미널을 하나도 부르지 않는다(#232).
+    await harness.service.describe(harness.projectId, running);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    execFileSync("git", ["worktree", "add", "-b", "feat/outside", path.join(harness.root, "outside")], { cwd: harness.repo, stdio: "ignore" });
     await harness.service.describe(harness.projectId, running);
 
     const calls = fs.readFileSync(marker, "utf8").trim().split("\n");

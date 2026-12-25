@@ -465,11 +465,17 @@ export class GitWorkspaceService {
     const chats = this.database.prepare(`SELECT id, tmux_name FROM chats WHERE project_id = ? AND worktree_path IS NULL
       AND status IN ('starting', 'running', 'stopping', 'resuming')`)
       .all(projectId) as Array<{ id: number; tmux_name: string }>;
-    for (const chat of chats) {
+    const linked = worktrees.some((item) => !item.main);
+    // 연결할 worktree가 없으면 tmux를 부르지 않는다. 있으면 차례로 기다리지 않고 한꺼번에 묻는다(#232).
+    const panes = await Promise.all(!linked ? [] : chats.map(async (chat) => {
+      // 이름만 주면 tmux가 접두어가 같은 다른 세션을 대신 고를 수 있어 정확 세션 대상(=이름:)을 쓴다.
+      try { return { chat, output: (await runFile("tmux", ["display-message", "-p", "-t", exactTmuxTarget(chat.tmux_name), "#{pane_current_path}"], { timeout: 2_000 })).stdout }; } catch { return null; }
+    }));
+    for (const pane of panes) {
+      if (!pane) continue;
+      const { chat, output } = pane;
       try {
-        // 이름만 주면 tmux가 접두어가 같은 다른 세션을 대신 고를 수 있어 정확 세션 대상(=이름:)을 쓴다.
-        const tmux = await runFile("tmux", ["display-message", "-p", "-t", exactTmuxTarget(chat.tmux_name), "#{pane_current_path}"], { timeout: 2_000 });
-        const currentPath = path.resolve(tmux.stdout.trim() || project.path);
+        const currentPath = path.resolve(output.trim() || project.path);
         const match = worktrees.filter((item) => !item.main && !assigned.has(item.path) && isInside(item.path, currentPath))
           .sort((a, b) => b.path.length - a.path.length)[0];
         if (!match) continue;

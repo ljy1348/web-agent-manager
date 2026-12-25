@@ -38,6 +38,35 @@ export function readRollout(file: string): Buffer {
   return content;
 }
 
+const FIRST_LINE_CHUNK = 64 * 1024;
+const MAX_FIRST_LINE_BYTES = 8 * 1024 * 1024;
+
+// 기록의 첫 줄만 읽는다. 큰 기록을 끝까지 읽지 않게 줄바꿈이 나올 때까지만 조금씩 읽는다(#230).
+// 아직 다 쓰이지 않은 첫 줄이면 null을 돌려준다.
+export function readRolloutFirstLine(file: string): string | null {
+  if (isCompressedRollout(file)) {
+    const content = readRollout(file);
+    const end = content.indexOf(10);
+    return end < 0 ? null : content.subarray(0, end).toString("utf8");
+  }
+  const fd = fs.openSync(file, "r");
+  try {
+    const chunks: Buffer[] = [];
+    for (let offset = 0; offset < MAX_FIRST_LINE_BYTES;) {
+      const chunk = Buffer.allocUnsafe(FIRST_LINE_CHUNK);
+      const length = fs.readSync(fd, chunk, 0, chunk.length, offset);
+      if (!length) return null;
+      const end = chunk.subarray(0, length).indexOf(10);
+      chunks.push(chunk.subarray(0, end < 0 ? length : end));
+      if (end >= 0) return Buffer.concat(chunks).toString("utf8");
+      offset += length;
+    }
+    return null;
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // 압축을 푼 기준의 기록 크기를 돌려준다.
 export function rolloutSize(file: string): number {
   return isCompressedRollout(file) ? readRollout(file).length : fs.statSync(file).size;

@@ -154,7 +154,7 @@
 | `src/server/core/instruction-files.ts` | `PROJECT_INSTRUCTION_FILES` | 공급자별 프로젝트 지침 파일 목록(agy의 `GEMINI.md` 포함, #224). 지침 편집 화면과 worktree 생성이 같은 목록을 참조해 한쪽에만 파일이 늘어나는 것을 막음 |
 | `src/server/services/homebrew-update.ts`, `tests/homebrew-update.test.ts` | `resolveCliUpdate` | Homebrew로 설치한 CLI의 업데이트 명령을 `brew upgrade --cask <패키지>`로 바꾼다(#143) |
 | `src/server/core/pty-helper.ts`, `tests/pty-helper.test.ts` | `ensurePtyHelperExecutable` | macOS에서 node-pty의 `spawn-helper`에 실행 권한을 줘 터미널이 뜨게 한다(#144) |
-| `src/server/providers/codex-rollout-file.ts`, `tests/codex-compressed-rollout.test.ts` | `currentRolloutFile`, `readRollout`, `isCompressedRollout`, `plainRolloutPath`, `rolloutSize` | Codex가 7일 넘은 대화를 압축한 `.jsonl.zst`를 찾고 읽는다. 압축되거나 풀려 이름이 바뀐 기록을 따라간다(#146) |
+| `src/server/providers/codex-rollout-file.ts`, `tests/codex-compressed-rollout.test.ts` | `currentRolloutFile`, `readRollout`, `readRolloutFirstLine`, `isCompressedRollout`, `plainRolloutPath`, `rolloutSize` | Codex가 7일 넘은 대화를 압축한 `.jsonl.zst`를 찾고 읽는다. 압축되거나 풀려 이름이 바뀐 기록을 따라간다(#146) |
 | `src/server/services/history-sync.ts`의 `refreshExternalBusy`, `ClaudeAdapter`·`AntigravityAdapter`의 `isWorkingElsewhere`, `tests/external-busy.test.ts`, `tests/e2e/external-busy.spec.ts` | 다른 앱에서 작업 중 표시 | WAM이 켜지 않은 네 공급자의 대화를 다른 앱이나 터미널이 작업 중인지 판단해 `chats.external_busy`에 둔다. 화면 표시 전용이고 `busy`와 섞지 않는다(#151) |
 | `src/shared/external-done.ts` | `recentlyDoneInApp`, `EXTERNAL_DONE_VISIBLE_MS` | 앱에서 최근에 답변이 끝난 대화를 `앱 완료`로 보여줄지 정한다(#197) |
 | `src/server/services/command-runs.ts` | `findCommandRunSource`, `linkCommandRun` | 에이전트가 직접 실행한 `codex exec` 기록의 시킨 채팅을 찾아 끝난 위임으로 묶는다(#201) |
@@ -165,6 +165,7 @@
 | `src/server/core/windows-command.ts` | `resolveCommand`, `resolvePtyCommand`, `isWindowsScript` | Windows의 `codex.cmd`·`claude.cmd` 같은 스크립트형 CLI를 Node가 셸 없이 실행하지 못하는 문제(EINVAL)를 피해 `cmd.exe /d /s /c`로 감싼다. Codex app-server 실행·CLI 인증 상태/로그인 터미널·에이전트 연동 명령이 함께 쓴다(#143). |
 | `src/server/core/windows-command.ts`의 `configuredExecutable`, `tests/configured-executable.test.ts` | 지정한 Codex 실행 파일 | `CODEX_CLI_PATH`로 지정한 파일을 찾기·앱 서버·tmux 채팅·직접 터미널이 모두 같이 쓰게 한다(#122) |
 | `src/shared/providers.ts`, `src/server/core/provider-labels.ts` | `PROVIDER_IDS`, `PROVIDER_INFO`, `PROVIDER_LABELS`, `PROVIDER_OPTIONS`, `isProvider`, `PROVIDER_EXCEPTIONS`, `providersWith`, `supportsFeature` | 공급자 목록·이름·CLI 명령과, 기능에서 빠진 공급자의 이유를 관리하는 유일한 곳. 서버·화면·MCP 도구가 모두 여기서 가져온다(#229) |
+| `src/client/lib/last-view.ts` | `lastView`, `rememberView`, `clearLastViews` | 깃허브 탭과 저장소 목록을 다시 열 때 직전 내용을 먼저 보여준다. 보고 있는 컴퓨터별로 나누고 로그아웃하면 비운다(#232) |
 | `src/server/services/working-subagents.ts` | `workingSubagentCounts` | 채팅마다 일하고 있는 서브 에이전트 수(위임 + CLI 자체)를 센다. `/chats` 목록의 `working_subagents`로 나가 다른 프로젝트와 대시보드에서도 작업 중으로 보인다(#229) |
 | `src/server/services/antigravity-mcp.ts` | `antigravityMcpFile`, `readAntigravityMcp`, `updateAntigravityMcp` | agy의 사용자 MCP 설정 파일을 다른 서버와 모르는 항목을 지키며 고친다(#229) |
 | `src/server/providers/screen-question.ts`, `codex-question.ts`, `grok-question.ts`, `claude-question.ts` | `readCodexQuestion`, `readGrokQuestion`, `readGrokPlan`, `readGrokRateLimit`, `readClaudeQuestion`과 각 `answer…` | CLI 화면이 답을 기다리는 질문·승인·계획·한도 안내를 읽고, 고른 답을 그 화면의 키로 바꾼다(#227) |

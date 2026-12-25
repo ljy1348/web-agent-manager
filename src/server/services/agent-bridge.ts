@@ -119,12 +119,16 @@ function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
   return content === expected || (expected.length >= 40 && content.endsWith(expected));
 }
 
+// 끌 때 막 처리하던 짧은 요청이 답을 마칠 시간
+const BRIDGE_CLOSE_GRACE_MS = 500;
+
 // 로컬 에이전트가 세션 문맥을 조회하고 명시적으로 작업을 전달하는 Unix 소켓 API를 제공한다.
 export class AgentBridge {
   private readonly adapterById: Map<Provider, ProviderAdapter>;
   // 전달 직전 세션의 턴 종료 시각. 이후 값이 바뀌어야 이번 위임 턴이 끝난 것이다.
   private readonly turnEndedAtAtDelivery = new Map<string, string | null>();
   private server?: net.Server;
+  private readonly connections = new Set<net.Socket>();
   private settleTimer?: NodeJS.Timeout;
   private settling = false;
   private deliveryEnabled = false;
@@ -233,7 +237,11 @@ export class AgentBridge {
       if (!existing.isSocket()) throw new Error(`에이전트 브리지 경로에 소켓이 아닌 파일이 있습니다: ${socketPath}`);
       fs.unlinkSync(socketPath);
     }
-    this.server = net.createServer((socket) => this.handleConnection(socket));
+    this.server = net.createServer((socket) => {
+      this.connections.add(socket);
+      socket.once("close", () => this.connections.delete(socket));
+      this.handleConnection(socket);
+    });
     this.server.maxConnections = 16;
     await new Promise<void>((resolve, reject) => {
       this.server!.once("error", reject);
@@ -1037,7 +1045,12 @@ export class AgentBridge {
     }
     const server = this.server;
     this.server = undefined;
-    if (server) await new Promise<void>((resolve) => server.close(() => resolve()));
+    if (server) {
+      // 다른 AI의 결과를 기다리는 연결은 몇 분씩 열려 있어, 끊지 않으면 서버가 꺼지지 못하고 강제 종료된다(#230).
+      const timer = setTimeout(() => { for (const socket of this.connections) socket.destroy(); }, BRIDGE_CLOSE_GRACE_MS);
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      clearTimeout(timer);
+    }
     if (isNamedPipe(this.dependencies.socketPath)) return;
     const existing = fs.lstatSync(this.dependencies.socketPath, { throwIfNoEntry: false });
     if (existing?.isSocket()) fs.unlinkSync(this.dependencies.socketPath);

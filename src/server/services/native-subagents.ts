@@ -15,7 +15,7 @@ import type {
   SwarmThreadSummary,
 } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
-import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout, readRolloutFirstLine } from "../providers/codex-rollout-file";
 import { canonicalPath, isInsideRoot } from "../core/security";
 import { defaultCodexHome } from "./agent-accounts";
 
@@ -339,6 +339,34 @@ function parseCodexSubagentSource(source: unknown): { parentThreadId: string; de
   };
 }
 
+interface RolloutOrigin { payload: Record<string, unknown>; spawn: NonNullable<ReturnType<typeof parseCodexSubagentSource>> }
+
+// 기록의 첫 줄은 바뀌지 않으므로 한 번 확인한 파일은 다시 열지 않는다(#230). 값이 null이면 서브에이전트가 아닌 기록이다.
+const rolloutOrigins = new Map<string, RolloutOrigin | null>();
+const MAX_ROLLOUT_ORIGINS = 20_000;
+
+// Codex 기록이 어느 대화의 서브에이전트인지 첫 줄에서 읽는다. 압축돼 이름이 바뀌어도 같은 기록으로 본다.
+function codexRolloutOrigin(file: string): RolloutOrigin | null {
+  const key = plainRolloutPath(file);
+  const known = rolloutOrigins.get(key);
+  if (known !== undefined) return known;
+  let first: { type?: string; payload?: Record<string, unknown> };
+  // 읽을 수 없거나 쓰는 중인 기록은 기억하지 않고 다음에 다시 본다.
+  try {
+    const line = readRolloutFirstLine(file);
+    if (!line) return null;
+    first = JSON.parse(line) as typeof first;
+  } catch {
+    return null;
+  }
+  const spawn = first.type === "session_meta" && first.payload ? parseCodexSubagentSource(first.payload.source) : null;
+  // 화면에 쓰는 값만 남긴다. 첫 줄에는 수십 KB짜리 기본 지침이 함께 들어 있다.
+  const origin = spawn ? { payload: { id: first.payload!.id, agent_role: first.payload!.agent_role, timestamp: first.payload!.timestamp }, spawn } : null;
+  if (rolloutOrigins.size >= MAX_ROLLOUT_ORIGINS) rolloutOrigins.delete(rolloutOrigins.keys().next().value!);
+  rolloutOrigins.set(key, origin);
+  return origin;
+}
+
 // Codex 네이티브 서브에이전트: state_*.sqlite의 thread_spawn_edges + threads 우선, 없으면 세션 디렉터리 스캔 폴백
 function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallbackHomeDir: string): ResolvedNativeSubagent[] {
   const sessionId = chat.provider_session_id?.trim() || "";
@@ -423,20 +451,18 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
   if (results.size === 0 && chat.history_file) {
     const parentDir = path.dirname(chat.history_file);
     try {
+      const realParentDir = canonicalPath(parentDir);
       const files = fs.readdirSync(parentDir).filter((name) => name.endsWith(".jsonl") || isCompressedRollout(name));
       for (const name of files) {
-        const candidate = safeInsideRoot(path.join(parentDir, name), codexHome);
+        if (rolloutOrigins.get(plainRolloutPath(path.join(realParentDir, name))) === null) continue;
+        const candidate = safeInsideRoot(path.join(realParentDir, name), codexHome);
         if (!candidate || candidate === canonicalPath(chat.history_file)) continue;
-        const firstLine = readRollout(candidate).toString("utf8").split("\n", 1)[0];
-        if (!firstLine) continue;
-        let first: { type?: string; payload?: Record<string, unknown> };
-        try { first = JSON.parse(firstLine) as { type?: string; payload?: Record<string, unknown> }; } catch { continue; }
-        if (first.type !== "session_meta" || !first.payload) continue;
-        const spawn = parseCodexSubagentSource(first.payload.source);
-        if (!spawn || spawn.parentThreadId !== sessionId) continue;
-        const childId = typeof first.payload.id === "string" ? first.payload.id : path.basename(plainRolloutPath(candidate), ".jsonl");
+        const origin = codexRolloutOrigin(candidate);
+        if (!origin || origin.spawn.parentThreadId !== sessionId) continue;
+        const { spawn, payload } = origin;
+        const childId = typeof payload.id === "string" ? payload.id : path.basename(plainRolloutPath(candidate), ".jsonl");
         const stat = statIso(candidate);
-        const role = (typeof first.payload.agent_role === "string" && first.payload.agent_role.trim()) || spawn.role || spawn.nickname;
+        const role = (typeof payload.agent_role === "string" && payload.agent_role.trim()) || spawn.role || spawn.nickname;
         const title = spawn.nickname || role || `Codex 에이전트 ${childId.slice(0, 8)}`;
         const status = codexRolloutStatus(chat, candidate) ?? "completed";
         results.set(childId, {
@@ -452,7 +478,7 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
             model: null,
             depth: spawn.depth,
             status,
-            startedAt: normalizeIsoTime(first.payload.timestamp) ?? stat.birthtime,
+            startedAt: normalizeIsoTime(payload.timestamp) ?? stat.birthtime,
             updatedAt: stat.mtime,
             hasTranscript: true,
           },

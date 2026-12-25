@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import Database from "better-sqlite3";
 import express from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
@@ -230,6 +230,39 @@ describe("NativeSubagentService", () => {
     expect(statusOf(["task_started", "turn_aborted"])).toBe("stopped");
     expect(statusOf(["task_started"], 16)).toBe("stopped");
     expect(statusOf(["task_started"], 0, { status: "stopped" })).toBe("stopped");
+  });
+
+  // #230: 자식을 찾느라 같은 날짜의 기록을 몇 초마다 모두 끝까지 읽어 서버가 멈췄다.
+  it("Codex 날짜 폴더의 기록은 첫 줄만, 파일마다 한 번만 읽는다", () => {
+    const root = makeTempDir("wam-native-codex-scan-");
+    const dir = path.join(root, ".codex", "sessions", "2026", "12", "25");
+    fs.mkdirSync(dir, { recursive: true });
+    const meta = (id: string, source: unknown) => `${JSON.stringify({ type: "session_meta", payload: { id, source, base_instructions: { text: "가".repeat(60_000) } } })}\n`;
+    const parentFile = path.join(dir, "rollout-parent.jsonl");
+    fs.writeFileSync(parentFile, meta("codex-parent", "cli"));
+    for (let index = 0; index < 20; index += 1) fs.writeFileSync(path.join(dir, `rollout-other-${index}.jsonl`), meta(`other-${index}`, "cli") + `${"x".repeat(1024)}\n`.repeat(2048));
+    fs.writeFileSync(path.join(dir, "rollout-child.jsonl"), meta("child-1", { subagent: { thread_spawn: { parent_thread_id: "codex-parent", depth: 1, agent_nickname: "검토자" } } }) + `${JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } })}\n`);
+    const writing = path.join(dir, "rollout-writing.jsonl");
+    fs.writeFileSync(writing, '{"type":"session_meta"');
+
+    const list = (sessionId = "codex-parent") => new NativeSubagentService(createAdapters(), { homeDir: root }).listForChat(makeChat({ provider: "codex", provider_session_id: sessionId, history_file: parentFile })).subagents;
+    const read = vi.spyOn(fs, "readSync");
+    const whole = vi.spyOn(fs, "readFileSync");
+    const bytes = () => read.mock.results.reduce((sum, result) => sum + (typeof result.value === "number" ? result.value : 0), 0);
+    try {
+      expect(list().map((item) => [item.title, item.status])).toEqual([["검토자", "completed"]]);
+      expect(whole).not.toHaveBeenCalled();
+      expect(bytes()).toBeLessThan(22 * 5 * 64 * 1024);
+      read.mockClear();
+      // 다른 채팅이 같은 폴더를 봐도 확인한 기록은 다시 열지 않고, 쓰는 중이던 기록만 다시 본다.
+      expect(list("another-parent")).toEqual([]);
+      expect(read.mock.calls.length).toBeLessThanOrEqual(2);
+      fs.writeFileSync(writing, meta("child-2", { subagent: { thread_spawn: { parent_thread_id: "codex-parent", depth: 1, agent_nickname: "늦은 자식" } } }));
+      expect(list().map((item) => item.title).sort()).toEqual(["검토자", "늦은 자식"]);
+    } finally {
+      read.mockRestore();
+      whole.mockRestore();
+    }
   });
 
   it("Antigravity INVOKE_SUBAGENT와 Swarm(members/plan/board)을 함께 수집한다", () => {
