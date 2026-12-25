@@ -146,6 +146,29 @@ describe("인터랙티브 질문 카드 및 Plan 검토 카드", () => {
     expect(liveSpec?.questions[0]?.isOther).toBe(true);
   });
 
+  it("agy가 여러 질문을 할 때 마지막 질문도 답변 카드로 만든다 (#225)", () => {
+    // 실측 agy 1.6.4: 마지막 질문만 안내줄이 "enter Submit All"이고 맨 아래에 "esc to cancel"이 남는다.
+    const adapter = new AntigravityAdapter();
+    const screen = [
+      "? 어디까지 반영할까요?",
+      "Question",
+      "─".repeat(60),
+      "Question 2/2: 어디까지 반영할까요?",
+      "> 1. (Recommended) 문서 전체에 반영",
+      "  2. 두 파일에만 반영",
+      "  3. Write-in...",
+      "",
+      "  ↑/↓ Navigate · ← Back · enter Submit All · esc Skip",
+      `esc to cancel${" ".repeat(60)}Gemini Neon · high`,
+    ].join("\n");
+    const hint = adapter.detectApproval(screen);
+    expect(hint).toMatchObject({ requestType: "tool_permission_prompt", executionPermission: false, question: "Question 2/2: 어디까지 반영할까요?" });
+    expect(hint?.options?.map(({ index }) => index)).toEqual(["1", "2", "3"]);
+    // 질문은 자동 승인하지 않으며, 답을 기다리는 동안 작업 중으로 보지 않는다.
+    expect(adapter.resolveApprovalInput("accept", "tool_permission_prompt", screen)).toBeNull();
+    expect(adapter.isBusy(screen)).toBe(false);
+  });
+
   it("Codex app-server item/tool/requestUserInput 요청이 ApprovalService를 거쳐 공식 answers 스키마로 응답된다", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-codex-rui-"));
     tempDirs.push(dir);
