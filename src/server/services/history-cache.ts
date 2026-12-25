@@ -7,6 +7,17 @@ interface CacheEntry {
   mtimeMs: number;
   size: number;
   session: HistorySession | null;
+  // 메모리에 남는 크기의 추정값.
+  cost: number;
+}
+
+// 글 하나를 보관할 때 본문 말고 더 드는 메모리(실측 기반 어림값).
+const MESSAGE_OVERHEAD = 400;
+
+// 보관한 대화가 메모리를 얼마나 쓰는지 어림한다. 기록 파일에는 버리는 도구 결과가 많아 파일 크기로 재면
+// 실제의 6배로 잡혀, 큰 채팅 하나가 한도를 채우고 다른 채팅을 열 때마다 밀려났다(#209).
+export function sessionMemoryCost(session: HistorySession | null): number {
+  return session ? session.messages.reduce((sum, message) => sum + message.content.length * 2 + MESSAGE_OVERHEAD, 0) : 0;
 }
 
 // 보관할 기록의 크기 한도. Node가 쓸 수 있는 메모리는 서버 사양에 따라 정해지므로 그 일부로 잡는다(#198).
@@ -24,10 +35,11 @@ export class HistoryCache {
   constructor(private readonly budget = defaultBudget()) {}
 
   // 결과를 가장 최근 것으로 보관하고, 한도를 넘으면 오래 쓰지 않은 것부터 비운다. 방금 읽은 것은 커도 남긴다.
-  private store(file: string, entry: CacheEntry): void {
+  private store(file: string, stat: fs.Stats, session: HistorySession | null): void {
     this.invalidate(file);
-    this.entries.set(file, entry);
-    this.bytes += entry.session ? entry.size : 0;
+    const cost = sessionMemoryCost(session);
+    this.entries.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, session, cost });
+    this.bytes += cost;
     for (const oldest of this.entries.keys()) {
       if (this.bytes <= this.budget || oldest === file) break;
       this.invalidate(oldest);
@@ -63,7 +75,7 @@ export class HistoryCache {
         const lines = appended.toString("utf8").split("\n").filter(Boolean);
         const session = adapter.appendHistoryLines(file, cached.session, lines);
         if (session) {
-          this.store(file, { mtimeMs: stat.mtimeMs, size: stat.size, session });
+          this.store(file, stat, session);
           return session;
         }
       } finally {
@@ -71,14 +83,14 @@ export class HistoryCache {
       }
     }
     const session = adapter.parseHistoryFile(file);
-    this.store(file, { mtimeMs: stat.mtimeMs, size: stat.size, session });
+    this.store(file, stat, session);
     return session;
   }
 
   // 기록 파일이 삭제·복원되면 다음 조회에서 반드시 다시 파싱하게 한다.
   invalidate(file: string): void {
     const entry = this.entries.get(file);
-    if (entry?.session) this.bytes -= entry.size;
+    if (entry) this.bytes -= entry.cost;
     this.entries.delete(file);
   }
 }

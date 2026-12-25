@@ -7,7 +7,7 @@ import { openDatabase } from "../src/server/core/database";
 import { ClaudeAdapter } from "../src/server/providers/claude";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { ApprovalService } from "../src/server/services/approval";
-import { HistoryCache } from "../src/server/services/history-cache";
+import { HistoryCache, sessionMemoryCost } from "../src/server/services/history-cache";
 import { HISTORY_READER_FILE, historyReaderFingerprint } from "../src/server/services/history-file-states";
 import { HistorySynchronizer } from "../src/server/services/history-sync";
 import type { Notifier } from "../src/server/services/notifier";
@@ -117,7 +117,7 @@ describe("기록 보관 한도 (#198)", () => {
   it("한도를 넘으면 오래 쓰지 않은 기록부터 비우고, 방금 읽은 큰 기록은 남긴다", () => {
     const { append, file } = setup(); const adapter = new ClaudeAdapter("", {}); const parse = vi.spyOn(adapter, "parseHistoryFile");
     for (const id of ["a", "b", "c"]) append(id, [user("x".repeat(1000))]);
-    const size = fs.statSync(file("a")).size; const cache = new HistoryCache(size * 2 + 10);
+    const size = sessionMemoryCost(new ClaudeAdapter("", {}).parseHistoryFile(file("a"))); const cache = new HistoryCache(size * 2 + 10);
     for (const id of ["a", "b", "a", "c"]) cache.get(adapter, file(id));
     expect(parse).toHaveBeenCalledTimes(3);
     cache.get(adapter, file("a")); expect(parse).toHaveBeenCalledTimes(3);
@@ -126,10 +126,19 @@ describe("기록 보관 한도 (#198)", () => {
     expect(parse).toHaveBeenCalledTimes(5);
   });
 
+  it("파일이 커도 메모리에 남는 내용이 적으면 다른 채팅을 열어도 밀려나지 않는다 (#209)", () => {
+    const { append, file } = setup(); const adapter = new ClaudeAdapter("", {}); const parse = vi.spyOn(adapter, "parseHistoryFile");
+    // 화면에 쓰지 않아 읽고 버리는 기록이 파일 대부분을 차지하는 긴 채팅을 흉내 낸다.
+    for (const id of ["long", "other"]) append(id, [user("질문"), { type: "api-request-blob", data: "x".repeat(200_000) }]);
+    const cache = new HistoryCache(100_000);
+    for (const id of ["long", "other", "long", "other"]) cache.get(adapter, file(id));
+    expect(parse).toHaveBeenCalledTimes(2);
+  });
+
   it("한 번만 볼 옛 기록은 열어 둔 채팅을 밀어내지 않는다 (#202)", () => {
     const { append, file } = setup(); const adapter = new ClaudeAdapter("", {}); const parse = vi.spyOn(adapter, "parseHistoryFile");
     for (const id of ["open", "a", "b"]) append(id, [user("x".repeat(1000))]);
-    const cache = new HistoryCache(fs.statSync(file("open")).size + 10); cache.get(adapter, file("open"));
+    const cache = new HistoryCache(sessionMemoryCost(new ClaudeAdapter("", {}).parseHistoryFile(file("open"))) + 10); cache.get(adapter, file("open"));
     for (const id of ["a", "b"]) expect(cache.readOnce(adapter, file(id))?.messages).toHaveLength(1);
     cache.get(adapter, file("open")); cache.readOnce(adapter, file("open"));
     expect(parse).toHaveBeenCalledTimes(3);
