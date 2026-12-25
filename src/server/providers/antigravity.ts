@@ -396,9 +396,12 @@ const AGY_ONCE_CHOICES = new Map([
 ]);
 
 // 맨 아래 번호 메뉴를 읽는다. 긴 명령이 세션·영구 허용 항목에서 여러 줄로 접혀도 번호만 센다.
+// 작업 폴더 밖 파일을 묻는 화면은 안내줄이 "↑/↓ Navigate"나 "↑/↓ Navigate · f full diff"뿐이다(#219).
+// 이 짧은 안내줄은 다른 메뉴에도 쓰일 수 있어 Yes와 No 선택지가 모두 있을 때만 승인으로 본다.
 function approvalPrompt(lines: string[]): { footer: number; options: Array<{ index: string; label: string }>; once: string | null } | null {
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
-    if (!/↑\/↓ Navigate/.test(lines[footer]) || !/tab Amend|enter (?:Select|Confirm)/.test(lines[footer])) continue;
+    const short = /^\s*↑\/↓ Navigate(?: · f full diff)?\s*$/.test(lines[footer]);
+    if (!short && (!/↑\/↓ Navigate/.test(lines[footer]) || !/tab Amend|enter (?:Select|Confirm)/.test(lines[footer]))) continue;
     const options: Array<{ index: string; label: string }> = [];
     for (let i = footer - 1; i >= Math.max(0, footer - 32); i--) {
       const match = lines[i].match(APPROVAL_OPTION_PATTERN);
@@ -406,6 +409,7 @@ function approvalPrompt(lines: string[]): { footer: number; options: Array<{ ind
       options.unshift({ index: match[1], label: match[2] });
       if (match[1] !== "1") continue;
       if (options.length < 2) return null;
+      if (short && !(options.some(({ label }) => /^Yes\b/.test(label)) && options.some(({ label }) => /^No\b/.test(label)))) return null;
       const title = lastLine(lines.slice(0, i)).trim();
       const onceLabel = AGY_ONCE_CHOICES.get(title);
       const numbered = options.every((option, index) => Number(option.index) === index + 1);
@@ -413,7 +417,7 @@ function approvalPrompt(lines: string[]): { footer: number; options: Array<{ ind
         ? options.find(({ label }) => label === onceLabel)?.index ?? null : null;
       return { footer, options, once };
     }
-    return options.length >= 2 ? { footer, options, once: null } : null;
+    return !short && options.length >= 2 ? { footer, options, once: null } : null;
   }
   return null;
 }

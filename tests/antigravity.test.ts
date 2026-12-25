@@ -242,6 +242,33 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     }
   });
 
+  it("작업 폴더 밖 파일 승인처럼 안내줄이 짧은 화면도 승인으로 알아본다 (#219)", () => {
+    // agy 1.6.4에서 256x36 창으로 받은 실제 화면(경로만 바꿈).
+    const create = [
+      "/home/user/out/답변1.md  +80",
+      ...Array.from({ length: 24 }, (_, index) => `${String(index + 1).padStart(4)}  +  항목 ${index + 1}: 비교 설명`),
+      "  … 56 more lines (f for full diff)", "Reason: outside workspace", "", "Allow creation of this file?",
+      "> 1. Yes, allow creation", "  2. Yes, and always allow non-workspace access", "  3. No, deny creation", "",
+      "  ↑/↓ Navigate · f full diff", "esc to cancel" + " ".repeat(200) + "Gemini Neon · high", "",
+    ].join("\n");
+    const read = [
+      "● Explored 1 file (답변1.md) (ctrl+o to expand)", "File access", "─".repeat(60), "Read: /home/user/out/답변1.md",
+      "Reason: outside workspace", "", "Allow access to this file?", "> 1. Yes, allow access",
+      "  2. Yes, and always allow non-workspace access", "  3. No, deny access", "", "  ↑/↓ Navigate", "esc to cancel",
+    ].join("\n");
+    for (const output of [create, read]) {
+      expect(adapter.detectApproval(output)).toMatchObject({ requestType: "tool_permission_prompt", executionPermission: true });
+      expect(adapter.isReady(output)).toBe(false);
+      // 폴더 밖을 계속 허용하는 2번은 이번 한 번을 넘으므로 고르지 않는다.
+      expect(adapter.resolveApprovalInput("accept", "tool_permission_prompt", output)).toBe("1");
+      expect(adapter.resolveApprovalInput("acceptForSession", "tool_permission_prompt", output)).toBe("1");
+      expect(adapter.resolveApprovalInput("decline", "tool_permission_prompt", output)).toBe("3");
+    }
+    // 모르는 질문은 자동 승인하지 않고 사용자에게 보여주며, Yes·No가 없는 메뉴는 승인으로 보지 않는다.
+    expect(adapter.detectApproval(read.replace("Allow access to this file?", "Open this link?"))?.executionPermission).toBe(false);
+    expect(adapter.detectApproval(["Choose a theme", "> 1. Dark", "  2. Light", "", "  ↑/↓ Navigate", "esc to cancel"].join("\n"))).toBeNull();
+  });
+
   it("작업 폴더 신뢰 확인을 감지하고 커서 위치에 맞는 키를 보낸다", () => {
     const trust = screen("trust");
     expect(adapter.detectApproval(trust)?.requestType).toBe("trust_directory");
