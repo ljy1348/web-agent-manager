@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import type { AppDatabase } from "../core/database";
+import { openToOthers, restrictWindowsDirectory } from "../core/owner-only";
 
 const MAGIC = Buffer.from("WAMBAK01");
 const TAG_BYTES = 16;
@@ -73,7 +74,7 @@ function secureDirectory(directory: string): void {
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(directory);
   if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error("백업 디렉터리가 안전한 일반 디렉터리가 아닙니다.");
-  if ((stat.mode & 0o077) !== 0) fs.chmodSync(directory, 0o700);
+  if (openToOthers(stat)) fs.chmodSync(directory, 0o700);
 }
 
 function writeAll(fd: number, value: Buffer): void {
@@ -112,7 +113,7 @@ function hashFile(file: string): string {
 function validateSourceFile(file: string, label: string): fs.Stats {
   const stat = fs.lstatSync(file);
   if (!stat.isFile() || stat.isSymbolicLink()) throw new Error(`${label}은 symlink가 아닌 일반 파일이어야 합니다.`);
-  if ((stat.mode & 0o077) !== 0 || (stat.mode & 0o400) === 0) throw new Error(`${label} 권한은 소유자가 읽을 수 있는 소유자 전용이어야 합니다.`);
+  if (openToOthers(stat) || (stat.mode & 0o400) === 0) throw new Error(`${label} 권한은 소유자가 읽을 수 있는 소유자 전용이어야 합니다.`);
   return stat;
 }
 
@@ -222,6 +223,7 @@ export async function restoreFullBackup(archive: string, destinationDataDir: str
   if (!parentStat.isDirectory() || parentStat.isSymbolicLink()) throw new Error("복구 대상의 상위 경로가 안전한 일반 디렉터리가 아닙니다.");
   const staging = path.join(parent, `.${path.basename(destination)}.restore-${crypto.randomUUID()}`);
   secureDirectory(staging);
+  restrictWindowsDirectory(staging);
   const fd = fs.openSync(archivePath, "r");
   const ciphertextHash = crypto.createHash("sha256");
   const key = deriveKey(passphrase, parsed.manifest);
@@ -316,6 +318,8 @@ export class FullBackupService {
 
   async create(passphrase: string): Promise<FullBackupSummary> {
     assertPassphrase(passphrase);
+    // 앱을 켤 때가 아니라 만들 때 제한한다. 제한하지 못하는 드라이브에서도 앱은 켜져야 한다(#245).
+    restrictWindowsDirectory(this.root);
     const id = `${new Date().toISOString().replace(/[:.]/g, "-")}-${crypto.randomUUID()}`;
     const snapshot = path.join(this.root, `.creating-${id}.sqlite`);
     const temporary = path.join(this.root, `${id}.wambackup.tmp`);

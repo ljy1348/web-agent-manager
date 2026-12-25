@@ -177,10 +177,12 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     // 비밀 값을 모르면 통로로 받지 않는다.
     let accepted = 0;
     await main.transport.start("z", { opened: () => undefined, closed: () => undefined, stream: () => { accepted += 1; } }, []);
-    const { directory } = main.transport as unknown as { directory: string };
-    expect(fs.statSync(directory).mode & 0o077).toBe(0);
+    // Windows는 폴더 대신 이름 있는 파이프를 쓴다(#245).
+    const { directory, listen } = main.transport as unknown as { directory: string; listen(): Promise<string> };
+    if (process.platform !== "win32") expect(fs.statSync(directory).mode & 0o077).toBe(0);
+    const address = await listen.call(main.transport);
     const { connect } = await import("node:net");
-    const intruder = connect(path.join(directory, "s")); intruder.on("error", () => undefined); intruder.write("wrong z\n");
+    const intruder = connect(address); intruder.on("error", () => undefined); intruder.write("wrong z\n");
     await new Promise((resolve) => intruder.once("close", resolve));
     expect(accepted).toBe(0);
   }, 30_000);

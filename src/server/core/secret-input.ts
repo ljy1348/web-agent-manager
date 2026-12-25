@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { openToOthers } from "./owner-only";
 
 export interface SecretInputOptions {
   valueEnvironment: string;
@@ -31,9 +32,11 @@ export function readSecretInput(options: SecretInputOptions): string {
 
   let descriptor: number | null = null;
   try {
+    // Windows에는 O_NOFOLLOW가 없어 열기 전에 확인한다(#245).
+    if (process.platform === "win32" && fs.lstatSync(fileInput).isSymbolicLink()) throw Object.assign(new Error("symlink"), { code: "ELOOP" });
     descriptor = fs.openSync(fileInput, fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW);
     const stat = fs.fstatSync(descriptor);
-    if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (stat.mode & 0o400) === 0) {
+    if (!stat.isFile() || openToOthers(stat) || (stat.mode & 0o400) === 0) {
       throw new Error(`${options.label} 파일은 owner만 읽을 수 있는 일반 파일이어야 합니다.`);
     }
     if (typeof process.geteuid === "function" && stat.uid !== process.geteuid()) {

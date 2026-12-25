@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { openToOthers } from "./owner-only";
 
 export interface AppConfig {
   rootDir: string;
@@ -63,7 +64,7 @@ function loadOwnerOnlyEnv(relativePath: string, label: string): boolean {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
     throw error;
   }
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (typeof process.geteuid === "function" && stat.uid !== process.geteuid())) {
+  if (!stat.isFile() || openToOthers(stat) || (typeof process.geteuid === "function" && stat.uid !== process.geteuid())) {
     throw new Error(`${label} 환경 파일은 현재 사용자만 읽을 수 있는 일반 파일이어야 합니다.`);
   }
   process.loadEnvFile(filename);

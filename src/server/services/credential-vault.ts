@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
+import { openToOthers, restrictWindowsDirectory } from "../core/owner-only";
 
 const KEY_BYTES = 32;
 const LEASE_SECONDS = 30;
@@ -238,7 +239,8 @@ export class CredentialVault {
     const directory = path.dirname(this.keyPath);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const directoryStat = fs.lstatSync(directory);
-    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink() || (directoryStat.mode & 0o077) !== 0) throw new Error("credential vault key 디렉터리는 소유자 전용이어야 합니다.");
+    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink() || openToOthers(directoryStat)) throw new Error("credential vault key 디렉터리는 소유자 전용이어야 합니다.");
+    restrictWindowsDirectory(directory);
     if (!fs.existsSync(this.keyPath)) {
       if (this.database.prepare("SELECT 1 FROM credential_vault_entries LIMIT 1").get()) throw new Error("기존 credential vault 데이터의 master key가 없습니다.");
       try {
@@ -247,7 +249,7 @@ export class CredentialVault {
       } catch (error: any) { if (error?.code !== "EEXIST") throw error; }
     }
     const stat = fs.lstatSync(this.keyPath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== KEY_BYTES || (stat.mode & 0o077) !== 0) throw new Error("credential vault master key가 안전하지 않습니다.");
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== KEY_BYTES || openToOthers(stat)) throw new Error("credential vault master key가 안전하지 않습니다.");
     return fs.readFileSync(this.keyPath);
   }
 }

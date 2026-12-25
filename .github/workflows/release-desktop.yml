@@ -93,6 +93,11 @@ jobs:
           node scripts/check-pty-leak.mjs || true
           node scripts/fix-node-pty-mac.mjs
           node scripts/check-pty-leak.mjs
+      # 유닉스 권한 값이 없는 실제 Windows에서 비밀값 보관과 링크 연결이 되는지 설치 파일을 만들기 전에 확인한다(#245).
+      - name: Windows 비밀값 보관과 컴퓨터 연결 확인
+        if: matrix.platform == 'win'
+        timeout-minutes: 8
+        run: npx vitest run tests/owner-only.test.ts tests/direct-link.test.ts
       - run: npx electron-builder ${{ matrix.builder_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
