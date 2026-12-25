@@ -11,6 +11,7 @@ import { GitBranchControl } from "../../components/GitBranchControl";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
 import { LimitHandoverNotice } from "./LimitHandover";
+import { ScreenControlBar, useScreenControl } from "./ScreenControl";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { chatActivity } from "../../lib/approvals";
@@ -146,6 +147,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
 export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
+  const screenControl = useScreenControl(selectedChat, user?.role === "admin" && !testOnly);
   const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setDraft = (value: string | ((current: string) => string)): void => {
     if (selectedChat?.id) setComposerDraft(selectedChat.id, value);
@@ -1306,6 +1308,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
           setBranching(true);
           void forkChat(selectedChat.id).catch((error: any) => window.alert(error?.message || "대화 분기에 실패했습니다.")).finally(() => setBranching(false));
         }}>{branching ? "분기 중…" : "대화 분기"}</button>}
+        {screenControl.info?.supported && screenControl.info.settings.enabled && !testOnly && <button type="button" disabled={screenControl.busy} title="이 채팅의 AI가 그 컴퓨터의 화면을 읽고 조작하게 합니다" onClick={() => void (screenControl.active ? screenControl.stop() : screenControl.start())}>{screenControl.active ? "화면 조작 멈추기" : "화면 조작 시작"}</button>}
         {user?.role === "admin" && continueChat && continueTargets.length > 0 && selectedChat.provider_session_id && <button type="button" disabled={busy} title="지난 대화를 정리해 다른 계정이나 공급자의 새 채팅으로 이어갑니다" onClick={() => setContinuing(true)}>다른 계정·공급자로 이어하기</button>}
         {user?.role === "admin" && rewindChat && !structuredChat && selectedProvider.rewindTuiTrigger && selectedChat.provider_session_id && <button type="button" disabled={busy || rewinding} title={selectedProvider.rewindTuiTrigger === "slash_rewind" ? "Claude 네이티브 /rewind 체크포인트 선택기를 터미널에서 엽니다" : "Antigravity 네이티브 되감기 피커(Esc×2)를 터미널에서 엽니다"} onClick={() => {
           setRewinding(true);
@@ -1457,6 +1460,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         </div>
         {hasNewerMessages && <div className="return-latest"><button type="button" onClick={goToLatest}>최신 대화로</button></div>}
         {selectedChat && !testOnly && (selectedChat.rate_limit_waiting || selectedChat.status === "stopped") && <LimitHandoverNotice key={`handover:${selectedChat.id}`} chat={selectedChat} onOpenChat={(chatId) => void onOpenChat(chatId)} />}
+        {selectedChat && !testOnly && <ScreenControlBar key={`screen:${selectedChat.id}`} chat={selectedChat} control={screenControl} onAsk={async (text) => { await send(text); }} />}
         {selectedChat && !testOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt={user?.role === "admin"} onError={setSendError}
           onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)} onInterruptSend={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId, true)}
           onCancel={(entryId) => cancelQueuedPrompt(selectedChat.id, entryId)} onSendCliNow={() => sendCliQueueNow(selectedChat.id)} />}

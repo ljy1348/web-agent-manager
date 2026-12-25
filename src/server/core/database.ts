@@ -842,6 +842,14 @@ CREATE TABLE IF NOT EXISTS decision_model_settings (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 이 컴퓨터의 화면을 채팅이 조작해도 되는지(#216). 기본은 꺼짐이다.
+CREATE TABLE IF NOT EXISTS screen_control_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  admin INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 연결된 다른 컴퓨터에 맡긴 작업(#168). 실제 자식 채팅과 위임 기록은 그 컴퓨터에 있고 여기에는 상태와 결과만 둔다.
 CREATE TABLE IF NOT EXISTS remote_delegations (
   id TEXT PRIMARY KEY,

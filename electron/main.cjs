@@ -11,6 +11,7 @@ const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpd
 const { buildReport, issueUrl } = require("./problem-report.cjs");
 const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
+const { createMarkReader, createScreenBanner } = require("./screen-banner.cjs");
 
 let mainWindow = null;
 let serverProcess = null;
@@ -151,6 +152,9 @@ async function assertPortFree() {
   throw new Error(`${serverUrl}을(를) 이미 다른 프로그램(예: 터미널로 설치한 WAM)이 쓰고 있습니다. 그 프로그램을 끄거나, 메뉴의 WAM → 시작 방식 변경에서 다른 포트를 고르세요.`);
 }
 
+// AI가 화면을 조작하는 동안 표시를 띄우고, 멈추기를 누르면 서버에 알린다(#216).
+const showScreenBanner = createScreenBanner(() => { serverProcess?.stdin?.write("screen-stop\n"); });
+
 // 패키지에 포함된 production 서버를 Node로 실행한다. 로컬 설정이 있으면 그 포트·접속 범위·주소를 쓴다.
 function startLocalServer() {
   if (serverProcess || remoteMode) return;
@@ -181,17 +185,21 @@ function startLocalServer() {
       WEB_AGENT_MANAGER_DATA_DIR: dataDir(),
       // 서버의 로그 화면과 연결된 메인이 앱 기록도 읽게 한다(#182).
       WEB_AGENT_MANAGER_APP_LOG_DIR: app.getPath("userData"),
+      WEB_AGENT_MANAGER_DESKTOP_CONTROL: "1",
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
   });
   serverProcess = child;
+  child.stdin.on("error", () => undefined);
   child.stdout.on("data", appendServerLog);
+  child.stdout.on("data", createMarkReader(showScreenBanner));
   child.stderr.on("data", appendServerLog);
   child.once("error", (error) => appLog("error", "server", `서버 실행 실패: ${error.message}`));
   child.once("exit", (code) => {
     const stoppedItself = serverProcess === child;
     if (stoppedItself) serverProcess = null;
+    if (stoppedItself || !serverProcess) showScreenBanner(false);
     if (stoppedItself && !quitting && code !== UPDATE_EXIT_CODE) appLog("error", "server", `서버가 스스로 꺼졌습니다(종료 코드 ${code ?? "없음"}). 자세한 내용은 server.log에 있습니다.`);
     updateTray();
     if (stoppedItself && code === UPDATE_EXIT_CODE && !quitting) void applyUpdate();

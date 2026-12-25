@@ -3,7 +3,7 @@
 // PowerShell 5.1의 컴파일러가 읽으므로 C# 5 문법만 쓴다.
 const SOURCE = String.raw`
 using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging;
-using System.IO; using System.Runtime.InteropServices; using System.Security.Principal; using System.Text; using System.Threading;
+using System.IO; using System.IO.Pipes; using System.Runtime.InteropServices; using System.Security.Principal; using System.Text; using System.Threading;
 using System.Web.Script.Serialization; using System.Windows.Automation;
 
 public static class WamScreen {
@@ -123,7 +123,19 @@ public static class WamScreen {
     throw new Exception("모르는 동작입니다: " + type);
   }
 
-  static object Shot(string file) {
+  static int[] Numbers(Dictionary<string, object> request, string key) {
+    object value; if (!request.TryGetValue(key, out value) || value == null) return null;
+    List<int> numbers = new List<int>(); foreach (object item in (System.Collections.IEnumerable)value) numbers.Add(Convert.ToInt32(item)); return numbers.ToArray();
+  }
+  static object Shot(string file, int[] crop, int[] size) {
+    if (crop != null && size != null) {
+      using (Bitmap part = new Bitmap(crop[2], crop[3])) using (Bitmap small = new Bitmap(size[0], size[1])) {
+        using (Graphics graphics = Graphics.FromImage(part)) graphics.CopyFromScreen(crop[0], crop[1], 0, 0, part.Size);
+        using (Graphics graphics = Graphics.FromImage(small)) { graphics.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.HighQualityBicubic; graphics.DrawImage(part, 0, 0, size[0], size[1]); }
+        small.Save(file, ImageFormat.Jpeg);
+      }
+      return new { file = file, box = crop };
+    }
     int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
     using (Bitmap image = new Bitmap(width, height)) { using (Graphics graphics = Graphics.FromImage(image)) graphics.CopyFromScreen(left, top, 0, 0, image.Size); image.Save(file, ImageFormat.Png); }
     return new { file = file, box = new int[] { left, top, width, height } };
@@ -132,7 +144,7 @@ public static class WamScreen {
   static object Handle(Dictionary<string, object> request) {
     string op = Str(request, "op");
     if (op == "list") return List(Int(request, "limit", 400));
-    if (op == "shot") return Shot(Str(request, "file"));
+    if (op == "shot") return Shot(Str(request, "file"), Numbers(request, "box"), Numbers(request, "size"));
     if (op == "act") { int done = 0; foreach (object step in (System.Collections.IEnumerable)request["steps"]) { Step((Dictionary<string, object>)step); done++; } return new { done = done }; }
     throw new Exception("모르는 요청입니다: " + op);
   }
@@ -140,7 +152,11 @@ public static class WamScreen {
   public static void Run() {
     try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
     UTF8Encoding utf8 = new UTF8Encoding(false); JavaScriptSerializer json = new JavaScriptSerializer(); json.MaxJsonLength = 32 * 1024 * 1024;
-    StreamReader input = new StreamReader(Console.OpenStandardInput(), utf8); StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), utf8); output.AutoFlush = true;
+    // 관리자 권한으로 켰으면 표준 입출력 대신 파이프로 주고받는다.
+    string pipe = Environment.GetEnvironmentVariable("WAM_SCREEN_PIPE"); Stream from, to;
+    if (String.IsNullOrEmpty(pipe)) { from = Console.OpenStandardInput(); to = Console.OpenStandardOutput(); }
+    else { NamedPipeClientStream client = new NamedPipeClientStream(".", pipe, PipeDirection.InOut); client.Connect(10000); from = client; to = client; }
+    StreamReader input = new StreamReader(from, utf8); StreamWriter output = new StreamWriter(to, utf8); output.AutoFlush = true;
     output.WriteLine(json.Serialize(new { ready = true, admin = Admin() })); string line;
     while ((line = input.ReadLine()) != null) {
       if (line.Trim() == "") continue; object id = null; Stopwatch watch = Stopwatch.StartNew();
@@ -156,6 +172,6 @@ export const WINDOWS_SCREEN_HELPER = `\ufeff$ErrorActionPreference = "Stop"
 $source = @'
 ${SOURCE.trim()}
 '@
-Add-Type -TypeDefinition $source -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing, System.Web.Extensions
+Add-Type -TypeDefinition $source -ReferencedAssemblies System.Core, UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing, System.Web.Extensions
 [WamScreen]::Run()
 `;

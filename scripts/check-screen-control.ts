@@ -25,6 +25,12 @@ const helper = new ScreenHelper(root);
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 const timed = async <T>(label: string, run: () => Promise<T>): Promise<T> => { const at = performance.now(); try { return await run(); } finally { console.log(`${label} ${(performance.now() - at).toFixed(0)}ms`); } };
 
+// JPEG의 크기 정보(SOF)를 찾는다.
+function jpegSize(data: Buffer): [number, number] {
+  for (let at = 2; at < data.length - 9; at += 2 + data.readUInt16BE(at + 2)) if (data[at + 1]! >= 0xc0 && data[at + 1]! <= 0xc2) return [data.readUInt16BE(at + 7), data.readUInt16BE(at + 5)];
+  throw new Error("JPEG 그림이 아닙니다.");
+}
+
 const ready = (view: ScreenView | null): boolean => Boolean(view?.elements.some((element) => element.name === "저장"));
 
 async function main(): Promise<void> {
@@ -32,6 +38,12 @@ async function main(): Promise<void> {
   for (let attempt = 0; attempt < 20 && !ready(view); attempt += 1) { view = await timed("목록", () => helper.list()).catch((error: Error) => { console.log(error.message); return null; }); if (view) console.log(view.window.app, JSON.stringify(view.window.title), view.elements.length); if (!ready(view)) await wait(1_000); }
   await helper.shot(path.join(root, "screen.png")).then(() => fs.copyFileSync(path.join(root, "screen.png"), "screen-check.png")).catch((error: Error) => console.log("화면 찍기 실패", error.message));
   if (!view || !ready(view)) throw new Error("시험 창이 앞에 오지 않았습니다.");
+  // 앞 창만 잘라 줄여 찍기. JPEG 머리말에서 크기를 읽어 요청한 크기와 같은지 본다.
+  const crop = path.join(root, "window.jpg"); const [, , width, height] = view.window.box; const size = [Math.round(width / 2), Math.round(height / 2)];
+  await timed("창만 찍기", () => helper.shot(crop, { box: view!.window.box, size }));
+  const taken = jpegSize(fs.readFileSync(crop)); console.log("창 그림", taken.join("x"));
+  fs.copyFileSync(crop, "screen-window.jpg");
+  if (taken[0] !== size[0] || taken[1] !== size[1]) throw new Error(`창 그림의 크기가 다릅니다: ${taken.join("x")} / ${size.join("x")}`);
   for (const item of view.elements) console.log(item.id, item.role, JSON.stringify(item.name), item.box.join(","));
   for (let round = 0; round < 3; round += 1) view = await timed("다시 읽기", () => helper.list());
   const find = (name: string, role: string): number => { const item = view!.elements.find((element) => (element.name === name || (MAC && role === "edit")) && element.role === role); if (!item) throw new Error(`${name}을 찾지 못했습니다.`); return item.id; };
@@ -40,6 +52,15 @@ async function main(): Promise<void> {
   const saved = MAC ? answer.trim() : fs.existsSync(output) ? fs.readFileSync(output, "utf8") : "(없음)";
   console.log("결과", saved, "관리자", helper.admin);
   if (saved !== (MAC ? "button returned:저장, text returned:한글 abc 😀1" : "저장:한글 abc 😀1")) throw new Error("입력한 글이 다릅니다.");
+  if (!MAC) {
+    // 관리자 권한으로 켜서 파이프로 주고받는지 본다. GitHub 윈도우는 확인 창 없이 관리자 권한을 준다.
+    helper.useAdmin(true);
+    view = await timed("관리자로 켜고 읽기", () => helper.list());
+    await helper.act([{ type: "click", element: find("이름", "edit") }, { type: "key", keys: "ctrl a" }, { type: "text", text: "관리자 입력" }, { type: "click", element: find("저장", "button") }]);
+    await wait(500);
+    const elevated = fs.readFileSync(output, "utf8"); console.log("관리자 결과", elevated, "관리자", helper.admin);
+    if (elevated !== "저장:관리자 입력" || !helper.admin) throw new Error("관리자 권한으로 입력하지 못했습니다.");
+  }
   window.kill(); await wait(1_500);
   const blocked = await helper.act([{ type: "click", x: 5, y: 5 }]).then(() => "", (error: Error) => error.message);
   if (!/앞 창이 바뀌어|앞에 열린 창이 없/.test(blocked)) throw new Error(`창이 바뀌어도 눌렀습니다: ${blocked}`);

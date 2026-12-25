@@ -27,7 +27,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await page.goto("/");
     if (name === "mobile") await page.getByRole("button", { name: "더보기" }).click();
     await page.getByRole("button", { name: /설정/ }).first().click();
-    await page.getByRole("button", { name: /화면 조작 모델/ }).first().click();
+    await page.getByRole("button", { name: /^화면 조작/ }).first().click();
     const card = page.locator(".decision-model-card");
     await expect(card.getByText("에이전트가 직접 고릅니다")).toBeVisible();
     await expect(card.getByRole("radio", { name: /^JevK5 4B · / })).toBeDisabled();
