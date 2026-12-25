@@ -56,7 +56,7 @@ async function main(): Promise<void> {
     // 관리자 권한으로 켜서 파이프로 주고받는지 본다. GitHub 윈도우는 확인 창 없이 관리자 권한을 준다.
     helper.useAdmin(true);
     view = await timed("관리자로 켜고 읽기", () => helper.list());
-    await helper.act([{ type: "click", element: find("이름", "edit") }, { type: "key", keys: "ctrl a" }, { type: "text", text: "관리자 입력" }, { type: "click", element: find("저장", "button") }]);
+    await helper.act([{ type: "click", element: find("이름", "edit") }, { type: "key", keys: "shift home" }, { type: "text", text: "관리자 입력" }, { type: "click", element: find("저장", "button") }]);
     await wait(500);
     const elevated = fs.readFileSync(output, "utf8"); console.log("관리자 결과", elevated, "관리자", helper.admin);
     if (elevated !== "저장:관리자 입력" || !helper.admin) throw new Error("관리자 권한으로 입력하지 못했습니다.");
