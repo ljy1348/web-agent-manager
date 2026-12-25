@@ -46,6 +46,7 @@ import { SessionManager } from "./services/session-manager";
 import { HistorySynchronizer } from "./services/history-sync";
 import { AgentHookEventService, HookObserver, HOOK_CHAT_ID_HEADER, parseHookChatId } from "./services/agent-hook-events";
 import { HistoryCache } from "./services/history-cache";
+import { HistoryMessageStore } from "./services/history-messages";
 import { UsageMonitor } from "./services/usage-monitor";
 import { SystemMetricsService } from "./services/system-metrics";
 import { SessionBackupService } from "./services/session-backups";
@@ -240,7 +241,8 @@ async function main(): Promise<void> {
   if (reconciledCompletedTurns > 0) {
     log.info("idle 채팅에 남아 있던 완료 턴의 작업 상태를 정리했다", { count: reconciledCompletedTurns });
   }
-  const historyCache = new HistoryCache();
+  const historyMessages = new HistoryMessageStore(path.join(config.dataDir, "history-messages.sqlite"));
+  const historyCache = new HistoryCache(undefined, historyMessages);
   const tokenUsage = new TokenUsageLedger(database);
   const backups = new SessionBackupService(config, database, adapters, historyCache, accounts, tokenUsage);
   const hookObserver = new HookObserver();
@@ -470,6 +472,7 @@ async function main(): Promise<void> {
   keepaliveOwner.start();
   messengers.start();
   chatSearch.start();
+  historyMessages.prune();
   prWatches.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
@@ -538,6 +541,7 @@ async function main(): Promise<void> {
       finalized = true;
       if (forceTimer) clearTimeout(forceTimer);
       void Promise.allSettled([agentBridge.close()]).finally(() => {
+        historyMessages.close();
         database.close();
         process.exit(exitCode);
       });

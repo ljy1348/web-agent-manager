@@ -554,14 +554,14 @@ function collectCodexHistoryLines(
 }
 
 // Codex 세션 JSONL을 프로젝트 메타데이터와 메시지로 해석한다.
-function parseCodexHistory(file: string): HistorySession | null {
+function parseCodexHistory(file: string, endByteOffset?: number): HistorySession | null {
   let stat: fs.Stats;
   try {
     stat = fs.statSync(file);
   } catch {
     return null;
   }
-  const entries = collectCodexHistoryEntries(file);
+  const entries = collectCodexHistoryEntries(file, undefined, endByteOffset);
   if (!entries.length) return null;
   const state: CodexHistoryState = {
     sessionId: "",
@@ -908,8 +908,8 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   // Codex 세션 기록 파일을 공통 세션 형태로 변환한다.
-  parseHistoryFile(file: string): HistorySession | null {
-    return parseCodexHistory(file);
+  parseHistoryFile(file: string, endByteOffset?: number): HistorySession | null {
+    return parseCodexHistory(file, endByteOffset);
   }
 
   // 변경된 Codex JSONL 레코드만 캐시된 세션에 합친다.

@@ -400,10 +400,10 @@ export function readClaudeSessionDisplayNames(configDir?: string): Map<string, s
 }
 
 // Claude 세션 JSONL을 프로젝트 메타데이터와 메시지로 해석한다.
-function parseClaudeHistory(file: string): HistorySession | null {
+function parseClaudeHistory(file: string, endByteOffset?: number): HistorySession | null {
   let lines: string[];
   try {
-    lines = fs.readFileSync(file, "utf8").split("\n").filter(Boolean);
+    lines = fs.readFileSync(file).subarray(0, endByteOffset).toString("utf8").split("\n").filter(Boolean);
   } catch {
     return null;
   }
@@ -1001,8 +1001,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     return states.length ? states.some((item) => item.status === "busy") : null;
   }
 
-  parseHistoryFile(file: string): HistorySession | null {
-    return parseClaudeHistory(file);
+  parseHistoryFile(file: string, endByteOffset?: number): HistorySession | null {
+    return parseClaudeHistory(file, endByteOffset);
   }
 
   // 변경된 Claude JSONL 레코드만 캐시된 세션에 합친다.

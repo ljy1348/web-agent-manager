@@ -402,8 +402,11 @@ export class TaskCommandService {
       ORDER BY received_at ASC, id ASC
     `).all(chatId) as PromptCommandRow[];
     if (!commands.length) return 0;
-    const userMessages = messages.filter((message) => message.role === "user").map((message) => ({
-      ...message,
+    // 본문은 DB에서 꺼내 올 수 있어, 가장 이른 요청보다 앞선 글은 읽지 않는다(#210).
+    const received = commands.map((command) => parseTimestamp(command.received_at));
+    const since = received.every(Number.isFinite) ? Math.min(...received) - 10_000 : Number.NEGATIVE_INFINITY;
+    const userMessages = messages.filter((message) => message.role === "user" && Date.parse(message.createdAt) >= since).map((message) => ({
+      id: message.id,
       hash: contentHash(message.content),
       at: Date.parse(message.createdAt),
     }));
