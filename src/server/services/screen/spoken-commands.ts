@@ -28,9 +28,12 @@ export function nextSpokenCommand(text: string, final: boolean): { command: stri
   return { command: base, rest: spoken.slice(command.length) };
 }
 
-interface Utterance { text: string; final: boolean; used: number; toAi: boolean }
+interface Utterance { text: string; final: boolean; used: number; toAi: boolean; paused: string | null; guessed: string; done: string[] }
 export interface SpokenUpdate { text: string; did: string[]; asks: string[]; error: string; stopped: boolean }
-interface Actions { execute: (command: string, retry: boolean) => Promise<{ handled: boolean; did?: string }>; prepare: () => void; stop: () => void; wait?: (ms: number) => Promise<void> }
+// strict: 말끝까지 들린 명령, loose: 말끝이 없어 화면의 이름이나 뜻으로 찾아야 하는 말, partial: 아직 말하는 중인 문장의 앞부분.
+export type SpokenMode = "strict" | "loose" | "partial";
+// done은 같은 문장에서 이미 한 말이다. rest는 이어 말한 것 가운데 남은 말이다.
+interface Actions { execute: (command: string, options: { fresh: boolean; mode: SpokenMode; done: string[] }) => Promise<{ handled: boolean; did?: string; rest?: string }>; prepare: () => void; stop: () => void; wait?: (ms: number) => Promise<void> }
 
 const letters = (text: string): number => text.replace(/\s/g, "").length;
 // 앞에서 글자 수만큼 뺀 나머지. 받아쓰는 글은 띄어쓰기가 나중에 바뀔 수 있어 빈칸은 세지 않는다.
@@ -46,11 +49,13 @@ export class SpokenCommands {
   constructor(private readonly actions: Actions) {}
 
   // 지금까지 들은 글을 넣는다. 실행은 뒤에서 하므로 다음 소리를 기다리게 하지 않는다.
-  push(text: string, final: boolean): void {
+  // pause는 말이 잠깐 멎은 때다.
+  push(text: string, final: boolean, pause = false): void {
     let current = this.utterances.at(-1);
-    if (!current || current.final) { if (!text) return; current = { text: "", final: false, used: 0, toAi: false }; this.utterances.push(current); }
+    if (!current || current.final) { if (!text) return; current = { text: "", final: false, used: 0, toAi: false, paused: null, guessed: "", done: [] }; this.utterances.push(current); }
     const changed = text !== current.text;
     current.text = text; current.final = final;
+    if (pause) current.paused = text; else if (changed) current.paused = null;
     // 멈추라는 말은 앞 명령이 끝나기를 기다리지 않는다.
     if (STOP.test(strip(after(text, current.used)))) { this.utterances.length = 0; this.update.stopped = true; this.actions.stop(); return; }
     if (changed && !final) this.actions.prepare();
@@ -72,28 +77,47 @@ export class SpokenCommands {
       for (let current = this.utterances[0]; current; current = this.utterances[0]) {
         const heard = current.text, final = current.final, unread = after(heard, current.used);
         const next = current.toAi ? { command: null, rest: strip(unread) } : nextSpokenCommand(unread, final);
-        if (next.command === null && !final) return;
+        if (next.command === null && !final) {
+          if (current.toAi) return;
+          if (current.paused === heard && letters(next.rest) >= 2) {
+            // 말끝이 없어도 잠깐 멎었으면 남은 말 전체로 화면에서 바로 할 수 있는지 본다. 아니면 문장이 끝날 때까지 더 듣는다.
+            current.paused = null;
+            const left = await this.run(next.rest, "loose", current);
+            if (left !== null) { current.used = letters(heard) - letters(left); if (left && current.text === heard) current.paused = heard; }
+            continue;
+          }
+          // 아직 말하는 중이면 낱말이 하나 끝날 때마다 앞부분만으로 할 수 있는지 본다.
+          const words = next.rest.slice(0, Math.max(0, next.rest.search(/\s\S*$/)));
+          if (letters(words) < 2 || words === current.guessed) return;
+          current.guessed = words;
+          const left = await this.run(words, "partial", current);
+          if (left !== null) current.used = letters(heard) - letters(next.rest) + letters(words) - letters(left);
+          continue;
+        }
         const command = next.command ?? next.rest.trim();
         if (next.command === null) {
           this.utterances.shift();
           // 한 글자는 기침이나 잡음일 때가 많다.
           if (letters(command) < 2) continue;
-          if (current.toAi || !(await this.run(command))) this.update.asks.push(command);
+          let left: string | null = command;
+          while (left && !current.toAi) { const more = await this.run(left, "loose", current); if (more === null) break; left = more; }
+          if (left) this.update.asks.push(left);
           continue;
         }
-        if (await this.run(command)) current.used = letters(heard) - letters(next.rest);
+        if (await this.run(command, "strict", current) !== null) current.used = letters(heard) - letters(next.rest);
         // 화면에서 바로 할 수 없는 일이면 토막 내지 않고 문장 전체를 AI에게 넘긴다.
         else current.toAi = true;
       }
     } catch (error) { this.utterances.length = 0; this.update.error = error instanceof Error ? error.message : "처리하지 못했습니다."; } finally { this.running = false; }
   }
 
-  private async run(command: string): Promise<boolean> {
-    let result = await this.actions.execute(command, false);
+  // 해냈으면 남은 말을, 화면에서 할 수 없는 말이면 null을 준다.
+  private async run(command: string, mode: SpokenMode, current: Utterance): Promise<string | null> {
+    let result = await this.actions.execute(command, { fresh: false, mode, done: current.done });
     // 앞 명령 때문에 화면이 바뀌는 중이면 새 버튼이 뜰 때까지 한 번 더 본다.
-    if (!result.handled && Date.now() - this.lastDone < CHANGED_MS) { await (this.actions.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(RETRY_MS); result = await this.actions.execute(command, true); }
-    if (!result.handled) return false;
-    this.lastDone = Date.now(); this.update.did.push(result.did ?? command);
-    return true;
+    if (!result.handled && mode !== "partial" && Date.now() - this.lastDone < CHANGED_MS) { await (this.actions.wait ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(RETRY_MS); result = await this.actions.execute(command, { fresh: true, mode, done: current.done }); }
+    if (!result.handled) return null;
+    this.lastDone = Date.now(); this.update.did.push(result.did ?? command); current.done.push(result.did ?? command);
+    return result.rest ?? "";
   }
 }

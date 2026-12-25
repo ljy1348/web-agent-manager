@@ -142,7 +142,7 @@
 | `src/server/services/screen/linux-helper.ts` | `LINUX_SCREEN_HELPER` | 리눅스 Xorg 화면 도우미. 접근성 기능으로 읽고 XTEST로 입력(#216) |
 | `src/server/services/screen/input-driver.ts`, `powershell.ts` | `InputDriverService`(`state`, `install`, `remove`), `encodePowerShell` | 하드웨어 입력 드라이버를 지문 확인 뒤 관리자 권한으로 설치·제거(#216) |
 | `src/server/services/screen/speech.ts`, `src/client/public/speech-worklet.js`, `src/client/features/chat/useSpeechInput.ts`, `src/client/features/settings/ScreenSpeechCard.tsx`, `scripts/check-screen-speech.ts` | `SpeechService`(`install`, `warm`, `feed`, `stop`), `useSpeechInput`, `ScreenSpeechCard` | 마이크 소리를 조작하는 컴퓨터에서 글로 바꿈(#216) |
-| `src/server/services/screen/spoken-commands.ts` | `nextSpokenCommand`, `SpokenCommands`(`push`, `take`) | 말하는 도중 다 들린 명령부터 잘라 실행(#216) |
+| `src/server/services/screen/spoken-commands.ts`, `screen-command.ts` | `nextSpokenCommand`, `SpokenCommands`(`push`, `take`), `namedElement`, `splitNames` | 말하는 도중 다 들린 명령부터 잘라 실행하고, 이름만 말해도 화면에서 찾음(#216) |
 | `src/server/services/screen/screen-benchmark.ts`, `benchmark-page.ts`, `src/client/features/settings/ScreenBenchmarkCard.tsx`, `tests/screen-extras.test.ts`, `tests/e2e/screen-speech.spec.ts` | `ScreenBenchmarkService`(`start`, `stop`, `remove`), `BENCHMARK_PAGE`, `ScreenBenchmarkCard` | 같은 과제를 푸는 시간을 재서 비교(#216) |
 | `src/server/services/screen/desktop-indicator.ts`, `electron/screen-banner.cjs` | `connectDesktopIndicator`, `createMarkReader`, `createScreenBanner` | 조작하는 동안 데스크톱 앱이 화면에 표시와 멈추기를 띄우기(#216) |
 | `src/client/features/chat/ScreenControl.tsx`, `src/client/features/settings/ScreenControlCard.tsx`, `tests/e2e/screen-control.spec.ts` | `useScreenControl`, `ScreenControlBar`, `ScreenControlCard` | 채팅의 화면 조작 시작·바로 시키기·멈추기와 설정의 허용 스위치(#216) |

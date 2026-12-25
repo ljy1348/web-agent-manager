@@ -50,11 +50,11 @@ export function createScreenControlRouter(database: AppDatabase, screen: ScreenC
     if (typeof speaker !== "string" || !/^[\w-]{8,64}$/.test(speaker) || typeof audio !== "string" || audio.length > MAX_AUDIO_BYTES * 1.4) { response.status(400).json({ error: "소리 형식이 올바르지 않습니다." }); return; }
     if (!screen.active(chatId)) { fail(response, new Error("이 채팅의 화면 조작이 꺼져 있습니다.")); return; }
     const key = `${request.authUser!.id}:${chatId}:${speaker}`;
-    if (!talk || talk.key !== key) talk = { key, spoken: new SpokenCommands({ execute: (command, retry) => screen.command(chatId, command, retry), prepare: () => screen.prepare(chatId), stop: () => screen.stop() }) };
+    if (!talk || talk.key !== key) talk = { key, spoken: new SpokenCommands({ execute: (command, options) => screen.command(chatId, command, options), prepare: () => screen.prepare(chatId), stop: () => screen.stop() }) };
     const { spoken } = talk;
     void (async () => {
       if (!audio) await speech.warm();
-      else { const heard = await speech.feed(key, Buffer.from(audio, "base64")); spoken.push(heard.text, heard.final); }
+      else for (const heard of await speech.feed(key, Buffer.from(audio, "base64"))) spoken.push(heard.text, heard.final, heard.pause);
       response.json({ ...spoken.take(), state: screen.state() });
     })().catch((error: unknown) => fail(response, error));
   });

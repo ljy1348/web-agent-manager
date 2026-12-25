@@ -57,6 +57,24 @@ export function targetCandidates(elements: ScreenElement[], typing: boolean): Sc
   return elements.filter((element) => element.action && element.enabled && element.name.trim() && (!typing || element.role === "edit" || element.role === "document" || element.role === "combobox"));
 }
 
+// 말한 것이 화면에 있는 이름 그대로이거나 "저장해 줘"처럼 말끝만 붙은 때 그것을 준다. "눌러"라고 하지 않아도 된다.
+export function namedElement(said: string, candidates: ScreenElement[]): ScreenElement | null {
+  const text = said.normalize("NFC").trim(); const short = text.replace(/\s*(?:(?:해|하기|하고|할래|할게|로\s*가|열어|열기)?\s*(?:좀\s*)?(?:줘요?|주세요|줄래요?|봐)?|이요?|요)[.!?\s]*$/, "");
+  for (const wanted of new Set([text, short, text.replace(KIND, ""), short.replace(KIND, "")].map(plainName))) {
+    const same = wanted ? candidates.filter((element) => plainName(element.name) === wanted) : [];
+    if (same.length) return same.length === 1 ? same[0]! : null;
+  }
+  return null;
+}
+
+// "이름 저장 확인"처럼 이름을 이어 말했으면 첫 이름과 나머지로 나눈다. 모두 화면에 있는 이름일 때만 나눈다.
+export function splitNames(said: string, candidates: ScreenElement[]): { first: ScreenElement; rest: string } | null {
+  const words = said.trim().split(/\s+/); if (words.length < 2 || words.length > 12) return null;
+  const covers = (from: number): boolean => from === words.length || words.some((_, index) => index >= from && namedElement(words.slice(from, index + 1).join(" "), candidates) !== null && covers(index + 1));
+  for (let size = words.length - 1; size > 0; size -= 1) { const first = namedElement(words.slice(0, size).join(" "), candidates); if (first && covers(size)) return { first, rest: words.slice(size).join(" ") }; }
+  return null;
+}
+
 // 말한 이름과 맞는 것이 딱 하나일 때만 고른다. 여럿이면 null이다.
 export function matchTarget(target: string, candidates: ScreenElement[]): ScreenElement | null {
   for (const wanted of new Set([plainName(target), plainName(target.replace(KIND, ""))])) {

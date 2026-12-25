@@ -4,7 +4,8 @@ import type { AppDatabase } from "../../core/database";
 import { writeAudit } from "../../core/audit";
 import type { DecisionModelService } from "../decision-model";
 import { InputDriverService, type InputDriverState } from "./input-driver";
-import { matchTarget, parseScreenCommand, targetCandidates } from "./screen-command";
+import type { SpokenMode } from "./spoken-commands";
+import { matchTarget, namedElement, splitNames, parseScreenCommand, targetCandidates } from "./screen-command";
 import { ScreenHelper, type ScreenElement, type ScreenStep, type ScreenView } from "./screen-helper";
 
 const IDLE_MS = 10 * 60_000;
@@ -14,6 +15,9 @@ const SETTLE_MS = 350;
 // 이보다 최근에 읽은 화면은 다시 읽지 않고 쓴다. 누르기 직전에 앞 창이 그대로인지는 도우미가 확인한다.
 const FRESH_MS = 800;
 const SURE = 0.7;
+// 말하는 중인 앞부분만 듣고 먼저 할 때는 더 확실해야 한다.
+const SURE_PARTIAL = 0.9;
+const SLOW_GUESS_MS = 400;
 // 잘못 고르면 되돌리기 어려운 이름. 결정 모델의 짐작만으로는 누르지 않는다.
 const RISKY = /삭제|지우|결제|구매|주문|송금|이체|보내|전송|탈퇴|초기화|제출|게시|delete|remove|pay|buy|order|send|submit|publish|post|reset/i;
 // WAM을 조작하면 AI가 자기 권한 요청을 스스로 허용할 수 있다. 앞에 있을 때는 다른 창으로 옮기는 키만 받는다.
@@ -40,6 +44,7 @@ export class ScreenControlService {
   private readonly helper: HelperLike;
   private readonly platform: NodeJS.Platform;
   readonly driver: InputDriverService;
+  private guessMs = 0;
   private session: Session | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private queue: Promise<unknown> = Promise.resolve();
@@ -136,26 +141,38 @@ export class ScreenControlService {
     });
   }
 
-  // 사용자가 직접 적은 쉬운 명령을 바로 실행한다. 확실하지 않으면 handled: false로 돌려 채팅의 AI가 처리하게 한다.
-  async command(chatId: number, said: string, fresh = false): Promise<{ handled: boolean; did?: string; by?: "rule" | "model" }> {
+  // 사용자가 직접 적거나 말한 쉬운 명령을 바로 실행한다. 확실하지 않으면 handled: false로 돌려 채팅의 AI가 처리하게 한다.
+  // fresh면 화면을 새로 읽는다. mode가 loose면 말끝이 없는 말도 결정 모델에게 물어 고르고, partial이면 말하는 중인 앞부분이라 더 확실할 때만 고른다. rest는 이어 말한 것 가운데 아직 하지 않은 말이다.
+  async command(chatId: number, said: string, { fresh = false, mode = "strict", done = [] }: { fresh?: boolean; mode?: SpokenMode; done?: string[] } = {}): Promise<{ handled: boolean; did?: string; by?: "rule" | "model"; rest?: string }> {
     const session = this.require(chatId);
-    const command = parseScreenCommand(said, this.platform === "darwin");
-    if (!command) return { handled: false };
+    const partial = mode === "partial"; const command = partial ? null : parseScreenCommand(said, this.platform === "darwin");
+    // 결정 모델이 느린 컴퓨터에서 말할 때마다 물으면 정작 다 들린 명령이 밀린다.
+    if (partial && this.guessMs > SLOW_GUESS_MS) return { handled: false };
+    if (!said.trim() || said.length > 300 || said.includes("\n")) return { handled: false };
     return this.enqueue(async () => {
       // 말하는 동안 미리 읽어 둔 화면이 있으면 다시 읽지 않는다.
       const view = !fresh && session.view && Date.now() - session.viewedAt < FRESH_MS ? session.view : await this.look(session);
       if (this.isWam(view)) return { handled: false };
-      if (command.kind === "steps") { await this.perform(session, command.steps); session.last = command.did; return { handled: true, did: command.did, by: "rule" as const }; }
-      const candidates = targetCandidates(view.elements, command.text !== undefined);
-      let element = matchTarget(command.target, candidates); let by: "rule" | "model" = "rule";
-      if (!element) { element = await this.guess(said, candidates); by = "model"; }
+      const candidates = targetCandidates(view.elements, command?.kind === "target" && command.text !== undefined);
+      let element: ScreenElement | null = null; let by: "rule" | "model" = "rule"; let rest: string | undefined;
+      if (command?.kind === "target") element = matchTarget(command.target, candidates);
+      else {
+        // "눌러" 없이 이름만 말한 때. 되돌리기 어려운 것은 "눌러"라고 해야 누른다.
+        // 말하는 중이면 "저장 위치"처럼 다른 이름의 앞부분일 수 있어 이름 하나만으로는 누르지 않는다.
+        element = partial ? null : namedElement(said, candidates);
+        if (!element && !command && mode !== "strict") { const names = splitNames(said, candidates); if (names) { element = names.first; rest = names.rest; } }
+        if (element && RISKY.test(element.name)) return { handled: false };
+        if (!element && command) { await this.perform(session, command.steps); session.last = command.did; return { handled: true, did: command.did, by }; }
+      }
+      if (!element && (command || mode !== "strict")) { element = await this.guess(said, candidates, partial ? SURE_PARTIAL : SURE, done); by = "model"; }
       this.requireActive(session);
       if (!element) return { handled: false };
-      const steps: ScreenStep[] = [{ type: "click", element: element.id, ...(command.button ? { button: command.button } : {}), ...(command.count ? { count: command.count } : {}) }];
-      if (command.text !== undefined) steps.push({ type: "text", text: command.text });
+      const target = command?.kind === "target" ? command : null;
+      const steps: ScreenStep[] = [{ type: "click", element: element.id, ...(target?.button ? { button: target.button } : {}), ...(target?.count ? { count: target.count } : {}) }];
+      if (target?.text !== undefined) steps.push({ type: "text", text: target.text });
       await this.perform(session, steps);
-      session.last = command.text === undefined ? `'${element.name}'을(를) 눌렀습니다` : `'${element.name}'에 입력했습니다`;
-      return { handled: true, did: session.last, by };
+      session.last = target?.text === undefined ? `'${element.name}'을(를) 눌렀습니다` : `'${element.name}'에 입력했습니다`;
+      return { handled: true, did: session.last, by, ...(rest ? { rest } : {}) };
     });
   }
 
@@ -269,10 +286,12 @@ export class ScreenControlService {
   }
 
   // 결정 모델이 켜져 있고 확신할 때만 고른다.
-  private async guess(said: string, candidates: ScreenElement[]): Promise<ScreenElement | null> {
+  // 말한 뜻에 맞는 것을 결정 모델이 고른다. 화면에 없거나 말이 덜 끝났다고 보면 고르지 않는다.
+  private async guess(said: string, candidates: ScreenElement[], sure: number, done: string[]): Promise<ScreenElement | null> {
     const shown = candidates.slice(0, 40);
-    const decision = await this.dependencies.decisions?.decide(said, Object.fromEntries(shown.map((element) => [`e${element.id}`, `${element.name} (${element.role})`])));
-    if (!decision || decision.probability < SURE) return null;
+    const decision = await this.dependencies.decisions?.decide(said, Object.fromEntries(shown.map((element) => [`e${element.id}`, `${element.name} (${element.role})`]).concat([["none", "None of these, or the user has not finished the request"]])), done.length ? { alreadyDone: done } : undefined);
+    if (decision) this.guessMs = decision.ms;
+    if (!decision || decision.probability < sure) return null;
     const element = shown.find(({ id }) => `e${id}` === decision.choice) ?? null;
     return element && !RISKY.test(element.name) ? element : null;
   }

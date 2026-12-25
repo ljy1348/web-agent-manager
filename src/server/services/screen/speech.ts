@@ -25,32 +25,49 @@ export const MAX_AUDIO_BYTES = 16_000 * 2 * 10;
 const WORKER = String.raw`
 const sherpa = require(process.env.WAM_SPEECH_ENGINE); const path = require("node:path"); const dir = process.env.WAM_SPEECH_MODEL; const at = (kind) => path.join(dir, kind + "-epoch-99-avg-1-chunk-16-left-128.int8.onnx");
 const recognizer = new sherpa.OnlineRecognizer({ featConfig: { sampleRate: 16000, featureDim: 80 }, modelConfig: { transducer: { encoder: at("encoder"), decoder: at("decoder"), joiner: at("joiner") }, tokens: path.join(dir, "tokens.txt"), numThreads: Number(process.env.WAM_SPEECH_THREADS), provider: "cpu", debug: 0 },
-  decodingMethod: "modified_beam_search", maxActivePaths: 4, enableEndpoint: true, rule1MinTrailingSilence: 2, rule2MinTrailingSilence: 0.6, rule3MinUtteranceLength: 20 });
+  decodingMethod: "modified_beam_search", maxActivePaths: 4, enableEndpoint: true, rule1MinTrailingSilence: 2.4, rule2MinTrailingSilence: 1.4, rule3MinUtteranceLength: 20 });
 let stream = recognizer.createStream(); const reply = (value) => process.stdout.write("\u0002" + JSON.stringify(value) + "\n");
 const run = () => { while (recognizer.isReady(stream)) recognizer.decode(stream); };
+// 0.2초 조용하면 빈 소리를 앞당겨 넣어, 모델이 뒤를 기다리느라 늦게 내는 마지막 글자를 바로 받는다. 잡음과 목소리 크기는 계속 맞춰 간다.
+let floor = 0.01, level = 0, quiet = 0, flushed = true;
+const silent = (samples) => {
+  let sum = 0; for (const value of samples) sum += value * value; const loud = Math.sqrt(sum / samples.length);
+  floor = Math.min(floor * 1.03 + 0.00001, Math.max(loud, 0.0005)); level = Math.max(level * 0.97, loud);
+  return loud < Math.max(0.003, Math.min(floor * 3, level * 0.3), level * 0.06);
+};
+const hear = (samples, results) => {
+  stream.acceptWaveform({ samples, sampleRate: 16000 });
+  if (silent(samples)) quiet += 1; else { quiet = 0; flushed = false; }
+  const pause = quiet === 2 && !flushed;
+  if (pause) { stream.acceptWaveform({ samples: new Float32Array(10240), sampleRate: 16000 }); flushed = true; }
+  run(); const text = recognizer.getResult(stream).text.trim(); const final = recognizer.isEndpoint(stream);
+  if (final) stream = recognizer.createStream();
+  // 멎거나 끝난 때는 빠짐없이, 그 밖에는 마지막 글만 알린다.
+  const last = results[results.length - 1]; if (last && !last.pause && !last.final) results.pop();
+  results.push({ text, final, pause: pause && !final });
+};
 require("node:readline").createInterface({ input: process.stdin }).on("line", (line) => {
   let request; try { request = JSON.parse(line); } catch { return; }
   try {
-    if (request.reset) stream = recognizer.createStream();
+    if (request.reset) { stream = recognizer.createStream(); quiet = 0; flushed = true; level = 0; }
     const audio = Buffer.from(request.audio || "", "base64"); const samples = new Float32Array(audio.length >> 1);
     for (let index = 0; index < samples.length; index += 1) samples[index] = audio.readInt16LE(index * 2) / 32768;
-    if (samples.length) stream.acceptWaveform({ samples, sampleRate: 16000 });
-    run(); const text = recognizer.getResult(stream).text.trim(); const final = recognizer.isEndpoint(stream);
-    if (final) stream = recognizer.createStream();
-    reply({ id: request.id, text, final });
+    const results = []; for (let from = 0; from < samples.length; from += 1600) hear(samples.subarray(from, from + 1600), results);
+    reply({ id: request.id, results });
   } catch (error) { reply({ id: request.id, error: String(error && error.message || error) }); }
 }).on("close", () => process.exit(0));
 reply({ ready: true });
 `;
 
 export interface SpeechState { supported: boolean; installed: boolean; size: number; downloading: { done: number; total: number } | null; error: string }
-export interface SpeechResult { text: string; final: boolean }
+// pause는 말이 잠깐 멎은 때, final은 한 문장이 끝난 때다.
+export interface SpeechResult { text: string; final: boolean; pause: boolean }
 interface Dependencies {
   dataDir: string; cpuCores?: () => number;
   // 시험에서 엔진 위치, 내려받기, 실행을 바꿔 끼운다.
   engine?: () => string | null; request?: typeof fetch; files?: typeof SPEECH_FILES; launch?: (environment: NodeJS.ProcessEnv) => ChildProcess;
 }
-interface Pending { resolve: (value: SpeechResult) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
+interface Pending { resolve: (value: SpeechResult[]) => void; reject: (error: Error) => void; timer: NodeJS.Timeout }
 
 // 이 컴퓨터에 맞는 받아쓰기 엔진이 깔려 있으면 그 위치를 준다.
 function findEngine(): string | null {
@@ -119,8 +136,8 @@ export class SpeechService {
   // 말하기 시작할 때 모델을 미리 올려 첫 마디가 늦지 않게 한다.
   async warm(): Promise<void> { await this.start(); this.touch(); }
 
-  // 소리 한 묶음(16kHz 16비트)을 넣고 지금까지 들은 말을 받는다. 말이 끝났으면 final이 참이다.
-  async feed(speaker: string, audio: Buffer): Promise<SpeechResult> {
+  // 소리 한 묶음(16kHz 16비트)을 넣고 지금까지 들은 말을 차례대로 받는다.
+  async feed(speaker: string, audio: Buffer): Promise<SpeechResult[]> {
     if (audio.length > MAX_AUDIO_BYTES || audio.length % 2) throw new Error("소리 형식이 올바르지 않습니다.");
     await this.start(); this.touch();
     const id = this.next++; const reset = this.speaker !== speaker; this.speaker = speaker;
@@ -172,12 +189,12 @@ export class SpeechService {
           const line = buffer.slice(0, end); buffer = buffer.slice(end + 1);
           // 엔진이 스스로 찍는 줄과 섞이지 않게 표시가 있는 줄만 읽는다.
           const mark = line.indexOf("\u0002"); if (mark < 0) continue;
-          let reply: { ready?: boolean; id?: number; text?: string; final?: boolean; error?: string };
+          let reply: { ready?: boolean; id?: number; results?: SpeechResult[]; error?: string };
           try { reply = JSON.parse(line.slice(mark + 1)); } catch { continue; }
           if (reply.ready) { clearTimeout(timer); resolve(); continue; }
           const item = this.pending.get(Number(reply.id)); if (!item) continue;
           this.pending.delete(Number(reply.id)); clearTimeout(item.timer);
-          if (reply.error) item.reject(new Error(reply.error)); else item.resolve({ text: reply.text ?? "", final: reply.final === true });
+          if (reply.error) item.reject(new Error(reply.error)); else item.resolve(reply.results ?? []);
         }
       });
     });

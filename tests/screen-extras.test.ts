@@ -18,10 +18,10 @@ const folder = (): string => { const directory = fs.mkdtempSync(path.join(os.tmp
 afterEach(() => { for (const close of closers.splice(0)) close(); for (const directory of folders.splice(0)) fs.rmSync(directory, { recursive: true, force: true }); });
 const sha = (value: Buffer): string => createHash("sha256").update(value).digest("hex");
 
-// 진짜 엔진 대신 받은 소리의 길이를 글로 돌려주는 가짜 엔진. 소리가 0이면 말이 끝난 것으로 본다.
+// 진짜 엔진 대신 받은 소리의 길이를 글로 돌려주는 가짜 엔진. 조용한 소리가 14000개 이어지면 문장이 끝난 것으로 본다.
 const FAKE_ENGINE = `console.log("엔진이 스스로 찍는 줄");
-exports.OnlineRecognizer = class { createStream() { return { count: 0, quiet: false, acceptWaveform({ samples }) { this.count += samples.length; this.quiet = samples.every((value) => value === 0); if (samples[0] === 0.5) throw new Error("엔진 오류"); } }; }
-isReady() { return false; } decode() {} getResult(stream) { return { text: stream.count ? " 소리 " + stream.count + " " : "" }; } isEndpoint(stream) { return stream.quiet; } };`;
+exports.OnlineRecognizer = class { createStream() { return { count: 0, quiet: 0, acceptWaveform({ samples }) { if (samples.every((value) => value === 0)) this.quiet += samples.length; else { this.quiet = 0; this.count += samples.length; } if (samples[0] === 0.5) throw new Error("엔진 오류"); } }; }
+isReady() { return false; } decode() {} getResult(stream) { return { text: stream.count ? " 소리 " + stream.count + " " : "" }; } isEndpoint(stream) { return stream.quiet >= 14000; } };`;
 
 describe("음성 인식", () => {
   const body = Buffer.from("모델 파일");
@@ -61,15 +61,16 @@ describe("음성 인식", () => {
     }
   });
 
-  it("소리를 넣으면 지금까지의 글을 주고, 말이 끝나면 새로 시작한다", async () => {
-    const { service } = setup(fetch, true);
+  it("소리를 넣으면 지금까지의 글을 주고, 말이 멎은 때와 끝난 때를 알린다", async () => {
+    const { service } = setup(fetch, true); const none = Buffer.alloc(3200);
     await service.warm();
-    expect(await service.feed("화면1", loud)).toEqual({ text: "소리 1600", final: false });
-    expect(await service.feed("화면1", loud)).toEqual({ text: "소리 3200", final: false });
-    expect(await service.feed("화면1", Buffer.alloc(3200))).toEqual({ text: "소리 4800", final: true });
-    expect(await service.feed("화면1", loud)).toEqual({ text: "소리 1600", final: false });
+    expect(await service.feed("화면1", loud)).toEqual([{ text: "소리 1600", final: false, pause: false }]);
+    expect(await service.feed("화면1", Buffer.concat([loud, none]))).toEqual([{ text: "소리 3200", final: false, pause: false }]);
+    expect(await service.feed("화면1", none)).toEqual([{ text: "소리 3200", final: false, pause: true }]);
+    // 밀린 소리를 한꺼번에 보내도 끝난 때를 빠뜨리지 않는다.
+    expect(await service.feed("화면1", Buffer.concat([none, loud]))).toEqual([{ text: "소리 3200", final: true, pause: false }, { text: "소리 1600", final: false, pause: false }]);
     // 다른 화면이 말하면 앞선 말과 섞이지 않는다.
-    expect(await service.feed("화면2", loud)).toEqual({ text: "소리 1600", final: false });
+    expect(await service.feed("화면2", loud)).toEqual([{ text: "소리 1600", final: false, pause: false }]);
   });
 
   it("엔진 오류를 알리고, 꺼져도 다음 말에서 다시 켠다", async () => {
@@ -77,7 +78,7 @@ describe("음성 인식", () => {
     const half = Buffer.alloc(2); half.writeInt16LE(16384);
     await expect(service.feed("화면1", half)).rejects.toThrow("엔진 오류");
     service.stop();
-    expect((await service.feed("화면1", loud)).text).toBe("소리 1600");
+    expect((await service.feed("화면1", loud))[0]!.text).toBe("소리 1600");
     await expect(service.feed("화면1", Buffer.alloc(3))).rejects.toThrow("형식");
   });
 
@@ -179,16 +180,16 @@ describe("말하는 도중 실행하기", () => {
   });
 
   // 실시간으로 늘어나는 글을 차례로 넣는다.
-  async function say(texts: Array<[string, boolean?]>, known = /저장|아래|이름|확인|삭제/) {
-    const ran: Array<[string, number]> = []; let at = 0; let stopped = 0; const prepared: number[] = [];
-    const spoken = new SpokenCommands({ execute: async (command) => { ran.push([command, at]); return known.test(command) ? { handled: true, did: command } : { handled: false }; }, prepare: () => { prepared.push(at); }, stop: () => { stopped += 1; }, wait: async () => undefined });
+  async function say(texts: Array<[string, ("final" | "pause")?]>, known = /저장|아래|이름|확인|삭제/, early = /^$/) {
+    const ran: Array<[string, number]> = []; let at = 0; let stopped = 0; const prepared: number[] = []; const guessed: string[] = [];
+    const spoken = new SpokenCommands({ execute: async (command, { mode }) => { if (mode === "partial") { guessed.push(command); if (!early.test(command)) return { handled: false }; } ran.push([command, at]); return known.test(command) ? { handled: true, did: command } : { handled: false }; }, prepare: () => { prepared.push(at); }, stop: () => { stopped += 1; }, wait: async () => undefined });
     const updates = [];
-    for (const [text, final] of texts) { spoken.push(text, final === true); await new Promise((resolve) => setImmediate(resolve)); updates.push(spoken.take()); at += 1; }
-    return { ran, stopped, prepared, updates, asks: updates.flatMap((update) => update.asks) };
+    for (const [text, final] of texts) { spoken.push(text, final === "final", final === "pause"); await new Promise((resolve) => setImmediate(resolve)); updates.push(spoken.take()); at += 1; }
+    return { ran, guessed, stopped, prepared, updates, asks: updates.flatMap((update) => update.asks) };
   }
 
   it("쉬지 않고 이어 말해도 말하는 도중에 차례대로 한 번씩만 한다", async () => {
-    const { ran, prepared, asks, updates } = await say([["저"], ["저장 누르"], ["저장 누르고"], ["저장 누르고 아래로"], ["저장 누르고 아래로 내려"], ["저장 누르고 아래로 내려 확인 눌러 줘"], ["저장 누르고 아래로 내려 확인 눌러 줘", true], [""]]);
+    const { ran, prepared, asks, updates } = await say([["저"], ["저장 누르"], ["저장 누르고"], ["저장 누르고 아래로"], ["저장 누르고 아래로 내려"], ["저장 누르고 아래로 내려 확인 눌러 줘"], ["저장 누르고 아래로 내려 확인 눌러 줘", "final"], [""]]);
     expect(ran).toEqual([["저장 눌러", 2], ["아래로 내려", 4], ["확인 눌러", 5]]);
     expect(prepared[0]).toBe(0);
     expect(updates[3]!.text).toBe("아래로");
@@ -196,12 +197,12 @@ describe("말하는 도중 실행하기", () => {
   });
 
   it("띄어쓰기가 나중에 바뀌어도 같은 명령을 다시 하지 않는다", async () => {
-    const { ran } = await say([["저장눌러"], ["저장 눌러"], ["저장 눌러 확인 눌러", true]]);
+    const { ran } = await say([["저장눌러"], ["저장 눌러"], ["저장 눌러 확인 눌러", "final"]]);
     expect(ran.map(([command]) => command)).toEqual(["저장눌러", "확인 눌러"]);
   });
 
   it("바로 할 수 없는 말은 토막 내지 않고 끝까지 듣고 AI에게 넘긴다", async () => {
-    const { ran, asks } = await say([["어제 만든 파일 열고"], ["어제 만든 파일 열고 표를 정리해서 저장 눌러"], ["어제 만든 파일 열고 표를 정리해서 저장 눌러 줘", true]], /^저장/);
+    const { ran, asks } = await say([["어제 만든 파일 열고"], ["어제 만든 파일 열고 표를 정리해서 저장 눌러"], ["어제 만든 파일 열고 표를 정리해서 저장 눌러 줘", "final"]], /^저장/);
     expect(asks).toEqual(["어제 만든 파일 열고 표를 정리해서 저장 눌러 줘"]);
     expect(ran.map(([command]) => command)).toEqual(["어제 만든 파일 열어"]);
   });
@@ -209,7 +210,18 @@ describe("말하는 도중 실행하기", () => {
   it("멈추라는 말은 바로 듣고, 한 글자 잡음은 무시한다", async () => {
     const stop = await say([["저장 눌러"], ["저장 눌러 멈춰"]]);
     expect(stop.stopped).toBe(1); expect(stop.updates[1]!.stopped).toBe(true);
-    const noise = await say([["어"], ["어", true]]);
+    const noise = await say([["어"], ["어", "final"]]);
     expect(noise.ran).toEqual([]); expect(noise.asks).toEqual([]);
+  });
+
+  it("눌러라고 하지 않아도 말이 멎으면 바로 해 보고, 못 하면 더 듣는다", async () => {
+    const quick = await say([["확인"], ["확인", "pause"], ["확인 저장", "pause"], ["확인 저장", "final"]]);
+    expect(quick.ran).toEqual([["확인", 1], ["저장", 2]]); expect(quick.asks).toEqual([]);
+    // 말하는 중에는 낱말이 끝날 때마다 앞부분을 한 번씩만 물어보고, 확실하면 먼저 한다. 멎으면 남은 말 전체로 본다.
+    const early = await say([["검"], ["검색창"], ["검색창 띄"], ["검색창 띄우"], ["검색창 띄우고 확"], ["검색창 띄우고 확인"], ["검색창 띄우고 확인", "pause"]], /검색창 띄우고|확인/, /검색창 띄우고/);
+    expect(early.guessed).toEqual(["검색창", "검색창 띄우고"]);
+    expect(early.ran).toEqual([["검색창 띄우고", 4], ["확인", 6]]);
+    const slow = await say([["표에서", "pause"], ["표에서 가장 큰 값을 찾아 줘", "pause"], ["표에서 가장 큰 값을 찾아 줘", "final"]]);
+    expect(slow.asks).toEqual(["표에서 가장 큰 값을 찾아 줘"]);
   });
 });

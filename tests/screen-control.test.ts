@@ -215,4 +215,42 @@ describe("관리자 실행과 데스크톱 표시(#216)", () => {
     for (const chunk of ["로그\n@@wam-screen-", "control on\n로그 @@wam-screen-control off\n", "@@wam-screen-control off\r\n"]) read(Buffer.from(chunk));
     expect(seen).toEqual([true, false]);
   });
+
+  it("눌러라고 하지 않아도 화면에 있는 이름을 말하면 누른다", async () => {
+    const items = ["저장", "확인", "삭제", "글꼴 바꾸기"].map((name, index) => element(index + 1, name));
+    const { service, helper } = setup({ view: view(items) }); service.save({ enabled: true }); await service.start(1, 1);
+    for (const [said, element] of [["저장", 1], ["확인이요", 2], ["저장해 줘", 1], ["글꼴 바꾸기", 4]] as const) {
+      expect(await service.command(1, said)).toMatchObject({ handled: true, by: "rule" });
+      expect(helper.act).toHaveBeenLastCalledWith([{ type: "click", element }]);
+    }
+    // 이어 말한 이름은 하나씩 하고 나머지를 돌려준다.
+    expect(await service.command(1, "저장 확인", { mode: "loose" })).toMatchObject({ handled: true, rest: "확인" });
+    const count = helper.act.mock.calls.length;
+    // 되돌리기 어려운 것은 이름만으로 누르지 않고, 이름 뒤에 다른 말이 있으면 고르지 않는다.
+    for (const said of ["삭제", "저장 위치 바꿔 줘"]) expect(await service.command(1, said, { mode: "loose" })).toEqual({ handled: false });
+    expect(helper.act.mock.calls.length).toBe(count);
+  });
+
+  it("이름과 다른 말은 결정 모델이 확실할 때만 고른다", async () => {
+    const items = ["저장", "확인"].map((name, index) => element(index + 1, name));
+    for (const [choice, handled] of [["e1", true], ["none", false]] as const) {
+      const { service } = setup({ view: view(items), decide: { choice, probability: 0.9 } }); service.save({ enabled: true }); await service.start(1, 1);
+      expect((await service.command(1, "이거 보관해 둘래", { mode: "loose" })).handled).toBe(handled);
+      // 적어서 시킨 말은 짐작하지 않고 AI에게 맡긴다.
+      expect((await service.command(1, "이거 보관해 둘래")).handled).toBe(false);
+    }
+  });
+
+  it("말하는 중에는 이름 하나로 누르지 않고, 결정 모델이 아주 확실할 때만 먼저 한다", async () => {
+    const items = ["저장", "확인"].map((name, index) => element(index + 1, name));
+    for (const [probability, handled] of [[0.8, false], [0.95, true]] as const) {
+      const { service, decide } = setup({ view: view(items), decide: { choice: "e1", probability } }); service.save({ enabled: true }); await service.start(1, 1);
+      expect((await service.command(1, "저장", { mode: "partial", done: ["'확인'을(를) 눌렀습니다"] })).handled).toBe(handled);
+      expect(decide).toHaveBeenLastCalledWith("저장", expect.objectContaining({ none: expect.any(String) }), { alreadyDone: ["'확인'을(를) 눌렀습니다"] });
+    }
+    // 뒤에 다른 이름이 이어지면 결정 모델 없이도 앞의 것을 먼저 한다.
+    const { service } = setup({ view: view(items) }); service.save({ enabled: true }); await service.start(1, 1);
+    expect((await service.command(1, "저장", { mode: "partial" })).handled).toBe(false);
+    expect(await service.command(1, "저장 확인", { mode: "partial" })).toMatchObject({ handled: true, rest: "확인" });
+  });
 });

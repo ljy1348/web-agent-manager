@@ -45,13 +45,13 @@ async function main(): Promise<void> {
   let wrong = 0, letters = 0; const times: number[] = [];
   for (const [name, expected] of SAMPLES) {
     const audio = samples(Buffer.from(await (await fetch(AUDIO + name)).arrayBuffer())); console.log(name, createHash("sha256").update(audio).digest("hex").slice(0, 8), `${(audio.length / 32_000).toFixed(1)}초`);
-    const block = 32 * BLOCK_MS, quiet = Buffer.alloc(block); let heard = "", finals = 0, latest = "", changed = 0;
+    const block = 32 * BLOCK_MS, quiet = Buffer.alloc(block); let heard = "", finals = 0, paused = 0;
     // 말이 끝난 뒤 조용해지면 스스로 끝을 알아채는지도 본다.
-    for (let from = 0, extra = 0; extra < 24; from += block) {
+    for (let from = 0, extra = 0; extra < 30; from += block) {
       const part = from < audio.length ? audio.subarray(from, from + block) : quiet; if (part === quiet) extra += 1;
-      at = performance.now(); const result = await service.feed(name.padEnd(8, "-"), Buffer.from(part)); times.push(performance.now() - at);
-      if (result.text && result.text !== latest) { latest = result.text; changed = (from + part.length - voiced(audio)) / 32; }
-      if (result.final && result.text) { heard += ` ${result.text}`; finals += 1; if (part === quiet) { console.log(`말이 끝나고 ${extra * BLOCK_MS}ms 뒤 확정, 마지막 글자는 소리가 끝나고 ${changed.toFixed(0)}ms에 나옴`); break; } }
+      at = performance.now(); const [result] = await service.feed(name.padEnd(8, "-"), Buffer.from(part)); times.push(performance.now() - at); if (!result) continue;
+      if (result.pause) { paused = (from + part.length - voiced(audio)) / 32; if (paused > 0) console.log(`  말소리가 끝나고 ${paused.toFixed(0)}ms 뒤 바로 반응: ${result.text}`); }
+      if (result.final && result.text) { heard += ` ${result.text}`; finals += 1; if (part === quiet) { console.log(`말이 끝나고 ${extra * BLOCK_MS}ms 뒤 문장 끝`); break; } }
     }
     const errors = distance(plain(heard), plain(expected)); wrong += errors; letters += plain(expected).length;
     console.log(`  들은 글: ${heard.trim()}\n  원래 글: ${expected}\n  다른 글자 ${errors}, 확정 ${finals}번`);
@@ -73,7 +73,7 @@ async function streaming(): Promise<void> {
   for (let from = 0, turn = 1; from < audio.length + block * 15; from += block, turn += 1) {
     await wait(Math.max(0, turn * BLOCK_MS - (performance.now() - began)));
     const part = from < audio.length ? Buffer.from(audio.subarray(from, from + block)) : Buffer.alloc(block);
-    const result = await service.feed("streaming", part); spoken.push(result.text, result.final); const { text } = spoken.take(); if (text) console.log(`  ${(performance.now() - began).toFixed(0)}ms ${text}`);
+    for (const result of await service.feed("streaming", part)) spoken.push(result.text, result.final, result.pause); const { text } = spoken.take(); if (text) console.log(`  ${(performance.now() - began).toFixed(0)}ms ${text}`);
   }
   console.log(`이어 말하기 ${total.toFixed(0)}ms 동안: ${ran.map(([command, at]) => `${command} ${at.toFixed(0)}ms`).join(", ")}`);
   if (ran.filter(([, at]) => at < total).length < 2) throw new Error("말이 끝나기 전에 실행하지 않았습니다.");
