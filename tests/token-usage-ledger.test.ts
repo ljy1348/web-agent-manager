@@ -143,4 +143,42 @@ describe("영구 토큰 사용량 원장", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM token_usage_events").get() as { count: number }).count).toBe(9);
     expect((ledger.aggregate({ groupBy: "provider", days: null, timezoneOffsetMinutes: 0 }) as any).summary.messageCount).toBe(8);
   });
+
+  it("API 정가로 어림한 금액을 어느 분류에서나 같은 합으로 주고, 프로젝트로 거른다 (#236)", () => {
+    const { database, ledger } = createHarness();
+    const add = (provider: string, model: string, project: string, usage: { input?: number; cached?: number; write?: number; read?: number; output?: number }): void => {
+      const { input = 0, cached = 0, write = 0, read = 0, output = 0 } = usage;
+      const id = `${provider}:${(database.prepare("SELECT COUNT(*) AS n FROM token_usage_events").get() as { n: number }).n}`;
+      database.prepare("INSERT INTO token_usage_events(provider, session_id, message_id, occurred_at, project_name, project_path, model, input_tokens, cached_input_tokens, cache_creation_input_tokens, cache_read_input_tokens, output_tokens, total_tokens) VALUES (?, ?, ?, '2026-12-25T00:00:00.000Z', ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        .run(provider, id, id, project, `/w/${project}`, model, input, cached, write, read, output, input + write + read + output);
+    };
+    const M = 1_000_000;
+    add("claude", "Opus 5.6", "shop", { input: M, write: M, read: M, output: M }); // 4 + 8 + 0.2 + 20
+    add("codex", "gpt-6.3-astra high", "shop", { input: 200_000, cached: 100_000, output: 10_000 }); // 0.8 + 0.04 + 0.4
+    add("codex", "gpt-6.3-astra", "docs", { input: 300_000, cached: 200_000, output: 10_000 }); // 긴 문맥: 1.6 + 0.16 + 0.6
+    add("grok", "grok-4.7 high", "docs", { input: 2 * M, cached: M, output: M }); // 2 + 0.5 + 6
+    add("antigravity", "gemini-4-neon-high", "docs", { input: M, read: M, output: M }); // 3 + 0.15 + 15
+    add("claude", "새 모델", "docs", { input: 500, output: 500 }); // 단가를 모르면 금액에서 빠진다
+
+    const get = (groupBy: string, project?: string) => ledger.aggregate({ groupBy, days: null, timezoneOffsetMinutes: 0, project } as any) as any;
+    const all = get("model");
+    const cost = (label: string): number => all.rows.find((row: any) => row.label === label).cost;
+    expect(cost("Opus 5.6")).toBeCloseTo(32.2);
+    expect(cost("gpt-6.3-astra")).toBeCloseTo(1.24 + 2.36);
+    expect(cost("grok-4.7")).toBeCloseTo(8.5);
+    expect(cost("gemini-4-neon-high")).toBeCloseTo(18.15);
+    expect(cost("새 모델")).toBeNull();
+    expect(all.summary.cost).toBeCloseTo(62.45);
+    expect(all.summary.unpricedTokens).toBe(1_000);
+    for (const groupBy of ["day", "project", "chat", "provider", "account"]) {
+      expect(get(groupBy).rows.reduce((sum: number, row: any) => sum + (row.cost ?? 0), 0)).toBeCloseTo(62.45);
+    }
+
+    // 프로젝트를 골라도 목록은 그대로라 바로 다른 프로젝트로 바꿀 수 있다.
+    const shop = get("provider", "path:/w/shop");
+    expect(shop.summary.cost).toBeCloseTo(33.44);
+    expect(shop.rows.map((row: any) => row.label)).toEqual(["Claude", "Codex"]);
+    expect(shop.projects.map((item: any) => item.label).sort()).toEqual(["docs", "shop"]);
+    expect(get("day", "path:/w/shop").rows[0].children.reduce((sum: number, child: any) => sum + child.cost, 0)).toBeCloseTo(33.44);
+  });
 });

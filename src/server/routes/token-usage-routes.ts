@@ -17,6 +17,7 @@ export function createTokenUsageRouter(tokenUsage: TokenUsageLedger): Router {
       const timezoneOffsetMinutes = Number.isFinite(rawOffset) ? Math.trunc(rawOffset) : 0;
       response.json(tokenUsage.aggregate({
         groupBy: rawGroup,
+        project: typeof request.query.project === "string" && request.query.project ? request.query.project : null,
         days: PERIOD_DAYS.get(period) ?? null,
         timezoneOffsetMinutes,
       }));

@@ -882,24 +882,27 @@
 /* 토큰 사용량: 새로 쓴 양을 크게, 계정·모델마다 막대로 견준다(#236). */
 .token-usage-top { display: flex; align-items: center; gap: 8px; }
 .token-usage-top h3 { flex: 1; min-width: 0; margin: 0; }
-.token-usage-top :is(select, button) { flex: none; min-height: 36px; padding-block: 4px; font-size: 14px; }
+.token-usage-top button { flex: none; min-height: 36px; padding-block: 4px; font-size: 14px; }
 .token-usage-top button { display: inline-flex; align-items: center; gap: 6px; padding-inline: 12px; }
-.token-usage-totals { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 16px; margin: 14px 0; }
+.token-usage-totals { display: grid; grid-template-columns: 1.6fr 1.2fr 1fr 1fr; gap: 16px; margin: 14px 0; }
+.token-usage-filters { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.token-usage-filters select { min-width: 0; max-width: 100%; min-height: 36px; padding-block: 4px; font-size: 14px; }
 .token-usage-totals > div { min-width: 0; }
 .token-usage-totals dt, .token-usage-totals small { color: var(--muted); font-size: 13px; }
 .token-usage-totals dd { margin: 2px 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
-.token-usage-totals .is-total dd { font-size: 28px; font-weight: 700; }
+.token-usage-totals :is(.is-total, .is-cost) dd { font-size: 28px; font-weight: 700; }
 .token-usage-groups { display: flex; gap: 2px; padding: 3px; overflow-x: auto; border-radius: 10px; background: var(--surface-muted); }
 .token-usage-groups button { flex: 1 0 auto; min-height: 34px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 14px; }
 .token-usage-groups button[aria-pressed="true"] { background: #fff; color: var(--text); font-weight: 700; box-shadow: 0 0 0 1px var(--border); }
 .token-usage-rows, .token-usage-rows ul { margin: 0; padding: 0; list-style: none; }
 .token-usage-rows > li { padding: 12px 0; border-bottom: 1px solid var(--border); }
 .token-usage-rows > li:last-child { border-bottom: 0; }
-.token-usage-line, .token-usage-rows ul li { display: grid; grid-template-columns: minmax(0, 1fr) auto 58px; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+.token-usage-line, .token-usage-rows ul li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(64px, auto); align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
 .token-usage-line strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 .token-usage-line strong i { margin-left: 6px; color: var(--muted); font-size: 12px; font-style: normal; font-weight: 400; }
 .token-usage-line b { font-size: 16px; }
-.token-usage-line > span, .token-usage-rows ul span:last-child { color: var(--muted); font-size: 13px; text-align: right; }
+.token-usage-line > span { font-size: 15px; text-align: right; }
+.token-usage-rows ul span:last-child { color: var(--muted); font-size: 14px; text-align: right; }
 .token-usage-bar { height: 6px; margin: 6px 0; overflow: hidden; border-radius: 999px; background: var(--surface-muted); }
 .token-usage-bar i { display: block; min-width: 2px; height: 100%; border-radius: inherit; background: var(--accent); }
 .token-usage-rows small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
@@ -910,8 +913,8 @@
 .token-usage-more { width: 100%; min-height: 40px; margin-top: 4px; }
 .token-usage-note { margin: 10px 0 0; font-size: 13px; line-height: 1.5; }
 @media (max-width: 760px) {
-  .token-usage-totals { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
-  .token-usage-totals .is-total { grid-column: 1 / -1; }
-  .token-usage-top :is(select, button) { min-height: 44px; }
+  .token-usage-totals { grid-template-columns: 1fr 1fr; gap: 12px 16px; }
+  .token-usage-top button, .token-usage-filters select { min-height: 44px; }
+  .token-usage-filters select:last-child:not(:first-child) { flex: 1; }
   .token-usage-groups button { min-height: 40px; }
 }
