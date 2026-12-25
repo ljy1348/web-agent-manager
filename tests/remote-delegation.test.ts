@@ -20,7 +20,7 @@ const wait = (delegationId: string, timeoutSeconds = 10): Promise<Sent> => main.
 
 describe("다른 컴퓨터에 작업 맡기기 #168", () => {
   it("같은 저장소를 찾아 새 채팅으로 맡기고 결과를 가져온다", async () => {
-    expect(await main.bridge.execute({ method: "computers.list" })).toEqual({ computers: [{ id: "node-1", name: "맥미니", online: true, docker: expect.stringMatching(/^(ready|stopped|missing)$/), outdated: false }], localDocker: expect.any(String) });
+    expect(await main.bridge.execute({ method: "computers.list" })).toEqual({ computers: [{ id: "node-1", name: "맥미니", online: true, docker: expect.stringMatching(/^(ready|stopped|missing)$/) }], localDocker: expect.any(String) });
     const sent = await send({ idempotencyKey: "same" });
     // 이름이 같은 다른 저장소(shop)가 아니라 원격 주소가 같은 shop-work를 고른다.
     expect(pc.database.prepare("SELECT p.name, c.provider, c.origin FROM chats c JOIN projects p ON p.id = c.project_id").all()).toEqual([{ name: "shop-work", provider: "codex", origin: "delegation" }]);

@@ -79,7 +79,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
     nativeImage: { createFromPath: () => ({ resize: () => ({}) }) },
   };
   const childProcess = {
-    spawn: () => Object.assign(new EventEmitter(), { stdin: Object.assign(new EventEmitter(), { write: () => true }), stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 0, kill: () => { state.killed += 1; } }),
+    spawn: () => Object.assign(new EventEmitter(), { stdout: new EventEmitter(), stderr: new EventEmitter(), pid: 0, kill: () => { state.killed += 1; } }),
     spawnSync: () => ({ status: 1 }),
   };
   const modules: Record<string, unknown> = {

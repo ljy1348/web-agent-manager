@@ -19,7 +19,6 @@ import android.view.WindowInsets;
 import android.view.ViewGroup;
 import android.webkit.CookieManager;
 import android.webkit.DownloadListener;
-import android.webkit.PermissionRequest;
 import android.webkit.URLUtil;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -43,7 +42,6 @@ public final class MainActivity extends Activity {
     private static final int FILE_CHOOSER_REQUEST = 3001;
     private static final int NOTIFICATION_PERMISSION_REQUEST = 3002;
     private static final int STORAGE_PERMISSION_REQUEST = 3003;
-    private static final int MICROPHONE_PERMISSION_REQUEST = 3004;
     // visibilitychange가 안 떠도 웹의 복귀 훅을 직접 부르기 위한 스크립트. 훅이 아직 없어도 예외를 던지지 않는다.
     private static final String FOREGROUND_RESUME_SCRIPT =
             "(function(){try{var r=window.__webAgentManagerResume__;if(typeof r==='function')r();}catch(e){}})();";
@@ -51,7 +49,6 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> fileChooserCallback;
     private FloatingSettingsController settingsController;
     private PendingDownload pendingDownload;
-    private PermissionRequest pendingMicrophone;
     private boolean passedInitialResume;
 
     // WebView와 서버 설정 버튼을 만들고 저장된 서버를 연다.
@@ -201,23 +198,6 @@ public final class MainActivity extends Activity {
             }
         });
         webView.setWebChromeClient(new WebChromeClient() {
-            // 음성 입력에 쓰는 마이크만, 설정한 서버의 화면에만 허용한다.
-            @Override
-            public void onPermissionRequest(PermissionRequest request) {
-                String[] resources = request.getResources();
-                boolean microphoneOnly = resources.length == 1 && PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resources[0]);
-                String origin = ServerConfig.origin(ServerConfig.getBaseUrl(MainActivity.this));
-                if (!microphoneOnly || !ServerConfig.isInsideServer(origin, request.getOrigin().toString())) {
-                    request.deny();
-                } else if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
-                    request.grant(resources);
-                } else {
-                    if (pendingMicrophone != null) pendingMicrophone.deny();
-                    pendingMicrophone = request;
-                    requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, MICROPHONE_PERMISSION_REQUEST);
-                }
-            }
-
             // 웹 파일 첨부 버튼을 Android 문서 선택기로 연결한다.
             @Override
             public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
@@ -377,14 +357,6 @@ public final class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-        if (requestCode == MICROPHONE_PERMISSION_REQUEST) {
-            PermissionRequest request = pendingMicrophone;
-            pendingMicrophone = null;
-            if (request == null) return;
-            if (grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED) request.grant(request.getResources());
-            else request.deny();
-            return;
-        }
         if (requestCode != STORAGE_PERMISSION_REQUEST) return;
         PendingDownload download = pendingDownload;
         pendingDownload = null;

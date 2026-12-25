@@ -77,7 +77,7 @@ export function parseRoutingSettings(value: unknown): RoutingSettings {
 // 이 컴퓨터와 연결된 컴퓨터의 사양, 한도, 모델을 모아 맡길 곳을 고른다(#169).
 export class WorkRouter {
   private readonly now: () => number;
-  private gpu: Promise<{ name: string | null; memory: number | null }> | null = null;
+  private gpu: Promise<string | null> | null = null;
   private index: { fetchedAt: string | null; value: BenchmarkIndex } | null = null;
 
   constructor(private readonly dependencies: WorkRouterDependencies) { this.now = dependencies.now ?? Date.now; }
@@ -113,8 +113,7 @@ export class WorkRouter {
     return { machine: await this.machine(), providers };
   }
 
-  // 이 컴퓨터의 사양과 지금 여유.
-  async machine(): Promise<MachineCapacity> {
+  private async machine(): Promise<MachineCapacity> {
     const capacity = this.dependencies.capacity();
     const latest = this.dependencies.metrics.snapshot().latest;
     // Linux는 컨테이너 할당량까지 보는 값을 쓴다. macOS는 여유 메모리가 실제보다 적게, Windows는 부하가 0으로 나와 상태 화면용으로 모은 값을 쓴다.
@@ -123,14 +122,12 @@ export class WorkRouter {
     try { const stat = fs.statfsSync(this.dependencies.homeDir); diskFree = stat.bavail * stat.bsize; } catch { /* 확인할 수 없으면 조건에서 뺀다. */ }
     this.gpu ??= si.graphics().then(({ controllers }) => {
       const found = controllers.find((item) => /nvidia|amd|radeon|apple/i.test(`${item.vendor} ${item.model}`) && !/virtual|basic/i.test(item.model));
-      const megabytes = found?.memoryTotal ?? found?.vram ?? 0;
-      return { name: found ? found.model || found.vendor : null, memory: megabytes > 0 ? megabytes * 1024 ** 2 : null };
-    }).catch(() => ({ name: null, memory: null }));
-    const gpu = await this.gpu;
+      return found ? found.model || found.vendor : null;
+    }).catch(() => null);
     return {
       os: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux", cpuModel: os.cpus()[0]?.model.trim() ?? null,
       cpuCores: capacity.cpuCores, cpuUsage: measured ? measured.cpuPercent / 100 : capacity.cpuUsage,
-      totalMemory: os.totalmem(), availableMemory: measured ? measured.memory.available : capacity.availableMemory, diskFree, gpu: gpu.name, gpuMemory: gpu.memory, docker: await localDockerState(),
+      totalMemory: os.totalmem(), availableMemory: measured ? measured.memory.available : capacity.availableMemory, diskFree, gpu: await this.gpu, docker: await localDockerState(),
       busyChats: (this.dependencies.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE busy = 1").get() as { count: number }).count,
     };
   }

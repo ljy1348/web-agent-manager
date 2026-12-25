@@ -835,34 +835,6 @@ CREATE TABLE IF NOT EXISTS lost_replies (
   created_at TEXT NOT NULL
 );
 
--- 화면 조작에서 누를 곳을 고르는 결정 모델 설정(#216).
-CREATE TABLE IF NOT EXISTS decision_model_settings (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  settings_json TEXT NOT NULL,
-  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- 이 컴퓨터의 화면을 채팅이 조작해도 되는지(#216). 기본은 꺼짐이다.
-CREATE TABLE IF NOT EXISTS screen_control_settings (
-  id INTEGER PRIMARY KEY CHECK (id = 1),
-  enabled INTEGER NOT NULL DEFAULT 0,
-  admin INTEGER NOT NULL DEFAULT 0,
-  driver INTEGER NOT NULL DEFAULT 0,
-  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
--- 화면 조작 비교 시험 결과(#216). runner는 누가 했는지, steps는 과제별로 걸린 시간이다.
-CREATE TABLE IF NOT EXISTS screen_benchmark_results (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  runner TEXT NOT NULL,
-  model TEXT NOT NULL DEFAULT '',
-  total_ms INTEGER NOT NULL,
-  done INTEGER NOT NULL,
-  mistakes INTEGER NOT NULL,
-  steps_json TEXT NOT NULL,
-  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-);
-
 -- 연결된 다른 컴퓨터에 맡긴 작업(#168). 실제 자식 채팅과 위임 기록은 그 컴퓨터에 있고 여기에는 상태와 결과만 둔다.
 CREATE TABLE IF NOT EXISTS remote_delegations (
   id TEXT PRIMARY KEY,

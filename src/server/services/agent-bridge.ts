@@ -32,7 +32,6 @@ import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
 import type { Notifier } from "./notifier";
 import type { SharedMemoryService } from "./shared-memory";
-import type { ScreenControlService } from "./screen/screen-control";
 import { BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 
@@ -84,8 +83,6 @@ interface AgentBridgeDependencies {
   notifications?: Notifier;
   // 네 공급자가 함께 쓰는 규칙(#165).
   sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
-  // 사용자가 켠 동안만 이 컴퓨터의 화면을 조작한다(#216).
-  screen?: Pick<ScreenControlService, "read" | "act">;
   socketPath: string;
 }
 
@@ -389,8 +386,6 @@ export class AgentBridge {
       case "computers.list": return placeOptions({ computers: async () => await this.dependencies.remote?.computers() ?? [], docker: (place) => this.dockerAt(place) });
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
-      case "screen.read": return this.requireScreen().read(params.sourceChatId, params);
-      case "screen.act": return this.requireScreen().act(params.sourceChatId, params);
       case "delegation.send": return this.dispatch(params);
       case "delegation.send_wait": return this.sendDelegationAndWait(params);
       case "delegation.wait": return this.waitForDelegation(params);
@@ -673,12 +668,6 @@ export class AgentBridge {
   private memory(): Pick<SharedMemoryService, "remember" | "list"> {
     if (!this.dependencies.sharedMemory) throw new Error("이 서버에서는 공용 기억을 쓸 수 없습니다.");
     return this.dependencies.sharedMemory;
-  }
-
-  // 화면 조작을 켤 수 있는 서버인지 확인한다. 켠 채팅인지는 서비스가 본다(#216).
-  private requireScreen(): Pick<ScreenControlService, "read" | "act"> {
-    if (!this.dependencies.screen) throw new Error("이 서버에서는 화면을 조작할 수 없습니다.");
-    return this.dependencies.screen;
   }
 
   // 공용 기억은 WAM 채팅이 자기 프로젝트에만 쓴다.

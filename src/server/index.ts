@@ -60,8 +60,6 @@ import { createLimitHandoverRouter } from "./routes/limit-handover-routes";
 import { projectlessProject } from "./services/projectless";
 import { createAssignmentRouter } from "./routes/assignment-routes";
 import { createSecurityScanRouter } from "./routes/security-scan-routes";
-import { createDecisionModelRouter } from "./routes/decision-model-routes";
-import { createScreenControlRouter } from "./routes/screen-control-routes";
 import { createGoalRouter } from "./routes/goal-routes";
 import { createSharedMemoryRouter } from "./routes/shared-memory-routes";
 import { sharedMemoryHookOutput, SharedMemoryService } from "./services/shared-memory";
@@ -117,11 +115,6 @@ import { createFederationLinkRouter, createFederationPairRouter, createFederatio
 import { RemoteDelegationService } from "./services/remote-delegation";
 import type { Provider } from "../shared/types";
 import { WorkRouter } from "./services/work-router";
-import { DecisionModelService } from "./services/decision-model";
-import { ScreenBenchmarkService } from "./services/screen/screen-benchmark";
-import { SpeechService } from "./services/screen/speech";
-import { ScreenControlService } from "./services/screen/screen-control";
-import { connectDesktopIndicator } from "./services/screen/desktop-indicator";
 import { ModelBenchmarkService } from "./services/model-benchmarks";
 import { createCapacityReader } from "./core/server-capacity";
 import { FederationPairingService, FederationUplinkService } from "./services/federation-pairing";
@@ -305,16 +298,10 @@ async function main(): Promise<void> {
     capacity: createCapacityReader(), benchmarks: new ModelBenchmarkService(config.dataDir),
     isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
   });
-  const decisionModels = new DecisionModelService({ database, machine: () => workRouter.machine() });
-  const desktopIndicator = connectDesktopIndicator(() => screenControl.stop());
-  const screenControl: ScreenControlService = new ScreenControlService({ database, dataDir: config.dataDir, decisions: decisionModels, onActive: desktopIndicator });
-  const speech = new SpeechService({ dataDir: config.dataDir, cpuCores: () => os.availableParallelism() });
-  const screenBenchmark = new ScreenBenchmarkService({ database });
   const gitWorkspaces = new GitWorkspaceService(database, config);
   const agentBridge = new AgentBridge({
     database,
     sharedMemory,
-    screen: screenControl,
     adapters,
     historyCache,
     sessions,
@@ -418,8 +405,6 @@ async function main(): Promise<void> {
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
-  app.use("/api", createDecisionModelRouter(database, decisionModels));
-  app.use("/api", createScreenControlRouter(database, screenControl, speech, screenBenchmark));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
@@ -556,10 +541,6 @@ async function main(): Promise<void> {
     if (shuttingDown) return;
     shuttingDown = true;
     selfUpdate.stop();
-    screenControl.stop();
-    speech.stop();
-    screenBenchmark.stop();
-    decisionModels.stop();
     if (config.runtimeEnabled) usage.stop();
     if (config.runtimeEnabled) usageResetNotifier.stop();
     if (config.runtimeEnabled) rateLimitResume.stop();
