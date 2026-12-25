@@ -460,7 +460,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   expect(await page.locator("header").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "운영 요약" })).toHaveCount(0);
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.getByRole("button", { name: "채팅 모드" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".terminal-panel-full")).toHaveCount(0);
   await expect(page.getByText("프로젝트와 새 채팅은 햄버거 메뉴에서 관리할 수 있습니다.", { exact: false })).toBeVisible();
@@ -821,7 +821,7 @@ test("지연된 갱신이 사용자가 선택한 다른 채팅을 되돌리지 �
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.locator(".title-text")).toHaveText("채팅 1");
   delayChatRefresh = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -905,7 +905,7 @@ test("하단을 보고 있으면 새 답변을 따라가고 과거를 읽는 중
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   const messageList = page.locator(".messages");
   await expect(messageList).toBeVisible();
   await expect.poll(() => messageList.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(30);
@@ -993,7 +993,7 @@ test("작업 중인 Codex·Claude 채팅에도 후속 명령을 전송한다", a
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.getByText("작업중…", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "중지", exact: true })).toBeVisible();
   const composer = page.locator(".composer textarea");
@@ -1107,7 +1107,7 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await page.getByRole("button", { name: "서브 에이전트 관리" }).click();
   const manager = page.getByRole("dialog", { name: "서브 에이전트" });
   await expect(manager).toBeVisible();
@@ -1689,7 +1689,7 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await page.getByRole("link", { name: "README.md" }).click();
   await expect(page.getByRole("button", { name: "파일", exact: true }).first()).toHaveClass(/active/);
   await expect(page.locator(".file-list-head")).toBeVisible();
@@ -2087,7 +2087,7 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   // 채팅이 하나도 없는 worktree도 묶음으로 남아야 한다. 채팅 목록만으로 묶음을 만들면 워크트리가
   // 지워진 것인지 채팅만 없는 것인지 화면에서 구분할 수 없다.
   const emptyGroup = page.locator(".chat-list .chat-group").filter({ hasText: "feature/agent 워크트리" });

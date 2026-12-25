@@ -73,7 +73,7 @@ test("모바일 채팅 헤더 브랜치 칩은 긴 이름의 뒷부분을 보여
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   // 채팅이 하나도 없는 worktree도 묶음으로 남아야 한다. 채팅 목록만으로 묶음을 만들면 워크트리가
   // 지워진 것인지 채팅만 없는 것인지 화면에서 구분할 수 없다.
   const emptyGroup = page.locator(".chat-list .chat-group").filter({ hasText: "feature/agent 워크트리" });

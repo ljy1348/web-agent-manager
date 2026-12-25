@@ -32,7 +32,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     });
     await page.goto("/?project=1&tab=chat");
     if (viewport.name === "mobile") {
-      await page.getByRole("button", { name: "채팅", exact: true }).first().click();
+      await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).first().click();
       await page.getByRole("button", { name: "메뉴 열기" }).click();
     }
     const list = viewport.name === "mobile" ? page.getByLabel("모바일 메뉴") : page.locator(".chat-list");

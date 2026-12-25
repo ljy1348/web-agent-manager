@@ -131,7 +131,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
       if (viewport.name === "mobile") await page.getByRole("button", { name: "채팅 메뉴" }).click();
       await page.getByRole("button", { name: label }).click();
     };
-    const tab = (label: string): Promise<void> => page.getByRole("button", { name: label, exact: true }).first().click();
+    const tab = (label: string): Promise<void> => page.getByRole("navigation").getByRole("button", { name: label, exact: true }).first().click();
     // 터미널 → 대시보드 → 채팅(터미널) → 채팅 모드를 차례로 거친다.
     const roundTrip = async (): Promise<void> => {
       await mode("터미널 모드");
