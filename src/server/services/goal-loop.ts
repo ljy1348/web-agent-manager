@@ -54,7 +54,7 @@ function judgePrompt(row: GoalRow, workspace: string, answer: string, retry: boo
 
 interface Dependencies {
   database: AppDatabase;
-  sessions: Partial<Pick<SessionManager, "stop" | "sendPromptIfRunning">>;
+  sessions: Partial<Pick<SessionManager, "stop" | "deliverPromptIfRunning">>;
   notifications?: Notifier;
   sendDelegation(params: Record<string, unknown>): Promise<unknown>;
   getDelegation(delegationId: string): unknown;
@@ -133,7 +133,8 @@ export class GoalLoopService {
       const round = row.round + 1; const prompt = workPrompt({ ...row, round });
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
       if (!this.update(row.id, { phase: "working", round, prompt, prompt_at: this.timestamp(), idle_since: null })) return;
-      if (!await sessions.sendPromptIfRunning?.(row.chat_id, prompt, null)) this.update(row.id, { phase: "sending", round: row.round });
+      const delivered = await sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
+      this.update(row.id, delivered ? { prompt: delivered } : { phase: "sending", round: row.round });
       return;
     }
     const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at!);

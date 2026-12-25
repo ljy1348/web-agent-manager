@@ -586,7 +586,12 @@ export class SessionManager {
 
   // 시스템 자동 입력은 종료된 세션을 되살리지 않고, 실행 중인 실제 터미널이 있을 때만 직렬 전송한다.
   async sendPromptIfRunning(chatId: number, text: string, user: AuthUser | null): Promise<boolean> {
-    let sent = false;
+    return await this.deliverPromptIfRunning(chatId, text, user) !== null;
+  }
+
+  // 위와 같되 채팅에 실제로 들어간 글을 돌려준다. 긴 글은 첨부 안내문으로 바뀌므로, 답을 찾으려면 이 글로 대조해야 한다(#212).
+  async deliverPromptIfRunning(chatId: number, text: string, user: AuthUser | null): Promise<string | null> {
+    let sent: string | null = null;
     const previous = this.inputQueues.get(chatId) ?? Promise.resolve();
     const queued = previous.then(async () => {
       // 빈 터미널 종료 정리와 시스템 재개 타이머가 겹치면 대상 row가 이미 사라질 수 있다.
@@ -594,8 +599,7 @@ export class SessionManager {
       const chat = this.getChat(chatId);
       const structured = this.structuredTransport?.owns(chatId) ?? false;
       if (chat.status !== "running" || chat.busy || (!structured && !this.terminals.has(chatId))) return;
-      await this.sendPromptNow(chatId, text, user);
-      sent = true;
+      sent = await this.sendPromptNow(chatId, text, user);
     });
     this.inputQueues.set(chatId, queued.catch(() => undefined));
     await queued;

@@ -21,15 +21,15 @@ function setup() {
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', '/work/demo')").run();
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '작업')").run();
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, origin) VALUES (9, 1, 'codex', 't9', 'running', '평가', 'delegation')").run();
-  const world = { answer: null as string | null, open: false, now: Date.parse("2026-12-24T03:00:00Z"), delivered: true, judged: { status: "sent", error: null as string | null, response: "" } };
+  const world = { answer: null as string | null, open: false, now: Date.parse("2026-12-24T03:00:00Z"), delivered: true, rewrite: undefined as ((text: string) => string) | undefined, asked: [] as string[], judged: { status: "sent", error: null as string | null, response: "" } };
   const prompts: string[] = []; const delegations: Array<Record<string, unknown>> = [];
-  const sessions = { stop: vi.fn(async () => undefined), sendPromptIfRunning: vi.fn(async (_chat: number, text: string) => { if (world.delivered) prompts.push(text); return world.delivered; }) };
+  const sessions = { stop: vi.fn(async () => undefined), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { if (world.delivered) prompts.push(text); return world.delivered ? world.rewrite?.(text) ?? text : null; }) };
   const notifications = { notify: vi.fn(async () => undefined) };
   const create = (): GoalLoopService => new GoalLoopService({
     database, sessions: sessions as never, notifications: notifications as never, now: () => world.now,
     sendDelegation: async (params) => { delegations.push(params); world.judged = { status: "sent", error: null, response: "" }; return { delegation: { id: `d${delegations.length}`, target_chat_id: 9 } }; },
     getDelegation: () => ({ delegation: { status: world.judged.status, error: world.judged.error }, result: world.judged.response ? { response: world.judged.response } : null }),
-    finishedAnswer: () => world.answer, hasOpenWork: () => world.open,
+    finishedAnswer: (_chat, prompt) => { world.asked.push(prompt); return world.answer; }, hasOpenWork: () => world.open,
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
     defaultJudge: () => "codex",
   });
@@ -68,6 +68,14 @@ describe("목표까지 반복 (#164)", () => {
     world.answer = "더"; await service.advanceAll();
     expect(prompts).toHaveLength(2);
     expect(notifications.notify).toHaveBeenCalledTimes(1);
+  });
+
+  it("긴 글이 첨부 안내문으로 바뀌어 들어가면 바뀐 글로 답을 찾는다 (#212)", async () => {
+    const { service, begin, world } = setup();
+    world.rewrite = () => "긴 메시지 원문을 다음 첨부 파일에 저장했습니다.";
+    await begin({ goal: "가".repeat(1_500) });
+    await vi.waitFor(async () => { await service.advanceAll(); expect(world.asked.length).toBeGreaterThan(0); });
+    expect(world.asked.at(-1)).toBe("긴 메시지 원문을 다음 첨부 파일에 저장했습니다.");
   });
 
   it("최대 횟수를 채우면 멈추고 더 보내지 않는다", async () => {
@@ -211,7 +219,7 @@ describe("목표까지 반복 - 실제 위임 연결 (#164)", () => {
       sessions: {
         start: (chatId: number) => { database.prepare("UPDATE chats SET status = 'running', history_file = ? WHERE id = ?").run(`chat-${chatId}`, chatId); },
         sendPrompt: async (chatId: number, text: string) => { receive(chatId, text); return text; },
-        sendPromptIfRunning: async (chatId: number, text: string) => { receive(chatId, text); return true; },
+        deliverPromptIfRunning: async (chatId: number, text: string) => { receive(chatId, text); return text; },
         stop: async () => undefined,
       } as never,
     });
