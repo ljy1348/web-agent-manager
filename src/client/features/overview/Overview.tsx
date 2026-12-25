@@ -155,7 +155,7 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
   return <div className="usage-reset-credits">
     <strong>초기화권</strong>
     <b>{credits.availableCount}개</b>
-    <span>{credits.expiresAt ? `${credits.availableCount > 1 ? "가장 이른 " : ""}기한 ${formatUsageResetAt(credits.expiresAt)}` : "기한 정보 없음"}</span>
+    <span>{credits.limitOnly ? "5시간 한도에 걸린 동안만 사용 가능" : credits.expiresAt ? `${credits.availableCount > 1 ? "가장 이른 " : ""}기한 ${formatUsageResetAt(credits.expiresAt)}` : "기한 정보 없음"}</span>
     {canRedeem && credits.availableCount > 0 && <button type="button" className="usage-reset-redeem" disabled={redeeming} onClick={onRedeem}>{redeeming ? "사용 중…" : "사용하기"}</button>}
   </div>;
 }

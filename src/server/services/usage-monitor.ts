@@ -254,7 +254,7 @@ function storedCodexResetCredits(details: Record<string, unknown>): CodexResetCr
   if (!value || typeof value !== "object") return null;
   const credits = value as Partial<CodexResetCredits>;
   if (!Number.isInteger(credits.availableCount) || Number(credits.availableCount) < 0) return null;
-  return { availableCount: Number(credits.availableCount), expiresAt: typeof credits.expiresAt === "string" ? credits.expiresAt : null };
+  return { availableCount: Number(credits.availableCount), expiresAt: typeof credits.expiresAt === "string" ? credits.expiresAt : null, ...(credits.limitOnly === true ? { limitOnly: true as const } : {}) };
 }
 
 // TUI·app-server의 새 값과 직전 캐시를 합치되 같은 개수의 정상 기한은 보존한다.
@@ -1800,7 +1800,12 @@ export class UsageMonitor {
     if (previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt) return;
     const title = `${label} 초기화권 변경`;
     const expiry = current.expiresAt ? ` · 가장 이른 만료 ${creditExpiryText(current.expiresAt)}` : "";
-    const body = `${this.resetCreditOwner(provider, monitor.account.id)} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
+    const owner = this.resetCreditOwner(provider, monitor.account.id);
+    const body = current.limitOnly
+      ? `${owner}에서 5시간 한도에 걸린 동안만 쓸 수 있는 주 1회 초기화가 1개 있습니다. 한도가 풀리면 목록에서 사라집니다.`
+      : previous.limitOnly && current.availableCount === 0
+        ? `${owner}의 주 1회 초기화를 지금은 쓸 수 없습니다. 한도가 풀렸거나 이미 사용했습니다.`
+        : `${owner} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
     const eventName = `${provider}_reset_credits_changed`;
     const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}`;
     void this.notifications?.notify(eventId, eventName, body, { title });

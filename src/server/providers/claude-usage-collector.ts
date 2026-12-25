@@ -220,7 +220,7 @@ export function selectClaudeResetCredit(
   if (juniperUsable && juniper && juniper.available === true && juniper.eligible !== false) {
     const expiresAt = normalizedResetAt(juniper.weekly_resets_at);
     return {
-      credits: { availableCount: 1, expiresAt },
+      credits: { availableCount: 1, expiresAt, limitOnly: true },
       grantId: null,
       creditExpiresAtMs: expiresAt ? Date.parse(expiresAt) : null,
       source: "juniper_tide",

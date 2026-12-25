@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import type { ProviderAdapter } from "../src/server/providers/provider";
+import { parseClaudeResetCredits } from "../src/server/providers/claude-usage-collector";
 import { openDatabase } from "../src/server/core/database";
 import { RESET_CREDIT_AUTO_REDEEM_LEAD_MS, UsageMonitor } from "../src/server/services/usage-monitor";
 
@@ -174,9 +175,18 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
     const change = (): void => (monitor as any).notifyResetCreditsChanged({ adapter, account }, credits(0, null), credits(1, new Date(2026, 11, 26, 1, 0).toISOString()));
     change();
     expect(notify.mock.calls[0][2]).toBe("Claude 초기화권이 0개에서 1개로 변경되었습니다 · 가장 이른 만료 12월 26일 01:00.");
+    // 한도에 걸린 동안만 쓸 수 있는 초기화는 새로 받거나 잃은 초기화권처럼 알리지 않는다.
+    const weekly = parseClaudeResetCredits({ juniper_tide: { available: true, eligible: true, weekly_resets_at: "2026-12-25T16:00:00Z" } });
+    expect(weekly).toEqual({ availableCount: 1, expiresAt: "2026-12-25T16:00:00.000Z", limitOnly: true });
+    const limited = JSON.stringify({ windows: [], rateLimitResetCredits: weekly });
+    (monitor as any).notifyResetCreditsChanged({ adapter, account }, credits(0, null), limited);
+    (monitor as any).notifyResetCreditsChanged({ adapter, account }, limited, credits(0, null));
+    expect(notify.mock.calls[1][2]).toContain("5시간 한도에 걸린 동안만 쓸 수 있는 주 1회 초기화가 1개");
+    expect(notify.mock.calls[2][2]).toContain("한도가 풀렸거나 이미 사용했습니다");
+    notify.mockClear();
     database.prepare("INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default) VALUES ('claude', '회사', 'work', ?, 0)").run(dataDir);
     change();
     const { label } = database.prepare("SELECT label FROM agent_accounts WHERE id = ?").get(account.id) as { label: string };
-    expect(notify.mock.calls[1][2]).toContain(`Claude '${label}' 계정 초기화권이 0개에서 1개로`);
+    expect(notify.mock.calls[0][2]).toContain(`Claude '${label}' 계정 초기화권이 0개에서 1개로`);
   });
 });
