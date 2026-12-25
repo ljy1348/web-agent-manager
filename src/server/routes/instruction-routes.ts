@@ -8,18 +8,24 @@ import { writeAudit } from "../core/audit";
 import { chatWorkspacePath, resolveProjectPath, writeFileAtomic } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
+import { disabledProviders } from "../services/provider-preferences";
+import type { Provider } from "../../shared/types";
 
 const projectInstructions = PROJECT_INSTRUCTION_FILES;
 
 // 전역 지침 파일 위치. Codex는 WAM이 실행할 때 쓰는 CODEX_HOME(설치 계정 홈의 ~/.codex)이어야 한다 —
 // 프로세스 HOME 기준으로 두면 화면에서 고친 전역 지침을 WAM의 Codex가 읽지 않았다(#146).
-export interface GlobalInstructionDirs { claudeHome: string; codexHome: string }
+// agy는 ~/.gemini의 AGENTS.md와 GEMINI.md, Grok은 ~/.grok/AGENTS.md를 읽는다(#224).
+export interface GlobalInstructionDirs { claudeHome: string; codexHome: string; geminiHome?: string; grokHome?: string }
 
 function globalInstructionFiles(dirs: GlobalInstructionDirs): Record<string, string> {
   return {
     "codex/AGENTS.md": path.join(dirs.codexHome, "AGENTS.md"),
     "codex/AGENTS.override.md": path.join(dirs.codexHome, "AGENTS.override.md"),
     "claude/CLAUDE.md": path.join(dirs.claudeHome, "CLAUDE.md"),
+    "antigravity/AGENTS.md": path.join(dirs.geminiHome ?? path.join(os.homedir(), ".gemini"), "AGENTS.md"),
+    "antigravity/GEMINI.md": path.join(dirs.geminiHome ?? path.join(os.homedir(), ".gemini"), "GEMINI.md"),
+    "grok/AGENTS.md": path.join(dirs.grokHome ?? path.join(os.homedir(), ".grok"), "AGENTS.md"),
   };
 }
 
@@ -108,7 +114,13 @@ export function createInstructionRouter(database: AppDatabase, workspaces?: GitW
     }
   });
   router.get("/instructions/catalog", (_request, response) => {
-    response.json({ project: projectInstructions, global: Object.keys(globalInstructions) });
+    // 끈 공급자만 읽는 파일은 숨긴다. AGENTS.md는 Codex·agy·Grok이 함께 읽으므로 항상 보여준다.
+    const disabled = disabledProviders(database);
+    const reader = (name: string): string => name === "AGENTS.md" ? "" : name.includes("CLAUDE") ? "claude" : name === "GEMINI.md" ? "antigravity" : "codex";
+    response.json({
+      project: projectInstructions.filter((name) => !disabled.has(reader(name) as Provider)),
+      global: Object.keys(globalInstructions).filter((name) => !disabled.has(name.split("/")[0] as Provider)),
+    });
   });
   return router;
 }

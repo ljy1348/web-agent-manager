@@ -151,7 +151,7 @@
 | `src/server/routes/cli-auth-routes.ts` | `createCliAuthRouter` | 관리자 전용 CLI 인증 상태 조회와 공급자별 로그인 PTY 시작·중단, 감사 로그 기록 `GET /cli-auth`는 끈 공급자 항목을 빼서 인증 창이 자동으로 열리지 않게 한다(#194). |
 | `src/server/routes/file-routes.ts` | `createFileRouter`, `previewKind`, `parseAttachmentPath`, `searchFiles` | 요청별 내부망 정책을 적용한 파일 목록·업로드·다운로드·형식별 미리보기와 텍스트 파일 편집 저장(`previewKind`가 text·markdown이고 미리보기 한도 안인 파일만). 목록 symlink 제외, 새 `.web-agent-manager-uploads`와 기존 `.myagent-uploads`의 프로젝트·채팅 소유권을 검증하는 전용 첨부 API, 매직 바이트·CSP·nosniff·no-store와 비활성 ZIP 다운로드 포함. `GET /projects/:id/files/search`(`searchFiles`)는 채팅 입력창의 "@파일" 멘션 자동완성용으로 프로젝트 트리를 이름 부분일치로 재귀 탐색하되 node_modules 등 무거운 디렉터리는 스킵하고 결과·스캔 수 상한을 둔다. 폴더도 이름이 일치하면 `{ path, directory: true }`로 결과에 포함해(재귀는 계속) 선택 시 파일 탭에서 그 폴더를 바로 열 수 있게 한다 다운로드 주소 끝의 이름은 안드로이드 앱용이며 서버는 `path`만 쓴다. 첨부는 저장용 접두어를 뺀 이름으로 내려준다(#103). `GET /projects/:id/files/resolve`는 답변에 적힌 표기가 가리키는 파일을 찾고, `fileReadAccess`가 MFA 세션의 읽기 범위를 정한다(#131). |
 | `src/server/services/file-reference.ts` | `resolveFileReference` | 상대 경로나 파일 이름으로 프로젝트의 실제 파일을 찾는다. 이름별 목록을 15초 재사용하고 폴더·파일 수와 시간에 상한을 둔다(#131) |
-| `src/server/core/instruction-files.ts` | `PROJECT_INSTRUCTION_FILES` | Claude·Codex 프로젝트 지침 파일 목록. 지침 편집 화면과 worktree 생성이 같은 목록을 참조해 한쪽에만 파일이 늘어나는 것을 막음 |
+| `src/server/core/instruction-files.ts` | `PROJECT_INSTRUCTION_FILES` | 공급자별 프로젝트 지침 파일 목록(agy의 `GEMINI.md` 포함, #224). 지침 편집 화면과 worktree 생성이 같은 목록을 참조해 한쪽에만 파일이 늘어나는 것을 막음 |
 | `src/server/services/homebrew-update.ts`, `tests/homebrew-update.test.ts` | `resolveCliUpdate` | Homebrew로 설치한 CLI의 업데이트 명령을 `brew upgrade --cask <패키지>`로 바꾼다(#143) |
 | `src/server/core/pty-helper.ts`, `tests/pty-helper.test.ts` | `ensurePtyHelperExecutable` | macOS에서 node-pty의 `spawn-helper`에 실행 권한을 줘 터미널이 뜨게 한다(#144) |
 | `src/server/providers/codex-rollout-file.ts`, `tests/codex-compressed-rollout.test.ts` | `currentRolloutFile`, `readRollout`, `isCompressedRollout`, `plainRolloutPath`, `rolloutSize` | Codex가 7일 넘은 대화를 압축한 `.jsonl.zst`를 찾고 읽는다. 압축되거나 풀려 이름이 바뀐 기록을 따라간다(#146) |
@@ -399,7 +399,7 @@
 | `tests/auth-routes.test.ts` | 인증 라우트 테스트 | 로그인 실패 감사·시도 제한, 세션 발급·목록·현재 외 폐기, 현재 암호 검증·비밀번호 변경·전체 폐기, 대량 목록 성능, 임시 로그인 변경 차단, 로그인·`/me` 신뢰 네트워크 capability, 마지막 프로젝트·채팅과 사용자별 채팅 화면 모드 저장, 8자리 코드의 관리자 전용 발급·해시 저장·1회 소비·일반 사용자/내부망 차단·만료, 타이밍 세이프 비교 검증 |
 | `tests/mfa.test.ts` | MFA 암호·HTTP 통합 테스트 | RFC TOTP 벡터, encrypted seed·hashed recovery·0600 master key, key 유실 fail-fast, 비밀번호만으로 세션 미발급, TOTP replay와 복구 코드 재사용 거부, MFA 해제 뒤 전체 세션 폐기를 검증 |
 | `tests/rbac.test.ts` | RBAC 테스트 | 일반 사용자 관리자 전용 HTTP 변경 작업 거부, 채팅 프롬프트 허용, WebSocket 터미널 구독·raw 입력 거부 검증 |
-| `tests/instruction-routes.test.ts` | 지침 파일 API 테스트 | `CLAUDE.md`가 `AGENTS.md`를 import하도록 생성하고 반복 호출 시 import를 중복하지 않는지 검증 |
+| `tests/instruction-routes.test.ts` | 지침 파일 API 테스트 | 네 공급자의 전역 지침이 목록에 있고 끈 공급자의 파일은 숨는지(#224), `CLAUDE.md`가 `AGENTS.md`를 import하도록 생성하고 반복 호출 시 import를 중복하지 않는지 검증 |
 | `tests/provider-settings.test.ts` | 공급자 설정 백업·동기화 테스트 | 제외 규칙(자격증명·WAM 훅/스킬 링크·내장 스킬), 번들 미러링과 hooks 키만 병합, 자동 백업 복원, 관리 범위 밖 경로 거부, 실제 두 HTTP 서버에서 따로 구성 거부·메인 따르기 동기화를 검증(#135, #136) |
 | `tests/e2e/provider-settings.spec.ts` | 공급자 설정 카드 E2E | 스킬 15개·백업 12개·연결 컴퓨터 2대에서 모드 전환·선택 공급자 동기화·연결 컴퓨터 백업 복원과 1440/390px 가로 넘침 없음을 확인 |
 | `tests/project-transfer.test.ts` | 프로젝트 이동 테스트 | 스캔 제외·재설치 계획(워크스페이스 하위 생략, 자체 lockfile 포함)·외부 링크 경고, 실제 두 HTTP 서버에서 20MiB 파일 포함 분할 전송·권한·symlink·등록·실제 `uv venv`/`npm ci` 재구성, 작업 중 채팅·대상 경로 충돌 409, 조각 순서 오류 시 업로드 폐기 |

@@ -17,24 +17,24 @@ afterEach(async () => {
 });
 
 // 지침 라우터가 조회하는 프로젝트 경로와 감사 로그만 응답한다.
-function stubDatabase(projectPath: string): AppDatabase {
+function stubDatabase(projectPath: string, off: string[] = []): AppDatabase {
   return {
     prepare: (sql: string) => {
       if (sql.includes("SELECT path FROM projects")) return { get: () => ({ path: projectPath }) };
-      return { get: () => undefined, run: () => undefined, all: () => [] };
+      return { get: () => undefined, run: () => undefined, all: () => sql.includes("provider_preferences") ? off.map((provider) => ({ provider })) : [] };
     },
   } as unknown as AppDatabase;
 }
 
 // 인증 사용자를 주입한 테스트용 지침 API를 띄운다.
-async function startInstructionApi(projectPath: string, dirs?: { claudeHome: string; codexHome: string }): Promise<string> {
+async function startInstructionApi(projectPath: string, dirs?: { claudeHome: string; codexHome: string; geminiHome?: string }, off: string[] = []): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use((request: AuthenticatedRequest, _response, next) => {
     request.authUser = { id: 1, username: "admin", role: "admin" };
     next();
   });
-  app.use(createInstructionRouter(stubDatabase(projectPath), undefined, dirs));
+  app.use(createInstructionRouter(stubDatabase(projectPath, off), undefined, dirs));
   app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
     response.status(400).json({ error: error instanceof Error ? error.message : "오류" });
   });
@@ -66,6 +66,43 @@ describe("전역 지침 경로 (#146)", () => {
     const importLine = claude.split("\n")[0];
     expect(importLine).toBe("@../../install-home/.codex/AGENTS.md");
     expect(path.resolve(claudeHome, importLine.slice(1))).toBe(path.join(codexHome, "AGENTS.md"));
+  });
+});
+
+describe("agy 지침 파일 (#224)", () => {
+  it("목록에 agy의 전역·프로젝트 지침이 있고 agy가 읽는 폴더에 저장한다", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-gemini-"));
+    const geminiHome = path.join(root, ".gemini"); fs.mkdirSync(geminiHome);
+    const baseUrl = await startInstructionApi(root, { claudeHome: path.join(root, ".claude"), codexHome: path.join(root, ".codex"), geminiHome });
+    const catalog = await (await fetch(`${baseUrl}/instructions/catalog`)).json();
+    expect(catalog.project).toContain("GEMINI.md");
+    expect(catalog.global).toEqual(expect.arrayContaining(["antigravity/AGENTS.md", "antigravity/GEMINI.md"]));
+    for (const file of ["AGENTS.md", "GEMINI.md"]) {
+      const saved = await fetch(`${baseUrl}/instructions`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ scope: "global", name: `antigravity/${file}`, content: `${file} 규칙` }) });
+      expect(saved.status).toBe(200);
+      expect(fs.readFileSync(path.join(geminiHome, file), "utf8")).toBe(`${file} 규칙`);
+    }
+  });
+});
+
+describe("공급자별 지침 파일 목록 (#224)", () => {
+  // 끈 공급자를 바꿔 가며 목록을 읽는다.
+  const catalog = async (off: string[]): Promise<{ project: string[]; global: string[] }> => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-catalog-"));
+    const baseUrl = await startInstructionApi(root, undefined, off);
+    const data = await (await fetch(`${baseUrl}/instructions/catalog`)).json();
+    await closeServer?.(); closeServer = undefined;
+    return data;
+  };
+
+  it("네 공급자의 파일을 모두 보여주고, 끈 공급자만 읽는 파일은 숨긴다", async () => {
+    const all = await catalog([]);
+    expect(all.global).toEqual(["codex/AGENTS.md", "codex/AGENTS.override.md", "claude/CLAUDE.md", "antigravity/AGENTS.md", "antigravity/GEMINI.md", "grok/AGENTS.md"]);
+    const withoutGrok = await catalog(["grok"]);
+    expect(withoutGrok.global).not.toContain("grok/AGENTS.md");
+    expect(withoutGrok.project).toEqual(all.project);
+    const grokOnly = await catalog(["codex", "claude", "antigravity"]);
+    expect(grokOnly).toEqual({ project: ["AGENTS.md"], global: ["grok/AGENTS.md"] });
   });
 });
 
