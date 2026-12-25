@@ -107,6 +107,33 @@ function completedEvents(events: Array<{ type: string; payload: Record<string, u
   return events.filter((event) => event.type === "task_completed");
 }
 
+describe("한도 안내 뒤 정상 종료한 Claude 채팅 (#220)", () => {
+  const notice = "Usage limit reached · set to continue automatically at ";
+  const clock = (offsetMinutes: number): string => new Date(Date.now() + offsetMinutes * 60_000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
+
+  it("CLI가 남긴 안내를 보면 리밋 대기를 요청하고, 새 말이 있거나 시각이 지났으면 하지 않는다", () => {
+    const cwd = makeDir("wam-limit-cwd-");
+    const { database, sync, historyRoot, projectId } = buildSynchronizer(cwd);
+    const seen: Array<[number, string]> = [];
+    sync.onLimitNotice = (chatId, text) => seen.push([chatId, text]);
+    const file = writeClaudeSession(historyRoot, "limit", cwd, true);
+    const chatId = insertChat(database, { projectId, sessionId: "limit", historyFile: file, busy: 1 });
+    sync.syncActive(true);
+    expect(seen).toEqual([]);
+    const add = (...lines: unknown[]): void => { fs.appendFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join("")); sync.forgetHistoryFile(file); sync.syncActive(true); };
+    const informational = (uuid: string, content: string, timestamp = new Date().toISOString()) => ({ type: "system", subtype: "informational", uuid, sessionId: "limit", cwd, content, timestamp });
+    // 답변이 같은 문구를 인용한 것은 한도 안내가 아니다.
+    add({ type: "assistant", uuid: "a1", sessionId: "limit", cwd, timestamp: new Date().toISOString(), message: { content: [{ type: "text", text: `${notice}${clock(60)}` }], stop_reason: "end_turn" } });
+    add(informational("n1", `${notice}${clock(-5)}`, new Date(Date.now() - 30 * 60_000).toISOString()));
+    add(informational("n2", `${notice}${clock(60)}`), { type: "user", uuid: "u2", sessionId: "limit", cwd, timestamp: new Date().toISOString(), message: { content: "계속" } });
+    expect(seen).toEqual([]);
+    const text = `Usage limit reached again · set to continue automatically at ${clock(60)}`;
+    add(informational("n3", text));
+    expect(seen).toEqual([[chatId, text]]);
+    database.close();
+  });
+});
+
 describe("히스토리 동기화 완료 알림 게이트", () => {
   it("위임으로 만든 채팅은 푸시·task_completed를 보내지 않는다", () => {
     const cwd = makeDir("wam-notify-cwd-");

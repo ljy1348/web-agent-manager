@@ -133,6 +133,15 @@ export function parseLimitResetTime(text: string, now: Date): Date | null {
   return (dated && parseUsageResetMoment(dated[0], now)) || parseResetTime(line, now);
 }
 
+// Claude는 한도에 닿으면 오류 대신 정리 답변을 하고 이 안내로 턴을 끝내기도 한다(#220). CLI가 직접 남긴 안내 줄만 보며,
+// 그 뒤에 새 말이 있거나 이어갈 시각이 이미 지났으면 대기로 보지 않는다.
+export function pendingLimitNotice(messages: Array<{ role: string; kind: string; content: string; createdAt: string }>, now: Date): string | null {
+  const last = [...messages].reverse().find((message) => message.role === "user" || message.kind === "informational" && /^Usage limit reached\b.*\bcontinue automatically\b/i.test(message.content));
+  if (!last || last.role === "user") return null;
+  const resetAt = parseLimitResetTime(last.content, new Date(last.createdAt));
+  return resetAt && resetAt > now ? last.content : null;
+}
+
 // 공급자의 대표 창을 상세 JSON에서 골라 자동 재개에 사용한다. usage_status의 평탄화 값은 예전
 // 서버가 저장한 주간 값일 수 있으므로(특히 Codex 5시간 창 복원 직후), 상세 창이 있으면 그것을
 // 우선하고 파싱할 수 없을 때만 기존 값으로 되돌아간다. 주간 한도에 걸린 채팅을 5시간 창의 여유만 보고

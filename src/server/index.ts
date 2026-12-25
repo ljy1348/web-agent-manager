@@ -252,6 +252,7 @@ async function main(): Promise<void> {
   const backups = new SessionBackupService(config, database, adapters, historyCache, accounts, tokenUsage);
   const hookObserver = new HookObserver();
   history = new HistorySynchronizer(config, database, adapters, realtime, notifications, historyCache, approvals, accounts, tokenUsage, hookObserver, taskCommands);
+  history.onLimitNotice = (chatId, notice) => { sessions.registerRateLimitWaitFromHook(chatId, notice); };
   const sharedMemory = new SharedMemoryService(database, config.dataDir);
   sessions.setSharedMemory(sharedMemory);
   const agentHookEvents = new AgentHookEventService(database, realtime, () => history.syncActive(true), {
