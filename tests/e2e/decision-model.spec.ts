@@ -32,7 +32,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await expect(card.getByText("에이전트가 직접 고릅니다")).toBeVisible();
     await expect(card.getByRole("radio", { name: /^JevK5 4B · / })).toBeDisabled();
     await expect(card.getByRole("button", { name: "켜기" })).toBeDisabled();
-    await page.screenshot({ path: `artifacts/398-decision-small-${name}.png`, fullPage: true });
+    await page.screenshot({ path: `artifacts/216-decision-small-${name}.png`, fullPage: true });
 
     await card.getByLabel("컴퓨터").selectOption("pc");
     await expect(card.getByText("지금 추천: JevK5 4B")).toBeVisible();
@@ -42,7 +42,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await card.getByRole("button", { name: "한국어 시험" }).click();
     await expect(card.getByText("32개 중 29개 맞힘 · 한 번에 0.18초")).toBeVisible();
     await card.getByText("틀린 것 3개").click();
-    await page.screenshot({ path: `artifacts/398-decision-trial-${name}.png`, fullPage: true });
+    await page.screenshot({ path: `artifacts/216-decision-trial-${name}.png`, fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
     expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   });

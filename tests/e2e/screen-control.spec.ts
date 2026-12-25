@@ -39,7 +39,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await expect(card.getByRole("switch", { name: "관리자 권한으로 조작" })).toBeDisabled();
     await card.getByRole("switch", { name: "화면 조작 허용" }).click();
     await expect(card.getByRole("switch", { name: "화면 조작 허용" })).toBeChecked();
-    await page.screenshot({ path: `artifacts/398-screen-settings-${name}.png` });
+    await page.screenshot({ path: `artifacts/216-screen-settings-${name}.png` });
 
     await page.goto("/?project=1&chat=41");
     await expect(page.getByText("준비됐습니다.")).toBeVisible();
@@ -52,7 +52,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await bar.getByRole("button", { name: "실행" }).click();
     await expect(bar.getByText("'저장(S)'을(를) 눌렀습니다")).toBeVisible();
     expect(sent).toEqual([]);
-    await page.screenshot({ path: `artifacts/398-screen-chat-${name}.png` });
+    await page.screenshot({ path: `artifacts/216-screen-chat-${name}.png` });
     expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await bar.getByLabel("화면에 바로 시키기").fill("표에서 가장 큰 값을 찾아줘");
     await bar.getByRole("button", { name: "실행" }).click();
