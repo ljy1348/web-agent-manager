@@ -538,7 +538,8 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect.poll(() => pastedTextUploadBodies.length).toBe(1);
   expect(pastedTextUploadBodies[0]).toContain(longPaste.slice(0, 30));
   expect(pastedTextUploadBodies[0]).toContain("pasted-text-");
-  await expect(page.getByPlaceholder("질문을 입력하세요")).toHaveValue("[첨부: .web-agent-manager-uploads/1/pasted-text.txt]");
+  await expect(page.locator(".attachment-card")).toContainText("pasted-text.txt");
+  await expect(page.getByPlaceholder("질문을 입력하세요")).toHaveValue("");
   await page.getByRole("button", { name: "터미널 모드" }).click();
   await expect(page.getByLabel("채팅 터미널")).toBeVisible();
   await expect(page.locator(".terminal-host .xterm-rows")).toContainText("원본 터미널 출력");

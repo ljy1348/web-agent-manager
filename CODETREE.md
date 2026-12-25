@@ -165,6 +165,7 @@
 | `src/server/core/windows-command.ts` | `resolveCommand`, `resolvePtyCommand`, `isWindowsScript` | Windows의 `codex.cmd`·`claude.cmd` 같은 스크립트형 CLI를 Node가 셸 없이 실행하지 못하는 문제(EINVAL)를 피해 `cmd.exe /d /s /c`로 감싼다. Codex app-server 실행·CLI 인증 상태/로그인 터미널·에이전트 연동 명령이 함께 쓴다(#143). |
 | `src/server/core/windows-command.ts`의 `configuredExecutable`, `tests/configured-executable.test.ts` | 지정한 Codex 실행 파일 | `CODEX_CLI_PATH`로 지정한 파일을 찾기·앱 서버·tmux 채팅·직접 터미널이 모두 같이 쓰게 한다(#122) |
 | `src/shared/providers.ts`, `src/server/core/provider-labels.ts` | `PROVIDER_IDS`, `PROVIDER_INFO`, `PROVIDER_LABELS`, `PROVIDER_OPTIONS`, `isProvider`, `PROVIDER_EXCEPTIONS`, `providersWith`, `supportsFeature` | 공급자 목록·이름·CLI 명령과, 기능에서 빠진 공급자의 이유를 관리하는 유일한 곳. 서버·화면·MCP 도구가 모두 여기서 가져온다(#229) |
+| `src/client/components/AttachmentCards.tsx`, `src/client/lib/draft-attachments.ts` | `AttachmentCards`, `splitDraft`, `joinDraft`, `attachmentName` | 보내기 전 첨부를 사진 미리보기나 이름 카드로 보여준다. 초안의 `[첨부: 경로]` 줄을 글과 파일로 나누고 다시 합친다(#233) |
 | `src/client/lib/last-view.ts` | `lastView`, `rememberView`, `clearLastViews` | 깃허브 탭과 저장소 목록을 다시 열 때 직전 내용을 먼저 보여준다. 보고 있는 컴퓨터별로 나누고 로그아웃하면 비운다(#232) |
 | `src/server/services/working-subagents.ts` | `workingSubagentCounts` | 채팅마다 일하고 있는 서브 에이전트 수(위임 + CLI 자체)를 센다. `/chats` 목록의 `working_subagents`로 나가 다른 프로젝트와 대시보드에서도 작업 중으로 보인다(#229) |
 | `src/server/services/antigravity-mcp.ts` | `antigravityMcpFile`, `readAntigravityMcp`, `updateAntigravityMcp` | agy의 사용자 MCP 설정 파일을 다른 서버와 모르는 항목을 지키며 고친다(#229) |

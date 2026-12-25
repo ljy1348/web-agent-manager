@@ -5,6 +5,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.app.DownloadManager;
+import android.content.ClipData;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -31,6 +32,9 @@ import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
+
+import java.util.ArrayList;
+import java.util.List;
 
 // 기존 web-agent-manager를 안전한 동일-origin WebView로 표시하는 Android 진입 화면이다.
 public final class MainActivity extends Activity {
@@ -200,7 +204,10 @@ public final class MainActivity extends Activity {
                 if (fileChooserCallback != null) fileChooserCallback.onReceiveValue(null);
                 fileChooserCallback = callback;
                 try {
-                    startActivityForResult(params.createIntent(), FILE_CHOOSER_REQUEST);
+                    Intent intent = params.createIntent();
+                    // 기본 선택기는 하나만 고르게 되어 있어, 웹이 여러 개를 받으면 직접 허용한다.
+                    if (params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE) intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
                     return true;
                 } catch (RuntimeException error) {
                     fileChooserCallback = null;
@@ -375,8 +382,20 @@ public final class MainActivity extends Activity {
             Toast.makeText(this, "파일 선택이 처리되지 못했습니다(앱이 재시작됨). 다시 시도해 주세요.", Toast.LENGTH_LONG).show();
             return;
         }
-        fileChooserCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode, data));
+        fileChooserCallback.onReceiveValue(chosenFiles(resultCode, data));
         fileChooserCallback = null;
+    }
+
+    // 고른 파일을 모두 돌려준다. 여러 개를 고르면 data가 아니라 ClipData에 담겨 온다.
+    private static Uri[] chosenFiles(int resultCode, Intent data) {
+        ClipData clip = resultCode == RESULT_OK && data != null ? data.getClipData() : null;
+        if (clip == null || clip.getItemCount() == 0) return WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+        List<Uri> files = new ArrayList<>();
+        for (int index = 0; index < clip.getItemCount(); index++) {
+            Uri uri = clip.getItemAt(index).getUri();
+            if (uri != null) files.add(uri);
+        }
+        return files.isEmpty() ? null : files.toArray(new Uri[0]);
     }
 
     // Android 12 이하의 뒤로가기도 같은 WebView 기록 정책으로 처리한다.

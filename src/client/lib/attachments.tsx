@@ -22,6 +22,7 @@ import {
 } from "./file-links";
 import { useFileReference } from "./file-reference-store";
 import { copyText } from "./clipboard";
+import { attachmentName } from "./draft-attachments";
 import { FileChoiceDialog } from "../components/FileChoiceDialog";
 import { openImageLightbox } from "../components/ImageLightbox";
 
@@ -157,7 +158,7 @@ function substituteAttachments(content: string, projectId?: number, projectPath?
   return content.replace(ATTACHMENT_MARKER, (marker, attachedPath: string) => {
     if (STORED_ATTACHMENT_PATH.test(attachedPath)) return isImagePath(attachedPath)
       ? `![${attachedPath}](${attachmentUrl(projectId, attachedPath)})`
-      : `[첨부: ${attachedPath}](${attachmentUrl(projectId, attachedPath, true)})`;
+      : `[첨부: ${attachmentName(attachedPath).replace(/[\\`*_[\]<>]/g, "\\$&")}](${attachmentUrl(projectId, attachedPath, true)})`;
     const projectFile = resolveMessageProjectFile(attachedPath, projectPath, workspacePath, relativeTo);
     if (projectFile === null) return marker;
     const href = markdownFileHref(projectFile);

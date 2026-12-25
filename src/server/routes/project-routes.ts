@@ -680,7 +680,8 @@ function resolvePinnedPreset(
         maxTotalBytes: CHAT_ATTACHMENT_MAX_TOTAL_BYTES,
         maxFiles: CHAT_ATTACHMENT_MAX_FILES,
       }, async (stream, info, accountBytes) => {
-        const original = safeBasename(info.filename || "붙여넣기");
+        // 첨부 표시가 `[첨부: 경로]`라 이름의 대괄호는 표시를 깨뜨린다(#233).
+        const original = safeBasename(info.filename || "붙여넣기").replaceAll("[", "(").replaceAll("]", ")");
         const filename = `${Date.now()}_${crypto.randomUUID().slice(0, 8)}_${original}`;
         const { size } = await streamToFile(stream, actualUploadDir, filename, {
           maxBytes: CHAT_ATTACHMENT_MAX_FILE_BYTES,
@@ -693,7 +694,8 @@ function resolvePinnedPreset(
           fs.mkdirSync(workspaceUploadDir, { recursive: true, mode: 0o700 });
           fs.copyFileSync(path.join(actualUploadDir, filename), resolveProjectPath(workspacePath, relativePath, false));
         }
-        uploads.push({ name: original, path: relativePath, size });
+        // 첨부 표시는 윈도우에서도 `/` 경로만 알아본다.
+        uploads.push({ name: original, path: relativePath.split(path.sep).join("/"), size });
       }).then(() => {
         writeAudit(database, request.authUser!.id, "chat.attachment", "chat", chatId, { uploads });
         response.status(201).json({ uploads });

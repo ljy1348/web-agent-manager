@@ -57,7 +57,8 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     const dialog = page.getByRole("dialog", { name: "과제 시작" });
     await dialog.getByRole("textbox", { name: "과제 내용" }).fill(TASK);
     await dialog.locator('input[type="file"]').setInputFiles({ name: "과제 안내.pdf", mimeType: "application/pdf", buffer: Buffer.from("x") });
-    await expect(dialog.getByRole("textbox", { name: "과제 내용" })).toHaveValue(`${TASK}\n[첨부: .web-agent-manager-uploads/1/1_a_과제 안내.pdf]`);
+    await expect(dialog.getByRole("textbox", { name: "과제 내용" })).toHaveValue(TASK);
+    await expect(dialog.locator(".attachment-card")).toContainText("과제 안내.pdf");
     await expect(dialog.getByRole("textbox", { name: "확인 항목" })).toHaveValue(CHECKS.join("\n"));
     // AI를 쓰면 안 되는 과제는 시작할 수 없다.
     await dialog.getByLabel("AI 사용 규칙").selectOption("banned");

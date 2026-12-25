@@ -31,7 +31,7 @@ function checkLabel(check: Json): string {
 }
 
 // 제한시간이 있는 과제를 계획부터 제출 준비까지 맡긴다(#211).
-export function AssignmentPanel({ chatId, running, providers, onOpenChat }: { chatId: number; running: boolean; providers: Json[]; onOpenChat: (chatId: number) => void }): React.ReactElement | null {
+export function AssignmentPanel({ chatId, projectId, running, providers, onOpenChat }: { chatId: number; projectId: number; running: boolean; providers: Json[]; onOpenChat: (chatId: number) => void }): React.ReactElement | null {
   const [assignment, setAssignment] = useState<Json | null | undefined>(undefined);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -90,6 +90,6 @@ export function AssignmentPanel({ chatId, running, providers, onOpenChat }: { ch
     {!active && <button type="button" className="chat-detail-more" disabled={!running} onClick={() => { setError(""); setOpen(true); }}>{assignment ? "새 과제 시작" : "과제 시작하기"}</button>}
     {!active && !running && <p>터미널을 시작하면 쓸 수 있습니다.</p>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
-    {open && <AssignmentDialog chatId={chatId} providers={providers} onClose={() => setOpen(false)} onStarted={(next) => { setNow(Date.now()); setAssignment(next); }} />}
+    {open && <AssignmentDialog chatId={chatId} projectId={projectId} providers={providers} onClose={() => setOpen(false)} onStarted={(next) => { setNow(Date.now()); setAssignment(next); }} />}
   </section>;
 }

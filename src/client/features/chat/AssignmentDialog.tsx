@@ -5,6 +5,8 @@ import { api, uploadFile } from "../../api";
 import { DOCKER_LABELS, type DockerState } from "../../../shared/work-routing";
 import { useDialogHistory } from "../../lib/dialog-history";
 import type { Json } from "../../types";
+import { joinDraft, splitDraft } from "../../lib/draft-attachments";
+import { AttachmentCards } from "../../components/AttachmentCards";
 
 const DURATIONS = [[60, "1시간"], [90, "1시간 30분"], [120, "2시간"], [180, "3시간"], [240, "4시간"], [360, "6시간"], [480, "8시간"], [1_440, "1일"], [4_320, "3일"], [10_080, "7일"]] as const;
 
@@ -12,7 +14,7 @@ const DURATIONS = [[60, "1시간"], [90, "1시간 30분"], [120, "2시간"], [18
 export const placeLabel = (item: Json, docker: boolean): string => `${item.name}${item.online ? "" : " (연결 안 됨)"}${docker && item.docker ? ` · ${DOCKER_LABELS[item.docker as DockerState]}` : ""}`;
 
 // 과제 내용, 제한시간, 확인할 곳을 정하는 창(#211). 종류를 고르면 확인 항목과 제출물을 채운다.
-export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { chatId: number; providers: Json[]; onClose: () => void; onStarted: (assignment: Json) => void }): React.ReactElement {
+export function AssignmentDialog({ chatId, projectId, providers, onClose, onStarted }: { chatId: number; projectId: number; providers: Json[]; onClose: () => void; onStarted: (assignment: Json) => void }): React.ReactElement {
   const [options, setOptions] = useState<Json | null>(null);
   const [form, setForm] = useState({ task: "", minutes: "180", deadline: "", type: "backend", checks: "", deliverables: [] as string[], aiPolicy: "", places: [""], wrapUpMinutes: "", judgeProvider: "", reviewPlan: false, docker: false, saveDefaults: false });
   const [busy, setBusy] = useState("");
@@ -57,6 +59,7 @@ export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { ch
       onStarted(assignment); dismiss();
     } catch (caught) { setError(caught instanceof Error ? caught.message : "시작하지 못했습니다."); setBusy(""); }
   }
+  const task = splitDraft(form.task);
   const banned = form.aiPolicy === "banned";
   const places: Json[] = options ? [{ id: "", name: "이 컴퓨터", online: true, docker: options.localDocker }, ...options.computers] : [];
   const noDocker = form.docker && form.places.length > 0 && places.filter((item) => form.places.includes(item.id)).every((item) => item.docker === "missing" || item.docker === "stopped");
@@ -64,8 +67,9 @@ export function AssignmentDialog({ chatId, providers, onClose, onStarted }: { ch
     <section className="repository-project-dialog assignment-dialog" role="dialog" aria-modal="true" aria-labelledby="assignment-title">
       <header><h2 id="assignment-title">과제 시작</h2><button type="button" className="icon-button" aria-label="닫기" disabled={Boolean(busy)} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
       {!options ? <p className="muted assignment-loading" role={error ? "alert" : "status"}>{error || "불러오는 중…"}</p> : <form className="project-form" onSubmit={(event) => void submit(event)}>
-        <label>과제 내용<textarea required rows={6} maxLength={60_000} value={form.task} onChange={(event) => change({ task: event.target.value })} placeholder="받은 과제 안내를 그대로 붙여넣으세요" /></label>
+        <label>과제 내용<textarea required={!task.attachments.length} rows={6} maxLength={60_000} value={task.body} onChange={(event) => { const body = event.target.value; setForm((current) => ({ ...current, task: joinDraft({ ...splitDraft(current.task), body }) })); }} placeholder="받은 과제 안내를 그대로 붙여넣으세요" /></label>
         <input ref={input} type="file" multiple hidden onChange={(event) => { const files = [...event.target.files ?? []]; event.target.value = ""; void attach(files); }} />
+        <AttachmentCards projectId={projectId} paths={task.attachments} onRemove={(path) => setForm((current) => { const parts = splitDraft(current.task); return { ...current, task: joinDraft({ ...parts, attachments: parts.attachments.filter((item) => item !== path) }) }; })} />
         <button type="button" className="assignment-attach" disabled={Boolean(busy)} onClick={() => input.current?.click()}><Paperclip size={15} aria-hidden="true" />과제 파일 첨부</button>
         <div className="assignment-columns">
           <label>제한시간<select value={form.minutes} onChange={(event) => change({ minutes: event.target.value })}>{DURATIONS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}<option value="">마감 시각 정하기</option></select></label>

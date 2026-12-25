@@ -15,7 +15,10 @@ import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDet
 import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
-import { attachmentUrl, isImagePath, MessageBody } from "../../lib/attachments";
+import { MessageBody } from "../../lib/attachments";
+import { joinDraft, splitDraft } from "../../lib/draft-attachments";
+import { AttachmentCards, type PendingUpload } from "../../components/AttachmentCards";
+import { createClientUuid } from "../../lib/client-uuid";
 import type { Json } from "../../types";
 import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../../shared/chat-prompt";
 import { CHAT_ATTACHMENT_MAX_FILES, CHAT_ATTACHMENT_MAX_FILE_BYTES, CHAT_ATTACHMENT_MAX_TOTAL_BYTES } from "../../../shared/chat-attachments";
@@ -134,14 +137,23 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
-  const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
-  const setText = (value: string | ((current: string) => string)): void => {
+  const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
+  const setDraft = (value: string | ((current: string) => string)): void => {
     if (selectedChat?.id) setComposerDraft(selectedChat.id, value);
   };
-  // 업로드한 이미지 첨부를 전송 전 입력창 위에 썸네일로 미리 보여준다.
-  const [attachmentPreviews, setAttachmentPreviews] = useState<Array<{ path: string; name: string }>>([]);
+  // 올린 파일은 초안에 줄로 남기되 입력창에는 글만 보이고, 파일은 카드로 보여준다(#233).
+  const { body: text, attachments } = useMemo(() => splitDraft(draft), [draft]);
+  // 글만 바꾼다. 붙어 있는 파일은 그대로 둔다.
+  const setText = (value: string | ((current: string) => string)): void => setDraft((current) => {
+    const parts = splitDraft(current);
+    return joinDraft({ ...parts, body: typeof value === "function" ? value(parts.body) : value });
+  });
+  const [pendingUploads, setPendingUploads] = useState<Array<PendingUpload & { chatId: number }>>([]);
+  const chatUploads = pendingUploads.filter((item) => item.chatId === selectedChat?.id);
+  // 파일만 붙인 상태에서 보내면 제안이 아니라 그 파일을 보낸다.
+  const promptSuggestion = attachments.length || chatUploads.length ? null : cliSuggestion;
   const [viewModeSaving, setViewModeSaving] = useState(false);
   const [terminalSnapshotSaving, setTerminalSnapshotSaving] = useState(false);
   const [terminalSnapshotFilename, setTerminalSnapshotFilename] = useState("");
@@ -211,7 +223,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   useEffect(() => { if (!busy) setInterrupting(false); }, [busy]);
   // 글 초안은 App의 chat별 메모리에 보존한다. 첨부 미리보기·오류·열린 메뉴처럼 다른 채팅에
   // 이어지면 안 되는 일시 UI만 선택 전환 때 초기화한다.
-  useEffect(() => { setAttachmentPreviews([]); setAttachmentStatus(""); setSendError(""); if (keepActionStatusRef.current) keepActionStatusRef.current = false; else setSessionActionStatus(""); setShowBackups(false); setMention(null); setTerminalSnapshotFilename(""); }, [selectedChat?.id]);
+  useEffect(() => { setAttachmentStatus(""); setSendError(""); if (keepActionStatusRef.current) keepActionStatusRef.current = false; else setSessionActionStatus(""); setShowBackups(false); setMention(null); setTerminalSnapshotFilename(""); }, [selectedChat?.id]);
   // 프로젝트 전환 시 이전 프로젝트의 ID가 새 목록에서 선택된 것처럼 남지 않게 선택 모드를 닫는다.
   useEffect(() => { setSelectingChats(false); setSelectedChatIds([]); }, [project?.id]);
   // 다른 탭/웹소켓에서 채팅이 사라져도 일괄 작업 대상에는 현재 목록에 있는 ID만 남긴다.
@@ -279,11 +291,11 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const composer = useComposerOpen();
   // 쓰던 글이나 첨부가 있으면 전송 버튼이 필요하므로 줄이지 않는다(#159).
   // 넓은 화면에서는 누를 때마다 높이가 바뀌면 불편하므로 좁은 화면에서만 줄인다(#187).
-  const composerIdle = phone && !composer.open && !text && !attachmentPreviews.length;
+  const composerIdle = phone && !composer.open && !text && !attachments.length && !chatUploads.length;
   const messagesTouchY = useRef(0);
   // 휴대폰에서 손으로 대화를 스크롤하면 키보드를 닫고 입력창을 한 줄로 줄인다. 쓰던 글이 있으면 그대로 둔다(#189).
   function collapseComposerOnScroll(event: React.TouchEvent): void {
-    if (!phone || !composer.open || text || attachmentPreviews.length || Math.abs(event.touches[0].clientY - messagesTouchY.current) < 10) return;
+    if (!phone || !composer.open || text || attachments.length || chatUploads.length || Math.abs(event.touches[0].clientY - messagesTouchY.current) < 10) return;
     textarea.current?.blur();
     composer.collapse();
   }
@@ -922,8 +934,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (filled && !(scrollState.userScrolled && element.scrollTop <= loadThreshold(element))) return;
     triggerLoadMore();
   }, [visibleMessages, hasMoreMessages, hasNewerMessages, loadedPages, loadMoreMessages]);
-  // 채팅에 파일을 업로드해 프로젝트 폴더에 저장하고, 실제 터미널이 읽을 수 있는 상대 경로를 입력창에 덧붙인다.
-  // 이미지면 보낸 뒤가 아니라 지금 바로 확인할 수 있도록 입력창 위에 썸네일도 같이 쌓아둔다.
+  // 채팅에 파일을 업로드해 프로젝트 폴더에 저장하고, 실제 터미널이 읽을 수 있는 상대 경로를 초안에 붙인다.
+  // 여러 개면 차례로 올리고, 하나가 실패해도 나머지는 계속 올린다.
   async function uploadAttachments(files: File[]): Promise<void> {
     if (!selectedChat || !files.length) return;
     // 서버 제한을 넘는 파일은 애초에 전송을 시도하지 않는다 — 큰 파일을 다 올리다가 서버 거부로
@@ -943,31 +955,31 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       setAttachmentStatus(`전체 파일 크기가 ${CHAT_ATTACHMENT_MAX_TOTAL_BYTES / (1024 * 1024)}MB 제한을 초과했습니다.`);
       return;
     }
-    try {
-      for (let index = 0; index < files.length; index += 1) {
-        const file = files[index];
+    const chatId = Number(selectedChat.id);
+    const items = files.map((file) => ({ file, id: createClientUuid(), name: file.name || "붙여넣기.png" }));
+    setAttachmentStatus("");
+    setPendingUploads((current) => [...current, ...items.map(({ id, name }) => ({ id, name, chatId, progress: 0 }))]);
+    const failures: string[] = [];
+    for (const { file, id, name } of items) {
+      try {
         const form = new FormData();
-        form.append("file", file, file.name || "붙여넣기.png");
-        const progressPrefix = files.length > 1 ? `첨부 업로드 중… (${index + 1}/${files.length})` : "첨부 업로드 중…";
-        setAttachmentStatus(`${progressPrefix} 0%`);
-        const data = await uploadFile(`/chats/${selectedChat.id}/attachments`, form, (fraction) => {
-          setAttachmentStatus(`${progressPrefix} ${Math.round(fraction * 100)}%`);
+        form.append("file", file, name);
+        const data = await uploadFile(`/chats/${chatId}/attachments`, form, (progress) => {
+          setPendingUploads((current) => current.map((item) => item.id === id ? { ...item, progress } : item));
         });
         const uploaded = data.uploads?.[0]?.path;
-        if (uploaded) {
-          setText((current: string) => `${current}${current.trim() ? "\n" : ""}[첨부: ${uploaded}]`);
-          if (isImagePath(uploaded)) setAttachmentPreviews((current) => [...current, { path: uploaded, name: file.name || uploaded }]);
-        }
+        if (uploaded) setDraft((current) => { const parts = splitDraft(current); return joinDraft({ ...parts, attachments: [...parts.attachments, uploaded] }); });
+      } catch (error: any) {
+        failures.push(`${name}: ${error?.message || "첨부 업로드에 실패했습니다."}`);
+      } finally {
+        setPendingUploads((current) => current.filter((item) => item.id !== id));
       }
-      setAttachmentStatus("");
-    } catch (error: any) {
-      setAttachmentStatus(error?.message || "첨부 업로드에 실패했습니다.");
     }
+    if (failures.length) setAttachmentStatus(failures.join(" · "));
   }
-  // 미리보기를 지우면 입력창에 자동으로 덧붙었던 첨부 표시 줄도 같이 걷어낸다.
-  function removeAttachmentPreview(path: string): void {
-    setAttachmentPreviews((current) => current.filter((item) => item.path !== path));
-    setText((current) => current.split("\n").filter((line) => line.trim() !== `[첨부: ${path}]`).join("\n"));
+  // 카드를 지우면 초안에서 그 파일을 뺀다.
+  function removeAttachment(path: string): void {
+    setDraft((current) => { const parts = splitDraft(current); return joinDraft({ ...parts, attachments: parts.attachments.filter((item) => item !== path) }); });
   }
   // 파일 붙여넣기는 업로드하고, 긴 일반 텍스트도 UTF-8 첨부로 전환한다.
   function handlePaste(event: React.ClipboardEvent<HTMLTextAreaElement>): void {
@@ -1447,7 +1459,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                   // 방금 보낸 질문을 되돌려준다(이미 다른 입력이 있으면 덮어쓰지 않는다). 터미널 쪽에는
                   // ESC 외에 아무것도 더 보내지 않으므로 실제 PTY에는 사용자가 직접 입력한 것만 들어간다.
                   const lastSent = lastSentByChatId[selectedChat.id];
-                  if (lastSent && !text.trim()) setText(lastSent);
+                  if (lastSent && !draft.trim()) setDraft(lastSent);
                   void interrupt(selectedChat.id).catch(() => setInterrupting(false));
                 }}><Square size={13} aria-hidden="true" />{interrupting ? "중지 중…" : "중지"}</button>}</div>}
         {backgroundSummary && <div className="busy-indicator background" role="status"><span className="busy-dots"><i /><i /><i /></span>답변은 끝났고 뒤에서 작업중 · {backgroundSummary}</div>}
@@ -1457,11 +1469,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         {selectedChat && !testOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
           event.preventDefault();
           // 빈 입력창에서 보내면 옅게 보이는 CLI의 제안을 보낸다(#228).
-          const outgoing = text.trim() ? text : promptSuggestion ?? "";
-          if (!outgoing) return;
-          const outgoingPreviews = attachmentPreviews;
-          setText("");
-          setAttachmentPreviews([]);
+          const outgoing = draft.trim() ? draft : promptSuggestion ?? "";
+          // 아직 올리는 중이면 파일이 빠진 채 나가지 않게 기다린다.
+          if (!outgoing || chatUploads.length) return;
+          setDraft("");
           setSendError("");
           // 이미 작업 중일 때 보낸 후속 입력은 TUI 큐로 들어간다. 중지 시 입력창에 복구할 대상은
           // 현재 실행을 시작한 원래 질문이어야 하므로 후속 입력으로 덮어쓰지 않는다.
@@ -1470,16 +1481,13 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             if (result?.command?.state === "delivery_unknown") {
               setSendError("메시지 입력은 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않았습니다. 터미널 또는 기록을 확인해주세요.");
             }
-          }).catch((error: any) => { setSendError(error?.message || "메시지 전송에 실패했습니다."); setText(outgoing); setAttachmentPreviews(outgoingPreviews); });
+          }).catch((error: any) => { setSendError(error?.message || "메시지 전송에 실패했습니다."); setDraft(outgoing); });
         }}>
           {attachmentStatus && <span className="attachment-status">{attachmentStatus}</span>}
           {sendError && <span className="attachment-status send-error">{sendError}</span>}
-          {!!attachmentPreviews.length && <div className="attachment-preview-row">{attachmentPreviews.map((item) => <div className="attachment-preview" key={item.path}>
-            <img src={attachmentUrl(project.id, item.path)} alt={item.name} />
-            <button type="button" aria-label={`${item.name} 첨부 제거`} onClick={() => removeAttachmentPreview(item.path)}>×</button>
-          </div>)}</div>}
           <div className={`composer-row${composerIdle ? ` is-idle${promptSuggestion ? " has-suggestion" : ""}` : ""}`} onFocus={composer.onFocus} onBlur={composer.onBlur} onClick={(event) => { if (composerIdle && !(event.target as Element).closest("button, input")) textarea.current?.focus(); }}>
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => { void uploadAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
+            <AttachmentCards projectId={project.id} paths={attachments} pending={chatUploads} onRemove={removeAttachment} />
             <div className="composer-input-wrap">
               {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
                 {filteredCommands.length ? filteredCommands.map((item: Json, index: number) => <button key={item.id} ref={index === commandIndex ? activeCommandRowRef : undefined} type="button" role="option" aria-selected={index === commandIndex} className={index === commandIndex ? "active" : ""} onMouseDown={(event) => { event.preventDefault(); insertSlashCommand(item); }}>
@@ -1532,7 +1540,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
               <QuickPromptMenu draft={text}
                 onInsert={(value) => { setText((current) => current.trim() ? `${current.trimEnd()}\n${value}` : value); textarea.current?.focus(); }}
                 onSend={(value) => { setSendError(""); void send(value).catch((error: any) => setSendError(error?.message || "메시지 전송에 실패했습니다.")); }} />
-              <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim() && !promptSuggestion}><ArrowUp size={20} aria-hidden="true" /></button>
+              <button className="primary send-button" aria-label="전송" title="전송" disabled={(!draft.trim() && !promptSuggestion) || chatUploads.length > 0}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>
         </form>}
