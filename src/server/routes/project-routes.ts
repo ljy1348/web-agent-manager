@@ -66,6 +66,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   chatDeletion?: ChatDeletionService,
   onInterrupted?: (chatId: number, user: AuthUser) => void,
   subagentCounts?: (chats: Array<Record<string, unknown>>) => Record<number, number>,
+  onTerminalStopped?: () => void,
 ): Router {
   const router = Router();
   // 목록에 보일 채팅만 남기고, 뒤에서 일하는 서브 에이전트 수를 함께 담는다(#229).
@@ -720,6 +721,7 @@ function resolvePinnedPreset(
   router.post("/chats/:id/stop", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       await sessions.stop(Number(request.params.id), request.authUser!);
+      onTerminalStopped?.();
       response.status(204).end();
     } catch (error) {
       next(error);

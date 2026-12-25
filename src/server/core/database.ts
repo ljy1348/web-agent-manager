@@ -770,6 +770,19 @@ CREATE TABLE IF NOT EXISTS rate_limit_waits (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 한도에 걸리면 다른 계정이나 AI의 새 채팅으로 넘길지 채팅마다 정한다(#234). provider가 비어 있으면 알아서 고른다.
+-- next_chat_id는 넘겨받은 채팅, limited_until은 그 계정을 다시 고르지 않을 시각이다.
+CREATE TABLE IF NOT EXISTS limit_handovers (
+  chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+  enabled INTEGER NOT NULL DEFAULT 0,
+  provider TEXT,
+  account_id INTEGER REFERENCES agent_accounts(id) ON DELETE SET NULL,
+  next_chat_id INTEGER,
+  limited_until TEXT,
+  detail TEXT NOT NULL DEFAULT '',
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
+);
+
 CREATE TABLE IF NOT EXISTS context_snapshots (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,

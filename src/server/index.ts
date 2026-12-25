@@ -55,6 +55,8 @@ import { ChatDeletionService } from "./services/chat-deletion";
 import { ChatSearchService } from "./services/chat-search";
 import { PrWatchService } from "./services/pr-watch";
 import { createPrWatchRouter } from "./routes/pr-watch-routes";
+import { LimitHandoverService } from "./services/limit-handover";
+import { createLimitHandoverRouter } from "./routes/limit-handover-routes";
 import { projectlessProject } from "./services/projectless";
 import { createAssignmentRouter } from "./routes/assignment-routes";
 import { createSecurityScanRouter } from "./routes/security-scan-routes";
@@ -397,7 +399,7 @@ async function main(): Promise<void> {
     },
   });
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
-    (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats)));
+    (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
@@ -405,6 +407,11 @@ async function main(): Promise<void> {
   // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
   const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
   app.use("/api", createPrWatchRouter(prWatches));
+  const limitHandovers = new LimitHandoverService({
+    database, adapters, accounts, usage, branches: conversationBranches, queue: chatPromptQueue, sessions, notifications, realtime,
+    isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
+  });
+  app.use("/api", createLimitHandoverRouter(limitHandovers));
   const messengers = new MessengerService({
     database, vault: credentialVault, adapters, accounts, sessions, queue: chatPromptQueue, approvals, history: historyCache, publicUrl: config.publicUrl,
     onInterrupted: (chatId, user) => agentBridge.stopLoops(chatId, user),
@@ -494,6 +501,7 @@ async function main(): Promise<void> {
   chatSearch.start();
   historyMessages.prune();
   prWatches.start();
+  limitHandovers.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
@@ -541,6 +549,7 @@ async function main(): Promise<void> {
     messengers.close();
     chatSearch.close();
     prWatches.close();
+    limitHandovers.close();
     clearInterval(pushMaintenance);
     clearTimeout(firstAutoBackup);
     clearInterval(autoBackupTimer);

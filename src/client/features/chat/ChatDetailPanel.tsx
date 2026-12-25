@@ -7,6 +7,8 @@ import type { Json } from "../../types";
 import { AssignmentPanel } from "./AssignmentPanel";
 import { SecurityScanPanel } from "./SecurityScanPanel";
 import { GoalPanel } from "./GoalPanel";
+import { LimitHandoverToggle } from "./LimitHandover";
+import type { ContinueTarget } from "../../components/ContinueChatDialog";
 import { PrWatchToggle } from "./PrWatchToggle";
 
 // 넓은 화면에서 상세 정보 칸을 채팅 옆에 늘 펼쳐 두는 최소 폭.
@@ -101,6 +103,8 @@ interface ChatDetailPanelProps {
   branchControl?: React.ReactNode;
   // 목표 평가를 맡길 수 있는 공급자 목록.
   providers: Json[];
+  // 한도에 걸렸을 때 이어받을 수 있는 다른 계정과 AI.
+  handoverTargets: ContinueTarget[];
 }
 
 // 채팅 옆(휴대폰은 아래에서 올라오는 창)에 상태·모델·뒤 작업·바뀐 파일·한도를 모아 보여준다.
@@ -126,6 +130,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
         {chat.permission_mode && <div><dt>권한</dt><dd>{chat.permission_mode}</dd></div>}
       </dl>{props.controls}</section>
       {props.branchControl && <section className="chat-detail-branch"><h3>브랜치</h3>{props.branchControl}</section>}
+      {props.onOrchestrationChanged && chat.origin !== "delegation" && <LimitHandoverToggle key={`handover:${chat.id}`} chat={chat} targets={props.handoverTargets} />}
       {props.onOrchestrationChanged && <OrchestrationToggle key={chat.id} chat={chat} onChanged={props.onOrchestrationChanged} onOpen={props.onOpenSubagents} />}
       {props.onOrchestrationChanged && <AssignmentPanel key={`assignment:${chat.id}`} chatId={Number(chat.id)} projectId={Number(project.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
       {props.onOrchestrationChanged && <SecurityScanPanel key={`security:${chat.id}`} chatId={Number(chat.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}

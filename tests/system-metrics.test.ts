@@ -165,6 +165,11 @@ describe("시스템 지표 수집 주기", () => {
       expect.objectContaining({ pid: 10, memory: 1000 * 1024 }),
       expect.objectContaining({ pid: 11, name: "grok", memory: 2000 * 1024 }),
     ]));
+
+    // 터미널을 끄면 1분을 기다리지 않고 프로세스 목록만 바로 다시 읽어 알린다(#235). 수집 중에 겹친 요청도 빠뜨리지 않는다.
+    await Promise.all([service.refreshProcesses(), service.refreshProcesses()]);
+    expect(calls).toMatchObject({ process: 4, pane: 4, network: 3, disk: 2 });
+    expect(broadcasts).toHaveLength(15);
     service.stop();
   });
 });

@@ -214,6 +214,15 @@ export class ChatPromptQueueService {
     return toItem(created);
   }
 
+  // 다른 채팅이 일을 이어받으면 아직 보내지 않은 요청도 옮긴다(#234). 이어받는 첫 요청보다 뒤에 나가게 시각을 미룬다.
+  moveQueued(fromChatId: number, toChatId: number): void {
+    this.database.prepare(`UPDATE messenger_prompts SET chat_id = ?
+      WHERE chat_id = ? AND entry_id IN (SELECT id FROM chat_prompt_queue WHERE chat_id = ? AND status = 'queued')`).run(toChatId, fromChatId, fromChatId);
+    const moved = this.database.prepare(`UPDATE chat_prompt_queue SET chat_id = ?, created_at = datetime('now', '+1 second'), updated_at = CURRENT_TIMESTAMP
+      WHERE chat_id = ? AND status = 'queued'`).run(toChatId, fromChatId);
+    if (moved.changes) { this.broadcast(fromChatId); this.broadcast(toChatId); }
+  }
+
   update(chatId: number, entryId: string, rawText: string): QueuedPromptItem {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {

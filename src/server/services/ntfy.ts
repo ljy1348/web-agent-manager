@@ -21,6 +21,7 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   if (eventType === "security_scan_stopped") return { title: "취약점 검사 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "pr_watch_limit") return { title: "PR 자동 전달 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "rate_limit_hit") return { title: "사용량 한도 도달", tags: ["hourglass"], priority: 4 };
+  if (eventType === "limit_handover") return { title: "다른 곳에서 이어가는 중", tags: ["arrow_right"], priority: 3 };
   if (eventType === "rate_limit_reset") return { title: "사용량 한도 초기화", tags: ["large_green_circle"], priority: 3 };
   if (eventType === "usage_session_reset") return { title: "사용량 세션 초기화", tags: ["large_green_circle"], priority: 3 };
   if (eventType === "codex_reset_credits_changed") return { title: "Codex 초기화권 변경", tags: ["gift"], priority: 4 };

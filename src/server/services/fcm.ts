@@ -32,6 +32,7 @@ export function fcmTitle(eventType: string): string {
   if (eventType === "task_completed") return "작업 완료";
   if (eventType === "approval_requested") return "권한 요청";
   if (eventType === "rate_limit_hit") return "사용량 한도 도달";
+  if (eventType === "limit_handover") return "다른 곳에서 이어가는 중";
   if (eventType === "rate_limit_reset") return "사용량 한도 초기화";
   if (eventType === "usage_session_reset") return "사용량 세션 초기화";
   if (eventType === "codex_reset_credits_changed") return "Codex 초기화권 변경";

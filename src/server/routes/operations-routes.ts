@@ -320,6 +320,8 @@ export function createOperationsRouter(
       process.kill(pid, force ? "SIGKILL" : "SIGTERM");
       writeAudit(database, request.authUser!.id, "process.kill", "process", String(pid), { force });
       response.status(202).json({ accepted: true });
+      // 신호를 받은 프로세스가 정리하고 꺼질 틈을 준 뒤 목록을 고친다.
+      setTimeout(() => void metrics.refreshProcesses(), 1_000).unref();
     } catch (error) {
       next(error instanceof Error && (error as NodeJS.ErrnoException).code === "ESRCH" ? new Error("이미 종료된 프로세스입니다.") : error);
     }

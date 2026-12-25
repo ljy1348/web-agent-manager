@@ -227,6 +227,7 @@ export function linkProcessesToChats(
 export class SystemMetricsService {
   private timer?: NodeJS.Timeout;
   private collecting = false;
+  private processesStale = false;
   private latest?: SystemSnapshot;
   private readonly recent: SystemSnapshot[] = [];
   private lastNetworkCollectionAt = 0;
@@ -259,6 +260,12 @@ export class SystemMetricsService {
     return { latest: this.latest ?? null, recent: this.recent };
   }
 
+  // 터미널이나 프로세스를 끈 직후 목록을 바로 다시 읽는다. 정기 수집만 기다리면 최대 1분간 남아 있어 실패한 것처럼 보인다(#235).
+  async refreshProcesses(): Promise<void> {
+    this.processesStale = true;
+    await this.collect();
+  }
+
   // CPU·메모리·네트워크를 갱신하고 만료된 프로세스·디스크 스냅샷만 다시 수집한다.
   private async collect(): Promise<void> {
     if (this.collecting) return;
@@ -266,7 +273,8 @@ export class SystemMetricsService {
     try {
       const collectedAt = this.now();
       const refreshNetworks = !this.latest || collectedAt - this.lastNetworkCollectionAt >= NETWORK_METRICS_INTERVAL_MS;
-      const refreshProcesses = !this.latest || collectedAt - this.lastProcessCollectionAt >= PROCESS_METRICS_INTERVAL_MS;
+      const refreshProcesses = this.processesStale || !this.latest || collectedAt - this.lastProcessCollectionAt >= PROCESS_METRICS_INTERVAL_MS;
+      this.processesStale = false;
       const refreshDisks = !this.latest || collectedAt - this.lastDiskCollectionAt >= DISK_METRICS_INTERVAL_MS;
       const [load, memory, networkResult, processResult, diskResult] = await Promise.all([
         this.runtime.currentLoad(),
@@ -342,5 +350,7 @@ export class SystemMetricsService {
     } finally {
       this.collecting = false;
     }
+    // 수집하는 사이에 들어온 요청은 이어서 처리한다.
+    if (this.processesStale) await this.collect();
   }
 }

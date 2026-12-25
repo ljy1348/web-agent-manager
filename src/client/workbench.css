@@ -876,3 +876,15 @@
 .memory-form textarea { width: 100%; box-sizing: border-box; margin-bottom: 8px; padding: 8px 10px; resize: vertical; }
 .memory-panel .memory-note { margin: 12px 0 0; color: var(--muted); font-size: 13px; }
 @media (max-width: 760px) { .memory-actions :is(button, select) { min-height: 44px; } .memory-form textarea, .memory-actions select { font-size: 16px; } }
+
+/* 한도에 걸리면 이어갈 곳과 넘어간 채팅 안내(#234). */
+.limit-handover-target { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; margin: 4px 0 6px; font-size: 13px; }
+.limit-handover-target select { min-width: 0; flex: 1; max-width: 200px; min-height: 34px; }
+.limit-handover-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 24px 6px; padding: 8px 12px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface-muted); font-size: 13px; line-height: 1.4; }
+.limit-handover-notice span { min-width: 0; overflow-wrap: anywhere; }
+.limit-handover-notice button { flex: none; min-height: 34px; padding: 4px 14px; font-size: 13px; }
+@media (max-width: 760px) {
+  .limit-handover-target select { min-height: 44px; font-size: 16px; }
+  .limit-handover-notice { margin: 0 10px 6px; }
+  .limit-handover-notice button { min-height: 40px; }
+}
