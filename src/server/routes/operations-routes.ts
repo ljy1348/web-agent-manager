@@ -279,7 +279,8 @@ export function createOperationsRouter(
   router.get("/usage/:provider/snapshot", (request, response, next) => {
     try {
       const provider = getProvider(request.params.provider);
-      response.json({ snapshot: usage.snapshot(provider) });
+      const accountId = Number(request.query.accountId);
+      response.json({ snapshot: usage.snapshot(provider, Number.isInteger(accountId) && accountId > 0 ? accountId : undefined) });
     } catch (error) {
       next(error);
     }

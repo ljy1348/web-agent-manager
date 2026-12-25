@@ -1921,11 +1921,11 @@ test("대시보드에서 사용량 카드마다 조회 원본을 볼 수 있다"
       "/api/slack": { enabled: false },
       "/api/approvals": { approvals: [] },
       "/api/chats": { chats: [] },
-      "/api/usage": { usage: [{ provider: "claude", monitor_status: "ready", data_status: "fresh", used_percent: 29, remaining_percent: 71, reset_at: "Jul 18", keepalive_sent_at: "2026-08-11T03:40:00.000Z", keepalive_reason: "claude_session_missing", details_json: JSON.stringify({ windows: [{ id: "weekly_all", label: "Current week (all models)", usedPercent: 29, remainingPercent: 71, resetAt: "Jul 18" }] }) }] },
+      "/api/usage": { usage: [{ provider: "claude", account_id: 5, account_label: "회사", monitor_status: "ready", data_status: "fresh", used_percent: 3, remaining_percent: 97, reset_at: "Jul 18", details_json: null }, { provider: "claude", account_id: 2, monitor_status: "ready", data_status: "fresh", used_percent: 29, remaining_percent: 71, reset_at: "Jul 18", keepalive_sent_at: "2026-08-11T03:40:00.000Z", keepalive_reason: "claude_session_missing", details_json: JSON.stringify({ windows: [{ id: "weekly_all", label: "Current week (all models)", usedPercent: 29, remainingPercent: 71, resetAt: "Jul 18" }] }) }] },
       "/api/usage/claude/snapshot": { snapshot: { text: "Current week (all models): 29% used\n(세션 창 없음 — 실제 CLI 화면)", capturedAt: "2026-07-12T03:00:29.697Z" } },
     };
     if (pathname in responses) {
-      if (pathname === "/api/usage/claude/snapshot") snapshotRequests.push(pathname);
+      if (pathname === "/api/usage/claude/snapshot") snapshotRequests.push(new URL(route.request().url()).search);
       await route.fulfill({ json: responses[pathname] });
       return;
     }
@@ -1937,10 +1937,11 @@ test("대시보드에서 사용량 카드마다 조회 원본을 볼 수 있다"
   await expect(page.getByText("세션 유지 단답", { exact: false })).toContainText("Claude 세션 창 없음");
   await expect(page.getByText("세션 유지 단답", { exact: false })).toContainText("마지막 전송");
   await expect(page.getByText("사용량 조회 원본")).toHaveCount(0);
-  await page.getByRole("button", { name: /사용량 메뉴/ }).click();
+  await page.getByRole("button", { name: /사용량 메뉴/ }).nth(1).click();
   await page.getByRole("button", { name: "조회 원본" }).click();
-  expect(snapshotRequests).toHaveLength(1);
-  await expect(page.getByText("사용량 조회 원본")).toBeVisible();
+  // 계정이 여러 개여도 누른 계정의 카드에만 그 계정의 원본이 열린다(#221).
+  expect(snapshotRequests).toEqual(["?accountId=2"]);
+  await expect(page.getByText("사용량 조회 원본")).toHaveCount(1);
   await expect(page.locator(".usage-snapshot-text")).toContainText("세션 창 없음");
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-usage-snapshot.png" });

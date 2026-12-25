@@ -170,6 +170,8 @@ function KeychainNotice({ record, canAllow, onAllow }: { record: Json; canAllow:
   </div>;
 }
 
+const usageKey = (item: Json): string => `${item.provider}:${item.account_id}`;
+
 // 기다리는 요청·진행 중 작업·사용 한도·서버 상태를 한 화면에 모은다.
 export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
@@ -247,16 +249,17 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
   // 사용량 파싱이 이상하거나 실패했을 때 숫자만으로는 원인을 알기 어려워, 파서에 실제로 넘어간
   // 원본 터미널 화면을 그대로 웹에서 볼 수 있게 한다(실사용 요청으로 추가).
   const [snapshots, setSnapshots] = useState<Record<string, { text: string; capturedAt: string } | null>>({});
-  async function loadSnapshot(provider: string): Promise<void> {
+  // 같은 공급자라도 계정마다 따로 조회하고 그 계정의 카드에만 연다(#221).
+  async function loadSnapshot(item: Json): Promise<void> {
     try {
-      const data = await api(`/usage/${provider}/snapshot`);
-      setSnapshots((current) => ({ ...current, [provider]: data.snapshot }));
+      const data = await api(`/usage/${item.provider}/snapshot?accountId=${item.account_id}`);
+      setSnapshots((current) => ({ ...current, [usageKey(item)]: data.snapshot }));
     } catch (error: any) {
       window.alert(error?.message || "터미널 스냅샷 조회에 실패했습니다.");
     }
   }
-  function closeSnapshot(provider: string): void {
-    setSnapshots((current) => { const next = { ...current }; delete next[provider]; return next; });
+  function closeSnapshot(item: Json): void {
+    setSnapshots((current) => { const next = { ...current }; delete next[usageKey(item)]; return next; });
   }
   const latest = system?.latest;
   const refreshRef = useRef(refresh);
@@ -351,23 +354,23 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
       <WorkNow approvals={approvals} activeChats={activeChats} otherComputerChats={otherComputerChats} projects={projects} providerLabel={providerLabel} decide={decide} openChat={openChat} openComputerChat={openComputerChat} />
       <section className="dash-section dash-usage">
       <h3>사용 한도</h3>
-      {usage.map((item: Json) => <UsageRow key={`${item.provider}:${item.account_id}`} item={item} windowLabel={usageWindowLabel} name={providerLabel(item.provider)} account={usageAccountLabel(usage, item)}
+      {usage.map((item: Json) => <UsageRow key={usageKey(item)} item={item} windowLabel={usageWindowLabel} name={providerLabel(item.provider)} account={usageAccountLabel(usage, item)}
         checkedText={item.monitor_status === "refreshing" ? "새로고침 중…" : item.data_status === "stale" ? `마지막 직접 확인 ${formatTimestamp(item.last_success_at)}` : `마지막 조회 ${formatTimestamp(item.last_checked_at)}`}
         menu={<ActionMenu className="usage-card-more" label={`${providerLabel(item.provider)}${usageAccountLabel(usage, item) ? ` ${usageAccountLabel(usage, item)}` : ""} 사용량 메뉴`} trigger={<Ellipsis size={18} aria-hidden="true" />}>
           <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>지금 다시 조회</button>
           <button type="button" disabled={restartingUsageMonitor === item.provider} title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)." onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}</button>
-          <button type="button" onClick={() => void loadSnapshot(item.provider)}>조회 원본</button>
+          <button type="button" onClick={() => void loadSnapshot(item)}>조회 원본</button>
           {user?.role === "admin" && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>키체인 읽기 끄기</button>}
         </ActionMenu>}>
-        {(item.provider === "codex" || item.provider === "claude") && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === `${item.provider}:${item.account_id}`} onRedeem={() => void redeemResetCredit(item)} />}
+        {(item.provider === "codex" || item.provider === "claude") && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
         <KeychainNotice record={item} canAllow={user?.role === "admin"} onAllow={() => void setClaudeKeychain(true)} />
         {item.keepalive_sent_at && <p className="usage-note">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
-        {item.provider in snapshots && (snapshots[item.provider]
+        {usageKey(item) in snapshots && (snapshots[usageKey(item)]
           ? <div className="usage-snapshot">
-              <div className="git-box-head"><h4>사용량 조회 원본</h4><span>{formatTimestamp(snapshots[item.provider]!.capturedAt)}</span><button onClick={() => closeSnapshot(item.provider)}>닫기</button></div>
-              <pre className="usage-snapshot-text">{snapshots[item.provider]!.text}</pre>
+              <div className="git-box-head"><h4>사용량 조회 원본</h4><span>{formatTimestamp(snapshots[usageKey(item)]!.capturedAt)}</span><button onClick={() => closeSnapshot(item)}>닫기</button></div>
+              <pre className="usage-snapshot-text">{snapshots[usageKey(item)]!.text}</pre>
             </div>
-          : <p className="muted">아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음). <button onClick={() => closeSnapshot(item.provider)}>닫기</button></p>)}
+          : <p className="muted">아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음). <button onClick={() => closeSnapshot(item)}>닫기</button></p>)}
       </UsageRow>)}
       {connectedComputers?.length > 0 && <ConnectedUsageCards computers={connectedComputers} mainUsage={usage} providerLabel={providerLabel} windowLabel={usageWindowLabel} formatTime={formatTimestamp} refreshKey={refreshKey} />}
       </section>
