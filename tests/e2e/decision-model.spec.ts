@@ -20,7 +20,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
       if (pathname.endsWith("/decision-model/trial")) { gaming.trial = { running: false, done: 32, total: 32, correct: 29, medianMs: 180, misses: ["환불 되는지 보여줘 → 고객센터 링크 (정답: 배송·반품 안내 탭)", "섞어서 틀어 → 반복 재생 버튼 (정답: 무작위 재생 버튼)", "이 곡 내 목록에 넣어 → 좋아요 버튼 (정답: 재생목록에 추가 버튼)"], error: null }; return route.fulfill({ json: gaming }); }
       const responses: Record<string, unknown> = {
         "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" }, "/api/approvals": { approvals: [] }, "/api/projects": { projects: [] }, "/api/chats": { chats: [] }, "/api/usage": { usage: [] },
-        "/api/providers": { providers: [] }, "/api/federation/nodes": { nodes: [{ id: "pc", name: "게임용 데스크탑", baseUrl: "http://192.0.2.10:14003", status: "online" }] },
+        "/api/providers": { providers: [] }, "/api/federation/nodes": { nodes: [{ id: "pc", name: "게임용 데스크탑", baseUrl: "http://192.0.2.10:3000", status: "online" }] },
       };
       return route.fulfill({ json: responses[pathname] ?? {} });
     });
