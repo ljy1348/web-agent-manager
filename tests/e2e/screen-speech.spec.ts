@@ -72,7 +72,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await card.getByRole("button", { name: "시험 창 열기" }).click();
     await expect(card.getByText("Codex 채팅에서 화면 조작을 시작하고 아래 글을 보내세요.")).toBeVisible();
     expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await card.screenshot({ path: `artifacts/398-screen-speech-settings-${name}.png` });
+    await card.screenshot({ path: `artifacts/216-screen-speech-settings-${name}.png` });
     await card.getByRole("button", { name: /Claude 48.3초 결과 지우기/ }).click();
     await expect(card.locator(".screen-benchmark-results li")).toHaveCount(1);
 
@@ -93,7 +93,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     // 말하는 도중에 실행한 명령이 바로 보이고, 바로 못 하는 말은 채팅의 AI에게 간다.
     replies.push({ text: "저장 누" }, { text: "아래로", did: ["'저장'을(를) 눌렀습니다"] }, { did: ["아래로 내렸습니다"] });
     await expect(bar.getByText("아래로 내렸습니다")).toBeVisible();
-    await page.screenshot({ path: `artifacts/398-screen-speech-chat-${name}.png` });
+    await page.screenshot({ path: `artifacts/216-screen-speech-chat-${name}.png` });
     expect(await bar.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     replies.push({ asks: ["표에서 가장 큰 값을 찾아 줘"] });
     await expect.poll(() => sent).toEqual(["표에서 가장 큰 값을 찾아 줘"]);
@@ -116,7 +116,7 @@ test("속도 비교 시험 창", async ({ page }) => {
   await page.getByLabel("배송 방법").selectOption("퀵"); await page.getByRole("button", { name: "다음" }).click();
   await page.getByLabel("약관 동의").check(); await page.getByRole("button", { name: "다음" }).click();
   await page.getByRole("button", { name: "확인" }).click();
-  await page.screenshot({ path: "artifacts/398-screen-benchmark-window.png" });
+  await page.screenshot({ path: "artifacts/216-screen-benchmark-window.png" });
   const cheapest = await page.locator(".item", { hasText: "8,700원" }).getByRole("button").textContent();
   await page.getByRole("button", { name: cheapest! }).click();
   await expect(page.getByRole("status")).toContainText("끝났습니다");
