@@ -74,6 +74,13 @@ describe("압축 뒤 Claude 기록에 빠진 말과 답(#217)", () => {
     expect(setup([...start, reply(5, "other", tool("t2")), ...lost.slice(3)]).seen().filter((line) => line.includes("결과 t2"))).toHaveLength(0);
   });
 
+  it("되살린 명령 결과의 줄이 뒤늦게 써지면 변경 내용만 더한다(#218)", () => {
+    const late = { ...user(7, [result("t2")]), toolUseResult: { bashEditDiff: { files: [{ filePath: "/work/a.ts", hunks: [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines: ["-a", "+b"] }] }], changedFiles: ["/work/a.ts"], moreFiles: 0 } } };
+    const shown = setup([...start, ...lost, late]).seen();
+    expect(shown.filter((line) => line.includes("결과 t2"))).toHaveLength(1);
+    expect(shown.at(-1)).toMatch(/^tool\/file_change: diff --git a\/a\.ts b\/a\.ts/);
+  });
+
   it("보조 요청과 압축 직후 요청은 대화로 보지 않는다", () => {
     const { seen } = setup([...start, blob("h9", "assistant", [{ type: "text", text: "제목 만들기" }]), request(9, "side", ["h9"], "generate_title")]);
     expect(seen().join("\n")).not.toMatch(/제목 만들기|옛 요약/);

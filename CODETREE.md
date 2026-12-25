@@ -134,7 +134,9 @@
 | `src/server/services/verification-tasks.ts` | `readVerification`, `stopVerifications`, `placeOptions` | 사본으로 일하는 확인 채팅의 답 읽기·닫기, 고를 수 있는 컴퓨터와 도커 상태. 과제 모드와 취약점 검사가 함께 쓴다(#213, #214) |
 | `src/server/services/security-scan.ts`, `src/server/routes/security-scan-routes.ts`, `tests/security-scan.test.ts` | `SecurityScanService`, `SCAN_DEPTHS` | 내 프로젝트의 취약점을 정리·찾기·확인·고치기·다시 확인으로 진행(#213) |
 | `src/server/services/security-scan-prompts.ts` | `mapPrompt`, `findPrompt`, `confirmPrompt`, `fixPrompt`, `retestPrompt`, `parseFindings`, `parseJudgements` | 검사 단계마다 보내는 글과 답의 json 읽기(#213) |
+| `src/server/providers/claude.ts` | `claudeFileDiff`, `claudeCommandDiff` | 편집 도구와 명령(`bashEditDiff`)이 바꾼 파일을 `fileChangeDiff`로 만들어 채팅의 diff로 보이기(#138, #218) |
 | `src/server/providers/claude-lost-records.ts`, `tests/claude-lost-records.test.ts` | `recoverLostRecords`, `lostReplyId` | 압축 뒤 Claude CLI가 쓰지 않은 말과 답을 요청 기록에서 되살리기. 마지막 답은 `HistoryCache.noteLastReply`가 종료 훅에서 받아 채운다(#217) |
+| `src/shared/decision-models.ts`, `src/server/services/decision-model.ts`, `decision-readout.ts`, `decision-trials.ts`, `src/server/routes/decision-model-routes.ts`, `src/client/features/settings/DecisionModelCard.tsx` | `fitDecisionModel`, `recommendDecisionModel`, `DecisionModelService`, `readDecision`, `DecisionModelCard` | 화면에서 누를 곳을 고르는 모델을 컴퓨터 사양에 맞게 추천·선택·실행하고 한국어 명령으로 시험. 없으면 `decide`가 null을 돌려 에이전트가 직접 고름(#216) |
 | `src/server/services/docker.ts`, `tests/docker.test.ts` | `dockerState`, `localDockerState`, `cleanDockerLeftovers`, `DOCKER_CHECK_RULES` | 도커를 쓸 수 있는지 확인하고, 끝난 확인 채팅이 띄운 것만 치우기(#214) |
 | `src/client/features/chat/SecurityScanPanel.tsx`, `src/client/features/chat/SecurityScanDialog.tsx`, `tests/e2e/security-scan.spec.ts` | `SecurityScanPanel`, `SecurityScanDialog`, `findingState` | 채팅 상세 정보의 `취약점 검사` 칸과 시작 창(#213) |
 | `src/client/features/chat/GoalPanel.tsx`, `tests/e2e/goal-loop.spec.ts` | `GoalPanel`, `goalStatus` | 채팅 상세 정보의 `목표까지 반복` 칸 |

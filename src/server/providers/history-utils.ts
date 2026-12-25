@@ -84,9 +84,9 @@ export function fileChangeDiff(file: string, cwd: string, change: { body?: strin
   if (change.movedTo) header.push(`rename from ${from}`, `rename to ${to}`);
   const whole = change.added ?? change.deleted;
   if (whole === undefined) return [...header, change.body ?? ""].join("\n").trimEnd();
-  const lines = whole.replace(/\n$/, "").split("\n");
+  const lines = whole ? whole.replace(/\n$/, "").split("\n") : [];
   const added = change.added !== undefined;
   const shown = lines.slice(0, MAX_DIFF_LINES).map((line) => `${added ? "+" : "-"}${line}`);
   if (lines.length > MAX_DIFF_LINES) shown.push(` … ${lines.length - MAX_DIFF_LINES}줄 생략`);
-  return [...header, added ? "new file mode 100644" : "deleted file mode 100644", added ? `@@ -0,0 +1,${lines.length} @@` : `@@ -1,${lines.length} +0,0 @@`, ...shown].join("\n");
+  return [...header, added ? "new file mode 100644" : "deleted file mode 100644", ...(lines.length ? [added ? `@@ -0,0 +1,${lines.length} @@` : `@@ -1,${lines.length} +0,0 @@`] : []), ...shown].join("\n");
 }

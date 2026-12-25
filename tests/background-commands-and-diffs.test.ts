@@ -70,6 +70,23 @@ describe("파일 변경 diff (#138)", () => {
     expect(summarizeToolSteps(["[도구: Edit]\n{\n  \"file_path\": \"/work/app/src/a b.ts\"\n}", changed])).toBe("파일 1개 수정");
   });
 
+  it("Claude가 명령으로 고친 파일도 명령 결과 뒤에 diff로 보여준다 (#218)", () => {
+    const hunk = (lines: string[]) => [{ oldStart: 1, oldLines: 1, newStart: 1, newLines: 1, lines }];
+    const result = (uuid: string, bashEditDiff?: unknown) => claude(uuid, { type: "user", toolUseResult: { stdout: "끝", stderr: "", bashEditDiff }, message: { content: [{ type: "tool_result", content: "끝" }] } });
+    const session = new ClaudeAdapter("", {}).parseHistoryFile(writeRecords(".claude/projects/app/s1.jsonl", [
+      claude("u1", { type: "user", message: { content: "고쳐 줘" } }),
+      result("r1", { files: [
+        { filePath: "/work/app/a.ts", hunks: hunk([" x", "-y", "+z", "+w"]) }, { filePath: "/work/app/new.ts", hunks: hunk(["+1", "+2"]), created: true },
+        { filePath: "/work/app/old.ts", hunks: hunk(["-1"]), deleted: true }, { filePath: "/work/app/empty.ts", hunks: [], created: true },
+      ], moreFiles: 1, changedFiles: ["/work/app/a.ts", "/work/app/new.ts", "/work/app/old.ts", "/work/app/empty.ts", "/tmp/more.ts"] }),
+      result("r2"), result("r3", { files: [], moreFiles: 0, changedFiles: [] }),
+    ]))!;
+    expect(session.messages.map((message) => `${message.id} ${message.kind}`)).toEqual(["u1 text", "r1 tool_result", "r1:diff file_change", "r2 tool_result", "r3 tool_result"]);
+    expect(session.messages[1].content).toContain("끝");
+    expect(parseDiffFiles(session.messages[2].content).map((file) => [file.path, file.status, file.additions, file.deletions])).toEqual([["a.ts", "modified", 2, 1], ["new.ts", "added", 2, 0], ["old.ts", "deleted", 0, 1], ["empty.ts", "added", 0, 0], ["/tmp/more.ts", "modified", 0, 0]]);
+    expect(toolStepTitle(session.messages[2].content)).toBe("변경 내용 · 파일 5개 +4 −2");
+  });
+
   it("Codex의 추가·수정·삭제·이름 변경을 한 항목으로 보여주고 실패한 변경은 뺀다", () => {
     const change = (id: string, status: string, changes: Record<string, unknown>) => ({ type: "event_msg", timestamp: at, payload: { type: "item_completed", turn_id: "turn1", item: { type: "FileChange", id, status, changes } } });
     const session = new CodexAdapter().parseHistoryFile(writeRecords("sessions/2026/12/23/rollout-2026-12-23T01-00-00-11111111-1111-4111-8111-111111111111.jsonl", [

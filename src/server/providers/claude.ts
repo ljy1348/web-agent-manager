@@ -212,14 +212,28 @@ function claudeCommandLabel(messages: HistoryMessage[], record: Record<string, u
   return field("description") || field("command");
 }
 
+interface ClaudeDiffHunk { oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }
+const hunkBody = (hunks: ClaudeDiffHunk[]): string => hunks.map((hunk) => [`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`, ...hunk.lines].join("\n")).join("\n");
+
+// 명령이 바꾼 파일은 명령 결과의 bashEditDiff에 따로 있다(#218). CLI가 내용을 담지 않은 나머지 파일은 이름만 보여 준다.
+function claudeCommandDiff(record: Record<string, unknown>): string | null {
+  const diff = (record.toolUseResult as { bashEditDiff?: { files?: unknown; changedFiles?: unknown } } | null | undefined)?.bashEditDiff;
+  if (!diff || !Array.isArray(diff.files)) return null;
+  const cwd = String(record.cwd ?? "");
+  const files = (diff.files as Array<{ filePath?: unknown; hunks?: ClaudeDiffHunk[]; created?: boolean; deleted?: boolean }>).filter((file) => typeof file.filePath === "string");
+  const whole = (file: { hunks?: ClaudeDiffHunk[] }): string => (file.hunks ?? []).flatMap((hunk) => hunk.lines.map((line) => line.slice(1))).join("\n");
+  const shown = files.map((file) => fileChangeDiff(String(file.filePath), cwd, file.created ? { added: whole(file) } : file.deleted ? { deleted: whole(file) } : { body: hunkBody(file.hunks ?? []) }));
+  const rest = (Array.isArray(diff.changedFiles) ? diff.changedFiles : []).filter((name): name is string => typeof name === "string" && !files.some((file) => file.filePath === name));
+  return [...shown, ...rest.map((name) => fileChangeDiff(name, cwd, { body: "" }))].join("\n") || null;
+}
+
 // 파일 수정 결과에 함께 기록된 변경을 diff로 바꾼다. 변경이 없는 결과면 null이다(#138).
 function claudeFileDiff(record: Record<string, unknown>): string | null {
   const result = record.toolUseResult && typeof record.toolUseResult === "object" ? record.toolUseResult as Record<string, unknown> : null;
   if (typeof result?.filePath !== "string" || !Array.isArray(result.structuredPatch)) return null;
   const cwd = String(record.cwd ?? "");
   if (result.structuredPatch.length) {
-    const hunks = result.structuredPatch as Array<{ oldStart: number; oldLines: number; newStart: number; newLines: number; lines: string[] }>;
-    return fileChangeDiff(result.filePath, cwd, { body: hunks.map((hunk) => [`@@ -${hunk.oldStart},${hunk.oldLines} +${hunk.newStart},${hunk.newLines} @@`, ...hunk.lines].join("\n")).join("\n") });
+    return fileChangeDiff(result.filePath, cwd, { body: hunkBody(result.structuredPatch as ClaudeDiffHunk[]) });
   }
   return result.type === "create" && typeof result.content === "string" ? fileChangeDiff(result.filePath, cwd, { added: result.content }) : null;
 }
@@ -277,8 +291,12 @@ function applyClaudeHistoryRecord(state: ClaudeHistoryState, record: Record<stri
     upsertTokenEvent(state.tokenEvents, { ...usage, key: `claude:${responseId}`, occurredAt: record.timestamp, model: modelId ? formatClaudeModelId(modelId) : null });
   }
   if (typeof record.aiTitle === "string" && record.aiTitle.trim()) state.aiTitle = record.aiTitle.trim();
-  const message = skip ? null : parseClaudeMessage(record, line);
+  const parsed = parseClaudeMessage(record, line);
+  const message = skip ? null : parsed;
   if (message) state.messages.push({ ...message, tokenUsage: undefined });
+  // 되살린 결과에는 변경 내용이 없으므로, 건너뛰는 줄이라도 diff는 남긴다.
+  const diff = parsed?.kind === "tool_result" ? claudeCommandDiff(record) ?? (skip ? claudeFileDiff(record) : null) : null;
+  if (parsed && diff) state.messages.push({ id: `${parsed.id}:diff`, role: "tool", kind: "file_change", content: diff, createdAt: parsed.createdAt });
   // 화면에는 턴 전체 사용량을 최신 답변에 표시한다. 같은 API 응답의 분할 레코드는 다시 더하지 않는다.
   if (usage && record.type === "assistant") attachTurnTokenUsage(state.messages, usageAlreadyCounted ? null : usage);
 }
