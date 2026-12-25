@@ -460,6 +460,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   readonly id = "antigravity" as const;
   readonly displayLabel = "Antigravity";
   readonly rewindTuiTrigger = "double_escape" as const;
+  readonly supportsSessionRename = true;
   readonly collectUsage = collectAntigravityUsage;
   readonly collectModelOptions = collectAntigravityModelOptions;
   readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;

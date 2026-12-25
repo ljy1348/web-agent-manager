@@ -5,7 +5,7 @@ import * as pty from "node-pty";
 import type { IPty } from "node-pty";
 import { configuredExecutable } from "../core/windows-command";
 import type { AppDatabase } from "../core/database";
-import type { ApprovalHint, ProviderAdapter, ProviderLaunch, TmuxIO } from "../providers/provider";
+import type { ApprovalHint, ProviderAdapter, ProviderLaunch, QuestionStep, TmuxIO } from "../providers/provider";
 import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { AuthUser, ChatRecord, CliQueueState, Provider } from "../../shared/types";
 import type { CliPromptAutomation } from "./cli-prompt-automation";
@@ -19,7 +19,7 @@ import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
-import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
+import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -55,6 +55,7 @@ interface ManagedTerminal {
   lastStateScanAt?: number;
   readySince?: number;
   copyMode?: boolean;
+  promptSuggestion?: string | null;
 }
 
 const TERMINAL_SCROLL_MAX_LINES = 200;
@@ -134,7 +135,8 @@ export interface TerminalDiagnosticSnapshot {
 function approvalFingerprint(hint: ApprovalHint): string {
   // 제목이 같은 계획도 내용이 바뀌면 새 요청으로 본다(#116).
   if (hint.requestType === "plan_sidebar_review") return `${hint.requestType}:${hint.plan ?? hint.summary}`;
-  return hint.requestType + ":" + (hint.executionPermission ? hint.summary : hint.summary.slice(-500));
+  // 질문 카드도 선택지가 길면 뒤쪽 500자에 질문이 남지 않아 전체를 비교한다(#227).
+  return hint.requestType + ":" + (hint.executionPermission || hint.options ? hint.summary : hint.summary.slice(-500));
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
@@ -1287,6 +1289,15 @@ export class SessionManager {
     return terminal?.screen?.visibleText() ?? "";
   }
 
+  // CLI가 빈 입력창에 미리 제안한 다음 말. 채팅 입력창에 옅게 보여준다(#228).
+  promptSuggestion(chatId: number): string | null {
+    const terminal = this.terminals.get(chatId);
+    if (!terminal?.screen || terminal.copyMode) return null;
+    const chat = this.database.prepare("SELECT provider FROM chats WHERE id = ?").get(chatId) as { provider: Provider } | undefined;
+    const adapter = chat && this.adapters.get(chat.provider);
+    return adapter?.readPromptSuggestion?.(this.captureSnapshot(chatId), terminal.screen.promptSuggestion())?.slice(0, 1_000) ?? null;
+  }
+
   // 새 웹 클라이언트에 현재 화면·커서 초기 프레임을 즉시 보내고 서버가 소유한 tmux 클라이언트도 다시 그린다.
   private refreshTerminal(chatId: number): void {
     const terminal = this.terminals.get(chatId);
@@ -1318,7 +1329,7 @@ export class SessionManager {
     // 중 raw ESC로는 sleep이 끝까지 실행됐지만, tmux의 이름 있는 키 전송으로는 실제로 중단됨을 확인).
     // 기록 보기 중이면 Escape가 copy-mode 종료로만 소비되므로 먼저 실시간 화면으로 되돌린다.
     this.leaveCopyMode(terminal);
-    sendTmuxEscape(terminal.tmuxName);
+    sendTmuxKey(terminal.tmuxName, this.getAdapter(chat.provider).interruptKey?.(this.captureSnapshot(chatId)) ?? "Escape");
     writeAudit(this.database, user.id, "chat.interrupt", "chat", chatId);
     // Claude는 취소된 질문을 자기 입력창에 그대로 복구해두는데(웹 입력창 복구는 별개로 처리한다),
     // 그 복구된 글자가 실제 터미널 프롬프트에 남아있으면 어댑터 준비 판정이 "입력 중"으로 보아 다음
@@ -1392,6 +1403,7 @@ export class SessionManager {
     if (!key || !this.readCliQueue(chatId).items.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
     if (key === "escape") sendTmuxEscape(terminal.tmuxName);
     else if (key === "agy_send_now") sendTmuxAgySendNow(terminal.tmuxName);
+    else if (key === "grok_send_now") sendTmuxEnter(terminal.tmuxName);
     else sendTmuxClaudeSendNow(terminal.tmuxName);
     writeAudit(this.database, user.id, "chat.cli_queue_send_now", "chat", chatId);
     for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
@@ -1597,6 +1609,11 @@ export class SessionManager {
     const snapshot = this.captureSnapshot(chat.id);
     this.detectTerminalApproval(chat, terminal, snapshot);
     this.syncTerminalBusy(chat, snapshot);
+    const suggestion = this.promptSuggestion(chat.id);
+    if (suggestion !== (terminal.promptSuggestion ?? null)) {
+      terminal.promptSuggestion = suggestion;
+      this.realtime.broadcast("chat_prompt_suggestion", { chatId: chat.id, suggestion });
+    }
     if (this.getAdapter(chat.provider).detectPermissionMode) this.detectPermissionModeChange(chat.id, snapshot);
   }
 
@@ -1754,7 +1771,7 @@ export class SessionManager {
       return;
     }
     let extraPayload: Record<string, unknown> | undefined;
-    if (!hint.executionPermission && hint.options?.length) {
+    if (!hint.executionPermission && hint.options) {
       extraPayload = { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options, ...(hint.multiSelect ? { multiSelect: true } : {}) };
     } else if (hint.requestType === "plan_sidebar_review") {
       const { plan, title } = this.planReviewOf(chat, hint);
@@ -1848,8 +1865,14 @@ export class SessionManager {
     // - 수정 요청(decline + feedback): 네이티브 `→ to comment` 경로로 포커스해 피드백을 전송(사이드바 유지·자동 갱신)
     // - 취소(cancel)·닫기(dismiss): Esc(코멘트 포커스 상태면 Esc 2회)로 사이드바 닫기
     if (terminal && requestType === "plan_sidebar_review") {
-      const liveHint = adapter?.detectApproval(this.captureSnapshot(chatId));
+      const planScreen = this.captureSnapshot(chatId);
+      const liveHint = adapter?.detectApproval(planScreen);
       if (!liveHint || liveHint.requestType !== "plan_sidebar_review") return;
+      if (adapter?.answerPlan) {
+        const steps = adapter.answerPlan(planScreen, decision === "acceptForSession" ? "accept" : decision, decision === "decline" ? (answer ?? "").trim() : "");
+        if (steps) this.runQuestionSteps(chatId, terminal, steps);
+        return;
+      }
       const focused = Boolean(liveHint.planSidebarFocused);
       this.leaveCopyMode(terminal);
       if (decision === "accept" || decision === "acceptForSession") {
@@ -1888,12 +1911,21 @@ export class SessionManager {
     if (terminal && answer && requestType === "tool_permission_prompt" && (decision === "accept" || decision === "acceptForSession")) {
       try {
         const parsed = JSON.parse(answer) as { selectedIndex?: string; selectedIndexes?: unknown; customText?: string };
-        const selectedIndex = typeof parsed.selectedIndex === "string" && /^\d+$/.test(parsed.selectedIndex.trim())
+        const selectedIndex = typeof parsed.selectedIndex === "string" && /^(?:\d+|[a-z])$/.test(parsed.selectedIndex.trim())
           ? parsed.selectedIndex.trim()
           : null;
         const customText = typeof parsed.customText === "string" ? parsed.customText.trim() : "";
         const selectedIndexes = Array.isArray(parsed.selectedIndexes)
-          ? parsed.selectedIndexes.filter((index): index is string => typeof index === "string" && /^\d+$/.test(index)) : [];
+          ? parsed.selectedIndexes.filter((index): index is string => typeof index === "string" && /^(?:\d+|[a-z])$/.test(index)) : [];
+        if (adapter?.answerQuestion) {
+          const screen = this.captureSnapshot(chatId);
+          const live = adapter.detectApproval(screen);
+          // 이미 답했거나 다른 질문으로 넘어갔으면 아무 키도 보내지 않는다.
+          if (live?.requestType !== requestType || !live.options || (terminal.approvalFingerprint && approvalFingerprint(live) !== terminal.approvalFingerprint)) return;
+          const steps = adapter.answerQuestion(screen, selectedIndexes.length ? selectedIndexes : selectedIndex ? [selectedIndex] : [], customText);
+          if (steps) this.runQuestionSteps(chatId, terminal, steps);
+          return;
+        }
         if (selectedIndexes.length || (Array.isArray(parsed.selectedIndexes) && customText)) {
           this.answerMultiSelect(chatId, terminal, requestType, selectedIndexes, customText);
           return;
@@ -1939,6 +1971,20 @@ export class SessionManager {
     const input = needsScreen ? resolveFromScreen() : adapter?.approvalInput(decision, requestType);
     if (!terminal || !input) return;
     this.sendApprovalInput(terminal, input);
+  }
+
+  // 공급자가 정한 키를 차례로 보낸다. 화면이 따라올 시간을 두고, 세션이 바뀌면 남은 키는 버린다(#227).
+  private runQuestionSteps(chatId: number, terminal: ManagedTerminal, steps: QuestionStep[]): void {
+    this.leaveCopyMode(terminal);
+    steps.forEach((step, index) => {
+      setTimeout(() => {
+        try {
+          if (this.terminals.get(chatId) !== terminal) return;
+          if ("press" in step) sendTmuxKey(terminal.tmuxName, step.press);
+          else pastePromptToTmux(terminal.tmuxName, step.paste);
+        } catch { /* 세션이 이미 끝났으면 보낼 곳이 없다 */ }
+      }, index * 220).unref();
+    });
   }
 
   // 복수 선택 질문에 답한다. 번호 키는 체크를 뒤집으므로 지금 화면과 다른 항목만 누르고, 마지막에 Enter로 제출한다(#225).

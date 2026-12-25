@@ -94,6 +94,8 @@ export interface HistorySession {
   tokenEvents?: HistoryTokenEvent[];
   // Claude 기록에 일반 줄이 빠졌는지 이어서 보기 위한 상태(#217). 공급자 코드만 읽는다.
   lost?: unknown;
+  // 마지막 턴이 사용량 한도로 끝났을 때 CLI가 남긴 문구(#227).
+  limitNotice?: string | null;
   // 대화가 아니라 `codex exec` 같은 한 번짜리 명령으로 실행한 기록인지(#201).
   commandRun?: boolean;
   // 턴이 끝나도 뒤에서 계속 도는 서브 에이전트 가운데 종료 기록이 아직 없는 것과, 가장 최근에 하나가 끝난 시각(#108).
@@ -164,6 +166,9 @@ export interface ApprovalHintOption {
   // 복수 선택 질문에서 터미널에 이미 체크된 항목.
   checked?: boolean;
 }
+
+// 질문에 답할 때 터미널에 차례로 보낼 입력. 이름 없는 press는 그 글자 키다(#227).
+export type QuestionStep = { press: string } | { paste: string };
 
 export interface ApprovalHint {
   // 일반 질문과 구별되는 실행 권한 및 일회성 허용 선택지가 확인된 경우에만 표시한다.
@@ -308,6 +313,14 @@ export interface ProviderAdapter {
   collectModelOptions?: ProviderModelOptionsCollector;
   detectApproval(output: string): ApprovalHint | null;
   // 터미널 플랜 사이드바 등 디스크 초안 파일이 있는 경우 전체 마크다운 본문을 읽는다.
+  // CLI가 빈 입력창에 미리 제안한 다음 말을 읽는다. ghost는 화면에서 옅은 글씨로 확인된 글이다(#228).
+  readPromptSuggestion?(screen: string, ghost: string | null): string | null;
+  // 하던 작업을 멈추는 키. 없으면 Escape를 보낸다(#227).
+  interruptKey?(output: string): "Escape" | "C-c";
+  // 화면에 떠 있는 질문에 답할 키를 만든다. 없으면 번호 키로 답한다. null이면 아무 키도 보내지 않는다(#227).
+  answerQuestion?(output: string, selected: string[], customText: string): QuestionStep[] | null;
+  // 계획 확인 화면에서 승인·수정 요청·취소에 해당하는 키를 만든다(#227).
+  answerPlan?(output: string, decision: "accept" | "decline" | "cancel", feedback: string): QuestionStep[] | null;
   readPlanReviewDraft?(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null;
   detectModel(output: string): string | null;
   parseModelOptions?(output: string): ModelOptions;

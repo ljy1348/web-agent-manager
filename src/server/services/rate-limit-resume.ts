@@ -142,6 +142,17 @@ export function pendingLimitNotice(messages: Array<{ role: string; kind: string;
   return resetAt && resetAt > now ? last.content : null;
 }
 
+// 풀리는 시각을 모르는 한도는 사용량 표시가 넉넉해도 바로 다시 걸리기 쉬워, 최소한 이만큼 쉬고 이어간다(#227).
+const UNKNOWN_RESET_REST_MS = 10 * 60_000;
+
+// 턴을 끝낸 한도 문구가 아직 유효한지 본다. 서버가 옛 기록을 다시 읽을 때 지나간 한도로 기다리지 않게 한다.
+export function isLimitStillPending(notice: string, endedAt: string, now: Date): boolean {
+  const ended = new Date(endedAt);
+  if (Number.isNaN(ended.getTime())) return false;
+  const resetAt = parseLimitResetTime(notice, ended);
+  return resetAt ? resetAt > now : now.getTime() - ended.getTime() < UNKNOWN_RESET_REST_MS;
+}
+
 // 공급자의 대표 창을 상세 JSON에서 골라 자동 재개에 사용한다. usage_status의 평탄화 값은 예전
 // 서버가 저장한 주간 값일 수 있으므로(특히 Codex 5시간 창 복원 직후), 상세 창이 있으면 그것을
 // 우선하고 파싱할 수 없을 때만 기존 값으로 되돌아간다. 주간 한도에 걸린 채팅을 5시간 창의 여유만 보고
@@ -197,10 +208,10 @@ export class RateLimitResumeService {
   private async tick(): Promise<void> {
     // 한도는 계정마다 따로 차오르므로, 대기 중인 채팅이 실제로 쓰는 계정의 사용량과 맞춰봐야 한다.
     const waits = this.database.prepare(`
-      SELECT w.chat_id AS chatId, w.provider, w.resume_after AS resumeAfter,
+      SELECT w.chat_id AS chatId, w.provider, w.resume_after AS resumeAfter, w.created_at AS createdAt,
         COALESCE(c.account_id, (SELECT id FROM agent_accounts a WHERE a.provider = w.provider AND a.is_default = 1)) AS accountId
       FROM rate_limit_waits w JOIN chats c ON c.id = w.chat_id
-    `).all() as { chatId: number; provider: Provider; resumeAfter: string | null; accountId: number | null }[];
+    `).all() as { chatId: number; provider: Provider; resumeAfter: string | null; createdAt: string; accountId: number | null }[];
     if (!waits.length) return;
     const usageRows = this.database.prepare("SELECT provider, account_id AS accountId, reset_at AS resetAt, remaining_percent AS remainingPercent, details_json AS detailsJson FROM usage_status").all() as Array<{ provider: Provider; accountId: number; resetAt: string | null; remainingPercent: number | null; detailsJson: string | null }>;
     const usageByAccount = new Map(usageRows.map((row) => [`${row.provider}:${row.accountId}`, row]));
@@ -229,6 +240,7 @@ export class RateLimitResumeService {
       // 같은 계정이라도 채팅마다 걸린 창이 다를 수 있어 따로 판단한다.
       let resumedAt: Date | null = null;
       for (const wait of affected) {
+        if (!wait.resumeAfter && now.getTime() - Date.parse(`${wait.createdAt.replace(" ", "T")}Z`) < UNKNOWN_RESET_REST_MS) continue;
         const recovery = this.recoveryWindow(usage.provider, usage, wait.resumeAfter, now);
         if (!isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) continue;
         if (await this.resumeChat(wait.chatId)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;

@@ -85,7 +85,7 @@ export function readCodexCliQueue(screen: string): string[] {
 }
 
 // CLI가 지금 화면에서 안내하는 "바로 보내기" 키. 안내가 없으면 Esc가 쌓인 글을 입력창으로 되돌리기만 할 수 있어 null이다.
-export type CliSendNowKey = "claude_send_now" | "agy_send_now" | "escape";
+export type CliSendNowKey = "claude_send_now" | "agy_send_now" | "grok_send_now" | "escape";
 
 const AGY_QUEUE_HINT = /\s*\(alt\+m to send immediately\)\s*$/;
 // 대기 중인 글이 있으면 agy의 맨 아랫줄이 이 안내로 바뀐다(실측).
@@ -121,4 +121,27 @@ export function claudeSendNowKey(screen: string): CliSendNowKey | null {
 
 export function codexSendNowKey(screen: string): CliSendNowKey | null {
   return /Messages to be submitted after next tool call[\s\S]{0,40}esc to interrupt and send immediately/.test(screen) ? "escape" : null;
+}
+
+// Grok은 대기 중인 글을 상태줄 바로 위에 "#1 글" 줄로 보여준다(#227, 1.0.116 실측).
+export function readGrokCliQueue(screen: string): string[] {
+  const lines = screen.split("\n");
+  // 상태줄은 작업 중이면 "[stop]"으로 끝나고, 명령만 남았으면 "N queued"를 함께 적는다.
+  const status = lines.reduce((found, line, index) => /\[stop\]\s*$/.test(line) || /·\s+\d+ queued\b/.test(line) ? index : found, -1);
+  if (status < 0) return [];
+  const items: string[] = [];
+  for (let index = status - 1; index >= 0; index -= 1) {
+    if (!lines[index].trim()) { if (items.length) break; continue; }
+    const row = /^\s*#(\d+)\s+(.*\S)\s*$/.exec(lines[index]);
+    if (!row) break;
+    items.unshift(row[2]);
+    if (row[1] === "1") return items;
+  }
+  return [];
+}
+
+// 입력창이 비어 있을 때만 Enter가 맨 위 글을 바로 보낸다. 쓰던 글이 있으면 그 글이 대기열로 들어가므로 누르지 않는다.
+export function grokSendNowKey(screen: string): CliSendNowKey | null {
+  const footer = screen.trimEnd().split("\n").at(-1) ?? "";
+  return /^\s*Enter:send now\b/.test(footer) || /queued, Enter to send now/.test(screen) && !/Enter:queue|Enter:send\b/.test(footer) ? "grok_send_now" : null;
 }

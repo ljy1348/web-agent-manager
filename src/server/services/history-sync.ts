@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { HistoryBackgroundCommand, HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
-import { pendingLimitNotice } from "./rate-limit-resume";
+import { isLimitStillPending, pendingLimitNotice } from "./rate-limit-resume";
 import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { Provider } from "../../shared/types";
 import { linkCommandRun } from "./command-runs";
@@ -852,7 +852,8 @@ export class HistorySynchronizer {
     const currentTurnComplete = !!session.turnEndedAt;
     const isTurnEndEdge = currentTurnComplete && this.lastSeenTurnEnd.get(chatId) !== session.turnEndedAt;
     if (session.turnEndedAt) this.lastSeenTurnEnd.set(chatId, session.turnEndedAt);
-    const limitNotice = adapter.id === "claude" && newMessages.length ? pendingLimitNotice(newMessages, new Date()) : null;
+    const limitNotice = adapter.id === "claude" ? newMessages.length ? pendingLimitNotice(newMessages, new Date()) : null
+      : isTurnEndEdge && session.limitNotice && isLimitStillPending(session.limitNotice, session.turnEndedAt!, new Date()) ? session.limitNotice : null;
     if (limitNotice) this.onLimitNotice?.(chatId, limitNotice);
     // 완료 알림·작업중 표시 정책은 공급자별 기록 형식에 강하게 묶여 있어 어댑터가 판단한다.
     // HistorySynchronizer는 새 메시지와 턴 종료 여부만 계산해 전달한다.

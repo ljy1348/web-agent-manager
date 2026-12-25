@@ -1,9 +1,11 @@
 import fs from "node:fs";
 import { codexSendNowKey, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
+import { answerCodexQuestion, readCodexQuestion } from "./codex-question";
+import { questionHint } from "./screen-question";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { currentRolloutFile, isCompressedRollout, readRollout, rolloutSize } from "./codex-rollout-file";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
@@ -174,6 +176,7 @@ interface CodexHistoryState extends BackgroundTaskState {
   createdAt: string;
   model: string | null;
   turnEndedAt: string | null;
+  limitNotice?: string | null;
   currentTurnId: string | null;
   messages: HistoryMessage[];
   tokenEvents: HistoryTokenEvent[];
@@ -206,6 +209,16 @@ function codexFileDiff(item: Record<string, unknown>, cwd: string): string {
         : { body: String(change.unified_diff ?? ""), ...(typeof change.move_path === "string" ? { movedTo: change.move_path } : {}) })).join("\n");
 }
 
+// 답을 기다리지 않는 질문을 채팅에 보일 글로 바꾼다. 답은 보통 메시지로 보내면 된다.
+function codexAsyncQuestions(questions: unknown[]): string {
+  return questions.flatMap((entry) => {
+    const { title, options } = (entry ?? {}) as { title?: unknown; options?: unknown };
+    if (typeof title !== "string" || !title.trim()) return [];
+    const labels = Array.isArray(options) ? options.map((option) => typeof option === "string" ? option : String((option as { label?: unknown } | null)?.label ?? "")).filter(Boolean) : [];
+    return [[`**질문: ${title.trim()}**`, ...labels.map((label) => `- ${label}`)].join("\n")];
+  }).join("\n\n");
+}
+
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyCodexHistoryRecord(
   state: CodexHistoryState,
@@ -236,6 +249,12 @@ function applyCodexHistoryRecord(
       if (item.kind === "started" || item.kind === "interacted") startBackgroundTask(state, item.agent_thread_id, at);
       else endBackgroundTask(state, item.agent_thread_id, at);
     }
+    // 작업을 멈추지 않고 남기는 질문(request_user_input_async)은 이 항목에만 글이 있다(#227).
+    if (item?.type === "AgentMessage" && item.delivery === "async" && Array.isArray(item.questions)) {
+      const content = codexAsyncQuestions(item.questions);
+      if (content) state.messages.push({ id: `${String(item.id ?? fallbackId(line))}:question`, role: "assistant", kind: "text", content,
+        createdAt: String(record.timestamp ?? new Date().toISOString()), ...(state.currentTurnId ? { turnId: state.currentTurnId } : {}) });
+    }
     if (item?.type === "FileChange") {
       const content = codexFileDiff(item, state.cwd);
       if (content) state.messages.push({ id: `${String(item.id ?? fallbackId(line))}:diff`, role: "tool", kind: "file_change", content,
@@ -243,6 +262,11 @@ function applyCodexHistoryRecord(
     }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
       state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+      // 한도·모델 오류로 끝난 턴은 답 대신 오류만 남긴다. 채팅에 보이고, 한도면 풀릴 때까지 기다리게 한다(#227).
+      const failure = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : null;
+      const reason = typeof failure?.message === "string" ? failure.message.trim() : "";
+      state.limitNotice = reason && failure?.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason) ? reason : null;
+      if (reason) state.messages.push({ id: `${String(payload.turn_id ?? fallbackId(line))}:error`, role: "system", kind: "error", content: reason, createdAt: state.turnEndedAt });
     }
   }
   const message = parseCodexMessage(record, line);
@@ -600,6 +624,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
+    limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
@@ -617,6 +642,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     createdAt: previous.createdAt,
     model: previous.model ?? null,
     turnEndedAt: previous.turnEndedAt ?? null,
+    limitNotice: previous.limitNotice ?? null,
     currentTurnId: previous.currentTurnId ?? [...previous.messages].reverse().find((item) => item.turnId)?.turnId ?? null,
     messages: [...previous.messages],
     tokenEvents: [...(previous.tokenEvents ?? [])],
@@ -639,6 +665,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     messages: state.messages,
     model: state.model,
     turnEndedAt: state.turnEndedAt,
+    limitNotice: state.turnEndedAt ? state.limitNotice ?? null : null,
     currentTurnId: state.currentTurnId,
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
@@ -690,11 +717,12 @@ const TRY_AGAIN_DATE_PATTERN = /\btry again at\s+[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd
 function detectCodexUsageLimit(tailLines: string[]): string | null {
   let limitIndex = -1;
   for (let index = tailLines.length - 1; index >= 0; index -= 1) {
-    const line = tailLines[index];
-    if (/^\s*■?\s*you['’]ve hit your usage limit\./i.test(line) && (TRY_AGAIN_TIME_PATTERN.test(line) || TRY_AGAIN_DATE_PATTERN.test(line))) {
-      limitIndex = index;
-      break;
-    }
+    if (!/^\s*■?\s*you['’]ve hit your usage limit\b/i.test(tailLines[index])) continue;
+    // 긴 안내는 여러 줄로 접힌다. 다음 빈 줄까지를 한 문장으로 본다(#227).
+    const end = tailLines.findIndex((line, at) => at > index && !line.trim());
+    const notice = tailLines.slice(index, end < 0 ? undefined : end).map((line) => line.trim()).join(" ");
+    if (TRY_AGAIN_TIME_PATTERN.test(notice) || TRY_AGAIN_DATE_PATTERN.test(notice) || /\btry again later\b/i.test(notice)) limitIndex = index;
+    break;
   }
   if (limitIndex < 0) return null;
   const afterLimit = tailLines.slice(limitIndex + 1);
@@ -719,16 +747,18 @@ interface CodexChoiceMenu {
 
 const CODEX_CHOICE_LINE = /^\s*([›❯>])?\s*(\d+)[.)]\s+(\S.*)$/;
 // 0.160.0 신뢰 화면은 "enter continue · esc back"처럼 to 없이 그린다(실측).
+// 0.180.0의 한도 임박 안내는 "enter select · esc back"으로 끝난다(#227).
+const CODEX_SELECT_FOOTER = /^\s*(?:press\s+)?enter\s+(?:to\s+)?(?:confirm|continue|select)\b/i;
 const CODEX_CHOICE_FOOTER = /^(?:\s*(?:press\s+)?enter\s+(?:to\s+)?(?:confirm|continue)\b)/i;
 
 // Codex 선택 화면은 최하단에 커서가 붙은 번호 선택지와 Enter 확인 푸터를 함께 그린다. 일반 답변의
 // 번호 목록이나 과거 화면 조각을 승인으로 오인하면 웹 결정 숫자가 idle composer에 그대로 제출되므로,
 // 키워드가 아니라 이 구조 전체가 현재 화면 맨 아래에 살아 있는지를 단일 계약으로 사용한다.
-function parseCodexChoiceMenu(output: string): CodexChoiceMenu | null {
+function parseCodexChoiceMenu(output: string, footer = CODEX_CHOICE_FOOTER): CodexChoiceMenu | null {
   const lines = stripAnsi(output).slice(-8_000).replace(/\r/g, "").replace(/\s+$/, "").split("\n").map((line) => line.replace(/\s+$/, ""));
   let footerIndex = -1;
   for (let index = lines.length - 1; index >= Math.max(0, lines.length - 12); index -= 1) {
-    if (CODEX_CHOICE_FOOTER.test(lines[index])) { footerIndex = index; break; }
+    if (footer.test(lines[index])) { footerIndex = index; break; }
   }
   if (footerIndex < 0) return null;
 
@@ -752,7 +782,12 @@ function parseCodexChoiceMenu(output: string): CodexChoiceMenu | null {
   if (block.some((option, index) => Number(option.index) !== index + 1)) return null;
   if (footerIndex - block[block.length - 1].lineIndex > 4) return null;
 
-  const summaryStart = Math.max(0, block[0].lineIndex - 8);
+  // 명령이 길면 승인 제목이 선택지에서 멀어진다. 제목이 보이면 거기서부터 읽는다(#227).
+  let summaryStart = Math.max(0, block[0].lineIndex - 8);
+  for (let index = block[0].lineIndex - 1; index >= Math.max(0, block[0].lineIndex - 60); index -= 1) {
+    if (/^\s*(?:Would you like to|Do you want to approve)\b/.test(lines[index])) { summaryStart = Math.min(summaryStart, index); break; }
+    if (/^\s*[•■]\s/.test(lines[index])) break;
+  }
   return {
     lines,
     options: block.map(({ index, label, selected }) => ({ index, label, selected })),
@@ -1021,16 +1056,22 @@ export class CodexAdapter implements ProviderAdapter {
     const tailLines = stripAnsi(output).slice(-5000).replace(/\s+$/, "").split("\n").slice(-15);
     const usageLimitSummary = detectCodexUsageLimit(tailLines);
     if (usageLimitSummary) return { requestType: "rate_limit_options", summary: usageLimitSummary };
+    if (/approaching rate limits/i.test(tailLines.join("\n"))) {
+      const switchMenu = parseCodexChoiceMenu(output, CODEX_SELECT_FOOTER);
+      if (switchMenu && /approaching rate limits/i.test(switchMenu.summary)) return { requestType: "model_switch_prompt", summary: switchMenu.summary.trim() };
+    }
+    const question = readCodexQuestion(stripAnsi(output));
+    if (question?.options.some((option) => /^Verify and approve\b/.test(option.label))) return questionHint(question);
+    if (question?.toolApproval) return { requestType: "terminal_approval", summary: questionHint(question).summary, executionPermission: true };
     const menu = parseCodexChoiceMenu(output);
-    if (!menu) return null;
+    if (!menu) return question ? questionHint(question) : null;
     const tailText = menu.summary;
     // 0.160.0부터 신뢰 화면이 "Folder access / Trust this folder? / 1. Trust and continue / 2. Back to ..."로 바뀌었다(실측).
     if (/do you trust the contents of this directory|Trust this folder\?/i.test(tailText)) return { requestType: "trust_directory", summary: tailText.trim() };
-    if (/approaching rate limits/i.test(tailText)) return { requestType: "model_switch_prompt", summary: tailText.trim() };
     // 시작 시 "Update available · 현재 → 새 버전 / 1. Update now / 2. Skip / 3. Skip until next version" 메뉴(0.157.1 실측).
     // 승인 키워드가 없어 감지되지 않았고 입력창도 없어, 새 채팅·위임이 15초 뒤 조용히 실패했다(#173).
     if (/Update available/i.test(tailText) && menu.options.some((option) => /^Skip\b/i.test(option.label))) return { requestType: "cli_update", summary: tailText.trim() };
-    if (!/(approve|approval|Do you want to|Would you like|실행.*허용|승인)/i.test(tailText)) return null;
+    if (!/(approve|approval|Do you want to|Would you like|실행.*허용|승인)/i.test(tailText)) return question ? questionHint(question) : null;
     // 일반 Yes/No 질문은 제외하고 실제 명령·편집 승인 제목과 일회 허용 선택지를 함께 확인한다.
     const executionPermission = /^\s*(?:Would you like to (?:approve this command|run the following command|make the following edits)|Do you want to approve network access to "[^"\n]+")\?$/im.test(tailText)
       && menu.options.some(({ label }) => /^Yes(?:, (?:proceed|just this once))?(?: \([a-z]\))?$/i.test(label))
@@ -1053,7 +1094,14 @@ export class CodexAdapter implements ProviderAdapter {
       if (decision !== "accept" && decision !== "acceptForSession") return null;
       return this.resolveRateLimitInput(decision, output);
     }
-    const menu = parseCodexChoiceMenu(output);
+    // 질문을 닫으면 Codex도 답을 기다리지 않게 취소한다.
+    if (hint.options) return decision === "decline" || decision === "cancel" ? "\u001b" : null;
+    const question = requestType === "terminal_approval" ? readCodexQuestion(stripAnsi(output)) : null;
+    if (question?.toolApproval) {
+      const label = decision === "accept" ? /^Allow$/ : decision === "acceptForSession" ? /^Allow for this session$/ : /^(?:Cancel|Deny)$/;
+      return question.options.find((option) => label.test(option.label))?.index ?? null;
+    }
+    const menu = parseCodexChoiceMenu(output, requestType === "model_switch_prompt" ? CODEX_SELECT_FOOTER : undefined);
     if (!menu) return null;
     if (decision === "cancel") return "\u001b";
     const find = (pattern: RegExp): string | null => menu.options.find((option) => pattern.test(option.label))?.index ?? null;
@@ -1075,6 +1123,10 @@ export class CodexAdapter implements ProviderAdapter {
       index = find(/^No\b|reject|tell Codex what to do differently/i);
     }
     return index ? `${index}\r` : null;
+  }
+
+  answerQuestion(output: string, selected: string[], customText: string): QuestionStep[] | null {
+    return answerCodexQuestion(stripAnsi(output), selected, customText);
   }
 
   // rate_limit_options 자동 처리 전용. Codex는 한도에 걸려도 실제 번호 선택 메뉴 없이 안내 문구만 뜨고

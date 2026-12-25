@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { directTerminalExists, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
 
 // 직접 PTY(Windows 노드, #144)로 띄운 세션은 tmux 대신 같은 키를 제어 문자로 PTY에 쓴다.
-const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B" } as const;
+const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B", up: "\x1b[A", tab: "\t" } as const;
 
 interface TmuxResult {
   status: number | null;
@@ -21,6 +21,17 @@ function assertTmuxSuccess(result: TmuxResult, fallback: string): void {
   if (result.status === 0) return;
   const message = typeof result.stderr === "string" ? result.stderr.trim() : result.stderr?.toString().trim();
   throw new Error(message || fallback);
+}
+
+const NAMED_KEYS: Record<string, string> = { Enter: KEY.enter, Escape: KEY.escape, Up: KEY.up, Down: KEY.down, Tab: KEY.tab, BTab: KEY.shiftTab, "C-u": "\x15", "C-c": "\x03" };
+
+// 이름 있는 키나 글자 키 하나를 보낸다. 질문 화면에 답할 때 쓴다(#227).
+export function sendTmuxKey(tmuxName: string, key: string): void {
+  const named = NAMED_KEYS[key];
+  if (named === undefined) { sendTmuxText(tmuxName, key); return; }
+  if (writeDirectTerminal(tmuxName, named)) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), key], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 키를 보내지 못했습니다.");
 }
 
 // 프롬프트를 브래킷 붙여넣기로 보내 TUI가 빠른 키 입력 burst로 오인하지 않게 한다.

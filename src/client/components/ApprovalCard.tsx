@@ -102,6 +102,13 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         const chosenIndex = (selections[0] ?? [])[0];
         const otherOpt = q.options.find((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label));
         const typed = customText.trim();
+        // 글로만 답하는 질문
+        if (!q.options.length) {
+          void decide(item.id, "accept", JSON.stringify({ customText: typed }))
+            .catch((caught: any) => setError(caught?.message || "답변을 보내지 못했습니다."))
+            .finally(() => setSubmitting(false));
+          return;
+        }
         if (q.multiSelect) {
           const selectedIndexes = (selections[0] ?? []).filter((index) => index !== otherOpt?.index);
           if (!selectedIndexes.length && !typed) {
@@ -176,7 +183,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       {mode !== "codex_user_input" && <input
         value={customText}
         onChange={(event) => setCustomText(event.target.value)}
-        placeholder={mode === "terminal_menu" ? "직접 입력(Other 선택 시 전달할 텍스트, 선택 사항)" : "직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)"}
+        placeholder={mode === "terminal_menu" && !questions[0].options.length ? "답변 입력" : mode === "terminal_menu" ? "직접 입력(Other 선택 시 전달할 텍스트, 선택 사항)" : "직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)"}
       />}
       {error && <p className="approval-error">{error}</p>}
       <div className="approval-question-buttons">

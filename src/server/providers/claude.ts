@@ -1,9 +1,11 @@
 import { emptyLostRecordState, recoverLostRecords, type LostRecordState } from "./claude-lost-records";
 import fs from "node:fs";
 import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-queue";
+import { answerClaudeQuestion, readClaudeQuestion } from "./claude-question";
+import { questionHint } from "./screen-question";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
@@ -994,7 +996,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     }
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     else if (newSessionId) args.push("--session-id", newSessionId);
-    return { command: "claude", args, env: this.hookEnvironment };
+    // 제안을 계속 쓰지 않으면 Claude가 스스로 제안을 끈다. WAM에서도 쓰므로 켜 두되, 사용자가 정한 값이 있으면 따른다(#228).
+    const suggestion = process.env.CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION?.trim() || "1";
+    return { command: "claude", args, env: { ...this.hookEnvironment, CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION: suggestion } };
   }
 
   // 기존 Claude 세션을 네이티브 `--fork-session`으로 분기해 새 UUID 세션으로 연다.
@@ -1241,7 +1245,17 @@ export class ClaudeAdapter implements ProviderAdapter {
         planSidebarFocused: planSidebar.focused,
       };
     }
-    return null;
+    const question = readClaudeQuestion(lines);
+    return question ? questionHint(question) : null;
+  }
+
+  // 사용 예시("Try …")와 대기열 안내도 옅은 글씨라 제외한다.
+  readPromptSuggestion(screen: string, ghost: string | null): string | null {
+    return ghost && this.isReady(screen) && !/^(?:Try\s+["“]|Press up\b)/i.test(ghost) ? ghost : null;
+  }
+
+  answerQuestion(output: string, selected: string[]): QuestionStep[] | null {
+    return answerClaudeQuestion(stripAnsi(output).replace(/\s+$/, "").split("\n"), selected);
   }
 
   readPlanReviewDraft(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null {
