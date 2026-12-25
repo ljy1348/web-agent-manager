@@ -4,7 +4,7 @@ import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import type { ApprovalService } from "../src/server/services/approval";
-import type { UsageMonitor } from "../src/server/services/usage-monitor";
+import { UsageMonitor } from "../src/server/services/usage-monitor";
 import type { SystemMetricsService } from "../src/server/services/system-metrics";
 import type { SlackNotifier } from "../src/server/services/slack";
 import type { NtfyNotifier } from "../src/server/services/ntfy";
@@ -121,6 +121,18 @@ describe("초기화권 사용 API 안전장치", () => {
 
     expect(response.status).toBe(400);
     await expect(response.json()).resolves.toEqual({ error: "유효한 Codex 계정을 지정해주세요." });
+  });
+
+  it("조회 원본은 요청한 계정의 것을 돌려주고 계정이 없으면 첫 계정 것을 준다(#221)", async () => {
+    const usage = Object.create(UsageMonitor.prototype) as UsageMonitor;
+    const monitor = (text: string) => ({ adapter: { id: "claude" }, lastSnapshot: { text, capturedAt: "2026-12-25T00:00:00.000Z" } });
+    (usage as any).monitors = new Map([["claude:2", monitor("기본 계정 원본")], ["claude:5", monitor("회사 계정 원본")]]);
+    const port = await listen(buildApp("admin", undefined, undefined, true, usage, undefined, undefined, [new CodexAdapter(), new ClaudeAdapter("", {})]));
+    const text = async (query: string) => (await (await fetch(`http://127.0.0.1:${port}/usage/claude/snapshot${query}`)).json()).snapshot?.text;
+    expect(await text("?accountId=5")).toBe("회사 계정 원본");
+    expect(await text("?accountId=2")).toBe("기본 계정 원본");
+    expect(await text("")).toBe("기본 계정 원본");
+    expect(await text("?accountId=99")).toBeUndefined();
   });
 
   it("키체인 읽기는 관리자만 켜고 끌 수 있다(#207)", async () => {
