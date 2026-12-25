@@ -36,6 +36,8 @@ root="$app/Contents/Resources/app"
   term.onExit(() => { console.log("터미널: " + out.trim()); process.exit(out.includes("terminal-ok") ? 0 : 1); });
   setTimeout(() => { console.log("터미널이 응답하지 않습니다."); process.exit(1); }, 15000);
 ' "$PWD/$root"
+# 앱에 묶인 부품이 터미널을 닫을 때 파일을 남기지 않는지 확인한다. 남으면 며칠 뒤 새 채팅이 막힌다(#204).
+"$app/Contents/Resources/node/node" scripts/check-pty-leak.mjs "$PWD/$root/node_modules/node-pty"
 
 osascript -e 'tell application "web-agent-manager" to quit' || true
 stopped=0
