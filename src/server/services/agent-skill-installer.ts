@@ -1,3 +1,4 @@
+import { type Provider } from "../../shared/providers";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -80,7 +81,7 @@ export function installProjectAgentSkills(projectPath: string, rootDir: string):
   ], rootDir);
 }
 
-export type AgentSkillProvider = "codex" | "claude" | "grok";
+export type AgentSkillProvider = Provider;
 
 // 공급자별 사용자 범위 스킬 디렉터리. Grok은 `~/.claude/skills`도 호환으로 읽지만, Claude 설정
 // 유무에 연동이 좌우되지 않도록 네이티브 경로(`~/.grok/skills`)에 설치·확인한다.
@@ -88,6 +89,8 @@ const GLOBAL_SKILL_DIRECTORIES: Record<AgentSkillProvider, string> = {
   codex: ".codex",
   claude: ".claude",
   grok: ".grok",
+  // agy가 모든 작업 폴더에서 읽는 사용자 설정 폴더(내장 설명서로 확인).
+  antigravity: path.join(".gemini", "config"),
 };
 
 // 공급자 사용자 홈의 공식 스킬 디렉터리 경로를 만든다.

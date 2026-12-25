@@ -1,4 +1,5 @@
-export type Provider = "codex" | "claude" | "grok" | "antigravity";
+import type { Provider } from "./providers";
+export type { Provider };
 
 export interface ProviderMeta {
   id: Provider;

@@ -12,7 +12,8 @@ import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import { resolveProjectPath } from "./helpers";
-import type { Provider } from "../../shared/types";
+import { isProvider, PROVIDER_IDS, PROVIDER_INFO, type Provider } from "../../shared/providers";
+import { readAntigravityMcp, updateAntigravityMcp } from "../services/antigravity-mcp";
 import { CredentialVault, type McpSecretReferences } from "../services/credential-vault";
 
 type ToolKind = "commands" | "skills" | "marketplace" | "mcp";
@@ -257,40 +258,81 @@ function listMarkdownCommands(provider: Provider, root: string, scope: ToolScope
   });
 }
 
-function listClaudeSkills(projectRoot: string): ToolItem[] {
+// 공급자가 스킬을 읽는 폴더(프로젝트, 사용자)와 채팅에서 부르는 앞 글자(#229).
+const SKILL_SOURCES: Record<Provider, { project: string[]; user: () => string[]; prefix: "/" | "$" }> = {
+  claude: { project: [".claude"], user: () => [path.join(os.homedir(), ".claude")], prefix: "/" },
+  codex: { project: [".agents", ".codex"], user: () => [path.join(os.homedir(), ".agents"), codexHomeDir], prefix: "$" },
+  grok: { project: [".grok", ".agents"], user: () => [path.join(os.homedir(), ".grok"), path.join(os.homedir(), ".agents")], prefix: "/" },
+  antigravity: { project: [".agents"], user: () => [path.join(os.homedir(), ".gemini", "config"), path.join(os.homedir(), ".agents")], prefix: "/" },
+};
+
+// 한 공급자가 읽는 프로젝트·사용자 스킬 목록. 같은 이름은 먼저 찾은 것만 보여준다.
+export function listSkills(provider: Provider, projectRoot: string): ToolItem[] {
+  const { project, user, prefix } = SKILL_SOURCES[provider];
   const dirs = [
-    { root: path.join(projectRoot, ".claude", "skills"), scope: "project" as ToolScope, base: projectRoot },
-    { root: path.join(os.homedir(), ".claude", "skills"), scope: "user" as ToolScope, base: os.homedir() },
+    ...project.map((dir) => ({ root: path.join(projectRoot, dir, "skills"), scope: "project" as ToolScope, base: projectRoot })),
+    ...user().map((dir) => ({ root: path.join(dir, "skills"), scope: "user" as ToolScope, base: os.homedir() })),
   ];
-  const items: ToolItem[] = [];
+  const items = new Map<string, ToolItem>();
   for (const dir of dirs) {
-    let entries: fs.Dirent[];
+    let names: string[];
     try {
-      entries = fs.readdirSync(dir.root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+      // WAM 스킬처럼 링크로 넣은 폴더도 CLI가 읽으므로 함께 보여준다.
+      names = fs.readdirSync(dir.root).filter((name) => !name.startsWith(".") && fs.statSync(path.join(dir.root, name), { throwIfNoEntry: false })?.isDirectory());
     } catch {
       continue;
     }
-    for (const entry of entries) {
-      const skillFile = path.join(dir.root, entry.name, "SKILL.md");
+    for (const name of names) {
+      const skillFile = path.join(dir.root, name, "SKILL.md");
       const exists = fs.existsSync(skillFile);
-      const command = `/${entry.name}`;
-      items.push({
-        id: `claude:skill:${dir.scope}:${path.join(dir.root, entry.name)}`,
-        provider: "claude",
+      const command = `${prefix}${name}`;
+      const key = `${dir.scope}:${name}`;
+      if (items.has(key)) continue;
+      items.set(key, {
+        id: `${provider}:skill:${dir.scope}:${path.join(dir.root, name)}`,
+        provider,
         kind: "skills",
-        name: entry.name,
-        label: entry.name,
-        description: exists ? readFirstHeading(skillFile) ?? "Claude skill" : "SKILL.md 파일을 찾을 수 없습니다.",
+        name,
+        label: name,
+        description: exists ? readFirstHeading(skillFile) ?? `${PROVIDER_INFO[provider].label} skill` : "SKILL.md 파일을 찾을 수 없습니다.",
         status: exists ? "active" : "error",
         scope: dir.scope,
-        source: path.relative(dir.base, path.join(dir.root, entry.name)),
+        source: path.relative(dir.base, path.join(dir.root, name)),
         command,
         template: `${command} `,
         details: { skillFile: path.relative(dir.base, skillFile) },
       });
     }
   }
-  return items;
+  return [...items.values()];
+}
+
+// agy 사용자 MCP 설정을 카탈로그 항목으로 바꾼다. env·header 값은 이름만 내보낸다.
+function listAntigravityMcp(): ToolItem[] {
+  const source = "~/.gemini/config/mcp_config.json";
+  const base = { provider: "antigravity" as Provider, kind: "mcp" as ToolKind, scope: "user" as ToolScope, source };
+  try {
+    return Object.entries(readAntigravityMcp().mcpServers).map(([name, config]) => {
+      const sanitized: Record<string, unknown> = { ...sanitizeMcpConfig(config), enabled: config.disabled !== true };
+      return {
+        ...base, id: `antigravity:mcp:user:${name}`, name, label: name,
+        description: config.command || config.url || "Antigravity MCP server",
+        status: (config.disabled === true ? "disabled" : "active") as ToolStatus,
+        details: { transport: config.url ? "http" : "stdio", envKeys: sanitized.envKeys, headerKeys: sanitized.headerKeys, config: sanitized },
+      };
+    });
+  } catch (error: any) {
+    return [{ ...base, id: "antigravity:mcp:user:parse-error", name: "mcp_config.json", label: "mcp_config.json", description: error?.message || "MCP 설정을 읽을 수 없습니다.", status: "error" }];
+  }
+}
+
+// agy에 MCP 서버를 추가하거나 고친다. agy는 `${변수}`를 풀어 주지 않아 비밀값을 WAM 보관함 참조로 바꾸지 못한다.
+function writeAntigravityMcp(input: McpInput, name = input.name): void {
+  if (input.transport === "sse" || input.transport === "ws") throw new Error("agy는 stdio와 http(Streamable HTTP) MCP만 지원합니다.");
+  updateAntigravityMcp(name, (existing) => {
+    const { type: _type, ...config } = mcpConfigFromInput(input, existing);
+    return { ...config, ...(input.enabled === false ? { disabled: true } : {}) };
+  });
 }
 
 // 프로젝트 `.mcp.json`을 읽어 Claude MCP 목록을 도구 카탈로그 항목으로 변환한다.
@@ -356,7 +398,7 @@ async function listCliMcp(provider: Provider, cwd: string): Promise<ToolItem[]> 
     if (cached.items) return cached.items;
     if (cached.promise) return cached.promise;
   }
-  const command = provider === "antigravity" ? "agy" : provider;
+  const command = PROVIDER_INFO[provider].command;
   const env = provider === "codex" ? { ...process.env, CODEX_HOME: codexHomeDir } : process.env;
   const resolved = resolveExecutableCommand(command, ["mcp", "list"], findExecutable);
   const promise = execFileAsync(resolved.command, resolved.args, { cwd, env, encoding: "utf8", timeout: 7000, windowsVerbatimArguments: resolved.verbatim, windowsHide: true })
@@ -479,7 +521,7 @@ function parseStringList(value: unknown): string[] {
 // MCP 생성/수정 요청 본문과 라우트 파라미터를 내부 입력 구조로 검증한다.
 function parseMcpInput(body: Record<string, unknown>, providerParam?: string, projectIdParam?: number, nameParam?: string): McpInput {
   const provider = (providerParam ?? body.provider) as Provider;
-  if (!["claude", "codex", "grok"].includes(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
+  if (!isProvider(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
   const name = String(nameParam ?? body.name ?? "").trim();
   if (!MCP_NAME_PATTERN.test(name)) throw new Error("MCP 이름은 영문, 숫자, 하이픈, 밑줄만 사용할 수 있습니다.");
   const transport = String(body.transport ?? body.type ?? (body.url ? "http" : "stdio")) as McpInput["transport"];
@@ -784,6 +826,7 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
       ...listClaudeMcp(projectRoot),
       ...listTomlMcp("codex", projectRoot),
       ...listTomlMcp("grok", projectRoot),
+      ...listAntigravityMcp(),
     ];
     // 일부 CLI(Grok의 JSON 목록)는 확장된 env 원문을 출력하므로 카탈로그 조회에는 vault를
     // 절대 주입하지 않는다. 실제 자격증명은 채팅 CLI 시작 경로에만 전달한다.
@@ -803,7 +846,7 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
       ...listMarkdownCommands("claude", path.join(os.homedir(), ".claude", "commands"), "user", "Claude", os.homedir()),
       ...listMarkdownCommands("codex", path.join(os.homedir(), ".codex", "prompts"), "user", "Codex", os.homedir()),
     ] : []),
-    ...(wants("skills") ? listClaudeSkills(projectRoot) : []),
+    ...(wants("skills") ? PROVIDER_IDS.flatMap((provider) => listSkills(provider, projectRoot)) : []),
     ...mcpItems,
     ...(wants("marketplace") ? marketplaceItems() : []),
   ];
@@ -832,14 +875,15 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       const input = parseMcpInput(request.body ?? {});
       const save = () => {
         let references: McpSecretReferences | undefined;
-        if (credentialVault && input.projectId) {
+        if (credentialVault && input.provider !== "antigravity" && input.projectId) {
           projectRootFor(database, input.projectId);
           references = credentialVault.replaceMcpSecrets(input.provider, input.projectId, input.name,
             input.transport === "stdio" ? input.env : {}, input.transport === "stdio" ? {} : input.headers);
-        } else if (credentialVault && (input.env !== undefined || input.headers !== undefined)) {
+        } else if (credentialVault && input.provider !== "antigravity" && (input.env !== undefined || input.headers !== undefined)) {
           throw new Error("MCP 자격증명은 프로젝트 범위가 필요합니다.");
         }
         if (input.provider === "claude") writeClaudeMcp(database, references ? { ...input, env: references.env, headers: references.headers } : input);
+        else if (input.provider === "antigravity") writeAntigravityMcp(input);
         else writeTomlMcp(input.provider as TomlMcpProvider, input, undefined, references);
       };
       database.transaction(save)();
@@ -856,14 +900,15 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       const input = parseMcpInput(request.body ?? {}, providerParam, Number(request.body?.projectId), name);
       const save = () => {
         let references: McpSecretReferences | undefined;
-        if (credentialVault && input.projectId) {
+        if (credentialVault && input.provider !== "antigravity" && input.projectId) {
           projectRootFor(database, input.projectId);
           references = credentialVault.replaceMcpSecrets(input.provider, input.projectId, name,
             input.transport === "stdio" ? input.env : {}, input.transport === "stdio" ? {} : input.headers);
-        } else if (credentialVault && (input.env !== undefined || input.headers !== undefined)) {
+        } else if (credentialVault && input.provider !== "antigravity" && (input.env !== undefined || input.headers !== undefined)) {
           throw new Error("MCP 자격증명은 프로젝트 범위가 필요합니다.");
         }
         if (input.provider === "claude") writeClaudeMcp(database, references ? { ...input, env: references.env, headers: references.headers } : input, name);
+        else if (input.provider === "antigravity") writeAntigravityMcp(input, name);
         else writeTomlMcp(input.provider as TomlMcpProvider, input, name, references);
       };
       database.transaction(save)();
@@ -876,12 +921,17 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   router.post("/tools/mcp/:provider/:scope/:name/toggle", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.params.provider) as Provider;
-      if (!["claude", "codex", "grok"].includes(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
+      if (!isProvider(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
       const enabled = request.body?.enabled !== false;
       const name = String(request.params.name);
       if (!MCP_NAME_PATTERN.test(name)) throw new Error("유효하지 않은 MCP 이름입니다.");
       const projectId = Number(request.body?.projectId);
       if (provider === "claude") toggleClaudeMcp(database, Number.isInteger(projectId) ? projectId : undefined, name, enabled);
+      else if (provider === "antigravity") updateAntigravityMcp(name, (server) => {
+        if (!server) throw new Error("MCP 서버를 찾을 수 없습니다.");
+        const { disabled: _disabled, ...rest } = server;
+        return enabled ? rest : { ...rest, disabled: true };
+      });
       else toggleTomlMcp(provider as TomlMcpProvider, name, enabled);
       writeAudit(database, request.authUser!.id, "mcp.toggle", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null, enabled });
       response.json({ saved: true });
@@ -892,15 +942,16 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   router.delete("/tools/mcp/:provider/:scope/:name", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.params.provider) as Provider;
-      if (!["claude", "codex", "grok"].includes(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
+      if (!isProvider(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
       const name = String(request.params.name);
       if (!MCP_NAME_PATTERN.test(name)) throw new Error("유효하지 않은 MCP 이름입니다.");
       const projectId = Number(request.query.projectId);
       const validProjectId = Number.isInteger(projectId) && projectId > 0 ? projectId : undefined;
       database.transaction(() => {
         if (provider === "claude") deleteClaudeMcp(database, validProjectId, name);
+        else if (provider === "antigravity") updateAntigravityMcp(name, () => null);
         else deleteTomlMcp(provider as TomlMcpProvider, name);
-        if (credentialVault && (validProjectId || provider !== "claude")) credentialVault.removeMcpServer(provider, validProjectId ?? null, name);
+        if (credentialVault && provider !== "antigravity" && (validProjectId || provider !== "claude")) credentialVault.removeMcpServer(provider, validProjectId ?? null, name);
       })();
       writeAudit(database, request.authUser!.id, "mcp.delete", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null });
       response.status(204).end();

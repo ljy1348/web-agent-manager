@@ -1,3 +1,4 @@
+import { supportsFeature } from "../../../shared/providers";
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Ellipsis, RefreshCw } from "lucide-react";
 import { api } from "../../api";
@@ -362,7 +363,7 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
           <button type="button" onClick={() => void loadSnapshot(item)}>조회 원본</button>
           {user?.role === "admin" && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>키체인 읽기 끄기</button>}
         </ActionMenu>}>
-        {(item.provider === "codex" || item.provider === "claude") && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
+        {supportsFeature("resetCredits", item.provider) && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
         <KeychainNotice record={item} canAllow={user?.role === "admin"} onAllow={() => void setClaudeKeychain(true)} />
         {item.keepalive_sent_at && <p className="usage-note">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
         {usageKey(item) in snapshots && (snapshots[usageKey(item)]

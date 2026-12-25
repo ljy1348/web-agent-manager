@@ -1,10 +1,11 @@
+import { isProvider, PROVIDER_IDS, type Provider } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { GROK_HOOK_FILE } from "./runtime-files";
 
-export const SETTINGS_PROVIDERS = ["claude", "codex", "grok"] as const;
-export type SettingsProvider = typeof SETTINGS_PROVIDERS[number];
+export const SETTINGS_PROVIDERS = PROVIDER_IDS;
+export type SettingsProvider = Provider;
 
 interface BundleFile {
   provider: SettingsProvider;
@@ -21,6 +22,8 @@ export interface ProviderSettingsBundle {
   files: BundleFile[];
   // Claude 훅은 settings.json 전체가 아니라 hooks 키만 옮긴다(모델·권한 등 나머지 설정은 보존). null은 훅 없음.
   claudeHooks?: unknown;
+  // 만든 쪽이 다루던 지침 파일 목록. 새로 다루기 시작한 파일을 옛 번들이 "없는 것"으로 여겨 지우지 않게 한다(#229).
+  instructionScope?: string[];
 }
 
 export interface ProviderSettingsBackupMeta {
@@ -40,7 +43,7 @@ export interface ProviderSettingsSummary {
 }
 
 // 공급자별 동기화 범위. 자격증명·WAM 자체 훅/스킬 링크·컴퓨터별 값(신뢰 폴더, MCP 경로)은 설치본마다 달라 넣지 않는다.
-// TODO(#135): Grok 전역 지침 파일 위치를 확인하면 instructions에 추가한다. 일반 설정(모델·권한)도 후속 범위다.
+// TODO(#135): 일반 설정(모델·권한)은 후속 범위다.
 interface ProviderScope {
   instructions: string[];
   skillsDir: string;
@@ -55,17 +58,17 @@ const SCOPES: Record<SettingsProvider, ProviderScope> = {
   claude: { instructions: [".claude/CLAUDE.md"], skillsDir: ".claude/skills", skillExcludes: ["synced"], claudeSettings: ".claude/settings.json" },
   // `.system`은 Codex CLI 내장 스킬이라 버전별로 CLI가 설치한다. 훅은 config.toml을 건드리지 않도록 hooks.json만 다룬다.
   codex: { instructions: [".codex/AGENTS.md", ".codex/AGENTS.override.md"], skillsDir: ".codex/skills", skillExcludes: [".system"], hookFiles: [".codex/hooks.json"] },
-  grok: { instructions: [], skillsDir: ".grok/skills", skillExcludes: [], hookDir: { dir: ".grok/hooks", exclude: [GROK_HOOK_FILE] } },
+  grok: { instructions: [".grok/AGENTS.md"], skillsDir: ".grok/skills", skillExcludes: [], hookDir: { dir: ".grok/hooks", exclude: [GROK_HOOK_FILE] } },
+  antigravity: { instructions: [".gemini/AGENTS.md", ".gemini/GEMINI.md"], skillsDir: ".gemini/config/skills", skillExcludes: [], hookFiles: [".gemini/config/hooks.json"] },
 };
+
+// instructionScope가 없던 버전(~#228)이 다루던 지침 파일.
+const LEGACY_INSTRUCTION_SCOPE = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".codex/AGENTS.override.md"];
 
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const MAX_FILES = 3000;
 const MAX_BACKUPS = 50;
 const SKILL_NAME = /^[^/\\\0]{1,200}$/;
-
-function isProvider(value: unknown): value is SettingsProvider {
-  return typeof value === "string" && (SETTINGS_PROVIDERS as readonly string[]).includes(value);
-}
 
 // 요청으로 받은 공급자 목록을 검증·중복 제거한다. 비어 있으면 전체 공급자.
 export function parseSettingsProviders(value: unknown): SettingsProvider[] {
@@ -226,7 +229,7 @@ export class ProviderSettingsService {
       for (const file of this.hookFileNames(provider)) add(provider, file);
       if (provider === "claude") claudeHooks = this.readClaudeSettings()?.hooks ?? null;
     }
-    return { schemaVersion: 1, createdAt: new Date().toISOString(), providers, files, ...(providers.includes("claude") ? { claudeHooks } : {}) };
+    return { schemaVersion: 1, createdAt: new Date().toISOString(), providers, files, instructionScope: providers.flatMap((provider) => SCOPES[provider].instructions), ...(providers.includes("claude") ? { claudeHooks } : {}) };
   }
 
   // 번들 파일 경로가 해당 공급자의 관리 범위(지침 파일, 스킬 폴더 하위, 훅 파일) 안인지 확인한다.
@@ -274,6 +277,7 @@ export class ProviderSettingsService {
     let removed = 0;
     const skipped: string[] = [];
     const remove = (target: string): void => { fs.rmSync(target, { recursive: true, force: true }); removed += 1; };
+    const covered = new Set(Array.isArray(bundle.instructionScope) ? bundle.instructionScope : LEGACY_INSTRUCTION_SCOPE);
     for (const provider of bundle.providers) {
       const scope = SCOPES[provider];
       const files = bundle.files.filter((file) => file.provider === provider);
@@ -288,7 +292,7 @@ export class ProviderSettingsService {
       const linked = new Set([...scope.instructions, ...files.map((file) => file.path)].filter((file) => lstat(this.abs(file))?.isSymbolicLink()));
       for (const file of linked) skipped.push(`${file} (대상의 링크 파일 유지)`);
       for (const file of [...scope.instructions, ...this.hookFileNames(provider)]) {
-        if (linked.has(file)) continue;
+        if (linked.has(file) || (scope.instructions.includes(file) && !covered.has(file))) continue;
         if (!files.some((item) => item.path === file)) remove(this.abs(file));
       }
       for (const file of files) {

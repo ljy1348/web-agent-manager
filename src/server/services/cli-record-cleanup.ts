@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
+import Database from "better-sqlite3";
+import { PROVIDER_INFO, type providersWith } from "../../shared/providers";
+import { isAntigravityUsageKeepalivePrompt, isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 import type { AppDatabase } from "../core/database";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { readRollout } from "../providers/codex-rollout-file";
@@ -13,7 +15,7 @@ const SESSION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
 // Grok을 켜기만 해도 생기는 파일. 계획·압축 기록처럼 다른 파일이 있으면 작업한 기록으로 본다.
 const GROK_STARTUP_FILES = new Set(["summary.json", "chat_history.jsonl", "prompt_context.json", "events.jsonl", "system_prompt.txt", "title_refresh_idx", "updates.jsonl", "announcement_state.json"]);
 
-export interface RecordAccount { provider: "codex" | "grok"; root: string; env: Record<string, string> }
+export interface RecordAccount { provider: ReturnType<typeof providersWith<"automaticRecordCleanup">>[number]; root: string; env: Record<string, string> }
 export type SessionDeleter = (account: RecordAccount, sessionId: string) => Promise<void>;
 interface Candidate { id: string; file: string }
 
@@ -81,10 +83,34 @@ function* grokCandidates(root: string, now: number): Generator<Candidate | null>
   }
 }
 
+// 세션 유지용 임시 폴더에서 실행했고 WAM이 보낸 문구 하나만 있는 agy 대화를 고른다(#229).
+function* antigravityCandidates(root: string, now: number): Generator<Candidate | null> {
+  const file = path.join(path.dirname(root), "conversation_summaries.db");
+  if (!fs.existsSync(file)) return;
+  const summaries = new Database(file, { readonly: true, fileMustExist: true });
+  let rows: Array<{ id: string; preview: string; uris: string; modified: string }>;
+  try {
+    rows = summaries.prepare(`SELECT conversation_id AS id, preview, workspace_uris AS uris, last_modified_time AS modified
+      FROM conversation_summaries WHERE step_count <= 2 AND workspace_uris LIKE '%wam-agy-keepalive-%'`).all() as typeof rows;
+  } finally { summaries.close(); }
+  for (const { id, preview, uris, modified } of rows) {
+    const conversation = path.join(path.dirname(root), "conversations", `${id}.db`);
+    const settled = now - Date.parse(modified.replace(" ", "T").replace(/(\.\d{3})\d*/, "$1")) >= MIN_AGE_MS;
+    const automatic = /^\["file:\/\/[^"]*[\\/]wam-agy-keepalive-[^"\\/]+"\]$/.test(uris) && isAntigravityUsageKeepalivePrompt(preview);
+    yield SESSION_ID.test(id) && settled && automatic && fs.existsSync(conversation) ? { id, file: conversation } : null;
+  }
+}
+
+const CANDIDATES: Record<RecordAccount["provider"], (root: string, now: number) => Generator<Candidate | null>> = {
+  codex: codexCandidates, grok: grokCandidates, antigravity: antigravityCandidates,
+};
+const DELETE_ARGS: Record<RecordAccount["provider"], (sessionId: string) => string[]> = {
+  codex: (id) => ["delete", "--force", id], grok: (id) => ["sessions", "delete", id], antigravity: (id) => ["conversations", "clean", "--yes", id],
+};
+
 // CLI의 공식 삭제 명령을 쓴다. 파일만 지우면 CLI가 따로 가진 색인에 빈 항목이 남는다.
 export const deleteCliSession: SessionDeleter = (account, sessionId) => new Promise((resolve, reject) => {
-  const args = account.provider === "codex" ? ["delete", "--force", sessionId] : ["sessions", "delete", sessionId];
-  const resolved = resolveExecutableCommand(account.provider, args, findExecutable);
+  const resolved = resolveExecutableCommand(PROVIDER_INFO[account.provider].command, DELETE_ARGS[account.provider](sessionId), findExecutable);
   const child = execFile(resolved.command, resolved.args, {
     env: { ...process.env, ...account.env }, timeout: 60_000, windowsVerbatimArguments: resolved.verbatim, windowsHide: true,
   }, (error) => error ? reject(error) : resolve());
@@ -97,7 +123,7 @@ export async function removeAutomaticSessions(database: AppDatabase, account: Re
   const linked = database.prepare("SELECT 1 FROM chats WHERE provider = ? AND (provider_session_id = ? OR history_file = ?) LIMIT 1");
   let removed = 0;
   let checked = 0;
-  for (const candidate of account.provider === "codex" ? codexCandidates(account.root, now) : grokCandidates(account.root, now)) {
+  for (const candidate of CANDIDATES[account.provider](account.root, now)) {
     // 기록이 많아도 웹 요청이 밀리지 않게 틈틈이 양보한다.
     if (++checked % 10 === 0) await new Promise((resolve) => setImmediate(resolve));
     if (!candidate || linked.get(account.provider, candidate.id, candidate.file)) continue;

@@ -1,3 +1,4 @@
+import { supportsFeature } from "../../shared/providers";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -1762,10 +1763,10 @@ export class UsageMonitor {
           monitor_status: "ready",
           last_success_at: new Date().toISOString(),
         });
-        if ((monitor.adapter.id === "codex" || monitor.adapter.id === "claude") && source === "direct") {
+        if (supportsFeature("resetCredits", monitor.adapter.id) && source === "direct") {
           this.notifyResetCreditsChanged(monitor, previous?.details_json, parsed.details_json);
         }
-        if (monitor.adapter.id === "codex" || monitor.adapter.id === "claude") this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json);
+        if (supportsFeature("resetCredits", monitor.adapter.id)) this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json);
         this.resetNotifier?.observe(monitor.adapter.id, parsed.details_json, new Date(), monitor.account.id);
         keepaliveTrigger = detectUsageKeepaliveTrigger(monitor.adapter.id, previous?.details_json, parsed.details_json);
         keepaliveObservationAccepted = true;

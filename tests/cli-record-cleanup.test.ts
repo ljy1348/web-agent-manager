@@ -1,11 +1,12 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { codexKeepaliveSessionId, isEmptyGrokSession, removeAutomaticSessions, type RecordAccount } from "../src/server/services/cli-record-cleanup";
-import { CODEX_USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
+import { ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
 
 const id = (n: number) => `01a20000-0000-7000-8000-${String(n).padStart(12, "0")}`;
 const jsonl = (entries: object[]) => `${entries.map((entry) => JSON.stringify(entry)).join("\n")}\n`;
@@ -88,5 +89,27 @@ describe("Codex·Grok에 자동으로 쌓인 기록 정리(#186)", () => {
     expect(await removeAutomaticSessions(database, { provider: "codex", root, env: {} }, async (_account, session) => fs.rmSync(file(Number(session.slice(-1)))))).toBe(2);
     expect(fs.existsSync(file(3))).toBe(true);
     expect(await removeAutomaticSessions(database, { provider: "codex", root: path.join(dir, "없음"), env: {} }, failing)).toBe(0);
+  });
+
+  it("agy는 세션 유지용 임시 폴더에서 WAM 문구만 보낸 대화를 고른다(#229)", async () => {
+    const home = path.join(dir, "antigravity-cli");
+    fs.mkdirSync(path.join(home, "brain"), { recursive: true });
+    const summaries = new Database(path.join(home, "conversation_summaries.db"));
+    summaries.exec("CREATE TABLE conversation_summaries (conversation_id TEXT, preview TEXT, step_count INTEGER, last_modified_time TEXT, workspace_uris TEXT)");
+    const uuid = (n: number) => `0a200000-0000-4000-8000-${String(n).padStart(12, "0")}`;
+    const add = (n: number, { prompt = ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT, steps = 2, uri = "file:///tmp/wam-agy-keepalive-Ab12", modified = "2026-12-21 00:35:54.289942029+00:00" } = {}) => {
+      summaries.prepare("INSERT INTO conversation_summaries VALUES (?, ?, ?, ?, ?)").run(uuid(n), prompt, steps, modified, JSON.stringify([uri]));
+      write(path.join(home, "conversations", `${uuid(n)}.db`), "");
+    };
+    add(1);
+    add(2, { prompt: "이 폴더를 고쳐줘" });
+    add(3, { steps: 6 });
+    add(4, { uri: "file:///work/shop" });
+    add(5, { modified: new Date().toISOString().replace("T", " ").replace("Z", "+00:00") });
+    add(6, { uri: "file:///tmp/wam-agy-keepalive-Ab12/sub" });
+    summaries.close();
+    const remove = vi.fn(async (_account: RecordAccount, session: string) => fs.rmSync(path.join(home, "conversations", `${session}.db`)));
+    expect(await removeAutomaticSessions(database, { provider: "antigravity", root: path.join(home, "brain"), env: {} }, remove)).toBe(1);
+    expect(remove.mock.calls.map((call) => call[1])).toEqual([uuid(1)]);
   });
 });

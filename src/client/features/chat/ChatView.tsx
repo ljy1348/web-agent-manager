@@ -12,7 +12,7 @@ import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./Cha
 import { ToolSteps } from "./ToolSteps";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
-import { chatActivity, withBackgroundWork } from "../../lib/approvals";
+import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
 import { attachmentUrl, isImagePath, MessageBody } from "../../lib/attachments";
@@ -134,7 +134,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const text = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setText = (value: string | ((current: string) => string)): void => {
@@ -148,6 +148,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   const [subagentOpen, setSubagentOpen] = useState(false);
   const [subagentDelegations, setSubagentDelegations] = useState<Json[]>([]);
   const [nativeWorkingByChatId, setNativeWorkingByChatId] = useState<Record<number, number>>({});
+  const [subagentsProjectId, setSubagentsProjectId] = useState<number | null>(null);
   const [backgroundCommandsByChatId, setBackgroundCommandsByChatId] = useState<Record<number, Json[]>>({});
   const [menuOpen, setMenuOpen] = useState(false);
   const [attachmentStatus, setAttachmentStatus] = useState("");
@@ -330,6 +331,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         if (!active) return;
         setSubagentDelegations(data.delegations || []);
         setNativeWorkingByChatId(data.nativeWorkingByChatId || {});
+        setSubagentsProjectId(project.id);
         setBackgroundCommandsByChatId(data.backgroundCommandsByChatId || {});
       }).catch(() => {
         if (!active) return;
@@ -343,6 +345,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     return () => { active = false; window.clearInterval(timer); };
     // 답변이 끝난 순간 바로 다시 읽어, 뒤에서 도는 작업이 있는데 잠시 대기중으로 보이지 않게 한다.
   }, [project?.id, user?.role, selectedChat?.id, selectedChat?.busy]);
+  // 지금 프로젝트의 채팅은 자주 새로 읽는 값을, 다른 프로젝트의 채팅은 목록에 담겨 온 값을 쓴다.
+  const withSubagents = (chat: Json): Json => subagentsProjectId === project?.id && projectChatIds.has(chat.id) ? { ...chat, working_subagents: workingSubagentCounts[chat.id] ?? 0 } : chat;
   const workingSubagentCounts = useMemo(
     () => mergeWorkingSubagentCounts(workingSubagentCountsBySourceChat(subagentDelegations), nativeWorkingByChatId),
     [subagentDelegations, nativeWorkingByChatId],
@@ -456,10 +460,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   // 이 채팅이 맡긴 작업의 요청도 대화 안에 따로 보이므로 뺀다.
   const otherPendingApprovals = pendingApprovals.filter((item: Json) => item.chat_id !== selectedChat?.id && !delegatedApprovals.includes(item));
   // 채팅 상태에 뒤에서 도는 서브 에이전트를 합쳐 표시한다.
-  const activityOf = (chat: Json) => withBackgroundWork(chatActivity(chat, pendingApprovals), workingSubagentCounts[chat.id]);
+  const activityOf = (chat: Json) => chatActivity(withSubagents(chat), pendingApprovals);
   const selectedActivity = selectedChat ? activityOf(selectedChat) : null;
   const backgroundSummary = selectedChat && selectedActivity?.className === "background"
-    ? `서브 에이전트 ${workingSubagentCounts[selectedChat.id]}개`
+    ? `서브 에이전트 ${withSubagents(selectedChat).working_subagents}개`
     : "";
   const providerList = Array.isArray(providers) ? providers : [];
   const providerMeta = (provider: string | null | undefined): Json => providerList.find((item: Json) => item.id === provider) || { id: provider, label: provider, usageWindowId: "session", usageWindowLabels: {}, supportsPermissionMode: false };
@@ -990,6 +994,12 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     // 전송 예약은 바로 이어지는 조합 확정에만 유효하다. 그 전에 다른 키가 오면 확정이 오지 않은 것으로 보고
     // 버려서, 나중의 무관한 조합 확정이 전송을 일으키지 않게 한다.
     submitAfterComposition.current = false;
+    // CLI처럼 Tab을 누르면 제안을 입력창에 넣어 고쳐 쓸 수 있다.
+    if (event.key === "Tab" && !event.shiftKey && !event.altKey && !event.ctrlKey && !text && promptSuggestion) {
+      event.preventDefault();
+      setText(promptSuggestion);
+      return;
+    }
     if (mention) {
       if (event.key === "Escape") {
         event.preventDefault();
@@ -1166,7 +1176,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     ];
     const sectionOf = ({ className }: { className: string }): number => ["needs-approval", "rate-limited", "error"].includes(className) ? 0 : ["working", "background"].includes(className) ? 1 : 2;
     for (const chat of items) {
-      const activity = withBackgroundWork(chatActivity(chat, pending), workingSubagentCounts[chat.id]);
+      const activity = chatActivity(withSubagents(chat), pending);
       sections[sectionOf(activity)].chats.push({ chat, activity });
     }
     // 다른 컴퓨터의 채팅은 같은 묶음 뒤에 컴퓨터 이름과 함께 보여준다(#193).
@@ -1185,7 +1195,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             onClick={() => { void (other ? onOpenComputerChat(other.nodeId, Number(chat.id)) : onOpenChat(Number(chat.id))); if (mobile) setMenuOpen(false); }}>
             <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
             <span className="active-chat-title">{chat.title}</span>
-            <span className="active-chat-meta"><span className={`provider ${chat.provider}`}>{compactProviderLabel(chat.provider, providerFull)}</span> · {projectName} · <span className={`activity-text ${activity.className}`}>{activity.label}</span></span>
+            <span className="active-chat-meta"><span className={`provider ${chat.provider}`}>{compactProviderLabel(chat.provider, providerFull)}</span><span className="active-chat-project">{` · ${projectName}`}</span>{" · "}<span className={`activity-text ${activity.className}`}>{activity.label}</span></span>
           </button>;
         })}
       </div>;
@@ -1200,7 +1210,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
   }
   function renderChatItem(chat: Json, mobile = false): React.ReactElement {
     const activity = activityOf(chat);
-    const workingSubagents = workingSubagentCounts[chat.id] ?? 0;
+    const workingSubagents = Number(withSubagents(chat).working_subagents) || 0;
     const selectedForBulk = selectedChatIds.includes(Number(chat.id));
     const providerFull = providerMeta(chat.provider).label;
     const content = <>
@@ -1446,8 +1456,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         {selectedChat && testOnly && <div className="composer test-only-notice" role="note">테스트 전용 계정에서는 채팅 입력과 운영 제어를 사용할 수 없습니다.</div>}
         {selectedChat && !testOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
           event.preventDefault();
-          if (!text.trim()) return;
-          const outgoing = text;
+          // 빈 입력창에서 보내면 옅게 보이는 CLI의 제안을 보낸다(#228).
+          const outgoing = text.trim() ? text : promptSuggestion ?? "";
+          if (!outgoing) return;
           const outgoingPreviews = attachmentPreviews;
           setText("");
           setAttachmentPreviews([]);
@@ -1467,7 +1478,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
             <img src={attachmentUrl(project.id, item.path)} alt={item.name} />
             <button type="button" aria-label={`${item.name} 첨부 제거`} onClick={() => removeAttachmentPreview(item.path)}>×</button>
           </div>)}</div>}
-          <div className={`composer-row${composerIdle ? " is-idle" : ""}`} onFocus={composer.onFocus} onBlur={composer.onBlur} onClick={(event) => { if (composerIdle && !(event.target as Element).closest("button, input")) textarea.current?.focus(); }}>
+          <div className={`composer-row${composerIdle ? ` is-idle${promptSuggestion ? " has-suggestion" : ""}` : ""}`} onFocus={composer.onFocus} onBlur={composer.onBlur} onClick={(event) => { if (composerIdle && !(event.target as Element).closest("button, input")) textarea.current?.focus(); }}>
             <input ref={fileInput} type="file" multiple hidden onChange={(event) => { void uploadAttachments(Array.from(event.target.files ?? [])); event.target.value = ""; }} />
             <div className="composer-input-wrap">
               {commandMenuOpen && <div className="slash-menu" role="listbox" aria-label="슬래시 명령어">
@@ -1511,7 +1522,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
                 onPaste={handlePaste}
                 onKeyDown={handleComposerKeyDown}
                 onCompositionEnd={handleComposerCompositionEnd}
-                placeholder="질문을 입력하세요"
+                placeholder={promptSuggestion || "질문을 입력하세요"}
                 rows={1}
               />
             </div>
@@ -1521,7 +1532,7 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
               <QuickPromptMenu draft={text}
                 onInsert={(value) => { setText((current) => current.trim() ? `${current.trimEnd()}\n${value}` : value); textarea.current?.focus(); }}
                 onSend={(value) => { setSendError(""); void send(value).catch((error: any) => setSendError(error?.message || "메시지 전송에 실패했습니다.")); }} />
-              <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim()}><ArrowUp size={20} aria-hidden="true" /></button>
+              <button className="primary send-button" aria-label="전송" title="전송" disabled={!text.trim() && !promptSuggestion}><ArrowUp size={20} aria-hidden="true" /></button>
             </div>
           </div>
         </form>}

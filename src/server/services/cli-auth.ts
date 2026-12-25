@@ -1,3 +1,4 @@
+import { PROVIDER_IDS, type Provider } from "../../shared/providers";
 import { execFile } from "node:child_process";
 import pty, { type IPty } from "node-pty";
 import type { AppConfig } from "../core/config";
@@ -7,7 +8,7 @@ import { findExecutable } from "./agent-integration";
 import { resolveCommand, resolvePtyCommand } from "../core/windows-command";
 import { configDirEnvironmentName, defaultCodexHome, type AgentAccountService } from "./agent-accounts";
 
-export type CliAuthProvider = "codex" | "claude" | "grok" | "antigravity" | "github";
+export type CliAuthProvider = Provider | "github";
 
 export interface CliAuthStatus {
   provider: CliAuthProvider;
@@ -120,7 +121,7 @@ export class CliAuthManager {
   // 로그인 대상 목록을 만든다. Codex·Claude는 등록된 계정 슬롯마다 하나씩, GitHub은 하나뿐이다.
   private targets(): Array<{ provider: CliAuthProvider; accountId: number | null; accountLabel: string | null; configDir: string | null }> {
     const list: Array<{ provider: CliAuthProvider; accountId: number | null; accountLabel: string | null; configDir: string | null }> = [];
-    for (const provider of ["codex", "claude", "grok", "antigravity"] as const) {
+    for (const provider of PROVIDER_IDS) {
       for (const account of this.accounts.list(provider)) {
         list.push({ provider, accountId: account.id, accountLabel: account.label, configDir: account.config_dir });
       }

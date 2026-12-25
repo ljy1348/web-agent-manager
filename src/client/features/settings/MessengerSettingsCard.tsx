@@ -1,3 +1,4 @@
+import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import type { Provider } from "../../../shared/types";
@@ -13,7 +14,7 @@ interface Form { enabled: boolean; botToken: string; appToken: string; users: st
 
 const NAMES: Record<Service, string> = { slack: "Slack", discord: "Discord" };
 const STATES: Record<Messenger["state"], string> = { off: "꺼짐", connecting: "연결 중", connected: "연결됨", error: "오류" };
-const PROVIDERS: Array<[Provider, string]> = [["claude", "Claude"], ["codex", "Codex"], ["grok", "Grok"], ["antigravity", "Antigravity"]];
+const PROVIDERS: Array<[Provider, string]> = PROVIDER_OPTIONS.map(({ id, label }) => [id, label]);
 
 // Slack 앱 만들기 화면에 그대로 붙여 넣는 설정.
 export const SLACK_MANIFEST = JSON.stringify({

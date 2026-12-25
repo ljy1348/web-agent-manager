@@ -2,9 +2,10 @@ import React, { useEffect, useState } from "react";
 import { Plug, RefreshCw } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
+import { PROVIDER_LABELS, type Provider } from "../../shared/providers";
 
 interface AgentIntegrationStatus {
-  provider: "codex" | "claude" | "grok";
+  provider: Provider;
   cliInstalled: boolean;
   version: string | null;
   skillsInstalled: boolean;
@@ -12,9 +13,7 @@ interface AgentIntegrationStatus {
   ready: boolean;
 }
 
-const PROVIDER_LABELS = { codex: "Codex", claude: "Claude", grok: "Grok" } as const;
-
-// 서버 시작 시 실패한 Codex·Claude 연동에 관리자 연결 버튼을 제공한다.
+// 서버 시작 시 실패한 공급자 연동에 관리자 연결 버튼을 제공한다.
 export function AgentIntegrationNotice({ user }: { user: Json }): React.ReactElement | null {
   const [integrations, setIntegrations] = useState<AgentIntegrationStatus[]>([]);
   const [installing, setInstalling] = useState<AgentIntegrationStatus["provider"] | null>(null);

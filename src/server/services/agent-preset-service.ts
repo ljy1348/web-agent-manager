@@ -1,3 +1,4 @@
+import { isProvider } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -222,7 +223,7 @@ export class AgentPresetService {
     if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("프로필 설정 snapshot이 필요합니다.");
     const config = structuredClone(value as Record<string, unknown>);
     const runtime = config.runtime;
-    if (!runtime || typeof runtime !== "object" || !["codex", "claude", "grok"].includes(String((runtime as Record<string, unknown>).provider))) {
+    if (!runtime || typeof runtime !== "object" || !isProvider((runtime as Record<string, unknown>).provider)) {
       throw new Error("프로필 runtime provider가 올바르지 않습니다.");
     }
     if (config.taskKind !== undefined && config.taskKind !== taskKind) throw new Error("프로필 설정의 작업 종류가 일치하지 않습니다.");

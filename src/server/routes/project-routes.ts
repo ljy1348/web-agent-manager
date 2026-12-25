@@ -65,8 +65,15 @@ function visibleChats(chats: Array<Record<string, unknown>>, adapterById: Map<Pr
 export function createProjectRouter(database: AppDatabase, config: AppConfig, sessions: SessionManager, adapters: ProviderAdapter[], accounts: AgentAccountService, historyCache: HistoryCache, backups?: SessionBackupService, gitWorkspaces?: GitWorkspaceService, commandService?: TaskCommandService, promptQueue?: ChatPromptQueueService, branches?: ConversationBranchService,
   chatDeletion?: ChatDeletionService,
   onInterrupted?: (chatId: number, user: AuthUser) => void,
+  subagentCounts?: (chats: Array<Record<string, unknown>>) => Record<number, number>,
 ): Router {
   const router = Router();
+  // 목록에 보일 채팅만 남기고, 뒤에서 일하는 서브 에이전트 수를 함께 담는다(#229).
+  const listed = (chats: Array<Record<string, unknown>>): Array<Record<string, unknown>> => {
+    const visible = visibleChats(chats, adapterById);
+    const counts = subagentCounts?.(visible) ?? {};
+    return visible.map((chat) => ({ ...chat, working_subagents: counts[Number(chat.id)] ?? 0 }));
+  };
   const taskCommands = commandService ?? new TaskCommandService(database);
   // 실제 서버는 service를 명시적으로 주입한다. 독립 라우터/구버전 임베더는 flag를 명시했을 때만
   // 새 DB 계약을 사용해 기존 최소 SessionManager 통합도 깨지지 않게 한다.
@@ -227,7 +234,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
           AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL)
         ORDER BY c.updated_at DESC
       `).all(new Date(Date.now() - EXTERNAL_DONE_VISIBLE_MS).toISOString()) as Array<Record<string, unknown>>;
-      response.json({ chats: visibleChats(active, adapterById) });
+      response.json({ chats: listed(active) });
       return;
     }
     // 최근 채팅부터 나눠 받는다(#199). 열려 있거나 승인을 기다리는 채팅과 작업공간별 채팅은 개수와 상관없이 모두 준다.
@@ -235,11 +242,11 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     const limit = Number(request.query.limit);
     if (Number.isInteger(projectId) && projectId > 0 && Number.isInteger(limit) && limit > 0) {
       const include = String(request.query.include ?? "").split(",").map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 10);
-      const listed = "project_id = ? AND origin = 'user' AND delete_requested_at IS NULL";
+      const listedWhere = "project_id = ? AND origin = 'user' AND delete_requested_at IS NULL";
       const projectless = (database.prepare("SELECT projectless FROM projects WHERE id = ?").get(projectId) as { projectless: number } | undefined)?.projectless === 1;
-      const recent = database.prepare(`SELECT id FROM chats WHERE ${listed} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY updated_at DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
+      const recent = database.prepare(`SELECT id FROM chats WHERE ${listedWhere} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY updated_at DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
       const always = database.prepare(`
-        SELECT id FROM chats WHERE ${listed} AND (
+        SELECT id FROM chats WHERE ${listedWhere} AND (
           ${projectless ? "" : "worktree_path IS NOT NULL OR"} status NOT IN ('stopped', 'error') OR busy = 1
           OR id IN (SELECT chat_id FROM rate_limit_waits) OR id IN (SELECT chat_id FROM approvals WHERE status = 'pending')
           OR id IN (SELECT value FROM json_each(?))
@@ -253,8 +260,8 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY c.updated_at DESC
       `).all(JSON.stringify([...recent, ...always].map((row) => row.id))) as Array<Record<string, unknown>>;
-      const { total } = database.prepare(`SELECT COUNT(*) AS total FROM chats WHERE ${listed}`).get(projectId) as { total: number };
-      const visible = visibleChats(rows, adapterById);
+      const { total } = database.prepare(`SELECT COUNT(*) AS total FROM chats WHERE ${listedWhere}`).get(projectId) as { total: number };
+      const visible = listed(rows);
       response.json({ chats: visible, total: total - (rows.length - visible.length) });
       return;
     }
@@ -276,7 +283,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC LIMIT 300
       `).all();
-    const visible = visibleChats(chats as Array<Record<string, unknown>>, adapterById);
+    const visible = listed(chats as Array<Record<string, unknown>>);
     logChatServer("chats:list", {
       userId: (request as AuthenticatedRequest).authUser?.id ?? null,
       projectId: Number.isInteger(projectId) && projectId > 0 ? projectId : null,
@@ -517,8 +524,9 @@ function resolvePinnedPreset(
       const adapter = adapterById.get(chat.provider);
       const queuedPrompts = promptQueue ? promptQueue.list(chatId) : [];
       const cliQueue = sessions.cliQueue(chatId);
+      const promptSuggestion = sessions.promptSuggestion(chatId);
       if (!chat.history_file || !adapter) {
-        response.json({ messages: [], hasMore: false, queuedPrompts, cliQueue });
+        response.json({ messages: [], hasMore: false, queuedPrompts, cliQueue, promptSuggestion });
         return;
       }
       const all = historyCache.get(adapter, chat.history_file)?.messages ?? [];
@@ -536,7 +544,7 @@ function resolvePinnedPreset(
       const after = at(request.query.after);
       if (around >= 0) { startIndex = Math.max(0, around - Math.floor(limit / 2)); endIndex = Math.min(all.length, startIndex + limit); }
       else if (after >= 0) { startIndex = after + 1; endIndex = Math.min(all.length, startIndex + limit); }
-      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, hasNewer: endIndex < all.length, ...(request.query.around ? { found: around >= 0 } : {}), queuedPrompts, cliQueue });
+      response.json({ messages: all.slice(startIndex, endIndex), hasMore: startIndex > 0, hasNewer: endIndex < all.length, ...(request.query.around ? { found: around >= 0 } : {}), queuedPrompts, cliQueue, promptSuggestion });
     } catch (error) {
       next(error);
     }

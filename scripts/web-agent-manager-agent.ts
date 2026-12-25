@@ -1,3 +1,4 @@
+import { PROVIDER_IDS } from "../src/shared/providers";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
@@ -22,7 +23,7 @@ interface JsonRpcRequest {
 // 도구에서 고를 수 있는 공급자. 서버의 어댑터 목록과 같아야 한다(#100: agy가 빠져 위임·토론에 고를 수 없었다).
 const PROVIDER_SCHEMA = {
   type: "string",
-  enum: ["codex", "claude", "grok", "antigravity"],
+  enum: [...PROVIDER_IDS],
   description: "antigravity는 agy(Gemini 모델 등)입니다.",
 };
 

@@ -1,0 +1,50 @@
+// 공급자에 관한 사실을 한 곳에서 관리한다(#229). 목록·이름·명령을 다른 파일에 다시 적지 않는다.
+// 새 공급자를 추가하면 여기부터 고친다. tests/provider-registry.test.ts가 다른 곳에 적힌 목록과 사유 없는 누락을 잡는다.
+export const PROVIDER_IDS = ["claude", "codex", "grok", "antigravity"] as const;
+export type Provider = typeof PROVIDER_IDS[number];
+
+interface ProviderInfo {
+  label: string;
+  // PATH에서 찾는 CLI 실행 파일 이름
+  command: string;
+}
+
+export const PROVIDER_INFO: Record<Provider, ProviderInfo> = {
+  claude: { label: "Claude", command: "claude" },
+  codex: { label: "Codex", command: "codex" },
+  grok: { label: "Grok", command: "grok" },
+  antigravity: { label: "Antigravity", command: "agy" },
+};
+
+// 저장된 값(문자열)으로도 찾을 수 있게 넓은 타입으로 둔다.
+export const PROVIDER_LABELS: Record<string, string> = Object.fromEntries(PROVIDER_IDS.map((id) => [id, PROVIDER_INFO[id].label]));
+export const PROVIDER_OPTIONS = PROVIDER_IDS.map((id) => ({ id, label: PROVIDER_INFO[id].label }));
+
+// 요청이나 저장된 값이 WAM이 아는 공급자인지 확인한다.
+export function isProvider(value: unknown): value is Provider {
+  return typeof value === "string" && (PROVIDER_IDS as readonly string[]).includes(value);
+}
+
+// 모든 공급자에 똑같이 넣지 못한 기능과 그 이유. 여기에 이유를 적지 않은 누락은 결함이다.
+export const PROVIDER_EXCEPTIONS = {
+  extraAccounts: { antigravity: "CLI에 데이터 폴더를 따로 지정하는 설정이 없어 기본 계정만 쓴다(#195)." },
+  resetCredits: { grok: "CLI에 사용량 초기화권이 없다.", antigravity: "CLI에 사용량 초기화권이 없다." },
+  fork: { antigravity: "분기한 대화의 기록에 이전 내용이 없어, 이어 붙이는 작업을 마친 뒤 넣는다." },
+  planReview: { antigravity: "CLI에 계획을 확인받는 화면이 없다." },
+  promptSuggestion: { codex: "CLI에 다음 문장을 제안하는 기능이 없다.", antigravity: "CLI에 다음 문장을 제안하는 기능이 없다." },
+  turnHooks: { antigravity: "훅 파일(hooks.json)이 사용자와 함께 쓰는 하나뿐이라 고치지 않고, 요약 DB와 화면으로 작업 상태를 안다." },
+  startupMemoryHook: { grok: "실행 인자(--rules)로 전달한다.", antigravity: "실행 인자(--add-dir)로 전달한다." },
+  automaticRecordCleanup: { claude: "사용량 조회 기록은 별도 정리(removeUsageOnlyRecords)가 맡는다." },
+} as const satisfies Record<string, Partial<Record<Provider, string>>>;
+
+export type ProviderFeature = keyof typeof PROVIDER_EXCEPTIONS;
+type Excluded<F extends ProviderFeature> = keyof typeof PROVIDER_EXCEPTIONS[F];
+
+// 이 기능을 쓰는 공급자. 예외에 적힌 공급자만 빠진다.
+export function providersWith<F extends ProviderFeature>(feature: F): Array<Exclude<Provider, Excluded<F>>> {
+  return PROVIDER_IDS.filter((id) => !(id in PROVIDER_EXCEPTIONS[feature])) as Array<Exclude<Provider, Excluded<F>>>;
+}
+
+export function supportsFeature(feature: ProviderFeature, provider: string): boolean {
+  return isProvider(provider) && !(provider in PROVIDER_EXCEPTIONS[feature]);
+}

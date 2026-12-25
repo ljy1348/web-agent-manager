@@ -1,3 +1,4 @@
+import { isProvider } from "../../shared/providers";
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
@@ -67,7 +68,7 @@ export function parseTasks(value: unknown, existing: string[] = []): Array<{ key
     const prompt = text(item.prompt);
     if (!prompt || prompt.length > 50_000) throw new Error(`작업 ${key}의 내용(prompt)은 1자 이상 50,000자 이하여야 합니다.`);
     const provider = text(item.provider);
-    if (provider && !["codex", "claude", "grok", "antigravity"].includes(provider)) throw new Error(`작업 ${key}의 공급자가 올바르지 않습니다.`);
+    if (provider && !isProvider(provider)) throw new Error(`작업 ${key}의 공급자가 올바르지 않습니다.`);
     const options: TaskOptions = {
       work: parseWorkRequest(item.work), computer: text(item.computer), provider: provider as Provider | undefined, model: text(item.model), effort: text(item.effort), account: text(item.account),
       ...(item.sideEffects === true ? { sideEffects: true } : {}),

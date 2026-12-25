@@ -1,3 +1,4 @@
+import { isProvider } from "../../shared/providers";
 import fs from "node:fs";
 import os from "node:os";
 import si from "systeminformation";
@@ -66,7 +67,7 @@ export function parseRoutingSettings(value: unknown): RoutingSettings {
   const rules: RoutingSettings["rules"] = {};
   for (const [key, raw] of Object.entries((input.rules ?? {}) as Record<string, RoutingRule | null>)) {
     if (!raw) continue;
-    if (!keys.has(key) || !["codex", "claude", "grok", "antigravity"].includes(raw.provider) || typeof raw.model !== "string" || !raw.model || raw.model.length > 80
+    if (!keys.has(key) || !isProvider(raw.provider) || typeof raw.model !== "string" || !raw.model || raw.model.length > 80
       || (raw.effort !== null && raw.effort !== undefined && !/^[a-z][a-z-]{0,19}$/.test(raw.effort))) throw new Error("작업별 모델 설정이 올바르지 않습니다.");
     rules[key] = { provider: raw.provider, model: raw.model, effort: raw.effort ?? null };
   }

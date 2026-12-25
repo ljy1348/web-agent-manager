@@ -1,3 +1,4 @@
+import { providersWith } from "../shared/providers";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
@@ -68,6 +69,7 @@ import { AgentIntegrationManager } from "./services/agent-integration";
 import { createAgentIntegrationRouter } from "./routes/agent-integration-routes";
 import { createAgentDelegationRouter, WORKSPACE_UPLOAD_PATHS } from "./routes/agent-delegation-routes";
 import { NativeSubagentService } from "./services/native-subagents";
+import { workingSubagentCounts } from "./services/working-subagents";
 import { removeUsageOnlyRecords } from "./services/usage-record-cleanup";
 import { removeAutomaticSessions } from "./services/cli-record-cleanup";
 import { isProviderEnabled } from "./services/provider-preferences";
@@ -337,7 +339,7 @@ async function main(): Promise<void> {
     void approvals.handleCodexHook(request.body, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER])).then((result) => response.json(result)).catch(next);
   });
   // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로, 시작 훅의 공용 기억(#165) 말고는 빈 JSON만 돌려준다.
-  for (const provider of ["claude", "codex", "grok"] as const) {
+  for (const provider of providersWith("turnHooks")) {
     app.post(`/internal/${provider}/hook-event`, (request, response) => {
       if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
       agentHookEvents.handle(provider, request.headers[HOOK_CHAT_ID_HEADER], request.body ?? {});
@@ -386,8 +388,16 @@ async function main(): Promise<void> {
     (provider, file) => adapters.find((adapter) => adapter.id === provider)?.isHiddenHistoryFile?.(file) ?? false);
   app.use("/api", createChatSearchRouter(chatSearch));
   const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime, (chatId) => chatSearch.forget(chatId));
+  const nativeSubagents = new NativeSubagentService(adapters, {
+    homeDir: config.homeDir,
+    accountConfigDir: (accountId) => {
+      if (!accountId) return null;
+      const row = database.prepare("SELECT config_dir FROM agent_accounts WHERE id = ?").get(accountId) as { config_dir: string | null } | undefined;
+      return row?.config_dir ?? null;
+    },
+  });
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
-    (chatId, user) => agentBridge.stopLoops(chatId, user)));
+    (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats)));
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
@@ -426,14 +436,6 @@ async function main(): Promise<void> {
   app.use("/api", createAgentIntegrationRouter(database, agentIntegrations));
   app.use("/api", createCliAuthRouter(database, cliAuth));
   app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));
-  const nativeSubagents = new NativeSubagentService(adapters, {
-    homeDir: config.homeDir,
-    accountConfigDir: (accountId) => {
-      if (!accountId) return null;
-      const row = database.prepare("SELECT config_dir FROM agent_accounts WHERE id = ?").get(accountId) as { config_dir: string | null } | undefined;
-      return row?.config_dir ?? null;
-    },
-  });
   app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
@@ -504,8 +506,8 @@ async function main(): Promise<void> {
     await removeUsageOnlyRecords(database, roots)
       .then((count) => { if (count) log.info("사용량 조회만 남은 Claude 기록을 정리했습니다", { count }); })
       .catch((error) => log.error("Claude 기록을 정리하지 못했습니다", { error }));
-    // Grok의 빈 기록과 Codex의 세션 유지 기록도 한 계정씩 차례로 정리한다(#186).
-    for (const provider of ["codex", "grok"] as const) {
+    // Grok의 빈 기록과 Codex·agy의 세션 유지 기록도 한 계정씩 차례로 정리한다(#186).
+    for (const provider of providersWith("automaticRecordCleanup")) {
       const adapter = adapters.find((item) => item.id === provider);
       if (!adapter || !isProviderEnabled(database, provider)) continue;
       for (const account of accounts.list(provider)) {

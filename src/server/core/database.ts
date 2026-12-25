@@ -1,3 +1,4 @@
+import { PROVIDER_IDS } from "../../shared/providers";
 import Database from "better-sqlite3";
 import path from "node:path";
 import type { AppConfig } from "./config";
@@ -2322,7 +2323,7 @@ const DEFAULT_ACCOUNT_LABEL = "기본";
 function migrateAgentAccounts(database: AppDatabase): void {
   // 예전 기본 이름은 공급자 이름과 겹쳐 보여 "기본"으로 줄인다. 사용자가 직접 바꾼 이름은 건드리지 않는다(#134).
   const oldDefaultLabels = { codex: "기본 Codex 계정", claude: "기본 Claude 계정", grok: "기본 Grok 계정", antigravity: "기본 Antigravity 계정" } as const;
-  for (const provider of ["codex", "claude", "grok", "antigravity"] as const) {
+  for (const provider of PROVIDER_IDS) {
     database.prepare(`
       INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default)
       SELECT ?, ?, 'default', NULL, 1

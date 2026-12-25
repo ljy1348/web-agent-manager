@@ -26,7 +26,7 @@ export function WorkNow({ approvals, activeChats, otherComputerChats, projects, 
   const projectName = (id: unknown): string => projects.find((item) => Number(item.id) === Number(id))?.name || "프로젝트";
   const rows = activeChats
     .map((chat) => ({ chat, activity: chatActivity(chat, pending) }))
-    .filter(({ activity }) => activity.className === "working" || ATTENTION_STATES.includes(activity.className))
+    .filter(({ activity }) => ["working", "background"].includes(activity.className) || ATTENTION_STATES.includes(activity.className))
     .sort((left, right) => Number(ATTENTION_STATES.includes(right.activity.className)) - Number(ATTENTION_STATES.includes(left.activity.className)));
   const elsewhere = otherComputerChats.filter(({ activity }) => !["idle", "completed"].includes(activity.className));
   const idleCount = activeChats.filter((chat) => chatActivity(chat, pending).className === "idle").length + otherComputerChats.length - elsewhere.length;

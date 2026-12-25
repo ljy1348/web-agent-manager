@@ -1,3 +1,4 @@
+import { providersWith } from "../../shared/providers";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
@@ -9,7 +10,7 @@ import type { UsageMonitor } from "../services/usage-monitor";
 import type { SessionManager } from "../services/session-manager";
 import type { AgentAccountSummary, Provider, UsageMonitorScope } from "../../shared/types";
 
-const PROVIDERS = new Set<Provider>(["codex", "claude", "grok"]);
+const PROVIDERS = new Set<Provider>(providersWith("extraAccounts"));
 const SCOPES = new Set<UsageMonitorScope>(["default", "all"]);
 
 // 계정 슬롯 관리와 사용량 조회 범위 설정 API를 구성한다.

@@ -72,7 +72,7 @@ export function askUserQuestionPayload(item: Json): AskUserQuestionEntry[] | nul
   }
 }
 
-// Claude AskUserQuestion · Codex requestUserInput · Antigravity 터미널 번호 질문을 단일 질문 카드 규격으로 해석한다.
+// Claude AskUserQuestion · Codex requestUserInput · 터미널 질문(Codex·Grok·Antigravity·Claude)을 단일 질문 카드 규격으로 해석한다.
 export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec | null {
   const claudeQuestions = askUserQuestionPayload(item);
   if (claudeQuestions) return { mode: "claude_hook", questions: claudeQuestions };
@@ -98,7 +98,7 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
         }));
       return questions.length ? { mode: "codex_user_input", questions } : null;
     }
-    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options) && payload.options.length >= 2) {
+    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options)) {
       const options: AskUserQuestionOption[] = payload.options
         .filter((opt: Json) => opt && typeof opt.label === "string")
         .map((opt: Json, index: number) => ({
@@ -106,7 +106,8 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
           label: String(opt.label),
           description: typeof opt.description === "string" && opt.description ? opt.description : undefined,
         }));
-      if (options.length >= 2) {
+      // 선택지가 없으면 글로만 답하는 질문이다(#227).
+      if (options.length >= 2 || !options.length) {
         return {
           mode: "terminal_menu",
           questions: [{
@@ -211,7 +212,12 @@ export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatA
 
 // 채팅의 실행 상태와 pending 승인을 합쳐 사용자가 볼 작업 상태를 계산한다. busy는 서버가 채팅별로 DB에
 // 영속화해 관리하는 값을 그대로 받되, 종료 상태는 남아 있는 옛 busy 값보다 우선한다.
+// 서버가 목록에 넣어 준 서브 에이전트 수(working_subagents)도 반영해, 어느 화면에서 봐도 같은 상태가 나오게 한다(#229).
 export function chatActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
+  return withBackgroundWork(ownActivity(chat, pendingApprovals), Number(chat.working_subagents) || 0);
+}
+
+function ownActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
   if (pendingApprovals.some((item) => item.chat_id === chat.id)) return { label: "권한 요청", className: "needs-approval" };
   if (!!chat.rate_limit_waiting) return { label: "리밋 대기", className: "rate-limited" };
   if (!!chat.external_busy && ["stopped", "error"].includes(chat.status)) return { label: "앱 작업중", className: "working" };

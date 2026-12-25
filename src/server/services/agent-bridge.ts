@@ -1,3 +1,4 @@
+import { PROVIDER_IDS } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -690,7 +691,7 @@ export class AgentBridge {
   // 같은 모델의 버릇을 피하려고 이 컴퓨터에서 써 본 다른 공급자에게 평가를 맡긴다. 없으면 같은 공급자의 새 채팅이 한다.
   private defaultJudge(provider: Provider): Provider {
     const used = this.dependencies.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND history_file IS NOT NULL LIMIT 1");
-    return (["codex", "claude", "grok", "antigravity"] as Provider[]).find((id) => id !== provider && this.isSupportedProvider(id) && isProviderEnabled(this.dependencies.database, id) && used.get(id)) ?? provider;
+    return PROVIDER_IDS.find((id) => id !== provider && this.isSupportedProvider(id) && isProviderEnabled(this.dependencies.database, id) && used.get(id)) ?? provider;
   }
 
   // 이번 위임 프롬프트에 대한 턴이 실제로 끝났는지 확인한다.

@@ -4,13 +4,14 @@ import { CheckCircle2, KeyRound, LoaderCircle, Plus, Square, Trash2, X } from "l
 import { api } from "../api";
 import type { Json } from "../types";
 import { AuthTerminal } from "../features/terminal/AuthTerminal";
+import { PROVIDER_EXCEPTIONS, PROVIDER_IDS, PROVIDER_LABELS } from "../../shared/providers";
 import { useDialogHistory } from "../lib/dialog-history";
 
-export const CLI_AUTH_LABELS: Record<string, string> = { codex: "Codex", claude: "Claude", grok: "Grok", antigravity: "Antigravity", github: "GitHub" };
+export const CLI_AUTH_LABELS: Record<string, string> = { ...PROVIDER_LABELS, github: "GitHub" };
 // 계정 슬롯이 있는 CLI만 그룹으로 그린다. GitHub는 슬롯이 없어 아래 별도 버튼이다.
-export const CLI_ACCOUNT_PROVIDERS = ["codex", "claude", "grok", "antigravity"] as const;
+export const CLI_ACCOUNT_PROVIDERS = PROVIDER_IDS;
 // 기본 계정만 쓰는 공급자. TODO(#195): agy는 데이터 폴더 전용 환경변수가 없어 서버가 추가 계정을 거부한다. 추가 계정을 지원하면 여기서 뺀다.
-const SINGLE_ACCOUNT_PROVIDERS = new Set<string>(["antigravity"]);
+const SINGLE_ACCOUNT_PROVIDERS = new Set<string>(Object.keys(PROVIDER_EXCEPTIONS.extraAccounts));
 const LABELS = CLI_AUTH_LABELS;
 
 // 공급자 CLI의 인증 상태와 공식 로그인 터미널을 한 화면에서 관리한다.

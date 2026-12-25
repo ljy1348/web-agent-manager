@@ -73,7 +73,10 @@
 .chat-item strong, .active-chat-title { overflow: hidden; font-size: 14.5px; font-weight: 500; line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .chat-item.active strong, .active-chat-row.active .active-chat-title { font-weight: 700; }
 .active-chat-title { grid-column: 2 / 4; }
-.active-chat-meta { overflow: hidden; grid-column: 2 / 4; color: var(--muted); font-size: 13px; font-weight: 400; text-overflow: ellipsis; white-space: nowrap; }
+/* 자리가 모자라면 상태가 아니라 프로젝트 이름을 줄인다. */
+.active-chat-meta { display: flex; overflow: hidden; grid-column: 2 / 4; color: var(--muted); font-size: 13px; font-weight: 400; white-space: pre; }
+.active-chat-meta > * { flex: none; }
+.active-chat-meta > .active-chat-project { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .chat-item small { grid-column: 2 / 4; gap: 0; font-size: 13px; font-weight: 400; }
 .chat-item small > * + *::before { margin: 0 5px; color: var(--muted); content: "·"; font-weight: 400; }
 .chat-item .provider, .chat-item .activity-chip, .chat-item .chat-branch { padding: 0; background: transparent; font: inherit; font-size: 13px; letter-spacing: 0; }
@@ -181,6 +184,11 @@
 .composer-row.is-idle { flex-direction: row; align-items: center; gap: 2px; padding: 3px 14px; cursor: text; }
 .composer-row.is-idle .composer-actions { order: -1; width: auto; }
 .composer-row.is-idle .send-button, .composer-row.is-idle .quick-prompts { display: none; }
+/* 제안이 있으면 한 줄일 때도 오른쪽 전송 버튼으로 바로 보낼 수 있게 한다(#228). */
+.composer-row.is-idle.has-suggestion .composer-actions { display: contents; }
+.composer-row.is-idle.has-suggestion .attach-button { order: -1; }
+.composer-row.is-idle.has-suggestion .send-button { display: inline-grid; order: 1; flex: none; }
+.composer-row.is-idle textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 /* 자주 쓰는 문구(#160) */
 .composer-row { position: relative; }
 .quick-prompts .attach-button { margin-left: 0; }

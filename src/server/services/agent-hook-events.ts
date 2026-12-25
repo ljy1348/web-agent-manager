@@ -1,3 +1,4 @@
+import { type providersWith } from "../../shared/providers";
 import type { AppDatabase } from "../core/database";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
@@ -6,7 +7,7 @@ import crypto from "node:crypto";
 import type { NormalizedAgentEvent, NormalizedAgentEventType } from "../../shared/provider-runtime";
 
 // 훅을 받는 공급자. Grok은 전역 훅(#96)으로 받는다.
-export type HookProvider = "claude" | "codex" | "grok";
+export type HookProvider = ReturnType<typeof providersWith<"turnHooks">>[number];
 
 // 관찰 훅 본문 중 WAM이 쓰는 필드만 둔다. Claude·Codex 모두 snake_case 공통 필드를 보낸다.
 export interface AgentHookEvent {
