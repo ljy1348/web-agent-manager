@@ -790,6 +790,14 @@ export function claudeUsageBackoffMs(fallbackStreak: number): number {
   return Math.min(CLAUDE_USAGE_BACKOFF_MAX_MS, CLAUDE_USAGE_BACKOFF_BASE_MS * 2 ** Math.max(0, fallbackStreak - 1));
 }
 
+// 초기화권 만료 시각을 서버 시간대의 "12월 26일 01:00"처럼 바꾼다.
+function creditExpiryText(expiresAt: string): string {
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return expiresAt;
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getMonth() + 1}월 ${date.getDate()}일 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 // 공급자별 구조화 API/RPC를 1분마다 조회하고 실패한 주기에만 경량 PTY로 폴백한다.
 export class UsageMonitor {
   private keepaliveCoverage?: (row: UsageAccountRow) => boolean;
@@ -1025,6 +1033,14 @@ export class UsageMonitor {
     monitor.resetCreditAutoTimer.unref();
   }
 
+  // 초기화권 알림에 쓸 이름. 같은 공급자의 계정이 여러 개면 어느 계정인지 붙인다(#222).
+  private resetCreditOwner(provider: "codex" | "claude", accountId: number): string {
+    const label = provider === "claude" ? "Claude" : "Codex";
+    const accounts = this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ?").all(provider) as Array<{ id: number; label: string }>;
+    const account = accounts.length > 1 ? accounts.find((item) => item.id === accountId) : undefined;
+    return account ? `${label} '${account.label}' 계정` : label;
+  }
+
   // 만료 임박 초기화권을 자동으로 사용하고 결과를 알린다. 실시간 목록에서 정말 곧 만료되는 항목만 쓴다.
   private async autoRedeemResetCredit(monitor: MonitorState, expiresAt: string): Promise<void> {
     if (this.stopping) return;
@@ -1036,15 +1052,16 @@ export class UsageMonitor {
     const expiringBefore = new Date(Date.now() + RESET_CREDIT_AUTO_REDEEM_LEAD_MS + RESET_CREDIT_AUTO_REDEEM_SLACK_MS);
     const eventId = `${provider}-reset-credit-auto:${monitor.account.id}:${expiresAt}`;
     const title = `${label} 초기화권 자동 사용`;
+    const owner = this.resetCreditOwner(provider, monitor.account.id);
     try {
       const result = await this.redeemResetCredit(provider, monitor.account.id, { expiringBefore });
       usageLog.info("reset-credit-auto-redeemed", { provider, accountId: monitor.account.id, expiresAt, outcome: result.outcome });
-      const body = `만료(${expiresAt}) 30분 전이라 ${label} 초기화권을 자동으로 사용했습니다. 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 30분 전이라 ${owner} 초기화권을 자동으로 사용했습니다. 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
       void this.notifications?.notify(eventId, `${provider}_reset_credit_auto_redeemed`, body, { title });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       usageLog.warn("reset-credit-auto-redeem-failed", { provider, accountId: monitor.account.id, expiresAt, reason });
-      const body = `만료(${expiresAt}) 임박 ${label} 초기화권을 자동으로 사용하지 못했습니다: ${reason}`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 임박 ${owner} 초기화권을 자동으로 사용하지 못했습니다: ${reason}`;
       void this.notifications?.notify(`${eventId}:failed`, `${provider}_reset_credit_auto_redeem_failed`, body, { title });
     }
   }
@@ -1782,8 +1799,8 @@ export class UsageMonitor {
     if (!previous || !current) return;
     if (previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt) return;
     const title = `${label} 초기화권 변경`;
-    const expiry = current.expiresAt ? ` · 가장 이른 만료 ${current.expiresAt}` : "";
-    const body = `${label} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
+    const expiry = current.expiresAt ? ` · 가장 이른 만료 ${creditExpiryText(current.expiresAt)}` : "";
+    const body = `${this.resetCreditOwner(provider, monitor.account.id)} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
     const eventName = `${provider}_reset_credits_changed`;
     const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}`;
     void this.notifications?.notify(eventId, eventName, body, { title });

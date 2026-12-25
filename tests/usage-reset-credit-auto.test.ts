@@ -161,4 +161,22 @@ describe("Codex 초기화권 만료 임박 자동 사용", () => {
       { title: "Claude 초기화권 자동 사용" },
     );
   });
+
+  it("계정이 여러 개면 알림에 어느 계정인지와 읽기 쉬운 만료 시각을 적는다 (#222)", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-reset-credit-name-"));
+    temporaryDirectories.push(dataDir);
+    const database = openDatabase({ dataDir } as unknown as AppConfig);
+    const adapter = { id: "claude" } as unknown as ProviderAdapter;
+    const notify = vi.fn(async (_eventId: string, _eventType: string, _text: string) => undefined);
+    const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, { environment: vi.fn(() => ({})) } as never, undefined, undefined, { notify } as never);
+    const account = database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' AND is_default = 1").get() as { id: number };
+    const credits = (availableCount: number, expiresAt: string | null) => JSON.stringify({ windows: [], rateLimitResetCredits: { availableCount, expiresAt } });
+    const change = (): void => (monitor as any).notifyResetCreditsChanged({ adapter, account }, credits(0, null), credits(1, new Date(2026, 11, 26, 1, 0).toISOString()));
+    change();
+    expect(notify.mock.calls[0][2]).toBe("Claude 초기화권이 0개에서 1개로 변경되었습니다 · 가장 이른 만료 12월 26일 01:00.");
+    database.prepare("INSERT INTO agent_accounts(provider, label, slug, config_dir, is_default) VALUES ('claude', '회사', 'work', ?, 0)").run(dataDir);
+    change();
+    const { label } = database.prepare("SELECT label FROM agent_accounts WHERE id = ?").get(account.id) as { label: string };
+    expect(notify.mock.calls[1][2]).toContain(`Claude '${label}' 계정 초기화권이 0개에서 1개로`);
+  });
 });
