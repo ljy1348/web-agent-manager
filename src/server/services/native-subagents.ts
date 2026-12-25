@@ -991,6 +991,15 @@ export class NativeSubagentService {
     return { resolved, swarm };
   }
 
+  // 사용량을 합칠 자식 대화의 세션 ID와 기록 파일을 돌려준다(#238).
+  transcriptsForChat(chat: ChatRecord): Array<{ sessionId: string; file: string }> {
+    const files = new Map<string, string>();
+    for (const { summary, transcriptFile } of this.resolveForChat(chat).resolved) {
+      if (transcriptFile && summary.sessionId && summary.sessionId !== chat.provider_session_id) files.set(transcriptFile, summary.sessionId);
+    }
+    return [...files].map(([file, sessionId]) => ({ sessionId, file }));
+  }
+
   listForChat(chat: ChatRecord): ChatNativeSubagentsResult {
     const { resolved, swarm } = this.resolveForChat(chat);
     return {

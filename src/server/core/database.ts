@@ -783,6 +783,13 @@ CREATE TABLE IF NOT EXISTS limit_handovers (
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL
 );
 
+-- 사용량을 이미 합친 서브에이전트 기록 파일과 그때의 크기·시각. 바뀐 파일만 다시 읽는다(#238).
+-- file이 'backfill'인 줄은 지난 채팅을 어디까지 훑었는지(채팅 id)다.
+CREATE TABLE IF NOT EXISTS subagent_usage_files (
+  file TEXT PRIMARY KEY,
+  signature TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS context_snapshots (
   id TEXT PRIMARY KEY,
   project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -1037,6 +1044,8 @@ CREATE TABLE IF NOT EXISTS token_usage_events (
   output_tokens INTEGER NOT NULL DEFAULT 0,
   reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
   total_tokens INTEGER NOT NULL DEFAULT 0,
+  -- cache_creation_input_tokens 가운데 5분 캐시 몫. 1시간 캐시와 단가가 달라 따로 둔다(#238).
+  cache_creation_5m_tokens INTEGER NOT NULL DEFAULT 0,
   -- 같은 응답을 여러 번 저장한 옛 기록. 지우지 않고 집계에서만 뺀다(#236).
   duplicate INTEGER NOT NULL DEFAULT 0,
   chat_deleted INTEGER NOT NULL DEFAULT 0,
@@ -2355,6 +2364,9 @@ function migrateAgentAccounts(database: AppDatabase): void {
   // 예전에는 Claude 응답 하나를 블록마다 여러 줄로 저장했다(#134). 원본이 지워져 다시 읽지 못한 기록에 남은 중복을 한 번만 표시한다(#236).
   // 같은 세션에서 입력과 캐시 양이 바로 다음 줄과 모두 같으면 한 응답이며, 출력이 다 채워진 마지막 줄만 센다.
   const tokenColumns = database.prepare("PRAGMA table_info(token_usage_events)").all() as Array<{ name: string }>;
+  if (!tokenColumns.some((column) => column.name === "cache_creation_5m_tokens")) {
+    database.exec("ALTER TABLE token_usage_events ADD COLUMN cache_creation_5m_tokens INTEGER NOT NULL DEFAULT 0");
+  }
   if (!tokenColumns.some((column) => column.name === "duplicate")) {
     database.transaction(() => {
       database.exec("ALTER TABLE token_usage_events ADD COLUMN duplicate INTEGER NOT NULL DEFAULT 0");

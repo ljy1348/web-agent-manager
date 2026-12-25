@@ -71,6 +71,7 @@ import { AgentIntegrationManager } from "./services/agent-integration";
 import { createAgentIntegrationRouter } from "./routes/agent-integration-routes";
 import { createAgentDelegationRouter, WORKSPACE_UPLOAD_PATHS } from "./routes/agent-delegation-routes";
 import { NativeSubagentService } from "./services/native-subagents";
+import { SubagentUsageService } from "./services/subagent-usage";
 import { workingSubagentCounts } from "./services/working-subagents";
 import { removeUsageOnlyRecords } from "./services/usage-record-cleanup";
 import { removeAutomaticSessions } from "./services/cli-record-cleanup";
@@ -398,6 +399,7 @@ async function main(): Promise<void> {
       return row?.config_dir ?? null;
     },
   });
+  const subagentUsage = new SubagentUsageService(database, nativeSubagents, adapters, tokenUsage);
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
     (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
@@ -502,6 +504,7 @@ async function main(): Promise<void> {
   historyMessages.prune();
   prWatches.start();
   limitHandovers.start();
+  subagentUsage.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
@@ -550,6 +553,7 @@ async function main(): Promise<void> {
     chatSearch.close();
     prWatches.close();
     limitHandovers.close();
+    subagentUsage.close();
     clearInterval(pushMaintenance);
     clearTimeout(firstAutoBackup);
     clearInterval(autoBackupTimer);

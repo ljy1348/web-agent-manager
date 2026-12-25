@@ -103,7 +103,11 @@ function parseClaudeTokenUsage(value: unknown): HistoryTokenUsage | undefined {
   const outputTokens = number("output_tokens");
   const totalTokens = inputTokens + cacheCreationInputTokens + cacheReadInputTokens + outputTokens;
   if (!totalTokens) return undefined;
-  return { inputTokens, cachedInputTokens: 0, cacheCreationInputTokens, cacheReadInputTokens, outputTokens, reasoningOutputTokens: 0, totalTokens };
+  const short = (usage.cache_creation as { ephemeral_5m_input_tokens?: unknown } | null | undefined)?.ephemeral_5m_input_tokens;
+  return {
+    inputTokens, cachedInputTokens: 0, cacheCreationInputTokens, cacheReadInputTokens, outputTokens, reasoningOutputTokens: 0, totalTokens,
+    ...(typeof short === "number" && short > 0 ? { cacheCreation5mInputTokens: short } : {}),
+  };
 }
 
 // Opus 5.5부터 도구 사이의 공개 진행 설명(터미널의 "· summary" 줄)을 thinking 블록에 반환한다. 이 문자열은
@@ -456,7 +460,9 @@ function parseClaudeHistory(file: string, endByteOffset?: number): HistorySessio
   if (!state.sessionId || !state.cwd) return null;
   const stat = fs.statSync(file);
   const firstUser = state.messages.find((message) => message.role === "user")?.content;
-  if (!firstUser) return null;
+  // `/code-review`처럼 명령으로 띄운 서브에이전트는 첫 지시가 내부용(isMeta)이라 사용자 메시지가 없다(#238).
+  const subagentFile = path.normalize(file).split(path.sep).includes("subagents");
+  if (!firstUser && !(subagentFile && state.messages.length)) return null;
   // claude --resume 화면·claude agents --json이 실제로 보여주는 이름(자동 생성 기본값이든 /rename으로
   // 직접 바꾼 값이든)을 최우선으로 쓴다 — 사람이 실제 CLI에서 보는 것과 web-agent-manager 화면을 일치시키는 게
   // 목적이라, 대화 내용 기반 요약일 뿐인 aiTitle보다 이 값을 우선한다. 이 이름이 아직 없는 세션(방금

@@ -26,6 +26,8 @@ export interface HistoryTokenUsage {
   inputTokens: number;
   cachedInputTokens: number;
   cacheCreationInputTokens: number;
+  // 그 가운데 5분 캐시 몫(알려 줄 때만). 1시간 캐시와 단가가 다르다(#238).
+  cacheCreation5mInputTokens?: number;
   cacheReadInputTokens: number;
   outputTokens: number;
   reasoningOutputTokens: number;

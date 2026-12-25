@@ -125,6 +125,6 @@ export function TokenUsageSection(): React.ReactElement {
       </li>)}
     </ol>}
     {rows.length > VISIBLE_ROWS && <button type="button" className="token-usage-more" onClick={() => setShowAll(!showAll)}>{showAll ? "접기" : `${rows.length - VISIBLE_ROWS}개 더 보기`}</button>}
-    <p className="muted token-usage-note">캐시 읽기는 요청마다 지난 대화를 다시 읽은 양이라 아주 크게 나옵니다. 삭제한 채팅도 들어 있고, Claude가 안에서 띄운 서브 에이전트는 빠져 있습니다.{summary.cost !== null && <> 금액은 {loaded?.data?.pricesCheckedOn} 공식 API 정가로 어림했고, 구독 요금과는 다릅니다.</>}{summary.cost !== null && unpriced > 0 && <> 단가를 모르는 모델의 {compactTokenCount(unpriced)} 토큰은 금액에서 뺐습니다.</>}</p>
+    <p className="muted token-usage-note">캐시 읽기는 요청마다 지난 대화를 다시 읽은 양이라 아주 크게 나옵니다. {loaded?.data?.subagentsIncluded ? "삭제한 채팅과 서브에이전트가 쓴 양도 들어 있습니다." : "삭제한 채팅도 들어 있고, 에이전트가 안에서 띄운 서브에이전트는 빠져 있습니다."}{summary.cost !== null && <> 금액은 {loaded?.data?.pricesCheckedOn} 공식 API 정가로 어림했고, 구독 요금과는 다릅니다.</>}{summary.cost !== null && unpriced > 0 && <> 단가를 모르는 모델의 {compactTokenCount(unpriced)} 토큰은 금액에서 뺐습니다.</>}</p>
   </article>;
 }
