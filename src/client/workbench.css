@@ -377,7 +377,7 @@
 .dash .section-head > button { display: inline-flex; min-height: 36px; align-items: center; gap: 7px; font-size: 14px; }
 .dash-columns { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 36px 56px; }
 .dash-main, .dash-side { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 36px; }
-.dash h3, .dash .process-card h3, .dash .token-usage-head h3 { margin: 0 0 6px; color: var(--text); font-size: 16px; font-weight: 700; letter-spacing: 0; }
+.dash h3, .dash .process-card h3 { margin: 0 0 6px; color: var(--text); font-size: 16px; font-weight: 700; letter-spacing: 0; }
 .dash-empty { margin: 0; padding: 12px 0; font-size: 14px; }
 
 /* 답을 기다리는 요청: 화면에서 유일하게 바탕색을 쓴다 */
@@ -432,18 +432,10 @@
 .dash-facts button { min-height: 32px; flex: none; padding: 4px 12px; font-size: 13px; }
 
 /* 토큰 기록과 프로세스 표 */
-.dash .token-usage-head p, .dash .token-usage-counts { font-size: 13px; }
-.dash .token-usage-filters label { font-size: 13px; }
-.dash .token-usage-filters select { min-height: 36px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
-.dash .token-usage-summary { gap: 0; margin: 14px 0 10px; border-block: 1px solid var(--border); }
-.dash .token-usage-summary > span { padding: 12px 0; border: 0; border-radius: 0; background: transparent; font-size: 13px; }
-.dash .token-usage-summary strong { margin-top: 2px; font-family: inherit; font-size: 20px; font-variant-numeric: tabular-nums; }
-.dash .token-usage-table, .dash .process-card table { font-family: inherit; font-size: 14px; font-variant-numeric: tabular-nums; }
-.dash :is(.token-usage-table, .process-card) :is(th, td) { border-color: var(--border); }
-.dash :is(.token-usage-table, .process-card) th { color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
-.dash .token-usage-table td:first-child strong { font-weight: 500; }
-.dash .token-usage-table td:first-child small, .dash .token-usage-deleted { font-family: inherit; font-size: 12.5px; }
-.dash :is(.token-usage-table, .process-card table) :is(th, td):first-child { padding-left: 0; }
+.dash .process-card table { font-family: inherit; font-size: 14px; font-variant-numeric: tabular-nums; }
+.dash .process-card :is(th, td) { border-color: var(--border); }
+.dash .process-card th { color: var(--muted); font-family: inherit; font-size: 13px; font-weight: 500; letter-spacing: 0; text-transform: none; }
+.dash .process-card table :is(th, td):first-child { padding-left: 0; }
 .dash .process-group-row > td { background: transparent; }
 .dash .process-group-toggle b { font-weight: 500; }
 .dash .process-group-badge { padding: 0; background: transparent !important; color: var(--muted); font: inherit; font-size: 13px; }
@@ -478,8 +470,6 @@
   .dash .usage-card { grid-template-columns: minmax(0, 1fr); gap: 8px; }
   .usage-card > .usage-note, .usage-card > .usage-reset-credits, .usage-card > .usage-snapshot, .usage-card > .muted { grid-column: 1; }
   .usage-windows { gap: 12px 18px; }
-  .dash .token-usage-head { gap: 12px; }
-  .dash .token-usage-filters { gap: 10px; }
   .dash .process-card tr { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 14px; margin: 0; padding: 12px 0; border-color: var(--border); }
   .dash .process-card thead tr { display: none; }
   .dash .process-card td { display: block; width: auto; padding: 0; border: 0; color: var(--muted); font-size: 13px; }
@@ -887,4 +877,41 @@
   .limit-handover-target select { min-height: 44px; font-size: 16px; }
   .limit-handover-notice { margin: 0 10px 6px; }
   .limit-handover-notice button { min-height: 40px; }
+}
+
+/* 토큰 사용량: 새로 쓴 양을 크게, 계정·모델마다 막대로 견준다(#236). */
+.token-usage-top { display: flex; align-items: center; gap: 8px; }
+.token-usage-top h3 { flex: 1; min-width: 0; margin: 0; }
+.token-usage-top :is(select, button) { flex: none; min-height: 36px; padding-block: 4px; font-size: 14px; }
+.token-usage-top button { display: inline-flex; align-items: center; gap: 6px; padding-inline: 12px; }
+.token-usage-totals { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 16px; margin: 14px 0; }
+.token-usage-totals > div { min-width: 0; }
+.token-usage-totals dt, .token-usage-totals small { color: var(--muted); font-size: 13px; }
+.token-usage-totals dd { margin: 2px 0; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.token-usage-totals .is-total dd { font-size: 28px; font-weight: 700; }
+.token-usage-groups { display: flex; gap: 2px; padding: 3px; overflow-x: auto; border-radius: 10px; background: var(--surface-muted); }
+.token-usage-groups button { flex: 1 0 auto; min-height: 34px; padding: 4px 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 14px; }
+.token-usage-groups button[aria-pressed="true"] { background: #fff; color: var(--text); font-weight: 700; box-shadow: 0 0 0 1px var(--border); }
+.token-usage-rows, .token-usage-rows ul { margin: 0; padding: 0; list-style: none; }
+.token-usage-rows > li { padding: 12px 0; border-bottom: 1px solid var(--border); }
+.token-usage-rows > li:last-child { border-bottom: 0; }
+.token-usage-line, .token-usage-rows ul li { display: grid; grid-template-columns: minmax(0, 1fr) auto 58px; align-items: baseline; gap: 10px; font-variant-numeric: tabular-nums; }
+.token-usage-line strong { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.token-usage-line strong i { margin-left: 6px; color: var(--muted); font-size: 12px; font-style: normal; font-weight: 400; }
+.token-usage-line b { font-size: 16px; }
+.token-usage-line > span, .token-usage-rows ul span:last-child { color: var(--muted); font-size: 13px; text-align: right; }
+.token-usage-bar { height: 6px; margin: 6px 0; overflow: hidden; border-radius: 999px; background: var(--surface-muted); }
+.token-usage-bar i { display: block; min-width: 2px; height: 100%; border-radius: inherit; background: var(--accent); }
+.token-usage-rows small { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.token-usage-rows ul { margin-top: 8px; padding-left: 12px; border-left: 2px solid var(--border); }
+.token-usage-rows ul li { padding: 4px 0; font-size: 14px; }
+.token-usage-rows ul li > span:first-child { overflow-wrap: anywhere; }
+.token-usage-rows ul b { font-weight: 500; }
+.token-usage-more { width: 100%; min-height: 40px; margin-top: 4px; }
+.token-usage-note { margin: 10px 0 0; font-size: 13px; line-height: 1.5; }
+@media (max-width: 760px) {
+  .token-usage-totals { grid-template-columns: 1fr 1fr; gap: 10px 16px; }
+  .token-usage-totals .is-total { grid-column: 1 / -1; }
+  .token-usage-top :is(select, button) { min-height: 44px; }
+  .token-usage-groups button { min-height: 40px; }
 }

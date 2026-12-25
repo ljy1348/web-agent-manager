@@ -1037,6 +1037,8 @@ CREATE TABLE IF NOT EXISTS token_usage_events (
   output_tokens INTEGER NOT NULL DEFAULT 0,
   reasoning_output_tokens INTEGER NOT NULL DEFAULT 0,
   total_tokens INTEGER NOT NULL DEFAULT 0,
+  -- 같은 응답을 여러 번 저장한 옛 기록. 지우지 않고 집계에서만 뺀다(#236).
+  duplicate INTEGER NOT NULL DEFAULT 0,
   chat_deleted INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -2349,6 +2351,25 @@ function migrateAgentAccounts(database: AppDatabase): void {
       database.prepare("UPDATE token_usage_events SET account_label = ? WHERE provider = ? AND account_label = ?")
         .run(DEFAULT_ACCOUNT_LABEL, provider, oldDefaultLabels[provider]);
     }
+  }
+  // 예전에는 Claude 응답 하나를 블록마다 여러 줄로 저장했다(#134). 원본이 지워져 다시 읽지 못한 기록에 남은 중복을 한 번만 표시한다(#236).
+  // 같은 세션에서 입력과 캐시 양이 바로 다음 줄과 모두 같으면 한 응답이며, 출력이 다 채워진 마지막 줄만 센다.
+  const tokenColumns = database.prepare("PRAGMA table_info(token_usage_events)").all() as Array<{ name: string }>;
+  if (!tokenColumns.some((column) => column.name === "duplicate")) {
+    database.transaction(() => {
+      database.exec("ALTER TABLE token_usage_events ADD COLUMN duplicate INTEGER NOT NULL DEFAULT 0");
+      database.exec(`
+        UPDATE token_usage_events SET duplicate = 1 WHERE rowid IN (
+          SELECT id FROM (
+            SELECT rowid AS id, input_tokens, cache_creation_input_tokens AS created, cache_read_input_tokens AS reused,
+              LEAD(input_tokens) OVER same_session AS next_input, LEAD(cache_creation_input_tokens) OVER same_session AS next_created,
+              LEAD(cache_read_input_tokens) OVER same_session AS next_reused
+            FROM token_usage_events WHERE provider = 'claude' AND substr(message_id, 1, 7) <> 'claude:'
+            WINDOW same_session AS (PARTITION BY session_id ORDER BY occurred_at, rowid)
+          ) WHERE created + reused > 0 AND input_tokens = next_input AND created = next_created AND reused = next_reused
+        )
+      `);
+    })();
   }
   const chatColumns = database.prepare("PRAGMA table_info(chats)").all() as Array<{ name: string }>;
   if (!chatColumns.some((column) => column.name === "account_id")) {

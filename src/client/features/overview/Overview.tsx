@@ -4,84 +4,11 @@ import { Ellipsis, RefreshCw } from "lucide-react";
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { usageAccountLabel, bytes, formatUsageResetAt, needsClaudeKeychain, usageResetCredits } from "../../lib/format";
-import { compactTokenCount } from "../../lib/token-usage";
+import { TokenUsageSection } from "./TokenUsageSection";
 import { ConnectedUsageCards } from "./ConnectedUsageCards";
 import { UsageRow } from "./UsageRow";
 import { WorkNow } from "./WorkNow";
 import type { Json } from "../../types";
-
-const TOKEN_USAGE_GROUPS = [
-  ["project", "프로젝트별"], ["chat", "채팅별"], ["day", "일자별"],
-  ["provider", "공급자별"], ["account", "계정별"], ["model", "모델별"],
-] as const;
-const TOKEN_USAGE_PERIODS = [["7", "최근 7일"], ["30", "최근 30일"], ["90", "최근 90일"], ["365", "최근 1년"], ["all", "전체"]] as const;
-
-// API 숫자 필드를 토큰 표시에서 안전하게 쓸 수 있는 0 이상의 수로 바꾼다.
-function usageNumber(value: unknown): number {
-  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0;
-}
-
-// 축약 토큰 수에 마우스를 올리면 정확한 정수도 확인할 수 있게 표시한다.
-function TokenMetric({ value }: { value: unknown }): React.ReactElement {
-  const count = usageNumber(value);
-  return <span title={Math.round(count).toLocaleString("ko-KR")}>{compactTokenCount(count)}</span>;
-}
-
-// 삭제된 채팅까지 영구 원장에서 합산한 기간·분류별 토큰 사용량을 표시한다.
-function TokenUsageAnalytics(): React.ReactElement {
-  const [groupBy, setGroupBy] = useState("project");
-  const [period, setPeriod] = useState("30");
-  const [data, setData] = useState<Json | null>(null);
-  const [error, setError] = useState("");
-  const [loading, setLoading] = useState(true);
-  useEffect(() => {
-    let active = true;
-    setLoading(true);
-    setError("");
-    const params = new URLSearchParams({
-      groupBy,
-      period,
-      timezoneOffsetMinutes: String(-new Date().getTimezoneOffset()),
-    });
-    void api(`/token-usage?${params}`)
-      .then((result) => { if (active) setData(result); })
-      .catch((reason: any) => { if (active) setError(reason?.message || "토큰 사용량을 불러오지 못했습니다."); })
-      .finally(() => { if (active) setLoading(false); });
-    return () => { active = false; };
-  }, [groupBy, period]);
-  const summary = data?.summary ?? {};
-  const rows = Array.isArray(data?.rows) ? data.rows : [];
-  const cacheTotal = usageNumber(summary.cachedInputTokens) + usageNumber(summary.cacheCreationInputTokens) + usageNumber(summary.cacheReadInputTokens);
-  return <article className="dash-section token-usage-card">
-    <div className="token-usage-head">
-      <div><h3>토큰 사용량 기록</h3><p>삭제된 채팅도 포함합니다. 백업 없이 원장 도입 전에 이미 삭제된 기록은 집계할 수 없습니다.</p></div>
-      <div className="token-usage-filters">
-        <label>기간<select value={period} onChange={(event) => setPeriod(event.target.value)}>{TOKEN_USAGE_PERIODS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-        <label>분류<select value={groupBy} onChange={(event) => setGroupBy(event.target.value)}>{TOKEN_USAGE_GROUPS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-      </div>
-    </div>
-    <div className="token-usage-summary">
-      <span>전체<strong><TokenMetric value={summary.totalTokens} /></strong></span>
-      <span>입력<strong><TokenMetric value={summary.inputTokens} /></strong></span>
-      <span>캐시<strong><TokenMetric value={cacheTotal} /></strong></span>
-      <span>출력<strong><TokenMetric value={summary.outputTokens} /></strong></span>
-      <span>추론<strong><TokenMetric value={summary.reasoningOutputTokens} /></strong></span>
-    </div>
-    <p className="token-usage-counts">응답 {usageNumber(summary.messageCount).toLocaleString("ko-KR")}개 · 채팅 {usageNumber(summary.chatCount).toLocaleString("ko-KR")}개 · 프로젝트 {usageNumber(summary.projectCount).toLocaleString("ko-KR")}개</p>
-    {error && <p className="error-text">{error}</p>}
-    <div className="table-wrap token-usage-table-wrap"><table className="token-usage-table"><thead><tr>
-      <th>{TOKEN_USAGE_GROUPS.find(([value]) => value === groupBy)?.[1] ?? "분류"}</th><th>전체</th><th>입력</th><th>캐시</th><th>출력</th><th>응답</th>
-    </tr></thead><tbody>
-      {rows.map((row: Json) => {
-        const rowCache = usageNumber(row.cachedInputTokens) + usageNumber(row.cacheCreationInputTokens) + usageNumber(row.cacheReadInputTokens);
-        return <tr key={String(row.key)}><td><strong>{row.label || "-"}</strong>{row.deleted && groupBy === "chat" && <i className="token-usage-deleted">삭제됨</i>}{row.detail && <small>{row.detail}</small>}</td>
-          <td><TokenMetric value={row.totalTokens} /></td><td><TokenMetric value={row.inputTokens} /></td><td><TokenMetric value={rowCache} /></td><td><TokenMetric value={row.outputTokens} /></td><td>{usageNumber(row.messageCount).toLocaleString("ko-KR")}</td></tr>;
-      })}
-      {!loading && !error && !rows.length && <tr><td colSpan={6} className="muted">이 기간에 기록된 토큰 사용량이 없습니다.</td></tr>}
-      {loading && <tr><td colSpan={6} className="muted">토큰 사용량을 불러오는 중…</td></tr>}
-    </tbody></table></div>
-  </article>;
-}
 
 // 프로세스 표 정렬 키에 맞춰 비교값을 뽑아낸다.
 function processSortValue(process: Json, key: string): string | number {
@@ -433,6 +360,6 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
     </tbody></table></div></article>
     </div>
     </div>
-    <TokenUsageAnalytics />
+    <TokenUsageSection />
   </section>;
 }

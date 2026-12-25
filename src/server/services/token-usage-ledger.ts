@@ -43,6 +43,12 @@ interface GroupDimension {
   parameter?: string;
 }
 
+const PROVIDER_LABEL = "CASE provider WHEN 'codex' THEN 'Codex' WHEN 'grok' THEN 'Grok' WHEN 'antigravity' THEN 'Antigravity' ELSE 'Claude' END";
+// Codex는 모델 이름 뒤에 추론 강도를 붙여 저장한다("gpt-6.1-sol high"). 같은 모델이 강도마다 나뉘지 않게 뗀다.
+const BASE_MODEL = "CASE WHEN provider = 'codex' AND instr(model, ' ') > 0 THEN substr(model, 1, instr(model, ' ') - 1) ELSE model END";
+// 새로 처리한 토큰. 캐시로 다시 읽은 양은 요청마다 지난 대화 전체가 더해져 실제보다 훨씬 커 보이므로 뺀다(#236).
+// Codex·Grok은 입력에 캐시가 들어 있고 Claude·agy는 따로 있지만, 총합에서 빼면 네 공급자가 같은 뜻이 된다.
+const FRESH_TOKENS = "MAX(total_tokens - cached_input_tokens - cache_read_input_tokens, 0)";
 const SUM_COLUMNS = `
   SUM(input_tokens) AS inputTokens,
   SUM(cached_input_tokens) AS cachedInputTokens,
@@ -50,8 +56,12 @@ const SUM_COLUMNS = `
   SUM(cache_read_input_tokens) AS cacheReadInputTokens,
   SUM(output_tokens) AS outputTokens,
   SUM(reasoning_output_tokens) AS reasoningOutputTokens,
-  SUM(total_tokens) AS totalTokens
+  SUM(total_tokens) AS totalTokens,
+  SUM(${FRESH_TOKENS}) AS freshTokens
 `;
+
+// 분류마다 줄 아래에 함께 보여줄 두 번째 분류.
+const CHILD_GROUP: Record<TokenUsageGroup, TokenUsageGroup> = { account: "model", model: "account", project: "model", chat: "model", provider: "model", day: "account" };
 
 // 외부 기록의 토큰 값이 DB 정수 범위를 벗어나거나 음수가 되지 않게 정규화한다.
 function tokenCount(value: unknown): number {
@@ -77,22 +87,22 @@ function groupDimension(groupBy: TokenUsageGroup, timezoneOffsetMinutes: number)
   if (groupBy === "chat") return {
     key: "COALESCE('id:' || chat_id, provider || ':' || session_id)",
     label: "COALESCE(chat_title, '채팅 ' || session_id)",
-    detail: "(CASE provider WHEN 'codex' THEN 'Codex' WHEN 'grok' THEN 'Grok' WHEN 'antigravity' THEN 'Antigravity' ELSE 'Claude' END) || CASE WHEN project_name IS NULL THEN '' ELSE ' · ' || project_name END",
+    detail: `(${PROVIDER_LABEL}) || CASE WHEN project_name IS NULL THEN '' ELSE ' · ' || project_name END`,
   };
   if (groupBy === "provider") return {
     key: "provider",
-    label: "CASE provider WHEN 'codex' THEN 'Codex' WHEN 'grok' THEN 'Grok' WHEN 'antigravity' THEN 'Antigravity' ELSE 'Claude' END",
+    label: PROVIDER_LABEL,
     detail: "''",
   };
   if (groupBy === "account") return {
     key: "COALESCE('id:' || account_id, provider || ':' || account_label, provider || ':unknown')",
-    label: "COALESCE(account_label, CASE provider WHEN 'codex' THEN 'Codex 계정 미상' WHEN 'grok' THEN 'Grok 계정 미상' WHEN 'antigravity' THEN 'Antigravity 계정 미상' ELSE 'Claude 계정 미상' END)",
-    detail: "CASE provider WHEN 'codex' THEN 'Codex' WHEN 'grok' THEN 'Grok' WHEN 'antigravity' THEN 'Antigravity' ELSE 'Claude' END",
+    label: `${PROVIDER_LABEL} || ' · ' || COALESCE(account_label, '계정 미상')`,
+    detail: "''",
   };
   return {
-    key: "COALESCE(model, 'unknown')",
-    label: "COALESCE(model, '모델 미상')",
-    detail: "''",
+    key: `provider || ':' || COALESCE(${BASE_MODEL}, 'unknown')`,
+    label: `COALESCE(${BASE_MODEL}, '모델 미상')`,
+    detail: PROVIDER_LABEL,
   };
 }
 
@@ -170,7 +180,8 @@ export class TokenUsageLedger {
     const since = options.days === null
       ? null
       : new Date((options.now ?? new Date()).getTime() - options.days * 86_400_000).toISOString();
-    const where = since ? "WHERE occurred_at >= ?" : "";
+    // 예전 방식으로 한 응답을 여러 줄로 저장한 기록은 한 번만 센다(#236).
+    const where = `WHERE duplicate = 0${since ? " AND occurred_at >= ?" : ""}`;
     const summary = this.database.prepare(`
       SELECT COUNT(*) AS messageCount,
         COUNT(DISTINCT provider || ':' || session_id) AS chatCount,
@@ -189,14 +200,25 @@ export class TokenUsageLedger {
         ${SUM_COLUMNS}
       FROM token_usage_events ${where}
       GROUP BY key
-      ORDER BY ${options.groupBy === "day" ? "key DESC" : "totalTokens DESC, label ASC"}
+      ORDER BY ${options.groupBy === "day" ? "key DESC" : "freshTokens DESC, label ASC"}
       LIMIT 300
     `).all(...parameters) as Array<Record<string, unknown>>;
+    const child = groupDimension(CHILD_GROUP[options.groupBy], options.timezoneOffsetMinutes);
+    const children = new Map<unknown, Array<Record<string, unknown>>>();
+    for (const row of this.database.prepare(`
+      SELECT ${dimension.key} AS parent, ${child.key} AS key, ${child.label} AS label, COUNT(*) AS messageCount, ${SUM_COLUMNS}
+      FROM token_usage_events ${where}
+      GROUP BY parent, key
+      ORDER BY freshTokens DESC, label ASC
+    `).all(...(dimension.parameter ? [dimension.parameter] : []), ...(since ? [since] : [])) as Array<Record<string, unknown>>) {
+      const { parent, ...value } = row;
+      children.set(parent, [...(children.get(parent) ?? []), value]);
+    }
     return {
       groupBy: options.groupBy,
       days: options.days,
       summary: summary ?? {},
-      rows: rows.map((row) => ({ ...row, deleted: Number(row.deleted) === 1 })),
+      rows: rows.map((row) => ({ ...row, deleted: Number(row.deleted) === 1, children: children.get(row.key) ?? [] })),
     };
   }
 }

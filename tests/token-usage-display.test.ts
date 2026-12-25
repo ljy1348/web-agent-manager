@@ -6,6 +6,7 @@ describe("채팅 토큰 사용량 표시", () => {
     expect(compactTokenCount(999)).toBe("999");
     expect(compactTokenCount(20264)).toBe("20.3K");
     expect(compactTokenCount(1_250_000)).toBe("1.3M");
+    expect(compactTokenCount(10_023_300_000)).toBe("10B");
   });
 
   it("값이 있는 공급자별 항목만 작은 설명 문구에 포함한다", () => {
