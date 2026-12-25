@@ -1,0 +1,161 @@
+// 윈도우에 기본으로 있는 PowerShell로 띄우는 화면 도우미(#216). 한 줄에 요청 하나를 받아 한 줄로 답한다.
+// UI Automation으로 앞 창의 누를 수 있는 것을 읽고, SendInput 스캔 코드로 입력한다.
+// PowerShell 5.1의 컴파일러가 읽으므로 C# 5 문법만 쓴다.
+const SOURCE = String.raw`
+using System; using System.Collections.Generic; using System.Diagnostics; using System.Drawing; using System.Drawing.Imaging;
+using System.IO; using System.Runtime.InteropServices; using System.Security.Principal; using System.Text; using System.Threading;
+using System.Web.Script.Serialization; using System.Windows.Automation;
+
+public static class WamScreen {
+  [StructLayout(LayoutKind.Sequential)] struct MOUSEINPUT { public int dx, dy; public uint mouseData, dwFlags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Sequential)] struct KEYBDINPUT { public ushort vk, scan; public uint flags, time; public IntPtr extra; }
+  [StructLayout(LayoutKind.Explicit)] struct UNION { [FieldOffset(0)] public MOUSEINPUT mouse; [FieldOffset(0)] public KEYBDINPUT key; }
+  [StructLayout(LayoutKind.Sequential)] struct INPUT { public uint type; public UNION u; }
+  [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
+  [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint type);
+  [DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+  [DllImport("user32.dll")] static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+  [DllImport("kernel32.dll")] static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+  [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr handle);
+  [DllImport("advapi32.dll")] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll")] static extern bool GetTokenInformation(IntPtr token, int kind, out int value, int size, out int needed);
+
+  static readonly Dictionary<string, ushort> Keys = new Dictionary<string, ushort> {
+    {"ctrl",0x11},{"shift",0x10},{"alt",0x12},{"win",0x5B},{"enter",0x0D},{"tab",0x09},{"esc",0x1B},{"space",0x20},{"backspace",0x08},{"delete",0x2E},{"insert",0x2D},
+    {"left",0x25},{"up",0x26},{"right",0x27},{"down",0x28},{"home",0x24},{"end",0x23},{"pageup",0x21},{"pagedown",0x22},{"hangul",0x15},
+    {"-",0xBD},{"=",0xBB},{"[",0xDB},{"]",0xDD},{";",0xBA},{"'",0xDE},{",",0xBC},{".",0xBE},{"/",0xBF},{"\\",0xDC},{"\u0060",0xC0}
+  };
+  static readonly HashSet<int> Extended = new HashSet<int> { 0x21,0x22,0x23,0x24,0x25,0x26,0x27,0x28,0x2D,0x2E,0x5B };
+  static readonly List<Rectangle> Boxes = new List<Rectangle>();
+  static IntPtr Listed = IntPtr.Zero;
+
+  static ushort Vk(string key) {
+    key = key.ToLowerInvariant(); ushort vk;
+    if (Keys.TryGetValue(key, out vk)) return vk;
+    if (key.Length == 1 && char.IsLetterOrDigit(key[0]) && key[0] < 128) return (ushort)char.ToUpperInvariant(key[0]);
+    int number; if (key.Length > 1 && key[0] == 'f' && int.TryParse(key.Substring(1), out number) && number >= 1 && number <= 24) return (ushort)(0x6F + number);
+    throw new Exception("모르는 키입니다: " + key);
+  }
+  // 보낸 수가 모자라면 막힌 것이다. 권한이 더 높은 창이면 윈도우가 이유 없이 무시한다.
+  static void Send(params INPUT[] inputs) { if (SendInput((uint)inputs.Length, inputs, Marshal.SizeOf(typeof(INPUT))) != inputs.Length) throw new Exception("윈도우가 입력을 막았습니다."); }
+  static INPUT KeyInput(ushort vk, bool up) {
+    INPUT input = new INPUT(); input.type = 1; input.u.key.scan = (ushort)MapVirtualKey(vk, 0);
+    input.u.key.flags = 0x8u | (up ? 0x2u : 0u) | (Extended.Contains(vk) ? 0x1u : 0u); return input;
+  }
+  static INPUT Mouse(uint flags, int x, int y, int data) { INPUT input = new INPUT(); input.u.mouse.dx = x; input.u.mouse.dy = y; input.u.mouse.mouseData = unchecked((uint)data); input.u.mouse.dwFlags = flags; return input; }
+  static void MoveTo(int x, int y) {
+    int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+    Send(Mouse(0xC001, (int)Math.Round((x - left) * 65535.0 / Math.Max(1, width - 1)), (int)Math.Round((y - top) * 65535.0 / Math.Max(1, height - 1)), 0));
+  }
+  static bool Elevated(uint pid) {
+    IntPtr process = OpenProcess(0x1000, false, pid), token; if (process == IntPtr.Zero) return true;
+    try { int value, needed; if (!OpenProcessToken(process, 8, out token)) return true; try { return GetTokenInformation(token, 20, out value, 4, out needed) && value != 0; } finally { CloseHandle(token); } } finally { CloseHandle(process); }
+  }
+  static bool Admin() { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
+
+  static object List(int limit) {
+    IntPtr window = GetForegroundWindow(); if (window == IntPtr.Zero) throw new Exception("앞에 열린 창이 없습니다.");
+    uint pid; GetWindowThreadProcessId(window, out pid); string name = ""; try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
+    bool blocked = Elevated(pid) && !Admin(); Boxes.Clear(); Listed = window;
+    List<object> elements = new List<object>(); string title = "";
+    CacheRequest cache = new CacheRequest(); cache.AutomationElementMode = AutomationElementMode.None;
+    foreach (AutomationProperty property in new AutomationProperty[] { AutomationElement.NameProperty, AutomationElement.ControlTypeProperty, AutomationElement.BoundingRectangleProperty, AutomationElement.IsEnabledProperty, AutomationElement.IsPasswordProperty, AutomationElement.IsKeyboardFocusableProperty, AutomationElement.IsInvokePatternAvailableProperty }) cache.Add(property);
+    AutomationElementCollection found;
+    // 창은 캐시 밖에서 받아야 그 안을 찾을 수 있다. 안의 요소는 값만 한 번에 받아 빠르게 읽는다.
+    AutomationElement root = AutomationElement.FromHandle(window); title = root.Current.Name ?? ""; System.Windows.Rect frame = root.Current.BoundingRectangle;
+    Rectangle bounds = Rectangle.FromLTRB((int)frame.Left, (int)frame.Top, (int)frame.Right, (int)frame.Bottom);
+    using (cache.Activate()) {
+      found = root.FindAll(TreeScope.Descendants, new AndCondition(new PropertyCondition(AutomationElement.IsControlElementProperty, true), new PropertyCondition(AutomationElement.IsOffscreenProperty, false)));
+    }
+    foreach (AutomationElement element in found) {
+      if (elements.Count >= limit) break;
+      AutomationElement.AutomationElementInformation info = element.Cached; System.Windows.Rect r = info.BoundingRectangle;
+      string role = info.ControlType.ProgrammaticName.Replace("ControlType.", "").ToLowerInvariant();
+      bool action = info.IsKeyboardFocusable || (bool)element.GetCachedPropertyValue(AutomationElement.IsInvokePatternAvailableProperty);
+      if (r.IsEmpty || r.Width < 2 || r.Height < 2 || (!action && (role != "text" || info.Name == "")) || (role == "pane" || role == "window")) continue;
+      Rectangle box = Rectangle.Intersect(bounds, new Rectangle((int)r.X, (int)r.Y, (int)r.Width, (int)r.Height)); if (box.IsEmpty) continue;
+      Boxes.Add(box); string label = info.Name ?? ""; if (label.Length > 200) label = label.Substring(0, 200);
+      elements.Add(new { id = Boxes.Count, role = role, name = label, enabled = info.IsEnabled, action = action, password = info.IsPassword, box = new int[] { box.X, box.Y, box.Width, box.Height } });
+    }
+    return new { window = new { id = window.ToInt64().ToString(), title = title, app = name, blocked = blocked, box = new int[] { bounds.X, bounds.Y, bounds.Width, bounds.Height } }, elements = elements };
+  }
+
+  static int Int(Dictionary<string, object> step, string key, int fallback) { object value; return step.TryGetValue(key, out value) && value != null ? Convert.ToInt32(value) : fallback; }
+  static string Str(Dictionary<string, object> step, string key) { object value; return step.TryGetValue(key, out value) && value != null ? Convert.ToString(value) : ""; }
+  // 사용자가 Esc를 누르고 있으면 멈춘다.
+  static void Pause(int ms) { Stopwatch watch = Stopwatch.StartNew(); do { if ((GetAsyncKeyState(0x1B) & 0x8000) != 0) throw new Exception("Esc를 눌러 멈췄습니다."); if (ms > 0) Thread.Sleep(Math.Min(ms, 10)); } while (watch.ElapsedMilliseconds < ms); }
+
+  static void Step(Dictionary<string, object> step) {
+    string type = Str(step, "type"); Pause(0);
+    if (type == "wait") { Pause(Math.Min(Int(step, "ms", 100), 10000)); return; }
+    if (GetForegroundWindow() != Listed) throw new Exception("그사이 앞 창이 바뀌어 멈췄습니다. 화면을 다시 읽어야 합니다.");
+    if (type == "click" || type == "scroll" || type == "move") {
+      int id = Int(step, "element", 0), x = Int(step, "x", int.MinValue), y = Int(step, "y", int.MinValue);
+      if (id > 0) { if (id > Boxes.Count) throw new Exception("없는 요소입니다: " + id); Rectangle box = Boxes[id - 1]; x = box.X + box.Width / 2; y = box.Y + box.Height / 2; }
+      if (step.ContainsKey("dx") && type == "move") Send(Mouse(0x1, Int(step, "dx", 0), Int(step, "dy", 0), 0));
+      else if (x != int.MinValue && y != int.MinValue) { MoveTo(x, y); Thread.Sleep(15); }
+      else if (type == "click" && !step.ContainsKey("here")) throw new Exception("누를 곳이 없습니다.");
+      if (type == "scroll") Send(Mouse(0x800, 0, 0, -120 * Int(step, "amount", 3)));
+      if (type == "click") {
+        bool right = Str(step, "button") == "right";
+        for (int i = 0; i < Math.Max(1, Math.Min(3, Int(step, "count", 1))); i++) { Send(Mouse(right ? 0x8u : 0x2u, 0, 0, 0)); Thread.Sleep(Math.Max(20, Math.Min(5000, Int(step, "hold", 20)))); Send(Mouse(right ? 0x10u : 0x4u, 0, 0, 0)); Thread.Sleep(30); }
+      }
+      return;
+    }
+    if (type == "key") {
+      List<ushort> keys = new List<ushort>(); foreach (string key in Str(step, "keys").Split(' ')) if (key != "") keys.Add(Vk(key));
+      int down = 0;
+      try { foreach (ushort key in keys) { Send(KeyInput(key, false)); down++; Thread.Sleep(5); } Thread.Sleep(Math.Max(20, Math.Min(5000, Int(step, "hold", 20)))); }
+      finally { while (down-- > 0) Send(KeyInput(keys[down], true)); }
+      return;
+    }
+    if (type == "text") {
+      foreach (char letter in Str(step, "text")) {
+        if (letter == '\r') continue;
+        if (letter == '\n') { Send(KeyInput(0x0D, false), KeyInput(0x0D, true)); continue; }
+        INPUT down = new INPUT(); down.type = 1; down.u.key.scan = letter; down.u.key.flags = 0x4; INPUT up = down; up.u.key.flags = 0x6; Send(down, up);
+      }
+      return;
+    }
+    throw new Exception("모르는 동작입니다: " + type);
+  }
+
+  static object Shot(string file) {
+    int left = GetSystemMetrics(76), top = GetSystemMetrics(77), width = GetSystemMetrics(78), height = GetSystemMetrics(79);
+    using (Bitmap image = new Bitmap(width, height)) { using (Graphics graphics = Graphics.FromImage(image)) graphics.CopyFromScreen(left, top, 0, 0, image.Size); image.Save(file, ImageFormat.Png); }
+    return new { file = file, box = new int[] { left, top, width, height } };
+  }
+
+  static object Handle(Dictionary<string, object> request) {
+    string op = Str(request, "op");
+    if (op == "list") return List(Int(request, "limit", 400));
+    if (op == "shot") return Shot(Str(request, "file"));
+    if (op == "act") { int done = 0; foreach (object step in (System.Collections.IEnumerable)request["steps"]) { Step((Dictionary<string, object>)step); done++; } return new { done = done }; }
+    throw new Exception("모르는 요청입니다: " + op);
+  }
+
+  public static void Run() {
+    try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch (EntryPointNotFoundException) { }
+    UTF8Encoding utf8 = new UTF8Encoding(false); JavaScriptSerializer json = new JavaScriptSerializer(); json.MaxJsonLength = 32 * 1024 * 1024;
+    StreamReader input = new StreamReader(Console.OpenStandardInput(), utf8); StreamWriter output = new StreamWriter(Console.OpenStandardOutput(), utf8); output.AutoFlush = true;
+    output.WriteLine(json.Serialize(new { ready = true, admin = Admin() })); string line;
+    while ((line = input.ReadLine()) != null) {
+      if (line.Trim() == "") continue; object id = null; Stopwatch watch = Stopwatch.StartNew();
+      try { Dictionary<string, object> request = json.Deserialize<Dictionary<string, object>>(line); request.TryGetValue("id", out id); object result = Handle(request); output.WriteLine(json.Serialize(new { id = id, ms = watch.ElapsedMilliseconds, result = result })); }
+      catch (Exception error) { output.WriteLine(json.Serialize(new { id = id, ms = watch.ElapsedMilliseconds, error = error.Message })); }
+    }
+  }
+}
+`;
+
+// PowerShell 5.1은 BOM이 없으면 한글을 깨뜨린다.
+export const WINDOWS_SCREEN_HELPER = `\ufeff$ErrorActionPreference = "Stop"
+$source = @'
+${SOURCE.trim()}
+'@
+Add-Type -TypeDefinition $source -ReferencedAssemblies UIAutomationClient, UIAutomationTypes, WindowsBase, System.Drawing, System.Web.Extensions
+[WamScreen]::Run()
+`;

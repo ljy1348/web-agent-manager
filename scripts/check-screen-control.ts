@@ -1,0 +1,48 @@
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { ScreenHelper, type ScreenView } from "../src/server/services/screen/screen-helper";
+
+// 시험용 창만 띄워 화면 읽기와 입력을 실제로 확인한다(#216). 다른 창은 건드리지 않는다.
+const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-screen-"));
+const output = path.join(root, "result.txt");
+const WINDOW = `\ufeffAdd-Type -AssemblyName System.Windows.Forms, System.Drawing
+$form = New-Object Windows.Forms.Form; $form.Text = "WAM 화면 시험"; $form.Width = 480; $form.Height = 320; $form.TopMost = $true; $form.StartPosition = "CenterScreen"
+$box = New-Object Windows.Forms.TextBox; $box.AccessibleName = "이름"; $box.Left = 20; $box.Top = 20; $box.Width = 300; $form.Controls.Add($box)
+$save = New-Object Windows.Forms.Button; $save.Text = "저장"; $save.Left = 20; $save.Top = 80; $save.Width = 120; $save.Height = 40; $form.Controls.Add($save)
+$other = New-Object Windows.Forms.Button; $other.Text = "취소"; $other.Left = 160; $other.Top = 80; $other.Width = 120; $other.Height = 40; $form.Controls.Add($other)
+$save.Add_Click({ [IO.File]::WriteAllText("${output.replaceAll("\\", "\\\\")}", "저장:" + $box.Text) })
+$other.Add_Click({ [IO.File]::WriteAllText("${output.replaceAll("\\", "\\\\")}", "취소") })
+$form.Add_Shown({ $form.Activate(); $box.Focus() }); [Windows.Forms.Application]::Run($form)
+`;
+const MAC = process.platform === "darwin";
+const script = path.join(root, "window.ps1"); fs.writeFileSync(script, WINDOW);
+const window = MAC ? spawn("/usr/bin/osascript", ["-e", 'activate', "-e", 'display dialog "이름" default answer "" buttons {"취소", "저장"} with title "WAM 화면 시험"'], { stdio: ["ignore", "pipe", "inherit"] })
+  : spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script], { stdio: "inherit" });
+let answer = ""; window.stdout?.setEncoding("utf8").on("data", (chunk: string) => { answer += chunk; });
+const helper = new ScreenHelper(root);
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+const timed = async <T>(label: string, run: () => Promise<T>): Promise<T> => { const at = performance.now(); try { return await run(); } finally { console.log(`${label} ${(performance.now() - at).toFixed(0)}ms`); } };
+
+const ready = (view: ScreenView | null): boolean => Boolean(view?.elements.some((element) => element.name === "저장"));
+
+async function main(): Promise<void> {
+  let view: ScreenView | null = null;
+  for (let attempt = 0; attempt < 20 && !ready(view); attempt += 1) { view = await timed("목록", () => helper.list()).catch((error: Error) => { console.log(error.message); return null; }); if (view) console.log(view.window.app, JSON.stringify(view.window.title), view.elements.length); if (!ready(view)) await wait(1_000); }
+  await helper.shot(path.join(root, "screen.png")).then(() => fs.copyFileSync(path.join(root, "screen.png"), "screen-check.png")).catch((error: Error) => console.log("화면 찍기 실패", error.message));
+  if (!view || !ready(view)) throw new Error("시험 창이 앞에 오지 않았습니다.");
+  for (const item of view.elements) console.log(item.id, item.role, JSON.stringify(item.name), item.box.join(","));
+  for (let round = 0; round < 3; round += 1) view = await timed("다시 읽기", () => helper.list());
+  const find = (name: string, role: string): number => { const item = view!.elements.find((element) => (element.name === name || (MAC && role === "edit")) && element.role === role); if (!item) throw new Error(`${name}을 찾지 못했습니다.`); return item.id; };
+  await timed("입력과 클릭", () => helper.act([{ type: "click", element: find("이름", "edit") }, { type: "text", text: "지울 글" }, { type: "key", keys: MAC ? "cmd a" : "shift home" }, { type: "text", text: "한글 abc 😀" }, { type: "key", keys: MAC ? "right" : "end" }, { type: "key", keys: "1" }, { type: "click", element: find("저장", "button") }]));
+  for (let attempt = 0; attempt < 20 && !fs.existsSync(output) && !answer; attempt += 1) await wait(100);
+  const saved = MAC ? answer.trim() : fs.existsSync(output) ? fs.readFileSync(output, "utf8") : "(없음)";
+  console.log("결과", saved, "관리자", helper.admin);
+  if (saved !== (MAC ? "button returned:저장, text returned:한글 abc 😀1" : "저장:한글 abc 😀1")) throw new Error("입력한 글이 다릅니다.");
+  window.kill(); await wait(1_500);
+  const blocked = await helper.act([{ type: "click", x: 5, y: 5 }]).then(() => "", (error: Error) => error.message);
+  if (!/앞 창이 바뀌어|앞에 열린 창이 없/.test(blocked)) throw new Error(`창이 바뀌어도 눌렀습니다: ${blocked}`);
+  console.log("화면 조작 검사 통과");
+}
+main().catch((error: unknown) => { console.error(error); process.exitCode = 1; }).finally(() => { helper.stop(); window.kill(); });
