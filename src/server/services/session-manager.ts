@@ -146,6 +146,9 @@ const DRAFT_CLEAR_PASSES = 6;
 const PASTE_VISIBLE_MS = 800;
 const PASTE_VISIBLE_AFTER_OPEN_MS = 10_000;
 
+// 선택 창이 이만큼 계속 떠 있으면 사용자가 골라야 하는 창으로 본다. 잠깐 스치는 화면은 넘긴다.
+const CLI_MENU_NOTICE_MS = 1_500;
+
 // 화면에 입력창이 있는지(초안이 남아 있어도 포함) 확인한다. 판정을 제공하지 않는 공급자는 false를 돌려
 // 기존 isReady 경로만 쓰게 한다.
 function hasPromptBox(adapter: ProviderAdapter, screen: string): boolean {
@@ -1176,6 +1179,7 @@ export class SessionManager {
     if (existing) this.leaveCopyMode(existing);
     const deadline = Date.now() + 15_000;
     let lastAutoApprovalKickAt = 0;
+    let menuSince = 0;
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
@@ -1203,6 +1207,12 @@ export class SessionManager {
       }
       if (pendingMenu) {
         throw new Error("지금은 승인 요청이 떠 있어 입력을 보낼 수 없습니다. 승인 카드에서 먼저 처리해주세요.");
+      }
+      // 승인 카드가 없는 선택 창은 저절로 닫히지 않는다. 15초를 기다리지 않고 바로 알린다(#205).
+      if (!terminal || !adapter.isMenuOpen?.(snapshot)) menuSince = 0;
+      else if (!menuSince) menuSince = Date.now();
+      else if (Date.now() - menuSince >= CLI_MENU_NOTICE_MS) {
+        throw new Error(`${adapter.displayLabel}가 선택 창을 띄우고 있어 메시지를 보내지 않았습니다. 터미널 탭에서 고르거나 Esc로 닫은 뒤 다시 보내주세요.`);
       }
       const initializing = adapter.isInitializing?.(snapshot) ?? false;
       if (terminal && !initializing && (adapter.isReady(`${buffered}\n${snapshot}`) || hasPromptBox(adapter, snapshot))) {

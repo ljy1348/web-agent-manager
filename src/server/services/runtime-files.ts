@@ -79,6 +79,8 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   const eventBridge = (url: string) => bridgeCommand(config, "hook-event-bridge", [url]);
   const claudeSettingsFile = path.join(config.dataDir, "claude-web-settings.json");
   fs.writeFileSync(claudeSettingsFile, JSON.stringify({
+    // 자동 승인 모드에서 거절이 쌓이면 CLI가 스스로 띄우는 설정 안내가 채팅 입력을 가로막는다(#205).
+    skillOverrides: { "auto-mode-setup": "off" },
     hooks: {
       PermissionRequest: [{ hooks: [{ type: "command", command: bridgeCommand(config, "claude-permission-bridge"), timeout: 600 }] }],
       UserPromptSubmit: [{ hooks: [eventHook] }],

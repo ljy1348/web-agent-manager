@@ -731,6 +731,14 @@ function isClaudeReady(output: string): boolean {
   return !/esc to interrupt/i.test(activeArea);
 }
 
+// 선택 창 맨 아래의 조작 안내("↑/↓ to navigate · … · esc to cancel"). 실제 입력창 아래에는 나오지 않는다.
+const CLAUDE_MENU_FOOTER_PATTERN = /^\s*(?:enter|space|tab|[↑↓←→]).*\bto \w+.*·\s*esc to (?:cancel|close|exit|go back)\b/i;
+
+// CLI가 띄운 선택 창이 화면 맨 아래에 있는지 본다. 번호 없는 선택 줄("❯ How you use …")은 입력창 초안과 모양이 같아 이 안내로 구분한다(#205).
+function isClaudeMenuOpen(output: string): boolean {
+  return claudeScreenLines(output).slice(-3).some((line) => CLAUDE_MENU_FOOTER_PATTERN.test(stripAnsi(line)));
+}
+
 // Claude 화면 하단 입력창에 남아 있는 미전송 텍스트를 돌려준다(입력창이 비어 있으면 빈 문자열).
 // 입력창이 아예 없는 화면(승인·선택 메뉴 등)이면 null을 돌려 그런 화면에 채팅 입력을 흘려보내지 않게 한다.
 // 선택 메뉴의 커서 줄("❯ 1. Yes")은 입력창이 아니므로 제외하고, dim 스타일 자동 제안과 "Try ..." 안내는
@@ -738,6 +746,7 @@ function isClaudeReady(output: string): boolean {
 function readClaudePromptDraft(output: string): string | null {
   const shellDraft = readShellModeDraft(output);
   if (shellDraft !== null) return shellDraft;
+  if (isClaudeMenuOpen(output)) return null;
   const lines = claudeScreenLines(output);
   for (let index = lines.length - 1; index >= 0 && index >= lines.length - 6; index -= 1) {
     const line = lines[index];
@@ -1042,6 +1051,10 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   // Claude 입력창에 남은 미전송 텍스트를 읽는다(입력창이 없는 화면이면 null).
+  isMenuOpen(output: string): boolean {
+    return isClaudeMenuOpen(output);
+  }
+
   readPromptDraft(output: string): string | null {
     return readClaudePromptDraft(output);
   }

@@ -72,6 +72,8 @@ describe("CLI 훅 런타임 설정", () => {
     expect(sessionStart).toMatchObject({ type: "command", timeout: 10 });
     expect(sessionStart.command).toContain("hook-event-bridge");
     expect(sessionStart.command).toContain(JSON.stringify("http://127.0.0.1:14999/internal/claude/hook-event"));
+    // 채팅 입력을 가로막는 auto mode 설정 안내를 끈다(#205).
+    expect(settings.skillOverrides).toEqual({ "auto-mode-setup": "off" });
     // 설정 파일에 토큰이 들어가므로 소유자만 읽을 수 있어야 한다.
     expect(fs.statSync(runtime.claudeSettingsFile).mode & 0o777).toBe(0o600);
   });

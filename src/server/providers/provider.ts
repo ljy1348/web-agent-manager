@@ -283,6 +283,8 @@ export interface ProviderAdapter {
   // 승인·선택 메뉴처럼 입력창 자체가 없는 화면이면 null이다. isReady는 "비어 있는" 입력창만 준비로
   // 인정하므로(제출 확인이 그 성질에 의존한다) 초안이 남은 입력창을 구분하려면 이 판정이 따로 필요하다.
   readPromptDraft?(output: string): string | null;
+  // 승인 카드로 다루지 않는 CLI 선택 창이 화면 맨 아래에 떠 있는지 본다. 입력을 보내지 않고 바로 이유를 알릴 때 쓴다(#205).
+  isMenuOpen?(output: string): boolean;
   // 작업 중 입력이 CLI 대기열에 들어갔다는 기록(sinceMs 이후·같은 내용)이 세션 기록 파일에 있는지 본다(#103).
   // 작업 중 입력은 UserPromptSubmit 훅도 user 기록도 바로 생기지 않아 제출 증거가 따로 필요하다.
   hasQueuedPrompt?(historyFile: string, expectedPrompt: string, sinceMs: number): boolean;

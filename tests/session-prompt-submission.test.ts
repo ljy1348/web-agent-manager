@@ -475,6 +475,20 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
     database.close();
   });
+
+  it("CLI가 스스로 띄운 선택 창에는 글을 넣지 않고 바로 이유를 알리며 채팅을 오류로 두지 않는다(#205)", async () => {
+    const { database, manager, chatId, adapter } = buildManager("menu", "claude", draftReader);
+    adapter.isMenuOpen = (output: string) => output.trim() === "menu";
+
+    const sending = manager.sendPrompt(chatId, "보내면 안 되는 입력", null).then(() => null, (error: Error) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const error = await sending;
+
+    expect(error?.message).toContain("선택 창을 띄우고 있어");
+    expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
+    expect(database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running", busy: 0 });
+    database.close();
+  });
 });
 
 describe("위임 채팅 origin 승격", () => {
