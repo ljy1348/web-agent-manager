@@ -26,6 +26,9 @@ async function open(page: Page, width: number, height: number, options: { slowPr
       "/api/providers": { providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] },
       "/api/chats": { chats: mac ? remoteChats : [local] },
       "/api/chats/1": { chat: mac ? remoteChats[0] : local }, "/api/chats/2": { chat: remoteChats[1] },
+      // 메인이 맥에 맡긴 채팅은 맥의 채팅 목록에 나오지 않는다(#251).
+      ...(mac ? { "/api/chats/9": { chat: { id: 9, project_id: 5, provider: "claude", status: "running", title: "맡긴 검사", busy: 1, origin: "delegation" } }, "/api/chats/9/messages": { messages: [{ id: "m9", role: "assistant", kind: "text", content: "맡긴 일을 하는 중" }], hasMore: false } }
+        : { "/api/chats/1/subagents": { delegations: [], remoteDelegations: [{ id: "r1", node_id: "mac", node_name: "작업용 맥", provider: "claude", title: "맡긴 검사", prompt: "검사해 주세요", status: "running", source_chat_id: 1, remote_chat_id: 9, created_at: "2026-12-26T00:00:00Z", updated_at: "2026-12-26T00:00:00Z" }] } }),
       "/api/chats/1/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: mac ? "맥에서 온 답변" : "메인에서 온 답변" }], hasMore: false },
       "/api/approvals": { approvals: mac ? [{ id: "a1", chat_id: 2, status: "pending", project_id: 5, provider: "claude", tool: "Bash", request: "{}" }] : [] },
       "/api/usage": { usage: [] }, "/api/security/deployment": { issues: [] },
@@ -110,4 +113,26 @@ test("화면 한 곳에서 오류가 나도 메뉴가 남고 다시 열 수 있�
   await page.getByRole("button", { name: "새로고침" }).click();
   await expect(page.locator("header")).toBeVisible();
   await expect(page.getByText("이 화면을 표시하지 못했습니다")).toHaveCount(0);
+});
+
+test("목록에 없는 맡긴 채팅도 주소로 정확히 연다 (#251)", async ({ page }) => {
+  await open(page, 390, 844);
+  await page.goto("/?node=mac&chat=9");
+  await expect(page.getByText("맡긴 일을 하는 중")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("chat")).toBe("9");
+});
+
+test("다른 컴퓨터에 맡긴 채팅을 페이지를 새로 불러오지 않고 연다 (#251)", async ({ page }) => {
+  await open(page, 390, 844);
+  await page.evaluate(() => { (window as unknown as Record<string, unknown>).keptPage = true; });
+  await page.getByRole("button", { name: /서브 에이전트/ }).first().click();
+  const link = page.getByRole("link", { name: "채팅 열기" });
+  await expect(link).toBeVisible(); await page.screenshot({ path: "artifacts/433-open-delegated-mobile.png" });
+  await link.click();
+  await expect(page.getByText("맡긴 일을 하는 중")).toBeVisible();
+  await expect(page.getByRole("link", { name: "채팅 열기" })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).keptPage)).toBe(true);
+  expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
+  // 뒤로 가면 맡긴 채팅으로 돌아온다.
+  await page.goBack(); await expect(page.getByText("메인에서 온 답변")).toBeVisible();
 });

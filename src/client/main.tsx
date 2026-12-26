@@ -92,6 +92,12 @@ function logChatTrace(event: string, details: Record<string, unknown>): void {
   console.info("[web-agent-manager:chat]", event, { at: new Date().toISOString(), ...details });
 }
 
+// WAM이 만든 `/?node=컴퓨터&chat=번호` 링크에서 열 채팅을 읽는다. 다른 주소면 null이다(#251).
+function computerChatFromLink(href: string | null | undefined): { nodeId: string; chatId: number } | null {
+  const match = /^\/\?node=([^&]+)&chat=(\d{1,12})$/.exec(href ?? "");
+  return match ? { nodeId: decodeURIComponent(match[1]), chatId: Number(match[2]) } : null;
+}
+
 // 주소창의 ?chat=번호 값을 읽어 특정 채팅으로 바로 들어갈 수 있게 한다.
 function chatIdFromLocation(): number | null {
   const value = new URLSearchParams(window.location.search).get("chat");
@@ -564,7 +570,8 @@ function App(): React.ReactElement {
     });
     // URL은 최초 state와 popstate에서만 입력으로 읽는다. 이후 replaceState로 갱신된 URL을 매 실시간
     // 새로고침마다 다시 타깃으로 해석하면, 클릭 직전에 시작된 요청이 과거 채팅을 되살릴 수 있다.
-    if (projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion && preferredChatData?.chat && !chatRef.current && targetChatIdRef.current === null) {
+    // 주소로 연 채팅도 바로 연다. 맡긴 채팅은 목록에 없어 목록에서만 찾으면 다른 채팅이 열린다(#251).
+    if (projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion && preferredChatData?.chat && !chatRef.current && (targetChatIdRef.current === null || targetChatIdRef.current === preferredChatId)) {
       logChatTrace("loadCore:set-target", { reason: "empty-current", targetChatId: preferredChatData.chat.id, currentChatId: null, selectionVersion });
       setPendingChatTarget(preferredChatData.chat.id);
       // 채팅 목록을 기다리지 않고 바로 열어 내용을 함께 받는다(#190).
@@ -670,7 +677,7 @@ function App(): React.ReactElement {
     if (current?.id !== next?.id) logChatTrace("refetchChats:select", { previousChatId: current?.id ?? null, nextChatId: next?.id ?? null, targetedChatId: targeted?.id ?? null, fallbackFirstChatId: data.chats?.[0]?.id ?? null });
     chatRef.current = next;
     setChat(next);
-    if (targeted && targetChatIdRef.current === requestedTargetId) {
+    if (requestedTargetId && next?.id === requestedTargetId && targetChatIdRef.current === requestedTargetId) {
       logChatTrace("refetchChats:clear-target", { targetChatId: requestedTargetId });
       setPendingChatTarget(null);
     }
@@ -1436,6 +1443,18 @@ function App(): React.ReactElement {
     writeNavigation({ nodeId, tab: "chat", chatId, projectId: null, filePath: null }, "push");
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
+  // 다른 컴퓨터의 채팅을 여는 링크는 페이지를 새로 불러오지 않고 앱 안에서 바꾼다(#251). 새 탭으로 여는 동작은 브라우저에 맡긴다.
+  useEffect(() => {
+    const open = (event: MouseEvent): void => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = computerChatFromLink(event.target instanceof Element ? event.target.closest("a")?.getAttribute("href") : null);
+      if (!target) return;
+      event.preventDefault();
+      void openChatOnComputer(target.nodeId, target.chatId);
+    };
+    document.addEventListener("click", open);
+    return () => document.removeEventListener("click", open);
+  });
   const pendingChatLink = useRef(remoteChatLinkFromLocation());
   useEffect(() => {
     if (loading || !user || pendingChatLink.current === null) return;
