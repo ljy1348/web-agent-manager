@@ -121,7 +121,7 @@ cd web-agent-manager
 docker compose up -d --build
 ```
 
-`http://localhost:4317`에서 관리자 계정을 만듭니다. Claude Code, Codex, Grok CLI가 들어 있고 Antigravity CLI는 없습니다.
+`http://localhost:4317`에서 관리자 계정을 만듭니다. 이때 필요한 설정 코드는 `docker compose logs`에 나옵니다. 처음에는 이 컴퓨터에서만 접속되며, 다른 기기에서 직접 접속하려면 `WEB_AGENT_MANAGER_BIND=0.0.0.0 docker compose up -d`로 실행합니다. Claude Code, Codex, Grok CLI가 들어 있고 Antigravity CLI는 없습니다.
 
 소스에서 실행하는 방법과 환경별 안내는 [설치 문서](docs/installation.md)에 있습니다.
 

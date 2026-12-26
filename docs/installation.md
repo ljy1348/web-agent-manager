@@ -13,7 +13,7 @@ Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub C
 docker compose up -d --build
 ```
 
-`http://localhost:4317`에 접속해 첫 관리자 계정을 만든다. 로그인하면 인증되지 않은 CLI의 인증 관리 창이 자동으로 열리며, 이후 상단 연동 알림에서 Codex·Claude 전역 스킬과 `web-agent-manager` MCP를 연결할 수 있다. GitHub 인증을 마치면 GitHub 탭의 저장소 목록에서 프로젝트를 바로 만들 수 있다.
+`http://localhost:4317`에 접속해 첫 관리자 계정을 만든다. 서버를 실행한 사람인지 확인하는 설정 코드는 `docker compose logs`에 나온다(#254). 포트는 기본으로 `127.0.0.1`에만 열리며, 다른 기기에서 직접 접속하려면 `WEB_AGENT_MANAGER_BIND=0.0.0.0`을 지정한다. 로그인하면 인증되지 않은 CLI의 인증 관리 창이 자동으로 열리며, 이후 상단 연동 알림에서 Codex·Claude 전역 스킬과 `web-agent-manager` MCP를 연결할 수 있다. GitHub 인증을 마치면 GitHub 탭의 저장소 목록에서 프로젝트를 바로 만들 수 있다.
 
 Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, 세 CLI의 사용자 설정을 `wam-home` 볼륨에 보존한다. 호스트 프로젝트를 직접 노출하려면 `wam-projects:/workspace`를 `/호스트/경로:/workspace` bind mount로 바꾸되 컨테이너 서비스 UID `10001`의 읽기·쓰기 권한을 준비해야 한다. Docker socket과 `privileged` 권한은 사용하지 않는다. 외부 주소로 서비스할 때는 `WEB_AGENT_MANAGER_PUBLIC_URL`을 실제 HTTPS origin으로 지정한다.
 

@@ -146,6 +146,7 @@
 | `src/server/services/shared-memory.ts`, `src/server/routes/shared-memory-routes.ts`, `tests/shared-memory.test.ts` | `SharedMemoryService`, `sharedMemoryHookOutput`, `containsSecret` | 네 공급자가 함께 따르는 규칙(#165). Claude·Codex는 시작 훅 응답, Grok은 `--rules`, agy는 `--add-dir`로 받음 |
 | `src/client/features/instructions/SharedMemoryPanel.tsx`, `tests/e2e/shared-memory.spec.ts` | `SharedMemoryPanel` | 지침 화면의 `공용 기억` 칸 |
 | `src/server/services/ntfy.ts` | `NtfyNotifier` | ntfy(topic 기반 푸시) JSON 발행 API로 중복 방지 알림, DB에 저장된 topic·서버 URL을 우선 쓰고 없으면 환경변수로 대체, 이벤트 유형별 제목·이모지 태그·우선순위 매핑 |
+| `src/server/core/setup-code.ts`, `tests/setup-code.test.ts`, `tests/e2e/first-setup.spec.ts` | `SetupCode` | 첫 관리자를 만들 때 서버를 실행한 사람인지 확인하는 일회용 코드(#254) |
 | `src/server/routes/auth-routes.ts` | `createAuthRouter` | 입력 길이 검증, SQLite에 SHA-256 bucket으로 유지하는 IP 전체·계정 전체 로그인 제한과 상한 있는 실패 감사 로그, 로그아웃, 현재 사용자·최근 세션 목록(100개 상한)·다른 세션 폐기·비밀번호 변경 후 전체 폐기, 비밀번호+선택 MFA 중요 작업 재인증, 마지막 세션·웹 사용자별 채팅/터미널 화면 모드 저장 API. 사용자가 없을 때만 신뢰 네트워크에서 트랜잭션으로 첫 관리자 생성 |
 | `src/server/core/mfa.ts` | `MfaService`, `totpCode` | RFC 6238 SHA-1/30초 TOTP, AES-256-GCM seed 저장과 소유자 전용 master key 기동 검증, 10분 등록 확인, 계정당 5분 로그인 challenge, time-step replay 차단과 SHA-256 일회용 복구 코드 10개를 제공 |
 | `src/server/core/deployment-security.ts` | `diagnoseDeploymentSecurity`, `assertDeploymentSecurity`, `visibleDeploymentSecurity`, `dismissDeploymentSecurity`(#153 다시 보지 않기) | PUBLIC_URL origin·HTTP/HTTPS·local/public host·Secure cookie/HSTS 일치·wildcard·trusted proxy를 순수 판정하고 production 외부 평문 HTTP는 fail-fast, 사설망/명시 우회와 proxy 누락은 구조화 warning으로 반환 |
@@ -235,7 +236,7 @@
 | `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
 | `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 멈추면 그쪽 채팅도 닫고, 끊겨 있으면 이어졌을 때 닫는다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |
 | `src/server/services/orchestration.ts` | `OrchestrationService`, `parseTasks`, `chatAttention` | 큰 작업을 나눠 순서·동시 실행 수를 지키며 맡기고, 한도·종료·끊김을 구분해 다시 맡기고, 끝난 코드를 한 브랜치에 모아 부모에게 알린다(#170) |
-| `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `mergeBranch`, `exportBranch`, `importBranch`, `exportHead`, `checkoutBundle`, `hideManagedFiles`, `uncommittedFiles` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170) |
+| `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `mergeBranch`, `exportBranch`, `importBranch`, `exportHead`, `checkoutBundle`, `hideManagedFiles`, `uncommittedFiles`, `codeAge` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170) |
 | `src/client/components/OrchestrationCard.tsx` | `OrchestrationCard`, `orchestrationActivity`, `orchestrationTaskActivity` | 서브 에이전트 창의 나눠 맡긴 작업 카드. 진행 상황·멈추기·다시 하기·답하기(#170) |
 | `src/server/services/work-router.ts` | `WorkRouter`, `parseWorkRequest`, `parseRoutingSettings` | 이 컴퓨터와 연결된 컴퓨터의 사양·한도·모델을 모아 맡길 곳을 고르고, 자동 배정 설정을 저장한다(#169) |
 | `src/server/services/model-benchmarks.ts` | `ModelBenchmarkService`, `parseBenchmarkArchive`, `readZipEntries`, `parseCsv` | 공개 벤치마크를 하루에 한 번 받아 저장하고, 실패하면 마지막 자료를 쓴다(#169) |

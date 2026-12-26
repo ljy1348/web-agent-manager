@@ -138,6 +138,21 @@ export async function changeBase(cwd: string, previous: string | null): Promise<
   return dirty ? head : null;
 }
 
+// 검사할 코드의 브랜치와 마지막 커밋 날짜. 현재 코드에서 이어진 브랜치 중 일주일 넘게 새 것이 있으면 함께 알린다(#255).
+export interface CodeAge { branch: string | null; committedAt: string; newer: { branch: string; committedAt: string; commits: number } | null }
+export async function codeAge(cwd: string): Promise<CodeAge | null> {
+  try {
+    const [branch, committedAt, latest] = await Promise.all([
+      git(cwd, ["branch", "--show-current"]), git(cwd, ["log", "-1", "--format=%cI"]),
+      git(cwd, ["for-each-ref", "--contains", "HEAD", "--sort=-committerdate", "--count=1", "--format=%(refname) %(committerdate:iso-strict)", "refs/heads", "refs/remotes"]),
+    ]);
+    const [ref, date] = latest.split(" ");
+    const newer = date && Date.parse(date) - Date.parse(committedAt) > 7 * 86_400_000
+      ? { branch: ref.replace(/^refs\/(?:heads|remotes)\//, ""), committedAt: date, commits: Number(await git(cwd, ["rev-list", "--count", `HEAD..${ref}`])) } : null;
+    return { branch: branch || null, committedAt, newer };
+  } catch { return null; }
+}
+
 // 묶음을 빈 폴더에 새로 받은 저장소로 푼다.
 export async function checkoutBundle(folder: string, branch: string, bundle: string): Promise<void> {
   await withTemporaryFile(async (file) => {

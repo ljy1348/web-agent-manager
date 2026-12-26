@@ -9,7 +9,7 @@ import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
 import type { SessionManager } from "./session-manager";
-import { changeBase, exportSnapshot, headCommit } from "./task-workspaces";
+import { codeAge, changeBase, exportSnapshot, headCommit } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
@@ -75,9 +75,9 @@ export class SecurityScanService {
 
   // 고를 수 있는 설정. 처음에는 이 채팅과 다른 공급자가 찾게 골라 둔다(#253).
   async options(chatId: number): Promise<unknown> {
-    const chat = this.dependencies.database.prepare("SELECT provider FROM chats WHERE id = ?").get(chatId) as { provider: Provider } | undefined;
+    const chat = this.dependencies.database.prepare("SELECT c.provider, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { provider: Provider; workspace: string } | undefined;
     if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
-    return { depths: SCAN_DEPTHS, finders: [this.dependencies.defaultJudge(chat.provider)], ...await placeOptions(this.dependencies) };
+    return { depths: SCAN_DEPTHS, finders: [this.dependencies.defaultJudge(chat.provider)], code: await codeAge(chat.workspace), ...await placeOptions(this.dependencies) };
   }
 
   async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {

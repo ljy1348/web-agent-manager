@@ -6,6 +6,8 @@ import { useDialogHistory } from "../../lib/dialog-history";
 import type { Json } from "../../types";
 import { placeLabel } from "./AssignmentDialog";
 
+const day = (value: string): string => new Date(value).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+
 // 취약점을 검사할 범위, 깊이, 컴퓨터를 정하는 창(#213).
 export function SecurityScanDialog({ chatId, providers, onClose, onStarted }: { chatId: number; providers: Json[]; onClose: () => void; onStarted: (scan: Json) => void }): React.ReactElement {
   const [options, setOptions] = useState<Json | null>(null);
@@ -28,6 +30,8 @@ export function SecurityScanDialog({ chatId, providers, onClose, onStarted }: { 
     <section className="repository-project-dialog assignment-dialog" role="dialog" aria-modal="true" aria-labelledby="security-scan-title">
       <header><h2 id="security-scan-title">취약점 검사</h2><button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
       {!options ? <p className="muted assignment-loading" role={error ? "alert" : "status"}>{error || "불러오는 중…"}</p> : <form className="project-form" onSubmit={(event) => void submit(event)}>
+        {options.code && <p className="project-form-note">검사할 코드: {options.code.branch ?? "브랜치 없음"} · 마지막 커밋 {day(options.code.committedAt)}</p>}
+        {options.code?.newer && <p className="project-form-note assignment-warning" role="note">오래된 코드입니다. {options.code.newer.branch}에 {options.code.newer.commits}개 커밋이 더 있습니다({day(options.code.newer.committedAt)}). 이미 고친 문제가 다시 나올 수 있으니 이 폴더를 업데이트하거나 새 코드를 쓰는 채팅에서 검사하세요.</p>}
         <div className="assignment-columns">
           <label>범위<select value={form.scope} onChange={(event) => change({ scope: event.target.value })}><option value="all">전체 코드</option><option value="recent">최근 바뀐 코드</option></select></label>
           <label>깊이<select value={form.depth} onChange={(event) => change({ depth: event.target.value })}>{options.depths.map((item: Json) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>

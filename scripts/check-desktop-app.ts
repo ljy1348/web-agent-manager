@@ -422,7 +422,7 @@ try {
     const log = fs.openSync(path.join(shots, "main-server.log"), "a");
     main = spawn(process.execPath, ["dist/server/src/server/index.js"], { env: { ...process.env, NODE_ENV: "production", WEB_AGENT_MANAGER_PORT: String(mainPort), WEB_AGENT_MANAGER_HOST: "0.0.0.0", WEB_AGENT_MANAGER_PUBLIC_URL: mainBase, WEB_AGENT_MANAGER_DATA_DIR: data }, stdio: ["ignore", log, log] });
     await until("메인 서버", () => alive(mainBase), Boolean, 60_000);
-    assert.equal((await mainCall("POST", "/auth/setup", { username, password })).status, 201);
+    assert.equal((await mainCall("POST", "/auth/setup", { username, password, setupCode: fs.readFileSync(path.join(data, "setup-code"), "utf8") })).status, 201);
     assert.equal((await mainCall("POST", "/auth/login", { username, password })).status, 200);
     mainWam.csrf = (await mainCall("GET", "/auth/me")).body.csrfToken;
   });

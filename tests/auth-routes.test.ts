@@ -92,10 +92,19 @@ describe("인증 라우트 보안", () => {
 
     const inside = createTestContext();
     const insideUrl = await serveAuth(inside.database, inside.config, true);
+    // 프록시·Docker 뒤에서는 외부 접속도 내부망으로 보일 수 있어, 서버 화면의 코드를 모르면 만들지 못한다(#254).
+    const codeFile = path.join(inside.config.dataDir, "setup-code");
+    const code = fs.readFileSync(codeFile, "utf8").trim();
+    if (process.platform !== "win32") expect(fs.statSync(codeFile).mode & 0o777).toBe(0o600);
+    for (const setupCode of [undefined, "", "AAAAA-AAAAA", { code }, [code]]) {
+      const guessed = await fetch(`${insideUrl}/api/auth/setup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "attacker", password: "correct-password", setupCode }) });
+      expect(guessed.status).toBe(403); expect(await guessed.text()).not.toContain(code);
+    }
+    expect((inside.database.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number }).count).toBe(0);
     const created = await fetch(`${insideUrl}/api/auth/setup`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "admin", password: "correct-password" }),
+      body: JSON.stringify({ username: "admin", password: "correct-password", setupCode: ` ${code.toLowerCase().replace("-", " ")} ` }),
     });
     const duplicate = await fetch(`${insideUrl}/api/auth/setup`, {
       method: "POST",
@@ -105,6 +114,7 @@ describe("인증 라우트 보안", () => {
 
     expect(created.status).toBe(201);
     expect(duplicate.status).toBe(409);
+    expect(fs.existsSync(codeFile)).toBe(false);
     expect((inside.database.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number }).count).toBe(1);
   });
 

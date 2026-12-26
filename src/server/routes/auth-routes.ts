@@ -1,6 +1,7 @@
 import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
+import { SetupCode } from "../core/setup-code";
 import { createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetwork } from "../core/network";
 import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
@@ -76,6 +77,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   const router = Router();
   const loginRateLimiter = new LoginRateLimiter(database);
   const mfa = new MfaService(database, config.dataDir);
+  const setupCode = new SetupCode(database, config.dataDir);
   let auditWritesUntilPrune = 1;
   const maybePruneAuthAudits = (): void => {
     auditWritesUntilPrune -= 1;
@@ -105,13 +107,14 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   };
   const passwordCheckPassed = (request: AuthenticatedRequest): void => loginRateLimiter.resetAccount(loginClientAddress(request), `reauth-user:${request.authUser!.id}`);
   router.get("/setup-status", (_request, response) => {
-    const count = (database.prepare("SELECT COUNT(*) AS count FROM users WHERE temporary_expires_at IS NULL").get() as { count: number }).count;
-    response.json({ setupRequired: count === 0 });
+    response.json({ setupRequired: setupCode.required() });
   });
-  // 사용자가 한 명도 없을 때 신뢰 네트워크에서만 첫 관리자 계정을 생성한다.
+  // 사용자가 한 명도 없을 때 신뢰 네트워크에서, 서버 화면의 설정 코드를 아는 사람만 첫 관리자 계정을 생성한다(#254).
   router.post("/setup", async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!request.trustedNetwork) return response.status(403).json({ error: "초기 설정은 내부망에서만 가능합니다." });
+      if (!setupCode.required()) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
+      if (!setupCode.matches(request.body?.setupCode)) return response.status(403).json({ error: "설정 코드가 맞지 않습니다. 서버를 실행한 화면에 나온 코드를 넣어주세요." });
       const username = typeof request.body?.username === "string" ? request.body.username.trim() : "";
       const password = typeof request.body?.password === "string" ? request.body.password : "";
       if (!/^[^\s\x00-\x1f]{2,64}$/.test(username)) throw new Error("관리자 아이디는 공백 없이 2~64자여야 합니다.");
@@ -123,6 +126,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
         return database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run(username, passwordHash);
       })();
       if (!result) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
+      setupCode.clear();
       writeAudit(database, Number(result.lastInsertRowid), "auth.setup", "user", Number(result.lastInsertRowid));
       response.status(201).json({ created: true });
     } catch (error) {

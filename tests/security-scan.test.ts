@@ -8,7 +8,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { SecurityScanService } from "../src/server/services/security-scan";
 import { parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
-import { changeBase, checkoutBundle, exportSnapshot } from "../src/server/services/task-workspaces";
+import { codeAge, changeBase, checkoutBundle, exportSnapshot } from "../src/server/services/task-workspaces";
 import type { VerificationRequest } from "../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./support/two-computers";
 
@@ -276,6 +276,18 @@ describe("취약점 검사 (#213)", () => {
 });
 
 describe("작업 폴더 사본 (#213)", () => {
+  it("검사할 코드의 브랜치와 날짜를 알리고, 훨씬 새 브랜치가 있을 때만 경고한다 (#255)", async () => {
+    const work = temporary(); expect(await codeAge(work)).toBeNull();
+    git(work, "init", "-q", "-b", "main"); expect(await codeAge(work)).toBeNull();
+    const at = (date: string, name: string): void => { write(work, name, name); git(work, "add", "-A"); execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@localhost", "commit", "-qm", name], { env: { ...process.env, GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date } }); };
+    at("2026-10-19T03:00:00Z", "a.ts"); git(work, "switch", "-qc", "feat/new"); at("2026-10-24T03:00:00Z", "b.ts"); git(work, "switch", "-q", "main");
+    expect(await codeAge(work)).toMatchObject({ branch: "main", newer: null });
+    git(work, "switch", "-q", "feat/new"); at("2026-12-26T03:00:00Z", "c.ts"); git(work, "switch", "-q", "main");
+    const age = await codeAge(work);
+    expect(age).toMatchObject({ branch: "main", newer: { branch: "feat/new", commits: 2 } }); expect(new Date(age!.committedAt).toISOString()).toBe("2026-10-19T03:00:00.000Z");
+    git(work, "checkout", "-q", "--detach", "feat/new"); expect(await codeAge(work)).toMatchObject({ branch: null, newer: null });
+  });
+
   it("커밋하지 않은 파일까지 담고 .gitignore와 첨부는 빼며, 작업 폴더와 스테이징은 그대로 둔다", async () => {
     const root = temporary(); const work = path.join(root, "work"); fs.mkdirSync(work); git(work, "init", "-q", "-b", "main");
     write(work, "처음.txt", "커밋 전"); await expect(exportSnapshot(work, null)).resolves.toBeTruthy();

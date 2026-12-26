@@ -14,6 +14,7 @@ export function Login({ onLogin }: { onLogin: (data: Json) => void }): React.Rea
   const [oneTimeCode, setOneTimeCode] = useState("");
   const [mfaChallenge, setMfaChallenge] = useState("");
   const [mfaCode, setMfaCode] = useState("");
+  const [setupCode, setSetupCode] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
@@ -67,7 +68,7 @@ export function Login({ onLogin }: { onLogin: (data: Json) => void }): React.Rea
       if (setupRequired) {
         if (password !== confirmPassword) throw new Error("비밀번호 확인이 일치하지 않습니다.");
         const setupResponse = await fetch("/api/auth/setup", {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password }),
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ username, password, setupCode }),
         });
         const setupData = await setupResponse.json();
         if (!setupResponse.ok) throw new Error(setupData.error);
@@ -89,8 +90,10 @@ export function Login({ onLogin }: { onLogin: (data: Json) => void }): React.Rea
         <button type="button" role="tab" aria-selected={mode === "password"} className={mode === "password" ? "active" : ""} onClick={() => { setMode("password"); setError(""); }}>계정 로그인</button>
         <button type="button" role="tab" aria-selected={mode === "one-time"} className={mode === "one-time" ? "active" : ""} onClick={() => { setMode("one-time"); setError(""); }}>일회용 코드</button>
       </div>}
+      {setupRequired && <><label>설정 코드<input value={setupCode} onChange={(event) => setSetupCode(event.target.value)} autoComplete="off" autoCapitalize="characters" spellCheck={false} required autoFocus /></label>
+        <p className="one-time-login-note">서버를 실행한 화면에 나온 코드입니다. Docker는 <code>docker compose logs</code>, 그 밖에는 데이터 폴더의 <code>setup-code</code> 파일에서도 볼 수 있습니다.</p></>}
       {!mfaChallenge && (setupRequired || mode === "password") && <>
-        <label>아이디<input value={username} onChange={(event) => setUsername(event.target.value)} autoFocus /></label>
+        <label>아이디<input value={username} onChange={(event) => setUsername(event.target.value)} autoFocus={!setupRequired} /></label>
         <label>비밀번호<input type="password" minLength={setupRequired ? 12 : undefined} value={password} onChange={(event) => setPassword(event.target.value)} /></label>
       </>}
       {!mfaChallenge && !setupRequired && mode === "one-time" && <label>8자리 코드<input className="one-time-code-input" inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{8}" maxLength={8} value={oneTimeCode} onChange={(event) => setOneTimeCode(event.target.value.replace(/\D/g, "").slice(0, 8))} autoFocus placeholder="00000000" /></label>}
