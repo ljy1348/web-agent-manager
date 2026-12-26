@@ -1,14 +1,20 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { isLabWorkspace, HistorySynchronizer } from "../src/server/services/history-sync";
+import { GitWorkspaceService } from "../src/server/services/git-workspaces";
+import { createProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "../src/server/services/projectless";
 import { HistoryCache } from "../src/server/services/history-cache";
 import { ApprovalService } from "../src/server/services/approval";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { ClaudeAdapter } from "../src/server/providers/claude";
+import type { ProviderAdapter } from "../src/server/providers/provider";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import type { Notifier } from "../src/server/services/notifier";
 
@@ -32,11 +38,10 @@ function writeSession(historyRoot: string, sessionId: string, cwd: string, times
   return file;
 }
 
-function buildSynchronizer(config: AppConfig, historyRoot: string) {
+function buildSynchronizer(config: AppConfig, historyRoot: string, adapter: ProviderAdapter = new ClaudeAdapter("", {})) {
   const database = openDatabase(config);
   const realtime = { broadcast: () => undefined } as unknown as RealtimeHub;
   const notifications: Notifier = { notify: async () => undefined };
-  const adapter = new ClaudeAdapter("", {});
   (adapter as { historyRoot: string }).historyRoot = historyRoot;
   const approvals = new ApprovalService(config, database, realtime, notifications);
   const accounts = new AgentAccountService(config, database);
@@ -62,6 +67,197 @@ describe("history-sync 외부 대화 표시 (#142)", () => {
       expect(database.prepare("SELECT origin, status FROM chats").all()).toEqual([{ origin, status: "stopped" }]);
     });
   }
+});
+
+describe("프로젝트 없는 데스크톱 앱 대화 (#104)", () => {
+  // 앱이 만드는 폴더 모양과 홈 폴더를 갖춘 임시 환경을 만든다.
+  function setup(showExternalChats = true) {
+    const root = makeDir("wam-projectless-");
+    const historyRoot = makeDir("wam-history-");
+    const homeDir = path.join(root, "home");
+    const config = { dataDir: makeDir("wam-data-"), projectsDir: path.join(homeDir, "Projects"), homeDir, allowedRoots: [root], showExternalChats } as unknown as AppConfig;
+    const folder = (relative: string): string => { const target = path.join(homeDir, relative); fs.mkdirSync(target, { recursive: true }); return target; };
+    folder("Projects");
+    return { config, historyRoot, folder, ...buildSynchronizer(config, historyRoot) };
+  }
+  const scratch = (id: string): string => `Library/Application Support/Claude/scratch-workspaces/acc/org/scratch-2026-12-22-${id}`;
+
+  it("대화를 한 프로젝트에 모으고 원래 폴더에서 이어지게 하며, 지울 때 폴더를 남긴다", async () => {
+    const { config, historyRoot, folder, database, sync } = setup();
+    const first = folder(scratch("a1"));
+    const second = folder(scratch("b2"));
+    writeSession(historyRoot, "s1", first, "2026-12-22T00:00:00.000Z");
+    // 작업 중 하위 폴더로 옮겨가도 다시 열 때는 처음 폴더를 쓴다.
+    writeSession(historyRoot, "s2", folder(`${scratch("b2")}/src`), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT name, projectless FROM projects").all()).toEqual([{ name: "프로젝트 없음", projectless: 1 }]);
+    expect(database.prepare("SELECT worktree_path AS folder FROM chats ORDER BY provider_session_id").all()).toEqual([{ folder: first }, { folder: second }]);
+
+    const chat = database.prepare("SELECT id FROM chats WHERE provider_session_id = 's1'").get() as { id: number };
+    expect(await new GitWorkspaceService(database, config).removeChatWorktree(chat.id)).toEqual({ worktreeRemoved: false, worktreePath: null, branch: null });
+    expect(fs.existsSync(first)).toBe(true);
+  });
+
+  it("직접 등록한 프로젝트 안의 폴더는 그 프로젝트에 둔다", () => {
+    const { historyRoot, folder, database, sync } = setup();
+    database.prepare("INSERT INTO projects(name, path, source) VALUES ('직접 등록', ?, 'manual')").run(folder("Library/Application Support/Claude"));
+    writeSession(historyRoot, "s3", folder(scratch("c3")), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT p.name FROM chats c JOIN projects p ON p.id = c.project_id WHERE provider_session_id = 's3'").get()).toEqual({ name: "직접 등록" });
+  });
+
+  it("WAM에서 시작한 채팅에 기록을 붙이고, 채팅 없이 남은 기록도 전용 폴더에서 이어지게 한다 (#104)", () => {
+    const { config, historyRoot, database, sync } = setup();
+    const project = projectlessProject(database, config);
+    const insert = (name: string) => Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title) VALUES (?, 'claude', ?, 'running', '새 채팅')").run(project.id, name).lastInsertRowid);
+    const [first, second] = [insert("t1"), insert("t2")];
+    const folders = [first, second].map((id) => createProjectlessWorkspace(project.path, id, new Date(2026, 11, 2)));
+    expect(folders[0]).toMatch(/2026-12-02[\\/]chat-/);
+    [first, second].forEach((id, index) => database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(folders[index], id));
+    // 나중에 시작한 채팅의 기록이 먼저 생겨도 폴더로 구분해 각자에게 붙는다.
+    writeSession(historyRoot, "s-second", folders[1], "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    writeSession(historyRoot, "s-first", folders[0], "2026-12-22T00:00:01.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT id, provider_session_id AS session, worktree_path AS folder FROM chats ORDER BY id").all())
+      .toEqual([{ id: first, session: "s-first", folder: folders[0] }, { id: second, session: "s-second", folder: folders[1] }]);
+
+    const left = createProjectlessWorkspace(project.path, 999);
+    fs.mkdirSync(path.join(left, "src"));
+    writeSession(historyRoot, "s-left", path.join(left, "src"), "2026-12-22T00:00:02.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT project_id AS project, worktree_path AS folder FROM chats WHERE provider_session_id = 's-left'").get()).toEqual({ project: project.id, folder: left });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
+  });
+
+  // agy는 작업 폴더를 기록 파일이 아니라 요약 DB에만 남기고 대화 ID도 미리 정할 수 없어 따로 확인한다.
+  it("agy로 시작한 채팅도 폴더로 구분해 각자에게 기록을 붙인다 (#104)", () => {
+    const root = makeDir("wam-projectless-");
+    const appData = makeDir("wam-agy-");
+    const config = { dataDir: makeDir("wam-data-"), projectsDir: root, homeDir: root, allowedRoots: [root] } as unknown as AppConfig;
+    const adapter = new AntigravityAdapter();
+    // 이 컴퓨터의 실제 agy 기록을 읽지 않게 기록 위치를 임시 폴더로 바꾼다.
+    adapter.historyRootsFor = () => [path.join(appData, "brain")];
+    const { database, sync } = buildSynchronizer(config, path.join(appData, "brain"), adapter);
+    const project = projectlessProject(database, config);
+    const chats = ["t1", "t2"].map((name) => {
+      const id = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title) VALUES (?, 'antigravity', ?, 'running', '새 채팅')").run(project.id, name).lastInsertRowid);
+      const folder = createProjectlessWorkspace(project.path, id);
+      database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(folder, id);
+      return { id, folder };
+    });
+    const summaries = new Database(path.join(appData, "conversation_summaries.db"));
+    summaries.exec("CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, title TEXT, workspace_uris TEXT, status TEXT, not_fully_idle INTEGER, parent_conversation_id TEXT, last_modified_time TEXT)");
+    // 나중에 시작한 채팅의 기록이 먼저 생겨도 서로 바뀌지 않아야 한다.
+    for (const [session, folder] of [["agy-second", chats[1].folder], ["agy-first", chats[0].folder]]) {
+      summaries.prepare("INSERT INTO conversation_summaries VALUES (?, '', ?, 'CASCADE_RUN_STATUS_IDLE', 0, '', '2026-12-22 09:54:32.569217052+00:00')").run(session, JSON.stringify([pathToFileURL(folder).href]));
+      const logs = path.join(appData, "brain", session, ".system_generated", "logs");
+      fs.mkdirSync(logs, { recursive: true });
+      fs.writeFileSync(path.join(logs, "transcript.jsonl"), `${JSON.stringify({ step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", created_at: "2026-12-22T09:54:30Z", content: "<USER_REQUEST>\n같은 질문\n</USER_REQUEST>" })}\n`);
+      sync.syncAll(false);
+    }
+    summaries.close();
+    expect(database.prepare("SELECT id, provider_session_id AS session, worktree_path AS folder FROM chats ORDER BY id").all())
+      .toEqual([{ ...chats[0], session: "agy-first" }, { ...chats[1], session: "agy-second" }]);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM projects").get()).toEqual({ count: 1 });
+  });
+
+  it("서버를 시작하면 채팅이 없어도 '프로젝트 없음'이 준비된다 (#104)", () => {
+    const { database, sync } = setup();
+    sync.start(60_000, 60_000);
+    sync.stop();
+    expect(database.prepare("SELECT name, active FROM projects WHERE projectless = 1").all()).toEqual([{ name: "프로젝트 없음", active: 1 }]);
+  });
+
+  it("홈 폴더 대화가 있어도 홈 아래의 다른 폴더는 각자 프로젝트가 된다", () => {
+    const { historyRoot, folder, database, sync } = setup();
+    writeSession(historyRoot, "a-home", folder("."), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    writeSession(historyRoot, "b-shop", folder("dev/shop"), "2026-12-22T00:00:00.000Z");
+    writeSession(historyRoot, "c-shop-sub", folder("dev/shop/api"), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT name FROM projects ORDER BY name").all()).toEqual([{ name: "home" }, { name: "shop" }]);
+  });
+
+  it("홈을 포함하는 상위 폴더에서 대화했어도 다른 폴더를 흡수하지 않는다 (#122)", () => {
+    const { config, historyRoot, folder, database, sync } = setup();
+    writeSession(historyRoot, "a-root", path.dirname(config.homeDir), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    writeSession(historyRoot, "b-shop", folder("dev/shop"), "2026-12-22T00:00:00.000Z");
+    sync.syncAll(false);
+    expect(database.prepare("SELECT count(*) AS n FROM projects WHERE name = 'shop'").get()).toEqual({ n: 1 });
+  });
+
+  it("예전 버전이 홈 프로젝트에 묶은 채팅을 시작할 때 원래 폴더로 옮긴다 (#122)", () => {
+    const { historyRoot, folder, database, sync } = setup();
+    const home = folder(".");
+    const homeId = Number(database.prepare("INSERT INTO projects(name, path, source) VALUES ('home', ?, 'discovered')").run(home).lastInsertRowid);
+    const hiddenPath = folder("dev/hidden");
+    database.prepare("INSERT INTO projects(name, path, source, active) VALUES ('hidden', ?, 'manual', 0)").run(hiddenPath);
+    // 0.8.2가 남긴 상태: 폴더와 상관없이 모두 홈 프로젝트에 묶여 있다.
+    const absorbed = (name: string, cwd: string, status = "stopped", later?: string): void => {
+      const file = writeSession(historyRoot, name, cwd, "2026-12-22T00:00:00.000Z");
+      if (later) fs.appendFileSync(file, `\n${JSON.stringify({ type: "user", sessionId: name, cwd: later, message: { content: "이동" }, timestamp: "2026-12-22T00:01:00.000Z" })}`);
+      database.prepare("INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file) VALUES (?, 'claude', ?, ?, ?, ?, ?)").run(homeId, name, name, status, name, file);
+    };
+    const gone = folder("dev/gone");
+    absorbed("home-chat", home, "stopped", folder("dev/shop"));
+    absorbed("shop-chat", folder("dev/shop"));
+    absorbed("scratch-chat", folder(scratch("1")));
+    absorbed("running-chat", folder("dev/live"), "running");
+    absorbed("hidden-chat", hiddenPath);
+    absorbed("gone-chat", gone);
+    fs.rmSync(gone, { recursive: true });
+    sync.start(); sync.stop();
+    // 작업 중 cd로 옮겨 간 채팅, 실행 중인 채팅, 정리한 프로젝트나 없어진 폴더의 채팅은 그대로 둔다.
+    const where = (id: string) => database.prepare("SELECT p.name, c.worktree_path AS folder FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.provider_session_id = ?").get(id);
+    expect(where("home-chat")).toEqual({ name: "home", folder: null });
+    expect(where("shop-chat")).toEqual({ name: "shop", folder: null });
+    expect(where("scratch-chat")).toEqual({ name: "프로젝트 없음", folder: folder(scratch("1")) });
+    expect(where("running-chat")).toEqual({ name: "home", folder: null });
+    expect(where("hidden-chat")).toEqual({ name: "home", folder: null });
+    expect(where("gone-chat")).toEqual({ name: "home", folder: null });
+  });
+
+  it("예전에 대화마다 등록된 프로젝트를 옮기되 다른 데이터가 연결된 프로젝트는 그대로 둔다", () => {
+    const { config, folder, database } = setup();
+    const add = (name: string, target: string): number => {
+      const id = Number(database.prepare("INSERT INTO projects(name, path, source) VALUES (?, ?, 'discovered')").run(name, target).lastInsertRowid);
+      database.prepare("INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title) VALUES (?, 'codex', ?, ?, 'stopped', ?)").run(id, name, name, name);
+      return id;
+    };
+    const workspace = folder("Documents/Codex/2026-12-21/new-chat");
+    add("new-chat", workspace);
+    const kept = add("hello-3", folder("Documents/Codex/2026-12-22/hello-3"));
+    add("shop", folder("dev/shop"));
+    database.prepare("INSERT INTO project_preview_targets(project_id, url, viewport_width, viewport_height) VALUES (?, 'http://127.0.0.1:3000', 1280, 720)").run(kept);
+    expect(mergeProjectlessProjects(database, config)).toBe(1);
+    expect(mergeProjectlessProjects(database, config)).toBe(0);
+    expect(database.prepare("SELECT p.name, c.worktree_path AS folder FROM chats c JOIN projects p ON p.id = c.project_id ORDER BY c.id").all())
+      .toEqual([{ name: "프로젝트 없음", folder: workspace }, { name: "hello-3", folder: null }, { name: "shop", folder: null }]);
+    expect(database.prepare("SELECT 1 FROM projects WHERE path = ?").get(workspace)).toBeUndefined();
+    expect(database.pragma("foreign_key_check")).toEqual([]);
+  });
+
+  it("윈도우·맥의 앱 폴더와 Codex에서 바꾼 위치만 알아본다", () => {
+    const user = "C:\\Users\\me";
+    const claudeRoot = `${user}\\AppData\\Local\\Claude-Data\\claude_x\\scratch-workspaces\\a\\b\\scratch-2026-12-18-1b9ecc`;
+    expect(projectlessWorkspace("claude", `${claudeRoot}\\src`, null)).toBe(claudeRoot);
+    expect(projectlessWorkspace("codex", `${user}\\Documents\\Codex\\2026-12-22\\hello-3`, null)).toBe(`${user}\\Documents\\Codex\\2026-12-22\\hello-3`);
+    expect(projectlessWorkspace("codex", "/Users/me/Documents/Codex/2026-12-22/hello", null)).toBe("/Users/me/Documents/Codex/2026-12-22/hello");
+    for (const other of ["/Users/me/Documents/Codex", "/Users/me/Documents/Codex/my-app", "/Users/me/dev/scratch-workspaces/app"]) {
+      expect(projectlessWorkspace("codex", other, null)).toBeNull();
+      expect(projectlessWorkspace("claude", other, null)).toBeNull();
+    }
+    const codexHome = makeDir("wam-codex-home-");
+    const custom = makeDir("wam-codex-custom-");
+    const history = path.join(codexHome, "sessions", "2026", "12", "22", "rollout.jsonl");
+    const workspace = path.join(custom, "2026-12-22", "hello");
+    expect(projectlessWorkspace("codex", workspace, history)).toBeNull();
+    fs.writeFileSync(path.join(codexHome, "config.toml"), `model = "x"\n[desktop]\nprojectlessWorkspaceRoot = '${custom}'\n`);
+    expect(projectlessWorkspace("codex", workspace, history)).toBe(workspace);
+    expect(projectlessWorkspace("codex", path.join(custom, "my-app"), history)).toBeNull();
+  });
 });
 
 describe("history-sync 프로젝트 귀속", () => {

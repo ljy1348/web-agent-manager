@@ -113,6 +113,46 @@ function claudeSlugFromHistoryFile(historyFile: string | null): string | null {
   return slug && slug !== "." && slug !== ".." ? slug : null;
 }
 
+// 새 Claude Code는 임시 폴더를 세션 ID가 없는 /tmp/claude-<uid>/s/<번호>/scratchpad에 둔다(#131).
+// 어느 채팅의 폴더인지는 Claude Code가 대화 기록에 직접 남기는 environment 항목으로만 확인한다(모델이 쓴 글은 믿지 않는다).
+const CLAUDE_NUMBERED_SCRATCHPAD = /[\\/](claude-\d+)[\\/]s[\\/](\d+)[\\/]scratchpad[\\/]?$/;
+const HISTORY_HEAD_BYTES = 256 * 1024;
+const HISTORY_TAIL_BYTES = 1024 * 1024;
+
+// 대화 기록의 앞과 끝에서 이 채팅의 임시 폴더 위치(claude-<uid>, 번호)를 읽는다. 기록이 수백 MB일 수 있어 전부 읽지는 않는다.
+function claudeNumberedScratchpads(historyFile: string | null): Array<[string, string]> {
+  if (!historyFile) return [];
+  const found = new Map<string, [string, string]>();
+  let fd: number | undefined;
+  try {
+    fd = fs.openSync(historyFile, "r");
+    const size = fs.fstatSync(fd).size;
+    const ranges: Array<[number, number]> = size <= HISTORY_HEAD_BYTES + HISTORY_TAIL_BYTES
+      ? [[0, size]]
+      : [[0, HISTORY_HEAD_BYTES], [size - HISTORY_TAIL_BYTES, HISTORY_TAIL_BYTES]];
+    for (const [start, length] of ranges) {
+      const buffer = Buffer.alloc(length);
+      fs.readSync(fd, buffer, 0, length, start);
+      for (const line of buffer.toString("utf8").split("\n")) {
+        if (!line.includes('"scratchpadDirectory"')) continue;
+        try {
+          const record = JSON.parse(line);
+          const directory = record.type === "attachment" && record.attachment?.type === "environment" ? record.attachment.snapshot?.scratchpadDirectory : null;
+          const match = typeof directory === "string" ? directory.match(CLAUDE_NUMBERED_SCRATCHPAD) : null;
+          if (match) found.set(`${match[1]}/${match[2]}`, [match[1], match[2]]);
+        } catch {
+          // 범위 경계에서 잘린 줄은 건너뛴다.
+        }
+      }
+    }
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+  return [...found.values()];
+}
+
 // Antigravity history_file(<appDataDir>/brain/<conversationId>/.system_generated/logs/transcript.jsonl)에서
 // 신뢰 기준(<appDataDir>)과 brain/<conversationId> 세그먼트를 추출한다.
 function antigravityBrainSpecFromHistoryFile(historyFile: string | null, sessionId: string): { appDataDir: string; brainDirName: string } | null {
@@ -163,10 +203,11 @@ export function allowedSessionArtifactRoots(
     }
     const historySlug = claudeSlugFromHistoryFile(chat.history_file);
     if (historySlug) slugs.add(historySlug);
-    if (!slugs.size) return [];
 
     const tmpBases = options.tmpDirs ?? Array.from(new Set([os.tmpdir(), ...(process.platform === "win32" ? [] : ["/tmp"])]));
+    const numbered = claudeNumberedScratchpads(chat.history_file);
     for (const tmpBase of tmpBases) {
+      for (const [directory, number] of numbered) pushVerifiedSubdirectory(roots, seen, tmpBase, [directory, "s", number, "scratchpad"]);
       let entries: fs.Dirent[];
       try {
         entries = fs.readdirSync(tmpBase, { withFileTypes: true });

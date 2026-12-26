@@ -70,6 +70,14 @@ describe("api() 403 차단 원인 처리", () => {
     expect(handler).toHaveBeenCalledWith("network", "되돌릴 수 없는 작업은 내부망에서만 할 수 있습니다.");
   });
 
+  it("MFA로 풀 수 있는 외부망 차단은 MFA 안내를 띄운다(#111)", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(403, { error: "외부망", networkRestricted: true, mfaUnlocks: true })));
+    const handler = vi.fn().mockResolvedValue(false);
+    setSecurityBlockHandler(handler);
+    await expect(api("/chats/1", { method: "DELETE" })).rejects.toMatchObject({ status: 403 });
+    expect(handler).toHaveBeenCalledWith("mfa", "외부망");
+  });
+
   it("원격 WAM이 중계한 차단 응답과 원인 표시 없는 403은 안내창을 띄우지 않는다", async () => {
     vi.stubGlobal("fetch", vi.fn()
       .mockResolvedValueOnce(jsonResponse(403, { error: "원격", reauthRequired: true }, { "x-wam-federation-upstream": "1" }))

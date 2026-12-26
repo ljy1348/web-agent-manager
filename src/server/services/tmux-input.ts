@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { directTerminalExists, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
+import { directTerminalExists, pasteDirectTerminal, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
 
 // 직접 PTY(Windows 노드, #144)로 띄운 세션은 tmux 대신 같은 키를 제어 문자로 PTY에 쓴다.
-const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B" } as const;
+const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B", up: "\x1b[A", tab: "\t" } as const;
 
 interface TmuxResult {
   status: number | null;
@@ -23,9 +23,22 @@ function assertTmuxSuccess(result: TmuxResult, fallback: string): void {
   throw new Error(message || fallback);
 }
 
+const NAMED_KEYS: Record<string, string> = { Enter: KEY.enter, Escape: KEY.escape, Up: KEY.up, Down: KEY.down, Tab: KEY.tab, BTab: KEY.shiftTab, "C-u": "\x15", "C-c": "\x03" };
+
+// 이름 있는 키나 글자 키 하나를 보낸다. 질문 화면에 답할 때 쓴다(#227).
+export function sendTmuxKey(tmuxName: string, key: string): void {
+  const named = NAMED_KEYS[key];
+  if (named === undefined) { sendTmuxText(tmuxName, key); return; }
+  if (writeDirectTerminal(tmuxName, named)) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), key], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 키를 보내지 못했습니다.");
+}
+
 // 프롬프트를 브래킷 붙여넣기로 보내 TUI가 빠른 키 입력 burst로 오인하지 않게 한다.
-export function pastePromptToTmux(tmuxName: string, text: string): void {
-  if (writeDirectTerminal(tmuxName, `\x1b[200~${text}\x1b[201~`)) return;
+export function pastePromptToTmux(tmuxName: string, prompt: string): void {
+  // `@파일`이나 `$스킬`로 끝나면 추천 목록이 열려 Enter가 전송 대신 추천을 고른다. 빈칸을 붙여 목록을 닫는다(#246).
+  const text = /(?:^|\s)[@$]\S*$/.test(prompt) ? `${prompt} ` : prompt;
+  if (pasteDirectTerminal(tmuxName, text)) return;
   const bufferName = `web_agent_manager_prompt_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const load = spawnSync("tmux", ["load-buffer", "-b", bufferName, "-"], { input: text, encoding: "utf8" });
   assertTmuxSuccess(load, "tmux 입력 버퍼를 만들지 못했습니다.");
@@ -52,6 +65,20 @@ export function sendTmuxEscape(tmuxName: string): void {
   if (writeDirectTerminal(tmuxName, KEY.escape)) return;
   const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "Escape"], { encoding: "utf8" });
   assertTmuxSuccess(result, "tmux에 Escape 키를 보내지 못했습니다.");
+}
+
+// Claude의 "대기 중인 글 바로 보내기" 단축키(Ctrl+X, Ctrl+S)를 보낸다(#133).
+export function sendTmuxClaudeSendNow(tmuxName: string): void {
+  if (writeDirectTerminal(tmuxName, "\x18\x13")) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "C-x", "C-s"], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
+}
+
+// agy의 "대기 중인 글 바로 보내기" 단축키(Alt+M)를 보낸다. 쌓인 글을 모두 한 메시지로 합쳐 보낸다(#226).
+export function sendTmuxAgySendNow(tmuxName: string): void {
+  if (writeDirectTerminal(tmuxName, "\x1bm")) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "M-m"], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
 }
 
 // tmux pane에 실제 Backspace 키 이벤트를 count번 보낸다.

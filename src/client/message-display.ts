@@ -1,3 +1,5 @@
+import { parseDiffFiles } from "./lib/diff-parse";
+
 interface DisplayMessage {
   role?: string;
   kind?: string;
@@ -6,6 +8,13 @@ interface DisplayMessage {
 
 export function normalizePromptForMatch(value: unknown): string {
   return String(value ?? "").replace(/\r\n/g, "\n").replace(/\s+/g, " ").trim();
+}
+
+// CLI 대기열에 들어 있는 글의 임시 말풍선을 숨긴다. 화면에서 읽은 글은 끝이 잘릴 수 있어 앞부분만 맞춰 본다(#133).
+export function withoutCliQueued(messages: Array<Record<string, any>>, queued: string[]): Array<Record<string, any>> {
+  const heads = queued.map((text) => normalizePromptForMatch(text).replace(/(…|\.\.\.)$/, "")).filter(Boolean);
+  if (!heads.length) return messages;
+  return messages.filter((message) => !message.optimistic || !heads.some((head) => normalizePromptForMatch(message.content).startsWith(head)));
 }
 
 // 현재 메시지 목록 기준으로, 새 낙관적 사용자 메시지가 JSONL에 확정되기 위해 필요한
@@ -78,13 +87,49 @@ export function mergeMessages(...batches: Array<Array<Record<string, any>>>): Ar
   for (const batch of batches) for (const message of batch) byId.set(message.id, message);
   const recorded: Array<Record<string, any>> = [];
   const optimistic: Array<Record<string, any>> = [];
+  let lastRecordedUserAt = -Infinity;
   for (const message of byId.values()) {
-    if (message.optimistic) optimistic.push(message);
+    if (message.role === "user" && !message.optimistic) lastRecordedUserAt = Math.max(lastRecordedUserAt, Date.parse(String(message.createdAt ?? "")) || -Infinity);
+  }
+  for (const message of byId.values()) {
+    // 뒤에 보낸 글이 먼저 기록됐으면 이 글은 전달되지 않았을 수 있다. 맨 아래에 붙박이지 않게 보낸 자리에 둔다(#194).
+    if (message.optimistic && ["starting", "delivery_unknown"].includes(message.deliveryState)
+      && lastRecordedUserAt > Date.parse(String(message.createdAt ?? "")) + DISPATCH_RECORDED_SKEW_MS) {
+      recorded.push({ ...message, deliveryState: "delivery_unknown", queuedWhileBusy: false });
+      continue;
+    }
+    // 창만 여는 슬래시 명령은 기록에 남지 않아 확정되지 않는다. 맨 아래에 붙박이지 않게 보낸 시각 자리에 둔다(#107).
+    if (message.optimistic && message.deliveryState !== "command_sent") optimistic.push(message);
     else recorded.push(message);
   }
   recorded.sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")));
   optimistic.sort((a, b) => String(a.createdAt ?? "").localeCompare(String(b.createdAt ?? "")));
   return [...recorded, ...optimistic];
+}
+
+// 새로 받은 최신 페이지가 지금 목록과 이어지지 않는지 본다. 앱이 뒤로 가 있는 동안 한 페이지보다 많이 쌓이면 사이가 빈다(#128).
+export function hasMessageGap(current: Array<Record<string, any>>, incoming: Array<Record<string, any>>): boolean {
+  const recordedIds = new Set(current.filter((item) => !item.optimistic).map((item) => item.id));
+  return recordedIds.size > 0 && incoming.length > 0 && !incoming.some((item) => recordedIds.has(item.id));
+}
+
+// 사이가 끝내 이어지지 않으면 최신 구간으로 바꾼다. 그 구간보다 먼저 보낸 말풍선의 기록은 빈 구간에 있으므로 지우고,
+// 남은 말풍선은 새 구간을 기준으로 다시 짝짓는다. 전달 여부가 불확실한 메시지는 사용자가 확인하도록 남긴다.
+export function replaceWithLatestMessages(current: Array<Record<string, any>>, incoming: Array<Record<string, any>>): Array<Record<string, any>> {
+  const oldest = Date.parse(String(incoming[0]?.createdAt ?? ""));
+  let next = mergeMessages(incoming);
+  // 같은 문구를 연달아 보냈을 때 기록 하나로 말풍선 여러 개를 지우지 않도록, 보낸 순서대로 하나씩 짝짓는다.
+  const unmatched = next.filter((message) => message.role === "user" && !message.optimistic);
+  for (const item of mergeMessages(current.filter((message) => message.optimistic))) {
+    const sentAt = Date.parse(String(item.createdAt ?? ""));
+    if (item.deliveryState !== "delivery_unknown" && sentAt < oldest) continue;
+    const normalized = normalizePromptForMatch(item.content);
+    const recordedIndex = unmatched.findIndex((message) => normalizePromptForMatch(message.content) === normalized
+      && Date.parse(String(message.createdAt ?? "")) >= sentAt - DISPATCH_RECORDED_SKEW_MS);
+    if (recordedIndex >= 0) unmatched.splice(recordedIndex, 1);
+    else next = [...next, { ...item, requiredRecordedCount: nextOptimisticTargetCount(next, item.content) }];
+  }
+  return next;
 }
 
 // 새로 기록된 실제 user 메시지와 일치하는 낙관적 메시지만 하나씩 확정해 나머지 큐 입력을 보존한다.
@@ -107,8 +152,16 @@ export function reconcileOptimisticMessages(
     .filter((item) => item.role === "user" && !knownIds.has(item.id))
     .map((item) => normalizePromptForMatch(item.content));
 
+  // CLI가 대기열에 쌓인 글을 한 메시지로 합쳐 기록하면 보낸 글마다 같은 기록이 없다. 줄 단위로 들어 있는지 본다(#226).
+  const lines = (value: unknown): string => `\n${String(value ?? "").trim().split(/\r?\n/).map((line) => line.trim()).join("\n")}\n`;
+  const newlyRecorded = incoming.filter((item) => item.role === "user" && !knownIds.has(item.id));
+  const wasMerged = (item: Record<string, any>): boolean => item.queuedWhileBusy === true && newlyRecorded.some((record) =>
+    normalizePromptForMatch(record.content) !== normalizePromptForMatch(item.content)
+    && Date.parse(String(record.createdAt ?? "")) >= Date.parse(String(item.createdAt ?? "")) - DISPATCH_RECORDED_SKEW_MS
+    && lines(record.content).includes(lines(item.content)));
+
   const pendingOptimistic = current.filter((item) => {
-    if (!item.optimistic) return false;
+    if (!item.optimistic || wasMerged(item)) return false;
     const normalized = normalizePromptForMatch(item.content);
     if (typeof item.requiredRecordedCount === "number" && Number.isFinite(item.requiredRecordedCount)) {
       return (recordedCountByText.get(normalized) ?? 0) < item.requiredRecordedCount;
@@ -122,6 +175,48 @@ export function reconcileOptimisticMessages(
   });
 
   return mergeMessages(mergedRecorded, pendingOptimistic);
+}
+
+export interface AutomaticMessage {
+  label: string;
+  // 접힌 상태로 보여줄 한 줄. null이면 본문(body)을 펼쳐 보여준다.
+  summary: string | null;
+  body: string;
+}
+
+const DELEGATION_FOOTER = /\s+---\s+(?:\[WAM 오케스트레이션 안내\][\s\S]*?\s+---\s+)?\[WAM 위임 안내\] 부모 채팅은 (메인 WAM(?:의 채팅 #\d+)?|#\d+)입니다\.[\s\S]*$/;
+
+// WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#106).
+export function automaticMessage(message: DisplayMessage): AutomaticMessage | null {
+  if (message.role !== "user") return null;
+  const body = String(message.content ?? "").trim();
+  const line = (name: string): string => body.match(new RegExp(`^${name}: (.+)$`, "m"))?.[1] ?? "";
+  const result = body.match(/^\[WAM 토론 결과\] (.+?) \((\d+)라운드, discussionId: [0-9a-f-]+\)/);
+  if (result) return { label: "토론 결과", summary: `${result[1]} · ${result[2]}라운드`, body };
+  const round = body.match(/^\[WAM 토론 (\d+)라운드 · ([^\]]+)\] 당신은 참가자|^\[WAM 토론 (\d+)라운드 · ([^\]]+)\] 다른 참가자/);
+  if (round) return { label: "토론 질문", summary: `${round[1] ?? round[3]}라운드 · ${round[2] ?? round[4]}`, body };
+  if (/^\[WAM 위임\] (?:부모 채팅 #\S+|메인 WAM(?:의 채팅 #\d+)?)이 질문에 답했습니다/.test(body)) return { label: "부모 채팅의 답변", summary: line("답변") || "답변 보기", body };
+  const child = body.match(/^\[WAM 위임\] (?:작업을 맡긴|.+? 컴퓨터에서 작업하는) 자식 채팅 #(\d+)/);
+  if (child) return { label: `자식 채팅 #${child[1]}의 질문`, summary: line("질문") || "질문 보기", body };
+  const continued = body.match(/^\[WAM 이어하기\] 채팅 #(\d+)/);
+  if (continued) return { label: `채팅 #${continued[1]}에서 이어받음`, summary: line("이어서 할 일") || "지난 대화를 읽고 정리", body };
+  // 나눠 맡기기를 켰다는 알림, 멈춤·결과 알림, 자식에게 이어서 시킨 말(#170).
+  const split = body.match(/^\[WAM 오케스트레이션 결과\] (.+?) \(orchestrationId: /);
+  if (split) return { label: "나눠 맡긴 작업 결과", summary: split[1], body };
+  if (body.startsWith("[WAM 오케스트레이션] 사용자가 이 채팅의")) return { label: "오케스트레이션 켜짐", summary: "큰 작업을 나눠 맡길 수 있습니다", body };
+  const stalled = body.match(/^\[WAM 오케스트레이션\] "(.+?)"이 나아가지/);
+  if (stalled) return { label: "나눠 맡긴 작업이 멈춤", summary: stalled[1], body };
+  const again = body.match(/^\[WAM 오케스트레이션\] (.+)/);
+  if (again) return { label: "맡긴 작업 이어서 하기", summary: again[1], body };
+  // 취약점 검사가 보내는 글(#213).
+  const scan = body.match(/^\[WAM 취약점 검사(?: · ([^\]]+))?\] (.+)/);
+  if (scan) return { label: `취약점 검사${scan[1] ? ` · ${scan[1]}` : ""}`, summary: scan[2], body };
+  // 과제 모드가 단계마다 보내는 글(#211).
+  const assignment = body.match(/^\[WAM 과제 · ([^\]]+)\] (.+)/);
+  if (assignment) return { label: `과제 · ${assignment[1]}`, summary: assignment[2], body };
+  const footer = body.match(DELEGATION_FOOTER);
+  if (footer) return { label: `${footer[1].startsWith("#") ? `채팅 ${footer[1]}` : footer[1]}에서 맡긴 작업`, summary: null, body: body.replace(DELEGATION_FOOTER, "") };
+  return null;
 }
 
 export interface MessageDisplay {
@@ -140,7 +235,7 @@ export function splitMessageContent(message: DisplayMessage): MessageDisplay {
   const kind = String(message.kind ?? "");
   const detailOnly = message.role === "tool" || message.role === "system";
   if (detailOnly) {
-    const detailLabel = kind === "project_instructions" ? "프로젝트 지침 보기" : kind === "local_command" ? "로컬 명령 실행 보기" : kind === "task_notification" ? "백그라운드 작업 알림 보기" : kind === "compact_summary" ? "컨텍스트 요약 보기(자동 생성, 실제 발화 아님)" : message.role === "system" ? "시스템 정보 보기" : "도구 실행 내용 보기";
+    const detailLabel = kind === "project_instructions" ? "프로젝트 지침 보기" : kind === "local_command" ? "로컬 명령 실행 보기" : kind === "task_notification" ? "백그라운드 작업 알림 보기" : kind === "skill_instructions" ? "스킬 설명 보기(자동 입력)" : kind === "cli_note" ? "CLI 자동 안내 보기" : kind === "compact_summary" ? "컨텍스트 요약 보기(자동 생성, 실제 발화 아님)" : message.role === "system" ? "시스템 정보 보기" : "도구 실행 내용 보기";
     return { primary: "", details: content ? [content] : [], detailLabel };
   }
 
@@ -166,4 +261,92 @@ export function splitMessageContent(message: DisplayMessage): MessageDisplay {
   const detailText = `${kind}\n${details.join("\n")}`;
   const detailLabel = /(?:diff|patch|변경|Begin Patch)/i.test(detailText) ? "변경사항 보기" : "도구 실행 내용 보기";
   return { primary: primary.trim(), details, detailLabel };
+}
+
+const TOOL_CALL = /(?:^|\n)\[도구: ([^\]]+)\]\n?/g;
+const EDIT_TOOL = /^(?:edit|multiedit|write|notebookedit|apply_patch|write_file|replace|search_replace)$/i;
+const COMMAND_TOOL = /^(?:bash|shell|local_shell|exec_command|run_command|run_shell_command|run_terminal_cmd)$/i;
+
+// 도구 호출이 다룬 파일·명령·설명 중 알아보기 쉬운 값을 고른다.
+function toolTarget(detail: string): string {
+  const value = detail.match(/"(?:description|file_path|path|command|cmd|pattern|query)":\s*"((?:[^"\\]|\\.)*)"/)?.[1] ?? "";
+  return value.replace(/\\n/g, " ").replace(/\\(.)/g, "$1").trim();
+}
+
+// 도구 결과가 파일 변경(diff)만 담고 있는지 본다. 명령 출력에 섞인 diff는 명령 결과로 둔다.
+export function isDiffDetail(detail: string): boolean {
+  return detail.startsWith("diff --git ");
+}
+
+// 펼친 목록에서 도구 실행 하나를 나타낼 제목.
+export function toolStepTitle(detail: string): string {
+  if (isDiffDetail(detail)) {
+    const files = parseDiffFiles(detail);
+    const total = (key: "additions" | "deletions"): number => files.reduce((sum, file) => sum + file[key], 0);
+    return `변경 내용 · ${files.length === 1 ? files[0].path : `파일 ${files.length}개`} +${total("additions")} −${total("deletions")}`;
+  }
+  const name = /^\s*\[도구: ([^\]]+)\]/.exec(detail)?.[1];
+  if (!name) return /^\s*\[도구 결과\]/.test(detail) ? "결과" : /(?:diff --git|Begin Patch|```(?:diff|patch))/.test(detail) ? "변경 내용" : "실행 결과";
+  const target = toolTarget(detail);
+  return target ? `${name} · ${target.slice(0, 120)}` : name;
+}
+
+// 도구 실행 기록을 고친 파일 수와 실행한 명령 수로 줄인다. 도구 실행이 없으면 빈 문자열이다.
+export function summarizeToolSteps(details: string[]): string {
+  const files = new Set<string>();
+  let commands = 0;
+  let others = 0;
+  for (const detail of details) {
+    const calls = [...detail.matchAll(TOOL_CALL)];
+    calls.forEach((call, index) => {
+      const body = detail.slice(call.index, calls[index + 1]?.index);
+      if (EDIT_TOOL.test(call[1])) files.add(body.match(/"(?:file_path|notebook_path|path)":\s*"([^"]+)"/)?.[1] ?? `${files.size}`);
+      else if (COMMAND_TOOL.test(call[1])) commands += 1;
+      else others += 1;
+    });
+    // 수정 도구 호출은 절대 경로, 그 결과의 diff는 상대 경로라 같은 파일을 두 번 세지 않게 맞춰 본다.
+    if (isDiffDetail(detail)) for (const { path } of parseDiffFiles(detail)) if (![...files].some((file) => file === path || file.endsWith(`/${path}`))) files.add(path);
+  }
+  const parts = [files.size && `파일 ${files.size}개 수정`, commands && `명령 ${commands}개 실행`, others && `도구 ${others}번 사용`].filter(Boolean);
+  return parts.join(", ");
+}
+
+export interface ToolStepDetail { title: string; body: string }
+export interface ToolStepRow { id: string; kind: "tool_steps"; summary: string; details: ToolStepDetail[] }
+
+// 도구 상세를 켠 화면에서 도구 실행과 자동 기록을 앞 메시지 뒤의 한 줄로 모은다(#130). 끈 화면에서는 아예 보이지 않는다. 불러온 구간의 맨 앞은
+// 앞부분이 잘려 있을 수 있고, 이전 메시지를 불러오면 줄이 바뀌어 스크롤 위치가 흔들리므로 만들지 않는다.
+export function withToolStepRows(messages: Array<Record<string, any>>): Array<Record<string, any>> {
+  const rows: Array<Record<string, any>> = [];
+  let anchor: string | null = null;
+  let details: ToolStepDetail[] = [];
+  let results = 0;
+  let notes = 0;
+  const flush = (): void => {
+    const tools = summarizeToolSteps(details.map((detail) => detail.body)) || (results ? `도구 ${results}번 사용` : details.length > notes ? `변경 내용 ${details.length - notes}개` : "");
+    const summary = [tools, notes && `자동 기록 ${notes}개`].filter(Boolean).join(", ");
+    if (anchor && summary) rows.push({ id: `steps:${anchor}`, kind: "tool_steps", summary, details } satisfies ToolStepRow);
+    details = [];
+    results = 0;
+    notes = 0;
+  };
+  for (const message of messages) {
+    const display = splitMessageContent(message);
+    if (display.primary) {
+      flush();
+      rows.push(message);
+      anchor = String(message.id);
+    }
+    const system = message.role === "system";
+    details.push(...display.details.map((body) => ({ title: system ? display.detailLabel.replace(/ 보기(?=$|\()/, "") : toolStepTitle(body), body })));
+    if (system) notes += display.details.length;
+    if (message.role === "tool") results += display.details.length;
+  }
+  flush();
+  return rows;
+}
+
+// 도구 상세를 끈 화면: 사람과 AI가 쓴 글만 남긴다.
+export function withoutToolDetails(messages: Array<Record<string, any>>): Array<Record<string, any>> {
+  return messages.filter((message) => !!splitMessageContent(message).primary);
 }

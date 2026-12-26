@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { describe, expect, it } from "vitest";
+import { WINDOWS } from "./support/platform";
 
 // PATH에서 명령 절대경로를 찾아 supervisor 테스트용 최소 bin에 심볼릭 링크한다.
 function resolveCommand(command: string): string {
@@ -41,7 +42,8 @@ async function allocatePort(): Promise<number> {
   });
 }
 
-describe("프로덕션 서버 supervisor 이식성", () => {
+// 셸 감시 스크립트는 Linux·macOS 서버에서만 쓴다.
+describe.skipIf(WINDOWS)("프로덕션 서버 supervisor 이식성", () => {
   it("특정 호스트 경로 없이 스크립트 위치를 기본 앱 폴더로 사용한다", () => {
     const source = readFileSync("scripts/run-server-supervised.sh", "utf8");
     expect(source).not.toContain("/home/ubuntu/myagent");

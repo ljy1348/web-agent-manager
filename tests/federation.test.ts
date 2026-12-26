@@ -11,7 +11,11 @@ import { createSessionLoader, createWebSession, requireAuth, requireCsrf } from 
 import { authenticateFederationAgent, createFederationAgentToken, FederationService, normalizeFederationUrl } from "../src/server/services/federation";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { RealtimeHub } from "../src/server/services/realtime";
+import { KeepaliveOwner } from "../src/server/services/keepalive-owner";
 import { PushEventJournal } from "../src/server/services/push-event-journal";
+import type { AuthenticatedRequest } from "../src/server/core/auth";
+import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS, requireTrustedNetworkOrMfa } from "../src/server/core/network";
+import { createFileRouter } from "../src/server/routes/file-routes";
 import { createFederationRouter } from "../src/server/routes/federation-routes";
 import type { Notifier } from "../src/server/services/notifier";
 
@@ -71,6 +75,9 @@ describe("optional WAM federation", () => {
     app.get("/api/token-usage/summary", (_request, response) => response.json({ totalTokens: 0 }));
     app.get("/api/agent-delegations", (_request, response) => response.json({ delegations: [] }));
     app.get("/api/agent-integrations", (_request, response) => response.json({ providers: [] }));
+    app.get("/api/admin/updates", (_request, response) => response.json({ current: "0.9.0" }));
+    app.post("/api/admin/updates/install", (request, response) => response.status(202).json({ progress: { version: request.body.version } }));
+    app.get("/api/admin/problem-report", (_request, response) => response.json({ report: "내용" }));
     app.get("/api/logs/server", (request, response) => response.json({ date: request.query.date }));
     const server = http.createServer(app);
     const baseUrl = await listen(server);
@@ -85,10 +92,12 @@ describe("optional WAM federation", () => {
       const sent = await federation.request(nodeRecord.id, "/chats/9/messages", "POST", { text: "hello" }, 10_000, { "Idempotency-Key": "idem-123" });
       expect(sent.status).toBe(202);
       expect(JSON.parse(Buffer.from(sent.body).toString())).toEqual({ text: "hello", idempotencyKey: "idem-123" });
-      for (const workspacePath of ["/models/claude", "/instructions", "/github/repositories", "/prompt-schedules", "/tools/commands", "/token-usage/summary", "/agent-delegations", "/agent-integrations"]) {
+      for (const workspacePath of ["/models/claude", "/instructions", "/github/repositories", "/prompt-schedules", "/tools/commands", "/token-usage/summary", "/agent-delegations", "/agent-integrations", "/admin/updates", "/admin/problem-report"]) {
         expect((await federation.request(nodeRecord.id, workspacePath)).status).toBe(200);
       }
-      for (const blockedPath of ["/auth/sessions", "/admin/idle-chat-settings", "/mobile/push", "/federation/nodes"]) {
+      // 메인에서 연결된 컴퓨터를 업데이트한다(#182). 다른 관리자 설정은 계속 막는다.
+      expect((await federation.request(nodeRecord.id, "/admin/updates/install", "POST", { version: "0.9.1" })).status).toBe(202);
+      for (const blockedPath of ["/auth/sessions", "/admin/idle-chat-settings", "/admin/full-backups", "/admin/updates-x", "/mobile/push", "/federation/nodes"]) {
         await expect(federation.request(nodeRecord.id, blockedPath)).rejects.toThrow(/사용할 수 없습니다/);
       }
       // 로그 조회(#116)는 읽기 경로만 중계하고 로그 쓰기 경로는 계속 막는다.
@@ -108,7 +117,7 @@ describe("optional WAM federation", () => {
     }
   });
 
-  it("원격 알림 이벤트는 연결 토큰으로 조회하되 본문 없이 해시 ID만 전달한다", async () => {
+  it("원격 알림 이벤트는 연결 토큰으로만 제목·내용을 조회하고 원래 ID는 해시로 바꾼다", async () => {
     const node = fixture(); const hub = fixture();
     const token = createFederationAgentToken(node.database, 1);
     const journal = new PushEventJournal(node.database);
@@ -116,7 +125,10 @@ describe("optional WAM federation", () => {
     const app = express();
     app.use(authenticateFederationAgent(node.database));
     app.use("/api", requireAuth, requireCsrf);
-    app.use("/api", createFederationRouter(node.database, new FederationService(node.database, node.vault, node.config.publicUrl), journal));
+    const remoteFederation = new FederationService(node.database, node.vault, node.config.publicUrl);
+    const remoteOwner = new KeepaliveOwner(remoteFederation, () => []);
+    app.use(express.json());
+    app.use("/api", createFederationRouter(node.database, remoteFederation, journal, remoteOwner));
     const server = http.createServer(app);
     const baseUrl = await listen(server);
     const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
@@ -127,13 +139,144 @@ describe("optional WAM federation", () => {
       expect(result.events).toHaveLength(1);
       expect(result.events[0]).toMatchObject({ seq: 1, event_type: "approval_requested" });
       expect(result.events[0].event_id).toMatch(/^[0-9a-f]{64}$/);
-      expect(JSON.stringify(result)).not.toContain("비밀 승인 본문");
+      expect(result.events[0]).toMatchObject({ title: "권한 요청", body: "비밀 승인 본문" });
+      expect(JSON.stringify(result)).not.toContain("private-id");
+      const owner = await federation.request(registered.id, "/usage/keepalive-owner", "POST", { accounts: [{ provider: "claude", account_key: "same" }] });
+      expect(owner.status).toBe(204);
+      expect(remoteOwner.covers({ provider: "claude", account_key: "same" })).toBe(true);
+      expect((await fetch(`${baseUrl}/api/usage/keepalive-owner`, { method: "POST" })).status).toBe(401);
       node.database.prepare("UPDATE federation_agent_tokens SET revoked_at = CURRENT_TIMESTAMP").run();
       expect((await federation.request(registered.id, "/federation/push-events?after=0")).status).toBe(401);
     } finally {
       federation.close(); await close(server); node.database.close(); hub.database.close();
       fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
     }
+  });
+
+  it("외부망 접속자는 연결된 컴퓨터에서도 숨김 파일을 못 보고, MFA로 확인해야 삭제할 수 있다(#111)", async () => {
+    const node = fixture(); const hub = fixture();
+    const project = path.join(node.root, "project"); fs.mkdirSync(project);
+    fs.writeFileSync(path.join(project, ".env"), "SECRET=1"); fs.writeFileSync(path.join(project, "a.txt"), "a");
+    node.database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'p', ?)").run(project);
+    const deleted: string[] = [];
+    // legacy는 접속망 헤더를 모르는 예전 버전 상대를 흉내 낸다.
+    let legacy = false;
+    const remote = express(); remote.use(express.json());
+    remote.use((request, _response, next) => { if (legacy) delete request.headers["x-wam-client-network"]; next(); });
+    remote.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS)); remote.use(authenticateFederationAgent(node.database)); remote.use("/api", requireAuth, requireCsrf);
+    remote.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    remote.delete("/api/chats/:id", requireTrustedNetworkOrMfa, (request, response) => { deleted.push(String(request.params.id)); response.json({ done: true }); });
+    remote.use("/api", createFileRouter(node.database, { resolve: () => ({ root: project }) } as never));
+    remote.use(((error, _request, response, _next) => { response.status(400).json({ error: error.message }); }) as express.ErrorRequestHandler);
+    const remoteServer = http.createServer(remote);
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    let client: Pick<AuthenticatedRequest, "trustedNetwork" | "mfa"> = {};
+    const app = express(); app.use(express.json());
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" } as never; Object.assign(request, client); next(); });
+    app.use("/api", createFederationRouter(hub.database, federation));
+    const hubServer = http.createServer(app);
+    try {
+      const record = await federation.add("n", await listen(remoteServer), createFederationAgentToken(node.database, 1), 1);
+      const base = `${await listen(hubServer)}/api/federation/nodes/${record.id}/api`;
+      const names = async () => ((await (await fetch(`${base}/projects/1/files?path=`)).json()) as { entries: Array<{ name: string }> }).entries.map((entry) => entry.name).sort();
+      const remove = async (route = "/chats/5") => { const response = await fetch(`${base}${route}`, { method: "DELETE" }); return { status: response.status, upstream: response.headers.get("x-wam-federation-upstream"), ...await response.json() as object }; };
+
+      client = { trustedNetwork: true };
+      expect(await names()).toEqual([".env", "a.txt"]);
+      expect((await remove()).status).toBe(200);
+
+      client = { trustedNetwork: false };
+      expect(await names()).toEqual(["a.txt"]);
+      // 이 서버가 먼저 막으므로(upstream 없음) 화면이 해결 방법을 안내할 수 있고, 상대가 구버전이어도 막힌다.
+      for (const route of ["/chats/5", "/Chats/5/", "/chats/5?force=1"]) expect(await remove(route), route).toMatchObject({ status: 403, upstream: null, mfaUnlocks: true });
+      legacy = true;
+      expect((await remove()).status).toBe(403);
+      legacy = false;
+      client = { trustedNetwork: false, mfa: "enabled" };
+      expect(await remove()).toMatchObject({ status: 403, upstream: null, reauthRequired: true });
+
+      client = { trustedNetwork: false, mfa: "verified" };
+      expect((await remove()).status).toBe(200);
+      expect(await names()).toEqual(["a.txt"]);
+      expect(deleted).toEqual(["5", "5"]);
+    } finally {
+      federation.close(); await close(hubServer); await close(remoteServer); node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
+  });
+
+  // #103: 예전 버전 노드는 이름이 붙은 다운로드 주소를 모르므로 중계할 때 뗀다.
+  it("다운로드 주소 끝의 파일 이름은 떼고 원격에 전달한다", async () => {
+    const paths: string[] = [];
+    const stub = { request: async (_id: string, path: string) => { paths.push(path); return { status: 200, body: new Uint8Array(), contentType: "text/plain" }; } };
+    const app = express();
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
+    app.use("/api", createFederationRouter({} as never, stub as never));
+    const server = http.createServer(app);
+    const baseUrl = await listen(server);
+    try {
+      const name = encodeURIComponent("보고서.pdf");
+      for (const route of [`/projects/3/files/download/${name}?path=a`, `/projects/3/attachments/content/${name}?path=a&download=1`, `/projects/3/chats/5/artifacts/content/${name}?path=a`, "/projects/3/files/download?path=a", "/projects/3/files/content/src/a.ts?chatId=5"]) {
+        expect((await fetch(`${baseUrl}/api/federation/nodes/n/api${route}`)).status).toBe(200);
+      }
+      expect(paths).toEqual(["/projects/3/files/download?path=a", "/projects/3/attachments/content?path=a&download=1", "/projects/3/chats/5/artifacts/content?path=a", "/projects/3/files/download?path=a", "/projects/3/files/content/src/a.ts?chatId=5"]);
+    } finally { await close(server); }
+  });
+
+  it("다른 컴퓨터 채팅의 첨부 사진과 파일 링크를 중계하고, 경로를 속이는 주소는 막는다(#208)", async () => {
+    const node = fixture(); const hub = fixture();
+    const received: string[] = [];
+    const remoteApp = express();
+    remoteApp.use(authenticateFederationAgent(node.database)); remoteApp.use("/api", requireAuth);
+    remoteApp.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    remoteApp.get("/api/projects/3/attachments/content", (request, response) => { received.push(String(request.query.path)); response.type("image/jpeg").send(Buffer.from([0xff, 0xd8, 0xff])); });
+    remoteApp.get("/api/projects/3/files/resolve", (request, response) => { received.push(...(request.query.ref as string[])); response.json({ files: [] }); });
+    const remoteServer = http.createServer(remoteApp);
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    const app = express();
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
+    app.use("/api", createFederationRouter(hub.database, federation));
+    app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
+    const hubServer = http.createServer(app);
+    try {
+      const record = await federation.add("workstation", await listen(remoteServer), createFederationAgentToken(node.database, 1), 1);
+      const base = `${await listen(hubServer)}/api/federation/nodes/${record.id}/api/projects/3`;
+      const image = await fetch(`${base}/attachments/content/a.jpg?path=${encodeURIComponent(".web-agent-manager-uploads/40/100% 사진..jpg")}`);
+      expect(image.status).toBe(200);
+      expect(image.headers.get("content-type")).toContain("image/jpeg");
+      expect((await image.arrayBuffer()).byteLength).toBe(3);
+      expect((await fetch(`${base}/files/resolve?ref=${encodeURIComponent("src/a.ts")}&ref=${encodeURIComponent("../b.ts")}`)).status).toBe(200);
+      expect(received).toEqual([".web-agent-manager-uploads/40/100% 사진..jpg", "src/a.ts", "../b.ts"]);
+      for (const route of ["/projects/..%2fauth/sessions", "/projects/%2e%2e/auth", "/projects%2f..%2fauth?path=a", "/projects/a\\b", "/projects/%252e", "//evil.test/projects", "/auth/sessions?path=/projects"]) {
+        await expect(federation.request(record.id, route), route).rejects.toThrow();
+      }
+      expect(received).toHaveLength(3);
+    } finally {
+      federation.close(); await close(hubServer); await close(remoteServer); node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
+  });
+
+  it("원격이 보낸 문서와 스크립트를 이 서버의 화면 권한으로 실행하지 않는다 (#176)", async () => {
+    let contentType = "";
+    const stub = { request: async () => ({ status: 200, body: new Uint8Array(), contentType }) };
+    const app = express();
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
+    app.use("/api", createFederationRouter({} as never, stub as never));
+    const server = http.createServer(app);
+    const baseUrl = await listen(server);
+    const relayed = async (type: string): Promise<[string | null, string | null]> => {
+      contentType = type;
+      const { headers } = await fetch(`${baseUrl}/api/federation/nodes/n/api/projects/3/files/content/a`);
+      return [headers.get("content-type"), headers.get("content-security-policy")];
+    };
+    try {
+      for (const type of ["text/html; charset=utf-8", "image/svg+xml", "application/json; charset=utf-8", "image/png"]) {
+        expect(await relayed(type)).toEqual([type, expect.stringMatching(/^sandbox; default-src 'none';.*script-src 'none'/)]);
+      }
+      for (const type of ["text/javascript; charset=utf-8", "application/ecmascript"]) expect((await relayed(type))[0]).toBe("text/plain; charset=utf-8");
+      expect(await relayed("application/pdf")).toEqual(["application/pdf", "default-src 'none'; frame-ancestors 'self'"]);
+    } finally { await close(server); }
   });
 
   it("relays terminal events over authenticated WebSockets and stops on token revocation", async () => {

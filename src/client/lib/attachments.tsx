@@ -1,13 +1,16 @@
 import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from "react";
-import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform, type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { resolveApiUrl } from "../api";
 import {
+  bareFileNameFromInlineCode,
+  downloadNameSegment,
   extractFileLine,
   findPlainTextProjectFiles,
   findPlainTextSessionArtifacts,
   isDirectDownloadFile,
+  needsArtifactCheck,
   projectFileContentUrl,
   projectFileDownloadUrl,
   projectFileFromInlineCode,
@@ -17,7 +20,10 @@ import {
   sessionArtifactUrl,
   type SessionArtifactContext,
 } from "./file-links";
+import { useFileReference } from "./file-reference-store";
 import { copyText } from "./clipboard";
+import { attachmentName } from "./draft-attachments";
+import { FileChoiceDialog } from "../components/FileChoiceDialog";
 import { openImageLightbox } from "../components/ImageLightbox";
 
 // 업로드 첨부 참조 표시("[첨부: 경로]")와 이미지 확장자 판정에 쓰는 공통 규칙.
@@ -49,7 +55,9 @@ export function isImagePath(path: string): boolean {
 
 // 채팅·프로젝트 소속을 검증하는 첨부 전용 API URL을 만든다.
 export function attachmentUrl(projectId: number, path: string, download = false): string {
-  return resolveApiUrl(`/projects/${projectId}/attachments/content?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`);
+  // 저장할 때 붙은 `시각_난수_` 접두어는 내려받을 이름에서 뺀다(#103).
+  const name = downloadNameSegment(path).replace(/^\/\d{13}_[0-9a-f]{8}_(?=.)/, "/");
+  return resolveApiUrl(`/projects/${projectId}/attachments/content${name}?path=${encodeURIComponent(path)}${download ? "&download=1" : ""}`);
 }
 
 // 마크다운 링크 목적지에서 공백·괄호 등이 문법으로 오인되지 않도록 경로 세그먼트를 인코딩한다.
@@ -150,7 +158,7 @@ function substituteAttachments(content: string, projectId?: number, projectPath?
   return content.replace(ATTACHMENT_MARKER, (marker, attachedPath: string) => {
     if (STORED_ATTACHMENT_PATH.test(attachedPath)) return isImagePath(attachedPath)
       ? `![${attachedPath}](${attachmentUrl(projectId, attachedPath)})`
-      : `[첨부: ${attachedPath}](${attachmentUrl(projectId, attachedPath, true)})`;
+      : `[첨부: ${attachmentName(attachedPath).replace(/[\\`*_[\]<>]/g, "\\$&")}](${attachmentUrl(projectId, attachedPath, true)})`;
     const projectFile = resolveMessageProjectFile(attachedPath, projectPath, workspacePath, relativeTo);
     if (projectFile === null) return marker;
     const href = markdownFileHref(projectFile);
@@ -207,8 +215,8 @@ function CopyableCodeBlock({ children }: { children?: React.ReactNode }): React.
 // URL이 현재 프로젝트의 첨부 전용 읽기 API인지 확인한다.
 function isAttachmentUrl(src: string, projectId: number | undefined): boolean {
   if (!projectId) return false;
-  return src.startsWith(resolveApiUrl(`/projects/${projectId}/attachments/content?`))
-    || src.startsWith(`/api/projects/${projectId}/attachments/content?`);
+  const route = `/projects/${projectId}/attachments/content`;
+  return [resolveApiUrl(route), `/api${route}`].some((prefix) => src.startsWith(`${prefix}/`) || src.startsWith(`${prefix}?`));
 }
 
 // React children이 단순 텍스트로만 이뤄졌을 때 문자열을 추출한다.
@@ -236,26 +244,61 @@ function fileBasename(filePath: string): string {
   return normalized.slice(normalized.lastIndexOf("/") + 1) || filePath;
 }
 
+// 본문에 넣은 프로젝트 이미지를 그린다. 적힌 위치에 없고 이름이 같은 파일이 하나면 그 파일을 보여준다(#131).
+function ProjectImage({ projectFile: written, alt, projectId, chatId, onOpenProjectFile }: { projectFile: string; alt?: string; projectId: number; chatId?: number | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
+  const { matches } = useFileReference(projectId, chatId, written);
+  const projectFile = matches?.length === 1 ? matches[0] : written;
+  return <AttachmentImage
+    key={projectFile}
+    src={projectFileContentUrl(projectId, projectFile, chatId)}
+    alt={alt}
+    downloadUrl={projectFileDownloadUrl(projectId, projectFile, chatId)}
+    projectFile={projectFile}
+    onOpenProjectFile={onOpenProjectFile}
+  />;
+}
+
+// 폴더 없이 이름만 적힌 파일을 서버에서 확인된 경우에만 링크로 만든다. 여러 개면 누를 때 고르게 한다(#131).
+function BareFileName({ name, line, projectId, chatId, onOpenProjectFile, children }: { name: string; line?: number; projectId: number; chatId?: number | null; onOpenProjectFile: (path: string, line?: number) => void; children: React.ReactElement }): React.ReactElement {
+  const { matches } = useFileReference(projectId, chatId, name);
+  const [choosing, setChoosing] = useState(false);
+  if (!matches?.length) return children;
+  // 이름만 적은 이미지는 확인 뒤 미리보기를 끼워 넣으면 읽던 글이 밀리므로 링크만 만든다.
+  return <>
+    <a href={projectFileDownloadUrl(projectId, matches[0], chatId)} className="project-file-link" title={matches.length === 1 ? matches[0] : `${matches.length}개 중에서 고르기`} onClick={(event) => {
+      event.preventDefault();
+      if (matches.length === 1) onOpenProjectFile(matches[0], line);
+      else setChoosing(true);
+    }}>{children}</a>
+    {choosing && <FileChoiceDialog files={matches} onClose={() => setChoosing(false)} onSelect={(file) => onOpenProjectFile(file, line)} />}
+  </>;
+}
+
 // 프로젝트 파일 링크와 바이너리·설치 파일용 즉시 다운로드 버튼, 이미지 인라인 미리보기를 렌더링한다.
-function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenProjectFile, hasNestedImage = false, children }: { href: string; projectFile: string; line?: number; projectId?: number; chatId?: number | null; onOpenProjectFile: (path: string, line?: number) => void; hasNestedImage?: boolean; children: React.ReactNode }): React.ReactElement {
+// AI는 작업 중인 하위 폴더 기준으로 경로를 쓰기도 해서, 적힌 위치에 없으면 서버가 찾은 파일로 연결한다(#131).
+function ProjectFileAnchor({ href, projectFile: written, line, projectId, chatId, onOpenProjectFile, hasNestedImage = false, children }: { href: string; projectFile: string; line?: number; projectId?: number; chatId?: number | null; onOpenProjectFile: (path: string, line?: number) => void; hasNestedImage?: boolean; children: React.ReactNode }): React.ReactElement {
+  const { matches } = useFileReference(projectId, chatId, written);
+  const [choosing, setChoosing] = useState(false);
+  const projectFile = matches?.length === 1 ? matches[0] : written;
   const downloadUrl = projectId ? projectFileDownloadUrl(projectId, projectFile, chatId) : null;
-  const safeHref = FILE_SCHEME.test(href) ? (downloadUrl ?? "#") : href;
-  const anchor = <a href={safeHref} className="project-file-link" onClick={(event) => { event.preventDefault(); onOpenProjectFile(projectFile, line); }}>
-    <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
-  </a>;
+  const safeHref = FILE_SCHEME.test(href) || projectFile !== written ? (downloadUrl ?? "#") : href;
+  const anchor = <>
+    <a href={safeHref} className="project-file-link" onClick={(event) => {
+      event.preventDefault();
+      if (matches && matches.length > 1) setChoosing(true);
+      else onOpenProjectFile(projectFile, line);
+    }}>
+      <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
+    </a>
+    {choosing && matches && <FileChoiceDialog files={matches} onClose={() => setChoosing(false)} onSelect={(file) => onOpenProjectFile(file, line)} />}
+  </>;
   if (projectId && isImagePath(projectFile) && !hasNestedImage) {
     return <span className="project-file-ref project-file-ref-image">
       <span className="project-file-ref-row">
         {anchor}
         {downloadUrl && <a href={downloadUrl} className="project-file-download-link" title="파일 다운로드" download>다운로드</a>}
       </span>
-      <AttachmentImage
-        src={projectFileContentUrl(projectId, projectFile, chatId)}
-        alt={fileBasename(projectFile)}
-        downloadUrl={downloadUrl ?? undefined}
-        projectFile={projectFile}
-        onOpenProjectFile={onOpenProjectFile}
-      />
+      <ProjectImage projectFile={written} alt={fileBasename(projectFile)} projectId={projectId} chatId={chatId} onOpenProjectFile={onOpenProjectFile} />
     </span>;
   }
   if (downloadUrl && isDirectDownloadFile(projectFile)) {
@@ -269,6 +312,10 @@ function ProjectFileAnchor({ href, projectFile, line, projectId, chatId, onOpenP
 
 // 허용된 세션 전용 외부 산출물(Claude scratchpad·Antigravity brain)의 미리보기/다운로드 링크를 렌더링한다.
 function SessionArtifactAnchor({ artifactPath, projectId, chatId, hasNestedImage = false, children }: { artifactPath: string; projectId: number; chatId: number; hasNestedImage?: boolean; children: React.ReactNode }): React.ReactElement {
+  const unchecked = needsArtifactCheck(artifactPath);
+  const { artifact } = useFileReference(projectId, chatId, unchecked ? artifactPath : null);
+  // 다른 채팅의 임시 파일이거나 이미 지워진 파일이면 눌러도 열리지 않으므로 글자로만 둔다.
+  if (unchecked && !artifact) return <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>;
   const inlineUrl = sessionArtifactUrl(projectId, chatId, artifactPath, false);
   const downloadUrl = sessionArtifactUrl(projectId, chatId, artifactPath, true);
   const image = isImagePath(artifactPath);
@@ -321,6 +368,11 @@ function InlineCodeOrFileLink({ className, children, projectId, projectPath, wor
         </ProjectFileAnchor>;
       }
     }
+    // Markdown 파일 미리보기의 이름은 그 문서 폴더 기준이라 프로젝트 전체에서 찾지 않는다.
+    const bare = text && projectId && onOpenProjectFile && !linkBasePath ? bareFileNameFromInlineCode(text) : null;
+    if (bare && projectId && onOpenProjectFile) {
+      return <BareFileName name={bare.name} line={bare.line} projectId={projectId} chatId={chatId} onOpenProjectFile={onOpenProjectFile}><code className={className}>{children}</code></BareFileName>;
+    }
     if (text && projectId && chatId) {
       const artifactPath = sessionArtifactFromInlineCode(text, artifactContext);
       if (artifactPath) {
@@ -369,82 +421,87 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
     return defaultUrlTransform(value);
   }
 
+  // 부품을 렌더링마다 새로 만들면 React가 다른 부품으로 보고 그림·링크·코드 상자를 통째로 갈아 끼운다.
+  // 그림을 다시 요청하며 깜빡이므로 한 번만 만들고, 자주 바뀌는 콜백은 ref로 부른다(#244).
+  const handlers = useRef({ onOpenProjectFile, onOpenChat });
+  handlers.current = { onOpenProjectFile, onOpenChat };
+  const hasOpenChat = Boolean(onOpenChat);
+  const components = useMemo<Components>(() => {
+    const openProjectFile = hasOpenProjectFile ? (path: string, line?: number): void => handlers.current.onOpenProjectFile?.(path, line) : undefined;
+    return {
+      pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
+      code: ({ className, children }) => (
+        <InlineCodeOrFileLink
+          className={className}
+          projectId={projectId}
+          projectPath={projectPath}
+          workspacePath={workspacePath}
+          chatId={chatId}
+          linkBasePath={linkBasePath}
+          artifactContext={artifactContext}
+          onOpenProjectFile={openProjectFile}
+        >
+          {children}
+        </InlineCodeOrFileLink>
+      ),
+      img: ({ src, alt }) => {
+        const source = String(src ?? "");
+        const projectFile = isAttachmentUrl(source, projectId) ? null : resolveMessageProjectFile(source, projectPath, workspacePath, linkBasePath);
+        if (projectFile !== null && projectId) {
+          return <ProjectImage projectFile={projectFile} alt={alt} projectId={projectId} chatId={chatId} onOpenProjectFile={openProjectFile} />;
+        }
+        const artifactPath = hasArtifactAccess && !isAttachmentUrl(source, projectId) ? sessionArtifactPathFromHref(source, artifactContext) : null;
+        if (artifactPath && projectId && chatId) {
+          return <AttachmentImage
+            src={sessionArtifactUrl(projectId, chatId, artifactPath, false)}
+            alt={alt}
+            downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)}
+          />;
+        }
+        const attachmentDownload = isAttachmentUrl(source, projectId)
+          ? (source.includes("download=1") ? source : `${source}${source.includes("?") ? "&" : "?"}download=1`)
+          : undefined;
+        return <AttachmentImage src={source} alt={alt} downloadUrl={attachmentDownload} projectFile={null} onOpenProjectFile={openProjectFile} />;
+      },
+      a: ({ node, href, children }) => {
+        const chatMatch = href ? href.match(CHAT_LINK) : null;
+        if (chatMatch && hasOpenChat) {
+          const targetChatId = Number(chatMatch[1]);
+          return <a href={href} className="project-file-link" onClick={(event) => { event.preventDefault(); handlers.current.onOpenChat?.(targetChatId); }}><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
+        }
+        const nestedImage = hasHastImageChild(node as HastLikeNode | undefined);
+        const projectFile = href && isAttachmentUrl(href, projectId) ? null : resolveMessageProjectFile(href, projectPath, workspacePath, linkBasePath);
+        if (projectFile !== null && openProjectFile) {
+          return <ProjectFileAnchor
+            href={href ?? "#"}
+            projectFile={projectFile}
+            line={extractFileLine(href)}
+            projectId={projectId}
+            chatId={chatId}
+            onOpenProjectFile={openProjectFile}
+            hasNestedImage={nestedImage}
+          >
+            {children}
+          </ProjectFileAnchor>;
+        }
+        const artifactPath = hasArtifactAccess && href && !isAttachmentUrl(href, projectId) ? sessionArtifactPathFromHref(href, artifactContext) : null;
+        if (artifactPath && projectId && chatId) {
+          return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId} hasNestedImage={nestedImage}>
+            {children}
+          </SessionArtifactAnchor>;
+        }
+        // 프로젝트 밖의 로컬 경로는 브라우저가 WAM 주소로 잘못 해석해 엉뚱한 화면을 열므로 링크로 만들지 않는다(#131).
+        if (!href || FILE_SCHEME.test(href) || /^(?:\/(?!api\/)|~\/)/.test(href)) return <span>{children}</span>;
+        return <a href={href} target="_blank" rel="noreferrer"><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
+      },
+    };
+  }, [projectId, projectPath, workspacePath, chatId, linkBasePath, artifactContext, hasArtifactAccess, hasOpenProjectFile, hasOpenChat]);
+
   return <div className="message-body markdown-body">
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       urlTransform={urlTransform}
-      components={{
-        pre: ({ children }) => <CopyableCodeBlock>{children}</CopyableCodeBlock>,
-        code: ({ className, children }) => (
-          <InlineCodeOrFileLink
-            className={className}
-            projectId={projectId}
-            projectPath={projectPath}
-            workspacePath={workspacePath}
-            chatId={chatId}
-            linkBasePath={linkBasePath}
-            artifactContext={artifactContext}
-            onOpenProjectFile={onOpenProjectFile}
-          >
-            {children}
-          </InlineCodeOrFileLink>
-        ),
-        img: ({ src, alt }) => {
-          const source = String(src ?? "");
-          const projectFile = isAttachmentUrl(source, projectId) ? null : resolveMessageProjectFile(source, projectPath, workspacePath, linkBasePath);
-          if (projectFile !== null && projectId) {
-            return <AttachmentImage
-              src={projectFileContentUrl(projectId, projectFile, chatId)}
-              alt={alt}
-              downloadUrl={projectFileDownloadUrl(projectId, projectFile, chatId)}
-              projectFile={projectFile}
-              onOpenProjectFile={onOpenProjectFile}
-            />;
-          }
-          const artifactPath = hasArtifactAccess && !isAttachmentUrl(source, projectId) ? sessionArtifactPathFromHref(source, artifactContext) : null;
-          if (artifactPath && projectId && chatId) {
-            return <AttachmentImage
-              src={sessionArtifactUrl(projectId, chatId, artifactPath, false)}
-              alt={alt}
-              downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)}
-            />;
-          }
-          const attachmentDownload = isAttachmentUrl(source, projectId)
-            ? (source.includes("download=1") ? source : `${source}${source.includes("?") ? "&" : "?"}download=1`)
-            : undefined;
-          return <AttachmentImage src={source} alt={alt} downloadUrl={attachmentDownload} projectFile={null} onOpenProjectFile={onOpenProjectFile} />;
-        },
-        a: ({ node, href, children }) => {
-          const chatMatch = href ? href.match(CHAT_LINK) : null;
-          if (chatMatch && onOpenChat) {
-            const targetChatId = Number(chatMatch[1]);
-            return <a href={href} className="project-file-link" onClick={(event) => { event.preventDefault(); onOpenChat(targetChatId); }}><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
-          }
-          const nestedImage = hasHastImageChild(node as HastLikeNode | undefined);
-          const projectFile = href && isAttachmentUrl(href, projectId) ? null : resolveMessageProjectFile(href, projectPath, workspacePath, linkBasePath);
-          if (projectFile !== null && onOpenProjectFile) {
-            return <ProjectFileAnchor
-              href={href ?? "#"}
-              projectFile={projectFile}
-              line={extractFileLine(href)}
-              projectId={projectId}
-              chatId={chatId}
-              onOpenProjectFile={onOpenProjectFile}
-              hasNestedImage={nestedImage}
-            >
-              {children}
-            </ProjectFileAnchor>;
-          }
-          const artifactPath = hasArtifactAccess && href && !isAttachmentUrl(href, projectId) ? sessionArtifactPathFromHref(href, artifactContext) : null;
-          if (artifactPath && projectId && chatId) {
-            return <SessionArtifactAnchor artifactPath={artifactPath} projectId={projectId} chatId={chatId} hasNestedImage={nestedImage}>
-              {children}
-            </SessionArtifactAnchor>;
-          }
-          if (!href || FILE_SCHEME.test(href)) return <span>{children}</span>;
-          return <a href={href} target="_blank" rel="noreferrer"><InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider></a>;
-        },
-      }}
+      components={components}
     >
       {substituteAttachments(content, projectId, projectPath, workspacePath, linkBasePath)}
     </ReactMarkdown>

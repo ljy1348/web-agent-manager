@@ -4,7 +4,21 @@ permissions:
   contents: read
 
 on:
+  # 수동 실행은 릴리즈하지 않고 설치 파일만 만든다. 실행 화면의 Artifacts에서 받는다(#124).
   workflow_dispatch:
+    inputs:
+      platform:
+        description: 빌드할 플랫폼(mac은 Apple Silicon만, all은 Intel 포함)
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+          - mac
+      publish:
+        description: 미리보기로 공개해 미리보기 앱의 업데이트 버튼에 보이기
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -28,24 +42,50 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run verify
 
+  # 리눅스에서만 시험해 윈도우·맥 문제가 사용자에게서 드러났다. 두 시스템에서도 전체 시험을 통과해야 공개한다(#246).
+  device:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || inputs.platform == 'mac' && '["macos-latest"]' || '["windows-latest", "macos-latest"]') }}
+        part: [unit 1/2, unit 2/2, screen 1/2, screen 2/2]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - if: runner.os == 'macOS' && startsWith(matrix.part, 'unit')
+        run: brew install tmux
+      # 짧은 이름이나 심볼릭 링크가 섞인 임시 폴더 대신 보통 사용자 PC와 같은 경로를 쓴다.
+      - shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then mkdir -p /c/wt; printf 'TEMP=C:\\wt\nTMP=C:\\wt\n' >> "$GITHUB_ENV"
+          else mkdir -p "$HOME/t"; echo "TMPDIR=$HOME/t" >> "$GITHUB_ENV"; fi
+      - shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "${PART% *}" = unit ]; then npx vitest run --testTimeout=30000 --shard="${PART#* }"
+          else npx playwright test --shard="${PART#* }"; fi
+
   build:
     needs: verify
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-latest
-            platform: linux
-            builder_args: --linux
-          - os: macos-15-intel
-            platform: mac-x64
-            builder_args: --mac --x64
-          - os: macos-latest
-            platform: mac-arm64
-            builder_args: --mac --arm64
-          - os: windows-latest
-            platform: win
-            builder_args: --win
+        include: >-
+          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[{"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || '[
+            {"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"},
+            {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
+            {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"},
+            {"os": "windows-latest", "platform": "win", "builder_args": "--win"}
+          ]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -54,6 +94,10 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      # 태그 없이 만든 빌드는 정식 버전과 구분되게 번호 뒤에 미리보기 표시를 붙인다(#149).
+      - name: 미리보기 버전 표시
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: node scripts/mark-preview-version.mjs ${{ github.run_number }}
       - run: npm run build
       # Windows 설치 파일은 Node 설치 없이 서버를 띄우도록, 네이티브 모듈을 설치한 바로 그 node.exe를 함께 넣는다(#156).
       - name: Windows 설치 파일에 서버용 node.exe 포함
@@ -63,12 +107,98 @@ jobs:
           New-Item -ItemType Directory -Force build-resources/win-node | Out-Null
           Copy-Item (Get-Command node).Source build-resources/win-node/node.exe
           & build-resources/win-node/node.exe --version
+      # macOS도 Node 설치 없이 더블클릭으로 켜지도록 같은 방식으로 넣는다(#142).
+      - name: macOS 설치 파일에 서버용 Node 포함
+        if: startsWith(matrix.platform, 'mac')
+        run: |
+          mkdir -p build-resources/mac-node
+          cp "$(node -p process.execPath)" build-resources/mac-node/node
+          chmod 755 build-resources/mac-node/node
+          otool -L build-resources/mac-node/node
+          build-resources/mac-node/node --version
+          # node-pty가 실행 권한 없이 배포해 그대로 묶으면 터미널이 뜨지 않는다(#144).
+          chmod 755 node_modules/node-pty/prebuilds/darwin-*/spawn-helper
+      # node-pty 1.1.0은 macOS에서 터미널을 열 때마다 파일을 남겨 오래 켜 두면 새 채팅이 막힌다(#204). 고치기 전 수치도 기록에 남긴다.
+      - name: macOS 터미널 부품 수정
+        if: startsWith(matrix.platform, 'mac')
+        run: |
+          node scripts/check-pty-leak.mjs || true
+          node scripts/fix-node-pty-mac.mjs
+          node scripts/check-pty-leak.mjs
       - run: npx electron-builder ${{ matrix.builder_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+      # 실행 중인 파일을 잠그는 실제 Windows에서 포터블 앱이 스스로 바뀌는지, 시스템 tar로 zip이 풀리는지 확인한다(#179).
+      - name: Windows 포터블 업데이트 확인
+        if: matrix.platform == 'win'
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          npx vitest run tests/portable-swap.test.ts
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          New-Item -ItemType Directory portable-check | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf (Get-ChildItem release/desktop/*-win.zip).FullName -C portable-check
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          foreach ($file in 'web-agent-manager.exe', 'resources/app.asar', 'resources/node/node.exe', 'resources/app.asar.unpacked/package.json') {
+            if (-not (Test-Path "portable-check/$file")) { Write-Error "포터블 zip에 $file 이 없습니다."; exit 1 }
+          }
+      - name: Windows 설치 파일로 설치하고 지우기
+        if: matrix.platform == 'win'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          Start-Process -Wait (Get-ChildItem release/desktop/*.exe | Select-Object -First 1).FullName -ArgumentList '/S'
+          $installed = Get-ChildItem "$env:LOCALAPPDATA/Programs", "$env:ProgramFiles" -Recurse -Depth 2 -Filter 'web-agent-manager.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $installed) { Write-Error '설치된 앱을 찾지 못했습니다.'; exit 1 }
+          & (Join-Path $installed.DirectoryName 'resources/node/node.exe') --version
+          Start-Process -Wait (Join-Path $installed.DirectoryName 'Uninstall web-agent-manager.exe') -ArgumentList '/S'
+          for ($i = 0; $i -lt 30 -and (Test-Path $installed.FullName); $i++) { Start-Sleep 1 }
+          if (Test-Path $installed.FullName) { Write-Error '지운 뒤에도 앱이 남아 있습니다.'; exit 1 }
+      # 터미널 환경변수 없이 Finder처럼 켜서 서버가 응답하고 tmux를 찾는지 실제 macOS에서 확인한다(#142).
+      - name: macOS 앱을 켜서 확인
+        if: startsWith(matrix.platform, 'mac')
+        timeout-minutes: 8
+        run: |
+          # Intel에서는 Homebrew가 tmux를 소스부터 빌드해 오래 걸린다. 경로를 찾는지만 보면 되므로 이름만 같은 파일을 둔다.
+          if ! command -v tmux; then
+            if [ "$(uname -m)" = arm64 ]; then brew install tmux; else printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/tmux; chmod 755 /usr/local/bin/tmux; fi
+          fi
+          bash scripts/check-desktop-mac.sh
+      # 완성된 앱을 사용자처럼 켜서 가입·채팅·다른 WAM 연결·재시작까지 실제 CLI로 확인한다(#246).
+      - name: 완성된 앱을 처음부터 끝까지 써 보기
+        if: matrix.platform == 'win' || matrix.platform == 'mac-arm64'
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -Command 'irm https://x.ai/cli/install.ps1 | iex; irm https://antigravity.google/cli/install.ps1 | iex'
+            app=portable-check/web-agent-manager.exe
+          else
+            curl -fsSL https://x.ai/cli/install.sh | bash
+            curl -fsSL https://antigravity.google/cli/install.sh | bash
+            app=release/desktop/mac-arm64/web-agent-manager.app/Contents/MacOS/web-agent-manager
+            # 앞 단계에서 켠 앱이 다 꺼진 뒤 처음 쓰는 상태로 되돌린다.
+            for _ in $(seq 30); do curl -fs -m 1 http://127.0.0.1:4317/health >/dev/null || break; sleep 1; done; sleep 3
+            rm -rf "$HOME/Library/Application Support/web-agent-manager"
+            # 앞 단계가 켠 tmux와 터미널 앱에는 시험용 AI 주소가 없어 CLI가 로그인을 요구한다. 새로 켜지게 끈다.
+            tmux kill-server || true
+            osascript -e 'tell application "Terminal" to quit' || true
+            sleep 3
+          fi
+          npx tsx scripts/check-desktop-app.ts "$app"
+      - if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: check-${{ matrix.platform }}
+          path: desktop-check
+          if-no-files-found: ignore
+          retention-days: 7
       - if: matrix.platform == 'linux'
         run: npm run release:package
-      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+      # 수동 빌드는 실행 확인이 실패해도 파일을 남긴다. 맥 배정을 오래 기다린 빌드를 버리지 않고 원인을 볼 수 있다.
+      - if: ${{ success() || (failure() && github.event_name == 'workflow_dispatch') }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: web-agent-manager-${{ matrix.platform }}
           path: |
@@ -79,11 +209,11 @@ jobs:
             release/desktop/*.exe
             release/archives/*
           if-no-files-found: error
-          retention-days: 1
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: build
+    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    needs: [build, device]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -107,16 +237,38 @@ jobs:
             fi
             cp "$file" "release-files/$name"
           done < <(find release-assets -type f -print0)
+      # 설치 파일·포터블·서버용을 이름으로 구분한다. 업데이트가 찾는 파일 이름은 그대로 둔다(#178).
+      - name: 받는 사람이 구분할 수 있는 파일 이름으로 정리
+        run: node scripts/release-assets.mjs rename release-files
       - name: 전체 릴리즈 체크섬 생성
         run: node scripts/create-release-checksums.mjs release-files RELEASE-SHA256SUMS
-      - name: GitHub Release 생성 또는 설치 파일 갱신
+      # 미리보기는 '최신 릴리스'로 표시하지 않고, 정식 버전을 쓰는 앱에는 나오지 않는다(#156).
+      - name: 미리보기 공개
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         shell: bash
         run: |
-          mapfile -d '' assets < <(find release-files -maxdepth 1 -type f -print0)
+          node scripts/mark-preview-version.mjs "$GITHUB_RUN_NUMBER"
+          tag="v$(node -p "require('./package.json').version")"
+          mapfile -d '' assets < <(node scripts/release-assets.mjs arguments release-files)
+          [[ ${#assets[@]} -gt 0 ]] || { echo "올릴 파일이 없습니다" >&2; exit 1; }
+          gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag$PLATFORM_LABEL" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
+        env:
+          PLATFORM_LABEL: ${{ inputs.platform == 'windows' && ' (Windows)' || inputs.platform == 'mac' && ' (Mac)' || '' }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+      - name: GitHub Release 생성 또는 설치 파일 갱신
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          mapfile -d '' assets < <(node scripts/release-assets.mjs arguments release-files)
+          [[ ${#assets[@]} -gt 0 ]] || { echo "올릴 파일이 없습니다" >&2; exit 1; }
           if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
           else
-            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --title "web-agent-manager $GITHUB_REF_NAME" --notes-file CHANGELOG.md
+            # 이전 버전대의 패치(예: 0.9.0 뒤에 낸 0.8.3)가 최신 릴리스로 표시되지 않게 한다.
+            highest=$( { gh release list --exclude-drafts --exclude-pre-releases --limit 100 --json tagName --jq '.[].tagName'; echo "$GITHUB_REF_NAME"; } | sort -V | tail -n 1)
+            latest=false; if [[ "$highest" == "$GITHUB_REF_NAME" ]]; then latest=true; fi
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --latest="$latest" --verify-tag --title "web-agent-manager $GITHUB_REF_NAME" --notes-file CHANGELOG.md
           fi
         env:
           GH_TOKEN: ${{ github.token }}

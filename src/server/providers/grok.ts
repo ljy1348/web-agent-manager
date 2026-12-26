@@ -1,13 +1,16 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ApprovalHint, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
-import { upsertTokenEvent } from "./provider";
+import type { ApprovalHint, BackgroundTaskState, HistoryMessage, HistorySyncContext, HistorySyncDecision, HistorySession, HistoryTokenEvent, HistoryTokenUsage, ModelChoice, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO, QuestionStep } from "./provider";
+import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { collectGrokModelOptions, collectGrokUsage } from "./grok-usage-collector";
+import { readShellModeDraft } from "./shell-mode";
+import { grokSendNowKey, readGrokCliQueue, type CliSendNowKey } from "./cli-queue";
+import { answerGrokPlan, answerGrokQuestion, grokQuestionHint, readGrokPlan, readGrokQuestion, readGrokRateLimit } from "./grok-question";
 
 // Grok은 세션 하나를 파일이 아니라 디렉터리로 저장한다(`<기록루트>/<URL인코딩 cwd>/<세션UUID>/`).
 // 대화 본문은 chat_history.jsonl, 턴 종료는 events.jsonl, 턴 토큰은 updates.jsonl에 있으므로
@@ -24,12 +27,36 @@ const USER_QUERY_PATTERN = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/;
 // 공통이라, 코드·문서 출력에 섞인 비슷한 문장을 승인 요청으로 오탐하지 않는 기준으로 쓴다.
 const APPROVAL_FOOTER_PATTERN = /^\s*\d+\/\d+:select\b/;
 
+// Windows에서는 Windows Terminal이 아니면 기호를 바꿔 그려(❯→>, ◆→♦) 승인·질문 화면을 읽지 못한다(1.0.116 실측, #246).
+// WAM 화면은 원래 기호를 그대로 보여줄 수 있으므로 Windows Terminal로 알린다.
+const WINDOWS_TERMINAL: Record<string, string> = process.platform === "win32" ? { WT_SESSION: "00000000-0000-4000-8000-000000000000" } : {};
+
+// Windows의 Grok은 붙여넣기를 글자 입력으로 받고 줄바꿈(LF)을 버린다(1.0.116 실측, #246). 콘솔이 알아듣는 Shift+Enter 누름·뗌으로 줄을 바꾼다.
+const WINDOWS_NEWLINE = process.platform === "win32" ? { newlineKey: "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_" } : {};
+
+// 입력창은 테두리 안에 "│ ❯ <내용>" 형태로 그려진다(Windows는 "│ > <내용>", #246). 상태줄 위쪽에서 가장 마지막 것을 본다.
+function readGrokComposer(lines: string[]): string | null {
+  for (let index = lines.length - 1; index >= 0; index -= 1) {
+    const match = lines[index].match(/^\s*[│|]\s*[❯>]\s?(.*?)\s*[│|]\s*$/);
+    if (match) return match[1].trim();
+  }
+  return null;
+}
+
+// 입력창의 글이 사용자가 쓴 것이 아니라 Grok이 제안한 다음 말인지 본다.
+function isGrokSuggestion(lines: string[]): boolean {
+  return /(?:^|\s)Tab\/→:accept suggestion\b/.test(lines.at(-1) ?? "");
+}
+
+const GROK_ALLOW_ONCE = /^Yes(?:, proceed)?\s*$/i;
+
 // 승인 화면의 라디오 선택지 한 줄(예: "┃  2 (○) Yes, allow all edits during this session").
 const APPROVAL_OPTION_PATTERN = /^\s*[┃|]?\s*(\d+)\s*\(\s*[●○]\s*\)\s*(.+?)\s*$/;
 
 // 입력창 아래 상태줄. 응답 생성 중에만 취소 안내가 함께 뜬다.
 const STATUS_BAR_PATTERN = /(?:^|\s)Shift\+Tab:mode\b/;
-const BUSY_STATUS_PATTERN = /(?:^|\s)Esc:cancel(?:\s|$)/;
+// 1.0.116은 취소 키를 Ctrl+c로 바꿨다. Esc만 보면 작업 중인 화면을 쉬는 것으로 읽는다(#227).
+const BUSY_STATUS_PATTERN = /(?:^|\s)(?:Esc|Ctrl\+c):cancel(?:\s|$)/i;
 
 // 입력창 아래 테두리 오른쪽에 항상 붙는 "Grok 4.6 (high) · auto" 꼬리. 모델·추론강도·권한 모드를
 // 한 줄에서 같이 읽는다. 시작 배너와 달리 대화가 길어져도 화면에서 사라지지 않는다.
@@ -139,6 +166,34 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
     }
   }
   return usages;
+}
+
+// updates.jsonl에서 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108).
+function readGrokBackgroundWork(directory: string): BackgroundTaskState {
+  const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null, backgroundCommands: [] };
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
+  } catch {
+    return state;
+  }
+  for (const line of raw.split("\n")) {
+    if (!/"sessionUpdate":\s*"(?:subagent_spawned|subagent_finished|task_backgrounded|task_completed|background_tasks)"/.test(line)) continue;
+    try {
+      const record = JSON.parse(line) as { timestamp?: number; params?: { update?: Record<string, unknown> } };
+      const update = record.params?.update ?? {};
+      const at = new Date(Number(record.timestamp) * 1_000 || Date.now()).toISOString();
+      if (update.sessionUpdate === "subagent_spawned") startBackgroundTask(state, update.subagent_id, at);
+      if (update.sessionUpdate === "subagent_finished") endBackgroundTask(state, update.subagent_id, at);
+      if (update.sessionUpdate === "task_backgrounded") startBackgroundCommand(state, update.task_id, String(update.command ?? ""), at);
+      if (update.sessionUpdate === "task_completed") endBackgroundCommand(state, (update.task_snapshot as { task_id?: unknown } | undefined)?.task_id);
+      // 세션을 다시 열면 남은 명령 목록을 통째로 알려준다. 비어 있으면 예전 명령은 모두 끝난 것이다.
+      if (update.sessionUpdate === "background_tasks" && Array.isArray(update.tasks) && !update.tasks.length) state.backgroundCommands = [];
+    } catch {
+      continue;
+    }
+  }
+  return state;
 }
 
 // 턴 단위 usage를 그 턴의 마지막 내용 있는 assistant에만 붙인다.
@@ -265,6 +320,7 @@ function parseGrokHistory(directory: string): HistorySession | null {
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
     turnEndedAt: currentGrokTurnEndedAt(directory, messages.filter((message) => message.role === "user").length),
+    ...readGrokBackgroundWork(directory),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,
   };
@@ -435,7 +491,7 @@ export class GrokAdapter implements ProviderAdapter {
 
   // 숨김 판정 결과 캐시. 판정에 본문 파일을 읽어야 해서(내용 기반) 매 스캔마다 다시 읽지 않도록,
   // 사람 대화가 확인된 파일은 영구히 노출로 확정하고 아직 빈 기록만 mtime이 바뀔 때 다시 본다.
-  private readonly hiddenHistoryVerdicts = new Map<string, { mtimeMs: number; hidden: boolean }>();
+  private readonly hiddenHistoryVerdicts = new Map<string, { stamp: string; hidden: boolean }>();
 
   readonly promptQuirks = {
     // 긴 bracketed-paste를 TUI가 반영할 시간을 준 뒤 실제 제출 상태까지 확인한다(Claude와 같은 이유).
@@ -448,6 +504,8 @@ export class GrokAdapter implements ProviderAdapter {
 
   readonly supportsNewSessionId = true;
   readonly supportsFork = true;
+  readonly supportsSessionRename = true;
+  readonly rewindTuiTrigger = "slash_rewind" as const;
 
   // hookEnvironment는 전역 훅 브리지가 서버에 보낼 토큰이다(#96). 훅 프로세스는 Grok 환경을 물려받는다(실측).
   constructor(private readonly hookEnvironment: Record<string, string> = {}) {}
@@ -466,7 +524,7 @@ export class GrokAdapter implements ProviderAdapter {
     }
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     else if (newSessionId) args.push("--session-id", newSessionId);
-    return { command: "grok", args, env: this.hookEnvironment };
+    return { command: "grok", args, env: { ...this.hookEnvironment, ...WINDOWS_TERMINAL }, ...WINDOWS_NEWLINE };
   }
 
   // 기존 Grok 세션을 네이티브 `--fork-session`으로 분기해 새 UUID 세션으로 연다.
@@ -490,6 +548,11 @@ export class GrokAdapter implements ProviderAdapter {
     return parseGrokHistory(path.dirname(file));
   }
 
+  // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
+  rememberVisibleHistoryFile(file: string): void {
+    this.hiddenHistoryVerdicts.set(path.join(path.dirname(file), CHAT_HISTORY_FILE), { stamp: "", hidden: false });
+  }
+
   // 대화·턴 종료·턴 토큰과 무관한 Grok 내부 기록은 채팅 목록에 올리지 않는다(prompt_history.jsonl,
   // rewind_points.jsonl, hunk_records.jsonl 등).
   //
@@ -504,15 +567,16 @@ export class GrokAdapter implements ProviderAdapter {
     const cached = this.hiddenHistoryVerdicts.get(chatHistory);
     // 한 번이라도 사람 대화가 확인된 기록은 이후 그 대화가 사라질 수 없으므로 영구히 노출로 확정한다.
     if (cached && !cached.hidden) return false;
-    let mtimeMs: number;
+    let stamp: string;
     try {
-      mtimeMs = fs.statSync(chatHistory).mtimeMs;
+      const stat = fs.statSync(chatHistory);
+      stamp = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       return false;
     }
-    if (cached && cached.mtimeMs === mtimeMs) return cached.hidden;
+    if (cached && cached.stamp === stamp) return cached.hidden;
     const hidden = !hasGrokUserQuery(chatHistory);
-    this.hiddenHistoryVerdicts.set(chatHistory, { mtimeMs, hidden });
+    this.hiddenHistoryVerdicts.set(chatHistory, { stamp, hidden });
     return hidden;
   }
 
@@ -529,7 +593,7 @@ export class GrokAdapter implements ProviderAdapter {
   // 취소 안내(Esc:cancel)가 함께 뜬다.
   isReady(output: string): boolean {
     const lines = grokScreenLines(output);
-    if (approvalScreenIndex(lines) >= 0) return false;
+    if (approvalScreenIndex(lines) >= 0 || readGrokQuestion(lines) || readGrokPlan(lines)) return false;
     const tail = lines.slice(-4).join("\n");
     if (!STATUS_BAR_PATTERN.test(tail) || BUSY_STATUS_PATTERN.test(tail)) return false;
     // 입력창에 미전송 초안이 남아 있으면 "비어 있는 입력창"이 아니다(제출 확인이 이 성질에 의존한다).
@@ -542,16 +606,25 @@ export class GrokAdapter implements ProviderAdapter {
     return BUSY_STATUS_PATTERN.test(tail);
   }
 
+  // Grok은 옅은 글씨 대신 "Tab/→:accept suggestion" 안내로 제안임을 알린다(#228).
+  readPromptSuggestion(screen: string): string | null {
+    const lines = grokScreenLines(screen);
+    return !this.isBusy(screen) && isGrokSuggestion(lines) ? readGrokComposer(lines) || null : null;
+  }
+
+  // 1.0.116부터 Esc로는 멈추지 않는다. 쉬는 중의 Ctrl+C는 종료로 이어질 수 있어, 취소를 안내하는 화면에서만 쓴다(#227).
+  interruptKey(output: string): "Escape" | "C-c" {
+    return /(?:^|\s)Ctrl\+c:cancel(?:\s|$)/i.test(grokScreenLines(output).slice(-4).join("\n")) ? "C-c" : "Escape";
+  }
+
   // 입력창에 남은 미전송 텍스트를 읽는다. 승인 화면처럼 입력창 자체가 없는 화면이면 null.
   readPromptDraft(output: string): string | null {
     const lines = grokScreenLines(output);
-    if (approvalScreenIndex(lines) >= 0) return null;
-    // 입력창은 테두리 안에 "│ ❯ <내용>" 형태로 그려진다. 상태줄 위쪽에서 가장 마지막 것을 본다.
-    for (let index = lines.length - 1; index >= 0; index -= 1) {
-      const match = lines[index].match(/^\s*[│|]\s*❯\s?(.*?)\s*[│|]\s*$/);
-      if (match) return match[1].trim();
-    }
-    return null;
+    if (approvalScreenIndex(lines) >= 0 || readGrokQuestion(lines) || readGrokPlan(lines)) return null;
+    const shellDraft = readShellModeDraft(output);
+    if (shellDraft !== null) return shellDraft;
+    const draft = readGrokComposer(lines);
+    return draft && isGrokSuggestion(lines) ? "" : draft;
   }
 
   // `/usage show` 화면에서 한도 창과 이번 세션 사용량을 읽는다.
@@ -582,14 +655,23 @@ export class GrokAdapter implements ProviderAdapter {
     if (trustIndex >= 0) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trustIndex - 8), trustIndex + 1).join("\n").trim() };
     const updateIndex = grokUpdatePromptIndex(lines);
     if (updateIndex >= 0) return { requestType: "cli_update", summary: lines.slice(Math.max(0, updateIndex - 6), updateIndex + 1).join("\n").trim() };
+    const plan = readGrokPlan(lines);
+    if (plan) return { requestType: "plan_sidebar_review", summary: "Grok이 만든 계획", plan: plan.plan, planSidebarFocused: plan.promptFocused };
+    const question = readGrokQuestion(lines);
+    if (question) return grokQuestionHint(question);
     const index = approvalScreenIndex(lines);
-    if (index < 0) return null;
+    if (index < 0) {
+      const limit = readGrokRateLimit(lines);
+      return limit ? { requestType: "session_limit_notice", summary: limit } : null;
+    }
     // 일반 라디오 메뉴와 구분하고 세션·영구 허용이 아닌 단독 Yes가 있는지 확인한다.
     const summary = lines.slice(Math.max(0, index - 12), index + 1).join("\n").trim();
     const options = parseApprovalOptions(lines.slice(Math.max(0, index - 12), index));
-    const executionPermission = /Ctrl\+o:always-approve/i.test(lines[index])
-      && /(?:^|┃|│)\s*Allow\s+.+\?/im.test(summary)
-      && options.some(({ label }) => /^Yes\s*$/i.test(label)) && options.some(({ label }) => /^No\b/i.test(label));
+    // 1.0.116은 제목에 "Allow …?"가 없고 일회 허용이 "Yes, proceed"다. 대신 이 명령을 앞으로 허용·차단하는 선택지가 있어야 한다.
+    const labels = options.map(({ label }) => label);
+    const titled = /Ctrl\+o:always-approve/i.test(lines[index]) && /(?:^|┃|│)\s*Allow\s+.+\?/im.test(summary) && labels.some((label) => /^Yes\s*$/i.test(label));
+    const ruled = labels.some((label) => /^Yes, proceed\s*$/i.test(label)) && labels.some((label) => /^(?:Always|Never) allow\b/i.test(label) || /\(always-approve mode\)/.test(label));
+    const executionPermission = (titled || ruled) && labels.some((label) => /^No\b/i.test(label));
     return { requestType: "tool_permission_prompt", summary, executionPermission };
   }
 
@@ -610,6 +692,10 @@ export class GrokAdapter implements ProviderAdapter {
       if (grokTrustPromptIndex(lines) < 0) return null;
       return decision === "decline" || decision === "cancel" ? "n" : "y";
     }
+    if (requestType === "plan_sidebar_review") return null;
+    const question = readGrokQuestion(lines);
+    // 카드를 닫으면 Grok이 답 없이 이어가게 한다.
+    if (question) return requestType === "tool_permission_prompt" && (decision === "decline" || decision === "cancel") ? (question.elicitation ? "d" : "X") : null;
     // 업데이트는 WAM이 백그라운드에서 실행하므로 화면 질문은 어떤 결정이든 이번만 건너뛴다(n).
     if (requestType === "cli_update") return grokUpdatePromptIndex(lines) < 0 ? null : "n\r";
     const index = approvalScreenIndex(lines);
@@ -619,8 +705,37 @@ export class GrokAdapter implements ProviderAdapter {
     if (decision === "decline" || decision === "cancel") return find(/^No\b/i);
     // "Yes, and don't ask again for anything"은 세션이 아니라 always-approve 모드 자체를 켜버리므로
     // acceptForSession에 매핑하지 않는다. 그 범위를 원하면 사용자가 CLI에서 직접 켜야 한다.
-    if (decision === "acceptForSession") return find(/during this session/i) ?? find(/^Yes\s*$/i);
-    return find(/^Yes\s*$/i);
+    if (decision === "acceptForSession") return find(/during this session/i) ?? find(GROK_ALLOW_ONCE);
+    return find(GROK_ALLOW_ONCE);
+  }
+
+  answerQuestion(output: string, selected: string[], customText: string): QuestionStep[] | null {
+    return answerGrokQuestion(grokScreenLines(output), selected, customText);
+  }
+
+  answerPlan(output: string, decision: "accept" | "decline" | "cancel", feedback: string): QuestionStep[] | null {
+    return answerGrokPlan(grokScreenLines(output), decision, feedback);
+  }
+
+  // 화면은 계획의 앞부분만 보여주므로 세션 폴더의 plan.md를 읽는다.
+  readPlanReviewDraft(historyFile: string | null | undefined): string | null {
+    if (!historyFile) return null;
+    try { return fs.readFileSync(path.join(path.dirname(historyFile), "plan.md"), "utf8").trim() || null; } catch { return null; }
+  }
+
+  // 무료 한도 안내는 결제 권유 카드라, 기다릴 때는 닫기만 한다.
+  resolveRateLimitInput(decision: "accept" | "acceptForSession", output: string): string | null {
+    const question = readGrokQuestion(grokScreenLines(output));
+    if (!question?.usageLimit) return null;
+    return decision === "accept" ? "X" : question.options[0]?.index ?? null;
+  }
+
+  readCliQueue({ screen }: { screen: string; historyFile: string | null }): string[] {
+    return readGrokCliQueue(stripAnsi(screen));
+  }
+
+  cliSendNowKey(screen: string): CliSendNowKey | null {
+    return grokSendNowKey(stripAnsi(screen));
   }
 
   // 입력창 테두리 오른쪽 꼬리에서 현재 모델명을 읽는다.

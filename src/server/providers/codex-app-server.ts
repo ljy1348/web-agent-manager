@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import type { Readable, Writable } from "node:stream";
-import { killProcessTree, resolveCommand } from "../core/windows-command";
+import { killProcessTree, resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 
 export type CodexAppServerRequestId = string | number;
@@ -44,6 +44,8 @@ export interface CodexAppServerClientOptions {
   spawnProcess?: CodexAppServerSpawn;
   onNotification?: (notification: CodexAppServerNotification) => void;
   onServerRequest?: (request: { id: CodexAppServerRequestId; method: string; params: unknown }) => Promise<unknown>;
+  // close()를 부르지 않았는데 프로세스나 연결이 끊겼을 때 한 번 알린다(#110).
+  onDisconnect?: () => void;
 }
 
 interface PendingRequest {
@@ -71,9 +73,17 @@ export function codexAppServerClientVersion(rootDir = process.cwd()): string {
   return value;
 }
 
+// 실행 파일이 없을 때의 "spawn codex ENOENT"를 사용자가 해결할 수 있는 안내로 바꾼다(#122).
+function describeSpawnError(error: unknown): Error {
+  if ((error as { code?: unknown } | null)?.code === "ENOENT") {
+    return new Error("이 컴퓨터에서 codex 명령을 찾지 못했습니다. Codex 앱과 별도로 Codex CLI를 설치하거나 CODEX_CLI_PATH에 codex 실행 파일 경로를 지정한 뒤 WAM을 다시 시작하세요.");
+  }
+  return error instanceof Error ? error : new Error(String(error));
+}
+
 // Windows에서는 codex.cmd·codex.exe를 찾아 실행하고, 스크립트형이면 cmd.exe로 감싼다(#143).
 function defaultSpawn(environment: Record<string, string>): CodexAppServerProcess {
-  const resolved = resolveCommand(process.platform === "win32" ? findExecutable("codex") ?? "codex" : "codex", ["app-server"]);
+  const resolved = resolveExecutableCommand("codex", ["app-server"], findExecutable);
   return spawn(resolved.command, resolved.args, {
     cwd: process.cwd(),
     env: { ...process.env, ...environment },
@@ -97,7 +107,7 @@ export class CodexAppServerClient {
     this.timeoutMs = options.requestTimeoutMs ?? 5_000;
     this.process = (options.spawnProcess ?? defaultSpawn)(options.environment ?? {});
     this.process.stdout.on("data", (chunk: Buffer | string) => this.consume(chunk.toString()));
-    this.process.once("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
+    this.process.once("error", (error) => this.failAll(describeSpawnError(error)));
     this.process.once("exit", (code, signal) => this.failAll(new Error(`Codex app-server가 종료되었습니다. code=${code ?? "null"}, signal=${signal ?? "null"}`)));
     this.process.stdin.once("error", (error) => this.failAll(error instanceof Error ? error : new Error(String(error))));
   }
@@ -210,6 +220,7 @@ export class CodexAppServerClient {
     if (this.closed) return;
     this.closed = true;
     this.rejectPending(error);
+    this.options.onDisconnect?.();
   }
 
   private rejectPending(error: Error): void {

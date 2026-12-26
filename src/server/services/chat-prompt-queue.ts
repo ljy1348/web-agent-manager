@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { AuthUser, QueuedPromptItem } from "../../shared/types";
+import type { AuthUser, CliQueueState, QueuedPromptItem } from "../../shared/types";
 import type { AppDatabase } from "../core/database";
 import { onChatIdle } from "../core/chat-busy";
 import type { RealtimeHub } from "./realtime";
@@ -58,7 +58,7 @@ export class ChatPromptQueueService {
     private readonly database: AppDatabase,
     private readonly realtime: Pick<RealtimeHub, "broadcast">,
     private readonly dispatch: PromptQueueDispatcher,
-    options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean } = {},
+    private readonly options: { autoDrainDelayMs?: number; subscribeIdle?: boolean; autoRecoverDrains?: boolean; cliQueue?: (chatId: number) => CliQueueState } = {},
   ) {
     const delayMs = options.autoDrainDelayMs ?? AUTO_DRAIN_DELAY_MS;
     this.autoDrainDelayMs = delayMs;
@@ -120,10 +120,15 @@ export class ChatPromptQueueService {
     return rows.map(toItem);
   }
 
+  // CLI로 넘어간 요청이 말풍선으로 잠깐 떴다 사라지지 않게 CLI 대기열도 같은 알림에 싣는다(#184).
   private broadcast(chatId: number, dispatched?: { id: string; text: string; sentAt: string }): void {
+    let cliQueue: CliQueueState | undefined;
+    // 화면 표시용 값이라 읽지 못해도 요청 전달을 실패로 만들지 않는다.
+    try { cliQueue = this.options.cliQueue?.(chatId); } catch { cliQueue = undefined; }
     this.realtime.broadcast("chat_queue_updated", {
       chatId,
       queuedPrompts: this.list(chatId),
+      ...(cliQueue ? { cliQueue } : {}),
       ...(dispatched ? { dispatched } : {}),
     });
   }
@@ -207,6 +212,15 @@ export class ChatPromptQueueService {
     const created = this.database.prepare("SELECT * FROM chat_prompt_queue WHERE id = ?").get(id) as QueueRow;
     this.broadcast(chatId);
     return toItem(created);
+  }
+
+  // 다른 채팅이 일을 이어받으면 아직 보내지 않은 요청도 옮긴다(#234). 이어받는 첫 요청보다 뒤에 나가게 시각을 미룬다.
+  moveQueued(fromChatId: number, toChatId: number): void {
+    this.database.prepare(`UPDATE messenger_prompts SET chat_id = ?
+      WHERE chat_id = ? AND entry_id IN (SELECT id FROM chat_prompt_queue WHERE chat_id = ? AND status = 'queued')`).run(toChatId, fromChatId, fromChatId);
+    const moved = this.database.prepare(`UPDATE chat_prompt_queue SET chat_id = ?, created_at = datetime('now', '+1 second'), updated_at = CURRENT_TIMESTAMP
+      WHERE chat_id = ? AND status = 'queued'`).run(toChatId, fromChatId);
+    if (moved.changes) { this.broadcast(fromChatId); this.broadcast(toChatId); }
   }
 
   update(chatId: number, entryId: string, rawText: string): QueuedPromptItem {
@@ -322,6 +336,21 @@ export class ChatPromptQueueService {
       void this.drainNext(chatId);
     }, delayMs);
     this.drainTimers.set(chatId, timer);
+  }
+
+  // 막 만든 채팅은 유휴 신호가 없어 자동 전달이 시작되지 않는다. 입력을 받을 수 있을 때까지 살펴 첫 요청을 보낸다(#127).
+  // 폴더 신뢰 확인처럼 사용자가 골라야 하는 화면이 떠 있으면 요청은 대기열에 남아 있다가 확인한 뒤 나간다.
+  async deliverFirst(chatId: number, entryId: string, options: { timeoutMs?: number; intervalMs?: number } = {}): Promise<boolean> {
+    const deadline = Date.now() + (options.timeoutMs ?? 10 * 60_000);
+    while (Date.now() < deadline) {
+      const row = this.database.prepare("SELECT status FROM chat_prompt_queue WHERE id = ? AND chat_id = ?").get(entryId, chatId) as { status: string } | undefined;
+      if (row?.status === "sent") return true;
+      // 실패했거나 사용자가 취소한 요청은 더 시도하지 않는다.
+      if (row?.status !== "queued" && row?.status !== "sending") return false;
+      if (row.status === "queued") await this.drainNext(chatId);
+      await new Promise<void>((resolve) => { setTimeout(resolve, options.intervalMs ?? 2_000).unref(); });
+    }
+    return false;
   }
 
   // 현재 턴이 유휴가 됐을 때 가장 오래된 대기 요청 1건을 꺼내 자동 전달한다.

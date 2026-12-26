@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { createFileRouter } from "../src/server/routes/file-routes";
+import { mode } from "./support/platform";
 
 let closeServer: (() => Promise<void>) | undefined;
 
@@ -200,6 +201,35 @@ describe("파일 API", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  // #103: 한글 이름이 깨지거나 정해진 이름으로 바뀌지 않아야 한다.
+  it("한글 파일 이름을 그대로 저장하고 내려준다", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
+    const stored = "1797904516630_dcd6b7a2_스크린샷 (1).png";
+    fs.mkdirSync(path.join(root, ".web-agent-manager-uploads", "41"), { recursive: true });
+    fs.writeFileSync(path.join(root, ".web-agent-manager-uploads", "41", stored), Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const database = { prepare: () => ({ get: () => ({ id: 41, path: root }), run: () => undefined }) } as unknown as AppDatabase;
+    const baseUrl = await startFileApi(database);
+    const form = new FormData();
+    // macOS는 한글을 자모로 나눠 보내므로 합친 이름으로 저장해야 한다.
+    form.append("files", new Blob(["내용"]), "보고서 최종.txt".normalize("NFD"));
+    expect((await fetch(`${baseUrl}/projects/1/files/upload`, { method: "POST", body: form })).status).toBe(201);
+    expect(fs.readdirSync(root)).toContain("보고서 최종.txt");
+
+    const query = `path=${encodeURIComponent("보고서 최종.txt")}`;
+    for (const url of [`files/download?${query}`, `files/download/${encodeURIComponent("보고서 최종.txt")}?${query}`]) {
+      const response = await fetch(`${baseUrl}/projects/1/${url}`);
+      expect(await response.text()).toBe("내용");
+      expect(response.headers.get("content-disposition")).toContain(`filename*=UTF-8''${encodeURIComponent("보고서 최종.txt")}`);
+    }
+    const attachment = `${baseUrl}/projects/1/attachments/content/a.png?path=${encodeURIComponent(`.web-agent-manager-uploads/41/${stored}`)}`;
+    for (const [url, type] of [[attachment, "inline"], [`${attachment}&download=1`, "attachment"]]) {
+      const response = await fetch(url!);
+      expect(response.status).toBe(200);
+      expect(response.headers.get("content-disposition")).toMatch(new RegExp(`^${type}; filename="[^%"]*"; filename\\*=UTF-8''%EC%8A%A4.*%20%281%29\\.png$`));
+    }
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
   it("파일이 없는 multipart 업로드를 성공으로 처리하지 않는다", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     const database = {
@@ -337,7 +367,7 @@ describe("파일 API", () => {
     const text = await save({ path: "note.txt", content: "새 내용" });
     expect(text.status).toBe(200);
     expect(fs.readFileSync(path.join(root, "note.txt"), "utf8")).toBe("새 내용");
-    expect(fs.statSync(path.join(root, "note.txt")).mode & 0o777).toBe(0o644);
+    expect(fs.statSync(path.join(root, "note.txt")).mode & 0o777).toEqual(mode(0o644));
 
     // 내부망에서는 민감 경로도 편집 대상이지만, 이진 파일과 디렉터리는 형식 판정에서 걸러야 한다.
     expect((await save({ path: ".env", content: "TOKEN=new" })).status).toBe(200);
@@ -384,6 +414,27 @@ describe("파일 API", () => {
     expect(folderDelete.status).toBe(204);
     expect(fs.existsSync(path.join(root, "sub"))).toBe(false);
 
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("심볼릭 링크로 프로젝트 전체를 지우거나 첨부로 민감한 파일을 읽지 못한다 (#176)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
+    fs.writeFileSync(path.join(root, ".env"), "TOKEN=secret");
+    fs.mkdirSync(path.join(root, "sub"));
+    fs.writeFileSync(path.join(root, "sub", "inner.txt"), "안");
+    fs.symlinkSync(".", path.join(root, "cleanup"));
+    fs.symlinkSync("sub", path.join(root, "alias"));
+    fs.mkdirSync(path.join(root, ".web-agent-manager-uploads", "41"), { recursive: true });
+    fs.symlinkSync("../../.env", path.join(root, ".web-agent-manager-uploads", "41", "note.txt"));
+    const database = { prepare: () => ({ get: () => ({ id: 41, path: root }), run: () => undefined }) } as unknown as AppDatabase;
+    const baseUrl = await startFileApi(database, true);
+    for (const target of ["cleanup", "alias", "alias/inner.txt"]) {
+      expect((await fetch(`${baseUrl}/projects/1/files?path=${encodeURIComponent(target)}`, { method: "DELETE" })).status).toBe(400);
+    }
+    expect(fs.existsSync(path.join(root, "sub", "inner.txt"))).toBe(true);
+    const attachment = await fetch(`${baseUrl}/projects/1/attachments/content?path=${encodeURIComponent(".web-agent-manager-uploads/41/note.txt")}&download=1`);
+    expect(attachment.status).toBe(400);
+    expect(await attachment.text()).not.toContain("secret");
     fs.rmSync(root, { recursive: true, force: true });
   });
 

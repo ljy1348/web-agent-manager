@@ -1,0 +1,62 @@
+import type { AppDatabase } from "../core/database";
+import type { Provider } from "../../shared/types";
+import type { DockerState } from "../../shared/work-routing";
+import type { SessionManager } from "./session-manager";
+
+// 확인 채팅이 쉬고 있는데 이만큼 지나도 답이 끝나지 않으면 멈춘 것으로 본다.
+const STALL_MS = 3 * 60_000;
+
+// 새로 받은 코드로 일할 채팅을 여는 요청. place가 빈 글이면 이 컴퓨터다. targetChatId가 있으면 그 채팅에 이어서 시킨다.
+export interface VerificationRequest { chatId: number; place: string; branch: string; bundle: string; prompt: string; provider: Provider; key: string; targetChatId?: number }
+export interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null }; result?: { response?: string; messages?: Array<{ role: string; kind: string; content: string }> } | null }
+export interface VerificationRun { place: string; delegationId: string | null; chatId: number | null; idleSince: number | null }
+
+export interface Computer { id: string; name: string; online: boolean }
+// 코드를 받을 수 없는 옛 버전 컴퓨터에 맡기려 할 때의 안내(#241).
+export const OUTDATED_COMPUTER = "그 컴퓨터의 WAM이 옛 버전이라 코드를 받을 수 없습니다. 그 컴퓨터의 앱을 먼저 업데이트해주세요.";
+export interface PlaceOption extends Computer { docker: DockerState | null; outdated: boolean }
+
+// 확인할 수 있는 컴퓨터와 도커를 쓸 수 있는지를 함께 알려 준다(#214). 도커 상태를 모르는 버전은 코드 받기도 없으므로 outdated다.
+export async function placeOptions({ computers, docker }: { computers(): Promise<Computer[]>; docker(place: string): Promise<DockerState | null> }): Promise<{ computers: PlaceOption[]; localDocker: DockerState | null }> {
+  // 대답을 못 들은 것(undefined)과 옛 버전의 대답(null)은 다르다.
+  const at = (place: string): Promise<DockerState | null | undefined> => docker(place).catch(() => undefined);
+  const [localDocker, others] = await Promise.all([at(""), computers().catch(() => []).then((items) => Promise.all(items.map(async (item) => {
+    const state = item.online ? await at(item.id) : undefined;
+    return { ...item, docker: state ?? null, outdated: state === null };
+  })))]);
+  return { computers: others, localDocker: localDocker ?? null };
+}
+
+// 마지막 답 뒤에 남은 오류. 정상으로 끝난 턴이면 null이다.
+export function turnError(messages: Array<{ role: string; kind: string; content: string }>): string | null {
+  const last = [...messages].reverse().find((message) => message.role !== "tool" && (message.role === "system" || message.content.trim()));
+  return last?.role === "system" && last.kind === "error" ? last.content.trim() || null : null;
+}
+
+// 맡긴 채팅의 답을 읽는다. 답이 왔으면 response, 꺼지거나 끊겨 답할 수 없으면 error, 아직이면 빈 값이다.
+export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: string; turnError?: string }> {
+  const { delegation, result } = await status(run.delegationId!) as DelegationState;
+  run.chatId = delegation.target_chat_id;
+  if (delegation.status === "completed") {
+    // 다른 컴퓨터가 옛 버전이면 오류를 따로 알려 주지 않으므로 받은 대화에서 직접 찾는다(#257).
+    const failure = turnError(result?.messages ?? []);
+    if (failure) return { error: `오류로 끝났습니다. ${failure.slice(0, 300)}`, turnError: failure };
+    return { response: result?.response ?? "" };
+  }
+  if (delegation.status === "failed") return { error: `확인하지 못했습니다. ${delegation.error ?? ""}`.trim() };
+  const alive = run.place ? !delegation.offline_since
+    : database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(run.chatId);
+  if (alive) run.idleSince = null;
+  else if (!run.idleSince) run.idleSince = now;
+  else if (now - run.idleSince > STALL_MS) return { error: run.place ? "그 컴퓨터와 연결이 끊겨 확인하지 못했습니다." : "확인하던 채팅이 답을 끝내지 않고 멈췄습니다." };
+  return {};
+}
+
+// 연 확인 채팅을 닫는다. 다른 컴퓨터의 채팅은 응답을 기다리지 않고 닫아 달라고 보낸다(#252). 사용자가 이어 쓰는 채팅은 닫지 않는다.
+export async function stopVerifications(database: AppDatabase, sessions: Partial<Pick<SessionManager, "stop">>, runs: VerificationRun[], stopRemote: ((delegationId: string) => Promise<void>) | undefined, onError: (chatId: number | null, error: unknown) => void): Promise<void> {
+  for (const run of runs) if (run.place && run.delegationId) void stopRemote?.(run.delegationId).catch((error: unknown) => onError(run.chatId, error));
+  await Promise.all(runs.filter((run) => !run.place && run.chatId).map((run) => {
+    if (!database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'delegation' AND status NOT IN ('stopped', 'stopping')").get(run.chatId)) return undefined;
+    return sessions.stop?.(run.chatId!, null).catch((error: unknown) => onError(run.chatId!, error));
+  }));
+}

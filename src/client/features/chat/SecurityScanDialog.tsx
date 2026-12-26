@@ -1,0 +1,52 @@
+import React, { useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { X } from "lucide-react";
+import { api } from "../../api";
+import { useDialogHistory } from "../../lib/dialog-history";
+import type { Json } from "../../types";
+import { placeLabel } from "./AssignmentDialog";
+
+const day = (value: string): string => new Date(value).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
+
+// 취약점을 검사할 범위, 깊이, 컴퓨터를 정하는 창(#213).
+export function SecurityScanDialog({ chatId, providers, onClose, onStarted }: { chatId: number; providers: Json[]; onClose: () => void; onStarted: (scan: Json) => void }): React.ReactElement {
+  const [options, setOptions] = useState<Json | null>(null);
+  const [form, setForm] = useState({ scope: "all", depth: "normal", place: "", finders: [] as string[], judge: "" });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const dismiss = useDialogHistory(true, onClose, "security-scan");
+  const change = (values: Partial<typeof form>): void => setForm((current) => ({ ...current, ...values }));
+  useEffect(() => {
+    let current = true;
+    api(`/chats/${chatId}/security-scan/options`).then((data) => { if (!current) return; setOptions(data); change({ finders: data.finders ?? [] }); }).catch((caught) => { if (current) setError(caught instanceof Error ? caught.message : "설정을 불러오지 못했습니다."); });
+    return () => { current = false; };
+  }, [chatId]);
+  async function submit(event: React.FormEvent): Promise<void> {
+    event.preventDefault(); setBusy(true); setError("");
+    try { onStarted((await api(`/chats/${chatId}/security-scan`, { method: "POST", body: JSON.stringify({ ...form, finder: form.finders[0] ?? "" }) })).scan); dismiss(); } catch (caught) { setError(caught instanceof Error ? caught.message : "시작하지 못했습니다."); setBusy(false); }
+  }
+  const areas = options?.depths.find((item: Json) => item.id === form.depth)?.areas;
+  return createPortal(<div className="modal-backdrop" role="presentation">
+    <section className="repository-project-dialog assignment-dialog" role="dialog" aria-modal="true" aria-labelledby="security-scan-title">
+      <header><h2 id="security-scan-title">취약점 검사</h2><button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
+      {!options ? <p className="muted assignment-loading" role={error ? "alert" : "status"}>{error || "불러오는 중…"}</p> : <form className="project-form" onSubmit={(event) => void submit(event)}>
+        {options.code && <p className="project-form-note">검사할 코드: {options.code.branch ?? "브랜치 없음"} · 마지막 커밋 {day(options.code.committedAt)}</p>}
+        {options.code?.newer && <p className="project-form-note assignment-warning" role="note">오래된 코드입니다. {options.code.newer.branch}에 {options.code.newer.commits}개 커밋이 더 있습니다({day(options.code.newer.committedAt)}). 이미 고친 문제가 다시 나올 수 있으니 이 폴더를 업데이트하거나 새 코드를 쓰는 채팅에서 검사하세요.</p>}
+        <div className="assignment-columns">
+          <label>범위<select value={form.scope} onChange={(event) => change({ scope: event.target.value })}><option value="all">전체 코드</option><option value="recent">최근 바뀐 코드</option></select></label>
+          <label>깊이<select value={form.depth} onChange={(event) => change({ depth: event.target.value })}>{options.depths.map((item: Json) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        </div>
+        <label>검사할 컴퓨터<select value={form.place} onChange={(event) => change({ place: event.target.value })}>{[{ id: "", name: "이 컴퓨터", online: true, docker: options.localDocker }, ...options.computers].map((item: Json) => <option key={item.id} value={item.id} disabled={!item.online || item.outdated}>{placeLabel(item, true)}</option>)}</select></label>
+        <fieldset className="scan-finders"><legend>찾을 모델 (여러 개 가능)</legend>{providers.map((item) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.finders.includes(item.id)} onChange={(event) => change({ finders: event.target.checked ? [...form.finders, item.id] : form.finders.filter((id) => id !== item.id) })} />{item.label}</label>)}</fieldset>
+        {providers.filter((item) => options.declined?.includes(item.id)).map((item) => <p className="project-form-note" key={item.id}>{item.label}: 지난 검사에서 취약점 찾기를 거절했습니다.</p>)}
+        <details><summary>세부 설정</summary><div className="assignment-more"><div className="assignment-columns">
+          <label>확인할 모델<select value={form.judge} onChange={(event) => change({ judge: event.target.value })}><option value="">자동 (찾지 않은 모델)</option>{providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+        </div></div></details>
+        <p className="project-form-note">{areas === 1 ? "한 번에 전체를 찾고" : `먼저 정리한 뒤 최대 ${areas}개 분야로 나눠 찾고`}, 찾은 것은 다른 모델이 확인합니다. 깊을수록, 모델이 많을수록 사용량이 늘어납니다.</p>
+        <p className="project-form-note">이 프로젝트의 사본만 검사합니다. 커밋하지 않은 파일도 넣고, .gitignore에 있는 파일은 뺍니다. 외부 주소는 검사하지 않습니다. DB가 필요하면 도커로 띄우므로 도커를 쓸 수 있는 컴퓨터가 더 정확합니다.</p>
+        {error && <div className="error" role="alert">{error}</div>}
+        <div className="dialog-actions"><button type="button" onClick={() => dismiss()} disabled={busy}>취소</button><button className="primary" disabled={busy || (Boolean(options.finders) && !form.finders.length)}>{busy ? "시작하는 중…" : "검사 시작"}</button></div>
+      </form>}
+    </section>
+  </div>, document.body);
+}

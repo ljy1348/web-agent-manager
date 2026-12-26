@@ -290,6 +290,39 @@ export class GitWorkspaceService {
     return this.describe(projectId, chatId);
   }
 
+  // 나눠 맡긴 작업이 쓰는 폴더를 만든다. 이미 있으면 그대로 쓴다. startPoint가 null이면 있는 브랜치만 쓴다(#170).
+  async ensureTaskWorktree(projectId: number, branch: string, startPoint: string | null): Promise<string> {
+    const project = this.project(projectId);
+    const target = this.managedPath(projectId, assertGitBranch(branch));
+    if (fs.existsSync(target)) {
+      if (await this.currentBranch(target) !== branch) throw new Error(`작업 폴더가 다른 브랜치를 쓰고 있습니다: ${branch}`);
+      return fs.realpathSync(target);
+    }
+    // 폴더만 지워진 worktree 기록이 남아 있으면 같은 자리에 다시 만들 수 없다.
+    await runGit(project.path, ["worktree", "prune"]);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    const exists = await this.refExists(project.path, `refs/heads/${branch}`);
+    if (!exists && !startPoint) throw new Error(`작업 브랜치가 없습니다: ${branch}`);
+    await runGit(project.path, exists ? ["worktree", "add", target, branch] : ["worktree", "add", "-b", branch, target, startPoint!]);
+    const actual = fs.realpathSync(target);
+    this.copyLocalInstructions(project.path, actual);
+    return actual;
+  }
+
+  // 끝난 지 오래된 작업 폴더를 치운다. 브랜치와 커밋하지 않은 변경이 있는 폴더는 남긴다(#170).
+  async cleanOldTaskWorktrees(days = 3): Promise<number> {
+    const rows = this.database.prepare(`
+      SELECT project_id, worktree_path AS path FROM chats WHERE worktree_path IS NOT NULL AND git_branch LIKE 'wam/%/%' AND origin = 'delegation'
+      GROUP BY project_id, worktree_path HAVING SUM(status NOT IN ('stopped', 'error')) = 0 AND MAX(updated_at) < datetime('now', ?)
+    `).all(`-${days} days`) as Array<{ project_id: number; path: string }>;
+    let removed = 0;
+    for (const row of rows) {
+      if (!isInside(this.root, row.path)) continue;
+      try { await this.removeWorktree(row.project_id, row.path); removed += 1; } catch { /* 변경이 남았거나 이미 지워진 폴더는 그대로 둔다. */ }
+    }
+    return removed;
+  }
+
   // worktree를 지우면 `git-worktrees/<projectId>/` 상위 폴더가 빈 채로 남는다. 쌓이면 지저분해서
   // 앱이 만든 경로 안에서만, 비어 있을 때만 함께 치운다.
   private pruneEmptyParent(worktreePath: string): void {
@@ -362,9 +395,10 @@ export class GitWorkspaceService {
   // 채팅 삭제 전에 앱 관리 worktree는 깨끗할 때 제거하고 외부 worktree는 연결만 해제한다.
   async removeChatWorktree(chatId: number): Promise<{ worktreeRemoved: boolean; worktreePath: string | null; branch: string | null }> {
     const row = this.database.prepare(`
-      SELECT c.*, p.path AS project_path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
-    `).get(chatId) as ChatWorkspaceRow | undefined;
-    if (!row?.worktree_path) return { worktreeRemoved: false, worktreePath: null, branch: null };
+      SELECT c.*, p.path AS project_path, p.projectless FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
+    `).get(chatId) as (ChatWorkspaceRow & { projectless: number }) | undefined;
+    // 프로젝트 없는 대화의 폴더는 앱의 것이거나 사용자의 결과물이 든 곳이라 Git 검사도 정리도 하지 않는다(#104).
+    if (!row?.worktree_path || row.projectless) return { worktreeRemoved: false, worktreePath: null, branch: null };
     // 마지막 사용 채팅인지 미리 확인해, 폴더까지 정리됐는지 화면에 알릴 수 있게 한다.
     const others = this.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE worktree_path = ? AND id != ?")
       .get(row.worktree_path, chatId) as { count: number };
@@ -431,11 +465,17 @@ export class GitWorkspaceService {
     const chats = this.database.prepare(`SELECT id, tmux_name FROM chats WHERE project_id = ? AND worktree_path IS NULL
       AND status IN ('starting', 'running', 'stopping', 'resuming')`)
       .all(projectId) as Array<{ id: number; tmux_name: string }>;
-    for (const chat of chats) {
+    const linked = worktrees.some((item) => !item.main);
+    // 연결할 worktree가 없으면 tmux를 부르지 않는다. 있으면 차례로 기다리지 않고 한꺼번에 묻는다(#232).
+    const panes = await Promise.all(!linked ? [] : chats.map(async (chat) => {
+      // 이름만 주면 tmux가 접두어가 같은 다른 세션을 대신 고를 수 있어 정확 세션 대상(=이름:)을 쓴다.
+      try { return { chat, output: (await runFile("tmux", ["display-message", "-p", "-t", exactTmuxTarget(chat.tmux_name), "#{pane_current_path}"], { timeout: 2_000 })).stdout }; } catch { return null; }
+    }));
+    for (const pane of panes) {
+      if (!pane) continue;
+      const { chat, output } = pane;
       try {
-        // 이름만 주면 tmux가 접두어가 같은 다른 세션을 대신 고를 수 있어 정확 세션 대상(=이름:)을 쓴다.
-        const tmux = await runFile("tmux", ["display-message", "-p", "-t", exactTmuxTarget(chat.tmux_name), "#{pane_current_path}"], { timeout: 2_000 });
-        const currentPath = path.resolve(tmux.stdout.trim() || project.path);
+        const currentPath = path.resolve(output.trim() || project.path);
         const match = worktrees.filter((item) => !item.main && !assigned.has(item.path) && isInside(item.path, currentPath))
           .sort((a, b) => b.path.length - a.path.length)[0];
         if (!match) continue;

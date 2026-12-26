@@ -7,6 +7,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { GROK_HOOK_FILE, installGrokHooks, prepareRuntimeFiles } from "../src/server/services/runtime-files";
 import { AgentHookEventService, HookObserver, parseHookChatId } from "../src/server/services/agent-hook-events";
 import type { RealtimeHub } from "../src/server/services/realtime";
+import { mode } from "./support/platform";
 
 // 훅 단계적 도입(#90·#91·#92): CLI 훅 구성과, 관찰 훅이 session ID를 연결하고 기존 기록 동기화를 즉시
 // 요청하는지 고정한다.
@@ -72,8 +73,10 @@ describe("CLI 훅 런타임 설정", () => {
     expect(sessionStart).toMatchObject({ type: "command", timeout: 10 });
     expect(sessionStart.command).toContain("hook-event-bridge");
     expect(sessionStart.command).toContain(JSON.stringify("http://127.0.0.1:14999/internal/claude/hook-event"));
+    // 채팅 입력을 가로막는 auto mode 설정 안내를 끈다(#205).
+    expect(settings.skillOverrides).toEqual({ "auto-mode-setup": "off" });
     // 설정 파일에 토큰이 들어가므로 소유자만 읽을 수 있어야 한다.
-    expect(fs.statSync(runtime.claudeSettingsFile).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(runtime.claudeSettingsFile).mode & 0o777).toEqual(mode(0o600));
   });
 
   it("Codex 훅은 -c 인라인 TOML로 만들고 SessionStart만 동기, 턴 이벤트는 async로 둔다", () => {
@@ -86,12 +89,13 @@ describe("CLI 훅 런타임 설정", () => {
     expect(sessionStart).not.toContain("async=true");
     // 승인은 사람 결정을 기다리는 동기 훅이며 승인 브리지를 Codex 모드(URL 인자)로 부른다(#95).
     expect(permission).toMatch(/^hooks\.PermissionRequest=\[\{hooks=\[\{type="command",command=".*claude-permission-bridge.*",timeout=600\}\]\}\]$/);
-    expect(permission).toContain(String.raw`\"http://127.0.0.1:14999/internal/codex/permission\"`);
+    const quoted = (url: string): string => process.platform === "win32" ? `'${url}'` : String.raw`\"${url}\"`;
+    expect(permission).toContain(quoted("http://127.0.0.1:14999/internal/codex/permission"));
     for (const value of [sessionStart, ...turnEvents]) {
       if (value !== sessionStart) expect(value).toContain("async=true");
       expect(value).toMatch(/^hooks\.\w+=\[\{hooks=\[\{type="command",command=".*hook-event-bridge.*",timeout=10(,async=true)?\}\]\}\]$/);
       // 명령 안의 경로 따옴표가 TOML 기본 문자열로 이스케이프돼야 한다.
-      expect(value).toContain(String.raw`\"http://127.0.0.1:14999/internal/codex/hook-event\"`);
+      expect(value).toContain(quoted("http://127.0.0.1:14999/internal/codex/hook-event"));
     }
   });
 });
@@ -334,7 +338,7 @@ describe("Grok 전역 훅(#96)", () => {
     const file = installGrokHooks(runtime.grokHooks, grokHome);
     expect(file).toBe(path.join(grokHome, "hooks", GROK_HOOK_FILE));
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual(runtime.grokHooks);
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(file).mode & 0o777).toEqual(mode(0o600));
     const firstMtime = fs.statSync(file).mtimeMs;
     installGrokHooks(runtime.grokHooks, grokHome);
     expect(fs.statSync(file).mtimeMs).toBe(firstMtime);

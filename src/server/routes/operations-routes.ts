@@ -17,6 +17,7 @@ import { ProviderCapabilityRegistry } from "../services/provider-capabilities";
 import type { CodexStructuredShadowService } from "../services/codex-structured-shadow";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
+import { resolveCliUpdate } from "../services/homebrew-update";
 
 const runFile = promisify(execFile);
 
@@ -34,6 +35,7 @@ async function version(command: string, args: string[]): Promise<string | null> 
 // 어댑터가 선언한 고정 명령만 직접 실행한다. 셸을 거치지 않아 공급자·요청값이 임의 명령으로
 // 해석되지 않으며, 설치 파일 다운로드 시간을 고려해 버전 조회보다 긴 제한을 둔다.
 async function updateCli(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+  ({ command, args, env } = resolveCliUpdate({ command, args, env }));
   const resolved = resolveExecutableCommand(command, args, findExecutable);
   await runFile(resolved.command, resolved.args, { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
@@ -242,6 +244,18 @@ export function createOperationsRouter(
       next(error);
     }
   });
+  // macOS 키체인에서 Claude 로그인 정보를 읽어도 되는지 관리자가 정한다(#207).
+  router.put("/usage/claude/keychain", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const enabled = request.body?.enabled;
+      if (typeof enabled !== "boolean") return void response.status(400).json({ error: "켜고 끄는 값이 필요합니다." });
+      usage.setClaudeKeychainEnabled(enabled);
+      writeAudit(database, request.authUser!.id, "usage.claude_keychain", "provider", "claude", { enabled });
+      response.json({ enabled });
+    } catch (error) {
+      next(error);
+    }
+  });
   // 가치가 있는 초기화권 소모는 관리자만 가능하며, 서비스가 실제 잔여량과 중복 요청을 다시 검증한다.
   router.post("/usage/:provider/reset-credit/redeem", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -265,7 +279,8 @@ export function createOperationsRouter(
   router.get("/usage/:provider/snapshot", (request, response, next) => {
     try {
       const provider = getProvider(request.params.provider);
-      response.json({ snapshot: usage.snapshot(provider) });
+      const accountId = Number(request.query.accountId);
+      response.json({ snapshot: usage.snapshot(provider, Number.isInteger(accountId) && accountId > 0 ? accountId : undefined) });
     } catch (error) {
       next(error);
     }
@@ -305,6 +320,8 @@ export function createOperationsRouter(
       process.kill(pid, force ? "SIGKILL" : "SIGTERM");
       writeAudit(database, request.authUser!.id, "process.kill", "process", String(pid), { force });
       response.status(202).json({ accepted: true });
+      // 신호를 받은 프로세스가 정리하고 꺼질 틈을 준 뒤 목록을 고친다.
+      setTimeout(() => void metrics.refreshProcesses(), 1_000).unref();
     } catch (error) {
       next(error instanceof Error && (error as NodeJS.ErrnoException).code === "ESRCH" ? new Error("이미 종료된 프로세스입니다.") : error);
     }

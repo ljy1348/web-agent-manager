@@ -2,13 +2,13 @@ import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { createWebSession, requireAdmin, requireNonTemporarySession, setWebSessionCookie, type AuthenticatedRequest } from "../core/auth";
-import { loginRequestIdentifiers, writeAudit } from "../core/audit";
+import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { LoginRateLimiter, type LoginRateLimitDecision } from "../core/login-rate-limit";
 import type { MobileDeviceTrustService } from "../services/mobile-device-trust";
 
 // 무인증 기기 로그인 제한에 사용할 클라이언트 주소를 고정 길이로 정규화한다.
 function trustClientAddress(request: AuthenticatedRequest): string {
-  return (request.ip || request.socket.remoteAddress || "unknown").slice(0, 128);
+  return loginClientIp(request);
 }
 
 // 차단된 기기 로그인 요청에 재시도 시각과 중복 억제 감사 기록을 남긴다.
@@ -45,7 +45,7 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
   router.post("/mobile/trust/session/challenge", (request, response, next) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, deviceId || "<invalid>");
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`);
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -53,17 +53,17 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
     try {
       const publicKey = typeof request.body?.publicKey === "string" ? request.body.publicKey : "";
       const challenge = trust.createLoginChallenge(deviceId, publicKey, requestOrigin(request as AuthenticatedRequest, config));
-      rateLimiter.resetAccount(clientAddress, deviceId || "<invalid>");
+      rateLimiter.resetAccount(clientAddress, `device:${deviceId || "<invalid>"}`);
       response.json({ challenge });
     } catch (error) {
-      rateLimiter.recordFailure(clientAddress, deviceId || "<invalid>");
+      rateLimiter.recordFailure(clientAddress, `device:${deviceId || "<invalid>"}`);
       next(error);
     }
   });
   router.post("/mobile/trust/session/activate", (request, response) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, deviceId || "<invalid>");
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`);
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -72,10 +72,10 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
     const identity = trust.consumeLoginChallenge(deviceId, challenge, signature);
     if (!identity) {
-      rateLimiter.recordFailure(clientAddress, deviceId || "<invalid>");
+      rateLimiter.recordFailure(clientAddress, `device:${deviceId || "<invalid>"}`);
       return response.status(403).json({ error: "앱 기기 로그인 서명 인증에 실패했습니다." });
     }
-    rateLimiter.resetAccount(clientAddress, deviceId || "<invalid>");
+    rateLimiter.resetAccount(clientAddress, `device:${deviceId || "<invalid>"}`);
     const session = createWebSession(database, config, identity.userId, identity.deviceId, { reauthenticated: false });
     if (!session) return response.status(403).json({ error: "앱 기기 로그인 계정을 찾을 수 없습니다." });
     setWebSessionCookie(response, config, session.token);

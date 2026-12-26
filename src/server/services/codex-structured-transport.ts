@@ -48,7 +48,7 @@ export interface CodexStructuredTransportOptions {
   readiness: { snapshot(): Record<string, unknown> };
   connector?: CodexStructuredConnector;
   now?: () => Date;
-  // tmux가 없는 Windows 노드처럼 TUI로 되돌릴 수 없는 설치본. 모든 Codex 채팅(기존 대화 포함)을 app-server로
+  // 터미널을 쓸 수 없는 설치본에서 직접 켜는 모드. 모든 Codex 채팅(기존 대화 포함)을 app-server로
   // 보내고, 연결 실패는 TUI fallback 대신 다시 시도할 수 있는 오류로 남긴다(#143).
   appServerOnly?: boolean;
 }
@@ -64,6 +64,21 @@ export class CodexStructuredPreDeliveryError extends Error {
 // (붙은 채로 보내면 "model is not supported" 400, Windows 실측).
 export function codexModelId(display: string | null | undefined): string | null {
   return display?.trim().split(/\s+/)[0] || null;
+}
+
+// 응답 실패 사유를 화면 문구로 바꾼다. 서버가 JSON 본문을 그대로 주면 message만 꺼내고, 이 PC의 CLI가 모르는 모델이면
+// 할 일을 알려 준다. 앱에서 쓰던 최신 모델을 오래된 CLI로 이어 갈 때 생긴다(#122).
+export function describeCodexTurnFailure(reason: string | undefined): string {
+  if (!reason) return "Codex 응답 실패: 원인을 알 수 없습니다. Codex 로그인과 네트워크를 확인하세요.";
+  let message = reason;
+  try {
+    const body = JSON.parse(reason) as { error?: { message?: unknown }; message?: unknown };
+    const inner = body.error?.message ?? body.message;
+    if (typeof inner === "string" && inner) message = inner;
+  } catch { /* JSON이 아니면 원문을 그대로 쓴다. */ }
+  const model = /['"`]([^'"`]+)['"`] model is not supported/i.exec(message)?.[1];
+  if (!model) return `Codex 응답 실패: ${message}`;
+  return `이 컴퓨터의 Codex CLI에서 ${model} 모델을 쓸 수 없습니다. Codex CLI를 최신 버전으로 업데이트하고 WAM을 다시 시작하거나, 위에서 다른 모델을 골라 '모델 적용'을 누른 뒤 다시 보내세요. (${message})`;
 }
 
 const CODEX_APP_SERVER_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "persistent"]);
@@ -145,9 +160,17 @@ export class CodexStructuredTransportService {
     const affected = new Set([...dispatching.map((row) => row.chat_id), ...accepted.map((row) => row.chat_id)]);
     for (const chatId of affected) {
       this.callbacks.onBusy(chatId, false);
-      this.callbacks.onStatus(chatId, "error", "재시작 전 Codex 구조화 turn의 완료 여부를 확인해야 합니다.");
+      this.callbacks.onStatus(chatId, "error", "서버 재시작으로 응답이 끊겼습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다.");
     }
     return affected.size;
+  }
+
+  // app-server 전용 모드를 끈 설치본에서, 그 모드로 배정된 채팅을 실제 CLI 터미널로 돌려보낸다(#246).
+  // 예전 Windows 기본값이 이 모드였다. 대화 번호는 채팅에 남아 있어 CLI가 같은 대화를 이어 연다.
+  releaseAppServerOnly(): number {
+    if (this.options.appServerOnly) return 0;
+    return this.database.prepare(`UPDATE codex_structured_transports SET state='fallback_tui', fallback_reason='terminal_available', current_turn_id=NULL, updated_at=?
+      WHERE cohort='app-server-only' AND state<>'fallback_tui'`).run(this.now().toISOString()).changes;
   }
 
   // 이미 배정된 채팅은 계속 같은 transport를 사용한다. 새 배정은 flag, cohort, quota, 두 shadow gate,
@@ -267,7 +290,7 @@ export class CodexStructuredTransportService {
           SET state='delivery_unknown', error_code=?, updated_at=? WHERE chat_id=?`)
           .run(code, failedAt, chatId);
       })();
-      this.callbacks.onStatus(chatId, "error", "Codex 구조화 전달 확인이 필요합니다. 자동 재전송하지 않았습니다.");
+      this.callbacks.onStatus(chatId, "error", "메시지가 전달됐는지 확인하지 못해 다시 보내지 않았습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요.");
       throw new PromptDeliveryUnknownError(
         "Codex에 turn 시작을 요청했지만 ACK를 확인하지 못했습니다. 자동 재전송하지 않고 확인 필요 상태로 보존했습니다.",
         contentHash(content),
@@ -295,7 +318,7 @@ export class CodexStructuredTransportService {
     this.approvals.closeChatApprovals(chatId, "Codex 구조화 세션이 종료되어 자동으로 정리되었습니다.");
     this.callbacks.onBusy(chatId, false);
     this.callbacks.onStatus(chatId, needsReconciliation ? "error" : "stopped",
-      needsReconciliation ? "Codex 구조화 전달 상태를 확인해야 새 입력을 시작할 수 있습니다." : null);
+      needsReconciliation ? "메시지 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 눌러 주세요." : null);
   }
 
   close(): void {
@@ -308,10 +331,10 @@ export class CodexStructuredTransportService {
     if (live) return live.connecting;
     const row = this.requireRow(chatId);
     if (["delivery_unknown", "error"].includes(row.state)) {
-      return Promise.reject(new Error("Codex 구조화 세션은 확인 필요 상태입니다."));
+      return Promise.reject(new Error("앞선 메시지의 처리 여부를 확인하지 못했습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다."));
     }
     const chat = this.chat(chatId);
-    const adapter = new CodexStructuredSessionAdapter(
+    const adapter: CodexStructuredSessionAdapter = new CodexStructuredSessionAdapter(
       this.options.connector,
       (event) => this.observeEvent(event),
       this.now,
@@ -320,6 +343,7 @@ export class CodexStructuredTransportService {
       this.approvals.awaitCodexUserInput
         ? (request: CodexStructuredUserInputRequest) => this.approvals.awaitCodexUserInput!(request)
         : undefined,
+      () => this.handleDisconnect(chatId, adapter),
     );
     const at = this.now().toISOString();
     this.database.prepare("UPDATE codex_structured_transports SET state='connecting', updated_at=? WHERE chat_id=?")
@@ -391,6 +415,33 @@ export class CodexStructuredTransportService {
     return connecting;
   }
 
+  // app-server가 예기치 않게 끝나면 죽은 연결을 버린다. 다음 전송 때 같은 thread를 새 연결로 이어간다(#110).
+  private handleDisconnect(chatId: number, adapter: CodexStructuredSessionAdapter): void {
+    const row = this.row(chatId);
+    // 연결 중에 끊긴 경우는 connect()의 오류 처리가 맡는다.
+    if (!row || row.state === "connecting" || this.sessions.get(chatId)?.adapter !== adapter) return;
+    const interrupted = Boolean(row.current_turn_id);
+    if (interrupted) {
+      this.observeEvent({
+        schemaVersion: 1, id: `disconnect:${row.current_turn_id}`, provider: "codex", chatId, sessionId: row.thread_id, turnId: row.current_turn_id,
+        type: "turn.failed", source: "provider_api", observedAt: this.now().toISOString(), payload: { reason: "app_server_exited" },
+      });
+    }
+    this.sessions.delete(chatId);
+    adapter.close();
+    this.database.prepare("UPDATE codex_structured_transports SET state='stopped', current_turn_id=NULL, updated_at=? WHERE chat_id=? AND state <> 'delivery_unknown'")
+      .run(this.now().toISOString(), chatId);
+    this.approvals.closeChatApprovals(chatId, "Codex app-server가 종료되어 자동으로 정리되었습니다.");
+    this.callbacks.onBusy(chatId, false);
+    this.callbacks.onStatus(chatId, "stopped", interrupted ? "Codex app-server가 종료되어 응답이 중단되었습니다. 메시지를 보내면 다시 연결합니다." : null);
+  }
+
+  // 사용자가 화면에서 직접 다시 시작했을 때만 확인 필요 상태를 푼다. 불확실한 메시지는 다시 보내지 않고 기록도 그대로 둔다(#110).
+  acknowledge(chatId: number): void {
+    this.database.prepare(`UPDATE codex_structured_transports SET state='stopped', current_turn_id=NULL, error_code=NULL, updated_at=?
+      WHERE chat_id=? AND state IN ('delivery_unknown', 'error')`).run(this.now().toISOString(), chatId);
+  }
+
   private observeEvent(event: NormalizedAgentEvent): void {
     const row = this.row(event.chatId);
     if (!row || (event.sessionId && row.thread_id && event.sessionId !== row.thread_id)) return;
@@ -416,7 +467,7 @@ export class CodexStructuredTransportService {
       this.callbacks.onHistorySignal();
       // 터미널이 없는 app-server 채팅은 실패 사유를 채팅 오류로 보여주고, 다음 턴이 성공하면 지운다(#143).
       const reason = event.type === "turn.failed" ? this.sessions.get(event.chatId)?.adapter.takeTurnError(event.chatId) : undefined;
-      const failure = event.type === "turn.failed" ? `Codex 응답 실패: ${reason || "원인을 알 수 없습니다. Codex 로그인과 네트워크를 확인하세요."}` : null;
+      const failure = event.type === "turn.failed" ? describeCodexTurnFailure(reason) : null;
       const previous = this.database.prepare("SELECT last_error AS error FROM chats WHERE id=?").get(event.chatId) as { error: string | null } | undefined;
       if (failure || previous?.error) this.callbacks.onStatus(event.chatId, "running", failure);
     }

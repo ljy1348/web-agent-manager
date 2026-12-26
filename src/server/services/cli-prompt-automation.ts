@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
+import { resolveCliUpdate } from "./homebrew-update";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import type { Provider } from "../../shared/types";
@@ -22,6 +23,7 @@ export type RunCliUpdate = (command: string, args: string[], env?: Record<string
 
 // 공급자 업데이트 명령을 제한 시간 안에 실행한다. 어댑터가 준 환경변수(예: Codex CODEX_HOME)만 덧붙인다.
 function defaultRunCliUpdate(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+  ({ command, args, env } = resolveCliUpdate({ command, args, env }));
   return new Promise((resolve, reject) => {
     const resolved = resolveExecutableCommand(command, args, findExecutable);
     execFile(resolved.command, resolved.args, { timeout: UPDATE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }, (error) => error ? reject(error) : resolve());

@@ -28,11 +28,17 @@ export function fcmMessagePayload(fid: string, title: string, body: string, data
 
 // 운영 이벤트 유형을 Android 알림 제목으로 변환한다.
 export function fcmTitle(eventType: string): string {
+  if (eventType === "wam_update_available") return "앱 업데이트";
   if (eventType === "task_completed") return "작업 완료";
   if (eventType === "approval_requested") return "권한 요청";
   if (eventType === "rate_limit_hit") return "사용량 한도 도달";
+  if (eventType === "limit_handover") return "다른 곳에서 이어가는 중";
   if (eventType === "rate_limit_reset") return "사용량 한도 초기화";
   if (eventType === "usage_session_reset") return "사용량 세션 초기화";
+  if (eventType === "codex_reset_credits_changed") return "Codex 초기화권 변경";
+  if (eventType === "claude_reset_credits_changed") return "Claude 초기화권 변경";
+  if (eventType === "codex_reset_credit_auto_redeemed" || eventType === "codex_reset_credit_auto_redeem_failed") return "Codex 초기화권 자동 사용";
+  if (eventType === "claude_reset_credit_auto_redeemed" || eventType === "claude_reset_credit_auto_redeem_failed") return "Claude 초기화권 자동 사용";
   if (eventType === "usage_keepalive_exhausted") return "세션 유지 실패";
   if (eventType === "terminal_exited") return "터미널 종료";
   if (eventType === "test") return "알림 테스트";

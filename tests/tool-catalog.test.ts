@@ -7,6 +7,7 @@ import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import { createToolRouter, parseCatalogKinds } from "../src/server/routes/tool-routes";
+import { WINDOWS } from "./support/platform";
 
 const originalPath = process.env.PATH;
 const temporaryDirectories: string[] = [];
@@ -51,6 +52,20 @@ async function startCatalogApi(projectPath: string): Promise<string> {
 
 // 채팅 명령어 자동완성이 느린 MCP 상태 점검을 기다리지 않아야 한다(#123).
 describe("도구 카탈로그 종류 한정", () => {
+  it("네 공급자 모두 내장 명령이 있고 같은 공급자 안에서 이름이 겹치지 않는다", async () => {
+    installFakeClis();
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tool-project-"));
+    temporaryDirectories.push(project);
+    const api = await startCatalogApi(project);
+    const { items } = await (await fetch(`${api}/tools/catalog?projectId=1&kinds=commands`)).json() as { items: Array<{ provider: string; name: string; scope: string }> };
+    const names = (provider: string) => items.filter((item) => item.provider === provider && item.scope === "builtin").map((item) => item.name);
+    for (const provider of ["claude", "codex", "antigravity", "grok"]) {
+      expect(new Set(names(provider)).size).toBe(names(provider).length);
+      expect(names(provider)).toEqual(expect.arrayContaining(["/goal", "/model"]));
+    }
+    expect(names("codex")).not.toContain("/personality");
+  });
+
   it("kinds 값을 알려진 종류로만 해석하고 비었거나 모르는 값이면 전체로 본다", () => {
     expect([...parseCatalogKinds("commands, skills")!]).toEqual(["commands", "skills"]);
     expect(parseCatalogKinds("bogus")).toBeNull();
@@ -71,7 +86,8 @@ describe("도구 카탈로그 종류 한정", () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
-  it("종류를 지정하지 않은 도구 탭 요청은 기존처럼 CLI MCP까지 조회한다", async () => {
+  // 셸 스크립트로 만든 가짜 CLI는 Windows에서 실행되지 않는다.
+  it.skipIf(WINDOWS)("종류를 지정하지 않은 도구 탭 요청은 기존처럼 CLI MCP까지 조회한다", async () => {
     const marker = installFakeClis();
     const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tool-project-all-"));
     temporaryDirectories.push(projectPath);

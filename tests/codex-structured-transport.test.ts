@@ -8,6 +8,7 @@ import { AgentAccountService } from "../src/server/services/agent-accounts";
 import {
   CodexStructuredPreDeliveryError,
   codexModelId,
+  describeCodexTurnFailure,
   CodexStructuredTransportService,
   type CodexStructuredTransportCallbacks,
 } from "../src/server/services/codex-structured-transport";
@@ -93,6 +94,22 @@ describe("Codex app-server 전용 모드 (#143, Windows 노드)", () => {
     expect(input.database.prepare("SELECT status, provider_session_id AS sessionId FROM chats WHERE id=?").get(external)).toEqual({ status: "running", sessionId: "thread-from-codex-app" });
   });
 
+  it("전용 모드를 끄면 그 모드로 배정된 채팅만 같은 대화 번호로 CLI 터미널에 돌려보낸다 (#246)", async () => {
+    const input = fixture(); const fake = appServerHarness();
+    const chat = input.chat("was-only", "stopped");
+    input.database.prepare("UPDATE chats SET provider_session_id='thread-old' WHERE id=?").run(chat);
+    const only = service(input, fake.connector, { appServerOnly: true });
+    expect(only.transport.claimOrOwn(chat)).toBe(true); await only.transport.start(chat);
+    expect(only.transport.releaseAppServerOnly()).toBe(0);
+    const candidate = input.chat("candidate", "starting");
+    const normal = service(input, fake.connector);
+    expect(normal.transport.claimOrOwn(candidate)).toBe(true);
+    expect(normal.transport.releaseAppServerOnly()).toBe(1);
+    expect(normal.transport.ownsForSend(chat)).toBe(false);
+    expect(normal.transport.owns(candidate)).toBe(true);
+    expect(input.database.prepare("SELECT provider_session_id AS id FROM chats WHERE id=?").get(chat)).toEqual({ id: "thread-old" });
+  });
+
   it("예전 TUI fallback 표시를 되돌리고, Codex가 아닌 채팅은 배정하지 않는다", () => {
     const input = fixture(); const fake = appServerHarness();
     const chat = input.chat("fell-back", "stopped");
@@ -154,6 +171,14 @@ describe("앱 서버 전용 전송 경로 (Windows 실측: Codex 앱 채팅 전�
 });
 
 describe("app-server 턴 실패 안내 (#143)", () => {
+  it("CLI가 모르는 모델이면 JSON 원문 대신 할 일을 알려 준다 (#122)", () => {
+    const raw = JSON.stringify({ type: "error", status: 400, error: { type: "invalid_request_error", message: "The 'gpt-6.2-sol' model is not supported when using Codex with a ChatGPT account." } });
+    expect(describeCodexTurnFailure(raw)).toMatch(/gpt-6\.2-sol 모델을 쓸 수 없습니다.*업데이트.*모델 적용/);
+    expect(describeCodexTurnFailure(raw)).not.toContain("{");
+    expect(describeCodexTurnFailure(JSON.stringify({ error: { message: "quota" } }))).toBe("Codex 응답 실패: quota");
+    expect(describeCodexTurnFailure(undefined)).toContain("원인을 알 수 없습니다");
+  });
+
   it("실패한 턴의 사유를 채팅 오류로 남기고 다음 턴이 성공하면 지운다", async () => {
     const input = fixture(); const fake = appServerHarness(); const chatId = input.chat("fails", "stopped");
     const only = service(input, fake.connector, { appServerOnly: true });

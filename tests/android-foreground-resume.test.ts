@@ -43,6 +43,14 @@ function loadCreateForegroundResume(globals: { window: object; document: { visib
   return sandbox.createForegroundResume;
 }
 
+describe("Android 화면 멈춤 방지 (#203)", () => {
+  it("창이 포커스를 얻으면 멈춘 WebView를 다시 켠다", () => {
+    const java = source("android/app/src/main/java/com/webagentmanager/android/MainActivity.java");
+    const body = java.match(/public void onWindowFocusChanged\(boolean hasFocus\) \{([\s\S]*?)\n    \}/)?.[1] ?? "";
+    expect(body).toMatch(/if \(!hasFocus \|\| webView == null\) return;\s+webView\.resumeTimers\(\);\s+webView\.onResume\(\);/);
+  });
+});
+
 describe("Android 복귀 스크립트", () => {
   it("훅이 없으면 예외 없이 넘어간다", () => {
     expect(() => vm.runInNewContext(androidResumeScript(), { window: {} })).not.toThrow();

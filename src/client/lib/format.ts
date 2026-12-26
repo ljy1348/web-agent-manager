@@ -151,6 +151,17 @@ export function usageResetCredits(record: Json): Json | null {
   }
 }
 
+// 맥에서 Claude 로그인 정보를 읽지 못해 초기화권을 모르는 상태인지 본다. 직접 조회가 되는 계정은 제외한다(#207).
+export function needsClaudeKeychain(record: Json): boolean {
+  if (record.claude_keychain !== "off" && record.claude_keychain !== "blocked") return false;
+  try {
+    const details = JSON.parse(record.details_json || "{}");
+    return details.source !== "oauth" && !details.rateLimitResetCredits;
+  } catch {
+    return true;
+  }
+}
+
 // 바이트 값을 사람이 읽을 수 있는 단위로 표시한다.
 export function bytes(value: number): string {
   if (!Number.isFinite(value)) return "-";
@@ -177,10 +188,21 @@ export function usageErrorLabel(code: string | null | undefined): string {
     usage_seeded_persisted_throttled: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
     usage_seeded_headers_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
     usage_seeded_persisted_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
-    usage_endpoint_throttled: "사용량 상세 조회 응답을 기다리는 중입니다",
+    usage_endpoint_throttled: "조회가 잦아 공급자가 잠시 제한했습니다. 마지막 확인값을 유지하고 자동으로 다시 조회합니다",
     usage_refreshing: "사용량 상세 정보를 갱신하는 중입니다",
   };
   return labels[code] ?? code;
+}
+
+// 지난 시간을 "방금", "3분째", "2시간째"처럼 짧게 적는다. DB의 시간대 없는 값은 UTC다.
+export function elapsedLabel(value: unknown, now: Date = new Date()): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const date = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value.replace(" ", "T")}Z` : value);
+  const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
+  if (Number.isNaN(minutes)) return null;
+  if (minutes < 1) return "방금부터";
+  if (minutes < 60) return `${minutes}분째`;
+  return minutes < 1_440 ? `${Math.floor(minutes / 60)}시간째` : `${Math.floor(minutes / 1_440)}일째`;
 }
 
 // 최근 직접 확인값을 안전하게 보존한 Claude fallback은 사용자 quota 초과나 계정 장애가 아니다.
@@ -194,4 +216,10 @@ export function isUsageFallbackNotice(code: string | null | undefined): boolean 
     "usage_endpoint_throttled",
     "usage_refreshing",
   ].includes(code);
+}
+
+// 같은 공급자의 사용량이 여럿일 때만 구분할 계정 이름을 돌려준다(#119).
+export function usageAccountLabel(usage: Json[], item: Json): string | null {
+  const shared = usage.filter((other) => other.provider === item.provider).length > 1;
+  return shared ? item.account_label || `계정 ${item.account_id}` : null;
 }

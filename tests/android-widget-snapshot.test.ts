@@ -72,26 +72,27 @@ describe("Android 위젯 스냅샷 파싱", () => {
     expect(source).toContain("usages.length");
   });
 
-  it("위젯 Java와 XML은 활성 공급자 동적 슬롯과 남은 초기화 시간 전용 줄을 바인딩한다", () => {
+  it("위젯은 계정마다 한 줄로 이름·사용률·남은 시간을 보여준다", () => {
     const snapshotSrc = readFileSync("android/app/src/main/java/com/webagentmanager/android/WidgetSnapshot.java", "utf8");
     const providerSrc = readFileSync("android/app/src/main/java/com/webagentmanager/android/UsageWidgetProvider.java", "utf8");
     const stackSrc = readFileSync("android/app/src/main/java/com/webagentmanager/android/WidgetStackService.java", "utf8");
     expect(snapshotSrc).toContain("resetIn");
     expect(snapshotSrc).toContain("formatResetSubtitle");
     expect(snapshotSrc).toContain("providerName");
-    expect(snapshotSrc).toContain("Usage[] providerUsages");
-    expect(providerSrc).toContain("bindProviderSlots");
-    expect(providerSrc).toContain("snapshot.providerUsages");
-    expect(providerSrc).toContain("R.id.provider_card_0");
-    expect(providerSrc).toContain("R.id.provider_reset_0");
-    expect(providerSrc).toContain("View.GONE");
+    expect(snapshotSrc).toContain('row.isNull("accountName") ? displayLabel(provider)');
+    expect(snapshotSrc).toContain("formatShortReset");
+    expect(providerSrc).toContain("snapshot.usages");
     expect(stackSrc).toContain("R.id.stack_reset");
-    for (const layout of ["widget_wide.xml", "widget_tall.xml", "widget_full.xml"]) {
+    const list = readFileSync("android/app/src/main/res/layout/widget_list.xml", "utf8");
+    for (const id of ["usage_rows", "widget_footer", "widget_status", "widget_refresh"]) expect(list).toContain(`@+id/${id}`);
+    for (const layout of ["widget_row.xml", "widget_row_narrow.xml"]) {
       const xml = readFileSync(`android/app/src/main/res/layout/${layout}`, "utf8");
-      expect(xml).toContain("@+id/provider_card_0");
-      expect(xml).toContain("@+id/provider_name_0");
-      expect(xml).toContain("@+id/provider_reset_0");
-      expect(xml).toContain("@+id/provider_card_3");
+      for (const id of ["row_name", "row_value", "row_reset"]) {
+        expect(xml).toContain(`@+id/${id}`);
+        expect(providerSrc).toContain(`R.id.${id}`);
+      }
+      // 사용률과 남은 시간이 두 줄로 꺾이지 않아야 한다(#126).
+      expect(xml.match(/<TextView/g)).toHaveLength(xml.match(/android:maxLines="1"/g)!.length);
       expect(xml).not.toContain("<ProgressBar");
     }
     const stackXml = readFileSync("android/app/src/main/res/layout/widget_stack_item.xml", "utf8");

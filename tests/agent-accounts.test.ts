@@ -11,6 +11,7 @@ import { ApprovalService } from "../src/server/services/approval";
 import { ClaudeAdapter } from "../src/server/providers/claude";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import type { Notifier } from "../src/server/services/notifier";
+import { allRoots } from "./support/platform";
 
 // 계정 슬롯은 인증 파일을 백업·교체하는 대신 CLI가 공식 지원하는 설정 디렉터리 환경변수
 // (Claude는 CLAUDE_CONFIG_DIR)로 나눈다. 그래서 계정마다 기록 루트도 갈라지고, 한 루트만 스캔하면
@@ -25,7 +26,7 @@ afterEach(() => {
 function makeConfig(): AppConfig {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-accounts-"));
   cleanup.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
-  return { dataDir, allowedRoots: ["/"], publicUrl: "http://127.0.0.1:4317" } as AppConfig;
+  return { dataDir, allowedRoots: allRoots(os.tmpdir()), publicUrl: "http://127.0.0.1:4317" } as AppConfig;
 }
 
 function prepare(): { config: AppConfig; database: AppDatabase; accounts: AgentAccountService } {
@@ -36,6 +37,22 @@ function prepare(): { config: AppConfig; database: AppDatabase; accounts: AgentA
 }
 
 describe("계정 슬롯", () => {
+  it("예전 기본 이름은 '기본'으로 줄이고, 사용자가 지은 이름과 추가 계정은 그대로 둔다(#134)", () => {
+    const config = makeConfig();
+    const first = openDatabase(config);
+    expect(first.prepare("SELECT DISTINCT label FROM agent_accounts").all()).toEqual([{ label: "기본" }]);
+    first.prepare("UPDATE agent_accounts SET label = '기본 Claude 계정' WHERE provider = 'claude'").run();
+    first.prepare("UPDATE agent_accounts SET label = '개인용' WHERE provider = 'codex'").run();
+    first.prepare("INSERT INTO agent_accounts(provider, label, slug, is_default) VALUES ('claude', '기본 Claude 계정', 'other', 0)").run();
+    first.prepare("INSERT INTO token_usage_events(provider, session_id, message_id, occurred_at, account_label) VALUES ('claude', 's', 'm', '2026-12-01', '기본 Claude 계정')").run();
+    first.close();
+    const reopened = openDatabase(config);
+    cleanup.push(() => reopened.close());
+    const label = (provider: string, isDefault: number): unknown => (reopened.prepare("SELECT label FROM agent_accounts WHERE provider = ? AND is_default = ?").get(provider, isDefault) as { label: string }).label;
+    expect([label("claude", 1), label("codex", 1), label("claude", 0)]).toEqual(["기본", "개인용", "기본 Claude 계정"]);
+    expect(reopened.prepare("SELECT account_label FROM token_usage_events").get()).toEqual({ account_label: "기본" });
+  });
+
   it("기본 계정은 환경변수를 주입하지 않아 기존 CLI 인증을 그대로 쓴다", () => {
     const { accounts } = prepare();
     const base = accounts.defaultAccount("claude");
@@ -49,7 +66,7 @@ describe("계정 슬롯", () => {
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-accounts-"));
     cleanup.push(() => fs.rmSync(dataDir, { recursive: true, force: true }));
     const homeDir = path.join(dataDir, "home");
-    const config = { dataDir, homeDir, allowedRoots: ["/"], publicUrl: "http://127.0.0.1:4317" } as AppConfig;
+    const config = { dataDir, homeDir, allowedRoots: allRoots(os.tmpdir()), publicUrl: "http://127.0.0.1:4317" } as AppConfig;
     const database = openDatabase(config);
     cleanup.push(() => database.close());
     const accounts = new AgentAccountService(config, database);

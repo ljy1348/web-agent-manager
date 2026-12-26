@@ -140,7 +140,7 @@ describe("유휴 채팅 자동 종료", () => {
 
   it("터미널이 살아 있는 error 위임 채팅은 위임 유예 뒤 정리한다", async () => {
     const database = createDatabase();
-    const failed = seedDelegationChat(database, { minutesIdle: 10, completed: false, status: "error" });
+    const failed = seedDelegationChat(database, { minutesIdle: 40, completed: false, status: "error" });
     database.prepare("UPDATE delegations SET status = 'failed' WHERE target_chat_id = ?").run(failed);
     const stopped: number[] = [];
     const reaper = new IdleChatReaper(database, async (chatId) => { stopped.push(chatId); }, () => NOW, () => true);
@@ -274,8 +274,9 @@ describe("유휴 채팅 자동 종료", () => {
 
   it("맡긴 위임이 끝난 서브에이전트 채팅은 기준 시간을 기다리지 않고 정리한다", async () => {
     const database = createDatabase();
-    // AgentBridge가 완료 시점에 한 번 정리하지만 그때 busy면 영영 남는다. 주기 스윕이 회복시켜야 한다.
-    const done = seedDelegationChat(database, { minutesIdle: 30, completed: true });
+    // 완료 시점에는 닫지 않으므로 주기 스윕이 유예 뒤에 닫아야 한다. 유예 안의 채팅은 후속 작업을 받을 수 있게 둔다(#100).
+    seedDelegationChat(database, { minutesIdle: 20, completed: true });
+    const done = seedDelegationChat(database, { minutesIdle: 40, completed: true });
     const { reaper, stopped } = createReaper(database);
 
     expect(await reaper.sweep()).toBe(1);
@@ -285,7 +286,7 @@ describe("유휴 채팅 자동 종료", () => {
 
   it("미확정 위임만 있고 대상이 놀고 있으면 유예 후 정리한다", async () => {
     const database = createDatabase();
-    const idleOpen = seedDelegationChat(database, { minutesIdle: 30, completed: false });
+    const idleOpen = seedDelegationChat(database, { minutesIdle: 40, completed: false });
     seedDelegationChat(database, { minutesIdle: 1, completed: true });
     const { reaper, stopped } = createReaper(database);
 
@@ -296,8 +297,8 @@ describe("유휴 채팅 자동 종료", () => {
 
   it("대상이 실제로 일하는 중이면 미확정 위임이 정리를 막는다", async () => {
     const database = createDatabase();
-    seedDelegationChat(database, { minutesIdle: 30, completed: false, busy: 1 });
-    seedDelegationChat(database, { minutesIdle: 30, completed: false, status: "starting" });
+    seedDelegationChat(database, { minutesIdle: 40, completed: false, busy: 1 });
+    seedDelegationChat(database, { minutesIdle: 40, completed: false, status: "starting" });
     const { reaper, stopped } = createReaper(database);
 
     expect(await reaper.sweep()).toBe(0);
@@ -305,9 +306,61 @@ describe("유휴 채팅 자동 종료", () => {
     database.close();
   });
 
+  it("진행 중인 토론의 참가자는 다른 참가자를 기다리는 동안 정리하지 않는다", async () => {
+    const database = createDatabase();
+    const participant = seedDelegationChat(database, { minutesIdle: 40, completed: true });
+    database.prepare("INSERT INTO discussions(id, topic, max_rounds, created_at) VALUES ('d1', '주제', 3, '2026-08-06T11:00:00.000Z')").run();
+    database.prepare("INSERT INTO discussion_participants(discussion_id, seat, provider, chat_id) VALUES ('d1', 0, 'claude', ?)").run(participant);
+    const { reaper, stopped } = createReaper(database);
+
+    expect(await reaper.sweep()).toBe(0);
+    database.prepare("UPDATE discussions SET status = 'completed'").run();
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([participant]);
+    database.close();
+  });
+
+  it("나눠 맡긴 작업의 결과를 기다리는 부모 채팅은 닫지 않고, 알린 뒤에는 닫는다 #170", async () => {
+    const database = createDatabase();
+    const parent = seedChat(database, { hoursIdle: 40 });
+    const { reaper, stopped } = createReaper(database);
+    database.prepare("INSERT INTO orchestrations(id, source_chat_id, project_id, title, status, created_at) SELECT 'o1', id, project_id, '묶음', 'running', '2026-08-04T00:00:00.000Z' FROM chats WHERE id = ?").run(parent);
+    database.prepare("INSERT INTO orchestration_tasks(orchestration_id, key, position, title, prompt, depends_json, options_json, status) VALUES ('o1', 'a', 0, '작업', '작업', '[]', '{}', 'running')").run();
+    const set = (sql: string): unknown => database.prepare(sql).run();
+
+    // 도중에 꺼도 하던 작업이 있으면 기다린다.
+    expect(await reaper.sweep()).toBe(0);
+    // 켜져 있고 다음 작업을 기다리는 중이다.
+    set("UPDATE chats SET orchestration_enabled = 1");
+    set("UPDATE orchestration_tasks SET status = 'waiting'");
+    expect(await reaper.sweep()).toBe(0);
+    // 끝났지만 아직 결과를 전하지 못했다.
+    set("UPDATE orchestrations SET status = 'completed'");
+    expect(await reaper.sweep()).toBe(0);
+    set("UPDATE orchestrations SET reported_at = '2026-08-06T11:00:00.000Z'");
+    expect(await reaper.sweep()).toBe(1);
+    expect(stopped).toEqual([parent]);
+    database.close();
+  });
+
+  it("막혔다고 알렸거나 꺼진 채 시작할 작업만 남은 묶음은 채팅을 붙잡지 않는다 #170", async () => {
+    for (const change of ["UPDATE orchestrations SET stall_notified_at = '2026-08-06T11:00:00.000Z'", "UPDATE chats SET orchestration_enabled = 0"]) {
+      const database = createDatabase();
+      const parent = seedChat(database, { hoursIdle: 40 });
+      const { reaper } = createReaper(database);
+      database.prepare("UPDATE chats SET orchestration_enabled = 1").run();
+      database.prepare("INSERT INTO orchestrations(id, source_chat_id, project_id, title, status, created_at) SELECT 'o1', id, project_id, '묶음', 'running', '2026-08-04T00:00:00.000Z' FROM chats WHERE id = ?").run(parent);
+      database.prepare("INSERT INTO orchestration_tasks(orchestration_id, key, position, title, prompt, depends_json, options_json, status) VALUES ('o1', 'a', 0, '작업', '작업', '[]', '{}', 'waiting')").run();
+      expect(await reaper.sweep()).toBe(0);
+      database.prepare(change).run();
+      expect(await reaper.sweep()).toBe(1);
+      database.close();
+    }
+  });
+
   it("사람이 쓰기 시작해 승격된 채팅은 서브에이전트 규칙으로 정리하지 않는다", async () => {
     const database = createDatabase();
-    const promoted = seedDelegationChat(database, { minutesIdle: 30, completed: true });
+    const promoted = seedDelegationChat(database, { minutesIdle: 40, completed: true });
     database.prepare("UPDATE chats SET origin = 'user' WHERE id = ?").run(promoted);
     const { reaper, stopped } = createReaper(database);
 

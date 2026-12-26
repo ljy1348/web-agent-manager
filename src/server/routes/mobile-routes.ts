@@ -132,6 +132,8 @@ export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: Usag
       return {
         provider: row.provider,
         accountLabel: accountLabels.get(row.account_id) ?? null,
+        // 추가 계정만 사용자가 붙인 이름을 준다. 기본 계정은 앱이 공급자 이름으로 표시한다(#126).
+        accountName: defaultAccountIds.has(row.account_id) ? null : accountLabels.get(row.account_id) ?? null,
         windowLabel: selected.windowLabel,
         usedPercent: selected.usedPercent,
         remainingPercent: selected.remainingPercent,

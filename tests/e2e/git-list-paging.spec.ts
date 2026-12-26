@@ -311,3 +311,48 @@ test("커밋과 PR 목록을 더 보기로 이어서 불러온다", async ({ pag
   await expect(commitButtons).toHaveCount(45);
   expect(pullLimits.length).toBe(githubCallsBefore);
 });
+
+// #232: 다른 화면에 갔다 오면 이미 받은 목록도 비우고 GitHub 응답을 다시 기다렸다.
+test("깃허브 탭과 저장소 목록은 다시 열면 직전 내용을 바로 보여준다", async ({ page }) => {
+  let slow = false;
+  const release: Array<() => void> = [];
+  const hold = async (): Promise<void> => { if (slow) await new Promise<void>((resolve) => release.push(resolve)); };
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/projects/1/github") { await hold(); await route.fulfill({ json: githubPage(50, slow ? 4 : 3) }); return; }
+    if (pathname === "/api/github/repositories") {
+      await hold();
+      await route.fulfill({ json: { defaultCloneRoot: "/home/testuser", owners: [], repositories: [{ nameWithOwner: "tester/sample", name: "sample", isPrivate: true, projectId: null, localPath: "/home/testuser/sample" }] } });
+      return;
+    }
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
+      "/api/providers": { providers: [] },
+      "/api/projects": { projects: [{ id: 1, name: "샘플 프로젝트", path: "/home/testuser/myagent" }] },
+      "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": { codex: "disabled", claude: "disabled" },
+      "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] }, "/api/chats": { chats: [] },
+      "/api/projects/1/git": commitPage(30, 3), "/api/projects/1/git/changes": { changes: [] }, "/api/projects/1/git/diff": { diff: "" },
+      "/api/projects/1/git/workspaces": { workspaces: [] }, "/api/projects/1/git/workspace": { branches: [] },
+    };
+    await route.fulfill({ json: responses[pathname] ?? {} });
+  });
+  const tab = (name: string) => page.locator(".git-tabs").getByRole("button", { name, exact: true }).click();
+  await page.goto("/");
+  await page.getByRole("button", { name: "GitHub", exact: true }).click();
+  await tab("깃허브");
+  await expect(page.locator(".github-repo")).toContainText("PR 3");
+  await tab("저장소");
+  await expect(page.locator(".repository-row")).toHaveCount(1);
+
+  slow = true;
+  await page.getByRole("button", { name: "대시보드", exact: true }).first().click();
+  await expect(page.locator(".git-page")).toHaveCount(0);
+  await page.getByRole("button", { name: "GitHub", exact: true }).click();
+  await tab("깃허브");
+  await expect(page.locator(".github-repo")).toContainText("PR 3");
+  await tab("저장소");
+  await expect(page.locator(".repository-row")).toHaveCount(1);
+  await tab("깃허브");
+  for (const done of release) done();
+  await expect(page.locator(".github-repo")).toContainText("PR 4");
+});

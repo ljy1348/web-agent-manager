@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { LoaderCircle } from "lucide-react";
-import { api } from "../../api";
+import { api, getActiveFederationNode } from "../../api";
 import { LoadingState } from "../../components/LoadingState";
 import { GithubRepositoryList } from "../../components/GithubRepositoryList";
 import { GitBranchControl } from "../../components/GitBranchControl";
@@ -11,6 +11,7 @@ import { parseDiffFiles, statusLabel } from "../../lib/diff-parse";
 import { createClientUuid } from "../../lib/client-uuid";
 import { enabledProviders } from "../../lib/providers";
 import type { Json } from "../../types";
+import { lastView, rememberView } from "../../lib/last-view";
 
 type GitTab = "repositories" | "diff" | "github";
 type GitHubPanel = "issues" | "pulls" | "actions";
@@ -346,9 +347,8 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
   }
 
   // PR diff는 무거울 수 있어 여기서 같이 안 불러오고, PullRequestDetail 안에서 원할 때만 불러온다.
-  async function openPullRequest(number: number, force = false): Promise<void> {
-    const path = withQuery(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId), "refresh", force ? 1 : null);
-    const detail = await api(path);
+  async function openPullRequest(number: number): Promise<void> {
+    const detail = await api(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId));
     setSelectedPullRequest({ ...detail.pullRequest, _monitoredAt: detail.cachedAt || new Date().toISOString() });
     setPanel("pulls");
   }
@@ -361,7 +361,12 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
     const poll = async () => {
       if (disposed || running || document.visibilityState !== "visible") return;
       running = true;
-      try { await openPullRequest(Number(selectedPullRequest.number), true); } catch { /* 마지막 정상 상태를 유지한다. */ }
+      // 응답을 기다리는 사이 다른 PR·이슈로 옮겼으면 늦은 응답으로 화면을 되돌리지 않는다(#110).
+      const number = Number(selectedPullRequest.number);
+      try {
+        const detail = await api(withQuery(chatPath(`/projects/${projectId}/github/pr/${number}`, chatId), "refresh", 1));
+        if (!disposed) setSelectedPullRequest((current) => Number(current?.number) === number ? { ...detail.pullRequest, _monitoredAt: detail.cachedAt || new Date().toISOString() } : current);
+      } catch { /* 마지막 정상 상태를 유지한다. */ }
       finally { running = false; }
     };
     const timer = window.setInterval(() => void poll(), 15_000);
@@ -421,8 +426,10 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // 추가할 때만 필요해 매번 거쳐 가는 화면이 아니었다).
   const [tab, setTab] = useState<GitTab>(project ? "diff" : "repositories");
   const [diffMode, setDiffMode] = useState<DiffMode>(() => (localStorage.getItem("web_agent_manager_diff_mode") ?? localStorage.getItem("myagent_diff_mode")) === "split" ? "split" : "unified");
-  const [git, setGit] = useState<Json>({});
-  const [changes, setChanges] = useState<Json[]>([]);
+  // 떠났다 돌아오면 직전 내용을 먼저 보여주고 뒤에서 새로 읽는다(#232).
+  const entryKey = `${project?.id ?? ""}|${chat?.id ?? ""}|`;
+  const [git, setGit] = useState<Json>(() => lastView<Json>(`git|${entryKey}`)?.git ?? {});
+  const [changes, setChanges] = useState<Json[]>(() => lastView<Json>(`git|${entryKey}`)?.changes ?? []);
   const [selectedFiles, setSelectedFiles] = useState<string[]>([]);
   const [diff, setDiff] = useState("");
   const [diffError, setDiffError] = useState("");
@@ -488,6 +495,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   async function loadGithub(force = false): Promise<void> {
     if (!project) return;
     const request = ++githubRequest.current;
+    const node = getActiveFederationNode();
     setGithubLoading(true);
     try {
       let path = withQuery(`/projects/${project.id}/github`, "refresh", force ? 1 : null);
@@ -496,6 +504,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
       if (githubRequest.current === request) {
         setGithub(data);
         setGithubLoaded(true);
+        rememberView(`github|${project.id}|${chat?.id ?? ""}|${workspacePath}`, data, node);
       }
     } catch {
       if (githubRequest.current === request) {
@@ -512,6 +521,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   async function loadGit(force = false): Promise<void> {
     if (!project) return;
     const refresh = force ? 1 : null;
+    const node = getActiveFederationNode();
     let gitPath = withQuery(`/projects/${project.id}/git`, "refresh", refresh);
     gitPath = withQuery(withQuery(gitPath, "commits", commitLimit), "ref", commitRef);
     const [gitData, changeData] = await Promise.all([
@@ -521,6 +531,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     const nextChanges = changeData.changes || [];
     setGit(gitData);
     setChanges(nextChanges);
+    if (!commitRef) rememberView(`git|${project.id}|${chat?.id ?? ""}|${workspacePath}`, { git: gitData, changes: nextChanges }, node);
     setSelectedFiles((current) => current.filter((file) => nextChanges.some((change: Json) => change.path === file)));
   }
 
@@ -569,8 +580,9 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   // "더 보기"를 눌러도 보고 있던 목록이 사라졌다 다시 나타나지 않는다.
   useEffect(() => {
     githubRequest.current += 1;
-    setGithub(null);
-    setGithubLoaded(false);
+    const last = project ? lastView<Json>(`github|${project.id}|${chat?.id ?? ""}|${workspacePath}`) : null;
+    setGithub(last);
+    setGithubLoaded(Boolean(last));
     setGithubLoading(false);
     setGithubRuns(null);
   }, [project?.id, chat?.id, workspacePath]);
@@ -882,7 +894,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     onComment: startLineComment,
   } : undefined;
 
-  return <section className="panel git-page"><div className="section-head"><div><span className="eyebrow">버전 관리</span><h2>GitHub</h2></div>{tab !== "repositories" && <div className="git-refresh-controls">{git.cachedAt && <span className="git-cached-at">{shortDate(git.cachedAt)} 기준 · 1분마다 자동 갱신</span>}<button onClick={() => void refreshCurrent()} disabled={!project || refreshing}>{refreshing ? "갱신 중..." : "새로고침"}</button></div>}</div>
+  return <section className="panel git-page"><div className="section-head"><div><h2>GitHub</h2></div>{tab !== "repositories" && <div className="git-refresh-controls">{git.cachedAt && <span className="git-cached-at">{shortDate(git.cachedAt)} 기준 · 1분마다 자동 갱신</span>}<button onClick={() => void refreshCurrent()} disabled={!project || refreshing}>{refreshing ? "갱신 중..." : "새로고침"}</button></div>}</div>
     <div className="git-tabs"><button className={tab === "diff" ? "active" : ""} disabled={!project} onClick={() => setTab("diff")}>로컬</button><button className={tab === "github" ? "active" : ""} disabled={!project} onClick={() => { setTab("github"); void loadGithub(); }}>깃허브</button><button className={tab === "repositories" ? "active" : ""} onClick={() => setTab("repositories")}>저장소</button></div>
     {tab === "repositories" && <div className="github-repositories-tab"><GithubRepositoryList onProject={onOpenProject} /></div>}
     {/* GitHub 탭은 변경 내역을 확인하는 화면이라 실제 브랜치를 바꾸지 않는다. 전환 UI는 채팅 화면에만

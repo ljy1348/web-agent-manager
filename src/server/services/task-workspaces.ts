@@ -1,0 +1,240 @@
+import { execFile } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { promisify } from "node:util";
+import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
+import type { AppDatabase } from "../core/database";
+import { ATTACHMENTS_DIRNAME } from "./chat-prompt";
+import type { GitWorkspaceService } from "./git-workspaces";
+import { resolveMatchingProject } from "./remote-delegation";
+
+const run = promisify(execFile);
+const GIT_TIMEOUT_MS = 120_000;
+// 컴퓨터끼리 주고받는 코드 묶음의 최대 크기. 본문으로 보낼 때 약 1.3배가 된다.
+export const MAX_BUNDLE_BYTES = 40 * 1024 * 1024;
+// 상대가 이미 가진 커밋을 찾을 때 보여 줄 최근 커밋 수.
+const KNOWN_COMMIT_LIMIT = 300;
+const COMMIT = /^[0-9a-f]{40,64}$/;
+
+// 나눠 맡긴 작업이 쓰는 브랜치 이름. 다른 컴퓨터가 보낸 이름도 이 형식만 받는다.
+const TASK_BRANCH = /^wam\/[0-9a-f]{8}\/[a-z0-9][a-z0-9-]{0,49}$/;
+export function assertTaskBranch(value: unknown): string {
+  if (typeof value !== "string" || !TASK_BRANCH.test(value)) throw new Error("작업 브랜치 이름이 올바르지 않습니다.");
+  return value;
+}
+export function assertCommit(value: unknown): string {
+  if (typeof value !== "string" || !COMMIT.test(value)) throw new Error("커밋 번호가 올바르지 않습니다.");
+  return value;
+}
+
+async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+  try {
+    return (await run("git", ["-c", "core.quotePath=false", ...args], { cwd, env: env ? { ...process.env, ...env } : process.env, timeout: GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.trim();
+  } catch (error) {
+    const detail = error as { stderr?: string; message?: string };
+    throw new Error(detail.stderr?.trim().slice(0, 1_000) || detail.message || "Git 명령을 실행하지 못했습니다.");
+  }
+}
+
+// 작업 폴더의 현재 커밋. Git 저장소가 아니거나 커밋이 없으면 null이다.
+export async function headCommit(cwd: string): Promise<string | null> {
+  return git(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
+}
+
+// 커밋하지 않은 파일 목록. WAM이 넣은 첨부와 로컬 지침은 작업 결과가 아니라 뺀다.
+export async function uncommittedFiles(cwd: string): Promise<string[]> {
+  const output = await git(cwd, ["status", "--porcelain", "-z", "--no-renames"]);
+  return output.split("\0").filter(Boolean).map((line) => ({ untracked: line.startsWith("??"), file: line.replace(/^.{2} ?/, "") }))
+    .filter(({ untracked, file }) => !(untracked && (file.startsWith(`${ATTACHMENTS_DIRNAME}/`) || (PROJECT_INSTRUCTION_FILES as readonly string[]).includes(file)))).map(({ file }) => file);
+}
+
+// 브랜치를 현재 작업 폴더에 합친다. 충돌하면 되돌리고 충돌한 파일을 알려 준다.
+export async function mergeBranch(cwd: string, branch: string, message: string): Promise<{ conflicts: string[] }> {
+  const identity = await git(cwd, ["config", "user.email"]).catch(() => "") ? [] : ["-c", "user.name=web-agent-manager", "-c", "user.email=web-agent-manager@localhost"];
+  try {
+    await git(cwd, [...identity, "merge", "--no-ff", "--no-verify", "--no-gpg-sign", "-m", message, branch]);
+    return { conflicts: [] };
+  } catch (error) {
+    const conflicts = (await git(cwd, ["diff", "--name-only", "--diff-filter=U", "-z"]).catch(() => "")).split("\0").filter(Boolean);
+    await git(cwd, ["merge", "--abort"]).catch(() => undefined);
+    if (!conflicts.length) throw error;
+    return { conflicts };
+  }
+}
+
+// 상대에게 보여 줄 최근 커밋. 상대가 가진 커밋 뒤의 변경만 보내려고 쓴다.
+export async function recentCommits(cwd: string): Promise<string[]> {
+  return (await git(cwd, ["rev-list", `--max-count=${KNOWN_COMMIT_LIMIT}`, "HEAD"])).split("\n").filter(Boolean);
+}
+
+// 받은 커밋 가운데 이 저장소에 있는 가장 최근 것을 찾는다.
+export async function newestKnownCommit(cwd: string, commits: unknown): Promise<string | null> {
+  const wanted = (Array.isArray(commits) ? commits : []).slice(0, KNOWN_COMMIT_LIMIT).map(assertCommit);
+  if (!wanted.length) return null;
+  const known = new Set((await git(cwd, ["rev-list", "--no-walk=unsorted", "--ignore-missing", ...wanted])).split("\n"));
+  return wanted.find((commit) => known.has(commit)) ?? null;
+}
+
+async function withTemporaryFile<Result>(work: (file: string) => Promise<Result>): Promise<Result> {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-bundle-"));
+  try { return await work(path.join(directory, `${crypto.randomUUID()}.bundle`)); } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+}
+
+// 브랜치에서 상대에게 없는 커밋만 파일 하나로 묶는다. 새 커밋이 없으면 null이다.
+export async function exportBranch(cwd: string, branch: string, known: string | null): Promise<string | null> {
+  const range = [`refs/heads/${branch}`, ...(known ? [`^${known}`] : [])];
+  if (await git(cwd, ["rev-list", "--count", ...range]) === "0") return null;
+  return createBundle(cwd, range, "그 컴퓨터의 저장소를 먼저 최신으로 맞춰 주세요.");
+}
+
+// 커밋을 파일 하나로 묶어 base64로 돌려준다. 너무 크면 할 일을 함께 알린다.
+async function createBundle(cwd: string, range: string[], hint: string): Promise<string> {
+  return withTemporaryFile(async (file) => {
+    await git(cwd, ["bundle", "create", file, ...range]);
+    if (fs.statSync(file).size > MAX_BUNDLE_BYTES) throw new Error(`컴퓨터끼리 주고받을 코드가 너무 큽니다(최대 ${MAX_BUNDLE_BYTES / 1024 / 1024}MB). ${hint}`);
+    return fs.readFileSync(file).toString("base64");
+  });
+}
+
+// 현재 커밋까지의 기록 전체를 묶는다. 저장소가 없는 곳에서도 새로 받은 것처럼 열 수 있다(#211).
+export async function exportHead(cwd: string): Promise<string> {
+  return createBundle(cwd, ["HEAD"], "큰 파일을 저장소에서 빼 주세요.");
+}
+
+// 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 지난 커밋 기록은 넣지 않는다(#213).
+// base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다.
+export async function exportSnapshot(cwd: string, base: string | null): Promise<string> {
+  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
+  const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
+  const env = { ...identity, GIT_INDEX_FILE: path.join(directory, "index") };
+  const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
+  try {
+    if (await headCommit(top)) await git(top, ["read-tree", "HEAD"], env);
+    await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`], env);
+    const tree = await git(top, ["write-tree"], env);
+    const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
+    const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
+    await git(top, ["update-ref", ref, commit]);
+    return await createBundle(top, [ref], "큰 파일을 .gitignore에 넣어 주세요.");
+  } finally {
+    await git(top, ["update-ref", "-d", ref]).catch(() => undefined);
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+// 바뀐 곳만 볼 때 견줄 커밋을 찾는다. 지난 검사 때 커밋이 먼저고, 없으면 기본 브랜치와 갈라진 곳이다. 바뀐 것이 없으면 null이다.
+export async function changeBase(cwd: string, previous: string | null): Promise<string | null> {
+  const head = await headCommit(cwd);
+  if (!head) return null;
+  const dirty = (await uncommittedFiles(cwd)).length > 0;
+  if (previous && await git(cwd, ["merge-base", "--is-ancestor", assertCommit(previous), "HEAD"]).then(() => true, () => false)) return previous !== head || dirty ? previous : null;
+  for (const branch of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
+    const base = await git(cwd, ["merge-base", branch, "HEAD"]).catch(() => null);
+    if (base && base !== head) return base;
+  }
+  return dirty ? head : null;
+}
+
+// 검사할 코드의 브랜치와 마지막 커밋 날짜. 현재 코드에서 이어진 브랜치 중 일주일 넘게 새 것이 있으면 함께 알린다(#255).
+export interface CodeAge { branch: string | null; committedAt: string; newer: { branch: string; committedAt: string; commits: number } | null }
+export async function codeAge(cwd: string): Promise<CodeAge | null> {
+  try {
+    const [branch, committedAt, latest] = await Promise.all([
+      git(cwd, ["branch", "--show-current"]), git(cwd, ["log", "-1", "--format=%cI"]),
+      git(cwd, ["for-each-ref", "--contains", "HEAD", "--sort=-committerdate", "--count=1", "--format=%(refname) %(committerdate:iso-strict)", "refs/heads", "refs/remotes"]),
+    ]);
+    const [ref, date] = latest.split(" ");
+    const newer = date && Date.parse(date) - Date.parse(committedAt) > 7 * 86_400_000
+      ? { branch: ref.replace(/^refs\/(?:heads|remotes)\//, ""), committedAt: date, commits: Number(await git(cwd, ["rev-list", "--count", `HEAD..${ref}`])) } : null;
+    return { branch: branch || null, committedAt, newer };
+  } catch { return null; }
+}
+
+// 묶음을 빈 폴더에 새로 받은 저장소로 푼다.
+export async function checkoutBundle(folder: string, branch: string, bundle: string): Promise<void> {
+  await withTemporaryFile(async (file) => {
+    fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
+    await git(folder, ["init", "--quiet"]);
+    const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
+    await git(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `${ref}:refs/heads/${branch}`]);
+    await git(folder, ["checkout", "--quiet", branch]);
+  });
+}
+
+// WAM이 넣은 첨부와 스킬 링크가 제출물에 섞이지 않게 이 저장소에서만 숨긴다. 이미 커밋된 것은 목록으로 돌려준다(#211).
+export async function hideManagedFiles(cwd: string): Promise<string[]> {
+  const patterns = [`${ATTACHMENTS_DIRNAME}/`, "skills/web-agent-manager-*"].map((item) => `**/${item}`);
+  const relative = await git(cwd, ["rev-parse", "--git-path", "info/exclude"]).catch(() => null);
+  if (!relative) return [];
+  const file = path.resolve(cwd, relative);
+  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const missing = patterns.filter((pattern) => !current.split(/\r?\n/).includes(pattern));
+  if (missing.length) {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, `${current}${current && !current.endsWith("\n") ? "\n" : ""}${missing.join("\n")}\n`);
+  }
+  return (await git(cwd, ["ls-files", "-z", "--", `:(glob)**/${ATTACHMENTS_DIRNAME}/**`, ":(glob)**/skills/web-agent-manager-*", ":(glob)**/skills/web-agent-manager-*/**"])).split("\0").filter(Boolean);
+}
+
+// 저장소 안에서 이 폴더가 있는 위치. 맨 위 폴더면 빈 글이다.
+export async function repositoryPrefix(cwd: string): Promise<string> {
+  return git(cwd, ["rev-parse", "--show-prefix"]);
+}
+
+// 받은 묶음에서 정해진 브랜치 하나만 가져온다.
+export async function importBranch(cwd: string, branch: string, bundle: string): Promise<void> {
+  await withTemporaryFile(async (file) => {
+    fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
+    await git(cwd, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `+refs/heads/${branch}:refs/heads/${branch}`]);
+  });
+}
+
+export async function branchCommit(cwd: string, branch: string): Promise<string | null> {
+  return git(cwd, ["rev-parse", "--verify", `refs/heads/${branch}^{commit}`]).catch(() => null);
+}
+
+// 두 커밋 사이에 바뀐 파일을 짧게 요약한다.
+export async function changeSummary(cwd: string, from: string, to: string): Promise<string> {
+  return git(cwd, ["diff", "--stat=100", "--stat-count=40", `${from}...${to}`]).catch(() => "");
+}
+
+// 메인이 나눠 맡긴 작업의 코드를 이 컴퓨터에서 받고 돌려준다. GitHub를 거치지 않는다(#170).
+export class ExternalTaskWorkspaces {
+  constructor(private readonly database: AppDatabase, private readonly workspaces: Pick<GitWorkspaceService, "ensureTaskWorktree" | "workspacePath">, private readonly createFolder?: (input: Record<string, unknown>) => Promise<string>) {}
+
+  private async project(hint: unknown): Promise<{ id: number; path: string }> {
+    const id = await resolveMatchingProject(this.database, hint);
+    return { id, path: this.workspaces.workspacePath(id) };
+  }
+
+  // 메인의 최근 커밋 가운데 이 컴퓨터에도 있는 것. 메인은 그 뒤의 커밋만 보낸다.
+  async known(input: Record<string, unknown>): Promise<{ known: string | null }> {
+    return { known: await newestKnownCommit((await this.project(input.project)).path, input.commits) };
+  }
+
+  // 받은 커밋으로 작업 폴더를 만든다. branch가 없으면 합치기용 브랜치만 최신으로 맞춘다.
+  async prepare(input: Record<string, unknown>): Promise<{ ready: true }> {
+    const project = await this.project(input.project);
+    const source = assertTaskBranch(input.source); const commit = assertCommit(input.commit);
+    if (typeof input.bundle === "string") await importBranch(project.path, source, input.bundle);
+    else await git(project.path, ["update-ref", `refs/heads/${source}`, commit]);
+    if (input.branch) await this.workspaces.ensureTaskWorktree(project.id, assertTaskBranch(input.branch), commit);
+    return { ready: true };
+  }
+
+  // 프로젝트로 등록하지 않은 코드를 새 폴더에 받는다. 제출할 과제를 이 컴퓨터에서 확인할 때 쓴다(#211).
+  async receive(input: Record<string, unknown>): Promise<{ folder: string }> {
+    if (!this.createFolder) throw new Error("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
+    return { folder: await this.createFolder(input) };
+  }
+
+  // 작업 브랜치에 새로 생긴 커밋과, 아직 커밋하지 않은 파일을 돌려준다.
+  async changes(input: Record<string, unknown>): Promise<{ dirty: string[]; bundle: string | null }> {
+    const project = await this.project(input.project);
+    const branch = assertTaskBranch(input.branch);
+    return { dirty: await uncommittedFiles(await this.workspaces.ensureTaskWorktree(project.id, branch, null)), bundle: await exportBranch(project.path, branch, assertCommit(input.since)) };
+  }
+}

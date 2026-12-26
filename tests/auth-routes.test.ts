@@ -11,7 +11,9 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createRecentReauthenticationGuard, createSessionLoader, requireAuth, requireCsrf, requiresRecentReauthentication } from "../src/server/core/auth";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { hashPassword, hashToken, timingSafeEqualString, verifyPassword } from "../src/server/core/security";
+import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "../src/server/core/network";
 import { createAuthRouter } from "../src/server/routes/auth-routes";
+import { mode } from "./support/platform";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 
@@ -90,10 +92,19 @@ describe("인증 라우트 보안", () => {
 
     const inside = createTestContext();
     const insideUrl = await serveAuth(inside.database, inside.config, true);
+    // 프록시·Docker 뒤에서는 외부 접속도 내부망으로 보일 수 있어, 서버 화면의 코드를 모르면 만들지 못한다(#254).
+    const codeFile = path.join(inside.config.dataDir, "setup-code");
+    const code = fs.readFileSync(codeFile, "utf8").trim();
+    if (process.platform !== "win32") expect(fs.statSync(codeFile).mode & 0o777).toBe(0o600);
+    for (const setupCode of [undefined, "", "AAAAA-AAAAA", { code }, [code]]) {
+      const guessed = await fetch(`${insideUrl}/api/auth/setup`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: "attacker", password: "correct-password", setupCode }) });
+      expect(guessed.status).toBe(403); expect(await guessed.text()).not.toContain(code);
+    }
+    expect((inside.database.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number }).count).toBe(0);
     const created = await fetch(`${insideUrl}/api/auth/setup`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ username: "admin", password: "correct-password" }),
+      body: JSON.stringify({ username: "admin", password: "correct-password", setupCode: ` ${code.toLowerCase().replace("-", " ")} ` }),
     });
     const duplicate = await fetch(`${insideUrl}/api/auth/setup`, {
       method: "POST",
@@ -103,6 +114,7 @@ describe("인증 라우트 보안", () => {
 
     expect(created.status).toBe(201);
     expect(duplicate.status).toBe(409);
+    expect(fs.existsSync(codeFile)).toBe(false);
     expect((inside.database.prepare("SELECT COUNT(*) AS count FROM users").get() as { count: number }).count).toBe(1);
   });
 
@@ -144,6 +156,18 @@ describe("인증 라우트 보안", () => {
     ]);
     expect(auditRows.every((row) => row.target_id === "missing-user")).toBe(true);
     expect(auditRows.some((row) => row.details.includes("wrong-password"))).toBe(false);
+  });
+
+  it("로그인 아이디 칸에 내부 제한 키를 넣어도 본인 확인을 잠그지 못한다 (#176)", async () => {
+    const { database, config } = createTestContext();
+    const id = database.prepare("INSERT INTO users (username, password_hash, role) VALUES ('admin', ?, 'admin')").run(await hashPassword("correct-password")).lastInsertRowid;
+    const baseUrl = await serveAuth(database, config);
+    const { cookie, csrfToken } = await loginAccount(baseUrl, "admin", "correct-password");
+    for (let attempt = 0; attempt < 6; attempt += 1) {
+      await fetch(`${baseUrl}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username: `reauth-user:${id}`, password: "wrong" }) });
+    }
+    const reauth = await fetch(`${baseUrl}/api/auth/reauth`, { method: "POST", headers: { "content-type": "application/json", cookie, "x-csrf-token": csrfToken }, body: JSON.stringify({ currentPassword: "correct-password" }) });
+    expect(reauth.status).toBe(200);
   });
 
   it("과도하게 긴 로그인 입력을 저장하지 않고 IP 제한에는 포함한다", async () => {
@@ -265,6 +289,13 @@ describe("인증 라우트 보안", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'auth.reauthenticate'").get() as { count: number }).count).toBe(1);
   });
 
+  it("끝 슬래시나 대소문자를 바꿔도 본인 확인을 요구한다", () => {
+    for (const requestPath of ["/projects/1/git/push/", "/projects/1/Git/PUSH", "/federation/nodes/n/API/projects/1/git/push/", "/admin/webhook-settings/"]) {
+      expect(requiresRecentReauthentication("POST", requestPath), requestPath).toBe(true);
+    }
+    expect(requiresRecentReauthentication("POST", "/chats/1/messages/")).toBe(false);
+  });
+
   it("중요 작업 분류는 모든 DELETE와 호스트·자격증명·복구 영향 경로만 선택한다", () => {
     expect(requiresRecentReauthentication("DELETE", "/projects/1")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/providers/codex/update")).toBe(true);
@@ -307,7 +338,8 @@ describe("인증 라우트 보안", () => {
       headers: { "content-type": "application/json", cookie: second.cookie, "x-csrf-token": second.csrfToken },
       body: JSON.stringify({ currentPassword: "incorrect-password", newPassword: "new-correct-password" }),
     });
-    expect(denied.status).toBe(401);
+    // 401이면 화면이 세션 만료로 보고 로그인 화면으로 보낸다(#109).
+    expect(denied.status).toBe(403);
     expect((database.prepare("SELECT COUNT(*) AS count FROM web_sessions").get() as { count: number }).count).toBe(2);
 
     const changed = await fetch(`${baseUrl}/api/auth/password`, {
@@ -334,6 +366,39 @@ describe("인증 라우트 보안", () => {
       body: JSON.stringify({ username: "password-admin", password: "new-correct-password" }),
     })).status).toBe(200);
   });
+
+  it("비밀번호·MFA 재확인 경로를 바꿔 가며 틀려도 합쳐서 5번이면 막는다", async () => {
+    const { database, config } = createTestContext();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('guess-admin', ?, 'admin')").run(await hashPassword("correct-password"));
+    const baseUrl = await serveAuth(database, config, true);
+    const session = await loginAccount(baseUrl, "guess-admin", "correct-password");
+    const attempt = (route: string, currentPassword: string) => fetch(`${baseUrl}/api/auth/${route}`, {
+      method: "POST", headers: { "content-type": "application/json", cookie: session.cookie, "x-csrf-token": session.csrfToken },
+      body: JSON.stringify({ currentPassword, newPassword: "new-correct-password", code: "000000" }),
+    });
+    const statuses: number[] = [];
+    for (const route of ["password", "mfa/setup", "mfa/disable", "reauth", "password"]) statuses.push((await attempt(route, "wrong-password")).status);
+    expect(statuses).toEqual([403, 403, 403, 403, 403]);
+    expect((await attempt("password", "correct-password")).status).toBe(429);
+    expect((database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'auth.reauthenticate.failed'").get() as { count: number }).count).toBe(5);
+  });
+
+  it("프록시 뒤의 다른 사용자가 실패해도 내 로그인은 막지 않고, 여러 주소의 공격은 계정 전체로 막는다", async () => {
+    const { database, config } = createTestContext();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('proxy-admin', ?, 'admin')").run(await hashPassword("correct-password"));
+    const baseUrl = await serveAuth(database, config);
+    const login = async (ip: string, password: string) => (await fetch(`${baseUrl}/api/auth/login`, {
+      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: JSON.stringify({ username: "proxy-admin", password }),
+    })).status;
+    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+    for (let index = 0; index < 5; index += 1) expect(await login("203.0.113.9", "wrong")).toBe(401);
+    expect(await login("203.0.113.9", "correct-password")).toBe(429);
+    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+    for (let index = 0; index < 30; index += 1) expect(await login(`203.0.113.${20 + index}`, "wrong")).toBe(401);
+    // 처음 보는 주소는 막지만, 최근 로그인에 성공한 주소는 계속 쓸 수 있다.
+    expect(await login("203.0.113.99", "correct-password")).toBe(429);
+    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+  }, 30_000);
 
   it("세션 목록은 대량 세션에서도 100개로 제한하고 현재 세션을 빠르게 반환한다", async () => {
     const { database, config } = createTestContext();
@@ -772,7 +837,7 @@ describe("인증 라우트 보안", () => {
     const second = await (await fetch(`${baseUrl}/api/auth/one-time-codes`, { method: "POST", headers })).json();
 
     expect(stat.size).toBeGreaterThanOrEqual(32);
-    expect(stat.mode & 0o777).toBe(0o600);
+    expect(stat.mode & 0o777).toEqual(mode(0o600));
     // 시크릿이 매번 새로 만들어지면 이전에 발급한 코드가 교환되지 않는다.
     const exchanged = await fetch(`${baseUrl}/api/auth/one-time-login`, {
       method: "POST",
@@ -806,5 +871,36 @@ describe("인증 라우트 보안", () => {
     expect(terminal.status).toBe(403);
     expect(chat.status).toBe(200);
     expect((database.prepare("SELECT chat_view_mode FROM users WHERE username = 'plain-user'").get() as { chat_view_mode: string }).chat_view_mode).toBe("chat");
+  });
+});
+
+describe("대표 주소가 HTTPS일 때의 로그인 쿠키", () => {
+  it("도메인과 외부망은 HTTPS 전용으로, 내부망 IP 직접 접속은 HTTP에서도 쓰게 만든다", async () => {
+    const { database, config } = createTestContext();
+    config.publicUrl = "https://wam.example.com";
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('cookie-user', ?, 'admin')").run(await hashPassword("cookie-password-123"));
+    const app = express();
+    app.set("trust proxy", ["127.0.0.1"]);
+    app.use(express.json());
+    app.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS, true));
+    app.get("/network", (request: AuthenticatedRequest, response) => response.json({ trusted: request.networkOriginTrusted }));
+    app.use("/api/auth", createAuthRouter(database, config));
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    cleanup.push(() => new Promise((resolve, reject) => { server.close((error) => error ? reject(error) : resolve()); }));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    // 전달 헤더를 붙여 로그인하고, 내부망 판정과 쿠키의 Secure 여부를 돌려준다.
+    const attempt = async (headers: Record<string, string>): Promise<{ trusted: boolean; secure: boolean }> => {
+      const network = await (await fetch(`${baseUrl}/network`, { headers })).json() as { trusted: boolean };
+      const response = await fetch(`${baseUrl}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify({ username: "cookie-user", password: "cookie-password-123" }) });
+      expect(response.status).toBe(200);
+      return { trusted: network.trusted, secure: /;\s*Secure/i.test(response.headers.get("set-cookie") ?? "") };
+    };
+
+    expect(await attempt({}), "IP 직접 접속").toEqual({ trusted: true, secure: false });
+    expect(await attempt({ "x-forwarded-for": "203.0.113.7, 104.16.0.1", "x-forwarded-proto": "https", "cf-connecting-ip": "203.0.113.7" }), "도메인").toEqual({ trusted: false, secure: true });
+    expect(await attempt({ "x-forwarded-for": "192.168.0.5, 203.0.113.7, 104.16.0.1", "x-forwarded-proto": "https" }), "내부망 주소를 꾸민 외부 접속").toEqual({ trusted: false, secure: true });
+    expect(await attempt({ "x-forwarded-for": "203.0.113.7", "x-forwarded-proto": "http" }), "외부망 HTTP").toEqual({ trusted: false, secure: true });
+    expect(await attempt({ "x-forwarded-for": "192.168.0.5", "x-forwarded-proto": "https" }), "내부망에서 도메인").toEqual({ trusted: true, secure: true });
   });
 });

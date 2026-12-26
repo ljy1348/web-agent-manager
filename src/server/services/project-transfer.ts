@@ -3,6 +3,9 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
+import * as tar from "tar-stream";
 import type { FederationService } from "./federation";
 import { TarArchive } from "archiver";
 import type { AppConfig } from "../core/config";
@@ -115,11 +118,35 @@ export function createProjectArchive(root: string, entries: string[]): Readable 
   return archive;
 }
 
-// 압축 해제 tar 인자를 플랫폼에 맞게 만든다. Windows 내장 bsdtar는 --no-same-owner 옵션을 거부한다.
-export function tarExtractArgs(archiveFile: string, stagingDir: string, platform: NodeJS.Platform = process.platform): string[] {
-  return platform === "win32"
-    ? ["-xzf", archiveFile, "-C", stagingDir]
-    : ["-xzf", archiveFile, "-C", stagingDir, "--no-same-owner"];
+// tar.gz를 폴더에 푼다. Windows의 tar는 한글 이름이 든 압축을 읽지 못해(#246) 모든 플랫폼에서 직접 푼다.
+export async function extractTarGz(archiveFile: string, directory: string): Promise<void> {
+  const root = fs.realpathSync(directory);
+  const reader = tar.extract();
+  const finished = pipeline(fs.createReadStream(archiveFile), createGunzip(), reader);
+  finished.catch(() => undefined); // 아래에서 기다릴 때 알린다.
+  for await (const entry of reader) {
+    const { name, type, mode, mtime, linkname } = entry.header;
+    const target = path.resolve(root, name);
+    if (target !== root && !target.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
+    const parent = type === "directory" ? target : path.dirname(target);
+    // 앞에서 푼 심볼릭 링크를 지나 폴더 밖에 쓰지 않는다.
+    let existing = parent;
+    while (!fs.existsSync(existing)) existing = path.dirname(existing);
+    const real = fs.realpathSync(existing);
+    if (real !== root && !real.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
+    fs.mkdirSync(parent, { recursive: true });
+    if (type === "symlink" && linkname) {
+      // Windows는 권한이 없으면 링크를 못 만든다. 그 링크만 빼고 나머지를 푼다.
+      try { fs.symlinkSync(linkname, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
+      entry.resume();
+    } else if (type === "file") {
+      await pipeline(entry, fs.createWriteStream(target, { mode: mode && mode & 0o777, flags: "wx" }));
+      if (mtime) await fs.promises.utimes(target, mtime, mtime);
+    } else {
+      entry.resume();
+    }
+  }
+  await finished;
 }
 
 // 가상환경 내부 Python 실행 파일 경로를 플랫폼 규칙에 맞게 만든다.
@@ -257,13 +284,7 @@ export class ProjectTransferReceiver {
     try {
       if (fs.existsSync(destination)) throw Object.assign(new Error(`대상 경로가 이미 있습니다: ${destination}`), { statusCode: 409 });
       fs.mkdirSync(staging, { mode: 0o755 });
-      await new Promise<void>((resolve, reject) => {
-        const tar = spawn("tar", tarExtractArgs(upload.file, staging), { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-        let stderr = "";
-        tar.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
-        tar.on("error", reject);
-        tar.on("close", (code) => code === 0 ? resolve() : reject(new Error(`압축 해제에 실패했습니다: ${stderr.trim() || code}`)));
-      });
+      await extractTarGz(upload.file, staging);
       fs.renameSync(staging, destination);
     } catch (error) {
       fs.rmSync(staging, { recursive: true, force: true });

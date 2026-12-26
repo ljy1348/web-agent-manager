@@ -61,6 +61,18 @@ describe("Claude 세션 기록 파싱", () => {
     expect(adapter.evaluateHistorySync({ session, last: progress, newMessages: [progress], isTurnEnd: false })).toEqual({ markBusy: true, clearBusy: false, notifyCompletion: false });
   });
 
+  it("새 모델도 CLI가 표시용으로 남긴 진행 설명은 보여주고, 표시가 없는 thinking은 숨긴다", () => {
+    const file = writeFixture();
+    const thinking = (uuid: string, text: string, extra: Record<string, unknown>) => ({ uuid, type: "assistant", ...extra, message: { model: "claude-opus-5-6", stop_reason: "tool_use", content: [{ type: "thinking", thinking: text, signature: "opaque" }] } });
+    fs.appendFileSync(file, `\n${[
+      thinking("shown", "원인을 찾아 수정하겠습니다.", { thinkingDisplay: "updates" }),
+      thinking("blank", "", { thinkingDisplay: "updates" }),
+      thinking("hidden", "표시용이 아닌 글", {}),
+    ].map((record) => JSON.stringify(record)).join("\n")}`);
+    const messages = new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages;
+    expect(messages.at(-1)).toMatchObject({ id: "shown", kind: "progress_update", content: "원인을 찾아 수정하겠습니다." });
+  });
+
   it("Opus 5.5 진행 설명과 도구가 한 레코드에 있으면 순서를 유지하고 본문을 숨기지 않는다", () => {
     const file = writeFixture();
     fs.appendFileSync(file, `\n${JSON.stringify({ uuid: "combined", type: "assistant", message: { model: "claude-opus-5-5", stop_reason: "tool_use", content: [
@@ -81,7 +93,10 @@ describe("Claude 세션 기록 파싱", () => {
 
   it("상태 조회 전용 실행은 인증과 내장 명령만 남기는 경량 모드를 사용한다", () => {
     const adapter = new ClaudeAdapter("/tmp/settings.json", { WAM_HOOK: "enabled" });
-    expect(adapter.createMonitorLaunch("/tmp")).toEqual({ command: "claude", args: ["--safe-mode", "--ax-screen-reader"] });
+    // 조회용 실행은 대화 기록을 남기지 않는다. 남기면 Claude 앱에 제목 없는 세션이 쌓인다(#183).
+    expect(adapter.createMonitorLaunch("/tmp")).toEqual({ command: "claude", args: ["--safe-mode", "--ax-screen-reader"], env: { CLAUDE_CODE_SKIP_PROMPT_HISTORY: "1" } });
+    // 사용자가 시작한 채팅은 기록이 있어야 이어서 할 수 있다.
+    expect(adapter.createLaunch("/tmp").env ?? {}).not.toHaveProperty("CLAUDE_CODE_SKIP_PROMPT_HISTORY");
     expect(adapter.createLaunch("/tmp").args).toEqual(["--settings", "/tmp/settings.json"]);
     expect(adapter.supportsNewSessionId).toBe(true);
     expect(adapter.createLaunch("/tmp", undefined, "11111111-1111-4111-8111-111111111111").args).toEqual([
@@ -123,6 +138,28 @@ describe("Claude 세션 기록 파싱", () => {
     expect(session?.title).toBe("ㅎㅇ");
   });
 
+  // #100: 새 Claude Code(2.1.346~)는 여러 줄 입력을 태그로 감싸 기록한다(실측 형태). 원문과 달라지면 위임 완료를 못 알아본다.
+  it("pasted_content 태그로 감싼 입력은 보낸 원문으로 되돌리고, 도구 결과와 짝이 안 맞는 태그는 그대로 둔다", () => {
+    const file = writeFixture();
+    const prompt = "[WAM 토론 1라운드]\n\n주제:\n가격은 $1 입니다\n- 규칙";
+    const wrap = (text: string, id = "6f56") => `<pasted_content id="${id}">\n${text}\n</pasted_content id="${id}">`;
+    const records = [
+      { type: "user", uuid: "wrapped", timestamp: "2026-07-06T00:00:04.000Z", message: { content: `\n\n${wrap(prompt)}\n` } },
+      { type: "user", uuid: "mixed", timestamp: "2026-07-06T00:00:05.000Z", message: { content: [{ type: "text", text: `앞 글\n${wrap("붙인 글")}\n뒤 글` }] } },
+      { type: "attachment", uuid: "queued-wrapped", timestamp: "2026-07-06T00:00:06.000Z", attachment: { type: "queued_command", prompt: wrap(prompt), commandMode: "prompt", origin: { kind: "human" } } },
+      { type: "user", uuid: "mismatch", timestamp: "2026-07-06T00:00:07.000Z", message: { content: "<pasted_content id=\"a\">\n글\n</pasted_content id=\"b\">" } },
+      { type: "user", uuid: "tool", timestamp: "2026-07-06T00:00:08.000Z", message: { content: [{ type: "tool_result", tool_use_id: "t", content: wrap("파일 내용") }] } },
+    ];
+    fs.appendFileSync(file, `\n${records.map((record) => JSON.stringify(record)).join("\n")}`);
+    const messages = new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages;
+    const content = (id: string) => messages.find((message) => message.id === id)?.content;
+    expect(content("wrapped")).toBe(prompt);
+    expect(content("mixed")).toBe("앞 글\n붙인 글\n뒤 글");
+    expect(content("queued-wrapped")).toBe(prompt);
+    expect(content("mismatch")).toContain("<pasted_content id=\"a\">");
+    expect(content("tool")).toContain("<pasted_content id=\"6f56\">");
+  });
+
   // #239: 작업 중 입력은 user 레코드 없이 queue-operation과 queued_command 첨부로만 남는다(실측 레코드 형태).
   it("작업 중 사람이 보낸 입력은 보낸 시각의 user 메시지로 읽고 작업 알림·서브에이전트 보고는 제외한다", () => {
     const file = writeFixture();
@@ -162,6 +199,35 @@ describe("Claude 세션 기록 파싱", () => {
       { role: "system", kind: "local_command" },
       { role: "system", kind: "local_command" },
     ]);
+  });
+
+  it("CLI가 넣은 스킬 설명·안내는 system으로 빼고, 직접 입력한 스킬은 친 문장 그대로 user로 남긴다", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-history-"));
+    const file = path.join(dir, "session.jsonl");
+    const user = (content: unknown, extra: Record<string, unknown> = {}) => ({ type: "user", sessionId: "s1", cwd: "/workspace/sample", message: { role: "user", content }, timestamp: "2026-12-22T12:49:00.000Z", ...extra });
+    const lines = [
+      user("<command-message>review</command-message>\n<command-name>/review</command-name>\n<command-args>첫 줄\n둘째 줄</command-args>"),
+      user([{ type: "text", text: "Base directory for this skill: /skills/review\n\n# 검토" }], { isMeta: true, turnCompanion: true }),
+      user("<command-message>review</command-message>\n<command-name>/review</command-name>"),
+      user("(Re-invocation of /review — the skill instructions were previously loaded)", { isMeta: true }),
+      user("[Image: original 2808x3310, displayed at 1697x2000.]", { isMeta: true }),
+      user("<local-command-caveat>The command below was run directly</local-command-caveat>", { isMeta: true }),
+      user("Base directory for this skill: 이 문구가 무슨 뜻이야?"),
+    ];
+    fs.writeFileSync(file, lines.map((line) => JSON.stringify(line)).join("\n"));
+    const adapter = new ClaudeAdapter("", {});
+    const messages = adapter.parseHistoryFile(file)!.messages;
+    expect(messages.map((message) => [message.role, message.kind])).toEqual([
+      ["user", "text"], ["system", "skill_instructions"], ["user", "text"], ["system", "skill_instructions"],
+      ["system", "cli_note"], ["system", "local_command"], ["user", "text"],
+    ]);
+    expect(messages[0].content).toBe("/review 첫 줄\n둘째 줄");
+    expect(messages[2].content).toBe("/review");
+    // 직접 입력한 스킬도 새 작업의 시작으로 보고, 설명문만 추가된 것은 시작으로 보지 않는다.
+    const decide = (newMessages: typeof messages) => adapter.evaluateHistorySync({ newMessages, last: newMessages.at(-1), isTurnEnd: false } as never).markBusy;
+    expect(decide(messages.slice(0, 2))).toBe(true);
+    expect(decide(messages.slice(1, 2))).toBe(false);
+    expect(splitMessageContent(messages[1])).toMatchObject({ primary: "", detailLabel: "스킬 설명 보기(자동 입력)" });
   });
 
   it("서브에이전트(Task) 완료 알림은 user가 아니라 system 역할로 분류한다", () => {
@@ -401,6 +467,33 @@ describe("Claude 세션 기록 파싱", () => {
     ].join("\n");
     const hint = new ClaudeAdapter("", {}).detectApproval(current);
     expect(hint?.requestType).toBe("session_limit_notice");
+  });
+
+  it("주간 한도 배너와 이어지는 안내 줄도 유휴 화면에서 감지한다(#172)", () => {
+    const banner = ["  ⎿  You've hit your weekly limit · resets Dec 26, 1am (Asia/Seoul)", "     You have a limit reset to use by Dec 24: clau.de/reset"];
+    const idle = ["────────", "❯ ", "────────", "⏵⏵ auto mode on (shift+tab to cycle)"];
+    const adapter = new ClaudeAdapter("", {});
+    expect(adapter.detectApproval([...banner, ...idle].join("\n"))?.requestType).toBe("session_limit_notice");
+    expect(adapter.detectApproval([...banner, "● 이어서 작업했습니다.", ...idle].join("\n"))).toBeNull();
+  });
+
+  it("한도 오류로 끝난 턴은 완료로 알리지 않고 작업중 표시만 끈다(#172)", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-claude-limit-"));
+    const file = path.join(dir, "11111111-1111-4111-8111-111111111111.jsonl");
+    const base = { sessionId: "11111111-1111-4111-8111-111111111111", cwd: "/tmp/p" };
+    const record = (uuid: string, type: string, message: unknown, extra = {}) => JSON.stringify({ ...base, uuid, type, timestamp: "2026-12-23T14:24:45.000Z", message, ...extra });
+    fs.writeFileSync(file, [
+      record("u1", "user", { role: "user", content: "계속" }),
+      record("a1", "assistant", { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] }),
+      record("r1", "user", { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] }),
+      record("e1", "assistant", { role: "assistant", model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text: "You've hit your weekly limit · resets Dec 26, 1am (Asia/Seoul)" }] }, { isApiErrorMessage: true, error: "rate_limit" }),
+    ].join("\n") + "\n");
+    const adapter = new ClaudeAdapter("", {});
+    const session = adapter.parseHistoryFile(file)!;
+    const last = session.messages.at(-1)!;
+    expect(last).toMatchObject({ role: "assistant", kind: "turn_error" });
+    expect(adapter.evaluateHistorySync({ session, last, newMessages: session.messages, isTurnEnd: false })).toMatchObject({ clearBusy: true, notifyCompletion: false });
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 
   it("#190처럼 과거 세션 리밋 배너 뒤에 후속 대화가 있으면 다시 감지하지 않는다", () => {
@@ -981,5 +1074,17 @@ describe("Claude 온보딩·작업공간 신뢰 사전 처리", () => {
     const config = JSON.parse(fs.readFileSync(path.join(home, ".claude.json"), "utf8"));
     expect(config.projects["/opt/web-agent-manager"].hasTrustDialogAccepted).toBe(true);
     expect(config.projects["/other/project"]).toEqual({ hasTrustDialogAccepted: false, allowedTools: ["Bash"] });
+  });
+
+  // 추가 계정은 CLAUDE_CONFIG_DIR의 .claude.json을 읽어, 기본 계정만 처리하면 첫 화면에서 멈춘다(#125).
+  it("추가 계정 폴더도 첫 실행을 처리하되, 폴더 신뢰는 조회용 실행에서만 한다", () => {
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "claude-account-"));
+    const file = path.join(configDir, ".claude.json");
+    fs.writeFileSync(file, JSON.stringify({ userID: "keep-me" }));
+    const adapter = new ClaudeAdapter("/tmp/settings.json", {});
+    adapter.prepareAccountConfig(configDir);
+    expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ userID: "keep-me", hasCompletedOnboarding: true });
+    adapter.prepareAccountConfig(configDir, "/opt/web-agent-manager");
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).projects["/opt/web-agent-manager"].hasTrustDialogAccepted).toBe(true);
   });
 });

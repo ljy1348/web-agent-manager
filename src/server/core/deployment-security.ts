@@ -1,4 +1,5 @@
 import type { AppConfig } from "./config";
+import type { AppDatabase } from "./database";
 import { DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "./network";
 
 export interface DeploymentSecurityIssue {
@@ -54,6 +55,20 @@ export function diagnoseDeploymentSecurity(config: AppConfig, production: boolea
   if (https && !(config.trustedProxies?.length)) issues.push({ code: "https_proxy_untrusted", severity: "warning", message: "HTTPS PUBLIC_URL이지만 trusted proxy가 설정되지 않았습니다.", remediation: "TLS proxy의 정확한 주소만 WEB_AGENT_MANAGER_TRUSTED_PROXIES에 등록하세요." });
   const status = issues.some((issue) => issue.severity === "blocker") ? "blocked" : issues.length ? "warning" : "safe";
   return { status, publicOrigin: parsed.origin, https, secureCookie: https, hsts: https, trustedProxyConfigured: !!config.trustedProxies?.length, issues };
+}
+
+// 관리자가 다시 보지 않기로 한 안내를 뺀다. 새로운 종류의 문제는 그대로 나온다(#153).
+export function visibleDeploymentSecurity(database: AppDatabase, diagnostic: DeploymentSecurityDiagnostic): DeploymentSecurityDiagnostic {
+  const dismissed = new Set((database.prepare("SELECT code FROM deployment_security_dismissals").all() as Array<{ code: string }>).map((row) => row.code));
+  return { ...diagnostic, issues: diagnostic.issues.filter((issue) => !dismissed.has(issue.code)) };
+}
+
+// 지금 나온 안내 가운데 고른 것을 모든 기기에서 다시 보이지 않게 한다.
+export function dismissDeploymentSecurity(database: AppDatabase, diagnostic: DeploymentSecurityDiagnostic, codes: unknown): string[] {
+  const known = diagnostic.issues.map((issue) => issue.code).filter((code) => Array.isArray(codes) && codes.includes(code));
+  const insert = database.prepare("INSERT OR IGNORE INTO deployment_security_dismissals(code) VALUES (?)");
+  for (const code of known) insert.run(code);
+  return known;
 }
 
 export function assertDeploymentSecurity(diagnostic: DeploymentSecurityDiagnostic): void {

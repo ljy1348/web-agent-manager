@@ -1,9 +1,9 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
-import { formatUsageResetAt, usageWindows } from "../../lib/format";
+import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/format";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
-import type { ConnectedComputer } from "./FederationSettingsCard";
+import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
 
 export interface ComputerWorkspaceLaunch {
   tab?: Tab;
@@ -108,8 +108,7 @@ export function ConnectedComputersView({
   return <section className="content-grid federation-page">
     <div className="federation-head">
       <div className="federation-head-title">
-        <span className="eyebrow">연결된 WAM</span>
-        <h2>컴퓨터 관리</h2>
+        <h2>컴퓨터</h2>
         <p className="muted">연결된 컴퓨터나 프로젝트를 고르면 기존 채팅·파일·GitHub·지침·도구·대시보드 화면 그대로 관리합니다.</p>
       </div>
       <div className="federation-toolbar">
@@ -132,7 +131,7 @@ export function ConnectedComputersView({
                 </span>
                 {isCurrent && <span className="remote-host-badge">현재 작업 중</span>}
               </div>
-              <small className="federation-node-url">{node.base_url}</small>
+              <small className="federation-node-url">{computerAddressLabel(node)}</small>
             </div>
             <div className="federation-card-actions">
               <button type="button" className="primary" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat" })}>워크스페이스 열기</button>
@@ -177,8 +176,8 @@ export function ConnectedComputersView({
             <strong>사용량</strong>
             <div>
               {snapshot.usage.map((item) => (
-                <div key={item.provider}>
-                  <b>{providerLabel(snapshot.providers, item.provider)}</b>
+                <div key={`${item.provider}:${item.account_id}`}>
+                  <b>{[providerLabel(snapshot.providers, item.provider), usageAccountLabel(snapshot.usage, item)].filter(Boolean).join(" · ")}</b>
                   {usageWindows(item).map((window) => (
                     <span key={window.id}>
                       {window.label || window.id} {window.usedPercent}%

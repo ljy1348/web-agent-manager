@@ -1,165 +1,170 @@
 # web-agent-manager
 
-Codex CLI·Claude Code·Grok CLI·Antigravity CLI의 **실제 터미널(TUI) 세션**을 웹 한 화면에서 관리하는 셀프 호스팅 도구입니다. 여러 채팅을 동시에 띄워 두고 PC와 휴대폰 어디서든 이어서 대화하고, 권한 요청을 승인하고, 사용량과 작업 상태를 확인할 수 있습니다.
+내 컴퓨터에서 도는 **Claude Code, Codex, Grok, Antigravity**를 브라우저와 휴대폰에서 함께 쓰는 셀프 호스팅 도구입니다. 밖에서 권한 요청에 답하고, 여러 작업을 한 화면에서 지켜보고, 이어서 일을 시킬 수 있습니다.
 
-- 각 채팅은 독립된 tmux 세션(Windows는 ConPTY)에서 공식 CLI를 그대로 실행합니다. 흉내 낸 채팅 UI가 아닙니다.
-- 대화 내용은 각 CLI가 남기는 기록(JSONL)을 직접 읽어 보여줍니다. WAM DB에는 메시지 본문을 복제하지 않습니다.
-- 여러 컴퓨터에 설치한 WAM을 하나의 화면에 연결해 함께 관리할 수 있습니다.
+![채팅 화면. 왼쪽에 네 공급자의 채팅 목록, 오른쪽에 상태와 사용 한도가 보인다](artifacts/readme-chat.png)
 
-[변경 내역](CHANGELOG.md) · [기여 방법](CONTRIBUTING.md) · [보안 제보](SECURITY.md) · [MIT License](LICENSE)
+- **공식 CLI를 그대로 씁니다.** 채팅마다 CLI를 터미널에서 실행하고, 웹에서는 채팅과 터미널 중 편한 화면으로 봅니다. 쓰던 계정과 설정을 그대로 사용합니다.
+- **대화는 내 컴퓨터에 남습니다.** 각 CLI가 남긴 기록을 읽어 보여줍니다. 큰 대화를 빨리 열고 지난 대화를 검색하려고 만드는 사본도 이 컴퓨터에만 두며, 채팅을 지우면 함께 지웁니다.
+- **화면을 닫아도 작업은 계속됩니다.** Linux와 macOS에서는 WAM을 재시작해도 실행 중인 채팅이 유지됩니다.
 
-## 주요 기능
+[설치](#설치) · [문서](#문서) · [변경 내역](CHANGELOG.md) · [릴리스](https://github.com/ljy1348/web-agent-manager/releases) · [기여 방법](CONTRIBUTING.md)
 
-| 분야 | 할 수 있는 일 |
-| --- | --- |
-| 채팅 | Codex·Claude·Grok·Antigravity 새 채팅과 기존 세션 이어하기, 마크다운 응답, 이미지·파일 첨부, 채팅 모드 ↔ 실제 터미널 모드 전환, 작업중·대기중·권한 요청·리밋 대기 상태 표시 |
-| 승인·알림 | CLI 권한 요청을 웹·모바일에서 승인/거부, 컴퓨터 관리에서 대기 중인 요청만 표시, 작업 완료·권한 요청·사용량 초기화 알림(브라우저·Slack·ntfy·Android 푸시) |
-| 사용량·계정 | 공급자별 주간·5시간 사용량과 초기화 시각, 공급자당 여러 계정 등록, 한도 도달 시 자동 대기 후 재개, 안 쓰는 공급자 끄기 |
-| 프로젝트·Git | 프로젝트 생성·GitHub clone, 파일 탐색·미리보기·편집, 채팅별 worktree, diff·커밋·push, 이슈·PR·Actions 관리 |
-| 자동화 | 매일·1회 예약 실행, Claude ↔ Codex 서로 위임(서브 에이전트) |
-| 여러 컴퓨터 | 다른 컴퓨터의 WAM 연결, 공급자 설정(지침·스킬·훅) 백업·동기화, 프로젝트 이동, 인증 동기화 |
-| Windows | WSL 없이 도는 네이티브 노드, 데스크톱 앱(exe), Claude 앱·Codex 앱에서 하던 대화 이어하기 |
-| 운영 | 시스템·프로세스 대시보드, 서버 로그 조회, 암호화 전체 백업, 로그인 보안(MFA·재인증·신뢰 네트워크) |
+> `main`은 마지막 릴리스 기준입니다. 다음 버전은 [`preview/v…` 브랜치](https://github.com/ljy1348/web-agent-manager/branches)에서 만들고 있습니다.
 
-항목별 자세한 동작은 [기능 상세](docs/features.md)에 정리했습니다.
+## 할 수 있는 일
 
-## 화면
+### 휴대폰에서 이어서 일하기
 
-| Claude·Codex 서브 에이전트 작업 관리 | Markdown 등 형식별 파일 미리보기 |
-| --- | --- |
-| ![서브 에이전트 작업 상태와 제어](artifacts/ui-subagent-manager.png) | ![파일 목록과 Markdown 미리보기](artifacts/ui-file-markdown-preview.png) |
+| 채팅을 한눈에 보기 | 권한 요청에 답하기 | 작업 중에 다음 일 맡기기 |
+| :---: | :---: | :---: |
+| <img src="artifacts/readme-mobile-list.png" alt="휴대폰의 채팅 목록" width="250"> | <img src="artifacts/readme-mobile-approval.png" alt="휴대폰에서 권한 요청에 답하는 화면" width="250"> | <img src="artifacts/readme-mobile-queue.png" alt="작업 중에 보낸 요청이 대기하는 화면" width="250"> |
 
-| GitHub PR 통합·분할 diff | 사용량 원본 화면과 운영 지표 |
-| --- | --- |
-| ![GitHub PR 분할 diff](artifacts/ui-pr-diff-split.png) | ![사용량 원본 화면과 운영 대시보드](artifacts/ui-usage-snapshot.png) |
+- 작업 완료, 권한 요청, 사용량 초기화를 브라우저, Slack, ntfy, Android 푸시로 알려 줍니다.
+- Slack과 Discord에서 채팅을 시작하고, 답과 권한 요청을 스레드에서 받습니다. [설정 방법](docs/operations/messengers.md)
+- 지난 대화의 질문과 답변을 검색하고, 결과를 누르면 그 글이 있는 자리로 이동합니다.
+- 채팅이 만든 PR에 새 리뷰나 검사 실패가 생기면 그 채팅에 넘겨 고치게 합니다. 채팅마다 켜고 반복 횟수를 정하며, 머지는 하지 않습니다.
+- 제한시간이 있는 과제를 맡기면 계획하고 만든 뒤, 다른 에이전트가 코드를 새로 받아 README대로 실행해 봅니다. 연결된 다른 컴퓨터에서도 확인할 수 있고, 제출은 직접 합니다. 도커가 있는 컴퓨터를 골라 DB까지 띄워 봅니다.
+- 내 프로젝트의 취약점을 찾고, 다른 에이전트가 진짜인지 확인합니다. 고른 것만, 또는 남은 것이 없을 때까지 고치고 다시 확인합니다.
+- 목표와 완료 기준을 정하면 다른 에이전트가 평가하고, 부족한 일을 채팅에 다시 넘겨 달성할 때까지 반복합니다. 최대 횟수나 사용량 한도에서 멈추고, 언제든 직접 멈출 수 있습니다.
+- 작업 규칙과 결정을 공용 기억에 한 번 저장하면 네 공급자의 채팅이 모두 따릅니다. 화면에서 고치고 지울 수 있고, 에이전트가 저장한 것도 표시됩니다.
+- 작업 중에 보낸 글은 대기했다가 차례로 나갑니다. 급하면 `멈추고 보내기`로 바로 시킵니다.
+- 이미지와 파일을 첨부하고, 에이전트가 만든 파일을 열거나 내려받습니다.
 
-| GitHub 저장소 프로젝트 목록 | 로컬 프로젝트와 GitHub 저장소 동시 생성 |
-| --- | --- |
-| ![GitHub 저장소 연결 상태와 프로젝트 이동](artifacts/ui-github-repositories.png) | ![로컬 프로젝트 GitHub 저장소 생성 옵션](artifacts/ui-project-create.png) |
+### 진행 상황과 사용 한도 보기
 
-| GitHub 저장소 프로젝트 생성 팝업 | CLI 인증 팝업 |
-| --- | --- |
-| ![조직 저장소와 clone 경로를 확인하는 프로젝트 생성 팝업](artifacts/ui-github-project-popup.png) | ![Codex Claude GitHub CLI 인증 팝업](artifacts/ui-cli-auth-popup.png) |
+![기다리는 요청, 진행 중인 작업, 공급자별 사용 한도를 보여주는 대시보드](artifacts/readme-dashboard.png)
 
-## 지원 환경과 검증 현황
+- 답을 기다리는 요청이 맨 위에 모이고, 그 자리에서 허용하거나 거부합니다.
+- 계정별 5시간·주간 사용량과 초기화 시각을 봅니다. 한도에 걸린 작업은 초기화된 뒤 이어서 실행할 수 있습니다.
+- Claude 전체 초기화권은 직접 사용하거나 만료 30분 전에 자동으로 사용할 수 있습니다.
+- 계정을 여러 개 등록하고, 하던 대화를 다른 계정이나 공급자로 이어갑니다.
 
-| 환경 | 방식 | 실제 사용 확인 |
-| --- | --- | --- |
-| Linux x86_64 | 소스·압축 배포·Docker·데스크톱(AppImage·deb) | ✅ 확인 |
-| Windows 10/11 x64 | 네이티브 노드(WSL 없음), 데스크톱 앱(exe), WSL2 | ✅ 확인(네이티브 노드·데스크톱 앱) |
-| Android 6 이상 | WebView 앱(서버 주소 입력) | ✅ 확인 |
-| macOS x64·arm64 | 압축 배포·데스크톱(dmg·zip) | ⚠️ 미확인 — 빌드 산출물은 만들지만 실제 Mac에서 실행해 보지 않음 |
-| iOS | 전용 앱 없음, 모바일 브라우저(Safari)로 웹 UI 사용 | ⚠️ 미확인 — iPhone·iPad에서 확인해 보지 않음 |
+### 에이전트끼리 일을 나누고 토론시키기
 
-macOS·iOS에서 문제가 있으면 [이슈](https://github.com/ljy1348/web-agent-manager/issues)로 알려 주세요.
+![Claude와 Codex가 라운드별로 의견을 주고받는 토론 화면](artifacts/readme-discussion.png)
 
-**필요한 것**
+- 채팅 중인 에이전트가 다른 공급자의 에이전트에게 일을 맡기고 결과를 받아 옵니다. 맡은 쪽이 되물을 수도 있습니다.
+- 큰 작업을 여러 개로 나눠 여러 컴퓨터와 계정에서 동시에 진행합니다. 순서와 재시도, 코드 모으기는 WAM이 맡고, 채팅마다 켜고 끌 수 있습니다.
+- 에이전트들을 쟁점이 없어질 때까지 토론시키고, 중간에 의견을 보탤 수 있습니다.
 
-- Node.js 22 이상(Windows 데스크톱 앱과 Docker 이미지는 포함)
-- 관리할 CLI: Codex CLI, Claude Code, Grok CLI, Antigravity CLI(`agy` 1.5.22 이상) 중 필요한 것 — 회귀 검증 기준은 Codex CLI 0.146.0, Claude Code 2.1.231
-  - Antigravity는 새 채팅과 대화 재개 시 Auto 모드를 요청합니다. 읽기 전용 프로필은 Plan 모드를 유지합니다. 계정이나 [터미널 샌드박스](https://antigravity.google/docs/sandbox/)가 Auto를 지원하지 않으면 CLI가 기본 모드로 열려 명령 실행 시 승인을 요청할 수 있습니다.
-- Linux·macOS·WSL2: tmux 3.4 이상
-- Git, GitHub CLI(`gh`) — GitHub 기능을 쓸 때
+### 코드 확인하고 합치기
 
-CLI 로그인은 WAM이 토큰을 받는 방식이 아닙니다. 헤더의 키 버튼에서 각 CLI의 공식 로그인 명령을 터미널로 띄우고, 인증 URL만 화면에 보여줍니다.
+![PR에서 바뀐 코드를 좌우로 비교하는 화면](artifacts/readme-pr-diff.png)
+
+- 바뀐 코드를 파일별로 보고 커밋, 푸시하거나 되돌립니다.
+- 채팅마다 별도 작업 폴더(worktree)를 만들어 여러 작업이 섞이지 않게 할 수 있습니다.
+- GitHub 이슈, PR, Actions를 확인하고 PR을 합칩니다.
+
+### 그 밖에
+
+- **여러 컴퓨터:** 회사 PC, 집 PC, 서버의 WAM을 연결해 한 화면에서 씁니다.
+- **예약 실행:** 정한 시각에 한 번 또는 매일 작업을 시킵니다.
+- **세션 보관:** 채팅을 백업하고 복원합니다. Claude Code가 오래된 기록을 지우기 전에 자동으로 백업합니다.
+- **앱 업데이트:** 화면에서 새 버전을 확인하고 설치합니다.
+- **문제 신고:** 앱 메뉴나 설정에서 최근 오류를 모아 개인정보를 가린 신고 내용을 만들고, 확인한 뒤 GitHub에 올립니다.
+
+네 공급자가 같은 기능을 갖도록 맞추고 있습니다. CLI에 기능이 없어 빠진 것은 [공급자별 지원 표](docs/features.md#공급자별-지원-표)에 이유를 적어 두었습니다.
 
 ## 설치
 
-설치 방식별 자세한 안내는 [설치 문서](docs/installation.md)를 봅니다.
+에이전트를 실행할 컴퓨터에 설치합니다. 휴대폰과 다른 PC에서는 브라우저로 접속합니다.
 
-### Docker (Linux 서버)
+| 내 환경 | 추천 방법 | 실제 사용 확인 |
+| --- | --- | --- |
+| Windows 10/11 | [데스크톱 앱](#windows와-macos-데스크톱-앱) | 확인함 |
+| macOS (Apple Silicon) | [데스크톱 앱](#windows와-macos-데스크톱-앱) | 0.9.0 미리보기로 확인하는 중 |
+| macOS (Intel) | [압축 배포](#압축-배포) | 확인하지 못함 |
+| Linux 서버 | [압축 배포](#압축-배포) 또는 [Docker](#docker) | 확인함 |
+| Android | [앱 직접 빌드](android/README.md) 또는 브라우저 | 확인함 |
+| iPhone, iPad | 브라우저 | 확인하지 못함 |
 
-앱과 Node.js·tmux·Git·GitHub CLI·Codex CLI·Claude Code가 함께 들어 있는 이미지입니다.
+**미리 준비할 것**
 
-```bash
-docker compose up -d --build
-```
+- 사용할 CLI 하나 이상: Claude Code, Codex, Grok CLI, Antigravity CLI(1.5.22 이상)
+- Linux와 macOS: tmux 3.4 이상
+- GitHub 기능을 쓸 때: Git과 GitHub CLI(`gh`)
 
-`http://localhost:4317`에 접속해 첫 관리자 계정을 만듭니다.
+### Windows와 macOS 데스크톱 앱
 
-### 압축 배포 (Linux·macOS·Windows)
+1. [릴리스](https://github.com/ljy1348/web-agent-manager/releases)에서 설치 파일을 받습니다. Windows는 이름에 `Setup`이 있는 exe, Apple Silicon Mac은 이름이 `mac-apple-silicon.dmg`로 끝나는 파일입니다. 파일마다 설명이 함께 나옵니다. Windows에서 설치 없이 쓰려면 `windows-portable.zip`을 받아 풀고 `web-agent-manager.exe`를 실행합니다.
+2. 앱을 열고 시작 방식을 고릅니다.
+   - **이 PC에서 WAM 실행:** 이 컴퓨터에서 에이전트를 돌립니다. Node.js는 앱에 들어 있습니다.
+   - **다른 WAM에 접속:** 이미 설치한 서버를 여는 창으로 씁니다.
 
-[Releases](https://github.com/ljy1348/web-agent-manager/releases)에서 운영체제에 맞는 zip을 받아 풀고 설치 스크립트 하나만 실행합니다. 의존성 설치, 관리자 생성, 스킬·MCP 연결 확인, 서버 실행까지 이어집니다.
+두 방식 모두 창을 닫아도 트레이(macOS는 메뉴 막대)에 남아 계속 실행됩니다. macOS에서는 ⌘Q도 창만 닫습니다. 끄려면 트레이 아이콘에서 `종료`를 누르세요. 컴퓨터가 절전에 들어가면 작업도 멈추므로, 계속 돌리려면 같은 메뉴에서 `절전 방지`를 켜세요. 노트북 덮개를 닫거나 직접 절전을 누르는 것은 막지 못합니다.
+
+> **macOS에서 "손상되었기 때문에 열 수 없습니다"가 나오면** 앱을 `응용 프로그램`으로 옮긴 뒤 터미널에서 아래 명령을 실행합니다. 아직 Apple 서명을 하지 않아 나오는 안내입니다. 이 저장소의 릴리스에서 받은 파일에만 사용하세요.
+>
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/web-agent-manager.app
+> ```
+
+### 압축 배포
+
+Node.js 22 이상을 설치하고 [릴리스](https://github.com/ljy1348/web-agent-manager/releases)에서 운영체제에 맞는 `web-agent-manager-server-v<버전>-…zip`을 받아 풉니다. 그 안에서 파일 하나만 실행하면 관리자 계정 만들기와 서버 실행까지 이어집니다.
 
 | 운영체제 | 실행할 파일 |
 | --- | --- |
 | Linux | `./setup.sh` |
 | macOS | `setup.command` |
-| Windows(네이티브, WSL 없음) | `setup-windows-native.cmd` |
-| Windows(WSL2) | `setup-windows.cmd` |
+| Windows | `setup-windows-native.cmd` |
+| Windows (WSL2) | `setup-windows.cmd` |
 
-### Windows 데스크톱 앱
+끝나면 `http://localhost:4317`을 엽니다.
 
-설치형(`web-agent-manager Setup <버전>.exe`) 또는 압축만 풀면 되는 zip을 실행하고, 첫 화면에서 고릅니다.
-
-- **이 PC에서 WAM 실행**: Node.js 설치 없이 앱 안에서 서버를 띄웁니다. 창을 닫으면 트레이에 남고, 로그온 시 자동 시작을 켤 수 있습니다.
-- **다른 WAM에 접속**: 다른 컴퓨터나 WSL2에서 도는 WAM을 여는 창으로 씁니다.
-
-직접 빌드하려면 Windows PC에서 저장소를 받은 뒤 `packaging\build-desktop-windows.cmd`를 실행합니다.
-
-### 소스에서 실행
+### Docker
 
 ```bash
-npm ci
-npm run build
-
-export WEB_AGENT_MANAGER_ADMIN_USERNAME='관리자 아이디'
-export WEB_AGENT_MANAGER_ADMIN_PASSWORD='12자 이상의 비밀번호'
-npm run admin:create
-unset WEB_AGENT_MANAGER_ADMIN_PASSWORD
-
-npm start   # 기본 포트 4317
+git clone https://github.com/ljy1348/web-agent-manager.git
+cd web-agent-manager
+docker compose up -d --build
 ```
 
-환경변수는 [.env.example](.env.example)을 참고합니다. 개발 서버는 `npm run dev`입니다.
+`http://localhost:4317`에서 관리자 계정을 만듭니다. 이때 필요한 설정 코드는 `docker compose logs`에 나옵니다. 처음에는 이 컴퓨터에서만 접속되며, 다른 기기에서 직접 접속하려면 `WEB_AGENT_MANAGER_BIND=0.0.0.0 docker compose up -d`로 실행합니다. Claude Code, Codex, Grok CLI가 들어 있고 Antigravity CLI는 없습니다.
 
-### Android 앱
+소스에서 실행하는 방법과 환경별 안내는 [설치 문서](docs/installation.md)에 있습니다.
 
-`android/`에서 APK를 빌드해 설치하고, 첫 실행 때 WAM 서버 주소를 입력합니다. 홈 화면 사용량 위젯과 FCM 푸시(본인 Firebase 프로젝트로 빌드 시)를 지원합니다. 자세한 내용은 [android/README.md](android/README.md)를 봅니다.
+## 시작하기
 
-## 처음 사용하기
+1. 관리자 계정으로 로그인합니다.
+2. CLI 인증 창에서 사용할 공급자에 로그인합니다. 각 CLI의 공식 로그인을 사용하며 WAM은 토큰을 보여주거나 저장하지 않습니다.
+3. 프로젝트를 추가하고 새 채팅을 시작합니다. 프로젝트 없이 시작할 수도 있습니다.
+4. 에이전트끼리 일을 맡기게 하려면 위쪽 연동 알림을 눌러 스킬과 MCP를 연결합니다.
 
-1. 첫 접속에서 관리자 계정을 만들고 로그인합니다.
-2. 로그인되지 않은 CLI가 있으면 인증 창이 열립니다. 각 CLI 로그인을 마칩니다.
-3. 상단 연동 알림이 뜨면 눌러서 WAM 스킬과 MCP를 연결합니다.
-4. 프로젝트를 추가(새 폴더·기존 폴더·GitHub clone)하고 채팅을 시작합니다.
-5. 다른 컴퓨터에도 WAM을 설치했다면 `설정 → 컴퓨터 연결`에서 연결하면 `컴퓨터` 탭이 나타납니다([여러 컴퓨터 연결](docs/operations/connected-computers.md)).
+## 외부에서 접속할 때
 
-관리자는 `설정 → 운영 → 권한 요청 및 시작 화면`에서 **권한 요청 자동 승인**을 켤 수 있습니다. 기본값은 꺼짐입니다. 켜면 모든 프로젝트와 채팅의 명령 실행, 파일 변경, MCP 호출을 별도 확인 없이 허용하므로 신뢰하는 환경에서만 사용하세요. 질문과 선택지는 직접 답하며 폴더 신뢰와 업데이트는 따로 설정합니다.
+WAM은 컴퓨터에서 명령을 실행할 수 있는 도구입니다. 인터넷에 포트를 그대로 열지 마세요.
+
+- Tailscale 같은 VPN으로 접속하거나, HTTPS를 처리하는 프록시 뒤에 두고 `WEB_AGENT_MANAGER_PUBLIC_URL`에 실제 주소를 적습니다.
+- 2단계 인증(MFA)을 켭니다. 외부망에서 삭제나 PR 머지를 하려면 MFA로 본인 확인해야 합니다.
+- `.env` 같은 민감한 파일과 전체 백업은 MFA로 확인해도 외부망에서 막습니다.
+- **권한 요청 자동 승인**은 기본으로 꺼져 있습니다. 켜면 모든 채팅의 명령을 확인 없이 허용하므로 신뢰하는 환경에서만 사용하세요.
+
+설정 방법은 [운영 배포](docs/operations/deployment.md), 보호 범위는 [보안 경계](docs/security-model.md)에 있습니다. 취약점은 공개 이슈 대신 [보안 제보](SECURITY.md) 절차로 알려 주세요.
 
 ## 문서
 
-| 문서 | 내용 |
+| 하고 싶은 일 | 문서 |
 | --- | --- |
-| [기능 상세](docs/features.md) | 분야별 전체 기능과 동작 방식 |
-| [설치](docs/installation.md) | Docker·압축 배포·데스크톱·Android·소스 설치 상세 |
-| [운영 배포와 환경 설정](docs/operations/deployment.md) | 환경변수·신뢰 네트워크, 배포 점검, systemd·자동 재시작, Slack |
-| [여러 컴퓨터 연결](docs/operations/connected-computers.md) | 연결, 설정 동기화, 프로젝트 이동, 인증 동기화, Windows 노드 |
-| [에이전트 세션 연동](docs/agent-integration.md) | 스킬·MCP, Claude ↔ Codex 위임 |
-| [보안 경계](docs/security-model.md) | 권한 구분, 파일·네트워크·자격증명 보호 |
-| [개발 구조와 검증](docs/development.md) | 코드 구조, 테스트 명령, 호환성 주의 |
-| [docs/operations](docs/operations) | 백업·복구, 자격증명 vault, 로그인 보안, PR 자동 병합 등 운영 절차 |
-| [CODETREE.md](CODETREE.md) | 주요 파일·함수와 역할 목록 |
+| 기능을 자세히 알아보기 | [기능 상세](docs/features.md) |
+| 환경에 맞게 설치하기 | [설치](docs/installation.md) |
+| 서버로 계속 운영하기 | [운영 배포](docs/operations/deployment.md) · [앱 업데이트](docs/operations/app-update.md) · [백업과 복구](docs/operations/full-backup-restore.md) |
+| 컴퓨터 여러 대 연결하기 | [여러 컴퓨터 연결](docs/operations/connected-computers.md) |
+| 에이전트에게 위임하고 토론시키기 | [에이전트 연동](docs/agent-integration.md) |
+| 코드 고치기 | [개발 구조와 검증](docs/development.md) · [코드 목록](CODETREE.md) |
 
 ## 개발
 
+Node.js 22 이상과 tmux가 필요합니다.
+
 ```bash
+npm ci
 npm run dev        # 개발 서버
-npm run verify     # 타입 검사·단위 테스트·빌드
-npm run test:ui    # Playwright 화면 테스트
+npm run verify     # 타입 검사, 단위 테스트, 빌드
+npm run test:ui    # 화면 테스트
 ```
 
-자세한 구조와 검증 범위는 [개발 구조와 검증](docs/development.md)을 봅니다.
+CLI의 화면이나 기록 형식이 바뀌면 일부 기능이 잠시 동작하지 않을 수 있습니다. 문제를 발견하면 CLI 버전과 함께 [이슈](https://github.com/ljy1348/web-agent-manager/issues)로 알려 주세요.
 
-## 보안 요약
-
-- 로그인 세션·CSRF, 선택적 TOTP MFA, 중요한 작업 전 재인증을 사용합니다.
-- 삭제·프로세스 종료처럼 되돌릴 수 없는 작업과 `.env` 같은 민감 파일은 신뢰 네트워크(내부망·VPN)에서만 허용합니다.
-- 각 CLI의 인증 파일·토큰은 읽거나 화면에 보여주지 않습니다. WAM이 직접 받은 자격증명(Slack·MCP·webhook)은 암호화 vault에만 보관합니다.
-- 외부에 공개할 때는 HTTPS reverse proxy 뒤에 두고 `WEB_AGENT_MANAGER_PUBLIC_URL`을 실제 주소로 지정합니다.
-
-전체 내용은 [보안 경계](docs/security-model.md), 취약점 제보는 [SECURITY.md](SECURITY.md)를 봅니다.
-
-## 호환성 주의
-
-공급자 CLI의 기록 형식과 TUI 화면은 CLI 업데이트에 따라 바뀔 수 있습니다. 위 기준 버전에서 회귀 검증하며, 사용량을 읽지 못하면 0으로 바꾸지 않고 마지막 정상 값과 상태 표시를 유지합니다.
+[MIT License](LICENSE)

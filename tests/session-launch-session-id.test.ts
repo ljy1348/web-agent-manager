@@ -101,6 +101,22 @@ function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionI
 }
 
 describe("SessionManager 새 세션 ID 예약", () => {
+  it("공용 기억 인자를 새로 시작할 때 붙이고, 만들지 못해도 채팅은 시작한다", () => {
+    const { manager, chatId } = buildManager("grok", true);
+    const started = (): string[] => spawnSyncMock.mock.calls.map((call) => call[1] as string[]).filter((args) => args[0] === "new-session").at(-1)!;
+    const launchArgs = vi.fn(() => ["--rules", "규칙 1\n규칙 2"]);
+    manager.setSharedMemory({ launchArgs });
+    manager.start(chatId, false);
+    expect(launchArgs).toHaveBeenCalledWith("grok", 1);
+    expect(started().slice(-2)).toEqual(["--rules", "규칙 1\n규칙 2"]);
+    const other = buildManager("grok", true);
+    other.manager.setSharedMemory({ launchArgs: () => { throw new Error("디스크 가득 참"); } });
+    other.manager.start(other.chatId, false);
+    expect(started()).not.toContain("--rules");
+    expect(started()).toContain("--session-id");
+    manager.close(); other.manager.close();
+  });
+
   // 위임으로 모델을 지정한 채팅은 실제 실행 인자에 모델·추론 강도가 붙어야 한다(#169).
   it("위임 채팅에 지정한 모델·추론 강도를 실행 인자에 붙이고 서버가 사는 동안 유지한다", () => {
     const { manager, chatId } = buildManager("codex", false);
@@ -110,6 +126,23 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const tail = launchArgs.slice(launchArgs.indexOf("--"));
     expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"high\""]);
     manager.close();
+  });
+
+  // 추가 계정은 자기 설정 폴더를 읽어, 첫 실행 처리를 하지 않으면 채팅이 테마 선택 화면에서 시작한다(#125).
+  it("추가 계정 채팅은 그 계정 폴더의 첫 실행을 처리하고 폴더 신뢰는 넘기지 않는다", () => {
+    const { manager, chatId } = buildManager("claude", true);
+    const prepareAccountConfig = vi.fn();
+    Object.assign((manager as any).getAdapter("claude"), { prepareAccountConfig });
+    manager.start(chatId, false);
+    expect(prepareAccountConfig).not.toHaveBeenCalled();
+    manager.close();
+
+    const added = buildManager("claude", true);
+    Object.assign((added.manager as any).getAdapter("claude"), { prepareAccountConfig });
+    (added.manager as any).accounts.resolveForChat = () => ({ id: 5, config_dir: "/data/accounts/work" });
+    added.manager.start(added.chatId, false);
+    expect(prepareAccountConfig.mock.calls).toEqual([["/data/accounts/work"]]);
+    added.manager.close();
   });
 
   it("Grok 새 채팅은 시작 전에 UUID를 저장하고 --session-id로 실행한다", () => {
@@ -130,6 +163,24 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const row = database.prepare("SELECT provider_session_id AS sessionId FROM chats WHERE id = ?").get(chatId) as { sessionId: string | null };
     expect(row.sessionId).toBeNull();
     expect(createLaunch).toHaveBeenCalledWith(expect.any(String), undefined, undefined, undefined);
+    manager.close();
+  });
+
+  it("껐다가 바로 켠 채팅은 옛 터미널이 늦게 끝나도 새 터미널과 연결을 유지한다(#246)", async () => {
+    const { database, manager, chatId, setStoredHistory } = buildManager("codex", false);
+    setStoredHistory("saved-session");
+    manager.start(chatId, true);
+    const oldExit = ptyExitCallback!;
+    await manager.stop(chatId, null as never);
+    manager.start(chatId, true);
+    const terminals = (manager as unknown as { terminals: Map<number, unknown> }).terminals;
+    const attached = terminals.get(chatId);
+    oldExit({ exitCode: 0 });
+    expect(attached).toBeDefined();
+    expect(terminals.get(chatId)).toBe(attached);
+    expect(database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running" });
+    ptyExitCallback!({ exitCode: 0 });
+    expect(terminals.has(chatId)).toBe(false);
     manager.close();
   });
 

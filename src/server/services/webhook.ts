@@ -79,10 +79,14 @@ function safeFailure(error: unknown): string {
   return "transport_failed";
 }
 
-async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number }> {
+// 검사한 주소에 고정해 웹훅을 보낸다.
+export async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number }> {
   const dispatcher = new Agent({
     connect: {
-      lookup: (_hostname, _options, callback) => callback(null, target.address, target.family),
+      // Node 20부터는 all: true로 호출해 주소 배열을 기대한다(#110).
+      lookup: (_hostname, options, callback) => options.all
+        ? callback(null, [{ address: target.address, family: target.family }])
+        : callback(null, target.address, target.family),
     },
   });
   try {

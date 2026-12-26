@@ -1,3 +1,4 @@
+import { supportsFeature } from "../../shared/providers";
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -8,22 +9,36 @@ import type { AppDatabase } from "../core/database";
 import type { ModelOptions, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountRecord, Provider, UsageRecord, UsageWindow } from "../../shared/types";
 import type { RealtimeHub } from "./realtime";
+import { accountFingerprint } from "./account-fingerprint";
+import type { UsageAccountRow } from "../../shared/usage-account";
 import type { AgentAccountService } from "./agent-accounts";
 import { disabledProviders } from "./provider-preferences";
 import { TerminalScreen } from "./terminal-screen";
 import { todayResetTime } from "../providers/usage-utils";
+import { UsageThrottledError } from "../providers/usage-collector";
 import { createLogger } from "../core/logger";
 import type { Notifier } from "./notifier";
 import type { UsageResetNotifier } from "./usage-reset-notifier";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 import { consumeCodexResetCredit, readCodexResetCredits, type CodexResetCredits, type CodexResetCreditConsumeOptions, type CodexResetCreditConsumeResult } from "../providers/codex-rate-limits";
 import { consumeClaudeResetCredit } from "../providers/claude-usage-collector";
+import type { ClaudeKeychain } from "./claude-keychain";
 import { killProcessTree, resolveExecutableCommand, resolvePtyCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import { resolveTerminalExecutable } from "./direct-terminal";
 import { CODEX_USAGE_KEEPALIVE_MAX_ATTEMPTS, USAGE_KEEPALIVE_COOLDOWN_MS, usageKeepaliveHasRemainingAttempts, usageKeepaliveMinimumResponseChars, usageKeepalivePrompt } from "../../shared/usage-keepalive";
 
 const usageLog = createLogger("usage-check");
+
+// 실패 원인을 볼 수 있게 화면 끝부분만 로그용으로 뽑는다. 이메일·주소의 쿼리·긴 토큰·계정 폴더 이름은 가린다(#141).
+export function keepaliveScreenTail(text: string): string[] {
+  return text.split("\n").map((line) => line.trim()).filter(Boolean).slice(-12).map((line) => line
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<이메일>")
+    .replace(/(https?:\/\/[^\s?#]+)[?#]\S*/g, "$1?<생략>")
+    .replace(/(\/home\/|\/Users\/|\\Users\\)[^/\\\s]+/g, "$1<계정>")
+    .replace(/[A-Za-z0-9_-]{24,}/g, "<토큰>")
+    .slice(0, 160));
+}
 
 // Claude 5시간 세션 창이 리셋 시각을 지난 직후, 실제 대화 없이 상태 조회 전용 PTY만 조용히 /usage를
 // 반복 조회하면 "Current session" 블록이 사라지는 게 아니라 리셋 전 마지막 스냅샷을 그대로 계속
@@ -53,11 +68,13 @@ const MONITOR_PTY_MAX_AGE_MS = 3 * 60 * 60_000;
 // 초기화 감지 뒤 고정 메시지를 보내기까지 두는 간격. 이 사이에 조회 PTY를 새로 띄워, CLI가 아직
 // 옛 창을 들고 있는 경계 구간을 지나 새 창을 정확히 잡은 상태에서 고정하도록 한다(#57).
 const KEEPALIVE_RESTART_DELAY_MS = 60_000;
-// 고정용 임시 PTY가 뜨기를 기다리는 한계. Codex는 15초 안에 준비되지 않아 고정이 통째로 실패했다.
-const KEEPALIVE_READY_TIMEOUT_MS = 90_000;
+// 고정용 임시 PTY가 뜨기를 기다리는 한계. 정상이면 몇 초면 뜨므로, 첫 창에서 안 뜨면 새로 띄워 더 길게 기다린다(#141).
+const KEEPALIVE_READY_TIMEOUTS_MS = [30_000, 60_000];
 // 전송 또는 사후 고정 확인이 실패했을 때 다음 시도까지 한 번의 조회 주기를 둔다. 첫 시도는
 // KEEPALIVE_RESTART_DELAY_MS 뒤 그대로 나가고, 실패한 0% 창은 1분 뒤 더 긴 문구로 재시도한다.
 const KEEPALIVE_RETRY_INTERVAL_MS = 60_000;
+// 실패가 이어지면 간격을 두 배씩 늘린다. 스스로 풀리지 않는 실패가 CLI를 끝없이 띄우지 않게 한다(#125).
+const KEEPALIVE_RETRY_MAX_MS = 30 * 60_000;
 // Codex 응답 뒤 첫 사용량 재확인을 당기는 시간과, 0% reset 시각이 정말 멈췄는지 보는 최소 간격.
 const KEEPALIVE_VERIFY_DELAY_MS = 10_000;
 // reset 표시는 분 단위라 60초보다 길게 떨어져야, 계속 미끄러지는 창을 같은 문자열로 오인하지 않는다.
@@ -80,6 +97,7 @@ export function codexKeepaliveExecArgs(isolatedDirectory: string, prompt: string
     "--skip-git-repo-check",
     "--ignore-user-config",
     "--ignore-rules",
+    "--ephemeral",
     "--sandbox", "read-only",
     "--color", "never",
     "--json",
@@ -122,8 +140,8 @@ export function parseCodexKeepaliveExecOutput(output: string, minimumResponseCha
   return { responseChars, usage };
 }
 
-// 계정 인증 환경만 전달하고 매 실행마다 빈 임시 cwd를 만든다. 세션 JSONL은 보존해 이후에도 실제
-// 질문·답변을 감사할 수 있지만, 정확한 keepalive 문구라 history-sync가 일반 채팅에서는 숨긴다.
+// 계정 인증 환경만 전달하고 매 실행마다 빈 임시 cwd를 만든다. 실행할 때마다 대화 기록이 쌓이지 않게
+// --ephemeral로 돌리며(#186), 보낸 시각과 응답 글자 수는 서버 로그에 남는다.
 export async function runCodexKeepaliveExec(options: {
   command: string;
   env: Record<string, string>;
@@ -237,7 +255,7 @@ function storedCodexResetCredits(details: Record<string, unknown>): CodexResetCr
   if (!value || typeof value !== "object") return null;
   const credits = value as Partial<CodexResetCredits>;
   if (!Number.isInteger(credits.availableCount) || Number(credits.availableCount) < 0) return null;
-  return { availableCount: Number(credits.availableCount), expiresAt: typeof credits.expiresAt === "string" ? credits.expiresAt : null };
+  return { availableCount: Number(credits.availableCount), expiresAt: typeof credits.expiresAt === "string" ? credits.expiresAt : null, ...(credits.limitOnly === true ? { limitOnly: true as const } : {}) };
 }
 
 // TUI·app-server의 새 값과 직전 캐시를 합치되 같은 개수의 정상 기한은 보존한다.
@@ -562,6 +580,9 @@ interface MonitorState {
   // 허용할 시각과 연속 fallback 횟수를 기억한다. 사용자가 누른 수동 새로고침은 이 시각을 우회한다.
   usagePollNotBeforeAt?: number;
   usageFallbackStreak?: number;
+  // 공급자가 요청 제한을 알린 동안은 수동 새로고침도 보내지 않는다(#105).
+  usageThrottledUntil?: number;
+  resetCreditsCheckedAt?: number;
   // keepalive 타이머가 실행될 때 가장 최근 관측이 fresh였는지 확인한다. false면 보존 DB 숫자를
   // 현재값으로 오인해 비용이 드는 턴을 보내지 않는다.
   usageObservationFresh?: boolean;
@@ -587,8 +608,12 @@ interface MonitorState {
   keepaliveConfirmation?: CodexKeepaliveConfirmation;
   keepaliveVerificationTimer?: NodeJS.Timeout;
   keepalivePromptAttempt?: number;
+  // Codex 외 공급자의 세션 유지가 연달아 실패한 횟수. 성공하거나 보낼 필요가 없어지면 지운다.
+  keepaliveFailures?: number;
   // exec가 끝나기 전에 재시도 타이머가 또 보내면 긴 답이 겹쳐 한도만 소모한다.
   keepaliveSendInFlight?: boolean;
+  // 연결된 메인이 이 계정을 맡고 있는지. 같은 상태를 매분 로그로 남기지 않으려고 기억한다.
+  keepaliveCovered?: boolean;
   // 파싱에 실제로 넘긴 원본 화면 텍스트를 매 조회마다 남겨, 파싱이 왜 실패·이상하게 됐는지 웹에서
   // 직접 확인할 수 있게 한다("숫자만 보지 말고 실제 CLI 화면을 보고 싶다"는 실사용 요청으로 추가함).
   lastSnapshot?: { text: string; capturedAt: string };
@@ -712,6 +737,7 @@ export function decideFreshUsageAdoption(
   previousDetailsJson: string | null | undefined,
   primaryWindowId: string | undefined,
   zeroConfirm: ZeroUsageConfirmState,
+  settlesDown = false,
 ): FreshUsageDecision {
   const parsedWindows = parseWindows(parsed.details_json);
   const previousWindows = parseWindows(previousDetailsJson);
@@ -719,7 +745,7 @@ export function decideFreshUsageAdoption(
   const primaryId = primaryWindowId ?? parsedWindows[0]?.id;
   const zeroRegressedIds = regressedIds.filter((id) => parsedWindows.find((window) => window.id === id)?.usedPercent === 0);
   const resetConfirm = { streak: 0, recycled: false };
-  if (primaryId && regressedIds.includes(primaryId) && !zeroRegressedIds.includes(primaryId)) {
+  if (!settlesDown && primaryId && regressedIds.includes(primaryId) && !zeroRegressedIds.includes(primaryId)) {
     return { kind: "reject", zeroConfirm: resetConfirm };
   }
   if (!zeroRegressedIds.length) return { kind: "adopt", record: parsed, zeroConfirm: resetConfirm };
@@ -743,6 +769,12 @@ const REJECTED_ADOPT_STREAK = 5;
 
 const CLAUDE_USAGE_BACKOFF_BASE_MS = 2 * 60_000;
 const CLAUDE_USAGE_BACKOFF_MAX_MS = 15 * 60_000;
+// 거절 응답이 알려준 대기 시간을 따르되, 비정상적으로 긴 값 때문에 조회가 멈추지 않게 하는 상한(#105).
+const USAGE_RETRY_AFTER_MAX_MS = 60 * 60_000;
+// 거절돼도 마지막 정상 값이 이보다 새로우면 실패로 표시하지 않는다.
+const USAGE_RECENT_SUCCESS_MS = 10 * 60_000;
+// 초기화권까지 확인하는 Claude 조회 간격.
+const CLAUDE_RESET_CREDITS_INTERVAL_MS = 60 * 60_000;
 
 // 사용자 quota와 무관한 /usage 상세 조회 fallback만 자동 폴링 백오프 대상으로 삼는다.
 export function isClaudeUsageFallbackError(errorCode: UsageRecord["error_code"] | undefined): boolean {
@@ -759,8 +791,18 @@ export function claudeUsageBackoffMs(fallbackStreak: number): number {
   return Math.min(CLAUDE_USAGE_BACKOFF_MAX_MS, CLAUDE_USAGE_BACKOFF_BASE_MS * 2 ** Math.max(0, fallbackStreak - 1));
 }
 
+// 초기화권 만료 시각을 서버 시간대의 "12월 26일 01:00"처럼 바꾼다.
+function creditExpiryText(expiresAt: string): string {
+  const date = new Date(expiresAt);
+  if (Number.isNaN(date.getTime())) return expiresAt;
+  const pad = (value: number): string => String(value).padStart(2, "0");
+  return `${date.getMonth() + 1}월 ${date.getDate()}일 ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
 // 공급자별 구조화 API/RPC를 1분마다 조회하고 실패한 주기에만 경량 PTY로 폴백한다.
 export class UsageMonitor {
+  private keepaliveCoverage?: (row: UsageAccountRow) => boolean;
+  private claudeKeychain?: ClaudeKeychain;
   // 계정마다 독립 사용량 상태가 있으므로 "공급자:계정ID"를 키로 쓴다.
   private readonly monitors = new Map<string, MonitorState>();
   private readonly adapters: ProviderAdapter[];
@@ -770,6 +812,8 @@ export class UsageMonitor {
   private consumeResetCredit = consumeCodexResetCredit;
   private consumeClaudeResetCredit = consumeClaudeResetCredit;
   private stopping = false;
+  // 로그인 파일이 없을 때 수집기가 부른다. 허용되지 않았으면 null이다.
+  private readonly readClaudeCredentials = async (configDir: string | null): Promise<string | null> => await this.claudeKeychain?.read(configDir) ?? null;
 
   constructor(
     private readonly database: AppDatabase,
@@ -858,12 +902,26 @@ export class UsageMonitor {
     const disabled = disabledProviders(this.database);
     const rows = this.database.prepare(`
       SELECT usage_status.*, usage_keepalive_prompts.sent_at AS keepalive_sent_at,
-        usage_keepalive_prompts.reason AS keepalive_reason
+        usage_keepalive_prompts.reason AS keepalive_reason, agent_accounts.label AS account_label
       FROM usage_status
+      LEFT JOIN agent_accounts ON agent_accounts.id = usage_status.account_id
       LEFT JOIN usage_keepalive_prompts USING(provider, account_id)
       ORDER BY usage_status.provider, usage_status.account_id
     `).all() as UsageRecord[];
-    return rows.filter((row) => !disabled.has(row.provider));
+    const keychain = this.claudeKeychain?.state() ?? null;
+    return rows.filter((row) => !disabled.has(row.provider)).map((row) => (keychain && row.provider === "claude" ? { ...row, claude_keychain: keychain } : row));
+  }
+
+  // macOS 키체인에서 Claude 로그인 정보를 읽는 기능을 연결한다(#207).
+  setClaudeKeychain(keychain: ClaudeKeychain): void { this.claudeKeychain = keychain; }
+
+  // 키체인 읽기를 켜거나 끄고, 켰으면 1시간 간격을 기다리지 않고 초기화권까지 바로 확인한다.
+  setClaudeKeychainEnabled(enabled: boolean): void {
+    if (!this.claudeKeychain) throw new Error("키체인 읽기를 사용할 수 없습니다.");
+    this.claudeKeychain.setEnabled(enabled);
+    if (!enabled) return;
+    for (const monitor of this.monitors.values()) if (monitor.adapter.id === "claude") monitor.resetCreditsCheckedAt = undefined;
+    this.refresh("claude");
   }
 
   // 가장 최근 사용량 조회 때 파서에 실제로 넘어간 원본 화면 텍스트를 반환한다(터미널 스냅샷 보기용).
@@ -896,6 +954,7 @@ export class UsageMonitor {
       monitor.modelOptions = undefined;
       monitor.failureCount = 0;
       monitor.usagePollNotBeforeAt = undefined;
+      monitor.usageThrottledUntil = undefined;
       monitor.usageFallbackStreak = 0;
       if (monitor.terminal) this.recycleTerminal(monitor);
       this.requestUsage(monitor, true);
@@ -924,7 +983,7 @@ export class UsageMonitor {
     try {
       const environment = this.accounts.environment(monitor.account);
       const result = provider === "claude"
-        ? await this.consumeClaudeResetCredit(environment, undefined, options)
+        ? await this.consumeClaudeResetCredit(environment, undefined, options, this.readClaudeCredentials)
         : await this.consumeResetCredit(environment, undefined, options);
       if (result.outcome === "nothingToReset") throw new Error("현재 사용량은 초기화가 필요하지 않습니다.");
       if (result.outcome === "noCredit") throw new Error(`사용 가능한 ${label} 초기화권이 없습니다.`);
@@ -975,24 +1034,35 @@ export class UsageMonitor {
     monitor.resetCreditAutoTimer.unref();
   }
 
+  // 초기화권 알림에 쓸 이름. 같은 공급자의 계정이 여러 개면 어느 계정인지 붙인다(#222).
+  private resetCreditOwner(provider: "codex" | "claude", accountId: number): string {
+    const label = provider === "claude" ? "Claude" : "Codex";
+    const accounts = this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ?").all(provider) as Array<{ id: number; label: string }>;
+    const account = accounts.length > 1 ? accounts.find((item) => item.id === accountId) : undefined;
+    return account ? `${label} '${account.label}' 계정` : label;
+  }
+
   // 만료 임박 초기화권을 자동으로 사용하고 결과를 알린다. 실시간 목록에서 정말 곧 만료되는 항목만 쓴다.
   private async autoRedeemResetCredit(monitor: MonitorState, expiresAt: string): Promise<void> {
     if (this.stopping) return;
     const provider = monitor.adapter.id;
     if (provider !== "codex" && provider !== "claude") return;
+    // 같은 계정을 메인이 맡고 있으면 메인만 쓴다. 메인이 꺼지면 다음 조회 때 다시 예약돼 이 컴퓨터가 쓴다(#207).
+    if (this.isKeepaliveCovered(monitor)) return;
     const label = provider === "claude" ? "Claude" : "Codex";
     const expiringBefore = new Date(Date.now() + RESET_CREDIT_AUTO_REDEEM_LEAD_MS + RESET_CREDIT_AUTO_REDEEM_SLACK_MS);
     const eventId = `${provider}-reset-credit-auto:${monitor.account.id}:${expiresAt}`;
     const title = `${label} 초기화권 자동 사용`;
+    const owner = this.resetCreditOwner(provider, monitor.account.id);
     try {
       const result = await this.redeemResetCredit(provider, monitor.account.id, { expiringBefore });
       usageLog.info("reset-credit-auto-redeemed", { provider, accountId: monitor.account.id, expiresAt, outcome: result.outcome });
-      const body = `만료(${expiresAt}) 30분 전이라 ${label} 초기화권을 자동으로 사용했습니다. 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 30분 전이라 ${owner} 초기화권을 자동으로 사용했습니다. 남은 초기화권 ${result.after?.availableCount ?? "?"}개.`;
       void this.notifications?.notify(eventId, `${provider}_reset_credit_auto_redeemed`, body, { title });
     } catch (error) {
       const reason = error instanceof Error ? error.message : String(error);
       usageLog.warn("reset-credit-auto-redeem-failed", { provider, accountId: monitor.account.id, expiresAt, reason });
-      const body = `만료(${expiresAt}) 임박 ${label} 초기화권을 자동으로 사용하지 못했습니다: ${reason}`;
+      const body = `만료(${creditExpiryText(expiresAt)}) 임박 ${owner} 초기화권을 자동으로 사용하지 못했습니다: ${reason}`;
       void this.notifications?.notify(`${eventId}:failed`, `${provider}_reset_credit_auto_redeem_failed`, body, { title });
     }
   }
@@ -1110,6 +1180,7 @@ export class UsageMonitor {
   // 계정 환경을 적용한 공급자 상태 조회용 PTY를 새로 만든다.
   private spawnProviderTerminal(monitor: MonitorState): IPty {
     const launch = monitor.adapter.createMonitorLaunch?.(process.cwd()) ?? monitor.adapter.createLaunch(process.cwd());
+    if (monitor.account.config_dir) monitor.adapter.prepareAccountConfig?.(monitor.account.config_dir, process.cwd());
     const resolved = resolvePtyCommand(resolveTerminalExecutable(launch.command), launch.args);
     return pty.spawn(resolved.file, resolved.args as string[], {
       name: "xterm-256color",
@@ -1207,6 +1278,20 @@ export class UsageMonitor {
     monitor.keepaliveTimer.unref();
   }
 
+  // 연결된 메인이 같은 계정의 세션 유지를 맡고 있는지 묻는 함수를 받는다(#154).
+  setKeepaliveCoverage(covers: (row: UsageAccountRow) => boolean): void { this.keepaliveCoverage = covers; }
+
+  // 같은 계정을 메인이 맡고 있으면 이 컴퓨터는 단답을 보내지 않는다.
+  private isKeepaliveCovered(monitor: MonitorState): boolean {
+    if (!this.keepaliveCoverage) return false;
+    const row = this.database.prepare("SELECT provider, account_key, details_json FROM usage_status WHERE provider = ? AND account_id = ?")
+      .get(monitor.adapter.id, monitor.account.id) as UsageAccountRow | undefined;
+    const covered = !!row && this.keepaliveCoverage(row);
+    if (covered && !monitor.keepaliveCovered) usageLog.info("keepalive_covered_by_main", { provider: monitor.adapter.id, accountId: monitor.account.id });
+    monitor.keepaliveCovered = covered;
+    return covered;
+  }
+
   // 같은 0% 에피소드의 성공 기록이 있으면 쿨다운 동안 PTY 재시작 자체를 예약하지 않는다.
   private isStoredUsageKeepaliveDue(monitor: MonitorState, trigger: UsageKeepaliveTrigger): boolean {
     const row = this.database.prepare("SELECT sent_at, window_key FROM usage_keepalive_prompts WHERE provider = ? AND account_id = ?")
@@ -1251,7 +1336,7 @@ export class UsageMonitor {
       }
       return;
     }
-    if (!trigger) {
+    if (!trigger || this.isKeepaliveCovered(monitor)) {
       if (monitor.keepaliveTimer) clearTimeout(monitor.keepaliveTimer);
       monitor.keepaliveTimer = undefined;
       monitor.pendingKeepalive = undefined;
@@ -1294,6 +1379,13 @@ export class UsageMonitor {
     if (monitor.keepaliveSendInFlight) return;
     let trigger = monitor.pendingKeepalive;
     if (!trigger) return;
+    if (this.isKeepaliveCovered(monitor)) {
+      monitor.pendingKeepalive = undefined;
+      monitor.keepaliveNotBeforeAt = undefined;
+      monitor.keepalivePromptAttempt = undefined;
+      monitor.keepaliveFailures = undefined;
+      return;
+    }
     // 조회가 진행 중이면 끊지 않는다. finishUsage가 busy를 내린 직후 위 조정 함수를 호출해, 이미
     // 지난 not-before 시각의 같은 작업을 즉시 이어서 처리한다.
     if (monitor.busy) return;
@@ -1309,6 +1401,7 @@ export class UsageMonitor {
       if (!latestTrigger) {
         monitor.pendingKeepalive = undefined;
         monitor.keepaliveNotBeforeAt = undefined;
+        monitor.keepaliveFailures = undefined;
         return;
       }
       // 최초 양수→0% 전환에서 만든 새 창 키는 latest/latest 재검사로는 다시 만들 수 없다. 예약된
@@ -1335,12 +1428,14 @@ export class UsageMonitor {
         monitor.pendingKeepalive = undefined;
         monitor.keepaliveNotBeforeAt = undefined;
         monitor.keepalivePromptAttempt = undefined;
+        monitor.keepaliveFailures = undefined;
       } else if (result === false) {
         if (monitor.adapter.id === "codex") {
           this.continueOrFinishCodexKeepalive(monitor, trigger);
           return;
         }
-        monitor.keepaliveNotBeforeAt = Date.now() + KEEPALIVE_RETRY_INTERVAL_MS;
+        const failures = monitor.keepaliveFailures = (monitor.keepaliveFailures ?? 0) + 1;
+        monitor.keepaliveNotBeforeAt = Date.now() + Math.min(KEEPALIVE_RETRY_MAX_MS, KEEPALIVE_RETRY_INTERVAL_MS * 2 ** (failures - 1));
         this.scheduleKeepaliveAfterRestart(monitor, trigger);
       } else {
         // 응답은 왔지만 사용량 사후 확인 전이다. 10초 뒤 조회만 당기며, 확인 결과가 명시적으로
@@ -1445,15 +1540,24 @@ export class UsageMonitor {
   private requestUsage(monitor: MonitorState, force = false): void {
     if (monitor.busy) return;
     if (!force && monitor.usagePollNotBeforeAt && Date.now() < monitor.usagePollNotBeforeAt) return;
+    if (force && monitor.usageThrottledUntil && Date.now() < monitor.usageThrottledUntil) {
+      // 직접 새로고침했는데 아무 반응이 없으면 고장으로 보이므로 기다리는 이유를 알린다.
+      this.update(monitor, { monitor_status: "ready", error_code: "usage_endpoint_throttled" });
+      return;
+    }
     if (monitor.terminal && this.recycleTerminalIfAged(monitor)) return;
     monitor.busy = true;
     monitor.commandIndex = 0;
     monitor.collectUsageDetails = false;
     this.update(monitor, { monitor_status: "refreshing", last_checked_at: new Date().toISOString() });
     if (monitor.adapter.collectUsage) {
-      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account) }).then(
+      const includeResetCredits = !monitor.resetCreditsCheckedAt || Date.now() - monitor.resetCreditsCheckedAt >= CLAUDE_RESET_CREDITS_INTERVAL_MS;
+      // 거절돼도 다음 주기에 같은 조회를 되풀이하지 않도록 보내기 전에 기록한다.
+      if (includeResetCredits) monitor.resetCreditsCheckedAt = Date.now();
+      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account), includeResetCredits, readCredentials: this.readClaudeCredentials }).then(
         (collection) => this.finishUsageRecord(monitor, collection.record, collection.snapshot, "direct"),
         (error) => {
+          if (error instanceof UsageThrottledError && this.holdThrottledUsage(monitor, error)) return;
           usageLog.warn("direct_failed_pty_fallback", {
             provider: monitor.adapter.id,
             accountId: monitor.account.id,
@@ -1465,6 +1569,26 @@ export class UsageMonitor {
       return;
     }
     this.beginPtyUsageFallback(monitor);
+  }
+
+  // 요청 제한으로 거절되면 마지막 정상 값을 유지하고 기다린다. CLI 화면 조회도 같은 서버에 묻기 때문에
+  // 바로 대신 실행하면 제한만 길어진다. 보여줄 값이 아직 없을 때만 false를 돌려 기존 폴백을 쓴다(#105).
+  private holdThrottledUsage(monitor: MonitorState, error: UsageThrottledError): boolean {
+    const previous = this.database.prepare("SELECT details_json, last_success_at FROM usage_status WHERE provider = ? AND account_id = ?")
+      .get(monitor.adapter.id, monitor.account.id) as { details_json: string | null; last_success_at: string | null } | undefined;
+    if (!previous?.details_json || !previous.last_success_at) return false;
+    monitor.usageFallbackStreak = (monitor.usageFallbackStreak ?? 0) + 1;
+    const waitMs = Math.max(claudeUsageBackoffMs(monitor.usageFallbackStreak), Math.min(USAGE_RETRY_AFTER_MAX_MS, error.retryAfterMs ?? 0));
+    monitor.usageThrottledUntil = Date.now() + waitMs;
+    monitor.usagePollNotBeforeAt = monitor.usageThrottledUntil;
+    monitor.busy = false;
+    usageLog.warn("direct_throttled", { provider: monitor.adapter.id, accountId: monitor.account.id, waitSeconds: Math.round(waitMs / 1_000), retryAfterMs: error.retryAfterMs });
+    const recent = Date.now() - Date.parse(previous.last_success_at) < USAGE_RECENT_SUCCESS_MS;
+    // 거절된 시각을 '마지막 조회'로 보이면 방금 확인한 값처럼 보이므로 실제 확인 시각으로 되돌린다.
+    this.update(monitor, recent
+      ? { monitor_status: "ready", data_status: "fresh", error_code: null, last_checked_at: previous.last_success_at }
+      : { monitor_status: "ready", data_status: "stale", error_code: "usage_endpoint_throttled" });
+    return true;
   }
 
   // 직접 API/RPC가 실패한 경우에만 기존 slash-command TUI 수집기로 내려간다. Codex의 초기화권
@@ -1571,6 +1695,7 @@ export class UsageMonitor {
       monitor.failureCount = 0;
       monitor.usageFallbackStreak = 0;
       monitor.usagePollNotBeforeAt = undefined;
+      monitor.usageThrottledUntil = undefined;
     }
     // TODO(임시 상세 로그): 리셋 직후 reset_at 표기가 폴링마다 안정화되기 전까지 계속 바뀌는지
     // 추적하기 위한 로그. 리셋 시각이 실제로 몇 번의 폴링만에 고정되는지 확인되면 제거한다.
@@ -1615,7 +1740,7 @@ export class UsageMonitor {
         : decideFreshUsageAdoption(parsed, previous?.details_json, monitor.adapter.usageWindowId, {
           streak: monitor.zeroConfirmStreak ?? 0,
           recycled: !!monitor.zeroConfirmRecycled,
-        });
+        }, monitor.adapter.usageSettlesDown);
       monitor.zeroConfirmStreak = decision.zeroConfirm.streak;
       monitor.zeroConfirmRecycled = decision.zeroConfirm.recycled;
       if (decision.kind === "reject") {
@@ -1638,10 +1763,10 @@ export class UsageMonitor {
           monitor_status: "ready",
           last_success_at: new Date().toISOString(),
         });
-        if ((monitor.adapter.id === "codex" || monitor.adapter.id === "claude") && source === "direct") {
+        if (supportsFeature("resetCredits", monitor.adapter.id) && source === "direct") {
           this.notifyResetCreditsChanged(monitor, previous?.details_json, parsed.details_json);
         }
-        if (monitor.adapter.id === "codex" || monitor.adapter.id === "claude") this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json);
+        if (supportsFeature("resetCredits", monitor.adapter.id)) this.scheduleResetCreditAutoRedeem(monitor, parsed.details_json);
         this.resetNotifier?.observe(monitor.adapter.id, parsed.details_json, new Date(), monitor.account.id);
         keepaliveTrigger = detectUsageKeepaliveTrigger(monitor.adapter.id, previous?.details_json, parsed.details_json);
         keepaliveObservationAccepted = true;
@@ -1675,8 +1800,13 @@ export class UsageMonitor {
     if (!previous || !current) return;
     if (previous.availableCount === current.availableCount && previous.expiresAt === current.expiresAt) return;
     const title = `${label} 초기화권 변경`;
-    const expiry = current.expiresAt ? ` · 가장 이른 만료 ${current.expiresAt}` : "";
-    const body = `${label} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
+    const expiry = current.expiresAt ? ` · 가장 이른 만료 ${creditExpiryText(current.expiresAt)}` : "";
+    const owner = this.resetCreditOwner(provider, monitor.account.id);
+    const body = current.limitOnly
+      ? `${owner}에서 5시간 한도에 걸린 동안만 쓸 수 있는 주 1회 초기화가 1개 있습니다. 한도가 풀리면 목록에서 사라집니다.`
+      : previous.limitOnly && current.availableCount === 0
+        ? `${owner}의 주 1회 초기화를 지금은 쓸 수 없습니다. 한도가 풀렸거나 이미 사용했습니다.`
+        : `${owner} 초기화권이 ${previous.availableCount}개에서 ${current.availableCount}개로 변경되었습니다${expiry}.`;
     const eventName = `${provider}_reset_credits_changed`;
     const eventId = `${provider}-reset-credits:${monitor.account.id}:${current.availableCount}:${current.expiresAt ?? "none"}`;
     void this.notifications?.notify(eventId, eventName, body, { title });
@@ -1783,18 +1913,26 @@ export class UsageMonitor {
       });
       return;
     }
+    for (const [index, timeoutMs] of KEEPALIVE_READY_TIMEOUTS_MS.entries()) {
+      if (await this.runTerminalKeepalive(monitor, attempt, timeoutMs, index + 1)) return;
+    }
+    throw new Error("세션 유지용 터미널이 준비되지 않았습니다.");
+  }
+
+  // 새 PTY에 고정 문구를 보내고 응답을 기다린다. 입력창이 뜨지 않으면 화면을 로그에 남기고 false를 돌려준다.
+  private async runTerminalKeepalive(monitor: MonitorState, attempt: number, readyTimeoutMs: number, launchCount: number): Promise<boolean> {
     const terminal = this.spawnProviderTerminal(monitor);
     const screen = new TerminalScreen();
     let exited = false;
     terminal.onData((data) => screen.write(data));
     terminal.onExit(() => { exited = true; });
     try {
-      // 15초로는 Codex가 뜨기 전에 포기해 초기화 고정이 통째로 실패했다(실측 #57: keepalive_failed
-      // "세션 유지용 터미널이 준비되지 않았습니다"가 반복되고 그 창은 끝내 고정되지 못함).
-      // 초기화 창마다 한 번뿐인 동작이라 넉넉히 기다리는 편이 비용이 훨씬 싸다.
-      const readyDeadline = Date.now() + KEEPALIVE_READY_TIMEOUT_MS;
+      const readyDeadline = Date.now() + readyTimeoutMs;
       while (!exited && !monitor.adapter.isReady(screen.text()) && Date.now() < readyDeadline) await wait(100);
-      if (exited || !monitor.adapter.isReady(screen.text())) throw new Error("세션 유지용 터미널이 준비되지 않았습니다.");
+      if (exited || !monitor.adapter.isReady(screen.text())) {
+        usageLog.warn("keepalive_terminal_not_ready", { provider: monitor.adapter.id, accountId: monitor.account.id, launchCount, exited, screen: keepaliveScreenTail(screen.text()) });
+        return false;
+      }
       await wait(250);
       screen.reset();
       terminal.write(usageKeepalivePrompt(monitor.adapter.id, attempt));
@@ -1816,7 +1954,7 @@ export class UsageMonitor {
         // 무엇을 물었든 모델이 턴을 돌면 기준선(프롬프트 에코만 있는 화면)보다 내용이 늘어나므로
         // 그것으로 판정한다(#57). 조기 판정은 아래 300ms 하한이 막는다.
         const answered = screen.text().trim().length > baseline.length;
-        if (monitor.adapter.isReady(snapshot) && (sawBusy || answered) && Date.now() - startedAt >= 300) return;
+        if (monitor.adapter.isReady(snapshot) && (sawBusy || answered) && Date.now() - startedAt >= 300) return true;
         if (!retried && Date.now() - startedAt >= 1_000 && !busy) {
           terminal.write("\r");
           retried = true;
@@ -1834,8 +1972,8 @@ export class UsageMonitor {
   // 사용량 상태의 변경 필드만 upsert하고 웹에 알린다.
   private update(monitor: MonitorState, patch: Partial<UsageRecord>): void {
     this.database.prepare(`
-      INSERT INTO usage_status(provider, account_id, monitor_status, data_status, error_code, summary, used_percent, remaining_percent, reset_at, details_json, last_checked_at, last_success_at)
-      VALUES (@provider, @account_id, COALESCE(@monitor_status, 'starting'), COALESCE(@data_status, 'unavailable'), @error_code, @summary, @used_percent, @remaining_percent, @reset_at, @details_json, @last_checked_at, @last_success_at)
+      INSERT INTO usage_status(provider, account_id, monitor_status, data_status, error_code, summary, used_percent, remaining_percent, reset_at, details_json, last_checked_at, last_success_at, account_key)
+      VALUES (@provider, @account_id, COALESCE(@monitor_status, 'starting'), COALESCE(@data_status, 'unavailable'), @error_code, @summary, @used_percent, @remaining_percent, @reset_at, @details_json, @last_checked_at, @last_success_at, @account_key)
       ON CONFLICT(provider, account_id) DO UPDATE SET
         monitor_status = COALESCE(@monitor_status, monitor_status),
         data_status = COALESCE(@data_status, data_status),
@@ -1846,7 +1984,8 @@ export class UsageMonitor {
         reset_at = COALESCE(@reset_at, reset_at),
         details_json = COALESCE(@details_json, details_json),
         last_checked_at = COALESCE(@last_checked_at, last_checked_at),
-        last_success_at = COALESCE(@last_success_at, last_success_at)
+        last_success_at = COALESCE(@last_success_at, last_success_at),
+        account_key = CASE WHEN @last_success_at IS NULL THEN account_key ELSE @account_key END
     `).run({
       provider: monitor.adapter.id,
       account_id: monitor.account.id,
@@ -1861,6 +2000,8 @@ export class UsageMonitor {
       details_json: patch.details_json ?? null,
       last_checked_at: patch.last_checked_at ?? null,
       last_success_at: patch.last_success_at ?? null,
+      // 조회에 성공한 숫자와 그때의 계정을 함께 저장해, 계정을 바꾼 직후에도 서로 어긋나지 않게 한다.
+      account_key: patch.last_success_at ? accountFingerprint(monitor.adapter.id, this.accounts.environment(monitor.account)) : null,
     });
     this.realtime.broadcast("usage_updated", { provider: monitor.adapter.id, accountId: monitor.account.id });
   }

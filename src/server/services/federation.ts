@@ -1,12 +1,17 @@
 import crypto from "node:crypto";
-import { DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
+import { applyClientNetwork, DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
 import type { NextFunction, Request, Response } from "express";
 import type { AppDatabase } from "../core/database";
 import type { AuthenticatedRequest } from "../core/auth";
 import { createToken, hashToken } from "../core/security";
 import type { CredentialVault } from "./credential-vault";
+import { Agent } from "undici";
 import { WebSocket } from "ws";
-import { Readable } from "node:stream";
+import { Readable, type Duplex } from "node:stream";
+import type { IncomingMessage } from "node:http";
+import { DirectLinks, type DirectLinkSettings } from "./direct-links";
+import type { DirectTransport } from "./direct-transport";
+import { TunnelHub } from "./tunnel-hub";
 
 export interface FederationNode {
   id: string;
@@ -14,9 +19,14 @@ export interface FederationNode {
   base_url: string;
   token_credential_id: string;
   settings_mode: "follow" | "independent";
+  tunnel_key_credential_id: string | null;
+  tunnel_token_hash: string | null;
   created_at: string;
   updated_at: string;
 }
+
+// 화면에 보내는 컴퓨터 정보. 열쇠와 토큰을 가리키는 값은 뺀다.
+export type FederationNodeSummary = Pick<FederationNode, "id" | "name" | "base_url" | "settings_mode" | "created_at" | "updated_at"> & { tunnel: number };
 
 export function normalizeFederationUrl(input: string): string {
   const url = new URL(input);
@@ -28,6 +38,9 @@ export function normalizeFederationUrl(input: string): string {
   return url.origin;
 }
 
+// 링크로 연결한 컴퓨터의 주소. 실제 주소가 아니라 그 컴퓨터가 걸어 둔 통로를 쓴다는 표시다(#167).
+export const TUNNEL_BASE_URL = "http://tunnel.invalid";
+
 export function createFederationAgentToken(database: AppDatabase, userId: number): string {
   const token = createToken(32);
   database.prepare("INSERT INTO federation_agent_tokens(id, token_hash, created_by) VALUES (?, ?, ?)")
@@ -36,9 +49,24 @@ export function createFederationAgentToken(database: AppDatabase, userId: number
 }
 
 // 원격 WAM에 중계·토큰 인증을 허용하는 워크스페이스 API 경로. 인증·관리자 보안·클라이언트 로그는 제외한다.
-const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage)";
+// Node fetch(undici)가 응답 헤더를 기다리는 기본 한도.
+const FETCH_HEADERS_TIMEOUT_MS = 5 * 60_000;
+const FEDERATION_ALLOWED_PREFIX = "(?:federation\\/(?:ping|push-events|direct)|projects|chats|providers|usage|approvals|system|runtime|slack|ntfy|security|agent-accounts|agent-delegations|agent-integrations|session-backups|files|logs\\/server|provider-settings|project-transfer|credential-sync|cli-auth|models|instructions|github|prompt-schedules|tools|token-usage|admin\\/(?:updates|problem-report))";
 const FEDERATION_AUTH_URL_PATTERN = new RegExp(`^\\/api\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|\\?|$)`);
-const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX.replace("ping|", "")}(?:\\/|$)`);
+const FEDERATION_REMOTE_ROUTE_PATTERN = new RegExp(`^\\/${FEDERATION_ALLOWED_PREFIX}(?:\\/|$)`);
+
+// 다른 컴퓨터에 보낼 수 있는 API 주소인지 확인한다. 허용 목록에 없거나 경로를 속이는 주소는 막는다.
+export function assertRemoteRoute(path: string): void {
+  // 물음표 뒤의 값은 어떤 API로 갈지 바꾸지 못한다. 첨부 사진처럼 파일 경로가 담겨 오므로 검사하지 않는다(#208).
+  const route = path.split("?", 1)[0];
+  if (!route.startsWith("/") || route.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(route)) throw new Error("잘못된 원격 API 경로입니다.");
+  let decodedRoute: string;
+  try { decodedRoute = decodeURIComponent(route); } catch { throw new Error("잘못된 원격 API 경로입니다."); }
+  if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new Error("잘못된 원격 API 경로입니다.");
+  if (!FEDERATION_REMOTE_ROUTE_PATTERN.test(route)) {
+    throw Object.assign(new Error("이 API는 원격 관리 경로에서 사용할 수 없습니다."), { statusCode: 403 });
+  }
+}
 
 export function authenticateFederationAgent(database: AppDatabase) {
   return (request: AuthenticatedRequest, _response: Response, next: NextFunction): void => {
@@ -55,6 +83,7 @@ export function authenticateFederationAgent(database: AppDatabase) {
       request.authUser = row;
       request.authSession = { id: -1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
       request.federationAuthenticated = true;
+      applyClientNetwork(request);
     }
     next();
   };
@@ -62,11 +91,13 @@ export function authenticateFederationAgent(database: AppDatabase) {
 
 export class FederationService {
   private readonly sockets = new Set<WebSocket>();
-  constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string) {}
+  private readonly tunnelKeys = new Map<string, Buffer>();
+  private direct?: DirectLinks;
+  constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string, private readonly tunnels = new TunnelHub()) {}
 
-  list(): Array<Omit<FederationNode, "token_credential_id">> {
-    return this.database.prepare(`SELECT id, name, base_url, settings_mode, created_at, updated_at FROM federation_nodes ORDER BY name`)
-      .all() as Array<Omit<FederationNode, "token_credential_id">>;
+  list(): FederationNodeSummary[] {
+    return this.database.prepare(`SELECT id, name, base_url, settings_mode, tunnel_key_credential_id IS NOT NULL AS tunnel, created_at, updated_at FROM federation_nodes ORDER BY name`)
+      .all() as FederationNodeSummary[];
   }
 
   get(id: string): FederationNode | undefined {
@@ -95,11 +126,47 @@ export class FederationService {
     return this.get(id)!;
   }
 
+  // 링크로 짝을 맺은 컴퓨터를 등록한다. 같은 이름이 있으면 번호를 붙인다(#167).
+  addTunnel(name: string, agentToken: string, tunnel: { psk: Buffer; token: string }, userId: number): FederationNode {
+    const base = name.trim().slice(0, 76) || "새 컴퓨터";
+    if (agentToken.length < 32 || agentToken.length > 256) throw new Error("연결 토큰 형식이 올바르지 않습니다.");
+    const taken = new Set(this.list().map((node) => node.name));
+    let unique = base;
+    for (let index = 2; taken.has(unique); index += 1) unique = `${base} ${index}`;
+    const id = crypto.randomUUID();
+    this.database.transaction(() => {
+      const credentialId = this.vault.put("system", id, "federation", "agent-token", agentToken);
+      const keyId = this.vault.put("system", id, "federation", "tunnel-key", tunnel.psk.toString("base64url"));
+      this.database.prepare(`INSERT INTO federation_nodes(id, name, base_url, token_credential_id, tunnel_key_credential_id, tunnel_token_hash, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, unique, TUNNEL_BASE_URL, credentialId, keyId, hashToken(tunnel.token), userId);
+    })();
+    return this.get(id)!;
+  }
+
+  // 컴퓨터가 메인으로 걸어 온 통로를 받는다. 등록된 접속 토큰이 아니면 401로 알려 재시도를 늦추게 한다(#167).
+  async acceptTunnel(request: IncomingMessage, socket: Duplex, head: Buffer): Promise<void> {
+    const [nodeId, token] = String(request.headers.authorization ?? "").replace(/^Bearer /, "").split(".", 2);
+    const node = nodeId && token && token.length <= 256 ? this.get(nodeId) : undefined;
+    if (!node?.tunnel_key_credential_id || !node.tunnel_token_hash || node.tunnel_token_hash !== hashToken(token)) {
+      socket.end("HTTP/1.1 401 Unauthorized\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
+    if (!this.tunnelKeys.has(nodeId)) {
+      await this.vault.withSecret(node.tunnel_key_credential_id, `federation-tunnel:${nodeId}`, async (key) => { this.tunnelKeys.set(nodeId, Buffer.from(key, "base64url")); });
+    }
+    // 열쇠를 읽는 사이에 연결이 해제됐으면 받지 않는다.
+    if (!this.get(nodeId) || socket.destroyed) { this.tunnelKeys.delete(nodeId); socket.destroy(); return; }
+    this.tunnels.accept(nodeId, this.tunnelKeys.get(nodeId)!, request, socket, head);
+  }
+
   remove(id: string): boolean {
     const node = this.get(id);
     if (!node) return false;
     this.database.prepare("DELETE FROM federation_nodes WHERE id = ?").run(id);
     this.vault.remove(node.token_credential_id);
+    if (node.tunnel_key_credential_id) this.vault.remove(node.tunnel_key_credential_id);
+    this.tunnelKeys.delete(id);
+    this.tunnels.disconnect(id);
     return true;
   }
 
@@ -107,15 +174,23 @@ export class FederationService {
   private resolveRemote(nodeId: string, path: string): FederationNode {
     const node = this.get(nodeId);
     if (!node) throw Object.assign(new Error("연결된 컴퓨터를 찾을 수 없습니다."), { statusCode: 404 });
-    if (!path.startsWith("/") || path.startsWith("//") || /\\|%2f|%5c|%25|\.\./i.test(path)) throw new Error("잘못된 원격 API 경로입니다.");
-    const route = path.split("?", 1)[0];
-    let decodedRoute: string;
-    try { decodedRoute = decodeURIComponent(route); } catch { throw new Error("잘못된 원격 API 경로입니다."); }
-    if (decodedRoute.split("/").some((segment) => segment === "." || segment === "..") || decodedRoute.includes("\\")) throw new Error("잘못된 원격 API 경로입니다.");
-    if (!FEDERATION_REMOTE_ROUTE_PATTERN.test(route)) {
-      throw Object.assign(new Error("이 API는 원격 관리 경로에서 사용할 수 없습니다."), { statusCode: 403 });
-    }
+    assertRemoteRoute(path);
     return node;
+  }
+
+  // 링크로 연결한 컴퓨터면 그 통로를 쓰는 연결 관리자를 준다.
+  private tunnelAgent(node: FederationNode): Agent | undefined {
+    return node.tunnel_key_credential_id ? this.tunnels.agent(node.id) : undefined;
+  }
+
+  // 통로가 끊긴 경우 fetch는 원인을 감춘 오류를 던진다. 사용자가 볼 이유를 꺼내 다시 던진다.
+  private async send(node: FederationNode, path: string, init: RequestInit & { dispatcher?: Agent; duplex?: "half" }): Promise<globalThis.Response> {
+    try {
+      return await fetch(`${node.base_url}/api${path}`, init as RequestInit);
+    } catch (error) {
+      const cause = (error as Error).cause as (Error & { statusCode?: number }) | undefined;
+      throw cause?.statusCode ? cause : error;
+    }
   }
 
   async request(
@@ -128,14 +203,22 @@ export class FederationService {
   ): Promise<{ status: number; body: Uint8Array; contentType: string; contentDisposition?: string }> {
     const node = this.resolveRemote(nodeId, path);
     let result!: { status: number; body: Uint8Array; contentType: string; contentDisposition?: string };
+    // fetch는 지정한 제한 시간과 별개로 응답 헤더를 5분만 기다린다. 압축 해제처럼 더 오래 걸리는 요청은 그 한도를 함께 늘린다(#110).
+    const longRequest = !node.tunnel_key_credential_id && timeoutMs > FETCH_HEADERS_TIMEOUT_MS ? new Agent({ headersTimeout: timeoutMs, bodyTimeout: timeoutMs }) : undefined;
+    const dispatcher = longRequest ?? this.tunnelAgent(node);
     await this.vault.withSecret(node.token_credential_id, `federation:${nodeId}`, async (token) => {
-      const reply = await fetch(`${node.base_url}/api${path}`, {
-        method,
-        headers: { ...extraHeaders, Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
-        body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-      });
-      const contentDisposition = reply.headers.get("content-disposition") ?? undefined;
-      result = { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()), contentType: reply.headers.get("content-type") ?? "application/json", ...(contentDisposition ? { contentDisposition } : {}) };
+      try {
+        const reply = await this.send(node, path, {
+          ...(dispatcher ? { dispatcher } : {}),
+          method,
+          headers: { ...extraHeaders, Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+          body: body === undefined ? undefined : JSON.stringify(body), redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
+        });
+        const contentDisposition = reply.headers.get("content-disposition") ?? undefined;
+        result = { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()), contentType: reply.headers.get("content-type") ?? "application/json", ...(contentDisposition ? { contentDisposition } : {}) };
+      } finally {
+        await longRequest?.destroy();
+      }
     });
     return result;
   }
@@ -152,10 +235,11 @@ export class FederationService {
     const node = this.resolveRemote(nodeId, path);
     let result!: { status: number; body: Uint8Array; contentType: string; contentDisposition?: string };
     await this.vault.withSecret(node.token_credential_id, `federation-upload:${nodeId}`, async (token) => {
-      const reply = await fetch(`${node.base_url}/api${path}`, {
-        method, headers: { ...headers, Authorization: `Bearer ${token}` },
+      const dispatcher = this.tunnelAgent(node);
+      const reply = await this.send(node, path, {
+        ...(dispatcher ? { dispatcher } : {}), method, headers: { ...headers, Authorization: `Bearer ${token}` },
         body: Readable.toWeb(body) as ReadableStream, duplex: "half", redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
-      } as RequestInit);
+      });
       const contentDisposition = reply.headers.get("content-disposition") ?? undefined;
       result = { status: reply.status, body: new Uint8Array(await reply.arrayBuffer()), contentType: reply.headers.get("content-type") ?? "application/json", ...(contentDisposition ? { contentDisposition } : {}) };
     });
@@ -165,8 +249,15 @@ export class FederationService {
   async relaySocket(nodeId: string, browser: WebSocket): Promise<void> {
     const node = this.get(nodeId);
     if (!node) { browser.close(1011, "연결된 컴퓨터를 찾을 수 없습니다."); return; }
+    // 통로를 꺼내는 동안 브라우저가 보낸 메시지를 잃지 않게 잠시 멈춘다.
+    browser.pause();
+    const tunnel = node.tunnel_key_credential_id ? await this.tunnels.take(nodeId).catch(() => null) : undefined;
+    browser.resume();
+    if (tunnel === null) { browser.close(1011, "컴퓨터가 연결돼 있지 않습니다."); return; }
+    if (tunnel && browser.readyState !== WebSocket.OPEN) { tunnel.destroy(); return; }
     await this.vault.withSecret(node.token_credential_id, `federation-ws:${nodeId}`, async (token) => {
       const upstream = new WebSocket(`${node.base_url.replace(/^http/, "ws")}/ws/federation`, {
+        ...(tunnel ? { createConnection: (() => tunnel) as never } : {}),
         headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: 10_000, maxPayload: 2 * 1024 * 1024,
       });
       this.sockets.add(upstream);
@@ -198,8 +289,22 @@ export class FederationService {
     });
   }
 
+  // 직접 연결을 켠다. 접속 정보는 이미 있는 통로로 주고받으므로 다른 사람이 끼어들 수 없다(#167).
+  enableDirect(transport: DirectTransport, settings: DirectLinkSettings, stun?: string[]): DirectLinks {
+    this.direct = new DirectLinks(transport, this.tunnels, settings, (nodeId) => this.tunnelKeys.get(nodeId), async (nodeId, sdp) => {
+      const reply = await this.request(nodeId, "/federation/direct", "POST", { sdp }, 25_000);
+      const body = reply.status === 200 ? JSON.parse(Buffer.from(reply.body).toString("utf8")) as { sdp?: unknown } : {};
+      return { status: reply.status, ...(typeof body.sdp === "string" ? { sdp: body.sdp } : {}) };
+    }, stun);
+    return this.direct;
+  }
+
+  isDirect(nodeId: string): boolean { return this.direct?.isOpen(nodeId) ?? false; }
+
   close(): void {
+    this.direct?.close();
     for (const socket of this.sockets) socket.terminate();
     this.sockets.clear();
+    this.tunnels.close();
   }
 }

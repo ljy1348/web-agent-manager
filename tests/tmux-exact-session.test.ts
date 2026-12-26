@@ -7,6 +7,7 @@ import { openDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { SessionManager } from "../src/server/services/session-manager";
 import { exactTmuxTarget } from "../src/server/services/tmux-input";
+import { WINDOWS } from "./support/platform";
 
 const createdSessions: string[] = [];
 let anchorSession: string | null = null;
@@ -61,7 +62,8 @@ function buildManager(tmuxName: string): { dataDir: string; database: ReturnType
   return { dataDir, database, manager, chatId };
 }
 
-describe("tmux 세션 정확 이름 매칭", () => {
+// Windows는 tmux 없이 터미널을 직접 띄운다.
+describe.skipIf(WINDOWS)("tmux 세션 정확 이름 매칭", () => {
   it("10만 있을 때 1을 종료해도 10이 남는다", async () => {
     const { shortName, longName } = uniquePair("1", "10");
     const created = createDetachedSession(longName);

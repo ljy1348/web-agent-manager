@@ -12,13 +12,29 @@ interface NtfySettingsRow {
 function presentationFor(eventType: string): { title: string; tags: string[]; priority: number } {
   if (eventType === "task_completed") return { title: "작업 완료", tags: ["white_check_mark"], priority: 3 };
   if (eventType === "approval_requested") return { title: "권한 요청", tags: ["warning"], priority: 4 };
+  if (eventType === "goal_done") return { title: "목표 달성", tags: ["dart"], priority: 3 };
+  if (eventType === "goal_stopped") return { title: "목표 반복 멈춤", tags: ["hand"], priority: 4 };
+  if (eventType === "assignment_question") return { title: "과제 확인 필요", tags: ["question"], priority: 4 };
+  if (eventType === "assignment_done") return { title: "과제 제출 준비 완료", tags: ["dart"], priority: 4 };
+  if (eventType === "assignment_stopped") return { title: "과제 진행 멈춤", tags: ["hand"], priority: 4 };
+  if (eventType === "security_scan_done") return { title: "취약점 검사 끝", tags: ["shield"], priority: 4 };
+  if (eventType === "security_scan_stopped") return { title: "취약점 검사 멈춤", tags: ["hand"], priority: 4 };
+  if (eventType === "pr_watch_limit") return { title: "PR 자동 전달 멈춤", tags: ["hand"], priority: 4 };
   if (eventType === "rate_limit_hit") return { title: "사용량 한도 도달", tags: ["hourglass"], priority: 4 };
+  if (eventType === "limit_handover") return { title: "다른 곳에서 이어가는 중", tags: ["arrow_right"], priority: 3 };
   if (eventType === "rate_limit_reset") return { title: "사용량 한도 초기화", tags: ["large_green_circle"], priority: 3 };
   if (eventType === "usage_session_reset") return { title: "사용량 세션 초기화", tags: ["large_green_circle"], priority: 3 };
+  if (eventType === "codex_reset_credits_changed") return { title: "Codex 초기화권 변경", tags: ["gift"], priority: 4 };
+  if (eventType === "claude_reset_credits_changed") return { title: "Claude 초기화권 변경", tags: ["gift"], priority: 4 };
+  if (eventType === "codex_reset_credit_auto_redeemed") return { title: "Codex 초기화권 자동 사용", tags: ["sparkles"], priority: 4 };
+  if (eventType === "claude_reset_credit_auto_redeemed") return { title: "Claude 초기화권 자동 사용", tags: ["sparkles"], priority: 4 };
+  if (eventType === "codex_reset_credit_auto_redeem_failed") return { title: "Codex 초기화권 자동 사용", tags: ["warning"], priority: 4 };
+  if (eventType === "claude_reset_credit_auto_redeem_failed") return { title: "Claude 초기화권 자동 사용", tags: ["warning"], priority: 4 };
   if (eventType === "usage_keepalive_exhausted") return { title: "세션 유지 실패", tags: ["warning"], priority: 4 };
   if (eventType === "terminal_exited") return { title: "터미널 종료", tags: ["octagonal_sign"], priority: 4 };
   if (eventType === "cli_auto_update") return { title: "CLI 업데이트 완료", tags: ["arrow_up"], priority: 3 };
   if (eventType === "cli_auto_update_failed") return { title: "CLI 업데이트 실패", tags: ["warning"], priority: 4 };
+  if (eventType === "wam_update_available") return { title: "앱 업데이트", tags: ["arrow_up"], priority: 3 };
   if (eventType === "test") return { title: "알림 테스트", tags: ["bell"], priority: 3 };
   return { title: "웹 에이전트 관리자", tags: [], priority: 3 };
 }

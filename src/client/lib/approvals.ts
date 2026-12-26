@@ -1,4 +1,5 @@
 import type { ApprovalAction, ChatActivity, Json } from "../types";
+import { recentlyDoneInApp } from "../../shared/external-done";
 
 // Claude 훅의 tool_input은 도구마다 필드가 달라, 사용자가 뭘 승인하는지 한눈에 알아볼 수 있는
 // 대표 필드(명령어·파일 경로)만 뽑는다. 없으면 전체를 짧게 잘라 보여준다.
@@ -71,7 +72,7 @@ export function askUserQuestionPayload(item: Json): AskUserQuestionEntry[] | nul
   }
 }
 
-// Claude AskUserQuestion · Codex requestUserInput · Antigravity 터미널 번호 질문을 단일 질문 카드 규격으로 해석한다.
+// Claude AskUserQuestion · Codex requestUserInput · 터미널 질문(Codex·Grok·Antigravity·Claude)을 단일 질문 카드 규격으로 해석한다.
 export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec | null {
   const claudeQuestions = askUserQuestionPayload(item);
   if (claudeQuestions) return { mode: "claude_hook", questions: claudeQuestions };
@@ -97,7 +98,7 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
         }));
       return questions.length ? { mode: "codex_user_input", questions } : null;
     }
-    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options) && payload.options.length >= 2) {
+    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options)) {
       const options: AskUserQuestionOption[] = payload.options
         .filter((opt: Json) => opt && typeof opt.label === "string")
         .map((opt: Json, index: number) => ({
@@ -105,13 +106,15 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
           label: String(opt.label),
           description: typeof opt.description === "string" && opt.description ? opt.description : undefined,
         }));
-      if (options.length >= 2) {
+      // 선택지가 없으면 글로만 답하는 질문이다(#227).
+      if (options.length >= 2 || !options.length) {
         return {
           mode: "terminal_menu",
           questions: [{
             question: typeof payload.question === "string" && payload.question.trim() ? payload.question.trim() : "선택지를 골라주세요",
             options,
-            isOther: options.some((opt) => /^(?:other|직접\s*입력)\b/i.test(opt.label)),
+            multiSelect: payload.multiSelect === true,
+            isOther: options.some((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label)),
           }],
         };
       }
@@ -122,11 +125,20 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
   return null;
 }
 
-// Claude ExitPlanMode 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
+// Claude ExitPlanMode · auto mode 우측 플랜 사이드바 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
 export function planReviewPayload(item: Json): PlanReviewSpec | null {
-  if (item.request_type !== "permission") return null;
   try {
     const payload = JSON.parse(item.request_payload || "{}");
+    if (item.request_type === "plan_sidebar_review") {
+      const plan = typeof payload.plan === "string" ? payload.plan.trim() : "";
+      if (!plan) return null;
+      return {
+        title: typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : "계획 검토 · 실행 승인",
+        plan,
+        toolName: "PlanSidebar",
+      };
+    }
+    if (item.request_type !== "permission") return null;
     const plan = typeof payload.tool_input?.plan === "string" ? payload.tool_input.plan.trim() : "";
     if (!plan) return null;
     const toolName = typeof payload.tool_name === "string" ? payload.tool_name : undefined;
@@ -193,11 +205,23 @@ export function approvalActions(item: Json): ApprovalAction[] {
   ];
 }
 
+// 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트가 있으면 따로 알린다(#108). 다른 상태는 그대로 둔다.
+export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatActivity {
+  return activity.className === "idle" && subagents > 0 ? { label: `뒤에서 작업중 ${subagents}`, className: "background" } : activity;
+}
+
 // 채팅의 실행 상태와 pending 승인을 합쳐 사용자가 볼 작업 상태를 계산한다. busy는 서버가 채팅별로 DB에
 // 영속화해 관리하는 값을 그대로 받되, 종료 상태는 남아 있는 옛 busy 값보다 우선한다.
+// 서버가 목록에 넣어 준 서브 에이전트 수(working_subagents)도 반영해, 어느 화면에서 봐도 같은 상태가 나오게 한다(#229).
 export function chatActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
+  return withBackgroundWork(ownActivity(chat, pendingApprovals), Number(chat.working_subagents) || 0);
+}
+
+function ownActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
   if (pendingApprovals.some((item) => item.chat_id === chat.id)) return { label: "권한 요청", className: "needs-approval" };
   if (!!chat.rate_limit_waiting) return { label: "리밋 대기", className: "rate-limited" };
+  if (!!chat.external_busy && ["stopped", "error"].includes(chat.status)) return { label: "앱 작업중", className: "working" };
+  if (chat.status === "stopped" && recentlyDoneInApp(chat.external_done_at)) return { label: "앱 완료", className: "completed" };
   if (chat.status === "stopped") return { label: "종료", className: "stopped" };
   if (!!chat.busy || ["starting", "resuming", "stopping"].includes(chat.status)) return { label: "작업중", className: "working" };
   if (chat.status === "running") return { label: "대기중", className: "idle" };

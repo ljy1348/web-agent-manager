@@ -4,9 +4,13 @@ import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 
 const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md"]);
-interface FilePathAccess {
+// 외부망에서 MFA로 확인했어도 열지 않는 숨김 경로. 로그인 정보·키·명령 기록이 들어 있는 이름들이다(#131).
+const SECRET_HIDDEN_SEGMENT = /^\.(?:ssh|aws|azure|gcloud|gnupg|kube|docker|config|gemini|grok|terraform.*|my\.cnf|pgpass|htpasswd)$|rc(?:\.[a-z]+)?$|credential|history|token|secret|passw/;
+export interface FilePathAccess {
   // 내부망 요청 여부. 참이면 숨김 경로와 민감 경로 제한을 모두 적용하지 않는다.
   allowHidden?: boolean;
+  // 외부망이지만 MFA로 본인 확인한 읽기 요청. 숨김 폴더는 열되 민감 경로는 계속 막는다.
+  allowSafeHidden?: boolean;
 }
 
 // 임시 파일에 먼저 쓰고 rename으로 교체해 중간에 실패해도 원본이 반쯤 덮인 상태로 남지 않게 한다.
@@ -75,6 +79,19 @@ export function resolveProjectPath(projectRoot: string, relativePath: string, mu
   return candidate;
 }
 
+// 심볼릭 링크를 거친 경로와 프로젝트 폴더 자체를 거부한다. 링크를 따라가 다른 파일을 읽거나 지우지 않게 한다(#176).
+export function assertNoSymlinkPath(projectRoot: string, relativePath: string): void {
+  const actualRoot = fs.realpathSync(projectRoot);
+  const target = path.resolve(actualRoot, relativePath);
+  assertInsideProject(actualRoot, target);
+  if (target === actualRoot) throw new Error("프로젝트 폴더 자체는 이 기능의 대상이 아닙니다.");
+  let current = actualRoot;
+  for (const segment of path.relative(actualRoot, target).split(path.sep)) {
+    current = path.join(current, segment);
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("symlink를 거친 경로는 사용할 수 없습니다.");
+  }
+}
+
 // 일반 파일 API에서 접근하면 안 되는 민감 경로를 거부한다.
 // 내부망(allowHidden) 요청은 사용자 결정에 따라 .env·.git 등 민감 경로까지 일반 파일처럼 다룬다.
 export function assertNonSensitiveRelativePath(relativePath: string, access: FilePathAccess = {}): void {
@@ -86,7 +103,9 @@ export function assertNonSensitiveRelativePath(relativePath: string, access: Fil
   })) {
     throw new Error("일반 파일 기능으로 접근할 수 없는 경로입니다.");
   }
-  if (segments.some((segment) => segment.startsWith("."))) {
+  const hidden = segments.filter((segment) => segment.startsWith("."));
+  if (access.allowSafeHidden && !hidden.some((segment) => SECRET_HIDDEN_SEGMENT.test(segment.toLowerCase()))) return;
+  if (hidden.length) {
     throw new Error("외부 네트워크에서는 숨김 경로에 접근할 수 없습니다.");
   }
 }

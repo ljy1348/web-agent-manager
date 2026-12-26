@@ -4,6 +4,7 @@ import type { ProviderAdapter } from "../providers/provider";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { SessionManager } from "./session-manager";
+import { parseUsageResetMoment } from "./usage-reset-notifier";
 
 // 지정 순간이 timeZone에서 어떻게 보이는지를 기준으로, 그 순간과 UTC 사이의 오차(ms)를 구한다.
 function timeZoneOffsetMs(date: Date, timeZone: string): number {
@@ -121,14 +122,56 @@ interface UsageRecoveryRow {
   detailsJson?: string | null;
 }
 
+// 재개 시각과 창의 초기화 시각이 이만큼 가까우면 그 창의 한도에 걸린 것으로 본다.
+const SAME_WINDOW_MS = 15 * 60_000;
+
+// CLI 안내에서 한도가 풀리는 시각을 읽는다. 화면 전체를 넘겨받아도 한도 문구가 있는 줄만 보고,
+// 주간 한도의 "Dec 26, 1am"처럼 날짜가 붙은 표기를 시:분보다 먼저 읽는다(#172).
+export function parseLimitResetTime(text: string, now: Date): Date | null {
+  const line = text.split("\n").reverse().find((item) => /\bhit your\b.*\blimit\b/i.test(item)) ?? text;
+  const dated = line.match(/\b[A-Za-z]{3}\s+\d{1,2},?\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)\b(?:\s*\([A-Za-z]+\/[A-Za-z_]+\))?/i);
+  return (dated && parseUsageResetMoment(dated[0], now)) || parseResetTime(line, now);
+}
+
+// Claude는 한도에 닿으면 오류 대신 정리 답변을 하고 이 안내로 턴을 끝내기도 한다(#220). CLI가 직접 남긴 안내 줄만 보며,
+// 그 뒤에 새 말이 있거나 이어갈 시각이 이미 지났으면 대기로 보지 않는다.
+export function pendingLimitNotice(messages: Array<{ role: string; kind: string; content: string; createdAt: string }>, now: Date): string | null {
+  const last = [...messages].reverse().find((message) => message.role === "user" || message.kind === "informational" && /^Usage limit reached\b.*\bcontinue automatically\b/i.test(message.content));
+  if (!last || last.role === "user") return null;
+  const resetAt = parseLimitResetTime(last.content, new Date(last.createdAt));
+  return resetAt && resetAt > now ? last.content : null;
+}
+
+// 풀리는 시각을 모르는 한도는 사용량 표시가 넉넉해도 바로 다시 걸리기 쉬워, 최소한 이만큼 쉬고 이어간다(#227).
+const UNKNOWN_RESET_REST_MS = 10 * 60_000;
+
+// 턴을 끝낸 한도 문구가 아직 유효한지 본다. 서버가 옛 기록을 다시 읽을 때 지나간 한도로 기다리지 않게 한다.
+export function isLimitStillPending(notice: string, endedAt: string, now: Date): boolean {
+  const ended = new Date(endedAt);
+  if (Number.isNaN(ended.getTime())) return false;
+  const resetAt = parseLimitResetTime(notice, ended);
+  return resetAt ? resetAt > now : now.getTime() - ended.getTime() < UNKNOWN_RESET_REST_MS;
+}
+
 // 공급자의 대표 창을 상세 JSON에서 골라 자동 재개에 사용한다. usage_status의 평탄화 값은 예전
 // 서버가 저장한 주간 값일 수 있으므로(특히 Codex 5시간 창 복원 직후), 상세 창이 있으면 그것을
-// 우선하고 파싱할 수 없을 때만 기존 값으로 되돌아간다.
-export function usageRecoveryWindow(row: UsageRecoveryRow, windowId: string | undefined): UsageRecoveryRow {
+// 우선하고 파싱할 수 없을 때만 기존 값으로 되돌아간다. 주간 한도에 걸린 채팅을 5시간 창의 여유만 보고
+// 깨우지 않도록, 재개 시각이 같은 창이나 이미 다 쓴 다른 계정 공통 창이 있으면 그 창을 본다(#172).
+export function usageRecoveryWindow(row: UsageRecoveryRow, windowId: string | undefined, accountWindowIds: string[] = [], resumeAfter: string | null = null, now = new Date()): UsageRecoveryRow {
   if (!windowId || !row.detailsJson) return row;
   try {
     const windows = (JSON.parse(row.detailsJson) as { windows?: UsageWindow[] }).windows ?? [];
-    const selected = windows.find((window) => window.id === windowId);
+    const primary = windows.find((window) => window.id === windowId);
+    const shared = windows.filter((window) => window.id !== windowId && accountWindowIds.includes(window.id));
+    const remaining = (window: UsageWindow): number => window.remainingPercent ?? 100;
+    const limitedBy = (window: UsageWindow): boolean => {
+      const reset = resumeAfter ? parseUsageResetMoment(window.resetAt, now) : null;
+      return !!reset && Math.abs(reset.getTime() - Date.parse(resumeAfter!)) <= SAME_WINDOW_MS;
+    };
+    // 두 창의 초기화 시각이 비슷하면 덜 남은 쪽에 걸린 것이다.
+    const selected = [...(primary ? [primary] : []), ...shared].filter(limitedBy).sort((a, b) => remaining(a) - remaining(b))[0]
+      ?? shared.find((window) => remaining(window) < 1)
+      ?? primary;
     return selected ? { resetAt: selected.resetAt, remainingPercent: selected.remainingPercent } : row;
   } catch {
     return row;
@@ -165,10 +208,10 @@ export class RateLimitResumeService {
   private async tick(): Promise<void> {
     // 한도는 계정마다 따로 차오르므로, 대기 중인 채팅이 실제로 쓰는 계정의 사용량과 맞춰봐야 한다.
     const waits = this.database.prepare(`
-      SELECT w.chat_id AS chatId, w.provider, w.resume_after AS resumeAfter,
+      SELECT w.chat_id AS chatId, w.provider, w.resume_after AS resumeAfter, w.created_at AS createdAt,
         COALESCE(c.account_id, (SELECT id FROM agent_accounts a WHERE a.provider = w.provider AND a.is_default = 1)) AS accountId
       FROM rate_limit_waits w JOIN chats c ON c.id = w.chat_id
-    `).all() as { chatId: number; provider: Provider; resumeAfter: string | null; accountId: number | null }[];
+    `).all() as { chatId: number; provider: Provider; resumeAfter: string | null; createdAt: string; accountId: number | null }[];
     if (!waits.length) return;
     const usageRows = this.database.prepare("SELECT provider, account_id AS accountId, reset_at AS resetAt, remaining_percent AS remainingPercent, details_json AS detailsJson FROM usage_status").all() as Array<{ provider: Provider; accountId: number; resetAt: string | null; remainingPercent: number | null; detailsJson: string | null }>;
     const usageByAccount = new Map(usageRows.map((row) => [`${row.provider}:${row.accountId}`, row]));
@@ -181,7 +224,7 @@ export class RateLimitResumeService {
       // "한도 해제됐다"고 알린 뒤 곧바로 다시 한도에 걸리는 일이 반복됐다. usage_status의 최신
       // reset_at으로 대기 시각을 다시 맞춰 다음 폴링(60초 뒤)에 재시도한다.
       const usage = usageByAccount.get(`${wait.provider}:${wait.accountId}`);
-      const recovery = usage ? usageRecoveryWindow(usage, this.adapters.get(wait.provider)?.usageWindowId) : null;
+      const recovery = usage ? this.recoveryWindow(wait.provider, usage, wait.resumeAfter, now) : null;
       if (recovery && !isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) {
         const nextResumeAfter = parseResetTime(recovery.resetAt, now);
         if (nextResumeAfter && nextResumeAfter.toISOString() !== wait.resumeAfter) {
@@ -194,18 +237,38 @@ export class RateLimitResumeService {
     for (const usage of usageRows) {
       const affected = waits.filter((wait) => wait.provider === usage.provider && wait.accountId === usage.accountId && !(wait.resumeAfter && new Date(wait.resumeAfter) <= now));
       if (!affected.length) continue;
-      const recovery = usageRecoveryWindow(usage, this.adapters.get(usage.provider)?.usageWindowId);
-      if (!isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) continue;
-      let resumed = false;
-      for (const wait of affected) resumed = await this.resumeChat(wait.chatId) || resumed;
-      if (resumed) void this.notifyReset(usage.provider, parseResetTime(recovery.resetAt, now) ?? now);
+      // 같은 계정이라도 채팅마다 걸린 창이 다를 수 있어 따로 판단한다.
+      let resumedAt: Date | null = null;
+      for (const wait of affected) {
+        if (!wait.resumeAfter && now.getTime() - Date.parse(`${wait.createdAt.replace(" ", "T")}Z`) < UNKNOWN_RESET_REST_MS) continue;
+        const recovery = this.recoveryWindow(usage.provider, usage, wait.resumeAfter, now);
+        if (!isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) continue;
+        if (await this.resumeChat(wait.chatId)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;
+      }
+      if (resumedAt) void this.notifyReset(usage.provider, resumedAt);
     }
+  }
+
+  // 공급자 설정에서 계정 전체에 걸리는 창을 골라 이 대기가 풀렸는지 볼 창을 정한다. Antigravity는
+  // 모델 묶음(gemini·3p)마다 한도가 따로라 대표 창과 같은 묶음만 본다.
+  private recoveryWindow(provider: Provider, usage: UsageRecoveryRow, resumeAfter: string | null, now: Date): UsageRecoveryRow {
+    const adapter = this.adapters.get(provider);
+    const group = provider === "antigravity" ? adapter?.usageWindowId?.split("-")[0] : undefined;
+    const ids = (adapter?.usageResetWindowIds ?? []).filter((id) => !group || id.startsWith(`${group}-`));
+    return usageRecoveryWindow(usage, adapter?.usageWindowId, ids, resumeAfter, now);
   }
 
   // 대기 목록을 정리하고, 종료·오류·busy 상태가 아닌 실제 실행 중 터미널에만 "계속"을 보낸다.
   private async resumeChat(chatId: number): Promise<boolean> {
     this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
-    return this.sessions.sendPromptIfRunning(chatId, "계속", null).catch(() => false);
+    try {
+      const sent = await this.sessions.sendPromptIfRunning(chatId, "계속", null);
+      if (!sent) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
+      return sent;
+    } catch (error) {
+      console.warn("[web-agent-manager:rate-limit]", "resume-failed", { chatId, error: error instanceof Error ? error.message : String(error) });
+      return false;
+    }
   }
 
   // 공급자당 한 번만(알림 채널들은 이벤트 ID로, 웹은 rate_limit_waits가 비면 다음 tick에 대상이 없어져

@@ -81,7 +81,7 @@ function createHarness(options: { trustedNetwork: boolean; role?: "admin" | "use
 
 describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른다", () => {
   it("외부망에서는 blob으로 .env와 .git/config를 읽지 못한다", async () => {
-    const { projectId, baseUrl } = createHarness({ trustedNetwork: false, role: "user" });
+    const { projectId, baseUrl } = createHarness({ trustedNetwork: false, role: "admin" });
 
     const envResponse = await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent(".env")}`);
     const envBody = await envResponse.text();
@@ -94,6 +94,14 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
     expect(gitResponse.status).toBe(400);
     expect(gitBody).not.toContain("ghp_leakedtoken");
     expect(gitBody).toContain("일반 파일 기능으로 접근할 수 없는 경로입니다.");
+  });
+
+  it("관리자가 아니면 내부망에서도 blob을 읽지 못하고 diff에서 민감 파일을 빼고 본다 (#176)", async () => {
+    const { projectId, baseUrl } = createHarness({ trustedNetwork: true, role: "user" });
+    expect((await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent("src/index.ts")}`)).status).toBe(403);
+    const diff = await fetch(`${baseUrl}/api/projects/${projectId}/git/diff`);
+    expect(diff.status).toBe(200);
+    expect(await diff.text()).not.toContain("super-secret-token");
   });
 
   it("외부망에서는 diff로 untracked .env 원문을 읽지 못한다", async () => {
@@ -121,7 +129,7 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   });
 
   it("외부망에서도 일반 소스 파일 blob·diff는 그대로 조회된다", async () => {
-    const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "user" });
+    const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "admin" });
     fs.writeFileSync(path.join(repoPath, "src", "index.ts"), "export const ok = 2;\n");
 
     const blob = await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent("src/index.ts")}`);
@@ -137,7 +145,7 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   });
 
   it("내부망에서는 .env blob·diff를 허용한다", async () => {
-    const { projectId, baseUrl } = createHarness({ trustedNetwork: true, role: "user" });
+    const { projectId, baseUrl } = createHarness({ trustedNetwork: true, role: "admin" });
 
     const blob = await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent(".env")}`);
     const blobData = await blob.json();
@@ -151,7 +159,7 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   });
 
   it("외부망에서는 커밋된 .env를 rev blob으로도 읽지 못한다", async () => {
-    const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "user" });
+    const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "admin" });
     execFileSync("git", ["add", "-f", ".env"], { cwd: repoPath });
     execFileSync("git", ["commit", "-q", "-m", "secret"], { cwd: repoPath });
 
@@ -163,7 +171,7 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
   });
 
   it("외부망에서는 symlink로 가리킨 .env blob도 차단한다", async () => {
-    const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "user" });
+    const { projectId, baseUrl, repoPath } = createHarness({ trustedNetwork: false, role: "admin" });
     fs.symlinkSync(path.join(repoPath, ".env"), path.join(repoPath, "public-name"));
 
     const response = await fetch(`${baseUrl}/api/projects/${projectId}/git/blob?path=${encodeURIComponent("public-name")}`);

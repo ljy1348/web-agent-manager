@@ -1,0 +1,138 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const local = { id: 1, project_id: 1, project_name: "shop-web", provider: "claude", status: "running", title: "메인 작업", busy: 1 };
+// 메인 채팅과 번호가 같은 원격 채팅도 따로 보여야 한다.
+const remoteChats = [
+  { id: 1, project_id: 5, project_name: "ios-app", provider: "codex", status: "running", title: "맥에서 빌드 고치기", busy: 1 },
+  { id: 2, project_id: 5, project_name: "ios-app", provider: "claude", status: "running", title: "권한을 기다리는 채팅", busy: 1 },
+  { id: 3, project_id: 5, project_name: "ios-app", provider: "claude", status: "running", title: "열려만 있는 채팅", busy: 0 },
+];
+
+// 메인 한 대, 켜진 맥, 꺼진 PC가 연결된 화면을 연다.
+async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean } = {}): Promise<{ offline: number }> {
+  const calls = { offline: 0 };
+  const slow = options.slowProjects;
+  await page.setViewportSize({ width, height });
+  await page.routeWebSocket("**/ws*", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const { pathname, searchParams } = new URL(route.request().url());
+    if (pathname.startsWith("/api/federation/nodes/off/")) { if (searchParams.get("scope") === "active") calls.offline += 1; return route.fulfill({ status: 400, json: { error: "fetch failed" } }); }
+    const mac = pathname.startsWith("/api/federation/nodes/mac/api/");
+    const path = mac ? pathname.replace("/api/federation/nodes/mac", "") : pathname;
+    const responses: Record<string, unknown> = {
+      "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
+      "/api/federation/nodes": { nodes: [{ id: "mac", name: "작업용 맥", base_url: "http://tunnel.invalid", tunnel: true }, { id: "off", name: "꺼진 PC", base_url: "http://10.0.0.9:4317" }] },
+      "/api/projects": { projects: mac ? [{ id: 5, name: "ios-app", path: "/work/ios" }] : [{ id: 1, name: "shop-web", path: "/work/shop" }] },
+      "/api/providers": { providers: [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }] },
+      "/api/chats": { chats: mac ? remoteChats : [local] },
+      "/api/chats/1": { chat: mac ? remoteChats[0] : local }, "/api/chats/2": { chat: remoteChats[1] },
+      // 메인이 맥에 맡긴 채팅은 맥의 채팅 목록에 나오지 않는다(#251).
+      ...(mac ? { "/api/chats/9": { chat: { id: 9, project_id: 5, provider: "claude", status: "running", title: "맡긴 검사", busy: 1, origin: "delegation" } }, "/api/chats/9/messages": { messages: [{ id: "m9", role: "assistant", kind: "text", content: "맡긴 일을 하는 중" }], hasMore: false } }
+        : { "/api/chats/1/subagents": { delegations: [], remoteDelegations: [{ id: "r1", node_id: "mac", node_name: "작업용 맥", provider: "claude", title: "맡긴 검사", prompt: "검사해 주세요", status: "running", source_chat_id: 1, remote_chat_id: 9, created_at: "2026-12-26T00:00:00Z", updated_at: "2026-12-26T00:00:00Z" }] } }),
+      "/api/chats/1/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: mac ? "맥에서 온 답변" : "메인에서 온 답변" }], hasMore: false },
+      "/api/approvals": { approvals: mac ? [{ id: "a1", chat_id: 2, status: "pending", project_id: 5, provider: "claude", tool: "Bash", request: "{}" }] : [] },
+      "/api/usage": { usage: [] }, "/api/security/deployment": { issues: [] },
+    };
+    if (slow && mac && path === "/api/projects") await new Promise((resolve) => setTimeout(resolve, 1500));
+    return route.fulfill({ json: responses[path] ?? {} });
+  });
+  await page.goto("/?chat=1");
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+  return calls;
+}
+
+test("다른 컴퓨터에서 작업 중인 채팅을 보여주고 누르면 그 컴퓨터의 채팅을 연다 (#193)", async ({ page }) => {
+  const calls = await open(page, 1440, 900);
+  const group = page.locator(".active-chats-group:visible");
+  const remote = group.getByRole("button", { name: /맥에서 빌드 고치기/ });
+  await expect(remote).toContainText("작업용 맥");
+  await expect(remote).toContainText("ios-app");
+  await expect(remote).toContainText("작업중");
+  // 번호가 같은 메인 채팅만 선택된 것으로 보인다.
+  await expect(group.locator(".active-chat-row.active")).toHaveCount(1);
+  await expect(group.locator(".active-chat-row.active")).toContainText("메인 작업");
+  await expect(group.getByRole("button", { name: /권한을 기다리는 채팅/ })).toContainText("권한 요청");
+  // 대기 중인 채팅은 '열려 있음'에 나오고 상단 숫자에는 들어가지 않는다(#196).
+  const idle = group.locator(".active-chats-section", { hasText: "열려 있음" }).getByRole("button", { name: /열려만 있는 채팅/ });
+  await expect(idle).toContainText("작업용 맥");
+  await expect(idle).toContainText("대기중");
+  await expect(page.locator("header .live")).toHaveText("작업 중 2");
+  await expect(page.locator("header .header-attention")).toHaveText("답변 필요 1");
+  await page.screenshot({ path: "artifacts/196-other-computers-desktop.png" });
+  expect(calls.offline).toBeLessThanOrEqual(2);
+
+  // 대시보드의 진행 중 목록에도 나온다.
+  await page.locator("header nav").getByRole("button", { name: "대시보드", exact: true }).click();
+  await expect(page.locator(".dash-now-row", { hasText: "맥에서 빌드 고치기" })).toContainText("작업용 맥");
+  await expect(page.locator(".dash-now-row", { hasText: "열려만 있는 채팅" })).toHaveCount(0);
+  await expect(page.getByText("쉬고 있는 채팅 1개")).toBeVisible();
+  await page.locator(".dash-now-row", { hasText: "맥에서 빌드 고치기" }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
+  // 이제는 메인에서 작업 중인 채팅이 다른 컴퓨터의 것으로 보인다.
+  await expect(group.getByRole("button", { name: /메인 작업/ })).toContainText("메인 · ");
+  await expect(group.getByRole("button", { name: /맥에서 빌드 고치기/ })).toHaveCount(1);
+});
+
+test("휴대폰의 채팅 목록에서도 다른 컴퓨터의 채팅을 연다 (#193)", async ({ page }) => {
+  await open(page, 390, 844);
+  await page.getByRole("button", { name: "메뉴 열기" }).click();
+  const remote = page.locator(".active-chat-row:visible", { hasText: "맥에서 빌드 고치기" });
+  await expect(remote).toContainText("작업용 맥");
+  await page.screenshot({ path: "artifacts/196-other-computers-mobile.png" });
+  await expect(page.locator(".active-chat-row:visible", { hasText: "열려만 있는 채팅" })).toContainText("대기중");
+  await remote.click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+});
+
+for (const [name, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) {
+  test(`프로젝트 정보가 늦게 와도 다른 컴퓨터의 채팅이 흰 화면이 되지 않는다 (#239, ${name})`, async ({ page }) => {
+    const errors: string[] = [];
+    page.on("pageerror", (error) => errors.push(error.message));
+    await open(page, width, height, { slowProjects: true });
+    if (name === "mobile") await page.getByRole("button", { name: "메뉴 열기" }).click();
+    await page.locator(".active-chat-row:visible", { hasText: "맥에서 빌드 고치기" }).click();
+    await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+    await expect(page.locator(".composer")).toBeVisible();
+    await page.waitForTimeout(1800);
+    await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("화면 한 곳에서 오류가 나도 메뉴가 남고 다시 열 수 있다 (#239)", async ({ page }) => {
+  await open(page, 390, 844);
+  // 화면이 다루지 못하는 응답을 한 번만 보내 그리기 오류를 일으킨다.
+  let broken = true;
+  await page.route("**/api/usage", (route) => route.fulfill({ json: { usage: broken ? [null] : [] } }));
+  await page.goto("/?tab=overview");
+  await expect(page.getByText("이 화면을 표시하지 못했습니다")).toBeVisible();
+  await expect(page.locator("header")).toBeVisible();
+  await page.screenshot({ path: "artifacts/239-screen-error-mobile.png" });
+  broken = false;
+  await page.getByRole("button", { name: "새로고침" }).click();
+  await expect(page.locator("header")).toBeVisible();
+  await expect(page.getByText("이 화면을 표시하지 못했습니다")).toHaveCount(0);
+});
+
+test("목록에 없는 맡긴 채팅도 주소로 정확히 연다 (#251)", async ({ page }) => {
+  await open(page, 390, 844);
+  await page.goto("/?node=mac&chat=9");
+  await expect(page.getByText("맡긴 일을 하는 중")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("chat")).toBe("9");
+});
+
+test("다른 컴퓨터에 맡긴 채팅을 페이지를 새로 불러오지 않고 연다 (#251)", async ({ page }) => {
+  await open(page, 390, 844);
+  await page.evaluate(() => { (window as unknown as Record<string, unknown>).keptPage = true; });
+  await page.getByRole("button", { name: /서브 에이전트/ }).first().click();
+  const link = page.getByRole("link", { name: "채팅 열기" });
+  await expect(link).toBeVisible(); await page.screenshot({ path: "artifacts/433-open-delegated-mobile.png" });
+  await link.click();
+  await expect(page.getByText("맡긴 일을 하는 중")).toBeVisible();
+  await expect(page.getByRole("link", { name: "채팅 열기" })).toHaveCount(0);
+  expect(await page.evaluate(() => (window as unknown as Record<string, unknown>).keptPage)).toBe(true);
+  expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
+  // 뒤로 가면 맡긴 채팅으로 돌아온다.
+  await page.goBack(); await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+});

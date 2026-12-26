@@ -44,6 +44,8 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
       setMode(data.mode || "shared");
       setError("");
     } catch (loadError: any) {
+      // Git 저장소가 아닌 폴더(프로젝트 없는 대화 등)는 오류가 아니므로 위젯을 숨긴다(#122).
+      if (/not a git repository/i.test(loadError?.message || "")) { setError(""); return; }
       setError(loadError?.message || "Git 작업공간을 조회하지 못했습니다.");
     }
   }
@@ -109,7 +111,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
   if (!workspace) {
     if (!error) return null;
     return <section className={`git-branch-control ${variant}`} aria-label="Git 브랜치 작업공간">
-      <span className="git-branch-error">{error}</span>
+      <span className="git-branch-error" title={error}>{error}</span>
     </section>;
   }
   const branchName = workspace.branch || "detached HEAD";
@@ -125,7 +127,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
     {canManage
       ? <button type="button" className="git-branch-trigger" title={`${branchName} · ${workspace.path}`} aria-label="Git 작업공간 변경" aria-expanded={editing} onClick={() => setEditing((value) => !value)}>{summary}</button>
       : <div className="git-branch-trigger readonly" title={`${branchName} · ${workspace.path}`}>{summary}</div>}
-    {error && !editing && <span className="git-branch-error">{error}</span>}
+    {error && !editing && <span className="git-branch-error" title={error}>{error}</span>}
     {canManage && editing && <div className="git-branch-editor">
       <div className="git-branch-editor-head"><strong>Git 작업공간</strong><code>{workspace.path}</code><button type="button" className="icon-button" title="작업공간 메뉴 닫기" aria-label="작업공간 메뉴 닫기" onClick={() => setEditing(false)}><X size={14} /></button></div>
       <div className="git-branch-current">현재 브랜치 <code>{branchName}</code><span>{workspace.mode === "worktree" ? "전용 worktree" : "공유 작업공간"}</span></div>
@@ -150,7 +152,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
         </div>}
       </div>
       {!workspace.canSwitch && <span className="git-branch-note">터미널을 종료한 뒤 브랜치를 전환할 수 있습니다.</span>}
-      {error && <span className="git-branch-error">{error}</span>}
+      {error && <span className="git-branch-error" title={error}>{error}</span>}
     </div>}
   </section>;
 }

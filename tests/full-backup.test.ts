@@ -13,6 +13,7 @@ import { CredentialVault } from "../src/server/services/credential-vault";
 import { FullBackupService, restoreFullBackup } from "../src/server/services/full-backup";
 import { createFullBackupRouter } from "../src/server/routes/full-backup-routes";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
+import { mode } from "./support/platform";
 
 const roots: string[] = [];
 const passphrase = "correct horse battery staple backup";
@@ -63,7 +64,7 @@ describe("전체 암호화 백업과 빈 환경 복구", () => {
     for (const marker of ["password-hash-marker", "vault-secret-marker", "hook-secret-marker", "backup-project"]) {
       expect(bytes.includes(Buffer.from(marker))).toBe(false);
     }
-    expect(fs.statSync(archive).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(archive).mode & 0o777).toEqual(mode(0o600));
     expect(fixture.service.list()[0].id).toBe(backup.id);
   });
 

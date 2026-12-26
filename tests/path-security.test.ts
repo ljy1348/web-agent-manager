@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { assertAllowedPath, safeBasename } from "../src/server/core/security";
 import { assertNonSensitiveRelativePath, resolveNonSensitiveProjectPath, resolveProjectPath } from "../src/server/routes/helpers";
+import { allRoots } from "./support/platform";
 
 const temporaryRoots: string[] = [];
 
@@ -73,8 +74,8 @@ describe("프로젝트 파일 경계", () => {
     // WEB_AGENT_MANAGER_ALLOWED_ROOTS를 별도로 설정하지 않고 바로 추가할 수 있어야 한다.
     const siblingA = createRoot();
     const siblingB = createRoot();
-    expect(assertAllowedPath(siblingA, ["/"])).toBe(fs.realpathSync(siblingA));
-    expect(assertAllowedPath(siblingB, ["/"])).toBe(fs.realpathSync(siblingB));
+    expect(assertAllowedPath(siblingA, allRoots(siblingA))).toBe(fs.realpathSync(siblingA));
+    expect(assertAllowedPath(siblingB, allRoots(siblingB))).toBe(fs.realpathSync(siblingB));
   });
 
   it("허용 루트를 명시적으로 좁히면 그 밖의 경로는 여전히 거부한다", () => {

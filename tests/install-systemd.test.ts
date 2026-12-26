@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
+import { WINDOWS } from "./support/platform";
 
 const cleanup: string[] = [];
 
@@ -47,7 +48,8 @@ function runInstallSystemd(root: string, bin: string) {
   });
 }
 
-describe("packaging/install-systemd.sh 릴리즈 zip·기동 확인", () => {
+// systemd는 Linux에만 있다.
+describe.skipIf(WINDOWS)("packaging/install-systemd.sh 릴리즈 zip·기동 확인", () => {
   it("평탄화된 zip 레이아웃에서 packaging/·deploy/·.env.example 없이도 유닛과 env를 만든다", () => {
     const root = mkdtempSync(path.join(tmpdir(), "wam-systemd-zip-"));
     cleanup.push(root);
@@ -62,7 +64,7 @@ describe("packaging/install-systemd.sh 릴리즈 zip·기동 확인", () => {
     expect(result.stdout).toContain("설치 완료");
     const unit = readFileSync(path.join(root, "web-agent-manager.service.installed"), "utf8");
     expect(unit).toContain(`WorkingDirectory=${root}`);
-    expect(unit).toContain(`${root}/dist/server/src/server/index.js`);
+    expect(unit).toContain(`${root}/start-server.mjs`);
     expect(readFileSync(path.join(root, "env/web-agent-manager.env"), "utf8")).toContain("WEB_AGENT_MANAGER_PORT=");
   });
 

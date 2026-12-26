@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AppDatabase } from "./database";
 import { createToken, hashToken, timingSafeEqualString } from "./security";
+import { openToOthers, restrictWindowsDirectory } from "./owner-only";
 
 const TOTP_PERIOD_SECONDS = 30;
 const TOTP_DIGITS = 6;
@@ -195,7 +196,8 @@ export class MfaService {
     const directory = path.dirname(this.keyPath);
     fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
     const directoryStat = fs.lstatSync(directory);
-    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink() || (directoryStat.mode & 0o077) !== 0) throw new Error("MFA key 디렉터리는 소유자 전용이어야 합니다.");
+    if (!directoryStat.isDirectory() || directoryStat.isSymbolicLink() || openToOthers(directoryStat)) throw new Error("MFA key 디렉터리는 소유자 전용이어야 합니다.");
+    restrictWindowsDirectory(directory);
     if (!fs.existsSync(this.keyPath)) {
       if (this.database.prepare("SELECT 1 FROM user_mfa LIMIT 1").get()) throw new Error("기존 MFA 데이터의 master key가 없습니다.");
       try {
@@ -204,7 +206,7 @@ export class MfaService {
       } catch (error: any) { if (error?.code !== "EEXIST") throw error; }
     }
     const stat = fs.lstatSync(this.keyPath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 32 || (stat.mode & 0o077) !== 0) throw new Error("MFA master key가 안전하지 않습니다.");
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 32 || openToOthers(stat)) throw new Error("MFA master key가 안전하지 않습니다.");
     return fs.readFileSync(this.keyPath);
   }
 }

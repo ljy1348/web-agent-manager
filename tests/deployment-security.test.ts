@@ -1,12 +1,26 @@
 import { describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
-import { assertDeploymentSecurity, diagnoseDeploymentSecurity } from "../src/server/core/deployment-security";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { openDatabase } from "../src/server/core/database";
+import { assertDeploymentSecurity, diagnoseDeploymentSecurity, dismissDeploymentSecurity, visibleDeploymentSecurity } from "../src/server/core/deployment-security";
 
 function config(publicUrl: string, overrides: Partial<AppConfig> = {}): AppConfig {
   return { rootDir: "/tmp/wam", dataDir: "/tmp/wam/data", homeDir: "/tmp", host: "127.0.0.1", port: 4317, publicUrl, allowedRoots: ["/tmp"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" }, ...overrides };
 }
 
 describe("배포 보안 진단", () => {
+  it("다시 보지 않기로 한 안내만 숨기고 다른 종류는 계속 보여준다(#153)", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-security-"));
+    const database = openDatabase({ dataDir } as AppConfig);
+    const lan = diagnoseDeploymentSecurity(config("http://192.168.0.5:4317"), true);
+    expect(dismissDeploymentSecurity(database, lan, ["private_http_transport", "unknown"])).toEqual(["private_http_transport"]);
+    expect(visibleDeploymentSecurity(database, lan).issues).toEqual([]);
+    expect(visibleDeploymentSecurity(database, diagnoseDeploymentSecurity(config("https://wam.example.com"), true)).issues.map((issue) => issue.code)).toEqual(["https_proxy_untrusted"]);
+    database.close(); fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
   it("production 외부 HTTP는 차단하고 명시적 비상 허용은 경고로 남긴다", () => {
     const blocked = diagnoseDeploymentSecurity(config("http://wam.example.com"), true);
     expect(blocked.status).toBe("blocked");

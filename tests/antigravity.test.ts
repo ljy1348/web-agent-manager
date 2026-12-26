@@ -8,6 +8,7 @@ import { parseAntigravityModelsOutput, parseAntigravityUsageOutput } from "../sr
 import { configDirEnvironmentName } from "../src/server/services/agent-accounts";
 import { parseResetTime } from "../src/server/services/rate-limit-resume";
 import { ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
+import { pathToFileURL } from "node:url";
 
 const roots: string[] = [];
 
@@ -54,7 +55,7 @@ function createAppData(conversations: Array<{ summary: SummaryRow | null; record
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
       id,
       summary.title ?? "",
-      JSON.stringify([`file://${summary.cwd ?? "/home/user/project"}`]),
+      JSON.stringify([pathToFileURL(summary.cwd ?? "/home/user/project").href]),
       summary.status ?? "CASCADE_RUN_STATUS_IDLE",
       summary.notFullyIdle ?? 0,
       summary.parent ?? "",
@@ -99,7 +100,7 @@ describe("Antigravity 기록 파싱", () => {
     expect(session).toMatchObject({
       provider: "antigravity",
       sessionId: "conv-1",
-      cwd: "/home/user/project",
+      cwd: path.resolve("/home/user/project"),
       title: "Run the shell command: touch probe-file.txt",
       displayTitle: "Creating Probe File",
       model: "gemini-4-neon-high",
@@ -150,6 +151,25 @@ describe("Antigravity 기록 파싱", () => {
   it("요약 행이 없어 작업 폴더를 모르는 대화는 채팅에 연결하지 않는다", () => {
     const { transcripts } = createAppData([{ summary: null, records: COMPLETED_TURN }]);
     expect(new AntigravityAdapter().parseHistoryFile(transcripts[0])).toBeNull();
+  });
+
+  it("가운데가 잘린 답변은 전체본의 원문으로 채우고, 도구 출력과 전체본에 없는 답변은 그대로 둔다", () => {
+    const cut = (record: Record<string, unknown>, content: string) => ({ ...record, content, truncated_fields: ["content"] });
+    const answer = planner(2, "2026-12-17T09:54:28Z", { content: "앞 가운데 끝" });
+    const tool = { step_index: 1, source: "MODEL", type: "GENERIC", status: "DONE", created_at: "2026-12-17T09:54:06Z", content: "도구 전체 출력" };
+    const lost = planner(3, "2026-12-17T09:54:30Z", { content: "사라진 답" });
+    const { transcripts } = createAppData([{ summary: { id: "conv-1" }, records: [userInput(0, "질문", "2026-12-17T09:54:02Z"), tool, answer] }]);
+    fs.writeFileSync(transcripts[0], [
+      userInput(0, "질문", "2026-12-17T09:54:02Z"), cut(tool, "도구\n<truncated 9 bytes>\n출력"),
+      cut(answer, "앞\n<truncated 9 bytes>\n끝"), cut(lost, "사라\n<truncated 9 bytes>\n답"),
+    ].map((record) => JSON.stringify(record)).join("\n") + "\n");
+    fs.utimesSync(transcripts[0], new Date(0), new Date(0));
+    expect(new AntigravityAdapter().parseHistoryFile(transcripts[0])?.messages.map((message) => message.content)).toEqual([
+      "질문", "도구\n<truncated 9 bytes>\n출력", "앞 가운데 끝", "사라\n<truncated 9 bytes>\n답",
+    ]);
+    // 뒤늦게 전체본에 써진 답변은 다음에 읽을 때 채운다.
+    fs.appendFileSync(path.join(path.dirname(transcripts[0]), "transcript_full.jsonl"), JSON.stringify(lost) + "\n");
+    expect(new AntigravityAdapter().parseHistoryFile(transcripts[0])?.messages.at(-1)?.content).toBe("사라진 답");
   });
 
   it("transcript가 아닌 파일·하위 에이전트 대화·사람 입력이 없는 대화는 채팅 목록에 숨긴다", () => {
@@ -221,6 +241,33 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     for (const title of ["Allow administrator elevation?", "Choose a project", "Continue?"]) {
       expect(adapter.detectApproval(wrapped.replace("Run this command?", title))?.executionPermission).toBe(false);
     }
+  });
+
+  it("작업 폴더 밖 파일 승인처럼 안내줄이 짧은 화면도 승인으로 알아본다 (#219)", () => {
+    // agy 1.6.4에서 256x36 창으로 받은 실제 화면(경로만 바꿈).
+    const create = [
+      "/home/user/out/답변1.md  +80",
+      ...Array.from({ length: 24 }, (_, index) => `${String(index + 1).padStart(4)}  +  항목 ${index + 1}: 비교 설명`),
+      "  … 56 more lines (f for full diff)", "Reason: outside workspace", "", "Allow creation of this file?",
+      "> 1. Yes, allow creation", "  2. Yes, and always allow non-workspace access", "  3. No, deny creation", "",
+      "  ↑/↓ Navigate · f full diff", "esc to cancel" + " ".repeat(200) + "Gemini Neon · high", "",
+    ].join("\n");
+    const read = [
+      "● Explored 1 file (답변1.md) (ctrl+o to expand)", "File access", "─".repeat(60), "Read: /home/user/out/답변1.md",
+      "Reason: outside workspace", "", "Allow access to this file?", "> 1. Yes, allow access",
+      "  2. Yes, and always allow non-workspace access", "  3. No, deny access", "", "  ↑/↓ Navigate", "esc to cancel",
+    ].join("\n");
+    for (const output of [create, read]) {
+      expect(adapter.detectApproval(output)).toMatchObject({ requestType: "tool_permission_prompt", executionPermission: true });
+      expect(adapter.isReady(output)).toBe(false);
+      // 폴더 밖을 계속 허용하는 2번은 이번 한 번을 넘으므로 고르지 않는다.
+      expect(adapter.resolveApprovalInput("accept", "tool_permission_prompt", output)).toBe("1");
+      expect(adapter.resolveApprovalInput("acceptForSession", "tool_permission_prompt", output)).toBe("1");
+      expect(adapter.resolveApprovalInput("decline", "tool_permission_prompt", output)).toBe("3");
+    }
+    // 모르는 질문은 자동 승인하지 않고 사용자에게 보여주며, Yes·No가 없는 메뉴는 승인으로 보지 않는다.
+    expect(adapter.detectApproval(read.replace("Allow access to this file?", "Open this link?"))?.executionPermission).toBe(false);
+    expect(adapter.detectApproval(["Choose a theme", "> 1. Dark", "  2. Light", "", "  ↑/↓ Navigate", "esc to cancel"].join("\n"))).toBeNull();
   });
 
   it("작업 폴더 신뢰 확인을 감지하고 커서 위치에 맞는 키를 보낸다", () => {

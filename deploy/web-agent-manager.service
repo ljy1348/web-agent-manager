@@ -10,7 +10,7 @@ Group=web-agent-manager
 WorkingDirectory=/opt/web-agent-manager
 Environment=NODE_ENV=production
 EnvironmentFile=/etc/web-agent-manager/web-agent-manager.env
-ExecStart=/usr/bin/env node /opt/web-agent-manager/dist/server/src/server/index.js
+ExecStart=/usr/bin/env node /opt/web-agent-manager/start-server.mjs
 Restart=on-failure
 RestartSec=5
 KillMode=process

@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { hashToken, parseCookies } from "../core/security";
 import type { AuthUser } from "../../shared/types";
 import type { FederationService } from "./federation";
+import { isTunnelSocket } from "./tunnel-uplink";
 
 interface ClientState {
   socket: WebSocket;
@@ -74,6 +75,7 @@ export class RealtimeHub {
   private subscribeHandler?: (chatId: number, user: AuthUser, rows?: number) => void;
   private scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void;
   private resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void;
+  private releaseHandler?: (chatId: number) => void;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
   private heartbeatTimer?: NodeJS.Timeout;
@@ -93,34 +95,47 @@ export class RealtimeHub {
     this.authTimer = setInterval(() => this.sweepAuthorization(), heartbeat?.authRevalidateMs ?? AUTH_REVALIDATE_INTERVAL_MS);
     this.authTimer.unref();
     httpServer.on("upgrade", (request, socket, head) => {
-      const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-      if (!["/ws", "/ws/federation"].includes(pathname) || !isSameOrigin(request, publicUrl)) {
+      // 로그인 전에 도달하는 경로다. 끊긴 소켓이나 깨진 요청 하나가 서버 전체를 끝내지 못하게 한다(#176).
+      socket.on("error", () => socket.destroy());
+      try {
+        const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+        // 다른 컴퓨터가 메인으로 걸어 온 통로. 브라우저 세션이 아니라 등록된 접속 토큰으로 확인한다(#167).
+        if (pathname === "/ws/tunnel" && this.federation && !isTunnelSocket(request.socket)) {
+          this.federation.acceptTunnel(request, socket, head).catch(() => socket.destroy());
+          return;
+        }
+        if (!["/ws", "/ws/federation"].includes(pathname) || (isTunnelSocket(request.socket) && pathname !== "/ws/federation") || !isSameOrigin(request, publicUrl)) {
+          socket.destroy();
+          return;
+        }
+        const session = this.authenticate(request);
+        if (!session) {
+          socket.destroy();
+          return;
+        }
+        const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
+        if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
+          socket.destroy();
+          return;
+        }
+        this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
+          ? this.acceptProxy(webSocket, session, nodeId)
+          : this.accept(webSocket, session));
+      } catch {
         socket.destroy();
-        return;
       }
-      const session = this.authenticate(request);
-      if (!session) {
-        socket.destroy();
-        return;
-      }
-      const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
-      if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
-        socket.destroy();
-        return;
-      }
-      this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
-        ? this.acceptProxy(webSocket, session, nodeId)
-        : this.accept(webSocket, session));
     });
   }
 
-  // 터미널 입력·구독·기록 스크롤·세로 리사이즈 요청을 처리할 콜백을 등록한다.
+  // 터미널 입력·구독·기록 스크롤·세로 리사이즈 요청과, 보는 화면이 없어진 때를 처리할 콜백을 등록한다.
   setTerminalHandlers(
     inputHandler: (chatId: number, data: string, user: AuthUser) => void,
     subscribeHandler: (chatId: number, user: AuthUser, rows?: number) => void,
     scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void,
     resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void,
+    releaseHandler?: (chatId: number) => void,
   ): void {
+    this.releaseHandler = releaseHandler;
     this.inputHandler = inputHandler;
     this.subscribeHandler = subscribeHandler;
     this.scrollHandler = scrollHandler;
@@ -243,7 +258,9 @@ export class RealtimeHub {
     const user = session.user;
     const client: ClientState = { socket, user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     this.clients.add(client);
-    socket.on("close", () => this.clients.delete(client));
+    // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
+    socket.on("error", () => socket.terminate());
+    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     socket.on("message", (raw) => {
@@ -268,10 +285,12 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널을 구독할 수 있습니다." } }));
             return;
           }
+          if (client.terminalChatId !== message.chatId) this.releaseTerminal(client);
           client.terminalChatId = message.chatId!;
           client.authProvider = null;
           this.subscribeHandler?.(message.chatId!, user, Number.isInteger(message.rows) ? message.rows : undefined);
         }
+        if (message.type === "unsubscribe_terminal" && client.terminalChatId === message.chatId) this.releaseTerminal(client);
         if (message.type === "terminal_input" && Number.isInteger(message.chatId) && typeof message.data === "string") {
           if (user.role !== "admin") {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널에 입력할 수 있습니다." } }));
@@ -302,7 +321,7 @@ export class RealtimeHub {
             return;
           }
           client.authProvider = message.provider;
-          client.terminalChatId = null;
+          this.releaseTerminal(client);
           this.authSubscribeHandler?.(message.provider, user);
         }
         if (message.type === "auth_terminal_input" && typeof message.provider === "string" && typeof message.data === "string") {
@@ -318,9 +337,19 @@ export class RealtimeHub {
     });
   }
 
+  // 이 화면이 보던 터미널을 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
+  private releaseTerminal(client: ClientState): void {
+    const chatId = client.terminalChatId;
+    client.terminalChatId = null;
+    if (chatId === null || [...this.clients].some((other) => other !== client && other.terminalChatId === chatId)) return;
+    this.releaseHandler?.(chatId);
+  }
+
   private acceptProxy(socket: WebSocket, session: AuthenticatedSocketSession, nodeId: string): void {
     const client: ClientState = { socket, user: session.user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: false, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), proxyNodeId: nodeId };
     this.clients.add(client);
+    // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
+    socket.on("error", () => socket.terminate());
     socket.on("close", () => this.clients.delete(client));
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     socket.on("message", () => { client.lastSeenAt = Date.now(); if (!this.isUsable(client, true)) socket.terminate(); });

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import type { AuthUser } from "../../shared/types";
 import type { AgentTaskState, PromptCommandReceipt, PromptCommandState } from "../../shared/task-ledger";
+import { parseTimestamp } from "./idle-chat-reaper";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import type { NormalizedAgentEvent } from "../../shared/provider-runtime";
 
@@ -14,6 +15,7 @@ interface PromptCommandRow {
   request_fingerprint: string;
   content_hash: string;
   delivery_content_hash: string | null;
+  content_length: number;
   state: PromptCommandState;
   received_at: string;
   updated_at: string;
@@ -39,6 +41,19 @@ export function requestFingerprint(chatId: number, text: string, userId: number 
 
 function contentHash(text: string): string {
   return crypto.createHash("sha256").update(text.replace(/\r\n/g, "\n").trim()).digest("hex");
+}
+
+// 합쳐진 메시지의 어느 줄에서 시작해 원문 길이만큼 자른 글이 이 요청과 같은지 해시로 본다. 원문은 저장하지 않는다(#226).
+function containsQueuedPrompt(merged: string, command: { content_hash: string; content_length: number }): boolean {
+  const length = command.content_length;
+  if (!length || merged.length <= length) return false;
+  for (let start = 0, checked = 0; start >= 0 && start + length <= merged.length && checked < 500; checked += 1) {
+    const end = merged[start + length];
+    if ((end === undefined || end === "\n") && contentHash(merged.slice(start, start + length)) === command.content_hash) return true;
+    const next = merged.indexOf("\n", start);
+    start = next < 0 ? -1 : next + 1;
+  }
+  return false;
 }
 
 function errorMessage(error: unknown): string {
@@ -401,20 +416,28 @@ export class TaskCommandService {
       ORDER BY received_at ASC, id ASC
     `).all(chatId) as PromptCommandRow[];
     if (!commands.length) return 0;
-    const userMessages = messages.filter((message) => message.role === "user").map((message) => ({
-      ...message,
+    // 본문은 DB에서 꺼내 올 수 있어, 가장 이른 요청보다 앞선 글은 읽지 않는다(#210).
+    const received = commands.map((command) => parseTimestamp(command.received_at));
+    const since = received.every(Number.isFinite) ? Math.min(...received) - 10_000 : Number.NEGATIVE_INFINITY;
+    const userMessages = messages.filter((message) => message.role === "user" && Date.parse(message.createdAt) >= since).map((message) => ({
+      id: message.id,
       hash: contentHash(message.content),
+      content: message.content,
       at: Date.parse(message.createdAt),
     }));
     let reconciled = 0;
     this.database.transaction(() => {
       const usedMessages = new Set<string>();
       for (const command of commands) {
-        const receivedAt = Date.parse(command.received_at);
+        const receivedAt = parseTimestamp(command.received_at);
         const match = userMessages.find((message) => !usedMessages.has(message.id)
           && Number.isFinite(message.at)
           && (!Number.isFinite(receivedAt) || message.at >= receivedAt - 10_000)
-          && (message.hash === command.content_hash || message.hash === command.delivery_content_hash));
+          && (message.hash === command.content_hash || message.hash === command.delivery_content_hash))
+          // 대기열에 쌓인 글 여러 개를 CLI가 한 메시지로 합치면 그 안에서 이 글을 찾는다(#226).
+          ?? (command.state === "queued" ? userMessages.find((message) => Number.isFinite(message.at)
+            && (!Number.isFinite(receivedAt) || message.at >= receivedAt - 10_000)
+            && containsQueuedPrompt(message.content, command)) : undefined);
         if (!match) continue;
         usedMessages.add(match.id);
         const state: PromptCommandState = command.state === "delivery_unknown" ? "reconciled_delivered" : "started";

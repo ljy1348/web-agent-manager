@@ -1,14 +1,22 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { ScreenErrorBoundary } from "./components/ScreenErrorBoundary";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
-import { appendDispatchedOptimisticMessage, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages } from "./message-display";
+import "./workbench.css";
+import { chatActivity } from "./lib/approvals";
+import { isRemoteChatLink } from "../shared/remote-chat-link";
+import { useOtherComputerChats } from "./use-other-computer-chats";
+import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
+import { clearLastViews } from "./lib/last-view";
+import { requestChatDeletion } from "./lib/chat-bulk-delete";
 import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
 import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
 import { CliAuthPanel } from "./components/CliAuthPanel";
 import { ProjectDialog } from "./components/ProjectDialog";
 import { BrandMark, brandMarkSlotStyle } from "./components/BrandMark";
+import { RequiredUpdateScreen, useAppUpdate } from "./components/AppUpdate";
 import { SecurityBlockDialog, type SecurityBlockRequest } from "./components/SecurityBlockDialog";
 import { closeImageLightbox, ImageLightboxHost } from "./components/ImageLightbox";
 import {
@@ -26,14 +34,18 @@ import { ConnectedComputersView, type ComputerWorkspaceLaunch } from "./features
 import type { ConnectedComputer } from "./features/federation/FederationSettingsCard";
 import { notificationPermission, requestNotificationPermission, showNotification } from "./lib/notifications";
 import { initClientLogging } from "./lib/logger";
+import { createRefreshThrottle } from "./lib/refresh-throttle";
+import { startSlowBlink } from "./lib/slow-blink";
 import { effectiveChatViewMode } from "./lib/chat-view-mode";
 import { useDialogHistory } from "./lib/dialog-history";
 import { createClientUuid } from "./lib/client-uuid";
 import { createWebSocketConnectionManager } from "./lib/websocket-connection-manager";
-import type { Json, Tab } from "./types";
+import type { ChatScrollState, Json, Tab } from "./types";
+import type { CliQueueState } from "../shared/types";
 
 // 렌더 전에 콘솔 티·전역 오류 수집을 설치해 이후 모든 로그가 서버에도 남게 한다.
 initClientLogging();
+startSlowBlink();
 
 // 데스크톱은 전체 탭을 그대로 노출하고, 모바일 하단은 자주 쓰는 화면만 남긴다.
 const TABS: Tab[] = ["overview", "chat", "files", "instructions", "git", "schedules", "tools", "computers", "settings"];
@@ -42,7 +54,7 @@ const MOBILE_MORE_TABS: Tab[] = ["instructions", "schedules", "tools", "computer
 const TAB_LABELS: Record<Tab, string> = { overview: "대시보드", chat: "채팅", files: "파일", instructions: "지침", git: "GitHub", schedules: "예약", tools: "도구", computers: "컴퓨터", settings: "설정" };
 const MOBILE_MORE_DESCRIPTIONS: Partial<Record<Tab, string>> = {
   instructions: "프로젝트 규칙",
-  schedules: "매일·지정일 자동 입력",
+  schedules: "매일·매주·간격 자동 입력",
   tools: "명령·스킬·MCP",
   computers: "연결된 WAM 관리",
   settings: "알림·계정·운영",
@@ -80,11 +92,23 @@ function logChatTrace(event: string, details: Record<string, unknown>): void {
   console.info("[web-agent-manager:chat]", event, { at: new Date().toISOString(), ...details });
 }
 
+// WAM이 만든 `/?node=컴퓨터&chat=번호` 링크에서 열 채팅을 읽는다. 다른 주소면 null이다(#251).
+function computerChatFromLink(href: string | null | undefined): { nodeId: string; chatId: number } | null {
+  const match = /^\/\?node=([^&]+)&chat=(\d{1,12})$/.exec(href ?? "");
+  return match ? { nodeId: decodeURIComponent(match[1]), chatId: Number(match[2]) } : null;
+}
+
 // 주소창의 ?chat=번호 값을 읽어 특정 채팅으로 바로 들어갈 수 있게 한다.
 function chatIdFromLocation(): number | null {
   const value = new URLSearchParams(window.location.search).get("chat");
   const id = Number(value);
-  return Number.isInteger(id) && id > 0 ? id : null;
+  return Number.isInteger(id) && id > 0 && !isRemoteChatLink(id) ? id : null;
+}
+
+// 꺼져 있던 앱을 연결된 컴퓨터의 알림으로 열었을 때 주소창에 들어온 번호를 읽는다(#155).
+function remoteChatLinkFromLocation(): number | null {
+  const id = Number(new URLSearchParams(window.location.search).get("chat"));
+  return isRemoteChatLink(id) ? id : null;
 }
 
 // 현재 URL의 탐색 상태를 복원하고 삭제되었거나 유효하지 않은 탭은 기본 화면으로 돌린다.
@@ -115,6 +139,11 @@ function shortProjectPath(projectPath: string, home: string): string {
   return projectPath;
 }
 
+// 프로젝트 선택 목록의 문구. '프로젝트 없음'의 폴더는 WAM이 만든 내부용이라 경로를 보이지 않는다(#104).
+function projectOptionLabel(item: Json, home: string): string {
+  return item.projectless ? item.name : `${item.name} · ${shortProjectPath(item.path, home)}`;
+}
+
 // 앱 내부 탐색 상태를 URL에 기록하고 사용자 탐색만 새 history 항목으로 추가한다.
 function writeNavigation(location: NavigationLocation, mode: "push" | "replace"): void {
   const url = new URL(window.location.href);
@@ -142,8 +171,14 @@ declare global {
 // 않게 한다. 서버는 25초마다 ping을 보내므로 이 시간 동안 아무것도 안 왔다면 연결이 죽은 것이다.
 const SOCKET_SILENCE_LIMIT_MS = 70_000;
 const SOCKET_WATCHDOG_INTERVAL_MS = 10_000;
+// 화면을 켜 둔 동안의 되풀이 요청을 줄이는 최소 간격(#248). 보고 있는 채팅의 메시지와 권한 요청에는 쓰지 않는다.
+const CHAT_LIST_REFRESH_GAP_MS = 3_000;
+const USAGE_REFRESH_GAP_MS = 30_000;
+const CORE_REFRESH_GAP_MS = 5 * 60_000;
 const SOCKET_CONNECT_TIMEOUT_MS = 15_000;
 const SOCKET_RECONNECT_DELAY_MS = 2_000;
+// 채팅 목록을 한 번에 받는 묶음 크기(#199).
+const CHAT_PAGE_SIZE = 100;
 
 // 서버 하트비트가 끊긴 걸 감지해 좀비 소켓을 되살린다. 복귀 훅은 나갔다 들어올 때만 도는데,
 // 앱을 켜둔 채 대기하다 NAT 타임아웃 등으로 close 없이 죽는 경우는 그 경로를 아예 타지 않아
@@ -203,12 +238,16 @@ function createForegroundResume(options: {
 }
 // end createForegroundResume
 
+// CLI가 받아 둔 글이 없는 상태. 같은 객체를 써서 불필요한 다시 그리기를 막는다.
+const EMPTY_CLI_QUEUE: CliQueueState = { items: [], canSendNow: false };
+
 // 전체 관리 화면 상태와 실시간 갱신을 조정한다.
 function App(): React.ReactElement {
   const initialNavigation = useRef<NavigationLocation>(navigationFromLocation());
+  const coreLoadedAt = useRef(0);
   const [securityBlock, setSecurityBlock] = useState<SecurityBlockRequest | null>(null); const securityBlockResolveRef = useRef<((reauthenticated: boolean) => void) | null>(null);
   const [user, setUser] = useState<Json | null>(null); const [temporary, setTemporary] = useState(false); const [loading, setLoading] = useState(true); const [tab, setTab] = useState<Tab>(initialNavigation.current.tab);
-  const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [queuedPrompts, setQueuedPrompts] = useState<Json[]>([]); const [hasMoreMessages, setHasMoreMessages] = useState(false);
+  const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [queuedPrompts, setQueuedPrompts] = useState<Json[]>([]); const [cliQueue, setCliQueue] = useState<CliQueueState>(EMPTY_CLI_QUEUE); const [promptSuggestion, setPromptSuggestion] = useState<string | null>(null); const [hasMoreMessages, setHasMoreMessages] = useState(false);
   const [targetChatId, setTargetChatId] = useState<number | null>(initialNavigation.current.chatId);
   const [usage, setUsage] = useState<Json[]>([]); const [system, setSystem] = useState<Json>({}); const [runtime, setRuntime] = useState<Json>({}); const [slack, setSlack] = useState<Json>({}); const [ntfy, setNtfy] = useState<Json>({}); const [approvals, setApprovals] = useState<Json[]>([]); const [sessionBackups, setSessionBackups] = useState<Json[]>([]); const [socket, setSocket] = useState<WebSocket | null>(null); const [error, setError] = useState("");
   const [providerCapabilities, setProviderCapabilities] = useState<Json[]>([]);
@@ -255,11 +294,20 @@ function App(): React.ReactElement {
   // ChatView는 tab이 바뀌면 언마운트되므로, 그 안의 useRef(사용자 스크롤 여부·이전 위치)로는 탭을 벗어났다
   // 돌아올 때 상태가 초기화되어 "채팅이 바뀐 것"으로 오인해 정렬이 처음부터 재실행되고 자동 로드가
   // 재발동하는 문제가 있었다. App은 언마운트되지 않으므로 여기서 들고 있다가 그대로 넘겨준다.
-  const chatScrollStateRef = useRef({ userScrolled: false, prevChatId: null as number | null, prevFirstId: null as string | null, scrollTop: 0 });
+  const chatScrollStateRef = useRef<ChatScrollState>({ userScrolled: false, prevChatId: null, scrollTop: 0 });
   // WS chat_queue_updated와 send-now HTTP 응답이 같은 큐 항목을 중복 전달할 때 낙관적 말풍선을 두 번 추가하지 않도록 기록한다.
   const dispatchedQueueIdsRef = useRef<Map<number, Set<string>>>(new Map());
   const chatRef = useRef(chat);
   chatRef.current = chat;
+  // 검색에서 고른 글. 그 채팅의 메시지를 불러올 때 글 주변부터 받는다(#162).
+  const focusTargetRef = useRef<{ chatId: number; messageId: string } | null>(null);
+  const [messageFocus, setMessageFocus] = useState<{ chatId: number; messageId: string; nonce: number } | null>(null);
+  // 지금 화면이 과거 구간이라 뒤에 더 있는 채팅. 이 동안에는 새 답변을 이어 붙이지 않아 사이가 비지 않게 한다.
+  const [newerChatId, setNewerChatId] = useState<number | null>(null);
+  const newerChatIdRef = useRef<number | null>(null);
+  function markNewer(chatId: number | null): void { newerChatIdRef.current = chatId; setNewerChatId(chatId); }
+  const messagesRef = useRef<Json[]>([]);
+  messagesRef.current = messages;
   const projectRef = useRef(project);
   projectRef.current = project;
   const targetChatIdRef = useRef(targetChatId);
@@ -276,6 +324,9 @@ function App(): React.ReactElement {
   const projectSwitchRef = useRef(0);
   const selectionVersionRef = useRef(0);
   const chatListRequestRef = useRef(0);
+  // 지금 프로젝트에서 최근 채팅을 몇 개까지 받을지와 전체 개수(#199). 전체 개수를 모르는 이전 버전의 컴퓨터는 모두 보내 준다.
+  const chatWindowRef = useRef({ key: "", limit: CHAT_PAGE_SIZE });
+  const [chatTotal, setChatTotal] = useState(0);
   const lastSessionSaveVersionRef = useRef(0);
   const lastSessionSaveQueueRef = useRef<Promise<void>>(Promise.resolve());
 
@@ -320,6 +371,7 @@ function App(): React.ReactElement {
     setShowCliAuth(false);
     setShowMobileMore(false);
     setError("");
+    clearLastViews();
     setUser(null);
   }
 
@@ -358,23 +410,20 @@ function App(): React.ReactElement {
       return;
     }
     let cancelled = false;
-    async function loadAllComputerProjects(): Promise<void> {
+    function loadAllComputerProjects(): void {
       if (activeNodeIdRef.current !== null) {
         void fetch("/api/projects").then((res) => res.ok ? res.json() : null).then((data) => {
           if (!cancelled && data) setLocalProjectsSnapshot({ projects: data.projects || [], defaultPath: data.defaultPath || "" });
         }).catch(() => undefined);
       }
-      const entries = await Promise.all(connectedComputers.map(async (node) => {
-        try {
-          const data = await api(`/federation/nodes/${encodeURIComponent(node.id)}/api/projects`);
-          return [node.id, { projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }] as const;
-        } catch {
-          return [node.id, { projects: [], defaultPath: "", online: false }] as const;
-        }
-      }));
-      if (!cancelled) setRemoteProjectsByNode(Object.fromEntries(entries));
+      // 꺼진 컴퓨터는 답이 10초 넘게 걸리므로 기다리지 않고 답이 온 컴퓨터부터 채운다(#188).
+      for (const node of connectedComputers) {
+        void api(`/federation/nodes/${encodeURIComponent(node.id)}/api/projects`)
+          .then((data) => ({ projects: data.projects || [], defaultPath: data.defaultPath || "", online: true }), () => ({ projects: [], defaultPath: "", online: false }))
+          .then((entry) => { if (!cancelled) setRemoteProjectsByNode((current) => ({ ...current, [node.id]: entry })); });
+      }
     }
-    void loadAllComputerProjects();
+    loadAllComputerProjects();
     return () => { cancelled = true; };
   }, [user?.id, user?.role, temporary, connectedComputers.map((node) => node.id).join(","), activeNodeId]);
 
@@ -469,10 +518,8 @@ function App(): React.ReactElement {
     const selectionVersion = selectionVersionRef.current;
     const preferredChatId = targetChatIdRef.current ?? (requestNodeId === null && !chatRef.current ? Number(userRef.current?.last_chat_id || 0) || null : null);
     logChatTrace("loadCore:start", { nodeId: requestNodeId, preferredChatId, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, selectionVersion, userLastChatId: userRef.current?.last_chat_id ?? null });
-    const [providerData, capabilityData, projectData, usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData, preferredChatData] = await Promise.all([
-      api("/providers"),
-      api("/providers/capabilities").catch(() => ({ providers: [] })),
-      api("/projects"),
+    // 채팅을 여는 데 필요 없는 정보는 함께 요청하되 기다리지 않는다. 휴대폰에서는 이 대기만 1초였다(#190).
+    const secondary = Promise.all([
       api("/usage"),
       api("/system"),
       api("/runtime"),
@@ -480,6 +527,12 @@ function App(): React.ReactElement {
       api("/ntfy").catch(() => ({})),
       api("/approvals"),
       api("/security/deployment").catch(() => ({ issues: [] })),
+    ]);
+    secondary.catch(() => undefined);
+    const [providerData, capabilityData, projectData, preferredChatData] = await Promise.all([
+      api("/providers"),
+      api("/providers/capabilities").catch(() => ({ providers: [] })),
+      api("/projects"),
       preferredChatId ? api(`/chats/${preferredChatId}`).catch(() => null) : Promise.resolve(null),
     ]);
     if (activeNodeIdRef.current !== requestNodeId) return;
@@ -502,7 +555,6 @@ function App(): React.ReactElement {
     if (pendingProjectId !== null && preferredProject) pendingProjectIdRef.current = null;
     setProviders(providerData.providers || []);
     setProviderCapabilities(capabilityData.providers || []);
-    setDeploymentSecurity(securityData);
     // 계정 목록은 관리자 전용 API라 일반 사용자에게는 비워둔다(계정 선택 UI 자체가 나타나지 않는다).
     if (userRef.current?.role === "admin") void api("/agent-accounts").then((data) => { if (activeNodeIdRef.current === requestNodeId) setAccounts(data.accounts || []); }).catch(() => undefined);
     setProjects(projectList);
@@ -518,10 +570,20 @@ function App(): React.ReactElement {
     });
     // URL은 최초 state와 popstate에서만 입력으로 읽는다. 이후 replaceState로 갱신된 URL을 매 실시간
     // 새로고침마다 다시 타깃으로 해석하면, 클릭 직전에 시작된 요청이 과거 채팅을 되살릴 수 있다.
-    if (projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion && preferredChatData?.chat && !chatRef.current && targetChatIdRef.current === null) {
+    // 주소로 연 채팅도 바로 연다. 맡긴 채팅은 목록에 없어 목록에서만 찾으면 다른 채팅이 열린다(#251).
+    if (projectSwitchRef.current === projectSwitchVersion && selectionVersionRef.current === selectionVersion && preferredChatData?.chat && !chatRef.current && (targetChatIdRef.current === null || targetChatIdRef.current === preferredChatId)) {
       logChatTrace("loadCore:set-target", { reason: "empty-current", targetChatId: preferredChatData.chat.id, currentChatId: null, selectionVersion });
       setPendingChatTarget(preferredChatData.chat.id);
+      // 채팅 목록을 기다리지 않고 바로 열어 내용을 함께 받는다(#190).
+      if (preferredProject?.id === preferredChatData.chat.project_id) {
+        chatRef.current = preferredChatData.chat;
+        setChat(preferredChatData.chat);
+      }
     }
+    const [usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData] = await secondary;
+    if (activeNodeIdRef.current !== requestNodeId) return;
+    coreLoadedAt.current = Date.now();
+    setDeploymentSecurity(securityData);
     setUsage(usageData.usage); setSystem(systemData); setRuntime(runtimeData); setSlack(slackData); setNtfy(ntfyData); setApprovals(approvalData.approvals);
   }
   // 떠 있는 차단 안내창을 닫고 기다리던 요청에 재인증 여부를 알린다.
@@ -553,7 +615,9 @@ function App(): React.ReactElement {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
     if (!requestChatId) return;
-    const data = await api(`/chats/${requestChatId}/messages`);
+    let data = await api(`/chats/${requestChatId}/messages`);
+    // 뒤로 가 있던 동안 한 페이지보다 많이 쌓였으면 서버가 주는 최대 크기로 다시 받아 빈 구간을 메운다(#128).
+    if (!options.replace && newerChatIdRef.current !== requestChatId && data.hasMore && hasMessageGap(messagesRef.current, data.messages)) data = await api(`/chats/${requestChatId}/messages?limit=200`);
     if (chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) {
       logChatTrace("messages:discard-stale", { requestChatId, currentChatId: chatRef.current?.id ?? null, selectionVersion });
       return;
@@ -561,11 +625,13 @@ function App(): React.ReactElement {
     if (options.replace) {
       setMessages(data.messages);
       setHasMoreMessages(Boolean(data.hasMore));
-    } else {
-      setMessages((current: Json[]) => reconcileOptimisticMessages(current, data.messages));
+      markNewer(null);
+    } else if (newerChatIdRef.current !== requestChatId) {
+      setMessages((current: Json[]) => (hasMessageGap(current, data.messages) ? replaceWithLatestMessages : reconcileOptimisticMessages)(current, data.messages));
       setHasMoreMessages((current: boolean) => current || data.hasMore);
     }
     if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
+    setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
   }
   // "작업중" 여부는 서버가 채팅별로 DB에 영속화해 관리한다(core/chat-busy.ts) — 클라이언트는 그 값을
   // 그대로 표시만 한다. 예전엔 웹소켓 chat_busy 이벤트만으로 별도 Set을 관리했는데, 모바일에서
@@ -589,13 +655,18 @@ function App(): React.ReactElement {
     const requestNodeId = activeNodeIdRef.current;
     const requestId = ++chatListRequestRef.current;
     if (!requestProjectId) return;
-    const data = await api(`/chats?projectId=${requestProjectId}`);
+    const windowKey = `${requestNodeId ?? ""}:${requestProjectId}`;
+    if (chatWindowRef.current.key !== windowKey) chatWindowRef.current = { key: windowKey, limit: CHAT_PAGE_SIZE };
+    // 보고 있거나 열려는 채팅은 오래됐어도 목록에 함께 받는다.
+    const include = [...new Set([chatRef.current?.id, targetChatIdRef.current].filter(Boolean))].join(",");
+    const data = await api(`/chats?projectId=${requestProjectId}&limit=${chatWindowRef.current.limit}${include ? `&include=${include}` : ""}`);
     if (projectRef.current?.id !== requestProjectId || activeNodeIdRef.current !== requestNodeId || chatListRequestRef.current !== requestId) {
       logChatTrace("refetchChats:discard-stale", { requestId, latestRequestId: chatListRequestRef.current, requestProjectId, currentProjectId: projectRef.current?.id ?? null, count: data.chats?.length ?? 0 });
       return;
     }
     logChatTrace("refetchChats:loaded", { projectId: requestProjectId, count: data.chats?.length ?? 0, currentChatId: chatRef.current?.id ?? null, targetChatId: targetChatIdRef.current, firstChatId: data.chats?.[0]?.id ?? null });
     setChats(data.chats);
+    setChatTotal(data.total ?? data.chats.length);
     const current = chatRef.current;
     const requestedTargetId = targetChatIdRef.current;
     const targeted = requestedTargetId ? data.chats.find((item: Json) => item.id === requestedTargetId) : null;
@@ -606,11 +677,16 @@ function App(): React.ReactElement {
     if (current?.id !== next?.id) logChatTrace("refetchChats:select", { previousChatId: current?.id ?? null, nextChatId: next?.id ?? null, targetedChatId: targeted?.id ?? null, fallbackFirstChatId: data.chats?.[0]?.id ?? null });
     chatRef.current = next;
     setChat(next);
-    if (targeted && targetChatIdRef.current === requestedTargetId) {
+    if (requestedTargetId && next?.id === requestedTargetId && targetChatIdRef.current === requestedTargetId) {
       logChatTrace("refetchChats:clear-target", { targetChatId: requestedTargetId });
       setPendingChatTarget(null);
     }
     if (next) syncNavigation("replace", { chatId: next.id });
+  }
+  // 목록 끝에 닿으면 이전 채팅을 한 묶음 더 받는다.
+  async function loadMoreChats(): Promise<void> {
+    chatWindowRef.current.limit += CHAT_PAGE_SIZE;
+    await refetchChats();
   }
   // 계정별 마지막 작업 위치를 서버에 저장한다(원격 컴퓨터 탐색은 로컬 기본 위치에 덮어쓰지 않는다).
   function rememberLastSession(projectId: number | null | undefined, chatId: number | null | undefined): void {
@@ -691,7 +767,6 @@ function App(): React.ReactElement {
   useEffect(() => {
     if (!user) return;
     void loadCore().catch((caught) => setError(caught.message));
-    let chatRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     let messageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     // 마지막으로 서버에서 뭔가 받은 시각. 앱을 켜둔 채 대기하는 동안 조용히 죽은 소켓을 잡아내는
     // 기준이다(#54) — onclose 없이 끊기면 이 값만 멈춘다.
@@ -700,13 +775,8 @@ function App(): React.ReactElement {
     // 한 턴에서 JSONL이 여러 번 갱신돼도 목록·메시지는 각각 한 요청으로 합친다. 예전에는 모든
     // history_updated마다 loadCore의 11개 API까지 다시 호출해 활성 채팅과 열린 브라우저 수에
     // 비례해 서버 CPU를 불필요하게 사용했다.
-    function scheduleChatRefresh(): void {
-      if (chatRefreshTimer) clearTimeout(chatRefreshTimer);
-      chatRefreshTimer = setTimeout(() => {
-        chatRefreshTimer = null;
-        void refetchChats().catch(() => undefined);
-      }, 250);
-    }
+    const chatRefresh = createRefreshThrottle(() => { void refetchChats().catch(() => undefined); }, 250, CHAT_LIST_REFRESH_GAP_MS);
+    const usageRefresh = createRefreshThrottle(() => { void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined); }, 250, USAGE_REFRESH_GAP_MS);
 
     let pendingReplaceRefresh = false;
     function scheduleMessageRefresh(replace = false): void {
@@ -737,10 +807,16 @@ function App(): React.ReactElement {
         }
         if (message.type === "system_metrics") setSystem((currentSystem: Json) => ({ ...currentSystem, latest: message.payload }));
         if (message.type === "history_updated" && message.payload?.chatId === chatRef.current?.id) scheduleMessageRefresh(message.payload?.replace === true);
-        if (message.type === "history_updated") scheduleChatRefresh();
+        if (message.type === "history_updated") chatRefresh.schedule();
         if (message.type === "chat_deleted" && Number.isInteger(message.payload?.chatId)) {
           setChats((items: Json[]) => items.filter((item) => item.id !== message.payload.chatId));
           if (chatRef.current?.id === message.payload.chatId) setChat(null);
+        }
+        if (message.type === "session_backups_updated") void loadSessionBackups(projectRef.current?.id).catch(() => undefined);
+        // 서버가 끝내 지우지 못한 채팅은 이유와 함께 목록에 돌아온다(#112).
+        if (message.type === "chat_delete_failed") {
+          chatRefresh.schedule();
+          showNotification("채팅을 삭제하지 못했습니다", `${message.payload?.title || ""} · ${message.payload?.message || ""}`);
         }
         // chat_status는 usage/approvals 배열 길이와 무관하게 오므로, 상태를 직접 반영해 재개 진행 상황이 화면에 즉시 보이게 한다.
         if (message.type === "chat_status" && Number.isInteger(message.payload?.chatId)) {
@@ -769,14 +845,22 @@ function App(): React.ReactElement {
         // 추측하지 않으므로, 이 이벤트를 놓쳐도 다음 refetchChats()(재연결·재방문 시)가 항상 정확한
         // 현재 값으로 재동기화해준다.
         if (message.type === "chat_busy" && Number.isInteger(message.payload?.chatId)) patchChatBusy(message.payload.chatId, !!message.payload.busy);
+        if (message.type === "chat_prompt_suggestion" && message.payload?.chatId === chatRef.current?.id) setPromptSuggestion(message.payload.suggestion || null);
         if (message.type === "chat_queue_updated" && message.payload?.chatId === chatRef.current?.id && Array.isArray(message.payload?.queuedPrompts)) {
           setQueuedPrompts(message.payload.queuedPrompts);
+          if (message.payload.cliQueue) setCliQueue(message.payload.cliQueue);
           const dispatched = message.payload?.dispatched;
           if (dispatched?.id && typeof dispatched?.text === "string" && dispatched.text.trim()) {
             appendDispatchedQueueMessage(Number(message.payload.chatId), String(dispatched.id), dispatched.text, typeof dispatched.sentAt === "string" ? dispatched.sentAt : undefined);
           }
         }
-        if (message.type === "chat_busy" || message.type === "chat_title") refreshActiveChats();
+        // 다른 앱에서 작업을 시작하거나 끝낸 대화(#151).
+        if (message.type === "chat_external_busy" && Number.isInteger(message.payload?.chatId)) {
+          const patch = (item: Json): Json => item.id === message.payload.chatId ? { ...item, external_busy: message.payload.busy ? 1 : 0, ...(message.payload.doneAt ? { external_done_at: message.payload.doneAt } : {}) } : item;
+          setChats((items: Json[]) => items.map(patch));
+          setChat((currentChat: Json | null) => currentChat ? patch(currentChat) : currentChat);
+        }
+        if (["chat_busy", "chat_external_busy", "chat_title"].includes(message.type)) refreshActiveChats();
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
         if (message.type === "task_completed") showNotification("작업이 완료됐습니다", message.payload?.title || "채팅을 확인해보세요.");
@@ -785,12 +869,19 @@ function App(): React.ReactElement {
           message.payload?.title || `${message.payload?.windowLabel || "세션"} 사용량 초기화`,
           message.payload?.body || `${message.payload?.label || message.payload?.provider || "AI"} 사용량을 확인해보세요.`,
         );
+        if (message.type === "codex_reset_credits_changed" || message.type === "claude_reset_credits_changed") {
+          showNotification(
+            message.payload?.title || `${message.payload?.provider === "claude" ? "Claude" : "Codex"} 초기화권 변경`,
+            message.payload?.body || "초기화권 잔여량 또는 만료 기한이 변경되었습니다.",
+          );
+          void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined);
+        }
         if (message.type === "usage_keepalive_exhausted") showNotification(
           message.payload?.title || "세션 유지 실패",
           message.payload?.body || "keepalive를 보냈지만 사용량 창이 확정되지 않았습니다.",
         );
         // 실시간 이벤트마다 system/runtime/projects까지 전부 다시 읽지 않고 바뀐 자료만 갱신한다.
-        if (message.type === "usage_updated") void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined);
+        if (message.type === "usage_updated") usageRefresh.schedule();
         if (message.type === "approval_requested" || message.type === "approval_resolved") {
           void api("/approvals").then((data) => setApprovals(data.approvals || [])).catch(() => undefined);
         }
@@ -823,11 +914,14 @@ function App(): React.ReactElement {
 
     // Android onResume 훅과 visibilitychange가 같은 resume()을 타게 해 소켓을 연달아 두 번 갈아끼우지 않는다.
     const foregroundResume = createForegroundResume({
+      // 채팅 목록과 작업중 표시는 소켓을 새로 연 뒤 onOpen에서 맞춘다.
       refresh() {
-        void loadCore().catch(() => undefined);
         void refetchCurrentMessages().catch(() => undefined);
-        // 백그라운드로 가 있던 사이 chat_busy 이벤트를 놓쳤을 수 있어, 항상 정확한 현재 값으로 다시 맞춘다.
-        void refetchChats().catch(() => undefined);
+        // 공급자·설정처럼 잘 바뀌지 않는 정보는 잠깐 나갔다 온 경우 다시 받지 않는다(#248).
+        if (Date.now() - coreLoadedAt.current >= CORE_REFRESH_GAP_MS) { void loadCore().catch(() => undefined); return; }
+        usageRefresh.schedule();
+        refreshActiveChats();
+        void api("/approvals").then((data) => setApprovals(data.approvals || [])).catch(() => undefined);
       },
       replaceSocket: connection.replace,
     });
@@ -846,7 +940,8 @@ function App(): React.ReactElement {
       clearInterval(watchdog);
       foregroundResume.dispose();
       document.removeEventListener("visibilitychange", foregroundResume.handleVisibility);
-      if (chatRefreshTimer) clearTimeout(chatRefreshTimer);
+      chatRefresh.dispose();
+      usageRefresh.dispose();
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
       connection.dispose();
     };
@@ -948,6 +1043,8 @@ function App(): React.ReactElement {
     if (!chat) {
       setMessages([]);
       setQueuedPrompts([]);
+      setCliQueue(EMPTY_CLI_QUEUE);
+      setPromptSuggestion(null);
       setHasMoreMessages(false);
       return;
     }
@@ -955,14 +1052,66 @@ function App(): React.ReactElement {
     const requestNodeId = activeNodeId;
     const selectionVersion = selectionVersionRef.current;
     let active = true;
-    void api(`/chats/${requestChatId}/messages`).then((data) => {
+    setPromptSuggestion(null);
+    if (focusTargetRef.current?.chatId !== requestChatId) focusTargetRef.current = null;
+    const focusId = focusTargetRef.current?.messageId;
+    markNewer(null);
+    void api(`/chats/${requestChatId}/messages${focusId ? `?around=${encodeURIComponent(focusId)}&limit=200` : ""}`).then((data) => {
       if (!active || chatRef.current?.id !== requestChatId || activeNodeIdRef.current !== requestNodeId || selectionVersionRef.current !== selectionVersion) return;
       setMessages(data.messages);
       setQueuedPrompts(Array.isArray(data.queuedPrompts) ? data.queuedPrompts : []);
+      setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
+      setPromptSuggestion(data.promptSuggestion || null);
       setHasMoreMessages(data.hasMore);
+      if (!focusId) return;
+      focusTargetRef.current = null;
+      markNewer(data.hasNewer ? requestChatId : null);
+      setMessageFocus({ chatId: requestChatId, messageId: focusId, nonce: Date.now() });
     });
     return () => { active = false; };
   }, [chat?.id, activeNodeId]);
+  // 이미 열린 채팅에서 고른 글로 이동한다. 불러온 구간에 없으면 그 주변을 새로 받는다(#162).
+  async function focusMessage(chatId: number, messageId: string): Promise<void> {
+    if (!messagesRef.current.some((message) => message.id === messageId)) {
+      const selectionVersion = selectionVersionRef.current;
+      const data = await api(`/chats/${chatId}/messages?around=${encodeURIComponent(messageId)}&limit=200`);
+      if (chatRef.current?.id !== chatId || selectionVersionRef.current !== selectionVersion) return;
+      setMessages(data.messages);
+      setHasMoreMessages(Boolean(data.hasMore));
+      markNewer(data.hasNewer ? chatId : null);
+    }
+    setMessageFocus({ chatId, messageId, nonce: Date.now() });
+  }
+  // 검색 결과를 연다. 글을 골랐으면 그 자리로, 채팅만 골랐으면 최신 대화로 간다(#162).
+  async function openSearchResult(chatId: number, messageId: string | null): Promise<void> {
+    const alreadyOpen = chatRef.current?.id === chatId;
+    focusTargetRef.current = messageId && !alreadyOpen ? { chatId, messageId } : null;
+    if (messageId && userRef.current?.chat_view_mode === "terminal") void changeChatViewMode("chat").catch(() => undefined);
+    await openChatById(chatId);
+    if (messageId && alreadyOpen) await focusMessage(chatId, messageId).catch((error: any) => window.alert(error?.message || "찾은 글을 열지 못했습니다."));
+  }
+  // 과거 구간을 보다가 아래로 내려가면 이어지는 구간을 받아 붙인다.
+  async function loadNewerMessages(): Promise<void> {
+    const requestChatId = chatRef.current?.id;
+    const last = messagesRef.current.filter((message) => !message.optimistic).at(-1);
+    if (!requestChatId || newerChatIdRef.current !== requestChatId || !last) return;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${requestChatId}/messages?after=${encodeURIComponent(last.id)}&limit=200`);
+    if (chatRef.current?.id !== requestChatId || selectionVersionRef.current !== selectionVersion || newerChatIdRef.current !== requestChatId) return;
+    setMessages((current: Json[]) => mergeMessages(current, data.messages));
+    markNewer(data.hasNewer ? requestChatId : null);
+  }
+  // 과거 구간에서 최신 대화로 돌아간다. 그사이 보낸 말풍선은 남긴다.
+  async function returnToLatestMessages(): Promise<void> {
+    const requestChatId = chatRef.current?.id;
+    if (!requestChatId || newerChatIdRef.current !== requestChatId) return;
+    const selectionVersion = selectionVersionRef.current;
+    const data = await api(`/chats/${requestChatId}/messages`);
+    if (chatRef.current?.id !== requestChatId || selectionVersionRef.current !== selectionVersion) return;
+    setMessages((current: Json[]) => replaceWithLatestMessages(current, data.messages));
+    setHasMoreMessages(Boolean(data.hasMore));
+    markNewer(null);
+  }
   // 대화창을 위로 스크롤했을 때 이전 구간을 커서 기반으로 더 불러와 앞에 붙인다.
   // 도구 실행 로그가 많은 세션은 메시지 하나하나가 커서 화면에 몇 개 안 보이고 금세 맨 위 근처로
   // 판정되므로, 기본 60개씩이면 왕복이 여러 번 이어져 버벅이는 느낌을 준다. 서버 최대치(200)까지 요청한다.
@@ -973,12 +1122,11 @@ function App(): React.ReactElement {
     const data = await api(`/chats/${requestChatId}/messages?before=${encodeURIComponent(messages[0].id)}&limit=200`);
     if (chatRef.current?.id !== requestChatId || selectionVersionRef.current !== selectionVersion) return 0;
     setHasMoreMessages(data.hasMore);
-    const merged = mergeMessages(data.messages, messages);
-    const added = merged.length - messages.length;
-    setMessages(merged);
-    return added;
+    // 불러오는 동안 새로 들어온 답변이 사라지지 않게 그 시점의 목록에 붙인다.
+    setMessages((current: Json[]) => mergeMessages(data.messages, current));
+    const known = new Set(messages.map((message: Json) => message.id));
+    return data.messages.filter((message: Json) => !known.has(message.id)).length;
   }
-  const activeChats = useMemo(() => chats.filter((item) => ["running", "starting", "resuming"].includes(item.status)).length, [chats]);
   // accountId를 주면 그 인증 계정으로 채팅을 만든다(생략하면 공급자의 기본 계정).
   async function createChat(provider: string, accountId?: number | null): Promise<void> { if (!project) return; const data = await api("/chats", { method: "POST", body: JSON.stringify({ projectId: project.id, provider, accountId: accountId ?? null }) }); setChats((items) => [data.chat, ...items]); selectChat(data.chat); }
   // 실제 응답 도착은 history_updated 웹소켓 알림으로 반영되므로 여기서는 전송만 담당한다.
@@ -986,6 +1134,9 @@ function App(): React.ReactElement {
   // history_updated가 오면(위 핸들러에서) 실제 메시지로 교체되며 사라진다. 전송 자체가 실패하면 바로 걷어낸다.
   async function send(text: string): Promise<Json | void> {
     if (!chat) return;
+    // 과거 구간을 보던 중이면 최신 대화로 돌아온 뒤 보낸다. 돌아오지 못해도 전송은 한다.
+    await returnToLatestMessages().catch(() => undefined);
+    if (chatRef.current?.id !== chat.id) return;
     const chatId = chat.id;
     const queuedWhileBusy = Boolean(chat.busy);
     const requestNodeId = activeNodeIdRef.current;
@@ -995,6 +1146,7 @@ function App(): React.ReactElement {
       && selectionVersionRef.current === selectionVersion;
     // 이전에 위로 스크롤해둔 채였더라도, 사용자가 직접 보낸 메시지는 항상 맨 아래로 따라가 보여준다.
     chatScrollStateRef.current.userScrolled = false;
+    setPromptSuggestion(null);
     const optimisticId = `optimistic:${Date.now()}:${Math.random().toString(36).slice(2)}`;
     const sentAtIso = new Date().toISOString();
     setMessages((current: Json[]) => {
@@ -1039,7 +1191,9 @@ function App(): React.ReactElement {
       }
       const nextState = result.command?.state === "delivery_unknown"
         ? "delivery_unknown"
-        : queuedWhileBusy
+        : /^\s*[/!]/.test(text)
+          ? "command_sent"
+          : queuedWhileBusy
           ? "queued_busy"
           : "starting";
       if (isStillSelected()) {
@@ -1091,15 +1245,27 @@ function App(): React.ReactElement {
     }
     setMessages((current: Json[]) => appendDispatchedOptimisticMessage(current, { id: entryId, text, sentAt }));
   }
-  async function sendQueuedPromptNow(chatId: number, entryId: string): Promise<void> {
+  // 바로 보내지 못하면 요청이 CLI 대기열에 남아 있을 수 있어 실제 상태를 다시 보여준다(#184).
+  async function withQueueRefreshOnError(request: () => Promise<any>): Promise<any> {
+    try { return await request(); } catch (error) { void refetchCurrentMessages().catch(() => undefined); throw error; }
+  }
+  // CLI가 받아 둔 글을 하던 작업을 멈추고 바로 실행시킨다(#133).
+  async function sendCliQueueNow(chatId: number): Promise<void> {
+    const selectionVersion = selectionVersionRef.current;
+    const data = await withQueueRefreshOnError(() => api(`/chats/${chatId}/cli-queue/send-now`, { method: "POST" }));
+    if (chatRef.current?.id === chatId && selectionVersionRef.current === selectionVersion) setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
+  }
+  // 대기 요청을 CLI로 보낸다. interrupt면 하던 작업을 멈추고 바로 실행시킨다(#157).
+  async function sendQueuedPromptNow(chatId: number, entryId: string, interrupt = false): Promise<void> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
-    const data = await api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/send-now`, { method: "POST" });
+    const data = await withQueueRefreshOnError(() => api(`/chats/${chatId}/queue/${encodeURIComponent(entryId)}/${interrupt ? "interrupt-send" : "send-now"}`, { method: "POST" }));
     const sameContext = chatRef.current?.id === chatId
       && activeNodeIdRef.current === requestNodeId
       && selectionVersionRef.current === selectionVersion;
     if (sameContext) {
       if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
+      if (data.cliQueue) setCliQueue(data.cliQueue);
       if (data.dispatched?.id && typeof data.dispatched?.text === "string") {
         chatScrollStateRef.current.userScrolled = false;
         appendDispatchedQueueMessage(chatId, String(data.dispatched.id), data.dispatched.text, typeof data.dispatched.sentAt === "string" ? data.dispatched.sentAt : undefined);
@@ -1109,13 +1275,14 @@ function App(): React.ReactElement {
       patchChatBusy(chatId, true);
     }
   }
-  async function forkChat(chatId: number, options: { turnId?: string; title?: string } = {}): Promise<Json> {
+  // 원래 채팅에서 만든 새 채팅을 목록에 넣고, 그 사이 다른 곳으로 옮기지 않았으면 연다.
+  async function openDerivedChat(chatId: number, action: "fork" | "continue", body: Json): Promise<Json> {
     const requestNodeId = activeNodeIdRef.current;
     const requestProjectId = projectRef.current?.id ?? null;
     const selectionVersion = selectionVersionRef.current;
-    const data = await api(`/chats/${chatId}/fork`, {
+    const data = await api(`/chats/${chatId}/${action}`, {
       method: "POST",
-      body: JSON.stringify(options),
+      body: JSON.stringify(body),
     });
     const sameContext = activeNodeIdRef.current === requestNodeId
       && (projectRef.current?.id ?? null) === requestProjectId
@@ -1129,6 +1296,8 @@ function App(): React.ReactElement {
     }
     return data.chat;
   }
+  const forkChat = (chatId: number, options: { turnId?: string; title?: string } = {}): Promise<Json> => openDerivedChat(chatId, "fork", options);
+  const continueChat = (chatId: number, options: { provider: string; accountId: number | null; instruction: string }): Promise<Json> => openDerivedChat(chatId, "continue", options);
   async function rewindChat(chatId: number, options: { beforeTurnId?: string; mode?: "revert" | "tui" } = {}): Promise<Json> {
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
@@ -1145,7 +1314,10 @@ function App(): React.ReactElement {
       if (chatRef.current?.id === chatId && activeNodeIdRef.current === requestNodeId && selectionVersionRef.current === selectionVersion) {
         setMessages(refreshed.messages || []);
         setHasMoreMessages(!!refreshed.hasMore);
+        markNewer(null);
         if (Array.isArray(refreshed.queuedPrompts)) setQueuedPrompts(refreshed.queuedPrompts);
+        setCliQueue(refreshed.cliQueue ?? EMPTY_CLI_QUEUE);
+        setPromptSuggestion(refreshed.promptSuggestion || null);
       }
       await refetchChats();
     }
@@ -1153,27 +1325,30 @@ function App(): React.ReactElement {
   }
   async function backupChat(id: number): Promise<void> { await api(`/chats/${id}/backup`, { method: "POST" }); await loadSessionBackups(); }
   // 선택한 채팅을 삭제하고, 필요하면 삭제 전에 서버에서 백업을 생성한다.
-  async function deleteChat(id: number, backup = true): Promise<Json> {
-    const result = await api(`/chats/${id}${backup ? "" : "?backup=0"}`, { method: "DELETE" });
+  // 삭제를 서버에 맡기고 지운 채팅을 목록에서 바로 뺀다. 지우지 못한 채팅 수는 호출한 화면이 비교해 알린다.
+  async function deleteChats(ids: number[], backup: boolean): Promise<number[]> {
+    const deleted = await requestChatDeletion(ids, backup);
+    const gone = new Set(deleted);
     setChats((items: Json[]) => {
-      const next = items.filter((item) => item.id !== id);
+      const next = items.filter((item) => !gone.has(item.id));
       setChat((current) => {
-        const replacement = current?.id === id ? next[0] || null : current;
-        if (current?.id === id) syncNavigation("replace", { chatId: replacement?.id ?? null });
-        return replacement;
+        if (!current || !gone.has(current.id)) return current;
+        syncNavigation("replace", { chatId: next[0]?.id ?? null });
+        return next[0] || null;
       });
       return next;
     });
-    if (chat?.id === id) { setMessages([]); setHasMoreMessages(false); }
-    await loadSessionBackups();
-    return result;
+    if (chat && gone.has(chat.id)) { setMessages([]); setHasMoreMessages(false); }
+    return deleted;
   }
-  async function restoreBackup(id: string): Promise<void> {
+  // 되돌린 채팅을 AI가 앞 대화까지 기억하며 이어 갈 수 있는지 돌려준다.
+  async function restoreBackup(id: string): Promise<boolean> {
     const data = await api(`/session-backups/${id}/restore`, { method: "POST" });
     const restored = data.chat;
     setChats((items: Json[]) => [restored, ...items.filter((item) => item.id !== restored.id)]);
     selectChat(restored);
     await loadSessionBackups(restored.project_id || project?.id);
+    return data.resumable !== false;
   }
   // 백업 사본(JSONL·메타데이터)만 지운다 — 원본 채팅·공급자 기록은 그대로 둔다.
   async function deleteBackup(id: string): Promise<void> {
@@ -1249,9 +1424,47 @@ function App(): React.ReactElement {
       window.alert(error?.message || "채팅을 찾을 수 없습니다.");
     }
   }
-  // 알림을 누른 Android 앱이 이 함수로 채팅을 연다. 매 렌더의 최신 openChatById를 가리키게 다시 등록한다(#151).
+  // 알림의 채팅을 연다. 연결된 컴퓨터의 채팅이면 그 컴퓨터로, 이 서버의 채팅이면 이 컴퓨터로 먼저 바꾼다(#155).
+  async function openNotificationChat(number: number): Promise<void> {
+    let target: { nodeId: string | null; chatId: number } = { nodeId: null, chatId: number };
+    if (isRemoteChatLink(number)) {
+      try {
+        target = await api(`/federation/chat-links/${number}`);
+      } catch (error: any) {
+        window.alert(error?.message || "알림의 채팅을 찾을 수 없습니다.");
+        return;
+      }
+    }
+    return openChatOnComputer(target.nodeId, target.chatId);
+  }
+  // 어느 컴퓨터의 채팅이든 연다. 다른 컴퓨터면 그 컴퓨터로 먼저 바꾼다(null이면 이 컴퓨터).
+  async function openChatOnComputer(nodeId: string | null, chatId: number): Promise<void> {
+    if (nodeId === activeNodeIdRef.current) return openChatById(chatId);
+    writeNavigation({ nodeId, tab: "chat", chatId, projectId: null, filePath: null }, "push");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
+  // 다른 컴퓨터의 채팅을 여는 링크는 페이지를 새로 불러오지 않고 앱 안에서 바꾼다(#251). 새 탭으로 여는 동작은 브라우저에 맡긴다.
   useEffect(() => {
-    const open = (chatId: number): void => { if (Number.isInteger(chatId) && chatId > 0) void openChatById(chatId); };
+    const open = (event: MouseEvent): void => {
+      if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+      const target = computerChatFromLink(event.target instanceof Element ? event.target.closest("a")?.getAttribute("href") : null);
+      if (!target) return;
+      event.preventDefault();
+      void openChatOnComputer(target.nodeId, target.chatId);
+    };
+    document.addEventListener("click", open);
+    return () => document.removeEventListener("click", open);
+  });
+  const pendingChatLink = useRef(remoteChatLinkFromLocation());
+  useEffect(() => {
+    if (loading || !user || pendingChatLink.current === null) return;
+    const link = pendingChatLink.current;
+    pendingChatLink.current = null;
+    void openNotificationChat(link);
+  }, [loading, user?.id]);
+  // 알림을 누른 Android 앱이 이 함수로 채팅을 연다. 매 렌더의 최신 함수를 가리키게 다시 등록한다(#151).
+  useEffect(() => {
+    const open = (chatId: number): void => { if (Number.isInteger(chatId) && chatId > 0) void openNotificationChat(chatId); };
     window.__webAgentManagerOpenChat__ = open;
     return () => { if (window.__webAgentManagerOpenChat__ === open) delete window.__webAgentManagerOpenChat__; };
   });
@@ -1290,6 +1503,7 @@ function App(): React.ReactElement {
     if (project?.id === target.id) selectProject(null);
     await loadCore();
   }
+  const otherComputerChats = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary);
   const activeComputer = connectedComputers.find((node) => node.id === activeNodeId) ?? null;
   const computerProjectGroups = useMemo<ComputerProjectGroup[]>(() => {
     const localProjects = activeNodeId === null ? projects : localProjectsSnapshot.projects;
@@ -1308,6 +1522,7 @@ function App(): React.ReactElement {
     return groups;
   }, [activeNodeId, projects, defaultProjectPath, localProjectsSnapshot, connectedComputers, remoteProjectsByNode]);
   const workspaceKey = activeNodeId ?? "local";
+  const appUpdate = useAppUpdate(Boolean(user));
   if (loading) return <div className="splash">web-agent-manager</div>;
   if (!user) return <Login onLogin={(data) => {
     setComposerDrafts({});
@@ -1323,12 +1538,24 @@ function App(): React.ReactElement {
       }
     }
   }} />;
+  // 설치에도 본인 확인이 필요하므로 필수 업데이트 화면에서도 같은 안내창을 띄운다.
+  const securityDialog = securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />;
+  if (appUpdate.status?.required) return <><RequiredUpdateScreen status={appUpdate.status} admin={user.role === "admin" && !temporary} onStatus={appUpdate.setStatus}
+    onLogout={() => { void api("/auth/logout", { method: "POST" }).catch(() => undefined).then(() => window.location.reload()); }} />{securityDialog}</>;
   const testOnly = user.access_scope === "test_only";
+  // 위쪽 메뉴에 모든 프로젝트의 답변 필요·작업 중 채팅 수를 보여준다(#130).
+  const pendingApprovalList = approvals.filter((item) => item.status === "pending");
+  const activeStates = allProjectActiveChats.map((item) => ({ chat: item, state: chatActivity(item, pendingApprovalList).className }));
+  const attentionChats = activeStates.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.state)).map((item) => item.chat);
+  const attentionElsewhere = otherComputerChats.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.activity.className));
+  const workingChatCount = activeStates.filter((item) => ["working", "background"].includes(item.state)).length
+    + otherComputerChats.filter((item) => ["working", "background"].includes(item.activity.className)).length;
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);
-  return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div><nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta"><span className="live"><i />{activeChats} 실행 중</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
-    {tab !== "computers" && <div className="project-bar">
+  return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
+    {/* 메뉴마다 숨기거나 보이면 메뉴 줄이 좌우로 움직이므로 늘 보여준다(#139). */}
+    <div className="project-bar">
       {connectedComputers.length > 0 && <>
         <span className="project-bar-label">컴퓨터</span>
         <select
@@ -1359,39 +1586,43 @@ function App(): React.ReactElement {
               selectComputerProject(targetKey === "local" ? null : targetKey, targetProjectId);
             }}
           >
-            <option value="">프로젝트 없음</option>
+            <option value="">프로젝트 선택</option>
             {computerProjectGroups.map((group) => (
               <optgroup key={group.nodeId ?? "local"} label={group.online ? group.name : `${group.name} (오프라인)`}>
                 {group.projects.map((item) => (
                   <option value={`${group.nodeId ?? "local"}:${item.id}`} key={`${group.nodeId ?? "local"}:${item.id}`}>
-                    {item.name} · {shortProjectPath(item.path, group.defaultPath)}
+                    {projectOptionLabel(item, group.defaultPath)}
                   </option>
                 ))}
               </optgroup>
             ))}
           </select>
-        : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 없음</option>{projects.map((item) => <option value={item.id} key={item.id}>{item.name} · {shortProjectPath(item.path, defaultProjectPath)}</option>)}</select>}
+        : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 선택</option>{projects.map((item) => <option value={item.id} key={item.id}>{projectOptionLabel(item, defaultProjectPath)}</option>)}</select>}
       {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
-      {project && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
+      {project && !project.projectless && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
       {activeComputer && <span className="remote-host-pill" title={activeComputer.base_url}>
         <b>원격 · {activeComputer.name}</b>
         <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>
       </span>}
-    </div>}
+    </div>
+    <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attentionChats.length + attentionElsewhere.length > 0 && <button type="button" className="header-attention" title={(attentionChats[0] ?? attentionElsewhere[0].chat).title}
+      onClick={() => void (attentionChats[0] ? openChatById(Number(attentionChats[0].id)) : openChatOnComputer(attentionElsewhere[0].nodeId, Number(attentionElsewhere[0].chat.id)))}>답변 필요 {attentionChats.length + attentionElsewhere.length}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
-      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} providerCapabilities={providerCapabilities} accounts={accounts} usage={usage} system={system} runtime={runtime} chats={chats} approvals={approvals} cliAuthPending={cliAuthPending} onOpenTab={selectTab} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} activeChats={allProjectActiveChats} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChat={deleteChat} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} />}
+      <ScreenErrorBoundary resetKey={`${workspaceKey}:${tab}:${chat?.id ?? ""}`}>
+      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} approvals={approvals} decide={decide} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
-      {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} />}
+      {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} canManage={user?.role === "admin"} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}
       {tab === "schedules" && <SchedulesView key={`schedules:${workspaceKey}`} user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}
       {tab === "tools" && <ToolsView key={`tools:${workspaceKey}`} project={project} />}
-      {tab === "settings" && <SettingsView user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
+      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
+      </ScreenErrorBoundary>
     </main>
     {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} /></main>}
-    {securityBlock && <SecurityBlockDialog key={`${securityBlock.reason}:${securityBlock.message}`} request={securityBlock} temporary={temporary} onClose={closeSecurityBlock} />}
+    {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
     <ImageLightboxHost />
@@ -1407,4 +1638,4 @@ function App(): React.ReactElement {
   </div>;
 }
 
-createRoot(document.getElementById("root")!).render(<React.StrictMode><App /></React.StrictMode>);
+createRoot(document.getElementById("root")!).render(<React.StrictMode><ScreenErrorBoundary resetKey="app"><App /></ScreenErrorBoundary></React.StrictMode>);

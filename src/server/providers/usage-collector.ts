@@ -10,6 +10,28 @@ export interface UsageCollectorContext {
   environment: Record<string, string>;
   signal?: AbortSignal;
   now?: Date;
+  // 초기화권까지 확인할지. Claude는 이 조회가 요청 제한에 쉽게 걸려 가끔만 켠다(#105).
+  includeResetCredits?: boolean;
+  // 로그인 파일이 없을 때 대신 읽을 곳(macOS 키체인). 허용되지 않았거나 항목이 없으면 null을 돌려준다(#207).
+  readCredentials?: CredentialsReader;
+}
+
+export type CredentialsReader = (configDir: string | null) => Promise<string | null>;
+
+// 공급자가 요청이 잦다며 조회를 거절했음을 알린다. 다른 경로로 바로 다시 묻지 않고 기다려야 한다(#105).
+export class UsageThrottledError extends Error {
+  constructor(message: string, readonly retryAfterMs: number | null) {
+    super(message);
+    this.name = "UsageThrottledError";
+  }
+}
+
+// Retry-After 헤더(초 또는 날짜)를 밀리초로 바꾼다. 없거나 해석할 수 없으면 null이다.
+export function parseRetryAfterMs(value: string | null, now = Date.now()): number | null {
+  if (!value?.trim()) return null;
+  const seconds = Number(value);
+  const delay = Number.isFinite(seconds) ? seconds * 1_000 : Date.parse(value) - now;
+  return Number.isFinite(delay) && delay >= 0 ? delay : null;
 }
 
 export type ProviderUsageCollector = (context: UsageCollectorContext) => Promise<UsageCollection>;

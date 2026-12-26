@@ -4,6 +4,7 @@ import path from "node:path";
 import http from "node:http";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it } from "vitest";
+import { mode } from "./support/platform";
 
 const require = createRequire(import.meta.url);
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("../electron/connection.cjs");
@@ -45,7 +46,7 @@ describe("desktop relay-mode connection (#139)", () => {
     expect(readSavedServer(dir)).toBeNull();
     saveServer(dir, "https://wam.example.com/");
     expect(JSON.parse(fs.readFileSync(path.join(dir, "connection.json"), "utf8"))).toEqual({ serverUrl: "https://wam.example.com" });
-    expect(fs.statSync(path.join(dir, "connection.json")).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(path.join(dir, "connection.json")).mode & 0o777).toEqual(mode(0o600));
     expect(readSavedServer(dir)).toBe("https://wam.example.com");
     fs.writeFileSync(path.join(dir, "connection.json"), "{broken");
     expect(readSavedServer(dir)).toBeNull();

@@ -2,7 +2,7 @@ let csrfToken = "";
 let activeFederationNodeId: string | null = null;
 
 // 중앙(로컬) WAM에만 존재하는 인증·연결 관리·모바일·허브 전용 API는 원격 컴퓨터 선택 중에도 로컬로 보낸다.
-const LOCAL_ONLY_API_PATH = /^\/(?:auth|federation|mobile|admin|webhook|project-transfers|logs\/client)(?:\/|\?|$)/;
+const LOCAL_ONLY_API_PATH = /^\/(?:auth|federation|mobile|admin|webhook|project-transfers|quick-prompts|logs\/client)(?:\/|\?|$)/;
 
 // 현재 워크스페이스가 가리키는 연결 컴퓨터 ID를 바꾼다(null이면 이 컴퓨터).
 export function setActiveFederationNode(nodeId: string | null): void {
@@ -24,6 +24,8 @@ export function resolveApiUrl(path: string, nodeId: string | null = activeFedera
 // 어느 화면의 요청에서든 세션 만료(401)를 발견하면 App이 즉시 로그인 화면으로 전환한다.
 // 로그인 폼은 api()가 아닌 자체 fetch를 사용하므로 잘못된 비밀번호 401과는 섞이지 않는다.
 export const AUTHENTICATION_REQUIRED_EVENT = "web-agent-manager:authentication-required";
+// 서버가 필수 업데이트로 요청을 막으면(426) App이 업데이트 화면으로 바꾼다(#118).
+export const UPDATE_REQUIRED_EVENT = "web-agent-manager:update-required";
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number) {
@@ -32,12 +34,20 @@ export class ApiError extends Error {
   }
 }
 
+// 성공 응답을 받다가 연결이 끊긴 경우. fetch의 네트워크 오류와 똑같이 다루도록 TypeError로 둔다(#242).
+export class InterruptedResponseError extends TypeError {
+  constructor() {
+    super("응답을 받는 중에 연결이 끊겼습니다. 다시 시도해 주세요.");
+    this.name = "InterruptedResponseError";
+  }
+}
+
 export function notifyAuthenticationRequired(): void {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(AUTHENTICATION_REQUIRED_EVENT));
 }
 
 // 서버가 403으로 막은 원인. reauth=최근 본인 확인 필요, network=외부망이라 내부망 전용 작업 차단.
-export type SecurityBlockReason = "reauth" | "network";
+export type SecurityBlockReason = "reauth" | "network" | "mfa";
 // 원인 안내창을 띄우는 App 처리기. 재인증을 마치면 true를 돌려 원래 요청을 재시도하게 한다.
 export type SecurityBlockHandler = (reason: SecurityBlockReason, message: string) => Promise<boolean>;
 let securityBlockHandler: SecurityBlockHandler | null = null;
@@ -80,7 +90,11 @@ function maskForLog(value: unknown): string {
 
 // 인증·CSRF를 포함해 JSON API를 호출한다.
 export function api(path: string, options: RequestInit = {}): Promise<any> {
-  return requestApi(path, options, false);
+  return requestApi(path, options, false).catch((error: unknown) => {
+    // 조회는 다시 해도 안전하므로 끊긴 응답이면 한 번 더 받는다.
+    if (error instanceof InterruptedResponseError && ["GET", "HEAD"].includes(options.method ?? "GET")) return requestApi(path, options, false);
+    throw error;
+  });
 }
 
 // 재인증 후 재시도는 1회만 하도록 retried로 구분한다. 재인증 가드는 라우트 실행 전에 막으므로 재시도해도 작업이 두 번 실행되지 않는다.
@@ -102,17 +116,22 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
     console.debug("[web-agent-manager:api]", method, path, 204, { ms: Date.now() - startedAt, in: requestBody, out: "" });
     return null;
   }
-  const data = await response.json().catch(() => ({}));
+  // 앱을 뒤로 보내면 본문이 중간에 끊긴다. 빈 성공 응답으로 넘기면 화면이 없는 값을 읽다 멈춘다(#242).
+  const data = await response.text().then((text) => (text ? JSON.parse(text) : {})).catch(() => {
+    if (response.ok) throw new InterruptedResponseError();
+    return {};
+  });
   console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: maskForLog(data) });
   if (!response.ok) {
     const message = data.error || `HTTP ${response.status}`;
     // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
     const upstream = response.headers.get("x-wam-federation-upstream") === "1";
     if (response.status === 401 && !upstream) notifyAuthenticationRequired();
+    if (response.status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
     if (response.status === 403 && !upstream) {
       if (data.reauthRequired === true && !retried) {
         if (await requestReauthentication(message)) return requestApi(path, options, true);
-      } else if (data.networkRestricted === true) void securityBlockHandler?.("network", message);
+      } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
     }
     throw new ApiError(message, response.status);
   }

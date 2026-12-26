@@ -8,9 +8,14 @@ import { writeAudit } from "../core/audit";
 import type { Provider } from "../../shared/types";
 import type { ProviderAdapter, HistorySession } from "../providers/provider";
 import { collectCodexRolloutDependencyPaths, materializeCodexRolloutContent } from "../providers/codex";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { HistoryCache } from "./history-cache";
+import { backupCompanions, canResumeSession, restoreCompanions, sessionCompanions } from "./session-companions";
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
+import { createLogger } from "../core/logger";
+
+const log = createLogger("session-backups");
 
 interface ChatBackupMetadata {
   version: 1;
@@ -21,6 +26,8 @@ interface ChatBackupMetadata {
   projectPath: string;
   projectName?: string;
   projectId?: number;
+  // 프로젝트 없는 채팅의 전용 폴더. 복원한 뒤 이 폴더에서 이어 실행해야 한다(#104).
+  workspacePath?: string | null;
   accountId?: number | null;
   accountLabel?: string | null;
   historyRelativePath: string;
@@ -29,6 +36,8 @@ interface ChatBackupMetadata {
   backedUpAt: string;
   createdAt: string;
   updatedAt: string;
+  // Claude Code가 오래된 기록을 지우기 전에 WAM이 만든 백업(#112).
+  auto?: true;
 }
 
 export interface SessionBackupSummary extends ChatBackupMetadata {
@@ -49,6 +58,8 @@ interface ChatWithProject {
   updated_at: string;
   project_path: string;
   project_name: string;
+  projectless: number;
+  worktree_path: string | null;
   account_id: number | null;
   account_label: string | null;
 }
@@ -63,6 +74,16 @@ function assertBackupId(id: string): string {
 function assertInside(root: string, target: string): void {
   const relative = path.relative(root, target);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("세션 기록 경로가 허용 범위를 벗어났습니다.");
+}
+
+// Claude Code 설정의 기록 보관 일수를 읽는다. 설정이 없으면 CLI 기본값인 30일이다.
+function claudeRetentionDays(configDir: string): number {
+  try {
+    const days = (JSON.parse(fs.readFileSync(path.join(configDir, "settings.json"), "utf8")) as { cleanupPeriodDays?: unknown }).cleanupPeriodDays;
+    return typeof days === "number" && days >= 0 ? days : 30;
+  } catch {
+    return 30;
+  }
 }
 
 // 파일이 이미 있으면 기존 기록을 덮어쓰지 않는 복원 경로를 만든다.
@@ -93,8 +114,8 @@ export class SessionBackupService {
     this.root = path.join(config.dataDir, "session-backups");
   }
 
-  // 선택 채팅의 공급자 JSONL과 메타데이터를 백업한다.
-  backupChat(chatId: number, userId: number): SessionBackupSummary {
+  // 선택 채팅의 공급자 JSONL과 메타데이터를 백업한다. auto면 자동 백업으로 표시한다.
+  backupChat(chatId: number, userId: number | null, auto = false): SessionBackupSummary {
     const chat = this.getChat(chatId);
     if (!chat.provider_session_id || !chat.history_file) throw new Error("백업할 세션 기록이 아직 없습니다.");
     const adapter = this.getAdapter(chat.provider);
@@ -116,25 +137,94 @@ export class SessionBackupService {
       projectPath: chat.project_path,
       projectName: chat.project_name,
       projectId: chat.project_id,
+      ...(chat.projectless ? { workspacePath: chat.worktree_path } : {}),
       accountId: chat.account_id,
       accountLabel: chat.account_label,
-      historyRelativePath: path.relative(root, historyFile),
+      historyRelativePath: path.relative(root, plainRolloutPath(historyFile)),
       model: chat.model,
       originalChatId: chat.id,
       backedUpAt: timestamp,
       createdAt: chat.created_at,
       updatedAt: chat.updated_at,
+      ...(auto ? { auto: true as const } : {}),
     };
     const materialized = chat.provider === "codex" ? materializeCodexRolloutContent(historyFile) : null;
     if (materialized !== null) {
       fs.writeFileSync(path.join(directory, "session.jsonl"), materialized, { mode: 0o600 });
+    } else if (isCompressedRollout(historyFile)) {
+      fs.writeFileSync(path.join(directory, "session.jsonl"), readRollout(historyFile), { mode: 0o600 });
     } else {
       fs.copyFileSync(historyFile, path.join(directory, "session.jsonl"));
     }
+    backupCompanions(sessionCompanions(chat.provider, historyFile, chat.provider_session_id), historyFile, path.join(directory, "companions"));
     fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata, null, 2), { mode: 0o600 });
     this.recordChatUsage(chat, false);
-    writeAudit(this.database, userId, "chat.backup", "chat", chatId, { backupId: id, provider: chat.provider });
+    writeAudit(this.database, userId, auto ? "chat.auto_backup" : "chat.backup", "chat", chatId, { backupId: id, provider: chat.provider });
     return { ...metadata, chatExists: true };
+  }
+
+  // 삭제 직전에 백업한다. 백업할 기록이 없으면 null이고, 마지막 대화 뒤에 만든 백업이 이미 있으면 다시 만들지 않는다(#112).
+  backupForDeletion(chatId: number, userId: number | null): SessionBackupSummary | null {
+    const chat = this.getChat(chatId);
+    if (!chat.provider_session_id || !chat.history_file) return null;
+    // 기록 폴더 자체가 안 보이면(연결 끊긴 디스크 등) 기록이 지워진 것으로 단정하지 않는다.
+    try { this.historyRootFor(chat.provider, chat.account_id, this.getAdapter(chat.provider)); } catch { throw new Error("대화 기록 폴더를 찾을 수 없어 백업하지 못했습니다."); }
+    if (!fs.existsSync(chat.history_file)) return null;
+    return this.currentBackup(chat, this.backupsBySession()) ?? this.backupChat(chatId, userId);
+  }
+
+  // Claude Code는 보관 기간(기본 30일)이 지난 기록을 지운다. 그 3분의 2가 지나도록 쓰지 않은 채팅을 미리 백업한다(#112).
+  async backupExpiringClaudeChats(now = Date.now()): Promise<number> {
+    const chats = this.database.prepare("SELECT id FROM chats WHERE provider = 'claude' AND provider_session_id IS NOT NULL AND history_file IS NOT NULL AND delete_requested_at IS NULL")
+      .all() as Array<{ id: number }>;
+    const existing = this.backupsBySession();
+    let created = 0;
+    for (const { id } of chats) {
+      try {
+        const chat = this.getChat(id);
+        const modified = fs.statSync(chat.history_file!, { throwIfNoEntry: false })?.mtimeMs;
+        if (modified === undefined) continue;
+        const configDir = path.dirname(this.historyRootFor("claude", chat.account_id, this.getAdapter("claude")));
+        if (now - modified < claudeRetentionDays(configDir) * 86_400_000 * 2 / 3 || this.currentBackup(chat, existing)) continue;
+        const backup = this.backupChat(id, null, true);
+        this.deleteAutoBackups(chat.provider, chat.provider_session_id!, backup.id);
+        created += 1;
+      } catch (error) {
+        log.warn("오래된 Claude 채팅을 자동 백업하지 못했습니다", { chatId: id, error });
+      }
+      // 큰 기록이 이어져도 다른 요청이 처리될 틈을 준다.
+      await new Promise((resolve) => setImmediate(resolve));
+    }
+    if (created) log.info("오래된 Claude 채팅을 자동 백업했습니다", { created });
+    return created;
+  }
+
+  // 한 세션의 자동 백업만 지운다. 사용자가 직접 만든 백업은 건드리지 않는다.
+  deleteAutoBackups(provider: string, sessionId: string, exceptId?: string): void {
+    for (const metadata of this.backupsBySession().get(`${provider}:${sessionId}`) ?? []) {
+      if (metadata.auto && metadata.id !== exceptId) fs.rmSync(this.backupDir(metadata.id), { recursive: true, force: true });
+    }
+  }
+
+  // 모든 백업의 메타데이터를 세션별로 묶는다.
+  private backupsBySession(): Map<string, ChatBackupMetadata[]> {
+    const result = new Map<string, ChatBackupMetadata[]>();
+    if (!fs.existsSync(this.root)) return result;
+    for (const name of fs.readdirSync(this.root)) {
+      const metadata = this.readMetadata(name);
+      if (!metadata) continue;
+      const key = `${metadata.provider}:${metadata.providerSessionId}`;
+      result.set(key, [...result.get(key) ?? [], metadata]);
+    }
+    return result;
+  }
+
+  // 원본 기록이 마지막으로 바뀐 뒤에 만든, 파일까지 온전한 백업을 찾는다.
+  private currentBackup(chat: ChatWithProject, existing: Map<string, ChatBackupMetadata[]>): SessionBackupSummary | null {
+    const modified = fs.statSync(chat.history_file!).mtimeMs;
+    const found = existing.get(`${chat.provider}:${chat.provider_session_id}`)?.find((metadata) =>
+      Date.parse(metadata.backedUpAt) > modified && fs.existsSync(path.join(this.backupDir(metadata.id), "session.jsonl")));
+    return found ? { ...found, chatExists: true } : null;
   }
 
   // 프로젝트 경로에 속한 세션 백업 목록을 최신순으로 반환한다.
@@ -150,8 +240,8 @@ export class SessionBackupService {
       .sort((a, b) => b.backedUpAt.localeCompare(a.backedUpAt));
   }
 
-  // 백업 JSONL을 공급자 기록 저장소에 되돌리고 채팅 메타데이터를 복원한다.
-  restoreBackup(backupId: string, userId: number): { chat: Record<string, unknown>; backup: SessionBackupSummary } {
+  // 백업 JSONL과 딸린 파일을 공급자 기록 저장소에 되돌리고 채팅 메타데이터를 복원한다. resumable이 false면 AI가 앞 대화를 기억하지 못한다.
+  restoreBackup(backupId: string, userId: number): { chat: Record<string, unknown>; backup: SessionBackupSummary; resumable: boolean } {
     const id = assertBackupId(backupId);
     const metadata = this.requireMetadata(id);
     const adapter = this.getAdapter(metadata.provider);
@@ -163,14 +253,21 @@ export class SessionBackupService {
     const relative = metadata.historyRelativePath || `${metadata.provider}/restored-${id}.jsonl`;
     const wanted = path.resolve(root, relative);
     assertInside(root, wanted);
-    const target = availableRestorePath(wanted, id);
+    // Grok과 agy는 정해진 파일 이름만 읽으므로, 기록이 남아 있으면 더 새 그 파일을 그대로 쓴다.
+    const reuse = (metadata.provider === "grok" || metadata.provider === "antigravity") && fs.existsSync(wanted);
+    const target = reuse ? wanted : availableRestorePath(wanted, id);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    fs.copyFileSync(backupFile, target);
+    if (!reuse) fs.copyFileSync(backupFile, target);
+    // Grok은 기록을 읽을 때 함께 둔 파일(summary.json)도 보므로 먼저 되돌린다.
+    const companions = path.join(this.backupDir(id), "companions");
+    const restored = restoreCompanions(sessionCompanions(metadata.provider, target, metadata.providerSessionId), companions);
     this.historyCache.invalidate(target);
     const session = adapter.parseHistoryFile(target);
     if (!session || session.provider !== metadata.provider || session.sessionId !== metadata.providerSessionId) {
-      fs.rmSync(target, { force: true });
-      throw new Error("백업 세션 기록을 해석할 수 없습니다.");
+      for (const file of [...(reuse ? [] : [target]), ...restored]) fs.rmSync(file, { force: true });
+      // Grok과 agy는 대화 파일을 함께 담기 전의 백업을 다른 컴퓨터에서 되살릴 수 없다(#247).
+      const incomplete = (metadata.provider === "grok" || metadata.provider === "antigravity") && !fs.existsSync(companions);
+      throw new Error(incomplete ? "예전 방식의 백업이라 이 컴퓨터에서 대화를 되살릴 파일이 없습니다. 백업한 컴퓨터에서 복원해 다시 백업하세요." : "백업 세션 기록을 해석할 수 없습니다.");
     }
     const chat = this.upsertRestoredChat(session, metadata, target, projectPath);
     this.database.prepare(
@@ -179,7 +276,7 @@ export class SessionBackupService {
     const snapshot = tokenUsageSnapshotForChat(this.database, Number(chat.id));
     if (snapshot) this.tokenUsage?.recordSession(session, snapshot);
     writeAudit(this.database, userId, "chat.restore", "chat", Number(chat.id), { backupId: id, provider: metadata.provider });
-    return { chat: chat as Record<string, unknown>, backup: { ...metadata, chatExists: true } };
+    return { chat: chat as Record<string, unknown>, backup: { ...metadata, chatExists: true }, resumable: canResumeSession(metadata.provider, target, metadata.providerSessionId) };
   }
 
   // 백업 디렉터리(JSONL 사본·메타데이터)를 삭제한다. 원본 채팅·공급자 기록은 건드리지 않는다.
@@ -193,7 +290,7 @@ export class SessionBackupService {
   // 채팅 메타데이터와 원본 공급자 JSONL을 삭제한다.
   // 단, 살아있는 다른 Codex 분기 채팅이 history_base로 참조 중인 기반 롤아웃은 디스크에 보존해
   // 분기 대화 상속이 깨지지 않게 하고, history-sync 재등록만 차단한다.
-  deleteChat(chatId: number, userId: number): void {
+  deleteChat(chatId: number, userId: number | null): void {
     const chat = this.getChat(chatId);
     const adapter = this.getAdapter(chat.provider);
     this.recordChatUsage(chat, true);
@@ -242,8 +339,9 @@ export class SessionBackupService {
     ) as Array<{ history_file: string }>;
     const referenced = new Set<string>();
     for (const row of rows) {
-      if (!row.history_file || !fs.existsSync(row.history_file)) continue;
-      for (const dep of collectCodexRolloutDependencyPaths(row.history_file)) {
+      const historyFile = row.history_file && currentRolloutFile(row.history_file);
+      if (!historyFile || !fs.existsSync(historyFile)) continue;
+      for (const dep of collectCodexRolloutDependencyPaths(historyFile)) {
         referenced.add(dep);
       }
     }
@@ -268,6 +366,7 @@ export class SessionBackupService {
       root = null;
     }
     for (const row of retainedRows) {
+      row.history_file = currentRolloutFile(row.history_file);
       if (!fs.existsSync(row.history_file)) {
         this.database.prepare(
           "UPDATE retained_deleted_sessions SET history_file = '' WHERE provider = 'codex' AND provider_session_id = ?",
@@ -308,12 +407,14 @@ export class SessionBackupService {
 
   private getChat(chatId: number): ChatWithProject {
     const chat = this.database.prepare(`
-      SELECT c.*, p.path AS project_path, p.name AS project_name, a.label AS account_label
+      SELECT c.*, p.path AS project_path, p.name AS project_name, p.projectless, a.label AS account_label
       FROM chats c JOIN projects p ON p.id = c.project_id
       LEFT JOIN agent_accounts a ON a.id = c.account_id
       WHERE c.id = ?
     `).get(chatId) as ChatWithProject | undefined;
     if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+    // Codex가 방금 압축한 기록을 없는 것으로 보고 백업 없이 지우지 않게 현재 파일을 가리킨다(#146).
+    if (chat.history_file) chat.history_file = currentRolloutFile(chat.history_file);
     return chat;
   }
 
@@ -351,9 +452,10 @@ export class SessionBackupService {
     return metadata;
   }
 
+  // 채팅과 원본 기록이 모두 있는지 확인한다. 원본만 지워진 채팅은 백업에서 복원할 수 있어야 한다(#112).
   private chatExists(provider: Provider, sessionId: string): boolean {
-    const row = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, sessionId);
-    return !!row;
+    const row = this.database.prepare("SELECT history_file FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, sessionId) as { history_file: string | null } | undefined;
+    return !!row && (!row.history_file || fs.existsSync(row.history_file));
   }
 
   // 남아 있는 모든 백업 JSONL을 읽어 과거 삭제 채팅의 토큰 이벤트를 원장에 역수집한다.
@@ -364,7 +466,8 @@ export class SessionBackupService {
       if (!entry.isDirectory()) continue;
       try {
         const metadata = this.readMetadata(entry.name);
-        if (!metadata) continue;
+        // 자동 백업은 원본이 있을 때 이미 집계한 내용이라 다시 읽지 않는다.
+        if (!metadata || metadata.auto) continue;
         const file = path.join(this.backupDir(entry.name), "session.jsonl");
         if (!fs.existsSync(file)) continue;
         const session = this.getAdapter(metadata.provider).parseHistoryFile(file);
@@ -373,11 +476,13 @@ export class SessionBackupService {
           .get(metadata.provider, metadata.providerSessionId) as { id: number } | undefined;
         const currentSnapshot = currentChat ? tokenUsageSnapshotForChat(this.database, currentChat.id) : null;
         const project = this.database.prepare("SELECT id, name FROM projects WHERE path = ?").get(metadata.projectPath) as { id: number; name: string } | undefined;
-        const account = this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ? AND is_default = 1")
-          .get(metadata.provider) as { id: number; label: string } | undefined;
+        // 백업 뒤에 계정 이름이 바뀌었을 수 있어, 계정이 남아 있으면 지금 이름을 쓴다(#134).
+        const account = (metadata.accountId
+          ? this.database.prepare("SELECT id, label FROM agent_accounts WHERE id = ?").get(metadata.accountId)
+          : this.database.prepare("SELECT id, label FROM agent_accounts WHERE provider = ? AND is_default = 1").get(metadata.provider)) as { id: number; label: string } | undefined;
         const snapshot: TokenUsageSnapshot = currentSnapshot ?? {
           accountId: metadata.accountId ?? account?.id ?? null,
-          accountLabel: metadata.accountLabel ?? account?.label ?? null,
+          accountLabel: account?.label ?? metadata.accountLabel ?? null,
           projectId: metadata.projectId ?? project?.id ?? null,
           projectName: metadata.projectName ?? project?.name ?? path.basename(metadata.projectPath),
           projectPath: metadata.projectPath,
@@ -408,7 +513,7 @@ export class SessionBackupService {
       VALUES (?, ?, 'discovered', CURRENT_TIMESTAMP)
       ON CONFLICT(path) DO UPDATE SET active = 1, updated_at = CURRENT_TIMESTAMP
     `).run(path.basename(projectPath), projectPath);
-    const project = this.database.prepare("SELECT id FROM projects WHERE path = ?").get(projectPath) as { id: number };
+    const project = this.database.prepare("SELECT id, projectless FROM projects WHERE path = ?").get(projectPath) as { id: number; projectless: number };
     const existing = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?").get(session.provider, session.sessionId) as { id: number } | undefined;
     const title = session.title || metadata.title;
     const model = session.model ?? metadata.model;
@@ -422,9 +527,9 @@ export class SessionBackupService {
     }
     const tmuxName = this.nextTmuxName(`web_agent_manager_restored_${crypto.createHash("sha256").update(`${session.provider}:${session.sessionId}`).digest("hex").slice(0, 16)}`);
     const result = this.database.prepare(`
-      INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?)
-    `).run(project.id, session.provider, session.sessionId, tmuxName, title, historyFile, model, session.createdAt || metadata.createdAt, updatedAt);
+      INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model, worktree_path, created_at, updated_at)
+      VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?)
+    `).run(project.id, session.provider, session.sessionId, tmuxName, title, historyFile, model, project.projectless ? metadata.workspacePath ?? null : null, session.createdAt || metadata.createdAt, updatedAt);
     return this.database.prepare("SELECT * FROM chats WHERE id = ?").get(Number(result.lastInsertRowid)) as Record<string, unknown>;
   }
 

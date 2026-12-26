@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { assertGitBranch, GitWorkspaceService, parseGitWorktrees } from "../src/server/services/git-workspaces";
+import { WINDOWS } from "./support/platform";
 
 interface Harness {
   root: string;
@@ -253,7 +254,7 @@ describe("GitWorkspaceService", () => {
 
 // Git 상태 조회가 멈춘 채팅까지 tmux를 차례로 부르면 채팅 수에 비례해 느려지고, 이름만 주면
 // tmux가 접두어가 같은 다른 세션을 고를 수 있다. 실행 중 채팅만 정확 대상으로 조회해야 한다(#124).
-describe("GitWorkspaceService tmux 연결 동기화", () => {
+describe.skipIf(WINDOWS)("GitWorkspaceService tmux 연결 동기화", () => {
   it("멈춘 채팅은 조회하지 않고 실행 중 채팅만 =이름: 대상으로 조회한다", async () => {
     const harness = createHarness();
     const running = Number(harness.database.prepare(`
@@ -267,6 +268,11 @@ describe("GitWorkspaceService tmux 연결 동기화", () => {
     process.env.PATH = `${fakeBin}${path.delimiter}${originalPath}`;
     cleanups.push(() => { process.env.PATH = originalPath; });
 
+    // 연결할 worktree가 없으면 터미널을 하나도 부르지 않는다(#232).
+    await harness.service.describe(harness.projectId, running);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    execFileSync("git", ["worktree", "add", "-b", "feat/outside", path.join(harness.root, "outside")], { cwd: harness.repo, stdio: "ignore" });
     await harness.service.describe(harness.projectId, running);
 
     const calls = fs.readFileSync(marker, "utf8").trim().split("\n");

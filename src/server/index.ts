@@ -1,23 +1,32 @@
+import { providersWith } from "../shared/providers";
 import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
-import { loadConfig, loadPrivateFcmEnv } from "./core/config";
+import { loadConfig, loadPrivateFcmEnv, loadServerEnv } from "./core/config";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "./core/network";
-import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger } from "./core/logger";
+import { SelfUpdateService } from "./services/self-update";
+import { UPDATE_EXIT_CODE } from "./core/update-swap";
+import { ensurePtyHelperExecutable } from "./core/pty-helper";
+import { createProblemReportRouter } from "./routes/problem-report-routes";
+import { createRequiredUpdateGate, createUpdateRouter } from "./routes/update-routes";
+import { initServerLogging, createRequestLogger, createClientLogHandler, createLogReadHandler, createLogger, loggedPath } from "./core/logger";
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
-import { createRecentReauthenticationGuard, createSessionLoader, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations } from "./core/auth";
+import { createRecentReauthenticationGuard, createSessionLoader, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
 import { timingSafeEqualString } from "./core/security";
-import { assertDeploymentSecurity, diagnoseDeploymentSecurity } from "./core/deployment-security";
+import { writeAudit } from "./core/audit";
+import { assertDeploymentSecurity, diagnoseDeploymentSecurity, dismissDeploymentSecurity, visibleDeploymentSecurity } from "./core/deployment-security";
 import { createAuthRouter } from "./routes/auth-routes";
 import { createProjectRouter } from "./routes/project-routes";
 import { createPromptScheduleRouter } from "./routes/prompt-schedule-routes";
+import { createQuickPromptRouter } from "./routes/quick-prompt-routes";
+import { QuickPromptService } from "./services/quick-prompts";
 import { createFileRouter } from "./routes/file-routes";
 import { createInstructionRouter } from "./routes/instruction-routes";
-import { createGitRouter } from "./routes/git-routes";
+import { createGitRouter, run as runCommand } from "./routes/git-routes";
 import { createOperationsRouter } from "./routes/operations-routes";
 import { createToolRouter } from "./routes/tool-routes";
 import { installGrokHooks, prepareRuntimeFiles } from "./services/runtime-files";
@@ -27,6 +36,10 @@ import { GrokAdapter } from "./providers/grok";
 import { AntigravityAdapter } from "./providers/antigravity";
 import { RealtimeHub } from "./services/realtime";
 import { SlackNotifier } from "./services/slack";
+import { MessengerService } from "./services/messenger";
+import { SlackConnection } from "./services/messenger-slack";
+import { DiscordConnection } from "./services/messenger-discord";
+import { createMessengerRouter } from "./routes/messenger-routes";
 import { NtfyNotifier } from "./services/ntfy";
 import { NotificationHub } from "./services/notifier";
 import { ApprovalService } from "./services/approval";
@@ -34,16 +47,35 @@ import { SessionManager } from "./services/session-manager";
 import { HistorySynchronizer } from "./services/history-sync";
 import { AgentHookEventService, HookObserver, HOOK_CHAT_ID_HEADER, parseHookChatId } from "./services/agent-hook-events";
 import { HistoryCache } from "./services/history-cache";
+import { HistoryMessageStore } from "./services/history-messages";
 import { UsageMonitor } from "./services/usage-monitor";
 import { SystemMetricsService } from "./services/system-metrics";
 import { SessionBackupService } from "./services/session-backups";
+import { ChatDeletionService } from "./services/chat-deletion";
+import { ChatSearchService } from "./services/chat-search";
+import { PrWatchService } from "./services/pr-watch";
+import { createPrWatchRouter } from "./routes/pr-watch-routes";
+import { LimitHandoverService } from "./services/limit-handover";
+import { createLimitHandoverRouter } from "./routes/limit-handover-routes";
+import { projectlessProject } from "./services/projectless";
+import { createAssignmentRouter } from "./routes/assignment-routes";
+import { createSecurityScanRouter } from "./routes/security-scan-routes";
+import { createGoalRouter } from "./routes/goal-routes";
+import { createSharedMemoryRouter } from "./routes/shared-memory-routes";
+import { sharedMemoryHookOutput, SharedMemoryService } from "./services/shared-memory";
+import { createChatSearchRouter } from "./routes/chat-search-routes";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
 import { AgentBridge } from "./services/agent-bridge";
 import { installProjectAgentSkills } from "./services/agent-skill-installer";
 import { AgentIntegrationManager } from "./services/agent-integration";
 import { createAgentIntegrationRouter } from "./routes/agent-integration-routes";
-import { createAgentDelegationRouter } from "./routes/agent-delegation-routes";
+import { createAgentDelegationRouter, WORKSPACE_UPLOAD_PATHS } from "./routes/agent-delegation-routes";
 import { NativeSubagentService } from "./services/native-subagents";
+import { SubagentUsageService } from "./services/subagent-usage";
+import { workingSubagentCounts } from "./services/working-subagents";
+import { removeUsageOnlyRecords } from "./services/usage-record-cleanup";
+import { removeAutomaticSessions } from "./services/cli-record-cleanup";
+import { isProviderEnabled } from "./services/provider-preferences";
 import { ChatPromptQueueService } from "./services/chat-prompt-queue";
 import { ConversationBranchService } from "./services/conversation-branch";
 import { CliAuthManager } from "./services/cli-auth";
@@ -59,6 +91,8 @@ import { UsageResetNotifier } from "./services/usage-reset-notifier";
 import { FcmNotifier } from "./services/fcm";
 import { PushEventJournal } from "./services/push-event-journal";
 import { FederationPushPoller } from "./services/federation-push-poller";
+import { KeepaliveOwner } from "./services/keepalive-owner";
+import { ClaudeKeychain } from "./services/claude-keychain";
 import { createMobileRouter } from "./routes/mobile-routes";
 import { MobileDeviceTrustService } from "./services/mobile-device-trust";
 import { createMobileTrustBootstrapRouter, createMobileTrustRouter } from "./routes/mobile-trust-routes";
@@ -74,8 +108,16 @@ import { WebhookNotifier } from "./services/webhook";
 import { createWebhookRouter } from "./routes/webhook-routes";
 import { CodexStructuredTransportService } from "./services/codex-structured-transport";
 import { setChatBusy } from "./core/chat-busy";
+import { DirectLinkSettings } from "./services/direct-links";
+import { DirectTransport } from "./services/direct-transport";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
-import { createFederationRouter } from "./routes/federation-routes";
+import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
+import { RemoteDelegationService } from "./services/remote-delegation";
+import type { Provider } from "../shared/types";
+import { WorkRouter } from "./services/work-router";
+import { ModelBenchmarkService } from "./services/model-benchmarks";
+import { createCapacityReader } from "./core/server-capacity";
+import { FederationPairingService, FederationUplinkService } from "./services/federation-pairing";
 import { ProviderSettingsService } from "./services/provider-settings";
 import { defaultCodexHome } from "./services/agent-accounts";
 import { createProviderSettingsRouter, PROVIDER_SETTINGS_APPLY_PATH } from "./routes/provider-settings-routes";
@@ -102,8 +144,10 @@ function removeLegacyAgentSocket(dataDir: string): void {
 
 // 서버 구성 요소를 연결하고 HTTP·WebSocket 서비스를 시작한다.
 async function main(): Promise<void> {
+  loadServerEnv();
   loadPrivateFcmEnv();
   const config = loadConfig();
+  ensurePtyHelperExecutable(config.rootDir);
   setTerminalBackend(config.terminalBackend ?? "tmux");
   initServerLogging(config.dataDir);
   const log = createLogger("server");
@@ -113,6 +157,7 @@ async function main(): Promise<void> {
   const database = openDatabase(config);
   const credentialVault = new CredentialVault(database, config.dataDir);
   const federation = new FederationService(database, credentialVault, config.publicUrl);
+  const federationPairing = new FederationPairingService(federation, config.publicUrl);
   const fullBackups = new FullBackupService(database, config.dataDir);
   // 일회용 코드 시크릿을 여기서 확정한다. 첫 로그인 요청 때 만들면 잘못된 설정을 그때야 알게 된다.
   ensureOneTimeCodeSecret(config);
@@ -120,6 +165,11 @@ async function main(): Promise<void> {
   const app = express();
   if (config.trustedProxies?.length) app.set("trust proxy", config.trustedProxies);
   const server = http.createServer(app);
+  const federationUplinks = new FederationUplinkService(database, credentialVault, config.publicUrl, server);
+  // 링크로 연결한 컴퓨터와 가능하면 직접 통신한다. 안 되면 메인 주소를 거치는 기존 통로를 쓴다(#167).
+  const directTransport = new DirectTransport(config.rootDir);
+  const directSettings = new DirectLinkSettings(database);
+  const directLinks = federation.enableDirect(directTransport, directSettings);
   const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation);
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);
@@ -191,6 +241,7 @@ async function main(): Promise<void> {
   );
   const recoveredStructuredDeliveries = structuredTransport.recoverInterruptedDeliveries();
   if (recoveredStructuredDeliveries > 0) log.warn("재시작 전 진행 중이던 구조화 프롬프트를 재전송 없이 확인 필요 상태로 보존했다", { count: recoveredStructuredDeliveries });
+  structuredTransport.releaseAppServerOnly();
   const sessions = new SessionManager(database, adapters, realtime, approvals, notifications, accounts, credentialVault, structuredTransport);
   const recoveredPromptCommands = config.taskLedgerEnabled !== false ? taskCommands.recoverInterruptedCommands() : 0;
   if (recoveredPromptCommands > 0) {
@@ -200,16 +251,30 @@ async function main(): Promise<void> {
   if (reconciledCompletedTurns > 0) {
     log.info("idle 채팅에 남아 있던 완료 턴의 작업 상태를 정리했다", { count: reconciledCompletedTurns });
   }
-  const historyCache = new HistoryCache();
+  const historyMessages = new HistoryMessageStore(path.join(config.dataDir, "history-messages.sqlite"));
+  const historyCache = new HistoryCache(undefined, historyMessages);
+  historyCache.useReplyStore(database);
   const tokenUsage = new TokenUsageLedger(database);
   const backups = new SessionBackupService(config, database, adapters, historyCache, accounts, tokenUsage);
   const hookObserver = new HookObserver();
   history = new HistorySynchronizer(config, database, adapters, realtime, notifications, historyCache, approvals, accounts, tokenUsage, hookObserver, taskCommands);
+  history.onLimitNotice = (chatId, notice) => { sessions.registerRateLimitWaitFromHook(chatId, notice); };
+  const sharedMemory = new SharedMemoryService(database, config.dataDir);
+  sessions.setSharedMemory(sharedMemory);
   const agentHookEvents = new AgentHookEventService(database, realtime, () => history.syncActive(true), {
     releaseHistoryFile: (file) => history.forgetHistoryFile(file),
     observer: hookObserver,
     onRateLimit: (chatId, details) => { sessions.registerRateLimitWaitFromHook(chatId, details); },
     onPromptSubmit: (chatId) => sessions.notePromptSubmitted(chatId),
+    onTurnReply: (chatId, reply, at) => {
+      const chat = database.prepare("SELECT provider, history_file AS file FROM chats WHERE id = ?").get(chatId) as { provider: Provider; file: string | null } | undefined;
+      const adapter = adapters.find((item) => item.id === chat?.provider);
+      if (!chat?.file || !adapter || !historyCache.noteLastReply(adapter, chat.file, reply, at)) return;
+      createLogger("agent-hook").warn("reply_missing_from_history", { chatId });
+      history.forgetHistoryFile(chat.file);
+      history.syncActive(true);
+      realtime.broadcast("history_updated", { chatId });
+    },
     onNormalizedEvent: (event) => {
       providerEvents.record(event);
       taskCommands.observeProviderEvent(event);
@@ -221,32 +286,49 @@ async function main(): Promise<void> {
   // codex·claude 모두 로그인 화면에 계속 걸리는 문제가 있어(실사용 보고), 인증된 계정만 조회한다.
   let cliAuth: CliAuthManager;
   const usage = new UsageMonitor(database, adapters, realtime, accounts, usageResetNotifier, (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId), notifications);
+  usage.setClaudeKeychain(new ClaudeKeychain(database));
+  const keepaliveOwner = new KeepaliveOwner(federation, () => usage.list());
+  usage.setKeepaliveCoverage((row) => keepaliveOwner.covers(row));
   const metrics = new SystemMetricsService(realtime, database);
   const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters);
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
   sessions.setCliPromptAutomation(cliPrompts);
   const idleChatReaper = new IdleChatReaper(database, (chatId) => sessions.stop(chatId, null), Date.now, (chatId) => sessions.hasLiveTerminal(chatId));
+  const workRouter = new WorkRouter({
+    database, adapters, accounts, usage, metrics, federation, homeDir: config.homeDir,
+    capacity: createCapacityReader(), benchmarks: new ModelBenchmarkService(config.dataDir),
+    isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
+  });
+  const gitWorkspaces = new GitWorkspaceService(database, config);
   const agentBridge = new AgentBridge({
     database,
+    sharedMemory,
     adapters,
     historyCache,
     sessions,
     modelOptions: (provider) => usage.cachedModelOptions(provider),
+    remote: new RemoteDelegationService({ database, federation, sessions }),
+    router: workRouter,
+    accounts,
+    workspaces: gitWorkspaces,
+    projectlessProject: () => projectlessProject(database, config),
+    federation,
+    notifications,
     socketPath: agentSocketPath(config.dataDir),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);
   cliAuth = new CliAuthManager(config, realtime, accounts, undefined, (provider, accountId) => usage.notifyAuthenticated(provider, accountId));
-  const gitWorkspaces = new GitWorkspaceService(database, config);
   const promptScheduler = new PromptScheduler(database, sessions, adapters, accounts);
 
   app.disable("x-powered-by");
   app.use(createHttpSecurityHeaders(config.publicUrl, process.env.NODE_ENV !== "production"));
   // 설정 번들 수신 경로는 인증 뒤 라우트에서 큰 본문 파서로 읽는다. 인증 전에 큰 본문을 파싱하지 않기 위해서다.
   const defaultJson = express.json({ limit: "2mb" });
-  app.use((request: Request, response: Response, next: NextFunction) => request.path === PROVIDER_SETTINGS_APPLY_PATH ? next() : defaultJson(request, response, next));
+  app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, ...WORKSPACE_UPLOAD_PATHS].includes(request.path) ? next() : defaultJson(request, response, next));
   app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length)));
   app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720));
   app.use(authenticateFederationAgent(database));
+  app.use(restrictTunnelRequests);
   app.use(createRequestLogger());
   app.get("/health", (_request, response) => response.json({ ok: true }));
   app.use("/api/auth", createAuthRouter(database, config));
@@ -260,21 +342,34 @@ async function main(): Promise<void> {
     if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
     void approvals.handleCodexHook(request.body, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER])).then((result) => response.json(result)).catch(next);
   });
-  // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로 항상 빈 JSON만 돌려준다.
-  for (const provider of ["claude", "codex", "grok"] as const) {
+  // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로, 시작 훅의 공용 기억(#165) 말고는 빈 JSON만 돌려준다.
+  for (const provider of providersWith("turnHooks")) {
     app.post(`/internal/${provider}/hook-event`, (request, response) => {
       if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
       agentHookEvents.handle(provider, request.headers[HOOK_CHAT_ID_HEADER], request.body ?? {});
-      response.json({});
+      response.json(sharedMemoryHookOutput(sharedMemory, provider, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER]), request.body ?? {}));
     });
   }
+  const selfUpdate = new SelfUpdateService({
+    rootDir: config.rootDir, dataDir: config.dataDir, enabled: config.updateCheckEnabled !== false, notifications, restartStopsChats: config.terminalBackend === "direct",
+    isIdle: () => !database.prepare("SELECT 1 FROM chats WHERE busy = 1 AND status IN ('starting', 'running', 'resuming') LIMIT 1").get() && !history.hasBackgroundWork(),
+    backupDatabase: (target) => { fs.rmSync(target, { force: true }); return database.backup(target); },
+    restart: () => shutdown(UPDATE_EXIT_CODE),
+  });
+  app.use("/api", createFederationPairRouter(database, federationPairing));
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
   const requireRecentReauthentication = createRecentReauthenticationGuard(database, config.reauthenticationWindowMinutes ?? 15);
   app.use("/api", (request: Request, response: Response, next: NextFunction) => requiresRecentReauthentication(request.method, request.path)
     ? requireRecentReauthentication(request, response, next)
     : next());
-  app.get("/api/security/deployment", (_request, response) => response.json(deploymentSecurity));
+  app.use("/api", createRequiredUpdateGate(selfUpdate), createUpdateRouter(database, selfUpdate), createProblemReportRouter(database, { version: selfUpdate.current, installKind: selfUpdate.status().installKind }));
+  app.get("/api/security/deployment", (_request, response) => response.json(visibleDeploymentSecurity(database, deploymentSecurity)));
+  app.post("/api/security/deployment/dismiss", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+    const codes = dismissDeploymentSecurity(database, deploymentSecurity, request.body?.codes);
+    writeAudit(database, request.authUser!.id, "deployment_security.dismiss", "deployment_security", null, { codes });
+    response.status(204).end();
+  });
   app.post("/api/logs/client", createClientLogHandler());
   app.get("/api/logs/server", requireAdmin, requireNonTemporarySession, createLogReadHandler());
   // 훅 도착 관찰 통계(#93). 폴링·추측 fallback을 걷을지 판단하는 근거라 관리자만 본다.
@@ -291,16 +386,51 @@ async function main(): Promise<void> {
       (commandId) => sessions.sendPrompt(chatId, text, user, { trackedDelivery: true, commandId }),
       () => sessions.deliveryContext(chatId),
     );
-  }, { autoRecoverDrains: false });
+  }, { autoRecoverDrains: false, cliQueue: (chatId) => sessions.cliQueue(chatId) });
   const conversationBranches = new ConversationBranchService(database, adapters, accounts, sessions, historyCache, realtime);
-  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches));
+  const chatSearch = new ChatSearchService(database, config.dataDir, config.rootDir,
+    (provider, file) => adapters.find((adapter) => adapter.id === provider)?.isHiddenHistoryFile?.(file) ?? false);
+  app.use("/api", createChatSearchRouter(chatSearch));
+  const chatDeletion = new ChatDeletionService(database, backups, sessions, gitWorkspaces, realtime, (chatId) => chatSearch.forget(chatId));
+  const nativeSubagents = new NativeSubagentService(adapters, {
+    homeDir: config.homeDir,
+    accountConfigDir: (accountId) => {
+      if (!accountId) return null;
+      const row = database.prepare("SELECT config_dir FROM agent_accounts WHERE id = ?").get(accountId) as { config_dir: string | null } | undefined;
+      return row?.config_dir ?? null;
+    },
+  });
+  const subagentUsage = new SubagentUsageService(database, nativeSubagents, adapters, tokenUsage);
+  app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
+    (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
+  app.use("/api", createGoalRouter(agentBridge.goals));
+  app.use("/api", createAssignmentRouter(agentBridge.assignments));
+  app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
+  app.use("/api", createSharedMemoryRouter(sharedMemory));
+  // Slack·Discord에서 온 요청도 웹과 같은 대기열로 보낸다(#166).
+  const prWatches = new PrWatchService({ database, runner: runCommand, workspaces: gitWorkspaces, queue: chatPromptQueue, sessions, notifications });
+  app.use("/api", createPrWatchRouter(prWatches));
+  const limitHandovers = new LimitHandoverService({
+    database, adapters, accounts, usage, branches: conversationBranches, queue: chatPromptQueue, sessions, notifications, realtime,
+    isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
+  });
+  app.use("/api", createLimitHandoverRouter(limitHandovers));
+  const messengers = new MessengerService({
+    database, vault: credentialVault, adapters, accounts, sessions, queue: chatPromptQueue, approvals, history: historyCache, publicUrl: config.publicUrl,
+    onInterrupted: (chatId, user) => agentBridge.stopLoops(chatId, user),
+    connect: (service, secrets, handlers) => service === "slack" ? new SlackConnection(secrets, handlers) : new DiscordConnection(secrets, handlers),
+  });
+  notifications.add(messengers);
+  app.use("/api", createMessengerRouter(database, messengers));
   app.use("/api", createPromptScheduleRouter(promptScheduler));
+  app.use("/api", createQuickPromptRouter(new QuickPromptService(database)));
   app.use("/api", createFileRouter(database, gitWorkspaces));
   app.use("/api", createInstructionRouter(database, gitWorkspaces, { claudeHome: path.join(os.homedir(), ".claude"), codexHome: defaultCodexHome(config.homeDir) }));
   app.use("/api", createGitRouter(database, gitWorkspaces));
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
-  app.use("/api", createFederationRouter(database, federation, pushEvents));
+  app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
+  app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
   const transferProjects = new GithubProjectService(database, config);
@@ -316,15 +446,7 @@ async function main(): Promise<void> {
   app.use("/api", createAgentIntegrationRouter(database, agentIntegrations));
   app.use("/api", createCliAuthRouter(database, cliAuth));
   app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));
-  const nativeSubagents = new NativeSubagentService(adapters, {
-    homeDir: config.homeDir,
-    accountConfigDir: (accountId) => {
-      if (!accountId) return null;
-      const row = database.prepare("SELECT config_dir FROM agent_accounts WHERE id = ?").get(accountId) as { config_dir: string | null } | undefined;
-      return row?.config_dir ?? null;
-    },
-  });
-  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents));
+  app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
   app.use("/api", createMobileTrustRouter(database, mobileTrust));
@@ -345,7 +467,7 @@ async function main(): Promise<void> {
     const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === "number"
       ? (error as { statusCode: number }).statusCode
       : 400;
-    log.error("API 오류 응답", { method: request.method, path: request.originalUrl, error });
+    log.error("API 오류 응답", { method: request.method, path: loggedPath(request.originalUrl), error });
     response.status(statusCode).json({ error: message });
   });
 
@@ -364,6 +486,9 @@ async function main(): Promise<void> {
   backups.backfillTokenUsage();
   history.start();
   sessions.restore();
+  // 재시작 전에 끝내지 못한 채팅 삭제를 이어서 처리한다.
+  chatDeletion.drain();
+  agentBridge.enableDelivery();
   chatPromptQueue.scheduleRecoveryDrains();
   metrics.start();
   if (config.runtimeEnabled) usageResetNotifier.start();
@@ -373,16 +498,50 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) promptScheduler.start();
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
+  void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
+  keepaliveOwner.start();
+  messengers.start();
+  chatSearch.start();
+  historyMessages.prune();
+  prWatches.start();
+  limitHandovers.start();
+  subagentUsage.start();
   const pushMaintenance = setInterval(() => {
     pushEvents.prune();
   }, 300_000);
   pushMaintenance.unref();
+  // Claude Code가 오래된 기록을 지우기 전에 하루 네 번 확인해 백업한다(#112). 시작 직후는 바쁘므로 5분 뒤에 처음 확인한다.
+  const backupExpiring = (): void => { void backups.backupExpiringClaudeChats().catch((error) => log.error("자동 백업을 실행하지 못했습니다", { error })); };
+  // 예전 버전이 사용량을 읽으며 남긴 빈 Claude 기록도 이때 정리한다(#185).
+  const cleanUsageRecords = async (): Promise<void> => {
+    const roots = adapters.filter((adapter) => adapter.id === "claude").flatMap((adapter) => accounts.list("claude").map((account) => adapter.historyRootFor(accounts.cliConfigDir(account))));
+    await removeUsageOnlyRecords(database, roots)
+      .then((count) => { if (count) log.info("사용량 조회만 남은 Claude 기록을 정리했습니다", { count }); })
+      .catch((error) => log.error("Claude 기록을 정리하지 못했습니다", { error }));
+    // Grok의 빈 기록과 Codex·agy의 세션 유지 기록도 한 계정씩 차례로 정리한다(#186).
+    for (const provider of providersWith("automaticRecordCleanup")) {
+      const adapter = adapters.find((item) => item.id === provider);
+      if (!adapter || !isProviderEnabled(database, provider)) continue;
+      for (const account of accounts.list(provider)) {
+        try {
+          const count = await removeAutomaticSessions(database, { provider, root: adapter.historyRootFor(accounts.cliConfigDir(account)), env: accounts.environment(account) });
+          if (count) log.info("자동으로 생긴 기록을 정리했습니다", { provider, accountId: account.id, count });
+        } catch (error) { log.warn("자동으로 생긴 기록을 정리하지 못했습니다", { provider, accountId: account.id, error }); }
+      }
+    }
+  };
+  const historyMaintenance = (): void => { backupExpiring(); void cleanUsageRecords(); };
+  const firstAutoBackup = setTimeout(historyMaintenance, 5 * 60_000);
+  const autoBackupTimer = setInterval(historyMaintenance, 6 * 60 * 60_000);
+  firstAutoBackup.unref();
+  autoBackupTimer.unref();
 
   // 종료 신호에서 앱 소유 자원만 닫고 tmux 채팅은 유지한다.
   let shuttingDown = false;
-  const shutdown = (): void => {
+  function shutdown(exitCode = 0): void {
     if (shuttingDown) return;
     shuttingDown = true;
+    selfUpdate.stop();
     if (config.runtimeEnabled) usage.stop();
     if (config.runtimeEnabled) usageResetNotifier.stop();
     if (config.runtimeEnabled) rateLimitResume.stop();
@@ -390,7 +549,16 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) promptScheduler.stop();
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
+    keepaliveOwner.stop();
+    messengers.close();
+    chatSearch.close();
+    prWatches.close();
+    limitHandovers.close();
+    subagentUsage.close();
     clearInterval(pushMaintenance);
+    clearTimeout(firstAutoBackup);
+    clearInterval(autoBackupTimer);
+    chatDeletion.close();
     metrics.stop();
     if (structuredHistoryTimer) clearTimeout(structuredHistoryTimer);
     history.stop();
@@ -407,15 +575,18 @@ async function main(): Promise<void> {
       finalized = true;
       if (forceTimer) clearTimeout(forceTimer);
       void Promise.allSettled([agentBridge.close()]).finally(() => {
+        historyMessages.close();
         database.close();
-        process.exit(0);
+        process.exit(exitCode);
       });
     };
 
     // server.close는 새 연결만 막고 이미 열린 연결이 모두 끊겨야 콜백을 부른다. 웹 화면이 붙어 있으면
     // 승격된 WebSocket이 남아 콜백이 호출되지 않으므로 실시간 연결과 유휴 keep-alive 연결을 먼저 끊는다.
     realtime.close();
+    federationUplinks.close();
     federation.close();
+    directTransport.close();
     server.close(finalize);
     server.closeIdleConnections();
 
@@ -425,9 +596,10 @@ async function main(): Promise<void> {
       server.closeAllConnections();
       finalize();
     }, SHUTDOWN_GRACE_MS);
-  };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  }
+  process.on("SIGINT", () => shutdown());
+  process.on("SIGTERM", () => shutdown());
+  selfUpdate.start();
 }
 
 main().catch((error) => {

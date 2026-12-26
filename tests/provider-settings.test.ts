@@ -144,6 +144,22 @@ describe("provider settings backup and sync", () => {
     expect(fs.existsSync(path.join(subProcessHome, ".codex"))).toBe(false);
   });
 
+  it("Grok·agy의 지침도 옮기고, 옛 버전 묶음은 새로 다루게 된 지침을 지우지 않는다 (#229)", () => {
+    const [source, target] = [tempDir("wam-settings-a-"), tempDir("wam-settings-b-")];
+    put(source, ".grok/AGENTS.md", "grok"); put(source, ".gemini/AGENTS.md", "agy"); put(source, ".gemini/config/skills/fix/SKILL.md", "스킬");
+    put(source, ".gemini/config/mcp_config.json", "비밀값");
+    put(target, ".gemini/GEMINI.md", "지울 것");
+    const bundle = new ProviderSettingsService(tempDir("wam-data-a-"), source).exportBundle(["grok", "antigravity"]);
+    expect(bundle.files.map((file) => file.path).sort()).toEqual([".gemini/AGENTS.md", ".gemini/config/skills/fix/SKILL.md", ".grok/AGENTS.md"]);
+    const service = new ProviderSettingsService(tempDir("wam-data-b-"), target);
+    service.apply(bundle, "before-sync", "linux");
+    expect([read(target, ".grok/AGENTS.md"), read(target, ".gemini/AGENTS.md"), read(target, ".gemini/GEMINI.md")]).toEqual(["grok", "agy", undefined]);
+    // #229 전에 만든 백업에는 Grok 지침이 들어 있지 않다.
+    const { instructionScope: _scope, ...old } = { ...bundle, providers: ["grok" as const], files: [] };
+    service.apply(old, "before-restore", "linux");
+    expect(read(target, ".grok/AGENTS.md")).toBe("grok");
+  });
+
   it("warns about Linux-only hooks and shell scripts only when the target is Windows (#140)", () => {
     const home = tempDir("wam-settings-win-");
     put(home, ".claude/settings.json", JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: "command", command: "bash /home/me/notify.sh" }, { type: "command", command: "powershell -File C:\\hooks\\notify.ps1" }] }] } }));

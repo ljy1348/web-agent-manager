@@ -8,8 +8,8 @@ import { buildMobileWidgetSnapshot, formatResetCountdown } from "../src/server/r
 import { setProviderEnabled } from "../src/server/services/provider-preferences";
 import { FcmNotifier, fcmMessagePayload, fcmTitle } from "../src/server/services/fcm";
 import { CredentialVault } from "../src/server/services/credential-vault";
-import { FederationPushPoller } from "../src/server/services/federation-push-poller";
-import { PushEventJournal } from "../src/server/services/push-event-journal";
+import { FederationPushPoller, remoteChatLink, remotePushMessage, resolveRemoteChatLink } from "../src/server/services/federation-push-poller";
+import { PushEventJournal, type PushEventRow } from "../src/server/services/push-event-journal";
 import type { UsageRecord } from "../src/shared/types";
 
 const cleanup: Array<() => void> = [];
@@ -177,8 +177,8 @@ describe("Android 모바일 API 데이터", () => {
       { ...normalUsage[0], provider: "claude", account_id: claudeAccount.id, used_percent: 11 },
     ], { latest: null, recent: [] }, [], nowMs);
     expect(mixed.usage.map((row) => row.provider)).toEqual(["claude", "claude", "codex", "antigravity"]);
-    expect(mixed.usage[0]).toMatchObject({ provider: "claude", accountLabel: claudeAccount.label });
-    expect(mixed.usage[1]).toMatchObject({ provider: "claude", accountLabel: "보조 Claude" });
+    expect(mixed.usage[0]).toMatchObject({ provider: "claude", accountLabel: claudeAccount.label, accountName: null });
+    expect(mixed.usage[1]).toMatchObject({ provider: "claude", accountLabel: "보조 Claude", accountName: "보조 Claude" });
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {
@@ -245,7 +245,28 @@ describe("Android 모바일 API 데이터", () => {
     expect(fcmTitle("usage_keepalive_exhausted")).toBe("세션 유지 실패");
   });
 
-  it("원격 WAM의 본문 없는 이벤트를 중앙 직접 FCM으로 보내고 일시 실패는 커서에서 재시도한다", async () => {
+  it("연결된 컴퓨터의 채팅마다 휴대폰 앱이 받는 12자리 번호를 하나씩 정하고 다시 찾는다(#155)", () => {
+    const database = createDatabase(); const userId = seedUser(database);
+    const vault = new CredentialVault(database, loadConfig().dataDir);
+    for (const id of ["a", "b"]) database.prepare("INSERT INTO federation_nodes(id, name, base_url, token_credential_id, created_by) VALUES (?, ?, ?, ?, ?)")
+      .run(id, id, `https://${id}.example.test`, vault.put("system", id, "federation", "agent-token", "test-token"), userId);
+    const link = remoteChatLink(database, "a", 3)!;
+    expect(String(link)).toMatch(/^\d{12}$/);
+    expect(remoteChatLink(database, "a", 3)).toBe(link);
+    expect(remoteChatLink(database, "b", 3)).not.toBe(link);
+    expect(resolveRemoteChatLink(database, link)).toEqual({ nodeId: "a", chatId: 3 });
+    expect(remoteChatLink(database, "a", undefined)).toBeUndefined();
+    database.prepare("DELETE FROM federation_nodes WHERE id = 'a'").run();
+    expect(resolveRemoteChatLink(database, link)).toBeNull();
+  });
+
+  it("연결된 컴퓨터의 알림에서 채팅 번호를 빼고, 내용을 안 보내는 예전 버전은 알림 종류를 보여준다", () => {
+    const event = { seq: 1, event_id: "a", event_type: "task_completed" };
+    expect(remotePushMessage("맥미니", { ...event, title: "#42 · 로그인 #3 오류", body: "Codex · 끝" })).toEqual({ title: "맥미니 · 로그인 #3 오류", body: "Codex · 끝" });
+    expect(remotePushMessage("맥미니", event)).toEqual({ title: "맥미니 · 작업 완료", body: "내용을 보려면 이 컴퓨터의 WAM을 업데이트하세요." });
+  });
+
+  it("원격 WAM의 이벤트를 컴퓨터 이름과 함께 중앙 직접 FCM으로 보내고 일시 실패는 커서에서 재시도한다", async () => {
     const database = createDatabase();
     const userId = seedUser(database);
     const config = loadConfig();
@@ -255,21 +276,21 @@ describe("Android 모바일 API 데이터", () => {
     database.prepare("INSERT INTO federation_nodes(id, name, base_url, token_credential_id, created_by) VALUES ('remote', 'Remote', 'https://remote.example.test', ?, ?)")
       .run(credentialId, userId);
     const journal = new PushEventJournal(database);
-    await journal.notify("private-event-id", "approval_requested");
-    expect(journal.list(0)[0]).toMatchObject({ event_type: "approval_requested" });
+    await journal.notify("private-event-id", "approval_requested", "본문", { push: { title: "권한 요청 · #3 · 제목", body: "Claude · npm test", chatId: 3 } });
+    expect(journal.list(0)[0]).toMatchObject({ event_type: "approval_requested", title: "권한 요청 · #3 · 제목", body: "Claude · npm test", chat_id: 3 });
     expect(journal.list(0)[0].event_id).toMatch(/^[0-9a-f]{64}$/);
     expect(journal.list(0)[0].event_id).not.toBe("private-event-id");
 
     let latest = 1;
-    let events = [{ seq: 1, event_id: "old", event_type: "test" }];
+    let events: PushEventRow[] = [{ seq: 1, event_id: "old", event_type: "test" }];
     const federation = {
-      list: () => [{ id: "remote" }],
+      list: () => [{ id: "remote", name: "맥미니" }],
       request: async () => ({ status: 200, body: Buffer.from(JSON.stringify({ latest, events })) }),
     } as never;
     let fail = true;
-    const sent: Array<{ title: string; body: string }> = [];
-    const fcm = new FcmNotifier(config, database, async (_tokens, title, body) => {
-      sent.push({ title, body });
+    const sent: Array<{ title: string; body: string }> = []; const links: string[] = [];
+    const fcm = new FcmNotifier(config, database, async (_tokens, title, body, data) => {
+      sent.push({ title, body }); links.push(data.chatId!);
       if (fail) { fail = false; return [{ success: false, errorCode: "UNAVAILABLE" }]; }
       return [{ success: true }];
     });
@@ -279,15 +300,16 @@ describe("Android 모바일 API 데이터", () => {
     expect(sent).toEqual([]);
 
     latest = 2;
-    events = [{ seq: 2, event_id: "new", event_type: "approval_requested" }];
+    events = [{ seq: 2, event_id: "new", event_type: "approval_requested", title: "권한 요청 · #3 · 제목", body: "Claude · npm test", chat_id: 3 }];
     await poller.poll();
     expect((database.prepare("SELECT last_seq FROM federation_push_cursors WHERE node_id = 'remote'").get() as { last_seq: number }).last_seq).toBe(1);
     await poller.poll();
     await poller.poll();
     expect(sent).toEqual([
-      { title: "권한 요청", body: "연결된 컴퓨터에 새 알림이 있습니다." },
-      { title: "권한 요청", body: "연결된 컴퓨터에 새 알림이 있습니다." },
+      { title: "맥미니 · 권한 요청 · 제목", body: "Claude · npm test" },
+      { title: "맥미니 · 권한 요청 · 제목", body: "Claude · npm test" },
     ]);
+    expect(links).toEqual(["900000000001", "900000000001"]);
     expect((database.prepare("SELECT last_seq FROM federation_push_cursors WHERE node_id = 'remote'").get() as { last_seq: number }).last_seq).toBe(2);
   });
 });

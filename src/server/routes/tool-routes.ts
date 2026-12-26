@@ -4,14 +4,16 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
+import { EXTRA_BUILTIN_COMMANDS } from "../services/builtin-commands";
 import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import { resolveProjectPath } from "./helpers";
-import type { Provider } from "../../shared/types";
+import { isProvider, PROVIDER_IDS, PROVIDER_INFO, type Provider } from "../../shared/providers";
+import { readAntigravityMcp, updateAntigravityMcp } from "../services/antigravity-mcp";
 import { CredentialVault, type McpSecretReferences } from "../services/credential-vault";
 
 type ToolKind = "commands" | "skills" | "marketplace" | "mcp";
@@ -59,7 +61,6 @@ const cliMcpCache = new Map<string, { expiresAt: number; items?: ToolItem[]; pro
 const BUILTIN_COMMANDS: ToolItem[] = [
   { id: "claude:command:model", provider: "claude", kind: "commands", name: "/model", label: "/model", description: "모델과 추론 강도를 선택합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/model", template: "/model" },
   { id: "claude:command:mcp", provider: "claude", kind: "commands", name: "/mcp", label: "/mcp", description: "Claude Code MCP 서버 상태와 인증을 확인합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/mcp", template: "/mcp" },
-  { id: "claude:command:agents", provider: "claude", kind: "commands", name: "/agents", label: "/agents", description: "Claude Code 서브에이전트 목록과 설정을 엽니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/agents", template: "/agents" },
   { id: "claude:command:compact", provider: "claude", kind: "commands", name: "/compact", label: "/compact", description: "현재 대화를 압축해 컨텍스트를 정리합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/compact", template: "/compact" },
   { id: "claude:command:rename", provider: "claude", kind: "commands", name: "/rename", label: "/rename", description: "세션 표시 이름을 변경합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/rename", template: "/rename " },
   { id: "claude:command:exit", provider: "claude", kind: "commands", name: "/exit", label: "/exit", description: "Claude Code 세션을 종료합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/exit", template: "/exit" },
@@ -132,7 +133,6 @@ const BUILTIN_COMMANDS: ToolItem[] = [
   { id: "claude:command:terminal-setup", provider: "claude", kind: "commands", name: "/terminal-setup", label: "/terminal-setup", description: "Shift+Enter 등 터미널 키 바인딩을 구성합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/terminal-setup", template: "/terminal-setup" },
   { id: "claude:command:theme", provider: "claude", kind: "commands", name: "/theme", label: "/theme", description: "Claude Code 색상 테마를 바꿉니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/theme", template: "/theme " },
   { id: "claude:command:tui", provider: "claude", kind: "commands", name: "/tui", label: "/tui", description: "terminal UI renderer를 변경하고 재실행합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/tui", template: "/tui " },
-  { id: "claude:command:ultraplan", provider: "claude", kind: "commands", name: "/ultraplan", label: "/ultraplan", description: "브라우저에서 검토 가능한 큰 계획을 작성합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/ultraplan", template: "/ultraplan " },
   { id: "claude:command:ultrareview", provider: "claude", kind: "commands", name: "/ultrareview", label: "/ultrareview", description: "Cloud sandbox에서 deep multi-agent review를 실행합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/ultrareview", template: "/ultrareview " },
   { id: "claude:command:upgrade", provider: "claude", kind: "commands", name: "/upgrade", label: "/upgrade", description: "상위 plan upgrade 페이지를 엽니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/upgrade", template: "/upgrade" },
   { id: "claude:command:usage", provider: "claude", kind: "commands", name: "/usage", label: "/usage", description: "세션 비용, plan usage, activity stats를 표시합니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/usage", template: "/usage" },
@@ -142,7 +142,6 @@ const BUILTIN_COMMANDS: ToolItem[] = [
   { id: "claude:command:workflows", provider: "claude", kind: "commands", name: "/workflows", label: "/workflows", description: "실행 중이거나 완료된 workflow 진행 상황을 봅니다.", status: "active", scope: "builtin", source: "Claude Code", command: "/workflows", template: "/workflows" },
   { id: "grok:command:model", provider: "grok", kind: "commands", name: "/model", label: "/model", description: "모델과 추론 강도를 바꿉니다. Alias: /m", status: "active", scope: "builtin", source: "Grok CLI", command: "/model", template: "/model " },
   { id: "grok:command:new", provider: "grok", kind: "commands", name: "/new", label: "/new", description: "새 세션을 시작합니다(문맥 초기화).", status: "active", scope: "builtin", source: "Grok CLI", command: "/new", template: "/new" },
-  { id: "grok:command:load", provider: "grok", kind: "commands", name: "/load", label: "/load", description: "이전 세션을 불러옵니다. Alias: /resume", status: "active", scope: "builtin", source: "Grok CLI", command: "/load", template: "/load " },
   { id: "grok:command:rewind", provider: "grok", kind: "commands", name: "/rewind", label: "/rewind", description: "이전 프롬프트 시점으로 되돌리고 파일도 복원합니다.", status: "active", scope: "builtin", source: "Grok CLI", command: "/rewind", template: "/rewind " },
   { id: "grok:command:compact", provider: "grok", kind: "commands", name: "/compact", label: "/compact", description: "대화 기록을 압축합니다.", status: "active", scope: "builtin", source: "Grok CLI", command: "/compact", template: "/compact " },
   { id: "grok:command:always-approve", provider: "grok", kind: "commands", name: "/always-approve", label: "/always-approve", description: "모든 도구 실행을 자동 승인하는 모드를 전환합니다. Alias: /yolo", status: "active", scope: "builtin", source: "Grok CLI", command: "/always-approve", template: "/always-approve " },
@@ -168,8 +167,6 @@ const BUILTIN_COMMANDS: ToolItem[] = [
   { id: "codex:command:keymap", provider: "codex", kind: "commands", name: "/keymap", label: "/keymap", description: "TUI 키보드 단축키를 확인하고 config.toml에 저장합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/keymap", template: "/keymap" },
   { id: "codex:command:vim", provider: "codex", kind: "commands", name: "/vim", label: "/vim", description: "Composer의 Vim mode를 켜거나 끕니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/vim", template: "/vim" },
   { id: "codex:command:setup-default-sandbox", provider: "codex", kind: "commands", name: "/setup-default-sandbox", label: "/setup-default-sandbox", description: "Windows elevated agent sandbox를 설정합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/setup-default-sandbox", template: "/setup-default-sandbox" },
-  { id: "codex:command:sandbox-add-read-dir", provider: "codex", kind: "commands", name: "/sandbox-add-read-dir", label: "/sandbox-add-read-dir", description: "Windows sandbox에 추가 read directory 접근을 허용합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/sandbox-add-read-dir", template: "/sandbox-add-read-dir " },
-  { id: "codex:command:agent", provider: "codex", kind: "commands", name: "/agent", label: "/agent", description: "활성 subagent thread를 전환합니다. Alias: /subagents", status: "active", scope: "builtin", source: "Codex CLI", command: "/agent", template: "/agent" },
   { id: "codex:command:subagents", provider: "codex", kind: "commands", name: "/subagents", label: "/subagents", description: "활성 subagent thread를 전환합니다. Alias: /agent", status: "active", scope: "builtin", source: "Codex CLI", command: "/subagents", template: "/subagents" },
   { id: "codex:command:apps", provider: "codex", kind: "commands", name: "/apps", label: "/apps", description: "Apps/connectors를 탐색하고 composer에 app mention을 삽입합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/apps", template: "/apps" },
   { id: "codex:command:hooks", provider: "codex", kind: "commands", name: "/hooks", label: "/hooks", description: "Lifecycle hooks를 확인하고 trust/disable 상태를 관리합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/hooks", template: "/hooks" },
@@ -190,7 +187,6 @@ const BUILTIN_COMMANDS: ToolItem[] = [
   { id: "codex:command:logout", provider: "codex", kind: "commands", name: "/logout", label: "/logout", description: "현재 사용자 session의 로컬 credentials를 지웁니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/logout", template: "/logout" },
   { id: "codex:command:mention", provider: "codex", kind: "commands", name: "/mention", label: "/mention", description: "파일이나 폴더를 대화에 첨부합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/mention", template: "/mention " },
   { id: "codex:command:fast", provider: "codex", kind: "commands", name: "/fast", label: "/fast", description: "모델 catalog가 제공하는 Fast tier를 켜거나 끕니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/fast", template: "/fast" },
-  { id: "codex:command:personality", provider: "codex", kind: "commands", name: "/personality", label: "/personality", description: "friendly/pragmatic/none 등 응답 스타일을 선택합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/personality", template: "/personality " },
   { id: "codex:command:ps", provider: "codex", kind: "commands", name: "/ps", label: "/ps", description: "Background terminals와 최근 출력을 확인합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/ps", template: "/ps" },
   { id: "codex:command:stop", provider: "codex", kind: "commands", name: "/stop", label: "/stop", description: "현재 session에서 시작한 background terminal 작업을 멈춥니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/stop", template: "/stop" },
   { id: "codex:command:fork", provider: "codex", kind: "commands", name: "/fork", label: "/fork", description: "현재 task를 새 task로 fork합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/fork", template: "/fork" },
@@ -207,7 +203,6 @@ const BUILTIN_COMMANDS: ToolItem[] = [
   { id: "codex:command:title", provider: "codex", kind: "commands", name: "/title", label: "/title", description: "Terminal window/tab title 항목을 구성합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/title", template: "/title" },
   { id: "codex:command:theme", provider: "codex", kind: "commands", name: "/theme", label: "/theme", description: "Terminal syntax highlighting theme를 선택합니다.", status: "active", scope: "builtin", source: "Codex CLI", command: "/theme", template: "/theme" },
   { id: "codex:command:pets", provider: "codex", kind: "commands", name: "/pets", label: "/pets", description: "TUI pet을 선택하거나 숨깁니다. Alias: /pet", status: "active", scope: "builtin", source: "Codex CLI", command: "/pets", template: "/pets" },
-  { id: "codex:command:pet", provider: "codex", kind: "commands", name: "/pet", label: "/pet", description: "TUI pet을 선택하거나 숨깁니다. Alias: /pets", status: "active", scope: "builtin", source: "Codex CLI", command: "/pet", template: "/pet" },
 ];
 
 const BUNDLED_CLAUDE_SKILLS: ToolItem[] = [
@@ -263,40 +258,81 @@ function listMarkdownCommands(provider: Provider, root: string, scope: ToolScope
   });
 }
 
-function listClaudeSkills(projectRoot: string): ToolItem[] {
+// 공급자가 스킬을 읽는 폴더(프로젝트, 사용자)와 채팅에서 부르는 앞 글자(#229).
+const SKILL_SOURCES: Record<Provider, { project: string[]; user: () => string[]; prefix: "/" | "$" }> = {
+  claude: { project: [".claude"], user: () => [path.join(os.homedir(), ".claude")], prefix: "/" },
+  codex: { project: [".agents", ".codex"], user: () => [path.join(os.homedir(), ".agents"), codexHomeDir], prefix: "$" },
+  grok: { project: [".grok", ".agents"], user: () => [path.join(os.homedir(), ".grok"), path.join(os.homedir(), ".agents")], prefix: "/" },
+  antigravity: { project: [".agents"], user: () => [path.join(os.homedir(), ".gemini", "config"), path.join(os.homedir(), ".agents")], prefix: "/" },
+};
+
+// 한 공급자가 읽는 프로젝트·사용자 스킬 목록. 같은 이름은 먼저 찾은 것만 보여준다.
+export function listSkills(provider: Provider, projectRoot: string): ToolItem[] {
+  const { project, user, prefix } = SKILL_SOURCES[provider];
   const dirs = [
-    { root: path.join(projectRoot, ".claude", "skills"), scope: "project" as ToolScope, base: projectRoot },
-    { root: path.join(os.homedir(), ".claude", "skills"), scope: "user" as ToolScope, base: os.homedir() },
+    ...project.map((dir) => ({ root: path.join(projectRoot, dir, "skills"), scope: "project" as ToolScope, base: projectRoot })),
+    ...user().map((dir) => ({ root: path.join(dir, "skills"), scope: "user" as ToolScope, base: os.homedir() })),
   ];
-  const items: ToolItem[] = [];
+  const items = new Map<string, ToolItem>();
   for (const dir of dirs) {
-    let entries: fs.Dirent[];
+    let names: string[];
     try {
-      entries = fs.readdirSync(dir.root, { withFileTypes: true }).filter((entry) => entry.isDirectory());
+      // WAM 스킬처럼 링크로 넣은 폴더도 CLI가 읽으므로 함께 보여준다.
+      names = fs.readdirSync(dir.root).filter((name) => !name.startsWith(".") && fs.statSync(path.join(dir.root, name), { throwIfNoEntry: false })?.isDirectory());
     } catch {
       continue;
     }
-    for (const entry of entries) {
-      const skillFile = path.join(dir.root, entry.name, "SKILL.md");
+    for (const name of names) {
+      const skillFile = path.join(dir.root, name, "SKILL.md");
       const exists = fs.existsSync(skillFile);
-      const command = `/${entry.name}`;
-      items.push({
-        id: `claude:skill:${dir.scope}:${path.join(dir.root, entry.name)}`,
-        provider: "claude",
+      const command = `${prefix}${name}`;
+      const key = `${dir.scope}:${name}`;
+      if (items.has(key)) continue;
+      items.set(key, {
+        id: `${provider}:skill:${dir.scope}:${path.join(dir.root, name)}`,
+        provider,
         kind: "skills",
-        name: entry.name,
-        label: entry.name,
-        description: exists ? readFirstHeading(skillFile) ?? "Claude skill" : "SKILL.md 파일을 찾을 수 없습니다.",
+        name,
+        label: name,
+        description: exists ? readFirstHeading(skillFile) ?? `${PROVIDER_INFO[provider].label} skill` : "SKILL.md 파일을 찾을 수 없습니다.",
         status: exists ? "active" : "error",
         scope: dir.scope,
-        source: path.relative(dir.base, path.join(dir.root, entry.name)),
+        source: path.relative(dir.base, path.join(dir.root, name)),
         command,
         template: `${command} `,
         details: { skillFile: path.relative(dir.base, skillFile) },
       });
     }
   }
-  return items;
+  return [...items.values()];
+}
+
+// agy 사용자 MCP 설정을 카탈로그 항목으로 바꾼다. env·header 값은 이름만 내보낸다.
+function listAntigravityMcp(): ToolItem[] {
+  const source = "~/.gemini/config/mcp_config.json";
+  const base = { provider: "antigravity" as Provider, kind: "mcp" as ToolKind, scope: "user" as ToolScope, source };
+  try {
+    return Object.entries(readAntigravityMcp().mcpServers).map(([name, config]) => {
+      const sanitized: Record<string, unknown> = { ...sanitizeMcpConfig(config), enabled: config.disabled !== true };
+      return {
+        ...base, id: `antigravity:mcp:user:${name}`, name, label: name,
+        description: config.command || config.url || "Antigravity MCP server",
+        status: (config.disabled === true ? "disabled" : "active") as ToolStatus,
+        details: { transport: config.url ? "http" : "stdio", envKeys: sanitized.envKeys, headerKeys: sanitized.headerKeys, config: sanitized },
+      };
+    });
+  } catch (error: any) {
+    return [{ ...base, id: "antigravity:mcp:user:parse-error", name: "mcp_config.json", label: "mcp_config.json", description: error?.message || "MCP 설정을 읽을 수 없습니다.", status: "error" }];
+  }
+}
+
+// agy에 MCP 서버를 추가하거나 고친다. agy는 `${변수}`를 풀어 주지 않아 비밀값을 WAM 보관함 참조로 바꾸지 못한다.
+function writeAntigravityMcp(input: McpInput, name = input.name): void {
+  if (input.transport === "sse" || input.transport === "ws") throw new Error("agy는 stdio와 http(Streamable HTTP) MCP만 지원합니다.");
+  updateAntigravityMcp(name, (existing) => {
+    const { type: _type, ...config } = mcpConfigFromInput(input, existing);
+    return { ...config, ...(input.enabled === false ? { disabled: true } : {}) };
+  });
 }
 
 // 프로젝트 `.mcp.json`을 읽어 Claude MCP 목록을 도구 카탈로그 항목으로 변환한다.
@@ -362,7 +398,7 @@ async function listCliMcp(provider: Provider, cwd: string): Promise<ToolItem[]> 
     if (cached.items) return cached.items;
     if (cached.promise) return cached.promise;
   }
-  const command = provider === "antigravity" ? "agy" : provider;
+  const command = PROVIDER_INFO[provider].command;
   const env = provider === "codex" ? { ...process.env, CODEX_HOME: codexHomeDir } : process.env;
   const resolved = resolveExecutableCommand(command, ["mcp", "list"], findExecutable);
   const promise = execFileAsync(resolved.command, resolved.args, { cwd, env, encoding: "utf8", timeout: 7000, windowsVerbatimArguments: resolved.verbatim, windowsHide: true })
@@ -485,7 +521,7 @@ function parseStringList(value: unknown): string[] {
 // MCP 생성/수정 요청 본문과 라우트 파라미터를 내부 입력 구조로 검증한다.
 function parseMcpInput(body: Record<string, unknown>, providerParam?: string, projectIdParam?: number, nameParam?: string): McpInput {
   const provider = (providerParam ?? body.provider) as Provider;
-  if (!["claude", "codex", "grok"].includes(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
+  if (!isProvider(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
   const name = String(nameParam ?? body.name ?? "").trim();
   if (!MCP_NAME_PATTERN.test(name)) throw new Error("MCP 이름은 영문, 숫자, 하이픈, 밑줄만 사용할 수 있습니다.");
   const transport = String(body.transport ?? body.type ?? (body.url ? "http" : "stdio")) as McpInput["transport"];
@@ -765,6 +801,12 @@ function toggleTomlMcp(provider: TomlMcpProvider, name: string, enabled: boolean
   fs.writeFileSync(file, `${without ? `${without}\n\n` : ""}${tomlServerBlock(server, provider)}\n`, { mode: 0o600 });
 }
 
+// 짧은 표로 관리하는 내장 명령을 도구 목록 형식으로 바꾼다.
+const EXTRA_COMMAND_ITEMS: ToolItem[] = EXTRA_BUILTIN_COMMANDS.map(({ provider, source, name, description, args }) => ({
+  id: `${provider}:command:${name}`, provider, kind: "commands", name: `/${name}`, label: `/${name}`, description,
+  status: "active", scope: "builtin", source, command: `/${name}`, template: args ? `/${name} ` : `/${name}`,
+}));
+
 const TOOL_KINDS: ToolKind[] = ["commands", "skills", "marketplace", "mcp"];
 
 // ?kinds=commands,skills 같은 요청 종류를 해석한다. 값이 없거나 알 수 없는 값뿐이면 전체(null)다.
@@ -784,6 +826,7 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
       ...listClaudeMcp(projectRoot),
       ...listTomlMcp("codex", projectRoot),
       ...listTomlMcp("grok", projectRoot),
+      ...listAntigravityMcp(),
     ];
     // 일부 CLI(Grok의 JSON 목록)는 확장된 env 원문을 출력하므로 카탈로그 조회에는 vault를
     // 절대 주입하지 않는다. 실제 자격증명은 채팅 CLI 시작 경로에만 전달한다.
@@ -796,14 +839,14 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
   }
   // 기존 전체 목록과 같은 순서를 유지하고, 요청하지 않은 종류의 목록은 읽지 않는다.
   const items = [
-    ...(wants("commands") ? BUILTIN_COMMANDS : []),
+    ...(wants("commands") ? [...BUILTIN_COMMANDS, ...EXTRA_COMMAND_ITEMS] : []),
     ...(wants("skills") ? BUNDLED_CLAUDE_SKILLS : []),
     ...(wants("commands") ? [
       ...listMarkdownCommands("claude", path.join(projectRoot, ".claude", "commands"), "project", "Claude", projectRoot),
       ...listMarkdownCommands("claude", path.join(os.homedir(), ".claude", "commands"), "user", "Claude", os.homedir()),
       ...listMarkdownCommands("codex", path.join(os.homedir(), ".codex", "prompts"), "user", "Codex", os.homedir()),
     ] : []),
-    ...(wants("skills") ? listClaudeSkills(projectRoot) : []),
+    ...(wants("skills") ? PROVIDER_IDS.flatMap((provider) => listSkills(provider, projectRoot)) : []),
     ...mcpItems,
     ...(wants("marketplace") ? marketplaceItems() : []),
   ];
@@ -832,14 +875,15 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       const input = parseMcpInput(request.body ?? {});
       const save = () => {
         let references: McpSecretReferences | undefined;
-        if (credentialVault && input.projectId) {
+        if (credentialVault && input.provider !== "antigravity" && input.projectId) {
           projectRootFor(database, input.projectId);
           references = credentialVault.replaceMcpSecrets(input.provider, input.projectId, input.name,
             input.transport === "stdio" ? input.env : {}, input.transport === "stdio" ? {} : input.headers);
-        } else if (credentialVault && (input.env !== undefined || input.headers !== undefined)) {
+        } else if (credentialVault && input.provider !== "antigravity" && (input.env !== undefined || input.headers !== undefined)) {
           throw new Error("MCP 자격증명은 프로젝트 범위가 필요합니다.");
         }
         if (input.provider === "claude") writeClaudeMcp(database, references ? { ...input, env: references.env, headers: references.headers } : input);
+        else if (input.provider === "antigravity") writeAntigravityMcp(input);
         else writeTomlMcp(input.provider as TomlMcpProvider, input, undefined, references);
       };
       database.transaction(save)();
@@ -856,14 +900,15 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       const input = parseMcpInput(request.body ?? {}, providerParam, Number(request.body?.projectId), name);
       const save = () => {
         let references: McpSecretReferences | undefined;
-        if (credentialVault && input.projectId) {
+        if (credentialVault && input.provider !== "antigravity" && input.projectId) {
           projectRootFor(database, input.projectId);
           references = credentialVault.replaceMcpSecrets(input.provider, input.projectId, name,
             input.transport === "stdio" ? input.env : {}, input.transport === "stdio" ? {} : input.headers);
-        } else if (credentialVault && (input.env !== undefined || input.headers !== undefined)) {
+        } else if (credentialVault && input.provider !== "antigravity" && (input.env !== undefined || input.headers !== undefined)) {
           throw new Error("MCP 자격증명은 프로젝트 범위가 필요합니다.");
         }
         if (input.provider === "claude") writeClaudeMcp(database, references ? { ...input, env: references.env, headers: references.headers } : input, name);
+        else if (input.provider === "antigravity") writeAntigravityMcp(input, name);
         else writeTomlMcp(input.provider as TomlMcpProvider, input, name, references);
       };
       database.transaction(save)();
@@ -876,12 +921,17 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
   router.post("/tools/mcp/:provider/:scope/:name/toggle", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.params.provider) as Provider;
-      if (!["claude", "codex", "grok"].includes(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
+      if (!isProvider(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
       const enabled = request.body?.enabled !== false;
       const name = String(request.params.name);
       if (!MCP_NAME_PATTERN.test(name)) throw new Error("유효하지 않은 MCP 이름입니다.");
       const projectId = Number(request.body?.projectId);
       if (provider === "claude") toggleClaudeMcp(database, Number.isInteger(projectId) ? projectId : undefined, name, enabled);
+      else if (provider === "antigravity") updateAntigravityMcp(name, (server) => {
+        if (!server) throw new Error("MCP 서버를 찾을 수 없습니다.");
+        const { disabled: _disabled, ...rest } = server;
+        return enabled ? rest : { ...rest, disabled: true };
+      });
       else toggleTomlMcp(provider as TomlMcpProvider, name, enabled);
       writeAudit(database, request.authUser!.id, "mcp.toggle", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null, enabled });
       response.json({ saved: true });
@@ -889,18 +939,19 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
       next(error);
     }
   });
-  router.delete("/tools/mcp/:provider/:scope/:name", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/tools/mcp/:provider/:scope/:name", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const provider = String(request.params.provider) as Provider;
-      if (!["claude", "codex", "grok"].includes(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
+      if (!isProvider(provider)) throw new Error("지원하지 않는 MCP 공급자입니다.");
       const name = String(request.params.name);
       if (!MCP_NAME_PATTERN.test(name)) throw new Error("유효하지 않은 MCP 이름입니다.");
       const projectId = Number(request.query.projectId);
       const validProjectId = Number.isInteger(projectId) && projectId > 0 ? projectId : undefined;
       database.transaction(() => {
         if (provider === "claude") deleteClaudeMcp(database, validProjectId, name);
+        else if (provider === "antigravity") updateAntigravityMcp(name, () => null);
         else deleteTomlMcp(provider as TomlMcpProvider, name);
-        if (credentialVault && validProjectId) credentialVault.removeMcpServer(provider, validProjectId, name);
+        if (credentialVault && provider !== "antigravity" && (validProjectId || provider !== "claude")) credentialVault.removeMcpServer(provider, validProjectId ?? null, name);
       })();
       writeAudit(database, request.authUser!.id, "mcp.delete", "mcp", `${provider}:${name}`, { provider, projectId: Number.isInteger(projectId) ? projectId : null });
       response.status(204).end();

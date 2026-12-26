@@ -16,17 +16,17 @@
     "url": "https://github.com/ljy1348/web-agent-manager/issues"
   },
   "homepage": "https://github.com/ljy1348/web-agent-manager#readme",
-  "version": "0.8.2",
+  "version": "0.9.0",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
   "scripts": {
     "dev": "CHOKIDAR_USEPOLLING=true CHOKIDAR_INTERVAL=300 tsx watch src/server/index.ts",
-    "build": "cross-env NODE_ENV=production vite build && cross-env NODE_ENV=production tsup src/server/index.ts scripts/create-admin.ts scripts/create-test-user.ts scripts/create-full-backup.ts scripts/check-deployment-readiness.ts scripts/drill-deployment.ts scripts/run-approved-deployment.ts scripts/restore-full-backup.ts scripts/drill-full-backup.ts scripts/claude-permission-bridge.ts scripts/hook-event-bridge.ts scripts/install-agent-integrations.ts scripts/web-agent-manager-agent.ts scripts/myagent-agent.ts --format esm --external vite --out-dir dist/server --sourcemap --clean && node scripts/check-public-build.mjs",
+    "build": "cross-env NODE_ENV=production vite build && cross-env NODE_ENV=production tsup src/server/index.ts src/server/services/direct-worker.ts src/server/services/chat-search-worker.ts scripts/create-admin.ts scripts/create-test-user.ts scripts/create-full-backup.ts scripts/check-deployment-readiness.ts scripts/drill-deployment.ts scripts/run-approved-deployment.ts scripts/restore-full-backup.ts scripts/drill-full-backup.ts scripts/claude-permission-bridge.ts scripts/hook-event-bridge.ts scripts/install-agent-integrations.ts scripts/web-agent-manager-agent.ts scripts/myagent-agent.ts scripts/start-server.ts --format esm --external vite --out-dir dist/server --sourcemap --clean && tsx scripts/write-history-reader.ts && node scripts/check-public-build.mjs",
     "release:package": "npm run build && tsx scripts/package-release.ts",
     "desktop": "electron .",
     "desktop:package": "npm run build && electron-builder --publish never",
-    "start": "NODE_ENV=production node dist/server/src/server/index.js",
+    "start": "NODE_ENV=production node start-server.mjs",
     "admin:create": "node dist/server/scripts/create-admin.js",
     "admin:create:dev": "tsx scripts/create-admin.ts",
     "tester:create": "node dist/server/scripts/create-test-user.js",
@@ -47,7 +47,8 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
-    "verify": "npm run typecheck && npm run test && npm run build",
+    "verify": "npm run typecheck && npm run test && npm run build && npm run test:built",
+    "test:built": "node scripts/check-built-server.mjs",
     "test:tui": "tsx scripts/check-usage-tui.ts",
     "test:desktop": "tsx scripts/check-desktop-relay.ts",
     "test:desktop-local": "tsx scripts/check-desktop-local.ts",
@@ -71,6 +72,7 @@
     "express": "^5.2.1",
     "google-auth-library": "^11.0.0",
     "lucide-react": "^1.28.0",
+    "node-datachannel": "^0.33.7",
     "node-pty": "^1.1.0",
     "pixelmatch": "^7.2.0",
     "playwright-core": "^1.62.1",
@@ -81,6 +83,7 @@
     "remark-gfm": "^4.0.1",
     "shiki": "^4.4.2",
     "systeminformation": "^5.33.1",
+    "tar-stream": "3.2.0",
     "undici": "^7.29.0",
     "ws": "^8.21.2"
   },
@@ -142,11 +145,24 @@
       "category": "Development"
     },
     "mac": {
+      "asar": false,
       "target": [
         "dmg",
         "zip"
       ],
-      "category": "public.app-category.developer-tools"
+      "category": "public.app-category.developer-tools",
+      "extendInfo": {
+        "NSLocalNetworkUsageDescription": "연결된 다른 컴퓨터와 같은 네트워크의 기기에 접속할 때 사용합니다."
+      },
+      "extraResources": [
+        {
+          "from": "build-resources/mac-node",
+          "to": "node",
+          "filter": [
+            "node"
+          ]
+        }
+      ]
     },
     "win": {
       "target": [

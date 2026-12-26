@@ -1,24 +1,51 @@
 import fs from "node:fs";
 import { expect, test } from "@playwright/test";
 
-test("로그인 후 대시보드와 채팅 화면을 렌더링한다", async ({ page }) => {
-  const username = process.env.WEB_AGENT_MANAGER_TEST_USERNAME ?? process.env.MYAGENT_TEST_USERNAME;
-  const password = process.env.WEB_AGENT_MANAGER_TEST_PASSWORD ?? process.env.MYAGENT_TEST_PASSWORD;
-  if (!username || !password) { test.skip(true, "테스트 계정 환경변수가 없습니다."); return; }
+test("비밀번호로 로그인하면 대시보드와 프로젝트를 바로 보여주고, 틀리면 이유를 알린다", async ({ page }) => {
+  const logins: Array<Record<string, unknown>> = [];
+  const session = { user: { id: 1, username: "ui-test", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false };
+  let loggedIn = false;
+  await page.routeWebSocket("**/ws", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth/me" && loggedIn) { await route.fulfill({ json: session }); return; }
+    if (pathname === "/api/auth/me") { await route.fulfill({ status: 401, json: { error: "로그인이 필요합니다." } }); return; }
+    if (pathname === "/api/auth/setup-status") { await route.fulfill({ json: { setupRequired: false } }); return; }
+    if (pathname === "/api/auth/login" && route.request().method() === "POST") {
+      const body = JSON.parse(route.request().postData() || "{}") as Record<string, unknown>;
+      logins.push(body);
+      if (body.password !== "correct-password") { await route.fulfill({ status: 401, json: { error: "아이디 또는 비밀번호가 올바르지 않습니다." } }); return; }
+      loggedIn = true;
+      await route.fulfill({ json: session }); return;
+    }
+    const responses: Record<string, unknown> = {
+      "/api/providers": { providers: [] }, "/api/projects": { projects: [{ id: 1, name: "샘플 프로젝트", path: "/workspace/sample" }] }, "/api/chats": { chats: [] }, "/api/usage": { usage: [] },
+      "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
+    };
+    await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
+  });
   await page.goto("/");
-  await page.getByLabel("아이디").fill(username);
-  await page.getByLabel("비밀번호").fill(password);
-  await page.getByRole("button", { name: "로그인" }).click();
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
-  await expect(page.locator(".project-bar select")).not.toHaveValue("");
-  fs.mkdirSync("artifacts", { recursive: true });
-  await page.screenshot({ path: "artifacts/ui-dashboard.png", fullPage: true });
+  await page.getByLabel("아이디", { exact: true }).fill("ui-test");
+  await page.getByLabel("비밀번호", { exact: true }).fill("wrong-password");
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  await expect(page.getByText("아이디 또는 비밀번호가 올바르지 않습니다.")).toBeVisible();
+  await expect(page.locator(".app-shell")).toHaveCount(0);
+  await page.getByLabel("비밀번호", { exact: true }).fill("correct-password");
+  await page.getByRole("button", { name: "로그인", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
+  await expect(page.locator(".project-bar select")).toHaveValue("1");
+  expect(logins.map((body) => body.username)).toEqual(["ui-test", "ui-test"]);
 });
 
 test("MFA 계정은 비밀번호만으로 앱에 들어가지 못하고 두 번째 단계 진행을 즉시 표시한다", async ({ page }) => {
   const mfaRequests: Array<Record<string, unknown>> = [];
+  const session = { user: { id: 1, username: "mfa-user", role: "admin", access_scope: "standard" }, csrfToken: "mfa-csrf", temporary: false };
+  // 로그인한 뒤에는 실제 서버처럼 세션을 인정해야 한다. 계속 401이면 실시간 연결을 확인하다 로그인 화면으로 돌아간다.
+  let loggedIn = false;
+  await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/auth/me" && loggedIn) { await route.fulfill({ json: session }); return; }
     if (pathname === "/api/auth/me") { await route.fulfill({ status: 401, json: { error: "로그인이 필요합니다." } }); return; }
     if (pathname === "/api/auth/setup-status") { await route.fulfill({ json: { setupRequired: false } }); return; }
     if (pathname === "/api/auth/login" && route.request().method() === "POST") {
@@ -27,7 +54,8 @@ test("MFA 계정은 비밀번호만으로 앱에 들어가지 못하고 두 번�
     if (pathname === "/api/auth/login/mfa" && route.request().method() === "POST") {
       mfaRequests.push(JSON.parse(route.request().postData() || "{}"));
       await new Promise((resolve) => setTimeout(resolve, 350));
-      await route.fulfill({ json: { user: { id: 1, username: "mfa-user", role: "admin", access_scope: "standard" }, csrfToken: "mfa-csrf", temporary: false } }); return;
+      loggedIn = true;
+      await route.fulfill({ json: session }); return;
     }
     const responses: Record<string, unknown> = {
       "/api/providers": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" }, "/api/usage": { usage: [] },
@@ -58,13 +86,15 @@ test("MFA 계정은 비밀번호만으로 앱에 들어가지 못하고 두 번�
 });
 
 test("외부 접속 보안 진단 경고를 관리자 대시보드와 모바일 폭에 표시한다", async ({ page }) => {
+  let dismissed: string[] = [];
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
+    if (pathname === "/api/security/deployment/dismiss") { dismissed = route.request().postDataJSON().codes; await route.fulfill({ status: 204 }); return; }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf" },
       "/api/providers": { providers: [] }, "/api/providers/capabilities": { providers: [] }, "/api/projects": { projects: [], defaultPath: "/workspace" },
       "/api/usage": { usage: [] }, "/api/system": { latest: null }, "/api/runtime": {}, "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/approvals": { approvals: [] },
-      "/api/security/deployment": { status: "warning", issues: [{ code: "https_proxy_untrusted", severity: "warning", message: "HTTPS PUBLIC_URL이지만 trusted proxy가 설정되지 않았습니다.", remediation: "TLS proxy의 정확한 주소만 등록하세요." }] },
+      "/api/security/deployment": { status: "warning", issues: dismissed.length ? [] : [{ code: "https_proxy_untrusted", severity: "warning", message: "HTTPS PUBLIC_URL이지만 trusted proxy가 설정되지 않았습니다.", remediation: "TLS proxy의 정확한 주소만 등록하세요." }] },
     };
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
@@ -74,6 +104,9 @@ test("외부 접속 보안 진단 경고를 관리자 대시보드와 모바일 
   await expect(warning).toContainText("외부 접속 보안 설정을 확인하세요");
   await expect(warning).toContainText("trusted proxy가 설정되지 않았습니다");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+  await page.getByRole("button", { name: "다시 보지 않기" }).click();
+  await expect(warning).toHaveCount(0);
+  expect(dismissed).toEqual(["https_proxy_untrusted"]);
 });
 
 test("설정에서 세션 폐기와 비밀번호 변경을 즉시 피드백과 함께 처리한다", async ({ page }) => {
@@ -281,7 +314,7 @@ for (const viewport of [{ width: 1440, height: 1000 }, { width: 390, height: 844
     await expect(page.locator(".app-shell")).toHaveClass(new RegExp(`tab-${viewport.width > 700 ? "overview" : "chat"}`));
     await expect(page.locator(".app-shell > header nav").getByRole("button", { name: "작업", exact: true })).toHaveCount(0);
     if (viewport.width > 700) {
-      await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
     } else {
       await expect(page.locator(".workspace")).toBeVisible();
       await page.getByRole("button", { name: "더보기", exact: true }).click();
@@ -410,7 +443,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
       await route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64") });
       return;
     }
-    if (pathname === "/api/projects/1/files/download") {
+    if (pathname.startsWith("/api/projects/1/files/download/")) {
       await route.fulfill({ status: 404, json: { error: "ENOENT: no such file or directory" } });
       return;
     }
@@ -425,10 +458,9 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.goto("/");
   await expect(page.locator(".brand b")).toHaveText("web-agent-manager");
   expect(await page.locator("header").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "운영 요약" })).toHaveCount(0);
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "채팅", exact: true })).toBeVisible();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.getByRole("button", { name: "채팅 모드" })).toHaveAttribute("aria-pressed", "true");
   await expect(page.locator(".terminal-panel-full")).toHaveCount(0);
   await expect(page.getByText("프로젝트와 새 채팅은 햄버거 메뉴에서 관리할 수 있습니다.", { exact: false })).toBeVisible();
@@ -459,10 +491,12 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect(titleInput).toHaveCount(0);
   expect(renameRequests).toEqual([{ name: "리네임 테스트" }]);
   // 도구·diff 상세는 기본적으로 꺼져 있어 채팅창에 아예 나타나지 않는다.
-  await expect(page.getByText("변경사항 보기", { exact: true })).toHaveCount(0);
-  await expect(page.getByText("도구 실행 내용 보기", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".tool-steps")).toHaveCount(0);
   expect(await page.locator(".messages").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   // 백업 목록에서 삭제 버튼으로 백업 사본만 지울 수 있어야 한다(원본 채팅과는 별개 — 확인 대화상자를 거침).
+  // 화면이 갱신돼도 답변 속 그림을 새로 만들거나 다시 요청하지 않아야 한다(#244).
+  const keptThumb = await page.locator(".attachment-thumb-broken").elementHandle();
+  const imageRequestsBefore = projectImageRequests.length;
   await page.getByRole("button", { name: "백업 목록 보기 (1)" }).click();
   await expect(page.getByText("백업된 세션")).toBeVisible();
   fs.mkdirSync("artifacts", { recursive: true });
@@ -471,6 +505,8 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.locator(".backup-item").getByRole("button", { name: "삭제", exact: true }).click();
   await expect(page.getByText("백업된 세션")).toHaveCount(0);
   expect(deleteBackupRequests).toEqual(["/api/session-backups/codex-backup-1"]);
+  expect(await keptThumb!.evaluate((element) => element.isConnected)).toBe(true);
+  expect(projectImageRequests.length).toBe(imageRequestsBefore);
   // 원본 파일이 삭제되는 등으로 첨부 이미지 로딩이 실패해도(404) 깨진 이미지 대신 고정 크기 안내
   // 박스로 바뀌어야 한다 — 크기 없는 img가 로딩 실패 순간 크기 변하며 채팅창이 들썩이던 문제 재현·검증.
   const brokenThumb = page.locator(".attachment-thumb-broken");
@@ -488,7 +524,11 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.getByLabel("도구·diff 상세 보기").check();
   const changeContent = page.locator(".message-details pre").filter({ hasText: "+new line" });
   await expect(changeContent).toBeHidden();
-  const changeDetails = page.getByText("변경사항 보기", { exact: true });
+  // 켜면 "명령 1개 실행" 같은 한 줄이 나오고, 누르면 그 안의 내용이 나온다.
+  const steps = page.locator(".tool-steps > button").first();
+  await expect(steps).toHaveAttribute("aria-expanded", "false");
+  await steps.click();
+  const changeDetails = page.locator(".tool-steps-list summary").filter({ hasText: "변경 내용" }).first();
   await expect(changeDetails).toBeVisible();
   await changeDetails.click();
   await expect(changeContent).toBeVisible();
@@ -503,7 +543,8 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect.poll(() => pastedTextUploadBodies.length).toBe(1);
   expect(pastedTextUploadBodies[0]).toContain(longPaste.slice(0, 30));
   expect(pastedTextUploadBodies[0]).toContain("pasted-text-");
-  await expect(page.getByPlaceholder("질문을 입력하세요")).toHaveValue("[첨부: .web-agent-manager-uploads/1/pasted-text.txt]");
+  await expect(page.locator(".attachment-card")).toContainText("pasted-text.txt");
+  await expect(page.getByPlaceholder("질문을 입력하세요")).toHaveValue("");
   await page.getByRole("button", { name: "터미널 모드" }).click();
   await expect(page.getByLabel("채팅 터미널")).toBeVisible();
   await expect(page.locator(".terminal-host .xterm-rows")).toContainText("원본 터미널 출력");
@@ -511,10 +552,11 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.keyboard.type("pwd");
   await expect.poll(() => terminalInputs.join("")).toContain("pwd");
   const snapshotDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "채팅 메뉴" }).click();
   await page.getByRole("button", { name: "현재 터미널 스냅샷 저장" }).click();
   expect((await snapshotDownload).suggestedFilename()).toBe(terminalSnapshotFilename);
   expect(terminalSnapshotRequests).toEqual(["/api/chats/1/terminal-snapshots"]);
-  await expect(page.getByRole("button", { name: "현재 터미널 스냅샷 저장" })).toContainText("저장됨");
+  await expect(page.locator(".workspace .session-action-status")).toContainText("저장했습니다");
   await expect(page.locator(".conversation")).toHaveCount(0);
   await expect(page.locator(".terminal-panel-full")).toHaveCSS("flex-grow", "1");
   expect(chatViewModeRequests).toEqual(["terminal"]);
@@ -573,18 +615,13 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await page.setViewportSize({ width: 1440, height: 1000 });
   const desktopMessages = await messagesHeight();
   await page.setViewportSize({ width: 1440, height: 900 });
-  await expect(page.locator(".model-bar-summary")).toBeVisible();
-  await expect(page.locator(".model-bar")).toBeHidden();
-  // 접어도 사용량과 초기화 시각은 남아야 한다(펼쳐야만 보이면 평소 확인하던 값이 사라진다).
-  await expect(page.locator(".model-bar-summary")).toContainText("사용량 12% · 초기화 09월 23일 13:40");
-  expect(await messagesHeight()).toBeGreaterThan(desktopMessages);
+  // 모델·사용량·남은 시간은 제목 옆 상태 줄에 늘 보이고, 초기화 시각은 상세 정보 칸에 있다(#130).
+  await expect(page.locator(".workspace-meta .summary-usage")).toContainText("주간 12%");
+  await expect(page.locator(".chat-detail")).toContainText("09월 23일 13:40 초기화");
+  expect(Math.abs(await messagesHeight() - desktopMessages)).toBeLessThanOrEqual(100);
   expect(await page.evaluate(() => document.documentElement.scrollHeight - document.documentElement.clientHeight)).toBe(0);
   await page.screenshot({ path: "artifacts/ui-chat-laptop.png", fullPage: true });
-  // 접어둔 model-bar는 요약 줄의 '자세히'로 그대로 펼쳐 모델·권한 설정을 쓸 수 있어야 한다.
-  await page.getByRole("button", { name: "자세히 ▾" }).click();
-  await expect(page.locator(".model-bar")).toBeVisible();
   await expect(page.getByLabel("도구·diff 상세 보기")).toBeVisible();
-  await page.getByRole("button", { name: "접기 ▴" }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -599,7 +636,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect(mobileMore.getByRole("button")).toHaveCount(5);
   await expect(mobileMore.getByRole("button", { name: /실험실/ })).toHaveCount(0);
   await expect(mobileMore.getByRole("button", { name: /작업/ })).toHaveCount(0);
-  await expect(mobileMore.getByRole("button", { name: /예약/ })).toContainText("매일·지정일 자동 입력");
+  await expect(mobileMore.getByRole("button", { name: /예약/ })).toContainText("매일·매주·간격 자동 입력");
   await page.screenshot({ path: "artifacts/ui-mobile-more.png", fullPage: true });
   await page.evaluate(() => window.history.back());
   await expect(mobileMore).toHaveCount(0);
@@ -617,31 +654,26 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   expect(grownHeight).toBeGreaterThan(emptyHeight);
   await composerTextarea.fill("탭을 왕복해도 남아야 하는 채팅 초안");
   await mobileTabbar.getByRole("button", { name: "대시보드", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await mobileTabbar.getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.locator(".composer textarea")).toHaveValue("탭을 왕복해도 남아야 하는 채팅 초안");
   await composerTextarea.fill("");
-  // 모델·사용량·모델 전환 컨트롤을 담은 상태바가 좁은 화면에서 컨트롤 개수 때문에 4줄까지 밀려
-  // 채팅 내용이 나오기도 전에 화면 대부분을 차지했다(실기기 스크린샷으로 확인) — 모바일에서는 한 줄
-  // 요약만 보이고, 눌러야 기존 전체 컨트롤이 펼쳐져야 한다.
-  await expect(page.locator(".model-bar-summary")).toBeVisible();
-  await expect(page.locator(".model-bar")).toBeHidden();
-  const summaryHeight = await page.locator(".model-bar-summary").evaluate((element) => element.getBoundingClientRect().height);
-  expect(summaryHeight).toBeLessThan(50);
-  // 390px에서는 초기화 시각까지 넣으면 한 줄을 넘겨 모델명이 과하게 잘리므로 퍼센트만 남긴다.
-  await expect(page.locator(".model-bar-summary")).toContainText("사용량 12%");
-  await expect(page.locator(".model-bar-summary .summary-reset")).toBeHidden();
-  await page.locator(".model-bar-summary button").click();
+  // 휴대폰에서는 모델 설정이 대화 자리를 차지하지 않고, 입력창의 모델 이름을 눌러야 열린다(#130).
+  await expect(page.locator(".model-bar")).toHaveCount(0);
+  await expect(page.locator(".workspace-meta .summary-usage")).toContainText("주간 12%");
+  await page.locator(".model-chip").click();
   await expect(page.locator(".model-bar")).toBeVisible();
-  await page.locator(".model-bar-summary button").click();
-  await expect(page.locator(".model-bar")).toBeHidden();
+  await page.getByRole("dialog", { name: "상세 정보" }).getByRole("button", { name: "닫기" }).click();
+  await expect(page.locator(".model-bar")).toHaveCount(0);
   await page.getByRole("button", { name: "메뉴 열기" }).click();
   await expect(page.getByLabel("모바일 메뉴")).toBeVisible();
   await expect(page.locator(".mobile-menu-head strong")).toHaveText("web-agent-manager");
   await expect(page.locator(".mobile-project-select select")).toBeVisible();
-  await expect(page.getByRole("button", { name: "새 Codex 채팅" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "새 Claude 채팅" })).toBeVisible();
   const mobileMenu = page.getByLabel("모바일 메뉴");
+  await mobileMenu.getByRole("button", { name: "새 채팅", exact: true }).click();
+  for (const name of ["Codex", "Claude"]) await expect(mobileMenu.getByRole("button", { name, exact: true })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await mobileMenu.getByRole("button", { name: "목록 메뉴" }).click();
   await mobileMenu.getByRole("button", { name: "다중 선택", exact: true }).click();
   await mobileMenu.getByLabel("채팅 #1 선택").check();
   await mobileMenu.getByLabel("채팅 #3 선택").check();
@@ -650,6 +682,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await mobileMenu.getByRole("button", { name: "취소", exact: true }).click();
   await page.screenshot({ path: "artifacts/ui-mobile-menu.png", fullPage: true });
   await page.locator(".mobile-menu-head").getByRole("button", { name: "메뉴 닫기" }).click();
+  await page.getByRole("button", { name: "채팅 메뉴" }).click();
   await page.getByRole("button", { name: "터미널 모드" }).click();
   await expect(page.locator(".mobile-chat-menu")).toHaveCount(0);
   await expect(page.getByLabel("채팅 터미널")).toBeVisible();
@@ -725,7 +758,7 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   // 대시보드도 모바일 폭에서 가로 스크롤이 생기면 안 된다(에이전트 프로세스 표의 nowrap 헤더가
   // content-grid 트랙을 밀어올려 페이지 전체가 가로로 밀렸던 문제 재현·검증).
   await mobileTabbar.getByRole("button", { name: "대시보드", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect(page.getByRole("heading", { name: "운영 요약" })).toHaveCount(0);
   await expect(page.getByText("Slack 알림", { exact: true })).toHaveCount(0);
   await expect(page.getByText("유휴 채팅 자동 종료", { exact: true })).toHaveCount(0);
@@ -793,7 +826,7 @@ test("지연된 갱신이 사용자가 선택한 다른 채팅을 되돌리지 �
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.locator(".title-text")).toHaveText("채팅 1");
   delayChatRefresh = true;
   await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -810,7 +843,7 @@ test("지연된 갱신이 사용자가 선택한 다른 채팅을 되돌리지 �
   await expect(page.locator(".title-text")).toHaveText("채팅 1");
   await expect(page).toHaveURL(/tab=chat/);
   await page.goBack();
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect(page).toHaveURL(/tab=overview/);
 });
 
@@ -877,7 +910,7 @@ test("하단을 보고 있으면 새 답변을 따라가고 과거를 읽는 중
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   const messageList = page.locator(".messages");
   await expect(messageList).toBeVisible();
   await expect.poll(() => messageList.evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight)).toBeLessThan(30);
@@ -965,7 +998,7 @@ test("작업 중인 Codex·Claude 채팅에도 후속 명령을 전송한다", a
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.getByText("작업중…", { exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "중지", exact: true })).toBeVisible();
   const composer = page.locator(".composer textarea");
@@ -1041,7 +1074,8 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
       ] } });
       return;
     }
-    if (pathname === "/api/projects/1/agent-delegations") {
+    // 창은 채팅별 주소에서 자동 서브에이전트·위임·토론을 한 번에 받는다.
+    if (pathname === "/api/chats/1/subagents" || pathname === "/api/projects/1/agent-delegations") {
       await route.fulfill({ json: { delegations: [
         ...(childCreated ? [{
           id: "delegation-new", source_chat_id: 1, target_chat_id: 3, prompt: "테스트를 병렬로 수행하세요.",
@@ -1078,14 +1112,14 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await page.getByRole("button", { name: "서브 에이전트 관리" }).click();
   const manager = page.getByRole("dialog", { name: "서브 에이전트" });
   await expect(manager).toBeVisible();
   await expect(page.locator(".approval-list")).toHaveCount(0);
   await expect(manager).toContainText("검증 에이전트");
   await expect(manager).toContainText("1개 작업 중");
-  await manager.getByRole("button", { name: "새 작업" }).click();
+  await manager.getByRole("button", { name: "새 위임" }).click();
   await manager.getByRole("button", { name: "Claude", exact: true }).click();
   await manager.getByLabel("서브 에이전트 작업").fill("테스트를 병렬로 수행하세요.");
   await manager.getByRole("button", { name: "작업 시작" }).click();
@@ -1116,8 +1150,8 @@ test("새 서브 에이전트를 만들고 대상 채팅을 중단·종료·열�
   approvalPending = true;
   await page.setViewportSize({ width: 1440, height: 1000 });
   await page.reload();
-  await expect(page.locator(".approval-list")).toBeVisible();
-  await expect(page.locator(".chat-layout")).toHaveClass(/has-approvals/);
+  // 맡긴 작업의 요청은 부모 대화 안에만 보이고 목록에 겹쳐 나오지 않는다.
+  await expect(page.locator(".approval-list")).toHaveCount(0);
   const delegatedApproval = page.locator(".delegated-approvals");
   await expect(delegatedApproval).toContainText("서브 에이전트 권한 요청");
   await expect(delegatedApproval).toContainText("검증 에이전트");
@@ -1580,8 +1614,8 @@ test("예약 탭에서 새 채팅과 기존 채팅의 매일 입력 일정을 �
   await page.getByRole("button", { name: "일정 추가", exact: true }).click();
 
   expect(requests).toEqual([
-    { name: "매일 새 스터디", projectId: 1, mode: "new_chat", provider: "codex", accountId: null, chatId: null, dailyTime: "08:30", timezone: "Asia/Seoul", runDate: null, prompt: "오늘 학습 계획을 작성해줘", enabled: true },
-    { name: "기존 채팅 회고", projectId: 1, mode: "existing_chat", provider: null, accountId: null, chatId: 7, dailyTime: "21:10", timezone: "Asia/Seoul", runDate: null, prompt: "오늘 진행 상황을 회고해줘", enabled: true },
+    { name: "매일 새 스터디", projectId: 1, mode: "new_chat", provider: "codex", accountId: null, chatId: null, dailyTime: "08:30", timezone: "Asia/Seoul", runDate: null, weekdays: null, intervalMinutes: null, prompt: "오늘 학습 계획을 작성해줘", enabled: true },
+    { name: "기존 채팅 회고", projectId: 1, mode: "existing_chat", provider: null, accountId: null, chatId: 7, dailyTime: "21:10", timezone: "Asia/Seoul", runDate: null, weekdays: null, intervalMinutes: null, prompt: "오늘 진행 상황을 회고해줘", enabled: true },
   ]);
   await expect(page.getByText("기존 채팅 #7 기존 스터디 채팅")).toBeVisible();
 
@@ -1589,7 +1623,8 @@ test("예약 탭에서 새 채팅과 기존 채팅의 매일 입력 일정을 �
   await page.getByLabel("일정 이름").fill("전송 확인 재점검");
   await page.getByLabel("실행 방식").selectOption("new_chat");
   await page.getByLabel("공급자").selectOption("claude");
-  await page.getByLabel("실행 날짜(비우면 매일)").fill("2026-09-18");
+  await page.getByLabel("반복").selectOption("once");
+  await page.getByLabel("실행 날짜").fill("2026-09-18");
   await expect(page.getByText("지정한 날짜·시각에 한 번만 실행하고 자동으로 꺼집니다.", { exact: false })).toBeVisible();
   await page.getByLabel("실행 시각").fill("10:30");
   await page.getByLabel("시간대").fill("Asia/Seoul");
@@ -1659,14 +1694,14 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await page.getByRole("link", { name: "README.md" }).click();
   await expect(page.getByRole("button", { name: "파일", exact: true }).first()).toHaveClass(/active/);
   await expect(page.locator(".file-list-head")).toBeVisible();
   await expect(page.locator(".file-row")).toHaveCount(rootEntries.length);
   await expect(page.locator(".file-preview strong")).toHaveText("README.md");
   await expect(page.locator(".file-preview-markdown h1")).toHaveText("프로젝트 안내");
-  await expect(page.locator(".file-preview").getByRole("link", { name: "README.md 다운로드" })).toHaveAttribute("href", "/api/projects/1/files/download?path=README.md&chatId=1");
+  await expect(page.locator(".file-preview").getByRole("link", { name: "README.md 다운로드" })).toHaveAttribute("href", "/api/projects/1/files/download/README.md?path=README.md&chatId=1");
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-file-markdown-preview.png", fullPage: true });
   await page.getByRole("button", { name: "전체화면 보기" }).click();
@@ -1693,7 +1728,7 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   await expect(page.getByText("guide.md", { exact: true })).toBeVisible();
   expect(fileRequests).toContain("");
   expect(fileRequests).toContain("docs");
-  await page.getByRole("button", { name: "root", exact: true }).click();
+  await page.getByRole("button", { name: "맨 위 폴더", exact: true }).click();
   await expect(page.locator(".file-preview")).toHaveCount(0);
   await expect(page.locator(".file-row")).toHaveCount(rootEntries.length);
   await page.goBack();
@@ -1772,7 +1807,7 @@ test("PR diff는 상세 진입 시 자동으로 불러오고 파일별로 나눠
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "GitHub", exact: true }).click();
   await page.locator(".git-tabs").getByRole("button", { name: "깃허브", exact: true }).click();
   await expect(page.getByText("이슈 기록 없음", { exact: true })).toBeVisible();
@@ -1858,7 +1893,7 @@ test("PR 병합 실패 시 버튼이 '처리 중…'을 거쳐 오류 메시지�
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "GitHub", exact: true }).click();
   await page.locator(".git-tabs").getByRole("button", { name: "깃허브", exact: true }).click();
   await page.getByRole("button", { name: "PR", exact: true }).click();
@@ -1892,11 +1927,11 @@ test("대시보드에서 사용량 카드마다 조회 원본을 볼 수 있다"
       "/api/slack": { enabled: false },
       "/api/approvals": { approvals: [] },
       "/api/chats": { chats: [] },
-      "/api/usage": { usage: [{ provider: "claude", monitor_status: "ready", data_status: "fresh", used_percent: 29, remaining_percent: 71, reset_at: "Jul 18", keepalive_sent_at: "2026-08-11T03:40:00.000Z", keepalive_reason: "claude_session_missing", details_json: JSON.stringify({ windows: [{ id: "weekly_all", label: "Current week (all models)", usedPercent: 29, remainingPercent: 71, resetAt: "Jul 18" }] }) }] },
+      "/api/usage": { usage: [{ provider: "claude", account_id: 5, account_label: "회사", monitor_status: "ready", data_status: "fresh", used_percent: 3, remaining_percent: 97, reset_at: "Jul 18", details_json: null }, { provider: "claude", account_id: 2, monitor_status: "ready", data_status: "fresh", used_percent: 29, remaining_percent: 71, reset_at: "Jul 18", keepalive_sent_at: "2026-08-11T03:40:00.000Z", keepalive_reason: "claude_session_missing", details_json: JSON.stringify({ windows: [{ id: "weekly_all", label: "Current week (all models)", usedPercent: 29, remainingPercent: 71, resetAt: "Jul 18" }] }) }] },
       "/api/usage/claude/snapshot": { snapshot: { text: "Current week (all models): 29% used\n(세션 창 없음 — 실제 CLI 화면)", capturedAt: "2026-07-12T03:00:29.697Z" } },
     };
     if (pathname in responses) {
-      if (pathname === "/api/usage/claude/snapshot") snapshotRequests.push(pathname);
+      if (pathname === "/api/usage/claude/snapshot") snapshotRequests.push(new URL(route.request().url()).search);
       await route.fulfill({ json: responses[pathname] });
       return;
     }
@@ -1904,13 +1939,15 @@ test("대시보드에서 사용량 카드마다 조회 원본을 볼 수 있다"
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect(page.getByText("세션 유지 단답", { exact: false })).toContainText("Claude 세션 창 없음");
   await expect(page.getByText("세션 유지 단답", { exact: false })).toContainText("마지막 전송");
   await expect(page.getByText("사용량 조회 원본")).toHaveCount(0);
+  await page.getByRole("button", { name: /사용량 메뉴/ }).nth(1).click();
   await page.getByRole("button", { name: "조회 원본" }).click();
-  expect(snapshotRequests).toHaveLength(1);
-  await expect(page.getByText("사용량 조회 원본")).toBeVisible();
+  // 계정이 여러 개여도 누른 계정의 카드에만 그 계정의 원본이 열린다(#221).
+  expect(snapshotRequests).toEqual(["?accountId=2"]);
+  await expect(page.getByText("사용량 조회 원본")).toHaveCount(1);
   await expect(page.locator(".usage-snapshot-text")).toContainText("세션 창 없음");
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-usage-snapshot.png" });
@@ -2031,7 +2068,7 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
     }
     if (pathname === "/api/chats/worktree" && route.request().method() === "POST") {
       worktreeChatRequests.push(JSON.parse(route.request().postData() || "{}"));
-      await route.fulfill({ status: 201, json: { chat: { id: 12, project_id: 1, provider: "codex", status: "stopped", title: "feature/agent 작업", git_branch: "feature/agent", worktree_path: "/workspace/agent-worktree", workspace_validation_status: "needs_review", workspace_validation_json: JSON.stringify({ issues: ["profile_not_pinned"] }) } } });
+      await route.fulfill({ status: 201, json: { chat: { id: 12, project_id: 1, provider: "codex", status: "stopped", title: "feature/agent 작업", git_branch: "feature/agent", worktree_path: "/workspace/agent-worktree", workspace_validation_status: "needs_review", workspace_validation_json: JSON.stringify({ issues: ["profile_not_pinned"], files: [{ name: "AGENTS.md", sourcePresent: true, workspacePresent: false }] }) } } });
       return;
     }
     if (pathname === "/api/projects/1/git/branch" && route.request().method() === "POST") {
@@ -2055,7 +2092,7 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   });
 
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   // 채팅이 하나도 없는 worktree도 묶음으로 남아야 한다. 채팅 목록만으로 묶음을 만들면 워크트리가
   // 지워진 것인지 채팅만 없는 것인지 화면에서 구분할 수 없다.
   const emptyGroup = page.locator(".chat-list .chat-group").filter({ hasText: "feature/agent 워크트리" });
@@ -2064,10 +2101,10 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   await emptyGroup.getByRole("button", { name: "+ Codex" }).click();
   // 브랜치만 넘기면 앱 관리 경로에 새 worktree를 만들려 하므로, 기존 폴더 경로를 함께 보내야 한다.
   expect(worktreeChatRequests).toEqual([{ projectId: 1, provider: "codex", accountId: null, branch: "feature/agent", worktreePath: "/workspace/agent-worktree", create: false, title: "feature/agent 작업" }]);
-  await expect(page.getByText("Worktree profile·지침 검토 필요", { exact: true })).toBeVisible();
+  await expect(page.getByText(/AGENTS\.md 파일이 이 작업공간에 없어/)).toBeVisible();
   await page.locator(".chat-list .chat-item").filter({ hasText: "브랜치 작업" }).click();
-  const chatControl = page.locator(".workspace .git-branch-control");
-  await expect(page.locator(".workspace > .git-branch-control")).toHaveCount(0);
+  const chatControl = page.locator(".chat-detail .git-branch-control");
+  await expect(page.locator(".workspace .git-branch-control")).toHaveCount(0);
   await expect(chatControl.locator(".git-branch-trigger code")).toHaveText("main");
   expect(await chatControl.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(45);
   await chatControl.getByRole("button", { name: "Git 작업공간 변경" }).click();
@@ -2082,6 +2119,8 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   await chatControl.getByRole("button", { name: "전환", exact: true }).click();
   expect(branchRequests).toEqual([{ chatId: 11, branch: "feature/existing", create: false, mode: "worktree" }]);
   await expect(chatControl.getByText("전용", { exact: true })).toBeVisible();
+  // 전환이 끝나 편집 창이 닫힌 뒤의 높이를 잰다.
+  await expect(desktopEditor).toHaveCount(0);
   expect(await chatControl.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(45);
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-chat-branch-compact.png", fullPage: true });
@@ -2146,7 +2185,7 @@ test("지침 편집기와 도구 상세를 데스크톱·모바일에서 렌더�
 
   await page.goto("/");
   await page.getByRole("button", { name: "지침", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "AGENTS.md · CLAUDE.md" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "지침", exact: true })).toBeVisible();
   await expect(page.locator(".code-editor")).toContainText("변경 전 화면을 직접 확인합니다.");
   await page.screenshot({ path: "artifacts/ui-instructions.png", fullPage: true });
 
@@ -2205,13 +2244,13 @@ test("사용 중 API가 401이면 새로고침 없이 로그인 화면으로 전
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
 
   failureStatus = 403;
   const forbiddenResponse = page.waitForResponse((response) => response.url().includes("/api/system") && response.status() === 403);
   await page.getByRole("button", { name: "새로고침", exact: true }).click();
   await forbiddenResponse;
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
 
   failureStatus = 401;
   const unauthorizedResponse = page.waitForResponse((response) => response.url().includes("/api/system") && response.status() === 401);
@@ -2251,7 +2290,7 @@ test("실시간 연결이 끊기고 세션이 만료됐으면 즉시 로그인 �
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   authenticated = false;
   disconnectSocket();
   await expect(page.getByLabel("아이디", { exact: true })).toBeVisible();
@@ -2287,7 +2326,7 @@ test("연속 기록 갱신은 채팅 요청 하나로 합치고 전체 대시보
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect.poll(() => sendSocket !== null).toBe(true);
   await page.waitForTimeout(400);
   chatListRequests = 0;
@@ -2334,15 +2373,12 @@ test("사용량 카드의 수집기 재시작 버튼이 direct 수집 재시작�
   });
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   const card = page.locator(".usage-card").first();
+  // 다시 조회와 별개로 있어야 한다 — 캐시·폴백까지 함께 초기화하는 동작과 구분된다.
+  await card.getByRole("button", { name: /사용량 메뉴/ }).click();
+  await expect(card.getByRole("button", { name: "지금 다시 조회" })).toBeVisible();
   const restartButton = card.getByRole("button", { name: "수집기 재시작" });
-  await expect(restartButton).toBeVisible();
-  // 새로고침 버튼과 별개로 존재해야 한다 — 캐시·폴백까지 함께 초기화하는 동작과 구분된다.
-  await expect(card.getByRole("button", { name: "새로고침" })).toBeVisible();
-  fs.mkdirSync("artifacts", { recursive: true });
-  await card.screenshot({ path: "artifacts/ui-usage-monitor-restart.png" });
-
   await restartButton.click();
   await expect.poll(() => restartRequests).toEqual(["/api/usage/codex/restart"]);
 });
@@ -2376,7 +2412,8 @@ test("Codex 훅 승인 카드는 세션 허용 없이 1회 허용·거부만 보
   await page.goto("/?chat=5");
   const list = page.locator(".approval-list");
   await expect(list).toBeVisible();
-  const codexCard = list.locator(".approval-card, article, li, div").filter({ hasText: "touch /tmp/wam-perm-test.txt" }).last();
+  // 지금 보는 채팅의 요청은 대화 안에, 다른 채팅의 요청은 목록에 보인다.
+  const codexCard = page.locator(".inline-approvals").locator(".approval-card, article, li, div").filter({ hasText: "touch /tmp/wam-perm-test.txt" }).last();
   const claudeCard = list.locator(".approval-card, article, li, div").filter({ hasText: "npm test" }).last();
   await expect(codexCard.getByRole("button", { name: "1회 허용" })).toBeVisible();
   await expect(codexCard.getByRole("button", { name: "거부" })).toBeVisible();
@@ -2420,20 +2457,19 @@ test("채팅 목록 맨 위에서 프로젝트와 상관없이 실행 중인 채
 
   await page.goto("/?chat=11");
   const group = page.locator(".chat-list .active-chats-group");
-  const head = group.getByRole("button", { name: /실행 중/ });
-  await expect(head).toContainText("2");
-  // 프로젝트 이름은 소제목으로 묶고, 행은 한 줄로 제목과 상태만 보여준다.
-  const betaItem = group.locator(".active-chats-project", { hasText: "베타 프로젝트" }).getByRole("button", { name: /베타 배포/ });
+  // 급한 순서로 묶고, 행마다 프로젝트 이름과 상태를 보여준다(#130).
+  const attention = group.getByRole("button", { name: /^.?\s*답변 필요\s*1$/ });
+  const betaItem = group.locator(".active-chats-section", { hasText: "답변 필요" }).getByRole("button", { name: /베타 배포/ });
   // 승인 요청은 현재 프로젝트가 아니어도 전역 승인 목록으로 표시한다.
-  await expect(betaItem).toContainText("권한 요청");
-  await expect(group.locator(".active-chats-project", { hasText: "알파 프로젝트" }).getByRole("button", { name: /알파 작업.*작업중/ })).toBeVisible();
+  await expect(betaItem).toContainText("베타 프로젝트 · 권한 요청");
+  await expect(group.locator(".active-chats-section", { hasText: "작업 중" }).getByRole("button", { name: /알파 작업.*작업중/ })).toBeVisible();
   fs.mkdirSync("artifacts", { recursive: true });
   await page.locator(".chat-list").screenshot({ path: "artifacts/ui-active-chats-desktop.png" });
   // 접어도 확인이 필요한 채팅 수는 헤더에 남는다.
-  await head.click();
-  await expect(head).toContainText("확인 1");
+  await attention.click();
+  await expect(attention).toContainText("1");
   await expect(betaItem).toHaveCount(0);
-  await head.click();
+  await attention.click();
 
   await betaItem.click();
   await expect(page).toHaveURL(/chat=22/);
@@ -2443,7 +2479,7 @@ test("채팅 목록 맨 위에서 프로젝트와 상관없이 실행 중인 채
   await page.setViewportSize({ width: 390, height: 844 });
   await page.getByRole("button", { name: "메뉴 열기" }).click();
   const mobileGroup = page.locator(".mobile-chat-menu .active-chats-group");
-  await expect(mobileGroup.locator(".active-chats-project", { hasText: "알파 프로젝트" }).getByRole("button", { name: /알파 작업/ })).toBeVisible();
+  await expect(mobileGroup.locator(".active-chats-section", { hasText: "작업 중" }).getByRole("button", { name: /알파 작업/ })).toBeVisible();
   await page.locator(".mobile-chat-menu").screenshot({ path: "artifacts/ui-active-chats-mobile.png" });
 });
 
@@ -2544,7 +2580,7 @@ test("응답의 코드 블록 복사 버튼은 명령을 끝 줄바꿈 없이 �
   await page.locator(".message.assistant").screenshot({ path: "artifacts/ui-code-copy-mobile.png" });
 });
 
-test("대시보드 런타임 카드에 Hook·JSONL 진단 경로를 표시하지 않고, 모바일에서는 사용량 카드 보조 버튼을 ⋯ 메뉴로 접는다", async ({ page }) => {
+test("대시보드 런타임 카드에 Hook·JSONL 진단 경로를 표시하지 않고, 사용량 보조 동작은 ⋯ 메뉴에 모은다", async ({ page }) => {
   await page.routeWebSocket("**/ws", () => undefined);
   let restartCount = 0;
   await page.route("**/api/**", async (route) => {
@@ -2586,22 +2622,17 @@ test("대시보드 런타임 카드에 Hook·JSONL 진단 경로를 표시하지
   await page.getByRole("button", { name: "대시보드" }).first().click();
   await expect(page.locator(".usage-card")).toHaveCount(1);
   await expect(page.getByText(/Hook·JSONL|TUI 폴백/)).toHaveCount(0);
-  await expect(page.locator(".usage-card").getByRole("button", { name: "수집기 재시작" })).toBeVisible();
-  await expect(page.locator(".usage-card").getByRole("button", { name: "조회 원본" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "수집기 재시작" })).toHaveCount(0);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  const cardTopMetrics = await page.evaluate(() => ({
-    overflowX: document.documentElement.scrollWidth - window.innerWidth,
-    cardTopHeight: Math.round(document.querySelector(".usage-card .card-top")!.getBoundingClientRect().height),
-  }));
-  expect(cardTopMetrics.overflowX).toBe(0);
-  expect(cardTopMetrics.cardTopHeight).toBeLessThanOrEqual(40);
-  await page.locator(".usage-card .usage-card-more > summary").click();
-  await page.locator(".usage-card .usage-card-more-menu").getByRole("button", { name: "수집기 재시작" }).click();
-  expect(restartCount).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBe(0);
+  await page.getByRole("button", { name: "Antigravity 사용량 메뉴" }).click();
+  await expect(page.getByRole("button", { name: "조회 원본" })).toBeVisible();
+  await page.getByRole("button", { name: "수집기 재시작" }).click();
+  await expect.poll(() => restartCount).toBe(1);
 });
 
-test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고, 세로 태블릿(768px)에서는 좌측 채팅 목록을 접고 펼칠 수 있다", async ({ page }) => {
+test("상세 정보의 브랜치는 접두어까지 1줄로 보이고, 세로 태블릿(768px)에서는 좌측 채팅 목록을 접고 펼칠 수 있다", async ({ page }) => {
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const pathname = new URL(route.request().url()).pathname;
@@ -2621,6 +2652,11 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
 
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.goto("/?chat=5");
+  await expect(page.locator(".chat-list .chat-item .provider.antigravity")).toHaveText("AGY");
+  await expect(page.locator(".chat-list .chat-item .provider.antigravity")).toHaveAttribute("title", "Antigravity");
+  await page.getByRole("button", { name: "새 채팅", exact: true }).click();
+  await expect(page.locator(".new-chat-menu").getByRole("button", { name: "Antigravity" })).toHaveAttribute("title", "새 Antigravity 채팅");
+  await page.keyboard.press("Escape");
   await expect(page.locator(".git-branch-trigger")).toBeVisible();
   const desktopBranch = await page.evaluate(() => {
     const trigger = document.querySelector(".git-branch-trigger")!;
@@ -2631,7 +2667,7 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
     };
   });
   expect(desktopBranch.prefixDisplay).toBe("inline");
-  expect(desktopBranch.height).toBeLessThanOrEqual(32);
+  expect(desktopBranch.height).toBeLessThanOrEqual(40);
 
   await page.setViewportSize({ width: 768, height: 1024 });
   const toggle = page.locator(".tablet-sidebar-toggle");
@@ -2655,12 +2691,10 @@ test("채팅 헤더 브랜치 칩은 접두어가 있어도 1줄로 유지되고
   expect(after.sidebarVisible).toBe(false);
   expect(after.workspaceWidth).toBeGreaterThanOrEqual(700);
 
-  // 모바일에서는 접두어 숨김과 태블릿 토글 숨김이 유지된다.
+  // 모바일에서는 태블릿 토글을 숨긴다.
   await page.setViewportSize({ width: 390, height: 844 });
   const mobileState = await page.evaluate(() => ({
-    prefixDisplay: getComputedStyle(document.querySelector(".git-branch-trigger .git-branch-prefix")!).display,
     tabletToggleDisplay: getComputedStyle(document.querySelector(".tablet-sidebar-toggle")!).display,
   }));
-  expect(mobileState.prefixDisplay).toBe("none");
   expect(mobileState.tabletToggleDisplay).toBe("none");
 });

@@ -21,7 +21,7 @@ interface ClaudeHookRequest {
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 질문·계획 전환도 같은 훅으로 오므로 실행 권한을 요청하는 호출만 허용한다.
-function isExecutionPermission(input: ClaudeHookRequest): boolean {
+export function isExecutionPermission(input: ClaudeHookRequest): boolean {
   if (input.hook_event_name && input.hook_event_name !== "PermissionRequest") return false;
   if (input.subtype && input.subtype !== "can_use_tool") return false;
   const name = input.tool_name;
@@ -34,13 +34,26 @@ function isExecutionPermission(input: ClaudeHookRequest): boolean {
 }
 
 // 승인 요청 알림에 넣을 짧은 설명을 요청 payload에서 뽑는다.
-function approvalNotificationDetail(requestType: string, payload: unknown): string | null {
+export function approvalNotificationDetail(requestType: string, payload: unknown): string | null {
   if (payload && typeof payload === "object") {
     const record = payload as Record<string, unknown>;
     if (typeof record.summary === "string" && record.summary.trim()) return record.summary.trim().split("\n").slice(0, 8).join("\n");
     if (requestType === "permission" && typeof record.tool_name === "string") return record.tool_name;
   }
   return requestType || null;
+}
+
+// 터미널에 떠 있는 계획 검토 한 건.
+export interface PlanReview { plan: string; summary: string; title: string }
+
+// 승인 카드에 저장한 계획 본문을 꺼낸다. 형식이 다르면 null이다.
+function cardPlan(payload: string): string | null {
+  try {
+    const plan = (JSON.parse(payload) as { plan?: unknown }).plan;
+    return typeof plan === "string" ? plan : null;
+  } catch {
+    return null;
+  }
 }
 
 // 승인 요청을 기록하고 자동 승인 또는 사용자 결정을 해당 공급자에 전달한다.
@@ -53,6 +66,7 @@ export class ApprovalService {
   // 터미널 스크래핑 기반 승인(Codex, Claude confirm_yn 등)이 지금도 실제로 화면에 떠 있는지 재확인하는 콜백.
   // dismiss()가 "이미 지나간 요청"인지 판단할 때만 쓰고, 결과에 따라 실제 키 입력은 절대 보내지 않는다.
   private terminalLiveCheckHandler?: (chatId: number, requestType: string) => boolean;
+  private planReviewReader?: (chatId: number) => PlanReview | null;
 
   constructor(
     private readonly config: AppConfig,
@@ -66,17 +80,26 @@ export class ApprovalService {
     this.terminalDecisionHandler = handler;
   }
 
-  // 터미널 승인이 지금도 실제로 살아있는지 재확인하는 콜백을 등록한다.
-  setTerminalLiveCheckHandler(handler: (chatId: number, requestType: string) => boolean): void {
+  // 터미널 승인이 지금도 실제로 살아있는지 재확인하는 콜백을 등록한다. readPlan은 지금 떠 있는 계획을
+  // 읽어, 카드의 계획과 달라졌는지 확인하는 데 쓴다(#116).
+  setTerminalLiveCheckHandler(handler: (chatId: number, requestType: string) => boolean, readPlan?: (chatId: number) => PlanReview | null): void {
     this.terminalLiveCheckHandler = handler;
+    this.planReviewReader = readPlan;
   }
 
   // 터미널에서 감지한 공급자별 승인·선택 요청을 중복 없이 생성한다. notify=false면 웹·Slack에 알리지
   // 않는다 — rate_limit_options처럼 사람이 볼 새도 없이 곧바로 자동 처리되는 화면까지 "승인 필요"
   // 알림을 띄우면, 실제로는 할 일이 없는데도 알림이 와서 혼란스럽다(session-manager.ts 참고).
   createTerminalApproval(chatId: number, provider: Provider, summary: string, requestType = "terminal_approval", notify = true, extraPayload?: Record<string, unknown>): string {
-    const existing = this.database.prepare("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending'").get(chatId) as { id: string } | undefined;
-    if (existing) return existing.id;
+    const existing = this.database.prepare("SELECT id, request_type, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending'")
+      .get(chatId) as { id: string; request_type: string; request_payload: string } | undefined;
+    if (existing) {
+      const planChanged = requestType === "plan_sidebar_review" && existing.request_type === requestType
+        && cardPlan(existing.request_payload) !== extraPayload?.plan;
+      if (!planChanged) return existing.id;
+      // 보여준 계획이 더는 유효하지 않다. 새 계획이 떠 있으므로 키를 보내지 않고 옛 카드만 닫는다(#116).
+      this.closeWithoutInput(existing.id, chatId, null);
+    }
     const id = crypto.randomUUID();
     const payload = extraPayload ? { summary, ...extraPayload } : { summary };
     this.database.prepare(`
@@ -263,7 +286,18 @@ export class ApprovalService {
 
   // 인증된 사용자의 승인 결정을 저장하고 대기 중인 공급자에 전달한다.
   decide(id: string, decision: ApprovalDecision, user: AuthUser, answer?: string): void {
+    this.assertPlanUnchanged(id);
     if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new Error("처리 가능한 승인 요청이 아닙니다.");
+  }
+
+  // 카드를 만든 뒤 계획이 바뀌었으면 결정을 전달하지 않고, 새 계획 카드로 바꿔 다시 확인하게 한다(#116).
+  private assertPlanUnchanged(id: string): void {
+    const approval = this.database.prepare("SELECT chat_id, provider, request_payload FROM approvals WHERE id = ? AND status = 'pending' AND request_type = 'plan_sidebar_review'")
+      .get(id) as { chat_id: number; provider: Provider; request_payload: string } | undefined;
+    const current = approval && this.planReviewReader?.(approval.chat_id);
+    if (!approval || !current || current.plan === cardPlan(approval.request_payload)) return;
+    this.createTerminalApproval(approval.chat_id, approval.provider, current.summary, "plan_sidebar_review", true, { plan: current.plan, title: current.title });
+    throw new Error("계획이 바뀌어 이 카드로는 답할 수 없습니다. 새로 뜬 카드에서 바뀐 계획을 확인해 주세요.");
   }
 
   // 시스템 결정을 기록한다. 화면 확인 직후 이미 키를 보낸 경우에는 중복 전송하지 않는다.
@@ -302,12 +336,25 @@ export class ApprovalService {
     const isHookLive = (approval.request_type === "permission" || approval.request_type.startsWith("app_server_"))
       && this.waiting.has(id) && (approval.busy === 1 || approval.chat_progressed === 0);
     const isTerminalLive = approval.request_type !== "permission" && (this.terminalLiveCheckHandler?.(approval.chat_id, approval.request_type) ?? false);
-    if (isHookLive || isTerminalLive) { this.finalizeApproval(id, "decline", user.id, "사용자가 이 요청을 닫았습니다.", true); return; }
+    if (isHookLive || isTerminalLive) {
+      if (approval.request_type === "plan_sidebar_review") {
+        // 플랜 사이드바 닫기는 Esc로 사이드바만 닫고 채팅 프롬프트에 불필요한 거절 문구를 입력하지 않는다.
+        this.finalizeApproval(id, "cancel", user.id, undefined, true);
+        return;
+      }
+      this.finalizeApproval(id, "decline", user.id, "사용자가 이 요청을 닫았습니다.", true);
+      return;
+    }
+    this.closeWithoutInput(id, approval.chat_id, user.id);
+    this.releaseHookWaiters(id, "이미 완료되어 닫힌 요청입니다.");
+  }
+
+  // 터미널에 아무 키도 보내지 않고 카드만 닫는다.
+  private closeWithoutInput(id: string, chatId: number, decidedBy: number | null): void {
     this.database.prepare(`
       UPDATE approvals SET status = 'dismissed', decision = 'dismiss', decided_by = ?, resolved_at = CURRENT_TIMESTAMP WHERE id = ?
-    `).run(user.id, id);
-    this.releaseHookWaiters(id, "이미 완료되어 닫힌 요청입니다.");
-    this.realtime.broadcast("approval_resolved", { id, decision: "dismiss", chatId: approval.chat_id });
+    `).run(decidedBy, id);
+    this.realtime.broadcast("approval_resolved", { id, decision: "dismiss", chatId });
   }
 
   // Claude 턴 종료가 확인된 채팅의 남은 PermissionRequest 훅만 공급자 입력 없이 정리한다.

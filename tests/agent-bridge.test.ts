@@ -11,6 +11,8 @@ import { AgentBridge } from "../src/server/services/agent-bridge";
 import { installProjectAgentSkills } from "../src/server/services/agent-skill-installer";
 import type { HistoryCache } from "../src/server/services/history-cache";
 import type { SessionManager } from "../src/server/services/session-manager";
+import { WINDOWS } from "./support/platform";
+import { agentSocketPath } from "../src/server/core/agent-socket";
 
 const temporaryRoots: string[] = [];
 
@@ -53,12 +55,9 @@ afterEach(() => {
   for (const root of temporaryRoots.splice(0)) fs.rmSync(root, { recursive: true, force: true });
 });
 
-// 위임 완료 후 세션 정리 조건을 가짜 SessionManager로 검증한다.
+// 위임이 끝난 뒤 자식 세션을 건드리지 않는지 가짜 SessionManager로 검증한다.
 async function runDelegationCompletion(options: {
   origin: "user" | "delegation";
-  busyAtComplete?: number;
-  extraUnfinished?: boolean;
-  stopImpl?: (chatId: number) => Promise<void>;
 }): Promise<{
   completed: { delegation: { status: string }; result: { response: string } };
   stopped: number[];
@@ -76,12 +75,6 @@ async function runDelegationCompletion(options: {
     INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy, origin)
     VALUES (2, 1, 'claude', 'web_agent_manager_chat_2', 'running', '자식 작업', 'claude.jsonl', 0, ?)
   `).run(options.origin);
-  if (options.extraUnfinished) {
-    database.prepare(`
-      INSERT INTO delegations(id, idempotency_key, depth, source_chat_id, target_chat_id, prompt, status, baseline_message_count)
-      VALUES ('pending-other', 'pending-other', 0, 1, 2, '이전 라운드', 'sent', 0)
-    `).run();
-  }
   const stopped: number[] = [];
   const messages: Array<{ id: string; role: "user" | "assistant"; kind: string; content: string; createdAt: string }> = [];
   const bridge = new AgentBridge({
@@ -104,12 +97,10 @@ async function runDelegationCompletion(options: {
           content: "자식 작업이 끝났습니다.",
           createdAt: "2026-08-21T09:00:01.000Z",
         });
-        database.prepare("UPDATE chats SET busy = ? WHERE id = 2").run(options.busyAtComplete ?? 0);
         return text;
       },
       stop: async (chatId: number) => {
         stopped.push(chatId);
-        await options.stopImpl?.(chatId);
       },
     } as unknown as Pick<SessionManager, "start" | "sendPrompt" | "stop">,
     socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
@@ -120,7 +111,7 @@ async function runDelegationCompletion(options: {
       sourceChatId: 1,
       targetChatId: 2,
       prompt: "자식 채팅에서 이어서 처리하세요.",
-      idempotencyKey: `stop-${options.origin}-${options.busyAtComplete ?? 0}-${options.extraUnfinished ? "extra" : "solo"}`,
+      idempotencyKey: `stop-${options.origin}`,
       timeoutSeconds: 2,
     },
   }) as { delegation: { status: string }; result: { response: string } };
@@ -203,7 +194,26 @@ describe("로컬 에이전트 브리지", () => {
     expect(first.delegation.status).toBe("sent");
     expect(duplicate.duplicate).toBe(true);
     await expect(circular).rejects.toThrow("조상 채팅으로 작업을 다시 전달할 수 없습니다.");
-    expect(sent).toEqual([{ chatId: 163, text: "#160의 남은 작업을 마무리하세요." }]);
+    expect(sent).toEqual([{ chatId: 163, text: expect.stringMatching(/^#160의 남은 작업을 마무리하세요\.\n\n---\n\[WAM 위임 안내\]/) }]);
+    database.close();
+  });
+
+  // #230: 다른 AI가 결과를 기다리며 연결을 물고 있으면 서버가 꺼지지 못하고 강제 종료됐다.
+  it("결과를 기다리는 연결이 남아 있어도 바로 닫힌다", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-close-");
+    const database = openDatabase({ rootDir: dataDir, dataDir } as never);
+    const socketPath = agentSocketPath(dataDir);
+    const bridge = new AgentBridge({ database, adapters: [], historyCache: {} as HistoryCache, sessions: {} as SessionManager, socketPath });
+    await bridge.start();
+    const waiting = net.createConnection(socketPath);
+    waiting.on("error", () => undefined);
+    await once(waiting, "connect");
+    const closed = once(waiting, "close");
+    const startedAt = Date.now();
+    await bridge.close();
+    await closed;
+    expect(Date.now() - startedAt).toBeLessThan(3_000);
+    expect(fs.existsSync(socketPath)).toBe(false);
     database.close();
   });
 
@@ -247,7 +257,7 @@ describe("로컬 에이전트 브리지", () => {
     expect(first.delegation.status).toBe("sent");
     expect(first.delegation.depth).toBe(0);
     await expect(circular).rejects.toThrow("조상 채팅으로 작업을 다시 전달할 수 없습니다.");
-    expect(sent).toEqual([{ chatId: 2, text: "A에서 B로" }]);
+    expect(sent).toEqual([{ chatId: 2, text: expect.stringMatching(/^A에서 B로\n\n---\n\[WAM 위임 안내\]/) }]);
     database.close();
   });
 
@@ -337,7 +347,7 @@ describe("로컬 에이전트 브리지", () => {
     expect(result.delegation).toMatchObject({ status: "sent" });
     expect(result.delegation.target_chat_id).not.toBe(2);
     expect(started).toEqual([result.delegation.target_chat_id]);
-    expect(sent).toEqual([{ chatId: result.delegation.target_chat_id, text: "별도 세션에서 검증하세요." }]);
+    expect(sent).toEqual([{ chatId: result.delegation.target_chat_id, text: expect.stringMatching(/^별도 세션에서 검증하세요\.\n\n---\n\[WAM 위임 안내\]/) }]);
     expect((database.prepare("SELECT origin FROM chats WHERE id = ?").get(result.delegation.target_chat_id) as { origin: string }).origin).toBe("delegation");
     expect((database.prepare("SELECT origin FROM chats WHERE id = 2").get() as { origin: string }).origin).toBe("user");
     database.close();
@@ -439,7 +449,7 @@ describe("로컬 에이전트 브리지", () => {
 
     expect(result.delegation).toMatchObject({ status: "sent" });
     expect(started).toEqual([result.delegation.target_chat_id]);
-    expect(sent).toEqual([{ chatId: result.delegation.target_chat_id, text: "Grok에서 독립 구현하세요." }]);
+    expect(sent).toEqual([{ chatId: result.delegation.target_chat_id, text: expect.stringMatching(/^Grok에서 독립 구현하세요\.\n\n---\n\[WAM 위임 안내\]/) }]);
     const targetProvider = database.prepare("SELECT provider FROM chats WHERE id = ?")
       .get(result.delegation.target_chat_id) as { provider: string };
     expect(targetProvider.provider).toBe("grok");
@@ -510,6 +520,43 @@ describe("로컬 에이전트 브리지", () => {
     expect(stored.history_prompt).toContain("[첨부:");
     expect(JSON.parse(stored.result_json)).toMatchObject({ response: "검증 결과: 수정안이 안전합니다." });
     expect(stored.completed_at).toBeTruthy();
+    database.close();
+  });
+
+  // #100: 입력창에 남아 있던 글 뒤에 요청이 붙어 전송되면 기록이 요청과 달라 완료를 끝내 알아채지 못했다.
+  it("앞에 다른 글이 붙어 기록된 요청도 끝이 같으면 완료하고, 짧은 요청은 정확히 같을 때만 인정한다", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-prefix-data-");
+    const projectPath = createRoot("web-agent-manager-bridge-prefix-project-");
+    const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(projectPath);
+    database.prepare(`
+      INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy)
+      VALUES (2, 1, 'codex', 'web_agent_manager_chat_2', 'running', '자식 작업', 'codex.jsonl', 0)
+    `).run();
+    const messages: Array<{ id: string; role: "user" | "assistant"; kind: string; content: string; createdAt: string }> = [];
+    let turnEndedAt: string | null = null;
+    const bridge = new AgentBridge({
+      database,
+      adapters: [{ id: "codex", displayLabel: "Codex" }] as unknown as ProviderAdapter[],
+      historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache,
+      sessions: {
+        start: () => undefined,
+        sendPrompt: async (_chatId: number, text: string) => {
+          const at = new Date(Date.now() + messages.length).toISOString();
+          messages.push({ id: `user-${messages.length}`, role: "user", kind: "message", content: `[첨부: .web-agent-${text}`, createdAt: at });
+          messages.push({ id: `assistant-${messages.length}`, role: "assistant", kind: "message", content: "답변", createdAt: at });
+          turnEndedAt = new Date(Date.now() + messages.length).toISOString();
+          return text;
+        },
+      } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    const send = (prompt: string, idempotencyKey: string) => bridge.execute({
+      method: "delegation.send_wait", params: { targetChatId: 2, prompt, idempotencyKey, timeoutSeconds: 1 },
+    }) as Promise<{ delegation: { status: string } }>;
+
+    expect((await send("긴 요청입니다. ".repeat(10).trim(), "prefixed-long")).delegation.status).toBe("completed");
+    expect((await send("네", "prefixed-short").catch(() => ({ delegation: { status: "timeout" } }))).delegation.status).not.toBe("completed");
     database.close();
   });
 
@@ -600,7 +647,8 @@ describe("로컬 에이전트 브리지", () => {
           // 전달 직후 압축이 일어나 앞선 대화가 요약 하나로 줄어든다.
           messages = [
             { id: "summary", role: "user", kind: "text", content: "이전 대화 요약", createdAt: "2026-10-05T07:24:52.000Z" },
-            { id: "prompt", role: "user", kind: "text", content: text, createdAt: "2026-10-05T07:24:52.000Z" },
+            // Grok과 agy는 탭을 빈칸으로 바꿔 적는다(#246).
+            { id: "prompt", role: "user", kind: "text", content: text.replaceAll("\t", "    "), createdAt: "2026-10-05T07:24:52.000Z" },
             { id: "tool", role: "tool", kind: "tool_result", content: "x".repeat(30_000), createdAt: "2026-10-05T07:25:00.000Z" },
             { id: "final", role: "assistant", kind: "text", content: "검토 결과: 합의 가능합니다.", createdAt: "2026-10-05T07:33:10.000Z" },
           ];
@@ -609,7 +657,7 @@ describe("로컬 에이전트 브리지", () => {
       } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });
-    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.", idempotencyKey: "compaction" } }) as { delegation: { id: string } };
+    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.\n\t- 첫째 항목", idempotencyKey: "compaction" } }) as { delegation: { id: string } };
     const done = await bridge.execute({ method: "delegation.wait", params: { delegationId: sent.delegation.id, timeoutSeconds: 2 } }) as { result: { response: string; messages: Array<{ content: string }> } };
     expect(done.result.response).toBe("검토 결과: 합의 가능합니다.");
     const tool = done.result.messages.find((message) => message.content.startsWith("xxx"))!;
@@ -912,50 +960,17 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
-  it("위임 전용 채팅이 완료되면 SessionManager.stop으로 터미널을 정리한다", async () => {
+  it("위임 전용 채팅이 완료돼도 이어서 시킬 수 있게 터미널을 닫지 않는다", async () => {
     const { completed, stopped, database } = await runDelegationCompletion({ origin: "delegation" });
     expect(completed.delegation.status).toBe("completed");
     expect(completed.result.response).toBe("자식 작업이 끝났습니다.");
-    expect(stopped).toEqual([2]);
+    expect(stopped).toEqual([]);
     expect((database.prepare("SELECT id FROM chats WHERE id = 2").get() as { id: number }).id).toBe(2);
     database.close();
   });
 
   it("origin이 user인 채팅은 위임이 끝나도 자동 종료하지 않는다", async () => {
     const { completed, stopped, database } = await runDelegationCompletion({ origin: "user" });
-    expect(completed.delegation.status).toBe("completed");
-    expect(stopped).toEqual([]);
-    database.close();
-  });
-
-  it("같은 채팅에 미완료 위임이 남아 있으면 자동 종료하지 않는다", async () => {
-    const { completed, stopped, database } = await runDelegationCompletion({
-      origin: "delegation",
-      extraUnfinished: true,
-    });
-    expect(completed.delegation.status).toBe("completed");
-    expect(stopped).toEqual([]);
-    database.close();
-  });
-
-  it("종료가 예외를 던져도 위임 결과는 정상 반환한다", async () => {
-    const { completed, stopped, database } = await runDelegationCompletion({
-      origin: "delegation",
-      stopImpl: async () => {
-        throw new Error("세션 종료 실패");
-      },
-    });
-    expect(completed.delegation.status).toBe("completed");
-    expect(completed.result.response).toBe("자식 작업이 끝났습니다.");
-    expect(stopped).toEqual([2]);
-    database.close();
-  });
-
-  it("busy인 위임 채팅은 완료되어도 자동 종료하지 않는다", async () => {
-    const { completed, stopped, database } = await runDelegationCompletion({
-      origin: "delegation",
-      busyAtComplete: 1,
-    });
     expect(completed.delegation.status).toBe("completed");
     expect(stopped).toEqual([]);
     database.close();
@@ -1077,9 +1092,33 @@ describe("로컬 에이전트 브리지", () => {
       .get("fire-and-forget-settle") as { result_json: string; completed_at: string };
     expect(stored.completed_at).toBeTruthy();
     expect(JSON.parse(stored.result_json)).toMatchObject({ response: "위임 작업이 끝났습니다." });
-    expect(stopped).toEqual([2]);
+    expect(stopped).toEqual([]);
     expect(await bridge.settleOpenDelegations()).toBe(0);
     database.close();
+  });
+
+  // 공급자가 요청을 막아 끝났는데 진행 설명만 답으로 돌려주거나, 답이 없으면 끝난 줄 몰랐다(#257).
+  it("오류로 끝난 자식은 이유와 함께 확정하고, 오류 뒤에 답했으면 정상으로 본다 (#257)", async () => {
+    const at = "2026-08-21T09:30:01.000Z"; const failure = { id: "e", role: "system", kind: "error", content: "요청이 막혔습니다.", createdAt: at };
+    const say = (kind: string, content: string) => ({ id: `a-${kind}`, role: "assistant", kind, content, createdAt: at });
+    for (const [added, expected] of [
+      [[failure], { response: "오류로 끝났습니다. 요청이 막혔습니다.", turnError: "요청이 막혔습니다." }],
+      [[say("message", "먼저 읽겠습니다."), failure], { response: "먼저 읽겠습니다.", turnError: "요청이 막혔습니다." }],
+      [[failure, say("turn_end", "끝냈습니다.")], { response: "끝냈습니다.", turnError: undefined }],
+    ] as const) {
+      const dataDir = createRoot("wam-bridge-error-data-"); const database = createDatabase(dataDir); const messages: unknown[] = []; let turnEndedAt: string | null = null;
+      database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-error-project-"));
+      for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, 'codex', ?, 'running', '작업', ?, 0)").run(id, `t${id}`, `${id}.jsonl`);
+      const bridge = new AgentBridge({
+        database, adapters: [{ id: "codex", displayLabel: "Codex" }] as unknown as ProviderAdapter[], historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache, socketPath: path.join(dataDir, "a.sock"),
+        sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => { messages.push({ id: "u", role: "user", kind: "text", content: text, createdAt: "2026-08-21T09:30:00.000Z" }, ...added); turnEndedAt = at; return text; } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      });
+      await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "error-end" } });
+      expect(await bridge.settleOpenDelegations()).toBe(1);
+      const result = JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json);
+      expect({ response: result.response, turnError: result.turnError }).toEqual(expected);
+      database.close();
+    }
   });
 
   it("아직 일하는 자식의 위임은 주기 확정으로 완료하지 않는다", async () => {
@@ -1317,7 +1356,7 @@ describe("로컬 에이전트 브리지", () => {
     const projectPath = createRoot("web-agent-manager-bridge-project-");
     const database = createDatabase(dataDir);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(projectPath);
-    const socketPath = path.join(dataDir, "web-agent-manager-agent.sock");
+    const socketPath = agentSocketPath(dataDir);
     const bridge = new AgentBridge({
       database,
       adapters: [],
@@ -1329,7 +1368,7 @@ describe("로컬 에이전트 브리지", () => {
     await bridge.start();
     const response = await socketCall(socketPath, "projects.list", {});
 
-    expect(fs.statSync(socketPath).mode & 0o777).toBe(0o600);
+    if (!WINDOWS) expect(fs.statSync(socketPath).mode & 0o777).toBe(0o600);
     expect(response).toMatchObject({ id: "test", ok: true });
     expect(response.result).toMatchObject({ projects: [{ id: 1, name: "sample" }] });
     await bridge.close();

@@ -10,6 +10,7 @@ import type { ProviderAdapter } from "../src/server/providers/provider";
 import { AgentBridge } from "../src/server/services/agent-bridge";
 import type { HistoryCache } from "../src/server/services/history-cache";
 import type { SessionManager } from "../src/server/services/session-manager";
+import { agentSocketPath } from "../src/server/core/agent-socket";
 
 const temporaryRoots: string[] = [];
 const scriptPath = path.resolve("scripts/web-agent-manager-agent.ts");
@@ -46,7 +47,7 @@ async function captureAgentParams(
   params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const root = createRoot("wam-agent-cli-");
-  const socketPath = path.join(root, "agent.sock");
+  const socketPath = agentSocketPath(root);
   const received: Array<{ params?: Record<string, unknown> }> = [];
   const server = net.createServer((socket) => {
     socket.setEncoding("utf8");
@@ -142,7 +143,7 @@ describe("브리지 CLI 기본 sourceChatId", () => {
       INSERT INTO chats(id, project_id, provider, tmux_name, status, title)
       VALUES (2, 1, 'claude', 'web_agent_manager_chat_2', 'running', '자식')
     `).run();
-    const socketPath = path.join(dataDir, "web-agent-manager-agent.sock");
+    const socketPath = agentSocketPath(dataDir);
     const bridge = new AgentBridge({
       database,
       adapters: [
@@ -208,9 +209,72 @@ describe("MCP 도구 읽기 전용 표시", () => {
     const others = tools.filter((tool) => tool.annotations?.readOnlyHint !== true).map((tool) => tool.name.replace("web_agent_manager_", "")).sort();
 
     expect(readOnly).toEqual([
-      "delegation_status", "get_context", "list_chats", "list_models", "list_projects", "wait_delegation",
+      "delegation_status", "discussion_status", "get_context", "list_chats", "list_computers", "list_memories", "list_models", "list_projects", "orchestration_status", "wait_delegation",
     ]);
-    expect(others).toEqual(["delegate", "delegate_and_wait", "snapshot_context"]);
+    expect(others).toEqual(["answer_question", "ask_parent", "cancel_discussion", "continue_discussion", "delegate", "delegate_and_wait", "remember", "snapshot_context", "start_discussion", "start_orchestration", "update_orchestration"]);
+  });
+});
+
+describe("MCP 공급자 선택지", () => {
+  // #100: 서버는 agy를 받는데 도구 선택지에 없어 위임·토론에 고를 수 없었다.
+  it("공급자를 고르는 모든 도구가 agy까지 같은 목록을 제공한다", async () => {
+    const lists = [...JSON.stringify(await listMcpTools()).matchAll(/"enum":(\["codex"[^\]]*\])/g)].map((match) => JSON.parse(match[1]!));
+    expect(lists).toHaveLength(7);
+    for (const list of lists) expect(list).toEqual(["codex", "claude", "grok", "antigravity"]);
+  });
+});
+
+describe("MCP 질문·토론 도구 연결", () => {
+  // 도구 이름이 브리지 메서드로 이어지고, 자식 채팅 번호가 환경변수에서 붙는지 실제 프로세스로 확인한다(#99, #100).
+  it("도구 호출을 맞는 브리지 메서드로 보낸다", async () => {
+    const root = createRoot("web-agent-manager-mcp-discussion-");
+    const socketPath = agentSocketPath(root);
+    const received: Array<{ method: string; params: Record<string, unknown> }> = [];
+    const server = net.createServer((socket) => {
+      socket.setEncoding("utf8");
+      socket.on("data", (chunk: string) => {
+        const request = JSON.parse(chunk.split("\n")[0]) as { id: string; method: string; params: Record<string, unknown> };
+        received.push(request);
+        socket.write(`${JSON.stringify({ id: request.id, ok: true, result: { method: request.method } })}\n`);
+      });
+    });
+    server.listen(socketPath);
+    await once(server, "listening");
+    const child = spawn(process.execPath, [tsxCli, scriptPath, "--mcp"], { env: isolatedEnv({ WEB_AGENT_MANAGER_BRIDGE_SOCKET: socketPath, WEB_AGENT_MANAGER_CHAT_ID: "7" }), cwd: path.resolve(".") });
+    child.stdout.setEncoding("utf8");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 20_000);
+    const calls = {
+      web_agent_manager_ask_parent: "delegation.ask",
+      web_agent_manager_answer_question: "delegation.answer",
+      web_agent_manager_start_discussion: "discussion.start",
+      web_agent_manager_continue_discussion: "discussion.continue",
+      web_agent_manager_discussion_status: "discussion.status",
+      web_agent_manager_cancel_discussion: "discussion.cancel",
+      web_agent_manager_start_orchestration: "orchestration.start",
+      web_agent_manager_update_orchestration: "orchestration.update",
+      web_agent_manager_orchestration_status: "orchestration.status",
+      web_agent_manager_remember: "memory.save",
+      web_agent_manager_list_memories: "memory.list",
+    };
+    try {
+      let stdout = "";
+      const answered = new Promise<void>((resolve) => {
+        child.stdout.on("data", (chunk: string) => {
+          stdout += chunk;
+          if (stdout.trimEnd().split("\n").length === Object.keys(calls).length) resolve();
+        });
+      });
+      Object.keys(calls).forEach((name, index) => {
+        child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", id: index, method: "tools/call", params: { name, arguments: {} } })}\n`);
+      });
+      await answered;
+      expect(received.map((item) => item.method).sort()).toEqual(Object.values(calls).sort());
+      expect(received.every((item) => item.params.sourceChatId === 7)).toBe(true);
+    } finally {
+      clearTimeout(timer);
+      child.kill();
+      server.close();
+    }
   });
 });
 
@@ -218,7 +282,7 @@ describe("MCP 요청 동시 처리", () => {
   // 최대 15분 걸리는 작업 대기 중에 모델 목록 조회가 줄 서서 120초 넘게 멈췄다(실사용, #169 후속).
   it("응답하지 않는 작업 대기 중에도 다른 조회 요청은 바로 응답한다", async () => {
     const root = createRoot("web-agent-manager-mcp-concurrency-");
-    const socketPath = path.join(root, "bridge.sock");
+    const socketPath = agentSocketPath(root);
     const held: net.Socket[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");

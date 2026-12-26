@@ -41,6 +41,15 @@ export WEB_AGENT_MANAGER_PORT="${WEB_AGENT_MANAGER_PORT:-14003}"
 
 log() { printf '%s [supervisor] %s\n' "$(date -Is)" "$1" | tee -a "$LOG_FILE"; }
 
+# 비로그인 셸(docker exec 등)에서는 PATH에 Volta가 빠져 시스템 Node(구버전)가 잡힐 수 있다.
+# 그대로 띄우면 의존성 버전 검사로 즉시 죽고 재시작만 반복하므로, 루프 진입 전에 원인을 남기고 끝낸다.
+REQUIRED_NODE_MAJOR="${WAM_REQUIRED_NODE_MAJOR:-22}"
+NODE_MAJOR="$("$NODE_BIN" -p 'process.versions.node.split(".")[0]' 2>/dev/null || echo 0)"
+if [ "$NODE_MAJOR" -lt "$REQUIRED_NODE_MAJOR" ] 2>/dev/null || [ -z "$NODE_MAJOR" ]; then
+  log "Node $REQUIRED_NODE_MAJOR 이상이 필요한데 $NODE_BIN 은 v$("$NODE_BIN" -v 2>/dev/null | tr -d v)이다. PATH에 Volta를 넣거나 WAM_NODE_BIN을 지정하세요."
+  exit 1
+fi
+
 # 프로세스 생존만으로는 부족하다. 서버가 SIGTERM을 받으면 server.close() 콜백이 열린 WebSocket 때문에
 # 끝나지 않아, 리스너만 닫힌 채 프로세스가 매달리는 상태가 실제로 발생한다(서비스는 죽었는데 PID는 살아있음).
 # 그래서 헬스 응답을 살아있음의 기준으로 삼는다. curl은 설치 의존성이 아니라서, 이미 쓰는 Node로 친다.
