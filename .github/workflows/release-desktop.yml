@@ -181,6 +181,10 @@ jobs:
             # 앞 단계에서 켠 앱이 다 꺼진 뒤 처음 쓰는 상태로 되돌린다.
             for _ in $(seq 30); do curl -fs -m 1 http://127.0.0.1:4317/health >/dev/null || break; sleep 1; done; sleep 3
             rm -rf "$HOME/Library/Application Support/web-agent-manager"
+            # 앞 단계가 켠 tmux와 터미널 앱에는 시험용 AI 주소가 없어 CLI가 로그인을 요구한다. 새로 켜지게 끈다.
+            tmux kill-server || true
+            osascript -e 'tell application "Terminal" to quit' || true
+            sleep 3
           fi
           npx tsx scripts/check-desktop-app.ts "$app"
       - if: ${{ failure() }}
