@@ -310,11 +310,16 @@ try {
       await page.screenshot({ path: path.join(shots, `터미널-${provider}.png`) });
       await page.getByRole("button", { name: "채팅 모드" }).click(); await page.locator(".composer textarea").waitFor({ timeout: 10_000 });
     });
-    await step(`${provider} 채팅을 껐다 켜도 같은 대화가 이어진다`, async () => {
-      await ok("POST", `/chats/${chats[provider]}/stop`); await until("중지", () => chatRow(chats[provider]), (row) => row.status === "stopped");
-      await ok("POST", `/chats/${chats[provider]}/start`); await until("다시 시작", () => terminal(chats[provider]), (value) => value.status === "running" && value.text.length > 200, 45_000);
-      await sleep(3_000); await ok("POST", `/chats/${chats[provider]}/messages`, { text: `${provider} 다시 켠 뒤` });
-      await until("이어진 답변", () => messages(provider), (value) => value.includes(`가짜 응답입니다: ${provider} 다시 켠 뒤`) && value.includes(`${provider} 첫 메시지`), 60_000);
+    // 가끔 생기는 실패를 찾을 때는 WAM_CHECK_RESTARTS로 여러 번 되풀이한다.
+    for (let turn = 1; turn <= Number(process.env.WAM_CHECK_RESTARTS || 1); turn += 1) await step(`${provider} 채팅을 껐다 켜도 같은 대화가 이어진다${turn > 1 ? ` ${turn}` : ""}`, async () => {
+      const id = chats[provider]; const sentence = `${provider} 다시 켠 뒤 ${turn}번째`;
+      await ok("POST", `/chats/${id}/stop`); await until("중지", () => chatRow(id), (row) => row.status === "stopped");
+      await ok("POST", `/chats/${id}/start`); await until("다시 시작", () => terminal(id), (value) => value.status === "running" && value.text.length > 200, 45_000);
+      try {
+        await sleep(3_000); await ok("POST", `/chats/${id}/messages`, { text: sentence });
+        await until("이어진 답변", () => messages(provider), (value) => value.includes(`가짜 응답입니다: ${sentence}`) && value.includes(`${provider} 첫 메시지`), 60_000);
+        await sleep(1_500); await until("작업 끝 표시", () => chatRow(id), (row) => !row.busy, 30_000);
+      } catch (error) { throw new Error(`${(error as Error).message}\n터미널: ${JSON.stringify(await terminal(id)).slice(-2500)}`); }
     });
   }
   await step("채팅 이름 변경과 대화 검색이 된다", async () => {

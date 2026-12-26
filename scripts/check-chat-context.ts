@@ -42,13 +42,18 @@ export async function checkChatContext({ ok, step, ai, projectId, providers }: C
     }
     throw new Error(`${what}: ${timeoutMs / 1000}초 안에 되지 않았습니다. 마지막: ${last instanceof Error ? last.message : JSON.stringify(last)?.slice(0, 500)}`);
   }
+  // 답이 화면보다 먼저 기록되면 작업 중 표시가 잠깐 꺼졌다 켜질 수 있어, 1.5초 동안 이어서 꺼져 있을 때 끝난 것으로 본다.
+  async function idle(id: number): Promise<void> {
+    let since = 0;
+    await until("작업 끝", () => row(id), (chat) => { if (chat.busy || !chat.provider_session_id) since = 0; else since ||= Date.now(); return Boolean(since) && Date.now() - since >= 1_500; });
+  }
   // 메시지를 보내고, 그 메시지가 든 AI 요청을 돌려준다.
   async function send(id: number, text: string): Promise<string> {
     await until("CLI 준비", () => row(id), (chat) => chat.status === "running" && !chat.busy, 60_000); await sleep(3_000);
     const from = ai.bodies.length;
     await ok("POST", `/chats/${id}/messages`, { text });
     await until("답변", () => ok("GET", `/chats/${id}/messages`), (value) => JSON.stringify(value).includes(`가짜 응답입니다: ${text}`));
-    await until("작업 끝", () => row(id), (chat) => !chat.busy && chat.provider_session_id);
+    await idle(id);
     return ai.bodies.slice(from).filter((body) => body.includes(text)).join("\n");
   }
   const stopAndDelete = async (id: number): Promise<void> => {

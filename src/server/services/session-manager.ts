@@ -1601,6 +1601,9 @@ export class SessionManager {
       if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
       if (terminal.autoApproveRecheckTimer) clearTimeout(terminal.autoApproveRecheckTimer);
       this.disposeTerminalScreen(terminal);
+      // 껐다가 바로 켜면 옛 터미널의 종료가 새 터미널이 붙은 뒤에 온다. 새 터미널의 연결을 지우지 않는다(#246).
+      const current = this.terminals.get(chat.id);
+      if (current && current !== terminal) return;
       this.terminals.delete(chat.id);
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);

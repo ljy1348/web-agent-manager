@@ -166,6 +166,24 @@ describe("SessionManager 새 세션 ID 예약", () => {
     manager.close();
   });
 
+  it("껐다가 바로 켠 채팅은 옛 터미널이 늦게 끝나도 새 터미널과 연결을 유지한다(#246)", async () => {
+    const { database, manager, chatId, setStoredHistory } = buildManager("codex", false);
+    setStoredHistory("saved-session");
+    manager.start(chatId, true);
+    const oldExit = ptyExitCallback!;
+    await manager.stop(chatId, null as never);
+    manager.start(chatId, true);
+    const terminals = (manager as unknown as { terminals: Map<number, unknown> }).terminals;
+    const attached = terminals.get(chatId);
+    oldExit({ exitCode: 0 });
+    expect(attached).toBeDefined();
+    expect(terminals.get(chatId)).toBe(attached);
+    expect(database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running" });
+    ptyExitCallback!({ exitCode: 0 });
+    expect(terminals.has(chatId)).toBe(false);
+    manager.close();
+  });
+
   it("예상하지 못한 빈 터미널 종료는 채팅을 목록에서 제거하고 외부 알림은 보내지 않는다", async () => {
     const { database, manager, chatId, notify } = buildManager("codex", false);
     manager.start(chatId, false);

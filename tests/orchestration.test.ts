@@ -255,7 +255,7 @@ describe("멈췄을 때", () => {
     expect(service.hasQuestion(orchestration.id, question!.id)).toBe(true);
     expect(service.hasQuestion(orchestration.id, "다른 질문")).toBe(false);
     await main.bridge.execute({ method: "delegation.answer", params: { questionId: question!.id, answer: "파랑" } });
-    await vi.waitFor(async () => { await tick(); expect((await status()).a.status).toBe("completed"); });
+    await vi.waitFor(async () => { await tick(); expect((await status()).a.status).toBe("completed"); }, 10_000); // 윈도우는 git이 느려 기본 1초를 넘길 수 있다(#246)
   });
 });
 
