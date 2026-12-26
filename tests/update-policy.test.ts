@@ -6,6 +6,7 @@ import { ZipArchive } from "archiver";
 import { afterEach, describe, expect, it } from "vitest";
 import { evaluateUpdate, parseUpdatePolicy, type UpdateAdvisory } from "../src/server/core/update-policy";
 import { extractZip } from "../src/server/core/unzip";
+import { WINDOWS } from "./support/platform";
 
 const advisory = (fixedIn: string[], introducedIn?: string): UpdateAdvisory => ({ id: fixedIn.join(), title: "치명적인 문제", fixedIn, ...(introducedIn ? { introducedIn } : {}) });
 const evaluate = (current: string, released: string[], ...advisories: UpdateAdvisory[]) => {
@@ -95,7 +96,7 @@ describe("릴리스 ZIP 풀기", () => {
     const { file, target } = await zip({ "run.sh": { body: "#!/bin/sh\n", mode: 0o755 }, "문서/안내.md": { body: "가".repeat(5_000) }, "빈파일": { body: "" } });
     extractZip(file, target);
     expect(fs.readFileSync(path.join(target, "문서/안내.md"), "utf8")).toBe("가".repeat(5_000));
-    expect(fs.statSync(path.join(target, "run.sh")).mode & 0o111).not.toBe(0);
+    if (!WINDOWS) expect(fs.statSync(path.join(target, "run.sh")).mode & 0o111).not.toBe(0);
     expect(fs.statSync(path.join(target, "빈파일")).size).toBe(0);
   });
 

@@ -45,11 +45,13 @@ function loadOrCreateHookToken(dataDir: string): string {
 
 // scripts/의 훅 브리지를 운영에서는 빌드 산출물로, 개발에서는 tsx로 실행하는 명령을 만든다.
 // Windows의 `C:\Program Files\...\node.exe`처럼 공백이 있는 실행 경로도 깨지지 않게 실행 파일을 따옴표로 감싼다.
-export function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = []): string {
+export function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = [], shell: "default" | "powershell" = "default"): string {
   const script = process.env.NODE_ENV === "production"
-    ? `${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(config.rootDir, "dist", "server", "scripts", `${scriptName}.js`))}`
-    : `${JSON.stringify(path.join(config.rootDir, "node_modules", ".bin", "tsx"))} ${JSON.stringify(path.join(config.rootDir, "scripts", `${scriptName}.ts`))}`;
-  return [script, ...args.map((arg) => JSON.stringify(arg))].join(" ");
+    ? [process.execPath, path.join(config.rootDir, "dist", "server", "scripts", `${scriptName}.js`)]
+    : [path.join(config.rootDir, "node_modules", ".bin", "tsx"), path.join(config.rootDir, "scripts", `${scriptName}.ts`)];
+  // PowerShell은 따옴표로 시작하는 줄을 실행하지 않고 글자로 읽어 &가 있어야 한다.
+  if (shell === "powershell") return `& ${[...script, ...args].map((arg) => `'${arg.replaceAll("'", "''")}'`).join(" ")}`;
+  return [...script, ...args].map((arg) => JSON.stringify(arg)).join(" ");
 }
 
 // Codex `-c`로 넘길 훅 설정 한 줄을 만든다. 값은 TOML 인라인 배열이며 명령 문자열은 JSON 문자열 규칙으로
@@ -93,11 +95,14 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   // 붙여야 하므로 동기로, 턴 이벤트는 매 턴 프로세스 기동 지연이 입력을 막지 않게 async로 둔다(#92).
   // PermissionRequest는 사람 결정을 기다려야 해 동기이며, 서버의 9분 대기보다 길게 둔다(#95).
   const codexPermissionUrl = `http://127.0.0.1:${config.port}/internal/codex/permission`;
+  // Windows의 Codex는 훅 명령을 PowerShell로 실행한다(0.180.0 실측, #246).
+  const codexShell = process.platform === "win32" ? "powershell" : "default";
+  const codexEventBridge = bridgeCommand(config, "hook-event-bridge", [codexEventUrl], codexShell);
   const codexHookArgs = [
-    codexHookArg("SessionStart", eventBridge(codexEventUrl), { timeout: 10 }),
-    codexHookArg("PermissionRequest", bridgeCommand(config, "claude-permission-bridge", [codexPermissionUrl]), { timeout: 600 }),
-    codexHookArg("UserPromptSubmit", eventBridge(codexEventUrl), { async: true, timeout: 10 }),
-    codexHookArg("Stop", eventBridge(codexEventUrl), { async: true, timeout: 10 }),
+    codexHookArg("SessionStart", codexEventBridge, { timeout: 10 }),
+    codexHookArg("PermissionRequest", bridgeCommand(config, "claude-permission-bridge", [codexPermissionUrl], codexShell), { timeout: 600 }),
+    codexHookArg("UserPromptSubmit", codexEventBridge, { async: true, timeout: 10 }),
+    codexHookArg("Stop", codexEventBridge, { async: true, timeout: 10 }),
   ].flatMap((value) => ["-c", value]);
   // Grok HTTP 훅은 헤더가 없어 토큰·채팅 ID를 URL에 실어야 하므로 command 브리지를 쓴다. 입력에는
   // snake_case hook_event_name·session_id가 함께 오고 턴 ID만 camelCase promptId로 온다(실측).

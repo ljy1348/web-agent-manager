@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { resolveCliUpdate } from "../src/server/services/homebrew-update";
+import { WINDOWS } from "./support/platform";
 
 const dirs: string[] = [];
 afterEach(() => { for (const dir of dirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true }); });
@@ -20,7 +21,8 @@ function homebrew(file: string, command: string): { prefix: string; link: string
   return { prefix, link };
 }
 
-describe("CLI 업데이트 명령 고르기 (#143)", () => {
+// Homebrew는 Windows에 없다.
+describe.skipIf(WINDOWS)("CLI 업데이트 명령 고르기 (#143)", () => {
   it("Homebrew로 설치한 CLI는 그 패키지를 brew로 올린다", () => {
     const { prefix, link } = homebrew("Caskroom/antigravity-cli/1.6.2/.homebrew-command-wrappers/agy", "agy");
     fs.writeFileSync(path.join(prefix, "bin", "brew"), "", { mode: 0o755 });

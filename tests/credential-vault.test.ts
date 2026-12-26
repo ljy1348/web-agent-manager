@@ -9,6 +9,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { SlackNotifier } from "../src/server/services/slack";
 import { createToolRouter, tomlServerBlock } from "../src/server/routes/tool-routes";
+import { mode } from "./support/platform";
 
 function fixture(): { dataDir: string; database: AppDatabase; vault: CredentialVault; config: ReturnType<typeof loadConfig> } {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-vault-"));
@@ -35,8 +36,8 @@ describe("WAM credential vault", () => {
     expect(lease.released_at).not.toBeNull();
 
     const key = path.join(dataDir, "secrets", "credential-vault.key");
-    expect(fs.statSync(key).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.dirname(key)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(key).mode & 0o777).toEqual(mode(0o600));
+    expect(fs.statSync(path.dirname(key)).mode & 0o777).toEqual(mode(0o700));
   });
 
   it("암호문이 있는데 master key가 사라지거나 AAD가 변조되면 fail-fast 한다", () => {

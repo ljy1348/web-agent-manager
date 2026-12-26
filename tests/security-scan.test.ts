@@ -280,7 +280,8 @@ describe("연결된 컴퓨터에서 취약점 검사 (#213)", () => {
     pc.state.reply = (_chat, text) => text.includes(RETRY_PROMPT) ? json({ covered: "전체", findings: [finding("하나")] }) : text.includes("· 확인]") ? json({ results: [{ id: 1, verdict: "confirmed", evidence: "맥에서 재현" }] }) : "json을 빠뜨린 답";
     const { securityScans } = main.bridge;
     await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex" }, user);
-    for (let turn = 0; turn < 60 && securityScans.latest(7)!.status === "running"; turn += 1) { await main.bridge.settleOpenDelegations(); await securityScans.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); }
+    // 횟수가 아니라 시간으로 기다린다. 파일이 느린 컴퓨터에서는 사본을 푸는 데 오래 걸린다(#246).
+    for (const end = Date.now() + 25_000; Date.now() < end && securityScans.latest(7)!.status === "running";) { await main.bridge.settleOpenDelegations(); await securityScans.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); }
     expect(securityScans.latest(7)!.detail).toContain("확인된 취약점 1개");
     expect(securityScans.latest(7)).toMatchObject({ status: "done", findings: [{ title: "하나", status: "confirmed", evidence: "맥에서 재현" }] });
     const chats = pc.database.prepare("SELECT worktree_path AS folder FROM chats").all() as Array<{ folder: string }>;

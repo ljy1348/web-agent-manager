@@ -13,6 +13,7 @@ import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
 import { createCapacityReader, type ServerCapacity } from "../core/server-capacity";
+import { normalizePrompt } from "../core/prompt-match";
 import { DiscussionService } from "./agent-discussion";
 import { askParentFooter, DelegationQuestionService } from "./delegation-questions";
 import { REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService, projectHint } from "./remote-delegation";
@@ -115,8 +116,9 @@ interface BridgeDelegation {
 // 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#100)도 우리 요청이 온전히
 // 끝에 있으면 인정한다. 짧은 요청은 다른 입력의 끝과 우연히 같을 수 있어 정확히 같은 것만 인정한다.
 function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
-  const content = recorded.replace(/\r\n/g, "\n").trim();
-  return content === expected || (expected.length >= 40 && content.endsWith(expected));
+  const content = normalizePrompt(recorded);
+  const wanted = normalizePrompt(expected);
+  return content === wanted || (wanted.length >= 40 && content.endsWith(wanted));
 }
 
 // 끌 때 막 처리하던 짧은 요청이 답을 마칠 시간
@@ -931,7 +933,7 @@ export class AgentBridge {
     // (실사용: Grok이 답을 끝냈는데 완료를 못 알아채 유휴 정리로 실패). 그때는 전체 기록에서 찾는다.
     const searchFrom = messages.length >= delegation.baseline_message_count ? delegation.baseline_message_count : 0;
     const added = messages.slice(searchFrom);
-    const expectedPrompt = (delegation.history_prompt ?? delegation.prompt).replace(/\r\n/g, "\n").trim();
+    const expectedPrompt = delegation.history_prompt ?? delegation.prompt;
     let promptIndex = -1;
     for (let index = added.length - 1; index >= 0; index -= 1) {
       if (added[index].role === "user" && matchesDeliveredPrompt(added[index].content, expectedPrompt)) { promptIndex = index; break; }

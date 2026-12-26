@@ -7,6 +7,7 @@ import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import { createToolRouter, parseCatalogKinds } from "../src/server/routes/tool-routes";
+import { WINDOWS } from "./support/platform";
 
 const originalPath = process.env.PATH;
 const temporaryDirectories: string[] = [];
@@ -85,7 +86,8 @@ describe("도구 카탈로그 종류 한정", () => {
     expect(fs.existsSync(marker)).toBe(false);
   });
 
-  it("종류를 지정하지 않은 도구 탭 요청은 기존처럼 CLI MCP까지 조회한다", async () => {
+  // 셸 스크립트로 만든 가짜 CLI는 Windows에서 실행되지 않는다.
+  it.skipIf(WINDOWS)("종류를 지정하지 않은 도구 탭 요청은 기존처럼 CLI MCP까지 조회한다", async () => {
     const marker = installFakeClis();
     const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tool-project-all-"));
     temporaryDirectories.push(projectPath);

@@ -1,6 +1,5 @@
 // Windows에서 npm으로 설치한 CLI(codex.cmd, claude.cmd 등)는 배치 스크립트라 Node가 셸 없이 실행하지 않는다
 // (spawn/execFile이 EINVAL). 스크립트형 실행 파일만 cmd.exe로 감싸 실행하는 인자를 만든다(#143).
-// 인자는 앱이 정한 고정 값만 들어오므로, 공백·따옴표만 cmd 규칙대로 감싼다.
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 
@@ -11,9 +10,15 @@ export interface ResolvedCommand {
   verbatim: boolean;
 }
 
+// cmd.exe와 그 안의 프로그램이 인자를 원래 글자 그대로 읽게 감싼다.
 function quoteForCmd(value: string): string {
   if (/^[A-Za-z0-9_\-./:=@\\]+$/.test(value)) return value;
-  return `"${value.replace(/"/g, '""')}"`;
+  if (!/["%!^&|<>]|\\$/.test(value)) return `"${value}"`;
+  // 프로그램은 \"를 따옴표로 읽고, 따옴표 앞의 역슬래시는 두 배로 적어야 그대로 남는다.
+  const quoted = `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
+  // npm이 만든 .cmd는 받은 인자를 한 번 더 cmd로 넘기므로 특수 문자를 두 번 막는다(Codex 훅 설정이 깨져 켜지지 않았다, #246).
+  const escape = (text: string): string => text.replace(/[()\][%!^"`<>&|;, *?]/g, "^$&");
+  return escape(escape(quoted));
 }
 
 export function isWindowsScript(executable: string): boolean {

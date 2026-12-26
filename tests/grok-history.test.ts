@@ -291,7 +291,7 @@ describe("GrokAdapter 기록 파싱", () => {
   it("GROK_HOME 계정 슬롯의 기록 루트를 계산한다", () => {
     const adapter = new GrokAdapter();
     expect(adapter.historyRootFor(null)).toBe(path.join(os.homedir(), ".grok", "sessions"));
-    expect(adapter.historyRootFor("/data/agent-accounts/grok-second")).toBe("/data/agent-accounts/grok-second/sessions");
+    expect(adapter.historyRootFor("/data/agent-accounts/grok-second")).toBe(path.join("/data/agent-accounts/grok-second", "sessions"));
   });
 });
 
@@ -335,6 +335,9 @@ describe("GrokAdapter 화면 판정", () => {
 
   it("상태줄로 입력 가능·응답 생성 중을 구분한다", () => {
     expect(adapter.isReady(IDLE_SCREEN)).toBe(true);
+    // Windows는 입력창 기호를 >로 그린다(#246).
+    expect(adapter.isReady(IDLE_SCREEN.replaceAll("❯", ">"))).toBe(true);
+    expect(adapter.isReady(DRAFT_SCREEN.replaceAll("❯", ">"))).toBe(false);
     expect(adapter.isBusy(IDLE_SCREEN)).toBe(false);
     expect(adapter.isReady(BUSY_SCREEN)).toBe(false);
     expect(adapter.isBusy(BUSY_SCREEN)).toBe(true);
@@ -520,6 +523,6 @@ describe("GrokAdapter 사용량", () => {
 describe("Grok 훅 실행 환경(#96)", () => {
   it("전역 훅 브리지가 쓸 토큰 환경을 채팅 실행에 싣는다", () => {
     const adapter = new GrokAdapter({ WEB_AGENT_MANAGER_HOOK_TOKEN: "t" });
-    expect(adapter.createLaunch("/tmp").env).toEqual({ WEB_AGENT_MANAGER_HOOK_TOKEN: "t" });
+    expect(adapter.createLaunch("/tmp").env).toMatchObject({ WEB_AGENT_MANAGER_HOOK_TOKEN: "t" });
   });
 });

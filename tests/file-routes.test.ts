@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { createFileRouter } from "../src/server/routes/file-routes";
+import { mode } from "./support/platform";
 
 let closeServer: (() => Promise<void>) | undefined;
 
@@ -366,7 +367,7 @@ describe("파일 API", () => {
     const text = await save({ path: "note.txt", content: "새 내용" });
     expect(text.status).toBe(200);
     expect(fs.readFileSync(path.join(root, "note.txt"), "utf8")).toBe("새 내용");
-    expect(fs.statSync(path.join(root, "note.txt")).mode & 0o777).toBe(0o644);
+    expect(fs.statSync(path.join(root, "note.txt")).mode & 0o777).toEqual(mode(0o644));
 
     // 내부망에서는 민감 경로도 편집 대상이지만, 이진 파일과 디렉터리는 형식 판정에서 걸러야 한다.
     expect((await save({ path: ".env", content: "TOKEN=new" })).status).toBe(200);

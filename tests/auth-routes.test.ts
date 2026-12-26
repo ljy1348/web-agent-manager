@@ -13,6 +13,7 @@ import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { hashPassword, hashToken, timingSafeEqualString, verifyPassword } from "../src/server/core/security";
 import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "../src/server/core/network";
 import { createAuthRouter } from "../src/server/routes/auth-routes";
+import { mode } from "./support/platform";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 
@@ -826,7 +827,7 @@ describe("인증 라우트 보안", () => {
     const second = await (await fetch(`${baseUrl}/api/auth/one-time-codes`, { method: "POST", headers })).json();
 
     expect(stat.size).toBeGreaterThanOrEqual(32);
-    expect(stat.mode & 0o777).toBe(0o600);
+    expect(stat.mode & 0o777).toEqual(mode(0o600));
     // 시크릿이 매번 새로 만들어지면 이전에 발급한 코드가 교환되지 않는다.
     const exchanged = await fetch(`${baseUrl}/api/auth/one-time-login`, {
       method: "POST",

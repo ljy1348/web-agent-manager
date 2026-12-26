@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { directTerminalExists, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
+import { directTerminalExists, pasteDirectTerminal, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
 
 // 직접 PTY(Windows 노드, #144)로 띄운 세션은 tmux 대신 같은 키를 제어 문자로 PTY에 쓴다.
 const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B", up: "\x1b[A", tab: "\t" } as const;
@@ -35,8 +35,10 @@ export function sendTmuxKey(tmuxName: string, key: string): void {
 }
 
 // 프롬프트를 브래킷 붙여넣기로 보내 TUI가 빠른 키 입력 burst로 오인하지 않게 한다.
-export function pastePromptToTmux(tmuxName: string, text: string): void {
-  if (writeDirectTerminal(tmuxName, `\x1b[200~${text}\x1b[201~`)) return;
+export function pastePromptToTmux(tmuxName: string, prompt: string): void {
+  // `@파일`이나 `$스킬`로 끝나면 추천 목록이 열려 Enter가 전송 대신 추천을 고른다. 빈칸을 붙여 목록을 닫는다(#246).
+  const text = /(?:^|\s)[@$]\S*$/.test(prompt) ? `${prompt} ` : prompt;
+  if (pasteDirectTerminal(tmuxName, text)) return;
   const bufferName = `web_agent_manager_prompt_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const load = spawnSync("tmux", ["load-buffer", "-b", bufferName, "-"], { input: text, encoding: "utf8" });
   assertTmuxSuccess(load, "tmux 입력 버퍼를 만들지 못했습니다.");

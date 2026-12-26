@@ -10,6 +10,8 @@ export type TerminalBackend = "tmux" | "direct";
 
 let backend: TerminalBackend = "tmux";
 const sessions = new Map<string, IPty>();
+// 붙여넣기를 받지 못하는 CLI에서 줄바꿈 대신 보낼 키(#246).
+const newlineKeys = new Map<string, string>();
 
 export function setTerminalBackend(value: TerminalBackend): void {
   backend = value;
@@ -37,7 +39,7 @@ export function resolveTerminalExecutable(command: string, platform: NodeJS.Plat
 }
 
 // CLI를 PTY로 직접 실행하고 등록한다. 프로세스가 끝나면 등록에서 빠진다.
-export function spawnDirectTerminal(name: string, command: string, args: string[], options: { cwd: string; env: Record<string, string>; cols: number; rows: number }): IPty {
+export function spawnDirectTerminal(name: string, command: string, args: string[], options: { cwd: string; env: Record<string, string>; cols: number; rows: number; newlineKey?: string }): IPty {
   if (sessions.has(name)) throw new Error("이미 실행 중인 터미널입니다.");
   const resolved = resolvePtyCommand(resolveTerminalExecutable(command), args);
   const child = pty.spawn(resolved.file, resolved.args as string[], {
@@ -48,6 +50,7 @@ export function spawnDirectTerminal(name: string, command: string, args: string[
     env: { ...process.env, ...options.env, TERM: "xterm-256color" } as Record<string, string>,
   });
   sessions.set(name, child);
+  if (options.newlineKey) newlineKeys.set(name, options.newlineKey); else newlineKeys.delete(name);
   child.onExit(() => { if (sessions.get(name) === child) sessions.delete(name); });
   return child;
 }
@@ -58,6 +61,12 @@ export function writeDirectTerminal(name: string, data: string): boolean {
   if (!child) return false;
   child.write(data);
   return true;
+}
+
+// 글을 붙여 넣는다. 붙여넣기를 글자 입력으로 받는 CLI에는 줄바꿈을 전용 키로 바꿔 보내 줄이 붙거나 도중에 전송되지 않게 한다.
+export function pasteDirectTerminal(name: string, text: string): boolean {
+  const newline = newlineKeys.get(name);
+  return writeDirectTerminal(name, newline ? text.replaceAll("\t", "    ").replace(/\r?\n/g, newline) : `\x1b[200~${text}\x1b[201~`);
 }
 
 export function resizeDirectTerminal(name: string, cols: number, rows: number): boolean {

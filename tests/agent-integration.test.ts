@@ -9,6 +9,7 @@ import {
   AgentIntegrationManager,
   type AgentIntegrationRuntime,
 } from "../src/server/services/agent-integration";
+import { agentSocketPath } from "../src/server/core/agent-socket";
 
 const temporaryRoots: string[] = [];
 const databases: AppDatabase[] = [];
@@ -177,7 +178,7 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.integration).toMatchObject({ provider: "codex", skillsInstalled: true, mcpInstalled: true, ready: true });
     expect(addCall?.args).toEqual([
       "mcp", "add", "web-agent-manager",
-      "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
       "--", process.execPath, path.join(fixture.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js"), "--mcp",
     ]);
     expect(fs.realpathSync(path.join(fixture.config.homeDir, ".codex", "skills", "web-agent-manager-session-context"))).toBe(
@@ -196,7 +197,7 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.integration.ready).toBe(true);
     expect(addCall?.args.slice(0, 7)).toEqual([
       "mcp", "add", "--scope", "user", "web-agent-manager", "-e",
-      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
     ]);
     expect(fs.realpathSync(path.join(fixture.config.homeDir, ".claude", "skills", "web-agent-manager-delegate"))).toBe(
       fs.realpathSync(path.join(fixture.config.rootDir, "skills", "web-agent-manager-delegate")),
@@ -221,7 +222,7 @@ describe("에이전트 전역 연동 관리", () => {
     const result = await manager.install("antigravity");
     expect(result.integration).toMatchObject({ provider: "antigravity", skillsInstalled: true, mcpInstalled: true, ready: true });
     expect(fixture.calls.find((call) => call.args[1] === "add")?.args).toEqual([
-      "mcp", "add", "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      "mcp", "add", "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
       "web-agent-manager", "--", process.execPath, path.join(fixture.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js"), "--mcp",
     ]);
     expect(fs.realpathSync(path.join(fixture.config.homeDir, ".gemini", "config", "skills", "web-agent-manager-delegate"))).toBe(
@@ -247,7 +248,7 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.integration).toMatchObject({ provider: "grok", skillsInstalled: true, mcpInstalled: true, ready: true });
     expect(addCall?.args).toEqual([
       "mcp", "add", "--scope", "user", "web-agent-manager", "-e",
-      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
       "--", process.execPath, path.join(fixture.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js"), "--mcp",
     ]);
     expect(fixture.calls.every((call) => !(call.args[0] === "mcp" && call.args[1] === "get"))).toBe(true);

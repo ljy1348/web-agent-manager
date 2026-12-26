@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../src/server/core/database";
 import { showsExternalChatsByDefault, type AppConfig } from "../src/server/core/config";
 import { CodexAdapter } from "../src/server/providers/codex";
-import { currentRolloutFile } from "../src/server/providers/codex-rollout-file";
+import { currentRolloutFile, rolloutWrittenAt } from "../src/server/providers/codex-rollout-file";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { ApprovalService } from "../src/server/services/approval";
 import { HistoryCache } from "../src/server/services/history-cache";
@@ -139,4 +139,20 @@ describe("WAM 밖에서 한 대화 보이기 (#145)", () => {
       expect(chats().map(({ session, origin }) => [session, origin])).toEqual([["x", show ? "user" : "delegation"], ["delegated", "delegation"]]);
     });
   }
+
+  it("윈도우에서는 수정 시각이 멈춰 있어도 기록 끝의 시각으로 마지막 쓰기를 안다(#246)", () => {
+    const folder = fs.mkdtempSync(path.join(os.tmpdir(), "wam-rollout-written-"));
+    try {
+      const file = path.join(folder, "rollout-a.jsonl");
+      const line = (timestamp: string) => `${JSON.stringify({ timestamp, type: "event_msg", payload: { text: "가".repeat(100) } })}\n`;
+      fs.writeFileSync(file, line("2026-12-26T01:00:00.000Z").repeat(500) + line("2026-12-26T01:10:00.000Z"));
+      const opened = new Date("2026-12-26T01:00:00.000Z");
+      fs.utimesSync(file, opened, opened);
+      expect(rolloutWrittenAt(file, "win32")).toBe(Date.parse("2026-12-26T01:10:00.000Z"));
+      expect(rolloutWrittenAt(file, "linux")).toBe(opened.getTime());
+      const later = new Date("2026-12-26T02:00:00.000Z");
+      fs.utimesSync(file, later, later);
+      expect(rolloutWrittenAt(file, "win32")).toBe(later.getTime());
+    } finally { fs.rmSync(folder, { recursive: true, force: true }); }
+  });
 });

@@ -27,10 +27,17 @@ const USER_QUERY_PATTERN = /<user_query>\s*([\s\S]*?)\s*<\/user_query>/;
 // 공통이라, 코드·문서 출력에 섞인 비슷한 문장을 승인 요청으로 오탐하지 않는 기준으로 쓴다.
 const APPROVAL_FOOTER_PATTERN = /^\s*\d+\/\d+:select\b/;
 
-// 입력창은 테두리 안에 "│ ❯ <내용>" 형태로 그려진다. 상태줄 위쪽에서 가장 마지막 것을 본다.
+// Windows에서는 Windows Terminal이 아니면 기호를 바꿔 그려(❯→>, ◆→♦) 승인·질문 화면을 읽지 못한다(1.0.116 실측, #246).
+// WAM 화면은 원래 기호를 그대로 보여줄 수 있으므로 Windows Terminal로 알린다.
+const WINDOWS_TERMINAL: Record<string, string> = process.platform === "win32" ? { WT_SESSION: "00000000-0000-4000-8000-000000000000" } : {};
+
+// Windows의 Grok은 붙여넣기를 글자 입력으로 받고 줄바꿈(LF)을 버린다(1.0.116 실측, #246). 콘솔이 알아듣는 Shift+Enter 누름·뗌으로 줄을 바꾼다.
+const WINDOWS_NEWLINE = process.platform === "win32" ? { newlineKey: "\x1b[13;28;13;1;16;1_\x1b[13;28;13;0;16;1_" } : {};
+
+// 입력창은 테두리 안에 "│ ❯ <내용>" 형태로 그려진다(Windows는 "│ > <내용>", #246). 상태줄 위쪽에서 가장 마지막 것을 본다.
 function readGrokComposer(lines: string[]): string | null {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
-    const match = lines[index].match(/^\s*[│|]\s*❯\s?(.*?)\s*[│|]\s*$/);
+    const match = lines[index].match(/^\s*[│|]\s*[❯>]\s?(.*?)\s*[│|]\s*$/);
     if (match) return match[1].trim();
   }
   return null;
@@ -484,7 +491,7 @@ export class GrokAdapter implements ProviderAdapter {
 
   // 숨김 판정 결과 캐시. 판정에 본문 파일을 읽어야 해서(내용 기반) 매 스캔마다 다시 읽지 않도록,
   // 사람 대화가 확인된 파일은 영구히 노출로 확정하고 아직 빈 기록만 mtime이 바뀔 때 다시 본다.
-  private readonly hiddenHistoryVerdicts = new Map<string, { mtimeMs: number; hidden: boolean }>();
+  private readonly hiddenHistoryVerdicts = new Map<string, { stamp: string; hidden: boolean }>();
 
   readonly promptQuirks = {
     // 긴 bracketed-paste를 TUI가 반영할 시간을 준 뒤 실제 제출 상태까지 확인한다(Claude와 같은 이유).
@@ -517,7 +524,7 @@ export class GrokAdapter implements ProviderAdapter {
     }
     if (resumeSessionId) args.push("--resume", resumeSessionId);
     else if (newSessionId) args.push("--session-id", newSessionId);
-    return { command: "grok", args, env: this.hookEnvironment };
+    return { command: "grok", args, env: { ...this.hookEnvironment, ...WINDOWS_TERMINAL }, ...WINDOWS_NEWLINE };
   }
 
   // 기존 Grok 세션을 네이티브 `--fork-session`으로 분기해 새 UUID 세션으로 연다.
@@ -543,7 +550,7 @@ export class GrokAdapter implements ProviderAdapter {
 
   // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
   rememberVisibleHistoryFile(file: string): void {
-    this.hiddenHistoryVerdicts.set(path.join(path.dirname(file), CHAT_HISTORY_FILE), { mtimeMs: 0, hidden: false });
+    this.hiddenHistoryVerdicts.set(path.join(path.dirname(file), CHAT_HISTORY_FILE), { stamp: "", hidden: false });
   }
 
   // 대화·턴 종료·턴 토큰과 무관한 Grok 내부 기록은 채팅 목록에 올리지 않는다(prompt_history.jsonl,
@@ -560,15 +567,16 @@ export class GrokAdapter implements ProviderAdapter {
     const cached = this.hiddenHistoryVerdicts.get(chatHistory);
     // 한 번이라도 사람 대화가 확인된 기록은 이후 그 대화가 사라질 수 없으므로 영구히 노출로 확정한다.
     if (cached && !cached.hidden) return false;
-    let mtimeMs: number;
+    let stamp: string;
     try {
-      mtimeMs = fs.statSync(chatHistory).mtimeMs;
+      const stat = fs.statSync(chatHistory);
+      stamp = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       return false;
     }
-    if (cached && cached.mtimeMs === mtimeMs) return cached.hidden;
+    if (cached && cached.stamp === stamp) return cached.hidden;
     const hidden = !hasGrokUserQuery(chatHistory);
-    this.hiddenHistoryVerdicts.set(chatHistory, { mtimeMs, hidden });
+    this.hiddenHistoryVerdicts.set(chatHistory, { stamp, hidden });
     return hidden;
   }
 

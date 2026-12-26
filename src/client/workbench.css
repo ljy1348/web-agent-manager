@@ -689,6 +689,8 @@
 .settings-page .settings-detail > .card { padding: 0; border: 0; border-radius: 0; box-shadow: none; }
 .settings-page .settings-detail .card-top { margin-bottom: 12px; color: var(--text); font-family: inherit; font-size: 18px; letter-spacing: 0; text-transform: none; }
 .settings-page .settings-detail :is(p, small, label, .muted, li, summary strong, td, th) { font-size: 13.5px; }
+/* 긴 이름이 든 선택 칸이 휴대폰 화면을 옆으로 밀지 않게 한다(글꼴이 넓은 macOS에서 넘쳤다, #246). */
+.settings-page .settings-detail :is(label, select) { min-width: 0; max-width: 100%; }
 .settings-page .settings-detail strong { font-size: 14px; }
 .settings-page .session-security-list { max-height: 420px; gap: 0; }
 .settings-page .session-security-card > button { margin-bottom: 16px; }

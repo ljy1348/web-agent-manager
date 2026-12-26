@@ -5,7 +5,7 @@ import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { HistoryBackgroundCommand, HistoryBackgroundTask, ProviderAdapter, HistorySession } from "../providers/provider";
 import { isLimitStillPending, pendingLimitNotice } from "./rate-limit-resume";
-import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
+import { currentRolloutFile, rolloutWrittenAt, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { Provider } from "../../shared/types";
 import { linkCommandRun } from "./command-runs";
 import { HistoryFileStates } from "./history-file-states";
@@ -21,6 +21,7 @@ import type { HookObserver } from "./agent-hook-events";
 import type { TaskCommandService } from "./task-command-service";
 import { canonicalPath, isInsideRoot, stripWindowsVerbatimPrefix } from "../core/security";
 import { PROVIDER_LABELS } from "../core/provider-labels";
+import { normalizePrompt } from "../core/prompt-match";
 
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
 // (`<세션ID>/subagents/agent-*.jsonl`)은 내부 레코드에 자기 고유 ID 없이 부모 세션의 sessionId를
@@ -192,10 +193,16 @@ function firstHistoryCwd(file: string): string | null {
   }
 }
 
+// 기록이 그사이 바뀌었는지 견줄 값을 만든다.
+function fileStamp(stat: fs.Stats): string {
+  return `${stat.mtimeMs}:${stat.size}`;
+}
+
 // 공급자 전역 세션 기록을 프로젝트·채팅 테이블에 동기화한다.
 // 메시지 본문은 DB에 미러링하지 않고 항상 JSONL을 신뢰 가능한 단일 소스로 그때그때 읽는다(history-cache 참고).
 export class HistorySynchronizer {
-  private readonly seenMtime = new Map<string, number>();
+  // 마지막으로 읽은 때의 수정 시각과 크기. 윈도우의 Codex 기록은 늘어도 수정 시각이 그대로라 크기도 본다(#246).
+  private readonly seenFiles = new Map<string, string>();
   // Grok처럼 한 세션의 본문·턴 종료·토큰이 여러 파일로 갈리는 공급자를 위해, DB가 가리키는 주 기록
   // 파일에서 실제 원본 파일 묶음을 역으로 찾는다. 전체 발견 스캔 때 채워 활성 채팅의 빠른 확인에 쓴다.
   private readonly sourceFilesByHistoryFile = new Map<string, Set<string>>();
@@ -323,7 +330,7 @@ export class HistorySynchronizer {
       this.rememberSource(historyFile, file);
       adapter.rememberVisibleHistoryFile?.(file);
     }
-    this.seenMtime.set(file, stat.mtimeMs);
+    this.seenFiles.set(file, fileStamp(stat));
     return true;
   }
 
@@ -369,7 +376,7 @@ export class HistorySynchronizer {
   // 채팅 연결이 끊긴 기록 파일을 다음 전체 스캔에서 다시 반영하게 한다. 파일이 바뀌지 않으면 syncFile이
   // 건너뛰므로, /clear로 채팅이 새 세션으로 옮겨진 옛 대화가 재시작 전까지 어느 채팅에도 등록되지 않았다(#91).
   forgetHistoryFile(file: string): void {
-    this.seenMtime.delete(file);
+    this.seenFiles.delete(file);
   }
 
   // 파일 하나의 변경을 확인하고, 바뀐 경우에만 파싱·DB 반영한다.
@@ -385,20 +392,21 @@ export class HistorySynchronizer {
       return;
     }
     const mtime = stat.mtimeMs;
-    if (this.seenMtime.get(file) === mtime) return;
+    const stamp = fileStamp(stat);
+    if (this.seenFiles.get(file) === stamp) return;
     const blocked = this.blockedFiles.get(file);
     if (blocked?.mtimeMs === mtime && !isAllowedProject(blocked.cwd, this.config.allowedRoots)) return;
     this.blockedFiles.delete(file);
     if (adapter.isHiddenHistoryFile?.(file)) {
       this.removeHiddenChat(adapter, file);
-      this.seenMtime.set(file, mtime);
+      this.seenFiles.set(file, stamp);
       this.fileStates.save(file, stat, { outcome: "hidden" });
       return;
     }
     const session = deferred ? this.historyCache.readOnce(adapter, file) : this.historyCache.get(adapter, file);
     if (!session) {
       if (Date.now() - mtime < EMPTY_SETTLED_MS) return;
-      this.seenMtime.set(file, mtime);
+      this.seenFiles.set(file, stamp);
       this.fileStates.save(file, stat, { outcome: "empty" });
       return;
     }
@@ -419,12 +427,12 @@ export class HistorySynchronizer {
       }
     }
     if (isLabWorkspace(session.cwd, this.config.dataDir)) {
-      this.seenMtime.set(file, mtime);
+      this.seenFiles.set(file, stamp);
       this.fileStates.save(file, stat, { outcome: "hidden" });
       return;
     }
     const persisted = this.persist(adapter, session, notifyCompletion, accountId);
-    this.seenMtime.set(file, mtime);
+    this.seenFiles.set(file, stamp);
     if (!persisted) this.fileStates.forget(file);
     else this.fileStates.save(file, stat, { outcome: "chat", chatId: persisted.chatId, historyFile: session.historyFile, sessionId: session.sessionId,
       lastMessageId: session.messages.at(-1)?.id, turnEndedAt: session.turnEndedAt, unfinished: persisted.unfinished });
@@ -453,7 +461,7 @@ export class HistorySynchronizer {
   private grewElsewhere(chatId: number, file: string, now: number): boolean {
     try {
       // Grok은 답변하는 동안 본문이 아니라 옆 파일에 계속 기록하므로 한 세션의 파일을 모두 본다.
-      const written = Math.max(...[...this.sourceFilesByHistoryFile.get(file) ?? [file]].map((source) => fs.statSync(currentRolloutFile(source)).mtimeMs));
+      const written = Math.max(...[...this.sourceFilesByHistoryFile.get(file) ?? [file]].map((source) => rolloutWrittenAt(currentRolloutFile(source))));
       return now - written < EXTERNAL_SILENCE_MS && written > Math.max(this.createdAt, (this.lastManagedAt.get(chatId) ?? 0) + EXTERNAL_STOP_GRACE_MS);
     } catch {
       return false;
@@ -492,12 +500,14 @@ export class HistorySynchronizer {
   }
 
   // 이미 WAM 채팅에 연결된 활성 기록과, 다른 앱에서 최근까지 쓴 기록만 2초마다 확인한다(#151). 아직 기록 파일이 없는 채팅이 실제 질문을
-  // 처리 중이면 새 파일을 찾을 때까지 전체 스캔으로 승격해 첫 응답·완료 반영이 30초 늦어지지 않는다.
+  // 처리 중이거나 막 만들었거나 방금 메시지를 보냈으면 새 파일을 찾을 때까지 전체 스캔으로 승격해 첫 응답·완료 반영이 30초 늦어지지 않는다.
+  // 짧은 답은 파일을 찾기 전에 끝나므로 작업 중 표시만 보면 놓친다(#246).
   syncActive(notifyCompletion = false): void {
     const unbound = this.database.prepare(`
       SELECT 1 FROM chats
       WHERE history_file IS NULL
-        AND (status IN ('starting', 'resuming') OR (status = 'running' AND busy = 1))
+        AND (status IN ('starting', 'resuming') OR (status = 'running'
+          AND (busy = 1 OR MAX(created_at, COALESCE(last_user_activity_at, '')) >= datetime('now', '-60 seconds'))))
       LIMIT 1
     `).get();
     if (unbound) {
@@ -540,7 +550,7 @@ export class HistorySynchronizer {
       const adapter = this.adapters.find((item) => item.id === row.provider);
       if (!adapter) continue;
       let mtimeMs: number;
-      try { mtimeMs = fs.statSync(currentRolloutFile(row.historyFile)).mtimeMs; } catch { continue; }
+      try { mtimeMs = rolloutWrittenAt(currentRolloutFile(row.historyFile)); } catch { continue; }
       // 기록이 계속 쌓이는 채팅은 읽어 둔 내용으로 판정하고, 멈춘 기록만 한 번 전체를 다시 읽는다. 긴 대화는 한 번에 몇 초씩 서버를 멈춘다(#198).
       if (Date.now() - mtimeMs >= BUSY_QUIET_MS && this.recheckedBusy.get(row.id) !== mtimeMs) {
         this.historyCache.invalidate(row.historyFile);
@@ -692,21 +702,21 @@ export class HistorySynchronizer {
         // 미리 지정할 수 없어도 JSONL의 첫 user 메시지와 정확히 같은 채팅을 찾을 수 있다. 같은 문구가
         // 동시에 전송된 경우에는 기록 시각과 가장 가까운 claim을 고른다.
         const firstUserMessage = session.messages.find((message) => message.role === "user");
-        const firstUserPrompt = firstUserMessage?.content.replace(/\r\n/g, "\n").trim();
+        const firstUserPrompt = normalizePrompt(firstUserMessage?.content ?? "");
         if (firstUserMessage && firstUserPrompt) {
           this.database.prepare("DELETE FROM chat_history_claims WHERE datetime(created_at) < datetime('now', '-1 day')").run();
           const claims = this.database.prepare(`
-            SELECT h.chat_id AS id, h.created_at AS createdAt
+            SELECT h.chat_id AS id, h.created_at AS createdAt, h.prompt
             FROM chat_history_claims h
             JOIN chats c ON c.id = h.chat_id
             JOIN projects p ON p.id = c.project_id
             WHERE c.provider = ? AND c.provider_session_id IS NULL AND p.path = ?
               AND c.worktree_path IS NULL AND (c.account_id = ? OR c.account_id IS NULL)
               AND c.status IN ('starting', 'running', 'resuming', 'stopped')
-              AND h.prompt = ?
-          `).all(session.provider, normalizedPath, accountId, firstUserPrompt) as Array<{ id: number; createdAt: string }>;
+          `).all(session.provider, normalizedPath, accountId) as Array<{ id: number; createdAt: string; prompt: string }>;
           const firstUserAt = Date.parse(firstUserMessage.createdAt);
           const matched = claims
+            .filter((candidate) => normalizePrompt(candidate.prompt) === firstUserPrompt)
             .map((candidate) => ({ ...candidate, distance: Math.abs(Date.parse(candidate.createdAt) - firstUserAt) }))
             .filter((candidate) => Number.isFinite(candidate.distance) && candidate.distance <= 60 * 60 * 1_000)
             .sort((left, right) => left.distance - right.distance || left.id - right.id)[0];
@@ -717,8 +727,8 @@ export class HistorySynchronizer {
         // 새 세션 ID를 미리 지정할 수 없는 Codex 위임이 동시에 여러 개 생기거나, 앞선 제출 실패 채팅이
         // 미귀속으로 남으면 상태·생성시각 휴리스틱만으로는 다음 JSONL이 엉뚱한 채팅에 붙는다. 위임은
         // 실제 터미널에 전달한 history_prompt를 보존하므로 첫 user 메시지가 정확히 같은 대상부터 고른다.
-        // 줄바꿈 형식과 양끝 공백만 정규화하고 내용 일부·제목으로 추측하지 않아 다른 작업을 가로채지 않는다.
-        const firstUserPrompt = session.messages.find((message) => message.role === "user")?.content.replace(/\r\n/g, "\n").trim();
+        // 공백 차이만 정규화하고 내용 일부·제목으로 추측하지 않아 다른 작업을 가로채지 않는다.
+        const firstUserPrompt = normalizePrompt(session.messages.find((message) => message.role === "user")?.content ?? "");
         if (firstUserPrompt) {
           const candidates = this.database.prepare(`
             SELECT c.id, COALESCE(d.history_prompt, d.prompt) AS deliveredPrompt
@@ -729,7 +739,7 @@ export class HistorySynchronizer {
               AND c.worktree_path IS NULL AND d.status IN ('pending', 'sent')
             ORDER BY d.created_at DESC, d.rowid DESC
           `).all(session.provider, normalizedPath) as Array<{ id: number; deliveredPrompt: string }>;
-          const matched = candidates.find((candidate) => candidate.deliveredPrompt.replace(/\r\n/g, "\n").trim() === firstUserPrompt);
+          const matched = candidates.find((candidate) => normalizePrompt(candidate.deliveredPrompt) === firstUserPrompt);
           if (matched) chat = { id: matched.id };
         }
       }
@@ -773,8 +783,8 @@ export class HistorySynchronizer {
         const existingFileRow = this.database.prepare("SELECT history_file FROM chats WHERE id = ?").get(chat.id) as { history_file: string | null } | undefined;
         if (existingFileRow?.history_file && existingFileRow.history_file !== session.historyFile && fs.existsSync(existingFileRow.history_file)) {
           try {
-            const currentMtime = fs.statSync(existingFileRow.history_file).mtimeMs;
-            const candidateMtime = fs.statSync(session.historyFile).mtimeMs;
+            const currentMtime = rolloutWrittenAt(existingFileRow.history_file);
+            const candidateMtime = rolloutWrittenAt(session.historyFile);
             if (candidateMtime < currentMtime) return null;
           } catch {
             // stat 실패 시 일반 갱신으로 진행한다.

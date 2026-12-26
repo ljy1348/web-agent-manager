@@ -59,7 +59,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await section.getByRole("button", { name: "복사하기" }).click();
     await expect(section.getByRole("button", { name: "복사됨" })).toBeVisible();
     const copied = await page.evaluate(() => navigator.clipboard.readText());
-    expect(copied.split("\n").slice(0, 4)).toEqual(["토큰 사용량 · 최근 30일 · 계정별", expect.stringContaining("새로 쓴 토큰 49M"), expect.stringMatching(/^- Claude · 기본: 46.5M \(95%\) = 입력 4.7M · 캐시 쓰기 34.9M · 출력 7M \/ 캐시 읽기 1.5B .*API 단가로 약 \$558$/), expect.stringMatching(/^ {2}- Opus 5.6: 40M/)]);
+    expect(copied.split(/\r?\n/).slice(0, 4)).toEqual(["토큰 사용량 · 최근 30일 · 계정별", expect.stringContaining("새로 쓴 토큰 49M"), expect.stringMatching(/^- Claude · 기본: 46.5M \(95%\) = 입력 4.7M · 캐시 쓰기 34.9M · 출력 7M \/ 캐시 읽기 1.5B .*API 단가로 약 \$558$/), expect.stringMatching(/^ {2}- Opus 5.6: 40M/)]);
 
     await section.getByRole("button", { name: "모델", exact: true }).click();
     await expect(rows.nth(0)).toContainText("Opus 5.6");

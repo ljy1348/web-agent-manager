@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import http from "node:http";
 import express, { type NextFunction, type Response } from "express";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/server/core/auth";
@@ -11,9 +11,10 @@ import { authenticateFederationAgent, createFederationAgentToken, FederationServ
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { applyCredential, credentialFile, readCredential } from "../src/server/services/credential-sync";
 import { createCredentialSyncRouter } from "../src/server/routes/credential-sync-routes";
+import { mode } from "./support/platform";
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
 // CI 러너처럼 GH_CONFIG_DIR·XDG_CONFIG_HOME이 설정된 환경에서도 가짜 홈의 gh 파일을 읽도록 테스트 동안 비운다.
 const ghEnvKeys = ["GH_CONFIG_DIR", "XDG_CONFIG_HOME"] as const;
 const savedGhEnv = new Map<string, string | undefined>();
@@ -41,10 +42,12 @@ function dirsWith(files: { gh?: string; codex?: string }) {
 }
 
 describe("credential sync to connected computers", () => {
+  // 실제 로그인 폴더가 아니라 시험용 홈을 보게 한다.
+  beforeEach(() => { vi.stubEnv("APPDATA", undefined); vi.stubEnv("GH_CONFIG_DIR", undefined); });
   it("uses WAM's CODEX_HOME and refuses keyring-only gh or malformed files", () => {
     const dirs = dirsWith({ codex: FAKE_CODEX });
     expect(credentialFile("codex", dirs, {})).toBe(path.join(dirs.codexHome, "auth.json"));
-    expect(credentialFile("github", dirs, { GH_CONFIG_DIR: "/custom/gh" })).toBe("/custom/gh/hosts.yml");
+    expect(credentialFile("github", dirs, { GH_CONFIG_DIR: "/custom/gh" })).toBe(path.join("/custom/gh", "hosts.yml"));
     expect(readCredential("codex", dirs)).toBe(FAKE_CODEX);
     expect(() => readCredential("github", dirs)).toThrow(/로그인 정보가 없습니다/);
     const keyring = dirsWith({ gh: "github.com:\n    user: fixture\n    git_protocol: https\n" });
@@ -57,10 +60,10 @@ describe("credential sync to connected computers", () => {
     for (let index = 0; index < 7; index += 1) applyCredential("codex", JSON.stringify({ tokens: { n: index } }), dirs);
     const file = credentialFile("codex", dirs, {});
     expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({ tokens: { n: 6 } });
-    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(file).mode & 0o777).toEqual(mode(0o600));
     const backups = fs.readdirSync(dirs.codexHome).filter((name) => name.startsWith("auth.json.wam-backup-"));
     expect(backups).toHaveLength(5);
-    for (const name of backups) expect(fs.statSync(path.join(dirs.codexHome, name)).mode & 0o777).toBe(0o600);
+    for (const name of backups) expect(fs.statSync(path.join(dirs.codexHome, name)).mode & 0o777).toEqual(mode(0o600));
   });
 
   it("copies gh/Codex credentials through the relay without echoing values, and rejects Claude", async () => {

@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { GithubAutoMergeService, classifyPullRequestCheckRollup } from "../src/server/services/github-auto-merge";
+import { WINDOWS } from "./support/platform";
 
 const runFile = promisify(execFile);
 const roots: string[] = [];
@@ -37,7 +38,8 @@ function harness(overrides: Record<string, unknown> = {}) {
   return { root, head, callsPath, service: new GithubAutoMergeService(runner), calls: () => fs.readFileSync(callsPath, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line) as string[]) };
 }
 
-describe("GitHub 조건부 자동 merge", () => {
+// 첫 줄로 실행 프로그램을 정하는 가짜 gh는 Windows에서 실행되지 않는다. 실제 gh.exe와 부르는 방법은 같다.
+describe.skipIf(WINDOWS)("GitHub 조건부 자동 merge", () => {
   it("pending check를 표시하고 head pin·native --auto 고정 argv로 예약·취소한다", async () => {
     const value = harness();
     const started = performance.now();

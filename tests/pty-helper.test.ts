@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ensurePtyHelperExecutable } from "../src/server/core/pty-helper";
+import { WINDOWS } from "./support/platform";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -17,7 +18,8 @@ function installRoot(): { root: string; helper: string } {
   return { root, helper };
 }
 
-describe("macOS 터미널 실행 파일 권한 (#144)", () => {
+// 실행 권한은 유닉스에만 있다.
+describe.skipIf(WINDOWS)("macOS 터미널 실행 파일 권한 (#144)", () => {
   it("macOS에서 실행 권한이 없을 때만 한 번 준다", () => {
     const { root, helper } = installRoot();
     expect(ensurePtyHelperExecutable(root, "darwin", "arm64")).toBe(true);

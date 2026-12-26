@@ -241,6 +241,7 @@ async function main(): Promise<void> {
   );
   const recoveredStructuredDeliveries = structuredTransport.recoverInterruptedDeliveries();
   if (recoveredStructuredDeliveries > 0) log.warn("재시작 전 진행 중이던 구조화 프롬프트를 재전송 없이 확인 필요 상태로 보존했다", { count: recoveredStructuredDeliveries });
+  structuredTransport.releaseAppServerOnly();
   const sessions = new SessionManager(database, adapters, realtime, approvals, notifications, accounts, credentialVault, structuredTransport);
   const recoveredPromptCommands = config.taskLedgerEnabled !== false ? taskCommands.recoverInterruptedCommands() : 0;
   if (recoveredPromptCommands > 0) {

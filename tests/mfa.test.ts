@@ -12,6 +12,7 @@ import { MfaService, totpCode } from "../src/server/core/mfa";
 import { hashPassword } from "../src/server/core/security";
 import { requireTrustedNetwork, requireTrustedNetworkOrMfa, requiresTrustedNetworkOrMfa } from "../src/server/core/network";
 import { createAuthRouter } from "../src/server/routes/auth-routes";
+import { mode } from "./support/platform";
 
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => { for (const item of cleanup.splice(0).reverse()) await item(); });
@@ -61,7 +62,7 @@ describe("TOTP MFA", () => {
     expect(recovery).toHaveLength(10);
     expect(codes!.every((code) => recovery.every((row) => !row.code_hash.includes(code.replaceAll("-", ""))))).toBe(true);
     expect(fs.statSync(keyPath).size).toBe(32);
-    expect(fs.statSync(keyPath).mode & 0o077).toBe(0);
+    expect(fs.statSync(keyPath).mode & 0o077).toEqual(mode(0));
     fs.rmSync(keyPath);
     expect(() => new MfaService(database, dataDir)).toThrow("master key가 없습니다");
   });

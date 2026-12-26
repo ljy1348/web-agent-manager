@@ -2119,6 +2119,8 @@ test("채팅과 GitHub 탭에서 채팅별 브랜치와 worktree를 전환한다
   await chatControl.getByRole("button", { name: "전환", exact: true }).click();
   expect(branchRequests).toEqual([{ chatId: 11, branch: "feature/existing", create: false, mode: "worktree" }]);
   await expect(chatControl.getByText("전용", { exact: true })).toBeVisible();
+  // 전환이 끝나 편집 창이 닫힌 뒤의 높이를 잰다.
+  await expect(desktopEditor).toHaveCount(0);
   expect(await chatControl.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(45);
   fs.mkdirSync("artifacts", { recursive: true });
   await page.screenshot({ path: "artifacts/ui-chat-branch-compact.png", fullPage: true });

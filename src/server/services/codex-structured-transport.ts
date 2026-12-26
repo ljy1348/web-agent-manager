@@ -48,7 +48,7 @@ export interface CodexStructuredTransportOptions {
   readiness: { snapshot(): Record<string, unknown> };
   connector?: CodexStructuredConnector;
   now?: () => Date;
-  // tmux가 없는 Windows 노드처럼 TUI로 되돌릴 수 없는 설치본. 모든 Codex 채팅(기존 대화 포함)을 app-server로
+  // 터미널을 쓸 수 없는 설치본에서 직접 켜는 모드. 모든 Codex 채팅(기존 대화 포함)을 app-server로
   // 보내고, 연결 실패는 TUI fallback 대신 다시 시도할 수 있는 오류로 남긴다(#143).
   appServerOnly?: boolean;
 }
@@ -163,6 +163,14 @@ export class CodexStructuredTransportService {
       this.callbacks.onStatus(chatId, "error", "서버 재시작으로 응답이 끊겼습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다.");
     }
     return affected.size;
+  }
+
+  // app-server 전용 모드를 끈 설치본에서, 그 모드로 배정된 채팅을 실제 CLI 터미널로 돌려보낸다(#246).
+  // 예전 Windows 기본값이 이 모드였다. 대화 번호는 채팅에 남아 있어 CLI가 같은 대화를 이어 연다.
+  releaseAppServerOnly(): number {
+    if (this.options.appServerOnly) return 0;
+    return this.database.prepare(`UPDATE codex_structured_transports SET state='fallback_tui', fallback_reason='terminal_available', current_turn_id=NULL, updated_at=?
+      WHERE cohort='app-server-only' AND state<>'fallback_tui'`).run(this.now().toISOString()).changes;
   }
 
   // 이미 배정된 채팅은 계속 같은 transport를 사용한다. 새 배정은 flag, cohort, quota, 두 shadow gate,

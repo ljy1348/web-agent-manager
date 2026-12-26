@@ -142,7 +142,7 @@ export function loadConfig(): AppConfig {
     runtimeEnabled: readProductEnv("DISABLE_RUNTIME") !== "1",
     updateCheckEnabled: readProductEnv("UPDATE_CHECK") ? readProductEnv("UPDATE_CHECK") !== "0" : readProductEnv("DISABLE_RUNTIME") !== "1",
     showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : showsExternalChatsByDefault(),
-    codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") ? readProductEnv("CODEX_APP_SERVER_ONLY") === "1" : process.platform === "win32",
+    codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") === "1",
     terminalBackend: readProductEnv("TERMINAL_BACKEND") === "direct" || (!readProductEnv("TERMINAL_BACKEND") && process.platform === "win32") ? "direct" : "tmux",
     taskLedgerEnabled: readProductEnv("TASK_LEDGER_V1") !== "0",
     codexAppServerShadowEnabled: readProductEnv("CODEX_APP_SERVER_SHADOW") === "1",

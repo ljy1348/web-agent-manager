@@ -42,6 +42,38 @@ jobs:
       - run: npm audit --audit-level=high
       - run: npm run verify
 
+  # 리눅스에서만 시험해 윈도우·맥 문제가 사용자에게서 드러났다. 두 시스템에서도 전체 시험을 통과해야 공개한다(#246).
+  device:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(inputs.platform == 'windows' && '["windows-latest"]' || inputs.platform == 'mac' && '["macos-latest"]' || '["windows-latest", "macos-latest"]') }}
+        part: [unit 1/2, unit 2/2, screen 1/2, screen 2/2]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - if: runner.os == 'macOS' && startsWith(matrix.part, 'unit')
+        run: brew install tmux
+      # 짧은 이름이나 심볼릭 링크가 섞인 임시 폴더 대신 보통 사용자 PC와 같은 경로를 쓴다.
+      - shell: bash
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then mkdir -p /c/wt; printf 'TEMP=C:\\wt\nTMP=C:\\wt\n' >> "$GITHUB_ENV"
+          else mkdir -p "$HOME/t"; echo "TMPDIR=$HOME/t" >> "$GITHUB_ENV"; fi
+      - shell: bash
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          if [ "${PART% *}" = unit ]; then npx vitest run --testTimeout=30000 --shard="${PART#* }"
+          else npx playwright test --shard="${PART#* }"; fi
+
   build:
     needs: verify
     strategy:
@@ -93,11 +125,6 @@ jobs:
           node scripts/check-pty-leak.mjs || true
           node scripts/fix-node-pty-mac.mjs
           node scripts/check-pty-leak.mjs
-      # 유닉스 권한 값이 없는 실제 Windows에서 비밀값 보관과 링크 연결이 되는지 설치 파일을 만들기 전에 확인한다(#245).
-      - name: Windows 비밀값 보관과 컴퓨터 연결 확인
-        if: matrix.platform == 'win'
-        timeout-minutes: 8
-        run: npx vitest run tests/owner-only.test.ts tests/direct-link.test.ts
       - run: npx electron-builder ${{ matrix.builder_args }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
@@ -115,6 +142,18 @@ jobs:
           foreach ($file in 'web-agent-manager.exe', 'resources/app.asar', 'resources/node/node.exe', 'resources/app.asar.unpacked/package.json') {
             if (-not (Test-Path "portable-check/$file")) { Write-Error "포터블 zip에 $file 이 없습니다."; exit 1 }
           }
+      - name: Windows 설치 파일로 설치하고 지우기
+        if: matrix.platform == 'win'
+        timeout-minutes: 5
+        shell: pwsh
+        run: |
+          Start-Process -Wait (Get-ChildItem release/desktop/*.exe | Select-Object -First 1).FullName -ArgumentList '/S'
+          $installed = Get-ChildItem "$env:LOCALAPPDATA/Programs", "$env:ProgramFiles" -Recurse -Depth 2 -Filter 'web-agent-manager.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $installed) { Write-Error '설치된 앱을 찾지 못했습니다.'; exit 1 }
+          & (Join-Path $installed.DirectoryName 'resources/node/node.exe') --version
+          Start-Process -Wait (Join-Path $installed.DirectoryName 'Uninstall web-agent-manager.exe') -ArgumentList '/S'
+          for ($i = 0; $i -lt 30 -and (Test-Path $installed.FullName); $i++) { Start-Sleep 1 }
+          if (Test-Path $installed.FullName) { Write-Error '지운 뒤에도 앱이 남아 있습니다.'; exit 1 }
       # 터미널 환경변수 없이 Finder처럼 켜서 서버가 응답하고 tmux를 찾는지 실제 macOS에서 확인한다(#142).
       - name: macOS 앱을 켜서 확인
         if: startsWith(matrix.platform, 'mac')
@@ -125,6 +164,32 @@ jobs:
             if [ "$(uname -m)" = arm64 ]; then brew install tmux; else printf '#!/bin/sh\nexit 1\n' > /usr/local/bin/tmux; chmod 755 /usr/local/bin/tmux; fi
           fi
           bash scripts/check-desktop-mac.sh
+      # 완성된 앱을 사용자처럼 켜서 가입·채팅·다른 WAM 연결·재시작까지 실제 CLI로 확인한다(#246).
+      - name: 완성된 앱을 처음부터 끝까지 써 보기
+        if: matrix.platform == 'win' || matrix.platform == 'mac-arm64'
+        timeout-minutes: 25
+        shell: bash
+        run: |
+          npm install -g @anthropic-ai/claude-code @openai/codex
+          if [ "$RUNNER_OS" = Windows ]; then
+            pwsh -Command 'irm https://x.ai/cli/install.ps1 | iex; irm https://antigravity.google/cli/install.ps1 | iex'
+            app=portable-check/web-agent-manager.exe
+          else
+            curl -fsSL https://x.ai/cli/install.sh | bash
+            curl -fsSL https://antigravity.google/cli/install.sh | bash
+            app=release/desktop/mac-arm64/web-agent-manager.app/Contents/MacOS/web-agent-manager
+            # 앞 단계에서 켠 앱이 다 꺼진 뒤 처음 쓰는 상태로 되돌린다.
+            for _ in $(seq 30); do curl -fs -m 1 http://127.0.0.1:4317/health >/dev/null || break; sleep 1; done; sleep 3
+            rm -rf "$HOME/Library/Application Support/web-agent-manager"
+          fi
+          npx tsx scripts/check-desktop-app.ts "$app"
+      - if: ${{ failure() }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: check-${{ matrix.platform }}
+          path: desktop-check
+          if-no-files-found: ignore
+          retention-days: 7
       - if: matrix.platform == 'linux'
         run: npm run release:package
       # 수동 빌드는 실행 확인이 실패해도 파일을 남긴다. 맥 배정을 오래 기다린 빌드를 버리지 않고 원인을 볼 수 있다.
@@ -144,7 +209,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)
-    needs: build
+    needs: [build, device]
     runs-on: ubuntu-latest
     permissions:
       contents: write

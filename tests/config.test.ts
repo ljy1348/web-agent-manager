@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { loadPrivateFcmEnv, loadServerEnv, parseAllowedRoots, readProductEnv, resolveHomeDir } from "../src/server/core/config";
+import { WINDOWS } from "./support/platform";
 
 const temporaryDirectories: string[] = [];
 
@@ -27,6 +28,8 @@ describe("loadPrivateFcmEnv", () => {
     expect(process.env.WEB_AGENT_MANAGER_FCM_ENABLED).toBe("1");
     expect(process.env.WEB_AGENT_MANAGER_FCM_PROJECT_ID).toBe("private-project");
 
+    // Windows의 권한은 파일마다가 아니라 폴더 접근 권한으로 제한한다(#245).
+    if (WINDOWS) return;
     fs.chmodSync(filename, 0o640);
     expect(() => loadPrivateFcmEnv()).toThrow("현재 사용자만 읽을 수 있는 일반 파일");
   });
@@ -47,6 +50,7 @@ describe("loadServerEnv", () => {
     expect(process.env.WEB_AGENT_MANAGER_PUBLIC_URL).toBe("https://wam.example.com");
     expect(process.env.WEB_AGENT_MANAGER_TRUSTED_PROXIES).toBe("10.0.0.1");
 
+    if (WINDOWS) return;
     fs.chmodSync(filename, 0o644);
     expect(() => loadServerEnv()).toThrow("서버 환경 파일은 현재 사용자만");
   });
@@ -79,9 +83,10 @@ describe("resolveHomeDir", () => {
 
 describe("parseAllowedRoots", () => {
   it("미설정 또는 빈 값이면 전체 파일시스템을 기본 허용한다", () => {
-    expect(parseAllowedRoots(undefined)).toEqual([path.resolve("/")]);
-    expect(parseAllowedRoots("")).toEqual([path.resolve("/")]);
-    expect(parseAllowedRoots(" , ")).toEqual([path.resolve("/")]);
+    const everywhere = WINDOWS ? expect.arrayContaining([path.resolve("/")]) : [path.resolve("/")];
+    expect(parseAllowedRoots(undefined)).toEqual(everywhere);
+    expect(parseAllowedRoots("")).toEqual(everywhere);
+    expect(parseAllowedRoots(" , ")).toEqual(everywhere);
   });
 
   it("명시한 경로가 있으면 해당 경로만 정규화한다", () => {

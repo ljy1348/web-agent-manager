@@ -10,6 +10,7 @@ import type { ProviderAdapter } from "../src/server/providers/provider";
 import { AgentBridge } from "../src/server/services/agent-bridge";
 import type { HistoryCache } from "../src/server/services/history-cache";
 import type { SessionManager } from "../src/server/services/session-manager";
+import { agentSocketPath } from "../src/server/core/agent-socket";
 
 const temporaryRoots: string[] = [];
 const scriptPath = path.resolve("scripts/web-agent-manager-agent.ts");
@@ -46,7 +47,7 @@ async function captureAgentParams(
   params: Record<string, unknown>,
 ): Promise<Record<string, unknown>> {
   const root = createRoot("wam-agent-cli-");
-  const socketPath = path.join(root, "agent.sock");
+  const socketPath = agentSocketPath(root);
   const received: Array<{ params?: Record<string, unknown> }> = [];
   const server = net.createServer((socket) => {
     socket.setEncoding("utf8");
@@ -142,7 +143,7 @@ describe("브리지 CLI 기본 sourceChatId", () => {
       INSERT INTO chats(id, project_id, provider, tmux_name, status, title)
       VALUES (2, 1, 'claude', 'web_agent_manager_chat_2', 'running', '자식')
     `).run();
-    const socketPath = path.join(dataDir, "web-agent-manager-agent.sock");
+    const socketPath = agentSocketPath(dataDir);
     const bridge = new AgentBridge({
       database,
       adapters: [
@@ -227,7 +228,7 @@ describe("MCP 질문·토론 도구 연결", () => {
   // 도구 이름이 브리지 메서드로 이어지고, 자식 채팅 번호가 환경변수에서 붙는지 실제 프로세스로 확인한다(#99, #100).
   it("도구 호출을 맞는 브리지 메서드로 보낸다", async () => {
     const root = createRoot("web-agent-manager-mcp-discussion-");
-    const socketPath = path.join(root, "bridge.sock");
+    const socketPath = agentSocketPath(root);
     const received: Array<{ method: string; params: Record<string, unknown> }> = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");
@@ -281,7 +282,7 @@ describe("MCP 요청 동시 처리", () => {
   // 최대 15분 걸리는 작업 대기 중에 모델 목록 조회가 줄 서서 120초 넘게 멈췄다(실사용, #169 후속).
   it("응답하지 않는 작업 대기 중에도 다른 조회 요청은 바로 응답한다", async () => {
     const root = createRoot("web-agent-manager-mcp-concurrency-");
-    const socketPath = path.join(root, "bridge.sock");
+    const socketPath = agentSocketPath(root);
     const held: net.Socket[] = [];
     const server = net.createServer((socket) => {
       socket.setEncoding("utf8");

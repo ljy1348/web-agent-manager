@@ -7,6 +7,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readPending, readUpdateResult, UPDATE_EXIT_CODE } from "../src/server/core/update-swap";
 import { desktopAsset, SelfUpdateService } from "../src/server/services/self-update";
+import { WINDOWS } from "./support/platform";
 
 const require = createRequire(import.meta.url);
 const desktop = require("../electron/desktop-update.cjs");
@@ -119,7 +120,7 @@ describe("데스크톱 앱 교체 (#148)", () => {
     expect(find("darwin", exec)).toEqual({ app, directory: path.join(root, "Applications/.web-agent-manager-update") });
     expect([find("darwin", exec, false), find("linux", exec)]).toEqual([null, null]);
     const moved = path.join(root, "AppTranslocation/x/d/web-agent-manager.app"); fakeApp(moved, "0.9.0");
-    expect(find("darwin", path.join(moved, "Contents/MacOS/web-agent-manager"))).toBeNull();
+    if (!WINDOWS) expect(find("darwin", path.join(moved, "Contents/MacOS/web-agent-manager"))).toBeNull();
     const exe = path.join(root, "win/web-agent-manager.exe"); put(exe);
     expect(find("win32", exe)).toBeNull();
     put(path.join(root, "win/Uninstall web-agent-manager.exe"));
@@ -128,7 +129,7 @@ describe("데스크톱 앱 교체 (#148)", () => {
     expect(desktop.UPDATE_EXIT_CODE).toBe(UPDATE_EXIT_CODE);
   });
 
-  // 실제 교체 스크립트를 가짜 앱과 가짜 open 명령으로 돌린다.
+  // 실제 교체 스크립트를 가짜 앱과 가짜 open 명령으로 돌린다. macOS용 셸 스크립트라 Windows에서는 건너뛴다.
   async function swap(onOpen: string, change: { withoutNext?: boolean; revert?: boolean } = {}) {
     const root = tempDir(); const app = path.join(root, "web-agent-manager.app"); const directory = path.join(root, ".web-agent-manager-update"); const target = { app, directory };
     fakeApp(app, "0.9.0"); fakeApp(path.join(directory, "next/web-agent-manager.app"), "0.9.1");
@@ -145,21 +146,21 @@ describe("데스크톱 앱 교체 (#148)", () => {
     return { app, directory, opened };
   }
 
-  it("앱이 꺼진 뒤 새 앱으로 바꿔 켜고, 이전 앱은 서버가 뜰 때까지 남긴다", async () => {
+  it.skipIf(WINDOWS)("앱이 꺼진 뒤 새 앱으로 바꿔 켜고, 이전 앱은 서버가 뜰 때까지 남긴다", async () => {
     const { app, directory, opened } = await swap('touch "DIR/launched"');
     await vi.waitFor(() => expect(opened()).toEqual(["0.9.1"]), { timeout: 5_000 });
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect([versionOf(app), versionOf(path.join(directory, "previous.app")), opened()]).toEqual(["0.9.1", "0.9.0", ["0.9.1"]]);
   });
 
-  it("새 앱이 먼저 정리를 끝내 표시가 없어져도 되돌리지 않는다", async () => {
+  it.skipIf(WINDOWS)("새 앱이 먼저 정리를 끝내 표시가 없어져도 되돌리지 않는다", async () => {
     const { app, opened } = await swap('rm -rf "DIR"');
     await vi.waitFor(() => expect(opened()).toEqual(["0.9.1"]), { timeout: 5_000 });
     await new Promise((resolve) => setTimeout(resolve, 1_500));
     expect([versionOf(app), opened()]).toEqual(["0.9.1", ["0.9.1"]]);
   });
 
-  it("새 앱이 켜지지 않으면 이전 앱으로 되돌려 켠다", async () => {
+  it.skipIf(WINDOWS)("새 앱이 켜지지 않으면 이전 앱으로 되돌려 켠다", async () => {
     for (const onOpen of ["exit 0", "exit 1"]) {
       const { app, opened } = await swap(onOpen);
       await vi.waitFor(() => expect(opened()).toEqual(["0.9.1", "0.9.0"]), { timeout: 8_000 });
@@ -167,7 +168,7 @@ describe("데스크톱 앱 교체 (#148)", () => {
     }
   });
 
-  it("서버가 뜨지 않은 새 버전은 보관한 이전 앱으로 되돌린다", async () => {
+  it.skipIf(WINDOWS)("서버가 뜨지 않은 새 버전은 보관한 이전 앱으로 되돌린다", async () => {
     const { app, opened } = await swap("exit 0", { revert: true });
     await vi.waitFor(() => expect(opened()).toEqual(["0.8.9"]), { timeout: 5_000 });
     expect(versionOf(app)).toBe("0.8.9");

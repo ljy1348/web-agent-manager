@@ -8,6 +8,7 @@ import { parseAntigravityModelsOutput, parseAntigravityUsageOutput } from "../sr
 import { configDirEnvironmentName } from "../src/server/services/agent-accounts";
 import { parseResetTime } from "../src/server/services/rate-limit-resume";
 import { ANTIGRAVITY_USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
+import { pathToFileURL } from "node:url";
 
 const roots: string[] = [];
 
@@ -54,7 +55,7 @@ function createAppData(conversations: Array<{ summary: SummaryRow | null; record
       VALUES (?, ?, ?, ?, ?, ?, ?)`).run(
       id,
       summary.title ?? "",
-      JSON.stringify([`file://${summary.cwd ?? "/home/user/project"}`]),
+      JSON.stringify([pathToFileURL(summary.cwd ?? "/home/user/project").href]),
       summary.status ?? "CASCADE_RUN_STATUS_IDLE",
       summary.notFullyIdle ?? 0,
       summary.parent ?? "",
@@ -99,7 +100,7 @@ describe("Antigravity 기록 파싱", () => {
     expect(session).toMatchObject({
       provider: "antigravity",
       sessionId: "conv-1",
-      cwd: "/home/user/project",
+      cwd: path.resolve("/home/user/project"),
       title: "Run the shell command: touch probe-file.txt",
       displayTitle: "Creating Probe File",
       model: "gemini-4-neon-high",

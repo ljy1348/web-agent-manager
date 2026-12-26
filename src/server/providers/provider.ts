@@ -7,6 +7,8 @@ export interface ProviderLaunch {
   command: string;
   args: string[];
   env?: Record<string, string>;
+  // 직접 터미널에서 붙여넣기를 받지 못하는 CLI에 줄바꿈으로 보낼 키(#246).
+  newlineKey?: string;
 }
 
 // 활성 project profile에서 검증한 채팅별 실행 제약이다. 공급자 adapter는 이 값만 CLI argv로

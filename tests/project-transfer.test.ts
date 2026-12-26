@@ -14,6 +14,7 @@ import { ProjectTransferReceiver, ProjectTransferSender, scanProject } from "../
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
 import { createProjectTransferRouter } from "../src/server/routes/project-transfer-routes";
+import { allRoots, WINDOWS } from "./support/platform";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -70,7 +71,7 @@ describe("project transfer to a connected computer", () => {
     const hubData = tempDir("wam-transfer-hub-");
     const nodeData = tempDir("wam-transfer-node-");
     const nodeProjects = tempDir("wam-transfer-projects-");
-    const config = (dataDir: string, projectsDir?: string): AppConfig => ({ rootDir: dataDir, homeDir: dataDir, dataDir, projectsDir, host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } });
+    const config = (dataDir: string, projectsDir?: string): AppConfig => ({ rootDir: dataDir, homeDir: dataDir, dataDir, projectsDir, host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: allRoots(os.tmpdir()), sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } });
     const hubDb = openDatabase(config(hubData));
     const nodeConfig = config(nodeData, nodeProjects);
     const nodeDb = openDatabase(nodeConfig);
@@ -134,8 +135,8 @@ describe("project transfer to a connected computer", () => {
       expect(transfer.remoteJob.projectPath).toBe(fs.realpathSync(destination));
       expect(fs.readFileSync(path.join(destination, "assets.bin")).equals(fs.readFileSync(path.join(source, "assets.bin")))).toBe(true);
       expect(fs.readFileSync(path.join(destination, ".env"), "utf8")).toBe("SECRET_FOR_APP=1\n");
-      expect(fs.statSync(path.join(destination, "scripts/run.sh")).mode & 0o111).not.toBe(0);
-      expect(fs.readlinkSync(path.join(destination, "main-link.py"))).toBe("app/main.py");
+      if (!WINDOWS) expect(fs.statSync(path.join(destination, "scripts/run.sh")).mode & 0o111).not.toBe(0);
+      expect(fs.readlinkSync(path.join(destination, "main-link.py")).replaceAll("\\", "/")).toBe("app/main.py");
       expect(fs.existsSync(path.join(destination, "app/__pycache__"))).toBe(false);
       expect(nodeDb.prepare("SELECT name FROM projects WHERE path = ?").get(fs.realpathSync(destination))).toEqual({ name: "moved-app" });
       expect(fs.readdirSync(path.join(nodeData, "project-transfers", "uploads"))).toEqual([]);
@@ -151,7 +152,7 @@ describe("project transfer to a connected computer", () => {
         ["Node 의존성 설치 (루트)", "succeeded"],
       ]);
       expect(fs.existsSync(path.join(destination, ".venv/pyvenv.cfg"))).toBe(true);
-      expect(fs.readFileSync(path.join(destination, ".venv/bin/python")).toString()).not.toBe("broken absolute interpreter");
+      expect(fs.readFileSync(path.join(destination, WINDOWS ? ".venv/Scripts/python.exe" : ".venv/bin/python")).toString()).not.toBe("broken absolute interpreter");
       expect(fs.existsSync(path.join(destination, "node_modules/left-pad"))).toBe(false);
 
       // 같은 이름으로 다시 보내면 업로드 전에 대상 경로 충돌로 거부한다.
@@ -167,7 +168,7 @@ describe("project transfer to a connected computer", () => {
 
   it("rejects out-of-order chunks and discards the partial upload", async () => {
     const data = tempDir("wam-transfer-order-");
-    const receiver = new ProjectTransferReceiver({ rootDir: data, homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } }, async () => ({ id: 1, path: data }));
+    const receiver = new ProjectTransferReceiver({ rootDir: data, homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: allRoots(os.tmpdir()), sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } }, async () => ({ id: 1, path: data }));
     const { uploadId, destination } = receiver.startUpload({ name: "x", sourcePath: "/src", steps: [] });
     expect(destination).toBe(path.join(data, "projects", "x"));
     await receiver.appendChunk(uploadId, 0, Readable.from([Buffer.from("abc")]));

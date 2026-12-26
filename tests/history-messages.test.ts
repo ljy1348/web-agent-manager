@@ -8,6 +8,7 @@ import { GrokAdapter } from "../src/server/providers/grok";
 import type { HistorySession } from "../src/server/providers/provider";
 import { HistoryCache, sessionMemoryCost } from "../src/server/services/history-cache";
 import { HistoryMessageStore, isStoredMessage } from "../src/server/services/history-messages";
+import { mode } from "./support/platform";
 
 const COUNT = 400;
 const text = (index: number): string => `${index}번째 글 ${"가".repeat(1_500)}`;
@@ -43,7 +44,7 @@ describe("대화 본문 DB 사본 (#210)", () => {
     expect(plain(session)).toEqual(plain(expected));
     // 펼쳐서 복사해도 본문이 빠지지 않는다.
     expect({ ...session.messages[0]! }.content).toBe(text(0));
-    expect(fs.statSync(database()).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(database()).mode & 0o777).toEqual(mode(0o600));
   });
 
   it.each([

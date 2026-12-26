@@ -106,4 +106,7 @@ test("390px: 긴 경로·명령·경고에서도 가로 넘침이 없다", async
   await expect(card.getByText(/실행 환경 재구성 일부 실패/)).toBeVisible({ timeout: 10_000 });
   await page.screenshot({ path: "artifacts/ui-project-transfer-mobile.png", fullPage: true });
   expect(await noHorizontalOverflow(page)).toBe(true);
+  // 글꼴은 컴퓨터마다 폭이 달라 더 넓은 글자로도 본다(#246).
+  await page.addStyleTag({ content: "* { letter-spacing: 1.2px !important; }" });
+  expect(await noHorizontalOverflow(page)).toBe(true);
 });

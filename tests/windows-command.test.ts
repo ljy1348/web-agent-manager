@@ -1,3 +1,7 @@
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { isWindowsScript, resolveCommand, resolvePtyCommand } from "../src/server/core/windows-command";
 
@@ -19,5 +23,25 @@ describe("Windows 스크립트형 CLI 실행 (#143)", () => {
   it("로그인 터미널(node-pty)에는 명령줄 문자열을 넘긴다", () => {
     expect(resolvePtyCommand("C:\\npm\\claude.cmd", ["auth", "login", "--claudeai"], "win32", "cmd.exe")).toEqual({ file: "cmd.exe", args: "/d /s /c \"\"C:\\npm\\claude.cmd\" auth login --claudeai\"" });
     expect(resolvePtyCommand("/usr/bin/claude", ["auth", "login"], "linux")).toEqual({ file: "/usr/bin/claude", args: ["auth", "login"] });
+  });
+
+  // Codex 훅 설정처럼 따옴표가 든 인자가 깨져 Windows에서 CLI가 켜지자마자 꺼졌다(#246).
+  const tricky = [String.raw`hooks.Stop=[{hooks=[{type="command",command="& 'C:\\Program Files\\node.exe' \"a b\""}]}]`, "100% & <끝> | ^", String.raw`C:\폴더 이름\ `.trimEnd(), "", "(괄호) 'x'"];
+
+  it("따옴표와 특수 문자는 두 번 막아 넘긴다", () => {
+    const { args } = resolveCommand("C:\\npm\\codex.cmd", ["-c", 'a="b c"'], "win32", "cmd.exe");
+    expect(args.at(-1)).toBe(String.raw`""C:\npm\codex.cmd" -c ^^^"a=\^^^"b^^^ c\^^^"^^^""`);
+  });
+
+  it.runIf(process.platform === "win32")("Windows에서 .cmd를 거쳐도 인자가 그대로 도착한다", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-cmd-"));
+    try {
+      fs.writeFileSync(path.join(dir, "show.js"), "process.stdout.write(JSON.stringify(process.argv.slice(2)))");
+      fs.writeFileSync(path.join(dir, "show.cmd"), `@ECHO off\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "${process.execPath}" "%~dp0show.js" %*\r\n`);
+      const run = resolveCommand(path.join(dir, "show.cmd"), tricky);
+      expect(JSON.parse(spawnSync(run.command, run.args, { encoding: "utf8", windowsVerbatimArguments: run.verbatim }).stdout)).toEqual(tricky);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

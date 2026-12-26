@@ -977,7 +977,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 조회(GET /chats)마다 모든 채팅의 JSONL을 다시 읽으면 큰 세션(수십 MB) 하나에 100ms 이상씩
   // 이벤트 루프가 막혔다(실측 27MB 113ms). 실제 사용자 대화가 한 번이라도 확인된 파일은 이후에
   // 지워질 수 없으므로 영구히 false로 확정하고, 숨김 파일만 mtime이 바뀌었을 때 다시 검사한다.
-  private readonly hiddenHistoryVerdicts = new Map<string, { mtimeMs: number; hidden: boolean }>();
+  private readonly hiddenHistoryVerdicts = new Map<string, { stamp: string; hidden: boolean }>();
 
   readonly supportsNewSessionId = true;
   readonly supportsSessionRename = true;
@@ -1060,22 +1060,23 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
   rememberVisibleHistoryFile(file: string): void {
-    this.hiddenHistoryVerdicts.set(file, { mtimeMs: 0, hidden: false });
+    this.hiddenHistoryVerdicts.set(file, { stamp: "", hidden: false });
   }
 
   // 실제 사용자 대화가 없는 Claude 내부 기록인지 판정한다.
   isHiddenHistoryFile(file: string): boolean {
     const cached = this.hiddenHistoryVerdicts.get(file);
     if (cached && !cached.hidden) return false;
-    let mtimeMs: number;
+    let stamp: string;
     try {
-      mtimeMs = fs.statSync(file).mtimeMs;
+      const stat = fs.statSync(file);
+      stamp = `${stat.mtimeMs}:${stat.size}`;
     } catch {
       return false;
     }
-    if (cached && cached.mtimeMs === mtimeMs) return cached.hidden;
+    if (cached && cached.stamp === stamp) return cached.hidden;
     const hidden = isClaudeInternalOnlyHistory(file);
-    this.hiddenHistoryVerdicts.set(file, { mtimeMs, hidden });
+    this.hiddenHistoryVerdicts.set(file, { stamp, hidden });
     return hidden;
   }
 

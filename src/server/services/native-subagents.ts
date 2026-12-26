@@ -15,7 +15,7 @@ import type {
   SwarmThreadSummary,
 } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
-import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout, readRolloutFirstLine } from "../providers/codex-rollout-file";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout, readRolloutFirstLine, rolloutWrittenAt } from "../providers/codex-rollout-file";
 import { canonicalPath, isInsideRoot } from "../core/security";
 import { defaultCodexHome } from "./agent-accounts";
 
@@ -61,10 +61,11 @@ function readJsonFile<T>(file: string): T | null {
 function statIso(file: string): { birthtime: string | null; mtime: string | null; mtimeMs: number } {
   try {
     const stat = fs.statSync(file);
+    const mtimeMs = rolloutWrittenAt(file);
     return {
       birthtime: stat.birthtimeMs > 0 ? new Date(stat.birthtimeMs).toISOString() : null,
-      mtime: new Date(stat.mtimeMs).toISOString(),
-      mtimeMs: stat.mtimeMs,
+      mtime: new Date(mtimeMs).toISOString(),
+      mtimeMs,
     };
   } catch {
     return { birthtime: null, mtime: null, mtimeMs: 0 };

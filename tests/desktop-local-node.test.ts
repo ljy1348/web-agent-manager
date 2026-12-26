@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, describe, expect, it } from "vitest";
+import { WINDOWS } from "./support/platform";
 
 const require = createRequire(import.meta.url);
 const { readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, bundledNode, parseShellPath, readLoginShellPath, macLaunchEnvironment, findCommand } = require("../electron/local-node.cjs");
@@ -65,7 +66,7 @@ describe("macOS 앱의 실행 환경 (#142)", () => {
   it("셸이 출력한 다른 글자 사이에서 PATH만 꺼낸다", async () => {
     expect(parseShellPath("환영합니다\n__WAM_PATH__/opt/homebrew/bin:/usr/bin__WAM_PATH__\n끝")).toBe("/opt/homebrew/bin:/usr/bin");
     expect(parseShellPath("")).toBe("");
-    expect(await readLoginShellPath("/bin/bash")).toContain("/bin");
+    if (!WINDOWS) expect(await readLoginShellPath("/bin/bash")).toContain("/bin");
     expect(await readLoginShellPath("/no/such/shell")).toBe("");
   });
 
@@ -77,7 +78,7 @@ describe("macOS 앱의 실행 환경 (#142)", () => {
     expect(macLaunchEnvironment({ PATH: "/usr/bin", LANG: "ko_KR.UTF-8" }, "", "/Users/sample")).not.toHaveProperty("LANG");
   });
 
-  it("실행할 수 있는 명령만 찾는다", () => {
+  it.skipIf(WINDOWS)("실행할 수 있는 명령만 찾는다", () => {
     const dir = userData();
     fs.writeFileSync(path.join(dir, "tmux"), "", { mode: 0o644 });
     expect(findCommand("tmux", dir)).toBeNull();

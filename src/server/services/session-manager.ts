@@ -18,6 +18,7 @@ import { writeAudit } from "../core/audit";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
+import { normalizePrompt } from "../core/prompt-match";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
 import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseLimitResetTime } from "./rate-limit-resume";
@@ -474,7 +475,7 @@ export class SessionManager {
       if (usesDirectTerminals()) {
         // tmux 없이 CLI를 PTY로 직접 띄운다. 이어지는 attach()가 같은 PTY를 터미널로 쓴다.
         try {
-          spawnDirectTerminal(chat.tmux_name, launch.command, launch.args, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: DEFAULT_ROWS });
+          spawnDirectTerminal(chat.tmux_name, launch.command, launch.args, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, newlineKey: launch.newlineKey });
           return { status: 0, stderr: "" };
         } catch (error) {
           return { status: 1, stderr: error instanceof Error ? error.message : String(error) };
@@ -1073,12 +1074,10 @@ export class SessionManager {
       if (!session) return false;
       baseline.observedMtimeMs = stat.mtimeMs;
       baseline.observedSize = stat.size;
-      // CLI가 줄바꿈·연속 공백을 다르게 기록해도 같은 질문으로 본다.
-      const normalize = (value: string) => value.replace(/\s+/g, " ").trim();
-      const expected = normalize(expectedPrompt);
+      const expected = normalizePrompt(expectedPrompt);
       return session.messages.some((message) => message.role === "user"
         && !baseline.userMessageIds.has(message.id)
-        && normalize(message.content) === expected);
+        && normalizePrompt(message.content) === expected);
     } catch {
       return false;
     }
@@ -1192,8 +1191,9 @@ export class SessionManager {
   // 터미널 부착 직후(아직 onData가 안 왔을 수 있음) 초기값을 채우는 용도.
   private async detectAndStorePermissionMode(chatId: number, timeoutMs: number): Promise<void> {
     const deadline = Date.now() + timeoutMs;
-    while (Date.now() < deadline) {
-      if (this.storePermissionModeIfChanged(chatId, this.terminals.has(chatId) ? this.captureSnapshot(chatId) : "")) return;
+    // 기다리는 동안 터미널이 닫히고 빈 채팅이 지워질 수 있다. 그 뒤로는 읽을 화면도 채팅도 없다(#246).
+    while (Date.now() < deadline && this.terminals.has(chatId)) {
+      if (this.storePermissionModeIfChanged(chatId, this.captureSnapshot(chatId))) return;
       await new Promise((resolve) => setTimeout(resolve, 300));
     }
   }

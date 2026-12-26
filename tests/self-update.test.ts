@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { readPending, readUpdateResult, swapBack, swapIn, writePending, writeUpdateResult } from "../src/server/core/update-swap";
 import { createRequiredUpdateGate } from "../src/server/routes/update-routes";
 import { detectInstallKind, releaseTarget, SelfUpdateService, type SelfUpdateDependencies } from "../src/server/services/self-update";
+import { WINDOWS } from "./support/platform";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => { for (const dispose of cleanup.splice(0).reverse()) dispose(); });
@@ -255,7 +256,8 @@ describe("파일 교체와 되돌리기", () => {
     expect([read(root, "data/db"), read(root, ".env"), read(root, "new-file.txt")]).toEqual(["사용자 데이터", "A=1", "new"]);
     expect(fs.existsSync(path.join(root, "dist/old-only.js"))).toBe(false);
     server.launcher.kill("SIGTERM");
-    await until(() => expect(server.launcher.exitCode).toBe(0));
+    // Windows의 kill은 신호를 받아 정리할 틈 없이 바로 끝낸다.
+    await until(() => expect(WINDOWS ? server.launcher.signalCode : server.launcher.exitCode).toBe(WINDOWS ? "SIGTERM" : 0));
     expect(await server.version()).toBeNull();
   }, 30_000);
 

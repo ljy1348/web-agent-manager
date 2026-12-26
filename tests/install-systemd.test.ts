@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { afterEach, describe, expect, it } from "vitest";
+import { WINDOWS } from "./support/platform";
 
 const cleanup: string[] = [];
 
@@ -47,7 +48,8 @@ function runInstallSystemd(root: string, bin: string) {
   });
 }
 
-describe("packaging/install-systemd.sh 릴리즈 zip·기동 확인", () => {
+// systemd는 Linux에만 있다.
+describe.skipIf(WINDOWS)("packaging/install-systemd.sh 릴리즈 zip·기동 확인", () => {
   it("평탄화된 zip 레이아웃에서 packaging/·deploy/·.env.example 없이도 유닛과 env를 만든다", () => {
     const root = mkdtempSync(path.join(tmpdir(), "wam-systemd-zip-"));
     cleanup.push(root);

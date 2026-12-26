@@ -67,6 +67,24 @@ export function readRolloutFirstLine(file: string): string | null {
   }
 }
 
+const LAST_LINE_CHUNK = 64 * 1024;
+
+// 기록에 마지막으로 쓴 시각(ms)을 돌려준다. 윈도우에서는 Codex가 기록을 열어 둔 동안 내용이 늘어도
+// 파일 수정 시각이 처음 연 때에 멈춰 있어(실측), 끝부분에 적힌 시각도 함께 본다(#246).
+export function rolloutWrittenAt(file: string, platform: NodeJS.Platform = process.platform): number {
+  const stat = fs.statSync(file);
+  if (platform !== "win32" || !plainRolloutPath(file).endsWith(".jsonl") || isCompressedRollout(file)) return stat.mtimeMs;
+  const fd = fs.openSync(file, "r");
+  try {
+    const chunk = Buffer.alloc(Math.min(LAST_LINE_CHUNK, stat.size));
+    fs.readSync(fd, chunk, 0, chunk.length, stat.size - chunk.length);
+    const written = [...chunk.toString("utf8").matchAll(/^\{"timestamp":"([^"]+)"/gm)].map((match) => Date.parse(match[1])).filter(Number.isFinite);
+    return Math.max(stat.mtimeMs, ...written);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // 압축을 푼 기준의 기록 크기를 돌려준다.
 export function rolloutSize(file: string): number {
   return isCompressedRollout(file) ? readRollout(file).length : fs.statSync(file).size;

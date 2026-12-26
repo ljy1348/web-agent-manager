@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readSecretInput } from "../src/server/core/secret-input";
+import { WINDOWS } from "./support/platform";
 
 const roots: string[] = [];
 const options = {
@@ -43,7 +44,7 @@ describe("owner-only secret input", () => {
 
     vi.stubEnv(options.fileEnvironment, target);
     fs.chmodSync(target, 0o640);
-    expect(() => readSecretInput(options)).toThrow(/owner/);
+    if (!WINDOWS) expect(() => readSecretInput(options)).toThrow(/owner/);
 
     vi.stubEnv(options.fileEnvironment, "relative-secret");
     expect(() => readSecretInput(options)).toThrow(/absolute/);

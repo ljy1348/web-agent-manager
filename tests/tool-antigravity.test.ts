@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createToolRouter, listSkills } from "../src/server/routes/tool-routes";
+import { mode } from "./support/platform";
 
 describe("도구 탭의 agy MCP와 공급자별 스킬(#229)", () => {
   let home: string;
@@ -38,7 +39,7 @@ describe("도구 탭의 agy MCP와 공급자별 스킬(#229)", () => {
     fs.writeFileSync(file(), JSON.stringify({ future: 1, mcpServers: { slack: { command: "npx", env: { TOKEN: "t" } } } }));
     expect((await call("", "POST", { provider: "antigravity", name: "docs", transport: "stdio", command: "node", args: ["a.js"], env: { KEY: "v" } })).status).toBe(201);
     expect(saved()).toEqual({ future: 1, mcpServers: { slack: { command: "npx", env: { TOKEN: "t" } }, docs: { command: "node", args: ["a.js"], env: { KEY: "v" } } } });
-    expect(fs.statSync(file()).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(file()).mode & 0o777).toEqual(mode(0o600));
     expect((await call("/antigravity/user/docs/toggle", "POST", { enabled: false })).status).toBe(200);
     expect(saved().mcpServers.docs.disabled).toBe(true);
     expect((await call("/antigravity/user/docs", "PUT", { transport: "http", url: "https://example.com/mcp" })).status).toBe(200);

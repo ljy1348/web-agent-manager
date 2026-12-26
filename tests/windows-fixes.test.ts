@@ -1,19 +1,22 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
+import * as tar from "tar-stream";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { resolveExecutableCommand } from "../src/server/core/windows-command";
 import { isInsideRoot, stripWindowsVerbatimPrefix } from "../src/server/core/security";
 import { windowsExtraBinDirs } from "../src/server/services/agent-integration";
 import { bridgeCommand } from "../src/server/services/runtime-files";
-import { pythonVenvExecutable, systemPythonCommand, tarExtractArgs } from "../src/server/services/project-transfer";
+import { createProjectArchive, extractTarGz, pythonVenvExecutable, systemPythonCommand } from "../src/server/services/project-transfer";
 import { credentialFile } from "../src/server/services/credential-sync";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { claudeConfigDirForHistoryFile, readClaudeSessionDisplayNames } from "../src/server/providers/claude";
 import { codexReasoningEffort, CodexStructuredTransportService, type CodexStructuredTransportCallbacks } from "../src/server/services/codex-structured-transport";
 import { SessionManager } from "../src/server/services/session-manager";
 import { openDatabase } from "../src/server/core/database";
-import type { AppConfig } from "../src/server/core/config";
+import { loadConfig, type AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import type { CodexStructuredConnector } from "../src/server/providers/codex-structured-session";
 
@@ -68,6 +71,8 @@ describe("Windows 실행·경로·가져오기 수정 회귀 테스트", () => {
     const command = bridgeCommand({ rootDir: "C:\\Program Files\\WAM" } as AppConfig, "claude-permission-bridge", ["http://127.0.0.1:14003/hook"]);
     expect(command).toMatch(/^"[^"]+" "[^"]+" "http:\/\/127\.0\.0\.1:14003\/hook"$/);
     expect(command).toContain("Program Files");
+    // Windows의 Codex는 훅을 PowerShell로 실행한다(#246).
+    expect(bridgeCommand({ rootDir: "/홍's 폴더" } as AppConfig, "hook-event-bridge", ["http://127.0.0.1:1/x"], "powershell")).toMatch(/^& '[^']*(?:''[^']*)*' '[^']*(?:''[^']*)*' 'http:\/\/127\.0\.0\.1:1\/x'$/);
   });
 
   it("stripWindowsVerbatimPrefix와 isInsideRoot는 \\\\?\\ 접두사와 Windows 대소문자 차이를 안전하게 정규화한다", () => {
@@ -104,12 +109,44 @@ describe("Windows 실행·경로·가져오기 수정 회귀 테스트", () => {
     expect(readClaudeSessionDisplayNames(configDir).get("sess-1")).toBe("윈도우 세션 이름");
   });
 
-  it("프로젝트 가져오기 tar·Python 명령은 Windows와 Linux 플랫폼 규칙을 구분한다", () => {
-    expect(tarExtractArgs("C:\\tmp\\a.tgz", "C:\\tmp\\stage", "win32")).toEqual(["-xzf", "C:\\tmp\\a.tgz", "-C", "C:\\tmp\\stage"]);
-    expect(tarExtractArgs("/tmp/a.tgz", "/tmp/stage", "linux")).toEqual(["-xzf", "/tmp/a.tgz", "-C", "/tmp/stage", "--no-same-owner"]);
+  it("Windows에서도 Codex를 기본으로 실제 CLI 터미널에서 실행한다 (#246)", () => {
+    vi.stubEnv("WEB_AGENT_MANAGER_CODEX_APP_SERVER_ONLY", undefined);
+    const platform = vi.spyOn(process, "platform", "get").mockReturnValue("win32");
+    try {
+      expect(loadConfig()).toMatchObject({ codexAppServerOnly: false, terminalBackend: "direct" });
+      vi.stubEnv("WEB_AGENT_MANAGER_CODEX_APP_SERVER_ONLY", "1");
+      expect(loadConfig().codexAppServerOnly).toBe(true);
+    } finally { platform.mockRestore(); vi.unstubAllEnvs(); }
+  });
 
+  it("한글과 공백이 든 경로에서도 압축을 풀고 한글 파일 이름을 지킨다 (#246)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-한글 경로-")); tempDirs.push(root);
+    const source = path.join(root, "보낼 폴더"); const target = path.join(root, "받을 폴더"); const file = path.join(root, "묶음 파일.tar.gz");
+    fs.mkdirSync(path.join(source, "하위"), { recursive: true }); fs.mkdirSync(target);
+    fs.writeFileSync(path.join(source, "하위", "설명 문서.md"), "내용"); fs.writeFileSync(path.join(source, "a.txt"), "a");
+    await pipeline(createProjectArchive(source, ["하위/설명 문서.md", "a.txt"]), fs.createWriteStream(file));
+    await extractTarGz(file, target);
+    expect(fs.readFileSync(path.join(target, "하위", "설명 문서.md"), "utf8")).toBe("내용");
+    expect(fs.readFileSync(path.join(target, "a.txt"), "utf8")).toBe("a");
+  });
+
+  it("받을 폴더 밖을 가리키는 압축은 풀지 않는다 (#246)", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tar-")); tempDirs.push(root);
+    const target = path.join(root, "받을 폴더"); const file = path.join(root, "a.tar.gz"); fs.mkdirSync(target);
+    const extractWith = async (add: (pack: tar.Pack) => void): Promise<void> => {
+      const pack = tar.pack(); add(pack); pack.finalize();
+      await pipeline(pack, createGzip(), fs.createWriteStream(file));
+      await extractTarGz(file, target);
+    };
+    await expect(extractWith((pack) => pack.entry({ name: "../밖.txt" }, "x"))).rejects.toThrow("폴더 밖");
+    // Windows는 링크를 만들 권한이 없으면 링크를 빼고 풀어 밖으로 나갈 길이 없다.
+    await extractWith((pack) => { pack.entry({ name: "link", type: "symlink", linkname: ".." }); pack.entry({ name: "link/밖.txt" }, "x"); }).catch((error) => expect(String(error)).toContain("폴더 밖"));
+    expect(fs.existsSync(path.join(root, "밖.txt"))).toBe(false);
+  });
+
+  it("프로젝트 가져오기 Python 명령은 Windows와 Linux 플랫폼 규칙을 구분한다", () => {
     expect(pythonVenvExecutable("C:\\repo\\.venv", "win32")).toBe("C:\\repo\\.venv\\Scripts\\python.exe");
-    expect(pythonVenvExecutable("/repo/.venv", "linux")).toBe("/repo/.venv/bin/python");
+    expect(pythonVenvExecutable("/repo/.venv", "linux")).toBe(path.join("/repo/.venv", "bin", "python"));
 
     expect(systemPythonCommand((name) => (name === "python" ? "C:\\Python312\\python.exe" : null), "win32")).toBe("python");
     expect(systemPythonCommand((name) => (name === "py" ? "C:\\Windows\\py.exe" : null), "win32")).toBe("py");

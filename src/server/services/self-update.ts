@@ -105,12 +105,12 @@ function extractMacApp(archive: string, directory: string): Promise<void> {
   });
 }
 
-// Windows에 들어 있는 tar로 zip을 푼다. 500MB가 넘어 서버가 직접 풀면 그동안 화면이 멈춘다(#179).
+// Windows에 들어 있는 tar로 zip을 푼다. 한글 사용자 이름이 든 경로를 인자로 못 읽어 상대 경로로 넘긴다(#246). 500MB가 넘어 서버가 직접 풀면 그동안 화면이 멈춘다(#179).
 function extractWindowsApp(archive: string, directory: string): Promise<void> {
   fs.mkdirSync(directory, { recursive: true });
   const tar = path.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "tar.exe");
   return new Promise((resolve, reject) => {
-    execFile(tar, ["-xf", archive, "-C", directory], { timeout: INSTALL_TIMEOUT_MS, windowsHide: true }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
+    execFile(tar, ["-xf", path.relative(directory, archive)], { cwd: directory, timeout: INSTALL_TIMEOUT_MS, windowsHide: true }, (error) => error ? reject(new Error(`받은 앱을 풀지 못했습니다: ${error.message.slice(-300)}`)) : resolve());
   });
 }
 

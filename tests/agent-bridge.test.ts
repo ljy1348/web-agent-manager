@@ -11,6 +11,8 @@ import { AgentBridge } from "../src/server/services/agent-bridge";
 import { installProjectAgentSkills } from "../src/server/services/agent-skill-installer";
 import type { HistoryCache } from "../src/server/services/history-cache";
 import type { SessionManager } from "../src/server/services/session-manager";
+import { WINDOWS } from "./support/platform";
+import { agentSocketPath } from "../src/server/core/agent-socket";
 
 const temporaryRoots: string[] = [];
 
@@ -200,7 +202,7 @@ describe("로컬 에이전트 브리지", () => {
   it("결과를 기다리는 연결이 남아 있어도 바로 닫힌다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-close-");
     const database = openDatabase({ rootDir: dataDir, dataDir } as never);
-    const socketPath = path.join(dataDir, "bridge.sock");
+    const socketPath = agentSocketPath(dataDir);
     const bridge = new AgentBridge({ database, adapters: [], historyCache: {} as HistoryCache, sessions: {} as SessionManager, socketPath });
     await bridge.start();
     const waiting = net.createConnection(socketPath);
@@ -645,7 +647,8 @@ describe("로컬 에이전트 브리지", () => {
           // 전달 직후 압축이 일어나 앞선 대화가 요약 하나로 줄어든다.
           messages = [
             { id: "summary", role: "user", kind: "text", content: "이전 대화 요약", createdAt: "2026-10-05T07:24:52.000Z" },
-            { id: "prompt", role: "user", kind: "text", content: text, createdAt: "2026-10-05T07:24:52.000Z" },
+            // Grok과 agy는 탭을 빈칸으로 바꿔 적는다(#246).
+            { id: "prompt", role: "user", kind: "text", content: text.replaceAll("\t", "    "), createdAt: "2026-10-05T07:24:52.000Z" },
             { id: "tool", role: "tool", kind: "tool_result", content: "x".repeat(30_000), createdAt: "2026-10-05T07:25:00.000Z" },
             { id: "final", role: "assistant", kind: "text", content: "검토 결과: 합의 가능합니다.", createdAt: "2026-10-05T07:33:10.000Z" },
           ];
@@ -654,7 +657,7 @@ describe("로컬 에이전트 브리지", () => {
       } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });
-    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.", idempotencyKey: "compaction" } }) as { delegation: { id: string } };
+    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "합의안을 검토하세요.\n\t- 첫째 항목", idempotencyKey: "compaction" } }) as { delegation: { id: string } };
     const done = await bridge.execute({ method: "delegation.wait", params: { delegationId: sent.delegation.id, timeoutSeconds: 2 } }) as { result: { response: string; messages: Array<{ content: string }> } };
     expect(done.result.response).toBe("검토 결과: 합의 가능합니다.");
     const tool = done.result.messages.find((message) => message.content.startsWith("xxx"))!;
@@ -1329,7 +1332,7 @@ describe("로컬 에이전트 브리지", () => {
     const projectPath = createRoot("web-agent-manager-bridge-project-");
     const database = createDatabase(dataDir);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(projectPath);
-    const socketPath = path.join(dataDir, "web-agent-manager-agent.sock");
+    const socketPath = agentSocketPath(dataDir);
     const bridge = new AgentBridge({
       database,
       adapters: [],
@@ -1341,7 +1344,7 @@ describe("로컬 에이전트 브리지", () => {
     await bridge.start();
     const response = await socketCall(socketPath, "projects.list", {});
 
-    expect(fs.statSync(socketPath).mode & 0o777).toBe(0o600);
+    if (!WINDOWS) expect(fs.statSync(socketPath).mode & 0o777).toBe(0o600);
     expect(response).toMatchObject({ id: "test", ok: true });
     expect(response.result).toMatchObject({ projects: [{ id: 1, name: "sample" }] });
     await bridge.close();
