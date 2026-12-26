@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#395).
+// 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#213).
 const OPTIONS = { finders: ["codex"], depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
 const finding = (id: number, values: Record<string, unknown>): Record<string, unknown> => ({ id, line: 42, summary: "주문을 조회할 때 로그인한 사람의 주문인지 확인하지 않습니다.", scenario: "로그인한 사용자가 주소의 번호만 바꿔 다른 사람의 주문과 주소를 볼 수 있습니다.", fix: "조회 조건에 주문한 사람을 넣으세요.", reply: "", disputes: 0, evidence: "두 계정을 만들어 다른 계정의 주문 번호로 요청했고 200과 주소가 돌아왔습니다.", status: "confirmed", retest: null, retestNote: "", ...values });
 const FINDINGS = [
