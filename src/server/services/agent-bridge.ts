@@ -27,7 +27,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { OUTDATED_COMPUTER, placeOptions, type VerificationRequest } from "./verification-tasks";
+import { OUTDATED_COMPUTER, turnError, placeOptions, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
@@ -494,14 +494,14 @@ export class AgentBridge {
     if (place) {
       if (!remote || !federation) throw new Error("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
-      if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, context);
+      if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true });
       const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS);
       let received: { folder?: string; error?: string } = {};
       try { received = JSON.parse(Buffer.from(reply.body).toString("utf8")) as typeof received; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
       // 옛 버전은 이 주소를 몰라 본문 크기 오류(413)나 화면 HTML로 답한다(#241).
       if (reply.status === 413) throw new Error(OUTDATED_COMPUTER);
       if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? OUTDATED_COMPUTER);
-      return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder });
+      return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder, noQuestions: true });
     }
     if (targetChatId) return this.sendDelegation(params, { allowQuestions: false });
     if (!projectlessProject) throw new Error("이 서버에서는 받은 코드를 확인할 수 없습니다.");
@@ -531,7 +531,7 @@ export class AgentBridge {
     return this.sendDelegation({
       prompt: params.prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
       provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId, createNew: true,
-    }, { allowQuestions: true, external: { parent, depth }, worktree });
+    }, { allowQuestions: params.noQuestions !== true, external: { parent, depth }, worktree });
   }
 
   // 메인이 맡긴 작업의 상태를 돌려준다. 메인이 맡긴 것이 아닌 작업은 없는 것으로 본다(#168).
@@ -949,9 +949,12 @@ export class AgentBridge {
     }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
     const response = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.content.trim());
-    if (response && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages)) {
+    // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257).
+    const failure = turnError(resultMessages);
+    if ((response || failure && !session?.limitNotice) && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages)) {
       const result = {
-        response: response.content,
+        response: response?.content ?? `오류로 끝났습니다. ${failure}`,
+        ...(failure ? { turnError: failure } : {}),
         // 도구 출력 전문까지 넣으면 결과가 수십만 자가 돼 MCP 응답 한도를 넘었다(실사용 31만 자). 최종 답변은 response에 그대로 있다.
         messages: resultMessages.slice(-40).map(compactResultMessage),
         chat: { id: chat.id, provider: chat.provider, title: chat.title, status: chat.status, busy: Boolean(chat.busy) },

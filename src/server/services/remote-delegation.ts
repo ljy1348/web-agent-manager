@@ -23,6 +23,8 @@ interface RemoteRow {
   question_id: string | null; question: string | null; question_seen_at: string | null; question_notified_at: string | null;
   offline_since: string | null; attention: string | null; stop_requested_at: string | null; created_at: string; updated_at: string; completed_at: string | null;
 }
+const NO_QUESTIONS_ANSWER = "이 작업에서는 부모 채팅에 물을 수 없습니다. 받은 자료만으로 답하고, 확인하지 못한 것은 못 했다고 적으세요.";
+
 interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean }
 interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown }
 
@@ -131,7 +133,7 @@ export class RemoteDelegationService {
     return Boolean(this.row(delegationId));
   }
 
-  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string; workspaceFolder?: string }): Promise<unknown> {
+  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string; workspaceFolder?: string; noQuestions?: boolean }): Promise<unknown> {
     const { database } = this.dependencies;
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
@@ -147,7 +149,7 @@ export class RemoteDelegationService {
     const project = context.project && !context.workspaceFolder && await projectHint(context.project, params.remoteProjectPath);
     const request = {
       idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
-      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}),
+      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
     const at = this.timestamp();
@@ -285,6 +287,8 @@ export class RemoteDelegationService {
       if (this.notifying.has(row.id)) continue;
       this.notifying.add(row.id);
       try {
+        // 검사·과제 확인은 묻지 않고 끝내야 한다. 옛 버전 컴퓨터에서 온 질문은 부모를 깨우지 않고 여기서 답한다(#257).
+        if (/^(?:scan|assignment):/.test(row.idempotency_key)) { await this.answer({ questionId: row.question_id, answer: NO_QUESTIONS_ANSWER }); continue; }
         const sent = await sessions.sendPromptIfRunning(row.source_chat_id!, [
           `[WAM 위임] ${row.node_name} 컴퓨터에서 작업하는 자식 채팅 #${row.remote_chat_id}(${row.title ?? "제목 없음"})이 질문하고 답을 기다립니다.`,
           `질문: ${row.question}`,

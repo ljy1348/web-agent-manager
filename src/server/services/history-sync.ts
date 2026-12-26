@@ -968,8 +968,17 @@ export class HistorySynchronizer {
       return;
     }
     if (!notifyCompletion) return;
+    // 자식 채팅의 질문에 에이전트가 답하고 끝난 턴은 사용자가 할 일이 없다. 답하지 않은 질문이 남았으면 알린다(#257).
+    if (this.answeredChildQuestion(session)) return;
     this.heldCompletions.delete(chatId);
     this.emitCompletion(held);
+  }
+
+  // 마지막으로 받은 말이 자식 채팅의 질문이고 이미 답했으면 true다.
+  private answeredChildQuestion(session: HistorySession): boolean {
+    const asked = [...session.messages].reverse().find((message) => message.role === "user")?.content.trim() ?? "";
+    const id = /^\[WAM 위임\] .*자식 채팅 #\d+.*질문하고 답을 기다립니다/.test(asked) ? asked.match(/questionId: ([0-9a-f-]{36})/)?.[1] : undefined;
+    return Boolean(id) && !this.database.prepare("SELECT 1 FROM delegation_questions WHERE id = ? AND status = 'open' UNION ALL SELECT 1 FROM remote_delegations WHERE question_id = ?").get(id, id);
   }
 
   // 보류해 둔 부모 완료 알림을, 위임과 뒤에서 돌던 작업이 모두 끝나고 부모도 한가할 때 한 번 보낸다.

@@ -8,7 +8,7 @@ const STALL_MS = 3 * 60_000;
 
 // 새로 받은 코드로 일할 채팅을 여는 요청. place가 빈 글이면 이 컴퓨터다. targetChatId가 있으면 그 채팅에 이어서 시킨다.
 export interface VerificationRequest { chatId: number; place: string; branch: string; bundle: string; prompt: string; provider: Provider; key: string; targetChatId?: number }
-export interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null }; result?: { response?: string } | null }
+export interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null }; result?: { response?: string; messages?: Array<{ role: string; kind: string; content: string }> } | null }
 export interface VerificationRun { place: string; delegationId: string | null; chatId: number | null; idleSince: number | null }
 
 export interface Computer { id: string; name: string; online: boolean }
@@ -27,11 +27,22 @@ export async function placeOptions({ computers, docker }: { computers(): Promise
   return { computers: others, localDocker: localDocker ?? null };
 }
 
+// 마지막 답 뒤에 남은 오류. 정상으로 끝난 턴이면 null이다.
+export function turnError(messages: Array<{ role: string; kind: string; content: string }>): string | null {
+  const last = [...messages].reverse().find((message) => message.role !== "tool" && (message.role === "system" || message.content.trim()));
+  return last?.role === "system" && last.kind === "error" ? last.content.trim() || null : null;
+}
+
 // 맡긴 채팅의 답을 읽는다. 답이 왔으면 response, 꺼지거나 끊겨 답할 수 없으면 error, 아직이면 빈 값이다.
-export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: string }> {
+export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: string; turnError?: string }> {
   const { delegation, result } = await status(run.delegationId!) as DelegationState;
   run.chatId = delegation.target_chat_id;
-  if (delegation.status === "completed") return { response: result?.response ?? "" };
+  if (delegation.status === "completed") {
+    // 다른 컴퓨터가 옛 버전이면 오류를 따로 알려 주지 않으므로 받은 대화에서 직접 찾는다(#257).
+    const failure = turnError(result?.messages ?? []);
+    if (failure) return { error: `오류로 끝났습니다. ${failure.slice(0, 300)}`, turnError: failure };
+    return { response: result?.response ?? "" };
+  }
   if (delegation.status === "failed") return { error: `확인하지 못했습니다. ${delegation.error ?? ""}`.trim() };
   const alive = run.place ? !delegation.offline_since
     : database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(run.chatId);

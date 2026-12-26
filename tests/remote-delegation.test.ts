@@ -54,6 +54,22 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(pc.state.received[1].text).toContain("메인 WAM의 채팅 #7이 질문에 답했습니다");
   });
 
+  // 검사 채팅에 다시 물을 때만 질문 안내가 붙어, 그 질문이 사용자의 채팅에 들어왔다(#257).
+  it("검사 채팅에는 다시 물을 때도 질문 안내를 붙이지 않고, 옛 버전에서 온 질문은 부모를 깨우지 않고 답한다 (#257)", async () => {
+    const child = await send(); const verify = main.bridge as unknown as { startVerification(request: Record<string, unknown>): Promise<Sent> };
+    pc.state.reply = (_chatId, text) => text.includes("질문에 답했습니다") ? "확인하지 못했습니다" : null;
+    const again = await verify.startVerification({ chatId: 7, place: "node-1", branch: "", bundle: "", prompt: "다시 답하세요.", provider: "codex", key: "scan:a:again", targetChatId: child.delegation.target_chat_id });
+    expect(pc.state.received.at(-1)!.text).toBe("다시 답하세요.");
+    const received = pc.database.prepare("SELECT id, target_chat_id FROM delegations ORDER BY rowid DESC LIMIT 1").get() as { id: string; target_chat_id: number };
+    const pcBridge = pc.bridge(); pcBridge.enableDelivery();
+    await pcBridge.execute({ method: "delegation.ask", params: { delegationId: received.id, sourceChatId: received.target_chat_id, question: "원문을 보내 주시겠어요?" } });
+    await pcBridge.settleOpenDelegations();
+    for (let count = 0; count < 3; count += 1) await main.remote.sync();
+    expect(main.state.nudged).toEqual([]);
+    expect((await wait(again.delegation.id)).result!.response).toBe("확인하지 못했습니다");
+    expect(pc.state.received.at(-1)!.text).toContain("부모 채팅에 물을 수 없습니다");
+  });
+
   it("연결이 끊겨도 실패로 보지 않고 다시 연결되면 결과를 가져온다", async () => {
     pc.state.reply = () => null;
     const sent = await send();

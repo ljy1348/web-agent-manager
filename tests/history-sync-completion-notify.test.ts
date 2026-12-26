@@ -25,11 +25,11 @@ afterEach(() => {
 });
 
 // 완료 알림을 유발하는 Claude 세션 JSONL을 쓴다. 위임 created_at과 턴 시각을 비교하므로 현재 시각을 쓴다.
-function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string, ended: boolean): string {
+function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string, ended: boolean, request = "요청"): string {
   const file = path.join(historyRoot, `${sessionId}.jsonl`);
   const started = new Date(Date.now() - 2_000).toISOString();
   const lines: unknown[] = [
-    { type: "user", sessionId, cwd, message: { content: "요청" }, timestamp: started },
+    { type: "user", sessionId, cwd, message: { content: request }, timestamp: started },
   ];
   if (ended) {
     lines.push({
@@ -206,6 +206,26 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].text).toContain("위임 작업 1건 중 1건이 실패했습니다.");
     database.close();
+  });
+
+  // 검사 채팅의 질문에 에이전트가 답했을 뿐인데 사용자에게 완료 알림이 갔다(#257).
+  it("자식 채팅의 질문에 답하고 끝난 턴은 알리지 않고, 답하지 않은 질문이 남았으면 알린다 (#257)", () => {
+    for (const [origin, answered] of [["remote", true], ["remote", false], ["local", true], ["local", false]] as const) {
+      const cwd = makeDir("wam-notify-cwd-"); const { database, sync, historyRoot, projectId, sent, events } = buildSynchronizer(cwd);
+      const question = crypto.randomUUID(); const sessionId = `asked-${origin}-${answered}`;
+      const who = origin === "remote" ? "맥미니 컴퓨터에서 작업하는" : "작업을 맡긴";
+      const file = writeClaudeSession(historyRoot, sessionId, cwd, true, `[WAM 위임] ${who} 자식 채팅 #56(확인)이 질문하고 답을 기다립니다.\n\n질문: 무엇을 할까요?\n\nweb_agent_manager_answer_question 도구로 답하세요(questionId: ${question}).`);
+      const chatId = insertChat(database, { projectId, sessionId, historyFile: file });
+      if (origin === "remote") {
+        database.prepare("INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, node_id, node_name, prompt, request_json, status, question_id, created_at, updated_at) VALUES ('r1', 'r1', ?, 'n', '맥미니', '일', '{}', 'sent', ?, '2026-12-26', '2026-12-26')").run(chatId, answered ? null : question);
+      } else {
+        const delegation = insertDelegation(database, chatId, insertChild(database, projectId, 0));
+        database.prepare("INSERT INTO delegation_questions(id, delegation_id, question, status, created_at) VALUES (?, ?, '무엇을 할까요?', ?, '2026-12-26')").run(question, delegation, answered ? "answered" : "open");
+      }
+      sync.syncAll(true);
+      expect([sent.length, completedEvents(events).length]).toEqual(answered ? [0, 0] : [1, 1]);
+      database.close();
+    }
   });
 
   it("위임이 없는 일반 채팅은 기존과 같이 즉시 완료 알림을 보낸다", () => {

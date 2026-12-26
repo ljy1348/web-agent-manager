@@ -134,7 +134,7 @@
 | `src/server/services/assignment-transcript.ts` | `buildAssignmentTranscript` | 과제를 시작한 뒤의 대화를 비밀값을 가려 제출용 글로 만들기(#211) |
 | `src/server/services/verification-workspaces.ts` | `createVerificationWorkspace`, `requireVerificationWorkspace`, `cleanVerificationWorkspaces`, `listVerificationFolders` | 받은 코드를 푸는 확인용 폴더 만들기·검사·치우기(#211) |
 | `src/client/features/chat/AssignmentPanel.tsx`, `src/client/features/chat/AssignmentDialog.tsx`, `tests/e2e/assignment-mode.spec.ts` | `AssignmentPanel`, `AssignmentDialog`, `assignmentStatus`, `timeLeft` | 채팅 상세 정보의 `과제 모드` 칸과 시작 창(#211) |
-| `src/server/services/verification-tasks.ts` | `readVerification`, `stopVerifications`, `placeOptions` | 사본으로 일하는 확인 채팅의 답 읽기·닫기, 고를 수 있는 컴퓨터와 도커 상태. 과제 모드와 취약점 검사가 함께 쓴다(#213, #214) |
+| `src/server/services/verification-tasks.ts` | `readVerification`, `turnError`, `stopVerifications`, `placeOptions` | 사본으로 일하는 확인 채팅의 답 읽기·닫기, 고를 수 있는 컴퓨터와 도커 상태. 과제 모드와 취약점 검사가 함께 쓴다(#213, #214) |
 | `src/server/services/security-scan.ts`, `src/server/routes/security-scan-routes.ts`, `tests/security-scan.test.ts` | `SecurityScanService`, `SCAN_DEPTHS` | 내 프로젝트의 취약점을 정리·찾기·확인·고치기·다시 확인으로 진행(#213). 여러 공급자가 함께 찾고 찾지 않은 공급자가 확인한다(#253) |
 | `src/server/services/security-scan-prompts.ts` | `mapPrompt`, `findPrompt`, `confirmPrompt`, `fixPrompt`, `retestPrompt`, `parseFindings`, `parseJudgements` | 검사 단계마다 보내는 글과 답의 json 읽기(#213) |
 | `src/server/providers/claude.ts` | `claudeFileDiff`, `claudeCommandDiff` | 편집 도구와 명령(`bashEditDiff`)이 바꾼 파일을 `fileChangeDiff`로 만들어 채팅의 diff로 보이기(#138, #218) |

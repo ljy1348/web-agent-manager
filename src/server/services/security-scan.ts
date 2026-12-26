@@ -63,6 +63,7 @@ interface Dependencies {
 }
 
 const FRESH = { retest: null, retestNote: "", reply: "", disputed: false, disputes: 0, blocked: false } as const;
+const BLOCKED = /flagged for|usage polic|content polic/i;
 const SKIPPED = { state: "failed", declined: true, error: "앞에서 거절해 맡기지 않았습니다." } as const;
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const fail = (message: string, statusCode: number): Error => Object.assign(new Error(message), { statusCode });
@@ -229,10 +230,11 @@ export class SecurityScanService {
 
   // 답을 읽어 결과를 모은다. 형식을 읽지 못하면 같은 채팅에 한 번만 다시 묻는다.
   private async readTask(row: ScanRow, task: Task, tasks: Task[], findings: Finding[]): Promise<void> {
-    let { response, error } = await readVerification(this.dependencies.database, task, (id) => this.dependencies.verificationStatus(id), this.now());
+    let { response, error, turnError } = await readVerification(this.dependencies.database, task, (id) => this.dependencies.verificationStatus(id), this.now());
     if (response === undefined && !error && this.now() - task.startedAt! > TASK_LIMIT_MS) error = "너무 오래 걸려 멈췄습니다.";
     if (response === undefined && !error) return;
-    const reason = response === undefined ? null : parseDeclined(response);
+    // 공급자가 요청을 막은 것도 거절로 본다(#257).
+    const reason = response !== undefined ? parseDeclined(response) : turnError && BLOCKED.test(turnError) ? turnError.slice(0, 300) : null;
     if (reason) {
       Object.assign(task, { state: "failed", declined: true, error: `검사를 거절했습니다. ${reason}` });
       this.exclude(row.id, [task.provider], true);
@@ -255,6 +257,7 @@ export class SecurityScanService {
       error ??= "검사 결과를 읽지 못했습니다.";
     }
     Object.assign(task, { state: "failed", error });
+    if (turnError) this.handOver(row, task, tasks, findings);
     await this.stopTasks([task]);
   }
 

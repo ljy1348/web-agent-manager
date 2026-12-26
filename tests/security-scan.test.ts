@@ -31,7 +31,7 @@ function setup(cores = 4, remoteCores: number | null = null) {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
-  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string }>() };
+  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string; messages?: unknown[] }>() };
   const requests: VerificationRequest[] = []; const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
@@ -44,7 +44,7 @@ function setup(cores = 4, remoteCores: number | null = null) {
       const key = `d${requests.length}-${id}`; world.states.set(key, { status: "sent" });
       return { delegation: { id: key, status: "sent", target_chat_id: id } };
     },
-    verificationStatus: async (id) => { const { response, ...state } = world.states.get(id)!; return { delegation: { id, target_chat_id: Number(id.split("-")[1]), ...state }, result: response === undefined ? null : { response } }; },
+    verificationStatus: async (id) => { const { response, messages, ...state } = world.states.get(id)!; return { delegation: { id, target_chat_id: Number(id.split("-")[1]), ...state }, result: response === undefined ? null : { response, messages } }; },
     computers: async () => [{ id: "mac", name: "맥미니", online: true }], docker: async () => world.docker(),
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
     defaultJudge: (provider) => provider === "codex" ? "claude" : "codex", computerCores: async () => remoteCores, capacity: () => ({ cpuCores: cores, availableMemory: 8e9, cpuUsage: 0 }),
@@ -141,6 +141,20 @@ describe("취약점 검사 (#213)", () => {
     // 사용자가 정한 확인 담당은 바꾸지 않는다.
     const chosen = setup(); await chosen.start({ depth: "quick", finders: ["claude"], judge: "codex" }); await chosen.reply(1, json({ findings: [finding("하나")] })); await chosen.reply(2, declined);
     expect(chosen.requests).toHaveLength(2); expect(chosen.latest()).toMatchObject({ status: "done", findings: [{ status: "unconfirmed" }] });
+  });
+
+  // 공급자가 요청을 막아 오류로 끝났는데 앞의 진행 설명을 답으로 보고 같은 채팅에 다시 물었다(#257).
+  it("오류로 끝난 답은 다시 묻지 않고, 공급자가 막았으면 거절로, 아니면 실패로 보고 다른 모델에게 넘긴다 (#257)", async () => {
+    for (const [reason, blocked] of [["This content was flagged for possible cybersecurity risk.", true], ["stream disconnected", false]] as const) {
+      const { start, reply, requests, latest, world, service } = setup();
+      await start({ depth: "quick", finders: ["claude"] }); await reply(1, json({ findings: [finding("하나")] }));
+      world.states.set([...world.states.keys()][1]!, { status: "completed", response: "먼저 첨부 파일을 읽겠습니다.", messages: [{ role: "assistant", kind: "message", content: "먼저 첨부 파일을 읽겠습니다." }, { role: "tool", kind: "output", content: "내용" }, { role: "system", kind: "error", content: reason }] });
+      await service.advanceAll(); await service.advanceAll();
+      expect(requests).toHaveLength(3); expect(requests[2]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("취약점 검사 · 확인") }); expect(requests[2].targetChatId).toBeUndefined();
+      expect(latest().tasks[0]).toMatchObject({ provider: "codex", state: "failed", error: expect.stringContaining(reason) }); expect(Boolean(latest().tasks[0].declined)).toBe(blocked);
+      await reply(3, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      expect(latest().status).toBe("done"); expect(await service.options(1)).toMatchObject({ declined: blocked ? ["codex"] : [] });
+    }
   });
 
   it("고른 것만 작업 채팅에서 고치고 새 사본으로 다시 확인한다", async () => {

@@ -1097,6 +1097,30 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  // 공급자가 요청을 막아 끝났는데 진행 설명만 답으로 돌려주거나, 답이 없으면 끝난 줄 몰랐다(#257).
+  it("오류로 끝난 자식은 이유와 함께 확정하고, 오류 뒤에 답했으면 정상으로 본다 (#257)", async () => {
+    const at = "2026-08-21T09:30:01.000Z"; const failure = { id: "e", role: "system", kind: "error", content: "요청이 막혔습니다.", createdAt: at };
+    const say = (kind: string, content: string) => ({ id: `a-${kind}`, role: "assistant", kind, content, createdAt: at });
+    for (const [added, expected] of [
+      [[failure], { response: "오류로 끝났습니다. 요청이 막혔습니다.", turnError: "요청이 막혔습니다." }],
+      [[say("message", "먼저 읽겠습니다."), failure], { response: "먼저 읽겠습니다.", turnError: "요청이 막혔습니다." }],
+      [[failure, say("turn_end", "끝냈습니다.")], { response: "끝냈습니다.", turnError: undefined }],
+    ] as const) {
+      const dataDir = createRoot("wam-bridge-error-data-"); const database = createDatabase(dataDir); const messages: unknown[] = []; let turnEndedAt: string | null = null;
+      database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-error-project-"));
+      for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, 'codex', ?, 'running', '작업', ?, 0)").run(id, `t${id}`, `${id}.jsonl`);
+      const bridge = new AgentBridge({
+        database, adapters: [{ id: "codex", displayLabel: "Codex" }] as unknown as ProviderAdapter[], historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache, socketPath: path.join(dataDir, "a.sock"),
+        sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => { messages.push({ id: "u", role: "user", kind: "text", content: text, createdAt: "2026-08-21T09:30:00.000Z" }, ...added); turnEndedAt = at; return text; } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      });
+      await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "error-end" } });
+      expect(await bridge.settleOpenDelegations()).toBe(1);
+      const result = JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json);
+      expect({ response: result.response, turnError: result.turnError }).toEqual(expected);
+      database.close();
+    }
+  });
+
   it("아직 일하는 자식의 위임은 주기 확정으로 완료하지 않는다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-settle-busy-data-");
     const projectPath = createRoot("web-agent-manager-bridge-settle-busy-project-");
