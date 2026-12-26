@@ -141,6 +141,7 @@
 | `src/server/providers/claude-lost-records.ts`, `tests/claude-lost-records.test.ts` | `recoverLostRecords`, `lostReplyId` | 압축 뒤 Claude CLI가 쓰지 않은 말과 답을 요청 기록에서 되살리기. 마지막 답은 `HistoryCache.noteLastReply`가 종료 훅에서 받아 채운다(#217) |
 | `src/server/services/docker.ts`, `tests/docker.test.ts` | `dockerState`, `localDockerState`, `cleanDockerLeftovers`, `DOCKER_CHECK_RULES` | 도커를 쓸 수 있는지 확인하고, 끝난 확인 채팅이 띄운 것만 치우기(#214) |
 | `src/client/features/chat/SecurityScanPanel.tsx`, `src/client/features/chat/SecurityScanDialog.tsx`, `tests/e2e/security-scan.spec.ts` | `SecurityScanPanel`, `SecurityScanDialog`, `findingState` | 채팅 상세 정보의 `취약점 검사` 칸과 시작 창(#213) |
+| `src/client/features/chat/workspace-instructions.ts`, `tests/workspace-instructions.test.ts` | `missingInstructions` | 프로젝트에 있는데 채팅의 작업공간에 없는 지침 파일 이름을 고른다(#250) |
 | `src/client/features/chat/GoalPanel.tsx`, `tests/e2e/goal-loop.spec.ts` | `GoalPanel`, `goalStatus` | 채팅 상세 정보의 `목표까지 반복` 칸 |
 | `src/server/services/shared-memory.ts`, `src/server/routes/shared-memory-routes.ts`, `tests/shared-memory.test.ts` | `SharedMemoryService`, `sharedMemoryHookOutput`, `containsSecret` | 네 공급자가 함께 따르는 규칙(#165). Claude·Codex는 시작 훅 응답, Grok은 `--rules`, agy는 `--add-dir`로 받음 |
 | `src/client/features/instructions/SharedMemoryPanel.tsx`, `tests/e2e/shared-memory.spec.ts` | `SharedMemoryPanel` | 지침 화면의 `공용 기억` 칸 |

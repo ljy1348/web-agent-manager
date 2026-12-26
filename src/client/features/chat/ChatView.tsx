@@ -8,6 +8,7 @@ import { MoreChats } from "../../components/MoreChats";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
+import { missingInstructions } from "./workspace-instructions";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
 import { LimitHandoverNotice } from "./LimitHandover";
@@ -1403,9 +1404,9 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
         </ActionMenu>
       </div>}</div>
       {sessionActionStatus && !menuOpen && <div className="session-action-status" role="status">{sessionActionStatus}</div>}
-      {selectedChat?.worktree_path && selectedChat.workspace_validation_status && <div className={`workspace-validation ${selectedChat.workspace_validation_status === "valid" ? "valid" : "needs-review"}`} role="status">
-        <strong>Worktree profile·지침 {selectedChat.workspace_validation_status === "valid" ? "검증됨" : "검토 필요"}</strong>
-        <span>{selectedChat.workspace_validation_status === "valid" ? "고정 profile과 로컬 지침이 생성 시점에 일치했습니다." : "profile 미고정 또는 지침 누락·변경이 있습니다. 터미널 실행 전 확인하세요."}</span>
+      {missingInstructions(selectedChat).length > 0 && <div className="workspace-validation needs-review" role="status">
+        <strong>지침 파일 없음</strong>
+        <span>프로젝트에 있는 {missingInstructions(selectedChat).join(", ")} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.</span>
       </div>}
       {selectedApprovals.length > 0 && <div className="inline-approvals">{selectedApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</div>}
       {delegatedApprovals.length > 0 && <div className="inline-approvals delegated-approvals">

@@ -49,7 +49,7 @@ test("모바일 채팅 헤더 브랜치 칩은 긴 이름의 뒷부분을 보여
     }
     if (pathname === "/api/chats/worktree" && route.request().method() === "POST") {
       worktreeChatRequests.push(JSON.parse(route.request().postData() || "{}"));
-      await route.fulfill({ status: 201, json: { chat: { id: 12, project_id: 1, provider: "codex", status: "stopped", title: "feature/agent 작업", git_branch: "feature/agent", worktree_path: "/workspace/agent-worktree", workspace_validation_status: "needs_review", workspace_validation_json: JSON.stringify({ issues: ["profile_not_pinned"] }) } } });
+      await route.fulfill({ status: 201, json: { chat: { id: 12, project_id: 1, provider: "codex", status: "stopped", title: "feature/agent 작업", git_branch: "feature/agent", worktree_path: "/workspace/agent-worktree", workspace_validation_status: "needs_review", workspace_validation_json: JSON.stringify({ issues: ["profile_not_pinned"], files: [{ name: "AGENTS.md", sourcePresent: true, workspacePresent: false }] }) } } });
       return;
     }
     if (pathname === "/api/projects/1/git/branch" && route.request().method() === "POST") {
@@ -82,7 +82,7 @@ test("모바일 채팅 헤더 브랜치 칩은 긴 이름의 뒷부분을 보여
   await emptyGroup.getByRole("button", { name: "+ Codex" }).click();
   // 브랜치만 넘기면 앱 관리 경로에 새 worktree를 만들려 하므로, 기존 폴더 경로를 함께 보내야 한다.
   expect(worktreeChatRequests).toEqual([{ projectId: 1, provider: "codex", accountId: null, branch: "feature/agent", worktreePath: "/workspace/agent-worktree", create: false, title: "feature/agent 작업" }]);
-  await expect(page.getByText("Worktree profile·지침 검토 필요", { exact: true })).toBeVisible();
+  await expect(page.getByText(/AGENTS\.md 파일이 이 작업공간에 없어/)).toBeVisible();
   await page.locator(".chat-list .chat-item").filter({ hasText: "브랜치 작업" }).click();
   await page.setViewportSize({ width: 390, height: 844 });
   await page.reload();
