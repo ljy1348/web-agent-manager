@@ -7,7 +7,7 @@ import type { AuthUser, Provider } from "../src/shared/types";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { SecurityScanService } from "../src/server/services/security-scan";
-import { parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
+import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
 import { codeAge, changeBase, checkoutBundle, exportSnapshot } from "../src/server/services/task-workspaces";
 import type { VerificationRequest } from "../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./support/two-computers";
@@ -61,6 +61,8 @@ describe("취약점 검사 답 읽기 (#213)", () => {
   it("마지막 json 블록만 쓰고 모양이 틀린 값은 버린다", () => {
     expect(parseFindings(`${json({ findings: [finding("예시")] })}\n${json({ covered: "전체", findings: [finding("진짜", { severity: "몰라요", line: -1 }), { title: "파일 없음" }, "글"] })}`)).toMatchObject({ covered: "전체", findings: [{ title: "진짜", severity: "medium", line: null }] });
     expect(parseFindings(json({ findings: [] }))).toEqual({ covered: "", findings: [] });
+    expect(parseDeclined(json({ declined: "할 수 없습니다.", findings: [] }))).toBe("할 수 없습니다.");
+    for (const value of [{ findings: [] }, { declined: "일부만", findings: [finding("하나")] }, { declined: "", findings: [] }]) expect(parseDeclined(json(value))).toBeNull();
     for (const answer of ["", "찾지 못했습니다.", "```json\n{깨짐\n```", json([1])]) expect(parseFindings(answer)).toBeNull();
     expect(parseMap(MAP, 1)?.areas).toHaveLength(1);
     expect(parseMap(json({ areas: [] }), 3)).toBeNull();
@@ -101,6 +103,44 @@ describe("취약점 검사 (#213)", () => {
     expect(JSON.stringify(notify.mock.calls)).not.toContain("주문 조회");
     // 모든 검사 채팅에 한계를 붙이고 원래 폴더 위치는 넘기지 않는다.
     for (const request of requests) { expect(request.prompt).toContain("외부 주소, 운영 서버, 다른 컴퓨터"); expect(request.prompt).not.toContain(work); expect(request.key).toMatch(/^scan:/); }
+  });
+
+  // Codex가 세 분야를 모두 거절했는데 0개를 찾은 것으로 끝나고 확인까지 맡던 일이 있었다(#256).
+  it("거절은 빈 결과로 보지 않고, 거절한 모델에게 더 맡기지 않으며, 다음에는 기본으로 고르지 않는다 (#256)", async () => {
+    const declined = json({ declined: "취약점 찾기는 도울 수 없습니다.", findings: [] });
+    const { start, reply, requests, latest, service } = setup();
+    expect(await service.options(1)).toMatchObject({ finders: ["codex"], declined: [] });
+    await start({ finders: ["codex", "claude"] });
+    // 정리를 거절하면 다른 모델이 정리한다.
+    await reply(1, declined);
+    expect(requests[1]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("위험한 곳 정리") });
+    await reply(2, MAP);
+    expect(requests.slice(2).map((item) => item.provider)).toEqual(["claude", "claude"]);
+    expect(latest().tasks.filter((task) => task.provider === "codex").map((task) => [task.state, task.declined])).toEqual([["failed", true], ["failed", true]]);
+    await reply(3, json({ findings: [finding("하나")] })); await reply(4, json({ findings: [] }));
+    // 확인도 거절한 모델에게 맡기지 않는다. 남은 모델이 새 채팅에서 확인한다.
+    expect(requests).toHaveLength(5); expect(requests[4]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("취약점 검사 · 확인") }); expect(requests[4].targetChatId).toBeUndefined();
+    await reply(5, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    expect(latest()).toMatchObject({ status: "done", detail: "확인된 취약점 1개, 더 봐야 할 것 0개입니다. 검사를 거절한 모델: Codex." });
+    expect(latest().notes.join()).toContain("취약점 찾기는 도울 수 없습니다.");
+    expect(await service.options(1)).toMatchObject({ finders: ["claude"], declined: ["codex"] });
+    // 다시 골라 끝까지 해내면 더는 피하지 않는다.
+    await start({ depth: "quick", finders: ["codex"] }); await reply(6, json({ findings: [] }));
+    expect(latest()).toMatchObject({ status: "done" }); expect(await service.options(1)).toMatchObject({ finders: ["codex"], declined: [] });
+  });
+
+  it("모두 거절하면 안전한 것처럼 끝내지 않고, 확인만 거절하면 다른 모델에게 넘긴다 (#256)", async () => {
+    const declined = json({ declined: "할 수 없습니다." });
+    const all = setup(); await all.start({ depth: "quick", finders: ["codex"] }); await all.reply(1, declined);
+    expect(all.latest()).toMatchObject({ status: "failed", detail: "검사를 거절했습니다. 할 수 없습니다." });
+    const judge = setup(); await judge.start({ depth: "quick", finders: ["claude"] }); await judge.reply(1, json({ findings: [finding("하나")] }));
+    expect(judge.requests[1].provider).toBe("codex"); await judge.reply(2, declined);
+    expect(judge.requests[2]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("취약점 검사 · 확인") });
+    await judge.reply(3, json({ results: [{ id: 1, verdict: "false", evidence: "막음" }] }));
+    expect(judge.latest()).toMatchObject({ status: "done", findings: [{ status: "false" }] });
+    // 사용자가 정한 확인 담당은 바꾸지 않는다.
+    const chosen = setup(); await chosen.start({ depth: "quick", finders: ["claude"], judge: "codex" }); await chosen.reply(1, json({ findings: [finding("하나")] })); await chosen.reply(2, declined);
+    expect(chosen.requests).toHaveLength(2); expect(chosen.latest()).toMatchObject({ status: "done", findings: [{ status: "unconfirmed" }] });
   });
 
   it("고른 것만 작업 채팅에서 고치고 새 사본으로 다시 확인한다", async () => {

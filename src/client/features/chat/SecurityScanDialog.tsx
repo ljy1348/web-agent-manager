@@ -38,6 +38,7 @@ export function SecurityScanDialog({ chatId, providers, onClose, onStarted }: { 
         </div>
         <label>검사할 컴퓨터<select value={form.place} onChange={(event) => change({ place: event.target.value })}>{[{ id: "", name: "이 컴퓨터", online: true, docker: options.localDocker }, ...options.computers].map((item: Json) => <option key={item.id} value={item.id} disabled={!item.online || item.outdated}>{placeLabel(item, true)}</option>)}</select></label>
         <fieldset className="scan-finders"><legend>찾을 모델 (여러 개 가능)</legend>{providers.map((item) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.finders.includes(item.id)} onChange={(event) => change({ finders: event.target.checked ? [...form.finders, item.id] : form.finders.filter((id) => id !== item.id) })} />{item.label}</label>)}</fieldset>
+        {providers.filter((item) => options.declined?.includes(item.id)).map((item) => <p className="project-form-note" key={item.id}>{item.label}: 지난 검사에서 취약점 찾기를 거절했습니다.</p>)}
         <details><summary>세부 설정</summary><div className="assignment-more"><div className="assignment-columns">
           <label>확인할 모델<select value={form.judge} onChange={(event) => change({ judge: event.target.value })}><option value="">자동 (찾지 않은 모델)</option>{providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         </div></div></details>

@@ -65,7 +65,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     {active && scan.tasks.length > 0 && <ul className="assignment-checks">{scan.tasks.map((task: Json, index: number) => {
       // 다른 컴퓨터의 채팅은 이 컴퓨터 화면에서만 주소로 열 수 있다.
       const link = task.place && task.chatId && !getActiveFederationNode() ? `/?node=${encodeURIComponent(task.place)}&chat=${task.chatId}` : null;
-      const content = <><span>{task.name}{task.provider && <small> {PROVIDER_LABELS[task.provider]}</small>}</span><b className={task.state === "failed" ? "hot" : ""}>{TASK[task.state]}</b></>;
+      const content = <><span>{task.name}{task.provider && <small> {PROVIDER_LABELS[task.provider]}</small>}</span><b className={task.state === "failed" ? "hot" : ""}>{task.declined ? "거절" : TASK[task.state]}</b></>;
       return <li key={index}>{link ? <a href={link}>{content}</a> : task.chatId && !task.place ? <button type="button" onClick={() => onOpenChat(task.chatId)}>{content}</button> : <div>{content}</div>}</li>;
     })}</ul>}
     {real.length > 0 && <ul className="security-findings" aria-label="찾은 취약점">{real.map(row)}</ul>}
