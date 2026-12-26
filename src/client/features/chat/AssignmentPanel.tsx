@@ -74,6 +74,7 @@ export function AssignmentPanel({ chatId, projectId, running, providers, onOpenC
       <ol className="assignment-phases" aria-label="진행 단계">{PHASES.map(([id, label], index) => <li key={id} className={done || index < current ? "done" : index === current ? "current" : ""} aria-current={!done && index === current ? "step" : undefined}>{label}</li>)}</ol>
       <p role="status">{assignmentStatus(assignment)}</p>
       {active && assignment.step === "waiting" && <button type="button" className="primary assignment-go" disabled={saving} onClick={() => void send("/resume", { method: "POST", body: "{}" })}>이대로 진행</button>}
+      {active && <button type="button" className="work-stop" disabled={saving} onClick={() => void send("", { method: "DELETE" })}>과제 진행 멈추기</button>}
       {assignment.checks.length > 0 && <ul className="assignment-checks">{assignment.checks.map((check: Json) => {
         // 다른 컴퓨터의 채팅은 이 컴퓨터 화면에서만 주소로 열 수 있다.
         const link = check.place && check.chatId && !getActiveFederationNode() ? `/?node=${encodeURIComponent(check.place)}&chat=${check.chatId}` : null;
@@ -84,7 +85,6 @@ export function AssignmentPanel({ chatId, projectId, running, providers, onOpenC
       {assignment.report && <details><summary>마지막 확인 결과</summary><p className="goal-panel-text">{assignment.report.replace(/^### /gm, "")}</p></details>}
       {assignment.plan && <details open={assignment.step === "waiting" && active}><summary>계획</summary><p className="goal-panel-text">{assignment.plan}</p></details>}
     </>}
-    {active && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void send("", { method: "DELETE" })}>과제 진행 멈추기</button>}
     {assignment && !active && !done && <button type="button" className="chat-detail-more" disabled={!running || saving} onClick={() => void send("/resume", { method: "POST", body: JSON.stringify(expired ? { addMinutes: EXTEND_MINUTES } : {}) })}>{expired ? `${EXTEND_MINUTES}분 늘려 이어서 하기` : "이어서 하기"}</button>}
     {assignment && !active && <button type="button" className="chat-detail-more" onClick={() => void download()}>AI 대화 기록 내려받기</button>}
     {!active && <button type="button" className="chat-detail-more" disabled={!running} onClick={() => { setError(""); setOpen(true); }}>{assignment ? "새 과제 시작" : "과제 시작하기"}</button>}

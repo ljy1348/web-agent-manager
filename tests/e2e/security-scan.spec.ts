@@ -61,6 +61,13 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     expect(state.posted).toEqual([{ scope: "all", depth: "normal", place: "node-1", finder: "", judge: "" }]);
     await expect(panel.getByRole("link", { name: "위험한 곳 정리 진행 중" })).toHaveAttribute("href", "/?node=node-1&chat=31");
 
+    // 멈추기는 글자가 아니라 버튼으로 보이고, 작업 목록보다 위에 있다(#249).
+    const stop = panel.getByRole("button", { name: "검사 멈추기" });
+    await panel.scrollIntoViewIfNeeded(); await page.screenshot({ path: `artifacts/431-security-stop-${viewport.name}.png` });
+    expect(await stop.evaluate((element) => getComputedStyle(element).borderTopWidth)).toBe("1px");
+    expect((await stop.boundingBox())!.height).toBeGreaterThanOrEqual(40);
+    expect((await stop.boundingBox())!.y).toBeLessThan((await panel.getByRole("link", { name: /위험한 곳 정리/ }).boundingBox())!.y);
+
     // 확인하는 동안에는 고칠 것을 고를 수 없다.
     Object.assign(state.scan!, { phase: "confirm", findings: FINDINGS.map((item) => ({ ...item, status: "new" })) }); await page.clock.runFor(11_000);
     await expect(panel.getByRole("status")).toContainText("다른 에이전트가 확인하는 중"); await expect(panel.getByRole("checkbox")).toHaveCount(0);

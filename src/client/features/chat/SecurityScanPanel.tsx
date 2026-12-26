@@ -60,6 +60,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
   return <section className="goal-panel assignment-panel security-panel"><h3>취약점 검사</h3>
     {!scan && <p>이 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 진짜인지 확인합니다.</p>}
     {scan && <p role="status">{active ? `${PHASE[scan.phase]}${scan.repeat && scan.round > 1 ? ` (${scan.round}번째)` : ""}` : scan.detail}</p>}
+    {active && <button type="button" className="work-stop" disabled={saving} onClick={() => void send("", { method: "DELETE" })}>검사 멈추기</button>}
     {active && scan.tasks.length > 0 && <ul className="assignment-checks">{scan.tasks.map((task: Json, index: number) => {
       // 다른 컴퓨터의 채팅은 이 컴퓨터 화면에서만 주소로 열 수 있다.
       const link = task.place && task.chatId && !getActiveFederationNode() ? `/?node=${encodeURIComponent(task.place)}&chat=${task.chatId}` : null;
@@ -71,7 +72,6 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     {!active && chosen.length > 0 && <button type="button" className="chat-detail-more" disabled={!running || saving} onClick={() => fix(false)}>한 번만 고치고 확인하기</button>}
     {rejected.length > 0 && <details><summary>문제가 아니라고 본 것 {rejected.length}개</summary><ul className="security-findings">{rejected.map(row)}</ul></details>}
     {scan && scan.notes.length > 0 && <details><summary>검사한 범위</summary><p className="goal-panel-text">{[scan.overview, ...scan.notes].filter(Boolean).join("\n\n")}</p></details>}
-    {active && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void send("", { method: "DELETE" })}>검사 멈추기</button>}
     {!active && <button type="button" className="chat-detail-more" onClick={() => { setError(""); setOpen(true); }}>{scan ? "다시 검사하기" : "검사 시작하기"}</button>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}
     {open && <SecurityScanDialog chatId={chatId} providers={providers} onClose={() => setOpen(false)} onStarted={(next) => { setChosen([]); setScan(next); }} />}

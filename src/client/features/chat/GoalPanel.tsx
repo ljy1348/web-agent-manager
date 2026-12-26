@@ -45,10 +45,10 @@ export function GoalPanel({ chatId, provider, running, providers, onOpenChat }: 
   }
   return <section className="goal-panel"><h3>목표까지 반복</h3>
     {goal && !editing && <><p className="goal-panel-text">{goal.goal}</p><p role="status">{goalStatus(goal)}</p>
+      {active && <><button type="button" className="work-stop" disabled={saving} onClick={() => void send({ method: "DELETE" })}>반복 멈추기</button><p>지금 하던 작업은 끝까지 하고 다음 반복만 멈춥니다.</p></>}
       {goal.verdict && <details><summary>마지막 평가</summary><p className="goal-panel-text">{goal.verdict}</p></details>}
       {goal.judgeChatId && onOpenChat && <button type="button" className="chat-detail-more" onClick={() => onOpenChat(goal.judgeChatId)}>평가 채팅 열기</button>}</>}
     {!goal && !editing && <p>완료 기준을 정하면 다른 에이전트가 평가하고, 부족한 일을 이 채팅에 다시 넘깁니다.</p>}
-    {active && <><button type="button" className="chat-detail-more" disabled={saving} onClick={() => void send({ method: "DELETE" })}>반복 멈추기</button><p>지금 하던 작업은 끝까지 하고 다음 반복만 멈춥니다.</p></>}
     {!active && !editing && <button type="button" className="chat-detail-more" disabled={!running} onClick={edit}>{goal ? "이어서 하기" : "목표 정하기"}</button>}
     {!active && !editing && !running && <p>터미널을 시작하면 쓸 수 있습니다.</p>}
     {editing && <form onSubmit={(event) => { event.preventDefault(); void send({ method: "POST", body: JSON.stringify({ ...form, judgeProvider: form.judgeProvider || undefined }) }); }}>
