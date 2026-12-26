@@ -189,7 +189,7 @@ export class AgentBridge {
       validateProvider: (provider: unknown): asserts provider is Provider => this.validateJudge(provider),
       defaultJudge: (provider: Provider) => this.defaultJudge(provider),
     };
-    this.securityScans = new SecurityScanService({ ...verification, capacity: dependencies.capacity ?? createCapacityReader() });
+    this.securityScans = new SecurityScanService({ ...verification, computerCores: (place) => this.coresAt(place), capacity: dependencies.capacity ?? createCapacityReader() });
     this.assignments = new AssignmentService({
       ...verification,
       transcript: (chatId, since) => {
@@ -478,6 +478,14 @@ export class AgentBridge {
     if (reply && reply.status >= 500) throw new Error("그 컴퓨터가 응답하지 않습니다.");
     if (reply?.status !== 200) return null;
     try { return (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { state?: DockerState }).state ?? null; } catch { return null; }
+  }
+
+  // 다른 컴퓨터의 CPU 코어 수를 묻는다. 알려 주지 못하는 버전이면 null이다(#253).
+  private async coresAt(place: string): Promise<number | null> {
+    const reply = await this.dependencies.federation?.request(place, "/agent-delegations/capacity", "POST", {}, 8_000);
+    if (reply?.status !== 200) return null;
+    const cores = (JSON.parse(Buffer.from(reply.body).toString("utf8")) as { machine?: { cpuCores?: unknown } }).machine?.cpuCores;
+    return typeof cores === "number" && cores > 0 ? cores : null;
   }
 
   private async startVerification({ chatId, place, branch, bundle, prompt, provider, key, targetChatId }: VerificationRequest): Promise<unknown> {

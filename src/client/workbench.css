@@ -842,6 +842,7 @@
 .assignment-dialog fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .assignment-dialog legend { margin-bottom: 6px; padding: 0; color: #4a5a51; font-size: 12px; }
 .assignment-dialog .check-row { font-size: 14px; }
+.assignment-dialog .scan-finders { grid-template-columns: 1fr 1fr; column-gap: 12px; }
 .assignment-dialog textarea { line-height: 1.5; resize: vertical; }
 .assignment-dialog summary { min-height: 32px; cursor: pointer; font-size: 14px; line-height: 32px; }
 .assignment-columns { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }

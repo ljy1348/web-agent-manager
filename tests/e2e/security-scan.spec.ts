@@ -1,7 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
-// 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#213).
-const OPTIONS = { depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
+// 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#395).
+const OPTIONS = { finders: ["codex"], depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
 const finding = (id: number, values: Record<string, unknown>): Record<string, unknown> => ({ id, line: 42, summary: "주문을 조회할 때 로그인한 사람의 주문인지 확인하지 않습니다.", scenario: "로그인한 사용자가 주소의 번호만 바꿔 다른 사람의 주문과 주소를 볼 수 있습니다.", fix: "조회 조건에 주문한 사람을 넣으세요.", reply: "", disputes: 0, evidence: "두 계정을 만들어 다른 계정의 주문 번호로 요청했고 200과 주소가 돌아왔습니다.", status: "confirmed", retest: null, retestNote: "", ...values });
 const FINDINGS = [
   finding(2, { title: "상품 검색에서 SQL 주입", severity: "critical", file: "src/main/java/com/example/product/ProductRepository.java", line: 88 }),
@@ -22,7 +22,7 @@ async function mockApi(page: Page) {
       else if (method === "POST") {
         if (state.fail) return route.fulfill({ status: 400, json: { error: state.fail } });
         state.posted.push(route.request().postDataJSON());
-        state.scan = { id: "s1", status: "running", phase: "map", settings: {}, findings: [], overview: "", notes: [], detail: "", tasks: [{ name: "위험한 곳 정리", state: "running", place: "node-1", chatId: 31, error: "" }], createdAt: "2026-12-25T00:00:00Z", endedAt: null };
+        state.scan = { id: "s1", status: "running", phase: "map", settings: {}, findings: [], overview: "", notes: [], detail: "", tasks: [{ name: "위험한 곳 정리", provider: "codex", state: "running", place: "node-1", chatId: 31, error: "" }], createdAt: "2026-12-25T00:00:00Z", endedAt: null };
       } else if (method === "DELETE") Object.assign(state.scan!, { status: "stopped", detail: "사용자가 멈췄습니다." });
       return route.fulfill({ json: { scan: state.scan } });
     }
@@ -51,6 +51,11 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     const dialog = page.getByRole("dialog", { name: "취약점 검사" });
     await expect(dialog.getByText("최대 3개 분야로 나눠")).toBeVisible();
     await dialog.getByLabel("검사할 컴퓨터").selectOption({ label: "거실 맥미니 · 도커 사용 가능" });
+    // 처음에는 이 채팅과 다른 모델이 골라져 있고, 여러 모델을 함께 고를 수 있다(#253).
+    const finders = dialog.getByRole("group", { name: "찾을 모델 (여러 개 가능)" });
+    await expect(finders.getByLabel("Codex")).toBeChecked(); await expect(finders.getByLabel("Claude")).not.toBeChecked();
+    await finders.getByLabel("Codex").uncheck(); await expect(dialog.getByRole("button", { name: "검사 시작" })).toBeDisabled();
+    await finders.getByLabel("Codex").check(); await finders.getByLabel("Claude").check();
     await page.screenshot({ path: `artifacts/213-security-form-${viewport.name}.png` });
     // 코드를 받을 수 없는 옛 버전은 이유와 함께 고를 수 없게 한다(#241).
     await expect(dialog.getByRole("option", { name: "옛 버전 맥 (앱 업데이트 필요)" })).toHaveAttribute("disabled", "");
@@ -58,8 +63,8 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     state.fail = "Git 저장소가 아니어서 검사할 수 없습니다.";
     await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog.getByRole("alert")).toHaveText(state.fail);
     state.fail = ""; await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog).toHaveCount(0);
-    expect(state.posted).toEqual([{ scope: "all", depth: "normal", place: "node-1", finder: "", judge: "" }]);
-    await expect(panel.getByRole("link", { name: "위험한 곳 정리 진행 중" })).toHaveAttribute("href", "/?node=node-1&chat=31");
+    expect(state.posted).toEqual([{ scope: "all", depth: "normal", place: "node-1", finders: ["codex", "claude"], finder: "codex", judge: "" }]);
+    await expect(panel.getByRole("link", { name: "위험한 곳 정리 Codex 진행 중" })).toHaveAttribute("href", "/?node=node-1&chat=31");
 
     // 멈추기는 글자가 아니라 버튼으로 보이고, 작업 목록보다 위에 있다(#249).
     const stop = panel.getByRole("button", { name: "검사 멈추기" });
@@ -70,7 +75,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
 
     // 확인하는 동안에는 고칠 것을 고를 수 없다.
     Object.assign(state.scan!, { phase: "confirm", findings: FINDINGS.map((item) => ({ ...item, status: "new" })) }); await page.clock.runFor(11_000);
-    await expect(panel.getByRole("status")).toContainText("다른 에이전트가 확인하는 중"); await expect(panel.getByRole("checkbox")).toHaveCount(0);
+    await expect(panel.getByRole("status")).toContainText("다른 모델이 확인하는 중"); await expect(panel.getByRole("checkbox")).toHaveCount(0);
 
     Object.assign(state.scan!, { status: "done", detail: "확인된 취약점 2개, 더 봐야 할 것 1개입니다.", findings: FINDINGS, tasks: [], overview: "주문 서버", notes: ["권한: 주문과 회원"] }); await page.clock.runFor(11_000);
     await expect(panel.getByRole("checkbox")).toHaveCount(3);

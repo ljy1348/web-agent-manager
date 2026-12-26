@@ -1,3 +1,4 @@
+import { PROVIDER_LABELS } from "../../shared/providers";
 import crypto from "node:crypto";
 import type { AuthUser, Provider } from "../../shared/types";
 import { writeAudit } from "../core/audit";
@@ -27,15 +28,15 @@ export const SCAN_DEPTHS = [{ id: "quick", label: "빠르게", areas: 1 }, { id:
 
 type Phase = "map" | "find" | "confirm" | "fix" | "retest";
 export type ScanStatus = "running" | "done" | "stopped" | "failed";
-interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finder: Provider; judge: Provider }
-interface Task extends VerificationRun { key: string; name: string; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; error: string }
+interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finders: Provider[]; judge: Provider | null; cores: number | null }
+interface Task extends VerificationRun { key: string; name: string; provider: Provider; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; error: string }
 interface ScanRow {
   id: string; chat_id: number; settings_json: string; head_commit: string | null; phase: Phase; status: ScanStatus; tasks_json: string; findings_json: string; overview: string; notes_json: string; repeat: number; round: number;
   prompt: string; prompt_at: string | null; idle_since: string | null; detail: string; created_by: number | null; created_at: string; ended_at: string | null;
 }
 export interface ScanView {
   id: string; status: ScanStatus; phase: Phase; settings: Settings; findings: Finding[]; overview: string; notes: string[]; repeat: boolean; round: number; detail: string; createdAt: string; endedAt: string | null;
-  tasks: Array<Pick<Task, "name" | "state" | "place" | "chatId" | "error">>;
+  tasks: Array<Pick<Task, "name" | "provider" | "state" | "place" | "chatId" | "error">>;
 }
 
 interface Dependencies {
@@ -50,6 +51,8 @@ interface Dependencies {
   stopVerification?(delegationId: string): Promise<void>;
   computers(): Promise<Computer[]>;
   docker(place: string): Promise<DockerState | null>;
+  // 다른 컴퓨터의 CPU 코어 수. 알 수 없으면 null이다.
+  computerCores?(place: string): Promise<number | null>;
   validateProvider(provider: unknown): asserts provider is Provider;
   defaultJudge(provider: Provider): Provider;
   capacity(): ServerCapacity;
@@ -70,7 +73,12 @@ export class SecurityScanService {
 
   latest(chatId: number): ScanView | null { const row = this.latestRow(chatId); return row ? this.view(row) : null; }
 
-  async options(): Promise<unknown> { return { depths: SCAN_DEPTHS, ...await placeOptions(this.dependencies) }; }
+  // 고를 수 있는 설정. 처음에는 이 채팅과 다른 공급자가 찾게 골라 둔다(#253).
+  async options(chatId: number): Promise<unknown> {
+    const chat = this.dependencies.database.prepare("SELECT provider FROM chats WHERE id = ?").get(chatId) as { provider: Provider } | undefined;
+    if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
+    return { depths: SCAN_DEPTHS, finders: [this.dependencies.defaultJudge(chat.provider)], ...await placeOptions(this.dependencies) };
+  }
 
   async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
     const { database } = this.dependencies;
@@ -82,8 +90,9 @@ export class SecurityScanService {
     const computer = place ? (await this.dependencies.computers()).find((item) => item.id === place) : { name: LOCAL_NAME };
     if (!computer) throw fail("검사할 컴퓨터를 골라주세요.", 400);
     if (place && await this.dependencies.docker(place).catch(() => undefined) === null) throw fail(OUTDATED_COMPUTER, 400);
-    const finder: unknown = input.finder || chat.provider; this.dependencies.validateProvider(finder);
-    const judge: unknown = input.judge || this.dependencies.defaultJudge(finder); this.dependencies.validateProvider(judge);
+    const wanted: unknown[] = Array.isArray(input.finders) && input.finders.length ? input.finders : [input.finder || this.dependencies.defaultJudge(chat.provider)];
+    const finders = [...new Set(wanted)].map((item) => { this.dependencies.validateProvider(item); return item; });
+    const judge: unknown = input.judge || null; if (judge) this.dependencies.validateProvider(judge);
     let base: string | null = null;
     if (input.scope === "recent") {
       // 같은 프로젝트를 끝까지 검사한 적이 있으면 그 뒤에 바뀐 것만 본다.
@@ -94,12 +103,12 @@ export class SecurityScanService {
     // 보낼 수 있는 폴더인지 먼저 확인해, 채팅을 열기 전에 이유를 알린다.
     await exportSnapshot(chat.workspace, base).catch((error: unknown) => { throw fail(/not a git repository/i.test(messageOf(error)) ? "Git 저장소가 아니어서 검사할 수 없습니다. 채팅에서 `git init`을 먼저 해주세요." : messageOf(error), 400); });
     if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
-    const settings: Settings = { depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finder, judge };
+    const settings: Settings = { depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
     const quick = depth.areas === 1; const id = crypto.randomUUID();
-    const task = quick ? this.task(place, "전체") : this.task(place, "위험한 곳 정리");
+    const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, "위험한 곳 정리", finders[0])];
     database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, head_commit, phase, tasks_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(id, chatId, JSON.stringify(settings), await headCommit(chat.workspace), quick ? "find" : "map", JSON.stringify([task]), user.id, this.timestamp());
-    writeAudit(database, user.id, "chat.security_scan.start", "chat", chatId, { scanId: id, depth: depth.id, scope: settings.scope, remote: Boolean(place) });
+      .run(id, chatId, JSON.stringify(settings), await headCommit(chat.workspace), quick ? "find" : "map", JSON.stringify(tasks), user.id, this.timestamp());
+    writeAudit(database, user.id, "chat.security_scan.start", "chat", chatId, { scanId: id, depth: depth.id, finders, scope: settings.scope, remote: Boolean(place) });
     void this.advanceAll().catch(() => undefined);
     return this.view(this.find(id)!);
   }
@@ -167,8 +176,9 @@ export class SecurityScanService {
     await Promise.all(tasks.filter((task) => task.state === "running").map((task) => this.readTask(row, task, tasks, findings)));
     // 나눠 볼 분야가 정해지면 바로 찾기로 넘어간다. 그대로 두면 분야마다 정리를 다시 시킨다.
     if (row.phase === "map" && tasks.some((task) => task.area)) { if (save()) this.nextPhase(this.find(row.id)!, tasks, findings); return; }
-    // 이 컴퓨터에서는 코어 수에 맞춰 함께 돌린다. 다른 컴퓨터의 사양은 모르므로 하나씩 한다.
-    const limit = settings.place ? 1 : Math.max(1, Math.min(3, Math.floor(this.dependencies.capacity().cpuCores / 2)));
+    // 검사하는 컴퓨터의 코어 수에 맞춰 함께 돌린다. 다른 컴퓨터의 사양을 모르면 하나씩 한다.
+    const cores = settings.place ? settings.cores ?? 1 : this.dependencies.capacity().cpuCores;
+    const limit = Math.max(1, Math.min(Math.max(3, settings.finders.length), Math.floor(cores / 2)));
     const free = limit - tasks.filter((task) => task.state === "running").length;
     const next = tasks.filter((task) => task.state === "pending").slice(0, Math.max(0, free));
     if (next.length) {
@@ -183,11 +193,11 @@ export class SecurityScanService {
   }
 
   private async openTask(row: ScanRow, task: Task, bundle: string, findings: Finding[]): Promise<void> {
-    const { finder, judge, scope } = this.settings(row); const recent = scope === "recent"; const mine = findings.filter((item) => task.ids.includes(item.id));
+    const { scope } = this.settings(row); const recent = scope === "recent"; const mine = findings.filter((item) => task.ids.includes(item.id));
     const prompt = row.phase === "map" ? mapPrompt(this.areaLimit(row), recent) : row.phase === "find" ? findPrompt(task.area, row.overview, recent) : row.phase === "confirm" ? confirmPrompt(mine) : retestPrompt(mine);
     task.startedAt = this.now();
     try {
-      const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: `wam/${row.id.slice(0, 8)}/scan-${task.key.slice(0, 8)}`, bundle, prompt, provider: row.phase === "map" || row.phase === "find" ? finder : judge, key: `scan:${task.key}` }) as DelegationState;
+      const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: `wam/${row.id.slice(0, 8)}/scan-${task.key.slice(0, 8)}`, bundle, prompt, provider: task.provider, key: `scan:${task.key}` }) as DelegationState;
       Object.assign(task, { state: "running", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
     } catch (error) {
       log.warn("task_start_failed", { scanId: row.id, phase: row.phase, remote: Boolean(task.place), error: messageOf(error) });
@@ -205,7 +215,7 @@ export class SecurityScanService {
       if (!task.retried && task.chatId) {
         task.retried = true;
         try {
-          const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: "", bundle: "", prompt: RETRY_PROMPT, provider: this.settings(row).finder, key: `scan:${task.key}:again`, targetChatId: task.chatId }) as DelegationState;
+          const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: "", bundle: "", prompt: RETRY_PROMPT, provider: task.provider, key: `scan:${task.key}:again`, targetChatId: task.chatId }) as DelegationState;
           Object.assign(task, { delegationId: sent.delegation.id, idleSince: null });
           return;
         } catch (caught) { error = messageOf(caught); }
@@ -222,18 +232,18 @@ export class SecurityScanService {
       if (!map) return false;
       this.update(row.id, { overview: map.overview });
       task.area = null;
-      tasks.push(...map.areas.map((area) => ({ ...this.task(task.place, area.name), area, state: "pending" as const })));
+      tasks.push(...map.areas.flatMap((area) => this.settings(row).finders.map((finder) => ({ ...this.task(task.place, area.name, finder), area }))));
       return true;
     }
     if (row.phase === "find") {
       const found = parseFindings(response);
       if (!found) return false;
-      this.note(row.id, `${task.name}: ${found.covered || "본 범위를 적지 않았습니다."}`);
+      this.note(row.id, `${task.name} · ${PROVIDER_LABELS[task.provider]}: ${found.covered || "본 범위를 적지 않았습니다."}`);
       for (const item of found.findings) {
         // 나눠 찾은 에이전트가 같은 곳을 함께 적으면 하나로 합치고 더 심각한 쪽을 따른다.
         const same = findings.find((other) => other.file === item.file && other.line !== null && other.line === item.line);
-        if (same) { if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(same.severity)) Object.assign(same, item); continue; }
-        findings.push({ ...item, id: findings.length + 1, status: "new", evidence: "", ...FRESH });
+        if (same) { same.by = [...new Set([...same.by ?? [], task.provider])]; if (SEVERITIES.indexOf(item.severity) < SEVERITIES.indexOf(same.severity)) Object.assign(same, item); continue; }
+        findings.push({ ...item, id: findings.length + 1, status: "new", evidence: "", ...FRESH, by: [task.provider] });
       }
       return true;
     }
@@ -253,8 +263,8 @@ export class SecurityScanService {
   }
 
   private nextPhase(row: ScanRow, tasks: Task[], findings: Finding[]): void {
-    const errors = tasks.filter((task) => task.state === "failed"); const place = this.settings(row).place;
-    for (const task of errors) this.note(row.id, `${task.name}: ${task.error}`);
+    const errors = tasks.filter((task) => task.state === "failed");
+    for (const task of errors) this.note(row.id, `${task.name} · ${PROVIDER_LABELS[task.provider]}: ${task.error}`);
     if (row.phase === "map") {
       const areas = tasks.filter((task) => task.area);
       if (!areas.length) return this.finish(row.id, "failed", errors[0]?.error ?? "검사할 곳을 정하지 못했습니다.");
@@ -263,9 +273,9 @@ export class SecurityScanService {
     }
     if (row.phase === "find") {
       if (errors.length === tasks.length) return this.finish(row.id, "failed", errors[0].error);
-      if (!findings.length) return this.finish(row.id, "done", `취약점을 찾지 못했습니다.${errors.length ? ` ${errors.length}개 분야는 검사하지 못했습니다.` : ""} 안전하다는 보장은 아닙니다.`);
-      const sorted = [...findings].sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)).map((item) => item.id);
-      this.update(row.id, { phase: "confirm", tasks_json: JSON.stringify(batches(sorted).map((ids, index) => ({ ...this.task(place, `확인 ${index + 1}`), ids }))) });
+      if (!findings.length) return this.finish(row.id, "done", `취약점을 찾지 못했습니다.${errors.length ? ` 검사 ${errors.length}개는 끝내지 못했습니다.` : ""} 안전하다는 보장은 아닙니다.`);
+      const sorted = [...findings].sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity));
+      this.update(row.id, { phase: "confirm", tasks_json: JSON.stringify(this.judgeTasks(row, sorted, "확인")) });
       return;
     }
     if (row.phase === "confirm") {
@@ -310,7 +320,7 @@ export class SecurityScanService {
       // 답의 모양을 읽지 못하면 고친 것으로 보고 모두 다시 확인한다.
       const replies = parseJudgements(answer, ["fixed", "rejected", "blocked"]) ?? []; const findings = this.findings(row);
       for (const item of findings.filter((entry) => entry.retest === "fixing")) { const reply = replies.find((entry) => entry.id === item.id); Object.assign(item, { reply: reply?.evidence ?? "", disputed: reply?.verdict === "rejected", blocked: reply?.verdict === "blocked" }); }
-      this.update(row.id, { findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(batches(fixing.map((item) => item.id)).map((ids, index) => ({ ...this.task(this.settings(row).place, `다시 확인 ${index + 1}`), ids }))) });
+      this.update(row.id, { findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인")) });
       return;
     }
     if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
@@ -321,7 +331,17 @@ export class SecurityScanService {
     return stopVerifications(this.dependencies.database, this.dependencies.sessions, tasks, this.dependencies.stopVerification, (chatId, error) => log.warn("task_stop_failed", { chatId, error: messageOf(error) }));
   }
 
-  private task(place: string, name: string): Task { return { key: crypto.randomUUID(), name, area: null, ids: [], place, state: "pending", delegationId: null, chatId: null, idleSince: null, startedAt: null, retried: false, error: "" }; }
+  // 찾은 것을 확인할 공급자별로 나눈다. 정하지 않았으면 그 문제를 찾지 않은 공급자에게 맡긴다(#253).
+  private judgeTasks(row: ScanRow, findings: Finding[], name: string): Task[] {
+    const { finders, judge, place } = this.settings(row); const groups = new Map<Provider, number[]>();
+    for (const { id, by = [] } of findings) {
+      const provider = judge ?? (by.length ? finders.find((item) => !by.includes(item)) : undefined) ?? this.dependencies.defaultJudge(by[0] ?? finders[0]);
+      groups.set(provider, [...groups.get(provider) ?? [], id]);
+    }
+    return [...groups].flatMap(([provider, ids]) => batches(ids).map((part) => ({ provider, part }))).map(({ provider, part }, index) => ({ ...this.task(place, `${name} ${index + 1}`, provider), ids: part }));
+  }
+
+  private task(place: string, name: string, provider: Provider): Task { return { key: crypto.randomUUID(), name, provider, area: null, ids: [], place, state: "pending", delegationId: null, chatId: null, idleSince: null, startedAt: null, retried: false, error: "" }; }
   private areaLimit(row: ScanRow): number { return SCAN_DEPTHS.find((item) => item.id === this.settings(row).depth)!.areas; }
   // 어디까지 봤는지와 못 본 이유를 남긴다. 찾지 못한 것을 안전하다고 오해하지 않게 한다.
   private note(id: string, note: string): void { const row = this.find(id)!; this.update(id, { notes_json: JSON.stringify([...JSON.parse(row.notes_json) as string[], note].slice(-40)) }); }
@@ -343,8 +363,12 @@ export class SecurityScanService {
     void this.dependencies.notifications?.notify(`scan:${id}:${row.phase}:${this.now()}`, status === "done" ? "security_scan_done" : "security_scan_stopped", `${heading}\n${title}\n${detail}`, { push: { title: `#${row.chat_id} · ${title}`, body: `${heading} · ${detail}`, chatId: row.chat_id } });
   }
 
-  private settings(row: ScanRow): Settings { return JSON.parse(row.settings_json) as Settings; }
-  private tasks(row: ScanRow): Task[] { return JSON.parse(row.tasks_json) as Task[]; }
+  // 공급자를 하나만 저장하던 때의 기록도 읽는다(#253).
+  private settings(row: ScanRow): Settings { const saved = JSON.parse(row.settings_json) as Settings & { finder?: Provider }; return { ...saved, finders: saved.finders ?? [saved.finder!] }; }
+  private tasks(row: ScanRow): Task[] {
+    const { finders, judge } = this.settings(row); const old = row.phase === "map" || row.phase === "find" ? finders[0] : judge ?? finders[0];
+    return (JSON.parse(row.tasks_json) as Task[]).map((task) => ({ ...task, provider: task.provider ?? old }));
+  }
   private findings(row: ScanRow): Finding[] { return JSON.parse(row.findings_json) as Finding[]; }
   private latestRow(chatId: number): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(chatId) as ScanRow | undefined; }
   private find(id: string): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE id = ?").get(id) as ScanRow | undefined; }
@@ -360,7 +384,7 @@ export class SecurityScanService {
   private view(row: ScanRow): ScanView {
     return {
       id: row.id, status: row.status, phase: row.phase, settings: this.settings(row), findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
-      notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, state, place, chatId, error }) => ({ name, state, place, chatId, error })),
+      notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, error }) => ({ name, provider, state, place, chatId, error })),
     };
   }
 }

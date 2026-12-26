@@ -1,3 +1,4 @@
+import type { Provider } from "../../shared/types";
 import { DOCKER_CHECK_RULES } from "./docker";
 
 export const SEVERITIES = ["critical", "high", "medium", "low"] as const;
@@ -8,6 +9,8 @@ export interface Finding {
   status: "new" | "confirmed" | "unconfirmed" | "false"; evidence: string; retest: "fixing" | "fixed" | "open" | "unknown" | null; retestNote: string;
   // 고치는 쪽이 남긴 말, 이번에 문제가 아니라고 반박했는지, 반박이 받아들여지지 않은 횟수, 사용자가 해야 할 일인지(#215).
   reply: string; disputed: boolean; disputes: number; blocked: boolean;
+  // 이 문제를 찾은 공급자들. 확인은 되도록 여기에 없는 공급자가 한다(#253).
+  by?: Provider[];
 }
 export interface Area { name: string; focus: string }
 type Draft = Pick<Finding, "title" | "severity" | "file" | "line" | "summary" | "scenario" | "fix">;

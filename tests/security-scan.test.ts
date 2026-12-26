@@ -24,7 +24,7 @@ const finding = (title: string, extra: Record<string, unknown> = {}): Record<str
 const MAP = json({ overview: "주문 서버", areas: [{ name: "권한", focus: "src/a.ts" }, { name: "주입", focus: "src/b.ts" }] });
 
 // 실제 DB와 Git 저장소를 쓰고, 검사하는 채팅의 답은 테스트가 정한다.
-function setup(cores = 4) {
+function setup(cores = 4, remoteCores: number | null = null) {
   const root = temporary(); const work = path.join(root, "work"); fs.mkdirSync(work);
   git(work, "init", "-q", "-b", "main"); commit(work, "src/a.ts", "코드");
   const database = openDatabase({ dataDir: root, homeDir: root } as AppConfig); cleanups.push(() => database.close());
@@ -47,7 +47,7 @@ function setup(cores = 4) {
     verificationStatus: async (id) => { const { response, ...state } = world.states.get(id)!; return { delegation: { id, target_chat_id: Number(id.split("-")[1]), ...state }, result: response === undefined ? null : { response } }; },
     computers: async () => [{ id: "mac", name: "맥미니", online: true }], docker: async () => world.docker(),
     validateProvider: (provider): asserts provider is Provider => { if (!["claude", "codex"].includes(String(provider))) throw new Error("공급자가 올바르지 않습니다."); },
-    defaultJudge: () => "codex", capacity: () => ({ cpuCores: cores, availableMemory: 8e9, cpuUsage: 0 }),
+    defaultJudge: (provider) => provider === "codex" ? "claude" : "codex", computerCores: async () => remoteCores, capacity: () => ({ cpuCores: cores, availableMemory: 8e9, cpuUsage: 0 }),
   });
   // 시작·고치기가 뒤에서 돌린 처리가 끝나길 기다린다. 그 전에는 다음 주기가 건너뛴다.
   const settled = (): Promise<void> => vi.waitFor(() => expect((service as unknown as { advancing: Set<string> }).advancing.size).toBe(0), { timeout: 5_000 });
@@ -72,28 +72,28 @@ describe("취약점 검사 (#213)", () => {
   it("코드를 받을 수 없는 옛 버전 컴퓨터는 고르기 전에 알리고 시작하지 않는다 (#241)", async () => {
     const { service, world, requests, latest, start } = setup();
     world.docker = () => null;
-    expect(await service.options()).toMatchObject({ computers: [{ id: "mac", outdated: true }] });
+    expect(await service.options(1)).toMatchObject({ computers: [{ id: "mac", outdated: true }] });
     await expect(start({ place: "mac" })).rejects.toThrow("먼저 업데이트");
     expect(requests).toHaveLength(0); expect(latest()).toBeNull();
     // 잠깐 대답이 없는 것은 옛 버전으로 보지 않는다.
     world.docker = () => { throw new Error("시간 초과"); };
-    expect(await service.options()).toMatchObject({ computers: [{ id: "mac", outdated: false }] });
+    expect(await service.options(1)).toMatchObject({ computers: [{ id: "mac", outdated: false }] });
   });
 
   it("정리, 찾기, 다른 에이전트의 확인을 차례로 하고 한 번만 알린다", async () => {
     const { start, reply, requests, latest, notify, sessions, work, service } = setup();
     await start();
     expect(requests).toHaveLength(1);
-    expect(requests[0]).toMatchObject({ provider: "claude", place: "", prompt: expect.stringContaining("[WAM 취약점 검사 · 위험한 곳 정리]") });
+    expect(requests[0]).toMatchObject({ provider: "codex", place: "", prompt: expect.stringContaining("[WAM 취약점 검사 · 위험한 곳 정리]") });
     await reply(1, MAP);
     expect(requests.slice(1).map((item) => item.prompt.split("]")[0])).toEqual(["[WAM 취약점 검사 · 찾기 · 권한", "[WAM 취약점 검사 · 찾기 · 주입"]);
     await reply(2, json({ covered: "권한 전체", findings: [finding("남의 주문 조회", { severity: "medium" }), finding("약한 비밀번호", { file: "src/c.ts", severity: "low" })] }));
     // 다른 분야가 같은 곳을 더 심각하게 적으면 하나로 합친다.
     await reply(3, json({ covered: "주입", findings: [finding("주문 조회 권한 없음", { severity: "critical" })] }));
     expect(latest()).toMatchObject({ phase: "confirm", findings: [{ id: 1, severity: "critical", status: "new" }, { id: 2 }] });
-    expect(requests[3]).toMatchObject({ provider: "codex", prompt: expect.stringContaining("틀렸을 수 있다고 보고") });
+    expect(requests[3]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("틀렸을 수 있다고 보고") });
     await reply(4, json({ results: [{ id: 1, verdict: "confirmed", severity: "high", evidence: "다른 계정으로 재현" }, { id: 2, verdict: "false", evidence: "이미 막음" }, { id: 99, verdict: "confirmed" }] }));
-    expect(latest()).toMatchObject({ status: "done", detail: "확인된 취약점 1개, 더 봐야 할 것 0개입니다.", findings: [{ id: 1, severity: "high", status: "confirmed", evidence: "다른 계정으로 재현" }, { id: 2, status: "false" }], notes: ["권한: 권한 전체", "주입: 주입"] });
+    expect(latest()).toMatchObject({ status: "done", detail: "확인된 취약점 1개, 더 봐야 할 것 0개입니다.", findings: [{ id: 1, severity: "high", status: "confirmed", evidence: "다른 계정으로 재현" }, { id: 2, status: "false" }], notes: ["권한 · Codex: 권한 전체", "주입 · Codex: 주입"] });
     expect(sessions.stop).toHaveBeenCalledTimes(4);
     await service.advanceAll();
     expect(notify).toHaveBeenCalledTimes(1);
@@ -120,7 +120,7 @@ describe("취약점 검사 (#213)", () => {
     write(work, "src/a.ts", "고친 코드"); world.answer = "고쳤습니다"; await service.advanceAll(); await service.advanceAll();
     const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundle(copy, requests[2].branch, requests[2].bundle);
     expect(fs.readFileSync(path.join(copy, "src/a.ts"), "utf8")).toBe("고친 코드");
-    expect(requests[2]).toMatchObject({ provider: "codex", prompt: expect.stringContaining("[WAM 취약점 검사 · 다시 확인]") });
+    expect(requests[2]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("[WAM 취약점 검사 · 다시 확인]") });
     await reply(3, json({ results: [{ id: 1, verdict: "fixed", evidence: "막힘" }] }));
     expect(latest()).toMatchObject({ status: "done", detail: "막은 것을 확인한 취약점은 1개입니다. 1개는 확인하지 못했습니다.", findings: [{ retest: "fixed" }, { retest: "unknown" }, { retest: null }] });
     expect(() => service.fix(1, { ids: [1] }, user)).toThrow("고칠 항목");
@@ -195,15 +195,45 @@ describe("취약점 검사 (#213)", () => {
     await start(); await reply(1, MAP);
     world.states.set("d2-102", { status: "failed" }); await service.advanceAll();
     await reply(3, json({ findings: [] }));
-    expect(latest()).toMatchObject({ status: "done", detail: "취약점을 찾지 못했습니다. 1개 분야는 검사하지 못했습니다. 안전하다는 보장은 아닙니다." });
+    expect(latest()).toMatchObject({ status: "done", detail: "취약점을 찾지 못했습니다. 검사 1개는 끝내지 못했습니다. 안전하다는 보장은 아닙니다." });
     await start({ depth: "quick" }); world.fail = "사용량 한도";
     await reply(requests.length, json({ findings: [finding("하나")] })); await service.advanceAll();
     expect(latest()).toMatchObject({ status: "done", detail: expect.stringContaining("일부는 확인하지 못했습니다."), findings: [{ status: "unconfirmed" }] });
   });
 
-  it("이 컴퓨터에서는 코어 수에 맞춰, 다른 컴퓨터에서는 하나씩 연다", async () => {
-    for (const [cores, place, opened] of [[2, "", 1], [4, "", 2], [16, "mac", 1]] as const) {
-      const { start, reply, requests } = setup(cores);
+  it("고른 모델이 함께 찾고, 찾은 것은 찾지 않은 모델이 확인한다 (#253)", async () => {
+    const { service, start, reply, requests, latest } = setup(8);
+    expect(await service.options(1)).toMatchObject({ finders: ["codex"] });
+    await expect(service.start(1, { finders: ["codex", "x"] }, user)).rejects.toThrow("공급자");
+    await start({ depth: "quick", finders: ["codex", "claude", "codex"] });
+    expect(requests.map((item) => item.provider)).toEqual(["codex", "claude"]);
+    expect(latest().tasks).toMatchObject([{ provider: "codex", state: "running" }, { provider: "claude", state: "running" }]);
+    await reply(1, json({ covered: "가", findings: [finding("둘 다", { line: 1 }), finding("코덱스만", { line: 2 })] }));
+    await reply(2, json({ covered: "나", findings: [finding("같은 곳", { line: 1 }), finding("클로드만", { line: 3 })] }));
+    expect(latest()).toMatchObject({ phase: "confirm", notes: ["전체 · Codex: 가", "전체 · Claude: 나"], findings: [{ title: "둘 다", by: ["codex", "claude"] }, { title: "코덱스만", by: ["codex"] }, { title: "클로드만", by: ["claude"] }] });
+    const [first, second] = requests.slice(2).sort((left, right) => left.provider.localeCompare(right.provider));
+    expect(requests).toHaveLength(4);
+    expect(first).toMatchObject({ provider: "claude", prompt: expect.stringContaining("코덱스만") }); expect(first.prompt).not.toContain("클로드만");
+    expect(second).toMatchObject({ provider: "codex", prompt: expect.stringContaining("클로드만") }); expect(second.prompt).not.toContain("코덱스만");
+  });
+
+  it("분야마다 고른 모델을 모두 보내고, 정한 모델이 있으면 그 모델만 확인한다 (#253)", async () => {
+    const { start, reply, requests, database } = setup(16);
+    await start({ finders: ["claude", "codex"], judge: "claude" });
+    expect(requests.map((item) => item.provider)).toEqual(["claude"]);
+    await reply(1, MAP);
+    expect(requests.slice(1).map((item) => item.provider)).toEqual(["claude", "codex", "claude"]);
+    await reply(2, json({ findings: [finding("하나")] })); await reply(3, json({ findings: [finding("둘", { line: 9 })] })); await reply(4, json({ findings: [] })); await reply(5, json({ findings: [] }));
+    expect(requests.slice(4).map((item) => item.provider)).toEqual(["codex", "claude"]);
+    // 공급자를 하나만 저장하던 때의 검사도 이어서 읽는다.
+    database.prepare("UPDATE security_scans SET settings_json = json_remove(json_set(settings_json, '$.finder', 'codex'), '$.finders')").run();
+    await reply(6, json({ results: [{ id: 1, verdict: "confirmed" }, { id: 2, verdict: "false" }] }));
+    expect(database.prepare("SELECT status FROM security_scans").get()).toEqual({ status: "done" });
+  });
+
+  it("검사하는 컴퓨터의 코어 수에 맞춰 열고, 다른 컴퓨터의 사양을 모르면 하나씩 연다", async () => {
+    for (const [cores, place, opened, remote] of [[2, "", 1, null], [4, "", 2, null], [16, "mac", 1, null], [2, "mac", 2, 10]] as const) {
+      const { start, reply, requests } = setup(cores, remote);
       await start({ place }); await reply(1, MAP);
       expect(requests.length - 1).toBe(opened);
     }
@@ -280,6 +310,8 @@ describe("연결된 컴퓨터에서 취약점 검사 (#213)", () => {
     pc.state.reply = (_chat, text) => text.includes(RETRY_PROMPT) ? json({ covered: "전체", findings: [finding("하나")] }) : text.includes("· 확인]") ? json({ results: [{ id: 1, verdict: "confirmed", evidence: "맥에서 재현" }] }) : "json을 빠뜨린 답";
     const { securityScans } = main.bridge;
     await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex" }, user);
+    // 그 컴퓨터의 코어 수를 물어 온다(#253).
+    expect(JSON.parse((main.database.prepare("SELECT settings_json FROM security_scans").get() as { settings_json: string }).settings_json)).toMatchObject({ cores: 8 });
     // 횟수가 아니라 시간으로 기다린다. 파일이 느린 컴퓨터에서는 사본을 푸는 데 오래 걸린다(#246).
     for (const end = Date.now() + 25_000; Date.now() < end && securityScans.latest(7)!.status === "running";) { await main.bridge.settleOpenDelegations(); await securityScans.advanceAll(); await new Promise((resolve) => setTimeout(resolve, 5)); }
     expect(securityScans.latest(7)!.detail).toContain("확인된 취약점 1개");
