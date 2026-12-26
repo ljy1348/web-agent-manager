@@ -216,6 +216,8 @@ export function createClientLogHandler(): RequestHandler {
       const message = typeof entry?.message === "string" ? entry.message.slice(0, MAX_DETAIL_LENGTH) : "";
       appendLine("client", `${at} ${level.toUpperCase().padEnd(5)} [${scope}] (${user}) ${message}`);
     }
+    // 남기지 않는 디버그 기록까지 화면이 올리지 않게 알려 준다(#248).
+    response.setHeader("X-Log-Debug", levelEnabled("debug") ? "1" : "0");
     response.status(204).end();
   };
 }

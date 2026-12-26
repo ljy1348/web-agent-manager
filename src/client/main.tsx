@@ -34,6 +34,8 @@ import { ConnectedComputersView, type ComputerWorkspaceLaunch } from "./features
 import type { ConnectedComputer } from "./features/federation/FederationSettingsCard";
 import { notificationPermission, requestNotificationPermission, showNotification } from "./lib/notifications";
 import { initClientLogging } from "./lib/logger";
+import { createRefreshThrottle } from "./lib/refresh-throttle";
+import { startSlowBlink } from "./lib/slow-blink";
 import { effectiveChatViewMode } from "./lib/chat-view-mode";
 import { useDialogHistory } from "./lib/dialog-history";
 import { createClientUuid } from "./lib/client-uuid";
@@ -43,6 +45,7 @@ import type { CliQueueState } from "../shared/types";
 
 // 렌더 전에 콘솔 티·전역 오류 수집을 설치해 이후 모든 로그가 서버에도 남게 한다.
 initClientLogging();
+startSlowBlink();
 
 // 데스크톱은 전체 탭을 그대로 노출하고, 모바일 하단은 자주 쓰는 화면만 남긴다.
 const TABS: Tab[] = ["overview", "chat", "files", "instructions", "git", "schedules", "tools", "computers", "settings"];
@@ -162,6 +165,10 @@ declare global {
 // 않게 한다. 서버는 25초마다 ping을 보내므로 이 시간 동안 아무것도 안 왔다면 연결이 죽은 것이다.
 const SOCKET_SILENCE_LIMIT_MS = 70_000;
 const SOCKET_WATCHDOG_INTERVAL_MS = 10_000;
+// 화면을 켜 둔 동안의 되풀이 요청을 줄이는 최소 간격(#248). 보고 있는 채팅의 메시지와 권한 요청에는 쓰지 않는다.
+const CHAT_LIST_REFRESH_GAP_MS = 3_000;
+const USAGE_REFRESH_GAP_MS = 30_000;
+const CORE_REFRESH_GAP_MS = 5 * 60_000;
 const SOCKET_CONNECT_TIMEOUT_MS = 15_000;
 const SOCKET_RECONNECT_DELAY_MS = 2_000;
 // 채팅 목록을 한 번에 받는 묶음 크기(#199).
@@ -231,6 +238,7 @@ const EMPTY_CLI_QUEUE: CliQueueState = { items: [], canSendNow: false };
 // 전체 관리 화면 상태와 실시간 갱신을 조정한다.
 function App(): React.ReactElement {
   const initialNavigation = useRef<NavigationLocation>(navigationFromLocation());
+  const coreLoadedAt = useRef(0);
   const [securityBlock, setSecurityBlock] = useState<SecurityBlockRequest | null>(null); const securityBlockResolveRef = useRef<((reauthenticated: boolean) => void) | null>(null);
   const [user, setUser] = useState<Json | null>(null); const [temporary, setTemporary] = useState(false); const [loading, setLoading] = useState(true); const [tab, setTab] = useState<Tab>(initialNavigation.current.tab);
   const [projects, setProjects] = useState<Json[]>([]); const [project, setProject] = useState<Json | null>(null); const [defaultProjectPath, setDefaultProjectPath] = useState(""); const [defaultWorkspacePath, setDefaultWorkspacePath] = useState(""); const [providers, setProviders] = useState<Json[]>([]); const [accounts, setAccounts] = useState<Json[]>([]); const [chats, setChats] = useState<Json[]>([]); const [allProjectActiveChats, setAllProjectActiveChats] = useState<Json[]>([]); const activeChatsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null); const [chat, setChat] = useState<Json | null>(null); const [messages, setMessages] = useState<Json[]>([]); const [queuedPrompts, setQueuedPrompts] = useState<Json[]>([]); const [cliQueue, setCliQueue] = useState<CliQueueState>(EMPTY_CLI_QUEUE); const [promptSuggestion, setPromptSuggestion] = useState<string | null>(null); const [hasMoreMessages, setHasMoreMessages] = useState(false);
@@ -567,6 +575,7 @@ function App(): React.ReactElement {
     }
     const [usageData, systemData, runtimeData, slackData, ntfyData, approvalData, securityData] = await secondary;
     if (activeNodeIdRef.current !== requestNodeId) return;
+    coreLoadedAt.current = Date.now();
     setDeploymentSecurity(securityData);
     setUsage(usageData.usage); setSystem(systemData); setRuntime(runtimeData); setSlack(slackData); setNtfy(ntfyData); setApprovals(approvalData.approvals);
   }
@@ -751,7 +760,6 @@ function App(): React.ReactElement {
   useEffect(() => {
     if (!user) return;
     void loadCore().catch((caught) => setError(caught.message));
-    let chatRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     let messageRefreshTimer: ReturnType<typeof setTimeout> | null = null;
     // 마지막으로 서버에서 뭔가 받은 시각. 앱을 켜둔 채 대기하는 동안 조용히 죽은 소켓을 잡아내는
     // 기준이다(#54) — onclose 없이 끊기면 이 값만 멈춘다.
@@ -760,13 +768,8 @@ function App(): React.ReactElement {
     // 한 턴에서 JSONL이 여러 번 갱신돼도 목록·메시지는 각각 한 요청으로 합친다. 예전에는 모든
     // history_updated마다 loadCore의 11개 API까지 다시 호출해 활성 채팅과 열린 브라우저 수에
     // 비례해 서버 CPU를 불필요하게 사용했다.
-    function scheduleChatRefresh(): void {
-      if (chatRefreshTimer) clearTimeout(chatRefreshTimer);
-      chatRefreshTimer = setTimeout(() => {
-        chatRefreshTimer = null;
-        void refetchChats().catch(() => undefined);
-      }, 250);
-    }
+    const chatRefresh = createRefreshThrottle(() => { void refetchChats().catch(() => undefined); }, 250, CHAT_LIST_REFRESH_GAP_MS);
+    const usageRefresh = createRefreshThrottle(() => { void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined); }, 250, USAGE_REFRESH_GAP_MS);
 
     let pendingReplaceRefresh = false;
     function scheduleMessageRefresh(replace = false): void {
@@ -797,7 +800,7 @@ function App(): React.ReactElement {
         }
         if (message.type === "system_metrics") setSystem((currentSystem: Json) => ({ ...currentSystem, latest: message.payload }));
         if (message.type === "history_updated" && message.payload?.chatId === chatRef.current?.id) scheduleMessageRefresh(message.payload?.replace === true);
-        if (message.type === "history_updated") scheduleChatRefresh();
+        if (message.type === "history_updated") chatRefresh.schedule();
         if (message.type === "chat_deleted" && Number.isInteger(message.payload?.chatId)) {
           setChats((items: Json[]) => items.filter((item) => item.id !== message.payload.chatId));
           if (chatRef.current?.id === message.payload.chatId) setChat(null);
@@ -805,7 +808,7 @@ function App(): React.ReactElement {
         if (message.type === "session_backups_updated") void loadSessionBackups(projectRef.current?.id).catch(() => undefined);
         // 서버가 끝내 지우지 못한 채팅은 이유와 함께 목록에 돌아온다(#112).
         if (message.type === "chat_delete_failed") {
-          scheduleChatRefresh();
+          chatRefresh.schedule();
           showNotification("채팅을 삭제하지 못했습니다", `${message.payload?.title || ""} · ${message.payload?.message || ""}`);
         }
         // chat_status는 usage/approvals 배열 길이와 무관하게 오므로, 상태를 직접 반영해 재개 진행 상황이 화면에 즉시 보이게 한다.
@@ -871,7 +874,7 @@ function App(): React.ReactElement {
           message.payload?.body || "keepalive를 보냈지만 사용량 창이 확정되지 않았습니다.",
         );
         // 실시간 이벤트마다 system/runtime/projects까지 전부 다시 읽지 않고 바뀐 자료만 갱신한다.
-        if (message.type === "usage_updated") void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined);
+        if (message.type === "usage_updated") usageRefresh.schedule();
         if (message.type === "approval_requested" || message.type === "approval_resolved") {
           void api("/approvals").then((data) => setApprovals(data.approvals || [])).catch(() => undefined);
         }
@@ -904,11 +907,14 @@ function App(): React.ReactElement {
 
     // Android onResume 훅과 visibilitychange가 같은 resume()을 타게 해 소켓을 연달아 두 번 갈아끼우지 않는다.
     const foregroundResume = createForegroundResume({
+      // 채팅 목록과 작업중 표시는 소켓을 새로 연 뒤 onOpen에서 맞춘다.
       refresh() {
-        void loadCore().catch(() => undefined);
         void refetchCurrentMessages().catch(() => undefined);
-        // 백그라운드로 가 있던 사이 chat_busy 이벤트를 놓쳤을 수 있어, 항상 정확한 현재 값으로 다시 맞춘다.
-        void refetchChats().catch(() => undefined);
+        // 공급자·설정처럼 잘 바뀌지 않는 정보는 잠깐 나갔다 온 경우 다시 받지 않는다(#248).
+        if (Date.now() - coreLoadedAt.current >= CORE_REFRESH_GAP_MS) { void loadCore().catch(() => undefined); return; }
+        usageRefresh.schedule();
+        refreshActiveChats();
+        void api("/approvals").then((data) => setApprovals(data.approvals || [])).catch(() => undefined);
       },
       replaceSocket: connection.replace,
     });
@@ -927,7 +933,8 @@ function App(): React.ReactElement {
       clearInterval(watchdog);
       foregroundResume.dispose();
       document.removeEventListener("visibilitychange", foregroundResume.handleVisibility);
-      if (chatRefreshTimer) clearTimeout(chatRefreshTimer);
+      chatRefresh.dispose();
+      usageRefresh.dispose();
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
       connection.dispose();
     };
