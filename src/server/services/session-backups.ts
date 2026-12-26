@@ -10,6 +10,7 @@ import type { ProviderAdapter, HistorySession } from "../providers/provider";
 import { collectCodexRolloutDependencyPaths, materializeCodexRolloutContent } from "../providers/codex";
 import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout } from "../providers/codex-rollout-file";
 import type { HistoryCache } from "./history-cache";
+import { backupCompanions, canResumeSession, restoreCompanions, sessionCompanions } from "./session-companions";
 import { tokenUsageSnapshotForChat, type TokenUsageLedger, type TokenUsageSnapshot } from "./token-usage-ledger";
 import type { AgentAccountService } from "./agent-accounts";
 import { createLogger } from "../core/logger";
@@ -155,6 +156,7 @@ export class SessionBackupService {
     } else {
       fs.copyFileSync(historyFile, path.join(directory, "session.jsonl"));
     }
+    backupCompanions(sessionCompanions(chat.provider, historyFile, chat.provider_session_id), historyFile, path.join(directory, "companions"));
     fs.writeFileSync(path.join(directory, "metadata.json"), JSON.stringify(metadata, null, 2), { mode: 0o600 });
     this.recordChatUsage(chat, false);
     writeAudit(this.database, userId, auto ? "chat.auto_backup" : "chat.backup", "chat", chatId, { backupId: id, provider: chat.provider });
@@ -238,8 +240,8 @@ export class SessionBackupService {
       .sort((a, b) => b.backedUpAt.localeCompare(a.backedUpAt));
   }
 
-  // 백업 JSONL을 공급자 기록 저장소에 되돌리고 채팅 메타데이터를 복원한다.
-  restoreBackup(backupId: string, userId: number): { chat: Record<string, unknown>; backup: SessionBackupSummary } {
+  // 백업 JSONL과 딸린 파일을 공급자 기록 저장소에 되돌리고 채팅 메타데이터를 복원한다. resumable이 false면 AI가 앞 대화를 기억하지 못한다.
+  restoreBackup(backupId: string, userId: number): { chat: Record<string, unknown>; backup: SessionBackupSummary; resumable: boolean } {
     const id = assertBackupId(backupId);
     const metadata = this.requireMetadata(id);
     const adapter = this.getAdapter(metadata.provider);
@@ -251,14 +253,21 @@ export class SessionBackupService {
     const relative = metadata.historyRelativePath || `${metadata.provider}/restored-${id}.jsonl`;
     const wanted = path.resolve(root, relative);
     assertInside(root, wanted);
-    const target = availableRestorePath(wanted, id);
+    // Grok과 agy는 정해진 파일 이름만 읽으므로, 기록이 남아 있으면 더 새 그 파일을 그대로 쓴다.
+    const reuse = (metadata.provider === "grok" || metadata.provider === "antigravity") && fs.existsSync(wanted);
+    const target = reuse ? wanted : availableRestorePath(wanted, id);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-    fs.copyFileSync(backupFile, target);
+    if (!reuse) fs.copyFileSync(backupFile, target);
+    // Grok은 기록을 읽을 때 함께 둔 파일(summary.json)도 보므로 먼저 되돌린다.
+    const companions = path.join(this.backupDir(id), "companions");
+    const restored = restoreCompanions(sessionCompanions(metadata.provider, target, metadata.providerSessionId), companions);
     this.historyCache.invalidate(target);
     const session = adapter.parseHistoryFile(target);
     if (!session || session.provider !== metadata.provider || session.sessionId !== metadata.providerSessionId) {
-      fs.rmSync(target, { force: true });
-      throw new Error("백업 세션 기록을 해석할 수 없습니다.");
+      for (const file of [...(reuse ? [] : [target]), ...restored]) fs.rmSync(file, { force: true });
+      // Grok과 agy는 대화 파일을 함께 담기 전의 백업을 다른 컴퓨터에서 되살릴 수 없다(#247).
+      const incomplete = (metadata.provider === "grok" || metadata.provider === "antigravity") && !fs.existsSync(companions);
+      throw new Error(incomplete ? "예전 방식의 백업이라 이 컴퓨터에서 대화를 되살릴 파일이 없습니다. 백업한 컴퓨터에서 복원해 다시 백업하세요." : "백업 세션 기록을 해석할 수 없습니다.");
     }
     const chat = this.upsertRestoredChat(session, metadata, target, projectPath);
     this.database.prepare(
@@ -267,7 +276,7 @@ export class SessionBackupService {
     const snapshot = tokenUsageSnapshotForChat(this.database, Number(chat.id));
     if (snapshot) this.tokenUsage?.recordSession(session, snapshot);
     writeAudit(this.database, userId, "chat.restore", "chat", Number(chat.id), { backupId: id, provider: metadata.provider });
-    return { chat: chat as Record<string, unknown>, backup: { ...metadata, chatExists: true } };
+    return { chat: chat as Record<string, unknown>, backup: { ...metadata, chatExists: true }, resumable: canResumeSession(metadata.provider, target, metadata.providerSessionId) };
   }
 
   // 백업 디렉터리(JSONL 사본·메타데이터)를 삭제한다. 원본 채팅·공급자 기록은 건드리지 않는다.

@@ -1,12 +1,17 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
+import type { Provider } from "../src/shared/types";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { ClaudeAdapter } from "../src/server/providers/claude";
+import { GrokAdapter } from "../src/server/providers/grok";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { HistoryCache } from "../src/server/services/history-cache";
 import { SessionBackupService } from "../src/server/services/session-backups";
 import { TokenUsageLedger } from "../src/server/services/token-usage-ledger";
@@ -45,7 +50,7 @@ function createHarness(): { config: AppConfig; database: AppDatabase; projectPat
 }
 
 // 실제 파서를 쓰되 historyRoot만 테스트 폴더로 바꾼 어댑터를 만든다.
-function testAdapter(base: CodexAdapter | ClaudeAdapter, historyRoot: string): ProviderAdapter {
+function testAdapter(base: ProviderAdapter, historyRoot: string): ProviderAdapter {
   const wrongProcessHomeRoot = path.join(historyRoot, "wrong-process-home");
   return new Proxy(base, {
     get(target, property, receiver) {
@@ -58,18 +63,20 @@ function testAdapter(base: CodexAdapter | ClaudeAdapter, historyRoot: string): P
 }
 
 // 공급자별 세션 백업 서비스와 DB 레코드를 준비한다.
-function prepareService(provider: "codex" | "claude") {
-  const { config, database, projectPath } = createHarness();
-  const historyRoot = fs.mkdtempSync(path.join(os.tmpdir(), `web-agent-manager-${provider}-history-`));
-  cleanup.push(() => fs.rmSync(historyRoot, { recursive: true, force: true }));
-  const adapter = provider === "codex" ? testAdapter(new CodexAdapter(), historyRoot) : testAdapter(new ClaudeAdapter("", {}), historyRoot);
+function prepareService(provider: Provider) {
+  const { config, database, projectPath, dataDir } = createHarness();
+  const historyBase = fs.mkdtempSync(path.join(os.tmpdir(), `web-agent-manager-${provider}-history-`));
+  cleanup.push(() => fs.rmSync(historyBase, { recursive: true, force: true }));
+  const historyRoot = path.join(historyBase, "brain");
+  fs.mkdirSync(historyRoot);
+  const adapter = testAdapter({ codex: () => new CodexAdapter(), claude: () => new ClaudeAdapter("", {}), grok: () => new GrokAdapter({}), antigravity: () => new AntigravityAdapter() }[provider](), historyRoot);
   const historyCache = new HistoryCache();
   const tokenUsage = new TokenUsageLedger(database);
   const accounts = new AgentAccountService(config, database);
   const service = new SessionBackupService(config, database, [adapter], historyCache, accounts, tokenUsage);
   database.prepare("INSERT INTO projects(name, path, source) VALUES ('project', ?, 'manual')").run(projectPath);
   const project = database.prepare("SELECT id FROM projects WHERE path = ?").get(projectPath) as { id: number };
-  return { database, projectPath, historyRoot, historyCache, service, tokenUsage, projectId: project.id, adapter };
+  return { dataDir, database, projectPath, historyRoot, historyCache, service, tokenUsage, projectId: project.id, adapter };
 }
 
 // Codex JSONL fixture를 작성한다.
@@ -102,7 +109,7 @@ function writeClaudeHistory(historyRoot: string, cwd: string): string {
 }
 
 // 채팅 DB 레코드를 생성한다.
-function insertChat(database: AppDatabase, projectId: number, provider: "codex" | "claude", historyFile: string, sessionId: string): number {
+function insertChat(database: AppDatabase, projectId: number, provider: Provider, historyFile: string, sessionId: string): number {
   const result = database.prepare(`
     INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model)
     VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?)
@@ -183,6 +190,61 @@ describe("세션 백업/삭제/복원", () => {
     expect(restored.chat.provider_session_id).toBe("claude-session-1");
     const restoredSession = historyCache.get(adapter, String(restored.chat.history_file));
     expect(restoredSession?.messages.map((message) => message.content)).toContain("클로드 백업 테스트");
+  });
+
+  // 기록 파일만 백업하면 글은 보여도 CLI가 앞 대화를 잇지 못했다(#247).
+  it("Grok은 세션 폴더까지 백업해 새 컴퓨터에서도 이어진다", () => {
+    const { database, projectPath, historyRoot, service, projectId, dataDir } = prepareService("grok");
+    const id = "0a000000-0000-4000-8000-000000000001"; const folder = path.join(historyRoot, encodeURIComponent(projectPath), id);
+    fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "summary.json"), JSON.stringify({ info: { id, cwd: projectPath } }));
+    fs.writeFileSync(path.join(folder, "chat_history.jsonl"), JSON.stringify({ type: "user", content: "<user_query>외울 낱말 고래</user_query>" }));
+    fs.writeFileSync(path.join(folder, "updates.jsonl"), "맥락"); fs.writeFileSync(path.join(folder, "updates.jsonl.lock"), "");
+    const chatId = insertChat(database, projectId, "grok", path.join(folder, "chat_history.jsonl"), id);
+    const backup = service.backupChat(chatId, 1);
+    service.deleteChat(chatId, 1); fs.rmSync(folder, { recursive: true });
+
+    expect(service.restoreBackup(backup.id, 1)).toMatchObject({ resumable: true, chat: { provider_session_id: id } });
+    expect(fs.readdirSync(folder).sort()).toEqual(["chat_history.jsonl", "summary.json", "updates.jsonl"]);
+
+    // 세션 폴더 없이 만든 예전 백업은 다른 컴퓨터에서 되살릴 수 없는 이유를 알린다.
+    fs.rmSync(folder, { recursive: true }); fs.rmSync(path.join(dataDir, "session-backups", backup.id, "companions"), { recursive: true });
+    expect(() => service.restoreBackup(backup.id, 1)).toThrow("예전 방식의 백업");
+  });
+
+  it("agy는 분기 전 원래 대화까지 백업하고, 남아 있는 더 새 대화는 덮어쓰지 않는다", () => {
+    const { database, projectPath, historyRoot, service, projectId, dataDir } = prepareService("antigravity");
+    const [source, fork] = ["0b000000-0000-4000-8000-000000000001", "0b000000-0000-4000-8000-000000000002"];
+    const base = path.dirname(historyRoot); const conversation = (id: string): string => path.join(base, "conversations", `${id}.db`);
+    const transcript = (id: string): string => path.join(base, "brain", id, ".system_generated", "logs", "transcript.jsonl");
+    fs.mkdirSync(path.join(base, "conversations"), { recursive: true });
+    for (const id of [source, fork]) {
+      fs.mkdirSync(path.dirname(transcript(id)), { recursive: true });
+      fs.writeFileSync(transcript(id), JSON.stringify({ step_index: id === fork ? 2 : 0, source: "USER_EXPLICIT", type: "USER_INPUT", content: "외울 낱말 고래", created_at: "2026-12-26T00:00:00Z" }));
+      const file = new Database(conversation(id)); file.pragma("journal_mode = WAL");
+      file.exec("CREATE TABLE parent_references (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (text TEXT); INSERT INTO steps VALUES ('처음'); CREATE TABLE trajectory_metadata_blob (id TEXT, data BLOB)");
+      // 새 컴퓨터의 대화 목록(conversation_summaries.db)에는 없으므로 작업 폴더는 대화 파일에서 읽는다.
+      const uri = Buffer.from(pathToFileURL(projectPath).href); const size = [...(uri.length < 128 ? [uri.length] : [(uri.length & 0x7f) | 0x80, uri.length >> 7])];
+      file.prepare("INSERT INTO trajectory_metadata_blob VALUES ('main', ?)").run(Buffer.concat([Buffer.from([0x0a, 0x7f, 0x0a, ...size]), uri, Buffer.from([0x1a, 0])]));
+      if (id === fork) file.prepare("INSERT INTO parent_references VALUES (0, ?)").run(Buffer.concat([Buffer.from([0x10, 1, 0x32, source.length]), Buffer.from(source)]));
+      file.close();
+    }
+    const chatId = insertChat(database, projectId, "antigravity", transcript(fork), fork);
+    const backup = service.backupChat(chatId, 1);
+    service.deleteChat(chatId, 1);
+    for (const file of [conversation(source), conversation(fork), path.join(base, "brain", source)]) fs.rmSync(file, { recursive: true, force: true });
+    expect(service.restoreBackup(backup.id, 1).resumable).toBe(true);
+    expect(fs.existsSync(transcript(source))).toBe(true);
+
+    const newer = new Database(conversation(source)); newer.exec("UPDATE steps SET text = '더 새 말'"); newer.close();
+    service.restoreBackup(backup.id, 1);
+    const read = new Database(conversation(source), { readonly: true });
+    expect(read.prepare("SELECT text FROM steps").get()).toEqual({ text: "더 새 말" });
+    read.close();
+    // 대화 파일 없이 만든 예전 백업은 글만 되살아난다고 알린다.
+    fs.rmSync(path.join(dataDir, "session-backups", backup.id, "companions"), { recursive: true });
+    for (const file of [conversation(fork), path.dirname(transcript(fork))]) fs.rmSync(file, { recursive: true });
+    expect(service.restoreBackup(backup.id, 1).resumable).toBe(false);
   });
 
   it("백업 사본만 지우고 원본 채팅은 건드리지 않는다", () => {

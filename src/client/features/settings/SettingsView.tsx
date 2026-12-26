@@ -591,7 +591,7 @@ function FullBackupCard(): React.ReactElement {
     finally { setBusy(false); }
   }
   return <article className="card"><div className="card-top">전체 암호화 백업</div>
-    <p className="muted one-time-login-description">프로젝트·프로필·일정·채팅 session mapping과 WAM 암호화 key를 묶습니다. 생성·다운로드·삭제 전에는 위 로그인 보안 카드에서 본인 확인이 필요합니다.</p>
+    <p className="muted one-time-login-description">WAM의 프로젝트·프로필·일정·채팅 목록과 암호화 key를 묶습니다. AI와 나눈 대화 내용은 들어 있지 않으니 채팅의 ⋯ 메뉴에서 따로 백업하세요. 생성·다운로드·삭제 전에는 위 로그인 보안 카드에서 본인 확인이 필요합니다.</p>
     <form className="slack-settings-form" onSubmit={create}>
       <label>백업 passphrase<input type="password" autoComplete="new-password" minLength={16} maxLength={1024} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} required /></label>
       <label>passphrase 확인<input type="password" autoComplete="new-password" minLength={16} maxLength={1024} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required /></label>

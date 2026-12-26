@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { parseForkReference } from "../src/server/providers/antigravity-fork";
 import { HistoryCache } from "../src/server/services/history-cache";
+import { pathToFileURL } from "node:url";
 
 const SOURCE = "795b1c22-af97-4900-8ba6-3e2574173128";
 const FORK = "bd3887de-7412-4018-b18b-8791c6a3fc76";
@@ -28,7 +29,7 @@ function conversation(id: string, fork?: { lastStep: number; from: string }, sum
   if (!summarized) return;
   const summaries = new Database(path.join(root, "conversation_summaries.db"));
   summaries.exec("CREATE TABLE IF NOT EXISTS conversation_summaries (conversation_id text, title text, workspace_uris text, status text, not_fully_idle integer, parent_conversation_id text, last_modified_time text)");
-  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, '', '[\"file:///work\"]', 'CASCADE_RUN_STATUS_IDLE', 0, '', '2026-12-25 10:00:00+00:00')").run(id);
+  summaries.prepare("INSERT INTO conversation_summaries VALUES (?, '', ?, 'CASCADE_RUN_STATUS_IDLE', 0, '', '2026-12-25 10:00:00+00:00')").run(id, JSON.stringify([pathToFileURL("/work").href]));
   summaries.close();
 }
 
@@ -73,13 +74,16 @@ describe("Antigravity 대화 분기 (#231)", () => {
     const adapter = new AntigravityAdapter();
     const cache = new HistoryCache();
     expect(cache.get(adapter, file(FORK))!.messages.map((message) => message.content)).toEqual(["처음 질문", "처음 답"]);
+    // 기록 파일이 아직 없다고 숨기면 분기한 채팅이 목록에 없고 열리지도 않는다.
+    expect(adapter.isHiddenHistoryFile(file(FORK))).toBe(false);
+    expect(adapter.isHiddenHistoryFile(file(SECOND))).toBe(true);
     transcript(FORK, [user(2, "새 질문")]);
     expect(cache.get(adapter, file(FORK))!.messages.map((message) => message.content)).toEqual(["처음 질문", "처음 답", "새 질문"]);
   });
 
   it("분기 직후 요약 행이 아직 없어도 원래 작업 폴더로 앞선 대화를 보여준다", () => {
     conversation(FORK, { lastStep: 1, from: SOURCE }, false);
-    expect(new AntigravityAdapter().readUnwrittenHistory(file(FORK))).toMatchObject({ sessionId: FORK, cwd: "/work", displayTitle: null });
+    expect(new AntigravityAdapter().readUnwrittenHistory(file(FORK))).toMatchObject({ sessionId: FORK, cwd: path.resolve("/work"), displayTitle: null });
   });
 
   it("분기한 대화를 다시 분기해도 처음부터 이어진다", () => {

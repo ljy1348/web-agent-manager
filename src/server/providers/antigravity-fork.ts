@@ -79,6 +79,32 @@ export function agyForkOrigin(appDataDir: string, conversationId: string): AgyFo
   }
 }
 
+const workspaces = new Map<string, string>();
+
+// 대화 파일에 적힌 작업 폴더 URI. 백업을 새 컴퓨터에 되돌리면 agy의 대화 목록에는 아직 없다(#247).
+export function agyWorkspaceUri(appDataDir: string, conversationId: string): string {
+  if (!CONVERSATION_ID.test(conversationId)) return "";
+  const file = conversationDatabase(appDataDir, conversationId);
+  const known = workspaces.get(file);
+  if (known) return known;
+  let database: Database.Database | null = null;
+  try {
+    database = new Database(file, { readonly: true, fileMustExist: true });
+    const row = database.prepare("SELECT data FROM trajectory_metadata_blob LIMIT 1").get() as { data: unknown } | undefined;
+    // 실측(agy 1.6.4): 1번 안의 1번이 작업 폴더 URI다. 앞의 바이트가 길이라 그만큼만 읽는다.
+    const data = Buffer.isBuffer(row?.data) ? row.data : Buffer.alloc(0);
+    const start = data.indexOf("file://");
+    const length = start < 2 ? 0 : data[start - 1] < 0x80 ? data[start - 1] : (data[start - 1] << 7) + (data[start - 2] & 0x7f);
+    const uri = data.toString("utf8", start, start + length);
+    if (length && uri.length === length) workspaces.set(file, uri);
+    return workspaces.get(file) ?? "";
+  } catch {
+    return "";
+  } finally {
+    database?.close();
+  }
+}
+
 // `/fork`를 보낸 뒤 새로 생긴 대화를 찾는다. 같은 원본에서 갈라졌고 since 뒤에 만들어진 것만 인정한다.
 export function findAgyFork(appDataDir: string, sourceId: string, since: number): string | null {
   let names: string[];

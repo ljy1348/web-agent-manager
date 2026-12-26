@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { agyForkOrigin, agyTranscriptFile, findAgyFork } from "./antigravity-fork";
+import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri } from "./antigravity-fork";
 import { AGY_QUEUE_FOOTER, agySendNowKey, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
 import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
@@ -93,7 +93,7 @@ const summaryCache = new Map<string, { stamp: string; rows: Map<string, AgySumma
 function readSummaries(appDataDir: string): Map<string, AgySummary> {
   const file = path.join(appDataDir, SUMMARIES_FILE);
   const stamp = [file, `${file}-wal`].map((target) => {
-    try { return String(fs.statSync(target).mtimeMs); } catch { return "-"; }
+    try { const stat = fs.statSync(target); return `${stat.mtimeMs}/${stat.size}`; } catch { return "-"; }
   }).join(":");
   const cached = summaryCache.get(appDataDir);
   if (cached && cached.stamp === stamp) return cached.rows;
@@ -316,7 +316,7 @@ function startsAtBeginning(records: TranscriptRecord[]): boolean {
   return records.length > 0 && (typeof records[0].step_index !== "number" || records[0].step_index === 0);
 }
 
-// transcript.jsonl과 요약 DB로 공통 세션을 만든다. 작업 폴더를 모르면(요약 행 없음) 채팅에 연결할 수 없어 null이다.
+// transcript.jsonl과 요약 DB로 공통 세션을 만든다. 작업 폴더를 모르면 채팅에 연결할 수 없어 null이다.
 function parseTranscript(file: string): HistorySession | null {
   const location = transcriptLocation(file);
   if (!location) return null;
@@ -327,7 +327,8 @@ function parseTranscript(file: string): HistorySession | null {
   const summaries = readSummaries(location.appDataDir);
   const summary = summaries.get(location.conversationId);
   // 분기 직후에는 요약 행이 아직 없다. 분기한 대화의 작업 폴더는 원래 대화와 같다.
-  const cwd = summary?.cwd || (inherited.length ? summaries.get(agyForkOrigin(location.appDataDir, location.conversationId)!.conversationId)?.cwd : "");
+  const cwd = summary?.cwd || (inherited.length ? summaries.get(agyForkOrigin(location.appDataDir, location.conversationId)!.conversationId)?.cwd : "")
+    || summaryCwd(JSON.stringify([agyWorkspaceUri(location.appDataDir, location.conversationId)]));
   if (!cwd) return null;
   const own = restoreTruncatedContent(file, transcript ?? []);
   const records = inherited.length ? [...inherited, ...own] : own;
@@ -523,7 +524,7 @@ export class AntigravityAdapter implements ProviderAdapter {
   };
 
   // 숨김 판정 캐시. 사람 입력이 확인된 기록은 영구히 노출로 확정하고, 아직 빈 기록만 mtime이 바뀔 때 다시 본다.
-  private readonly hiddenVerdicts = new Map<string, { mtimeMs: number; hidden: boolean }>();
+  private readonly hiddenVerdicts = new Map<string, { stamp: string; hidden: boolean }>();
 
   // 기본 계정만 지원하므로 계정 설정 폴더는 쓰지 않는다. TODO(#195): agy에는 데이터 폴더 전용 환경변수가 없어
   // 추가 계정은 HOME을 바꿔야 하는데, 그러면 에이전트가 실행하는 git·ssh·gh 설정까지 바뀐다. 이 문제를 풀어
@@ -583,7 +584,7 @@ export class AntigravityAdapter implements ProviderAdapter {
 
   // 지난번에 확인한, 목록에 보이는 기록을 다시 읽지 않게 기억한다(#198).
   rememberVisibleHistoryFile(file: string): void {
-    this.hiddenVerdicts.set(file, { mtimeMs: 0, hidden: false });
+    this.hiddenVerdicts.set(file, { stamp: "", hidden: false });
   }
 
   // 대화 transcript가 아닌 JSONL(brain 아래 작업 산출물 등), 다른 대화가 띄운 하위 에이전트 대화, 사람 입력이 없는
@@ -593,13 +594,15 @@ export class AntigravityAdapter implements ProviderAdapter {
     if (!location) return true;
     const cached = this.hiddenVerdicts.get(file);
     if (cached && !cached.hidden) return false;
-    let mtimeMs: number;
+    let stamp: string;
     try {
-      mtimeMs = fs.statSync(file).mtimeMs;
+      const stat = fs.statSync(file);
+      stamp = `${stat.mtimeMs}:${stat.size}`;
     } catch {
-      return true;
+      // 분기만 하고 아직 말하지 않은 대화는 기록 파일이 없을 뿐이다(#231).
+      return !agyForkOrigin(location.appDataDir, location.conversationId);
     }
-    if (cached && cached.mtimeMs === mtimeMs) return cached.hidden;
+    if (cached && cached.stamp === stamp) return cached.hidden;
     const summary = readSummaries(location.appDataDir).get(location.conversationId);
     const firstUser = (readTranscript(file) ?? []).map((record) => userRequest(record)).find((value): value is string => value !== null) ?? null;
     const isKeepalive = Boolean(
@@ -607,7 +610,7 @@ export class AntigravityAdapter implements ProviderAdapter {
       || (firstUser !== null && isAntigravityUsageKeepalivePrompt(firstUser)),
     );
     const hidden = !!summary?.parentConversationId || firstUser === null || isKeepalive;
-    this.hiddenVerdicts.set(file, { mtimeMs, hidden });
+    this.hiddenVerdicts.set(file, { stamp, hidden });
     return hidden;
   }
 

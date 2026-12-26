@@ -708,8 +708,8 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (!window.confirm("이 백업을 복원할까요? 같은 원본 파일이 있으면 별도 복원 파일을 만듭니다.")) return;
     setSessionActionStatus("복원 중…");
     try {
-      await restoreBackup(backupId);
-      setSessionActionStatus("복원했습니다.");
+      const resumable = await restoreBackup(backupId);
+      setSessionActionStatus(resumable ? "복원했습니다." : "대화 글만 복원했습니다. 예전 백업이라 AI가 앞 대화를 기억하지 못하니 ⋯ 메뉴의 이어하기로 새 채팅에 넘기세요.");
       setMenuOpen(false);
     } catch (error: any) {
       setSessionActionStatus(error?.message || "복원에 실패했습니다.");

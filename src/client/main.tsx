@@ -1327,12 +1327,14 @@ function App(): React.ReactElement {
     if (chat && gone.has(chat.id)) { setMessages([]); setHasMoreMessages(false); }
     return deleted;
   }
-  async function restoreBackup(id: string): Promise<void> {
+  // 되돌린 채팅을 AI가 앞 대화까지 기억하며 이어 갈 수 있는지 돌려준다.
+  async function restoreBackup(id: string): Promise<boolean> {
     const data = await api(`/session-backups/${id}/restore`, { method: "POST" });
     const restored = data.chat;
     setChats((items: Json[]) => [restored, ...items.filter((item) => item.id !== restored.id)]);
     selectChat(restored);
     await loadSessionBackups(restored.project_id || project?.id);
+    return data.resumable !== false;
   }
   // 백업 사본(JSONL·메타데이터)만 지운다 — 원본 채팅·공급자 기록은 그대로 둔다.
   async function deleteBackup(id: string): Promise<void> {
