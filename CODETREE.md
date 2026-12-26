@@ -233,7 +233,7 @@
 | `scripts/check-direct-nat.sh`, `scripts/check-direct-nat.ts` | - | 공유기 두 대를 흉내 내 직접 통신을 확인하는 시험. 관리자 권한이 필요해 GitHub Actions에서 돌린다(#167) |
 | `src/server/services/tunnel-uplink.ts` | `TunnelUplink`, `isTunnelSocket` | 추가한 컴퓨터 쪽 통로. 메인으로 먼저 접속하고 끊기면 다시 건다(#167) |
 | `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
-| `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |
+| `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 멈추면 그쪽 채팅도 닫고, 끊겨 있으면 이어졌을 때 닫는다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |
 | `src/server/services/orchestration.ts` | `OrchestrationService`, `parseTasks`, `chatAttention` | 큰 작업을 나눠 순서·동시 실행 수를 지키며 맡기고, 한도·종료·끊김을 구분해 다시 맡기고, 끝난 코드를 한 브랜치에 모아 부모에게 알린다(#170) |
 | `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `mergeBranch`, `exportBranch`, `importBranch`, `exportHead`, `checkoutBundle`, `hideManagedFiles`, `uncommittedFiles` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170) |
 | `src/client/components/OrchestrationCard.tsx` | `OrchestrationCard`, `orchestrationActivity`, `orchestrationTaskActivity` | 서브 에이전트 창의 나눠 맡긴 작업 카드. 진행 상황·멈추기·다시 하기·답하기(#170) |

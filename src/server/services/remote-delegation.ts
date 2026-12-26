@@ -21,7 +21,7 @@ interface RemoteRow {
   remote_delegation_id: string | null; remote_chat_id: number | null; provider: string | null; title: string | null;
   prompt: string; request_json: string; status: "pending" | "sent" | "completed" | "failed"; error: string | null; result_json: string | null;
   question_id: string | null; question: string | null; question_seen_at: string | null; question_notified_at: string | null;
-  offline_since: string | null; attention: string | null; created_at: string; updated_at: string; completed_at: string | null;
+  offline_since: string | null; attention: string | null; stop_requested_at: string | null; created_at: string; updated_at: string; completed_at: string | null;
 }
 interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean }
 interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown }
@@ -87,7 +87,7 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
 export function listRemoteDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
     SELECT r.id, r.source_chat_id, r.node_id, r.node_name, r.remote_chat_id, r.provider, r.title, r.prompt, r.status, r.error,
-           r.question AS open_question, r.route_json, CASE WHEN r.idempotency_key LIKE 'orchestration:%' THEN substr(r.idempotency_key, 15, 36) END AS orchestration_id, r.offline_since, r.created_at, r.updated_at, r.completed_at
+           r.question AS open_question, r.route_json, CASE WHEN r.idempotency_key LIKE 'orchestration:%' THEN substr(r.idempotency_key, 15, 36) END AS orchestration_id, r.offline_since, r.stop_requested_at, r.created_at, r.updated_at, r.completed_at
     FROM remote_delegations r WHERE r.project_id = ? ORDER BY r.updated_at DESC LIMIT 50
   `).all(projectId);
 }
@@ -184,6 +184,15 @@ export class RemoteDelegationService {
     }
   }
 
+  // 맡긴 채팅을 닫는다. 지금 연결할 수 없으면 표시해 두고 다시 이어졌을 때 닫는다(#252).
+  async stop(id: string): Promise<void> {
+    const row = this.row(id);
+    if (!row || row.status === "completed" || row.status === "failed") return;
+    this.update(id, { stop_requested_at: this.timestamp() });
+    await this.inFlight.get(id);
+    await this.refresh(id);
+  }
+
   async answer(params: Record<string, unknown>): Promise<unknown | null> {
     const row = this.dependencies.database.prepare("SELECT * FROM remote_delegations WHERE question_id = ?").get(String(params.questionId ?? "")) as RemoteRow | undefined;
     if (!row) return null;
@@ -217,6 +226,7 @@ export class RemoteDelegationService {
     if (!this.dependencies.federation.list().some((node) => node.id === row.node_id)) return this.fail(id, "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다.");
     let reply: { status: number; body: RemoteReply };
     try {
+      if (row.stop_requested_at && row.remote_chat_id && await this.closeChat(row)) return;
       reply = row.remote_delegation_id
         ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
         : await this.call(row, "/agent-delegations/external", "POST", JSON.parse(row.request_json));
@@ -249,13 +259,24 @@ export class RemoteDelegationService {
     });
   }
 
+  // 그 컴퓨터의 채팅을 닫는다. 사용자가 이어 쓰는 채팅은 닫지 않고, 닫지 못하면 false로 알려 상태를 확인하고 다음 주기에 다시 한다.
+  private async closeChat(row: RemoteRow): Promise<boolean> {
+    const { status, body } = await this.call(row, `/chats/${row.remote_chat_id}`, "GET");
+    const chat = (body as { chat?: { origin?: string; status?: string } }).chat;
+    if (status !== 200 || !chat) return false;
+    if (chat.origin === "delegation" && chat.status !== "stopped" && chat.status !== "stopping"
+      && (await this.call(row, `/chats/${row.remote_chat_id}/stop`, "POST", {})).status >= 300) return false;
+    this.fail(row.id, "사용자가 멈췄습니다.");
+    return true;
+  }
+
   // 부모가 한가할 때 한 번만 알린다. 대기 도구로 이미 받아 갔으면 잠시 기다린다.
   private async notifyQuestions(): Promise<void> {
     const { database, sessions } = this.dependencies;
     if (!sessions.sendPromptIfRunning) return;
     const rows = database.prepare(`
       SELECT r.* FROM remote_delegations r JOIN chats p ON p.id = r.source_chat_id
-      WHERE r.question_id IS NOT NULL AND r.question_notified_at IS NULL AND (r.question_seen_at IS NULL OR r.question_seen_at <= ?)
+      WHERE r.question_id IS NOT NULL AND r.stop_requested_at IS NULL AND r.question_notified_at IS NULL AND (r.question_seen_at IS NULL OR r.question_seen_at <= ?)
         AND p.status = 'running' AND COALESCE(p.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = p.id AND a.status = 'pending')
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = p.id)

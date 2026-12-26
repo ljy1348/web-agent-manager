@@ -289,4 +289,30 @@ describe("연결된 컴퓨터에서 취약점 검사 (#213)", () => {
     expect(fs.readFileSync(path.join(chats[0].folder, "src/a.ts"), "utf8")).toBe("커밋 전");
     expect(main.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE origin = 'delegation'").get()).toEqual({ count: 0 });
   });
+
+  it.each([true, false])("검사를 멈추면 다른 컴퓨터의 채팅도 닫는다. 연결돼 있음: %s (#252)", async (online) => {
+    const pc = installation([]); const { main, link } = await connect(installation([{ name: "shop" }]), pc);
+    main.database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
+    main.sessions.start(7, false); write(main.directory(1), "src/a.ts", "내용");
+    pc.state.reply = () => null;
+    const { securityScans } = main.bridge;
+    await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex" }, user);
+    const status = (): string | undefined => (pc.database.prepare("SELECT status FROM chats").get() as { status: string } | undefined)?.status;
+    await vi.waitFor(() => { expect(status()).toBe("running"); expect(securityScans.latest(7)!.tasks[0].chatId).toBeTruthy(); }, { timeout: 25_000 });
+    link.online = online;
+    await securityScans.stop(7, user);
+    if (!online) { await main.remote.sync(); expect(status()).toBe("running"); link.online = true; await main.remote.sync(); }
+    await vi.waitFor(() => expect(status()).toBe("stopped"), { timeout: 10_000 });
+    await vi.waitFor(() => expect(main.database.prepare("SELECT status, error FROM remote_delegations").get()).toEqual({ status: "failed", error: "사용자가 멈췄습니다." }));
+  });
+
+  it("사용자가 이어 쓰는 다른 컴퓨터의 채팅은 닫지 않는다 (#252)", async () => {
+    const pc = installation([{ name: "shop" }]); const { main } = await connect(installation([{ name: "shop" }]), pc);
+    pc.state.reply = () => null;
+    const sent = await main.bridge.execute({ method: "delegation.send", params: { computer: "맥미니", sourceChatId: 7, provider: "codex", prompt: "확인" } }) as { delegation: { id: string } };
+    pc.database.prepare("UPDATE chats SET origin = 'user'").run();
+    await main.remote.stop(sent.delegation.id);
+    expect(pc.database.prepare("SELECT status FROM chats").get()).toEqual({ status: "running" });
+    expect(main.database.prepare("SELECT status FROM remote_delegations").get()).toEqual({ status: "failed" });
+  });
 });

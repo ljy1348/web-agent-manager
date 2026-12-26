@@ -859,6 +859,7 @@ CREATE TABLE IF NOT EXISTS remote_delegations (
   question_notified_at TEXT,
   offline_since TEXT,
   attention TEXT,
+  stop_requested_at TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
   completed_at TEXT
@@ -2133,6 +2134,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "attention")) {
     database.exec("ALTER TABLE remote_delegations ADD COLUMN attention TEXT");
+  }
+  if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "stop_requested_at")) {
+    database.exec("ALTER TABLE remote_delegations ADD COLUMN stop_requested_at TEXT");
   }
   const waitColumns = database.prepare("PRAGMA table_info(rate_limit_waits)").all() as Array<{ name: string }>;
   if (!waitColumns.some((column) => column.name === "resume_after")) {

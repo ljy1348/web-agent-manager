@@ -183,6 +183,7 @@ export class AgentBridge {
       hasOpenWork: (chatId: number) => this.hasOpenWork(chatId),
       startVerification: (request: VerificationRequest) => this.startVerification(request),
       verificationStatus: async (delegationId: string) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
+      stopVerification: async (delegationId: string) => dependencies.remote?.stop(delegationId),
       computers: async () => await dependencies.remote?.computers() ?? [],
       docker: (place: string) => this.dockerAt(place),
       validateProvider: (provider: unknown): asserts provider is Provider => this.validateJudge(provider),

@@ -41,8 +41,9 @@ export async function readVerification(database: AppDatabase, run: VerificationR
   return {};
 }
 
-// 이 컴퓨터에서 연 확인 채팅을 닫는다. 다른 컴퓨터의 채팅은 그쪽에서 쉬면 스스로 닫히고, 사용자가 이어 쓰는 채팅은 닫지 않는다.
-export async function stopVerifications(database: AppDatabase, sessions: Partial<Pick<SessionManager, "stop">>, runs: VerificationRun[], onError: (chatId: number, error: unknown) => void): Promise<void> {
+// 연 확인 채팅을 닫는다. 다른 컴퓨터의 채팅은 응답을 기다리지 않고 닫아 달라고 보낸다(#252). 사용자가 이어 쓰는 채팅은 닫지 않는다.
+export async function stopVerifications(database: AppDatabase, sessions: Partial<Pick<SessionManager, "stop">>, runs: VerificationRun[], stopRemote: ((delegationId: string) => Promise<void>) | undefined, onError: (chatId: number | null, error: unknown) => void): Promise<void> {
+  for (const run of runs) if (run.place && run.delegationId) void stopRemote?.(run.delegationId).catch((error: unknown) => onError(run.chatId, error));
   await Promise.all(runs.filter((run) => !run.place && run.chatId).map((run) => {
     if (!database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'delegation' AND status NOT IN ('stopped', 'stopping')").get(run.chatId)) return undefined;
     return sessions.stop?.(run.chatId!, null).catch((error: unknown) => onError(run.chatId!, error));

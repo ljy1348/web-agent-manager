@@ -44,6 +44,8 @@ interface Dependencies {
   // 커밋한 코드를 새 폴더에 받아 확인할 채팅을 연다. 같은 키로 다시 부르면 이미 연 것을 돌려준다.
   startVerification(request: VerificationRequest): Promise<unknown>;
   verificationStatus(delegationId: string): Promise<unknown>;
+  // 다른 컴퓨터에서 연 확인 채팅을 닫는다.
+  stopVerification?(delegationId: string): Promise<void>;
   computers(): Promise<Computer[]>;
   docker(place: string): Promise<DockerState | null>;
   validateProvider(provider: unknown): asserts provider is Provider;
@@ -277,7 +279,7 @@ export class AssignmentService {
   }
 
   private async stopChecks(checks: Check[]): Promise<void> {
-    await stopVerifications(this.dependencies.database, this.dependencies.sessions, checks, (chatId, error) => log.warn("verify_stop_failed", { chatId, error: messageOf(error) }));
+    await stopVerifications(this.dependencies.database, this.dependencies.sessions, checks, this.dependencies.stopVerification, (chatId, error) => log.warn("verify_stop_failed", { chatId, error: messageOf(error) }));
   }
 
   private complete(row: AssignmentRow, dirty: string[]): void {

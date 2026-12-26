@@ -46,6 +46,8 @@ interface Dependencies {
   hasOpenWork(chatId: number): boolean;
   startVerification(request: VerificationRequest): Promise<unknown>;
   verificationStatus(delegationId: string): Promise<unknown>;
+  // 다른 컴퓨터에서 연 확인 채팅을 닫는다.
+  stopVerification?(delegationId: string): Promise<void>;
   computers(): Promise<Computer[]>;
   docker(place: string): Promise<DockerState | null>;
   validateProvider(provider: unknown): asserts provider is Provider;
@@ -316,7 +318,7 @@ export class SecurityScanService {
   }
 
   private stopTasks(tasks: Task[]): Promise<void> {
-    return stopVerifications(this.dependencies.database, this.dependencies.sessions, tasks, (chatId, error) => log.warn("task_stop_failed", { chatId, error: messageOf(error) }));
+    return stopVerifications(this.dependencies.database, this.dependencies.sessions, tasks, this.dependencies.stopVerification, (chatId, error) => log.warn("task_stop_failed", { chatId, error: messageOf(error) }));
   }
 
   private task(place: string, name: string): Task { return { key: crypto.randomUUID(), name, area: null, ids: [], place, state: "pending", delegationId: null, chatId: null, idleSince: null, startedAt: null, retried: false, error: "" }; }

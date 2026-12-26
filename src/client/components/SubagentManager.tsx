@@ -164,6 +164,7 @@ function messageRoleLabel(role: string): string {
 // 공급자 네이티브 서브에이전트·스웜과 WAM 교차 위임을 한 드로어에서 조회·열람·제어한다.
 // 다른 컴퓨터에 맡긴 작업의 상태. 연결이 끊긴 것은 실패와 구분해 보여 준다(#168).
 export function remoteDelegationActivity(item: Json): { label: string; className: string } {
+  if (item.stop_requested_at && item.status !== "completed") return { label: item.status === "failed" ? "중단" : "멈추는 중", className: "stopped" };
   if (item.status === "failed") return { label: "실패", className: "error" };
   if (item.status === "completed") return { label: "완료", className: "completed" };
   if (item.offline_since) return { label: "연결 끊김", className: "stopped" };
@@ -417,7 +418,7 @@ export function SubagentManager({
   const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => item.status === "pending" && Number(item.chat_id) === Number(chatId)).length;
   const attentionCount = visibleDelegations.filter((item) => delegationActivity(item).className === "error" || pendingApprovalCount(item.target_chat_id) > 0).length
     + visibleDiscussions.filter((item) => item.status === "failed" || (item.participants as Json[]).some((participant) => pendingApprovalCount(participant.chat_id) > 0)).length
-    + visibleRemote.filter((item) => item.status === "failed").length
+    + visibleRemote.filter((item) => remoteDelegationActivity(item).className === "error").length
     + orchestrationTasks.filter(({ task }) => task.question || (!task.nodeId && task.status === "running" && pendingApprovalCount(task.chatId) > 0)).length
     + visibleNative.filter((item) => item.status === "error").length;
 
