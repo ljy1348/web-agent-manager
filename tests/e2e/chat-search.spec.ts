@@ -68,6 +68,8 @@ async function mockApi(page: Page) {
 
 async function openSearch(page: Page): Promise<void> {
   const button = page.getByRole("button", { name: "대화 검색" });
+  // 화면이 그려지기 전에 보면 넓은 화면에서도 메뉴 버튼을 찾다가 멈춘다.
+  await expect(button.or(page.getByRole("button", { name: "메뉴 열기" })).filter({ visible: true }).first()).toBeVisible();
   if (!(await button.isVisible())) await page.getByRole("button", { name: "메뉴 열기" }).first().click();
   await button.click();
 }
