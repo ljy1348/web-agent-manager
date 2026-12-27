@@ -630,6 +630,7 @@ function parseCodexHistory(file: string, endByteOffset?: number): HistorySession
     tokenEvents: state.tokenEvents,
     ...(state.commandRun ? { commandRun: true } : {}),
     backgroundTasks: state.backgroundTasks,
+    backgroundEnds: state.backgroundEnds,
     backgroundEndedAt: state.backgroundEndedAt,
   };
 }
@@ -648,6 +649,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     tokenEvents: [...(previous.tokenEvents ?? [])],
     lastCumulativeTokens: previous.lastCumulativeTokens ?? lastCodexCumulative(previous.tokenEvents),
     backgroundTasks: previous.backgroundTasks ?? [],
+    backgroundEnds: previous.backgroundEnds,
     backgroundEndedAt: previous.backgroundEndedAt ?? null,
     backgroundCommands: [],
   };
@@ -670,6 +672,7 @@ function appendCodexHistory(file: string, previous: HistorySession, lines: strin
     lastCumulativeTokens: state.lastCumulativeTokens,
     tokenEvents: state.tokenEvents,
     backgroundTasks: state.backgroundTasks,
+    backgroundEnds: state.backgroundEnds,
     backgroundEndedAt: state.backgroundEndedAt,
   };
 }

@@ -107,6 +107,7 @@ export interface HistorySession {
   backgroundTasks?: HistoryBackgroundTask[];
   backgroundEndedAt?: string | null;
   backgroundCommands?: HistoryBackgroundCommand[];
+  backgroundEnds?: Record<string, string>;
 }
 
 export interface HistoryBackgroundCommand {
@@ -124,27 +125,36 @@ export interface BackgroundTaskState {
   backgroundTasks: HistoryBackgroundTask[];
   backgroundEndedAt: string | null;
   backgroundCommands: HistoryBackgroundCommand[];
+  // 끝난 작업과 명령의 종료 시각. 시작보다 먼저 적힌 종료 기록을 기억한다(#259).
+  backgroundEnds?: Record<string, string>;
+}
+
+// 빨리 끝난 작업은 CLI가 종료를 먼저 적고 시작을 나중에 적기도 한다. 이미 끝난 것의 늦은 시작 기록인지 본다(#259).
+function endedAfter(state: BackgroundTaskState, id: string, startedAt: string): boolean {
+  return Date.parse(state.backgroundEnds?.[id] ?? "") > Date.parse(startedAt);
 }
 
 // 뒤에서 도는 서브 에이전트의 시작을 기록한다. 같은 작업이 다시 시작 기록을 남겨도 한 번만 센다.
 export function startBackgroundTask(state: BackgroundTaskState, id: unknown, startedAt: string): void {
-  if (typeof id !== "string" || !id || state.backgroundTasks.some((task) => task.id === id)) return;
+  if (typeof id !== "string" || !id || state.backgroundTasks.some((task) => task.id === id) || endedAfter(state, id, startedAt)) return;
   state.backgroundTasks = [...state.backgroundTasks, { id, startedAt }];
 }
 
 // 뒤에 띄운 명령의 시작을 기록한다. 이름은 화면 한 줄에 맞게 줄인다(#137).
 export function startBackgroundCommand(state: BackgroundTaskState, id: unknown, label: string, startedAt: string): void {
-  if (typeof id !== "string" || !id || state.backgroundCommands.some((command) => command.id === id)) return;
+  if (typeof id !== "string" || !id || state.backgroundCommands.some((command) => command.id === id) || endedAfter(state, id, startedAt)) return;
   state.backgroundCommands = [...state.backgroundCommands, { id, label: label.replace(/\s+/g, " ").trim().slice(0, 120) || "명령", startedAt }];
 }
 
 // 뒤에 띄운 명령의 종료를 기록한다. 완료 알림과는 관계없다.
-export function endBackgroundCommand(state: BackgroundTaskState, id: unknown): void {
+export function endBackgroundCommand(state: BackgroundTaskState, id: unknown, endedAt: string): void {
+  if (typeof id === "string" && id) state.backgroundEnds = { ...state.backgroundEnds, [id]: endedAt };
   if (state.backgroundCommands.some((command) => command.id === id)) state.backgroundCommands = state.backgroundCommands.filter((command) => command.id !== id);
 }
 
-// 뒤에서 돌던 서브 에이전트의 종료를 기록한다. 시작을 본 적 없는 ID는 무시한다.
+// 뒤에서 돌던 서브 에이전트의 종료를 기록한다. 시작을 본 적 없는 ID는 종료 시각만 기억한다.
 export function endBackgroundTask(state: BackgroundTaskState, id: unknown, endedAt: string): void {
+  if (typeof id === "string" && id) state.backgroundEnds = { ...state.backgroundEnds, [id]: endedAt };
   if (!state.backgroundTasks.some((task) => task.id === id)) return;
   state.backgroundTasks = state.backgroundTasks.filter((task) => task.id !== id);
   state.backgroundEndedAt = endedAt;

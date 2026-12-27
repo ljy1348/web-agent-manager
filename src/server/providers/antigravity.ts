@@ -230,7 +230,7 @@ function backgroundWork(records: TranscriptRecord[]): BackgroundTaskState {
       if (id) startBackgroundCommand(state, id, content.match(/^Task Description: (.+)/m)?.[1] ?? "", at);
     } else {
       // 명령은 결과를, 타이머는 맡긴 문구를 보내고 끝난다. 아직 도는 중이라는 안내만 종료가 아니다.
-      for (const match of content.matchAll(/ sender=(\S+\/task-\d+) priority=\S+ content=(?!Background command is still running)/g)) endBackgroundCommand(state, match[1]);
+      for (const match of content.matchAll(/ sender=(\S+\/task-\d+) priority=\S+ content=(?!Background command is still running)/g)) endBackgroundCommand(state, match[1], at);
       // 서브 에이전트가 보낸 메시지는 작업 번호 없이 그 대화 ID만 보낸 사람으로 남는다.
       endBackgroundTask(state, content.match(/\[Message\][^\n]*? sender=([^\s/]+) /)?.[1], at);
       if (content.includes("subagents and background tasks have been stopped")) {

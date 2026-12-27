@@ -42,6 +42,22 @@ describe("뒤에서 도는 명령 (#137)", () => {
     expect(session.backgroundTasks).toEqual([]);
   });
 
+  it("종료를 먼저 적고 시작을 나중에 적은 명령과 서브 에이전트는 다시 도는 것으로 세지 않는다 (#259)", () => {
+    const time = (minute: number): string => `2026-12-23T01:0${minute}:00.000Z`;
+    const ended = (id: string, minute: number) => ({ type: "queue-operation", operation: "enqueue", sessionId: "s1", timestamp: time(minute), content: `<task-notification>\n<task-id>${id}</task-id>\n<status>completed</status>\n</task-notification>` });
+    const agent = (uuid: string, id: string, minute: number) => claude(uuid, { type: "user", timestamp: time(minute), toolUseResult: { isAsync: true, agentId: id }, message: { content: [{ type: "tool_result", content: "started" }] } });
+    const file = writeRecords(".claude/projects/app/s1.jsonl", [claude("u1", { type: "user", message: { content: "테스트해 줘" } }), bash("a1", { command: "npm test" }), ended("bg1", 2), ended("agent1", 2)]);
+    const adapter = new ClaudeAdapter("", {});
+    adapter.parseHistoryFile(file);
+    // 시작 기록이 다음 동기화에서 뒤늦게 들어와도 앞서 본 종료를 기억한다.
+    const late = [{ ...started("r1", "a1", "bg1"), timestamp: time(1) }, agent("r2", "agent1", 1)];
+    fs.appendFileSync(file, `${late.map((record) => JSON.stringify(record)).join("\n")}\n`);
+    for (const session of [adapter.parseHistoryFile(file)!, new ClaudeAdapter("", {}).parseHistoryFile(file)!]) expect(session).toMatchObject({ backgroundCommands: [], backgroundTasks: [] });
+    // 끝난 서브 에이전트에게 일을 더 시킨 것은 새로 도는 것으로 센다.
+    fs.appendFileSync(file, `${JSON.stringify(agent("r3", "agent1", 5))}\n`);
+    for (const session of [adapter.parseHistoryFile(file)!, new ClaudeAdapter("", {}).parseHistoryFile(file)!]) expect(session.backgroundTasks).toEqual([{ id: "agent1", startedAt: time(5) }]);
+  });
+
   it("Claude CLI가 켜진 시각은 같은 세션의 가장 최근 값을 쓴다", () => {
     const file = writeRecords(".claude/projects/app/s1.jsonl", []);
     const config = path.resolve(file, "../../..");

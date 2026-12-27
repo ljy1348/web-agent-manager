@@ -186,7 +186,7 @@ function readGrokBackgroundWork(directory: string): BackgroundTaskState {
       if (update.sessionUpdate === "subagent_spawned") startBackgroundTask(state, update.subagent_id, at);
       if (update.sessionUpdate === "subagent_finished") endBackgroundTask(state, update.subagent_id, at);
       if (update.sessionUpdate === "task_backgrounded") startBackgroundCommand(state, update.task_id, String(update.command ?? ""), at);
-      if (update.sessionUpdate === "task_completed") endBackgroundCommand(state, (update.task_snapshot as { task_id?: unknown } | undefined)?.task_id);
+      if (update.sessionUpdate === "task_completed") endBackgroundCommand(state, (update.task_snapshot as { task_id?: unknown } | undefined)?.task_id, at);
       // 세션을 다시 열면 남은 명령 목록을 통째로 알려준다. 비어 있으면 예전 명령은 모두 끝난 것이다.
       if (update.sessionUpdate === "background_tasks" && Array.isArray(update.tasks) && !update.tasks.length) state.backgroundCommands = [];
     } catch {

@@ -253,7 +253,7 @@ function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<s
     if (result.isAsync === true) startBackgroundTask(state, result.agentId, at);
     // TaskStop으로 멈춘 서브 에이전트는 종료 알림 없이 도구 결과만 남는다.
     endBackgroundTask(state, result.task_id, at);
-    endBackgroundCommand(state, result.task_id);
+    endBackgroundCommand(state, result.task_id, at);
     if (typeof result.backgroundTaskId === "string") startBackgroundCommand(state, result.backgroundTaskId, claudeCommandLabel(state.messages, record), at);
   }
   const message = record.message && typeof record.message === "object" ? record.message as Record<string, unknown> : null;
@@ -266,7 +266,7 @@ function applyClaudeBackgroundRecord(state: ClaudeHistoryState, record: Record<s
   if ((record.type === "queue-operation" || record.type === "user") && isTaskNotification(text) && text.includes("<status>")) {
     for (const match of text.matchAll(/<task-id>([^<]+)<\/task-id>/g)) {
       endBackgroundTask(state, match[1], at);
-      endBackgroundCommand(state, match[1]);
+      endBackgroundCommand(state, match[1], at);
     }
   }
 }
@@ -483,6 +483,7 @@ function parseClaudeHistory(file: string, endByteOffset?: number): HistorySessio
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
     backgroundCommands: state.backgroundCommands,
+    backgroundEnds: state.backgroundEnds,
     lost: state.lost,
   };
 }
@@ -499,6 +500,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     backgroundTasks: previous.backgroundTasks ?? [],
     backgroundEndedAt: previous.backgroundEndedAt ?? null,
     backgroundCommands: previous.backgroundCommands ?? [],
+    backgroundEnds: previous.backgroundEnds,
     lost: structuredClone((previous.lost as LostRecordState | undefined) ?? emptyLostRecordState()),
   };
   try {
@@ -519,6 +521,7 @@ function appendClaudeHistory(file: string, previous: HistorySession, lines: stri
     backgroundTasks: state.backgroundTasks,
     backgroundEndedAt: state.backgroundEndedAt,
     backgroundCommands: state.backgroundCommands,
+    backgroundEnds: state.backgroundEnds,
     lost: state.lost,
   };
 }
