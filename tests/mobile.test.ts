@@ -1,10 +1,14 @@
+import { once } from "node:events";
 import fs from "node:fs";
+import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
+import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
+import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
-import { buildMobileWidgetSnapshot, formatResetCountdown } from "../src/server/routes/mobile-routes";
+import { buildMobileWidgetSnapshot, createMobileRouter, formatResetCountdown } from "../src/server/routes/mobile-routes";
 import { setProviderEnabled } from "../src/server/services/provider-preferences";
 import { FcmNotifier, fcmMessagePayload, fcmTitle } from "../src/server/services/fcm";
 import { CredentialVault } from "../src/server/services/credential-vault";
@@ -179,6 +183,23 @@ describe("Android 모바일 API 데이터", () => {
     expect(mixed.usage.map((row) => row.provider)).toEqual(["claude", "claude", "codex", "antigravity"]);
     expect(mixed.usage[0]).toMatchObject({ provider: "claude", accountLabel: claudeAccount.label, accountName: null });
     expect(mixed.usage[1]).toMatchObject({ provider: "claude", accountLabel: "보조 Claude", accountName: "보조 Claude" });
+  });
+
+  it("새 기기의 알림 등록은 최근 본인 확인이 필요하고, 이미 등록한 기기는 그대로 다시 등록한다", async () => {
+    const database = createDatabase(); const userId = seedUser(database); const other = Number(database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('other-admin', 'hash', 'admin')").run().lastInsertRowid);
+    const fcm = new FcmNotifier(loadConfig(), database, async () => []); const session = { recentReauth: false, userId };
+    const app = express(); app.use(express.json());
+    app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: session.userId, username: "admin", role: "admin" }; request.recentReauth = session.recentReauth; next(); });
+    app.use(createMobileRouter(database, {} as never, {} as never, fcm));
+    const server = app.listen(0, "127.0.0.1"); await once(server, "listening"); cleanup.push(() => server.close());
+    const send = async (token: unknown, method = "POST"): Promise<number> => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/mobile/push-token`, { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify({ token }) })).status;
+    const phone = "phone-firebase-installation-id-1"; const stranger = "stranger-firebase-installation-id";
+    expect([await send(phone), await send(undefined), fcm.status().registeredDevices]).toEqual([403, 403, 0]);
+    session.recentReauth = true; expect(await send(phone)).toBe(204);
+    session.recentReauth = false; expect([await send(` ${phone} `), await send(stranger), fcm.status().registeredDevices]).toEqual([204, 403, 1]);
+    // 다른 사용자의 기기를 가져오거나, 해제한 기기를 되살릴 때도 확인한다.
+    session.userId = other; expect(await send(phone)).toBe(403);
+    session.userId = userId; expect([await send(phone, "DELETE"), await send(phone), fcm.status().registeredDevices]).toEqual([204, 403, 0]);
   });
 
   it("FCM 토큰을 사용자에게 등록하고 같은 이벤트는 성공 뒤 다시 보내지 않는다", async () => {

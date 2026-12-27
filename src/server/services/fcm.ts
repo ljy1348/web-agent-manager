@@ -92,6 +92,11 @@ export class FcmNotifier implements Notifier {
     `).run(userId, normalizedToken, normalizedLabel);
   }
 
+  // 이 사용자가 이미 등록해 알림을 받고 있는 기기인지 본다.
+  isRegistered(userId: number, token: unknown): boolean {
+    return typeof token === "string" && this.database.prepare("SELECT 1 FROM push_devices WHERE user_id = ? AND token = ? AND active = 1").get(userId, token.trim()) !== undefined;
+  }
+
   // 현재 사용자에게 속한 지정 토큰을 비활성화한다.
   unregisterDevice(userId: number, token: string): void {
     this.database.prepare("UPDATE push_devices SET active = 0, updated_at = CURRENT_TIMESTAMP WHERE user_id = ? AND token = ?")
