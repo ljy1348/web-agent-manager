@@ -116,7 +116,7 @@ export async function connect(here: Installation, pc: Installation) {
     request: async (_node: string, target: string, method?: string, body?: unknown) => {
       // 실제 연결과 같은 허용 목록을 거쳐, 막힌 주소를 부르는 실수를 테스트가 놓치지 않게 한다(#173).
       assertRemoteRoute(target);
-      if (!link.online) throw new Error("그 컴퓨터가 메인에 연결돼 있지 않습니다.");
+      if (!link.online) throw new TypeError("fetch failed");
       if (!link.supported) return { status: 200, body: new TextEncoder().encode("<!doctype html>"), contentType: "text/html" };
       return { ...await call(target, method, body), contentType: "application/json" };
     },

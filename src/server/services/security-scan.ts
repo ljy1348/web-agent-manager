@@ -13,13 +13,16 @@ import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclin
 import type { SessionManager } from "./session-manager";
 import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, workspaceTop, type HeldFile, within } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
-import { OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
+import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
 const log = createLogger("security-scan");
 const LOCAL_NAME = "이 컴퓨터";
 const STALL_MS = 3 * 60_000;
 // 한 채팅이 답하지 않고 계속 일하는 한도. 끝없이 사용량을 쓰지 않게 한다.
 const TASK_LIMIT_MS = 90 * 60_000;
+// 컴퓨터와 연결이 끊겼을 때 다시 보내는 간격과 기다리는 한도(#266)
+const RECONNECT_MS = 30_000;
+const RECONNECT_LIMIT_MS = 30 * 60_000;
 const BATCH = 8;
 // 모두 해결될 때까지 고칠 때의 안전 한도와, 의견이 갈렸다고 보는 횟수(#215).
 const MAX_FIX_ROUNDS = 5;
@@ -72,7 +75,7 @@ interface Memory {
   // 보내기로 고른 파일에 들어 있던, 사용자가 고쳐 둔 글의 지문. 그 글은 다시 가리지 않는다.
   approved: string[];
 }
-interface Task extends VerificationRun { key: string; name: string; provider: Provider; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; declined?: boolean; error: string }
+interface Task extends VerificationRun { key: string; name: string; provider: Provider; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; declined?: boolean; error: string; unreachableAt?: number; retryAt?: number }
 interface ScanRow {
   id: string; chat_id: number; settings_json: string; head_commit: string | null; phase: Phase; status: ScanStatus; tasks_json: string; findings_json: string; overview: string; notes_json: string; repeat: number; round: number;
   prompt: string; prompt_at: string | null; idle_since: string | null; detail: string; created_by: number | null; created_at: string; ended_at: string | null;
@@ -453,7 +456,7 @@ export class SecurityScanService {
     const cores = settings.place ? settings.cores ?? 1 : this.dependencies.capacity().cpuCores;
     const limit = Math.max(1, Math.min(Math.max(3, settings.finders.length), Math.floor(cores / 2)));
     const free = limit - tasks.filter((task) => task.state === "running").length;
-    const next = tasks.filter((task) => task.state === "pending").slice(0, Math.max(0, free));
+    const next = tasks.filter((task) => task.state === "pending" && (task.retryAt ?? 0) <= this.now()).slice(0, Math.max(0, free));
     if (next.length) {
       if (!save()) return this.stopTasks(tasks);
       const source = await this.source(chat.workspace, settings.code);
@@ -491,9 +494,16 @@ export class SecurityScanService {
     task.startedAt = this.now();
     try {
       const sent = await this.dependencies.startVerification({ chatId: row.chat_id, place: task.place, branch: `wam/${row.id.slice(0, 8)}/scan-${task.key.slice(0, 8)}`, bundle, prompt, provider: task.provider, key: `scan:${task.key}` }) as DelegationState;
-      Object.assign(task, { state: "running", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
+      Object.assign(task, { state: "running", error: "", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
     } catch (error) {
       log.warn("task_start_failed", { scanId: row.id, phase: row.phase, remote: Boolean(task.place), error: messageOf(error) });
+      // 컴퓨터에 닿지 못한 것은 공급자 탓이 아니므로 같은 공급자로 다시 보낸다. 다른 공급자도 같은 컴퓨터에서 일하므로 넘기지 않는다(#266).
+      if (error instanceof ComputerUnreachableError) {
+        task.unreachableAt ??= this.now();
+        const waiting = this.now() - task.unreachableAt < RECONNECT_LIMIT_MS;
+        Object.assign(task, { state: waiting ? "pending" : "failed", retryAt: this.now() + RECONNECT_MS, error: messageOf(error) });
+        return;
+      }
       Object.assign(task, { state: "failed", error: `검사를 시작하지 못했습니다. ${messageOf(error)}` });
       this.handOver(row, task, tasks, findings);
     }

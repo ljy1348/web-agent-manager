@@ -9,7 +9,7 @@ import { openDatabase } from "../src/server/core/database";
 import type { HistoryMessage } from "../src/server/providers/provider";
 import { parsePlanState } from "../src/server/services/assignment-prompts";
 import { AssignmentService } from "../src/server/services/assignment-runner";
-import type { VerificationRequest } from "../src/server/services/verification-tasks";
+import { ComputerUnreachableError, isUnreachable, type VerificationRequest } from "../src/server/services/verification-tasks";
 import { closeTime, parseTimes } from "../src/server/services/assignment-settings";
 import { buildAssignmentTranscript } from "../src/server/services/assignment-transcript";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "../src/server/services/verification-workspaces";
@@ -374,6 +374,18 @@ describe("연결된 컴퓨터에서 과제 확인 (#211)", () => {
     await assignments.start(7, { task: "주문 API", aiPolicy: "allowed", minutes: 120, places: ["node-1"], judgeProvider: "codex" }, user);
     await run(() => assignments.latest(7)!.status !== "running");
     expect(assignments.latest(7)).toMatchObject({ status: "done", checks: [{ state: "skipped", report: expect.stringContaining("먼저 업데이트해주세요") }, { place: "", verdict: "met" }] });
+  });
+
+  it("컴퓨터에 닿지 못한 것과 그 컴퓨터가 거절한 것을 구분해 알린다 (#266)", async () => {
+    const { main, link, assignments } = await world(); const { startVerification } = (assignments as unknown as { dependencies: { startVerification(request: object): Promise<unknown> } }).dependencies;
+    const send = (): Promise<unknown> => startVerification({ chatId: 7, place: "node-1", branch: "wam/x", bundle: "x", prompt: "확인", provider: "codex", key: "scan:x" });
+    link.online = false; await expect(send()).rejects.toBeInstanceOf(ComputerUnreachableError);
+    link.online = true; await expect(send()).rejects.not.toBeInstanceOf(ComputerUnreachableError);
+    expect(main.database.prepare("SELECT COUNT(*) AS count FROM remote_delegations").get()).toEqual({ count: 0 });
+    // 실제로 닫힌 포트, 시간 초과, 꺼진 통로에서 나는 오류
+    const refused = await fetch("http://127.0.0.1:59999").catch((error: unknown) => error);
+    for (const error of [refused, new DOMException("", "TimeoutError"), Object.assign(new Error("연결 없음"), { statusCode: 502 })]) expect(isUnreachable(error)).toBe(true);
+    for (const error of [new Error("다른 오류"), new TypeError("코드 오류"), null]) expect(isUnreachable(error)).toBe(false);
   });
 
   it("로그인만 한 사용자는 코드를 보내 새 폴더를 만들 수 없다", async () => {

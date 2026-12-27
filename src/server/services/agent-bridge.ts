@@ -27,7 +27,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { OUTDATED_COMPUTER, turnError, placeOptions, type VerificationRequest } from "./verification-tasks";
+import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, placeOptions, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
@@ -511,7 +511,8 @@ export class AgentBridge {
       if (!remote || !federation) throw new Error("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
       if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true });
-      const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS);
+      const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS)
+        .catch((error: unknown) => { throw isUnreachable(error) ? new ComputerUnreachableError("그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다.", { cause: error }) : error; });
       let received: { folder?: string; error?: string } = {};
       try { received = JSON.parse(Buffer.from(reply.body).toString("utf8")) as typeof received; } catch { /* 옛 버전은 화면 HTML을 돌려준다. */ }
       // 옛 버전은 이 주소를 몰라 본문 크기 오류(413)나 화면 HTML로 답한다(#241).

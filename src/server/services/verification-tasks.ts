@@ -14,6 +14,13 @@ export interface VerificationRun { place: string; delegationId: string | null; c
 export interface Computer { id: string; name: string; online: boolean }
 // 코드를 받을 수 없는 옛 버전 컴퓨터에 맡기려 할 때의 안내(#241).
 export const OUTDATED_COMPUTER = "그 컴퓨터의 WAM이 옛 버전이라 코드를 받을 수 없습니다. 그 컴퓨터의 앱을 먼저 업데이트해주세요.";
+// 다른 컴퓨터에 닿지 못해 맡기지 못한 오류. 공급자가 하지 못한 것과 구분해 같은 공급자로 다시 보낸다(#266).
+export class ComputerUnreachableError extends Error {}
+// 통로가 끊기거나 응답이 없어서 난 오류인지 본다. fetch는 연결 오류를 TypeError로 던진다.
+export function isUnreachable(error: unknown): boolean {
+  const { name, statusCode } = (error ?? {}) as { name?: string; statusCode?: number };
+  return statusCode === 502 || name === "TimeoutError" || name === "AbortError" || (error instanceof TypeError && error.message === "fetch failed");
+}
 export interface PlaceOption extends Computer { docker: DockerState | null; outdated: boolean }
 
 // 확인할 수 있는 컴퓨터와 도커를 쓸 수 있는지를 함께 알려 준다(#214). 도커 상태를 모르는 버전은 코드 받기도 없으므로 outdated다.

@@ -11,7 +11,7 @@ import { SecurityScanService } from "../src/server/services/security-scan";
 import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
 import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges, stashedFiles } from "../src/server/services/task-workspaces";
 import { GitWorkspaceService } from "../src/server/services/git-workspaces";
-import type { VerificationRequest } from "../src/server/services/verification-tasks";
+import { ComputerUnreachableError, type VerificationRequest } from "../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./support/two-computers";
 
 const cleanups: Array<() => void> = [];
@@ -33,13 +33,14 @@ function setup(cores = 4, remoteCores: number | null = null) {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
-  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", secret: Buffer.alloc(32, 1), states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
+  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", offline: false, tries: 0, secret: Buffer.alloc(32, 1), states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
   const requests: VerificationRequest[] = []; const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
   const service = new SecurityScanService({
     database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedAnswer: () => world.answer, hasOpenWork: () => false, scanSecret: () => world.secret,
     startVerification: async (request) => {
+      if (world.offline) { world.tries += 1; throw new ComputerUnreachableError("연결이 끊겼습니다."); }
       if (world.fail) throw new Error(world.fail);
       requests.push(request); const id = request.targetChatId ?? 100 + requests.length;
       if (!request.targetChatId) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy, origin) VALUES (?, 1, 'codex', ?, 'running', '검사', 1, 'delegation')").run(id, `t${id}`);
@@ -1092,6 +1093,25 @@ describe("취약점 검사 (#213)", { timeout: 60_000 }, () => {
       // 고친 모델도 한도에 걸리면 넘길 곳이 없으므로 풀리길 기다린다.
       const last = [...world.states.keys()].find((item) => item.startsWith(`d${retest + 1}-`))!; world.states.set(last, { status: "sent", attention: "rate_limited" }); await service.advanceAll(); await service.advanceAll(); expect(requests).toHaveLength(retest + 1); expect(latest()).toMatchObject({ status: "running", phase: "retest" });
       await reply(retest + 1, json({ results: [{ id: 1, verdict: "resolved" }], findings: [] })); expect(latest().status).toBe("done");
+    }
+  });
+
+  it("다른 컴퓨터와 연결이 잠깐 끊기면 넘기지 않고 같은 모델로 다시 보낸다 (#266)", async () => {
+    for (const back of [true, false]) {
+      const { service, start, reply, requests, latest, world, settled } = setup(8, 10); await start({ depth: "quick", finders: ["codex", "claude"], place: "mac" });
+      await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ findings: [] }));
+      await reply(3, json({ results: [{ id: 1, verdict: "confirmed" }] })); service.fix(1, { ids: [1] }, user); await settled();
+      world.offline = true; world.answer = json({ results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      expect(latest()).toMatchObject({ phase: "retest", status: "running", tasks: [{ provider: "codex", state: "pending", error: "연결이 끊겼습니다." }] });
+      // 매번 사본을 새로 만들지 않게 간격을 둔다.
+      await service.advanceAll(); expect(world.tries).toBe(1);
+      if (back) {
+        world.offline = false; world.now += 31_000; await service.advanceAll();
+        expect(latest().tasks).toMatchObject([{ provider: "codex", state: "running", error: "" }]); expect(requests.slice(3).map((item) => item.provider)).toEqual(["codex"]);
+      } else {
+        world.now += 31 * 60_000; await service.advanceAll();
+        expect(latest()).toMatchObject({ status: "done", findings: [{ retest: "unknown" }] }); expect(requests).toHaveLength(3);
+      }
     }
   });
 
