@@ -53,6 +53,10 @@ function createContext(): { database: AppDatabase; config: AppConfig; userId: nu
   return { database, config, userId, sessionId, cookie: `web_agent_manager_session=${rawToken}`, csrf };
 }
 
+const ORIGIN = "http://127.0.0.1";
+// 새 앱이 세션을 앱 기기로 올릴 때 서명하는 문구
+const activatePayload = (challenge: string, origin = ORIGIN) => `wam-device-activate-v1\n${origin}\n${challenge}`;
+
 // Android Keystore와 같은 P-256 공개키·서명 쌍을 테스트용으로 만든다.
 function createDeviceKey() {
   const pair = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -91,9 +95,9 @@ describe("Android 앱 기기 서명 신뢰", () => {
     expect(trust.resolve(userId, sessionId, device.publicKey)).toEqual({ deviceId, enrolled: true, sessionTrusted: false });
     const challenge = trust.createChallenge(userId, sessionId, deviceId);
 
-    expect(trust.activate(userId, sessionId, deviceId, challenge, "invalid-signature")).toBe(false);
-    expect(trust.activate(userId, sessionId, deviceId, challenge, device.sign(challenge))).toBe(true);
-    expect(trust.activate(userId, sessionId, deviceId, challenge, device.sign(challenge))).toBe(false);
+    expect(trust.activate(userId, sessionId, deviceId, challenge, "invalid-signature", ORIGIN)).toBe(false);
+    expect(trust.activate(userId, sessionId, deviceId, challenge, device.sign(activatePayload(challenge)), ORIGIN)).toBe(true);
+    expect(trust.activate(userId, sessionId, deviceId, challenge, device.sign(activatePayload(challenge)), ORIGIN)).toBe(false);
     expect(trust.status(userId, sessionId, deviceId)).toEqual({ enrolled: true, sessionTrusted: true });
     const otherSessionId = Number(database.prepare(`
       INSERT INTO web_sessions(user_id, token_hash, csrf_token, expires_at)
@@ -133,19 +137,22 @@ describe("Android 앱 기기 서명 신뢰", () => {
       headers,
       body: JSON.stringify({ deviceId }),
     });
-    const { challenge } = await challengeResponse.json() as { challenge: string };
-    const activated = await fetch(`${baseUrl}/api/mobile/trust/activate`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ deviceId, challenge, signature: device.sign(challenge) }),
-    });
+    // 외부망에서는 주소가 없거나 다른 주소를 적은 서명을 받지 않고, 처음 보는 주소는 내부망에서 한 번 인증해야 한다.
+    const activate = async (sign: (value: string) => string, extra: Record<string, string> = {}): Promise<number> => {
+      const next = await (await fetch(`${baseUrl}/api/mobile/trust/challenge`, { method: "POST", headers, body: JSON.stringify({ deviceId }) })).json() as { challenge: string };
+      return (await fetch(`${baseUrl}/api/mobile/trust/activate`, { method: "POST", headers: { ...headers, ...extra }, body: JSON.stringify({ deviceId, challenge: next.challenge, signature: device.sign(sign(next.challenge)) }) })).status;
+    };
+    const refused = [await activate((value) => value), await activate((value) => activatePayload(value, "https://evil.example")), await activate((value) => activatePayload(value, baseUrl))];
+    const oldAppInside = await activate((value) => value, { "x-test-internal": "1" });
+    const reactivated = await activate((value) => activatePayload(value, baseUrl));
     const probe = await (await fetch(`${baseUrl}/probe`, { headers: { cookie } })).json();
 
     expect(denied.status).toBe(403);
     expect(enrolled.status).toBe(201);
     expect(resolvedBody).toMatchObject({ deviceId, enrolled: true });
     expect(challengeResponse.status).toBe(200);
-    expect(activated.status).toBe(200);
+    expect(refused).toEqual([403, 403, 403]);
+    expect([oldAppInside, reactivated]).toEqual([200, 200]);
     expect(probe).toEqual({ trusted: true, appTrusted: true });
     // 로그인한 세션에서 앱 인증을 마친 주소만 기억한다.
     expect([trust.knowsOrigin(deviceId, baseUrl), trust.knowsOrigin(deviceId, "http://other.example")]).toEqual([true, false]);
@@ -158,7 +165,7 @@ describe("Android 앱 기기 서명 신뢰", () => {
     const trust = new MobileDeviceTrustService(database);
     const [mine, lost] = [createDeviceKey(), createDeviceKey()].map((device) => ({ device, id: trust.enroll(userId, device.publicKey).deviceId }));
     const challenge = trust.createChallenge(userId, sessionId, mine.id);
-    trust.activate(userId, sessionId, mine.id, challenge, mine.device.sign(challenge));
+    trust.activate(userId, sessionId, mine.id, challenge, mine.device.sign(activatePayload(challenge)), ORIGIN);
     expect(trust.revokeAll(userId, sessionId)).toBe(1);
     expect(trust.devices(userId).map((device) => device.id)).toEqual([mine.id]);
     expect(() => trust.createLoginChallenge(lost.id, lost.device.publicKey, "http://127.0.0.1")).toThrow();
@@ -253,7 +260,7 @@ function bindSessionToDevice(trust: MobileDeviceTrustService, userId: number, se
   const device = createDeviceKey();
   const { deviceId } = trust.enroll(userId, device.publicKey, "Galaxy test");
   const challenge = trust.createChallenge(userId, sessionId, deviceId);
-  expect(trust.activate(userId, sessionId, deviceId, challenge, device.sign(challenge))).toBe(true);
+  expect(trust.activate(userId, sessionId, deviceId, challenge, device.sign(activatePayload(challenge)), ORIGIN)).toBe(true);
   return { device, deviceId };
 }
 
@@ -280,15 +287,22 @@ describe("Android 지문 본인 확인", () => {
     database.prepare("UPDATE web_sessions SET reauthenticated_at = datetime('now', '-1 day') WHERE id = ?").run(sessionId);
     const reauthPayload = (value: string) => `wam-biometric-reauth-v1\n${value}`;
     challenge = trust.createBiometricChallenge(userId, sessionId, "reauth");
-    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, device.sign(reauthPayload(challenge)))).toBe(false);
+    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, device.sign(reauthPayload(challenge)), null)).toBe(false);
     challenge = trust.createBiometricChallenge(userId, sessionId, "reauth");
-    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)))).toBe(true);
-    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)))).toBe(false);
+    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)), null)).toBe(true);
+    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)), null)).toBe(false);
     expect(database.prepare("SELECT reauthenticated_at > datetime('now', '-1 minute') AS recent FROM web_sessions WHERE id = ?").get(sessionId)).toEqual({ recent: 1 });
+
+    // 새 앱은 서버 주소를 넣어 서명하고, 다른 주소를 적은 서명은 받지 않는다.
+    const boundPayload = (value: string, origin: string) => `wam-biometric-reauth-v2\n${origin}\n${value}`;
+    challenge = trust.createBiometricChallenge(userId, sessionId, "reauth");
+    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(boundPayload(challenge, "https://evil.example")), ORIGIN)).toBe(false);
+    challenge = trust.createBiometricChallenge(userId, sessionId, "reauth");
+    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(boundPayload(challenge, ORIGIN)), ORIGIN)).toBe(true);
 
     // 등록용 challenge로는 본인 확인을 통과할 수 없다.
     challenge = trust.createBiometricChallenge(userId, sessionId, "enroll");
-    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)))).toBe(false);
+    expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)), null)).toBe(false);
 
     expect(trust.revoke(userId, deviceId, sessionId)).toBe(true);
     expect(database.prepare("SELECT biometric_public_key FROM mobile_trusted_devices WHERE id = ?").get(deviceId)).toEqual({ biometric_public_key: null });

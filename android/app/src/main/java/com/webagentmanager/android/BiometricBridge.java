@@ -97,7 +97,8 @@ public final class BiometricBridge {
                 public void onAuthenticationSucceeded(BiometricPrompt.AuthenticationResult result) {
                     try {
                         Signature signer = result.getCryptoObject().getSignature();
-                        signer.update(("wam-biometric-reauth-v1\n" + challenge).getBytes(StandardCharsets.UTF_8));
+                        String origin = ServerConfig.origin(ServerConfig.getBaseUrl(activity));
+                        signer.update(("wam-biometric-reauth-v2\n" + origin + "\n" + challenge).getBytes(StandardCharsets.UTF_8));
                         JSONObject payload = new JSONObject();
                         payload.put("ok", true);
                         payload.put("signature", Base64.encodeToString(signer.sign(), Base64.NO_WRAP));

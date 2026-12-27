@@ -44,6 +44,12 @@ function configuredOrigin(config: AppConfig): string | null {
   try { return new URL(config.publicUrl).origin; } catch { return null; }
 }
 
+// 기기 서명에 적혀 있어야 할 이 서버의 주소. Host는 보내는 쪽이 정하므로 대표 주소, 이 기기가 써 본 주소, 내부망 접속일 때만 믿는다.
+function boundOrigin(request: AuthenticatedRequest, config: AppConfig, trust: MobileDeviceTrustService, deviceId: string): string | null {
+  const origin = requestOrigin(request, config);
+  return origin === configuredOrigin(config) || trust.knowsOrigin(deviceId, origin) || request.networkOriginTrusted === true ? origin : null;
+}
+
 // 로그인 쿠키가 없는 새 앱 origin에 기기 서명으로 신뢰 웹 세션을 발급한다.
 export function createMobileTrustBootstrapRouter(database: AppDatabase, config: AppConfig, trust: MobileDeviceTrustService, rateLimiter = new LoginRateLimiter(database)): Router {
   const router = Router();
@@ -146,7 +152,7 @@ export function createMobileTrustRouter(database: AppDatabase, config: AppConfig
     }
     const challenge = typeof request.body?.challenge === "string" ? request.body.challenge : "";
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
-    if (!trust.verifyBiometricReauth(request.authUser!.id, request.authSession!.id, challenge, signature)) {
+    if (!trust.verifyBiometricReauth(request.authUser!.id, request.authSession!.id, challenge, signature, boundOrigin(request, config, trust, trust.sessionDeviceId(request.authUser!.id, request.authSession!.id) ?? ""))) {
       const failure = rateLimiter.recordFailure(clientAddress, limiterKey);
       writeAudit(database, request.authUser!.id, "auth.reauthenticate.failed", "web_session", request.authSession!.id, { ...failure, method: "biometric" });
       return response.status(403).json({ error: "지문 본인 확인 서명 검증에 실패했습니다." });
@@ -196,8 +202,8 @@ export function createMobileTrustRouter(database: AppDatabase, config: AppConfig
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const challenge = typeof request.body?.challenge === "string" ? request.body.challenge : "";
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
-    if (!trust.activate(request.authUser!.id, request.authSession!.id, deviceId, challenge, signature)) {
-      return response.status(403).json({ error: "앱 기기 서명 인증에 실패했습니다." });
+    if (!trust.activate(request.authUser!.id, request.authSession!.id, deviceId, challenge, signature, boundOrigin(request, config, trust, deviceId), request.networkOriginTrusted === true)) {
+      return response.status(403).json({ error: "앱 기기 서명 인증에 실패했습니다. 앱을 최신 버전으로 올리거나, 내부망에서 한 번 인증한 뒤 다시 시도하세요." });
     }
     trust.rememberOrigin(deviceId, requestOrigin(request, config));
     request.appTrusted = true;

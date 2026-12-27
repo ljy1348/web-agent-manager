@@ -152,7 +152,9 @@ export class MobileDeviceTrustService {
   }
 
   // P-256 서명이 유효한 경우 challenge를 폐기하고 현재 웹 세션만 앱 신뢰 상태로 승격한다.
-  activate(userId: number, sessionId: number, deviceId: string, challenge: string, signature: string): boolean {
+  // 서명에 이 서버의 주소가 들어 있어야 한다. 없으면 앱이 다른 서버에서 한 서명을 넘겨받아 외부 세션을 앱 기기로 바꿀 수 있다.
+  // allowUnbound: 주소를 넣지 않는 옛 앱(0.9.0 전)의 서명도 받을지. 이미 내부망인 접속은 얻는 권한이 없어 받아도 된다.
+  activate(userId: number, sessionId: number, deviceId: string, challenge: string, signature: string, origin: string | null, allowUnbound = false): boolean {
     if (!challenge || challenge.length > 256 || !signature || signature.length > 1024) return false;
     const row = this.database.prepare(`
       SELECT c.challenge_hash, d.public_key
@@ -162,18 +164,8 @@ export class MobileDeviceTrustService {
         AND c.expires_at > datetime('now')
     `).get(sessionId, deviceId, userId) as { challenge_hash: string; public_key: string } | undefined;
     if (!row || !timingSafeEqualString(hashToken(challenge), row.challenge_hash)) return false;
-    let verified = false;
-    try {
-      verified = crypto.verify(
-        "sha256",
-        Buffer.from(challenge, "utf8"),
-        parseDevicePublicKey(row.public_key),
-        Buffer.from(signature, "base64"),
-      );
-    } catch {
-      verified = false;
-    }
-    if (!verified) return false;
+    const payloads = [...(origin ? [activateSignaturePayload(origin, challenge)] : []), ...(allowUnbound ? [challenge] : [])];
+    if (!payloads.some((payload) => verifySignature(row.public_key, payload, signature))) return false;
     this.database.transaction(() => {
       this.database.prepare("DELETE FROM mobile_trust_challenges WHERE web_session_id = ?").run(sessionId);
       this.database.prepare(`
@@ -268,9 +260,10 @@ export class MobileDeviceTrustService {
   }
 
   // 지문 키 서명을 검증하면 현재 웹 세션의 최근 본인 확인 시각을 갱신한다.
-  verifyBiometricReauth(userId: number, sessionId: number, challenge: string, signature: string): boolean {
+  verifyBiometricReauth(userId: number, sessionId: number, challenge: string, signature: string, origin: string | null): boolean {
     const device = this.consumeBiometricChallenge(userId, sessionId, "reauth", challenge);
-    if (!device?.biometric_public_key || !verifySignature(device.biometric_public_key, biometricReauthPayload(challenge), signature)) return false;
+    const key = device?.biometric_public_key;
+    if (!key || !biometricReauthPayloads(challenge, origin).some((payload) => verifySignature(key, payload, signature))) return false;
     this.database.transaction(() => {
       this.database.prepare("UPDATE web_sessions SET reauthenticated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").run(sessionId, userId);
       this.database.prepare("UPDATE mobile_trusted_devices SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?").run(device.id);
@@ -308,6 +301,11 @@ export class MobileDeviceTrustService {
     `).get(sessionId, userId) as SessionDevice | undefined;
   }
 
+  // 현재 웹 세션에 묶인 활성 기기의 식별자
+  sessionDeviceId(userId: number, sessionId: number): string | undefined {
+    return this.sessionDevice(userId, sessionId)?.id;
+  }
+
   // 사용자 소유의 활성 기기만 조회해 다른 계정의 식별자를 재사용하지 못하게 한다.
   private findDevice(userId: number, deviceId: string): { id: string } | undefined {
     if (!deviceId || deviceId.length > 80) return undefined;
@@ -334,9 +332,10 @@ function biometricEnrollPayload(challenge: string, biometricPublicKey: string): 
   return `wam-biometric-enroll-v1\n${challenge}\n${biometricPublicKey}`;
 }
 
-// 지문 키로 서명하는 본인 확인 문구.
-function biometricReauthPayload(challenge: string): string {
-  return `wam-biometric-reauth-v1\n${challenge}`;
+// 지문 키로 서명하는 본인 확인 문구. 새 앱은 서버 주소를 넣은 v2로만 서명한다.
+// TODO: v1은 주소를 넣지 않는 옛 앱(versionCode 21 이하)용이다. 쓰는 앱을 모두 새로 설치하면 지운다.
+function biometricReauthPayloads(challenge: string, origin: string | null): string[] {
+  return [...(origin ? [`wam-biometric-reauth-v2\n${origin}\n${challenge}`] : []), `wam-biometric-reauth-v1\n${challenge}`];
 }
 
 // DER SPKI 입력이 Android Keystore와 맞는 P-256 EC 공개키인지 제한한다.
@@ -352,6 +351,11 @@ function parseDevicePublicKey(encoded: string): KeyObject {
 // 정규화한 DER 공개키의 계정별 기기 조회용 SHA-256 지문을 계산한다.
 function publicKeyFingerprint(encoded: string): string {
   return crypto.createHash("sha256").update(Buffer.from(encoded, "base64")).digest("hex");
+}
+
+// 로그인한 세션을 앱 기기로 올리는 서명 문구. 용도와 서버 주소를 묶는다.
+function activateSignaturePayload(origin: string, challenge: string): string {
+  return `wam-device-activate-v1\n${origin}\n${challenge}`;
 }
 
 // 기기 로그인 서명을 요청이 도착한 origin에 결합해 다른 서버의 challenge relay를 막는다.
