@@ -49,6 +49,16 @@ export function isWithin(root: string, target: string, windows = process.platfor
   return relative === "" || !path.isAbsolute(relative) && relative !== ".." && !relative.startsWith(`..${path.sep}`);
 }
 
+// 파일 주소와, Windows의 Git Bash가 쓰는 `/c/폴더` 모양을 이 컴퓨터의 경로로 바꾼다.
+function nativePath(text: string, windows = false): string {
+  let value = text;
+  if (/^file:\/\//i.test(value)) {
+    const rest = value.slice(7).replace(/^localhost(?=\/)/i, "");
+    if (/^(?:\/|[A-Za-z]:[\\/])/.test(rest)) { try { value = decodeURIComponent(rest); } catch { value = rest; } }
+  }
+  return windows ? value.replace(/^[\\/](?=[A-Za-z]:[\\/])/, "").replace(/^\/(?:cygdrive\/)?([A-Za-z])(?=\/[^/\s])/, "$1:") : value;
+}
+
 // 글자마다 따옴표 안인지 적고, 파일에 쓰기만 하는 here-document 본문은 공백으로 지운다.
 function prepare(command: string): { text: string; quoted: boolean[] } {
   const text = command.replace(/^([^\n]*?<<-?\s*(["']?)([A-Za-z_]\w*)\2[^\n]*)\n([\s\S]*?)\n([ \t]*\3)[ \t]*(?=\n|$)/gm, (whole, head: string, _quote: string, _name: string, body: string, end: string) => {
@@ -68,14 +78,17 @@ function prepare(command: string): { text: string; quoted: boolean[] } {
 
 // 홈·임시 폴더 변수와 같은 명령 안에서 정한 변수를 실제 값으로 바꾼다.
 function expandVariables(command: string, check: OutsideCheck): string {
-  const values = new Map<string, string>([["HOME", check.home], ["USERPROFILE", check.home], ["PWD", "."], ...(check.tmp ? [["TMPDIR", check.tmp], ["TEMP", check.tmp], ["TMP", check.tmp]] as Array<[string, string]> : [])]);
+  const values = new Map<string, string>([["HOME", check.home], ["USERPROFILE", check.home], ["PWD", "."], ...(check.tmp ? [["TMPDIR", check.tmp], ["TEMP", check.tmp], ["TMP", check.tmp]] as Array<[string, string]> : []),
+    ...(check.windows ? [["APPDATA", path.join(check.home, "AppData", "Roaming")], ["LOCALAPPDATA", path.join(check.home, "AppData", "Local")]] as Array<[string, string]> : [])]);
+  // Windows의 환경변수 이름은 대소문자를 가리지 않는다.
+  const read = (name: string): string | undefined => values.get(name) ?? (check.windows ? values.get(name.toUpperCase()) : undefined);
   for (const [, name, raw] of command.matchAll(/(?:^|[\s;&|(])([A-Za-z_]\w*)=("[^"\n]*"|'[^'\n]*'|[^\s;&|()<>"']*)/g)) {
     const value = raw.replace(/^(["'])([\s\S]*)\1$/, "$2");
     if (/^(?:[/~.]|[A-Za-z]:[\\/])/.test(value) && !/[$`\n]/.test(value)) values.set(name, value);
   }
   return command
     .replace(/\$\(\s*pwd\s*\)|`\s*pwd\s*`/g, ".")
-    .replace(/\$(?:env:)?(?:\{(\w+)\}|(\w+))|%(\w+)%/g, (whole, braced: string, plain: string, percent: string) => values.get(braced ?? plain ?? percent) ?? whole);
+    .replace(/\$(?:env:)?(?:\{(\w+)\}|(\w+))|%(\w+)%/g, (whole, braced: string, plain: string, percent: string) => read(braced ?? plain ?? percent) ?? whole);
 }
 
 const BOUNDARY = /[\s"'`=(\[{,;|&<>!@]/;
@@ -119,7 +132,7 @@ function commandPaths(command: string, check: OutsideCheck): string[] {
     if (prefix) { index += prefix - 1; continue; }
     const start = index;
     index += word.length - 1;
-    const value = word.replace(/\\(?=[ ()&'"])/g, "").replace(/(?<=[^.:/\\])[:.,]+$/, "");
+    const value = nativePath(word.replace(/\\(?=[ ()&'"])/g, "").replace(/(?<=[^.:/\\])[:.,]+$/, ""), check.windows);
     const cd = !quoted[start] || quote === '"' || quote === "'" ? /(?:^|[;&|(\n{]|\b(?:then|do|else))\s*(?:cd|pushd|Set-Location|sl)\s+(?:(?:--|-LiteralPath|-Path|\/d)\s+)?["']?$/.test(before) : false;
     const absolute = value.startsWith("/") || Boolean(check.windows && /^(?:[A-Za-z]:[\\/]|\\\\)/.test(value));
     let target: string | null = null;
@@ -180,7 +193,7 @@ function collect(value: unknown, key: string, check: OutsideCheck, state: { path
   if (/^(?:input|patch)$/.test(name) && /^\s*\*\*\* Begin Patch/.test(value)) { state.paths.push(...patchPaths(value, check.cwd)); return; }
   const globbing = name === "pattern" && /glob|find_by_name|file_search/i.test(check.tool);
   if (!PATH_KEYS.has(name) && !globbing) return;
-  const text = value.trim().replace(/^file:\/\/(?=\/)/, "").replace(/^~(?=[/\\]|$)/, check.home);
+  const text = nativePath(value.trim(), check.windows).replace(/^~(?=[/\\]|$)/, check.home);
   if (/^[a-z][a-z+.-]+:\/\//i.test(text) || /\n/.test(text)) return;
   if (globbing && !/^(?:\/|\.\.|[A-Za-z]:[\\/])/.test(text)) return;
   // MCP 도구의 path는 파일이 아닐 수 있어 이 컴퓨터에 실제로 있는 절대 경로만 본다.
