@@ -102,6 +102,17 @@ export function assertAllowedPath(target: string, allowedRoots: string[], mustEx
   return candidate;
 }
 
+// 새로 만들 경로의 가장 가까운 실제 조상을 먼저 검증한 뒤 부모 폴더를 만든다. 순서를 바꾸면 허용되지 않은 곳에 폴더가 생긴다.
+export function prepareNewPath(target: string, allowedRoots: string[]): string {
+  const requested = path.resolve(target);
+  if (fs.existsSync(requested)) return assertAllowedPath(requested, allowedRoots);
+  let ancestor = path.dirname(requested);
+  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+  assertAllowedPath(ancestor, allowedRoots);
+  fs.mkdirSync(path.dirname(requested), { recursive: true });
+  return assertAllowedPath(requested, allowedRoots, false);
+}
+
 // 파일 시스템이 같은 이름으로 여는 글자를 하나로 맞춘다. macOS는 대소문자뿐 아니라 ſ와 s, ﬁ와 fi, ß와 ẞ와 ss도 같게 보고, HFS+는 보이지 않는 글자를 무시한다.
 export function foldFileName(value: string): string {
   return value.replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().normalize("NFKC").toUpperCase().toLowerCase();

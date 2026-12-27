@@ -399,6 +399,9 @@ describe("파일 API", () => {
 
     const stale = await startFileApi(database, true, false);
     expect(isAgentControlFile(path.join(root, "메모.json"))).toBe(true);
+    // agy는 .agents의 옛 이름 폴더도 읽는다.
+    for (const file of [".agent/rules/a.md", "_agents/skills/a/SKILL.md", "_agent/hooks.json", "_AGENTS/mcp_config.json"]) expect(isAgentControlFile(path.join(root, file)), file).toBe(true);
+    expect(isAgentControlFile(path.join(root, "src/agents/a.md"))).toBe(false);
     // macOS가 같은 파일로 여는 다른 글자. 아직 없는 파일이라 실제 이름으로는 알 수 없다.
     for (const file of ["AGENTſ.override.md", "CLAUDE.\u200clocal.md", ".mcp.jſon", ".baſhrc", ".gitconﬁg", ".ßh/config", ".ẞh/config", ".ſsh/config", "doc\u212a/AGENTſ.md"]) expect(isAgentControlFile(path.join(root, file)), file).toBe(true);
     for (const file of ["AGENTſ.override.md", ".mcp.jſon", ".gitconﬁg"]) { expect((await upload(stale, file)).status, file).toBe(403); expect(fs.existsSync(path.join(root, file))).toBe(false); }

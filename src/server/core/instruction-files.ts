@@ -13,8 +13,8 @@ export const PROJECT_INSTRUCTION_FILES = [
   "GEMINI.md",
 ];
 
-// CLI와 Git이 읽어 실행하거나 지시로 따르는 설정 폴더
-const CONTROL_FOLDERS = new Set([".git", ".claude", ".codex", ".grok", ".gemini", ".agents", ".ssh"]);
+// CLI와 Git이 읽어 실행하거나 지시로 따르는 설정 폴더. agy는 .agents의 옛 이름 셋(.agent, _agents, _agent)도 읽는다(1.6.4 내장 안내문).
+const CONTROL_FOLDERS = new Set([".git", ".claude", ".codex", ".grok", ".gemini", ".agents", ".agent", "_agents", "_agent", ".ssh"]);
 const CONTROL_FILES = new Set([...PROJECT_INSTRUCTION_FILES.map((name) => path.posix.basename(name).toLowerCase()), ".mcp.json",
   // 홈 폴더를 프로젝트로 등록했을 때 CLI, Git, 셸이 다음 실행부터 따르는 파일
   ".claude.json", ".gitconfig", ".profile", ".bashrc", ".bash_profile", ".bash_login", ".zshrc", ".zshenv", ".zprofile", ".zlogin"]);

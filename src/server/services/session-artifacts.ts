@@ -2,7 +2,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
+import { windowsName } from "../core/instruction-files";
 import { isSecretFileName } from "../core/secret-files";
+import { foldFileName } from "../core/security";
 import { chatWorkspacePath, getProjectPath } from "../routes/helpers";
 
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
@@ -39,7 +41,8 @@ export function assertSafeArtifactRelativePath(relativePath: string): void {
   }
   const segments = relativePath.split(/[\\/]+/).filter(Boolean);
   if (!segments.length) throw new Error("유효하지 않은 산출물 경로입니다.");
-  for (const segment of segments) {
+  // 파일 시스템이 같은 파일로 여는 다른 표기(대소문자·보이지 않는 글자, Windows의 끝 점과 스트림 이름)를 맞춰 본다.
+  for (const segment of segments.map((name) => foldFileName(windowsName(name)))) {
     if (segment === "." || segment === ".." || segment.startsWith(".")) {
       throw new Error("숨김 경로 또는 상위 경로 산출물은 열 수 없습니다.");
     }
@@ -259,5 +262,7 @@ export function resolveSessionArtifactPath(
   if (!fs.statSync(actualTarget).isFile()) throw new Error("산출물 대상이 파일이 아닙니다.");
   const relativePath = path.relative(matchedRoot, actualTarget);
   assertSafeArtifactRelativePath(relativePath);
+  // Windows의 짧은 이름(ID_RSA~1)처럼 적은 이름이 달라도 디스크에 적힌 이름으로 다시 본다.
+  assertSafeArtifactRelativePath(path.relative(fs.realpathSync.native(matchedRoot), fs.realpathSync.native(actualTarget)));
   return { target: actualTarget, relativePath: relativePath.replaceAll("\\", "/") };
 }

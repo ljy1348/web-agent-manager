@@ -3,7 +3,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import { assertAllowedPath, safeBasename } from "../core/security";
+import { assertAllowedPath, prepareNewPath, safeBasename } from "../core/security";
 import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
@@ -65,17 +65,6 @@ async function runCommand(command: string, args: string[], cwd: string): Promise
 }
 
 const DEFAULT_RUNTIME: ProjectCommandRuntime = { run: runCommand };
-
-// 중첩 clone 경로의 가장 가까운 실제 조상을 검증한 뒤 부모 디렉터리를 준비한다.
-function prepareCloneDestination(target: string, allowedRoots: string[]): string {
-  const requested = path.resolve(target);
-  if (fs.existsSync(requested)) return assertAllowedPath(requested, allowedRoots);
-  let ancestor = path.dirname(requested);
-  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
-  assertAllowedPath(ancestor, allowedRoots);
-  fs.mkdirSync(path.dirname(requested), { recursive: true });
-  return assertAllowedPath(requested, allowedRoots, false);
-}
 
 // 새로 만들 GitHub 저장소 이름을 검증한다. owner는 생략할 수 있다.
 function assertNewRepositoryName(value: string): string {
@@ -212,7 +201,7 @@ export class GithubProjectService {
     }
     const cloneRoot = this.config.projectsDir ?? path.join(this.config.homeDir, "Projects");
     const requestedDestination = path.resolve(destinationInput?.trim() || path.join(cloneRoot, ...repository.split("/")));
-    const destination = prepareCloneDestination(requestedDestination, this.config.allowedRoots);
+    const destination = prepareNewPath(requestedDestination, this.config.allowedRoots);
     const pathProject = this.database.prepare("SELECT id, name, path, active FROM projects WHERE path = ?").get(destination) as ProjectRecord | undefined;
     if (pathProject) {
       this.database.prepare("UPDATE projects SET active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(pathProject.id);

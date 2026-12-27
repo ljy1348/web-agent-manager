@@ -9,7 +9,7 @@ import * as tar from "tar-stream";
 import type { FederationService } from "./federation";
 import { TarArchive } from "archiver";
 import type { AppConfig } from "../core/config";
-import { assertAllowedPath } from "../core/security";
+import { isInsideRoot, prepareNewPath } from "../core/security";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 
@@ -28,6 +28,8 @@ export interface TransferPlan {
   destinationPath?: string;
   sourcePath: string;
   steps: EnvironmentStep[];
+  // 받는 컴퓨터에서 의존성 설치를 실행해도 된다고 사용자가 골랐는지. 설치는 프로젝트와 패키지에 적힌 스크립트를 실행하므로, 없으면 명령만 알려 준다.
+  install?: boolean;
 }
 
 export interface ProjectScan {
@@ -51,6 +53,8 @@ export interface TransferJob {
 }
 
 const SKIPPED_DIRS = new Set(["node_modules", "__pycache__"]);
+// 의존성 설치 도구가 읽는 목록·설정 파일
+const INSTALL_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", ".yarnrc", ".yarnrc.yml", ".npmrc", "bun.lock", "bun.lockb", "bunfig.toml", "node_modules", "requirements.txt", "uv.lock", "uv.toml", "pyproject.toml"];
 const OUTPUT_TAIL = 6000;
 const STEP_TIMEOUT_MS = 30 * 60_000;
 export const CHUNK_BYTES = 16 * 1024 * 1024;
@@ -154,6 +158,15 @@ export function pythonVenvExecutable(venv: string, platform: NodeJS.Platform = p
   return platform === "win32" ? path.win32.join(venv, "Scripts", "python.exe") : path.join(venv, "bin", "python");
 }
 
+// 설치할 폴더와 설치 목록 파일의 실제 위치가 모두 프로젝트 안인지 본다.
+function stepStaysInside(root: string, cwd: string, venvName?: string): boolean {
+  const base = fs.realpathSync(root);
+  try {
+    if (!isInsideRoot(fs.realpathSync(cwd), base)) return false;
+    return [...INSTALL_FILES, ...(venvName ? [venvName] : [])].every((name) => !fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false }) || isInsideRoot(fs.realpathSync(path.join(cwd, name)), base));
+  } catch { return false; }
+}
+
 // 시스템 Python 실행 명령을 플랫폼에 맞게 고른다(Windows는 python/py 우선).
 export function systemPythonCommand(find: (name: string) => string | null = findExecutable, platform: NodeJS.Platform = process.platform): string {
   if (platform !== "win32") return "python3";
@@ -203,8 +216,7 @@ export class ProjectTransferReceiver {
     const root = this.config.projectsDir ?? path.join(this.config.homeDir, "Projects");
     const safeName = plan.name.trim().replace(/[^A-Za-z0-9가-힣._-]+/g, "-").replace(/^[.-]+/, "") || "project";
     const destination = path.resolve(plan.destinationPath ?? path.join(root, safeName));
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    assertAllowedPath(path.dirname(destination), this.config.allowedRoots);
+    prepareNewPath(destination, this.config.allowedRoots);
     if (fs.existsSync(destination)) throw Object.assign(new Error(`대상 경로가 이미 있습니다: ${destination}`), { statusCode: 409 });
     return destination;
   }
@@ -294,21 +306,27 @@ export class ProjectTransferReceiver {
     this.abortUpload(id);
     const project = await this.register(destination, plan.name.trim());
     const job: TransferJob = { id: crypto.randomUUID(), projectId: project.id, projectPath: project.path, status: "running", createdAt: new Date().toISOString(), steps: [] };
-    const tasks = this.buildTasks(project.path, plan.steps);
-    job.steps = tasks.map((task) => ({ label: task.label, command: task.display, status: "pending", output: "" }));
+    const tasks = this.buildTasks(project.path, plan.steps, plan.install === true);
+    job.steps = tasks.map((task) => ({ label: task.label, command: task.display, status: task.skip ? "skipped" : "pending", output: task.skip ?? "" }));
     this.save(job);
     void this.run(job, tasks);
     return job;
   }
 
-  private buildTasks(root: string, steps: EnvironmentStep[]): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string }> {
+  // 다시 만들 환경의 작업 목록. skip이 있으면 실행하지 않고 그 이유를 보여 준다.
+  private buildTasks(root: string, steps: EnvironmentStep[], install: boolean): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
     const tasks: ReturnType<ProjectTransferReceiver["buildTasks"]> = [];
     // 채팅 전용 worktree는 원래 컴퓨터의 WAM 데이터 폴더에 있어 복사된 .git에는 없는 경로 기록만 남는다.
-    if (fs.existsSync(path.join(root, ".git"))) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }] });
+    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }] });
     const hasUv = Boolean(findExecutable("uv") ?? undefined);
     for (const step of steps) {
       const cwd = path.join(root, ...step.dir.split("/").filter(Boolean));
       const where = step.dir || "루트";
+      // 받은 프로젝트의 링크를 지나 다른 폴더에서 설치하거나 다른 폴더의 목록을 읽지 않는다.
+      if (!stepStaysInside(root, cwd, step.venvName)) {
+        tasks.push({ label: `${step.kind === "node" ? "Node 의존성 설치" : "Python 환경 재구성"} (${where})`, display: "", cwd: root, commands: [], skip: "프로젝트 밖을 가리키는 링크가 있어 설치하지 않았습니다." });
+        continue;
+      }
       if (step.kind === "node") {
         const install = nodeInstallCommand(cwd);
         tasks.push({ label: `Node 의존성 설치 (${where})`, display: `${install.command} ${install.args.join(" ")}`, cwd, commands: [install], ...(install.lockfile ? {} : { note: "lockfile이 없어 npm install로 설치했습니다. 원래 컴퓨터와 버전이 다를 수 있습니다." }) });
@@ -331,7 +349,8 @@ export class ProjectTransferReceiver {
         });
       }
     }
-    return tasks;
+    return install ? tasks : tasks.map((task, index) => index === 0 && task.commands[0]?.command === "git" ? task
+      : { ...task, skip: task.skip ?? "설치하지 않도록 골라 건너뛰었습니다. 프로젝트 폴더에서 위 명령을 직접 실행하세요." });
   }
 
   private async run(job: TransferJob, tasks: ReturnType<ProjectTransferReceiver["buildTasks"]>): Promise<void> {
@@ -339,6 +358,7 @@ export class ProjectTransferReceiver {
     const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("WEB_AGENT_MANAGER_"))) as Record<string, string>;
     for (const [index, task] of tasks.entries()) {
       const step = job.steps[index];
+      if (task.skip) continue;
       step.status = "running";
       this.save(job);
       try {

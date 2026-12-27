@@ -1,6 +1,7 @@
 import { type Provider } from "../../shared/providers";
 import fs from "node:fs";
 import path from "node:path";
+import { isInsideRoot } from "../core/security";
 
 export const AGENT_SKILL_NAMES = ["web-agent-manager-session-context", "web-agent-manager-delegate"] as const;
 // 이름이 바뀌었거나(myagent-*) 기능이 제거된(실험실, #206) 스킬. 이 저장소 원본을 가리키는 링크만 정리한다.
@@ -66,6 +67,13 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
   return result;
 }
 
+// 아직 없는 폴더까지 포함해 실제 위치가 프로젝트 안인지 본다. 끊어진 링크도 밖으로 본다.
+function staysInside(projectPath: string, target: string): boolean {
+  let folder = target;
+  while (!fs.lstatSync(folder, { throwIfNoEntry: false })) folder = path.dirname(folder);
+  try { return isInsideRoot(fs.realpathSync(folder), projectPath); } catch { return false; }
+}
+
 // 등록 프로젝트에 Codex·Claude가 공통으로 발견할 web-agent-manager 스킬 링크를 추가한다.
 export function installProjectAgentSkills(projectPath: string, rootDir: string): SkillInstallResult {
   let actualProjectPath: string;
@@ -75,10 +83,12 @@ export function installProjectAgentSkills(projectPath: string, rootDir: string):
   } catch (error) {
     return { installed: [], skipped: [], errors: [`${projectPath}: ${error instanceof Error ? error.message : String(error)}`] };
   }
-  return installAgentSkills([
-    path.join(actualProjectPath, ".agents", "skills"),
-    path.join(actualProjectPath, ".claude", "skills"),
-  ], rootDir);
+  // 저장소에 든 링크가 프로젝트 밖을 가리키면 다른 프로젝트나 사용자 설정 폴더를 바꾸게 되므로 건너뛴다.
+  const roots = [".agents", ".claude"].map((folder) => path.join(actualProjectPath, folder, "skills"));
+  const outside = roots.filter((root) => !staysInside(actualProjectPath, root));
+  const result = installAgentSkills(roots.filter((root) => !outside.includes(root)), rootDir);
+  result.errors.push(...outside.map((root) => `${root}: 프로젝트 밖을 가리키는 링크라 설치하지 않았습니다.`));
+  return result;
 }
 
 export type AgentSkillProvider = Provider;

@@ -29,6 +29,7 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
   const [name, setName] = useState("");
   const [destinationPath, setDestinationPath] = useState("");
   const [preview, setPreview] = useState<Preview | null>(null);
+  const [install, setInstall] = useState(false);
   const [transfer, setTransfer] = useState<Transfer | null>(null);
   const [job, setJob] = useState<{ nodeId: string; job: Job } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -75,10 +76,10 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
     const node = nodes.find((item) => item.id === nodeId);
     const project = projects.find((item) => String(item.id) === projectId);
     if (!node || !project || !preview) return;
-    if (!window.confirm(`${project.name}을(를) ${node.name}에 복사할까요?\n파일 ${preview.fileCount.toLocaleString()}개(${formatBytes(preview.bytes)})를 보내고, 대상에서 실행 환경 ${preview.steps.length}개를 다시 설치합니다. 이 컴퓨터의 원본은 그대로 남습니다.`)) return;
+    if (!window.confirm(`${project.name}을(를) ${node.name}에 복사할까요?\n파일 ${preview.fileCount.toLocaleString()}개(${formatBytes(preview.bytes)})를 보내고, ${preview.steps.length && install ? `대상에서 실행 환경 ${preview.steps.length}개를 다시 설치합니다. 프로젝트와 패키지의 설치 스크립트가 그 컴퓨터에서 실행됩니다.` : "의존성은 설치하지 않습니다."} 이 컴퓨터의 원본은 그대로 남습니다.`)) return;
     setBusy(true); setStatus(""); setJob(null); setTransfer(null);
     try {
-      const data = await api(`/projects/${projectId}/transfer`, { method: "POST", body: JSON.stringify({ nodeId, name, destinationPath: destinationPath.trim() || undefined }) });
+      const data = await api(`/projects/${projectId}/transfer`, { method: "POST", body: JSON.stringify({ nodeId, name, destinationPath: destinationPath.trim() || undefined, install }) });
       setTransfer(data.transfer);
     } catch (error: any) { setStatus(error?.message || "프로젝트를 보내지 못했습니다."); }
     finally { setBusy(false); }
@@ -88,7 +89,7 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
   const blocked = !preview || preview.busyChats.length > 0 || !nodeId || sending;
   return <article className="card provider-settings-card project-transfer-card">
     <div className="card-top"><span>프로젝트 이동</span></div>
-    <p className="muted">프로젝트 폴더 전체(.git, .env 같은 Git 밖 파일, 커밋하지 않은 변경 포함)를 연결 컴퓨터에 복사해 등록합니다. 복사만으로는 깨지는 node_modules·Python 가상환경은 빼고 보낸 뒤 대상에서 lockfile 기준으로 다시 설치합니다. 채팅 기록과 채팅 전용 worktree의 미커밋 변경은 옮기지 않습니다.</p>
+    <p className="muted">프로젝트 폴더 전체(.git, .env 같은 Git 밖 파일, 커밋하지 않은 변경 포함)를 연결 컴퓨터에 복사해 등록합니다. 복사만으로는 깨지는 node_modules·Python 가상환경은 빼고 보내며, 원하면 대상에서 lockfile 기준으로 다시 설치합니다. 채팅 기록과 채팅 전용 worktree의 미커밋 변경은 옮기지 않습니다.</p>
     <form className="slack-settings-form" onSubmit={(event) => void send(event)}>
       <div className="server-log-filters">
         <label>프로젝트<select value={projectId} onChange={(event) => setProjectId(event.target.value)} required>
@@ -103,10 +104,11 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
       <label>대상 경로(선택)<input value={destinationPath} onChange={(event) => setDestinationPath(event.target.value)} placeholder="비우면 대상 컴퓨터의 프로젝트 폴더/이름" /></label>
       {preview && <div className="provider-settings-summary-item project-transfer-preview">
         <strong>파일 {preview.fileCount.toLocaleString()}개 · {formatBytes(preview.bytes)}</strong>
-        {preview.steps.length ? preview.steps.map((step) => <small key={`${step.kind}:${step.dir}:${step.venvName ?? ""}`}>대상에서 다시 설치: {describeStep(step)}</small>) : <small>다시 설치할 실행 환경 없음</small>}
+        {preview.steps.length ? preview.steps.map((step) => <small key={`${step.kind}:${step.dir}:${step.venvName ?? ""}`}>보내지 않는 환경: {describeStep(step)}</small>) : <small>다시 설치할 실행 환경 없음</small>}
         {preview.warnings.map((warning) => <small key={warning} className="project-transfer-warning">⚠ {warning}</small>)}
         {preview.busyChats.length > 0 && <small className="project-transfer-warning">작업 중인 채팅({preview.busyChats.map((id) => `#${id}`).join(", ")})이 끝난 뒤에 옮길 수 있습니다.</small>}
       </div>}
+      {preview && preview.steps.length > 0 && <label className="checkbox-line"><input type="checkbox" checked={install} onChange={(event) => setInstall(event.target.checked)} />대상에서 의존성도 설치 (프로젝트와 패키지의 설치 스크립트가 실행되므로 믿는 프로젝트만)</label>}
       <div className="slack-settings-actions"><button className="primary" disabled={busy || blocked}>{busy ? "보내는 중…" : "복사해서 보내기"}</button></div>
     </form>
     {sending && transfer && <div className="provider-settings-backups" role="status">

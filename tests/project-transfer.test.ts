@@ -10,7 +10,8 @@ import { requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/serv
 import { authenticateFederationAgent, createFederationAgentToken, FederationService } from "../src/server/services/federation";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { GithubProjectService } from "../src/server/services/github-projects";
-import { ProjectTransferReceiver, ProjectTransferSender, scanProject } from "../src/server/services/project-transfer";
+import { installProjectAgentSkills } from "../src/server/services/agent-skill-installer";
+import { createProjectArchive, ProjectTransferReceiver, ProjectTransferSender, scanProject, type TransferJob } from "../src/server/services/project-transfer";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
 import { createProjectTransferRouter } from "../src/server/routes/project-transfer-routes";
@@ -110,7 +111,7 @@ describe("project transfer to a connected computer", () => {
     const hubServer = http.createServer(hubApp);
     await new Promise<void>((resolve) => hubServer.listen(0, "127.0.0.1", resolve));
     const hubUrl = `http://127.0.0.1:${(hubServer.address() as { port: number }).port}`;
-    const post = (body: unknown) => fetch(`${hubUrl}/api/projects/${projectId}/transfer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const post = (body: object) => fetch(`${hubUrl}/api/projects/${projectId}/transfer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     try {
       const node = await federation.add("sub", `http://127.0.0.1:${(nodeServer.address() as { port: number }).port}/`, createFederationAgentToken(nodeDb, 1), 1);
       const preview = await (await fetch(`${hubUrl}/api/projects/${projectId}/transfer-preview`)).json();
@@ -122,7 +123,7 @@ describe("project transfer to a connected computer", () => {
       expect((await busy.json()).error).toContain("#77");
       hubDb.prepare("UPDATE chats SET busy = 0 WHERE id = 77").run();
 
-      const sent = await post({ nodeId: node.id, name: "moved-app" });
+      const sent = await post({ nodeId: node.id, name: "moved-app", install: true });
       const sentBody = await sent.json();
       expect(sent.status, JSON.stringify(sentBody)).toBe(202);
       let transfer = sentBody.transfer;
@@ -177,5 +178,59 @@ describe("project transfer to a connected computer", () => {
     await expect(receiver.completeUpload(uploadId)).rejects.toThrow(/업로드를 찾을 수 없습니다/);
     expect(() => receiver.startUpload({ name: "x", sourcePath: "/src", steps: [{ kind: "node", dir: "../escape" }] })).toThrow(/형식/);
     expect(() => receiver.startUpload({ name: "x", sourcePath: "/src", destinationPath: "relative/path", steps: [] })).toThrow(/절대 경로/);
+  });
+
+  // 받는 쪽만 세우고 원본을 통째로 보내 끝난 작업을 돌려준다.
+  async function receive(source: string, plan: Record<string, unknown>): Promise<{ job: TransferJob; data: string }> {
+    const data = tempDir("wam-transfer-direct-");
+    const receiver = new ProjectTransferReceiver({ homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), allowedRoots: allRoots(os.tmpdir()) } as unknown as AppConfig, async (projectPath) => ({ id: 1, path: fs.realpathSync(projectPath) }));
+    const scan = scanProject(source);
+    const { uploadId } = receiver.startUpload({ name: "x", sourcePath: source, steps: scan.steps, ...plan });
+    await receiver.appendChunk(uploadId, 0, createProjectArchive(source, scan.entries));
+    let job = await receiver.completeUpload(uploadId);
+    for (let attempt = 0; attempt < 200 && job.status === "running"; attempt += 1) { await new Promise((resolve) => setTimeout(resolve, 50)); job = receiver.getJob(job.id)!; }
+    return { job, data };
+  }
+
+  it("의존성 설치를 고르지 않으면 프로젝트의 설치 스크립트를 실행하지 않는다", async () => {
+    const source = tempDir("wam-transfer-scripts-");
+    put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node -e \"require('fs').writeFileSync('ran','1')\"" } }));
+    put(source, "node_modules/a/index.js", "x");
+    const asked = await receive(source, {});
+    expect(asked.job.steps).toEqual([{ label: "Node 의존성 설치 (루트)", command: "npm install", status: "skipped", output: expect.stringContaining("직접 실행") }]);
+    expect(asked.job.status).toBe("succeeded");
+    expect(fs.existsSync(path.join(asked.job.projectPath, "ran"))).toBe(false);
+    const agreed = await receive(source, { install: true });
+    expect(agreed.job.steps[0].status, agreed.job.steps[0].output).toBe("succeeded");
+    expect(fs.existsSync(path.join(agreed.job.projectPath, "ran"))).toBe(true);
+  }, 60_000);
+
+  it.skipIf(WINDOWS)("받은 링크를 지나 프로젝트 밖에서 설치하지 않는다", async () => {
+    const outside = tempDir("wam-transfer-outside-");
+    put(outside, "package.json", JSON.stringify({ name: "outside", version: "1.0.0", scripts: { postinstall: "node -e \"require('fs').writeFileSync('ran','1')\"" } }));
+    const source = tempDir("wam-transfer-links-");
+    put(source, "package.json", "{}");
+    fs.symlinkSync(outside, path.join(source, "linked"));
+    fs.mkdirSync(path.join(source, "py")); fs.symlinkSync(path.join(outside, "package.json"), path.join(source, "py", "requirements.txt"));
+    fs.mkdirSync(path.join(source, "env")); fs.symlinkSync(outside, path.join(source, "env", ".venv"));
+    const { job } = await receive(source, { install: true, steps: [{ kind: "node", dir: "linked" }, { kind: "python", dir: "py", venvName: ".venv" }, { kind: "python", dir: "env", venvName: ".venv" }] });
+    expect(job.steps.map((step) => step.status)).toEqual(["skipped", "skipped", "skipped"]);
+    expect(fs.readdirSync(outside)).toEqual(["package.json"]);
+  });
+
+  it("허용되지 않은 대상 경로에는 폴더도 만들지 않는다", () => {
+    const data = tempDir("wam-transfer-allowed-"); const outside = tempDir("wam-transfer-denied-");
+    const receiver = new ProjectTransferReceiver({ homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), allowedRoots: [data] } as unknown as AppConfig, async () => { throw new Error("unused"); });
+    expect(() => receiver.startUpload({ name: "x", sourcePath: "/src", destinationPath: path.join(outside, "a", "b", "x"), steps: [] })).toThrow("허용된 프로젝트 경로");
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it.skipIf(WINDOWS)("프로젝트의 링크가 밖을 가리키면 그곳에 스킬을 설치하지 않는다", () => {
+    const project = tempDir("wam-skill-project-"); const outside = tempDir("wam-skill-outside-");
+    fs.symlinkSync(outside, path.join(project, ".agents"));
+    const result = installProjectAgentSkills(project, process.cwd());
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(result.errors).toEqual([expect.stringContaining("프로젝트 밖")]);
+    expect(result.installed).toHaveLength(2);
   });
 });

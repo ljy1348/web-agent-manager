@@ -82,7 +82,9 @@ test("1440px: 작업 중 채팅이 있으면 막고, 보내면 대상의 재구�
   await expect(card.getByText("파일 18,342개 · 700.0MB")).toBeVisible();
   await expect(card.getByText(/Python 가상환경 \(backend\/.venv, 3.12\)/)).toBeVisible();
   await expect(card.getByLabel("대상에서 쓸 이름")).toHaveValue("company-monorepo-with-a-really-long-descriptive-name");
+  await expect(card.getByLabel(/대상에서 의존성도 설치/)).not.toBeChecked();
   await page.screenshot({ path: "artifacts/ui-project-transfer-1440.png", fullPage: true });
+  await card.getByLabel(/대상에서 의존성도 설치/).check();
 
   await send.click();
   await expect(card.getByText(/보내는 중 · 160.0MB 보냄/)).toBeVisible();
@@ -91,7 +93,7 @@ test("1440px: 작업 중 채팅이 있으면 막고, 보내면 대상의 재구�
   await expect(card.getByText(/실행 환경 재구성 진행 중/)).toBeVisible({ timeout: 10_000 });
   await expect(card.getByText(/실행 환경 재구성 일부 실패/)).toBeVisible({ timeout: 10_000 });
   await expect(card.getByText(/pnpm이\(가\) 설치되어 있지 않습니다/)).toBeVisible();
-  expect(requests).toContainEqual({ path: "/api/projects/1/transfer", body: { nodeId: "n1", name: "company-monorepo-with-a-really-long-descriptive-name" } });
+  expect(requests).toContainEqual({ path: "/api/projects/1/transfer", body: { nodeId: "n1", name: "company-monorepo-with-a-really-long-descriptive-name", install: true } });
   await page.screenshot({ path: "artifacts/ui-project-transfer-1440-job.png", fullPage: true });
   expect(await noHorizontalOverflow(page)).toBe(true);
 });

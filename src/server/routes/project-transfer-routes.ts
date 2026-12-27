@@ -36,8 +36,8 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
     const destinationPath = typeof request.body?.destinationPath === "string" && request.body.destinationPath.trim() ? request.body.destinationPath.trim() : undefined;
     const name = typeof request.body?.name === "string" && request.body.name.trim() ? request.body.name.trim() : project.name;
     const scan = scanProject(project.path);
-    void sender.start(nodeId, project.id, project.path, scan, { name, destinationPath, sourcePath: project.path, steps: scan.steps }).then((transfer) => {
-      writeAudit(database, request.authUser!.id, "project.transfer", "project", project.id, { nodeId, destination: transfer.destination, files: scan.fileCount, bytes: scan.bytes, steps: scan.steps.length });
+    void sender.start(nodeId, project.id, project.path, scan, { name, destinationPath, sourcePath: project.path, steps: scan.steps, install: request.body?.install === true }).then((transfer) => {
+      writeAudit(database, request.authUser!.id, "project.transfer", "project", project.id, { nodeId, destination: transfer.destination, files: scan.fileCount, bytes: scan.bytes, steps: scan.steps.length, install: request.body?.install === true });
       response.status(202).json({ transfer, warnings: scan.warnings.slice(0, 50) });
     }).catch(next);
   });
