@@ -41,7 +41,8 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
           const pending = (approvalData.approvals || []).filter((item: Json) => item.status === "pending");
           return (chatData.chats || []).map((chat: Json) => ({ nodeId: id, computer: name, chat, activity: chatActivity(chat, pending) }))
             .filter((item: OtherComputerChat) => item.activity.className !== "stopped");
-        }, () => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); return []; })
+        // 채팅은 받고 승인 요청에서 실패해도 여기서 받아야 다음에 다시 묻는다.
+        }).catch(() => { nextAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); return []; })
           .then((chats: OtherComputerChat[]) => { if (active) setChatsByComputer((current) => ({ ...current, [id ?? ""]: chats })); });
       }
     };

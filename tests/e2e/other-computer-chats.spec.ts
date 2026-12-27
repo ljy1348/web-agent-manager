@@ -9,7 +9,7 @@ const remoteChats = [
 ];
 
 // 메인 한 대, 켜진 맥, 꺼진 PC가 연결된 화면을 연다.
-async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean } = {}): Promise<{ offline: number }> {
+async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean; failApprovals?: () => boolean } = {}): Promise<{ offline: number }> {
   const calls = { offline: 0 };
   const slow = options.slowProjects;
   await page.setViewportSize({ width, height });
@@ -19,6 +19,7 @@ async function open(page: Page, width: number, height: number, options: { slowPr
     if (pathname.startsWith("/api/federation/nodes/off/")) { if (searchParams.get("scope") === "active") calls.offline += 1; return route.fulfill({ status: 400, json: { error: "fetch failed" } }); }
     const mac = pathname.startsWith("/api/federation/nodes/mac/api/");
     const path = mac ? pathname.replace("/api/federation/nodes/mac", "") : pathname;
+    if (mac && path === "/api/approvals" && options.failApprovals?.()) return route.fulfill({ status: 400, json: { error: "fetch failed" } });
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "admin", role: "admin", access_scope: "standard" }, csrfToken: "csrf", temporary: false },
       "/api/federation/nodes": { nodes: [{ id: "mac", name: "작업용 맥", base_url: "http://tunnel.invalid", tunnel: true }, { id: "off", name: "꺼진 PC", base_url: "http://10.0.0.9:4317" }] },
@@ -72,6 +73,17 @@ test("다른 컴퓨터에서 작업 중인 채팅을 보여주고 누르면 그 
   // 이제는 메인에서 작업 중인 채팅이 다른 컴퓨터의 것으로 보인다.
   await expect(group.getByRole("button", { name: /메인 작업/ })).toContainText("메인 · ");
   await expect(group.getByRole("button", { name: /맥에서 빌드 고치기/ })).toHaveCount(1);
+});
+
+test("승인 요청 조회가 한 번 실패해도 다른 컴퓨터의 채팅을 다시 불러온다", async ({ page }) => {
+  let failed = 0;
+  await page.clock.install();
+  await open(page, 1440, 900, { failApprovals: () => failed++ === 0 });
+  const remote = page.locator(".active-chats-group:visible").getByRole("button", { name: /맥에서 빌드 고치기/ });
+  await expect.poll(() => failed).toBe(1);
+  await expect(remote).toHaveCount(0);
+  await page.clock.runFor(80_000);
+  await expect(remote).toContainText("작업용 맥");
 });
 
 test("휴대폰의 채팅 목록에서도 다른 컴퓨터의 채팅을 연다 (#193)", async ({ page }) => {
