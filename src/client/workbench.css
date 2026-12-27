@@ -822,6 +822,9 @@
 .pr-watch-options label { display: flex; min-width: 0; flex: 1; align-items: center; justify-content: space-between; gap: 8px; font-size: 13px; }
 .pr-watch-options form { display: flex; align-items: center; gap: 8px; }
 .pr-watch-options :is(select, input) { width: 96px; min-height: 34px; }
+.pr-watch-options .pr-watch-bots { flex-direction: column; align-items: stretch; }
+.pr-watch-options .pr-watch-bots label { flex-direction: column; align-items: stretch; }
+.pr-watch-options .pr-watch-bots input { width: 100%; }
 .pr-watch-options button { min-height: 34px; flex: none; padding: 4px 12px; font-size: 13px; }
 @media (max-width: 760px) { .pr-watch-options :is(select, input, button) { min-height: 44px; font-size: 16px; } }
 .goal-panel-text { display: -webkit-box; overflow: hidden; overflow-wrap: anywhere; white-space: pre-wrap; -webkit-box-orient: vertical; -webkit-line-clamp: 4; }

@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 // 채팅 상세 정보에서 PR 리뷰 받기를 켜고, 상태에 맞는 안내와 버튼이 나오는지 확인한다(#163).
 async function mockApi(page: Page) {
   const state = {
-    watch: { enabled: false, prNumber: null, manual: false, url: "", title: "", maxRounds: 5, rounds: 0, state: "waiting", detail: "", checkedAt: null } as Record<string, unknown>,
+    watch: { enabled: false, prNumber: null, manual: false, url: "", title: "", maxRounds: 5, rounds: 0, state: "waiting", detail: "", bots: ["chatgpt-codex-connector", "coderabbitai"], checkedAt: null } as Record<string, unknown>,
     next: {} as Record<string, unknown>, saved: [] as Record<string, unknown>[], missing: false,
   };
   await page.routeWebSocket("**/ws", () => undefined);
@@ -14,7 +14,7 @@ async function mockApi(page: Page) {
       if (route.request().method() === "PUT") {
         const body = route.request().postDataJSON();
         state.saved.push(body);
-        Object.assign(state.watch, { enabled: body.enabled, maxRounds: body.maxRounds, manual: body.prNumber !== null }, state.next);
+        Object.assign(state.watch, { enabled: body.enabled, maxRounds: body.maxRounds, manual: body.prNumber !== null, ...(body.bots ? { bots: body.bots } : {}) }, state.next);
       }
       return route.fulfill({ json: { watch: state.watch } });
     }
@@ -50,6 +50,14 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await panel.getByRole("button", { name: "찾기" }).click();
     await expect(panel.getByRole("status")).toHaveText("PR #128 확인 중 · 5번 중 0번 넘김");
     expect(state.saved[1]).toMatchObject({ enabled: true, prNumber: 128 });
+    // 받지 않은 봇을 알려주고, 이름을 더하면 받는다.
+    state.next = { detail: "받지 않은 봇: some-app" };
+    await panel.getByLabel("의견을 받을 봇").fill("chatgpt-codex-connector, some-app");
+    await panel.getByRole("button", { name: "저장" }).click();
+    expect(state.saved.at(-1)).toMatchObject({ bots: ["chatgpt-codex-connector", "some-app"] });
+    await expect(panel.getByRole("status")).toContainText("받지 않은 봇: some-app");
+    await expect(panel.getByRole("button", { name: "저장" })).toHaveCount(0);
+    state.next = { detail: "" };
     await panel.scrollIntoViewIfNeeded();
     await page.screenshot({ path: `artifacts/345-pr-watch-${viewport.name}.png` });
     expect(await panel.evaluate((element) => element.scrollWidth <= element.clientWidth + 1)).toBe(true);

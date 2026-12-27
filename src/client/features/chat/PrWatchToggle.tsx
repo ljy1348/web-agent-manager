@@ -13,7 +13,7 @@ export function prWatchStatus(watch: Json): string {
   if (!watch.enabled) return "켜면 이 채팅의 PR에 달린 새 리뷰와 실패한 검사를 자동으로 넘겨 고치게 합니다.";
   if (watch.state === "limit") return `${watch.maxRounds}번 고쳐서 멈췄습니다. 의견이 더 남아 있습니다.`;
   if (watch.state === "waiting") return "이 브랜치에 열린 PR이 없습니다. PR을 올리면 확인하기 시작합니다.";
-  return `${pr} 확인 중 · ${watch.maxRounds}번 중 ${watch.rounds}번 넘김`;
+  return `${pr} 확인 중 · ${watch.maxRounds}번 중 ${watch.rounds}번 넘김${watch.detail ? ` · ${watch.detail}` : ""}`;
 }
 
 // 채팅의 PR에 온 리뷰와 검사 실패를 이 채팅으로 받을지 정한다(#163).
@@ -22,6 +22,7 @@ export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElemen
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [number, setNumber] = useState("");
+  const [bots, setBots] = useState<string | null>(null);
   const enabled = Boolean(watch?.enabled);
   useEffect(() => {
     let active = true;
@@ -40,7 +41,7 @@ export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElemen
     setSaving(true); setError("");
     try {
       const data = await api(`/chats/${chatId}/pr-watch`, { method: "PUT", body: JSON.stringify({ enabled, maxRounds: watch!.maxRounds, prNumber: watch!.manual ? watch!.prNumber : null, ...next }) });
-      setWatch(data.watch); setNumber("");
+      setWatch(data.watch); setNumber(""); setBots(null);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다.");
     } finally { setSaving(false); }
@@ -55,6 +56,10 @@ export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElemen
       {(watch.state === "waiting" || watch.state === "error" || watch.manual) && <form onSubmit={(event) => { event.preventDefault(); void save({ prNumber: number ? Number(number) : null }); }}>
         <label>PR 번호<input inputMode="numeric" pattern="[0-9]*" maxLength={9} placeholder={watch.manual ? String(watch.prNumber) : "자동"} value={number} onChange={(event) => setNumber(event.target.value.replace(/\D/g, ""))} /></label>
         <button disabled={saving}>{number || !watch.manual ? "찾기" : "자동으로"}</button>
+      </form>}
+      {Array.isArray(watch.bots) && <form className="pr-watch-bots" onSubmit={(event) => { event.preventDefault(); void save({ bots: (bots ?? "").split(/[\s,]+/).filter(Boolean) }); }}>
+        <label>의견을 받을 봇<input autoCapitalize="none" spellCheck={false} maxLength={600} value={bots ?? watch.bots.join(", ")} onChange={(event) => setBots(event.target.value)} /></label>
+        {bots !== null && <button disabled={saving}>저장</button>}
       </form>}
     </div>}
     {error && <p className="chat-detail-error" role="alert">{error}</p>}

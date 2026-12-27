@@ -484,7 +484,8 @@ CREATE TABLE IF NOT EXISTS pr_watches (
   seen TEXT,
   failed_sha TEXT NOT NULL DEFAULT '',
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
-  checked_at TEXT
+  checked_at TEXT,
+  bots TEXT
 );
 
 -- 같은 메시지를 두 번 실행하지 않게 받은 메시지 ID를 남기고, 꺼져 있던 동안 온 것을 찾을 기준으로 쓴다.
@@ -2036,10 +2037,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE chats ADD COLUMN preset_version_id TEXT REFERENCES agent_preset_versions(id) ON DELETE SET NULL");
     database.exec("ALTER TABLE chats ADD COLUMN preset_config_json TEXT");
   }
-  const taskColumns = database.prepare("PRAGMA table_info(agent_tasks)").all() as Array<{ name: string }>;
   if (!presetChatColumns.some((column) => column.name === "caller_bound")) {
     database.exec("ALTER TABLE chats ADD COLUMN caller_bound INTEGER NOT NULL DEFAULT 0");
   }
+  const taskColumns = database.prepare("PRAGMA table_info(agent_tasks)").all() as Array<{ name: string }>;
   if (!taskColumns.some((column) => column.name === "acceptance_criteria_json")) {
     database.exec("ALTER TABLE agent_tasks ADD COLUMN acceptance_criteria_json TEXT NOT NULL DEFAULT '[]'");
   }
@@ -2147,6 +2148,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   // 채팅마다 켜고 끄는 오케스트레이션(#170). 켠 사실은 에이전트에게 한 번만 알린다.
   for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
+  }
+  if (!(database.prepare("PRAGMA table_info(pr_watches)").all() as Array<{ name: string }>).some((column) => column.name === "bots")) {
+    database.exec("ALTER TABLE pr_watches ADD COLUMN bots TEXT");
   }
   if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "attention")) {
     database.exec("ALTER TABLE remote_delegations ADD COLUMN attention TEXT");
