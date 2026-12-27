@@ -594,7 +594,7 @@ export function securityScanCases(part: number): void {
 
     it("stash의 파일은 이름이 특이해도 꺼냈을 때의 내용번호를 적고, 크기만 큰 파일 때문에 멈추지 않는다", async () => {
       const work = temporary(); git(work, "init", "-q"); commit(work, ".gitattributes", "* text eol=crlf\n*.bin -text\n"); const raw = Buffer.concat([Buffer.from(`${work}/`), Buffer.from([0xba, 0xf1]), Buffer.from(".txt")]);
-      const names = ["보통 이름.txt", " 앞칸.txt", "줄\n바꿈.txt"]; names.forEach((name, index) => write(work, name, `비밀 ${index}\r\n`)); if (process.platform === "linux") fs.writeFileSync(raw, "비밀 3\r\n");
+      const names = ["보통 이름.txt", " 앞칸.txt", process.platform === "win32" ? "줄 바꿈.txt" : "줄\n바꿈.txt"]; names.forEach((name, index) => write(work, name, `비밀 ${index}\r\n`)); if (process.platform === "linux") fs.writeFileSync(raw, "비밀 3\r\n");
       fs.writeFileSync(path.join(work, "큰 파일.bin"), Buffer.alloc(25 * 1024 * 1024, 1)); write(work, "큰 글.txt", "가나다\r\n".repeat(200_000)); git(work, "stash", "-q", "-u");
       const { ids } = await stashedFiles(work, () => ""); const id = (text: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
       for (let index = 0; index < (process.platform === "linux" ? 4 : 3); index += 1) expect(ids, String(index)).toContain(id(`비밀 ${index}\r\n`));

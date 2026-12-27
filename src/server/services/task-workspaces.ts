@@ -66,14 +66,15 @@ export async function headCommit(cwd: string, ref = "HEAD"): Promise<string | nu
 // 같은 저장소의 브랜치와 작업 폴더. id는 브랜치 이름이고, 브랜치가 없는 작업 폴더는 그 경로다(#262).
 export interface CodePlace { id: string; branch: string | null; folder: string | null; committedAt: string | null; current: boolean }
 export async function codePlaces(cwd: string): Promise<CodePlace[]> {
+  // 윈도우의 Git은 C:/로 적어, 같은 폴더를 둘로 보지 않게 C:\ 모양으로 맞춘다.
   const [top, trees, refs] = await Promise.all([
-    git(cwd, ["rev-parse", "--show-toplevel"]), git(cwd, ["worktree", "list", "--porcelain", "-z"]),
+    git(cwd, ["rev-parse", "--show-toplevel"]).then(path.normalize), git(cwd, ["worktree", "list", "--porcelain", "-z"]),
     git(cwd, ["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(committerdate:iso-strict)", "refs/heads"]),
   ]);
   const folders = trees.split("\0\0").map((block) => block.split("\0")).flatMap((lines) => {
     const value = (name: string): string | null => lines.find((line) => line.startsWith(`${name} `))?.slice(name.length + 1) ?? null;
     const folder = value("worktree");
-    return folder && !lines.includes("bare") && fs.existsSync(folder) ? [{ folder, branch: value("branch"), head: value("HEAD") }] : [];
+    return folder && !lines.includes("bare") && fs.existsSync(folder) ? [{ folder: path.normalize(folder), branch: value("branch"), head: value("HEAD") }] : [];
   });
   const branches = refs.split("\n").filter(Boolean).map((line) => {
     const [ref, committedAt] = line.split(" "); const branch = ref.replace("refs/heads/", ""); const folder = folders.find((item) => item.branch === ref)?.folder ?? null;
