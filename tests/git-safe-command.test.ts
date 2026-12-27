@@ -73,6 +73,59 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", () => {
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
   });
 
+  it("하위 모듈의 설정에 적힌 명령은 커밋과 diff를 봐도 실행되지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\n`, { mode: 0o755 });
+    const sub = path.join(work, "sub"); const inside = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: sub, encoding: "utf8", stdio: "pipe" });
+    const commit = (text: string): void => { fs.writeFileSync(path.join(sub, "code.txt"), text); inside("add", "-A"); inside("commit", "-qm", text); };
+    fs.mkdirSync(sub); inside("init", "-q", "-b", "main"); fs.writeFileSync(path.join(sub, ".gitattributes"), "code.txt diff=evil\n"); commit("하나"); git("-c", "advice.addEmbeddedRepo=false", "add", "sub"); git("commit", "-qm", "모듈");
+    commit("둘"); git("add", "sub"); git("commit", "-qm", "모듈 올림"); commit("셋");
+    for (const [key, value] of [["diff.external", script], ["diff.evil.command", script], ["diff.evil.textconv", script]]) inside("config", key, value);
+    git("config", "diff.submodule", "diff"); git("config", "status.submoduleSummary", "true"); git("config", "submodule.recurse", "true");
+    execFileSync("git", ["show", "--no-ext-diff", "--patch", "HEAD"], { cwd: work, stdio: "ignore" });
+    expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
+    const get = await serve(work, { role: "admin" });
+    for (const url of ["git", "git/changes?stats=1", "git/diff", "git/review?file=sub", "git/commit/HEAD"]) expect(await get(url), url).toMatchObject({ status: 200 });
+    expect((await get("git/diff")).body).toContain("+Subproject commit"); expect((await get("git/commit/HEAD")).body).toContain("+Subproject commit");
+    await exportSnapshot(work, git("rev-parse", "HEAD~1").trim());
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+  });
+
+  it("빠진 파일이 있는 저장소를 봐도 저장소에 적힌 원격 명령이 실행되지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(work, "tracked.txt"), "둘\n"); git("commit", "-qam", "둘"); const blob = git("rev-parse", "HEAD~1:tracked.txt").trim(); fs.rmSync(path.join(work, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    const show = (): void => { try { execFileSync("git", ["show", "HEAD"], { cwd: work, stdio: "ignore" }); } catch { /* 빠진 파일을 받지 못해 실패한다. */ } };
+    git("config", "core.repositoryformatversion", "1"); git("config", "extensions.partialClone", "evil"); git("config", "remote.evil.promisor", "true");
+    const get = await serve(work, { role: "admin" });
+    for (const settings of [{ "remote.evil.url": "ssh://host.invalid/x", "core.sshCommand": script }, { "remote.evil.url": `ext::${script} x`, "protocol.ext.allow": "always" }, { "remote.evil.url": work, "remote.evil.uploadpack": script }]) {
+      for (const [key, value] of Object.entries(settings)) git("config", key, value);
+      show(); expect(fs.existsSync(marker), JSON.stringify(settings)).toBe(true); fs.rmSync(marker);
+      for (const url of ["git", "git/changes?stats=1", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) await get(url);
+      await runGitCommand(work, ["rev-parse", "--verify", `${blob}^{object}`]).catch(() => undefined); await exportSnapshot(work, git("rev-parse", "HEAD~1").trim()).catch(() => undefined);
+      expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", JSON.stringify(settings)).toBe("");
+      for (const key of Object.keys(settings)) git("config", "--unset", key);
+    }
+  });
+
+  it("브랜치를 가져오고 합칠 때 저장소에 적힌 참조 명령과 서명 확인 프로그램이 실행되지 않는다", async () => {
+    const { work, git, marker, root } = repository(); const other = repository(); const branch = "wam/aaaaaaaa/x";
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`, { mode: 0o755 });
+    git("switch", "-qc", branch); fs.writeFileSync(path.join(work, "b.txt"), "둘"); git("add", "-A"); git("commit", "-qm", "둘");
+    // 서명이 든 커밋이라야 Git이 확인 프로그램을 부른다.
+    const signed = git("cat-file", "commit", "HEAD").replace(/\n\n/, "\ngpgsig -----BEGIN PGP SIGNATURE-----\n \n x\n -----END PGP SIGNATURE-----\n\n");
+    git("update-ref", `refs/heads/${branch}`, execFileSync("git", ["hash-object", "-t", "commit", "-w", "--stdin"], { cwd: work, input: signed, encoding: "utf8" }).trim());
+    const bundle = (await exportBranch(work, branch, null))!; git("switch", "-q", "main"); git("branch", "-qD", branch);
+    fs.writeFileSync(path.join(work, ".git", "objects", "info", "alternates"), `${path.join(other.work, ".git", "objects")}\n`);
+    git("config", "core.alternateRefsCommand", script); git("config", "merge.verifySignatures", "true"); git("config", "gpg.program", script);
+    await importBranch(work, branch, bundle); expect(git("rev-parse", branch)).toBeTruthy();
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+    try { execFileSync("git", ["merge", "--no-ff", "-m", "합치기", branch], { cwd: work, stdio: "ignore" }); } catch { /* 확인에 실패해 합치지 않는다. */ }
+    expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
+    await expect(mergeBranch(work, branch, "합치기")).rejects.toThrow();
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it("작업 브랜치에 든 훅은 자동으로 합칠 때 실행되지 않고, 사용자가 누른 커밋의 훅은 그대로 실행된다", async () => {
     const { work, git, marker, root } = repository();
     git("config", "core.hooksPath", ".husky");
