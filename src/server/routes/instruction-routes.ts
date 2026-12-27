@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
+import { requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import { chatWorkspacePath, resolveProjectPath, writeFileAtomic } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
@@ -74,8 +74,8 @@ function resolveInstructionPair(globalInstructions: Record<string, string>, data
 export function createInstructionRouter(database: AppDatabase, workspaces?: GitWorkspaceService, dirs: GlobalInstructionDirs = { claudeHome: path.join(os.homedir(), ".claude"), codexHome: path.join(os.homedir(), ".codex") }): Router {
   const router = Router();
   const globalInstructions = globalInstructionFiles(dirs);
-  // 권한 정책: 지침 조회는 로그인 사용자에게 허용하고, 영구 지침 변경은 관리자만 허용한다.
-  router.get("/instructions", (request, response, next) => {
+  // 권한 정책: 지침 조회는 정식 계정에 허용하고, 영구 지침 변경은 관리자만 허용한다.
+  router.get("/instructions", requireRegularAccount, (request, response, next) => {
     try {
       const scope = String(request.query.scope ?? "project");
       const name = String(request.query.name ?? "");

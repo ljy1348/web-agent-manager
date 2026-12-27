@@ -7,7 +7,7 @@ import type { AppDatabase } from "../core/database";
 import { safeBasename } from "../core/security";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { writeAudit } from "../core/audit";
-import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
 import type { AuthUser, Provider } from "../../shared/types";
@@ -313,7 +313,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       `).get(chatId) as Record<string, unknown> | undefined;
       if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
       // 내부 모니터 세션만 단건 접근에서 막는다. 위임 채팅은 서브 에이전트 패널에서 열 수 있어야 한다.
-      if (!visibleChats([chat], adapterById).length) throw new Error("채팅을 찾을 수 없습니다.");
+      if (!visibleChats([chat], adapterById).length || (isLimitedViewer(request) && chat.origin !== "user")) throw new Error("채팅을 찾을 수 없습니다.");
       response.json({ chat });
     } catch (error) {
       next(error);
@@ -526,8 +526,9 @@ function resolvePinnedPreset(
   router.get("/chats/:id/messages", (request, response, next) => {
     try {
       const chatId = Number(request.params.id);
-      const chat = database.prepare("SELECT provider, history_file FROM chats WHERE id = ?").get(chatId) as { provider: Provider; history_file: string | null } | undefined;
-      if (!chat) throw new Error("채팅을 찾을 수 없습니다.");
+      const chat = database.prepare("SELECT provider, history_file, origin FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { provider: Provider; history_file: string | null; origin: string } | undefined;
+      // 손님은 목록에 나오는 채팅만 본다. 위임·검사 채팅은 정식 계정이 서브 에이전트 화면에서 연다.
+      if (!chat || (isLimitedViewer(request) && chat.origin !== "user")) throw new Error("채팅을 찾을 수 없습니다.");
       const adapter = adapterById.get(chat.provider);
       const queuedPrompts = promptQueue ? promptQueue.list(chatId) : [];
       const cliQueue = sessions.cliQueue(chatId);
@@ -561,8 +562,8 @@ function resolvePinnedPreset(
       const chatId = Number(request.params.id);
       const text = typeof request.body?.text === "string" ? request.body.text.trim() : "";
       if (!text || text.length > 100_000) throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
-      const headerKey = request.get("Idempotency-Key")?.trim();
       requireCommandPermission(request, text);
+      const headerKey = request.get("Idempotency-Key")?.trim();
       const bodyKey = typeof request.body?.idempotencyKey === "string" ? request.body.idempotencyKey.trim() : "";
       const idempotencyKey = headerKey || bodyKey || crypto.randomUUID();
       if (idempotencyKey.length < 8 || idempotencyKey.length > 200 || /[^\x21-\x7e]/.test(idempotencyKey)) {
@@ -741,9 +742,9 @@ function resolvePinnedPreset(
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
       const text = typeof request.body?.text === "string" ? request.body.text : "";
-      const queueItem = promptQueue.update(chatId, entryId, text);
       requireCommandPermission(request, text);
       promptQueue.requireOwnEntry(chatId, entryId, request.authUser!);
+      const queueItem = promptQueue.update(chatId, entryId, text);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_edit", "chat", chatId, { entryId, length: queueItem.text.length });
       response.json({ queueItem, queuedPrompts: promptQueue.list(chatId) });
     } catch (error) {
@@ -756,8 +757,8 @@ function resolvePinnedPreset(
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
-      promptQueue.cancel(chatId, entryId);
       promptQueue.requireOwnEntry(chatId, entryId, request.authUser!);
+      promptQueue.cancel(chatId, entryId);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_cancel", "chat", chatId, { entryId });
       response.json({ queuedPrompts: promptQueue.list(chatId) });
     } catch (error) {
@@ -770,8 +771,8 @@ function resolvePinnedPreset(
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
-      const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
       promptQueue.requireOwnEntry(chatId, entryId, request.authUser!);
+      const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_send_now", "chat", chatId, { entryId });
       response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId), cliQueue: sessions.cliQueue(chatId) });
     } catch (error) {

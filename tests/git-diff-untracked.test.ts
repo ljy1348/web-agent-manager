@@ -7,6 +7,7 @@ import type { Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
+import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { createGitRouter } from "../src/server/routes/git-routes";
 
 const cleanup: Array<() => void> = [];
@@ -47,6 +48,7 @@ function createHarness(): { database: AppDatabase; repoPath: string; baseUrl: st
   database.prepare("INSERT INTO projects(name, path, source) VALUES ('repo', ?, 'manual')").run(repoPath);
 
   const app = express();
+  app.use((request: AuthenticatedRequest, _response, next) => { request.authUser = { id: 1, username: "admin", role: "admin" }; next(); });
   app.use("/api", createGitRouter(database));
   const server = app.listen(0);
   const address = server.address();

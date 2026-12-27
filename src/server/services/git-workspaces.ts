@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { AppConfig } from "../core/config";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import type { AppDatabase } from "../core/database";
+import { runGitCommand } from "../core/git-command";
 import { exactTmuxTarget } from "./tmux-input";
 
 const runFile = promisify(execFile);
@@ -77,7 +78,7 @@ interface ParsedWorktree {
 // Git 명령 실패의 stderr를 사용자에게 전달할 수 있는 오류로 정리한다.
 async function runGit(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await runFile("git", args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
+    const { stdout } = await runGitCommand(cwd, args);
     return stdout.trim();
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };

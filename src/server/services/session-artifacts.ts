@@ -2,21 +2,11 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
+import { isSecretFileName } from "../core/secret-files";
 import { chatWorkspacePath, getProjectPath } from "../routes/helpers";
 
 const SAFE_SESSION_ID = /^[A-Za-z0-9_-]{8,128}$/;
 const CLAUDE_TMP_DIR_NAME = /^claude-\d+$/;
-const SENSITIVE_ARTIFACT_NAMES = new Set([
-  "google-services.json",
-  "credentials.json",
-  "id_rsa",
-  "id_ed25519",
-  "id_ecdsa",
-  "id_dsa",
-]);
-const SENSITIVE_ARTIFACT_EXTENSIONS = new Set([
-  ".key", ".pem", ".p12", ".pfx", ".jks", ".keystore",
-]);
 
 interface ArtifactChatRow {
   id: number;
@@ -50,17 +40,12 @@ export function assertSafeArtifactRelativePath(relativePath: string): void {
   const segments = relativePath.split(/[\\/]+/).filter(Boolean);
   if (!segments.length) throw new Error("유효하지 않은 산출물 경로입니다.");
   for (const segment of segments) {
-    const lower = segment.toLowerCase();
     if (segment === "." || segment === ".." || segment.startsWith(".")) {
       throw new Error("숨김 경로 또는 상위 경로 산출물은 열 수 없습니다.");
     }
-    if (SENSITIVE_ARTIFACT_NAMES.has(lower)) {
+    if (isSecretFileName(segment)) {
       throw new Error("민감한 산출물 파일은 열 수 없습니다.");
     }
-  }
-  const extension = path.extname(segments[segments.length - 1]).toLowerCase();
-  if (SENSITIVE_ARTIFACT_EXTENSIONS.has(extension)) {
-    throw new Error("키·인증서 형식 산출물은 열 수 없습니다.");
   }
 }
 

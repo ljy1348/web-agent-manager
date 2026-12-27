@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ApprovalService } from "../services/approval";
 import type { UsageMonitor } from "../services/usage-monitor";
 import type { SystemMetricsService } from "../services/system-metrics";
@@ -176,7 +176,7 @@ export function createOperationsRouter(
     // 실려 손님에게 보일 이유가 없고, 목록만 보이면 눌러도 403인 카드가 뜬다.
     // 403이 아니라 빈 목록인 것은 클라이언트 loadCore가 여러 API를 Promise.all로 묶어, 한 곳이
     // 실패하면 임시 사용자 화면 전체 로딩이 깨지기 때문이다.
-    if (request.authSession?.temporary) return response.json({ approvals: [] });
+    if (isLimitedViewer(request)) return response.json({ approvals: [] });
     const rows = database.prepare(`
       SELECT a.*, c.title AS chat_title, c.project_id AS chat_project_id, c.origin AS chat_origin,
              d.id AS delegation_id, d.source_chat_id AS delegation_source_chat_id

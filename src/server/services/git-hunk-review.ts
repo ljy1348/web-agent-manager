@@ -1,9 +1,8 @@
 import crypto from "node:crypto";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { posix } from "node:path";
-import { promisify } from "node:util";
+import { gitInvocation, runGitCommand } from "../core/git-command";
 
-const execFileAsync = promisify(execFile);
 const MAX_PATCH_BYTES = 5 * 1024 * 1024;
 
 export type HunkDecision = "accept" | "reject";
@@ -71,7 +70,7 @@ export function parseReviewPatch(path: string, raw: string): ParsedPatch {
 }
 
 async function runGit(cwd: string, args: string[]): Promise<string> {
-  const result = await execFileAsync("git", args, { cwd, timeout: 15_000, maxBuffer: MAX_PATCH_BYTES, env: process.env });
+  const result = await runGitCommand(cwd, args, { timeout: 15_000, maxBuffer: MAX_PATCH_BYTES });
   return result.stdout.replace(/\n+$/, "");
 }
 
@@ -85,22 +84,23 @@ async function noIndexDiff(cwd: string, path: string): Promise<string> {
   }
 }
 
-async function currentPatch(cwd: string, path: string): Promise<string> {
+// includeUntracked가 거짓이면 추적하지 않는 파일의 내용을 보여주지 않는다.
+async function currentPatch(cwd: string, path: string, includeUntracked = true): Promise<string> {
   // 폴더를 넣으면 그 안의 민감 파일까지 나오므로 파일 하나만 다룬다. 폴더는 바뀐 내용이 없는 것으로 본다.
   const inside = await runGit(cwd, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--", path]);
   if (inside.split("\0").some((file) => file && file !== posix.normalize(path))) return "";
   const status = await runGit(cwd, ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", path]);
-  if (status.startsWith("?? ")) return noIndexDiff(cwd, path);
+  if (status.startsWith("?? ")) return includeUntracked ? noIndexDiff(cwd, path) : "";
   // index가 아니라 index→worktree만 비교해야 accept가 정확히 선택 hunk만 stage한다.
   return runGit(cwd, ["--literal-pathspecs", "-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-color", "--unified=3", "--", path]);
 }
 
-function applyPatch(cwd: string, patch: string, decision: HunkDecision): Promise<void> {
+async function applyPatch(cwd: string, patch: string, decision: HunkDecision): Promise<void> {
+  const call = await gitInvocation(cwd, decision === "accept"
+    ? ["apply", "--cached", "--recount", "--whitespace=nowarn", "-"]
+    : ["apply", "--reverse", "--recount", "--whitespace=nowarn", "-"]);
   return new Promise((resolve, reject) => {
-    const args = decision === "accept"
-      ? ["apply", "--cached", "--recount", "--whitespace=nowarn", "-"]
-      : ["apply", "--reverse", "--recount", "--whitespace=nowarn", "-"];
-    const child = spawn("git", args, { cwd, env: process.env, stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn("git", call.args, { cwd, env: call.env, stdio: ["pipe", "pipe", "pipe"] });
     let stderr = "";
     const timeout = setTimeout(() => child.kill("SIGKILL"), 15_000);
     child.stderr.on("data", (chunk: Buffer) => { if (stderr.length < 8_000) stderr += chunk.toString("utf8"); });
@@ -115,14 +115,14 @@ function applyPatch(cwd: string, patch: string, decision: HunkDecision): Promise
 }
 
 export class GitHunkReviewService {
-  async snapshot(cwd: string, paths: string[]): Promise<HunkReviewSnapshot> {
+  async snapshot(cwd: string, paths: string[], includeUntracked = true): Promise<HunkReviewSnapshot> {
     const unique = [...new Set(paths)];
     if (!unique.length || unique.length > 50) throw new Error("검토할 파일은 1~50개를 선택해주세요.");
     // 수십 개 git 프로세스를 한꺼번에 띄우지 않고 직렬화하며 응답 전체도 기존 diff 상한 안에 둔다.
     const parsed: Array<{ path: string; parsed: ParsedPatch }> = [];
     let totalBytes = 0;
     for (const path of unique) {
-      const item = parseReviewPatch(path, await currentPatch(cwd, path));
+      const item = parseReviewPatch(path, await currentPatch(cwd, path, includeUntracked));
       totalBytes += Buffer.byteLength(item.patch);
       if (totalBytes > MAX_PATCH_BYTES) throw new Error("검토 diff가 5MiB를 초과합니다. 파일을 나눠 선택해주세요.");
       parsed.push({ path, parsed: item });

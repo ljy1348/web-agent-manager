@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
+import { isSecretFileName } from "../core/secret-files";
 
 const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md"]);
 // 외부망에서 MFA로 확인했어도 열지 않는 숨김 경로. 로그인 정보·키·명령 기록이 들어 있는 이름들이다(#131).
@@ -98,8 +99,8 @@ export function assertNonSensitiveRelativePath(relativePath: string, access: Fil
   if (access.allowHidden) return;
   const segments = relativePath.split(/[\\/]+/).filter(Boolean);
   if (segments.some((segment) => {
-    const normalized = segment.toLowerCase();
-    return SENSITIVE_SEGMENTS.has(normalized) || normalized.startsWith(".env");
+    const normalized = segment.trim().toLowerCase();
+    return SENSITIVE_SEGMENTS.has(normalized) || normalized.startsWith(".env") || isSecretFileName(normalized);
   })) {
     throw new Error("일반 파일 기능으로 접근할 수 없는 경로입니다.");
   }

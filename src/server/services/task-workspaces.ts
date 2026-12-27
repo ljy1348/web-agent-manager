@@ -1,16 +1,15 @@
-import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import type { AppDatabase } from "../core/database";
+import { runGitCommand } from "../core/git-command";
+import { SNAPSHOT_EXCLUDES } from "../core/secret-files";
 import { ATTACHMENTS_DIRNAME } from "./chat-prompt";
 import type { GitWorkspaceService } from "./git-workspaces";
 import { resolveMatchingProject } from "./remote-delegation";
 
-const run = promisify(execFile);
 const GIT_TIMEOUT_MS = 120_000;
 // 컴퓨터끼리 주고받는 코드 묶음의 최대 크기. 본문으로 보낼 때 약 1.3배가 된다.
 export const MAX_BUNDLE_BYTES = 40 * 1024 * 1024;
@@ -29,9 +28,9 @@ export function assertCommit(value: unknown): string {
   return value;
 }
 
-async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promise<string> {
+async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean): Promise<string> {
   try {
-    return (await run("git", ["-c", "core.quotePath=false", ...args], { cwd, env: env ? { ...process.env, ...env } : process.env, timeout: GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.trim();
+    return (await runGitCommand(cwd, ["-c", "core.quotePath=false", ...args], { env: env ? { ...process.env, ...env } : process.env, isolateFilters, timeout: GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.trim();
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
     throw new Error(detail.stderr?.trim().slice(0, 1_000) || detail.message || "Git 명령을 실행하지 못했습니다.");
@@ -132,7 +131,7 @@ export async function exportHead(cwd: string): Promise<string> {
   return createBundle(cwd, ["HEAD"], "큰 파일을 저장소에서 빼 주세요.");
 }
 
-// 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 지난 커밋 기록은 넣지 않는다(#213).
+// 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 커밋하지 않은 비밀 파일과 지난 커밋 기록은 넣지 않는다(#213).
 // base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
 export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null): Promise<string> {
   const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
@@ -142,7 +141,7 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
   try {
     if (source || await headCommit(top)) await git(top, ["read-tree", source ?? "HEAD"], env);
-    if (!source) await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`], env);
+    if (!source) await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES], env, true);
     const tree = await git(top, ["write-tree"], env);
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);

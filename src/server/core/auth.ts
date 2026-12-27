@@ -108,6 +108,17 @@ export function requireNonTemporarySession(request: AuthenticatedRequest, respon
   next();
 }
 
+// 일회용 코드로 들어온 손님과 테스트 전용 계정인지 확인한다.
+export function isLimitedViewer(request: AuthenticatedRequest): boolean {
+  return Boolean(request.authSession?.temporary) || request.authUser?.access_scope === "test_only";
+}
+
+// 소스 코드와 지침 원문은 정식 계정만 본다. 목록과 상태 조회는 손님에게도 열려 있다.
+export function requireRegularAccount(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
+  if (!isLimitedViewer(request)) return next();
+  response.status(403).json({ error: "임시 로그인과 테스트 전용 계정은 코드와 지침 내용을 볼 수 없습니다." });
+}
+
 // 변경 요청의 CSRF 토큰이 로그인 세션과 일치하는지 확인한다.
 export function requireCsrf(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (request.federationAuthenticated) return next();

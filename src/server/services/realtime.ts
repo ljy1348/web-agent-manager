@@ -152,13 +152,13 @@ export class RealtimeHub {
   }
 
   // 모든 로그인 클라이언트에 애플리케이션 이벤트를 전송한다.
-  // skipTemporary는 일회용 코드로 만든 임시 세션을 제외한다. 승인 요청처럼 payload에 도구 이름과
+  // skipTemporary는 일회용 코드로 만든 임시 세션과 테스트 전용 계정을 제외한다. 승인 요청처럼 payload에 도구 이름과
   // 인자가 실리는 이벤트는 HTTP GET을 막아도 이 채널로 그대로 새기 때문에 같이 닫아야 한다.
   broadcast(type: string, payload: unknown, options?: { skipTemporary?: boolean }): void {
     const encoded = JSON.stringify({ type, payload });
     for (const client of [...this.clients]) {
       if (client.proxyNodeId) continue;
-      if (options?.skipTemporary && client.temporary) continue;
+      if (options?.skipTemporary && (client.temporary || client.user.access_scope === "test_only")) continue;
       if (this.isUsable(client)) client.socket.send(encoded);
     }
   }

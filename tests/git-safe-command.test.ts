@@ -1,0 +1,132 @@
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import express from "express";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AuthenticatedRequest } from "../src/server/core/auth";
+import type { AppConfig } from "../src/server/core/config";
+import { openDatabase } from "../src/server/core/database";
+import { runGitCommand } from "../src/server/core/git-command";
+import { isSecretFileName } from "../src/server/core/secret-files";
+import { createGitRouter } from "../src/server/routes/git-routes";
+import { checkoutBundle, exportBranch, exportSnapshot, importBranch, mergeBranch, uncommittedFiles } from "../src/server/services/task-workspaces";
+import { WINDOWS } from "./support/platform";
+
+// Git 조회와 자동 병합이 저장소에 적힌 명령을 실행하지 않는지, 손님과 일반 사용자에게 무엇이 보이는지 확인한다.
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
+
+function repository(): { root: string; work: string; git: (...args: string[]) => string; marker: string } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-git-safe-"));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const work = path.join(root, "work"); fs.mkdirSync(work);
+  const git = (...args: string[]) => execFileSync("git", args, { cwd: work, encoding: "utf8" });
+  git("init", "-q", "-b", "main"); git("config", "user.email", "user@example.com"); git("config", "user.name", "시험");
+  fs.writeFileSync(path.join(work, "tracked.txt"), "처음\n");
+  fs.writeFileSync(path.join(work, ".gitattributes"), "tracked.txt filter=evil diff=evil\n");
+  git("add", "-A"); git("commit", "-qm", "처음");
+  return { root, work, git, marker: path.join(root, "executed") };
+}
+
+async function serve(work: string, user: Partial<NonNullable<AuthenticatedRequest["authUser"]>>, temporary = false) {
+  const data = fs.mkdtempSync(path.join(os.tmpdir(), "wam-git-safe-data-"));
+  const database = openDatabase({ dataDir: data } as unknown as AppConfig);
+  database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'p', ?)").run(work);
+  const app = express();
+  app.use((request: AuthenticatedRequest, _response, next) => {
+    request.authUser = { id: 1, username: "u", role: "user", ...user } as AuthenticatedRequest["authUser"];
+    request.authSession = { id: 1, csrfToken: "", expiresAt: "", temporary };
+    next();
+  });
+  app.use(createGitRouter(database));
+  app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  cleanups.push(() => { server.close(); database.close(); fs.rmSync(data, { recursive: true, force: true }); });
+  return async (url: string) => { const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/projects/1/${url}`); return { status: response.status, body: await response.text() }; };
+}
+
+describe.skipIf(WINDOWS)("저장소에 적힌 명령", () => {
+  it("Git 화면을 열어도 저장소 설정의 명령이 실행되지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\ncat\n`, { mode: 0o755 });
+    // 포함한 설정 파일에 적어도 막는다.
+    fs.writeFileSync(path.join(work, ".git", "extra"), `[filter "evil"]\n\tclean = ${script}\n\tprocess = ${script}\n\trequired = true\n[filter "a=b.c"]\n\tclean = ${script}\n`);
+    git("config", "include.path", "extra"); git("config", "core.fsmonitor", script); git("config", "diff.evil.textconv", script);
+    git("config", "diff.evil.command", script); git("config", "diff.external", script); git("config", "log.showSignature", "true"); git("config", "gpg.program", script);
+    fs.writeFileSync(path.join(work, "tracked.txt"), "바뀜\n");
+    fs.writeFileSync(path.join(work, "new.txt"), "새 파일\n");
+    // 방어가 없으면 실제로 실행되는 설정인지 먼저 확인한다.
+    try { execFileSync("git", ["status", "--porcelain"], { cwd: work, stdio: "ignore" }); } catch { /* 시험용 명령이 제대로 된 변환이 아니라 실패한다. */ }
+    expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
+    const get = await serve(work, { role: "admin" });
+    for (const url of ["git", "git/changes?stats=1", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) {
+      expect(await get(url), url).toMatchObject({ status: 200 });
+    }
+    expect((await get("git/diff")).body).toContain("+바뀜");
+    expect(await uncommittedFiles(work)).toEqual(["tracked.txt", "new.txt"]);
+    await exportSnapshot(work, null);
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+  });
+
+  it("작업 브랜치에 든 훅은 자동으로 합칠 때 실행되지 않고, 사용자가 누른 커밋의 훅은 그대로 실행된다", async () => {
+    const { work, git, marker, root } = repository();
+    git("config", "core.hooksPath", ".husky");
+    git("switch", "-qc", "wam/aaaaaaaa/evil"); fs.mkdirSync(path.join(work, ".husky"));
+    for (const name of ["post-merge", "post-checkout", "reference-transaction", "pre-commit"]) fs.writeFileSync(path.join(work, ".husky", name), `#!/bin/sh\necho ${name} >> ${marker}\n`, { mode: 0o755 });
+    git("add", "-A"); git("-c", "core.hooksPath=/dev/null", "commit", "-qm", "훅"); git("-c", "core.hooksPath=/dev/null", "switch", "-q", "main");
+    const bundle = await exportBranch(work, "wam/aaaaaaaa/evil", null);
+    await importBranch(work, "wam/bbbbbbbb/evil", (await exportBranch(work, "wam/aaaaaaaa/evil", null))!).catch(() => undefined);
+    expect(bundle).toBeTruthy();
+    expect(await mergeBranch(work, "wam/aaaaaaaa/evil", "합치기")).toEqual({ conflicts: [] });
+    expect(fs.existsSync(path.join(work, ".husky", "post-merge"))).toBe(true);
+    await runGitCommand(work, ["worktree", "add", path.join(root, "tree"), "wam/aaaaaaaa/evil"]);
+    expect(fs.existsSync(marker)).toBe(false);
+    fs.writeFileSync(path.join(work, "a.txt"), "a"); await runGitCommand(work, ["add", "a.txt"]); await runGitCommand(work, ["commit", "-m", "사용자 커밋"]);
+    expect(fs.readFileSync(marker, "utf8")).toContain("pre-commit");
+  });
+
+  it("사용자가 커밋할 때는 저장소의 변환 설정을 지킨다", async () => {
+    const { work, git } = repository();
+    git("config", "filter.evil.clean", "tr a-z A-Z"); fs.writeFileSync(path.join(work, "tracked.txt"), "secret\n");
+    await runGitCommand(work, ["add", "tracked.txt"]);
+    expect(git("show", ":tracked.txt")).toBe("SECRET\n");
+  });
+});
+
+describe("코드 내용을 보는 권한", () => {
+  it("비밀 파일 이름을 알아본다", () => {
+    for (const name of ["server.key", "CERT.PEM", "id_rsa", "credentials.json", "credentials-prod.json", "google-services.json", "prod.env", "server.key "]) expect(isSecretFileName(name), name).toBe(true);
+    for (const name of ["keyboard.ts", "key.ts", "environment.md", "id_rsa.pub", "monkey"]) expect(isSecretFileName(name), name).toBe(false);
+  });
+
+  it("손님은 코드를 볼 수 없고, 일반 사용자는 추적하지 않는 파일과 키 파일을 볼 수 없다", async () => {
+    const { work, git } = repository();
+    fs.writeFileSync(path.join(work, "server.key"), "KEY_ONE"); fs.writeFileSync(path.join(work, ".env "), "ENV_SPACE"); fs.writeFileSync(path.join(work, " .env"), "ENV_LEAD");
+    git("add", "-f", "-A"); git("commit", "-qm", "비밀");
+    fs.writeFileSync(path.join(work, "server.key"), "KEY_TWO"); fs.writeFileSync(path.join(work, "tracked.txt"), "TRACKED_CHANGE\n"); fs.writeFileSync(path.join(work, "note.txt"), "UNTRACKED"); fs.writeFileSync(path.join(work, "credentials.json"), "CREDENTIAL");
+    const urls = ["git/diff", "git/commit/HEAD", "git/review?file=tracked.txt"];
+    for (const get of [await serve(work, {}, true), await serve(work, { access_scope: "test_only" } as never)]) {
+      for (const url of [...urls, "github/pr/1/diff"]) expect((await get(url)).status, url).toBe(403);
+      expect((await get("git")).status).toBe(200);
+    }
+    const get = await serve(work, {}); const bodies = (await Promise.all([...urls, "git/review?file=note.txt"].map(get))).map((item) => item.body).join("\n");
+    expect(bodies).toContain("TRACKED_CHANGE");
+    for (const secret of ["KEY_ONE", "KEY_TWO", "ENV_SPACE", "ENV_LEAD", "UNTRACKED", "CREDENTIAL"]) expect(bodies).not.toContain(secret);
+    expect((await get("git/review?file=server.key")).status).toBe(400);
+    expect((await (await serve(work, { role: "admin" }))("git/diff")).body).toContain("UNTRACKED");
+  });
+
+  it("검사용 사본에는 커밋하지 않은 비밀 파일을 넣지 않는다", async () => {
+    const { root, work } = repository();
+    const secrets = [".env", "sub/.env.local", "server.pem", "sub/credentials.json", "local.db", "CLAUDE.local.md", ".ssh/config"];
+    for (const file of [...secrets, "code.ts"]) { fs.mkdirSync(path.dirname(path.join(work, file)), { recursive: true }); fs.writeFileSync(path.join(work, file), "x"); }
+    const copy = path.join(root, "copy"); fs.mkdirSync(copy);
+    await checkoutBundle(copy, "check", await exportSnapshot(work, null));
+    expect(fs.existsSync(path.join(copy, "code.ts"))).toBe(true);
+    expect(secrets.filter((file) => fs.existsSync(path.join(copy, file)))).toEqual([]);
+  });
+});

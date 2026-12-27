@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
+import { requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { MAX_MEMORY_BYTES, type SharedMemoryService } from "../services/shared-memory";
 
 // 네 공급자가 함께 쓰는 공용 기억을 보고 고치는 API(#165). 연결된 컴퓨터에도 허용된 instructions 아래에 둔다.
@@ -11,7 +11,7 @@ export function createSharedMemoryRouter(memories: SharedMemoryService): Router 
     if (!Number.isInteger(id) || id < 1) throw new Error("프로젝트 번호가 올바르지 않습니다.");
     return id;
   };
-  router.get("/instructions/memories", (request, response, next) => {
+  router.get("/instructions/memories", requireRegularAccount, (request, response, next) => {
     try { const id = project(request.query.projectId); response.json({ memories: memories.list(id), usedBytes: memories.usedBytes(id), maxBytes: MAX_MEMORY_BYTES }); } catch (error) { next(error); }
   });
   router.post("/instructions/memories", requireAdmin, (request: AuthenticatedRequest, response, next) => {

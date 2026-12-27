@@ -106,7 +106,7 @@ describe("세션 전용 외부 산출물 화이트리스트(Claude scratchpad·A
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, otherSessionImage, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, escapingSymlink, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, hiddenFile, { tmpDirs: [fakeTmp] })).toThrow("숨김 경로");
-    expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, keyFile, { tmpDirs: [fakeTmp] })).toThrow("키·인증서");
+    expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, keyFile, { tmpDirs: [fakeTmp] })).toThrow("민감한 산출물");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, outsideSecret, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
 
     // scratchpad 디렉터리 자체가 외부 디렉터리로 심볼릭 링크된 탈출도 거부한다.
