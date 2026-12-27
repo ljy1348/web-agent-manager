@@ -25,7 +25,7 @@ export type Verdict = "met" | "unmet" | "question";
 // 평가 답변 끝의 "판정: …" 줄을 읽는다. 형식이 없으면 null이고, 달성으로 보지 않는다.
 export function parseVerdict(text: string): Verdict | null {
   const lines = text.split(/\r?\n/).map((line) => line.replace(/[*_`>#\s]+/g, "")).filter(Boolean);
-  const match = [...lines].reverse().slice(0, 5).map((line) => /^(?:최종)?판정[::](달성|미달|확인필요)[.!]?$/.exec(line)).find(Boolean);
+  const match = [...lines].reverse().slice(0, 5).map((line) => /^(?:최종)?판정[::](달성|미달|확인필요)(?:\([^()]*\))?[.!]?$/.exec(line)).find(Boolean);
   return match ? ({ 달성: "met", 미달: "unmet", 확인필요: "question" } as const)[match[1] as "달성" | "미달" | "확인필요"] : null;
 }
 
@@ -43,7 +43,7 @@ function workPrompt(row: GoalRow): string {
 
 function judgePrompt(row: GoalRow, workspace: string, answer: string, retry: boolean): string {
   const format = ["완료 기준마다 충족했는지와 근거를 짧게 적고, 부족하면 남은 일을 구체적으로 적으세요. 이 답은 작업한 에이전트에게 그대로 전달됩니다.",
-    "마지막 줄에는 다음 가운데 하나만 적으세요.", "판정: 달성", "판정: 미달", "판정: 확인 필요 (사용자만 정할 수 있는 일이 남아 더 진행할 수 없을 때)"].join("\n");
+    "사용자만 정할 수 있는 일이 남아 더 진행할 수 없을 때만 확인 필요로 판정하세요.", "마지막 줄에는 설명을 붙이지 말고 다음 가운데 하나만 그대로 적으세요.", "판정: 달성", "판정: 미달", "판정: 확인 필요"].join("\n");
   if (retry) return `[WAM 목표 평가] 앞의 답에서 판정을 읽지 못했습니다. 다시 평가해 주세요.\n\n${format}`;
   return [`[WAM 목표 평가 ${row.round}/${row.max_rounds}] 다른 에이전트가 한 작업이 완료 기준을 채웠는지 평가하세요.`,
     `- 작업 폴더: ${workspace}`,

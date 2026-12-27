@@ -42,6 +42,12 @@ function setup() {
 }
 
 describe("목표까지 반복 (#164)", () => {
+  it("안내한 판정 줄을 그대로 베끼거나 이유를 괄호로 붙여도 읽는다", () => {
+    expect(parseVerdict("근거\n판정: 확인 필요 (사용자만 정할 수 있는 일이 남아 더 진행할 수 없을 때)")).toBe("question");
+    expect(parseVerdict("판정: 미달 (시험 2개 실패)")).toBe("unmet");
+    expect(parseVerdict("판정: 달성 또는 미달")).toBeNull();
+  });
+
   it("마지막 판정 줄만 읽고, 애매하면 달성으로 보지 않는다", () => {
     expect(parseVerdict("테스트 통과\n\n**판정: 달성**")).toBe("met");
     expect(parseVerdict("`판정: 미달`")).toBe("unmet");
