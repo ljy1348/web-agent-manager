@@ -58,7 +58,8 @@ function setup(cores = 4, remoteCores: number | null = null) {
   return { root, work, database, world, requests, prompts, sessions, notify, service, settled, start, reply, latest: () => service.latest(1)! };
 }
 
-describe("검사 사본에 들어갈 파일", () => {
+// 실제 Git을 여러 번 실행해 느린 컴퓨터에서는 기본 제한(5초)을 넘는다.
+describe("검사 사본에 들어갈 파일", { timeout: 60_000 }, () => {
   const unpack = async (bundle: string): Promise<(file: string) => string | null> => {
     const folder = temporary(); await checkoutBundle(folder, "check", bundle);
     return (file) => fs.existsSync(path.join(folder, file)) ? fs.readFileSync(path.join(folder, file), "utf8") : null;
@@ -211,6 +212,76 @@ describe("검사 사본에 들어갈 파일", () => {
     expect(git(folder, "rev-list", "--count", "HEAD")).toBe("2");
     const contents = git(folder, "rev-list", "--objects", "--all").split("\n").map((line) => line.split(" ")[0]).map((id) => git(folder, "cat-file", "-p", id));
     expect(contents.join("\n")).not.toContain("비밀 주소"); expect(contents.join("\n")).toContain("고침");
+  });
+
+  // 사용자가 보지 않은 파일 둘을 두고 검사한 뒤 고치기를 시킨 상태를 만든다.
+  const fixing = async () => {
+    const world = setup(); const { work, service, start, reply, settled } = world;
+    write(work, "설정.yml", "주소: 예시\n"); git(work, "add", "-A"); git(work, "commit", "-qm", "설정");
+    write(work, "운영 접속.txt", "비밀 주소"); write(work, ".env", "KEY=진짜"); write(work, "설정.yml", "주소: 진짜\n");
+    await start({ depth: "quick", files: [] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    service.fix(1, { ids: [1] }, user); await settled();
+    return { ...world, commitAll: (folder = work) => { write(folder, "src/a.ts", "고침"); git(folder, "add", "-A"); git(folder, "commit", "-qm", "고침"); } };
+  };
+  const hidden = ["운영 접속.txt", ".env", "설정.yml"];
+
+  it.each(["사용자가 멈춤", "답을 끝내지 않음", "채팅이 종료됨"])("고치기가 중간에 끝나도(%s) 커밋에 들어간 사용자의 파일을 다음 검사에서 가린다", async (how) => {
+    for (const next of ["다시 확인", "다시 고치기", "새 검사"]) {
+      const { work, database, service, world, requests, settled, start, latest, commitAll } = await fixing(); const count = requests.length;
+      if (how === "사용자가 멈춤") { await service.stop(1, user); commitAll(); }
+      else if (how === "답을 끝내지 않음") { commitAll(); await service.advanceAll(); world.now += 4 * 60_000; await service.advanceAll(); }
+      else { commitAll(); database.prepare("UPDATE chats SET status = 'stopped' WHERE id = 1").run(); await service.advanceAll(); database.prepare("UPDATE chats SET status = 'running' WHERE id = 1").run(); }
+      expect(latest().status, next).toBe("stopped"); expect((await service.files(1, null)).files.sort(), next).toEqual([...hidden].sort());
+      if (next === "다시 확인") { await service.retest(1, {}, user); await settled(); }
+      else if (next === "새 검사") await start({ depth: "quick" });
+      else { service.fix(1, { ids: [1] }, user); await settled(); write(work, "src/b.ts", "더 고침"); world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll(); }
+      const read = await unpack(requests[count].bundle);
+      expect([read("src/a.ts"), ...hidden.map(read)], next).toEqual(["고침", null, null, "주소: 예시\n"]); expect(latest().notes.at(-1), next).toContain("운영 접속.txt");
+    }
+  });
+
+  it("알리지 않은 브랜치에 커밋한 사용자의 파일도 그 브랜치를 고르면 목록에 보이고, 고르지 않으면 가린다", async () => {
+    const { root, work, service, world, requests, settled, reply, commitAll } = await fixing(); const made = path.join(root, "새 폴더");
+    git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(made, "conf/접속.txt", "비밀 주소"); write(made, ".env", "KEY=진짜"); commitAll(made);
+    world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll(); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+    for (const folder of [true, false]) {
+      if (!folder) git(work, "worktree", "remove", "--force", made);
+      expect((await service.files(1, "fix/x")).files.sort()).toEqual([".env", "conf/접속.txt"].sort());
+      await service.retest(1, { code: "fix/x", files: [] }, user); await settled();
+      let read = await unpack(requests.at(-1)!.bundle); expect([read("src/a.ts"), read("conf/접속.txt"), read(".env")]).toEqual(["고침", null, null]);
+      await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+      if (folder) continue;
+      // 보고 고른 것은 넣고 다음에도 다시 가리지 않는다.
+      await service.retest(1, { code: "fix/x", files: ["conf/접속.txt"] }, user); await settled(); read = await unpack(requests.at(-1)!.bundle);
+      expect([read("conf/접속.txt"), read(".env")]).toEqual(["비밀 주소", null]); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+      expect((await service.files(1, "fix/x")).files).toEqual([".env"]);
+    }
+  });
+
+  it("같은 프로젝트의 다른 채팅에서 검사해도 앞에서 커밋된 사용자의 파일을 가리고, 검사 도중 커밋된 것도 가린다", async () => {
+    const { database, service, requests, settled, reply, commitAll, work } = await fixing(); await service.stop(1, user); const count = requests.length;
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'claude', 't2', 'running', '다른 채팅')").run();
+    await service.start(2, { files: [] }, user); await settled(); commitAll();
+    expect((await service.files(2, null)).files.sort()).toEqual([...hidden].sort());
+    await reply(count + 1, MAP); const read = await unpack(requests[count + 1].bundle); expect(git(work, "status", "--porcelain")).toBe("");
+    expect([read("src/a.ts"), ...hidden.map(read)]).toEqual(["고침", null, null, "주소: 예시\n"]);
+  });
+
+  it("두 채팅이 따로 고쳤어도 다른 채팅에서 나중에 커밋된 사용자의 파일을 가린다", async () => {
+    const { database, service, settled, commitAll, work } = await fixing(); await service.stop(1, user);
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'claude', 't2', 'running', '다른 채팅')").run();
+    database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, phase, status, findings_json, created_at) SELECT 'other', 2, settings_json, phase, status, findings_json, created_at FROM security_scans WHERE chat_id = 1").run();
+    write(work, "새 비밀.txt", "나중에 만든 비밀"); service.fix(1, { ids: [1] }, user); await settled(); await service.stop(1, user); commitAll();
+    expect((await service.files(2, null)).files.sort()).toEqual([...hidden, "새 비밀.txt"].sort());
+  });
+
+  it("사용자가 되돌린 파일을 나중에 고치면 고친 내용을 가리지 않는다", async () => {
+    const { work, service, world, requests, settled, latest } = await fixing(); await service.stop(1, user); git(work, "checkout", "--", "설정.yml");
+    const count = requests.length; service.fix(1, { ids: [1] }, user); await settled();
+    write(work, "설정.yml", "주소: 예시\n확인: 켬\n"); git(work, "commit", "-qm", "고침", "설정.yml"); write(work, "src/a.ts", "고침");
+    world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+    const read = await unpack(requests[count].bundle); expect([read("설정.yml"), read("src/a.ts"), read("운영 접속.txt")]).toEqual(["주소: 예시\n확인: 켬\n", "고침", null]);
+    expect(JSON.stringify(latest())).not.toContain("earlier");
   });
 
   it("고치면서 .gitignore가 바뀌거나 커밋에 들어가도 원래 있던 사용자의 파일은 보내지 않고, 보고 고르면 보낸다", async () => {

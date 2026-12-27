@@ -173,7 +173,7 @@
 | `src/server/core/prompt-match.ts` | `normalizePrompt` | 보낸 글과 CLI가 기록한 글을 견줄 때 공백 차이를 없앤다(#246) |
 | `src/server/providers/codex-rollout-file.ts` | `rolloutWrittenAt` | 윈도우에서 수정 시각이 멈춘 Codex 기록의 마지막 쓴 시각(#246) |
 | `src/server/core/windows-command.ts` | `resolveCommand`, `resolvePtyCommand`, `isWindowsScript` | Windows의 `codex.cmd`·`claude.cmd` 같은 스크립트형 CLI를 Node가 셸 없이 실행하지 못하는 문제(EINVAL)를 피해 `cmd.exe /d /s /c`로 감싼다. Codex app-server 실행·CLI 인증 상태/로그인 터미널·에이전트 연동 명령이 함께 쓴다(#143). |
-| `src/server/core/git-command.ts`, `tests/git-safe-command.test.ts` | `gitInvocation`, `runGitCommand` | WAM이 실행하는 Git에서 저장소에 적힌 프로그램(훅·필터·fsmonitor·외부 diff)이 돌지 않게 한다. |
+| `src/server/core/git-command.ts`, `tests/git-safe-command.test.ts` | `gitInvocation`, `runGitCommand` | WAM이 실행하는 Git에서 저장소에 적힌 프로그램(훅·필터·fsmonitor·외부 diff·하위 모듈 설정·원격 접속 명령·서명 확인)이 돌지 않게 한다. |
 | `src/server/core/secret-files.ts` | `isSecretFileName`, `SNAPSHOT_EXCLUDES` | 화면에 보이거나 다른 컴퓨터로 보내지 않을 비밀 파일 이름. |
 | `src/server/core/windows-command.ts`의 `configuredExecutable`, `tests/configured-executable.test.ts` | 지정한 Codex 실행 파일 | `CODEX_CLI_PATH`로 지정한 파일을 찾기·앱 서버·tmux 채팅·직접 터미널이 모두 같이 쓰게 한다(#122) |
 | `src/shared/providers.ts`, `src/server/core/provider-labels.ts` | `PROVIDER_IDS`, `PROVIDER_INFO`, `PROVIDER_LABELS`, `PROVIDER_OPTIONS`, `isProvider`, `PROVIDER_EXCEPTIONS`, `providersWith`, `supportsFeature` | 공급자 목록·이름·CLI 명령과, 기능에서 빠진 공급자의 이유를 관리하는 유일한 곳. 서버·화면·MCP 도구가 모두 여기서 가져온다(#229) |
