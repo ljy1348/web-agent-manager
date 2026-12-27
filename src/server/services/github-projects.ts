@@ -4,6 +4,7 @@ import { execFile } from "node:child_process";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { assertAllowedPath, safeBasename } from "../core/security";
+import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 import { GitDataCache } from "./git-cache";
@@ -42,10 +43,18 @@ interface ProjectRecord {
 }
 
 // 프로젝트·GitHub 명령을 셸 없이 제한 시간 안에서 실행한다. Windows에서는 .cmd/.bat shim을 감싸 실행한다.
-function runCommand(command: string, args: string[], cwd: string): Promise<string> {
+async function runCommand(command: string, args: string[], cwd: string): Promise<string> {
+  // 등록된 폴더의 설정에 적힌 명령이 실행되지 않게 Git은 공통 함수로, gh는 같은 제한을 건 환경으로 실행한다.
+  if (command === "git") {
+    try { return (await runGitCommand(cwd, args, { timeout: 120_000 })).stdout.trim(); } catch (error) {
+      const failure = error as Error & { stderr?: string; stdout?: string };
+      throw new Error(String(failure.stderr || failure.stdout || failure.message).trim());
+    }
+  }
+  const env = command === "gh" ? await ghEnvironment(cwd, args) : process.env;
   return new Promise((resolve, reject) => {
     const resolved = resolveExecutableCommand(command, args, findExecutable);
-    execFile(resolved.command, resolved.args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env: process.env, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(resolved.command, resolved.args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(String(stderr || stdout || error.message).trim()));
         return;

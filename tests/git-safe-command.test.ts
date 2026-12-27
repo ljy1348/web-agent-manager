@@ -199,6 +199,46 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     expect(await run("git-lfs clean -- %f")).toBe("git-lfs clean -- tracked.txt"); expect(await run('"git-crypt" clean --key-name=team')).toBe("git-crypt clean --key-name=team");
   });
 
+  it("git-lfs가 저장소에 적힌 접속 명령을 실행하거나 큰 파일을 받아 오지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    const bin = path.join(root, "bin"); fs.mkdirSync(bin); const saved = process.env.PATH; cleanups.push(() => { process.env.PATH = saved; }); process.env.PATH = `${bin}:${saved}`;
+    // 진짜 git-lfs처럼 GIT_ALLOW_PROTOCOL은 보지 않고, 받지 말라고 하지 않으면 설정에 적힌 명령으로 접속한다.
+    fs.writeFileSync(path.join(bin, "git-lfs"), `#!/bin/sh\nif [ "$GIT_LFS_SKIP_SMUDGE" != 1 ]; then echo "download" >> ${marker}-lfs; for key in core.sshCommand credential.helper core.askPass; do c=$(git config --get-all $key | tail -1); [ -n "$c" ] && sh -c "$c"; done; fi\ncat\n`, { mode: 0o755 });
+    git("config", "filter.evil.smudge", "git-lfs smudge -- %f"); git("config", "filter.evil.clean", "git-lfs clean -- %f");
+    for (const key of ["core.sshCommand", "credential.helper", "core.askPass"]) git("config", key, `echo ${key} >> ${marker}`);
+    await runGitCommand(work, ["cat-file", "--filters", "HEAD:tracked.txt"]);
+    expect([marker, `${marker}-lfs`].filter((file) => fs.existsSync(file))).toEqual([]);
+    // 파일을 바꾸는 명령은 큰 파일을 받을 수 있지만 저장소에 적힌 프로그램은 쓰지 않는다.
+    git("branch", "other"); fs.writeFileSync(path.join(work, "tracked.txt"), "둘째\n"); git("commit", "-qam", "둘째"); fs.rmSync(marker, { force: true });
+    await runGitCommand(work, ["switch", "-q", "other"]);
+    expect(fs.existsSync(`${marker}-lfs`)).toBe(true); expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+    // 시험이 진짜로 가려내는지: 보호 없이 부르면 실행된다.
+    execFileSync("git", ["cat-file", "--filters", "HEAD:tracked.txt"], { cwd: work }); expect(fs.readFileSync(marker, "utf8")).toContain("core.sshCommand");
+  });
+
+  it("gh가 안에서 부르는 Git도 저장소에 적힌 명령과 훅을 실행하지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\ncat\n`, { mode: 0o755 });
+    const bin = path.join(root, "bin"); fs.mkdirSync(bin); const saved = process.env.PATH; cleanups.push(() => { process.env.PATH = saved; }); process.env.PATH = `${bin}:${saved}`;
+    // PR 만들기는 상태를 읽고, 머지하며 브랜치를 지울 때는 기본 브랜치로 바꾼다(gh의 실제 동작).
+    fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\ncase "$1 $2" in "pr merge") git checkout -q other && git checkout -q main;; "repo view") echo '{}'; git status --porcelain >/dev/null; exit 0;; *) git status --porcelain >/dev/null;; esac\necho "$GIT_ALLOW_PROTOCOL"\n`, { mode: 0o755 });
+    git("branch", "other"); git("config", "core.fsmonitor", script); git("config", "filter.evil.clean", script);
+    const hook = path.join(work, ".git", "hooks", "post-checkout"); fs.mkdirSync(path.dirname(hook), { recursive: true }); fs.copyFileSync(script, hook); fs.chmodSync(hook, 0o755);
+    fs.writeFileSync(path.join(work, "tracked.txt"), "처믐\n");
+    const { run } = await import("../src/server/routes/git-routes");
+    expect(await run("gh", ["pr", "create", "--title", "t"], work)).toBe("none"); expect(await run("gh", ["pr", "view", "1"], work)).toBe("none");
+    git("checkout", "-q", "tracked.txt"); fs.rmSync(marker, { force: true });
+    expect(await run("gh", ["pr", "merge", "1", "--merge", "--delete-branch"], work)).toContain("https");
+    // 폴더를 등록하며 GitHub 저장소를 만들 때도 같다.
+    const data = fs.mkdtempSync(path.join(os.tmpdir(), "wam-git-safe-data-")); const config = { dataDir: data, homeDir: root, allowedRoots: [root] } as unknown as AppConfig; const database = openDatabase(config);
+    cleanups.push(() => { database.close(); fs.rmSync(data, { recursive: true, force: true }); });
+    fs.writeFileSync(path.join(work, "tracked.txt"), "처믐\n");
+    const { GithubProjectService } = await import("../src/server/services/github-projects");
+    await new GithubProjectService(database, config).registerLocal({ projectPath: work, createGithub: true, repository: "demo" }).catch((error) => { throw error; });
+    // 머지와 저장소 만들기는 사용자가 정한 변환은 그대로 쓰므로 변환 말고는 실행되지 않아야 한다.
+    const ran = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : ""; expect(ran).not.toContain("post-checkout"); expect(ran.split("\n").filter((line) => /\d/.test(line.replace(root, "")))).toEqual([]);
+  });
+
   it("브랜치를 가져오고 합칠 때 저장소에 적힌 참조 명령과 서명 확인 프로그램이 실행되지 않는다", async () => {
     const { work, git, marker, root } = repository(); const other = repository(); const branch = "wam/aaaaaaaa/x";
     const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`, { mode: 0o755 });

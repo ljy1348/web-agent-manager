@@ -6,7 +6,7 @@ import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
-import { runGitCommand } from "../core/git-command";
+import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
 import { assertGitBranch, type GitWorkspaceService } from "../services/git-workspaces";
@@ -35,7 +35,7 @@ type GhObject = Record<string, unknown>;
 // 지정 작업 디렉터리에서 인자 배열 기반 명령을 실행한다.
 export async function run(command: string, args: string[], cwd: string): Promise<string> {
   try {
-    const { stdout } = command === "git" ? await runGitCommand(cwd, args) : await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
+    const { stdout } = command === "git" ? await runGitCommand(cwd, args) : await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: command === "gh" ? await ghEnvironment(cwd, args) : process.env });
     return stdout.trim();
   } catch (error) {
     // 실패 문구에도 원격 주소의 계정·토큰이 들어올 수 있다.

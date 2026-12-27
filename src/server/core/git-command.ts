@@ -13,6 +13,8 @@ const HOOK_COMMANDS = new Set(["commit", "push"]);
 const FILTER_KEYS = /^(?:filter\.[^]*\.(?:clean|smudge|process)|lfs\.(?:extension\.[^]*\.(?:clean|smudge)|customtransfer\.[^]*\.path))$/;
 // 원격과 주고받을 때 실행할 명령을 정하는 설정들
 const TRANSPORT_KEYS = /^(?:core\.(?:sshcommand|gitproxy|askpass)|credential\.(?:[^]*\.)?helper|remote\.[^]*\.(?:uploadpack|receivepack|vcs)|protocol\.(?:[^]*\.)?allow)$/;
+// 그 가운데 git-lfs도 읽어 실행하는 것. git-lfs는 GIT_ALLOW_PROTOCOL을 따르지 않으므로 접속하지 않을 때는 직접 비운다.
+const TRANSPORT_PROGRAMS = /^(?:core\.(?:sshcommand|gitproxy|askpass)|credential\.(?:[^]*\.)?helper)$/;
 // 합칠 커밋의 서명을 확인하는 프로그램. 저장소에 적힌 것은 믿지 않고 확인 실패로 다룬다.
 const SIGNATURE_KEYS = /^gpg\.(?:[^]*\.)?program$/;
 // Git이 원래 아는 접속 방식. 이 밖의 주소는 `git-remote-이름` 프로그램을 실행한다.
@@ -63,17 +65,33 @@ async function safeEnvironment(cwd: string, base: NodeJS.ProcessEnv, command: st
   // 읽기만 하는 명령은 원격에 접속하지 않는다. 일부 파일을 받지 않은 저장소(partial clone)는 보기만 해도 Git이 적힌 주소에서 받아 온다.
   // 묶음 파일을 가져올 때는 파일만 읽는다. 작업 폴더를 바꾸는 명령은 빠진 파일을 받아야 할 수 있어 저장소에 접속 명령이 적혀 있지 않을 때만 접속한다.
   const offline = isolate || command === "fetch" || !WRITE_COMMANDS.has(command) || local.some(([key]) => TRANSPORT_KEYS.test(key));
-  const network = { GIT_ALLOW_PROTOCOL: command === "fetch" ? "file" : offline ? "none" : KNOWN_PROTOCOLS, ...(offline ? { GIT_NO_LAZY_FETCH: "1" } : {}) };
+  if (offline) for (const [key] of local) if (TRANSPORT_PROGRAMS.test(key)) replace(key, "");
+  // 조회할 때 git-lfs는 큰 파일을 받지 않고 가리키는 글만 준다.
+  const network = { GIT_ALLOW_PROTOCOL: command === "fetch" ? "file" : offline ? "none" : KNOWN_PROTOCOLS, ...(offline ? { GIT_NO_LAZY_FETCH: "1" } : {}), ...(isolate ? { GIT_LFS_SKIP_SMUDGE: "1" } : {}) };
+  return withSettings({ ...base, ...network }, settings);
+}
+
+// 저장소 설정보다 앞서는 값을 환경 변수로 더한다.
+function withSettings(base: NodeJS.ProcessEnv, settings: Array<[string, string]>): NodeJS.ProcessEnv {
+  if (!settings.length) return base;
   const start = Number(base.GIT_CONFIG_COUNT) || 0;
-  return { ...base, ...network, ...(settings.length ? { GIT_CONFIG_COUNT: String(start + settings.length), ...Object.fromEntries(settings.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${start + index}`, key], [`GIT_CONFIG_VALUE_${start + index}`, value]])) } : {}) };
+  return { ...base, GIT_CONFIG_COUNT: String(start + settings.length), ...Object.fromEntries(settings.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${start + index}`, key], [`GIT_CONFIG_VALUE_${start + index}`, value]])) };
+}
+
+// 자동 정리(gc)도 저장소에 적힌 명령을 실행할 수 있어, 사용자가 누른 커밋과 푸시에서만 한다. 하위 모듈은 그 안의 설정으로 돌기 때문에 함께 바꾸거나 가져오지 않는다.
+const ALWAYS_OFF = { "core.fsmonitor": "false", "log.showSignature": "false", "diff.submodule": "short", "core.alternateRefsCommand": "true" };
+const AUTOMATIC_OFF = { "core.hooksPath": "/dev/null", "maintenance.auto": "false", "gc.auto": "0", "submodule.recurse": "false", "fetch.recurseSubmodules": "false" };
+
+// gh가 안에서 부르는 Git에도 같은 제한을 건다. PR 만들기는 상태를 읽고, 머지는 브랜치를 바꾸고 받아 온다.
+export async function ghEnvironment(cwd: string, args: string[], base: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
+  const writes = ["pr merge", "pr checkout", "repo clone", "repo create"].includes(args.slice(0, 2).join(" "));
+  return withSettings(await safeEnvironment(cwd, base, writes ? "merge" : "status", !writes), Object.entries({ ...ALWAYS_OFF, ...AUTOMATIC_OFF }));
 }
 
 // Git에 넘길 인자와 환경. 조회나 자동 작업만으로 저장소의 설정·훅에 적힌 명령이 실행되지 않게 한다.
 export async function gitInvocation(cwd: string, args: string[], options: Pick<GitOptions, "env" | "isolateFilters"> = {}): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const at = commandIndex(args); const command = args[at] ?? "";
-  // 자동 정리(gc)도 저장소에 적힌 명령을 실행할 수 있어, 사용자가 누른 커밋과 푸시에서만 한다. 하위 모듈은 그 안의 설정으로 돌기 때문에 함께 바꾸거나 가져오지 않는다.
-  const automatic = HOOK_COMMANDS.has(command) ? {} : { "core.hooksPath": "/dev/null", "maintenance.auto": "false", "gc.auto": "0", "submodule.recurse": "false", "fetch.recurseSubmodules": "false" };
-  const guards = Object.entries({ "core.fsmonitor": "false", "log.showSignature": "false", "diff.submodule": "short", "core.alternateRefsCommand": "true", ...automatic }).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
+  const guards = Object.entries({ ...ALWAYS_OFF, ...(HOOK_COMMANDS.has(command) ? {} : AUTOMATIC_OFF) }).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
   // 하위 모듈 안은 그 모듈의 설정으로 검사하므로 들어가지 않는다. 가리키는 커밋이 바뀐 것은 번호로만 보인다(diff.submodule).
   const flags = command === "status" ? ["--ignore-submodules=dirty"] : command === "diff" ? ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"] : ["show", "log"].includes(command) ? ["--no-ext-diff", "--no-textconv"] : command === "fetch" ? ["--no-recurse-submodules"] : [];
   const base = options.env ?? process.env;
