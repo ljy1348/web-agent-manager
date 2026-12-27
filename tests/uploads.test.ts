@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { IncomingMessage } from "node:http";
+import http, { type IncomingMessage } from "node:http";
+import net from "node:net";
 import { Readable, PassThrough } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { processMultipartFiles, streamToFile } from "../src/server/core/uploads";
@@ -73,5 +74,38 @@ describe("multipart 조기 거부", () => {
     }, async () => {})).rejects.toThrow("전체 크기가 제한을 초과했습니다");
 
     expect(destroySpy).toHaveBeenCalled();
+  });
+});
+
+describe("받는 도중의 거절", () => {
+  // 파일이 다 오기 전에 거절하면 오류가 시험 밖으로 새어 서버가 꺼지던 문제. 새면 vitest가 실패로 처리한다.
+  it.each([
+    ["바로 던짐", () => { throw new Error("거절"); }],
+    ["약속으로 거절", async () => { throw new Error("거절"); }],
+    ["조금 뒤 거절", async () => { await new Promise((resolve) => setTimeout(resolve, 20)); throw new Error("거절"); }],
+  ] as Array<[string, () => Promise<void>]>)("%s: 이유로 답하고 다음 업로드도 받는다", async (_name, refuse) => {
+    const root = temporaryDirectory(); let handler: Parameters<typeof processMultipartFiles>[2] = refuse;
+    const leaked: unknown[] = []; const leak = (error: unknown): void => { leaked.push(error); }; process.on("uncaughtExceptionMonitor", leak);
+    const server = http.createServer((request, response) => {
+      processMultipartFiles(request, { destinationDir: root, maxFileBytes: 1_000_000, maxTotalBytes: 1_000_000, maxFiles: 5 }, (...input) => handler(...input))
+        .then(() => response.end("저장함"), (error: Error) => { response.statusCode = 403; response.end(error.message); });
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    // 파일의 앞부분만 먼저 보내고 나머지는 거절된 뒤에 보낸다.
+    const send = (): Promise<string> => new Promise((resolve, reject) => {
+      const head = '--XX\r\nContent-Disposition: form-data; name="files"; filename="a.txt"\r\nContent-Type: text/plain\r\n\r\n앞'; const rest = `${"뒤".repeat(500)}\r\n--XX--\r\n`;
+      let text = ""; const socket = net.connect((server.address() as net.AddressInfo).port, "127.0.0.1", () => {
+        socket.write(`POST / HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary=XX\r\nContent-Length: ${Buffer.byteLength(head + rest)}\r\n\r\n${head}`);
+        setTimeout(() => socket.write(rest), 60);
+      });
+      socket.on("data", (chunk) => { text += chunk; }); socket.on("error", reject); socket.on("close", () => resolve(text));
+    });
+    try {
+      expect(await send()).toMatch(/^HTTP\/1\.1 403[\s\S]*거절/);
+      expect(leaked).toEqual([]);
+      handler = async (stream) => { await streamToFile(stream, root, "a.txt"); };
+      expect(await send()).toContain("저장함");
+      expect(fs.readFileSync(path.join(root, "a.txt"), "utf8")).toBe(`앞${"뒤".repeat(500)}`);
+    } finally { process.off("uncaughtExceptionMonitor", leak); server.close(); }
   });
 });
