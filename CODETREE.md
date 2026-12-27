@@ -39,6 +39,7 @@
 | `src/server/core/security.ts` | 비밀번호/토큰/경로/파일명 유틸, `dummyPasswordHash`, `foldFileName` | scrypt와 계정 열거 완화용 고정 더미 해시, 쿠키·토큰 해시, 타이밍 세이프 비교, 허용 루트와 파일명·ANSI 정규화. `foldFileName`은 macOS가 같은 파일로 여는 글자(ſ와 s 등)를 하나로 맞춘다 `prepareNewPath`는 새로 만들 폴더가 링크를 따라 허용 루트 밖으로 나가지 않는지 확인하고 부모를 만든다. |
 | `src/server/core/audit.ts` | `loginClientIp` | 사설망 프록시 뒤에서도 로그인 시도 제한과 기록에 쓸 실제 접속 주소를 구한다. 위조될 수 있어 내부망 판정에는 쓰지 않는다(#109). `loginProxyIp`는 여러 접속자가 함께 쓰는 프록시 주소로, 헤더를 꾸며 제한을 피하지 못하게 합쳐 셀 때 쓴다. |
 | `src/server/core/login-rate-limit.ts` | `LoginRateLimiter` | IP 전체 요청 창, IP+계정 연속 실패 잠금(5회), 모든 IP를 합친 계정 잠금(30회, 최근 로그인한 IP는 제외), 잠금별 단일 감사 결정, TTL 정리와 메모리 항목 상한 적용 프록시 주소 하나의 전체 시도도 센다(300회). |
+| `src/server/core/login-device.ts` | `rememberLoginDevice`, `knownLoginDevice` | 로그인에 성공한 브라우저에 서명한 쿠키를 주고, 계정이 잠겼을 때 그 브라우저인지 확인 |
 | `src/server/core/http-security.ts` | `createHttpSecurityHeaders` | CSP·프레임·MIME·권한·referrer·교차 출처 정책과 HTTPS HSTS를 적용하며 Vite 개발 인라인 모듈만 별도 허용 |
 | `src/server/core/audit.ts` | `writeAudit`, `loginRequestIdentifiers` | 민감 원문을 제외한 감사 이벤트 저장. `loginRequestIdentifiers`는 로그인 요청의 추적 식별자(원격 주소·`X-Forwarded-For`·`X-Real-IP`·User-Agent·Origin·Referer·Accept-Language)를 길이 제한과 함께 모으며, 비밀번호·세션 토큰·CSRF·일회용 코드 원문과 Cookie·Authorization 헤더는 넣지 않는다 |
 | `src/server/core/uploads.ts` | `processMultipartFiles`, `streamToFile` | multipart의 파일당·총량·개수·시간·동시 요청·디스크 여유 제한과 중단 정리. 총량·동시성 조기 거부 시 요청 소켓을 `destroy()`해 아직 전송 중인 바디가 응답 전달을 막아 클라이언트가 pending으로 멈추는 것을 방지. `0600` 임시 파일 후 hard link no-replace 또는 명시적 overwrite로 원자 반영하고 크기·해시 반환 파일명은 UTF-8로 읽는다(#103). |

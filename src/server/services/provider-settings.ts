@@ -254,7 +254,9 @@ export class ProviderSettingsService {
     while (!lstat(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
     if (!lstat(base) && inside(folder, base)) return;
     const [realBase, home] = [fs.realpathSync(base), fs.realpathSync(this.homeDir)];
-    if (provider !== "codex" && (realBase === home || !inside(home, realBase)) || !inside(realBase, fs.realpathSync(folder))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${relative}`);
+    // 사용자가 CODEX_HOME으로 따로 정한 Codex 폴더만 홈 밖일 수 있다.
+    const chosen = provider === "codex" && path.resolve(this.codexHome) !== path.resolve(this.homeDir, ".codex");
+    if (!chosen && (realBase === home || !inside(home, realBase)) || !inside(realBase, fs.realpathSync(folder))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${relative}`);
   }
 
   // 번들 파일 경로가 해당 공급자의 관리 범위(지침 파일, 스킬 폴더 하위, 훅 파일) 안인지 확인한다.

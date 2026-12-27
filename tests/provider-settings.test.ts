@@ -147,7 +147,7 @@ describe("provider settings backup and sync", () => {
       expect(fs.readdirSync(path.join(home, ".ssh"))).toEqual(["id"]);
     }
     // 번들에 파일이 없어도 훅을 쓰고 지침을 지우므로 같은 검사를 한다.
-    for (const [provider, folder, kept] of [["claude", ".claude", "CLAUDE.md"], ["antigravity", ".gemini", "GEMINI.md"]]) {
+    for (const [provider, folder, kept] of [["claude", ".claude", "CLAUDE.md"], ["antigravity", ".gemini", "GEMINI.md"], ["codex", ".codex", "AGENTS.md"]]) {
       const home = subHome(); const outside = tempDir("wam-settings-outside-"); put(outside, kept, "밖"); put(outside, "config/hooks.json", "{}");
       fs.rmSync(path.join(home, folder), { recursive: true, force: true }); fs.symlinkSync(outside, path.join(home, folder));
       expect(() => apply(home, [provider], [], { claudeHooks: { Stop: [] }, instructionScope: [`${folder}/${kept}`] }), folder).toThrow("설정 폴더를 벗어납니다");

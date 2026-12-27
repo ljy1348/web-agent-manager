@@ -83,7 +83,7 @@ describe("임시 손님과 테스트 전용 계정이 볼 수 있는 것", () =>
   it.each(["test_only", "guest", "regular"] as const)("작업공간 조회에서 %s에게 맡긴 작업의 폴더와 브랜치를 가린다", async (viewer) => {
     const { url, database, root, git } = await serve(viewer, true);
     const folder = `${root}-맡긴`; cleanups.push(() => fs.rmSync(folder, { recursive: true, force: true }));
-    git("branch", "공개"); git("branch", "wam/aaaaaaaa/x"); git("worktree", "add", "-q", "-b", "맡긴-브랜치", folder);
+    git("branch", "공개"); git("branch", "wam/aaaaaaaa/x"); for (const name of ["origin/맡긴-브랜치", "upstream/맡긴-브랜치", "upstream/wam/bbbbbbbb/y"]) git("update-ref", `refs/remotes/${name}`, "HEAD"); git("worktree", "add", "-q", "-b", "맡긴-브랜치", folder);
     database.prepare("UPDATE chats SET worktree_path = ?, git_branch = '맡긴-브랜치' WHERE id = 2").run(folder);
     const text = await (await fetch(`${url}/projects/1/git/workspace`)).text(); const info = JSON.parse(text) as { branches: Array<{ name: string }> };
     expect(info.branches.map(({ name }) => name)).toContain("공개");

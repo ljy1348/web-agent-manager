@@ -460,27 +460,33 @@ describe("인증 라우트 보안", () => {
     expect((database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'auth.reauthenticate.failed'").get() as { count: number }).count).toBe(5);
   });
 
-  it("프록시 뒤의 다른 사용자가 실패해도 내 로그인은 막지 않고, 여러 주소의 공격은 계정 전체로 막는다", async () => {
+  it("남이 계정을 잠가도 로그인한 적이 있는 브라우저는 막지 않고, 주소를 꾸며서는 그 예외를 얻지 못한다", async () => {
     const { database, config } = createTestContext();
-    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('proxy-admin', ?, 'admin')").run(await hashPassword("correct-password"));
-    const baseUrl = await serveAuth(database, config);
-    const login = async (ip: string, password: string) => (await fetch(`${baseUrl}/api/auth/login`, {
-      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip, "x-forwarded-for": `${ip}, 104.16.0.1` }, body: JSON.stringify({ username: "proxy-admin", password }),
-    })).status;
-    expect(await login("198.51.100.7", "correct-password")).toBe(200);
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('proxy-admin', ?, 'admin'), ('other-admin', ?, 'admin')").run(await hashPassword("correct-password"), await hashPassword("other-password"));
+    const baseUrl = await serveAuth(database, config); const cookies: Record<string, string> = {};
+    const login = async (ip: string, password: string, cookie = "", username = "proxy-admin", forwarded = `${ip}, 104.16.0.1`) => {
+      const response = await fetch(`${baseUrl}/api/auth/login`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip, "x-forwarded-for": forwarded, cookie }, body: JSON.stringify({ username, password }) });
+      const device = response.headers.getSetCookie().find((item) => item.startsWith("web_agent_manager_device=")); if (device) { cookies[username] = device.split(";")[0]; expect(device).toMatch(/HttpOnly.*SameSite=Strict/i); }
+      return response.status;
+    };
+    expect(await login("198.51.100.7", "correct-password")).toBe(200); expect(await login("198.51.100.8", "other-password", "", "other-admin")).toBe(200);
     for (let index = 0; index < 5; index += 1) expect(await login("203.0.113.9", "wrong")).toBe(401);
     expect(await login("203.0.113.9", "correct-password")).toBe(429);
-    expect(await login("198.51.100.7", "correct-password")).toBe(200);
-    for (let index = 0; index < 30; index += 1) expect(await login(`203.0.113.${20 + index}`, "wrong")).toBe(401);
-    // 처음 보는 주소는 막지만, 최근 로그인에 성공한 주소는 계속 쓸 수 있다.
-    expect(await login("203.0.113.99", "correct-password")).toBe(429);
-    expect(await login("198.51.100.7", "correct-password")).toBe(200);
-    expect(JSON.parse((database.prepare("SELECT details FROM audit_logs WHERE action = 'auth.login' ORDER BY id DESC LIMIT 1").get() as { details: string }).details)).toMatchObject({ clientIp: "198.51.100.7", clientIpFromHeader: true });
-    // 그 로그인이 다른 프록시를 거친 것이면 같은 주소를 헤더에 적어도 예외를 주지 않는다.
-    database.prepare("UPDATE audit_logs SET details = json_set(details, '$.ip', '172.17.0.9') WHERE action = 'auth.login'").run();
-    for (let index = 0; index < 30; index += 1) await login(`203.0.113.${100 + index}`, "wrong");
-    expect(await login("198.51.100.7", "correct-password")).toBe(429);
-  }, 30_000);
+    for (let index = 0; index < 25; index += 1) expect(await login(`203.0.113.${20 + index}`, "wrong")).toBe(401);
+    // 처음 보는 브라우저는 막는다. 로그인했던 주소를 헤더에 적거나, 다른 계정의 표시나 고친 표시를 보내도 같다.
+    const mine = cookies["proxy-admin"]!;
+    for (const forwarded of ["198.51.100.7, 104.16.0.1", "104.16.0.1", "104.16.0.1, 192.168.1.50"]) expect(await login("198.51.100.7", "correct-password", "", "proxy-admin", forwarded), forwarded).toBe(429);
+    const [name, value] = mine.split("="); const [id, , nonce, mac] = value!.split(".");
+    for (const cookie of [cookies["other-admin"]!, `${name}=${id}.9999999999999.${nonce}.${mac}`, `${name}=x`]) expect(await login("198.51.100.7", "correct-password", cookie), cookie).toBe(429);
+    // 그 브라우저도 다섯 번 틀리면 주소를 바꿔 가며 넣어도 막힌다.
+    expect(await login("203.0.113.99", "correct-password", mine)).toBe(200);
+    for (let index = 0; index < 5; index += 1) expect(await login(`192.0.2.${index}`, "wrong", mine)).toBe(401);
+    expect(await login("192.0.2.99", "correct-password", mine)).toBe(429);
+    // 비밀번호를 바꾸면 예전 표시는 쓸 수 없다.
+    database.prepare("UPDATE users SET password_hash = ? WHERE username = 'other-admin'").run(await hashPassword("changed-password"));
+    for (let index = 0; index < 30; index += 1) await login(`203.0.113.${60 + index}`, "wrong", "", "other-admin");
+    expect(await login("198.51.100.8", "changed-password", cookies["other-admin"]!, "other-admin")).toBe(429);
+  }, 40_000);
 
   it("세션 목록은 대량 세션에서도 100개로 제한하고 현재 세션을 빠르게 반환한다", async () => {
     const { database, config } = createTestContext();

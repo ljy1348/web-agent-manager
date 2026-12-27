@@ -6,6 +6,7 @@ import { createRecentReauthenticationGuard, createWebSession, logout, requireAdm
 import { requireTrustedNetwork } from "../core/network";
 import { loginClientIp, loginProxyIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "../core/security";
+import { knownLoginDevice, rememberLoginDevice } from "../core/login-device";
 import { LoginRateLimiter } from "../core/login-rate-limit";
 import { consumeOneTimeLoginCode, issueOneTimeLoginCode, OneTimeCodeLimitError, ONE_TIME_CODE_TTL_MINUTES, TEMPORARY_SESSION_TTL_MINUTES } from "../core/one-time-login";
 import { MfaService } from "../core/mfa";
@@ -18,14 +19,6 @@ const SESSION_LIST_LIMIT = 100;
 // 로그인 제한에 사용할 클라이언트 주소를 고정 길이 문자열로 정규화한다.
 function loginClientAddress(request: AuthenticatedRequest): string {
   return loginClientIp(request);
-}
-
-// 이 계정으로 이 주소에서 최근 로그인에 성공한 적이 있는지 감사 기록으로 확인한다.
-// 헤더에서 읽은 주소는 꾸밀 수 있으므로 그때와 같은 프록시를 거쳤을 때만 인정한다.
-function hasRecentLoginFrom(database: AppDatabase, username: string, ip: string, proxy: string | undefined): boolean {
-  return !!database.prepare(`SELECT 1 FROM audit_logs a JOIN users u ON u.id = a.user_id
-    WHERE a.action = 'auth.login' AND u.username = ? AND json_extract(a.details, '$.clientIp') = ? AND json_extract(a.details, '$.ip') = ?
-      AND a.created_at > datetime('now', ?) LIMIT 1`).get(username, ip, proxy ?? ip, `-${AUTH_AUDIT_RETENTION_DAYS} days`);
 }
 
 // 실패한 로그인 시도를 민감 정보 없이 감사 로그에 남긴다.
@@ -149,8 +142,10 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const rateLimitUsername = validInput ? username : "<invalid>";
       // 내부에서 쓰는 제한 키(mfa-user·reauth-user)와 겹치지 않게 접두어를 붙인다(#176).
       const limiterKey = `login:${rateLimitUsername}`;
-      const clientAddress = loginClientAddress(request as AuthenticatedRequest);
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, validInput && hasRecentLoginFrom(database, username, clientAddress, loginProxyIp(request)), loginProxyIp(request));
+      // 로그인한 적이 있는 브라우저는 남이 계정을 잠가도 막지 않고, 주소 대신 그 브라우저로 시도를 센다.
+      const device = validInput ? knownLoginDevice(request, database, config, username) : null;
+      const clientAddress = device ?? loginClientAddress(request as AuthenticatedRequest);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, device !== null, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit(rateLimitUsername, "rate_limited", { method: "password", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -176,6 +171,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       }
       const result = createWebSession(database, config, user.id)!;
       setWebSessionCookie(response, config, result.token);
+      rememberLoginDevice(response, database, config, result.user.id);
       writeAudit(database, result.user.id, "auth.login", "user", result.user.id, {
         method: "password",
         username: result.user.username,
@@ -213,6 +209,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const result = createWebSession(database, config, verified.userId);
       if (!result) return response.status(401).json({ error: "로그인 계정을 사용할 수 없습니다." });
       setWebSessionCookie(response, config, result.token);
+      rememberLoginDevice(response, database, config, result.user.id);
       writeAudit(database, result.user.id, "auth.login", "user", result.user.id, { method: verified.method, username: result.user.username, role: result.user.role, temporary: false, sessionExpiresAt: result.expiresAt, networkTrusted: !!request.trustedNetwork, ...loginRequestIdentifiers(request) });
       maybePruneAuthAudits();
       response.json({ user: result.user, csrfToken: result.csrfToken, networkTrusted: !!request.trustedNetwork, temporary: false, sessionExpiresAt: result.expiresAt });

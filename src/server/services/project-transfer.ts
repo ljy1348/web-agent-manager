@@ -126,6 +126,7 @@ export function createProjectArchive(root: string, entries: string[]): Readable 
 // tar.gz를 폴더에 푼다. Windows의 tar는 한글 이름이 든 압축을 읽지 못해(#246) 모든 플랫폼에서 직접 푼다.
 export async function extractTarGz(archiveFile: string, directory: string): Promise<void> {
   const root = fs.realpathSync(directory);
+  const gitLinks: string[] = [];
   const reader = tar.extract();
   const finished = pipeline(fs.createReadStream(archiveFile), createGunzip(), reader);
   finished.catch(() => undefined); // 아래에서 기다릴 때 알린다.
@@ -146,7 +147,7 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
       entry.resume();
     } else if (type === "symlink" && linkname) {
       // Windows는 권한이 없으면 링크를 못 만든다. 그 링크만 빼고 나머지를 푼다.
-      try { fs.symlinkSync(linkname, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
+      try { fs.symlinkSync(linkname, target); if (insideGit) gitLinks.push(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
       entry.resume();
     } else if (type === "file") {
       await pipeline(entry, fs.createWriteStream(target, { mode: mode && mode & 0o777, flags: "wx" }));
@@ -156,6 +157,12 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
     }
   }
   await finished;
+  // 다른 링크를 거쳐 밖을 가리키는 것은 모두 풀린 뒤에야 알 수 있다. 가리키는 곳이 없는 링크도 나중에 밖이 될 수 있어 지운다.
+  for (const link of gitLinks) {
+    let actual: string | null = null;
+    try { actual = fs.realpathSync(link); } catch { /* 끊긴 링크 */ }
+    if (!actual || !isInsideRoot(actual, root)) fs.rmSync(link, { force: true });
+  }
 }
 
 // 가상환경 내부 Python 실행 파일 경로를 플랫폼 규칙에 맞게 만든다.
@@ -322,7 +329,7 @@ export class ProjectTransferReceiver {
   private buildTasks(root: string, steps: EnvironmentStep[], install: boolean, plainWorktrees: boolean): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
     const tasks: ReturnType<ProjectTransferReceiver["buildTasks"]> = [];
     // 채팅 전용 worktree는 원래 컴퓨터의 WAM 데이터 폴더에 있어 복사된 .git에는 없는 경로 기록만 남는다.
-    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }], ...(plainWorktrees ? {} : { skip: "worktree 기록에 다른 폴더를 가리키는 링크가 있어 정리하지 않았습니다." }) });
+    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }], ...(plainWorktrees ? {} : { skip: ".git이 다른 저장소를 가리키거나 worktree 기록에 링크가 있어 정리하지 않았습니다." }) });
     const hasUv = Boolean(findExecutable("uv") ?? undefined);
     for (const step of steps) {
       const cwd = path.join(root, ...step.dir.split("/").filter(Boolean));

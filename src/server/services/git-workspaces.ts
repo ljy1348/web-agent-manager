@@ -53,7 +53,7 @@ export interface GitWorktreeInfo {
 
 // 저장소의 worktree 기록이 다른 폴더를 가리키면 그 폴더를 지우거나 채울 수 있어 멈춘다.
 async function assertPlainWorktrees(cwd: string): Promise<void> {
-  if (!await hasPlainWorktreeRecords(cwd)) throw new Error("이 저장소의 .git/worktrees에 다른 폴더를 가리키는 링크가 있어 작업 폴더를 만들지 않았습니다. 그 링크를 지운 뒤 다시 시도하세요.");
+  if (!await hasPlainWorktreeRecords(cwd)) throw new Error("이 폴더의 .git이 다른 저장소를 가리키거나 .git/worktrees에 링크가 있어 작업 폴더를 만들지 않았습니다. 그것을 고친 뒤 다시 시도하세요.");
 }
 
 export interface GitWorkspaceInfo {

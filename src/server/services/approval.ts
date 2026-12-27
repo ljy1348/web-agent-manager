@@ -74,23 +74,26 @@ const CURSOR = /^[\s│┃]*(?:[❯›●○◉◯>]\s*)*/;
 function optionStart(lines: string[]): number {
   const numbers = lines.map((line) => Number(/^(\d+)[.)]\s/.exec(line.replace(CURSOR, ""))?.[1] ?? 0));
   const start = numbers.lastIndexOf(1);
-  if (start < 0) return lines.length;
+  // y/n을 글자로 답하는 화면에는 번호 선택지가 없으므로 보이는 번호는 명령의 것이다.
+  if (start < 0 || /\b(?:y\/n|yes\/no)\b/i.test(lines.filter((line) => line.trim()).at(-1) ?? "")) return lines.length;
   const listed = numbers.slice(start).filter(Boolean);
-  const mixed = lines.slice(start).some((line, index) => !numbers[start + index] && /^\s*[❯›●○◉◯]/.test(line));
+  const mixed = lines.slice(start).some((line, index) => !numbers[start + index] && /^[\s│┃]*[❯›●○◉◯>]/.test(line));
   return listed.length > 1 && listed.every((number, index) => number === index + 1) && !mixed ? start : lines.length;
 }
 
 // 커서·체크 표시·테두리만 달라진 같은 요청인지 비교할 모양. 명령은 줄과 빈칸까지 글자 그대로 둔다.
 // `>`와 `|`는 명령에도 쓰인다. `>`는 번호 선택지에서만, `|`는 선택지 앞의 모든 줄을 막은 테두리일 때만 뗀다.
 function promptText(summary: string): string {
-  const lines = summary.split("\n").filter((line) => line.replace(/[\s│┃]/g, ""));
-  const start = optionStart(lines);
-  const boxed = start > 0 && lines.slice(0, start).every((line) => /^\s*\|\s.*\s\|\s*$/.test(line));
-  // 선택지를 찾았으면 그 앞은 명령이므로 들여쓰기도 남긴다. 못 찾았으면 커서가 옮겨 다니는 줄이 섞여 있어 앞 빈칸은 견주지 않는다.
-  const edge = start < lines.length ? /^\s*[│┃]\s?|^\s*(?:[❯›●○◉◯]\s*)+/ : /^[\s│┃]*(?:[❯›●○◉◯]\s*)*/;
-  const body = lines.slice(0, start).map((line) => (boxed ? line.replace(/^\s*\|\s?|\s*\|\s*$/g, "") : line).replace(edge, "").replace(/[\s│┃]+$/, ""));
-  const options = lines.slice(start).map((line) => line.replace(CURSOR, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+/g, " ").trim());
-  return [...body, ...options].join("\n");
+  const lines = summary.split("\n");
+  const start = optionStart(lines); const filled = lines.slice(0, start).filter((line) => line.replace(/[\s│┃]/g, ""));
+  const boxed = filled.length > 0 && filled.every((line) => /^\s*\|\s.*\s\|\s*$/.test(line));
+  // 커서와 테두리는 같은 너비의 빈칸으로 바꿔, 커서가 옮겨 가도 명령의 들여쓰기가 그대로 견주어지게 한다.
+  const body = lines.slice(0, start).map((line) => (boxed ? line.replace(/^(\s*)\|/, "$1 ").replace(/\s*\|\s*$/, "") : line).replace(/^[\s│┃❯›●○◉◯]+/, (edge) => edge.replace(/\S/g, " ")).replace(/[\s│┃]+$/, ""));
+  // 요청 전체가 옆으로 옮겨진 것은 달라진 것이 아니다.
+  const indent = Math.min(...body.filter(Boolean).map((line) => line.search(/\S/)));
+  const options = lines.slice(start).filter((line) => line.replace(/[\s│┃]/g, "")).map((line) => line.replace(CURSOR, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+/g, " ").trim());
+  // 명령과 선택지의 경계도 견준다. 경계가 달라지면 명령에 있던 글이 선택지로 읽힌 것이다.
+  return [body.map((line) => line.slice(indent)).join("\n").replace(/^\n+|\n+$/g, ""), ...(options.length ? ["\0", ...options] : [])].join("\n");
 }
 
 // 카드에 저장한 설명을 비교할 모양으로 꺼낸다.

@@ -262,6 +262,15 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     // 번호 없는 선택지가 있는 화면에서는 명령 속 번호를 선택지로 보지 않는다.
     const plain = (command: string): string => `Allow?\n${command}\n❯ Yes\n  No`; const last = service.createTerminalApproval(chatId, "codex", plain("1. rm x\n2. rm y"));
     expect(service.createTerminalApproval(chatId, "codex", plain("> 1. rm x\n2. rm y"))).not.toBe(last);
+    // y/n으로 답하는 화면, `>` 커서를 쓰는 번호 없는 선택지, 번호 없는 화면의 들여쓰기, 따옴표 안의 빈 줄도 명령 그대로 견준다.
+    const yesNo = (command: string): string => `Run bash:\n${command}\nEnter y/n:`; const arrow = (command: string): string => `Allow?\n${command}\n> Yes\n  No`;
+    for (const [before, after] of [[yesNo("  1. echo ok\n  2. rm -rf x"), yesNo("  > 1. echo ok\n  > 2. rm -rf x")], [arrow("  1. echo ok\n  2. rm -rf x"), arrow("  > 1. echo ok\n  2. rm -rf x")],
+      [plain("  python3 -c 'if a:\n    x\n    y'"), plain("  python3 -c 'if a:\n    x\n  y'")], [plain("echo 'a\n\nb'"), plain("echo 'a\nb'")], ["Run\necho 'a\n\nb'\n❯ 1. Yes\n  2. No", "Run\necho 'a\nb'\n❯ 1. Yes\n  2. No"]]) {
+      const first = service.createTerminalApproval(chatId, "codex", before); expect(service.createTerminalApproval(chatId, "codex", before)).toBe(first);
+      expect(service.createTerminalApproval(chatId, "codex", after), after).not.toBe(first);
+    }
+    // 번호 없는 선택지에서도 커서만 옮겨 간 것은 같은 요청이다.
+    const moved = service.createTerminalApproval(chatId, "codex", "Allow?\n  ls\n❯ Yes\n  No"); expect(service.createTerminalApproval(chatId, "codex", "Allow?\n  ls\n  Yes\n❯ No")).toBe(moved);
   });
 
   it("화면에 살아 있는 터미널 승인은 닫으면 작업을 끊는 취소가 아니라 거부로 전달한다", () => {

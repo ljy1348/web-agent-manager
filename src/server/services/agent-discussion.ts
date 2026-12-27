@@ -309,7 +309,7 @@ export class DiscussionService {
     const { database } = this.dependencies;
     const sourceChatId = Number(params.sourceChatId);
     const source = Number.isInteger(sourceChatId) && sourceChatId > 0
-      ? database.prepare("SELECT id FROM chats WHERE id = ?").get(sourceChatId)
+      ? database.prepare("SELECT id FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(sourceChatId)
       : undefined;
     if (!source) throw new Error("토론 결과를 받을 현재 채팅 번호(sourceChatId)가 필요합니다.");
     const topic = typeof params.topic === "string" ? params.topic.trim() : "";

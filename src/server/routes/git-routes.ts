@@ -249,7 +249,9 @@ async function requestWorkspacePath(database: AppDatabase, workspaces: GitWorksp
 function withoutDelegatedWork(database: AppDatabase, projectId: number, info: GitWorkspaceInfo): GitWorkspaceInfo {
   const rows = database.prepare("SELECT git_branch AS branch FROM chats WHERE project_id = ? AND origin <> 'user' AND worktree_path IS NOT NULL").all(projectId) as Array<{ branch: string | null }>;
   const hidden = new Set([...rows.map(({ branch }) => branch), ...info.worktrees.filter((item) => item.path !== info.path).map((item) => item.branch)]);
-  const branches = info.branches.filter(({ name }) => name === info.branch || !hidden.has(name.replace(/^origin\//, "")) && !/^(?:origin\/)?wam\//.test(name));
+  // 원격 이름은 origin이 아닐 수 있어 앞부분을 하나씩 떼며 견준다.
+  const delegated = (name: string): boolean => { const parts = name.split("/"); return parts.some((_, index) => { const rest = parts.slice(index).join("/"); return hidden.has(rest) || index <= 1 && rest.startsWith("wam/"); }); };
+  const branches = info.branches.filter(({ name }) => name === info.branch || !delegated(name));
   return { ...info, worktrees: [], branches: branches.map((item) => ({ ...item, checkedOutPath: null })) };
 }
 

@@ -222,7 +222,9 @@ describe("project transfer to a connected computer", () => {
   it.skipIf(WINDOWS)("받은 .git의 링크를 따라가 옆 폴더를 worktree 기록으로 지우지 않는다", async () => {
     const outside = tempDir("wam-transfer-git-outside-"); put(outside, "sibling/중요.txt", "x");
     const source = tempDir("wam-transfer-git-"); const git = (...args: string[]) => execFileSync("git", args, { cwd: source }); git("init", "-q");
-    for (const [name, target] of [["worktrees", outside], ["worktrees/one", path.join(outside, "sibling")], ["worktrees", "../inside"]]) {
+    // 프로젝트 안의 링크를 한 번 더 거쳐 밖을 가리키는 것도 같다.
+    fs.symlinkSync(outside, path.join(source, "escape"));
+    for (const [name, target] of [["worktrees", outside], ["worktrees/one", path.join(outside, "sibling")], ["worktrees", "../escape"], ["worktrees", "../inside"]]) {
       fs.rmSync(path.join(source, ".git", "worktrees"), { recursive: true, force: true }); fs.mkdirSync(path.join(source, "inside", "keep"), { recursive: true }); put(source, "inside/keep/a.txt", "x");
       fs.mkdirSync(path.dirname(path.join(source, ".git", name)), { recursive: true }); fs.symlinkSync(target, path.join(source, ".git", name));
       const { job } = await receive(source, {});
@@ -231,6 +233,14 @@ describe("project transfer to a connected computer", () => {
       // 밖을 가리키는 링크는 만들지 않고, 안을 가리키는 링크가 남으면 정리를 건너뛴다.
       expect([Boolean(fs.lstatSync(path.join(job.projectPath, ".git", name), { throwIfNoEntry: false })), job.steps[0].status]).toEqual(target === "../inside" ? [true, "skipped"] : [false, "succeeded"]);
     }
+  });
+
+  it.skipIf(WINDOWS)("받은 .git이 옆 저장소를 가리키면 그 저장소의 worktree 기록을 정리하지 않는다", async () => {
+    const other = tempDir("wam-transfer-git-other-"); execFileSync("git", ["init", "-q"], { cwd: other }); put(other, ".git/worktrees/victim/중요.txt", "x");
+    const source = tempDir("wam-transfer-git-common-"); execFileSync("git", ["init", "-q"], { cwd: source }); put(source, ".git/commondir", `${path.join(other, ".git")}\n`);
+    const { job } = await receive(source, {});
+    expect(fs.existsSync(path.join(other, ".git/worktrees/victim/중요.txt"))).toBe(true);
+    expect(job.steps[0].status).toBe("skipped");
   });
 
   it("허용되지 않은 대상 경로에는 폴더도 만들지 않는다", () => {

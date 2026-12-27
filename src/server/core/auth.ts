@@ -258,7 +258,7 @@ export function createWebSession(
 }
 
 // 대표 주소가 HTTPS면 쿠키도 HTTPS 전용으로 만든다. 단, 내부망에서 IP로 직접 연 HTTP 접속은 그러면 로그인할 수 없으므로 뺀다(#140).
-function usesSecureCookie(request: AuthenticatedRequest, config: AppConfig): boolean {
+export function usesSecureCookie(request: AuthenticatedRequest, config: AppConfig): boolean {
   if (!config.publicUrl.startsWith("https://")) return false;
   return request.secure || request.plainHttpAllowed !== true;
 }

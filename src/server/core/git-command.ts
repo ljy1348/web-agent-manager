@@ -117,9 +117,25 @@ export async function gitInvocation(cwd: string, args: string[], options: Pick<G
   return { args: [...guards, ...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], env: trusted ? base : await safeEnvironment(cwd, base, command, isolate) };
 }
 
-// worktree 기록 폴더에 링크가 없는지 본다. 링크가 있으면 Git은 가리키는 곳을 기록으로 보고 `worktree prune`에서 지운다.
+// 이 폴더가 가리키는 저장소가 정말 이 폴더의 것인지 본다. `.git`이나 그 안의 commondir에 옆 저장소를 적어 두면 Git은 그 저장소를 고친다.
+async function ownsRepository(cwd: string): Promise<string | null> {
+  const [top, gitDir, common, extra] = (await runGitCommand(cwd, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"])).stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (!common || extra !== undefined) return null;
+  const real = fs.realpathSync.native; const dot = path.join(top, ".git"); const [actual, shared] = [real(gitDir), real(path.resolve(cwd, common))];
+  // 연결된 worktree는 원래 저장소의 기록이 이 폴더를 되가리킨다.
+  if (actual !== shared) return path.dirname(actual) === path.join(shared, "worktrees") && real(fs.readFileSync(path.join(actual, "gitdir"), "utf8").trim()) === real(dot) ? shared : null;
+  const kind = fs.lstatSync(dot);
+  if (kind.isDirectory()) return real(dot) === actual ? shared : null;
+  if (!kind.isFile()) return null;
+  // 하위 모듈은 저장소의 core.worktree가 이 폴더를 되가리킨다.
+  const back = (await runGitCommand(cwd, ["config", "--file", path.join(actual, "config"), "core.worktree"]).catch(() => null))?.stdout.trim();
+  return back && real(path.resolve(actual, back)) === real(top) ? shared : null;
+}
+
+// worktree 기록을 정리하거나 새로 만들어도 이 저장소만 바뀌는지 본다. 기록에 링크가 있으면 Git은 가리키는 곳을 기록으로 보고 `worktree prune`에서 지운다.
 export async function hasPlainWorktreeRecords(cwd: string): Promise<boolean> {
-  const gitDir = path.resolve(cwd, (await runGitCommand(cwd, ["rev-parse", "--git-common-dir"])).stdout.replace(/\r?\n$/, ""));
+  const gitDir = await ownsRepository(cwd).catch(() => null);
+  if (!gitDir) return false;
   const records = path.join(gitDir, "worktrees");
   const kind = fs.lstatSync(records, { throwIfNoEntry: false });
   return !kind || kind.isDirectory() && fs.readdirSync(records, { withFileTypes: true }).every((entry) => !entry.isSymbolicLink());

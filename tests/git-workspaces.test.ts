@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { assertGitBranch, GitWorkspaceService, parseGitWorktrees } from "../src/server/services/git-workspaces";
+import { hasPlainWorktreeRecords } from "../src/server/core/git-command";
 import { WINDOWS } from "./support/platform";
 
 interface Harness {
@@ -134,6 +135,19 @@ describe("GitWorkspaceService", () => {
     await expect(service.ensureTaskWorktree(projectId, "wam/aaaaaaaa/x", "HEAD")).rejects.toThrow("링크가 있어");
     await expect(service.switchBranch(projectId, { chatId: chatIds[0], branch: "new-one", create: true, mode: "worktree" })).rejects.toThrow("링크가 있어");
     expect(fs.readdirSync(outside)).toEqual(["프로젝트"]);
+  });
+
+  it("저장소가 정말 이 폴더의 것일 때만 worktree 기록을 건드린다", async () => {
+    const { root, repo, service, projectId } = createHarness(); const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args], { cwd });
+    const other = path.join(root, "other"); fs.mkdirSync(other); git(other, "init", "-q"); git(other, "commit", "-qm", "처음", "--allow-empty"); const victim = path.join(other, ".git", "worktrees", "victim"); fs.mkdirSync(victim, { recursive: true });
+    // 정상 저장소의 하위 폴더, 연결된 worktree, 하위 모듈은 그대로 쓸 수 있다.
+    fs.mkdirSync(path.join(repo, "sub-folder")); const linked = path.join(root, "linked"); git(repo, "worktree", "add", "-q", linked); git(repo, "submodule", "--quiet", "add", other, "module");
+    for (const folder of [repo, path.join(repo, "sub-folder"), linked, path.join(repo, "module")]) expect(await hasPlainWorktreeRecords(folder), folder).toBe(true);
+    // .git 파일이나 commondir로 옆 저장소를 가리키면 건드리지 않는다.
+    const fake = path.join(root, "fake"); fs.mkdirSync(fake); fs.writeFileSync(path.join(fake, ".git"), `gitdir: ${path.join(other, ".git")}\n`); expect(await hasPlainWorktreeRecords(fake)).toBe(false);
+    fs.writeFileSync(path.join(repo, ".git", "commondir"), `${path.join(other, ".git")}\n`);
+    await expect(service.ensureTaskWorktree(projectId, "wam/aaaaaaaa/x", "HEAD")).rejects.toThrow("다른 저장소를");
+    expect(fs.existsSync(victim)).toBe(true);
   });
 
   it("같은 브랜치를 고른 채팅들은 한 worktree 폴더를 공유한다", async () => {
