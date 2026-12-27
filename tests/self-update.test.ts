@@ -227,8 +227,8 @@ describe("파일 교체와 되돌리기", () => {
     writePending(root, { from: "0.9.0", to: "0.9.1" });
     return { root, before };
   }
-  // /health에 답하고 /exit을 받으면 업데이트 종료 코드로 끝나는 서버.
-  const fakeServer = (version: string): string => `require("node:http").createServer((q,s)=>{ if(q.url==="/exit"){s.end();setTimeout(()=>process.exit(75),50);return;} s.end(${JSON.stringify(version)}); }).listen(Number(process.env.WEB_AGENT_MANAGER_PORT ?? process.env.MYAGENT_PORT),"127.0.0.1");`;
+  // 진짜 서버처럼 server.env를 읽고, /health에 답하고 /exit을 받으면 업데이트 종료 코드로 끝나는 서버.
+  const fakeServer = (version: string): string => `if(require("node:fs").existsSync("data/server.env"))process.loadEnvFile("data/server.env");require("node:http").createServer((q,s)=>{ if(q.url==="/exit"){s.end();setTimeout(()=>process.exit(75),50);return;} s.end(${JSON.stringify(version)}); }).listen(Number(process.env.WEB_AGENT_MANAGER_PORT ?? process.env.MYAGENT_PORT),"127.0.0.1");`;
 
   async function freePort(): Promise<number> {
     const server = net.createServer(); await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -236,9 +236,10 @@ describe("파일 교체와 되돌리기", () => {
   }
   // 실제 실행기를 띄우고, 응답하는 서버의 버전을 물어보는 함수를 돌려준다.
   async function launch(root: string, prefix = "WEB_AGENT_MANAGER"): Promise<{ version(): Promise<string | null>; exit(): Promise<unknown>; launcher: ChildProcess }> {
-    const port = await freePort();
+    const port = await freePort(); const address = { [`${prefix}_HOST`]: "127.0.0.1", [`${prefix}_PORT`]: String(port) }; const inFile = prefix === "server.env";
+    if (inFile) fs.writeFileSync(path.join(root, "data/server.env"), `WEB_AGENT_MANAGER_HOST=127.0.0.1\nWEB_AGENT_MANAGER_PORT=${port}\n`, { mode: 0o600 });
     const launcher = spawn(process.execPath, ["--import", import.meta.resolve("tsx"), path.join(__dirname, "../scripts/start-server.ts")], {
-      cwd: root, stdio: "ignore", env: { ...process.env, WEB_AGENT_MANAGER_HOST: undefined, WEB_AGENT_MANAGER_PORT: undefined, MYAGENT_HOST: undefined, MYAGENT_PORT: undefined, [`${prefix}_HOST`]: "127.0.0.1", [`${prefix}_PORT`]: String(port), WEB_AGENT_MANAGER_UPDATE_HEALTH_TIMEOUT_MS: "3000" },
+      cwd: root, stdio: "ignore", env: { ...process.env, WEB_AGENT_MANAGER_HOST: undefined, WEB_AGENT_MANAGER_PORT: undefined, MYAGENT_HOST: undefined, MYAGENT_PORT: undefined, WEB_AGENT_MANAGER_DATA_DIR: undefined, MYAGENT_DATA_DIR: undefined, ...(inFile ? {} : address), WEB_AGENT_MANAGER_UPDATE_HEALTH_TIMEOUT_MS: "3000" },
     });
     cleanup.push(() => { launcher.kill(); });
     const get = (url: string): Promise<string | null> => fetch(`http://127.0.0.1:${port}${url}`).then((response) => response.text()).catch(() => null);
@@ -246,7 +247,7 @@ describe("파일 교체와 되돌리기", () => {
   }
   const until = (check: () => Promise<void> | void) => vi.waitFor(check, { timeout: 15_000, interval: 100 });
 
-  it.each(["WEB_AGENT_MANAGER", "MYAGENT"])("새 버전으로 바꿔 띄우고 사용자 데이터는 그대로 둔다(%s 설정)", async (prefix) => {
+  it.each(["WEB_AGENT_MANAGER", "MYAGENT", "server.env"])("새 버전으로 바꿔 띄우고 사용자 데이터는 그대로 둔다(%s 설정)", async (prefix) => {
     const { root } = prepared(fakeServer("0.9.1"));
     const server = await launch(root, prefix);
     await until(async () => expect(await server.version()).toBe("0.9.0"));

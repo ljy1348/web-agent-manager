@@ -1,6 +1,7 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { parseEnv } from "node:util";
 import { openToOthers } from "./owner-only";
 
 export interface AppConfig {
@@ -50,25 +51,31 @@ export interface AppConfig {
 }
 
 // 새 제품 환경변수를 우선하고 기존 MyAgent 변수는 업그레이드 호환값으로 읽는다.
-export function readProductEnv(suffix: string): string | undefined {
-  return process.env[`WEB_AGENT_MANAGER_${suffix}`] ?? process.env[`MYAGENT_${suffix}`];
+export function readProductEnv(suffix: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env[`WEB_AGENT_MANAGER_${suffix}`] ?? env[`MYAGENT_${suffix}`];
 }
 
-// 데이터 폴더의 환경 파일을 읽는다. 실행 계정만 읽을 수 있는 파일만 받고, 이미 지정된 환경변수는 덮어쓰지 않는다.
-function loadOwnerOnlyEnv(relativePath: string, label: string): boolean {
+// 데이터 폴더에 있는 환경 파일의 경로. 없으면 null이고, 실행 계정만 읽을 수 있는 파일이 아니면 거부한다.
+function ownerOnlyEnvFile(relativePath: string, label: string): string | null {
   const dataDir = path.resolve(readProductEnv("DATA_DIR") ?? path.join(process.cwd(), "data"));
   const filename = path.join(dataDir, relativePath);
   let stat: fs.Stats;
   try { stat = fs.lstatSync(filename); }
   catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
   }
   if (!stat.isFile() || openToOthers(stat) || (typeof process.geteuid === "function" && stat.uid !== process.geteuid())) {
     throw new Error(`${label} 환경 파일은 현재 사용자만 읽을 수 있는 일반 파일이어야 합니다.`);
   }
-  process.loadEnvFile(filename);
-  return true;
+  return filename;
+}
+
+// 데이터 폴더의 환경 파일을 읽는다. 이미 지정된 환경변수는 덮어쓰지 않는다.
+function loadOwnerOnlyEnv(relativePath: string, label: string): boolean {
+  const filename = ownerOnlyEnvFile(relativePath, label);
+  if (filename) process.loadEnvFile(filename);
+  return filename !== null;
 }
 
 // 감시 프로세스를 재구성하지 않고도 서버 전용 FCM 환경을 유지한다. 비밀 키 원문은 이 파일이 아닌
@@ -80,6 +87,12 @@ export function loadPrivateFcmEnv(): boolean {
 // 접속 주소·신뢰 프록시 같은 서버 설정을 감시 프로세스를 새로 띄우지 않고 재시작만으로 바꾼다(#140).
 export function loadServerEnv(): boolean {
   return loadOwnerOnlyEnv("server.env", "서버");
+}
+
+// 서버가 loadServerEnv 뒤에 볼 환경변수. 실행기의 환경변수를 바꾸면 파일을 고쳐도 옛 값이 새 서버에 이어지므로 값만 돌려준다.
+export function serverEnv(): NodeJS.ProcessEnv {
+  const filename = ownerOnlyEnvFile("server.env", "서버");
+  return filename ? { ...parseEnv(fs.readFileSync(filename, "utf8")), ...process.env } : process.env;
 }
 
 // web-agent-manager 설치 경로(rootDir)에서 "/home/계정" 부분을 뽑아 설치 계정의 홈을 구한다. systemd 등으로

@@ -1,7 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import http from "node:http";
 import path from "node:path";
-import { readProductEnv } from "../src/server/core/config";
+import { readProductEnv, serverEnv } from "../src/server/core/config";
 import { finishSwap, hasUnfinishedSwap, readPending, swapBack, swapIn, UPDATE_EXIT_CODE, writeUpdateResult, type PendingUpdate } from "../src/server/core/update-swap";
 
 // 서버를 띄우고, 서버가 업데이트를 준비해 종료하면 파일을 바꿔 다시 띄우는 실행기(#118).
@@ -25,13 +25,13 @@ function start(): { process: ChildProcess; exited: Promise<number> } {
   return { process: server, exited };
 }
 
-// 서버가 정상 응답하는지 한 번 확인한다. 예전 이름의 설정도 서버와 똑같이 읽어야 엉뚱한 포트를 보고 되돌리지 않는다.
-function healthy(): Promise<boolean> {
-  const host = readProductEnv("HOST");
+// 서버가 정상 응답하는지 한 번 확인한다. 예전 이름의 설정과 server.env도 서버와 똑같이 읽어야 엉뚱한 포트를 보고 되돌리지 않는다.
+function healthy(env: NodeJS.ProcessEnv): Promise<boolean> {
+  const host = readProductEnv("HOST", env);
   return new Promise((resolve) => {
     const request = http.get({
       hostname: !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host,
-      port: readProductEnv("PORT") || "4317", path: "/health", timeout: 3_000,
+      port: readProductEnv("PORT", env) || "4317", path: "/health", timeout: 3_000,
     }, (response) => { response.resume(); resolve(response.statusCode === 200); });
     request.on("error", () => resolve(false));
     request.on("timeout", () => { request.destroy(); resolve(false); });
@@ -42,10 +42,11 @@ function healthy(): Promise<boolean> {
 async function waitHealthy(exited: Promise<number>): Promise<string | null> {
   let code: number | null = null;
   void exited.then((value) => { code = value; });
+  let env = process.env; try { env = serverEnv(); } catch { /* 읽을 수 없는 파일이면 서버가 이유를 남기고 스스로 끝난다. */ }
   const deadline = Date.now() + HEALTH_TIMEOUT_MS;
   while (Date.now() < deadline) {
     if (code !== null) return `새 버전이 바로 종료됐습니다(코드 ${code}).`;
-    if (await healthy()) return null;
+    if (await healthy(env)) return null;
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   return "새 버전이 제한 시간 안에 응답하지 않았습니다.";
