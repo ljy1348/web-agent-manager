@@ -143,14 +143,20 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
       const known = new Set(allowed); const hidden = (await indexChanges(top, index)).filter((item) => !known.has(item.file));
       if (hidden.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, hidden.map((item) => `${item.mode} ${item.blob}\t${item.file}\0`).join(""));
     }
-    const kept = held.length ? stillHeld(held, listEntries(await git(top, ["ls-files", "--stage", "-z"], index))) : [];
-    if (kept.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, kept.map(({ file, entry, to }) => `${to ?? `0 ${"0".repeat(entry.split(" ")[1].length)}`}\t${file}\0`).join(""));
-    const tree = await git(top, ["write-tree"], env);
-    const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
+    const tree = await treeWithoutHeld(top, index, held);
+    // 이전 코드에도 가려야 할 파일이 커밋돼 있을 수 있다.
+    const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", await withSnapshotIndex(top, assertCommit(base), (_top, before) => treeWithoutHeld(top, before, held))], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
     await git(top, ["update-ref", ref, commit]);
     try { return await createBundle(top, [ref], "큰 파일을 .gitignore에 넣어 주세요."); } finally { await git(top, ["update-ref", "-d", ref]).catch(() => undefined); }
   });
+}
+
+// 임시 인덱스에서 사용자가 본 적 없는 내용을 되돌리거나 빼고 트리로 만든다.
+async function treeWithoutHeld(top: string, env: { GIT_INDEX_FILE: string }, held: HeldFile[]): Promise<string> {
+  const kept = held.length ? stillHeld(held, listEntries(await git(top, ["ls-files", "--stage", "-z"], env))) : [];
+  if (kept.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, kept.map(({ file, entry, to }) => `${to ?? `0 ${"0".repeat(entry.split(" ")[1].length)}`}\t${file}\0`).join(""));
+  return git(top, ["write-tree"], env);
 }
 
 // 사본에 들어갈 파일을 임시 인덱스에 담는다. 사용자의 작업 폴더와 스테이징은 건드리지 않는다.
@@ -174,9 +180,29 @@ export async function snapshotChanges(cwd: string): Promise<string[]> {
   return withSnapshotIndex(cwd, null, async (top, env) => (await indexChanges(top, env)).map((item) => item.file));
 }
 
-// 저장소에 없는 새 파일과 .gitignore로 무시한 파일. 통째로 무시한 폴더는 "/"로 끝나는 이름 하나로 준다.
-export async function outsideFiles(cwd: string): Promise<string[]> {
-  return (await git(cwd, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching"])).split("\0").filter((line) => /^(?:\?\?|!!) /.test(line)).map((line) => line.slice(3));
+// 빈 파일의 내용번호(SHA-1, SHA-256). 내용이 같아도 같은 파일이라고 볼 수 없다.
+export const EMPTY_BLOBS: readonly string[] = ["e69de29bb2d1d6434b8b29ae775ad8c2e48c5391", "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"];
+
+// 마지막 커밋과 다른 모든 파일. 이름이 비밀로 보여 사본에서 빼는 파일도 넣는다.
+// outside는 커밋에 없는 파일(새 파일, 스테이징만 한 파일, 무시한 파일)이고 통째로 무시한 폴더는 "/"로 끝나는 이름 하나다. changed는 커밋에 있지만 고쳐 둔 파일이다. ids는 작업 폴더와 스테이징에 있는 내용번호다.
+export async function localFiles(cwd: string): Promise<{ outside: string[]; changed: string[]; ids: Map<string, string>; staged: string[] }> {
+  const top = await workspaceTop(cwd); const outside: string[] = []; const changed: string[] = []; const staged = new Set<string>();
+  for (const line of (await git(top, ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching"], undefined, true)).split("\0")) {
+    const other = line.match(/^[?!] ([^]+)$/); if (other) { outside.push(other[1]); continue; }
+    const unmerged = line.match(/^u (?:\S+ ){9}([^]+)$/); if (unmerged) { changed.push(unmerged[1]); continue; }
+    const match = line.match(/^1 \S+ \S+ \S+ \S+ \S+ (\S+) (\S+) ([^]+)$/); if (!match) continue;
+    const [, head, index, file] = match;
+    (/^0+$/.test(head) ? outside : changed).push(file);
+    if (index !== head && !/^0+$/.test(index) && !EMPTY_BLOBS.includes(index)) staged.add(index);
+  }
+  // Git에게 바뀌어도 알리지 말라고 해 둔 파일(skip-worktree, assume-unchanged)은 위 목록에 나오지 않는다.
+  const quiet = (await git(top, ["ls-files", "-v", "-z"])).split("\0").filter((line) => /^[a-zS] /.test(line)).map((line) => line.slice(2));
+  const ids = await contentIds(top, [...outside, ...changed, ...quiet]);
+  if (quiet.length) {
+    const committed = await committedFiles(top, "HEAD");
+    for (const file of quiet) if (ids.has(file) && !changed.includes(file) && !committed.get(file)?.endsWith(` ${ids.get(file)}`)) changed.push(file);
+  }
+  return { outside, changed, ids, staged: [...staged] };
 }
 
 // Git이 알려 준 목록에서 파일마다 "모드 내용번호"를 읽는다.
@@ -189,10 +215,10 @@ export async function committedFiles(cwd: string, ref: string): Promise<Map<stri
   return listEntries(await headCommit(cwd, ref) ? await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", ref]) : "");
 }
 
-// 사용자가 본 적 없는데 고치면서 커밋에 들어간 파일. from이 있으면 내용이 그대로일 때만 가리고, to는 되돌릴 내용이다. 없으면 뺀다.
-export interface HeldFile { file: string; from: string | null; to: string | null }
+// 사용자가 본 적 없는데 고치면서 커밋에 들어간 파일. 사용자의 내용과 고친 내용이 섞일 수 있어 더 고쳐도 계속 가린다. to는 되돌릴 내용이고, 없으면 뺀다.
+export interface HeldFile { file: string; to: string | null }
 export function stillHeld(held: HeldFile[], files: Map<string, string>): Array<HeldFile & { entry: string }> {
-  return held.flatMap((item) => { const entry = files.get(item.file); return entry && (!item.from || entry.endsWith(` ${item.from}`)) ? [{ ...item, entry }] : []; });
+  return held.flatMap((item) => { const entry = files.get(item.file); return entry && entry !== item.to ? [{ ...item, entry }] : []; });
 }
 
 // 작업 폴더에 있는 파일의 내용번호. 커밋했을 때와 같은 값이라 이름을 바꿔 복사한 것도 알아본다. 빈 파일, 링크, 1MB가 넘는 파일은 뺀다.
