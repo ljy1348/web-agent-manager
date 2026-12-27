@@ -198,7 +198,7 @@ export class AgentBridge {
       hasOpenWork: (chatId: number) => this.hasOpenWork(chatId),
       startVerification: (request: VerificationRequest) => this.startVerification(request),
       verificationStatus: async (delegationId: string) => await dependencies.remote?.status({ delegationId }) ?? this.withAttention(this.getDelegation({ delegationId })),
-      stopVerification: async (delegationId: string) => dependencies.remote?.stop(delegationId),
+      stopVerification: async (delegationId: string) => { await dependencies.remote?.stop(delegationId); },
       computers: async () => await dependencies.remote?.computers() ?? [],
       docker: (place: string) => this.dockerAt(place),
       validateProvider: (provider: unknown): asserts provider is Provider => this.validateJudge(provider),
@@ -221,6 +221,7 @@ export class AgentBridge {
       database, sessions, workspaces, federation, router,
       send: (params, { route, worktree, workspaceBranch }) => this.wantsRemote(params) ? this.sendRemote(params, route, workspaceBranch) : this.sendDelegation(params, { allowQuestions: true, route, worktree }),
       status: async (delegationId) => await dependencies.remote?.status({ delegationId }) ?? this.getDelegation({ delegationId }),
+      stopRemote: async (delegationId) => await dependencies.remote?.stop(delegationId) ?? false,
     }) : null;
   }
 

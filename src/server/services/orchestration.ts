@@ -42,6 +42,8 @@ interface DelegationView {
   result: { response?: string } | null; question?: { id: string; question: string };
 }
 
+const STOP_WAIT_MS = 30_000;
+
 export interface OrchestrationDependencies {
   database: AppDatabase;
   sessions: Partial<Pick<SessionManager, "stop" | "sendPromptIfRunning">>;
@@ -51,6 +53,8 @@ export interface OrchestrationDependencies {
   // 고른 곳에 새 채팅을 만들거나 같은 채팅에 이어서 보낸다.
   send(params: Record<string, unknown>, options: { route?: WorkRouteResult; worktree?: { path: string; branch: string }; workspaceBranch?: string }): Promise<unknown>;
   status(delegationId: string): Promise<unknown>;
+  // 다른 컴퓨터에 맡긴 일을 멈춘다. 연결이 끊겼으면 기록해 두었다가 다시 이어질 때 멈춘다. 이미 답을 마친 일이면 false다.
+  stopRemote(delegationId: string): Promise<boolean>;
   now?: () => number;
 }
 
@@ -274,11 +278,11 @@ export class OrchestrationService {
         sourceChatId: row.source_chat_id, projectId: row.project_id, createNew: true, prompt: this.buildPrompt(row, task, resumed), idempotencyKey: requestKey(task, 0),
         ...(route.computerId ? { computer: route.computerId } : {}), accountId: route.accountId, provider: route.provider, model: route.model ?? undefined, effort: route.effort ?? undefined,
       }, { route, worktree, ...(branch ? { workspaceBranch: branch } : {}) }) as DelegationView;
-      if (!this.updateTask(task, { delegation_id: sent.delegation.id, chat_id: sent.delegation.target_chat_id })) await this.stopChat({ ...task, chat_id: sent.delegation.target_chat_id });
+      if (!this.updateTask(task, { delegation_id: sent.delegation.id, chat_id: sent.delegation.target_chat_id })) await this.stopChat({ ...task, delegation_id: sent.delegation.id, chat_id: sent.delegation.target_chat_id });
     } catch (error) {
       // 보내다 실패했어도 자식 채팅은 떠 있을 수 있다. 같은 일을 두 곳에서 하지 않게 멈춘다.
       const sent = this.findSent(task);
-      if (sent?.chat) await this.stopChat({ ...task, chat_id: sent.chat });
+      if (sent) await this.stopChat({ ...task, delegation_id: sent.id, chat_id: sent.chat });
       this.recover(row, task, messageOf(error), true);
     }
   }
@@ -424,7 +428,7 @@ export class OrchestrationService {
       const sent = await this.dependencies.send({
         sourceChatId: row.source_chat_id, targetChatId: task.chat_id, prompt: `[WAM 오케스트레이션] ${text}`, idempotencyKey: requestKey(task, turn), ...(task.node_id ? { computer: task.node_id } : {}),
       }, {}) as DelegationView;
-      if (!this.updateTask(task, { turn, delegation_id: sent.delegation.id })) await this.stopChat(task); // 보내는 사이 취소했다.
+      if (!this.updateTask(task, { turn, delegation_id: sent.delegation.id })) await this.stopChat({ ...task, delegation_id: sent.delegation.id }); // 보내는 사이 취소했다.
     } catch (error) { this.failTask(task, `이어서 시키지 못했습니다: ${messageOf(error)}${task.branch ? `. 작업 결과는 ${task.branch} 브랜치에 있습니다.` : ""}`); }
   }
 
@@ -555,9 +559,15 @@ export class OrchestrationService {
 
   // 이 작업이 만든 채팅만 멈춘다. 사용자가 직접 쓰기 시작한 채팅은 건드리지 않는다.
   private async stopChat(task: TaskRow): Promise<void> {
-    if (!task.chat_id) return;
     try {
-      if (task.node_id) { await this.dependencies.federation.request(task.node_id, `/chats/${task.chat_id}/stop`, "POST", {}, 30_000); return; }
+      // 답을 못 받은 요청은 채팅 번호를 아직 모른다. 맡긴 기록으로 멈춰야 나중에라도 닫힌다. 답이 늦은 컴퓨터를 끝없이 기다리지는 않는다.
+      const delegationId = task.node_id ? task.delegation_id ?? this.findSent(task)?.id : undefined;
+      if (delegationId) {
+        const stopping = this.dependencies.stopRemote(delegationId);
+        if (await Promise.race([stopping, new Promise<boolean>((resolve) => { setTimeout(resolve, STOP_WAIT_MS, true).unref(); })])) return;
+      }
+      if (!task.chat_id) return;
+      if (task.node_id) { await this.dependencies.federation.request(task.node_id, `/chats/${task.chat_id}/stop`, "POST", {}, STOP_WAIT_MS); return; }
       const chat = this.dependencies.database.prepare("SELECT origin, status FROM chats WHERE id = ?").get(task.chat_id) as { origin: string; status: string } | undefined;
       if (chat?.origin === "delegation" && !["stopped", "stopping"].includes(chat.status)) await this.dependencies.sessions.stop?.(task.chat_id, null);
     } catch (error) { console.warn("[web-agent-manager:orchestration]", "stop-failed", { chatId: task.chat_id, error: messageOf(error) }); }

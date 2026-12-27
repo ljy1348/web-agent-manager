@@ -303,6 +303,22 @@ describe("취소", () => {
     await tick(3); dependencies.send = send;
     expect(stoppedBefore).toBeGreaterThanOrEqual(0); expect((await status()).a.status).toBe("cancelled"); expect(main.state.stopped.length).toBe(stoppedBefore + 1);
   });
+
+  it("다른 컴퓨터와 연결이 끊긴 사이 취소해도 다시 이어지면 그쪽 채팅을 멈춘다", async () => {
+    pc.state.reply = () => null;
+    const running = (): number => (pc.database.prepare("SELECT COUNT(*) AS n FROM chats WHERE origin = 'delegation' AND status = 'running'").get() as { n: number }).n;
+    // 맡긴 답을 못 받아 채팅 번호를 모르는 때와, 번호를 알지만 멈추라는 요청이 닿지 않는 때.
+    for (const lost of [true, false]) {
+      const { orchestration } = await start([{ key: "a", computer: "맥미니" }]);
+      const { dependencies } = service as any; const send = dependencies.send;
+      if (lost) dependencies.send = async (...args: any[]) => { link.cut = true; try { return await send(...args); } finally { link.cut = false; } };
+      await service.advanceAll(); dependencies.send = send;
+      const { a } = await status(); expect([a.status, Boolean(a.chatId), running()], String(lost)).toEqual(["running", !lost, 1]);
+      link.online = false; await update(orchestration.id, { cancelAll: true }); expect(running()).toBe(1);
+      link.online = true; await tick(2);
+      expect([(await status()).a.status, running(), pc.state.stopped.length], String(lost)).toEqual(["cancelled", 0, lost ? 1 : 2]); later(1000);
+    }
+  });
 });
 
 describe("다른 컴퓨터가 받는 쪽", () => {

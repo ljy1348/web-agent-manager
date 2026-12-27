@@ -195,13 +195,14 @@ export class RemoteDelegationService {
     }
   }
 
-  // 맡긴 채팅을 닫는다. 지금 연결할 수 없으면 표시해 두고 다시 이어졌을 때 닫는다(#252).
-  async stop(id: string): Promise<void> {
+  // 맡긴 채팅을 닫는다. 지금 연결할 수 없으면 표시해 두고 다시 이어졌을 때 닫는다(#252). 이미 답을 마친 일이면 false다.
+  async stop(id: string): Promise<boolean> {
     const row = this.row(id);
-    if (!row || row.status === "completed" || row.status === "failed") return;
+    if (!row || row.status === "completed" || row.status === "failed") return row?.status === "failed";
     this.update(id, { stop_requested_at: this.timestamp() });
     await this.inFlight.get(id);
     await this.refresh(id);
+    return true;
   }
 
   async answer(params: Record<string, unknown>): Promise<unknown | null> {
@@ -267,6 +268,8 @@ export class RemoteDelegationService {
       question_id: questionId, question: questionId ? body.question!.question : null,
       ...(questionId !== row.question_id ? { question_seen_at: null, question_notified_at: null } : {}),
     });
+    // 멈춘 뒤에야 채팅 번호를 알았으면 바로 닫는다. 실패하면 다음 주기에 다시 한다.
+    if (row.stop_requested_at && !row.remote_chat_id && !done && !failed) await this.closeChat(this.row(id)!).catch(() => false);
   }
 
   // 그 컴퓨터의 채팅을 닫는다. 사용자가 이어 쓰는 채팅은 닫지 않고, 닫지 못하면 false로 알려 상태를 확인하고 다음 주기에 다시 한다.
