@@ -7,6 +7,7 @@ import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppDatabase } from "../src/server/core/database";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
+import { isAgentControlFile, windowsName } from "../src/server/core/instruction-files";
 import { createFileRouter } from "../src/server/routes/file-routes";
 import { mode } from "./support/platform";
 
@@ -385,14 +386,19 @@ describe("파일 API", () => {
   it("에이전트 지침과 설정 폴더는 최근 본인 확인 없이 저장하거나 올릴 수 없다", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     const account = path.join(root, "회사계정"); fs.mkdirSync(account);
-    const files = ["CLAUDE.md", "docs/agents.md", "AGENTS.override.md", "GEMINI.md", ".mcp.json", ".claude/settings.json", ".codex/config.toml", ".git/hooks/pre-commit", "회사계정/settings.json"];
-    const ordinary = ["src/index.ts", "docs/claude-guide.md", ".claude/worktrees/w1/src/a.ts"];
+    const files = ["CLAUDE.md", "docs/agents.md", "AGENTS.override.md", "GEMINI.md", ".mcp.json", ".claude/settings.json", ".codex/config.toml", ".git/hooks/pre-commit", "회사계정/settings.json",
+      // 홈 폴더를 등록했을 때의 CLI·Git·셸 설정과, 작업 폴더에서 저장소 위치를 적은 .git 파일
+      ".claude.json", ".gitconfig", ".config/git/config", ".bashrc", ".zshrc", "worktree/.git", ".claude/worktrees/w1/.git"];
+    const ordinary = ["src/index.ts", "docs/claude-guide.md", ".claude/worktrees/w1/src/a.ts", "claude.json", "src/.gitignore", ".config/app.json"];
     for (const file of [...files, ...ordinary]) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), "원래"); }
     const database = { prepare: () => ({ get: () => ({ path: root }), all: () => [{ config_dir: account }], run: () => undefined }) } as unknown as AppDatabase;
     const save = (baseUrl: string, file: string) => fetch(`${baseUrl}/projects/1/files/content`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: file, content: "바뀜" }) });
     const upload = (baseUrl: string, file: string) => { const body = new FormData(); body.append("files", new Blob(["올림"]), path.basename(file)); return fetch(`${baseUrl}/projects/1/files/upload?overwrite=true&path=${encodeURIComponent(path.dirname(file) === "." ? "" : path.dirname(file))}`, { method: "POST", body }); };
 
+    fs.symlinkSync(path.join(root, ".claude/settings.json"), path.join(root, "메모.json"));
+
     const stale = await startFileApi(database, true, false);
+    expect(isAgentControlFile(path.join(root, "메모.json"))).toBe(true);
     for (const file of files) {
       for (const response of [await save(stale, file), await upload(stale, file)]) expect([response.status, await response.json()], file).toEqual([403, expect.objectContaining({ reauthRequired: true })]);
       expect(fs.readFileSync(path.join(root, file), "utf8"), file).toBe("원래");
@@ -402,6 +408,11 @@ describe("파일 API", () => {
     const recent = await startFileApi(database, true, true);
     for (const file of files) expect((await save(recent, file)).status, file).toBe(200);
     fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("Windows가 같은 파일로 여는 이름은 같은 이름으로 본다", () => {
+    expect([".git.", ".git ", ".claude.json::$DATA", "CLAUDE.md. ."].map((name) => windowsName(name, "win32"))).toEqual([".git", ".git", ".claude.json", "CLAUDE.md"]);
+    expect(windowsName(".git.", "linux")).toBe(".git.");
   });
 
   it("파일·폴더 삭제는 내부망에서만 허용하고 .git 등 민감 경로는 신뢰 네트워크라도 거부한다", async () => {
