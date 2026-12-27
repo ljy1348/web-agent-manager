@@ -470,8 +470,10 @@ function approvalStart(lines: string[], approval: { footer: number; title: strin
   // 일반 질문은 제목과 선택지만 있으면 답할 수 있다. 관리자 권한 상승처럼 한 번만 허용할 수 없는 권한 요청은 질문이 아니다.
   const command = approval.title === "Run this command?" || approval.options.some(({ label }) => label === "Yes, run command");
   const permission = command || /^Allow\b/.test(approval.title) || approval.options.some(({ label }) => /^Yes, (?:allow|accept|and always)\b/.test(label));
-  if (!permission || above.slice(-40).some((line) => QUESTION_TITLE_PATTERN.test(line))) return { start: Math.max(0, approval.footer - 12), incomplete: false };
   const rule = above.length - 1 - [...above].reverse().findIndex((line) => /^─{8,}\s*$/.test(line));
+  // 질문 창은 가로줄 바로 아래가 질문 제목이다. 위에 지나간 대화나 요청 내용에 같은 글이 있어도 질문으로 보지 않는다.
+  const question = approval.once === null && /^Question \d+\/\d+:/.test(above.slice(rule < above.length ? rule + 1 : 0).find((line) => line.trim()) ?? "");
+  if (question || !permission) { const start = Math.max(0, approval.footer - 12); return { start, incomplete: !question && hidden(rule < above.length ? Math.max(start, rule) : start) }; }
   if (rule < above.length) return { start: Math.max(0, rule - 1), incomplete: command || hidden(Math.max(0, rule - 1)) };
   // 긴 파일은 창이 화면을 가득 채워 구분선이 밀린다. 맨 윗줄이 바꿀 파일의 경로면 요청의 시작이다.
   const first = Math.max(0, above.findIndex((line) => line.trim()));
