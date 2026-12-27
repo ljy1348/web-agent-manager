@@ -19,6 +19,9 @@ export function CodeOptions({ codes }: { codes: Json[] }): React.ReactElement {
 export function SecurityScanDialog({ chatId, code = "", providers, onClose, onStarted }: { chatId: number; code?: string; providers: Json[]; onClose: () => void; onStarted: (scan: Json) => void }): React.ReactElement {
   const [options, setOptions] = useState<Json | null>(null);
   const [form, setForm] = useState({ code: "", scope: "all", depth: "normal", place: "", finders: [] as string[], judge: "" });
+  // 사본에 함께 들어갈 커밋하지 않은 파일. null이면 아직 읽는 중이다.
+  const [files, setFiles] = useState<{ files: string[]; total: number; failed?: boolean } | null>(null);
+  const [excluded, setExcluded] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dismiss = useDialogHistory(true, onClose, "security-scan");
@@ -28,9 +31,15 @@ export function SecurityScanDialog({ chatId, code = "", providers, onClose, onSt
     api(`/chats/${chatId}/security-scan/options`).then((data) => { if (!current) return; setOptions(data); change({ finders: data.finders ?? [], code: data.codes?.some((item: Json) => item.id === code) ? code : "" }); }).catch((caught) => { if (current) setError(caught instanceof Error ? caught.message : "설정을 불러오지 못했습니다."); });
     return () => { current = false; };
   }, [chatId]);
+  useEffect(() => {
+    if (!options) return;
+    let current = true; setFiles(null); setExcluded([]);
+    api(`/chats/${chatId}/security-scan/files?code=${encodeURIComponent(form.code)}`).then((data) => { if (current) setFiles({ files: data.files ?? [], total: data.total ?? 0 }); }).catch(() => { if (current) setFiles({ files: [], total: 0, failed: true }); });
+    return () => { current = false; };
+  }, [chatId, options, form.code]);
   async function submit(event: React.FormEvent): Promise<void> {
     event.preventDefault(); setBusy(true); setError("");
-    try { onStarted((await api(`/chats/${chatId}/security-scan`, { method: "POST", body: JSON.stringify({ ...form, finder: form.finders[0] ?? "" }) })).scan); dismiss(); } catch (caught) { setError(caught instanceof Error ? caught.message : "시작하지 못했습니다."); setBusy(false); }
+    try { onStarted((await api(`/chats/${chatId}/security-scan`, { method: "POST", body: JSON.stringify({ ...form, excluded, finder: form.finders[0] ?? "" }) })).scan); dismiss(); } catch (caught) { setError(caught instanceof Error ? caught.message : "시작하지 못했습니다."); setBusy(false); }
   }
   const areas = options?.depths.find((item: Json) => item.id === form.depth)?.areas;
   return createPortal(<div className="modal-backdrop" role="presentation">
@@ -40,6 +49,12 @@ export function SecurityScanDialog({ chatId, code = "", providers, onClose, onSt
         {options.codes?.length > 1 && <label>검사할 코드<select value={form.code} onChange={(event) => change({ code: event.target.value })}><CodeOptions codes={options.codes} /></select></label>}
         {options.code && !form.code && <p className="project-form-note">검사할 코드: {options.code.branch ?? "브랜치 없음"} · 마지막 커밋 {day(options.code.committedAt)}</p>}
         {!form.code && options.code?.newer && <p className="project-form-note assignment-warning" role="note">오래된 코드입니다. {options.code.newer.branch}에 {options.code.newer.commits}개 커밋이 더 있습니다({day(options.code.newer.committedAt)}). 이미 고친 문제가 다시 나올 수 있으니 이 폴더를 업데이트하거나 위에서 새 코드를 고르세요.</p>}
+        {files?.failed && <p className="project-form-note assignment-warning" role="note">함께 보낼 파일 목록을 확인하지 못했습니다. 커밋하지 않은 파일도 들어갈 수 있습니다.</p>}
+        {Boolean(files?.total) && <details><summary>커밋하지 않은 파일 {files!.total}개{excluded.length ? ` 중 ${excluded.length}개 뺌` : "도 보냅니다"}</summary><div className="scan-files">
+          <button type="button" onClick={() => setExcluded(excluded.length ? [] : files!.files)}>{excluded.length ? "모두 넣기" : "모두 빼기"}</button>
+          {files!.files.map((file) => <label className="check-row" key={file}><input type="checkbox" checked={!excluded.includes(file)} onChange={(event) => setExcluded((current) => event.target.checked ? current.filter((item) => item !== file) : [...current, file])} /><span>{file}</span></label>)}
+          {files!.total > files!.files.length && <p className="project-form-note">너무 많아 {files!.files.length}개만 보여 줍니다. 나머지도 함께 보내므로 뺄 것은 .gitignore에 적어 주세요.</p>}
+        </div></details>}
         <div className="assignment-columns">
           <label>범위<select value={form.scope} onChange={(event) => change({ scope: event.target.value })}><option value="all">전체 코드</option><option value="recent">최근 바뀐 코드</option></select></label>
           <label>깊이<select value={form.depth} onChange={(event) => change({ depth: event.target.value })}>{options.depths.map((item: Json) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
@@ -51,9 +66,9 @@ export function SecurityScanDialog({ chatId, code = "", providers, onClose, onSt
           <label>확인할 모델<select value={form.judge} onChange={(event) => change({ judge: event.target.value })}><option value="">자동 (찾지 않은 모델)</option>{providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         </div></div></details>
         <p className="project-form-note">{areas === 1 ? "한 번에 전체를 찾고" : `먼저 정리한 뒤 최대 ${areas}개 분야로 나눠 찾고`}, 찾은 것은 다른 모델이 확인합니다. 깊을수록, 모델이 많을수록 사용량이 늘어납니다.</p>
-        <p className="project-form-note">이 프로젝트의 사본만 검사합니다. 커밋하지 않은 파일도 넣고, .gitignore에 있는 파일과 .env·키처럼 비밀 파일로 보이는 것은 뺍니다. 외부 주소는 검사하지 않습니다. DB가 필요하면 도커로 띄우므로 도커를 쓸 수 있는 컴퓨터가 더 정확합니다.</p>
+        <p className="project-form-note">이 프로젝트의 사본만 검사합니다. 커밋하지 않은 파일도 넣고, .gitignore에 있는 파일과 .env·키처럼 이름이 비밀 파일로 보이는 것은 뺍니다. 이름으로 알 수 없는 것은 위 목록에서 빼 주세요. 외부 주소는 검사하지 않습니다. DB가 필요하면 도커로 띄우므로 도커를 쓸 수 있는 컴퓨터가 더 정확합니다.</p>
         {error && <div className="error" role="alert">{error}</div>}
-        <div className="dialog-actions"><button type="button" onClick={() => dismiss()} disabled={busy}>취소</button><button className="primary" disabled={busy || (Boolean(options.finders) && !form.finders.length)}>{busy ? "시작하는 중…" : "검사 시작"}</button></div>
+        <div className="dialog-actions"><button type="button" onClick={() => dismiss()} disabled={busy}>취소</button><button className="primary" disabled={busy || !files || (Boolean(options.finders) && !form.finders.length)}>{busy ? "시작하는 중…" : "검사 시작"}</button></div>
       </form>}
     </section>
   </div>, document.body);

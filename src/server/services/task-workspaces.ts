@@ -132,25 +132,44 @@ export async function exportHead(cwd: string): Promise<string> {
 }
 
 // 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 커밋하지 않은 비밀 파일과 지난 커밋 기록은 넣지 않는다(#213).
-// base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
-export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null): Promise<string> {
-  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
-  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
+// excluded는 사용자가 검사 창에서 뺀 파일이다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
+export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, excluded: string[] = []): Promise<string> {
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
-  const env = { ...identity, GIT_INDEX_FILE: path.join(directory, "index") };
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
-  try {
-    if (source || await headCommit(top)) await git(top, ["read-tree", source ?? "HEAD"], env);
-    if (!source) await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES], env, true);
+  return withSnapshotIndex(cwd, source, excluded, async (top, index) => {
+    const env = { ...identity, ...index };
     const tree = await git(top, ["write-tree"], env);
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
     await git(top, ["update-ref", ref, commit]);
-    return await createBundle(top, [ref], "큰 파일을 .gitignore에 넣어 주세요.");
-  } finally {
-    await git(top, ["update-ref", "-d", ref]).catch(() => undefined);
-    fs.rmSync(directory, { recursive: true, force: true });
-  }
+    try { return await createBundle(top, [ref], "큰 파일을 .gitignore에 넣어 주세요."); } finally { await git(top, ["update-ref", "-d", ref]).catch(() => undefined); }
+  });
+}
+
+// 사본에 들어갈 파일을 임시 인덱스에 담는다. 사용자의 작업 폴더와 스테이징은 건드리지 않는다.
+async function withSnapshotIndex<Result>(cwd: string, source: string | null, excluded: string[], work: (top: string, env: { GIT_INDEX_FILE: string }) => Promise<Result>): Promise<Result> {
+  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
+  const env = { GIT_INDEX_FILE: path.join(directory, "index") };
+  try {
+    if (source || await headCommit(top)) await git(top, ["read-tree", source ?? "HEAD"], env);
+    if (!source) {
+      // 뺀 파일이 많으면 명령 길이 한도를 넘으므로 파일로 넘긴다.
+      const paths = path.join(directory, "paths");
+      fs.writeFileSync(paths, [".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES, ...excluded.map((file) => `:(top,exclude,literal)${file}`)].join("\0"));
+      await git(top, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env, true);
+    }
+    return await work(top, env);
+  } finally { fs.rmSync(directory, { recursive: true, force: true }); }
+}
+
+// 사본에 커밋된 내용과 다르게 들어갈 파일. 검사하기 전에 사용자에게 보여 준다.
+export async function snapshotChanges(cwd: string): Promise<string[]> {
+  return withSnapshotIndex(cwd, null, [], async (top, env) => {
+    const output = await headCommit(top) ? await git(top, ["diff", "--cached", "--name-status", "--no-renames", "-z", "HEAD"], env) : (await git(top, ["ls-files", "-t", "-z"], env)).replaceAll(/(^|\0)H /g, "$1A\0");
+    const parts = output.split("\0");
+    return parts.flatMap((status, index) => index % 2 === 0 && status && status !== "D" ? [parts[index + 1]] : []);
+  });
 }
 
 // 바뀐 곳만 볼 때 견줄 커밋을 찾는다. 지난 검사 때 커밋이 먼저고, 없으면 기본 브랜치와 갈라진 곳이다. 바뀐 것이 없으면 null이다.

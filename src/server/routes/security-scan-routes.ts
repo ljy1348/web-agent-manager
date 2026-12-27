@@ -16,6 +16,9 @@ export function createSecurityScanRouter(scans: SecurityScanService): Router {
   router.get("/chats/:id/security-scan/options", requireAdmin, async (request, response, next) => {
     try { response.json(await scans.options(chatId(request.params.id))); } catch (error) { next(error); }
   });
+  router.get("/chats/:id/security-scan/files", requireAdmin, async (request, response, next) => {
+    try { response.json(await scans.files(chatId(request.params.id), typeof request.query.code === "string" ? request.query.code : null)); } catch (error) { next(error); }
+  });
   router.post("/chats/:id/security-scan", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try { response.status(201).json({ scan: await scans.start(chatId(request.params.id), request.body ?? {}, request.authUser!) }); } catch (error) { next(error); }
   });

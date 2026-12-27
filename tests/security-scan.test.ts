@@ -8,7 +8,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { SecurityScanService } from "../src/server/services/security-scan";
 import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
-import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode } from "../src/server/services/task-workspaces";
+import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges } from "../src/server/services/task-workspaces";
 import { GitWorkspaceService } from "../src/server/services/git-workspaces";
 import type { VerificationRequest } from "../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./support/two-computers";
@@ -57,6 +57,45 @@ function setup(cores = 4, remoteCores: number | null = null) {
   const reply = async (index: number, response: string): Promise<void> => { const key = [...world.states.keys()].find((item) => item.startsWith(`d${index}-`))!; world.states.set(key, { status: "completed", response }); await service.advanceAll(); await service.advanceAll(); };
   return { root, work, database, world, requests, prompts, sessions, notify, service, settled, start, reply, latest: () => service.latest(1)! };
 }
+
+describe("검사 사본에 들어갈 파일", () => {
+  const unpack = async (bundle: string): Promise<(file: string) => string | null> => {
+    const folder = temporary(); await checkoutBundle(folder, "check", bundle);
+    return (file) => fs.existsSync(path.join(folder, file)) ? fs.readFileSync(path.join(folder, file), "utf8") : null;
+  };
+
+  it("이름이 비밀로 보이는 미커밋 파일은 목록에도 사본에도 없다", async () => {
+    const { work } = setup();
+    const secrets = ["dev.db", "dev.db-wal", "dev.db-journal", "local.db.bak", "a.sqlite3-shm", "AuthKey_ABC.p8", "firebase-adminsdk-abc.json", "client_secret_123.json", "secret.json", "terraform.tfstate", "prod.tfvars", ".docker/config.json", "sub/.kube/config", ".pypirc", "id_rsa_work", ".envs/prod", "dump.sql", "db-backup.sql", ".claude/settings.local.json"];
+    for (const file of secrets) write(work, file, "비밀");
+    const normal = ["migrations/001_init.sql", "src/db.ts", "src/dbdump.ts", ".claude/settings.json"]; for (const file of normal) write(work, file, "코드");
+    expect((await snapshotChanges(work)).sort()).toEqual([...normal].sort());
+    const read = await unpack(await exportSnapshot(work, null));
+    for (const file of secrets) expect(read(file), file).toBeNull();
+    for (const file of normal) expect(read(file), file).toBe("코드");
+  });
+
+  it("뺀 파일은 커밋된 내용만 남고, 검사 도중 생긴 파일은 넣지 않는다", async () => {
+    const { work, service, requests, start, reply } = setup();
+    write(work, "src/a.ts", "고치는 중"); write(work, " 앞 빈칸[1].txt", "내부 메모"); write(work, "넣을 것.txt", "넣음"); fs.mkdirSync(path.join(work, "빈 폴더"));
+    const shown = await service.files(1, null);
+    expect(shown).toEqual({ files: expect.arrayContaining(["src/a.ts", " 앞 빈칸[1].txt", "넣을 것.txt"]), total: 3 });
+    await start({ excluded: ["src/a.ts", " 앞 빈칸[1].txt", 3, ""] });
+    let read = await unpack(requests[0].bundle);
+    expect([read("src/a.ts"), read(" 앞 빈칸[1].txt"), read("넣을 것.txt")]).toEqual(["코드", null, "넣음"]);
+    write(work, "나중에 생긴 메모.txt", "보여 준 적 없음"); await reply(1, MAP);
+    read = await unpack(requests[1].bundle);
+    expect([read("나중에 생긴 메모.txt"), read(" 앞 빈칸[1].txt"), read("넣을 것.txt")]).toEqual([null, null, "넣음"]);
+    expect(git(work, "status", "--porcelain")).toContain("src/a.ts");
+  });
+
+  it("커밋이 없는 저장소와 브랜치만 고른 때에도 목록이 맞다", async () => {
+    const empty = temporary(); git(empty, "init", "-q"); write(empty, " 첫 파일.txt", "1"); write(empty, "H 둘째.txt", "2");
+    expect((await snapshotChanges(empty)).sort()).toEqual([" 첫 파일.txt", "H 둘째.txt"]);
+    const { work, service } = setup(); git(work, "branch", "feat/only"); write(work, "미커밋.txt", "x");
+    expect(await service.files(1, "feat/only")).toEqual({ files: [], total: 0 });
+  });
+});
 
 describe("취약점 검사 답 읽기 (#213)", () => {
   it("마지막 json 블록만 쓰고 모양이 틀린 값은 버린다", () => {

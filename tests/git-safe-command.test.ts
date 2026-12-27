@@ -101,6 +101,7 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", () => {
 describe("코드 내용을 보는 권한", () => {
   it("비밀 파일 이름을 알아본다", () => {
     for (const name of ["server.key", "CERT.PEM", "id_rsa", "credentials.json", "credentials-prod.json", "google-services.json", "prod.env", "server.key "]) expect(isSecretFileName(name), name).toBe(true);
+    for (const name of ["AuthKey_ABC.p8", "app-firebase-adminsdk-abc.json", "client_secret_123.json", "secret.json", "terraform.tfstate", "terraform.tfstate.backup", "prod.tfvars", ".pypirc"]) expect(isSecretFileName(name), name).toBe(true);
     for (const name of ["keyboard.ts", "key.ts", "environment.md", "id_rsa.pub", "monkey"]) expect(isSecretFileName(name), name).toBe(false);
   });
 

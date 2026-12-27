@@ -3,6 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 // 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#213).
 const CODES = [{ id: "chore/worktree-cleanup", branch: "chore/worktree-cleanup", folder: "/workspace/order-api", committedAt: "2026-10-19T03:00:00Z", current: true }, { id: "fix/order-owner-check-and-search-injection", branch: "fix/order-owner-check-and-search-injection", folder: "/workspace/order-api-fix", committedAt: "2026-12-27T03:00:00Z", current: false }, { id: "feat/order-history", branch: "feat/order-history", folder: null, committedAt: "2026-12-26T03:00:00Z", current: false }];
 const OPTIONS = { codes: CODES, finders: ["codex"], declined: ["claude"], code: { branch: "chore/worktree-cleanup", committedAt: "2026-10-19T03:00:00Z", newer: { branch: "origin/feat/order-history", committedAt: "2026-12-26T03:00:00Z", commits: 287 } }, depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
+const FILES = ["src/main/java/com/example/order/api/OrderQueryController.java", "docs/고객사 회의 메모와 접속 방법 정리 (2026년 12월).md", ...Array.from({ length: 12 }, (_, index) => `src/test/java/com/example/order/OrderScenario${index + 1}Test.java`)];
 const finding = (id: number, values: Record<string, unknown>): Record<string, unknown> => ({ id, line: 42, summary: "주문을 조회할 때 로그인한 사람의 주문인지 확인하지 않습니다.", scenario: "로그인한 사용자가 주소의 번호만 바꿔 다른 사람의 주문과 주소를 볼 수 있습니다.", fix: "조회 조건에 주문한 사람을 넣으세요.", reply: "", disputes: 0, evidence: "두 계정을 만들어 다른 계정의 주문 번호로 요청했고 200과 주소가 돌아왔습니다.", status: "confirmed", retest: null, retestNote: "", ...values });
 const FINDINGS = [
   finding(2, { title: "상품 검색에서 SQL 주입", severity: "critical", file: "src/main/java/com/example/product/ProductRepository.java", line: 88 }),
@@ -18,6 +19,7 @@ async function mockApi(page: Page) {
     if (url.pathname.startsWith("/api/chats/1/security-scan")) {
       if (state.missing) return route.fulfill({ status: 404, json: { error: "없음" } });
       if (url.pathname.endsWith("/options")) return route.fulfill({ json: OPTIONS });
+      if (url.pathname.endsWith("/files")) return url.searchParams.get("code") ? route.fulfill({ json: { files: [], total: 0 } }) : route.fulfill({ json: { files: FILES, total: FILES.length } });
       if (url.pathname.endsWith("/dismiss")) { const { id } = route.request().postDataJSON(); state.scan!.findings = (state.scan!.findings as Array<Record<string, unknown>>).map((item) => item.id === id ? { ...item, status: "false", retest: null } : item); }
       else if (url.pathname.endsWith("/fix")) { state.fixed.push(route.request().postDataJSON()); Object.assign(state.scan!, { status: "running", phase: "fix", tasks: [] }); }
       else if (url.pathname.endsWith("/retest")) { state.rechecked.push(route.request().postDataJSON()); Object.assign(state.scan!, { status: "running", phase: "retest", repeat: false, round: 1, settings: { code: route.request().postDataJSON().code }, findings: (state.scan!.findings as Array<Record<string, unknown>>).map((item) => item.status === "false" ? item : { ...item, retest: "fixing" }) }); }
@@ -63,6 +65,13 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await expect(finders.getByLabel("Codex")).toBeChecked(); await expect(finders.getByLabel("Claude")).not.toBeChecked();
     await finders.getByLabel("Codex").uncheck(); await expect(dialog.getByRole("button", { name: "검사 시작" })).toBeDisabled();
     await finders.getByLabel("Codex").check(); await finders.getByLabel("Claude").check();
+    // 함께 보낼 커밋하지 않은 파일을 보고 뺄 수 있다.
+    await dialog.getByText("커밋하지 않은 파일 14개도 보냅니다").click();
+    await dialog.getByLabel(/고객사 회의 메모/).uncheck(); await expect(dialog.getByText("커밋하지 않은 파일 14개 중 1개 뺌")).toBeVisible();
+    expect(await fits(dialog.locator(".scan-files"))).toBe(true); await page.screenshot({ path: `artifacts/security-files-${viewport.name}.png` });
+    await dialog.getByRole("button", { name: "모두 넣기" }).click(); await dialog.getByRole("button", { name: "모두 빼기" }).click(); await expect(dialog.getByText("14개 중 14개 뺌")).toBeVisible();
+    await dialog.getByRole("button", { name: "모두 넣기" }).click(); await dialog.getByLabel(/고객사 회의 메모/).uncheck();
+    await dialog.getByText("커밋하지 않은 파일 14개 중 1개 뺌").click();
     await page.screenshot({ path: `artifacts/213-security-form-${viewport.name}.png` });
     // 코드를 받을 수 없는 옛 버전은 이유와 함께 고를 수 없게 한다(#241).
     await expect(dialog.getByRole("option", { name: "옛 버전 맥 (앱 업데이트 필요)" })).toHaveAttribute("disabled", "");
@@ -70,7 +79,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     state.fail = "Git 저장소가 아니어서 검사할 수 없습니다.";
     await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog.getByRole("alert")).toHaveText(state.fail);
     state.fail = ""; await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog).toHaveCount(0);
-    expect(state.posted).toEqual([{ code: "", scope: "all", depth: "normal", place: "node-1", finders: ["codex", "claude"], finder: "codex", judge: "" }]);
+    expect(state.posted).toEqual([{ code: "", scope: "all", depth: "normal", place: "node-1", finders: ["codex", "claude"], excluded: [FILES[1]], finder: "codex", judge: "" }]);
     await expect(panel.getByRole("link", { name: "위험한 곳 정리 Codex 진행 중" })).toHaveAttribute("href", "/?node=node-1&chat=31");
 
     // 멈추기는 글자가 아니라 버튼으로 보이고, 작업 목록보다 위에 있다(#249).
