@@ -339,7 +339,7 @@ async function main(): Promise<void> {
   app.use("/api/auth", createAuthRouter(database, config));
   app.use("/api", createMobileTrustBootstrapRouter(database, config, mobileTrust));
   // 훅을 보낸 채팅은 채팅마다 다른 값으로 확인한다. 헤더에 적힌 번호만으로는 다른 채팅인 척할 수 있다.
-  const hookChat = (request: Request): number | null => callers.fromHook(request.headers[CHAT_REF_HEADER], request.headers.authorization, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER]), runtime.hookToken);
+  const hookChat = (request: Request): number | null => callers.fromHook(request.headers[CHAT_REF_HEADER], request.headers.authorization, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER]));
   app.post("/internal/claude/permission", (request, response, next) => {
     const chatId = hookChat(request);
     if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });

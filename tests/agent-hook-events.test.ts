@@ -76,7 +76,7 @@ describe("CLI 훅 런타임 설정", () => {
     // 채팅 입력을 가로막는 auto mode 설정 안내를 끈다(#205).
     expect(settings.skillOverrides).toEqual({ "auto-mode-setup": "off" });
     // 모든 채팅이 함께 쓰는 값은 설정 파일에도 실행 환경에도 넣지 않는다.
-    expect(JSON.stringify([settings, runtime.hookEnvironment])).not.toContain(runtime.hookToken);
+    expect(JSON.stringify([settings, runtime.hookEnvironment])).not.toMatch(/Bearer|HOOK_TOKEN/);
     expect(fs.statSync(runtime.claudeSettingsFile).mode & 0o777).toEqual(mode(0o600));
   });
 

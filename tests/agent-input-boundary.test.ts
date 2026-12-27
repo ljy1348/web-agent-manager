@@ -134,14 +134,37 @@ describe("부른 채팅 확인", () => {
     expect(await request(socketPath, { method: "projects.list" })).toMatchObject({ ok: true });
   });
 
-  it("훅은 자기 채팅으로만 받고, 공용 토큰은 새 값을 받은 적 없는 채팅에만 통한다", () => {
-    const { callers } = setup();
+  it("훅은 자기 채팅으로만 받고, 공용 토큰은 새 값 없이 아직 떠 있는 예전 채팅에만 통한다", () => {
+    const { root, database } = setup();
+    fs.writeFileSync(path.join(root, "hook-token"), "공용\n"); fs.writeFileSync(path.join(root, "claude-web-settings.json"), "{}");
+    const callers = new ChatCallerRegistry(database, root);
     const ref = callers.environment(1)[CHAT_REF_ENV];
-    expect(callers.fromHook(ref, undefined, 2, "공용")).toBe(1);
-    expect(callers.fromHook("2.x", "Bearer 공용", 2, "공용")).toBeNull();
-    expect(callers.fromHook(undefined, "Bearer 공용", 1, "공용")).toBeNull();
-    expect(callers.fromHook(undefined, "Bearer 공용", 2, "공용")).toBe(2);
-    expect(callers.fromHook(undefined, "Bearer 다름", 2, "공용")).toBeNull();
+    expect(callers.fromHook(ref, undefined, 2)).toBe(1);
+    expect(callers.fromHook("2.x", "Bearer 공용", 2)).toBeNull();
+    expect(callers.fromHook(undefined, "Bearer 공용", 1)).toBeNull();
+    expect(callers.fromHook(undefined, "Bearer 공용", 2)).toBe(2);
+    expect(callers.fromHook(undefined, "Bearer 다름", 2)).toBeNull();
+    expect(callers.identify(undefined, "delegation.send", { sourceChatId: 2 })).toEqual({ sourceChatId: 2 });
+    // 멈춘 채팅의 번호로는 예전 방식도 통하지 않는다.
+    database.prepare("UPDATE chats SET status = 'stopped' WHERE id = 2").run();
+    expect(callers.fromHook(undefined, "Bearer 공용", 2)).toBeNull();
+    expect(() => callers.identify(undefined, "delegation.send", { sourceChatId: 2 })).toThrow("확인할 수 없습니다");
+    // 예전 채팅이 하나도 없으면 다음에 켤 때 공용 토큰 파일을 지운다.
+    const later = new ChatCallerRegistry(database, root);
+    expect(["hook-token", "claude-web-settings.json"].filter((name) => fs.existsSync(path.join(root, name)))).toEqual([]);
+    database.prepare("UPDATE chats SET status = 'running' WHERE id = 2").run();
+    for (const token of ["공용", "null", ""]) expect(later.fromHook(undefined, `Bearer ${token}`, 2)).toBeNull();
+    expect(later.fromHook(ref, undefined, null)).toBe(1);
+  });
+
+  it("켤 때마다 값이 바뀌고, 데이터 폴더와 DB에는 값을 만들 수 있는 것이 남지 않는다", () => {
+    const { root, database, callers } = setup();
+    const first = callers.environment(1)[CHAT_REF_ENV]; const second = callers.environment(1)[CHAT_REF_ENV];
+    expect(callers.verify(first)).toBeNull(); expect(callers.verify(second)).toBe(1);
+    expect(callers.verify(second.replace("1.", "2."))).toBeNull();
+    const stored = (database.prepare("SELECT caller_ref_hash AS hash FROM chats WHERE id = 1").get() as { hash: string }).hash;
+    expect(callers.verify(stored)).toBeNull(); expect(callers.verify(`1.${stored}`)).toBeNull(); expect(second).not.toContain(stored);
+    expect(fs.readdirSync(root).filter((name) => /secret|token/.test(name))).toEqual([]);
   });
 
   it("Codex에는 WAM MCP가 등록된 설정일 때만 환경변수 이름을 넘긴다", () => {

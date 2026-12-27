@@ -2037,8 +2037,8 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE chats ADD COLUMN preset_version_id TEXT REFERENCES agent_preset_versions(id) ON DELETE SET NULL");
     database.exec("ALTER TABLE chats ADD COLUMN preset_config_json TEXT");
   }
-  if (!presetChatColumns.some((column) => column.name === "caller_bound")) {
-    database.exec("ALTER TABLE chats ADD COLUMN caller_bound INTEGER NOT NULL DEFAULT 0");
+  if (!presetChatColumns.some((column) => column.name === "caller_ref_hash")) {
+    database.exec("ALTER TABLE chats ADD COLUMN caller_ref_hash TEXT");
   }
   const taskColumns = database.prepare("PRAGMA table_info(agent_tasks)").all() as Array<{ name: string }>;
   if (!taskColumns.some((column) => column.name === "acceptance_criteria_json")) {

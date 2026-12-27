@@ -1,12 +1,9 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../core/config";
 import { CHAT_REF_ENV } from "./chat-caller";
 
 export interface RuntimeFiles {
-  // 이전 버전에서 시작한 채팅의 훅만 확인하는 공용 값. 새 채팅에는 주지 않는다.
-  hookToken: string;
   claudeSettingsFile: string;
   hookEnvironment: Record<string, string>;
   // WAM Codex 채팅 실행에만 붙이는 훅 주입 인자(`-c hooks.*=...`). 신뢰 우회 플래그는 어댑터가 함께 붙인다.
@@ -38,13 +35,6 @@ export function installGrokHooks(grokHooks: RuntimeFiles["grokHooks"], grokHome:
   return file;
 }
 
-// 앱 내부 훅 인증 토큰을 처음 한 번만 생성하고 권한을 제한한다.
-function loadOrCreateHookToken(dataDir: string): string {
-  const file = path.join(dataDir, "hook-token");
-  if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(32).toString("base64url"), { mode: 0o600, flag: "wx" });
-  return fs.readFileSync(file, "utf8").trim();
-}
-
 // scripts/의 훅 브리지를 운영에서는 빌드 산출물로, 개발에서는 tsx로 실행하는 명령을 만든다.
 // Windows의 `C:\Program Files\...\node.exe`처럼 공백이 있는 실행 경로도 깨지지 않게 실행 파일을 따옴표로 감싼다.
 export function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = [], shell: "default" | "powershell" = "default"): string {
@@ -65,7 +55,6 @@ function codexHookArg(event: string, command: string, options: { async?: boolean
 
 // Claude·Codex 웹 채팅 훅(승인 브리지·관찰 훅)의 런타임 설정을 만든다.
 export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
-  const hookToken = loadOrCreateHookToken(config.dataDir);
   const claudeEventUrl = `http://127.0.0.1:${config.port}/internal/claude/hook-event`;
   const codexEventUrl = `http://127.0.0.1:${config.port}/internal/codex/hook-event`;
   // 관찰 훅은 프로세스를 띄우지 않는 HTTP 훅이다. 실패는 Claude가 non-blocking 오류로 넘겨 작업을 막지
@@ -80,7 +69,7 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   // SessionStart는 Claude가 HTTP 훅을 건너뛰어(실측 "HTTP hooks are not supported for SessionStart")
   // command 브리지로 받는다. /clear 뒤 새 session ID로 채팅을 옮기는 데 쓴다(#91).
   const eventBridge = (url: string) => bridgeCommand(config, "hook-event-bridge", [url]);
-  // TODO: 예전 이름(claude-web-settings.json)은 이전 버전에서 시작한 Claude 채팅이 아직 읽으므로 건드리지 않는다. 그런 채팅이 없어지면 지운다.
+  // 예전 이름(claude-web-settings.json)은 이전 버전에서 시작한 채팅이 아직 읽을 수 있어 건드리지 않는다. 지우는 일은 ChatCallerRegistry가 한다.
   const claudeSettingsFile = path.join(config.dataDir, "claude-chat-settings.json");
   fs.writeFileSync(claudeSettingsFile, JSON.stringify({
     // 자동 승인 모드에서 거절이 쌓이면 CLI가 스스로 띄우는 설정 안내가 채팅 입력을 가로막는다(#205).
@@ -111,7 +100,6 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   const grokEventHook = { hooks: [{ type: "command", command: eventBridge(`http://127.0.0.1:${config.port}/internal/grok/hook-event`), timeout: 10 }] };
   const grokHooks = { hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled"].map((event) => [event, [grokEventHook]])) };
   return {
-    hookToken,
     claudeSettingsFile,
     hookEnvironment: {
       WEB_AGENT_MANAGER_HOOK_URL: `http://127.0.0.1:${config.port}/internal/claude/permission`,
