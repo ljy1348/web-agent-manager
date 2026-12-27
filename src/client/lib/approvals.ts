@@ -1,38 +1,18 @@
 import type { ApprovalAction, ChatActivity, Json } from "../types";
 import { recentlyDoneInApp } from "../../shared/external-done";
+import { approvalDetail, type ApprovalDetail } from "../../shared/approval-detail";
 
-// Claude 훅의 tool_input은 도구마다 필드가 달라, 사용자가 뭘 승인하는지 한눈에 알아볼 수 있는
-// 대표 필드(명령어·파일 경로)만 뽑는다. 없으면 전체를 짧게 잘라 보여준다.
-function summarizeToolInput(toolInput: Json | undefined): string {
-  if (!toolInput || typeof toolInput !== "object") return "";
-  // ExitPlanMode는 plan 필드에 실제 검토해야 할 계획 전문(수 KB)을 담고 있다. 아래 JSON.stringify
-  // 300자 자르기에 걸리면 줄바꿈이 이스케이프된 채 앞부분만 잘려 나와 계획을 제대로 볼 수 없었다
-  // (실제 승인 화면에서 재현·확인됨) — 이 필드가 있으면 그대로(자르지 않고) 보여준다.
-  if (typeof toolInput.plan === "string") return toolInput.plan;
-  if (typeof toolInput.command === "string") return toolInput.command;
-  if (typeof toolInput.file_path === "string") return toolInput.file_path;
-  if (typeof toolInput.path === "string") return toolInput.path;
-  try {
-    return JSON.stringify(toolInput).slice(0, 300);
-  } catch {
-    return "";
-  }
+// 승인 요청에 든 값을 모두 꺼낸다. 읽을 수 없는 요청은 유형만 보여주고 허용하지 못하게 한다.
+export function approvalContent(item: Json): ApprovalDetail {
+  try { return approvalDetail(item.request_type, JSON.parse(item.request_payload || "{}")); }
+  catch { return { title: "", fields: [{ name: "", value: item.request_type }], session: [], incomplete: true }; }
 }
 
-// 승인 요청 본문을 채팅창과 메뉴에서 표시할 요약으로 변환한다.
+// 승인 요청 본문을 글 하나로 바꾼다.
 export function approvalSummary(item: Json): string {
-  try {
-    const payload = JSON.parse(item.request_payload || "{}");
-    // Claude PermissionRequest 훅은 {summary}가 아니라 tool_name/tool_input을 그대로 담아 보내므로,
-    // 그냥 두면 화면에 "permission"이라는 요청유형 이름만 뜨고 정작 뭘 승인하는지 안 보였다.
-    if (item.request_type === "permission" && payload.tool_name) {
-      const detail = summarizeToolInput(payload.tool_input);
-      return detail ? `${payload.tool_name}: ${detail}` : String(payload.tool_name);
-    }
-    return payload.summary || item.request_type;
-  } catch {
-    return item.request_type;
-  }
+  const { title, fields } = approvalContent(item);
+  const text = fields.map(({ name, value }) => name ? `${name}: ${value}` : value).join("\n");
+  return title && text ? `${title}: ${text}` : title || text;
 }
 
 export interface AskUserQuestionOption { label: string; description?: string; index?: string }
@@ -153,8 +133,12 @@ export function planReviewPayload(item: Json): PlanReviewSpec | null {
   }
 }
 
-// 승인 요청 유형에 맞는 버튼 라벨을 반환한다.
+// 승인 요청 유형에 맞는 버튼 라벨을 반환한다. 전체를 보여주지 못한 요청은 거부만 할 수 있다.
 export function approvalActions(item: Json): ApprovalAction[] {
+  return approvalContent(item).incomplete ? [{ decision: "decline", label: "거부", className: "danger" }] : allActions(item);
+}
+
+function allActions(item: Json): ApprovalAction[] {
   if (item.request_type === "rate_limit_options") return [
     { decision: "accept", label: "재설정까지 대기", className: "primary" },
     { decision: "acceptForSession", label: "플랜 업그레이드" },

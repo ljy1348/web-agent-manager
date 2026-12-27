@@ -7,6 +7,7 @@ import type { Notifier } from "./notifier";
 import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest, CodexStructuredUserInputRequest, CodexStructuredUserInputResponse } from "../providers/codex-structured-session";
 import { readCliPromptSettings } from "./cli-prompt-automation";
 import { PROVIDER_LABELS } from "../core/provider-labels";
+import { sessionPermissions } from "../../shared/approval-detail";
 
 interface ClaudeHookRequest {
   session_id?: string;
@@ -171,8 +172,8 @@ export class ApprovalService {
     return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: behavior } };
   }
 
-  // app-server가 보낸 구조화 승인 요청을 기존 웹 승인 원장·결정 API에 연결한다. adapter가 이미
-  // command/path/reason 원문을 제거한 식별 메타데이터만 받으므로 request_payload에도 민감 원문이 없다.
+  // app-server가 보낸 구조화 승인 요청을 기존 웹 승인 원장·결정 API에 연결한다. 훅 승인과 같이 실행할 내용을
+  // 카드에 보여주고, 내용을 받지 못한 요청은 허용할 수 없게 표시한다.
   async awaitCodexAppServerDecision(request: CodexStructuredApprovalRequest): Promise<CodexStructuredApprovalDecision> {
     const chat = this.database.prepare(`
       SELECT id FROM chats WHERE id = ? AND provider = 'codex' AND provider_session_id = ?
@@ -185,6 +186,7 @@ export class ApprovalService {
       turnId: request.turnId,
       itemId: request.itemId,
       availableDecisions: request.availableDecisions,
+      ...(request.detail ? { detail: request.detail } : { incomplete: true }),
     });
     const duplicate = this.database.prepare(`
       SELECT id FROM approvals
@@ -318,9 +320,16 @@ export class ApprovalService {
 
   // 인증된 사용자의 승인 결정을 저장하고 대기 중인 공급자에 전달한다.
   decide(id: string, decision: ApprovalDecision, user: AuthUser, answer?: string): void {
+    if (decision === "accept" || decision === "acceptForSession") this.assertComplete(id);
     this.assertPlanUnchanged(id);
     this.assertPromptUnchanged(id);
     if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new Error("처리 가능한 승인 요청이 아닙니다.");
+  }
+
+  // 일부만 보여준 요청은 내용을 모르고 허용하는 셈이라 받지 않는다.
+  private assertComplete(id: string): void {
+    const row = this.database.prepare("SELECT request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { request_payload: string } | undefined;
+    if (row && (JSON.parse(row.request_payload) as { incomplete?: boolean }).incomplete) throw new Error("요청 전체를 읽지 못해 여기서 허용할 수 없습니다. 터미널에서 내용을 확인하고 답해 주세요.");
   }
 
   // 카드를 만든 뒤 계획이 바뀌었으면 결정을 전달하지 않고, 새 계획 카드로 바꿔 다시 확인하게 한다(#116).
@@ -510,7 +519,7 @@ export class ApprovalService {
 
   // Claude에 현재 세션 범위의 지속 허용 결정을 반환한다.
   private allowClaudeForSession(suggestions: Array<Record<string, unknown>> | undefined): Record<string, unknown> {
-    const updatedPermissions = (suggestions ?? []).map((suggestion) => ({ ...suggestion, destination: "session" }));
+    const updatedPermissions = sessionPermissions(suggestions).apply;
     return { hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow", updatedPermissions } } };
   }
 

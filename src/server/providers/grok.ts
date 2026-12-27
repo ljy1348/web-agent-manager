@@ -392,13 +392,22 @@ function grokUpdatePromptIndex(lines: string[]): number {
   return -1;
 }
 
-function approvalScreenIndex(lines: string[]): number {
-  for (let index = lines.length - 1; index >= 0; index -= 1) {
-    if (!APPROVAL_FOOTER_PATTERN.test(lines[index])) continue;
-    // 푸터 위쪽에 라디오 선택지가 실제로 그려져 있어야 진짜 승인 화면이다.
-    return parseApprovalOptions(lines.slice(Math.max(0, index - 12), index)).length >= 2 ? index : -1;
-  }
-  return -1;
+// 푸터 바로 위 선택지 묶음만 읽는다. 명령이나 지나간 출력에 섞인 선택지 모양의 글을 고르지 않게 한다.
+interface GrokApprovalScreen { options: Array<{ index: string; label: string }>; text: string; incomplete: boolean }
+function readApprovalScreen(lines: string[]): GrokApprovalScreen | null {
+  let footer = lines.length - 1;
+  // 좁은 화면에서는 푸터가 다음 줄로 넘어간다. 그 밖의 글이 아래에 있으면 지나간 화면이다.
+  while (footer >= Math.max(0, lines.length - 3) && !APPROVAL_FOOTER_PATTERN.test(lines[footer]) && /^\s*(?:│\s*)?(?:[^\s:│]+:[\w -]+(?:│|$)\s*)+$/.test(lines[footer])) footer -= 1;
+  if (footer < 0 || !APPROVAL_FOOTER_PATTERN.test(lines[footer])) return null;
+  const blank = (line: string): boolean => /^[\s┃|]*$/.test(line);
+  let end = footer; while (end > 0 && blank(lines[end - 1])) end -= 1;
+  let first = end; while (first > 0 && !blank(lines[first - 1])) first -= 1;
+  const options = parseApprovalOptions(lines.slice(first, end));
+  if (options.length < 2 || options.some((option, index) => index > 0 && Number(option.index) <= Number(options[index - 1].index))) return null;
+  // 승인 상자는 왼쪽 세로줄로 이어진다. 상자의 시작이 화면 위로 밀렸으면 명령의 앞부분을 볼 수 없다.
+  let start = first; while (start > 0 && /^\s*[┃|]/.test(lines[start - 1])) start -= 1;
+  const text = lines.slice(start, footer + 1).join("\n").trim();
+  return { options, text, incomplete: start === 0 || start === first || /\(\s*\d+ more lines?\)|more lines truncated/.test(text) };
 }
 
 // 사용량 모달은 테두리 문자(│)로 감싸여 그려진다. 파싱 전에 테두리를 걷어내고 줄 단위로 정리한다.
@@ -593,7 +602,7 @@ export class GrokAdapter implements ProviderAdapter {
   // 취소 안내(Esc:cancel)가 함께 뜬다.
   isReady(output: string): boolean {
     const lines = grokScreenLines(output);
-    if (approvalScreenIndex(lines) >= 0 || readGrokQuestion(lines) || readGrokPlan(lines)) return false;
+    if (readApprovalScreen(lines) || readGrokQuestion(lines) || readGrokPlan(lines)) return false;
     const tail = lines.slice(-4).join("\n");
     if (!STATUS_BAR_PATTERN.test(tail) || BUSY_STATUS_PATTERN.test(tail)) return false;
     // 입력창에 미전송 초안이 남아 있으면 "비어 있는 입력창"이 아니다(제출 확인이 이 성질에 의존한다).
@@ -620,7 +629,7 @@ export class GrokAdapter implements ProviderAdapter {
   // 입력창에 남은 미전송 텍스트를 읽는다. 승인 화면처럼 입력창 자체가 없는 화면이면 null.
   readPromptDraft(output: string): string | null {
     const lines = grokScreenLines(output);
-    if (approvalScreenIndex(lines) >= 0 || readGrokQuestion(lines) || readGrokPlan(lines)) return null;
+    if (readApprovalScreen(lines) || readGrokQuestion(lines) || readGrokPlan(lines)) return null;
     const shellDraft = readShellModeDraft(output);
     if (shellDraft !== null) return shellDraft;
     const draft = readGrokComposer(lines);
@@ -659,20 +668,19 @@ export class GrokAdapter implements ProviderAdapter {
     if (plan) return { requestType: "plan_sidebar_review", summary: "Grok이 만든 계획", plan: plan.plan, planSidebarFocused: plan.promptFocused };
     const question = readGrokQuestion(lines);
     if (question) return grokQuestionHint(question);
-    const index = approvalScreenIndex(lines);
-    if (index < 0) {
+    const screen = readApprovalScreen(lines);
+    if (!screen) {
       const limit = readGrokRateLimit(lines);
       return limit ? { requestType: "session_limit_notice", summary: limit } : null;
     }
     // 일반 라디오 메뉴와 구분하고 세션·영구 허용이 아닌 단독 Yes가 있는지 확인한다.
-    const summary = lines.slice(Math.max(0, index - 12), index + 1).join("\n").trim();
-    const options = parseApprovalOptions(lines.slice(Math.max(0, index - 12), index));
+    const { options, text: summary } = screen;
     // 1.0.116은 제목에 "Allow …?"가 없고 일회 허용이 "Yes, proceed"다. 대신 이 명령을 앞으로 허용·차단하는 선택지가 있어야 한다.
     const labels = options.map(({ label }) => label);
-    const titled = /Ctrl\+o:always-approve/i.test(lines[index]) && /(?:^|┃|│)\s*Allow\s+.+\?/im.test(summary) && labels.some((label) => /^Yes\s*$/i.test(label));
+    const titled = /Ctrl\+o:always-approve/i.test(summary.slice(summary.lastIndexOf(":select"))) && /(?:^|┃|│)\s*Allow\s+.+\?/im.test(summary) && labels.some((label) => /^Yes\s*$/i.test(label));
     const ruled = labels.some((label) => /^Yes, proceed\s*$/i.test(label)) && labels.some((label) => /^(?:Always|Never) allow\b/i.test(label) || /\(always-approve mode\)/.test(label));
     const executionPermission = (titled || ruled) && labels.some((label) => /^No\b/i.test(label));
-    return { requestType: "tool_permission_prompt", summary, executionPermission };
+    return { requestType: "tool_permission_prompt", summary, executionPermission, ...(screen.incomplete ? { incomplete: true } : {}) };
   }
 
   // Grok 승인 화면의 선택지 구성은 도구·상황에 따라 달라져 고정 번호 매핑이 성립하지 않는다. 실제 판정은
@@ -698,9 +706,8 @@ export class GrokAdapter implements ProviderAdapter {
     if (question) return requestType === "tool_permission_prompt" && (decision === "decline" || decision === "cancel") ? (question.elicitation ? "d" : "X") : null;
     // 업데이트는 WAM이 백그라운드에서 실행하므로 화면 질문은 어떤 결정이든 이번만 건너뛴다(n).
     if (requestType === "cli_update") return grokUpdatePromptIndex(lines) < 0 ? null : "n\r";
-    const index = approvalScreenIndex(lines);
-    if (index < 0) return null;
-    const options = parseApprovalOptions(lines.slice(Math.max(0, index - 12), index));
+    const options = readApprovalScreen(lines)?.options;
+    if (!options) return null;
     const find = (pattern: RegExp): string | null => options.find((option) => pattern.test(option.label))?.index ?? null;
     if (decision === "decline" || decision === "cancel") return find(/^No\b/i);
     // "Yes, and don't ask again for anything"은 세션이 아니라 always-approve 모드 자체를 켜버리므로

@@ -189,6 +189,8 @@ export interface ApprovalHint {
   executionPermission?: boolean;
   requestType: string;
   summary: string;
+  // 화면에서 요청의 시작을 찾지 못했거나 내용이 줄어 있어 일부만 읽었다. 이 요청은 카드에서 허용할 수 없다.
+  incomplete?: boolean;
   // 터미널 번호 선택형 질문(예: Antigravity ask_question)의 질문 제목과 선택지 목록.
   question?: string;
   options?: ApprovalHintOption[];

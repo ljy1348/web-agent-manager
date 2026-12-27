@@ -746,6 +746,7 @@ interface CodexChoiceMenu {
   lines: string[];
   options: CodexChoiceOption[];
   summary: string;
+  incomplete: boolean;
 }
 
 const CODEX_CHOICE_LINE = /^\s*([›❯>])?\s*(\d+)[.)]\s+(\S.*)$/;
@@ -786,15 +787,14 @@ function parseCodexChoiceMenu(output: string, footer = CODEX_CHOICE_FOOTER): Cod
   if (footerIndex - block[block.length - 1].lineIndex > 4) return null;
 
   // 명령이 길면 승인 제목이 선택지에서 멀어진다. 제목이 보이면 거기서부터 읽는다(#227).
-  let summaryStart = Math.max(0, block[0].lineIndex - 8);
-  for (let index = block[0].lineIndex - 1; index >= Math.max(0, block[0].lineIndex - 60); index -= 1) {
-    if (/^\s*(?:Would you like to|Do you want to approve)\b/.test(lines[index])) { summaryStart = Math.min(summaryStart, index); break; }
-    if (/^\s*[•■]\s/.test(lines[index])) break;
-  }
+  // 명령 안에도 같은 제목을 적을 수 있으므로, 제목이 둘 이상이거나 보이지 않으면 일부만 읽은 것으로 본다.
+  const headings = lines.slice(0, block[0].lineIndex).flatMap((line, index) => /^\s*(?:Would you like to|Do you want to approve)\b/.test(line) ? [index] : []);
+  const summaryStart = Math.min(headings[0] ?? Infinity, Math.max(0, block[0].lineIndex - 8));
   return {
     lines,
     options: block.map(({ index, label, selected }) => ({ index, label, selected })),
     summary: lines.slice(summaryStart, footerIndex + 1).join("\n").trim(),
+    incomplete: headings.length !== 1,
   };
 }
 
@@ -1079,7 +1079,7 @@ export class CodexAdapter implements ProviderAdapter {
     const executionPermission = /^\s*(?:Would you like to (?:approve this command|run the following command|make the following edits)|Do you want to approve network access to "[^"\n]+")\?$/im.test(tailText)
       && menu.options.some(({ label }) => /^Yes(?:, (?:proceed|just this once))?(?: \([a-z]\))?$/i.test(label))
       && menu.options.some(({ label }) => /^No\b/i.test(label));
-    return { requestType: "terminal_approval", summary: tailText.trim(), executionPermission };
+    return { requestType: "terminal_approval", summary: tailText.trim(), executionPermission, ...(menu.incomplete ? { incomplete: true } : {}) };
   }
 
   // 화면을 보지 않은 고정 번호 입력은 금지한다. 실제 입력은 resolveApprovalInput이 현재 최하단 메뉴를

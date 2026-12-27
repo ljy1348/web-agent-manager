@@ -9,6 +9,7 @@ export interface CodexStructuredSessionInput {
   chatId: number;
   cwd: string;
   environment?: Record<string, string>;
+  args?: string[];
   model?: string | null;
   approvalPolicy?: CodexApprovalPolicy;
   sandbox?: CodexSandboxMode;
@@ -38,6 +39,8 @@ export interface CodexStructuredApprovalRequest {
   itemId: string;
   availableDecisions: CodexStructuredApprovalDecision[];
   manualOnly?: boolean;
+  // 승인 카드에 보여줄 명령이나 바꿀 파일. 받지 못했으면 없다.
+  detail?: Record<string, unknown>;
 }
 
 export interface CodexStructuredUserInputOption {
@@ -75,13 +78,15 @@ export interface CodexStructuredClient {
 
 export type CodexStructuredConnector = (options: {
   environment: Record<string, string>;
+  args?: string[];
   onNotification: (notification: CodexAppServerNotification) => void;
   onServerRequest: (request: { id: CodexAppServerRequestId; method: string; params: unknown }) => Promise<unknown>;
   onDisconnect?: () => void;
 }) => Promise<CodexStructuredClient>;
 
-const defaultConnector: CodexStructuredConnector = async ({ environment, onNotification, onServerRequest, onDisconnect }) => CodexAppServerClient.connect({
+const defaultConnector: CodexStructuredConnector = async ({ environment, args, onNotification, onServerRequest, onDisconnect }) => CodexAppServerClient.connect({
   environment,
+  args,
   clientVersion: codexAppServerClientVersion(),
   onNotification,
   onServerRequest,
@@ -119,6 +124,7 @@ export class CodexStructuredSessionAdapter {
     this.assertDisconnected();
     this.client = await this.connector({
       environment: input.environment ?? {},
+      ...(input.args?.length ? { args: input.args } : {}),
       onNotification: (notification) => this.observe(input.chatId, notification),
       onServerRequest: (request) => this.handleServerRequest(input.chatId, request),
       onDisconnect: () => this.onDisconnect?.(),
@@ -144,6 +150,7 @@ export class CodexStructuredSessionAdapter {
     this.assertDisconnected();
     this.client = await this.connector({
       environment: input.environment ?? {},
+      ...(input.args?.length ? { args: input.args } : {}),
       onNotification: (notification) => this.observe(input.chatId, notification),
       onServerRequest: (request) => this.handleServerRequest(input.chatId, request),
       onDisconnect: () => this.onDisconnect?.(),
@@ -201,6 +208,8 @@ export class CodexStructuredSessionAdapter {
   }
 
   private readonly turnErrors = new Map<number, string>();
+  // 파일 변경 승인 요청에는 바꿀 내용이 없어, 먼저 온 항목 알림에서 기억해 둔다.
+  private readonly fileChanges = new Map<string, unknown>();
 
   // 마지막으로 실패한 턴의 사유를 한 번만 꺼낸다(없으면 빈 문자열이나 undefined).
   takeTurnError(chatId: number): string | undefined {
@@ -233,6 +242,9 @@ export class CodexStructuredSessionAdapter {
         type = notification.method === "item/started" ? "tool.started" : "tool.completed";
       }
     }
+    const started = notification.method === "item/started" ? object(params.item) : null;
+    if (started?.type === "fileChange" && typeof started.id === "string") this.fileChanges.set(started.id, started.changes);
+    if (notification.method === "turn/completed") this.fileChanges.clear();
     if (!type) return;
     // 실패 사유(예: 401 인증 없음)는 공통 이벤트·저널에 넣지 않고 따로 보관해, 전송 계층이 채팅 오류로만 쓴다(#143).
     if (type === "turn.failed") {
@@ -326,6 +338,9 @@ export class CodexStructuredSessionAdapter {
       : [];
     const availableDecisions = params.availableDecisions == null ? supported : advertised;
     if (!availableDecisions.length) throw new Error("지원하는 Codex 승인 선택지가 없습니다.");
+    const changes = Array.isArray(params.changes) ? params.changes : this.fileChanges.get(itemId);
+    const subject = requestType === "command_execution" ? { command: params.command } : { changes: Array.isArray(changes) && changes.length ? changes : undefined };
+    const detail = Object.fromEntries(Object.entries({ ...subject, grantRoot: params.grantRoot, cwd: params.cwd, reason: params.reason }).filter(([, value]) => value != null && value !== ""));
     const approval: CodexStructuredApprovalRequest = {
       requestId: request.id,
       chatId,
@@ -335,6 +350,7 @@ export class CodexStructuredSessionAdapter {
       itemId,
       availableDecisions,
       ...(requestType === "command_execution" && params.kind != null && params.kind !== "command" && params.kind !== "humanCommand" ? { manualOnly: true } : {}),
+      ...("command" in detail || "changes" in detail ? { detail } : {}),
     };
     this.emitApprovalEvent(approval, "approval.requested");
     const decision = await this.approvalDecider(approval);

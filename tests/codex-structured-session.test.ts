@@ -124,6 +124,8 @@ describe("Codex structured session adapter contract", () => {
       turnId: "turn-1",
       itemId: "item-1",
       availableDecisions: ["accept", "decline"],
+      // 카드에만 보여주고, 공통 이벤트에는 넣지 않는다.
+      detail: { command: "top secret", cwd: "/secret/path", reason: "secret reason" },
     }]);
     expect(events.map((event) => event.type)).toEqual(["approval.requested", "approval.resolved"]);
     expect(JSON.stringify(events)).not.toContain("secret");

@@ -981,6 +981,11 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 
 .approval { border: 1px solid #e1d9be; background: #fffdf2; border-radius: 8px; padding: 10px; margin: 8px 0; }
 .approval b { display: block; margin-bottom: 6px; font-size: 12px; }
+.approval pre.open, .inline-approvals .approval pre.open, .subagent-item-approvals .approval pre.open { max-height: none; }
+.approval button.approval-more { min-height: 32px; margin-top: 4px; padding: 4px 8px; font-size: 11px; }
+.approval-field { display: block; margin-top: 8px; font-size: 11px; color: #7a7059; }
+.approval-note { margin: 8px 0 0; font-size: 11px; color: #7a7059; overflow-wrap: anywhere; }
+.approval-note.warning { color: #9a4b00; }
 /* ExitPlanMode 계획 전문처럼 긴 내용도 카드 하나가 무한정 늘어나지 않고 카드 안에서 스크롤되게 한다
    (사이드바 승인 목록에서 계획 앞부분만 보이고 나머지를 확인할 방법이 없던 문제). */
 .approval pre { max-width: 100%; max-height: 40vh; overflow: auto; overflow-wrap: anywhere; color: #3a3322; }

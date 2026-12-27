@@ -431,7 +431,7 @@ const AGY_ONCE_CHOICES = new Map([
 // 질문이 여러 개면 마지막 화면만 "enter Submit All"로 끝난다(실측).
 // 복수 선택은 "space Toggle · enter Submit"이다. 안내줄 문구는 상황마다 달라지므로, 아는 안내줄이 아니어도
 // Yes와 No 선택지가 모두 있거나 "Question N/M:" 제목이 있으면 답을 기다리는 화면으로 본다(#225).
-function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHintOption[]; multiSelect: boolean; once: string | null } | null {
+function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHintOption[]; multiSelect: boolean; once: string | null; title: string } | null {
   for (let footer = lines.length - 1; footer >= Math.max(0, lines.length - 4); footer -= 1) {
     if (!/↑\/↓ Navigate/.test(lines[footer])) continue;
     const knownFooter = /tab Amend|enter (?:Select|Confirm)/.test(lines[footer]);
@@ -452,11 +452,26 @@ function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHin
       const numbered = options.every((option, index) => Number(option.index) === index + 1);
       const once = numbered && options.some(({ label }) => /^No\b/.test(label))
         ? options.find(({ label }) => onceLabels.includes(label))?.index ?? null : null;
-      return { footer, options, multiSelect, once };
+      return { footer, options, multiSelect, once, title };
     }
-    return knownFooter && options.length >= 2 ? { footer, options, multiSelect, once: null } : null;
+    return knownFooter && options.length >= 2 ? { footer, options, multiSelect, once: null, title: "" } : null;
   }
   return null;
+}
+
+// 승인 창이 시작하는 줄을 찾는다. 명령 안에 같은 제목을 적어 앞부분을 숨길 수 있으므로, 제목이 둘 이상이면 처음부터 보여주고 일부만 읽은 것으로 본다.
+function approvalStart(lines: string[], approval: { footer: number; title: string; once: string | null }): { start: number; incomplete: boolean } {
+  const above = lines.slice(0, approval.footer);
+  const headings = above.flatMap((line, index) => /Requesting permission for:/.test(line) ? [index] : []);
+  // agy는 제목을 줄 맨 앞에, 명령은 들여 써서 그린다.
+  if (headings.length) return { start: headings[0], incomplete: headings.length > 1 || !/^Requesting permission for:/.test(above[headings[0]]) || /\d+ more lines(?:,| \()/.test(above.slice(headings[0]).join("\n")) };
+  // 일반 질문은 제목과 선택지만 있으면 답할 수 있다.
+  if (approval.once === null) return { start: Math.max(0, approval.footer - 12), incomplete: false };
+  const rule = above.length - 1 - [...above].reverse().findIndex((line) => /^─{8,}\s*$/.test(line));
+  if (rule < above.length) return { start: Math.max(0, rule - 1), incomplete: approval.title === "Run this command?" };
+  // 긴 파일은 창이 화면을 가득 채워 구분선이 밀린다. 맨 윗줄이 바꿀 파일의 경로면 요청의 시작이다.
+  const first = Math.max(0, above.findIndex((line) => line.trim()));
+  return { start: first, incomplete: !/^(?:[~/]|[A-Za-z]:[\\/]).*\s[+-]\d+\s*$/.test(above[first] ?? "") };
 }
 
 // agy 상태줄 꼬리에 붙는 추론 강도 토큰 목록(`agy --help` 기준).
@@ -686,8 +701,8 @@ export class AntigravityAdapter implements ProviderAdapter {
     if (quota) return { requestType: "rate_limit_options", summary: quota.summary };
     const approval = approvalPrompt(lines);
     if (!approval) return null;
-    const start = lines.slice(0, approval.footer).map((line, index) => /Requesting permission for:/.test(line) ? index : -1).filter((index) => index >= 0).at(-1);
-    const summary = lines.slice(start ?? Math.max(0, approval.footer - 12), approval.footer).join("\n").trim();
+    const { start, incomplete } = approvalStart(lines, approval);
+    const summary = lines.slice(start, approval.footer).join("\n").trim();
     const executionPermission = approval.once !== null;
     if (!executionPermission && approval.options.length >= 2) {
       let firstOptIdx = -1;
@@ -706,7 +721,9 @@ export class AntigravityAdapter implements ProviderAdapter {
         }
       }
       const headerSlice = ruleIdx >= 0 ? rawHeader.slice(ruleIdx + 1) : rawHeader;
-      const question = headerSlice.map((line) => line.trim()).filter(Boolean).join("\n") || undefined;
+      // 모르는 모양의 승인이면 무엇을 허용하는지 볼 수 있게 요청 전체를 질문으로 보여준다.
+      const asked = firstOptIdx > start && /Requesting permission for:/.test(lines[start]) ? lines.slice(start, firstOptIdx) : headerSlice;
+      const question = asked.map((line) => line.trim()).filter(Boolean).join("\n") || undefined;
       return {
         requestType: "tool_permission_prompt",
         // 체크하거나 커서를 옮겨도 같은 질문으로 보도록 표시를 지운다.
@@ -717,7 +734,7 @@ export class AntigravityAdapter implements ProviderAdapter {
         ...(approval.multiSelect ? { multiSelect: true } : {}),
       };
     }
-    return { requestType: "tool_permission_prompt", summary, executionPermission };
+    return { requestType: "tool_permission_prompt", summary, executionPermission, ...(incomplete ? { incomplete: true } : {}) };
   }
 
   // 선택지 번호가 상황마다 달라질 수 있어 고정 매핑을 두지 않는다. 실제 판정은 resolveApprovalInput이 화면을 보고 한다.

@@ -12,7 +12,7 @@ describe("승인 요약·버튼 라벨", () => {
         tool_input: { command: "curl -s https://example.com", description: "외부 네트워크 요청" },
       }),
     };
-    expect(approvalSummary(item)).toBe("Bash: curl -s https://example.com");
+    expect(approvalSummary(item)).toBe("Bash: curl -s https://example.com\ndescription: 외부 네트워크 요청");
   });
 
   it("permission의 tool_input이 file_path만 있으면 그걸 요약으로 쓴다", () => {
@@ -20,7 +20,7 @@ describe("승인 요약·버튼 라벨", () => {
       request_type: "permission",
       request_payload: JSON.stringify({ tool_name: "Write", tool_input: { file_path: "/tmp/out.txt", content: "hello" } }),
     };
-    expect(approvalSummary(item)).toBe("Write: /tmp/out.txt");
+    expect(approvalSummary(item)).toBe("Write: /tmp/out.txt\ncontent: hello");
   });
 
   it("ExitPlanMode는 plan 전문을 자르지 않고 그대로 요약으로 쓴다", () => {
@@ -32,7 +32,7 @@ describe("승인 요약·버튼 라벨", () => {
       request_type: "permission",
       request_payload: JSON.stringify({ tool_name: "ExitPlanMode", tool_input: { plan: longPlan, planFilePath: "/root/.claude/plans/x.md" } }),
     };
-    expect(approvalSummary(item)).toBe(`ExitPlanMode: ${longPlan}`);
+    expect(approvalSummary(item)).toBe(`ExitPlanMode: ${longPlan}\nplanFilePath: /root/.claude/plans/x.md`);
   });
 
   it("permission인데 tool_name이 없으면 기존처럼 request_type을 보여준다", () => {

@@ -1824,7 +1824,7 @@ export class SessionManager {
           terminal.autoApproveRecheckTimer.unref();
         }
       } else {
-        this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType);
+        this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, true, this.promptPayload(chat, hint));
       }
       return;
     }
@@ -1902,7 +1902,7 @@ export class SessionManager {
     if (!hint.executionPermission && hint.options) {
       return { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options, ...(hint.multiSelect ? { multiSelect: true } : {}) };
     }
-    if (hint.requestType !== "plan_sidebar_review") return undefined;
+    if (hint.requestType !== "plan_sidebar_review") return hint.incomplete ? { incomplete: true } : undefined;
     const { plan, title } = this.planReviewOf(chat, hint);
     return { plan, title };
   }

@@ -365,7 +365,7 @@ describe("ApprovalService Codex app-server 구조화 승인", () => {
     `).run(project.id).lastInsertRowid);
   }
 
-  it("식별 메타데이터만 저장하고 기존 decide 결과를 app-server 결정으로 돌려준다", async () => {
+  it("실행할 명령을 카드에 저장하고 기존 decide 결과를 app-server 결정으로 돌려준다", async () => {
     const database = createTestDatabase();
     const chatId = createCodexChat(database);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
@@ -377,12 +377,12 @@ describe("ApprovalService Codex app-server 구조화 승인", () => {
       turnId: "turn-1",
       itemId: "item-1",
       availableDecisions: ["accept", "decline"],
+      detail: { command: "npm test", cwd: "/tmp/structured" },
     });
     const pending = database.prepare("SELECT id, request_type AS requestType, request_payload AS payload FROM approvals WHERE status = 'pending'").get() as { id: string; requestType: string; payload: string };
 
     expect(pending.requestType).toBe("app_server_command_execution");
-    expect(JSON.parse(pending.payload)).toEqual({ requestId: "approval-1", threadId: "structured-thread", turnId: "turn-1", itemId: "item-1", availableDecisions: ["accept", "decline"] });
-    expect(pending.payload).not.toContain("command");
+    expect(JSON.parse(pending.payload)).toEqual({ requestId: "approval-1", threadId: "structured-thread", turnId: "turn-1", itemId: "item-1", availableDecisions: ["accept", "decline"], detail: { command: "npm test", cwd: "/tmp/structured" } });
     service.decide(pending.id, "accept", { id: 1, username: "admin", role: "admin" });
 
     await expect(result).resolves.toBe("accept");

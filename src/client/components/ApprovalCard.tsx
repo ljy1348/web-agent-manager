@@ -1,7 +1,19 @@
 import React, { useState } from "react";
-import { approvalActions, approvalSummary, interactiveQuestionPayload, planReviewPayload } from "../lib/approvals";
+import { approvalActions, approvalContent, interactiveQuestionPayload, planReviewPayload } from "../lib/approvals";
 import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
+
+// 요청에 든 값 하나를 보여준다. 칸보다 길면 뒤가 더 있다는 것을 알리고 펼칠 수 있게 한다.
+function ApprovalField({ name, value }: { name: string; value: string }): React.ReactElement {
+  const [open, setOpen] = useState(false);
+  const lines = value.split("\n").length;
+  const long = lines > 5 || value.length > 200;
+  return <>
+    {name && <span className="approval-field">{name}</span>}
+    <pre className={open ? "open" : ""}>{value}</pre>
+    {long && <button type="button" className="approval-more" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "접기" : `전체 펼치기 (${lines > 5 ? `${lines}줄` : `${value.length}자`})`}</button>}
+  </>;
+}
 
 // 승인 요청 하나를 표시한다.
 // 1) ExitPlanMode 등 계획 검토 요청은 마크다운 렌더링 + 승인/수정 피드백 반려 전용 카드로 보여준다.
@@ -193,9 +205,12 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
     </article>;
   }
 
+  const content = approvalContent(item);
   return <article className="approval">
-    <b>{item.provider}</b>
-    <pre>{approvalSummary(item)}</pre>
+    <b>{item.provider}{content.title ? ` · ${content.title}` : ""}</b>
+    {content.fields.map(({ name, value }, index) => <ApprovalField key={index} name={name} value={value} />)}
+    {content.session.length > 0 && approvalActions(item).some((action) => action.decision === "acceptForSession") && <p className="approval-note">세션 허용을 누르면 이 채팅에서 {content.session.join(" · ")}</p>}
+    {content.incomplete && <p className="approval-note warning">요청 전체를 읽지 못했습니다. 허용하려면 터미널에서 내용을 확인하고 직접 답해 주세요.</p>}
     {error && <p className="approval-error">{error}</p>}
     <div>
       {approvalActions(item).map((action) => <button key={action.decision} className={action.className} onClick={() => { setError(""); void decide(item.id, action.decision).catch((caught: any) => setError(caught?.message || "처리하지 못했습니다.")); }}>{action.label}</button>)}
