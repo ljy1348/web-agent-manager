@@ -132,8 +132,8 @@ export async function exportHead(cwd: string): Promise<string> {
 }
 
 // 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 커밋하지 않은 비밀 파일과 지난 커밋 기록은 넣지 않는다(#213).
-// allowed는 사용자가 보고 보내기로 한 커밋하지 않은 파일이다. 나머지는 커밋된 내용으로 넣고, null이면 가리지 않는다. held는 사용자가 본 적 없이 커밋된 파일이라 커밋된 것이라도 뺀다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
-export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null, held: string[] = []): Promise<string> {
+// allowed는 사용자가 보고 보내기로 한 커밋하지 않은 파일이다. 나머지는 커밋된 내용으로 넣고, null이면 가리지 않는다. held는 사용자가 본 적 없이 커밋된 내용이라 커밋된 것이라도 되돌리거나 뺀다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
+export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null, held: HeldFile[] = []): Promise<string> {
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
   return withSnapshotIndex(cwd, source, async (top, index) => {
@@ -143,7 +143,8 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
       const known = new Set(allowed); const hidden = (await indexChanges(top, index)).filter((item) => !known.has(item.file));
       if (hidden.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, hidden.map((item) => `${item.mode} ${item.blob}\t${item.file}\0`).join(""));
     }
-    if (held.length) await git(top, ["update-index", "--force-remove", "-z", "--stdin"], env, undefined, held.map((file) => `${file}\0`).join(""));
+    const kept = held.length ? stillHeld(held, listEntries(await git(top, ["ls-files", "--stage", "-z"], index))) : [];
+    if (kept.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, kept.map(({ file, entry, to }) => `${to ?? `0 ${"0".repeat(entry.split(" ")[1].length)}`}\t${file}\0`).join(""));
     const tree = await git(top, ["write-tree"], env);
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
@@ -178,9 +179,29 @@ export async function outsideFiles(cwd: string): Promise<string[]> {
   return (await git(cwd, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching"])).split("\0").filter((line) => /^(?:\?\?|!!) /.test(line)).map((line) => line.slice(3));
 }
 
-// 커밋된 파일 목록. 커밋이 없으면 비어 있다.
-export async function committedFiles(cwd: string, ref: string): Promise<string[]> {
-  return await headCommit(cwd, ref) ? (await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", ref])).split("\0").filter(Boolean) : [];
+// Git이 알려 준 목록에서 파일마다 "모드 내용번호"를 읽는다.
+function listEntries(output: string): Map<string, string> {
+  return new Map([...output.split("\0")].flatMap((line) => { const match = line.match(/^(\d+) (?:[a-z]+ )?([0-9a-f]{40,64})[^\t]*\t([^]+)$/); return match ? [[match[3], `${match[1]} ${match[2]}`] as const] : []; }));
+}
+
+// 커밋된 파일과 그 내용번호. 커밋이 없으면 비어 있다.
+export async function committedFiles(cwd: string, ref: string): Promise<Map<string, string>> {
+  return listEntries(await headCommit(cwd, ref) ? await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", ref]) : "");
+}
+
+// 사용자가 본 적 없는데 고치면서 커밋에 들어간 파일. from이 있으면 내용이 그대로일 때만 가리고, to는 되돌릴 내용이다. 없으면 뺀다.
+export interface HeldFile { file: string; from: string | null; to: string | null }
+export function stillHeld(held: HeldFile[], files: Map<string, string>): Array<HeldFile & { entry: string }> {
+  return held.flatMap((item) => { const entry = files.get(item.file); return entry && (!item.from || entry.endsWith(` ${item.from}`)) ? [{ ...item, entry }] : []; });
+}
+
+// 작업 폴더에 있는 파일의 내용번호. 커밋했을 때와 같은 값이라 이름을 바꿔 복사한 것도 알아본다. 빈 파일, 링크, 1MB가 넘는 파일은 뺀다.
+export async function contentIds(cwd: string, files: string[]): Promise<Map<string, string>> {
+  const top = await workspaceTop(cwd);
+  const wanted = files.filter((file) => { const stat = /^"|[\r\n]/.test(file) ? null : fs.lstatSync(path.join(top, file), { throwIfNoEntry: false }); return stat?.isFile() && stat.size > 0 && stat.size <= 1024 * 1024; });
+  if (!wanted.length) return new Map();
+  const ids = (await git(top, ["hash-object", "--stdin-paths"], undefined, true, `${wanted.join("\n")}\n`)).split("\n");
+  return new Map(wanted.map((file, index) => [file, ids[index]]));
 }
 
 // 작업 폴더의 맨 위 경로. 폴더마다 보여 준 파일을 따로 기억할 때 이름으로 쓴다.

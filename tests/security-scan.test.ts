@@ -128,6 +128,39 @@ describe("검사 사본에 들어갈 파일", () => {
     expect(read("src/c.ts")).toBe("새로 고침");
   });
 
+  it("고치면서 새 폴더로 복사한 사용자의 파일은 커밋하지 않았거나 이름을 바꿨어도 보내지 않는다", async () => {
+    const { root, work, service, requests, start, reply, latest, settled, world } = setup();
+    write(work, ".gitignore", "로컬 설정.json\nlocal/\n"); write(work, "설정.yml", "주소: 예시\n"); git(work, "add", "-A"); git(work, "commit", "-qm", "설정");
+    // .gitignore를 고치고 커밋하지 않아, 새 폴더에서는 무시되지 않는 파일도 있다.
+    write(work, ".gitignore", "로컬 설정.json\nlocal/\n아직 커밋 안 한 규칙.txt\n");
+    const secrets = { "운영접속.txt": "비밀 1", "아직 커밋 안 한 규칙.txt": "비밀 2", "로컬 설정.json": "비밀 3" };
+    for (const [file, text] of Object.entries(secrets)) write(work, file, text);
+    write(work, "설정.yml", "주소: 진짜 운영 서버\n"); write(work, "본 것.txt", "봄"); write(work, "빈 파일.txt", "");
+    await start({ depth: "quick", files: ["본 것.txt"] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    const fix = async (code: string, change: () => void): Promise<(file: string) => string | null> => {
+      const count = world.states.size; world.answer = null; service.fix(1, { ids: [1] }, user); await settled(); change();
+      world.answer = json({ code, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      const read = await unpack(requests[count].bundle); await reply(count + 1, json({ results: [{ id: 1, verdict: "open" }], findings: [] })); return read;
+    };
+    const made = path.join(root, "새 폴더"); const copied = [...Object.keys(secrets).slice(0, 2), "tests/바꾼 이름.json", "tests/바꾼 이름.txt"];
+    const copy = (): void => {
+      for (const file of Object.keys(secrets).slice(0, 2)) fs.copyFileSync(path.join(work, file), path.join(made, file));
+      write(made, "tests/바꾼 이름.json", "비밀 3"); write(made, "tests/바꾼 이름.txt", "비밀 1"); write(made, "설정.yml", "주소: 진짜 운영 서버\n");
+      write(made, "본 것.txt", "봄"); write(made, "src/__init__.py", ""); write(made, "src/a.ts", "고침");
+    };
+    let read = await fix("fix/copy", () => { git(work, "worktree", "add", "-q", "-b", "fix/copy", made); copy(); });
+    const sent = (): Array<string | null> => [read("src/a.ts"), read("src/__init__.py"), read("본 것.txt"), read("설정.yml"), ...copied.map(read)];
+    const expected = ["고침", "", "봄", "주소: 예시\n", null, null, null, null];
+    expect(sent()).toEqual(expected); for (const file of [...copied, "설정.yml"]) expect(latest().notes.at(-1)).toContain(file);
+    // 모두 커밋하면 수정해 둔 파일은 고치기 전 내용으로 되돌리고 나머지는 뺀다.
+    read = await fix("fix/copy", () => { git(made, "add", "-A"); git(made, "commit", "-qm", "고침"); });
+    expect(sent()).toEqual(expected); expect(latest().notes.at(-1)).toContain("커밋에 들어갔습니다");
+    expect((await service.files(1, "fix/copy")).files.sort()).toEqual([...copied, "설정.yml"].sort());
+    // 고치는 쪽이 그 파일을 실제로 고치면 고친 내용으로 확인한다.
+    read = await fix("fix/copy", () => write(made, "설정.yml", "주소: 예시\n확인: 켬\n"));
+    expect([read("설정.yml"), ...copied.map(read)]).toEqual(["주소: 예시\n확인: 켬\n", null, null, null, null]);
+  });
+
   it("고치면서 .gitignore가 바뀌거나 커밋에 들어가도 원래 있던 사용자의 파일은 보내지 않고, 보고 고르면 보낸다", async () => {
     const { root, work, service, requests, start, reply, latest, settled, world } = setup();
     write(work, ".gitignore", "운영.txt\nlocal/\n*.memo\n"); git(work, "add", "-A"); git(work, "commit", "-qm", "무시 목록");
