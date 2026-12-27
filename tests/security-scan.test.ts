@@ -899,7 +899,7 @@ describe("취약점 검사 (#213)", { timeout: 60_000 }, () => {
     write(work, "src/a.ts", "고친 코드"); world.answer = "고쳤습니다"; await service.advanceAll(); await service.advanceAll();
     const copy = path.join(root, "copy"); fs.mkdirSync(copy); await checkoutBundle(copy, requests[2].branch, requests[2].bundle);
     expect(fs.readFileSync(path.join(copy, "src/a.ts"), "utf8")).toBe("고친 코드");
-    expect(requests[2]).toMatchObject({ provider: "claude", prompt: expect.stringContaining("[WAM 취약점 검사 · 다시 확인]") });
+    expect(requests[2]).toMatchObject({ provider: "codex", prompt: expect.stringContaining("[WAM 취약점 검사 · 다시 확인]") });
     await reply(3, json({ results: [{ id: 1, verdict: "fixed", evidence: "막힘" }] }));
     expect(latest()).toMatchObject({ status: "done", detail: "막은 것을 확인한 취약점은 1개입니다. 1개는 확인하지 못했습니다.", findings: [{ retest: "fixed" }, { retest: "unknown" }, { retest: null }] });
     expect(() => service.fix(1, { ids: [1] }, user)).toThrow("고칠 항목");
@@ -1077,6 +1077,22 @@ describe("취약점 검사 (#213)", { timeout: 60_000 }, () => {
     expect(requests).toHaveLength(4);
     expect(first).toMatchObject({ provider: "claude", prompt: expect.stringContaining("코덱스만") }); expect(first.prompt).not.toContain("클로드만");
     expect(second).toMatchObject({ provider: "codex", prompt: expect.stringContaining("클로드만") }); expect(second.prompt).not.toContain("코덱스만");
+  });
+
+  it("고친 뒤에는 찾은 모델이 먼저 확인하고, 고친 모델은 다른 모델이 거절하거나 한도에 걸렸을 때만 확인한다 (#265)", async () => {
+    for (const [finders, order] of [[["codex", "claude"], ["codex", "claude"]], [["claude"], ["codex", "claude"]]] as const) for (const blocked of ["거절", "한도"]) {
+      const { service, start, reply, requests, latest, world, settled, sessions } = setup(8); await start({ depth: "quick", finders: [...finders] });
+      const at = finders.length; await reply(1, json({ findings: [finding("하나")] })); if (at === 2) await reply(2, json({ findings: [] }));
+      await reply(at + 1, json({ results: [{ id: 1, verdict: "confirmed" }] })); service.fix(1, { ids: [1] }, user); await settled();
+      world.answer = json({ results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      const retest = at + 2; expect(requests.slice(at + 1).map((item) => item.provider)).toEqual([order[0]]);
+      if (blocked === "거절") await reply(retest, json({ declined: "할 수 없음" }));
+      else { const key = [...world.states.keys()].find((item) => item.startsWith(`d${retest}-`))!; world.states.set(key, { status: "sent", attention: "rate_limited" }); await service.advanceAll(); await service.advanceAll(); expect(sessions.stop).toHaveBeenCalledWith(Number(key.split("-")[1]), null); }
+      expect(requests.slice(at + 1).map((item) => item.provider)).toEqual(order);
+      // 고친 모델도 한도에 걸리면 넘길 곳이 없으므로 풀리길 기다린다.
+      const last = [...world.states.keys()].find((item) => item.startsWith(`d${retest + 1}-`))!; world.states.set(last, { status: "sent", attention: "rate_limited" }); await service.advanceAll(); await service.advanceAll(); expect(requests).toHaveLength(retest + 1); expect(latest()).toMatchObject({ status: "running", phase: "retest" });
+      await reply(retest + 1, json({ results: [{ id: 1, verdict: "resolved" }], findings: [] })); expect(latest().status).toBe("done");
+    }
   });
 
   it("분야마다 고른 모델을 모두 보내고, 정한 모델이 있으면 그 모델만 확인한다 (#253)", async () => {

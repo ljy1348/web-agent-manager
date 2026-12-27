@@ -81,7 +81,7 @@ export function SecurityScanDialog({ chatId, code = "", providers, onClose, onSt
         <fieldset className="scan-finders"><legend>찾을 모델 (여러 개 가능)</legend>{providers.map((item) => <label className="check-row" key={item.id}><input type="checkbox" checked={form.finders.includes(item.id)} onChange={(event) => change({ finders: event.target.checked ? [...form.finders, item.id] : form.finders.filter((id) => id !== item.id) })} />{item.label}</label>)}</fieldset>
         {providers.filter((item) => options.declined?.includes(item.id)).map((item) => <p className="project-form-note" key={item.id}>{item.label}: 지난 검사에서 취약점 찾기를 거절했습니다.</p>)}
         <details><summary>세부 설정</summary><div className="assignment-more"><div className="assignment-columns">
-          <label>확인할 모델<select value={form.judge} onChange={(event) => change({ judge: event.target.value })}><option value="">자동 (찾지 않은 모델)</option>{providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
+          <label>확인할 모델<select value={form.judge} onChange={(event) => change({ judge: event.target.value })}><option value="">자동 (찾거나 고친 쪽과 다른 모델)</option>{providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>
         </div></div></details>
         <p className="project-form-note">{areas === 1 ? "한 번에 전체를 찾고" : `먼저 정리한 뒤 최대 ${areas}개 분야로 나눠 찾고`}, 찾은 것은 다른 모델이 확인합니다. 깊을수록, 모델이 많을수록 사용량이 늘어납니다.</p>
         <p className="project-form-note">이 프로젝트의 사본만 검사합니다. 커밋하지 않은 파일도 넣고, .gitignore에 있는 파일과 .env·키처럼 이름이 비밀 파일로 보이는 것은 뺍니다. 이름으로 알 수 없는 것은 위 목록에서 빼 주세요. 검사하는 동안 새로 생긴 파일은 보내지 않습니다. 외부 주소는 검사하지 않습니다. DB가 필요하면 도커로 띄우므로 도커를 쓸 수 있는 컴퓨터가 더 정확합니다.</p>

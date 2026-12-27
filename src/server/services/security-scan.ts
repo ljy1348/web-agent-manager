@@ -379,7 +379,7 @@ export class SecurityScanService {
     await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
     for (const item of chosen) Object.assign(item, { ...FRESH, reply: item.reply, retest: "fixing" });
     database.prepare("UPDATE security_scans SET status = 'running', phase = 'retest', repeat = 0, round = 1, settings_json = ?, tasks_json = ?, findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'")
-      .run(JSON.stringify({ ...past, code: source.code, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, fixed: { ...past.fixed, ...(source.ref ? {} : { [top]: {} }) } }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인")), JSON.stringify(findings), row.id);
+      .run(JSON.stringify({ ...past, code: source.code, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, fixed: { ...past.fixed, ...(source.ref ? {} : { [top]: {} }) } }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인", true)), JSON.stringify(findings), row.id);
     this.noteHidden(row.id, hidden, Array.isArray(input.files) ? [] : found.shown);
     writeAudit(database, user.id, "chat.security_scan.retest", "chat", chatId, { scanId: row.id, count: chosen.length });
     void this.advanceAll().catch(() => undefined);
@@ -502,6 +502,12 @@ export class SecurityScanService {
   // 답을 읽어 결과를 모은다. 형식을 읽지 못하면 같은 채팅에 한 번만 다시 묻는다.
   private async readTask(row: ScanRow, task: Task, tasks: Task[], findings: Finding[]): Promise<void> {
     let { response, error, turnError } = await readVerification(this.dependencies.database, task, (id) => this.dependencies.verificationStatus(id), this.now());
+    // 한도가 풀리길 기다리지 않고 다른 공급자에게 넘긴다. 넘길 곳이 없으면 그대로 기다린다(#265).
+    if (response === undefined && !error && task.attention === "rate_limited" && this.handOver(row, task, tasks, findings)) {
+      Object.assign(task, { state: "failed", error: "사용 한도에 걸려 다른 모델에게 넘겼습니다." });
+      await this.stopTasks([task]);
+      return;
+    }
     if (response === undefined && !error && this.now() - task.startedAt! > TASK_LIMIT_MS) error = "너무 오래 걸려 멈췄습니다.";
     if (response === undefined && !error) return;
     // 공급자가 요청을 막은 것도 거절로 본다(#257).
@@ -533,13 +539,14 @@ export class SecurityScanService {
   }
 
   // 하지 못한 정리와 확인을 아직 맡기지 않은 다른 공급자에게 넘긴다. 사용자가 정한 확인 담당은 바꾸지 않는다(#256).
-  private handOver(row: ScanRow, task: Task, tasks: Task[], findings: Finding[]): void {
-    if (row.phase === "find") return;
+  private handOver(row: ScanRow, task: Task, tasks: Task[], findings: Finding[]): boolean {
+    if (row.phase === "find") return false;
     const settings = this.settings(this.find(row.id)!);
     const tried = tasks.filter((item) => row.phase === "map" || item.ids.some((id) => task.ids.includes(id))).map((item) => item.provider);
-    const candidates = row.phase === "map" ? settings.finders.filter((item) => !settings.unusable?.includes(item)) : settings.judge ? [] : this.judges(settings, findings.filter((item) => task.ids.includes(item.id)));
+    const candidates = row.phase === "map" ? settings.finders.filter((item) => !settings.unusable?.includes(item)) : settings.judge ? [] : this.judges(row.chat_id, settings, findings.filter((item) => task.ids.includes(item.id)), row.phase === "retest");
     const next = candidates.find((item) => !tried.includes(item));
     if (next) tasks.push({ ...this.task(task.place, task.name, next), ids: task.ids });
+    return Boolean(next);
   }
 
   // 이 검사에서 더 맡기지 않을 공급자를 적는다.
@@ -666,7 +673,7 @@ export class SecurityScanService {
       const found = source ? await this.heldIn(memory, settings.seen, source) : null;
       if (source && found) await this.remember(source, { held: found.held, unseen: found.unseen });
       this.noteHidden(row.id, kept?.hidden ?? [], found?.shown);
-      this.update(row.id, { settings_json: JSON.stringify({ ...settings, code, made, seen, fixed }), findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인")) });
+      this.update(row.id, { settings_json: JSON.stringify({ ...settings, code, made, seen, fixed }), findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인", true)) });
       return;
     }
     if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
@@ -678,18 +685,23 @@ export class SecurityScanService {
   }
 
   // 찾은 것을 확인할 공급자별로 나눈다. 정하지 않았으면 그 문제를 찾지 않은 공급자에게 맡긴다(#253).
-  private judgeTasks(row: ScanRow, findings: Finding[], name: string): Task[] {
+  private judgeTasks(row: ScanRow, findings: Finding[], name: string, fixed = false): Task[] {
     const settings = this.settings(row); const { judge, place } = settings; const groups = new Map<Provider, number[]>();
     for (const finding of findings) {
-      const provider = judge ?? this.judges(settings, [finding])[0];
+      const provider = judge ?? this.judges(row.chat_id, settings, [finding], fixed)[0];
       if (provider) groups.set(provider, [...groups.get(provider) ?? [], finding.id]);
     }
     return [...groups].flatMap(([provider, ids]) => batches(ids).map((part) => ({ provider, part }))).map(({ provider, part }, index) => ({ ...this.task(place, `${name} ${index + 1}`, provider), ids: part }));
   }
 
   // 확인을 맡길 순서. 찾지 않은 공급자가 먼저고, 없으면 찾은 공급자가 새 채팅에서 확인한다.
-  private judges({ finders, unusable = [] }: Settings, findings: Finding[]): Provider[] {
+  // 고친 뒤에는 찾은 공급자가 먼저고, 고친 공급자는 다른 곳에 맡길 수 없을 때만 확인한다(#265).
+  private judges(chatId: number, { finders, unusable = [] }: Settings, findings: Finding[], fixed: boolean): Provider[] {
     const by = findings.flatMap((item) => item.by ?? []);
+    if (fixed) {
+      const { provider: fixer } = this.dependencies.database.prepare("SELECT provider FROM chats WHERE id = ?").get(chatId) as { provider: Provider };
+      return [...new Set([...[...by, ...finders, this.dependencies.defaultJudge(fixer)].filter((item) => item !== fixer), fixer])].filter((item) => !unusable.includes(item));
+    }
     return [...new Set([...(by.length ? finders.filter((item) => !by.includes(item)) : []), this.dependencies.defaultJudge(by[0] ?? finders[0]), ...finders])].filter((item) => !unusable.includes(item));
   }
 
