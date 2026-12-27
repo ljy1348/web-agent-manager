@@ -40,6 +40,10 @@ beforeEach(() => {
   });
 });
 
+// 표준 입력으로 넘긴 tmux 명령을 인자 목록으로 되돌린다. 마지막에 시작한 것이 맨 뒤다.
+const startedWith = (): string[][] => spawnSyncMock.mock.calls.filter((call) => call[1]?.[0] === "start-server").map((call) =>
+  [...(call[2].input as string).matchAll(/"((?:\\.|[^"\\])*)"/g)].map(([, word]) => word.replace(/\\([0-7]{3}|.)/g, (_all, value: string) => value.length === 3 ? String.fromCharCode(parseInt(value, 8)) : value)));
+
 // 실제 tmux 없이 세션 ID 예약만 검증할 SessionManager와 채팅을 만든다.
 function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionId: boolean) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-id-"));
@@ -103,7 +107,7 @@ function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionI
 describe("SessionManager 새 세션 ID 예약", () => {
   it("공용 기억 인자를 새로 시작할 때 붙이고, 만들지 못해도 채팅은 시작한다", () => {
     const { manager, chatId } = buildManager("grok", true);
-    const started = (): string[] => spawnSyncMock.mock.calls.map((call) => call[1] as string[]).filter((args) => args[0] === "new-session").at(-1)!;
+    const started = (): string[] => startedWith().at(-1)!;
     const launchArgs = vi.fn(() => ["--rules", "규칙 1\n규칙 2"]);
     manager.setSharedMemory({ launchArgs });
     manager.start(chatId, false);
@@ -122,7 +126,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const { manager, chatId } = buildManager("codex", false);
     manager.setLaunchModel(chatId, { model: "gpt-6.1-sol", effort: "high" });
     manager.start(chatId, false);
-    const launchArgs = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session")?.[1] as string[];
+    const launchArgs = startedWith()[0];
     const tail = launchArgs.slice(launchArgs.indexOf("--"));
     expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"high\""]);
     manager.close();
@@ -151,7 +155,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const row = database.prepare("SELECT provider_session_id AS sessionId FROM chats WHERE id = ?").get(chatId) as { sessionId: string };
     expect(row.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     expect(createLaunch).toHaveBeenCalledWith(expect.any(String), undefined, row.sessionId, undefined);
-    const launchArgs = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session")?.[1] as string[];
+    const launchArgs = startedWith()[0];
     expect(launchArgs).toContain("--session-id");
     expect(launchArgs).toContain(row.sessionId);
     manager.close();
@@ -224,21 +228,20 @@ describe("SessionManager 새 세션 ID 예약", () => {
     vi.useRealTimers();
   });
 
-  it("채팅 CLI를 띄울 때 WEB_AGENT_MANAGER_CHAT_ID를 tmux 환경에 넣는다", () => {
+  it("채팅 CLI를 띄울 때 WEB_AGENT_MANAGER_CHAT_ID를 세션 환경에만 넣고 명령 인자와 tmux 서버 환경에는 넣지 않는다", () => {
     const { manager, chatId } = buildManager("codex", false);
     manager.start(chatId, false);
-    const launchCall = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session") as
-      | [string, string[], { env?: Record<string, string> }]
-      | undefined;
-    expect(launchCall?.[1]).toContain(`WEB_AGENT_MANAGER_CHAT_ID=${chatId}`);
-    expect(launchCall?.[2]?.env).toMatchObject({ WEB_AGENT_MANAGER_CHAT_ID: String(chatId) });
+    expect(startedWith()[0]).toContain(`WEB_AGENT_MANAGER_CHAT_ID=${chatId}`);
+    const calls = spawnSyncMock.mock.calls as Array<[string, string[], { env?: Record<string, string> }?]>;
+    expect(JSON.stringify(calls.map(([, args]) => args))).not.toContain("WEB_AGENT_MANAGER_CHAT_ID");
+    for (const [, , options] of calls) expect(options?.env ?? {}).not.toHaveProperty("WEB_AGENT_MANAGER_CHAT_ID");
     manager.close();
   });
 
   it("tmux 생성 실패 시 예약했던 세션 ID를 되돌린다", () => {
     spawnSyncMock.mockImplementation((_command: string, args: string[]) => {
       if (args[0] === "has-session") return { status: 1, stderr: "", stdout: "" };
-      if (args[0] === "new-session") return { status: 1, stderr: "tmux failed", stdout: "" };
+      if (args[0] === "start-server") return { status: 1, stderr: "tmux failed", stdout: "" };
       return { status: 0, stderr: "", stdout: "" };
     });
     const { database, manager, chatId } = buildManager("grok", true);

@@ -20,7 +20,7 @@ import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
 import { normalizePrompt } from "../core/prompt-match";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
-import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
+import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, startTmuxSession, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -495,10 +495,7 @@ export class SessionManager {
           return { status: 1, stderr: error instanceof Error ? error.message : String(error) };
         }
       }
-      const args = ["new-session", "-d", "-s", chat.tmux_name, "-x", String(DEFAULT_COLS), "-y", String(DEFAULT_ROWS), "-c", chat.workspace_path];
-      for (const [key, value] of Object.entries(launchEnv)) args.push("-e", `${key}=${value}`);
-      args.push("--", configuredExecutable(launch.command) ?? launch.command, ...launch.args);
-      return spawnSync("tmux", args, { encoding: "utf8", env: { ...process.env, ...launchEnv } });
+      return startTmuxSession(chat.tmux_name, { cwd: chat.workspace_path, env: launchEnv, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, command: configuredExecutable(launch.command) ?? launch.command, args: launch.args });
     };
     const result = this.credentialVault
       ? this.credentialVault.withMcpEnvironment(chat.provider, chat.project_id, `chat:${chat.id}:launch`, spawnTerminal)

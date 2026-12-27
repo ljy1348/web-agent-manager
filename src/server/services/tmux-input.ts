@@ -23,6 +23,19 @@ function assertTmuxSuccess(result: TmuxResult, fallback: string): void {
   throw new Error(message || fallback);
 }
 
+// tmux 명령 파일의 큰따옴표 문자열로 적는다. 변수, 홈 경로, 줄바꿈으로 풀리는 글자는 풀리지 않게 바꾼다.
+function tmuxQuote(value: string): string {
+  return `"${value.replace(/[\\"$]/g, "\\$&").replace(/[~\x00-\x1f\x7f]/g, (char) => `\\${char.charCodeAt(0).toString(8).padStart(3, "0")}`)}"`;
+}
+
+// CLI를 새 tmux 세션에서 띄운다. 명령 인자는 다른 계정도 프로세스 목록에서 볼 수 있고 tmux 서버를 처음 띄운 명령은 계속 남으므로,
+// 환경변수는 인자가 아니라 표준 입력으로 넘긴다. tmux 서버의 환경에도 넣지 않아 다른 채팅이 물려받지 않는다.
+export function startTmuxSession(name: string, options: { cols: number; rows: number; cwd: string; env: Record<string, string>; command: string; args: string[] }): { status: number | null; stderr: string } {
+  const words = ["new-session", "-d", "-s", name, "-x", String(options.cols), "-y", String(options.rows), "-c", options.cwd,
+    ...Object.entries(options.env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), "--", options.command, ...options.args];
+  return spawnSync("tmux", ["start-server", ";", "source-file", "-"], { encoding: "utf8", input: `${words.map(tmuxQuote).join(" ")}\n` });
+}
+
 const NAMED_KEYS: Record<string, string> = { Enter: KEY.enter, Escape: KEY.escape, Up: KEY.up, Down: KEY.down, Tab: KEY.tab, BTab: KEY.shiftTab, "C-u": "\x15", "C-c": "\x03" };
 
 // 이름 있는 키나 글자 키 하나를 보낸다. 질문 화면에 답할 때 쓴다(#227).
