@@ -100,12 +100,22 @@ describe("도구 카탈로그 종류 한정", () => {
     }
   });
 
+  it("전역 스킬·명령·MCP의 이름은 관리자에게만 보내고, 일반 계정의 조회로는 CLI를 실행하지 않는다", async () => {
+    const marker = installFakeClis();
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tool-global-")); temporaryDirectories.push(projectPath);
+    const base = await startCatalogApi(projectPath, "user");
+    const { items } = await (await fetch(`${base}/tools/catalog?projectId=1`)).json() as { items: Array<{ scope: string }> };
+    expect([...new Set(items.map((item) => item.scope))].filter((scope) => !["builtin", "project", "marketplace"].includes(scope))).toEqual([]);
+    expect(items.length).toBeGreaterThan(0);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   // 셸 스크립트로 만든 가짜 CLI는 Windows에서 실행되지 않는다.
   it.skipIf(WINDOWS)("종류를 지정하지 않은 도구 탭 요청은 기존처럼 CLI MCP까지 조회한다", async () => {
     const marker = installFakeClis();
     const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tool-project-all-"));
     temporaryDirectories.push(projectPath);
-    const base = await startCatalogApi(projectPath);
+    const base = await startCatalogApi(projectPath, "admin");
     const response = await fetch(`${base}/tools/catalog?projectId=1`);
     const { items } = await response.json() as { items: Array<{ kind: string }> };
     expect(items.some((item) => item.kind === "commands")).toBe(true);

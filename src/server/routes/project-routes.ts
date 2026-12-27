@@ -7,7 +7,7 @@ import type { AppDatabase } from "../core/database";
 import { safeBasename } from "../core/security";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { writeAudit } from "../core/audit";
-import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { isLimitedViewer, requireAdmin, requireNonTemporarySession, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
 import type { AuthUser, Provider } from "../../shared/types";
@@ -371,7 +371,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       if (error && !response.headersSent) next(error);
     });
   });
-  router.get("/projects/:id/session-backups", (request, response, next) => {
+  router.get("/projects/:id/session-backups", requireRegularAccount, (request, response, next) => {
     try {
       if (!backups) throw new Error("세션 백업 서비스가 준비되지 않았습니다.");
       response.json({ backups: backups.listProjectBackups(Number(request.params.id)) });

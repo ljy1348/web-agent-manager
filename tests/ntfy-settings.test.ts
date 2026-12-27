@@ -39,6 +39,17 @@ describe("ntfy 알림 설정", () => {
     expect(ntfy.settingsForAdmin()).toEqual({ topic: "my_web_agent_z6119", serverUrl: "https://ntfy.sh" });
   });
 
+  it("서버 주소는 http(s)만 저장하고 상태 조회에 내보내지 않으며, 다른 주소로 돌려보내도 따라가지 않는다", async () => {
+    const ntfy = new NtfyNotifier(loadConfig(), createTestDatabase());
+    for (const url of ["file:///etc/passwd", "ntfy", "https://user:pw@ntfy.example"]) expect(() => ntfy.updateSettings("t", url), url).toThrow("ntfy 서버 URL");
+    ntfy.updateSettings("t", "http://192.168.0.9:8080");
+    expect(ntfy.status()).toEqual({ enabled: true, topicConfigured: true });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
+    await ntfy.notify("evt-redirect", "test", "본문");
+    expect(fetchSpy.mock.calls[0][1]).toMatchObject({ redirect: "manual" });
+    fetchSpy.mockRestore();
+  });
+
   it("topic이 없으면 전송을 시도하지 않는다", async () => {
     const database = createTestDatabase();
     const ntfy = new NtfyNotifier(loadConfig(), database);

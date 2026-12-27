@@ -217,7 +217,9 @@ describe("실시간 연결 하트비트", () => {
   });
 
   it("임시 로그인 세션 소켓에는 승인 요청 payload를 보내지 않는다", async () => {
-    const { realtime, connect } = await serve({ intervalMs: 10_000, timeoutMs: 30_000 });
+    const { database, realtime, connect } = await serve({ intervalMs: 10_000, timeoutMs: 30_000 });
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'p', '/tmp')").run();
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, origin) VALUES (1, 1, 'claude', 'c1', 'stopped', '채팅', 'user')").run();
     const admin = await connect();
     const guest = await connect(true);
 

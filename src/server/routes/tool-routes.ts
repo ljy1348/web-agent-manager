@@ -819,7 +819,10 @@ export function parseCatalogKinds(value: unknown): Set<ToolKind> | null {
 
 // 요청한 종류의 도구만 만든다. MCP를 요청하지 않으면 CLI MCP 조회를 하지 않는다 — `claude mcp list`는
 // 등록된 MCP 서버마다 실제로 접속해 상태를 점검해 수 초가 걸리고, 채팅 명령어 자동완성은 MCP를 쓰지 않는다(#123).
-async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null): Promise<ToolItem[]> {
+// 관리자가 아니어도 볼 수 있는 범위. 이 컴퓨터 사용자의 전역 스킬·명령·MCP 이름은 관리자만 본다.
+const VIEWER_SCOPES = new Set<ToolScope>(["builtin", "project", "marketplace"]);
+
+async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null, includeGlobal = true): Promise<ToolItem[]> {
   const wants = (kind: ToolKind): boolean => !kinds || kinds.has(kind);
   let mcpItems: ToolItem[] = [];
   if (wants("mcp")) {
@@ -831,12 +834,13 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
     ];
     // 일부 CLI(Grok의 JSON 목록)는 확장된 env 원문을 출력하므로 카탈로그 조회에는 vault를
     // 절대 주입하지 않는다. 실제 자격증명은 채팅 CLI 시작 경로에만 전달한다.
-    const [claudeCliMcp, codexCliMcp, grokCliMcp] = await Promise.all([
+    // 관리자가 아니면 프로젝트 설정 파일에 적힌 것만 보여 주므로 CLI도 실행하지 않는다.
+    const [claudeCliMcp, codexCliMcp, grokCliMcp] = !includeGlobal ? [[], [], []] : await Promise.all([
       listCliMcp("claude", projectRoot),
       listCliMcp("codex", projectRoot),
       listCliMcp("grok", projectRoot),
     ]);
-    mcpItems = mergeMcpItems(configuredMcp, [...claudeCliMcp, ...codexCliMcp, ...grokCliMcp]);
+    mcpItems = !includeGlobal ? configuredMcp : mergeMcpItems(configuredMcp, [...claudeCliMcp, ...codexCliMcp, ...grokCliMcp]);
   }
   // 기존 전체 목록과 같은 순서를 유지하고, 요청하지 않은 종류의 목록은 읽지 않는다.
   const items = [
@@ -852,7 +856,7 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
     ...(wants("marketplace") ? marketplaceItems() : []),
   ];
   // 고정 목록(BUILTIN 등)에 다른 종류가 섞여 있어도 요청 종류만 남긴다.
-  return kinds ? items.filter((item) => kinds.has(item.kind)) : items;
+  return items.filter((item) => (!kinds || kinds.has(item.kind)) && (includeGlobal || VIEWER_SCOPES.has(item.scope)));
 }
 
 // 다른 에이전트가 보내도 되는 CLI 명령. 새 작업을 시키는 것만 둔다. 권한·모델·세션을 바꾸는 명령은 사용자가 직접 쓴다.
@@ -890,8 +894,9 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
         ? database.prepare("SELECT path FROM projects WHERE id = ? AND active = 1").get(projectId) as { path: string } | undefined
         : undefined;
       const projectRoot = row ? resolveProjectPath(row.path, ".", true) : process.cwd();
-      const items = await catalog(projectRoot, parseCatalogKinds(request.query.kinds));
-      response.json({ items: request.authUser?.role === "admin" ? items : items.map(withoutMcpSettings) });
+      const isAdmin = request.authUser?.role === "admin";
+      const items = await catalog(projectRoot, parseCatalogKinds(request.query.kinds), isAdmin);
+      response.json({ items: isAdmin ? items : items.map(withoutMcpSettings) });
     } catch (error) {
       next(error);
     }

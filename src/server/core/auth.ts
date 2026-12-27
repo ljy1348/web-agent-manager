@@ -119,10 +119,10 @@ export function isLimitedViewer(request: AuthenticatedRequest): boolean {
   return Boolean(request.authSession?.temporary) || request.authUser?.access_scope === "test_only";
 }
 
-// 소스 코드와 지침 원문은 정식 계정만 본다. 목록과 상태 조회는 손님에게도 열려 있다.
+// 소스 코드, 지침 원문, 채팅별 사용량, 삭제한 채팅의 백업처럼 손님에게 가린 내용은 정식 계정만 본다.
 export function requireRegularAccount(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
   if (!isLimitedViewer(request)) return next();
-  response.status(403).json({ error: "임시 로그인과 테스트 전용 계정은 코드와 지침 내용을 볼 수 없습니다." });
+  response.status(403).json({ error: "임시 로그인과 테스트 전용 계정은 이 내용을 볼 수 없습니다." });
 }
 
 // 손님은 목록에 나오는 채팅만 다룬다. `/chats/번호` 아래의 모든 조회에 함께 적용한다.
@@ -132,6 +132,19 @@ export function limitViewerToUserChats(database: AppDatabase) {
     if (!isLimitedViewer(request) || !Number.isInteger(id)) return next();
     if (database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user' AND delete_requested_at IS NULL").get(id)) return next();
     response.status(400).json({ error: "채팅을 찾을 수 없습니다." });
+  };
+}
+
+// 손님이 맡긴 작업의 채팅 번호나 다른 작업 폴더를 적어 그쪽 파일 목록과 Git 상태를 보지 못하게 한다. `/projects/번호` 아래의 모든 조회에 함께 적용한다.
+export function limitViewerWorkspace(database: AppDatabase) {
+  return (request: AuthenticatedRequest, response: Response, next: NextFunction): void => {
+    const { chatId, worktree } = request.query;
+    if (!isLimitedViewer(request) || (chatId === undefined && worktree === undefined)) return next();
+    const id = Number(chatId);
+    const allowed = !worktree && (!Number.isInteger(id) || id <= 0
+      || Boolean(database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user' AND delete_requested_at IS NULL").get(id)));
+    if (allowed) return next();
+    response.status(400).json({ error: "작업 폴더를 찾을 수 없습니다." });
   };
 }
 

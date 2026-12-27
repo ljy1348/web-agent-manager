@@ -101,7 +101,7 @@ function KeychainNotice({ record, canAllow, onAllow }: { record: Json; canAllow:
 const usageKey = (item: Json): string => `${item.provider}:${item.account_id}`;
 
 // 기다리는 요청·진행 중 작업·사용 한도·서버 상태를 한 화면에 모은다.
-export function Overview({ user, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
+export function Overview({ user, temporary, deploymentSecurity, providers, usage, connectedComputers, system, runtime, approvals, activeChats, otherComputerChats, projects, decide, openChat, openComputerChat, refresh }: Json): React.ReactElement {
   const [refreshKey, setRefreshKey] = useState(0);
   // 새로고침 버튼으로 해당 공급자의 사용량을 즉시 다시 조회하도록 요청한다(실제 파싱 결과는
   // usage_updated 브로드캐스트를 통해 usage 목록이 갱신되면서 반영된다).
@@ -287,7 +287,7 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
         menu={<ActionMenu className="usage-card-more" label={`${providerLabel(item.provider)}${usageAccountLabel(usage, item) ? ` ${usageAccountLabel(usage, item)}` : ""} 사용량 메뉴`} trigger={<Ellipsis size={18} aria-hidden="true" />}>
           <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>지금 다시 조회</button>
           <button type="button" disabled={restartingUsageMonitor === item.provider} title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)." onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}</button>
-          <button type="button" onClick={() => void loadSnapshot(item)}>조회 원본</button>
+          {user?.role === "admin" && <button type="button" onClick={() => void loadSnapshot(item)}>조회 원본</button>}
           {user?.role === "admin" && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>키체인 읽기 끄기</button>}
         </ActionMenu>}>
         {supportsFeature("resetCredits", item.provider) && <ResetCreditsSummary record={item} canRedeem={user?.role === "admin"} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
@@ -360,6 +360,7 @@ export function Overview({ user, deploymentSecurity, providers, usage, connected
     </tbody></table></div></article>
     </div>
     </div>
-    <TokenUsageSection />
+    {/* 손님은 채팅별 사용량을 볼 수 없다. */}
+    {!temporary && user?.access_scope !== "test_only" && <TokenUsageSection />}
   </section>;
 }

@@ -16,7 +16,7 @@ import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
 import { serverSecret } from "./core/server-secret";
-import { createRecentReauthenticationGuard, createSessionLoader, limitViewerToUserChats, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
+import { createRecentReauthenticationGuard, createSessionLoader, limitViewerToUserChats, limitViewerWorkspace, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
 import { timingSafeEqualString } from "./core/security";
 import { writeAudit } from "./core/audit";
 import { assertDeploymentSecurity, diagnoseDeploymentSecurity, dismissDeploymentSecurity, visibleDeploymentSecurity } from "./core/deployment-security";
@@ -372,6 +372,7 @@ async function main(): Promise<void> {
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
   app.use("/api/chats/:id", limitViewerToUserChats(database));
+  app.use("/api/projects/:id", limitViewerWorkspace(database));
   const requireRecentReauthentication = createRecentReauthenticationGuard(database, config.reauthenticationWindowMinutes ?? 15);
   app.use("/api", (request: Request, response: Response, next: NextFunction) => requiresRecentReauthentication(request.method, request.path)
     ? requireRecentReauthentication(request, response, next)

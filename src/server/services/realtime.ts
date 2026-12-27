@@ -5,6 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { isRecentlyReauthenticated } from "../core/auth";
 import { hashToken, parseCookies } from "../core/security";
 import type { AuthUser } from "../../shared/types";
+import { withoutProcesses, type SystemSnapshot } from "./system-metrics";
 import type { FederationService } from "./federation";
 import { isTunnelSocket } from "./tunnel-uplink";
 
@@ -157,11 +158,27 @@ export class RealtimeHub {
   // 인자가 실리는 이벤트는 HTTP GET을 막아도 이 채널로 그대로 새기 때문에 같이 닫아야 한다.
   broadcast(type: string, payload: unknown, options?: { skipTemporary?: boolean }): void {
     const encoded = JSON.stringify({ type, payload });
+    let limited: string | null | undefined;
     for (const client of [...this.clients]) {
       if (client.proxyNodeId) continue;
-      if (options?.skipTemporary && (client.temporary || client.user.access_scope === "test_only")) continue;
+      if (client.temporary || client.user.access_scope === "test_only") {
+        if (limited === undefined) limited = options?.skipTemporary ? null : this.limitedMessage(type, payload);
+        if (limited !== null && this.isUsable(client)) client.socket.send(limited);
+        continue;
+      }
       if (this.isUsable(client)) client.socket.send(encoded);
     }
+  }
+
+  // 손님에게 보낼 이벤트. 맡긴 작업처럼 목록에 없는 채팅의 이벤트는 보내지 않고, 자원 정보에서는 프로세스를 뺀다.
+  private limitedMessage(type: string, payload: unknown): string | null {
+    const chatId = (payload as { chatId?: unknown } | null | undefined)?.chatId;
+    if (typeof chatId === "number") {
+      const chat = this.database.prepare("SELECT origin FROM chats WHERE id = ?").get(chatId) as { origin: string } | undefined;
+      // 이미 지운 채팅은 번호만 담긴 삭제 알림만 보낸다.
+      if (chat ? chat.origin !== "user" : type !== "chat_deleted") return null;
+    }
+    return JSON.stringify({ type, payload: type === "system_metrics" ? withoutProcesses(payload as SystemSnapshot) : payload });
   }
 
   // 특정 채팅 터미널을 구독한 클라이언트에 출력 데이터를 보낸다.

@@ -5,7 +5,7 @@ import type { AppDatabase } from "../core/database";
 import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ApprovalService } from "../services/approval";
 import type { UsageMonitor } from "../services/usage-monitor";
-import type { SystemMetricsService } from "../services/system-metrics";
+import { withoutProcesses, type SystemMetricsService } from "../services/system-metrics";
 import type { SlackNotifier } from "../services/slack";
 import type { NtfyNotifier } from "../services/ntfy";
 import type { Provider } from "../../shared/types";
@@ -275,9 +275,10 @@ export function createOperationsRouter(
   });
   // 마지막 사용량 조회 때 파서에 실제로 넘어간 원본 화면 텍스트를 그대로 보여준다 — 파싱이 왜
   // 실패·이상하게 됐는지 숫자만으로는 알기 어려워, 실제 CLI 화면을 웹에서 바로 확인할 수 있게 한다.
-  router.get("/usage/:provider/snapshot", (request, response, next) => {
+  // 로그인한 계정의 주소 같은 화면 글이 그대로 나올 수 있어 관리자에게만 준다.
+  router.get("/usage/:provider/snapshot", requireAdmin, (request, response, next) => {
     try {
-      const provider = getProvider(request.params.provider);
+      const provider = getProvider(String(request.params.provider));
       const accountId = Number(request.query.accountId);
       response.json({ snapshot: usage.snapshot(provider, Number.isInteger(accountId) && accountId > 0 ? accountId : undefined) });
     } catch (error) {
@@ -303,7 +304,11 @@ export function createOperationsRouter(
       next(error);
     }
   });
-  router.get("/system", (_request, response) => response.json(metrics.snapshot()));
+  router.get("/system", (request: AuthenticatedRequest, response) => {
+    const snapshot = metrics.snapshot();
+    // 프로세스 목록에는 맡긴 작업의 채팅 제목이 들어 있어 손님에게는 뺀다.
+    response.json(isLimitedViewer(request) ? { latest: snapshot.latest && withoutProcesses(snapshot.latest), recent: snapshot.recent.map(withoutProcesses) } : snapshot);
+  });
   // 대시보드 프로세스 표에서 관리자가 직접 종료(SIGTERM)·강제 종료(SIGKILL)할 수 있게 한다.
   // 사용자의 결정으로 외부망 관리자에게도 허용하되, 서버 자기 자신과 init(pid 1)은 계속 거부한다.
   router.post("/system/processes/:pid/kill", requireAdmin, (request: AuthenticatedRequest, response, next) => {

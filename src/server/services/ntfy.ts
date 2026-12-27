@@ -39,6 +39,13 @@ function presentationFor(eventType: string): { title: string; tags: string[]; pr
   return { title: "웹 에이전트 관리자", tags: [], priority: 3 };
 }
 
+// 저장할 서버 주소를 확인한다. 직접 띄운 서버를 쓸 수 있어야 하므로 내부망 주소는 막지 않는다.
+function assertNtfyServerUrl(value: string): void {
+  const url = URL.canParse(value) ? new URL(value) : null;
+  if (!url || !["http:", "https:"].includes(url.protocol)) throw new Error("ntfy 서버 URL은 http 또는 https 주소로 적어 주세요.");
+  if (url.username || url.password) throw new Error("ntfy 서버 URL에는 사용자 이름이나 비밀번호를 넣을 수 없습니다.");
+}
+
 // ntfy.sh(또는 자체 호스팅 서버)의 topic으로 중복 없는 운영 알림을 전송한다. Slack과 별도 채널이라
 // 토큰 없이 topic(URL 일부) 하나만 알아도 구독·전송이 되는 만큼, 전송 성공/실패도 독립적으로 기록한다.
 export class NtfyNotifier implements Notifier {
@@ -73,6 +80,8 @@ export class NtfyNotifier implements Notifier {
         method: "POST",
         headers: { "Content-Type": "application/json; charset=utf-8" },
         body: JSON.stringify({ topic, message: text, title, tags: defaults.tags, priority: defaults.priority }),
+        // 관리자가 적은 서버가 다른 주소로 알림 내용을 돌려보내지 못하게 한다.
+        redirect: "manual",
         signal: AbortSignal.timeout(10_000),
       });
       if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -88,10 +97,10 @@ export class NtfyNotifier implements Notifier {
     }
   }
 
-  // ntfy 알림 설정의 존재 여부만 반환한다.
-  status(): { enabled: boolean; topicConfigured: boolean; serverUrl: string } {
-    const { topic, serverUrl } = this.getEffectiveSettings();
-    return { enabled: Boolean(topic), topicConfigured: Boolean(topic), serverUrl };
+  // ntfy 알림 설정의 존재 여부만 반환한다. 서버 주소는 내부망 주소일 수 있어 관리자 화면에만 준다.
+  status(): { enabled: boolean; topicConfigured: boolean } {
+    const { topic } = this.getEffectiveSettings();
+    return { enabled: Boolean(topic), topicConfigured: Boolean(topic) };
   }
 
   // 관리자 설정 화면에 보여줄 현재 상태(topic은 URL의 일부일 뿐이라 Slack 토큰과 달리 그대로 보여준다).
@@ -104,6 +113,7 @@ export class NtfyNotifier implements Notifier {
   updateSettings(topic: string, serverUrl: string): void {
     const current = this.database.prepare("SELECT topic, server_url FROM ntfy_settings WHERE id = 1").get() as NtfySettingsRow | undefined;
     const nextTopic = topic.trim() || current?.topic || null;
+    if (serverUrl.trim()) assertNtfyServerUrl(serverUrl.trim());
     const nextServerUrl = serverUrl.trim() || current?.server_url || null;
     this.database.prepare(`
       INSERT INTO ntfy_settings(id, topic, server_url, updated_at) VALUES (1, ?, ?, CURRENT_TIMESTAMP)

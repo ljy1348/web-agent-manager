@@ -4,7 +4,7 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
+import { isLimitedViewer, requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { writeAudit } from "../core/audit";
@@ -87,6 +87,16 @@ function allowGitFilePath(relativePath: string, request: Request): boolean {
   } catch {
     return false;
   }
+}
+
+// 관리자가 아니면 변경 목록에서도 이름만으로 민감한 파일을 뺀다. diff와 같은 기준이다.
+function visibleGitPaths(paths: Array<string | undefined>, request: Request): boolean {
+  return (request as AuthenticatedRequest).authUser?.role === "admin" || paths.every((file) => !file || allowGitFilePath(file, request));
+}
+
+// `git status --short`의 한 줄에 적힌 경로. 이름을 바꾼 파일은 옛 이름과 새 이름 둘이다.
+function shortStatusPaths(line: string): string[] {
+  return line.startsWith("## ") ? [] : line.slice(2).trim().split(" -> ").map(unquoteGitPath);
 }
 
 // Git이 따옴표로 감싼 경로(8진수로 적은 한글 등)를 원래 글자로 되돌린다.
@@ -269,7 +279,10 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         const pageLog = page.items.join("\n");
         return { status, log: pageLog, commits: parseLog(pageLog), hasMoreCommits: page.hasMore, remotes, ref };
       }, forceRefresh(request));
-      response.json({ ...cached.value, cachedAt: new Date(cached.cachedAt).toISOString() });
+      const status = cached.value.status.split("\n").filter((line) => visibleGitPaths(shortStatusPaths(line), request)).join("\n");
+      // 손님은 커밋을 볼 수 없어 제목과 작성자도 뺀다.
+      const commits = isLimitedViewer(request) ? { log: "", commits: [], hasMoreCommits: false } : {};
+      response.json({ ...cached.value, ...commits, status, cachedAt: new Date(cached.cachedAt).toISOString() });
     } catch (error) {
       next(error);
     }
@@ -286,7 +299,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         const stats = withStats && changes.length ? parseNumstat(await run("git", ["diff", "--numstat", "-z", "HEAD"], cwd).catch(() => "")) : null;
         return { changes: stats ? changes.map((change) => ({ ...change, ...stats.get(change.path) })) : changes };
       }, forceRefresh(request));
-      response.json({ ...cached.value, cachedAt: new Date(cached.cachedAt).toISOString() });
+      const changes = cached.value.changes.filter((change) => visibleGitPaths([change.path, change.oldPath], request));
+      response.json({ changes, cachedAt: new Date(cached.cachedAt).toISOString() });
     } catch (error) {
       next(error);
     }
@@ -415,7 +429,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   router.get("/projects/:id/git/workspaces", async (request, response, next) => {
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
-      response.json({ workspaces: await workspaces.listWorkspaces(Number(request.params.id)) });
+      // 맡긴 작업의 작업 폴더도 들어 있어 손님에게는 목록을 주지 않는다.
+      response.json({ workspaces: isLimitedViewer(request) ? [] : await workspaces.listWorkspaces(Number(request.params.id)) });
     } catch (error) {
       next(error);
     }

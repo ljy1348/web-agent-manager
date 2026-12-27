@@ -49,6 +49,11 @@ const NETWORK_METRICS_INTERVAL_MS = 30_000;
 const PROCESS_METRICS_INTERVAL_MS = 60_000;
 const DISK_METRICS_INTERVAL_MS = 60_000;
 
+// 손님에게 보낼 자원 정보. 프로세스와 거기 연결된 채팅 제목을 뺀다.
+export function withoutProcesses(snapshot: SystemSnapshot): SystemSnapshot {
+  return { ...snapshot, processes: [] };
+}
+
 export interface SystemMetricsRuntime {
   currentLoad(): Promise<{ currentLoad: number; avgLoad: number; currentLoadUser: number; currentLoadSystem: number }>;
   mem(): Promise<{ total: number; used: number; available: number; swaptotal: number; swapused: number }>;
