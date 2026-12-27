@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { foldFileName } from "./security";
 
 // 공급자들이 읽는 프로젝트 지침 파일 목록. AGENTS.md는 Codex·agy·Grok이 함께 읽고, GEMINI.md는 agy만 읽는다(#224). 지침 편집 화면과 worktree 생성이 같은 목록을 봐야
 // 한쪽에만 파일이 늘어나 새 작업공간에서 지침이 빠지는 일이 생기지 않는다.
@@ -21,10 +22,10 @@ const CONTROL_FILES = new Set([...PROJECT_INSTRUCTION_FILES.map((name) => path.p
 // 저장하면 앞으로 도는 에이전트의 지시나 실행 설정이 바뀌는 파일인지 본다. 설정 폴더 자체를 프로젝트로 등록해도 알아보게 실제 전체 경로로 판정한다.
 export function isAgentControlFile(target: string, configFolders: string[] = []): boolean {
   const real = (value: string): string => { try { return fs.realpathSync.native(value); } catch { return path.resolve(value); } };
-  const homes = [...configFolders, ...["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"].flatMap((name) => process.env[name] ?? [])].map((home) => `${real(home).toLowerCase()}${path.sep}`);
+  const homes = [...configFolders, ...["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"].flatMap((name) => process.env[name] ?? [])].map((home) => `${foldFileName(real(home))}${path.sep}`);
   // 다른 이름의 링크로 설정 파일을 가리킬 수 있어 적힌 이름과 실제 파일을 모두 본다.
   return [path.join(real(path.dirname(target)), path.basename(target)), real(target)].some((value) => {
-    const file = value.toLowerCase();
+    const file = foldFileName(value);
     // Claude가 만드는 작업 폴더는 설정 폴더 안에 있지만 평범한 코드다.
     const parts = file.replace(/([\\/])\.claude[\\/]worktrees[\\/][^\\/]+/, "").split(/[\\/]/).map((part) => windowsName(part));
     // 작업 폴더의 .git은 폴더가 아니라 저장소 위치를 적은 파일이므로 마지막 이름도 본다.

@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import { isSecretFileName } from "../core/secret-files";
+import { foldFileName } from "../core/security";
 
 const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"]);
 // 외부망에서 MFA로 확인했어도 열지 않는 숨김 경로. 로그인 정보·키·명령 기록이 들어 있는 이름들이다(#131).
@@ -99,13 +100,13 @@ export function assertNonSensitiveRelativePath(relativePath: string, access: Fil
   if (access.allowHidden) return;
   const segments = relativePath.split(/[\\/]+/).filter(Boolean);
   if (segments.some((segment) => {
-    const normalized = segment.trim().toLowerCase();
+    const normalized = foldFileName(segment.trim());
     return SENSITIVE_SEGMENTS.has(normalized) || normalized.startsWith(".env") || isSecretFileName(normalized);
   })) {
     throw new Error("일반 파일 기능으로 접근할 수 없는 경로입니다.");
   }
   const hidden = segments.filter((segment) => segment.startsWith("."));
-  if (access.allowSafeHidden && !hidden.some((segment) => SECRET_HIDDEN_SEGMENT.test(segment.toLowerCase()))) return;
+  if (access.allowSafeHidden && !hidden.some((segment) => SECRET_HIDDEN_SEGMENT.test(foldFileName(segment)))) return;
   if (hidden.length) {
     throw new Error("외부 네트워크에서는 숨김 경로에 접근할 수 없습니다.");
   }

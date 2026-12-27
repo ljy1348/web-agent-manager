@@ -102,6 +102,11 @@ export function assertAllowedPath(target: string, allowedRoots: string[], mustEx
   return candidate;
 }
 
+// 파일 시스템이 같은 이름으로 여는 글자를 하나로 맞춘다. macOS는 대소문자뿐 아니라 ſ와 s, ﬁ와 fi, ß와 ss도 같게 보고, HFS+는 보이지 않는 글자를 무시한다.
+export function foldFileName(value: string): string {
+  return value.replace(/\p{Default_Ignorable_Code_Point}/gu, "").normalize("NFKC").toUpperCase().toLowerCase();
+}
+
 // 사용자 제공 파일명이 디렉터리 이동을 포함하지 않는지 검증한다.
 export function safeBasename(value: string): string {
   const basename = value.normalize("NFC").trim();
