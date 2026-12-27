@@ -260,6 +260,27 @@ describe("Slack에서 일 시키기", () => {
     expect(fake.sent().slice(3).every((call) => call.body.channel === "DHOME01")).toBe(true);
   });
 
+  it("한도에 걸려 다른 채팅에서 이어가면 그 채팅의 승인 요청과 답을 처음 시킨 스레드에 올린다", async () => {
+    const { fake, prompts, complete, database, service, histories } = await setup("slack", { approvers: ["UALLOW1"] });
+    const ts = slackTs(); fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "배포해줘", ts });
+    await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0];
+    const next = (entry: string): number => {
+      const id = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title, history_file) SELECT project_id, 'codex', ?, 'running', 't', ? FROM chats WHERE id = ?").run(`t-${entry}`, `h-${entry}`, chatId).lastInsertRowid);
+      database.prepare("INSERT INTO chat_prompt_queue(id, chat_id, user_id, text, status) VALUES (?, ?, 50, '이어서 해주세요', 'sent')").run(entry, id); prompts.push({ chatId: id, text: "이어서 해주세요", id: entry });
+      database.prepare("UPDATE chats SET history_file = ? WHERE id = ?").run(`h${id}`, id); service.handOver(chatId, id, entry); return id;
+    };
+    const continued = next("next-1");
+    database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES ('approval-0009', ?, 'codex', 'permission', ?)").run(continued, JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm run deploy" } }));
+    await service.notify("approval:approval-0009", "approval_requested", "", { push: { title: "", body: "", chatId: continued } });
+    expect(fake.sent().at(-1)!.body).toMatchObject({ thread_ts: ts, text: expect.stringContaining("npm run deploy") });
+    await complete(continued, "배포했습니다");
+    expect(fake.sent().at(-1)!.body).toMatchObject({ thread_ts: ts, text: "배포했습니다" });
+    // 원래 채팅에서는 더 올리지 않고, 메신저가 시키지 않은 일은 이어받아도 올리지 않는다.
+    const count = fake.sent().length; histories.delete(`h${continued}`); await complete(chatId, "옛 답"); await complete(next("next-2"), "웹에서 시킨 일의 답");
+    expect(fake.sent()).toHaveLength(count);
+  });
+
   it("승인할 사용자만 버튼으로 답할 수 있고, 내용을 다 못 보여주면 버튼을 붙이지 않는다", async () => {
     const { fake, prompts, database, service, input, decide } = await setup("slack", { approvers: ["UALLOW1"] });
     service.save("slack", { ...input, botToken: "", appToken: "", allowedUsers: ["UALLOW1", "UHELPER1"], approvers: ["UALLOW1"] }, { id: 50, username: "boss", role: "admin" });

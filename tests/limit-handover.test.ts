@@ -45,13 +45,14 @@ function setup(provider: Provider = "claude") {
   const deliverFirst = vi.spyOn(queue, "deliverFirst").mockResolvedValue(true);
   const stop = vi.fn(async () => undefined);
   const notifications = { notify: vi.fn(async () => undefined) };
+  const moveReplies = vi.fn();
   const clock = { now: NOW };
   const service = new LimitHandoverService({
-    database, accounts, usage: { list: () => usage }, isAuthenticated: (_provider, id) => !signedOut.has(id), branches: { continueChat, continuationProblem: (_id, name) => blocked.get(name) ?? null }, queue, sessions: { stop }, notifications, realtime, now: () => clock.now,
+    moveReplies, database, accounts, usage: { list: () => usage }, isAuthenticated: (_provider, id) => !signedOut.has(id), branches: { continueChat, continuationProblem: (_id, name) => blocked.get(name) ?? null }, queue, sessions: { stop }, notifications, realtime, now: () => clock.now,
     adapters: (Object.keys(WINDOWS) as Provider[]).map((id) => ({ id, displayLabel: { claude: "Claude", codex: "Codex", grok: "Grok", antigravity: "Antigravity" }[id], usageWindowId: WINDOWS[id][0], usageResetWindowIds: WINDOWS[id] })) as never,
   });
   const waiting = (id: number): boolean => Boolean(database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(id));
-  return { database, service, accountId, company, chatId, addChat, limit, setUsage, usage, signedOut, continueChat, blocked, queue, deliverFirst, stop, notifications, clock, waiting };
+  return { database, service, accountId, company, chatId, addChat, limit, setUsage, usage, signedOut, continueChat, blocked, queue, deliverFirst, stop, notifications, clock, waiting, moveReplies };
 }
 
 describe("한도에 걸리면 다른 곳에서 이어가기 (#234)", () => {
@@ -73,6 +74,7 @@ describe("한도에 걸리면 다른 곳에서 이어가기 (#234)", () => {
     t.database.prepare("INSERT INTO pr_watches(chat_id, enabled, max_rounds) VALUES (?, 1, 5)").run(t.chatId);
     t.limit(t.chatId);
     t.service.tick();
+    expect(t.moveReplies).toHaveBeenCalledWith(t.chatId, expect.any(Number), expect.any(String));
     t.service.tick();
 
     expect(t.continueChat).toHaveBeenCalledTimes(1);

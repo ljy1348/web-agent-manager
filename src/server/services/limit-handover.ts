@@ -47,6 +47,8 @@ interface Dependencies {
   sessions: Pick<SessionManager, "stop">;
   notifications: Notifier;
   realtime: Pick<RealtimeHub, "broadcast">;
+  // 메신저에서 시킨 일이면 그 답이 갈 곳도 새 채팅으로 옮긴다.
+  moveReplies?: (fromChatId: number, toChatId: number, entryId: string) => void;
   now?: () => number;
 }
 
@@ -215,6 +217,7 @@ export class LimitHandoverService {
       database.prepare("UPDATE pr_watches SET chat_id = ? WHERE chat_id = ? AND enabled = 1").run(nextId, row.chat_id);
       database.prepare("UPDATE messenger_threads SET chat_id = ? WHERE chat_id = ?").run(nextId, row.chat_id);
       queue.moveQueued(row.chat_id, nextId);
+      this.dependencies.moveReplies?.(row.chat_id, nextId, first.id);
     })();
     writeAudit(database, user.id, "chat.limit_handover_done", "chat", row.chat_id, { nextChatId: nextId, provider: account.provider, accountId: account.id });
     void Promise.resolve(sessions.stop(row.chat_id, null)).catch((error) => console.warn("[web-agent-manager:limit-handover]", "stop-failed", { chatId: row.chat_id, error: String(error) }));

@@ -460,6 +460,7 @@ async function main(): Promise<void> {
   const limitHandovers = new LimitHandoverService({
     database, adapters, accounts, usage, branches: conversationBranches, queue: chatPromptQueue, sessions, notifications, realtime,
     isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
+    moveReplies: (fromChatId, toChatId, entryId) => messengers.handOver(fromChatId, toChatId, entryId),
   });
   app.use("/api", createLimitHandoverRouter(limitHandovers));
   const messengers = new MessengerService({

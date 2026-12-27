@@ -405,6 +405,18 @@ export class MessengerService implements Notifier {
     this.finish(this.waiting(chatId).map((item) => item.entry_id));
   }
 
+  // 한도에 걸린 일이 다른 채팅에서 이어지면 그 답과 권한 요청도 처음 시킨 스레드로 가게 한다. entryId는 새 채팅에 넣은 이어하기 글이다.
+  handOver(fromChatId: number, toChatId: number, entryId: string): void {
+    const chat = this.chat(fromChatId); const latest = chat && this.running(chat).at(-1);
+    const others = this.waiting(fromChatId, true).filter((item) => item.id !== latest?.id);
+    this.finish(this.waiting(fromChatId, true).map((item) => item.entry_id));
+    if (latest) this.dependencies.database.prepare("INSERT OR IGNORE INTO messenger_prompts(entry_id, thread_ref, chat_id) VALUES (?, ?, ?)").run(entryId, latest.id, toChatId);
+    // 답은 한 스레드에만 올리므로, 같은 채팅에 일을 시킨 다른 스레드에는 이어지는 곳을 알린다.
+    for (const item of new Map(others.map((other) => [other.id, other])).values()) {
+      if (this.reachable(item.service, item.channel_id)) void this.connections.get(item.service)?.send({ channelId: item.channel_id, threadId: item.thread_id }, `한도에 걸려 다른 채팅에서 이어갑니다.\n${this.link(toChatId)}`).catch(() => undefined);
+    }
+  }
+
   // 답과 권한 요청을 올려도 되는 자리인지 본다. 허용에서 뺀 채널에는 진행 중이던 일의 내용도 올리지 않는다.
   private reachable(service: MessengerName, channelId: string): boolean {
     return list(this.row(service)?.allowed_channels ?? "[]").includes(channelId) || this.isDirect(service, channelId);
