@@ -46,7 +46,7 @@ function world() {
   const notifyAgent = vi.fn(); const approve = vi.fn(async () => true);
   const moves = new ChatMoveService({ database, workspaces, sessions, hasBackgroundWork: () => state.background, realtime: { broadcast } as any, notifyAgent, approve, adapters: [new CodexAdapter([], {}), new GrokAdapter(), new AntigravityAdapter()] as any });
   cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  return { root, repo, tree, outside, config, database, projectId, chats, approvals, workspaces, moves, calls, state, notifyAgent, approve };
+  return { root, repo, tree, outside, config, database, projectId, chats, approvals, workspaces, moves, calls, state, notifyAgent, approve, sessions };
 }
 const chatRow = (w: ReturnType<typeof world>, id: number) => w.database.prepare("SELECT * FROM chats WHERE id = ?").get(id) as any;
 const pending = (w: ReturnType<typeof world>) => w.database.prepare("SELECT * FROM approvals WHERE status = 'pending' ORDER BY created_at, rowid").all() as any[];
@@ -96,6 +96,19 @@ describe("채팅 작업 폴더 옮기기(#267)", () => {
     await vi.waitFor(() => expect(w.notifyAgent).toHaveBeenLastCalledWith(id, expect.stringContaining("허용하지 않았습니다")));
     await w.moves.applyPending(); expect(w.calls).toEqual([]); expect(chatRow(w, id).worktree_path).toBe(w.tree);
     await expect(w.moves.request(id, w.outside, null)).rejects.toThrow("worktree가 아닙니다");
+  });
+
+  it("옮기는 중에 온 다른 요청은 이유를 알리고 받지 않으며, 끝난 뒤에는 새 자리에서 다시 옮긴다", async () => {
+    const w = world(); const id = w.chats.claude; const second = path.join(w.root, "tree2");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "feat/y", second], { cwd: w.repo });
+    let release = (): void => undefined; const stop = w.sessions.stop.getMockImplementation()!;
+    w.sessions.stop.mockImplementationOnce(async (...args) => { await new Promise<void>((resolve) => { release = resolve; }); await stop(...args); });
+    const first = w.moves.request(id, w.tree, admin); await vi.waitFor(() => expect(w.sessions.stop).toHaveBeenCalled());
+    // 원래 폴더로 되돌리는 요청도 이미 끝난 것처럼 답하지 않는다.
+    for (const folder of [second, w.repo]) await expect(w.moves.request(id, folder, admin)).rejects.toThrow("옮기는 중");
+    release(); expect(await first).toMatchObject({ state: "moved", path: w.tree }); expect(chatRow(w, id).worktree_path).toBe(w.tree);
+    expect(await w.moves.request(id, second, admin)).toMatchObject({ state: "moved" });
+    expect(w.database.prepare("SELECT from_path, to_path, status FROM chat_moves WHERE chat_id = ?").get(id)).toEqual({ from_path: w.tree, to_path: second, status: "done" });
   });
 
   it("기록을 옮기지 못하면 원래 폴더에서 다시 켜고 이유를 남긴다", async () => {

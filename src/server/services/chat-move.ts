@@ -49,9 +49,12 @@ export class ChatMoveService {
   // 이동을 요청한다. 지금 옮길 수 있으면 바로 옮기고, 일하는 중이면 끝난 뒤에 옮긴다.
   async request(chatId: number, folder: string, user: AuthUser | null): Promise<ChatMoveResult> {
     const { database, workspaces } = this.dependencies;
-    const chat = this.chat(chatId);
-    const target = await workspaces.findWorktree(chat.project_id, folder);
+    const target = await workspaces.findWorktree(this.chat(chatId).project_id, folder);
     if (!target) throw new Error("이 프로젝트의 Git worktree가 아닙니다. 같은 저장소에서 `git worktree add`로 만든 폴더만 옮길 수 있습니다.");
+    // 옮기는 중에 요청을 바꿔 적으면, 옮기던 것이 끝나면서 새 요청까지 끝난 것으로 표시된다.
+    if (this.moving.has(chatId)) throw new Error("이 채팅은 지금 작업 폴더를 옮기는 중입니다. 끝난 뒤 다시 시도하세요.");
+    // 확인하는 사이에 다른 이동이 끝났을 수 있어 지금 자리를 다시 읽는다.
+    const chat = this.chat(chatId);
     const from = chat.worktree_path ?? workspaces.workspacePath(chat.project_id, null);
     if (path.resolve(from) === target.path) {
       this.cancel(chatId);
