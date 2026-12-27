@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError } from "../../api";
+import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 
 const REFRESH_MS = 30_000;
@@ -18,7 +19,7 @@ export function prWatchStatus(watch: Json): string {
 
 // 채팅의 PR에 온 리뷰와 검사 실패를 이 채팅으로 받을지 정한다(#163).
 export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElement | null {
-  const [watch, setWatch] = useState<Json | null>(null);
+  const [watch, setWatch] = useRememberedState<Json | null>(`pr-watch:${chatId}`, null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [number, setNumber] = useState("");

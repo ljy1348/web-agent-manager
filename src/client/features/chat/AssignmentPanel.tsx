@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError, getActiveFederationNode } from "../../api";
+import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { AssignmentDialog } from "./AssignmentDialog";
 
@@ -32,7 +33,7 @@ function checkLabel(check: Json): string {
 
 // 제한시간이 있는 과제를 계획부터 제출 준비까지 맡긴다(#211).
 export function AssignmentPanel({ chatId, projectId, running, providers, onOpenChat }: { chatId: number; projectId: number; running: boolean; providers: Json[]; onOpenChat: (chatId: number) => void }): React.ReactElement | null {
-  const [assignment, setAssignment] = useState<Json | null | undefined>(undefined);
+  const [assignment, setAssignment] = useRememberedState<Json | null | undefined>(`assignment:${chatId}`, undefined);
   const [open, setOpen] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");

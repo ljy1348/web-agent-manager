@@ -31,6 +31,7 @@ import { useComposerOpen } from "../../use-composer-open";
 import type { OtherComputerChat } from "../../use-other-computer-chats";
 import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
+import { useDialogHistory } from "../../lib/dialog-history";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
 
 // 맨 위에서 이 픽셀 이내로 스크롤하면 이전 대화를 더 불러온다.
@@ -204,6 +205,9 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   const detailDocked = useMediaQuery(DETAIL_PANEL_DOCKED_QUERY);
   const phone = useMediaQuery("(max-width: 700px)");
   const [detailOpen, setDetailOpen] = useState(false);
+  // 좁은 화면의 상세 정보 창은 뒤로가기로 닫는다. 없으면 화면을 떠나 앱이 처음부터 다시 열린다(#264).
+  const dismissDetail = useDialogHistory(detailOpen, () => setDetailOpen(false), "chat-detail");
+  useEffect(() => { if (detailDocked && detailOpen) dismissDetail(); }, [detailDocked]);
   // 넓은 화면에서 접어 둔 상태는 다음에 열 때도 유지한다.
   const [detailCollapsed, setDetailCollapsed] = useState(() => localStorage.getItem("web_agent_manager_detail_collapsed") === "1");
   const detailVisible = detailDocked ? !detailCollapsed : detailOpen;
@@ -1322,11 +1326,11 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   }
   // 상세 정보 칸을 펼치거나 접는다. 넓은 화면의 선택은 저장한다.
   function toggleDetail(): void {
-    if (!detailDocked) { setDetailOpen((value) => !value); return; }
+    if (!detailDocked) { if (detailOpen) dismissDetail(); else setDetailOpen(true); return; }
     localStorage.setItem("web_agent_manager_detail_collapsed", detailCollapsed ? "0" : "1");
     setDetailCollapsed(!detailCollapsed);
   }
-  const closeDetail = detailDocked ? toggleDetail : () => setDetailOpen(false);
+  const closeDetail = detailDocked ? toggleDetail : () => dismissDetail();
   // 채팅·터미널 전환. 휴대폰에서는 대화 자리를 넓히려고 ⋯ 메뉴 안에 둔다.
   const modeTabs = user?.role === "admin" && <nav className="chat-view-tabs" aria-label="채팅 화면 모드">
         <button type="button" aria-pressed={!terminalMode} aria-label="채팅 모드" disabled={viewModeSaving} onClick={() => void selectViewMode("chat")}>채팅</button>
@@ -1593,9 +1597,9 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       project={project} chat={selectedChat} activity={selectedActivity} accountName={accountLabel(selectedChat)} providerLabel={selectedProvider.label}
       effortLabel={currentEffortOption?.label} busy={busy} usageWindows={selectedUsageWindows} usageWindowLabels={selectedProvider.usageWindowLabels}
       delegations={subagentDelegations} nativeWorking={nativeWorkingByChatId[selectedChat.id] ?? 0} backgroundCommands={backgroundCommandsByChatId[selectedChat.id] ?? []} docked={detailDocked} onClose={closeDetail}
-      onOpenChat={(chatId) => { setDetailOpen(false); void onOpenChat(chatId); }}
-      onOpenSubagents={user?.role === "admin" ? () => { setDetailOpen(false); setSubagentOpen(true); } : undefined}
-      onOpenProjectFile={onOpenProjectFile} onOpenGit={onOpenGit} controls={viewOnly ? null : detailControls}
+      onOpenChat={(chatId) => dismissDetail(() => void onOpenChat(chatId))}
+      onOpenSubagents={user?.role === "admin" ? () => dismissDetail(() => setSubagentOpen(true)) : undefined}
+      onOpenProjectFile={(...target) => dismissDetail(() => onOpenProjectFile(...target))} onOpenGit={onOpenGit && (() => dismissDetail(onOpenGit))} controls={viewOnly ? null : detailControls}
       onOrchestrationChanged={!viewOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
     />}
     </section>

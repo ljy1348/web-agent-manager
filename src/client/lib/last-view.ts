@@ -1,3 +1,4 @@
+import { useCallback, useState } from "react";
 import { getActiveFederationNode } from "../api";
 
 const MAX_ENTRIES = 40;
@@ -19,6 +20,13 @@ export function rememberView(key: string, value: unknown, node: string | null): 
   views.delete(scoped(key, node));
   views.set(scoped(key, node), value);
   if (views.size > MAX_ENTRIES) views.delete(views.keys().next().value!);
+}
+
+// 직전에 본 값으로 시작하고 바뀔 때마다 기억하는 상태. 창을 닫았다 열어도 바로 보인다(#264). 열쇠가 바뀌면 부르는 쪽에서 새로 만든다.
+export function useRememberedState<T>(key: string, empty: T): [T, (next: T) => void] {
+  const [node] = useState(getActiveFederationNode);
+  const [value, setValue] = useState<T>(() => { const seen = lastView<{ value: T }>(key); return seen ? seen.value : empty; });
+  return [value, useCallback((next: T) => { rememberView(key, { value: next }, node); setValue(next); }, [key, node])];
 }
 
 // 로그아웃하거나 다른 사람으로 바뀔 때 비운다.

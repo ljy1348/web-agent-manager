@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { X } from "lucide-react";
-import { api } from "../../api";
+import { api, getActiveFederationNode } from "../../api";
+import { lastView, rememberView } from "../../lib/last-view";
 import { delegationActivity, isDelegationForChat } from "../../components/SubagentManager";
 import { elapsedLabel, formatUsageResetAt } from "../../lib/format";
 import type { Json } from "../../types";
@@ -31,15 +32,17 @@ export function useMediaQuery(query: string): boolean {
 
 // 채팅 작업공간에서 아직 커밋하지 않은 파일을 읽는다. Git 저장소가 아니면 null이라 칸을 숨긴다.
 function useChangedFiles(projectId: number | undefined, chatId: number | undefined, busy: boolean): Json[] | null {
-  const [files, setFiles] = useState<Json[] | null>(null);
-  useEffect(() => { setFiles(null); }, [projectId, chatId]);
+  const key = `changed-files:${projectId}:${chatId}`;
+  const [files, setFiles] = useState<Json[] | null>(() => lastView(key));
+  useEffect(() => { setFiles(lastView(key)); }, [key]);
   useEffect(() => {
     if (!projectId || !chatId) return;
     let active = true;
     const load = (): void => {
       if (document.visibilityState === "hidden") return;
+      const node = getActiveFederationNode();
       void api(`/projects/${projectId}/git/changes?chatId=${chatId}&stats=1`)
-        .then((data) => { if (active) setFiles(Array.isArray(data.changes) ? data.changes : null); })
+        .then((data) => { if (!active) return; const next = Array.isArray(data.changes) ? data.changes : null; rememberView(key, next, node); setFiles(next); })
         .catch(() => { if (active) setFiles(null); });
     };
     load();

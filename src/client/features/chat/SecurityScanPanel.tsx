@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError, getActiveFederationNode } from "../../api";
+import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { PROVIDER_LABELS } from "../../../shared/providers";
 import { CodeOptions, ScanFiles, SecurityScanDialog, useScanFiles } from "./SecurityScanDialog";
@@ -22,7 +23,9 @@ export function findingState(finding: Json, phase = ""): string {
 
 // 이 프로젝트의 취약점을 찾고, 고른 것을 고친 뒤 다시 확인한다(#213).
 export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { chatId: number; running: boolean; providers: Json[]; onOpenChat: (chatId: number) => void }): React.ReactElement | null {
-  const [scan, setScan] = useState<Json | null | undefined>(undefined);
+  const [scan, setScan] = useRememberedState<Json | null | undefined>(`security-scan:${chatId}`, undefined);
+  const [loading, setLoading] = useState(true);
+  const [loadingCodes, setLoadingCodes] = useState(false);
   const [chosen, setChosen] = useState<number[]>([]);
   const [open, setOpen] = useState(false);
   const [recheck, setRecheck] = useState<{ codes: Json[]; code: string } | null>(null);
@@ -35,13 +38,14 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     const load = (): void => {
       if (document.visibilityState === "hidden") return;
       // 이 기능이 없는 이전 버전 컴퓨터에서는 칸을 숨긴다.
-      void api(`/chats/${chatId}/security-scan`).then((data) => { if (current && "scan" in data) setScan(data.scan); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setScan(undefined); });
+      void api(`/chats/${chatId}/security-scan`).then((data) => { if (current && "scan" in data) setScan(data.scan); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setScan(undefined); }).finally(() => { if (current) setLoading(false); });
     };
     load();
     const timer = active ? window.setInterval(load, REFRESH_MS) : undefined;
     return () => { current = false; window.clearInterval(timer); };
   }, [chatId, active]);
-  if (scan === undefined) return null;
+  // 처음 열 때는 늦게 튀어나오지 않게 자리를 먼저 보여준다(#264).
+  if (scan === undefined) return loading ? <section className="goal-panel security-panel"><h3>취약점 검사</h3><p role="status">불러오는 중…</p></section> : null;
 
   async function send(path: string, options: RequestInit): Promise<void> {
     setSaving(true); setError("");
@@ -53,8 +57,8 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
   const fix = (repeat: boolean): void => void send("/fix", { method: "POST", body: JSON.stringify({ repeat, ...(chosen.length ? { ids: chosen } : {}) }) });
   // 고를 수 있는 브랜치와 작업 폴더를 받아 다시 확인할 코드를 정하게 한다.
   async function openRecheck(): Promise<void> {
-    setSaving(true); setError("");
-    try { const codes: Json[] = (await api(`/chats/${chatId}/security-scan/options`)).codes ?? []; setRecheck({ codes, code: codes.some((item) => item.id === scan?.settings?.code) ? scan!.settings.code : "" }); } catch (caught) { setError(caught instanceof Error ? caught.message : "불러오지 못했습니다."); } finally { setSaving(false); }
+    setSaving(true); setLoadingCodes(true); setError("");
+    try { const codes: Json[] = (await api(`/chats/${chatId}/security-scan/options`)).codes ?? []; setRecheck({ codes, code: codes.some((item) => item.id === scan?.settings?.code) ? scan!.settings.code : "" }); } catch (caught) { setError(caught instanceof Error ? caught.message : "불러오지 못했습니다."); } finally { setSaving(false); setLoadingCodes(false); }
   }
   const rejected = findings.filter((item) => item.status === "false");
   const place = (item: Json): string => `${item.file}${item.line ? `:${item.line}` : ""}`;
@@ -82,7 +86,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     {real.length > 0 && <ul className="security-findings" aria-label="찾은 취약점">{real.map(row)}</ul>}
     {!active && unresolved.length > 0 && <button type="button" className="primary assignment-go" disabled={!running || saving} onClick={() => fix(true)}>{chosen.length ? `고른 ${chosen.length}개` : "전부"} 해결될 때까지 고치기</button>}
     {!active && chosen.length > 0 && <button type="button" className="chat-detail-more" disabled={!running || saving} onClick={() => fix(false)}>한 번만 고치고 확인하기</button>}
-    {!active && unresolved.length > 0 && !recheck && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void openRecheck()}>이미 고쳤으면 다시 확인만 하기</button>}
+    {!active && unresolved.length > 0 && !recheck && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void openRecheck()}>{loadingCodes ? "브랜치를 불러오는 중…" : "이미 고쳤으면 다시 확인만 하기"}</button>}
     {!active && unresolved.length > 0 && recheck && <div className="security-recheck">
       <label>확인할 코드<select value={recheck.code} onChange={(event) => setRecheck({ ...recheck, code: event.target.value })}><CodeOptions codes={recheck.codes} /></select></label>
       <ScanFiles files={files} />

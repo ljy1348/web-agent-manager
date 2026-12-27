@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError } from "../../api";
+import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 
 const REFRESH_MS = 10_000;
@@ -15,7 +16,7 @@ export function goalStatus(goal: Json): string {
 
 // 목표와 완료 기준을 정해 달성할 때까지 작업과 평가를 되풀이하게 한다(#164).
 export function GoalPanel({ chatId, provider, running, providers, onOpenChat }: { chatId: number; provider: string; running: boolean; providers: Json[]; onOpenChat?: (chatId: number) => void }): React.ReactElement | null {
-  const [goal, setGoal] = useState<Json | null | undefined>(undefined);
+  const [goal, setGoal] = useRememberedState<Json | null | undefined>(`goal:${chatId}`, undefined);
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
