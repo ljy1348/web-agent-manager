@@ -523,6 +523,64 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  it.each(["claude", "codex", "grok", "antigravity"])("%s 자식이 서브 에이전트를 기다리며 남긴 중간 보고를 결과로 받지 않는다 (#263)", async (provider) => {
+    const dataDir = createRoot("web-agent-manager-bridge-sub-data-");
+    const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("web-agent-manager-bridge-sub-project-"));
+    for (const [id, name] of [[1, "codex"], [2, provider]]) {
+      database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, ?, ?, 'running', 't', ?, 0)").run(id, name, `c${id}`, `${id}.jsonl`);
+    }
+    // Claude는 턴의 끝을 메시지로, 나머지는 끝난 시각으로 남긴다.
+    const messages: Array<Record<string, string>> = [];
+    const child = { messages, turnEndedAt: null as string | null, backgroundTasks: [] as Array<{ id: string; startedAt: string }>, backgroundEndedAt: null as string | null };
+    const at = (ago: number): string => new Date(Date.now() - ago).toISOString();
+    const say = (content: string, ago: number): void => { messages.push({ id: `a${messages.length}`, role: "assistant", kind: provider === "claude" ? "turn_end" : "text", content, createdAt: at(ago) }); if (provider !== "claude") child.turnEndedAt = at(ago); };
+    const bridge = new AgentBridge({
+      database, adapters: ["claude", "codex", "grok", "antigravity"].map((id) => ({ id, displayLabel: id })) as unknown as ProviderAdapter[],
+      historyCache: { get: (_adapter: unknown, file: string) => file === "2.jsonl" ? child : { messages: [], turnEndedAt: null } } as unknown as HistoryCache,
+      sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
+        messages.push({ id: "u1", role: "user", kind: "message", content: text, createdAt: at(50_000) });
+        child.backgroundTasks.push({ id: "sub", startedAt: at(40_000) }); say("서브 에이전트의 결과를 기다리겠습니다.", 30_000);
+        return text;
+      } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    const sent = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "취약점을 확인하세요.", idempotencyKey: `sub-${provider}` } }) as { delegation: { id: string } };
+    const status = () => database.prepare("SELECT completed_at FROM delegations WHERE id = ?").get(sent.delegation.id) as { completed_at: string | null };
+    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
+    // 결과를 막 받아 다음 턴을 시작하기 전과, 이어서 답하는 동안에도 기다린다.
+    child.backgroundTasks = []; child.backgroundEndedAt = at(1_000);
+    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
+    child.backgroundEndedAt = at(20_000); database.prepare("UPDATE chats SET busy = 1 WHERE id = 2").run();
+    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
+    say("최종: 문제 없습니다.", 0); database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
+    await bridge.settleOpenDelegations(); expect(status().completed_at).toBeTruthy();
+    const { result_json: result } = database.prepare("SELECT result_json FROM delegations WHERE id = ?").get(sent.delegation.id) as { result_json: string };
+    expect(JSON.parse(result).response).toBe("최종: 문제 없습니다.");
+    database.close();
+  });
+
+  it("서브 에이전트의 끝 기록이 빠졌거나 이어서 답하지 않으면 받은 답으로 끝낸다 (#263)", async () => {
+    const dataDir = createRoot("web-agent-manager-bridge-sub2-data-");
+    const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("web-agent-manager-bridge-sub2-project-"));
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file) VALUES (1, 1, 'codex', 'c1', 'running', 't', '1.jsonl'), (2, 1, 'antigravity', 'c2', 'running', 't', '2.jsonl')").run();
+    let working: boolean | null = true; const at = (ago: number): string => new Date(Date.now() - ago).toISOString();
+    const child = { messages: [] as Array<Record<string, string>>, turnEndedAt: null as string | null, backgroundTasks: [{ id: "sub", startedAt: at(1_000) }], backgroundEndedAt: null as string | null };
+    const bridge = new AgentBridge({
+      database, adapters: [{ id: "codex", displayLabel: "Codex" }, { id: "antigravity", displayLabel: "agy", hasRunningBackgroundWork: () => working }] as unknown as ProviderAdapter[],
+      historyCache: { get: () => child } as unknown as HistoryCache,
+      sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
+        child.messages.push({ id: "u", role: "user", kind: "message", content: text, createdAt: at(2_000) }, { id: "a", role: "assistant", kind: "text", content: "끝", createdAt: at(500) }); child.turnEndedAt = at(500); return text;
+      } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "sub-lost" } });
+    expect(await bridge.settleOpenDelegations()).toBe(0);
+    working = false; expect(await bridge.settleOpenDelegations()).toBe(1);
+    database.close();
+  });
+
   // #100: 입력창에 남아 있던 글 뒤에 요청이 붙어 전송되면 기록이 요청과 달라 완료를 끝내 알아채지 못했다.
   it("앞에 다른 글이 붙어 기록된 요청도 끝이 같으면 완료하고, 짧은 요청은 정확히 같을 때만 인정한다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-prefix-data-");

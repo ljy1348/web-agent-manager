@@ -45,7 +45,7 @@ interface ScanRow {
 }
 export interface ScanView {
   id: string; status: ScanStatus; phase: Phase; settings: Settings; findings: Finding[]; overview: string; notes: string[]; repeat: boolean; round: number; detail: string; createdAt: string; endedAt: string | null;
-  tasks: Array<Pick<Task, "name" | "provider" | "state" | "place" | "chatId" | "declined" | "error">>;
+  tasks: Array<Pick<Task, "name" | "provider" | "state" | "place" | "chatId" | "declined" | "error" | "attention">>;
 }
 
 interface Dependencies {
@@ -496,7 +496,7 @@ export class SecurityScanService {
   private view(row: ScanRow): ScanView {
     return {
       id: row.id, status: row.status, phase: row.phase, settings: this.settings(row), findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
-      notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error }) => ({ name, provider, state, place, chatId, declined, error })),
+      notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error, attention })),
     };
   }
 }

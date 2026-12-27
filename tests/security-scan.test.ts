@@ -32,7 +32,7 @@ function setup(cores = 4, remoteCores: number | null = null) {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
-  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string; messages?: unknown[] }>() };
+  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
   const requests: VerificationRequest[] = []; const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
@@ -84,12 +84,16 @@ describe("취약점 검사 (#213)", () => {
   });
 
   it("정리, 찾기, 다른 에이전트의 확인을 차례로 하고 한 번만 알린다", async () => {
-    const { start, reply, requests, latest, notify, sessions, work, service } = setup();
+    const { world, start, reply, requests, latest, notify, sessions, work, service } = setup();
     await start();
     expect(requests).toHaveLength(1);
     expect(requests[0]).toMatchObject({ provider: "codex", place: "", prompt: expect.stringContaining("[WAM 취약점 검사 · 위험한 곳 정리]") });
     await reply(1, MAP);
     expect(requests.slice(1).map((item) => item.prompt.split("]")[0])).toEqual(["[WAM 취약점 검사 · 찾기 · 권한", "[WAM 취약점 검사 · 찾기 · 주입"]);
+    // 맡긴 채팅이 권한 요청에 답을 기다리면 목록에서 알 수 있다.
+    const second = [...world.states.keys()].find((key) => key.startsWith("d2-"))!;
+    world.states.set(second, { status: "sent", attention: "approval" }); await service.advanceAll();
+    expect(latest().tasks[0]).toMatchObject({ state: "running", attention: "approval" });
     await reply(2, json({ covered: "권한 전체", findings: [finding("남의 주문 조회", { severity: "medium" }), finding("약한 비밀번호", { file: "src/c.ts", severity: "low" })] }));
     // 다른 분야가 같은 곳을 더 심각하게 적으면 하나로 합친다.
     await reply(3, json({ covered: "주입", findings: [finding("주문 조회 권한 없음", { severity: "critical" })] }));

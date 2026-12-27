@@ -8,6 +8,8 @@ const REFRESH_MS = 10_000;
 const SEVERITY: Record<string, string> = { critical: "치명적", high: "높음", medium: "보통", low: "낮음" };
 const PHASE: Record<string, string> = { map: "위험한 곳을 정리하는 중", find: "취약점을 찾는 중", confirm: "찾은 것이 진짜인지 다른 모델이 확인하는 중", fix: "고른 것을 이 채팅에서 고치는 중", retest: "고친 것이 막혔는지 다시 확인하는 중" };
 const TASK: Record<string, string> = { pending: "대기", running: "진행 중", done: "끝", failed: "실패" };
+// 맡긴 채팅이 권한 요청에 답을 기다리는지 본다.
+const waitsApproval = (task: Json): boolean => task.state === "running" && task.attention === "approval";
 const RETEST: Record<string, string> = { fixing: "고치는 중", fixed: "막힌 것 확인", open: "아직 남음", unknown: "다시 확인 못 함" };
 
 // 취약점 하나의 상태를 짧게 적는다. 고친 뒤 확인하는 동안에는 고치는 중이라고 하지 않는다(#262).
@@ -73,7 +75,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     {active && scan.tasks.length > 0 && <ul className="assignment-checks">{scan.tasks.map((task: Json, index: number) => {
       // 다른 컴퓨터의 채팅은 이 컴퓨터 화면에서만 주소로 열 수 있다.
       const link = task.place && task.chatId && !getActiveFederationNode() ? `/?node=${encodeURIComponent(task.place)}&chat=${task.chatId}` : null;
-      const content = <><span>{task.name}{task.provider && <small> {PROVIDER_LABELS[task.provider]}</small>}</span><b className={task.state === "failed" ? "hot" : ""}>{task.declined ? "거절" : TASK[task.state]}</b></>;
+      const content = <><span>{task.name}{task.provider && <small> {PROVIDER_LABELS[task.provider]}</small>}</span><b className={task.state === "failed" || waitsApproval(task) ? "hot" : ""}>{task.declined ? "거절" : waitsApproval(task) ? "승인 필요" : TASK[task.state]}</b></>;
       return <li key={index}>{link ? <a href={link}>{content}</a> : task.chatId && !task.place ? <button type="button" onClick={() => onOpenChat(task.chatId)}>{content}</button> : <div>{content}</div>}</li>;
     })}</ul>}
     {real.length > 0 && <ul className="security-findings" aria-label="찾은 취약점">{real.map(row)}</ul>}

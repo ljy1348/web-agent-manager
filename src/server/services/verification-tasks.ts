@@ -8,8 +8,8 @@ const STALL_MS = 3 * 60_000;
 
 // 새로 받은 코드로 일할 채팅을 여는 요청. place가 빈 글이면 이 컴퓨터다. targetChatId가 있으면 그 채팅에 이어서 시킨다.
 export interface VerificationRequest { chatId: number; place: string; branch: string; bundle: string; prompt: string; provider: Provider; key: string; targetChatId?: number }
-export interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null }; result?: { response?: string; messages?: Array<{ role: string; kind: string; content: string }> } | null }
-export interface VerificationRun { place: string; delegationId: string | null; chatId: number | null; idleSince: number | null }
+export interface DelegationState { delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null; attention?: string | null }; result?: { response?: string; messages?: Array<{ role: string; kind: string; content: string }> } | null }
+export interface VerificationRun { place: string; delegationId: string | null; chatId: number | null; idleSince: number | null; attention?: string | null }
 
 export interface Computer { id: string; name: string; online: boolean }
 // 코드를 받을 수 없는 옛 버전 컴퓨터에 맡기려 할 때의 안내(#241).
@@ -37,6 +37,7 @@ export function turnError(messages: Array<{ role: string; kind: string; content:
 export async function readVerification(database: AppDatabase, run: VerificationRun, status: (delegationId: string) => Promise<unknown>, now: number): Promise<{ response?: string; error?: string; turnError?: string }> {
   const { delegation, result } = await status(run.delegationId!) as DelegationState;
   run.chatId = delegation.target_chat_id;
+  run.attention = delegation.attention ?? null;
   if (delegation.status === "completed") {
     // 다른 컴퓨터가 옛 버전이면 오류를 따로 알려 주지 않으므로 받은 대화에서 직접 찾는다(#257).
     const failure = turnError(result?.messages ?? []);
@@ -44,8 +45,8 @@ export async function readVerification(database: AppDatabase, run: VerificationR
     return { response: result?.response ?? "" };
   }
   if (delegation.status === "failed") return { error: `확인하지 못했습니다. ${delegation.error ?? ""}`.trim() };
-  const alive = run.place ? !delegation.offline_since
-    : database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(run.chatId);
+  const alive = run.place ? !delegation.offline_since : run.attention === "subagents"
+    || database.prepare("SELECT 1 FROM chats c WHERE c.id = ? AND (c.status = 'starting' OR (c.status = 'running' AND c.busy = 1) OR EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending'))").get(run.chatId);
   if (alive) run.idleSince = null;
   else if (!run.idleSince) run.idleSince = now;
   else if (now - run.idleSince > STALL_MS) return { error: run.place ? "그 컴퓨터와 연결이 끊겨 확인하지 못했습니다." : "확인하던 채팅이 답을 끝내지 않고 멈췄습니다." };
