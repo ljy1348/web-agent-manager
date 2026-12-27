@@ -143,7 +143,7 @@ export class HistoryCache {
     const file = currentRolloutFile(requested);
     this.forgetReply(file);
     const session = this.get(adapter, file);
-    if (!content.trim() || !session || this.hasReply(session, content)) return false;
+    if (!content.trim() || !session || this.hasReply(session, content, at)) return false;
     this.lastReplies.set(file, { content, at });
     this.replies?.prepare("INSERT INTO lost_replies(history_file, content, created_at) VALUES (?, ?, ?) ON CONFLICT(history_file) DO UPDATE SET content = excluded.content, created_at = excluded.created_at").run(file, content, at);
     return true;
@@ -153,18 +153,27 @@ export class HistoryCache {
     if (this.lastReplies.delete(file)) this.replies?.prepare("DELETE FROM lost_replies WHERE history_file = ?").run(file);
   }
 
-  // 최근 답에 같은 글이 있는지 본다. 한 답이 여러 줄로 나뉘어 있을 수 있어 뒤쪽 답을 이어 붙여 견준다.
-  private hasReply(session: HistorySession, content: string): boolean {
-    const recent = session.messages.slice(-60).filter((message) => message.role === "assistant").map((message) => plain(message.content)).join("");
-    return recent.includes(plain(content));
+  // 그 답이 나온 턴에 같은 글이 있는지 본다. 앞선 턴의 똑같은 답은 세지 않는다. 한 답이 여러 줄로 나뉘어 있을 수 있어 이어 붙여 견준다.
+  private hasReply(session: HistorySession, content: string, at: string): boolean {
+    const { messages } = session;
+    // 답이 끝난 순간에 보낸 다음 말을 그 턴의 시작으로 보지 않게 1초 여유를 둔다.
+    const before = new Date(Date.parse(at) - 1_000).toISOString();
+    let start = messages.length;
+    while (start > 0 && !(messages[start - 1].role === "user" && messages[start - 1].createdAt <= before)) start -= 1;
+    start ||= Math.max(0, messages.length - 60);
+    const next = messages.findIndex((message, order) => order >= start && message.role === "user");
+    const turn = messages.slice(start, next < 0 ? undefined : next).filter((message) => message.role === "assistant");
+    return turn.map((message) => plain(message.content)).join("").includes(plain(content));
   }
 
   private withLastReply(file: string, session: HistorySession | null): HistorySession | null {
     const reply = this.lastReplies.get(file);
     if (!reply || !session) return session;
     if (reply.from === session) return reply.merged!;
-    if (this.hasReply(session, reply.content)) { this.forgetReply(file); return session; }
-    const id = lostReplyId(reply.content);
+    if (this.hasReply(session, reply.content, reply.at)) { this.forgetReply(file); return session; }
+    const same = lostReplyId(reply.content);
+    // 앞선 턴에서 되살린 똑같은 답이 있으면 번호가 겹치지 않게 한다.
+    const id = session.messages.some((message) => message.id === same) ? `${same}-${Date.parse(reply.at)}` : same;
     const last = session.messages.at(-1);
     // 새 말이 먼저 기록됐으면 그 앞에 둔다.
     const index = last && last.createdAt > reply.at ? session.messages.findIndex((message, order) => order >= session.messages.length - 60 && message.createdAt > reply.at) : session.messages.length;

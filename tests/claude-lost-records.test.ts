@@ -107,6 +107,20 @@ describe("압축 뒤 Claude 기록에 빠진 말과 답(#217)", () => {
     expect(new HistoryCache().noteLastReply(adapter, file, "첫 줄\n둘째 줄", at(3))).toBe(false);
   });
 
+  it("앞선 턴에 똑같은 답이나 그 글이 든 답이 있어도 이번 턴에 빠진 답을 보여 준다", () => {
+    const { adapter, file, write } = setup([user(1, "시작"), reply(2, "m1", { type: "text", text: "고쳤습니다. 다 했습니다." }, "end_turn"), user(5, "하나 더")]);
+    const cache = new HistoryCache(); const shown = () => cache.get(adapter, file)!.messages.filter((message) => message.content.includes("다 했습니다."));
+    expect(cache.noteLastReply(adapter, file, "다 했습니다.", at(9))).toBe(true);
+    expect(shown()).toHaveLength(2);
+    // 답이 늦게 기록되면 하나만 남는다.
+    write([reply(9, "m2", { type: "text", text: "다 했습니다." }, "end_turn"), user(12, "고마워")]);
+    expect(shown().map((message) => message.kind)).toEqual(["turn_end", "turn_end"]);
+    expect(cache.get(adapter, file)!.messages.at(-1)).toMatchObject({ role: "user", content: "고마워" });
+    // 답이 기록된 바로 뒤에 다음 말을 보냈어도 두 번 보이지 않는다.
+    write([reply(20, "m3", { type: "text", text: "끝났습니다." }, "end_turn"), user(21, "다음")]);
+    expect(cache.noteLastReply(adapter, file, "끝났습니다.", at(21))).toBe(false);
+  });
+
   it("Claude의 종료 알림에 담긴 답만 잠시 뒤에 넘긴다", async () => {
     const { root } = setup(start);
     const database = openDatabase({ dataDir: root, homeDir: root } as AppConfig); cleanups.push(() => database.close());
