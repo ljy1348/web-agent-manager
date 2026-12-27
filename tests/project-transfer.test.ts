@@ -247,6 +247,11 @@ describe("project transfer to a connected computer", () => {
     const second = tempDir("wam-transfer-alias2-"); const late = tar.pack(); late.entry({ name: "sub", type: "directory" }); late.entry({ name: "sub/hooks", type: "symlink", linkname: outside }); late.entry({ name: ".git", type: "symlink", linkname: "sub" }); late.finalize();
     const lateArchive = path.join(path.dirname(archive), "b.tar.gz"); await pipeline(late, createGzip(), fs.createWriteStream(lateArchive)); await extractTarGz(lateArchive, second);
     expect(fs.lstatSync(path.join(second, ".git"), { throwIfNoEntry: false })).toBeUndefined();
+    // .git 안의 링크가 가리키는 폴더를 한 번 더 거쳐도 같다. Git이 따라가지 않는 폴더의 링크는 그대로 둔다.
+    fs.writeFileSync(path.join(outside, "pre-commit"), "x"); const third = tempDir("wam-transfer-alias3-"); const deep = tar.pack(); for (const name of [".git", "dir", "dir2", "other"]) deep.entry({ name, type: "directory" });
+    for (const [name, linkname] of [["dir2/pre-commit", path.join(outside, "pre-commit")], ["other/kept", outside], ["dir/more", "../dir2"], [".git/hooks", "../dir"]]) deep.entry({ name, type: "symlink", linkname }); deep.finalize();
+    const deepArchive = path.join(path.dirname(archive), "c.tar.gz"); await pipeline(deep, createGzip(), fs.createWriteStream(deepArchive)); await extractTarGz(deepArchive, third);
+    expect(["dir2/pre-commit", "other/kept", ".git/hooks"].map((name) => Boolean(fs.lstatSync(path.join(third, name), { throwIfNoEntry: false })))).toEqual([false, true, true]);
   });
 
   it.skipIf(WINDOWS)("받은 .git이 옆 저장소를 가리키면 그 저장소의 worktree 기록을 정리하지 않는다", async () => {

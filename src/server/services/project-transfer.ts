@@ -163,11 +163,16 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
   // 다른 폴더를 `.git`이라고 이름 붙인 링크는 그 폴더의 링크를 모두 .git 안의 것으로 만들므로 남기지 않는다. Git은 이런 링크를 만들지 않는다.
   const isGit = (part: string): boolean => part.toLowerCase() === ".git";
   for (const link of links) if (isGit(path.basename(link))) fs.rmSync(link, { force: true });
-  for (const link of links) {
-    if (!fs.lstatSync(link, { throwIfNoEntry: false }) || !path.relative(root, fs.realpathSync(path.dirname(link))).split(path.sep).some(isGit)) continue;
+  // .git 안의 링크가 가리키는 폴더도 Git이 따라 들어가므로 .git처럼 본다. 그런 폴더가 새로 나오면 처음부터 다시 본다.
+  const followed: string[] = [];
+  const gitReads = (folder: string): boolean => path.relative(root, folder).split(path.sep).some(isGit) || followed.some((item) => isInsideRoot(folder, item));
+  for (let index = 0; index < links.length; index += 1) {
+    const link = links[index];
+    if (!fs.lstatSync(link, { throwIfNoEntry: false }) || !gitReads(fs.realpathSync(path.dirname(link)))) continue;
     let actual: string | null = null;
     try { actual = fs.realpathSync(link); } catch { /* 끊긴 링크 */ }
     if (!actual || !isInsideRoot(actual, root)) fs.rmSync(link, { force: true });
+    else if (!gitReads(actual) && fs.statSync(actual).isDirectory()) { followed.push(actual); index = -1; }
   }
 }
 
