@@ -18,6 +18,7 @@ import { createOperationsRouter } from "../src/server/routes/operations-routes";
 import { createTokenUsageRouter } from "../src/server/routes/token-usage-routes";
 import { createProjectRouter } from "../src/server/routes/project-routes";
 import { RealtimeHub } from "../src/server/services/realtime";
+import { GitWorkspaceService } from "../src/server/services/git-workspaces";
 
 const cleanups: Array<() => unknown> = [];
 afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
@@ -25,7 +26,7 @@ afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
 const adapters = [{ id: "claude", displayLabel: "Claude", hasUserContent: () => true }] as never;
 
 // 정식 일반 계정, 테스트 전용 계정, 일회용 코드 손님으로 같은 요청을 보낸다.
-async function serve(viewer: "regular" | "test_only" | "guest"): Promise<{ url: string; database: AppDatabase }> {
+async function serve(viewer: "regular" | "test_only" | "guest", workspaces = false): Promise<{ url: string; database: AppDatabase; root: string; git: (...args: string[]) => unknown }> {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-viewer-"));
   const database = openDatabase({ dataDir: root, homeDir: root } as AppConfig);
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (2, 'u', 'x', 'user')").run();
@@ -42,7 +43,7 @@ async function serve(viewer: "regular" | "test_only" | "guest"): Promise<{ url: 
   app.use("/projects/:id", limitViewerWorkspace(database));
   app.get("/chats/:id/pr-watch", (_request, response) => { response.json({ watch: "비공개 저장소 PR" }); });
   app.use(createProjectRouter(database, { allowedRoots: [root] } as never, {} as never, adapters, {} as never, { get: () => null } as never));
-  app.use(createFileRouter(database), createGitRouter(database), createInstructionRouter(database));
+  app.use(createFileRouter(database), createGitRouter(database, workspaces ? new GitWorkspaceService(database, { dataDir: root } as AppConfig) : undefined), createInstructionRouter(database));
   const latest = { cpuPercent: 1, processes: [{ pid: 7, chat: { title: "맡긴 작업" } }] };
   const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args]);
   git("init", "-q"); fs.writeFileSync(path.join(root, "보통.txt"), "1"); fs.writeFileSync(path.join(root, ".env"), "A=1"); git("commit", "-q", "--allow-empty", "-m", "처음");
@@ -51,7 +52,7 @@ async function serve(viewer: "regular" | "test_only" | "guest"): Promise<{ url: 
   app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });
   const server = app.listen(0, "127.0.0.1"); await once(server, "listening");
   cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }), () => database.close(), () => new Promise((resolve) => server.close(resolve)));
-  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, database };
+  return { url: `http://127.0.0.1:${(server.address() as AddressInfo).port}`, database, root, git };
 }
 
 describe("임시 손님과 테스트 전용 계정이 볼 수 있는 것", () => {
@@ -77,6 +78,16 @@ describe("임시 손님과 테스트 전용 계정이 볼 수 있는 것", () =>
     for (const route of ["/projects/1/files?chatId=2", "/projects/1/files/search?q=a&chatId=2", "/projects/1/git?chatId=2", "/projects/1/git/changes?chatId=2", "/projects/1/git/changes?worktree=/tmp", "/projects/1/git/workspace?chatId=2"]) expect((await fetch(`${url}${route}`)).status, route).toBe(400);
     expect(await json("/projects/1/git")).toMatchObject({ status: expect.stringContaining("## "), log: "", commits: [] });
     expect((await json("/projects/1/git/changes?chatId=1")).changes.map((change: { path: string }) => change.path)).toContain("보통.txt");
+  });
+
+  it.each(["test_only", "guest", "regular"] as const)("작업공간 조회에서 %s에게 맡긴 작업의 폴더와 브랜치를 가린다", async (viewer) => {
+    const { url, database, root, git } = await serve(viewer, true);
+    const folder = `${root}-맡긴`; cleanups.push(() => fs.rmSync(folder, { recursive: true, force: true }));
+    git("branch", "공개"); git("branch", "wam/aaaaaaaa/x"); git("worktree", "add", "-q", "-b", "맡긴-브랜치", folder);
+    database.prepare("UPDATE chats SET worktree_path = ?, git_branch = '맡긴-브랜치' WHERE id = 2").run(folder);
+    const text = await (await fetch(`${url}/projects/1/git/workspace`)).text(); const info = JSON.parse(text) as { branches: Array<{ name: string }> };
+    expect(info.branches.map(({ name }) => name)).toContain("공개");
+    expect(["맡긴", "wam/aaaaaaaa", '"assignedChatId":2'].map((hidden) => text.includes(hidden))).toEqual(viewer === "regular" ? [true, true, true] : [false, false, false]);
   });
 
   it("민감한 파일은 이름도 관리자가 아니면 변경 목록에 나오지 않는다", async () => {

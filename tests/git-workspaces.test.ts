@@ -128,6 +128,14 @@ describe("GitWorkspaceService", () => {
     expect(database.prepare("SELECT workspace_validation_status FROM chats WHERE id=?").get(chatIds[0])).toEqual({ workspace_validation_status: "needs_review" });
   });
 
+  it.skipIf(WINDOWS)("worktree 기록이 다른 폴더를 가리키는 링크면 정리하거나 만들지 않는다", async () => {
+    const { root, repo, service, projectId, chatIds } = createHarness(); const outside = path.join(root, "옆"); fs.mkdirSync(path.join(outside, "프로젝트"), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, ".git", "worktrees"));
+    await expect(service.ensureTaskWorktree(projectId, "wam/aaaaaaaa/x", "HEAD")).rejects.toThrow("링크가 있어");
+    await expect(service.switchBranch(projectId, { chatId: chatIds[0], branch: "new-one", create: true, mode: "worktree" })).rejects.toThrow("링크가 있어");
+    expect(fs.readdirSync(outside)).toEqual(["프로젝트"]);
+  });
+
   it("같은 브랜치를 고른 채팅들은 한 worktree 폴더를 공유한다", async () => {
     const { service, projectId, chatIds } = createHarness();
 

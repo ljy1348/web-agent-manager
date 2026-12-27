@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { isWithin, realTarget } from "../core/outside-paths";
 import type { ProviderLaunchProfile } from "../providers/provider";
 import type { Provider } from "../../shared/types";
 
@@ -96,15 +97,19 @@ export function inheritedRestrictions(snapshotJson: string | null | undefined, p
   return JSON.stringify({ taskKind: snapshot.taskKind, permissions: { sandbox: narrowed, approvalMode, additionalWritePaths, allowedTools, disallowedTools } });
 }
 
+// 맡기는 채팅이 직접 쓸 수 있는 폴더인지 본다. 작업 폴더로 좁힌 채팅만 폴더에 매인다.
+export function canWriteFolder(callerJson: string, callerFolder: string, folder: string): boolean {
+  const caller = projectProfileLaunch(callerJson, callerFolder)!;
+  return caller.sandbox !== "workspace-write" || [callerFolder, ...caller.additionalWritePaths].some((root) => isWithin(realTarget(root), realTarget(folder)));
+}
+
 // 맡길 채팅의 권한이 맡기는 채팅보다 넓지 않은지 본다. 권한 설정이 없는 채팅은 제한 없이 도는 채팅이다.
-export function withinRestrictions(targetJson: string | null | undefined, callerJson: string): boolean {
+// 상대 경로는 채팅마다 다른 폴더를 가리키므로 각자의 작업 폴더 기준으로 풀어 견준다.
+export function withinRestrictions(targetJson: string | null | undefined, callerJson: string, targetFolder: string, callerFolder: string): boolean {
   if (!targetJson) return false;
-  const [target, caller] = [targetJson, callerJson].map((json) => {
-    const snapshot = object(JSON.parse(json)) ?? {};
-    const profile = projectProfileLaunch(JSON.stringify({ ...snapshot, permissions: { ...object(snapshot.permissions), additionalWritePaths: [] } }), "/")!;
-    return { ...profile, paths: textList(object(snapshot.permissions)?.additionalWritePaths, "추가 쓰기 경로") };
-  });
+  const target = projectProfileLaunch(targetJson, targetFolder)!;
+  const caller = projectProfileLaunch(callerJson, callerFolder)!;
   return SANDBOXES.indexOf(target.sandbox) <= SANDBOXES.indexOf(caller.sandbox) && target.approvalMode === caller.approvalMode
-    && target.paths.every((item) => caller.paths.includes(item))
+    && (target.sandbox === "read-only" || [targetFolder, ...target.additionalWritePaths].every((folder) => canWriteFolder(callerJson, callerFolder, folder)))
     && target.allowedTools.every((tool) => caller.allowedTools.includes(tool)) && caller.disallowedTools.every((tool) => target.disallowedTools.includes(tool));
 }

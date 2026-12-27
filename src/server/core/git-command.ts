@@ -1,4 +1,6 @@
 import { execFile } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { promisify } from "node:util";
 
 const execute = promisify(execFile);
@@ -49,14 +51,17 @@ export async function blockedFilters(cwd: string): Promise<Set<string>> {
   return new Set(local.flatMap(([key, value]) => { const name = key.match(/^filter\.([^]*)\.(?:clean|process)$/)?.[1]; return name !== undefined && !KNOWN_FILTER.test(value) ? [name] : []; }));
 }
 
+// latin1로 읽은 설정 이름을 환경 변수로 넘길 글자로 바꾼다. UTF-8이 아니면 덮어쓸 수 없으므로 멈춘다.
+function settingName(key: string): string {
+  const name = Buffer.from(key, "latin1").toString("utf8");
+  if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new Error("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
+  return name;
+}
+
 // 저장소가 스스로 정한 명령을 실행하지 않게 한다. 사용자의 전역 설정은 그대로 둔다.
 async function safeEnvironment(cwd: string, base: NodeJS.ProcessEnv, command: string, isolate: boolean): Promise<NodeJS.ProcessEnv> {
   const local = await localSettings(cwd, base); const settings: Array<[string, string]> = [];
-  const replace = (key: string, value: string): void => {
-    const name = Buffer.from(key, "latin1").toString("utf8");
-    if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new Error("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
-    settings.push([name, value]);
-  };
+  const replace = (key: string, value: string): void => { settings.push([settingName(key), value]); };
   for (const [key, value] of local) {
     if (SIGNATURE_KEYS.test(key)) replace(key, "false");
     if (!isolate || !FILTER_KEYS.test(key) || KNOWN_FILTER.test(value)) continue;
@@ -82,10 +87,22 @@ function withSettings(base: NodeJS.ProcessEnv, settings: Array<[string, string]>
 const ALWAYS_OFF = { "core.fsmonitor": "false", "log.showSignature": "false", "diff.submodule": "short", "core.alternateRefsCommand": "true" };
 const AUTOMATIC_OFF = { "core.hooksPath": "/dev/null", "maintenance.auto": "false", "gc.auto": "0", "submodule.recurse": "false", "fetch.recurseSubmodules": "false" };
 
+// gh가 부르는 git status는 하위 모듈 안까지 들어가 그 모듈에 적힌 변환을 실행하고, WAM이 붙이는 옵션도 받지 않는다. 설정으로 들어가지 않게 한다.
+// 저장소의 .git/config와 .gitmodules에 모듈별로 적은 값이 기본값보다 앞서므로 그 이름도 모두 덮는다. .gitmodules는 파일이 없으면 색인과 커밋에서 읽힌다.
+async function ignoreSubmodules(cwd: string, env: NodeJS.ProcessEnv): Promise<Array<[string, string]>> {
+  const read = (args: string[]): Promise<string> => execute("git", args, { cwd, env, timeout: 10_000, maxBuffer: 5 * 1024 * 1024, encoding: "latin1" }).then(({ stdout }) => stdout, () => "");
+  const top = Buffer.from(await read(["rev-parse", "--show-toplevel"]), "latin1").toString("utf8").replace(/\r?\n$/, "");
+  const sources = top ? [["--file", path.join(top, ".gitmodules")], ["--blob", ":.gitmodules"], ["--blob", "HEAD:.gitmodules"]] : [];
+  const names = await Promise.all([[], ...sources].map((source) => read(["config", ...source, "--name-only", "-z", "--get-regexp", "^submodule\\..*\\.ignore$"])));
+  return [["diff.ignoreSubmodules", "dirty"], ...[...new Set(names.flatMap((text) => text.split("\0").filter(Boolean)))].map((key): [string, string] => [settingName(key), "dirty"])];
+}
+
 // gh가 안에서 부르는 Git에도 같은 제한을 건다. PR 만들기는 상태를 읽고, 머지는 브랜치를 바꾸고 받아 온다.
 export async function ghEnvironment(cwd: string, args: string[], base: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
   const writes = ["pr merge", "pr checkout", "repo clone", "repo create"].includes(args.slice(0, 2).join(" "));
-  return withSettings(await safeEnvironment(cwd, base, writes ? "merge" : "status", !writes), Object.entries({ ...ALWAYS_OFF, ...AUTOMATIC_OFF }));
+  const safe = withSettings(await safeEnvironment(cwd, base, writes ? "merge" : "status", !writes), Object.entries({ ...ALWAYS_OFF, ...AUTOMATIC_OFF }));
+  // 색인을 읽기만 해도 core.fsmonitor가 실행되므로 위 제한을 건 환경으로 읽는다.
+  return withSettings(safe, await ignoreSubmodules(cwd, safe));
 }
 
 // Git에 넘길 인자와 환경. 조회나 자동 작업만으로 저장소의 설정·훅에 적힌 명령이 실행되지 않게 한다.
@@ -98,6 +115,14 @@ export async function gitInvocation(cwd: string, args: string[], options: Pick<G
   const isolate = options.isolateFilters ?? !(WRITE_COMMANDS.has(command) || HISTORY_COMMANDS.has(command));
   const trusted = HOOK_COMMANDS.has(command) || PLAIN_COMMANDS.has(command);
   return { args: [...guards, ...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], env: trusted ? base : await safeEnvironment(cwd, base, command, isolate) };
+}
+
+// worktree 기록 폴더에 링크가 없는지 본다. 링크가 있으면 Git은 가리키는 곳을 기록으로 보고 `worktree prune`에서 지운다.
+export async function hasPlainWorktreeRecords(cwd: string): Promise<boolean> {
+  const gitDir = path.resolve(cwd, (await runGitCommand(cwd, ["rev-parse", "--git-common-dir"])).stdout.replace(/\r?\n$/, ""));
+  const records = path.join(gitDir, "worktrees");
+  const kind = fs.lstatSync(records, { throwIfNoEntry: false });
+  return !kind || kind.isDirectory() && fs.readdirSync(records, { withFileTypes: true }).every((entry) => !entry.isSymbolicLink());
 }
 
 // WAM의 모든 Git 실행이 거치는 함수

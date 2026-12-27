@@ -9,6 +9,7 @@ import * as tar from "tar-stream";
 import type { FederationService } from "./federation";
 import { TarArchive } from "archiver";
 import type { AppConfig } from "../core/config";
+import { hasPlainWorktreeRecords } from "../core/git-command";
 import { isInsideRoot, prepareNewPath } from "../core/security";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
@@ -139,7 +140,11 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
     const real = fs.realpathSync(existing);
     if (real !== root && !real.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
     fs.mkdirSync(parent, { recursive: true });
-    if (type === "symlink" && linkname) {
+    // Git은 .git 안의 링크를 따라가 다른 폴더를 지우거나 고칠 수 있다. 밖을 가리키는 것은 만들지 않는다.
+    const insideGit = path.relative(root, target).split(path.sep).some((part) => part.toLowerCase() === ".git");
+    if (type === "symlink" && linkname && insideGit && !isInsideRoot(path.resolve(real, path.relative(existing, parent), linkname), root)) {
+      entry.resume();
+    } else if (type === "symlink" && linkname) {
       // Windows는 권한이 없으면 링크를 못 만든다. 그 링크만 빼고 나머지를 푼다.
       try { fs.symlinkSync(linkname, target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
       entry.resume();
@@ -306,7 +311,7 @@ export class ProjectTransferReceiver {
     this.abortUpload(id);
     const project = await this.register(destination, plan.name.trim());
     const job: TransferJob = { id: crypto.randomUUID(), projectId: project.id, projectPath: project.path, status: "running", createdAt: new Date().toISOString(), steps: [] };
-    const tasks = this.buildTasks(project.path, plan.steps, plan.install === true);
+    const tasks = this.buildTasks(project.path, plan.steps, plan.install === true, await hasPlainWorktreeRecords(project.path).catch(() => false));
     job.steps = tasks.map((task) => ({ label: task.label, command: task.display, status: task.skip ? "skipped" : "pending", output: task.skip ?? "" }));
     this.save(job);
     void this.run(job, tasks);
@@ -314,10 +319,10 @@ export class ProjectTransferReceiver {
   }
 
   // 다시 만들 환경의 작업 목록. skip이 있으면 실행하지 않고 그 이유를 보여 준다.
-  private buildTasks(root: string, steps: EnvironmentStep[], install: boolean): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
+  private buildTasks(root: string, steps: EnvironmentStep[], install: boolean, plainWorktrees: boolean): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
     const tasks: ReturnType<ProjectTransferReceiver["buildTasks"]> = [];
     // 채팅 전용 worktree는 원래 컴퓨터의 WAM 데이터 폴더에 있어 복사된 .git에는 없는 경로 기록만 남는다.
-    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }] });
+    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }], ...(plainWorktrees ? {} : { skip: "worktree 기록에 다른 폴더를 가리키는 링크가 있어 정리하지 않았습니다." }) });
     const hasUv = Boolean(findExecutable("uv") ?? undefined);
     for (const step of steps) {
       const cwd = path.join(root, ...step.dir.split("/").filter(Boolean));

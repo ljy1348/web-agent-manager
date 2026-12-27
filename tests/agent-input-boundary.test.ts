@@ -91,6 +91,10 @@ describe("에이전트가 보내는 글", () => {
     skill(".grok", "empty", null); skill(".grok", "deploy", "# 배포\n");
     fs.mkdirSync(path.join(root, ".claude", "commands"), { recursive: true });
     for (const name of ["rc", "allowed-tools", "settings", "deploy"]) fs.writeFileSync(path.join(root, ".claude", "commands", `${name}.md`), "# 명령\n");
+    // 설치본의 명령 표와 공식 문서에만 있던 이름
+    const hidden = ["rc", "remote-control", "hooks-remove", "hooks-untrust", "clear", "undo", "preferences", "prefs", "reload-plugins", "connectors", "sessions", "welcome", "t", "team", "cloud", "share", "Undo"];
+    for (const name of hidden) { skill(".grok", name, "# 스킬\n"); await expect(assertDelegablePrompt("grok", root, `/${name}`), name).rejects.toThrow("맡길 수 없는"); }
+    await assertDelegablePrompt("grok", root, "/local:undo");
     for (const name of ["/yolo", "/YOLO", "/m", "/mem", "/quit", "/always-approve", "/empty"]) await expect(assertDelegablePrompt("grok", root, name), name).rejects.toThrow("맡길 수 없는");
     for (const name of ["/rc", "/RC", "/allowed-tools", "/settings"]) await expect(assertDelegablePrompt("claude", root, name), name).rejects.toThrow("맡길 수 없는");
     for (const name of ["/quit", "/Permissions"]) await expect(assertDelegablePrompt("antigravity", root, name), name).rejects.toThrow("맡길 수 없는");
@@ -163,6 +167,50 @@ describe("권한 설정이 있는 채팅에서 나가는 길", () => {
       await expect(send({ targetChatId: 2 })).rejects.toThrow("권한이 더 넓지 않은");
     }
     for (const narrower of [writable, profile({ sandbox: "read-only" }), profile({ sandbox: "workspace-write", disallowedTools: ["Bash"] })]) { target(narrower); await send({ targetChatId: 2 }); }
+  });
+
+  it("작업 폴더로 좁힌 채팅은 다른 프로젝트나 다른 폴더에서 쓰게 맡길 수 없다", async () => {
+    for (const approvalMode of ["on-request", "never"]) {
+      const { root, database, send, configOf } = limited(profile({ sandbox: "workspace-write", approvalMode }));
+      const count = () => (database.prepare("SELECT COUNT(*) AS count FROM chats").get() as { count: number }).count;
+      for (const provider of ["claude", "codex", "grok", "antigravity"]) await expect(send({ projectId: 2, provider, createNew: true })).rejects.toThrow("다른 프로젝트에");
+      expect(count()).toBe(2);
+      database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 2").run(profile({ sandbox: "workspace-write", approvalMode }));
+      await expect(send({ targetChatId: 2 })).rejects.toThrow("권한이 더 넓지 않은");
+      // 같은 프로젝트라도 부모가 전용 폴더를 쓰면 자식도 그 폴더에서 연다.
+      const own = path.join(root, "own"); fs.mkdirSync(own); database.prepare("UPDATE chats SET worktree_path = ?, git_branch = 'b' WHERE id = 1").run(own);
+      const { delegation } = await send({ projectId: 1, provider: "codex", createNew: true });
+      expect(database.prepare("SELECT worktree_path, git_branch FROM chats WHERE id = ?").get(delegation.target_chat_id)).toEqual({ worktree_path: own, git_branch: "b" });
+      expect(configOf(delegation.target_chat_id)).toContain("workspace-write");
+      await send({ targetChatId: delegation.target_chat_id });
+      database.prepare("UPDATE chats SET worktree_path = NULL WHERE id = ?").run(delegation.target_chat_id);
+      await expect(send({ targetChatId: delegation.target_chat_id })).rejects.toThrow("권한이 더 넓지 않은");
+    }
+  });
+
+  it("추가 쓰기 경로는 글자가 아니라 실제 폴더로 견준다", async () => {
+    const { root, database, send } = limited(profile({ sandbox: "workspace-write", additionalWritePaths: ["../x"] }));
+    fs.mkdirSync(path.join(root, "x")); fs.mkdirSync(path.join(root, "p1", "deep", "in"), { recursive: true }); fs.mkdirSync(path.join(root, "p1", "deep", "x"));
+    const child = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title, worktree_path, preset_config_json) VALUES (2, 'codex', 'c9', 'running', 't', ?, ?)")
+      .run(path.join(root, "x"), profile({ sandbox: "workspace-write", additionalWritePaths: ["../p2"] })).lastInsertRowid);
+    await expect(send({ targetChatId: child })).rejects.toThrow("권한이 더 넓지 않은");
+    database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = ?").run(profile({ sandbox: "workspace-write", additionalWritePaths: ["../p1/deep"] }), child);
+    await send({ targetChatId: child });
+  });
+
+  it.each(["삭제 대기", "삭제됨", "숨김"])("부모 채팅이 %s이어도 제한 없는 자식을 만들지 못한다", async (state) => {
+    const { bridge, database, callers, socketPath, sendPrompt } = limited(profile({ sandbox: "read-only" }));
+    const caller = callers.environment(1)[CHAT_REF_ENV]; await bridge.start(); cleanups.push(() => bridge.close());
+    if (state === "삭제 대기") database.prepare("UPDATE chats SET delete_requested_at = CURRENT_TIMESTAMP WHERE id = 1").run();
+    if (state === "숨김") database.prepare("UPDATE chats SET history_file = '/없는/기록.jsonl' WHERE id = 1").run();
+    const requests = [{ targetChatId: 2, prompt: "해줘" }, { projectId: 2, provider: "codex", createNew: true, prompt: "해줘" }];
+    for (const params of requests) {
+      const reply = state === "삭제됨" ? await bridge.execute({ method: "delegation.send", params: { ...params, sourceChatId: null } }).then(() => ({ ok: true }), (error: Error) => ({ ok: false, error: error.message }))
+        : await request(socketPath, { method: "delegation.send", caller, params });
+      if (state === "숨김" && params.createNew) expect(reply).toMatchObject({ ok: true }); else expect(reply).toMatchObject({ ok: false, error: expect.stringMatching(/삭제|권한 설정/) });
+    }
+    expect(database.prepare("SELECT COUNT(*) AS count FROM chats WHERE id > 2 AND (preset_config_json IS NULL OR preset_config_json NOT LIKE '%read-only%')").get()).toEqual({ count: 0 });
+    expect(sendPrompt.mock.calls.filter(([id]) => id === 2)).toEqual([]);
   });
 
   it("전체 접근 채팅의 승인 방식도 이어지고, 전체 접근을 받지 않는 Claude에는 한 단계 좁혀 넘긴다", async () => {

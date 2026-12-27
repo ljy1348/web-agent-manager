@@ -246,13 +246,15 @@ export class ProviderSettingsService {
     return Boolean(lstat(this.abs(file.path))?.isSymbolicLink() || (skill && lstat(path.join(this.abs(skillsDir), skill))?.isSymbolicLink()));
   }
 
-  // 쓸 자리의 실제 위치가 설정 폴더 안인지 확인한다. 중간 경로에 symlink가 있으면 홈 밖에 쓸 수 있어, 폴더를 만들거나 지우기 전에 이미 있는 가장 가까운 폴더로 본다.
-  private assertInsideHome(file: BundleFile): void {
-    const base = file.provider === "codex" ? this.codexHome : this.homeDir;
-    let folder = path.dirname(this.abs(file.path));
+  // 쓰거나 지울 자리의 실제 위치가 그 공급자의 설정 폴더(.claude 등) 안인지 확인한다. 중간 경로에 symlink가 있으면 .ssh 같은 다른 폴더를 고칠 수 있어, 폴더를 만들거나 지우기 전에 이미 있는 가장 가까운 폴더로 본다.
+  // 설정 폴더 자체를 홈 안의 다른 폴더로 옮겨 링크해 둔 것은 사용자가 정한 자리로 본다.
+  private assertManagedFolder(provider: SettingsProvider, relative: string): void {
+    const base = this.abs(relative.split("/")[0]);
+    let folder = this.abs(relative);
     while (!lstat(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
     if (!lstat(base) && inside(folder, base)) return;
-    if (!inside(fs.realpathSync(base), fs.realpathSync(folder))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${file.path}`);
+    const [realBase, home] = [fs.realpathSync(base), fs.realpathSync(this.homeDir)];
+    if (provider !== "codex" && (realBase === home || !inside(home, realBase)) || !inside(realBase, fs.realpathSync(folder))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${relative}`);
   }
 
   // 번들 파일 경로가 해당 공급자의 관리 범위(지침 파일, 스킬 폴더 하위, 훅 파일) 안인지 확인한다.
@@ -296,7 +298,12 @@ export class ProviderSettingsService {
     const bundle = this.validate(input);
     const warnings = platform === "win32" ? windowsCompatibilityWarnings(bundle) : [];
     // 하나라도 쓸 수 없는 자리면 아무것도 지우거나 쓰기 전에 멈춘다.
-    for (const file of bundle.files) if (!this.throughOwnLink(file)) this.assertInsideHome(file);
+    for (const provider of bundle.providers) {
+      const { instructions, skillsDir, hookFiles = [], hookDir, claudeSettings } = SCOPES[provider];
+      const folders = [skillsDir, ...[...instructions, ...hookFiles, ...(claudeSettings ? [claudeSettings] : [])].map((file) => path.posix.dirname(file)), ...(hookDir ? [hookDir.dir] : [])];
+      for (const folder of new Set(folders)) this.assertManagedFolder(provider, folder);
+    }
+    for (const file of bundle.files) if (!this.throughOwnLink(file)) this.assertManagedFolder(file.provider, path.posix.dirname(file.path));
     const backup = this.createBackup(bundle.providers, reason);
     let written = 0;
     let removed = 0;

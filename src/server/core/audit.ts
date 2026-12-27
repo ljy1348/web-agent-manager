@@ -21,7 +21,7 @@ export function loginClientIp(request: IncomingMessage & { ip?: string }): strin
   const hops = (Array.isArray(forwarded) ? forwarded.join(",") : forwarded ?? "").split(",").map((hop) => hop.trim()).filter(Boolean);
   const nearest = [...hops].reverse().find((hop) => !isTrustedNetworkAddress(hop, DEFAULT_TRUSTED_NETWORKS));
   const cloudflare = headerValue(request, "cf-connecting-ip", 128);
-  if (cloudflare && (!nearest || isTrustedNetworkAddress(nearest, CLOUDFLARE_NETWORKS))) return cloudflare;
+  if (cloudflare && nearest && isTrustedNetworkAddress(nearest, CLOUDFLARE_NETWORKS)) return cloudflare;
   return (nearest ?? hops.at(-1) ?? ip).slice(0, 128);
 }
 
@@ -37,6 +37,8 @@ export function loginRequestIdentifiers(request: IncomingMessage & { ip?: string
   const identifiers: Record<string, unknown> = {
     ip: (request.ip || request.socket?.remoteAddress || "unknown").slice(0, 128),
     clientIp: loginClientIp(request),
+    // 접속한 쪽이 적어 보낸 헤더에서 읽어 꾸며 낸 값일 수 있다.
+    clientIpFromHeader: loginProxyIp(request) ? true : undefined,
     forwardedFor: headerValue(request, "x-forwarded-for"),
     realIp: headerValue(request, "x-real-ip", 128),
     userAgent: headerValue(request, "user-agent", 512),

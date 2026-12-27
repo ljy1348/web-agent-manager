@@ -28,6 +28,9 @@ describe("로그인 시도를 세는 주소", () => {
       expect(client({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": forged }), forged.slice(-40)).toBe("198.51.100.9");
     }
     expect(client({ "cf-connecting-ip": "203.0.113.7" }, "198.51.100.9")).toBe("198.51.100.9");
+    // 프록시 없이 내부망에서 바로 온 요청은 헤더를 꾸민 것이다.
+    expect(client({ "cf-connecting-ip": "203.0.113.7" })).toBe("172.17.0.1");
+    expect(client({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "192.168.0.5" })).toBe("192.168.0.5");
   });
   it("주소를 헤더에서 읽었을 때만 프록시로도 센다", () => {
     const via = (headers: Record<string, string>, ip: string) => loginProxyIp({ headers, ip, socket: { remoteAddress: ip } } as unknown as Parameters<typeof loginClientIp>[0]);

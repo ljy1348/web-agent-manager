@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -216,6 +217,20 @@ describe("project transfer to a connected computer", () => {
     const { job } = await receive(source, { install: true, steps: [{ kind: "node", dir: "linked" }, { kind: "python", dir: "py", venvName: ".venv" }, { kind: "python", dir: "env", venvName: ".venv" }] });
     expect(job.steps.map((step) => step.status)).toEqual(["skipped", "skipped", "skipped"]);
     expect(fs.readdirSync(outside)).toEqual(["package.json"]);
+  });
+
+  it.skipIf(WINDOWS)("받은 .git의 링크를 따라가 옆 폴더를 worktree 기록으로 지우지 않는다", async () => {
+    const outside = tempDir("wam-transfer-git-outside-"); put(outside, "sibling/중요.txt", "x");
+    const source = tempDir("wam-transfer-git-"); const git = (...args: string[]) => execFileSync("git", args, { cwd: source }); git("init", "-q");
+    for (const [name, target] of [["worktrees", outside], ["worktrees/one", path.join(outside, "sibling")], ["worktrees", "../inside"]]) {
+      fs.rmSync(path.join(source, ".git", "worktrees"), { recursive: true, force: true }); fs.mkdirSync(path.join(source, "inside", "keep"), { recursive: true }); put(source, "inside/keep/a.txt", "x");
+      fs.mkdirSync(path.dirname(path.join(source, ".git", name)), { recursive: true }); fs.symlinkSync(target, path.join(source, ".git", name));
+      const { job } = await receive(source, {});
+      expect(fs.existsSync(path.join(outside, "sibling", "중요.txt")), name).toBe(true);
+      expect(fs.existsSync(path.join(job.projectPath, "inside", "keep", "a.txt")), name).toBe(true);
+      // 밖을 가리키는 링크는 만들지 않고, 안을 가리키는 링크가 남으면 정리를 건너뛴다.
+      expect([Boolean(fs.lstatSync(path.join(job.projectPath, ".git", name), { throwIfNoEntry: false })), job.steps[0].status]).toEqual(target === "../inside" ? [true, "skipped"] : [false, "succeeded"]);
+    }
   });
 
   it("허용되지 않은 대상 경로에는 폴더도 만들지 않는다", () => {

@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import type { AppConfig } from "../core/config";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import type { AppDatabase } from "../core/database";
-import { runGitCommand } from "../core/git-command";
+import { hasPlainWorktreeRecords, runGitCommand } from "../core/git-command";
 import { exactTmuxTarget } from "./tmux-input";
 
 const runFile = promisify(execFile);
@@ -49,6 +49,11 @@ export interface GitWorktreeInfo {
   main: boolean;
   appManaged: boolean;
   assignedChatId: number | null;
+}
+
+// 저장소의 worktree 기록이 다른 폴더를 가리키면 그 폴더를 지우거나 채울 수 있어 멈춘다.
+async function assertPlainWorktrees(cwd: string): Promise<void> {
+  if (!await hasPlainWorktreeRecords(cwd)) throw new Error("이 저장소의 .git/worktrees에 다른 폴더를 가리키는 링크가 있어 작업 폴더를 만들지 않았습니다. 그 링크를 지운 뒤 다시 시도하세요.");
 }
 
 export interface GitWorkspaceInfo {
@@ -311,6 +316,7 @@ export class GitWorkspaceService {
         else args.push("--track", "-b", localBranch, cwd, branch);
       }
       else args.push(cwd, branch);
+      await assertPlainWorktrees(project.path);
       await runGit(project.path, args);
       cwd = fs.realpathSync(cwd);
       this.copyLocalInstructions(project.path, cwd);
@@ -330,6 +336,7 @@ export class GitWorkspaceService {
       return fs.realpathSync(target);
     }
     // 폴더만 지워진 worktree 기록이 남아 있으면 같은 자리에 다시 만들 수 없다.
+    await assertPlainWorktrees(project.path);
     await runGit(project.path, ["worktree", "prune"]);
     fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
     const exists = await this.refExists(project.path, `refs/heads/${branch}`);

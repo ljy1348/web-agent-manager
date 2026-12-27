@@ -38,6 +38,9 @@ interface ChatBackupMetadata {
   updatedAt: string;
   // Claude Code가 오래된 기록을 지우기 전에 WAM이 만든 백업(#112).
   auto?: true;
+  // 채팅의 권한 설정(읽기 전용 등). 이 항목이 없으면 권한을 적기 전에 만든 백업이다.
+  presetConfig?: string | null;
+  presetVersionId?: string | null;
 }
 
 export interface SessionBackupSummary extends ChatBackupMetadata {
@@ -62,6 +65,8 @@ interface ChatWithProject {
   worktree_path: string | null;
   account_id: number | null;
   account_label: string | null;
+  preset_config_json: string | null;
+  preset_version_id: string | null;
 }
 
 // 파일명이 경로 구분자로 해석되지 않도록 백업 ID 형식을 제한한다.
@@ -147,6 +152,8 @@ export class SessionBackupService {
       createdAt: chat.created_at,
       updatedAt: chat.updated_at,
       ...(auto ? { auto: true as const } : {}),
+      presetConfig: chat.preset_config_json,
+      presetVersionId: chat.preset_version_id,
     };
     const materialized = chat.provider === "codex" ? materializeCodexRolloutContent(historyFile) : null;
     if (materialized !== null) {
@@ -241,7 +248,7 @@ export class SessionBackupService {
   }
 
   // 백업 JSONL과 딸린 파일을 공급자 기록 저장소에 되돌리고 채팅 메타데이터를 복원한다. resumable이 false면 AI가 앞 대화를 기억하지 못한다.
-  restoreBackup(backupId: string, userId: number): { chat: Record<string, unknown>; backup: SessionBackupSummary; resumable: boolean } {
+  restoreBackup(backupId: string, userId: number): { chat: Record<string, unknown>; backup: SessionBackupSummary; resumable: boolean; permissionsUnknown: boolean } {
     const id = assertBackupId(backupId);
     const metadata = this.requireMetadata(id);
     const adapter = this.getAdapter(metadata.provider);
@@ -276,7 +283,7 @@ export class SessionBackupService {
     const snapshot = tokenUsageSnapshotForChat(this.database, Number(chat.id));
     if (snapshot) this.tokenUsage?.recordSession(session, snapshot);
     writeAudit(this.database, userId, "chat.restore", "chat", Number(chat.id), { backupId: id, provider: metadata.provider });
-    return { chat: chat as Record<string, unknown>, backup: { ...metadata, chatExists: true }, resumable: canResumeSession(metadata.provider, target, metadata.providerSessionId) };
+    return { chat: chat as Record<string, unknown>, backup: { ...metadata, chatExists: true }, resumable: canResumeSession(metadata.provider, target, metadata.providerSessionId), permissionsUnknown: metadata.presetConfig === undefined && !chat.preset_config_json };
   }
 
   // 백업 디렉터리(JSONL 사본·메타데이터)를 삭제한다. 원본 채팅·공급자 기록은 건드리지 않는다.
@@ -518,7 +525,11 @@ export class SessionBackupService {
     const title = session.title || metadata.title;
     const model = session.model ?? metadata.model;
     const updatedAt = session.updatedAt || metadata.updatedAt;
+    // 읽기 전용처럼 좁혀 둔 채팅이 복원한 뒤 제한 없이 실행되지 않게 한다.
+    const preset = metadata.presetConfig ?? null;
+    const presetVersion = preset && this.database.prepare("SELECT 1 FROM agent_preset_versions WHERE id = ?").get(metadata.presetVersionId ?? "") ? metadata.presetVersionId : null;
     if (existing) {
+      this.database.prepare("UPDATE chats SET preset_config_json = ?, preset_version_id = ? WHERE id = ? AND preset_config_json IS NULL").run(preset, presetVersion, existing.id);
       this.database.prepare(`
         UPDATE chats SET project_id = ?, title = ?, history_file = ?, model = ?, status = 'stopped', last_error = NULL, updated_at = ?
         WHERE id = ?
@@ -527,9 +538,9 @@ export class SessionBackupService {
     }
     const tmuxName = this.nextTmuxName(`web_agent_manager_restored_${crypto.createHash("sha256").update(`${session.provider}:${session.sessionId}`).digest("hex").slice(0, 16)}`);
     const result = this.database.prepare(`
-      INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model, worktree_path, created_at, updated_at)
-      VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?)
-    `).run(project.id, session.provider, session.sessionId, tmuxName, title, historyFile, model, project.projectless ? metadata.workspacePath ?? null : null, session.createdAt || metadata.createdAt, updatedAt);
+      INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title, history_file, model, worktree_path, created_at, updated_at, preset_config_json, preset_version_id)
+      VALUES (?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(project.id, session.provider, session.sessionId, tmuxName, title, historyFile, model, project.projectless ? metadata.workspacePath ?? null : null, session.createdAt || metadata.createdAt, updatedAt, preset, presetVersion);
     return this.database.prepare("SELECT * FROM chats WHERE id = ?").get(Number(result.lastInsertRowid)) as Record<string, unknown>;
   }
 

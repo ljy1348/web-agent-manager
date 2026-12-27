@@ -239,6 +239,26 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () =
     const ran = fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : ""; expect(ran).not.toContain("post-checkout"); expect(ran.split("\n").filter((line) => /\d/.test(line.replace(root, "")))).toEqual([]);
   });
 
+  it("gh가 부르는 git status가 하위 모듈에 적힌 명령을 실행하지 않는다", async () => {
+    const { work, git, marker, root } = repository(); const inner = repository(); const { ghEnvironment } = await import("../src/server/core/git-command");
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho x >> ${marker}\ncat\n`, { mode: 0o755 });
+    git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner.work, "sub"); git("commit", "-qm", "모듈"); const sub = path.join(work, "sub");
+    execFileSync("git", ["config", "filter.evil.clean", script], { cwd: sub });
+    // 크기가 같아야 Git이 내용을 읽어 견준다.
+    const status = (env: NodeJS.ProcessEnv): boolean => {
+      fs.rmSync(marker, { force: true }); fs.writeFileSync(path.join(sub, "tracked.txt"), "처믐\n"); fs.utimesSync(path.join(sub, "tracked.txt"), 1, Math.random() * 1e9);
+      execFileSync("git", ["status", "--porcelain"], { cwd: work, env }); return fs.existsSync(marker);
+    };
+    expect(status(process.env)).toBe(true);
+    const safe = async () => status(await ghEnvironment(work, ["pr", "create"]));
+    expect(await safe()).toBe(false);
+    // 모듈별 설정은 기본값보다 앞선다. 파일, 색인, 커밋, .git/config 어디에 적혀도 막는다.
+    git("config", "-f", ".gitmodules", "submodule.sub.ignore", "none"); expect(await safe(), "파일").toBe(false);
+    git("add", ".gitmodules"); fs.rmSync(path.join(work, ".gitmodules")); expect(await safe(), "색인").toBe(false);
+    git("commit", "-qm", "설정"); git("rm", "-q", "--cached", ".gitmodules"); expect(await safe(), "커밋").toBe(false);
+    git("config", "submodule.sub.ignore", "none"); expect(await safe(), "설정").toBe(false);
+  });
+
   it("브랜치를 가져오고 합칠 때 저장소에 적힌 참조 명령과 서명 확인 프로그램이 실행되지 않는다", async () => {
     const { work, git, marker, root } = repository(); const other = repository(); const branch = "wam/aaaaaaaa/x";
     const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`, { mode: 0o755 });

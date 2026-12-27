@@ -68,10 +68,29 @@ export interface TerminalPrompt { requestType: string; summary: string; payload?
 // 카드를 만든 뒤 화면의 요청이 바뀌어 결정을 전달하지 않았다.
 export class PromptChangedError extends Error {}
 
-// 화면 폭·커서·체크 표시만 달라진 같은 요청인지 비교할 모양. 명령의 글자는 그대로 둔다.
-// `>`와 `|`는 명령에도 쓰여, 번호 선택지 앞의 커서이거나 줄 양끝을 함께 막은 테두리일 때만 뗀다. 줄이 바뀌면 다른 명령이 되므로 줄도 그대로 둔다.
+const CURSOR = /^[\s│┃]*(?:[❯›●○◉◯>]\s*)*/;
+
+// 맨 아래의 번호 선택지(1., 2., …)가 시작하는 줄. 번호가 차례대로 이어지지 않거나 번호 없는 선택지가 섞이면 명령일 수 있어 없는 것으로 본다.
+function optionStart(lines: string[]): number {
+  const numbers = lines.map((line) => Number(/^(\d+)[.)]\s/.exec(line.replace(CURSOR, ""))?.[1] ?? 0));
+  const start = numbers.lastIndexOf(1);
+  if (start < 0) return lines.length;
+  const listed = numbers.slice(start).filter(Boolean);
+  const mixed = lines.slice(start).some((line, index) => !numbers[start + index] && /^\s*[❯›●○◉◯]/.test(line));
+  return listed.length > 1 && listed.every((number, index) => number === index + 1) && !mixed ? start : lines.length;
+}
+
+// 커서·체크 표시·테두리만 달라진 같은 요청인지 비교할 모양. 명령은 줄과 빈칸까지 글자 그대로 둔다.
+// `>`와 `|`는 명령에도 쓰인다. `>`는 번호 선택지에서만, `|`는 선택지 앞의 모든 줄을 막은 테두리일 때만 뗀다.
 function promptText(summary: string): string {
-  return summary.split("\n").map((line) => line.replace(/^\s*\|(\s.*\s|\s*)\|\s*$/, "$1").replace(/^[\s│┃]*(?:[❯›●○◉◯]\s*)*/, "").replace(/^(?:>\s*)+(?=\d+[.)]\s)/, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+$/, "")).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
+  const lines = summary.split("\n").filter((line) => line.replace(/[\s│┃]/g, ""));
+  const start = optionStart(lines);
+  const boxed = start > 0 && lines.slice(0, start).every((line) => /^\s*\|\s.*\s\|\s*$/.test(line));
+  // 선택지를 찾았으면 그 앞은 명령이므로 들여쓰기도 남긴다. 못 찾았으면 커서가 옮겨 다니는 줄이 섞여 있어 앞 빈칸은 견주지 않는다.
+  const edge = start < lines.length ? /^\s*[│┃]\s?|^\s*(?:[❯›●○◉◯]\s*)+/ : /^[\s│┃]*(?:[❯›●○◉◯]\s*)*/;
+  const body = lines.slice(0, start).map((line) => (boxed ? line.replace(/^\s*\|\s?|\s*\|\s*$/g, "") : line).replace(edge, "").replace(/[\s│┃]+$/, ""));
+  const options = lines.slice(start).map((line) => line.replace(CURSOR, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+/g, " ").trim());
+  return [...body, ...options].join("\n");
 }
 
 // 카드에 저장한 설명을 비교할 모양으로 꺼낸다.

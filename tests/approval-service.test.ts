@@ -249,7 +249,8 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     service.setTerminalDecisionHandler((_chatId, decision) => { sent.push(decision); });
     service.setTerminalLiveCheckHandler(() => true, undefined, () => screen);
     const card = (command: string): string => `Run command\n  ${command}\n❯ 1. Yes\n  2. No`;
-    for (const [shown, changed] of [["echo ok\n  ~/.ssh/authorized_keys", "echo ok\n  >> ~/.ssh/authorized_keys"], ["cat a\n  sh", "cat a |\n  sh"], ["cat a\n  sh", "cat a\n  | sh"], ["echo a rm -rf b", "echo a\n  rm -rf b"]]) {
+    for (const [shown, changed] of [["echo ok\n  ~/.ssh/authorized_keys", "echo ok\n  >> ~/.ssh/authorized_keys"], ["cat a\n  sh", "cat a |\n  sh"], ["cat a\n  sh", "cat a\n  | sh"], ["echo a rm -rf b", "echo a\n  rm -rf b"],
+      ["cat a \\\n  sh\n  tee x", "cat a \\\n  | sh |\n  tee x"], ["echo a\n  1. rm -rf x", "echo a\n  > 1. rm -rf x"], ["rm 'a b'", "rm 'a  b'"], ["python3 -c 'if a:\n    x\n    y'", "python3 -c 'if a:\n    x\n  y'"]]) {
       const id = service.createTerminalApproval(chatId, "codex", card(shown));
       screen = { requestType: "terminal_approval", summary: card(changed) };
       expect(() => service.decide(id, "accept", user), changed).toThrow(PromptChangedError);
@@ -258,6 +259,9 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     // 커서 위치와 양끝 테두리만 다른 것은 같은 요청이다.
     const boxed = "| Run command |\n| ls -al |\n> 1. Yes\n  2. No"; const id = service.createTerminalApproval(chatId, "codex", boxed);
     expect(service.createTerminalApproval(chatId, "codex", "│ Run command │\n│ ls -al │\n  1. Yes\n> 2. No")).toBe(id);
+    // 번호 없는 선택지가 있는 화면에서는 명령 속 번호를 선택지로 보지 않는다.
+    const plain = (command: string): string => `Allow?\n${command}\n❯ Yes\n  No`; const last = service.createTerminalApproval(chatId, "codex", plain("1. rm x\n2. rm y"));
+    expect(service.createTerminalApproval(chatId, "codex", plain("> 1. rm x\n2. rm y"))).not.toBe(last);
   });
 
   it("화면에 살아 있는 터미널 승인은 닫으면 작업을 끊는 취소가 아니라 거부로 전달한다", () => {

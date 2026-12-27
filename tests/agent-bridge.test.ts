@@ -1322,7 +1322,7 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
-  it("sourceChatId가 없거나 존재하지 않으면 부모 없이 위임한다", async () => {
+  it("sourceChatId가 없으면 부모 없이 위임하고, 존재하지 않는 부모는 거절한다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-source-missing-data-");
     const projectPath = createRoot("web-agent-manager-bridge-source-missing-project-");
     const database = createDatabase(dataDir);
@@ -1354,19 +1354,12 @@ describe("로컬 에이전트 브리지", () => {
       method: "delegation.send",
       params: { targetChatId: 2, prompt: "부모 없이", idempotencyKey: "no-source" },
     }) as { delegation: { source_chat_id: number | null; status: string } };
-    const unknown = await bridge.execute({
-      method: "delegation.send",
-      params: { sourceChatId: 99999, targetChatId: 2, prompt: "없는 부모", idempotencyKey: "missing-source" },
-    }) as { delegation: { source_chat_id: number | null; status: string } };
-    const garbage = await bridge.execute({
-      method: "delegation.send",
-      params: { sourceChatId: "not-a-chat", targetChatId: 2, prompt: "이상한 부모", idempotencyKey: "garbage-source" },
-    }) as { delegation: { source_chat_id: number | null; status: string } };
+    for (const sourceChatId of [99999, "not-a-chat", null]) {
+      await expect(bridge.execute({ method: "delegation.send", params: { sourceChatId, targetChatId: 2, prompt: "없는 부모", idempotencyKey: `missing-${sourceChatId}` } })).rejects.toThrow("삭제됐거나");
+    }
 
     expect(missing.delegation).toMatchObject({ status: "sent", source_chat_id: null });
-    expect(unknown.delegation).toMatchObject({ status: "sent", source_chat_id: null });
-    expect(garbage.delegation).toMatchObject({ status: "sent", source_chat_id: null });
-    expect(sent).toHaveLength(3);
+    expect(sent).toHaveLength(1);
     database.close();
   });
 

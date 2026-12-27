@@ -363,7 +363,7 @@ describe("인증 라우트 보안", () => {
     expect([blocked.status, await blocked.json()]).toEqual([403, expect.objectContaining({ reauthRequired: true })]);
     const statuses: number[] = [];
     for (let index = 0; index < 40; index += 1) {
-      const response = await fetch(`${baseUrl}/api/auth/one-time-login`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `203.0.113.${index}` }, body: JSON.stringify({ code: String(10_000_000 + index) }) });
+      const response = await fetch(`${baseUrl}/api/auth/one-time-login`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `203.0.113.${index}`, "x-forwarded-for": `203.0.113.${index}, 104.16.0.1` }, body: JSON.stringify({ code: String(10_000_000 + index) }) });
       statuses.push(response.status);
     }
     expect(statuses.filter((status) => status === 401)).toHaveLength(30);
@@ -465,7 +465,7 @@ describe("인증 라우트 보안", () => {
     database.prepare("INSERT INTO users(username, password_hash, role) VALUES ('proxy-admin', ?, 'admin')").run(await hashPassword("correct-password"));
     const baseUrl = await serveAuth(database, config);
     const login = async (ip: string, password: string) => (await fetch(`${baseUrl}/api/auth/login`, {
-      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip }, body: JSON.stringify({ username: "proxy-admin", password }),
+      method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": ip, "x-forwarded-for": `${ip}, 104.16.0.1` }, body: JSON.stringify({ username: "proxy-admin", password }),
     })).status;
     expect(await login("198.51.100.7", "correct-password")).toBe(200);
     for (let index = 0; index < 5; index += 1) expect(await login("203.0.113.9", "wrong")).toBe(401);
@@ -475,6 +475,11 @@ describe("인증 라우트 보안", () => {
     // 처음 보는 주소는 막지만, 최근 로그인에 성공한 주소는 계속 쓸 수 있다.
     expect(await login("203.0.113.99", "correct-password")).toBe(429);
     expect(await login("198.51.100.7", "correct-password")).toBe(200);
+    expect(JSON.parse((database.prepare("SELECT details FROM audit_logs WHERE action = 'auth.login' ORDER BY id DESC LIMIT 1").get() as { details: string }).details)).toMatchObject({ clientIp: "198.51.100.7", clientIpFromHeader: true });
+    // 그 로그인이 다른 프록시를 거친 것이면 같은 주소를 헤더에 적어도 예외를 주지 않는다.
+    database.prepare("UPDATE audit_logs SET details = json_set(details, '$.ip', '172.17.0.9') WHERE action = 'auth.login'").run();
+    for (let index = 0; index < 30; index += 1) await login(`203.0.113.${100 + index}`, "wrong");
+    expect(await login("198.51.100.7", "correct-password")).toBe(429);
   }, 30_000);
 
   it("세션 목록은 대량 세션에서도 100개로 제한하고 현재 세션을 빠르게 반환한다", async () => {

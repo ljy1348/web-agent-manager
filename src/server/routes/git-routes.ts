@@ -9,7 +9,7 @@ import { requireTrustedNetworkOrMfa } from "../core/network";
 import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
-import { assertGitBranch, type GitWorkspaceService } from "../services/git-workspaces";
+import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
 import type { ChatMoveService } from "../services/chat-move";
 import { GitDataCache } from "../services/git-cache";
 import { GitHunkReviewService, type HunkDecision } from "../services/git-hunk-review";
@@ -245,6 +245,14 @@ async function requestWorkspacePath(database: AppDatabase, workspaces: GitWorksp
 }
 
 // 로컬 Git과 gh CLI 기반 GitHub 관리 API를 구성한다.
+// 손님에게 보일 작업공간에서 맡긴 작업의 폴더와 브랜치를 뺀다.
+function withoutDelegatedWork(database: AppDatabase, projectId: number, info: GitWorkspaceInfo): GitWorkspaceInfo {
+  const rows = database.prepare("SELECT git_branch AS branch FROM chats WHERE project_id = ? AND origin <> 'user' AND worktree_path IS NOT NULL").all(projectId) as Array<{ branch: string | null }>;
+  const hidden = new Set([...rows.map(({ branch }) => branch), ...info.worktrees.filter((item) => item.path !== info.path).map((item) => item.branch)]);
+  const branches = info.branches.filter(({ name }) => name === info.branch || !hidden.has(name.replace(/^origin\//, "")) && !/^(?:origin\/)?wam\//.test(name));
+  return { ...info, worktrees: [], branches: branches.map((item) => ({ ...item, checkedOutPath: null })) };
+}
+
 export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspaceService, cache = new GitDataCache(), hunkReviews = new GitHunkReviewService(), autoMerges = new GithubAutoMergeService(run), moves?: Pick<ChatMoveService, "request" | "cancel">): Router {
   const router = Router();
   // 저장소 상태를 바꾸는 요청이 성공하면 그 프로젝트의 캐시를 버린다. 개별 핸들러마다 무효화를 넣는
@@ -421,7 +429,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
       const chatId = Number(request.query.chatId);
-      response.json(await workspaces.describe(Number(request.params.id), Number.isInteger(chatId) && chatId > 0 ? chatId : null));
+      const info = await workspaces.describe(Number(request.params.id), Number.isInteger(chatId) && chatId > 0 ? chatId : null);
+      response.json(isLimitedViewer(request) ? withoutDelegatedWork(database, Number(request.params.id), info) : info);
     } catch (error) {
       next(error);
     }

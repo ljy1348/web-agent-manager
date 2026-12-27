@@ -138,6 +138,26 @@ describe("provider settings backup and sync", () => {
     expect(read(home, ".claude/CLAUDE.md")).toBe("sub claude rules");
   });
 
+  it("홈 안의 다른 폴더나 홈 밖을 가리키는 링크로는 훅·지침도 쓰거나 지우지 않는다", () => {
+    const apply = (home: string, providers: string[], files: unknown[], extra: object = {}) => new ProviderSettingsService(tempDir("wam-settings-data-"), home).apply({ schemaVersion: 1, providers, files, ...extra }, "before-sync");
+    const file = (provider: string, name: string) => ({ provider, path: name, content: Buffer.from("{}").toString("base64"), mode: 0o600 });
+    for (const [provider, link, name] of [["claude", ".claude/skills", ".claude/skills/newdir/SKILL.md"], ["grok", ".grok/hooks", ".grok/hooks/injected.json"], ["antigravity", ".gemini/config", ".gemini/config/hooks.json"]]) {
+      const home = subHome(); put(home, ".ssh/id", "key"); fs.rmSync(path.join(home, link), { recursive: true, force: true }); fs.mkdirSync(path.dirname(path.join(home, link)), { recursive: true }); fs.symlinkSync(path.join(home, ".ssh"), path.join(home, link));
+      expect(() => apply(home, [provider], [file(provider, name)]), link).toThrow("설정 폴더를 벗어납니다");
+      expect(fs.readdirSync(path.join(home, ".ssh"))).toEqual(["id"]);
+    }
+    // 번들에 파일이 없어도 훅을 쓰고 지침을 지우므로 같은 검사를 한다.
+    for (const [provider, folder, kept] of [["claude", ".claude", "CLAUDE.md"], ["antigravity", ".gemini", "GEMINI.md"]]) {
+      const home = subHome(); const outside = tempDir("wam-settings-outside-"); put(outside, kept, "밖"); put(outside, "config/hooks.json", "{}");
+      fs.rmSync(path.join(home, folder), { recursive: true, force: true }); fs.symlinkSync(outside, path.join(home, folder));
+      expect(() => apply(home, [provider], [], { claudeHooks: { Stop: [] }, instructionScope: [`${folder}/${kept}`] }), folder).toThrow("설정 폴더를 벗어납니다");
+      expect([read(outside, kept), read(outside, "config/hooks.json"), fs.existsSync(path.join(outside, "settings.json"))]).toEqual(["밖", "{}", false]);
+    }
+    // 설정 폴더를 홈 안의 다른 자리에 모아 두고 링크한 경우는 그대로 쓸 수 있다.
+    const home = subHome(); fs.mkdirSync(path.join(home, "dotfiles")); fs.renameSync(path.join(home, ".claude"), path.join(home, "dotfiles", "claude")); fs.symlinkSync("dotfiles/claude", path.join(home, ".claude"));
+    apply(home, ["claude"], [file("claude", ".claude/CLAUDE.md")]); expect(read(home, "dotfiles/claude/CLAUDE.md")).toBe("{}");
+  });
+
   it("reads and writes Codex settings under CODEX_HOME when it differs from the process HOME", () => {
     const mainProcessHome = tempDir("wam-settings-main-home-");
     const mainCodexHome = tempDir("wam-settings-main-codex-");

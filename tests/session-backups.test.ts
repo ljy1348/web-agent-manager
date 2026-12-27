@@ -193,6 +193,24 @@ describe("세션 백업/삭제/복원", () => {
   });
 
   // 기록 파일만 백업하면 글은 보여도 CLI가 앞 대화를 잇지 못했다(#247).
+  it("읽기 전용으로 좁힌 채팅은 복원한 뒤에도 읽기 전용이고, 설정을 적지 않은 예전 백업이면 알린다", () => {
+    const { database, projectPath, historyRoot, service, projectId, dataDir } = prepareService("codex");
+    const chatId = insertChat(database, projectId, "codex", writeCodexHistory(historyRoot, projectPath), "codex-session-1");
+    const readOnly = JSON.stringify({ taskKind: "analysis", permissions: { sandbox: "read-only" } });
+    database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = ?").run(readOnly, chatId);
+    const backup = service.backupChat(chatId, 1);
+    // 기록을 다시 찾아 제한 없이 등록된 채팅 위에 복원해도 제한이 돌아온다.
+    database.prepare("UPDATE chats SET preset_config_json = NULL WHERE id = ?").run(chatId);
+    expect(service.restoreBackup(backup.id, 1)).toMatchObject({ permissionsUnknown: false, chat: { id: chatId, preset_config_json: readOnly } });
+    service.deleteChat(chatId, 1);
+    const restored = service.restoreBackup(backup.id, 1);
+    expect(restored).toMatchObject({ permissionsUnknown: false, chat: { preset_config_json: readOnly } });
+
+    service.deleteChat(Number(restored.chat.id), 1);
+    const file = path.join(dataDir, "session-backups", backup.id, "metadata.json"); const { presetConfig: _config, ...old } = JSON.parse(fs.readFileSync(file, "utf8")); fs.writeFileSync(file, JSON.stringify(old));
+    expect(service.restoreBackup(backup.id, 1)).toMatchObject({ permissionsUnknown: true, chat: { preset_config_json: null } });
+  });
+
   it("Grok은 세션 폴더까지 백업해 새 컴퓨터에서도 이어진다", () => {
     const { database, projectPath, historyRoot, service, projectId, dataDir } = prepareService("grok");
     const id = "0a000000-0000-4000-8000-000000000001"; const folder = path.join(historyRoot, encodeURIComponent(projectPath), id);

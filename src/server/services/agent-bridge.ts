@@ -37,7 +37,7 @@ import type { SharedMemoryService } from "./shared-memory";
 import { BACKGROUND_FOLLOW_UP_MS, BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
-import { inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
+import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
 
@@ -641,16 +641,14 @@ export class AgentBridge {
   }
 
   // 위임 부모 채팅을 확인하고, 없거나 존재하지 않으면 부모 없이 진행한다.
+  // 부모가 지워졌거나 지우는 중이면 그 채팅의 제한을 알 수 없으므로, 부모 없는 작업으로 바꾸지 않고 거절한다.
   private resolveSourceChatId(params: Record<string, unknown>): number | null {
+    if (params.sourceChatId === undefined) return null;
     const sourceChatId = Number(params.sourceChatId);
-    if (!Number.isInteger(sourceChatId) || sourceChatId <= 0) return null;
-    try {
-      this.resolveChat({ chatId: sourceChatId });
-      return sourceChatId;
-    } catch (error) {
-      if (error instanceof Error && error.message === "채팅을 찾을 수 없습니다.") return null;
-      throw error;
+    if (!this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(sourceChatId)) {
+      throw new Error("맡기는 채팅이 삭제됐거나 삭제하는 중이라 작업을 맡길 수 없습니다.");
     }
+    return sourceChatId;
   }
 
   // 채팅 번호 또는 프로젝트·공급자로 읽을 세션을 결정한다.
@@ -829,7 +827,7 @@ export class AgentBridge {
     const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
     const created = this.dependencies.database.prepare(`
       INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, origin, worktree_path, git_branch, preset_config_json) VALUES (?, ?, ?, ?, 'starting', ?, 'delegation', ?, ?, ?)
-    `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`, worktree?.path ?? null, worktree?.branch ?? null, restrictions);
+    `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`, worktree?.path ?? null, worktree?.branch || null, restrictions);
     const chatId = Number(created.lastInsertRowid);
     this.dependencies.database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(`web_agent_manager_chat_${chatId}`, chatId);
     if (launchModel) {
@@ -846,6 +844,21 @@ export class AgentBridge {
   private profileOf(chatId: number | null): string | null {
     if (!chatId) return null;
     return (this.dependencies.database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(chatId) as { config: string | null } | undefined)?.config ?? null;
+  }
+
+  // 채팅이 실제로 일하는 폴더와 브랜치
+  private workspaceOf(chatId: number): { projectId: number; path: string; branch: string | null; own: boolean } {
+    const row = this.dependencies.database.prepare(`SELECT c.project_id, c.worktree_path, c.git_branch, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?`)
+      .get(chatId) as { project_id: number; worktree_path: string | null; git_branch: string | null; path: string };
+    return { projectId: row.project_id, path: row.worktree_path ?? row.path, branch: row.git_branch, own: row.worktree_path !== null };
+  }
+
+  // 작업 폴더로 좁힌 채팅의 자식이 그 밖에 쓰지 못하게, 같은 프로젝트면 부모의 폴더에서 열고 다른 프로젝트면 거절한다.
+  private restrictedWorkspace(sourceChatId: number, profile: string, project: { id: number; path: string }): { path: string; branch: string } | undefined {
+    const source = this.workspaceOf(sourceChatId);
+    if (canWriteFolder(profile, source.path, project.path)) return undefined;
+    if (source.projectId === project.id && source.own) return { path: source.path, branch: source.branch ?? "" };
+    throw new Error("쓰기 범위가 작업 폴더로 정해진 채팅은 다른 프로젝트에 작업을 맡길 수 없습니다. 사용자에게 그 프로젝트에서 직접 맡겨 달라고 하세요.");
   }
 
   // 에이전트가 번호로 고른 채팅을 찾는다. 목록에서 뺀 프로젝트의 채팅은 읽거나 다시 켜지 못한다.
@@ -882,7 +895,7 @@ export class AgentBridge {
     if (Number.isInteger(targetChatId) && targetChatId > 0) {
       if (wantsModel) throw new Error("모델·추론 강도·계정은 새 자식 채팅(createNew: true)을 만들 때만 지정할 수 있습니다. 기존 채팅은 그 채팅의 모델 그대로 받습니다.");
       target = this.requestedChat({ chatId: targetChatId });
-      if (profile && !withinRestrictions(this.profileOf(target.id), profile)) throw new Error("권한 설정이 적용된 채팅은 새 자식 채팅(createNew: true)이나 권한이 더 넓지 않은 채팅에만 작업을 맡길 수 있습니다.");
+      if (profile && !withinRestrictions(this.profileOf(target.id), profile, this.workspaceOf(target.id).path, this.workspaceOf(validSourceChatId!).path)) throw new Error("권한 설정이 적용된 채팅은 새 자식 채팅(createNew: true)이나 권한이 더 넓지 않은 채팅에만 작업을 맡길 수 있습니다.");
       await assertDelegablePrompt(target.provider, this.projectPath(target.project_id), prompt);
     } else {
       const project = this.resolveProject(params);
@@ -891,7 +904,8 @@ export class AgentBridge {
       await assertDelegablePrompt(provider, project.path, prompt);
       if (params.createNew === true || profile) {
         const launchModel = resolveLaunchModel(provider, params.model, params.effort, this.dependencies.modelOptions?.(provider) ?? null);
-        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, options.worktree, inheritedRestrictions(profile, provider));
+        const worktree = options.worktree ?? (profile ? this.restrictedWorkspace(validSourceChatId!, profile, project) : undefined);
+        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, worktree, inheritedRestrictions(profile, provider));
       } else {
         if (wantsModel) throw new Error("모델·추론 강도·계정을 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`
