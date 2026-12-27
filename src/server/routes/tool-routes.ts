@@ -12,6 +12,7 @@ import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import { resolveProjectPath } from "./helpers";
+import { promptCommandKind } from "../../shared/prompt-input";
 import { isProvider, PROVIDER_IDS, PROVIDER_INFO, type Provider } from "../../shared/providers";
 import { readAntigravityMcp, updateAntigravityMcp } from "../services/antigravity-mcp";
 import { CredentialVault, type McpSecretReferences } from "../services/credential-vault";
@@ -852,6 +853,25 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
   ];
   // 고정 목록(BUILTIN 등)에 다른 종류가 섞여 있어도 요청 종류만 남긴다.
   return kinds ? items.filter((item) => kinds.has(item.kind)) : items;
+}
+
+// 다른 에이전트가 보내도 되는 CLI 명령. 새 작업을 시키는 것만 둔다. 권한·모델·세션을 바꾸는 명령은 사용자가 직접 쓴다.
+const DELEGABLE_BUILTINS = new Set([
+  "/review", "/security-review", "/init", "/plan", "/goal", "/compact", "/deep-research", "/workflow", "/boost", "/browser", "/teamwork", "/swarm",
+]);
+
+// 에이전트가 맡기는 글이 명령으로 시작하면 작업용 명령이거나 설치된 스킬일 때만 허용한다.
+export async function assertDelegablePrompt(provider: Provider, projectRoot: string, prompt: string): Promise<void> {
+  const kind = promptCommandKind(prompt);
+  if (kind === "shell") throw new Error("맡기는 글은 !로 시작할 수 없습니다. 승인 없이 셸 명령이 실행되기 때문입니다.");
+  if (kind !== "slash") return;
+  const name = /^\/[^\s\p{C}]+/u.exec(prompt)?.[0] ?? "";
+  const items = (await catalog(projectRoot, new Set<ToolKind>(["commands", "skills"]))).filter((item) => item.provider === provider);
+  // 이름이 같으면 CLI 내장 명령이 스킬보다 먼저 실행된다.
+  const builtin = items.some((item) => item.kind === "commands" && item.scope === "builtin" && item.name === name);
+  // `플러그인:스킬`처럼 묶음 이름이 붙은 것은 내장 명령일 수 없다.
+  if (builtin ? DELEGABLE_BUILTINS.has(name) : name.includes(":") || items.some((item) => item.command === name)) return;
+  throw new Error(`맡길 수 없는 명령입니다: ${name || prompt.slice(0, 20)}. 작업용 명령과 대상 프로젝트에 설치된 스킬만 맡길 수 있습니다.`);
 }
 
 // MCP의 명령·인자·주소에는 비밀 값이 들어 있을 수 있어 관리자에게만 보낸다.

@@ -168,6 +168,12 @@ describe("RBAC 가드", () => {
 
     expect(response.status).toBe(202);
     expect(sendPrompt).toHaveBeenCalledWith(7, "안녕", { id: 2, username: "user", role: "user" });
+    // CLI 명령과 셸 명령은 권한 확인을 건너뛸 수 있어 관리자만 보낸다.
+    for (const text of ["!id", "/permissions", "\u200b！id"]) {
+      const blocked = await fetch(`${baseUrl}/chats/7/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+      expect(blocked.status).toBe(403);
+    }
+    expect(sendPrompt).toHaveBeenCalledOnce();
   });
 
   it("일반 사용자의 WebSocket 터미널 구독·raw 입력·리사이즈를 거부한다", async () => {

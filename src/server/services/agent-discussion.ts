@@ -361,6 +361,8 @@ export class DiscussionService {
   // 진행 중인 토론을 멈추고, 이 토론이 만든 참가자 터미널만 닫는다. 지금까지의 의견은 남는다.
   async cancel(params: Record<string, unknown>): Promise<unknown> {
     const id = this.resolveId(params);
+    // 화면에서 멈출 때는 채팅 번호가 없다. 에이전트의 번호는 소켓에서 확인한 값이다.
+    if (params.sourceChatId !== undefined && Number(params.sourceChatId) !== this.find(id)?.source_chat_id) throw new Error("토론을 시작한 채팅에서만 멈출 수 있습니다.");
     if (this.find(id)?.status !== "running") throw new Error("진행 중인 토론이 아닙니다.");
     await this.cancelRunning(id);
     return this.describe(id);

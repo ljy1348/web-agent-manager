@@ -64,8 +64,8 @@ describe("CLI 훅 런타임 설정", () => {
         type: "http",
         url: "http://127.0.0.1:14999/internal/claude/hook-event",
         timeout: 5,
-        headers: { Authorization: `Bearer ${runtime.hookToken}`, "X-WAM-Chat-Id": "$WEB_AGENT_MANAGER_CHAT_ID" },
-        allowedEnvVars: ["WEB_AGENT_MANAGER_CHAT_ID"],
+        headers: { "X-WAM-Chat-Ref": "$WEB_AGENT_MANAGER_CHAT_REF" },
+        allowedEnvVars: ["WEB_AGENT_MANAGER_CHAT_REF"],
       }] }]);
     }
     // Claude는 SessionStart의 HTTP 훅을 건너뛰므로 command 브리지로 받는다.
@@ -75,7 +75,8 @@ describe("CLI 훅 런타임 설정", () => {
     expect(sessionStart.command).toContain(JSON.stringify("http://127.0.0.1:14999/internal/claude/hook-event"));
     // 채팅 입력을 가로막는 auto mode 설정 안내를 끈다(#205).
     expect(settings.skillOverrides).toEqual({ "auto-mode-setup": "off" });
-    // 설정 파일에 토큰이 들어가므로 소유자만 읽을 수 있어야 한다.
+    // 모든 채팅이 함께 쓰는 값은 설정 파일에도 실행 환경에도 넣지 않는다.
+    expect(JSON.stringify([settings, runtime.hookEnvironment])).not.toContain(runtime.hookToken);
     expect(fs.statSync(runtime.claudeSettingsFile).mode & 0o777).toEqual(mode(0o600));
   });
 

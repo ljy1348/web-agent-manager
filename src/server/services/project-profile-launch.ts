@@ -78,3 +78,14 @@ export function projectProfileLaunch(snapshotJson: string | null | undefined, wo
     disallowedTools: textList(permissions.disallowedTools, "차단 도구"),
   };
 }
+
+// 읽기 전용이나 도구 제한이 걸린 채팅의 제한만 뽑는다. 제한이 없으면 null이다. 맡긴 자식 채팅이 같은 제한을 받게 하는 데 쓴다.
+export function inheritedRestrictions(snapshotJson: string | null | undefined): string | null {
+  if (!snapshotJson) return null;
+  const snapshot = object(JSON.parse(snapshotJson)) ?? {};
+  // 추가 쓰기 경로는 제한이 아니고 부모의 폴더에만 맞는 값이라 물려주지 않는다.
+  const bare = JSON.stringify({ ...snapshot, permissions: { ...object(snapshot.permissions), additionalWritePaths: [] } });
+  const { sandbox, approvalMode, allowedTools, disallowedTools } = projectProfileLaunch(bare, "/")!;
+  if (sandbox !== "read-only" && !allowedTools.length && !disallowedTools.length) return null;
+  return JSON.stringify({ taskKind: snapshot.taskKind, permissions: { sandbox, approvalMode, allowedTools, disallowedTools } });
+}

@@ -62,6 +62,7 @@ import { createAssignmentRouter } from "./routes/assignment-routes";
 import { createSecurityScanRouter } from "./routes/security-scan-routes";
 import { createGoalRouter } from "./routes/goal-routes";
 import { createSharedMemoryRouter } from "./routes/shared-memory-routes";
+import { CHAT_REF_HEADER, ChatCallerRegistry } from "./services/chat-caller";
 import { sharedMemoryHookOutput, SharedMemoryService } from "./services/shared-memory";
 import { createChatSearchRouter } from "./routes/chat-search-routes";
 import { RateLimitResumeService } from "./services/rate-limit-resume";
@@ -206,6 +207,7 @@ async function main(): Promise<void> {
   );
   let history!: HistorySynchronizer;
   let structuredHistoryTimer: NodeJS.Timeout | undefined;
+  const callers = new ChatCallerRegistry(database, config.dataDir);
   const structuredTransport = new CodexStructuredTransportService(
     database,
     accounts,
@@ -237,12 +239,14 @@ async function main(): Promise<void> {
       appServerOnly: config.codexAppServerOnly === true,
       maxNewChats: config.codexInteractiveTransportMaxNewChats,
       readiness: codexShadow,
+      callers,
     },
   );
   const recoveredStructuredDeliveries = structuredTransport.recoverInterruptedDeliveries();
   if (recoveredStructuredDeliveries > 0) log.warn("재시작 전 진행 중이던 구조화 프롬프트를 재전송 없이 확인 필요 상태로 보존했다", { count: recoveredStructuredDeliveries });
   structuredTransport.releaseAppServerOnly();
   const sessions = new SessionManager(database, adapters, realtime, approvals, notifications, accounts, credentialVault, structuredTransport);
+  sessions.setCallers(callers);
   const recoveredPromptCommands = config.taskLedgerEnabled !== false ? taskCommands.recoverInterruptedCommands() : 0;
   if (recoveredPromptCommands > 0) {
     log.warn("재시작 전 전달이 끝나지 않은 프롬프트를 확인 필요 상태로 보존했다", { count: recoveredPromptCommands });
@@ -302,6 +306,7 @@ async function main(): Promise<void> {
   const gitWorkspaces = new GitWorkspaceService(database, config);
   const agentBridge = new AgentBridge({
     database,
+    callers,
     sharedMemory,
     adapters,
     historyCache,
@@ -325,7 +330,7 @@ async function main(): Promise<void> {
   // 설정 번들 수신 경로는 인증 뒤 라우트에서 큰 본문 파서로 읽는다. 인증 전에 큰 본문을 파싱하지 않기 위해서다.
   const defaultJson = express.json({ limit: "2mb" });
   app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, ...WORKSPACE_UPLOAD_PATHS].includes(request.path) ? next() : defaultJson(request, response, next));
-  app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length)));
+  app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length), config.publicUrl));
   app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720));
   app.use(authenticateFederationAgent(database));
   app.use(restrictTunnelRequests);
@@ -333,21 +338,26 @@ async function main(): Promise<void> {
   app.get("/health", (_request, response) => response.json({ ok: true }));
   app.use("/api/auth", createAuthRouter(database, config));
   app.use("/api", createMobileTrustBootstrapRouter(database, config, mobileTrust));
+  // 훅을 보낸 채팅은 채팅마다 다른 값으로 확인한다. 헤더에 적힌 번호만으로는 다른 채팅인 척할 수 있다.
+  const hookChat = (request: Request): number | null => callers.fromHook(request.headers[CHAT_REF_HEADER], request.headers.authorization, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER]), runtime.hookToken);
   app.post("/internal/claude/permission", (request, response, next) => {
-    if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
-    void approvals.handleClaudeHook(request.body, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER])).then((result) => response.json(result)).catch(next);
+    const chatId = hookChat(request);
+    if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });
+    void approvals.handleClaudeHook(request.body, chatId).then((result) => response.json(result)).catch(next);
   });
   // Codex PermissionRequest 훅(#95). 결정이 없으면 빈 JSON이라 Codex 기본 승인 화면으로 넘어간다.
   app.post("/internal/codex/permission", (request, response, next) => {
-    if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
-    void approvals.handleCodexHook(request.body, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER])).then((result) => response.json(result)).catch(next);
+    const chatId = hookChat(request);
+    if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });
+    void approvals.handleCodexHook(request.body, chatId).then((result) => response.json(result)).catch(next);
   });
   // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로, 시작 훅의 공용 기억(#165) 말고는 빈 JSON만 돌려준다.
   for (const provider of providersWith("turnHooks")) {
     app.post(`/internal/${provider}/hook-event`, (request, response) => {
-      if (!timingSafeEqualString(request.headers.authorization ?? "", `Bearer ${runtime.hookToken}`)) return response.status(401).json({ error: "내부 인증 실패" });
-      agentHookEvents.handle(provider, request.headers[HOOK_CHAT_ID_HEADER], request.body ?? {});
-      response.json(sharedMemoryHookOutput(sharedMemory, provider, parseHookChatId(request.headers[HOOK_CHAT_ID_HEADER]), request.body ?? {}));
+      const chatId = hookChat(request);
+    if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });
+      agentHookEvents.handle(provider, String(chatId), request.body ?? {});
+      response.json(sharedMemoryHookOutput(sharedMemory, provider, chatId, request.body ?? {}));
     });
   }
   const selfUpdate = new SelfUpdateService({

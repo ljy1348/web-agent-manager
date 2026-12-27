@@ -24,6 +24,8 @@ import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmu
 import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
+import { chatCallerArgs, type ChatCallerRegistry } from "./chat-caller";
+import { ADMIN_COMMAND_MESSAGE, promptCommandKind } from "../../shared/prompt-input";
 import { promptCharacterCount } from "../../shared/chat-prompt";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import { CodexStructuredPreDeliveryError, type CodexStructuredTransportService } from "./codex-structured-transport";
@@ -95,6 +97,8 @@ export interface PromptDispatchOptions {
   // 원장에 접수된 명령은 확인 실패 시 초안을 지우거나 Enter를 반복하지 않는다. 외부 CLI가 멱등 키를
   // 받지 않으므로 불확실한 전달을 재시도하는 대신 상위 서비스가 delivery_unknown으로 보존한다.
   trackedDelivery?: boolean;
+  // 사용자가 직접 쓴 글을 나중에 보내는 경우(예약)다. 에이전트가 만든 글과 달리 셸 명령도 허용한다.
+  userAuthored?: boolean;
   // task ledger command ID를 app-server clientUserMessageId와 영속 ACK에 그대로 결합한다.
   commandId?: string;
 }
@@ -238,6 +242,7 @@ export class SessionManager {
   private readonly promptPastingChats = new Set<number>();
 
   private sharedMemory?: { launchArgs(provider: Provider, projectId: number): string[] };
+  private callers?: Pick<ChatCallerRegistry, "environment">;
 
   constructor(
     private readonly database: AppDatabase,
@@ -263,6 +268,7 @@ export class SessionManager {
   }
 
   // 시작 훅으로 공용 기억을 받지 못하는 공급자에 넘길 실행 인자를 연결한다(#165).
+  setCallers(callers: Pick<ChatCallerRegistry, "environment">): void { this.callers = callers; }
   setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number): string[] }): void { this.sharedMemory = memory; }
 
   // 권한 요청과 CLI 시작 화면에 관리자 자동 처리 정책을 연결한다.
@@ -466,13 +472,16 @@ export class SessionManager {
     try { launch = { ...launch, args: [...launch.args, ...this.sharedMemory?.launchArgs(chat.provider, chat.project_id) ?? []] }; } catch (error) { terminalLog.warn("shared_memory_failed", { chatId: chat.id, error: String(error) }); }
     const spawnTerminal = (mcpEnvironment: Record<string, string>) => {
       if (account.config_dir) this.getAdapter(chat.provider).prepareAccountConfig?.(account.config_dir);
+      const accountEnvironment = this.accounts.environment(account);
       const launchEnv = {
         ...(launch.env ?? {}),
-        ...this.accounts.environment(account),
+        ...accountEnvironment,
         ...mcpEnvironment,
-        // MCP/CLI가 위임 시 부모 채팅을 알 수 있게 채팅 번호를 상속한다.
+        // MCP/CLI가 위임 시 부모 채팅을 알 수 있게 채팅 번호와 확인 값을 상속한다.
         WEB_AGENT_MANAGER_CHAT_ID: String(chat.id),
+        ...this.callers?.environment(chat.id),
       };
+      if (this.callers) launch = { ...launch, args: [...launch.args, ...chatCallerArgs(chat.provider, accountEnvironment)] };
       if (usesDirectTerminals()) {
         // tmux 없이 CLI를 PTY로 직접 띄운다. 이어지는 attach()가 같은 PTY를 터미널로 쓴다.
         try {
@@ -804,6 +813,10 @@ export class SessionManager {
     let adapter = this.getAdapter(chat.provider);
     // 분기 중에 서버가 꺼졌던 채팅이다. 화면이 원래 대화일 수 있어 보내지 않는다(#231).
     if (chat.provider_session_id?.startsWith(FORK_PENDING)) throw new Error("분기를 마치지 못한 채팅입니다. 이 채팅을 지우고 원래 채팅에서 다시 분기해주세요.");
+    // '!'는 승인 없이 셸 명령을 실행하므로 사용자가 쓴 글이 아니면 넣지 않는다. 명령은 관리자만 쓸 수 있다.
+    const command = promptCommandKind(text);
+    if (command === "shell" && !user && !options.userAuthored) throw new Error("에이전트가 보내는 글은 !로 시작할 수 없습니다.");
+    if (command && user && user.role !== "admin") throw new Error(ADMIN_COMMAND_MESSAGE);
     if (this.structuredTransport?.ownsForSend(chatId)) {
       const prepared = prepareChatPrompt(chatId, chat.project_path, chat.workspace_path, text);
       try {

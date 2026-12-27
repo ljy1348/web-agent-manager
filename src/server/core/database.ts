@@ -2037,6 +2037,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
     database.exec("ALTER TABLE chats ADD COLUMN preset_config_json TEXT");
   }
   const taskColumns = database.prepare("PRAGMA table_info(agent_tasks)").all() as Array<{ name: string }>;
+  if (!presetChatColumns.some((column) => column.name === "caller_bound")) {
+    database.exec("ALTER TABLE chats ADD COLUMN caller_bound INTEGER NOT NULL DEFAULT 0");
+  }
   if (!taskColumns.some((column) => column.name === "acceptance_criteria_json")) {
     database.exec("ALTER TABLE agent_tasks ADD COLUMN acceptance_criteria_json TEXT NOT NULL DEFAULT '[]'");
   }

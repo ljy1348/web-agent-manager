@@ -2,8 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../core/config";
+import { CHAT_REF_ENV } from "./chat-caller";
 
 export interface RuntimeFiles {
+  // 이전 버전에서 시작한 채팅의 훅만 확인하는 공용 값. 새 채팅에는 주지 않는다.
   hookToken: string;
   claudeSettingsFile: string;
   hookEnvironment: Record<string, string>;
@@ -67,19 +69,19 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   const claudeEventUrl = `http://127.0.0.1:${config.port}/internal/claude/hook-event`;
   const codexEventUrl = `http://127.0.0.1:${config.port}/internal/codex/hook-event`;
   // 관찰 훅은 프로세스를 띄우지 않는 HTTP 훅이다. 실패는 Claude가 non-blocking 오류로 넘겨 작업을 막지
-  // 않는다. Claude는 자격증명처럼 보이는 환경변수를 헤더에 치환하지 않으므로 토큰은 0600인 이 파일에
-  // 직접 두고, 채팅 ID만 allowedEnvVars로 치환한다.
+  // 않는다. 어느 채팅인지는 채팅마다 다른 값(CHAT_REF_ENV)으로 확인한다.
   const eventHook = {
     type: "http",
     url: claudeEventUrl,
     timeout: 5,
-    headers: { Authorization: `Bearer ${hookToken}`, "X-WAM-Chat-Id": "$WEB_AGENT_MANAGER_CHAT_ID" },
-    allowedEnvVars: ["WEB_AGENT_MANAGER_CHAT_ID"],
+    headers: { "X-WAM-Chat-Ref": `$${CHAT_REF_ENV}` },
+    allowedEnvVars: [CHAT_REF_ENV],
   };
   // SessionStart는 Claude가 HTTP 훅을 건너뛰어(실측 "HTTP hooks are not supported for SessionStart")
   // command 브리지로 받는다. /clear 뒤 새 session ID로 채팅을 옮기는 데 쓴다(#91).
   const eventBridge = (url: string) => bridgeCommand(config, "hook-event-bridge", [url]);
-  const claudeSettingsFile = path.join(config.dataDir, "claude-web-settings.json");
+  // TODO: 예전 이름(claude-web-settings.json)은 이전 버전에서 시작한 Claude 채팅이 아직 읽으므로 건드리지 않는다. 그런 채팅이 없어지면 지운다.
+  const claudeSettingsFile = path.join(config.dataDir, "claude-chat-settings.json");
   fs.writeFileSync(claudeSettingsFile, JSON.stringify({
     // 자동 승인 모드에서 거절이 쌓이면 CLI가 스스로 띄우는 설정 안내가 채팅 입력을 가로막는다(#205).
     skillOverrides: { "auto-mode-setup": "off" },
@@ -113,7 +115,6 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
     claudeSettingsFile,
     hookEnvironment: {
       WEB_AGENT_MANAGER_HOOK_URL: `http://127.0.0.1:${config.port}/internal/claude/permission`,
-      WEB_AGENT_MANAGER_HOOK_TOKEN: hookToken,
     },
     codexHookArgs,
     grokHooks,

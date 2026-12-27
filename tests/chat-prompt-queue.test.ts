@@ -68,7 +68,7 @@ function createSetup() {
   const app = express();
   app.use(express.json());
   app.use((req: AuthenticatedRequest, _res, next) => {
-    req.authUser = { id: 1, username: "admin", role: "admin" };
+    req.authUser = req.get("x-test-user") ? { id: 2, username: "user", role: "user" } : { id: 1, username: "admin", role: "admin" };
     next();
   });
   app.use(createProjectRouter(
@@ -103,6 +103,25 @@ afterEach(() => {
 });
 
 describe("ChatPromptQueueService 및 대기열 API", () => {
+  it("일반 사용자는 관리자가 넣은 요청을 고치거나 보낼 수 없고, 자기 요청도 명령으로 바꿀 수 없다", async () => {
+    const { database, app, queue, sendPrompt } = createSetup();
+    database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (2, 'user', 'x', 'user')").run();
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const call = async (path: string, method: string, text?: string) => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/chats/1/queue/${path}`, {
+      method, headers: { "content-type": "application/json", "x-test-user": "1" }, body: text === undefined ? undefined : JSON.stringify({ text }),
+    })).status;
+    const admin = queue.enqueueIdempotent(1, "관리자 요청", { id: 1, username: "admin", role: "admin" }, "key-admin-1").item.id;
+    const own = queue.enqueueIdempotent(1, "내 요청", { id: 2, username: "user", role: "user" }, "key-user-01").item.id;
+    expect(await Promise.all([call(admin, "PATCH", "바꿈"), call(`${admin}/send-now`, "POST"), call(admin, "DELETE"), call(own, "PATCH", "!id")])).toEqual([403, 403, 403, 403]);
+    expect(await call(own, "PATCH", "고친 내 요청")).toBe(200);
+    expect(await call(own, "DELETE")).toBe(200);
+    expect(queue.list(1).map((item) => item.text)).toEqual(["관리자 요청"]);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    server.close();
+    database.close();
+  });
+
   it("작업 중 요청을 대기열에 쌓고 수정·취소·즉시 전송을 처리한다", async () => {
     const { database, app, queue, dispatched, sendPrompt, setFailNext } = createSetup();
     const server = app.listen(0, "127.0.0.1");

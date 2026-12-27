@@ -427,13 +427,13 @@ function envSourceChatId(): number | undefined {
   return Number.isInteger(parsed) && parsed > 0 ? parsed : undefined;
 }
 
-// 호출 cwd와 기본 부모 채팅을 채운 뒤, 호출자가 명시한 params가 그 값을 덮어쓰게 한다.
+// 호출 cwd와 부모 채팅을 채운다. 채팅 안에서 부르면 부모는 항상 그 채팅이고, 서버가 caller 값으로 다시 확인한다.
 function withCallerContext(params: Record<string, unknown>): Record<string, unknown> {
   const sourceChatId = envSourceChatId();
   return {
     cwd: process.env.WEB_AGENT_MANAGER_CALLER_CWD ?? process.env.MYAGENT_CALLER_CWD ?? process.cwd(),
-    ...(sourceChatId !== undefined ? { sourceChatId } : {}),
     ...params,
+    ...(sourceChatId !== undefined ? { sourceChatId } : {}),
   };
 }
 
@@ -450,7 +450,7 @@ async function callBridge(method: string, params: Record<string, unknown>): Prom
       : params.computer || params.work || method.startsWith("orchestration.") ? 165_000 : 30_000;
     socket.setTimeout(waitTimeout);
     socket.once("connect", () => {
-      socket.write(`${JSON.stringify({ id, method, params: withCallerContext(params) })}\n`);
+      socket.write(`${JSON.stringify({ id, method, caller: process.env.WEB_AGENT_MANAGER_CHAT_REF, params: withCallerContext(params) })}\n`);
     });
     socket.on("data", (chunk: string) => {
       buffer += chunk;
@@ -476,6 +476,10 @@ async function callMcpTool(name: string, argumentsValue: unknown): Promise<Recor
   if (!method) return { content: [{ type: "text", text: `알 수 없는 도구입니다: ${name}` }], isError: true };
   try {
     const params = argumentsValue && typeof argumentsValue === "object" ? argumentsValue as Record<string, unknown> : {};
+    // 스키마에 없는 인자는 승인 화면에서 놓치기 쉬워 조용히 넘기지 않는다.
+    const allowed = TOOL_DEFINITIONS.find((tool) => tool.name === name)!.inputSchema.properties;
+    const unknown = Object.keys(params).filter((key) => !Object.hasOwn(allowed, key));
+    if (unknown.length) throw new Error(`이 도구가 받지 않는 인자입니다: ${unknown.join(", ")}`);
     const result = await callBridge(method, params);
     return { content: [{ type: "text", text: JSON.stringify(result, null, 2) }] };
   } catch (error) {

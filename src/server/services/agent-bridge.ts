@@ -35,6 +35,10 @@ import type { Notifier } from "./notifier";
 import type { SharedMemoryService } from "./shared-memory";
 import { BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
+import type { ChatCallerRegistry } from "./chat-caller";
+import { inheritedRestrictions } from "./project-profile-launch";
+import { assertDelegablePrompt } from "../routes/tool-routes";
+import { promptCommandKind } from "../../shared/prompt-input";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 200;
@@ -49,6 +53,8 @@ const DOCKER_CLEAN_INTERVAL_MS = 10 * 60_000;
 export interface AgentBridgeRequest {
   id?: string | number;
   method: string;
+  // 부른 채팅을 확인하는 값
+  caller?: string;
   params?: Record<string, unknown>;
 }
 
@@ -85,6 +91,8 @@ interface AgentBridgeDependencies {
   // 네 공급자가 함께 쓰는 규칙(#165).
   sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
   socketPath: string;
+  // 소켓 요청이 어느 채팅에서 왔는지 확인한다.
+  callers?: Pick<ChatCallerRegistry, "identify">;
 }
 
 interface BridgeChat {
@@ -364,7 +372,8 @@ export class AgentBridge {
         // 다른 컴퓨터의 상태를 묻고 새 채팅의 CLI가 뜰 때까지 기다린다(#168, #169).
         socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
-      const result = await this.execute(request);
+      const { callers } = this.dependencies;
+      const result = await this.execute(callers ? { ...request, params: callers.identify(request.caller, request.method, request.params ?? {}) } : request);
       socket.write(`${JSON.stringify({ id: request.id ?? null, ok: true, result })}\n`);
     } catch (error) {
       let id: string | number | null = null;
@@ -464,6 +473,9 @@ export class AgentBridge {
     const { remote } = this.dependencies;
     if (!remote) throw new Error("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
     const sourceChatId = this.resolveSourceChatId(params);
+    if (this.restrictionsOf(sourceChatId)) throw new Error("읽기 전용이나 도구 제한이 걸린 채팅은 다른 컴퓨터에 작업을 맡길 수 없습니다.");
+    // '/' 명령은 어떤 스킬이 있는지 아는 받는 컴퓨터가 확인한다.
+    if (typeof params.prompt === "string" && promptCommandKind(params.prompt) === "shell") throw new Error("맡기는 글은 !로 시작할 수 없습니다. 승인 없이 셸 명령이 실행되기 때문입니다.");
     const lineage = this.resolveDelegationLineage(null, sourceChatId);
     const depth = lineage.depth + 1;
     if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
@@ -774,15 +786,15 @@ export class AgentBridge {
   }
 
   // 대상 채팅이 없을 때 지정 프로젝트와 공급자로 새 위임 채팅 레코드를 만든다. 모델을 지정하면 그 모델로 시작한다(#169).
-  private createTargetChat(projectId: number, provider: Provider, launchModel: LaunchModel | null = null, accountId: number | null = null, worktree?: { path: string; branch: string }): BridgeChat {
+  private createTargetChat(projectId: number, provider: Provider, launchModel: LaunchModel | null = null, accountId: number | null = null, worktree?: { path: string; branch: string }, restrictions: string | null = null): BridgeChat {
     const adapter = this.adapterById.get(provider);
     if (!adapter) throw new Error("지원하지 않는 공급자입니다.");
     // 관리자가 끈 공급자로는 위임 채팅을 새로 만들지 않는다(#194).
     assertProviderEnabled(this.dependencies.database, provider, adapter.displayLabel);
     const placeholder = `pending_${crypto.randomUUID().replaceAll("-", "")}`;
     const created = this.dependencies.database.prepare(`
-      INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, origin, worktree_path, git_branch) VALUES (?, ?, ?, ?, 'starting', ?, 'delegation', ?, ?)
-    `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`, worktree?.path ?? null, worktree?.branch ?? null);
+      INSERT INTO chats(project_id, provider, account_id, tmux_name, status, title, origin, worktree_path, git_branch, preset_config_json) VALUES (?, ?, ?, ?, 'starting', ?, 'delegation', ?, ?, ?)
+    `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`, worktree?.path ?? null, worktree?.branch ?? null, restrictions);
     const chatId = Number(created.lastInsertRowid);
     this.dependencies.database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(`web_agent_manager_chat_${chatId}`, chatId);
     if (launchModel) {
@@ -812,6 +824,16 @@ export class AgentBridge {
     let target: BridgeChat;
     const targetChatId = Number(params.targetChatId);
     const wantsAccount = Boolean(params.account || params.accountId);
+  // 채팅에 걸린 읽기 전용·도구 제한을 읽는다. 없으면 null이다.
+  private restrictionsOf(chatId: number | null): string | null {
+    if (!chatId) return null;
+    return inheritedRestrictions((this.dependencies.database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(chatId) as { config: string | null } | undefined)?.config);
+  }
+
+  private projectPath(projectId: number): string {
+    return (this.dependencies.database.prepare("SELECT path FROM projects WHERE id = ?").get(projectId) as { path: string }).path;
+  }
+
     const wantsModel = wantsAccount || (params.model !== undefined && params.model !== null && params.model !== "") || (params.effort !== undefined && params.effort !== null && params.effort !== "");
     if (Number.isInteger(targetChatId) && targetChatId > 0) {
       if (wantsModel) throw new Error("모델·추론 강도·계정은 새 자식 채팅(createNew: true)을 만들 때만 지정할 수 있습니다. 기존 채팅은 그 채팅의 모델 그대로 받습니다.");
@@ -820,12 +842,15 @@ export class AgentBridge {
       const project = this.resolveProject(params);
       const provider = params.provider;
       if (!this.isSupportedProvider(provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 필요합니다.`);
-      if (params.createNew === true) {
+      await assertDelegablePrompt(provider, project.path, prompt);
+      if (params.createNew === true || restrictions) {
         const launchModel = resolveLaunchModel(provider, params.model, params.effort, this.dependencies.modelOptions?.(provider) ?? null);
-        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, options.worktree);
+        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, options.worktree, restrictions);
       } else {
         if (wantsModel) throw new Error("모델·추론 강도·계정을 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`
+    // 제한된 채팅이 다른 채팅에 맡겨 제한을 벗어나지 못하게 한다.
+    const restrictions = this.restrictionsOf(validSourceChatId);
           SELECT id, project_id, provider, provider_session_id, tmux_name, title, status, busy, history_file, updated_at
           FROM chats WHERE project_id = ? AND provider = ? AND delete_requested_at IS NULL ORDER BY updated_at DESC LIMIT 1
         `).get(project.id, provider) as BridgeChat | undefined;
@@ -833,6 +858,8 @@ export class AgentBridge {
           ? existingTarget
           : this.createTargetChat(project.id, provider);
       }
+      if (restrictions && this.restrictionsOf(target.id) !== restrictions) throw new Error("읽기 전용이나 도구 제한이 걸린 채팅은 새 자식 채팅(createNew: true)이나 자기가 만든 자식 채팅에만 작업을 맡길 수 있습니다.");
+      await assertDelegablePrompt(target.provider, this.projectPath(target.project_id), prompt);
     }
     if (validSourceChatId === target.id) throw new Error("같은 채팅으로 작업을 다시 전달할 수 없습니다.");
     const parentDelegationId = typeof params.parentDelegationId === "string" && params.parentDelegationId.trim()

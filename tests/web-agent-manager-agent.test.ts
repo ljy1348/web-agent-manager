@@ -103,12 +103,12 @@ describe("브리지 CLI 기본 sourceChatId", () => {
     expect(params.sourceChatId).toBe(42);
   });
 
-  it("호출자가 명시한 sourceChatId가 환경변수보다 우선한다", async () => {
+  it("채팅 안에서 부르면 다른 채팅 번호를 적어도 자기 채팅으로 보낸다", async () => {
     const params = await captureAgentParams(
       { WEB_AGENT_MANAGER_CHAT_ID: "306" },
       { sourceChatId: 160 },
     );
-    expect(params.sourceChatId).toBe(160);
+    expect(params.sourceChatId).toBe(306);
   });
 
   it("환경변수가 없거나 이상한 값이면 sourceChatId를 넣지 않는다", async () => {

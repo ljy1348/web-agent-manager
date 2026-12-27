@@ -1,0 +1,156 @@
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { agentSocketPath } from "../src/server/core/agent-socket";
+import type { AppConfig } from "../src/server/core/config";
+import { openDatabase } from "../src/server/core/database";
+import type { ProviderAdapter } from "../src/server/providers/provider";
+import { assertDelegablePrompt } from "../src/server/routes/tool-routes";
+import { AgentBridge } from "../src/server/services/agent-bridge";
+import { CHAT_REF_ENV, chatCallerArgs, ChatCallerRegistry } from "../src/server/services/chat-caller";
+import { SessionManager } from "../src/server/services/session-manager";
+import { SharedMemoryService } from "../src/server/services/shared-memory";
+import { promptCommandKind } from "../src/shared/prompt-input";
+
+// 에이전트가 만든 입력과 채팅 사칭을 막는 경계
+
+const cleanups: Array<() => unknown> = [];
+afterEach(async () => { while (cleanups.length) await cleanups.pop()!(); });
+
+function setup() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-boundary-"));
+  cleanups.push(() => fs.rmSync(root, { recursive: true, force: true }));
+  const database = openDatabase({ dataDir: root } as unknown as AppConfig);
+  cleanups.push(() => database.close());
+  for (const id of [1, 2]) {
+    fs.mkdirSync(path.join(root, `p${id}`));
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (?, ?, ?)").run(id, `p${id}`, path.join(root, `p${id}`));
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (?, ?, 'claude', ?, 'running', 't')").run(id, id, `c${id}`);
+  }
+  const sendPrompt = vi.fn(async (_chatId: number, text: string) => text);
+  const callers = new ChatCallerRegistry(database, root);
+  const sharedMemory = new SharedMemoryService(database, root);
+  const socketPath = agentSocketPath(root);
+  const bridge = new AgentBridge({
+    database, callers, sharedMemory, socketPath, historyCache: { get: () => null } as never,
+    adapters: ["claude", "codex", "grok", "antigravity"].map((id) => ({ id, displayLabel: id })) as unknown as ProviderAdapter[],
+    sessions: { start: () => undefined, sendPrompt } as never,
+  });
+  return { root, database, sendPrompt, callers, sharedMemory, bridge, socketPath };
+}
+
+// 에이전트처럼 소켓으로 요청하고 응답을 받는다.
+function request(socketPath: string, body: Record<string, unknown>): Promise<{ ok: boolean; error?: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection(socketPath, () => socket.write(`${JSON.stringify(body)}\n`));
+    socket.setEncoding("utf8").once("data", (line) => { socket.end(); resolve(JSON.parse(String(line))); }).once("error", reject);
+  });
+}
+
+describe("에이전트가 보내는 글", () => {
+  it("보이지 않는 문자와 전각 문자로 가린 명령도 알아본다", () => {
+    for (const text of ["!id", " \n!id", "\u200b！id", "\u0007!id"]) expect(promptCommandKind(text)).toBe("shell");
+    for (const text of ["/model", "\u3000／model"]) expect(promptCommandKind(text)).toBe("slash");
+    expect(promptCommandKind("정리해줘! /tmp도")).toBeNull();
+  });
+
+  it("맡기는 글로 셸 명령과 권한 명령을 실행할 수 없다", async () => {
+    const { bridge, sendPrompt, database } = setup();
+    const send = (params: Record<string, unknown>) => bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 2, ...params } });
+    for (const prompt of ["!id", "\u200b!id", "/permissions", "/always-approve", "/yolo", "／exit"]) {
+      await expect(send({ targetChatId: 2, prompt })).rejects.toThrow(/맡/);
+      await expect(send({ createNew: true, provider: "grok", prompt })).rejects.toThrow(/맡/);
+      await expect(bridge.receiveExternal({ parentLabel: "다른 컴퓨터", targetChatId: 2, prompt })).rejects.toThrow(/맡/);
+    }
+    expect(sendPrompt).not.toHaveBeenCalled();
+    // 거절한 요청 때문에 빈 채팅이 생기지 않는다.
+    expect(database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 2 });
+    await send({ targetChatId: 2, prompt: "/code-review high" });
+    expect(sendPrompt).toHaveBeenCalledOnce();
+  });
+
+  it("설치된 스킬은 맡길 수 있고, 내장 명령과 이름이 같은 스킬로는 우회할 수 없다", async () => {
+    const { root } = setup();
+    for (const name of ["deploy-check", "permissions"]) {
+      fs.mkdirSync(path.join(root, ".agents", "skills", name), { recursive: true });
+      fs.writeFileSync(path.join(root, ".agents", "skills", name, "SKILL.md"), "# 스킬\n");
+    }
+    await assertDelegablePrompt("antigravity", root, "/deploy-check 지금");
+    await expect(assertDelegablePrompt("antigravity", root, "/permissions")).rejects.toThrow("맡길 수 없는");
+    await expect(assertDelegablePrompt("claude", root, "/deploy-check")).rejects.toThrow("맡길 수 없는");
+  });
+
+  it("CLI에 넣기 직전에도 에이전트의 셸 명령과 일반 사용자의 명령을 막는다", async () => {
+    const { database } = setup();
+    const manager = new SessionManager(database, [{ id: "claude", displayLabel: "Claude" } as ProviderAdapter], { setTerminalHandlers: () => undefined, broadcast: () => undefined } as never,
+      { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined } as never, { notify: async () => undefined } as never, {} as never);
+    await expect(manager.sendPrompt(1, "!id", null)).rejects.toThrow("에이전트가 보내는");
+    for (const text of ["!id", "/exit"]) await expect(manager.sendPrompt(1, text, { id: 2, username: "u", role: "user" })).rejects.toThrow("관리자만");
+  });
+});
+
+describe("맡긴 채팅의 제한", () => {
+  const readOnly = JSON.stringify({ taskKind: "analysis", permissions: { sandbox: "read-only" }, runtime: { model: "부모 모델" } });
+
+  it("읽기 전용 채팅이 만든 자식도 읽기 전용이고, 제한 없는 채팅에는 맡길 수 없다", async () => {
+    const { bridge, database } = setup();
+    database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(readOnly);
+    const send = (params: Record<string, unknown>) => bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, prompt: "확인해줘", ...params } }) as Promise<{ delegation: { target_chat_id: number } }>;
+    await expect(send({ targetChatId: 2 })).rejects.toThrow("읽기 전용");
+    // createNew를 빼도 이미 있는 제한 없는 채팅으로 가지 않는다.
+    const { delegation } = await send({ projectId: 2, provider: "claude" });
+    expect(delegation.target_chat_id).toBeGreaterThan(2);
+    const config = JSON.parse((database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(delegation.target_chat_id) as { config: string }).config);
+    expect(config).toMatchObject({ taskKind: "analysis", permissions: { sandbox: "read-only" } });
+    expect(config).not.toHaveProperty("runtime");
+    await send({ targetChatId: delegation.target_chat_id });
+    // 제한 없는 채팅의 자식에는 아무것도 붙지 않는다.
+    const free = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 2, projectId: 2, provider: "codex", createNew: true, prompt: "해줘" } }) as { delegation: { target_chat_id: number } };
+    expect(database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(free.delegation.target_chat_id)).toEqual({ config: null });
+  });
+});
+
+describe("부른 채팅 확인", () => {
+  it("소켓에 다른 채팅 번호를 적어도 자기 채팅으로만 처리한다", async () => {
+    const { bridge, callers, socketPath, sharedMemory } = setup();
+    const caller = callers.environment(1)[CHAT_REF_ENV];
+    callers.environment(2);
+    await bridge.start();
+    cleanups.push(() => bridge.close());
+    expect(await request(socketPath, { method: "memory.save", caller, params: { text: "첫째 규칙", sourceChatId: 2 } })).toMatchObject({ ok: true });
+    expect(sharedMemory.render(1)).toContain("첫째 규칙");
+    expect(sharedMemory.render(2)).toBe("");
+    // 값이 없거나, 지어냈거나, 번호만 바꾼 요청은 거절한다.
+    for (const forged of [undefined, "2.abc", caller.replace("1.", "2.")]) {
+      expect(await request(socketPath, { method: "memory.save", caller: forged, params: { text: "가짜", sourceChatId: 2 } })).toMatchObject({ ok: false });
+      expect(await request(socketPath, { method: "delegation.send", caller: forged, params: { sourceChatId: 2, targetChatId: 1, prompt: "가짜" } })).toMatchObject({ ok: false });
+    }
+    // 번호를 빼서 소유자 확인을 건너뛸 수 없다.
+    for (const method of ["delegation.answer", "discussion.cancel", "orchestration.update", "orchestration.status", "memory.list"]) {
+      expect((await request(socketPath, { method, params: {} })).error).toContain("확인할 수 없습니다");
+    }
+    expect(await request(socketPath, { method: "projects.list" })).toMatchObject({ ok: true });
+  });
+
+  it("훅은 자기 채팅으로만 받고, 공용 토큰은 새 값을 받은 적 없는 채팅에만 통한다", () => {
+    const { callers } = setup();
+    const ref = callers.environment(1)[CHAT_REF_ENV];
+    expect(callers.fromHook(ref, undefined, 2, "공용")).toBe(1);
+    expect(callers.fromHook("2.x", "Bearer 공용", 2, "공용")).toBeNull();
+    expect(callers.fromHook(undefined, "Bearer 공용", 1, "공용")).toBeNull();
+    expect(callers.fromHook(undefined, "Bearer 공용", 2, "공용")).toBe(2);
+    expect(callers.fromHook(undefined, "Bearer 다름", 2, "공용")).toBeNull();
+  });
+
+  it("Codex에는 WAM MCP가 등록된 설정일 때만 환경변수 이름을 넘긴다", () => {
+    const { root } = setup();
+    expect(chatCallerArgs("codex", { CODEX_HOME: root })).toEqual([]);
+    fs.writeFileSync(path.join(root, "config.toml"), "[mcp_servers.other]\ncommand = \"x\"\n");
+    expect(chatCallerArgs("codex", { CODEX_HOME: root })).toEqual([]);
+    fs.appendFileSync(path.join(root, "config.toml"), "[mcp_servers.web-agent-manager]\ncommand = \"x\"\n");
+    expect(chatCallerArgs("codex", { CODEX_HOME: root })[1]).toContain(CHAT_REF_ENV);
+    expect(chatCallerArgs("claude", { CODEX_HOME: root })).toEqual([]);
+  });
+});

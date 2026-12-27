@@ -12,6 +12,7 @@ import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
 import type { CredentialVault } from "./credential-vault";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
+import { chatCallerArgs, type ChatCallerRegistry } from "./chat-caller";
 import { projectProfileLaunch } from "./project-profile-launch";
 
 interface StructuredChatRow extends ChatRecord {
@@ -46,6 +47,7 @@ export interface CodexStructuredTransportOptions {
   cohort?: string;
   maxNewChats?: number;
   readiness: { snapshot(): Record<string, unknown> };
+  callers?: Pick<ChatCallerRegistry, "environment">;
   connector?: CodexStructuredConnector;
   now?: () => Date;
   // 터미널을 쓸 수 없는 설치본에서 직접 켜는 모드. 모든 Codex 채팅(기존 대화 포함)을 app-server로
@@ -361,7 +363,8 @@ export class CodexStructuredTransportService {
           const input = {
             chatId,
             cwd: chat.workspace_path,
-            environment: { ...accountEnvironment, ...mcpEnvironment, WEB_AGENT_MANAGER_CHAT_ID: String(chatId) },
+            environment: { ...accountEnvironment, ...mcpEnvironment, WEB_AGENT_MANAGER_CHAT_ID: String(chatId), ...this.options.callers?.environment(chatId) },
+            args: this.options.callers ? chatCallerArgs("codex", accountEnvironment) : [],
             model: profile?.model ?? codexModelId(chat.model),
             approvalPolicy: profile?.approvalMode ?? "on-request" as const,
             sandbox: profile?.sandbox ?? "workspace-write" as const,

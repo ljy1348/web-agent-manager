@@ -39,6 +39,7 @@ export type CodexAppServerSpawn = (environment: Record<string, string>) => Codex
 
 export interface CodexAppServerClientOptions {
   environment?: Record<string, string>;
+  args?: string[];
   requestTimeoutMs?: number;
   clientVersion: string;
   spawnProcess?: CodexAppServerSpawn;
@@ -82,8 +83,8 @@ function describeSpawnError(error: unknown): Error {
 }
 
 // Windows에서는 codex.cmd·codex.exe를 찾아 실행하고, 스크립트형이면 cmd.exe로 감싼다(#143).
-function defaultSpawn(environment: Record<string, string>): CodexAppServerProcess {
-  const resolved = resolveExecutableCommand("codex", ["app-server"], findExecutable);
+function defaultSpawn(environment: Record<string, string>, args: string[] = []): CodexAppServerProcess {
+  const resolved = resolveExecutableCommand("codex", ["app-server", ...args], findExecutable);
   return spawn(resolved.command, resolved.args, {
     cwd: process.cwd(),
     env: { ...process.env, ...environment },
@@ -105,7 +106,7 @@ export class CodexAppServerClient {
 
   private constructor(private readonly options: CodexAppServerClientOptions) {
     this.timeoutMs = options.requestTimeoutMs ?? 5_000;
-    this.process = (options.spawnProcess ?? defaultSpawn)(options.environment ?? {});
+    this.process = (options.spawnProcess ?? defaultSpawn)(options.environment ?? {}, options.args);
     this.process.stdout.on("data", (chunk: Buffer | string) => this.consume(chunk.toString()));
     this.process.once("error", (error) => this.failAll(describeSpawnError(error)));
     this.process.once("exit", (code, signal) => this.failAll(new Error(`Codex app-server가 종료되었습니다. code=${code ?? "null"}, signal=${signal ?? "null"}`)));

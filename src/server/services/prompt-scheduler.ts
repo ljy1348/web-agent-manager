@@ -47,7 +47,7 @@ interface PromptScheduleRow {
 
 interface ScheduleSessionRuntime {
   start(chatId: number, resume: boolean): void;
-  sendPrompt(chatId: number, text: string, user: AuthUser | null): Promise<string>;
+  sendPrompt(chatId: number, text: string, user: AuthUser | null, options?: { userAuthored?: boolean }): Promise<string>;
 }
 
 interface ScheduleAccountRuntime {
@@ -303,7 +303,7 @@ export class PromptScheduler {
     let chatId: number | null = null;
     try {
       chatId = schedule.mode === "new_chat" ? this.createChat(schedule) : this.requireTargetChat(schedule);
-      await this.sessions.sendPrompt(chatId, schedule.prompt, null);
+      await this.sessions.sendPrompt(chatId, schedule.prompt, null, { userAuthored: true });
       this.database.prepare("UPDATE prompt_schedules SET last_status = 'success', last_error = NULL, last_chat_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
         .run(chatId, schedule.id);
       writeAudit(this.database, null, "prompt_schedule.success", "prompt_schedule", schedule.id, { chatId });
