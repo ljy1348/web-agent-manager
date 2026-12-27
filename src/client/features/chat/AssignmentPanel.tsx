@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError, getActiveFederationNode } from "../../api";
+import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { AssignmentDialog } from "./AssignmentDialog";
@@ -45,7 +46,7 @@ export function AssignmentPanel({ chatId, projectId, running, providers, onOpenC
       if (document.visibilityState === "hidden") return;
       setNow(Date.now());
       // 이 기능이 없는 이전 버전 컴퓨터에서는 칸을 숨긴다.
-      void api(`/chats/${chatId}/assignment`).then((data) => { if (current && "assignment" in data) setAssignment(data.assignment); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setAssignment(undefined); });
+      void quickApi(`/chats/${chatId}/assignment`).then((data) => { if (current && "assignment" in data) setAssignment(data.assignment); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setAssignment(undefined); });
     };
     load();
     const timer = active ? window.setInterval(load, REFRESH_MS) : undefined;

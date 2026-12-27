@@ -31,6 +31,7 @@ import { useComposerOpen } from "../../use-composer-open";
 import type { OtherComputerChat } from "../../use-other-computer-chats";
 import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
+import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { compactProviderLabel, enabledProviders } from "../../lib/providers";
 
@@ -208,6 +209,12 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   // 좁은 화면의 상세 정보 창은 뒤로가기로 닫는다. 없으면 화면을 떠나 앱이 처음부터 다시 열린다(#264).
   const dismissDetail = useDialogHistory(detailOpen, () => setDetailOpen(false), "chat-detail");
   useEffect(() => { if (detailDocked && detailOpen) dismissDetail(); }, [detailDocked]);
+  // 채팅을 열고 대화를 먼저 받게 잠깐 둔 뒤, 상세 정보 창의 내용을 미리 받아 둔다. 옆에 펼쳐 둔 넓은 화면은 칸이 직접 받는다(#264).
+  useEffect(() => {
+    if (!selectedChat?.id || viewOnly || detailDocked) return;
+    const timer = window.setTimeout(() => preloadDetail(Number(selectedChat.id)), 1_000);
+    return () => window.clearTimeout(timer);
+  }, [selectedChat?.id, viewOnly, detailDocked]);
   // 넓은 화면에서 접어 둔 상태는 다음에 열 때도 유지한다.
   const [detailCollapsed, setDetailCollapsed] = useState(() => localStorage.getItem("web_agent_manager_detail_collapsed") === "1");
   const detailVisible = detailDocked ? !detailCollapsed : detailOpen;

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError, getActiveFederationNode } from "../../api";
+import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { PROVIDER_LABELS } from "../../../shared/providers";
@@ -38,7 +39,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     const load = (): void => {
       if (document.visibilityState === "hidden") return;
       // 이 기능이 없는 이전 버전 컴퓨터에서는 칸을 숨긴다.
-      void api(`/chats/${chatId}/security-scan`).then((data) => { if (current && "scan" in data) setScan(data.scan); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setScan(undefined); }).finally(() => { if (current) setLoading(false); });
+      void quickApi(`/chats/${chatId}/security-scan`).then((data) => { if (current && "scan" in data) setScan(data.scan); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setScan(undefined); }).finally(() => { if (current) setLoading(false); });
     };
     load();
     const timer = active ? window.setInterval(load, REFRESH_MS) : undefined;

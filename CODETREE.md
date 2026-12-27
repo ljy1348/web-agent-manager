@@ -184,6 +184,7 @@
 | `src/server/services/limit-handover.ts`, `src/server/routes/limit-handover-routes.ts`, `src/client/features/chat/LimitHandover.tsx` | `LimitHandoverService`, `LimitHandoverToggle`, `LimitHandoverNotice` | 한도에 걸린 채팅을 정해 둔 다른 계정이나 AI의 새 채팅으로 넘기고 원래 채팅은 멈춘다. 설정은 `limit_handovers` 표에 채팅마다 저장한다(#234) |
 | `src/client/components/AttachmentCards.tsx`, `src/client/lib/draft-attachments.ts` | `AttachmentCards`, `splitDraft`, `joinDraft`, `attachmentName` | 보내기 전 첨부를 사진 미리보기나 이름 카드로 보여준다. 초안의 `[첨부: 경로]` 줄을 글과 파일로 나누고 다시 합친다(#233) |
 | `src/client/lib/last-view.ts` | `lastView`, `rememberView`, `clearLastViews`, `useRememberedState` | 깃허브 탭과 저장소 목록을 다시 열 때 직전 내용을 먼저 보여준다. 보고 있는 컴퓨터별로 나누고 로그아웃하면 비운다(#232). 상세 정보 창의 칸은 `useRememberedState`로 직전 값을 바로 보여준다(#264) |
+| `src/client/lib/detail-views.ts` | `quickApi`, `preloadDetail` | 상세 정보 창의 칸을 미리 받아 두고, 답이 오지 않는 요청은 3초 뒤 끊고 다시 보낸다(#264). |
 | `src/server/services/working-subagents.ts` | `workingSubagentCounts`, `remoteWorkingCounts` | 채팅마다 일하고 있는 서브 에이전트 수(위임 + 다른 컴퓨터에 맡긴 작업 + CLI 자체)를 센다. `/chats` 목록의 `working_subagents`로 나가 다른 프로젝트와 대시보드에서도 작업 중으로 보인다(#229) |
 | `src/server/services/antigravity-mcp.ts` | `antigravityMcpFile`, `readAntigravityMcp`, `updateAntigravityMcp` | agy의 사용자 MCP 설정 파일을 다른 서버와 모르는 항목을 지키며 고친다(#229) |
 | `src/server/providers/screen-question.ts`, `codex-question.ts`, `grok-question.ts`, `claude-question.ts` | `readCodexQuestion`, `readGrokQuestion`, `readGrokPlan`, `readGrokRateLimit`, `readClaudeQuestion`과 각 `answer…` | CLI 화면이 답을 기다리는 질문·승인·계획·한도 안내를 읽고, 고른 답을 그 화면의 키로 바꾼다(#227) |

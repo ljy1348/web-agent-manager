@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, ApiError } from "../../api";
+import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 
@@ -27,7 +28,7 @@ export function GoalPanel({ chatId, provider, running, providers, onOpenChat }: 
     const load = (): void => {
       if (document.visibilityState === "hidden") return;
       // 이 기능이 없는 이전 버전 컴퓨터에서는 칸을 숨긴다.
-      void api(`/chats/${chatId}/goal`).then((data) => { if (current && "goal" in data) setGoal(data.goal); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setGoal(undefined); });
+      void quickApi(`/chats/${chatId}/goal`).then((data) => { if (current && "goal" in data) setGoal(data.goal); }).catch((caught) => { if (current && caught instanceof ApiError && caught.status === 404) setGoal(undefined); });
     };
     load();
     const timer = active ? window.setInterval(load, REFRESH_MS) : undefined;

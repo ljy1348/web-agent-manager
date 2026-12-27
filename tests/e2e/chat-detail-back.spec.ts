@@ -6,11 +6,13 @@ const SCAN = { id: "s1", status: "done", phase: "retest", settings: {}, findings
 const OPTIONS = { codes: [{ id: "main", branch: "main", folder: "/workspace/order-api", committedAt: "2026-12-26T03:00:00Z", current: true }], finders: ["claude"], declined: [], code: { branch: "main", committedAt: "2026-12-26T03:00:00Z", newer: null }, depths: [{ id: "normal", label: "보통", areas: 3 }], computers: [{ id: "", name: "이 컴퓨터", docker: "ready", ready: true }] };
 
 async function mockApi(page: Page) {
-  const state = { hold: null as Promise<void> | null };
+  // drop: 앞으로 답하지 않고 버릴 요청 수, asked: 취약점 칸이 요청한 횟수
+  const state = { hold: null as Promise<void> | null, drop: 0, asked: 0 };
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname === "/api/chats/1/security-scan" || pathname === "/api/chats/1/security-scan/options") {
+      if (!pathname.endsWith("/options")) { state.asked += 1; if (state.drop > 0) { state.drop -= 1; return; } }
       if (state.hold) await state.hold;
       return route.fulfill({ json: pathname.endsWith("/options") ? OPTIONS : { scan: SCAN } });
     }
@@ -84,4 +86,19 @@ test("처음에는 불러오는 중이라고 알리고, 다시 열면 받아 둔
   await expect(panel.getByRole("button", { name: "브랜치를 불러오는 중…" })).toBeVisible();
   await panel.getByRole("button", { name: "브랜치를 불러오는 중…" }).scrollIntoViewIfNeeded(); await page.screenshot({ path: "artifacts/264-detail-again-mobile.png" });
   release(); await expect(panel.getByLabel("확인할 코드")).toBeVisible();
+});
+
+test("처음 여는 상세 정보 창도 미리 받아 둔 내용이 바로 보인다", async ({ page }) => {
+  const state = await mockApi(page); await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/?tab=chat&project=1&chat=1"); await expect(page.getByText("주문 조회를 고쳐줘")).toBeVisible();
+  await expect.poll(() => state.asked).toBe(1); await page.waitForTimeout(200);
+  // 창을 연 뒤의 요청에는 답이 오지 않는다.
+  state.drop = 99; await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+  await expect(page.getByRole("dialog", { name: "상세 정보" }).locator(".security-findings > li")).toHaveCount(33, { timeout: 1_000 });
+});
+
+test("앱으로 돌아온 직후처럼 답이 오지 않으면 3초 뒤 다시 요청한다", async ({ page }) => {
+  const state = await mockApi(page); state.drop = 2; const detail = await openDetail(page); await expect.poll(() => state.asked).toBeGreaterThan(0);
+  await expect(detail.locator(".security-findings > li")).toHaveCount(33, { timeout: 6_000 });
+  expect(state.asked).toBeGreaterThanOrEqual(3);
 });

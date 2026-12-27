@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
+import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import type { ContinueTarget } from "../../components/ContinueChatDialog";
@@ -12,7 +13,7 @@ function useLimitHandover(chat: Json): [Json | null, (value: Json) => void] {
   const waiting = Boolean(chat.rate_limit_waiting);
   useEffect(() => {
     let active = true;
-    const load = (): void => { void api(`/chats/${chat.id}/limit-handover`).then((data) => { if (active) setHandover(data.handover ?? null); }).catch(() => undefined); };
+    const load = (): void => { void quickApi(`/chats/${chat.id}/limit-handover`).then((data) => { if (active) setHandover(data.handover ?? null); }).catch(() => undefined); };
     load();
     const timer = waiting ? window.setInterval(() => { if (document.visibilityState !== "hidden") load(); }, REFRESH_MS) : undefined;
     return () => { active = false; window.clearInterval(timer); };
