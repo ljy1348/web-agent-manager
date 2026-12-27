@@ -1,5 +1,7 @@
 import { PROVIDER_LABELS } from "../../shared/providers";
 import crypto from "node:crypto";
+import fs from "node:fs";
+import path from "node:path";
 import type { AuthUser, Provider } from "../../shared/types";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
@@ -9,7 +11,7 @@ import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclined, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
 import type { SessionManager } from "./session-manager";
-import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, exportSnapshot, findCode, headCommit, localFiles, snapshotChanges, stillHeld, workspaceTop, type HeldFile } from "./task-workspaces";
+import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, workspaceTop, type HeldFile, within } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
@@ -26,7 +28,10 @@ const MAX_DISPUTES = 2;
 const MAX_CODES = 30;
 // 화면에 보여 주고 기억할 커밋하지 않은 파일 수. 넘는 것은 보내지 않는다.
 const MAX_FILES = 2_000;
-const MAX_OUTSIDE = 20_000;
+// 고치기 전에 적어 둘 파일 수. 화면에 보여 줄 수보다 많아도 적어 두고, 이보다 많으면 고치기를 시작하지 않는다.
+const MAX_RECORDED = 20_000;
+// 같은 저장소인지 알아보려고 적어 둘 최근 커밋 수
+const MAX_COMMITS = 200;
 
 // 깊이마다 나눠 볼 분야 수. 1이면 정리 없이 한 번에 찾는다.
 export const SCAN_DEPTHS = [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }] as const;
@@ -36,28 +41,37 @@ export type ScanStatus = "running" | "done" | "stopped" | "failed";
 interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finders: Provider[]; judge: Provider | null; cores: number | null;
   // 검사하거나 다시 확인할 브랜치나 작업 폴더. 없으면 이 채팅의 폴더다(#262).
   code?: string | null;
-  // 폴더마다 사용자가 보고 보내기로 했거나 고치면서 바뀐 커밋하지 않은 파일. 여기에 없는 파일은 사본에 넣지 않는다.
+  // 폴더마다 사용자가 보고 보내기로 한 커밋하지 않은 파일. 여기와 fixed에 없는 파일은 사본에 넣지 않는다.
   seen?: Record<string, string[]>;
-  // 고치기를 시키기 직전에 폴더마다 있던 커밋하지 않은 파일과, 그중 저장소에 없거나 무시된 파일. 읽지 못했거나 너무 많으면 null이다.
-  // 고치기가 어떻게 끝나든 지우지 않는다. 멈춘 뒤에도 고치던 쪽은 계속 커밋할 수 있다.
-  before?: Record<string, Before | null> | null;
-  // 앞 회차와 앞 검사의 before를 폴더별로 더한 것
-  earlier?: Record<string, Before>;
-  // 사용자가 본 적 없는데 고치면서 커밋에 들어간 파일. 보고 고르기 전에는 사본에서 뺀다.
-  held?: HeldFile[];
-  // 고치기를 처음 시키기 전의 커밋. 그 뒤에 커밋된 내용은 원래 저장소에 있던 것으로 치지 않는다.
-  heads?: string[];
-  // 회차가 바뀌어도 기억할, 사용자가 본 적 없는 내용번호와 보고 보내기로 한 내용번호.
-  unseen?: string[]; cleared?: string[];
-  // 한 번이라도 before를 다 읽지 못한 적이 있다.
-  partial?: boolean;
+  // 폴더마다 고치면서 바뀐 파일과 그 내용번호. 사용자가 본 것이 아니므로 회차마다 다시 견주고, 그 뒤에 내용이 바뀌었으면 사용자가 고친 것으로 본다.
+  fixed?: Record<string, Record<string, string>>;
+  // 이번 회차의 고치기를 시키기 직전에 폴더마다 있던 커밋하지 않은 파일
+  before?: Record<string, Before> | null;
   // 고치기 전에 있던 작업 폴더와, 고치면서 새로 만든 작업 폴더. 새로 만든 것만 나중에 치운다.
   folders?: string[]; made?: string[];
   // 검사를 거절한 공급자와, 거절했거나 한 번도 해내지 못해 더 맡기지 않는 공급자(#256).
   declined?: Provider[]; unusable?: Provider[];
 }
 // files는 커밋과 다른 파일, outside는 그중 커밋에 없는 파일이다. unseen은 사용자가 본 적 없는 파일의 내용번호다.
-interface Before { files: string[]; outside: string[]; unseen: string[]; head: string | null }
+// marks는 고쳐 둔 파일마다 사용자가 더한 글의 지문이다.
+interface Before { files: string[]; outside: string[]; unseen: string[]; head: string | null; marks?: Record<string, string[]> }
+// 고치기 전에 있던 사용자의 파일에 대한 기억. 저장소마다 하나고, 고치기가 어떻게 끝나든 채팅을 지우든 남는다. 멈춘 뒤에도 고치던 쪽은 계속 커밋할 수 있다.
+interface Memory {
+  // 고치기를 시킬 때마다 적은 것을 폴더별로 더한 것
+  earlier: Record<string, Before>;
+  // 사용자가 본 적 없는데 고치면서 커밋에 들어간 파일. 보고 고르기 전에는 사본에서 뺀다.
+  held: HeldFile[];
+  // 고치기를 처음 시키기 전의 커밋. 그 뒤에 커밋된 내용은 원래 저장소에 있던 것으로 치지 않는다.
+  heads?: string[];
+  // 고친 뒤에 본 커밋. 폴더를 옮기거나 최근 기록만 복제했을 때 같은 저장소인지 알아보는 데만 쓴다.
+  commits: string[];
+  // 회차가 바뀌어도 기억할, 사용자가 본 적 없는 내용번호와 보고 보내기로 한 내용번호
+  unseen: string[]; cleared: string[];
+  // 가린 것 중 사용자가 골라 보내기로 한 "파일 이름\n내용번호". 다른 저장소의 기억에 남아 있어도 다시 가리지 않는다.
+  picked: string[];
+  // 보내기로 고른 파일에 들어 있던, 사용자가 고쳐 둔 글의 지문. 그 글은 다시 가리지 않는다.
+  approved: string[];
+}
 interface Task extends VerificationRun { key: string; name: string; provider: Provider; area: Area | null; ids: number[]; state: "pending" | "running" | "done" | "failed"; startedAt: number | null; retried: boolean; declined?: boolean; error: string }
 interface ScanRow {
   id: string; chat_id: number; settings_json: string; head_commit: string | null; phase: Phase; status: ScanStatus; tasks_json: string; findings_json: string; overview: string; notes_json: string; repeat: number; round: number;
@@ -80,6 +94,8 @@ interface Dependencies {
   stopVerification?(delegationId: string): Promise<void>;
   computers(): Promise<Computer[]>;
   docker(place: string): Promise<DockerState | null>;
+  // 고쳐 둔 글의 지문에 섞을 비밀키. DB만 읽어서는 지문으로 글을 맞혀 볼 수 없게 DB 밖에 둔다.
+  scanSecret(): Buffer;
   // 다른 컴퓨터의 CPU 코어 수. 알 수 없으면 null이다.
   computerCores?(place: string): Promise<number | null>;
   validateProvider(provider: unknown): asserts provider is Provider;
@@ -91,19 +107,22 @@ interface Dependencies {
 const FRESH = { retest: null, retestNote: "", reply: "", disputed: false, disputes: 0, blocked: false } as const;
 const BLOCKED = /flagged for|usage polic|content polic/i;
 const SKIPPED = { state: "failed", declined: true, error: "앞에서 거절해 맡기지 않았습니다." } as const;
-// 고치기 전에 있던 사용자의 파일에 대한 기억. 검사가 바뀌어도 이어받는다.
-const MEMORY = ["before", "earlier", "held", "heads", "unseen", "cleared", "partial"] as const;
-type Memory = Pick<Settings, typeof MEMORY[number] | "seen">;
 const messageOf = (error: unknown): string => error instanceof Error ? error.message : String(error);
 const fail = (message: string, statusCode: number): Error => Object.assign(new Error(message), { statusCode });
-// 목록에 있는 파일이거나 목록에 있는 폴더("/"로 끝남) 안의 파일인지 본다.
-const within = (paths: string[]): ((file: string) => boolean) => { const known = new Set(paths); return (file) => known.has(file) || file.split("/").some((_, index, parts) => index > 0 && known.has(`${parts.slice(0, index).join("/")}/`)); };
 // 회차마다 적은 것을 폴더별로 더한다.
-const mergeBefore = (past: Settings["earlier"], next: Settings["before"]): Record<string, Before> => {
+const mergeBefore = (past: Memory["earlier"], next: Memory["earlier"]): Memory["earlier"] => {
   const join = (left: string[], right: string[]): string[] => [...new Set([...left, ...right])]; const result = { ...past };
-  for (const [top, item] of Object.entries(next ?? {})) { const old = result[top]; if (item) result[top] = old ? { files: join(old.files, item.files), outside: join(old.outside, item.outside), unseen: join(old.unseen, item.unseen), head: old.head } : item; }
+  for (const [top, item] of Object.entries(next)) { const old = result[top]; result[top] = old ? { files: join(old.files, item.files), outside: join(old.outside, item.outside), unseen: join(old.unseen, item.unseen), head: old.head, marks: Object.fromEntries([...new Set([...Object.keys(old.marks ?? {}), ...Object.keys(item.marks ?? {})])].map((file) => [file, join(old.marks?.[file] ?? [], item.marks?.[file] ?? [])])) } : item; }
   return result;
 };
+// 두 기억을 더한다. 같은 파일은 앞의 것을 따른다.
+const joinMemory = (one: Memory, two: Partial<Memory>): Memory => ({
+  earlier: mergeBefore(one.earlier, two.earlier ?? {}), held: [...new Map([...two.held ?? [], ...one.held].map((item) => [item.file, item])).values()],
+  heads: one.heads ?? two.heads, commits: [...new Set([...one.commits, ...two.commits ?? []])], unseen: [...new Set([...one.unseen, ...two.unseen ?? []])], cleared: [...new Set([...one.cleared, ...two.cleared ?? []])], picked: [...new Set([...one.picked, ...two.picked ?? []])], approved: [...new Set([...one.approved, ...two.approved ?? []])],
+});
+const EMPTY_MEMORY: Memory = { earlier: {}, held: [], commits: [], unseen: [], cleared: [], picked: [], approved: [] };
+// 기억에서 stash를 적는 자리. 작업 폴더가 아니라 저장소에 하나다.
+const STASH = "refs/stash";
 const batches = <Item>(items: Item[]): Item[][] => Array.from({ length: Math.ceil(items.length / BATCH) }, (_, index) => items.slice(index * BATCH, (index + 1) * BATCH));
 
 // 내 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 확인하고, 고른 것을 고친 뒤 다시 확인한다(#213).
@@ -123,13 +142,14 @@ export class SecurityScanService {
   }
 
   // 사본에 들어갈 커밋하지 않은 파일. 검사하거나 다시 확인하기 전에 보고 뺄 수 있다.
-  async files(chatId: number, code: string | null): Promise<{ files: string[]; total: number }> {
+  async files(chatId: number, code: string | null): Promise<{ files: string[]; total: number; unconverted?: number }> {
     const chat = this.dependencies.database.prepare("SELECT COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { workspace: string } | undefined;
     if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
     const source = await this.source(chat.workspace, code);
-    const { shown } = await this.heldIn(this.memory(chatId), source);
+    const { shown } = await this.heldIn(await this.memory(source.cwd), {}, source);
     const files = [...new Set([...shown, ...source.ref ? [] : await snapshotChanges(source.cwd)])];
-    return { files: files.slice(0, MAX_FILES), total: files.length };
+    const unconverted = source.ref ? 0 : (await unconvertedFiles(source.cwd)).length;
+    return { files: files.slice(0, MAX_FILES), total: files.length, ...(unconverted ? { unconverted } : {}) };
   }
 
   // 화면에서 보고 보내기로 한 파일. 목록을 보내지 않은 요청은 아무것도 보지 않은 것으로 다룬다.
@@ -146,84 +166,131 @@ export class SecurityScanService {
     }
   }
 
+  // 저장소에만 적힌 변환(암호화 등)을 쓰는 파일은 고쳤어도 커밋된 내용으로 보냈다고 남긴다.
+  private noteUnconverted(id: string, files: string[]): void {
+    if (files.length) this.noteOnce(id, `이 저장소에만 적힌 변환 설정을 쓰는 파일 ${files.length}개는 암호화하기 전 내용일 수 있어 커밋된 내용으로 보냈습니다. 고친 내용까지 확인하려면 먼저 커밋하세요: ${files.slice(0, 10).join(", ")}${files.length > 10 ? " 등" : ""}`);
+  }
+
   // 같은 글을 되풀이해 남기지 않는다.
   private noteOnce(id: string, note: string): void { if (!this.find(id)!.notes_json.includes(JSON.stringify(note))) this.note(id, note); }
 
   // 고치기 직전에 폴더마다 있던 커밋하지 않은 파일을 적어 둔다. 고치면서 바뀐 파일과 원래 있던 사용자의 파일을 가르는 데 쓴다.
-  private async uncommitted(folders: string[], seen: Settings["seen"] = {}): Promise<Record<string, Before | null>> {
-    const shown = new Set<string>();
-    const read = async (folder: string, top: string): Promise<Before | null> => {
-      const { outside, changed, ids, staged } = await localFiles(folder); const files = [...new Set([...await snapshotChanges(folder), ...changed])];
-      if (files.length > MAX_FILES || outside.length > MAX_OUTSIDE) return null;
-      for (const file of seen[top] ?? []) { const id = ids.get(file); if (id) shown.add(id); }
-      const known = new Set(seen[top]); const unknown = (file: string): boolean => !known.has(file);
-      return { files: files.filter(unknown), outside: outside.filter(unknown), unseen: [...new Set([...ids.values(), ...staged])], head: await headCommit(folder) };
+  private async uncommitted(folders: string[], { seen = {}, fixed = {} }: Settings, heads: string[]): Promise<Record<string, Before>> {
+    const examples = await committedVersions(folders[0], heads); const chosen = new Set(Object.values(seen).flat()); const markOf = marksWith(this.dependencies.scanSecret());
+    const shown = new Set<string>(); const approved = new Set<string>();
+    const limit = (count: number): void => { if (count > MAX_RECORDED) throw new Error(`${MAX_RECORDED.toLocaleString("ko-KR")}개가 넘습니다`); };
+    const read = async (folder: string, top: string): Promise<Before> => {
+      const { outside, changed, ids, staged, marks, stagedMarks, hidden, converted } = await localFiles(folder, markOf, examples, chosen); const entries = await snapshotEntries(folder); const files = [...new Set([...entries.keys(), ...changed])];
+      limit(Math.max(files.length, outside.length, converted.size));
+      // 암호화해 커밋하는 파일은 보내기로 골랐어도 평문을 보내기로 한 것은 아니다. 변환한 뒤에도 그대로 남아 실제로 보내는 글만 허락으로 본다.
+      const sent = (seen[top] ?? []).flatMap((file) => { const id = converted.has(file) ? entries.get(file) : undefined; return id ? [[file, id] as const] : []; });
+      for (const mark of await contentMarks(folder, markOf, new Map(sent))) approved.add(mark);
+      for (const file of seen[top] ?? []) { if (converted.has(file)) continue; const id = ids.get(file); if (id) shown.add(id); for (const mark of marks[file] ?? []) approved.add(mark); }
+      const picked = new Set(seen[top]); const known = new Set([...picked, ...Object.entries(fixed[top] ?? {}).filter(([file, id]) => entries.get(file) === id).map(([file]) => file)]); const unknown = (file: string): boolean => !known.has(file);
+      const raw = await plainIds(folder, [...ids.keys()].filter(unknown));
+      // 보고 고른 것은 작업 폴더의 내용이다. 스테이징에만 남아 있던 내용은 골랐어도 본 적이 없다.
+      const kept = [...Object.entries(marks).filter(([file]) => unknown(file) || converted.has(file)), ...Object.entries(stagedMarks).filter(([file]) => unknown(file) || picked.has(file))]; const added: Record<string, string[]> = {};
+      for (const [file, list] of kept) added[file] = [...added[file] ?? [], ...list];
+      return { files: files.filter(unknown), outside: outside.filter(unknown), unseen: [...new Set([...[...ids].filter(([file]) => unknown(file)), ...[...staged].filter(([file]) => unknown(file) || picked.has(file))].map(([, id]) => id).concat([...raw.values(), ...converted.values()].flat(), hidden))], head: await headCommit(folder), marks: added };
     };
-    const result: Record<string, Before | null> = {};
-    for (const folder of folders) { const top = await workspaceTop(folder).catch(() => folder); result[top] = await read(folder, top).catch(() => null); }
-    for (const item of Object.values(result)) if (item) item.unseen = item.unseen.filter((id) => !shown.has(id));
+    const result: Record<string, Before> = {};
+    for (const folder of folders) {
+      // 다 적지 못하면 고친 뒤에 사용자의 파일을 가려낼 수 없으므로 시작하지 않는다.
+      try { const top = await workspaceTop(folder); result[top] = await read(folder, top); }
+      catch (error) { throw new Error(`작업 폴더의 커밋하지 않은 파일을 다 확인하지 못해 고치기를 시작하지 않았습니다. 필요 없는 파일을 .gitignore에 넣거나 정리한 뒤 다시 누르거나, 직접 고친 뒤 '이미 고쳤으면 다시 확인만 하기'를 쓰세요. 폴더: ${folder} (${messageOf(error).slice(0, 200)})`); }
+    }
+    const stash = await stashedFiles(folders[0], markOf, examples, chosen).catch((error: unknown) => { throw new Error(`고치기를 시작하지 않았습니다. ${messageOf(error).slice(0, 600)}`); }); limit(Math.max(stash.outside.length, stash.ids.length));
+    if (stash.ids.length) result[STASH] = { files: [], outside: stash.outside, unseen: stash.ids, head: null, marks: stash.marks };
+    for (const item of Object.values(result)) {
+      item.unseen = item.unseen.filter((id) => !shown.has(id));
+      item.marks = Object.fromEntries(Object.entries(item.marks ?? {}).map(([file, list]) => [file, list.filter((mark) => !approved.has(mark))]));
+    }
     return result;
   }
 
   // 고치기 전에 모든 폴더에 있던, 사용자가 본 적 없는 파일을 가려낸다. 어느 폴더로 복사했든 이름이나 내용으로 알아보고, 이미 커밋돼 있던 것은 뺀다.
-  private async unseen(settings: Memory, cwd: string): Promise<{ named: (file: string) => boolean; ids: Set<string>; known: Map<string, string> }> {
-    const folders = [settings.before, settings.earlier].flatMap((group) => Object.values(group ?? {})).flatMap((item) => item ?? []); const shown = new Set(Object.values(settings.seen ?? {}).flat());
-    const known = new Map<string, string>(); const ids = new Set([...settings.unseen ?? [], ...folders.flatMap((item) => item.unseen)]);
-    for (const head of settings.heads ?? new Set(folders.flatMap((item) => item.head ?? []))) {
-      const files = await committedFiles(cwd, head); const held = new Set(stillHeld(settings.held ?? [], files).map((item) => item.file));
+  private async unseen(memory: Memory, seen: Settings["seen"], cwd: string): Promise<{ named: (file: string) => boolean; ids: Set<string>; known: Map<string, string> }> {
+    const folders = Object.values(memory.earlier); const here = new Set(seen?.[await workspaceTop(cwd)]);
+    const known = new Map<string, string>(); const ids = new Set([...memory.unseen, ...folders.flatMap((item) => item.unseen)]);
+    for (const head of memory.heads ?? []) {
+      const files = await committedFiles(cwd, head); const held = new Set(stillHeld(memory.held, files).map((item) => item.file));
       for (const [file, entry] of files) { if (held.has(file)) continue; if (!known.has(file)) known.set(file, entry); ids.delete(entry.split(" ")[1]); }
     }
-    for (const id of settings.cleared ?? []) ids.delete(id);
-    const outside = within(folders.flatMap((item) => item.outside));
-    return { named: (file) => outside(file) && !shown.has(file) && !known.has(file), ids, known };
+    for (const id of memory.cleared) ids.delete(id);
+    // 어느 폴더의 파일을 보고 골랐으면 그 폴더의 것만 뺀다. 이름이 같은 다른 폴더의 파일은 본 적이 없다.
+    const outside = within(Object.entries(memory.earlier).flatMap(([folder, item]) => { const chosen = new Set(seen?.[folder]); return item.outside.filter((file) => !chosen.has(file)); }));
+    return { named: (file) => outside(file) && !here.has(file) && !known.has(file), ids, known };
   }
 
-  // 앞 회차까지 적은 것. 지금은 고쳐 둔 것이 없고 커밋된 내용도 처음 그대로인 파일은 사용자의 내용이 남지 않았으므로, 고치는 쪽이 새로 고친 것을 가리지 않게 뺀다.
-  private async settled(settings: Memory, now: Record<string, Before | null>): Promise<Record<string, Before>> {
-    const earlier = mergeBefore(settings.earlier, settings.before);
-    for (const [top, item] of Object.entries(earlier)) {
+  // 사용자가 고쳐 둔 글이 들어 있는 파일. 새 작업 폴더로 옮겨 더 고쳤거나 커밋을 다시 만들었어도 알아본다. 보고 보내기로 한 글은 뺀다.
+  private marked(memory: Memory, cwd: string, files: Map<string, string>): Promise<Set<string>> {
+    const approved = new Set(memory.approved); const marks = new Map<string, Set<string>>();
+    for (const item of Object.values(memory.earlier)) for (const [file, list] of Object.entries(item.marks ?? {})) marks.set(file, new Set([...marks.get(file) ?? [], ...list.filter((mark) => !approved.has(mark))]));
+    return filesWithMarks(cwd, marksWith(this.dependencies.scanSecret()), marks, files);
+  }
+
+  // 커밋하지 않은 파일 가운데 사용자가 본 적 없는 내용이 든 것. 앞에서 보고 골랐거나 고치면서 바뀐 파일에도 나중에 들어올 수 있어, 이름이 아니라 지금 내용으로 본다.
+  private async carried(memory: Memory, seen: Settings["seen"], cwd: string, files: Map<string, string>): Promise<Set<string>> {
+    const { ids } = await this.unseen(memory, seen, cwd); const cleared = new Set(memory.cleared); const marked = await this.marked(memory, cwd, files);
+    return new Set([...files].filter(([file, id]) => !cleared.has(id) && (ids.has(id) || marked.has(file))).map(([file]) => file));
+  }
+
+  // 앞 회차까지 적은 것 가운데 이름만으로는 더 가리지 않을 파일. 지금은 고쳐 둔 것이 없고, 커밋된 내용도 처음 그대로고, 그 폴더에서 커밋한 적도 없으면 고치는 쪽이 새로 고친 것까지 가리지 않게 뺀다.
+  // 사용자의 내용이 다른 브랜치나 저장소 밖에 남아 있을 수 있어 글의 지문은 지우지 않는다.
+  private async settled(memory: Memory, now: Record<string, Before>): Promise<Record<string, Set<string>>> {
+    const result: Record<string, Set<string>> = {};
+    for (const [top, item] of Object.entries(memory.earlier)) {
       if (!item.files.length || !now[top]) continue;
-      const { known } = await this.unseen(settings, top); const files = await committedFiles(top, "HEAD"); const dirty = new Set(now[top].files);
-      earlier[top] = { ...item, files: item.files.filter((file) => dirty.has(file) || !files.has(file) || files.get(file) !== known.get(file)) };
+      const { known } = await this.unseen(memory, {}, top); const files = await committedFiles(top, "HEAD"); const dirty = new Set(now[top].files);
+      const clean = item.files.filter((file) => !dirty.has(file) && files.has(file) && files.get(file) === known.get(file)); const committed = new Set(await filesCommittedIn(top, top, null, memory.heads ?? [], clean));
+      result[top] = new Set(clean.filter((file) => !committed.has(file)));
     }
-    return earlier;
+    return result;
   }
 
   // 고친 뒤 다시 확인할 폴더에서 보낼 파일. 사용자가 본 것과 고치면서 바뀐 것만 넣는다. 고치기 전에 없던 폴더는 고치면서 만든 것이지만, 사용자의 파일을 복사해 두었을 수 있다.
-  private async afterFix(settings: Settings, cwd: string): Promise<{ top: string; files: string[]; hidden: string[] }> {
-    const others = await this.unseen(settings, cwd);
-    const top = await workspaceTop(cwd); const seen = new Set(settings.seen?.[top]); const files = await snapshotChanges(cwd);
+  private async afterFix(memory: Memory, settings: Settings, cwd: string): Promise<{ top: string; files: Map<string, string>; hidden: string[] }> {
+    const others = await this.unseen(memory, settings.seen, cwd); const entries = await snapshotEntries(cwd); const carried = await this.carried(memory, settings.seen, cwd, entries);
+    const top = await workspaceTop(cwd); const seen = new Set(settings.seen?.[top]); const files = [...entries.keys()];
     const before = !settings.before ? null : top in settings.before ? settings.before[top] : { files: [], outside: [] };
     // .gitignore가 바뀌면 원래 있던 무시된 파일이 새 파일처럼 나타나므로 그때 무시된 것도 견준다.
     const old = before && within([...before.files, ...before.outside]);
-    const ids = await contentIds(cwd, files);
-    const allowed = (file: string): boolean => seen.has(file) || (old !== null && !old(file) && !others.named(file) && !others.ids.has(ids.get(file) ?? ""));
-    return { top, files: files.filter(allowed), hidden: files.filter((file) => !allowed(file)) };
+    const allowed = (file: string): boolean => !carried.has(file) && (seen.has(file) || (old !== null && !old(file) && !others.named(file)));
+    return { top, files: new Map([...entries].filter(([file]) => allowed(file))), hidden: files.filter((file) => !allowed(file)) };
   }
 
   // 고치기 전에 커밋하지 않았던 사용자의 파일이 커밋에 들어갔는지 본다. 커밋된 코드는 그대로 보내므로 따로 되돌리거나 빼야 한다.
   // 사용자가 고쳐 둔 파일을 그 폴더에서 더 고쳐 커밋했으면 둘이 섞여 있으므로, 커밋하지 않았을 때와 같이 보내지 않는다.
   // 고치기가 멈췄거나 다른 브랜치에 커밋하고 알리지 않았을 수 있어, 코드를 보내거나 목록을 보여 줄 때마다 그 코드에서 다시 찾는다. shown은 그 코드에서 지금 가리는 파일이다.
-  private async heldIn(settings: Memory, source: { cwd: string; ref: string | null }): Promise<{ held: HeldFile[]; unseen: string[]; shown: string[] }> {
-    if (!settings.before && !settings.earlier && !settings.held?.length) return { held: [], unseen: settings.unseen ?? [], shown: [] };
-    const { cwd } = source; const cleared = new Set(settings.cleared);
-    const others = await this.unseen(settings, cwd); const held = new Map((settings.held ?? []).map((item) => [item.file, item]));
-    const top = await workspaceTop(cwd); const seen = new Set(settings.seen?.[top]); const mixed = new Set([settings.before, settings.earlier].flatMap((group) => group?.[top]?.files ?? []).filter((file) => !seen.has(file)));
+  private async heldIn(memory: Memory, seenFiles: Settings["seen"], source: { cwd: string; ref: string | null }): Promise<{ held: HeldFile[]; unseen: string[]; shown: string[] }> {
+    if (!Object.keys(memory.earlier).length && !memory.held.length) return { held: [], unseen: memory.unseen, shown: [] };
+    const { cwd } = source; const ref = source.ref ?? "HEAD"; const cleared = new Set(memory.cleared); const picked = new Set(memory.picked);
+    const others = await this.unseen(memory, seenFiles, cwd); const held = new Map(memory.held.map((item) => [item.file, item]));
+    const top = await workspaceTop(cwd); const mixed = new Set<string>();
+    // 같은 파일이라도 다른 폴더에서 깨끗한 코드로 고친 것은 가리지 않는다. 고쳐 둔 폴더에서 커밋한 것만 가린다.
+    for (const [folder, item] of Object.entries(memory.earlier)) {
+      const seen = new Set(seenFiles?.[folder]); const files = item.files.filter((file) => !seen.has(file));
+      for (const file of folder === top ? files : await filesCommittedIn(folder, cwd, ref, memory.heads ?? [], files)) mixed.add(file);
+    }
     const unseen = new Set(others.ids);
-    const files = await committedFiles(cwd, source.ref ?? "HEAD");
+    const files = await committedFiles(cwd, ref);
+    for (const file of await this.marked(memory, cwd, new Map([...files].filter(([file, entry]) => entry !== others.known.get(file)).map(([file, entry]) => [file, entry.split(" ")[1]])))) mixed.add(file);
     for (const [file, entry] of files) {
       const id = entry.split(" ")[1]; const old = others.known.get(file) ?? null;
+      if (picked.has(`${file}\n${id}`)) { held.delete(file); continue; }
       if (held.has(file) || entry === old || cleared.has(id) || !(others.named(file) || others.ids.has(id) || mixed.has(file))) continue;
       held.set(file, { file, to: old }); if (!EMPTY_BLOBS.includes(id)) unseen.add(id);
     }
     return { held: [...held.values()], unseen: [...unseen], shown: stillHeld([...held.values()], files).map((item) => item.file) };
   }
 
-  // 사용자가 보고 보내기로 한 파일의 내용번호. 다음 회차에 다시 가리지 않게 기억한다.
-  private async chosenIds(source: { cwd: string; ref: string | null }, files: string[], held: HeldFile[] = []): Promise<string[]> {
-    const chosen = new Set(files); const local = source.ref ? [] : (await snapshotChanges(source.cwd)).filter((file) => chosen.has(file));
-    const committed = held.length ? stillHeld(held, await committedFiles(source.cwd, source.ref ?? "HEAD")).filter((item) => chosen.has(item.file)).map((item) => item.entry.split(" ")[1]) : [];
-    return [...new Set([...(await contentIds(source.cwd, local)).values(), ...committed])];
+  // 사용자가 보고 보내기로 한 파일의 내용. 다음 회차에 다시 가리지 않게 기억한다.
+  private async chosenIds(memory: Memory, source: { cwd: string; ref: string | null }, files: string[], held: HeldFile[]): Promise<Pick<Memory, "cleared" | "picked" | "approved">> {
+    const chosen = new Set(files); const local = source.ref || !files.length ? [] : [...await snapshotEntries(source.cwd)].filter(([file]) => chosen.has(file));
+    const committed = held.length ? stillHeld(held, await committedFiles(source.cwd, source.ref ?? "HEAD")).filter((item) => chosen.has(item.file)).map((item) => [item.file, item.entry.split(" ")[1]] as const) : [];
+    const known = new Set(Object.values(memory.earlier).flatMap((item) => Object.values(item.marks ?? {}).flat()));
+    const approved = known.size ? (await Promise.all([local, committed].map((items) => contentMarks(source.cwd, marksWith(this.dependencies.scanSecret()), new Map(items), known)))).flatMap((marks) => [...marks]) : [];
+    return { cleared: [...new Set([...local, ...committed].map(([, id]) => id))], picked: committed.map((item) => item.join("\n")), approved };
   }
 
   // 이 채팅과 다른 공급자를 고르되, 지난 검사에서 거절한 공급자는 피한다(#256).
@@ -275,11 +342,11 @@ export class SecurityScanService {
     // 보낼 수 있는 폴더인지 먼저 확인해, 채팅을 열기 전에 이유를 알린다.
     const files = this.shown(input);
     await this.checkSource(source, base, files);
-    const past = this.memory(chatId); const found = await this.heldIn(past, source); const held = found.held.filter((item) => !files.includes(item.file));
-    const cleared = [...new Set([...past.cleared ?? [], ...await this.chosenIds(source, files, found.held)])];
+    const past = await this.memory(source.cwd); const found = await this.heldIn(past, {}, source); const choice = await this.chosenIds(past, source, files, found.held);
     const hidden = source.ref || Array.isArray(input.files) ? [] : await snapshotChanges(source.cwd);
     if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
-    const settings: Settings = { ...past, code: source.code, seen: source.ref ? {} : { [await workspaceTop(source.cwd)]: files }, held, cleared, unseen: found.unseen, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
+    await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
+    const settings: Settings = { code: source.code, seen: source.ref ? {} : { [await workspaceTop(source.cwd)]: files }, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
     const quick = depth.areas === 1; const id = crypto.randomUUID();
     const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, "위험한 곳 정리", finders[0])];
     database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, head_commit, phase, tasks_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
@@ -304,14 +371,15 @@ export class SecurityScanService {
     const files = this.shown(input);
     await this.checkSource(source, null, files);
     const hidden = source.ref || Array.isArray(input.files) ? [] : await snapshotChanges(source.cwd); const top = await workspaceTop(source.cwd);
-    const past = this.settings(row); const memory = this.memory(chatId); const found = await this.heldIn({ ...memory, seen: past.seen }, source); const cleared = [...new Set([...memory.cleared ?? [], ...await this.chosenIds(source, files, found.held)])];
+    const past = this.settings(row); const memory = await this.memory(source.cwd); const found = await this.heldIn(memory, past.seen, source); const choice = await this.chosenIds(memory, source, files, found.held);
     if (this.running(chatId)) throw fail("진행 중인 검사가 끝난 뒤 다시 확인할 수 있습니다.", 409);
     const findings = this.findings(this.find(row.id)!); const ids = Array.isArray(input.ids) && input.ids.length ? input.ids.map(Number) : findings.map((item) => item.id);
     const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
     if (!chosen.length) throw fail("다시 확인할 항목이 없습니다.", 400);
+    await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
     for (const item of chosen) Object.assign(item, { ...FRESH, reply: item.reply, retest: "fixing" });
     database.prepare("UPDATE security_scans SET status = 'running', phase = 'retest', repeat = 0, round = 1, settings_json = ?, tasks_json = ?, findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'")
-      .run(JSON.stringify({ ...past, ...memory, code: source.code, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, held: found.held.filter((item) => !files.includes(item.file)), unseen: found.unseen, cleared }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인")), JSON.stringify(findings), row.id);
+      .run(JSON.stringify({ ...past, code: source.code, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, fixed: { ...past.fixed, ...(source.ref ? {} : { [top]: {} }) } }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인")), JSON.stringify(findings), row.id);
     this.noteHidden(row.id, hidden, Array.isArray(input.files) ? [] : found.shown);
     writeAudit(database, user.id, "chat.security_scan.retest", "chat", chatId, { scanId: row.id, count: chosen.length });
     void this.advanceAll().catch(() => undefined);
@@ -389,13 +457,32 @@ export class SecurityScanService {
     if (next.length) {
       if (!save()) return this.stopTasks(tasks);
       const source = await this.source(chat.workspace, settings.code);
-      const bundle = await exportSnapshot(source.cwd, row.phase === "retest" ? null : settings.base, source.ref, settings.seen?.[await workspaceTop(source.cwd)] ?? [], (await this.heldIn(settings, source)).held);
+      const bundle = await this.snapshot(row, settings, source);
       await Promise.all(next.map((task) => this.openTask(row, task, bundle, tasks, findings)));
     }
     // 맡기는 사이 사용자가 멈췄으면 막 연 채팅을 닫는다.
     if (!save()) return this.stopTasks(tasks);
     if (tasks.some((task) => task.state === "pending" || task.state === "running")) return;
     this.nextPhase(this.find(row.id)!, tasks, findings);
+  }
+
+  // 검사 채팅에 보낼 사본을 만든다. 검사하는 사이 다른 채팅에서 고치며 커밋한 사용자의 파일도 그때그때 다시 가린다.
+  private async snapshot(row: ScanRow, settings: Settings, source: { cwd: string; ref: string | null }): Promise<string> {
+    const ref = source.ref ?? "HEAD";
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      const head = await headCommit(source.cwd, ref); const memory = await this.memory(source.cwd); const { held, unseen, shown } = await this.heldIn(memory, settings.seen, source);
+      const top = await workspaceTop(source.cwd); const allowed = [...settings.seen?.[top] ?? [], ...Object.keys(settings.fixed?.[top] ?? {})];
+      const entries = source.ref || !allowed.length ? new Map<string, string>() : await snapshotEntries(source.cwd); const carried = await this.carried(memory, settings.seen, source.cwd, entries);
+      for (const [file, id] of Object.entries(settings.fixed?.[top] ?? {})) if (entries.has(file) && entries.get(file) !== id) carried.add(file);
+      const bundle = await exportSnapshot(source.cwd, row.phase === "retest" ? null : settings.base, source.ref, allowed.filter((file) => !carried.has(file)), held);
+      // 가릴 파일을 고른 뒤에 새로 커밋된 것이 있으면 그 파일은 보지 못했으므로 다시 만든다.
+      if (head !== await headCommit(source.cwd, ref)) continue;
+      const known = new Set(memory.held.map((item) => item.file));
+      await this.remember(source, { held, unseen }); this.noteHidden(row.id, allowed.filter((file) => carried.has(file)), shown.filter((file) => !known.has(file)));
+      if (!source.ref) this.noteUnconverted(row.id, await unconvertedFiles(source.cwd));
+      return bundle;
+    }
+    throw new Error("사본을 만드는 동안 커밋이 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
   }
 
   private async openTask(row: ScanRow, task: Task, bundle: string, tasks: Task[], findings: Finding[]): Promise<void> {
@@ -549,9 +636,15 @@ export class SecurityScanService {
     if (!row.prompt_at) {
       const prompt = fixPrompt(fixing, row.round, this.settings(row).code);
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
-      const folders = (await codePlaces(workspace).catch(() => [])).flatMap((item) => item.folder ?? []); const settings = { ...this.settings(row), ...this.memory(row.chat_id) };
-      const before = await this.uncommitted([...new Set([workspace, ...folders])], settings.seen);
-      if (!this.update(row.id, { prompt, prompt_at: this.timestamp(), settings_json: JSON.stringify({ ...settings, folders: settings.folders ?? folders, before, earlier: await this.settled(settings, before), partial: settings.partial || Object.values(before).includes(null), heads: settings.heads ?? [...new Set(Object.values(before).flatMap((item) => item?.head ?? []))] }) })) return;
+      const folders = (await codePlaces(workspace)).flatMap((item) => item.folder ?? []); const settings = this.settings(row);
+      // 폴더만 남고 Git 작업 폴더가 아니게 된 곳은 뺀다.
+      const places = [...new Set([workspace, ...folders.filter((folder) => fs.existsSync(path.join(folder, ".git")))])];
+      const heads = [...new Set((await Promise.all(places.map((folder) => headCommit(folder)))).flatMap((head) => head ?? []))]; const memory = await this.memory(workspace);
+      // 다른 저장소에서 이어받은 기준 커밋은 이 저장소에 실제로 있을 때만 쓴다.
+      const base = memory.heads && (!memory.heads.length || await newestKnownCommit(workspace, memory.heads)) ? memory.heads : heads;
+      const before = await this.uncommitted(places, settings, base);
+      await this.remember({ cwd: workspace }, { earlier: before, heads: base }, [], await this.settled(memory, before));
+      if (!this.update(row.id, { prompt, prompt_at: this.timestamp(), settings_json: JSON.stringify({ ...settings, folders: settings.folders ?? folders, before: Object.fromEntries(Object.entries(before).map(([top, item]) => [top, { ...item, marks: undefined }])) }) })) return;
       const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
       this.update(row.id, delivered ? { prompt: delivered } : { prompt: "", prompt_at: null });
       return;
@@ -567,12 +660,13 @@ export class SecurityScanService {
       const code = named === "" || place?.current ? null : place?.id ?? settings.code ?? null;
       const made = [...new Set([...settings.made ?? [], ...place?.folder && settings.folders && !settings.folders.includes(place.folder) ? [place.folder] : []])];
       const source = await this.source(workspace, code).catch(() => null);
-      const kept = source && !source.ref ? await this.afterFix(settings, source.cwd) : null;
-      const seen = kept ? { ...settings.seen, [kept.top]: kept.files } : settings.seen;
-      const { held, unseen, shown } = source ? await this.heldIn(settings, source) : { ...settings, shown: [] };
-      this.noteHidden(row.id, kept?.hidden ?? [], shown);
-      if (settings.partial) this.noteOnce(row.id, "커밋하지 않은 파일이 너무 많거나 읽지 못한 작업 폴더가 있어, 고치면서 복사하거나 커밋한 사용자의 파일을 다 가려내지 못했을 수 있습니다.");
-      this.update(row.id, { settings_json: JSON.stringify({ ...settings, code, made, seen, held, unseen }), findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인")) });
+      const memory = await this.memory(source?.cwd ?? workspace); const kept = source && !source.ref ? await this.afterFix(memory, settings, source.cwd) : null;
+      // 고른 것과 고치면서 바뀐 것은 따로 적는다. 가리게 된 파일은 둘 다에서 뺀다.
+      const chosen = new Set(kept ? settings.seen?.[kept.top] : []); const seen = kept ? { ...settings.seen, [kept.top]: [...kept.files.keys()].filter((file) => chosen.has(file)) } : settings.seen; const fixed = kept ? { ...settings.fixed, [kept.top]: Object.fromEntries([...kept.files].filter(([file]) => !chosen.has(file))) } : settings.fixed;
+      const found = source ? await this.heldIn(memory, settings.seen, source) : null;
+      if (source && found) await this.remember(source, { held: found.held, unseen: found.unseen });
+      this.noteHidden(row.id, kept?.hidden ?? [], found?.shown);
+      this.update(row.id, { settings_json: JSON.stringify({ ...settings, code, made, seen, fixed }), findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인")) });
       return;
     }
     if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });
@@ -634,17 +728,48 @@ export class SecurityScanService {
   }
   private findings(row: ScanRow): Finding[] { return JSON.parse(row.findings_json) as Finding[]; }
   private latestRow(chatId: number): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE chat_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1").get(chatId) as ScanRow | undefined; }
-  // 고치기 전에 있던 파일의 기억. 같은 프로젝트의 다른 채팅에서 고치다 커밋했을 수도 있어, 채팅마다 마지막 검사에 적힌 것을 더한다.
-  private memory(chatId: number): Memory {
-    const own = this.latestRow(chatId); const saved = own ? this.settings(own) : undefined;
-    const rows = this.dependencies.database.prepare("SELECT s.settings_json FROM security_scans s JOIN chats c ON c.id = s.chat_id WHERE c.project_id = (SELECT project_id FROM chats WHERE id = ?) AND c.id <> ? AND s.rowid = (SELECT x.rowid FROM security_scans x WHERE x.chat_id = c.id ORDER BY x.created_at DESC, x.rowid DESC LIMIT 1) ORDER BY s.created_at DESC").all(chatId, chatId) as Array<Pick<ScanRow, "settings_json">>;
-    const others = rows.map((row) => this.settings(row)).filter((item) => item.before || item.earlier || item.held?.length);
-    const all = saved ? [saved, ...others] : others; const memory = Object.fromEntries(MEMORY.flatMap((name) => saved?.[name] === undefined ? [] : [[name, saved[name]]])) as Memory;
-    if (!others.length) return memory;
-    const join = (name: "unseen" | "cleared"): string[] => [...new Set(all.flatMap((item) => item[name] ?? []))];
-    return { ...memory, earlier: others.reduce((sum, item) => mergeBefore(mergeBefore(sum, item.earlier), item.before), saved?.earlier ?? {}),
-      held: [...new Map([...all].reverse().flatMap((item) => item.held ?? []).map((item) => [item.file, item])).values()],
-      heads: all.find((item) => item.heads)?.heads, unseen: join("unseen"), cleared: join("cleared"), partial: all.some((item) => item.partial) };
+  // 이 저장소의 기억. 같은 기록을 가진 다른 저장소(옮겼거나 복제한 폴더)의 기억도 더한다.
+  private async memory(cwd: string): Promise<Memory> {
+    const repository = await repositoryPath(cwd); const rows = this.dependencies.database.prepare("SELECT repository, memory_json FROM security_scan_memory ORDER BY updated_at DESC").all() as Array<{ repository: string; memory_json: string }>;
+    let memory = this.stored(repository);
+    for (const row of rows) {
+      if (row.repository === repository) continue;
+      const other = this.parsed(row.memory_json); // 보내기로 고른 것은 고른 저장소에만 적용한다.
+      if (await this.sameHistory(cwd, other)) memory = joinMemory(memory, { ...other, cleared: [], picked: [], approved: [] });
+    }
+    return memory;
+  }
+
+  // 다른 저장소의 기억이 이 저장소에도 해당하는지 본다. 고치기 전후의 커밋이 있거나, 가려야 할 내용이 이미 저장소 안에 들어와 있으면 같은 기록이다.
+  private async sameHistory(cwd: string, { heads = [], commits, unseen, earlier, held }: Memory): Promise<boolean> {
+    if (!held.length && !Object.keys(earlier).length) return false;
+    if (await newestKnownCommit(cwd, [...heads, ...commits])) return true;
+    return (await blobSizes(cwd, [...unseen, ...Object.values(earlier).flatMap((item) => item.unseen)].filter((id) => !EMPTY_BLOBS.includes(id)))).size > 0;
+  }
+
+  private stored(repository: string): Memory {
+    const row = this.dependencies.database.prepare("SELECT memory_json FROM security_scan_memory WHERE repository = ?").get(repository) as { memory_json: string } | undefined;
+    return row ? this.parsed(row.memory_json) : EMPTY_MEMORY;
+  }
+
+  // 지문을 만든 비밀키를 알아보는 이름. 키 자체는 적지 않는다.
+  private secretName(): string { return crypto.createHmac("sha256", this.dependencies.scanSecret()).update("scan-marks").digest("hex").slice(0, 16); }
+
+  // 저장된 기억을 읽는다. 백업을 되살리거나 키 파일을 잃어 지금 키로 견줄 수 없는 지문은, 그 파일이 어떻게 바뀌어도 가리는 표시로 바꾼다.
+  private parsed(json: string): Memory {
+    const { secret, ...saved } = JSON.parse(json) as Memory & { secret?: string }; const memory = joinMemory(EMPTY_MEMORY, saved); if (secret === this.secretName()) return memory;
+    const closed = (marks: Record<string, string[]> = {}): Record<string, string[]> => Object.fromEntries(Object.entries(marks).filter(([, list]) => list.length).map(([file]) => [file, [ANY_CHANGE]]));
+    return { ...memory, approved: [], earlier: Object.fromEntries(Object.entries(memory.earlier).map(([top, item]) => [top, { ...item, marks: closed(item.marks) }])) };
+  }
+
+  // 기억에 더한다. 다른 채팅이 함께 적을 수 있어 적기 직전에 다시 읽는다. chosen은 사용자가 보고 보내기로 해 더 가리지 않을 파일, forget은 폴더별로 이름만으로는 더 가리지 않을 파일이다. 글의 지문은 남긴다.
+  private async remember({ cwd, ref = null }: { cwd: string; ref?: string | null }, added: Partial<Memory>, chosen: string[] = [], forget: Record<string, Set<string>> = {}): Promise<void> {
+    const repository = await repositoryPath(cwd); const { database } = this.dependencies; const head = await headCommit(cwd, ref ?? "HEAD");
+    database.transaction(() => {
+      const old = this.stored(repository); const earlier = Object.fromEntries(Object.entries(old.earlier).map(([top, item]) => [top, { ...item, files: item.files.filter((file) => !forget[top]?.has(file)) }]));
+      const memory = joinMemory({ ...old, earlier, commits: [...new Set([...head ? [head] : [], ...old.commits])].slice(0, MAX_COMMITS) }, added); memory.held = memory.held.filter((item) => !chosen.includes(item.file));
+      database.prepare("INSERT INTO security_scan_memory(repository, memory_json, updated_at) VALUES (?, ?, ?) ON CONFLICT(repository) DO UPDATE SET memory_json = excluded.memory_json, updated_at = excluded.updated_at").run(repository, JSON.stringify({ ...memory, secret: this.secretName() }), this.timestamp());
+    })();
   }
   private find(id: string): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE id = ?").get(id) as ScanRow | undefined; }
   private running(chatId: number): ScanRow | undefined { return this.dependencies.database.prepare("SELECT * FROM security_scans WHERE chat_id = ? AND status = 'running'").get(chatId) as ScanRow | undefined; }
@@ -658,7 +783,7 @@ export class SecurityScanService {
 
   private view(row: ScanRow): ScanView {
     // 파일 목록은 길고 화면에 쓰지 않는다.
-    const { seen: _seen, before: _before, held: _held, heads: _heads, unseen: _unseen, cleared: _cleared, partial: _partial, earlier: _earlier, ...settings } = this.settings(row);
+    const { seen: _seen, fixed: _fixed, before: _before, ...settings } = this.settings(row);
     return {
       id: row.id, status: row.status, phase: row.phase, settings, findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
       notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error, attention })),

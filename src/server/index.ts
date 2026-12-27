@@ -15,6 +15,7 @@ import { initServerLogging, createRequestLogger, createClientLogHandler, createL
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
+import { serverSecret } from "./core/server-secret";
 import { createRecentReauthenticationGuard, createSessionLoader, limitViewerToUserChats, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
 import { timingSafeEqualString } from "./core/security";
 import { writeAudit } from "./core/audit";
@@ -320,6 +321,7 @@ async function main(): Promise<void> {
     federation,
     notifications,
     socketPath: agentSocketPath(config.dataDir),
+    scanSecret: () => serverSecret(config.dataDir, "security-scan-secret"),
   });
   const agentIntegrations = new AgentIntegrationManager(config, database);
   cliAuth = new CliAuthManager(config, realtime, accounts, undefined, (provider, accountId) => usage.notifyAuthenticated(provider, accountId));

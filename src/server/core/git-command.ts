@@ -22,7 +22,7 @@ const PLAIN_COMMANDS = new Set(["config", "init"]);
 // 널리 쓰는 도구가 설치할 때 적는 모양 그대로만 저장소 설정에서도 허용한다. 같은 도구라도 다른 하위 명령은 원격에 접속하거나 저장소를 바꾼다.
 const KNOWN_FILTER = /^(?:git-lfs (?:clean -- %f|smudge (?:--skip )?-- %f|filter-process(?: --skip)?)|"?git-crypt"? (?:clean|smudge)(?: --key-name=[\w-]+)?)$/;
 
-export interface GitOptions { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; isolateFilters?: boolean; input?: string }
+export interface GitOptions { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; isolateFilters?: boolean; input?: string | Buffer; encoding?: BufferEncoding }
 
 // `-c 값`, `--literal-pathspecs`처럼 앞에 붙는 옵션을 건너뛰고 실제 명령의 위치를 찾는다.
 function commandIndex(args: string[]): number {
@@ -39,6 +39,12 @@ async function localSettings(cwd: string, env: NodeJS.ProcessEnv): Promise<Array
     if (index % 2 || !["local", "worktree"].includes(scope)) return [];
     const [key, ...value] = parts[index + 1].split("\n"); return [[key, value.join("\n")] as [string, string]];
   });
+}
+
+// 저장소에 적혀 있어 조회와 사본 만들기에서 끄는 변환의 이름. 이 변환을 쓰는 파일은 커밋될 때와 다른 내용(암호화 전 평문 등)으로 읽힌다.
+export async function blockedFilters(cwd: string): Promise<Set<string>> {
+  const local = await localSettings(cwd, process.env);
+  return new Set(local.flatMap(([key, value]) => { const name = key.match(/^filter\.([^]*)\.(?:clean|process)$/)?.[1]; return name !== undefined && !KNOWN_FILTER.test(value) ? [name] : []; }));
 }
 
 // 저장소가 스스로 정한 명령을 실행하지 않게 한다. 사용자의 전역 설정은 그대로 둔다.
@@ -79,7 +85,7 @@ export async function gitInvocation(cwd: string, args: string[], options: Pick<G
 // WAM의 모든 Git 실행이 거치는 함수
 export async function runGitCommand(cwd: string, args: string[], options: GitOptions = {}): Promise<{ stdout: string; stderr: string }> {
   const call = await gitInvocation(cwd, args, options);
-  const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024 });
+  const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024, encoding: options.encoding ?? "utf8" });
   if (options.input !== undefined) {
     // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
     running.child.stdin?.on("error", () => undefined);

@@ -91,6 +91,8 @@ interface AgentBridgeDependencies {
   // 네 공급자가 함께 쓰는 규칙(#165).
   sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
   socketPath: string;
+  // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
+  scanSecret?: () => Buffer;
   // 소켓 요청이 어느 채팅에서 왔는지 확인한다.
   callers?: Pick<ChatCallerRegistry, "identify">;
 }
@@ -197,7 +199,8 @@ export class AgentBridge {
       validateProvider: (provider: unknown): asserts provider is Provider => this.validateJudge(provider),
       defaultJudge: (provider: Provider) => this.defaultJudge(provider),
     };
-    this.securityScans = new SecurityScanService({ ...verification, computerCores: (place) => this.coresAt(place), capacity: dependencies.capacity ?? createCapacityReader() });
+    const temporarySecret = crypto.randomBytes(32);
+    this.securityScans = new SecurityScanService({ ...verification, scanSecret: dependencies.scanSecret ?? (() => temporarySecret), computerCores: (place) => this.coresAt(place), capacity: dependencies.capacity ?? createCapacityReader() });
     this.assignments = new AssignmentService({
       ...verification,
       transcript: (chatId, since) => {

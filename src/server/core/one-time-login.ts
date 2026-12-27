@@ -1,17 +1,14 @@
 import crypto from "node:crypto";
-import fs from "node:fs";
-import path from "node:path";
 import type { AppConfig } from "./config";
 import { deleteExpiredTemporaryUsers, type AppDatabase } from "./database";
 import { createWebSession } from "./auth";
 import { verifyPassword } from "./security";
+import { SECRET_BYTES, serverSecret } from "./server-secret";
 
 export const ONE_TIME_CODE_TTL_MINUTES = 10;
 export const TEMPORARY_SESSION_TTL_MINUTES = 60;
 const MAX_ACTIVE_ONE_TIME_CODES = 10;
 const CODE_SECRET_FILE = "one-time-code-secret";
-const CODE_SECRET_BYTES = 32;
-const secretCache = new Map<string, Buffer>();
 
 // 시크릿을 기동 시점에 한 번 읽어(없으면 만들어) 잘못된 설정을 첫 로그인 요청까지 미루지 않는다.
 // 이 호출이 없으면 짧은 환경변수를 넣어도 서버는 그대로 뜨고 일회용 로그인만 500이 된다.
@@ -30,34 +27,10 @@ function codeSecret(config: AppConfig): Buffer {
   if (fromEnv) {
     const value = Buffer.from(fromEnv, "utf8");
     // 파일에만 최소 길이를 요구하면 환경변수로 짧은 값을 넣었을 때 조용히 약해진다.
-    if (value.length < CODE_SECRET_BYTES) throw new Error(`WEB_AGENT_MANAGER_ONE_TIME_CODE_SECRET은 ${CODE_SECRET_BYTES}바이트 이상이어야 합니다.`);
+    if (value.length < SECRET_BYTES) throw new Error(`WEB_AGENT_MANAGER_ONE_TIME_CODE_SECRET은 ${SECRET_BYTES}바이트 이상이어야 합니다.`);
     return value;
   }
-  const cached = secretCache.get(config.dataDir);
-  if (cached) return cached;
-  const file = path.join(config.dataDir, CODE_SECRET_FILE);
-  let secret: Buffer | null = null;
-  try {
-    const existing = fs.readFileSync(file);
-    if (existing.length >= CODE_SECRET_BYTES) secret = existing;
-  } catch {
-    // 파일이 아직 없으면 아래에서 만든다.
-  }
-  if (!secret) {
-    const created = crypto.randomBytes(CODE_SECRET_BYTES);
-    try {
-      // wx는 이미 있으면 실패한다. 두 프로세스가 같은 데이터 디렉터리로 동시에 처음 뜨더라도
-      // 나중 프로세스가 앞선 시크릿을 덮어써 서로 다른 값을 캐시하는 일을 막는다.
-      fs.writeFileSync(file, created, { mode: 0o600, flag: "wx" });
-      secret = created;
-    } catch {
-      const existing = fs.readFileSync(file);
-      if (existing.length < CODE_SECRET_BYTES) throw new Error("일회용 코드 시크릿 파일이 손상되었습니다.");
-      secret = existing;
-    }
-  }
-  secretCache.set(config.dataDir, secret);
-  return secret;
+  return serverSecret(config.dataDir, CODE_SECRET_FILE);
 }
 
 // 코드를 인덱스로 찾을 수 있는 고정 해시로 바꾼다.

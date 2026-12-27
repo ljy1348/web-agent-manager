@@ -460,6 +460,12 @@ CREATE TABLE IF NOT EXISTS security_scans (
   created_at TEXT NOT NULL,
   ended_at TEXT
 );
+-- 취약점을 고치기 전에 있던, 사용자가 본 적 없는 파일의 기억. 채팅이나 프로젝트를 지워도 커밋은 남으므로 저장소(git-common-dir)마다 따로 둔다.
+CREATE TABLE IF NOT EXISTS security_scan_memory (
+  repository TEXT PRIMARY KEY,
+  memory_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
 CREATE UNIQUE INDEX IF NOT EXISTS security_scans_running ON security_scans(chat_id) WHERE status = 'running';
 
 -- 과제 종류마다 사용자가 저장해 둔 확인 항목과 제출물(#211).

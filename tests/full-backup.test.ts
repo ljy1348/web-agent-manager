@@ -47,6 +47,8 @@ function sourceFixture(rowCount = 1) {
   const mfa = new MfaService(database, dataDir);
   mfa.beginSetup(1, "admin");
   fs.writeFileSync(path.join(dataDir, "one-time-code-secret"), Buffer.alloc(32, 7), { mode: 0o600 });
+  // 백업에는 넣지 않는다. 함께 넣으면 백업을 연 사람이 지문으로 글을 맞혀 볼 수 있다.
+  fs.writeFileSync(path.join(dataDir, "security-scan-secret"), Buffer.alloc(32, 9), { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, "hook-token"), "hook-secret-marker", { mode: 0o600 });
   return { root, dataDir, database, service: new FullBackupService(database, dataDir), vaultId, projectId, chatId };
 }

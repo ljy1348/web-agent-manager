@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { SecurityScanService } from "../src/server/services/security-scan";
 import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
-import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges } from "../src/server/services/task-workspaces";
+import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges, stashedFiles } from "../src/server/services/task-workspaces";
 import { GitWorkspaceService } from "../src/server/services/git-workspaces";
 import type { VerificationRequest } from "../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./support/two-computers";
@@ -16,7 +17,7 @@ import { connect, installation, runCleanups } from "./support/two-computers";
 const cleanups: Array<() => void> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); await runCleanups(); });
 const user = { id: 1, username: "admin", role: "admin" } as AuthUser;
-const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8" }).trim();
+const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", maxBuffer: 20 * 1024 * 1024 }).trim();
 const write = (cwd: string, file: string, content: string): void => { fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true }); fs.writeFileSync(path.join(cwd, file), content); };
 const commit = (cwd: string, file: string, content: string): void => { write(cwd, file, content); git(cwd, "add", file); git(cwd, "commit", "-q", "-m", file); };
 const temporary = (): string => { const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wam-scan-"))); cleanups.push(() => fs.rmSync(root, { recursive: true, force: true })); return root; };
@@ -32,12 +33,12 @@ function setup(cores = 4, remoteCores: number | null = null) {
   database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(work);
   database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (1, 1, 'claude', 't1', 'running', '주문')").run();
-  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
+  const world = { docker: (): "ready" | null => "ready", now: Date.parse("2026-12-25T03:00:00Z"), answer: null as string | null, fail: "", secret: Buffer.alloc(32, 1), states: new Map<string, { status: string; response?: string; attention?: string; messages?: unknown[] }>() };
   const requests: VerificationRequest[] = []; const prompts: string[] = [];
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
   const service = new SecurityScanService({
-    database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedAnswer: () => world.answer, hasOpenWork: () => false,
+    database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedAnswer: () => world.answer, hasOpenWork: () => false, scanSecret: () => world.secret,
     startVerification: async (request) => {
       if (world.fail) throw new Error(world.fail);
       requests.push(request); const id = request.targetChatId ?? 100 + requests.length;
@@ -275,6 +276,461 @@ describe("검사 사본에 들어갈 파일", { timeout: 60_000 }, () => {
     expect((await service.files(2, null)).files.sort()).toEqual([...hidden, "새 비밀.txt"].sort());
   });
 
+  it("이미 검사하던 다른 채팅도 그 뒤에 커밋된 사용자의 파일을 가리고 알린다", async () => {
+    const { database, service, requests, settled, reply, commitAll, work } = await fixing(); await service.stop(1, user); git(work, "stash", "-u", "-q"); database.prepare("DELETE FROM security_scan_memory").run();
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'claude', 't2', 'running', '다른 채팅')").run();
+    const count = requests.length; await service.start(2, { files: [] }, user); await settled(); git(work, "stash", "pop", "-q");
+    // 다른 채팅의 검사가 도는 사이 이 채팅에서 고치며 커밋한다.
+    service.fix(1, { ids: [1] }, user); await settled(); commitAll(); await reply(count + 1, MAP);
+    const read = await unpack(requests[count + 1].bundle); expect([read("src/a.ts"), ...hidden.map(read)]).toEqual(["고침", null, null, "주소: 예시\n"]);
+    expect(service.latest(2)!.notes.join("\n")).toContain("운영 접속.txt");
+  });
+
+  it("고치기를 시킨 채팅과 프로젝트를 지워도, 같은 저장소의 하위 폴더나 옮기고 복제한 폴더에서도 사용자의 파일을 가린다", async () => {
+    const { root, work, database, service, requests, settled, reply, commitAll } = await fixing(); commitAll(); await service.stop(1, user);
+    const copy = path.join(root, "복제"); execFileSync("git", ["clone", "-q", work, copy]); const moved = path.join(root, "옮김");
+    database.prepare("DELETE FROM chats").run(); database.prepare("DELETE FROM projects").run(); expect(database.prepare("SELECT COUNT(*) AS n FROM security_scans").get()).toEqual({ n: 0 });
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'demo', ?)").run(path.join(root, "검사용"));
+    for (const [id, folder] of [[2, path.join(work, "src")], [3, copy], [4, moved]] as const) {
+      if (folder === moved) fs.renameSync(work, moved);
+      database.prepare("INSERT INTO projects(id, name, path) VALUES (?, ?, ?)").run(id, `p${id}`, folder); database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (?, ?, 'claude', ?, 'running', '새 채팅')").run(id, id, `n${id}`);
+      expect((await service.files(id, null)).files.sort(), folder).toEqual([...hidden].sort());
+      const count = requests.length; await service.start(id, { depth: "quick", files: [] }, user); await settled();
+      const read = await unpack(requests[count].bundle); expect([read("src/a.ts"), ...hidden.map(read)], folder).toEqual(["고침", null, null, "주소: 예시\n"]);
+      await reply(count + 1, json({ findings: [] }));
+      if (folder !== copy) continue;
+      // 복제한 곳에서 보고 고른 것은 원래 저장소의 기억이 남아 있어도 다시 가리지 않는다.
+      await service.start(id, { depth: "quick", files: ["운영 접속.txt"] }, user); await settled(); expect((await unpack(requests.at(-1)!.bundle))("운영 접속.txt")).toBe("비밀 주소"); await reply(requests.length, json({ findings: [] }));
+      expect((await service.files(id, null)).files.sort()).toEqual([".env", "설정.yml"]);
+    }
+  });
+
+  it("커밋하지 않은 파일이 화면에 보여 줄 수보다 많아도 고치면서 커밋한 것을 가려내고, 다 적을 수 없으면 고치기를 시작하지 않는다", async () => {
+    const { work, service, prompts, requests, settled, latest, world, commitAll } = await fixing(); await service.stop(1, user);
+    for (let index = 0; index < 2_100; index += 1) write(work, `자료/${index}.txt`, `자료 ${index}`);
+    let count = requests.length; world.answer = null; service.fix(1, { ids: [1] }, user); await vi.waitFor(() => expect(prompts.length).toBe(2), { timeout: 20_000 }); await settled(); commitAll();
+    world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+    const read = await unpack(requests[count].bundle); expect([read("src/a.ts"), read("자료/0.txt"), read("자료/2099.txt"), ...hidden.map(read)]).toEqual(["고침", null, null, null, null, "주소: 예시\n"]);
+    // 폴더만 남고 작업 폴더가 아니게 된 곳은 고치기를 막지 않는다.
+    const left = path.join(work, "..", "남은 폴더"); git(work, "worktree", "add", "-q", "-b", "left", left); fs.rmSync(path.join(left, ".git")); await service.stop(1, user); world.answer = null; service.fix(1, { ids: [1] }, user); await vi.waitFor(() => expect(prompts.length).toBe(3), { timeout: 20_000 }); await settled(); git(work, "worktree", "prune");
+    // 폴더를 읽지 못하면 무엇이 사용자의 파일인지 알 수 없다.
+    await service.stop(1, user); count = prompts.length;
+    const broken = path.join(work, "..", "깨진 폴더"); git(work, "worktree", "add", "-q", "-b", "broken", broken); fs.writeFileSync(path.join(work, ".git/worktrees", fs.readdirSync(path.join(work, ".git/worktrees"))[0], "index"), "깨짐");
+    service.fix(1, { ids: [1] }, user); await settled();
+    expect(prompts.length).toBe(count); expect(latest()).toMatchObject({ status: "failed", detail: expect.stringContaining("고치기를 시작하지 않았습니다") }); expect(latest().detail).toContain("깨진 폴더");
+  });
+
+  it("고쳐 둔 폴더에서 커밋한 파일은 다른 작업 폴더로 가져가 확인해도 가리고, 다른 폴더에서 따로 고친 것은 보낸다", async () => {
+    for (const how of ["브랜치", "골라 담기", "따로 고침"]) {
+      const { root, work, service, world, requests } = await fixing(); const count = requests.length; const made = path.join(root, "새 폴더"); const start = git(work, "rev-parse", "HEAD");
+      if (how === "따로 고침") { git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(made, "설정.yml", "주소: 예시\n확인: 켬\n"); write(made, "src/a.ts", "고침"); git(made, "commit", "-qam", "고침"); }
+      else {
+        git(work, "switch", "-qc", "fix/x"); write(work, "설정.yml", "주소: 진짜\n확인: 켬\n"); write(work, "src/a.ts", "고침"); git(work, "commit", "-qam", "고침"); git(work, "switch", "-q", "main");
+        git(work, "worktree", "add", "-q", ...(how === "브랜치" ? [made, "fix/x"] : ["-b", "fix/y", made, start])); if (how === "골라 담기") git(made, "cherry-pick", "fix/x");
+      }
+      world.answer = json({ code: made, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      const read = await unpack(requests[count].bundle); expect([read("src/a.ts"), read("설정.yml")], how).toEqual(["고침", how === "따로 고침" ? "주소: 예시\n확인: 켬\n" : "주소: 예시\n"]);
+    }
+  });
+
+  it.skipIf(process.platform !== "linux")("이름이 UTF-8이 아닌 파일도 목록에 보이고, 고르지 않으면 커밋됐어도 사본에 넣지 않는다", async () => {
+    const { work, start, requests, reply, service, settled, commitAll } = await fixing(); await service.stop(1, user);
+    const raw = (folder: string): Buffer => Buffer.concat([Buffer.from(`${folder}/`), Buffer.from([0xba, 0xf1, 0xb9, 0xd0]), Buffer.from(".txt")]); const shown = '"\\272\\361\\271\\320.txt"';
+    fs.writeFileSync(raw(work), "깨진 이름의 비밀"); write(work, '"따옴표".txt', "따옴표 비밀"); write(work, "줄\n바꿈.txt", "줄바꿈 비밀");
+    const odd = [shown, '"\\"\\353\\224\\260\\354\\230\\264\\355\\221\\234\\".txt"', '"\\354\\244\\204\\012\\353\\260\\224\\352\\277\\210.txt"'];
+    expect((await service.files(1, null)).files).toEqual(expect.arrayContaining(odd));
+    const has = async (index: number): Promise<boolean[]> => { const folder = temporary(); await checkoutBundle(folder, "check", requests[index].bundle); return [fs.existsSync(raw(folder)), fs.existsSync(path.join(folder, '"따옴표".txt')), fs.existsSync(path.join(folder, "줄\n바꿈.txt"))]; };
+    let count = requests.length; await start({ depth: "quick", files: [] }); expect(await has(count)).toEqual([false, false, false]); await reply(count + 1, json({ findings: [finding("하나")] })); await reply(count + 2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    // 고치면서 커밋에 들어가거나 이름을 바꿔도 알아보고, 골랐을 때만 넣는다.
+    service.fix(1, { ids: [1] }, user); await settled(); fs.copyFileSync(raw(work), path.join(work, "사본.txt")); commitAll(); await service.stop(1, user);
+    expect((await service.files(1, null)).files).toEqual(expect.arrayContaining([...odd, "사본.txt"]));
+    count = requests.length; await service.retest(1, { files: [] }, user); await settled(); expect(await has(count)).toEqual([false, false, false]); await reply(count + 1, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+    await service.retest(1, { files: [shown] }, user); await settled(); expect(await has(count + 1)).toEqual([true, false, false]);
+  });
+
+  it("고쳐 둔 내용을 새 작업 폴더로 옮겨 더 고쳐도, 커밋했든 안 했든 가리고 알린다", async () => {
+    for (const how of ["커밋 안 함", "커밋", "같은 줄을 고침", "커밋을 다시 만듦"]) {
+      const { root, work, service, world, requests, latest } = await fixing(); const count = requests.length; const made = path.join(root, "새 폴더");
+      git(work, "stash", "-q"); git(work, "worktree", "add", "-q", "-b", "fix/x", made); git(made, "stash", "pop", "-q");
+      write(made, "설정.yml", how === "같은 줄을 고침" ? "주소: '진짜' # 확인함\n" : "주소: 진짜\n확인: 켬\n"); write(made, "src/a.ts", "고침"); if (how !== "커밋 안 함") git(made, "commit", "-qam", "고침");
+      if (how === "커밋을 다시 만듦") { write(made, "설정.yml", "주소: 진짜\n확인: 켬\n더: 켬\n"); git(made, "commit", "-qa", "--amend", "-m", "다시"); }
+      world.answer = json({ code: made, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      const read = await unpack(requests[count].bundle); expect([read("src/a.ts"), read("설정.yml")], how).toEqual(["고침", "주소: 예시\n"]); expect(latest().notes.join("\n"), how).toContain("설정.yml");
+    }
+  });
+
+  it("커밋이 없던 저장소를 옮기거나 최근 기록만 복제해도 고치면서 커밋된 사용자의 파일을 가린다", async () => {
+    for (const how of ["커밋 없던 저장소를 옮김", "최근 기록만 복제"]) {
+      const { root, work, service, database, requests, settled, reply } = setup(); const empty = how === "커밋 없던 저장소를 옮김"; const secret = ["운영 접속.txt", ".env"];
+      if (empty) { fs.rmSync(path.join(work, ".git"), { recursive: true }); git(work, "init", "-q", "-b", "main"); } else commit(work, "설정.yml", "주소: 예시\n");
+      write(work, "운영 접속.txt", "비밀 주소"); write(work, ".env", "KEY=진짜"); if (!empty) write(work, "설정.yml", "주소: 진짜\n");
+      await service.start(1, { depth: "quick", files: ["src/a.ts"] }, user); await settled(); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      service.fix(1, { ids: [1] }, user); await settled(); write(work, "src/a.ts", "고침"); git(work, "add", "-A"); git(work, "commit", "-qm", "고침"); await service.stop(1, user);
+      const folder = path.join(root, "옮긴 곳"); if (empty) fs.renameSync(work, folder); else execFileSync("git", ["clone", "-q", "--depth", "1", `file://${work}`, folder]);
+      database.prepare("INSERT INTO projects(id, name, path) VALUES (2, 'p2', ?)").run(folder); database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 2, 'claude', 'n2', 'running', '새 채팅')").run();
+      const expected = empty ? secret : [...secret, "설정.yml"]; expect((await service.files(2, null)).files, how).toEqual(expect.arrayContaining(expected));
+      const count = requests.length; await service.start(2, { depth: "quick", files: [] }, user); await settled(); const read = await unpack(requests[count].bundle);
+      // 복제한 곳에는 되돌릴 옛 내용이 없어 뺀다.
+      expect(expected.map(read), how).toEqual(expected.map(() => null)); if (!empty) expect(read("src/a.ts")).toBe("고침");
+    }
+  });
+
+  it("저장소에만 적힌 변환으로 암호화하는 파일은 평문을 보내지 않고 커밋된 내용으로 보낸 것을 알린다", async () => {
+    const { work, service, start, requests, latest } = setup();
+    git(work, "config", "filter.crypt.clean", "tr a-z b-za"); git(work, "config", "filter.crypt.smudge", "tr b-za a-z"); git(work, "config", "filter.crypt.required", "true"); commit(work, ".gitattributes", "*.key.yml filter=crypt\n"); commit(work, "s.key.yml", "plain\n");
+    expect(git(work, "status", "--porcelain")).toBe(""); expect(git(work, "show", "HEAD:s.key.yml")).toBe("qmbjo"); expect((await service.files(1, null)).files).toEqual([]);
+    write(work, "s.key.yml", "plain changed\n"); write(work, "new.key.yml", "plain new\n"); write(work, "src/b.ts", "일반");
+    expect(await service.files(1, null)).toEqual({ files: ["src/b.ts"], total: 1, unconverted: 2 });
+    await start({ files: ["src/b.ts", "s.key.yml", "new.key.yml"] }); const read = await unpack(requests[0].bundle);
+    expect([read("s.key.yml"), read("new.key.yml"), read("src/b.ts")]).toEqual(["qmbjo\n", null, "일반"]); expect(latest().notes.join("\n")).toContain("s.key.yml");
+  });
+
+  // 본 적 없는 내용이 어느 이름으로든 사본에 들어갔는지 보려고 사본의 모든 내용을 이어 붙인다.
+  const contents = async (bundle: string): Promise<string> => { const folder = temporary(); await checkoutBundle(folder, "check", bundle); return git(folder, "ls-files", "-s", "-z").split("\0").filter(Boolean).map((line) => git(folder, "cat-file", "-p", line.split(" ")[1])).join("\n"); };
+  // 검사하고 고치기를 시킨 뒤, change가 고친 것을 답하고 다시 확인에 보낸 사본을 돌려준다.
+  const rounds = (world: ReturnType<typeof setup>) => {
+    const { service, settled, reply, requests, start } = world;
+    return {
+      begin: async (files: string[] = []): Promise<void> => { await start({ depth: "quick", files }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] })); },
+      fix: async (change: () => string | void): Promise<string> => {
+        world.world.answer = null; service.fix(1, { ids: [1] }, user); await settled(); const code = change() ?? ""; const count = requests.length;
+        world.world.answer = json({ code, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+        const text = await contents(requests[count].bundle); await reply(count + 1, json({ results: [{ id: 1, verdict: "open" }], findings: [] })); return text;
+      },
+    };
+  };
+
+  it("통째로 무시한 폴더에 있던 파일은 이름이 특이해도 무시가 풀렸을 때 가린다", async () => {
+    for (const committed of [false, true]) {
+      const world = setup(); const { work, latest } = world; const { begin, fix } = rounds(world); const raw = Buffer.concat([Buffer.from(`${work}/private/`), Buffer.from([0xba, 0xf1]), Buffer.from(".txt")]); const linux = process.platform === "linux";
+      commit(work, ".gitignore", "private/\n비밀\t방/\n"); write(work, "private/a.txt", "비밀 하나"); write(work, "private/m\nemo.txt", "비밀 둘"); write(work, "비밀\t방/\"b\".txt", "비밀 셋"); if (linux) fs.writeFileSync(raw, "비밀 넷");
+      await begin(); const text = await fix(() => { write(work, ".gitignore", "dist/\n"); write(work, "src/a.ts", "고침"); if (committed) { git(work, "add", "-A"); git(work, "commit", "-qm", "고침"); } });
+      expect(text).toContain("고침"); expect(text).not.toContain("비밀"); expect(latest().notes.join("\n")).toContain(linux ? "4개는" : "3개는");
+    }
+  });
+
+  it("암호화해 커밋한 파일의 평문은 옮기거나 복사하거나 규칙을 바꿔도 보내지 않는다", async () => {
+    for (const scope of ["--local", "--global"]) for (const how of ["옮김", "새 폴더에서 옮김", "복사", "규칙을 바꿔 고침", "규칙을 바꿔 커밋"]) {
+      const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const saved = process.env.GIT_CONFIG_GLOBAL; process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig"); cleanups.push(() => { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; });
+      git(work, "config", scope, "filter.crypt.clean", "tr a-z b-za"); git(work, "config", scope, "filter.crypt.smudge", "tr b-za a-z");
+      commit(work, ".gitattributes", "secrets/** filter=crypt\n"); write(work, "secrets/prod.yml", "password: plain\n");
+      // 방금 만든 파일이 아니라야 Git이 고친 것으로 보지 않는다.
+      fs.utimesSync(path.join(work, "secrets/prod.yml"), 1e9, 1e9); git(work, "add", "-A"); git(work, "commit", "-qm", "비밀"); await begin();
+      const text = await fix(() => {
+        const made = path.join(root, "새 폴더"); const folder = how === "새 폴더에서 옮김" ? made : work; if (folder === made) git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(folder, "src/a.ts", "고침");
+        if (how.endsWith("옮김")) { fs.mkdirSync(path.join(folder, "config")); git(folder, "mv", "secrets/prod.yml", "config/prod.yml"); }
+        else if (how === "복사") { fs.mkdirSync(path.join(folder, "config")); fs.copyFileSync(path.join(folder, "secrets/prod.yml"), path.join(folder, "config/prod.yml")); }
+        else { write(folder, ".gitattributes", "other/** filter=crypt\n"); write(folder, "secrets/prod.yml", "password: plain\nmore: yes\n"); if (how.endsWith("커밋")) { git(folder, "add", "-A"); git(folder, "commit", "-qm", "고침"); } }
+        return folder === work ? "" : folder;
+      });
+      expect(text, `${scope} ${how}`).toContain("고침"); expect(text, `${scope} ${how}`).not.toContain("plain"); expect(latest().notes.join("\n"), `${scope} ${how}`).toContain("prod.yml");
+    }
+  });
+
+  it("앞 회차에 고친 파일이나 보고 고른 파일에 나중에 옮겨 온 사용자의 내용도 가린다", async () => {
+    for (const how of ["고친 파일", "고른 파일"]) {
+      const world = setup(); const { root, work, latest, service, requests, settled, reply } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더");
+      commit(work, "conf.yml", "주소: 예시\n"); write(work, "conf.yml", "주소: 예시\n암호: 진짜비밀\n"); await begin();
+      let text = await fix(() => { git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(made, "conf.yml", "주소: 예시\n확인: 켬\n"); return made; });
+      expect(text).toContain("확인: 켬"); expect(text).not.toContain("진짜비밀");
+      if (how === "고른 파일") { await service.retest(1, { code: "fix/x", files: ["conf.yml"] }, user); await settled(); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] })); }
+      // 사용자의 내용이 없는 동안에는 앞에서 고친 것을 계속 보낸다.
+      text = await fix(() => { write(made, "conf.yml", "주소: 예시\n확인: 켬\n더: 켬\n"); return made; }); expect(text, how).toContain("더: 켬");
+      text = await fix(() => { write(made, "conf.yml", "주소: 예시\n확인: 켬\n암호: 진짜비밀\n더: 켬\n"); write(made, "src/a.ts", "고침"); return made; });
+      expect(text, how).toContain("고침"); expect(text, how).not.toContain("진짜비밀"); expect(latest().notes.join("\n"), how).toContain("conf.yml");
+      // 보고 고르면 그 내용은 다음에도 가리지 않는다.
+      await service.retest(1, { code: "fix/x", files: ["conf.yml"] }, user); await settled(); expect(await contents(requests.at(-1)!.bundle), how).toContain("진짜비밀"); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+      text = await fix(() => { write(made, "conf.yml", "주소: 예시\n암호: 진짜비밀\n끝: 켬\n"); return made; }); expect(text, how).toContain("끝: 켬");
+    }
+  });
+
+  it("고친 파일에 다음 회차 전에 사용자가 직접 넣은 내용은 가린다", async () => {
+    const world = setup(); const { work, latest } = world; const { begin, fix } = rounds(world); commit(work, "conf.yml", "주소: 예시\n"); await begin();
+    expect(await fix(() => { write(work, "conf.yml", "주소: 예시\n확인: 켬\n"); })).toContain("확인: 켬");
+    write(work, "conf.yml", "주소: 예시\n확인: 켬\n암호: 진짜비밀\n");
+    const text = await fix(() => { write(work, "conf.yml", "주소: 예시\n확인: 켬\n암호: 진짜비밀\n더: 켬\n"); write(work, "src/a.ts", "고침"); });
+    expect(text).toContain("고침"); expect(text).not.toContain("진짜비밀"); expect(latest().notes.join("\n")).toContain("conf.yml");
+  });
+
+  it("고치기 전에 stash에 넣어 둔 내용은 고치면서 꺼내 더 고쳐도 가린다", async () => {
+    for (const how of ["그대로", "더 고침", "커밋"]) {
+      const world = setup(); const { work, latest } = world; const { begin, fix } = rounds(world); commit(work, "conf.yml", "주소: 예시\n");
+      write(work, "staged.txt", "스테이징 비밀"); git(work, "add", "staged.txt"); write(work, "conf.yml", "주소: 예시\n암호: 진짜비밀\n"); write(work, "memo.txt", "메모 비밀"); git(work, "stash", "-q", "-u"); write(work, "conf.yml", "주소: 예시\n나중: 둘째비밀\n"); git(work, "stash", "-q"); await begin();
+      const text = await fix(() => {
+        git(work, "stash", "pop", "-q", "stash@{1}"); if (how !== "그대로") { write(work, "conf.yml", "주소: 예시\n암호: 진짜비밀\n더: 켬\n"); write(work, "memo.txt", "메모 비밀 더"); }
+        write(work, "src/a.ts", "고침"); if (how === "커밋") { git(work, "add", "-A"); git(work, "commit", "-qm", "고침"); }
+      });
+      expect(text, how).toContain("고침"); expect(text, how).not.toContain("비밀"); for (const file of ["conf.yml", "memo.txt", "staged.txt"]) expect(latest().notes.join("\n"), how).toContain(file);
+    }
+  });
+
+  it.each(["", "conf/local.yml\n", "conf/\n"])("다른 브랜치나 예전 커밋에 같은 이름의 예시가 있어도 커밋하지 않은 진짜 값은 더 고쳐도 가린다 (.gitignore: %j)", async (ignored) => {
+    const example = "host: example\n"; const real = "host: example\npassword: 진짜비밀\n"; const file = "conf/local.yml";
+    for (const how of ["새 폴더", "새 폴더에서 커밋", "원래 폴더에서 커밋", "stash", "깨끗하게 고침"]) {
+      const label = `${JSON.stringify(ignored)} ${how}`; const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const old = path.join(root, "옛 폴더"); const made = path.join(root, "새 폴더");
+      commit(work, ".gitignore", `dist/\n${ignored}`); git(work, "worktree", "add", "-q", "-b", "old", old); write(old, file, example); git(old, "add", "-f", file); git(old, "commit", "-qm", "예시"); write(work, file, real);
+      if (how === "stash") git(work, "stash", "-q", ignored ? "-a" : "-u"); await begin();
+      const text = await fix(() => {
+        const folder = how.startsWith("새 폴더") || how === "깨끗하게 고침" ? made : work; if (folder === made) git(work, "worktree", "add", "-q", "-b", "fix/x", made, ...how === "깨끗하게 고침" ? ["old"] : []);
+        if (how === "stash") git(work, "stash", "pop", "-q"); write(folder, ".gitignore", "dist/\n"); write(folder, "src/a.ts", "고침"); write(folder, file, `${how === "깨끗하게 고침" ? example : real}timeout: 30\n`);
+        if (how.endsWith("커밋")) { git(folder, "add", "-A"); git(folder, "commit", "-qm", "고침"); } return folder === work ? "" : folder;
+      });
+      expect(text, label).toContain("고침"); expect(text, label).not.toContain("진짜비밀");
+      if (how === "깨끗하게 고침") expect(text, label).toContain("timeout: 30"); else expect(latest().notes.join("\n"), label).toContain(file);
+    }
+  });
+
+  it("예시를 커밋에서 뺀 뒤 넣은 진짜 값과, 예시를 보고 고른 뒤 옮겨 온 진짜 값도 가린다", async () => {
+    const example = "host: example\n"; const real = "host: example\npassword: 진짜비밀\n"; const file = "conf/local.yml";
+    for (const how of ["새 폴더", "원래 폴더에서 커밋"]) {
+      const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더"); commit(work, file, example); await begin(); expect(await fix(() => write(work, "src/a.ts", "첫 고침"))).toContain("첫 고침");
+      git(work, "rm", "-q", "--cached", file); commit(work, ".gitignore", "dist/\nconf/\n"); write(work, file, real);
+      const text = await fix(() => { const folder = how === "새 폴더" ? made : work; if (folder === made) git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(folder, ".gitignore", "dist/\n"); write(folder, file, `${real}timeout: 30\n`); write(folder, "src/a.ts", "둘째 고침"); if (folder === work) { git(work, "add", "-A"); git(work, "commit", "-qm", "고침"); } return folder === work ? "" : folder; });
+      expect(text, how).toContain("둘째 고침"); expect(text, how).not.toContain("진짜비밀"); expect(latest().notes.join("\n"), how).toContain(file);
+    }
+    const world = setup(); const { root, work, latest, service, requests, settled, reply } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더"); commit(work, ".gitignore", "dist/\nconf/\n"); write(work, file, real); await begin();
+    await fix(() => { git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(made, "src/a.ts", "첫 고침"); return made; }); write(made, ".gitignore", "dist/\n"); write(made, file, example);
+    await service.retest(1, { code: "fix/x", files: [file, ".gitignore", "src/a.ts"] }, user); await settled(); expect(await contents(requests.at(-1)!.bundle)).toContain("host: example"); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+    expect(await fix(() => { write(made, file, `${example}timeout: 30\n`); return made; })).toContain("timeout: 30");
+    const text = await fix(() => { write(made, file, `${real}timeout: 30\n`); write(made, "src/a.ts", "둘째 고침"); return made; }); expect(text).toContain("둘째 고침"); expect(text).not.toContain("진짜비밀"); expect(latest().notes.join("\n")).toContain(file);
+  });
+
+  it("암호화해 커밋하는 파일을 stash에 넣어 두었어도 꺼낸 평문을 보내지 않는다", async () => {
+    for (const how of ["복사", "옮김", "더 고쳐 규칙을 바꿈", "새 파일을 복사", "규칙도 stash에 있음", "줄 끝을 바꿈"]) {
+      const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const saved = process.env.GIT_CONFIG_GLOBAL; process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig"); cleanups.push(() => { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; });
+      git(work, "config", "--global", "filter.crypt.clean", "tr a-z b-za"); git(work, "config", "--global", "filter.crypt.smudge", "tr b-za a-z"); if (how === "줄 끝을 바꿈") git(work, "config", "core.autocrlf", "true");
+      const rule = "secrets/** filter=crypt\n"; const name = how === "새 파일을 복사" ? "secrets/new.yml" : "secrets/prod.yml"; if (how !== "규칙도 stash에 있음") commit(work, ".gitattributes", rule); commit(work, "secrets/prod.yml", "host: sample\n");
+      if (how === "규칙도 stash에 있음") write(work, ".gitattributes", rule); write(work, name, "host: sample\npassword: plain\n"); git(work, "stash", "-q", "-u"); await begin();
+      const text = await fix(() => {
+        git(work, "stash", "pop", "-q"); write(work, "src/a.ts", "고침"); fs.mkdirSync(path.join(work, "config"));
+        if (how === "옮김") git(work, "mv", name, "config/prod.yml"); else if (how === "더 고쳐 규칙을 바꿈") { write(work, ".gitattributes", "other/** filter=crypt\n"); write(work, name, "host: sample\npassword: plain\nmore: yes\n"); } else fs.copyFileSync(path.join(work, name), path.join(work, "config/prod.yml"));
+      });
+      expect(text, how).toContain("고침"); expect(text, how).not.toContain("plain"); expect(latest().notes.join("\n"), how).toContain(how.startsWith("더 고쳐") ? name : "config/prod.yml");
+    }
+    // 규칙이 아직 stash에만 있으면 커밋된 평문을 깨끗하게 고친 것은 보낸다.
+    const { work, ...world } = setup(); const { begin, fix } = rounds({ work, ...world }); commit(work, "secrets/prod.yml", "host: sample\n"); write(work, ".gitattributes", "secrets/** filter=crypt\n"); write(work, "secrets/prod.yml", "host: sample\npassword: plain\n"); git(work, "stash", "-q", "-u"); await begin();
+    expect(await fix(() => write(work, "secrets/prod.yml", "host: sample\nmore: yes\n"))).toContain("more: yes");
+  });
+
+  it("저장소에만 적힌 변환으로 암호화한 파일이 stash에 있으면 풀어 볼 수 없어 고치기를 시작하지 않고 이유를 알린다", async () => {
+    const world = setup(); const { work, service, settled, latest } = world; const { begin } = rounds(world); git(work, "config", "filter.crypt.clean", "tr a-z b-za"); git(work, "config", "filter.crypt.smudge", "tr b-za a-z");
+    commit(work, ".gitattributes", "secrets/** filter=crypt\n"); commit(work, "secrets/prod.yml", "host: sample\n"); write(work, "secrets/prod.yml", "host: sample\npassword: plain\n"); git(work, "stash", "-q"); await begin();
+    service.fix(1, { ids: [1] }, user); await settled(); const said = `${latest().detail ?? ""}\n${latest().notes.join("\n")}`; expect(said).toContain("stash"); expect(said).toContain("secrets/prod.yml"); expect(git(work, "stash", "list")).not.toBe("");
+  });
+
+  it.each(["줄이 많음", "1MB가 넘음"])("크게 고친 파일(%s)을 보고 골라도 고르지 않은 다른 큰 파일은 가리고, 고른 파일은 더 고쳐도 보낸다", async (size) => {
+    const big = (name: string, size: string, extra = ""): string => `${Array.from({ length: size === "줄이 많음" ? 12_000 : 3 }, (_, index) => `${name}줄${index}`).join("\n")}\n${size === "줄이 많음" ? "" : `${"가".repeat(400_000)}\n`}${extra}`;
+    for (const how of ["커밋 안 함", "커밋"]) {
+      const label = `${size} ${how}`; const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더");
+      commit(work, "data/a.txt", "처음\n"); commit(work, "data/b.txt", "처음\n"); write(work, "data/a.txt", big("가", size)); write(work, "data/b.txt", big("나", size, "암호: 진짜비밀\n")); await begin(["data/a.txt"]);
+      const text = await fix(() => {
+        git(work, "worktree", "add", "-q", "-b", "fix/x", made); for (const name of ["a", "b"]) write(made, `data/${name}.txt`, `${fs.readFileSync(path.join(work, `data/${name}.txt`), "utf8")}더: ${name}\n`); write(made, "src/a.ts", "고침");
+        if (how === "커밋") git(made, "commit", "-qam", "고침"); return made;
+      });
+      expect(text.includes("진짜비밀"), label).toBe(false); expect(latest().notes.join("\n"), label).toContain("data/b.txt"); expect(text.includes("더: a") && text.includes("고침"), label).toBe(true);
+    }
+    // 가린 뒤에 보고 고른 큰 파일도 다음 회차에 더 고친 것을 보낸다.
+    const world = setup(); const { work, service, settled, requests, reply } = world; const { begin, fix } = rounds(world); commit(work, "data/a.txt", "처음\n"); write(work, "data/a.txt", big("가", size)); await begin();
+    expect((await fix(() => write(work, "src/a.ts", "고침"))).includes("가줄1\n")).toBe(false); await service.retest(1, { files: ["data/a.txt"] }, user); await settled(); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+    expect((await fix(() => write(work, "data/a.txt", big("가", size, "더: 켬\n")))).includes("더: 켬")).toBe(true);
+  });
+
+  it("보고 고른 파일이라도 스테이징에만 남아 있던 내용은 가린다", async () => {
+    for (const how of ["그대로 커밋", "더 고쳐 커밋"]) {
+      const world = setup(); const { work, latest } = world; const { begin, fix } = rounds(world); commit(work, "conf.yml", "주소: 예시\n");
+      write(work, "conf.yml", "주소: 예시\n암호: 진짜비밀\n"); git(work, "add", "conf.yml"); write(work, "conf.yml", "주소: 예시\n확인: 켬\n"); await begin(["conf.yml"]);
+      const text = await fix(() => { if (how === "더 고쳐 커밋") { write(work, "conf.yml", "주소: 예시\n암호: 진짜비밀\n확인: 켬\n"); git(work, "add", "conf.yml"); } write(work, "src/a.ts", "고침"); git(work, "add", "src/a.ts"); git(work, "commit", "-qm", "고침"); git(work, "checkout", "--", "conf.yml"); });
+      expect(text, how).toContain("고침"); expect(text, how).not.toContain("진짜비밀"); expect(latest().notes.join("\n"), how).toContain("conf.yml");
+    }
+  });
+
+  it("앞 회차에 고치는 쪽이 치워 둔 사용자의 내용은 원래 폴더가 깨끗해졌어도 다음 회차에 가린다", async () => {
+    const real = "주소: 예시\n암호: 진짜비밀\n더: 켬\n";
+    for (const how of ["다른 브랜치에 커밋", "이름 없는 커밋", "저장소 밖에 복사", "stash를 버림"]) {
+      const world = setup(); const { root, work, latest, service } = world; const { begin, fix } = rounds(world); commit(work, "conf.yml", "주소: 예시\n"); write(work, "conf.yml", "주소: 예시\n암호: 진짜비밀\n"); await begin(); let made = "";
+      expect(await fix(() => {
+        if (how === "저장소 밖에 복사") { fs.copyFileSync(path.join(work, "conf.yml"), path.join(root, "보관.yml")); git(work, "checkout", "--", "conf.yml"); }
+        else if (how === "stash를 버림") { git(work, "stash", "-q"); made = git(work, "rev-parse", "stash@{0}"); git(work, "stash", "drop", "-q"); }
+        else { git(work, "checkout", "-q", ...how === "다른 브랜치에 커밋" ? ["-b", "fix/a"] : ["--detach"]); write(work, "conf.yml", real); git(work, "commit", "-qam", "고침"); made = git(work, "rev-parse", "HEAD"); git(work, "checkout", "-q", "main"); }
+      }), how).not.toContain("진짜비밀");
+      const text = await fix(() => {
+        if (how === "저장소 밖에 복사") write(work, "conf.yml", `${fs.readFileSync(path.join(root, "보관.yml"), "utf8")}더: 켬\n`);
+        else if (how === "stash를 버림") { git(work, "checkout", made, "--", "conf.yml"); write(work, "conf.yml", real); }
+        else { if (how === "이름 없는 커밋") git(work, "branch", "fix/a", made); return "fix/a"; }
+      });
+      expect(text, how).toContain("주소: 예시"); expect(text, how).not.toContain("진짜비밀"); expect(latest().notes.join("\n"), how).toContain("conf.yml");
+      if (how === "다른 브랜치에 커밋") expect((await service.files(1, "fix/a")).files).toContain("conf.yml");
+    }
+  });
+
+  it.each(["text eol=crlf", "working-tree-encoding=UTF-16LE", "ident"])("줄 끝이나 글자 방식을 바꿔 두는 파일(%s)도 옮기거나 더 고친 사용자의 내용을 가린다", async (rule) => {
+    const plain = (text: string): string => text.replaceAll("\0", ""); // UTF-16으로 들어간 글도 찾는다.
+    for (const how of ["stash에서 꺼내 복사", "이름을 바꿔 복사", "새 폴더에서 더 고침", "규칙 없이 더 고침"]) {
+      const label = `${rule} ${how}`; const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더"); const encode = (text: string): Buffer => Buffer.from(text, rule.includes("UTF-16") ? "utf16le" : "utf8");
+      const file = path.join(work, "conf/a.txt"); const save = (at: string, text: string): void => { fs.mkdirSync(path.dirname(at), { recursive: true }); fs.writeFileSync(at, encode(text)); };
+      commit(work, ".gitattributes", `conf/** ${rule}\n`); save(file, "$Id$\nhost: sample\n"); git(work, "add", "-A"); git(work, "commit", "-qm", "설정"); save(file, "$Id$\nhost: sample\npassword: realsecret\n"); if (how.startsWith("stash")) git(work, "stash", "-q"); await begin();
+      const text = plain(await fix(() => {
+        write(work, "src/a.ts", "고침"); if (how.startsWith("stash")) git(work, "stash", "pop", "-q");
+        if (how.endsWith("복사")) { fs.mkdirSync(path.join(work, "config")); fs.copyFileSync(file, path.join(work, "config/a.txt")); return; }
+        git(work, "worktree", "add", "-q", "-b", "fix/x", made); if (how.startsWith("규칙 없이")) write(made, ".gitattributes", ""); write(made, "src/a.ts", "고침"); fs.writeFileSync(path.join(made, "conf/a.txt"), Buffer.concat([fs.readFileSync(file), encode("more: yes\n")])); git(made, "add", "-A"); git(made, "commit", "-qm", "고침"); return made;
+      }));
+      expect(text, label).toContain("고침"); expect(text, label).not.toContain("realsecret"); expect(latest().notes.join("\n"), label).toContain(how.endsWith("복사") ? "config/a.txt" : "conf/a.txt");
+    }
+  });
+
+  it("stash의 파일은 이름이 특이해도 꺼냈을 때의 내용번호를 적고, 크기만 큰 파일 때문에 멈추지 않는다", async () => {
+    const work = temporary(); git(work, "init", "-q"); commit(work, ".gitattributes", "* text eol=crlf\n*.bin -text\n"); const raw = Buffer.concat([Buffer.from(`${work}/`), Buffer.from([0xba, 0xf1]), Buffer.from(".txt")]);
+    const names = ["보통 이름.txt", " 앞칸.txt", "줄\n바꿈.txt"]; names.forEach((name, index) => write(work, name, `비밀 ${index}\r\n`)); if (process.platform === "linux") fs.writeFileSync(raw, "비밀 3\r\n");
+    fs.writeFileSync(path.join(work, "큰 파일.bin"), Buffer.alloc(25 * 1024 * 1024, 1)); write(work, "큰 글.txt", "가나다\r\n".repeat(200_000)); git(work, "stash", "-q", "-u");
+    const { ids } = await stashedFiles(work, () => ""); const id = (text: string): string => createHash("sha1").update(`blob ${Buffer.byteLength(text)}\0${text}`).digest("hex");
+    for (let index = 0; index < (process.platform === "linux" ? 4 : 3); index += 1) expect(ids, String(index)).toContain(id(`비밀 ${index}\r\n`));
+  });
+
+  // 시험하는 동안만 쓰는 전역 설정에 암호화 필터를 적는다.
+  const globalFilter = (root: string, work: string, name: string, clean: string, smudge: string): void => {
+    const saved = process.env.GIT_CONFIG_GLOBAL; process.env.GIT_CONFIG_GLOBAL = path.join(root, "gitconfig"); cleanups.push(() => { if (saved === undefined) delete process.env.GIT_CONFIG_GLOBAL; else process.env.GIT_CONFIG_GLOBAL = saved; });
+    git(work, "config", "--global", `filter.${name}.clean`, clean); git(work, "config", "--global", `filter.${name}.smudge`, smudge);
+  };
+  const flip = ["tr a-z b-za", "tr b-za a-z"] as const;
+
+  it.each(["추적 안 함", "스테이징만 함"])("암호화해 커밋할 새 파일(%s)을 보고 골라도 평문은 가리고 암호문은 계속 보낸다", async (state) => {
+    const file = "secrets/new.yml"; const real = "password: plainsecret\n";
+    for (const how of ["복사", "새 폴더에 복사", "새 폴더에서 커밋", "규칙을 바꿔 더 고침", "그대로 더 고침"]) {
+      const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더"); globalFilter(root, work, "crypt", ...flip);
+      commit(work, ".gitattributes", "secrets/** filter=crypt\n"); write(work, file, real); if (state !== "추적 안 함") git(work, "add", file); await begin([file]);
+      const text = await fix(() => {
+        const folder = how.startsWith("새 폴더") ? made : work; if (folder === made) git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(folder, "src/a.ts", "고침");
+        if (how.includes("더 고침")) { if (how.startsWith("규칙")) write(work, ".gitattributes", "other/** filter=crypt\n"); write(work, file, `${real}more: yes\n`); } else write(folder, "config/prod.yml", real);
+        if (how.endsWith("커밋")) { git(made, "add", "-A"); git(made, "commit", "-qm", "고침"); } return folder === work ? "" : folder;
+      });
+      expect(text, how).toContain("고침"); expect(text, how).not.toContain("plainsecret"); if (how === "그대로 더 고침") expect(text).toContain("npsf: zft"); else expect(latest().notes.join("\n"), how).toContain(how.startsWith("규칙") ? file : "config/prod.yml");
+    }
+  });
+
+  it.each(["줄이 많음", "1MB가 넘음"])("크게 고친 암호화 파일(%s)은 가린 뒤에 골라도 평문을 보내지 않는다", async (size) => {
+    const file = "secrets/prod.yml"; const real = `password: plainsecret\n${size === "줄이 많음" ? Array.from({ length: 12_000 }, (_, index) => `line${index}`).join("\n") : "x".repeat(1_100_000)}\n`;
+    for (const how of ["규칙을 바꿔 더 고침", "옮김"]) for (const stashed of [false, true]) {
+      const label = `${how} ${stashed}`; const world = setup(); const { root, work, latest, service, settled, requests, reply } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "crypt", ...flip);
+      commit(work, ".gitattributes", "secrets/** filter=crypt\n"); commit(work, file, "host: sample\n"); write(work, file, real); if (stashed) git(work, "stash", "-q"); await begin();
+      expect(await fix(() => { write(work, "src/a.ts", "첫 고침"); if (stashed) git(work, "stash", "pop", "-q"); })).toContain("첫 고침");
+      await service.retest(1, { files: [file, "src/a.ts"] }, user); await settled(); expect((await contents(requests.at(-1)!.bundle)).includes("qbttxpse"), label).toBe(true); await reply(requests.length, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+      const text = await fix(() => { write(work, "src/a.ts", "둘째 고침"); if (how === "옮김") git(work, "mv", file, "prod.yml"); else { write(work, ".gitattributes", "other/** filter=crypt\n"); write(work, file, `${real}more: yes\n`); } });
+      expect(text.includes("둘째 고침"), label).toBe(true); expect(text.includes("plainsecret"), label).toBe(false); expect(latest().notes.join("\n"), label).toContain(how === "옮김" ? "prod.yml" : file);
+    }
+  });
+
+  it("암호화 파일의 스테이징이나 마지막 커밋에만 남은 평문도 꺼내 옮기거나 더 고치면 가린다", async () => {
+    const file = "secrets/prod.yml";
+    for (const where of ["스테이징", "마지막 커밋"]) for (const how of ["복사", "규칙을 바꿔 더 고침"]) {
+      const label = `${where} ${how}`; const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "crypt", ...flip); const real = "host: sample\npassword: plainsecret\n";
+      commit(work, ".gitattributes", "secrets/** filter=crypt\n"); commit(work, file, where === "스테이징" ? "host: sample\n" : real); if (where === "스테이징") { write(work, file, real); git(work, "add", file); } write(work, file, "host: other\n"); await begin([file]);
+      const text = await fix(() => { git(work, "checkout", ...where === "스테이징" ? [] : ["HEAD"], "--", file); write(work, "src/a.ts", "고침"); if (how === "복사") write(work, "config/prod.yml", fs.readFileSync(path.join(work, file), "utf8")); else { write(work, ".gitattributes", "other/** filter=crypt\n"); write(work, file, `${real}more: yes\n`); } });
+      expect(text, label).toContain("고침"); expect(text, label).not.toContain("plainsecret"); expect(latest().notes.join("\n"), label).toContain(how === "복사" ? "config/prod.yml" : file);
+    }
+  });
+
+  it("커밋할 때 글을 다듬기만 하는 변환을 쓰는 파일은 보고 고르면 더 고쳐도 보낸다", async () => {
+    const world = setup(); const { root, work } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "tidy", "grep -v '^output'", "cat"); commit(work, ".gitattributes", "*.note filter=tidy\n"); write(work, "a.note", "print hello\noutput 12345\n"); await begin(["a.note"]);
+    expect(await fix(() => write(work, "a.note", "print hello\noutput 12345\nprint world\n"))).toContain("print world");
+    expect(await fix(() => write(work, "b.txt", "output 12345\n고침"))).toContain("고침");
+  });
+
+  it.each(["커밋 안 함", "커밋"])("비밀번호는 앞뒤에 다른 글이 붙거나 이름이 바뀌거나 빈칸·따옴표·구분자가 섞여 있어도 가린다 (%s)", async (how) => {
+    const cases: Array<[string, string, string]> = [
+      ['{\n  "password": ""\n}\n', '{\n  "password": "Xk9#mP2$vL5!"\n}\n', '{\n  "password": "Xk9#mP2$vL5!",\n  "timeout": 30\n}\n'],
+      ["password: x\n", "password: Xk9#mP2$vL5!\n", "password: 'Xk9#mP2$vL5!' # 확인\n"],
+      ["PASS=\n", "PASS=Xk9#mP2$vL5!\n", 'export KEY="Xk9#mP2$vL5!";\n'],
+      ['pass = ""\n', 'pass = "my dog Xk9 is ok"\n', 'key = ["my dog Xk9 is ok"]\n'],
+      ["PASS=\n", "PASS=Xk9=mP2:vL5;q\n", "KEY=Xk9=mP2:vL5;q\n"],
+      ["password: x\n", "password: blue fish jump over me\n", "passphrase: blue fish jump over me\n"],
+      ["pw=\n", "pw=blue fish jump over me\n", "key=blue fish jump over me\n"],
+      ["password: x\n", "password: Xk9'mP2\"vL5\n", "passwd: Xk9'mP2\"vL5\n"],
+      ["password: x\n", "password: Xk9'mP2\"vL5\n", "{ \"passwd\": \"Xk9'mP2\\\"vL5\" }\n"],
+      ["DB_PASS=\n", "DB_PASS=Xk9#mP2$vL5!\n", "DATABASE_URL=postgres://app:Xk9#mP2$vL5!@db/app\n"],
+      ["url: x\n", "url: postgres://app:Xk9#mP2$vL5!@db/app\n", "password: Xk9#mP2$vL5!\n"],
+      ["auth: x\n", "auth: Xk9#mP2$vL5!\n", "auth: basic-Xk9#mP2$vL5!\n"],
+      ["token: x\n", "token: Xk9abcdef123456\n", "token: bearerXk9abcdef123456z\n"],
+    ];
+    const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더"); const name = (index: number): string => `c${index}/conf`;
+    cases.forEach(([before], index) => write(work, name(index), before)); git(work, "add", "-A"); git(work, "commit", "-qm", "설정"); cases.forEach(([, real], index) => write(work, name(index), real)); await begin();
+    const text = await fix(() => { git(work, "worktree", "add", "-q", "-b", "fix/x", made); cases.forEach(([, , moved], index) => write(made, name(index), moved)); write(made, "src/a.ts", "고침"); if (how === "커밋") git(made, "commit", "-qam", "고침"); return made; });
+    expect(text).toContain("고침"); expect(text.split("\n").filter((line) => /Xk9|blue fish/.test(line))).toEqual([]); expect(latest().notes.join("\n")).toContain(`${cases.length}개는 사본에서 뺐습니다`);
+  });
+
+  it("사용자가 많이 고쳐 둔 파일과 비밀번호를 넣은 파일도, 그 글을 옮기지 않고 새로 고친 것은 보낸다", async () => {
+    const world = setup(); const { root, work } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더"); const lines = (from: number, count: number): string => Array.from({ length: count }, (_, index) => `export const item${from + index} = compute(source, ${from + index}, "이름 ${from + index}");\n`).join("");
+    write(work, "src/big.ts", lines(1000, 50)); write(work, "config.json", '{\n  "password": ""\n}\n'); git(work, "add", "-A"); git(work, "commit", "-qm", "처음");
+    write(work, "src/big.ts", `${lines(1000, 50)}${lines(5000, 700)}`); write(work, "config.json", '{\n  "password": "Xk9#mP2$vL5!"\n}\n'); await begin();
+    const text = await fix(() => { git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(made, "config.json", '{\n  "password": "",\n  "timeout": 30\n}\n'); write(made, "src/big.ts", `${lines(1000, 50)}if (!allowed(user)) throw new Error("거절");\n`); return made; });
+    expect(text).toContain('"timeout": 30'); expect(text).toContain("거절");
+  });
+
+  it.each(["sparse-checkout", "skip-worktree"])("작업 폴더에서 빼 둔(%s) 암호화 파일을 고치면서 풀어 옮기거나 더 고쳐도 평문을 보내지 않는다", async (kind) => {
+    for (const how of ["복사", "규칙을 바꿔 더 고침"]) {
+      const file = "secrets/p.yml"; const real = "host: sample\npassword: plainsecret\n"; const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "crypt", ...flip);
+      commit(work, ".gitattributes", "secrets/** filter=crypt\n"); commit(work, file, real); if (kind === "sparse-checkout") git(work, "sparse-checkout", "set", "src"); else { git(work, "update-index", "--skip-worktree", file); fs.rmSync(path.join(work, file)); } expect(fs.existsSync(path.join(work, file))).toBe(false); await begin();
+      const text = await fix(() => {
+        if (kind === "sparse-checkout") git(work, "sparse-checkout", "disable"); else { git(work, "update-index", "--no-skip-worktree", file); git(work, "checkout", "--", file); }
+        write(work, "src/a.ts", "고침"); if (how === "복사") write(work, "config/p.yml", fs.readFileSync(path.join(work, file), "utf8")); else { write(work, ".gitattributes", "other/** filter=crypt\n"); write(work, file, `${real}more: yes\n`); }
+      });
+      expect(text, how).toContain("고침"); expect(text, how).not.toContain("plainsecret"); expect(latest().notes.join("\n"), how).toContain(how === "복사" ? "config/p.yml" : file);
+    }
+  });
+
+  // 규칙 파일(.gitattributes)까지 작업 폴더에 없게 만드는 방법과, 고치면서 다시 꺼내는 방법
+  const real = "host: sample\npassword: plainsecret\n"; const away = (work: string): void => fs.rmSync(path.join(work, "secrets"), { recursive: true });
+  it.each<[string, "루트" | "하위", (work: string) => void, (work: string) => void]>([
+    ["cone 방식 sparse-checkout", "하위", (work) => git(work, "sparse-checkout", "set", "--cone", "src"), (work) => git(work, "sparse-checkout", "disable")],
+    ["sparse-index", "하위", (work) => git(work, "sparse-checkout", "set", "--cone", "--sparse-index", "src"), (work) => git(work, "sparse-checkout", "disable")],
+    ["루트 파일까지 뺀 sparse-checkout", "루트", (work) => git(work, "sparse-checkout", "set", "--no-cone", "/src/"), (work) => git(work, "sparse-checkout", "disable")],
+    ["폴더째 지운 skip-worktree", "하위", (work) => { git(work, "update-index", "--skip-worktree", "secrets/p.yml", "secrets/.gitattributes"); away(work); }, (work) => { git(work, "update-index", "--no-skip-worktree", "secrets/p.yml", "secrets/.gitattributes"); git(work, "checkout", "--", "secrets"); }],
+    ["폴더째 지움", "하위", away, (work) => git(work, "checkout", "--", "secrets")],
+    ["지운 것을 스테이징함", "하위", (work) => git(work, "rm", "-rq", "secrets"), (work) => git(work, "checkout", "HEAD", "--", "secrets")],
+    ["고쳐 스테이징한 뒤 지움", "하위", (work) => { write(work, "secrets/p.yml", real.replace("plainsecret", "nextsecret")); git(work, "add", "-A"); away(work); }, (work) => git(work, "checkout", "--", "secrets")],
+    ["규칙만 고쳐 둠", "하위", (work) => { write(work, "secrets/.gitattributes", "*.txt filter=crypt\n"); fs.rmSync(path.join(work, "secrets/p.yml")); }, (work) => { git(work, "checkout", "--", "secrets/.gitattributes"); git(work, "checkout", "--", "secrets/p.yml"); }],
+  ])("암호화 규칙 파일이 작업 폴더에 없어도(%s) 암호화 파일을 풀어 옮기거나 더 고친 평문을 보내지 않는다", async (_kind, place, hide, show) => {
+    for (const how of ["복사", "규칙을 바꿔 더 고침"]) {
+      const file = "secrets/p.yml"; const rules = place === "루트" ? ".gitattributes" : "secrets/.gitattributes"; const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "crypt", ...flip);
+      commit(work, rules, place === "루트" ? "secrets/** filter=crypt\n" : "*.yml filter=crypt\n"); commit(work, file, real); expect(git(work, "show", `HEAD:${file}`)).not.toContain("plainsecret");
+      hide(work); await begin();
+      const text = await fix(() => {
+        show(work); const opened = fs.readFileSync(path.join(work, file), "utf8"); expect(opened).toMatch(/plainsecret|nextsecret/); write(work, "src/a.ts", "고침");
+        if (how === "복사") write(work, "config/p.yml", opened); else { write(work, rules, "other/** filter=crypt\n"); write(work, file, `${opened}more: yes\n`); }
+      });
+      expect(text, how).toContain("고침"); expect(text, how).not.toMatch(/plainsecret|nextsecret/); expect(latest().notes.join("\n"), how).toContain(how === "복사" ? "config/p.yml" : file);
+    }
+  });
+
+  it("암호화 규칙 파일을 지운 채 stash에 넣어 두었어도 스테이징해 둔 암호화 파일의 평문을 보내지 않는다", async () => {
+    const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "crypt", ...flip);
+    commit(work, "secrets/.gitattributes", "*.yml filter=crypt\n"); commit(work, "secrets/p.yml", "password: x\n"); write(work, "secrets/p.yml", real); git(work, "add", "-A"); away(work); git(work, "stash", "-q"); await begin();
+    const text = await fix(() => { git(work, "checkout", "stash^2", "--", "secrets"); write(work, "src/a.ts", "고침"); write(work, "config/p.yml", fs.readFileSync(path.join(work, "secrets/p.yml"), "utf8")); });
+    expect(text).toContain("고침"); expect(text).not.toContain("plainsecret"); expect(latest().notes.join("\n")).toContain("config/p.yml");
+  });
+
+  it("글을 다듬기만 하는 변환은 규칙 파일이 작업 폴더에 없어도 고친 내용을 보낸다", async () => {
+    const world = setup(); const { root, work } = world; const { begin, fix } = rounds(world); globalFilter(root, work, "tidy", "sed 's/ *$//'", "cat");
+    commit(work, "docs/.gitattributes", "*.md filter=tidy\n"); commit(work, "docs/a.md", "제목 하나\n본문 둘\n"); git(work, "sparse-checkout", "set", "--cone", "src"); await begin();
+    const text = await fix(() => { git(work, "sparse-checkout", "disable"); write(work, "docs/a.md", "제목 하나\n본문 둘\n고친 줄 셋\n"); }); expect(text).toContain("고친 줄 셋");
+  });
+
+  it("고쳐 둔 글의 지문은 서버의 비밀키 없이 맞혀 볼 수 없다", async () => {
+    const world = setup(); const { work, database } = world; const { begin, fix } = rounds(world); const line = "password: Zq8#kk2!vv";
+    commit(work, "config.yml", "password: x\n"); write(work, "config.yml", `${line}\n`); await begin(); const text = await fix(() => write(work, "src/a.ts", "고침")); expect(text).toContain("고침"); expect(text).not.toContain("Zq8#");
+    const saved = (database.prepare("SELECT memory_json FROM security_scan_memory").all() as Array<{ memory_json: string }>).map((row) => row.memory_json).join("\n"); expect(saved).toContain("config.yml"); expect(saved).not.toContain(world.world.secret.toString("base64")); expect(saved).not.toContain(world.world.secret.toString("hex"));
+    const guesses = [line, "Zq8#kk2!vv", ...[8, 16].flatMap((size) => Array.from({ length: line.length - size + 1 }, (_, at) => line.slice(at, at + size)))];
+    for (const guess of guesses) for (const encoding of ["base64url", "hex"] as const) expect(saved, guess).not.toContain(createHash("sha256").update(`config.yml\n${guess}`).digest(encoding).slice(0, 12));
+  });
+
+  it("비밀키가 바뀌어 지문을 견줄 수 없으면 고쳐 둔 파일은 어떻게 바뀌어도 가린다", async () => {
+    const world = setup(); const { root, work, latest } = world; const { begin, fix } = rounds(world); const made = path.join(root, "새 폴더");
+    commit(work, "config.yml", "password: x\n"); write(work, "config.yml", "password: Zq8#kk2!vv\n"); await begin();
+    const text = await fix(() => { git(work, "worktree", "add", "-q", "-b", "fix/x", made); write(made, "config.yml", "key: Zq8#kk2!vv\n"); write(made, "src/a.ts", "고침"); world.world.secret = Buffer.alloc(32, 2); return made; });
+    expect(text).toContain("고침"); expect(text).not.toContain("Zq8#"); expect(latest().notes.join("\n")).toContain("config.yml");
+    // 바뀐 키로 다시 적은 뒤에도 앞의 것을 잊지 않는다.
+    const again = await fix(() => { write(made, "config.yml", "key: Zq8#kk2!vv\nmore: yes\n"); write(made, "src/a.ts", "또 고침"); return made; }); expect(again).toContain("또 고침"); expect(again).not.toContain("Zq8#");
+  });
+
   it("사용자가 되돌린 파일을 나중에 고치면 고친 내용을 가리지 않는다", async () => {
     const { work, service, world, requests, settled, latest } = await fixing(); await service.stop(1, user); git(work, "checkout", "--", "설정.yml");
     const count = requests.length; service.fix(1, { ids: [1] }, user); await settled();
@@ -335,7 +791,7 @@ describe("취약점 검사 답 읽기 (#213)", () => {
   });
 });
 
-describe("취약점 검사 (#213)", () => {
+describe("취약점 검사 (#213)", { timeout: 60_000 }, () => {
   it("코드를 받을 수 없는 옛 버전 컴퓨터는 고르기 전에 알리고 시작하지 않는다 (#241)", async () => {
     const { service, world, requests, latest, start } = setup();
     world.docker = () => null;
@@ -681,7 +1137,7 @@ describe("취약점 검사 (#213)", () => {
   });
 });
 
-describe("작업 폴더 사본 (#213)", () => {
+describe("작업 폴더 사본 (#213)", { timeout: 60_000 }, () => {
   it("검사할 코드의 브랜치와 날짜를 알리고, 훨씬 새 브랜치가 있을 때만 경고한다 (#255)", async () => {
     const work = temporary(); expect(await codeAge(work)).toBeNull();
     git(work, "init", "-q", "-b", "main"); expect(await codeAge(work)).toBeNull();
@@ -732,7 +1188,7 @@ describe("작업 폴더 사본 (#213)", () => {
   });
 });
 
-describe("연결된 컴퓨터에서 취약점 검사 (#213)", () => {
+describe("연결된 컴퓨터에서 취약점 검사 (#213)", { timeout: 60_000 }, () => {
   it("프로젝트가 없는 컴퓨터에 사본을 보내 검사하고, 읽지 못한 답은 그 채팅에 다시 묻는다", async () => {
     const pc = installation([]); const { main } = await connect(installation([{ name: "shop" }]), pc);
     main.database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();

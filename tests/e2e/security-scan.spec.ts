@@ -20,7 +20,7 @@ async function mockApi(page: Page) {
     if (url.pathname.startsWith("/api/chats/1/security-scan")) {
       if (state.missing) return route.fulfill({ status: 404, json: { error: "없음" } });
       if (url.pathname.endsWith("/options")) return route.fulfill({ json: OPTIONS });
-      if (url.pathname.endsWith("/files")) { const code = url.searchParams.get("code"); const files = !code ? FILES : code.startsWith("fix/") ? FIX_FILES : []; return route.fulfill({ json: { files, total: files.length } }); }
+      if (url.pathname.endsWith("/files")) { const code = url.searchParams.get("code"); const files = !code ? FILES : code.startsWith("fix/") ? FIX_FILES : []; return route.fulfill({ json: { files, total: files.length, ...(code ? {} : { unconverted: 2 }) } }); }
       if (url.pathname.endsWith("/dismiss")) { const { id } = route.request().postDataJSON(); state.scan!.findings = (state.scan!.findings as Array<Record<string, unknown>>).map((item) => item.id === id ? { ...item, status: "false", retest: null } : item); }
       else if (url.pathname.endsWith("/fix")) { state.fixed.push(route.request().postDataJSON()); Object.assign(state.scan!, { status: "running", phase: "fix", tasks: [] }); }
       else if (url.pathname.endsWith("/retest")) { state.rechecked.push(route.request().postDataJSON()); Object.assign(state.scan!, { status: "running", phase: "retest", repeat: false, round: 1, settings: { code: route.request().postDataJSON().code }, findings: (state.scan!.findings as Array<Record<string, unknown>>).map((item) => item.status === "false" ? item : { ...item, retest: "fixing" }) }); }
@@ -68,6 +68,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await finders.getByLabel("Codex").check(); await finders.getByLabel("Claude").check();
     // 함께 보낼 커밋하지 않은 파일을 보고 뺄 수 있다.
     await dialog.getByText("커밋하지 않은 파일 14개도 보냅니다").click();
+    await expect(dialog.getByText("암호화 같은 변환을 쓰는 파일 2개는 커밋된 내용으로 보냅니다.")).toBeVisible();
     await dialog.getByLabel(/고객사 회의 메모/).uncheck(); await expect(dialog.getByText("커밋하지 않은 파일 14개 중 1개 뺌")).toBeVisible();
     expect(await fits(dialog.locator(".scan-files"))).toBe(true); await page.screenshot({ path: `artifacts/security-files-${viewport.name}.png` });
     await dialog.getByRole("button", { name: "모두 넣기" }).click(); await dialog.getByRole("button", { name: "모두 빼기" }).click(); await expect(dialog.getByText("14개 중 14개 뺌")).toBeVisible();

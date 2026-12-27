@@ -16,7 +16,8 @@ export function CodeOptions({ codes }: { codes: Json[] }): React.ReactElement {
 }
 
 // 사본에 함께 들어갈 커밋하지 않은 파일과 고른 것. 여기에 없는 파일은 서버가 보내지 않는다.
-export interface ScanFileChoice { files: string[]; total: number; failed: boolean; chosen: string[]; choose: (files: string[]) => void }
+// unconverted는 저장소에만 적힌 변환 때문에 고친 내용을 보내지 않는 파일 수다.
+export interface ScanFileChoice { files: string[]; total: number; unconverted: number; failed: boolean; chosen: string[]; choose: (files: string[]) => void }
 
 // 고른 코드의 커밋하지 않은 파일을 읽는다. 처음에는 모두 고른다. code가 null이면 읽지 않고, 읽는 중에는 null을 돌려준다.
 export function useScanFiles(chatId: number, code: string | null): ScanFileChoice | null {
@@ -24,7 +25,7 @@ export function useScanFiles(chatId: number, code: string | null): ScanFileChoic
   useEffect(() => {
     if (code === null) return;
     let current = true; setState(null);
-    api(`/chats/${chatId}/security-scan/files?code=${encodeURIComponent(code)}`).then((data) => { if (current) setState({ code, files: data.files ?? [], total: data.total ?? 0, failed: false, chosen: data.files ?? [] }); }).catch(() => { if (current) setState({ code, files: [], total: 0, failed: true, chosen: [] }); });
+    api(`/chats/${chatId}/security-scan/files?code=${encodeURIComponent(code)}`).then((data) => { if (current) setState({ code, files: data.files ?? [], total: data.total ?? 0, unconverted: data.unconverted ?? 0, failed: false, chosen: data.files ?? [] }); }).catch(() => { if (current) setState({ code, files: [], total: 0, unconverted: 0, failed: true, chosen: [] }); });
     return () => { current = false; };
   }, [chatId, code]);
   // 코드를 막 바꿨을 때 앞 폴더의 목록으로 시작하지 않게 한다.
@@ -35,13 +36,14 @@ export function useScanFiles(chatId: number, code: string | null): ScanFileChoic
 export function ScanFiles({ files }: { files: ScanFileChoice | null }): React.ReactElement | null {
   if (!files) return null;
   if (files.failed) return <p className="project-form-note assignment-warning" role="note">커밋하지 않은 파일의 목록을 읽지 못해 커밋된 코드만 보냅니다.</p>;
-  if (!files.total) return null;
+  const unconverted = files.unconverted > 0 && <p className="project-form-note">암호화 같은 변환을 쓰는 파일 {files.unconverted}개는 커밋된 내용으로 보냅니다.</p>;
+  if (!files.total) return unconverted || null;
   const left = files.total - files.chosen.length;
-  return <details><summary>커밋하지 않은 파일 {files.total}개{left ? ` 중 ${left}개 뺌` : "도 보냅니다"}</summary><div className="scan-files">
+  return <>{unconverted}<details><summary>커밋하지 않은 파일 {files.total}개{left ? ` 중 ${left}개 뺌` : "도 보냅니다"}</summary><div className="scan-files">
     <button type="button" onClick={() => files.choose(files.chosen.length < files.files.length ? files.files : [])}>{files.chosen.length < files.files.length ? "모두 넣기" : "모두 빼기"}</button>
     {files.files.map((file) => <label className="check-row" key={file}><input type="checkbox" checked={files.chosen.includes(file)} onChange={(event) => files.choose(event.target.checked ? [...files.chosen, file] : files.chosen.filter((item) => item !== file))} /><span>{file}</span></label>)}
     {files.total > files.files.length && <p className="project-form-note">너무 많아 {files.files.length}개만 보여 주고 보냅니다. 나머지도 보내려면 먼저 커밋해 주세요.</p>}
-  </div></details>;
+  </div></details></>;
 }
 
 // 취약점을 검사할 범위, 깊이, 컴퓨터를 정하는 창(#213).

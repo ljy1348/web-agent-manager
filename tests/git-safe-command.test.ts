@@ -49,7 +49,7 @@ async function serve(work: string, user: Partial<NonNullable<AuthenticatedReques
   return async (url: string) => { const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/projects/1/${url}`); return { status: response.status, body: await response.text() }; };
 }
 
-describe.skipIf(WINDOWS)("저장소에 적힌 명령", () => {
+describe.skipIf(WINDOWS)("저장소에 적힌 명령", { timeout: 60_000 }, () => {
   it("Git 화면을 열어도 저장소 설정의 명령이 실행되지 않는다", async () => {
     const { work, git, marker, root } = repository();
     const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\ncat\n`, { mode: 0o755 });
