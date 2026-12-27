@@ -150,7 +150,7 @@ describe("history-sync 제목 자동 업그레이드와 수동 잠금", () => {
     const file = writeSessionFixture(sessionId, null);
     const { database, sync, approvals } = buildSynchronizer(config);
     sync.syncAll(false);
-    const hookResult = approvals.handleClaudeHook({ session_id: sessionId, tool_name: "AskUserQuestion", tool_input: { question: "선택" } });
+    const hookResult = approvals.handleClaudeHook({ session_id: sessionId, tool_name: "AskUserQuestion", tool_input: { question: "선택" } }, (database.prepare("SELECT id FROM chats WHERE provider_session_id = ?").get(sessionId) as { id: number }).id);
 
     fs.appendFileSync(file, `\n${JSON.stringify({
       type: "assistant",

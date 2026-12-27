@@ -36,12 +36,12 @@ function createChat(database: AppDatabase): number {
 describe("ApprovalService.handleClaudeHook 중복 방지", () => {
   it("같은 채팅에 같은 tool_name+tool_input의 재시도 훅이 오면 새 승인을 만들지 않고 기존 요청에 합류한다", async () => {
     const database = createTestDatabase();
-    createChat(database);
+    const chatId = createChat(database);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
     const input = { session_id: "s1", tool_name: "ExitPlanMode", tool_input: { plan: "내용", planFilePath: "/x.md" } };
 
-    const first = service.handleClaudeHook(input);
-    const second = service.handleClaudeHook(input);
+    const first = service.handleClaudeHook(input, chatId);
+    const second = service.handleClaudeHook(input, chatId);
 
     const pending = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").all();
     expect(pending).toHaveLength(1);
@@ -59,10 +59,10 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
 
   it("tool_input이 다르면(진짜 다른 요청) 각각 별도 승인으로 만든다", async () => {
     const database = createTestDatabase();
-    createChat(database);
+    const chatId = createChat(database);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
-    const first = service.handleClaudeHook({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } });
-    const second = service.handleClaudeHook({ session_id: "s1", tool_name: "Bash", tool_input: { command: "pwd" } });
+    const first = service.handleClaudeHook({ session_id: "s1", tool_name: "Bash", tool_input: { command: "ls" } }, chatId);
+    const second = service.handleClaudeHook({ session_id: "s1", tool_name: "Bash", tool_input: { command: "pwd" } }, chatId);
 
     const pending = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").all() as { id: string }[];
     expect(pending).toHaveLength(2);
@@ -127,7 +127,7 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     const chatId = createChat(database);
     database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
-    const pendingResult = service.handleClaudeHook({ session_id: "s1", tool_name: "AskUserQuestion", tool_input: { question: "선택" } });
+    const pendingResult = service.handleClaudeHook({ session_id: "s1", tool_name: "AskUserQuestion", tool_input: { question: "선택" } }, chatId);
     const approval = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").get() as { id: string };
 
     service.dismiss(approval.id, { id: 1, username: "admin", role: "admin" });
@@ -143,9 +143,9 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
 
   it("완료된 채팅에 남은 Claude 훅 요청은 닫고 HTTP 대기도 해제한다", async () => {
     const database = createTestDatabase();
-    createChat(database);
+    const chatId = createChat(database);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
-    const pendingResult = service.handleClaudeHook({ session_id: "s1", tool_name: "AskUserQuestion", tool_input: { question: "선택" } });
+    const pendingResult = service.handleClaudeHook({ session_id: "s1", tool_name: "AskUserQuestion", tool_input: { question: "선택" } }, chatId);
     const approval = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").get() as { id: string };
 
     database.prepare("UPDATE chats SET busy = 0, updated_at = datetime('now', '+1 second') WHERE provider_session_id = 's1'").run();
@@ -166,7 +166,7 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     const chatId = createChat(database);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
     const terminalId = service.createTerminalApproval(chatId, "claude", "선택", "confirm_yn", false);
-    const hookResult = service.handleClaudeHook({ session_id: "s1", tool_name: "AskUserQuestion", tool_input: { question: "선택" } });
+    const hookResult = service.handleClaudeHook({ session_id: "s1", tool_name: "AskUserQuestion", tool_input: { question: "선택" } }, chatId);
 
     service.closeCompletedClaudeApprovals(chatId, "Claude 응답이 완료되어 자동으로 정리되었습니다.");
 
@@ -285,17 +285,16 @@ describe("ApprovalService.handleClaudeHook 채팅 식별", () => {
     await expect(pending).resolves.toEqual({ hookSpecificOutput: { hookEventName: "PermissionRequest", decision: { behavior: "allow" } } });
   });
 
-  it("채팅 ID가 Claude 채팅이 아니면 기존 cwd 경로로 되돌아간다", async () => {
+  it("다른 공급자의 채팅이 보낸 훅은 본문에 적은 세션이나 폴더의 채팅에 카드를 띄우지 못한다", async () => {
     const database = createTestDatabase();
-    const { second, codex } = createTwoClaudeChats(database);
+    const { first, codex } = createTwoClaudeChats(database);
+    database.prepare("UPDATE chats SET provider_session_id = 'victim' WHERE id = ?").run(first);
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const question = { session_id: "victim", cwd: "/tmp/p", tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "비밀번호는?" }] } };
 
-    const pending = service.handleClaudeHook({ cwd: "/tmp/p", tool_name: "Bash", tool_input: { command: "pwd" } }, codex);
-    const approval = database.prepare("SELECT id, chat_id AS chatId FROM approvals WHERE status = 'pending'").get() as { id: string; chatId: number };
-    service.decide(approval.id, "decline", { id: 1, username: "admin", role: "admin" });
-
-    expect(approval.chatId).toBe(second);
-    await pending;
+    await expect(service.handleClaudeHook(question, codex)).resolves.toMatchObject({ hookSpecificOutput: { decision: { behavior: "deny" } } });
+    await expect(service.handleCodexHook(question, first)).resolves.toEqual({});
+    expect(database.prepare("SELECT COUNT(*) AS count FROM approvals").get()).toEqual({ count: 0 });
   });
 });
 
@@ -334,7 +333,7 @@ describe("ApprovalService.handleCodexHook(#95)", () => {
     const database = createTestDatabase();
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
 
-    await expect(service.handleCodexHook({ session_id: "unknown", tool_name: "Bash" }, null)).resolves.toEqual({});
+    await expect(service.handleCodexHook({ session_id: "unknown", tool_name: "Bash" }, 999)).resolves.toEqual({});
     expect(database.prepare("SELECT COUNT(*) AS count FROM approvals").get()).toEqual({ count: 0 });
   });
 
@@ -440,7 +439,7 @@ describe("공통 권한 요청 자동 승인", () => {
     const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), {
       notify: async (_id, type) => { events.push(type); },
     });
-    const result = await service.handleClaudeHook({ session_id: "s1", tool_name: "Bash" });
+    const result = await service.handleClaudeHook({ session_id: "s1", tool_name: "Bash" }, chatId);
     expect(result).toMatchObject({ hookSpecificOutput: { decision: { behavior: "allow" } } });
     expect(events).toEqual([]);
     for (const input of [
@@ -448,7 +447,7 @@ describe("공통 권한 요청 자동 승인", () => {
       { tool_name: "ExitPlanMode" }, { tool_name: "mcp__demo__request_user_input" }, { tool_name: "Unknown" },
       { tool_name: "mcp__demo__run", subtype: "request_user_dialog" }, { tool_name: "Bash", hook_event_name: "Elicitation" },
     ]) {
-      const waiting = service.handleClaudeHook({ session_id: "s1", ...input });
+      const waiting = service.handleClaudeHook({ session_id: "s1", ...input }, chatId);
       const row = database.prepare("SELECT id FROM approvals WHERE status = 'pending'").get() as { id: string };
       expect(row).toBeDefined();
       service.decide(row.id, "decline", { id: 1, username: "admin", role: "admin" });

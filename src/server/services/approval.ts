@@ -154,10 +154,9 @@ export class ApprovalService {
   // 순간 오류 등으로 재시도되면 CLI가 hook을 다시 호출하는데, 그때마다 새 승인을 만들면 사람이 볼
   // 카드가 중복으로 뜨고(실제로 겪음) 어느 쪽에 답해야 실제로 진행되는지 헷갈린다. 같은 채팅에 같은
   // tool_name+tool_input의 pending 요청이 이미 있으면 새로 만들지 않고 그 요청에 합류한다.
-  async handleClaudeHook(input: ClaudeHookRequest, chatIdHint: number | null = null): Promise<Record<string, unknown>> {
-    const chat = this.findHookChat("claude", input, chatIdHint);
-    if (!chat) return this.denyClaude("연결된 웹 채팅을 찾지 못했습니다.", false);
-    const { decision, answer } = await this.awaitHookDecision("claude", chat.id, input);
+  async handleClaudeHook(input: ClaudeHookRequest, chatId: number): Promise<Record<string, unknown>> {
+    if (!this.isChatOf("claude", chatId)) return this.denyClaude("연결된 웹 채팅을 찾지 못했습니다.", false);
+    const { decision, answer } = await this.awaitHookDecision("claude", chatId, input);
     if (decision === "accept") return this.allowClaude();
     if (decision === "acceptForSession") return this.allowClaudeForSession(input.permission_suggestions);
     // AskUserQuestion처럼 실제 선택·답변이 필요한 도구는 decline의 message에 그 답을 그대로 실어
@@ -168,10 +167,9 @@ export class ApprovalService {
   // Codex PermissionRequest 훅을 웹 승인으로 전환한다(#95). Codex 출력은 allow/deny뿐이라 세션 허용도
   // 1회 허용으로 보낸다(웹 카드도 Codex에는 세션 허용 버튼을 두지 않는다). 채팅을 못 찾으면 거부하지 않고
   // 결정 없이 돌려줘 Codex 기본 승인 화면(기존 화면 감지 경로)으로 넘어가게 한다.
-  async handleCodexHook(input: ClaudeHookRequest, chatIdHint: number | null = null): Promise<Record<string, unknown>> {
-    const chat = this.findHookChat("codex", input, chatIdHint);
-    if (!chat) return {};
-    const { decision, answer } = await this.awaitHookDecision("codex", chat.id, input);
+  async handleCodexHook(input: ClaudeHookRequest, chatId: number): Promise<Record<string, unknown>> {
+    if (!this.isChatOf("codex", chatId)) return {};
+    const { decision, answer } = await this.awaitHookDecision("codex", chatId, input);
     const behavior = decision === "accept" || decision === "acceptForSession" ? { behavior: "allow" } : {
       behavior: "deny",
       message: answer || (decision === "cancel" ? "사용자가 작업을 취소했습니다." : "사용자가 권한을 거부했습니다."),
@@ -475,25 +473,10 @@ export class ApprovalService {
     return true;
   }
 
-  // 훅이 전달한 채팅 ID를 우선하고, 없을 때만 세션 ID·작업 경로로 연결된 채팅을 찾는다. cwd 경로는
-  // 같은 프로젝트의 "가장 최근 채팅"을 고르는 추측이라 채팅 ID가 있으면 쓰지 않는다.
-  private findHookChat(provider: "claude" | "codex", input: ClaudeHookRequest, chatIdHint: number | null): { id: number } | null {
-    if (chatIdHint !== null) {
-      const byChatId = this.database.prepare("SELECT id FROM chats WHERE id = ? AND provider = ?").get(chatIdHint, provider) as { id: number } | undefined;
-      if (byChatId) return byChatId;
-    }
-    if (input.session_id) {
-      const bySession = this.database.prepare("SELECT id FROM chats WHERE provider = ? AND provider_session_id = ?").get(provider, input.session_id) as { id: number } | undefined;
-      if (bySession) return bySession;
-    }
-    if (input.cwd) {
-      const byCwd = this.database.prepare(`
-        SELECT c.id FROM chats c JOIN projects p ON p.id = c.project_id
-        WHERE c.provider = ? AND p.path = ? ORDER BY c.updated_at DESC LIMIT 1
-      `).get(provider, input.cwd) as { id: number } | undefined;
-      if (byCwd) return byCwd;
-    }
-    return null;
+  // 훅을 보낸 것으로 확인된 채팅이 그 공급자의 채팅인지 본다. 본문의 세션 ID나 폴더로 채팅을 추측하면
+  // 다른 채팅에 카드를 띄우고 그 답을 받아 갈 수 있어 쓰지 않는다.
+  private isChatOf(provider: "claude" | "codex", chatId: number): boolean {
+    return this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND provider = ?").get(chatId, provider) !== undefined;
   }
 
   // 승인 요청을 웹과 등록된 알림 채널에 알린다.
