@@ -228,7 +228,7 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     const hook = async (provider: string, cwd: string, tool: string, input: unknown) => {
       asked.length = 0;
       const event = provider === "antigravity" ? { cwd, toolCall: { name: tool, args: input } } : { cwd, tool_name: tool, tool_input: input };
-      const child = spawn(path.resolve("node_modules/.bin/tsx"), [path.resolve("scripts/tool-guard-bridge.ts"), provider, url], { env: { ...process.env, WEB_AGENT_MANAGER_CHAT_REF: "1.x", WEB_AGENT_MANAGER_WORKSPACE: w.tree } });
+      const child = spawn(process.execPath, [path.resolve("node_modules/tsx/dist/cli.mjs"), path.resolve("scripts/tool-guard-bridge.ts"), provider, url], { env: { ...process.env, WEB_AGENT_MANAGER_CHAT_REF: "1.x", WEB_AGENT_MANAGER_WORKSPACE: w.tree } });
       let output = ""; child.stdout.on("data", (chunk) => { output += chunk; }); child.stdin.end(JSON.stringify(event));
       await new Promise((resolve) => child.on("close", resolve));
       expect(output.includes('"deny"')).toBe(asked.length > 0);

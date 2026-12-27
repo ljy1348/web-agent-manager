@@ -15,7 +15,7 @@ describe("Vite 추가 허용 호스트", () => {
     try {
       await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
       const status = async (file: string, query = "") => (await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}${file}${query}`)).status;
-      const root = process.cwd();
+      const root = `/${process.cwd().replaceAll("\\", "/").replace(/^\//, "")}`; // 윈도우에서는 /D:/… 모양이 된다.
       for (const file of ["package.json", "src/server/index.ts", "docs/security-model.md"]) {
         for (const query of ["", "?raw", "?url", "?import&raw"]) expect(await status(`/@fs${root}/${file}`, query), `${file}${query}`).toBe(403);
       }

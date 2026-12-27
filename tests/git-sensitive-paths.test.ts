@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 import express from "express";
+import { WINDOWS } from "./support/platform";
 import type { Server } from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
@@ -215,8 +216,10 @@ describe("Git blob/diff는 파일 API와 같은 민감 경로 정책을 따른�
     const git = (...args: string[]): string => execFileSync("git", args, { cwd: repoPath, encoding: "utf8" });
     fs.mkdirSync(path.join(repoPath, "한글 폴더")); fs.writeFileSync(path.join(repoPath, "한글 폴더", ".env"), "SECRET=super-secret-token\n"); fs.writeFileSync(path.join(repoPath, "한글 폴더", "메모 1.md"), "보이는 메모\n");
     git("add", "-f", "."); git("commit", "-q", "-m", "secret"); git("mv", ".env", "env.txt"); git("commit", "-q", "-m", "rename");
+    const real = git("format-patch", "--stdout", "HEAD~2"); expect(withoutHiddenDiffs(real, allowed).hiddenFiles).toBe(3);
+    if (WINDOWS) return; // 윈도우는 셸 스크립트로 만든 가짜 gh를 실행하지 못한다.
     const bin = path.join(repoPath, "..", "bin"); fs.mkdirSync(bin);
-    fs.writeFileSync(path.join(repoPath, "..", "pr.patch"), git("format-patch", "--stdout", "HEAD~2"));
+    fs.writeFileSync(path.join(repoPath, "..", "pr.patch"), real);
     fs.writeFileSync(path.join(bin, "gh"), `#!/bin/sh\ncat "${path.join(repoPath, "..", "pr.patch")}"\n`, { mode: 0o755 });
     const original = process.env.PATH; process.env.PATH = `${bin}:${original}`;
     try {

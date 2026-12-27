@@ -133,7 +133,7 @@ describe("맡긴 채팅의 제한", () => {
 
 describe("권한 설정이 있는 채팅에서 나가는 길", () => {
   const profile = (permissions: object, taskKind = "implementation"): string => JSON.stringify({ taskKind, permissions });
-  const writable = profile({ sandbox: "workspace-write", approvalMode: "on-request", additionalWritePaths: ["/tmp"] });
+  const writable = profile({ sandbox: "workspace-write", approvalMode: "on-request", additionalWritePaths: [os.tmpdir()] });
 
   // 채팅 1에 권한 설정을 넣고, 채팅 1로서 맡기는 함수와 저장된 설정을 읽는 함수를 준다.
   function limited(config: string) {
@@ -162,7 +162,7 @@ describe("권한 설정이 있는 채팅에서 나가는 길", () => {
   it("자기보다 권한이 넓은 채팅과 다른 컴퓨터에는 맡길 수 없고, 같거나 좁은 채팅에는 맡길 수 있다", async () => {
     const { database, send } = limited(writable);
     const target = (config: string | null) => database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 2").run(config);
-    for (const wider of [null, profile({ sandbox: "danger-full-access" }, "operations"), profile({ sandbox: "workspace-write", approvalMode: "never" }), profile({ sandbox: "workspace-write", allowedTools: ["Bash"] }), profile({ sandbox: "workspace-write", additionalWritePaths: ["/usr"] })]) {
+    for (const wider of [null, profile({ sandbox: "danger-full-access" }, "operations"), profile({ sandbox: "workspace-write", approvalMode: "never" }), profile({ sandbox: "workspace-write", allowedTools: ["Bash"] }), profile({ sandbox: "workspace-write", additionalWritePaths: [os.homedir()] })]) {
       target(wider);
       await expect(send({ targetChatId: 2 })).rejects.toThrow("권한이 더 넓지 않은");
     }

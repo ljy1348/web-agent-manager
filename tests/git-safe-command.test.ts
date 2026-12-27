@@ -311,7 +311,7 @@ describe("코드 내용을 보는 권한", () => {
 
   it("손님은 코드를 볼 수 없고, 일반 사용자는 추적하지 않는 파일과 키 파일을 볼 수 없다", async () => {
     const { work, git } = repository();
-    fs.writeFileSync(path.join(work, "server.key"), "KEY_ONE"); fs.writeFileSync(path.join(work, ".env "), "ENV_SPACE"); fs.writeFileSync(path.join(work, " .env"), "ENV_LEAD");
+    fs.writeFileSync(path.join(work, "server.key"), "KEY_ONE"); if (!WINDOWS) fs.writeFileSync(path.join(work, ".env "), "ENV_SPACE"); /* 윈도우 파일 이름은 공백으로 끝날 수 없다. */ fs.writeFileSync(path.join(work, " .env"), "ENV_LEAD");
     git("add", "-f", "-A"); git("commit", "-qm", "비밀");
     fs.writeFileSync(path.join(work, "server.key"), "KEY_TWO"); fs.writeFileSync(path.join(work, "tracked.txt"), "TRACKED_CHANGE\n"); fs.writeFileSync(path.join(work, "note.txt"), "UNTRACKED"); fs.writeFileSync(path.join(work, "credentials.json"), "CREDENTIAL");
     const urls = ["git/diff", "git/commit/HEAD", "git/review?file=tracked.txt"];

@@ -404,7 +404,7 @@ describe("파일 API", () => {
     expect(isAgentControlFile(path.join(root, "src/agents/a.md"))).toBe(false);
     // macOS가 같은 파일로 여는 다른 글자. 아직 없는 파일이라 실제 이름으로는 알 수 없다.
     for (const file of ["AGENTſ.override.md", "CLAUDE.\u200clocal.md", ".mcp.jſon", ".baſhrc", ".gitconﬁg", ".ßh/config", ".ẞh/config", ".ſsh/config", "doc\u212a/AGENTſ.md"]) expect(isAgentControlFile(path.join(root, file)), file).toBe(true);
-    for (const file of ["AGENTſ.override.md", ".mcp.jſon", ".gitconﬁg"]) { expect((await upload(stale, file)).status, file).toBe(403); expect(fs.existsSync(path.join(root, file))).toBe(false); }
+    for (const file of ["AGENTſ.override.md", ".mcp.jſon", ".gitconﬁg"]) { expect((await upload(stale, file)).status, file).toBe(403); if (fs.existsSync(path.join(root, file))) expect(fs.readFileSync(path.join(root, file), "utf8"), file).toBe("원래"); /* macOS는 원래 있던 파일을 연다. */ }
     for (const file of files) {
       for (const response of [await save(stale, file), await upload(stale, file)]) expect([response.status, await response.json()], file).toEqual([403, expect.objectContaining({ reauthRequired: true })]);
       expect(fs.readFileSync(path.join(root, file), "utf8"), file).toBe("원래");
