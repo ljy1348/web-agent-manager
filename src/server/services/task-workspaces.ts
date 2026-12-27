@@ -39,8 +39,37 @@ async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv): Promis
 }
 
 // 작업 폴더의 현재 커밋. Git 저장소가 아니거나 커밋이 없으면 null이다.
-export async function headCommit(cwd: string): Promise<string | null> {
-  return git(cwd, ["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => null);
+export async function headCommit(cwd: string, ref = "HEAD"): Promise<string | null> {
+  return git(cwd, ["rev-parse", "--verify", `${ref}^{commit}`]).catch(() => null);
+}
+
+// 같은 저장소의 브랜치와 작업 폴더. id는 브랜치 이름이고, 브랜치가 없는 작업 폴더는 그 경로다(#262).
+export interface CodePlace { id: string; branch: string | null; folder: string | null; committedAt: string | null; current: boolean }
+export async function codePlaces(cwd: string): Promise<CodePlace[]> {
+  const [top, trees, refs] = await Promise.all([
+    git(cwd, ["rev-parse", "--show-toplevel"]), git(cwd, ["worktree", "list", "--porcelain", "-z"]),
+    git(cwd, ["for-each-ref", "--sort=-committerdate", "--format=%(refname) %(committerdate:iso-strict)", "refs/heads"]),
+  ]);
+  const folders = trees.split("\0\0").map((block) => block.split("\0")).flatMap((lines) => {
+    const value = (name: string): string | null => lines.find((line) => line.startsWith(`${name} `))?.slice(name.length + 1) ?? null;
+    const folder = value("worktree");
+    return folder && !lines.includes("bare") && fs.existsSync(folder) ? [{ folder, branch: value("branch"), head: value("HEAD") }] : [];
+  });
+  const branches = refs.split("\n").filter(Boolean).map((line) => {
+    const [ref, committedAt] = line.split(" "); const branch = ref.replace("refs/heads/", ""); const folder = folders.find((item) => item.branch === ref)?.folder ?? null;
+    return { id: branch, branch, folder, committedAt, current: folder === top };
+  });
+  const detached = await Promise.all(folders.filter((item) => !item.branch).map(async ({ folder }) => ({ id: folder, branch: null, folder, committedAt: await git(folder, ["log", "-1", "--format=%cI"]).catch(() => null), current: folder === top })));
+  return [...detached, ...branches].sort((left, right) => Number(right.current) - Number(left.current) || Date.parse(right.committedAt ?? "") - Date.parse(left.committedAt ?? ""));
+}
+
+// 이름이나 경로로 같은 저장소의 코드를 찾는다. 에이전트가 적은 값도 받으므로 목록에 없는 폴더는 받지 않는다.
+export async function findCode(cwd: string, wanted: string): Promise<CodePlace | null> {
+  const name = wanted.trim().replace(/^`|`$/g, "").replace(/^refs\/heads\//, "");
+  if (!name) return null;
+  const places = await codePlaces(cwd);
+  let folder = name; try { folder = fs.realpathSync(name); } catch { /* 경로가 아니면 이름으로만 찾는다. */ }
+  return places.find((item) => item.id === name) ?? (path.isAbsolute(name) ? places.find((item) => item.folder && fs.realpathSync(item.folder) === folder) : undefined) ?? null;
 }
 
 // 커밋하지 않은 파일 목록. WAM이 넣은 첨부와 로컬 지침은 작업 결과가 아니라 뺀다.
@@ -104,16 +133,16 @@ export async function exportHead(cwd: string): Promise<string> {
 }
 
 // 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 지난 커밋 기록은 넣지 않는다(#213).
-// base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다.
-export async function exportSnapshot(cwd: string, base: string | null): Promise<string> {
+// base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
+export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null): Promise<string> {
   const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
   const env = { ...identity, GIT_INDEX_FILE: path.join(directory, "index") };
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
   try {
-    if (await headCommit(top)) await git(top, ["read-tree", "HEAD"], env);
-    await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`], env);
+    if (source || await headCommit(top)) await git(top, ["read-tree", source ?? "HEAD"], env);
+    if (!source) await git(top, ["add", "--all", "--", ".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`], env);
     const tree = await git(top, ["write-tree"], env);
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
@@ -126,13 +155,13 @@ export async function exportSnapshot(cwd: string, base: string | null): Promise<
 }
 
 // 바뀐 곳만 볼 때 견줄 커밋을 찾는다. 지난 검사 때 커밋이 먼저고, 없으면 기본 브랜치와 갈라진 곳이다. 바뀐 것이 없으면 null이다.
-export async function changeBase(cwd: string, previous: string | null): Promise<string | null> {
-  const head = await headCommit(cwd);
+export async function changeBase(cwd: string, previous: string | null, source: string | null = null): Promise<string | null> {
+  const head = await headCommit(cwd, source ?? "HEAD");
   if (!head) return null;
-  const dirty = (await uncommittedFiles(cwd)).length > 0;
-  if (previous && await git(cwd, ["merge-base", "--is-ancestor", assertCommit(previous), "HEAD"]).then(() => true, () => false)) return previous !== head || dirty ? previous : null;
+  const dirty = !source && (await uncommittedFiles(cwd)).length > 0;
+  if (previous && await git(cwd, ["merge-base", "--is-ancestor", assertCommit(previous), head]).then(() => true, () => false)) return previous !== head || dirty ? previous : null;
   for (const branch of ["origin/HEAD", "origin/main", "origin/master", "main", "master"]) {
-    const base = await git(cwd, ["merge-base", branch, "HEAD"]).catch(() => null);
+    const base: string | null = await git(cwd, ["merge-base", branch, head]).catch(() => null);
     if (base && base !== head) return base;
   }
   return dirty ? head : null;

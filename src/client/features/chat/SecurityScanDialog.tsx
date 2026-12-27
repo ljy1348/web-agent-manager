@@ -8,17 +8,24 @@ import { placeLabel } from "./AssignmentDialog";
 
 const day = (value: string): string => new Date(value).toLocaleDateString("ko-KR", { year: "numeric", month: "long", day: "numeric" });
 
+// 브랜치와 작업 폴더 이름. 커밋하지 않은 것까지 보는 곳은 작업 폴더라고 적는다(#262).
+export function CodeOptions({ codes }: { codes: Json[] }): React.ReactElement {
+  const current = codes.find((item) => item.current);
+  return <><option value="">{`이 채팅의 폴더${current?.branch ? ` · ${current.branch}` : ""}`}</option>
+    {codes.filter((item) => !item.current).map((item) => <option key={item.id} value={item.id}>{[item.branch ?? item.folder?.split(/[\\/]/).at(-1), item.folder && "작업 폴더", item.committedAt && day(item.committedAt)].filter(Boolean).join(" · ")}</option>)}</>;
+}
+
 // 취약점을 검사할 범위, 깊이, 컴퓨터를 정하는 창(#213).
-export function SecurityScanDialog({ chatId, providers, onClose, onStarted }: { chatId: number; providers: Json[]; onClose: () => void; onStarted: (scan: Json) => void }): React.ReactElement {
+export function SecurityScanDialog({ chatId, code = "", providers, onClose, onStarted }: { chatId: number; code?: string; providers: Json[]; onClose: () => void; onStarted: (scan: Json) => void }): React.ReactElement {
   const [options, setOptions] = useState<Json | null>(null);
-  const [form, setForm] = useState({ scope: "all", depth: "normal", place: "", finders: [] as string[], judge: "" });
+  const [form, setForm] = useState({ code: "", scope: "all", depth: "normal", place: "", finders: [] as string[], judge: "" });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const dismiss = useDialogHistory(true, onClose, "security-scan");
   const change = (values: Partial<typeof form>): void => setForm((current) => ({ ...current, ...values }));
   useEffect(() => {
     let current = true;
-    api(`/chats/${chatId}/security-scan/options`).then((data) => { if (!current) return; setOptions(data); change({ finders: data.finders ?? [] }); }).catch((caught) => { if (current) setError(caught instanceof Error ? caught.message : "설정을 불러오지 못했습니다."); });
+    api(`/chats/${chatId}/security-scan/options`).then((data) => { if (!current) return; setOptions(data); change({ finders: data.finders ?? [], code: data.codes?.some((item: Json) => item.id === code) ? code : "" }); }).catch((caught) => { if (current) setError(caught instanceof Error ? caught.message : "설정을 불러오지 못했습니다."); });
     return () => { current = false; };
   }, [chatId]);
   async function submit(event: React.FormEvent): Promise<void> {
@@ -30,8 +37,9 @@ export function SecurityScanDialog({ chatId, providers, onClose, onStarted }: { 
     <section className="repository-project-dialog assignment-dialog" role="dialog" aria-modal="true" aria-labelledby="security-scan-title">
       <header><h2 id="security-scan-title">취약점 검사</h2><button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
       {!options ? <p className="muted assignment-loading" role={error ? "alert" : "status"}>{error || "불러오는 중…"}</p> : <form className="project-form" onSubmit={(event) => void submit(event)}>
-        {options.code && <p className="project-form-note">검사할 코드: {options.code.branch ?? "브랜치 없음"} · 마지막 커밋 {day(options.code.committedAt)}</p>}
-        {options.code?.newer && <p className="project-form-note assignment-warning" role="note">오래된 코드입니다. {options.code.newer.branch}에 {options.code.newer.commits}개 커밋이 더 있습니다({day(options.code.newer.committedAt)}). 이미 고친 문제가 다시 나올 수 있으니 이 폴더를 업데이트하거나 새 코드를 쓰는 채팅에서 검사하세요.</p>}
+        {options.codes?.length > 1 && <label>검사할 코드<select value={form.code} onChange={(event) => change({ code: event.target.value })}><CodeOptions codes={options.codes} /></select></label>}
+        {options.code && !form.code && <p className="project-form-note">검사할 코드: {options.code.branch ?? "브랜치 없음"} · 마지막 커밋 {day(options.code.committedAt)}</p>}
+        {!form.code && options.code?.newer && <p className="project-form-note assignment-warning" role="note">오래된 코드입니다. {options.code.newer.branch}에 {options.code.newer.commits}개 커밋이 더 있습니다({day(options.code.newer.committedAt)}). 이미 고친 문제가 다시 나올 수 있으니 이 폴더를 업데이트하거나 위에서 새 코드를 고르세요.</p>}
         <div className="assignment-columns">
           <label>범위<select value={form.scope} onChange={(event) => change({ scope: event.target.value })}><option value="all">전체 코드</option><option value="recent">최근 바뀐 코드</option></select></label>
           <label>깊이<select value={form.depth} onChange={(event) => change({ depth: event.target.value })}>{options.depths.map((item: Json) => <option key={item.id} value={item.id}>{item.label}</option>)}</select></label>

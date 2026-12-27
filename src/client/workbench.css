@@ -858,6 +858,11 @@
 .assignment-loading { padding: 20px; }
 .project-form-note.assignment-warning { color: #a33b1f; }
 .security-panel .security-findings { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.security-recheck { display: grid; gap: 8px; margin-top: 8px; font-size: 13px; }
+.security-recheck label { display: grid; gap: 4px; }
+.security-recheck select { width: 100%; min-width: 0; }
+.security-recheck :is(select, button) { min-height: 44px; }
+@media (max-width: 760px) { .security-recheck select { font-size: 16px; } }
 .security-findings > li { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 8px; align-items: start; padding-top: 8px; border-top: 1px solid var(--border-strong); }
 .security-findings input, .security-spacer { width: 18px; height: 18px; margin: 3px 0 0; }
 .security-findings summary { min-height: 24px; cursor: pointer; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }

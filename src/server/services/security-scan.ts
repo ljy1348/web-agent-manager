@@ -7,9 +7,9 @@ import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
-import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseDeclined, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
+import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclined, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
 import type { SessionManager } from "./session-manager";
-import { codeAge, changeBase, exportSnapshot, headCommit } from "./task-workspaces";
+import { codeAge, codePlaces, changeBase, exportSnapshot, findCode, headCommit } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
@@ -22,6 +22,8 @@ const BATCH = 8;
 // 모두 해결될 때까지 고칠 때의 안전 한도와, 의견이 갈렸다고 보는 횟수(#215).
 const MAX_FIX_ROUNDS = 5;
 const MAX_DISPUTES = 2;
+// 고를 수 있게 보여 줄 최근 브랜치와 작업 폴더 수.
+const MAX_CODES = 30;
 
 // 깊이마다 나눠 볼 분야 수. 1이면 정리 없이 한 번에 찾는다.
 export const SCAN_DEPTHS = [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }] as const;
@@ -29,6 +31,10 @@ export const SCAN_DEPTHS = [{ id: "quick", label: "빠르게", areas: 1 }, { id:
 type Phase = "map" | "find" | "confirm" | "fix" | "retest";
 export type ScanStatus = "running" | "done" | "stopped" | "failed";
 interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finders: Provider[]; judge: Provider | null; cores: number | null;
+  // 검사하거나 다시 확인할 브랜치나 작업 폴더. 없으면 이 채팅의 폴더다(#262).
+  code?: string | null;
+  // 고치기 전에 있던 작업 폴더와, 고치면서 새로 만든 작업 폴더. 새로 만든 것만 나중에 치운다.
+  folders?: string[]; made?: string[];
   // 검사를 거절한 공급자와, 거절했거나 한 번도 해내지 못해 더 맡기지 않는 공급자(#256).
   declined?: Provider[]; unusable?: Provider[];
 }
@@ -82,7 +88,7 @@ export class SecurityScanService {
   async options(chatId: number): Promise<unknown> {
     const chat = this.dependencies.database.prepare("SELECT c.provider, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { provider: Provider; workspace: string } | undefined;
     if (!chat) throw fail("채팅을 찾을 수 없습니다.", 404);
-    return { depths: SCAN_DEPTHS, finders: [this.defaultFinder(chat.provider)], declined: this.declinedBefore(), code: await codeAge(chat.workspace), ...await placeOptions(this.dependencies) };
+    return { depths: SCAN_DEPTHS, finders: [this.defaultFinder(chat.provider)], declined: this.declinedBefore(), code: await codeAge(chat.workspace), codes: (await codePlaces(chat.workspace).catch(() => [])).slice(0, MAX_CODES), ...await placeOptions(this.dependencies) };
   }
 
   // 이 채팅과 다른 공급자를 고르되, 지난 검사에서 거절한 공급자는 피한다(#256).
@@ -102,6 +108,14 @@ export class SecurityScanService {
     return [...latest].filter(([, value]) => value).map(([item]) => item);
   }
 
+  // 고른 브랜치나 작업 폴더의 코드를 꺼낼 곳. 작업 폴더가 있으면 커밋하지 않은 것까지, 없으면 브랜치의 마지막 커밋을 쓴다.
+  private async source(workspace: string, code: string | null | undefined): Promise<{ cwd: string; ref: string | null; code: string | null }> {
+    if (!code) return { cwd: workspace, ref: null, code: null };
+    const place = await findCode(workspace, code);
+    if (!place) throw fail(`이 저장소에서 브랜치나 작업 폴더를 찾지 못했습니다: ${code}`, 400);
+    return { cwd: place.folder ?? workspace, ref: place.folder ? null : `refs/heads/${place.branch}`, code: place.current ? null : place.id };
+  }
+
   async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT c.provider, c.project_id, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.delete_requested_at IS NULL").get(chatId) as { provider: Provider; project_id: number; workspace: string } | undefined;
@@ -115,24 +129,49 @@ export class SecurityScanService {
     const wanted: unknown[] = Array.isArray(input.finders) && input.finders.length ? input.finders : [input.finder || this.defaultFinder(chat.provider)];
     const finders = [...new Set(wanted)].map((item) => { this.dependencies.validateProvider(item); return item; });
     const judge: unknown = input.judge || null; if (judge) this.dependencies.validateProvider(judge);
+    const source = await this.source(chat.workspace, typeof input.code === "string" ? input.code : null);
     let base: string | null = null;
     if (input.scope === "recent") {
       // 같은 프로젝트를 끝까지 검사한 적이 있으면 그 뒤에 바뀐 것만 본다.
       const previous = database.prepare("SELECT s.head_commit AS head FROM security_scans s JOIN chats c ON c.id = s.chat_id WHERE c.project_id = ? AND s.status = 'done' AND s.head_commit IS NOT NULL ORDER BY s.created_at DESC LIMIT 1").get(chat.project_id) as { head: string } | undefined;
-      base = await changeBase(chat.workspace, previous?.head ?? null);
+      base = await changeBase(source.cwd, previous?.head ?? null, source.ref);
       if (!base) throw fail("바뀐 코드를 찾지 못했습니다. 전체를 검사해주세요.", 400);
     }
     // 보낼 수 있는 폴더인지 먼저 확인해, 채팅을 열기 전에 이유를 알린다.
-    await exportSnapshot(chat.workspace, base).catch((error: unknown) => { throw fail(/not a git repository/i.test(messageOf(error)) ? "Git 저장소가 아니어서 검사할 수 없습니다. 채팅에서 `git init`을 먼저 해주세요." : messageOf(error), 400); });
+    await this.checkSource(source, base);
     if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
-    const settings: Settings = { depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
+    const settings: Settings = { code: source.code, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
     const quick = depth.areas === 1; const id = crypto.randomUUID();
     const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, "위험한 곳 정리", finders[0])];
     database.prepare("INSERT INTO security_scans(id, chat_id, settings_json, head_commit, phase, tasks_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(id, chatId, JSON.stringify(settings), await headCommit(chat.workspace), quick ? "find" : "map", JSON.stringify(tasks), user.id, this.timestamp());
+      .run(id, chatId, JSON.stringify(settings), await headCommit(source.cwd, source.ref ?? "HEAD"), quick ? "find" : "map", JSON.stringify(tasks), user.id, this.timestamp());
     writeAudit(database, user.id, "chat.security_scan.start", "chat", chatId, { scanId: id, depth: depth.id, finders, scope: settings.scope, remote: Boolean(place) });
     void this.advanceAll().catch(() => undefined);
     return this.view(this.find(id)!);
+  }
+
+  // 사본을 만들 수 있는지 채팅을 열기 전에 확인한다.
+  private async checkSource(source: { cwd: string; ref: string | null }, base: string | null): Promise<void> {
+    await exportSnapshot(source.cwd, base, source.ref).catch((error: unknown) => { throw fail(/not a git repository/i.test(messageOf(error)) ? "Git 저장소가 아니어서 검사할 수 없습니다. 채팅에서 `git init`을 먼저 해주세요." : messageOf(error), 400); });
+  }
+
+  // 고치기를 시키지 않고, 고른 브랜치나 작업 폴더의 코드로 다시 확인만 한다. 이미 고쳐 둔 코드를 반영하기 전에 볼 때 쓴다(#262).
+  async retest(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
+    const { database } = this.dependencies; const row = this.latestRow(chatId);
+    if (!row) throw fail("검사한 결과가 없습니다.", 404);
+    const chat = database.prepare("SELECT COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { workspace: string };
+    const source = await this.source(chat.workspace, typeof input.code === "string" ? input.code : null);
+    await this.checkSource(source, null);
+    if (this.running(chatId)) throw fail("진행 중인 검사가 끝난 뒤 다시 확인할 수 있습니다.", 409);
+    const findings = this.findings(this.find(row.id)!); const ids = Array.isArray(input.ids) && input.ids.length ? input.ids.map(Number) : findings.map((item) => item.id);
+    const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
+    if (!chosen.length) throw fail("다시 확인할 항목이 없습니다.", 400);
+    for (const item of chosen) Object.assign(item, { ...FRESH, reply: item.reply, retest: "fixing" });
+    database.prepare("UPDATE security_scans SET status = 'running', phase = 'retest', repeat = 0, round = 1, settings_json = ?, tasks_json = ?, findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'")
+      .run(JSON.stringify({ ...this.settings(row), code: source.code }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인")), JSON.stringify(findings), row.id);
+    writeAudit(database, user.id, "chat.security_scan.retest", "chat", chatId, { scanId: row.id, count: chosen.length });
+    void this.advanceAll().catch(() => undefined);
+    return this.latest(chatId)!;
   }
 
   // 고른 취약점을 이 채팅에서 고치게 하고, 끝나면 새 사본에서 다시 확인한다. repeat이면 모두 해결될 때까지 되풀이하고, 고르지 않으면 남은 것 전부다(#215).
@@ -192,7 +231,7 @@ export class SecurityScanService {
     const { database } = this.dependencies;
     const chat = database.prepare("SELECT c.status, c.delete_requested_at, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(row.chat_id) as { status: string; delete_requested_at: string | null; workspace: string } | undefined;
     if (!chat || chat.delete_requested_at) return this.finish(row.id, "stopped", "채팅을 지워 멈췄습니다.");
-    if (row.phase === "fix") return this.advanceFix(row, chat.status);
+    if (row.phase === "fix") return this.advanceFix(row, chat.status, chat.workspace);
     const settings = this.settings(row); const tasks = this.tasks(row); const findings = this.findings(row);
     const save = (): boolean => this.update(row.id, { tasks_json: JSON.stringify(tasks), findings_json: JSON.stringify(findings) });
     await Promise.all(tasks.filter((task) => task.state === "running").map((task) => this.readTask(row, task, tasks, findings)));
@@ -205,7 +244,8 @@ export class SecurityScanService {
     const next = tasks.filter((task) => task.state === "pending").slice(0, Math.max(0, free));
     if (next.length) {
       if (!save()) return this.stopTasks(tasks);
-      const bundle = await exportSnapshot(chat.workspace, row.phase === "retest" ? null : settings.base);
+      const source = await this.source(chat.workspace, settings.code);
+      const bundle = await exportSnapshot(source.cwd, row.phase === "retest" ? null : settings.base, source.ref);
       await Promise.all(next.map((task) => this.openTask(row, task, bundle, tasks, findings)));
     }
     // 맡기는 사이 사용자가 멈췄으면 막 연 채팅을 닫는다.
@@ -351,20 +391,22 @@ export class SecurityScanService {
     const count = (items: Finding[]): string => `${items.length}개`;
     const fixed = findings.filter((item) => item.retest === "fixed"); const split = left.filter((item) => item.disputes >= MAX_DISPUTES); const unknown = findings.filter((item) => item.retest === "unknown"); const rest = left.filter((item) => !split.includes(item));
     this.finish(row.id, "done", [`막은 것을 확인한 취약점은 ${count(fixed)}입니다.`, ...(split.length ? [`${count(split)}는 의견이 갈려 직접 정해주세요.`] : []), ...(rest.length ? [`${count(rest)}는 아직 남았습니다.`] : []), ...(unknown.length ? [`${count(unknown)}는 확인하지 못했습니다.`] : []),
-      ...(!left.length && !unknown.length && !findings.some((item) => item.status !== "false" && item.retest !== "fixed") ? ["남은 취약점이 없습니다."] : [])].join(" "));
+      ...(!left.length && !unknown.length && !findings.some((item) => item.status !== "false" && item.retest !== "fixed") ? ["남은 취약점이 없습니다."] : []),
+      ...(this.settings(row).code ? [`확인한 코드: ${this.settings(row).code}.`] : [])].join(" "));
   }
 
   // 작업 채팅이 쉬면 고칠 것을 보내고, 답을 마치면 다시 확인으로 넘어간다.
-  private async advanceFix(row: ScanRow, status: string): Promise<void> {
+  private async advanceFix(row: ScanRow, status: string, workspace: string): Promise<void> {
     const { database } = this.dependencies;
     if (["stopped", "stopping", "error"].includes(status)) return this.finish(row.id, "stopped", "채팅이 종료되어 고치기를 멈췄습니다.");
     const queued = database.prepare("SELECT 1 FROM chat_prompt_queue q WHERE q.chat_id = ? AND q.status IN ('queued', 'sending') AND NOT EXISTS (SELECT 1 FROM chat_prompt_queue_pauses p WHERE p.chat_id = q.chat_id)").get(row.chat_id);
     if (!isChatIdle(database, row.chat_id) || queued || this.dependencies.hasOpenWork(row.chat_id)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
     const fixing = this.findings(row).filter((item) => item.retest === "fixing");
     if (!row.prompt_at) {
-      const prompt = fixPrompt(fixing, row.round);
+      const prompt = fixPrompt(fixing, row.round, this.settings(row).code);
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
-      if (!this.update(row.id, { prompt, prompt_at: this.timestamp() })) return;
+      const folders = (await codePlaces(workspace).catch(() => [])).flatMap((item) => item.folder ?? []); const settings = this.settings(row);
+      if (!this.update(row.id, { prompt, prompt_at: this.timestamp(), settings_json: JSON.stringify({ ...settings, folders: settings.folders ?? folders }) })) return;
       const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
       this.update(row.id, delivered ? { prompt: delivered } : { prompt: "", prompt_at: null });
       return;
@@ -374,7 +416,12 @@ export class SecurityScanService {
       // 답의 모양을 읽지 못하면 고친 것으로 보고 모두 다시 확인한다.
       const replies = parseJudgements(answer, ["fixed", "rejected", "blocked"]) ?? []; const findings = this.findings(row);
       for (const item of findings.filter((entry) => entry.retest === "fixing")) { const reply = replies.find((entry) => entry.id === item.id); Object.assign(item, { reply: reply?.evidence ?? "", disputed: reply?.verdict === "rejected", blocked: reply?.verdict === "blocked" }); }
-      this.update(row.id, { findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인")) });
+      // 고친 쪽이 적은 곳의 코드로 확인한다. 적지 않았으면 앞에서 보던 곳을 그대로 본다.
+      const named = parseCode(answer); const place = named ? await findCode(workspace, named).catch(() => null) : null; const settings = this.settings(row);
+      if (named && !place) this.note(row.id, `고친 쪽이 적은 브랜치나 작업 폴더를 이 저장소에서 찾지 못해 ${settings.code || "이 채팅의 폴더"}의 코드로 확인했습니다: ${named}`);
+      const code = named === "" || place?.current ? null : place?.id ?? settings.code ?? null;
+      const made = [...new Set([...settings.made ?? [], ...place?.folder && settings.folders && !settings.folders.includes(place.folder) ? [place.folder] : []])];
+      this.update(row.id, { settings_json: JSON.stringify({ ...settings, code, made }), findings_json: JSON.stringify(findings), phase: "retest", idle_since: null, tasks_json: JSON.stringify(this.judgeTasks(row, fixing, "다시 확인")) });
       return;
     }
     if (!row.idle_since) this.update(row.id, { idle_since: this.timestamp() });

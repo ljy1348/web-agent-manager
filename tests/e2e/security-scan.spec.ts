@@ -1,7 +1,8 @@
 import { expect, test, type Page } from "@playwright/test";
 
 // 채팅 상세 정보에서 취약점을 검사하고, 고른 것을 고친 뒤 다시 확인한 결과가 보이는지 확인한다(#213).
-const OPTIONS = { finders: ["codex"], declined: ["claude"], code: { branch: "chore/worktree-cleanup", committedAt: "2026-10-19T03:00:00Z", newer: { branch: "origin/feat/order-history", committedAt: "2026-12-26T03:00:00Z", commits: 287 } }, depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
+const CODES = [{ id: "chore/worktree-cleanup", branch: "chore/worktree-cleanup", folder: "/workspace/order-api", committedAt: "2026-10-19T03:00:00Z", current: true }, { id: "fix/order-owner-check-and-search-injection", branch: "fix/order-owner-check-and-search-injection", folder: "/workspace/order-api-fix", committedAt: "2026-12-27T03:00:00Z", current: false }, { id: "feat/order-history", branch: "feat/order-history", folder: null, committedAt: "2026-12-26T03:00:00Z", current: false }];
+const OPTIONS = { codes: CODES, finders: ["codex"], declined: ["claude"], code: { branch: "chore/worktree-cleanup", committedAt: "2026-10-19T03:00:00Z", newer: { branch: "origin/feat/order-history", committedAt: "2026-12-26T03:00:00Z", commits: 287 } }, depths: [{ id: "quick", label: "빠르게", areas: 1 }, { id: "normal", label: "보통", areas: 3 }, { id: "deep", label: "꼼꼼하게", areas: 6 }], localDocker: "missing", computers: [{ id: "node-1", name: "거실 맥미니", online: true, docker: "ready" }, { id: "node-2", name: "회사에서 쓰는 아주 긴 이름의 데스크톱 컴퓨터", online: false, docker: null }, { id: "node-old", name: "옛 버전 맥", online: true, docker: null, outdated: true }] };
 const finding = (id: number, values: Record<string, unknown>): Record<string, unknown> => ({ id, line: 42, summary: "주문을 조회할 때 로그인한 사람의 주문인지 확인하지 않습니다.", scenario: "로그인한 사용자가 주소의 번호만 바꿔 다른 사람의 주문과 주소를 볼 수 있습니다.", fix: "조회 조건에 주문한 사람을 넣으세요.", reply: "", disputes: 0, evidence: "두 계정을 만들어 다른 계정의 주문 번호로 요청했고 200과 주소가 돌아왔습니다.", status: "confirmed", retest: null, retestNote: "", ...values });
 const FINDINGS = [
   finding(2, { title: "상품 검색에서 SQL 주입", severity: "critical", file: "src/main/java/com/example/product/ProductRepository.java", line: 88 }),
@@ -10,7 +11,7 @@ const FINDINGS = [
   finding(4, { title: "로그인 토큰 서명 확인 안 함", severity: "high", file: "src/main/java/com/example/auth/TokenFilter.java", status: "false", evidence: "앞 필터에서 이미 확인합니다." }),
 ];
 async function mockApi(page: Page) {
-  const state = { scan: null as Record<string, unknown> | null, posted: [] as unknown[], fixed: [] as unknown[], missing: false, fail: "" };
+  const state = { scan: null as Record<string, unknown> | null, posted: [] as unknown[], fixed: [] as unknown[], rechecked: [] as unknown[], missing: false, fail: "" };
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const url = new URL(route.request().url()); const method = route.request().method();
@@ -19,6 +20,7 @@ async function mockApi(page: Page) {
       if (url.pathname.endsWith("/options")) return route.fulfill({ json: OPTIONS });
       if (url.pathname.endsWith("/dismiss")) { const { id } = route.request().postDataJSON(); state.scan!.findings = (state.scan!.findings as Array<Record<string, unknown>>).map((item) => item.id === id ? { ...item, status: "false", retest: null } : item); }
       else if (url.pathname.endsWith("/fix")) { state.fixed.push(route.request().postDataJSON()); Object.assign(state.scan!, { status: "running", phase: "fix", tasks: [] }); }
+      else if (url.pathname.endsWith("/retest")) { state.rechecked.push(route.request().postDataJSON()); Object.assign(state.scan!, { status: "running", phase: "retest", repeat: false, round: 1, settings: { code: route.request().postDataJSON().code }, findings: (state.scan!.findings as Array<Record<string, unknown>>).map((item) => item.status === "false" ? item : { ...item, retest: "fixing" }) }); }
       else if (method === "POST") {
         if (state.fail) return route.fulfill({ status: 400, json: { error: state.fail } });
         state.posted.push(route.request().postDataJSON());
@@ -68,7 +70,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     state.fail = "Git 저장소가 아니어서 검사할 수 없습니다.";
     await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog.getByRole("alert")).toHaveText(state.fail);
     state.fail = ""; await dialog.getByRole("button", { name: "검사 시작" }).click(); await expect(dialog).toHaveCount(0);
-    expect(state.posted).toEqual([{ scope: "all", depth: "normal", place: "node-1", finders: ["codex", "claude"], finder: "codex", judge: "" }]);
+    expect(state.posted).toEqual([{ code: "", scope: "all", depth: "normal", place: "node-1", finders: ["codex", "claude"], finder: "codex", judge: "" }]);
     await expect(panel.getByRole("link", { name: "위험한 곳 정리 Codex 진행 중" })).toHaveAttribute("href", "/?node=node-1&chat=31");
 
     // 멈추기는 글자가 아니라 버튼으로 보이고, 작업 목록보다 위에 있다(#249).
@@ -87,6 +89,18 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await expect(panel.getByText("문제가 아니라고 본 것 1개")).toBeVisible();
     await panel.getByText("다른 사람의 주문을 볼 수 있음").click();
     await expect(panel.getByRole("listitem").filter({ hasText: "다른 사람의 주문을 볼 수 있음" }).getByText(/두 계정을 만들어/)).toBeVisible();
+    // 이미 고친 코드가 다른 브랜치에 있으면 반영하지 않고도 그 코드로 확인한다(#262).
+    const before = state.scan!.findings;
+    await panel.getByRole("button", { name: "이미 고쳤으면 다시 확인만 하기" }).click();
+    await expect(panel.getByLabel("확인할 코드").locator("option")).toHaveText(["이 채팅의 폴더 · chore/worktree-cleanup", "fix/order-owner-check-and-search-injection · 작업 폴더 · 2026년 12월 27일", "feat/order-history · 2026년 12월 26일"]);
+    await panel.getByLabel("확인할 코드").selectOption("fix/order-owner-check-and-search-injection");
+    await panel.getByLabel("확인할 코드").scrollIntoViewIfNeeded(); await page.screenshot({ path: `artifacts/262-recheck-${viewport.name}.png` });
+    expect(await fits(page.locator("aside.chat-detail"))).toBe(true);
+    await panel.getByRole("button", { name: "3개 다시 확인" }).click();
+    expect(state.rechecked).toEqual([{ code: "fix/order-owner-check-and-search-injection" }]);
+    await expect(panel.getByText("보는 코드: fix/order-owner-check-and-search-injection")).toBeVisible(); await expect(panel.getByText(/확인하는 중 ·/)).toHaveCount(3);
+    await page.screenshot({ path: `artifacts/262-rechecking-${viewport.name}.png` });
+    Object.assign(state.scan!, { status: "done", settings: {}, findings: before }); await page.clock.runFor(11_000);
     await panel.getByLabel("다른 사람의 주문을 볼 수 있음 고르기").check(); await panel.getByLabel("상품 검색에서 SQL 주입 고르기").check();
     await panel.scrollIntoViewIfNeeded(); await page.screenshot({ path: `artifacts/213-security-result-${viewport.name}.png` });
     expect(await fits(page.locator("aside.chat-detail"))).toBe(true);

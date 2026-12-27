@@ -323,6 +323,25 @@ export class GitWorkspaceService {
     return removed;
   }
 
+  // 취약점을 고치며 새로 만든 작업 폴더를, 고친 코드가 프로젝트 폴더에 합쳐진 뒤 치운다. 브랜치는 남긴다(#262).
+  // 채팅이 쓰거나 커밋하지 않은 변경이 있으면 그대로 둔다.
+  async cleanFixWorktrees(): Promise<number> {
+    const rows = this.database.prepare(`
+      SELECT DISTINCT c.project_id, p.path AS project, made.value AS path FROM security_scans s JOIN chats c ON c.id = s.chat_id JOIN projects p ON p.id = c.project_id, json_each(s.settings_json, '$.made') made
+      WHERE s.status <> 'running' AND NOT EXISTS (SELECT 1 FROM chats used WHERE used.worktree_path = made.value)
+    `).all() as Array<{ project_id: number; project: string; path: string }>;
+    let removed = 0;
+    for (const row of rows) {
+      if (!fs.existsSync(row.path)) continue;
+      try {
+        const commit = await runGit(row.path, ["rev-parse", "HEAD"]);
+        await runGit(row.project, ["merge-base", "--is-ancestor", commit.trim(), "HEAD"]);
+        await this.removeWorktree(row.project_id, row.path); removed += 1;
+      } catch { /* 아직 합쳐지지 않았거나 변경이 남은 폴더는 그대로 둔다. */ }
+    }
+    return removed;
+  }
+
   // worktree를 지우면 `git-worktrees/<projectId>/` 상위 폴더가 빈 채로 남는다. 쌓이면 지저분해서
   // 앱이 만든 경로 안에서만, 비어 있을 때만 함께 치운다.
   private pruneEmptyParent(worktreePath: string): void {

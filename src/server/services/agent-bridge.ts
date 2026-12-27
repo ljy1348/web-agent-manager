@@ -77,7 +77,7 @@ interface AgentBridgeDependencies {
   router?: Pick<WorkRouter, "route" | "describe">;
   accounts?: Pick<AgentAccountService, "list" | "requireForProvider">;
   // 큰 작업을 나눠 맡길 때 쓰는 작업 폴더와 다른 컴퓨터 연결(#170). 없으면 나눠 맡길 수 없다.
-  workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees">;
+  workspaces?: Pick<GitWorkspaceService, "ensureTaskWorktree" | "removeWorktree" | "workspacePath" | "cleanOldTaskWorktrees" | "cleanFixWorktrees">;
   // 확인용 폴더를 만들 '프로젝트 없음' 프로젝트(#211). 없으면 과제를 확인할 수 없다.
   projectlessProject?: () => { id: number; path: string };
   federation?: Pick<FederationService, "list" | "request">;
@@ -285,6 +285,7 @@ export class AgentBridge {
     if (Date.now() - this.worktreesCleanedAt > WORKTREE_CLEAN_INTERVAL_MS) {
       this.worktreesCleanedAt = Date.now();
       void this.dependencies.workspaces?.cleanOldTaskWorktrees().catch((error) => this.warnPeriodicFailure("task-worktrees", error));
+      void this.dependencies.workspaces?.cleanFixWorktrees?.().catch((error) => this.warnPeriodicFailure("fix-worktrees", error));
       const project = this.dependencies.projectlessProject?.();
       if (project) void cleanVerificationWorkspaces(this.dependencies.database, project.path).catch((error) => this.warnPeriodicFailure("verification-workspaces", error));
     }

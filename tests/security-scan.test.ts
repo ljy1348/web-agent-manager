@@ -8,7 +8,8 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { SecurityScanService } from "../src/server/services/security-scan";
 import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../src/server/services/security-scan-prompts";
-import { codeAge, changeBase, checkoutBundle, exportSnapshot } from "../src/server/services/task-workspaces";
+import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode } from "../src/server/services/task-workspaces";
+import { GitWorkspaceService } from "../src/server/services/git-workspaces";
 import type { VerificationRequest } from "../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./support/two-computers";
 
@@ -196,6 +197,89 @@ describe("취약점 검사 (#213)", () => {
     return { ...world, round };
   }
 
+  // 사본을 풀어 그 안의 파일을 읽는다. 확인하는 쪽이 실제로 받는 코드다.
+  const received = async (root: string, bundle: string, file: string): Promise<string> => {
+    const copy = fs.mkdtempSync(path.join(root, "copy-")); await checkoutBundle(copy, "wam/12345678/scan-1", bundle);
+    return fs.readFileSync(path.join(copy, file), "utf8");
+  };
+
+  it("고친 쪽이 새 작업 폴더나 브랜치를 적으면 운영 폴더가 아니라 그 코드로 다시 확인한다 (#262)", async () => {
+    const { root, work, start, reply, requests, prompts, latest, service, settled, world } = setup();
+    await start({ depth: "quick" });
+    await reply(1, json({ findings: [finding("하나"), finding("둘", { file: "src/b.ts" })] }));
+    await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }, { id: 2, verdict: "confirmed" }] }));
+    service.fix(1, { repeat: true }, user); await settled();
+    expect(prompts[0]).toContain("배포나 머지 전이어도 확인할 수 있으니");
+    // 커밋하지 않은 수정도 본다.
+    const fixed = path.join(root, "고친 곳"); git(work, "worktree", "add", "-q", "-b", "fix/order", fixed); write(fixed, "src/a.ts", "작업 폴더에서 고침");
+    world.answer = json({ code: fixed, results: [{ id: 1, verdict: "fixed", evidence: "막음" }, { id: 2, verdict: "fixed", evidence: "막음" }] });
+    await service.advanceAll(); await service.advanceAll();
+    expect(latest()).toMatchObject({ phase: "retest", settings: { code: "fix/order" } });
+    expect(await received(root, requests[2].bundle!, "src/a.ts")).toBe("작업 폴더에서 고침");
+    expect(requests[2].prompt).not.toContain(fixed);
+    world.answer = null; await reply(3, json({ results: [{ id: 1, verdict: "fixed", evidence: "막힘" }, { id: 2, verdict: "open", evidence: "남음" }], findings: [] }));
+    expect(prompts[1]).toContain("이번에 검사한 코드는 fix/order입니다.");
+    // 작업 폴더가 없는 브랜치는 마지막 커밋을 본다. 지금 폴더의 수정은 섞이지 않는다.
+    git(fixed, "add", "-A"); git(fixed, "commit", "-qm", "고침"); git(work, "worktree", "remove", fixed); write(work, "src/a.ts", "운영 폴더의 다른 수정");
+    world.answer = json({ code: "`fix/order`", results: [{ id: 2, verdict: "fixed", evidence: "막음" }] });
+    await service.advanceAll(); await service.advanceAll();
+    expect(await received(root, requests[3].bundle!, "src/a.ts")).toBe("작업 폴더에서 고침");
+    await reply(4, json({ results: [{ id: 2, verdict: "fixed", evidence: "막힘" }], findings: [] }));
+    expect(latest()).toMatchObject({ status: "done", detail: "막은 것을 확인한 취약점은 2개입니다. 남은 취약점이 없습니다. 확인한 코드: fix/order." });
+  });
+
+  it("고치며 새로 만든 작업 폴더만, 합쳐지고 남은 변경과 쓰는 채팅이 없을 때 치운다 (#262)", async () => {
+    const { root, work, database, start, reply, latest, service, settled, world } = setup();
+    const old = path.join(root, "원래 있던 곳"); git(work, "worktree", "add", "-q", "-b", "old", old);
+    const workspaces = new GitWorkspaceService(database, { dataDir: root });
+    const round = async (folder: string): Promise<void> => {
+      await start({ depth: "quick" }); const count = world.states.size; await reply(count, json({ findings: [finding("하나")] })); await reply(count + 1, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      world.answer = null; service.fix(1, { ids: [1] }, user); await settled();
+      if (!fs.existsSync(folder)) git(work, "worktree", "add", "-q", "-b", "fix/new", folder);
+      world.answer = json({ code: folder, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      expect(await workspaces.cleanFixWorktrees()).toBe(0);
+      await reply(count + 2, json({ results: [{ id: 1, verdict: "fixed" }], findings: [] })); expect(latest().status).toBe("done");
+    };
+    await round(old); expect(await workspaces.cleanFixWorktrees()).toBe(0); expect(fs.existsSync(old)).toBe(true);
+    const made = path.join(root, "새로 만든 곳"); await round(made); write(made, "src/a.ts", "고침");
+    expect(await workspaces.cleanFixWorktrees()).toBe(0);
+    git(made, "commit", "-qam", "고침"); expect(await workspaces.cleanFixWorktrees()).toBe(0);
+    git(work, "merge", "-q", "fix/new"); database.prepare("UPDATE chats SET worktree_path = ? WHERE id = 1").run(made); expect(await workspaces.cleanFixWorktrees()).toBe(0);
+    database.prepare("UPDATE chats SET worktree_path = NULL WHERE id = 1").run(); expect(await workspaces.cleanFixWorktrees()).toBe(1);
+    expect([fs.existsSync(made), fs.existsSync(old)]).toEqual([false, true]); expect(git(work, "branch", "--list", "fix/new")).toContain("fix/new");
+    expect(await workspaces.cleanFixWorktrees()).toBe(0);
+  });
+
+  it("저장소 밖의 폴더를 적으면 보내지 않고 앞에서 보던 코드로 확인하며 이유를 남긴다 (#262)", async () => {
+    const { root, start, reply, requests, latest, service, settled, world } = setup();
+    await start({ depth: "quick" }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    const outside = path.join(root, "남의 폴더"); fs.mkdirSync(outside); git(outside, "init", "-q", "-b", "main"); commit(outside, "src/a.ts", "비밀");
+    service.fix(1, { ids: [1] }, user); await settled(); world.answer = json({ code: outside, results: [{ id: 1, verdict: "fixed" }] });
+    await service.advanceAll(); await service.advanceAll();
+    expect(await received(root, requests[2].bundle!, "src/a.ts")).toBe("코드");
+    expect(latest().notes.at(-1)).toContain("찾지 못해 이 채팅의 폴더의 코드로 확인했습니다");
+  });
+
+  it("고치기를 시키지 않고 고른 브랜치로 다시 확인만 하고, 처음 검사할 때도 브랜치를 고른다 (#262)", async () => {
+    const { root, work, database, start, reply, requests, prompts, latest, service, settled } = setup();
+    git(work, "switch", "-qc", "fix/done"); commit(work, "src/a.ts", "고친 코드"); git(work, "switch", "-q", "main");
+    expect(await service.options(1)).toMatchObject({ codes: [{ id: "main", current: true }, { id: "fix/done", current: false, folder: null }] });
+    await expect(service.retest(1, {}, user)).rejects.toThrow("결과가 없습니다");
+    await start({ depth: "quick" }); await expect(service.retest(1, {}, user)).rejects.toThrow("끝난 뒤");
+    await reply(1, json({ findings: [finding("하나"), finding("틀린 지적", { file: "src/b.ts" })] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }, { id: 2, verdict: "false" }] }));
+    await expect(service.retest(1, { code: "없는 브랜치" }, user)).rejects.toThrow("찾지 못했습니다"); await expect(service.retest(1, { code: "--all" }, user)).rejects.toThrow("찾지 못했습니다"); expect(latest().status).toBe("done");
+    // 확인은 새 채팅이 하므로 이 채팅의 터미널이 닫혀 있어도 된다.
+    database.prepare("UPDATE chats SET status = 'stopped' WHERE id = 1").run();
+    await service.retest(1, { code: "fix/done" }, user); await settled();
+    expect(prompts).toHaveLength(0); expect(requests[2].prompt).toContain("다시 확인]"); expect(requests[2].prompt).not.toContain("틀린 지적");
+    expect(await received(root, requests[2].bundle!, "src/a.ts")).toBe("고친 코드");
+    await reply(3, json({ results: [{ id: 1, verdict: "fixed", evidence: "막힘" }], findings: [] }));
+    expect(latest()).toMatchObject({ status: "done", findings: [{ retest: "fixed" }, { status: "false" }] });
+    await expect(service.retest(1, {}, user)).rejects.toThrow("다시 확인할 항목이 없습니다");
+    await start({ depth: "quick", code: "fix/done" });
+    expect(await received(root, requests[3].bundle!, "src/a.ts")).toBe("고친 코드"); expect(latest().settings.code).toBe("fix/done");
+  });
+
   it("남은 것이 없을 때까지 고치고, 반박이 맞으면 문제 아님으로 뺀다 (#215)", async () => {
     const { round, prompts, requests, latest, notify } = await repeating(3);
     notify.mockClear();
@@ -340,6 +424,18 @@ describe("작업 폴더 사본 (#213)", () => {
     const age = await codeAge(work);
     expect(age).toMatchObject({ branch: "main", newer: { branch: "feat/new", commits: 2 } }); expect(new Date(age!.committedAt).toISOString()).toBe("2026-10-19T03:00:00.000Z");
     git(work, "checkout", "-q", "--detach", "feat/new"); expect(await codeAge(work)).toMatchObject({ branch: null, newer: null });
+  });
+
+  it("브랜치와 작업 폴더를 지금 폴더, 최근 순서로 알려 주고 지운 폴더는 뺀다 (#262)", async () => {
+    const root = temporary(); const work = path.join(root, "work"); fs.mkdirSync(work); git(work, "init", "-q", "-b", "main"); expect(await codePlaces(work)).toEqual([]);
+    commit(work, "a", "1"); git(work, "branch", "feat/a"); const tree = path.join(root, "한글 폴더"); git(work, "worktree", "add", "-q", "-b", "feat/b", tree);
+    const loose = path.join(root, "loose"); git(work, "worktree", "add", "-q", "--detach", loose);
+    const places = await codePlaces(work); expect(places[0]).toMatchObject({ id: "main", folder: work, current: true });
+    expect(Object.fromEntries(places.map((item) => [item.id, item.folder]))).toEqual({ main: work, "feat/a": null, "feat/b": tree, [loose]: loose });
+    expect(await findCode(work, ` ${tree} `)).toMatchObject({ id: "feat/b" }); expect(await findCode(work, "refs/heads/feat/a")).toMatchObject({ id: "feat/a" });
+    for (const wrong of ["", root, "/", "HEAD", "../work", "feat"]) expect(await findCode(work, wrong)).toBeNull();
+    fs.rmSync(tree, { recursive: true }); expect(await findCode(work, "feat/b")).toMatchObject({ folder: null });
+    expect((await codePlaces(loose))[0]).toMatchObject({ id: loose, branch: null, current: true });
   });
 
   it("커밋하지 않은 파일까지 담고 .gitignore와 첨부는 빼며, 작업 폴더와 스테이징은 그대로 둔다", async () => {
