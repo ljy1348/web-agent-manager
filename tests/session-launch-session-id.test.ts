@@ -232,6 +232,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const { manager, chatId } = buildManager("codex", false);
     manager.start(chatId, false);
     expect(startedWith()[0]).toContain(`WEB_AGENT_MANAGER_CHAT_ID=${chatId}`);
+    expect(startedWith()[0].some((item) => item.startsWith("WEB_AGENT_MANAGER_WORKSPACE=/"))).toBe(true);
     const calls = spawnSyncMock.mock.calls as Array<[string, string[], { env?: Record<string, string> }?]>;
     expect(JSON.stringify(calls.map(([, args]) => args))).not.toContain("WEB_AGENT_MANAGER_CHAT_ID");
     for (const [, , options] of calls) expect(options?.env ?? {}).not.toHaveProperty("WEB_AGENT_MANAGER_CHAT_ID");

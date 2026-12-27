@@ -450,11 +450,12 @@ function CliPromptSettingsCard(): React.ReactElement {
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [autoTrust, setAutoTrust] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
+  const [askOutside, setAskOutside] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState("");
   useEffect(() => {
     void api("/admin/cli-prompt-settings")
-      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setLoaded(true); })
+      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setLoaded(true); })
       .catch(() => setStatus("설정을 불러오지 못했습니다."));
   }, []);
   // 변경한 자동 처리 항목을 함께 저장하고 서버가 반영한 값으로 표시한다.
@@ -462,8 +463,8 @@ function CliPromptSettingsCard(): React.ReactElement {
     event.preventDefault();
     setStatus("저장 중…");
     try {
-      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove }) });
-      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setStatus("저장했습니다.");
+      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove, askOutside }) });
+      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setStatus("저장했습니다.");
     } catch (error: any) {
       setStatus(error?.message || "저장에 실패했습니다.");
     }
@@ -472,6 +473,8 @@ function CliPromptSettingsCard(): React.ReactElement {
     <form className="slack-settings-form" onSubmit={save}>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={autoApprove} onChange={(event) => setAutoApprove(event.target.checked)} />권한 요청 자동 승인</label>
       <p className="muted idle-note">모든 채팅에서 명령 실행, 파일 변경, MCP 호출을 확인 없이 허용합니다. 질문과 선택지는 직접 답합니다.</p>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={askOutside} onChange={(event) => setAskOutside(event.target.checked)} />작업 폴더 밖의 파일은 항상 묻기</label>
+      <p className="muted idle-note">자동 승인을 켜 두어도 묻습니다. 명령은 적힌 경로로 확인하므로 실행 중에 만들어지는 경로는 찾지 못할 수 있습니다.</p>
       <label className="idle-toggle"><input type="checkbox" checked={autoUpdate} onChange={(event) => setAutoUpdate(event.target.checked)} />업데이트 안내는 건너뛰고 WAM이 백그라운드에서 CLI를 업데이트</label>
       <label className="idle-toggle"><input type="checkbox" checked={autoTrust} onChange={(event) => setAutoTrust(event.target.checked)} />작업 폴더 신뢰 확인에 자동으로 신뢰함 선택</label>
       <p className="muted idle-note">끈 항목은 권한 요청 카드와 알림으로 묻습니다. 업데이트는 실행 중인 채팅을 끊지 않고, 새로 시작하는 채팅부터 새 버전을 씁니다. 폴더 신뢰를 자동으로 켜면 처음 여는 폴더의 설정·훅도 확인 없이 실행될 수 있습니다.</p>

@@ -218,7 +218,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_move_workspace",
-    description: "이 채팅의 작업 폴더를 같은 저장소의 다른 worktree로 옮깁니다. `git worktree add`로 폴더를 따로 만들어 작업할 때는 곧바로 호출하세요. 대화는 이어지고, 화면의 폴더·브랜치·변경 내용이 실제 작업과 같아집니다. 호출한 뒤에는 턴을 마쳐야 옮겨지며, 옮긴 뒤 새 메시지가 옵니다.",
+    description: "이 채팅의 작업 폴더를 같은 저장소의 다른 worktree로 옮깁니다. `git worktree add`로 폴더를 따로 만들어 작업할 때는 곧바로 호출하세요. 대화는 이어지고, 화면의 폴더·브랜치·변경 내용이 실제 작업과 같아집니다. 호출한 뒤에는 턴을 마치세요. 사용자가 허용하면 옮기고 새 메시지로 알립니다.",
     inputSchema: {
       type: "object",
       properties: { path: { type: "string", description: "옮길 worktree의 절대 경로." } },

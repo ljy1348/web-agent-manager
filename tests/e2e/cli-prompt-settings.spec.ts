@@ -9,7 +9,7 @@ const UPDATE_SUMMARY = fs.readFileSync(path.join(process.cwd(), "tests/fixtures/
 async function mockApi(page: Page) {
   const saved: unknown[] = [];
   const decisions: unknown[] = [];
-  let settings = { autoUpdate: false, autoTrust: true, autoApprove: false };
+  let settings = { autoUpdate: false, autoTrust: true, autoApprove: false, askOutside: true };
   let pending = true;
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
@@ -76,7 +76,7 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   await trust.uncheck();
   await card.getByRole("button", { name: "저장", exact: true }).click();
   await expect(card.getByText("저장했습니다.", { exact: true })).toBeVisible();
-  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true }]);
+  expect(saved).toEqual([{ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true }]);
   await card.screenshot({ path: "artifacts/ui-cli-prompt-settings-mobile.png" });
 
   await page.setViewportSize({ width: 1440, height: 1000 });
@@ -85,7 +85,7 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   await update.check();
   await trust.check();
   await card.getByRole("button", { name: "저장", exact: true }).click();
-  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false });
+  await expect.poll(() => saved.at(-1)).toEqual({ autoUpdate: true, autoTrust: true, autoApprove: false, askOutside: true });
 });
 
 test("업데이트 안내 카드는 업데이트·건너뛰기 두 버튼을 보여주고 건너뛰기를 거부로 전달한다", async ({ page }) => {

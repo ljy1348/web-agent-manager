@@ -209,6 +209,14 @@ export function createOperationsRouter(
         response.status(204).end();
         return;
       }
+      // 작업 폴더 밖의 worktree를 허용하면서 채팅도 그 폴더로 옮긴다(#267).
+      if (decision === "acceptAndMove") {
+        void approvals.acceptAndMove(approvalId, request.authUser!).then((move) => {
+          writeAudit(database, request.authUser!.id, "approval.decide", "approval", approvalId, { decision });
+          response.json(move);
+        }).catch(next);
+        return;
+      }
       if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) throw new Error("유효하지 않은 승인 결정입니다.");
       // AskUserQuestion처럼 실제 답변이 필요한 도구 호출은 사용자가 고른 답을 여기 실어 보낸다.
       const answer = typeof request.body?.answer === "string" && request.body.answer.trim() ? request.body.answer.trim().slice(0, 4000) : undefined;

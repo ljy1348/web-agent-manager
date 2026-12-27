@@ -139,6 +139,15 @@ export function approvalActions(item: Json): ApprovalAction[] {
   return approvalContent(item).incomplete ? [{ decision: "decline", label: "거부", className: "danger" }] : allActions(item);
 }
 
+// 작업 폴더 밖 접근 요청이면 계속 허용할 폴더와 옮길 수 있는 worktree를 꺼낸다.
+export function outsideRequest(item: Json): { folders: string[]; worktree: string | null } | null {
+  if (item.request_type !== "permission") return null;
+  try {
+    const { outside, folders, worktree } = JSON.parse(item.request_payload || "{}");
+    return Array.isArray(outside) ? { folders: Array.isArray(folders) ? folders : [], worktree: typeof worktree === "string" ? worktree : null } : null;
+  } catch { return null; }
+}
+
 function allActions(item: Json): ApprovalAction[] {
   if (item.request_type === "rate_limit_options") return [
     { decision: "accept", label: "재설정까지 대기", className: "primary" },
@@ -166,6 +175,14 @@ function allActions(item: Json): ApprovalAction[] {
   if (item.request_type === "confirm_yn") return [
     { decision: "accept", label: "예 (y)", className: "primary" },
     { decision: "decline", label: "아니오 (n)", className: "danger" },
+  ];
+  // 작업 폴더 밖 접근(#268)은 폴더를 이 채팅에서 계속 허용하거나, 다른 worktree면 채팅을 그곳으로 옮길 수 있다(#267).
+  const outside = outsideRequest(item);
+  if (outside) return [
+    { decision: "accept", label: "1회 허용", className: "primary" },
+    ...(outside.folders.length ? [{ decision: "acceptForSession", label: "이 폴더 계속 허용" }] : []),
+    ...(outside.worktree ? [{ decision: "acceptAndMove", label: "허용하고 채팅 옮기기" }] : []),
+    { decision: "decline", label: "거부", className: "danger" },
   ];
   // Codex PermissionRequest 훅(#95)은 허용/거부만 돌려줄 수 있어 세션 단위 허용이 없다. 버튼을 두면
   // 1회 허용과 똑같이 동작해 오해를 부르므로 두 가지만 보여준다.

@@ -35,10 +35,10 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
   it("기본은 모두 꺼져 있어 승인 카드로 묻고, 저장한 정책을 요청 유형별로 적용한다", () => {
     const database = createDatabase();
     const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined });
-    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false });
+    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false, askOutside: true });
     expect(automation.shouldAutoResolve("cli_update")).toBe(false);
 
-    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false });
+    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true });
     expect(automation.shouldAutoResolve("cli_update")).toBe(true);
     expect(automation.shouldAutoResolve("trust_directory")).toBe(false);
     expect(automation.shouldAutoResolve("terminal_approval")).toBe(false);
@@ -53,8 +53,8 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
     first.close();
     const migrated = createDatabase(dir);
     const policy = new CliPromptAutomation(migrated, [], { notify: async () => undefined });
-    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false });
-    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true });
+    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true });
+    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true });
     migrated.close();
     const reopened = createDatabase(dir);
     const restored = new CliPromptAutomation(reopened, [], { notify: async () => undefined });

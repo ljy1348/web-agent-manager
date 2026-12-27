@@ -1,4 +1,7 @@
 import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import type { AuthUser, Provider } from "../../shared/types";
@@ -7,6 +10,8 @@ import type { Notifier } from "./notifier";
 import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest, CodexStructuredUserInputRequest, CodexStructuredUserInputResponse } from "../providers/codex-structured-session";
 import { readCliPromptSettings } from "./cli-prompt-automation";
 import { PROVIDER_LABELS } from "../core/provider-labels";
+import { isWithin, realTarget } from "../core/outside-paths";
+import { projectProfileLaunch } from "./project-profile-launch";
 import { sessionPermissions } from "../../shared/approval-detail";
 
 interface ClaudeHookRequest {
@@ -90,6 +95,29 @@ function assertAdmin(user: AuthUser): void {
   if (user.role !== "admin") throw Object.assign(new Error("권한 요청은 관리자만 답할 수 있습니다."), { statusCode: 403 });
 }
 
+// 도구 실행 전 훅이 보낸, 작업 폴더 밖을 건드리는 호출(#268).
+export interface OutsideRequest { tool_name?: string; tool_input?: unknown; cwd?: string; outside?: unknown }
+
+// 에이전트가 요청한 채팅 이동(#267)을 묻는 카드의 이름. 턴이 끝난 뒤에 뜨므로 턴 종료로 닫지 않는다.
+export const MOVE_CHAT_TOOL = "채팅 작업 폴더 옮기기";
+// 자리를 옮기는 요청. 허용하면 그 폴더가 새 작업 폴더가 된다.
+const MOVE_TOOLS = new Set([MOVE_CHAT_TOOL, "EnterWorktree", "ExitWorktree"]);
+const MOVE_GRACE_MS = 60_000;
+
+// 계속 허용할 폴더를 고른다. Git 저장소 안이면 저장소 전체, 아니면 그 파일이 든 폴더다.
+// 루트나 홈처럼 넓은 폴더는 계속 허용하지 않도록 null을 돌려준다.
+export function rememberedFolder(target: string, home = os.homedir()): string | null {
+  let folder = target;
+  while (!fs.existsSync(folder) || !fs.statSync(folder).isDirectory()) {
+    const parent = path.dirname(folder);
+    if (parent === folder) return null;
+    folder = parent;
+  }
+  const narrow = (item: string): boolean => !isWithin(item, realTarget(home)) && path.dirname(item) !== item;
+  for (let current = folder; narrow(current); current = path.dirname(current)) if (fs.existsSync(path.join(current, ".git"))) return current;
+  return narrow(folder) ? folder : null;
+}
+
 // 승인 요청을 기록하고 자동 승인 또는 사용자 결정을 해당 공급자에 전달한다.
 export class ApprovalService {
   // id 하나에 대기자가 여럿일 수 있다 — 같은 tool 호출의 훅 요청이 재시도로 두 번 들어오면(네트워크
@@ -102,6 +130,10 @@ export class ApprovalService {
   private terminalLiveCheckHandler?: (chatId: number, requestType: string) => boolean;
   private planReviewReader?: (chatId: number) => PlanReview | null;
   private promptReader?: (chatId: number) => TerminalPrompt | null;
+  // 방금 옮기도록 허용한 폴더. 기록을 읽어 채팅의 작업 폴더가 바뀔 때까지 다시 묻지 않는다.
+  private readonly movingTo = new Map<number, { folders: string[]; until: number }>();
+  private worktreeFinder?: (chatId: number, folder: string) => Promise<string | null>;
+  private moveHandler?: (chatId: number, folder: string, user: AuthUser) => Promise<unknown>;
 
   constructor(
     private readonly config: AppConfig,
@@ -122,6 +154,72 @@ export class ApprovalService {
     this.terminalLiveCheckHandler = handler;
     this.promptReader = readPrompt;
     this.planReviewReader = readPlan;
+  }
+
+  // 같은 저장소의 다른 worktree를 찾고, 승인하면서 채팅을 그곳으로 옮기는 콜백을 등록한다(#267).
+  setWorktreeHandlers(find: (chatId: number, folder: string) => Promise<string | null>, move: (chatId: number, folder: string, user: AuthUser) => Promise<unknown>): void {
+    this.worktreeFinder = find;
+    this.moveHandler = move;
+  }
+
+  // 작업 폴더 밖을 건드리는 도구 호출을 자동 승인과 상관없이 사용자에게 묻는다(#268). 네 공급자의 훅이 답을 기다린다.
+  async handleOutsideAccess(provider: Provider, chatId: number, input: OutsideRequest): Promise<{ decision?: "allow" | "deny"; reason?: string }> {
+    if (!readCliPromptSettings(this.database).askOutside) return {};
+    const chat = this.database.prepare(`SELECT COALESCE(c.worktree_path, p.path) AS workspace, p.path AS project, p.id AS projectId, c.preset_config_json AS profile FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.provider = ?`)
+      .get(chatId, provider) as { workspace: string; project: string; projectId: number; profile: string | null } | undefined;
+    if (!chat) return { decision: "deny", reason: "연결된 웹 채팅을 찾지 못했습니다." };
+    const reported = Array.isArray(input.outside) ? input.outside.filter((item): item is string => typeof item === "string" && path.isAbsolute(item)) : [];
+    // 첨부 파일은 프로젝트 폴더에도 저장하므로 이 채팅의 첨부는 묻지 않는다.
+    const outside = this.notAllowed(chatId, reported, [chat.workspace, path.join(chat.project, ".web-agent-manager-uploads", String(chatId)),
+      ...this.grantedFolders(chatId, chat)]);
+    if (!outside.length) return {};
+    const moving = MOVE_TOOLS.has(String(input.tool_name));
+    const folders = moving ? [null] : [...new Set(outside.map((target) => rememberedFolder(target)))];
+    const worktree = moving ? null : await this.worktreeFinder?.(chatId, outside[0]).catch(() => null) ?? null;
+    const payload = {
+      tool_name: input.tool_name || "이름 없는 도구",
+      tool_input: input.tool_input,
+      outside,
+      // 하나라도 계속 허용할 수 없으면 버튼을 보여주지 않는다.
+      folders: folders.every(Boolean) ? folders : [],
+      ...(worktree ? { worktree } : {}),
+      summary: `${moving ? "작업 폴더를 옮깁니다." : "작업 폴더 밖의 파일에 접근합니다."}\n${outside.join("\n")}`,
+    };
+    const { decision, answer } = await this.awaitHookDecision(provider, chatId, payload, true);
+    if (decision === "accept" || decision === "acceptForSession") {
+      if (moving) this.movingTo.set(chatId, { folders: outside, until: Date.now() + MOVE_GRACE_MS });
+      return { decision: "allow" };
+    }
+    return { decision: "deny", reason: answer || "사용자가 작업 폴더 밖의 접근을 거부했습니다. 다른 방법으로 우회하지 말고 작업 폴더 안에서 진행하거나 사용자에게 물어보세요." };
+  }
+
+  // 이미 허락된 폴더: 공용 기억, 권한 프로필의 추가 쓰기 폴더, 토론 참가자가 검토할 원본 채팅의 작업 폴더.
+  private grantedFolders(chatId: number, chat: { workspace: string; projectId: number; profile: string | null }): string[] {
+    let profile: string[] = [];
+    try { profile = projectProfileLaunch(chat.profile, chat.workspace)?.additionalWritePaths ?? []; } catch { /* 읽지 못한 프로필은 허락으로 치지 않는다. */ }
+    const discussed = this.database.prepare(`SELECT s.worktree_path AS path FROM discussion_participants dp JOIN discussions d ON d.id = dp.discussion_id
+      JOIN chats s ON s.id = d.source_chat_id WHERE dp.chat_id = ?`).all(chatId) as Array<{ path: string | null }>;
+    return [path.join(this.config.dataDir, "shared-memory", String(chat.projectId)), ...profile, ...discussed.flatMap((row) => row.path ?? [])];
+  }
+
+  // 작업 폴더와 이 채팅에서 계속 허용한 폴더에 들지 않는 위치만 남긴다.
+  private notAllowed(chatId: number, targets: string[], roots: string[] = []): string[] {
+    const allowed = (this.database.prepare("SELECT path FROM chat_allowed_folders WHERE chat_id = ?").all(chatId) as Array<{ path: string }>).map((row) => row.path);
+    const moving = this.movingTo.get(chatId);
+    const folders = [...roots, ...allowed, ...(moving && moving.until > Date.now() ? moving.folders : [])].map(realTarget);
+    return targets.filter((target) => !folders.some((folder) => isWithin(folder, target)));
+  }
+
+  // 카드에서 고른 폴더를 이 채팅에서 계속 허용하고, 이제 물을 필요가 없어진 다른 카드도 함께 허용한다.
+  private rememberFolders(id: string, userId: number): void {
+    const row = this.database.prepare("SELECT chat_id, request_payload FROM approvals WHERE id = ?").get(id) as { chat_id: number; request_payload: string };
+    const save = this.database.prepare("INSERT OR IGNORE INTO chat_allowed_folders(chat_id, path) VALUES (?, ?)");
+    for (const folder of (JSON.parse(row.request_payload) as { folders?: string[] }).folders ?? []) save.run(row.chat_id, folder);
+    const waiting = this.database.prepare("SELECT id, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending' AND id <> ?").all(row.chat_id, id) as Array<{ id: string; request_payload: string }>;
+    for (const other of waiting) {
+      const { outside } = JSON.parse(other.request_payload) as { outside?: string[] };
+      if (outside?.length && !this.notAllowed(row.chat_id, outside).length) this.finalizeApproval(other.id, "accept", userId, undefined, true);
+    }
   }
 
   // 터미널에서 감지한 공급자별 승인·선택 요청을 중복 없이 생성한다. notify=false면 웹·Slack에 알리지
@@ -289,7 +387,7 @@ export class ApprovalService {
   }
 
   // 훅 승인 요청을 저장·알리고 사람의 결정을 기다린다. 같은 tool 호출의 재시도는 기존 요청에 합류한다.
-  private async awaitHookDecision(provider: "claude" | "codex", chatId: number, input: ClaudeHookRequest): Promise<{ decision: ApprovalDecision; answer?: string }> {
+  private async awaitHookDecision(provider: Provider, chatId: number, input: ClaudeHookRequest, alwaysAsk = false): Promise<{ decision: ApprovalDecision; answer?: string }> {
     const duplicate = this.database.prepare(`
       SELECT id FROM approvals WHERE chat_id = ? AND provider = ? AND request_type = 'permission' AND status = 'pending' AND request_payload = ?
     `).get(chatId, provider, JSON.stringify(input)) as { id: string } | undefined;
@@ -299,7 +397,7 @@ export class ApprovalService {
         INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
         VALUES (?, ?, ?, 'permission', ?)
       `).run(id, chatId, provider, JSON.stringify(input));
-      if (isExecutionPermission(input) && readCliPromptSettings(this.database).autoApprove) {
+      if (!alwaysAsk && isExecutionPermission(input) && readCliPromptSettings(this.database).autoApprove) {
         this.finalizeApproval(id, "accept", null, undefined, false);
         return { decision: "accept" };
       }
@@ -310,7 +408,8 @@ export class ApprovalService {
       // "처리 완료"가 반영되어, 응답 없이 방치된 요청이 승인 목록에 영원히 pending으로 남지 않는다
       // (시스템이 자동으로 정리한 것이므로 decided_by는 비워둔다). 합류한 재시도는 별도 타이머 없이
       // 원래 요청의 타이머·결정을 그대로 따른다.
-      if (!duplicate) {
+      // 서버가 다시 시작돼 대기자가 없어진 카드는, 폴더 밖 확인처럼 훅이 다시 물어 오면 이어서 기다린다.
+      if (!duplicate || alwaysAsk && !this.waiting.has(id)) {
         const timeout = setTimeout(() => this.finalizeApproval(id, "decline", null, undefined, false), 9 * 60 * 1000);
         timeout.unref();
         this.waiting.set(id, [(value, replyText) => { clearTimeout(timeout); resolve({ decision: value, answer: replyText }); }]);
@@ -329,6 +428,16 @@ export class ApprovalService {
     this.assertPlanUnchanged(id);
     this.assertPromptUnchanged(id);
     if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new Error("처리 가능한 승인 요청이 아닙니다.");
+    if (decision === "acceptForSession") this.rememberFolders(id, user.id);
+  }
+
+  // 폴더 밖 접근을 허용하면서 채팅도 그 worktree로 옮긴다(#267).
+  async acceptAndMove(id: string, user: AuthUser): Promise<unknown> {
+    const row = this.database.prepare("SELECT chat_id, request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number; request_payload: string } | undefined;
+    const worktree = row && (JSON.parse(row.request_payload) as { worktree?: string }).worktree;
+    if (!row || !worktree || !this.moveHandler) throw new Error("이 요청에서는 채팅을 옮길 수 없습니다.");
+    this.decide(id, "acceptForSession", user);
+    return this.moveHandler(row.chat_id, worktree, user);
   }
 
   // 일부만 보여준 요청은 내용을 모르고 허용하는 셈이라 받지 않는다.
@@ -424,7 +533,8 @@ export class ApprovalService {
     const rows = this.database.prepare(`
       SELECT id FROM approvals
       WHERE chat_id = ? AND provider = 'claude' AND request_type = 'permission' AND status = 'pending'
-    `).all(chatId) as { id: string }[];
+        AND COALESCE(json_extract(request_payload, '$.tool_name'), '') <> ?
+    `).all(chatId, MOVE_CHAT_TOOL) as { id: string }[];
     for (const row of rows) this.finalizeApproval(row.id, "decline", null, message, false);
   }
 

@@ -84,9 +84,9 @@ describe("CLI 훅 런타임 설정", () => {
     const runtime = prepareRuntimeFiles({ ...loadConfig(), dataDir: makeDataDir(), port: 14999 });
     const values = runtime.codexHookArgs.filter((_, index) => index % 2 === 1);
 
-    expect(runtime.codexHookArgs.filter((_, index) => index % 2 === 0)).toEqual(["-c", "-c", "-c", "-c"]);
-    expect(values.map((value) => value.split("=")[0])).toEqual(["hooks.SessionStart", "hooks.PermissionRequest", "hooks.UserPromptSubmit", "hooks.Stop"]);
-    const [sessionStart, permission, ...turnEvents] = values;
+    expect(runtime.codexHookArgs.filter((_, index) => index % 2 === 0)).toEqual(["-c", "-c", "-c", "-c", "-c"]);
+    expect(values.map((value) => value.split("=")[0])).toEqual(["hooks.SessionStart", "hooks.PermissionRequest", "hooks.UserPromptSubmit", "hooks.Stop", "hooks.PreToolUse"]);
+    const [sessionStart, permission, ...turnEvents] = values.slice(0, -1);
     expect(sessionStart).not.toContain("async=true");
     // 승인은 사람 결정을 기다리는 동기 훅이며 승인 브리지를 Codex 모드(URL 인자)로 부른다(#95).
     expect(permission).toMatch(/^hooks\.PermissionRequest=\[\{hooks=\[\{type="command",command=".*claude-permission-bridge.*",timeout=600\}\]\}\]$/);
@@ -329,7 +329,7 @@ describe("Grok 전역 훅(#96)", () => {
 
   it("다섯 이벤트를 브리지 command 훅으로 만들고, 설치는 0600이며 같은 내용이면 다시 쓰지 않는다", () => {
     const runtime = prepareRuntimeFiles({ ...loadConfig(), dataDir: makeDataDir(), port: 14999 });
-    expect(Object.keys(runtime.grokHooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled"]);
+    expect(Object.keys(runtime.grokHooks.hooks)).toEqual(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled", "PreToolUse"]);
     const handler = (runtime.grokHooks.hooks.Stop[0] as { hooks: Array<{ type: string; command: string; timeout: number }> }).hooks[0];
     expect(handler).toMatchObject({ type: "command", timeout: 10 });
     expect(handler.command).toContain("hook-event-bridge");

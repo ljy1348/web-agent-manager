@@ -430,7 +430,7 @@ export class AgentBridge {
     if (!Number.isInteger(params.sourceChatId)) throw new Error("WAM 채팅에서만 옮길 수 있습니다.");
     if (typeof params.path !== "string" || !path.isAbsolute(params.path)) throw new Error("옮길 worktree의 절대 경로가 필요합니다.");
     const result = await moves.request(Number(params.sourceChatId), params.path, null);
-    return { ...result, message: result.state === "moved" ? "이미 이 폴더에서 일하고 있습니다." : "예약했습니다. 이제 턴을 마치세요. 뒤에서 도는 작업까지 끝나면 CLI를 새 폴더에서 다시 켜고 새 메시지로 알립니다." };
+    return { ...result, message: result.state === "moved" ? "이미 이 폴더에서 일하고 있습니다." : "예약했습니다. 이제 턴을 마치세요. 뒤에서 도는 작업까지 끝나면 사용자에게 묻고, 허용하면 CLI를 새 폴더에서 다시 켠 뒤 새 메시지로 알립니다." };
   }
 
   // 다른 컴퓨터를 지정한 위임인지 본다.

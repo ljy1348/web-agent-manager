@@ -32,7 +32,7 @@ export const PROVIDER_EXCEPTIONS = {
   resetCredits: { grok: "CLI에 사용량 초기화권이 없다.", antigravity: "CLI에 사용량 초기화권이 없다." },
   planReview: { antigravity: "CLI에 계획을 확인받는 화면이 없다." },
   promptSuggestion: { codex: "CLI에 다음 문장을 제안하는 기능이 없다.", antigravity: "CLI에 다음 문장을 제안하는 기능이 없다." },
-  turnHooks: { antigravity: "훅 파일(hooks.json)이 사용자와 함께 쓰는 하나뿐이라 고치지 않고, 요약 DB와 화면으로 작업 상태를 안다." },
+  turnHooks: { antigravity: "요약 DB와 화면으로 작업 상태를 안다. 훅은 작업 폴더 밖 확인(#268)에만 쓴다." },
   startupMemoryHook: { grok: "실행 인자(--rules)로 전달한다.", antigravity: "실행 인자(--add-dir)로 전달한다." },
   automaticRecordCleanup: { claude: "사용량 조회 기록은 별도 정리(removeUsageOnlyRecords)가 맡는다." },
 } as const satisfies Record<string, Partial<Record<Provider, string>>>;

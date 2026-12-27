@@ -18,6 +18,8 @@ export interface ChatMoveDependencies {
   sessions: { start(chatId: number, resume?: boolean): void; stop(chatId: number, user: AuthUser | null, keepEmpty?: boolean): Promise<void> };
   hasBackgroundWork: (chatId: number) => boolean;
   realtime: Pick<RealtimeHub, "broadcast">;
+  // 에이전트가 요청한 이동을 사용자에게 묻는다. 허용하면 true다.
+  approve: (chatId: number, folder: string) => Promise<boolean>;
   // 에이전트가 스스로 옮겼을 때 하던 일을 이어가게 하는 메시지를 보낸다.
   notifyAgent: (chatId: number, text: string) => void;
 }
@@ -29,6 +31,9 @@ const POLL_MS = 2_000;
 export class ChatMoveService {
   private timer?: NodeJS.Timeout;
   private readonly moving = new Set<number>();
+  private readonly asking = new Set<number>();
+  // 사용자가 허용한 이동. 서버를 다시 시작하면 다시 묻는다.
+  private readonly approved = new Map<number, string>();
 
   constructor(private readonly dependencies: ChatMoveDependencies) {}
 
@@ -95,6 +100,11 @@ export class ChatMoveService {
     const move = database.prepare("SELECT * FROM chat_moves WHERE chat_id = ? AND status = 'pending'").get(chatId) as MoveRow | undefined;
     const chat = this.chat(chatId);
     if (!move || this.moving.has(chatId) || !this.canMove(chat)) return false;
+    if (move.by_agent && this.approved.get(chatId) !== move.to_path) {
+      void this.askUser(chatId, move.to_path);
+      return false;
+    }
+    this.approved.delete(chatId);
     this.moving.add(chatId);
     const running = chat.status === "running";
     try {
@@ -122,6 +132,20 @@ export class ChatMoveService {
     realtime.broadcast("chat_workspace", { chatId });
     if (move.by_agent) this.dependencies.notifyAgent(chatId, `[WAM] 이 채팅의 작업 폴더를 ${move.to_path} (으)로 옮겼습니다. 하던 작업이 남았으면 이 폴더에서 이어서 진행하세요.`);
     return true;
+  }
+
+  // 턴이 끝난 뒤 카드로 묻는다. 허용하면 다음 확인 때 옮기고, 거부하면 요청을 지우고 에이전트에게 알린다.
+  private async askUser(chatId: number, folder: string): Promise<void> {
+    if (this.asking.has(chatId)) return;
+    this.asking.add(chatId);
+    try {
+      if (await this.dependencies.approve(chatId, folder)) { this.approved.set(chatId, folder); return; }
+      const removed = this.dependencies.database.prepare("DELETE FROM chat_moves WHERE chat_id = ? AND to_path = ? AND status = 'pending'").run(chatId, folder).changes;
+      this.dependencies.realtime.broadcast("chat_workspace", { chatId });
+      if (removed) this.dependencies.notifyAgent(chatId, `[WAM] 사용자가 ${folder} (으)로 옮기는 것을 허용하지 않았습니다. 지금 작업 폴더에서 계속하고, 필요하면 사용자에게 물어보세요.`);
+    } finally {
+      this.asking.delete(chatId);
+    }
   }
 
   // 켜져 있던 채팅은 다시 켠다. 켜지 못한 이유는 채팅 상태에 남는다.

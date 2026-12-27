@@ -30,7 +30,9 @@ import { createInstructionRouter } from "./routes/instruction-routes";
 import { createGitRouter, run as runCommand } from "./routes/git-routes";
 import { createOperationsRouter } from "./routes/operations-routes";
 import { createToolRouter } from "./routes/tool-routes";
-import { installGrokHooks, prepareRuntimeFiles } from "./services/runtime-files";
+import { ChatMoveService } from "./services/chat-move";
+import { PROVIDER_IDS } from "../shared/providers";
+import { installAntigravityHooks, installGrokHooks, prepareRuntimeFiles } from "./services/runtime-files";
 import { CodexAdapter } from "./providers/codex";
 import { ClaudeAdapter } from "./providers/claude";
 import { GrokAdapter } from "./providers/grok";
@@ -43,7 +45,7 @@ import { DiscordConnection } from "./services/messenger-discord";
 import { createMessengerRouter } from "./routes/messenger-routes";
 import { NtfyNotifier } from "./services/ntfy";
 import { NotificationHub } from "./services/notifier";
-import { ApprovalService } from "./services/approval";
+import { ApprovalService, MOVE_CHAT_TOOL } from "./services/approval";
 import { SessionManager } from "./services/session-manager";
 import { HistorySynchronizer } from "./services/history-sync";
 import { AgentHookEventService, HookObserver, HOOK_CHAT_ID_HEADER, parseHookChatId } from "./services/agent-hook-events";
@@ -192,7 +194,15 @@ async function main(): Promise<void> {
   } catch (error) {
     log.warn("grok_hooks_install_failed", { error: error instanceof Error ? error.message : String(error) });
   }
+  // agy 훅은 사용자와 함께 쓰는 파일이라 WAM 항목만 바꾼다. 실패하면 agy의 원래 승인 절차만 남는다(#268).
+  try {
+    installAntigravityHooks(runtime.antigravityHooks, os.homedir());
+  } catch (error) {
+    log.warn("antigravity_hooks_install_failed", { error: error instanceof Error ? error.message : String(error) });
+  }
   const accounts = new AgentAccountService(config, database);
+  // 추가 Grok 계정은 설정 폴더가 따로라 실행할 때마다 그 폴더에도 훅을 둔다.
+  accounts.setConfigDirHandler((provider, directory) => { if (provider === "grok") installGrokHooks(runtime.grokHooks, directory); });
   const taskCommands = new TaskCommandService(database);
   const providerEvents = new ProviderEventJournal(database);
   const codexShadow = new CodexStructuredShadowService(
@@ -305,7 +315,22 @@ async function main(): Promise<void> {
     isAuthenticated: (provider, accountId) => cliAuth.isAuthenticatedCached(provider, accountId),
   });
   const gitWorkspaces = new GitWorkspaceService(database, config);
+  // 채팅을 실제로 작업하는 worktree로 옮긴다(#267).
+  const chatMoves = new ChatMoveService({
+    database, adapters, workspaces: gitWorkspaces, sessions, realtime,
+    hasBackgroundWork: (chatId) => history.hasChatBackgroundWork(chatId),
+    approve: async (chatId, folder) => {
+      const chat = database.prepare("SELECT provider FROM chats WHERE id = ?").get(chatId) as { provider: Provider } | undefined;
+      return !!chat && (await approvals.handleOutsideAccess(chat.provider, chatId, { tool_name: MOVE_CHAT_TOOL, tool_input: { path: folder }, outside: [folder] })).decision !== "deny";
+    },
+    notifyAgent: (chatId, text) => { chatPromptQueue.enqueue(chatId, text, null); },
+  });
+  approvals.setWorktreeHandlers(async (chatId, folder) => {
+    const chat = database.prepare("SELECT project_id AS projectId FROM chats WHERE id = ?").get(chatId) as { projectId: number } | undefined;
+    return chat ? (await gitWorkspaces.findWorktree(chat.projectId, folder))?.path ?? null : null;
+  }, (chatId, folder, user) => chatMoves.request(chatId, folder, user));
   const agentBridge = new AgentBridge({
+    moves: chatMoves,
     database,
     callers,
     sharedMemory,
@@ -353,6 +378,14 @@ async function main(): Promise<void> {
     if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });
     void approvals.handleCodexHook(request.body, chatId).then((result) => response.json(result)).catch(next);
   });
+  // 도구 실행 전 훅(#268). 작업 폴더 밖을 건드리는 호출만 오고, 사용자가 답할 때까지 기다린다.
+  for (const provider of PROVIDER_IDS) {
+    app.post(`/internal/${provider}/outside-access`, (request, response, next) => {
+      const chatId = hookChat(request);
+      if (!chatId) return response.status(401).json({ error: "내부 인증 실패" });
+      void approvals.handleOutsideAccess(provider, chatId, request.body ?? {}).then((result) => response.json(result)).catch(next);
+    });
+  }
   // Claude·Codex 관찰 훅. 응답 본문은 CLI가 훅 출력으로 해석할 수 있으므로, 시작 훅의 공용 기억(#165) 말고는 빈 JSON만 돌려준다.
   for (const provider of providersWith("turnHooks")) {
     app.post(`/internal/${provider}/hook-event`, (request, response) => {
@@ -441,7 +474,7 @@ async function main(): Promise<void> {
   app.use("/api", createQuickPromptRouter(new QuickPromptService(database)));
   app.use("/api", createFileRouter(database, gitWorkspaces));
   app.use("/api", createInstructionRouter(database, gitWorkspaces, { claudeHome: path.join(os.homedir(), ".claude"), codexHome: defaultCodexHome(config.homeDir) }));
-  app.use("/api", createGitRouter(database, gitWorkspaces));
+  app.use("/api", createGitRouter(database, gitWorkspaces, undefined, undefined, undefined, chatMoves));
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
@@ -497,6 +530,7 @@ async function main(): Promise<void> {
   await agentIntegrations.initialize();
   await cliAuth.initialize();
   await gitWorkspaces.initialize();
+  chatMoves.start();
   server.listen(config.port, config.host, () => process.stdout.write(`web-agent-manager: ${config.publicUrl}\n`));
   backups.backfillTokenUsage();
   history.start();
@@ -579,6 +613,7 @@ async function main(): Promise<void> {
     history.stop();
     hookObserver.stop();
     chatPromptQueue.close();
+    chatMoves.close();
     sessions.close();
     cliAuth.close();
 

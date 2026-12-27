@@ -483,6 +483,8 @@ export class SessionManager {
         ...mcpEnvironment,
         // MCP/CLI가 위임 시 부모 채팅을 알 수 있게 채팅 번호와 확인 값을 상속한다.
         WEB_AGENT_MANAGER_CHAT_ID: String(chat.id),
+        // 작업 폴더 밖 확인(#268)의 기준. CLI가 스스로 옮겨 다녀도 바뀌지 않는다.
+        WEB_AGENT_MANAGER_WORKSPACE: chat.workspace_path,
         ...this.callers?.environment(chat.id),
       };
       if (this.callers) launch = { ...launch, args: [...launch.args, ...chatCallerArgs(chat.provider, accountEnvironment)] };

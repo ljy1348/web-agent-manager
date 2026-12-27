@@ -40,7 +40,14 @@ export function toAccountSlug(label: string): string {
 
 // 계정 슬롯을 등록·조회하고, 각 계정의 CLI 설정 디렉터리와 실행 환경변수를 계산한다.
 export class AgentAccountService {
+  private configDirHandler?: (provider: Provider, directory: string) => void;
+
   constructor(private readonly config: AppConfig, private readonly database: AppDatabase) {}
+
+  // 추가 계정으로 CLI를 켜기 전에 그 설정 폴더를 준비할 콜백을 등록한다(#268).
+  setConfigDirHandler(handler: (provider: Provider, directory: string) => void): void {
+    this.configDirHandler = handler;
+  }
 
   // 등록된 계정을 공급자·기본 계정 우선순으로 반환한다.
   list(provider?: Provider): AgentAccountRecord[] {
@@ -149,6 +156,7 @@ export class AgentAccountService {
     const configDir = this.cliConfigDir(account);
     if (!configDir) return {};
     fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    this.configDirHandler?.(account.provider, configDir);
     return { [configDirEnvironmentName(account.provider)]: configDir };
   }
 

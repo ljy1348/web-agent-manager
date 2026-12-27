@@ -47,7 +47,9 @@ export function approvalDetail(requestType: string, payload: Fields): ApprovalDe
     const input = record(payload.tool_input) ?? {};
     const main = ["plan", "command", "file_path", "path"].find((name) => typeof input[name] === "string");
     const names = Object.keys(input).filter((name) => input[name] != null).sort((left, right) => Number(right === main) - Number(left === main));
-    return { title: String(payload.tool_name ?? "이름 없는 도구"), fields: names.map((name) => ({ name: name === main ? "" : name, value: shown(input[name]) })), session: sessionPermissions(payload.permission_suggestions).labels, incomplete };
+    // 작업 폴더 밖을 건드리는 요청은 어디를 건드리는지 먼저 보여준다(#268).
+    const outside = Array.isArray(payload.outside) ? [{ name: "작업 폴더 밖", value: payload.outside.map(shown).join("\n") }] : [];
+    return { title: String(payload.tool_name ?? "이름 없는 도구"), fields: [...outside, ...names.map((name) => ({ name: name === main ? "" : name, value: shown(input[name]) }))], session: sessionPermissions(payload.permission_suggestions).labels, incomplete };
   }
   return { title: "", fields: [{ name: "", value: String(payload.summary || requestType) }], session: [], incomplete };
 }
