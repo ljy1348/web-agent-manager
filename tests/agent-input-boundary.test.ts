@@ -82,12 +82,12 @@ describe("에이전트가 보내는 글", () => {
     await expect(assertDelegablePrompt("claude", root, "/deploy-check")).rejects.toThrow("맡길 수 없는");
   });
 
-  it("CLI에 넣기 직전에도 에이전트의 셸 명령과 일반 사용자의 명령을 막는다", async () => {
+  it("CLI에 넣기 직전에도 에이전트의 셸 명령과 관리자가 아닌 사람의 글을 막는다", async () => {
     const { database } = setup();
     const manager = new SessionManager(database, [{ id: "claude", displayLabel: "Claude" } as ProviderAdapter], { setTerminalHandlers: () => undefined, broadcast: () => undefined } as never,
       { setTerminalDecisionHandler: () => undefined, setTerminalLiveCheckHandler: () => undefined } as never, { notify: async () => undefined } as never, {} as never);
     await expect(manager.sendPrompt(1, "!id", null)).rejects.toThrow("에이전트가 보내는");
-    for (const text of ["!id", "/exit"]) await expect(manager.sendPrompt(1, text, { id: 2, username: "u", role: "user" })).rejects.toThrow("관리자만");
+    for (const text of ["안녕", "!id", "/exit"]) await expect(manager.sendPrompt(1, text, { id: 2, username: "u", role: "user" })).rejects.toThrow("관리자만");
   });
 });
 

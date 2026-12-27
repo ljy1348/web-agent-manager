@@ -332,6 +332,8 @@ describe("인증 라우트 보안", () => {
     "POST /mobile/push-token", "POST /mobile/push/test",
     // 스스로 본인 확인을 하거나 기기 서명을 검사하는 경로.
     "POST /mobile/biometric/reauth/challenge", "POST /mobile/biometric/reauth", "POST /mobile/trust/resolve", "POST /mobile/trust/challenge", "POST /mobile/trust/activate",
+    // 채팅과 권한 요청의 답. 쓸 때마다 확인 창이 뜨지 않게 사용자가 이대로 두기로 정했다.
+    "POST /chats/1/messages", "PATCH /chats/1/queue/1", "POST /chats/1/queue/1/send-now", "POST /prompt-commands/1/reconcile", "POST /approvals/1/decision",
     // 연결된 컴퓨터의 토큰으로 온 요청만 받는 경로.
     "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/1/answer",
   ]);

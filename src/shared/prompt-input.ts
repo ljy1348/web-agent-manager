@@ -1,5 +1,3 @@
-export const ADMIN_COMMAND_MESSAGE = "/나 !로 시작하는 명령은 관리자만 보낼 수 있습니다.";
-
 // 질문의 선택지 가운데 글을 직접 적는 칸인지 본다. 화면과 서버가 같은 기준을 써야 다른 선택지에 글이 붙지 않는다.
 export function isWriteInOption(label: string): boolean {
   return /^(?:(?:other|write[- ]?in|type something)\b|직접\s*입력)/i.test(label.trim());

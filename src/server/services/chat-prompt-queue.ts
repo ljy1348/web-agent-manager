@@ -223,14 +223,6 @@ export class ChatPromptQueueService {
     if (moved.changes) { this.broadcast(fromChatId); this.broadcast(toChatId); }
   }
 
-  // 일반 사용자는 자기가 넣은 대기 요청만 고치거나 보낼 수 있다. 남의 요청을 고치면 그 사람의 권한으로 나가기 때문이다.
-  requireOwnEntry(chatId: number, entryId: string, user: AuthUser): void {
-    if (user.role === "admin") return;
-    const row = this.database.prepare("SELECT user_id FROM chat_prompt_queue WHERE id = ? AND chat_id = ?").get(entryId, chatId) as { user_id: number | null } | undefined;
-    if (!row || row.user_id === user.id) return;
-    throw Object.assign(new Error("다른 사람이 넣은 요청은 바꿀 수 없습니다."), { statusCode: 403 });
-  }
-
   update(chatId: number, entryId: string, rawText: string): QueuedPromptItem {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {

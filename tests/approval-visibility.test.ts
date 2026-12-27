@@ -106,16 +106,14 @@ describe("Codex 앱 서버 승인 카드", () => {
 });
 
 describe("일반 계정의 답", () => {
-  const user = { id: 1, username: "u", role: "user" as const };
-  it("터미널에 글로 들어가는 답으로 !나 / 명령을 보낼 수 없다", () => {
+  it("관리자가 아니면 허용도 거부도 닫기도 할 수 없다", () => {
     const { approvals, sent } = service();
+    const user = { id: 1, username: "u", role: "user" as const };
     const id = approvals.createTerminalApproval(1, "grok", "질문", "tool_permission_prompt", true, { interactiveQuestion: true, options: [{ index: "1", label: "A" }, { index: "2", label: "Write-in..." }] });
-    for (const answer of ["!id", " /model x", JSON.stringify({ selectedIndex: "1", customText: "!id" }), JSON.stringify({ selectedIndexes: ["1"], customText: "\u200b！id" }), JSON.stringify({ answers: { a: ["!id"] } })]) {
-      expect(() => approvals.decide(id, "accept", user, answer), answer).toThrow("관리자만");
-      expect(() => approvals.decide(id, "decline", user, answer), answer).toThrow("관리자만");
-    }
+    for (const decision of ["accept", "acceptForSession", "decline", "cancel"] as const) expect(() => approvals.decide(id, decision, user), decision).toThrow("관리자만");
+    expect(() => approvals.dismiss(id, user)).toThrow("관리자만");
     expect(sent).toEqual([]);
-    approvals.decide(id, "accept", user, JSON.stringify({ selectedIndex: "2", customText: "토끼" })); expect(sent).toEqual(["accept"]);
+    approvals.decide(id, "accept", { ...user, role: "admin" }, JSON.stringify({ selectedIndex: "2", customText: "토끼" })); expect(sent).toEqual(["accept"]);
   });
 });
 

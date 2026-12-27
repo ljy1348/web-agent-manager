@@ -149,7 +149,8 @@ const NEW_REPLY_NOTICE_MS = 10_000;
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
 export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
-  const testOnly = user?.access_scope === "test_only";
+  // 채팅을 보내고 멈추는 것은 관리자만 한다.
+  const viewOnly = user?.role !== "admin";
   const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setDraft = (value: string | ((current: string) => string)): void => {
     if (selectedChat?.id) setComposerDraft(selectedChat.id, value);
@@ -1489,11 +1490,11 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
           </div>
         </div>
         {hasNewerMessages && <div className="return-latest"><button type="button" onClick={goToLatest}>최신 대화로</button></div>}
-        {selectedChat && !testOnly && (selectedChat.rate_limit_waiting || selectedChat.status === "stopped") && <LimitHandoverNotice key={`handover:${selectedChat.id}`} chat={selectedChat} onOpenChat={(chatId) => void onOpenChat(chatId)} />}
-        {selectedChat && !testOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt={user?.role === "admin"} onError={setSendError}
+        {selectedChat && !viewOnly && (selectedChat.rate_limit_waiting || selectedChat.status === "stopped") && <LimitHandoverNotice key={`handover:${selectedChat.id}`} chat={selectedChat} onOpenChat={(chatId) => void onOpenChat(chatId)} />}
+        {selectedChat && !viewOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt onError={setSendError}
           onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)} onInterruptSend={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId, true)}
           onCancel={(entryId) => cancelQueuedPrompt(selectedChat.id, entryId)} onSendCliNow={() => sendCliQueueNow(selectedChat.id)} />}
-        {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>작업중…</span>{!testOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
+        {busy && <div className="busy-indicator"><span className="busy-dots"><i /><i /><i /></span><span>작업중…</span>{!viewOnly && <button type="button" className="stop-button" disabled={interrupting} onClick={() => {
                   setInterrupting(true);
                   // 터미널에서도 취소된 질문이 입력창으로 복구되는 것과 동일하게, 웹 입력창이 비어 있을 때만
                   // 방금 보낸 질문을 되돌려준다(이미 다른 입력이 있으면 덮어쓰지 않는다). 터미널 쪽에는
@@ -1505,8 +1506,8 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         {backgroundSummary && <div className="busy-indicator background" role="status"><span className="busy-dots"><i /><i /><i /></span>답변은 끝났고 뒤에서 작업중 · {backgroundSummary}</div>}
         {/* app-server 채팅은 터미널이 없어 연결·응답 실패 사유를 여기서만 볼 수 있다(#143). */}
         {selectedChat && structuredChat && selectedChat.last_error && <div className="error compact structured-chat-error" role="alert">{selectedChat.last_error}</div>}
-        {selectedChat && testOnly && <div className="composer test-only-notice" role="note">테스트 전용 계정에서는 채팅 입력과 운영 제어를 사용할 수 없습니다.</div>}
-        {selectedChat && !testOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
+        {selectedChat && viewOnly && <div className="composer view-only-notice" role="note">관리자만 채팅을 보낼 수 있습니다. 이 계정에서는 대화를 보기만 할 수 있습니다.</div>}
+        {selectedChat && !viewOnly && <form className="composer" onDragOver={(event) => event.preventDefault()} onDrop={handleDrop} onSubmit={(event) => {
           event.preventDefault();
           // 빈 입력창에서 보내면 옅게 보이는 CLI의 제안을 보낸다(#228).
           const outgoing = draft.trim() ? draft : promptSuggestion ?? "";
@@ -1594,8 +1595,8 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       delegations={subagentDelegations} nativeWorking={nativeWorkingByChatId[selectedChat.id] ?? 0} backgroundCommands={backgroundCommandsByChatId[selectedChat.id] ?? []} docked={detailDocked} onClose={closeDetail}
       onOpenChat={(chatId) => { setDetailOpen(false); void onOpenChat(chatId); }}
       onOpenSubagents={user?.role === "admin" ? () => { setDetailOpen(false); setSubagentOpen(true); } : undefined}
-      onOpenProjectFile={onOpenProjectFile} onOpenGit={onOpenGit} controls={testOnly ? null : detailControls}
-      onOrchestrationChanged={user?.role === "admin" && !testOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
+      onOpenProjectFile={onOpenProjectFile} onOpenGit={onOpenGit} controls={viewOnly ? null : detailControls}
+      onOrchestrationChanged={!viewOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
     />}
     </section>
     {menuOpen && <><button className="mobile-menu-backdrop" aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label="모바일 메뉴">

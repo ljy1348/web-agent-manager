@@ -74,7 +74,7 @@
 | `src/server/services/session-manager.ts` | 빈 채팅 종료 정리·history claim | 실제 history 파일과 내부 session ID가 일치할 때만 resume한다. 신규 첫 질문은 exact claim으로 남기며, 터미널 종료 시 user/assistant 기록 없는 채팅 row를 자동 삭제한다. 방금 제출한 질문은 30초 전체 발견 주기를 넘기는 35초 동안 유예해 기록 연결 경합으로 정상 대화를 지우지 않는다. |
 | `src/server/providers/claude.ts`, `src/server/services/session-manager.ts` | `claudeQueuedPromptRecorded`, `ProviderAdapter.hasQueuedPrompt`, `historyFileState` | Claude 작업 중 후속 입력은 UserPromptSubmit 훅도 user 기록도 없이 JSONL `queue-operation enqueue`로만 즉시 남아, 전송 확인(`confirmPromptSubmission`)이 기록 파일이 바뀔 때마다 끝부분 256KB에서 보낸 시각 이후·같은 내용(공백 정규화)의 enqueue를 제출 증거로 인정한다. 전송 전부터 작업 중이던 채팅은 제출 확인이 실패해도 busy를 끄지 않는다(#103). 같은 입력이 흡수되며 남기는 `attachment`(`queued_command`) 중 `origin.kind: human`·`commandMode: prompt`만 `parseClaudeQueuedPrompt`가 보낸 시각의 user 메시지로 읽어, 기록에서 빠지거나 화면 낙관적 말풍선이 맨 아래에 남지 않게 한다(작업 알림·서브에이전트 보고·미분류 제외, #239) |
 | `src/server/services/chat-prompt.ts`, `src/shared/chat-prompt.ts` | `prepareChatPrompt`, `promptCharacterCount` | 1,000자를 넘는 일반 채팅 본문을 프로젝트와 전용 worktree의 채팅별 `.txt` 첨부로 원자 저장하고 TUI용 짧은 파일 읽기 지시를 구성한다. 슬래시·셸 명령은 원문을 유지하며, 실패한 제출은 방금 만든 파일만 정리한다. 클라이언트와 서버가 유니코드 코드 포인트 기준 임계값을 공유한다 |
-| `src/shared/prompt-input.ts`, `tests/agent-input-boundary.test.ts` | `promptCommandKind`, `ADMIN_COMMAND_MESSAGE`, `isWriteInOption` | 숨긴 글자를 걷어내고 셸(`!`)·CLI(`/`) 명령인지 판정한다. 채팅 전송, 위임, 메신저가 함께 쓴다. |
+| `src/shared/prompt-input.ts`, `tests/agent-input-boundary.test.ts` | `promptCommandKind`, `isWriteInOption` | 숨긴 글자를 걷어내고 셸(`!`)·CLI(`/`) 명령인지 판정한다. 채팅 전송, 위임, 메신저가 함께 쓴다. |
 | `src/server/services/chat-caller.ts`, `scripts/hook-identity.ts` | `ChatCallerRegistry`, `chatCallerArgs`, `CHAT_REF_ENV` | MCP 호출과 훅이 어느 채팅에서 왔는지 켤 때마다 새로 만드는 값으로 확인하고 해시만 저장한다. 네 공급자 공통. |
 | `src/server/core/instruction-files.ts` | `isAgentControlFile`, `windowsName` | 에이전트·Git·셸이 따르는 지침·설정·저장소 내부 파일인지, 링크가 가리키는 실제 파일까지 본다. 파일 화면에서 고칠 때 최근 본인 확인을 요구하는 기준이다. |
 | `src/shared/chat-attachments.ts` | `CHAT_ATTACHMENT_MAX_FILE_BYTES`, `CHAT_ATTACHMENT_MAX_TOTAL_BYTES`, `CHAT_ATTACHMENT_MAX_FILES` | 채팅 첨부 업로드 제한(파일당 25MB·총 50MB·5개) 공유 상수. 서버(`project-routes.ts`)와 클라이언트(`ChatView.tsx`)가 같은 값을 참조해 클라이언트가 제한을 넘는 파일을 애초에 전송하지 않게 한다 |
@@ -429,7 +429,7 @@
 | `tests/history-sync-project.test.ts` | 프로젝트 귀속 테스트 | 작업 중 cwd가 하위 디렉터리로 바뀌어도 채팅이 원래 프로젝트에 남고 새 프로젝트가 생기지 않는지, 등록된 프로젝트 하위(실험 worktree·평가 작업공간)의 새 세션이 상위 프로젝트로 귀속되는지, 기존 worktree 채팅 귀속은 그대로 동작하는지 검증 |
 | `tests/auth-routes.test.ts` | 인증 라우트 테스트 | 로그인 실패 감사·시도 제한, 세션 발급·목록·현재 외 폐기, 현재 암호 검증·비밀번호 변경·전체 폐기, 대량 목록 성능, 임시 로그인 변경 차단, 로그인·`/me` 신뢰 네트워크 capability, 마지막 프로젝트·채팅과 사용자별 채팅 화면 모드 저장, 8자리 코드의 관리자 전용 발급·해시 저장·1회 소비·일반 사용자/내부망 차단·만료, 타이밍 세이프 비교 검증 |
 | `tests/mfa.test.ts` | MFA 암호·HTTP 통합 테스트 | RFC TOTP 벡터, encrypted seed·hashed recovery·0600 master key, key 유실 fail-fast, 비밀번호만으로 세션 미발급, TOTP replay와 복구 코드 재사용 거부, MFA 해제 뒤 전체 세션 폐기를 검증 |
-| `tests/rbac.test.ts` | RBAC 테스트 | 일반 사용자 관리자 전용 HTTP 변경 작업 거부, 채팅 프롬프트 허용, WebSocket 터미널 구독·raw 입력 거부 검증 |
+| `tests/rbac.test.ts` | RBAC 테스트 | 일반 사용자의 채팅 보내기·승인 답변과 관리자 전용 HTTP 변경 작업 거부, WebSocket 터미널 구독·raw 입력 거부 검증 |
 | `tests/limited-viewer.test.ts` | 임시 손님·테스트 전용 계정 | 코드·지침·승인 내용·맡긴 작업을 볼 수 없는지와 정식 계정은 그대로인지 확인한다. |
 | `tests/instruction-routes.test.ts` | 지침 파일 API 테스트 | 네 공급자의 전역 지침이 목록에 있고 끈 공급자의 파일은 숨는지(#224), `CLAUDE.md`가 `AGENTS.md`를 import하도록 생성하고 반복 호출 시 import를 중복하지 않는지 검증 |
 | `tests/provider-settings.test.ts` | 공급자 설정 백업·동기화 테스트 | 제외 규칙(자격증명·WAM 훅/스킬 링크·내장 스킬), 번들 미러링과 hooks 키만 병합, 자동 백업 복원, 관리 범위 밖 경로 거부, 실제 두 HTTP 서버에서 따로 구성 거부·메인 따르기 동기화를 검증(#135, #136) |

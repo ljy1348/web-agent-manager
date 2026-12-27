@@ -46,16 +46,15 @@ function appForRole(role: "admin" | "user"): express.Express {
 }
 
 describe("RBAC 가드", () => {
-  it("일회용 코드로 만든 임시 세션은 권한 요청을 결정할 수 없다", async () => {
+  it.each([true, false])("관리자가 아니면 권한 요청을 결정할 수 없다 (임시 세션: %s)", async (temporary) => {
     const decide = vi.fn();
     const dismiss = vi.fn();
     const approvals = { decide, dismiss } as unknown as Parameters<typeof createOperationsRouter>[1];
-    // 임시 세션은 role이 'user'라 기존 역할 가드로는 걸러지지 않는다. authSession.temporary만 다르다.
     const app = express();
     app.use(express.json());
     app.use((request: AuthenticatedRequest, _response, next) => {
       request.authUser = { id: 2, username: "임시-abcd1234", role: "user" };
-      request.authSession = { id: 9, csrfToken: "csrf", expiresAt: "2999-01-01 00:00:00", temporary: true };
+      request.authSession = { id: 9, csrfToken: "csrf", expiresAt: "2999-01-01 00:00:00", temporary };
       next();
     });
     app.use(createOperationsRouter({} as AppDatabase, approvals, {} as never, {} as never, {} as never, {} as never, [], {} as never));
@@ -68,6 +67,10 @@ describe("RBAC 가드", () => {
       body: JSON.stringify({ decision }),
     })));
 
+    expect(responses.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
+    expect(decide).not.toHaveBeenCalled();
+    expect(dismiss).not.toHaveBeenCalled();
+    if (!temporary) return;
     const listed = await fetch(`${baseUrl}/approvals`);
     // 실행 중인 CLI에 입력을 보내거나 조회 PTY를 돌리는 변경 작업도 막는다(조회는 허용).
     const writes = await Promise.all([
@@ -76,9 +79,6 @@ describe("RBAC 가드", () => {
       fetch(`${baseUrl}/providers/claude/update`, { method: "POST" }),
     ]);
     expect(writes.map((response) => response.status)).toEqual([403, 403, 403]);
-    expect(responses.map((response) => response.status)).toEqual([403, 403, 403, 403, 403]);
-    expect(decide).not.toHaveBeenCalled();
-    expect(dismiss).not.toHaveBeenCalled();
     // 목록은 403이 아니라 빈 배열이어야 한다. loadCore가 Promise.all로 묶어 부르기 때문이다.
     expect(listed.status).toBe(200);
     expect(await listed.json()).toEqual({ approvals: [] });
@@ -154,26 +154,20 @@ describe("RBAC 가드", () => {
     expect(responses.map((response) => response.status)).toEqual(Array(responses.length).fill(403));
   });
 
-  it("일반 사용자의 채팅 프롬프트 전송은 허용한다", async () => {
+  it("채팅 보내기와 대기 요청 변경은 관리자만 한다", async () => {
     const sendPrompt = vi.fn().mockResolvedValue(undefined);
-    const app = appForRole("user");
-    app.use(createProjectRouter({} as AppDatabase, {} as never, { sendPrompt } as never, [], {} as never, {} as never));
-    const baseUrl = await serve(app);
-
-    const response = await fetch(`${baseUrl}/chats/7/messages`, {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ text: "안녕" }),
-    });
-
-    expect(response.status).toBe(202);
-    expect(sendPrompt).toHaveBeenCalledWith(7, "안녕", { id: 2, username: "user", role: "user" });
-    // CLI 명령과 셸 명령은 권한 확인을 건너뛸 수 있어 관리자만 보낸다.
-    for (const text of ["!id", "/permissions", "\u200b！id"]) {
-      const blocked = await fetch(`${baseUrl}/chats/7/messages`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
-      expect(blocked.status).toBe(403);
-    }
-    expect(sendPrompt).toHaveBeenCalledOnce();
+    const send = async (role: "admin" | "user"): Promise<number[]> => {
+      await closeServer?.();
+      const app = appForRole(role);
+      app.use(createProjectRouter({} as AppDatabase, {} as never, { sendPrompt } as never, [], {} as never, {} as never));
+      const baseUrl = await serve(app);
+      return Promise.all(([["POST", "/chats/7/messages"], ...(role === "user" ? [["POST", "/prompt-commands/1/reconcile"], ["PATCH", "/chats/7/queue/1"], ["DELETE", "/chats/7/queue/1"], ["POST", "/chats/7/queue/1/send-now"]] : [])])
+        .map(async ([method, url]) => (await fetch(`${baseUrl}${url}`, { method, headers: { "content-type": "application/json" }, body: JSON.stringify({ text: "안녕" }) })).status));
+    };
+    expect(await send("user")).toEqual([403, 403, 403, 403, 403]);
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(await send("admin")).toEqual([202]);
+    expect(sendPrompt).toHaveBeenCalledWith(7, "안녕", { id: 1, username: "admin", role: "admin" });
   });
 
   it("일반 사용자의 WebSocket 터미널 구독·raw 입력·리사이즈를 거부한다", async () => {

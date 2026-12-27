@@ -10,12 +10,12 @@ const CARDS = [
   approval("a4", { availableDecisions: ["accept", "decline"], detail: { changes: [{ path: "/etc/hosts", diff: "+127.0.0.1 example" }], grantRoot: "/etc" } }, "app_server_file_change", "codex"),
 ];
 
-async function mockApi(page: Page) {
+async function mockApi(page: Page, role = "admin") {
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
     const { pathname } = new URL(route.request().url());
     const responses: Record<string, unknown> = {
-      "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
+      "/api/auth/me": { user: { id: 1, username: "ui-test", role }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "five_hour", supportsPermissionMode: false }] },
       "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }] },
       "/api/chats": { chats: [{ id: 1, project_id: 1, provider: "claude", status: "running", title: "배포 준비", busy: 1 }] },
@@ -49,5 +49,20 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await expect(page.getByRole("link", { name: /외부 이미지 열기: 결과/ })).toBeVisible();
     expect(outside).toEqual([]);
     for (const [index, item] of [long, cut].entries()) { await item.scrollIntoViewIfNeeded(); await page.screenshot({ path: `artifacts/approval-${viewport.name}-${index + 1}.png` }); }
+  });
+}
+
+for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "desktop", width: 1440, height: 900 }]) {
+  test(`관리자가 아니면 대화와 권한 요청을 보기만 한다 (${viewport.name})`, async ({ page }) => {
+    await mockApi(page, "user");
+    await page.setViewportSize(viewport);
+    await page.goto("/?chat=1");
+    await expect(page.locator(".view-only-notice")).toContainText("관리자만 채팅을 보낼 수 있습니다");
+    await expect(page.locator("form.composer")).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "중지" })).toHaveCount(0);
+    const cards = page.locator(".approval:visible");
+    await expect(cards.first()).toContainText("관리자만 답할 수 있습니다");
+    await expect(cards.getByRole("button", { name: /^(허용|세션 허용|거부|취소|닫기)$/ })).toHaveCount(0);
+    await page.screenshot({ path: `artifacts/view-only-${viewport.name}.png` });
   });
 }

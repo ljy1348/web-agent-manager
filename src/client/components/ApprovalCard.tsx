@@ -1,8 +1,12 @@
-import React, { useState } from "react";
+import React, { createContext, useContext, useState } from "react";
 import { approvalActions, approvalContent, interactiveQuestionPayload, planReviewPayload } from "../lib/approvals";
 import { isWriteInOption } from "../../shared/prompt-input";
 import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
+
+// 관리자가 아니면 권한 요청을 보기만 한다.
+export const CanAnswerApprovals = createContext(true);
+const VIEW_ONLY_NOTE = <p className="approval-note">관리자만 답할 수 있습니다.</p>;
 
 // 요청에 든 값 하나를 보여준다. 칸보다 길면 뒤가 더 있다는 것을 알리고 펼칠 수 있게 한다.
 function ApprovalField({ name, value }: { name: string; value: string }): React.ReactElement {
@@ -22,6 +26,7 @@ function ApprovalField({ name, value }: { name: string; value: string }): React.
 //    단일·다중 선택, 옵션 설명, 직접 입력을 지원하는 인터랙티브 질문 카드로 보여준다.
 // 3) 일반 권한 요청은 기존 버튼 + 닫기(미해결 시 안전 거부)로 처리한다.
 export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string, decision: string, answer?: string) => Promise<void> }): React.ReactElement {
+  const canAnswer = useContext(CanAnswerApprovals);
   const planReview = planReviewPayload(item);
   const questionSpec = planReview ? null : interactiveQuestionPayload(item);
   const [selections, setSelections] = useState<Record<number, string[]>>({});
@@ -53,7 +58,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         <MessageBody content={planReview.plan} />
       </div>
       {planReview.extra?.map(({ name, value }) => <ApprovalField key={name} name={`함께 승인되는 값 · ${name}`} value={value} />)}
-      <textarea
+      {canAnswer ? <><textarea
         className="approval-plan-feedback"
         rows={2}
         value={planFeedback}
@@ -66,7 +71,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
         <button type="button" disabled={submitting} onClick={() => act("decline", planFeedback.trim() || "계획을 수정해서 다시 제안해주세요.")}>수정 요청</button>
         <button type="button" className="danger" disabled={submitting} onClick={() => act("cancel", planFeedback.trim() || undefined)}>취소</button>
         <button type="button" disabled={submitting} onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 거부로 전달합니다">닫기</button>
-      </div>
+      </div></> : VIEW_ONLY_NOTE}
     </article>;
   }
 
@@ -176,6 +181,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
                 type="button"
                 key={optionValue}
                 className={`approval-option-card${selected ? " primary selected" : ""}`}
+                disabled={!canAnswer}
                 onClick={() => toggleOption(index, optionValue, question.multiSelect)}
               >
                 <span className="approval-option-title">
@@ -186,7 +192,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
               </button>;
             })}
           </div>}
-          {(mode === "codex_user_input" && (question.options.length === 0 || question.isOther)) && <input
+          {canAnswer && (mode === "codex_user_input" && (question.options.length === 0 || question.isOther)) && <input
             type={question.isSecret ? "password" : "text"}
             value={perQuestionText[index] ?? ""}
             onChange={(event) => setPerQuestionText((current) => ({ ...current, [index]: event.target.value }))}
@@ -194,7 +200,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
           />}
         </div>;
       })}
-      {mode !== "codex_user_input" && <input
+      {canAnswer ? <>{mode !== "codex_user_input" && <input
         value={customText}
         onChange={(event) => setCustomText(event.target.value)}
         placeholder={mode === "terminal_menu" && !questions[0].options.length ? "답변 입력" : mode === "terminal_menu" ? "직접 입력(Other 선택 시 전달할 텍스트, 선택 사항)" : "직접 입력(선택지에 없는 답변이나 추가 의견 — 그냥 넘어가려면 '스킵'처럼 적어서 보내면 된다)"}
@@ -203,7 +209,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       <div className="approval-question-buttons">
         <button type="button" className="primary" onClick={submit} disabled={!canSubmit || submitting}>{submitting ? "전송 중…" : "답변 전송"}</button>
         <button type="button" disabled={submitting} onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다">닫기</button>
-      </div>
+      </div></> : VIEW_ONLY_NOTE}
     </article>;
   }
 
@@ -211,12 +217,12 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
   return <article className="approval">
     <b>{item.provider}{content.title ? ` · ${content.title}` : ""}</b>
     {content.fields.map(({ name, value }, index) => <ApprovalField key={index} name={name} value={value} />)}
-    {content.session.length > 0 && approvalActions(item).some((action) => action.decision === "acceptForSession") && <p className="approval-note">세션 허용을 누르면 이 채팅에서 {content.session.join(" · ")}</p>}
+    {canAnswer && content.session.length > 0 && approvalActions(item).some((action) => action.decision === "acceptForSession") && <p className="approval-note">세션 허용을 누르면 이 채팅에서 {content.session.join(" · ")}</p>}
     {content.incomplete && <p className="approval-note warning">요청 전체를 읽지 못했습니다. 허용하려면 터미널에서 내용을 확인하고 직접 답해 주세요.</p>}
     {error && <p className="approval-error">{error}</p>}
-    <div>
+    {canAnswer ? <div>
       {approvalActions(item).map((action) => <button key={action.decision} className={action.className} onClick={() => { setError(""); void decide(item.id, action.decision).catch((caught: any) => setError(caught?.message || "처리하지 못했습니다.")); }}>{action.label}</button>)}
       <button type="button" onClick={dismiss} title="목록에서 정리합니다. AI가 아직 기다리는 중이면 취소로 전달합니다">닫기</button>
-    </div>
+    </div> : VIEW_ONLY_NOTE}
   </article>;
 }

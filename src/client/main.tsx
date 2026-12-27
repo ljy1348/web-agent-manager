@@ -8,6 +8,7 @@ import { chatActivity } from "./lib/approvals";
 import { isRemoteChatLink } from "../shared/remote-chat-link";
 import { useOtherComputerChats } from "./use-other-computer-chats";
 import { useCatchUp } from "./use-catch-up";
+import { CanAnswerApprovals } from "./components/ApprovalCard";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { clearLastViews } from "./lib/last-view";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
@@ -1559,7 +1560,7 @@ function App(): React.ReactElement {
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);
-  return <div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
+  return <CanAnswerApprovals.Provider value={user.role === "admin"}><div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
     {/* 메뉴마다 숨기거나 보이면 메뉴 줄이 좌우로 움직이므로 늘 보여준다(#139). */}
     <div className="project-bar">
       {connectedComputers.length > 0 && <>
@@ -1641,7 +1642,7 @@ function App(): React.ReactElement {
     </>}
     {/* 모바일은 핵심 3개와 더보기만 고정한다. 나머지는 위 시트에서 같은 탭 상태로 이동한다. */}
     <nav className="mobile-tabbar" aria-label="주요 탭">{MOBILE_PRIMARY_TABS.map((item) => <button type="button" key={item} className={tab === item ? "active" : ""} onClick={() => showMobileMore ? dismissMobileMore(() => selectTab(item)) : selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 19, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}<button type="button" className={`mobile-more-trigger${showMobileMore || MOBILE_MORE_TABS.includes(tab) ? " active" : ""}`} title={cliAuthPending ? "CLI 인증 필요" : "관리 화면 더보기"} aria-expanded={showMobileMore} aria-controls="mobile-more-menu" onClick={() => showMobileMore ? dismissMobileMore() : setShowMobileMore(true)}><Menu size={20} aria-hidden="true" /><span>더보기</span>{cliAuthPending && <i className="mobile-auth-dot" aria-hidden="true" />}</button></nav>
-  </div>;
+  </div></CanAnswerApprovals.Provider>;
 }
 
 createRoot(document.getElementById("root")!).render(<React.StrictMode><ScreenErrorBoundary resetKey="app"><App /></ScreenErrorBoundary></React.StrictMode>);

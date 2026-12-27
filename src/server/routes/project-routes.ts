@@ -28,7 +28,6 @@ import { AgentPresetService } from "../services/agent-preset-service";
 import type { ChatPromptQueueService } from "../services/chat-prompt-queue";
 import type { ConversationBranchService } from "../services/conversation-branch";
 import type { ChatDeletionService } from "../services/chat-deletion";
-import { ADMIN_COMMAND_MESSAGE, promptCommandKind } from "../../shared/prompt-input";
 
 // 채팅 첨부 파일을 저장할 프로젝트 내 전용 디렉터리 이름.
 const ATTACHMENTS_DIRNAME = ".web-agent-manager-uploads";
@@ -45,11 +44,6 @@ function terminalSnapshotFilename(chatId: number, capturedAt: string): string {
 // 민감한 터미널 원문은 공개 정적 경로가 아닌 data 아래 채팅별 0700 폴더에만 저장한다.
 function terminalSnapshotDirectory(config: AppConfig, chatId: number): string {
   return path.join(config.dataDir, TERMINAL_SNAPSHOTS_DIRNAME, `chat-${chatId}`);
-}
-
-// CLI 명령과 셸 명령은 승인 없이 실행되거나 권한 설정을 바꿀 수 있어 관리자만 보낸다.
-function requireCommandPermission(request: AuthenticatedRequest, text: string): void {
-  if (request.authUser?.role !== "admin" && promptCommandKind(text)) throw Object.assign(new Error(ADMIN_COMMAND_MESSAGE), { statusCode: 403 });
 }
 
 // 채팅 선택/전송 흐름을 서버 로그에서 추적하기 위한 민감정보 없는 구조화 로그를 남긴다.
@@ -88,7 +82,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   const githubProjects = new GithubProjectService(database, config);
   const profiles = new AgentPresetService(database);
-  // 권한 정책: 조회·메시지 전송·승인 응답은 일반 사용자에게 열고, 프로젝트/세션/터미널 제어성 변경은 관리자만 허용한다.
+  // 권한 정책: 일반 사용자는 조회만 한다. 메시지 전송과 프로젝트/세션/터미널 변경은 관리자만 허용한다.
   router.get("/projects", (_request, response) => {
     const projects = database.prepare(`
       SELECT p.*, COUNT(c.id) AS chat_count FROM projects p LEFT JOIN chats c ON c.project_id = p.id AND c.delete_requested_at IS NULL
@@ -557,12 +551,11 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  router.post("/chats/:id/messages", requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/chats/:id/messages", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       const chatId = Number(request.params.id);
       const text = typeof request.body?.text === "string" ? request.body.text.trim() : "";
       if (!text || text.length > 100_000) throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
-      requireCommandPermission(request, text);
       const headerKey = request.get("Idempotency-Key")?.trim();
       const bodyKey = typeof request.body?.idempotencyKey === "string" ? request.body.idempotencyKey.trim() : "";
       const idempotencyKey = headerKey || bodyKey || crypto.randomUUID();
@@ -625,7 +618,7 @@ function resolvePinnedPreset(
       next(error);
     }
   });
-  router.post("/prompt-commands/:id/reconcile", requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/prompt-commands/:id/reconcile", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       const resolution = request.body?.resolution;
       if (resolution !== "delivered" && resolution !== "failed") throw new Error("resolution은 delivered 또는 failed여야 합니다.");
@@ -738,14 +731,12 @@ function resolvePinnedPreset(
     }
   });
   // 대기 중인 후속 요청의 내용을 수정한다.
-  router.patch("/chats/:id/queue/:entryId", requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.patch("/chats/:id/queue/:entryId", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
       const text = typeof request.body?.text === "string" ? request.body.text : "";
-      requireCommandPermission(request, text);
-      promptQueue.requireOwnEntry(chatId, entryId, request.authUser!);
       const queueItem = promptQueue.update(chatId, entryId, text);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_edit", "chat", chatId, { entryId, length: queueItem.text.length });
       response.json({ queueItem, queuedPrompts: promptQueue.list(chatId) });
@@ -754,12 +745,11 @@ function resolvePinnedPreset(
     }
   });
   // 대기 중인 후속 요청을 취소한다.
-  router.delete("/chats/:id/queue/:entryId", requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/chats/:id/queue/:entryId", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
-      promptQueue.requireOwnEntry(chatId, entryId, request.authUser!);
       promptQueue.cancel(chatId, entryId);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_cancel", "chat", chatId, { entryId });
       response.json({ queuedPrompts: promptQueue.list(chatId) });
@@ -768,12 +758,11 @@ function resolvePinnedPreset(
     }
   });
   // 대기 중인 후속 요청을 이전 턴 종료를 기다리지 않고 즉시 전달한다.
-  router.post("/chats/:id/queue/:entryId/send-now", requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/chats/:id/queue/:entryId/send-now", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!promptQueue) throw new Error("대기열 서비스가 준비되지 않았습니다.");
       const chatId = Number(request.params.id);
       const entryId = String(request.params.entryId ?? "").trim();
-      promptQueue.requireOwnEntry(chatId, entryId, request.authUser!);
       const dispatched = await promptQueue.sendNow(chatId, entryId, request.authUser!);
       writeAudit(database, request.authUser!.id, "chat.prompt_queue_send_now", "chat", chatId, { entryId });
       response.status(202).json({ accepted: true, dispatched, queuedPrompts: promptQueue.list(chatId), cliQueue: sessions.cliQueue(chatId) });

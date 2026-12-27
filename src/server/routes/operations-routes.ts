@@ -195,10 +195,9 @@ export function createOperationsRouter(
     `).all();
     response.json({ approvals: rows });
   });
-  // 임시 세션이 accept를 누르면 강한 권한으로 실행 중인 AI의 도구 실행이 그대로 이어지고,
-  // 거부·취소도 남의 작업 흐름을 막을 수 있어 결정 자체를 차단한다. 정식 일반 사용자 계정의
-  // 승인 권한은 그대로 둔다.
-  router.post("/approvals/:id/decision", requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  // 허용하면 강한 권한으로 실행 중인 AI의 도구 실행이 그대로 이어지고, 거부·취소도 남의 작업 흐름을
+  // 막을 수 있어 결정은 관리자만 한다.
+  router.post("/approvals/:id/decision", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const decision = String(request.body?.decision);
       const approvalId = String(request.params.id);

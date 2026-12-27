@@ -25,7 +25,7 @@ import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
 import { chatCallerArgs, type ChatCallerRegistry } from "./chat-caller";
-import { ADMIN_COMMAND_MESSAGE, isWriteInOption, promptCommandKind } from "../../shared/prompt-input";
+import { isWriteInOption, promptCommandKind } from "../../shared/prompt-input";
 import { promptCharacterCount } from "../../shared/chat-prompt";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import { CodexStructuredPreDeliveryError, type CodexStructuredTransportService } from "./codex-structured-transport";
@@ -814,10 +814,10 @@ export class SessionManager {
     let adapter = this.getAdapter(chat.provider);
     // 분기 중에 서버가 꺼졌던 채팅이다. 화면이 원래 대화일 수 있어 보내지 않는다(#231).
     if (chat.provider_session_id?.startsWith(FORK_PENDING)) throw new Error("분기를 마치지 못한 채팅입니다. 이 채팅을 지우고 원래 채팅에서 다시 분기해주세요.");
-    // '!'는 승인 없이 셸 명령을 실행하므로 사용자가 쓴 글이 아니면 넣지 않는다. 명령은 관리자만 쓸 수 있다.
-    const command = promptCommandKind(text);
-    if (command === "shell" && !user && !options.userAuthored) throw new Error("에이전트가 보내는 글은 !로 시작할 수 없습니다.");
-    if (command && user && user.role !== "admin") throw new Error(ADMIN_COMMAND_MESSAGE);
+    // 대기 요청처럼 나중에 나가는 글도 관리자의 것만 넣는다.
+    if (user && user.role !== "admin") throw Object.assign(new Error("관리자만 채팅을 보낼 수 있습니다."), { statusCode: 403 });
+    // '!'는 승인 없이 셸 명령을 실행하므로 사용자가 쓴 글이 아니면 넣지 않는다.
+    if (!user && !options.userAuthored && promptCommandKind(text) === "shell") throw new Error("에이전트가 보내는 글은 !로 시작할 수 없습니다.");
     if (this.structuredTransport?.ownsForSend(chatId)) {
       const prepared = prepareChatPrompt(chatId, chat.project_path, chat.workspace_path, text);
       try {
