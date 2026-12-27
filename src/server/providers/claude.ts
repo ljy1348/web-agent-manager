@@ -733,6 +733,18 @@ function isClaudePromptLine(line: string): boolean {
     || isClaudeSuggestedPromptLine(line);
 }
 
+// 권한 화면을 첫 제목부터 끝까지 읽는다. 제목이 없거나 둘 이상이면 앞부분을 놓쳤을 수 있고(cut),
+// 제목 위에 다른 글이 있으면 진짜 제목이 화면 위로 밀리고 명령에 적힌 가짜 제목만 남은 경우와 구별할 수 없다(above).
+function claudePermissionBlock(lines: string[]): { text: string; cut: boolean; above: boolean } {
+  const titles = lines.flatMap((line, index) => /Permission Required:/i.test(line) ? [index] : []);
+  const start = titles[0] ?? 0;
+  return {
+    text: titles.length ? lines.slice(start).join("\n").trim() : "",
+    cut: titles.length !== 1 || !/^\s*Permission Required:/i.test(lines[start]),
+    above: lines.slice(0, start).some((line) => line.trim() !== ""),
+  };
+}
+
 // Claude 작업 폴더 신뢰 2지선다("Yes, I trust this folder")가 지금 화면 맨 아래에 떠 있으면 그 선택지 줄 번호를 돌려준다.
 // 공통 푸터가 마지막 줄 근처에 있고 그 바로 위에 선택지가 있어야 해서, 대화·도구 출력에 같은 문구가 섞여도 오탐하지 않는다.
 function claudeWorkspaceTrustPromptIndex(lines: string[]): number {
@@ -1192,7 +1204,10 @@ export class ClaudeAdapter implements ProviderAdapter {
       return -1;
     })());
     const confirmIndex = lastMatchIndex(lines, /^\s*Enter y\/n:\s*$/i);
-    if (confirmIndex >= 0 && staleIndex < confirmIndex) return { requestType: "confirm_yn", summary: tailText.trim() };
+    if (confirmIndex >= 0 && staleIndex < confirmIndex) {
+      const { text, cut } = claudePermissionBlock(lines);
+      return { requestType: "confirm_yn", summary: text || tailText.trim(), ...(cut ? { incomplete: true } : {}) };
+    }
     // 최신 Claude(2.1.28x)의 작업 폴더 신뢰 확인은 "Enter y/n:" 대신 번호 없는 2지선다다. 기본 커서가
     // "No, exit"라 이 화면에 메시지를 보내며 Enter를 치면 Claude가 그대로 종료됐다(실측, 오류 없이 조용히 실패).
     // Codex와 같은 trust_directory로 감지해 승인 카드를 띄운다. 선택지와 공통 푸터가 화면 맨 아래에 있을 때만 본다.
@@ -1214,13 +1229,16 @@ export class ClaudeAdapter implements ProviderAdapter {
     // "Enter selection [1-3]:"과 겹치는 범위라, 콤마+"or Escape to cancel" 꼬리와 "Permission
     // Required:" 헤더를 같이 요구해 구분한다.
     const permissionFooterIndex = lastMatchIndex(lines, /Enter selection \[1-3\], or Escape to cancel:/i);
-    if (permissionFooterIndex >= 0 && staleIndex < permissionFooterIndex && /Permission Required:/i.test(tailText)) {
+    if (permissionFooterIndex >= 0 && staleIndex < permissionFooterIndex && /Permission Required:/i.test(lines.join("\n"))) {
+      // 실행할 내용을 처음부터 다 읽지 못했으면 허용할 수 없는 요청으로 넘긴다. 명령 안에 제목을 또 적어 앞부분을 숨길 수 있다.
+      const { text, cut, above } = claudePermissionBlock(lines);
+      const incomplete = cut || above;
       // 훅을 거치지 않은 권한 메뉴도 1번이 일회 허용일 때만 자동으로 선택한다.
-      const executionPermission = /Permission Required:\s*(?:Bash|PowerShell|Edit|Write|Read|WebFetch|WebSearch|MCP|mcp__\S+)\b/i.test(tailText)
-        && !/(?:AskUserQuestion|ExitPlanMode|EnterPlanMode|request_user_dialog|elicitation)/i.test(tailText)
-        && /^\s*[›❯>]?\s*1[.)]\s+(?:Yes|Allow)(?:,? (?:just )?(?:once|this time))?\s*$/im.test(tailText)
-        && /^\s*[›❯>]?\s*[23][.)]\s+(?:No|Deny)\b/im.test(tailText);
-      return { requestType: "generic_permission_prompt", summary: tailText.trim(), executionPermission };
+      const executionPermission = /Permission Required:\s*(?:Bash|PowerShell|Edit|Write|Read|WebFetch|WebSearch|MCP|mcp__\S+)\b/i.test(text)
+        && !/(?:AskUserQuestion|ExitPlanMode|EnterPlanMode|request_user_dialog|elicitation)/i.test(text)
+        && /^\s*[›❯>]?\s*1[.)]\s+(?:Yes|Allow)(?:,? (?:just )?(?:once|this time))?\s*$/im.test(text)
+        && /^\s*[›❯>]?\s*[23][.)]\s+(?:No|Deny)\b/im.test(text);
+      return { requestType: "generic_permission_prompt", summary: text, executionPermission: executionPermission && !incomplete, ...(incomplete ? { incomplete: true } : {}) };
     }
     // 최신 Claude는 예전 전용 푸터 "Enter selection [1-2]"를 없애고 여러 메뉴가 공유하는
     // "Enter to confirm · Esc to cancel"만 표시한다. 공통 푸터 단독 판정은 오탐 위험이 있으므로 제목과

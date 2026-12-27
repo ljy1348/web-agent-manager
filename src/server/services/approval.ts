@@ -7,6 +7,7 @@ import type { Notifier } from "./notifier";
 import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest, CodexStructuredUserInputRequest, CodexStructuredUserInputResponse } from "../providers/codex-structured-session";
 import { readCliPromptSettings } from "./cli-prompt-automation";
 import { PROVIDER_LABELS } from "../core/provider-labels";
+import { ADMIN_COMMAND_MESSAGE, promptCommandKind } from "../../shared/prompt-input";
 import { sessionPermissions } from "../../shared/approval-detail";
 
 interface ClaudeHookRequest {
@@ -85,6 +86,12 @@ function sameEnding(card: { request_type: string; request_payload: string }, pro
 }
 
 // 승인 요청을 기록하고 자동 승인 또는 사용자 결정을 해당 공급자에 전달한다.
+// 답에 든 글을 모두 꺼낸다. JSON이면 그 안의 글과 글 전체를 함께 본다.
+function answerTexts(answer: string): string[] {
+  const collect = (value: unknown): string[] => typeof value === "string" ? [value] : value && typeof value === "object" ? Object.values(value).flatMap(collect) : [];
+  try { return [answer, ...collect(JSON.parse(answer))]; } catch { return [answer]; }
+}
+
 export class ApprovalService {
   // id 하나에 대기자가 여럿일 수 있다 — 같은 tool 호출의 훅 요청이 재시도로 두 번 들어오면(네트워크
   // 순간 오류 등) 새 승인을 또 만들지 않고 기존 요청에 합류시키는데, 그 각각의 훅 호출이 자기 나름의
@@ -320,6 +327,8 @@ export class ApprovalService {
 
   // 인증된 사용자의 승인 결정을 저장하고 대기 중인 공급자에 전달한다.
   decide(id: string, decision: ApprovalDecision, user: AuthUser, answer?: string): void {
+    // 훅으로 돌려주지 않는 답은 터미널에 글로 들어가므로 채팅 입력과 같은 규칙을 적용한다.
+    if (user.role !== "admin" && answer && !this.waiting.has(id) && answerTexts(answer).some((text) => promptCommandKind(text))) throw Object.assign(new Error(ADMIN_COMMAND_MESSAGE), { statusCode: 403 });
     if (decision === "accept" || decision === "acceptForSession") this.assertComplete(id);
     this.assertPlanUnchanged(id);
     this.assertPromptUnchanged(id);

@@ -105,6 +105,10 @@ function idFromResult(result: unknown, container: "thread" | "turn"): string {
 
 // app-server session/turn 쓰기 계약을 캡슐화한다. limited 후보 transport가 사용하며,
 // browser/web API가 이 class를 직접 생성하는 경로는 없다.
+// 승인 카드에 보여주지 않아도 되는 값. 식별자이거나, 명령을 풀어 쓴 것이거나, WAM이 보내지 않는 선택지에만 쓰인다.
+// 여기에 없는 값은 새로 생긴 것이라도 카드에 보여준다.
+const HIDDEN_APPROVAL_PARAMS = new Set(["threadId", "turnId", "itemId", "approvalId", "startedAtMs", "availableDecisions", "kind", "commandActions", "proposedExecpolicyAmendment", "proposedNetworkPolicyAmendments"]);
+
 export class CodexStructuredSessionAdapter {
   private client: CodexStructuredClient | undefined;
   private handle: CodexStructuredSessionHandle | undefined;
@@ -340,7 +344,7 @@ export class CodexStructuredSessionAdapter {
     if (!availableDecisions.length) throw new Error("지원하는 Codex 승인 선택지가 없습니다.");
     const changes = Array.isArray(params.changes) ? params.changes : this.fileChanges.get(itemId);
     const subject = requestType === "command_execution" ? { command: params.command } : { changes: Array.isArray(changes) && changes.length ? changes : undefined };
-    const detail = Object.fromEntries(Object.entries({ ...subject, grantRoot: params.grantRoot, cwd: params.cwd, reason: params.reason }).filter(([, value]) => value != null && value !== ""));
+    const detail = Object.fromEntries(Object.entries({ ...subject, grantRoot: params.grantRoot, cwd: params.cwd, reason: params.reason, ...Object.fromEntries(Object.entries(params).filter(([name]) => !HIDDEN_APPROVAL_PARAMS.has(name) && !(name in subject))) }).filter(([, value]) => value != null && value !== ""));
     const approval: CodexStructuredApprovalRequest = {
       requestId: request.id,
       chatId,

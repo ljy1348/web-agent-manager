@@ -40,14 +40,14 @@ export function approvalDetail(requestType: string, payload: Fields): ApprovalDe
   const incomplete = payload.incomplete === true;
   const app = record(payload.detail);
   if (requestType === "app_server_command_execution" || requestType === "app_server_file_change") {
-    const names: Record<string, string> = { command: "", cwd: "작업 폴더", reason: "이유", grantRoot: "쓰기를 허용할 폴더", changes: "바꿀 파일" };
+    const names: Record<string, string> = { command: "", cwd: "작업 폴더", reason: "이유", grantRoot: "쓰기를 허용할 폴더", changes: "바꿀 파일", additionalPermissions: "추가로 허용할 권한", networkApprovalContext: "접속할 곳", environmentId: "실행 환경" };
     return { title: requestType === "app_server_command_execution" ? "명령 실행" : "파일 변경", fields: Object.entries(app ?? {}).map(([name, value]) => ({ name: names[name] ?? name, value: name === "changes" ? changeText(value) : shown(value) })), session: [], incomplete };
   }
-  if (requestType === "permission" && payload.tool_name) {
+  if (requestType === "permission" && (payload.tool_name || payload.tool_input)) {
     const input = record(payload.tool_input) ?? {};
     const main = ["plan", "command", "file_path", "path"].find((name) => typeof input[name] === "string");
     const names = Object.keys(input).filter((name) => input[name] != null).sort((left, right) => Number(right === main) - Number(left === main));
-    return { title: String(payload.tool_name), fields: names.map((name) => ({ name: name === main ? "" : name, value: shown(input[name]) })), session: sessionPermissions(payload.permission_suggestions).labels, incomplete };
+    return { title: String(payload.tool_name ?? "이름 없는 도구"), fields: names.map((name) => ({ name: name === main ? "" : name, value: shown(input[name]) })), session: sessionPermissions(payload.permission_suggestions).labels, incomplete };
   }
   return { title: "", fields: [{ name: "", value: String(payload.summary || requestType) }], session: [], incomplete };
 }

@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import { approvalActions, approvalContent, interactiveQuestionPayload, planReviewPayload } from "../lib/approvals";
+import { isWriteInOption } from "../../shared/prompt-input";
 import { MessageBody } from "../lib/attachments";
 import type { Json } from "../types";
 
@@ -51,6 +52,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       <div className="approval-plan-body">
         <MessageBody content={planReview.plan} />
       </div>
+      {planReview.extra?.map(({ name, value }) => <ApprovalField key={name} name={`함께 승인되는 값 · ${name}`} value={value} />)}
       <textarea
         className="approval-plan-feedback"
         rows={2}
@@ -112,7 +114,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
       if (mode === "terminal_menu") {
         const q = questions[0];
         const chosenIndex = (selections[0] ?? [])[0];
-        const otherOpt = q.options.find((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label));
+        const otherOpt = q.options.find((opt) => isWriteInOption(opt.label));
         const typed = customText.trim();
         // 글로만 답하는 질문
         if (!q.options.length) {

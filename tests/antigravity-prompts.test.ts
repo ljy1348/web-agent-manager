@@ -71,6 +71,34 @@ describe("agy가 답을 기다리는 화면 (#225)", () => {
   });
 });
 
+describe("agy 번호 질문의 직접 입력", () => {
+  beforeEach(() => { keys.length = 0; vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const idle = ["─".repeat(60), "> ", "─".repeat(60), "? for shortcuts"].join("\n");
+  // 고른 번호와 글, 답한 뒤의 화면을 주고 실제로 눌리는 키를 돌려준다.
+  const answer = (selectedIndex: string, after: string): string[] => {
+    const terminal = { tmuxName: "시험", approvalFingerprint: null };
+    const screens = [question("Question 1/1: Color?", ["> 1. Red", "  2. Blue", "  3. Write-in..."], "↑/↓ Navigate · enter Select · esc Skip"), after];
+    const target = {
+      adapters: new Map([["antigravity", adapter]]), terminals: new Map([[1, terminal]]),
+      getChat: () => ({ provider: "antigravity" }), captureSnapshot: () => screens.length > 1 ? screens.shift()! : screens[0],
+      sendApprovalInput: (_terminal: unknown, input: string) => { keys.push(input); },
+    };
+    const method = (SessionManager.prototype as unknown as { applyTerminalApproval: (...args: unknown[]) => void }).applyTerminalApproval;
+    method.call(target, 1, "accept", "tool_permission_prompt", JSON.stringify({ selectedIndex, customText: "!id" }));
+    vi.runAllTimers();
+    return [...keys];
+  };
+
+  it("직접 입력 칸을 골랐을 때만 글을 적고, 이미 대화 입력창이 열렸으면 적지 않는다", () => {
+    expect(adapter.isReady(idle)).toBe(true);
+    const writing = question("Question 1/1: Color?", ["  1. Red", "  2. Blue", "> 3. Write-in..."], "enter Submit · esc Back");
+    expect(answer("3", writing)).toEqual(["3", "붙여넣기:!id", "Enter"]); keys.length = 0;
+    expect(answer("1", writing)).toEqual(["1"]); keys.length = 0;
+    expect(answer("3", idle)).toEqual(["3"]);
+  });
+});
+
 describe("agy 복수 선택 답변 전송 (#225)", () => {
   beforeEach(() => { keys.length = 0; vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });

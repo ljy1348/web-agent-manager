@@ -25,7 +25,7 @@ import { parseLimitResetTime } from "./rate-limit-resume";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
 import { chatCallerArgs, type ChatCallerRegistry } from "./chat-caller";
-import { ADMIN_COMMAND_MESSAGE, promptCommandKind } from "../../shared/prompt-input";
+import { ADMIN_COMMAND_MESSAGE, isWriteInOption, promptCommandKind } from "../../shared/prompt-input";
 import { promptCharacterCount } from "../../shared/chat-prompt";
 import { PromptDeliveryUnknownError } from "./prompt-delivery";
 import { CodexStructuredPreDeliveryError, type CodexStructuredTransportService } from "./codex-structured-transport";
@@ -2011,10 +2011,11 @@ export class SessionManager {
           );
           if (!optionStillActive) return;
           this.sendApprovalInput(terminal, selectedIndex);
-          if (customText) {
+          // 직접 입력 칸을 고른 때만 글을 적는다. 다른 선택지에 붙은 글은 답한 뒤 열린 대화 입력창에 들어간다.
+          if (customText && liveHint!.options!.some((option) => option.index === selectedIndex && isWriteInOption(option.label))) {
             setTimeout(() => {
               try {
-                if (!this.terminals.has(chatId)) return;
+                if (this.terminals.get(chatId) !== terminal || adapter?.isReady(this.captureSnapshot(chatId))) return;
                 pastePromptToTmux(terminal.tmuxName, customText);
                 setTimeout(() => { try { sendTmuxEnter(terminal.tmuxName); } catch { /* ignore */ } }, 150).unref();
               } catch { /* ignore */ }

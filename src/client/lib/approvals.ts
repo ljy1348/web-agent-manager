@@ -1,5 +1,6 @@
 import type { ApprovalAction, ChatActivity, Json } from "../types";
 import { recentlyDoneInApp } from "../../shared/external-done";
+import { isWriteInOption } from "../../shared/prompt-input";
 import { approvalDetail, type ApprovalDetail } from "../../shared/approval-detail";
 
 // 승인 요청에 든 값을 모두 꺼낸다. 읽을 수 없는 요청은 유형만 보여주고 허용하지 못하게 한다.
@@ -35,6 +36,8 @@ export interface PlanReviewSpec {
   title: string;
   plan: string;
   toolName?: string;
+  // 계획 말고 함께 온 값. 승인하면 같이 적용되므로 카드에 모두 보여준다.
+  extra?: ApprovalDetail["fields"];
 }
 
 // permission 요청이 AskUserQuestion 도구 호출이면 실제 질문·선택지 배열을 반환한다(아니면 null).
@@ -94,7 +97,7 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
             question: typeof payload.question === "string" && payload.question.trim() ? payload.question.trim() : "선택지를 골라주세요",
             options,
             multiSelect: payload.multiSelect === true,
-            isOther: options.some((opt) => /^(?:other|write[- ]?in|type something|직접\s*입력)\b/i.test(opt.label)),
+            isOther: options.some((opt) => isWriteInOption(opt.label)),
           }],
         };
       }
@@ -122,12 +125,10 @@ export function planReviewPayload(item: Json): PlanReviewSpec | null {
     const plan = typeof payload.tool_input?.plan === "string" ? payload.tool_input.plan.trim() : "";
     if (!plan) return null;
     const toolName = typeof payload.tool_name === "string" ? payload.tool_name : undefined;
-    if (toolName && toolName !== "ExitPlanMode" && !/plan/i.test(toolName)) return null;
-    return {
-      title: toolName === "ExitPlanMode" ? "계획 검토 · 실행 승인" : `계획 검토 (${toolName || "Plan"})`,
-      plan,
-      toolName,
-    };
+    // 이름에 plan이 든 다른 도구는 계획 승인이 아니라 실행이므로 일반 카드로 보여준다.
+    if (toolName !== "ExitPlanMode") return null;
+    const extra = approvalContent(item).fields.filter(({ name }) => name);
+    return { title: "계획 검토 · 실행 승인", plan, toolName, ...(extra.length ? { extra } : {}) };
   } catch {
     return null;
   }
