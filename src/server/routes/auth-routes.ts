@@ -2,10 +2,10 @@ import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { SetupCode } from "../core/setup-code";
-import { createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
+import { createRecentReauthenticationGuard, createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetwork } from "../core/network";
 import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
-import { dummyPasswordHash, hashPassword, hashToken, verifyPassword } from "../core/security";
+import { dummyPasswordHash, hashPassword, verifyPassword } from "../core/security";
 import { LoginRateLimiter } from "../core/login-rate-limit";
 import { consumeOneTimeLoginCode, issueOneTimeLoginCode, OneTimeCodeLimitError, ONE_TIME_CODE_TTL_MINUTES, TEMPORARY_SESSION_TTL_MINUTES } from "../core/one-time-login";
 import { MfaService } from "../core/mfa";
@@ -108,6 +108,11 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     response.status(403).json({ error });
   };
   const passwordCheckPassed = (request: AuthenticatedRequest): void => loginRateLimiter.resetAccount(loginClientAddress(request), `reauth-user:${request.authUser!.id}`);
+  const reauthenticationWindow = config.reauthenticationWindowMinutes ?? 15;
+  const requireRecentReauthentication = createRecentReauthenticationGuard(database, reauthenticationWindow);
+  // MFA를 켠 뒤에, 정해진 시간 안에 본인 확인을 한 세션인지 본다.
+  const reauthenticatedSinceMfa = (request: AuthenticatedRequest): boolean => Boolean(database.prepare(`SELECT 1 FROM web_sessions s JOIN user_mfa m ON m.user_id = s.user_id
+    WHERE s.id = ? AND s.reauthenticated_at >= m.enabled_at AND s.reauthenticated_at > datetime('now', ?)`).get(request.authSession!.id, `-${reauthenticationWindow} minutes`));
   router.get("/setup-status", (_request, response) => {
     response.json({ setupRequired: setupCode.required() });
   });
@@ -213,7 +218,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     } catch (error) { next(error); }
   });
   // 정식 관리자만 일반 사용자 권한의 8자리 일회용 코드를 발급할 수 있다.
-  router.post("/one-time-codes", requireAuth, requireCsrf, requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/one-time-codes", requireAuth, requireCsrf, requireAdmin, requireRecentReauthentication, async (request: AuthenticatedRequest, response, next) => {
     try {
       const issued = await issueOneTimeLoginCode(database, config, request.authUser!.id);
       writeAudit(database, request.authUser!.id, "auth.one_time_code.issue", "one_time_login_code", issued.id, {
@@ -247,7 +252,8 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const code = typeof request.body?.code === "string" ? request.body.code.trim() : "";
       const validInput = /^\d{8}$/.test(code);
       const clientAddress = loginClientAddress(request);
-      const rateLimitKey = validInput ? `one-time:${hashToken(code)}` : "<invalid-one-time-code>";
+      // 코드마다 따로 세면 틀린 코드를 바꿔 가며 끝없이 넣어 볼 수 있어, 모든 시도를 함께 센다.
+      const rateLimitKey = "<one-time-login>";
       const limit = loginRateLimiter.begin(clientAddress, rateLimitKey);
       if (!limit.allowed) {
         if (limit.shouldAudit) {
@@ -378,8 +384,9 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       passwordCheckPassed(request);
       const revokedCount = database.transaction(() => {
         mfa.disable(request.authUser!.id);
+        const sessions = database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
         mobileTrust.revokeAll(request.authUser!.id);
-        return database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
+        return sessions;
       })();
       writeAudit(database, request.authUser!.id, "auth.mfa.disabled", "user", request.authUser!.id, { method, revokedCount });
       response.clearCookie("web_agent_manager_session", { path: "/" }); response.clearCookie("myagent_session", { path: "/" });
@@ -389,8 +396,8 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   router.post("/sessions/revoke-others", requireAuth, requireCsrf, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     // 앱 기기는 비밀번호 없이 다시 로그인하므로 함께 해제하지 않으면 로그아웃해도 돌아온다.
     const { revokedCount, revokedDevices } = database.transaction(() => ({
-      revokedDevices: mobileTrust.revokeAll(request.authUser!.id, request.authSession!.id),
       revokedCount: database.prepare("DELETE FROM web_sessions WHERE user_id = ? AND id <> ?").run(request.authUser!.id, request.authSession!.id).changes,
+      revokedDevices: mobileTrust.revokeAll(request.authUser!.id, request.authSession!.id),
     }))();
     writeAudit(database, request.authUser!.id, "auth.sessions.revoke_others", "user", request.authUser!.id, { revokedCount, revokedDevices });
     response.json({ revokedCount, revokedDevices });
@@ -400,6 +407,10 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
       if (newPassword.length < 12 || newPassword.length > 256) throw new Error("새 비밀번호는 12~256자여야 합니다.");
+      // 비밀번호와 세션만 가진 사람이 주인을 내보내지 못하게, MFA 계정은 코드까지 넣은 본인 확인이 먼저다.
+      if (mfa.enabled(request.authUser!.id) && !reauthenticatedSinceMfa(request)) {
+        return response.status(403).json({ error: "비밀번호를 바꾸려면 인증 코드로 본인 확인을 먼저 해주세요.", reauthRequired: true });
+      }
       if (!passwordCheckAllowed(request, response)) return;
       const row = database.prepare("SELECT password_hash FROM users WHERE id = ? AND temporary_expires_at IS NULL").get(request.authUser!.id) as { password_hash: string } | undefined;
       if (!await verifyPassword(currentPassword, row?.password_hash ?? dummyPasswordHash()) || !row) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
@@ -407,8 +418,9 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const passwordHash = await hashPassword(newPassword);
       const revokedCount = database.transaction(() => {
         database.prepare("UPDATE users SET password_hash = ?, password_changed_at = CURRENT_TIMESTAMP WHERE id = ?").run(passwordHash, request.authUser!.id);
+        const sessions = database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
         mobileTrust.revokeAll(request.authUser!.id);
-        return database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
+        return sessions;
       })();
       writeAudit(database, request.authUser!.id, "auth.password.change", "user", request.authUser!.id, { revokedCount });
       response.clearCookie("web_agent_manager_session", { path: "/" });

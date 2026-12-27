@@ -207,7 +207,7 @@ export function createMobileTrustRouter(database: AppDatabase, config: AppConfig
   });
   router.delete("/mobile/trust", requireAdmin, (request: AuthenticatedRequest, response) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
-    if (!trust.revoke(request.authUser!.id, deviceId)) return response.status(404).json({ error: "등록된 앱 기기를 찾을 수 없습니다." });
+    if (!trust.revoke(request.authUser!.id, deviceId, request.authSession!.id)) return response.status(404).json({ error: "등록된 앱 기기를 찾을 수 없습니다." });
     request.appTrusted = false;
     request.trustedNetwork = request.networkOriginTrusted === true;
     writeAudit(database, request.authUser!.id, "mobile.trust.revoke", "mobile_trusted_device", deviceId, {});

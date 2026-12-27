@@ -141,12 +141,22 @@ export class LoginRateLimiter {
     for (const [key, state] of this.ips) if (state.blockedUntil <= now && now - state.lastSeenAt >= this.options.entryTtlMs) { this.ips.delete(key); this.database?.prepare("DELETE FROM login_rate_limit_buckets WHERE scope='ip' AND key_hash=?").run(key); }
   }
 
-  private trimOldest<T>(map: Map<string, T>, scope: "account" | "ip"): void {
+  private trimOldest(map: Map<string, { blockedUntil: number; failures?: number; attempts?: number }>, scope: "account" | "ip"): void {
     while (map.size > this.options.maxEntries) {
-      const oldest = map.keys().next().value as string | undefined;
-      if (!oldest) return;
-      map.delete(oldest);
-      this.database?.prepare("DELETE FROM login_rate_limit_buckets WHERE scope = ? AND key_hash = ?").run(scope, oldest);
+      // 다른 이름으로 실패를 쏟아내 잠긴 계정의 기록을 밀어내지 못하게, 잠기지 않았고 시도가 가장 적은 것부터 지운다.
+      let victim: { key: string; blockedUntil: number; tries: number } | undefined;
+      const now = Date.now();
+      let rest = map.size;
+      for (const [key, state] of map) {
+        // 맨 뒤는 방금 센 기록이다. 이것을 지우면 새 시도가 아예 세어지지 않는다.
+        if (--rest === 0 && victim) break;
+        const item = { key, blockedUntil: state.blockedUntil > now ? state.blockedUntil : 0, tries: state.failures ?? state.attempts ?? 0 };
+        if (!victim || item.blockedUntil < victim.blockedUntil || (item.blockedUntil === victim.blockedUntil && item.tries < victim.tries)) victim = item;
+        if (victim.blockedUntil === 0 && victim.tries <= 1) break;
+      }
+      if (!victim) return;
+      map.delete(victim.key);
+      this.database?.prepare("DELETE FROM login_rate_limit_buckets WHERE scope = ? AND key_hash = ?").run(scope, victim.key);
     }
   }
 }

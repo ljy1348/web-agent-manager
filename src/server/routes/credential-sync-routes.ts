@@ -1,6 +1,7 @@
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "../services/federation";
 import { applyCredential, isCopyableCredential, readCredential, type CopyableCredential, type CredentialDirs } from "../services/credential-sync";
@@ -9,7 +10,7 @@ import { applyCredential, isCopyableCredential, readCredential, type CopyableCre
 export function createCredentialSyncRouter(database: AppDatabase, federation: FederationService, dirs: CredentialDirs, onApplied: (provider: CopyableCredential) => Promise<void>): Router {
   const router = Router();
   // 메인 쪽: 이 WAM의 인증 파일을 서버 안에서 읽어 대상 WAM에 보낸다.
-  router.post("/federation/nodes/:id/credentials/:provider/sync", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/federation/nodes/:id/credentials/:provider/sync", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const provider = request.params.provider;
     const nodeId = String(request.params.id);
     if (!isCopyableCredential(provider)) return response.status(400).json({ error: "파일로 복사할 수 있는 인증은 GitHub(gh)와 Codex뿐입니다. Claude는 원격 로그인을 사용하세요." });

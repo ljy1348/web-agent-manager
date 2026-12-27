@@ -352,8 +352,8 @@ export class RealtimeHub {
     socket.on("error", () => socket.terminate());
     socket.on("close", () => this.clients.delete(client));
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
-    socket.on("message", () => { client.lastSeenAt = Date.now(); if (!this.isUsable(client, true)) socket.terminate(); });
-    void this.federation!.relaySocket(nodeId, socket).catch(() => socket.terminate());
+    // 세션 확인과 전달을 한곳에서 한다. 따로 두면 방금 끊긴 세션의 입력이 상대 컴퓨터로 나갔다.
+    void this.federation!.relaySocket(nodeId, socket, () => { client.lastSeenAt = Date.now(); return this.isUsable(client, true); }).catch(() => socket.terminate());
   }
 
   // 만료된 세션은 새 메시지를 처리하거나 이벤트를 보내기 전에 즉시 연결에서 제거한다.

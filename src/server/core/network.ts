@@ -59,14 +59,21 @@ export function isTrustedNetworkAddress(address: string | undefined, cidrs: stri
 }
 
 // reverse proxy가 원 클라이언트를 알리려고 붙이는 헤더들. 하나라도 있으면 프록시를 거친 요청으로 본다.
-const FORWARDED_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip"];
+const FORWARDED_HEADERS = ["x-forwarded-for", "forwarded", "x-real-ip", "cf-connecting-ip", "true-client-ip", "x-forwarded-proto", "x-forwarded-host", "via"];
 
 // 신뢰 프록시를 지정하지 않은 상태에서 프록시를 거쳐 들어왔는지 판정한다.
 // 이때 request.ip는 방문자가 아니라 프록시 주소라 내부망 대역과 무조건 일치해버리므로,
 // 실제 출처를 알 수 없다고 보고 내부망 판정을 포기해야 외부 접속이 내부망으로 새지 않는다.
-function isUnverifiedProxyRequest(request: AuthenticatedRequest, trustProxyConfigured: boolean): boolean {
+// 헤더를 붙이지 않는 프록시·터널도 있어, HTTPS 대표 주소로 온 요청이 이 서버까지 암호화되지 않았으면 앞에 프록시가 있다고 본다.
+function isUnverifiedProxyRequest(request: AuthenticatedRequest, trustProxyConfigured: boolean, httpsHost: string | null): boolean {
   if (trustProxyConfigured) return false;
+  if (httpsHost && String(request.headers.host ?? "").toLowerCase().replace(/:443$/, "") === httpsHost && !(request.socket as { encrypted?: boolean }).encrypted) return true;
   return FORWARDED_HEADERS.some((header) => Boolean(request.headers[header]));
+}
+
+// 대표 주소가 HTTPS일 때 그 호스트. 주소가 아니거나 HTTP면 null이다.
+function httpsHostOf(publicUrl: string | undefined): string | null {
+  try { const url = new URL(publicUrl ?? ""); return url.protocol === "https:" ? url.host : null; } catch { return null; }
 }
 
 // 비밀이 통째로 나가거나 신뢰 기준을 바꾸는 작업(전체 백업·웹훅·MFA 등록)을 내부망과 인증된 앱 기기로만 제한한다.
@@ -101,6 +108,10 @@ const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["POST", /^\/projects\/[^/]+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/],
   ["POST", /^\/projects\/[^/]+\/git\/(?:hunks\/decision|discard)$/],
   ["POST", /^\/projects\/[^/]+\/github\/pr\/[^/]+\/(?:merge|auto-merge)$/],
+  // 다른 컴퓨터를 이 서버에 연결하거나 로그인 정보·프로젝트를 보내는 작업.
+  ["POST", /^\/federation\/(?:pairings|uplinks|agent-tokens|nodes)$/],
+  ["POST", /^\/federation\/nodes\/[^/]+\/credentials\/[^/]+\/sync$/],
+  ["POST", /^\/projects\/[^/]+\/transfer$/],
 ];
 
 // 경로로 권한을 판정할 때 비교할 모양들. Express처럼 끝 슬래시와 대소문자를 구분하지 않고, `%`로 바꿔 쓴 글자는 푼 것도 함께 본다.
@@ -135,10 +146,11 @@ export function applyClientNetwork(request: AuthenticatedRequest): void {
 }
 
 // 현재 요청 IP의 내부망 capability를 다음 인증·파일 라우터가 사용하도록 주입한다.
-export function createNetworkCapability(trustedNetworks: string[], trustProxyConfigured = false) {
+export function createNetworkCapability(trustedNetworks: string[], trustProxyConfigured = false, publicUrl?: string) {
   const blockList = createBlockList(trustedNetworks);
+  const httpsHost = httpsHostOf(publicUrl);
   return (request: AuthenticatedRequest, _response: Response, next: NextFunction): void => {
-    request.networkOriginTrusted = !isUnverifiedProxyRequest(request, trustProxyConfigured)
+    request.networkOriginTrusted = !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
       && checkBlockList(request.ip || request.socket.remoteAddress, blockList);
     request.trustedNetwork = request.networkOriginTrusted;
     next();

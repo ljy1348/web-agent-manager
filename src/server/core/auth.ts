@@ -168,7 +168,11 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/project-transfer\/uploads(?:\/|$)/,
     /^\/federation\/nodes\/[^/]+\/credentials\/[^/]+\/sync$/,
     /^\/credential-sync\//,
-    /^\/admin\/webhook-settings$/,
+    // 자동 승인·지침·예약·알림 주소·컴퓨터 연결은 켜 두면 사람이 없어도 계속 효력이 있다.
+    /^\/admin\/(?:cli-prompt|ntfy|slack|webhook)-settings$/,
+    /^\/instructions(?:\/|$)/,
+    /^\/prompt-schedules(?:\/|$)/,
+    /^\/federation\/settings$/,
     /^\/admin\/messengers\/[^/]+$/,
     /^\/webhook\/test$/,
     /^\/projects\/[^/]+\/git\/hunks\/decision$/,

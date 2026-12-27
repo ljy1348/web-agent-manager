@@ -45,6 +45,17 @@ describe("로그인 요청 제한", () => {
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
   });
 
+  it("다른 이름의 실패를 쏟아내도 잠긴 계정과 많이 틀린 계정의 기록은 밀려나지 않는다", () => {
+    const limiter = new LoginRateLimiter(options({ accountFailureLimit: 100, accountGlobalFailureLimit: 3, ipAttemptLimit: 10_000, maxEntries: 6 }));
+    for (let index = 0; index < 3; index += 1) limiter.recordFailure("192.0.2.1", "locked");
+    for (let index = 0; index < 2; index += 1) limiter.recordFailure("192.0.2.1", "almost");
+    for (let index = 0; index < 50; index += 1) limiter.recordFailure("192.0.2.1", `noise-${index}`);
+    expect(limiter.sizes().accounts).toBe(6);
+    expect(limiter.begin("203.0.113.9", "locked")).toMatchObject({ allowed: false, scope: "account" });
+    limiter.recordFailure("192.0.2.1", "almost");
+    expect(limiter.begin("203.0.113.9", "almost")).toMatchObject({ allowed: false, scope: "account" });
+  });
+
   it("계정명을 바꿔도 IP 전체 요청 창을 초과하면 비밀번호 검증 전에 차단한다", () => {
     const limiter = new LoginRateLimiter(options({ ipAttemptLimit: 3 }));
     expect(limiter.begin("192.0.2.10", "one", 1).allowed).toBe(true);

@@ -4,7 +4,7 @@ import path from "node:path";
 import http from "node:http";
 import express from "express";
 import { WebSocket } from "ws";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { createSessionLoader, createWebSession, requireAuth, requireCsrf } from "../src/server/core/auth";
@@ -277,6 +277,40 @@ describe("optional WAM federation", () => {
       for (const type of ["text/javascript; charset=utf-8", "application/ecmascript"]) expect((await relayed(type))[0]).toBe("text/plain; charset=utf-8");
       expect(await relayed("application/pdf")).toEqual(["application/pdf", "default-src 'none'; frame-ancestors 'self'"]);
     } finally { await close(server); }
+  });
+
+  it("로그아웃된 화면이 보낸 입력은 연결된 컴퓨터로 넘기지 않는다", async () => {
+    const node = fixture(); const hub = fixture();
+    const token = createFederationAgentToken(node.database, 1);
+    const nodeApp = express(); nodeApp.use(authenticateFederationAgent(node.database)); nodeApp.use("/api", requireAuth);
+    nodeApp.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    const nodeServer = http.createServer(nodeApp);
+    const nodeRealtime = new RealtimeHub(nodeServer, node.database);
+    const inputs: string[] = [];
+    nodeRealtime.setTerminalHandlers((_chatId, data) => { inputs.push(data); }, () => undefined);
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    const registered = await federation.add("node", `${await listen(nodeServer)}/`, token, 1);
+    const hubServer = http.createServer();
+    const hubRealtime = new RealtimeHub(hubServer, hub.database, undefined, { intervalMs: 60_000, timeoutMs: 60_000, authRevalidateMs: 60_000 }, 720, federation);
+    const hubUrl = await listen(hubServer);
+    const session = createWebSession(hub.database, hub.config, 1)!;
+    const browser = new WebSocket(`${hubUrl.replace("http", "ws")}/ws?node=${registered.id}`, { headers: { Cookie: `web_agent_manager_session=${session.token}` } });
+    try {
+      await new Promise<void>((resolve, reject) => { browser.once("open", resolve); browser.once("error", reject); });
+      const type = (data: string) => browser.send(JSON.stringify({ type: "terminal_input", chatId: 9, data }));
+      type("before");
+      await vi.waitFor(() => expect(inputs).toEqual(["before"]));
+      hub.database.prepare("DELETE FROM web_sessions").run();
+      const closed = new Promise<void>((resolve) => browser.once("close", () => resolve()));
+      type("after"); await closed;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(inputs).toEqual(["before"]);
+    } finally {
+      browser.terminate(); hubRealtime.close(); nodeRealtime.close(); federation.close();
+      await close(hubServer); await close(nodeServer);
+      node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
   });
 
   it("relays terminal events over authenticated WebSockets and stops on token revocation", async () => {

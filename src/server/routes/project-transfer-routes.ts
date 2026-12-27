@@ -1,6 +1,7 @@
 import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "../services/federation";
 import { scanProject, type ProjectTransferReceiver, type ProjectTransferSender } from "../services/project-transfer";
@@ -26,7 +27,7 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
     const scan = scanProject(project.path);
     response.json({ fileCount: scan.fileCount, bytes: scan.bytes, steps: scan.steps, warnings: scan.warnings.slice(0, 50), busyChats: busyChatIds(database, project.id) });
   });
-  router.post("/projects/:id/transfer", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/transfer", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const project = activeProject(database, request);
     const nodeId = String(request.body?.nodeId ?? "");
     if (!federation.get(nodeId)) return response.status(404).json({ error: "연결된 컴퓨터를 찾을 수 없습니다." });

@@ -7,7 +7,7 @@ import type { AddressInfo } from "node:net";
 import express from "express";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
-import { createSessionLoader, requireAuth, requireCsrf, requiresRecentReauthentication, type AuthenticatedRequest } from "../src/server/core/auth";
+import { createSessionLoader, createWebSession, requireAuth, requireCsrf, requiresRecentReauthentication, type AuthenticatedRequest } from "../src/server/core/auth";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { DEFAULT_LOGIN_RATE_LIMIT_OPTIONS, LoginRateLimiter } from "../src/server/core/login-rate-limit";
 import { hashToken } from "../src/server/core/security";
@@ -166,6 +166,22 @@ describe("Android 앱 기기 서명 신뢰", () => {
     expect(trust.devices(userId)).toEqual([]);
   });
 
+  it("기기를 해제하면 그 기기로 로그인한 세션도 끊는다. 해제를 누른 세션은 기기 권한만 잃는다", () => {
+    const { database, config, userId, sessionId } = createContext();
+    const trust = new MobileDeviceTrustService(database);
+    const { deviceId } = trust.enroll(userId, createDeviceKey().publicKey);
+    const lost = createWebSession(database, config, userId, deviceId)!;
+    const sessions = () => (database.prepare("SELECT id, mobile_trusted_device_id AS device FROM web_sessions ORDER BY id").all());
+    expect(sessions()).toHaveLength(2);
+    expect(trust.revoke(userId, deviceId, sessionId)).toBe(true);
+    expect(sessions()).toEqual([{ id: sessionId, device: null }]);
+    expect(database.prepare("SELECT 1 FROM web_sessions WHERE csrf_token = ?").get(lost.csrfToken)).toBeUndefined();
+
+    const mine = bindSessionToDevice(trust, userId, sessionId);
+    expect(trust.revoke(userId, mine.deviceId, sessionId)).toBe(true);
+    expect(sessions()).toEqual([{ id: sessionId, device: null }]);
+  });
+
   it("로그인 쿠키가 없는 새 외부 origin도 등록 기기 서명으로 신뢰 세션을 발급한다", async () => {
     const { database, config, userId } = createContext();
     const trust = new MobileDeviceTrustService(database);
@@ -274,7 +290,7 @@ describe("Android 지문 본인 확인", () => {
     challenge = trust.createBiometricChallenge(userId, sessionId, "enroll");
     expect(trust.verifyBiometricReauth(userId, sessionId, challenge, biometric.sign(reauthPayload(challenge)))).toBe(false);
 
-    expect(trust.revoke(userId, deviceId)).toBe(true);
+    expect(trust.revoke(userId, deviceId, sessionId)).toBe(true);
     expect(database.prepare("SELECT biometric_public_key FROM mobile_trusted_devices WHERE id = ?").get(deviceId)).toEqual({ biometric_public_key: null });
     // 취소한 기기의 지문 확인이 남아 외부망 제한을 푸는 MFA 확인으로 오인되지 않게 한다(#111).
     expect(database.prepare("SELECT reauthenticated_at FROM web_sessions WHERE id = ?").get(sessionId)).toEqual({ reauthenticated_at: null });

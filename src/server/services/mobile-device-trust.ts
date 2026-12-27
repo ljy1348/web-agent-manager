@@ -186,14 +186,15 @@ export class MobileDeviceTrustService {
     return true;
   }
 
-  // 사용자 소유 기기를 비활성화하고 그 기기로 승격된 모든 웹 세션 신뢰를 즉시 회수한다.
-  revoke(userId: number, deviceId: string): boolean {
+  // 사용자 소유 기기를 비활성화하고 그 기기에서 로그인한 세션을 모두 끊는다. 해제를 누른 세션(keepSessionId)은 기기 권한만 잃는다.
+  revoke(userId: number, deviceId: string, keepSessionId = -1): boolean {
     if (!this.findDevice(userId, deviceId)) return false;
     this.database.transaction(() => {
       this.database.prepare("DELETE FROM mobile_trust_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_trust_login_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_biometric_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_trust_origins WHERE device_id = ?").run(deviceId);
+      this.database.prepare("DELETE FROM web_sessions WHERE user_id = ? AND mobile_trusted_device_id = ? AND id <> ?").run(userId, deviceId, keepSessionId);
       // 이 기기의 지문으로 한 본인 확인도 함께 무효로 한다. 남겨 두면 MFA 확인으로 오인돼 외부망 제한이 풀린다(#111).
       this.database.prepare("UPDATE web_sessions SET mobile_trusted_device_id = NULL, reauthenticated_at = NULL WHERE user_id = ? AND mobile_trusted_device_id = ?").run(userId, deviceId);
       // 재등록 시 예전 지문 키가 되살아나지 않도록 해제와 함께 지운다.

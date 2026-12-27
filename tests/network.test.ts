@@ -4,9 +4,9 @@ import { DEFAULT_TRUSTED_NETWORKS, createNetworkCapability, isTrustedNetworkAddr
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 
 // 프록시 주소로 들어온 요청을 흉내 내 내부망 capability만 확인한다.
-function judge(headers: Record<string, string>, trustProxyConfigured = false, ip = "127.0.0.1"): boolean {
-  const middleware = createNetworkCapability(DEFAULT_TRUSTED_NETWORKS, trustProxyConfigured);
-  const request = { headers, ip, socket: { remoteAddress: ip } } as unknown as AuthenticatedRequest;
+function judge(headers: Record<string, string>, trustProxyConfigured = false, ip = "127.0.0.1", publicUrl?: string, encrypted = false): boolean {
+  const middleware = createNetworkCapability(DEFAULT_TRUSTED_NETWORKS, trustProxyConfigured, publicUrl);
+  const request = { headers, ip, socket: { remoteAddress: ip, encrypted } } as unknown as AuthenticatedRequest;
   middleware(request, {} as Response, () => undefined);
   return request.trustedNetwork === true;
 }
@@ -37,6 +37,18 @@ describe("신뢰 네트워크 판정", () => {
     expect(judge({ "cf-connecting-ip": "203.0.113.9" })).toBe(false);
     expect(judge({ forwarded: "for=203.0.113.9" })).toBe(false);
     expect(judge({ "x-real-ip": "203.0.113.9" })).toBe(false);
+  });
+
+  it("방문자 주소를 알리지 않는 프록시·터널을 거쳐도 내부망으로 보지 않는다", () => {
+    for (const header of ["x-forwarded-proto", "x-forwarded-host", "via"]) expect(judge({ [header]: "https" }), header).toBe(false);
+    const url = "https://wam.example.com";
+    expect(judge({ host: "wam.example.com" }, false, "172.17.0.1", url)).toBe(false);
+    expect(judge({ host: "WAM.example.com:443" }, false, "127.0.0.1", url)).toBe(false);
+    // 내부망 IP로 직접 연 접속, HTTP 대표 주소, 서버가 직접 받은 TLS는 그대로 내부망이다.
+    expect(judge({ host: "192.168.0.31:14003" }, false, "192.168.0.7", url)).toBe(true);
+    expect(judge({ host: "192.168.0.31:14003" }, false, "192.168.0.7", "http://192.168.0.31:14003")).toBe(true);
+    expect(judge({ host: "wam.example.com" }, false, "192.168.0.7", url, true)).toBe(true);
+    expect(judge({ host: "wam.example.com" }, true, "192.168.0.7", url)).toBe(true);
   });
 
   it("신뢰 프록시를 지정하면 프록시가 전달한 실제 클라이언트 주소로 판정한다", () => {

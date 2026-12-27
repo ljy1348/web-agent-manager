@@ -313,6 +313,61 @@ describe("인증 라우트 보안", () => {
     expect(requiresRecentReauthentication("POST", "/projects/%/git/status")).toBe(false);
   });
 
+  // 본인 확인 없이 둬도 되는 관리자 작업. 새 관리자 API를 만들면 여기에 넣을지 본인 확인 목록에 넣을지 정해야 한다.
+  const ORDINARY_ADMIN_ROUTES = new Set([
+    // 에이전트에게 일을 시키고 멈추는 평소 작업. 채팅 입력과 같은 권한이다.
+    "POST /projects", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
+    "POST /chats/1/model", "POST /chats/1/rename", "POST /chats/1/attachments", "POST /chats/1/start", "POST /chats/1/stop", "POST /chats/1/queue/1/interrupt-send", "POST /chats/1/cli-queue/send-now",
+    "POST /chats/1/interrupt", "POST /chats/1/mode-cycle", "POST /chats/1/fork", "POST /chats/1/continue", "POST /chats/1/rewind", "POST /chats/1/backup", "PUT /chats/1/account", "PUT /chats/1/limit-handover",
+    "PUT /chats/1/pr-watch", "POST /chats/1/assignment", "POST /chats/1/assignment/resume", "POST /chats/1/goal", "PUT /chats/1/orchestration", "POST /orchestrations/1/act", "POST /orchestrations/1/answer",
+    "POST /agent-delegations", "POST /chats/1/subagents/discussions/1/continue", "POST /chats/1/subagents/discussions/1/pause",
+    "POST /chats/1/security-scan", "POST /chats/1/security-scan/fix", "POST /chats/1/security-scan/retest", "POST /chats/1/security-scan/dismiss",
+    // 되돌릴 수 있는 Git·파일·이슈 작업.
+    "POST /projects/1/git/branch", "POST /projects/1/git/worktree", "POST /projects/1/git/commit", "POST /projects/1/files/upload", "PUT /projects/1/files/content", "POST /projects/1/files/archive",
+    "POST /projects/1/github/issue", "POST /projects/1/github/issue/1/comment", "POST /projects/1/github/issue/1/close", "POST /projects/1/github/issue/1/reopen", "POST /projects/1/github/pr",
+    "POST /projects/1/github/pr/1/comment", "POST /projects/1/github/pr/1/review", "POST /projects/1/github/pr/1/reopen", "POST /projects/1/github/run/1/rerun",
+    // 비밀을 내보내거나 실행 권한을 바꾸지 않는 설정과 시험.
+    "PUT /admin/idle-chat-settings", "PUT /admin/work-routing", "PUT /usage/claude/keychain", "PUT /providers/1/enabled", "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
+    "POST /admin/providers/codex/shadow/chats/1/probe", "POST /usage/1/reset-credit/redeem", "POST /slack/test", "POST /ntfy/test", "POST /provider-settings/backups",
+    "POST /mobile/push-token", "POST /mobile/push/test",
+    // 스스로 본인 확인을 하거나 기기 서명을 검사하는 경로.
+    "POST /mobile/biometric/reauth/challenge", "POST /mobile/biometric/reauth", "POST /mobile/trust/resolve", "POST /mobile/trust/challenge", "POST /mobile/trust/activate",
+    // 연결된 컴퓨터의 토큰으로 온 요청만 받는 경로.
+    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/1/answer",
+  ]);
+
+  it("관리자가 무언가를 바꾸는 API는 모두 본인 확인 목록이나 예외 목록에 있다", () => {
+    const directory = path.resolve("src/server/routes");
+    const routes = fs.readdirSync(directory).filter((file) => file !== "auth-routes.ts").flatMap((file) =>
+      [...fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(post|put|patch|delete)\("([^"]+)"[^\n]*requireAdmin/g)].map((match) => ({ method: match[1].toUpperCase(), route: match[2].replace(/:\w+/g, "1") })));
+    expect(routes.length).toBeGreaterThan(80);
+    const undecided = routes.filter(({ method, route }) => !requiresRecentReauthentication(method, route) && !ORDINARY_ADMIN_ROUTES.has(`${method} ${route}`));
+    expect(undecided).toEqual([]);
+    const known = new Set(routes.map(({ method, route }) => `${method} ${route}`));
+    expect([...ORDINARY_ADMIN_ROUTES].filter((route) => !known.has(route) || requiresRecentReauthentication(route.split(" ")[0], route.split(" ")[1]))).toEqual([]);
+    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
+      expect(requiresRecentReauthentication(method, route), route).toBe(true);
+    }
+  });
+
+  it("손님 코드는 최근 본인 확인 뒤에만 만들고, 코드와 주소를 바꿔 넣어 봐도 합쳐서 막는다", async () => {
+    const { database, config } = createTestContext();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("guest-admin", await hashPassword("correct-password"));
+    const baseUrl = await serveAuth(database, config, true);
+    const session = await loginAccount(baseUrl, "guest-admin", "correct-password");
+    const headers = { "content-type": "application/json", cookie: session.cookie, "x-csrf-token": session.csrfToken };
+    database.prepare("UPDATE web_sessions SET reauthenticated_at = datetime('now', '-16 minutes')").run();
+    const blocked = await fetch(`${baseUrl}/api/auth/one-time-codes`, { method: "POST", headers });
+    expect([blocked.status, await blocked.json()]).toEqual([403, expect.objectContaining({ reauthRequired: true })]);
+    const statuses: number[] = [];
+    for (let index = 0; index < 40; index += 1) {
+      const response = await fetch(`${baseUrl}/api/auth/one-time-login`, { method: "POST", headers: { "content-type": "application/json", "cf-connecting-ip": `203.0.113.${index}` }, body: JSON.stringify({ code: String(10_000_000 + index) }) });
+      statuses.push(response.status);
+    }
+    expect(statuses.filter((status) => status === 401)).toHaveLength(30);
+    expect(statuses.slice(30).every((status) => status === 429)).toBe(true);
+  });
+
   it("중요 작업 분류는 모든 DELETE와 호스트·자격증명·복구 영향 경로만 선택한다", () => {
     expect(requiresRecentReauthentication("DELETE", "/projects/1")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/providers/codex/update")).toBe(true);

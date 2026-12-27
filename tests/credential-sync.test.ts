@@ -90,6 +90,7 @@ describe("credential sync to connected computers", () => {
     hubApp.use(express.json());
     hubApp.use((request: AuthenticatedRequest, _response: Response, next: NextFunction) => {
       request.authUser = { id: 1, username: "admin", role: "admin" } as AuthenticatedRequest["authUser"];
+      request.trustedNetwork = true;
       request.authSession = { id: 1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
       next();
     });

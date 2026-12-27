@@ -70,11 +70,11 @@ export function createFederationLinkRouter(database: AppDatabase, pairing: Feder
     writeAudit(database, request.authUser!.id, "federation.settings.update", "federation_settings", "1", { direct: request.body.direct });
     response.json({ direct: request.body.direct });
   });
-  router.post("/federation/pairings", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/federation/pairings", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try { response.status(201).json(pairing.createLink(request.authUser!.id)); } catch (error) { next(error); }
   });
   router.get("/federation/uplinks", requireAdmin, (_request, response) => response.json({ uplinks: uplinks.list() }));
-  router.post("/federation/uplinks", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/federation/uplinks", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const { link, name } = request.body ?? {};
     if (typeof link !== "string" || link.length > 2_000) return response.status(400).json({ error: "연결 링크를 붙여넣어 주세요." });
     void uplinks.connect(link, typeof name === "string" ? name.slice(0, 80) : "", request.authUser!.id).then((uplink) => {
@@ -113,7 +113,7 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     try { keepaliveOwner.accept(request.body?.accounts); } catch (error) { return response.status(400).json({ error: (error as Error).message }); }
     response.status(204).end();
   });
-  router.post("/federation/agent-tokens", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+  router.post("/federation/agent-tokens", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response) => {
     response.status(201).json({ token: createFederationAgentToken(database, request.authUser!.id) });
   });
   router.get("/federation/agent-tokens", requireAdmin, (_request, response) => {
@@ -125,7 +125,7 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     response.status(changed ? 204 : 404).end();
   });
   router.get("/federation/nodes", requireAdmin, (_request, response) => response.json({ nodes: federation.list().map((node) => ({ ...node, direct: federation.isDirect(node.id) })) }));
-  router.post("/federation/nodes", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/federation/nodes", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const { name, url, token } = request.body ?? {};
     if (typeof name !== "string" || typeof url !== "string" || typeof token !== "string") return response.status(400).json({ error: "컴퓨터 이름, WAM 주소, 연결 토큰이 필요합니다." });
     void federation.add(name, url, token, request.authUser!.id)

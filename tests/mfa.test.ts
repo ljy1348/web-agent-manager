@@ -181,6 +181,24 @@ describe("TOTP MFA", () => {
     expect(others.filter(([method, route]) => requiresTrustedNetworkOrMfa(method, route))).toEqual([]);
   });
 
+  it("MFA 계정은 인증 코드로 본인 확인을 해야 비밀번호를 바꿀 수 있다", async () => {
+    const { database, config } = context();
+    database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("mfa-password", await hashPassword("correct-password"));
+    const baseUrl = await serve(database, config);
+    const login = await post(baseUrl, "/login", { username: "mfa-password", password: "correct-password" });
+    const headers = { cookie: login.headers.get("set-cookie")?.split(";")[0] ?? "", "x-csrf-token": (await login.json() as { csrfToken: string }).csrfToken };
+    const setup = await (await post(baseUrl, "/mfa/setup", { currentPassword: "correct-password" }, headers)).json() as { secret: string };
+    const { recoveryCodes } = await (await post(baseUrl, "/mfa/confirm", { code: totpCode(setup.secret).code }, headers)).json() as { recoveryCodes: string[] };
+    const change = () => post(baseUrl, "/password", { currentPassword: "correct-password", newPassword: "another-password-1" }, headers);
+    for (const at of ["-2 hours", "-1 minute"]) {
+      database.prepare("UPDATE web_sessions SET reauthenticated_at = datetime('now', ?)").run(at);
+      const blocked = await change();
+      expect([blocked.status, await blocked.json()]).toEqual([403, expect.objectContaining({ reauthRequired: true })]);
+    }
+    expect((await post(baseUrl, "/reauth", { currentPassword: "correct-password", code: recoveryCodes[0] }, headers)).status).toBe(200);
+    expect((await change()).status).toBe(200);
+  });
+
   it("맞는 비밀번호로 MFA 등록을 번갈아 호출해도 인증 코드 실패 횟수는 되돌아가지 않는다(#109)", async () => {
     const { database, config } = context();
     database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run("mfa-guess", await hashPassword("correct-password"));
