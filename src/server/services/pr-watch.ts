@@ -211,7 +211,7 @@ export class PrWatchService {
     const prompt = buildPrPrompt(pr, fresh, checks, round, row.max_rounds, attach);
     const { item } = database.transaction(() => {
       this.update(chatId, { ...base, state: "watching", detail, rounds: round, seen: JSON.stringify(feedback.map((entry) => entry.key)), ...(checks.length ? { failed_sha: pr.headRefOid } : {}) });
-      return queue.enqueueIdempotent(chatId, prompt, user, `pr-watch:${pr.number}:${pr.headRefOid}:${round}:${fresh.at(-1)?.key ?? "checks"}`);
+      return queue.enqueueIdempotent(chatId, prompt, user, `pr-watch:${chatId}:${pr.number}:${pr.headRefOid}:${round}:${fresh.at(-1)?.key ?? "checks"}`);
     })();
     writeAudit(database, user.id, "chat.pr_feedback", "chat", chatId, { prNumber: pr.number, feedback: fresh.length, checks: checks.length, round });
     log.info("forwarded", { chatId, prNumber: pr.number, feedback: fresh.length, checks: checks.length, round });

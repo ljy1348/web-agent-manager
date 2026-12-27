@@ -90,6 +90,15 @@ describe("PR 리뷰·검사 실패 전달 (#163)", () => {
     expect(commands.filter((line) => /merge|close|comment --|--method|-X|-f /.test(line))).toEqual([]);
   });
 
+  it("두 채팅이 같은 PR을 지켜봐도 대기열의 중복 방지 키가 겹치지 않는다", async () => {
+    const { database, github, queued, service, user } = setup();
+    database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'codex', 't2', 'running', '작업')").run();
+    github.inline = [item(2, "널 검사가 빠졌습니다")];
+    for (const chatId of [1, 2]) await service.set(chatId, { enabled: true }, user);
+    expect(queued.map(({ chatId }) => chatId)).toEqual([1, 2]);
+    expect(new Set(queued.map(({ key }) => key)).size).toBe(2);
+  });
+
   it("일하는 중이거나 기다리는 글이 있으면 끝난 뒤 한꺼번에 넘긴다", async () => {
     const { database, github, queued, waiting, service, user } = setup();
     await service.set(1, { enabled: true }, user);
