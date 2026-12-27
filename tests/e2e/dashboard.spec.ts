@@ -20,9 +20,9 @@ const approval = (id: string, chatId: number, title: string, command: string) =>
   request_payload: JSON.stringify({ tool_name: "Bash", tool_input: { command } }), created_at: later(-0.06).slice(0, 19).replace("T", " ") });
 
 // 요청·작업·한도가 모두 있는 서버 하나를 흉내 낸다. 승인 결정과 사용량 재조회 요청을 모아 돌려준다.
-async function open(page: Page, width: number, height: number, quiet = false): Promise<{ decisions: string[]; refreshed: string[] }> {
+async function open(page: Page, width: number, height: number, quiet = false, extra: unknown[] = []): Promise<{ decisions: string[]; refreshed: string[] }> {
   const decisions: string[] = []; const refreshed: string[] = [];
-  let approvals = quiet ? [] : [approval("a1", 22, "주문 목록 검색 속도 개선", "npm run db:migrate -- --env staging"), approval("a2", 90, "결제 변경 코드 리뷰", "git diff main...HEAD --stat")];
+  let approvals = quiet ? [] : [approval("a1", 22, "주문 목록 검색 속도 개선", "npm run db:migrate -- --env staging"), approval("a2", 90, "결제 변경 코드 리뷰", "git diff main...HEAD --stat"), ...extra as Array<ReturnType<typeof approval>>];
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws", () => undefined);
   await page.route("**/api/**", async (route) => {
@@ -81,6 +81,25 @@ for (const [name, width, height] of [["mobile", 390, 844], ["tablet", 820, 1180]
     await expect(waiting).not.toContainText("npm run db:migrate");
     await page.locator(".dash-now-row", { hasText: "상품 이미지 용량 줄이기" }).click();
     await expect(page.locator(".title-text")).toHaveText("상품 이미지 용량 줄이기");
+  });
+}
+
+for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900]] as const) {
+  test(`${name}: 기다리는 요청에 도구 이름이 보이고 긴 내용은 전부 펼쳐진다`, async ({ page }) => {
+    const lines = Array.from({ length: 60 }, (_, index) => `echo ${index + 1}단계`).join("\n");
+    const long = { ...approval("a3", 91, "배포 문서 정리", lines), request_payload: JSON.stringify({ tool_name: "mcp__deploy__run_script", tool_input: { command: lines } }) };
+    await open(page, width, height, false, [long]);
+    const card = page.locator(".dash-waiting-item", { hasText: "배포 문서 정리" });
+    await expect(card.getByText("mcp__deploy__run_script")).toBeVisible();
+    await expect(page.locator(".dash-waiting-item").first().getByText("Bash")).toBeVisible();
+    const field = card.locator("pre"); const cut = () => field.evaluate((element) => element.scrollHeight - element.clientHeight);
+    expect(await cut()).toBeGreaterThan(100);
+    await card.getByRole("button", { name: "전체 펼치기 (60줄)" }).click();
+    expect(await cut()).toBeLessThanOrEqual(1);
+    await card.getByRole("button", { name: "접기" }).click();
+    expect(await cut()).toBeGreaterThan(100);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBe(0);
+    await page.locator(".dash-waiting").screenshot({ path: `artifacts/dashboard-approval-${name}.png` });
   });
 }
 

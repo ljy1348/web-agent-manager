@@ -398,8 +398,9 @@
 .dash-waiting-chat:hover strong { text-decoration: underline; }
 .dash-waiting-chat small { color: var(--muted); font-size: 13px; }
 .dash-waiting .approval { margin: 8px 0 0; padding: 0; border: 0; background: transparent; box-shadow: none; }
-.dash-waiting .approval > b { display: none; }
-.dash-waiting .approval pre { max-height: 160px; margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: #fff; color: var(--text); font-size: 13px; }
+.dash-waiting .approval > b { margin: 0 0 6px; font-size: 13px; overflow-wrap: anywhere; }
+.dash-waiting .approval pre:not(.open) { max-height: 160px; }
+.dash-waiting .approval pre { margin: 0 0 10px; padding: 10px 12px; border-radius: 8px; background: #fff; color: var(--text); font-size: 13px; }
 .dash-waiting .approval button { min-height: 38px; padding: 6px 16px; border-radius: 8px; font-size: 14px; }
 
 .dash-now-row { display: grid; width: 100%; min-height: 0; grid-template-columns: 8px minmax(0, 1fr); align-items: center; gap: 2px 12px; padding: 12px 0; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; background: transparent; text-align: left; }
