@@ -73,6 +73,10 @@ jobs:
         run: |
           if [ "${PART% *}" = unit ]; then npx vitest run --testTimeout=30000 --shard="${PART#* }"
           else npx playwright test --shard="${PART#* }"; fi
+      # 가끔만 실패하는 화면 시험도 원인을 볼 수 있게 실패한 순간의 화면 내용을 남긴다.
+      - if: failure() && startsWith(matrix.part, 'screen')
+        shell: bash
+        run: find test-results -name error-context.md -exec head -n 200 {} +
 
   build:
     needs: verify
