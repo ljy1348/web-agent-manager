@@ -259,7 +259,8 @@ export class OrchestrationService {
     const attempt = task.attempt + 1;
     const branch = !row.base_commit ? null : resumed && task.branch ? task.branch : `wam/${row.id.slice(0, 8)}/${task.key}${attempt > 1 ? `-${attempt}` : ""}`;
     // 보내는 도중 서버가 꺼져도 다시 켰을 때 같은 요청을 찾을 수 있게 먼저 기록한다.
-    this.updateTask(task, { status: "running", attempt, turn: 0, delegation_id: null, chat_id: null, node_id: route.computerId, node_name: route.computerId ? route.computerName : null, branch, route_json: JSON.stringify(route), note: null, error: null, resume_node: null, commit_asked: 0, conflict_rounds: 0, started_at: this.timestamp() });
+    // 맡길 곳을 찾는 사이 취소하거나 껐으면 시작하지 않는다.
+    if (!this.enabled(row.source_chat_id!) || !this.updateTask(task, { status: "running", attempt, turn: 0, delegation_id: null, chat_id: null, node_id: route.computerId, node_name: route.computerId ? route.computerName : null, branch, route_json: JSON.stringify(route), note: null, error: null, resume_node: null, commit_asked: 0, conflict_rounds: 0, started_at: this.timestamp() })) return;
     task = this.task(row.id, task.key)!;
     try {
       let worktree: { path: string; branch: string } | undefined;
@@ -267,7 +268,7 @@ export class OrchestrationService {
         const start = resumed && task.start_commit ? task.start_commit : (await branchCommit(project.path, mainBranch(row.id)))!;
         if (route.computerId) await this.prepareRemote(row, route.computerId, project, branch, start);
         else worktree = { path: await workspaces.ensureTaskWorktree(row.project_id, branch, start), branch };
-        this.updateTask(task, { start_commit: start });
+        if (!this.updateTask(task, { start_commit: start })) return; // 폴더를 준비하는 사이 취소했다.
       }
       const sent = await this.dependencies.send({
         sourceChatId: row.source_chat_id, projectId: row.project_id, createNew: true, prompt: this.buildPrompt(row, task, resumed), idempotencyKey: requestKey(task, 0),
@@ -400,7 +401,7 @@ export class OrchestrationService {
       if (changes.bundle) await importBranch(project.path, task.branch, changes.bundle);
     } else dirty = await uncommittedFiles(await workspaces.ensureTaskWorktree(row.project_id, task.branch, null));
     if (dirty.length && !task.commit_asked) {
-      this.updateTask(task, { commit_asked: 1 });
+      if (!this.updateTask(task, { commit_asked: 1 })) return;
       return this.followUp(row, task, `커밋하지 않은 파일이 있습니다: ${dirty.slice(0, 20).join(", ")}\n결과에 필요한 파일은 지금 브랜치(${task.branch})에 커밋하고, 필요 없는 파일은 지우세요. 다른 작업은 하지 마세요.`);
     }
     if (await branchCommit(project.path, task.branch)) {
@@ -409,7 +410,7 @@ export class OrchestrationService {
       if (conflicts.length) {
         if (task.conflict_rounds >= MAX_CONFLICT_ROUNDS) return this.failTask(task, `다른 작업과 충돌해 합치지 못했습니다: ${conflicts.slice(0, 10).join(", ")}. 작업 결과는 ${task.branch} 브랜치에 있습니다.`);
         if (task.node_id) await this.prepareRemote(row, task.node_id, project, null, (await branchCommit(project.path, mainBranch(row.id)))!);
-        this.updateTask(task, { conflict_rounds: task.conflict_rounds + 1, note: "다른 작업과 충돌해 맡은 에이전트가 정리합니다." });
+        if (!this.updateTask(task, { conflict_rounds: task.conflict_rounds + 1, note: "다른 작업과 충돌해 맡은 에이전트가 정리합니다." })) return;
         return this.followUp(row, task, `먼저 끝난 다른 작업과 같은 곳을 고쳐 충돌합니다: ${conflicts.join(", ")}\n이 폴더에서 \`git merge ${mainBranch(row.id)}\`를 실행하고, 양쪽 의도를 모두 살려 충돌을 해결한 뒤 관련 테스트를 확인하고 커밋하세요. 어느 쪽 의도인지 알 수 없으면 추측하지 말고 부모에게 질문하세요.`);
       }
     }
@@ -423,7 +424,7 @@ export class OrchestrationService {
       const sent = await this.dependencies.send({
         sourceChatId: row.source_chat_id, targetChatId: task.chat_id, prompt: `[WAM 오케스트레이션] ${text}`, idempotencyKey: requestKey(task, turn), ...(task.node_id ? { computer: task.node_id } : {}),
       }, {}) as DelegationView;
-      this.updateTask(task, { turn, delegation_id: sent.delegation.id });
+      if (!this.updateTask(task, { turn, delegation_id: sent.delegation.id })) await this.stopChat(task); // 보내는 사이 취소했다.
     } catch (error) { this.failTask(task, `이어서 시키지 못했습니다: ${messageOf(error)}${task.branch ? `. 작업 결과는 ${task.branch} 브랜치에 있습니다.` : ""}`); }
   }
 

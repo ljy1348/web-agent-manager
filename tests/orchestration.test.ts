@@ -281,6 +281,28 @@ describe("취소", () => {
     expect((await status()).a.status).toBe("cancelled");
     expect(main.state.stopped).toHaveLength(1);
   });
+
+  it("맡길 곳을 찾거나 폴더를 준비하는 사이 취소하거나 끄면 자식을 만들지 않는다", async () => {
+    const { router, workspaces } = (service as any).dependencies; const cancel = () => service.act((main.database.prepare("SELECT id FROM orchestrations ORDER BY rowid DESC").get() as { id: string }).id, { action: "cancel", task: "a" }, null);
+    const during = (target: any, name: string, act: () => unknown) => { const original = target[name].bind(target); return vi.spyOn(target, name).mockImplementation(async (...args: any[]) => { const value = await original(...args); await act(); return value; }); };
+    const sent = (): number => (main.database.prepare("SELECT (SELECT COUNT(*) FROM delegations) + (SELECT COUNT(*) FROM remote_delegations) AS n").get() as { n: number }).n;
+    for (const [target, name] of [[router, "route"], [workspaces, "ensureTaskWorktree"]] as const) {
+      const { orchestration } = await start([{ key: "a", computer: "local" }]); const spy = during(target, name, cancel);
+      await tick(2); expect(spy, name).toHaveBeenCalled(); spy.mockRestore();
+      expect([(await status()).a.status, sent()], name).toEqual(["cancelled", 0]);
+      await update(orchestration.id, { cancelAll: true }); later(1000);
+    }
+    await start([{ key: "a", computer: "local" }]); const spy = during(router, "route", () => service.setEnabled(7, false, null));
+    await tick(2); spy.mockRestore(); expect([(await status()).a.status, sent()]).toEqual(["waiting", 0]);
+  });
+
+  it("커밋을 더 시키는 사이 취소하면 다시 켜진 자식도 멈춘다", async () => {
+    main.state.reply = (chatId) => { fs.writeFileSync(path.join(folder(main, chatId), "left.txt"), "x"); return "끝"; };
+    const { orchestration } = await start([{ key: "a", computer: "local" }]); const { dependencies } = service as any; const send = dependencies.send; let stoppedBefore = -1;
+    dependencies.send = async (params: any, ...rest: any[]) => { const view = await send(params, ...rest); if (params.targetChatId) { await service.act(orchestration.id, { action: "cancel", task: "a" }, null); stoppedBefore = main.state.stopped.length; main.database.prepare("UPDATE chats SET status = 'running' WHERE id = ?").run(params.targetChatId); } return view; };
+    await tick(3); dependencies.send = send;
+    expect(stoppedBefore).toBeGreaterThanOrEqual(0); expect((await status()).a.status).toBe("cancelled"); expect(main.state.stopped.length).toBe(stoppedBefore + 1);
+  });
 });
 
 describe("다른 컴퓨터가 받는 쪽", () => {
