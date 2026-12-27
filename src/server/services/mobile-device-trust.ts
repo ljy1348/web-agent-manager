@@ -13,6 +13,13 @@ export interface ResolvedMobileTrustDevice extends MobileTrustDeviceStatus {
   deviceId: string | null;
 }
 
+export interface MobileTrustDevice {
+  id: string;
+  label: string | null;
+  createdAt: string;
+  lastUsedAt: string | null;
+}
+
 export interface MobileBiometricStatus {
   deviceBound: boolean;
   enrolled: boolean;
@@ -186,12 +193,36 @@ export class MobileDeviceTrustService {
       this.database.prepare("DELETE FROM mobile_trust_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_trust_login_challenges WHERE device_id = ?").run(deviceId);
       this.database.prepare("DELETE FROM mobile_biometric_challenges WHERE device_id = ?").run(deviceId);
+      this.database.prepare("DELETE FROM mobile_trust_origins WHERE device_id = ?").run(deviceId);
       // 이 기기의 지문으로 한 본인 확인도 함께 무효로 한다. 남겨 두면 MFA 확인으로 오인돼 외부망 제한이 풀린다(#111).
       this.database.prepare("UPDATE web_sessions SET mobile_trusted_device_id = NULL, reauthenticated_at = NULL WHERE user_id = ? AND mobile_trusted_device_id = ?").run(userId, deviceId);
       // 재등록 시 예전 지문 키가 되살아나지 않도록 해제와 함께 지운다.
       this.database.prepare("UPDATE mobile_trusted_devices SET active = 0, biometric_public_key = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?").run(deviceId, userId);
     })();
     return true;
+  }
+
+  // 사용자의 등록 기기를 모두 해제하고 해제한 수를 돌려준다. keepSessionId를 주면 그 세션이 쓰는 기기는 남긴다.
+  revokeAll(userId: number, keepSessionId?: number): number {
+    const kept = keepSessionId === undefined ? undefined : this.sessionDevice(userId, keepSessionId)?.id;
+    return this.devices(userId).filter((device) => device.id !== kept && this.revoke(userId, device.id)).length;
+  }
+
+  // 사용자가 직접 확인하고 해제할 수 있도록 등록 기기를 최근에 쓴 순서로 돌려준다.
+  devices(userId: number): MobileTrustDevice[] {
+    return this.database.prepare(`
+      SELECT id, label, created_at AS createdAt, last_used_at AS lastUsedAt FROM mobile_trusted_devices
+      WHERE user_id = ? AND active = 1 ORDER BY COALESCE(last_used_at, created_at) DESC, id
+    `).all(userId) as MobileTrustDevice[];
+  }
+
+  // 로그인한 세션이 이 기기를 쓴 주소를 기억한다.
+  rememberOrigin(deviceId: string, origin: string): void {
+    this.database.prepare("INSERT OR IGNORE INTO mobile_trust_origins(device_id, origin) VALUES (?, ?)").run(deviceId, origin);
+  }
+
+  knowsOrigin(deviceId: string, origin: string): boolean {
+    return Boolean(this.database.prepare("SELECT 1 FROM mobile_trust_origins WHERE device_id = ? AND origin = ?").get(deviceId, origin));
   }
 
   // 현재 웹 세션이 기기 서명으로 묶인 활성 기기인지와 지문 키 등록 여부를 반환한다.

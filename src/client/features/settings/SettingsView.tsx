@@ -102,6 +102,35 @@ function BiometricSettings(): React.ReactElement | null {
   </div>;
 }
 
+// 비밀번호 없이 로그인할 수 있는 앱 기기를 보여주고 해제한다. 등록한 기기가 없으면 그리지 않는다.
+function TrustedDevices({ revision }: { revision: number }): React.ReactElement | null {
+  const [devices, setDevices] = useState<Array<{ id: string; label: string | null; createdAt: string; lastUsedAt: string | null }>>([]);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let active = true;
+    // 관리자가 아니면 기기를 등록할 수 없어 목록도 없다.
+    void api("/mobile/trust/devices").then((data) => { if (active) setDevices(data.devices || []); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [revision]);
+  async function revoke(device: { id: string; label: string | null }): Promise<void> {
+    if (!window.confirm(`${device.label || "이름 없는 기기"}의 앱 인증을 해제할까요?\n다시 쓰려면 내부망에서 앱 인증을 새로 해야 합니다.`)) return;
+    setBusy(device.id); setMessage("");
+    try {
+      await api("/mobile/trust", { method: "DELETE", body: JSON.stringify({ deviceId: device.id }) });
+      setDevices((current) => current.filter((item) => item.id !== device.id));
+      setMessage("앱 인증을 해제했습니다.");
+    } catch (error: any) { setMessage(error?.message || "앱 인증을 해제하지 못했습니다."); }
+    finally { setBusy(""); }
+  }
+  if (!devices.length && !message) return null;
+  return <div className="session-security-list" aria-label="앱 인증 기기 목록">
+    <strong>앱 인증 기기</strong>
+    {devices.map((device) => <div className="session-security-row" key={device.id}><span><strong>{device.label || "이름 없는 기기"}</strong><small>{device.lastUsedAt ? `최근 사용 ${sessionTime(device.lastUsedAt)}` : `등록 ${sessionTime(device.createdAt)}`}</small></span><button type="button" disabled={busy === device.id} onClick={() => void revoke(device)}>{busy === device.id ? "해제 중…" : "해제"}</button></div>)}
+    {message && <span className="muted" role="status">{message}</span>}
+  </div>;
+}
+
 // 현재 계정의 로그인 세션과 비밀번호를 운영 권한과 독립적으로 관리한다.
 function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; onSignedOut(): void }): React.ReactElement {
   const [sessions, setSessions] = useState<WebSession[]>([]);
@@ -116,6 +145,7 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
   const [reauthPassword, setReauthPassword] = useState("");
   const [reauthCode, setReauthCode] = useState("");
   const [status, setStatus] = useState("");
+  const [deviceRevision, setDeviceRevision] = useState(0);
   useEffect(() => {
     let active = true;
     void api("/auth/sessions")
@@ -130,7 +160,8 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
       const data = await api("/auth/sessions/revoke-others", { method: "POST" });
       setSessions((current) => current.filter((session) => session.current));
       setHasMore(false);
-      setStatus(`다른 세션 ${Number(data.revokedCount) || 0}개를 로그아웃했습니다.`);
+      setDeviceRevision((current) => current + 1);
+      setStatus(`다른 세션 ${Number(data.revokedCount) || 0}개를 로그아웃${data.revokedDevices ? `하고 앱 인증 기기 ${data.revokedDevices}대를 해제` : ""}했습니다.`);
     } catch (error: any) { setStatus(error?.message || "세션 로그아웃에 실패했습니다."); }
     finally { setRevoking(false); }
   }
@@ -164,7 +195,8 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
       {!loading && sessions.length === 0 && <span className="muted">활성 세션이 없습니다.</span>}
       {hasMore && <small className="muted">최근 세션 100개만 표시합니다.</small>}
     </div>
-    {!temporary && <><div className="slack-settings-actions"><button type="button" disabled={revoking || otherCount === 0} onClick={() => void revokeOthers()}>{revoking ? "로그아웃 중…" : `다른 세션 로그아웃${otherCount ? ` (${otherCount})` : ""}`}</button></div>
+    {!temporary && <><TrustedDevices revision={deviceRevision} />
+      <div className="slack-settings-actions"><button type="button" disabled={revoking || otherCount === 0} onClick={() => void revokeOthers()}>{revoking ? "로그아웃 중…" : `다른 세션 로그아웃${otherCount ? ` (${otherCount})` : ""}`}</button></div>
       <BiometricSettings />
       <details className="settings-disclosure"><summary><span><strong>중요 작업 본인 확인</strong><small>삭제·CLI 업데이트·프로세스 종료 전에 미리 확인해 둡니다.</small></span></summary>
       <form className="slack-settings-form password-change-form" onSubmit={reauthenticate}>
@@ -173,7 +205,7 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
         <label>재인증 MFA 코드 (사용 중인 경우)<input autoComplete="one-time-code" maxLength={64} value={reauthCode} onChange={(event) => setReauthCode(event.target.value.slice(0, 64))} /></label>
         <div className="slack-settings-actions"><button className="primary" disabled={reauthenticating}>{reauthenticating ? "확인 중…" : "중요 작업 본인 확인"}</button></div>
       </form></details>
-      <details className="settings-disclosure"><summary><span><strong>비밀번호 변경</strong><small>변경하면 모든 기기에서 로그아웃됩니다.</small></span></summary>
+      <details className="settings-disclosure"><summary><span><strong>비밀번호 변경</strong><small>변경하면 모든 기기에서 로그아웃되고 앱 인증도 해제됩니다.</small></span></summary>
       <form className="slack-settings-form password-change-form" onSubmit={changePassword}>
         <label>현재 비밀번호<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
         <label>새 비밀번호<input type="password" autoComplete="new-password" minLength={12} maxLength={256} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>

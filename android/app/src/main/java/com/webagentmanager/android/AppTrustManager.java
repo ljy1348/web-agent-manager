@@ -78,7 +78,7 @@ public final class AppTrustManager {
                 body.put("label", Build.MANUFACTURER + " " + Build.MODEL);
                 AuthenticatedApiClient.Response enrolled = AuthenticatedApiClient.request(session, "/api/mobile/trust/enroll", "POST", body);
                 if (enrolled.status == 403) {
-                    callback.complete(false, "최초 앱 인증은 내부망에서 관리자 로그인 후 실행해주세요.");
+                    callback.complete(false, errorMessage(enrolled, "최초 앱 인증은 내부망에서 관리자 로그인 후 실행해주세요."));
                     return;
                 }
                 if (enrolled.status != 201) throw new IllegalStateException(errorMessage(enrolled, "앱 기기를 등록하지 못했습니다."));

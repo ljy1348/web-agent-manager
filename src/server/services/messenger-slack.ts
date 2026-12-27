@@ -3,6 +3,7 @@ import { reconnectDelay, splitText, type IncomingMessage, type MessengerButton, 
 
 const PING_INTERVAL_MS = 30_000;
 const TEXT_LIMIT = 3_500;
+const SECTION_LIMIT = 3_000;
 
 interface SlackMessage { type?: string; subtype?: string; channel_type?: string; user?: string; bot_id?: string; text?: string; ts?: string; thread_ts?: string; channel?: string; files?: unknown[] }
 interface SlackResult { ok?: boolean; error?: string; [key: string]: unknown }
@@ -166,10 +167,12 @@ export class SlackConnection implements MessengerConnection {
   async send(target: MessengerTarget, text: string, buttons?: MessengerButton[]): Promise<string> {
     const { parts } = splitText(text, TEXT_LIMIT);
     let id = "";
+    // 버튼이 있는 메시지는 3,000자까지만 보인다. 넘으면 내용을 먼저 따로 올리고 버튼을 이어 붙인다.
+    if (buttons && toSlackText(parts.at(-1) ?? "").length > SECTION_LIMIT) parts.push("위 요청에 답해주세요.");
     for (const [index, part] of parts.entries()) {
       const body = toSlackText(part);
       const blocks = buttons && index === parts.length - 1 ? [
-        { type: "section", text: { type: "mrkdwn", text: body.slice(0, 3_000) } },
+        { type: "section", text: { type: "mrkdwn", text: body } },
         { type: "actions", elements: buttons.map((button, order) => ({ type: "button", action_id: `wam_${order}`, text: { type: "plain_text", text: button.label }, value: button.value, style: button.danger ? "danger" : "primary" })) },
       ] : undefined;
       const sent = await this.call("chat.postMessage", { channel: target.channelId, thread_ts: target.threadId, text: body, unfurl_links: "false", unfurl_media: "false", ...(blocks ? { blocks } : {}) });

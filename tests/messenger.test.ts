@@ -209,6 +209,57 @@ describe("Slack에서 일 시키기", () => {
     expect(prompts).toHaveLength(1);
   });
 
+  it("허용에서 뺀 채널은 끊긴 동안 온 글도 읽지 않는다", async () => {
+    const { fake, prompts, service, input } = await setup("slack");
+    const user = "UALLOW1"; const ts = slackTs(60_000);
+    fake.slackEvent({ type: "app_mention", channel: "CWORK01", user, text: "<@UBOT00> 시작", ts });
+    await until(() => prompts.length === 1);
+    fake.history.set("CWORK01", [{ type: "message", user, text: "동료끼리 하는 말", ts: slackTs(5_000) }]);
+    fake.history.set(`CWORK01:${ts}`, [{ type: "message", user, text: "스레드에서 하는 말", ts: slackTs(5_000), thread_ts: ts }]);
+    service.save("slack", { ...input, botToken: "", appToken: "", allowedChannels: ["COTHER1"] }, { id: 50, username: "boss", role: "admin" });
+    await until(() => fake.opened() === 2 && (service.overview() as any[])[0].state === "connected");
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(prompts).toHaveLength(1);
+    expect(fake.calls.some((call) => call.route.startsWith("/conversations."))).toBe(false);
+  });
+
+  it("보이지 않는 문자나 앞머리 뒤에 숨긴 셸·슬래시 명령도 받지 않는다", async () => {
+    const { fake, prompts } = await setup("slack");
+    for (const hidden of ["\u200b!id", "\u0085!id", "\u2060 ! id", "！id", "codex: \u200b!id", "새 채팅: !id", "\u200b/clear"]) {
+      const before = fake.sent().length;
+      fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: `<@UBOT00> ${hidden}`, ts: slackTs() });
+      await until(() => fake.sent().length > before);
+      expect(fake.sent().at(-1)!.body.text, JSON.stringify(hidden)).toMatch(/!로 시작하는 셸 명령|슬래시 명령은/);
+    }
+    expect(prompts).toEqual([]);
+  });
+
+  it("작업 중에 채널을 허용에서 빼면 답·권한 요청·실패 안내를 그 채널에 올리지 않고, 개인 대화에는 올린다", async () => {
+    const { fake, prompts, database, service, input, complete } = await setup("slack", { approvers: ["UALLOW1"] });
+    fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: "<@UBOT00> 채널 일", ts: slackTs() });
+    await until(() => prompts.length === 1);
+    fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: "<@UBOT00> 실패할 일", ts: slackTs() });
+    await until(() => prompts.length === 2);
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME01", user: "UALLOW1", text: "개인 일", ts: slackTs() });
+    await until(() => prompts.length === 3 && fake.sent().length === 3);
+    service.save("slack", { ...input, botToken: "", appToken: "", allowedChannels: ["COTHER1"] }, { id: 50, username: "boss", role: "admin" });
+    await until(() => fake.opened() === 2 && (service.overview() as any[])[0].state === "connected");
+    const approve = async (chatId: number, id: string): Promise<void> => {
+      database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES (?, ?, 'claude', 'permission', ?)").run(id, chatId, JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }));
+      await service.notify(`approval:${id}`, "approval_requested", "", { push: { title: "", body: "", chatId } });
+    };
+    await approve(prompts[0].chatId, "a-channel");
+    await complete(prompts[0].chatId, "뺀 채널에 올리면 안 되는 답");
+    database.prepare("UPDATE chat_prompt_queue SET status = 'failed', error = '입력창 없음' WHERE id = 'q2'").run();
+    await service.tick();
+    expect(fake.sent()).toHaveLength(3);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM messenger_prompts WHERE state = 'waiting'").get()).toEqual({ count: 1 });
+    await approve(prompts[2].chatId, "a-direct");
+    await complete(prompts[2].chatId, "개인 대화의 답");
+    expect(fake.sent()).toHaveLength(5);
+    expect(fake.sent().slice(3).every((call) => call.body.channel === "DHOME01")).toBe(true);
+  });
+
   it("승인할 사용자만 버튼으로 답할 수 있고, 내용을 다 못 보여주면 버튼을 붙이지 않는다", async () => {
     const { fake, prompts, database, service, input, decide } = await setup("slack", { approvers: ["UALLOW1"] });
     service.save("slack", { ...input, botToken: "", appToken: "", allowedUsers: ["UALLOW1", "UHELPER1"], approvers: ["UALLOW1"] }, { id: 50, username: "boss", role: "admin" });
@@ -238,6 +289,16 @@ describe("Slack에서 일 시키기", () => {
 
     expect((await ask("approval-0002", { tool_name: "Bash", tool_input: { command: "x".repeat(1_300) } })).blocks).toBeUndefined();
     expect((await ask("approval-0003", { tool_name: "AskUserQuestion", tool_input: { questions: [] } })).blocks).toBeUndefined();
+    // 화면에서 읽은 요청은 앞부분이 잘렸는지 알 수 없어 버튼을 붙이지 않는다.
+    for (const type of ["terminal_approval", "tool_permission_prompt", "generic_permission_prompt"]) {
+      const cut = await ask(`approval-${type.slice(0, 8)}`, { summary: "&& echo done\nDo you want to proceed?\n1. Yes\n2. No" }, type);
+      expect(cut.blocks, type).toBeUndefined(); expect(cut.text).toContain("WAM에서 답해주세요");
+    }
+    // 바뀐 글자 때문에 길어지면 전체 내용을 따로 올린 뒤에 버튼을 붙인다.
+    const long = `echo ${"&&&&<>".repeat(180)} tail-of-command`;
+    const buttons = await ask("approval-long", { tool_name: "Bash", tool_input: { command: long } });
+    expect(buttons.blocks[1].elements).toHaveLength(2); expect(buttons.blocks[0].text.text.length).toBeLessThanOrEqual(3_000);
+    expect(fake.sent().at(-2)!.body).toMatchObject({ text: expect.stringContaining("tail-of-command") }); expect(fake.sent().at(-2)!.body.blocks).toBeUndefined();
     // 다른 곳에서 처리하면 남은 버튼을 지운다.
     await ask("approval-0004", { tool_name: "Bash", tool_input: { command: "ls" } });
     database.prepare("UPDATE approvals SET status = 'declined', decision = 'decline' WHERE id = 'approval-0004'").run();
@@ -257,24 +318,28 @@ describe("Slack에서 일 시키기", () => {
     await until(() => interrupt.mock.calls.length === 1);
     say("/clear");
     await until(() => fake.sent().some((call) => call.body.text.includes("슬래시 명령은")));
+    // '!'로 시작하면 CLI가 승인 없이 셸 명령으로 실행한다.
+    say(`#${chatId} !rm -rf build`);
+    await until(() => fake.sent().some((call) => call.body.text.includes("!로 시작하는 셸 명령")));
+    expect(prompts).toHaveLength(1);
     say("다음 일");
     await until(() => prompts.length === 2);
-    await until(() => fake.sent().length === 4);
+    await until(() => fake.sent().length === 5);
     // 두 번째 요청이 아직 기록에 없으면 그 전 턴의 답이다.
     const past = new Date(Date.now() - 60_000).toISOString();
     histories.set(`h${chatId}`, { messages: [{ id: "1", role: "user", kind: "message", content: "시작", createdAt: past }, { id: "2", role: "assistant", kind: "message", content: "앞선 답", createdAt: past }], turnEndedAt: past });
     database.prepare("UPDATE messenger_prompts SET state = 'done' WHERE entry_id = 'q1'").run();
     await service.notify("completed:0", "task_completed", "", { push: { title: "", body: "", chatId } });
-    expect(fake.sent()).toHaveLength(4);
+    expect(fake.sent()).toHaveLength(5);
     await complete(chatId, "두 번째 답");
     expect(fake.sent().at(-1)!.body.text).toBe("두 번째 답");
     say("실패할 일");
-    await until(() => prompts.length === 3 && fake.sent().length === 6);
+    await until(() => prompts.length === 3 && fake.sent().length === 7);
     database.prepare("UPDATE chat_prompt_queue SET status = 'failed', error = '입력창을 찾지 못했습니다.' WHERE id = 'q3'").run();
     await service.tick();
     expect(fake.sent().at(-1)!.body.text).toContain("입력창을 찾지 못했습니다.");
     await service.tick();
-    expect(fake.sent()).toHaveLength(7);
+    expect(fake.sent()).toHaveLength(8);
   });
 
   it("토큰을 응답과 DB 평문에 남기지 않고, 설정 변경은 본인 확인을 요구한다", async () => {

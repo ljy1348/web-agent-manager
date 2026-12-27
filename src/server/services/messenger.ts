@@ -5,7 +5,7 @@ import { createLogger } from "../core/logger";
 import { PROVIDER_LABELS } from "../core/provider-labels";
 import type { HistoryMessage, ProviderAdapter } from "../providers/provider";
 import type { AgentAccountService } from "./agent-accounts";
-import { approvalNotificationDetail, isExecutionPermission, type ApprovalService } from "./approval";
+import { approvalNotificationDetail, isExecutionPermission, PromptChangedError, type ApprovalService } from "./approval";
 import { messageText } from "./chat-continuation";
 import { createUserChat } from "./chat-creation";
 import type { ChatPromptQueueService } from "./chat-prompt-queue";
@@ -23,8 +23,8 @@ const STALE_MESSAGE_MS = 60 * 60_000;
 const TICK_MS = 15_000;
 const ANSWER_FALLBACK_MS = 60_000;
 const PROVIDER_ALIASES: Record<string, Provider> = { claude: "claude", 클로드: "claude", codex: "codex", 코덱스: "codex", gpt: "codex", grok: "grok", 그록: "grok", agy: "antigravity", antigravity: "antigravity", gemini: "antigravity" };
-// 허용·거부 두 가지로 답할 수 있는 요청만 버튼을 붙인다. 질문·계획·한도 선택은 WAM에서 답한다.
-const BUTTON_REQUESTS = new Set(["command_execution", "file_change", "terminal_approval", "tool_permission_prompt", "generic_permission_prompt", "browser_permission_prompt", "confirm_yn"]);
+// 허용·거부 두 가지로 답할 수 있는 요청. 질문·계획·한도 선택과 구분해 안내한다.
+const DECISION_REQUESTS = new Set(["command_execution", "file_change", "terminal_approval", "tool_permission_prompt", "generic_permission_prompt", "browser_permission_prompt", "confirm_yn"]);
 const HELP = [
   "하고 싶은 일을 그대로 적으면 새 채팅에서 시작하고, 답은 이 스레드에 올립니다.",
   "• `codex: 할 일` 공급자를 골라 시작합니다(claude, codex, grok, agy).",
@@ -241,8 +241,8 @@ export class MessengerService implements Notifier {
       if (this.rejected.size > 20) this.rejected.delete(this.rejected.keys().next().value!);
       return;
     }
-    const inserted = this.dependencies.database.prepare("INSERT OR IGNORE INTO messenger_events(service, message_key, channel_id, thread_id, message_id) VALUES (?, ?, ?, ?, ?)")
-      .run(service, `${message.channelId}:${message.id}`, message.channelId, message.threadId, message.id);
+    const inserted = this.dependencies.database.prepare("INSERT OR IGNORE INTO messenger_events(service, message_key, channel_id, thread_id, message_id, direct) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(service, `${message.channelId}:${message.id}`, message.channelId, message.threadId, message.id, message.direct ? 1 : 0);
     if (!inserted.changes) return;
     // 같은 자리에서 온 글은 온 순서대로 처리한다.
     const key = `${service}:${message.channelId}:${message.threadId}`;
@@ -280,7 +280,11 @@ export class MessengerService implements Notifier {
     if (Date.now() - message.sentAt > STALE_MESSAGE_MS) return void await connection.send(here, "WAM이 꺼져 있던 동안 온 요청이라 실행하지 않았습니다. 지금도 필요하면 다시 보내주세요.");
     if (!request.text) throw new Error("할 일을 함께 적어주세요.");
     // CLI 명령은 화면을 바꾸거나 대화를 지울 수 있어 WAM에서만 쓰게 한다.
-    if (request.text.startsWith("/")) throw new Error("슬래시 명령은 WAM 화면에서 써주세요.");
+    // CLI는 앞에 있는 보이지 않는 문자를 떼고 읽을 수 있어 같은 기준으로 본다.
+    const first = request.text.replace(/^[\s\p{C}\p{Z}]+/u, "")[0];
+    if (first === "/" || first === "／") throw new Error("슬래시 명령은 WAM 화면에서 써주세요.");
+    // '!'로 시작하면 CLI가 승인을 묻지 않고 셸 명령으로 실행한다.
+    if (first === "!" || first === "！") throw new Error("!로 시작하는 셸 명령은 WAM 화면에서 써주세요.");
 
     let chatId = request.chatId ?? (request.newChat || request.provider || request.projectId ? null : known?.chat_id ?? null);
     const created = chatId === null;
@@ -332,6 +336,16 @@ export class MessengerService implements Notifier {
     `).all(chatId) as Array<ThreadRow & { entry_id: string; text: string; asked_at: string }>;
   }
 
+  // 답과 권한 요청을 올려도 되는 자리인지 본다. 허용에서 뺀 채널에는 진행 중이던 일의 내용도 올리지 않는다.
+  private reachable(service: MessengerName, channelId: string): boolean {
+    return list(this.row(service)?.allowed_channels ?? "[]").includes(channelId) || this.isDirect(service, channelId);
+  }
+
+  // 글을 받을 때 적어 둔 값으로 개인 대화인지 본다.
+  private isDirect(service: MessengerName, channelId: string): boolean {
+    return Boolean(this.dependencies.database.prepare("SELECT 1 FROM messenger_events WHERE service = ? AND channel_id = ? AND direct = 1 LIMIT 1").get(service, channelId));
+  }
+
   private finish(entryIds: string[]): void {
     const update = this.dependencies.database.prepare("UPDATE messenger_prompts SET state = 'done' WHERE entry_id = ?");
     for (const id of entryIds) update.run(id);
@@ -373,6 +387,7 @@ export class MessengerService implements Notifier {
     for (const item of waiting) byThread.set(item.id, [...byThread.get(item.id) ?? [], item]);
     for (const items of byThread.values()) {
       const latest = items[items.length - 1];
+      if (!this.reachable(latest.service, latest.channel_id)) { this.finish(items.map((item) => item.entry_id)); continue; }
       const answer = this.answer(chat, latest.text, latest.asked_at);
       const connection = this.connections.get(latest.service);
       if (!answer || !connection) continue;
@@ -396,12 +411,12 @@ export class MessengerService implements Notifier {
     const approval = database.prepare("SELECT request_type, request_payload, provider FROM approvals WHERE id = ? AND status = 'pending'").get(approvalId) as { request_type: string; request_payload: string; provider: Provider } | undefined;
     if (!approval) return;
     const payload = JSON.parse(approval.request_payload) as Record<string, unknown>;
-    const simple = approval.request_type === "permission" ? isExecutionPermission(payload) : BUTTON_REQUESTS.has(approval.request_type);
+    const simple = approval.request_type === "permission" ? isExecutionPermission(payload) : DECISION_REQUESTS.has(approval.request_type);
     const detail = approvalDetail(approval.request_type, payload);
     const threads = new Map(this.waiting(chatId, false).map((item) => [item.id, item]));
     for (const thread of threads.values()) {
       const connection = this.connections.get(thread.service);
-      if (!connection) continue;
+      if (!connection || !this.reachable(thread.service, thread.channel_id)) continue;
       const target = { channelId: thread.channel_id, threadId: thread.thread_id };
       const canApprove = simple && detail.complete && list(this.row(thread.service)?.approvers ?? "[]").length > 0;
       const text = `${simple ? "권한을 요청했습니다." : "답이 필요합니다."}\n${detail.text}${canApprove ? "" : `\nWAM에서 답해주세요: ${this.link(chatId)}`}`;
@@ -426,8 +441,9 @@ export class MessengerService implements Notifier {
     database.prepare("DELETE FROM messenger_approvals WHERE approval_id = ?").run(approvalId);
     try {
       approvals.decide(approvalId, decision, user);
-    } catch {
-      return action.close(`다른 곳에서 이미 처리한 요청입니다.\n${detail.text}`);
+    } catch (error) {
+      // 그사이 화면의 요청이 바뀌었으면 새 요청을 따로 보내므로 이유만 알린다.
+      return action.close(`${error instanceof PromptChangedError ? error.message : "다른 곳에서 이미 처리한 요청입니다."}\n${detail.text}`);
     }
     writeAudit(database, user.id, "approval.decide", "approval", approvalId, { decision, service, externalUserId: action.userId, chatId: approval.chat_id });
     await action.close(`${decision === "accept" ? "허용했습니다." : "거부했습니다."}\n${detail.text}`);
@@ -447,6 +463,7 @@ export class MessengerService implements Notifier {
           if (item.status !== "failed" && item.status !== "cancelled" && !stopped) continue;
           if (stopped && chat && this.answer(chat, item.text, item.asked_at)) { await this.deliverAnswer(chatId); continue; }
           this.finish([item.entry_id]);
+          if (!this.reachable(item.service, item.channel_id)) continue;
           const reason = item.status === "cancelled" ? "요청이 WAM에서 취소됐습니다." : item.status === "failed" ? `요청을 전달하지 못했습니다. ${item.error ?? ""}` : "답을 받기 전에 채팅이 종료됐습니다.";
           await this.connections.get(item.service)?.send({ channelId: item.channel_id, threadId: item.thread_id }, `${reason.trim()}\n${this.link(chatId)}`).catch(() => undefined);
         }
@@ -487,7 +504,9 @@ export class MessengerService implements Notifier {
       AND updated_at > datetime('now', '-7 days') AND NOT EXISTS (SELECT 1 FROM messenger_events e WHERE e.service = t.service AND e.channel_id = t.channel_id AND e.thread_id = t.thread_id)
       ORDER BY updated_at DESC LIMIT 20`).all(service) as typeof places;
     for (const place of [...places, ...threads]) {
-      const direct = !channels.has(place.channel_id);
+      // 허용 목록에 없다고 개인 대화로 보면, 목록에서 뺀 채널의 글이 멘션 없이도 실행된다.
+      const direct = this.isDirect(service, place.channel_id);
+      if (!direct && !channels.has(place.channel_id)) continue;
       try {
         for (const message of await connection.missed({ channelId: place.channel_id, threadId: place.thread_id }, place.message_id, direct)) this.receive(service, message);
       } catch (error) {
@@ -498,6 +517,7 @@ export class MessengerService implements Notifier {
 }
 
 // 승인 메시지에 넣을 설명. 다 보여줄 수 없는 요청은 complete가 false이고, 버튼 대신 WAM에서 확인하게 한다.
+// 터미널 화면에서 읽은 요청은 앞부분이 화면 밖으로 밀렸는지 알 수 없어 언제나 false다.
 function approvalDetail(requestType: string, payload: Record<string, unknown>): { text: string; complete: boolean } {
   const input = payload.tool_input && typeof payload.tool_input === "object" ? payload.tool_input as Record<string, unknown> : null;
   const fence = (value: string): string => `\`\`\`\n${value.slice(0, 1_200).replaceAll("```", "'''")}\n\`\`\``;
@@ -508,5 +528,5 @@ function approvalDetail(requestType: string, payload: Record<string, unknown>): 
     return { text: `${payload.tool_name}${typeof description === "string" ? ` · ${description.slice(0, 200)}` : ""}\n${fence(shown)}`, complete: shown.length <= 1_200 };
   }
   const summary = typeof payload.summary === "string" && payload.summary.trim() ? payload.summary.trim() : approvalNotificationDetail(requestType, payload) ?? "";
-  return { text: fence(summary), complete: Boolean(summary) && summary.length <= 1_200 };
+  return { text: fence(summary), complete: false };
 }

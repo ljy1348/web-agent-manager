@@ -41,8 +41,9 @@ function stubDatabase(projectPath: string): AppDatabase {
   } as unknown as AppDatabase;
 }
 
-async function startCatalogApi(projectPath: string): Promise<string> {
+async function startCatalogApi(projectPath: string, role?: "admin" | "user"): Promise<string> {
   const app = express();
+  app.use((request: any, _response, next) => { request.authUser = role && { id: 1, username: role, role }; next(); });
   app.use(createToolRouter(stubDatabase(projectPath)));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -84,6 +85,19 @@ describe("도구 카탈로그 종류 한정", () => {
     expect(items.length).toBeGreaterThan(0);
     expect(new Set(items.map((item) => item.kind))).toEqual(new Set(["commands", "skills"]));
     expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("MCP의 명령·인자·주소는 관리자에게만 보낸다", async () => {
+    installFakeClis();
+    const projectPath = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tool-mcp-")); temporaryDirectories.push(projectPath);
+    fs.writeFileSync(path.join(projectPath, ".mcp.json"), JSON.stringify({ mcpServers: { secretive: { command: "npx", args: ["server", "--token=super-secret"] }, web: { type: "http", url: "https://mcp.example/?key=super-secret" } } }));
+    for (const role of ["user", "admin"] as const) {
+      const base = await startCatalogApi(projectPath, role);
+      const { items } = await (await fetch(`${base}/tools/catalog?projectId=1&kinds=mcp`)).json() as { items: Array<{ name: string; details: unknown }> };
+      expect(items.map((item) => item.name)).toEqual(expect.arrayContaining(["secretive", "web"]));
+      expect(JSON.stringify(items.filter((item) => ["secretive", "web"].includes(item.name))).includes("super-secret")).toBe(role === "admin");
+      await closeServer?.();
+    }
   });
 
   // 셸 스크립트로 만든 가짜 CLI는 Windows에서 실행되지 않는다.

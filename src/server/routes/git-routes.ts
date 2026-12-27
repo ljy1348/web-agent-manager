@@ -33,8 +33,16 @@ type GhObject = Record<string, unknown>;
 
 // 지정 작업 디렉터리에서 인자 배열 기반 명령을 실행한다.
 export async function run(command: string, args: string[], cwd: string): Promise<string> {
-  const { stdout } = await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
-  return stdout.trim();
+  try {
+    const { stdout } = await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
+    return stdout.trim();
+  } catch (error) {
+    // 실패 문구에도 원격 주소의 계정·토큰이 들어올 수 있다.
+    const failure = error as Error & { stderr?: string };
+    failure.message = withoutUrlSecrets(failure.message);
+    if (typeof failure.stderr === "string") failure.stderr = withoutUrlSecrets(failure.stderr);
+    throw failure;
+  }
 }
 
 // 파일 이름의 대괄호·별표를 Git이 패턴으로 해석해 고르지 않은 파일까지 처리하지 않게 한다(#176).
@@ -65,6 +73,11 @@ function gitFileAccess(request: Request): { allowHidden: boolean } {
   return { allowHidden: trustedNetwork === true && authUser?.role === "admin" };
 }
 
+// 원격 주소에 적힌 계정·토큰을 뺀다. 조회 화면은 일반 회원도 본다.
+export function withoutUrlSecrets(text: string): string {
+  return text.replace(/(\w:\/\/)[^/\s]*@/g, "$1").replace(/(\w:\/\/[^\s?#]*)[?#]\S*/g, "$1");
+}
+
 // Git status가 나열한 개별 경로가 파일 API 민감 경로 정책을 통과하는지 확인한다.
 function allowGitFilePath(relativePath: string, request: Request): boolean {
   try {
@@ -73,6 +86,41 @@ function allowGitFilePath(relativePath: string, request: Request): boolean {
   } catch {
     return false;
   }
+}
+
+// Git이 따옴표로 감싼 경로(8진수로 적은 한글 등)를 원래 글자로 되돌린다.
+function unquoteGitPath(value: string): string {
+  if (!value.startsWith('"') || !value.endsWith('"')) return value;
+  const escapes: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" };
+  return Buffer.concat([...value.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/gs)].map(([, octal, escaped, plain]) => octal ? Buffer.from([parseInt(octal, 8)]) : Buffer.from(escaped ? escapes[escaped] ?? escaped : plain))).toString("utf8");
+}
+
+// 파일 하나의 diff가 다루는 옛 경로와 새 경로. 읽지 못하면 빈 목록이다.
+function diffPaths(section: string): string[] {
+  const header = section.split(/^@@ /m, 1)[0].split("\n");
+  const named = header.flatMap((line) => {
+    const match = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line); if (match) return [unquoteGitPath(match[1])];
+    const file = /^(?:---|\+\+\+) (.+?)\t?$/.exec(line); if (!file || file[1] === "/dev/null") return [];
+    return [unquoteGitPath(file[1]).replace(/^[ab]\//, "")];
+  });
+  if (named.length) return named;
+  // 바이너리나 권한만 바뀐 파일은 첫 줄에만 경로가 있고, 두 경로가 같다.
+  const quoted = /^diff --git ("(?:[^"\\]|\\.)*") "/.exec(header[0]); if (quoted) return [unquoteGitPath(quoted[1]).replace(/^a\//, "")];
+  const rest = header[0].slice("diff --git ".length); const half = (rest.length - 1) / 2; const path = rest.slice(2, half);
+  return rest === `a/${path} b/${path}` ? [path] : [];
+}
+
+// 여러 파일의 diff에서 보여주면 안 되는 파일을 뺀다. 경로를 읽지 못한 파일도 뺀다.
+export function withoutHiddenDiffs(diff: string, allowed: (path: string) => boolean): { diff: string; hiddenFiles: number } {
+  let hiddenFiles = 0;
+  // diff 본문은 공백·+·-·\로 시작하므로, 이 두 줄은 파일 내용으로 흉내 낼 수 없다.
+  const kept = diff.split(/^(?=diff --git |From [0-9a-f]{40} )/m).filter((section) => {
+    if (!section.startsWith("diff --git ")) return true;
+    const paths = diffPaths(section);
+    if (paths.length && paths.every(allowed)) return true;
+    hiddenFiles += 1; return false;
+  });
+  return { diff: kept.join(""), hiddenFiles };
 }
 
 // porcelain status -z 출력을 변경 파일 카드에 필요한 구조로 변환한다.
@@ -214,7 +262,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         const [status, log, remotes] = await Promise.all([
           run("git", ["status", "--short", "--branch"], cwd),
           run("git", ["log", `-${commitLimit + 1}`, "--pretty=format:%h%x09%an%x09%ad%x09%s", "--date=iso-strict", ...(ref ? [ref] : [])], cwd).catch(() => ""),
-          run("git", ["remote", "-v"], cwd).catch(() => ""),
+          run("git", ["remote", "-v"], cwd).then(withoutUrlSecrets).catch(() => ""),
         ]);
         const page = withHasMore(log.split("\n").filter(Boolean), commitLimit);
         const pageLog = page.items.join("\n");
@@ -306,16 +354,21 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const revision = String(request.params.revision ?? "");
       assertRevision(revision);
+      // 파일 하나의 식별자를 넣어 내용을 바로 읽지 못하게 커밋만 받고, 파일 API처럼 민감 파일의 변경은 뺀다.
+      const commit = `${revision}^{commit}`;
+      const names = await run("git", ["show", "--name-only", "--no-renames", "-z", "--format=", commit], cwd);
+      const hiddenFiles = [...new Set(names.split("\0").map((file) => file.trim()).filter(Boolean))].filter((file) => !allowGitFilePath(file, request));
       // 커밋 메타와 패치를 따로 받아 화면이 원문에서 제목·본문을 다시 잘라내지 않게 한다.
       const [meta, diff] = await Promise.all([
-        run("git", ["show", "--no-ext-diff", "--no-patch", "--format=%H%n%an%n%ae%n%aI%n%s%n%b", revision], cwd),
-        run("git", ["show", "--no-ext-diff", "--patch", "--format=", revision], cwd),
+        run("git", ["show", "--no-ext-diff", "--no-patch", "--format=%H%n%an%n%ae%n%aI%n%s%n%b", commit], cwd),
+        run("git", ["show", "--no-ext-diff", "--patch", "--format=", commit, ...hiddenFiles.length ? ["--", ":(top)", ...hiddenFiles.map((file) => `:(top,exclude,literal)${file}`)] : []], cwd),
       ]);
       const [hash = "", author = "", email = "", date = "", subject = "", ...bodyLines] = meta.split("\n");
       response.json({
         revision,
         commit: { hash, author, email, date, subject, body: bodyLines.join("\n").trim() },
         diff,
+        hiddenFiles: hiddenFiles.length,
       });
     } catch (error) {
       next(error);
@@ -656,7 +709,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const number = issueNumber(request.params.number);
       const diff = await run("gh", ["pr", "diff", String(number), "--patch", "--color", "never"], cwd);
-      response.json({ diff });
+      response.json(withoutHiddenDiffs(diff, (file) => allowGitFilePath(file, request)));
     } catch (error) {
       next(error);
     }

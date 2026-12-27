@@ -1,6 +1,7 @@
 import type { NextFunction, Request, Response } from "express";
 import type { AppConfig } from "./config";
 import type { AppDatabase } from "./database";
+import { pathVariants } from "./network";
 import { createToken, dummyPasswordHash, hashToken, parseCookies, verifyPassword } from "./security";
 import type { AuthUser } from "../../shared/types";
 
@@ -135,39 +136,44 @@ export function createRecentReauthenticationGuard(database: AppDatabase, windowM
 }
 
 // 최근 본인 확인이 필요한 작업인지 판정한다. Express는 끝 슬래시와 대소문자를 구분하지 않으므로 같은 기준으로 맞춘 뒤 비교한다(#109).
+// 번호 자리는 `%31`이나 `1.0`도 라우트가 1로 읽으므로 형식을 가리지 않는다.
 export function requiresRecentReauthentication(method: string, rawPath: string): boolean {
-  const requestPath = rawPath.toLowerCase().replace(/(?<=.)\/$/, "");
+  return pathVariants(rawPath).some((path) => isReauthenticationPath(method, path));
+}
+
+function isReauthenticationPath(method: string, requestPath: string): boolean {
   const remotePath = requestPath.replace(/^\/federation\/nodes\/[^/]+\/api(?=\/)/, "");
-  if (remotePath !== requestPath) return requiresRecentReauthentication(method, remotePath);
+  if (remotePath !== requestPath) return isReauthenticationPath(method, remotePath);
   if (method === "GET" && /^\/admin\/full-backups\/[^/]+\/download$/.test(requestPath)) return true;
   if (method === "DELETE") return true;
   if (!["POST", "PUT", "PATCH"].includes(method)) return false;
   return [
     /^\/mobile\/biometric\/enroll(?:\/challenge)?$/,
+    /^\/mobile\/trust\/enroll$/,
     // 공급자 이름을 나열하지 않아 새 공급자(예: Antigravity)의 CLI 업데이트도 재인증을 요구한다(#199).
     /^\/chats\/delete$/,
     /^\/admin\/updates\/(?:install|settings)$/,
-    /^\/providers\/[a-z]+\/update$/,
-    /^\/system\/processes\/\d+\/kill$/,
+    /^\/providers\/[^/]+\/update$/,
+    /^\/system\/processes\/[^/]+\/kill$/,
     /^\/agent-accounts(?:\/|$)/,
     /^\/cli-auth\//,
     /^\/tools\/mcp(?:\/|$)/,
     /^\/agent-integrations\//,
     /^\/admin\/full-backups(?:\/|$)/,
-    /^\/projects\/\d+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/,
+    /^\/projects\/[^/]+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/,
     /^\/federation\/(?:agent-tokens|nodes|pairings|uplinks)(?:\/[^/]+)?$/,
     /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/,
     /^\/provider-settings\/(?:apply|backups\/[^/]+\/restore)$/,
-    /^\/projects\/\d+\/transfer$/,
+    /^\/projects\/[^/]+\/transfer$/,
     /^\/project-transfer\/uploads(?:\/|$)/,
     /^\/federation\/nodes\/[^/]+\/credentials\/[^/]+\/sync$/,
     /^\/credential-sync\//,
     /^\/admin\/webhook-settings$/,
-    /^\/admin\/messengers\/[a-z]+$/,
+    /^\/admin\/messengers\/[^/]+$/,
     /^\/webhook\/test$/,
-    /^\/projects\/\d+\/git\/hunks\/decision$/,
-    /^\/projects\/\d+\/git\/(?:discard|push)$/,
-    /^\/projects\/\d+\/github\/pr\/\d+\/(?:close|merge|auto-merge)$/,
+    /^\/projects\/[^/]+\/git\/hunks\/decision$/,
+    /^\/projects\/[^/]+\/git\/(?:discard|push)$/,
+    /^\/projects\/[^/]+\/github\/pr\/[^/]+\/(?:close|merge|auto-merge)$/,
   ].some((pattern) => pattern.test(requestPath));
 }
 

@@ -8,6 +8,7 @@ import express from "express";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
+import { requiresTrustedNetworkOrMfa } from "../src/server/core/network";
 import { createRecentReauthenticationGuard, createSessionLoader, requireAuth, requireCsrf, requiresRecentReauthentication } from "../src/server/core/auth";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { hashPassword, hashToken, timingSafeEqualString, verifyPassword } from "../src/server/core/security";
@@ -76,6 +77,12 @@ async function loginAccount(baseUrl: string, username: string, password: string)
   expect(response.status).toBe(200);
   const body = await response.json() as { csrfToken: string };
   return { cookie: response.headers.get("set-cookie")?.split(";")[0] ?? "", csrfToken: body.csrfToken };
+}
+
+// 비밀번호 없이 로그인하는 앱 기기를 등록하고, 남은 기기 수를 세는 함수를 돌려준다.
+function addDevice(database: AppDatabase, username: string): () => number {
+  database.prepare("INSERT INTO mobile_trusted_devices(id, user_id, public_key, key_fingerprint) SELECT 'phone', id, 'k', 'f' FROM users WHERE username = ?").run(username);
+  return () => (database.prepare("SELECT COUNT(*) AS count FROM mobile_trusted_devices WHERE active = 1").get() as { count: number }).count;
 }
 
 describe("인증 라우트 보안", () => {
@@ -240,11 +247,13 @@ describe("인증 라우트 보안", () => {
     const listed = await fetch(`${baseUrl}/api/auth/sessions`, { headers: { cookie: second.cookie } });
     const listBody = await listed.json() as { sessions: Array<{ current: boolean }>; hasMore: boolean };
     const missingCsrf = await fetch(`${baseUrl}/api/auth/sessions/revoke-others`, { method: "POST", headers: { cookie: second.cookie } });
+    const devices = addDevice(database, "session-admin");
     const revoked = await fetch(`${baseUrl}/api/auth/sessions/revoke-others`, {
       method: "POST",
       headers: { cookie: second.cookie, "x-csrf-token": second.csrfToken },
     });
     const revokedBody = await revoked.json() as { revokedCount: number };
+    expect(devices()).toBe(0);
 
     expect(listed.status).toBe(200);
     expect(listBody).toMatchObject({ hasMore: false });
@@ -255,7 +264,7 @@ describe("인증 라우트 보안", () => {
     expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: first.cookie } })).status).toBe(401);
     expect((await fetch(`${baseUrl}/api/auth/me`, { headers: { cookie: second.cookie } })).status).toBe(200);
     const audit = database.prepare("SELECT details FROM audit_logs WHERE action = 'auth.sessions.revoke_others'").get() as { details: string };
-    expect(JSON.parse(audit.details)).toEqual({ revokedCount: 1 });
+    expect(JSON.parse(audit.details)).toEqual({ revokedCount: 1, revokedDevices: 1 });
   });
 
   it("idle timeout 세션을 인증에서 제외하고 DB에서도 정리한다", async () => {
@@ -294,6 +303,14 @@ describe("인증 라우트 보안", () => {
       expect(requiresRecentReauthentication("POST", requestPath), requestPath).toBe(true);
     }
     expect(requiresRecentReauthentication("POST", "/chats/1/messages/")).toBe(false);
+  });
+
+  it("번호를 다르게 쓰거나 글자를 %로 바꿔도 본인 확인을 요구한다", () => {
+    for (const requestPath of ["/projects/%31/git/push", "/projects/1.0/git/push", "/projects/0x1/github/pr/2.0/merge", "/projects/1/git/%70ush", "/providers/%63laude/update", "/federation/nodes/n/api/projects/%31/git/discard", "/system/processes/%31/kill"]) {
+      expect(requiresRecentReauthentication("POST", requestPath), requestPath).toBe(true);
+    }
+    expect(requiresTrustedNetworkOrMfa("POST", "/projects/1/git/%64iscard")).toBe(true);
+    expect(requiresRecentReauthentication("POST", "/projects/%/git/status")).toBe(false);
   });
 
   it("중요 작업 분류는 모든 DELETE와 호스트·자격증명·복구 영향 경로만 선택한다", () => {
@@ -341,6 +358,8 @@ describe("인증 라우트 보안", () => {
     // 401이면 화면이 세션 만료로 보고 로그인 화면으로 보낸다(#109).
     expect(denied.status).toBe(403);
     expect((database.prepare("SELECT COUNT(*) AS count FROM web_sessions").get() as { count: number }).count).toBe(2);
+    const devices = addDevice(database, "password-admin");
+    expect(devices()).toBe(1);
 
     const changed = await fetch(`${baseUrl}/api/auth/password`, {
       method: "POST",
@@ -348,6 +367,7 @@ describe("인증 라우트 보안", () => {
       body: JSON.stringify({ currentPassword: "correct-password", newPassword: "new-correct-password" }),
     });
     const changedBody = await changed.json();
+    expect(devices()).toBe(0);
     const user = database.prepare("SELECT password_hash, password_changed_at FROM users WHERE username = 'password-admin'").get() as { password_hash: string; password_changed_at: string | null };
 
     expect(changed.status).toBe(200);

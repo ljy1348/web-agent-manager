@@ -74,7 +74,7 @@ async function serve(database: AppDatabase, config: AppConfig, trust: MobileDevi
   app.use(createSessionLoader(database));
   app.use("/api", createMobileTrustBootstrapRouter(database, config, trust, rateLimiter));
   app.use("/api", requireAuth, requireCsrf);
-  app.use("/api", createMobileTrustRouter(database, trust));
+  app.use("/api", createMobileTrustRouter(database, config, trust));
   app.get("/probe", (request: AuthenticatedRequest, response) => response.json({ trusted: request.trustedNetwork === true, appTrusted: request.appTrusted === true }));
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
@@ -147,6 +147,23 @@ describe("Android 앱 기기 서명 신뢰", () => {
     expect(challengeResponse.status).toBe(200);
     expect(activated.status).toBe(200);
     expect(probe).toEqual({ trusted: true, appTrusted: true });
+    // 로그인한 세션에서 앱 인증을 마친 주소만 기억한다.
+    expect([trust.knowsOrigin(deviceId, baseUrl), trust.knowsOrigin(deviceId, "http://other.example")]).toEqual([true, false]);
+    const { devices } = await (await fetch(`${baseUrl}/api/mobile/trust/devices`, { headers: { cookie } })).json() as { devices: unknown[] };
+    expect(devices).toEqual([{ id: deviceId, label: "Pixel", createdAt: expect.any(String), lastUsedAt: expect.any(String) }]);
+  });
+
+  it("모두 해제하면 앱 로그인도 막히고, 지금 쓰는 기기는 남길 수 있다", () => {
+    const { database, userId, sessionId } = createContext();
+    const trust = new MobileDeviceTrustService(database);
+    const [mine, lost] = [createDeviceKey(), createDeviceKey()].map((device) => ({ device, id: trust.enroll(userId, device.publicKey).deviceId }));
+    const challenge = trust.createChallenge(userId, sessionId, mine.id);
+    trust.activate(userId, sessionId, mine.id, challenge, mine.device.sign(challenge));
+    expect(trust.revokeAll(userId, sessionId)).toBe(1);
+    expect(trust.devices(userId).map((device) => device.id)).toEqual([mine.id]);
+    expect(() => trust.createLoginChallenge(lost.id, lost.device.publicKey, "http://127.0.0.1")).toThrow();
+    expect(trust.revokeAll(userId)).toBe(1);
+    expect(trust.devices(userId)).toEqual([]);
   });
 
   it("로그인 쿠키가 없는 새 외부 origin도 등록 기기 서명으로 신뢰 세션을 발급한다", async () => {
@@ -156,6 +173,10 @@ describe("Android 앱 기기 서명 신뢰", () => {
     const { deviceId } = trust.enroll(userId, device.publicKey, "Pixel external");
     const baseUrl = await serve(database, config, trust);
     const headers = { "content-type": "application/json" };
+    // 로그인한 적이 없는 주소로는 서명을 넘겨받아도 로그인할 수 없다.
+    const unknown = await fetch(`${baseUrl}/api/mobile/trust/session/challenge`, { method: "POST", headers, body: JSON.stringify({ deviceId, publicKey: device.publicKey }) });
+    expect(unknown.ok).toBe(false);
+    trust.rememberOrigin(deviceId, baseUrl);
 
     const challengeResponse = await fetch(`${baseUrl}/api/mobile/trust/session/challenge`, {
       method: "POST",
@@ -189,6 +210,7 @@ describe("Android 앱 기기 서명 신뢰", () => {
     const { deviceId } = trust.enroll(userId, device.publicKey, "Pixel limited");
     const limiter = new LoginRateLimiter({ ...DEFAULT_LOGIN_RATE_LIMIT_OPTIONS, ipAttemptLimit: 2 });
     const baseUrl = await serve(database, config, trust, limiter);
+    trust.rememberOrigin(deviceId, baseUrl);
     const headers = { "content-type": "application/json" };
     const body = JSON.stringify({ deviceId, publicKey: device.publicKey });
 
@@ -279,6 +301,7 @@ describe("Android 지문 본인 확인", () => {
 
     expect(requiresRecentReauthentication("POST", "/mobile/biometric/enroll/challenge")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/mobile/biometric/enroll")).toBe(true);
+    expect(requiresRecentReauthentication("POST", "/mobile/trust/enroll")).toBe(true);
     expect(requiresRecentReauthentication("DELETE", "/mobile/biometric")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/mobile/biometric/reauth/challenge")).toBe(false);
     expect(requiresRecentReauthentication("POST", "/mobile/biometric/reauth")).toBe(false);

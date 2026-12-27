@@ -56,6 +56,33 @@ function cardPlan(payload: string): string | null {
   }
 }
 
+// 지금 터미널에 떠 있는 요청 한 건. payload는 카드에 함께 저장할 내용이다.
+export interface TerminalPrompt { requestType: string; summary: string; payload?: Record<string, unknown> }
+
+// 카드를 만든 뒤 화면의 요청이 바뀌어 결정을 전달하지 않았다.
+export class PromptChangedError extends Error {}
+
+// 화면 폭·커서·체크 표시만 달라진 같은 요청인지 비교할 모양. 명령의 글자는 그대로 둔다.
+function promptText(summary: string): string {
+  return summary.split("\n").map((line) => line.replace(/^[\s│┃|]*(?:[❯›>●○◉◯]\s*)*/, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃|]+$/, "")).join(" ").replace(/\s+/g, " ").trim();
+}
+
+// 카드에 저장한 설명을 비교할 모양으로 꺼낸다.
+function cardText(payload: string): string {
+  try { return promptText(String((JSON.parse(payload) as { summary?: unknown }).summary ?? "")); } catch { return ""; }
+}
+
+// 저장된 카드가 지금 화면의 요청과 같은지 확인한다.
+function samePrompt(card: { request_type: string; request_payload: string }, prompt: TerminalPrompt): boolean {
+  return card.request_type === prompt.requestType && cardText(card.request_payload) === promptText(prompt.summary);
+}
+
+// 터미널 폭이 바뀌어 읽힌 범위만 달라졌는지 본다. 앞부분이 달라졌을 수 있어 같은 요청으로 보지는 않고 알림만 줄인다.
+function sameEnding(card: { request_type: string; request_payload: string }, prompt: TerminalPrompt): boolean {
+  const [before, now] = [cardText(card.request_payload), promptText(prompt.summary)];
+  return card.request_type === prompt.requestType && Math.min(before.length, now.length) >= 80 && (before.endsWith(now) || now.endsWith(before));
+}
+
 // 승인 요청을 기록하고 자동 승인 또는 사용자 결정을 해당 공급자에 전달한다.
 export class ApprovalService {
   // id 하나에 대기자가 여럿일 수 있다 — 같은 tool 호출의 훅 요청이 재시도로 두 번 들어오면(네트워크
@@ -67,6 +94,7 @@ export class ApprovalService {
   // dismiss()가 "이미 지나간 요청"인지 판단할 때만 쓰고, 결과에 따라 실제 키 입력은 절대 보내지 않는다.
   private terminalLiveCheckHandler?: (chatId: number, requestType: string) => boolean;
   private planReviewReader?: (chatId: number) => PlanReview | null;
+  private promptReader?: (chatId: number) => TerminalPrompt | null;
 
   constructor(
     private readonly config: AppConfig,
@@ -82,8 +110,10 @@ export class ApprovalService {
 
   // 터미널 승인이 지금도 실제로 살아있는지 재확인하는 콜백을 등록한다. readPlan은 지금 떠 있는 계획을
   // 읽어, 카드의 계획과 달라졌는지 확인하는 데 쓴다(#116).
-  setTerminalLiveCheckHandler(handler: (chatId: number, requestType: string) => boolean, readPlan?: (chatId: number) => PlanReview | null): void {
+  // readPrompt는 카드와 다른 요청에 답이 가지 않게 지금 화면의 요청을 읽는 데 쓴다.
+  setTerminalLiveCheckHandler(handler: (chatId: number, requestType: string) => boolean, readPlan?: (chatId: number) => PlanReview | null, readPrompt?: (chatId: number) => TerminalPrompt | null): void {
     this.terminalLiveCheckHandler = handler;
+    this.promptReader = readPrompt;
     this.planReviewReader = readPlan;
   }
 
@@ -94,19 +124,21 @@ export class ApprovalService {
     const existing = this.database.prepare("SELECT id, request_type, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending'")
       .get(chatId) as { id: string; request_type: string; request_payload: string } | undefined;
     if (existing) {
-      const planChanged = requestType === "plan_sidebar_review" && existing.request_type === requestType
-        && cardPlan(existing.request_payload) !== extraPayload?.plan;
-      if (!planChanged) return existing.id;
-      // 보여준 계획이 더는 유효하지 않다. 새 계획이 떠 있으므로 키를 보내지 않고 옛 카드만 닫는다(#116).
+      const same = requestType === "plan_sidebar_review" && existing.request_type === requestType
+        ? cardPlan(existing.request_payload) === extraPayload?.plan : samePrompt(existing, { requestType, summary });
+      // 훅이 답을 기다리는 요청은 화면이 아니라 훅으로 답하므로 그대로 둔다.
+      if (same || this.waiting.has(existing.id)) return existing.id;
+      // 옛 카드가 보여준 요청은 끝났고 새 요청이 떠 있으므로, 키를 보내지 않고 옛 카드만 닫는다(#116).
       this.closeWithoutInput(existing.id, chatId, null);
     }
+    const push = !existing || !sameEnding(existing, { requestType, summary });
     const id = crypto.randomUUID();
     const payload = extraPayload ? { summary, ...extraPayload } : { summary };
     this.database.prepare(`
       INSERT INTO approvals(id, chat_id, provider, request_type, request_payload)
       VALUES (?, ?, ?, ?, ?)
     `).run(id, chatId, provider, requestType, JSON.stringify(payload));
-    if (notify) this.publish(id, chatId, provider, requestType, payload);
+    if (notify) this.publish(id, chatId, provider, requestType, payload, push);
     return id;
   }
 
@@ -287,6 +319,7 @@ export class ApprovalService {
   // 인증된 사용자의 승인 결정을 저장하고 대기 중인 공급자에 전달한다.
   decide(id: string, decision: ApprovalDecision, user: AuthUser, answer?: string): void {
     this.assertPlanUnchanged(id);
+    this.assertPromptUnchanged(id);
     if (!this.finalizeApproval(id, decision, user.id, answer, true)) throw new Error("처리 가능한 승인 요청이 아닙니다.");
   }
 
@@ -298,6 +331,17 @@ export class ApprovalService {
     if (!approval || !current || current.plan === cardPlan(approval.request_payload)) return;
     this.createTerminalApproval(approval.chat_id, approval.provider, current.summary, "plan_sidebar_review", true, { plan: current.plan, title: current.title });
     throw new Error("계획이 바뀌어 이 카드로는 답할 수 없습니다. 새로 뜬 카드에서 바뀐 계획을 확인해 주세요.");
+  }
+
+  // 카드를 만든 뒤 화면에 다른 요청이 떴으면 그 요청에 답이 가지 않게 막고, 새 카드로 다시 확인하게 한다.
+  private assertPromptUnchanged(id: string): void {
+    if (this.waiting.has(id)) return;
+    const approval = this.database.prepare("SELECT chat_id, provider, request_type, request_payload FROM approvals WHERE id = ? AND status = 'pending' AND request_type != 'plan_sidebar_review'")
+      .get(id) as { chat_id: number; provider: Provider; request_type: string; request_payload: string } | undefined;
+    const prompt = approval && this.promptReader?.(approval.chat_id);
+    if (!approval || !prompt || samePrompt(approval, prompt)) return;
+    this.createTerminalApproval(approval.chat_id, approval.provider, prompt.summary, prompt.requestType, true, prompt.payload);
+    throw new PromptChangedError("화면의 요청이 바뀌어 이 카드로는 답할 수 없습니다. 새로 뜬 카드를 확인해 주세요.");
   }
 
   // 시스템 결정을 기록한다. 화면 확인 직후 이미 키를 보낸 경우에는 중복 전송하지 않는다.
@@ -317,7 +361,7 @@ export class ApprovalService {
   // 확인한 경우에만 나간다(이미 지나간 화면에는 아무 키도 보내지 않는다).
   dismiss(id: string, user: AuthUser): void {
     const approval = this.database.prepare(`
-      SELECT a.chat_id, a.provider, a.request_type, a.status, c.busy,
+      SELECT a.chat_id, a.provider, a.request_type, a.request_payload, a.status, c.busy,
         CASE WHEN julianday(c.updated_at) > julianday(a.created_at) THEN 1 ELSE 0 END AS chat_progressed
       FROM approvals a JOIN chats c ON c.id = a.chat_id
       WHERE a.id = ?
@@ -325,6 +369,7 @@ export class ApprovalService {
       chat_id: number;
       provider: Provider;
       request_type: string;
+      request_payload: string;
       status: string;
       busy: number;
       chat_progressed: number;
@@ -336,7 +381,9 @@ export class ApprovalService {
     const isHookLive = (approval.request_type === "permission" || approval.request_type.startsWith("app_server_"))
       && this.waiting.has(id) && (approval.busy === 1 || approval.chat_progressed === 0);
     const isTerminalLive = approval.request_type !== "permission" && (this.terminalLiveCheckHandler?.(approval.chat_id, approval.request_type) ?? false);
-    if (isHookLive || isTerminalLive) {
+    // 같은 종류의 다른 요청이 떠 있으면 그 요청을 거부하지 않고 지나간 카드만 닫는다.
+    const prompt = isTerminalLive && approval.request_type !== "plan_sidebar_review" ? this.promptReader?.(approval.chat_id) : null;
+    if (isHookLive || (isTerminalLive && (!prompt || samePrompt(approval, prompt)))) {
       if (approval.request_type === "plan_sidebar_review") {
         // 플랜 사이드바 닫기는 Esc로 사이드바만 닫고 채팅 프롬프트에 불필요한 거절 문구를 입력하지 않는다.
         this.finalizeApproval(id, "cancel", user.id, undefined, true);
@@ -432,11 +479,12 @@ export class ApprovalService {
   }
 
   // 승인 요청을 웹과 등록된 알림 채널에 알린다.
-  private publish(id: string, chatId: number, provider: string, requestType: string, payload: unknown): void {
+  private publish(id: string, chatId: number, provider: string, requestType: string, payload: unknown, notify = true): void {
     const detail = approvalNotificationDetail(requestType, payload);
     // payload에는 도구 이름과 인자(경로 등)가 그대로 들어간다. 임시 세션은 HTTP 승인 목록도 빈
     // 배열로 받으므로 이 채널도 같이 닫는다. approval_resolved는 id·decision·chatId뿐이라 제외하지 않는다.
     this.realtime.broadcast("approval_requested", { id, chatId, provider, requestType, payload }, { skipTemporary: true });
+    if (!notify) return;
     // 앱 푸시는 누르면 그 채팅으로 가도록 채팅 번호를 싣고, 작업 완료 푸시와 같은 "#번호 · 제목" 형식을 쓴다(#150).
     const chatTitle = (this.database.prepare("SELECT title FROM chats WHERE id = ?").get(chatId) as { title: string | null } | undefined)?.title;
     // 위임 자식 채팅은 채팅 목록에 없어 앱이 바로 열지 못하므로, 승인 카드가 함께 보이는 부모 채팅으로 이동시킨다.

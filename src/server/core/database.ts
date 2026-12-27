@@ -63,6 +63,14 @@ CREATE TABLE IF NOT EXISTS mobile_trusted_devices (
   UNIQUE(user_id, key_fingerprint)
 );
 
+-- 로그인한 세션으로 이 기기를 쓴 적이 있는 WAM 주소. 기기 서명만으로 하는 로그인은 이 주소와 대표 주소에서만 받는다.
+CREATE TABLE IF NOT EXISTS mobile_trust_origins (
+  device_id TEXT NOT NULL REFERENCES mobile_trusted_devices(id) ON DELETE CASCADE,
+  origin TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (device_id, origin)
+);
+
 CREATE TABLE IF NOT EXISTS web_sessions (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -486,6 +494,7 @@ CREATE TABLE IF NOT EXISTS messenger_events (
   channel_id TEXT NOT NULL,
   thread_id TEXT NOT NULL DEFAULT '',
   message_id TEXT NOT NULL,
+  direct INTEGER NOT NULL DEFAULT 0,
   received_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   PRIMARY KEY (service, message_key)
 );
@@ -2086,6 +2095,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   // 다른 앱에서 답변이 끝난 시각. WAM에서 켜면 지운다(#197).
   if (!chatColumns.some((column) => column.name === "external_done_at")) {
     database.exec("ALTER TABLE chats ADD COLUMN external_done_at TEXT");
+  }
+  // 끊긴 동안의 글을 찾을 때 개인 대화인지 확인한다.
+  if (!(database.prepare("PRAGMA table_info(messenger_events)").all() as Array<{ name: string }>).some((column) => column.name === "direct")) {
+    database.exec("ALTER TABLE messenger_events ADD COLUMN direct INTEGER NOT NULL DEFAULT 0");
   }
   // 연결된 컴퓨터의 알림도 제목과 내용을 앱 푸시로 전한다(#152).
   const pushEventColumns = database.prepare("PRAGMA table_info(push_event_journal)").all() as Array<{ name: string }>;

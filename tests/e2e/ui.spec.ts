@@ -1800,7 +1800,7 @@ test("PR diff는 상세 진입 시 자동으로 불러오고 파일별로 나눠
     }
     if (pathname === "/api/projects/1/github/pr/1/diff") {
       diffRequests.push(pathname);
-      await route.fulfill({ json: { diff: prDiff } });
+      await route.fulfill({ json: { diff: prDiff, hiddenFiles: 2 } });
       return;
     }
     await route.fulfill({ json: {} });
@@ -1816,6 +1816,7 @@ test("PR diff는 상세 진입 시 자동으로 불러오고 파일별로 나눠
   await expect(page.getByRole("heading", { name: "#1 테스트 PR" })).toBeVisible();
   // PR 상세를 열면 별도 버튼 없이 diff를 한 번 자동으로 읽는다.
   await expect(page.locator(".github-pr-diff .diff-file")).toHaveCount(2);
+  await expect(page.locator(".github-pr-diff").getByText("민감한 파일 2개의 변경은 표시하지 않습니다.")).toBeVisible();
   expect(diffRequests).toHaveLength(1);
   // 두 파일이 섞인 diff가 로컬 Diff 탭·커밋 상세와 같은 방식으로 파일별 접이식 섹션으로 나뉘어야 한다.
   await expect(page.locator(".github-pr-diff .diff-file")).toHaveCount(2);

@@ -854,6 +854,11 @@ async function catalog(projectRoot: string, kinds: Set<ToolKind> | null = null):
   return kinds ? items.filter((item) => kinds.has(item.kind)) : items;
 }
 
+// MCP의 명령·인자·주소에는 비밀 값이 들어 있을 수 있어 관리자에게만 보낸다.
+function withoutMcpSettings(item: ToolItem): ToolItem {
+  return item.kind === "mcp" ? { ...item, description: "MCP 서버", source: "", details: {} } : item;
+}
+
 export function createToolRouter(database: AppDatabase, vault?: CredentialVault, codexHome?: string): Router {
   if (codexHome) codexHomeDir = codexHome;
   const credentialVault = vault;
@@ -865,7 +870,8 @@ export function createToolRouter(database: AppDatabase, vault?: CredentialVault,
         ? database.prepare("SELECT path FROM projects WHERE id = ? AND active = 1").get(projectId) as { path: string } | undefined
         : undefined;
       const projectRoot = row ? resolveProjectPath(row.path, ".", true) : process.cwd();
-      response.json({ items: await catalog(projectRoot, parseCatalogKinds(request.query.kinds)) });
+      const items = await catalog(projectRoot, parseCatalogKinds(request.query.kinds));
+      response.json({ items: request.authUser?.role === "admin" ? items : items.map(withoutMcpSettings) });
     } catch (error) {
       next(error);
     }

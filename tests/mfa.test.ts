@@ -118,8 +118,11 @@ describe("TOTP MFA", () => {
     const reusedPending = await reusedPassword.json() as { challengeToken: string };
     expect((await post(baseUrl, "/login/mfa", { challengeToken: reusedPending.challengeToken, code: confirmed.recoveryCodes[1] })).status).toBe(401);
 
+    // MFA를 끄면 비밀번호 없이 로그인하는 앱 기기도 함께 해제한다.
+    database.prepare("INSERT INTO mobile_trusted_devices(id, user_id, public_key, key_fingerprint) SELECT 'phone', id, 'k', 'f' FROM users LIMIT 1").run();
     const disabled = await post(baseUrl, "/mfa/disable", { currentPassword: "correct-password", code: confirmed.recoveryCodes[2] }, completedHeaders);
     expect(disabled.status).toBe(200);
+    expect(database.prepare("SELECT active FROM mobile_trusted_devices").all()).toEqual([{ active: 0 }]);
     expect((database.prepare("SELECT COUNT(*) AS count FROM web_sessions").get() as { count: number }).count).toBe(0);
     expect((database.prepare("SELECT COUNT(*) AS count FROM user_mfa").get() as { count: number }).count).toBe(0);
     expect((database.prepare("SELECT COUNT(*) AS count FROM user_mfa_recovery_codes").get() as { count: number }).count).toBe(0);

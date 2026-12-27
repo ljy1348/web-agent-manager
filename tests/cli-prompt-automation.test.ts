@@ -194,6 +194,18 @@ describe("업데이트 안내 화면 처리(SessionManager)", () => {
   });
 });
 
+describe("이미 사라진 승인 화면", () => {
+  it("모든 공급자가 화면에 그 요청이 없으면 승인 번호를 보내지 않는다", () => {
+    for (const adapter of [new ClaudeAdapter("", {}), new CodexAdapter(), new GrokAdapter(), new AntigravityAdapter()] as ProviderAdapter[]) {
+      for (const type of ["generic_permission_prompt", "terminal_approval", "tool_permission_prompt", "permission", "confirm_yn"]) {
+        const { manager, keys } = createManager({ auto: false, adapter, screens: ["대화를 마쳤습니다.\n\n❯ \n"] });
+        (manager as any).applyTerminalApproval(7, "accept", type);
+        expect(keys, `${adapter.id} ${type}`).toEqual([]);
+      }
+    }
+  });
+});
+
 describe("나눠 맡긴 작업의 폴더 신뢰 #170", () => {
   const screen = fs.readFileSync(path.join(__dirname, "fixtures/trust/codex-0.160.0.txt"), "utf8");
   it("WAM이 직접 만든 작업 폴더만 자동 설정과 관계없이 신뢰하고, 다른 폴더는 사람에게 묻는다", async () => {

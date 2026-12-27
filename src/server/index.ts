@@ -449,7 +449,7 @@ async function main(): Promise<void> {
   app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
   app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
-  app.use("/api", createMobileTrustRouter(database, mobileTrust));
+  app.use("/api", createMobileTrustRouter(database, config, mobileTrust));
   app.use("/api", createTokenUsageRouter(tokenUsage));
 
   if (process.env.NODE_ENV === "production") {

@@ -10,7 +10,7 @@ import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { AuthUser, ChatRecord, CliQueueState, Provider } from "../../shared/types";
 import type { CliPromptAutomation } from "./cli-prompt-automation";
 import type { RealtimeHub } from "./realtime";
-import type { ApprovalService, PlanReview } from "./approval";
+import type { ApprovalService, PlanReview, TerminalPrompt } from "./approval";
 import type { Notifier } from "./notifier";
 import type { AgentAccountService } from "./agent-accounts";
 import type { CredentialVault } from "./credential-vault";
@@ -251,7 +251,8 @@ export class SessionManager {
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
     approvals.setTerminalDecisionHandler((chatId, decision, requestType, answer) => this.applyTerminalApproval(chatId, decision, requestType, answer));
-    approvals.setTerminalLiveCheckHandler((chatId, requestType) => this.isTerminalApprovalLive(chatId, requestType), (chatId) => this.readPlanReview(chatId));
+    approvals.setTerminalLiveCheckHandler((chatId, requestType) => this.isTerminalApprovalLive(chatId, requestType), (chatId) => this.readPlanReview(chatId),
+      (chatId) => this.readTerminalPrompt(chatId));
     realtime.setTerminalHandlers(
       (chatId, data, user) => this.writeTerminal(chatId, data, user),
       (chatId, _user, rows) => rows === undefined ? this.refreshTerminal(chatId) : this.resizeTerminal(chatId, rows),
@@ -1814,13 +1815,7 @@ export class SessionManager {
       }
       return;
     }
-    let extraPayload: Record<string, unknown> | undefined;
-    if (!hint.executionPermission && hint.options) {
-      extraPayload = { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options, ...(hint.multiSelect ? { multiSelect: true } : {}) };
-    } else if (hint.requestType === "plan_sidebar_review") {
-      const { plan, title } = this.planReviewOf(chat, hint);
-      extraPayload = { plan, title };
-    }
+    const extraPayload = this.promptPayload(chat, hint);
     const approvalId = this.approvals.createTerminalApproval(chat.id, chat.provider, hint.summary, hint.requestType, !isRateLimit && !autoResolve, extraPayload);
     if (autoResolve) {
       // 같은 채팅에 다른 종류의 대기 카드가 이미 있으면 그 ID가 돌아오므로, 이번 화면의 카드일 때만 확정한다.
@@ -1879,6 +1874,24 @@ export class SessionManager {
     const chat = this.getChat(chatId);
     const hint = this.adapters.get(chat.provider)?.detectApproval(this.captureSnapshot(chatId));
     return hint?.requestType === requestType;
+  }
+
+  // 지금 터미널에 떠 있는 요청을 카드와 비교할 수 있게 읽는다. 없으면 null이다.
+  private readTerminalPrompt(chatId: number): TerminalPrompt | null {
+    if (!this.terminals.has(chatId)) return null;
+    const chat = this.getChat(chatId);
+    const hint = this.adapters.get(chat.provider)?.detectApproval(this.captureSnapshot(chatId));
+    return hint ? { requestType: hint.requestType, summary: hint.summary, payload: this.promptPayload(chat, hint) } : null;
+  }
+
+  // 승인 카드에 설명과 함께 저장할 질문 선택지나 계획 본문을 만든다.
+  private promptPayload(chat: ChatWithProject, hint: ApprovalHint): Record<string, unknown> | undefined {
+    if (!hint.executionPermission && hint.options) {
+      return { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options, ...(hint.multiSelect ? { multiSelect: true } : {}) };
+    }
+    if (hint.requestType !== "plan_sidebar_review") return undefined;
+    const { plan, title } = this.planReviewOf(chat, hint);
+    return { plan, title };
   }
 
   // 계획 원문은 초안 파일을 우선하고, 없으면 화면에 보이는 글을 쓴다.
@@ -2014,6 +2027,8 @@ export class SessionManager {
       || !!adapter?.resolveApprovalInput;
     const input = needsScreen ? resolveFromScreen() : adapter?.approvalInput(decision, requestType);
     if (!terminal || !input) return;
+    // 요청이 이미 사라졌으면 번호가 입력창에 글로 들어가 전송되므로 보내지 않는다.
+    if (adapter?.detectApproval(this.captureSnapshot(chatId))?.requestType !== requestType) return;
     this.sendApprovalInput(terminal, input);
   }
 

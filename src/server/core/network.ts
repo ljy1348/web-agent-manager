@@ -103,10 +103,17 @@ const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["POST", /^\/projects\/[^/]+\/github\/pr\/[^/]+\/(?:merge|auto-merge)$/],
 ];
 
-// 내부망이나 MFA 확인이 필요한 API인지 판정한다. Express처럼 끝 슬래시와 대소문자는 구분하지 않는다.
+// 경로로 권한을 판정할 때 비교할 모양들. Express처럼 끝 슬래시와 대소문자를 구분하지 않고, `%`로 바꿔 쓴 글자는 푼 것도 함께 본다.
+export function pathVariants(rawPath: string): string[] {
+  const path = rawPath.split("?", 1)[0];
+  let decoded = path;
+  try { decoded = decodeURIComponent(path); } catch { /* 풀 수 없는 주소는 라우트도 받지 않는다 */ }
+  return [...new Set([path, decoded].map((value) => value.toLowerCase().replace(/(?<=.)\/$/, "")))];
+}
+
+// 내부망이나 MFA 확인이 필요한 API인지 판정한다.
 export function requiresTrustedNetworkOrMfa(method: string, rawPath: string): boolean {
-  const path = rawPath.split("?", 1)[0].toLowerCase().replace(/(?<=.)\/$/, "");
-  return NETWORK_OR_MFA_ROUTES.some(([allowed, pattern]) => allowed === method && pattern.test(path));
+  return pathVariants(rawPath).some((path) => NETWORK_OR_MFA_ROUTES.some(([allowed, pattern]) => allowed === method && pattern.test(path)));
 }
 
 // 연결된 컴퓨터로 중계하는 요청에 붙이는, 원래 접속자의 접속망 정보. 내부망이면 붙이지 않는다.

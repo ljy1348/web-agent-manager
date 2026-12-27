@@ -208,12 +208,13 @@ function PullRequestDetail({ projectId, chatId, pullRequest, refresh, diffMode, 
   // "작업 중…" → 성공/실패 문구로 바뀌는 상태 표시와, 중복 클릭 방지용 busy를 추가했다.
   const [actionStatus, setActionStatus] = useState("");
   const [busy, setBusy] = useState(false);
+  const [hiddenFiles, setHiddenFiles] = useState(0);
 
   async function loadDiff(number: number): Promise<void> {
     setLoadingDiff(true);
     try {
       const data = await api(chatPath(`/projects/${projectId}/github/pr/${number}/diff`, chatId));
-      setDiff(data.diff || "");
+      setDiff(data.diff || ""); setHiddenFiles(data.hiddenFiles ?? 0);
     } catch {
       setDiff("");
     } finally {
@@ -276,6 +277,7 @@ function PullRequestDetail({ projectId, chatId, pullRequest, refresh, diffMode, 
     </div>
     <section className="github-pr-diff">
       <div className="git-box-head"><h3>PR diff</h3><div className="git-box-head-actions">{diffLoaded && !!diffFileCount && <span>{diffFileCount}개 파일</span>}{loadingDiff && <span className="inline-busy"><span className="busy-dots"><i /><i /><i /></span>불러오는 중…</span>}<DiffModeToggle mode={diffMode} onChange={setDiffMode} /></div></div>
+      {diffLoaded && hiddenFiles > 0 && <p className="muted">민감한 파일 {hiddenFiles}개의 변경은 표시하지 않습니다.</p>}
       {diffLoaded && (diffFileCount
         ? <DiffView diff={diff} mode={diffMode} defaultOpen={false} />
         : <p className="muted">diff 없음</p>)}
@@ -765,7 +767,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     try {
       const data = await api(chatPath(`/projects/${project.id}/git/commit/${commit.hash}`, chat?.id, workspacePath));
       setCommitDiff(data.diff || "");
-      setCommitDetail(data.commit || null);
+      setCommitDetail(data.commit ? { ...data.commit, hiddenFiles: data.hiddenFiles } : null);
     } catch (error) {
       setCommitDetail({ subject: error instanceof Error ? error.message : "커밋을 불러오지 못했습니다.", failed: true });
     } finally {
@@ -966,6 +968,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
             <p className="commit-title"><code>{selectedCommit.hash}</code> {commitDetail?.subject || selectedCommit.subject}</p>
             <p className="commit-byline">{commitDetail?.author || selectedCommit.author}{commitDetail?.date ? ` · ${shortDate(commitDetail.date)}` : ""}</p>
             {commitDetail?.body && <pre className="commit-body">{commitDetail.body}</pre>}
+            {commitDetail?.hiddenFiles > 0 && <p className="muted">민감한 파일 {commitDetail!.hiddenFiles}개의 변경은 표시하지 않습니다.</p>}
           </div>
           {commitLoading && <LoadingState label="커밋 diff를 불러오는 중입니다." />}
           {!commitLoading && !!commitFiles.length && <>

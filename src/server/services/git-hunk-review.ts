@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { execFile, spawn } from "node:child_process";
+import { posix } from "node:path";
 import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
@@ -85,6 +86,9 @@ async function noIndexDiff(cwd: string, path: string): Promise<string> {
 }
 
 async function currentPatch(cwd: string, path: string): Promise<string> {
+  // 폴더를 넣으면 그 안의 민감 파일까지 나오므로 파일 하나만 다룬다. 폴더는 바뀐 내용이 없는 것으로 본다.
+  const inside = await runGit(cwd, ["--literal-pathspecs", "ls-files", "-z", "--cached", "--others", "--", path]);
+  if (inside.split("\0").some((file) => file && file !== posix.normalize(path))) return "";
   const status = await runGit(cwd, ["--literal-pathspecs", "status", "--porcelain=v1", "-z", "--", path]);
   if (status.startsWith("?? ")) return noIndexDiff(cwd, path);
   // index가 아니라 index→worktree만 비교해야 accept가 정확히 선택 hunk만 stage한다.

@@ -2,12 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { Server } from "node:http";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { RealtimeHub } from "../src/server/services/realtime";
 import { SlackNotifier } from "../src/server/services/slack";
-import { ApprovalService } from "../src/server/services/approval";
+import { ApprovalService, PromptChangedError } from "../src/server/services/approval";
 import type { Notifier } from "../src/server/services/notifier";
 
 // 테스트마다 격리된 임시 데이터 디렉터리로 실제 스키마를 그대로 생성한다.
@@ -195,6 +195,50 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
 
     expect(decisions).toEqual([]);
     expect(database.prepare("SELECT status, decision FROM approvals WHERE id = ?").get(id)).toEqual({ status: "dismissed", decision: "dismiss" });
+  });
+
+  it("터미널 폭만 바뀌어 읽힌 범위가 달라지면 카드만 바꾸고 다시 알리지 않는다", () => {
+    const database = createTestDatabase(); const chatId = createChat(database); const notify = vi.fn(async () => undefined);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), { notify });
+    const tail = `${"긴 명령의 뒷부분 ".repeat(12)}\n❯ 1. Yes\n  2. No`;
+    const first = service.createTerminalApproval(chatId, "codex", `Would you like to run the following command?\n${tail}`);
+    expect(service.createTerminalApproval(chatId, "codex", tail)).not.toBe(first);
+    expect(notify).toHaveBeenCalledTimes(1);
+    service.createTerminalApproval(chatId, "codex", tail.replace("긴 명령", "딴 명령").replace("1. Yes", "1. Yes, proceed"));
+    expect(notify).toHaveBeenCalledTimes(2);
+  });
+
+  // 옛 카드의 "허용"이 그 뒤에 뜬 다른 명령에 전달됐다.
+  it("화면의 요청이 바뀌었으면 옛 카드의 답을 보내지 않고 새 카드로 바꾼다", () => {
+    const database = createTestDatabase(); const chatId = createChat(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const user = { id: 1, username: "admin", role: "admin" } as const; const sent: string[] = [];
+    const card = (command: string, cursor = "❯ 1. Yes\n  2. No"): string => `Run command\n  ${command}\n${cursor}`;
+    let screen: { requestType: string; summary: string } | null = { requestType: "terminal_approval", summary: card("ls") };
+    service.setTerminalDecisionHandler((_chatId, decision) => { sent.push(decision); });
+    service.setTerminalLiveCheckHandler((_chatId, type) => screen?.requestType === type, undefined, () => screen);
+    const pending = (): Array<{ id: string; summary: string }> => (database.prepare("SELECT id, request_payload FROM approvals WHERE status = 'pending'").all() as Array<{ id: string; request_payload: string }>).map((row) => ({ id: row.id, summary: JSON.parse(row.request_payload).summary }));
+    const first = service.createTerminalApproval(chatId, "codex", card("ls"));
+
+    screen = { requestType: "terminal_approval", summary: card("rm -rf ~") };
+    expect(() => service.decide(first, "accept", user)).toThrow(PromptChangedError);
+    expect(sent).toEqual([]);
+    const [next] = pending();
+    expect(next.summary).toContain("rm -rf ~"); expect(next.id).not.toBe(first);
+
+    // 새 요청을 감지했을 때도 옛 카드에 합치지 않는다. 커서만 움직인 것은 같은 요청이다.
+    screen = { requestType: "terminal_approval", summary: card("cat a | sh") };
+    const third = service.createTerminalApproval(chatId, "codex", screen.summary);
+    expect(pending().map((item) => item.id)).toEqual([third]);
+    expect(service.createTerminalApproval(chatId, "codex", card("cat a | sh", "  1. Yes\n❯ 2. No"))).toBe(third);
+
+    // 지나간 카드를 닫아도 지금 떠 있는 다른 요청을 거부하지 않는다.
+    screen = { requestType: "terminal_approval", summary: card("cat a sh") };
+    service.dismiss(third, user);
+    expect(sent).toEqual([]);
+    const last = service.createTerminalApproval(chatId, "codex", screen.summary);
+    service.decide(last, "accept", user);
+    expect(sent).toEqual(["accept"]);
   });
 
   it("화면에 살아 있는 터미널 승인은 닫으면 작업을 끊는 취소가 아니라 거부로 전달한다", () => {

@@ -9,6 +9,7 @@ import { dummyPasswordHash, hashPassword, hashToken, verifyPassword } from "../c
 import { LoginRateLimiter } from "../core/login-rate-limit";
 import { consumeOneTimeLoginCode, issueOneTimeLoginCode, OneTimeCodeLimitError, ONE_TIME_CODE_TTL_MINUTES, TEMPORARY_SESSION_TTL_MINUTES } from "../core/one-time-login";
 import { MfaService } from "../core/mfa";
+import { MobileDeviceTrustService } from "../services/mobile-device-trust";
 
 const AUTH_AUDIT_MAX_ROWS = 10_000;
 const AUTH_AUDIT_RETENTION_DAYS = 30;
@@ -77,6 +78,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   const router = Router();
   const loginRateLimiter = new LoginRateLimiter(database);
   const mfa = new MfaService(database, config.dataDir);
+  const mobileTrust = new MobileDeviceTrustService(database);
   const setupCode = new SetupCode(database, config.dataDir);
   let auditWritesUntilPrune = 1;
   const maybePruneAuthAudits = (): void => {
@@ -376,6 +378,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       passwordCheckPassed(request);
       const revokedCount = database.transaction(() => {
         mfa.disable(request.authUser!.id);
+        mobileTrust.revokeAll(request.authUser!.id);
         return database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
       })();
       writeAudit(database, request.authUser!.id, "auth.mfa.disabled", "user", request.authUser!.id, { method, revokedCount });
@@ -384,9 +387,13 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     } catch (error) { next(error); }
   });
   router.post("/sessions/revoke-others", requireAuth, requireCsrf, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
-    const result = database.prepare("DELETE FROM web_sessions WHERE user_id = ? AND id <> ?").run(request.authUser!.id, request.authSession!.id);
-    writeAudit(database, request.authUser!.id, "auth.sessions.revoke_others", "user", request.authUser!.id, { revokedCount: result.changes });
-    response.json({ revokedCount: result.changes });
+    // 앱 기기는 비밀번호 없이 다시 로그인하므로 함께 해제하지 않으면 로그아웃해도 돌아온다.
+    const { revokedCount, revokedDevices } = database.transaction(() => ({
+      revokedDevices: mobileTrust.revokeAll(request.authUser!.id, request.authSession!.id),
+      revokedCount: database.prepare("DELETE FROM web_sessions WHERE user_id = ? AND id <> ?").run(request.authUser!.id, request.authSession!.id).changes,
+    }))();
+    writeAudit(database, request.authUser!.id, "auth.sessions.revoke_others", "user", request.authUser!.id, { revokedCount, revokedDevices });
+    response.json({ revokedCount, revokedDevices });
   });
   router.post("/password", requireAuth, requireCsrf, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -400,6 +407,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const passwordHash = await hashPassword(newPassword);
       const revokedCount = database.transaction(() => {
         database.prepare("UPDATE users SET password_hash = ?, password_changed_at = CURRENT_TIMESTAMP WHERE id = ?").run(passwordHash, request.authUser!.id);
+        mobileTrust.revokeAll(request.authUser!.id);
         return database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
       })();
       writeAudit(database, request.authUser!.id, "auth.password.change", "user", request.authUser!.id, { revokedCount });
