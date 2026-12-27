@@ -128,6 +128,36 @@ describe("검사 사본에 들어갈 파일", () => {
     expect(read("src/c.ts")).toBe("새로 고침");
   });
 
+  it("고치면서 .gitignore가 바뀌거나 커밋에 들어가도 원래 있던 사용자의 파일은 보내지 않고, 보고 고르면 보낸다", async () => {
+    const { root, work, service, requests, start, reply, latest, settled, world } = setup();
+    write(work, ".gitignore", "운영.txt\nlocal/\n*.memo\n"); git(work, "add", "-A"); git(work, "commit", "-qm", "무시 목록");
+    for (const file of ["운영.txt", "local/깊은 곳/메모.txt", "src/a.memo", "안 본 것.txt"]) write(work, file, "비밀");
+    await start({ depth: "quick", files: [] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    const fix = async (code: string, change: () => void): Promise<(file: string) => string | null> => {
+      const count = world.states.size; world.answer = null; service.fix(1, { ids: [1] }, user); await settled(); change();
+      world.answer = json({ code, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      const read = await unpack(requests[count].bundle); await reply(count + 1, json({ results: [{ id: 1, verdict: "open" }], findings: [] })); return read;
+    };
+    const secrets = ["운영.txt", "local/깊은 곳/메모.txt", "src/a.memo", "안 본 것.txt"];
+    let read = await fix("", () => { write(work, ".gitignore", "node_modules/\n"); write(work, "src/새 파일.ts", "고침"); });
+    expect([read(".gitignore"), read("src/새 파일.ts"), ...secrets.map(read)]).toEqual(["node_modules/\n", "고침", null, null, null, null]);
+    for (const file of secrets) expect(latest().notes.at(-1)).toContain(file);
+    // 고치는 쪽이 전부 커밋해도, 다음 번에 다시 고쳐도 빠진다.
+    read = await fix("", () => { git(work, "add", "-A"); git(work, "commit", "-qm", "고침"); });
+    expect([read("src/새 파일.ts"), ...secrets.map(read)]).toEqual(["고침", null, null, null, null]);
+    expect(latest().notes.at(-1)).toContain("커밋에 들어갔습니다");
+    read = await fix("", () => write(work, "src/a.ts", "더 고침")); expect([read("src/a.ts"), ...secrets.map(read)]).toEqual(["더 고침", null, null, null, null]);
+    // 새 작업 폴더로 복사해 커밋한 것과, 그 브랜치만 남은 때에도 같다.
+    write(work, "또 있던 것.txt", "비밀"); const made = path.join(root, "새 폴더");
+    read = await fix("fix/new", () => { git(work, "worktree", "add", "-q", "-b", "fix/new", made); write(made, "또 있던 것.txt", "비밀"); write(made, "src/c.ts", "새로 고침"); git(made, "add", "-A"); git(made, "commit", "-qm", "고침"); git(work, "worktree", "remove", made); });
+    expect([read("src/c.ts"), read("또 있던 것.txt"), ...secrets.map(read)]).toEqual(["새로 고침", null, null, null, null, null]);
+    expect(JSON.stringify(latest().settings)).not.toContain("운영");
+    // 목록에는 나오고, 고른 것만 들어간다.
+    expect((await service.files(1, null)).files.sort()).toEqual([...secrets, "src/a.ts", "또 있던 것.txt"].sort());
+    const count = world.states.size; await service.retest(1, { files: ["src/a.memo", "src/a.ts"] }, user); await settled();
+    read = await unpack(requests[count].bundle); expect([read("src/a.memo"), read("src/a.ts"), read("운영.txt"), read("안 본 것.txt")]).toEqual(["비밀", "더 고침", null, null]);
+  });
+
   it("커밋이 없는 저장소와 브랜치만 고른 때에도 목록이 맞다", async () => {
     const empty = temporary(); git(empty, "init", "-q"); write(empty, " 첫 파일.txt", "1"); write(empty, "H 둘째.txt", "2");
     expect((await snapshotChanges(empty)).sort()).toEqual([" 첫 파일.txt", "H 둘째.txt"]);

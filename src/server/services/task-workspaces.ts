@@ -132,8 +132,8 @@ export async function exportHead(cwd: string): Promise<string> {
 }
 
 // 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 커밋하지 않은 비밀 파일과 지난 커밋 기록은 넣지 않는다(#213).
-// allowed는 사용자가 보고 보내기로 한 커밋하지 않은 파일이다. 나머지는 커밋된 내용으로 넣고, null이면 가리지 않는다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
-export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null): Promise<string> {
+// allowed는 사용자가 보고 보내기로 한 커밋하지 않은 파일이다. 나머지는 커밋된 내용으로 넣고, null이면 가리지 않는다. held는 사용자가 본 적 없이 커밋된 파일이라 커밋된 것이라도 뺀다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
+export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null, held: string[] = []): Promise<string> {
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
   return withSnapshotIndex(cwd, source, async (top, index) => {
@@ -143,6 +143,7 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
       const known = new Set(allowed); const hidden = (await indexChanges(top, index)).filter((item) => !known.has(item.file));
       if (hidden.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, hidden.map((item) => `${item.mode} ${item.blob}\t${item.file}\0`).join(""));
     }
+    if (held.length) await git(top, ["update-index", "--force-remove", "-z", "--stdin"], env, undefined, held.map((file) => `${file}\0`).join(""));
     const tree = await git(top, ["write-tree"], env);
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", `${assertCommit(base)}^{tree}`], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
@@ -170,6 +171,16 @@ async function withSnapshotIndex<Result>(cwd: string, source: string | null, wor
 // 사본에 커밋된 내용과 다르게 들어갈 파일. 검사하기 전에 사용자에게 보여 준다.
 export async function snapshotChanges(cwd: string): Promise<string[]> {
   return withSnapshotIndex(cwd, null, async (top, env) => (await indexChanges(top, env)).map((item) => item.file));
+}
+
+// 저장소에 없는 새 파일과 .gitignore로 무시한 파일. 통째로 무시한 폴더는 "/"로 끝나는 이름 하나로 준다.
+export async function outsideFiles(cwd: string): Promise<string[]> {
+  return (await git(cwd, ["status", "--porcelain", "-z", "--no-renames", "--untracked-files=all", "--ignored=matching"])).split("\0").filter((line) => /^(?:\?\?|!!) /.test(line)).map((line) => line.slice(3));
+}
+
+// 커밋된 파일 목록. 커밋이 없으면 비어 있다.
+export async function committedFiles(cwd: string, ref: string): Promise<string[]> {
+  return await headCommit(cwd, ref) ? (await git(cwd, ["ls-tree", "-r", "-z", "--full-tree", "--name-only", ref])).split("\0").filter(Boolean) : [];
 }
 
 // 작업 폴더의 맨 위 경로. 폴더마다 보여 준 파일을 따로 기억할 때 이름으로 쓴다.
