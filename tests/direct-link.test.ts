@@ -121,13 +121,14 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     expect(await stuck).toBe("실패");
     await expect.poll(() => main.federation.isDirect(node.id)).toBe(false);
     expect(json(await main.federation.request(node.id, "/projects"))).toMatchObject({ user: "admin" });
-    await expect.poll(() => main.federation.isDirect(node.id), DIRECT).toBe(true);
+    // 다시 잇는 첫 시도가 실패하면 제한시간(25초)과 재시도 간격(30초)이 지나야 이어진다. 느린 컴퓨터에서도 거기까지 기다린다.
+    await expect.poll(() => main.federation.isDirect(node.id), { ...DIRECT, timeout: 75_000 }).toBe(true);
     expect(main.worker()!.pid).not.toBe(first);
     expect((await main.federation.request(node.id, "/projects")).status).toBe(200);
     // 메인에서 연결을 해제하면 직접 연결도 닫힌다.
     main.federation.remove(node.id);
     await expect.poll(() => pc.uplinks.list()[0].direct, DIRECT).toBe(false);
-  }, 60_000);
+  }, 130_000);
 
   it("어느 쪽이든 끄면 메인 주소를 거치고, 다시 켜면 직접 연결한다", async () => {
     const { main, pc, node } = await pair();
