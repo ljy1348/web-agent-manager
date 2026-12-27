@@ -354,7 +354,7 @@
 | `scripts/check-usage-tui.ts` | 실제 TUI 검증 | Codex·Claude 사용량 화면 통합 테스트 |
 | `scripts/check-session-lifecycle.ts` | 실제 resume 검증 | 새 세션 저장·종료·동일 ID resume 테스트 |
 | `scripts/check-browser-resources.ts` | 브라우저 리소스 검증 | 주요 화면 120회 전환 전후 Chromium GC 기준 JS heap·DOM 노드·이벤트 리스너 누적 상한 검사 |
-| `vite.config.ts` | `parseAllowedHosts`, `VITE_POLLING_INTERVAL_MS`·Vite 개발 서버 설정 | 환경변수의 추가 허용 Host 목록을 정규화하고 React 플러그인·클라이언트 루트·빌드 출력을 구성. Docker HMR 폴링은 1초로 제한해 상위 tsx watch의 300ms 설정이 프런트엔드 전체 감시에 전파되는 CPU 부하를 완화 |
+| `vite.config.ts` | `parseAllowedHosts`, `VITE_POLLING_INTERVAL_MS`·Vite 개발 서버 설정 | 환경변수의 추가 허용 Host 목록을 정규화하고 React 플러그인·클라이언트 루트·빌드 출력을 구성. Docker HMR 폴링은 1초로 제한해 상위 tsx watch의 300ms 설정이 프런트엔드 전체 감시에 전파되는 CPU 부하를 완화 `servedFolders`는 개발 서버가 내줄 폴더를 화면 코드와 패키지로 제한한다. |
 | `.env.example` | 환경변수 예시 | 포트·데이터 경로·공개 URL·알림 토큰·선택적 FCM 활성화와 함께 내부망 정책 변수(`TRUSTED_NETWORKS`, `TRUSTED_PROXIES`)의 기본 동작·오설정 위험을 주석으로 안내 |
 | `LICENSE`, `SECURITY.md`, `CONTRIBUTING.md`, `CHANGELOG.md` | 공개 운영 문서 | MIT 이용 조건, 비공개 취약점 제보, 기여·검증 기준과 버전별 사용자 영향 기록 |
 | `tests/code-review-regressions.test.ts` | 코드 리뷰 회귀 테스트 | #110에서 재현한 문제(채팅 삭제, app-server 복구, 알림 정지, 설정 복원, 예약 누락 등)를 막는다. |
