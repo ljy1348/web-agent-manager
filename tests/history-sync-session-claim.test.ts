@@ -220,6 +220,25 @@ describe("history-sync 신규 세션 귀속", () => {
     ]);
   });
 
+  it("답이 바로 끝나 작업 중 표시가 꺼졌어도 방금 보낸 새 채팅의 기록을 빠른 주기에 찾는다 (#246)", () => {
+    const projectDir = makeDir("wam-claim-quick-project-");
+    const historyRoot = makeDir("wam-claim-quick-history-");
+    const { database, sync } = buildSynchronizer({ dataDir: makeDir("wam-claim-quick-data-"), allowedRoots: [projectDir] } as unknown as AppConfig, historyRoot);
+    database.prepare("INSERT INTO projects(name, path, source) VALUES ('p', ?, 'manual')").run(projectDir);
+    const id = Number(database.prepare(`
+      INSERT INTO chats(project_id, provider, tmux_name, status, title, busy, created_at, last_user_activity_at)
+      VALUES (1, 'claude', 'web_agent_manager_quick', 'running', '짧은 답', 0, datetime('now', '-1 hour'), datetime('now', '-10 minutes'))
+    `).run().lastInsertRowid);
+    const file = (): unknown => (database.prepare("SELECT history_file AS file FROM chats WHERE id = ?").get(id) as { file: string | null }).file;
+    writeSession(historyRoot, "quick-session", projectDir, new Date().toISOString());
+    // 한참 쉬는 채팅은 빠른 주기에 전체를 훑지 않는다.
+    sync.syncActive(false);
+    expect(file()).toBeNull();
+    database.prepare("UPDATE chats SET last_user_activity_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
+    sync.syncActive(false);
+    expect(file()).toContain("quick-session");
+  });
+
   it("미귀속 채팅 3개에 세션 3개를 오래된 순으로 넣어도 최신 채팅부터 집어 회전하지 않는다", () => {
     const projectDir = makeDir("wam-claim-project-");
     const historyRoot = makeDir("wam-claim-history-");
@@ -333,5 +352,25 @@ describe("history-sync 신규 세션 귀속", () => {
     sync.syncAll(false);
     expect(archived()).toEqual({ origin: "delegation", status: "stopped" });
     expect(database.prepare("SELECT provider_session_id AS sessionId FROM chats WHERE id = ?").get(chat)).toEqual({ sessionId: "after-clear" });
+  });
+
+  it("수정 시각이 그대로여도 기록이 늘었으면 다시 읽는다(#246)", () => {
+    const projectDir = makeDir("wam-claim-frozen-project-");
+    const historyRoot = makeDir("wam-claim-frozen-history-");
+    const config = { dataDir: makeDir("wam-claim-frozen-data-"), allowedRoots: [projectDir] } as unknown as AppConfig;
+    const { database, sync } = buildSynchronizer(config, historyRoot);
+    database.prepare("INSERT INTO projects(name, path, source) VALUES ('p', ?, 'manual')").run(projectDir);
+    // 윈도우의 Codex는 기록을 열어 둔 채 쓰고, 수정 시각은 처음 연 때에 멈춰 있다.
+    const opened = new Date(Date.now() - 60_000);
+    const file = writeSession(historyRoot, "frozen", projectDir, new Date().toISOString(), "첫 질문");
+    fs.utimesSync(file, opened, opened);
+    sync.syncAll(false);
+    const chat = () => (database.prepare("SELECT title FROM chats WHERE provider_session_id = 'frozen'").get() as { title: string });
+    expect(chat().title).toContain("첫 질문");
+    fs.rmSync(file);
+    writeSession(historyRoot, "frozen", projectDir, new Date().toISOString(), "더 길어진 다음 질문");
+    fs.utimesSync(file, opened, opened);
+    sync.syncAll(false);
+    expect(chat().title).toContain("더 길어진 다음 질문");
   });
 });

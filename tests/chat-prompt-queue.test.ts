@@ -54,8 +54,16 @@ function createSetup() {
     return text;
   });
   const interrupt = vi.fn(async () => undefined);
+  const supportsCliSendNow = vi.fn(() => false);
+  const sendCliQueueNowWhenListed = vi.fn(async () => undefined);
+  // 실제 SessionManager처럼 바로 보내는 동안에는 CLI 대기열이 비어 있다고 알린다(#184).
+  let hidden = 0;
+  const cliItems = ["CLI가 받은 글"];
+  const cliQueue = () => ({ items: hidden ? [] : [...cliItems], canSendNow: false });
+  const withCliQueueHidden = async (_chatId: number, action: () => Promise<unknown>) => { hidden += 1; try { return await action(); } finally { hidden -= 1; } };
   const queue = new ChatPromptQueueService(database, realtime, (chatId, text) => sendPrompt(chatId, text), {
     autoDrainDelayMs: 20,
+    cliQueue,
   });
   const app = express();
   app.use(express.json());
@@ -69,6 +77,11 @@ function createSetup() {
     {
       sendPrompt,
       interrupt,
+      supportsCliSendNow,
+      sendCliQueueNowWhenListed,
+      cliQueue,
+      promptSuggestion: () => null,
+      withCliQueueHidden,
       deliveryContext: () => ({ adapter: "tui", evidenceType: "tui_submission_confirmation", supportsQueue: true }),
     } as unknown as SessionManager,
     [],
@@ -82,7 +95,7 @@ function createSetup() {
   app.use((error: Error & { statusCode?: number }, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
     res.status(error.statusCode ?? 400).json({ error: error.message });
   });
-  return { database, app, queue, realtime, broadcasts, dispatched, sendPrompt, interrupt, setFailNext: () => { failNextDispatch = true; } };
+  return { database, app, queue, realtime, broadcasts, dispatched, sendPrompt, interrupt, supportsCliSendNow, sendCliQueueNowWhenListed, cliItems, cliQueue, setFailNext: () => { failNextDispatch = true; } };
 }
 
 afterEach(() => {
@@ -146,8 +159,10 @@ describe("ChatPromptQueueService 및 대기열 API", () => {
 
     // 5) GET /chats/1/messages에서도 대기열 목록이 함께 반환된다.
     const rMsgs = await fetch(`${baseUrl}/chats/1/messages`);
-    const jMsgs = await rMsgs.json() as { queuedPrompts: Array<{ text: string }> };
+    const jMsgs = await rMsgs.json() as { queuedPrompts: Array<{ text: string }>; cliQueue: { items: string[] } };
     expect(jMsgs.queuedPrompts.map((item) => item.text)).toEqual(["수정된 첫 번째 요청"]);
+    // CLI 대기열은 WAM 대기열과 섞지 않고 따로 내려준다(#133).
+    expect(jMsgs.cliQueue.items).toEqual(["CLI가 받은 글"]);
 
     // 6) 즉시 보내기 실패 시 항목은 사라지지 않고 에러와 함께 queued로 복구된다.
     setFailNext();
@@ -196,6 +211,95 @@ describe("ChatPromptQueueService 및 대기열 API", () => {
 
     expect(dispatched).toHaveLength(1);
     expect(queue.list(1).map((item) => item.text)).toEqual(["중단 후 보류될 요청"]);
+
+    queue.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    database.close();
+  });
+
+  it("멈추고 바로 보내기는 고른 요청만 보내고, 이미 나간 요청이면 작업을 멈추지 않는다 (#157)", async () => {
+    const setup = createSetup();
+    const { database, app, queue, realtime, dispatched, interrupt } = setup;
+    const admin = { id: 1, username: "admin", role: "admin" as const };
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const send = (id: string) => fetch(`http://127.0.0.1:${port}/chats/1/queue/${encodeURIComponent(id)}/interrupt-send`, { method: "POST" });
+
+    // 바로 보내기 키가 없는 CLI: 멈춘 순간 유휴가 되어도 앞에 있던 다른 요청이 먼저 나가면 안 된다.
+    const first = queue.enqueue(1, "먼저 넣은 요청", admin);
+    const picked = queue.enqueue(1, "고른 요청", admin);
+    interrupt.mockImplementationOnce(async () => {
+      setChatBusy(database, realtime as never, 1, false);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(dispatched).toEqual([]);
+      return undefined;
+    });
+    expect((await send(picked.id)).status).toBe(202);
+    expect(dispatched).toEqual([{ chatId: 1, text: "고른 요청" }]);
+    expect(queue.list(1).map((item) => item.id)).toEqual([first.id]);
+    expect(setup.sendCliQueueNowWhenListed).not.toHaveBeenCalled();
+
+    // 이미 나간 요청이면 새로 시작한 작업을 건드리지 않는다.
+    setChatBusy(database, realtime as never, 1, true);
+    interrupt.mockClear();
+    expect((await send(picked.id)).status).toBe(404);
+    expect(interrupt).not.toHaveBeenCalled();
+
+    // 멈추지 못하면 요청은 남고 자동 전달도 계속 켜져 있다.
+    interrupt.mockRejectedValueOnce(new Error("멈춤 실패"));
+    expect((await send(first.id)).status).toBe(400);
+    expect(dispatched).toHaveLength(1);
+    expect(database.prepare("SELECT 1 FROM chat_prompt_queue_pauses WHERE chat_id = 1").get()).toBeUndefined();
+
+    // 바로 보내기 키가 있는 CLI: 먼저 멈추지 않고 CLI에 넣은 뒤 그 키를 쓴다.
+    interrupt.mockClear();
+    setup.supportsCliSendNow.mockReturnValue(true);
+    expect((await send(first.id)).status).toBe(202);
+    expect(interrupt).not.toHaveBeenCalled();
+    expect(setup.sendCliQueueNowWhenListed).toHaveBeenCalledTimes(1);
+
+    queue.close();
+    await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+    database.close();
+  });
+
+  it("멈추고 보내는 동안 거쳐 가는 CLI 대기열을 어느 화면에도 알리지 않고, CLI로만 보내면 바로 알린다 (#184)", async () => {
+    const setup = createSetup();
+    const { database, app, queue, broadcasts, cliItems, cliQueue } = setup;
+    const admin = { id: 1, username: "admin", role: "admin" as const };
+    const server = app.listen(0, "127.0.0.1");
+    await once(server, "listening");
+    const { port } = server.address() as AddressInfo;
+    const post = (id: string, action: string) => fetch(`http://127.0.0.1:${port}/chats/1/queue/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+    const cliSeen = () => broadcasts.filter((item) => item.type === "chat_queue_updated").map((item) => (item.payload as { cliQueue: { items: string[] } }).cliQueue.items);
+    setup.supportsCliSendNow.mockReturnValue(true);
+    // 보낸 글은 CLI 대기열에 들어갔다가 바로 보내기로 비워진다.
+    cliItems.length = 0;
+    setup.sendPrompt.mockImplementation(async (_chatId: number, text: string) => { cliItems.push(text); return text; });
+    let duringSend: string[] | null = null;
+    setup.sendCliQueueNowWhenListed.mockImplementationOnce(async () => { duringSend = cliQueue().items; cliItems.length = 0; return undefined; });
+
+    const interrupted = queue.enqueue(1, "멈추고 보낼 요청", admin);
+    broadcasts.length = 0;
+    const response = await post(interrupted.id, "interrupt-send");
+    expect(response.status).toBe(202);
+    expect((await response.json() as { cliQueue: { items: string[] } }).cliQueue.items).toEqual([]);
+    expect(duringSend).toEqual([]);
+    expect(cliSeen()).toEqual([[], []]);
+
+    // 멈추지 못하면 CLI에 남은 요청을 다시 보여준다.
+    setup.sendCliQueueNowWhenListed.mockRejectedValueOnce(new Error("멈추지 못했습니다."));
+    expect((await post(queue.enqueue(1, "남을 요청", admin).id, "interrupt-send")).status).toBe(400);
+    expect(cliQueue().items).toEqual(["남을 요청"]);
+
+    // CLI로만 보내면 보냈다는 알림에 CLI 대기열이 함께 실린다.
+    cliItems.length = 0;
+    const plain = queue.enqueue(1, "CLI로만 보낼 요청", admin);
+    broadcasts.length = 0;
+    const sent = await (await post(plain.id, "send-now")).json() as { cliQueue: { items: string[] } };
+    expect(sent.cliQueue.items).toEqual(["CLI로만 보낼 요청"]);
+    expect(cliSeen()).toEqual([[], ["CLI로만 보낼 요청"]]);
 
     queue.close();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));

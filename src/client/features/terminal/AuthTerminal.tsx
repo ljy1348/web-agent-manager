@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Copy, ExternalLink, Send } from "lucide-react";
 import { Terminal } from "@xterm/xterm";
+import { requestReauthentication } from "../../api";
 import { copyText } from "../../lib/clipboard";
 
 const URL_PATTERN = /https?:\/\/[^\s\x1b]+/g;
@@ -54,6 +55,7 @@ export function AuthTerminal({ provider, socket }: { provider: string; socket: W
     const receive = (event: MessageEvent): void => {
       try {
         const message = JSON.parse(event.data);
+        if (message.type === "auth_terminal_reauth" && message.payload.provider === provider) void requestReauthentication("본인 확인 뒤 방금 입력한 내용을 다시 입력해 주세요.");
         if (message.type !== "auth_terminal_output" || message.payload.provider !== provider) return;
         const data = String(message.payload.data || "");
         terminal.current?.write(data);

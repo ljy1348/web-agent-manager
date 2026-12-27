@@ -37,3 +37,24 @@
   .settings-menu { position: static; }
   .settings-menu-item { min-height: 58px; }
 }
+
+/* Slack·Discord에서 일 시키기(#166) */
+.messenger-card form { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.messenger-card form > label, .messenger-pair > label { display: flex; flex-direction: column; gap: 5px; min-width: 0; font-size: 13px; font-weight: 600; }
+.messenger-card :is(input:not([type="checkbox"]), select, textarea) { width: 100%; min-width: 0; min-height: 40px; padding: 8px 10px; border: 1px solid var(--border-strong); border-radius: 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 14px; font-weight: 400; }
+.messenger-card textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.messenger-card form > .muted, .messenger-card fieldset .muted { margin: -4px 0 4px; font-size: 12px; }
+.messenger-card form > label.messenger-check, .messenger-check { display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 40px; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.messenger-card fieldset { margin: 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; }
+.messenger-card legend { padding: 0 4px; font-size: 13px; font-weight: 600; }
+.messenger-pair { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+.messenger-tabs { display: flex; gap: 6px; margin: 12px 0; }
+.messenger-tabs button { flex: 1; min-height: 40px; }
+.messenger-tabs button.active { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); font-weight: 650; }
+.messenger-error { margin: 0 0 10px; padding: 10px 12px; border: 1px solid var(--border-strong); border-radius: 10px; color: var(--danger, #b3261e); font-size: 13px; overflow-wrap: anywhere; }
+.messenger-card details > summary { min-height: 40px; padding: 8px 0; font-size: 14px; font-weight: 600; cursor: pointer; }
+.messenger-card details ol { margin: 0; padding-left: 20px; font-size: 13px; line-height: 1.7; }
+.messenger-manifest { list-style: none; }
+.messenger-manifest pre { max-height: 180px; margin: 6px 0 0; padding: 10px; overflow: auto; border-radius: 10px; background: var(--surface-muted); font-size: 11px; line-height: 1.45; }
+.messenger-rejected { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; }
+.messenger-rejected span { flex: 1 1 200px; overflow-wrap: anywhere; }

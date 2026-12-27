@@ -42,7 +42,7 @@ describe("Codex 업데이트 환경 (#198)", () => {
 
   it("PATH의 codex가 서버 기본 ~/.codex가 아닌 standalone 설치본이면 그 폴더를 CODEX_HOME으로 넘긴다", () => {
     const { serverHome, otherHome, pathLink } = standaloneLayout();
-    expect(codexUpdateEnvironment(pathLink, {}, serverHome)).toEqual({ CODEX_HOME: fs.realpathSync(otherHome) });
+    expect(codexUpdateEnvironment(pathLink, {}, serverHome)).toEqual({ CODEX_HOME: fs.realpathSync(otherHome).replaceAll("\\", "/") });
   });
 
   it("설치 폴더가 기본 위치와 같거나, CODEX_HOME이 이미 있거나, codex가 없으면 환경을 바꾸지 않는다", () => {

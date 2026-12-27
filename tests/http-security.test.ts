@@ -31,6 +31,8 @@ describe("HTTP 보안 헤더", () => {
   it("공통 CSP와 프레임·MIME·권한 제한을 적용한다", async () => {
     const response = await fetch(await serve("http://127.0.0.1"));
     expect(response.headers.get("content-security-policy")).toContain("frame-ancestors 'none'");
+    // 다른 서버의 그림은 불러오지 못하게 한다.
+    expect(response.headers.get("content-security-policy")).toContain("img-src 'self' data: blob:;");
     expect(response.headers.get("x-frame-options")).toBe("DENY");
     expect(response.headers.get("x-content-type-options")).toBe("nosniff");
     expect(response.headers.get("permissions-policy")).toContain("camera=()");

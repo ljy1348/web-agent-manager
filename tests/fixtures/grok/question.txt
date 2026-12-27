@@ -1,0 +1,40 @@
+
+  /h/sample/grok-probe-demo [Click here to Upgrade]                                            25k / 256k │ [Dashboard]
+
+
+     ❯ Use the ask_user_question tool once with three questions: Q1 "Color?" single: Red, Blue. Q2           6:25 PM
+       "Fruits?" multi-select: Apple, Pear, Plum. Q3 "Size?" single: Small, Large. Then repeat my answers
+       in one line.
+
+
+     ◆ Thought for 5.8s
+
+     세 가지 질문을 한 번에 보내겠습니다. 답을 주시면 한 줄로 그대로 적겠습니다.                             6:25 PM
+
+     ◆ Ask 3 questions
+
+
+
+
+
+
+    ◆ Waiting for answers: 3 questions…                                                             8.8s ⇣25.3k [stop]
+
+  Help improve Grok                                                                                 [Opt out] [Opt in]
+  Off by default. Opt-in to allow SpaceXSI to retain coding data, e.g., prompts, traces, & metrics,
+  for training and debugging purposes. Change anytime via settings.
+  Read Terms and Privacy Policy.
+
+  ┃
+  ┃  Color?
+  ┃
+  ┃
+  ┃  1 (○) Red   Red
+  ┃  2 (○) Blue  Blue
+  ┃  z (○) Type your answer here
+  ┃
+  ┃  [1/3] ↑/↓ navigate · ←/→ question · y copy                                                       Enter:select
+  ┃
+
+  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss  │  Ctrl+e:expand thinking
+

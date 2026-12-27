@@ -1,4 +1,5 @@
-export type Provider = "codex" | "claude" | "grok" | "antigravity";
+import type { Provider } from "./providers";
+export type { Provider };
 
 export interface ProviderMeta {
   id: Provider;
@@ -96,6 +97,12 @@ export interface UsageWindow {
 export interface UsageRecord {
   provider: Provider;
   account_id: number;
+  // 같은 공급자의 카드가 여럿일 때 구분할 계정 이름. 목록을 읽을 때만 채운다(#119).
+  account_label?: string | null;
+  // 다른 컴퓨터의 사용량과 같은 계정인지 비교할 해시. 알 수 없으면 null이다(#121).
+  account_key?: string | null;
+  // macOS에서 Claude 로그인 정보를 키체인에서 읽는지. macOS가 아니거나 Claude가 아니면 없다(#207).
+  claude_keychain?: "off" | "on" | "blocked" | null;
   monitor_status: "starting" | "ready" | "refreshing" | "error" | "stopped";
   data_status: "fresh" | "stale" | "unavailable";
   error_code:
@@ -191,6 +198,12 @@ export interface NativeSubagentDetail {
 }
 
 export type QueuedPromptStatus = "queued" | "sending" | "failed";
+
+// CLI가 받아 두고 아직 시작하지 않은 글. canSendNow는 CLI가 바로 보내기 단축키를 안내하고 있는지다(#133).
+export interface CliQueueState {
+  items: string[];
+  canSendNow: boolean;
+}
 
 export interface QueuedPromptItem {
   id: string;

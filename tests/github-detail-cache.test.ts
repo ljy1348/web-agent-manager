@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { createGitRouter } from "../src/server/routes/git-routes";
+import { WINDOWS } from "./support/platform";
 
 const cleanup: Array<() => void> = [];
 
@@ -84,7 +85,8 @@ esac
   };
 }
 
-describe("GitHub 조회 비용 줄이기", () => {
+// 첫 줄로 실행 프로그램을 정하는 가짜 gh는 Windows에서 실행되지 않는다. 실제 gh.exe와 부르는 방법은 같다.
+describe.skipIf(WINDOWS)("GitHub 조회 비용 줄이기", () => {
   it("같은 이슈를 두 번 열어도 gh는 한 번만 실행된다", async () => {
     const { database, repoPath, baseUrl, ghCalls } = createHarness();
     const project = database.prepare("SELECT id FROM projects WHERE path = ?").get(repoPath) as { id: number };

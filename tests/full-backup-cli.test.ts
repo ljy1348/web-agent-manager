@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { FullBackupService } from "../src/server/services/full-backup";
+import { mode } from "./support/platform";
 
 const roots: string[] = [];
 
@@ -61,7 +62,7 @@ describe("전체 백업 offline 복구 CLI", () => {
     expect(output.verifiedRestorable).toBe(true);
     expect(output.counts).toMatchObject({ projects: 1, chats: 1, agent_tasks: 0, verification_runs: 0 });
     expect(path.dirname(output.archive)).toBe(path.join(dataDir, "full-backups"));
-    expect(fs.statSync(output.archive).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(output.archive).mode & 0o777).toEqual(mode(0o600));
     expect(fs.readFileSync(databaseFile).equals(before)).toBe(true);
     expect(fs.readdirSync(path.join(dataDir, "full-backups")).filter((name) => name.endsWith(".wambackup"))).toHaveLength(1);
     expect(`${result.stdout}\n${result.stderr}`).not.toContain(backupPassphrase);

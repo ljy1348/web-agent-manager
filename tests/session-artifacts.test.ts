@@ -9,7 +9,7 @@ import { loadConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { createFileRouter } from "../src/server/routes/file-routes";
-import { claudeProjectSlug, resolveSessionArtifactPath } from "../src/server/services/session-artifacts";
+import { assertSafeArtifactRelativePath, claudeProjectSlug, resolveSessionArtifactPath } from "../src/server/services/session-artifacts";
 
 const tempDirs: string[] = [];
 const openDatabases: AppDatabase[] = [];
@@ -106,7 +106,7 @@ describe("세션 전용 외부 산출물 화이트리스트(Claude scratchpad·A
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, otherSessionImage, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, escapingSymlink, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, hiddenFile, { tmpDirs: [fakeTmp] })).toThrow("숨김 경로");
-    expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, keyFile, { tmpDirs: [fakeTmp] })).toThrow("키·인증서");
+    expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, keyFile, { tmpDirs: [fakeTmp] })).toThrow("민감한 산출물");
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, chatId, outsideSecret, { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
 
     // scratchpad 디렉터리 자체가 외부 디렉터리로 심볼릭 링크된 탈출도 거부한다.
@@ -124,6 +124,11 @@ describe("세션 전용 외부 산출물 화이트리스트(Claude scratchpad·A
     const symlinkScratchpad = path.join(symlinkSessionParent, "scratchpad");
     fs.symlinkSync(unrelatedDir, symlinkScratchpad);
     expect(() => resolveSessionArtifactPath(database, undefined, projectId, symlinkChatId, path.join(symlinkScratchpad, "private.txt"), { tmpDirs: [fakeTmp] })).toThrow("허용된 세션 산출물 경로가 아닙니다.");
+  });
+
+  it("같은 파일로 열리는 다른 표기로도 민감한 산출물을 열 수 없다", () => {
+    for (const name of ["ID_RSA", "id_r\u200bsa", "ＩＤ_rsa", "\u200b.env", "a/\u200d.system_generated/log"]) expect(() => assertSafeArtifactRelativePath(name), name).toThrow();
+    expect(() => assertSafeArtifactRelativePath("보고서/결과.md")).not.toThrow();
   });
 
   it("Antigravity 세션의 brain 아티팩트는 허용하되 .system_generated 내부 로그는 차단한다", () => {

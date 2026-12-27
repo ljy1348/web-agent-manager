@@ -99,6 +99,8 @@ foreach ($cli in @("claude", "codex")) {
 
 Write-Step "의존성 설치"
 # lockfile을 지키는 npm ci만 쓴다. 배포 zip은 dist가 이미 빌드돼 있고, git 저장소는 소스에서 빌드한다.
+# 업데이트 도중 꺼져 dist가 치워져 있으면 먼저 되돌린다(#118).
+& node.exe (Join-Path $Root "start-server.mjs") --restore-only
 if (Test-Path (Join-Path $Root "dist/server/src/server/index.js")) {
     & npm.cmd ci --omit=dev
     if ($LASTEXITCODE -ne 0) { throw "의존성 설치(npm ci --omit=dev)에 실패했습니다. 위 오류를 확인하세요." }

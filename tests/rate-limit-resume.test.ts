@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { isRateLimitRecovered, parseResetTime, usageRecoveryWindow } from "../src/server/services/rate-limit-resume";
+import { describe, expect, it, vi } from "vitest";
+import { isRateLimitRecovered, parseLimitResetTime, parseResetTime, RateLimitResumeService, usageRecoveryWindow } from "../src/server/services/rate-limit-resume";
 
 describe("parseResetTime", () => {
   it("direct collector의 ISO 절대 시각은 오늘/내일로 다시 추측하지 않는다", () => {
@@ -123,5 +123,52 @@ describe("parseResetTime 정각 리셋 문구(#94)", () => {
     expect(parseResetTime("resets 3am (Asia/Seoul)", now)?.toISOString()).toBe(expected);
     expect(parseResetTime("You've hit your limit · resets 3am (Asia/Seoul)", now)?.toISOString()).toBe(expected);
     expect(parseResetTime("3am (Asia/Seoul)", now)?.toISOString()).toBe(expected);
+  });
+});
+
+describe("주간 한도 대기(#172)", () => {
+  const now = new Date("2026-12-23T14:24:45Z");
+  const weeklyReset = "2026-12-25T16:00:00.000Z";
+  const usage = (session: number, weekly: number) => ({
+    resetAt: "2026-12-23T17:20:00.000Z", remainingPercent: session,
+    detailsJson: JSON.stringify({ windows: [
+      { id: "session", label: "", usedPercent: 100 - session, remainingPercent: session, resetAt: "2026-12-23T17:20:00.000Z" },
+      { id: "weekly_all", label: "", usedPercent: 100 - weekly, remainingPercent: weekly, resetAt: weeklyReset },
+    ] }),
+  });
+
+  it("화면 전체에서도 한도 문구의 날짜와 시각을 읽는다", () => {
+    const screen = ["● 12:34에 시작한 작업", "  ⎿  You've hit your weekly limit · resets Dec 26, 1am (Asia/Seoul)", "  What do you want to do?", "    2. Wait here, then continue automatically at Dec 26, 1am"].join("\n");
+    expect(parseLimitResetTime(screen, now)?.toISOString()).toBe(weeklyReset);
+    expect(parseLimitResetTime("You've hit your weekly limit · resets Dec 26, 1:30am (Asia/Seoul)", now)?.toISOString()).toBe("2026-12-25T16:30:00.000Z");
+    expect(parseLimitResetTime("You've hit your session limit · resets 1:20am (Asia/Seoul)", now)?.toISOString()).toBe("2026-12-23T16:20:00.000Z");
+    expect(parseLimitResetTime("You've hit your usage limit. ... or try again at Jul 13th, 2026 12:14 AM.", new Date("2026-07-12T00:00:00Z"))?.toISOString()).toBe("2026-07-12T15:14:00.000Z");
+  });
+
+  it("5시간 창에 여유가 있어도 걸린 주간 창이 회복돼야 재개 대상으로 본다", () => {
+    const pick = (row: ReturnType<typeof usage>, resumeAfter: string | null) => usageRecoveryWindow(row, "session", ["session", "weekly_all"], resumeAfter, now).remainingPercent;
+    expect(pick(usage(60, 0), null)).toBe(0);
+    expect(pick(usage(60, 1), weeklyReset)).toBe(1);
+    expect(pick(usage(60, 100), weeklyReset)).toBe(100);
+    // 5시간 한도에 걸린 대기는 주간이 조금 남아 있어도 5시간 창으로 판단한다.
+    expect(pick(usage(0, 5), "2026-12-23T17:20:00.000Z")).toBe(0);
+  });
+
+  it("주간 한도가 풀리기 전에는 대기를 지우지 않고, 초기화권을 쓰면 바로 이어 간다", async () => {
+    let row = usage(60, 0); let waiting = true; const sent: number[] = [];
+    const database = { prepare: (sql: string) => ({
+      all: () => sql.includes("FROM usage_status") ? [{ provider: "claude", accountId: 2, ...row }] : waiting ? [{ chatId: 7, provider: "claude", resumeAfter: weeklyReset, accountId: 2 }] : [],
+      run: () => { if (sql.startsWith("DELETE")) waiting = false; },
+    }) };
+    const service = new RateLimitResumeService(database as never, { sendPromptIfRunning: async (id: number) => { sent.push(id); return true; } } as never, { notify: async () => undefined } as never, { broadcast: () => undefined } as never,
+      [{ id: "claude", displayLabel: "Claude", usageWindowId: "session", usageResetWindowIds: ["session", "weekly_all"] }] as never);
+    vi.useFakeTimers({ now });
+    try {
+      await (service as unknown as { tick(): Promise<void> }).tick();
+      expect({ waiting, sent }).toEqual({ waiting: true, sent: [] });
+      row = usage(100, 100);
+      await (service as unknown as { tick(): Promise<void> }).tick();
+      expect({ waiting, sent }).toEqual({ waiting: false, sent: [7] });
+    } finally { vi.useRealTimers(); }
   });
 });

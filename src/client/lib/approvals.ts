@@ -1,37 +1,19 @@
 import type { ApprovalAction, ChatActivity, Json } from "../types";
+import { recentlyDoneInApp } from "../../shared/external-done";
+import { isWriteInOption } from "../../shared/prompt-input";
+import { approvalDetail, type ApprovalDetail } from "../../shared/approval-detail";
 
-// Claude 훅의 tool_input은 도구마다 필드가 달라, 사용자가 뭘 승인하는지 한눈에 알아볼 수 있는
-// 대표 필드(명령어·파일 경로)만 뽑는다. 없으면 전체를 짧게 잘라 보여준다.
-function summarizeToolInput(toolInput: Json | undefined): string {
-  if (!toolInput || typeof toolInput !== "object") return "";
-  // ExitPlanMode는 plan 필드에 실제 검토해야 할 계획 전문(수 KB)을 담고 있다. 아래 JSON.stringify
-  // 300자 자르기에 걸리면 줄바꿈이 이스케이프된 채 앞부분만 잘려 나와 계획을 제대로 볼 수 없었다
-  // (실제 승인 화면에서 재현·확인됨) — 이 필드가 있으면 그대로(자르지 않고) 보여준다.
-  if (typeof toolInput.plan === "string") return toolInput.plan;
-  if (typeof toolInput.command === "string") return toolInput.command;
-  if (typeof toolInput.file_path === "string") return toolInput.file_path;
-  if (typeof toolInput.path === "string") return toolInput.path;
-  try {
-    return JSON.stringify(toolInput).slice(0, 300);
-  } catch {
-    return "";
-  }
+// 승인 요청에 든 값을 모두 꺼낸다. 읽을 수 없는 요청은 유형만 보여주고 허용하지 못하게 한다.
+export function approvalContent(item: Json): ApprovalDetail {
+  try { return approvalDetail(item.request_type, JSON.parse(item.request_payload || "{}")); }
+  catch { return { title: "", fields: [{ name: "", value: item.request_type }], session: [], incomplete: true }; }
 }
 
-// 승인 요청 본문을 채팅창과 메뉴에서 표시할 요약으로 변환한다.
+// 승인 요청 본문을 글 하나로 바꾼다.
 export function approvalSummary(item: Json): string {
-  try {
-    const payload = JSON.parse(item.request_payload || "{}");
-    // Claude PermissionRequest 훅은 {summary}가 아니라 tool_name/tool_input을 그대로 담아 보내므로,
-    // 그냥 두면 화면에 "permission"이라는 요청유형 이름만 뜨고 정작 뭘 승인하는지 안 보였다.
-    if (item.request_type === "permission" && payload.tool_name) {
-      const detail = summarizeToolInput(payload.tool_input);
-      return detail ? `${payload.tool_name}: ${detail}` : String(payload.tool_name);
-    }
-    return payload.summary || item.request_type;
-  } catch {
-    return item.request_type;
-  }
+  const { title, fields } = approvalContent(item);
+  const text = fields.map(({ name, value }) => name ? `${name}: ${value}` : value).join("\n");
+  return title && text ? `${title}: ${text}` : title || text;
 }
 
 export interface AskUserQuestionOption { label: string; description?: string; index?: string }
@@ -54,6 +36,8 @@ export interface PlanReviewSpec {
   title: string;
   plan: string;
   toolName?: string;
+  // 계획 말고 함께 온 값. 승인하면 같이 적용되므로 카드에 모두 보여준다.
+  extra?: ApprovalDetail["fields"];
 }
 
 // permission 요청이 AskUserQuestion 도구 호출이면 실제 질문·선택지 배열을 반환한다(아니면 null).
@@ -71,7 +55,7 @@ export function askUserQuestionPayload(item: Json): AskUserQuestionEntry[] | nul
   }
 }
 
-// Claude AskUserQuestion · Codex requestUserInput · Antigravity 터미널 번호 질문을 단일 질문 카드 규격으로 해석한다.
+// Claude AskUserQuestion · Codex requestUserInput · 터미널 질문(Codex·Grok·Antigravity·Claude)을 단일 질문 카드 규격으로 해석한다.
 export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec | null {
   const claudeQuestions = askUserQuestionPayload(item);
   if (claudeQuestions) return { mode: "claude_hook", questions: claudeQuestions };
@@ -97,7 +81,7 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
         }));
       return questions.length ? { mode: "codex_user_input", questions } : null;
     }
-    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options) && payload.options.length >= 2) {
+    if (item.request_type === "tool_permission_prompt" && payload.interactiveQuestion && Array.isArray(payload.options)) {
       const options: AskUserQuestionOption[] = payload.options
         .filter((opt: Json) => opt && typeof opt.label === "string")
         .map((opt: Json, index: number) => ({
@@ -105,13 +89,15 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
           label: String(opt.label),
           description: typeof opt.description === "string" && opt.description ? opt.description : undefined,
         }));
-      if (options.length >= 2) {
+      // 선택지가 없으면 글로만 답하는 질문이다(#227).
+      if (options.length >= 2 || !options.length) {
         return {
           mode: "terminal_menu",
           questions: [{
             question: typeof payload.question === "string" && payload.question.trim() ? payload.question.trim() : "선택지를 골라주세요",
             options,
-            isOther: options.some((opt) => /^(?:other|직접\s*입력)\b/i.test(opt.label)),
+            multiSelect: payload.multiSelect === true,
+            isOther: options.some((opt) => isWriteInOption(opt.label)),
           }],
         };
       }
@@ -122,27 +108,47 @@ export function interactiveQuestionPayload(item: Json): InteractiveQuestionSpec 
   return null;
 }
 
-// Claude ExitPlanMode 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
+// Claude ExitPlanMode · auto mode 우측 플랜 사이드바 등 계획 본문(plan)을 검토·승인·수정 요청하는 전용 카드 규격을 추출한다.
 export function planReviewPayload(item: Json): PlanReviewSpec | null {
-  if (item.request_type !== "permission") return null;
   try {
     const payload = JSON.parse(item.request_payload || "{}");
+    if (item.request_type === "plan_sidebar_review") {
+      const plan = typeof payload.plan === "string" ? payload.plan.trim() : "";
+      if (!plan) return null;
+      return {
+        title: typeof payload.title === "string" && payload.title.trim() ? payload.title.trim() : "계획 검토 · 실행 승인",
+        plan,
+        toolName: "PlanSidebar",
+      };
+    }
+    if (item.request_type !== "permission") return null;
     const plan = typeof payload.tool_input?.plan === "string" ? payload.tool_input.plan.trim() : "";
     if (!plan) return null;
     const toolName = typeof payload.tool_name === "string" ? payload.tool_name : undefined;
-    if (toolName && toolName !== "ExitPlanMode" && !/plan/i.test(toolName)) return null;
-    return {
-      title: toolName === "ExitPlanMode" ? "계획 검토 · 실행 승인" : `계획 검토 (${toolName || "Plan"})`,
-      plan,
-      toolName,
-    };
+    // 이름에 plan이 든 다른 도구는 계획 승인이 아니라 실행이므로 일반 카드로 보여준다.
+    if (toolName !== "ExitPlanMode") return null;
+    const extra = approvalContent(item).fields.filter(({ name }) => name);
+    return { title: "계획 검토 · 실행 승인", plan, toolName, ...(extra.length ? { extra } : {}) };
   } catch {
     return null;
   }
 }
 
-// 승인 요청 유형에 맞는 버튼 라벨을 반환한다.
+// 승인 요청 유형에 맞는 버튼 라벨을 반환한다. 전체를 보여주지 못한 요청은 거부만 할 수 있다.
 export function approvalActions(item: Json): ApprovalAction[] {
+  return approvalContent(item).incomplete ? [{ decision: "decline", label: "거부", className: "danger" }] : allActions(item);
+}
+
+// 작업 폴더 밖 접근 요청이면 계속 허용할 폴더와 옮길 수 있는 worktree를 꺼낸다.
+export function outsideRequest(item: Json): { folders: string[]; worktree: string | null } | null {
+  if (item.request_type !== "permission") return null;
+  try {
+    const { outside, folders, worktree } = JSON.parse(item.request_payload || "{}");
+    return Array.isArray(outside) ? { folders: Array.isArray(folders) ? folders : [], worktree: typeof worktree === "string" ? worktree : null } : null;
+  } catch { return null; }
+}
+
+function allActions(item: Json): ApprovalAction[] {
   if (item.request_type === "rate_limit_options") return [
     { decision: "accept", label: "재설정까지 대기", className: "primary" },
     { decision: "acceptForSession", label: "플랜 업그레이드" },
@@ -170,6 +176,14 @@ export function approvalActions(item: Json): ApprovalAction[] {
     { decision: "accept", label: "예 (y)", className: "primary" },
     { decision: "decline", label: "아니오 (n)", className: "danger" },
   ];
+  // 작업 폴더 밖 접근(#268)은 폴더를 이 채팅에서 계속 허용하거나, 다른 worktree면 채팅을 그곳으로 옮길 수 있다(#267).
+  const outside = outsideRequest(item);
+  if (outside) return [
+    { decision: "accept", label: "1회 허용", className: "primary" },
+    ...(outside.folders.length ? [{ decision: "acceptForSession", label: "이 폴더 계속 허용" }] : []),
+    ...(outside.worktree ? [{ decision: "acceptAndMove", label: "허용하고 채팅 옮기기" }] : []),
+    { decision: "decline", label: "거부", className: "danger" },
+  ];
   // Codex PermissionRequest 훅(#95)은 허용/거부만 돌려줄 수 있어 세션 단위 허용이 없다. 버튼을 두면
   // 1회 허용과 똑같이 동작해 오해를 부르므로 두 가지만 보여준다.
   if (item.request_type === "permission" && item.provider === "codex") return [
@@ -193,11 +207,23 @@ export function approvalActions(item: Json): ApprovalAction[] {
   ];
 }
 
+// 대기 중인 채팅이라도 뒤에서 도는 서브 에이전트가 있으면 따로 알린다(#108). 다른 상태는 그대로 둔다.
+export function withBackgroundWork(activity: ChatActivity, subagents = 0): ChatActivity {
+  return activity.className === "idle" && subagents > 0 ? { label: `뒤에서 작업중 ${subagents}`, className: "background" } : activity;
+}
+
 // 채팅의 실행 상태와 pending 승인을 합쳐 사용자가 볼 작업 상태를 계산한다. busy는 서버가 채팅별로 DB에
 // 영속화해 관리하는 값을 그대로 받되, 종료 상태는 남아 있는 옛 busy 값보다 우선한다.
+// 서버가 목록에 넣어 준 서브 에이전트 수(working_subagents)도 반영해, 어느 화면에서 봐도 같은 상태가 나오게 한다(#229).
 export function chatActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
+  return withBackgroundWork(ownActivity(chat, pendingApprovals), Number(chat.working_subagents) || 0);
+}
+
+function ownActivity(chat: Json, pendingApprovals: Json[]): ChatActivity {
   if (pendingApprovals.some((item) => item.chat_id === chat.id)) return { label: "권한 요청", className: "needs-approval" };
   if (!!chat.rate_limit_waiting) return { label: "리밋 대기", className: "rate-limited" };
+  if (!!chat.external_busy && ["stopped", "error"].includes(chat.status)) return { label: "앱 작업중", className: "working" };
+  if (chat.status === "stopped" && recentlyDoneInApp(chat.external_done_at)) return { label: "앱 완료", className: "completed" };
   if (chat.status === "stopped") return { label: "종료", className: "stopped" };
   if (!!chat.busy || ["starting", "resuming", "stopping"].includes(chat.status)) return { label: "작업중", className: "working" };
   if (chat.status === "running") return { label: "대기중", className: "idle" };

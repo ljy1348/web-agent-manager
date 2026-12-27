@@ -123,7 +123,7 @@ describe("터미널 인스턴스 수명", () => {
 
   it("재구독은 rAF에 의존하지 않고 현재 행 수를 다시 계산한다", () => {
     const text = source("src/client/features/terminal/TerminalPanel.tsx");
-    const start = text.indexOf("return subscribeTerminalWhenReady(");
+    const start = text.indexOf("const stop = subscribeTerminalWhenReady(");
     const end = text.indexOf("}, [chat?.id, socket]);", start);
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
@@ -132,5 +132,7 @@ describe("터미널 인스턴스 수명", () => {
     expect(subscribeEffect).toContain("terminalRowsForHeight(instance, hostElement)");
     expect(subscribeEffect).not.toContain("requestAnimationFrame");
     expect(subscribeEffect).toContain("terminal.current?.clear()");
+    // 화면을 떠나면 구독을 풀어 위로 스크롤한 상태가 서버에 남지 않게 한다(#172).
+    expect(subscribeEffect).toContain('type: "unsubscribe_terminal"');
   });
 });

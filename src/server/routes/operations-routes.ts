@@ -2,10 +2,11 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ApprovalService } from "../services/approval";
 import type { UsageMonitor } from "../services/usage-monitor";
-import type { SystemMetricsService } from "../services/system-metrics";
+import { withoutProcesses, type SystemMetricsService } from "../services/system-metrics";
+import type { SystemSecurityService } from "../services/system-security";
 import type { SlackNotifier } from "../services/slack";
 import type { NtfyNotifier } from "../services/ntfy";
 import type { Provider } from "../../shared/types";
@@ -17,6 +18,7 @@ import { ProviderCapabilityRegistry } from "../services/provider-capabilities";
 import type { CodexStructuredShadowService } from "../services/codex-structured-shadow";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
+import { resolveCliUpdate } from "../services/homebrew-update";
 
 const runFile = promisify(execFile);
 
@@ -34,6 +36,7 @@ async function version(command: string, args: string[]): Promise<string | null> 
 // 어댑터가 선언한 고정 명령만 직접 실행한다. 셸을 거치지 않아 공급자·요청값이 임의 명령으로
 // 해석되지 않으며, 설치 파일 다운로드 시간을 고려해 버전 조회보다 긴 제한을 둔다.
 async function updateCli(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+  ({ command, args, env } = resolveCliUpdate({ command, args, env }));
   const resolved = resolveExecutableCommand(command, args, findExecutable);
   await runFile(resolved.command, resolved.args, { timeout: 5 * 60_000, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) });
 }
@@ -51,6 +54,7 @@ export function createOperationsRouter(
   readVersion: typeof version = version,
   runCliUpdate: typeof updateCli = updateCli,
   codexShadow?: Pick<CodexStructuredShadowService, "snapshot" | "probeChat">,
+  security?: Pick<SystemSecurityService, "check">,
 ): Router {
   const router = Router();
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
@@ -174,7 +178,7 @@ export function createOperationsRouter(
     // 실려 손님에게 보일 이유가 없고, 목록만 보이면 눌러도 403인 카드가 뜬다.
     // 403이 아니라 빈 목록인 것은 클라이언트 loadCore가 여러 API를 Promise.all로 묶어, 한 곳이
     // 실패하면 임시 사용자 화면 전체 로딩이 깨지기 때문이다.
-    if (request.authSession?.temporary) return response.json({ approvals: [] });
+    if (isLimitedViewer(request)) return response.json({ approvals: [] });
     const rows = database.prepare(`
       SELECT a.*, c.title AS chat_title, c.project_id AS chat_project_id, c.origin AS chat_origin,
              d.id AS delegation_id, d.source_chat_id AS delegation_source_chat_id
@@ -193,10 +197,9 @@ export function createOperationsRouter(
     `).all();
     response.json({ approvals: rows });
   });
-  // 임시 세션이 accept를 누르면 강한 권한으로 실행 중인 AI의 도구 실행이 그대로 이어지고,
-  // 거부·취소도 남의 작업 흐름을 막을 수 있어 결정 자체를 차단한다. 정식 일반 사용자 계정의
-  // 승인 권한은 그대로 둔다.
-  router.post("/approvals/:id/decision", requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  // 허용하면 강한 권한으로 실행 중인 AI의 도구 실행이 그대로 이어지고, 거부·취소도 남의 작업 흐름을
+  // 막을 수 있어 결정은 관리자만 한다.
+  router.post("/approvals/:id/decision", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
       const decision = String(request.body?.decision);
       const approvalId = String(request.params.id);
@@ -206,6 +209,14 @@ export function createOperationsRouter(
         approvals.dismiss(approvalId, request.authUser!);
         writeAudit(database, request.authUser!.id, "approval.dismiss", "approval", approvalId, {});
         response.status(204).end();
+        return;
+      }
+      // 작업 폴더 밖의 worktree를 허용하면서 채팅도 그 폴더로 옮긴다(#267).
+      if (decision === "acceptAndMove") {
+        void approvals.acceptAndMove(approvalId, request.authUser!).then((move) => {
+          writeAudit(database, request.authUser!.id, "approval.decide", "approval", approvalId, { decision });
+          response.json(move);
+        }).catch(next);
         return;
       }
       if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) throw new Error("유효하지 않은 승인 결정입니다.");
@@ -242,6 +253,18 @@ export function createOperationsRouter(
       next(error);
     }
   });
+  // macOS 키체인에서 Claude 로그인 정보를 읽어도 되는지 관리자가 정한다(#207).
+  router.put("/usage/claude/keychain", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const enabled = request.body?.enabled;
+      if (typeof enabled !== "boolean") return void response.status(400).json({ error: "켜고 끄는 값이 필요합니다." });
+      usage.setClaudeKeychainEnabled(enabled);
+      writeAudit(database, request.authUser!.id, "usage.claude_keychain", "provider", "claude", { enabled });
+      response.json({ enabled });
+    } catch (error) {
+      next(error);
+    }
+  });
   // 가치가 있는 초기화권 소모는 관리자만 가능하며, 서비스가 실제 잔여량과 중복 요청을 다시 검증한다.
   router.post("/usage/:provider/reset-credit/redeem", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
@@ -262,10 +285,12 @@ export function createOperationsRouter(
   });
   // 마지막 사용량 조회 때 파서에 실제로 넘어간 원본 화면 텍스트를 그대로 보여준다 — 파싱이 왜
   // 실패·이상하게 됐는지 숫자만으로는 알기 어려워, 실제 CLI 화면을 웹에서 바로 확인할 수 있게 한다.
-  router.get("/usage/:provider/snapshot", (request, response, next) => {
+  // 로그인한 계정의 주소 같은 화면 글이 그대로 나올 수 있어 관리자에게만 준다.
+  router.get("/usage/:provider/snapshot", requireAdmin, (request, response, next) => {
     try {
-      const provider = getProvider(request.params.provider);
-      response.json({ snapshot: usage.snapshot(provider) });
+      const provider = getProvider(String(request.params.provider));
+      const accountId = Number(request.query.accountId);
+      response.json({ snapshot: usage.snapshot(provider, Number.isInteger(accountId) && accountId > 0 ? accountId : undefined) });
     } catch (error) {
       next(error);
     }
@@ -289,7 +314,20 @@ export function createOperationsRouter(
       next(error);
     }
   });
-  router.get("/system", (_request, response) => response.json(metrics.snapshot()));
+  router.get("/system", (request: AuthenticatedRequest, response) => {
+    const snapshot = metrics.snapshot();
+    // 프로세스 목록에는 맡긴 작업의 채팅 제목이 들어 있어 손님에게는 뺀다.
+    response.json(isLimitedViewer(request) ? { latest: snapshot.latest && withoutProcesses(snapshot.latest), recent: snapshot.recent.map(withoutProcesses) } : snapshot);
+  });
+  // 이 컴퓨터의 서버 설정과 내부망 노출을 읽기만 해서 점검한다. 연결된 컴퓨터에도 같은 경로로 묻는다(#269).
+  router.get("/system/security-check", requireAdmin, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!security) throw new Error("이 서버에서는 보안 점검을 쓸 수 없습니다.");
+      const result = await security.check();
+      writeAudit(database, request.authUser!.id, "system.security_check", "system", null, { danger: result.items.filter((item) => item.level === "danger").length, warn: result.items.filter((item) => item.level === "warn").length });
+      response.json(result);
+    } catch (error) { next(error); }
+  });
   // 대시보드 프로세스 표에서 관리자가 직접 종료(SIGTERM)·강제 종료(SIGKILL)할 수 있게 한다.
   // 사용자의 결정으로 외부망 관리자에게도 허용하되, 서버 자기 자신과 init(pid 1)은 계속 거부한다.
   router.post("/system/processes/:pid/kill", requireAdmin, (request: AuthenticatedRequest, response, next) => {
@@ -305,6 +343,8 @@ export function createOperationsRouter(
       process.kill(pid, force ? "SIGKILL" : "SIGTERM");
       writeAudit(database, request.authUser!.id, "process.kill", "process", String(pid), { force });
       response.status(202).json({ accepted: true });
+      // 신호를 받은 프로세스가 정리하고 꺼질 틈을 준 뒤 목록을 고친다.
+      setTimeout(() => void metrics.refreshProcesses(), 1_000).unref();
     } catch (error) {
       next(error instanceof Error && (error as NodeJS.ErrnoException).code === "ESRCH" ? new Error("이미 종료된 프로세스입니다.") : error);
     }

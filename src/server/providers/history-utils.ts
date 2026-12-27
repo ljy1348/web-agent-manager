@@ -71,3 +71,22 @@ export function attachTurnTokenUsage(messages: HistoryMessage[], added: HistoryT
   if (holder >= 0 && holder !== target) messages[holder] = { ...messages[holder], tokenUsage: undefined };
   messages[target] = { ...messages[target], tokenUsage: total };
 }
+
+const MAX_DIFF_LINES = 1_000;
+
+// CLI가 기록한 변경을 diff 화면이 읽는 통합 diff로 만든다(#138). 작업 폴더 안의 파일은 상대 경로로 줄인다.
+export function fileChangeDiff(file: string, cwd: string, change: { body?: string; added?: string; deleted?: string; movedTo?: string }): string {
+  const label = (value: string): string => (cwd && value.startsWith(`${cwd}/`) ? value.slice(cwd.length + 1) : value);
+  const quote = (value: string): string => (/[\s"]/.test(value) ? JSON.stringify(value) : value);
+  const from = label(file);
+  const to = label(change.movedTo ?? file);
+  const header = [`diff --git ${quote(`a/${from}`)} ${quote(`b/${to}`)}`];
+  if (change.movedTo) header.push(`rename from ${from}`, `rename to ${to}`);
+  const whole = change.added ?? change.deleted;
+  if (whole === undefined) return [...header, change.body ?? ""].join("\n").trimEnd();
+  const lines = whole ? whole.replace(/\n$/, "").split("\n") : [];
+  const added = change.added !== undefined;
+  const shown = lines.slice(0, MAX_DIFF_LINES).map((line) => `${added ? "+" : "-"}${line}`);
+  if (lines.length > MAX_DIFF_LINES) shown.push(` … ${lines.length - MAX_DIFF_LINES}줄 생략`);
+  return [...header, added ? "new file mode 100644" : "deleted file mode 100644", ...(lines.length ? [added ? `@@ -0,0 +1,${lines.length} @@` : `@@ -1,${lines.length} +0,0 @@`] : []), ...shown].join("\n");
+}

@@ -1,9 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAllowedPath, safeBasename } from "../src/server/core/security";
 import { assertNonSensitiveRelativePath, resolveNonSensitiveProjectPath, resolveProjectPath } from "../src/server/routes/helpers";
+import { allRoots } from "./support/platform";
 
 const temporaryRoots: string[] = [];
 
@@ -36,6 +37,8 @@ describe("프로젝트 파일 경계", () => {
     expect(() => assertNonSensitiveRelativePath(".codex/config.toml")).toThrow();
     expect(() => assertNonSensitiveRelativePath(".claude/settings.json")).toThrow();
     expect(() => assertNonSensitiveRelativePath("AGENTS.md")).toThrow();
+    for (const name of ["AGENTſ.md", "docs/AGENTS.\u200bmd", "ﬁle/claude.md", "ſerver.pem", "credentialſ.json"]) expect(() => assertNonSensitiveRelativePath(name), name).toThrow();
+    expect(() => assertNonSensitiveRelativePath("문서/ﬁle ß.md")).not.toThrow();
     expect(() => assertNonSensitiveRelativePath(".env.local")).toThrow();
     expect(() => assertNonSensitiveRelativePath(".env-production")).toThrow();
     expect(() => assertNonSensitiveRelativePath(".web-agent-manager-uploads/1/file.png")).toThrow();
@@ -49,6 +52,21 @@ describe("프로젝트 파일 경계", () => {
     expect(() => assertNonSensitiveRelativePath(".env.local", { allowHidden: true })).not.toThrow();
     expect(() => assertNonSensitiveRelativePath(".claude/settings.json", { allowHidden: true })).not.toThrow();
     expect(() => assertNonSensitiveRelativePath(".git/config", { allowHidden: true })).not.toThrow();
+  });
+
+  it("외부망에서 MFA로 확인했어도 다른 글자나 링크로 같은 비밀 폴더를 열지 못한다", () => {
+    const access = { allowSafeHidden: true };
+    expect(() => assertNonSensitiveRelativePath(".vscode/settings.json", access)).not.toThrow();
+    for (const name of [".ssh/deploy", ".ßh/deploy", ".ẞh/deploy", ".ſsh/deploy", ".Aws/x", ".s\u200bsh/deploy"]) expect(() => assertNonSensitiveRelativePath(name, access), name).toThrow();
+    const root = fs.realpathSync(createRoot()); fs.mkdirSync(path.join(root, ".ssh")); fs.writeFileSync(path.join(root, ".ssh/deploy"), "비밀"); fs.mkdirSync(path.join(root, "모르는 이름")); fs.writeFileSync(path.join(root, "모르는 이름/deploy"), "비밀");
+    // 아직 없는 파일은 링크를 거친 폴더의 실제 이름으로 본다.
+    fs.symlinkSync(path.join(root, ".ssh"), path.join(root, "링크"));
+    expect(() => resolveNonSensitiveProjectPath(root, "링크/새 파일", false, access)).toThrow();
+    // 파일 시스템만 아는 다른 이름이어도 디스크에 적힌 이름으로 막는다.
+    expect(resolveNonSensitiveProjectPath(root, "모르는 이름/deploy", true, access)).toBe(path.join(root, "모르는 이름/deploy"));
+    const native = fs.realpathSync.native;
+    const spy = vi.spyOn(fs.realpathSync, "native").mockImplementation(((target: string) => native(target).replace("모르는 이름", ".ssh")) as never);
+    try { expect(() => resolveNonSensitiveProjectPath(root, "모르는 이름/deploy", true, access)).toThrow(); } finally { spy.mockRestore(); }
   });
 
   it("외부망에서는 symlink가 가리키는 실제 민감 경로도 차단한다", () => {
@@ -73,8 +91,8 @@ describe("프로젝트 파일 경계", () => {
     // WEB_AGENT_MANAGER_ALLOWED_ROOTS를 별도로 설정하지 않고 바로 추가할 수 있어야 한다.
     const siblingA = createRoot();
     const siblingB = createRoot();
-    expect(assertAllowedPath(siblingA, ["/"])).toBe(fs.realpathSync(siblingA));
-    expect(assertAllowedPath(siblingB, ["/"])).toBe(fs.realpathSync(siblingB));
+    expect(assertAllowedPath(siblingA, allRoots(siblingA))).toBe(fs.realpathSync(siblingA));
+    expect(assertAllowedPath(siblingB, allRoots(siblingB))).toBe(fs.realpathSync(siblingB));
   });
 
   it("허용 루트를 명시적으로 좁히면 그 밖의 경로는 여전히 거부한다", () => {

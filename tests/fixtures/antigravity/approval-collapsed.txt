@@ -1,0 +1,20 @@
+● Ran (echo START_MARK; : ' line 01 line 02 line 03 line 04 line 05 line 06 line 07 line 08 li...) (ctrl+o to expand)
+
+Command
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+Requesting permission for:
+   echo START_MARK; : '
+   line 01
+   line 02
+   line 03
+   ⋯ (44 lines hidden)
+
+Run this command?
+> 1. Yes, run command
+  2. Yes, and always allow in this conversation for commands that start with 'echo'
+  3. Yes, and always allow for commands that start with 'echo' (Persist to settings.json)
+  4. No, cancel
+
+  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command
+esc to cancel                                                          Gemini Neon · high · ⚑ 1 needs you · alt+[ agents

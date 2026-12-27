@@ -30,13 +30,13 @@ test("서버 하트비트 ping에 pong으로 답한다", async ({ page }) => {
   await mockApi(page);
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
 
   sendPing();
   await expect.poll(() => received.filter((type) => type === "pong").length, { timeout: 5_000 }).toBe(1);
 
   // 하트비트가 화면 상태를 건드리지 않아야 한다 — ping/pong은 연결 유지 신호일 뿐이다.
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
 });
 
 // 목 API를 한 번에 걸어준다.
@@ -60,7 +60,7 @@ test("하트비트가 끊기면 소켓을 새로 연결한다", async ({ page })
   await page.clock.install();
 
   await page.goto("/");
-  await expect(page.getByRole("heading", { name: "운영 대시보드" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "대시보드", exact: true })).toBeVisible();
   await expect.poll(() => connections, { timeout: 5_000 }).toBe(1);
 
   // 서버 ping이 25초마다 오므로 이 정도 침묵은 정상이다.

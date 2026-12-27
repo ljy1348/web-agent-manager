@@ -10,5 +10,8 @@ contextBridge.exposeInMainWorld("webAgentManagerDesktop", {
   inspectServerUrl: (serverUrl) => ipcRenderer.invoke("web-agent-manager:inspect-server-url", serverUrl),
   localDefaults: () => ipcRenderer.invoke("web-agent-manager:local-defaults"),
   chooseLocal: (settings) => ipcRenderer.invoke("web-agent-manager:choose-local", settings),
+  problemReport: () => ipcRenderer.invoke("web-agent-manager:problem-report"),
+  openIssue: (report) => ipcRenderer.invoke("web-agent-manager:open-issue", report),
+  copyReport: (report) => ipcRenderer.invoke("web-agent-manager:copy-report", report),
   chooseRemote: () => ipcRenderer.invoke("web-agent-manager:choose-remote"),
 });

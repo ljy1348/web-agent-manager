@@ -35,10 +35,10 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
   it("기본은 모두 꺼져 있어 승인 카드로 묻고, 저장한 정책을 요청 유형별로 적용한다", () => {
     const database = createDatabase();
     const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined });
-    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false });
+    expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false, askOutside: true });
     expect(automation.shouldAutoResolve("cli_update")).toBe(false);
 
-    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false });
+    expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true });
     expect(automation.shouldAutoResolve("cli_update")).toBe(true);
     expect(automation.shouldAutoResolve("trust_directory")).toBe(false);
     expect(automation.shouldAutoResolve("terminal_approval")).toBe(false);
@@ -53,8 +53,8 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
     first.close();
     const migrated = createDatabase(dir);
     const policy = new CliPromptAutomation(migrated, [], { notify: async () => undefined });
-    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false });
-    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true });
+    expect(policy.settings()).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true });
+    policy.updateSettings({ autoUpdate: false, autoTrust: false, autoApprove: true, askOutside: true });
     migrated.close();
     const reopened = createDatabase(dir);
     const restored = new CliPromptAutomation(reopened, [], { notify: async () => undefined });
@@ -116,7 +116,7 @@ describe("CLI 업데이트 안내 화면 감지", () => {
 });
 
 // SessionManager가 감지한 화면을 정책에 따라 자동 확정하거나 카드로 안내하는지 확인한다.
-function createManager(options: { auto: boolean; screens: string[]; adapter?: ProviderAdapter }) {
+function createManager(options: { auto: boolean; screens: string[]; adapter?: ProviderAdapter; taskFolder?: boolean }) {
   const adapter = options.adapter ?? new CodexAdapter();
   const keys: string[] = [];
   const chat = { id: 7, provider: adapter.id, tmux_name: "chat_7", status: "starting" };
@@ -126,8 +126,9 @@ function createManager(options: { auto: boolean; screens: string[]; adapter?: Pr
   const database = {
     prepare: (sql: string) => ({
       get: () => sql.includes("FROM chats c JOIN projects") ? chat
-        : sql.includes("SELECT request_type FROM approvals WHERE id") ? { request_type: "cli_update" }
-          : sql.includes("SELECT status FROM chats") ? { status: chat.status } : undefined,
+        : sql.includes("SELECT request_type FROM approvals WHERE id") ? { request_type: created.at(-1)?.requestType }
+          : sql.includes("git_branch LIKE 'wam/%/%'") ? (options.taskFolder ? { 1: 1 } : undefined)
+            : sql.includes("SELECT status FROM chats") ? { status: chat.status } : undefined,
       run: () => ({ changes: 0 }),
       all: () => [],
     }),
@@ -190,6 +191,36 @@ describe("업데이트 안내 화면 처리(SessionManager)", () => {
   it("입력 준비 대기 중 자동화가 켜져 있으면 화면이 넘어갈 때까지 기다린다", async () => {
     const { manager } = createManager({ auto: true, screens: [CODEX_UPDATE_SCREEN, CODEX_UPDATE_SCREEN, CODEX_READY_SCREEN] });
     await expect((manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
+  });
+});
+
+describe("이미 사라진 승인 화면", () => {
+  it("모든 공급자가 화면에 그 요청이 없으면 승인 번호를 보내지 않는다", () => {
+    for (const adapter of [new ClaudeAdapter("", {}), new CodexAdapter(), new GrokAdapter(), new AntigravityAdapter()] as ProviderAdapter[]) {
+      for (const type of ["generic_permission_prompt", "terminal_approval", "tool_permission_prompt", "permission", "confirm_yn"]) {
+        const { manager, keys } = createManager({ auto: false, adapter, screens: ["대화를 마쳤습니다.\n\n❯ \n"] });
+        (manager as any).applyTerminalApproval(7, "accept", type);
+        expect(keys, `${adapter.id} ${type}`).toEqual([]);
+      }
+    }
+  });
+});
+
+describe("나눠 맡긴 작업의 폴더 신뢰 #170", () => {
+  const screen = fs.readFileSync(path.join(__dirname, "fixtures/trust/codex-0.160.0.txt"), "utf8");
+  it("WAM이 직접 만든 작업 폴더만 자동 설정과 관계없이 신뢰하고, 다른 폴더는 사람에게 묻는다", async () => {
+    for (const taskFolder of [true, false]) {
+      const { manager, chat, created, resolved } = createManager({ auto: false, screens: [screen], taskFolder });
+      const terminal = (manager as any).terminals.get(7);
+      (manager as any).detectTerminalApproval(chat, terminal, screen);
+      clearTimeout(terminal.approvalVerifyTimer);
+      (manager as any).confirmTerminalApproval(7, terminal.approvalCandidateFingerprint);
+      expect(created).toEqual([{ requestType: "trust_directory", notify: !taskFolder }]);
+      expect(resolved).toHaveLength(taskFolder ? 1 : 0);
+    }
+    // 보내기 전 준비를 기다리는 동안에도 같은 기준을 쓴다.
+    await expect((createManager({ auto: false, screens: [screen] }).manager as any).waitUntilReady(7, "codex")).rejects.toThrow(/신뢰/);
+    await expect((createManager({ auto: false, screens: [screen, CODEX_READY_SCREEN], taskFolder: true }).manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
   });
 });
 

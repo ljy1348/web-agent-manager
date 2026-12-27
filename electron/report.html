@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>문제 신고</title>
+    <style>
+      * { box-sizing: border-box; }
+      body { margin: 0; height: 100vh; padding: 20px; display: flex; flex-direction: column; gap: 12px; background: #f3f5f2; color: #1f2723; font: 14px system-ui, sans-serif; }
+      h1 { margin: 0; font-size: 20px; }
+      p { margin: 0; color: #526158; line-height: 1.5; }
+      textarea { flex: 1; width: 100%; min-height: 160px; padding: 12px; border: 1px solid #c4cec6; border-radius: 8px; background: #fff; color: inherit; font: 13px/1.5 ui-monospace, Consolas, monospace; resize: none; }
+      div { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+      button { min-height: 40px; padding: 0 16px; border: 1px solid #c4cec6; border-radius: 7px; background: #fff; color: inherit; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+      button.primary { border-color: #23644c; background: #23644c; color: #fff; }
+      #status { color: #526158; font-size: 13px; }
+    </style>
+  </head>
+  <body>
+    <h1>문제 신고</h1>
+    <p>토큰, 이메일, 주소, 폴더와 사용자 이름은 가렸습니다. <b>GitHub에 올리면 누구나 볼 수 있으니</b> 남은 내용이 없는지 확인하고 고쳐 주세요. 아직 아무것도 보내지 않았습니다.</p>
+    <textarea id="report" aria-label="신고 내용" spellcheck="false"></textarea>
+    <div>
+      <button id="open" class="primary" type="button">GitHub 신고 화면 열기</button>
+      <button id="copy" type="button">내용 복사</button>
+      <span id="status" role="status"></span>
+    </div>
+    <script>
+      const report = document.querySelector("#report"); const status = document.querySelector("#status");
+      const run = async (action, done) => { try { await action(); status.textContent = done; } catch (error) { status.textContent = String(error.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, ""); } };
+      void run(async () => { report.value = await window.webAgentManagerDesktop.problemReport(); }, "");
+      document.querySelector("#open").addEventListener("click", () => run(() => window.webAgentManagerDesktop.openIssue(report.value), "브라우저에서 내용을 확인하고 등록하세요."));
+      document.querySelector("#copy").addEventListener("click", () => run(() => window.webAgentManagerDesktop.copyReport(report.value), "복사했습니다."));
+    </script>
+  </body>
+</html>

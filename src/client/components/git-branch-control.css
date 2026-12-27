@@ -10,3 +10,5 @@
   .git-branch-control.inline .git-workspace-badge,
   .git-branch-control.inline .git-branch-trigger > svg:last-child { display: none; }
 }
+/* 제목 옆 좁은 칸에서 긴 Git 오류가 여러 줄로 꺾여 화면을 차지하지 않게 한 줄로 줄인다(#123). */
+.git-branch-control.inline > .git-branch-error { overflow: hidden; min-width: 0; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }

@@ -11,12 +11,17 @@ interface ClientLogEntry {
 
 const MAX_MESSAGE_LENGTH = 2000;
 const MAX_BUFFER = 500;
-const FLUSH_COUNT = 30;
-const FLUSH_INTERVAL_MS = 5000;
+// 오류·경고는 곧 보내고, 평소 동작 기록은 모아 보내 휴대폰 통신을 줄인다(#248).
+const FLUSH_COUNT = 200;
+const PROBLEM_FLUSH_MS = 5_000;
+const QUIET_FLUSH_MS = 120_000;
 
 const buffer: ClientLogEntry[] = [];
 let flushTimer: number | null = null;
+let flushAt = 0;
 let installed = false;
+// 서버가 디버그 기록을 버린다고 알려 주면 보내지 않는다.
+let debugWanted = true;
 
 // 값을 로그 문자열로 안전하게 변환한다.
 function toText(value: unknown): string {
@@ -42,15 +47,24 @@ function flush(useKeepalive = false): void {
     headers: { "Content-Type": "application/json", "x-csrf-token": getCsrfToken() },
     body: JSON.stringify({ entries }),
     keepalive: useKeepalive,
+  }).then((response) => {
+    if (response.headers.get("x-log-debug") !== "0") return;
+    debugWanted = false;
+    for (let index = buffer.length - 1; index >= 0; index -= 1) if (buffer[index].level === "debug") buffer.splice(index, 1);
   }).catch(() => {});
 }
 
 // 로그 한 건을 버퍼에 넣고 배치 전송을 예약한다.
 function enqueue(level: LogLevel, scope: string, message: string): void {
+  if (level === "debug" && !debugWanted) return;
   buffer.push({ at: new Date().toISOString(), level, scope, message: message.slice(0, MAX_MESSAGE_LENGTH) });
   if (buffer.length > MAX_BUFFER) buffer.splice(0, buffer.length - MAX_BUFFER);
-  if (buffer.length >= FLUSH_COUNT) flush();
-  else if (flushTimer === null) flushTimer = window.setTimeout(() => flush(), FLUSH_INTERVAL_MS);
+  if (buffer.length >= FLUSH_COUNT) { flush(); return; }
+  const wait = level === "error" || level === "warn" ? PROBLEM_FLUSH_MS : QUIET_FLUSH_MS;
+  if (flushTimer !== null && flushAt <= Date.now() + wait) return;
+  if (flushTimer !== null) window.clearTimeout(flushTimer);
+  flushAt = Date.now() + wait;
+  flushTimer = window.setTimeout(() => flush(), wait);
 }
 
 export interface ClientLogger {

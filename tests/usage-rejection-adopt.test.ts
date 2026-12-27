@@ -37,7 +37,7 @@ function buildMonitor() {
   const accountId = (database.prepare("SELECT id FROM agent_accounts WHERE provider = 'claude' AND is_default = 1").get() as { id: number }).id;
   const adapter = { id: "claude", parseUsage: () => usageRecord(10, 20) } as unknown as ProviderAdapter;
   const observe = vi.fn();
-  const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, {} as never, { observe } as never);
+  const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, { environment: () => ({}) } as never, { observe } as never);
   const state = { adapter, account: { id: accountId }, rejectedStreak: 0, terminal: { write: vi.fn(), kill: vi.fn() }, busy: true };
   const previous = usageRecord(90, 95);
   database.prepare(`
@@ -297,7 +297,7 @@ describe("사용량 리셋 알림은 계정별로 관찰한다", () => {
       database,
       [adapter],
       { broadcast: vi.fn() } as never,
-      {} as never,
+      { environment: () => ({}) } as never,
       { observe: (provider: string, details: string | null | undefined, _observedAt: Date, accountId: number | undefined) => { observed.push({ provider, details, accountId }); } } as never,
     );
     const defaultState = { adapter, account: defaultAccount, rejectedStreak: 0, terminal: { write: vi.fn(), kill: vi.fn() }, busy: true };

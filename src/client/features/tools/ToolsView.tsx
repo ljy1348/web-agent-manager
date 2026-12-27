@@ -3,21 +3,15 @@ import { LoaderCircle } from "lucide-react";
 import { api } from "../../api";
 import { LoadingState } from "../../components/LoadingState";
 import type { Json } from "../../types";
+import { PROVIDER_OPTIONS, type Provider } from "../../../shared/providers";
 
 type ToolKind = "commands" | "skills" | "marketplace" | "mcp";
-type ProviderFilter = "codex" | "claude" | "grok";
 
 const KINDS: Array<{ id: ToolKind; label: string }> = [
   { id: "commands", label: "Commands" },
   { id: "skills", label: "Skills" },
   { id: "marketplace", label: "Marketplace" },
   { id: "mcp", label: "MCP" },
-];
-
-const PROVIDERS: Array<{ id: ProviderFilter; label: string }> = [
-  { id: "claude", label: "Claude" },
-  { id: "codex", label: "Codex" },
-  { id: "grok", label: "Grok" },
 ];
 
 const STATUS_LABELS: Record<string, string> = {
@@ -55,7 +49,7 @@ function parseJsonField(value: string, label: string): Record<string, string> | 
 }
 
 // MCP 서버 추가·수정·삭제·활성화 조작을 담당하는 편집 폼이다.
-function McpEditor({ provider, project, selected, creating, reload, cancelCreate }: { provider: ProviderFilter; project: Json | null; selected: Json | null; creating: boolean; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
+function McpEditor({ provider, project, selected, creating, reload, cancelCreate }: { provider: Provider; project: Json | null; selected: Json | null; creating: boolean; reload: () => Promise<void>; cancelCreate: () => void }): React.ReactElement {
   const config = selected?.details?.config || {};
   const [name, setName] = useState("");
   const [transport, setTransport] = useState("stdio");
@@ -155,17 +149,18 @@ function McpEditor({ provider, project, selected, creating, reload, cancelCreate
     </div>
     <div className="tool-actions">
       <button className="primary" type="submit">{creating ? "추가" : "저장"}</button>
-      {/* Codex·Grok은 config.toml의 enabled 토글을 지원하고 Claude만 삭제/재추가다. "codex가 아니면 Claude"로 묶으면 Grok이 Claude 취급된다. */}
+      {/* Claude를 뺀 공급자는 설정 파일의 활성 토글을 지원하고 Claude만 삭제/재추가다. "codex가 아니면 Claude"로 묶으면 Grok이 Claude 취급된다. */}
       {!creating && selected && provider !== "claude" && <button type="button" onClick={() => void toggle()}>{enabled ? "비활성화" : "활성화"}</button>}
       {!creating && selected && <button className="danger" type="button" onClick={() => void remove()}>삭제</button>}
       {creating && <button type="button" onClick={cancelCreate}>취소</button>}
+      {provider === "antigravity" && <span className="inline-status">agy는 비밀값 참조를 지원하지 않아 Env·Headers 값이 agy 설정 파일에 그대로 저장됩니다.</span>}
       {status && <span className="inline-status">{status}</span>}
     </div>
   </form>;
 }
 
 export function ToolsView({ project }: { project: Json | null }): React.ReactElement {
-  const [provider, setProvider] = useState<ProviderFilter>("claude");
+  const [provider, setProvider] = useState<Provider>("claude");
   const [kind, setKind] = useState<ToolKind>("commands");
   const [items, setItems] = useState<Json[]>([]);
   const [selectedId, setSelectedId] = useState("");
@@ -207,9 +202,9 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
   useEffect(() => { setSelectedId(""); setCreatingMcp(false); }, [provider, kind, query, project?.id]);
 
   return <section className="tools-shell">
-    <div className="section-head"><div><span className="eyebrow">Provider tools</span><h2>Commands · Skills · Marketplace · MCP</h2></div><div className="action-row">{kind === "mcp" && <button type="button" className="primary" onClick={() => setCreatingMcp(true)}>새 MCP</button>}<button type="button" disabled={loading} onClick={() => void load()}>{loading && <LoaderCircle className="spin" size={14} aria-hidden="true" />}{loading ? "불러오는 중" : "새로고침"}</button></div></div>
+    <div className="section-head"><div><h2>도구</h2></div><div className="action-row">{kind === "mcp" && <button type="button" className="primary" onClick={() => setCreatingMcp(true)}>새 MCP</button>}<button type="button" disabled={loading} onClick={() => void load()}>{loading && <LoaderCircle className="spin" size={14} aria-hidden="true" />}{loading ? "불러오는 중" : "새로고침"}</button></div></div>
     <div className="tools-toolbar">
-      <div className="segmented">{PROVIDERS.map((item) => <button key={item.id} type="button" className={provider === item.id ? "active" : ""} onClick={() => setProvider(item.id)}>{item.label}</button>)}</div>
+      <div className="segmented">{PROVIDER_OPTIONS.map((item) => <button key={item.id} type="button" className={provider === item.id ? "active" : ""} onClick={() => setProvider(item.id)}>{item.label}</button>)}</div>
       <div className="segmented">{KINDS.map((item) => <button key={item.id} type="button" className={kind === item.id ? "active" : ""} onClick={() => setKind(item.id)}>{item.label}</button>)}</div>
       <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="검색" />
     </div>
@@ -228,7 +223,7 @@ export function ToolsView({ project }: { project: Json | null }): React.ReactEle
       </aside>
       <section className="tool-detail">
         {creatingMcp || selected ? <>
-          <div className="tool-detail-head"><div><span className="eyebrow">{creatingMcp ? "mcp" : selected.kind}</span><h3>{creatingMcp ? `새 ${provider} MCP` : selected.label}</h3></div>{!creatingMcp && selected && <span className={`tool-status ${selected.status}`}>{STATUS_LABELS[selected.status] || selected.status}</span>}</div>
+          <div className="tool-detail-head"><div><h3>{creatingMcp ? `새 ${provider} MCP` : selected.label}</h3></div>{!creatingMcp && selected && <span className={`tool-status ${selected.status}`}>{STATUS_LABELS[selected.status] || selected.status}</span>}</div>
           {!creatingMcp && selected && <p>{selected.description}</p>}
           {!creatingMcp && selected && detailRows(selected)}
           {kind === "mcp" && !selectedMcpReadOnly && <McpEditor provider={provider} project={project} selected={creatingMcp ? null : selected} creating={creatingMcp} reload={load} cancelCreate={() => setCreatingMcp(false)} />}

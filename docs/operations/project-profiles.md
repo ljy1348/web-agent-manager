@@ -30,7 +30,7 @@ POST /api/projects/:projectId/profiles/:profileId/activate
 
 카드 상단의 전체 준비 상태는 활성 프로젝트마다 `analysis`와 `implementation`의 active version, verification step, protected action, 현재 AGENTS/CLAUDE/import와 package script 탐지 경고를 batch로 다시 계산한다. 응답에는 프로젝트 경로, 지침 본문, package command 원문을 넣지 않는다. 프로젝트 행을 누르면 개별 검토 대상으로 선택될 뿐 자동 profile 생성이나 활성화는 일어나지 않는다.
 
-전용 worktree 채팅은 생성 직후 선택된 immutable profile version/snapshot과 프로젝트 원본·worktree의 로컬 지침 SHA-256을 함께 검사한다. profile이 없거나 요구 지침이 빠졌거나 원본과 내용이 다르거나 Claude의 `@AGENTS.md` import가 사라지면 채팅을 삭제하거나 임의 수정하지 않고 `needs_review` 증거를 저장해 채팅 상단에 표시한다. 모두 일치하면 `valid`로 표시한다. 이 증거는 생성 시점 검증이며 이후 사용자가 파일을 고쳤다는 보장은 아니므로, 완료 시에는 별도 verification gate의 commit/diff snapshot을 사용한다.
+전용 worktree 채팅은 생성 직후 선택된 immutable profile version/snapshot과 프로젝트 원본·worktree의 로컬 지침 SHA-256을 함께 검사한다. profile이 없거나 요구 지침이 빠졌거나 원본과 내용이 다르거나 Claude의 `@AGENTS.md` import가 사라지면 채팅을 삭제하거나 임의 수정하지 않고 `needs_review` 증거를 저장한다. 모두 일치하면 `valid`로 저장한다. 채팅 상단에는 프로젝트에 있거나 필요한 지침 파일이 작업공간에 없을 때만 파일 이름을 알린다. 이 증거는 생성 시점 검증이며 이후 사용자가 파일을 고쳤다는 보장은 아니므로, 완료 시에는 별도 verification gate의 commit/diff snapshot을 사용한다.
 
 새 채팅 생성에서 `presetId`나 `presetVersionId` 대신 `taskKind`를 보내면 해당 프로젝트/task kind의 활성 version을 자동 pin한다. 공급자가 다른 프로필과 다른 프로젝트의 version은 거부한다. worktree 채팅에도 같은 pinning 규칙을 적용한다.
 

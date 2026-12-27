@@ -21,7 +21,7 @@ const targets: ReleaseTarget[] = [
 
 // 한 대상의 production 빌드와 설치 진입점을 ZIP 배포 파일로 묶는다.
 async function createArchive(target: ReleaseTarget): Promise<void> {
-  const outputPath = path.join(releaseDir, `web-agent-manager-v${packageJson.version}-${target.id}.zip`);
+  const outputPath = path.join(releaseDir, `web-agent-manager-server-v${packageJson.version}-${target.id}.zip`);
   await new Promise<void>((resolve, reject) => {
     const output = fs.createWriteStream(outputPath);
     const archive = new ZipArchive({ zlib: { level: 9 } });
@@ -34,6 +34,7 @@ async function createArchive(target: ReleaseTarget): Promise<void> {
     archive.directory(path.join(rootDir, "skills"), "skills");
     archive.file(path.join(rootDir, "package.json"), { name: "package.json" });
     archive.file(path.join(rootDir, "package-lock.json"), { name: "package-lock.json" });
+    archive.file(path.join(rootDir, "start-server.mjs"), { name: "start-server.mjs" });
     archive.file(path.join(rootDir, "README.md"), { name: "README.md" });
     archive.file(path.join(rootDir, "CHANGELOG.md"), { name: "CHANGELOG.md" });
     archive.file(path.join(rootDir, "SECURITY.md"), { name: "SECURITY.md" });

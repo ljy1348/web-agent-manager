@@ -294,13 +294,13 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     else void previewFile(relativePath);
   }
 
-  return <section className="panel"><div className="section-head"><div><span className="eyebrow">프로젝트 파일</span><h2>{project?.name || "프로젝트를 선택하세요"}</h2></div><div className="file-upload-controls">
+  return <section className="panel"><div className="section-head"><div><h2>{project?.name || "프로젝트를 선택하세요"}</h2></div><div className="file-upload-controls">
     <input ref={input} className="file-input" type="file" multiple onChange={(event) => setUploadCount(event.currentTarget.files?.length || 0)} />
     <button type="button" onClick={() => input.current?.click()}><FilePlus2 />파일 선택</button>
     {uploadCount > 0 && <span>{uploadCount}개 선택</span>}
     <button type="button" className="primary" disabled={!uploadCount} onClick={() => void upload()}><Upload />업로드</button>
   </div></div>
-    <div className="breadcrumb"><button onClick={() => { onNavigate?.(""); void loadDirectory(""); }}>root</button>{directory.split("/").filter(Boolean).map((part, index, all) => {
+    <div className="breadcrumb"><button onClick={() => { onNavigate?.(""); void loadDirectory(""); }}>맨 위 폴더</button>{directory.split("/").filter(Boolean).map((part, index, all) => {
       const targetPath = all.slice(0, index + 1).join("/");
       return <button key={index} onClick={() => { onNavigate?.(targetPath); void loadDirectory(targetPath); }}>/ {part}</button>;
     })}</div>

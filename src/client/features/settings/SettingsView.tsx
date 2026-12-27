@@ -1,10 +1,16 @@
+import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, ChevronLeft, ChevronRight, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon } from "lucide-react";
+import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
+import { WorkRoutingCard } from "./WorkRoutingCard";
+import { MessengerSettingsCard } from "./MessengerSettingsCard";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
+import { AppUpdateCard } from "../../components/AppUpdate";
+import { ProblemReportCard } from "./ProblemReportCard";
+import { SecurityCheckCard } from "./SecurityCheckCard";
 import { ServerLogCard } from "./ServerLogCard";
 import { ProviderSettingsCard } from "./ProviderSettingsCard";
 import { ProjectTransferCard } from "./ProjectTransferCard";
@@ -26,6 +32,8 @@ interface SettingsViewProps {
   refreshConnectedComputers(): Promise<void>;
   // 공급자 사용 여부를 바꾼 뒤 상위 화면의 공급자·사용량 목록을 다시 읽는다(#194).
   onProvidersChanged(): Promise<void>;
+  // 설치할 수 있는 새 버전이 있으면 목록에 표시한다(#118).
+  updateAvailable: boolean;
 }
 
 // 설정 1단계 목록의 항목. render가 있으면 2단계 상세로 열고, onOpen만 있으면 바로 실행한다.
@@ -95,6 +103,35 @@ function BiometricSettings(): React.ReactElement | null {
   </div>;
 }
 
+// 비밀번호 없이 로그인할 수 있는 앱 기기를 보여주고 해제한다. 등록한 기기가 없으면 그리지 않는다.
+function TrustedDevices({ revision }: { revision: number }): React.ReactElement | null {
+  const [devices, setDevices] = useState<Array<{ id: string; label: string | null; createdAt: string; lastUsedAt: string | null }>>([]);
+  const [busy, setBusy] = useState("");
+  const [message, setMessage] = useState("");
+  useEffect(() => {
+    let active = true;
+    // 관리자가 아니면 기기를 등록할 수 없어 목록도 없다.
+    void api("/mobile/trust/devices").then((data) => { if (active) setDevices(data.devices || []); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [revision]);
+  async function revoke(device: { id: string; label: string | null }): Promise<void> {
+    if (!window.confirm(`${device.label || "이름 없는 기기"}의 앱 인증을 해제할까요?\n다시 쓰려면 내부망에서 앱 인증을 새로 해야 합니다.`)) return;
+    setBusy(device.id); setMessage("");
+    try {
+      await api("/mobile/trust", { method: "DELETE", body: JSON.stringify({ deviceId: device.id }) });
+      setDevices((current) => current.filter((item) => item.id !== device.id));
+      setMessage("앱 인증을 해제했습니다.");
+    } catch (error: any) { setMessage(error?.message || "앱 인증을 해제하지 못했습니다."); }
+    finally { setBusy(""); }
+  }
+  if (!devices.length && !message) return null;
+  return <div className="session-security-list" aria-label="앱 인증 기기 목록">
+    <strong>앱 인증 기기</strong>
+    {devices.map((device) => <div className="session-security-row" key={device.id}><span><strong>{device.label || "이름 없는 기기"}</strong><small>{device.lastUsedAt ? `최근 사용 ${sessionTime(device.lastUsedAt)}` : `등록 ${sessionTime(device.createdAt)}`}</small></span><button type="button" disabled={busy === device.id} onClick={() => void revoke(device)}>{busy === device.id ? "해제 중…" : "해제"}</button></div>)}
+    {message && <span className="muted" role="status">{message}</span>}
+  </div>;
+}
+
 // 현재 계정의 로그인 세션과 비밀번호를 운영 권한과 독립적으로 관리한다.
 function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; onSignedOut(): void }): React.ReactElement {
   const [sessions, setSessions] = useState<WebSession[]>([]);
@@ -109,6 +146,7 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
   const [reauthPassword, setReauthPassword] = useState("");
   const [reauthCode, setReauthCode] = useState("");
   const [status, setStatus] = useState("");
+  const [deviceRevision, setDeviceRevision] = useState(0);
   useEffect(() => {
     let active = true;
     void api("/auth/sessions")
@@ -123,7 +161,8 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
       const data = await api("/auth/sessions/revoke-others", { method: "POST" });
       setSessions((current) => current.filter((session) => session.current));
       setHasMore(false);
-      setStatus(`다른 세션 ${Number(data.revokedCount) || 0}개를 로그아웃했습니다.`);
+      setDeviceRevision((current) => current + 1);
+      setStatus(`다른 세션 ${Number(data.revokedCount) || 0}개를 로그아웃${data.revokedDevices ? `하고 앱 인증 기기 ${data.revokedDevices}대를 해제` : ""}했습니다.`);
     } catch (error: any) { setStatus(error?.message || "세션 로그아웃에 실패했습니다."); }
     finally { setRevoking(false); }
   }
@@ -157,7 +196,8 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
       {!loading && sessions.length === 0 && <span className="muted">활성 세션이 없습니다.</span>}
       {hasMore && <small className="muted">최근 세션 100개만 표시합니다.</small>}
     </div>
-    {!temporary && <><div className="slack-settings-actions"><button type="button" disabled={revoking || otherCount === 0} onClick={() => void revokeOthers()}>{revoking ? "로그아웃 중…" : `다른 세션 로그아웃${otherCount ? ` (${otherCount})` : ""}`}</button></div>
+    {!temporary && <><TrustedDevices revision={deviceRevision} />
+      <div className="slack-settings-actions"><button type="button" disabled={revoking || otherCount === 0} onClick={() => void revokeOthers()}>{revoking ? "로그아웃 중…" : `다른 세션 로그아웃${otherCount ? ` (${otherCount})` : ""}`}</button></div>
       <BiometricSettings />
       <details className="settings-disclosure"><summary><span><strong>중요 작업 본인 확인</strong><small>삭제·CLI 업데이트·프로세스 종료 전에 미리 확인해 둡니다.</small></span></summary>
       <form className="slack-settings-form password-change-form" onSubmit={reauthenticate}>
@@ -166,7 +206,7 @@ function SessionSecurityCard({ temporary, onSignedOut }: { temporary: boolean; o
         <label>재인증 MFA 코드 (사용 중인 경우)<input autoComplete="one-time-code" maxLength={64} value={reauthCode} onChange={(event) => setReauthCode(event.target.value.slice(0, 64))} /></label>
         <div className="slack-settings-actions"><button className="primary" disabled={reauthenticating}>{reauthenticating ? "확인 중…" : "중요 작업 본인 확인"}</button></div>
       </form></details>
-      <details className="settings-disclosure"><summary><span><strong>비밀번호 변경</strong><small>변경하면 모든 기기에서 로그아웃됩니다.</small></span></summary>
+      <details className="settings-disclosure"><summary><span><strong>비밀번호 변경</strong><small>변경하면 모든 기기에서 로그아웃되고 앱 인증도 해제됩니다.</small></span></summary>
       <form className="slack-settings-form password-change-form" onSubmit={changePassword}>
         <label>현재 비밀번호<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
         <label>새 비밀번호<input type="password" autoComplete="new-password" minLength={12} maxLength={256} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
@@ -411,11 +451,12 @@ function CliPromptSettingsCard(): React.ReactElement {
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [autoTrust, setAutoTrust] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
+  const [askOutside, setAskOutside] = useState(true);
   const [loaded, setLoaded] = useState(false);
   const [status, setStatus] = useState("");
   useEffect(() => {
     void api("/admin/cli-prompt-settings")
-      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setLoaded(true); })
+      .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setLoaded(true); })
       .catch(() => setStatus("설정을 불러오지 못했습니다."));
   }, []);
   // 변경한 자동 처리 항목을 함께 저장하고 서버가 반영한 값으로 표시한다.
@@ -423,8 +464,8 @@ function CliPromptSettingsCard(): React.ReactElement {
     event.preventDefault();
     setStatus("저장 중…");
     try {
-      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove }) });
-      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setStatus("저장했습니다.");
+      const data = await api("/admin/cli-prompt-settings", { method: "PUT", body: JSON.stringify({ autoUpdate, autoTrust, autoApprove, askOutside }) });
+      setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setStatus("저장했습니다.");
     } catch (error: any) {
       setStatus(error?.message || "저장에 실패했습니다.");
     }
@@ -433,6 +474,8 @@ function CliPromptSettingsCard(): React.ReactElement {
     <form className="slack-settings-form" onSubmit={save}>
       <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={autoApprove} onChange={(event) => setAutoApprove(event.target.checked)} />권한 요청 자동 승인</label>
       <p className="muted idle-note">모든 채팅에서 명령 실행, 파일 변경, MCP 호출을 확인 없이 허용합니다. 질문과 선택지는 직접 답합니다.</p>
+      <label className="idle-toggle"><input type="checkbox" disabled={!loaded} checked={askOutside} onChange={(event) => setAskOutside(event.target.checked)} />작업 폴더 밖의 파일은 항상 묻기</label>
+      <p className="muted idle-note">자동 승인을 켜 두어도 묻습니다. 명령은 적힌 경로로 확인하므로 실행 중에 만들어지는 경로는 찾지 못할 수 있습니다.</p>
       <label className="idle-toggle"><input type="checkbox" checked={autoUpdate} onChange={(event) => setAutoUpdate(event.target.checked)} />업데이트 안내는 건너뛰고 WAM이 백그라운드에서 CLI를 업데이트</label>
       <label className="idle-toggle"><input type="checkbox" checked={autoTrust} onChange={(event) => setAutoTrust(event.target.checked)} />작업 폴더 신뢰 확인에 자동으로 신뢰함 선택</label>
       <p className="muted idle-note">끈 항목은 권한 요청 카드와 알림으로 묻습니다. 업데이트는 실행 중인 채팅을 끊지 않고, 새로 시작하는 채팅부터 새 버전을 씁니다. 폴더 신뢰를 자동으로 켜면 처음 여는 폴더의 설정·훅도 확인 없이 실행될 수 있습니다.</p>
@@ -526,7 +569,7 @@ function ProjectProfileSettingsCard(): React.ReactElement {
   return <article className="card project-profile-card"><div className="card-top"><span>프로젝트 Agent profile</span><span className={`settings-status ${profiles.some((item) => item.status === "active") ? "ready" : ""}`}>{profiles.filter((item) => item.status === "active").length}개 활성</span></div>
     <p className="muted one-time-login-description">프로젝트 파일을 읽어 제안만 만들고 자동 적용하지 않습니다. JSON을 검토해 draft로 저장한 뒤 특정 version을 별도로 활성화하세요.</p>
     {readiness && <div className="profile-readiness"><strong>전체 준비 {readiness.readyProjects}/{readiness.totalProjects}</strong>{(readiness.projects || []).map((item: Json) => <button type="button" className={item.ready ? "ready" : ""} key={item.projectId} onClick={() => setProjectId(Number(item.projectId))}><span>{item.projectName}</span><small>{item.ready ? "준비됨" : [...(item.taskKinds || []).flatMap((kind: Json) => kind.issues || []), ...(item.detectedWarnings || [])].map((issue: string) => profileReadinessIssueLabels[issue] || issue).join(" · ")}</small></button>)}</div>}
-    <div className="profile-controls"><select aria-label="Profile 프로젝트" value={projectId || ""} onChange={(event) => setProjectId(Number(event.target.value))}>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><select aria-label="Profile provider" value={provider} onChange={(event) => setProvider(event.target.value)}><option value="codex">Codex</option><option value="claude">Claude</option><option value="grok">Grok</option></select><select aria-label="Profile 작업 종류" value={taskKind} onChange={(event) => setTaskKind(event.target.value)}><option value="analysis">분석</option><option value="implementation">일반 구현</option><option value="high_risk">고위험 변경</option><option value="operations">운영</option></select><button type="button" className="primary" disabled={!projectId || busy !== null} onClick={() => void analyze()}>{busy === "analyze" ? "분석 중…" : "초안 분석"}</button></div>
+    <div className="profile-controls"><select aria-label="Profile 프로젝트" value={projectId || ""} onChange={(event) => setProjectId(Number(event.target.value))}>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select><select aria-label="Profile provider" value={provider} onChange={(event) => setProvider(event.target.value)}>{PROVIDER_OPTIONS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select><select aria-label="Profile 작업 종류" value={taskKind} onChange={(event) => setTaskKind(event.target.value)}><option value="analysis">분석</option><option value="implementation">일반 구현</option><option value="high_risk">고위험 변경</option><option value="operations">운영</option></select><button type="button" className="primary" disabled={!projectId || busy !== null} onClick={() => void analyze()}>{busy === "analyze" ? "분석 중…" : "초안 분석"}</button></div>
     {snapshot && <form className="profile-review-form" onSubmit={save}><label>프로필 이름<input value={name} maxLength={200} disabled={!!editingProfileId} onChange={(event) => setName(event.target.value)} required /></label><label>검토 메모<input value={note} maxLength={20000} onChange={(event) => setNote(event.target.value)} placeholder="검증 명령과 보호 정책 확인" /></label>{warnings.length > 0 && <div className="profile-warnings" role="alert">{warnings.map((warning) => <span key={warning}>{warning}</span>)}</div>}<label>불변 설정 JSON<textarea aria-label="Profile 설정 JSON" value={snapshot} onChange={(event) => setSnapshot(event.target.value)} spellCheck={false} required /></label><div className="slack-settings-actions"><button className="primary" disabled={busy !== null}>{busy === "save" ? "저장 중…" : editingProfileId ? "새 version 저장" : "Draft 저장"}</button>{editingProfileId && <button type="button" onClick={() => setEditingProfileId(null)}>새 profile로 전환</button>}</div></form>}
     <div className="profile-list">{profiles.map((profile) => <section key={profile.id}><strong>{profile.name}</strong><small>{profile.taskKind} · {profile.status}{profile.activeVersion ? ` · 활성 v${profile.activeVersion}` : ""}</small>{profile.versions.map((version) => <div className="session-row" key={version.id}><span>v{version.version}{version.note ? ` · ${version.note}` : ""}</span><div className="slack-settings-actions"><button type="button" disabled={busy !== null} onClick={() => editVersion(profile, version)}>새 version 검토</button><button type="button" className="primary" disabled={busy !== null || profile.activeVersion === version.version} onClick={() => void activate(profile, version)}>{busy === `activate:${version.id}` ? "활성화 중…" : profile.activeVersion === version.version ? "활성" : "명시 활성화"}</button></div></div>)}</section>)}{!profiles.length && <span className="muted">저장된 profile이 없습니다. 분석 초안부터 만드세요.</span>}</div>
     {status && <span className="attachment-status" aria-live="polite">{status}</span>}
@@ -584,7 +627,7 @@ function FullBackupCard(): React.ReactElement {
     finally { setBusy(false); }
   }
   return <article className="card"><div className="card-top">전체 암호화 백업</div>
-    <p className="muted one-time-login-description">프로젝트·프로필·일정·채팅 session mapping과 WAM 암호화 key를 묶습니다. 생성·다운로드·삭제 전에는 위 로그인 보안 카드에서 본인 확인이 필요합니다.</p>
+    <p className="muted one-time-login-description">WAM의 프로젝트·프로필·일정·채팅 목록과 암호화 key를 묶습니다. AI와 나눈 대화 내용은 들어 있지 않으니 채팅의 ⋯ 메뉴에서 따로 백업하세요. 생성·다운로드·삭제 전에는 위 로그인 보안 카드에서 본인 확인이 필요합니다.</p>
     <form className="slack-settings-form" onSubmit={create}>
       <label>백업 passphrase<input type="password" autoComplete="new-password" minLength={16} maxLength={1024} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} required /></label>
       <label>passphrase 확인<input type="password" autoComplete="new-password" minLength={16} maxLength={1024} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required /></label>
@@ -639,7 +682,7 @@ function MobilePushSettingsCard(): React.ReactElement {
 }
 
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
-export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged }: SettingsViewProps): React.ReactElement {
+export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable }: SettingsViewProps): React.ReactElement {
   const admin = user.role === "admin";
   const browserStatus = !notificationsSupported ? { label: "미지원", ready: false }
     : notificationPermission === "granted" ? { label: "허용됨", ready: true }
@@ -658,12 +701,17 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "ntfy", group: "알림", title: "ntfy 알림", description: "ntfy 토픽 푸시", icon: Radio, status: { label: ntfy?.enabled ? "연결됨" : "미설정", ready: !!ntfy?.enabled }, render: () => <NtfySettingsCard connected={!!ntfy?.enabled} /> },
       { id: "webhook", group: "알림", title: "Webhook", description: "서명된 외부 webhook 전송", icon: Webhook, render: () => <WebhookSettingsCard /> },
       { id: "providers", group: "운영", title: "공급자 사용", description: "안 쓰는 공급자 끄기(인증 안내·사용량 조회 중지)", icon: Power, render: () => <ProviderUsageSettingsCard onChanged={onProvidersChanged} /> },
+      { id: "messenger", group: "운영", title: "Slack·Discord에서 일 시키기", description: "메신저로 채팅 시작, 답과 권한 요청 받기", icon: MessageSquare, render: () => <MessengerSettingsCard /> },
+      { id: "work-routing", group: "운영", title: "작업 자동 배정", description: "작업 종류·난이도별 모델, 계정·컴퓨터 고르는 기준", icon: Route, render: () => <WorkRoutingCard /> },
       { id: "idle", group: "운영", title: "유휴 채팅 자동 종료", description: "오래 쉬는 채팅의 터미널 정리", icon: Timer, render: () => <IdleChatSettingsCard /> },
       { id: "cli-prompts", group: "운영", title: "권한 요청 및 시작 화면", description: "자동 승인·업데이트·폴더 신뢰", icon: FastForward, render: () => <CliPromptSettingsCard /> },
+      { id: "app-update", group: "운영", title: "앱 업데이트", description: "새 버전 확인·설치, 패치 자동 업데이트", icon: CircleArrowUp, status: updateAvailable ? { label: "새 버전", ready: true } : undefined, render: () => <AppUpdateCard /> },
       { id: "backup", group: "운영", title: "전체 암호화 백업", description: "데이터 전체 백업 생성·다운로드", icon: DatabaseBackup, render: () => <FullBackupCard /> },
       ...(!temporary ? [
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
+        { id: "security-check", group: "계정·보안", title: "보안 점검", description: "열린 포트, 내부망 접속, 방화벽, 업데이트 확인", icon: ShieldAlert, render: () => <SecurityCheckCard nodes={connectedComputers} /> },
         { id: "logs", group: "운영", title: "서버 로그", description: "이 WAM·연결 컴퓨터 로그 조회", icon: ScrollText, render: () => <ServerLogCard nodes={connectedComputers} /> },
+        { id: "problem-report", group: "운영", title: "문제 신고", description: "최근 오류를 모아 GitHub에 신고", icon: Bug, render: () => <ProblemReportCard nodes={connectedComputers} /> },
         { id: "provider-settings", group: "운영", title: "공급자 설정 백업·동기화", description: "전역 지침·스킬·훅 백업·복원, 연결 컴퓨터로 보내기", icon: FolderSync, render: () => <ProviderSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
         ...(connectedComputers.length ? [{ id: "project-transfer", group: "운영", title: "프로젝트 이동", description: "프로젝트를 연결 컴퓨터로 복사하고 실행 환경 재설치", icon: FolderInput, render: () => <ProjectTransferCard nodes={connectedComputers} /> } as SettingsItem,
           { id: "credential-sync", group: "운영", title: "인증 동기화", description: "연결 컴퓨터에 gh·Codex 로그인 복사, Claude 원격 로그인", icon: KeyRound, render: () => <CredentialSyncCard nodes={connectedComputers} /> } as SettingsItem] : []),
@@ -682,7 +730,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
   useLayoutEffect(() => { if (narrow) pageRef.current?.scrollIntoView({ block: "start" }); }, [narrow, selectedId]);
 
   return <section className="content-grid settings-page" ref={pageRef}>
-    {!detailOpenOnMobile && <div className="section-head"><div><span className="eyebrow">환경과 연결</span><h2>설정</h2><p>알림 채널, 계정 인증과 운영 정책을 한곳에서 관리합니다.</p></div></div>}
+    {!detailOpenOnMobile && <div className="section-head"><div><h2>설정</h2><p>알림 채널, 계정 인증과 운영 정책을 한곳에서 관리합니다.</p></div></div>}
     <div className="settings-layout">
       {/* <nav>이면 헤더 탭용 전역 `nav button` 스타일(hover 흰 글자 등)이 새므로 역할만 부여한다. */}
       {!detailOpenOnMobile && <div className="settings-menu" role="navigation" aria-label="설정 항목">

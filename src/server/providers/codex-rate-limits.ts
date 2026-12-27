@@ -6,6 +6,8 @@ export { codexAppServerClientVersion } from "./codex-app-server";
 export interface CodexResetCredits {
   availableCount: number;
   expiresAt: string | null;
+  // Claude가 한도에 걸린 동안에만 내주는 주 1회 초기화. 한도가 풀리면 쓰지 않아도 0개로 보인다(#222).
+  limitOnly?: true;
 }
 
 interface CodexRateLimitMessage {

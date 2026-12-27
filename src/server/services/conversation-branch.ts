@@ -5,7 +5,11 @@ import { writeAudit } from "../core/audit";
 import type { ProviderAdapter } from "../providers/provider";
 import { CodexAppServerClient, codexAppServerClientVersion } from "../providers/codex-app-server";
 import type { AgentAccountService } from "./agent-accounts";
+import { buildContinuationPrompt, buildContinuationTranscript } from "./chat-continuation";
+import { writeChatAttachment } from "./chat-prompt";
 import type { HistoryCache } from "./history-cache";
+import { inheritedRestrictions, projectProfileLaunch } from "./project-profile-launch";
+import { assertProviderEnabled } from "./provider-preferences";
 import type { RealtimeHub } from "./realtime";
 
 interface ChatRowWithWorkspace extends ChatRecord {
@@ -26,7 +30,7 @@ export type CodexBranchClientFactory = (environment: Record<string, string>) => 
 export interface ConversationBranchSessionController {
   isAttached(chatId: number): boolean;
   start(chatId: number, resume?: boolean): void;
-  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void;
+  startForked(chatId: number, sourceSessionId: string, newSessionId?: string): void | Promise<void>;
   stop(chatId: number, user: AuthUser | null): Promise<void>;
   triggerRewindTui(chatId: number): Promise<"slash_rewind" | "double_escape">;
 }
@@ -35,6 +39,12 @@ export interface ForkChatOptions {
   turnId?: string;
   title?: string;
   startImmediately?: boolean;
+}
+
+export interface ContinueChatOptions {
+  provider: Provider;
+  accountId?: number | null;
+  instruction?: string;
 }
 
 export interface RewindChatOptions {
@@ -124,14 +134,14 @@ export class ConversationBranchService {
     if (turnId) {
       throw new Error(`${adapter.displayLabel}는 특정 턴 지정 분기를 CLI에서 지원하지 않습니다. 현재 시점 분기만 가능합니다.`);
     }
-    if (!adapter.createForkLaunch) {
+    if (!adapter.createForkLaunch && !adapter.forkInTerminal) {
       throw new Error(`${adapter.displayLabel} 대화 분기 실행기가 준비되지 않았습니다.`);
     }
 
     const newSessionId = adapter.supportsNewSessionId ? crypto.randomUUID() : null;
     const createdId = this.insertForkedChatRow(source, title, newSessionId, null);
     try {
-      this.sessions.startForked(createdId, source.provider_session_id, newSessionId ?? undefined);
+      await this.sessions.startForked(createdId, source.provider_session_id, newSessionId ?? undefined);
     } catch (error) {
       this.database.prepare("DELETE FROM chats WHERE id = ?").run(createdId);
       throw error;
@@ -184,6 +194,58 @@ export class ConversationBranchService {
       forkedThreadId,
     });
     return this.database.prepare("SELECT * FROM chats WHERE id = ?").get(createdId) as ChatRecord;
+  }
+
+  // 다른 계정·공급자의 새 채팅을 같은 작업 폴더에 열고, 지난 대화를 정리한 파일과 첫 메시지를 만든다(#127).
+  // 세션 파일을 옮겨 재개하지 않는 이유는 공급자마다 기록 형식과 내부 상태가 다르기 때문이다. 원래 채팅은 바꾸지 않는다.
+  continueChat(chatId: number, user: AuthUser, options: ContinueChatOptions): { chat: ChatRecord; prompt: string } {
+    const source = this.getChat(chatId);
+    const sourceAdapter = this.adapters.get(source.provider);
+    const adapter = this.adapters.get(options.provider);
+    if (!sourceAdapter || !adapter) throw new Error("지원하지 않는 공급자입니다.");
+    assertProviderEnabled(this.database, options.provider, adapter.displayLabel ?? options.provider);
+    if (source.busy) throw new Error("작업 중인 채팅은 응답이 끝나거나 중단한 뒤 이어받을 수 있습니다.");
+    const account = this.accounts.requireForProvider(options.provider, options.accountId ?? null);
+    const session = source.history_file ? this.historyCache.get(sourceAdapter, source.history_file) : null;
+    const sourceLabel = sourceAdapter.displayLabel ?? source.provider;
+    const transcript = buildContinuationTranscript({ chatId, label: sourceLabel, title: source.title }, session?.messages ?? []);
+    if (!transcript) throw new Error("이어받을 대화가 아직 없습니다. 한 번 이상 주고받은 채팅에서 시도해주세요.");
+    const title = `${source.title || sourceLabel} (이어서)`.slice(0, 120);
+    // 모델은 공급자마다 달라 새 채팅의 기본값을 쓰고, 권한 제한은 그대로 물려준다. 그 제한을 지킬 수 없는 공급자로는 이어가지 않는다.
+    const restrictions = this.continuedRestrictions(source, adapter);
+    const createdId = this.insertForkedChatRow(
+      { ...source, provider: options.provider, account_id: account.id, model: null, preset_version_id: null, preset_config_json: restrictions }, title, null, null,
+    );
+    try {
+      const attachment = writeChatAttachment(createdId, source.project_path, source.workspace_path, `continued-from-${chatId}.md`, transcript);
+      this.sessions.start(createdId, false);
+      writeAudit(this.database, user.id, "chat.continue", "chat", createdId, { sourceChatId: chatId, from: source.provider, to: options.provider, accountId: account.id });
+      return {
+        chat: this.database.prepare("SELECT * FROM chats WHERE id = ?").get(createdId) as ChatRecord,
+        prompt: buildContinuationPrompt({ chatId, label: sourceLabel }, attachment, options.instruction ?? ""),
+      };
+    } catch (error) {
+      this.database.prepare("DELETE FROM chats WHERE id = ?").run(createdId);
+      throw error;
+    }
+  }
+
+  // 이 채팅을 그 공급자로 이어갈 수 없는 이유. 권한 제한을 지킬 수 있으면 null이다.
+  continuationProblem(chatId: number, provider: Provider): string | null {
+    const adapter = this.adapters.get(provider);
+    if (!adapter) return "지원하지 않는 공급자입니다.";
+    try { this.continuedRestrictions(this.getChat(chatId), adapter); return null; } catch (error) { return error instanceof Error ? error.message : String(error); }
+  }
+
+  // 이어받는 채팅에 넣을 권한 설정을 만들고, 공급자가 그대로 실행할 수 있는지 실행 인자를 만들어 확인한다.
+  private continuedRestrictions(source: ChatRowWithWorkspace, adapter: ProviderAdapter): string | null {
+    const restrictions = inheritedRestrictions(source.preset_config_json, adapter.id, source.workspace_path);
+    const profile = projectProfileLaunch(restrictions, source.workspace_path);
+    if (!profile) return null;
+    try { adapter.createLaunch(source.workspace_path, undefined, undefined, profile); } catch (error) {
+      throw new Error(`이 채팅의 권한 설정을 ${adapter.displayLabel ?? adapter.id}에서 지킬 수 없어 이어갈 수 없습니다: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return restrictions;
   }
 
   private insertForkedChatRow(

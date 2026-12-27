@@ -5,11 +5,13 @@ import Database from "better-sqlite3";
 import { ClaudeAdapter } from "../src/server/providers/claude";
 import { CodexAdapter } from "../src/server/providers/codex";
 import { GrokAdapter } from "../src/server/providers/grok";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import type { Provider } from "../src/shared/providers";
 import type { HistorySession, ProviderAdapter } from "../src/server/providers/provider";
 
 interface ChatRow {
   id: number;
-  provider: "codex" | "claude" | "grok";
+  provider: Provider;
   providerSessionId: string | null;
   tmuxName: string;
   status: string;
@@ -76,6 +78,7 @@ const adapters = new Map<string, ProviderAdapter>([
   ["codex", new CodexAdapter()],
   ["claude", new ClaudeAdapter("", {})],
   ["grok", new GrokAdapter()],
+  ["antigravity", new AntigravityAdapter()],
 ]);
 const chats = database.prepare(`
   SELECT c.id, c.provider, c.provider_session_id AS providerSessionId, c.tmux_name AS tmuxName,
@@ -133,7 +136,7 @@ for (const chat of chats) {
         issues.push({ chatId: chat.id, provider: chat.provider, kind: "invalid_account_binding", detail: String(chat.accountId) });
       } else {
         const configDir = chat.accountConfigDir
-          ?? (chat.provider === "codex" ? path.join(installHome, ".codex") : path.join(serverHome, `.${chat.provider}`));
+          ?? (chat.provider === "codex" ? path.join(installHome, ".codex") : chat.provider === "antigravity" ? serverHome : path.join(serverHome, `.${chat.provider}`));
         const accountRoot = path.resolve(adapter.historyRootFor(configDir));
         const historyPath = path.resolve(chat.historyFile);
         if (historyPath !== accountRoot && !historyPath.startsWith(`${accountRoot}${path.sep}`)) {

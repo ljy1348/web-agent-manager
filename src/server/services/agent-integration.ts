@@ -1,9 +1,10 @@
+import { isProvider, PROVIDER_IDS, PROVIDER_INFO } from "../../shared/providers";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
 import { agentSocketPath } from "../core/agent-socket";
-import { resolveCommand } from "../core/windows-command";
+import { configuredExecutable, resolveCommand } from "../core/windows-command";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { globalAgentSkillsInstalled, installGlobalAgentSkills, type AgentSkillProvider, type SkillInstallResult } from "./agent-skill-installer";
@@ -52,11 +53,17 @@ export function windowsExtraBinDirs(
     path.win32.join(localAppData, "agy", "bin"),
     path.win32.join(homeDir, ".local", "bin"),
     path.win32.join(homeDir, ".grok", "bin"),
+    // Codex 설치 프로그램이 쓰는 위치와 npm 전역 설치 위치(#122).
+    path.win32.join(localAppData, "Programs", "OpenAI", "Codex", "bin"),
+    path.win32.join(env.APPDATA || path.win32.join(homeDir, "AppData", "Roaming"), "npm"),
   ];
 }
 
 // PATH의 실행 파일을 셸 없이 찾아 공급자 CLI 설치 여부를 판정한다.
 export function findExecutable(command: string): string | null {
+  // Codex 앱과 같은 환경변수로 실행 파일을 직접 지정할 수 있다(#122).
+  const configured = configuredExecutable(command);
+  if (configured) return configured;
   const directories = [
     ...(process.env.PATH || "").split(path.delimiter).filter(Boolean),
     ...windowsExtraBinDirs(),
@@ -101,11 +108,11 @@ const DEFAULT_RUNTIME: AgentIntegrationRuntime = { findExecutable, run: runComma
 
 const MCP_SERVER_NAME = "web-agent-manager";
 const LEGACY_MCP_SERVER_NAME = "myagent";
-const PROVIDERS: AgentIntegrationProvider[] = ["codex", "claude", "grok"];
+const PROVIDERS: readonly AgentIntegrationProvider[] = PROVIDER_IDS;
 
 // 연동 API 경계에서 알 수 없는 공급자 문자열을 걸러낸다.
 export function isAgentIntegrationProvider(value: unknown): value is AgentIntegrationProvider {
-  return typeof value === "string" && (PROVIDERS as string[]).includes(value);
+  return isProvider(value);
 }
 
 // 공급자마다 MCP 하위 명령 표면이 달라 확인·삭제·추가 argv를 한곳에서 만든다(실측 기준:
@@ -113,6 +120,7 @@ export function isAgentIntegrationProvider(value: unknown): value is AgentIntegr
 function mcpCheckArgs(provider: AgentIntegrationProvider): string[] {
   if (provider === "codex") return ["mcp", "get", MCP_SERVER_NAME, "--json"];
   if (provider === "grok") return ["mcp", "list", "--json"];
+  if (provider === "antigravity") return ["mcp", "list"];
   return ["mcp", "get", MCP_SERVER_NAME];
 }
 
@@ -131,14 +139,24 @@ function grokMcpInstalled(stdout: string): boolean {
   }
 }
 
-// Codex만 scope 인자가 없고 Claude·Grok은 사용자 범위를 명시해야 한다.
+// agy `mcp list`는 "NAME TYPE STATUS COMMAND/URL" 표를 준다. 첫 칸의 이름과 활성 상태를 정확히 비교한다.
+function agyMcpInstalled(stdout: string): boolean {
+  return stdout.split("\n").some((line) => {
+    const [name, , status] = line.trim().split(/\s+/);
+    return name === MCP_SERVER_NAME && status === "enabled";
+  });
+}
+
+// Codex와 agy는 scope 인자가 없고 Claude·Grok은 사용자 범위를 명시해야 한다.
 function mcpRemoveArgs(provider: AgentIntegrationProvider, serverName: string): string[] {
-  return provider === "codex" ? ["mcp", "remove", serverName] : ["mcp", "remove", "--scope", "user", serverName];
+  return provider === "codex" || provider === "antigravity" ? ["mcp", "remove", serverName] : ["mcp", "remove", "--scope", "user", serverName];
 }
 
 // stdio 실행 명령과 소켓 환경변수를 공급자 문법에 맞춰 붙인다(Codex는 `--env`, 나머지는 `-e`).
 function mcpAddArgs(provider: AgentIntegrationProvider, socketVariable: string, launch: { command: string; args: string[] }): string[] {
   if (provider === "codex") return ["mcp", "add", MCP_SERVER_NAME, "--env", socketVariable, "--", launch.command, ...launch.args];
+  // agy는 옵션이 이름보다 앞에 와야 한다.
+  if (provider === "antigravity") return ["mcp", "add", "--env", socketVariable, MCP_SERVER_NAME, "--", launch.command, ...launch.args];
   return ["mcp", "add", "--scope", "user", MCP_SERVER_NAME, "-e", socketVariable, "--", launch.command, ...launch.args];
 }
 
@@ -147,7 +165,7 @@ function emptyStatus(provider: AgentIntegrationProvider): AgentIntegrationStatus
   return { provider, cliInstalled: false, cliPath: null, version: null, skillsInstalled: false, mcpInstalled: false, ready: false };
 }
 
-// 설치 시점이 다른 Codex·Claude·Grok의 글로벌 스킬과 web-agent-manager MCP 연결 상태를 감지·설치한다.
+// 설치 시점이 다른 공급자들의 글로벌 스킬과 web-agent-manager MCP 연결 상태를 감지·설치한다.
 export class AgentIntegrationManager {
   private readonly statuses = new Map<AgentIntegrationProvider, AgentIntegrationStatus>(
     PROVIDERS.map((provider) => [provider, emptyStatus(provider)]),
@@ -236,7 +254,7 @@ export class AgentIntegrationManager {
 
   // 한 공급자의 설치 여부와 web-agent-manager 연동 완성 여부를 실제 CLI로 계산한다.
   private async inspectProvider(provider: AgentIntegrationProvider): Promise<AgentIntegrationStatus> {
-    const executable = this.runtime.findExecutable(provider);
+    const executable = this.runtime.findExecutable(PROVIDER_INFO[provider].command);
     const skillsInstalled = globalAgentSkillsInstalled(provider, this.skillHome(provider), this.config.rootDir);
     if (!executable) {
       return { provider, cliInstalled: false, cliPath: null, version: null, skillsInstalled, mcpInstalled: false, ready: false };
@@ -245,7 +263,8 @@ export class AgentIntegrationManager {
     // Grok에는 `mcp get`이 없어 `mcp list`로 확인하는데, 이 명령은 서버가 하나도 없어도 0으로 끝나므로
     // 종료 코드만 보면 항상 설치된 것처럼 보인다. 목록에서 이름이 정확히 일치하는지까지 확인한다.
     const mcpInstalled = mcpResult.status === 0
-      && (provider !== "grok" || grokMcpInstalled(mcpResult.stdout));
+      && (provider !== "grok" || grokMcpInstalled(mcpResult.stdout))
+      && (provider !== "antigravity" || agyMcpInstalled(mcpResult.stdout));
     return {
       provider,
       cliInstalled: true,
@@ -273,7 +292,7 @@ export class AgentIntegrationManager {
 
   // 명시적으로 선택한 공급자에 글로벌 스킬과 사용자 범위 stdio MCP를 설치한다.
   async install(provider: AgentIntegrationProvider): Promise<{ integration: AgentIntegrationStatus; skills: SkillInstallResult }> {
-    const executable = this.runtime.findExecutable(provider);
+    const executable = this.runtime.findExecutable(PROVIDER_INFO[provider].command);
     if (!executable) throw new Error(`${provider} CLI가 설치되어 있지 않습니다.`);
     const skills = installGlobalAgentSkills(provider, this.skillHome(provider), this.config.rootDir);
     if (skills.errors.length) throw new Error(skills.errors.join("\n"));

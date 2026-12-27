@@ -1,6 +1,6 @@
-import { Router } from "express";
+import { Router, type RequestHandler } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
+import { requireAdmin, requestReauthentication, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { UsageMonitor } from "../services/usage-monitor";
 import type { SystemMetricsService } from "../services/system-metrics";
@@ -132,6 +132,8 @@ export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: Usag
       return {
         provider: row.provider,
         accountLabel: accountLabels.get(row.account_id) ?? null,
+        // 추가 계정만 사용자가 붙인 이름을 준다. 기본 계정은 앱이 공급자 이름으로 표시한다(#126).
+        accountName: defaultAccountIds.has(row.account_id) ? null : accountLabels.get(row.account_id) ?? null,
         windowLabel: selected.windowLabel,
         usedPercent: selected.usedPercent,
         remainingPercent: selected.remainingPercent,
@@ -160,7 +162,9 @@ export function createMobileRouter(database: AppDatabase, usage: UsageMonitor, m
     const direct = fcm.status();
     response.json({ ...direct, deliveryMode: direct.enabled ? "direct" : "off" });
   });
-  router.post("/mobile/push-token", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+  // 새 기기는 등록하면 계속 알림을 받으므로 최근 본인 확인이 필요하다. 앱은 화면을 열 때마다 같은 기기를 다시 등록하므로 이미 등록한 기기는 그대로 받는다.
+  const confirmNewDevice: RequestHandler = (request: AuthenticatedRequest, response, next) => request.recentReauth || fcm.isRegistered(request.authUser!.id, request.body?.token) ? next() : requestReauthentication(response);
+  router.post("/mobile/push-token", requireAdmin, confirmNewDevice, async (request: AuthenticatedRequest, response, next) => {
     try {
       const token = typeof request.body?.token === "string" ? request.body.token : "";
       const label = typeof request.body?.label === "string" ? request.body.label : undefined;

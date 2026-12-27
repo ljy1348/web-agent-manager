@@ -13,6 +13,7 @@ import { CredentialVault } from "../src/server/services/credential-vault";
 import { FullBackupService, restoreFullBackup } from "../src/server/services/full-backup";
 import { createFullBackupRouter } from "../src/server/routes/full-backup-routes";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
+import { mode } from "./support/platform";
 
 const roots: string[] = [];
 const passphrase = "correct horse battery staple backup";
@@ -46,6 +47,8 @@ function sourceFixture(rowCount = 1) {
   const mfa = new MfaService(database, dataDir);
   mfa.beginSetup(1, "admin");
   fs.writeFileSync(path.join(dataDir, "one-time-code-secret"), Buffer.alloc(32, 7), { mode: 0o600 });
+  // 백업에는 넣지 않는다. 함께 넣으면 백업을 연 사람이 지문으로 글을 맞혀 볼 수 있다.
+  fs.writeFileSync(path.join(dataDir, "security-scan-secret"), Buffer.alloc(32, 9), { mode: 0o600 });
   fs.writeFileSync(path.join(dataDir, "hook-token"), "hook-secret-marker", { mode: 0o600 });
   return { root, dataDir, database, service: new FullBackupService(database, dataDir), vaultId, projectId, chatId };
 }
@@ -63,7 +66,7 @@ describe("전체 암호화 백업과 빈 환경 복구", () => {
     for (const marker of ["password-hash-marker", "vault-secret-marker", "hook-secret-marker", "backup-project"]) {
       expect(bytes.includes(Buffer.from(marker))).toBe(false);
     }
-    expect(fs.statSync(archive).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(archive).mode & 0o777).toEqual(mode(0o600));
     expect(fixture.service.list()[0].id).toBe(backup.id);
   });
 

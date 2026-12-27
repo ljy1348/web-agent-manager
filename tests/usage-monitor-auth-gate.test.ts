@@ -8,6 +8,9 @@ import type { UsageRecord } from "../src/shared/types";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
 import { UsageMonitor } from "../src/server/services/usage-monitor";
+import { UsageResetNotifier } from "../src/server/services/usage-reset-notifier";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import { parseAntigravityUsageOutput } from "../src/server/providers/antigravity-usage-collector";
 
 // 인증 안 된 계정을 무작정 폴링하면 codex·claude 모두 로그인·온보딩 화면에 계속 걸려 파싱이
 // 안 됐다(실사용 보고). CliAuthManager의 캐시된 인증 여부로 direct poller와 폴백 PTY를 함께 게이트하고,
@@ -83,6 +86,44 @@ describe("사용량 폴링의 인증 게이트", () => {
     const state = (monitor as unknown as { monitors: Map<string, { terminal?: unknown; timer?: unknown }> }).monitors.get(`claude:${accountId}`);
     expect(state?.timer).toBeDefined();
     expect(state?.terminal).toBeUndefined();
+    monitor.stop();
+  });
+
+  it("전 계정을 조회할 때 나중에 추가한 계정도 재시작 없이 로그인 뒤 조회하고 이름을 함께 준다", () => {
+    const { database, accounts } = prepare();
+    const signedIn = new Set<number>([accounts.defaultAccount("claude").id]);
+    const monitor = new UsageMonitor(database, [stubAdapter()], { broadcast: vi.fn() } as never, accounts, undefined, (_provider, id) => signedIn.has(id));
+    monitor.start();
+    accounts.setUsageScope("all");
+    const added = accounts.create("claude", "회사");
+    monitor.applyScopeChange();
+    expect(monitor.list().find((row) => row.account_id === added.id)).toMatchObject({ account_label: "회사", error_code: "auth_required" });
+
+    signedIn.add(added.id);
+    monitor.notifyAuthenticated("claude", added.id);
+    expect(monitor.list().find((row) => row.account_id === added.id)).toMatchObject({ monitor_status: "starting", error_code: null });
+    monitor.stop();
+  });
+
+  it("Antigravity는 같은 기간에 낮게 정산된 값도 저장하고 초기화 알림은 보내지 않는다", async () => {
+    const { database, accounts } = prepare();
+    const adapter = new AntigravityAdapter();
+    const notify = vi.fn(async () => undefined);
+    const realtime = { broadcast: vi.fn() } as never;
+    const monitor = new UsageMonitor(database, [adapter], realtime, accounts, new UsageResetNotifier(database, { notify }, realtime, [adapter]), () => false);
+    monitor.start();
+    const state = [...(monitor as unknown as { monitors: Map<string, unknown> }).monitors.values()][0];
+    const later = (hours: number): string => new Date(Date.now() + hours * 3_600_000).toISOString();
+    const [fiveHour, weekly] = [later(1), later(90)];
+    const usage = (weeklyUsed: number, fiveHourUsed: number) => parseAntigravityUsageOutput(JSON.stringify({ status: "SUCCESS", command: { data: { groups: [{ name: "Gemini Models", buckets: [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 1 - weeklyUsed / 100, reset_time: weekly },
+      { id: "gemini-5h", window: "5h", remaining_fraction: 1 - fiveHourUsed / 100, reset_time: fiveHour },
+    ] }] } } }), "");
+    const apply = (record: unknown) => (monitor as unknown as { finishUsageRecord(...args: unknown[]): Promise<void> }).finishUsageRecord(state, record, "", "direct");
+    await apply(usage(90.7, 4.9));
+    await apply(usage(89.2, 3.1));
+    expect(monitor.list()[0]).toMatchObject({ used_percent: 3.1, data_status: "fresh", summary: "Gemini Weekly limit: 89.2% used\nGemini 5-hour limit: 3.1% used" });
+    expect(notify).not.toHaveBeenCalled();
     monitor.stop();
   });
 

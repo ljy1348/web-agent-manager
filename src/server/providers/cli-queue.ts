@@ -1,0 +1,147 @@
+import fs from "node:fs";
+
+// 처음 읽을 때 되짚어 볼 기록 크기. 대기열은 지금 턴에서만 쌓이므로 끝부분이면 충분하다.
+const INITIAL_TAIL_BYTES = 4 * 1024 * 1024;
+const MAX_TRACKED_FILES = 200;
+
+interface TrackedQueue {
+  offset: number;
+  rest: Buffer;
+  texts: string[];
+}
+
+const trackedFiles = new Map<string, TrackedQueue>();
+
+const normalize = (value: string): string => value.replace(/\s+/g, " ").trim();
+// 백그라운드 작업 알림처럼 CLI가 스스로 넣은 항목인지 본다.
+const isSystemEntry = (text: string): boolean => /^\s*<(task-notification|agent-message|system-reminder)\b/.test(text);
+
+// 기록 한 줄이 대기열을 어떻게 바꾸는지 적용한다.
+function applyRecord(texts: string[], line: string, unwrap: (text: string) => string): void {
+  if (!line.includes("\"queue-operation\"")) return;
+  let record: { type?: string; operation?: string; content?: unknown };
+  try { record = JSON.parse(line) as typeof record; } catch { return; }
+  if (record.type !== "queue-operation") return;
+  const text = typeof record.content === "string" ? unwrap(record.content) : null;
+  if (record.operation === "enqueue") {
+    if (text !== null) texts.push(text);
+    return;
+  }
+  // 내용 없이 "꺼냄"만 남기는 기록은 사람이 보낸 글을 자동 알림보다 먼저 꺼낸다(실제 기록으로 확인).
+  let index = texts.length ? Math.max(0, texts.findIndex((item) => !isSystemEntry(item))) : -1;
+  if (text !== null) index = texts.findIndex((item) => normalize(item) === normalize(text));
+  if (index >= 0) texts.splice(index, 1);
+}
+
+// Claude 기록 파일을 이어 읽어, CLI가 받아 두고 아직 시작하지 않은 사람 글만 돌려준다(#133).
+export function readClaudeCliQueue(historyFile: string, unwrap: (text: string) => string): string[] {
+  let descriptor: number;
+  try { descriptor = fs.openSync(historyFile, "r"); } catch { return []; }
+  try {
+    const size = fs.fstatSync(descriptor).size;
+    let state = trackedFiles.get(historyFile);
+    let skipFirstLine = false;
+    if (!state || state.offset > size) {
+      const offset = Math.max(0, size - INITIAL_TAIL_BYTES);
+      state = { offset, rest: Buffer.alloc(0), texts: [] };
+      skipFirstLine = offset > 0;
+    }
+    trackedFiles.delete(historyFile);
+    trackedFiles.set(historyFile, state);
+    if (trackedFiles.size > MAX_TRACKED_FILES) trackedFiles.delete(trackedFiles.keys().next().value!);
+    if (size > state.offset) {
+      const added = Buffer.alloc(size - state.offset);
+      const read = fs.readSync(descriptor, added, 0, added.length, state.offset);
+      state.offset += read;
+      const buffer = Buffer.concat([state.rest, added.subarray(0, read)]);
+      // 쓰는 도중인 마지막 줄은 다음에 이어 읽는다. 글자 중간에서 잘리지 않게 바이트로 보관한다.
+      const lastBreak = buffer.lastIndexOf(0x0a);
+      state.rest = Buffer.from(buffer.subarray(lastBreak + 1));
+      const lines = lastBreak < 0 ? [] : buffer.subarray(0, lastBreak).toString("utf8").split("\n");
+      for (const line of skipFirstLine ? lines.slice(1) : lines) applyRecord(state.texts, line, unwrap);
+    }
+    return state.texts.filter((text) => !isSystemEntry(text));
+  } finally {
+    fs.closeSync(descriptor);
+  }
+}
+
+const CODEX_QUEUE_HEADER = /^\s*•\s+(Messages to be submitted after next tool call|Messages to be submitted at end of turn|Queued follow-up inputs)\b/;
+
+// Codex는 대기열을 기록에 남기지 않아 화면의 대기 목록에서 읽는다(#133). 긴 글은 화면에 보이는 만큼만 나온다.
+export function readCodexCliQueue(screen: string): string[] {
+  const items: string[] = [];
+  let inQueue = false;
+  for (const line of screen.split("\n")) {
+    if (CODEX_QUEUE_HEADER.test(line)) { inQueue = true; continue; }
+    if (!inQueue) continue;
+    const start = /^\s*↳\s+(.*\S)\s*$/.exec(line);
+    if (start) { items.push(start[1]); continue; }
+    // 단축키 안내, 빈 줄, 구분선이 나오면 목록이 끝난 것이다.
+    if (!/^\s{4,}\S/.test(line) || /edit last queued message/.test(line) || !items.length) { inQueue = false; continue; }
+    items[items.length - 1] += ` ${line.trim()}`;
+  }
+  return items;
+}
+
+// CLI가 지금 화면에서 안내하는 "바로 보내기" 키. 안내가 없으면 Esc가 쌓인 글을 입력창으로 되돌리기만 할 수 있어 null이다.
+export type CliSendNowKey = "claude_send_now" | "agy_send_now" | "grok_send_now" | "escape";
+
+const AGY_QUEUE_HINT = /\s*\(alt\+m to send immediately\)\s*$/;
+// 대기 중인 글이 있으면 agy의 맨 아랫줄이 이 안내로 바뀐다(실측).
+export const AGY_QUEUE_FOOTER = /^\s*Press \S+ to edit queued messages\b/;
+// 바로 보내기를 누른 뒤 agy가 글을 넘기는 동안 보이는 줄. 이때는 이미 보낸 것이다.
+export const AGY_QUEUE_SENDING = /^\s*⎿\s+(?:Sending to agent|Sends once the cancel finishes)/m;
+
+// agy는 대기열을 기록에 남기지 않아 입력창 바로 위의 "▸ 글" 줄에서 읽는다(#226). 여러 줄 글은 첫 줄만 보인다.
+export function readAgyCliQueue(screen: string): string[] {
+  const lines = screen.split("\n").filter((line) => line.trim());
+  if (!AGY_QUEUE_FOOTER.test(lines.at(-1) ?? "")) return [];
+  const rules = lines.flatMap((line, index) => /^\s*─{8,}\s*$/.test(line) ? [index] : []);
+  const top = rules.at(-2);
+  if (top === undefined) return [];
+  const items: string[] = [];
+  for (let index = top - 1; index >= 0; index -= 1) {
+    if (/^\s*⎿\s+Send/.test(lines[index]) || /^\s*[↑↓] \d+ more lines/.test(lines[index])) continue;
+    const text = /^\s*▸\s+(.*\S)\s*$/.exec(lines[index])?.[1];
+    // 생각 요약 줄도 같은 기호를 쓴다.
+    if (!text || /^Thought for \d/.test(text)) break;
+    items.unshift(text.replace(AGY_QUEUE_HINT, ""));
+  }
+  return items;
+}
+
+export function agySendNowKey(screen: string): CliSendNowKey | null {
+  return /\(alt\+m to send immediately\)/.test(screen) && !AGY_QUEUE_SENDING.test(screen) ? "agy_send_now" : null;
+}
+
+export function claudeSendNowKey(screen: string): CliSendNowKey | null {
+  return /Queued\s+·\s+ctrl\+x ctrl\+s to send now/.test(screen) ? "claude_send_now" : null;
+}
+
+export function codexSendNowKey(screen: string): CliSendNowKey | null {
+  return /Messages to be submitted after next tool call[\s\S]{0,40}esc to interrupt and send immediately/.test(screen) ? "escape" : null;
+}
+
+// Grok은 대기 중인 글을 상태줄 바로 위에 "#1 글" 줄로 보여준다(#227, 1.0.116 실측).
+export function readGrokCliQueue(screen: string): string[] {
+  const lines = screen.split("\n");
+  // 상태줄은 작업 중이면 "[stop]"으로 끝나고, 명령만 남았으면 "N queued"를 함께 적는다.
+  const status = lines.reduce((found, line, index) => /\[stop\]\s*$/.test(line) || /·\s+\d+ queued\b/.test(line) ? index : found, -1);
+  if (status < 0) return [];
+  const items: string[] = [];
+  for (let index = status - 1; index >= 0; index -= 1) {
+    if (!lines[index].trim()) { if (items.length) break; continue; }
+    const row = /^\s*#(\d+)\s+(.*\S)\s*$/.exec(lines[index]);
+    if (!row) break;
+    items.unshift(row[2]);
+    if (row[1] === "1") return items;
+  }
+  return [];
+}
+
+// 입력창이 비어 있을 때만 Enter가 맨 위 글을 바로 보낸다. 쓰던 글이 있으면 그 글이 대기열로 들어가므로 누르지 않는다.
+export function grokSendNowKey(screen: string): CliSendNowKey | null {
+  const footer = screen.trimEnd().split("\n").at(-1) ?? "";
+  return /^\s*Enter:send now\b/.test(footer) || /queued, Enter to send now/.test(screen) && !/Enter:queue|Enter:send\b/.test(footer) ? "grok_send_now" : null;
+}

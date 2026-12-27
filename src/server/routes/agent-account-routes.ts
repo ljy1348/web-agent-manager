@@ -1,7 +1,8 @@
+import { providersWith } from "../../shared/providers";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { AgentAccountService } from "../services/agent-accounts";
 import type { CliAuthManager } from "../services/cli-auth";
@@ -9,7 +10,7 @@ import type { UsageMonitor } from "../services/usage-monitor";
 import type { SessionManager } from "../services/session-manager";
 import type { AgentAccountSummary, Provider, UsageMonitorScope } from "../../shared/types";
 
-const PROVIDERS = new Set<Provider>(["codex", "claude", "grok"]);
+const PROVIDERS = new Set<Provider>(providersWith("extraAccounts"));
 const SCOPES = new Set<UsageMonitorScope>(["default", "all"]);
 
 // 계정 슬롯 관리와 사용량 조회 범위 설정 API를 구성한다.
@@ -45,6 +46,8 @@ export function createAgentAccountRouter(
       if (!PROVIDERS.has(provider)) throw new Error("지원하지 않는 공급자입니다.");
       const account = accounts.create(provider, String(request.body?.label ?? ""));
       writeAudit(database, request.authUser!.id, "agent_account.create", "agent_account", account.id, { provider, label: account.label });
+      // 전 계정을 조회하는 설정이면 재시작 없이 새 계정도 조회 대상에 넣는다(#119).
+      usage.applyScopeChange();
       response.status(201).json({ account });
     } catch (error) {
       next(error);
@@ -62,7 +65,7 @@ export function createAgentAccountRouter(
   });
 
   // 계정 삭제는 인증이 든 폴더까지 지울 수 있어 되돌릴 수 없다 — 다른 불가역 작업과 같은 내부망 제한을 건다.
-  router.delete("/agent-accounts/:id", requireAdmin, requireTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
+  router.delete("/agent-accounts/:id", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
       const id = Number(request.params.id);
       const removeFiles = request.query.removeFiles === "1";

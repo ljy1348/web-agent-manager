@@ -1,3 +1,4 @@
+import { PROVIDER_IDS, type Provider } from "../../shared/providers";
 import { execFile } from "node:child_process";
 import pty, { type IPty } from "node-pty";
 import type { AppConfig } from "../core/config";
@@ -7,7 +8,7 @@ import { findExecutable } from "./agent-integration";
 import { resolveCommand, resolvePtyCommand } from "../core/windows-command";
 import { configDirEnvironmentName, defaultCodexHome, type AgentAccountService } from "./agent-accounts";
 
-export type CliAuthProvider = "codex" | "claude" | "grok" | "antigravity" | "github";
+export type CliAuthProvider = Provider | "github";
 
 export interface CliAuthStatus {
   provider: CliAuthProvider;
@@ -48,7 +49,9 @@ const AUTH_COMMANDS: Record<CliAuthProvider, { executable: string; args: string[
   codex: { executable: "codex", args: ["login", "--device-auth"] },
   claude: { executable: "claude", args: ["auth", "login", "--claudeai"] },
   grok: { executable: "grok", args: ["login"] },
-  antigravity: { executable: "agy", args: ["login"] },
+  // 화면이 있는 컴퓨터(맥·윈도우)에서 agy는 localhost로 돌아오는 브라우저 로그인을 써서 휴대폰으로는 끝낼 수 없다.
+  // 코드를 붙여 넣는 방식은 어느 기기에서나 된다(#240).
+  antigravity: { executable: "agy", args: ["login", "--no-browser"] },
   github: { executable: "gh", args: ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--skip-ssh-key"] },
 };
 
@@ -120,7 +123,7 @@ export class CliAuthManager {
   // 로그인 대상 목록을 만든다. Codex·Claude는 등록된 계정 슬롯마다 하나씩, GitHub은 하나뿐이다.
   private targets(): Array<{ provider: CliAuthProvider; accountId: number | null; accountLabel: string | null; configDir: string | null }> {
     const list: Array<{ provider: CliAuthProvider; accountId: number | null; accountLabel: string | null; configDir: string | null }> = [];
-    for (const provider of ["codex", "claude", "grok", "antigravity"] as const) {
+    for (const provider of PROVIDER_IDS) {
       for (const account of this.accounts.list(provider)) {
         list.push({ provider, accountId: account.id, accountLabel: account.label, configDir: account.config_dir });
       }

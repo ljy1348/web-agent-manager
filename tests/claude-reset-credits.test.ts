@@ -76,6 +76,53 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     expect(details.rateLimitResetCredits).toEqual({ availableCount: 3, expiresAt: "2026-12-20T06:00:00.000Z" });
   });
 
+  it("실측 Anthropic cedar_ember grants의 ends_at 만료 시각을 정확히 파싱한다", () => {
+    const realPayload = {
+      five_hour: { utilization: 8, resets_at: "2026-12-22T01:20:00+00:00" },
+      seven_day: { utilization: 46, resets_at: "2026-12-25T16:00:00+00:00" },
+      cedar_ember: {
+        eligible: true,
+        ineligible_reason: null,
+        at_limit: false,
+        exhausted: [],
+        grants: [
+          {
+            id: "full-reset-2612",
+            label: "One full limit reset (December 2026)",
+            resets_total: 1,
+            resets_left: 1,
+            starts_at: "2026-12-21T19:00:00+00:00",
+            ends_at: "2026-12-25T07:59:00+00:00",
+            paused: false,
+            usable_now: true,
+            use_requires_limit: false,
+            type: "full",
+          },
+        ],
+        next_grant_id: "full-reset-2612",
+        weekly_resets_at: "2026-12-25T16:00:00+00:00",
+      },
+      juniper_tide: {
+        eligible: false,
+        ineligible_reason: "not_at_wall",
+        available: false,
+        weekly_resets_at: null,
+      },
+    };
+    const selection = selectClaudeResetCredit(realPayload, "earliestExpiry");
+    expect(selection).toMatchObject({
+      credits: { availableCount: 1, expiresAt: "2026-12-25T07:59:00.000Z" },
+      grantId: "full-reset-2612",
+      creditExpiresAtMs: Date.parse("2026-12-25T07:59:00.000Z"),
+      source: "cedar_ember",
+    });
+    const parsed = parseClaudeOAuthUsage(realPayload);
+    expect(JSON.parse(parsed.details_json!).rateLimitResetCredits).toEqual({
+      availableCount: 1,
+      expiresAt: "2026-12-25T07:59:00.000Z",
+    });
+  });
+
   it("cedar_ember가 비어 있고 juniper_tide가 사용 가능하면 1개로 인식한다", () => {
     const selection = selectClaudeResetCredit({
       cedar_ember: { eligible: false, ineligible_reason: "no_grant", grants: [] },
@@ -88,7 +135,7 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     });
   });
 
-  it("공식 reset_rate_limits 경로로 초기화권을 사용하고 남은 수량을 재조회한다", async () => {
+  it.each(["수동", "만료 임박"] as const)("%s 사용 시 Claude Code와 같은 경로와 본문으로 요청하고 잔여량을 재조회한다", async (mode) => {
     const dir = createClaudeCredentialsDir("org-abc-999");
     const calls: Array<{ url: string; method?: string; body?: string }> = [];
     let getCount = 0;
@@ -118,7 +165,7 @@ describe("Claude 초기화권 파싱 및 사용", () => {
     const result = await consumeClaudeResetCredit(
       { CLAUDE_CONFIG_DIR: dir },
       fetcher,
-      { expiringBefore: new Date("2026-12-20T01:30:00Z") },
+      mode === "수동" ? undefined : { expiringBefore: new Date("2026-12-20T01:30:00Z") },
     );
 
     expect(result).toEqual({
@@ -126,10 +173,26 @@ describe("Claude 초기화권 파싱 및 사용", () => {
       before: { availableCount: 2, expiresAt: "2026-12-20T01:00:00.000Z" },
       after: { availableCount: 1, expiresAt: "2026-12-25T01:00:00.000Z" },
     });
-    expect(calls[1].url).toBe("https://api.anthropic.com/api/oauth/organizations/org-abc-999/reset_rate_limits");
+    expect(calls.map((call) => call.method)).toEqual(["GET", "POST", "GET"]);
+    expect(calls[1].url).toBe("https://api.anthropic.com/api/organizations/org-abc-999/reset_rate_limits");
     const body = JSON.parse(calls[1].body!);
+    expect(body.program).toBe("cedar_ember");
     expect(body.grant_id).toBe("grant-1");
     expect(typeof body.request_id).toBe("string");
+  });
+
+  it("5시간 전용 초기화권은 기존 요청 형식을 유지한다", async () => {
+    const dir = createClaudeCredentialsDir();
+    // 5시간 전용 초기화권이 한 개 남은 응답을 모의한다.
+    const fetcher = vi.fn(async (_url: string, init: RequestInit) => ({
+      ok: true,
+      status: 200,
+      json: async () => init.method === "GET" ? { juniper_tide: { available: true, eligible: true } } : { status: "ok" },
+    }));
+    await consumeClaudeResetCredit({ CLAUDE_CONFIG_DIR: dir }, fetcher);
+    const [url, init] = fetcher.mock.calls[1];
+    expect(url).toBe("https://api.anthropic.com/api/oauth/organizations/org-1234-uuid/reset_rate_limits");
+    expect(JSON.parse(String(init.body))).toEqual({ request_id: expect.any(String) });
   });
 
   it("expiringBefore보다 늦게 만료되는 초기화권만 있으면 자동 사용을 거부한다", async () => {

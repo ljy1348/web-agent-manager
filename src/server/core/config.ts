@@ -1,6 +1,8 @@
 import path from "node:path";
 import fs from "node:fs";
 import os from "node:os";
+import { parseEnv } from "node:util";
+import { openToOthers } from "./owner-only";
 
 export interface AppConfig {
   rootDir: string;
@@ -18,6 +20,8 @@ export interface AppConfig {
   reauthenticationWindowMinutes?: number;
   allowInsecureHttp?: boolean;
   runtimeEnabled: boolean;
+  // 새 버전과 필수 업데이트를 GitHub에서 확인할지. 직접 배포를 관리하는 서버는 끌 수 있다(#118).
+  updateCheckEnabled?: boolean;
   // WAM 밖(Claude 앱·Codex 앱·터미널)에서 한 대화를 일반 채팅 목록에 보일지. 기본은 Windows 노드에서만 켠다(#142).
   // 다른 설치본은 #61 결정대로 목록에서 숨긴다.
   showExternalChats?: boolean;
@@ -47,26 +51,48 @@ export interface AppConfig {
 }
 
 // 새 제품 환경변수를 우선하고 기존 MyAgent 변수는 업그레이드 호환값으로 읽는다.
-export function readProductEnv(suffix: string): string | undefined {
-  return process.env[`WEB_AGENT_MANAGER_${suffix}`] ?? process.env[`MYAGENT_${suffix}`];
+export function readProductEnv(suffix: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  return env[`WEB_AGENT_MANAGER_${suffix}`] ?? env[`MYAGENT_${suffix}`];
+}
+
+// 데이터 폴더에 있는 환경 파일의 경로. 없으면 null이고, 실행 계정만 읽을 수 있는 파일이 아니면 거부한다.
+function ownerOnlyEnvFile(relativePath: string, label: string): string | null {
+  const dataDir = path.resolve(readProductEnv("DATA_DIR") ?? path.join(process.cwd(), "data"));
+  const filename = path.join(dataDir, relativePath);
+  let stat: fs.Stats;
+  try { stat = fs.lstatSync(filename); }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw error;
+  }
+  if (!stat.isFile() || openToOthers(stat) || (typeof process.geteuid === "function" && stat.uid !== process.geteuid())) {
+    throw new Error(`${label} 환경 파일은 현재 사용자만 읽을 수 있는 일반 파일이어야 합니다.`);
+  }
+  return filename;
+}
+
+// 데이터 폴더의 환경 파일을 읽는다. 이미 지정된 환경변수는 덮어쓰지 않는다.
+function loadOwnerOnlyEnv(relativePath: string, label: string): boolean {
+  const filename = ownerOnlyEnvFile(relativePath, label);
+  if (filename) process.loadEnvFile(filename);
+  return filename !== null;
 }
 
 // 감시 프로세스를 재구성하지 않고도 서버 전용 FCM 환경을 유지한다. 비밀 키 원문은 이 파일이 아닌
 // GOOGLE_APPLICATION_CREDENTIALS가 가리키는 별도 owner-only JSON에 보관한다.
 export function loadPrivateFcmEnv(): boolean {
-  const dataDir = path.resolve(readProductEnv("DATA_DIR") ?? path.join(process.cwd(), "data"));
-  const filename = path.join(dataDir, "secrets", "fcm.env");
-  let stat: fs.Stats;
-  try { stat = fs.lstatSync(filename); }
-  catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
-    throw error;
-  }
-  if (!stat.isFile() || (stat.mode & 0o077) !== 0 || (typeof process.geteuid === "function" && stat.uid !== process.geteuid())) {
-    throw new Error("FCM 환경 파일은 현재 사용자만 읽을 수 있는 일반 파일이어야 합니다.");
-  }
-  process.loadEnvFile(filename);
-  return true;
+  return loadOwnerOnlyEnv(path.join("secrets", "fcm.env"), "FCM");
+}
+
+// 접속 주소·신뢰 프록시 같은 서버 설정을 감시 프로세스를 새로 띄우지 않고 재시작만으로 바꾼다(#140).
+export function loadServerEnv(): boolean {
+  return loadOwnerOnlyEnv("server.env", "서버");
+}
+
+// 서버가 loadServerEnv 뒤에 볼 환경변수. 실행기의 환경변수를 바꾸면 파일을 고쳐도 옛 값이 새 서버에 이어지므로 값만 돌려준다.
+export function serverEnv(): NodeJS.ProcessEnv {
+  const filename = ownerOnlyEnvFile("server.env", "서버");
+  return filename ? { ...parseEnv(fs.readFileSync(filename, "utf8")), ...process.env } : process.env;
 }
 
 // web-agent-manager 설치 경로(rootDir)에서 "/home/계정" 부분을 뽑아 설치 계정의 홈을 구한다. systemd 등으로
@@ -93,6 +119,11 @@ export function parseAllowedRoots(value: string | undefined, platform: NodeJS.Pl
 // 쉼표로 구분된 프록시·네트워크 설정을 공백 없이 배열로 변환한다.
 export function parseList(value: string | undefined): string[] {
   return value?.split(",").map((item) => item.trim()).filter(Boolean) ?? [];
+}
+
+// 개인 PC인 Windows와 macOS에서는 그 PC의 Claude·Codex 앱에서 한 대화도 목록에 보인다(#142, #145).
+export function showsExternalChatsByDefault(platform: NodeJS.Platform = process.platform): boolean {
+  return platform === "win32" || platform === "darwin";
 }
 
 // 환경변수에서 애플리케이션 설정을 구성한다.
@@ -122,8 +153,9 @@ export function loadConfig(): AppConfig {
     reauthenticationWindowMinutes: Math.min(60, Math.max(1, Number.parseInt(readProductEnv("REAUTH_WINDOW_MINUTES") ?? "15", 10) || 15)),
     allowInsecureHttp: readProductEnv("ALLOW_INSECURE_HTTP") === "1",
     runtimeEnabled: readProductEnv("DISABLE_RUNTIME") !== "1",
-    showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : process.platform === "win32",
-    codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") ? readProductEnv("CODEX_APP_SERVER_ONLY") === "1" : process.platform === "win32",
+    updateCheckEnabled: readProductEnv("UPDATE_CHECK") ? readProductEnv("UPDATE_CHECK") !== "0" : readProductEnv("DISABLE_RUNTIME") !== "1",
+    showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : showsExternalChatsByDefault(),
+    codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") === "1",
     terminalBackend: readProductEnv("TERMINAL_BACKEND") === "direct" || (!readProductEnv("TERMINAL_BACKEND") && process.platform === "win32") ? "direct" : "tmux",
     taskLedgerEnabled: readProductEnv("TASK_LEDGER_V1") !== "0",
     codexAppServerShadowEnabled: readProductEnv("CODEX_APP_SERVER_SHADOW") === "1",

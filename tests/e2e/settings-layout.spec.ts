@@ -91,3 +91,29 @@ test("390px에서는 목록에서 항목을 열고 뒤로가기로 목록에 돌
   await expect(menu).toBeVisible();
   expect(await noHorizontalOverflow(page)).toBe(true);
 });
+
+// 비밀번호 없이 로그인하는 앱 기기를 확인하고 해제할 수 있어야 한다.
+for (const width of [390, 1440]) {
+  test(`앱 인증 기기를 보고 해제한다 (${width}px)`, async ({ page }) => {
+    await mockSettingsApi(page);
+    const removed: unknown[] = [];
+    const devices = [{ id: "d1", label: "samsung SM-S928N", createdAt: "2026-11-02 04:10:00", lastUsedAt: "2026-12-26 13:20:00" }, { id: "d2", label: null, createdAt: "2026-10-01 01:00:00", lastUsedAt: null }];
+    await page.route("**/api/mobile/trust**", (route) => {
+      if (route.request().method() !== "DELETE") return route.fulfill({ json: { devices } });
+      removed.push(route.request().postDataJSON()); return route.fulfill({ status: 204 });
+    });
+    await page.setViewportSize({ width, height: 900 });
+    await openSettings(page, width === 390);
+    if (width === 390) await page.getByRole("navigation", { name: "설정 항목" }).getByRole("button", { name: /로그인 보안/ }).click();
+    const list = page.getByLabel("앱 인증 기기 목록");
+    await expect(list.getByText("samsung SM-S928N")).toBeVisible();
+    await list.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `artifacts/devices-${width}.png` });
+    page.on("dialog", (dialog) => void dialog.accept());
+    await list.getByRole("button", { name: "해제" }).first().click();
+    await expect(list.getByText("앱 인증을 해제했습니다.")).toBeVisible();
+    await expect(list.getByText("samsung SM-S928N")).toHaveCount(0);
+    expect(removed).toEqual([{ deviceId: "d1" }]);
+    expect(await noHorizontalOverflow(page)).toBe(true);
+  });
+}

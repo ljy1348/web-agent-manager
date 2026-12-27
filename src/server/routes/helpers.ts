@@ -2,11 +2,17 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
+import { isSecretFileName } from "../core/secret-files";
+import { foldFileName } from "../core/security";
 
-const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md"]);
-interface FilePathAccess {
+const SENSITIVE_SEGMENTS = new Set([".git", ".codex", ".claude", ".web-agent-manager-uploads", ".myagent-uploads", "agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md"]);
+// 외부망에서 MFA로 확인했어도 열지 않는 숨김 경로. 로그인 정보·키·명령 기록이 들어 있는 이름들이다(#131).
+const SECRET_HIDDEN_SEGMENT = /^\.(?:ssh|aws|azure|gcloud|gnupg|kube|docker|config|gemini|grok|terraform.*|my\.cnf|pgpass|htpasswd)$|rc(?:\.[a-z]+)?$|credential|history|token|secret|passw/;
+export interface FilePathAccess {
   // 내부망 요청 여부. 참이면 숨김 경로와 민감 경로 제한을 모두 적용하지 않는다.
   allowHidden?: boolean;
+  // 외부망이지만 MFA로 본인 확인한 읽기 요청. 숨김 폴더는 열되 민감 경로는 계속 막는다.
+  allowSafeHidden?: boolean;
 }
 
 // 임시 파일에 먼저 쓰고 rename으로 교체해 중간에 실패해도 원본이 반쯤 덮인 상태로 남지 않게 한다.
@@ -75,18 +81,33 @@ export function resolveProjectPath(projectRoot: string, relativePath: string, mu
   return candidate;
 }
 
+// 심볼릭 링크를 거친 경로와 프로젝트 폴더 자체를 거부한다. 링크를 따라가 다른 파일을 읽거나 지우지 않게 한다(#176).
+export function assertNoSymlinkPath(projectRoot: string, relativePath: string): void {
+  const actualRoot = fs.realpathSync(projectRoot);
+  const target = path.resolve(actualRoot, relativePath);
+  assertInsideProject(actualRoot, target);
+  if (target === actualRoot) throw new Error("프로젝트 폴더 자체는 이 기능의 대상이 아닙니다.");
+  let current = actualRoot;
+  for (const segment of path.relative(actualRoot, target).split(path.sep)) {
+    current = path.join(current, segment);
+    if (fs.lstatSync(current, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error("symlink를 거친 경로는 사용할 수 없습니다.");
+  }
+}
+
 // 일반 파일 API에서 접근하면 안 되는 민감 경로를 거부한다.
 // 내부망(allowHidden) 요청은 사용자 결정에 따라 .env·.git 등 민감 경로까지 일반 파일처럼 다룬다.
 export function assertNonSensitiveRelativePath(relativePath: string, access: FilePathAccess = {}): void {
   if (access.allowHidden) return;
   const segments = relativePath.split(/[\\/]+/).filter(Boolean);
   if (segments.some((segment) => {
-    const normalized = segment.toLowerCase();
-    return SENSITIVE_SEGMENTS.has(normalized) || normalized.startsWith(".env");
+    const normalized = foldFileName(segment.trim());
+    return SENSITIVE_SEGMENTS.has(normalized) || normalized.startsWith(".env") || isSecretFileName(normalized);
   })) {
     throw new Error("일반 파일 기능으로 접근할 수 없는 경로입니다.");
   }
-  if (segments.some((segment) => segment.startsWith("."))) {
+  const hidden = segments.filter((segment) => segment.startsWith("."));
+  if (access.allowSafeHidden && !hidden.some((segment) => SECRET_HIDDEN_SEGMENT.test(foldFileName(segment)))) return;
+  if (hidden.length) {
     throw new Error("외부 네트워크에서는 숨김 경로에 접근할 수 없습니다.");
   }
 }
@@ -96,8 +117,15 @@ export function assertNonSensitiveResolvedPath(projectRoot: string, target: stri
   const actualRoot = fs.realpathSync(projectRoot);
   const relative = path.relative(actualRoot, target);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("프로젝트 경로를 벗어났습니다.");
-  if (!relative) return;
+  if (!relative || access.allowHidden) return;
   assertNonSensitiveRelativePath(relative, access);
+  // 적은 이름이 달라도 같은 파일로 열릴 수 있어 디스크에 적힌 이름으로도 본다.
+  assertNonSensitiveRelativePath(path.relative(nameOnDisk(actualRoot), nameOnDisk(target)), access);
+}
+
+// 디스크에 적힌 실제 경로. 아직 없는 부분은 적은 대로 둔다.
+function nameOnDisk(target: string): string {
+  try { return fs.realpathSync.native(target); } catch { const parent = path.dirname(target); return parent === target ? target : path.join(nameOnDisk(parent), path.basename(target)); }
 }
 
 // 일반 파일 API용으로 경계 검증과 민감 경로 검증을 모두 적용해 프로젝트 경로를 해석한다.

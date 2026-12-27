@@ -32,7 +32,8 @@ for (const tool of ["git", "tmux", "bash", "sh"]) {
   if (found) fs.symlinkSync(found, path.join(binDir, tool));
 }
 const env = { PATH: binDir, HOME: home, XDG_CONFIG_HOME: configHome, DISPLAY: process.env.DISPLAY ?? "", XAUTHORITY: process.env.XAUTHORITY ?? "", WEB_AGENT_MANAGER_DESKTOP_MODE: "choose", WEB_AGENT_MANAGER_NODE: nodeBin };
-const electronBin = path.join(repo, "node_modules", "electron", "dist", "electron");
+// 의존성 폴더에 실행 파일이 없으면 WAM_ELECTRON_BIN으로 직접 지정한다.
+const electronBin = process.env.WAM_ELECTRON_BIN ?? path.join(repo, "node_modules", "electron", "dist", "electron");
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const app = await electron.launch({ executablePath: electronBin, args: ["--no-sandbox", appDir], env });
@@ -104,9 +105,16 @@ try {
   progress(`단계 ${results.length + 1} 완료`); results.push("앱 종료 → 서버도 종료");
 
   // 6) 다시 실행하면 저장된 설정으로 바로 서버를 띄운다
+  // 절전 방지를 켜 둔 상태도 함께 확인한다(#175).
+  const awake = (): Promise<boolean> => app.evaluate(({ powerSaveBlocker }) => [0, 1, 2].some((id) => powerSaveBlocker.isStarted(id)));
+  fs.writeFileSync(path.join(configHome, "web-agent-manager", "keep-awake.json"), "{\"enabled\":true}");
   ({ app, page } = await launch());
+  // 서버가 켜지기 전에도 시작 안내가 보여야 한다(#192).
+  await page.getByText("시작하는 중입니다").waitFor({ timeout: 5_000 });
   await page.waitForURL(`http://127.0.0.1:${port}/**`, { timeout: 30_000 });
   progress(`단계 ${results.length + 1} 완료`); results.push("재실행 시 저장된 설정으로 자동 시작");
+  assert.equal(await awake(), true);
+  results.push("켜 둔 절전 방지 적용");
 
   // 7) 시작 방식 변경에서 다른 프로그램이 쓰는 포트를 고르면 저장하지 않고 안내한다
   conflict = http.createServer((_req, res) => { res.end("{\"ok\":true}"); });
@@ -125,12 +133,35 @@ try {
   assert.equal(JSON.parse(fs.readFileSync(path.join(configHome, "web-agent-manager", "local-node.json"), "utf8")).port, port);
   progress(`단계 ${results.length + 1} 완료`); results.push("포트 충돌 안내·설정 유지");
 
+  // 창에만 떴던 이유가 기록에 남고, 메뉴의 문제 신고가 가린 내용을 보여준다(#180, #181).
+  assert.match(fs.readFileSync(path.join(configHome, "web-agent-manager", "app.log"), "utf8"), /ERROR \[start\] 시작 실패: .*이미 다른 프로그램/);
+  const reportWindow = app.waitForEvent("window");
+  await app.evaluate(({ Menu }) => { Menu.getApplicationMenu()?.items.find((menu) => menu.label === "WAM")?.submenu?.items.find((entry) => entry.label.startsWith("문제 신고"))?.click(); });
+  const report = await reportWindow;
+  await report.waitForFunction(() => (document.querySelector("#report") as HTMLTextAreaElement | null)?.value.includes("이미 다른 프로그램"), undefined, { timeout: 10_000 });
+  const reported = await report.inputValue("#report");
+  for (const secret of [work, os.hostname(), "10.255.255.1"]) assert.equal(reported.includes(secret), false, `신고 내용에 ${secret}이(가) 남았습니다.`);
+  await report.screenshot({ path: path.join(shots, "363-desktop-report.png") });
+  await report.close();
+  progress("문제 신고 창 완료"); results.push("시작 실패 기록·가린 문제 신고 창");
+
   // 8) 다른 WAM에 접속으로 바꾸면 로컬 서버를 멈추고 연결 화면을 연다
   await page.click("#remote");
   await page.waitForSelector("#connect-form");
   await new Promise((resolve) => setTimeout(resolve, 1000));
   assert.equal(await health(`http://127.0.0.1:${port}`), 0);
   progress(`단계 ${results.length + 1} 완료`); results.push("다른 WAM 접속으로 전환 → 로컬 서버 중지·연결 화면");
+  assert.equal(await awake(), false);
+  results.push("접속 방식에서는 절전 방지 해제");
+
+  // 9) 접속 방식도 창을 닫으면 숨고, 다시 실행하면 보던 창이 나온다(#174)
+  await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]?.close(); });
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((win) => win.isVisible())), [false]);
+  assert.equal(spawnSync(electronBin, ["--no-sandbox", appDir], { env, timeout: 20_000 }).status, 0);
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  assert.deepEqual(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((win) => win.isVisible())), [true]);
+  progress(`단계 ${results.length + 1} 완료`); results.push("접속 방식도 창 닫기 → 숨김(트레이 상주)");
   await app.close();
   console.log(JSON.stringify({ passed: true, results }, null, 2));
 } catch (error) {

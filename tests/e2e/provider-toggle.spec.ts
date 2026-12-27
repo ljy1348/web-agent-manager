@@ -85,9 +85,12 @@ test("설정에서 Grok을 끄면 인증 창이 다시 뜨지 않고 새 채팅 
 
   await page.locator("header nav").getByRole("button", { name: "채팅", exact: true }).click();
   const chatList = page.locator(".chat-list");
-  await expect(chatList.getByRole("button", { name: "+ Claude", exact: true }).first()).toBeVisible();
-  await expect(chatList.getByRole("button", { name: "+ Codex", exact: true }).first()).toBeVisible();
-  await expect(chatList.getByRole("button", { name: "+ Grok", exact: true })).toHaveCount(0);
+  await chatList.getByRole("button", { name: "새 채팅", exact: true }).click();
+  const newChat = chatList.locator(".action-menu-panel");
+  await expect(newChat.getByRole("button", { name: "Claude", exact: true })).toBeVisible();
+  await expect(newChat.getByRole("button", { name: "Codex", exact: true })).toBeVisible();
+  await expect(newChat.getByRole("button", { name: "Grok", exact: true })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   await expect(chatList.getByText("예전 Grok 작업").first()).toBeVisible();
 
   // 새로고침해도 끈 Grok 때문에 인증 창이 다시 열리지 않는다.

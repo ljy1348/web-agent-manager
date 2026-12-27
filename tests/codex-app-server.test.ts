@@ -132,4 +132,8 @@ describe("Codex app-server JSON-RPC client", () => {
     exitFake.emitExit();
     await expect(pending).rejects.toThrow("종료되었습니다");
   });
+
+  it("codex 명령이 없으면 설치 방법을 알려 준다 (#122)", async () => {
+    await expect(CodexAppServerClient.connect({ clientVersion: "0.5.2", environment: { PATH: "/nonexistent" } })).rejects.toThrow("codex 명령을 찾지 못했습니다");
+  });
 });

@@ -25,11 +25,11 @@ afterEach(() => {
 });
 
 // 완료 알림을 유발하는 Claude 세션 JSONL을 쓴다. 위임 created_at과 턴 시각을 비교하므로 현재 시각을 쓴다.
-function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string, ended: boolean): string {
+function writeClaudeSession(historyRoot: string, sessionId: string, cwd: string, ended: boolean, request = "요청"): string {
   const file = path.join(historyRoot, `${sessionId}.jsonl`);
   const started = new Date(Date.now() - 2_000).toISOString();
   const lines: unknown[] = [
-    { type: "user", sessionId, cwd, message: { content: "요청" }, timestamp: started },
+    { type: "user", sessionId, cwd, message: { content: request }, timestamp: started },
   ];
   if (ended) {
     lines.push({
@@ -107,6 +107,33 @@ function completedEvents(events: Array<{ type: string; payload: Record<string, u
   return events.filter((event) => event.type === "task_completed");
 }
 
+describe("한도 안내 뒤 정상 종료한 Claude 채팅 (#220)", () => {
+  const notice = "Usage limit reached · set to continue automatically at ";
+  const clock = (offsetMinutes: number): string => new Date(Date.now() + offsetMinutes * 60_000).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit" }).replace(" ", "").toLowerCase();
+
+  it("CLI가 남긴 안내를 보면 리밋 대기를 요청하고, 새 말이 있거나 시각이 지났으면 하지 않는다", () => {
+    const cwd = makeDir("wam-limit-cwd-");
+    const { database, sync, historyRoot, projectId } = buildSynchronizer(cwd);
+    const seen: Array<[number, string]> = [];
+    sync.onLimitNotice = (chatId, text) => seen.push([chatId, text]);
+    const file = writeClaudeSession(historyRoot, "limit", cwd, true);
+    const chatId = insertChat(database, { projectId, sessionId: "limit", historyFile: file, busy: 1 });
+    sync.syncActive(true);
+    expect(seen).toEqual([]);
+    const add = (...lines: unknown[]): void => { fs.appendFileSync(file, lines.map((line) => `${JSON.stringify(line)}\n`).join("")); sync.forgetHistoryFile(file); sync.syncActive(true); };
+    const informational = (uuid: string, content: string, timestamp = new Date().toISOString()) => ({ type: "system", subtype: "informational", uuid, sessionId: "limit", cwd, content, timestamp });
+    // 답변이 같은 문구를 인용한 것은 한도 안내가 아니다.
+    add({ type: "assistant", uuid: "a1", sessionId: "limit", cwd, timestamp: new Date().toISOString(), message: { content: [{ type: "text", text: `${notice}${clock(60)}` }], stop_reason: "end_turn" } });
+    add(informational("n1", `${notice}${clock(-5)}`, new Date(Date.now() - 30 * 60_000).toISOString()));
+    add(informational("n2", `${notice}${clock(60)}`), { type: "user", uuid: "u2", sessionId: "limit", cwd, timestamp: new Date().toISOString(), message: { content: "계속" } });
+    expect(seen).toEqual([]);
+    const text = `Usage limit reached again · set to continue automatically at ${clock(60)}`;
+    add(informational("n3", text));
+    expect(seen).toEqual([[chatId, text]]);
+    database.close();
+  });
+});
+
 describe("히스토리 동기화 완료 알림 게이트", () => {
   it("위임으로 만든 채팅은 푸시·task_completed를 보내지 않는다", () => {
     const cwd = makeDir("wam-notify-cwd-");
@@ -179,6 +206,26 @@ describe("히스토리 동기화 완료 알림 게이트", () => {
     expect(sent).toHaveLength(1);
     expect(sent[0].text).toContain("위임 작업 1건 중 1건이 실패했습니다.");
     database.close();
+  });
+
+  // 검사 채팅의 질문에 에이전트가 답했을 뿐인데 사용자에게 완료 알림이 갔다(#257).
+  it("자식 채팅의 질문에 답하고 끝난 턴은 알리지 않고, 답하지 않은 질문이 남았으면 알린다 (#257)", () => {
+    for (const [origin, answered] of [["remote", true], ["remote", false], ["local", true], ["local", false]] as const) {
+      const cwd = makeDir("wam-notify-cwd-"); const { database, sync, historyRoot, projectId, sent, events } = buildSynchronizer(cwd);
+      const question = crypto.randomUUID(); const sessionId = `asked-${origin}-${answered}`;
+      const who = origin === "remote" ? "맥미니 컴퓨터에서 작업하는" : "작업을 맡긴";
+      const file = writeClaudeSession(historyRoot, sessionId, cwd, true, `[WAM 위임] ${who} 자식 채팅 #56(확인)이 질문하고 답을 기다립니다.\n\n질문: 무엇을 할까요?\n\nweb_agent_manager_answer_question 도구로 답하세요(questionId: ${question}).`);
+      const chatId = insertChat(database, { projectId, sessionId, historyFile: file });
+      if (origin === "remote") {
+        database.prepare("INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, node_id, node_name, prompt, request_json, status, question_id, created_at, updated_at) VALUES ('r1', 'r1', ?, 'n', '맥미니', '일', '{}', 'sent', ?, '2026-12-26', '2026-12-26')").run(chatId, answered ? null : question);
+      } else {
+        const delegation = insertDelegation(database, chatId, insertChild(database, projectId, 0));
+        database.prepare("INSERT INTO delegation_questions(id, delegation_id, question, status, created_at) VALUES (?, ?, '무엇을 할까요?', ?, '2026-12-26')").run(question, delegation, answered ? "answered" : "open");
+      }
+      sync.syncAll(true);
+      expect([sent.length, completedEvents(events).length]).toEqual(answered ? [0, 0] : [1, 1]);
+      database.close();
+    }
   });
 
   it("위임이 없는 일반 채팅은 기존과 같이 즉시 완료 알림을 보낸다", () => {

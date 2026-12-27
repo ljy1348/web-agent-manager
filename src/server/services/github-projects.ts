@@ -3,9 +3,11 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import { assertAllowedPath, safeBasename } from "../core/security";
+import { assertAllowedPath, prepareNewPath, safeBasename } from "../core/security";
+import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
+import { GitDataCache } from "./git-cache";
 
 export interface GithubRepository {
   id?: string;
@@ -41,10 +43,18 @@ interface ProjectRecord {
 }
 
 // 프로젝트·GitHub 명령을 셸 없이 제한 시간 안에서 실행한다. Windows에서는 .cmd/.bat shim을 감싸 실행한다.
-function runCommand(command: string, args: string[], cwd: string): Promise<string> {
+async function runCommand(command: string, args: string[], cwd: string): Promise<string> {
+  // 등록된 폴더의 설정에 적힌 명령이 실행되지 않게 Git은 공통 함수로, gh는 같은 제한을 건 환경으로 실행한다.
+  if (command === "git") {
+    try { return (await runGitCommand(cwd, args, { timeout: 120_000 })).stdout.trim(); } catch (error) {
+      const failure = error as Error & { stderr?: string; stdout?: string };
+      throw new Error(String(failure.stderr || failure.stdout || failure.message).trim());
+    }
+  }
+  const env = command === "gh" ? await ghEnvironment(cwd, args) : process.env;
   return new Promise((resolve, reject) => {
     const resolved = resolveExecutableCommand(command, args, findExecutable);
-    execFile(resolved.command, resolved.args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env: process.env, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
+    execFile(resolved.command, resolved.args, { cwd, timeout: 120_000, maxBuffer: 8 * 1024 * 1024, env, windowsVerbatimArguments: resolved.verbatim, windowsHide: true }, (error, stdout, stderr) => {
       if (error) {
         reject(new Error(String(stderr || stdout || error.message).trim()));
         return;
@@ -56,15 +66,11 @@ function runCommand(command: string, args: string[], cwd: string): Promise<strin
 
 const DEFAULT_RUNTIME: ProjectCommandRuntime = { run: runCommand };
 
-// 중첩 clone 경로의 가장 가까운 실제 조상을 검증한 뒤 부모 디렉터리를 준비한다.
-function prepareCloneDestination(target: string, allowedRoots: string[]): string {
-  const requested = path.resolve(target);
-  if (fs.existsSync(requested)) return assertAllowedPath(requested, allowedRoots);
-  let ancestor = path.dirname(requested);
-  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
-  assertAllowedPath(ancestor, allowedRoots);
-  fs.mkdirSync(path.dirname(requested), { recursive: true });
-  return assertAllowedPath(requested, allowedRoots, false);
+// 새로 만들 GitHub 저장소 이름을 검증한다. owner는 생략할 수 있다.
+function assertNewRepositoryName(value: string): string {
+  const name = value.trim();
+  if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/.test(name) || name.includes("..")) throw new Error("유효한 GitHub 저장소 이름이 필요합니다.");
+  return name;
 }
 
 // owner/name 형식의 GitHub 저장소 식별자를 검증한다.
@@ -91,8 +97,11 @@ export class GithubProjectService {
     private readonly runtime: ProjectCommandRuntime = DEFAULT_RUNTIME,
   ) {}
 
-  // 현재 gh 계정과 소속 조직의 저장소를 프로젝트 연결 상태와 함께 반환한다.
-  async listRepositories(): Promise<{ repositories: GithubRepositoryItem[]; owners: GithubOwner[]; defaultCloneRoot: string }> {
+  // GitHub에서 받은 저장소 목록만 저장해 둔다. 프로젝트 연결 상태는 바로 바뀌므로 매번 새로 계산한다(#232).
+  private readonly repositoryCache = new GitDataCache();
+
+  // 현재 gh 계정과 소속 조직의 저장소를 GitHub에서 읽는다.
+  private async fetchRepositories(): Promise<{ repositories: GithubRepository[]; owners: GithubOwner[] }> {
     const [viewer, organizationOutput] = await Promise.all([
       this.runtime.run("gh", ["api", "user", "--jq", ".login"], this.config.homeDir),
       this.runtime.run("gh", ["api", "user/orgs", "--paginate", "--jq", ".[].login"], this.config.homeDir),
@@ -108,11 +117,17 @@ export class GithubProjectService {
         repositoryMap.set(repository.id || repository.nameWithOwner.toLowerCase(), repository);
       }
     }
-    const repositories = [...repositoryMap.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
+    return { owners, repositories: [...repositoryMap.values()].sort((left, right) => right.updatedAt.localeCompare(left.updatedAt)) };
+  }
+
+  // 저장소 목록을 프로젝트 연결 상태와 함께 반환한다. 저장해 둔 목록이 있으면 바로 주고 뒤에서 새로 읽는다.
+  async listRepositories(force = false): Promise<{ repositories: GithubRepositoryItem[]; owners: GithubOwner[]; defaultCloneRoot: string }> {
+    const { repositories, owners } = (await this.repositoryCache.read("repositories", 0, "", () => this.fetchRepositories(), force)).value;
     const projects = this.database.prepare("SELECT id, name, path, active FROM projects").all() as ProjectRecord[];
     const linked = new Map<string, ProjectRecord>();
-    for (const project of projects) {
-      const remote = await this.gitRemote(project.path);
+    const remotes = await Promise.all(projects.map((project) => this.gitRemote(project.path)));
+    for (const [index, project] of projects.entries()) {
+      const remote = remotes[index];
       const name = remote ? githubRepositoryName(remote) : null;
       if (name) linked.set(name, project);
     }
@@ -152,6 +167,7 @@ export class GithubProjectService {
       : path.dirname(projectPath) === workspacePath;
     if (!parentMatches) throw new Error("프로젝트는 선택한 워크스페이스 바로 아래에 생성해야 합니다.");
     if (fs.existsSync(projectPath)) throw new Error("같은 이름의 파일 또는 폴더가 이미 존재합니다.");
+    if (input.createGithub) assertNewRepositoryName(input.repository || directoryName);
 
     fs.mkdirSync(projectPath);
     try {
@@ -162,9 +178,16 @@ export class GithubProjectService {
       throw error;
     }
 
-    const repository = input.createGithub
-      ? await this.createGithubRepository(projectPath, input.repository || directoryName, input.visibility, input.description)
-      : null;
+    let repository: GithubRepository | null = null;
+    if (input.createGithub) {
+      try {
+        repository = await this.createGithubRepository(projectPath, input.repository || directoryName, input.visibility, input.description);
+      } catch (error) {
+        // 폴더만 남으면 같은 이름으로 다시 만들 수 없으므로 로컬 프로젝트로 등록해 두고 이유를 알린다(#110).
+        this.saveProject(projectPath, input.name?.trim() || directoryName);
+        throw new Error(`프로젝트 폴더는 만들어 등록했지만 GitHub 저장소는 만들지 못했습니다: ${error instanceof Error ? error.message : String(error)}`);
+      }
+    }
     return { project: this.saveProject(projectPath, input.name?.trim() || directoryName), repository };
   }
 
@@ -178,7 +201,7 @@ export class GithubProjectService {
     }
     const cloneRoot = this.config.projectsDir ?? path.join(this.config.homeDir, "Projects");
     const requestedDestination = path.resolve(destinationInput?.trim() || path.join(cloneRoot, ...repository.split("/")));
-    const destination = prepareCloneDestination(requestedDestination, this.config.allowedRoots);
+    const destination = prepareNewPath(requestedDestination, this.config.allowedRoots);
     const pathProject = this.database.prepare("SELECT id, name, path, active FROM projects WHERE path = ?").get(destination) as ProjectRecord | undefined;
     if (pathProject) {
       this.database.prepare("UPDATE projects SET active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(pathProject.id);
@@ -218,13 +241,11 @@ export class GithubProjectService {
   // 검증된 로컬 Git 저장소에서 gh CLI로 원격 저장소를 만들고 origin을 연결한다.
   private async createGithubRepository(projectPath: string, repositoryInput: string, visibilityInput?: string, description?: string): Promise<GithubRepository> {
     const visibility = ["private", "public", "internal"].includes(visibilityInput ?? "") ? visibilityInput! : "private";
-    const repositoryName = repositoryInput.trim();
-    if (!/^(?:[A-Za-z0-9_.-]+\/)?[A-Za-z0-9_.-]+$/.test(repositoryName) || repositoryName.includes("..")) {
-      throw new Error("유효한 GitHub 저장소 이름이 필요합니다.");
-    }
+    const repositoryName = assertNewRepositoryName(repositoryInput);
     const args = ["repo", "create", repositoryName, "--source", projectPath, "--remote", "origin", `--${visibility}`];
     if (description?.trim()) args.push("--description", description.trim().slice(0, 350));
     await this.runtime.run("gh", args, projectPath);
+    this.repositoryCache.invalidateProject(0);
     const output = await this.runtime.run("gh", ["repo", "view", "--json", "name,nameWithOwner,url,description,isPrivate,updatedAt,defaultBranchRef"], projectPath);
     return JSON.parse(output) as GithubRepository;
   }

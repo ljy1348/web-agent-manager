@@ -14,10 +14,10 @@ describe("첨부 이미지 판정·URL", () => {
 
   it("채팅 첨부 전용 API URL을 만들고 다운로드 여부를 명시한다", () => {
     expect(attachmentUrl(7, ".web-agent-manager-uploads/12/shot 1.png")).toBe(
-      "/api/projects/7/attachments/content?path=.web-agent-manager-uploads%2F12%2Fshot%201.png",
+      "/api/projects/7/attachments/content/shot%201.png?path=.web-agent-manager-uploads%2F12%2Fshot%201.png",
     );
     expect(attachmentUrl(7, ".web-agent-manager-uploads/12/report.pdf", true)).toBe(
-      "/api/projects/7/attachments/content?path=.web-agent-manager-uploads%2F12%2Freport.pdf&download=1",
+      "/api/projects/7/attachments/content/report.pdf?path=.web-agent-manager-uploads%2F12%2Freport.pdf&download=1",
     );
   });
 
@@ -29,7 +29,7 @@ describe("첨부 이미지 판정·URL", () => {
       onOpenProjectFile: () => undefined,
     }));
     expect(html).not.toContain('class="project-file-link"');
-    expect(html).toContain("/api/projects/7/attachments/content?path=.web-agent-manager-uploads%2F12%2Freport.pdf&amp;download=1");
+    expect(html).toContain("/api/projects/7/attachments/content/report.pdf?path=.web-agent-manager-uploads%2F12%2Freport.pdf&amp;download=1");
   });
 
   it("프로젝트 상대·절대 이미지 첨부를 현재 채팅 작업공간의 미리보기 URL로 렌더링한다", () => {
@@ -107,7 +107,7 @@ describe("첨부 이미지 판정·URL", () => {
     }));
     expect(html).toContain('class="project-file-link"');
     expect(html).toContain('class="project-file-download-link"');
-    expect(html).toContain("/api/projects/7/files/download?path=release%2Fandroid%2Fapp-build19.apk&amp;chatId=19");
+    expect(html).toContain("/api/projects/7/files/download/app-build19.apk?path=release%2Fandroid%2Fapp-build19.apk&amp;chatId=19");
     expect(html).not.toContain("file:///");
   });
 
@@ -136,9 +136,9 @@ describe("첨부 이미지 판정·URL", () => {
       projectPath: "/home/testuser/web-agent-manager",
       onOpenProjectFile: () => undefined,
     }));
-    expect(html).toContain('<a href="/api/projects/7/files/download?path=src%2Fclient%2Fmain.tsx" class="project-file-link"><code>src/client/main.tsx:42</code></a>');
-    expect(html).toContain("/api/projects/7/files/download?path=release%2Fandroid%2Fapp.apk");
-    expect(html).toContain("/api/projects/7/files/download?path=release%2Fandroid%2Fplain.apk");
+    expect(html).toContain('<a href="/api/projects/7/files/download/main.tsx?path=src%2Fclient%2Fmain.tsx" class="project-file-link"><code>src/client/main.tsx:42</code></a>');
+    expect(html).toContain("/api/projects/7/files/download/app.apk?path=release%2Fandroid%2Fapp.apk");
+    expect(html).toContain("/api/projects/7/files/download/plain.apk?path=release%2Fandroid%2Fplain.apk");
     // 일반 식별자 console.log는 링크되지 않는다.
     expect(html).toContain("<code>console.log</code>");
     expect(html).not.toContain("console.log</a>");
@@ -159,8 +159,18 @@ describe("첨부 이미지 판정·URL", () => {
     expect(html).toContain("<code>console.log</code>");
     expect(html).not.toContain("docs%2Fconsole.log");
     expect(html).toContain("release/app.apk.sha256를");
-    expect(html).toContain('href="/api/projects/7/files/download?path=release%2Fapp.apk" class="project-file-download-link"');
+    expect(html).toContain('href="/api/projects/7/files/download/app.apk?path=release%2Fapp.apk" class="project-file-download-link"');
     expect(html).not.toContain("release%2Fapp.apk%EB%A5%BC");
+  });
+
+  it("외부 그림은 불러오지 않고 주소만 보여준다", () => {
+    const render = (content: string): string => renderToStaticMarkup(React.createElement(MessageBody, { content, projectId: 7, projectPath: "/workspace/repo", chatId: 1 }));
+    for (const source of ["https://evil.example/p.png?d=1", "http://evil.example/p.png", "//evil.example/p.png"]) {
+      const html = render(`![그림](${source})`);
+      expect(html, source).not.toContain("<img"); expect(html, source).toContain("외부 이미지 열기: 그림 (evil.example)");
+    }
+    const linked = render("[![배지](https://evil.example/b.svg)](https://example.com)");
+    expect(linked).not.toContain("<img"); expect(linked.match(/<a /g)).toHaveLength(1);
   });
 
   it("현재 Claude·Antigravity 채팅의 허용된 세션 산출물만 전용 읽기/다운로드 링크로 연결하고 타 세션·숨김 경로는 차단한다", () => {
@@ -189,12 +199,12 @@ describe("첨부 이미지 판정·URL", () => {
       ].join("\n\n"),
       projectId: 7,
       projectPath: "/home/testuser/web-agent-manager",
-      chatId: 1339,
+      chatId: 39,
       provider: "antigravity",
       providerSessionId: "75715824-fa68-46bd-a279-b4d7e9b8cd79",
       onOpenProjectFile: () => undefined,
     }));
-    expect(agyHtml).toContain("/api/projects/7/chats/1339/artifacts/content?path=%2Froot%2F.gemini%2Fantigravity-cli%2Fbrain%2F75715824-fa68-46bd-a279-b4d7e9b8cd79%2Freport.md&amp;download=1");
+    expect(agyHtml).toContain("/api/projects/7/chats/39/artifacts/content/report.md?path=%2Froot%2F.gemini%2Fantigravity-cli%2Fbrain%2F75715824-fa68-46bd-a279-b4d7e9b8cd79%2Freport.md&amp;download=1");
     expect(agyHtml).not.toContain("transcript.jsonl");
     expect(agyHtml).toContain("<span>log</span>");
 

@@ -1,16 +1,42 @@
-import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../core/config";
+import type { Provider } from "../../shared/types";
+import { CHAT_REF_ENV } from "./chat-caller";
 
 export interface RuntimeFiles {
-  hookToken: string;
   claudeSettingsFile: string;
   hookEnvironment: Record<string, string>;
   // WAM Codex 채팅 실행에만 붙이는 훅 주입 인자(`-c hooks.*=...`). 신뢰 우회 플래그는 어댑터가 함께 붙인다.
   codexHookArgs: string[];
   // Grok 전역 훅 파일 내용(#96). 설치는 installGrokHooks가 서버 시작 시에만 한다.
   grokHooks: { hooks: Record<string, unknown[]> };
+  // agy 전역 훅 파일에 넣을 WAM 항목(#268). 설치는 installAntigravityHooks가 서버 시작 시에만 한다.
+  antigravityHooks: Record<string, unknown[]>;
+}
+
+// agy 전역 훅 파일에서 WAM이 관리하는 항목 이름. 사용자의 다른 항목은 그대로 둔다.
+export const ANTIGRAVITY_HOOK_NAME = "web-agent-manager";
+
+// agy의 전역 훅 파일에 WAM 항목만 넣는다(#268). 형식이 깨진 파일은 덮어쓰지 않도록 오류를 낸다.
+export function installAntigravityHooks(hooks: RuntimeFiles["antigravityHooks"], homeDir: string): string {
+  const file = path.join(homeDir, ".gemini", "config", "hooks.json");
+  const target = fs.existsSync(file) ? fs.realpathSync(file) : file;
+  const text = fs.existsSync(target) ? fs.readFileSync(target, "utf8") : "";
+  let current: Record<string, unknown> = {};
+  if (text.trim()) {
+    let parsed: unknown;
+    try { parsed = JSON.parse(text); } catch { parsed = null; }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("agy의 hooks.json 형식이 올바르지 않습니다.");
+    current = parsed as Record<string, unknown>;
+  }
+  const content = `${JSON.stringify({ ...current, [ANTIGRAVITY_HOOK_NAME]: hooks }, null, 2)}\n`;
+  if (content === text) return target;
+  fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+  const temporary = `${target}.${process.pid}.tmp`;
+  fs.writeFileSync(temporary, content, { mode: 0o600 });
+  fs.renameSync(temporary, target);
+  return target;
 }
 
 // Grok 전역 훅 파일 이름. 이 파일만 WAM이 관리한다.
@@ -36,20 +62,15 @@ export function installGrokHooks(grokHooks: RuntimeFiles["grokHooks"], grokHome:
   return file;
 }
 
-// 앱 내부 훅 인증 토큰을 처음 한 번만 생성하고 권한을 제한한다.
-function loadOrCreateHookToken(dataDir: string): string {
-  const file = path.join(dataDir, "hook-token");
-  if (!fs.existsSync(file)) fs.writeFileSync(file, crypto.randomBytes(32).toString("base64url"), { mode: 0o600, flag: "wx" });
-  return fs.readFileSync(file, "utf8").trim();
-}
-
 // scripts/의 훅 브리지를 운영에서는 빌드 산출물로, 개발에서는 tsx로 실행하는 명령을 만든다.
 // Windows의 `C:\Program Files\...\node.exe`처럼 공백이 있는 실행 경로도 깨지지 않게 실행 파일을 따옴표로 감싼다.
-export function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = []): string {
+export function bridgeCommand(config: AppConfig, scriptName: string, args: string[] = [], shell: "default" | "powershell" = "default"): string {
   const script = process.env.NODE_ENV === "production"
-    ? `${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(config.rootDir, "dist", "server", "scripts", `${scriptName}.js`))}`
-    : `${JSON.stringify(path.join(config.rootDir, "node_modules", ".bin", "tsx"))} ${JSON.stringify(path.join(config.rootDir, "scripts", `${scriptName}.ts`))}`;
-  return [script, ...args.map((arg) => JSON.stringify(arg))].join(" ");
+    ? [process.execPath, path.join(config.rootDir, "dist", "server", "scripts", `${scriptName}.js`)]
+    : [path.join(config.rootDir, "node_modules", ".bin", "tsx"), path.join(config.rootDir, "scripts", `${scriptName}.ts`)];
+  // PowerShell은 따옴표로 시작하는 줄을 실행하지 않고 글자로 읽어 &가 있어야 한다.
+  if (shell === "powershell") return `& ${[...script, ...args].map((arg) => `'${arg.replaceAll("'", "''")}'`).join(" ")}`;
+  return [...script, ...args].map((arg) => JSON.stringify(arg)).join(" ");
 }
 
 // Codex `-c`로 넘길 훅 설정 한 줄을 만든다. 값은 TOML 인라인 배열이며 명령 문자열은 JSON 문자열 규칙으로
@@ -61,25 +82,29 @@ function codexHookArg(event: string, command: string, options: { async?: boolean
 
 // Claude·Codex 웹 채팅 훅(승인 브리지·관찰 훅)의 런타임 설정을 만든다.
 export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
-  const hookToken = loadOrCreateHookToken(config.dataDir);
   const claudeEventUrl = `http://127.0.0.1:${config.port}/internal/claude/hook-event`;
   const codexEventUrl = `http://127.0.0.1:${config.port}/internal/codex/hook-event`;
   // 관찰 훅은 프로세스를 띄우지 않는 HTTP 훅이다. 실패는 Claude가 non-blocking 오류로 넘겨 작업을 막지
-  // 않는다. Claude는 자격증명처럼 보이는 환경변수를 헤더에 치환하지 않으므로 토큰은 0600인 이 파일에
-  // 직접 두고, 채팅 ID만 allowedEnvVars로 치환한다.
+  // 않는다. 어느 채팅인지는 채팅마다 다른 값(CHAT_REF_ENV)으로 확인한다.
   const eventHook = {
     type: "http",
     url: claudeEventUrl,
     timeout: 5,
-    headers: { Authorization: `Bearer ${hookToken}`, "X-WAM-Chat-Id": "$WEB_AGENT_MANAGER_CHAT_ID" },
-    allowedEnvVars: ["WEB_AGENT_MANAGER_CHAT_ID"],
+    headers: { "X-WAM-Chat-Ref": `$${CHAT_REF_ENV}` },
+    allowedEnvVars: [CHAT_REF_ENV],
   };
   // SessionStart는 Claude가 HTTP 훅을 건너뛰어(실측 "HTTP hooks are not supported for SessionStart")
   // command 브리지로 받는다. /clear 뒤 새 session ID로 채팅을 옮기는 데 쓴다(#91).
   const eventBridge = (url: string) => bridgeCommand(config, "hook-event-bridge", [url]);
-  const claudeSettingsFile = path.join(config.dataDir, "claude-web-settings.json");
+  // 도구를 실행하기 전에 작업 폴더 밖을 건드리는지 확인한다(#268). 사용자의 답을 기다리므로 서버의 9분보다 길게 둔다.
+  const guard = (provider: Provider, shell?: "powershell"): string => bridgeCommand(config, "tool-guard-bridge", [provider, `http://127.0.0.1:${config.port}/internal/${provider}/outside-access`], shell ?? "default");
+  // 예전 이름(claude-web-settings.json)은 이전 버전에서 시작한 채팅이 아직 읽을 수 있어 건드리지 않는다. 지우는 일은 ChatCallerRegistry가 한다.
+  const claudeSettingsFile = path.join(config.dataDir, "claude-chat-settings.json");
   fs.writeFileSync(claudeSettingsFile, JSON.stringify({
+    // 자동 승인 모드에서 거절이 쌓이면 CLI가 스스로 띄우는 설정 안내가 채팅 입력을 가로막는다(#205).
+    skillOverrides: { "auto-mode-setup": "off" },
     hooks: {
+      PreToolUse: [{ hooks: [{ type: "command", command: guard("claude"), timeout: 600 }] }],
       PermissionRequest: [{ hooks: [{ type: "command", command: bridgeCommand(config, "claude-permission-bridge"), timeout: 600 }] }],
       UserPromptSubmit: [{ hooks: [eventHook] }],
       Stop: [{ hooks: [eventHook] }],
@@ -91,24 +116,28 @@ export function prepareRuntimeFiles(config: AppConfig): RuntimeFiles {
   // 붙여야 하므로 동기로, 턴 이벤트는 매 턴 프로세스 기동 지연이 입력을 막지 않게 async로 둔다(#92).
   // PermissionRequest는 사람 결정을 기다려야 해 동기이며, 서버의 9분 대기보다 길게 둔다(#95).
   const codexPermissionUrl = `http://127.0.0.1:${config.port}/internal/codex/permission`;
+  // Windows의 Codex는 훅 명령을 PowerShell로 실행한다(0.180.0 실측, #246).
+  const codexShell = process.platform === "win32" ? "powershell" : "default";
+  const codexEventBridge = bridgeCommand(config, "hook-event-bridge", [codexEventUrl], codexShell);
   const codexHookArgs = [
-    codexHookArg("SessionStart", eventBridge(codexEventUrl), { timeout: 10 }),
-    codexHookArg("PermissionRequest", bridgeCommand(config, "claude-permission-bridge", [codexPermissionUrl]), { timeout: 600 }),
-    codexHookArg("UserPromptSubmit", eventBridge(codexEventUrl), { async: true, timeout: 10 }),
-    codexHookArg("Stop", eventBridge(codexEventUrl), { async: true, timeout: 10 }),
+    codexHookArg("SessionStart", codexEventBridge, { timeout: 10 }),
+    codexHookArg("PermissionRequest", bridgeCommand(config, "claude-permission-bridge", [codexPermissionUrl], codexShell), { timeout: 600 }),
+    codexHookArg("UserPromptSubmit", codexEventBridge, { async: true, timeout: 10 }),
+    codexHookArg("Stop", codexEventBridge, { async: true, timeout: 10 }),
+    codexHookArg("PreToolUse", guard("codex", codexShell === "powershell" ? "powershell" : undefined), { timeout: 600 }),
   ].flatMap((value) => ["-c", value]);
   // Grok HTTP 훅은 헤더가 없어 토큰·채팅 ID를 URL에 실어야 하므로 command 브리지를 쓴다. 입력에는
   // snake_case hook_event_name·session_id가 함께 오고 턴 ID만 camelCase promptId로 온다(실측).
   const grokEventHook = { hooks: [{ type: "command", command: eventBridge(`http://127.0.0.1:${config.port}/internal/grok/hook-event`), timeout: 10 }] };
-  const grokHooks = { hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled"].map((event) => [event, [grokEventHook]])) };
+  const grokHooks = { hooks: Object.fromEntries(["SessionStart", "UserPromptSubmit", "Stop", "StopFailure", "StopCancelled"].map((event) => [event, [grokEventHook]])) as Record<string, unknown[]> };
+  grokHooks.hooks.PreToolUse = [{ hooks: [{ type: "command", command: guard("grok"), timeout: 600, failClosed: true }] }];
   return {
-    hookToken,
     claudeSettingsFile,
     hookEnvironment: {
       WEB_AGENT_MANAGER_HOOK_URL: `http://127.0.0.1:${config.port}/internal/claude/permission`,
-      WEB_AGENT_MANAGER_HOOK_TOKEN: hookToken,
     },
     codexHookArgs,
     grokHooks,
+    antigravityHooks: { PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: guard("antigravity"), timeout: 600 }] }] },
   };
 }

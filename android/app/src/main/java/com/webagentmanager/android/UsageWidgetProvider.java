@@ -8,16 +8,16 @@ import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Bundle;
+import android.util.TypedValue;
 import android.view.View;
 import android.widget.RemoteViews;
 
-// 크기에 따라 1×1·2×1·1×2·2×2 레이아웃을 선택하고 활성 공급자만 동적 카드로 표시하는 홈 화면 위젯이다.
+// 1×1은 넘겨 보는 카드, 그보다 크면 한 줄에 계정 하나씩 보여주는 홈 화면 위젯이다.
 public final class UsageWidgetProvider extends AppWidgetProvider {
     private static final String ACTION_REFRESH = "com.webagentmanager.android.action.REFRESH_WIDGET";
-    private static final int[] CARD_IDS = { R.id.provider_card_0, R.id.provider_card_1, R.id.provider_card_2, R.id.provider_card_3 };
-    private static final int[] NAME_IDS = { R.id.provider_name_0, R.id.provider_name_1, R.id.provider_name_2, R.id.provider_name_3 };
-    private static final int[] VALUE_IDS = { R.id.provider_value_0, R.id.provider_value_1, R.id.provider_value_2, R.id.provider_value_3 };
-    private static final int[] RESET_IDS = { R.id.provider_reset_0, R.id.provider_reset_1, R.id.provider_reset_2, R.id.provider_reset_3 };
+    private static final int WARNING_PERCENT = 95;
+    private static final int WIDGET_PADDING_DP = 16;
+    private static final int FOOTER_DP = 20;
 
     // 시스템 주기 갱신에서 현재 값을 먼저 그리고 백그라운드 API 갱신을 시작한다.
     @Override
@@ -70,7 +70,7 @@ public final class UsageWidgetProvider extends AppWidgetProvider {
         for (int id : ids) render(context, manager, id);
     }
 
-    // 런처가 준 실제 dp 크기로 compact·wide·tall·full 레이아웃을 선택한다.
+    // 런처가 준 실제 dp 크기로 1×1 카드와 목록 중 하나를 고른다.
     private static void render(Context context, AppWidgetManager manager, int appWidgetId) {
         Bundle options = manager.getAppWidgetOptions(appWidgetId);
         int width = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110);
@@ -78,9 +78,7 @@ public final class UsageWidgetProvider extends AppWidgetProvider {
         WidgetSnapshot snapshot = WidgetDataStore.load(context);
         String error = WidgetDataStore.error(context);
         if (width < 110 && height < 110) renderCompact(context, manager, appWidgetId, snapshot, error);
-        else if (width >= 110 && height < 110) renderWide(context, manager, appWidgetId, snapshot, error);
-        else if (width < 110) renderTall(context, manager, appWidgetId, snapshot, error);
-        else renderFull(context, manager, appWidgetId, snapshot, error);
+        else renderList(context, manager, appWidgetId, snapshot, error, width, height);
     }
 
     // 1×1에서는 StackView로 서버가 준 활성 공급자 카드를 위아래 스와이프한다.
@@ -101,70 +99,43 @@ public final class UsageWidgetProvider extends AppWidgetProvider {
         manager.notifyAppWidgetViewDataChanged(id, R.id.usage_stack);
     }
 
-    // 2×1에서는 활성 공급자 사용량을 좌우 동적 카드로 표시한다.
-    private static void renderWide(Context context, AppWidgetManager manager, int id, WidgetSnapshot snapshot, String error) {
-        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_wide);
-        bindProviderSlots(views, snapshot);
-        views.setTextViewText(R.id.widget_status, snapshot == null ? emptyText(error) : "업데이트됨");
+    // 계정마다 이름·사용률·남은 시간을 한 줄로 쌓는다. 폭이 좁으면 이름을 윗줄로 올리고, 높이가 모자라면
+    // CPU·RAM 줄과 뒤쪽 계정부터 뺀다.
+    private static void renderList(Context context, AppWidgetManager manager, int id, WidgetSnapshot snapshot, String error, int width, int height) {
+        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_list);
+        WidgetSnapshot.Usage[] usages = snapshot == null || snapshot.usages == null ? new WidgetSnapshot.Usage[0] : snapshot.usages;
+        boolean narrow = width < 110;
+        int minimumRow = narrow ? 28 : 14;
+        int available = height - WIDGET_PADDING_DP;
+        boolean footer = usages.length == 0 || available - FOOTER_DP >= usages.length * minimumRow;
+        if (footer) available -= FOOTER_DP;
+        int count = Math.min(usages.length, Math.max(1, available / minimumRow));
+        boolean small = count > 0 && available / count < (narrow ? 34 : 19);
+        views.removeAllViews(R.id.usage_rows);
+        for (int index = 0; index < count; index += 1) views.addView(R.id.usage_rows, usageRow(context, usages[index], narrow, small));
+        views.setViewVisibility(R.id.widget_footer, footer ? View.VISIBLE : View.GONE);
+        String status = snapshot == null
+            ? emptyText(error)
+            : narrow ? "" : "CPU " + percentText(snapshot.cpuPercent) + "  RAM " + percentText(snapshot.memoryPercent);
+        views.setTextViewText(R.id.widget_status, status);
         bindCommonActions(context, views, id);
         manager.updateAppWidget(id, views);
     }
 
-    // 1×2에서는 활성 공급자 사용량을 위아래 동적 카드로 표시한다.
-    private static void renderTall(Context context, AppWidgetManager manager, int id, WidgetSnapshot snapshot, String error) {
-        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_tall);
-        bindProviderSlots(views, snapshot);
-        views.setTextViewText(R.id.widget_status, snapshot == null ? emptyText(error) : "업데이트됨");
-        bindCommonActions(context, views, id);
-        manager.updateAppWidget(id, views);
-    }
-
-    // 2×2 이상에서는 활성 공급자 동적 카드와 CPU·메모리 사용률을 함께 표시한다.
-    private static void renderFull(Context context, AppWidgetManager manager, int id, WidgetSnapshot snapshot, String error) {
-        RemoteViews views = new RemoteViews(context.getPackageName(), R.layout.widget_full);
-        bindProviderSlots(views, snapshot);
-        bindMetric(views, R.id.cpu_value, snapshot == null ? -1 : snapshot.cpuPercent);
-        bindMetric(views, R.id.memory_value, snapshot == null ? -1 : snapshot.memoryPercent);
-        views.setTextViewText(R.id.widget_status, snapshot == null ? emptyText(error) : "업데이트됨");
-        bindCommonActions(context, views, id);
-        manager.updateAppWidget(id, views);
-    }
-
-    // 서버가 반환한 활성 공급자별 대표 행만 카드 슬롯에 채우고, 설정에서 끈 공급자·남는 슬롯은 숨긴다.
-    private static void bindProviderSlots(RemoteViews views, WidgetSnapshot snapshot) {
-        WidgetSnapshot.Usage[] usages = snapshot == null || snapshot.providerUsages == null ? new WidgetSnapshot.Usage[0] : snapshot.providerUsages;
-        if (usages.length == 0) {
-            views.setViewVisibility(CARD_IDS[0], View.VISIBLE);
-            views.setTextViewText(NAME_IDS[0], "WAM");
-            views.setTextViewText(VALUE_IDS[0], "—");
-            views.setViewVisibility(RESET_IDS[0], View.GONE);
-            for (int index = 1; index < CARD_IDS.length; index += 1) {
-                views.setViewVisibility(CARD_IDS[index], View.GONE);
-            }
-            return;
+    // 계정 한 줄을 만든다. 한도에 거의 닿은 사용률은 색으로 알린다.
+    private static RemoteViews usageRow(Context context, WidgetSnapshot.Usage usage, boolean narrow, boolean small) {
+        RemoteViews row = new RemoteViews(context.getPackageName(), narrow ? R.layout.widget_row_narrow : R.layout.widget_row);
+        row.setTextViewText(R.id.row_name, usage.providerName);
+        row.setTextViewText(R.id.row_value, percentText(usage.usedPercent));
+        row.setTextColor(R.id.row_value, usage.usedPercent >= WARNING_PERCENT ? 0xFFFF9A8B : 0xFFFFFFFF);
+        // 좁은 칸에서는 가장 큰 단위만 남긴다("4h 35m" → "4h").
+        row.setTextViewText(R.id.row_reset, narrow ? usage.shortReset.replaceFirst("^주간 ", "").split(" ")[0] : usage.shortReset);
+        if (small) {
+            row.setTextViewTextSize(R.id.row_name, TypedValue.COMPLEX_UNIT_SP, 10);
+            row.setTextViewTextSize(R.id.row_value, TypedValue.COMPLEX_UNIT_SP, 11);
+            row.setTextViewTextSize(R.id.row_reset, TypedValue.COMPLEX_UNIT_SP, 9);
         }
-        for (int index = 0; index < CARD_IDS.length; index += 1) {
-            if (index >= usages.length) {
-                views.setViewVisibility(CARD_IDS[index], View.GONE);
-                continue;
-            }
-            WidgetSnapshot.Usage usage = usages[index];
-            views.setViewVisibility(CARD_IDS[index], View.VISIBLE);
-            views.setTextViewText(NAME_IDS[index], usage.providerName == null || usage.providerName.isEmpty() ? "—" : usage.providerName);
-            int percent = usage.usedPercent;
-            views.setTextViewText(VALUE_IDS[index], percentText(percent));
-            if (usage.subtitle != null && !usage.subtitle.isEmpty()) {
-                views.setTextViewText(RESET_IDS[index], usage.subtitle);
-                views.setViewVisibility(RESET_IDS[index], View.VISIBLE);
-            } else {
-                views.setViewVisibility(RESET_IDS[index], View.GONE);
-            }
-        }
-    }
-
-    // CPU·메모리 비율 텍스트를 갱신한다.
-    private static void bindMetric(RemoteViews views, int valueId, int percent) {
-        views.setTextViewText(valueId, percentText(percent));
+        return row;
     }
 
     // 루트 탭은 앱 열기, 새로고침 아이콘은 즉시 API 갱신으로 연결한다.

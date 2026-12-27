@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { AppConfig } from "../core/config";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import type { AppDatabase } from "../core/database";
+import { hasPlainWorktreeRecords, runGitCommand } from "../core/git-command";
 import { exactTmuxTarget } from "./tmux-input";
 
 const runFile = promisify(execFile);
@@ -50,6 +51,11 @@ export interface GitWorktreeInfo {
   assignedChatId: number | null;
 }
 
+// 저장소의 worktree 기록이 다른 폴더를 가리키면 그 폴더를 지우거나 채울 수 있어 멈춘다.
+async function assertPlainWorktrees(cwd: string): Promise<void> {
+  if (!await hasPlainWorktreeRecords(cwd)) throw new Error("이 폴더의 .git이 다른 저장소를 가리키거나 .git/worktrees에 링크가 있어 작업 폴더를 만들지 않았습니다. 그것을 고친 뒤 다시 시도하세요.");
+}
+
 export interface GitWorkspaceInfo {
   chatId: number | null;
   branch: string | null;
@@ -59,6 +65,8 @@ export interface GitWorkspaceInfo {
   canSwitch: boolean;
   branches: GitBranchInfo[];
   worktrees: GitWorktreeInfo[];
+  // 답변이 끝나면 옮길 폴더와 마지막 이동 실패 이유(#267).
+  move: { path: string; status: string; error: string | null } | null;
 }
 
 export interface SwitchGitWorkspaceInput {
@@ -77,7 +85,7 @@ interface ParsedWorktree {
 // Git 명령 실패의 stderr를 사용자에게 전달할 수 있는 오류로 정리한다.
 async function runGit(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await runFile("git", args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
+    const { stdout } = await runGitCommand(cwd, args);
     return stdout.trim();
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
@@ -116,6 +124,18 @@ export function parseGitWorktrees(output: string): ParsedWorktree[] {
 function isInside(root: string, target: string): boolean {
   const relative = path.relative(root, target);
   return !relative || (!relative.startsWith("..") && !path.isAbsolute(relative));
+}
+
+// Git을 실행하지 않고 폴더가 worktree인지 보고, 원래 저장소와 현재 브랜치를 읽는다(#267).
+export function readWorktree(folder: string): { main: string; branch: string | null } | null {
+  try {
+    const link = /^gitdir:\s*(.+?)\s*$/m.exec(fs.readFileSync(path.join(folder, ".git"), "utf8"))?.[1];
+    if (!link) return null;
+    const directory = path.resolve(folder, link);
+    const common = path.resolve(directory, fs.readFileSync(path.join(directory, "commondir"), "utf8").trim());
+    if (path.basename(common) !== ".git") return null;
+    return { main: fs.realpathSync(path.dirname(common)), branch: /^ref: refs\/heads\/(.+?)\s*$/.exec(fs.readFileSync(path.join(directory, "HEAD"), "utf8"))?.[1] ?? null };
+  } catch { return null; }
 }
 
 // 프로젝트의 공유 checkout과 채팅별 전용·외부 worktree 연결을 관리한다.
@@ -231,7 +251,23 @@ export class GitWorkspaceService {
       canSwitch: !chat || ["stopped", "error"].includes(chat.status),
       branches,
       worktrees,
+      move: chat ? this.database.prepare("SELECT to_path AS path, status, error FROM chat_moves WHERE chat_id = ? AND status <> 'done'").get(chat.id) as GitWorkspaceInfo["move"] ?? null : null,
     };
+  }
+
+  // folder가 들어 있는 이 프로젝트의 checkout이나 worktree를 찾는다. 겹치면 가장 안쪽이다.
+  async findWorktree(projectId: number, folder: string): Promise<GitWorktreeInfo | null> {
+    let target = path.resolve(folder);
+    try { target = fs.realpathSync(target); } catch { /* 없는 폴더는 적힌 경로로 비교한다. */ }
+    return (await this.listWorktrees(this.project(projectId))).filter((item) => isInside(item.path, target) && fs.existsSync(item.path))
+      .sort((left, right) => right.path.length - left.path.length)[0] ?? null;
+  }
+
+  // 채팅의 작업 폴더를 바꿔 적는다. 폴더를 지우거나 브랜치를 바꾸지 않으므로 미커밋 변경은 그대로 남는다(#267).
+  async assignWorkspace(projectId: number, chatId: number, folder: string): Promise<void> {
+    const project = this.project(projectId);
+    this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? AND project_id = ?")
+      .run(folder === project.path ? null : folder, await this.currentBranch(folder), chatId, projectId);
   }
 
   // 기존 브랜치 전환 또는 새 브랜치 생성과 공유·전용 작업공간 선택을 원자적으로 적용한다.
@@ -280,6 +316,7 @@ export class GitWorkspaceService {
         else args.push("--track", "-b", localBranch, cwd, branch);
       }
       else args.push(cwd, branch);
+      await assertPlainWorktrees(project.path);
       await runGit(project.path, args);
       cwd = fs.realpathSync(cwd);
       this.copyLocalInstructions(project.path, cwd);
@@ -288,6 +325,59 @@ export class GitWorkspaceService {
     this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
       .run(cwd, current, chat!.id);
     return this.describe(projectId, chatId);
+  }
+
+  // 나눠 맡긴 작업이 쓰는 폴더를 만든다. 이미 있으면 그대로 쓴다. startPoint가 null이면 있는 브랜치만 쓴다(#170).
+  async ensureTaskWorktree(projectId: number, branch: string, startPoint: string | null): Promise<string> {
+    const project = this.project(projectId);
+    const target = this.managedPath(projectId, assertGitBranch(branch));
+    if (fs.existsSync(target)) {
+      if (await this.currentBranch(target) !== branch) throw new Error(`작업 폴더가 다른 브랜치를 쓰고 있습니다: ${branch}`);
+      return fs.realpathSync(target);
+    }
+    // 폴더만 지워진 worktree 기록이 남아 있으면 같은 자리에 다시 만들 수 없다.
+    await assertPlainWorktrees(project.path);
+    await runGit(project.path, ["worktree", "prune"]);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    const exists = await this.refExists(project.path, `refs/heads/${branch}`);
+    if (!exists && !startPoint) throw new Error(`작업 브랜치가 없습니다: ${branch}`);
+    await runGit(project.path, exists ? ["worktree", "add", target, branch] : ["worktree", "add", "-b", branch, target, startPoint!]);
+    const actual = fs.realpathSync(target);
+    this.copyLocalInstructions(project.path, actual);
+    return actual;
+  }
+
+  // 끝난 지 오래된 작업 폴더를 치운다. 브랜치와 커밋하지 않은 변경이 있는 폴더는 남긴다(#170).
+  async cleanOldTaskWorktrees(days = 3): Promise<number> {
+    const rows = this.database.prepare(`
+      SELECT project_id, worktree_path AS path FROM chats WHERE worktree_path IS NOT NULL AND git_branch LIKE 'wam/%/%' AND origin = 'delegation'
+      GROUP BY project_id, worktree_path HAVING SUM(status NOT IN ('stopped', 'error')) = 0 AND MAX(updated_at) < datetime('now', ?)
+    `).all(`-${days} days`) as Array<{ project_id: number; path: string }>;
+    let removed = 0;
+    for (const row of rows) {
+      if (!isInside(this.root, row.path)) continue;
+      try { await this.removeWorktree(row.project_id, row.path); removed += 1; } catch { /* 변경이 남았거나 이미 지워진 폴더는 그대로 둔다. */ }
+    }
+    return removed;
+  }
+
+  // 취약점을 고치며 새로 만든 작업 폴더를, 고친 코드가 프로젝트 폴더에 합쳐진 뒤 치운다. 브랜치는 남긴다(#262).
+  // 채팅이 쓰거나 커밋하지 않은 변경이 있으면 그대로 둔다.
+  async cleanFixWorktrees(): Promise<number> {
+    const rows = this.database.prepare(`
+      SELECT DISTINCT c.project_id, p.path AS project, made.value AS path FROM security_scans s JOIN chats c ON c.id = s.chat_id JOIN projects p ON p.id = c.project_id, json_each(s.settings_json, '$.made') made
+      WHERE s.status <> 'running' AND NOT EXISTS (SELECT 1 FROM chats used WHERE used.worktree_path = made.value)
+    `).all() as Array<{ project_id: number; project: string; path: string }>;
+    let removed = 0;
+    for (const row of rows) {
+      if (!fs.existsSync(row.path)) continue;
+      try {
+        const commit = await runGit(row.path, ["rev-parse", "HEAD"]);
+        await runGit(row.project, ["merge-base", "--is-ancestor", commit.trim(), "HEAD"]);
+        await this.removeWorktree(row.project_id, row.path); removed += 1;
+      } catch { /* 아직 합쳐지지 않았거나 변경이 남은 폴더는 그대로 둔다. */ }
+    }
+    return removed;
   }
 
   // worktree를 지우면 `git-worktrees/<projectId>/` 상위 폴더가 빈 채로 남는다. 쌓이면 지저분해서
@@ -352,7 +442,6 @@ export class GitWorkspaceService {
     const wanted = worktrees.find((item) => item.path === path.resolve(worktreePath));
     if (!wanted) throw new Error("프로젝트에 등록된 worktree가 아닙니다.");
     // 같은 worktree를 여러 채팅이 함께 쓸 수 있으므로 중복 연결을 막지 않는다.
-    if (chat.worktree_path && chat.worktree_path !== wanted.path) await this.detachWorktree(chat, project, false);
     const branch = await this.currentBranch(wanted.path);
     this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
       .run(wanted.main ? null : wanted.path, branch, chatId);
@@ -362,9 +451,10 @@ export class GitWorkspaceService {
   // 채팅 삭제 전에 앱 관리 worktree는 깨끗할 때 제거하고 외부 worktree는 연결만 해제한다.
   async removeChatWorktree(chatId: number): Promise<{ worktreeRemoved: boolean; worktreePath: string | null; branch: string | null }> {
     const row = this.database.prepare(`
-      SELECT c.*, p.path AS project_path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
-    `).get(chatId) as ChatWorkspaceRow | undefined;
-    if (!row?.worktree_path) return { worktreeRemoved: false, worktreePath: null, branch: null };
+      SELECT c.*, p.path AS project_path, p.projectless FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?
+    `).get(chatId) as (ChatWorkspaceRow & { projectless: number }) | undefined;
+    // 프로젝트 없는 대화의 폴더는 앱의 것이거나 사용자의 결과물이 든 곳이라 Git 검사도 정리도 하지 않는다(#104).
+    if (!row?.worktree_path || row.projectless) return { worktreeRemoved: false, worktreePath: null, branch: null };
     // 마지막 사용 채팅인지 미리 확인해, 폴더까지 정리됐는지 화면에 알릴 수 있게 한다.
     const others = this.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE worktree_path = ? AND id != ?")
       .get(row.worktree_path, chatId) as { count: number };
@@ -425,23 +515,27 @@ export class GitWorkspaceService {
   private async syncTmuxAssignments(projectId: number): Promise<void> {
     const project = this.project(projectId);
     const worktrees = await this.listWorktrees(project);
-    const assigned = new Set(worktrees.filter((item) => item.assignedChatId).map((item) => item.path));
     // tmux 창이 있을 수 있는 상태의 채팅만 본다. 멈춘 채팅까지 매번 tmux를 차례로 부르면 채팅 수에 비례해
     // Git 상태 조회가 수 초씩 늦어진다(#124, 실측 144개·약 2.6초).
     const chats = this.database.prepare(`SELECT id, tmux_name FROM chats WHERE project_id = ? AND worktree_path IS NULL
       AND status IN ('starting', 'running', 'stopping', 'resuming')`)
       .all(projectId) as Array<{ id: number; tmux_name: string }>;
-    for (const chat of chats) {
+    const linked = worktrees.some((item) => !item.main);
+    // 연결할 worktree가 없으면 tmux를 부르지 않는다. 있으면 차례로 기다리지 않고 한꺼번에 묻는다(#232).
+    const panes = await Promise.all(!linked ? [] : chats.map(async (chat) => {
+      // 이름만 주면 tmux가 접두어가 같은 다른 세션을 대신 고를 수 있어 정확 세션 대상(=이름:)을 쓴다.
+      try { return { chat, output: (await runFile("tmux", ["display-message", "-p", "-t", exactTmuxTarget(chat.tmux_name), "#{pane_current_path}"], { timeout: 2_000 })).stdout }; } catch { return null; }
+    }));
+    for (const pane of panes) {
+      if (!pane) continue;
+      const { chat, output } = pane;
       try {
-        // 이름만 주면 tmux가 접두어가 같은 다른 세션을 대신 고를 수 있어 정확 세션 대상(=이름:)을 쓴다.
-        const tmux = await runFile("tmux", ["display-message", "-p", "-t", exactTmuxTarget(chat.tmux_name), "#{pane_current_path}"], { timeout: 2_000 });
-        const currentPath = path.resolve(tmux.stdout.trim() || project.path);
-        const match = worktrees.filter((item) => !item.main && !assigned.has(item.path) && isInside(item.path, currentPath))
+        const currentPath = path.resolve(output.trim() || project.path);
+        const match = worktrees.filter((item) => !item.main && isInside(item.path, currentPath))
           .sort((a, b) => b.path.length - a.path.length)[0];
         if (!match) continue;
         this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
           .run(match.path, match.branch, chat.id);
-        assigned.add(match.path);
       } catch {
         // tmux 세션이 없거나 현재 경로를 확인할 수 없으면 미연결 상태를 유지한다.
       }

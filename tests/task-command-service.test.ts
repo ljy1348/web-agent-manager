@@ -107,6 +107,23 @@ describe("일반 프롬프트 명령 원장", () => {
     database.close();
   });
 
+  it("CLI가 대기열의 글을 한 메시지로 합쳐 기록해도 각각 시작된 것으로 확정한다 (#226)", async () => {
+    const { database, service, chatId, user } = buildFixture();
+    database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
+    const ids: string[] = [];
+    for (const [index, text] of ["첫 글", "둘째 글\n이어지는 줄", "아직 안 간 글"].entries()) {
+      ids.push((await service.receiveAndDispatch(chatId, text, user, `merged-key-${index}`, async () => text)).command.id);
+    }
+
+    const count = service.observeHistoryMessages(chatId, [{
+      id: "merged-turn", role: "user", content: "첫 글\n둘째 글\n이어지는 줄", createdAt: new Date(Date.now() + 1_000).toISOString(),
+    }]);
+
+    expect(count).toBe(2);
+    expect(ids.map((id) => (database.prepare("SELECT state FROM prompt_commands WHERE id = ?").get(id) as { state: string }).state)).toEqual(["started", "started", "queued"]);
+    database.close();
+  });
+
   it("구조화 전달 불명은 명시적 미전달 확인 뒤에만 TUI fallback을 연다", async () => {
     const { database, service, chatId, user } = buildFixture();
     const receipt = await service.receiveAndDispatch(chatId, "한 번만 실행", user, "structured-unknown", async () => {

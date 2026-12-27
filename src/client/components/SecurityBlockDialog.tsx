@@ -78,8 +78,9 @@ export function SecurityBlockDialog({ request, temporary, onClose }: { request: 
         <div className="dialog-actions"><button type="button" onClick={() => dismiss()} disabled={busy}>취소</button>{!temporary && <button className="primary" disabled={busy}>{busy ? "확인 중…" : "확인하고 계속"}</button>}</div>
       </form> : <div className="project-form">
         <p className="project-form-note"><WifiOff size={14} aria-hidden="true" /> {request.message}</p>
-        <p className="project-form-note">지금 접속은 외부망으로 판정되어 삭제·프로세스 종료처럼 되돌릴 수 없는 작업이 막혀 있습니다. 다음 중 하나로 해결할 수 있습니다.</p>
+        <p className="project-form-note">지금 접속은 외부망으로 판정되었습니다. 다음 중 하나로 해결할 수 있습니다.</p>
         <ul className="project-form-note">
+          {request.reason === "mfa" && <li>2단계 인증: 내부망이나 인증된 앱에서 설정 › 로그인 보안의 <b>2단계 인증</b>을 켜두면, 외부망에서도 인증 코드로 확인하고 실행할 수 있습니다.</li>}
           <li>Android 앱: 내부망에서 한 번 접속해 설정 톱니의 <b>이 기기 앱 인증</b>을 해두면 외부망에서도 사용할 수 있습니다.</li>
           <li>브라우저: 내부망이나 VPN 주소(예: 192.168.x.x)로 직접 접속합니다. 도메인 주소 접속은 외부망으로 판정됩니다.</li>
         </ul>

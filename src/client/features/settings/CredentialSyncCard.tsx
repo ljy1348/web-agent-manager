@@ -3,20 +3,22 @@ import { api } from "../../api";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 import { AuthTerminal } from "../terminal/AuthTerminal";
 import { createWebSocketConnectionManager } from "../../lib/websocket-connection-manager";
+import type { Provider } from "../../../shared/providers";
 import "./provider-settings-card.css";
 
-type Provider = "github" | "codex" | "claude" | "grok";
-interface AuthStatus { provider: Provider; accountId: number | null; key: string; installed: boolean; authenticated: boolean; running: boolean }
+type CredentialProvider = Provider | "github";
+interface AuthStatus { provider: CredentialProvider; accountId: number | null; key: string; installed: boolean; authenticated: boolean; running: boolean }
 
-const ROWS: Array<{ provider: Provider; label: string; copyable: boolean; note: string }> = [
+const ROWS: Array<{ provider: CredentialProvider; label: string; copyable: boolean; note: string }> = [
   { provider: "github", label: "GitHub (gh)", copyable: true, note: "토큰이 자동 교체되지 않아 복사해도 안전합니다." },
   { provider: "codex", label: "Codex", copyable: true, note: "Codex 공식 안내대로 auth.json을 복사합니다." },
   { provider: "claude", label: "Claude", copyable: false, note: "토큰이 갱신 때 교체될 수 있어 복사하지 않습니다. 원격 로그인으로 대상 컴퓨터가 자기 토큰을 갖게 합니다." },
   { provider: "grok", label: "Grok", copyable: false, note: "원격 로그인만 지원합니다." },
+  { provider: "antigravity", label: "Antigravity", copyable: false, note: "원격 로그인만 지원합니다." },
 ];
 
 // 기본 계정 상태만 본다. 추가 계정 슬롯은 각 컴퓨터의 CLI 계정 화면에서 관리한다.
-function defaultStatus(list: AuthStatus[] | undefined, provider: Provider): AuthStatus | undefined {
+function defaultStatus(list: AuthStatus[] | undefined, provider: CredentialProvider): AuthStatus | undefined {
   return list?.find((item) => item.provider === provider && item.accountId == null);
 }
 
@@ -32,7 +34,7 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
   const [local, setLocal] = useState<AuthStatus[]>();
   const [remote, setRemote] = useState<AuthStatus[]>();
   const [remoteError, setRemoteError] = useState("");
-  const [loginProvider, setLoginProvider] = useState<Provider | null>(null);
+  const [loginProvider, setLoginProvider] = useState<CredentialProvider | null>(null);
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -72,7 +74,7 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
     return () => { manager.dispose(); setSocket(null); };
   }, [loginProvider, nodeId, load]);
 
-  async function copy(provider: Provider, label: string): Promise<void> {
+  async function copy(provider: CredentialProvider, label: string): Promise<void> {
     if (!window.confirm(`이 WAM의 ${label} 로그인 정보를 ${nodeName}에 복사할까요?\n${nodeName}의 기존 로그인 파일은 백업된 뒤 교체됩니다. 로그인 값은 화면이나 기록에 표시되지 않습니다.`)) return;
     setBusy(true); setStatus("");
     try {
@@ -83,7 +85,7 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
     finally { setBusy(false); }
   }
 
-  async function remoteLogin(provider: Provider): Promise<void> {
+  async function remoteLogin(provider: CredentialProvider): Promise<void> {
     setBusy(true); setStatus("");
     try {
       await api(`/federation/nodes/${encodeURIComponent(nodeId)}/api/cli-auth/${provider}/start`, { method: "POST", body: JSON.stringify({ accountId: null }) });

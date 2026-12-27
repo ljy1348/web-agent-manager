@@ -1,12 +1,16 @@
-import { Router } from "express";
+import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import { createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
-import { loginRequestIdentifiers, writeAudit } from "../core/audit";
-import { dummyPasswordHash, hashPassword, hashToken, verifyPassword } from "../core/security";
+import { SetupCode } from "../core/setup-code";
+import { createRecentReauthenticationGuard, createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
+import { requireTrustedNetwork } from "../core/network";
+import { loginClientIp, loginProxyIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
+import { dummyPasswordHash, hashPassword, verifyPassword } from "../core/security";
+import { knownLoginDevice, rememberLoginDevice } from "../core/login-device";
 import { LoginRateLimiter } from "../core/login-rate-limit";
 import { consumeOneTimeLoginCode, issueOneTimeLoginCode, OneTimeCodeLimitError, ONE_TIME_CODE_TTL_MINUTES, TEMPORARY_SESSION_TTL_MINUTES } from "../core/one-time-login";
 import { MfaService } from "../core/mfa";
+import { MobileDeviceTrustService } from "../services/mobile-device-trust";
 
 const AUTH_AUDIT_MAX_ROWS = 10_000;
 const AUTH_AUDIT_RETENTION_DAYS = 30;
@@ -14,7 +18,7 @@ const SESSION_LIST_LIMIT = 100;
 
 // 로그인 제한에 사용할 클라이언트 주소를 고정 길이 문자열로 정규화한다.
 function loginClientAddress(request: AuthenticatedRequest): string {
-  return String(loginRequestIdentifiers(request).ip);
+  return loginClientIp(request);
 }
 
 // 실패한 로그인 시도를 민감 정보 없이 감사 로그에 남긴다.
@@ -68,6 +72,8 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   const router = Router();
   const loginRateLimiter = new LoginRateLimiter(database);
   const mfa = new MfaService(database, config.dataDir);
+  const mobileTrust = new MobileDeviceTrustService(database);
+  const setupCode = new SetupCode(database, config.dataDir);
   let auditWritesUntilPrune = 1;
   const maybePruneAuthAudits = (): void => {
     auditWritesUntilPrune -= 1;
@@ -80,14 +86,36 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     auditLoginFailure(database, username, reason, details);
     maybePruneAuthAudits();
   };
+  // 로그인된 사용자의 비밀번호·인증 코드 재확인을 `/reauth`와 같은 횟수로 제한한다. 경로를 바꿔 가며 시도해도 함께 센다(#109).
+  const passwordCheckAllowed = (request: AuthenticatedRequest, response: Response): boolean => {
+    const limit = loginRateLimiter.begin(loginClientAddress(request), `reauth-user:${request.authUser!.id}`, undefined, false, loginProxyIp(request));
+    if (limit.allowed) return true;
+    if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, path: request.path, ...loginRequestIdentifiers(request) });
+    response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
+    response.status(429).json({ error: "본인 확인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
+    return false;
+  };
+  // 로그인 세션은 유효하므로 401(세션 만료로 해석돼 로그인 화면으로 이동)이 아닌 403으로 알린다.
+  const rejectPasswordCheck = (request: AuthenticatedRequest, response: Response, error: string): void => {
+    const failure = loginRateLimiter.recordFailure(loginClientAddress(request), `reauth-user:${request.authUser!.id}`);
+    writeAudit(database, request.authUser!.id, "auth.reauthenticate.failed", "web_session", request.authSession!.id, { path: request.path, ...failure, ...loginRequestIdentifiers(request) });
+    response.status(403).json({ error });
+  };
+  const passwordCheckPassed = (request: AuthenticatedRequest): void => loginRateLimiter.resetAccount(loginClientAddress(request), `reauth-user:${request.authUser!.id}`);
+  const reauthenticationWindow = config.reauthenticationWindowMinutes ?? 15;
+  const requireRecentReauthentication = createRecentReauthenticationGuard(database, reauthenticationWindow);
+  // MFA를 켠 뒤에, 정해진 시간 안에 본인 확인을 한 세션인지 본다.
+  const reauthenticatedSinceMfa = (request: AuthenticatedRequest): boolean => Boolean(database.prepare(`SELECT 1 FROM web_sessions s JOIN user_mfa m ON m.user_id = s.user_id
+    WHERE s.id = ? AND s.reauthenticated_at >= m.enabled_at AND s.reauthenticated_at > datetime('now', ?)`).get(request.authSession!.id, `-${reauthenticationWindow} minutes`));
   router.get("/setup-status", (_request, response) => {
-    const count = (database.prepare("SELECT COUNT(*) AS count FROM users WHERE temporary_expires_at IS NULL").get() as { count: number }).count;
-    response.json({ setupRequired: count === 0 });
+    response.json({ setupRequired: setupCode.required() });
   });
-  // 사용자가 한 명도 없을 때 신뢰 네트워크에서만 첫 관리자 계정을 생성한다.
+  // 사용자가 한 명도 없을 때 신뢰 네트워크에서, 서버 화면의 설정 코드를 아는 사람만 첫 관리자 계정을 생성한다(#254).
   router.post("/setup", async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!request.trustedNetwork) return response.status(403).json({ error: "초기 설정은 내부망에서만 가능합니다." });
+      if (!request.trustedNetwork) return response.status(403).json({ error: "초기 설정은 내부망에서만 가능합니다. 공개 주소가 HTTPS이면 WEB_AGENT_MANAGER_TRUSTED_PROXIES나 WEB_AGENT_MANAGER_TRUSTED_NETWORKS를 먼저 설정하세요." });
+      if (!setupCode.required()) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
+      if (!setupCode.matches(request.body?.setupCode)) return response.status(403).json({ error: "설정 코드가 맞지 않습니다. 서버를 실행한 화면에 나온 코드를 넣어주세요." });
       const username = typeof request.body?.username === "string" ? request.body.username.trim() : "";
       const password = typeof request.body?.password === "string" ? request.body.password : "";
       if (!/^[^\s\x00-\x1f]{2,64}$/.test(username)) throw new Error("관리자 아이디는 공백 없이 2~64자여야 합니다.");
@@ -99,6 +127,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
         return database.prepare("INSERT INTO users(username, password_hash, role) VALUES (?, ?, 'admin')").run(username, passwordHash);
       })();
       if (!result) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
+      setupCode.clear();
       writeAudit(database, Number(result.lastInsertRowid), "auth.setup", "user", Number(result.lastInsertRowid));
       response.status(201).json({ created: true });
     } catch (error) {
@@ -111,25 +140,29 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const password = typeof request.body?.password === "string" ? request.body.password : "";
       const validInput = /^[^\s\x00-\x1f]{2,64}$/.test(username) && password.length >= 1 && password.length <= 256;
       const rateLimitUsername = validInput ? username : "<invalid>";
-      const clientAddress = loginClientAddress(request as AuthenticatedRequest);
-      const limit = loginRateLimiter.begin(clientAddress, rateLimitUsername);
+      // 내부에서 쓰는 제한 키(mfa-user·reauth-user)와 겹치지 않게 접두어를 붙인다(#176).
+      const limiterKey = `login:${rateLimitUsername}`;
+      // 로그인한 적이 있는 브라우저는 남이 계정을 잠가도 막지 않고, 주소 대신 그 브라우저로 시도를 센다.
+      const device = validInput ? knownLoginDevice(request, database, config, username) : null;
+      const clientAddress = device ?? loginClientAddress(request as AuthenticatedRequest);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, device !== null, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit(rateLimitUsername, "rate_limited", { method: "password", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
         return response.status(429).json({ error: "로그인 시도가 너무 많습니다. 잠시 후 다시 시도해주세요." });
       }
       if (!validInput) {
-        const failure = loginRateLimiter.recordFailure(clientAddress, rateLimitUsername);
+        const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit(rateLimitUsername, "invalid", { method: "password", reason: "invalid_format", ...failure, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         return response.status(400).json({ error: "로그인 정보 형식이 올바르지 않습니다." });
       }
       const user = await verifyLoginCredentials(database, username, password);
       if (!user) {
-        const failure = loginRateLimiter.recordFailure(clientAddress, username);
+        const failure = loginRateLimiter.recordFailure(clientAddress, limiterKey);
         recordLoginAudit(username, "invalid", { method: "password", reason: "bad_credentials", ...failure, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         return response.status(401).json({ error: "로그인 정보가 올바르지 않습니다." });
       }
-      loginRateLimiter.resetAccount(clientAddress, username);
+      loginRateLimiter.resetAccount(clientAddress, limiterKey);
       if (mfa.enabled(user.id)) {
         const challenge = mfa.createLoginChallenge(user.id);
         writeAudit(database, user.id, "auth.login.mfa_pending", "user", user.id, { method: "password", username: user.username, challengeExpiresAt: challenge.expiresAt, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
@@ -138,6 +171,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       }
       const result = createWebSession(database, config, user.id)!;
       setWebSessionCookie(response, config, result.token);
+      rememberLoginDevice(response, database, config, result.user.id);
       writeAudit(database, result.user.id, "auth.login", "user", result.user.id, {
         method: "password",
         username: result.user.username,
@@ -157,9 +191,12 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     try {
       const challengeToken = typeof request.body?.challengeToken === "string" ? request.body.challengeToken : "";
       const code = typeof request.body?.code === "string" ? request.body.code.trim() : "";
-      const clientAddress = loginClientAddress(request);
       const limiterKey = mfa.loginChallengeLimiterKey(challengeToken);
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey);
+      // 비밀번호 단계를 지난 본인의 브라우저가 이 단계에서 남의 실패 때문에 막히지 않게 같은 기준을 쓴다.
+      const userId = Number(/^mfa-user:(\d+)$/.exec(limiterKey)?.[1] ?? 0);
+      const device = userId ? knownLoginDevice(request, database, config, userId) : null;
+      const clientAddress = device ?? loginClientAddress(request);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, device !== null, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit("<mfa>", "rate_limited", { method: "mfa", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -175,13 +212,14 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const result = createWebSession(database, config, verified.userId);
       if (!result) return response.status(401).json({ error: "로그인 계정을 사용할 수 없습니다." });
       setWebSessionCookie(response, config, result.token);
+      rememberLoginDevice(response, database, config, result.user.id);
       writeAudit(database, result.user.id, "auth.login", "user", result.user.id, { method: verified.method, username: result.user.username, role: result.user.role, temporary: false, sessionExpiresAt: result.expiresAt, networkTrusted: !!request.trustedNetwork, ...loginRequestIdentifiers(request) });
       maybePruneAuthAudits();
       response.json({ user: result.user, csrfToken: result.csrfToken, networkTrusted: !!request.trustedNetwork, temporary: false, sessionExpiresAt: result.expiresAt });
     } catch (error) { next(error); }
   });
   // 정식 관리자만 일반 사용자 권한의 8자리 일회용 코드를 발급할 수 있다.
-  router.post("/one-time-codes", requireAuth, requireCsrf, requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/one-time-codes", requireAuth, requireCsrf, requireAdmin, requireRecentReauthentication, async (request: AuthenticatedRequest, response, next) => {
     try {
       const issued = await issueOneTimeLoginCode(database, config, request.authUser!.id);
       writeAudit(database, request.authUser!.id, "auth.one_time_code.issue", "one_time_login_code", issued.id, {
@@ -215,8 +253,9 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const code = typeof request.body?.code === "string" ? request.body.code.trim() : "";
       const validInput = /^\d{8}$/.test(code);
       const clientAddress = loginClientAddress(request);
-      const rateLimitKey = validInput ? `one-time:${hashToken(code)}` : "<invalid-one-time-code>";
-      const limit = loginRateLimiter.begin(clientAddress, rateLimitKey);
+      // 코드마다 따로 세면 틀린 코드를 바꿔 가며 끝없이 넣어 볼 수 있어, 모든 시도를 함께 센다.
+      const rateLimitKey = "<one-time-login>";
+      const limit = loginRateLimiter.begin(clientAddress, rateLimitKey, undefined, false, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) {
           writeAudit(database, null, "auth.one_time_login.rate_limited", "one_time_login_code", null, { method: "one_time_code", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
@@ -288,7 +327,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const code = typeof request.body?.code === "string" ? request.body.code : "";
       const clientAddress = loginClientAddress(request);
       const limiterKey = `reauth-user:${request.authUser!.id}`;
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, false, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -312,11 +351,15 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       response.json({ reauthenticatedAt: timing.reauthenticated_at, validUntil: timing.valid_until });
     } catch (error) { next(error); }
   });
-  router.post("/mfa/setup", requireAuth, requireCsrf, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+  // 비밀번호만 아는 사람이 외부에서 자기 MFA를 등록해 외부망 제한을 풀지 못하게, 등록은 내부망·인증된 앱 기기에서만 받는다(#111).
+  router.post("/mfa/setup", requireAuth, requireCsrf, requireNonTemporarySession, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
     try {
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
+      if (!passwordCheckAllowed(request, response)) return;
       const user = await verifyLoginCredentials(database, request.authUser!.username, currentPassword);
-      if (!user) return response.status(401).json({ error: "현재 비밀번호가 올바르지 않습니다." });
+      if (!user) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
+      // MFA를 이미 쓰는 계정은 비밀번호만으로 횟수를 되돌리지 않는다. 번갈아 호출해 인증 코드를 무제한 시도하는 것을 막는다.
+      if (!mfa.enabled(user.id)) passwordCheckPassed(request);
       const setup = mfa.beginSetup(user.id, user.username);
       writeAudit(database, user.id, "auth.mfa.setup_started", "user", user.id, { expiresInMinutes: setup.expiresInMinutes });
       response.json(setup);
@@ -324,8 +367,10 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   });
   router.post("/mfa/confirm", requireAuth, requireCsrf, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     const code = typeof request.body?.code === "string" ? request.body.code : "";
+    if (!passwordCheckAllowed(request, response)) return;
     const recoveryCodes = mfa.confirmSetup(request.authUser!.id, code);
-    if (!recoveryCodes) return response.status(401).json({ error: "인증 코드가 올바르지 않거나 등록 시간이 만료되었습니다." });
+    if (!recoveryCodes) return rejectPasswordCheck(request, response, "인증 코드가 올바르지 않거나 등록 시간이 만료되었습니다.");
+    passwordCheckPassed(request);
     writeAudit(database, request.authUser!.id, "auth.mfa.enabled", "user", request.authUser!.id, { recoveryCodeCount: recoveryCodes.length });
     response.json({ enabled: true, recoveryCodes });
   });
@@ -333,12 +378,16 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     try {
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       const code = typeof request.body?.code === "string" ? request.body.code : "";
-      if (!await verifyLoginCredentials(database, request.authUser!.username, currentPassword)) return response.status(401).json({ error: "현재 비밀번호가 올바르지 않습니다." });
+      if (!passwordCheckAllowed(request, response)) return;
+      if (!await verifyLoginCredentials(database, request.authUser!.username, currentPassword)) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
       const method = mfa.consumeUserCode(request.authUser!.id, code);
-      if (!method) return response.status(401).json({ error: "인증 코드가 올바르지 않습니다." });
+      if (!method) return rejectPasswordCheck(request, response, "인증 코드가 올바르지 않습니다.");
+      passwordCheckPassed(request);
       const revokedCount = database.transaction(() => {
         mfa.disable(request.authUser!.id);
-        return database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
+        const sessions = database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
+        mobileTrust.revokeAll(request.authUser!.id);
+        return sessions;
       })();
       writeAudit(database, request.authUser!.id, "auth.mfa.disabled", "user", request.authUser!.id, { method, revokedCount });
       response.clearCookie("web_agent_manager_session", { path: "/" }); response.clearCookie("myagent_session", { path: "/" });
@@ -346,21 +395,33 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     } catch (error) { next(error); }
   });
   router.post("/sessions/revoke-others", requireAuth, requireCsrf, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
-    const result = database.prepare("DELETE FROM web_sessions WHERE user_id = ? AND id <> ?").run(request.authUser!.id, request.authSession!.id);
-    writeAudit(database, request.authUser!.id, "auth.sessions.revoke_others", "user", request.authUser!.id, { revokedCount: result.changes });
-    response.json({ revokedCount: result.changes });
+    // 앱 기기는 비밀번호 없이 다시 로그인하므로 함께 해제하지 않으면 로그아웃해도 돌아온다.
+    const { revokedCount, revokedDevices } = database.transaction(() => ({
+      revokedCount: database.prepare("DELETE FROM web_sessions WHERE user_id = ? AND id <> ?").run(request.authUser!.id, request.authSession!.id).changes,
+      revokedDevices: mobileTrust.revokeAll(request.authUser!.id, request.authSession!.id),
+    }))();
+    writeAudit(database, request.authUser!.id, "auth.sessions.revoke_others", "user", request.authUser!.id, { revokedCount, revokedDevices });
+    response.json({ revokedCount, revokedDevices });
   });
   router.post("/password", requireAuth, requireCsrf, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
     try {
       const currentPassword = typeof request.body?.currentPassword === "string" ? request.body.currentPassword : "";
       const newPassword = typeof request.body?.newPassword === "string" ? request.body.newPassword : "";
       if (newPassword.length < 12 || newPassword.length > 256) throw new Error("새 비밀번호는 12~256자여야 합니다.");
+      // 비밀번호와 세션만 가진 사람이 주인을 내보내지 못하게, MFA 계정은 코드까지 넣은 본인 확인이 먼저다.
+      if (mfa.enabled(request.authUser!.id) && !reauthenticatedSinceMfa(request)) {
+        return response.status(403).json({ error: "비밀번호를 바꾸려면 인증 코드로 본인 확인을 먼저 해주세요.", reauthRequired: true });
+      }
+      if (!passwordCheckAllowed(request, response)) return;
       const row = database.prepare("SELECT password_hash FROM users WHERE id = ? AND temporary_expires_at IS NULL").get(request.authUser!.id) as { password_hash: string } | undefined;
-      if (!await verifyPassword(currentPassword, row?.password_hash ?? dummyPasswordHash()) || !row) return response.status(401).json({ error: "현재 비밀번호가 올바르지 않습니다." });
+      if (!await verifyPassword(currentPassword, row?.password_hash ?? dummyPasswordHash()) || !row) return rejectPasswordCheck(request, response, "현재 비밀번호가 올바르지 않습니다.");
+      passwordCheckPassed(request);
       const passwordHash = await hashPassword(newPassword);
       const revokedCount = database.transaction(() => {
         database.prepare("UPDATE users SET password_hash = ?, password_changed_at = CURRENT_TIMESTAMP WHERE id = ?").run(passwordHash, request.authUser!.id);
-        return database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
+        const sessions = database.prepare("DELETE FROM web_sessions WHERE user_id = ?").run(request.authUser!.id).changes;
+        mobileTrust.revokeAll(request.authUser!.id);
+        return sessions;
       })();
       writeAudit(database, request.authUser!.id, "auth.password.change", "user", request.authUser!.id, { revokedCount });
       response.clearCookie("web_agent_manager_session", { path: "/" });

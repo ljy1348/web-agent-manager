@@ -87,6 +87,18 @@ describe("SessionManager 상태 판정 캐시", () => {
   });
 });
 
+describe("SessionManager 작업 폴더 확인(#104)", () => {
+  it("앱이 작업 폴더를 지운 채팅은 다른 위치에서 시작하지 않고 이유를 알리며 기록 연결을 유지한다", () => {
+    const { dataDir, database, manager, chatId } = buildManager();
+    const missing = path.join(dataDir, "scratch-gone");
+    database.prepare("UPDATE chats SET status = 'stopped', worktree_path = ?, provider_session_id = 's1' WHERE id = ?").run(missing, chatId);
+    expect(() => manager.start(chatId, true)).toThrow(`작업 폴더가 없어 이어서 실행할 수 없습니다: ${missing}`);
+    expect(database.prepare("SELECT status, provider_session_id AS session FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "stopped", session: "s1" });
+    database.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});
+
 describe("SessionManager StopFailure 리밋 보완 등록(#94)", () => {
   // Claude 채팅과 표시 이름만 가진 어댑터 대역으로 알림 문구까지 만들 수 있게 구성한다.
   function buildClaudeManager(status = "running") {

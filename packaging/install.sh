@@ -108,6 +108,8 @@ require_command g++ build-essential "Debian/Ubuntu 사용 시: sudo apt install 
 
 cd "$ROOT_DIR"
 PACKAGE_VERSION="$(node -p "require('./package.json').version")"
+# 업데이트 도중 꺼져 dist가 치워져 있으면 먼저 되돌린다(#118).
+node start-server.mjs --restore-only
 if [[ -f dist/server/src/server/index.js ]]; then
   printf '%s\n' "web-agent-manager v${PACKAGE_VERSION} production 의존성을 설치합니다."
   npm ci --omit=dev

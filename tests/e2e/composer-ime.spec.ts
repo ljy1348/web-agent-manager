@@ -41,7 +41,7 @@ async function openChatComposer(page: Page): Promise<string[]> {
     await route.fulfill({ json: pathname in responses ? responses[pathname] : {} });
   });
   await page.goto("/");
-  await page.getByRole("button", { name: "채팅", exact: true }).click();
+  await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await expect(page.locator(".composer textarea")).toBeVisible();
   return sent;
 }

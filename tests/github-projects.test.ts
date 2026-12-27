@@ -80,6 +80,25 @@ afterEach(() => {
   }
 });
 
+describe("저장소 목록 저장", () => {
+  // #232: 저장소 탭을 열 때마다 GitHub를 몇 초씩 기다렸다.
+  it("저장한 목록을 바로 주고 새로고침할 때만 GitHub를 다시 읽으며, 프로젝트 연결은 바로 반영한다", async () => {
+    const { service, calls, database, projectsDir, remotes } = createFixture();
+    const asked = () => calls.filter((call) => call.command === "gh").length;
+    expect((await service.listRepositories()).repositories.map((item) => item.projectId)).toEqual([null, null]);
+    const first = asked();
+    const projectPath = path.join(projectsDir, "wam");
+    fs.mkdirSync(projectPath);
+    remotes.set(projectPath, "https://github.com/owner/wam.git");
+    const id = Number(database.prepare("INSERT INTO projects(name, path) VALUES ('wam', ?)").run(projectPath).lastInsertRowid);
+    const second = await service.listRepositories();
+    expect(asked()).toBe(first);
+    expect(second.repositories.find((item) => item.nameWithOwner === "owner/wam")?.projectId).toBe(id);
+    await service.listRepositories(true);
+    expect(asked()).toBe(first * 2);
+  });
+});
+
 describe("GitHub 프로젝트 서비스", () => {
   it("HTTPS와 SSH origin을 같은 owner/name으로 정규화한다", () => {
     expect(githubRepositoryName("https://github.com/Owner/WAM.git")).toBe("owner/wam");

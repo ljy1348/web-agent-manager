@@ -2,9 +2,12 @@ import type { IncomingMessage } from "node:http";
 import type { Server } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import type { AppDatabase } from "../core/database";
+import { isRecentlyReauthenticated } from "../core/auth";
 import { hashToken, parseCookies } from "../core/security";
 import type { AuthUser } from "../../shared/types";
+import { withoutProcesses, type SystemSnapshot } from "./system-metrics";
 import type { FederationService } from "./federation";
+import { isTunnelSocket } from "./tunnel-uplink";
 
 interface ClientState {
   socket: WebSocket;
@@ -74,6 +77,7 @@ export class RealtimeHub {
   private subscribeHandler?: (chatId: number, user: AuthUser, rows?: number) => void;
   private scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void;
   private resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void;
+  private releaseHandler?: (chatId: number) => void;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
   private heartbeatTimer?: NodeJS.Timeout;
@@ -83,7 +87,7 @@ export class RealtimeHub {
   private readonly activityPersistIntervalMs: number;
 
   // heartbeat 옵션은 테스트에서 실제 25초를 기다리지 않고 동작을 확인하기 위한 것이다.
-  constructor(httpServer: Server, private readonly database: AppDatabase, publicUrl?: string, heartbeat?: { intervalMs: number; timeoutMs: number; authRevalidateMs?: number }, idleMinutes = 720, private readonly federation?: FederationService) {
+  constructor(httpServer: Server, private readonly database: AppDatabase, publicUrl?: string, heartbeat?: { intervalMs: number; timeoutMs: number; authRevalidateMs?: number }, idleMinutes = 720, private readonly federation?: FederationService, private readonly reauthMinutes = 15) {
     this.heartbeatTimeoutMs = heartbeat?.timeoutMs ?? HEARTBEAT_TIMEOUT_MS;
     this.idleMinutes = idleMinutes;
     this.activityPersistIntervalMs = Math.max(30_000, Math.min(5 * 60_000, idleMinutes * 30_000));
@@ -93,34 +97,47 @@ export class RealtimeHub {
     this.authTimer = setInterval(() => this.sweepAuthorization(), heartbeat?.authRevalidateMs ?? AUTH_REVALIDATE_INTERVAL_MS);
     this.authTimer.unref();
     httpServer.on("upgrade", (request, socket, head) => {
-      const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
-      if (!["/ws", "/ws/federation"].includes(pathname) || !isSameOrigin(request, publicUrl)) {
+      // 로그인 전에 도달하는 경로다. 끊긴 소켓이나 깨진 요청 하나가 서버 전체를 끝내지 못하게 한다(#176).
+      socket.on("error", () => socket.destroy());
+      try {
+        const pathname = new URL(request.url ?? "/", "http://localhost").pathname;
+        // 다른 컴퓨터가 메인으로 걸어 온 통로. 브라우저 세션이 아니라 등록된 접속 토큰으로 확인한다(#167).
+        if (pathname === "/ws/tunnel" && this.federation && !isTunnelSocket(request.socket)) {
+          this.federation.acceptTunnel(request, socket, head).catch(() => socket.destroy());
+          return;
+        }
+        if (!["/ws", "/ws/federation"].includes(pathname) || (isTunnelSocket(request.socket) && pathname !== "/ws/federation") || !isSameOrigin(request, publicUrl)) {
+          socket.destroy();
+          return;
+        }
+        const session = this.authenticate(request);
+        if (!session) {
+          socket.destroy();
+          return;
+        }
+        const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
+        if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
+          socket.destroy();
+          return;
+        }
+        this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
+          ? this.acceptProxy(webSocket, session, nodeId)
+          : this.accept(webSocket, session));
+      } catch {
         socket.destroy();
-        return;
       }
-      const session = this.authenticate(request);
-      if (!session) {
-        socket.destroy();
-        return;
-      }
-      const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
-      if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
-        socket.destroy();
-        return;
-      }
-      this.server.handleUpgrade(request, socket, head, (webSocket) => nodeId
-        ? this.acceptProxy(webSocket, session, nodeId)
-        : this.accept(webSocket, session));
     });
   }
 
-  // 터미널 입력·구독·기록 스크롤·세로 리사이즈 요청을 처리할 콜백을 등록한다.
+  // 터미널 입력·구독·기록 스크롤·세로 리사이즈 요청과, 보는 화면이 없어진 때를 처리할 콜백을 등록한다.
   setTerminalHandlers(
     inputHandler: (chatId: number, data: string, user: AuthUser) => void,
     subscribeHandler: (chatId: number, user: AuthUser, rows?: number) => void,
     scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void,
     resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void,
+    releaseHandler?: (chatId: number) => void,
   ): void {
+    this.releaseHandler = releaseHandler;
     this.inputHandler = inputHandler;
     this.subscribeHandler = subscribeHandler;
     this.scrollHandler = scrollHandler;
@@ -137,15 +154,31 @@ export class RealtimeHub {
   }
 
   // 모든 로그인 클라이언트에 애플리케이션 이벤트를 전송한다.
-  // skipTemporary는 일회용 코드로 만든 임시 세션을 제외한다. 승인 요청처럼 payload에 도구 이름과
+  // skipTemporary는 일회용 코드로 만든 임시 세션과 테스트 전용 계정을 제외한다. 승인 요청처럼 payload에 도구 이름과
   // 인자가 실리는 이벤트는 HTTP GET을 막아도 이 채널로 그대로 새기 때문에 같이 닫아야 한다.
   broadcast(type: string, payload: unknown, options?: { skipTemporary?: boolean }): void {
     const encoded = JSON.stringify({ type, payload });
+    let limited: string | null | undefined;
     for (const client of [...this.clients]) {
       if (client.proxyNodeId) continue;
-      if (options?.skipTemporary && client.temporary) continue;
+      if (client.temporary || client.user.access_scope === "test_only") {
+        if (limited === undefined) limited = options?.skipTemporary ? null : this.limitedMessage(type, payload);
+        if (limited !== null && this.isUsable(client)) client.socket.send(limited);
+        continue;
+      }
       if (this.isUsable(client)) client.socket.send(encoded);
     }
+  }
+
+  // 손님에게 보낼 이벤트. 맡긴 작업처럼 목록에 없는 채팅의 이벤트는 보내지 않고, 자원 정보에서는 프로세스를 뺀다.
+  private limitedMessage(type: string, payload: unknown): string | null {
+    const chatId = (payload as { chatId?: unknown } | null | undefined)?.chatId;
+    if (typeof chatId === "number") {
+      const chat = this.database.prepare("SELECT origin FROM chats WHERE id = ?").get(chatId) as { origin: string } | undefined;
+      // 이미 지운 채팅은 번호만 담긴 삭제 알림만 보낸다.
+      if (chat ? chat.origin !== "user" : type !== "chat_deleted") return null;
+    }
+    return JSON.stringify({ type, payload: type === "system_metrics" ? withoutProcesses(payload as SystemSnapshot) : payload });
   }
 
   // 특정 채팅 터미널을 구독한 클라이언트에 출력 데이터를 보낸다.
@@ -243,7 +276,9 @@ export class RealtimeHub {
     const user = session.user;
     const client: ClientState = { socket, user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     this.clients.add(client);
-    socket.on("close", () => this.clients.delete(client));
+    // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
+    socket.on("error", () => socket.terminate());
+    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     socket.on("message", (raw) => {
@@ -268,10 +303,12 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널을 구독할 수 있습니다." } }));
             return;
           }
+          if (client.terminalChatId !== message.chatId) this.releaseTerminal(client);
           client.terminalChatId = message.chatId!;
           client.authProvider = null;
           this.subscribeHandler?.(message.chatId!, user, Number.isInteger(message.rows) ? message.rows : undefined);
         }
+        if (message.type === "unsubscribe_terminal" && client.terminalChatId === message.chatId) this.releaseTerminal(client);
         if (message.type === "terminal_input" && Number.isInteger(message.chatId) && typeof message.data === "string") {
           if (user.role !== "admin") {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널에 입력할 수 있습니다." } }));
@@ -302,7 +339,7 @@ export class RealtimeHub {
             return;
           }
           client.authProvider = message.provider;
-          client.terminalChatId = null;
+          this.releaseTerminal(client);
           this.authSubscribeHandler?.(message.provider, user);
         }
         if (message.type === "auth_terminal_input" && typeof message.provider === "string" && typeof message.data === "string") {
@@ -310,6 +347,7 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 인증 터미널에 입력할 수 있습니다." } }));
             return;
           }
+          if (this.needsReauthentication(client, message)) return;
           this.authInputHandler?.(message.provider, message.data, user);
         }
       } catch {
@@ -318,13 +356,34 @@ export class RealtimeHub {
     });
   }
 
+  // 이 화면이 보던 터미널을 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
+  private releaseTerminal(client: ClientState): void {
+    const chatId = client.terminalChatId;
+    client.terminalChatId = null;
+    if (chatId === null || [...this.clients].some((other) => other !== client && other.terminalChatId === chatId)) return;
+    this.releaseHandler?.(chatId);
+  }
+
   private acceptProxy(socket: WebSocket, session: AuthenticatedSocketSession, nodeId: string): void {
     const client: ClientState = { socket, user: session.user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: false, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), proxyNodeId: nodeId };
     this.clients.add(client);
+    // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
+    socket.on("error", () => socket.terminate());
     socket.on("close", () => this.clients.delete(client));
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
-    socket.on("message", () => { client.lastSeenAt = Date.now(); if (!this.isUsable(client, true)) socket.terminate(); });
-    void this.federation!.relaySocket(nodeId, socket).catch(() => socket.terminate());
+    // 세션 확인과 전달을 한곳에서 한다. 따로 두면 방금 끊긴 세션의 입력이 상대 컴퓨터로 나갔다.
+    void this.federation!.relaySocket(nodeId, socket, (data) => { client.lastSeenAt = Date.now(); return this.isUsable(client, true) && !this.needsReauthentication(client, data); }).catch(() => socket.terminate());
+  }
+
+  // CLI 로그인 화면은 여는 요청과 똑같이 최근 본인 확인을 요구한다. 오래됐으면 화면에 확인 창을 띄우게 한다.
+  // 다른 컴퓨터가 중계한 연결은 접속자를 아는 그 컴퓨터가 먼저 검사한다.
+  private needsReauthentication(client: ClientState, message: unknown): boolean {
+    if (client.serviceTokenId) return false;
+    let parsed = message as { type?: string; provider?: string } | null;
+    if (Buffer.isBuffer(message)) try { parsed = JSON.parse(message.toString()); } catch { return false; }
+    if (parsed?.type !== "auth_terminal_input" || isRecentlyReauthenticated(this.database, client.sessionId, this.reauthMinutes)) return false;
+    client.socket.send(JSON.stringify({ type: "auth_terminal_reauth", payload: { provider: parsed.provider } }));
+    return true;
   }
 
   // 만료된 세션은 새 메시지를 처리하거나 이벤트를 보내기 전에 즉시 연결에서 제거한다.

@@ -1,10 +1,13 @@
+import { isProvider, PROVIDER_IDS, type Provider } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { GROK_HOOK_FILE } from "./runtime-files";
+import { windowsName } from "../core/instruction-files";
+import { foldFileName } from "../core/security";
 
-export const SETTINGS_PROVIDERS = ["claude", "codex", "grok"] as const;
-export type SettingsProvider = typeof SETTINGS_PROVIDERS[number];
+export const SETTINGS_PROVIDERS = PROVIDER_IDS;
+export type SettingsProvider = Provider;
 
 interface BundleFile {
   provider: SettingsProvider;
@@ -21,6 +24,8 @@ export interface ProviderSettingsBundle {
   files: BundleFile[];
   // Claude 훅은 settings.json 전체가 아니라 hooks 키만 옮긴다(모델·권한 등 나머지 설정은 보존). null은 훅 없음.
   claudeHooks?: unknown;
+  // 만든 쪽이 다루던 지침 파일 목록. 새로 다루기 시작한 파일을 옛 번들이 "없는 것"으로 여겨 지우지 않게 한다(#229).
+  instructionScope?: string[];
 }
 
 export interface ProviderSettingsBackupMeta {
@@ -40,7 +45,7 @@ export interface ProviderSettingsSummary {
 }
 
 // 공급자별 동기화 범위. 자격증명·WAM 자체 훅/스킬 링크·컴퓨터별 값(신뢰 폴더, MCP 경로)은 설치본마다 달라 넣지 않는다.
-// TODO(#135): Grok 전역 지침 파일 위치를 확인하면 instructions에 추가한다. 일반 설정(모델·권한)도 후속 범위다.
+// TODO(#135): 일반 설정(모델·권한)은 후속 범위다.
 interface ProviderScope {
   instructions: string[];
   skillsDir: string;
@@ -55,16 +60,21 @@ const SCOPES: Record<SettingsProvider, ProviderScope> = {
   claude: { instructions: [".claude/CLAUDE.md"], skillsDir: ".claude/skills", skillExcludes: ["synced"], claudeSettings: ".claude/settings.json" },
   // `.system`은 Codex CLI 내장 스킬이라 버전별로 CLI가 설치한다. 훅은 config.toml을 건드리지 않도록 hooks.json만 다룬다.
   codex: { instructions: [".codex/AGENTS.md", ".codex/AGENTS.override.md"], skillsDir: ".codex/skills", skillExcludes: [".system"], hookFiles: [".codex/hooks.json"] },
-  grok: { instructions: [], skillsDir: ".grok/skills", skillExcludes: [], hookDir: { dir: ".grok/hooks", exclude: [GROK_HOOK_FILE] } },
+  grok: { instructions: [".grok/AGENTS.md"], skillsDir: ".grok/skills", skillExcludes: [], hookDir: { dir: ".grok/hooks", exclude: [GROK_HOOK_FILE] } },
+  antigravity: { instructions: [".gemini/AGENTS.md", ".gemini/GEMINI.md"], skillsDir: ".gemini/config/skills", skillExcludes: [], hookFiles: [".gemini/config/hooks.json"] },
 };
+
+// instructionScope가 없던 버전(~#228)이 다루던 지침 파일.
+const LEGACY_INSTRUCTION_SCOPE = [".claude/CLAUDE.md", ".codex/AGENTS.md", ".codex/AGENTS.override.md"];
 
 const MAX_TOTAL_BYTES = 20 * 1024 * 1024;
 const MAX_FILES = 3000;
 const MAX_BACKUPS = 50;
 const SKILL_NAME = /^[^/\\\0]{1,200}$/;
 
-function isProvider(value: unknown): value is SettingsProvider {
-  return typeof value === "string" && (SETTINGS_PROVIDERS as readonly string[]).includes(value);
+// 다루지 않기로 한 이름인지 본다. macOS·Windows는 대소문자나 끝의 점이 달라도 같은 파일을 연다.
+function excluded(names: string[], name: string): boolean {
+  return names.includes(foldFileName(windowsName(name)));
 }
 
 // 요청으로 받은 공급자 목록을 검증·중복 제거한다. 비어 있으면 전체 공급자.
@@ -148,8 +158,13 @@ export class ProviderSettingsService {
     const root = this.abs(scope.skillsDir);
     if (!lstat(root)?.isDirectory()) return [];
     return fs.readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isDirectory() && !scope.skillExcludes.includes(entry.name))
+      .filter((entry) => entry.isDirectory() && !excluded(scope.skillExcludes, entry.name))
       .map((entry) => entry.name).sort();
+  }
+
+  // 지침 파일은 dotfiles 저장소를 가리키는 링크일 수 있어, 링크를 따라간 내용이 파일이면 있는 것으로 본다(#110).
+  private hasInstruction(file: string): boolean {
+    return fs.statSync(this.abs(file), { throwIfNoEntry: false })?.isFile() ?? false;
   }
 
   private hookFileNames(provider: SettingsProvider): string[] {
@@ -159,7 +174,7 @@ export class ProviderSettingsService {
       const root = this.abs(scope.hookDir.dir);
       if (lstat(root)?.isDirectory()) {
         names.push(...fs.readdirSync(root, { withFileTypes: true })
-          .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && !scope.hookDir!.exclude.includes(entry.name))
+          .filter((entry) => entry.isFile() && entry.name.endsWith(".json") && !excluded(scope.hookDir!.exclude, entry.name))
           .map((entry) => `${scope.hookDir!.dir}/${entry.name}`));
       }
     }
@@ -187,7 +202,7 @@ export class ProviderSettingsService {
       }
       return {
         provider,
-        instructions: scope.instructions.filter((file) => lstat(this.abs(file))?.isFile()),
+        instructions: scope.instructions.filter((file) => this.hasInstruction(file)),
         skills: this.skillNames(provider),
         hooks,
       };
@@ -216,12 +231,32 @@ export class ProviderSettingsService {
     let claudeHooks: unknown;
     for (const provider of providers) {
       const scope = SCOPES[provider];
-      for (const file of scope.instructions) if (lstat(this.abs(file))?.isFile()) add(provider, file);
+      for (const file of scope.instructions) if (this.hasInstruction(file)) add(provider, file);
       for (const skill of this.skillNames(provider)) walk(provider, `${scope.skillsDir}/${skill}`);
       for (const file of this.hookFileNames(provider)) add(provider, file);
       if (provider === "claude") claudeHooks = this.readClaudeSettings()?.hooks ?? null;
     }
-    return { schemaVersion: 1, createdAt: new Date().toISOString(), providers, files, ...(providers.includes("claude") ? { claudeHooks } : {}) };
+    return { schemaVersion: 1, createdAt: new Date().toISOString(), providers, files, instructionScope: providers.flatMap((provider) => SCOPES[provider].instructions), ...(providers.includes("claude") ? { claudeHooks } : {}) };
+  }
+
+  // 이 컴퓨터가 링크로 관리해 건드리지 않을 파일이나 스킬인지 본다.
+  private throughOwnLink(file: BundleFile): boolean {
+    const { skillsDir } = SCOPES[file.provider];
+    const skill = file.path.startsWith(`${skillsDir}/`) ? file.path.slice(skillsDir.length + 1).split("/")[0] : undefined;
+    return Boolean(lstat(this.abs(file.path))?.isSymbolicLink() || (skill && lstat(path.join(this.abs(skillsDir), skill))?.isSymbolicLink()));
+  }
+
+  // 쓰거나 지울 자리의 실제 위치가 그 공급자의 설정 폴더(.claude 등) 안인지 확인한다. 중간 경로에 symlink가 있으면 .ssh 같은 다른 폴더를 고칠 수 있어, 폴더를 만들거나 지우기 전에 이미 있는 가장 가까운 폴더로 본다.
+  // 설정 폴더 자체를 홈 안의 다른 폴더로 옮겨 링크해 둔 것은 사용자가 정한 자리로 본다.
+  private assertManagedFolder(provider: SettingsProvider, relative: string): void {
+    const base = this.abs(relative.split("/")[0]);
+    let folder = this.abs(relative);
+    while (!lstat(folder) && path.dirname(folder) !== folder) folder = path.dirname(folder);
+    if (!lstat(base) && inside(folder, base)) return;
+    const [realBase, home] = [fs.realpathSync(base), fs.realpathSync(this.homeDir)];
+    // 사용자가 CODEX_HOME으로 따로 정한 Codex 폴더만 홈 밖일 수 있다.
+    const chosen = provider === "codex" && path.resolve(this.codexHome) !== path.resolve(this.homeDir, ".codex") && path.resolve(this.codexHome) !== path.join(home, ".codex");
+    if (!chosen && (realBase === home || !inside(home, realBase)) || !inside(realBase, fs.realpathSync(folder))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${relative}`);
   }
 
   // 번들 파일 경로가 해당 공급자의 관리 범위(지침 파일, 스킬 폴더 하위, 훅 파일) 안인지 확인한다.
@@ -231,11 +266,11 @@ export class ProviderSettingsService {
     const bad = () => Object.assign(new Error(`허용되지 않은 설정 경로입니다: ${file.path}`), { statusCode: 400 });
     if (normalized !== file.path || normalized.startsWith("/") || normalized.split("/").includes("..") || file.path.includes("\\") || file.path.includes("\0")) throw bad();
     if (scope.instructions.includes(normalized) || scope.hookFiles?.includes(normalized)) return;
-    if (scope.hookDir && path.posix.dirname(normalized) === scope.hookDir.dir && normalized.endsWith(".json") && !scope.hookDir.exclude.includes(path.posix.basename(normalized))) return;
+    if (scope.hookDir && path.posix.dirname(normalized) === scope.hookDir.dir && normalized.endsWith(".json") && !excluded(scope.hookDir.exclude, path.posix.basename(normalized))) return;
     const skillPrefix = `${scope.skillsDir}/`;
     if (normalized.startsWith(skillPrefix)) {
       const [skill, ...rest] = normalized.slice(skillPrefix.length).split("/");
-      if (rest.length && SKILL_NAME.test(skill) && !scope.skillExcludes.includes(skill)) return;
+      if (rest.length && SKILL_NAME.test(skill) && !excluded(scope.skillExcludes, skill)) return;
     }
     throw bad();
   }
@@ -264,11 +299,19 @@ export class ProviderSettingsService {
   apply(input: unknown, reason: "before-restore" | "before-sync", platform: NodeJS.Platform = process.platform): { backup: ProviderSettingsBackupMeta; written: number; removed: number; skipped: string[]; warnings: string[] } {
     const bundle = this.validate(input);
     const warnings = platform === "win32" ? windowsCompatibilityWarnings(bundle) : [];
+    // 하나라도 쓸 수 없는 자리면 아무것도 지우거나 쓰기 전에 멈춘다.
+    for (const provider of bundle.providers) {
+      const { instructions, skillsDir, hookFiles = [], hookDir, claudeSettings } = SCOPES[provider];
+      const folders = [skillsDir, ...[...instructions, ...hookFiles, ...(claudeSettings ? [claudeSettings] : [])].map((file) => path.posix.dirname(file)), ...(hookDir ? [hookDir.dir] : [])];
+      for (const folder of new Set(folders)) this.assertManagedFolder(provider, folder);
+    }
+    for (const file of bundle.files) if (!this.throughOwnLink(file)) this.assertManagedFolder(file.provider, path.posix.dirname(file.path));
     const backup = this.createBackup(bundle.providers, reason);
     let written = 0;
     let removed = 0;
     const skipped: string[] = [];
     const remove = (target: string): void => { fs.rmSync(target, { recursive: true, force: true }); removed += 1; };
+    const covered = new Set(Array.isArray(bundle.instructionScope) ? bundle.instructionScope : LEGACY_INSTRUCTION_SCOPE);
     for (const provider of bundle.providers) {
       const scope = SCOPES[provider];
       const files = bundle.files.filter((file) => file.provider === provider);
@@ -279,17 +322,18 @@ export class ProviderSettingsService {
       for (const skill of incomingSkills) {
         if (lstat(path.join(skillsRoot, skill))?.isSymbolicLink()) skipped.push(`${scope.skillsDir}/${skill} (대상의 링크 스킬 유지)`);
       }
+      // 링크로 관리하는 지침·훅 파일은 지우거나 일반 파일로 바꾸지 않는다.
+      const linked = new Set([...scope.instructions, ...files.map((file) => file.path)].filter((file) => lstat(this.abs(file))?.isSymbolicLink()));
+      for (const file of linked) skipped.push(`${file} (대상의 링크 파일 유지)`);
       for (const file of [...scope.instructions, ...this.hookFileNames(provider)]) {
+        if (linked.has(file) || (scope.instructions.includes(file) && !covered.has(file))) continue;
         if (!files.some((item) => item.path === file)) remove(this.abs(file));
       }
       for (const file of files) {
+        if (linked.has(file.path)) continue;
         const target = this.abs(file.path);
-        const skill = file.path.startsWith(`${scope.skillsDir}/`) ? file.path.slice(scope.skillsDir.length + 1).split("/")[0] : undefined;
-        if (skill && lstat(path.join(skillsRoot, skill))?.isSymbolicLink()) continue;
-        // 중간 경로에 symlink가 있으면 홈 밖으로 쓸 수 있으므로 실제 경로로도 범위를 확인한다.
+        if (this.throughOwnLink(file)) continue;
         fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
-        const base = file.provider === "codex" ? this.codexHome : this.homeDir;
-        if (!inside(fs.realpathSync(base), fs.realpathSync(path.dirname(target)))) throw new Error(`설정 경로가 설정 폴더를 벗어납니다: ${file.path}`);
         writeAtomic(target, Buffer.from(file.content, "base64"), file.mode || 0o600);
         written += 1;
       }

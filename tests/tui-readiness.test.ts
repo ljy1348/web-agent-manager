@@ -238,4 +238,22 @@ $`;
     ].join("\n");
     expect(claude.readPromptDraft(screen)).toBeNull();
   });
+
+  // Claude 2.1.358이 스스로 띄운 auto mode 설정 창(#205). 번호 없는 선택 줄이 입력창 초안과 모양이 같다.
+  it.each([
+    "  ↑/↓ to navigate · ←/→ to adjust · esc to cancel",
+    "  ←/→ to change usage · enter to continue · esc to cancel",
+  ])("Claude가 띄운 번호 없는 선택 창은 입력창으로 보지 않는다: %s", (footer) => {
+    const screen = ["▔".repeat(80), "  Teach auto mode about your environment?", "", "  ❯ How you use Claude here     ‹ Mixed ›", "    Also scan shell history     off", "", "    Continue", "", footer].join("\n");
+    expect(claude.readPromptDraft(screen)).toBeNull();
+    expect(claude.isMenuOpen(screen)).toBe(true);
+    expect(claude.isReady(screen)).toBe(false);
+  });
+
+  it("같은 안내 문구가 대화나 입력창 초안에 있어도 입력창을 그대로 읽는다", () => {
+    const rule = "─".repeat(80);
+    const screen = ["● enter to confirm · esc to cancel 안내가 나옵니다.", "", rule, "❯ enter to confirm · esc to cancel 이 뭐야", rule, "  ⏵⏵ auto mode on (shift+tab to cycle)"].join("\n");
+    expect(claude.readPromptDraft(screen)).toBe("enter to confirm · esc to cancel 이 뭐야");
+    expect(claude.isMenuOpen(screen)).toBe(false);
+  });
 });

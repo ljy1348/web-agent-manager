@@ -1,11 +1,10 @@
 import type { Json } from "../types";
 
-// 토큰 수를 좁은 채팅 말풍선에 맞는 K·M 단위로 줄여 표시한다.
+// 토큰 수를 좁은 채팅 말풍선에 맞는 K·M·B 단위로 줄여 표시한다.
 export function compactTokenCount(value: unknown): string {
   const count = typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
   if (count < 1_000) return Math.round(count).toLocaleString("ko-KR");
-  const divisor = count < 1_000_000 ? 1_000 : 1_000_000;
-  const suffix = divisor === 1_000 ? "K" : "M";
+  const [divisor, suffix] = count < 1_000_000 ? [1_000, "K"] : count < 1_000_000_000 ? [1_000_000, "M"] : [1_000_000_000, "B"];
   const scaled = count / divisor;
   return `${scaled >= 100 ? Math.round(scaled) : scaled.toFixed(1).replace(/\.0$/, "")}${suffix}`;
 }

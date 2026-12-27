@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
+import { resolveCliUpdate } from "./homebrew-update";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import type { Provider } from "../../shared/types";
@@ -15,6 +16,8 @@ export interface CliPromptAutomationSettings {
   autoUpdate: boolean;
   autoTrust: boolean;
   autoApprove: boolean;
+  // 작업 폴더 밖 파일은 자동 승인을 켜 두어도 묻는다(#268).
+  askOutside: boolean;
 }
 
 // 실제 업데이트 명령 실행기. 테스트에서 교체할 수 있게 분리한다.
@@ -22,6 +25,7 @@ export type RunCliUpdate = (command: string, args: string[], env?: Record<string
 
 // 공급자 업데이트 명령을 제한 시간 안에 실행한다. 어댑터가 준 환경변수(예: Codex CODEX_HOME)만 덧붙인다.
 function defaultRunCliUpdate(command: string, args: string[], env?: Record<string, string>): Promise<void> {
+  ({ command, args, env } = resolveCliUpdate({ command, args, env }));
   return new Promise((resolve, reject) => {
     const resolved = resolveExecutableCommand(command, args, findExecutable);
     execFile(resolved.command, resolved.args, { timeout: UPDATE_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024, windowsVerbatimArguments: resolved.verbatim, windowsHide: true, ...(env ? { env: { ...process.env, ...env } } : {}) }, (error) => error ? reject(error) : resolve());
@@ -30,9 +34,9 @@ function defaultRunCliUpdate(command: string, args: string[], env?: Record<strin
 
 // 터미널과 훅·구조화 요청이 같은 관리자 정책을 읽는다.
 export function readCliPromptSettings(database: AppDatabase): CliPromptAutomationSettings {
-  const row = database.prepare("SELECT auto_update, auto_trust, auto_approve FROM cli_prompt_automation_settings WHERE id = 1")
-    .get() as { auto_update: number; auto_trust: number; auto_approve: number } | undefined;
-  return { autoUpdate: !!row?.auto_update, autoTrust: !!row?.auto_trust, autoApprove: row?.auto_approve === 1 };
+  const row = database.prepare("SELECT auto_update, auto_trust, auto_approve, ask_outside FROM cli_prompt_automation_settings WHERE id = 1")
+    .get() as { auto_update: number; auto_trust: number; auto_approve: number; ask_outside: number } | undefined;
+  return { autoUpdate: !!row?.auto_update, autoTrust: !!row?.auto_trust, autoApprove: row?.auto_approve === 1, askOutside: row?.ask_outside !== 0 };
 }
 
 // CLI 시작 화면과 권한 요청의 자동 처리 정책을 관리하고 업데이트 안내를
@@ -57,9 +61,9 @@ export class CliPromptAutomation {
   // 관리자가 정한 정책을 저장한다.
   updateSettings(input: CliPromptAutomationSettings): CliPromptAutomationSettings {
     this.database.prepare(`
-      INSERT INTO cli_prompt_automation_settings(id, auto_update, auto_trust, auto_approve, updated_at) VALUES (1, ?, ?, ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(id) DO UPDATE SET auto_update = excluded.auto_update, auto_trust = excluded.auto_trust, auto_approve = excluded.auto_approve, updated_at = CURRENT_TIMESTAMP
-    `).run(input.autoUpdate ? 1 : 0, input.autoTrust ? 1 : 0, input.autoApprove ? 1 : 0);
+      INSERT INTO cli_prompt_automation_settings(id, auto_update, auto_trust, auto_approve, ask_outside, updated_at) VALUES (1, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+      ON CONFLICT(id) DO UPDATE SET auto_update = excluded.auto_update, auto_trust = excluded.auto_trust, auto_approve = excluded.auto_approve, ask_outside = excluded.ask_outside, updated_at = CURRENT_TIMESTAMP
+    `).run(input.autoUpdate ? 1 : 0, input.autoTrust ? 1 : 0, input.autoApprove ? 1 : 0, input.askOutside ? 1 : 0);
     return this.settings();
   }
 

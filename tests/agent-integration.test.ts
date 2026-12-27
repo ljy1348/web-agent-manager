@@ -9,6 +9,7 @@ import {
   AgentIntegrationManager,
   type AgentIntegrationRuntime,
 } from "../src/server/services/agent-integration";
+import { agentSocketPath } from "../src/server/core/agent-socket";
 
 const temporaryRoots: string[] = [];
 const databases: AppDatabase[] = [];
@@ -169,6 +170,7 @@ describe("에이전트 전역 연동 관리", () => {
       expect.objectContaining({ provider: "codex", cliInstalled: true, ready: false }),
       expect.objectContaining({ provider: "claude", cliInstalled: false, ready: false }),
       expect.objectContaining({ provider: "grok", cliInstalled: false, ready: false }),
+      expect.objectContaining({ provider: "antigravity", cliInstalled: false, ready: false }),
     ]);
     const result = await manager.install("codex");
     const addCall = fixture.calls.find((call) => call.args[0] === "mcp" && call.args[1] === "add");
@@ -176,7 +178,7 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.integration).toMatchObject({ provider: "codex", skillsInstalled: true, mcpInstalled: true, ready: true });
     expect(addCall?.args).toEqual([
       "mcp", "add", "web-agent-manager",
-      "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
       "--", process.execPath, path.join(fixture.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js"), "--mcp",
     ]);
     expect(fs.realpathSync(path.join(fixture.config.homeDir, ".codex", "skills", "web-agent-manager-session-context"))).toBe(
@@ -195,11 +197,41 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.integration.ready).toBe(true);
     expect(addCall?.args.slice(0, 7)).toEqual([
       "mcp", "add", "--scope", "user", "web-agent-manager", "-e",
-      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
     ]);
     expect(fs.realpathSync(path.join(fixture.config.homeDir, ".claude", "skills", "web-agent-manager-delegate"))).toBe(
       fs.realpathSync(path.join(fixture.config.rootDir, "skills", "web-agent-manager-delegate")),
     );
+  });
+
+  it("agy는 표로 나오는 mcp list로 판정하고 ~/.gemini/config/skills에 설치한다(#229)", async () => {
+    const fixture = createFixture();
+    let rows = "NAME                   TYPE   STATUS    COMMAND/URL\nweb-agent-manager-old  stdio  enabled   web-agent-manager\n";
+    const run: AgentIntegrationRuntime["run"] = async (command, args) => {
+      fixture.calls.push({ command, args });
+      if (args[0] === "--version") return { status: 0, stdout: "1.6.4\n", stderr: "" };
+      if (args[1] === "list") return { status: 0, stdout: rows, stderr: "" };
+      if (args[1] === "remove") return { status: 1, stdout: "", stderr: "not found" };
+      if (args[1] === "add") rows += "web-agent-manager  stdio  enabled  node agent.js --mcp\n";
+      return { status: 0, stdout: "", stderr: "" };
+    };
+    const manager = new AgentIntegrationManager(fixture.config, fixture.database, { findExecutable: (command) => command === "agy" ? "/usr/local/bin/agy" : null, run }, fixture.config.homeDir);
+
+    // 이름이 비슷한 다른 서버를 WAM으로 착각하지 않는다.
+    expect((await manager.status()).integrations[3]).toMatchObject({ provider: "antigravity", cliInstalled: true, mcpInstalled: false, ready: false });
+    const result = await manager.install("antigravity");
+    expect(result.integration).toMatchObject({ provider: "antigravity", skillsInstalled: true, mcpInstalled: true, ready: true });
+    expect(fixture.calls.find((call) => call.args[1] === "add")?.args).toEqual([
+      "mcp", "add", "--env", `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
+      "web-agent-manager", "--", process.execPath, path.join(fixture.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js"), "--mcp",
+    ]);
+    expect(fs.realpathSync(path.join(fixture.config.homeDir, ".gemini", "config", "skills", "web-agent-manager-delegate"))).toBe(
+      fs.realpathSync(path.join(fixture.config.rootDir, "skills", "web-agent-manager-delegate")),
+    );
+    rows = rows.replace("web-agent-manager  stdio  enabled", "web-agent-manager  stdio  disabled");
+    fixture.database.exec("DELETE FROM agent_integration_status");
+    const restarted = new AgentIntegrationManager(fixture.config, fixture.database, { findExecutable: () => "/usr/local/bin/agy", run }, fixture.config.homeDir);
+    expect((await restarted.status()).integrations[3]).toMatchObject({ skillsInstalled: true, mcpInstalled: false });
   });
 
   it("Grok은 mcp get이 없어 mcp list 출력으로 연동을 판정하고 ~/.grok/skills에 설치한다", async () => {
@@ -216,7 +248,7 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.integration).toMatchObject({ provider: "grok", skillsInstalled: true, mcpInstalled: true, ready: true });
     expect(addCall?.args).toEqual([
       "mcp", "add", "--scope", "user", "web-agent-manager", "-e",
-      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${path.join(fixture.config.dataDir, "web-agent-manager-agent.sock")}`,
+      `WEB_AGENT_MANAGER_BRIDGE_SOCKET=${agentSocketPath(fixture.config.dataDir)}`,
       "--", process.execPath, path.join(fixture.config.rootDir, "dist", "server", "scripts", "web-agent-manager-agent.js"), "--mcp",
     ]);
     expect(fixture.calls.every((call) => !(call.args[0] === "mcp" && call.args[1] === "get"))).toBe(true);

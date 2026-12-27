@@ -11,6 +11,7 @@ import { createProjectRouter } from "../src/server/routes/project-routes";
 import type { AgentAccountService } from "../src/server/services/agent-accounts";
 import { HistoryCache } from "../src/server/services/history-cache";
 import type { SessionManager, TerminalDiagnosticSnapshot } from "../src/server/services/session-manager";
+import { mode } from "./support/platform";
 
 let closeServer: (() => Promise<void>) | undefined;
 const cleanup: Array<() => void> = [];
@@ -108,8 +109,8 @@ describe("터미널 스냅샷 API", () => {
     const saved = JSON.parse(fs.readFileSync(storedFile, "utf8")) as TerminalDiagnosticSnapshot;
     expect(saved.screen).toContain("실제 터미널 원문");
     expect(saved.classification.approval?.requestType).toBe("terminal_approval");
-    expect(fs.statSync(storedFile).mode & 0o777).toBe(0o600);
-    expect(fs.statSync(path.dirname(storedFile)).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(storedFile).mode & 0o777).toEqual(mode(0o600));
+    expect(fs.statSync(path.dirname(storedFile)).mode & 0o777).toEqual(mode(0o700));
 
     const downloadResponse = await fetch(`${baseUrl}${created.snapshot.downloadUrl}`);
     expect(downloadResponse.status).toBe(200);

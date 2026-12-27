@@ -122,10 +122,44 @@ describe("provider settings backup and sync", () => {
     expect(read(subHomeDir, ".claude/CLAUDE.md")).toBe("sub claude rules");
     expect(read(subHomeDir, ".grok/hooks/stale.json")).toBe("{}");
     const content = Buffer.from("x").toString("base64");
-    for (const bad of [".claude/.credentials.json", ".claude/skills/../.credentials.json", ".claude/skills/review", ".grok/hooks/web-agent-manager.json", ".claude/skills/synced/a.md", "/etc/passwd"]) {
+    for (const bad of [".claude/.credentials.json", ".claude/skills/../.credentials.json", ".claude/skills/review", ".grok/hooks/web-agent-manager.json", ".claude/skills/synced/a.md", ".claude/skills/Synced/a.md", ".grok/hooks/Web-Agent-Manager.json", "/etc/passwd"]) {
       expect(() => target.apply({ schemaVersion: 1, providers: ["claude", "grok"], files: [{ provider: bad.startsWith(".grok") ? "grok" : "claude", path: bad, content, mode: 0o600 }] }, "before-sync")).toThrow(/허용되지 않은 설정 경로/);
     }
     expect(read(subHomeDir, ".claude/.credentials.json")).toBe("{\"secret\":\"sub\"}");
+  });
+
+  it("링크가 홈 밖을 가리키면 폴더를 만들거나 기존 설정을 지우기 전에 멈춘다", () => {
+    const home = subHome(); const outside = tempDir("wam-settings-outside-");
+    fs.rmSync(path.join(home, ".gemini"), { recursive: true, force: true }); fs.symlinkSync(outside, path.join(home, ".gemini"));
+    const target = new ProviderSettingsService(tempDir("wam-settings-data-"), home);
+    const file = (provider: string, name: string) => ({ provider, path: name, content: Buffer.from("x").toString("base64"), mode: 0o600 });
+    expect(() => target.apply({ schemaVersion: 1, providers: ["claude", "antigravity"], files: [file("claude", ".claude/CLAUDE.md"), file("antigravity", ".gemini/config/skills/a/SKILL.md")] }, "before-sync")).toThrow("설정 폴더를 벗어납니다");
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(read(home, ".claude/CLAUDE.md")).toBe("sub claude rules");
+  });
+
+  it("홈 안의 다른 폴더나 홈 밖을 가리키는 링크로는 훅·지침도 쓰거나 지우지 않는다", () => {
+    const apply = (home: string, providers: string[], files: unknown[], extra: object = {}) => new ProviderSettingsService(tempDir("wam-settings-data-"), home).apply({ schemaVersion: 1, providers, files, ...extra }, "before-sync");
+    const file = (provider: string, name: string) => ({ provider, path: name, content: Buffer.from("{}").toString("base64"), mode: 0o600 });
+    for (const [provider, link, name] of [["claude", ".claude/skills", ".claude/skills/newdir/SKILL.md"], ["grok", ".grok/hooks", ".grok/hooks/injected.json"], ["antigravity", ".gemini/config", ".gemini/config/hooks.json"]]) {
+      const home = subHome(); put(home, ".ssh/id", "key"); fs.rmSync(path.join(home, link), { recursive: true, force: true }); fs.mkdirSync(path.dirname(path.join(home, link)), { recursive: true }); fs.symlinkSync(path.join(home, ".ssh"), path.join(home, link));
+      expect(() => apply(home, [provider], [file(provider, name)]), link).toThrow("설정 폴더를 벗어납니다");
+      expect(fs.readdirSync(path.join(home, ".ssh"))).toEqual(["id"]);
+    }
+    // 번들에 파일이 없어도 훅을 쓰고 지침을 지우므로 같은 검사를 한다.
+    for (const [provider, folder, kept] of [["claude", ".claude", "CLAUDE.md"], ["antigravity", ".gemini", "GEMINI.md"], ["codex", ".codex", "AGENTS.md"]]) {
+      const home = subHome(); const outside = tempDir("wam-settings-outside-"); put(outside, kept, "밖"); put(outside, "config/hooks.json", "{}");
+      fs.rmSync(path.join(home, folder), { recursive: true, force: true }); fs.symlinkSync(outside, path.join(home, folder));
+      expect(() => apply(home, [provider], [], { claudeHooks: { Stop: [] }, instructionScope: [`${folder}/${kept}`] }), folder).toThrow("설정 폴더를 벗어납니다");
+      expect([read(outside, kept), read(outside, "config/hooks.json"), fs.existsSync(path.join(outside, "settings.json"))]).toEqual(["밖", "{}", false]);
+    }
+    // 홈이 링크인 컴퓨터에서 CODEX_HOME이 실제 경로로 적혀 있어도 기본 폴더로 본다.
+    const real = subHome(); const linked = path.join(tempDir("wam-settings-home-link-"), "me"); fs.symlinkSync(real, linked); const beyond = tempDir("wam-settings-beyond-"); put(beyond, "AGENTS.md", "밖");
+    fs.rmSync(path.join(real, ".codex"), { recursive: true, force: true }); fs.symlinkSync(beyond, path.join(real, ".codex"));
+    expect(() => new ProviderSettingsService(tempDir("wam-settings-data-"), linked, path.join(fs.realpathSync(real), ".codex")).apply({ schemaVersion: 1, providers: ["codex"], files: [file("codex", ".codex/AGENTS.md")] }, "before-sync")).toThrow("설정 폴더를 벗어납니다"); expect(read(beyond, "AGENTS.md")).toBe("밖");
+    // 설정 폴더를 홈 안의 다른 자리에 모아 두고 링크한 경우는 그대로 쓸 수 있다.
+    const home = subHome(); fs.mkdirSync(path.join(home, "dotfiles")); fs.renameSync(path.join(home, ".claude"), path.join(home, "dotfiles", "claude")); fs.symlinkSync("dotfiles/claude", path.join(home, ".claude"));
+    apply(home, ["claude"], [file("claude", ".claude/CLAUDE.md")]); expect(read(home, "dotfiles/claude/CLAUDE.md")).toBe("{}");
   });
 
   it("reads and writes Codex settings under CODEX_HOME when it differs from the process HOME", () => {
@@ -142,6 +176,22 @@ describe("provider settings backup and sync", () => {
     expect(read(subCodexHome, "AGENTS.md")).toBe("codex home rules");
     expect(read(subCodexHome, "skills/deploy/SKILL.md")).toBe("deploy");
     expect(fs.existsSync(path.join(subProcessHome, ".codex"))).toBe(false);
+  });
+
+  it("Grok·agy의 지침도 옮기고, 옛 버전 묶음은 새로 다루게 된 지침을 지우지 않는다 (#229)", () => {
+    const [source, target] = [tempDir("wam-settings-a-"), tempDir("wam-settings-b-")];
+    put(source, ".grok/AGENTS.md", "grok"); put(source, ".gemini/AGENTS.md", "agy"); put(source, ".gemini/config/skills/fix/SKILL.md", "스킬");
+    put(source, ".gemini/config/mcp_config.json", "비밀값");
+    put(target, ".gemini/GEMINI.md", "지울 것");
+    const bundle = new ProviderSettingsService(tempDir("wam-data-a-"), source).exportBundle(["grok", "antigravity"]);
+    expect(bundle.files.map((file) => file.path).sort()).toEqual([".gemini/AGENTS.md", ".gemini/config/skills/fix/SKILL.md", ".grok/AGENTS.md"]);
+    const service = new ProviderSettingsService(tempDir("wam-data-b-"), target);
+    service.apply(bundle, "before-sync", "linux");
+    expect([read(target, ".grok/AGENTS.md"), read(target, ".gemini/AGENTS.md"), read(target, ".gemini/GEMINI.md")]).toEqual(["grok", "agy", undefined]);
+    // #229 전에 만든 백업에는 Grok 지침이 들어 있지 않다.
+    const { instructionScope: _scope, ...old } = { ...bundle, providers: ["grok" as const], files: [] };
+    service.apply(old, "before-restore", "linux");
+    expect(read(target, ".grok/AGENTS.md")).toBe("grok");
   });
 
   it("warns about Linux-only hooks and shell scripts only when the target is Windows (#140)", () => {
@@ -180,11 +230,13 @@ describe("provider settings backup and sync", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address() as { port: number };
     const federation = new FederationService(hubDb, new CredentialVault(hubDb, hubData), "http://127.0.0.1:9999");
+    const network = { trusted: true };
     const hubApp = express();
     hubApp.use(express.json());
     hubApp.use((request: AuthenticatedRequest, _response: Response, next: NextFunction) => {
       request.authUser = { id: 1, username: "admin", role: "admin" } as AuthenticatedRequest["authUser"];
       request.authSession = { id: 1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
+      request.trustedNetwork = network.trusted;
       next();
     });
     hubApp.use("/api", createProviderSettingsRouter(hubDb, new ProviderSettingsService(hubData, mainHome()), federation));
@@ -206,6 +258,13 @@ describe("provider settings backup and sync", () => {
       expect(await synced.json()).toMatchObject({ sentFiles: 3, backup: { reason: "before-sync" } });
       expect(read(subHomeDir, ".claude/CLAUDE.md")).toBe("main claude rules");
       expect(read(subHomeDir, ".codex/AGENTS.override.md")).toBe("sub override");
+      // MFA로 확인하지 않은 외부 접속은 컴퓨터들의 설정을 바꾸거나 되돌리거나 백업을 지우지 못한다.
+      network.trusted = false;
+      for (const [method, route, body] of [["PATCH", `/federation/nodes/${node.id}`, { settingsMode: "independent" }], ["POST", `/federation/nodes/${node.id}/provider-settings/sync`, {}], ["POST", "/provider-settings/backups/x/restore", {}], ["DELETE", "/provider-settings/backups/x", undefined]] as const) {
+        const reply = await fetch(`${hubUrl}/api${route}`, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+        expect(reply.status, `${method} ${route}`).toBe(403);
+      }
+      expect(federation.list()[0].settings_mode).toBe("follow");
       // 서브의 백업 목록도 중계 경로로 조회할 수 있다.
       const backups = await federation.request(node.id, "/provider-settings/backups");
       expect(JSON.parse(Buffer.from(backups.body).toString()).backups).toHaveLength(1);

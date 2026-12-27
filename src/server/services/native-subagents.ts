@@ -15,6 +15,7 @@ import type {
   SwarmThreadSummary,
 } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
+import { currentRolloutFile, isCompressedRollout, plainRolloutPath, readRollout, readRolloutFirstLine, rolloutWrittenAt } from "../providers/codex-rollout-file";
 import { canonicalPath, isInsideRoot } from "../core/security";
 import { defaultCodexHome } from "./agent-accounts";
 
@@ -40,6 +41,14 @@ const CACHE_TTL_MS = 2_500;
 const MAX_BOARD_MESSAGES = 80;
 const MAX_SUBAGENT_MESSAGES = 300;
 const RECENT_WORKING_WINDOW_MS = 2 * 60 * 1000;
+// 끝나지 않은 기록을 작업 중으로 볼 한도. 명령 하나가 최대 10분까지 기록 없이 돌 수 있어 그보다 길게 둔다.
+const UNFINISHED_WINDOW_MS = 15 * 60 * 1000;
+const TAIL_BYTES = 256 * 1024;
+
+// 부모 CLI가 켜져 있는지 확인한다. 뒤에서 도는 작업은 부모가 쉬는 동안에도 계속되므로 busy만으로 판정하지 않는다(#108).
+function isChatAlive(chat: ChatRecord): boolean {
+  return chat.busy === 1 || chat.status === "running";
+}
 
 function readJsonFile<T>(file: string): T | null {
   try {
@@ -52,10 +61,11 @@ function readJsonFile<T>(file: string): T | null {
 function statIso(file: string): { birthtime: string | null; mtime: string | null; mtimeMs: number } {
   try {
     const stat = fs.statSync(file);
+    const mtimeMs = rolloutWrittenAt(file);
     return {
       birthtime: stat.birthtimeMs > 0 ? new Date(stat.birthtimeMs).toISOString() : null,
-      mtime: new Date(stat.mtimeMs).toISOString(),
-      mtimeMs: stat.mtimeMs,
+      mtime: new Date(mtimeMs).toISOString(),
+      mtimeMs,
     };
   } catch {
     return { birthtime: null, mtime: null, mtimeMs: 0 };
@@ -168,6 +178,49 @@ function sortResolved(items: ResolvedNativeSubagent[]): ResolvedNativeSubagent[]
   });
 }
 
+// 긴 기록을 매번 다 읽지 않게 끝부분의 JSON 레코드만 최신순으로 돌려준다.
+function readTailRecords(file: string): Array<Record<string, unknown>> {
+  let fd: number | undefined;
+  try {
+    let buffer: Buffer;
+    if (isCompressedRollout(file)) buffer = readRollout(file).subarray(-TAIL_BYTES);
+    else {
+      fd = fs.openSync(file, "r");
+      const size = fs.fstatSync(fd).size;
+      buffer = Buffer.alloc(Math.min(size, TAIL_BYTES));
+      fs.readSync(fd, buffer, 0, buffer.length, size - buffer.length);
+    }
+    return buffer.toString("utf8").split("\n").reverse().flatMap((line) => {
+      // 잘린 첫 줄과 쓰는 중인 마지막 줄은 파싱되지 않으므로 건너뛴다.
+      try { return [JSON.parse(line) as Record<string, unknown>]; } catch { return []; }
+    });
+  } catch {
+    return [];
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd);
+  }
+}
+
+// Claude 기록의 마지막 대화가 도구 호출 없는 답변이면 끝난 것으로 본다.
+function claudeTranscriptEnded(file: string): boolean {
+  const last = readTailRecords(file).find((record) => record.type === "user" || record.type === "assistant");
+  if (last?.type !== "assistant") return false;
+  const message = last.message as { stop_reason?: string | null; content?: unknown } | undefined;
+  const callsTool = Array.isArray(message?.content) && message.content.some((block) => (block as { type?: string } | null)?.type === "tool_use");
+  return !callsTool && !!message?.stop_reason && message.stop_reason !== "tool_use";
+}
+
+// Codex 자식 기록의 마지막 턴이 끝났으면 완료로, 시작만 남았으면 작업 중으로 본다. 턴 기록이 끝부분에 없으면 null이다.
+function codexRolloutStatus(chat: ChatRecord, file: string): NativeSubagentStatus | null {
+  const event = readTailRecords(file).map((record) => record.type === "event_msg" ? (record.payload as { type?: string } | undefined)?.type : undefined)
+    .find((type) => type === "task_started" || type === "task_complete" || type === "turn_aborted");
+  if (event === "task_complete") return "completed";
+  if (event === "turn_aborted") return "stopped";
+  if (!isChatAlive(chat) || Date.now() - statIso(file).mtimeMs >= UNFINISHED_WINDOW_MS) return event ? "stopped" : null;
+  // 자식은 긴 작업 중이라 시작 기록이 끝부분 밖으로 밀렸을 수도 있다.
+  return "working";
+}
+
 // Claude Code 네이티브 서브에이전트: <sessionDir>/<sessionId>/subagents/agent-<id>.jsonl (+ .meta.json)
 function collectClaudeSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
   if (!chat.history_file) return [];
@@ -207,7 +260,7 @@ function collectClaudeSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
     let status: NativeSubagentStatus;
     if (meta?.finished === true) status = "completed";
     else if (meta?.finished === false) status = "working";
-    else if (chat.busy === 1 && now - stat.mtimeMs < RECENT_WORKING_WINDOW_MS) status = "working";
+    else if (isChatAlive(chat) && now - stat.mtimeMs < UNFINISHED_WINDOW_MS && !claudeTranscriptEnded(file)) status = "working";
     else status = "completed";
 
     const role = meta?.agentType?.trim() || null;
@@ -287,6 +340,34 @@ function parseCodexSubagentSource(source: unknown): { parentThreadId: string; de
   };
 }
 
+interface RolloutOrigin { payload: Record<string, unknown>; spawn: NonNullable<ReturnType<typeof parseCodexSubagentSource>> }
+
+// 기록의 첫 줄은 바뀌지 않으므로 한 번 확인한 파일은 다시 열지 않는다(#230). 값이 null이면 서브에이전트가 아닌 기록이다.
+const rolloutOrigins = new Map<string, RolloutOrigin | null>();
+const MAX_ROLLOUT_ORIGINS = 20_000;
+
+// Codex 기록이 어느 대화의 서브에이전트인지 첫 줄에서 읽는다. 압축돼 이름이 바뀌어도 같은 기록으로 본다.
+function codexRolloutOrigin(file: string): RolloutOrigin | null {
+  const key = plainRolloutPath(file);
+  const known = rolloutOrigins.get(key);
+  if (known !== undefined) return known;
+  let first: { type?: string; payload?: Record<string, unknown> };
+  // 읽을 수 없거나 쓰는 중인 기록은 기억하지 않고 다음에 다시 본다.
+  try {
+    const line = readRolloutFirstLine(file);
+    if (!line) return null;
+    first = JSON.parse(line) as typeof first;
+  } catch {
+    return null;
+  }
+  const spawn = first.type === "session_meta" && first.payload ? parseCodexSubagentSource(first.payload.source) : null;
+  // 화면에 쓰는 값만 남긴다. 첫 줄에는 수십 KB짜리 기본 지침이 함께 들어 있다.
+  const origin = spawn ? { payload: { id: first.payload!.id, agent_role: first.payload!.agent_role, timestamp: first.payload!.timestamp }, spawn } : null;
+  if (rolloutOrigins.size >= MAX_ROLLOUT_ORIGINS) rolloutOrigins.delete(rolloutOrigins.keys().next().value!);
+  rolloutOrigins.set(key, origin);
+  return origin;
+}
+
 // Codex 네이티브 서브에이전트: state_*.sqlite의 thread_spawn_edges + threads 우선, 없으면 세션 디렉터리 스캔 폴백
 function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallbackHomeDir: string): ResolvedNativeSubagent[] {
   const sessionId = chat.provider_session_id?.trim() || "";
@@ -324,7 +405,7 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
         for (const row of rows) {
           const childId = typeof row.child_thread_id === "string" ? row.child_thread_id : "";
           if (!childId) continue;
-          const rolloutFile = typeof row.rollout_path === "string" ? safeInsideRoot(row.rollout_path, codexHome) : null;
+          const rolloutFile = typeof row.rollout_path === "string" ? safeInsideRoot(currentRolloutFile(row.rollout_path), codexHome) : null;
           const parsedSource = parseCodexSubagentSource(row.source);
           const nickname = (typeof row.agent_nickname === "string" && row.agent_nickname.trim()) || parsedSource?.nickname || null;
           const agentPath = typeof row.agent_path === "string" && row.agent_path.trim() ? row.agent_path.trim() : null;
@@ -336,7 +417,8 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
             || (nickname && agentPath ? `${nickname} (${path.posix.basename(agentPath)})` : null)
             || role
             || `Codex 에이전트 ${childId.slice(0, 8)}`;
-          const status = mapGenericStatus(row.edge_status, "completed");
+          // edge_status는 자식이 도는 중에도 끝난 뒤에도 `open`이라(실측) 자식 기록의 마지막 턴을 먼저 본다(#108).
+          const status = (rolloutFile && codexRolloutStatus(chat, rolloutFile)) || mapGenericStatus(row.edge_status, "completed");
           const stat = rolloutFile ? statIso(rolloutFile) : { birthtime: null, mtime: null, mtimeMs: 0 };
           results.set(childId, {
             summary: {
@@ -370,22 +452,20 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
   if (results.size === 0 && chat.history_file) {
     const parentDir = path.dirname(chat.history_file);
     try {
-      const files = fs.readdirSync(parentDir).filter((name) => name.endsWith(".jsonl"));
+      const realParentDir = canonicalPath(parentDir);
+      const files = fs.readdirSync(parentDir).filter((name) => name.endsWith(".jsonl") || isCompressedRollout(name));
       for (const name of files) {
-        const candidate = safeInsideRoot(path.join(parentDir, name), codexHome);
+        if (rolloutOrigins.get(plainRolloutPath(path.join(realParentDir, name))) === null) continue;
+        const candidate = safeInsideRoot(path.join(realParentDir, name), codexHome);
         if (!candidate || candidate === canonicalPath(chat.history_file)) continue;
-        const firstLine = fs.readFileSync(candidate, "utf8").split("\n", 1)[0];
-        if (!firstLine) continue;
-        let first: { type?: string; payload?: Record<string, unknown> };
-        try { first = JSON.parse(firstLine) as { type?: string; payload?: Record<string, unknown> }; } catch { continue; }
-        if (first.type !== "session_meta" || !first.payload) continue;
-        const spawn = parseCodexSubagentSource(first.payload.source);
-        if (!spawn || spawn.parentThreadId !== sessionId) continue;
-        const childId = typeof first.payload.id === "string" ? first.payload.id : path.basename(candidate, ".jsonl");
+        const origin = codexRolloutOrigin(candidate);
+        if (!origin || origin.spawn.parentThreadId !== sessionId) continue;
+        const { spawn, payload } = origin;
+        const childId = typeof payload.id === "string" ? payload.id : path.basename(plainRolloutPath(candidate), ".jsonl");
         const stat = statIso(candidate);
-        const role = (typeof first.payload.agent_role === "string" && first.payload.agent_role.trim()) || spawn.role || spawn.nickname;
+        const role = (typeof payload.agent_role === "string" && payload.agent_role.trim()) || spawn.role || spawn.nickname;
         const title = spawn.nickname || role || `Codex 에이전트 ${childId.slice(0, 8)}`;
-        const status: NativeSubagentStatus = chat.busy === 1 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS ? "working" : "completed";
+        const status = codexRolloutStatus(chat, candidate) ?? "completed";
         results.set(childId, {
           summary: {
             id: `codex:${childId}`,
@@ -399,7 +479,7 @@ function collectCodexSubagents(chat: ChatRecord, configDir: string | null, fallb
             model: null,
             depth: spawn.depth,
             status,
-            startedAt: normalizeIsoTime(first.payload.timestamp) ?? stat.birthtime,
+            startedAt: normalizeIsoTime(payload.timestamp) ?? stat.birthtime,
             updatedAt: stat.mtime,
             hasTranscript: true,
           },
@@ -754,7 +834,7 @@ function collectAntigravitySubagents(chat: ChatRecord): { resolved: ResolvedNati
     const transcriptFile = safeInsideRoot(invokeMeta.logPath ?? defaultCandidate, loc.brainRoot)
       ?? safeInsideRoot(defaultCandidate, loc.brainRoot);
     const stat = transcriptFile ? statIso(transcriptFile) : { birthtime: null, mtime: null, mtimeMs: 0 };
-    const status: NativeSubagentStatus = chat.busy === 1 && stat.mtimeMs > 0 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS
+    const status: NativeSubagentStatus = isChatAlive(chat) && stat.mtimeMs > 0 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS
       ? "working"
       : (transcriptFile ? "completed" : "unknown");
 
@@ -827,7 +907,7 @@ function collectGrokSubagents(chat: ChatRecord): ResolvedNativeSubagent[] {
     let status: NativeSubagentStatus;
     if (meta?.status) status = mapGenericStatus(meta.status, outputFile ? "completed" : "working");
     else if (outputFile) status = "completed";
-    else if (chat.busy === 1 && Date.now() - stat.mtimeMs < RECENT_WORKING_WINDOW_MS) status = "working";
+    else if (isChatAlive(chat) && Date.now() - stat.mtimeMs < UNFINISHED_WINDOW_MS) status = "working";
     else status = "completed";
 
     const role = meta?.subagent_type?.trim() || null;
@@ -910,6 +990,15 @@ export class NativeSubagentService {
       }
     }
     return { resolved, swarm };
+  }
+
+  // 사용량을 합칠 자식 대화의 세션 ID와 기록 파일을 돌려준다(#238).
+  transcriptsForChat(chat: ChatRecord): Array<{ sessionId: string; file: string }> {
+    const files = new Map<string, string>();
+    for (const { summary, transcriptFile } of this.resolveForChat(chat).resolved) {
+      if (transcriptFile && summary.sessionId && summary.sessionId !== chat.provider_session_id) files.set(transcriptFile, summary.sessionId);
+    }
+    return [...files].map(([file, sessionId]) => ({ sessionId, file }));
   }
 
   listForChat(chat: ChatRecord): ChatNativeSubagentsResult {

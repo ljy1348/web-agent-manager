@@ -58,7 +58,7 @@ public final class AppTrustManager {
                     storeDeviceId(appContext, deviceId);
                 }
                 if (status.optBoolean("sessionTrusted")) return;
-                activate(session, deviceId);
+                activate(appContext, session, deviceId);
                 callback.complete(true, "앱 기기 인증을 적용했습니다.");
             } catch (Exception ignored) {
                 // 로그인 전·일시적 네트워크 실패는 다음 페이지 로드에서 다시 시도한다.
@@ -78,7 +78,7 @@ public final class AppTrustManager {
                 body.put("label", Build.MANUFACTURER + " " + Build.MODEL);
                 AuthenticatedApiClient.Response enrolled = AuthenticatedApiClient.request(session, "/api/mobile/trust/enroll", "POST", body);
                 if (enrolled.status == 403) {
-                    callback.complete(false, "최초 앱 인증은 내부망에서 관리자 로그인 후 실행해주세요.");
+                    callback.complete(false, errorMessage(enrolled, "최초 앱 인증은 내부망에서 관리자 로그인 후 실행해주세요."));
                     return;
                 }
                 if (enrolled.status != 201) throw new IllegalStateException(errorMessage(enrolled, "앱 기기를 등록하지 못했습니다."));
@@ -86,7 +86,7 @@ public final class AppTrustManager {
                 if (deviceId.isEmpty()) throw new IllegalStateException("서버가 기기 식별자를 반환하지 않았습니다.");
                 storeDeviceId(appContext, deviceId);
                 markBootstrapAttempted(appContext);
-                activate(session, deviceId);
+                activate(appContext, session, deviceId);
                 callback.complete(true, "이 기기를 인증했습니다. 외부망에서도 내부망 기능을 사용할 수 있습니다.");
             } catch (Exception error) {
                 callback.complete(false, error.getMessage() == null ? "앱 기기 인증에 실패했습니다." : error.getMessage());
@@ -141,18 +141,21 @@ public final class AppTrustManager {
     }
 
     // 서버 challenge를 Keystore 개인키로 서명해 현재 웹 세션에만 신뢰 capability를 부여한다.
-    private static void activate(AuthenticatedApiClient.Session session, String deviceId) throws Exception {
+    private static void activate(Context context, AuthenticatedApiClient.Session session, String deviceId) throws Exception {
         JSONObject challengeBody = new JSONObject();
         challengeBody.put("deviceId", deviceId);
         AuthenticatedApiClient.Response challengeResponse = AuthenticatedApiClient.request(session, "/api/mobile/trust/challenge", "POST", challengeBody);
         if (challengeResponse.status != 200) throw new IllegalStateException(errorMessage(challengeResponse, "앱 인증 challenge를 받지 못했습니다."));
         String challenge = challengeResponse.json().optString("challenge", "");
-        if (challenge.isEmpty()) throw new IllegalStateException("앱 인증 challenge가 비어 있습니다.");
+        // 다른 용도의 서명문(여러 줄)을 challenge로 속여 받아 가지 못하게, 임의 토큰 형식만 서명한다(#176).
+        if (!challenge.matches("[A-Za-z0-9_-]{32,128}")) throw new IllegalStateException("앱 인증 challenge 형식이 올바르지 않습니다.");
 
         JSONObject activationBody = new JSONObject();
         activationBody.put("deviceId", deviceId);
         activationBody.put("challenge", challenge);
-        activationBody.put("signature", signChallenge(challenge));
+        // 다른 서버가 받은 challenge를 넘겨 이 서명을 쓰지 못하게, 앱이 접속한 주소와 용도를 함께 서명한다.
+        String origin = ServerConfig.origin(ServerConfig.getBaseUrl(context));
+        activationBody.put("signature", signChallenge("wam-device-activate-v1\n" + origin + "\n" + challenge));
         AuthenticatedApiClient.Response activated = AuthenticatedApiClient.request(session, "/api/mobile/trust/activate", "POST", activationBody);
         if (activated.status != 200) throw new IllegalStateException(errorMessage(activated, "앱 기기 서명 인증에 실패했습니다."));
     }
@@ -185,7 +188,7 @@ public final class AppTrustManager {
         return false;
     }
 
-    // 서버의 임의 challenge를 설치 단위 Keystore 개인키로 서명한다. 지문 키 등록 증명(BiometricBridge)도 이 서명을 쓴다.
+    // 용도와 주소를 묶은 문구를 설치 단위 Keystore 개인키로 서명한다. 지문 키 등록 증명(BiometricBridge)도 이 서명을 쓴다.
     static String signChallenge(String challenge) throws Exception {
         KeyStore keyStore = KeyStore.getInstance(KEYSTORE);
         keyStore.load(null);

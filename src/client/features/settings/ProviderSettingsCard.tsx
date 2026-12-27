@@ -1,25 +1,30 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { api } from "../../api";
-import type { ConnectedComputer } from "../federation/FederationSettingsCard";
+import { computerAddressLabel, type ConnectedComputer } from "../federation/FederationSettingsCard";
+import { PROVIDER_IDS, PROVIDER_LABELS, PROVIDER_OPTIONS, type Provider } from "../../../shared/providers";
 import "./provider-settings-card.css";
 
-type Provider = "claude" | "codex" | "grok";
 interface ProviderSummary { provider: Provider; instructions: string[]; skills: string[]; hooks: string[] }
 interface BackupMeta { id: string; createdAt: string; reason: "manual" | "before-restore" | "before-sync"; providers: Provider[]; fileCount: number; bytes: number }
 
 const LOCAL = "local";
 const VISIBLE_BACKUPS = 5;
-const PROVIDERS: Array<{ id: Provider; label: string }> = [{ id: "claude", label: "Claude" }, { id: "codex", label: "Codex" }, { id: "grok", label: "Grok" }];
 const REASON_LABEL: Record<BackupMeta["reason"], string> = { manual: "직접 백업", "before-restore": "복원 직전 자동", "before-sync": "동기화 받기 직전 자동" };
 
 function formatBytes(bytes: number): string {
   return bytes < 1024 ? `${bytes}B` : bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(1)}KB` : `${(bytes / 1024 / 1024).toFixed(1)}MB`;
 }
 
+// 대상 WAM이 다룰 수 있다고 알린 공급자만 남긴다.
+function supported(selected: Provider[], summary: unknown): Provider[] {
+  const known = Array.isArray(summary) ? summary.map((item) => item?.provider) : [];
+  return selected.filter((provider) => known.includes(provider));
+}
+
 // 공급자 설정(전역 지침·스킬·훅)을 이 WAM 또는 연결 컴퓨터에서 백업·복원하고, 메인 설정을 연결 컴퓨터에 보내는 카드.
 export function ProviderSettingsCard({ nodes, refresh }: { nodes: ConnectedComputer[]; refresh(): Promise<void> }): React.ReactElement {
   const [target, setTarget] = useState(LOCAL);
-  const [providers, setProviders] = useState<Provider[]>(["claude", "codex", "grok"]);
+  const [providers, setProviders] = useState<Provider[]>([...PROVIDER_IDS]);
   const [summary, setSummary] = useState<ProviderSummary[] | null>(null);
   const [backups, setBackups] = useState<BackupMeta[]>([]);
   const [showAllBackups, setShowAllBackups] = useState(false);
@@ -47,7 +52,7 @@ export function ProviderSettingsCard({ nodes, refresh }: { nodes: ConnectedCompu
   }
 
   const backupNow = () => run(async () => {
-    const data = await api(`${prefix}/provider-settings/backups`, { method: "POST", body: JSON.stringify({ providers }) });
+    const data = await api(`${prefix}/provider-settings/backups`, { method: "POST", body: JSON.stringify({ providers: supported(providers, summary) }) });
     await load();
     return `${targetName}의 설정을 백업했습니다 (파일 ${data.backup.fileCount}개).`;
   });
@@ -75,32 +80,37 @@ export function ProviderSettingsCard({ nodes, refresh }: { nodes: ConnectedCompu
   const sync = (node: ConnectedComputer) => {
     if (!window.confirm(`이 WAM의 ${providers.join("·")} 전역 지침·스킬·훅을 ${node.name}에 보낼까요?\n${node.name}에만 있는 스킬·훅은 제거되고, 적용 직전 상태는 ${node.name}에 자동 백업됩니다. 자격증명과 모델·권한 설정은 보내지 않습니다.`)) return;
     void run(async () => {
-      const data = await api(`/federation/nodes/${encodeURIComponent(node.id)}/provider-settings/sync`, { method: "POST", body: JSON.stringify({ providers }) });
+      // 옛 버전 WAM은 나중에 추가된 공급자가 하나라도 있으면 전체를 거절하므로, 상대가 아는 것만 보낸다(#229).
+      const remote = await api(`/federation/nodes/${encodeURIComponent(node.id)}/api/provider-settings/summary`);
+      const known = supported(providers, remote?.providers);
+      if (!known.length) throw new Error(`${node.name}의 WAM이 고른 공급자를 지원하지 않습니다. 업데이트한 뒤 다시 보내세요.`);
+      const left = providers.filter((provider) => !known.includes(provider)).map((provider) => PROVIDER_LABELS[provider]);
+      const data = await api(`/federation/nodes/${encodeURIComponent(node.id)}/provider-settings/sync`, { method: "POST", body: JSON.stringify({ providers: known }) });
       if (target === node.id) await load();
       // Windows 노드는 Linux 전용 훅·셸 스크립트를 적용은 하되 동작하지 않을 수 있어 경고를 함께 보여준다(#140).
       const warnings: string[] = Array.isArray(data.warnings) ? data.warnings : [];
-      return `${node.name}에 파일 ${data.sentFiles}개를 보냈습니다. 되돌리려면 대상을 ${node.name}으로 바꿔 '동기화 받기 직전 자동' 백업을 복원하세요.${warnings.length ? ` ⚠ Windows에서 동작하지 않을 수 있는 항목 ${warnings.length}개: ${warnings.slice(0, 3).join(" / ")}${warnings.length > 3 ? " …" : ""}` : ""}`;
+      return `${node.name}에 파일 ${data.sentFiles}개를 보냈습니다.${left.length ? ` ${left.join("·")} 설정은 ${node.name}을 업데이트해야 보낼 수 있습니다.` : ""} 되돌리려면 대상을 ${node.name}으로 바꿔 '동기화 받기 직전 자동' 백업을 복원하세요.${warnings.length ? ` ⚠ Windows에서 동작하지 않을 수 있는 항목 ${warnings.length}개: ${warnings.slice(0, 3).join(" / ")}${warnings.length > 3 ? " …" : ""}` : ""}`;
     });
   };
 
-  const toggleProvider = (provider: Provider) => setProviders((current) => current.includes(provider) ? current.filter((item) => item !== provider) : PROVIDERS.map((item) => item.id).filter((id) => id === provider || current.includes(id)));
+  const toggleProvider = (provider: Provider) => setProviders((current) => current.includes(provider) ? current.filter((item) => item !== provider) : PROVIDER_OPTIONS.map((item) => item.id).filter((id) => id === provider || current.includes(id)));
 
   return <article className="card provider-settings-card">
     <div className="card-top"><span>공급자 설정 백업·동기화</span></div>
-    <p className="muted">Claude·Codex·Grok의 전역 지침, 사용자 스킬, 사용자 훅을 백업·복원합니다. 자격증명, WAM이 자동 설치하는 훅·스킬, 모델·권한·신뢰 폴더·MCP 설정은 포함하지 않습니다.</p>
+    <p className="muted">{PROVIDER_OPTIONS.map((item) => item.label).join("·")}의 전역 지침, 사용자 스킬, 사용자 훅을 백업·복원합니다. 자격증명, WAM이 자동 설치하는 훅·스킬, 모델·권한·신뢰 폴더·MCP 설정은 포함하지 않습니다.</p>
     <div className="server-log-filters">
       <label>컴퓨터<select value={target} onChange={(event) => setTarget(event.target.value)}>
         <option value={LOCAL}>이 WAM</option>
         {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
       </select></label>
       <fieldset className="provider-settings-providers"><legend>공급자</legend>
-        {PROVIDERS.map((item) => <label key={item.id}><input type="checkbox" checked={providers.includes(item.id)} onChange={() => toggleProvider(item.id)} />{item.label}</label>)}
+        {PROVIDER_OPTIONS.map((item) => <label key={item.id}><input type="checkbox" checked={providers.includes(item.id)} onChange={() => toggleProvider(item.id)} />{item.label}</label>)}
       </fieldset>
       <div className="slack-settings-actions"><button type="button" className="primary" disabled={busy || !providers.length || !summary} onClick={() => void backupNow()}>지금 백업</button></div>
     </div>
     {summary && <div className="provider-settings-summary">
       {summary.filter((item) => providers.includes(item.provider)).map((item) => <div key={item.provider} className="provider-settings-summary-item">
-        <strong>{PROVIDERS.find((p) => p.id === item.provider)?.label}</strong>
+        <strong>{PROVIDER_OPTIONS.find((p) => p.id === item.provider)?.label}</strong>
         <small>지침 {item.instructions.length ? item.instructions.map((file) => file.split("/").pop()).join(", ") : "없음"}</small>
         <small title={item.skills.join(", ")}>스킬 {item.skills.length ? `${item.skills.length}개 · ${item.skills.join(", ")}` : "없음"}</small>
         <small title={item.hooks.join(", ")}>훅 {item.hooks.length ? item.hooks.join(", ") : "없음"}</small>
@@ -110,7 +120,7 @@ export function ProviderSettingsCard({ nodes, refresh }: { nodes: ConnectedCompu
       <strong>연결 컴퓨터로 보내기</strong>
       <p className="muted">'메인 따르기' 컴퓨터에만 이 WAM의 설정을 보낼 수 있습니다. '따로 구성'은 그 컴퓨터의 설정을 그대로 둡니다. 대상 컴퓨터도 이 기능이 있는 버전이어야 합니다.</p>
       {nodes.map((node) => <div className="session-security-row" key={node.id}>
-        <span><strong>{node.name}</strong><small>{node.base_url}</small></span>
+        <span><strong>{node.name}</strong><small>{computerAddressLabel(node)}</small></span>
         <span className="provider-settings-row-actions">
           <select aria-label={`${node.name} 설정 모드`} value={node.settings_mode ?? "independent"} disabled={busy} onChange={(event) => void setMode(node, event.target.value as "follow" | "independent")}>
             <option value="follow">메인 따르기</option><option value="independent">따로 구성</option>

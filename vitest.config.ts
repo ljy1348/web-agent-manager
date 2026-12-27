@@ -7,6 +7,7 @@ process.env.TZ = "Asia/Seoul";
 export default defineConfig({
   test: {
     environment: "node",
+    setupFiles: ["tests/platform-setup.ts"],
     include: ["tests/**/*.test.ts"],
     coverage: {
       reporter: ["text", "html"],

@@ -48,13 +48,18 @@ export function timingSafeEqualString(actual: string, expected: string): boolean
   return crypto.timingSafeEqual(actualDigest, expectedDigest);
 }
 
+// Cookie 값을 디코딩한다. 형식이 깨진 값은 예외를 던지지 않고 원문 그대로 둔다(#176).
+function decodeCookieValue(value: string): string {
+  try { return decodeURIComponent(value); } catch { return value; }
+}
+
 // Cookie 헤더를 키와 값의 객체로 변환한다.
 export function parseCookies(header: string | undefined): Record<string, string> {
   if (!header) return {};
   return Object.fromEntries(header.split(";").map((part) => {
     const index = part.indexOf("=");
     if (index < 0) return [part.trim(), ""];
-    return [part.slice(0, index).trim(), decodeURIComponent(part.slice(index + 1))];
+    return [part.slice(0, index).trim(), decodeCookieValue(part.slice(index + 1))];
   }));
 }
 
@@ -95,6 +100,22 @@ export function assertAllowedPath(target: string, allowedRoots: string[], mustEx
   });
   if (!allowed) throw new Error("허용된 프로젝트 경로를 벗어났습니다.");
   return candidate;
+}
+
+// 새로 만들 경로의 가장 가까운 실제 조상을 먼저 검증한 뒤 부모 폴더를 만든다. 순서를 바꾸면 허용되지 않은 곳에 폴더가 생긴다.
+export function prepareNewPath(target: string, allowedRoots: string[]): string {
+  const requested = path.resolve(target);
+  if (fs.existsSync(requested)) return assertAllowedPath(requested, allowedRoots);
+  let ancestor = path.dirname(requested);
+  while (!fs.existsSync(ancestor) && path.dirname(ancestor) !== ancestor) ancestor = path.dirname(ancestor);
+  assertAllowedPath(ancestor, allowedRoots);
+  fs.mkdirSync(path.dirname(requested), { recursive: true });
+  return assertAllowedPath(requested, allowedRoots, false);
+}
+
+// 파일 시스템이 같은 이름으로 여는 글자를 하나로 맞춘다. macOS는 대소문자뿐 아니라 ſ와 s, ﬁ와 fi, ß와 ẞ와 ss도 같게 보고, HFS+는 보이지 않는 글자를 무시한다.
+export function foldFileName(value: string): string {
+  return value.replace(/\p{Default_Ignorable_Code_Point}/gu, "").toLowerCase().normalize("NFKC").toUpperCase().toLowerCase();
 }
 
 // 사용자 제공 파일명이 디렉터리 이동을 포함하지 않는지 검증한다.

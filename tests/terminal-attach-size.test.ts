@@ -91,4 +91,15 @@ describe("tmux 재연결 시 서버 화면 영역 맞춤 (#235)", () => {
     expect(database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running" });
     manager.close();
   });
+
+  // 새 채팅을 바로 중지하면 빈 채팅이 지워지는데, 권한 모드 확인이 뒤늦게 그 채팅을 찾다 서버 오류를 냈다(#246).
+  it("권한 모드를 기다리는 사이 채팅이 지워지면 조용히 멈춘다", async () => {
+    const { database, manager, chatId } = buildManager();
+    const internals = manager as unknown as { terminals: Map<number, unknown>; detectAndStorePermissionMode(id: number, timeoutMs: number): Promise<void> };
+    internals.terminals.set(chatId, {});
+    const waiting = internals.detectAndStorePermissionMode(chatId, 5_000);
+    internals.terminals.delete(chatId);
+    database.prepare("DELETE FROM chats WHERE id = ?").run(chatId);
+    await expect(waiting).resolves.toBeUndefined();
+  });
 });

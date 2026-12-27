@@ -2,13 +2,13 @@ import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { createWebSession, requireAdmin, requireNonTemporarySession, setWebSessionCookie, type AuthenticatedRequest } from "../core/auth";
-import { loginRequestIdentifiers, writeAudit } from "../core/audit";
+import { loginClientIp, loginProxyIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { LoginRateLimiter, type LoginRateLimitDecision } from "../core/login-rate-limit";
 import type { MobileDeviceTrustService } from "../services/mobile-device-trust";
 
 // 무인증 기기 로그인 제한에 사용할 클라이언트 주소를 고정 길이로 정규화한다.
 function trustClientAddress(request: AuthenticatedRequest): string {
-  return (request.ip || request.socket.remoteAddress || "unknown").slice(0, 128);
+  return loginClientIp(request);
 }
 
 // 차단된 기기 로그인 요청에 재시도 시각과 중복 억제 감사 기록을 남긴다.
@@ -39,31 +39,45 @@ function requestOrigin(request: AuthenticatedRequest, config: AppConfig): string
   return new URL(`${protocol}://${host}`).origin;
 }
 
+// 설정한 대표 주소의 origin. 잘못된 값이면 null이다.
+function configuredOrigin(config: AppConfig): string | null {
+  try { return new URL(config.publicUrl).origin; } catch { return null; }
+}
+
+// 기기 서명에 적혀 있어야 할 이 서버의 주소. Host는 보내는 쪽이 정하므로 대표 주소, 이 기기가 써 본 주소, 내부망 접속일 때만 믿는다.
+function boundOrigin(request: AuthenticatedRequest, config: AppConfig, trust: MobileDeviceTrustService, deviceId: string): string | null {
+  const origin = requestOrigin(request, config);
+  return origin === configuredOrigin(config) || trust.knowsOrigin(deviceId, origin) || request.networkOriginTrusted === true ? origin : null;
+}
+
 // 로그인 쿠키가 없는 새 앱 origin에 기기 서명으로 신뢰 웹 세션을 발급한다.
 export function createMobileTrustBootstrapRouter(database: AppDatabase, config: AppConfig, trust: MobileDeviceTrustService, rateLimiter = new LoginRateLimiter(database)): Router {
   const router = Router();
   router.post("/mobile/trust/session/challenge", (request, response, next) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, deviceId || "<invalid>");
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`, undefined, false, loginProxyIp(request));
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
     }
     try {
       const publicKey = typeof request.body?.publicKey === "string" ? request.body.publicKey : "";
-      const challenge = trust.createLoginChallenge(deviceId, publicKey, requestOrigin(request as AuthenticatedRequest, config));
-      rateLimiter.resetAccount(clientAddress, deviceId || "<invalid>");
+      const origin = requestOrigin(request as AuthenticatedRequest, config);
+      // Host는 보내는 쪽이 정하므로 그대로 믿으면 다른 서버가 받은 서명을 여기로 넘겨 로그인할 수 있다.
+      if (origin !== configuredOrigin(config) && !trust.knowsOrigin(deviceId, origin)) throw new Error("이 주소에서는 한 번 로그인한 뒤에 앱 기기 로그인을 쓸 수 있습니다.");
+      const challenge = trust.createLoginChallenge(deviceId, publicKey, origin);
+      rateLimiter.resetAccount(clientAddress, `device:${deviceId || "<invalid>"}`);
       response.json({ challenge });
     } catch (error) {
-      rateLimiter.recordFailure(clientAddress, deviceId || "<invalid>");
+      rateLimiter.recordFailure(clientAddress, `device:${deviceId || "<invalid>"}`);
       next(error);
     }
   });
   router.post("/mobile/trust/session/activate", (request, response) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, deviceId || "<invalid>");
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`, undefined, false, loginProxyIp(request));
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -72,10 +86,10 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
     const identity = trust.consumeLoginChallenge(deviceId, challenge, signature);
     if (!identity) {
-      rateLimiter.recordFailure(clientAddress, deviceId || "<invalid>");
+      rateLimiter.recordFailure(clientAddress, `device:${deviceId || "<invalid>"}`);
       return response.status(403).json({ error: "앱 기기 로그인 서명 인증에 실패했습니다." });
     }
-    rateLimiter.resetAccount(clientAddress, deviceId || "<invalid>");
+    rateLimiter.resetAccount(clientAddress, `device:${deviceId || "<invalid>"}`);
     const session = createWebSession(database, config, identity.userId, identity.deviceId, { reauthenticated: false });
     if (!session) return response.status(403).json({ error: "앱 기기 로그인 계정을 찾을 수 없습니다." });
     setWebSessionCookie(response, config, session.token);
@@ -95,7 +109,7 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
 }
 
 // Android 기기 등록·challenge 발급·현재 웹 세션 서명 인증과 지문 본인 확인 API를 구성한다.
-export function createMobileTrustRouter(database: AppDatabase, trust: MobileDeviceTrustService, rateLimiter = new LoginRateLimiter(database)): Router {
+export function createMobileTrustRouter(database: AppDatabase, config: AppConfig, trust: MobileDeviceTrustService, rateLimiter = new LoginRateLimiter(database)): Router {
   const router = Router();
   router.get("/mobile/biometric", requireAdmin, (request: AuthenticatedRequest, response) => {
     response.json(trust.biometricStatus(request.authUser!.id, request.authSession!.id));
@@ -130,7 +144,7 @@ export function createMobileTrustRouter(database: AppDatabase, trust: MobileDevi
   router.post("/mobile/biometric/reauth", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     const clientAddress = trustClientAddress(request);
     const limiterKey = `reauth-user:${request.authUser!.id}`;
-    const limit = rateLimiter.begin(clientAddress, limiterKey);
+    const limit = rateLimiter.begin(clientAddress, limiterKey, undefined, false, loginProxyIp(request));
     if (!limit.allowed) {
       if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, method: "biometric" });
       response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -138,7 +152,7 @@ export function createMobileTrustRouter(database: AppDatabase, trust: MobileDevi
     }
     const challenge = typeof request.body?.challenge === "string" ? request.body.challenge : "";
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
-    if (!trust.verifyBiometricReauth(request.authUser!.id, request.authSession!.id, challenge, signature)) {
+    if (!trust.verifyBiometricReauth(request.authUser!.id, request.authSession!.id, challenge, signature, boundOrigin(request, config, trust, trust.sessionDeviceId(request.authUser!.id, request.authSession!.id) ?? ""))) {
       const failure = rateLimiter.recordFailure(clientAddress, limiterKey);
       writeAudit(database, request.authUser!.id, "auth.reauthenticate.failed", "web_session", request.authSession!.id, { ...failure, method: "biometric" });
       return response.status(403).json({ error: "지문 본인 확인 서명 검증에 실패했습니다." });
@@ -149,7 +163,12 @@ export function createMobileTrustRouter(database: AppDatabase, trust: MobileDevi
   });
   router.get("/mobile/trust", requireAdmin, (request: AuthenticatedRequest, response) => {
     const deviceId = typeof request.query.deviceId === "string" ? request.query.deviceId : "";
-    response.json(trust.status(request.authUser!.id, request.authSession!.id, deviceId));
+    const status = trust.status(request.authUser!.id, request.authSession!.id, deviceId);
+    if (status.sessionTrusted) trust.rememberOrigin(deviceId, requestOrigin(request, config));
+    response.json(status);
+  });
+  router.get("/mobile/trust/devices", requireAdmin, (request: AuthenticatedRequest, response) => {
+    response.json({ devices: trust.devices(request.authUser!.id) });
   });
   router.post("/mobile/trust/resolve", requireAdmin, (request: AuthenticatedRequest, response, next) => {
     try {
@@ -183,9 +202,10 @@ export function createMobileTrustRouter(database: AppDatabase, trust: MobileDevi
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const challenge = typeof request.body?.challenge === "string" ? request.body.challenge : "";
     const signature = typeof request.body?.signature === "string" ? request.body.signature : "";
-    if (!trust.activate(request.authUser!.id, request.authSession!.id, deviceId, challenge, signature)) {
-      return response.status(403).json({ error: "앱 기기 서명 인증에 실패했습니다." });
+    if (!trust.activate(request.authUser!.id, request.authSession!.id, deviceId, challenge, signature, boundOrigin(request, config, trust, deviceId), request.networkOriginTrusted === true)) {
+      return response.status(403).json({ error: "앱 기기 서명 인증에 실패했습니다. 앱을 최신 버전으로 올리거나, 내부망에서 한 번 인증한 뒤 다시 시도하세요." });
     }
+    trust.rememberOrigin(deviceId, requestOrigin(request, config));
     request.appTrusted = true;
     request.trustedNetwork = true;
     writeAudit(database, request.authUser!.id, "mobile.trust.activate", "mobile_trusted_device", deviceId, {});
@@ -193,7 +213,7 @@ export function createMobileTrustRouter(database: AppDatabase, trust: MobileDevi
   });
   router.delete("/mobile/trust", requireAdmin, (request: AuthenticatedRequest, response) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
-    if (!trust.revoke(request.authUser!.id, deviceId)) return response.status(404).json({ error: "등록된 앱 기기를 찾을 수 없습니다." });
+    if (!trust.revoke(request.authUser!.id, deviceId, request.authSession!.id)) return response.status(404).json({ error: "등록된 앱 기기를 찾을 수 없습니다." });
     request.appTrusted = false;
     request.trustedNetwork = request.networkOriginTrusted === true;
     writeAudit(database, request.authUser!.id, "mobile.trust.revoke", "mobile_trusted_device", deviceId, {});

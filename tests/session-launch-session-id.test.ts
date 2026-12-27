@@ -40,6 +40,10 @@ beforeEach(() => {
   });
 });
 
+// 표준 입력으로 넘긴 tmux 명령을 인자 목록으로 되돌린다. 마지막에 시작한 것이 맨 뒤다.
+const startedWith = (): string[][] => spawnSyncMock.mock.calls.filter((call) => call[1]?.[0] === "start-server").map((call) =>
+  [...(call[2].input as string).matchAll(/"((?:\\.|[^"\\])*)"/g)].map(([, word]) => word.replace(/\\([0-7]{3}|.)/g, (_all, value: string) => value.length === 3 ? String.fromCharCode(parseInt(value, 8)) : value)));
+
 // 실제 tmux 없이 세션 ID 예약만 검증할 SessionManager와 채팅을 만든다.
 function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionId: boolean) {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-launch-id-"));
@@ -101,15 +105,48 @@ function buildManager(provider: "grok" | "codex" | "claude", supportsNewSessionI
 }
 
 describe("SessionManager 새 세션 ID 예약", () => {
+  it("공용 기억 인자를 새로 시작할 때 붙이고, 만들지 못해도 채팅은 시작한다", () => {
+    const { manager, chatId } = buildManager("grok", true);
+    const started = (): string[] => startedWith().at(-1)!;
+    const launchArgs = vi.fn(() => ["--rules", "규칙 1\n규칙 2"]);
+    manager.setSharedMemory({ launchArgs });
+    manager.start(chatId, false);
+    expect(launchArgs).toHaveBeenCalledWith("grok", 1);
+    expect(started().slice(-2)).toEqual(["--rules", "규칙 1\n규칙 2"]);
+    const other = buildManager("grok", true);
+    other.manager.setSharedMemory({ launchArgs: () => { throw new Error("디스크 가득 참"); } });
+    other.manager.start(other.chatId, false);
+    expect(started()).not.toContain("--rules");
+    expect(started()).toContain("--session-id");
+    manager.close(); other.manager.close();
+  });
+
   // 위임으로 모델을 지정한 채팅은 실제 실행 인자에 모델·추론 강도가 붙어야 한다(#169).
   it("위임 채팅에 지정한 모델·추론 강도를 실행 인자에 붙이고 서버가 사는 동안 유지한다", () => {
     const { manager, chatId } = buildManager("codex", false);
     manager.setLaunchModel(chatId, { model: "gpt-6.1-sol", effort: "high" });
     manager.start(chatId, false);
-    const launchArgs = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session")?.[1] as string[];
+    const launchArgs = startedWith()[0];
     const tail = launchArgs.slice(launchArgs.indexOf("--"));
     expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"high\""]);
     manager.close();
+  });
+
+  // 추가 계정은 자기 설정 폴더를 읽어, 첫 실행 처리를 하지 않으면 채팅이 테마 선택 화면에서 시작한다(#125).
+  it("추가 계정 채팅은 그 계정 폴더의 첫 실행을 처리하고 폴더 신뢰는 넘기지 않는다", () => {
+    const { manager, chatId } = buildManager("claude", true);
+    const prepareAccountConfig = vi.fn();
+    Object.assign((manager as any).getAdapter("claude"), { prepareAccountConfig });
+    manager.start(chatId, false);
+    expect(prepareAccountConfig).not.toHaveBeenCalled();
+    manager.close();
+
+    const added = buildManager("claude", true);
+    Object.assign((added.manager as any).getAdapter("claude"), { prepareAccountConfig });
+    (added.manager as any).accounts.resolveForChat = () => ({ id: 5, config_dir: "/data/accounts/work" });
+    added.manager.start(added.chatId, false);
+    expect(prepareAccountConfig.mock.calls).toEqual([["/data/accounts/work"]]);
+    added.manager.close();
   });
 
   it("Grok 새 채팅은 시작 전에 UUID를 저장하고 --session-id로 실행한다", () => {
@@ -118,7 +155,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const row = database.prepare("SELECT provider_session_id AS sessionId FROM chats WHERE id = ?").get(chatId) as { sessionId: string };
     expect(row.sessionId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     expect(createLaunch).toHaveBeenCalledWith(expect.any(String), undefined, row.sessionId, undefined);
-    const launchArgs = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session")?.[1] as string[];
+    const launchArgs = startedWith()[0];
     expect(launchArgs).toContain("--session-id");
     expect(launchArgs).toContain(row.sessionId);
     manager.close();
@@ -130,6 +167,24 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const row = database.prepare("SELECT provider_session_id AS sessionId FROM chats WHERE id = ?").get(chatId) as { sessionId: string | null };
     expect(row.sessionId).toBeNull();
     expect(createLaunch).toHaveBeenCalledWith(expect.any(String), undefined, undefined, undefined);
+    manager.close();
+  });
+
+  it("껐다가 바로 켠 채팅은 옛 터미널이 늦게 끝나도 새 터미널과 연결을 유지한다(#246)", async () => {
+    const { database, manager, chatId, setStoredHistory } = buildManager("codex", false);
+    setStoredHistory("saved-session");
+    manager.start(chatId, true);
+    const oldExit = ptyExitCallback!;
+    await manager.stop(chatId, null as never);
+    manager.start(chatId, true);
+    const terminals = (manager as unknown as { terminals: Map<number, unknown> }).terminals;
+    const attached = terminals.get(chatId);
+    oldExit({ exitCode: 0 });
+    expect(attached).toBeDefined();
+    expect(terminals.get(chatId)).toBe(attached);
+    expect(database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running" });
+    ptyExitCallback!({ exitCode: 0 });
+    expect(terminals.has(chatId)).toBe(false);
     manager.close();
   });
 
@@ -173,21 +228,21 @@ describe("SessionManager 새 세션 ID 예약", () => {
     vi.useRealTimers();
   });
 
-  it("채팅 CLI를 띄울 때 WEB_AGENT_MANAGER_CHAT_ID를 tmux 환경에 넣는다", () => {
+  it("채팅 CLI를 띄울 때 WEB_AGENT_MANAGER_CHAT_ID를 세션 환경에만 넣고 명령 인자와 tmux 서버 환경에는 넣지 않는다", () => {
     const { manager, chatId } = buildManager("codex", false);
     manager.start(chatId, false);
-    const launchCall = spawnSyncMock.mock.calls.find((call) => call[1]?.[0] === "new-session") as
-      | [string, string[], { env?: Record<string, string> }]
-      | undefined;
-    expect(launchCall?.[1]).toContain(`WEB_AGENT_MANAGER_CHAT_ID=${chatId}`);
-    expect(launchCall?.[2]?.env).toMatchObject({ WEB_AGENT_MANAGER_CHAT_ID: String(chatId) });
+    expect(startedWith()[0]).toContain(`WEB_AGENT_MANAGER_CHAT_ID=${chatId}`);
+    expect(startedWith()[0].some((item) => path.isAbsolute(/^WEB_AGENT_MANAGER_WORKSPACE=(.*)$/.exec(item)?.[1] ?? ""))).toBe(true);
+    const calls = spawnSyncMock.mock.calls as Array<[string, string[], { env?: Record<string, string> }?]>;
+    expect(JSON.stringify(calls.map(([, args]) => args))).not.toContain("WEB_AGENT_MANAGER_CHAT_ID");
+    for (const [, , options] of calls) expect(options?.env ?? {}).not.toHaveProperty("WEB_AGENT_MANAGER_CHAT_ID");
     manager.close();
   });
 
   it("tmux 생성 실패 시 예약했던 세션 ID를 되돌린다", () => {
     spawnSyncMock.mockImplementation((_command: string, args: string[]) => {
       if (args[0] === "has-session") return { status: 1, stderr: "", stdout: "" };
-      if (args[0] === "new-session") return { status: 1, stderr: "tmux failed", stdout: "" };
+      if (args[0] === "start-server") return { status: 1, stderr: "tmux failed", stdout: "" };
       return { status: 0, stderr: "", stdout: "" };
     });
     const { database, manager, chatId } = buildManager("grok", true);

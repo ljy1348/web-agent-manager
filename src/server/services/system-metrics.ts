@@ -49,6 +49,11 @@ const NETWORK_METRICS_INTERVAL_MS = 30_000;
 const PROCESS_METRICS_INTERVAL_MS = 60_000;
 const DISK_METRICS_INTERVAL_MS = 60_000;
 
+// 손님에게 보낼 자원 정보. 프로세스와 거기 연결된 채팅 제목을 뺀다.
+export function withoutProcesses(snapshot: SystemSnapshot): SystemSnapshot {
+  return { ...snapshot, processes: [] };
+}
+
 export interface SystemMetricsRuntime {
   currentLoad(): Promise<{ currentLoad: number; avgLoad: number; currentLoadUser: number; currentLoadSystem: number }>;
   mem(): Promise<{ total: number; used: number; available: number; swaptotal: number; swapused: number }>;
@@ -227,6 +232,7 @@ export function linkProcessesToChats(
 export class SystemMetricsService {
   private timer?: NodeJS.Timeout;
   private collecting = false;
+  private processesStale = false;
   private latest?: SystemSnapshot;
   private readonly recent: SystemSnapshot[] = [];
   private lastNetworkCollectionAt = 0;
@@ -259,6 +265,12 @@ export class SystemMetricsService {
     return { latest: this.latest ?? null, recent: this.recent };
   }
 
+  // 터미널이나 프로세스를 끈 직후 목록을 바로 다시 읽는다. 정기 수집만 기다리면 최대 1분간 남아 있어 실패한 것처럼 보인다(#235).
+  async refreshProcesses(): Promise<void> {
+    this.processesStale = true;
+    await this.collect();
+  }
+
   // CPU·메모리·네트워크를 갱신하고 만료된 프로세스·디스크 스냅샷만 다시 수집한다.
   private async collect(): Promise<void> {
     if (this.collecting) return;
@@ -266,7 +278,8 @@ export class SystemMetricsService {
     try {
       const collectedAt = this.now();
       const refreshNetworks = !this.latest || collectedAt - this.lastNetworkCollectionAt >= NETWORK_METRICS_INTERVAL_MS;
-      const refreshProcesses = !this.latest || collectedAt - this.lastProcessCollectionAt >= PROCESS_METRICS_INTERVAL_MS;
+      const refreshProcesses = this.processesStale || !this.latest || collectedAt - this.lastProcessCollectionAt >= PROCESS_METRICS_INTERVAL_MS;
+      this.processesStale = false;
       const refreshDisks = !this.latest || collectedAt - this.lastDiskCollectionAt >= DISK_METRICS_INTERVAL_MS;
       const [load, memory, networkResult, processResult, diskResult] = await Promise.all([
         this.runtime.currentLoad(),
@@ -321,7 +334,7 @@ export class SystemMetricsService {
           SUM(CASE WHEN status IN ('starting', 'resuming', 'stopping') THEN 1 ELSE 0 END) AS starting,
           SUM(CASE WHEN status = 'stopped' THEN 1 ELSE 0 END) AS stopped,
           SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS error
-        FROM chats
+        FROM chats WHERE delete_requested_at IS NULL
       `).get() as { total: number; running: number; starting: number; stopped: number; error: number };
       this.latest = {
         timestamp: new Date(collectedAt).toISOString(),
@@ -342,5 +355,7 @@ export class SystemMetricsService {
     } finally {
       this.collecting = false;
     }
+    // 수집하는 사이에 들어온 요청은 이어서 처리한다.
+    if (this.processesStale) await this.collect();
   }
 }

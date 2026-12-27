@@ -4,7 +4,6 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 
 // 위젯에 필요한 공급자 사용량과 CPU·메모리 비율만 보관한다.
 public final class WidgetSnapshot {
@@ -13,16 +12,18 @@ public final class WidgetSnapshot {
         public final String provider;
         public final String providerName;
         public final String subtitle;
+        public final String shortReset;
         public final String label;
         public final int usedPercent;
         public final String resetAt;
         public final String resetIn;
 
         // 공급자 한 개의 표시용 사용량을 만든다.
-        Usage(String provider, String providerName, String subtitle, String label, int usedPercent, String resetAt, String resetIn) {
+        Usage(String provider, String providerName, String subtitle, String shortReset, String label, int usedPercent, String resetAt, String resetIn) {
             this.provider = provider;
             this.providerName = providerName;
             this.subtitle = subtitle;
+            this.shortReset = shortReset;
             this.label = label;
             this.usedPercent = usedPercent;
             this.resetAt = resetAt;
@@ -31,7 +32,6 @@ public final class WidgetSnapshot {
     }
 
     public final Usage[] usages;
-    public final Usage[] providerUsages;
     public final Usage claude;
     public final Usage codex;
     public final Usage grok;
@@ -40,9 +40,8 @@ public final class WidgetSnapshot {
     public final String capturedAt;
 
     // 파싱된 위젯 스냅샷을 하나의 불변 값으로 만든다.
-    private WidgetSnapshot(Usage[] usages, Usage[] providerUsages, Usage claude, Usage codex, Usage grok, int cpuPercent, int memoryPercent, String capturedAt) {
+    private WidgetSnapshot(Usage[] usages, Usage claude, Usage codex, Usage grok, int cpuPercent, int memoryPercent, String capturedAt) {
         this.usages = usages;
-        this.providerUsages = providerUsages;
         this.claude = claude;
         this.codex = codex;
         this.grok = grok;
@@ -55,11 +54,9 @@ public final class WidgetSnapshot {
     public static WidgetSnapshot fromJson(String json) throws Exception {
         JSONObject root = new JSONObject(json);
         ArrayList<Usage> rows = new ArrayList<>();
-        ArrayList<Usage> distinctProviders = new ArrayList<>();
-        LinkedHashMap<String, Integer> providerSlots = new LinkedHashMap<>();
-        Usage claude = new Usage("claude", "Claude", "", "Claude", -1, "", "");
-        Usage codex = new Usage("codex", "Codex", "", "Codex", -1, "", "");
-        Usage grok = new Usage("grok", "Grok", "", "Grok", -1, "", "");
+        Usage claude = new Usage("claude", "Claude", "", "", "Claude", -1, "", "");
+        Usage codex = new Usage("codex", "Codex", "", "", "Codex", -1, "", "");
+        Usage grok = new Usage("grok", "Grok", "", "", "Grok", -1, "", "");
         JSONArray usageRows = root.optJSONArray("usage");
         if (usageRows != null) {
             for (int index = 0; index < usageRows.length(); index += 1) {
@@ -69,20 +66,12 @@ public final class WidgetSnapshot {
                 int percent = row.isNull("usedPercent") ? -1 : (int) Math.round(row.optDouble("usedPercent"));
                 String resetAt = row.isNull("resetAt") ? "" : row.optString("resetAt");
                 String resetIn = row.isNull("resetIn") ? "" : row.optString("resetIn");
-                String name = displayLabel(provider);
+                // 추가 계정은 사용자가 붙인 이름으로 구분한다. 이전 서버는 이 값을 주지 않아 공급자 이름을 쓴다.
+                String name = row.isNull("accountName") ? displayLabel(provider) : row.optString("accountName");
                 String subtitle = formatResetSubtitle(windowLabel, resetIn);
                 String label = formatCardLabel(name, windowLabel, resetIn);
-                Usage parsed = new Usage(provider, name, subtitle, label, clamp(percent), resetAt, resetIn);
+                Usage parsed = new Usage(provider, name, subtitle, formatShortReset(windowLabel, resetIn), label, clamp(percent), resetAt, resetIn);
                 rows.add(parsed);
-                // 같은 공급자의 다중 계정이 4개 카드 슬롯을 독점해 다른 활성 공급자를 밀어내지 않도록 공급자별 대표 1행을 뽑는다.
-                String providerKey = provider == null || provider.isEmpty() ? "#row:" + index : provider;
-                Integer existingIndex = providerSlots.get(providerKey);
-                if (existingIndex == null) {
-                    providerSlots.put(providerKey, distinctProviders.size());
-                    distinctProviders.add(parsed);
-                } else if (distinctProviders.get(existingIndex).usedPercent < 0 && parsed.usedPercent >= 0) {
-                    distinctProviders.set(existingIndex, parsed);
-                }
                 if (provider.equals("claude") && claude.usedPercent < 0) claude = parsed;
                 if (provider.equals("codex") && codex.usedPercent < 0) codex = parsed;
                 if (provider.equals("grok") && grok.usedPercent < 0) grok = parsed;
@@ -93,7 +82,6 @@ public final class WidgetSnapshot {
         int memory = system == null || system.isNull("memoryUsedPercent") ? -1 : clamp((int) Math.round(system.optDouble("memoryUsedPercent")));
         return new WidgetSnapshot(
             rows.toArray(new Usage[0]),
-            distinctProviders.toArray(new Usage[0]),
             claude,
             codex,
             grok,
@@ -119,6 +107,12 @@ public final class WidgetSnapshot {
             return resetIn;
         }
         return windowLabel == null ? "" : windowLabel;
+    }
+
+    // 한 줄 목록의 좁은 칸에 맞게 줄인다. 주간 창은 가장 큰 단위만 남긴다("3h 35m", "주간 2d").
+    static String formatShortReset(String windowLabel, String resetIn) {
+        if (resetIn == null || resetIn.isEmpty()) return "";
+        return "주간".equals(windowLabel) ? "주간 " + resetIn.split(" ")[0] : resetIn;
     }
 
     // 단일 문자열 라벨 호환용("Codex · 3h 35m", 주간 전환 시 "Codex 주간 · 2d 4h").

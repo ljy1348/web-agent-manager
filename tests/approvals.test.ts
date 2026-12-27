@@ -12,7 +12,7 @@ describe("승인 요약·버튼 라벨", () => {
         tool_input: { command: "curl -s https://example.com", description: "외부 네트워크 요청" },
       }),
     };
-    expect(approvalSummary(item)).toBe("Bash: curl -s https://example.com");
+    expect(approvalSummary(item)).toBe("Bash: curl -s https://example.com\ndescription: 외부 네트워크 요청");
   });
 
   it("permission의 tool_input이 file_path만 있으면 그걸 요약으로 쓴다", () => {
@@ -20,7 +20,7 @@ describe("승인 요약·버튼 라벨", () => {
       request_type: "permission",
       request_payload: JSON.stringify({ tool_name: "Write", tool_input: { file_path: "/tmp/out.txt", content: "hello" } }),
     };
-    expect(approvalSummary(item)).toBe("Write: /tmp/out.txt");
+    expect(approvalSummary(item)).toBe("Write: /tmp/out.txt\ncontent: hello");
   });
 
   it("ExitPlanMode는 plan 전문을 자르지 않고 그대로 요약으로 쓴다", () => {
@@ -32,7 +32,7 @@ describe("승인 요약·버튼 라벨", () => {
       request_type: "permission",
       request_payload: JSON.stringify({ tool_name: "ExitPlanMode", tool_input: { plan: longPlan, planFilePath: "/root/.claude/plans/x.md" } }),
     };
-    expect(approvalSummary(item)).toBe(`ExitPlanMode: ${longPlan}`);
+    expect(approvalSummary(item)).toBe(`ExitPlanMode: ${longPlan}\nplanFilePath: /root/.claude/plans/x.md`);
   });
 
   it("permission인데 tool_name이 없으면 기존처럼 request_type을 보여준다", () => {
@@ -71,6 +71,19 @@ describe("승인 요약·버튼 라벨", () => {
       label: "리밋 대기",
       className: "rate-limited",
     });
+  });
+
+  it("다른 앱에서 작업 중인 대화는 WAM에서 켜면 WAM의 상태를 따른다 (#151)", () => {
+    expect(chatActivity({ id: 1, status: "stopped", external_busy: 1 }, [])).toEqual({ label: "앱 작업중", className: "working" });
+    expect(chatActivity({ id: 1, status: "running", busy: 0, external_busy: 1 }, [])).toEqual({ label: "대기중", className: "idle" });
+  });
+
+  it("앱에서 답변이 끝난 대화는 24시간 동안 앱 완료로 보이고 WAM에서 켜면 WAM의 상태를 따른다 (#197)", () => {
+    const ago = (hours: number): string => new Date(Date.now() - hours * 3_600_000).toISOString();
+    expect(chatActivity({ id: 1, status: "stopped", external_done_at: ago(1) }, [])).toEqual({ label: "앱 완료", className: "completed" });
+    expect(chatActivity({ id: 1, status: "stopped", external_busy: 1, external_done_at: ago(1) }, []).label).toBe("앱 작업중");
+    expect(chatActivity({ id: 1, status: "stopped", external_done_at: ago(25) }, []).label).toBe("종료");
+    expect(chatActivity({ id: 1, status: "running", external_done_at: ago(1) }, []).label).toBe("대기중");
   });
 
   it("종료된 채팅은 옛 busy 값이 남아 있어도 종료로 표시한다", () => {

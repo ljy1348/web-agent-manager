@@ -1,3 +1,4 @@
+import { DIFFICULTIES, WORK_KINDS, type Difficulty, type RoutingChoice, type WorkKind } from "../../shared/work-routing";
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, Bot, ChevronDown, ChevronRight, ExternalLink, Eye, Layers, LoaderCircle, MessageSquare, Pause, Play, Plus, RefreshCw, Send, Square, X } from "lucide-react";
 import { api } from "../api";
@@ -6,7 +7,10 @@ import type { NativeSubagentDetail, NativeSubagentStatus, NativeSubagentSummary,
 import { useDialogHistory } from "../lib/dialog-history";
 import { createClientUuid } from "../lib/client-uuid";
 import { MessageBody } from "../lib/attachments";
+import { compactProviderLabel } from "../lib/providers";
 import { ApprovalCard } from "./ApprovalCard";
+import { DiscussionView, discussionRounds } from "./DiscussionView";
+import { OrchestrationCard, orchestrationActivity, orchestrationTaskActivity } from "./OrchestrationCard";
 
 interface SubagentManagerProps {
   project: Json;
@@ -23,10 +27,11 @@ interface SubagentManagerProps {
   onClose: () => void;
 }
 
-type CategoryFilter = "all" | "native" | "delegation";
+type CategoryFilter = "all" | "native" | "delegation" | "discussion";
 
 type InlineDetailState =
   | { kind: "native"; ownerChatId: number; subagent: NativeSubagentSummary; detail: NativeSubagentDetail | null; loading: boolean; error: string }
+  | { kind: "discussion"; id: string }
   | { kind: "delegation"; item: Json; messages: Json[]; loading: boolean; error: string };
 
 // 채팅 목록 배지는 초 단위가 필요 없고, 열린 패널(3초)보다 드물게 같은 위임 API를 친다.
@@ -37,9 +42,34 @@ export function delegationActivity(item: Json): { label: string; className: stri
   if (item.status === "failed" || item.target_status === "error") return { label: "오류", className: "error" };
   if (item.status === "completed") return { label: "완료", className: "completed" };
   if (item.target_busy) return { label: "작업 중", className: "working" };
+  // 질문을 남긴 자식은 유휴 정리로 닫혀도 답이 오면 이어서 일하므로 '종료됨'보다 먼저 판정한다(#100).
+  if (item.open_question) return { label: "답변 대기", className: "needs-approval" };
   if (["stopped", "error"].includes(item.target_status)) return { label: "종료됨", className: "stopped" };
   if (["starting", "resuming"].includes(item.target_status)) return { label: "시작 중", className: "working" };
   return { label: "대기 중", className: "idle" };
+}
+
+// 토론 전체의 진행 상태를 배지 문구와 스타일로 변환한다.
+export function discussionActivity(item: Json): { label: string; className: string } {
+  if (item.status === "running" && item.paused) {
+    const writing = ((item.participants || []) as Json[]).some((participant) => !participant.dropped_reason && participant.turn_status !== "done");
+    return { label: writing ? "이번 라운드 뒤 멈춤" : "멈춤", className: "needs-approval" };
+  }
+  if (item.status === "running") return { label: "토론 중", className: "working" };
+  if (item.status === "failed") return { label: "실패", className: "error" };
+  if (item.status === "cancelled") return { label: "중단됨", className: "stopped" };
+  if (item.end_reason === "converged") return { label: "합의", className: "completed" };
+  // 라운드를 다 써서 끝난 것은 합의가 아니므로 '완료'로 뭉뚱그리지 않는다(#99).
+  if (item.end_reason === "max_rounds") return { label: item.open_issues > 0 ? `쟁점 ${item.open_issues}개 남음` : "합의 미확인", className: "needs-approval" };
+  return { label: "조기 종료", className: "stopped" };
+}
+
+// 토론 참가자가 이번 라운드에서 어디까지 했는지 배지로 변환한다.
+export function discussionParticipantActivity(discussion: Json, participant: Json): { label: string; className: string } {
+  if (participant.dropped_reason) return { label: "제외", className: "error" };
+  if (participant.turn_status === "done") return { label: "답변함", className: "completed" };
+  if (discussion.status !== "running") return { label: "중단됨", className: "stopped" };
+  return participant.chat_id ? { label: "작성 중", className: "working" } : { label: "시작 전", className: "idle" };
 }
 
 // 공급자 네이티브 서브에이전트·스웜 워커의 상태를 배지 문구와 스타일로 변환한다.
@@ -132,6 +162,36 @@ function messageRoleLabel(role: string): string {
 }
 
 // 공급자 네이티브 서브에이전트·스웜과 WAM 교차 위임을 한 드로어에서 조회·열람·제어한다.
+// 다른 컴퓨터에 맡긴 작업의 상태. 연결이 끊긴 것은 실패와 구분해 보여 준다(#168).
+export function remoteDelegationActivity(item: Json): { label: string; className: string } {
+  if (item.stop_requested_at && item.status !== "completed") return { label: item.status === "failed" ? "중단" : "멈추는 중", className: "stopped" };
+  if (item.status === "failed") return { label: "실패", className: "error" };
+  if (item.status === "completed") return { label: "완료", className: "completed" };
+  if (item.offline_since) return { label: "연결 끊김", className: "stopped" };
+  if (item.open_question) return { label: "답변 대기", className: "needs-approval" };
+  return { label: item.status === "pending" ? "시작 중" : "작업 중", className: "working" };
+}
+
+// 자동으로 고른 모델·계정과 이유를 한 줄로 만든다(#169).
+export function routeSummary(routeJson: string): string {
+  try {
+    const route = JSON.parse(routeJson) as RoutingChoice;
+    return `자동 선택: ${route.modelLabel} · ${route.accountLabel} 계정 — ${route.reasons.join(", ")}`;
+  } catch { return ""; }
+}
+
+// 맨 위 '진행 중' 묶음에 올릴 활동인지 본다. 작업 중이거나 답을 기다리는 항목이다(#223).
+export function isActiveSubagent(item: Json, activity: { className: string }, pendingApproval = false): boolean {
+  if (pendingApproval || item.open_question && activity.className === "needs-approval") return true;
+  if (activity.className === "working" || item.status === "running" && item.paused) return true;
+  return ((item.target_native_subagents || []) as NativeSubagentSummary[]).some((sub) => sub.status === "working");
+}
+
+// 목록을 진행 중인 것과 나머지로 나눈다. 각 묶음 안의 순서는 바꾸지 않는다.
+export function splitActive<T>(items: T[], active: (item: T) => boolean): { active: T[]; rest: T[] } {
+  return { active: items.filter(active), rest: items.filter((item) => !active(item)) };
+}
+
 export function SubagentManager({
   project,
   selectedChat,
@@ -151,6 +211,15 @@ export function SubagentManager({
   const [provider, setProvider] = useState(() => availableProviders.some((item) => item.id === selectedChat.provider) ? selectedChat.provider : availableProviders[0]?.id || "codex");
   const [prompt, setPrompt] = useState("");
   const [delegations, setDelegations] = useState<Json[]>([]);
+  const [discussions, setDiscussions] = useState<Json[]>([]);
+  const [remoteDelegations, setRemoteDelegations] = useState<Json[]>([]);
+  const [orchestrations, setOrchestrations] = useState<Json[]>([]);
+  const [computers, setComputers] = useState<Array<{ id: string; name: string; online: boolean }>>([]);
+  const [computer, setComputer] = useState("");
+  // 작업 종류를 고르면 모델과 계정을 서버가 정한다(#169).
+  const [workKind, setWorkKind] = useState<WorkKind | "">("");
+  const [difficulty, setDifficulty] = useState<Difficulty>("medium");
+  const [heavy, setHeavy] = useState(false);
   const [nativeSubagents, setNativeSubagents] = useState<NativeSubagentSummary[]>([]);
   const [swarm, setSwarm] = useState<SwarmSummary | null>(null);
   const [loading, setLoading] = useState(true);
@@ -163,10 +232,24 @@ export function SubagentManager({
   const [boardOpen, setBoardOpen] = useState(true);
   const [detail, setDetail] = useState<InlineDetailState | null>(null);
 
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      if (detail) setDetail(null);
+      else dismiss();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [detail, dismiss]);
+
   // 현재 채팅의 네이티브 서브에이전트·스웜과 프로젝트 WAM 위임 기록을 한 번에 다시 읽는다.
   async function refresh(): Promise<void> {
     const data = await api(`/chats/${selectedChat.id}/subagents`);
     setDelegations(data.delegations || []);
+    setDiscussions(data.discussions || []);
+    setRemoteDelegations(data.remoteDelegations || []);
+    setOrchestrations(data.orchestrations || []);
     setNativeSubagents(data.nativeSubagents || []);
     setSwarm(data.swarm || null);
   }
@@ -179,6 +262,9 @@ export function SubagentManager({
       void api(`/chats/${selectedChat.id}/subagents`).then((data) => {
         if (!active) return;
         setDelegations(data.delegations || []);
+        setDiscussions(data.discussions || []);
+        setRemoteDelegations(data.remoteDelegations || []);
+        setOrchestrations(data.orchestrations || []);
         setNativeSubagents(data.nativeSubagents || []);
         setSwarm(data.swarm || null);
         setLoading(false);
@@ -196,6 +282,14 @@ export function SubagentManager({
     };
   }, [selectedChat.id]);
 
+  // 맡길 수 있는 다른 컴퓨터는 새 위임 창을 열 때만 확인한다. 연결된 컴퓨터가 없으면 고르는 칸을 보이지 않는다(#168).
+  useEffect(() => {
+    if (!createOpen) return;
+    let active = true;
+    void api("/agent-delegations/computers").then((data) => { if (active) setComputers(data.computers || []); }).catch(() => undefined);
+    return () => { active = false; };
+  }, [createOpen]);
+
   // 현재 채팅을 부모로 삼아 지정 공급자의 새 자식 채팅을 만들고 작업을 전달한다.
   async function createSubagent(): Promise<void> {
     const task = prompt.trim();
@@ -208,9 +302,10 @@ export function SubagentManager({
         body: JSON.stringify({
           sourceChatId: selectedChat.id,
           projectId: project.id,
-          provider,
+          ...(workKind ? { work: { kind: workKind, difficulty, load: heavy ? "heavy" : "light" } } : { provider }),
           prompt: task,
           createNew: true,
+          ...(computer ? { computer } : {}),
           idempotencyKey: delegationRequestKey(),
         }),
       });
@@ -286,9 +381,22 @@ export function SubagentManager({
     }
   }
 
+  // 토론과 나눠 맡긴 작업이 만든 위임은 각각의 카드로 묶어 보여주므로 위임 목록과 개수에서 뺀다(#99, #170).
   const visibleDelegations = useMemo(
-    () => filterDelegationsForScope(delegations, selectedChat.id, showProjectWide),
+    () => filterDelegationsForScope(delegations, selectedChat.id, showProjectWide).filter((item) => !item.discussion_id && !item.orchestration_id),
     [delegations, selectedChat.id, showProjectWide],
+  );
+  const visibleDiscussions = useMemo(
+    () => filterDelegationsForScope(discussions, selectedChat.id, showProjectWide),
+    [discussions, selectedChat.id, showProjectWide],
+  );
+  const visibleRemote = useMemo(
+    () => filterDelegationsForScope(remoteDelegations, selectedChat.id, showProjectWide).filter((item) => !item.orchestration_id),
+    [remoteDelegations, selectedChat.id, showProjectWide],
+  );
+  const visibleOrchestrations = useMemo(
+    () => orchestrations.filter((item) => showProjectWide || Number(item.sourceChatId) === Number(selectedChat.id)),
+    [orchestrations, selectedChat.id, showProjectWide],
   );
   const grouped = useMemo(
     () => (showProjectWide ? groupDelegationsForProjectView(visibleDelegations) : { parented: visibleDelegations, parentless: [] as Json[] }),
@@ -296,24 +404,48 @@ export function SubagentManager({
   );
   const visibleNative = showProjectWide ? [] : nativeSubagents;
   const showNativeSection = !showProjectWide && (categoryFilter === "all" || categoryFilter === "native");
-  const showDelegationSection = categoryFilter === "all" || categoryFilter === "delegation";
+  // 프로젝트 전체 보기에는 종류 탭이 없으므로 고른 탭과 관계없이 모두 보여준다.
+  const showDelegationSection = showProjectWide || categoryFilter === "all" || categoryFilter === "delegation";
+  const showDiscussionSection = showProjectWide || categoryFilter === "all" || categoryFilter === "discussion";
 
   const nativeWorkingCount = visibleNative.filter((item) => item.status === "working").length
     + visibleDelegations.reduce((sum, item) => sum + ((item.target_native_subagents || []) as NativeSubagentSummary[]).filter((sub) => sub.status === "working").length, 0);
   const delegationWorkingCount = visibleDelegations.filter((item) => delegationActivity(item).className === "working").length;
-  const workingCount = nativeWorkingCount + delegationWorkingCount;
+  const discussionWorkingCount = visibleDiscussions.reduce((sum, item) => sum + (item.participants as Json[]).filter((participant) => discussionParticipantActivity(item, participant).className === "working").length, 0);
+  const remoteWorkingCount = visibleRemote.filter((item) => remoteDelegationActivity(item).className === "working").length;
+  const orchestrationTasks = visibleOrchestrations.flatMap((item) => (item.tasks as Json[]).map((task) => ({ task, state: orchestrationTaskActivity(task, item.tasks) })));
+  const workingCount = nativeWorkingCount + delegationWorkingCount + discussionWorkingCount + remoteWorkingCount + orchestrationTasks.filter(({ state }) => state.className === "working").length;
   const pendingApprovalCount = (chatId: number): number => approvals.filter((item) => item.status === "pending" && Number(item.chat_id) === Number(chatId)).length;
   const attentionCount = visibleDelegations.filter((item) => delegationActivity(item).className === "error" || pendingApprovalCount(item.target_chat_id) > 0).length
+    + visibleDiscussions.filter((item) => item.status === "failed" || (item.participants as Json[]).some((participant) => pendingApprovalCount(participant.chat_id) > 0)).length
+    + visibleRemote.filter((item) => remoteDelegationActivity(item).className === "error").length
+    + orchestrationTasks.filter(({ task }) => task.question || (!task.nodeId && task.status === "running" && pendingApprovalCount(task.chatId) > 0)).length
     + visibleNative.filter((item) => item.status === "error").length;
 
-  const displayedTotal = (showNativeSection ? visibleNative.length : 0) + (showDelegationSection ? visibleDelegations.length : 0);
+  const displayedTotal = (showNativeSection ? visibleNative.length : 0) + (showDelegationSection ? visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length : 0) + (showDiscussionSection ? visibleDiscussions.length : 0);
+  // 끝난 항목이 많아도 바로 보이도록 진행 중인 것은 종류와 관계없이 맨 위에 모은다(#223).
+  const native = splitActive(visibleNative, (item) => item.status === "working");
+  const discussed = splitActive(visibleDiscussions, (item) => isActiveSubagent(item, discussionActivity(item), (item.participants as Json[]).some((participant) => pendingApprovalCount(participant.chat_id) > 0)));
+  const remote = splitActive(visibleRemote, (item) => isActiveSubagent(item, remoteDelegationActivity(item)));
+  const orchestrated = splitActive(visibleOrchestrations, (item) => orchestrationActivity(item).className === "working" || (item.tasks as Json[]).some((task) => task.question));
+  const delegationActive = (item: Json): boolean => isActiveSubagent(item, delegationActivity(item), pendingApprovalCount(item.target_chat_id) > 0);
+  const parented = splitActive(grouped.parented, delegationActive);
+  const parentless = splitActive(grouped.parentless, delegationActive);
+  const activeCount = (showNativeSection ? native.active.length : 0) + (showDiscussionSection ? discussed.active.length : 0)
+    + (showDelegationSection ? orchestrated.active.length + remote.active.length + parented.active.length + parentless.active.length : 0);
   const emptyLabel = showProjectWide
-    ? "프로젝트에 WAM 위임 서브 에이전트가 없습니다."
+    ? "프로젝트에 WAM 위임이나 토론이 없습니다."
     : categoryFilter === "native"
       ? "이 채팅에서 감지된 자동 서브에이전트·스웜이 없습니다."
       : categoryFilter === "delegation"
         ? "이 채팅의 WAM 교차 위임이 없습니다."
+        : categoryFilter === "discussion"
+          ? "이 채팅에서 시작한 토론이 없습니다."
         : "이 채팅의 서브 에이전트가 없습니다.";
+
+  function renderOrchestration(item: Json): React.ReactElement {
+    return <OrchestrationCard key={item.id} item={item} approvals={approvals} decide={decide} onOpenChat={(chatId) => void openTargetChat(chatId)} onChanged={refresh} />;
+  }
 
   function renderNativeItem(item: NativeSubagentSummary): React.ReactElement {
     const activity = nativeSubagentActivity(item.status);
@@ -321,7 +453,7 @@ export function SubagentManager({
     return <article className={`subagent-item native ${activity.className}`} key={item.id}>
       <div className="subagent-item-head">
         <div className="subagent-item-identity">
-          <span className={`provider ${item.provider}`}>{item.provider}</span>
+          <span className={`provider ${item.provider}`} title={item.provider}>{compactProviderLabel(item.provider, item.provider)}</span>
           <span className={`subagent-kind-chip ${item.kind}`}>{kindLabel}</span>
           <strong>{item.title}</strong>
         </div>
@@ -350,7 +482,7 @@ export function SubagentManager({
     return <article className={`subagent-item ${activity.className}`} key={item.id}>
       <div className="subagent-item-head">
         <div className="subagent-item-identity">
-          <span className={`provider ${item.target_provider}`}>{item.target_provider}</span>
+          <span className={`provider ${item.target_provider}`} title={item.target_provider}>{compactProviderLabel(item.target_provider, item.target_provider)}</span>
           <span className="subagent-kind-chip delegation">WAM 위임</span>
           <strong>{item.target_title || `채팅 #${item.target_chat_id}`}</strong>
           <span className="chat-id">#{item.target_chat_id}</span>
@@ -358,11 +490,13 @@ export function SubagentManager({
         <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
       </div>
       <p className="subagent-item-task">{item.prompt}</p>
+      {item.open_question && <p className="subagent-item-question"><strong>부모에게 질문</strong>{item.open_question}</p>}
       <div className="subagent-item-meta">
         {showProjectWide && item.source_chat_id != null && <span className="subagent-tag">부모 #{item.source_chat_id}</span>}
         {item.target_model && <span className="subagent-tag mono">{item.target_model}</span>}
         <span>최근 업데이트</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
       </div>
+      {item.route_json && <p className="subagent-item-route">{routeSummary(item.route_json)}</p>}
       {item.error && <div className="subagent-item-error">{item.error}</div>}
       {(nestedNative.length > 0 || nestedSwarm) && <div className="subagent-nested">
         <div className="subagent-nested-head">
@@ -398,6 +532,83 @@ export function SubagentManager({
         {stopped
           ? <button type="button" aria-label={`채팅 #${item.target_chat_id} 터미널 시작`} disabled={acting} onClick={() => void runChatAction(item.target_chat_id, () => startChat(item.target_chat_id))}><Play size={14} aria-hidden="true" />터미널 시작</button>
           : <button type="button" className="danger" aria-label={`채팅 #${item.target_chat_id} 터미널 종료`} disabled={acting} onClick={() => { if (!window.confirm(subagentStopConfirmMessage(item.target_chat_id))) return; void runChatAction(item.target_chat_id, () => stop(item.target_chat_id)); }}><Square size={13} aria-hidden="true" />터미널 종료</button>}
+      </div>
+    </article>;
+  }
+
+  // 다른 컴퓨터에 맡긴 작업. 채팅은 그 컴퓨터에 있어 여기에서는 상태를 보여 주고 그쪽 채팅으로 연결한다(#168).
+  function renderRemoteItem(item: Json): React.ReactElement {
+    const activity = remoteDelegationActivity(item);
+    // 다른 컴퓨터 화면을 보는 중이면 그 컴퓨터가 연결한 또 다른 컴퓨터는 여기에서 열 수 없다.
+    const canOpen = item.remote_chat_id && !new URLSearchParams(window.location.search).get("node");
+    return <article className={`subagent-item ${activity.className}`} key={item.id}>
+      <div className="subagent-item-head">
+        <div className="subagent-item-identity">
+          {item.provider && <span className={`provider ${item.provider}`} title={item.provider}>{compactProviderLabel(item.provider, item.provider)}</span>}
+          <span className="subagent-kind-chip delegation">{item.node_name}</span>
+          <strong>{item.title || "맡긴 작업"}</strong>
+          {item.remote_chat_id && <span className="chat-id">#{item.remote_chat_id}</span>}
+        </div>
+        <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
+      </div>
+      <p className="subagent-item-task">{item.prompt}</p>
+      {item.open_question && <p className="subagent-item-question"><strong>부모에게 질문</strong>{item.open_question}</p>}
+      <div className="subagent-item-meta">
+        {showProjectWide && item.source_chat_id != null && <span className="subagent-tag">부모 #{item.source_chat_id}</span>}
+        <span>최근 업데이트</span><time dateTime={item.updated_at}>{formatDelegationTime(item.updated_at)}</time>
+      </div>
+      {item.route_json && <p className="subagent-item-route">{routeSummary(item.route_json)}</p>}
+      {item.error && <div className="subagent-item-error">{item.error}</div>}
+      {canOpen && <div className="subagent-item-actions"><a href={`/?node=${encodeURIComponent(item.node_id)}&chat=${item.remote_chat_id}`}><ExternalLink size={14} aria-hidden="true" />채팅 열기</a></div>}
+    </article>;
+  }
+
+  // 토론 하나를 카드 하나로 묶어 주제·라운드·종료 이유와 참가자별 상태를 보여준다.
+  function renderDiscussionItem(item: Json): React.ReactElement {
+    const participants = item.participants as Json[];
+    const itemApprovals = approvals.filter((approval) => approval.status === "pending" && participants.some((participant) => participant.chat_id && Number(participant.chat_id) === Number(approval.chat_id)));
+    const activity = itemApprovals.length ? { label: "권한 요청", className: "needs-approval" } : discussionActivity(item);
+    return <article className={`subagent-item discussion ${activity.className}`} key={item.id}>
+      <div className="subagent-item-head">
+        <div className="subagent-item-identity">
+          <span className="subagent-kind-chip discussion">토론</span>
+          <strong>{participants.length}명 · {discussionRounds(item)}</strong>
+        </div>
+        <span className={`activity-chip ${activity.className}`}>{activity.label}</span>
+      </div>
+      <p className="subagent-item-task">{item.topic}</p>
+      <div className="subagent-item-meta">
+        {showProjectWide && item.source_chat_id != null && <span className="subagent-tag">부모 #{item.source_chat_id}</span>}
+        {item.end_reason_label && <span>{item.end_reason_label}</span>}
+        <time dateTime={item.completed_at || item.created_at}>{formatDelegationTime(item.completed_at || item.created_at)}</time>
+      </div>
+      <div className="subagent-nested-list">
+        {participants.map((participant) => {
+          const state = discussionParticipantActivity(item, participant);
+          return <div className="subagent-nested-row" key={participant.seat}>
+            <div className="subagent-nested-info">
+              <strong>{participant.name}</strong>
+              <span className={`provider ${participant.provider}`}>{participant.provider}</span>
+              {participant.chat_id && <span className="chat-id">#{participant.chat_id}</span>}
+              {participant.model && <span className="subagent-tag mono">{participant.model}</span>}
+            </div>
+            <div className="subagent-nested-actions">
+              <span className={`activity-chip ${state.className}`} title={participant.dropped_reason || undefined}>{state.label}</span>
+              {participant.chat_id && <>
+                <button type="button" aria-label={`채팅 #${participant.chat_id} 대화 보기`} onClick={() => void openDelegationPreview({ discussion_id: item.id, target_chat_id: participant.chat_id, target_title: participant.title, target_provider: participant.provider })}><Eye size={13} aria-hidden="true" />대화</button>
+                <button type="button" aria-label={`채팅 #${participant.chat_id} 열기`} onClick={() => void openTargetChat(participant.chat_id)}><ExternalLink size={13} aria-hidden="true" />열기</button>
+              </>}
+            </div>
+            {participant.dropped_reason && <div className="subagent-item-error">{participant.dropped_reason}</div>}
+          </div>;
+        })}
+      </div>
+      {!!itemApprovals.length && <div className="subagent-item-approvals">
+        <strong>토론 참가자가 권한 결정을 기다리고 있습니다.</strong>
+        {itemApprovals.map((approval) => <ApprovalCard key={approval.id} item={approval} decide={decide} />)}
+      </div>}
+      <div className="subagent-item-actions">
+        <button type="button" className="primary" onClick={() => setDetail({ kind: "discussion", id: item.id })}><MessageSquare size={14} aria-hidden="true" />토론 보기</button>
       </div>
     </article>;
   }
@@ -445,12 +656,12 @@ export function SubagentManager({
     </section>;
   }
 
-  function renderDetailView(current: InlineDetailState): React.ReactElement {
+  function renderDetailView(current: Exclude<InlineDetailState, { kind: "discussion" }>): React.ReactElement {
     const isNative = current.kind === "native";
     const title = isNative ? current.subagent.title : (current.item.target_title || `채팅 #${current.item.target_chat_id}`);
     const subtitle = isNative
       ? `${current.subagent.provider} · ${current.subagent.kind === "swarm" ? "스웜 워커" : "자동 서브에이전트"}${current.subagent.role ? ` · ${current.subagent.role}` : ""}${current.subagent.model ? ` · ${current.subagent.model}` : ""}`
-      : `${current.item.target_provider} · WAM 위임 채팅 #${current.item.target_chat_id}`;
+      : `${current.item.target_provider} · ${current.item.discussion_id ? "토론 참가자" : "WAM 위임"} 채팅 #${current.item.target_chat_id}`;
     const messages = isNative ? (current.detail?.messages ?? []) : current.messages;
 
     return <div className="subagent-detail">
@@ -496,7 +707,7 @@ export function SubagentManager({
 
   return <>
     <button type="button" className="subagent-backdrop" aria-label="서브 에이전트 관리 닫기" onClick={() => dismiss()} />
-    <aside className="subagent-manager" role="dialog" aria-modal="true" aria-labelledby="subagent-manager-title">
+    <aside className={`subagent-manager${detail?.kind === "discussion" ? " wide" : ""}`} role="dialog" aria-modal="true" aria-labelledby="subagent-manager-title">
       <div className="subagent-manager-head">
         <div className="subagent-manager-title">
           <span className="subagent-manager-icon"><Bot size={18} aria-hidden="true" /></span>
@@ -504,10 +715,10 @@ export function SubagentManager({
         </div>
         <button type="button" className="icon-button" aria-label="서브 에이전트 관리 닫기" title="닫기" onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button>
       </div>
-      {detail ? renderDetailView(detail) : <>
+      {detail?.kind === "discussion" ? <DiscussionView key={detail.id} chatId={selectedChat.id} discussionId={detail.id} activity={discussionActivity} approvals={approvals} decide={decide} onBack={() => setDetail(null)} /> : detail ? renderDetailView(detail) : <>
         <div className="subagent-overview">
           <div className="subagent-overview-copy">
-            <strong>{showProjectWide ? `${visibleDelegations.length}개 WAM 위임` : `자동 ${visibleNative.length} · 위임 ${visibleDelegations.length}`}</strong>
+            <strong>{showProjectWide ? `위임 ${visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length} · 토론 ${visibleDiscussions.length}` : `자동 ${visibleNative.length} · 위임 ${visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length} · 토론 ${visibleDiscussions.length}`}</strong>
             <span>{showProjectWide ? "프로젝트 전체" : `이 채팅 #${selectedChat.id}`} · {workingCount ? `${workingCount}개 작업 중` : "실행 중인 작업 없음"}{attentionCount ? ` · 확인 필요 ${attentionCount}` : ""}</span>
           </div>
           <div className="subagent-overview-actions">
@@ -522,18 +733,37 @@ export function SubagentManager({
           </div>
         </div>
         {!showProjectWide && <div className="subagent-filter-bar" role="tablist" aria-label="서브 에이전트 종류">
-          <button type="button" role="tab" aria-selected={categoryFilter === "all"} onClick={() => setCategoryFilter("all")}>전체 ({visibleNative.length + visibleDelegations.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "all"} onClick={() => setCategoryFilter("all")}>전체 ({visibleNative.length + visibleDelegations.length + visibleRemote.length + visibleDiscussions.length + visibleOrchestrations.length})</button>
           <button type="button" role="tab" aria-selected={categoryFilter === "native"} onClick={() => setCategoryFilter("native")}>자동·스웜 ({visibleNative.length})</button>
-          <button type="button" role="tab" aria-selected={categoryFilter === "delegation"} onClick={() => setCategoryFilter("delegation")}>WAM 위임 ({visibleDelegations.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "delegation"} onClick={() => setCategoryFilter("delegation")}>WAM 위임 ({visibleDelegations.length + visibleRemote.length + visibleOrchestrations.length})</button>
+          <button type="button" role="tab" aria-selected={categoryFilter === "discussion"} onClick={() => setCategoryFilter("discussion")}>토론 ({visibleDiscussions.length})</button>
         </div>}
         {createOpen && <form className="subagent-create" onSubmit={(event) => { event.preventDefault(); void createSubagent(); }}>
           <div className="subagent-create-head">
             <div><strong>교차 공급자 작업 위임 (WAM)</strong><span>부모 채팅 #{selectedChat.id} · {selectedChat.title}</span></div>
           </div>
-          <label className="subagent-create-label">실행 에이전트</label>
-          <div className="subagent-provider" role="group" aria-label="서브 에이전트 공급자">
+          <label className="subagent-create-label">모델 고르기
+            <select value={workKind} onChange={(event) => { setWorkKind(event.target.value as WorkKind | ""); if (!event.target.value && computer === "auto") setComputer(""); }}>
+              <option value="">직접 선택</option>
+              <optgroup label="작업에 맞춰 자동 선택">{WORK_KINDS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</optgroup>
+            </select>
+          </label>
+          {workKind && <div className="subagent-work">
+            <div className="subagent-provider" role="group" aria-label="난이도">
+              {DIFFICULTIES.map((item) => <button key={item.id} type="button" aria-pressed={difficulty === item.id} onClick={() => setDifficulty(item.id)}>{item.label}</button>)}
+            </div>
+            <label><input type="checkbox" checked={heavy} onChange={(event) => setHeavy(event.target.checked)} />빌드·전체 테스트처럼 무거운 작업</label>
+          </div>}
+          {!workKind && <div className="subagent-provider" role="group" aria-label="서브 에이전트 공급자">
             {availableProviders.map((item) => <button key={item.id} type="button" aria-pressed={provider === item.id} onClick={() => setProvider(item.id)}>{item.label}</button>)}
-          </div>
+          </div>}
+          {computers.length > 0 && <label className="subagent-create-label">실행할 컴퓨터
+            <select value={computer} onChange={(event) => setComputer(event.target.value)}>
+              <option value="">이 컴퓨터</option>
+              {workKind && <option value="auto">자동 (알맞은 컴퓨터)</option>}
+              {computers.map((item) => <option key={item.id} value={item.id} disabled={!item.online}>{item.name}{item.online ? "" : " · 연결 안 됨"}</option>)}
+            </select>
+          </label>}
           <textarea autoFocus aria-label="서브 에이전트 작업" rows={3} value={prompt} onChange={(event) => setPrompt(event.target.value)} placeholder="다른 에이전트에게 독립적으로 맡길 작업을 입력하세요" />
           <div className="subagent-create-actions">
             <button type="submit" className="primary subagent-submit" disabled={creating || !prompt.trim()}>
@@ -551,23 +781,45 @@ export function SubagentManager({
           {loading && <div className="subagent-empty"><LoaderCircle className="spin" size={18} aria-hidden="true" />불러오는 중</div>}
           {!loading && showNativeSection && swarm && renderSwarmCard(swarm)}
           {!loading && displayedTotal === 0 && !(showNativeSection && swarm) && <div className="subagent-empty">{emptyLabel}</div>}
-          {!loading && showNativeSection && visibleNative.length > 0 && <>
-            {categoryFilter === "all" && <div className="subagent-group-head">
-              <h4>자동 서브에이전트 · 스웜</h4><span>{visibleNative.length}</span>
-            </div>}
-            {visibleNative.map(renderNativeItem)}
+          {!loading && activeCount > 0 && <>
+            <div className="subagent-group-head"><h4>진행 중</h4><span>{activeCount}</span></div>
+            {showDelegationSection && orchestrated.active.map(renderOrchestration)}
+            {showDelegationSection && [...parented.active, ...parentless.active].map(renderDelegationItem)}
+            {showDelegationSection && remote.active.map(renderRemoteItem)}
+            {showDiscussionSection && discussed.active.map(renderDiscussionItem)}
+            {showNativeSection && native.active.map(renderNativeItem)}
           </>}
-          {!loading && showDelegationSection && grouped.parented.length > 0 && <>
-            {!showProjectWide && categoryFilter === "all" && visibleNative.length > 0 && <div className="subagent-group-head">
-              <h4>WAM 교차 위임</h4><span>{grouped.parented.length}</span>
-            </div>}
-            {grouped.parented.map(renderDelegationItem)}
+          {!loading && showDelegationSection && orchestrated.rest.length > 0 && <>
+            <div className="subagent-group-head"><h4>나눠 맡긴 작업</h4><span>{orchestrated.rest.length}</span></div>
+            {orchestrated.rest.map(renderOrchestration)}
           </>}
-          {!loading && showDelegationSection && showProjectWide && grouped.parentless.length > 0 && <>
+          {!loading && showNativeSection && native.rest.length > 0 && <>
+            {(activeCount > 0 || categoryFilter === "all") && <div className="subagent-group-head">
+              <h4>자동 서브에이전트 · 스웜</h4><span>{native.rest.length}</span>
+            </div>}
+            {native.rest.map(renderNativeItem)}
+          </>}
+          {!loading && showDiscussionSection && discussed.rest.length > 0 && <>
+            {(activeCount > 0 || showProjectWide || categoryFilter === "all") && <div className="subagent-group-head">
+              <h4>토론</h4><span>{discussed.rest.length}</span>
+            </div>}
+            {discussed.rest.map(renderDiscussionItem)}
+          </>}
+          {!loading && showDelegationSection && remote.rest.length > 0 && <>
+            <div className="subagent-group-head"><h4>다른 컴퓨터에 맡긴 작업</h4><span>{remote.rest.length}</span></div>
+            {remote.rest.map(renderRemoteItem)}
+          </>}
+          {!loading && showDelegationSection && parented.rest.length > 0 && <>
+            {(activeCount > 0 || visibleRemote.length > 0 || (showProjectWide ? visibleDiscussions.length > 0 : categoryFilter === "all" && visibleNative.length + visibleDiscussions.length > 0)) && <div className="subagent-group-head">
+              <h4>WAM 교차 위임</h4><span>{parented.rest.length}</span>
+            </div>}
+            {parented.rest.map(renderDelegationItem)}
+          </>}
+          {!loading && showDelegationSection && showProjectWide && parentless.rest.length > 0 && <>
             <div className="subagent-group-head">
-              <h4>직접 실행(CLI·MCP)</h4><span>{grouped.parentless.length}</span>
+              <h4>직접 실행(CLI·MCP)</h4><span>{parentless.rest.length}</span>
             </div>
-            {grouped.parentless.map(renderDelegationItem)}
+            {parentless.rest.map(renderDelegationItem)}
           </>}
         </div>
       </>}

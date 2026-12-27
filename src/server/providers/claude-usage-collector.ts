@@ -5,14 +5,19 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import type { UsageRecord, UsageWindow } from "../../shared/types";
 import type { ModelChoice, ModelOptions } from "./provider";
-import { directSnapshot, normalizedPercent, normalizedResetAt, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
+import { directSnapshot, normalizedPercent, normalizedResetAt, parseRetryAfterMs, UsageThrottledError, type CredentialsReader, type UsageCollection, type UsageCollectorContext } from "./usage-collector";
 import type { ModelOptionsCollectorContext } from "./model-options-collector";
 import type { CodexResetCreditConsumeOptions, CodexResetCreditConsumeOutcome, CodexResetCreditConsumeResult, CodexResetCredits } from "./codex-rate-limits";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 
-const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage?cedar_ember=1&at_wall=1&skip_spend=1";
-const CLAUDE_RESET_RATE_LIMITS_BASE = "https://api.anthropic.com/api/oauth/organizations";
+// 1분마다 쓰는 기본 조회. 초기화권 옵션과 CLI User-Agent를 함께 보내기 시작한 뒤 약 2분에 한 번만 통과해(#105)
+// 거절이 없던 예전 요청을 그대로 쓰고, 초기화권까지 보는 조회는 따로 가끔만 보낸다.
+const CLAUDE_USAGE_URL = "https://api.anthropic.com/api/oauth/usage";
+const CLAUDE_USAGE_USER_AGENT = "claude-code/2.1.0";
+const CLAUDE_USAGE_WITH_CREDITS_URL = `${CLAUDE_USAGE_URL}?cedar_ember=1&at_wall=1&skip_spend=1`;
+const CLAUDE_RESET_RATE_LIMITS_BASE = "https://api.anthropic.com/api/organizations";
+const CLAUDE_JUNIPER_RESET_BASE = "https://api.anthropic.com/api/oauth/organizations";
 const CLAUDE_MODEL_SELECTOR_URL = "https://api.anthropic.com/api/model_selector/cc";
 // Claude OAuth usage의 초기화권(cedar_ember·juniper_tide) 블록은 공식 CLI User-Agent에서만
 // surface 제한 없이 응답한다(Claude Code 2.1.353 실측).
@@ -36,13 +41,18 @@ interface ClaudeCedarEmberGrant {
   id?: unknown;
   grant_id?: unknown;
   kind?: unknown;
+  type?: unknown;
+  label?: unknown;
   status?: unknown;
   resets_left?: unknown;
   resets_total?: unknown;
   remaining?: unknown;
+  starts_at?: unknown;
+  ends_at?: unknown;
   expires_at?: unknown;
   valid_until?: unknown;
   deadline?: unknown;
+  paused?: unknown;
   usable_now?: unknown;
   use_requires_limit?: unknown;
   cooldown_until?: unknown;
@@ -158,7 +168,7 @@ function claudeGrantId(grant: ClaudeCedarEmberGrant): string | null {
 }
 
 function claudeGrantExpiresAt(grant: ClaudeCedarEmberGrant): string | null {
-  return normalizedResetAt(grant.valid_until ?? grant.expires_at ?? grant.deadline);
+  return normalizedResetAt(grant.ends_at ?? grant.valid_until ?? grant.expires_at ?? grant.deadline);
 }
 
 // Claude OAuth usage 응답의 cedar_ember(부여 초기화권)·juniper_tide(주 1회 5시간 초기화)에서
@@ -210,7 +220,7 @@ export function selectClaudeResetCredit(
   if (juniperUsable && juniper && juniper.available === true && juniper.eligible !== false) {
     const expiresAt = normalizedResetAt(juniper.weekly_resets_at);
     return {
-      credits: { availableCount: 1, expiresAt },
+      credits: { availableCount: 1, expiresAt, limitOnly: true },
       grantId: null,
       creditExpiresAtMs: expiresAt ? Date.parse(expiresAt) : null,
       source: "juniper_tide",
@@ -279,10 +289,22 @@ export function parseClaudeOAuthUsage(payload: ClaudeUsagePayload): Partial<Usag
   };
 }
 
-async function readClaudeOAuthCredentials(environment: Record<string, string>): Promise<{ token: string; organizationUuid: string | null }> {
-  const configDir = environment.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude");
-  const raw = await fs.readFile(path.join(configDir, ".credentials.json"), "utf8");
-  const parsed = JSON.parse(raw) as ClaudeCredentialFile;
+// Claude 로그인 정보를 파일에서 읽고, 파일이 없을 때만 허용된 키체인에서 읽는다(#207).
+async function readClaudeOAuthCredentials(environment: Record<string, string>, readCredentials?: CredentialsReader): Promise<{ token: string; organizationUuid: string | null }> {
+  const customDir = environment.CLAUDE_CONFIG_DIR || process.env.CLAUDE_CONFIG_DIR || null;
+  const configDir = customDir ?? path.join(os.homedir(), ".claude");
+  const raw = await fs.readFile(path.join(configDir, ".credentials.json"), "utf8").catch(async (error: NodeJS.ErrnoException) => {
+    const stored = error.code === "ENOENT" ? await readCredentials?.(customDir) : null;
+    if (!stored) throw error;
+    return stored;
+  });
+  let parsed: ClaudeCredentialFile;
+  try {
+    parsed = JSON.parse(raw) as ClaudeCredentialFile;
+  } catch {
+    // JSON 오류 문구에는 원문 일부가 들어가 토큰이 로그에 남을 수 있어 바꿔서 알린다.
+    throw new Error("Claude login information is not valid JSON");
+  }
   const token = parsed.claudeAiOauth?.accessToken;
   if (typeof token !== "string" || !token.trim()) throw new Error("Claude OAuth access token is unavailable");
   let organizationUuid = typeof parsed.claudeAiOauth?.organizationUuid === "string" && parsed.claudeAiOauth.organizationUuid.trim()
@@ -301,8 +323,8 @@ async function readClaudeOAuthCredentials(environment: Record<string, string>): 
   return { token, organizationUuid };
 }
 
-async function readClaudeAccessToken(environment: Record<string, string>): Promise<string> {
-  return (await readClaudeOAuthCredentials(environment)).token;
+async function readClaudeAccessToken(environment: Record<string, string>, readCredentials?: CredentialsReader): Promise<string> {
+  return (await readClaudeOAuthCredentials(environment, readCredentials)).token;
 }
 
 function claudeOAuthHeaders(token: string, jsonBody = false): Record<string, string> {
@@ -314,14 +336,16 @@ function claudeOAuthHeaders(token: string, jsonBody = false): Record<string, str
   };
 }
 
+// Claude 사용량을 직접 조회한다. 초기화권은 요청받았을 때만 함께 확인한다.
 export async function collectClaudeUsage(context: UsageCollectorContext): Promise<UsageCollection> {
-  const token = await readClaudeAccessToken(context.environment);
+  const token = await readClaudeAccessToken(context.environment, context.readCredentials);
   const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
   const signal = context.signal ? AbortSignal.any([context.signal, timeout]) : timeout;
-  const response = await fetch(CLAUDE_USAGE_URL, {
-    headers: claudeOAuthHeaders(token),
+  const response = await fetch(context.includeResetCredits ? CLAUDE_USAGE_WITH_CREDITS_URL : CLAUDE_USAGE_URL, {
+    headers: context.includeResetCredits ? claudeOAuthHeaders(token) : { ...claudeOAuthHeaders(token), "User-Agent": CLAUDE_USAGE_USER_AGENT },
     signal,
   });
+  if (response.status === 429) throw new UsageThrottledError("Claude OAuth usage request failed (HTTP 429)", parseRetryAfterMs(response.headers.get("retry-after")));
   if (!response.ok) throw new Error(`Claude OAuth usage request failed (HTTP ${response.status})`);
   const record = parseClaudeOAuthUsage(await response.json() as ClaudeUsagePayload);
   return { record, snapshot: directSnapshot("claude-oauth", record) };
@@ -338,17 +362,18 @@ function parseClaudeConsumeOutcome(ok: boolean, body: unknown): CodexResetCredit
   return null;
 }
 
-// Claude OAuth 사용량 API를 실시간 확인한 뒤 공식 reset_rate_limits 경로로 초기화권 하나를 사용한다.
+// 실시간 잔여량을 확인한 뒤 초기화권 종류에 맞는 경로로 한 번만 사용을 요청한다.
 export async function consumeClaudeResetCredit(
   environment: Record<string, string>,
   fetcher?: ClaudeResetCreditFetcher,
   options: CodexResetCreditConsumeOptions = {},
+  readCredentials?: CredentialsReader,
 ): Promise<CodexResetCreditConsumeResult> {
-  const { token, organizationUuid } = await readClaudeOAuthCredentials(environment);
+  const { token, organizationUuid } = await readClaudeOAuthCredentials(environment, readCredentials);
   const request: ClaudeResetCreditFetcher = fetcher ?? ((url, init) => fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) }));
   const readUsage = async (): Promise<ClaudeUsagePayload | null> => {
     try {
-      const response = await request(CLAUDE_USAGE_URL, { method: "GET", headers: claudeOAuthHeaders(token) });
+      const response = await request(CLAUDE_USAGE_WITH_CREDITS_URL, { method: "GET", headers: claudeOAuthHeaders(token) });
       if (!response.ok) return null;
       return await response.json() as ClaudeUsagePayload;
     } catch {
@@ -366,12 +391,16 @@ export async function consumeClaudeResetCredit(
   if (selection.source === "cedar_ember" && !selection.grantId) {
     throw new Error("사용할 Claude 초기화권 ID를 확인할 수 없습니다.");
   }
-  const body: Record<string, unknown> = { request_id: randomUUID() };
-  if (selection.grantId) body.grant_id = selection.grantId;
+  // Claude Code의 부여형 초기화권은 조직 경로와 program을 쓰고, 5시간 전용은 기존 요청을 유지한다.
+  const isGrant = selection.source === "cedar_ember";
+  const base = isGrant ? CLAUDE_RESET_RATE_LIMITS_BASE : CLAUDE_JUNIPER_RESET_BASE;
+  const body = isGrant
+    ? { program: selection.source, grant_id: selection.grantId, request_id: randomUUID() }
+    : { request_id: randomUUID() };
   let outcome: CodexResetCreditConsumeOutcome | null = null;
   try {
     const response = await request(
-      `${CLAUDE_RESET_RATE_LIMITS_BASE}/${encodeURIComponent(organizationUuid)}/reset_rate_limits`,
+      `${base}/${encodeURIComponent(organizationUuid)}/reset_rate_limits`,
       { method: "POST", headers: claudeOAuthHeaders(token, true), body: JSON.stringify(body) },
     );
     const parsedBody = await response.json().catch(() => null);

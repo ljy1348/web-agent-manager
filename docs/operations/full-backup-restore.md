@@ -4,7 +4,7 @@
 
 ## 범위와 안전 경계
 
-전체 백업은 SQLite의 온라인 snapshot과 WAM이 생성한 key를 하나의 `.wambackup` 파일로 묶는다. 프로젝트, 프로필과 버전, 일정, 채팅의 공급자 session mapping, task와 verification 원장이 같은 DB 시점으로 보존된다. 실행 중 tmux 프로세스와 공급자 로그인 디렉터리, 프로젝트 작업 파일은 포함하지 않는다.
+전체 백업은 SQLite의 온라인 snapshot과 WAM이 생성한 key를 하나의 `.wambackup` 파일로 묶는다. 프로젝트, 프로필과 버전, 일정, 채팅의 공급자 session mapping, task와 verification 원장이 같은 DB 시점으로 보존된다. 실행 중 tmux 프로세스와 공급자 로그인 디렉터리, 프로젝트 작업 파일, AI와 나눈 대화 내용은 포함하지 않는다. 대화는 채팅마다 따로 백업한다.
 
 - AES-256-GCM 본문과 scrypt(`N=32768`, `r=8`, `p=1`) 파생 key를 사용한다.
 - passphrase는 요청 처리 중에만 사용하며 DB, manifest, 감사 로그와 응답에 저장하지 않는다. 잃어버리면 복구할 수 없다.

@@ -52,9 +52,15 @@ describe("채팅 첨부 파일 API", () => {
     const body = await response.json();
     expect(body.uploads).toHaveLength(1);
     expect(body.uploads[0].name).toBe("note.txt");
-    expect(body.uploads[0].path.startsWith(`.web-agent-manager-uploads${path.sep}41${path.sep}`)).toBe(true);
+    expect(body.uploads[0].path.startsWith(".web-agent-manager-uploads/41/")).toBe(true);
     const savedContent = fs.readFileSync(path.join(projectDir, body.uploads[0].path), "utf8");
     expect(savedContent).toBe("hello attachment");
+
+    // 이름의 대괄호는 `[첨부: 경로]` 표시를 깨뜨리므로 바꿔 저장한다(#233).
+    const bracket = new FormData();
+    bracket.append("file", new Blob(["x"]), "[공지] 안내.pdf");
+    const renamed = await (await fetch(`http://127.0.0.1:${port}/chats/41/attachments`, { method: "POST", body: bracket })).json();
+    expect(renamed.uploads[0].path).toMatch(/_\(공지\) 안내\.pdf$/);
   });
 
   it("첨부 업로드 전용 디렉터리가 프로젝트 밖 symlink이면 저장을 거부한다", async () => {

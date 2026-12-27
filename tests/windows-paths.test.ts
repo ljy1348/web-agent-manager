@@ -22,6 +22,6 @@ describe("Windows 경로 허용 판정 (#142)", () => {
   it("Windows 기본 허용 루트는 존재하는 모든 드라이브다", () => {
     expect(parseAllowedRoots(undefined, "win32", (root) => root === "C:\\" || root === "D:\\")).toEqual(["C:\\", "D:\\"]);
     expect(parseAllowedRoots(undefined, "linux")).toEqual([path.resolve("/")]);
-    expect(parseAllowedRoots("/srv/a, /srv/b", "linux")).toEqual(["/srv/a", "/srv/b"]);
+    expect(parseAllowedRoots("/srv/a, /srv/b", "linux")).toEqual([path.resolve("/srv/a"), path.resolve("/srv/b")]);
   });
 });

@@ -1,6 +1,7 @@
 import express, { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { requireMainOrTrustedNetwork, requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import { parseSettingsProviders, type ProviderSettingsService } from "../services/provider-settings";
 import type { FederationService } from "../services/federation";
@@ -19,24 +20,24 @@ export function createProviderSettingsRouter(database: AppDatabase, settings: Pr
     writeAudit(database, request.authUser!.id, "provider_settings.backup", "provider_settings", backup.id, { providers: backup.providers, files: backup.fileCount });
     response.status(201).json({ backup });
   });
-  router.post("/provider-settings/backups/:id/restore", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+  router.post("/provider-settings/backups/:id/restore", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response) => {
     const result = settings.restore(String(request.params.id));
     writeAudit(database, request.authUser!.id, "provider_settings.restore", "provider_settings", String(request.params.id), { written: result.written, removed: result.removed, safetyBackup: result.backup.id });
     response.json(result);
   });
-  router.delete("/provider-settings/backups/:id", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+  router.delete("/provider-settings/backups/:id", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response) => {
     settings.deleteBackup(String(request.params.id));
     writeAudit(database, request.authUser!.id, "provider_settings.backup_delete", "provider_settings", String(request.params.id), {});
     response.status(204).end();
   });
   // 메인 WAM이 federation 연결 토큰으로 보내는 번들을 받아 적용한다(적용 전 자동 백업).
-  router.post("/provider-settings/apply", requireAdmin, requireNonTemporarySession, bundleParser, (request: AuthenticatedRequest, response) => {
+  router.post("/provider-settings/apply", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, bundleParser, (request: AuthenticatedRequest, response) => {
     const result = settings.apply(request.body?.bundle, "before-sync");
     writeAudit(database, request.authUser!.id, "provider_settings.apply", "provider_settings", result.backup.id, { federation: Boolean(request.federationAuthenticated), written: result.written, removed: result.removed });
     response.json(result);
   });
   // 컴퓨터 단위 설정 모드. follow는 메인 설정을 받는 컴퓨터, independent는 따로 구성하는 컴퓨터다.
-  router.patch("/federation/nodes/:id", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+  router.patch("/federation/nodes/:id", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response) => {
     const mode = request.body?.settingsMode;
     if (mode !== "follow" && mode !== "independent") return response.status(400).json({ error: "설정 모드는 follow 또는 independent여야 합니다." });
     const changed = database.prepare("UPDATE federation_nodes SET settings_mode = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(mode, String(request.params.id)).changes;
@@ -45,7 +46,7 @@ export function createProviderSettingsRouter(database: AppDatabase, settings: Pr
     response.json({ settingsMode: mode });
   });
   // 이 WAM(메인)의 설정 번들을 만들어 '메인 따르기' 컴퓨터에 보낸다. 대상은 적용 전 자기 쪽에 자동 백업한다.
-  router.post("/federation/nodes/:id/provider-settings/sync", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/federation/nodes/:id/provider-settings/sync", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const node = database.prepare("SELECT id, settings_mode FROM federation_nodes WHERE id = ?").get(String(request.params.id)) as { id: string; settings_mode: string } | undefined;
     if (!node) return response.status(404).json({ error: "연결된 컴퓨터를 찾을 수 없습니다." });
     if (node.settings_mode !== "follow") return response.status(409).json({ error: "독립 구성 컴퓨터에는 메인 설정을 보내지 않습니다. 먼저 '메인 따르기'로 바꾸세요." });

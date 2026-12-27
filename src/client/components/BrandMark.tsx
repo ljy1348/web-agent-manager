@@ -13,4 +13,4 @@ export function BrandMark(): React.ReactElement {
 }
 
 // 로고 칸의 CSS 연두 배경·그림자를 SVG 로고에 맞게 덮어쓰는 인라인 스타일.
-export const brandMarkSlotStyle: React.CSSProperties = { background: "none", boxShadow: "0 6px 18px rgba(124, 111, 242, .25)", overflow: "hidden" };
+export const brandMarkSlotStyle: React.CSSProperties = { background: "none", overflow: "hidden" };

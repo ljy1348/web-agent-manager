@@ -4,10 +4,10 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 
 const CHECK_INTERVAL_MS = 10 * 60_000;
-// 위임으로 만든 서브에이전트 채팅은 맡긴 일이 끝나면 곧 정리한다. 사람이 쓰는 채팅과 달리 다시 볼
-// 일이 드물어 24시간을 기다릴 이유가 없다. 다만 완료 직후 곧바로 끊으면 후속 위임을 이어 보내는
-// 흐름과 부딪히므로 짧은 유예를 둔다.
-const DELEGATION_IDLE_GRACE_MS = 5 * 60_000;
+// 위임으로 만든 서브에이전트 채팅은 사람이 쓰는 채팅과 달리 다시 볼 일이 드물어 24시간을 기다리지 않는다.
+// 다만 부모가 결과를 검토하고 같은 자식에게 이어서 시키는 일이 많아 30분은 열어 둔다(#100). 닫힌 뒤에도
+// 다시 시키면 대화는 이어진다. 위임 완료 시점에는 닫지 않으므로 자식 터미널 정리는 여기서만 한다.
+const DELEGATION_IDLE_GRACE_MS = 30 * 60_000;
 // 기록 파일에서 마지막 시각을 찾을 때 읽는 끝부분 크기. 긴 도구 출력 한 줄보다 넉넉하게 잡는다.
 const TAIL_BYTES = 256 * 1024;
 const MIN_TIMEOUT_HOURS = 1;
@@ -37,7 +37,7 @@ type IsTerminalAlive = (chatId: number) => boolean;
 // chats.updated_at에는 history-sync가 넣는 ISO 문자열과 SQLite CURRENT_TIMESTAMP 기본값이 섞여 있다.
 // 후자는 "YYYY-MM-DD HH:MM:SS" UTC라 그대로 Date.parse하면 로컬 시각으로 오해돼 유휴 판정이 시간대만큼
 // 어긋난다 — 그 형식일 때만 UTC임을 명시해 파싱한다.
-function parseTimestamp(value: string | null): number {
+export function parseTimestamp(value: string | null): number {
   if (!value) return Number.NaN;
   const trimmed = value.trim();
   const sqliteUtc = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(trimmed);
@@ -83,6 +83,21 @@ function latestTimestampInTail(file: string): number {
     if (fd !== undefined) fs.closeSync(fd);
   }
 }
+
+// 나눠 맡긴 작업(#170)의 결과를 기다리는 부모 채팅은 닫지 않는다. 닫히면 결과를 받지 못한다.
+// 목표를 반복하거나(#164) 과제를 진행하는(#211) 채팅도 평가를 기다리는 중이라 닫지 않는다.
+// 막혔다고 이미 알렸거나, 오케스트레이션이 꺼져 시작할 작업만 남은 묶음은 끝없이 열어 두지 않도록 제외한다.
+const NOT_AWAITING_ORCHESTRATION = `NOT EXISTS (
+          SELECT 1 FROM orchestrations o WHERE o.source_chat_id = c.id AND (
+            (o.status = 'completed' AND o.reported_at IS NULL)
+            OR (o.status = 'running' AND o.stall_notified_at IS NULL AND (
+              c.orchestration_enabled = 1
+              OR EXISTS (SELECT 1 FROM orchestration_tasks t WHERE t.orchestration_id = o.id AND t.status = 'running')
+            ))
+          )
+        )
+        AND NOT EXISTS (SELECT 1 FROM goal_runs g WHERE g.chat_id = c.id AND g.status = 'running')
+        AND NOT EXISTS (SELECT 1 FROM assignment_runs a WHERE a.chat_id = c.id AND a.status = 'running')`;
 
 // 하루 넘게 아무 활동이 없는 채팅 터미널을 주기적으로 종료한다.
 // 되돌릴 수 없는 동작이라 "정말 노는 중"이라는 근거가 뚜렷한 채팅만 고른다 — 작업 중이거나 리밋 재개를
@@ -160,6 +175,7 @@ export class IdleChatReaper {
         AND COALESCE(c.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
+        AND ${NOT_AWAITING_ORCHESTRATION}
     `).get(chatId) as IdleCandidate | undefined;
     return row && this.aliveRow(row) ? row : undefined;
   }
@@ -174,6 +190,7 @@ export class IdleChatReaper {
         AND COALESCE(c.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
+        AND ${NOT_AWAITING_ORCHESTRATION}
     `).all() as IdleCandidate[];
     const threshold = this.now() - timeoutHours * 3_600_000;
     return rows.filter((row) => {
@@ -185,6 +202,7 @@ export class IdleChatReaper {
 
   // 위임 전용 채팅은 짧은 유예 후 정리한다. 미확정 위임은 대상이 실제로 일하는 중(starting·busy)일
   // 때만 막는다. completed_at이 비어 있는 것만 보면 fire-and-forget 위임이 정리를 영영 막는다.
+  // 진행 중인 토론의 참가자는 다른 참가자의 답을 기다리는 중이라 남겨 둔다.
   private delegationCandidates(): IdleCandidate[] {
     const rows = this.database.prepare(`
       SELECT c.id, c.title, c.provider, c.origin, c.status, c.updated_at AS updatedAt,
@@ -195,12 +213,17 @@ export class IdleChatReaper {
         AND COALESCE(c.busy, 0) = 0
         AND NOT EXISTS (SELECT 1 FROM rate_limit_waits w WHERE w.chat_id = c.id)
         AND NOT EXISTS (SELECT 1 FROM approvals a WHERE a.chat_id = c.id AND a.status = 'pending')
+        AND ${NOT_AWAITING_ORCHESTRATION}
         AND NOT EXISTS (
           SELECT 1 FROM delegations d
           WHERE d.target_chat_id = c.id
             AND d.completed_at IS NULL
             AND d.status != 'failed'
             AND (c.status = 'starting' OR COALESCE(c.busy, 0) = 1)
+        )
+        AND NOT EXISTS (
+          SELECT 1 FROM discussion_participants p JOIN discussions s ON s.id = p.discussion_id
+          WHERE p.chat_id = c.id AND s.status = 'running'
         )
     `).all() as IdleCandidate[];
     const threshold = this.now() - DELEGATION_IDLE_GRACE_MS;

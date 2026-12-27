@@ -6,7 +6,8 @@ services:
     container_name: web-agent-manager
     restart: unless-stopped
     ports:
-      - "4317:4317"
+      # 기본은 이 컴퓨터에서만 접속한다. 다른 기기에서 직접 접속하려면 WEB_AGENT_MANAGER_BIND=0.0.0.0으로 실행한다.
+      - "${WEB_AGENT_MANAGER_BIND:-127.0.0.1}:4317:4317"
     environment:
       WEB_AGENT_MANAGER_PUBLIC_URL: "${WEB_AGENT_MANAGER_PUBLIC_URL:-http://localhost:4317}"
     volumes:

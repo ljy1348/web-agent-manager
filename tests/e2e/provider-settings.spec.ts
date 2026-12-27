@@ -74,9 +74,11 @@ test("1440px: 따로 구성 컴퓨터는 동기화를 막고, 메인 따르기�
   await card.getByLabel("Grok").uncheck();
   await office.getByRole("button", { name: "지금 동기화" }).click();
   await expect(card.getByText(/파일 58개를 보냈습니다/)).toBeVisible();
+  // 업데이트하지 않은 컴퓨터가 모르는 공급자는 빼고 보내며, 빠진 것을 알린다(#229).
+  await expect(card.getByText(/Antigravity 설정은 .*업데이트해야/)).toBeVisible();
   await expect(card.getByText(/Windows에서 동작하지 않을 수 있는 항목 2개/)).toBeVisible();
   expect(requests).toContainEqual({ method: "PATCH", path: "/api/federation/nodes/n1", body: { settingsMode: "follow" } });
-  expect(requests).toContainEqual({ method: "POST", path: "/api/federation/nodes/n1/provider-settings/sync", body: { providers: ["claude", "codex"] } });
+  expect(requests).toContainEqual({ method: "POST", path: "/api/federation/nodes/n1/provider-settings/sync", body: { providers: ["codex", "claude"] } });
 
   // 연결 컴퓨터를 고르면 그 컴퓨터의 백업을 중계 경로로 보고 복원한다.
   await card.getByLabel("컴퓨터").selectOption("n2");

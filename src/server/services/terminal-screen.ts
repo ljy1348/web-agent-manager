@@ -37,14 +37,50 @@ export class TerminalScreen {
     return lines.join("\n");
   }
 
-  // 스크롤백을 제외하고 현재 보이는 행만 파싱용 문자열로 반환한다.
+  // 빈 입력창에 CLI가 옅은 글씨로 미리 채워 둔 다음 말을 찾는다. 입력한 글이 아니라서 화면 글에서는 뺀다(#228).
+  private ghostPrompt(): { first: number; last: number; text: string } | null {
+    const buffer = this.terminal.buffer.active;
+    // 커서가 놓인 첫 글자만 다른 모양일 수 있어 둘째 글자까지 본다.
+    const isDimFrom = (row: number, start: number): boolean => {
+      const line = buffer.getLine(row);
+      const cells = [0, 1, 2, 3].map((offset) => line?.getCell(start + offset)).filter((cell) => cell?.getChars().trim());
+      return cells.slice(0, 2).some((cell) => cell!.isDim());
+    };
+    for (let row = buffer.viewportY + this.terminal.rows - 1; row >= buffer.viewportY; row -= 1) {
+      const text = buffer.getLine(row)?.translateToString(true) ?? "";
+      const match = /^(\s*❯\s)(\S.*)$/.exec(text);
+      if (!match) continue;
+      if (!isDimFrom(row, match[1].length)) return null;
+      const parts = [match[2].trim()];
+      let last = row;
+      // 긴 제안은 아래 테두리 전까지 다음 줄로 이어진다.
+      while (last + 1 < buffer.viewportY + this.terminal.rows) {
+        const next = buffer.getLine(last + 1)?.translateToString(true) ?? "";
+        const indent = next.length - next.trimStart().length;
+        if (!next.trim() || /^\s*[─╰└]/.test(next) || !isDimFrom(last + 1, indent)) break;
+        parts.push(next.trim());
+        last += 1;
+      }
+      return { first: row, last, text: parts.join(" ") };
+    }
+    return null;
+  }
+
+  // CLI가 미리 제안한 다음 말. 없으면 null이다.
+  promptSuggestion(): string | null {
+    return this.ghostPrompt()?.text ?? null;
+  }
+
+  // 스크롤백을 제외하고 현재 보이는 행만 파싱용 문자열로 반환한다. 미리 제안한 글은 빈 입력창으로 보이게 뺀다.
   visibleText(): string {
     const buffer = this.terminal.buffer.active;
+    const ghost = this.ghostPrompt();
     const lines: string[] = [];
     const end = Math.min(buffer.length, buffer.viewportY + this.terminal.rows);
     for (let index = buffer.viewportY; index < end; index += 1) {
+      if (ghost && index > ghost.first && index <= ghost.last) continue;
       const line = buffer.getLine(index)?.translateToString(true).trimEnd();
-      if (line?.trim()) lines.push(line);
+      if (line?.trim()) lines.push(ghost?.first === index ? line.slice(0, line.indexOf("❯") + 1) : line);
     }
     return lines.join("\n");
   }

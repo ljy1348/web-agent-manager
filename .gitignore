@@ -1,6 +1,7 @@
 node_modules/
 dist/
 release/
+.update/
 android/.gradle/
 android/local.properties
 android/**/build/
@@ -16,12 +17,14 @@ coverage/
 playwright-report/
 test-results/
 artifacts/*
+!artifacts/readme-*.png
 !artifacts/ui-agent-integration.png
 !artifacts/ui-grok-overview.png
 !artifacts/ui-grok-chat.png
 !artifacts/ui-chat-terminal.png
 !artifacts/ui-chat-laptop.png
 !artifacts/ui-cli-auth-popup.png
+!artifacts/ui-discussion-view.png
 !artifacts/ui-file-markdown-preview.png
 !artifacts/ui-file-preview-mobile.png
 !artifacts/ui-github-project-popup.png

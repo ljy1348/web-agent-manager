@@ -5,7 +5,7 @@ import path from "node:path";
 import type { AddressInfo } from "node:net";
 import Database from "better-sqlite3";
 import express from "express";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
@@ -121,6 +121,37 @@ describe("NativeSubagentService", () => {
     expect(service.readDetail(chat, "claude:../../etc/passwd")).toBeNull();
   });
 
+  it("완료 기록이 없는 Claude 백그라운드 작업은 부모가 쉬고 있어도 기록이 답변으로 끝나기 전까지 작업 중이다", () => {
+    const root = makeTempDir("wam-native-claude-background-");
+    const sessionId = "claude-parent-bg";
+    const parentFile = path.join(root, `${sessionId}.jsonl`);
+    fs.writeFileSync(parentFile, "");
+    const subDir = path.join(root, sessionId, "subagents");
+    fs.mkdirSync(subDir, { recursive: true });
+    const file = path.join(subDir, "agent-review1.jsonl");
+    const user = { type: "user", message: { role: "user", content: "리뷰해줘" } };
+    const call = { type: "assistant", message: { role: "assistant", stop_reason: "tool_use", content: [{ type: "tool_use", id: "t1", name: "Bash", input: {} }] } };
+    const result = { type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "ok" }] } };
+    const partial = { type: "assistant", message: { role: "assistant", stop_reason: null, content: [{ type: "text", text: "확인 중" }] } };
+    const answer = { type: "assistant", message: { role: "assistant", stop_reason: "end_turn", content: [{ type: "text", text: "문제 없습니다." }] } };
+    const request = { type: "api-request", id: "r1" };
+    // 기록 내용·부모 상태·기록이 멈춘 시간(분)·완료 기록 여부에 따른 판정을 본다. 부모는 항상 쉬는 중(busy 0)이다.
+    const statusOf = (records: unknown[], idleMinutes: number, chat: Partial<ChatRecord> = {}, finished?: boolean) => {
+      fs.writeFileSync(file, records.map((record) => JSON.stringify(record)).join("\n"));
+      fs.writeFileSync(path.join(subDir, "agent-review1.meta.json"), JSON.stringify({ description: "/code-review", requestShape: "background", finished }));
+      const at = new Date(Date.now() - idleMinutes * 60_000);
+      fs.utimesSync(file, at, at);
+      return new NativeSubagentService(createAdapters()).listForChat(makeChat({ provider: "claude", provider_session_id: sessionId, history_file: parentFile, busy: 0, ...chat })).subagents[0].status;
+    };
+
+    for (const records of [[user], [user, call], [user, call, result, request], [user, partial]]) expect(statusOf(records, 5)).toBe("working");
+    expect(statusOf([user, call, result, answer, request], 0)).toBe("completed");
+    expect(statusOf([user, call, result], 0, {}, true)).toBe("completed");
+    // 강제 종료돼 답변 없이 멈춘 기록은 한도가 지나거나 채팅이 꺼지면 작업 중으로 남기지 않는다.
+    expect(statusOf([user, call], 16)).toBe("completed");
+    expect(statusOf([user, call], 0, { status: "stopped" })).toBe("completed");
+  });
+
   it("Codex state_*.sqlite thread_spawn_edges와 경로 밖 rollout_path 차단을 처리한다", () => {
     const root = makeTempDir("wam-native-codex-");
     const codexHome = path.join(root, ".codex");
@@ -169,6 +200,69 @@ describe("NativeSubagentService", () => {
     const detail = service.readDetail(chat, "codex:child-1");
     expect(detail?.messages.some((m) => m.content.includes("문제 없습니다."))).toBe(true);
     expect(service.readDetail(chat, "codex:child-escape")?.messages).toEqual([]);
+  });
+
+  it("Codex 연결 값이 계속 open이어도 자식 기록의 마지막 턴으로 작업 중과 완료를 가른다", () => {
+    const root = makeTempDir("wam-native-codex-open-");
+    const codexHome = path.join(root, ".codex");
+    const sessDir = path.join(codexHome, "sessions");
+    fs.mkdirSync(sessDir, { recursive: true });
+    const parentFile = path.join(sessDir, "rollout-parent.jsonl");
+    const childFile = path.join(sessDir, "rollout-child.jsonl");
+    fs.writeFileSync(parentFile, "");
+    const stateDb = new Database(path.join(codexHome, "state_5.sqlite"));
+    stateDb.exec(`
+      CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, title TEXT NOT NULL, agent_nickname TEXT, agent_role TEXT, agent_path TEXT);
+      CREATE TABLE thread_spawn_edges (parent_thread_id TEXT NOT NULL, child_thread_id TEXT NOT NULL PRIMARY KEY, status TEXT NOT NULL);
+    `);
+    stateDb.prepare("INSERT INTO threads VALUES ('child-1', ?, 1797750000, 1797750060, '{}', '테스트 실행', null, null, null)").run(childFile);
+    stateDb.prepare("INSERT INTO thread_spawn_edges VALUES ('codex-parent', 'child-1', 'open')").run();
+    stateDb.close();
+    // 실제 기록처럼 자식은 부모 턴을 이어받아 중단 기록 하나를 남긴 뒤 자기 턴을 시작한다.
+    const statusOf = (events: string[], idleMinutes = 0, chat: Partial<ChatRecord> = {}) => {
+      fs.writeFileSync(childFile, events.map((type) => JSON.stringify({ type: "event_msg", payload: { type } })).join("\n"));
+      const at = new Date(Date.now() - idleMinutes * 60_000);
+      fs.utimesSync(childFile, at, at);
+      return new NativeSubagentService(createAdapters(), { homeDir: root }).listForChat(makeChat({ provider: "codex", provider_session_id: "codex-parent", history_file: parentFile, busy: 0, ...chat })).subagents[0].status;
+    };
+    expect(statusOf(["task_started", "turn_aborted", "task_started"], 5)).toBe("working");
+    expect(statusOf(["task_started", "task_complete"])).toBe("completed");
+    expect(statusOf(["task_started", "turn_aborted"])).toBe("stopped");
+    expect(statusOf(["task_started"], 16)).toBe("stopped");
+    expect(statusOf(["task_started"], 0, { status: "stopped" })).toBe("stopped");
+  });
+
+  // #230: 자식을 찾느라 같은 날짜의 기록을 몇 초마다 모두 끝까지 읽어 서버가 멈췄다.
+  it("Codex 날짜 폴더의 기록은 첫 줄만, 파일마다 한 번만 읽는다", () => {
+    const root = makeTempDir("wam-native-codex-scan-");
+    const dir = path.join(root, ".codex", "sessions", "2026", "12", "25");
+    fs.mkdirSync(dir, { recursive: true });
+    const meta = (id: string, source: unknown) => `${JSON.stringify({ type: "session_meta", payload: { id, source, base_instructions: { text: "가".repeat(60_000) } } })}\n`;
+    const parentFile = path.join(dir, "rollout-parent.jsonl");
+    fs.writeFileSync(parentFile, meta("codex-parent", "cli"));
+    for (let index = 0; index < 20; index += 1) fs.writeFileSync(path.join(dir, `rollout-other-${index}.jsonl`), meta(`other-${index}`, "cli") + `${"x".repeat(1024)}\n`.repeat(2048));
+    fs.writeFileSync(path.join(dir, "rollout-child.jsonl"), meta("child-1", { subagent: { thread_spawn: { parent_thread_id: "codex-parent", depth: 1, agent_nickname: "검토자" } } }) + `${JSON.stringify({ type: "event_msg", payload: { type: "task_complete" } })}\n`);
+    const writing = path.join(dir, "rollout-writing.jsonl");
+    fs.writeFileSync(writing, '{"type":"session_meta"');
+
+    const list = (sessionId = "codex-parent") => new NativeSubagentService(createAdapters(), { homeDir: root }).listForChat(makeChat({ provider: "codex", provider_session_id: sessionId, history_file: parentFile })).subagents;
+    const read = vi.spyOn(fs, "readSync");
+    const whole = vi.spyOn(fs, "readFileSync");
+    const bytes = () => read.mock.results.reduce((sum, result) => sum + (typeof result.value === "number" ? result.value : 0), 0);
+    try {
+      expect(list().map((item) => [item.title, item.status])).toEqual([["검토자", "completed"]]);
+      expect(whole).not.toHaveBeenCalled();
+      expect(bytes()).toBeLessThan(22 * 5 * 64 * 1024);
+      read.mockClear();
+      // 다른 채팅이 같은 폴더를 봐도 확인한 기록은 다시 열지 않고, 쓰는 중이던 기록만 다시 본다.
+      expect(list("another-parent")).toEqual([]);
+      expect(read.mock.calls.length).toBeLessThanOrEqual(2);
+      fs.writeFileSync(writing, meta("child-2", { subagent: { thread_spawn: { parent_thread_id: "codex-parent", depth: 1, agent_nickname: "늦은 자식" } } }));
+      expect(list().map((item) => item.title).sort()).toEqual(["검토자", "늦은 자식"]);
+    } finally {
+      read.mockRestore();
+      whole.mockRestore();
+    }
   });
 
   it("Antigravity INVOKE_SUBAGENT와 Swarm(members/plan/board)을 함께 수집한다", () => {

@@ -1,0 +1,45 @@
+
+  /h/sample/grok-probe-demo [Click here to Upgrade]    36k / 256k │ [Dashboard]
+
+
+     ❯ Use ask_user_question once with one single-choice question    6:09 PM
+       whose text is 150 characters long about database choice,
+       with 3 options whose labels are short and descriptions …
+
+
+     ◆ Thought for 14.9s
+
+     질문 길이를 150자로 맞추고, 선택지 설명은 각각 90자를 넘기는    6:09 PM
+     지 확인한 뒤 한 번만 묻겠습니다.
+
+     ◈ Ran count question and option description lengths
+     ◆ Ask Which database engine should we adopt as the primary store for t…
+
+
+    ◆ Waiting for answers: Which database engine should w…   20s ⇣36.6k [stop]
+
+  Help improve Grok                                         [Opt out] [Opt in]
+  Off by default. Opt-in to allow SpaceXSI to retain coding
+  data, e.g., prompts, traces, & metrics, for training and
+  debugging purposes. Change anytime via settings.
+  Read Terms and Privacy Policy.
+
+  ┃
+  ┃  Which database engine should we adopt as the primary store for this
+  ┃  service, weighing consistency, query shape, and operating cost? Choose
+  ┃  one option.
+  ┃
+  ┃
+  ┃  1 (○) Postgres (Recommended)  Relational store with strong consistency,
+  ┃                                mature transactions, and rich SQL for
+  ┃                                joins, constraints, and reporting that
+  ┃                                need durable correctness.
+  ┃  2 (○) MySQL                   Widely deployed relational engine with…
+  ┃  3 (○) SQLite                  Embedded file database with little…
+  ┃  z (○) Type your answer here
+  ┃
+  ┃  ↑/↓ navigate · y copy                                    Enter:submit
+  ┃
+
+  Tab:next answer  │  Esc:scrollback  │  Shift+x:dismiss
+

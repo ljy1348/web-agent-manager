@@ -4,11 +4,13 @@ import fs from "node:fs";
 import { promisify } from "node:util";
 import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetwork } from "../core/network";
+import { isLimitedViewer, requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
+import { requireTrustedNetworkOrMfa } from "../core/network";
+import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
-import { assertGitBranch, type GitWorkspaceService } from "../services/git-workspaces";
+import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
+import type { ChatMoveService } from "../services/chat-move";
 import { GitDataCache } from "../services/git-cache";
 import { GitHunkReviewService, type HunkDecision } from "../services/git-hunk-review";
 import { GithubAutoMergeService } from "../services/github-auto-merge";
@@ -32,17 +34,28 @@ interface GitCommit {
 type GhObject = Record<string, unknown>;
 
 // 지정 작업 디렉터리에서 인자 배열 기반 명령을 실행한다.
-async function run(command: string, args: string[], cwd: string): Promise<string> {
-  const { stdout } = await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env });
-  return stdout.trim();
+export async function run(command: string, args: string[], cwd: string): Promise<string> {
+  try {
+    const { stdout } = command === "git" ? await runGitCommand(cwd, args) : await runFile(command, args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: command === "gh" ? await ghEnvironment(cwd, args) : process.env });
+    return stdout.trim();
+  } catch (error) {
+    // 실패 문구에도 원격 주소의 계정·토큰이 들어올 수 있다.
+    const failure = error as Error & { stderr?: string };
+    failure.message = withoutUrlSecrets(failure.message);
+    if (typeof failure.stderr === "string") failure.stderr = withoutUrlSecrets(failure.stderr);
+    throw failure;
+  }
 }
+
+// 파일 이름의 대괄호·별표를 Git이 패턴으로 해석해 고르지 않은 파일까지 처리하지 않게 한다(#176).
+const LITERAL_PATHS = "--literal-pathspecs";
 
 // `git diff --no-index`는 일반 git diff와 달리 unix diff처럼 차이가 있으면 종료 코드 1을 반환해
 // execFile이 예외로 던진다 — 1은 "차이가 있다"는 정상 결과이므로 stdout을 그대로 쓰고, 그 외 코드만
 // 진짜 실패로 취급한다.
 async function runNoIndexDiff(args: string[], cwd: string): Promise<string> {
   try {
-    return (await runFile("git", args, { cwd, timeout: 30_000, maxBuffer: 5 * 1024 * 1024, env: process.env })).stdout.trim();
+    return (await runGitCommand(cwd, args)).stdout.trim();
   } catch (error) {
     const withStdout = error as { code?: number; stdout?: string };
     if (withStdout.code === 1 && typeof withStdout.stdout === "string") return withStdout.stdout.trim();
@@ -58,7 +71,13 @@ function queryFiles(value: unknown): string[] {
 
 // 파일 API와 같이 내부망에서만 숨김·민감 경로 조회를 허용한다.
 function gitFileAccess(request: Request): { allowHidden: boolean } {
-  return { allowHidden: (request as AuthenticatedRequest).trustedNetwork === true };
+  const { trustedNetwork, authUser } = request as AuthenticatedRequest;
+  return { allowHidden: trustedNetwork === true && authUser?.role === "admin" };
+}
+
+// 원격 주소에 적힌 계정·토큰을 뺀다. 조회 화면은 일반 회원도 본다.
+export function withoutUrlSecrets(text: string): string {
+  return text.replace(/(\w:\/\/)[^/\s]*@/g, "$1").replace(/(\w:\/\/[^\s?#]*)[?#]\S*/g, "$1");
 }
 
 // Git status가 나열한 개별 경로가 파일 API 민감 경로 정책을 통과하는지 확인한다.
@@ -69,6 +88,51 @@ function allowGitFilePath(relativePath: string, request: Request): boolean {
   } catch {
     return false;
   }
+}
+
+// 관리자가 아니면 변경 목록에서도 이름만으로 민감한 파일을 뺀다. diff와 같은 기준이다.
+function visibleGitPaths(paths: Array<string | undefined>, request: Request): boolean {
+  return (request as AuthenticatedRequest).authUser?.role === "admin" || paths.every((file) => !file || allowGitFilePath(file, request));
+}
+
+// `git status --short`의 한 줄에 적힌 경로. 이름을 바꾼 파일은 옛 이름과 새 이름 둘이다.
+function shortStatusPaths(line: string): string[] {
+  return line.startsWith("## ") ? [] : line.slice(2).trim().split(" -> ").map(unquoteGitPath);
+}
+
+// Git이 따옴표로 감싼 경로(8진수로 적은 한글 등)를 원래 글자로 되돌린다.
+function unquoteGitPath(value: string): string {
+  if (!value.startsWith('"') || !value.endsWith('"')) return value;
+  const escapes: Record<string, string> = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", f: "\f", v: "\v" };
+  return Buffer.concat([...value.slice(1, -1).matchAll(/\\([0-7]{3})|\\(.)|([^\\]+)/gs)].map(([, octal, escaped, plain]) => octal ? Buffer.from([parseInt(octal, 8)]) : Buffer.from(escaped ? escapes[escaped] ?? escaped : plain))).toString("utf8");
+}
+
+// 파일 하나의 diff가 다루는 옛 경로와 새 경로. 읽지 못하면 빈 목록이다.
+function diffPaths(section: string): string[] {
+  const header = section.split(/^@@ /m, 1)[0].split("\n");
+  const named = header.flatMap((line) => {
+    const match = /^(?:rename|copy) (?:from|to) (.+)$/.exec(line); if (match) return [unquoteGitPath(match[1])];
+    const file = /^(?:---|\+\+\+) (.+?)\t?$/.exec(line); if (!file || file[1] === "/dev/null") return [];
+    return [unquoteGitPath(file[1]).replace(/^[ab]\//, "")];
+  });
+  if (named.length) return named;
+  // 바이너리나 권한만 바뀐 파일은 첫 줄에만 경로가 있고, 두 경로가 같다.
+  const quoted = /^diff --git ("(?:[^"\\]|\\.)*") "/.exec(header[0]); if (quoted) return [unquoteGitPath(quoted[1]).replace(/^a\//, "")];
+  const rest = header[0].slice("diff --git ".length); const half = (rest.length - 1) / 2; const path = rest.slice(2, half);
+  return rest === `a/${path} b/${path}` ? [path] : [];
+}
+
+// 여러 파일의 diff에서 보여주면 안 되는 파일을 뺀다. 경로를 읽지 못한 파일도 뺀다.
+export function withoutHiddenDiffs(diff: string, allowed: (path: string) => boolean): { diff: string; hiddenFiles: number } {
+  let hiddenFiles = 0;
+  // diff 본문은 공백·+·-·\로 시작하므로, 이 두 줄은 파일 내용으로 흉내 낼 수 없다.
+  const kept = diff.split(/^(?=diff --git |From [0-9a-f]{40} )/m).filter((section) => {
+    if (!section.startsWith("diff --git ")) return true;
+    const paths = diffPaths(section);
+    if (paths.length && paths.every(allowed)) return true;
+    hiddenFiles += 1; return false;
+  });
+  return { diff: kept.join(""), hiddenFiles };
 }
 
 // porcelain status -z 출력을 변경 파일 카드에 필요한 구조로 변환한다.
@@ -88,6 +152,20 @@ function parseStatus(output: string): GitChange[] {
     }
   }
   return changes;
+}
+
+// `git diff --numstat -z` 출력을 경로별 추가·삭제 줄 수로 바꾼다. 바이너리 파일은 줄 수가 없어 뺀다.
+export function parseNumstat(output: string): Map<string, { additions: number; deletions: number }> {
+  const tokens = output.split("\0");
+  const stats = new Map<string, { additions: number; deletions: number }>();
+  for (let index = 0; index < tokens.length; index += 1) {
+    const match = /^(\d+|-)\t(\d+|-)\t([\s\S]*)$/.exec(tokens[index]);
+    if (!match) continue;
+    // 이름이 바뀐 파일은 경로가 비고, 이어지는 두 칸이 옛 이름과 새 이름이다.
+    const path = match[3] || tokens[index += 2];
+    if (match[1] !== "-" && path) stats.set(path, { additions: Number(match[1]), deletions: Number(match[2]) });
+  }
+  return stats;
 }
 
 // git log TSV 출력을 최근 커밋 목록 UI가 바로 쓸 수 있는 구조로 변환한다.
@@ -167,7 +245,17 @@ async function requestWorkspacePath(database: AppDatabase, workspaces: GitWorksp
 }
 
 // 로컬 Git과 gh CLI 기반 GitHub 관리 API를 구성한다.
-export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspaceService, cache = new GitDataCache(), hunkReviews = new GitHunkReviewService(), autoMerges = new GithubAutoMergeService(run)): Router {
+// 손님에게 보일 작업공간에서 맡긴 작업의 폴더와 브랜치를 뺀다.
+function withoutDelegatedWork(database: AppDatabase, projectId: number, info: GitWorkspaceInfo): GitWorkspaceInfo {
+  const rows = database.prepare("SELECT git_branch AS branch FROM chats WHERE project_id = ? AND origin <> 'user' AND worktree_path IS NOT NULL").all(projectId) as Array<{ branch: string | null }>;
+  const hidden = new Set([...rows.map(({ branch }) => branch), ...info.worktrees.filter((item) => item.path !== info.path).map((item) => item.branch)]);
+  // 원격 이름은 origin이 아닐 수 있어 앞부분을 하나씩 떼며 견준다.
+  const delegated = (name: string, remote: boolean): boolean => { if (!remote) return hidden.has(name) || name.startsWith("wam/"); const parts = name.split("/").slice(1); return parts.some((_, index) => { const rest = parts.slice(index).join("/"); return hidden.has(rest) || (index === 0 ? /^wam\// : /^wam\/[0-9a-f]{8}\//).test(rest); }); };
+  const branches = info.branches.filter(({ name, remote }) => name === info.branch || !delegated(name, remote));
+  return { ...info, worktrees: [], branches: branches.map((item) => ({ ...item, checkedOutPath: null })) };
+}
+
+export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspaceService, cache = new GitDataCache(), hunkReviews = new GitHunkReviewService(), autoMerges = new GithubAutoMergeService(run), moves?: Pick<ChatMoveService, "request" | "cancel">): Router {
   const router = Router();
   // 저장소 상태를 바꾸는 요청이 성공하면 그 프로젝트의 캐시를 버린다. 개별 핸들러마다 무효화를 넣는
   // 대신 여기서 한 번에 처리해야 새 쓰기 API가 늘어나도 옛 상태가 남는 실수를 하지 않는다.
@@ -181,7 +269,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     }
     next();
   });
-  // 권한 정책: Git/GitHub 조회는 로그인 사용자에게 허용하고, 저장소 상태를 바꾸는 POST 작업은 관리자만 허용한다.
+  // 권한 정책: Git/GitHub 조회는 로그인 사용자에게 허용하되 코드 내용은 정식 계정만 보고, 저장소 상태를 바꾸는 POST 작업은 관리자만 허용한다.
   router.get("/projects/:id/git", async (request, response, next) => {
     try {
       const projectId = Number(request.params.id);
@@ -196,13 +284,16 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         const [status, log, remotes] = await Promise.all([
           run("git", ["status", "--short", "--branch"], cwd),
           run("git", ["log", `-${commitLimit + 1}`, "--pretty=format:%h%x09%an%x09%ad%x09%s", "--date=iso-strict", ...(ref ? [ref] : [])], cwd).catch(() => ""),
-          run("git", ["remote", "-v"], cwd).catch(() => ""),
+          run("git", ["remote", "-v"], cwd).then(withoutUrlSecrets).catch(() => ""),
         ]);
         const page = withHasMore(log.split("\n").filter(Boolean), commitLimit);
         const pageLog = page.items.join("\n");
         return { status, log: pageLog, commits: parseLog(pageLog), hasMoreCommits: page.hasMore, remotes, ref };
       }, forceRefresh(request));
-      response.json({ ...cached.value, cachedAt: new Date(cached.cachedAt).toISOString() });
+      const status = cached.value.status.split("\n").filter((line) => visibleGitPaths(shortStatusPaths(line), request)).join("\n");
+      // 손님은 커밋을 볼 수 없어 제목과 작성자도 뺀다.
+      const commits = isLimitedViewer(request) ? { log: "", commits: [], hasMoreCommits: false } : {};
+      response.json({ ...cached.value, ...commits, status, cachedAt: new Date(cached.cachedAt).toISOString() });
     } catch (error) {
       next(error);
     }
@@ -211,15 +302,21 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
-      const cached = await cache.read("git-changes", projectId, cwd, async () => ({
-        changes: parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd)),
-      }), forceRefresh(request));
-      response.json({ ...cached.value, cachedAt: new Date(cached.cachedAt).toISOString() });
+      // 채팅 옆 상세 정보 칸은 파일별 줄 수도 함께 보여준다(#130).
+      const withStats = request.query.stats === "1";
+      const cached = await cache.read(withStats ? "git-changes-stats" : "git-changes", projectId, cwd, async () => {
+        const changes = parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd));
+        // 첫 커밋 전이면 비교할 HEAD가 없으므로 줄 수 없이 목록만 돌려준다.
+        const stats = withStats && changes.length ? parseNumstat(await run("git", ["diff", "--numstat", "-z", "HEAD"], cwd).catch(() => "")) : null;
+        return { changes: stats ? changes.map((change) => ({ ...change, ...stats.get(change.path) })) : changes };
+      }, forceRefresh(request));
+      const changes = cached.value.changes.filter((change) => visibleGitPaths([change.path, change.oldPath], request));
+      response.json({ changes, cachedAt: new Date(cached.cachedAt).toISOString() });
     } catch (error) {
       next(error);
     }
   });
-  router.get("/projects/:id/git/diff", async (request, response, next) => {
+  router.get("/projects/:id/git/diff", requireRegularAccount, async (request: AuthenticatedRequest, response, next) => {
     try {
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const access = gitFileAccess(request);
@@ -229,7 +326,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       // untracked(??) 파일은 HEAD와 비교할 대상 자체가 없어 `git diff HEAD`로는 절대 안 잡힌다 — 파일
       // 목록(상태 조회)에는 뜨는데 diff만 항상 비어 보이는 원인이었다. 상태를 다시 조회해 untracked만
       // 골라 파일별로 --no-index(전부 추가된 것으로) diff를 만들어 tracked 변경분 뒤에 이어 붙인다.
-      const statusOutput = await run("git", ["status", "--porcelain=v1", "-z", "--", ...files], cwd);
+      const statusOutput = await run("git", [LITERAL_PATHS, "status", "--porcelain=v1", "-z", "--", ...files], cwd);
       const statusChanges = parseStatus(statusOutput);
       const untrackedFiles = statusChanges
         .filter((change) => change.indexStatus === "?" && change.worktreeStatus === "?")
@@ -246,26 +343,27 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       // core.quotePath 기본값(true)은 파일명에 한글 등 비ASCII 문자가 있으면 8진 이스케이프한 뒤
       // 큰따옴표로 감싸(예: "새파일.md" → "\354\203\210...") 클라이언트의 diff 헤더 경로 파싱(splitDiffSections)이
       // 깨진다 — 꺼서 경로를 원문 그대로 받는다.
-      const trackedDiff = trackedFiles.length ? await run("git", ["-c", "core.quotePath=false", "diff", "--no-ext-diff", "HEAD", "--", ...trackedFiles], cwd) : "";
+      const trackedDiff = trackedFiles.length ? await run("git", [LITERAL_PATHS, "-c", "core.quotePath=false", "diff", "--no-ext-diff", "HEAD", "--", ...trackedFiles], cwd) : "";
+      // 추적하지 않는 파일은 내용 전체가 나오므로 파일 API처럼 관리자에게만 보낸다.
       const untrackedDiffs = await Promise.all(
-        untrackedFiles.map((file) => runNoIndexDiff(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-index", "--", "/dev/null", file], cwd)),
+        (request.authUser?.role === "admin" ? untrackedFiles : []).map((file) => runNoIndexDiff(["-c", "core.quotePath=false", "diff", "--no-ext-diff", "--no-index", "--", "/dev/null", file], cwd)),
       );
       response.json({ diff: [trackedDiff, ...untrackedDiffs].filter(Boolean).join("\n") });
     } catch (error) {
       next(error);
     }
   });
-  router.get("/projects/:id/git/review", async (request, response, next) => {
+  router.get("/projects/:id/git/review", requireRegularAccount, async (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const files = queryFiles(request.query.file);
       if (!files.length || files.length > 50) throw new Error("검토할 파일은 1~50개를 선택해주세요.");
       for (const file of files) resolveNonSensitiveProjectPath(cwd, file, false, gitFileAccess(request));
-      response.json(await hunkReviews.snapshot(cwd, files));
+      response.json(await hunkReviews.snapshot(cwd, files, request.authUser?.role === "admin"));
     } catch (error) { next(error); }
   });
-  router.post("/projects/:id/git/hunks/decision", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/git/hunks/decision", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
@@ -278,21 +376,26 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       response.json(result);
     } catch (error) { next(error); }
   });
-  router.get("/projects/:id/git/commit/:revision", async (request, response, next) => {
+  router.get("/projects/:id/git/commit/:revision", requireRegularAccount, async (request, response, next) => {
     try {
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const revision = String(request.params.revision ?? "");
       assertRevision(revision);
+      // 파일 하나의 식별자를 넣어 내용을 바로 읽지 못하게 커밋만 받고, 파일 API처럼 민감 파일의 변경은 뺀다.
+      const commit = `${revision}^{commit}`;
+      const names = (await runGitCommand(cwd, ["show", "--name-only", "--no-renames", "-z", "--format=", commit])).stdout;
+      const hiddenFiles = [...new Set(names.split("\0").filter(Boolean))].filter((file) => !allowGitFilePath(file, request));
       // 커밋 메타와 패치를 따로 받아 화면이 원문에서 제목·본문을 다시 잘라내지 않게 한다.
       const [meta, diff] = await Promise.all([
-        run("git", ["show", "--no-ext-diff", "--no-patch", "--format=%H%n%an%n%ae%n%aI%n%s%n%b", revision], cwd),
-        run("git", ["show", "--no-ext-diff", "--patch", "--format=", revision], cwd),
+        run("git", ["show", "--no-ext-diff", "--no-patch", "--format=%H%n%an%n%ae%n%aI%n%s%n%b", commit], cwd),
+        run("git", ["show", "--no-ext-diff", "--patch", "--format=", commit, ...hiddenFiles.length ? ["--", ":(top)", ...hiddenFiles.map((file) => `:(top,exclude,literal)${file}`)] : []], cwd),
       ]);
       const [hash = "", author = "", email = "", date = "", subject = "", ...bodyLines] = meta.split("\n");
       response.json({
         revision,
         commit: { hash, author, email, date, subject, body: bodyLines.join("\n").trim() },
         diff,
+        hiddenFiles: hiddenFiles.length,
       });
     } catch (error) {
       next(error);
@@ -300,7 +403,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   });
   // diff의 hunk 사이에 감춰진 원본 줄을 화면에서 펼칠 수 있도록 파일 내용을 줄 단위로 돌려준다.
   // rev를 주면 그 커밋 시점, 없으면 현재 작업 트리 기준이다.
-  router.get("/projects/:id/git/blob", async (request, response, next) => {
+  // 파일 내용을 그대로 돌려주므로 파일 API처럼 관리자만 쓴다(#176).
+  router.get("/projects/:id/git/blob", requireAdmin, async (request, response, next) => {
     try {
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const relativePath = String(request.query.path ?? "");
@@ -327,7 +431,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
       const chatId = Number(request.query.chatId);
-      response.json(await workspaces.describe(Number(request.params.id), Number.isInteger(chatId) && chatId > 0 ? chatId : null));
+      const info = await workspaces.describe(Number(request.params.id), Number.isInteger(chatId) && chatId > 0 ? chatId : null);
+      response.json(isLimitedViewer(request) ? withoutDelegatedWork(database, Number(request.params.id), info) : info);
     } catch (error) {
       next(error);
     }
@@ -336,7 +441,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   router.get("/projects/:id/git/workspaces", async (request, response, next) => {
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
-      response.json({ workspaces: await workspaces.listWorkspaces(Number(request.params.id)) });
+      // 맡긴 작업의 작업 폴더도 들어 있어 손님에게는 목록을 주지 않는다.
+      response.json({ workspaces: isLimitedViewer(request) ? [] : await workspaces.listWorkspaces(Number(request.params.id)) });
     } catch (error) {
       next(error);
     }
@@ -368,6 +474,21 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       next(error);
     }
   });
+  // 실행 중인 채팅도 대화를 이어 가며 다른 worktree로 옮긴다. 일하는 중이면 끝난 뒤에 옮긴다(#267).
+  router.post("/projects/:id/git/move", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!workspaces || !moves) throw new Error("채팅 이동이 준비되지 않았습니다.");
+      const projectId = Number(request.params.id);
+      const chatId = Number(request.body?.chatId);
+      // 다른 프로젝트의 채팅이면 여기서 오류가 난다.
+      workspaces.workspacePath(projectId, chatId);
+      if (request.body?.cancel === true) moves.cancel(chatId);
+      else await moves.request(chatId, String(request.body?.path ?? ""), request.authUser!);
+      response.json(await workspaces.describe(projectId, chatId));
+    } catch (error) {
+      next(error);
+    }
+  });
   router.post("/projects/:id/git/worktree", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
@@ -382,7 +503,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     }
   });
   // 작업이 끝난 worktree 정리. 미커밋 변경이 있으면 기본 거부하고 force에서만 지운다.
-  router.delete("/projects/:id/git/worktree", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.delete("/projects/:id/git/worktree", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
       const projectId = Number(request.params.id);
@@ -404,7 +525,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const message = String(request.body?.message ?? "").trim();
       if (!files.length || !message || message.length > 500) throw new Error("커밋 파일과 메시지가 필요합니다.");
       for (const file of files) resolveProjectPath(cwd, file, false);
-      await run("git", ["add", "--", ...files], cwd);
+      await run("git", [LITERAL_PATHS, "add", "--", ...files], cwd);
       const output = await run("git", ["commit", "-m", message], cwd);
       writeAudit(database, request.authUser!.id, "git.commit", "project", projectId, { files, message });
       response.json({ output });
@@ -415,20 +536,20 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   // 선택한 파일·폴더의 커밋되지 않은 변경을 되돌린다(롤백). git status로 선택 경로를 다시 나눠 추적
   // 파일은 HEAD 기준으로 복원하고(수정·삭제·스테이지된 신규 파일 모두 포함), untracked 파일은 git이
   // 되돌릴 원본이 없어 삭제한다. 커밋 손실과 같은 급으로 되돌릴 수 없는 작업이라 신뢰 네트워크로 제한한다.
-  router.post("/projects/:id/git/discard", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/git/discard", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       const projectId = Number(request.params.id);
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       const files = Array.isArray(request.body?.files) ? request.body.files.filter((item: unknown) => typeof item === "string") as string[] : [];
       if (!files.length) throw new Error("되돌릴 파일을 선택해주세요.");
       for (const file of files) resolveProjectPath(cwd, file, false);
-      const statusOutput = await run("git", ["status", "--porcelain=v1", "-z", "--", ...files], cwd);
+      const statusOutput = await run("git", [LITERAL_PATHS, "status", "--porcelain=v1", "-z", "--", ...files], cwd);
       const untrackedFiles = parseStatus(statusOutput)
         .filter((change) => change.indexStatus === "?" && change.worktreeStatus === "?")
         .map((change) => change.path);
       const trackedFiles = files.filter((file) => !untrackedFiles.includes(file));
-      if (trackedFiles.length) await run("git", ["restore", "--source=HEAD", "--staged", "--worktree", "--", ...trackedFiles], cwd);
-      if (untrackedFiles.length) await run("git", ["clean", "-fd", "--", ...untrackedFiles], cwd);
+      if (trackedFiles.length) await run("git", [LITERAL_PATHS, "restore", "--source=HEAD", "--staged", "--worktree", "--", ...trackedFiles], cwd);
+      if (untrackedFiles.length) await run("git", [LITERAL_PATHS, "clean", "-fd", "--", ...untrackedFiles], cwd);
       writeAudit(database, request.authUser!.id, "git.discard", "project", projectId, { files, untrackedFiles });
       response.status(204).end();
     } catch (error) {
@@ -627,12 +748,12 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       next(error);
     }
   });
-  router.get("/projects/:id/github/pr/:number/diff", async (request, response, next) => {
+  router.get("/projects/:id/github/pr/:number/diff", requireRegularAccount, async (request, response, next) => {
     try {
       const cwd = await requestWorkspacePath(database, workspaces, request, Number(request.params.id));
       const number = issueNumber(request.params.number);
       const diff = await run("gh", ["pr", "diff", String(number), "--patch", "--color", "never"], cwd);
-      response.json({ diff });
+      response.json(withoutHiddenDiffs(diff, (file) => allowGitFilePath(file, request)));
     } catch (error) {
       next(error);
     }
@@ -692,7 +813,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       next(error);
     }
   });
-  router.post("/projects/:id/github/pr/:number/merge", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/github/pr/:number/merge", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (request.body?.confirm !== true) throw new Error("PR 병합 확인이 필요합니다.");
       const projectId = Number(request.params.id);
@@ -708,7 +829,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       next(error);
     }
   });
-  router.post("/projects/:id/github/pr/:number/auto-merge", requireAdmin, requireTrustedNetwork, async (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/github/pr/:number/auto-merge", requireAdmin, requireTrustedNetworkOrMfa, async (request: AuthenticatedRequest, response, next) => {
     try {
       if (request.body?.confirm !== true) throw new Error("조건부 자동 merge 확인이 필요합니다.");
       const projectId = Number(request.params.id);

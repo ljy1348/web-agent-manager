@@ -4,11 +4,13 @@
 
 ## 환경변수와 신뢰 네트워크
 
-`.env.example`을 참고해 systemd의 `EnvironmentFile` 또는 실행 환경에 설정한다. `WEB_AGENT_MANAGER_PROJECTS_DIR`은 GitHub 저장소의 기본 clone 경로이고, 프로젝트 등록은 관리자 전용 기능이라 기본적으로 경로 제한이 없다. 특정 디렉터리로만 제한하고 싶을 때만 `WEB_AGENT_MANAGER_ALLOWED_ROOTS`에 쉼표로 구분해 등록한다. 외부 접속 시에는 HTTPS reverse proxy를 사용하고 `WEB_AGENT_MANAGER_PUBLIC_URL`을 대표 origin과 일치시킨다. 여러 외부 Host를 함께 쓰면 프록시가 원래 프로토콜을 `X-Forwarded-Proto`로 전달해야 WebSocket Origin 검증이 같은 HTTPS 연결로 판정한다.
+`.env.example`을 참고해 systemd의 `EnvironmentFile` 또는 실행 환경에 설정한다. 감시 스크립트로 운영하면 같은 값을 `data/server.env`(실행 계정 소유, `chmod 600`)에 적어 두면 서버가 시작할 때 읽는다. 이미 지정된 환경변수가 파일보다 우선한다. `WEB_AGENT_MANAGER_PROJECTS_DIR`은 GitHub 저장소의 기본 clone 경로이고, 프로젝트 등록은 관리자 전용 기능이라 기본적으로 경로 제한이 없다. 특정 디렉터리로만 제한하고 싶을 때만 `WEB_AGENT_MANAGER_ALLOWED_ROOTS`에 쉼표로 구분해 등록한다. 외부 접속 시에는 HTTPS reverse proxy를 사용하고 `WEB_AGENT_MANAGER_PUBLIC_URL`을 대표 origin과 일치시킨다. 여러 외부 Host를 함께 쓰면 프록시가 원래 프로토콜을 `X-Forwarded-Proto`로 전달해야 WebSocket Origin 검증이 같은 HTTPS 연결로 판정한다.
 
 이전 이름으로 설치한 환경은 기존 `MYAGENT_*` 변수를 계속 읽지만 새 `WEB_AGENT_MANAGER_*` 값이 있으면 이를 우선한다. 기존 로그인 쿠키와 `.myagent-uploads` 첨부 경로도 읽기 호환하며, 새 세션·첨부·tmux·소켓·MCP 등록에는 `web-agent-manager` 이름만 사용한다.
 
 파일 탭의 점 파일과 `.env`·`.git` 같은 민감 경로는 요청마다 접속 주소를 다시 판정해 신뢰 네트워크에서만 표시한다. 기본 대역은 loopback, RFC1918, CGNAT `100.64.0.0/10`, IPv6 ULA·link-local이며 `100.*` 전체를 허용하지 않는다. 추가 VPN 대역은 `WEB_AGENT_MANAGER_TRUSTED_NETWORKS`에 CIDR을 쉼표로 지정한다. reverse proxy를 사용할 때는 프록시 자체 주소만 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`에 명시해야 전달된 클라이언트 주소를 신뢰한다. 이 값을 설정하지 않으면 프록시 뒤의 요청은 접속 주소가 항상 프록시 자신(로컬)으로 보여 외부 접속까지 내부망으로 오판정되므로, `X-Forwarded-For`·`Forwarded`·`X-Real-IP`·`CF-Connecting-IP`·`True-Client-IP` 중 하나라도 붙은 요청은 내부망으로 보지 않는다. 즉 도메인으로 들어오는 접속은 기본적으로 외부망이고, 내부망 기능은 `192.168.x.x` 같은 주소로 직접 접속할 때만 열린다.
+
+프록시를 거친 접속은 전달 헤더(`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP` 등)로 알아보고 외부망으로 다룬다. `PUBLIC_URL`이 HTTPS인데 `TRUSTED_PROXIES`와 `TRUSTED_NETWORKS`를 모두 비워 두면, 암호화되지 않은 요청은 `http://내부IP:포트`로 직접 연 것까지 모두 외부망으로 다룬다. 전달 헤더와 Host를 지우는 터널과 구별할 근거가 없기 때문이다. 로그인과 채팅은 되고 삭제·숨김 파일처럼 내부망이 필요한 기능만 막힌다. 첫 관리자도 만들 수 없으므로 먼저 둘 중 하나를 설정한다. 프록시가 같은 서버에 있으면 `TRUSTED_NETWORKS`에 loopback(`127.0.0.0/8`, `::1`)을 적지 않는다. 전달 헤더를 지우는 프록시를 쓰면 헤더를 보내도록 바꾸거나 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`를 지정한다.
 
 `WEB_AGENT_MANAGER_TRUSTED_PROXIES` 지정은 "이 프록시를 거친 요청을 통과시킨다"는 뜻이 아니라 "이 프록시가 전달한 방문자 주소를 믿는다"는 뜻이다. 지정하면 판정 근거가 프록시 주소에서 `X-Forwarded-For`의 실제 방문자 주소로 바뀔 뿐이라, 도메인 접속은 방문자 주소가 공인 IP이므로 여전히 외부망이다. 도메인 경유로도 내부망 기능을 열려면 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`(프록시 주소)와 `WEB_AGENT_MANAGER_TRUSTED_NETWORKS`(허용할 공인 IP)를 모두 지정해야 하는데, 그 공인 IP를 공유하는 모든 기기가 민감 경로에 접근하게 되고 가정용 회선은 주소가 바뀌므로 권장하지 않는다. 또한 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`를 실제 프록시보다 넓게 잡으면 `X-Forwarded-For`를 위조해 내부망 판정을 얻을 수 있으므로 주소를 정확히 적는다.
 
@@ -51,7 +53,7 @@ tmux new-session -d -s web-agent-manager-server -c /경로/web-agent-manager bas
 tmux send-keys -t web-agent-manager-server 'bash scripts/run-server-supervised.sh' Enter
 ```
 
-이 스크립트는 `npm start`와 같은 프로덕션 명령(`NODE_ENV=production node dist/server/src/server/index.js`)을 실행하고,
+이 스크립트는 프로덕션 서버(`NODE_ENV=production node dist/server/src/server/index.js`)를 직접 실행하고(`npm start`의 업데이트 실행기는 거치지 않는다),
 프로세스 생존과 `/health` 응답을 함께 감시한다. 프로세스가 종료되면 다시 띄우고, 프로세스는 살아 있는데 헬스가 연속 실패하면
 정상 종료를 시도한 뒤 응답이 없을 때 강제 종료하고 재시작한다. 프로세스가 남아 있어도 요청에 응답하지 못하는 상태가
 있을 수 있으므로 생존 여부만으로 장애를 판정하지 않는다.

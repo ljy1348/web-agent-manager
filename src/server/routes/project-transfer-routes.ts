@@ -1,6 +1,7 @@
 import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { requireMainOrTrustedNetwork, requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "../services/federation";
 import { scanProject, type ProjectTransferReceiver, type ProjectTransferSender } from "../services/project-transfer";
@@ -26,7 +27,7 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
     const scan = scanProject(project.path);
     response.json({ fileCount: scan.fileCount, bytes: scan.bytes, steps: scan.steps, warnings: scan.warnings.slice(0, 50), busyChats: busyChatIds(database, project.id) });
   });
-  router.post("/projects/:id/transfer", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/projects/:id/transfer", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const project = activeProject(database, request);
     const nodeId = String(request.body?.nodeId ?? "");
     if (!federation.get(nodeId)) return response.status(404).json({ error: "연결된 컴퓨터를 찾을 수 없습니다." });
@@ -35,8 +36,8 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
     const destinationPath = typeof request.body?.destinationPath === "string" && request.body.destinationPath.trim() ? request.body.destinationPath.trim() : undefined;
     const name = typeof request.body?.name === "string" && request.body.name.trim() ? request.body.name.trim() : project.name;
     const scan = scanProject(project.path);
-    void sender.start(nodeId, project.id, project.path, scan, { name, destinationPath, sourcePath: project.path, steps: scan.steps }).then((transfer) => {
-      writeAudit(database, request.authUser!.id, "project.transfer", "project", project.id, { nodeId, destination: transfer.destination, files: scan.fileCount, bytes: scan.bytes, steps: scan.steps.length });
+    void sender.start(nodeId, project.id, project.path, scan, { name, destinationPath, sourcePath: project.path, steps: scan.steps, install: request.body?.install === true }).then((transfer) => {
+      writeAudit(database, request.authUser!.id, "project.transfer", "project", project.id, { nodeId, destination: transfer.destination, files: scan.fileCount, bytes: scan.bytes, steps: scan.steps.length, install: request.body?.install === true });
       response.status(202).json({ transfer, warnings: scan.warnings.slice(0, 50) });
     }).catch(next);
   });
@@ -47,13 +48,13 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
   });
 
   // 아래는 대상(서브) 쪽 API. 메인 WAM이 federation 연결 토큰으로 호출한다.
-  router.post("/project-transfer/uploads", requireAdmin, requireNonTemporarySession, (request, response) => {
+  router.post("/project-transfer/uploads", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request, response) => {
     response.status(201).json(receiver.startUpload(request.body?.plan));
   });
-  router.post("/project-transfer/uploads/:id/chunks/:index", requireAdmin, requireNonTemporarySession, (request, response, next) => {
+  router.post("/project-transfer/uploads/:id/chunks/:index", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request, response, next) => {
     void receiver.appendChunk(String(request.params.id), Number(request.params.index), request).then((result) => response.json(result)).catch(next);
   });
-  router.post("/project-transfer/uploads/:id/complete", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/project-transfer/uploads/:id/complete", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
     void receiver.completeUpload(String(request.params.id)).then((job) => {
       writeAudit(database, request.authUser!.id, "project.transfer_receive", "project", job.projectId, { federation: Boolean(request.federationAuthenticated), path: job.projectPath, steps: job.steps.length });
       response.status(201).json({ job });

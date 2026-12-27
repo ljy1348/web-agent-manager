@@ -1,8 +1,8 @@
 import { spawnSync } from "node:child_process";
-import { directTerminalExists, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
+import { directTerminalExists, pasteDirectTerminal, resizeDirectTerminal, writeDirectTerminal } from "./direct-terminal";
 
 // 직접 PTY(Windows 노드, #144)로 띄운 세션은 tmux 대신 같은 키를 제어 문자로 PTY에 쓴다.
-const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B" } as const;
+const KEY = { enter: "\r", escape: "\x1b", backspace: "\x7f", shiftTab: "\x1b[Z", left: "\x1b[D", right: "\x1b[C", down: "\x1b[B", up: "\x1b[A", tab: "\t" } as const;
 
 interface TmuxResult {
   status: number | null;
@@ -23,9 +23,41 @@ function assertTmuxSuccess(result: TmuxResult, fallback: string): void {
   throw new Error(message || fallback);
 }
 
+// tmux 명령 파일의 큰따옴표 문자열로 적는다. 변수, 홈 경로, 줄바꿈으로 풀리는 글자는 풀리지 않게 바꾼다.
+function tmuxQuote(value: string): string {
+  return `"${value.replace(/[\\"$]/g, "\\$&").replace(/[~\x00-\x1f\x7f]/g, (char) => `\\${char.charCodeAt(0).toString(8).padStart(3, "0")}`)}"`;
+}
+
+// CLI를 새 tmux 세션에서 띄운다. 명령 인자는 다른 계정도 프로세스 목록에서 볼 수 있고 tmux 서버를 처음 띄운 명령은 계속 남으므로,
+// 환경변수는 인자가 아니라 표준 입력으로 넘긴다. tmux 서버의 환경에도 넣지 않아 다른 채팅이 물려받지 않는다.
+export function startTmuxSession(name: string, options: { cols: number; rows: number; cwd: string; env: Record<string, string>; command: string; args: string[] }): { status: number | null; stderr: string } {
+  const words = ["new-session", "-d", "-s", name, "-x", String(options.cols), "-y", String(options.rows), "-c", options.cwd,
+    ...Object.entries(options.env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), "--", options.command, ...options.args];
+  return spawnSync("tmux", ["start-server", ";", "source-file", "-"], { encoding: "utf8", input: `${words.map(tmuxQuote).join(" ")}\n` });
+}
+
+const NAMED_KEYS: Record<string, string> = { Enter: KEY.enter, Escape: KEY.escape, Up: KEY.up, Down: KEY.down, Tab: KEY.tab, BTab: KEY.shiftTab, "C-u": "\x15", "C-c": "\x03" };
+
+// 이름 있는 키나 글자 키 하나를 보낸다. 질문 화면에 답할 때 쓴다(#227).
+export function sendTmuxKey(tmuxName: string, key: string): void {
+  const named = NAMED_KEYS[key];
+  if (named === undefined) { sendTmuxText(tmuxName, key); return; }
+  if (writeDirectTerminal(tmuxName, named)) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), key], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 키를 보내지 못했습니다.");
+}
+
+// 글에 섞인 제어 문자를 뺀다. 붙여넣기 도중에 ESC 등이 있으면 나머지가 붙여넣은 글이 아니라 키 입력이 된다.
+export function pasteableText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
 // 프롬프트를 브래킷 붙여넣기로 보내 TUI가 빠른 키 입력 burst로 오인하지 않게 한다.
-export function pastePromptToTmux(tmuxName: string, text: string): void {
-  if (writeDirectTerminal(tmuxName, `\x1b[200~${text}\x1b[201~`)) return;
+export function pastePromptToTmux(tmuxName: string, rawPrompt: string): void {
+  const prompt = pasteableText(rawPrompt);
+  // `@파일`이나 `$스킬`로 끝나면 추천 목록이 열려 Enter가 전송 대신 추천을 고른다. 빈칸을 붙여 목록을 닫는다(#246).
+  const text = /(?:^|\s)[@$]\S*$/.test(prompt) ? `${prompt} ` : prompt;
+  if (pasteDirectTerminal(tmuxName, text)) return;
   const bufferName = `web_agent_manager_prompt_${process.pid}_${Date.now()}_${Math.random().toString(36).slice(2)}`;
   const load = spawnSync("tmux", ["load-buffer", "-b", bufferName, "-"], { input: text, encoding: "utf8" });
   assertTmuxSuccess(load, "tmux 입력 버퍼를 만들지 못했습니다.");
@@ -52,6 +84,20 @@ export function sendTmuxEscape(tmuxName: string): void {
   if (writeDirectTerminal(tmuxName, KEY.escape)) return;
   const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "Escape"], { encoding: "utf8" });
   assertTmuxSuccess(result, "tmux에 Escape 키를 보내지 못했습니다.");
+}
+
+// Claude의 "대기 중인 글 바로 보내기" 단축키(Ctrl+X, Ctrl+S)를 보낸다(#133).
+export function sendTmuxClaudeSendNow(tmuxName: string): void {
+  if (writeDirectTerminal(tmuxName, "\x18\x13")) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "C-x", "C-s"], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
+}
+
+// agy의 "대기 중인 글 바로 보내기" 단축키(Alt+M)를 보낸다. 쌓인 글을 모두 한 메시지로 합쳐 보낸다(#226).
+export function sendTmuxAgySendNow(tmuxName: string): void {
+  if (writeDirectTerminal(tmuxName, "\x1bm")) return;
+  const result = spawnSync("tmux", ["send-keys", "-t", exactTmuxTarget(tmuxName), "M-m"], { encoding: "utf8" });
+  assertTmuxSuccess(result, "tmux에 바로 보내기 키를 보내지 못했습니다.");
 }
 
 // tmux pane에 실제 Backspace 키 이벤트를 count번 보낸다.

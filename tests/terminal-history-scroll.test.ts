@@ -101,6 +101,19 @@ describe("터미널 기록 스크롤", () => {
     fs.rmSync(dataDir, { recursive: true, force: true });
   });
 
+  it("터미널을 보는 화면이 없어지면 기록 보기를 끝내 상태 판정을 되살린다(#172)", () => {
+    const { dataDir, database, manager, chatId, terminal } = buildManager();
+    const release = (manager as unknown as { releaseTerminalView(chatId: number): void }).releaseTerminalView.bind(manager);
+    release(chatId);
+    expect(exitTmuxCopyMode).not.toHaveBeenCalled();
+    manager.scrollTerminal(chatId, 12);
+    release(chatId);
+    expect(exitTmuxCopyMode).toHaveBeenCalledWith("web-agent-manager-test-scroll");
+    expect((terminal as { copyMode?: boolean }).copyMode).toBe(false);
+    database.close();
+    fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+
   it("기록을 올려둔 상태에서 키를 입력하면 실시간 화면으로 되돌린 뒤 전달한다", () => {
     const { dataDir, database, manager, chatId, terminal, write, userId } = buildManager();
     manager.scrollTerminal(chatId, 5);

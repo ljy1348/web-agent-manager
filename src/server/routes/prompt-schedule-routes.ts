@@ -15,6 +15,8 @@ function scheduleInput(body: Record<string, unknown> | undefined): PromptSchedul
     dailyTime: typeof body?.dailyTime === "string" ? body.dailyTime : "",
     timezone: typeof body?.timezone === "string" ? body.timezone : "",
     runDate: typeof body?.runDate === "string" ? body.runDate : null,
+    weekdays: Array.isArray(body?.weekdays) ? body.weekdays as number[] : null,
+    intervalMinutes: body?.intervalMinutes == null ? null : Number(body.intervalMinutes),
     enabled: body?.enabled !== false,
   };
 }

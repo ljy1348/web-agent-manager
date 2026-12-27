@@ -2,7 +2,10 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 
+type LogKind = "server" | "client" | "app" | "boot";
+
 interface LogReadResult {
+  kind?: LogKind;
   date: string;
   dates: string[];
   lines: string[];
@@ -17,7 +20,7 @@ const LEVEL_CLASS = /^\S+ (DEBUG|INFO|WARN|ERROR)\b/;
 // 연결 컴퓨터는 federation 중계(/federation/nodes/:id/api)로 같은 조회 API를 호출한다.
 export function ServerLogCard({ nodes }: { nodes: ConnectedComputer[] }): React.ReactElement {
   const [target, setTarget] = useState(LOCAL);
-  const [kind, setKind] = useState<"server" | "client">("server");
+  const [kind, setKind] = useState<LogKind>("server");
   const [date, setDate] = useState("");
   const [level, setLevel] = useState("info");
   const [search, setSearch] = useState("");
@@ -37,6 +40,8 @@ export function ServerLogCard({ nodes }: { nodes: ConnectedComputer[] }): React.
       const data = await api(`${prefix}/logs/server?${params}`);
       // 옛 버전 WAM 등 형식이 다른 응답에서 카드가 아니라 설정 화면 전체가 깨지지 않도록 형태를 확인한다.
       if (!Array.isArray(data?.lines) || !Array.isArray(data?.dates)) throw new Error("로그 조회를 지원하지 않는 WAM 버전입니다.");
+      // 이전 버전은 모르는 종류를 서버 로그로 돌려준다. 다른 로그를 잘못 보여주지 않는다(#182).
+      if (data.kind && data.kind !== kind) throw new Error("이 컴퓨터의 WAM은 앱 기록 조회를 지원하지 않는 이전 버전입니다.");
       setResult(data);
     } catch (error: any) {
       setResult(null);
@@ -57,10 +62,10 @@ export function ServerLogCard({ nodes }: { nodes: ConnectedComputer[] }): React.
         <option value={LOCAL}>이 WAM</option>
         {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
       </select></label>
-      <label>종류<select value={kind} onChange={(event) => resetDate(setKind)(event.target.value as "server" | "client")}><option value="server">서버</option><option value="client">클라이언트</option></select></label>
-      <label>날짜<select value={date || result?.date || ""} onChange={(event) => setDate(event.target.value)}>
+      <label>종류<select value={kind} onChange={(event) => resetDate(setKind)(event.target.value as LogKind)}><option value="server">서버</option><option value="client">클라이언트</option><option value="app">앱 (시작·연결 오류)</option><option value="boot">앱의 서버 출력</option></select></label>
+      {(kind === "server" || kind === "client") && <label>날짜<select value={date || result?.date || ""} onChange={(event) => setDate(event.target.value)}>
         {(result?.dates.length ? result.dates : [result?.date || ""]).map((item) => <option key={item} value={item}>{item || "오늘"}</option>)}
-      </select></label>
+      </select></label>}
       <label>레벨<select value={level} onChange={(event) => setLevel(event.target.value)}><option value="debug">전체</option><option value="info">INFO 이상</option><option value="warn">WARN 이상</option><option value="error">ERROR</option></select></label>
       <label className="server-log-search">검색<input value={search} onChange={(event) => setSearch(event.target.value)} placeholder="경로, IP, 메시지…" /></label>
       <div className="slack-settings-actions"><button type="submit" className="primary" disabled={loading}>검색</button><button type="button" disabled={loading} onClick={() => void load()}>새로고침</button></div>
@@ -68,7 +73,7 @@ export function ServerLogCard({ nodes }: { nodes: ConnectedComputer[] }): React.
     {status && <p className="server-log-status" role="alert">{status}</p>}
     {result && <p className="server-log-summary">{result.truncated ? `조건에 맞는 ${result.matched.toLocaleString()}줄 중 마지막 ${result.lines.length.toLocaleString()}줄` : `${result.lines.length.toLocaleString()}줄`}</p>}
     <div ref={linesRef} className="server-log-lines" role="log" aria-label="로그 내용" aria-busy={loading}>
-      {result && result.lines.length === 0 && !loading && <p className="server-log-empty">표시할 로그가 없습니다.</p>}
+      {result && result.lines.length === 0 && !loading && <p className="server-log-empty">{kind === "app" || kind === "boot" ? "남은 기록이 없습니다. 이 기록은 macOS·Windows 앱에서만 남습니다." : "표시할 로그가 없습니다."}</p>}
       {result?.lines.map((line, index) => <div key={index} className={`server-log-line level-${(line.match(LEVEL_CLASS)?.[1] ?? "").toLowerCase()}`}>{line}</div>)}
     </div>
   </article>;

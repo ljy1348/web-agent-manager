@@ -8,6 +8,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase } from "../src/server/core/database";
 import { ApprovalService } from "../src/server/services/approval";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import { ClaudeAdapter, readClaudePlanSidebarDraft } from "../src/server/providers/claude";
 import { CodexStructuredSessionAdapter, type CodexStructuredClient } from "../src/server/providers/codex-structured-session";
 import { interactiveQuestionPayload, planReviewPayload } from "../src/client/lib/approvals";
 import { ApprovalCard } from "../src/client/components/ApprovalCard";
@@ -111,6 +112,61 @@ describe("인터랙티브 질문 카드 및 Plan 검토 카드", () => {
     expect(agySpec?.mode).toBe("terminal_menu");
     expect(agySpec?.questions[0]?.isOther).toBe(true);
     expect(agySpec?.questions[0]?.options).toHaveLength(3);
+
+    // 실측 Antigravity 1.6.1 ask_question 화면: 이전 번호 목록·사고 요약·가로선 위 텍스트는 제외하고
+    // 구분선 아래 질문만 추출하며, Write-in... 선택지를 직접 입력(isOther)으로 인식한다.
+    const agyLiveScreen = [
+      "이전 답변:",
+      "1. 과거 항목",
+      "▸ Thought for 5s, 188 tokens",
+      "  internal thought...",
+      "Question",
+      "────────────────────────────────────────",
+      "Question 1/1: 선호하는 색상은?",
+      "> 1. 빨강",
+      "  2. 파랑",
+      "  3. Write-in...",
+      "↑/↓ Navigate · enter Select · esc Cancel",
+    ].join("\n");
+    const liveHint = agyAdapter.detectApproval(agyLiveScreen);
+    expect(liveHint?.question).toBe("Question 1/1: 선호하는 색상은?");
+    expect(liveHint?.options?.map((o) => o.label)).toEqual(["빨강", "파랑", "Write-in..."]);
+    const liveSpec = interactiveQuestionPayload({
+      request_type: "tool_permission_prompt",
+      provider: "antigravity",
+      request_payload: JSON.stringify({
+        summary: liveHint?.summary,
+        interactiveQuestion: true,
+        question: liveHint?.question,
+        options: liveHint?.options,
+      }),
+    });
+    expect(liveSpec?.mode).toBe("terminal_menu");
+    expect(liveSpec?.questions[0]?.question).toBe("Question 1/1: 선호하는 색상은?");
+    expect(liveSpec?.questions[0]?.isOther).toBe(true);
+  });
+
+  it("agy가 여러 질문을 할 때 마지막 질문도 답변 카드로 만든다 (#225)", () => {
+    // 실측 agy 1.6.4: 마지막 질문만 안내줄이 "enter Submit All"이고 맨 아래에 "esc to cancel"이 남는다.
+    const adapter = new AntigravityAdapter();
+    const screen = [
+      "? 어디까지 반영할까요?",
+      "Question",
+      "─".repeat(60),
+      "Question 2/2: 어디까지 반영할까요?",
+      "> 1. (Recommended) 문서 전체에 반영",
+      "  2. 두 파일에만 반영",
+      "  3. Write-in...",
+      "",
+      "  ↑/↓ Navigate · ← Back · enter Submit All · esc Skip",
+      `esc to cancel${" ".repeat(60)}Gemini Neon · high`,
+    ].join("\n");
+    const hint = adapter.detectApproval(screen);
+    expect(hint).toMatchObject({ requestType: "tool_permission_prompt", executionPermission: false, question: "Question 2/2: 어디까지 반영할까요?" });
+    expect(hint?.options?.map(({ index }) => index)).toEqual(["1", "2", "3"]);
+    // 질문은 자동 승인하지 않으며, 답을 기다리는 동안 작업 중으로 보지 않는다.
+    expect(adapter.resolveApprovalInput("accept", "tool_permission_prompt", screen)).toBeNull();
+    expect(adapter.isBusy(screen)).toBe(false);
   });
 
   it("Codex app-server item/tool/requestUserInput 요청이 ApprovalService를 거쳐 공식 answers 스키마로 응답된다", async () => {
@@ -259,5 +315,105 @@ describe("인터랙티브 질문 카드 및 Plan 검토 카드", () => {
     }));
     expect(agyHtml).toContain("1. Canary");
     expect(agyHtml).toContain("2. Other");
+  });
+
+  it("Claude 2.1.353 auto mode 우측 플랜 사이드바를 창 구조로 감지·Plan 카드화하고 본문 인용·실행 중·닫힘 화면은 오탐하지 않는다", () => {
+    const adapter = new ClaudeAdapter("/tmp/settings.json", {});
+    // 한글 전각 문자가 섞여 JS 문자열 길이는 달라도 터미널 열 폭이 일치하는 실측 레이아웃
+    const sidebarScreen = [
+      `${" ".repeat(60)}│                                   ✕`,
+      `● README.md에 주석 1줄 추가 계획을 작성했습니다.${" ".repeat(12)}│   # 계획: README.md 주석 추가`,
+      `  Made 1 scratchpad edit +4${" ".repeat(33)}│`,
+      `● 검토 후 알려 주세요.${" ".repeat(38)}│   1. README.md 끝에 주석 1줄 추가`,
+      `${" ".repeat(60)}│   2. git diff로 확인`,
+      `✻ Sautéed for 10s · done 7:00 PM${" ".repeat(28)}│   [ Start ]  enter to start · → to comment · esc to close`,
+      `${" ".repeat(60)}│`,
+      "─".repeat(90),
+      "❯ ",
+      "─".repeat(90),
+      "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent",
+    ].join("\n");
+
+    const hint = adapter.detectApproval(sidebarScreen);
+    expect(hint?.requestType).toBe("plan_sidebar_review");
+    expect(hint?.executionPermission).toBe(false);
+    expect(hint?.planSidebarFocused).toBe(false);
+    expect(hint?.plan).toContain("# 계획: README.md 주석 추가");
+    expect(hint?.plan).toContain("1. README.md 끝에 주석 1줄 추가");
+    expect(hint?.plan).not.toContain("✕");
+
+    // 코멘트 포커스 상태(→ 진입 후 type to comment / type to reply · esc to go back)도 감지한다.
+    const focusedScreen = sidebarScreen.replace(
+      "[ Start ]  enter to start · → to comment · esc to close",
+      "[ Start ]  type to reply · ↑/↓ to move · esc to go back",
+    );
+    const focusedHint = adapter.detectApproval(focusedScreen);
+    expect(focusedHint?.requestType).toBe("plan_sidebar_review");
+    expect(focusedHint?.planSidebarFocused).toBe(true);
+    expect(adapter.resolveApprovalInput("accept", "plan_sidebar_review", sidebarScreen)).toBe("\r");
+    expect(adapter.resolveApprovalInput("decline", "plan_sidebar_review", sidebarScreen)).toBe("\u001b");
+    expect(adapter.resolveApprovalInput("cancel", "plan_sidebar_review", sidebarScreen)).toBe("\u001b");
+
+    // 클라이언트 planReviewPayload + ApprovalCard가 Plan 카드로 렌더링한다.
+    const spec = planReviewPayload({
+      request_type: "plan_sidebar_review",
+      provider: "claude",
+      request_payload: JSON.stringify({ summary: hint?.summary, plan: hint?.plan, title: "계획 검토 · 실행 승인" }),
+    });
+    expect(spec).toEqual({
+      title: "계획 검토 · 실행 승인",
+      plan: hint?.plan,
+      toolName: "PlanSidebar",
+    });
+    const html = renderToStaticMarkup(React.createElement(ApprovalCard, {
+      item: {
+        id: "plan-sidebar-1",
+        provider: "claude",
+        request_type: "plan_sidebar_review",
+        request_payload: JSON.stringify({ summary: hint?.summary, plan: hint?.plan, title: "계획 검토 · 실행 승인" }),
+      },
+      decide: async () => undefined,
+    }));
+    expect(html).toContain("approval-plan");
+    expect(html).toContain("계획 승인 · 실행");
+    expect(html).toContain("수정 요청");
+
+    // 오탐 방지 1: [ Start ] 승인 후 실행 중(→ to comment + esc to interrupt)
+    const startedScreen = sidebarScreen
+      .replace("[ Start ]  enter to start · → to comment · esc to close", "→ to comment")
+      .replace("auto mode on (shift+tab to cycle)", "auto mode on (shift+tab to cycle) · esc to interrupt");
+    expect(adapter.detectApproval(startedScreen)).toBeNull();
+    expect(adapter.resolveApprovalInput("accept", "plan_sidebar_review", startedScreen)).toBeNull();
+
+    // 오탐 방지 2: Esc로 사이드바를 닫은 화면
+    const closedScreen = [
+      "● 계획을 올렸습니다.",
+      "─".repeat(90),
+      "❯ ",
+      "─".repeat(90),
+      "  ⏵⏵ auto mode on (shift+tab to cycle) · ← 1 agent · → for plan",
+    ].join("\n");
+    expect(adapter.detectApproval(closedScreen)).toBeNull();
+
+    // 오탐 방지 3: 답변 본문에 푸터 문구를 인용한 화면(우측 분할 세로선 구조 없음)
+    const quotedScreen = [
+      "● 사이드바 하단에는 `│   [ Start ]  enter to start · → to comment · esc to close`가 표시됩니다.",
+      "─".repeat(90),
+      "❯ ",
+      "─".repeat(90),
+      "  ⏵⏵ auto mode on (shift+tab to cycle)",
+    ].join("\n");
+    expect(adapter.detectApproval(quotedScreen)).toBeNull();
+
+    // 초안 파일(<configDir>/plans/<sessionId>-drafts/plan-for-review.md) 전체 마크다운 읽기 + 경로 검증
+    const configDir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-claude-plan-"));
+    tempDirs.push(configDir);
+    const historyFile = path.join(configDir, "projects", "-tmp-demo", "33333333-4444-4555-8666-777777777777.jsonl");
+    const draftsDir = path.join(configDir, "plans", "33333333-4444-4555-8666-777777777777-drafts");
+    fs.mkdirSync(path.dirname(historyFile), { recursive: true });
+    fs.mkdirSync(draftsDir, { recursive: true });
+    fs.writeFileSync(path.join(draftsDir, "plan-for-review.md"), "# 전체 마크다운 계획\n\n- 1단계\n- 2단계\n");
+    expect(readClaudePlanSidebarDraft(historyFile, "33333333-4444-4555-8666-777777777777")).toBe("# 전체 마크다운 계획\n\n- 1단계\n- 2단계");
+    expect(readClaudePlanSidebarDraft(historyFile, "../escape")).toBeNull();
   });
 });

@@ -15,6 +15,9 @@ export interface Notifier {
 export class NotificationHub implements Notifier {
   constructor(private readonly channels: Notifier[]) {}
 
+  // 다른 서비스가 준비된 뒤에 만들 수 있는 채널을 나중에 붙인다.
+  add(channel: Notifier): void { this.channels.push(channel); }
+
   async notify(eventId: string, eventType: string, text: string, presentation?: NotificationPresentation): Promise<void> {
     await Promise.all(this.channels.map((channel) => channel.notify(eventId, eventType, text, presentation).catch(() => undefined)));
   }

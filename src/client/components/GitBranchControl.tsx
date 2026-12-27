@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { ChevronDown, GitBranch, Link2, Plus, X } from "lucide-react";
+import { ChevronDown, GitBranch, FolderInput, Plus, X } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
 import "./git-branch-control.css";
@@ -29,7 +29,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
   const [error, setError] = useState("");
 
   const query = chat?.id ? `?chatId=${chat.id}` : "";
-  const unassignedWorktrees = useMemo(() => (workspace?.worktrees || []).filter((item: Json) => !item.main && !item.assignedChatId), [workspace]);
+  const otherWorktrees = useMemo(() => (workspace?.worktrees || []).filter((item: Json) => item.path !== workspace?.path), [workspace]);
 
   // 서버에서 실제 checkout 상태를 다시 읽는다. 시작마다 비우지 않아 20초 폴링 때 위젯이 깜빡이지 않는다.
   async function load(): Promise<void> {
@@ -44,6 +44,8 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
       setMode(data.mode || "shared");
       setError("");
     } catch (loadError: any) {
+      // Git 저장소가 아닌 폴더(프로젝트 없는 대화 등)는 오류가 아니므로 위젯을 숨긴다(#122).
+      if (/not a git repository/i.test(loadError?.message || "")) { setError(""); return; }
       setError(loadError?.message || "Git 작업공간을 조회하지 못했습니다.");
     }
   }
@@ -83,24 +85,24 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
     }
   }
 
-  // Git이 발견한 외부 worktree를 선택 채팅에 명시적으로 연결한다.
-  async function attachWorktree(): Promise<void> {
-    if (!chat?.id || !externalPath) return;
+  // 대화를 이어 가며 채팅을 다른 worktree로 옮긴다. 일하는 중이면 끝난 뒤에 옮기고, 그 전에는 취소할 수 있다(#267).
+  async function moveChat(cancel = false): Promise<void> {
+    if (!chat?.id || !cancel && !externalPath) return;
     setBusy(true);
     try {
-      const data = await api(`/projects/${projectId}/git/worktree`, {
+      const data = await api(`/projects/${projectId}/git/move`, {
         method: "POST",
-        body: JSON.stringify({ chatId: chat.id, path: externalPath }),
+        body: JSON.stringify(cancel ? { chatId: chat.id, cancel } : { chatId: chat.id, path: externalPath }),
       });
       setWorkspace(data);
       setBranch(data.branch || "");
       setMode(data.mode || "worktree");
       setExternalPath("");
-      setEditing(false);
+      if (!data.move && !cancel) setEditing(false);
       setError("");
       await onChanged?.();
     } catch (attachError: any) {
-      setError(attachError?.message || "worktree를 연결하지 못했습니다.");
+      setError(attachError?.message || "채팅을 옮기지 못했습니다.");
     } finally {
       setBusy(false);
     }
@@ -109,7 +111,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
   if (!workspace) {
     if (!error) return null;
     return <section className={`git-branch-control ${variant}`} aria-label="Git 브랜치 작업공간">
-      <span className="git-branch-error">{error}</span>
+      <span className="git-branch-error" title={error}>{error}</span>
     </section>;
   }
   const branchName = workspace.branch || "detached HEAD";
@@ -125,7 +127,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
     {canManage
       ? <button type="button" className="git-branch-trigger" title={`${branchName} · ${workspace.path}`} aria-label="Git 작업공간 변경" aria-expanded={editing} onClick={() => setEditing((value) => !value)}>{summary}</button>
       : <div className="git-branch-trigger readonly" title={`${branchName} · ${workspace.path}`}>{summary}</div>}
-    {error && !editing && <span className="git-branch-error">{error}</span>}
+    {error && !editing && <span className="git-branch-error" title={error}>{error}</span>}
     {canManage && editing && <div className="git-branch-editor">
       <div className="git-branch-editor-head"><strong>Git 작업공간</strong><code>{workspace.path}</code><button type="button" className="icon-button" title="작업공간 메뉴 닫기" aria-label="작업공간 메뉴 닫기" onClick={() => setEditing(false)}><X size={14} /></button></div>
       <div className="git-branch-current">현재 브랜치 <code>{branchName}</code><span>{workspace.mode === "worktree" ? "전용 worktree" : "공유 작업공간"}</span></div>
@@ -144,13 +146,16 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
           <input aria-label="새 Git 브랜치 이름" value={newBranch} disabled={busy || !workspace.canSwitch} onChange={(event) => setNewBranch(event.target.value)} placeholder="새 브랜치" />
           <button type="submit" className="icon-button" title="새 브랜치 생성 후 전환" aria-label="새 브랜치 생성 후 전환" disabled={busy || !workspace.canSwitch || !newBranch.trim()}><Plus size={15} /></button>
         </form>
-        {!!chat && !!unassignedWorktrees.length && <div className="git-external-worktree">
-          <select aria-label="외부 worktree 선택" value={externalPath} disabled={busy || !workspace.canSwitch} onChange={(event) => setExternalPath(event.target.value)}><option value="">발견된 worktree 연결</option>{unassignedWorktrees.map((item: Json) => <option key={item.path} value={item.path}>{item.branch || "detached"} · {item.path}</option>)}</select>
-          <button type="button" className="icon-button" title="선택한 worktree 연결" aria-label="선택한 worktree 연결" disabled={busy || !workspace.canSwitch || !externalPath} onClick={() => void attachWorktree()}><Link2 size={15} /></button>
+        {!!chat && !!otherWorktrees.length && <div className="git-external-worktree">
+          <select aria-label="옮길 작업 폴더 선택" value={externalPath} disabled={busy} onChange={(event) => setExternalPath(event.target.value)}><option value="">다른 작업 폴더로 옮기기</option>{otherWorktrees.map((item: Json) => <option key={item.path} value={item.path}>{item.branch || "detached"} · {item.path}</option>)}</select>
+          <button type="button" className="icon-button" title="채팅을 선택한 폴더로 옮기기" aria-label="채팅을 선택한 폴더로 옮기기" disabled={busy || !externalPath} onClick={() => void moveChat()}><FolderInput size={15} /></button>
         </div>}
       </div>
-      {!workspace.canSwitch && <span className="git-branch-note">터미널을 종료한 뒤 브랜치를 전환할 수 있습니다.</span>}
-      {error && <span className="git-branch-error">{error}</span>}
+      {!!chat && !!externalPath && !workspace.move && <span className="git-branch-note">대화는 이어지고 터미널만 새 폴더에서 다시 켜집니다. 일하는 중이면 끝난 뒤에 옮깁니다.</span>}
+      {workspace.move?.status === "pending" && <span className="git-branch-note">일이 끝나면 옮깁니다: {workspace.move.path} <button type="button" disabled={busy} onClick={() => void moveChat(true)}>취소</button></span>}
+      {workspace.move?.status === "failed" && <span className="git-branch-error">옮기지 못했습니다: {workspace.move.error}</span>}
+      {!workspace.canSwitch && <span className="git-branch-note">브랜치 전환은 터미널을 종료한 뒤 할 수 있습니다.</span>}
+      {error && <span className="git-branch-error" title={error}>{error}</span>}
     </div>}
   </section>;
 }

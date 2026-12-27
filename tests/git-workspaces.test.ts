@@ -6,6 +6,8 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { assertGitBranch, GitWorkspaceService, parseGitWorktrees } from "../src/server/services/git-workspaces";
+import { hasPlainWorktreeRecords } from "../src/server/core/git-command";
+import { WINDOWS } from "./support/platform";
 
 interface Harness {
   root: string;
@@ -125,6 +127,28 @@ describe("GitWorkspaceService", () => {
     expect(mismatch.status).toBe("needs_review");
     expect(mismatch.issues).toEqual(expect.arrayContaining(["instruction_mismatch:CLAUDE.md", "claude_agents_import_mismatch"]));
     expect(database.prepare("SELECT workspace_validation_status FROM chats WHERE id=?").get(chatIds[0])).toEqual({ workspace_validation_status: "needs_review" });
+  });
+
+  it.skipIf(WINDOWS)("worktree 기록이 다른 폴더를 가리키는 링크면 정리하거나 만들지 않는다", async () => {
+    const { root, repo, service, projectId, chatIds } = createHarness(); const outside = path.join(root, "옆"); fs.mkdirSync(path.join(outside, "프로젝트"), { recursive: true });
+    fs.symlinkSync(outside, path.join(repo, ".git", "worktrees"));
+    await expect(service.ensureTaskWorktree(projectId, "wam/aaaaaaaa/x", "HEAD")).rejects.toThrow("링크가 있어");
+    await expect(service.switchBranch(projectId, { chatId: chatIds[0], branch: "new-one", create: true, mode: "worktree" })).rejects.toThrow("링크가 있어");
+    expect(fs.readdirSync(outside)).toEqual(["프로젝트"]);
+  });
+
+  it("저장소가 정말 이 폴더의 것일 때만 worktree 기록을 건드린다", async () => {
+    const { root, repo, service, projectId } = createHarness(); const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], { cwd }); // 최신 Git은 커밋 뒤 뒤에서 기록을 정리해, 아래에서 만드는 기록을 지울 수 있다.
+    const other = path.join(root, "other"); fs.mkdirSync(other); git(other, "init", "-q"); git(other, "commit", "-qm", "처음", "--allow-empty"); const victim = path.join(other, ".git", "worktrees", "victim"); fs.mkdirSync(victim, { recursive: true });
+    // 정상 저장소의 하위 폴더, 연결된 worktree, 하위 모듈은 그대로 쓸 수 있다.
+    fs.mkdirSync(path.join(repo, "sub-folder")); const linked = path.join(root, "linked"); git(repo, "worktree", "add", "-q", linked); git(repo, "submodule", "--quiet", "add", other, "module");
+    for (const folder of [repo, path.join(repo, "sub-folder"), linked, path.join(repo, "module")]) expect(await hasPlainWorktreeRecords(folder), folder).toBe(true);
+    const record = path.join(repo, ".git", "worktrees", "linked"); fs.writeFileSync(path.join(record, "gitdir"), `${path.relative(record, path.join(linked, ".git"))}\n`); expect(await hasPlainWorktreeRecords(linked)).toBe(true);
+    // .git 파일이나 commondir로 옆 저장소를 가리키면 건드리지 않는다.
+    const fake = path.join(root, "fake"); fs.mkdirSync(fake); fs.writeFileSync(path.join(fake, ".git"), `gitdir: ${path.join(other, ".git")}\n`); expect(await hasPlainWorktreeRecords(fake)).toBe(false);
+    fs.writeFileSync(path.join(repo, ".git", "commondir"), `${path.join(other, ".git")}\n`);
+    await expect(service.ensureTaskWorktree(projectId, "wam/aaaaaaaa/x", "HEAD")).rejects.toThrow("다른 저장소를");
+    expect(fs.existsSync(victim)).toBe(true);
   });
 
   it("같은 브랜치를 고른 채팅들은 한 worktree 폴더를 공유한다", async () => {
@@ -253,7 +277,7 @@ describe("GitWorkspaceService", () => {
 
 // Git 상태 조회가 멈춘 채팅까지 tmux를 차례로 부르면 채팅 수에 비례해 느려지고, 이름만 주면
 // tmux가 접두어가 같은 다른 세션을 고를 수 있다. 실행 중 채팅만 정확 대상으로 조회해야 한다(#124).
-describe("GitWorkspaceService tmux 연결 동기화", () => {
+describe.skipIf(WINDOWS)("GitWorkspaceService tmux 연결 동기화", () => {
   it("멈춘 채팅은 조회하지 않고 실행 중 채팅만 =이름: 대상으로 조회한다", async () => {
     const harness = createHarness();
     const running = Number(harness.database.prepare(`
@@ -267,6 +291,11 @@ describe("GitWorkspaceService tmux 연결 동기화", () => {
     process.env.PATH = `${fakeBin}${path.delimiter}${originalPath}`;
     cleanups.push(() => { process.env.PATH = originalPath; });
 
+    // 연결할 worktree가 없으면 터미널을 하나도 부르지 않는다(#232).
+    await harness.service.describe(harness.projectId, running);
+    expect(fs.existsSync(marker)).toBe(false);
+
+    execFileSync("git", ["worktree", "add", "-b", "feat/outside", path.join(harness.root, "outside")], { cwd: harness.repo, stdio: "ignore" });
     await harness.service.describe(harness.projectId, running);
 
     const calls = fs.readFileSync(marker, "utf8").trim().split("\n");

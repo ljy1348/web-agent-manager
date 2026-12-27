@@ -9,11 +9,11 @@ const tmuxMocks = vi.hoisted(() => ({
   pastePromptToTmux: vi.fn(),
   sendTmuxEnter: vi.fn(),
   sendTmuxBackspace: vi.fn(),
+  sendTmuxEscape: vi.fn(),
 }));
 
 vi.mock("../src/server/services/tmux-input", () => ({
   ...tmuxMocks,
-  sendTmuxEscape: vi.fn(),
   sendTmuxLeft: vi.fn(),
   sendTmuxRight: vi.fn(),
   sendTmuxShiftTab: vi.fn(),
@@ -81,6 +81,7 @@ beforeEach(() => {
   tmuxMocks.pastePromptToTmux.mockReset();
   tmuxMocks.sendTmuxEnter.mockReset();
   tmuxMocks.sendTmuxBackspace.mockReset();
+  tmuxMocks.sendTmuxEscape.mockReset();
 });
 
 afterEach(() => {
@@ -121,10 +122,101 @@ describe("터미널 진단 스냅샷", () => {
   });
 });
 
+// 실제 화면에서 확인한 동작을 단순화한다: "> "는 입력창, "panel"은 명령이 연 창이다(#107).
+describe("슬래시 명령 전송", () => {
+  const draft = (screen: string): string | null => screen.startsWith("> ") ? screen.slice(2) : screen === "ready" ? "" : null;
+  // 붙여넣기는 입력창에 글을 넣고, Enter는 넘겨받은 다음 화면으로 바꾼다.
+  function build(onEnter: (typed: string) => string, provider: "codex" | "claude" = "codex") {
+    const built = buildManager("ready", provider, draft);
+    if (provider === "codex") Object.assign(built.adapter.promptQuirks!, { slashCommandConfirmDelayMs: 200 });
+    let typed = "";
+    tmuxMocks.pastePromptToTmux.mockImplementation((_name: string, text: string) => { typed = text; built.setScreen(`> ${text}`); });
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => built.setScreen(onEnter(typed)));
+    tmuxMocks.sendTmuxEscape.mockImplementation(() => built.setScreen("ready"));
+    const scan = () => (built.manager as unknown as { syncTerminalBusy(chat: unknown): void }).syncTerminalBusy({ id: built.chatId, provider });
+    const send = async (text: string) => { const sending = built.manager.sendPrompt(built.chatId, text, null); await vi.advanceTimersByTimeAsync(8_000); await sending; };
+    return { ...built, scan, send };
+  }
+
+  it("한 번에 실행되면 두 번째 Enter로 열린 메뉴의 첫 항목을 고르지 않는다", async () => {
+    const { database, send } = build(() => "panel");
+    await send("/permissions");
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  it("첫 Enter가 자동완성만 확정해 명령이 남아 있으면 한 번 더 보낸다", async () => {
+    let presses = 0;
+    const { database, send } = build((typed) => (presses += 1) === 1 ? `> ${typed}` : "panel");
+    await send("/status");
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(2);
+    database.close();
+  });
+
+  it.each(["codex", "claude"] as const)("창만 연 명령은 작업 중을 풀고 다음 메시지를 보낼 때 창을 닫는다(%s)", async (provider) => {
+    const { database, chatId, send } = build((typed) => typed.startsWith("/") ? "panel" : "busy", provider);
+    // 화면이 더 바뀌지 않아도 주기 검사를 기다리지 않고 스스로 풀린다.
+    await send("/status");
+    expect(chatBusy(database, chatId)).toBe(0);
+    expect(tmuxMocks.sendTmuxEscape).not.toHaveBeenCalled();
+
+    await send("이어서 해줘");
+    expect(tmuxMocks.sendTmuxEscape).toHaveBeenCalledTimes(1);
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenLastCalledWith(expect.any(String), "이어서 해줘");
+    expect(chatBusy(database, chatId)).toBe(1);
+    database.close();
+  });
+
+  it("명령이 실제 작업을 시작했으면 도중의 낯선 화면으로 작업 중을 끄지 않는다", async () => {
+    const { database, manager, chatId, scan, send, setScreen } = build(() => "busy");
+    await send("/compact");
+    scan();
+    setScreen("panel");
+    scan();
+    expect(chatBusy(database, chatId)).toBe(1);
+    // 그 화면은 작업이 띄운 질문일 수 있으므로 다음 메시지를 보내도 Escape로 닫지 않는다.
+    const sending = manager.sendPrompt(chatId, "다음 질문", null).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(30_000);
+    await sending;
+    expect(tmuxMocks.sendTmuxEscape).not.toHaveBeenCalled();
+    database.close();
+  });
+
+  it("일반 메시지로 시작한 작업은 낯선 화면이 나와도 작업 중을 유지하고 Escape를 보내지 않는다", async () => {
+    const { database, chatId, scan, send, setScreen } = build(() => "busy");
+    await send("작업해줘");
+    setScreen("panel");
+    await vi.advanceTimersByTimeAsync(5_000);
+    scan();
+    expect(chatBusy(database, chatId)).toBe(1);
+    expect(tmuxMocks.sendTmuxEscape).not.toHaveBeenCalled();
+    database.close();
+  });
+
+  it("준비 명령이 필요한 명령은 준비 명령을 먼저 보내고, 반영되지 않으면 열린 창을 닫고 원래 명령을 보낸다", async () => {
+    for (const supported of [true, false]) {
+      tmuxMocks.sendTmuxEscape.mockReset();
+      tmuxMocks.pastePromptToTmux.mockReset();
+      let enabled = false;
+      const { database, adapter, send } = build((typed) => {
+        if (typed !== "/goal") return "busy";
+        enabled = supported;
+        return supported ? "ready" : "panel";
+      });
+      Object.assign(adapter, { slashCommandPrelude: () => ({ command: "/goal", applied: () => enabled }) });
+      await send("/goal 테스트를 모두 고쳐줘");
+      expect(tmuxMocks.pastePromptToTmux.mock.calls.map((call) => call[1])).toEqual(["/goal", "/goal 테스트를 모두 고쳐줘"]);
+      expect(tmuxMocks.sendTmuxEscape).toHaveBeenCalledTimes(supported ? 0 : 1);
+      database.close();
+    }
+  });
+});
+
 describe("Codex 채팅 제출 확인", () => {
   it("resume 초기화 화면이 끝나기 전에는 composer가 보여도 질문을 붙여넣지 않는다", async () => {
-    const draftReader = (output: string): string | null => output.trim() === "initializing" || output.trim() === "ready" ? "" : null;
+    const draftReader = (output: string): string | null => output.startsWith("> ") ? output.slice(2) : output.trim() === "initializing" || output.trim() === "ready" ? "" : null;
     const { database, manager, chatId, setScreen } = buildManager("initializing", "codex", draftReader);
+    tmuxMocks.pastePromptToTmux.mockImplementation((_name: string, text: string) => setScreen(`> ${text}`));
     setTimeout(() => setScreen("ready"), 300);
     tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
 
@@ -332,6 +424,23 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     database.close();
   });
 
+  // #100: 화면에서는 첫 줄만 읽히므로 그 글자 수만 지우면 앞부분이 남아 새 글과 이어 붙었다.
+  it("여러 줄 초안도 첫 줄 길이만 지우지 않고 입력창이 빌 때까지 지운 뒤 붙여넣는다", async () => {
+    let composer = `${"가".repeat(60)}\n${"나".repeat(76)}`;
+    let submitted = false;
+    const { database, manager, chatId } = buildManager("draft", "codex", () => submitted ? "" : composer.split("\n")[0]!);
+    tmuxMocks.sendTmuxBackspace.mockImplementation((_name: string, count: number) => { composer = [...composer].slice(0, -count).join(""); });
+    tmuxMocks.pastePromptToTmux.mockImplementation((_name: string, text: string) => { composer += text; });
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => { submitted = true; });
+
+    const sending = manager.sendPrompt(chatId, "새 질문", null);
+    await vi.advanceTimersByTimeAsync(2_500);
+    await sending;
+
+    expect(composer).toBe("새 질문");
+    database.close();
+  });
+
   it("실행 표식 없이 composer 초안만 남았으면 고착된 busy를 대기 상태로 내린다", () => {
     const { database, manager, chatId } = buildManager("draft", "codex", draftReader);
     database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
@@ -364,6 +473,20 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
 
     expect(error?.message).toContain("CLI가 입력 가능한 상태가 되지 않았습니다");
     expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
+    database.close();
+  });
+
+  it("CLI가 스스로 띄운 선택 창에는 글을 넣지 않고 바로 이유를 알리며 채팅을 오류로 두지 않는다(#205)", async () => {
+    const { database, manager, chatId, adapter } = buildManager("menu", "claude", draftReader);
+    adapter.isMenuOpen = (output: string) => output.trim() === "menu";
+
+    const sending = manager.sendPrompt(chatId, "보내면 안 되는 입력", null).then(() => null, (error: Error) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    const error = await sending;
+
+    expect(error?.message).toContain("선택 창을 띄우고 있어");
+    expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
+    expect(database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running", busy: 0 });
     database.close();
   });
 });
@@ -496,6 +619,48 @@ describe("전송 확인 증거 확대(#98)", () => {
     await sending;
 
     expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledTimes(1);
+    database.close();
+  });
+
+  // 초기화 화면에서 전송을 시작해, 글을 늦게 보여주거나 놓치는 막 켜진 CLI를 흉내 낸다(#194).
+  function openingTerminal(onPaste: (count: number, setScreen: (value: string) => void) => void) {
+    const built = buildManager("initializing", "claude", (output) => output.startsWith("> ") ? output.slice(2) : output === "ready" ? "" : null);
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => onPaste(tmuxMocks.pastePromptToTmux.mock.calls.length, built.setScreen));
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => built.setScreen("busy"));
+    setTimeout(() => built.setScreen("ready"), 300);
+    return built;
+  }
+
+  it("막 켜진 CLI가 글을 1초 넘게 늦게 보여줘도 보인 뒤에만 Enter를 누른다 (#194)", async () => {
+    const { database, manager, chatId } = openingTerminal((_count, setScreen) => { setTimeout(() => setScreen("> 이어서 해줘"), 3_000); });
+    const sending = manager.sendPrompt(chatId, "이어서 해줘", null);
+    await vi.advanceTimersByTimeAsync(2_500);
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledOnce();
+    expect(tmuxMocks.sendTmuxEnter).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3_000);
+    await sending;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledOnce();
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledOnce();
+    database.close();
+  });
+
+  it("막 켜진 CLI가 첫 붙여넣기를 놓치면 한 번 더 붙여 넣는다 (#194)", async () => {
+    const { database, manager, chatId } = openingTerminal((count, setScreen) => { if (count === 2) setScreen("> 이어서 해줘"); });
+    const sending = manager.sendPrompt(chatId, "이어서 해줘", null);
+    await vi.advanceTimersByTimeAsync(15_000);
+    await sending;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(2);
+    expect(tmuxMocks.sendTmuxEnter).toHaveBeenCalledOnce();
+    database.close();
+  });
+
+  it("끝내 글이 들어가지 않으면 전송 성공으로 보지 않고 오류를 알린다 (#194)", async () => {
+    const { database, manager, chatId } = openingTerminal(() => undefined);
+    const sending = expect(manager.sendPrompt(chatId, "이어서 해줘", null)).rejects.toThrow("아직 켜지는 중이라");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await sending;
+    expect(tmuxMocks.sendTmuxEnter).not.toHaveBeenCalled();
+    expect(chatBusy(database, chatId)).toBe(0);
     database.close();
   });
 

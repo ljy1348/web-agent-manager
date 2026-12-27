@@ -3,10 +3,14 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGunzip } from "node:zlib";
+import * as tar from "tar-stream";
 import type { FederationService } from "./federation";
 import { TarArchive } from "archiver";
 import type { AppConfig } from "../core/config";
-import { assertAllowedPath } from "../core/security";
+import { hasPlainWorktreeRecords } from "../core/git-command";
+import { isInsideRoot, prepareNewPath } from "../core/security";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
 
@@ -25,6 +29,8 @@ export interface TransferPlan {
   destinationPath?: string;
   sourcePath: string;
   steps: EnvironmentStep[];
+  // 받는 컴퓨터에서 의존성 설치를 실행해도 된다고 사용자가 골랐는지. 설치는 프로젝트와 패키지에 적힌 스크립트를 실행하므로, 없으면 명령만 알려 준다.
+  install?: boolean;
 }
 
 export interface ProjectScan {
@@ -48,6 +54,8 @@ export interface TransferJob {
 }
 
 const SKIPPED_DIRS = new Set(["node_modules", "__pycache__"]);
+// 의존성 설치 도구가 읽는 목록·설정 파일
+const INSTALL_FILES = ["package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", "yarn.lock", ".yarnrc", ".yarnrc.yml", ".npmrc", "bun.lock", "bun.lockb", "bunfig.toml", "node_modules", "requirements.txt", "uv.lock", "uv.toml", "pyproject.toml"];
 const OUTPUT_TAIL = 6000;
 const STEP_TIMEOUT_MS = 30 * 60_000;
 export const CHUNK_BYTES = 16 * 1024 * 1024;
@@ -115,16 +123,71 @@ export function createProjectArchive(root: string, entries: string[]): Readable 
   return archive;
 }
 
-// 압축 해제 tar 인자를 플랫폼에 맞게 만든다. Windows 내장 bsdtar는 --no-same-owner 옵션을 거부한다.
-export function tarExtractArgs(archiveFile: string, stagingDir: string, platform: NodeJS.Platform = process.platform): string[] {
-  return platform === "win32"
-    ? ["-xzf", archiveFile, "-C", stagingDir]
-    : ["-xzf", archiveFile, "-C", stagingDir, "--no-same-owner"];
+// tar.gz를 폴더에 푼다. Windows의 tar는 한글 이름이 든 압축을 읽지 못해(#246) 모든 플랫폼에서 직접 푼다.
+export async function extractTarGz(archiveFile: string, directory: string): Promise<void> {
+  const root = fs.realpathSync(directory);
+  const links: string[] = [];
+  const reader = tar.extract();
+  const finished = pipeline(fs.createReadStream(archiveFile), createGunzip(), reader);
+  finished.catch(() => undefined); // 아래에서 기다릴 때 알린다.
+  for await (const entry of reader) {
+    const { name, type, mode, mtime, linkname } = entry.header;
+    const target = path.resolve(root, name);
+    if (target !== root && !target.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
+    const parent = type === "directory" ? target : path.dirname(target);
+    // 앞에서 푼 심볼릭 링크를 지나 폴더 밖에 쓰지 않는다.
+    let existing = parent;
+    while (!fs.existsSync(existing)) existing = path.dirname(existing);
+    const real = fs.realpathSync(existing);
+    if (real !== root && !real.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
+    fs.mkdirSync(parent, { recursive: true });
+    // Git은 .git 안의 링크를 따라가 다른 폴더를 지우거나 고칠 수 있다. 밖을 가리키는 것은 만들지 않는다.
+    // 이름은 .git 밖이어도 앞에서 푼 링크를 지나 .git 안에 놓일 수 있어 실제 위치로 본다.
+    const place = path.join(fs.realpathSync(parent), type === "directory" ? "" : path.basename(target));
+    const insideGit = path.relative(root, place).split(path.sep).some((part) => part.toLowerCase() === ".git");
+    if (type === "symlink" && linkname && insideGit && !isInsideRoot(path.resolve(path.dirname(place), linkname), root)) {
+      entry.resume();
+    } else if (type === "symlink" && linkname) {
+      // Windows는 권한이 없으면 링크를 못 만든다. 그 링크만 빼고 나머지를 푼다.
+      try { fs.symlinkSync(linkname, target); links.push(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
+      entry.resume();
+    } else if (type === "file") {
+      await pipeline(entry, fs.createWriteStream(target, { mode: mode && mode & 0o777, flags: "wx" }));
+      if (mtime) await fs.promises.utimes(target, mtime, mtime);
+    } else {
+      entry.resume();
+    }
+  }
+  await finished;
+  // 다른 링크를 거쳐 밖을 가리키는 것은 모두 풀린 뒤에야 알 수 있다. 가리키는 곳이 없는 링크도 나중에 밖이 될 수 있어 지운다.
+  // 다른 폴더를 `.git`이라고 이름 붙인 링크는 그 폴더의 링크를 모두 .git 안의 것으로 만들므로 남기지 않는다. Git은 이런 링크를 만들지 않는다.
+  const isGit = (part: string): boolean => part.toLowerCase() === ".git";
+  for (const link of links) if (isGit(path.basename(link))) fs.rmSync(link, { force: true });
+  // .git 안의 링크가 가리키는 폴더도 Git이 따라 들어가므로 .git처럼 본다. 그런 폴더가 새로 나오면 처음부터 다시 본다.
+  const followed: string[] = [];
+  const gitReads = (folder: string): boolean => path.relative(root, folder).split(path.sep).some(isGit) || followed.some((item) => isInsideRoot(folder, item));
+  for (let index = 0; index < links.length; index += 1) {
+    const link = links[index];
+    if (!fs.lstatSync(link, { throwIfNoEntry: false }) || !gitReads(fs.realpathSync(path.dirname(link)))) continue;
+    let actual: string | null = null;
+    try { actual = fs.realpathSync(link); } catch { /* 끊긴 링크 */ }
+    if (!actual || !isInsideRoot(actual, root)) fs.rmSync(link, { force: true });
+    else if (!gitReads(actual) && fs.statSync(actual).isDirectory()) { followed.push(actual); index = -1; }
+  }
 }
 
 // 가상환경 내부 Python 실행 파일 경로를 플랫폼 규칙에 맞게 만든다.
 export function pythonVenvExecutable(venv: string, platform: NodeJS.Platform = process.platform): string {
   return platform === "win32" ? path.win32.join(venv, "Scripts", "python.exe") : path.join(venv, "bin", "python");
+}
+
+// 설치할 폴더와 설치 목록 파일의 실제 위치가 모두 프로젝트 안인지 본다.
+function stepStaysInside(root: string, cwd: string, venvName?: string): boolean {
+  const base = fs.realpathSync(root);
+  try {
+    if (!isInsideRoot(fs.realpathSync(cwd), base)) return false;
+    return [...INSTALL_FILES, ...(venvName ? [venvName] : [])].every((name) => !fs.lstatSync(path.join(cwd, name), { throwIfNoEntry: false }) || isInsideRoot(fs.realpathSync(path.join(cwd, name)), base));
+  } catch { return false; }
 }
 
 // 시스템 Python 실행 명령을 플랫폼에 맞게 고른다(Windows는 python/py 우선).
@@ -176,8 +239,7 @@ export class ProjectTransferReceiver {
     const root = this.config.projectsDir ?? path.join(this.config.homeDir, "Projects");
     const safeName = plan.name.trim().replace(/[^A-Za-z0-9가-힣._-]+/g, "-").replace(/^[.-]+/, "") || "project";
     const destination = path.resolve(plan.destinationPath ?? path.join(root, safeName));
-    fs.mkdirSync(path.dirname(destination), { recursive: true });
-    assertAllowedPath(path.dirname(destination), this.config.allowedRoots);
+    prepareNewPath(destination, this.config.allowedRoots);
     if (fs.existsSync(destination)) throw Object.assign(new Error(`대상 경로가 이미 있습니다: ${destination}`), { statusCode: 409 });
     return destination;
   }
@@ -257,13 +319,7 @@ export class ProjectTransferReceiver {
     try {
       if (fs.existsSync(destination)) throw Object.assign(new Error(`대상 경로가 이미 있습니다: ${destination}`), { statusCode: 409 });
       fs.mkdirSync(staging, { mode: 0o755 });
-      await new Promise<void>((resolve, reject) => {
-        const tar = spawn("tar", tarExtractArgs(upload.file, staging), { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });
-        let stderr = "";
-        tar.stderr.on("data", (chunk) => { stderr = (stderr + chunk).slice(-2000); });
-        tar.on("error", reject);
-        tar.on("close", (code) => code === 0 ? resolve() : reject(new Error(`압축 해제에 실패했습니다: ${stderr.trim() || code}`)));
-      });
+      await extractTarGz(upload.file, staging);
       fs.renameSync(staging, destination);
     } catch (error) {
       fs.rmSync(staging, { recursive: true, force: true });
@@ -273,21 +329,27 @@ export class ProjectTransferReceiver {
     this.abortUpload(id);
     const project = await this.register(destination, plan.name.trim());
     const job: TransferJob = { id: crypto.randomUUID(), projectId: project.id, projectPath: project.path, status: "running", createdAt: new Date().toISOString(), steps: [] };
-    const tasks = this.buildTasks(project.path, plan.steps);
-    job.steps = tasks.map((task) => ({ label: task.label, command: task.display, status: "pending", output: "" }));
+    const tasks = this.buildTasks(project.path, plan.steps, plan.install === true, await hasPlainWorktreeRecords(project.path).catch(() => false));
+    job.steps = tasks.map((task) => ({ label: task.label, command: task.display, status: task.skip ? "skipped" : "pending", output: task.skip ?? "" }));
     this.save(job);
     void this.run(job, tasks);
     return job;
   }
 
-  private buildTasks(root: string, steps: EnvironmentStep[]): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string }> {
+  // 다시 만들 환경의 작업 목록. skip이 있으면 실행하지 않고 그 이유를 보여 준다.
+  private buildTasks(root: string, steps: EnvironmentStep[], install: boolean, plainWorktrees: boolean): Array<{ label: string; display: string; cwd: string; commands: Array<{ command: string; args: string[]; env?: Record<string, string> }>; note?: string; skip?: string }> {
     const tasks: ReturnType<ProjectTransferReceiver["buildTasks"]> = [];
     // 채팅 전용 worktree는 원래 컴퓨터의 WAM 데이터 폴더에 있어 복사된 .git에는 없는 경로 기록만 남는다.
-    if (fs.existsSync(path.join(root, ".git"))) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }] });
+    if (fs.lstatSync(path.join(root, ".git"), { throwIfNoEntry: false })?.isDirectory()) tasks.push({ label: "Git worktree 기록 정리", display: "git worktree prune", cwd: root, commands: [{ command: "git", args: ["worktree", "prune"] }], ...(plainWorktrees ? {} : { skip: ".git이 다른 저장소를 가리키거나 worktree 기록에 링크가 있어 정리하지 않았습니다." }) });
     const hasUv = Boolean(findExecutable("uv") ?? undefined);
     for (const step of steps) {
       const cwd = path.join(root, ...step.dir.split("/").filter(Boolean));
       const where = step.dir || "루트";
+      // 받은 프로젝트의 링크를 지나 다른 폴더에서 설치하거나 다른 폴더의 목록을 읽지 않는다.
+      if (!stepStaysInside(root, cwd, step.venvName)) {
+        tasks.push({ label: `${step.kind === "node" ? "Node 의존성 설치" : "Python 환경 재구성"} (${where})`, display: "", cwd: root, commands: [], skip: "프로젝트 밖을 가리키는 링크가 있어 설치하지 않았습니다." });
+        continue;
+      }
       if (step.kind === "node") {
         const install = nodeInstallCommand(cwd);
         tasks.push({ label: `Node 의존성 설치 (${where})`, display: `${install.command} ${install.args.join(" ")}`, cwd, commands: [install], ...(install.lockfile ? {} : { note: "lockfile이 없어 npm install로 설치했습니다. 원래 컴퓨터와 버전이 다를 수 있습니다." }) });
@@ -310,7 +372,8 @@ export class ProjectTransferReceiver {
         });
       }
     }
-    return tasks;
+    return install ? tasks : tasks.map((task, index) => index === 0 && task.commands[0]?.command === "git" ? task
+      : { ...task, skip: task.skip ?? "설치하지 않도록 골라 건너뛰었습니다. 프로젝트 폴더에서 위 명령을 직접 실행하세요." });
   }
 
   private async run(job: TransferJob, tasks: ReturnType<ProjectTransferReceiver["buildTasks"]>): Promise<void> {
@@ -318,6 +381,7 @@ export class ProjectTransferReceiver {
     const baseEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("WEB_AGENT_MANAGER_"))) as Record<string, string>;
     for (const [index, task] of tasks.entries()) {
       const step = job.steps[index];
+      if (task.skip) continue;
       step.status = "running";
       this.save(job);
       try {

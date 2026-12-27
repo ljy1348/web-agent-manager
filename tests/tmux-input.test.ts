@@ -25,6 +25,21 @@ describe("tmux 입력 전달", () => {
     ]);
   });
 
+  it("붙여넣는 글의 제어 문자를 빼서 나머지가 키 입력이 되지 않게 하고, 줄바꿈과 탭은 지킨다", () => {
+    const sent = (text: string) => { spawnSync.mockClear(); pastePromptToTmux("web_agent_manager_chat_44", text); return spawnSync.mock.calls[0][2].input; };
+    expect(sent("앞\x1b[201~!id\x7f\x03\x9b뒤")).toBe("앞[201~!id뒤");
+    expect(sent("한 줄\r\n\t두 줄\r세 줄\n😀 e\u0301 \u200d")).toBe("한 줄\n\t두 줄\n세 줄\n😀 e\u0301 \u200d");
+  });
+
+  it("파일이나 스킬 이름으로 끝나는 글은 빈칸을 붙여 추천 목록이 Enter를 가로채지 않게 한다(#246)", () => {
+    const sent = (text: string) => { spawnSync.mockClear(); pastePromptToTmux("web_agent_manager_chat_44", text); return spawnSync.mock.calls[0][2].input; };
+    expect(sent("이 파일 봐줘 @src/index.ts")).toBe("이 파일 봐줘 @src/index.ts ");
+    expect(sent("둘째 줄\n@README.md")).toBe("둘째 줄\n@README.md ");
+    expect(sent("$demo-skill")).toBe("$demo-skill ");
+    expect(sent("메일은 a@b.com")).toBe("메일은 a@b.com");
+    expect(sent("@README.md 봐줘")).toBe("@README.md 봐줘");
+  });
+
   it("붙여넣기 실패 시에도 tmux 버퍼를 정리한다", () => {
     spawnSync
       .mockReturnValueOnce({ status: 0, stderr: "" })

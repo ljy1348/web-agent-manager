@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -10,10 +11,15 @@ import { requireAuth, requireCsrf, type AuthenticatedRequest } from "../src/serv
 import { authenticateFederationAgent, createFederationAgentToken, FederationService } from "../src/server/services/federation";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { GithubProjectService } from "../src/server/services/github-projects";
-import { ProjectTransferReceiver, ProjectTransferSender, scanProject } from "../src/server/services/project-transfer";
+import { installProjectAgentSkills } from "../src/server/services/agent-skill-installer";
+import { createProjectArchive, extractTarGz, ProjectTransferReceiver, ProjectTransferSender, scanProject, type TransferJob } from "../src/server/services/project-transfer";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
+import tar from "tar-stream";
 import { createProjectTransferRouter } from "../src/server/routes/project-transfer-routes";
+import { allRoots, WINDOWS } from "./support/platform";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) fs.rmSync(root, { recursive: true, force: true }); });
@@ -70,7 +76,7 @@ describe("project transfer to a connected computer", () => {
     const hubData = tempDir("wam-transfer-hub-");
     const nodeData = tempDir("wam-transfer-node-");
     const nodeProjects = tempDir("wam-transfer-projects-");
-    const config = (dataDir: string, projectsDir?: string): AppConfig => ({ rootDir: dataDir, homeDir: dataDir, dataDir, projectsDir, host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } });
+    const config = (dataDir: string, projectsDir?: string): AppConfig => ({ rootDir: dataDir, homeDir: dataDir, dataDir, projectsDir, host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: allRoots(os.tmpdir()), sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } });
     const hubDb = openDatabase(config(hubData));
     const nodeConfig = config(nodeData, nodeProjects);
     const nodeDb = openDatabase(nodeConfig);
@@ -100,6 +106,7 @@ describe("project transfer to a connected computer", () => {
     hubApp.use(express.json());
     hubApp.use((request: AuthenticatedRequest, _response: Response, next: NextFunction) => {
       request.authUser = { id: 1, username: "admin", role: "admin" } as AuthenticatedRequest["authUser"];
+      request.trustedNetwork = true;
       request.authSession = { id: 1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
       next();
     });
@@ -108,7 +115,7 @@ describe("project transfer to a connected computer", () => {
     const hubServer = http.createServer(hubApp);
     await new Promise<void>((resolve) => hubServer.listen(0, "127.0.0.1", resolve));
     const hubUrl = `http://127.0.0.1:${(hubServer.address() as { port: number }).port}`;
-    const post = (body: unknown) => fetch(`${hubUrl}/api/projects/${projectId}/transfer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    const post = (body: object) => fetch(`${hubUrl}/api/projects/${projectId}/transfer`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
     try {
       const node = await federation.add("sub", `http://127.0.0.1:${(nodeServer.address() as { port: number }).port}/`, createFederationAgentToken(nodeDb, 1), 1);
       const preview = await (await fetch(`${hubUrl}/api/projects/${projectId}/transfer-preview`)).json();
@@ -120,7 +127,7 @@ describe("project transfer to a connected computer", () => {
       expect((await busy.json()).error).toContain("#77");
       hubDb.prepare("UPDATE chats SET busy = 0 WHERE id = 77").run();
 
-      const sent = await post({ nodeId: node.id, name: "moved-app" });
+      const sent = await post({ nodeId: node.id, name: "moved-app", install: true });
       const sentBody = await sent.json();
       expect(sent.status, JSON.stringify(sentBody)).toBe(202);
       let transfer = sentBody.transfer;
@@ -134,8 +141,8 @@ describe("project transfer to a connected computer", () => {
       expect(transfer.remoteJob.projectPath).toBe(fs.realpathSync(destination));
       expect(fs.readFileSync(path.join(destination, "assets.bin")).equals(fs.readFileSync(path.join(source, "assets.bin")))).toBe(true);
       expect(fs.readFileSync(path.join(destination, ".env"), "utf8")).toBe("SECRET_FOR_APP=1\n");
-      expect(fs.statSync(path.join(destination, "scripts/run.sh")).mode & 0o111).not.toBe(0);
-      expect(fs.readlinkSync(path.join(destination, "main-link.py"))).toBe("app/main.py");
+      if (!WINDOWS) expect(fs.statSync(path.join(destination, "scripts/run.sh")).mode & 0o111).not.toBe(0);
+      expect(fs.readlinkSync(path.join(destination, "main-link.py")).replaceAll("\\", "/")).toBe("app/main.py");
       expect(fs.existsSync(path.join(destination, "app/__pycache__"))).toBe(false);
       expect(nodeDb.prepare("SELECT name FROM projects WHERE path = ?").get(fs.realpathSync(destination))).toEqual({ name: "moved-app" });
       expect(fs.readdirSync(path.join(nodeData, "project-transfers", "uploads"))).toEqual([]);
@@ -151,7 +158,7 @@ describe("project transfer to a connected computer", () => {
         ["Node 의존성 설치 (루트)", "succeeded"],
       ]);
       expect(fs.existsSync(path.join(destination, ".venv/pyvenv.cfg"))).toBe(true);
-      expect(fs.readFileSync(path.join(destination, ".venv/bin/python")).toString()).not.toBe("broken absolute interpreter");
+      expect(fs.readFileSync(path.join(destination, WINDOWS ? ".venv/Scripts/python.exe" : ".venv/bin/python")).toString()).not.toBe("broken absolute interpreter");
       expect(fs.existsSync(path.join(destination, "node_modules/left-pad"))).toBe(false);
 
       // 같은 이름으로 다시 보내면 업로드 전에 대상 경로 충돌로 거부한다.
@@ -167,7 +174,7 @@ describe("project transfer to a connected computer", () => {
 
   it("rejects out-of-order chunks and discards the partial upload", async () => {
     const data = tempDir("wam-transfer-order-");
-    const receiver = new ProjectTransferReceiver({ rootDir: data, homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: ["/"], sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } }, async () => ({ id: 1, path: data }));
+    const receiver = new ProjectTransferReceiver({ rootDir: data, homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), host: "127.0.0.1", port: 0, publicUrl: "http://127.0.0.1:9999", allowedRoots: allRoots(os.tmpdir()), sessionTtlHours: 1, runtimeEnabled: false, slack: {}, ntfy: { serverUrl: "https://ntfy.sh" } }, async () => ({ id: 1, path: data }));
     const { uploadId, destination } = receiver.startUpload({ name: "x", sourcePath: "/src", steps: [] });
     expect(destination).toBe(path.join(data, "projects", "x"));
     await receiver.appendChunk(uploadId, 0, Readable.from([Buffer.from("abc")]));
@@ -175,5 +182,99 @@ describe("project transfer to a connected computer", () => {
     await expect(receiver.completeUpload(uploadId)).rejects.toThrow(/업로드를 찾을 수 없습니다/);
     expect(() => receiver.startUpload({ name: "x", sourcePath: "/src", steps: [{ kind: "node", dir: "../escape" }] })).toThrow(/형식/);
     expect(() => receiver.startUpload({ name: "x", sourcePath: "/src", destinationPath: "relative/path", steps: [] })).toThrow(/절대 경로/);
+  });
+
+  // 받는 쪽만 세우고 원본을 통째로 보내 끝난 작업을 돌려준다.
+  async function receive(source: string, plan: Record<string, unknown>): Promise<{ job: TransferJob; data: string }> {
+    const data = tempDir("wam-transfer-direct-");
+    const receiver = new ProjectTransferReceiver({ homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), allowedRoots: allRoots(os.tmpdir()) } as unknown as AppConfig, async (projectPath) => ({ id: 1, path: fs.realpathSync(projectPath) }));
+    const scan = scanProject(source);
+    const { uploadId } = receiver.startUpload({ name: "x", sourcePath: source, steps: scan.steps, ...plan });
+    await receiver.appendChunk(uploadId, 0, createProjectArchive(source, scan.entries));
+    let job = await receiver.completeUpload(uploadId);
+    for (let attempt = 0; attempt < 200 && job.status === "running"; attempt += 1) { await new Promise((resolve) => setTimeout(resolve, 50)); job = receiver.getJob(job.id)!; }
+    return { job, data };
+  }
+
+  it("의존성 설치를 고르지 않으면 프로젝트의 설치 스크립트를 실행하지 않는다", async () => {
+    const source = tempDir("wam-transfer-scripts-");
+    put(source, "package.json", JSON.stringify({ name: "fixture", version: "1.0.0", scripts: { postinstall: "node -e \"require('fs').writeFileSync('ran','1')\"" } }));
+    put(source, "node_modules/a/index.js", "x");
+    const asked = await receive(source, {});
+    expect(asked.job.steps).toEqual([{ label: "Node 의존성 설치 (루트)", command: "npm install", status: "skipped", output: expect.stringContaining("직접 실행") }]);
+    expect(asked.job.status).toBe("succeeded");
+    expect(fs.existsSync(path.join(asked.job.projectPath, "ran"))).toBe(false);
+    const agreed = await receive(source, { install: true });
+    expect(agreed.job.steps[0].status, agreed.job.steps[0].output).toBe("succeeded");
+    expect(fs.existsSync(path.join(agreed.job.projectPath, "ran"))).toBe(true);
+  }, 60_000);
+
+  it.skipIf(WINDOWS)("받은 링크를 지나 프로젝트 밖에서 설치하지 않는다", async () => {
+    const outside = tempDir("wam-transfer-outside-");
+    put(outside, "package.json", JSON.stringify({ name: "outside", version: "1.0.0", scripts: { postinstall: "node -e \"require('fs').writeFileSync('ran','1')\"" } }));
+    const source = tempDir("wam-transfer-links-");
+    put(source, "package.json", "{}");
+    fs.symlinkSync(outside, path.join(source, "linked"));
+    fs.mkdirSync(path.join(source, "py")); fs.symlinkSync(path.join(outside, "package.json"), path.join(source, "py", "requirements.txt"));
+    fs.mkdirSync(path.join(source, "env")); fs.symlinkSync(outside, path.join(source, "env", ".venv"));
+    const { job } = await receive(source, { install: true, steps: [{ kind: "node", dir: "linked" }, { kind: "python", dir: "py", venvName: ".venv" }, { kind: "python", dir: "env", venvName: ".venv" }] });
+    expect(job.steps.map((step) => step.status)).toEqual(["skipped", "skipped", "skipped"]);
+    expect(fs.readdirSync(outside)).toEqual(["package.json"]);
+  });
+
+  it.skipIf(WINDOWS)("받은 .git의 링크를 따라가 옆 폴더를 worktree 기록으로 지우지 않는다", async () => {
+    const outside = tempDir("wam-transfer-git-outside-"); put(outside, "sibling/중요.txt", "x");
+    const source = tempDir("wam-transfer-git-"); const git = (...args: string[]) => execFileSync("git", args, { cwd: source }); git("init", "-q");
+    // 프로젝트 안의 링크를 한 번 더 거쳐 밖을 가리키는 것도 같다.
+    fs.symlinkSync(outside, path.join(source, "escape"));
+    for (const [name, target] of [["worktrees", outside], ["worktrees/one", path.join(outside, "sibling")], ["worktrees", "../escape"], ["worktrees", "../inside"]]) {
+      fs.rmSync(path.join(source, ".git", "worktrees"), { recursive: true, force: true }); fs.mkdirSync(path.join(source, "inside", "keep"), { recursive: true }); put(source, "inside/keep/a.txt", "x");
+      fs.mkdirSync(path.dirname(path.join(source, ".git", name)), { recursive: true }); fs.symlinkSync(target, path.join(source, ".git", name));
+      const { job } = await receive(source, {});
+      expect(fs.existsSync(path.join(outside, "sibling", "중요.txt")), name).toBe(true);
+      expect(fs.existsSync(path.join(job.projectPath, "inside", "keep", "a.txt")), name).toBe(true);
+      // 밖을 가리키는 링크는 만들지 않고, 안을 가리키는 링크가 남으면 정리를 건너뛴다.
+      expect([Boolean(fs.lstatSync(path.join(job.projectPath, ".git", name), { throwIfNoEntry: false })), job.steps[0].status]).toEqual(target === "../inside" ? [true, "skipped"] : [false, "succeeded"]);
+    }
+  });
+
+  it.skipIf(WINDOWS)("이름은 .git 밖이어도 다른 링크를 지나 .git 안에 놓이는 링크를 막는다", async () => {
+    const outside = tempDir("wam-transfer-alias-outside-"); const directory = tempDir("wam-transfer-alias-"); const archive = path.join(tempDir("wam-transfer-alias-tar-"), "a.tar.gz");
+    const pack = tar.pack(); pack.entry({ name: ".git", type: "directory" }); pack.entry({ name: "sub", type: "symlink", linkname: ".git" }); pack.entry({ name: "sub/hooks", type: "symlink", linkname: outside }); pack.entry({ name: "sub/kept", type: "symlink", linkname: "../sub" }); pack.finalize();
+    await pipeline(pack, createGzip(), fs.createWriteStream(archive)); await extractTarGz(archive, directory);
+    expect(fs.lstatSync(path.join(directory, ".git/hooks"), { throwIfNoEntry: false })).toBeUndefined(); expect(fs.readlinkSync(path.join(directory, ".git/kept"))).toBe("../sub");
+    // 링크를 먼저 풀고 그 폴더를 나중에 .git으로 이름 붙여도 같다.
+    const second = tempDir("wam-transfer-alias2-"); const late = tar.pack(); late.entry({ name: "sub", type: "directory" }); late.entry({ name: "sub/hooks", type: "symlink", linkname: outside }); late.entry({ name: ".git", type: "symlink", linkname: "sub" }); late.finalize();
+    const lateArchive = path.join(path.dirname(archive), "b.tar.gz"); await pipeline(late, createGzip(), fs.createWriteStream(lateArchive)); await extractTarGz(lateArchive, second);
+    expect(fs.lstatSync(path.join(second, ".git"), { throwIfNoEntry: false })).toBeUndefined();
+    // .git 안의 링크가 가리키는 폴더를 한 번 더 거쳐도 같다. Git이 따라가지 않는 폴더의 링크는 그대로 둔다.
+    fs.writeFileSync(path.join(outside, "pre-commit"), "x"); const third = tempDir("wam-transfer-alias3-"); const deep = tar.pack(); for (const name of [".git", "dir", "dir2", "other"]) deep.entry({ name, type: "directory" });
+    for (const [name, linkname] of [["dir2/pre-commit", path.join(outside, "pre-commit")], ["other/kept", outside], ["dir/more", "../dir2"], [".git/hooks", "../dir"]]) deep.entry({ name, type: "symlink", linkname }); deep.finalize();
+    const deepArchive = path.join(path.dirname(archive), "c.tar.gz"); await pipeline(deep, createGzip(), fs.createWriteStream(deepArchive)); await extractTarGz(deepArchive, third);
+    expect(["dir2/pre-commit", "other/kept", ".git/hooks"].map((name) => Boolean(fs.lstatSync(path.join(third, name), { throwIfNoEntry: false })))).toEqual([false, true, true]);
+  });
+
+  it.skipIf(WINDOWS)("받은 .git이 옆 저장소를 가리키면 그 저장소의 worktree 기록을 정리하지 않는다", async () => {
+    const other = tempDir("wam-transfer-git-other-"); execFileSync("git", ["init", "-q"], { cwd: other }); put(other, ".git/worktrees/victim/중요.txt", "x");
+    const source = tempDir("wam-transfer-git-common-"); execFileSync("git", ["init", "-q"], { cwd: source }); put(source, ".git/commondir", `${path.join(other, ".git")}\n`);
+    const { job } = await receive(source, {});
+    expect(fs.existsSync(path.join(other, ".git/worktrees/victim/중요.txt"))).toBe(true);
+    expect(job.steps[0].status).toBe("skipped");
+  });
+
+  it("허용되지 않은 대상 경로에는 폴더도 만들지 않는다", () => {
+    const data = tempDir("wam-transfer-allowed-"); const outside = tempDir("wam-transfer-denied-");
+    const receiver = new ProjectTransferReceiver({ homeDir: data, dataDir: data, projectsDir: path.join(data, "projects"), allowedRoots: [data] } as unknown as AppConfig, async () => { throw new Error("unused"); });
+    expect(() => receiver.startUpload({ name: "x", sourcePath: "/src", destinationPath: path.join(outside, "a", "b", "x"), steps: [] })).toThrow("허용된 프로젝트 경로");
+    expect(fs.readdirSync(outside)).toEqual([]);
+  });
+
+  it.skipIf(WINDOWS)("프로젝트의 링크가 밖을 가리키면 그곳에 스킬을 설치하지 않는다", () => {
+    const project = tempDir("wam-skill-project-"); const outside = tempDir("wam-skill-outside-");
+    fs.symlinkSync(outside, path.join(project, ".agents"));
+    const result = installProjectAgentSkills(project, process.cwd());
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(result.errors).toEqual([expect.stringContaining("프로젝트 밖")]);
+    expect(result.installed).toHaveLength(2);
   });
 });
