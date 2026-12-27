@@ -114,4 +114,19 @@ describe("세션 기록 증분 캐시", () => {
       outputTokens: 2, reasoningOutputTokens: 1, totalTokens: 12,
     });
   });
+
+  it("빠진 마지막 답을 합쳐 둔 대화도 비울 때 메모리에서 놓고, 다시 열면 답이 보인다", () => {
+    const [file, other] = ["a", "b"].map((id) => writeJsonl(`web-agent-manager-reply-cache-${id}-`, [
+      { uuid: `user-${id}`, type: "user", sessionId: id, cwd: "/tmp", timestamp: "2026-12-27T00:00:00.000Z", message: { content: "확인해줘" } },
+    ]));
+    const adapter = new ClaudeAdapter("", {}); const cache = new HistoryCache(1);
+    const shown = (): string | undefined => cache.get(adapter, file)?.messages.at(-1)?.content;
+    expect(cache.noteLastReply(adapter, file, "빠진 답", "2026-12-27T00:01:00.000Z")).toBe(true);
+    expect(shown()).toBe("빠진 답"); expect(cache.get(adapter, file)).toBe(cache.get(adapter, file));
+    cache.get(adapter, other);
+    const { entries, lastReplies } = cache as unknown as { entries: Map<string, unknown>; lastReplies: Map<string, object> };
+    expect([...entries.keys()]).toEqual([other]);
+    expect(lastReplies.get(file)).toEqual({ content: "빠진 답", at: "2026-12-27T00:01:00.000Z" });
+    expect(shown()).toBe("빠진 답");
+  });
 });

@@ -69,6 +69,9 @@ export class HistoryCache {
     const entry = this.entries.get(file);
     if (entry) this.bytes -= entry.cost;
     this.entries.delete(file);
+    // 답을 합쳐 둔 대화도 함께 놓아야 메모리가 비워진다. 답의 글은 남겨 다음에 다시 합친다.
+    const reply = this.lastReplies.get(file);
+    if (reply) { delete reply.from; delete reply.merged; }
   }
 
   // DB 사본에 둘 대화인지. 이어 읽지 못하는 공급자(Grok·agy)는 옆 파일이 바뀌어도 결과가 달라져 사본이 맞는지 알 수 없다.
@@ -167,8 +170,10 @@ export class HistoryCache {
     const index = last && last.createdAt > reply.at ? session.messages.findIndex((message, order) => order >= session.messages.length - 60 && message.createdAt > reply.at) : session.messages.length;
     const messages = [...session.messages];
     messages.splice(index, 0, { id, role: "assistant", kind: "turn_end", content: reply.content, createdAt: reply.at });
-    reply.from = session; reply.merged = { ...session, messages };
-    return reply.merged;
+    const merged = { ...session, messages };
+    // 보관한 대화일 때만 기억한다. 비울 때 함께 지워지지 않으면 메모리에 계속 남는다.
+    if (this.entries.get(file)?.session === session) { reply.from = session; reply.merged = merged; }
+    return merged;
   }
 
   get(adapter: ProviderAdapter, requested: string): HistorySession | null {
