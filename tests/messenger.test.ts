@@ -365,6 +365,62 @@ describe("Slack에서 일 시키기", () => {
     expect(await say("UALLOW1", "중단", ts)).toContain("중단했습니다"); expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
+  it("중단했거나 WAM에서 다른 일을 시작했으면 그 일의 승인 내용과 답을 올리지 않고 멈출 수도 없다", async () => {
+    const { fake, prompts, database, service, histories, interrupt } = await setup("slack");
+    const ts = slackTs(); const at = (offset: number): string => new Date(Date.now() + offset).toISOString();
+    const say = async (text: string): Promise<string> => {
+      const count = fake.sent().length;
+      fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: `<@UBOT00> ${text}`, ts: count ? slackTs() : ts, thread_ts: ts });
+      await until(() => fake.sent().length > count); return fake.sent().at(-1)!.body.text;
+    };
+    const waiting = (): unknown => (database.prepare("SELECT COUNT(*) AS count FROM messenger_prompts WHERE state = 'waiting'").get() as { count: number }).count;
+    const turn = (role: string, content: string, offset: number, kind = "message") => ({ id: String(offset), role, kind, content, createdAt: at(offset) });
+    await say("작은 일 해줘"); const { chatId } = prompts[0];
+    let approval = 0;
+    const ask = async (): Promise<boolean> => {
+      const id = `approval-000${approval += 1}`; const count = fake.sent().length;
+      database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES (?, ?, 'claude', 'permission', ?)").run(id, chatId, JSON.stringify({ tool_name: "Bash", tool_input: { command: "관리자 작업" } }));
+      await service.notify(`approval:${id}`, "approval_requested", "", { push: { title: "", body: "", chatId } });
+      return fake.sent().length > count;
+    };
+    const finish = (messages: unknown[]): Promise<void> => { histories.set(`h${chatId}`, { messages, turnEndedAt: at(9) }); return service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } }); };
+
+    // 요청대로 일하는 동안에는 CLI가 끼워 넣은 기록이 있어도 올린다.
+    histories.set(`h${chatId}`, { messages: [turn("user", "작은  일\n해줘", 0), turn("user", "백그라운드 끝", 1, "task_notification")] });
+    expect(await ask()).toBe(true);
+    // 메신저에서 중단하면 요청이 끝난다.
+    expect(await say("중단")).toContain("중단했습니다"); expect(interrupt).toHaveBeenCalledTimes(1); expect(waiting()).toBe(0);
+    const count = fake.sent().length;
+    expect(await ask()).toBe(false);
+    await finish([turn("user", "작은 일 해줘", 0), turn("user", "[Request interrupted by user]", 1), turn("user", "관리자의 일", 2), turn("assistant", "관리자의 답", 3)]);
+    expect(fake.sent()).toHaveLength(count);
+
+    // WAM 화면에서 멈춰도 같다.
+    await say("둘째 일"); service.turnInterrupted(chatId); expect(waiting()).toBe(0);
+
+    // 중단 신호 없이 다른 일로 넘어가도 기록을 보고 알아챈다.
+    await say("셋째 일");
+    const taken = [turn("user", "셋째 일", 0), turn("user", "관리자의 일", 2)];
+    histories.set(`h${chatId}`, { messages: taken });
+    expect(await ask()).toBe(false);
+    expect(await say("중단")).toContain("중단할 수 없습니다"); expect(interrupt).toHaveBeenCalledTimes(1);
+    await finish([...taken, turn("assistant", "관리자의 답", 3)]);
+    expect(fake.sent().at(-1)!.body.text).toContain("다른 일이 시작됐습니다"); expect(waiting()).toBe(0);
+
+    // 답한 뒤에 다른 일이 이어졌으면 자기 답만 올린다.
+    await say("넷째 일");
+    await finish([turn("user", "넷째 일", 0), turn("assistant", "넷째 답", 1), turn("user", "관리자의 일", 2), turn("assistant", "관리자의 답", 3)]);
+    expect(fake.sent().at(-1)!.body.text).toBe("넷째 답");
+
+    // 기록보다 먼저, 화면에서 보낸 요청만 보고도 알아챈다.
+    await say("다섯째 일"); histories.set(`h${chatId}`, { messages: [turn("user", "다섯째 일", 0)] });
+    const project = (database.prepare("SELECT project_id FROM chats WHERE id = ?").get(chatId) as { project_id: number }).project_id;
+    database.prepare("INSERT INTO agent_tasks(id, chat_id, project_id) VALUES ('t', ?, ?)").run(chatId, project);
+    const command = (id: string, key: string): void => { database.prepare("INSERT INTO prompt_commands(id, task_id, chat_id, source, idempotency_key, request_fingerprint, content_hash, content_length, received_at) VALUES (?, 't', ?, 'web', ?, 'f', 'h', 1, datetime('now', '+2 seconds'))").run(id, chatId, key); };
+    command("c1", `queue-dispatch:${prompts.at(-1)!.id}:abcd`); expect(await ask()).toBe(true);
+    command("c2", "브라우저가 만든 값"); expect(await ask()).toBe(false);
+  });
+
   it("전달하지 못한 요청과 중단·상태 명령에 답하고, 작업 중에 넣은 요청에는 앞선 답을 올리지 않는다", async () => {
     const { fake, prompts, database, service, complete, interrupt, histories } = await setup("slack");
     const ts = slackTs();

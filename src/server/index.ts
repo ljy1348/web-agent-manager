@@ -432,6 +432,7 @@ async function main(): Promise<void> {
     connect: (service, secrets, handlers) => service === "slack" ? new SlackConnection(secrets, handlers) : new DiscordConnection(secrets, handlers),
   });
   notifications.add(messengers);
+  sessions.setInterruptListener((chatId) => messengers.turnInterrupted(chatId));
   app.use("/api", createMessengerRouter(database, messengers));
   app.use("/api", createPromptScheduleRouter(promptScheduler));
   app.use("/api", createQuickPromptRouter(new QuickPromptService(database)));

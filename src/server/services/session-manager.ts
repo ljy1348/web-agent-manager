@@ -242,6 +242,7 @@ export class SessionManager {
   private readonly promptPastingChats = new Set<number>();
 
   private sharedMemory?: { launchArgs(provider: Provider, projectId: number): string[] };
+  private interruptListener?: (chatId: number) => void;
   private callers?: Pick<ChatCallerRegistry, "environment">;
 
   constructor(
@@ -268,6 +269,9 @@ export class SessionManager {
   }
 
   // 시작 훅으로 공용 기억을 받지 못하는 공급자에 넘길 실행 인자를 연결한다(#165).
+  // 하던 일을 멈춘 뒤 알릴 곳을 등록한다.
+  setInterruptListener(listener: (chatId: number) => void): void { this.interruptListener = listener; }
+
   setCallers(callers: Pick<ChatCallerRegistry, "environment">): void { this.callers = callers; }
   setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number): string[] }): void { this.sharedMemory = memory; }
 
@@ -1371,6 +1375,11 @@ export class SessionManager {
   // 진행 중인 응답을 ESC로 중단시키고, 잠시 후 실제로 입력 가능한 상태로 돌아왔는지 확인해
   // 맞다면 "작업중" 표시를 바로 정리한다(놓쳐도 history-sync의 턴 종료 감지가 뒤따라 정리한다).
   async interrupt(chatId: number, user: AuthUser): Promise<void> {
+    await this.interruptTurn(chatId, user);
+    this.interruptListener?.(chatId);
+  }
+
+  private async interruptTurn(chatId: number, user: AuthUser): Promise<void> {
     const chat = this.getChat(chatId);
     if (this.structuredTransport?.owns(chatId)) {
       await this.structuredTransport.interrupt(chatId);

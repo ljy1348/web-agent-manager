@@ -1,4 +1,5 @@
 import { promptCommandKind } from "../../shared/prompt-input";
+import { LONG_PROMPT_CHARACTER_THRESHOLD, promptCharacterCount } from "../../shared/chat-prompt";
 import type { AuthUser, Provider } from "../../shared/types";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
@@ -26,6 +27,8 @@ const ANSWER_FALLBACK_MS = 60_000;
 const PROVIDER_ALIASES: Record<string, Provider> = { claude: "claude", 클로드: "claude", codex: "codex", 코덱스: "codex", gpt: "codex", grok: "grok", 그록: "grok", agy: "antigravity", antigravity: "antigravity", gemini: "antigravity" };
 // 허용·거부 두 가지로 답할 수 있는 요청. 질문·계획·한도 선택과 구분해 안내한다.
 const DECISION_REQUESTS = new Set(["command_execution", "file_change", "terminal_approval", "tool_permission_prompt", "generic_permission_prompt", "browser_permission_prompt", "confirm_yn"]);
+// 사람이 새로 시킨 것이 아니라 CLI가 끼워 넣은 기록
+const INJECTED_KINDS = new Set(["tool_result", "task_notification", "local_command", "compact_summary", "skill_instructions", "cli_note"]);
 const HELP = [
   "하고 싶은 일을 그대로 적으면 새 채팅에서 시작하고, 답은 이 스레드에 올립니다.",
   "• `codex: 할 일` 공급자를 골라 시작합니다(claude, codex, grok, agy).",
@@ -107,6 +110,24 @@ const ID_PATTERN: Record<MessengerName, { user: RegExp; channel: RegExp }> = {
 
 // Slack·Discord에서 온 글을 채팅으로 넘기고, 답변과 권한 요청을 같은 스레드에 돌려준다(#166).
 const REMOVED_CHANNEL = "허용에서 뺀 채널의 요청입니다. WAM에서 답해주세요.";
+
+type WaitingPrompt = ThreadRow & { entry_id: string; text: string; asked_at: string; sent_at: string };
+
+const compact = (text: string): string => text.replace(/\s+/g, "");
+
+// 기록의 글이 이 요청인지 본다. CLI가 줄바꿈과 빈칸을 바꿔 적을 수 있어 빼고 비교한다.
+function isPrompt(message: HistoryMessage, prompt: string): boolean {
+  return message.role === "user" && (compact(message.content).endsWith(compact(prompt)) || (promptCharacterCount(prompt) > LONG_PROMPT_CHARACTER_THRESHOLD && message.content.includes("긴 메시지 원문을 다음 첨부 파일에 저장했습니다.")));
+}
+
+function isUserTurn(message: HistoryMessage): boolean { return message.role === "user" && !INJECTED_KINDS.has(message.kind); }
+
+// 요청이 기록에 들어간 자리. 긴 요청은 첨부 참조로 바뀌어 기록되므로 요청한 뒤 처음 나온 것을 고른다.
+function promptIndex(messages: HistoryMessage[], prompt: string, askedAt: string): number {
+  if (promptCharacterCount(prompt) > LONG_PROMPT_CHARACTER_THRESHOLD) return messages.findIndex((message) => isPrompt(message, prompt) && Date.parse(message.createdAt) >= utc(askedAt));
+  for (let index = messages.length - 1; index >= 0; index -= 1) if (isPrompt(messages[index], prompt)) return index;
+  return -1;
+}
 
 export class MessengerService implements Notifier {
   private readonly connections = new Map<MessengerName, MessengerConnection>();
@@ -274,9 +295,10 @@ export class MessengerService implements Notifier {
       if (!chat) return void await connection.send(here, "이 자리에 연결된 채팅이 없습니다. 하고 싶은 일을 적으면 새로 시작합니다.");
       if (request.command === "stop") {
         // 승인자가 아니면 이 자리에서 시킨 일만 멈출 수 있다.
-        if (!list(row.approvers).includes(message.userId) && !this.waiting(chat.id, true).some((item) => item.id === known!.id)) throw new Error("지금 하는 일은 이 자리에서 시킨 것이 아니라 중단할 수 없습니다.");
+        if (!list(row.approvers).includes(message.userId) && !this.running(chat).some((item) => item.id === known!.id)) throw new Error("지금 하는 일은 이 자리에서 시킨 것이 아니라 중단할 수 없습니다.");
         this.dependencies.onInterrupted?.(chat.id, user);
         await sessions.interrupt(chat.id, user);
+        this.turnInterrupted(chat.id);
         writeAudit(database, user.id, "messenger.interrupt", "chat", chat.id, { service, externalUserId: message.userId });
         return void await connection.send(here, `채팅 #${chat.id}의 작업을 중단했습니다.`);
       }
@@ -338,12 +360,49 @@ export class MessengerService implements Notifier {
   }
 
   // 아직 답을 올리지 않은 요청이 있는 스레드. 큐에서 실제로 나간 요청만 보고, sending이면 보내는 중인 것도 넣는다.
-  private waiting(chatId: number, sending = false): Array<ThreadRow & { entry_id: string; text: string; asked_at: string }> {
+  private waiting(chatId: number, sending = false): WaitingPrompt[] {
     return this.dependencies.database.prepare(`
-      SELECT t.*, p.entry_id, q.text, q.created_at AS asked_at FROM messenger_prompts p
+      SELECT t.*, p.entry_id, q.text, q.created_at AS asked_at, q.updated_at AS sent_at FROM messenger_prompts p
       JOIN messenger_threads t ON t.id = p.thread_ref JOIN chat_prompt_queue q ON q.id = p.entry_id
       WHERE p.chat_id = ? AND p.state = 'waiting' AND q.status IN ('sent'${sending ? ", 'sending'" : ""}) ORDER BY q.updated_at
-    `).all(chatId) as Array<ThreadRow & { entry_id: string; text: string; asked_at: string }>;
+    `).all(chatId) as WaitingPrompt[];
+  }
+
+  // 지금 하고 있는 일을 시킨 스레드. 답을 못 받은 요청이라도 그 뒤에 다른 곳에서 새 일을 시켰으면 뺀다.
+  private running(chat: ChatRow): WaitingPrompt[] {
+    return this.waiting(chat.id, true).filter((item) => !this.superseded(chat, item));
+  }
+
+  // 요청 뒤에 메신저를 거치지 않은 글이 들어갔는지 본다. 보낸 기록과 대화 기록을 모두 확인해 하나라도 있으면 끝난 것으로 본다.
+  private superseded(chat: ChatRow, item: WaitingPrompt): boolean {
+    const sent = this.dependencies.database.prepare(`SELECT 1 FROM prompt_commands c JOIN chat_prompt_queue q ON q.id = ?
+      WHERE c.chat_id = ? AND c.received_at > q.updated_at AND c.state NOT IN ('rejected', 'cancelled', 'reconciled_failed')
+        AND NOT EXISTS (SELECT 1 FROM messenger_prompts p WHERE c.idempotency_key LIKE 'queue-dispatch:' || p.entry_id || ':%') LIMIT 1`).get(item.entry_id, chat.id);
+    if (sent) return true;
+    const messages = this.messages(chat)?.messages ?? [];
+    const start = promptIndex(messages, item.text, item.asked_at);
+    return start >= 0 ? this.nextForeign(chat.id, messages, start) < messages.length : messages.some((message) => isUserTurn(message) && Date.parse(message.createdAt) > utc(item.sent_at) && !this.fromMessenger(chat.id, message));
+  }
+
+  // 메신저에서 보내지 않은 다음 사용자 글의 자리. 없으면 기록의 끝이다.
+  private nextForeign(chatId: number, messages: HistoryMessage[], start: number): number {
+    const next = messages.findIndex((message, index) => index > start && isUserTurn(message) && !this.fromMessenger(chatId, message));
+    return next < 0 ? messages.length : next;
+  }
+
+  private fromMessenger(chatId: number, message: HistoryMessage): boolean {
+    const texts = this.dependencies.database.prepare("SELECT q.text FROM messenger_prompts p JOIN chat_prompt_queue q ON q.id = p.entry_id WHERE p.chat_id = ?").all(chatId) as Array<{ text: string }>;
+    return texts.some(({ text }) => isPrompt(message, text));
+  }
+
+  private messages(chat: ChatRow): { messages: HistoryMessage[]; turnEndedAt?: string | null } | null {
+    const adapter = this.adapterById.get(chat.provider);
+    return adapter && chat.history_file ? this.dependencies.history.get(adapter, chat.history_file) : null;
+  }
+
+  // 하던 일을 멈췄으면 이미 나간 요청을 끝낸다. 남겨 두면 다음 일의 권한 요청과 답이 그 스레드에 올라간다.
+  turnInterrupted(chatId: number): void {
+    this.finish(this.waiting(chatId).map((item) => item.entry_id));
   }
 
   // 답과 권한 요청을 올려도 되는 자리인지 본다. 허용에서 뺀 채널에는 진행 중이던 일의 내용도 올리지 않는다.
@@ -361,23 +420,19 @@ export class MessengerService implements Notifier {
     for (const id of entryIds) update.run(id);
   }
 
-  // 요청 뒤에 나온 마지막 답변. 요청이 기록에 없으면 앞선 턴의 답일 수 있으므로 null이다.
+  // 요청에 대한 마지막 답변. 요청이 기록에 없으면 앞선 턴의 답일 수 있으므로 null이다.
+  // 다른 사람이 이어서 시킨 일의 답을 올리지 않게 다음 사용자 글 앞까지만 본다. 메신저 요청이 이어진 것이면 한 번에 답했을 수 있어 그 뒤도 본다.
   private answer(chat: ChatRow, prompt: string, askedAt: string): { text: string; endedAt: string | null } | null {
-    const adapter = this.adapterById.get(chat.provider);
-    const session = adapter && chat.history_file ? this.dependencies.history.get(adapter, chat.history_file) : null;
+    const session = this.messages(chat);
     if (!session) return null;
-    const expected = prompt.replace(/\r\n/g, "\n").trim();
-    const messages: HistoryMessage[] = session.messages;
-    let index = messages.length - 1;
-    while (index >= 0 && !(messages[index].role === "user" && messages[index].content.replace(/\r\n/g, "\n").trim().endsWith(expected))) index -= 1;
-    // 긴 요청은 첨부 참조로 바뀌어 기록되므로, 문구가 없으면 요청한 뒤에 들어간 글을 찾는다.
-    if (index < 0) {
-      index = messages.length - 1;
-      while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= utc(askedAt))) index -= 1;
-    }
-    if (index < 0) return null;
-    const reply = messages.slice(index + 1).reverse().find((message) => message.role === "assistant" && message.kind !== "progress_update" && messageText(message));
-    return reply ? { text: String(reply.content), endedAt: session.turnEndedAt ?? null } : null;
+    const { messages } = session;
+    const start = promptIndex(messages, prompt, askedAt);
+    if (start < 0) return null;
+    const foreign = this.nextForeign(chat.id, messages, start);
+    const next = messages.findIndex((message, index) => index > start && isUserTurn(message));
+    const last = (end: number): HistoryMessage | undefined => messages.slice(start + 1, end).reverse().find((message) => message.role === "assistant" && message.kind !== "progress_update" && messageText(message));
+    const reply = last(next < 0 ? foreign : next) ?? last(foreign);
+    return reply ? { text: String(reply.content), endedAt: foreign < messages.length ? reply.createdAt : session.turnEndedAt ?? null } : null;
   }
 
   // 작업 완료와 권한 요청은 다른 알림과 같은 길로 온다. 메신저에서 시작한 일만 그 스레드로 돌려준다.
@@ -400,7 +455,14 @@ export class MessengerService implements Notifier {
       if (!this.reachable(latest.service, latest.channel_id)) { this.finish(items.map((item) => item.entry_id)); continue; }
       const answer = this.answer(chat, latest.text, latest.asked_at);
       const connection = this.connections.get(latest.service);
-      if (!answer || !connection) continue;
+      if (!connection) continue;
+      if (!answer) {
+        // 답하기 전에 다른 일로 넘어갔으면 더 기다려도 답이 없다.
+        if (!this.superseded(chat, latest)) continue;
+        this.finish(items.map((item) => item.entry_id));
+        await connection.send({ channelId: latest.channel_id, threadId: latest.thread_id }, `답을 받기 전에 다른 일이 시작됐습니다.\n${this.link(chatId)}`).catch(() => undefined);
+        continue;
+      }
       // 보내는 동안 다시 불려도 두 번 올리지 않게 먼저 끝난 것으로 표시하고, 실패하면 되돌린다.
       this.finish(items.map((item) => item.entry_id));
       try {
@@ -424,7 +486,8 @@ export class MessengerService implements Notifier {
     const payload = JSON.parse(approval.request_payload) as Record<string, unknown>;
     const simple = approval.request_type === "permission" ? isExecutionPermission(payload) : DECISION_REQUESTS.has(approval.request_type);
     const detail = approvalDetail(approval.request_type, payload);
-    const threads = new Map(this.waiting(chatId, true).map((item) => [item.id, item]));
+    const chat = this.chat(chatId);
+    const threads = new Map((chat ? this.running(chat) : []).map((item) => [item.id, item]));
     for (const thread of threads.values()) {
       const connection = this.connections.get(thread.service);
       if (!connection || !this.reachable(thread.service, thread.channel_id)) continue;
