@@ -154,7 +154,7 @@ export class SlackConnection implements MessengerConnection {
     const userId = String(payload.user?.id ?? "");
     if (!channel || !messageTs || !value || !userId) return;
     this.handlers.action({
-      userId, value,
+      userId, value, placeId: channel, messageId: messageTs,
       whisper: async (text) => { await this.call("chat.postEphemeral", { channel, user: userId, text: toSlackText(text), ...(threadId ? { thread_ts: threadId } : {}) }); },
       close: (text) => this.replace({ channelId: channel, threadId }, messageTs, text),
     });

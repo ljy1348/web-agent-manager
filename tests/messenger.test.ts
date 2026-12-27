@@ -276,15 +276,19 @@ describe("Slack에서 일 시키기", () => {
     expect(body.text).toContain("npm run deploy");
     const [accept, decline] = body.blocks[1].elements;
     expect([accept.value, decline.value]).toEqual(["wam:accept:approval-0001", "wam:decline:approval-0001"]);
-    const click = (user: string, value: string): void => fake.push({ type: "interactive", envelope_id: "i1", payload: { type: "block_actions", user: { id: user }, channel: { id: "DHOME1" }, message: { ts: "900.2", thread_ts: "1.1" }, actions: [{ value }] } });
+    const click = (user: string, value: string, channel = "DHOME1", ts = String((database.prepare("SELECT message_id FROM messenger_approvals ORDER BY rowid DESC").get() as any)?.message_id)): void => fake.push({ type: "interactive", envelope_id: "i1", payload: { type: "block_actions", user: { id: user }, channel: { id: channel }, message: { ts, thread_ts: "1.1" }, actions: [{ value }] } });
     click("UHELPER1", accept.value);
     await until(() => fake.calls.find((call) => call.route === "/chat.postEphemeral"));
     expect(decide).not.toHaveBeenCalled();
     click("UALLOW1", "wam:accept:approval-9999");
     await until(() => fake.calls.filter((call) => call.route === "/chat.update").length === 1);
     expect(decide).not.toHaveBeenCalled();
+    // 우리가 올린 자리와 메시지가 아니면 받지 않는다.
+    click("UALLOW1", accept.value, "COTHER1"); click("UALLOW1", accept.value, "DHOME1", "1.234");
+    await until(() => fake.calls.filter((call) => call.route === "/chat.update").length === 3);
+    expect(decide).not.toHaveBeenCalled();
     click("UALLOW1", accept.value);
-    await until(() => fake.calls.filter((call) => call.route === "/chat.update").length === 2);
+    await until(() => fake.calls.filter((call) => call.route === "/chat.update").length === 4);
     expect(decide).toHaveBeenCalledExactlyOnceWith("approval-0001", "accept", expect.objectContaining({ id: 50 }));
 
     expect((await ask("approval-0002", { tool_name: "Bash", tool_input: { command: "x".repeat(1_300) } })).blocks).toBeUndefined();
@@ -304,6 +308,61 @@ describe("Slack에서 일 시키기", () => {
     database.prepare("UPDATE approvals SET status = 'declined', decision = 'decline' WHERE id = 'approval-0004'").run();
     await service.tick();
     expect(fake.calls.at(-1)).toMatchObject({ route: "/chat.update", body: { text: expect.stringContaining("거부") } });
+  });
+
+  it("허용에서 뺀 채널에 남은 버튼으로는 승인할 수 없고, 버튼도 지운다", async () => {
+    const { fake, prompts, database, service, input, decide } = await setup("slack", { approvers: ["UALLOW1"] });
+    fake.slackEvent({ type: "app_mention", channel: "CWORK01", user: "UALLOW1", text: "<@UBOT00> 배포해줘", ts: slackTs() });
+    await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0];
+    const ask = async (id: string): Promise<string> => {
+      database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES (?, ?, 'claude', 'permission', ?)").run(id, chatId, JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm run deploy" } }));
+      await service.notify(`approval:${id}`, "approval_requested", "", { push: { title: "", body: "", chatId } });
+      return (database.prepare("SELECT message_id FROM messenger_approvals WHERE approval_id = ?").get(id) as any).message_id;
+    };
+    const ts = await ask("approval-0001"); await ask("approval-0002");
+    service.save("slack", { ...input, botToken: "", appToken: "", approvers: ["UALLOW1"], allowedChannels: ["COTHER1"] }, { id: 50, username: "boss", role: "admin" });
+    await until(() => fake.opened() === 2 && (service.overview() as any[])[0].state === "connected");
+    fake.push({ type: "interactive", envelope_id: "i9", payload: { type: "block_actions", user: { id: "UALLOW1" }, channel: { id: "CWORK01" }, message: { ts }, actions: [{ value: "wam:accept:approval-0001" }] } });
+    const updates = (): any[] => fake.calls.filter((call) => call.route === "/chat.update");
+    await until(() => updates().length === 1);
+    await service.tick();
+    expect(decide).not.toHaveBeenCalled();
+    expect(database.prepare("SELECT 1 FROM messenger_approvals").all()).toEqual([]);
+    expect(updates().length).toBeGreaterThanOrEqual(2);
+    for (const call of updates()) { expect(call.body.text).toContain("허용에서 뺀 채널"); expect(call.body.text).not.toContain("npm run deploy"); }
+  });
+
+  it("번호로 다른 채팅을 가로채거나, 남이 하던 일을 멈추거나, 그 승인 내용을 볼 수 없다", async () => {
+    const { fake, prompts, database, service, interrupt } = await setup("slack");
+    const chat = (id: number, project: number, origin: string): void => { database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy, origin) VALUES (?, ?, 'claude', ?, 'running', 't', 1, ?)").run(id, project, `web${id}`, origin); };
+    const [demo, other] = (database.prepare("SELECT id FROM projects ORDER BY id").all() as Array<{ id: number }>).map((row) => row.id);
+    database.prepare("UPDATE projects SET active = 0 WHERE id = ?").run(other);
+    chat(901, demo!, "user"); chat(902, demo!, "delegation"); chat(903, other!, "user");
+    const { input } = { input: { enabled: true, botToken: "", appToken: "", allowedUsers: ["UALLOW1", "UBOSS01"], approvers: ["UBOSS01"], allowedChannels: ["CWORK01"], projectId: demo, provider: "claude" } };
+    service.save("slack", input, { id: 50, username: "boss", role: "admin" });
+    await until(() => fake.opened() === 2 && (service.overview() as any[])[0].state === "connected");
+    const ts = slackTs();
+    const say = async (user: string, text: string, thread?: string): Promise<string> => {
+      const count = fake.sent().length;
+      fake.slackEvent({ type: "app_mention", channel: "CWORK01", user, text: `<@UBOT00> ${text}`, ts: thread ? slackTs() : ts, ...(thread ? { thread_ts: thread } : {}) });
+      await until(() => fake.sent().length > count); return fake.sent().at(-1)!.body.text;
+    };
+    expect(await say("UALLOW1", "#901 이어서 해", ts)).toContain("승인할 사용자만");
+    // 승인자도 꺼 둔 프로젝트와 맡긴 작업은 부를 수 없다.
+    for (const id of [902, 903]) expect(await say("UBOSS01", `#${id} 이어서 해`, ts)).toContain("찾을 수 없습니다");
+    expect(prompts).toEqual([]);
+    // 승인자가 이 스레드에 연결하면 다른 사람도 이어 쓸 수 있지만, 하던 일은 멈출 수 없다.
+    expect(await say("UBOSS01", "#901 끝나면 정리해", ts)).toContain("#901에 전달했습니다");
+    database.prepare("UPDATE chat_prompt_queue SET status = 'queued'").run();
+    expect(await say("UALLOW1", "중단", ts)).toContain("중단할 수 없습니다"); expect(interrupt).not.toHaveBeenCalled();
+    // 메신저 요청이 아직 대기 중이면 지금 뜬 권한 요청은 다른 일의 것이다.
+    database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES ('approval-0001', 901, 'claude', 'permission', ?)").run(JSON.stringify({ tool_name: "Bash", tool_input: { command: "비공개 작업" } }));
+    const count = fake.sent().length; const notify = (): Promise<void> => service.notify("approval:approval-0001", "approval_requested", "", { push: { title: "", body: "", chatId: 901 } });
+    await notify(); expect(fake.sent()).toHaveLength(count);
+    database.prepare("UPDATE chat_prompt_queue SET status = 'sent'").run();
+    await notify(); expect(fake.sent().at(-1)!.body.text).toContain("비공개 작업");
+    expect(await say("UALLOW1", "중단", ts)).toContain("중단했습니다"); expect(interrupt).toHaveBeenCalledTimes(1);
   });
 
   it("전달하지 못한 요청과 중단·상태 명령에 답하고, 작업 중에 넣은 요청에는 앞선 답을 올리지 않는다", async () => {
@@ -405,7 +464,7 @@ describe("Discord에서 일 시키기", () => {
     database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload) VALUES ('approval-0001', ?, 'claude', 'permission', ?)").run(prompts[2].chatId, JSON.stringify({ tool_name: "Bash", tool_input: { command: "ls" } }));
     await service.notify("approval:approval-0001", "approval_requested", "", { push: { title: "", body: "", chatId: prompts[2].chatId } });
     expect(fake.sent().at(-1)!.body.components[0].components.map((button: any) => button.custom_id)).toEqual(["wam:accept:approval-0001", "wam:decline:approval-0001"]);
-    fake.push({ op: 0, s: 6, t: "INTERACTION_CREATE", d: { id: "11", token: "once", type: 3, user, data: { custom_id: "wam:decline:approval-0001" } } });
+    fake.push({ op: 0, s: 6, t: "INTERACTION_CREATE", d: { id: "11", token: "once", type: 3, user, channel_id: "300000000000000001", message: { id: (database.prepare("SELECT message_id FROM messenger_approvals").get() as any).message_id }, data: { custom_id: "wam:decline:approval-0001" } } });
     const reply = await until(() => fake.calls.find((call) => call.route === "/interactions/11/once/callback"));
     expect(reply).toMatchObject({ auth: "", body: { type: 7, data: { components: [] } } });
     expect(decide).toHaveBeenCalledWith("approval-0001", "decline", expect.objectContaining({ id: 50 }));

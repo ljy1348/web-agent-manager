@@ -20,6 +20,9 @@ export interface IncomingMessage extends MessengerTarget {
 export interface IncomingAction {
   userId: string;
   value: string;
+  // 버튼이 있던 자리(채널이나 스레드)와 메시지. 우리가 올린 버튼인지 확인하는 데 쓴다.
+  placeId: string;
+  messageId: string;
   // 누른 사람에게만 보이는 안내를 보낸다.
   whisper(text: string): Promise<void>;
   // 버튼이 있던 메시지를 결과로 바꾸고 버튼을 지운다.

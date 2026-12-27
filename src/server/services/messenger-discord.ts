@@ -174,7 +174,7 @@ export class DiscordConnection implements MessengerConnection {
       await response.body?.cancel();
     };
     this.handlers.action({
-      userId, value,
+      userId, value, placeId: String(data.channel_id ?? data.message?.channel_id ?? ""), messageId: String(data.message?.id ?? ""),
       whisper: (text) => respond({ type: 4, data: { content: text.slice(0, TEXT_LIMIT), flags: 64, allowed_mentions: { parse: [] } } }),
       close: (text) => respond({ type: 7, data: { content: splitText(text, TEXT_LIMIT, 1).parts[0], components: [], allowed_mentions: { parse: [] } } }),
     });
