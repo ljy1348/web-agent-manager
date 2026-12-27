@@ -74,11 +74,11 @@ test("1440px: 작업 중 채팅이 있으면 막고, 보내면 대상의 재구�
   page.on("dialog", (dialog) => void dialog.accept());
   const send = card.getByRole("button", { name: "복사해서 보내기" });
 
-  await card.getByLabel("프로젝트").selectOption("2");
+  await card.getByRole("combobox", { name: /^프로젝트/ }).selectOption("2");
   await expect(card.getByText(/작업 중인 채팅\(#1204\)/)).toBeVisible();
   await expect(send).toBeDisabled();
 
-  await card.getByLabel("프로젝트").selectOption("1");
+  await card.getByRole("combobox", { name: /^프로젝트/ }).selectOption("1");
   await expect(card.getByText("파일 18,342개 · 700.0MB")).toBeVisible();
   await expect(card.getByText(/Python 가상환경 \(backend\/.venv, 3.12\)/)).toBeVisible();
   await expect(card.getByLabel("대상에서 쓸 이름")).toHaveValue("company-monorepo-with-a-really-long-descriptive-name");
@@ -103,7 +103,7 @@ test("390px: 긴 경로·명령·경고에서도 가로 넘침이 없다", async
   await page.setViewportSize({ width: 390, height: 844 });
   const card = await openCard(page, true);
   page.on("dialog", (dialog) => void dialog.accept());
-  await card.getByLabel("프로젝트").selectOption("1");
+  await card.getByRole("combobox", { name: /^프로젝트/ }).selectOption("1");
   await card.getByRole("button", { name: "복사해서 보내기" }).click();
   await expect(card.getByText(/실행 환경 재구성 일부 실패/)).toBeVisible({ timeout: 10_000 });
   await page.screenshot({ path: "artifacts/ui-project-transfer-mobile.png", fullPage: true });

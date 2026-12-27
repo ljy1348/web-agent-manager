@@ -108,7 +108,7 @@ export function ProjectTransferCard({ nodes }: { nodes: ConnectedComputer[] }): 
         {preview.warnings.map((warning) => <small key={warning} className="project-transfer-warning">⚠ {warning}</small>)}
         {preview.busyChats.length > 0 && <small className="project-transfer-warning">작업 중인 채팅({preview.busyChats.map((id) => `#${id}`).join(", ")})이 끝난 뒤에 옮길 수 있습니다.</small>}
       </div>}
-      {preview && preview.steps.length > 0 && <label className="checkbox-line"><input type="checkbox" checked={install} onChange={(event) => setInstall(event.target.checked)} />대상에서 의존성도 설치 (프로젝트와 패키지의 설치 스크립트가 실행되므로 믿는 프로젝트만)</label>}
+      {preview && preview.steps.length > 0 && <label className="idle-toggle"><input type="checkbox" checked={install} onChange={(event) => setInstall(event.target.checked)} />대상에서 의존성도 설치 (프로젝트와 패키지의 설치 스크립트가 실행되므로 믿는 프로젝트만)</label>}
       <div className="slack-settings-actions"><button className="primary" disabled={busy || blocked}>{busy ? "보내는 중…" : "복사해서 보내기"}</button></div>
     </form>
     {sending && transfer && <div className="provider-settings-backups" role="status">
