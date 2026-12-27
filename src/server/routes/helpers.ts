@@ -117,8 +117,15 @@ export function assertNonSensitiveResolvedPath(projectRoot: string, target: stri
   const actualRoot = fs.realpathSync(projectRoot);
   const relative = path.relative(actualRoot, target);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("프로젝트 경로를 벗어났습니다.");
-  if (!relative) return;
+  if (!relative || access.allowHidden) return;
   assertNonSensitiveRelativePath(relative, access);
+  // 적은 이름이 달라도 같은 파일로 열릴 수 있어 디스크에 적힌 이름으로도 본다.
+  assertNonSensitiveRelativePath(path.relative(nameOnDisk(actualRoot), nameOnDisk(target)), access);
+}
+
+// 디스크에 적힌 실제 경로. 아직 없는 부분은 적은 대로 둔다.
+function nameOnDisk(target: string): string {
+  try { return fs.realpathSync.native(target); } catch { const parent = path.dirname(target); return parent === target ? target : path.join(nameOnDisk(parent), path.basename(target)); }
 }
 
 // 일반 파일 API용으로 경계 검증과 민감 경로 검증을 모두 적용해 프로젝트 경로를 해석한다.

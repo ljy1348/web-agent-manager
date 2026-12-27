@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { assertAllowedPath, safeBasename } from "../src/server/core/security";
 import { assertNonSensitiveRelativePath, resolveNonSensitiveProjectPath, resolveProjectPath } from "../src/server/routes/helpers";
 import { allRoots } from "./support/platform";
@@ -52,6 +52,21 @@ describe("프로젝트 파일 경계", () => {
     expect(() => assertNonSensitiveRelativePath(".env.local", { allowHidden: true })).not.toThrow();
     expect(() => assertNonSensitiveRelativePath(".claude/settings.json", { allowHidden: true })).not.toThrow();
     expect(() => assertNonSensitiveRelativePath(".git/config", { allowHidden: true })).not.toThrow();
+  });
+
+  it("외부망에서 MFA로 확인했어도 다른 글자나 링크로 같은 비밀 폴더를 열지 못한다", () => {
+    const access = { allowSafeHidden: true };
+    expect(() => assertNonSensitiveRelativePath(".vscode/settings.json", access)).not.toThrow();
+    for (const name of [".ssh/deploy", ".ßh/deploy", ".ẞh/deploy", ".ſsh/deploy", ".Aws/x", ".s\u200bsh/deploy"]) expect(() => assertNonSensitiveRelativePath(name, access), name).toThrow();
+    const root = fs.realpathSync(createRoot()); fs.mkdirSync(path.join(root, ".ssh")); fs.writeFileSync(path.join(root, ".ssh/deploy"), "비밀"); fs.mkdirSync(path.join(root, "모르는 이름")); fs.writeFileSync(path.join(root, "모르는 이름/deploy"), "비밀");
+    // 아직 없는 파일은 링크를 거친 폴더의 실제 이름으로 본다.
+    fs.symlinkSync(path.join(root, ".ssh"), path.join(root, "링크"));
+    expect(() => resolveNonSensitiveProjectPath(root, "링크/새 파일", false, access)).toThrow();
+    // 파일 시스템만 아는 다른 이름이어도 디스크에 적힌 이름으로 막는다.
+    expect(resolveNonSensitiveProjectPath(root, "모르는 이름/deploy", true, access)).toBe(path.join(root, "모르는 이름/deploy"));
+    const native = fs.realpathSync.native;
+    const spy = vi.spyOn(fs.realpathSync, "native").mockImplementation(((target: string) => native(target).replace("모르는 이름", ".ssh")) as never);
+    try { expect(() => resolveNonSensitiveProjectPath(root, "모르는 이름/deploy", true, access)).toThrow(); } finally { spy.mockRestore(); }
   });
 
   it("외부망에서는 symlink가 가리키는 실제 민감 경로도 차단한다", () => {
