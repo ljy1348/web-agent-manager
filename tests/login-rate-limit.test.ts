@@ -65,6 +65,14 @@ describe("로그인 요청 제한", () => {
     expect(limiter.begin("192.0.2.10", "five", 5)).toMatchObject({ allowed: false, scope: "ip", shouldAudit: false });
   });
 
+  it("헤더로 IP와 계정명을 계속 바꿔도 프록시 하나를 거친 시도는 함께 세고, 최근 로그인한 주소는 막지 않는다", () => {
+    const limiter = new LoginRateLimiter({ ...DEFAULT_LOGIN_RATE_LIMIT_OPTIONS, proxyAttemptLimit: 20 });
+    for (let index = 0; index < 20; index += 1) expect(limiter.begin(`203.0.113.${index}`, `user-${index}`, 1_000, false, "172.17.0.1").allowed).toBe(true);
+    expect(limiter.begin("203.0.113.99", "user-99", 1_000, false, "172.17.0.1")).toMatchObject({ allowed: false, scope: "ip" });
+    expect(limiter.begin("198.51.100.7", "me", 1_000, true, "172.17.0.1").allowed).toBe(true);
+    expect(limiter.begin("198.51.100.8", "direct", 1_000).allowed).toBe(true);
+  });
+
   it("공격자가 IP와 계정명을 계속 바꿔도 메모리 항목 상한을 넘지 않는다", () => {
     const limiter = new LoginRateLimiter(options({ maxEntries: 2, ipAttemptLimit: 100 }));
     for (let index = 0; index < 6; index += 1) {

@@ -83,6 +83,10 @@ export function authenticateFederationAgent(database: AppDatabase) {
       request.authUser = row;
       request.authSession = { id: -1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
       request.federationAuthenticated = true;
+      // 같은 요청에 든 쿠키 세션이 얻은 MFA·앱 기기 자격은 토큰의 자격이 아니다.
+      request.mfa = undefined;
+      request.appTrusted = false;
+      request.trustedNetwork = request.networkOriginTrusted === true;
       request.recentReauth = request.headers[CLIENT_REAUTH_HEADER] !== "stale";
       applyClientNetwork(request);
     }

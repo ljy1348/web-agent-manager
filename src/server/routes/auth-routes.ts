@@ -4,7 +4,7 @@ import type { AppDatabase } from "../core/database";
 import { SetupCode } from "../core/setup-code";
 import { createRecentReauthenticationGuard, createWebSession, logout, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, setWebSessionCookie, verifyLoginCredentials, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetwork } from "../core/network";
-import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
+import { loginClientIp, loginProxyIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { dummyPasswordHash, hashPassword, verifyPassword } from "../core/security";
 import { LoginRateLimiter } from "../core/login-rate-limit";
 import { consumeOneTimeLoginCode, issueOneTimeLoginCode, OneTimeCodeLimitError, ONE_TIME_CODE_TTL_MINUTES, TEMPORARY_SESSION_TTL_MINUTES } from "../core/one-time-login";
@@ -94,7 +94,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   };
   // 로그인된 사용자의 비밀번호·인증 코드 재확인을 `/reauth`와 같은 횟수로 제한한다. 경로를 바꿔 가며 시도해도 함께 센다(#109).
   const passwordCheckAllowed = (request: AuthenticatedRequest, response: Response): boolean => {
-    const limit = loginRateLimiter.begin(loginClientAddress(request), `reauth-user:${request.authUser!.id}`);
+    const limit = loginRateLimiter.begin(loginClientAddress(request), `reauth-user:${request.authUser!.id}`, undefined, false, loginProxyIp(request));
     if (limit.allowed) return true;
     if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, path: request.path, ...loginRequestIdentifiers(request) });
     response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -149,7 +149,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       // 내부에서 쓰는 제한 키(mfa-user·reauth-user)와 겹치지 않게 접두어를 붙인다(#176).
       const limiterKey = `login:${rateLimitUsername}`;
       const clientAddress = loginClientAddress(request as AuthenticatedRequest);
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, validInput && hasRecentLoginFrom(database, username, clientAddress));
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, validInput && hasRecentLoginFrom(database, username, clientAddress), loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit(rateLimitUsername, "rate_limited", { method: "password", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request as AuthenticatedRequest) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -196,7 +196,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const code = typeof request.body?.code === "string" ? request.body.code.trim() : "";
       const clientAddress = loginClientAddress(request);
       const limiterKey = mfa.loginChallengeLimiterKey(challengeToken);
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, false, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit("<mfa>", "rate_limited", { method: "mfa", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));
@@ -254,7 +254,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const clientAddress = loginClientAddress(request);
       // 코드마다 따로 세면 틀린 코드를 바꿔 가며 끝없이 넣어 볼 수 있어, 모든 시도를 함께 센다.
       const rateLimitKey = "<one-time-login>";
-      const limit = loginRateLimiter.begin(clientAddress, rateLimitKey);
+      const limit = loginRateLimiter.begin(clientAddress, rateLimitKey, undefined, false, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) {
           writeAudit(database, null, "auth.one_time_login.rate_limited", "one_time_login_code", null, { method: "one_time_code", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
@@ -326,7 +326,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
       const code = typeof request.body?.code === "string" ? request.body.code : "";
       const clientAddress = loginClientAddress(request);
       const limiterKey = `reauth-user:${request.authUser!.id}`;
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, false, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));

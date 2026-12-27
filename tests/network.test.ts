@@ -1,6 +1,12 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import { describe, expect, it } from "vitest";
 import type { Response } from "express";
 import { DEFAULT_TRUSTED_NETWORKS, createNetworkCapability, isTrustedNetworkAddress, parseCidrs } from "../src/server/core/network";
+import { openDatabase } from "../src/server/core/database";
+import { authenticateFederationAgent, createFederationAgentToken } from "../src/server/services/federation";
+import { loginClientIp, loginProxyIp } from "../src/server/core/audit";
 import type { AuthenticatedRequest } from "../src/server/core/auth";
 
 // 프록시 주소로 들어온 요청을 흉내 내 내부망 capability만 확인한다.
@@ -10,6 +16,45 @@ function judge(headers: Record<string, string>, trustProxyConfigured = false, ip
   middleware(request, {} as Response, () => undefined);
   return request.trustedNetwork === true;
 }
+
+describe("로그인 시도를 세는 주소", () => {
+  // 사설망의 프록시가 보낸 요청에서 읽은 주소
+  const client = (headers: Record<string, string>, ip = "172.17.0.1"): string => loginClientIp({ headers, ip, socket: { remoteAddress: ip } } as unknown as Parameters<typeof loginClientIp>[0]);
+  it("CF-Connecting-IP는 바로 앞이 Cloudflare일 때만 믿는다", () => {
+    expect(client({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "203.0.113.7, 104.16.0.1" })).toBe("203.0.113.7");
+    expect(client({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "203.0.113.7, 104.16.0.1, 192.168.0.2" })).toBe("203.0.113.7");
+    expect(client({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": "203.0.113.7" })).toBe("203.0.113.7");
+    for (const forged of ["198.51.100.9", "1.2.3.4, 198.51.100.9", "104.16.0.1, 198.51.100.9", `${"1.1.1.1, ".repeat(60)}198.51.100.9`, "198.51.100.9, 192.168.0.2"]) {
+      expect(client({ "cf-connecting-ip": "203.0.113.7", "x-forwarded-for": forged }), forged.slice(-40)).toBe("198.51.100.9");
+    }
+    expect(client({ "cf-connecting-ip": "203.0.113.7" }, "198.51.100.9")).toBe("198.51.100.9");
+  });
+  it("주소를 헤더에서 읽었을 때만 프록시로도 센다", () => {
+    const via = (headers: Record<string, string>, ip: string) => loginProxyIp({ headers, ip, socket: { remoteAddress: ip } } as unknown as Parameters<typeof loginClientIp>[0]);
+    expect(via({ "x-forwarded-for": "198.51.100.9" }, "172.17.0.1")).toBe("172.17.0.1");
+    expect(via({}, "172.17.0.1")).toBeUndefined();
+    expect(via({ "x-forwarded-for": "198.51.100.9" }, "203.0.113.1")).toBeUndefined();
+  });
+});
+
+describe("연결 토큰으로 온 요청의 자격", () => {
+  it("함께 보낸 쿠키 세션의 MFA와 앱 기기 자격을 물려받지 않는다", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-network-"));
+    const database = openDatabase({ dataDir } as never);
+    database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
+    const token = createFederationAgentToken(database, 1);
+    const check = (extra: Partial<AuthenticatedRequest>, headers: Record<string, string> = {}) => {
+      const request = { originalUrl: "/api/projects", headers: { authorization: `Bearer ${token}`, ...headers }, mfa: "verified", appTrusted: true, trustedNetwork: true, ...extra } as unknown as AuthenticatedRequest;
+      authenticateFederationAgent(database)(request, {} as Response, () => undefined);
+      return [request.federationAuthenticated, request.mfa, request.appTrusted, request.trustedNetwork];
+    };
+    expect(check({ networkOriginTrusted: false })).toEqual([true, undefined, false, false]);
+    expect(check({ networkOriginTrusted: true })).toEqual([true, undefined, false, true]);
+    expect(check({ networkOriginTrusted: true }, { "x-wam-client-network": "external" })).toEqual([true, undefined, false, false]);
+    expect(check({ networkOriginTrusted: true }, { "x-wam-client-network": "external-mfa" })).toEqual([true, "verified", false, false]);
+    database.close(); fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});
 
 describe("신뢰 네트워크 판정", () => {
   it("로컬·사설망·CGNAT·IPv6 로컬 주소만 기본 내부망으로 판정한다", () => {

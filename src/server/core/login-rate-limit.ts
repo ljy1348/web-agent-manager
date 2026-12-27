@@ -7,14 +7,15 @@ interface IpAttemptState { attempts: number; windowStartedAt: number; blockedUnt
 export interface LoginRateLimitOptions {
   // accountFailureLimit은 같은 IP에서의 실패, accountGlobalFailureLimit은 모든 IP의 실패를 합친 한도다.
   accountFailureLimit: number; accountGlobalFailureLimit: number; accountBaseBlockMs: number; accountMaxBlockMs: number;
-  ipAttemptLimit: number; ipWindowMs: number; ipBlockMs: number;
+  // proxyAttemptLimit은 신뢰 프록시로 지정하지 않은 프록시 하나를 거친 시도를 모두 합친 한도다.
+  ipAttemptLimit: number; proxyAttemptLimit: number; ipWindowMs: number; ipBlockMs: number;
   entryTtlMs: number; cleanupIntervalMs: number; maxEntries: number;
 }
 export interface LoginRateLimitDecision { allowed: boolean; retryAfterMs: number; scope?: "account" | "ip"; shouldAudit: boolean }
 
 export const DEFAULT_LOGIN_RATE_LIMIT_OPTIONS: LoginRateLimitOptions = {
   accountFailureLimit: 5, accountGlobalFailureLimit: 30, accountBaseBlockMs: 60_000, accountMaxBlockMs: 15 * 60_000,
-  ipAttemptLimit: 30, ipWindowMs: 5 * 60_000, ipBlockMs: 15 * 60_000,
+  ipAttemptLimit: 30, proxyAttemptLimit: 300, ipWindowMs: 5 * 60_000, ipBlockMs: 15 * 60_000,
   entryTtlMs: 24 * 60 * 60_000, cleanupIntervalMs: 60_000, maxEntries: 10_000,
 };
 
@@ -50,23 +51,12 @@ export class LoginRateLimiter {
   }
 
   // 비밀번호를 검증하기 전에 IP·계정 한도를 확인한다. trustedIp는 이 계정으로 로그인에 성공한 적 있는 IP로,
-  // 여러 IP를 쓴 공격 때문에 걸린 계정 전체 잠금에서 제외한다.
-  begin(ip: string, username: string, now = Date.now(), trustedIp = false): LoginRateLimitDecision {
+  // 여러 IP를 쓴 공격 때문에 걸린 계정 전체·프록시 전체 잠금에서 제외한다.
+  begin(ip: string, username: string, now = Date.now(), trustedIp = false, proxyIp?: string): LoginRateLimitDecision {
     this.cleanup(now);
-    const ipKey = hashToken(ip.slice(0, 128));
-    let ipState = this.ips.get(ipKey);
-    if (!ipState || (ipState.blockedUntil <= now && now - ipState.windowStartedAt >= this.options.ipWindowMs)) {
-      ipState = { attempts: 0, windowStartedAt: now, blockedUntil: 0, auditedBlockUntil: 0, lastSeenAt: now };
-    }
-    ipState.lastSeenAt = now;
-    if (ipState.blockedUntil > now) {
-      this.setIp(ipKey, ipState);
-      return this.blockedDecision(ipState, "ip", now, () => this.setIp(ipKey, ipState!));
-    }
-    ipState.attempts += 1;
-    if (ipState.attempts > this.options.ipAttemptLimit) ipState.blockedUntil = now + this.options.ipBlockMs;
-    this.setIp(ipKey, ipState);
-    if (ipState.blockedUntil > now) return this.blockedDecision(ipState, "ip", now, () => this.setIp(ipKey, ipState!));
+    const blocked = this.countAttempt(hashToken(ip.slice(0, 128)), this.options.ipAttemptLimit, now)
+      ?? (proxyIp && !trustedIp ? this.countAttempt(hashToken(`proxy\n${proxyIp}`), this.options.proxyAttemptLimit, now) : null);
+    if (blocked) return blocked;
 
     const accountKeys = [pairKey(ip, username), ...(trustedIp ? [] : [hashToken(username.toLowerCase().slice(0, 64))])];
     for (const accountKey of accountKeys) {
@@ -77,6 +67,23 @@ export class LoginRateLimiter {
       return this.blockedDecision(accountState, "account", now, () => this.setAccount(accountKey, accountState));
     }
     return { allowed: true, retryAfterMs: 0, shouldAudit: false };
+  }
+
+  // 주소 하나의 시도를 세고, 한도를 넘었으면 막는 판정을 돌려준다.
+  private countAttempt(ipKey: string, limit: number, now: number): LoginRateLimitDecision | null {
+    let ipState = this.ips.get(ipKey);
+    if (!ipState || (ipState.blockedUntil <= now && now - ipState.windowStartedAt >= this.options.ipWindowMs)) {
+      ipState = { attempts: 0, windowStartedAt: now, blockedUntil: 0, auditedBlockUntil: 0, lastSeenAt: now };
+    }
+    ipState.lastSeenAt = now;
+    if (ipState.blockedUntil > now) {
+      this.setIp(ipKey, ipState);
+      return this.blockedDecision(ipState, "ip", now, () => this.setIp(ipKey, ipState!));
+    }
+    ipState.attempts += 1;
+    if (ipState.attempts > limit) ipState.blockedUntil = now + this.options.ipBlockMs;
+    this.setIp(ipKey, ipState);
+    return ipState.blockedUntil > now ? this.blockedDecision(ipState, "ip", now, () => this.setIp(ipKey, ipState!)) : null;
   }
 
   // 실패를 IP별·계정 전체 횟수에 함께 더하고, 둘 중 긴 잠금 시간을 돌려준다.

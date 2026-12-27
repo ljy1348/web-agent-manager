@@ -2,7 +2,7 @@ import { Router, type Response } from "express";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
 import { createWebSession, requireAdmin, requireNonTemporarySession, setWebSessionCookie, type AuthenticatedRequest } from "../core/auth";
-import { loginClientIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
+import { loginClientIp, loginProxyIp, loginRequestIdentifiers, writeAudit } from "../core/audit";
 import { LoginRateLimiter, type LoginRateLimitDecision } from "../core/login-rate-limit";
 import type { MobileDeviceTrustService } from "../services/mobile-device-trust";
 
@@ -50,7 +50,7 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
   router.post("/mobile/trust/session/challenge", (request, response, next) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`);
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`, undefined, false, loginProxyIp(request));
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -71,7 +71,7 @@ export function createMobileTrustBootstrapRouter(database: AppDatabase, config: 
   router.post("/mobile/trust/session/activate", (request, response) => {
     const deviceId = typeof request.body?.deviceId === "string" ? request.body.deviceId : "";
     const clientAddress = trustClientAddress(request as AuthenticatedRequest);
-    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`);
+    const limit = rateLimiter.begin(clientAddress, `device:${deviceId || "<invalid>"}`, undefined, false, loginProxyIp(request));
     if (!limit.allowed) {
       rejectTrustRateLimit(database, response, deviceId, limit);
       return;
@@ -138,7 +138,7 @@ export function createMobileTrustRouter(database: AppDatabase, config: AppConfig
   router.post("/mobile/biometric/reauth", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     const clientAddress = trustClientAddress(request);
     const limiterKey = `reauth-user:${request.authUser!.id}`;
-    const limit = rateLimiter.begin(clientAddress, limiterKey);
+    const limit = rateLimiter.begin(clientAddress, limiterKey, undefined, false, loginProxyIp(request));
     if (!limit.allowed) {
       if (limit.shouldAudit) writeAudit(database, request.authUser!.id, "auth.reauthenticate.rate_limited", "web_session", request.authSession!.id, { retryAfterMs: limit.retryAfterMs, scope: limit.scope, method: "biometric" });
       response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));

@@ -122,10 +122,20 @@ describe("provider settings backup and sync", () => {
     expect(read(subHomeDir, ".claude/CLAUDE.md")).toBe("sub claude rules");
     expect(read(subHomeDir, ".grok/hooks/stale.json")).toBe("{}");
     const content = Buffer.from("x").toString("base64");
-    for (const bad of [".claude/.credentials.json", ".claude/skills/../.credentials.json", ".claude/skills/review", ".grok/hooks/web-agent-manager.json", ".claude/skills/synced/a.md", "/etc/passwd"]) {
+    for (const bad of [".claude/.credentials.json", ".claude/skills/../.credentials.json", ".claude/skills/review", ".grok/hooks/web-agent-manager.json", ".claude/skills/synced/a.md", ".claude/skills/Synced/a.md", ".grok/hooks/Web-Agent-Manager.json", "/etc/passwd"]) {
       expect(() => target.apply({ schemaVersion: 1, providers: ["claude", "grok"], files: [{ provider: bad.startsWith(".grok") ? "grok" : "claude", path: bad, content, mode: 0o600 }] }, "before-sync")).toThrow(/허용되지 않은 설정 경로/);
     }
     expect(read(subHomeDir, ".claude/.credentials.json")).toBe("{\"secret\":\"sub\"}");
+  });
+
+  it("링크가 홈 밖을 가리키면 폴더를 만들거나 기존 설정을 지우기 전에 멈춘다", () => {
+    const home = subHome(); const outside = tempDir("wam-settings-outside-");
+    fs.rmSync(path.join(home, ".gemini"), { recursive: true, force: true }); fs.symlinkSync(outside, path.join(home, ".gemini"));
+    const target = new ProviderSettingsService(tempDir("wam-settings-data-"), home);
+    const file = (provider: string, name: string) => ({ provider, path: name, content: Buffer.from("x").toString("base64"), mode: 0o600 });
+    expect(() => target.apply({ schemaVersion: 1, providers: ["claude", "antigravity"], files: [file("claude", ".claude/CLAUDE.md"), file("antigravity", ".gemini/config/skills/a/SKILL.md")] }, "before-sync")).toThrow("설정 폴더를 벗어납니다");
+    expect(fs.readdirSync(outside)).toEqual([]);
+    expect(read(home, ".claude/CLAUDE.md")).toBe("sub claude rules");
   });
 
   it("reads and writes Codex settings under CODEX_HOME when it differs from the process HOME", () => {
@@ -196,11 +206,13 @@ describe("provider settings backup and sync", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const address = server.address() as { port: number };
     const federation = new FederationService(hubDb, new CredentialVault(hubDb, hubData), "http://127.0.0.1:9999");
+    const network = { trusted: true };
     const hubApp = express();
     hubApp.use(express.json());
     hubApp.use((request: AuthenticatedRequest, _response: Response, next: NextFunction) => {
       request.authUser = { id: 1, username: "admin", role: "admin" } as AuthenticatedRequest["authUser"];
       request.authSession = { id: 1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
+      request.trustedNetwork = network.trusted;
       next();
     });
     hubApp.use("/api", createProviderSettingsRouter(hubDb, new ProviderSettingsService(hubData, mainHome()), federation));
@@ -222,6 +234,13 @@ describe("provider settings backup and sync", () => {
       expect(await synced.json()).toMatchObject({ sentFiles: 3, backup: { reason: "before-sync" } });
       expect(read(subHomeDir, ".claude/CLAUDE.md")).toBe("main claude rules");
       expect(read(subHomeDir, ".codex/AGENTS.override.md")).toBe("sub override");
+      // MFA로 확인하지 않은 외부 접속은 컴퓨터들의 설정을 바꾸거나 되돌리거나 백업을 지우지 못한다.
+      network.trusted = false;
+      for (const [method, route, body] of [["PATCH", `/federation/nodes/${node.id}`, { settingsMode: "independent" }], ["POST", `/federation/nodes/${node.id}/provider-settings/sync`, {}], ["POST", "/provider-settings/backups/x/restore", {}], ["DELETE", "/provider-settings/backups/x", undefined]] as const) {
+        const reply = await fetch(`${hubUrl}/api${route}`, { method, headers: { "Content-Type": "application/json" }, body: body && JSON.stringify(body) });
+        expect(reply.status, `${method} ${route}`).toBe(403);
+      }
+      expect(federation.list()[0].settings_mode).toBe("follow");
       // 서브의 백업 목록도 중계 경로로 조회할 수 있다.
       const backups = await federation.request(node.id, "/provider-settings/backups");
       expect(JSON.parse(Buffer.from(backups.body).toString()).backups).toHaveLength(1);
