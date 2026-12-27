@@ -6,6 +6,7 @@ import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type Authent
 import type { ApprovalService } from "../services/approval";
 import type { UsageMonitor } from "../services/usage-monitor";
 import { withoutProcesses, type SystemMetricsService } from "../services/system-metrics";
+import type { SystemSecurityService } from "../services/system-security";
 import type { SlackNotifier } from "../services/slack";
 import type { NtfyNotifier } from "../services/ntfy";
 import type { Provider } from "../../shared/types";
@@ -53,6 +54,7 @@ export function createOperationsRouter(
   readVersion: typeof version = version,
   runCliUpdate: typeof updateCli = updateCli,
   codexShadow?: Pick<CodexStructuredShadowService, "snapshot" | "probeChat">,
+  security?: Pick<SystemSecurityService, "check">,
 ): Router {
   const router = Router();
   const adapterById = new Map(adapters.map((adapter) => [adapter.id, adapter]));
@@ -316,6 +318,15 @@ export function createOperationsRouter(
     const snapshot = metrics.snapshot();
     // 프로세스 목록에는 맡긴 작업의 채팅 제목이 들어 있어 손님에게는 뺀다.
     response.json(isLimitedViewer(request) ? { latest: snapshot.latest && withoutProcesses(snapshot.latest), recent: snapshot.recent.map(withoutProcesses) } : snapshot);
+  });
+  // 이 컴퓨터의 서버 설정과 내부망 노출을 읽기만 해서 점검한다. 연결된 컴퓨터에도 같은 경로로 묻는다(#269).
+  router.get("/system/security-check", requireAdmin, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!security) throw new Error("이 서버에서는 보안 점검을 쓸 수 없습니다.");
+      const result = await security.check();
+      writeAudit(database, request.authUser!.id, "system.security_check", "system", null, { danger: result.items.filter((item) => item.level === "danger").length, warn: result.items.filter((item) => item.level === "warn").length });
+      response.json(result);
+    } catch (error) { next(error); }
   });
   // 대시보드 프로세스 표에서 관리자가 직접 종료(SIGTERM)·강제 종료(SIGKILL)할 수 있게 한다.
   // 사용자의 결정으로 외부망 관리자에게도 허용하되, 서버 자기 자신과 init(pid 1)은 계속 거부한다.

@@ -2388,6 +2388,27 @@ input, select, textarea { border-radius: 10px !important; }
 .remote-update { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin-top: 4px; }
 .session-security-row .remote-update span { display: inline; }
 
+/* 보안 점검(#269) */
+.security-check-card { grid-column: 1 / -1; min-width: 0; }
+.security-check-report { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--border); min-width: 0; }
+.security-check-report h3 { margin: 0; font-size: 15px; overflow-wrap: anywhere; }
+.security-check-report h4 { margin: 14px 0 4px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.security-check-report ul { margin: 0; padding: 0; list-style: none; }
+.security-check-report li + li { border-top: 1px solid var(--border); }
+.security-check-summary { margin: 4px 0 0; font-size: 13px; color: var(--muted); }
+.security-check-row { display: grid; grid-template-columns: 72px minmax(0, 1fr); gap: 8px; align-items: baseline; padding: 10px 0; font-size: 14px; overflow-wrap: anywhere; }
+summary.security-check-row { grid-template-columns: 72px minmax(0, 1fr) auto; cursor: pointer; list-style: none; }
+summary.security-check-row::-webkit-details-marker { display: none; }
+summary.security-check-row::after { content: "›"; color: var(--muted); transition: transform .15s; }
+details[open] > summary.security-check-row::after { transform: rotate(90deg); }
+.security-check-level, .security-check-level.danger { background: none; font-size: 12px; font-weight: 600; color: var(--muted); }
+.security-check-level.danger { color: var(--danger); }
+.security-check-level.warn { color: var(--warning); }
+.security-check-level.ok { color: var(--accent); }
+.security-check-detail, .security-check-fix { margin: 0 0 10px 80px; font-size: 13px; line-height: 1.6; white-space: pre-line; overflow-wrap: anywhere; }
+.security-check-detail { color: var(--muted); }
+@media (max-width: 700px) { .security-check-detail, .security-check-fix { margin-left: 0; } }
+
 /* 서버 로그 조회 카드(#116): 로그 줄이 길어 설정 그리드 한 줄 전체를 쓴다. */
 .server-log-card { grid-column: 1 / -1; min-width: 0; }
 .server-log-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; }

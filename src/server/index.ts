@@ -31,6 +31,7 @@ import { createGitRouter, run as runCommand } from "./routes/git-routes";
 import { createOperationsRouter } from "./routes/operations-routes";
 import { createToolRouter } from "./routes/tool-routes";
 import { ChatMoveService } from "./services/chat-move";
+import { SystemSecurityService } from "./services/system-security";
 import { PROVIDER_IDS } from "../shared/providers";
 import { installAntigravityHooks, installGrokHooks, prepareRuntimeFiles } from "./services/runtime-files";
 import { CodexAdapter } from "./providers/codex";
@@ -496,7 +497,7 @@ async function main(): Promise<void> {
   app.use("/api", createCliAuthRouter(database, cliAuth));
   app.use("/api", createAgentAccountRouter(database, accounts, cliAuth, usage, sessions));
   app.use("/api", createAgentDelegationRouter(database, agentBridge, nativeSubagents, history, workRouter));
-  app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow));
+  app.use("/api", createOperationsRouter(database, approvals, usage, metrics, slack, ntfy, adapters, idleChatReaper, undefined, undefined, codexShadow, new SystemSecurityService(database, config)));
   app.use("/api", createMobileRouter(database, usage, metrics, fcm, adapters));
   app.use("/api", createMobileTrustRouter(database, config, mobileTrust));
   app.use("/api", createTokenUsageRouter(tokenUsage));
