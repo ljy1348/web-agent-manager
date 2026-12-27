@@ -34,8 +34,14 @@ export function sendTmuxKey(tmuxName: string, key: string): void {
   assertTmuxSuccess(result, "tmux에 키를 보내지 못했습니다.");
 }
 
+// 글에 섞인 제어 문자를 뺀다. 붙여넣기 도중에 ESC 등이 있으면 나머지가 붙여넣은 글이 아니라 키 입력이 된다.
+export function pasteableText(text: string): string {
+  return text.replace(/\r\n?/g, "\n").replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "");
+}
+
 // 프롬프트를 브래킷 붙여넣기로 보내 TUI가 빠른 키 입력 burst로 오인하지 않게 한다.
-export function pastePromptToTmux(tmuxName: string, prompt: string): void {
+export function pastePromptToTmux(tmuxName: string, rawPrompt: string): void {
+  const prompt = pasteableText(rawPrompt);
   // `@파일`이나 `$스킬`로 끝나면 추천 목록이 열려 Enter가 전송 대신 추천을 고른다. 빈칸을 붙여 목록을 닫는다(#246).
   const text = /(?:^|\s)[@$]\S*$/.test(prompt) ? `${prompt} ` : prompt;
   if (pasteDirectTerminal(tmuxName, text)) return;
