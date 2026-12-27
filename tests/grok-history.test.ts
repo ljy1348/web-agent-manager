@@ -414,6 +414,7 @@ describe("GrokAdapter 화면 판정", () => {
       sendText: (value) => sent.push(value),
       sendEnter: () => { entered += 1; },
       sendLeft: () => undefined,
+      sendDown: () => undefined,
       sendRight: () => undefined,
       wait: async () => undefined,
       snapshot: () => IDLE_SCREEN,

@@ -43,7 +43,7 @@ function loadThreshold(element: HTMLElement): number {
 }
 // 공급자별 TUI가 쓰는 추론 강도 라벨을 API의 안정 ID로 정규화한다.
 const EFFORT_LABELS_BY_PROVIDER: Record<string, Record<string, string>> = {
-  codex: { low: "low", medium: "medium", high: "high", "extra high": "extra-high", "extra-high": "extra-high" },
+  codex: { low: "low", medium: "medium", high: "high", "extra high": "extra-high", "extra-high": "extra-high", xhigh: "extra-high" },
   claude: { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" },
 };
 

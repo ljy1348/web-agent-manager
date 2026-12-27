@@ -99,4 +99,12 @@ describe("모델 적용 실패 시 /model 메뉴 정리 (#236)", () => {
     manager.close();
     database.close();
   });
+
+  it("창이 여러 단계인 CLI는 창이 남지 않을 때까지 닫고, 닫힌 뒤에는 Esc를 더 보내지 않는다 (#270)", async () => {
+    const { manager, chatId } = buildManager("Select reasoning"); const screens = ["Select reasoning", "Select model", "composer", "composer"];
+    const inner = manager as unknown as { adapters: Map<string, ProviderAdapter>; captureSnapshot: () => string }; const adapter = inner.adapters.get("claude")!;
+    adapter.hasOpenModelMenu = (output) => output.startsWith("Select"); inner.captureSnapshot = () => screens[sendTmuxEscape.mock.calls.length]!;
+    await expect(manager.changeModel(chatId, 1, "x", null, { id: 1, username: "a", role: "admin" } as never)).rejects.toThrow("선택 항목을 찾지 못했습니다");
+    expect(sendTmuxEscape).toHaveBeenCalledTimes(2);
+  });
 });

@@ -741,7 +741,13 @@ export class SessionManager {
     } catch (error) {
       // 선택에 실패해 /model 메뉴가 열린 채 남으면 다음 전송·적용이 메뉴 키로 먹히고 준비 대기 15초 뒤 실패한다(#236).
       // 메뉴가 아닌 화면에 Esc를 보내면 입력창·되감기에 영향을 줄 수 있어, 아직 모델 메뉴일 때만 닫는다.
-      if (adapter.isModelMenu?.(this.captureSnapshot(chatId), "models")) sendTmuxEscape(terminal.tmuxName);
+      // Codex는 추론 강도 창에서 Esc를 누르면 모델 창으로 돌아가므로, 창이 남지 않을 때까지 닫는다. 창이 한 단계인 CLI는 한 번만 보낸다.
+      for (let step = 0; step < (adapter.hasOpenModelMenu ? 3 : 1); step += 1) {
+        const screen = this.captureSnapshot(chatId);
+        if (!(adapter.hasOpenModelMenu?.(screen) ?? adapter.isModelMenu?.(screen, "models"))) break;
+        sendTmuxEscape(terminal.tmuxName);
+        await new Promise((resolve) => setTimeout(resolve, 300));
+      }
       throw error;
     }
     const effortCommand = effortId ? adapter.effortCommand?.(effortId) : null;
@@ -2134,6 +2140,7 @@ export class SessionManager {
       sendText: (value) => sendTmuxText(tmuxName, value),
       sendEnter: () => sendTmuxEnter(tmuxName),
       sendLeft: () => sendTmuxLeft(tmuxName),
+      sendDown: () => sendTmuxDown(tmuxName),
       sendRight: () => sendTmuxRight(tmuxName),
       wait: (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds)),
       snapshot: () => this.captureSnapshot(chatId),

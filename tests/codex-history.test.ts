@@ -6,76 +6,62 @@ import { CodexAdapter } from "../src/server/providers/codex";
 import type { TmuxIO } from "../src/server/providers/provider";
 import { CODEX_USAGE_KEEPALIVE_PROMPT, CODEX_USAGE_KEEPALIVE_RETRY_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_150_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_300_RETRY_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_500_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_700_RETRY_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_LONG_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_LONG_RETRY_PROMPT, LEGACY_CODEX_USAGE_KEEPALIVE_PROMPT, USAGE_KEEPALIVE_PROMPT } from "../src/shared/usage-keepalive";
 
-// 실제 codex CLI로 재현·확인한 화면 전이를 흉내내는 가짜 TmuxIO. 원래 현재가 아니었던 모델을 고르면
-// Codex가 기본 강도로 곧장 적용해버리고(강도 화면 없이 composer로 복귀) 그 모델이 "현재"가 되며,
-// 이미 현재인 모델을 다시 고르면 그제서야 강도 선택 화면으로 넘어간다.
-function fakeCodexModelIO(): { io: TmuxIO; sentTexts: string[] } {
-  let state: "models" | "applied" | "efforts" = "models";
-  let current = "gpt-5.4-mini";
-  // "/model"을 타이핑한 뒤 실제로 Enter가 들어와야 목록 화면이 뜬다 — 타이핑 자체는 아직 화면을 안 바꾼다.
-  let pendingCommand: string | null = null;
-  const sentTexts: string[] = [];
-  const modelNames = ["", "gpt-5.5", "gpt-5.4", "gpt-5.4-mini"];
-  const modelScreen = () => `Select Model and Effort
-1. gpt-5.5${current === "gpt-5.5" ? " (current)" : ""}  Frontier model
-2. gpt-5.4${current === "gpt-5.4" ? " (current)" : ""}  Strong model
-3. gpt-5.4-mini${current === "gpt-5.4-mini" ? " (current)" : ""}  Small model`;
-  const effortScreen = () => `Select Reasoning Level for ${current}
-1. Low                         Fast responses
-2. Medium (default) (current)  Balanced
-3. High                        Greater depth
-4. Extra high                  Extra depth`;
-  const appliedScreen = () => `Model changed to ${current} medium\n› Implement {feature}`;
-  const io: TmuxIO = {
-    tmuxName: "fake",
-    sendText: (value) => {
-      sentTexts.push(value);
-      if (value === "/model") { pendingCommand = "/model"; return; }
-      if (state === "models") {
-        const target = modelNames[Number(value)];
-        if (target === current) state = "efforts";
-        else { current = target; state = "applied"; }
-      } else if (state === "efforts") {
-        state = "applied";
-      }
-    },
-    sendEnter: () => {
-      if (pendingCommand === "/model") { pendingCommand = null; state = "models"; return; }
-      if (state === "models") state = "efforts"; // 이미 현재인 모델을 그대로 재확인
-    },
-    sendLeft: () => undefined,
-    sendRight: () => undefined,
-    wait: async () => undefined,
-    snapshot: () => (state === "models" ? modelScreen() : state === "efforts" ? effortScreen() : appliedScreen()),
-    waitForModelMenu: async (part) => (part === "models" ? state === "models" : state === "efforts"),
+// Codex 0.180.0의 /model 창을 흉내 낸다. 번호는 바로 다음 창으로 넘기고, 열 번째부터는 번호가 없으며, 여덟 줄만 보인다.
+function fakeCodexModelIO(options: { session?: boolean; names?: string[] } = {}) {
+  const names = options.names ?? ["GPT-6.3 Astra", "GPT-6.2 Astra", "GPT-6.2 Sol", "GPT-6.1 Terra", "GPT-6.1 Sol", "GPT-6 Astra", "GPT-6 Sol", "GPT-6 Luna", "GPT-5.6 Sol", "GPT-5.6 Terra", "GPT-5.6 Luna"];
+  const efforts = ["Low", "Medium", "High", "Extra high", "Persistent", "More reasoning…"];
+  const state = { screen: "composer" as "composer" | "models" | "efforts", typed: "", cursor: 0, model: 0, applied: null as string | null, scope: null as "session" | "default" | null, sent: [] as string[] };
+  const pick = (index: number): void => { if (state.screen === "models") { state.model = index; state.screen = "efforts"; state.cursor = 0; } else apply(index, "default"); };
+  const apply = (index: number, scope: "session" | "default"): void => { state.applied = `${names[state.model]} ${efforts[index]}`; state.scope = scope; state.screen = "composer"; };
+  const row = (label: string, index: number, tag: string, text: string): string => `${index === state.cursor ? "›" : " "} ${index < 9 ? `${index + 1}. ` : "   "}${`${label}${tag}`.padEnd(25)}${text}`;
+  const footer = (verb: string): string => `  enter ${verb}${options.session === false || verb === "select" ? "" : " · s session"} · esc back`;
+  const snapshot = (): string => {
+    if (state.screen === "composer") return "  1. 첫 번째 할 일\n  2. README.md\n\n› Ask Codex to do anything\n\n  GPT-6.3 Astra low · ~/work";
+    if (state.screen === "efforts") return ["  Select Reasoning Level for x", "", ...efforts.map((label, index) => row(label, index, index ? "" : " (default)", "설명")), "", footer("default")].join("\n");
+    const top = Math.max(0, state.cursor - 7);
+    return ["  Select Model and Effort", ...(top ? ["↑"] : [""]), ...names.map((label, index) => row(label, index, index ? "" : " (current)", "설명입니다")).slice(top, top + 8), "↓", footer("select")].join("\n");
   };
-  return { io, sentTexts };
+  const adapter = new CodexAdapter();
+  const io: TmuxIO = {
+    tmuxName: "fake", snapshot, wait: async () => undefined, sendLeft: () => undefined, sendRight: () => undefined,
+    sendText: (value) => { state.sent.push(value); if (state.screen === "composer") return; if (value === "s") apply(state.cursor, "session"); else pick(Number(value) - 1); },
+    sendEnter: () => { state.sent.push("Enter"); if (state.screen !== "composer") pick(state.cursor); },
+    sendDown: () => { state.cursor = (state.cursor + 1) % (state.screen === "models" ? names.length : efforts.length); },
+    waitForModelMenu: async (part) => adapter.isModelMenu(snapshot(), part),
+  };
+  return { io, state, adapter };
 }
 
 describe("Codex applyModelSelection (실제 CLI 화면 전이 재현)", () => {
-  it("이미 현재인 모델을 고르면 바로 강도 화면으로 넘어간다", async () => {
-    const adapter = new CodexAdapter();
-    const { io, sentTexts } = fakeCodexModelIO();
-    await adapter.applyModelSelection(io, 3, "high"); // 3 = gpt-5.4-mini, 이미 현재
-    expect(sentTexts).toEqual(["3"]); // codexEffortIndex("high") = 3
+  it("띄어 쓴 이름의 모델을 순서가 달라도 찾아, 고른 강도를 이 채팅에만 적용한다", async () => {
+    const { io, state, adapter } = fakeCodexModelIO(); state.screen = "models";
+    await adapter.applyModelSelection(io, 9, "high", "gpt-6.2-sol");
+    expect(state).toMatchObject({ applied: "GPT-6.2 Sol High", scope: "session", sent: ["3", "s"] });
   });
 
-  it("원래 현재가 아니던 모델을 강도까지 지정해 바꾸면, 자동 적용 뒤 /model을 다시 열어 강도까지 마저 지정한다", async () => {
-    // 실제 버그 재현: 이 재진입 로직이 없으면 새 모델 선택 직후 강도 화면이 아예 안 떠서
-    // "Codex 추론 강도 선택 화면을 찾지 못했습니다" 오류가 났다(실제 codex CLI 두 개 임시 세션으로
-    // 재현·검증: 새 모델 선택 시 곧장 "Model changed to X medium"으로 복귀하고, /model을 다시 열어
-    // 그 모델을 한 번 더 확인해야만 강도 화면이 뜸).
-    const adapter = new CodexAdapter();
-    const { io, sentTexts } = fakeCodexModelIO();
-    await expect(adapter.applyModelSelection(io, 1, "high")).resolves.toBeUndefined(); // 1 = gpt-5.5, 원래는 gpt-5.4-mini가 현재
-    expect(sentTexts).toEqual(["1", "/model", "3"]);
+  it("번호가 없는 열 번째 이후 모델과 지금 쓰는 모델도 고른다", async () => {
+    for (const [id, applied] of [["gpt-5.6-luna", "GPT-5.6 Luna Extra high"], ["gpt-6.3-astra", "GPT-6.3 Astra Extra high"]]) {
+      const { io, state, adapter } = fakeCodexModelIO(); state.screen = "models";
+      await adapter.applyModelSelection(io, 1, "extra-high", id); expect(state).toMatchObject({ applied, scope: "session" });
+    }
   });
 
-  it("강도를 지정하지 않으면 모델만 바꾸고 강도 화면을 열지 않는다", async () => {
+  it("강도를 지정하지 않으면 그 모델의 기본 강도로 적용하고, 붙여 쓴 이름과 이 채팅에만 적용이 없는 버전도 고른다", async () => {
+    const { io, state, adapter } = fakeCodexModelIO({ session: false, names: ["gpt-5.5", "gpt-5.4"] }); state.screen = "models";
+    await adapter.applyModelSelection(io, 2, null, "gpt-5.4"); expect(state).toMatchObject({ applied: "gpt-5.4 Low", scope: "default", sent: ["2", "1"] });
+  });
+
+  it("목록에 없는 모델은 다른 모델로 대신하지 않고, 강도 창이나 대화 속 번호 목록을 모델 창으로 보지 않는다", async () => {
+    const { io, state, adapter } = fakeCodexModelIO(); expect([adapter.isModelMenu(io.snapshot(), "models"), adapter.hasOpenModelMenu(io.snapshot())]).toEqual([false, false]);
+    state.screen = "models"; await expect(adapter.applyModelSelection(io, 1, "high", "gpt-9")).rejects.toThrow("찾지 못했습니다"); expect(state.applied).toBeNull();
+    state.screen = "efforts"; expect([adapter.isModelMenu(io.snapshot(), "models"), adapter.isModelMenu(io.snapshot(), "efforts"), adapter.hasOpenModelMenu(io.snapshot())]).toEqual([false, true, true]);
+    // 앞의 창 글자가 남아 있어도 입력창으로 돌아왔으면 닫힌 것이다.
+    const left = io.snapshot(); state.screen = "composer"; expect(adapter.hasOpenModelMenu(`${left.split("enter default")[0]}\n${io.snapshot()}`)).toBe(false);
+  });
+
+  it("상태줄에서 띄어 쓴 이름, 홈 아래 폴더, 윈도우 폴더의 현재 모델을 읽는다", () => {
     const adapter = new CodexAdapter();
-    const { io, sentTexts } = fakeCodexModelIO();
-    await adapter.applyModelSelection(io, 2, null); // 2 = gpt-5.4
-    expect(sentTexts).toEqual(["2"]);
+    for (const [line, model] of [["  GPT-6.3 Astra default · /home/a/b", "GPT-6.3-Astra"], ["  GPT-6.2 Sol extra high · ~/work", "GPT-6.2-Sol extra high"], ["  GPT-6 Luna low · C:\\work", "GPT-6-Luna low"], ["  gpt-5.5 medium · /home/a", "gpt-5.5 medium"]]) expect(adapter.detectModel(line), line).toBe(model);
   });
 });
 

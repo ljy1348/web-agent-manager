@@ -31,7 +31,7 @@ const CODEX_EFFORTS: ModelChoice[] = [
   { index: 3, id: "high", label: "High", description: "Greater reasoning depth for complex problems" },
   { index: 4, id: "extra-high", label: "Extra high", description: "Extra high reasoning depth for complex problems" },
 ];
-const CODEX_EFFORT_LABELS: Record<string, string> = { low: "low", medium: "medium", high: "high", "extra high": "extra-high", "extra-high": "extra-high" };
+const CODEX_EFFORT_LABELS: Record<string, string> = { low: "low", medium: "medium", high: "high", "extra high": "extra-high", "extra-high": "extra-high", xhigh: "extra-high" };
 // 컴포저가 비어 있을 때 Codex가 예시로 순환 표시하는 회색 placeholder 문구들.
 // 입력창이 비어 있을 때 Codex가 흐리게 보여주는 문구들. 실제 입력과 구분할 방법이 이것뿐이라
 // CLI가 문구를 바꾸면 isCodexReady가 통째로 false가 된다 — 실제로 0.148.0에서 고정 문구
@@ -770,7 +770,7 @@ function parseCodexChoiceMenu(output: string, footer = CODEX_CHOICE_FOOTER): Cod
   // 푸터 뒤에는 빈 줄·모델 상태줄·tmux 상태줄만 올 수 있다. composer나 일반 본문이 이어지면 인용되거나
   // 이미 지나간 메뉴이므로 현재 선택 화면이 아니다.
   const trailing = lines.slice(footerIndex + 1).filter((line) => line.trim());
-  if (trailing.some((line) => !/^\s*gpt-[\w.-]+\b.*·\s+\//i.test(line) && !/^\[[^\]]*:[^\]]*/.test(line))) return null;
+  if (trailing.some((line) => !/^\s*gpt-[\w.-]+\b.*·\s+(?:[/~]|[A-Za-z]:\\)/i.test(line) && !/^\[[^\]]*:[^\]]*/.test(line))) return null;
 
   const candidates: Array<CodexChoiceOption & { lineIndex: number }> = [];
   for (let index = Math.max(0, footerIndex - 16); index < footerIndex; index += 1) {
@@ -830,10 +830,36 @@ function parseCodexWindow(text: string, id: string, label: string): UsageWindow 
   return { id, label, usedPercent: 100 - remainingPercent, remainingPercent, resetAt: reset?.[1]?.trim() ?? null };
 }
 
-// Codex 추론 강도 ID를 TUI 번호로 변환한다.
-function codexEffortIndex(effortId: string | null): number | null {
-  const indexes: Record<string, number> = { low: 1, medium: 2, high: 3, "extra-high": 4, "extra high": 4 };
-  return effortId ? indexes[effortId] ?? null : null;
+interface CodexMenuRow { index: number | null; id: string; label: string; description?: string; current: boolean; cursor: boolean }
+interface CodexMenu { kind: "models" | "efforts" | "advanced"; rows: CodexMenuRow[]; session: boolean }
+
+// /model에서 이어지는 세 창의 제목을 알아본다.
+function codexMenuTitle(line: string): CodexMenu["kind"] | null {
+  const title = line.match(/^\s*(Select Model|Select Reasoning|Advanced Reasoning)\b/i)?.[1].toLowerCase();
+  return title === "select model" ? "models" : title === "advanced reasoning" ? "advanced" : title ? "efforts" : null;
+}
+
+// 지금 열려 있는 /model 창을 읽는다. 제목이 있는 창만 보아 대화 속 번호 목록이나 다음 창의 항목을 모델로 착각하지 않는다.
+// 모델 이름은 `gpt-5.5`처럼 붙여 쓰기도 하고 `GPT-6.3 Astra`처럼 띄어 쓰기도 한다. 열 번째부터는 번호가 없다.
+// only를 주면 뒤에 다른 창이 이어져 있어도 그 창만 읽는다.
+function codexMenu(output: string, only?: CodexMenu["kind"]): CodexMenu | null {
+  const lines = stripAnsi(output).split("\n"); let start = -1; let kind: CodexMenu["kind"] = "models";
+  lines.forEach((line, index) => {
+    const found = codexMenuTitle(line);
+    if (found && (!only || found === only)) { start = index; kind = found; }
+  });
+  if (start < 0) return null;
+  const rows: CodexMenuRow[] = []; let session = false;
+  for (const line of lines.slice(start + 1)) {
+    if (codexMenuTitle(line)) break;
+    if (/^\s*enter (?:select|default|confirm)\b/i.test(line)) { session = /\bs session\b/i.test(line); break; }
+    if (/^[›»❯>]\s+\D/.test(line) && !/\s{2,}\S/.test(line.slice(2).trim())) return null; // 입력창으로 돌아왔다.
+    const row = line.match(/^\s{0,8}([›❯>])?\s*(?:(\d+)[.)]\s+)?(\S.*?)((?:\s+\((?:current|selected|default)\))*)(?:\s{2,}(\S.*))?\s*$/i);
+    // 번호가 없는 줄은 설명이 함께 있을 때만 항목이다. 좁은 화면에서 넘어온 설명 줄은 더 깊이 들여 쓴다.
+    if (!row || !row[2] && (!row[5] || !rows.length && !row[1])) continue;
+    rows.push({ index: row[2] ? Number(row[2]) : null, id: row[3].toLowerCase().replace(/\s+/g, "-"), label: row[3], description: row[5]?.trim(), current: /\((?:current|selected)\)/i.test(row[4]), cursor: Boolean(row[1]) });
+  }
+  return { kind, rows, session };
 }
 
 // Codex 실행·기록·승인 동작을 공급자 공통 인터페이스로 제공한다.
@@ -1157,8 +1183,9 @@ export class CodexAdapter implements ProviderAdapter {
     const banner = text.match(/model:\s+(.+?)\s{2,}/);
     if (banner) return banner[1].trim();
     for (const line of text.split("\n").reverse()) {
-      const footer = line.trim().match(/\b([A-Za-z0-9_.-]+(?:\s+(?:low|medium|high|extra[- ]high|xhigh|max|ultra|persistent))?)\s+·\s+\//i);
-      if (footer) return footer[1].trim();
+      // 모델 이름은 띄어 쓰기도 하고, 폴더는 홈 아래면 `~`, 윈도우면 드라이브 문자로 시작한다. 기존 표시와 맞게 이름은 붙여 적는다.
+      const footer = line.trim().match(/^(?:.*?\s{2,})?([A-Za-z0-9_.-]+(?:\s[A-Za-z0-9_.-]+)*?)(?:\s+(low|medium|high|extra[- ]high|xhigh|max|ultra|persistent|default))?\s+·\s+(?:[/~]|[A-Za-z]:\\)/i);
+      if (footer) return `${footer[1].replace(/\s+/g, "-")}${footer[2] && footer[2].toLowerCase() !== "default" ? ` ${footer[2]}` : ""}`;
     }
     return null;
   }
@@ -1167,7 +1194,7 @@ export class CodexAdapter implements ProviderAdapter {
   parseModelOptions(output: string): ModelOptions {
     const text = stripAnsi(output);
     const current = this.detectModel(text);
-    let currentEffort = codexEffortId(current?.match(/\b(low|medium|high|extra[- ]high)\b/i)?.[1]);
+    let currentEffort = codexEffortId(current?.match(/\b(low|medium|extra[- ]high|xhigh|high)\b/i)?.[1]);
     const parsedEfforts = text.split("\n").flatMap((line): ModelChoice[] => {
       const match = line.trim().match(/^(?:[›❯>]\s*)?(\d+)[.)]\s+(Low|Medium|High|Extra[- ]high)\b(.*)$/i);
       if (!match) return [];
@@ -1177,17 +1204,8 @@ export class CodexAdapter implements ProviderAdapter {
       if (current) currentEffort = id;
       return [{ index: Number(match[1]), id, label: CODEX_EFFORTS.find((effort) => effort.id === id)?.label ?? match[2], description: match[3].replace(/\((?:current|selected)\)/i, "").trim(), current }];
     });
-    const models = text.split("\n").flatMap((line): ModelChoice[] => {
-      // Codex가 추천 모델에 (current)·(selected)와는 별개로 (default) 표시를 붙이기 시작했다(실측:
-      // "1. gpt-5.5 (default)       Frontier model..."). (current|selected)만 인식하던 예전 정규식은
-      // 이 줄 전체가 안 걸려 gpt-5.5가 목록에서 통째로 사라지는 것으로 보였다 — default 괄호도
-      // 인식은 하되 "현재 선택값"으로는 취급하지 않는다.
-      const match = line.trim().match(/^(?:[›❯>]\s*)?(\d+)[.)]\s+([A-Za-z0-9_.-]+)(?:\s+\((current|selected|default)\))?(?:\s{2,}(.+))?$/i);
-      if (!match) return [];
-      if (codexEffortId(match[2])) return [];
-      const current = /^(current|selected)$/i.test(match[3] ?? "");
-      return [{ index: Number(match[1]), id: match[2], label: match[2], description: match[4]?.trim(), current }];
-    });
+    // (default)는 추천 표시일 뿐 "현재 선택값"이 아니다.
+    const models = codexMenu(text, "models")?.rows.map((row, position): ModelChoice => ({ index: row.index ?? position + 1, id: row.id, label: row.label, description: row.description, current: row.current })) ?? [];
     const efforts = CODEX_EFFORTS.map((effort) => ({ ...effort, current: effort.id === currentEffort }));
     for (const parsed of parsedEfforts) {
       const index = efforts.findIndex((effort) => effort.id === parsed.id);
@@ -1204,49 +1222,51 @@ export class CodexAdapter implements ProviderAdapter {
 
   // Codex /model 모델 목록과 별도 effort 목록 화면이 실제로 열렸는지 판정한다.
   isModelMenu(output: string, part: "models" | "efforts"): boolean {
-    if (part === "models") return this.parseModelOptions(output).models.length > 0;
-    return /^\s*[›❯>]?\s*\d+[.)]\s+(Low|Medium|High|Extra[- ]high)\b/im.test(stripAnsi(output));
+    const menu = codexMenu(output);
+    return Boolean(menu?.rows.length) && (part === "models" ? menu!.kind === "models" : menu!.kind !== "models");
+  }
+
+  // 모델 창에서 넘어간 추론 강도 창까지, 닫지 않으면 다음 입력을 가로채는 창이 떠 있는지 본다.
+  hasOpenModelMenu(output: string): boolean {
+    return Boolean(codexMenu(output)?.rows.length);
   }
 
   // /model 목록 화면이 뜰 때까지 기다리고, 자동완성 확정용 Enter가 한 번 더 필요하면 보낸다.
   private async waitForModelListMenu(io: TmuxIO): Promise<void> {
-    if (!await io.waitForModelMenu("models", 700)) {
+    if (!await io.waitForModelMenu("models", 1_500)) {
       io.sendEnter();
       if (!await io.waitForModelMenu("models", 2_000)) throw new Error("Codex 모델 선택 화면을 찾지 못했습니다.");
     }
   }
 
-  // Codex /model의 모델 화면과 effort 화면을 순서대로 조작해 선택값을 적용한다.
+  // 열린 창에서 커서를 아래로 옮겨 원하는 항목에 맞춘다. 한 바퀴를 돌아도 없으면 false다.
+  private async moveMenuCursor(io: TmuxIO, wanted: (row: CodexMenuRow) => boolean): Promise<boolean> {
+    const at = (): CodexMenuRow | undefined => codexMenu(io.snapshot())?.rows.find((row) => row.cursor);
+    const seen = new Set<string>();
+    for (let row = at(); row && !seen.has(row.id); row = at()) {
+      if (wanted(row)) return true;
+      seen.add(row.id); io.sendDown();
+      for (let waited = 0; waited < 10 && at()?.id === row.id; waited += 1) await io.wait(50);
+    }
+    return false;
+  }
+
+  // Codex /model의 모델 화면과 추론 강도 화면을 순서대로 조작해 선택값을 적용한다. 번호를 누르면 바로 다음 화면으로 넘어간다.
   async applyModelSelection(io: TmuxIO, modelIndex: number, effortId: string | null, modelId?: string | null): Promise<void> {
     await this.waitForModelListMenu(io);
-    const options = this.parseModelOptions(io.snapshot());
-    // direct app-server 목록과 TUI 메뉴 순서가 달라도 안정 ID로 현재 화면의 실제 번호를 다시 찾는다.
-    const targetModel = (modelId ? options.models.find((model) => model.id === modelId) : undefined)
-      ?? options.models.find((model) => model.index === modelIndex);
-    if (!targetModel) throw new Error("Codex 모델 선택 항목을 찾지 못했습니다.");
-    const wasCurrent = targetModel.current;
-    if (wasCurrent) io.sendEnter();
-    else {
-      io.sendText(String(targetModel.index));
-      io.sendEnter();
-    }
-    const effortIndex = codexEffortIndex(effortId);
-    if (!effortIndex) return;
-    await io.wait(250);
-    // 원래 현재가 아니었던 모델로 새로 바꾼 경우, Codex가 기본 추론 강도로 곧장 적용해버리고 별도
-    // 강도 선택 화면을 안 띄운다(실측: "Model changed to X medium"으로 바로 composer 복귀 — 이전엔
-    // 항상 강도 화면이 따라왔는데 CLI 업데이트로 바뀜). 강도까지 지정하려면 /model을 다시 열어야
-    // 하는데, 이번엔 방금 바꾼 모델이 이미 "현재"라 Enter 한 번으로 곧장 강도 화면으로 넘어간다
-    // (처음부터 현재였던 모델을 고른 경우와 같은 경로가 됨).
-    if (!wasCurrent) {
-      io.sendText("/model");
-      io.sendEnter();
-      await this.waitForModelListMenu(io);
-      io.sendEnter();
-      await io.wait(250);
-    }
+    // app-server 목록과 화면의 순서가 달라 ID로 찾는다. 번호로 대신 고르면 다른 모델이 될 수 있다.
+    const wantedId = modelId?.toLowerCase().replace(/\s+/g, "-");
+    const wanted = (row: CodexMenuRow): boolean => wantedId ? row.id === wantedId : row.index === modelIndex;
+    const visible = codexMenu(io.snapshot())?.rows.find(wanted);
+    if (visible?.index && visible.index < 10) io.sendText(String(visible.index));
+    else if (await this.moveMenuCursor(io, wanted)) io.sendEnter();
+    else throw new Error("Codex 모델 선택 항목을 찾지 못했습니다.");
     if (!await io.waitForModelMenu("efforts", 2_000)) throw new Error("Codex 추론 강도 선택 화면을 찾지 못했습니다.");
-    io.sendText(String(effortIndex));
-    io.sendEnter();
+    const menu = codexMenu(io.snapshot())!;
+    const effort = effortId ? menu.rows.find((row) => codexEffortId(row.label) === effortId) : menu.rows.find((row) => row.cursor) ?? menu.rows[0];
+    if (!effort) throw new Error("이 Codex 모델은 고른 추론 강도를 지원하지 않습니다.");
+    // Enter나 번호로 고르면 전체 기본 모델까지 바뀐다. 이 채팅에만 적용하는 키가 있으면 그것을 쓴다.
+    if (menu.session && await this.moveMenuCursor(io, (row) => row.id === effort.id)) io.sendText("s");
+    else io.sendText(String(effort.index));
   }
 }

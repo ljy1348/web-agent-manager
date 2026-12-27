@@ -227,6 +227,7 @@ export interface TmuxIO {
   sendText(value: string): void;
   sendEnter(): void;
   sendLeft(): void;
+  sendDown(): void;
   sendRight(): void;
   wait(milliseconds: number): Promise<void>;
   snapshot(): string;
@@ -347,6 +348,8 @@ export interface ProviderAdapter {
   detectModel(output: string): string | null;
   parseModelOptions?(output: string): ModelOptions;
   isModelMenu?(output: string, part: "models" | "efforts"): boolean;
+  // 모델 창이 여러 단계인 CLI에서, 어느 단계든 창이 떠 있는지 본다. 없으면 isModelMenu로 본다.
+  hasOpenModelMenu?(output: string): boolean;
   // 실제 모델 메뉴에서 선택값을 적용한다. modelId는 캐시 번호가 바뀌어도 대상을 다시 찾기 위한 안정 ID다.
   // modelLabel은 목록 항목의 실제 이름(resolvedLabel). 메뉴 표기가 바뀌어 ID로 못 찾을 때의 보조 단서다(#236).
   applyModelSelection?(io: TmuxIO, modelIndex: number, effortId: string | null, modelId?: string | null, modelLabel?: string | null): Promise<void>;
