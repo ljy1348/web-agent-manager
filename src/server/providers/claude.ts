@@ -1205,8 +1205,10 @@ export class ClaudeAdapter implements ProviderAdapter {
     })());
     const confirmIndex = lastMatchIndex(lines, /^\s*Enter y\/n:\s*$/i);
     if (confirmIndex >= 0 && staleIndex < confirmIndex) {
-      const { text, cut } = claudePermissionBlock(lines);
-      return { requestType: "confirm_yn", summary: text || tailText.trim(), ...(cut ? { incomplete: true } : {}) };
+      const { text, cut, above } = claudePermissionBlock(lines);
+      // 폴더 신뢰 화면은 앞선 출력 아래에 이어서 그린다. 명령을 묻는 화면은 위에 글이 있으면 앞이 밀린 것일 수 있다.
+      const partial = cut || (above && !/^\s*Permission Required:\s*Accessing workspace:/i.test(text));
+      return { requestType: "confirm_yn", summary: text || tailText.trim(), ...(partial ? { incomplete: true } : {}) };
     }
     // 최신 Claude(2.1.28x)의 작업 폴더 신뢰 확인은 "Enter y/n:" 대신 번호 없는 2지선다다. 기본 커서가
     // "No, exit"라 이 화면에 메시지를 보내며 Enter를 치면 Claude가 그대로 종료됐다(실측, 오류 없이 조용히 실패).

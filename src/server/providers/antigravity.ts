@@ -460,18 +460,22 @@ function approvalPrompt(lines: string[]): { footer: number; options: ApprovalHin
 }
 
 // 승인 창이 시작하는 줄을 찾는다. 명령 안에 같은 제목을 적어 앞부분을 숨길 수 있으므로, 제목이 둘 이상이면 처음부터 보여주고 일부만 읽은 것으로 본다.
-function approvalStart(lines: string[], approval: { footer: number; title: string; once: string | null }): { start: number; incomplete: boolean } {
+function approvalStart(lines: string[], approval: { footer: number; title: string; once: string | null; options: ApprovalHintOption[] }): { start: number; incomplete: boolean } {
   const above = lines.slice(0, approval.footer);
   const headings = above.flatMap((line, index) => /Requesting permission for:/.test(line) ? [index] : []);
+  // 긴 명령은 앞 네 줄만 두고 "⋯ (44 lines hidden)"으로, 긴 파일은 "… 56 more lines"로 접는다(1.6.4 실측).
+  const hidden = (start: number): boolean => /\(\d+ lines hidden\)|\d+ more lines(?:,| \()/.test(above.slice(start).join("\n"));
   // agy는 제목을 줄 맨 앞에, 명령은 들여 써서 그린다.
-  if (headings.length) return { start: headings[0], incomplete: headings.length > 1 || !/^Requesting permission for:/.test(above[headings[0]]) || /\d+ more lines(?:,| \()/.test(above.slice(headings[0]).join("\n")) };
-  // 일반 질문은 제목과 선택지만 있으면 답할 수 있다.
-  if (approval.once === null) return { start: Math.max(0, approval.footer - 12), incomplete: false };
+  if (headings.length) return { start: headings[0], incomplete: headings.length > 1 || !/^Requesting permission for:/.test(above[headings[0]]) || hidden(headings[0]) };
+  // 일반 질문은 제목과 선택지만 있으면 답할 수 있다. 관리자 권한 상승처럼 한 번만 허용할 수 없는 권한 요청은 질문이 아니다.
+  const command = approval.title === "Run this command?" || approval.options.some(({ label }) => label === "Yes, run command");
+  const permission = command || /^Allow\b/.test(approval.title) || approval.options.some(({ label }) => /^Yes, (?:allow|accept|and always)\b/.test(label));
+  if (!permission || above.slice(-40).some((line) => QUESTION_TITLE_PATTERN.test(line))) return { start: Math.max(0, approval.footer - 12), incomplete: false };
   const rule = above.length - 1 - [...above].reverse().findIndex((line) => /^─{8,}\s*$/.test(line));
-  if (rule < above.length) return { start: Math.max(0, rule - 1), incomplete: approval.title === "Run this command?" };
+  if (rule < above.length) return { start: Math.max(0, rule - 1), incomplete: command || hidden(Math.max(0, rule - 1)) };
   // 긴 파일은 창이 화면을 가득 채워 구분선이 밀린다. 맨 윗줄이 바꿀 파일의 경로면 요청의 시작이다.
   const first = Math.max(0, above.findIndex((line) => line.trim()));
-  return { start: first, incomplete: !/^(?:[~/]|[A-Za-z]:[\\/]).*\s[+-]\d+\s*$/.test(above[first] ?? "") };
+  return { start: first, incomplete: !/^(?:[~/]|[A-Za-z]:[\\/]).*\s[+-]\d+\s*$/.test(above[first] ?? "") || hidden(first) };
 }
 
 // agy 상태줄 꼬리에 붙는 추론 강도 토큰 목록(`agy --help` 기준).
@@ -732,6 +736,7 @@ export class AntigravityAdapter implements ProviderAdapter {
         question,
         options: approval.options,
         ...(approval.multiSelect ? { multiSelect: true } : {}),
+        ...(incomplete ? { incomplete: true } : {}),
       };
     }
     return { requestType: "tool_permission_prompt", summary, executionPermission, ...(incomplete ? { incomplete: true } : {}) };

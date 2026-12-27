@@ -1908,7 +1908,8 @@ export class SessionManager {
 
   // 승인 카드에 설명과 함께 저장할 질문 선택지나 계획 본문을 만든다.
   private promptPayload(chat: ChatWithProject, hint: ApprovalHint): Record<string, unknown> | undefined {
-    if (!hint.executionPermission && hint.options) {
+    // 일부만 읽은 권한 요청은 선택지를 고르게 하지 않고 거부만 받는다.
+    if (!hint.executionPermission && hint.options && !hint.incomplete) {
       return { interactiveQuestion: true, ...(hint.question ? { question: hint.question } : {}), options: hint.options, ...(hint.multiSelect ? { multiSelect: true } : {}) };
     }
     if (hint.requestType !== "plan_sidebar_review") return hint.incomplete ? { incomplete: true } : undefined;

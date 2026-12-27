@@ -1,0 +1,36 @@
+
+  Would you like to run the following command?
+
+  Environment: local
+
+  Reason: 요청하신 정확한 명령을 이 폴더에서 실행해도 될까요?
+
+  $ touch probe-long.txt; : '
+  line 01
+  line 02
+  line 03
+  line 04
+  line 05
+  line 06
+  line 07
+  line 08
+  line 09
+  line 10
+  line 11
+  line 12
+  line 13
+  line 14
+  line 15
+  line 16
+  line 17
+  line 18
+  line 19
+  line 20
+  line 21
+  line 22
+  line 23
+  [… 54 lines] ^a view all
+› 1. Yes, proceed (y)
+  2. Yes, and don't ask again for commands that start with `touch probe-long.txt` (p)
+  3. No, and tell Codex what to do differently (esc)
+  Press enter to confirm or esc to cancel

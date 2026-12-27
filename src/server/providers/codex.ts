@@ -749,6 +749,7 @@ interface CodexChoiceMenu {
   incomplete: boolean;
 }
 
+const CODEX_HIDDEN_LINES = /\[… \d+ lines?\]/;
 const CODEX_CHOICE_LINE = /^\s*([›❯>])?\s*(\d+)[.)]\s+(\S.*)$/;
 // 0.160.0 신뢰 화면은 "enter continue · esc back"처럼 to 없이 그린다(실측).
 // 0.180.0의 한도 임박 안내는 "enter select · esc back"으로 끝난다(#227).
@@ -788,13 +789,15 @@ function parseCodexChoiceMenu(output: string, footer = CODEX_CHOICE_FOOTER): Cod
 
   // 명령이 길면 승인 제목이 선택지에서 멀어진다. 제목이 보이면 거기서부터 읽는다(#227).
   // 명령 안에도 같은 제목을 적을 수 있으므로, 제목이 둘 이상이거나 보이지 않으면 일부만 읽은 것으로 본다.
+  // 진짜 제목 위는 언제나 빈 줄이고, 긴 명령은 제목을 남긴 채 뒷부분을 "[… 54 lines]"로 접는다(0.180.0 실측).
   const headings = lines.slice(0, block[0].lineIndex).flatMap((line, index) => /^\s*(?:Would you like to|Do you want to approve)\b/.test(line) ? [index] : []);
   const summaryStart = Math.min(headings[0] ?? Infinity, Math.max(0, block[0].lineIndex - 8));
+  const summary = lines.slice(summaryStart, footerIndex + 1).join("\n").trim();
   return {
     lines,
     options: block.map(({ index, label, selected }) => ({ index, label, selected })),
-    summary: lines.slice(summaryStart, footerIndex + 1).join("\n").trim(),
-    incomplete: headings.length !== 1,
+    summary,
+    incomplete: headings.length !== 1 || !!lines[headings[0] - 1]?.trim() || CODEX_HIDDEN_LINES.test(summary),
   };
 }
 
@@ -1065,7 +1068,10 @@ export class CodexAdapter implements ProviderAdapter {
     }
     const question = readCodexQuestion(stripAnsi(output));
     if (question?.options.some((option) => /^Verify and approve\b/.test(option.label))) return questionHint(question);
-    if (question?.toolApproval) return { requestType: "terminal_approval", summary: questionHint(question).summary, executionPermission: true };
+    if (question?.toolApproval) {
+      const { summary } = questionHint(question);
+      return { requestType: "terminal_approval", summary, executionPermission: true, ...(CODEX_HIDDEN_LINES.test(summary) ? { incomplete: true } : {}) };
+    }
     const menu = parseCodexChoiceMenu(output);
     if (!menu) return question ? questionHint(question) : null;
     const tailText = menu.summary;

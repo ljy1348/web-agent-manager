@@ -179,6 +179,32 @@ describe("터미널에서 읽은 승인", () => {
     expect(claude.detectApproval([...trust.slice(0, 2), ...trust].join("\n"))).toMatchObject({ incomplete: true });
   });
 
+  it("실제 CLI가 접거나 제목을 버린 긴 명령은 일부만 읽은 것으로 본다", () => {
+    // Codex 0.180.0, Grok 1.0.116, agy 1.6.4에서 47줄 명령을 띄워 받은 화면이다. 낮은 화면에서 Grok은 제목을 버리고 명령 조각부터 그린다.
+    for (const [adapter, name] of [[codex, "codex/approval-collapsed.txt"], [codex, "codex/approval-short-screen.txt"], [grok, "grok/approval-collapsed.txt"], [grok, "grok/approval-short-screen.txt"], [agy, "antigravity/approval-collapsed.txt"]] as const) {
+      const hint = adapter.detectApproval(fixture(name));
+      expect(hint, name).toMatchObject({ incomplete: true });
+      expect(adapter.resolveApprovalInput("decline", hint!.requestType, fixture(name)), name).toBeTruthy();
+    }
+    // 접힌 표시가 없어도 제목 자리에 명령 조각이 있으면 앞이 밀린 것이다.
+    expect(grok.detectApproval(fixture("grok/approval-short-screen.txt").replace(/^.*Ctrl\+F to expand.*\n/m, ""))).toMatchObject({ incomplete: true });
+    const shown = fixture("codex/approval-short-screen.txt").replace(/^.*\[… 54 lines\].*$/m, "");
+    expect(codex.detectApproval(shown)!.incomplete).toBeUndefined();
+    expect(codex.detectApproval(shown.replace(/^\n+/, "  echo 39\n"))).toMatchObject({ incomplete: true });
+  });
+
+  it("한 번만 허용할 수 없는 agy 권한 요청도 앞이 밀리면 거부만 받고, 일반 질문은 답할 수 있다", () => {
+    const menu = ["> 1. Yes, run command", "  2. No, cancel", "", "  ↑/↓ Navigate · enter Select"];
+    const cut = agy.detectApproval(["   echo 39", "   npm test", "", "Allow administrator elevation?", ...menu].join("\n"));
+    expect(cut).toMatchObject({ executionPermission: false, incomplete: true, question: expect.stringContaining("echo 39") });
+    const whole = ["Command", "─".repeat(40), "Requesting permission for:", "   npm test", "", "Allow administrator elevation?", ...menu].join("\n");
+    expect(agy.detectApproval(whole)!.incomplete).toBeUndefined();
+    expect(agy.detectApproval(["Continue?", "> 1. Yes", "  2. No", "", "  ↑/↓ Navigate · enter Select"].join("\n"))!.incomplete).toBeUndefined();
+    const claude = new ClaudeAdapter("", {}); const yes = ["y. Yes", "n. No", "Enter y/n:"];
+    expect(claude.detectApproval(["echo 39", "Permission Required: Bash", "npm test'", ...yes].join("\n"))).toMatchObject({ requestType: "confirm_yn", incomplete: true });
+    expect(claude.detectApproval(["Permission Required: Bash", "npm test", ...yes].join("\n"))!.incomplete).toBeUndefined();
+  });
+
   it("일부만 읽은 요청은 서버에서도 허용을 받지 않고 거부만 전달한다", () => {
     const { approvals, sent } = service();
     const id = approvals.createTerminalApproval(1, "grok", "일부", "tool_permission_prompt", true, { incomplete: true });

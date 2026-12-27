@@ -407,7 +407,9 @@ function readApprovalScreen(lines: string[]): GrokApprovalScreen | null {
   // 승인 상자는 왼쪽 세로줄로 이어진다. 상자의 시작이 화면 위로 밀렸으면 명령의 앞부분을 볼 수 없다.
   let start = first; while (start > 0 && /^\s*[┃|]/.test(lines[start - 1])) start -= 1;
   const text = lines.slice(start, footer + 1).join("\n").trim();
-  return { options, text, incomplete: start === 0 || start === first || /\(\s*\d+ more lines?\)|more lines truncated/.test(text) };
+  // 상자는 "› 제목"이나 "Allow …?"로 시작한다. 긴 명령은 앞 네 줄만 두고 "… Ctrl+F to expand"로 접는다(1.0.116 실측).
+  const title = lines.slice(start, first).find((line) => !blank(line)) ?? "";
+  return { options, text, incomplete: start === 0 || !/^\s*[┃|]\s+(?:›|Allow\b)/.test(title) || /\(\s*\d+ more lines?\)|more lines truncated|…\s*Ctrl\+F to expand/i.test(text) };
 }
 
 // 사용량 모달은 테두리 문자(│)로 감싸여 그려진다. 파싱 전에 테두리를 걷어내고 줄 단위로 정리한다.
