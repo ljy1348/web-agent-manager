@@ -74,7 +74,7 @@
 | 내 환경 | 추천 방법 | 실제 사용 확인 |
 | --- | --- | --- |
 | Windows 10/11 | [데스크톱 앱](#windows와-macos-데스크톱-앱) | 확인함 |
-| macOS (Apple Silicon) | [데스크톱 앱](#windows와-macos-데스크톱-앱) | 0.9.0 미리보기로 확인하는 중 |
+| macOS (Apple Silicon) | [데스크톱 앱](#windows와-macos-데스크톱-앱) | 확인함 |
 | macOS (Intel) | [압축 배포](#압축-배포) | 확인하지 못함 |
 | Linux 서버 | [압축 배포](#압축-배포) 또는 [Docker](#docker) | 확인함 |
 | Android | [앱 직접 빌드](android/README.md) 또는 브라우저 | 확인함 |
@@ -154,6 +154,7 @@ WAM은 컴퓨터에서 명령을 실행할 수 있는 도구입니다. 인터넷
 | 서버로 계속 운영하기 | [운영 배포](docs/operations/deployment.md) · [앱 업데이트](docs/operations/app-update.md) · [백업과 복구](docs/operations/full-backup-restore.md) |
 | 컴퓨터 여러 대 연결하기 | [여러 컴퓨터 연결](docs/operations/connected-computers.md) |
 | 에이전트에게 위임하고 토론시키기 | [에이전트 연동](docs/agent-integration.md) |
+| 앞으로 만들 것 보기 | [1.0.0 계획](docs/roadmap-1.0.md) |
 | 코드 고치기 | [개발 구조와 검증](docs/development.md) · [코드 목록](CODETREE.md) |
 
 ## 개발
