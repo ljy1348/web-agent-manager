@@ -5,6 +5,7 @@ import { writeAudit } from "../core/audit";
 import type { AgentBridge } from "../services/agent-bridge";
 import { listProjectDiscussions } from "../services/agent-discussion";
 import { listRemoteDelegations } from "../services/remote-delegation";
+import { remoteWorkingCounts } from "../services/working-subagents";
 import type { HistorySynchronizer } from "../services/history-sync";
 import type { NativeSubagentService } from "../services/native-subagents";
 import type { WorkRouter } from "../services/work-router";
@@ -64,7 +65,8 @@ export function createAgentDelegationRouter(
         `).all(projectId) as ChatRecord[];
         nativeWorkingByChatId = nativeSubagents.workingCountsForChats(recentChats);
       }
-      response.json({ delegations, nativeWorkingByChatId, backgroundCommandsByChatId: history?.backgroundCommands() ?? {} });
+      const chatIds = (database.prepare("SELECT DISTINCT source_chat_id AS id FROM remote_delegations WHERE project_id = ?").all(projectId) as Array<{ id: number }>).map((row) => row.id);
+      response.json({ delegations, nativeWorkingByChatId, remoteWorkingByChatId: remoteWorkingCounts(database, chatIds), backgroundCommandsByChatId: history?.backgroundCommands() ?? {} });
     } catch (error) {
       next(error);
     }

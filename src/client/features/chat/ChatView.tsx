@@ -353,7 +353,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       void api(`/projects/${project.id}/agent-delegations`).then((data) => {
         if (!active) return;
         setSubagentDelegations(data.delegations || []);
-        setNativeWorkingByChatId(data.nativeWorkingByChatId || {});
+        setNativeWorkingByChatId(mergeWorkingSubagentCounts(data.nativeWorkingByChatId || {}, data.remoteWorkingByChatId));
         setSubagentsProjectId(project.id);
         setBackgroundCommandsByChatId(data.backgroundCommandsByChatId || {});
       }).catch(() => {

@@ -24,11 +24,15 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
         "/api/chats/146/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: "맡겼습니다." }], hasMore: false },
         "/api/chats/146/subagents": { chatId: 146, nativeSubagents: [], swarm: null, delegations: [], discussions: [], remoteDelegations },
         "/api/agent-delegations/computers": { computers: [{ id: "node-1", name: "맥미니", online: true }, { id: "node-2", name: "회사 데스크탑", online: false }] },
-        "/api/projects/1/agent-delegations": { delegations: [], nativeWorkingByChatId: {} }, "/api/approvals": { approvals: [] }, "/api/usage": { usage: [] },
+        "/api/projects/1/agent-delegations": { delegations: [], nativeWorkingByChatId: {}, remoteWorkingByChatId: { 146: 1 } }, "/api/approvals": { approvals: [] }, "/api/usage": { usage: [] },
       };
       return route.fulfill({ json: responses[pathname] ?? {} });
     });
     await page.goto("/?chat=146&project=1&tab=chat");
+    // 다른 컴퓨터에서만 일하고 있어도 채팅에 작업 표시가 나온다(#261).
+    await expect(page.getByText("답변은 끝났고 뒤에서 작업중 · 서브 에이전트 1개")).toBeVisible();
+    await expect(page.locator(".chat-subagent-badge:visible").first()).toHaveText("1");
+    await page.screenshot({ path: `artifacts/261-remote-badge-${name}.png` });
     await page.getByRole("button", { name: /서브 에이전트/ }).first().click();
     const panel = page.getByRole("dialog", { name: "서브 에이전트" });
     await expect(panel.getByRole("heading", { name: "다른 컴퓨터에 맡긴 작업" })).toBeVisible();
