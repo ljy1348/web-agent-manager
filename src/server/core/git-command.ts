@@ -5,6 +5,8 @@ const execute = promisify(execFile);
 
 // 저장소 파일을 바꾸는 명령. 사용자가 정한 변환(git-crypt 등)이 빠지면 잘못된 내용이 커밋되므로 변환 설정을 그대로 둔다.
 const WRITE_COMMANDS = new Set(["add", "apply", "checkout", "clean", "commit", "fetch", "merge", "push", "restore", "switch", "worktree"]);
+// 작업 폴더의 파일을 읽지 않아 변환을 실행할 일이 없는 명령. 여기에 없으면 막는다. write-tree처럼 뜻밖의 명령도 방금 바뀐 파일은 다시 읽는다.
+const HISTORY_COMMANDS = new Set(["branch", "bundle", "commit-tree", "config", "for-each-ref", "init", "log", "merge-base", "remote", "rev-list", "rev-parse", "show", "update-ref"]);
 // 사용자가 화면에서 직접 누르는 명령만 저장소의 훅을 실행한다.
 const HOOK_COMMANDS = new Set(["commit", "push"]);
 // 작업 폴더의 파일을 읽을 때 저장소 설정에 적힌 명령을 실행하는 설정들
@@ -43,7 +45,7 @@ export async function gitInvocation(cwd: string, args: string[], options: Pick<G
   // 하위 모듈 안은 그 모듈의 설정으로 검사하므로 들어가지 않는다. 가리키는 커밋이 바뀐 것은 그대로 보인다.
   const flags = command === "status" ? ["--ignore-submodules=dirty"] : command === "diff" ? ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"] : ["show", "log"].includes(command) ? ["--no-ext-diff", "--no-textconv"] : [];
   const base = options.env ?? process.env;
-  const isolate = options.isolateFilters ?? ["status", "diff"].includes(command);
+  const isolate = options.isolateFilters ?? !(WRITE_COMMANDS.has(command) || HISTORY_COMMANDS.has(command));
   return { args: [...guards, ...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], env: isolate ? await withoutLocalFilters(cwd, base) : base };
 }
 

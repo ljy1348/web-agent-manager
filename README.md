@@ -136,7 +136,7 @@ docker compose up -d --build
 
 WAM은 컴퓨터에서 명령을 실행할 수 있는 도구입니다. 인터넷에 포트를 그대로 열지 마세요.
 
-- Tailscale 같은 VPN으로 접속하거나, HTTPS를 처리하는 프록시 뒤에 두고 `WEB_AGENT_MANAGER_PUBLIC_URL`에 실제 주소를 적습니다.
+- Tailscale 같은 VPN으로 접속하거나, HTTPS를 처리하는 프록시 뒤에 두고 `WEB_AGENT_MANAGER_PUBLIC_URL`에 실제 주소를 적습니다. 프록시는 `X-Forwarded-For`처럼 방문자 주소를 알리는 헤더를 보내야 합니다.
 - 2단계 인증(MFA)을 켭니다. 외부망에서 삭제나 PR 머지를 하려면 MFA로 본인 확인해야 합니다.
 - `.env` 같은 민감한 파일과 전체 백업은 MFA로 확인해도 외부망에서 막습니다.
 - **권한 요청 자동 승인**은 기본으로 꺼져 있습니다. 켜면 모든 채팅의 명령을 확인 없이 허용하므로 신뢰하는 환경에서만 사용하세요.

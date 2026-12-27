@@ -68,7 +68,8 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", () => {
     }
     expect((await get("git/diff")).body).toContain("+바뀜");
     expect(await uncommittedFiles(work)).toEqual(["tracked.txt", "new.txt"]);
-    await exportSnapshot(work, null);
+    // 방금 바뀐 파일은 색인을 쓰는 명령도 다시 읽으므로, 바꾸자마자 여러 번 만들어 본다.
+    for (let round = 0; round < 8; round += 1) { fs.writeFileSync(path.join(work, "tracked.txt"), `바뀜 ${round}\n`); await exportSnapshot(work, null); }
     expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
   });
 

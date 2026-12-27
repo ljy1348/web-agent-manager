@@ -38,7 +38,7 @@ function writeFixture(): string {
 function stubDatabase(historyFile: string): AppDatabase {
   return {
     prepare: (sql: string) => {
-      if (sql.includes("SELECT provider, history_file FROM chats")) return { get: () => ({ provider: "claude", history_file: historyFile }) };
+      if (sql.includes("SELECT provider, history_file, origin FROM chats")) return { get: () => ({ provider: "claude", history_file: historyFile, origin: "user" }) };
       return { get: () => undefined, run: () => ({ changes: 0 }), all: () => [] };
     },
   } as unknown as AppDatabase;
