@@ -90,6 +90,26 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect((await wait(unlinked.delegation.id)).delegation).toMatchObject({ status: "failed", error: expect.stringContaining("연결이 해제") });
   });
 
+  it("맡기는 요청이 닿은 뒤 연결이 끊기면 실패로 보지 않고 같은 작업의 결과를 가져온다", async () => {
+    link.cut = true;
+    const sent = await send();
+    expect(sent.delegation).toMatchObject({ status: "pending", error: null }); expect(sent.delegation.offline_since).toBeTruthy();
+    // 이어서 접속조차 안 돼도 앞 요청이 시작됐을 수 있으므로 계속 확인한다.
+    link.cut = false; link.online = false;
+    expect(await wait(sent.delegation.id, 1)).toMatchObject({ timedOut: true, delegation: { status: "pending" } });
+    link.online = true;
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed", offline_since: null }, result: { response: "끝냈습니다" } });
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
+  });
+
+  it("같은 요청이 준비 중에 다시 와도 채팅을 하나만 만든다", async () => {
+    const body = { idempotencyKey: "main:again", prompt: "테스트를 고쳐 주세요.", depth: 1, provider: "codex", parentLabel: "메인 WAM", project: { name: "shop", remote: "github.com/team/shop" } };
+    const bridge = pc.bridge();
+    const ids = (await Promise.all([1, 2].map(() => bridge.receiveExternal(body)))).map((reply) => (reply as Sent).delegation.id);
+    expect(ids[0]).toBeTruthy(); expect(ids[1]).toBe(ids[0]);
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
+  });
+
   it("맡길 수 없으면 이유를 알려 주고 아무 채팅도 만들지 않는다", async () => {
     await expect(send({ computer: "없는 PC" })).rejects.toThrow("가능한 컴퓨터: 맥미니");
     await expect(send({ projectId: 2 })).rejects.toThrow('"notes" 프로젝트가 없습니다');

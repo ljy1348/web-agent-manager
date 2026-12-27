@@ -156,6 +156,8 @@ export class AgentBridge {
   // 켜고 끄기와 멈춤·다시 하기도 로그인한 웹 요청으로만 받는다(#170).
   readonly orchestrations: OrchestrationService | null;
   readonly externalWorkspaces: ExternalTaskWorkspaces | null;
+  // 메인에서 받아 아직 채팅을 준비하고 있는 요청(키별).
+  private readonly receiving = new Map<string, Promise<unknown>>();
   private worktreesCleanedAt = 0;
   private dockerCleanedAt = 0;
 
@@ -543,7 +545,20 @@ export class AgentBridge {
   }
 
   // 메인에 있는 부모가 맡긴 작업을 이 컴퓨터의 자식 채팅으로 시작한다(#168).
-  async receiveExternal(params: Record<string, unknown>): Promise<unknown> {
+  // 연결이 끊긴 메인이 같은 키로 다시 물으면, 준비 중인 앞 요청의 결과를 함께 기다려 채팅을 두 번 만들지 않는다.
+  receiveExternal(params: Record<string, unknown>): Promise<unknown> {
+    const key = typeof params.idempotencyKey === "string" ? params.idempotencyKey.trim().slice(0, 200) : "";
+    const running = this.receiving.get(key);
+    if (running) return running;
+    const task = this.startExternal(params);
+    if (!key) return task;
+    this.receiving.set(key, task);
+    const done = (): void => { this.receiving.delete(key); };
+    task.then(done, done);
+    return task;
+  }
+
+  private async startExternal(params: Record<string, unknown>): Promise<unknown> {
     const parent = this.requireString(params.parentLabel, "부모 이름").slice(0, 200);
     const depth = Math.max(1, Math.trunc(Number(params.depth)) || 1);
     if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);

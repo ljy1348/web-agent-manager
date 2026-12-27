@@ -16,6 +16,15 @@ const WAIT_POLL_MS = 2_000;
 const RESEND_LIMIT_MS = 15 * 60_000;
 const SEEN_REMINDER_MS = 10 * 60_000;
 
+// 접속 단계에서 난 오류의 코드. 이때는 요청이 상대에게 닿지 않은 것이 확실하다.
+const NOT_CONNECTED = /^(?:ECONNREFUSED|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|UND_ERR_CONNECT_TIMEOUT|CERT_.*|.*_CERT|.*SELF_SIGNED.*|UNABLE_TO_.*|ERR_TLS_CERT.*)$/;
+
+// 요청이 상대에게 닿았는지 알 수 없는 오류인지 본다. 보낸 뒤에 끊기거나 답이 늦으면 저쪽에서는 이미 시작했을 수 있다.
+function maybeDelivered(error: unknown): boolean {
+  const { name, cause } = error as { name?: string; cause?: { code?: string } };
+  return name === "TimeoutError" || name === "AbortError" || (error instanceof TypeError && !NOT_CONNECTED.test(cause?.code ?? ""));
+}
+
 interface RemoteRow {
   id: string; idempotency_key: string; source_chat_id: number | null; project_id: number | null; node_id: string; node_name: string;
   remote_delegation_id: string | null; remote_chat_id: number | null; provider: string | null; title: string | null;
@@ -233,9 +242,8 @@ export class RemoteDelegationService {
         ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
         : await this.call(row, "/agent-delegations/external", "POST", JSON.parse(row.request_json));
     } catch (error) {
-      const name = (error as Error).name;
-      // 응답 시간이 지난 요청은 저쪽에서 시작됐을 수 있다. 같은 키로 다시 물어 확인한다.
-      const uncertain = name === "TimeoutError" || name === "AbortError" || this.now() - Date.parse(row.created_at) > REMOTE_SEND_TIMEOUT_MS;
+      // 저쪽에서 시작됐을 수 있으면 같은 키로 다시 물어 확인한다. 앞서 한 번이라도 그랬으면(offline_since) 이번에 접속하지 못했어도 마찬가지다.
+      const uncertain = maybeDelivered(error) || Boolean(row.offline_since) || this.now() - Date.parse(row.created_at) > REMOTE_SEND_TIMEOUT_MS;
       if (row.status === "pending" && (!uncertain || this.now() - Date.parse(row.created_at) > RESEND_LIMIT_MS)) return this.fail(id, `컴퓨터에 연결하지 못했습니다. ${(error as Error).message}`);
       if (!row.offline_since) this.update(id, { offline_since: this.timestamp() });
       return;

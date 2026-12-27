@@ -90,7 +90,8 @@ export type Installation = ReturnType<typeof installation>;
 // 메인과 다른 컴퓨터를 실제 HTTP 라우트로 잇는다. link로 끊김·옛 버전·인증 실패를 흉내 낸다.
 export async function connect(here: Installation, pc: Installation) {
   here.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (7, 1, 'claude', 'chat_7', 'running', '부모', 0)").run();
-  const link = { online: true, authenticated: true, supported: true, nodes: [{ id: "node-1", name: "맥미니" }] };
+  // cut이면 요청은 저쪽에 닿지만 답을 받기 전에 끊긴다.
+  const link = { online: true, cut: false, authenticated: true, supported: true, nodes: [{ id: "node-1", name: "맥미니" }] };
   const app = express();
   app.use(express.json({ limit: "64mb" }));
   app.use((request: AuthenticatedRequest, _response, next) => {
@@ -116,7 +117,8 @@ export async function connect(here: Installation, pc: Installation) {
     request: async (_node: string, target: string, method?: string, body?: unknown) => {
       // 실제 연결과 같은 허용 목록을 거쳐, 막힌 주소를 부르는 실수를 테스트가 놓치지 않게 한다(#173).
       assertRemoteRoute(target);
-      if (!link.online) throw new TypeError("fetch failed");
+      if (!link.online) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
+      if (link.cut) { await call(target, method, body); throw new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }); }
       if (!link.supported) return { status: 200, body: new TextEncoder().encode("<!doctype html>"), contentType: "text/html" };
       return { ...await call(target, method, body), contentType: "application/json" };
     },
