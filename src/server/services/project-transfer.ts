@@ -142,8 +142,10 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
     if (real !== root && !real.startsWith(root + path.sep)) throw new Error(`압축에 폴더 밖을 가리키는 파일이 있습니다: ${name}`);
     fs.mkdirSync(parent, { recursive: true });
     // Git은 .git 안의 링크를 따라가 다른 폴더를 지우거나 고칠 수 있다. 밖을 가리키는 것은 만들지 않는다.
-    const insideGit = path.relative(root, target).split(path.sep).some((part) => part.toLowerCase() === ".git");
-    if (type === "symlink" && linkname && insideGit && !isInsideRoot(path.resolve(real, path.relative(existing, parent), linkname), root)) {
+    // 이름은 .git 밖이어도 앞에서 푼 링크를 지나 .git 안에 놓일 수 있어 실제 위치로 본다.
+    const place = path.join(fs.realpathSync(parent), type === "directory" ? "" : path.basename(target));
+    const insideGit = path.relative(root, place).split(path.sep).some((part) => part.toLowerCase() === ".git");
+    if (type === "symlink" && linkname && insideGit && !isInsideRoot(path.resolve(path.dirname(place), linkname), root)) {
       entry.resume();
     } else if (type === "symlink" && linkname) {
       // Windows는 권한이 없으면 링크를 못 만든다. 그 링크만 빼고 나머지를 푼다.

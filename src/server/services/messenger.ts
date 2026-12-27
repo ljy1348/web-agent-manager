@@ -129,12 +129,16 @@ function promptIndex(messages: HistoryMessage[], prompt: string, askedAt: string
   return -1;
 }
 
+const APPROVAL_RETRY_SECONDS = 20;
+
 export class MessengerService implements Notifier {
   private readonly connections = new Map<MessengerName, MessengerConnection>();
   private readonly states = new Map<MessengerName, { state: MessengerState; error: string | null }>();
   // 허용하지 않은 사용자가 말을 걸면 설정 화면에서 바로 추가할 수 있게 ID만 잠깐 기억한다.
   private readonly rejected = new Map<string, { service: MessengerName; userId: string; channelId: string | null; at: string }>();
   private readonly chains = new Map<string, Promise<void>>();
+  // 지금 보내고 있는 권한 요청. 보내는 동안 다시 확인해도 두 번 올리지 않게 한다.
+  private readonly askingApprovals = new Set<string>();
   private readonly adapterById: Map<Provider, ProviderAdapter>;
   private timer?: NodeJS.Timeout;
 
@@ -491,6 +495,7 @@ export class MessengerService implements Notifier {
   }
 
   // 메신저에서 시킨 일을 하는 동안의 권한 요청만 올린다. 대기 중이면 지금 요청은 다른 사람이 하던 일의 것이다.
+  // 이미 올린 스레드는 건너뛰고, 보내지 못한 것은 tick에서 다시 부른다.
   private async requestApproval(chatId: number, approvalId: string): Promise<void> {
     const { database } = this.dependencies;
     const approval = database.prepare("SELECT request_type, request_payload, provider FROM approvals WHERE id = ? AND status = 'pending'").get(approvalId) as { request_type: string; request_payload: string; provider: Provider } | undefined;
@@ -501,13 +506,19 @@ export class MessengerService implements Notifier {
     const chat = this.chat(chatId);
     const threads = new Map((chat ? this.running(chat) : []).map((item) => [item.id, item]));
     for (const thread of threads.values()) {
-      const connection = this.connections.get(thread.service);
-      if (!connection || !this.reachable(thread.service, thread.channel_id)) continue;
+      const connection = this.connections.get(thread.service); const key = `${approvalId}:${thread.id}`;
+      if (!connection || !this.reachable(thread.service, thread.channel_id) || this.askingApprovals.has(key)) continue;
+      if (database.prepare("SELECT 1 FROM messenger_approvals WHERE approval_id = ? AND thread_ref = ?").get(approvalId, thread.id)) continue;
       const target = { channelId: thread.channel_id, threadId: thread.thread_id };
       const canApprove = simple && detail.complete && list(this.row(thread.service)?.approvers ?? "[]").length > 0;
       const text = `${simple ? "권한을 요청했습니다." : "답이 필요합니다."}\n${detail.text}${canApprove ? "" : `\nWAM에서 답해주세요: ${this.link(chatId)}`}`;
-      const id = await connection.send(target, text, canApprove ? [{ label: "허용", value: `wam:accept:${approvalId}` }, { label: "거부", value: `wam:decline:${approvalId}`, danger: true }] : undefined);
-      if (canApprove) database.prepare("INSERT OR REPLACE INTO messenger_approvals(approval_id, thread_ref, message_id) VALUES (?, ?, ?)").run(approvalId, thread.id, id);
+      this.askingApprovals.add(key);
+      try {
+        const id = await connection.send(target, text, canApprove ? [{ label: "허용", value: `wam:accept:${approvalId}` }, { label: "거부", value: `wam:decline:${approvalId}`, danger: true }] : undefined);
+        database.prepare("INSERT OR REPLACE INTO messenger_approvals(approval_id, thread_ref, message_id) VALUES (?, ?, ?)").run(approvalId, thread.id, id);
+      } catch (error) {
+        log.warn("approval_failed", { service: thread.service, chatId, error: String(error) });
+      } finally { this.askingApprovals.delete(key); }
     }
   }
 
@@ -555,6 +566,9 @@ export class MessengerService implements Notifier {
           const reason = item.status === "cancelled" ? "요청이 WAM에서 취소됐습니다." : item.status === "failed" ? `요청을 전달하지 못했습니다. ${item.error ?? ""}` : "답을 받기 전에 채팅이 종료됐습니다.";
           await this.connections.get(item.service)?.send({ channelId: item.channel_id, threadId: item.thread_id }, `${reason.trim()}\n${this.link(chatId)}`).catch(() => undefined);
         }
+        // 연결이 끊겨 올리지 못한 권한 요청을 다시 올린다. 방금 생긴 것은 알림이 올리는 중이다.
+        const pending = database.prepare("SELECT id FROM approvals WHERE chat_id = ? AND status = 'pending' AND created_at <= datetime('now', ?)").all(chatId, `-${APPROVAL_RETRY_SECONDS} seconds`) as Array<{ id: string }>;
+        for (const { id } of pending) await this.requestApproval(chatId, id);
         // 서버가 다시 켜지는 사이 끝난 작업은 완료 알림이 오지 않으므로 기록을 보고 올린다.
         const last = this.waiting(chatId).at(-1);
         if (chat && !chat.busy && last && !listOpenSourceDelegations(database, chatId).length) {

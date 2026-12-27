@@ -12,9 +12,12 @@ import { authenticateFederationAgent, createFederationAgentToken, FederationServ
 import { CredentialVault } from "../src/server/services/credential-vault";
 import { GithubProjectService } from "../src/server/services/github-projects";
 import { installProjectAgentSkills } from "../src/server/services/agent-skill-installer";
-import { createProjectArchive, ProjectTransferReceiver, ProjectTransferSender, scanProject, type TransferJob } from "../src/server/services/project-transfer";
+import { createProjectArchive, extractTarGz, ProjectTransferReceiver, ProjectTransferSender, scanProject, type TransferJob } from "../src/server/services/project-transfer";
 import crypto from "node:crypto";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
+import tar from "tar-stream";
 import { createProjectTransferRouter } from "../src/server/routes/project-transfer-routes";
 import { allRoots, WINDOWS } from "./support/platform";
 
@@ -233,6 +236,13 @@ describe("project transfer to a connected computer", () => {
       // 밖을 가리키는 링크는 만들지 않고, 안을 가리키는 링크가 남으면 정리를 건너뛴다.
       expect([Boolean(fs.lstatSync(path.join(job.projectPath, ".git", name), { throwIfNoEntry: false })), job.steps[0].status]).toEqual(target === "../inside" ? [true, "skipped"] : [false, "succeeded"]);
     }
+  });
+
+  it.skipIf(WINDOWS)("이름은 .git 밖이어도 다른 링크를 지나 .git 안에 놓이는 링크를 막는다", async () => {
+    const outside = tempDir("wam-transfer-alias-outside-"); const directory = tempDir("wam-transfer-alias-"); const archive = path.join(tempDir("wam-transfer-alias-tar-"), "a.tar.gz");
+    const pack = tar.pack(); pack.entry({ name: ".git", type: "directory" }); pack.entry({ name: "sub", type: "symlink", linkname: ".git" }); pack.entry({ name: "sub/hooks", type: "symlink", linkname: outside }); pack.entry({ name: "sub/kept", type: "symlink", linkname: "../sub" }); pack.finalize();
+    await pipeline(pack, createGzip(), fs.createWriteStream(archive)); await extractTarGz(archive, directory);
+    expect(fs.lstatSync(path.join(directory, ".git/hooks"), { throwIfNoEntry: false })).toBeUndefined(); expect(fs.readlinkSync(path.join(directory, ".git/kept"))).toBe("../sub");
   });
 
   it.skipIf(WINDOWS)("받은 .git이 옆 저장소를 가리키면 그 저장소의 worktree 기록을 정리하지 않는다", async () => {

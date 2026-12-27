@@ -22,10 +22,10 @@ export function rememberLoginDevice(response: Response, database: AppDatabase, c
 }
 
 // 이 계정으로 로그인한 적이 있는 브라우저면 그 브라우저의 이름을 돌려준다. 접속 주소와 달리 헤더를 꾸며서 만들 수 없다.
-export function knownLoginDevice(request: AuthenticatedRequest, database: AppDatabase, config: AppConfig, username: string): string | null {
+export function knownLoginDevice(request: AuthenticatedRequest, database: AppDatabase, config: AppConfig, account: string | number): string | null {
   const match = /^((\d+)\.(\d+)\.([0-9a-f]{24}))\.([0-9a-f]{64})$/.exec(parseCookies(request.headers.cookie)[COOKIE] ?? "");
   if (!match || Number(match[3]) <= Date.now()) return null;
-  const row = database.prepare("SELECT id, password_hash AS hash FROM users WHERE username = ? AND temporary_expires_at IS NULL").get(username) as { id: number; hash: string } | undefined;
+  const row = database.prepare(`SELECT id, password_hash AS hash FROM users WHERE ${typeof account === "number" ? "id" : "username"} = ? AND temporary_expires_at IS NULL`).get(account) as { id: number; hash: string } | undefined;
   if (!row || row.id !== Number(match[2])) return null;
   return crypto.timingSafeEqual(sign(config, match[1], row.hash), Buffer.from(match[5], "hex")) ? `device\n${match[4]}` : null;
 }

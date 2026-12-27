@@ -118,6 +118,15 @@ describe("TOTP MFA", () => {
     const reusedPending = await reusedPassword.json() as { challengeToken: string };
     expect((await post(baseUrl, "/login/mfa", { challengeToken: reusedPending.challengeToken, code: confirmed.recoveryCodes[1] })).status).toBe(401);
 
+    // 같은 주소에서 남이 계속 틀려도, 로그인한 적이 있는 브라우저는 비밀번호와 인증 코드 단계를 모두 지날 수 있다.
+    // 잠금이 뒤의 확인에 남지 않게 따로 띄운 서버에서 본다.
+    const shared = await serve(database, config); const device = completed.headers.getSetCookie().find((item) => item.startsWith("web_agent_manager_device="))!.split(";")[0];
+    for (let index = 0; index < 31; index += 1) await post(shared, "/login", { username: `nobody-${index}`, password: "wrong" });
+    expect((await post(shared, "/login", { username: "mfa-admin", password: "correct-password" })).status).toBe(429);
+    const again = await post(shared, "/login", { username: "mfa-admin", password: "correct-password" }, { cookie: device }); const { challengeToken } = await again.json() as { challengeToken: string };
+    expect((await post(shared, "/login/mfa", { challengeToken, code: confirmed.recoveryCodes[3] })).status).toBe(429);
+    expect((await post(shared, "/login/mfa", { challengeToken, code: confirmed.recoveryCodes[3] }, { cookie: device })).status).toBe(200);
+
     // MFA를 끄면 비밀번호 없이 로그인하는 앱 기기도 함께 해제한다.
     database.prepare("INSERT INTO mobile_trusted_devices(id, user_id, public_key, key_fingerprint) SELECT 'phone', id, 'k', 'f' FROM users LIMIT 1").run();
     const disabled = await post(baseUrl, "/mfa/disable", { currentPassword: "correct-password", code: confirmed.recoveryCodes[2] }, completedHeaders);

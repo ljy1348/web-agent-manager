@@ -69,31 +69,39 @@ export interface TerminalPrompt { requestType: string; summary: string; payload?
 export class PromptChangedError extends Error {}
 
 const CURSOR = /^[\s│┃]*(?:[❯›●○◉◯>]\s*)*/;
+// 번호 선택지 한 줄. Grok은 `1. Yes`가 아니라 `1 (●) Yes`로 그린다.
+const OPTION = /^(\d+)(?:[.)]\s|\s*\(\s*[●○◉◯]\s*\)\s)/;
+const FOOTER = /^\s*\d+\/\d+:select\b/;
 
-// 맨 아래의 번호 선택지(1., 2., …)가 시작하는 줄. 번호가 차례대로 이어지지 않거나 번호 없는 선택지가 섞이면 명령일 수 있어 없는 것으로 본다.
+// 맨 아래의 번호 선택지가 시작하는 줄. 고른 자리가 하나로 보이고 번호가 차례대로 이어질 때만 선택지로 본다. 아니면 명령일 수 있어 없는 것으로 본다.
 function optionStart(lines: string[]): number {
-  const numbers = lines.map((line) => Number(/^(\d+)[.)]\s/.exec(line.replace(CURSOR, ""))?.[1] ?? 0));
+  const numbers = lines.map((line) => Number(OPTION.exec(line.replace(CURSOR, ""))?.[1] ?? 0));
   const start = numbers.lastIndexOf(1);
   // y/n을 글자로 답하는 화면에는 번호 선택지가 없으므로 보이는 번호는 명령의 것이다.
   if (start < 0 || /\b(?:y\/n|yes\/no)\b/i.test(lines.filter((line) => line.trim()).at(-1) ?? "")) return lines.length;
   const listed = numbers.slice(start).filter(Boolean);
-  const mixed = lines.slice(start).some((line, index) => !numbers[start + index] && /^[\s│┃]*[❯›●○◉◯>]/.test(line));
-  return listed.length > 1 && listed.every((number, index) => number === index + 1) && !mixed ? start : lines.length;
+  const chosen = lines.slice(start).filter((line) => /^[\s│┃]*(?:[❯›●◉>]|\d+\s*\(\s*[●◉]\s*\)\s)/.test(line));
+  return listed.length > 1 && listed.every((number, index) => number === index + 1) && chosen.length === 1 && OPTION.test(chosen[0].replace(CURSOR, "")) ? start : lines.length;
 }
 
-// 커서·체크 표시·테두리만 달라진 같은 요청인지 비교할 모양. 명령은 줄과 빈칸까지 글자 그대로 둔다.
+// 커서·체크 표시·테두리만 달라진 같은 요청인지 비교할 모양. 명령과 선택지는 줄과 빈칸까지 글자 그대로 둔다.
 // `>`와 `|`는 명령에도 쓰인다. `>`는 번호 선택지에서만, `|`는 선택지 앞의 모든 줄을 막은 테두리일 때만 뗀다.
 function promptText(summary: string): string {
   const lines = summary.split("\n");
   const start = optionStart(lines); const filled = lines.slice(0, start).filter((line) => line.replace(/[\s│┃]/g, ""));
   const boxed = filled.length > 0 && filled.every((line) => /^\s*\|\s.*\s\|\s*$/.test(line));
-  // 커서와 테두리는 같은 너비의 빈칸으로 바꿔, 커서가 옮겨 가도 명령의 들여쓰기가 그대로 견주어지게 한다.
-  const body = lines.slice(0, start).map((line) => (boxed ? line.replace(/^(\s*)\|/, "$1 ").replace(/\s*\|\s*$/, "") : line).replace(/^[\s│┃❯›●○◉◯]+/, (edge) => edge.replace(/\S/g, " ")).replace(/[\s│┃]+$/, ""));
+  // 커서와 테두리는 같은 너비의 빈칸으로 바꿔, 커서가 옮겨 가도 들여쓰기가 그대로 견주어지게 한다.
+  const spaces = (edge: string): string => edge.replace(/\S/g, " ");
+  const body = lines.slice(0, start).map((line) => (boxed ? line.replace(/^(\s*)\|/, "$1 ").replace(/\s*\|\s*$/, "") : line).replace(/^[\s│┃❯›●○◉◯]+/, spaces).replace(/[\s│┃]+$/, ""));
+  // Grok은 맨 아래 안내줄의 앞 숫자로 고른 자리를 알린다.
+  const options = lines.slice(start).map((line) => line.replace(FOOTER, (count) => count.replace(/\d+/, "0")).replace(CURSOR, spaces).replace(/^(\s*\d+\s*\(\s*)[●○◉◯]/, "$1○").replace(/^(\s*\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+$/, ""));
   // 요청 전체가 옆으로 옮겨진 것은 달라진 것이 아니다.
-  const indent = Math.min(...body.filter(Boolean).map((line) => line.search(/\S/)));
-  const options = lines.slice(start).filter((line) => line.replace(/[\s│┃]/g, "")).map((line) => line.replace(CURSOR, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+/g, " ").trim());
+  const trimmed = (block: string[]): string => {
+    const indent = Math.min(...block.filter(Boolean).map((line) => line.search(/\S/)));
+    return block.map((line) => line.slice(indent)).join("\n").replace(/^\n+|\n+$/g, "");
+  };
   // 명령과 선택지의 경계도 견준다. 경계가 달라지면 명령에 있던 글이 선택지로 읽힌 것이다.
-  return [body.map((line) => line.slice(indent)).join("\n").replace(/^\n+|\n+$/g, ""), ...(options.length ? ["\0", ...options] : [])].join("\n");
+  return [trimmed(body), ...(options.length ? ["\0", trimmed(options)] : [])].join("\n");
 }
 
 // 카드에 저장한 설명을 비교할 모양으로 꺼낸다.

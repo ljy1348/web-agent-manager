@@ -153,6 +153,10 @@ describe("provider settings backup and sync", () => {
       expect(() => apply(home, [provider], [], { claudeHooks: { Stop: [] }, instructionScope: [`${folder}/${kept}`] }), folder).toThrow("설정 폴더를 벗어납니다");
       expect([read(outside, kept), read(outside, "config/hooks.json"), fs.existsSync(path.join(outside, "settings.json"))]).toEqual(["밖", "{}", false]);
     }
+    // 홈이 링크인 컴퓨터에서 CODEX_HOME이 실제 경로로 적혀 있어도 기본 폴더로 본다.
+    const real = subHome(); const linked = path.join(tempDir("wam-settings-home-link-"), "me"); fs.symlinkSync(real, linked); const beyond = tempDir("wam-settings-beyond-"); put(beyond, "AGENTS.md", "밖");
+    fs.rmSync(path.join(real, ".codex"), { recursive: true, force: true }); fs.symlinkSync(beyond, path.join(real, ".codex"));
+    expect(() => new ProviderSettingsService(tempDir("wam-settings-data-"), linked, path.join(fs.realpathSync(real), ".codex")).apply({ schemaVersion: 1, providers: ["codex"], files: [file("codex", ".codex/AGENTS.md")] }, "before-sync")).toThrow("설정 폴더를 벗어납니다"); expect(read(beyond, "AGENTS.md")).toBe("밖");
     // 설정 폴더를 홈 안의 다른 자리에 모아 두고 링크한 경우는 그대로 쓸 수 있다.
     const home = subHome(); fs.mkdirSync(path.join(home, "dotfiles")); fs.renameSync(path.join(home, ".claude"), path.join(home, "dotfiles", "claude")); fs.symlinkSync("dotfiles/claude", path.join(home, ".claude"));
     apply(home, ["claude"], [file("claude", ".claude/CLAUDE.md")]); expect(read(home, "dotfiles/claude/CLAUDE.md")).toBe("{}");

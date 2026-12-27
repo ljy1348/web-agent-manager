@@ -281,6 +281,21 @@ describe("Slack에서 일 시키기", () => {
     expect(fake.sent()).toHaveLength(count);
   });
 
+  it("올리지 못한 권한 요청은 끝나기 전까지 다시 올리고, 올린 것은 되풀이하지 않는다", async () => {
+    const { fake, prompts, database, service } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "배포해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; const count = (): number => fake.sent().filter((item) => String(item.body.text).includes("npm run")).length;
+    const ask = (id: string): void => { database.prepare("INSERT INTO approvals(id, chat_id, provider, request_type, request_payload, created_at) VALUES (?, ?, 'claude', 'permission', ?, datetime('now', '-1 minute'))").run(id, chatId, JSON.stringify({ tool_name: "Bash", tool_input: { command: "npm run deploy" } })); };
+    const connection = (service as any).connections.get("slack"); const send = vi.spyOn(connection, "send").mockRejectedValue(new Error("끊김"));
+    ask("approval-0011"); await service.notify("approval:approval-0011", "approval_requested", "", { push: { title: "", body: "", chatId } }); await service.tick();
+    expect(count()).toBe(0);
+    send.mockRestore(); await service.tick(); await service.tick();
+    expect(count()).toBe(1);
+    // 이미 답한 요청은 늦게 올리지 않는다.
+    ask("approval-0012"); database.prepare("UPDATE approvals SET status = 'accepted'").run(); await service.tick();
+    expect(count()).toBe(1);
+  });
+
   it("승인할 사용자만 버튼으로 답할 수 있고, 내용을 다 못 보여주면 버튼을 붙이지 않는다", async () => {
     const { fake, prompts, database, service, input, decide } = await setup("slack", { approvers: ["UALLOW1"] });
     service.save("slack", { ...input, botToken: "", appToken: "", allowedUsers: ["UALLOW1", "UHELPER1"], approvers: ["UALLOW1"] }, { id: 50, username: "boss", role: "admin" });

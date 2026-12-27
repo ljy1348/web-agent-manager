@@ -191,9 +191,12 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
     try {
       const challengeToken = typeof request.body?.challengeToken === "string" ? request.body.challengeToken : "";
       const code = typeof request.body?.code === "string" ? request.body.code.trim() : "";
-      const clientAddress = loginClientAddress(request);
       const limiterKey = mfa.loginChallengeLimiterKey(challengeToken);
-      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, false, loginProxyIp(request));
+      // 비밀번호 단계를 지난 본인의 브라우저가 이 단계에서 남의 실패 때문에 막히지 않게 같은 기준을 쓴다.
+      const userId = Number(/^mfa-user:(\d+)$/.exec(limiterKey)?.[1] ?? 0);
+      const device = userId ? knownLoginDevice(request, database, config, userId) : null;
+      const clientAddress = device ?? loginClientAddress(request);
+      const limit = loginRateLimiter.begin(clientAddress, limiterKey, undefined, device !== null, loginProxyIp(request));
       if (!limit.allowed) {
         if (limit.shouldAudit) recordLoginAudit("<mfa>", "rate_limited", { method: "mfa", retryAfterMs: limit.retryAfterMs, scope: limit.scope, ...loginRequestIdentifiers(request) });
         response.setHeader("Retry-After", String(Math.ceil(limit.retryAfterMs / 1000)));

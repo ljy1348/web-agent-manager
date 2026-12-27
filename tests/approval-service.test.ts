@@ -9,6 +9,11 @@ import { RealtimeHub } from "../src/server/services/realtime";
 import { SlackNotifier } from "../src/server/services/slack";
 import { ApprovalService, PromptChangedError } from "../src/server/services/approval";
 import type { Notifier } from "../src/server/services/notifier";
+import { AntigravityAdapter } from "../src/server/providers/antigravity";
+import { ClaudeAdapter } from "../src/server/providers/claude";
+import { CodexAdapter } from "../src/server/providers/codex";
+import { GrokAdapter } from "../src/server/providers/grok";
+import type { ProviderAdapter } from "../src/server/providers/provider";
 
 // 테스트마다 격리된 임시 데이터 디렉터리로 실제 스키마를 그대로 생성한다.
 function createTestDatabase(): AppDatabase {
@@ -271,6 +276,26 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     }
     // 번호 없는 선택지에서도 커서만 옮겨 간 것은 같은 요청이다.
     const moved = service.createTerminalApproval(chatId, "codex", "Allow?\n  ls\n❯ Yes\n  No"); expect(service.createTerminalApproval(chatId, "codex", "Allow?\n  ls\n  Yes\n❯ No")).toBe(moved);
+  });
+
+  // Grok은 선택지를 "1 (●) Yes"로 그려, 명령 속 "1."을 선택지로 읽지 않는지 실제 감지 결과로 본다.
+  it("네 공급자의 실제 화면에서 명령이 바뀌면 막고 고른 자리만 바뀌면 같은 요청으로 본다", () => {
+    const database = createTestDatabase(); const chatId = createChat(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const mark = (chosen: number, index: number, on: string, off: string): string => chosen === index ? on : off;
+    const screens: Array<[ProviderAdapter, (command: string[], chosen: number) => string]> = [
+      [new GrokAdapter(), (command, chosen) => ["     ◆ Bash", "  ┃", "  ┃  Allow Bash to run command?", ...command.map((line) => `  ┃  ${line}`), "  ┃", ...["Yes, and don't ask again for anything (always-approve mode)", "Yes, allow all commands during this session", "Yes", "No, reject (type to add feedback)"].map((label, index) => `  ┃  ${index + 1} (${mark(chosen, index + 1, "●", "○")}) ${label}`), "  ┃", `  ${chosen}/4:select  │  Tab:next option  │  Ctrl+o:always-approve  │  Ctrl+c:cancel  │  Esc:scrollback`].join("\n")],
+      [new CodexAdapter(), (command, chosen) => ["Would you like to run the following command?", "", ...command.map((line) => `  ${line}`), "", ...["Yes, proceed (y)", "No, and tell Codex what to do differently (esc)"].map((label, index) => `${mark(chosen, index + 1, "›", " ")} ${index + 1}. ${label}`), "", "Press enter to confirm or esc to cancel"].join("\n")],
+      [new AntigravityAdapter(), (command, chosen) => ["Requesting permission for: Bash", ...command.map((line) => `  ${line}`), "Do you want to proceed?", ...["Yes", "Yes, and always allow in this conversation", "No"].map((label, index) => `${mark(chosen, index + 1, ">", " ")} ${index + 1}. ${label}`), "↑/↓ Navigate · tab Amend · e Edit command"].join("\n")],
+      [new ClaudeAdapter("", {}), (command, chosen) => ["Bash command", ...command.map((line) => `  ${line}`), "Do you want to proceed?", ...["Yes", "No, and tell Claude what to do differently (esc)"].map((label, index) => `${mark(chosen, index + 1, "❯", " ")} ${index + 1}. ${label}`)].join("\n")],
+    ];
+    for (const [adapter, draw] of screens) {
+      const card = (command: string[], chosen = 1): string => { const hint = adapter.detectApproval(draw(command, chosen)); return service.createTerminalApproval(chatId, adapter.id, hint?.summary ?? draw(command, chosen), hint?.requestType ?? "terminal_approval"); };
+      const first = card(["1. echo ok", "2. rm -rf x"]); expect(card(["1. echo ok", "2. rm -rf x"], 2), adapter.id).toBe(first);
+      expect(card(["> 1. echo ok", "> 2. rm -rf x"]), adapter.id).not.toBe(first);
+      const spaced = card(["1. rm 'a b'", "2. echo ok"]); expect(card(["1. rm 'a  b'", "2. echo ok"]), adapter.id).not.toBe(spaced);
+      const quoted = card(["> 1. a", "  2. b"]); expect(card(["  1. a", "> 2. b"]), adapter.id).not.toBe(quoted);
+    }
   });
 
   it("화면에 살아 있는 터미널 승인은 닫으면 작업을 끊는 취소가 아니라 거부로 전달한다", () => {
