@@ -7,6 +7,7 @@ import "./workbench.css";
 import { chatActivity } from "./lib/approvals";
 import { isRemoteChatLink } from "../shared/remote-chat-link";
 import { useOtherComputerChats } from "./use-other-computer-chats";
+import { useCatchUp } from "./use-catch-up";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { clearLastViews } from "./lib/last-view";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
@@ -308,6 +309,7 @@ function App(): React.ReactElement {
   function markNewer(chatId: number | null): void { newerChatIdRef.current = chatId; setNewerChatId(chatId); }
   const messagesRef = useRef<Json[]>([]);
   messagesRef.current = messages;
+  const { catchUp, begin: beginCatchUp, finish: finishCatchUp, fail: failCatchUp, clear: clearCatchUp } = useCatchUp(chat?.id ?? null);
   const projectRef = useRef(project);
   projectRef.current = project;
   const targetChatIdRef = useRef(targetChatId);
@@ -630,6 +632,7 @@ function App(): React.ReactElement {
       setMessages((current: Json[]) => (hasMessageGap(current, data.messages) ? replaceWithLatestMessages : reconcileOptimisticMessages)(current, data.messages));
       setHasMoreMessages((current: boolean) => current || data.hasMore);
     }
+    finishCatchUp(requestChatId, data.messages);
     if (Array.isArray(data.queuedPrompts)) setQueuedPrompts(data.queuedPrompts);
     setCliQueue(data.cliQueue ?? EMPTY_CLI_QUEUE);
   }
@@ -916,7 +919,9 @@ function App(): React.ReactElement {
     const foregroundResume = createForegroundResume({
       // 채팅 목록과 작업중 표시는 소켓을 새로 연 뒤 onOpen에서 맞춘다.
       refresh() {
-        void refetchCurrentMessages().catch(() => undefined);
+        // 과거 구간을 찾아 읽던 중이면 최신 내용으로 바뀌지 않으므로 알리지 않는다.
+        if (chatRef.current && newerChatIdRef.current !== chatRef.current.id) beginCatchUp(chatRef.current.id, messagesRef.current);
+        void refetchCurrentMessages().catch(failCatchUp);
         // 공급자·설정처럼 잘 바뀌지 않는 정보는 잠깐 나갔다 온 경우 다시 받지 않는다(#248).
         if (Date.now() - coreLoadedAt.current >= CORE_REFRESH_GAP_MS) { void loadCore().catch(() => undefined); return; }
         usageRefresh.schedule();
@@ -1138,6 +1143,7 @@ function App(): React.ReactElement {
     await returnToLatestMessages().catch(() => undefined);
     if (chatRef.current?.id !== chat.id) return;
     const chatId = chat.id;
+    clearCatchUp();
     const queuedWhileBusy = Boolean(chat.busy);
     const requestNodeId = activeNodeIdRef.current;
     const selectionVersion = selectionVersionRef.current;
@@ -1612,7 +1618,7 @@ function App(): React.ReactElement {
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       <ScreenErrorBoundary resetKey={`${workspaceKey}:${tab}:${chat?.id ?? ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} approvals={approvals} decide={decide} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} canManage={user?.role === "admin"} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}

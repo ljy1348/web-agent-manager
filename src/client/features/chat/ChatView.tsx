@@ -144,8 +144,11 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
   </article>;
 }
 
+// 돌아왔을 때 새 답변 버튼을 보여주는 시간. 줄 표시는 그대로 남는다.
+const NEW_REPLY_NOTICE_MS = 10_000;
+
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   const testOnly = user?.access_scope === "test_only";
   const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
   const setDraft = (value: string | ((current: string) => string)): void => {
@@ -901,6 +904,20 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     return true;
   }
   const [focusedMessageId, setFocusedMessageId] = useState<string | null>(null);
+  // 앱에 돌아왔을 때 새로 온 첫 답변. 도구만 있어 숨은 글이면 그 뒤에 보이는 답변으로 잡는다(#260).
+  const firstNewId: string | null = useMemo(() => {
+    if (!catchUp?.firstNewId || catchUp.chatId !== selectedChat?.id) return null;
+    const from = messages.findIndex((item: Json) => item.id === catchUp.firstNewId); if (from < 0) return null;
+    const later = new Set(messages.slice(from).map((item: Json) => item.id));
+    return visibleMessages.find((item: Json) => later.has(item.id) && item.role !== "user")?.id ?? null;
+  }, [catchUp, messages, visibleMessages, selectedChat?.id]);
+  const [newNoticeFor, setNewNoticeFor] = useState<string | null>(null);
+  useEffect(() => {
+    setNewNoticeFor(firstNewId);
+    if (!firstNewId) return;
+    const timer = setTimeout(() => setNewNoticeFor(null), NEW_REPLY_NOTICE_MS);
+    return () => clearTimeout(timer);
+  }, [firstNewId]);
   useEffect(() => {
     if (!focusedMessageId) return;
     const timer = setTimeout(() => setFocusedMessageId(null), 4_000);
@@ -912,6 +929,20 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
     if (!hasNewerMessages || loadingNewerRef.current) return;
     loadingNewerRef.current = true;
     void Promise.resolve(loadNewerMessages()).then(() => { loadingNewerRef.current = false; }, () => { setTimeout(() => { loadingNewerRef.current = false; }, 3_000); });
+  }
+  // 돌아온 뒤 화면이 최신인지 위쪽에 겹쳐 알린다. 새 답변의 첫 줄이 이미 보이면 버튼은 띄우지 않는다(#260).
+  function catchUpNotice(): React.ReactElement | null {
+    if (!catchUp || catchUp.chatId !== selectedChat?.id) return null;
+    if (catchUp.state === "loading") return <div className="load-more-indicator catch-up-loading" role="status">최신 내용 확인 중…</div>;
+    if (catchUp.state === "failed") return <button type="button" className="load-more-indicator catch-up-button" onClick={onRetryCatchUp}>연결이 안 되어 이전 내용입니다 · 다시 확인</button>;
+    const row = newNoticeFor ? rowVirtualizer.measurementsCache.find((item) => item.key === newNoticeFor) : null;
+    const top = rowVirtualizer.scrollOffset ?? 0;
+    if (!row || (row.start >= top - 4 && row.start < top + (rowVirtualizer.scrollRect?.height ?? 0) - 40)) return null;
+    const count = visibleMessages.slice(row.index).filter((item: Json) => item.role !== "user" && item.kind !== "tool_steps").length;
+    return <button type="button" className="load-more-indicator catch-up-button new" onClick={() => {
+      const id = String(row.key); setNewNoticeFor(null); scrollState.userScrolled = true; wasNearBottomRef.current = false;
+      settleTo(() => { const found = rowVirtualizer.measurementsCache.find((item) => item.key === id); return found ? Math.max(0, found.start - 12) : null; });
+    }}>{row.start < top ? "↑" : "↓"} 새 답변{count > 0 ? ` ${count}개` : ""}</button>;
   }
   // 최신 대화로 돌아가 다시 새 답변을 따라간다.
   function goToLatest(): void {
@@ -1421,9 +1452,10 @@ export function ChatView({ user, chatViewMode, changeChatViewMode, providers, ac
       </div>}
       {terminalMode
         ? <section className="terminal-panel terminal-panel-full" aria-label="채팅 터미널"><div className="terminal-panel-head"><span>채팅 터미널</span><small>현재 CLI 세션에 직접 입력합니다</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">채팅을 선택하세요.</div>}</section>
-        : <div className="conversation">{loadingMore && <div className="load-more-indicator">이전 메시지 불러오는 중…</div>}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
+        : <div className="conversation">{loadingMore ? <div className="load-more-indicator">이전 메시지 불러오는 중…</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
+              {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>여기부터 새 답변</span></div>}
               {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
                 row={visibleMessages[virtualRow.index] as ToolStepRow}
                 open={!!openStepRows[visibleMessages[virtualRow.index].id]}
