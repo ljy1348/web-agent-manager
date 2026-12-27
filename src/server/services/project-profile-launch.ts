@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ProviderLaunchProfile } from "../providers/provider";
+import type { Provider } from "../../shared/types";
 
 function object(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -79,13 +80,31 @@ export function projectProfileLaunch(snapshotJson: string | null | undefined, wo
   };
 }
 
-// 읽기 전용이나 도구 제한이 걸린 채팅의 제한만 뽑는다. 제한이 없으면 null이다. 맡긴 자식 채팅이 같은 제한을 받게 하는 데 쓴다.
-export function inheritedRestrictions(snapshotJson: string | null | undefined): string | null {
+const SANDBOXES: Array<ProviderLaunchProfile["sandbox"]> = ["read-only", "workspace-write", "danger-full-access"];
+
+// 권한 설정이 있는 채팅에서 이어지는 채팅(맡긴 자식, 이어받은 채팅)이 받을 권한. 설정이 없으면 null이고, 모델은 공급자마다 달라 넘기지 않는다.
+// 추가 쓰기 경로는 원래 폴더에만 맞아 같은 폴더에서 이어갈 때(workspacePath)만 넘긴다.
+export function inheritedRestrictions(snapshotJson: string | null | undefined, provider: Provider, workspacePath?: string): string | null {
   if (!snapshotJson) return null;
   const snapshot = object(JSON.parse(snapshotJson)) ?? {};
-  // 추가 쓰기 경로는 제한이 아니고 부모의 폴더에만 맞는 값이라 물려주지 않는다.
-  const bare = JSON.stringify({ ...snapshot, permissions: { ...object(snapshot.permissions), additionalWritePaths: [] } });
-  const { sandbox, approvalMode, allowedTools, disallowedTools } = projectProfileLaunch(bare, "/")!;
-  if (sandbox !== "read-only" && !allowedTools.length && !disallowedTools.length) return null;
-  return JSON.stringify({ taskKind: snapshot.taskKind, permissions: { sandbox, approvalMode, allowedTools, disallowedTools } });
+  // Grok에는 추가 쓰기 경로를 줄 방법이 없어 뺀다. 권한이 줄어드는 쪽이다.
+  const keepPaths = workspacePath !== undefined && provider !== "grok";
+  const source = keepPaths ? snapshot : { ...snapshot, permissions: { ...object(snapshot.permissions), additionalWritePaths: [] } };
+  const { sandbox, approvalMode, additionalWritePaths, allowedTools, disallowedTools } = projectProfileLaunch(JSON.stringify(source), workspacePath ?? "/")!;
+  // Claude는 전체 접근 설정을 받지 않으므로 한 단계 좁은 설정으로 넘긴다.
+  const narrowed = provider === "claude" && sandbox === "danger-full-access" ? "workspace-write" : sandbox;
+  return JSON.stringify({ taskKind: snapshot.taskKind, permissions: { sandbox: narrowed, approvalMode, additionalWritePaths, allowedTools, disallowedTools } });
+}
+
+// 맡길 채팅의 권한이 맡기는 채팅보다 넓지 않은지 본다. 권한 설정이 없는 채팅은 제한 없이 도는 채팅이다.
+export function withinRestrictions(targetJson: string | null | undefined, callerJson: string): boolean {
+  if (!targetJson) return false;
+  const [target, caller] = [targetJson, callerJson].map((json) => {
+    const snapshot = object(JSON.parse(json)) ?? {};
+    const profile = projectProfileLaunch(JSON.stringify({ ...snapshot, permissions: { ...object(snapshot.permissions), additionalWritePaths: [] } }), "/")!;
+    return { ...profile, paths: textList(object(snapshot.permissions)?.additionalWritePaths, "추가 쓰기 경로") };
+  });
+  return SANDBOXES.indexOf(target.sandbox) <= SANDBOXES.indexOf(caller.sandbox) && target.approvalMode === caller.approvalMode
+    && target.paths.every((item) => caller.paths.includes(item))
+    && target.allowedTools.every((tool) => caller.allowedTools.includes(tool)) && caller.disallowedTools.every((tool) => target.disallowedTools.includes(tool));
 }

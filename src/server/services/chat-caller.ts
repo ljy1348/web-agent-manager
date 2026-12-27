@@ -11,11 +11,9 @@ export const CHAT_REF_ENV = "WEB_AGENT_MANAGER_CHAT_REF";
 export const CHAT_REF_HEADER = "x-wam-chat-ref";
 const MCP_SERVER = "web-agent-manager";
 
-// 자기 채팅의 것만 다룰 수 있어 누가 불렀는지 꼭 알아야 하는 요청
-const OWNED_METHODS = new Set([
-  "memory.save", "memory.list", "delegation.ask", "delegation.answer", "discussion.start", "discussion.continue", "discussion.cancel",
-  "orchestration.start", "orchestration.update", "orchestration.status",
-]);
+// 누가 불렀는지 몰라도 되는 조회. 여기에 없는 요청은 부른 채팅이 확인돼야 한다.
+// 확인값을 빼기만 하면 그 채팅의 권한 제한과 전달 깊이를 벗어나므로, 새 채팅을 만들거나 글을 보내는 요청은 열지 않는다.
+const OPEN_METHODS = new Set(["ping", "projects.list", "chats.list", "models.list", "computers.list", "context.get", "context.snapshot", "delegation.wait", "delegation.status", "discussion.status"]);
 
 // 이 기능이 들어가기 전에 시작해 확인값 없이 아직 떠 있는 채팅
 const LEGACY_CHAT = "caller_ref_hash IS NULL AND status NOT IN ('stopped', 'error')";
@@ -60,8 +58,8 @@ export class ChatCallerRegistry {
     if (caller) return { ...params, sourceChatId: caller };
     const claimed = Number(params.sourceChatId);
     const claims = Number.isInteger(claimed) && claimed > 0;
-    if (method === "memory.save" || (claims ? !this.isLegacy(claimed) : OWNED_METHODS.has(method))) {
-      throw new Error("요청한 채팅을 확인할 수 없습니다. WAM 채팅에서 호출했다면 그 채팅의 CLI를 종료했다가 다시 시작한 뒤 시도하세요. WAM 밖이라면 sourceChatId를 빼세요.");
+    if (method === "memory.save" || (claims ? !this.isLegacy(claimed) : !OPEN_METHODS.has(method))) {
+      throw new Error("요청한 채팅을 확인할 수 없습니다. WAM 채팅에서 호출했다면 그 채팅의 CLI를 종료했다가 다시 시작한 뒤 시도하세요. WAM 밖에서는 sourceChatId를 빼고 조회만 할 수 있습니다.");
     }
     return params;
   }

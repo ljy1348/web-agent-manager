@@ -35,6 +35,7 @@ function setup(provider: Provider = "claude") {
   const usage: Array<{ provider: string; account_id: number; account_key?: string; details_json: string }> = [];
   const setUsage = (name: Provider, account: number, remaining: number[], key?: string): void => { usage.push({ provider: name, account_id: account, account_key: key, details_json: JSON.stringify({ windows: remaining.map((remainingPercent, index) => ({ id: WINDOWS[name][index], remainingPercent, resetAt: LATER })) }) }); };
   const signedOut = new Set<number>();
+  const blocked = new Map<Provider, string>();
   const continueChat = vi.fn((source: number, _user: AuthUser, options: { provider: Provider; accountId?: number | null; instruction?: string }) => {
     const id = addChat(options.provider, options.accountId!);
     return { chat: { id } as never, prompt: `[WAM 이어하기] #${source}\n${options.instruction}` };
@@ -46,11 +47,11 @@ function setup(provider: Provider = "claude") {
   const notifications = { notify: vi.fn(async () => undefined) };
   const clock = { now: NOW };
   const service = new LimitHandoverService({
-    database, accounts, usage: { list: () => usage }, isAuthenticated: (_provider, id) => !signedOut.has(id), branches: { continueChat }, queue, sessions: { stop }, notifications, realtime, now: () => clock.now,
+    database, accounts, usage: { list: () => usage }, isAuthenticated: (_provider, id) => !signedOut.has(id), branches: { continueChat, continuationProblem: (_id, name) => blocked.get(name) ?? null }, queue, sessions: { stop }, notifications, realtime, now: () => clock.now,
     adapters: (Object.keys(WINDOWS) as Provider[]).map((id) => ({ id, displayLabel: { claude: "Claude", codex: "Codex", grok: "Grok", antigravity: "Antigravity" }[id], usageWindowId: WINDOWS[id][0], usageResetWindowIds: WINDOWS[id] })) as never,
   });
   const waiting = (id: number): boolean => Boolean(database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(id));
-  return { database, service, accountId, company, chatId, addChat, limit, setUsage, usage, signedOut, continueChat, queue, deliverFirst, stop, notifications, clock, waiting };
+  return { database, service, accountId, company, chatId, addChat, limit, setUsage, usage, signedOut, continueChat, blocked, queue, deliverFirst, stop, notifications, clock, waiting };
 }
 
 describe("한도에 걸리면 다른 곳에서 이어가기 (#234)", () => {
@@ -120,6 +121,18 @@ describe("한도에 걸리면 다른 곳에서 이어가기 (#234)", () => {
     t.usage.length = 0;
     t.service.tick();
     expect(t.continueChat).toHaveBeenCalledTimes(1);
+  });
+
+  it("권한 설정을 지킬 수 없는 공급자는 건너뛰고, 정해 둔 곳이 그러면 이유를 알리고 기다린다", () => {
+    const t = setup("codex");
+    t.setUsage("antigravity", t.accountId("antigravity"), [90, 90]); t.setUsage("grok", t.accountId("grok"), [50]); t.setUsage("claude", t.accountId("claude"), [1]); t.setUsage("claude", t.company, [1]);
+    t.blocked.set("antigravity", "이 채팅의 권한 설정을 지킬 수 없습니다.");
+    t.service.set(t.chatId, { enabled: true }, user); t.limit(t.chatId); t.service.tick();
+    expect(t.continueChat.mock.calls[0]?.[2]).toMatchObject({ provider: "grok" });
+    const fixed = setup("codex"); fixed.blocked.set("antigravity", "이 채팅의 권한 설정을 지킬 수 없습니다.");
+    fixed.service.set(fixed.chatId, { enabled: true, provider: "antigravity", accountId: fixed.accountId("antigravity") }, user); fixed.limit(fixed.chatId); fixed.service.tick();
+    expect(fixed.continueChat).not.toHaveBeenCalled();
+    expect(JSON.stringify(fixed.service.get(fixed.chatId))).toContain("지킬 수 없습니다");
   });
 
   it("두 계정이 모두 한도에 걸리면 서로 넘기기를 되풀이하지 않는다", () => {

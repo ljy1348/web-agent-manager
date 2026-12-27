@@ -8,6 +8,7 @@ import type { AgentAccountService } from "./agent-accounts";
 import { buildContinuationPrompt, buildContinuationTranscript } from "./chat-continuation";
 import { writeChatAttachment } from "./chat-prompt";
 import type { HistoryCache } from "./history-cache";
+import { inheritedRestrictions, projectProfileLaunch } from "./project-profile-launch";
 import { assertProviderEnabled } from "./provider-preferences";
 import type { RealtimeHub } from "./realtime";
 
@@ -210,9 +211,10 @@ export class ConversationBranchService {
     const transcript = buildContinuationTranscript({ chatId, label: sourceLabel, title: source.title }, session?.messages ?? []);
     if (!transcript) throw new Error("이어받을 대화가 아직 없습니다. 한 번 이상 주고받은 채팅에서 시도해주세요.");
     const title = `${source.title || sourceLabel} (이어서)`.slice(0, 120);
-    // 모델과 실행 프로필은 공급자마다 달라 넘기지 않고 새 채팅의 기본값을 쓴다.
+    // 모델은 공급자마다 달라 새 채팅의 기본값을 쓰고, 권한 제한은 그대로 물려준다. 그 제한을 지킬 수 없는 공급자로는 이어가지 않는다.
+    const restrictions = this.continuedRestrictions(source, adapter);
     const createdId = this.insertForkedChatRow(
-      { ...source, provider: options.provider, account_id: account.id, model: null, preset_version_id: null, preset_config_json: null }, title, null, null,
+      { ...source, provider: options.provider, account_id: account.id, model: null, preset_version_id: null, preset_config_json: restrictions }, title, null, null,
     );
     try {
       const attachment = writeChatAttachment(createdId, source.project_path, source.workspace_path, `continued-from-${chatId}.md`, transcript);
@@ -226,6 +228,24 @@ export class ConversationBranchService {
       this.database.prepare("DELETE FROM chats WHERE id = ?").run(createdId);
       throw error;
     }
+  }
+
+  // 이 채팅을 그 공급자로 이어갈 수 없는 이유. 권한 제한을 지킬 수 있으면 null이다.
+  continuationProblem(chatId: number, provider: Provider): string | null {
+    const adapter = this.adapters.get(provider);
+    if (!adapter) return "지원하지 않는 공급자입니다.";
+    try { this.continuedRestrictions(this.getChat(chatId), adapter); return null; } catch (error) { return error instanceof Error ? error.message : String(error); }
+  }
+
+  // 이어받는 채팅에 넣을 권한 설정을 만들고, 공급자가 그대로 실행할 수 있는지 실행 인자를 만들어 확인한다.
+  private continuedRestrictions(source: ChatRowWithWorkspace, adapter: ProviderAdapter): string | null {
+    const restrictions = inheritedRestrictions(source.preset_config_json, adapter.id, source.workspace_path);
+    const profile = projectProfileLaunch(restrictions, source.workspace_path);
+    if (!profile) return null;
+    try { adapter.createLaunch(source.workspace_path, undefined, undefined, profile); } catch (error) {
+      throw new Error(`이 채팅의 권한 설정을 ${adapter.displayLabel ?? adapter.id}에서 지킬 수 없어 이어갈 수 없습니다: ${error instanceof Error ? error.message : String(error)}`);
+    }
+    return restrictions;
   }
 
   private insertForkedChatRow(

@@ -448,7 +448,7 @@ describe("Antigravity 실행·사용량·모델", () => {
     const profile = { sandbox: "read-only" as const, approvalMode: "never" as const, model: "gemini-4-carbon-low", reasoningEffort: "low", additionalWritePaths: ["/data"], allowedTools: [], disallowedTools: [] };
     const writable = { ...profile, sandbox: "workspace-write" as const, approvalMode: "on-request" as const };
     expect(adapter.createLaunch("/repo", "conv-1", undefined, writable).args).toEqual(["--mode", "auto", "--model", "gemini-4-carbon-low", "--effort", "low", "--add-dir", "/data", "--conversation", "conv-1"]);
-    expect(adapter.createLaunch("/repo", undefined, undefined, profile).args).toEqual(["--mode", "plan", "--dangerously-skip-permissions", "--model", "gemini-4-carbon-low", "--effort", "low", "--add-dir", "/data"]);
+    expect(adapter.createLaunch("/repo", undefined, undefined, profile).args).toEqual(["--mode", "plan", "--model", "gemini-4-carbon-low", "--effort", "low", "--add-dir", "/data"]);
     expect(() => adapter.createLaunch("/repo", undefined, undefined, { ...profile, allowedTools: ["Bash"] })).toThrow("도구 허용·차단");
   });
 

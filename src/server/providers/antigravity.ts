@@ -569,7 +569,8 @@ export class AntigravityAdapter implements ProviderAdapter {
     const args = ["--mode", profile?.sandbox === "read-only" ? "plan" : "auto"];
     if (profile) {
       if (profile.allowedTools.length || profile.disallowedTools.length) throw new Error("Antigravity TUI는 도구 허용·차단 project profile을 지원하지 않습니다.");
-      if (profile.approvalMode === "never") args.push("--dangerously-skip-permissions");
+      // approvalMode가 never여도 승인을 끄지 않는다. agy의 읽기 전용(Plan)은 지시일 뿐이고 `--sandbox`는 지원하지 않는 컴퓨터에서 그냥 풀려,
+      // 승인을 끄면 어떤 제한도 남지 않는다(1.6.4 실행 파일 확인).
       if (profile.model) args.push("--model", profile.model);
       if (profile.reasoningEffort) args.push("--effort", profile.reasoningEffort);
       for (const directory of profile.additionalWritePaths) args.push("--add-dir", directory);

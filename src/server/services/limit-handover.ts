@@ -42,7 +42,7 @@ interface Dependencies {
   accounts: Pick<AgentAccountService, "list" | "requireForProvider" | "resolveForChat">;
   usage: { list(): UsageRow[] };
   isAuthenticated: (provider: Provider, accountId: number) => boolean;
-  branches: Pick<ConversationBranchService, "continueChat">;
+  branches: Pick<ConversationBranchService, "continueChat" | "continuationProblem">;
   queue: Pick<ChatPromptQueueService, "enqueue" | "deliverFirst" | "moveQueued">;
   sessions: Pick<SessionManager, "stop">;
   notifications: Notifier;
@@ -150,6 +150,8 @@ export class LimitHandoverService {
       const record = recordOf(account);
       if (account.id === current.id || (currentKey && record?.provider === row.chat_provider && record.account_key === currentKey)) return "이 채팅과 같은 계정입니다.";
       if (!isAuthenticated(account.provider, account.id)) return "로그인이 필요합니다.";
+      const unsupported = this.dependencies.branches.continuationProblem(row.chat_id, account.provider);
+      if (unsupported) return unsupported;
       if (limited.has(account.id) || (this.remaining(account.provider, record) ?? 100) <= 0) return "이곳도 한도가 부족해 그대로 기다립니다.";
       return null;
     };

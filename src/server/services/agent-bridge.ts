@@ -36,7 +36,7 @@ import type { SharedMemoryService } from "./shared-memory";
 import { BACKGROUND_FOLLOW_UP_MS, BACKGROUND_HOLD_MS, listOpenSourceDelegations } from "./history-sync";
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
-import { inheritedRestrictions } from "./project-profile-launch";
+import { inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
 
@@ -476,7 +476,7 @@ export class AgentBridge {
     const { remote } = this.dependencies;
     if (!remote) throw new Error("이 서버에서는 다른 컴퓨터에 작업을 맡길 수 없습니다.");
     const sourceChatId = this.resolveSourceChatId(params);
-    if (this.restrictionsOf(sourceChatId)) throw new Error("읽기 전용이나 도구 제한이 걸린 채팅은 다른 컴퓨터에 작업을 맡길 수 없습니다.");
+    if (this.profileOf(sourceChatId)) throw new Error("권한 설정이 적용된 채팅은 다른 컴퓨터에 작업을 맡길 수 없습니다. 그 컴퓨터에서는 같은 권한을 보장할 수 없기 때문입니다.");
     // '/' 명령은 어떤 스킬이 있는지 아는 받는 컴퓨터가 확인한다.
     if (typeof params.prompt === "string" && promptCommandKind(params.prompt) === "shell") throw new Error("맡기는 글은 !로 시작할 수 없습니다. 승인 없이 셸 명령이 실행되기 때문입니다.");
     const lineage = this.resolveDelegationLineage(null, sourceChatId);
@@ -678,7 +678,7 @@ export class AgentBridge {
 
   // 선택한 세션의 마지막 메시지를 크기 제한과 함께 구조화해 반환한다.
   private getContext(params: Record<string, unknown>): unknown {
-    const chat = this.resolveChat(params);
+    const chat = this.requestedChat(params);
     const requestedLimit = Number(params.limit);
     const limit = Math.min(MAX_CONTEXT_MESSAGES, Math.max(1, Number.isInteger(requestedLimit) ? requestedLimit : 60));
     const messages = this.historyMessages(chat);
@@ -827,10 +827,17 @@ export class AgentBridge {
     return this.resolveChat({ chatId });
   }
 
-  // 채팅에 걸린 읽기 전용·도구 제한을 읽는다. 없으면 null이다.
-  private restrictionsOf(chatId: number | null): string | null {
+  // 채팅에 적용된 권한 설정을 읽는다. 없으면 null이다.
+  private profileOf(chatId: number | null): string | null {
     if (!chatId) return null;
-    return inheritedRestrictions((this.dependencies.database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(chatId) as { config: string | null } | undefined)?.config);
+    return (this.dependencies.database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(chatId) as { config: string | null } | undefined)?.config ?? null;
+  }
+
+  // 에이전트가 번호로 고른 채팅을 찾는다. 목록에서 뺀 프로젝트의 채팅은 읽거나 다시 켜지 못한다.
+  private requestedChat(params: Record<string, unknown>): BridgeChat {
+    const chat = this.resolveChat(params);
+    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(chat.project_id)) throw new Error("채팅을 찾을 수 없습니다.");
+    return chat;
   }
 
   private projectPath(projectId: number): string {
@@ -852,24 +859,24 @@ export class AgentBridge {
     if (existing) return { delegation: existing, duplicate: true };
 
     // 제한된 채팅이 다른 채팅에 맡겨 제한을 벗어나지 못하게 한다.
-    const restrictions = this.restrictionsOf(validSourceChatId);
+    const profile = this.profileOf(validSourceChatId);
     let target: BridgeChat;
     const targetChatId = Number(params.targetChatId);
     const wantsAccount = Boolean(params.account || params.accountId);
     const wantsModel = wantsAccount || (params.model !== undefined && params.model !== null && params.model !== "") || (params.effort !== undefined && params.effort !== null && params.effort !== "");
     if (Number.isInteger(targetChatId) && targetChatId > 0) {
       if (wantsModel) throw new Error("모델·추론 강도·계정은 새 자식 채팅(createNew: true)을 만들 때만 지정할 수 있습니다. 기존 채팅은 그 채팅의 모델 그대로 받습니다.");
-      target = this.resolveChat({ chatId: targetChatId });
-      if (restrictions && this.restrictionsOf(target.id) !== restrictions) throw new Error("읽기 전용이나 도구 제한이 걸린 채팅은 새 자식 채팅(createNew: true)이나 자기가 만든 자식 채팅에만 작업을 맡길 수 있습니다.");
+      target = this.requestedChat({ chatId: targetChatId });
+      if (profile && !withinRestrictions(this.profileOf(target.id), profile)) throw new Error("권한 설정이 적용된 채팅은 새 자식 채팅(createNew: true)이나 권한이 더 넓지 않은 채팅에만 작업을 맡길 수 있습니다.");
       await assertDelegablePrompt(target.provider, this.projectPath(target.project_id), prompt);
     } else {
       const project = this.resolveProject(params);
       const provider = params.provider;
       if (!this.isSupportedProvider(provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 필요합니다.`);
       await assertDelegablePrompt(provider, project.path, prompt);
-      if (params.createNew === true || restrictions) {
+      if (params.createNew === true || profile) {
         const launchModel = resolveLaunchModel(provider, params.model, params.effort, this.dependencies.modelOptions?.(provider) ?? null);
-        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, options.worktree, restrictions);
+        target = this.createTargetChat(project.id, provider, launchModel, wantsAccount ? this.resolveAccount(provider, params) : null, options.worktree, inheritedRestrictions(profile, provider));
       } else {
         if (wantsModel) throw new Error("모델·추론 강도·계정을 지정하려면 createNew: true로 새 자식 채팅을 만들어야 합니다.");
         const existingTarget = this.dependencies.database.prepare(`

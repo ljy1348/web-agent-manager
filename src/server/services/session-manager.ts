@@ -355,8 +355,8 @@ export class SessionManager {
     try {
       const profile = projectProfileLaunch(chat.preset_config_json, chat.workspace_path);
       const createdLaunch = adapter.createLaunch(chat.workspace_path, shouldResume ? chat.provider_session_id! : undefined, newSessionId, profile);
-      // 위임으로 모델을 지정한 채팅은 그 모델·추론 강도 인자를 붙인다(#169). profile이 있으면 profile이 우선이다.
-      const launchModel = profile ? undefined : this.launchModels.get(chatId);
+      // 위임으로 모델을 지정한 채팅은 그 모델·추론 강도 인자를 붙인다(#169). profile이 정한 모델이 있으면 그것이 우선이다.
+      const launchModel = profile?.model || profile?.reasoningEffort ? undefined : this.launchModels.get(chatId);
       launch = launchModel ? { ...createdLaunch, args: [...createdLaunch.args, ...modelLaunchArgs(chat.provider, launchModel)] } : createdLaunch;
     } catch (error) {
       if (newSessionId) this.releaseUnusedSessionId(chatId, newSessionId);

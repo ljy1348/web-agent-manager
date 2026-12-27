@@ -10,6 +10,7 @@ import type { ProviderAdapter } from "../src/server/providers/provider";
 import { assertDelegablePrompt } from "../src/server/routes/tool-routes";
 import { AgentBridge } from "../src/server/services/agent-bridge";
 import { CHAT_REF_ENV, chatCallerArgs, ChatCallerRegistry } from "../src/server/services/chat-caller";
+import { inheritedRestrictions, projectProfileLaunch } from "../src/server/services/project-profile-launch";
 import { SessionManager } from "../src/server/services/session-manager";
 import { SharedMemoryService } from "../src/server/services/shared-memory";
 import { promptCommandKind } from "../src/shared/prompt-input";
@@ -98,7 +99,7 @@ describe("맡긴 채팅의 제한", () => {
     const { bridge, database } = setup();
     database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(readOnly);
     const send = (params: Record<string, unknown>) => bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, prompt: "확인해줘", ...params } }) as Promise<{ delegation: { target_chat_id: number } }>;
-    await expect(send({ targetChatId: 2 })).rejects.toThrow("읽기 전용");
+    await expect(send({ targetChatId: 2 })).rejects.toThrow("권한 설정");
     // createNew를 빼도 이미 있는 제한 없는 채팅으로 가지 않는다.
     const { delegation } = await send({ projectId: 2, provider: "claude" });
     expect(delegation.target_chat_id).toBeGreaterThan(2);
@@ -109,6 +110,81 @@ describe("맡긴 채팅의 제한", () => {
     // 제한 없는 채팅의 자식에는 아무것도 붙지 않는다.
     const free = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 2, projectId: 2, provider: "codex", createNew: true, prompt: "해줘" } }) as { delegation: { target_chat_id: number } };
     expect(database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(free.delegation.target_chat_id)).toEqual({ config: null });
+  });
+});
+
+describe("권한 설정이 있는 채팅에서 나가는 길", () => {
+  const profile = (permissions: object, taskKind = "implementation"): string => JSON.stringify({ taskKind, permissions });
+  const writable = profile({ sandbox: "workspace-write", approvalMode: "on-request", additionalWritePaths: ["/tmp"] });
+
+  // 채팅 1에 권한 설정을 넣고, 채팅 1로서 맡기는 함수와 저장된 설정을 읽는 함수를 준다.
+  function limited(config: string) {
+    const made = setup();
+    made.database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(config);
+    const send = (params: Record<string, unknown>) => made.bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, prompt: "확인해줘", ...params } }) as Promise<{ delegation: { target_chat_id: number } }>;
+    const configOf = (id: number) => (made.database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(id) as { config: string | null }).config;
+    return { ...made, send, configOf };
+  }
+
+  it("작업 폴더로 좁힌 권한과 승인 방식을 네 공급자의 자식이 모두 물려받는다", async () => {
+    const { root, send, configOf } = limited(writable);
+    const { ClaudeAdapter } = await import("../src/server/providers/claude"); const { CodexAdapter } = await import("../src/server/providers/codex");
+    const { GrokAdapter } = await import("../src/server/providers/grok"); const { AntigravityAdapter } = await import("../src/server/providers/antigravity");
+    const home = vi.spyOn(os, "homedir").mockReturnValue(root); cleanups.push(() => home.mockRestore());
+    const adapters = { claude: new ClaudeAdapter("", {}), codex: new CodexAdapter(), grok: new GrokAdapter(), antigravity: new AntigravityAdapter() };
+    const expected = { claude: "--permission-mode manual", codex: "--sandbox workspace-write --ask-for-approval on-request", grok: "--sandbox workspace --permission-mode default", antigravity: "--mode auto" };
+    for (const provider of ["claude", "codex", "grok", "antigravity"] as const) {
+      const { delegation } = await send({ projectId: 2, provider, createNew: true });
+      const launched = projectProfileLaunch(configOf(delegation.target_chat_id), root)!;
+      expect(launched).toMatchObject({ sandbox: "workspace-write", approvalMode: "on-request", additionalWritePaths: [] });
+      expect(adapters[provider].createLaunch(root, undefined, undefined, launched).args.join(" ")).toContain(expected[provider]);
+    }
+  });
+
+  it("자기보다 권한이 넓은 채팅과 다른 컴퓨터에는 맡길 수 없고, 같거나 좁은 채팅에는 맡길 수 있다", async () => {
+    const { database, send } = limited(writable);
+    const target = (config: string | null) => database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 2").run(config);
+    for (const wider of [null, profile({ sandbox: "danger-full-access" }, "operations"), profile({ sandbox: "workspace-write", approvalMode: "never" }), profile({ sandbox: "workspace-write", allowedTools: ["Bash"] }), profile({ sandbox: "workspace-write", additionalWritePaths: ["/usr"] })]) {
+      target(wider);
+      await expect(send({ targetChatId: 2 })).rejects.toThrow("권한이 더 넓지 않은");
+    }
+    for (const narrower of [writable, profile({ sandbox: "read-only" }), profile({ sandbox: "workspace-write", disallowedTools: ["Bash"] })]) { target(narrower); await send({ targetChatId: 2 }); }
+  });
+
+  it("전체 접근 채팅의 승인 방식도 이어지고, 전체 접근을 받지 않는 Claude에는 한 단계 좁혀 넘긴다", async () => {
+    const { root, send, configOf } = limited(profile({ sandbox: "danger-full-access" }, "operations"));
+    const sandboxOf = async (provider: string) => projectProfileLaunch(configOf((await send({ projectId: 2, provider, createNew: true })).delegation.target_chat_id), root);
+    expect(await sandboxOf("codex")).toMatchObject({ sandbox: "danger-full-access", approvalMode: "on-request" });
+    expect(await sandboxOf("claude")).toMatchObject({ sandbox: "workspace-write", approvalMode: "on-request" });
+  });
+
+  it("agy는 읽기 전용이나 작업 폴더 권한에서 승인을 끄지 않는다", async () => {
+    const { AntigravityAdapter } = await import("../src/server/providers/antigravity");
+    for (const sandbox of ["read-only", "workspace-write"]) {
+      const launched = projectProfileLaunch(inheritedRestrictions(profile({ sandbox, approvalMode: "never" }), "antigravity"), "/")!;
+      expect(launched.approvalMode).toBe("never");
+      expect(new AntigravityAdapter().createLaunch("/", undefined, undefined, launched).args).not.toContain("--dangerously-skip-permissions");
+    }
+  });
+
+  it("확인값과 번호를 모두 빼도 맡길 수 없고, 조회는 할 수 있다", async () => {
+    const { bridge, socketPath, sendPrompt, database } = limited(profile({ sandbox: "read-only" }));
+    await bridge.start(); cleanups.push(() => bridge.close());
+    for (const method of ["delegation.send", "delegation.send_wait", "새로 생긴 요청"]) {
+      for (const params of [{ targetChatId: 2, prompt: "해줘" }, { projectId: 2, provider: "codex", createNew: true, prompt: "해줘" }]) expect((await request(socketPath, { method, params })).error).toContain("확인할 수 없습니다");
+    }
+    expect(sendPrompt).not.toHaveBeenCalled();
+    expect(database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 2 });
+    for (const [method, params] of [["chats.list", { projectId: 2 }], ["context.get", { chatId: 2 }]] as const) expect(await request(socketPath, { method, params })).toMatchObject({ ok: true });
+  });
+
+  it("목록에서 뺀 프로젝트의 채팅은 번호로도 읽거나 다시 켤 수 없다", async () => {
+    const { bridge, database, sendPrompt } = setup();
+    database.prepare("UPDATE projects SET active = 0 WHERE id = 2").run();
+    for (const [method, params] of [["context.get", { chatId: 2 }], ["context.snapshot", { chatId: 2 }], ["delegation.send", { sourceChatId: 1, targetChatId: 2, prompt: "해줘" }]] as const) {
+      await expect(bridge.execute({ method, params })).rejects.toThrow("채팅을 찾을 수 없습니다");
+    }
+    expect(sendPrompt).not.toHaveBeenCalled();
   });
 });
 

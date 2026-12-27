@@ -389,6 +389,11 @@ try {
   });
   await step("맡긴 일을 자식 채팅이 끝내고 결과를 돌려준다", async () => {
     const server = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".claude.json"), "utf8")).mcpServers["web-agent-manager"];
+    // 맡기기는 WAM이 켠 채팅만 할 수 있어, 그 채팅이 받은 확인값으로 부른다.
+    const refFile = path.join(os.tmpdir(), "wam-check-chat-ref").replaceAll("\\", "/");
+    await ok("POST", `/chats/${chats.claude}/messages`, { text: `!node -e "require('fs').writeFileSync('${refFile}', process.env.WEB_AGENT_MANAGER_CHAT_REF)"` });
+    server.env = { ...server.env, WEB_AGENT_MANAGER_CHAT_REF: await until("채팅 확인값", async () => fs.existsSync(refFile) ? fs.readFileSync(refFile, "utf8") : "", Boolean, 30_000) };
+    fs.rmSync(refFile);
     for (const provider of PROVIDERS) {
       const answer = await askMcp(server, "web_agent_manager_delegate_and_wait", { sourceChatId: chats.claude, projectId, provider, createNew: true, prompt: `${provider}에게 맡긴 일`, timeoutSeconds: 120 }, 150_000);
       assert.ok(answer.includes("가짜 응답입니다"), `${provider}: ${answer.slice(0, 900)}`);

@@ -11,6 +11,8 @@ npm run agent -- call delegation.send_wait '{"sourceChatId":160,"provider":"clau
 npm run agent -- call delegation.wait '{"delegationId":1,"timeoutSeconds":300}'
 ```
 
+작업 전달은 WAM이 켠 채팅 안에서만 된다. 부른 채팅은 `WEB_AGENT_MANAGER_CHAT_REF`로 확인하며, WAM 밖의 터미널에서는 조회만 할 수 있다.
+
 stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent-manager-agent.js --mcp`다. 제공 도구는 프로젝트·채팅 목록, 세션 문맥 조회, 문맥 스냅샷, 비동기 작업 전달, 새 자식 채팅 생성과 완료 대기, 기존 전달 결과 대기·조회다. 실제 기록 파일이나 DB를 외부 에이전트가 직접 열지 않으며, 순환 위임 방지와 최대 깊이 제한을 적용한다. 새 자식 채팅을 만들 때는 `model`·`effort`로 모델과 추론 강도를 지정할 수 있으며, 지정할 수 있는 값은 `web_agent_manager_list_models`(CLI `models.list`)로 확인한다. 공급자 모델 목록에 없는 값은 거부하고, 기존 채팅에는 모델을 지정하지 않는다. 지정한 모델은 서버가 실행 중인 동안 그 채팅을 다시 시작해도 유지되며 서버 재시작 후에는 CLI 기본 모델로 돌아간다.
 
 `web_agent_manager_ask_parent`·`web_agent_manager_answer_question`은 위임받은 자식과 부모 사이의 질문·답변에, `web_agent_manager_start_discussion`·`web_agent_manager_discussion_status`·`web_agent_manager_cancel_discussion`은 여러 에이전트의 토론에 쓴다. `web_agent_manager_start_orchestration`·`web_agent_manager_update_orchestration`·`web_agent_manager_orchestration_status`는 큰 작업을 나눠 맡기고 고치고 확인할 때 쓰며, 채팅에서 오케스트레이션을 켰을 때만 동작한다. `web_agent_manager_remember`·`web_agent_manager_list_memories`는 네 공급자가 함께 따르는 공용 기억에 규칙을 저장하고 조회하며, 수정과 삭제는 사용자가 화면에서 한다. 질문한 자식은 턴을 마치고, 답과 토론 결과는 해당 채팅에 새 메시지로 들어가므로 도구 호출을 붙잡고 기다릴 필요가 없다.

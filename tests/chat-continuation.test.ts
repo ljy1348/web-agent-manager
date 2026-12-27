@@ -13,6 +13,7 @@ import { buildContinuationPrompt, buildContinuationTranscript, CONTINUATION_MAX_
 import { ChatPromptQueueService } from "../src/server/services/chat-prompt-queue";
 import { ConversationBranchService } from "../src/server/services/conversation-branch";
 import { HistoryCache } from "../src/server/services/history-cache";
+import { projectProfileLaunch } from "../src/server/services/project-profile-launch";
 
 const tempDirs: string[] = [];
 afterEach(() => { while (tempDirs.length) fs.rmSync(tempDirs.pop()!, { recursive: true, force: true }); });
@@ -83,6 +84,23 @@ describe("다른 계정·공급자로 이어하기 (#127)", () => {
     database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(chatId);
     expect(() => service.continueChat(chatId, user, { provider: "claude" })).toThrow("작업 중인 채팅");
     expect(count()).toBe(1);
+  });
+
+  it("이어받은 채팅도 원래 채팅의 권한 제한을 받고, 지킬 수 없는 공급자로는 이어가지 않는다", () => {
+    const { database, projectDir, user, chatId, service } = setup();
+    const save = (permissions: object): void => { database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = ?").run(JSON.stringify({ taskKind: "implementation", permissions, runtime: { model: "gpt-6.1-sol" } }), chatId); };
+    const configOf = (id: number) => projectProfileLaunch((database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(id) as { config: string | null }).config, projectDir);
+    save({ sandbox: "read-only", approvalMode: "on-request" });
+    for (const provider of ["codex", "claude"] as const) expect(configOf(service.continueChat(chatId, user, { provider }).chat.id)).toMatchObject({ sandbox: "read-only", approvalMode: "on-request", model: null });
+    // 같은 폴더에서 이어가므로 추가 쓰기 경로도 남는다.
+    save({ sandbox: "workspace-write", additionalWritePaths: [projectDir] });
+    expect(configOf(service.continueChat(chatId, user, { provider: "claude" }).chat.id)).toMatchObject({ sandbox: "workspace-write", additionalWritePaths: [fs.realpathSync(projectDir)] });
+    save({ sandbox: "workspace-write", disallowedTools: ["Bash"] });
+    const count = (): unknown => database.prepare("SELECT COUNT(*) AS n FROM chats").get(); const before = count();
+    expect(service.continuationProblem(chatId, "claude")).toBeNull();
+    expect(service.continuationProblem(chatId, "codex")).toContain("지킬 수 없어");
+    expect(() => service.continueChat(chatId, user, { provider: "codex" })).toThrow("지킬 수 없어");
+    expect(count()).toEqual(before);
   });
 
   it("할 일이 없으면 정리만 하고 기다리게 한다", () => {
