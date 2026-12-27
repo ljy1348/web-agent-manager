@@ -1,6 +1,7 @@
 import net from "node:net";
 import type { NextFunction, Response } from "express";
 import type { AuthenticatedRequest } from "./auth";
+import { isTunnelSocket } from "../services/tunnel-uplink";
 
 export const DEFAULT_TRUSTED_NETWORKS = [
   "127.0.0.0/8",
@@ -76,6 +77,11 @@ function httpsHostOf(publicUrl: string | undefined): string | null {
   try { const url = new URL(publicUrl ?? ""); return url.protocol === "https:" ? url.host : null; } catch { return null; }
 }
 
+// 메인이 스스로 보낸 요청인지. 사용자의 요청을 중계한 것이면 접속망 정보가 붙어 있거나 아래 가드가 메인에서 먼저 막는다.
+function isFromMain(request: AuthenticatedRequest): boolean {
+  return request.federationAuthenticated === true && !request.headers[CLIENT_NETWORK_HEADER];
+}
+
 // 비밀이 통째로 나가거나 신뢰 기준을 바꾸는 작업(전체 백업·웹훅·MFA 등록)을 내부망과 인증된 앱 기기로만 제한한다.
 // MFA로 확인해도 풀리지 않는다. 삭제 같은 일반 작업에는 requireTrustedNetworkOrMfa를 쓴다.
 export function requireTrustedNetwork(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
@@ -98,6 +104,13 @@ export function requireTrustedNetworkOrMfa(request: AuthenticatedRequest, respon
   response.status(403).json({ error: "외부망에서는 2단계 인증(MFA)을 켜야 할 수 있는 작업입니다.", networkRestricted: true, mfaUnlocks: true });
 }
 
+// 로그인 정보·설정·프로젝트를 받아 이 컴퓨터에 쓰는 API. 연결된 메인이 보낸 것이 아니면 내부망이나 MFA 확인을 요구한다.
+// 없으면 비밀번호만 아는 외부 접속자가 서버의 CLI 로그인을 자기 계정으로 바꿀 수 있다.
+export function requireMainOrTrustedNetwork(request: AuthenticatedRequest, response: Response, next: NextFunction): void {
+  if (isFromMain(request)) return next();
+  requireTrustedNetworkOrMfa(request, response, next);
+}
+
 // requireTrustedNetworkOrMfa를 쓰는 경로. 연결된 컴퓨터로 중계할 때 이 서버가 먼저 검사해 상대가 구버전이어도 막는다(#111).
 // 라우트와 어긋나지 않는지는 tests/mfa.test.ts가 확인한다.
 const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
@@ -112,6 +125,9 @@ const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["POST", /^\/federation\/(?:pairings|uplinks|agent-tokens|nodes)$/],
   ["POST", /^\/federation\/nodes\/[^/]+\/credentials\/[^/]+\/sync$/],
   ["POST", /^\/projects\/[^/]+\/transfer$/],
+  ["POST", /^\/credential-sync\/[^/]+$/],
+  ["POST", /^\/provider-settings\/apply$/],
+  ["POST", /^\/project-transfer\/uploads(?:\/[^/]+\/(?:chunks\/[^/]+|complete))?$/],
 ];
 
 // 경로로 권한을 판정할 때 비교할 모양들. Express처럼 끝 슬래시와 대소문자를 구분하지 않고, `%`로 바꿔 쓴 글자는 푼 것도 함께 본다.
@@ -130,10 +146,15 @@ export function requiresTrustedNetworkOrMfa(method: string, rawPath: string): bo
 // 연결된 컴퓨터로 중계하는 요청에 붙이는, 원래 접속자의 접속망 정보. 내부망이면 붙이지 않는다.
 export const CLIENT_NETWORK_HEADER = "x-wam-client-network";
 
-// 접속자가 외부망이면 상대에게 알릴 헤더를 만든다(#111).
+// 중계하는 요청의 본인 확인이 오래됐음을 알리는 헤더. 어떤 파일을 고치는지는 상대만 알아 그쪽에서 판정한다.
+export const CLIENT_REAUTH_HEADER = "x-wam-client-reauth";
+
+// 접속자가 외부망이거나 본인 확인이 오래됐으면 상대에게 알릴 헤더를 만든다(#111).
 export function clientNetworkHeaders(request: AuthenticatedRequest): Record<string, string> {
-  if (request.trustedNetwork === true) return {};
-  return { [CLIENT_NETWORK_HEADER]: request.mfa === "verified" ? "external-mfa" : "external" };
+  return {
+    ...(request.trustedNetwork === true ? {} : { [CLIENT_NETWORK_HEADER]: request.mfa === "verified" ? "external-mfa" : "external" }),
+    ...(request.recentReauth ? {} : { [CLIENT_REAUTH_HEADER]: "stale" }),
+  };
 }
 
 // 중계받은 요청을 원래 접속자의 접속망으로 판정한다. 권한을 낮추기만 하므로 헤더를 위조해도 얻는 것이 없다(#111).
@@ -145,13 +166,19 @@ export function applyClientNetwork(request: AuthenticatedRequest): void {
   request.trustedNetwork = false;
 }
 
-// 현재 요청 IP의 내부망 capability를 다음 인증·파일 라우터가 사용하도록 주입한다.
-export function createNetworkCapability(trustedNetworks: string[], trustProxyConfigured = false, publicUrl?: string) {
-  const blockList = createBlockList(trustedNetworks);
+// 현재 요청 IP의 내부망 capability를 다음 인증·파일 라우터가 사용하도록 주입한다. 내부망 대역을 비워 두면 기본 사설망을 쓴다.
+// HTTPS 대표 주소를 쓰면서 프록시도 내부망도 적지 않았으면, 암호화되지 않은 요청이 집 안에서 왔는지 헤더를 떼는 터널에서 왔는지 알 수 없다.
+// Host는 요청자가 정하므로 근거가 못 된다. 이때는 내부망으로 보지 않고, 쿠키만 직접 연 HTTP 접속에서도 로그인되게 둔다.
+export function createNetworkCapability(trustedNetworks: string[] | undefined, trustProxyConfigured = false, publicUrl?: string) {
+  const explicit = Boolean(trustedNetworks?.length);
+  const blockList = createBlockList(explicit ? trustedNetworks! : DEFAULT_TRUSTED_NETWORKS);
   const httpsHost = httpsHostOf(publicUrl);
   return (request: AuthenticatedRequest, _response: Response, next: NextFunction): void => {
-    request.networkOriginTrusted = !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
+    const privateOrigin = !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
       && checkBlockList(request.ip || request.socket.remoteAddress, blockList);
+    const unknownOrigin = httpsHost !== null && !trustProxyConfigured && !explicit && !(request.socket as { encrypted?: boolean }).encrypted && !isTunnelSocket(request.socket);
+    request.plainHttpAllowed = privateOrigin;
+    request.networkOriginTrusted = privateOrigin && !unknownOrigin;
     request.trustedNetwork = request.networkOriginTrusted;
     next();
   };

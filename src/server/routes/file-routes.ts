@@ -3,7 +3,8 @@ import path from "node:path";
 import { Router } from "express";
 import { ZipArchive } from "archiver";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, type AuthenticatedRequest } from "../core/auth";
+import { requestReauthentication, requireAdmin, type AuthenticatedRequest } from "../core/auth";
+import { isAgentControlFile } from "../core/instruction-files";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
@@ -212,10 +213,16 @@ function parseAttachmentPath(relativePath: string): { chatId: number; normalized
 }
 
 // 프로젝트 파일 탐색·업로드·다운로드·ZIP API를 구성한다.
+// 업로드 도중 본인 확인이 필요한 파일을 만났음을 알린다.
+class ReauthenticationNeeded extends Error {}
+
 export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspaceService): Router {
   // 선택한 채팅이 전용 worktree를 쓰면 파일 탭도 그 폴더를 봐야 한다(요청의 chatId 기준).
   const rootFor = (request: AuthenticatedRequest, projectId: number): string =>
     chatWorkspacePath(database, workspaces, projectId, Number(request.query.chatId) || null);
+  // 지침과 CLI 설정은 저장하면 이후 모든 채팅에 적용되므로, 지침 화면과 똑같이 최근 본인 확인을 요구한다.
+  const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
+    || !isAgentControlFile(target, (database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir));
   const router = Router();
   // 권한 정책: 파일 목록 조회는 로그인 사용자에게 허용하고, 파일 반출·업로드·압축은 관리자만 허용한다.
   router.get("/projects/:id/files", (request: AuthenticatedRequest, response, next) => {
@@ -283,6 +290,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       }, async (stream, info, accountBytes) => {
         const filename = safeBasename(info.filename);
         resolveNonSensitiveProjectPath(root, path.join(relativeDirectory, filename), false, access);
+        if (!mayWrite(request, path.join(destination, filename))) throw new ReauthenticationNeeded();
         const { size, hash } = await streamToFile(stream, destination, filename, {
           overwrite,
           maxBytes: 100 * 1024 * 1024,
@@ -292,7 +300,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       }).then(() => {
         writeAudit(database, request.authUser!.id, "file.upload", "project", projectId, { path: relativeDirectory, uploads });
         response.status(201).json({ uploads });
-      }).catch(next);
+      }).catch((error) => error instanceof ReauthenticationNeeded ? requestReauthentication(response) : next(error));
     } catch (error) {
       next(error);
     }
@@ -450,6 +458,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       if (stat.size > TEXT_PREVIEW_LIMIT) throw new Error("미리보기에서 일부만 읽은 파일은 편집할 수 없습니다.");
       const kind = previewKind(target);
       if (kind !== "text" && kind !== "markdown") throw new Error("텍스트 형식이 아닌 파일은 편집할 수 없습니다.");
+      if (!mayWrite(request, target)) return requestReauthentication(response);
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "file.write", "project", projectId, { path: relativePath, bytes: size });
       response.json({ saved: true, size });

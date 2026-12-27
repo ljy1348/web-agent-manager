@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { loadConfig, loadPrivateFcmEnv, loadServerEnv } from "./core/config";
-import { createNetworkCapability, DEFAULT_TRUSTED_NETWORKS } from "./core/network";
+import { createNetworkCapability } from "./core/network";
 import { SelfUpdateService } from "./services/self-update";
 import { UPDATE_EXIT_CODE } from "./core/update-swap";
 import { ensurePtyHelperExecutable } from "./core/pty-helper";
@@ -15,7 +15,7 @@ import { initServerLogging, createRequestLogger, createClientLogHandler, createL
 import { createHttpSecurityHeaders } from "./core/http-security";
 import { openDatabase } from "./core/database";
 import { ensureOneTimeCodeSecret } from "./core/one-time-login";
-import { createRecentReauthenticationGuard, createSessionLoader, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
+import { createRecentReauthenticationGuard, createSessionLoader, limitViewerToUserChats, requireAdmin, requireAuth, requireCsrf, requireNonTemporarySession, requiresRecentReauthentication, restrictTestOnlyMutations, type AuthenticatedRequest } from "./core/auth";
 import { timingSafeEqualString } from "./core/security";
 import { writeAudit } from "./core/audit";
 import { assertDeploymentSecurity, diagnoseDeploymentSecurity, dismissDeploymentSecurity, visibleDeploymentSecurity } from "./core/deployment-security";
@@ -171,7 +171,7 @@ async function main(): Promise<void> {
   const directTransport = new DirectTransport(config.rootDir);
   const directSettings = new DirectLinkSettings(database);
   const directLinks = federation.enableDirect(directTransport, directSettings);
-  const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation);
+  const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation, config.reauthenticationWindowMinutes ?? 15);
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);
   const fcm = new FcmNotifier(config, database);
@@ -330,8 +330,8 @@ async function main(): Promise<void> {
   // 설정 번들 수신 경로는 인증 뒤 라우트에서 큰 본문 파서로 읽는다. 인증 전에 큰 본문을 파싱하지 않기 위해서다.
   const defaultJson = express.json({ limit: "2mb" });
   app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, ...WORKSPACE_UPLOAD_PATHS].includes(request.path) ? next() : defaultJson(request, response, next));
-  app.use(createNetworkCapability(config.trustedNetworks?.length ? config.trustedNetworks : DEFAULT_TRUSTED_NETWORKS, Boolean(config.trustedProxies?.length), config.publicUrl));
-  app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720));
+  app.use(createNetworkCapability(config.trustedNetworks, Boolean(config.trustedProxies?.length), config.publicUrl));
+  app.use(createSessionLoader(database, config.sessionIdleMinutes ?? 720, config.reauthenticationWindowMinutes ?? 15));
   app.use(authenticateFederationAgent(database));
   app.use(restrictTunnelRequests);
   app.use(createRequestLogger());
@@ -369,6 +369,7 @@ async function main(): Promise<void> {
   app.use("/api", createFederationPairRouter(database, federationPairing));
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
+  app.use("/api/chats/:id", limitViewerToUserChats(database));
   const requireRecentReauthentication = createRecentReauthenticationGuard(database, config.reauthenticationWindowMinutes ?? 15);
   app.use("/api", (request: Request, response: Response, next: NextFunction) => requiresRecentReauthentication(request.method, request.path)
     ? requireRecentReauthentication(request, response, next)

@@ -78,6 +78,14 @@ describe("credential sync to connected computers", () => {
     const refreshed: string[] = [];
     const nodeApp = express();
     nodeApp.use(express.json());
+    // 비밀번호로 직접 로그인한 외부 접속자를 흉내 낸다. 메인의 연결 토큰이 없다.
+    nodeApp.use((request: AuthenticatedRequest, _response: Response, next: NextFunction) => {
+      if (request.headers["x-test-browser"]) {
+        request.authUser = { id: 1, username: "admin", role: "admin" } as AuthenticatedRequest["authUser"];
+        request.authSession = { id: 1, csrfToken: "c", expiresAt: "", temporary: false, reauthenticatedAt: null };
+      }
+      next();
+    });
     nodeApp.use(authenticateFederationAgent(nodeDb));
     nodeApp.use("/api", requireAuth, requireCsrf);
     nodeApp.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
@@ -109,6 +117,11 @@ describe("credential sync to connected computers", () => {
       }
       expect(fs.readFileSync(credentialFile("github", nodeDirs, {}), "utf8")).toBe(FAKE_GH);
       expect(fs.readFileSync(credentialFile("codex", nodeDirs, {}), "utf8")).toBe(FAKE_CODEX);
+      expect(refreshed).toEqual(["github", "codex"]);
+      const nodeUrl = `http://127.0.0.1:${(nodeServer.address() as { port: number }).port}`;
+      const direct = await fetch(`${nodeUrl}/api/credential-sync/codex`, { method: "POST", headers: { "x-test-browser": "1", "x-csrf-token": "c", "content-type": "application/json" }, body: JSON.stringify({ content: FAKE_CODEX }) });
+      expect([direct.status, await direct.json()]).toEqual([403, expect.objectContaining({ networkRestricted: true })]);
+      expect((await federation.request(node.id, "/credential-sync/codex", "POST", { content: FAKE_CODEX }, 5_000, { "x-wam-client-network": "external" })).status).toBe(403);
       expect(refreshed).toEqual(["github", "codex"]);
       for (const db of [hubDb, nodeDb]) expect(JSON.stringify(db.prepare("SELECT * FROM audit_logs").all())).not.toContain("fake-");
       const claude = await fetch(`${hubUrl}/api/federation/nodes/${node.id}/credentials/claude/sync`, { method: "POST" });

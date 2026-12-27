@@ -59,7 +59,7 @@ export function setSecurityBlockHandler(handler: SecurityBlockHandler | null): v
 }
 
 // 여러 요청이 동시에 재인증에 걸려도 안내창은 하나만 띄우고 그 결과를 함께 쓴다.
-function requestReauthentication(message: string): Promise<boolean> {
+export function requestReauthentication(message: string): Promise<boolean> {
   if (!securityBlockHandler) return Promise.resolve(false);
   pendingReauthentication ??= securityBlockHandler("reauth", message).catch(() => false).finally(() => { pendingReauthentication = null; });
   return pendingReauthentication;

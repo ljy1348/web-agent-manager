@@ -1670,7 +1670,7 @@ export class SessionManager {
     const suggestion = this.promptSuggestion(chat.id);
     if (suggestion !== (terminal.promptSuggestion ?? null)) {
       terminal.promptSuggestion = suggestion;
-      this.realtime.broadcast("chat_prompt_suggestion", { chatId: chat.id, suggestion });
+      this.realtime.broadcast("chat_prompt_suggestion", { chatId: chat.id, suggestion }, { skipTemporary: true });
     }
     if (this.getAdapter(chat.provider).detectPermissionMode) this.detectPermissionModeChange(chat.id, snapshot);
   }

@@ -1,7 +1,7 @@
 import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetworkOrMfa } from "../core/network";
+import { requireMainOrTrustedNetwork, requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "../services/federation";
 import { scanProject, type ProjectTransferReceiver, type ProjectTransferSender } from "../services/project-transfer";
@@ -48,13 +48,13 @@ export function createProjectTransferRouter(database: AppDatabase, federation: F
   });
 
   // 아래는 대상(서브) 쪽 API. 메인 WAM이 federation 연결 토큰으로 호출한다.
-  router.post("/project-transfer/uploads", requireAdmin, requireNonTemporarySession, (request, response) => {
+  router.post("/project-transfer/uploads", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request, response) => {
     response.status(201).json(receiver.startUpload(request.body?.plan));
   });
-  router.post("/project-transfer/uploads/:id/chunks/:index", requireAdmin, requireNonTemporarySession, (request, response, next) => {
+  router.post("/project-transfer/uploads/:id/chunks/:index", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request, response, next) => {
     void receiver.appendChunk(String(request.params.id), Number(request.params.index), request).then((result) => response.json(result)).catch(next);
   });
-  router.post("/project-transfer/uploads/:id/complete", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/project-transfer/uploads/:id/complete", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
     void receiver.completeUpload(String(request.params.id)).then((job) => {
       writeAudit(database, request.authUser!.id, "project.transfer_receive", "project", job.projectId, { federation: Boolean(request.federationAuthenticated), path: job.projectPath, steps: job.steps.length });
       response.status(201).json({ job });

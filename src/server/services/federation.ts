@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { applyClientNetwork, DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
+import { applyClientNetwork, CLIENT_REAUTH_HEADER, DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
 import type { NextFunction, Request, Response } from "express";
 import type { AppDatabase } from "../core/database";
 import type { AuthenticatedRequest } from "../core/auth";
@@ -83,6 +83,7 @@ export function authenticateFederationAgent(database: AppDatabase) {
       request.authUser = row;
       request.authSession = { id: -1, csrfToken: "", expiresAt: "", temporary: false, reauthenticatedAt: null };
       request.federationAuthenticated = true;
+      request.recentReauth = request.headers[CLIENT_REAUTH_HEADER] !== "stale";
       applyClientNetwork(request);
     }
     next();
@@ -247,7 +248,7 @@ export class FederationService {
   }
 
   // allow가 false를 돌려주면 그 메시지는 보내지 않는다. 로그아웃된 화면의 입력이 섞여 나가지 않게 보내기 직전에 확인한다.
-  async relaySocket(nodeId: string, browser: WebSocket, allow: () => boolean = () => true): Promise<void> {
+  async relaySocket(nodeId: string, browser: WebSocket, allow: (data: Buffer) => boolean = () => true): Promise<void> {
     const node = this.get(nodeId);
     if (!node) { browser.close(1011, "연결된 컴퓨터를 찾을 수 없습니다."); return; }
     // 통로를 꺼내는 동안 브라우저가 보낸 메시지를 잃지 않게 잠시 멈춘다.
@@ -270,8 +271,8 @@ export class FederationService {
         if (browser.readyState === WebSocket.OPEN) browser.close(1011, "원격 연결이 종료되었습니다.");
       };
       browser.on("message", (data, binary) => {
-        if (!allow()) return;
         const bytes = Buffer.from(data as Buffer);
+        if (!allow(bytes)) return;
         if (upstream.readyState === WebSocket.OPEN) {
           if (upstream.bufferedAmount > 4 * 1024 * 1024) return close();
           upstream.send(bytes, { binary });
@@ -281,7 +282,7 @@ export class FederationService {
         } else close();
       });
       browser.on("close", close);
-      upstream.on("open", () => { if (pending.length && allow()) for (const item of pending) upstream.send(item.data, { binary: item.binary }); pending.length = 0; });
+      upstream.on("open", () => { for (const item of pending) if (allow(item.data)) upstream.send(item.data, { binary: item.binary }); pending.length = 0; });
       upstream.on("message", (data, binary) => {
         if (browser.readyState !== WebSocket.OPEN || browser.bufferedAmount > 4 * 1024 * 1024) return close();
         browser.send(data, { binary });

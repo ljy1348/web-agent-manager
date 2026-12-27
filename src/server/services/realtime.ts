@@ -2,6 +2,7 @@ import type { IncomingMessage } from "node:http";
 import type { Server } from "node:http";
 import { WebSocketServer, WebSocket } from "ws";
 import type { AppDatabase } from "../core/database";
+import { isRecentlyReauthenticated } from "../core/auth";
 import { hashToken, parseCookies } from "../core/security";
 import type { AuthUser } from "../../shared/types";
 import type { FederationService } from "./federation";
@@ -85,7 +86,7 @@ export class RealtimeHub {
   private readonly activityPersistIntervalMs: number;
 
   // heartbeat 옵션은 테스트에서 실제 25초를 기다리지 않고 동작을 확인하기 위한 것이다.
-  constructor(httpServer: Server, private readonly database: AppDatabase, publicUrl?: string, heartbeat?: { intervalMs: number; timeoutMs: number; authRevalidateMs?: number }, idleMinutes = 720, private readonly federation?: FederationService) {
+  constructor(httpServer: Server, private readonly database: AppDatabase, publicUrl?: string, heartbeat?: { intervalMs: number; timeoutMs: number; authRevalidateMs?: number }, idleMinutes = 720, private readonly federation?: FederationService, private readonly reauthMinutes = 15) {
     this.heartbeatTimeoutMs = heartbeat?.timeoutMs ?? HEARTBEAT_TIMEOUT_MS;
     this.idleMinutes = idleMinutes;
     this.activityPersistIntervalMs = Math.max(30_000, Math.min(5 * 60_000, idleMinutes * 30_000));
@@ -329,6 +330,7 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 인증 터미널에 입력할 수 있습니다." } }));
             return;
           }
+          if (this.needsReauthentication(client, message)) return;
           this.authInputHandler?.(message.provider, message.data, user);
         }
       } catch {
@@ -353,7 +355,18 @@ export class RealtimeHub {
     socket.on("close", () => this.clients.delete(client));
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     // 세션 확인과 전달을 한곳에서 한다. 따로 두면 방금 끊긴 세션의 입력이 상대 컴퓨터로 나갔다.
-    void this.federation!.relaySocket(nodeId, socket, () => { client.lastSeenAt = Date.now(); return this.isUsable(client, true); }).catch(() => socket.terminate());
+    void this.federation!.relaySocket(nodeId, socket, (data) => { client.lastSeenAt = Date.now(); return this.isUsable(client, true) && !this.needsReauthentication(client, data); }).catch(() => socket.terminate());
+  }
+
+  // CLI 로그인 화면은 여는 요청과 똑같이 최근 본인 확인을 요구한다. 오래됐으면 화면에 확인 창을 띄우게 한다.
+  // 다른 컴퓨터가 중계한 연결은 접속자를 아는 그 컴퓨터가 먼저 검사한다.
+  private needsReauthentication(client: ClientState, message: unknown): boolean {
+    if (client.serviceTokenId) return false;
+    let parsed = message as { type?: string; provider?: string } | null;
+    if (Buffer.isBuffer(message)) try { parsed = JSON.parse(message.toString()); } catch { return false; }
+    if (parsed?.type !== "auth_terminal_input" || isRecentlyReauthenticated(this.database, client.sessionId, this.reauthMinutes)) return false;
+    client.socket.send(JSON.stringify({ type: "auth_terminal_reauth", payload: { provider: parsed.provider } }));
+    return true;
   }
 
   // 만료된 세션은 새 메시지를 처리하거나 이벤트를 보내기 전에 즉시 연결에서 제거한다.

@@ -26,13 +26,13 @@ WebSocket은 메시지를 처리할 때마다 세션 행, 사용자 role·access
 
 절대 세션 TTL과 별도로 최근 HTTP 또는 WebSocket 활동이 `WEB_AGENT_MANAGER_SESSION_IDLE_MINUTES`(기본 720분)를 넘으면 인증에서 제외하고 세션 행을 정리한다. 허용 범위는 5~10,080분이다. WebSocket 활동은 idle 시간의 절반 또는 최대 5분 간격으로 DB에 반영해 쓰기 부하와 오탐을 함께 줄인다.
 
-새 비밀번호+MFA 로그인의 재인증은 `WEB_AGENT_MANAGER_REAUTH_WINDOW_MINUTES`(기본 15분, 1~60분) 동안 유효하다. 모바일 기기 서명과 일회용 임시 로그인은 이 창을 자동으로 열지 않는다. 창이 지난 뒤 모든 DELETE, 공급자 CLI update(공급자 이름과 무관하게 `/providers/:provider/update` 전체), 프로세스 종료, CLI·agent account·MCP 변경, Git discard/push, PR close/merge를 실행하면 서버가 mutation handler 전에 `reauthRequired`로 거부한다. 설정의 `중요 작업 본인 확인`에서 현재 비밀번호와, MFA 사용 계정은 TOTP 또는 복구 코드를 입력한 뒤 원래 작업을 다시 실행한다.
+새 비밀번호+MFA 로그인의 재인증은 `WEB_AGENT_MANAGER_REAUTH_WINDOW_MINUTES`(기본 15분, 1~60분) 동안 유효하다. 모바일 기기 서명과 일회용 임시 로그인은 이 창을 자동으로 열지 않는다. 창이 지난 뒤 모든 DELETE, 공급자 CLI update(공급자 이름과 무관하게 `/providers/:provider/update` 전체), 프로세스 종료, CLI·agent account·MCP 변경, 업무 배분 설정, 에이전트 설정·지침 파일 편집, CLI 로그인 화면 입력, Git discard/push, PR close/merge를 실행하면 서버가 mutation handler 전에 `reauthRequired`로 거부한다. 설정의 `중요 작업 본인 확인`에서 현재 비밀번호와, MFA 사용 계정은 TOTP 또는 복구 코드를 입력한 뒤 원래 작업을 다시 실행한다.
 
 ## HTTPS·proxy 기동 진단
 
 production에서 외부 hostname/public IP의 `PUBLIC_URL`이 HTTP이면 서버는 `external_http_blocked`로 시작하지 않는다. 장애 복구 중 정말 필요한 경우에만 `WEB_AGENT_MANAGER_ALLOW_INSECURE_HTTP=1`로 명시 우회할 수 있지만 관리자 대시보드 경고는 계속 남고 전송은 암호화되지 않는다. loopback 개발 HTTP는 허용하며 production 사설망 HTTP, wildcard `PUBLIC_URL`, HTTPS인데 trusted proxy가 없는 구성은 서버 로그와 대시보드에 조치 문구를 표시한다.
 
-`PUBLIC_URL`은 자격증명·경로·query가 없는 단일 http(s) origin이어야 한다. HTTPS일 때만 로그인 cookie의 Secure 속성과 HSTS가 함께 켜진다. 단, 내부망·VPN에서 `http://IP:포트`로 직접 연 접속은 Secure를 빼서 로그인할 수 있게 한다. 도메인과 외부망 접속은 항상 Secure다. WAM HTTP 서버 앞에서 TLS를 끝내는 proxy의 주소는 넓은 대역이 아니라 정확한 `WEB_AGENT_MANAGER_TRUSTED_PROXIES` CIDR로 등록한다.
+`PUBLIC_URL`은 자격증명·경로·query가 없는 단일 http(s) origin이어야 한다. HTTPS일 때만 로그인 cookie의 Secure 속성과 HSTS가 함께 켜진다. 단, 내부망·VPN에서 `http://IP:포트`로 직접 연 접속은 Secure를 빼서 로그인할 수 있게 한다. 도메인과 외부망 접속은 항상 Secure다. `PUBLIC_URL`이 HTTPS인데 trusted proxy도 `WEB_AGENT_MANAGER_TRUSTED_NETWORKS`도 정하지 않았으면, 암호화되지 않은 접속은 주소가 내부망이어도 신뢰 네트워크로 보지 않는다. proxy가 접속자 주소를 알려 주지 않아 외부 접속과 구분할 수 없기 때문이다. WAM HTTP 서버 앞에서 TLS를 끝내는 proxy의 주소는 넓은 대역이 아니라 정확한 `WEB_AGENT_MANAGER_TRUSTED_PROXIES` CIDR로 등록한다.
 
 ## 점검
 

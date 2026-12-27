@@ -618,7 +618,9 @@ function resolvePinnedPreset(
   });
   router.get("/tasks/:id", (request, response, next) => {
     try {
-      response.json(taskCommands.getTask(String(request.params.id), Number(request.query.after) || 0));
+      const detail = taskCommands.getTask(String(request.params.id), Number(request.query.after) || 0);
+      if (isLimitedViewer(request) && !database.prepare("SELECT 1 FROM chats WHERE id = ? AND origin = 'user'").get((detail.task as { chat_id: number }).chat_id)) throw new Error("작업을 찾을 수 없습니다.");
+      response.json(detail);
     } catch (error) {
       next(error);
     }

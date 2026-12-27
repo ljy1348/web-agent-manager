@@ -1,7 +1,7 @@
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
-import { requireTrustedNetworkOrMfa } from "../core/network";
+import { requireMainOrTrustedNetwork, requireTrustedNetworkOrMfa } from "../core/network";
 import { writeAudit } from "../core/audit";
 import type { FederationService } from "../services/federation";
 import { applyCredential, isCopyableCredential, readCredential, type CopyableCredential, type CredentialDirs } from "../services/credential-sync";
@@ -26,7 +26,7 @@ export function createCredentialSyncRouter(database: AppDatabase, federation: Fe
     }).catch(next);
   });
   // 서브 쪽: 받은 인증 파일을 고정 경로에 쓰고 CLI 인증 상태를 다시 검사한다.
-  router.post("/credential-sync/:provider", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response, next) => {
+  router.post("/credential-sync/:provider", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
     const provider = request.params.provider;
     if (!isCopyableCredential(provider)) return response.status(400).json({ error: "지원하지 않는 인증입니다." });
     const result = applyCredential(provider, request.body?.content, dirs);

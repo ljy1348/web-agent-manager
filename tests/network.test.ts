@@ -51,6 +51,21 @@ describe("신뢰 네트워크 판정", () => {
     expect(judge({ host: "wam.example.com" }, true, "192.168.0.7", url)).toBe(true);
   });
 
+  it("HTTPS 주소만 적고 프록시도 내부망도 지정하지 않으면 Host를 바꿔 보내도 내부망으로 보지 않는다", () => {
+    const run = (host: string, ip: string, networks?: string[], publicUrl = "https://wam.example.com", socket: object = {}) => {
+      const request = { headers: { host }, ip, socket: { remoteAddress: ip, ...socket } } as unknown as AuthenticatedRequest;
+      createNetworkCapability(networks, false, publicUrl)(request, {} as Response, () => undefined);
+      return [request.trustedNetwork, request.plainHttpAllowed];
+    };
+    for (const networks of [undefined, []]) for (const host of ["127.0.0.1:14003", "localhost", "192.168.0.31:14003"]) expect(run(host, "127.0.0.1", networks), host).toEqual([false, true]);
+    expect(run("wam.example.com", "127.0.0.1")).toEqual([false, false]);
+    // 관리자가 내부망 대역을 직접 적었거나, 서버가 TLS를 직접 받았거나, 대표 주소가 HTTP면 지금까지처럼 본다.
+    expect(run("192.168.0.31:14003", "192.168.0.7", ["192.168.0.0/16"])).toEqual([true, true]);
+    expect(run("192.168.0.31:14003", "127.0.0.1", ["192.168.0.0/16"])).toEqual([false, false]);
+    expect(run("192.168.0.31:14003", "192.168.0.7", undefined, "https://wam.example.com", { encrypted: true })).toEqual([true, true]);
+    expect(run("192.168.0.31:14003", "192.168.0.7", undefined, "http://192.168.0.31:14003")).toEqual([true, true]);
+  });
+
   it("신뢰 프록시를 지정하면 프록시가 전달한 실제 클라이언트 주소로 판정한다", () => {
     expect(judge({ "x-forwarded-for": "203.0.113.9" }, true, "192.168.0.31")).toBe(true);
     expect(judge({ "x-forwarded-for": "192.168.0.31" }, true, "203.0.113.9")).toBe(false);

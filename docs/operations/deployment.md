@@ -10,7 +10,7 @@
 
 파일 탭의 점 파일과 `.env`·`.git` 같은 민감 경로는 요청마다 접속 주소를 다시 판정해 신뢰 네트워크에서만 표시한다. 기본 대역은 loopback, RFC1918, CGNAT `100.64.0.0/10`, IPv6 ULA·link-local이며 `100.*` 전체를 허용하지 않는다. 추가 VPN 대역은 `WEB_AGENT_MANAGER_TRUSTED_NETWORKS`에 CIDR을 쉼표로 지정한다. reverse proxy를 사용할 때는 프록시 자체 주소만 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`에 명시해야 전달된 클라이언트 주소를 신뢰한다. 이 값을 설정하지 않으면 프록시 뒤의 요청은 접속 주소가 항상 프록시 자신(로컬)으로 보여 외부 접속까지 내부망으로 오판정되므로, `X-Forwarded-For`·`Forwarded`·`X-Real-IP`·`CF-Connecting-IP`·`True-Client-IP` 중 하나라도 붙은 요청은 내부망으로 보지 않는다. 즉 도메인으로 들어오는 접속은 기본적으로 외부망이고, 내부망 기능은 `192.168.x.x` 같은 주소로 직접 접속할 때만 열린다.
 
-프록시를 거친 접속은 전달 헤더(`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP` 등)나, HTTPS 공개 주소로 온 암호화되지 않은 요청이라는 점으로 알아보고 외부망으로 다룬다. 전달 헤더를 지우는 프록시를 쓰면 헤더를 보내도록 바꾸거나 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`를 지정한다.
+프록시를 거친 접속은 전달 헤더(`X-Forwarded-For`, `Forwarded`, `CF-Connecting-IP` 등)로 알아보고 외부망으로 다룬다. `PUBLIC_URL`이 HTTPS인데 `TRUSTED_PROXIES`와 `TRUSTED_NETWORKS`를 모두 비워 두면, 암호화되지 않은 요청은 `http://내부IP:포트`로 직접 연 것까지 모두 외부망으로 다룬다. 전달 헤더와 Host를 지우는 터널과 구별할 근거가 없기 때문이다. 로그인과 채팅은 되고 삭제·숨김 파일처럼 내부망이 필요한 기능만 막힌다. 첫 관리자도 만들 수 없으므로 먼저 둘 중 하나를 설정한다. 프록시가 같은 서버에 있으면 `TRUSTED_NETWORKS`에 loopback(`127.0.0.0/8`, `::1`)을 적지 않는다. 전달 헤더를 지우는 프록시를 쓰면 헤더를 보내도록 바꾸거나 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`를 지정한다.
 
 `WEB_AGENT_MANAGER_TRUSTED_PROXIES` 지정은 "이 프록시를 거친 요청을 통과시킨다"는 뜻이 아니라 "이 프록시가 전달한 방문자 주소를 믿는다"는 뜻이다. 지정하면 판정 근거가 프록시 주소에서 `X-Forwarded-For`의 실제 방문자 주소로 바뀔 뿐이라, 도메인 접속은 방문자 주소가 공인 IP이므로 여전히 외부망이다. 도메인 경유로도 내부망 기능을 열려면 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`(프록시 주소)와 `WEB_AGENT_MANAGER_TRUSTED_NETWORKS`(허용할 공인 IP)를 모두 지정해야 하는데, 그 공인 IP를 공유하는 모든 기기가 민감 경로에 접근하게 되고 가정용 회선은 주소가 바뀌므로 권장하지 않는다. 또한 `WEB_AGENT_MANAGER_TRUSTED_PROXIES`를 실제 프록시보다 넓게 잡으면 `X-Forwarded-For`를 위조해 내부망 판정을 얻을 수 있으므로 주소를 정확히 적는다.
 

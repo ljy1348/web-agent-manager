@@ -1,6 +1,7 @@
 import express, { Router } from "express";
 import type { AppDatabase } from "../core/database";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { requireMainOrTrustedNetwork } from "../core/network";
 import { writeAudit } from "../core/audit";
 import { parseSettingsProviders, type ProviderSettingsService } from "../services/provider-settings";
 import type { FederationService } from "../services/federation";
@@ -30,7 +31,7 @@ export function createProviderSettingsRouter(database: AppDatabase, settings: Pr
     response.status(204).end();
   });
   // 메인 WAM이 federation 연결 토큰으로 보내는 번들을 받아 적용한다(적용 전 자동 백업).
-  router.post("/provider-settings/apply", requireAdmin, requireNonTemporarySession, bundleParser, (request: AuthenticatedRequest, response) => {
+  router.post("/provider-settings/apply", requireAdmin, requireNonTemporarySession, requireMainOrTrustedNetwork, bundleParser, (request: AuthenticatedRequest, response) => {
     const result = settings.apply(request.body?.bundle, "before-sync");
     writeAudit(database, request.authUser!.id, "provider_settings.apply", "provider_settings", result.backup.id, { federation: Boolean(request.federationAuthenticated), written: result.written, removed: result.removed });
     response.json(result);

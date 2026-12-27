@@ -327,7 +327,7 @@ describe("인증 라우트 보안", () => {
     "POST /projects/1/github/issue", "POST /projects/1/github/issue/1/comment", "POST /projects/1/github/issue/1/close", "POST /projects/1/github/issue/1/reopen", "POST /projects/1/github/pr",
     "POST /projects/1/github/pr/1/comment", "POST /projects/1/github/pr/1/review", "POST /projects/1/github/pr/1/reopen", "POST /projects/1/github/run/1/rerun",
     // 비밀을 내보내거나 실행 권한을 바꾸지 않는 설정과 시험.
-    "PUT /admin/idle-chat-settings", "PUT /admin/work-routing", "PUT /usage/claude/keychain", "PUT /providers/1/enabled", "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
+    "PUT /admin/idle-chat-settings", "PUT /providers/1/enabled", "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
     "POST /admin/providers/codex/shadow/chats/1/probe", "POST /usage/1/reset-credit/redeem", "POST /slack/test", "POST /ntfy/test", "POST /provider-settings/backups",
     "POST /mobile/push-token", "POST /mobile/push/test",
     // 스스로 본인 확인을 하거나 기기 서명을 검사하는 경로.
@@ -345,7 +345,7 @@ describe("인증 라우트 보안", () => {
     expect(undecided).toEqual([]);
     const known = new Set(routes.map(({ method, route }) => `${method} ${route}`));
     expect([...ORDINARY_ADMIN_ROUTES].filter((route) => !known.has(route) || requiresRecentReauthentication(route.split(" ")[0], route.split(" ")[1]))).toEqual([]);
-    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
+    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
       expect(requiresRecentReauthentication(method, route), route).toBe(true);
     }
   });

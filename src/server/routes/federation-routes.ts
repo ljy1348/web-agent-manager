@@ -1,6 +1,6 @@
 import { Router, type NextFunction, type Request, type Response } from "express";
 import type { AppDatabase } from "../core/database";
-import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { requestReauthentication, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
 import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { FederationPairingService, FederationUplinkService } from "../services/federation-pairing";
@@ -175,6 +175,8 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     void pending
       .then((result) => {
         if (result.status >= 300 && result.status < 400) return response.status(502).json({ error: "원격 WAM이 예상치 못한 리다이렉트를 반환했습니다." });
+        // 상대가 막은 이유가 이 서버의 본인 확인이면 여기서 다시 확인하고 보낼 수 있게 중계 응답으로 표시하지 않는다.
+        if (result.status === 403 && !(request as AuthenticatedRequest).recentReauth && /"reauthRequired":true/.test(Buffer.from(result.body).toString("utf8"))) return requestReauthentication(response);
         if (result.status >= 400) log.warn("연결된 컴퓨터가 요청 거부", { method: request.method, path: suffix.split("?", 1)[0], status: result.status, error: upstreamError(result.body) });
         response.set("X-WAM-Federation-Upstream", "1");
         if (result.contentDisposition) response.set("Content-Disposition", result.contentDisposition);

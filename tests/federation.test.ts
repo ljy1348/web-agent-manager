@@ -313,6 +313,44 @@ describe("optional WAM federation", () => {
     }
   });
 
+  it("CLI 로그인 화면의 입력은 최근 본인 확인이 있어야 이 컴퓨터와 연결된 컴퓨터에 들어간다", async () => {
+    const node = fixture(); const hub = fixture();
+    const token = createFederationAgentToken(node.database, 1);
+    const nodeApp = express(); nodeApp.use(authenticateFederationAgent(node.database)); nodeApp.use("/api", requireAuth);
+    nodeApp.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    const nodeServer = http.createServer(nodeApp);
+    const nodeRealtime = new RealtimeHub(nodeServer, node.database);
+    const inputs: string[] = [];
+    nodeRealtime.setAuthTerminalHandlers((_provider, data) => { inputs.push(`연결:${data}`); }, () => undefined);
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    const registered = await federation.add("node", `${await listen(nodeServer)}/`, token, 1);
+    const hubServer = http.createServer();
+    const hubRealtime = new RealtimeHub(hubServer, hub.database, undefined, { intervalMs: 60_000, timeoutMs: 60_000, authRevalidateMs: 60_000 }, 720, federation);
+    hubRealtime.setAuthTerminalHandlers((_provider, data) => { inputs.push(data); }, () => undefined);
+    const hubUrl = await listen(hubServer);
+    const session = createWebSession(hub.database, hub.config, 1)!;
+    const reauth = (value: string): void => { hub.database.prepare("UPDATE web_sessions SET reauthenticated_at = datetime('now', ?)").run(value); };
+    const open = async (query: string): Promise<{ socket: WebSocket; asked: string[] }> => {
+      const socket = new WebSocket(`${hubUrl.replace("http", "ws")}/ws${query}`, { headers: { Cookie: `web_agent_manager_session=${session.token}` } }); const asked: string[] = [];
+      socket.on("message", (raw) => { const message = JSON.parse(raw.toString()); if (message.type === "auth_terminal_reauth") asked.push(message.payload.provider); });
+      await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); }); return { socket, asked };
+    };
+    const [here, there] = [await open(""), await open(`?node=${registered.id}`)];
+    try {
+      const type = (socket: WebSocket, data: string) => socket.send(JSON.stringify({ type: "auth_terminal_input", provider: "claude", data }));
+      reauth("-1 minutes"); type(here.socket, "최근"); await vi.waitFor(() => expect(inputs).toEqual(["최근"]));
+      type(there.socket, "최근"); await vi.waitFor(() => expect(inputs).toEqual(["최근", "연결:최근"]));
+      reauth("-16 minutes");
+      for (const { socket, asked } of [here, there]) { type(socket, "오래됨"); await vi.waitFor(() => expect(asked).toEqual(["claude"])); }
+      expect(inputs).toHaveLength(2);
+    } finally {
+      here.socket.terminate(); there.socket.terminate(); hubRealtime.close(); nodeRealtime.close(); federation.close();
+      await close(hubServer); await close(nodeServer);
+      node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
+  });
+
   it("relays terminal events over authenticated WebSockets and stops on token revocation", async () => {
     const node = fixture(); const hub = fixture();
     const token = createFederationAgentToken(node.database, 1);

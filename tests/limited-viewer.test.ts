@@ -7,7 +7,7 @@ import path from "node:path";
 import express from "express";
 import { WebSocket } from "ws";
 import { afterEach, describe, expect, it } from "vitest";
-import type { AuthenticatedRequest } from "../src/server/core/auth";
+import { limitViewerToUserChats, type AuthenticatedRequest } from "../src/server/core/auth";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createGitRouter } from "../src/server/routes/git-routes";
@@ -35,6 +35,8 @@ async function serve(viewer: "regular" | "test_only" | "guest"): Promise<{ url: 
     request.authSession = { id: 9, csrfToken: "c", expiresAt: "2999-01-01 00:00:00", temporary: viewer === "guest" };
     next();
   });
+  app.use("/chats/:id", limitViewerToUserChats(database));
+  app.get("/chats/:id/pr-watch", (_request, response) => { response.json({ watch: "비공개 저장소 PR" }); });
   app.use(createProjectRouter(database, { allowedRoots: [root] } as never, {} as never, adapters, {} as never, { get: () => null } as never));
   app.use(createGitRouter(database), createInstructionRouter(database));
   app.use(createOperationsRouter(database, {} as never, {} as never, {} as never, {} as never, {} as never, [], {} as never));
@@ -46,18 +48,23 @@ async function serve(viewer: "regular" | "test_only" | "guest"): Promise<{ url: 
 
 describe("임시 손님과 테스트 전용 계정이 볼 수 있는 것", () => {
   it.each(["test_only", "guest"] as const)("%s은 코드·지침·맡긴 작업·승인 내용을 볼 수 없다", async (viewer) => {
-    const { url } = await serve(viewer);
+    const { url, database } = await serve(viewer);
     for (const route of ["/projects/1/git/diff", "/projects/1/git/review", `/projects/1/git/commit/${"a".repeat(40)}`, "/projects/1/github/pr/1/diff", "/instructions?scope=project&name=CLAUDE.md&projectId=1"]) {
       expect((await fetch(`${url}${route}`)).status, route).toBe(403);
     }
     expect((await fetch(`${url}/chats/1`)).status).toBe(200);
-    for (const route of ["/chats/2", "/chats/2/messages"]) expect(await (await fetch(`${url}${route}`)).json(), route).toEqual({ error: "채팅을 찾을 수 없습니다." });
+    expect((await fetch(`${url}/chats/1/pr-watch`)).status).toBe(200);
+    database.prepare("INSERT INTO agent_tasks(id, chat_id, project_id) VALUES ('t1', 1, 1), ('t2', 2, 1)").run();
+    expect((await fetch(`${url}/tasks/t1`)).status).toBe(200);
+    expect(await (await fetch(`${url}/tasks/t2`)).json()).toEqual({ error: "작업을 찾을 수 없습니다." });
+    for (const route of ["/chats/2", "/chats/2/messages", "/chats/2/pr-watch", "/chats/2/goal", "/chats/%32/limit-handover", "/chats/2.0/pr-watch"]) expect(await (await fetch(`${url}${route}`)).json(), route).toEqual({ error: "채팅을 찾을 수 없습니다." });
     expect(await (await fetch(`${url}/approvals`)).json()).toEqual({ approvals: [] });
   });
 
   it("정식 일반 계정은 지금까지처럼 본다", async () => {
     const { url } = await serve("regular");
     expect((await fetch(`${url}/chats/2`)).status).toBe(200);
+    expect((await fetch(`${url}/chats/2/pr-watch`)).status).toBe(200);
     expect((await fetch(`${url}/instructions?scope=project&name=CLAUDE.md&projectId=1`)).status).toBe(200);
     expect((await (await fetch(`${url}/approvals`)).json() as { approvals: unknown[] }).approvals).toHaveLength(1);
   });

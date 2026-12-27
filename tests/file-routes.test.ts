@@ -13,12 +13,13 @@ import { mode } from "./support/platform";
 let closeServer: (() => Promise<void>) | undefined;
 
 // 테스트용 Express 앱을 띄우고 파일 라우터 의존성을 주입한다.
-async function startFileApi(database: AppDatabase, trustedNetwork = true): Promise<string> {
+async function startFileApi(database: AppDatabase, trustedNetwork = true, recentReauth = true): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use((request: AuthenticatedRequest, _response, next) => {
     request.authUser = { id: 1, username: "admin", role: "admin" };
     request.trustedNetwork = trustedNetwork;
+    request.recentReauth = recentReauth;
     next();
   });
   app.use(createFileRouter(database));
@@ -378,6 +379,28 @@ describe("파일 API", () => {
     expect(fs.readFileSync(path.join(root, "icon.png")).length).toBe(8);
     expect((await save({ path: "sub", content: "폴더 저장 시도" })).status).toBe(400);
     expect((await save({ path: "note.txt" })).status).toBe(400);
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it("에이전트 지침과 설정 폴더는 최근 본인 확인 없이 저장하거나 올릴 수 없다", async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
+    const account = path.join(root, "회사계정"); fs.mkdirSync(account);
+    const files = ["CLAUDE.md", "docs/agents.md", "AGENTS.override.md", "GEMINI.md", ".mcp.json", ".claude/settings.json", ".codex/config.toml", ".git/hooks/pre-commit", "회사계정/settings.json"];
+    const ordinary = ["src/index.ts", "docs/claude-guide.md", ".claude/worktrees/w1/src/a.ts"];
+    for (const file of [...files, ...ordinary]) { fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true }); fs.writeFileSync(path.join(root, file), "원래"); }
+    const database = { prepare: () => ({ get: () => ({ path: root }), all: () => [{ config_dir: account }], run: () => undefined }) } as unknown as AppDatabase;
+    const save = (baseUrl: string, file: string) => fetch(`${baseUrl}/projects/1/files/content`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: file, content: "바뀜" }) });
+    const upload = (baseUrl: string, file: string) => { const body = new FormData(); body.append("files", new Blob(["올림"]), path.basename(file)); return fetch(`${baseUrl}/projects/1/files/upload?overwrite=true&path=${encodeURIComponent(path.dirname(file) === "." ? "" : path.dirname(file))}`, { method: "POST", body }); };
+
+    const stale = await startFileApi(database, true, false);
+    for (const file of files) {
+      for (const response of [await save(stale, file), await upload(stale, file)]) expect([response.status, await response.json()], file).toEqual([403, expect.objectContaining({ reauthRequired: true })]);
+      expect(fs.readFileSync(path.join(root, file), "utf8"), file).toBe("원래");
+    }
+    for (const file of ordinary) expect([(await save(stale, file)).status, (await upload(stale, file)).status], file).toEqual([200, 201]);
+    await closeServer?.();
+    const recent = await startFileApi(database, true, true);
+    for (const file of files) expect((await save(recent, file)).status, file).toBe(200);
     fs.rmSync(root, { recursive: true, force: true });
   });
 

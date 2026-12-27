@@ -119,7 +119,7 @@ export function createAuthRouter(database: AppDatabase, config: AppConfig): Rout
   // 사용자가 한 명도 없을 때 신뢰 네트워크에서, 서버 화면의 설정 코드를 아는 사람만 첫 관리자 계정을 생성한다(#254).
   router.post("/setup", async (request: AuthenticatedRequest, response, next) => {
     try {
-      if (!request.trustedNetwork) return response.status(403).json({ error: "초기 설정은 내부망에서만 가능합니다." });
+      if (!request.trustedNetwork) return response.status(403).json({ error: "초기 설정은 내부망에서만 가능합니다. 공개 주소가 HTTPS이면 WEB_AGENT_MANAGER_TRUSTED_PROXIES나 WEB_AGENT_MANAGER_TRUSTED_NETWORKS를 먼저 설정하세요." });
       if (!setupCode.required()) return response.status(409).json({ error: "초기 설정이 이미 완료되었습니다." });
       if (!setupCode.matches(request.body?.setupCode)) return response.status(403).json({ error: "설정 코드가 맞지 않습니다. 서버를 실행한 화면에 나온 코드를 넣어주세요." });
       const username = typeof request.body?.username === "string" ? request.body.username.trim() : "";

@@ -169,7 +169,7 @@ describe("TOTP MFA", () => {
     const directory = path.resolve("src/server/routes");
     for (const file of fs.readdirSync(directory)) {
       for (const match of fs.readFileSync(path.join(directory, file), "utf8").matchAll(/router\.(get|post|put|patch|delete)\("([^"]+)"[^\n]*/g)) {
-        (match[0].includes("requireTrustedNetworkOrMfa") ? paths : others).push([match[1].toUpperCase(), match[2].replace(/:\w+/g, "1")]);
+        (/requireTrustedNetworkOrMfa|requireMainOrTrustedNetwork/.test(match[0]) ? paths : others).push([match[1].toUpperCase(), match[2].replace(/:\w+/g, "1")]);
       }
     }
     expect(paths.length).toBeGreaterThan(10);
