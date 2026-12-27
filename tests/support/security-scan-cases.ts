@@ -15,7 +15,9 @@ import { ComputerUnreachableError, type VerificationRequest } from "../../src/se
 import { connect, installation, runCleanups } from "./two-computers";
 
 const cleanups: Array<() => void> = [];
-afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); await runCleanups(); });
+// 실제 Git을 여러 번 실행한다. Git 실행이 느린 윈도우와 맥에서는 한 시험이 몇 분 걸리고, 폴더 정리도 10초를 넘길 때가 있다.
+const LIMIT = process.platform === "linux" ? 60_000 : 600_000;
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) cleanup(); await runCleanups(); }, LIMIT);
 const user = { id: 1, username: "admin", role: "admin" } as AuthUser;
 const git = (cwd: string, ...args: string[]): string => execFileSync("git", ["-C", cwd, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { encoding: "utf8", maxBuffer: 20 * 1024 * 1024 }).trim();
 const write = (cwd: string, file: string, content: string): void => { fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true }); fs.writeFileSync(path.join(cwd, file), content); };
@@ -59,8 +61,6 @@ function setup(cores = 4, remoteCores: number | null = null) {
   const reply = async (index: number, response: string): Promise<void> => { const key = [...world.states.keys()].find((item) => item.startsWith(`d${index}-`))!; world.states.set(key, { status: "completed", response }); await service.advanceAll(); await service.advanceAll(); };
   return { root, work, database, world, requests, prompts, sessions, notify, service, settled, start, reply, latest: () => service.latest(1)! };
 }
-// 실제 Git을 여러 번 실행한다. Git 실행이 느린 윈도우와 맥에서는 한 시험이 몇 분 걸린다.
-const LIMIT = process.platform === "linux" ? 60_000 : 600_000;
 export const PARTS = 8;
 
 // 한 파일로 돌리면 윈도우에서 40분이 걸려, 시험을 차례로 나눠 맡은 파일들이 동시에 돌린다. part는 0부터다.

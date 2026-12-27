@@ -71,12 +71,20 @@ jobs:
         env:
           PART: ${{ matrix.part }}
         run: |
-          if [ "${PART% *}" = unit ]; then npx vitest run --testTimeout=30000 --shard="${PART#* }"
+          if [ "${PART% *}" = unit ]; then npx vitest run --testTimeout=30000 --hookTimeout=60000 --shard="${PART#* }"
           else npx playwright test --shard="${PART#* }"; fi
       # 가끔만 실패하는 화면 시험도 원인을 볼 수 있게 실패한 순간의 화면 내용을 남긴다.
       - if: failure() && startsWith(matrix.part, 'screen')
         shell: bash
         run: find test-results -name error-context.md -exec head -n 200 {} +
+      # 화면이 비어 있던 실패는 화면 내용만으로 알 수 없어, 요청이 끊겼는지 볼 수 있는 기록도 남긴다.
+      - if: failure() && startsWith(matrix.part, 'screen')
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: trace-${{ matrix.os }}-${{ strategy.job-index }}
+          path: test-results/**/trace.zip
+          if-no-files-found: ignore
+          retention-days: 7
 
   build:
     needs: verify

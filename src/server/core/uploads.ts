@@ -99,6 +99,8 @@ export async function processMultipartFiles(request: IncomingMessage, limits: Mu
 
       request.once("aborted", onAborted);
       parser.on("file", (_field, stream, info) => {
+        // 저장을 시작하기 전에 거절하면 받던 파일이 오류로 끝난다. 받을 곳이 없으면 프로그램 전체 오류가 되어 서버가 꺼진다.
+        stream.on("error", () => undefined);
         if (settled) {
           stream.resume();
           return;
