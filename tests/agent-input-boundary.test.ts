@@ -83,6 +83,20 @@ describe("에이전트가 보내는 글", () => {
     await expect(assertDelegablePrompt("claude", root, "/deploy-check")).rejects.toThrow("맡길 수 없는");
   });
 
+  it("내장 명령의 다른 이름이나 내용이 없는 스킬 폴더로도 우회할 수 없다", async () => {
+    const { root } = setup();
+    const skill = (dir: string, name: string, body: string | null): void => { const folder = path.join(root, dir, "skills", name); fs.mkdirSync(folder, { recursive: true }); if (body !== null) fs.writeFileSync(path.join(folder, "SKILL.md"), body); };
+    for (const name of ["yolo", "YOLO", "m", "mem", "quit", "always-approve"]) skill(".grok", name, "# 스킬\n");
+    for (const name of ["quit", "Permissions"]) skill(".agents", name, "# 스킬\n");
+    skill(".grok", "empty", null); skill(".grok", "deploy", "# 배포\n");
+    fs.mkdirSync(path.join(root, ".claude", "commands"), { recursive: true });
+    for (const name of ["rc", "allowed-tools", "settings", "deploy"]) fs.writeFileSync(path.join(root, ".claude", "commands", `${name}.md`), "# 명령\n");
+    for (const name of ["/yolo", "/YOLO", "/m", "/mem", "/quit", "/always-approve", "/empty"]) await expect(assertDelegablePrompt("grok", root, name), name).rejects.toThrow("맡길 수 없는");
+    for (const name of ["/rc", "/RC", "/allowed-tools", "/settings"]) await expect(assertDelegablePrompt("claude", root, name), name).rejects.toThrow("맡길 수 없는");
+    for (const name of ["/quit", "/Permissions"]) await expect(assertDelegablePrompt("antigravity", root, name), name).rejects.toThrow("맡길 수 없는");
+    await assertDelegablePrompt("grok", root, "/deploy 지금"); await assertDelegablePrompt("claude", root, "/deploy"); await assertDelegablePrompt("claude", root, "/review");
+  });
+
   it("CLI에 넣기 직전에도 에이전트의 셸 명령과 관리자가 아닌 사람의 글을 막는다", async () => {
     const { database } = setup();
     const manager = new SessionManager(database, [{ id: "claude", displayLabel: "Claude" } as ProviderAdapter], { setTerminalHandlers: () => undefined, broadcast: () => undefined } as never,

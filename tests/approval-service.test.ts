@@ -241,6 +241,25 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     expect(sent).toEqual(["accept"]);
   });
 
+  it("줄 앞뒤의 >와 |, 줄바꿈만 달라져도 다른 명령으로 본다", () => {
+    const database = createTestDatabase(); const chatId = createChat(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const user = { id: 1, username: "admin", role: "admin" } as const; const sent: string[] = [];
+    let screen = { requestType: "terminal_approval", summary: "" };
+    service.setTerminalDecisionHandler((_chatId, decision) => { sent.push(decision); });
+    service.setTerminalLiveCheckHandler(() => true, undefined, () => screen);
+    const card = (command: string): string => `Run command\n  ${command}\n❯ 1. Yes\n  2. No`;
+    for (const [shown, changed] of [["echo ok\n  ~/.ssh/authorized_keys", "echo ok\n  >> ~/.ssh/authorized_keys"], ["cat a\n  sh", "cat a |\n  sh"], ["cat a\n  sh", "cat a\n  | sh"], ["echo a rm -rf b", "echo a\n  rm -rf b"]]) {
+      const id = service.createTerminalApproval(chatId, "codex", card(shown));
+      screen = { requestType: "terminal_approval", summary: card(changed) };
+      expect(() => service.decide(id, "accept", user), changed).toThrow(PromptChangedError);
+    }
+    expect(sent).toEqual([]);
+    // 커서 위치와 양끝 테두리만 다른 것은 같은 요청이다.
+    const boxed = "| Run command |\n| ls -al |\n> 1. Yes\n  2. No"; const id = service.createTerminalApproval(chatId, "codex", boxed);
+    expect(service.createTerminalApproval(chatId, "codex", "│ Run command │\n│ ls -al │\n  1. Yes\n> 2. No")).toBe(id);
+  });
+
   it("화면에 살아 있는 터미널 승인은 닫으면 작업을 끊는 취소가 아니라 거부로 전달한다", () => {
     const database = createTestDatabase();
     const chatId = createChat(database);

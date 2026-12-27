@@ -64,8 +64,9 @@ export interface TerminalPrompt { requestType: string; summary: string; payload?
 export class PromptChangedError extends Error {}
 
 // 화면 폭·커서·체크 표시만 달라진 같은 요청인지 비교할 모양. 명령의 글자는 그대로 둔다.
+// `>`와 `|`는 명령에도 쓰여, 번호 선택지 앞의 커서이거나 줄 양끝을 함께 막은 테두리일 때만 뗀다. 줄이 바뀌면 다른 명령이 되므로 줄도 그대로 둔다.
 function promptText(summary: string): string {
-  return summary.split("\n").map((line) => line.replace(/^[\s│┃|]*(?:[❯›>●○◉◯]\s*)*/, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃|]+$/, "")).join(" ").replace(/\s+/g, " ").trim();
+  return summary.split("\n").map((line) => line.replace(/^\s*\|(\s.*\s|\s*)\|\s*$/, "$1").replace(/^[\s│┃]*(?:[❯›●○◉◯]\s*)*/, "").replace(/^(?:>\s*)+(?=\d+[.)]\s)/, "").replace(/^(\d+[.)]\s+)\[.\]/, "$1[ ]").replace(/[\s│┃]+$/, "")).map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean).join("\n");
 }
 
 // 카드에 저장한 설명을 비교할 모양으로 꺼낸다.
@@ -80,8 +81,8 @@ function samePrompt(card: { request_type: string; request_payload: string }, pro
 
 // 터미널 폭이 바뀌어 읽힌 범위만 달라졌는지 본다. 앞부분이 달라졌을 수 있어 같은 요청으로 보지는 않고 알림만 줄인다.
 function sameEnding(card: { request_type: string; request_payload: string }, prompt: TerminalPrompt): boolean {
-  const [before, now] = [cardText(card.request_payload), promptText(prompt.summary)];
-  return card.request_type === prompt.requestType && Math.min(before.length, now.length) >= 80 && (before.endsWith(now) || now.endsWith(before));
+  const [before, now] = [cardText(card.request_payload), promptText(prompt.summary)].map((text) => text.replace(/\n/g, " "));
+  return card.request_type === prompt.requestType && (before === now || Math.min(before.length, now.length) >= 80 && (before.endsWith(now) || now.endsWith(before)));
 }
 
 // 권한 요청은 관리자만 허용하거나 거부하거나 닫는다.

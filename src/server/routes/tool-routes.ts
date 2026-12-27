@@ -4,7 +4,7 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
-import { EXTRA_BUILTIN_COMMANDS } from "../services/builtin-commands";
+import { builtinNames, EXTRA_BUILTIN_COMMANDS } from "../services/builtin-commands";
 import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
@@ -867,10 +867,10 @@ export async function assertDelegablePrompt(provider: Provider, projectRoot: str
   if (kind !== "slash") return;
   const name = /^\/[^\s\p{C}]+/u.exec(prompt)?.[0] ?? "";
   const items = (await catalog(projectRoot, new Set<ToolKind>(["commands", "skills"]))).filter((item) => item.provider === provider);
-  // 이름이 같으면 CLI 내장 명령이 스킬보다 먼저 실행된다.
-  const builtin = items.some((item) => item.kind === "commands" && item.scope === "builtin" && item.name === name);
+  // 이름이 같으면 CLI 내장 명령이 스킬보다 먼저 실행된다. 대소문자만 다르거나 내장 명령의 다른 이름이어도 같다.
+  const builtin = builtinNames(provider, items.filter((item) => item.kind === "commands" && item.scope === "builtin")).has(name.toLowerCase());
   // `플러그인:스킬`처럼 묶음 이름이 붙은 것은 내장 명령일 수 없다.
-  if (builtin ? DELEGABLE_BUILTINS.has(name) : name.includes(":") || items.some((item) => item.command === name)) return;
+  if (builtin ? DELEGABLE_BUILTINS.has(name) : name.includes(":") || items.some((item) => item.command === name && item.status === "active")) return;
   throw new Error(`맡길 수 없는 명령입니다: ${name || prompt.slice(0, 20)}. 작업용 명령과 대상 프로젝트에 설치된 스킬만 맡길 수 있습니다.`);
 }
 

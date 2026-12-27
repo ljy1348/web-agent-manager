@@ -142,3 +142,12 @@ const GROK: Row[] = [
 export const EXTRA_BUILTIN_COMMANDS: BuiltinCommand[] = ([
   ["claude", "Claude Code", CLAUDE], ["codex", "Codex CLI", CODEX], ["antigravity", "Antigravity CLI", ANTIGRAVITY], ["grok", "Grok CLI", GROK],
 ] as Array<[Provider, string, Row[]]>).flatMap(([provider, source, rows]) => rows.map(([name, description, args]) => ({ provider, source, name, description, args })));
+
+// 목록 설명(`Alias: /x, /y`)에 적지 않은 내장 명령의 다른 이름. Grok은 1.0.116 설치본의 명령 표, agy는 1.6.4 설치본의 안내문에서 확인했다.
+const EXTRA_ALIASES: Partial<Record<Provider, string[]>> = { claude: ["/quit"], grok: ["/mem", "/load", "/quit"], antigravity: ["/quit", "/settings", "/new"] };
+
+// 내장 명령의 이름과 다른 이름을 소문자로 모은다. CLI는 다른 이름도 같은 이름의 스킬보다 먼저 실행한다.
+export function builtinNames(provider: Provider, commands: Array<{ name: string; description: string }>): Set<string> {
+  const aliases = commands.flatMap(({ description }) => /Alias(?: for)?:? (\/[\w-]+(?:, \/[\w-]+)*)/.exec(description)?.[1].split(", ") ?? []);
+  return new Set([...commands.map(({ name }) => name), ...aliases, ...EXTRA_ALIASES[provider] ?? []].map((name) => name.toLowerCase()));
+}
