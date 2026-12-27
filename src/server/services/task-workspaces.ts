@@ -167,8 +167,10 @@ async function withSnapshotIndex<Result>(cwd: string, source: string | null, wor
   try {
     if (source || await headCommit(top)) await git(top, ["read-tree", source ?? "HEAD"], env);
     if (!source) {
+      // 하위 모듈은 내용이 사본에 들어가지 않는다. 바뀌었는지 보려고 그 안의 설정으로 Git을 실행하지 않게 뺀다.
+      const modules = [...listEntries(await git(top, ["ls-files", "--stage", "-z"], env))].filter(([, entry]) => entry.startsWith("160000 ")).map(([file]) => `:(top,exclude,literal)${file}`);
       const paths = path.join(directory, "paths");
-      fs.writeFileSync(paths, [".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES].join("\0"));
+      fs.writeFileSync(paths, [".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES, ...modules].join("\0"));
       await git(top, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env, true);
     }
     return await work(top, env);

@@ -10,15 +10,17 @@ const HISTORY_COMMANDS = new Set(["branch", "bundle", "commit-tree", "config", "
 // 사용자가 화면에서 직접 누르는 명령만 저장소의 훅을 실행한다.
 const HOOK_COMMANDS = new Set(["commit", "push"]);
 // 작업 폴더의 파일을 읽을 때 저장소 설정에 적힌 명령을 실행하는 설정들
-const FILTER_KEYS = "^(filter\\..*\\.(clean|smudge|process)|lfs\\.(extension\\..*\\.(clean|smudge)|customtransfer\\..*\\.path))$";
-// 원격과 주고받을 때 실행할 명령을 정하는 설정들. 빠진 파일이 있는 저장소(partial clone)는 보기만 해도 Git이 원격에서 받아 온다.
-const TRANSPORT_KEYS = "^(core\\.(sshcommand|gitproxy|askpass)|credential\\.(.*\\.)?helper|remote\\..*\\.(uploadpack|receivepack|vcs)|protocol\\.(.*\\.)?allow)$";
+const FILTER_KEYS = /^(?:filter\.[^]*\.(?:clean|smudge|process)|lfs\.(?:extension\.[^]*\.(?:clean|smudge)|customtransfer\.[^]*\.path))$/;
+// 원격과 주고받을 때 실행할 명령을 정하는 설정들
+const TRANSPORT_KEYS = /^(?:core\.(?:sshcommand|gitproxy|askpass)|credential\.(?:[^]*\.)?helper|remote\.[^]*\.(?:uploadpack|receivepack|vcs)|protocol\.(?:[^]*\.)?allow)$/;
 // 합칠 커밋의 서명을 확인하는 프로그램. 저장소에 적힌 것은 믿지 않고 확인 실패로 다룬다.
-const SIGNATURE_KEYS = "^gpg\\.(.*\\.)?program$";
-// 사용자가 화면에서 눌러 원격에 올리는 명령과, 저장소의 파일을 읽지 않는 명령. 저장소에 적힌 원격 설정을 그대로 쓴다.
-const UNGUARDED_COMMANDS = new Set(["push", "config", "init"]);
-// 널리 쓰는 도구가 설치할 때 적는 모양 그대로만 저장소 설정에서도 허용한다.
-const KNOWN_FILTER = /^"?git-(?:lfs|crypt)"? [a-z-]+(?: --key-name=[\w-]+| --skip)?(?: -- %f)?$/;
+const SIGNATURE_KEYS = /^gpg\.(?:[^]*\.)?program$/;
+// Git이 원래 아는 접속 방식. 이 밖의 주소는 `git-remote-이름` 프로그램을 실행한다.
+const KNOWN_PROTOCOLS = "file:git:http:https:ssh";
+// 저장소의 파일을 읽지 않는 명령
+const PLAIN_COMMANDS = new Set(["config", "init"]);
+// 널리 쓰는 도구가 설치할 때 적는 모양 그대로만 저장소 설정에서도 허용한다. 같은 도구라도 다른 하위 명령은 원격에 접속하거나 저장소를 바꾼다.
+const KNOWN_FILTER = /^(?:git-lfs (?:clean -- %f|smudge (?:--skip )?-- %f|filter-process(?: --skip)?)|"?git-crypt"? (?:clean|smudge)(?: --key-name=[\w-]+)?)$/;
 
 export interface GitOptions { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; isolateFilters?: boolean; input?: string }
 
@@ -29,34 +31,49 @@ function commandIndex(args: string[]): number {
   return index;
 }
 
-// 저장소가 스스로 정한 명령을 실행하지 않게 한다. 변환 명령은 비우고, 원격과 주고받는 명령이 적혀 있으면 원격에 접속하지 않는다. 사용자의 전역 설정은 그대로 둔다.
-async function withoutLocalCommands(cwd: string, base: NodeJS.ProcessEnv, keys: string[]): Promise<NodeJS.ProcessEnv> {
-  const { stdout } = await execute("git", ["config", "--show-scope", "--includes", "-z", "--get-regexp", keys.join("|")], { cwd, env: base, timeout: 10_000 })
-    .catch((error: { code?: unknown }) => { if (error.code === 1) return { stdout: "" }; throw error; });
-  const parts = stdout.split("\0"); const settings: Array<[string, string]> = []; let offline = false;
-  for (let index = 0; index + 1 < parts.length; index += 2) {
-    const [key, ...value] = parts[index + 1].split("\n");
-    if (!["local", "worktree"].includes(parts[index])) continue;
-    if (key.startsWith("gpg.")) { settings.push([key, "false"]); continue; }
-    if (!/^(filter|lfs)\./.test(key)) { offline = true; continue; }
-    if (KNOWN_FILTER.test(value.join("\n"))) continue;
-    settings.push([key, ""]);
-    if (key.startsWith("filter.")) settings.push([key.replace(/\.[^.]+$/, ".required"), "false"]);
+// 저장소에 적힌 설정의 이름과 값. 이름은 바이트 그대로 견주게 latin1로 읽는다. UTF-8이 아닌 이름은 Git의 이름 찾기나 환경 변수로는 다룰 수 없다.
+async function localSettings(cwd: string, env: NodeJS.ProcessEnv): Promise<Array<[string, string]>> {
+  const { stdout } = await execute("git", ["config", "--list", "--show-scope", "--includes", "-z"], { cwd, env, timeout: 10_000, maxBuffer: 5 * 1024 * 1024, encoding: "latin1" });
+  const parts = stdout.split("\0");
+  return parts.flatMap((scope, index) => {
+    if (index % 2 || !["local", "worktree"].includes(scope)) return [];
+    const [key, ...value] = parts[index + 1].split("\n"); return [[key, value.join("\n")] as [string, string]];
+  });
+}
+
+// 저장소가 스스로 정한 명령을 실행하지 않게 한다. 사용자의 전역 설정은 그대로 둔다.
+async function safeEnvironment(cwd: string, base: NodeJS.ProcessEnv, command: string, isolate: boolean): Promise<NodeJS.ProcessEnv> {
+  const local = await localSettings(cwd, base); const settings: Array<[string, string]> = [];
+  const replace = (key: string, value: string): void => {
+    const name = Buffer.from(key, "latin1").toString("utf8");
+    if (Buffer.from(name, "utf8").toString("latin1") !== key) throw new Error("저장소의 .git/config에 글자가 깨진 이름으로 실행할 명령이 적혀 있어 Git을 실행하지 않았습니다. 받은 폴더라면 믿을 수 있는지 확인하고 그 설정을 지워 주세요.");
+    settings.push([name, value]);
+  };
+  for (const [key, value] of local) {
+    if (SIGNATURE_KEYS.test(key)) replace(key, "false");
+    if (!isolate || !FILTER_KEYS.test(key) || KNOWN_FILTER.test(value)) continue;
+    replace(key, ""); if (key.startsWith("filter.")) replace(key.replace(/\.[^.]+$/, ".required"), "false");
   }
+  // 읽기만 하는 명령은 원격에 접속하지 않는다. 일부 파일을 받지 않은 저장소(partial clone)는 보기만 해도 Git이 적힌 주소에서 받아 온다.
+  // 묶음 파일을 가져올 때는 파일만 읽는다. 작업 폴더를 바꾸는 명령은 빠진 파일을 받아야 할 수 있어 저장소에 접속 명령이 적혀 있지 않을 때만 접속한다.
+  const offline = isolate || command === "fetch" || !WRITE_COMMANDS.has(command) || local.some(([key]) => TRANSPORT_KEYS.test(key));
+  const network = { GIT_ALLOW_PROTOCOL: command === "fetch" ? "file" : offline ? "none" : KNOWN_PROTOCOLS, ...(offline ? { GIT_NO_LAZY_FETCH: "1" } : {}) };
   const start = Number(base.GIT_CONFIG_COUNT) || 0;
-  const safe = offline ? { ...base, GIT_ALLOW_PROTOCOL: "none" } : base;
-  return settings.length ? { ...safe, GIT_CONFIG_COUNT: String(start + settings.length), ...Object.fromEntries(settings.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${start + index}`, key], [`GIT_CONFIG_VALUE_${start + index}`, value]])) } : safe;
+  return { ...base, ...network, ...(settings.length ? { GIT_CONFIG_COUNT: String(start + settings.length), ...Object.fromEntries(settings.flatMap(([key, value], index) => [[`GIT_CONFIG_KEY_${start + index}`, key], [`GIT_CONFIG_VALUE_${start + index}`, value]])) } : {}) };
 }
 
 // Git에 넘길 인자와 환경. 조회나 자동 작업만으로 저장소의 설정·훅에 적힌 명령이 실행되지 않게 한다.
 export async function gitInvocation(cwd: string, args: string[], options: Pick<GitOptions, "env" | "isolateFilters"> = {}): Promise<{ args: string[]; env: NodeJS.ProcessEnv }> {
   const at = commandIndex(args); const command = args[at] ?? "";
-  const guards = ["-c", "core.fsmonitor=false", "-c", "log.showSignature=false", "-c", "diff.submodule=short", "-c", "core.alternateRefsCommand=true", ...HOOK_COMMANDS.has(command) ? [] : ["-c", "core.hooksPath=/dev/null"]];
+  // 자동 정리(gc)도 저장소에 적힌 명령을 실행할 수 있어, 사용자가 누른 커밋과 푸시에서만 한다. 하위 모듈은 그 안의 설정으로 돌기 때문에 함께 바꾸거나 가져오지 않는다.
+  const automatic = HOOK_COMMANDS.has(command) ? {} : { "core.hooksPath": "/dev/null", "maintenance.auto": "false", "gc.auto": "0", "submodule.recurse": "false", "fetch.recurseSubmodules": "false" };
+  const guards = Object.entries({ "core.fsmonitor": "false", "log.showSignature": "false", "diff.submodule": "short", "core.alternateRefsCommand": "true", ...automatic }).flatMap(([key, value]) => ["-c", `${key}=${value}`]);
   // 하위 모듈 안은 그 모듈의 설정으로 검사하므로 들어가지 않는다. 가리키는 커밋이 바뀐 것은 번호로만 보인다(diff.submodule).
-  const flags = command === "status" ? ["--ignore-submodules=dirty"] : command === "diff" ? ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"] : ["show", "log"].includes(command) ? ["--no-ext-diff", "--no-textconv"] : [];
+  const flags = command === "status" ? ["--ignore-submodules=dirty"] : command === "diff" ? ["--no-ext-diff", "--no-textconv", "--ignore-submodules=dirty"] : ["show", "log"].includes(command) ? ["--no-ext-diff", "--no-textconv"] : command === "fetch" ? ["--no-recurse-submodules"] : [];
   const base = options.env ?? process.env;
   const isolate = options.isolateFilters ?? !(WRITE_COMMANDS.has(command) || HISTORY_COMMANDS.has(command));
-  return { args: [...guards, ...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], env: UNGUARDED_COMMANDS.has(command) ? base : await withoutLocalCommands(cwd, base, [TRANSPORT_KEYS, ...isolate ? [FILTER_KEYS] : [], ...HOOK_COMMANDS.has(command) ? [] : [SIGNATURE_KEYS]]) };
+  const trusted = HOOK_COMMANDS.has(command) || PLAIN_COMMANDS.has(command);
+  return { args: [...guards, ...args.slice(0, at + 1), ...flags, ...args.slice(at + 1)], env: trusted ? base : await safeEnvironment(cwd, base, command, isolate) };
 }
 
 // WAM의 모든 Git 실행이 거치는 함수

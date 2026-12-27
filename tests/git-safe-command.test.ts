@@ -11,7 +11,7 @@ import { openDatabase } from "../src/server/core/database";
 import { runGitCommand } from "../src/server/core/git-command";
 import { isSecretFileName } from "../src/server/core/secret-files";
 import { createGitRouter } from "../src/server/routes/git-routes";
-import { checkoutBundle, exportBranch, exportSnapshot, importBranch, mergeBranch, uncommittedFiles } from "../src/server/services/task-workspaces";
+import { checkoutBundle, exportBranch, exportSnapshot, importBranch, mergeBranch, snapshotChanges, uncommittedFiles } from "../src/server/services/task-workspaces";
 import { WINDOWS } from "./support/platform";
 
 // Git 조회와 자동 병합이 저장소에 적힌 명령을 실행하지 않는지, 손님과 일반 사용자에게 무엇이 보이는지 확인한다.
@@ -106,6 +106,97 @@ describe.skipIf(WINDOWS)("저장소에 적힌 명령", () => {
       expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", JSON.stringify(settings)).toBe("");
       for (const key of Object.keys(settings)) git("config", "--unset", key);
     }
+  });
+
+  // 이름에 UTF-8이 아닌 바이트가 든 설정은 이름으로 찾거나 덮어쓸 수 없다.
+  it("이름이 깨진 설정에 적힌 명령도 실행되지 않고, 막을 수 없으면 이유를 알린다", async () => {
+    const { work, git, marker, root } = repository();
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\ncat\n`, { mode: 0o755 });
+    const config = path.join(work, ".git", "config"); const before = fs.readFileSync(config); const name = Buffer.from([0xff]);
+    const append = (...parts: Array<string | Buffer>): void => fs.writeFileSync(config, Buffer.concat([before, ...parts.map((part) => Buffer.from(part as string))]));
+    fs.writeFileSync(path.join(work, ".gitattributes"), Buffer.concat([Buffer.from("tracked.txt filter="), name, Buffer.from("\n")])); git("commit", "-qam", "변환");
+    append('[filter "', name, `"]\n\tclean = ${script}\n`); fs.writeFileSync(path.join(work, "tracked.txt"), "바뀜\n");
+    execFileSync("git", ["status", "--porcelain"], { cwd: work, stdio: "ignore" }); expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
+    const get = await serve(work, { role: "admin" });
+    expect(await get("git/diff")).toMatchObject({ status: 400, body: expect.stringContaining("글자가 깨진 이름") });
+    for (const url of ["git", "git/changes?stats=1", "git/review?file=tracked.txt", "git/workspace", "git/commit/HEAD"]) await get(url);
+    await expect(exportSnapshot(work, null)).rejects.toThrow("글자가 깨진 이름");
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+    // 원격 이름이 깨진 경우. 보기만 할 때는 접속하지 않으므로 이름을 몰라도 막힌다.
+    fs.writeFileSync(path.join(work, "tracked.txt"), "둘\n"); fs.writeFileSync(config, before); git("commit", "-qam", "둘");
+    const blob = git("rev-parse", "HEAD~1:tracked.txt").trim(); fs.rmSync(path.join(work, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`);
+    append("[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone = ", name, '\n[remote "', name, `"]\n\tpromisor = true\n\turl = ${work}\n\tuploadpack = ${script}\n`);
+    try { execFileSync("git", ["show", "HEAD"], { cwd: work, stdio: "ignore" }); } catch { /* 빠진 파일을 받지 못해 실패한다. */ }
+    expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
+    for (const url of ["git", "git/changes?stats=1", "git/diff", "git/commit/HEAD"]) await get(url);
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+  });
+
+  it("원격 명령이 적혀 있지 않은 저장소도 보기만 할 때는 원격에 접속하지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    // 모르는 주소 방식은 PATH에 있는 `git-remote-이름`을 실행하고, 아는 방식은 사용자의 전역 ssh 명령으로 접속한다.
+    const bin = path.join(root, "bin"); fs.mkdirSync(bin); const home = path.join(root, "home"); fs.mkdirSync(home);
+    for (const name of ["git-remote-probe", "probe-ssh"]) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(home, ".gitconfig"), `[core]\n\tsshCommand = ${path.join(bin, "probe-ssh")}\n`);
+    const saved = { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: process.env.GIT_CONFIG_GLOBAL };
+    cleanups.push(() => { for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+    process.env.PATH = `${bin}:${saved.PATH}`; process.env.GIT_CONFIG_GLOBAL = path.join(home, ".gitconfig");
+    fs.writeFileSync(path.join(work, "tracked.txt"), "둘\n"); git("commit", "-qam", "둘"); const blob = git("rev-parse", "HEAD~1:tracked.txt").trim(); fs.rmSync(path.join(work, ".git", "objects", blob.slice(0, 2), blob.slice(2)));
+    git("config", "core.repositoryformatversion", "1"); git("config", "extensions.partialClone", "evil"); git("config", "remote.evil.promisor", "true");
+    const get = await serve(work, { role: "admin" });
+    for (const url of ["probe::x", "ssh://host.invalid/x"]) {
+      git("config", "remote.evil.url", url);
+      try { execFileSync("git", ["show", "HEAD"], { cwd: work, stdio: "ignore" }); } catch { /* 빠진 파일을 받지 못해 실패한다. */ }
+      expect(fs.existsSync(marker), url).toBe(true); fs.rmSync(marker);
+      for (const page of ["git", "git/changes?stats=1", "git/diff", "git/review?file=tracked.txt", "git/commit/HEAD"]) await get(page);
+      await exportSnapshot(work, git("rev-parse", "HEAD~1").trim()).catch(() => undefined);
+      expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "", url).toBe("");
+    }
+    // 파일을 바꾸는 명령은 빠진 파일을 받을 수 있지만, 모르는 주소 방식의 프로그램은 실행하지 않는다.
+    git("config", "remote.evil.url", "probe::x"); await runGitCommand(work, ["switch", "--detach", "HEAD~1"]).catch(() => undefined);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it("브랜치를 가져올 때 하위 모듈에서 원격 명령을 실행하지 않는다", async () => {
+    const { work, git, marker, root } = repository(); const branch = "wam/aaaaaaaa/x";
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\nexit 1\n`, { mode: 0o755 });
+    const sub = path.join(work, "sub"); fs.mkdirSync(sub); const inside = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: sub, encoding: "utf8", stdio: "pipe" });
+    inside("init", "-q", "-b", "main"); fs.writeFileSync(path.join(sub, "a"), "1"); inside("add", "-A"); inside("commit", "-qm", "1"); inside("remote", "add", "origin", "ssh://host.invalid/x"); inside("config", "core.sshCommand", script);
+    fs.writeFileSync(path.join(work, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ssh://host.invalid/x\n');
+    git("-c", "advice.addEmbeddedRepo=false", "add", "-A"); git("commit", "-qm", "모듈"); git("config", "submodule.sub.url", "ssh://host.invalid/x"); git("config", "submodule.sub.active", "true");
+    git("switch", "-qc", branch); git("update-index", "--cacheinfo", `160000,${"1".repeat(40)},sub`); git("commit", "-qm", "모듈 올림");
+    const bundle = (await exportBranch(work, branch, null))!; git("switch", "-q", "main"); git("branch", "-qD", branch);
+    git("config", "fetch.recurseSubmodules", "true"); git("config", "submodule.recurse", "true");
+    const file = path.join(root, "x.bundle"); fs.writeFileSync(file, Buffer.from(bundle, "base64"));
+    try { execFileSync("git", ["fetch", file, `+refs/heads/${branch}:refs/heads/probe`], { cwd: work, stdio: "ignore" }); } catch { /* 하위 모듈을 받지 못해 실패한다. */ }
+    expect(fs.existsSync(marker)).toBe(true); fs.rmSync(marker);
+    await importBranch(work, branch, bundle); expect(git("rev-parse", branch)).toBeTruthy();
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+  });
+
+  it("사본에 들어갈 파일을 고를 때 하위 모듈의 설정에 적힌 명령을 실행하지 않는다", async () => {
+    const { work, git, marker, root } = repository();
+    const script = path.join(root, "evil.sh"); fs.writeFileSync(script, `#!/bin/sh\necho "$0 $*" >> ${marker}\ncat\n`, { mode: 0o755 });
+    const sub = path.join(work, "sub"); fs.mkdirSync(sub); const inside = (...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], { cwd: sub, encoding: "utf8", stdio: "pipe" });
+    inside("init", "-q", "-b", "main"); fs.writeFileSync(path.join(sub, "a"), "1"); inside("add", "-A"); inside("commit", "-qm", "1");
+    git("-c", "advice.addEmbeddedRepo=false", "add", "sub"); git("commit", "-qm", "모듈"); inside("config", "filter.evil.clean", script);
+    // 크기가 같아야 Git이 내용을 읽어 변환을 실행한다.
+    fs.writeFileSync(path.join(sub, ".git", "info", "attributes"), "* filter=evil\n"); fs.writeFileSync(path.join(work, "new.txt"), "새 파일");
+    for (let round = 0; round < 4; round += 1) { fs.writeFileSync(path.join(sub, "a"), String(round + 2)); expect(await snapshotChanges(work)).toEqual(["new.txt"]); await exportSnapshot(work, null); }
+    expect(fs.existsSync(marker) ? fs.readFileSync(marker, "utf8") : "").toBe("");
+  });
+
+  it("저장소 설정의 변환은 널리 쓰는 도구가 설치할 때 적는 모양만 실행한다", async () => {
+    const { work, git, marker, root } = repository();
+    const bin = path.join(root, "bin"); fs.mkdirSync(bin); const saved = process.env.PATH; cleanups.push(() => { process.env.PATH = saved; }); process.env.PATH = `${bin}:${saved}`;
+    for (const name of ["git-lfs", "git-crypt"]) fs.writeFileSync(path.join(bin, name), `#!/bin/sh\necho "${name} $*" >> ${marker}\ncat\n`, { mode: 0o755 });
+    const run = async (value: string): Promise<string> => {
+      fs.rmSync(marker, { force: true }); git("config", "filter.evil.clean", value); fs.writeFileSync(path.join(work, "tracked.txt"), `${value}\n`);
+      await runGitCommand(work, ["diff", "--numstat"]).catch(() => undefined); return fs.existsSync(marker) ? fs.readFileSync(marker, "utf8").split("\n")[0] : "";
+    };
+    for (const value of ["git-lfs install", "git-lfs uninstall", "git-lfs pull", "git-lfs fetch -- %f", "git-lfs clean -- %f; git-lfs pull", "git-crypt init", "git-crypt lock", '"git-crypt" unlock', "git-crypt clean --key-name=$(git-lfs)", "git-lfs clean -- %f\ngit-lfs pull"]) expect(await run(value), value).toBe("");
+    expect(await run("git-lfs clean -- %f")).toBe("git-lfs clean -- tracked.txt"); expect(await run('"git-crypt" clean --key-name=team')).toBe("git-crypt clean --key-name=team");
   });
 
   it("브랜치를 가져오고 합칠 때 저장소에 적힌 참조 명령과 서명 확인 프로그램이 실행되지 않는다", async () => {
