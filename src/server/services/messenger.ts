@@ -122,11 +122,15 @@ function isPrompt(message: HistoryMessage, prompt: string): boolean {
 
 function isUserTurn(message: HistoryMessage): boolean { return message.role === "user" && !INJECTED_KINDS.has(message.kind); }
 
-// 요청이 기록에 들어간 자리. 긴 요청은 첨부 참조로 바뀌어 기록되므로 요청한 뒤 처음 나온 것을 고른다.
-function promptIndex(messages: HistoryMessage[], prompt: string, askedAt: string): number {
-  if (promptCharacterCount(prompt) > LONG_PROMPT_CHARACTER_THRESHOLD) return messages.findIndex((message) => isPrompt(message, prompt) && Date.parse(message.createdAt) >= utc(askedAt));
-  for (let index = messages.length - 1; index >= 0; index -= 1) if (isPrompt(messages[index], prompt)) return index;
-  return -1;
+// 요청이 기록에 들어간 자리. 같은 글을 나중에 WAM에서 또 보냈을 수 있어, 요청한 뒤의 것 가운데 보낸 시각에 가장 가까운 것을 고른다.
+function promptIndex(messages: HistoryMessage[], prompt: string, askedAt: string, sentAt: string): number {
+  let found = -1; let nearest = Infinity;
+  messages.forEach((message, index) => {
+    if (!isPrompt(message, prompt) || Date.parse(message.createdAt) < utc(askedAt)) return;
+    const distance = Math.abs(Date.parse(message.createdAt) - utc(sentAt));
+    if (found < 0 || distance < nearest) { found = index; nearest = distance; }
+  });
+  return found;
 }
 
 const APPROVAL_RETRY_SECONDS = 20;
@@ -384,7 +388,7 @@ export class MessengerService implements Notifier {
         AND NOT EXISTS (SELECT 1 FROM messenger_prompts p WHERE c.idempotency_key LIKE 'queue-dispatch:' || p.entry_id || ':%') LIMIT 1`).get(item.entry_id, chat.id);
     if (sent) return true;
     const messages = this.messages(chat)?.messages ?? [];
-    const start = promptIndex(messages, item.text, item.asked_at);
+    const start = promptIndex(messages, item.text, item.asked_at, item.sent_at);
     return start >= 0 ? this.nextForeign(chat.id, messages, start) < messages.length : messages.some((message) => isUserTurn(message) && Date.parse(message.createdAt) > utc(item.sent_at) && !this.fromMessenger(chat.id, message));
   }
 
@@ -438,11 +442,11 @@ export class MessengerService implements Notifier {
 
   // 요청에 대한 마지막 답변. 요청이 기록에 없으면 앞선 턴의 답일 수 있으므로 null이다.
   // 다른 사람이 이어서 시킨 일의 답을 올리지 않게 다음 사용자 글 앞까지만 본다. 메신저 요청이 이어진 것이면 한 번에 답했을 수 있어 그 뒤도 본다.
-  private answer(chat: ChatRow, prompt: string, askedAt: string): { text: string; endedAt: string | null } | null {
+  private answer(chat: ChatRow, prompt: string, askedAt: string, sentAt: string): { text: string; endedAt: string | null } | null {
     const session = this.messages(chat);
     if (!session) return null;
     const { messages } = session;
-    const start = promptIndex(messages, prompt, askedAt);
+    const start = promptIndex(messages, prompt, askedAt, sentAt);
     if (start < 0) return null;
     const foreign = this.nextForeign(chat.id, messages, start);
     const next = messages.findIndex((message, index) => index > start && isUserTurn(message));
@@ -469,7 +473,7 @@ export class MessengerService implements Notifier {
     for (const items of byThread.values()) {
       const latest = items[items.length - 1];
       if (!this.reachable(latest.service, latest.channel_id)) { this.finish(items.map((item) => item.entry_id)); continue; }
-      const answer = this.answer(chat, latest.text, latest.asked_at);
+      const answer = this.answer(chat, latest.text, latest.asked_at, latest.sent_at);
       const connection = this.connections.get(latest.service);
       if (!connection) continue;
       if (!answer) {
@@ -555,12 +559,12 @@ export class MessengerService implements Notifier {
       const chats = database.prepare("SELECT DISTINCT chat_id FROM messenger_prompts WHERE state = 'waiting'").all() as Array<{ chat_id: number }>;
       for (const { chat_id: chatId } of chats) {
         const chat = this.chat(chatId);
-        const failed = database.prepare(`SELECT t.*, p.entry_id, q.status, q.error, q.text, q.created_at AS asked_at FROM messenger_prompts p JOIN messenger_threads t ON t.id = p.thread_ref
-          JOIN chat_prompt_queue q ON q.id = p.entry_id WHERE p.chat_id = ? AND p.state = 'waiting'`).all(chatId) as Array<ThreadRow & { entry_id: string; status: string; error: string | null; text: string; asked_at: string }>;
+        const failed = database.prepare(`SELECT t.*, p.entry_id, q.status, q.error, q.text, q.created_at AS asked_at, q.updated_at AS sent_at FROM messenger_prompts p JOIN messenger_threads t ON t.id = p.thread_ref
+          JOIN chat_prompt_queue q ON q.id = p.entry_id WHERE p.chat_id = ? AND p.state = 'waiting'`).all(chatId) as Array<ThreadRow & { entry_id: string; status: string; error: string | null; text: string; asked_at: string; sent_at: string }>;
         for (const item of failed) {
           const stopped = item.status === "sent" && (!chat || (!chat.busy && ["stopped", "error"].includes(chat.status)));
           if (item.status !== "failed" && item.status !== "cancelled" && !stopped) continue;
-          if (stopped && chat && this.answer(chat, item.text, item.asked_at)) { await this.deliverAnswer(chatId); continue; }
+          if (stopped && chat && this.answer(chat, item.text, item.asked_at, item.sent_at)) { await this.deliverAnswer(chatId); continue; }
           this.finish([item.entry_id]);
           if (!this.reachable(item.service, item.channel_id)) continue;
           const reason = item.status === "cancelled" ? "요청이 WAM에서 취소됐습니다." : item.status === "failed" ? `요청을 전달하지 못했습니다. ${item.error ?? ""}` : "답을 받기 전에 채팅이 종료됐습니다.";
@@ -572,7 +576,7 @@ export class MessengerService implements Notifier {
         // 서버가 다시 켜지는 사이 끝난 작업은 완료 알림이 오지 않으므로 기록을 보고 올린다.
         const last = this.waiting(chatId).at(-1);
         if (chat && !chat.busy && last && !listOpenSourceDelegations(database, chatId).length) {
-          const endedAt = Date.parse(this.answer(chat, last.text, last.asked_at)?.endedAt ?? "");
+          const endedAt = Date.parse(this.answer(chat, last.text, last.asked_at, last.sent_at)?.endedAt ?? "");
           if (endedAt >= utc(last.asked_at) && Date.now() - endedAt > ANSWER_FALLBACK_MS) await this.deliverAnswer(chatId);
         }
       }

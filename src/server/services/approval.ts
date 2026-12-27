@@ -111,7 +111,11 @@ function cardText(payload: string): string {
 
 // 저장된 카드가 지금 화면의 요청과 같은지 확인한다.
 function samePrompt(card: { request_type: string; request_payload: string }, prompt: TerminalPrompt): boolean {
-  return card.request_type === prompt.requestType && cardText(card.request_payload) === promptText(prompt.summary);
+  if (card.request_type !== prompt.requestType) return false;
+  if (cardText(card.request_payload) === promptText(prompt.summary)) return true;
+  // 폴더 신뢰 화면에는 명령이 없어, 번호 없이 `>`로 고르는 화면도 커서를 떼고 견준다.
+  const plain = (text: string): string => text.replace(/^[\s│┃❯›>]+|\s+$/gm, "");
+  try { return prompt.requestType === "trust_directory" && plain(String((JSON.parse(card.request_payload) as { summary?: unknown }).summary ?? "")) === plain(prompt.summary); } catch { return false; }
 }
 
 // 터미널 폭이 바뀌어 읽힌 범위만 달라졌는지 본다. 앞부분이 달라졌을 수 있어 같은 요청으로 보지는 않고 알림만 줄인다.

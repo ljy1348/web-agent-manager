@@ -126,7 +126,7 @@ export function createProjectArchive(root: string, entries: string[]): Readable 
 // tar.gz를 폴더에 푼다. Windows의 tar는 한글 이름이 든 압축을 읽지 못해(#246) 모든 플랫폼에서 직접 푼다.
 export async function extractTarGz(archiveFile: string, directory: string): Promise<void> {
   const root = fs.realpathSync(directory);
-  const gitLinks: string[] = [];
+  const links: string[] = [];
   const reader = tar.extract();
   const finished = pipeline(fs.createReadStream(archiveFile), createGunzip(), reader);
   finished.catch(() => undefined); // 아래에서 기다릴 때 알린다.
@@ -149,7 +149,7 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
       entry.resume();
     } else if (type === "symlink" && linkname) {
       // Windows는 권한이 없으면 링크를 못 만든다. 그 링크만 빼고 나머지를 푼다.
-      try { fs.symlinkSync(linkname, target); if (insideGit) gitLinks.push(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
+      try { fs.symlinkSync(linkname, target); links.push(target); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EPERM") throw error; }
       entry.resume();
     } else if (type === "file") {
       await pipeline(entry, fs.createWriteStream(target, { mode: mode && mode & 0o777, flags: "wx" }));
@@ -160,7 +160,11 @@ export async function extractTarGz(archiveFile: string, directory: string): Prom
   }
   await finished;
   // 다른 링크를 거쳐 밖을 가리키는 것은 모두 풀린 뒤에야 알 수 있다. 가리키는 곳이 없는 링크도 나중에 밖이 될 수 있어 지운다.
-  for (const link of gitLinks) {
+  // 다른 폴더를 `.git`이라고 이름 붙인 링크는 그 폴더의 링크를 모두 .git 안의 것으로 만들므로 남기지 않는다. Git은 이런 링크를 만들지 않는다.
+  const isGit = (part: string): boolean => part.toLowerCase() === ".git";
+  for (const link of links) if (isGit(path.basename(link))) fs.rmSync(link, { force: true });
+  for (const link of links) {
+    if (!fs.lstatSync(link, { throwIfNoEntry: false }) || !path.relative(root, fs.realpathSync(path.dirname(link))).split(path.sep).some(isGit)) continue;
     let actual: string | null = null;
     try { actual = fs.realpathSync(link); } catch { /* 끊긴 링크 */ }
     if (!actual || !isInsideRoot(actual, root)) fs.rmSync(link, { force: true });

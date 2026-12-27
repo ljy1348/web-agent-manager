@@ -298,6 +298,13 @@ describe("ApprovalService.handleClaudeHook 중복 방지", () => {
     }
   });
 
+  it("번호 없이 >로 고르는 폴더 신뢰 화면은 커서만 옮겨도 같은 요청이고, 폴더가 다르면 다른 요청이다", () => {
+    const database = createTestDatabase(); const chatId = createChat(database);
+    const service = new ApprovalService(loadConfig(), database, new RealtimeHub(fakeHttpServer(), database), new SlackNotifier(loadConfig(), database));
+    const card = (folder: string, yes: boolean): string => service.createTerminalApproval(chatId, "antigravity", `Do you trust the contents of this project?\n${folder}\n${yes ? ">" : " "} Yes, I trust this folder\n${yes ? " " : ">"} No, exit`, "trust_directory");
+    const first = card("/home/a", true); expect(card("/home/a", false)).toBe(first); expect(card("/home/b", false)).not.toBe(first);
+  });
+
   it("화면에 살아 있는 터미널 승인은 닫으면 작업을 끊는 취소가 아니라 거부로 전달한다", () => {
     const database = createTestDatabase();
     const chatId = createChat(database);

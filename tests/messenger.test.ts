@@ -281,6 +281,18 @@ describe("Slack에서 일 시키기", () => {
     expect(fake.sent()).toHaveLength(count);
   });
 
+  it("답을 늦게 올릴 때 같은 글을 WAM에서 다시 보냈어도 처음 요청의 답만 올린다", async () => {
+    const { fake, prompts, database, service, histories } = await setup("slack");
+    fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "계속", ts: slackTs() }); await until(() => fake.sent().length === 1);
+    const { chatId } = prompts[0]; const at = (minutes: number): string => new Date(Date.now() + minutes * 60_000).toISOString();
+    const message = (id: string, role: string, content: string, minutes: number) => ({ id, role, kind: "message", content, createdAt: at(minutes) });
+    // 요청하기 전에 같은 글로 시킨 일의 답도 올리지 않는다.
+    histories.set(`h${chatId}`, { messages: [message("0", "user", "계속", -9), message("1", "assistant", "예전 답", -8), message("2", "user", "계속", 0), message("3", "assistant", "메신저 답", 1), message("4", "user", "계속", 5), message("5", "assistant", "WAM에서만 볼 답", 6)], turnEndedAt: at(6) });
+    database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(chatId);
+    await service.notify("completed:9", "task_completed", "", { push: { title: "", body: "", chatId } });
+    expect(fake.sent().slice(1).map((item) => item.body.text)).toEqual(["메신저 답"]);
+  });
+
   it("올리지 못한 권한 요청은 끝나기 전까지 다시 올리고, 올린 것은 되풀이하지 않는다", async () => {
     const { fake, prompts, database, service } = await setup("slack");
     fake.slackEvent({ type: "message", channel_type: "im", channel: "DHOME1", user: "UALLOW1", text: "배포해줘", ts: slackTs() }); await until(() => fake.sent().length === 1);

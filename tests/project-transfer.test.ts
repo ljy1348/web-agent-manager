@@ -243,6 +243,10 @@ describe("project transfer to a connected computer", () => {
     const pack = tar.pack(); pack.entry({ name: ".git", type: "directory" }); pack.entry({ name: "sub", type: "symlink", linkname: ".git" }); pack.entry({ name: "sub/hooks", type: "symlink", linkname: outside }); pack.entry({ name: "sub/kept", type: "symlink", linkname: "../sub" }); pack.finalize();
     await pipeline(pack, createGzip(), fs.createWriteStream(archive)); await extractTarGz(archive, directory);
     expect(fs.lstatSync(path.join(directory, ".git/hooks"), { throwIfNoEntry: false })).toBeUndefined(); expect(fs.readlinkSync(path.join(directory, ".git/kept"))).toBe("../sub");
+    // 링크를 먼저 풀고 그 폴더를 나중에 .git으로 이름 붙여도 같다.
+    const second = tempDir("wam-transfer-alias2-"); const late = tar.pack(); late.entry({ name: "sub", type: "directory" }); late.entry({ name: "sub/hooks", type: "symlink", linkname: outside }); late.entry({ name: ".git", type: "symlink", linkname: "sub" }); late.finalize();
+    const lateArchive = path.join(path.dirname(archive), "b.tar.gz"); await pipeline(late, createGzip(), fs.createWriteStream(lateArchive)); await extractTarGz(lateArchive, second);
+    expect(fs.lstatSync(path.join(second, ".git"), { throwIfNoEntry: false })).toBeUndefined();
   });
 
   it.skipIf(WINDOWS)("받은 .git이 옆 저장소를 가리키면 그 저장소의 worktree 기록을 정리하지 않는다", async () => {

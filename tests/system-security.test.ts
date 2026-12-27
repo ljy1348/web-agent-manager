@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { createOperationsRouter } from "../src/server/routes/operations-routes";
-import { SystemSecurityService, connectionItem, loginItem, parseMacSockets, parseProcTcp, parseSshd, parseWindowsSockets, portItems, secretFileItem, sshFailureItem, trustItem, type CheckRun } from "../src/server/services/system-security";
+import { SystemSecurityService, connectionItem, loginItem, nftBlocks, parseMacSockets, parseProcTcp, parseSshd, parseWindowsSockets, portItems, secretFileItem, sshFailureItem, trustItem, ufwBlocks, type CheckRun } from "../src/server/services/system-security";
 import { WINDOWS } from "./support/platform";
 
 const cleanups: Array<() => void> = [];
@@ -43,6 +43,7 @@ describe("서버 보안 점검 (#269)", () => {
     const listener = (port: number, address = "0.0.0.0") => ({ address, port, process: null });
     expect(portItems({ listeners: [listener(6379, "127.0.0.1"), listener(6379, "::1"), listener(14003)], connections: [] }, 14003, false)).toMatchObject([{ id: "risky-ports", level: "ok" }, { id: "open-ports", level: "info", detail: "14003 · 이 WAM" }]);
     expect(portItems({ listeners: [listener(3306), listener(3306, "::")], connections: [] }, 14003, false)).toMatchObject([{ level: "warn", title: expect.stringContaining("1개"), detail: "3306 MySQL" }]);
+    expect(portItems({ listeners: [{ ...listener(6380), process: "redis-server" }], connections: [] }, 14003, false)[0]).toMatchObject({ level: "danger", detail: "6380 Redis · redis-server" });
     expect(portItems({ listeners: [listener(3306), listener(6379, "192.168.0.2")], connections: [] }, 14003, true)[0]).toMatchObject({ level: "danger", detail: expect.stringContaining("컨테이너 안에서") });
   });
 
@@ -56,8 +57,8 @@ describe("서버 보안 점검 (#269)", () => {
     expect(loginItem(database).level).toBe("ok");
     add.run("auth.login.failed", JSON.stringify({ ip: "172.17.0.1", clientIp: "192.168.0.9" }), "-1 day"); add.run("auth.login.failed", JSON.stringify({ ip: "172.17.0.1", clientIp: "8.8.8.8" }), "-1 day");
     add.run("auth.login.failed", JSON.stringify({ ip: "192.168.0.9" }), "-8 days"); add.run("auth.login", JSON.stringify({ ip: "192.168.0.9" }), "-1 day");
-    expect(loginItem(database)).toMatchObject({ level: "info", title: expect.stringContaining("실패 1번"), detail: expect.stringMatching(/^192\.168\.0\.9 · 1번.*\n외부 주소에서 온 실패는 1번/) });
-    for (let index = 0; index < 4; index += 1) add.run("auth.login.rate_limited", JSON.stringify({ ip: "192.168.0.9" }), "-1 hour");
+    expect(loginItem(database)).toMatchObject({ level: "info", title: expect.stringContaining("실패 1번"), detail: expect.stringMatching(/^192\.168\.0\.9 · 1번.*\n외부 주소로 기록된 실패는 1번/) });
+    for (let index = 0; index < 4; index += 1) add.run("auth.one_time_login.failed", JSON.stringify({ ip: "192.168.0.9" }), "-1 hour");
     expect(loginItem(database).level).toBe("warn");
   });
 
@@ -73,6 +74,8 @@ describe("서버 보안 점검 (#269)", () => {
     // 임시 계정은 곧 사라지고 민감한 설정을 바꿀 수 없어 세지 않는다.
     database.prepare("INSERT INTO users(username, password_hash, role, temporary_expires_at) VALUES ('temp', 'x', 'admin', '2099-01-01')").run();
     expect(trustItem(database, { host: "127.0.0.1" })).toMatchObject({ level: "ok" });
+    // 프록시나 터널로 공개한 주소가 있으면 이 컴퓨터에서만 접속하는 것이 아니다.
+    expect(trustItem(database, { host: "127.0.0.1", publicUrl: "https://wam.example.com" })).toMatchObject({ level: "warn" });
     expect(trustItem(database, { host: "0.0.0.0" })).toMatchObject({ level: "warn", title: expect.stringContaining("관리자 1명"), fix: expect.stringContaining("TRUSTED_NETWORKS") });
     expect(trustItem(database, { host: "0.0.0.0", trustedNetworks: ["192.168.0.0/24"] })).toMatchObject({ level: "warn", detail: expect.stringContaining("192.168.0.0/24") });
     database.prepare("INSERT INTO user_mfa(user_id, encrypted_secret, nonce, auth_tag, enabled_at) VALUES (?, 'x', 'x', 'x', '2026-01-01')").run(id);
@@ -81,8 +84,20 @@ describe("서버 보안 점검 (#269)", () => {
   });
 
   it("sshd 설정은 먼저 적힌 값을 쓰고 Match 아래와 주석은 보지 않는다", () => {
-    expect(parseSshd(["PasswordAuthentication no\n", "PasswordAuthentication yes\nPermitRootLogin yes\n"])).toEqual({ password: false, root: "yes" });
-    expect(parseSshd(["# PasswordAuthentication no\nMatch User a\n  PasswordAuthentication no\n"])).toEqual({ password: true, root: "prohibit-password" });
+    const parse = (main: string, extra: Record<string, string> = {}) => parseSshd("main", (name) => name === "main" ? [main] : extra[name] === undefined ? [] : [extra[name]]);
+    expect(parse("Include d/*.conf\nPasswordAuthentication yes\nPermitRootLogin yes\n", { "d/*.conf": "PasswordAuthentication no # 키만\n" })).toEqual({ password: false, conditional: false, root: "yes" });
+    // Include가 없거나 뒤에 있으면 앞에 적힌 값이 쓰인다.
+    expect(parse("PasswordAuthentication yes\nInclude d/*.conf\n", { "d/*.conf": "PasswordAuthentication no\n" }).password).toBe(true);
+    expect(parse("# PasswordAuthentication no\nMatch User a\n  PasswordAuthentication no\n")).toEqual({ password: true, conditional: false, root: "prohibit-password" });
+    expect(parse("PasswordAuthentication no\nMatch Address 192.168.0.0/16\n  PasswordAuthentication yes\n")).toMatchObject({ password: false, conditional: true });
+    // PAM을 쓰면 대화형 인증으로도 비밀번호를 묻는다.
+    for (const [text, password] of [["KbdInteractiveAuthentication yes", true], ["ChallengeResponseAuthentication yes", true], ["UsePAM yes", true], ["UsePAM yes\nKbdInteractiveAuthentication no", false]] as const) expect(parse(`PasswordAuthentication no\n${text}\n`).password, text).toBe(password);
+  });
+
+  it("방화벽이 켜져 있어도 기본으로 받아들이면 막는 것으로 보지 않는다", () => {
+    expect([ufwBlocks("Status: active\nDefault: deny (incoming), allow (outgoing)"), ufwBlocks("Status: active\nDefault: allow (incoming), allow (outgoing)"), ufwBlocks("Status: inactive")]).toEqual([true, false, false]);
+    const nft = (policy: string, rule: string): string => `table inet filter {\n\tchain input {\n\t\ttype filter hook input priority filter; policy ${policy};\n\t\t${rule}\n\t}\n}`;
+    expect([nftBlocks(nft("drop", "tcp dport 22 accept")), nftBlocks(nft("drop", "counter packets 3 bytes 9 accept")), nftBlocks(nft("accept", "tcp dport 22 drop")), nftBlocks("")]).toEqual([true, false, false, false]);
   });
 
   it.skipIf(WINDOWS)("비밀 파일은 권한만 보고, 막힌 폴더 안의 파일은 알리지 않는다", () => {
@@ -95,6 +110,9 @@ describe("서버 보안 점검 (#269)", () => {
     expect(item).toMatchObject({ level: "warn", title: expect.stringContaining("1개"), detail: expect.stringContaining(".env") });
     expect(JSON.stringify(item)).not.toContain("절대보이면안됨");
     fs.chmodSync(env, 0o600); expect(check().level).toBe("ok");
+    // 데이터 폴더에 새로 생긴 서명 키도 이름으로 찾는다.
+    fs.chmodSync(config.dataDir, 0o755); for (const name of fs.readdirSync(config.dataDir)) fs.chmodSync(path.join(config.dataDir, name), 0o600);
+    fs.writeFileSync(path.join(config.dataDir, "login-device-secret"), "x"); fs.chmodSync(path.join(config.dataDir, "login-device-secret"), 0o644); expect(check()).toMatchObject({ level: "warn", detail: expect.stringContaining("login-device-secret") });
     expect(secretFileItem(config, "win32").level).toBe("unknown");
   });
 

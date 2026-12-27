@@ -143,6 +143,7 @@ describe("GitWorkspaceService", () => {
     // 정상 저장소의 하위 폴더, 연결된 worktree, 하위 모듈은 그대로 쓸 수 있다.
     fs.mkdirSync(path.join(repo, "sub-folder")); const linked = path.join(root, "linked"); git(repo, "worktree", "add", "-q", linked); git(repo, "submodule", "--quiet", "add", other, "module");
     for (const folder of [repo, path.join(repo, "sub-folder"), linked, path.join(repo, "module")]) expect(await hasPlainWorktreeRecords(folder), folder).toBe(true);
+    const record = path.join(repo, ".git", "worktrees", "linked"); fs.writeFileSync(path.join(record, "gitdir"), `${path.relative(record, path.join(linked, ".git"))}\n`); expect(await hasPlainWorktreeRecords(linked)).toBe(true);
     // .git 파일이나 commondir로 옆 저장소를 가리키면 건드리지 않는다.
     const fake = path.join(root, "fake"); fs.mkdirSync(fake); fs.writeFileSync(path.join(fake, ".git"), `gitdir: ${path.join(other, ".git")}\n`); expect(await hasPlainWorktreeRecords(fake)).toBe(false);
     fs.writeFileSync(path.join(repo, ".git", "commondir"), `${path.join(other, ".git")}\n`);

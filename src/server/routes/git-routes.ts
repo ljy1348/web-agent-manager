@@ -250,8 +250,8 @@ function withoutDelegatedWork(database: AppDatabase, projectId: number, info: Gi
   const rows = database.prepare("SELECT git_branch AS branch FROM chats WHERE project_id = ? AND origin <> 'user' AND worktree_path IS NOT NULL").all(projectId) as Array<{ branch: string | null }>;
   const hidden = new Set([...rows.map(({ branch }) => branch), ...info.worktrees.filter((item) => item.path !== info.path).map((item) => item.branch)]);
   // 원격 이름은 origin이 아닐 수 있어 앞부분을 하나씩 떼며 견준다.
-  const delegated = (name: string): boolean => { const parts = name.split("/"); return parts.some((_, index) => { const rest = parts.slice(index).join("/"); return hidden.has(rest) || (index <= 1 ? /^wam\// : /^wam\/[0-9a-f]{8}\//).test(rest); }); };
-  const branches = info.branches.filter(({ name }) => name === info.branch || !delegated(name));
+  const delegated = (name: string, remote: boolean): boolean => { if (!remote) return hidden.has(name) || name.startsWith("wam/"); const parts = name.split("/").slice(1); return parts.some((_, index) => { const rest = parts.slice(index).join("/"); return hidden.has(rest) || (index === 0 ? /^wam\// : /^wam\/[0-9a-f]{8}\//).test(rest); }); };
+  const branches = info.branches.filter(({ name, remote }) => name === info.branch || !delegated(name, remote));
   return { ...info, worktrees: [], branches: branches.map((item) => ({ ...item, checkedOutPath: null })) };
 }
 

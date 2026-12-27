@@ -122,8 +122,8 @@ async function ownsRepository(cwd: string): Promise<string | null> {
   const [top, gitDir, common, extra] = (await runGitCommand(cwd, ["rev-parse", "--show-toplevel", "--absolute-git-dir", "--git-common-dir"])).stdout.replace(/\r?\n$/, "").split(/\r?\n/);
   if (!common || extra !== undefined) return null;
   const real = fs.realpathSync.native; const dot = path.join(top, ".git"); const [actual, shared] = [real(gitDir), real(path.resolve(cwd, common))];
-  // 연결된 worktree는 원래 저장소의 기록이 이 폴더를 되가리킨다.
-  if (actual !== shared) return path.dirname(actual) === path.join(shared, "worktrees") && real(fs.readFileSync(path.join(actual, "gitdir"), "utf8").trim()) === real(dot) ? shared : null;
+  // 연결된 worktree는 원래 저장소의 기록이 이 폴더를 되가리킨다. Git 2.48부터는 상대 경로로도 적는다.
+  if (actual !== shared) return path.dirname(actual) === path.join(shared, "worktrees") && real(path.resolve(actual, fs.readFileSync(path.join(actual, "gitdir"), "utf8").trim())) === real(dot) ? shared : null;
   const kind = fs.lstatSync(dot);
   if (kind.isDirectory()) return real(dot) === actual ? shared : null;
   if (!kind.isFile()) return null;
