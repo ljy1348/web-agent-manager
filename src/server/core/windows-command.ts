@@ -11,7 +11,10 @@ export interface ResolvedCommand {
 }
 
 // cmd.exe와 그 안의 프로그램이 인자를 원래 글자 그대로 읽게 감싼다.
-function quoteForCmd(value: string): string {
+function quoteForCmd(input: string): string {
+  if (input.includes("\0")) throw new Error("실행 인자에 쓸 수 없는 문자가 있습니다.");
+  // cmd.exe는 따옴표 안에서도 줄바꿈을 명령의 끝으로 읽는다. 뒤가 잘리거나 다른 명령이 되지 않게 한 줄로 잇는다.
+  const value = input.replace(/\s*[\r\n]+\s*/g, " ");
   if (/^[A-Za-z0-9_\-./:=@\\]+$/.test(value)) return value;
   if (!/["%!^&|<>]|\\$/.test(value)) return `"${value}"`;
   // 프로그램은 \"를 따옴표로 읽고, 따옴표 앞의 역슬래시는 두 배로 적어야 그대로 남는다.

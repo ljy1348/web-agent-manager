@@ -169,6 +169,20 @@ function substituteAttachments(content: string, projectId?: number, projectPath?
 // AI 응답을 마크다운으로 렌더링한다(GFM: 표·취소선·작업 목록 포함). 이미지 썸네일은 고정 크기
 // 박스로 그려 가상 스크롤 흔들림을 막고, 클릭 시 전역 ImageLightboxHost로 핀치 줌·더블탭 확대·
 // 드래그 이동 전체화면 뷰어를 열어 채팅 폴링·리렌더에도 뷰어가 닫히지 않게 유지한다.
+// 다른 서버의 그림인지 본다.
+function externalHost(source: string): string | null {
+  try {
+    const url = new URL(source, "http://wam.invalid/");
+    return !/^https?:$/.test(url.protocol) || url.host === "wam.invalid" || (typeof window !== "undefined" && url.origin === window.location.origin) ? null : url.host;
+  } catch { return null; }
+}
+
+// 외부 그림을 바로 불러오면 주소에 넣은 자료가 누르지 않아도 그 서버로 나간다. 주소만 보여주고 누를 때 연다.
+function ExternalImage({ src, host, alt }: { src: string; host: string; alt?: string }): React.ReactElement {
+  const label = `외부 이미지 열기${alt ? `: ${alt}` : ""} (${host})`;
+  return useContext(InsideLinkContext) ? <span title={src}>{label}</span> : <a href={src} title={src} target="_blank" rel="noreferrer noopener">{label}</a>;
+}
+
 function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile }: { src: string; alt?: string; downloadUrl?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
   const insideLink = useContext(InsideLinkContext);
   const [failed, setFailed] = useState(false);
@@ -458,6 +472,8 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
             downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)}
           />;
         }
+        const host = externalHost(source);
+        if (host) return <ExternalImage src={source} host={host} alt={alt} />;
         const attachmentDownload = isAttachmentUrl(source, projectId)
           ? (source.includes("download=1") ? source : `${source}${source.includes("?") ? "&" : "?"}download=1`)
           : undefined;

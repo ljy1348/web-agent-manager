@@ -163,6 +163,16 @@ describe("첨부 이미지 판정·URL", () => {
     expect(html).not.toContain("release%2Fapp.apk%EB%A5%BC");
   });
 
+  it("외부 그림은 불러오지 않고 주소만 보여준다", () => {
+    const render = (content: string): string => renderToStaticMarkup(React.createElement(MessageBody, { content, projectId: 7, projectPath: "/workspace/repo", chatId: 1 }));
+    for (const source of ["https://evil.example/p.png?d=1", "http://evil.example/p.png", "//evil.example/p.png"]) {
+      const html = render(`![그림](${source})`);
+      expect(html, source).not.toContain("<img"); expect(html, source).toContain("외부 이미지 열기: 그림 (evil.example)");
+    }
+    const linked = render("[![배지](https://evil.example/b.svg)](https://example.com)");
+    expect(linked).not.toContain("<img"); expect(linked.match(/<a /g)).toHaveLength(1);
+  });
+
   it("현재 Claude·Antigravity 채팅의 허용된 세션 산출물만 전용 읽기/다운로드 링크로 연결하고 타 세션·숨김 경로는 차단한다", () => {
     const claudeHtml = renderToStaticMarkup(React.createElement(MessageBody, {
       content: [

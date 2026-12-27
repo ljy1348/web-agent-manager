@@ -44,4 +44,11 @@ describe("Windows 스크립트형 CLI 실행 (#143)", () => {
       fs.rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  it("인자 속 줄바꿈이 cmd.exe의 다른 명령이 되지 않는다", () => {
+    const { args } = resolvePtyCommand("C:\\npm\\grok.cmd", ["--rules", "# 규칙\r\ncalc.exe\n&whoami", "--model", "m"], "win32", "cmd.exe");
+    expect(String(args)).not.toMatch(/[\r\n]/); expect(String(args)).toContain("--model m");
+    expect(resolvePtyCommand("C:\\grok.exe", ["a\nb"], "win32").args).toEqual(["a\nb"]);
+    expect(() => resolvePtyCommand("C:\\npm\\grok.cmd", ["a\0b"], "win32")).toThrow("쓸 수 없는 문자");
+  });
 });

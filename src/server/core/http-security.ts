@@ -7,7 +7,7 @@ const CONTENT_SECURITY_POLICY_DIRECTIVES = [
   "object-src 'none'",
   "form-action 'self'",
   "style-src 'self' 'unsafe-inline'",
-  "img-src 'self' data: blob: https:",
+  "img-src 'self' data: blob:",
   "media-src 'self' blob:",
   "font-src 'self' data:",
   "connect-src 'self' ws: wss:",
