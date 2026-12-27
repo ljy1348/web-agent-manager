@@ -1,4 +1,5 @@
 import type { Json } from "../types";
+import { t } from "./i18n";
 
 const KST_OFFSET_MS = 9 * 60 * 60_000;
 const MONTHS: Record<string, number> = {
@@ -67,7 +68,7 @@ export function formatUsageResetAt(value: unknown, now: Date = new Date()): stri
   if (!date) return value;
   const kst = new Date(date.getTime() + KST_OFFSET_MS);
   const pad = (part: number): string => String(part).padStart(2, "0");
-  return `${pad(kst.getUTCMonth() + 1)}월 ${pad(kst.getUTCDate())}일 ${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())}`;
+  return t("{month}월 {day}일 {time}", { month: pad(kst.getUTCMonth() + 1), day: pad(kst.getUTCDate()), time: `${pad(kst.getUTCHours())}:${pad(kst.getUTCMinutes())}` });
 }
 
 // 초기화 시각까지 남은 시간을 위젯과 동일한 짧은 표기("3h 35m", "45m", "2d 4h")로 바꾼다.
@@ -177,19 +178,19 @@ export function bytes(value: number): string {
 
 // 사용량 상태 코드를 화면에 그대로 노출하지 않고 사람이 읽을 문구로 바꾼다.
 export function usageErrorLabel(code: string | null | undefined): string {
-  if (!code) return "조회 중";
+  if (!code) return t("조회 중");
   const labels: Record<string, string> = {
-    auth_required: "로그인이 필요합니다",
-    timeout: "조회 시간이 초과되었습니다",
-    parse_failed: "사용량 화면을 해석하지 못했습니다",
-    cli_exited: "조회용 CLI가 종료되었습니다",
-    rate_limited: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
-    usage_seeded_headers_throttled: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
-    usage_seeded_persisted_throttled: "상세 조회가 제한되어 마지막 직접 확인값을 유지합니다",
-    usage_seeded_headers_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
-    usage_seeded_persisted_refresh_failed: "상세 갱신에 실패해 마지막 직접 확인값을 유지합니다",
-    usage_endpoint_throttled: "조회가 잦아 공급자가 잠시 제한했습니다. 마지막 확인값을 유지하고 자동으로 다시 조회합니다",
-    usage_refreshing: "사용량 상세 정보를 갱신하는 중입니다",
+    auth_required: t("로그인이 필요합니다"),
+    timeout: t("조회 시간이 초과되었습니다"),
+    parse_failed: t("사용량 화면을 해석하지 못했습니다"),
+    cli_exited: t("조회용 CLI가 종료되었습니다"),
+    rate_limited: t("상세 조회가 제한되어 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_headers_throttled: t("상세 조회가 제한되어 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_persisted_throttled: t("상세 조회가 제한되어 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_headers_refresh_failed: t("상세 갱신에 실패해 마지막 직접 확인값을 유지합니다"),
+    usage_seeded_persisted_refresh_failed: t("상세 갱신에 실패해 마지막 직접 확인값을 유지합니다"),
+    usage_endpoint_throttled: t("조회가 잦아 공급자가 잠시 제한했습니다. 마지막 확인값을 유지하고 자동으로 다시 조회합니다"),
+    usage_refreshing: t("사용량 상세 정보를 갱신하는 중입니다"),
   };
   return labels[code] ?? code;
 }
@@ -200,9 +201,9 @@ export function elapsedLabel(value: unknown, now: Date = new Date()): string | n
   const date = new Date(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(value) ? `${value.replace(" ", "T")}Z` : value);
   const minutes = Math.floor((now.getTime() - date.getTime()) / 60_000);
   if (Number.isNaN(minutes)) return null;
-  if (minutes < 1) return "방금부터";
-  if (minutes < 60) return `${minutes}분째`;
-  return minutes < 1_440 ? `${Math.floor(minutes / 60)}시간째` : `${Math.floor(minutes / 1_440)}일째`;
+  if (minutes < 1) return t("방금부터");
+  if (minutes < 60) return t("{count}분째", { count: minutes });
+  return minutes < 1_440 ? t("{count}시간째", { count: Math.floor(minutes / 60) }) : t("{count}일째", { count: Math.floor(minutes / 1_440) });
 }
 
 // 최근 직접 확인값을 안전하게 보존한 Claude fallback은 사용자 quota 초과나 계정 장애가 아니다.
@@ -221,5 +222,5 @@ export function isUsageFallbackNotice(code: string | null | undefined): boolean 
 // 같은 공급자의 사용량이 여럿일 때만 구분할 계정 이름을 돌려준다(#119).
 export function usageAccountLabel(usage: Json[], item: Json): string | null {
   const shared = usage.filter((other) => other.provider === item.provider).length > 1;
-  return shared ? item.account_label || `계정 ${item.account_id}` : null;
+  return shared ? item.account_label || t("계정 {id}", { id: item.account_id }) : null;
 }

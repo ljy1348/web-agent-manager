@@ -1,10 +1,12 @@
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
+import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
+import { TRANSLATION_READY } from "../../lib/i18n";
+import { LanguageCard } from "./LanguageCard";
 import { WorkRoutingCard } from "./WorkRoutingCard";
 import { MessengerSettingsCard } from "./MessengerSettingsCard";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
@@ -694,6 +696,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "cli", group: "계정·보안", title: "CLI 계정·인증", description: "Codex·Claude·Grok·Antigravity·GitHub 로그인과 계정 슬롯", icon: SquareTerminal, onOpen: onOpenCliAuth },
       { id: "one-time", group: "계정·보안", title: "일회용 임시 로그인", description: "다른 기기용 8자리 1회 코드 발급", icon: Ticket, render: () => <OneTimeLoginCard /> },
     ] as SettingsItem[] : []),
+    ...(TRANSLATION_READY ? [{ id: "language", group: "운영", title: "언어", description: "이 기기의 화면 언어", icon: Languages, render: () => <LanguageCard /> } as SettingsItem] : []),
     { id: "browser", group: "알림", title: "브라우저 알림", description: "이 기기에서 작업 완료 알림 받기", icon: Bell, status: browserStatus, render: () => <BrowserNotificationCard permission={notificationPermission} supported={notificationsSupported} onEnable={onEnableNotifications} /> },
     ...(admin ? [
       { id: "push", group: "알림", title: "Android 앱 푸시", description: "FCM 등록 기기와 테스트 알림", icon: Smartphone, render: () => <MobilePushSettingsCard /> },

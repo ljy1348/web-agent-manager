@@ -1,3 +1,5 @@
+import { serverText, t } from "./lib/i18n";
+
 let csrfToken = "";
 let activeFederationNodeId: string | null = null;
 
@@ -37,7 +39,7 @@ export class ApiError extends Error {
 // 성공 응답을 받다가 연결이 끊긴 경우. fetch의 네트워크 오류와 똑같이 다루도록 TypeError로 둔다(#242).
 export class InterruptedResponseError extends TypeError {
   constructor() {
-    super("응답을 받는 중에 연결이 끊겼습니다. 다시 시도해 주세요.");
+    super(t("응답을 받는 중에 연결이 끊겼습니다. 다시 시도해 주세요."));
     this.name = "InterruptedResponseError";
   }
 }
@@ -123,7 +125,7 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
   });
   console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: maskForLog(data) });
   if (!response.ok) {
-    const message = data.error || `HTTP ${response.status}`;
+    const message = serverText(data) || `HTTP ${response.status}`;
     // 원격 WAM이 중계한 응답은 이 WAM의 세션·네트워크로 해결할 수 없으므로 전역 처리하지 않는다.
     const upstream = response.headers.get("x-wam-federation-upstream") === "1";
     if (response.status === 401 && !upstream) notifyAuthenticationRequired();
@@ -148,14 +150,14 @@ export function uploadFile(path: string, form: FormData, onProgress?: (fraction:
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(event.loaded / event.total);
     };
-    xhr.onerror = () => reject(new Error("네트워크 오류로 업로드에 실패했습니다."));
+    xhr.onerror = () => reject(new Error(t("네트워크 오류로 업로드에 실패했습니다.")));
     xhr.onload = () => {
       let data: any = {};
       try { data = xhr.responseText ? JSON.parse(xhr.responseText) : {}; } catch { /* 빈 응답 등은 무시 */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(data);
       else {
         if (xhr.status === 401) notifyAuthenticationRequired();
-        reject(new ApiError(data.error || `HTTP ${xhr.status}`, xhr.status));
+        reject(new ApiError(serverText(data) || `HTTP ${xhr.status}`, xhr.status));
       }
     };
     xhr.send(form);

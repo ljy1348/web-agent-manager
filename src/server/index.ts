@@ -130,6 +130,7 @@ import { ProjectTransferReceiver, ProjectTransferSender } from "./services/proje
 import { createProjectTransferRouter } from "./routes/project-transfer-routes";
 import { createCredentialSyncRouter } from "./routes/credential-sync-routes";
 import { agentSocketPath } from "./core/agent-socket";
+import { errorBody } from "./core/text-error";
 import { setTerminalBackend } from "./services/direct-terminal";
 import { GithubProjectService } from "./services/github-projects";
 
@@ -513,12 +514,11 @@ async function main(): Promise<void> {
   }
 
   app.use((error: unknown, request: Request, response: Response, _next: NextFunction) => {
-    const message = error instanceof Error ? error.message : "서버 오류가 발생했습니다.";
     const statusCode = typeof (error as { statusCode?: unknown })?.statusCode === "number"
       ? (error as { statusCode: number }).statusCode
       : 400;
     log.error("API 오류 응답", { method: request.method, path: loggedPath(request.originalUrl), error });
-    response.status(statusCode).json({ error: message });
+    response.status(statusCode).json(errorBody(error));
   });
 
   const registeredProjects = database.prepare("SELECT path FROM projects WHERE active = 1").all() as Array<{ path: string }>;
