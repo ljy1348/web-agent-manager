@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api, ApiError, getActiveFederationNode } from "../../api";
 import type { Json } from "../../types";
 import { PROVIDER_LABELS } from "../../../shared/providers";
-import { CodeOptions, SecurityScanDialog } from "./SecurityScanDialog";
+import { CodeOptions, ScanFiles, SecurityScanDialog, useScanFiles } from "./SecurityScanDialog";
 
 const REFRESH_MS = 10_000;
 const SEVERITY: Record<string, string> = { critical: "치명적", high: "높음", medium: "보통", low: "낮음" };
@@ -26,6 +26,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
   const [chosen, setChosen] = useState<number[]>([]);
   const [open, setOpen] = useState(false);
   const [recheck, setRecheck] = useState<{ codes: Json[]; code: string } | null>(null);
+  const files = useScanFiles(chatId, recheck ? recheck.code : null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const active = scan?.status === "running";
@@ -84,7 +85,8 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
     {!active && unresolved.length > 0 && !recheck && <button type="button" className="chat-detail-more" disabled={saving} onClick={() => void openRecheck()}>이미 고쳤으면 다시 확인만 하기</button>}
     {!active && unresolved.length > 0 && recheck && <div className="security-recheck">
       <label>확인할 코드<select value={recheck.code} onChange={(event) => setRecheck({ ...recheck, code: event.target.value })}><CodeOptions codes={recheck.codes} /></select></label>
-      <button type="button" className="primary" disabled={saving} onClick={() => void send("/retest", { method: "POST", body: JSON.stringify({ code: recheck.code, ...(chosen.length ? { ids: chosen } : {}) }) })}>{chosen.length || unresolved.length}개 다시 확인</button>
+      <ScanFiles files={files} />
+      <button type="button" className="primary" disabled={saving || !files} onClick={() => void send("/retest", { method: "POST", body: JSON.stringify({ code: recheck.code, files: files?.chosen ?? [], ...(chosen.length ? { ids: chosen } : {}) }) })}>{chosen.length || unresolved.length}개 다시 확인</button>
     </div>}
     {rejected.length > 0 && <details><summary>문제가 아니라고 본 것 {rejected.length}개</summary><ul className="security-findings">{rejected.map(row)}</ul></details>}
     {scan && scan.notes.length > 0 && <details><summary>검사한 범위</summary><p className="goal-panel-text">{[scan.overview, ...scan.notes].filter(Boolean).join("\n\n")}</p></details>}

@@ -852,9 +852,9 @@
 .assignment-dialog fieldset { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
 .assignment-dialog legend { margin-bottom: 6px; padding: 0; color: #4a5a51; font-size: 12px; }
 .assignment-dialog .check-row { font-size: 14px; }
-.assignment-dialog .scan-files { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; }
-.assignment-dialog .scan-files > button { justify-self: start; }
-.assignment-dialog .scan-files span { min-width: 0; overflow-wrap: anywhere; }
+.scan-files { display: grid; gap: 4px; max-height: 220px; overflow-y: auto; }
+.scan-files > button { justify-self: start; }
+.scan-files span { min-width: 0; overflow-wrap: anywhere; }
 .assignment-dialog .scan-finders { grid-template-columns: 1fr 1fr; column-gap: 12px; }
 .assignment-dialog textarea { line-height: 1.5; resize: vertical; }
 .assignment-dialog summary { min-height: 32px; cursor: pointer; font-size: 14px; line-height: 32px; }
@@ -866,6 +866,8 @@
 .security-panel .security-findings { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
 .security-recheck { display: grid; gap: 8px; margin-top: 8px; font-size: 13px; }
 .security-recheck label { display: grid; gap: 4px; }
+.security-recheck .check-row { display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; }
+.security-recheck .check-row input { flex: none; width: 16px; height: 16px; }
 .security-recheck select { width: 100%; min-width: 0; }
 .security-recheck :is(select, button) { min-height: 44px; }
 @media (max-width: 760px) { .security-recheck select { font-size: 16px; } }

@@ -14,7 +14,7 @@ const FILTER_KEYS = "^(filter\\..*\\.(clean|smudge|process)|lfs\\.(extension\\..
 // 널리 쓰는 도구가 설치할 때 적는 모양 그대로만 저장소 설정에서도 허용한다.
 const KNOWN_FILTER = /^"?git-(?:lfs|crypt)"? [a-z-]+(?: --key-name=[\w-]+| --skip)?(?: -- %f)?$/;
 
-export interface GitOptions { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; isolateFilters?: boolean }
+export interface GitOptions { timeout?: number; maxBuffer?: number; env?: NodeJS.ProcessEnv; isolateFilters?: boolean; input?: string }
 
 // `-c 값`, `--literal-pathspecs`처럼 앞에 붙는 옵션을 건너뛰고 실제 명령의 위치를 찾는다.
 function commandIndex(args: string[]): number {
@@ -52,5 +52,11 @@ export async function gitInvocation(cwd: string, args: string[], options: Pick<G
 // WAM의 모든 Git 실행이 거치는 함수
 export async function runGitCommand(cwd: string, args: string[], options: GitOptions = {}): Promise<{ stdout: string; stderr: string }> {
   const call = await gitInvocation(cwd, args, options);
-  return execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024 });
+  const running = execute("git", call.args, { cwd, env: call.env, timeout: options.timeout ?? 30_000, maxBuffer: options.maxBuffer ?? 5 * 1024 * 1024 });
+  if (options.input !== undefined) {
+    // 다 읽기 전에 Git이 끝나면 쓰기 오류가 난다. 실패한 이유는 Git의 종료 결과로 알린다.
+    running.child.stdin?.on("error", () => undefined);
+    running.child.stdin?.end(options.input);
+  }
+  return running;
 }

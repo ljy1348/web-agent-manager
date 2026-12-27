@@ -75,18 +75,57 @@ describe("검사 사본에 들어갈 파일", () => {
     for (const file of normal) expect(read(file), file).toBe("코드");
   });
 
-  it("뺀 파일은 커밋된 내용만 남고, 검사 도중 생긴 파일은 넣지 않는다", async () => {
-    const { work, service, requests, start, reply } = setup();
+  it("고른 파일만 넣고, 뺀 파일은 커밋된 내용만 남으며, 검사 도중 생긴 파일은 넣지 않는다", async () => {
+    const { work, service, requests, start, reply, latest } = setup();
     write(work, "src/a.ts", "고치는 중"); write(work, " 앞 빈칸[1].txt", "내부 메모"); write(work, "넣을 것.txt", "넣음"); fs.mkdirSync(path.join(work, "빈 폴더"));
     const shown = await service.files(1, null);
     expect(shown).toEqual({ files: expect.arrayContaining(["src/a.ts", " 앞 빈칸[1].txt", "넣을 것.txt"]), total: 3 });
-    await start({ excluded: ["src/a.ts", " 앞 빈칸[1].txt", 3, ""] });
+    write(work, "창을 연 뒤 생긴 키.txt", "보여 준 적 없음");
+    await start({ files: ["넣을 것.txt", "없는 파일.txt", 3, ""] });
+    expect(latest()).toMatchObject({ notes: [] }); expect(JSON.stringify(latest())).not.toContain("넣을 것");
     let read = await unpack(requests[0].bundle);
-    expect([read("src/a.ts"), read(" 앞 빈칸[1].txt"), read("넣을 것.txt")]).toEqual(["코드", null, "넣음"]);
+    expect([read("src/a.ts"), read(" 앞 빈칸[1].txt"), read("넣을 것.txt"), read("창을 연 뒤 생긴 키.txt")]).toEqual(["코드", null, "넣음", null]);
     write(work, "나중에 생긴 메모.txt", "보여 준 적 없음"); await reply(1, MAP);
     read = await unpack(requests[1].bundle);
     expect([read("나중에 생긴 메모.txt"), read(" 앞 빈칸[1].txt"), read("넣을 것.txt")]).toEqual([null, null, "넣음"]);
     expect(git(work, "status", "--porcelain")).toContain("src/a.ts");
+  });
+
+  it("목록을 보내지 않은 검사와 다시 확인은 커밋된 코드만 보내고, 다시 확인할 폴더의 파일도 보고 고른다", async () => {
+    const { root, work, service, requests, start, reply, latest, settled } = setup();
+    write(work, "운영-접속정보.txt", "비밀"); await start({ depth: "quick" });
+    expect((await unpack(requests[0].bundle))("운영-접속정보.txt")).toBeNull(); expect(latest().notes.at(-1)).toContain("파일 1개는 사본에서 뺐습니다");
+    await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    const other = path.join(root, "다른 폴더"); git(work, "worktree", "add", "-q", "-b", "fix/one", other); write(other, "serviceAccountKey.json", "비밀"); write(other, "고친 것.txt", "고침");
+    expect((await service.files(1, "fix/one")).files.sort()).toEqual(["serviceAccountKey.json", "고친 것.txt"].sort());
+    await service.retest(1, { code: "fix/one", files: ["고친 것.txt"] }, user); await settled();
+    let read = await unpack(requests[2].bundle); expect([read("고친 것.txt"), read("serviceAccountKey.json")]).toEqual(["고침", null]);
+    await reply(3, json({ results: [{ id: 1, verdict: "open" }], findings: [] }));
+    await service.retest(1, { code: "fix/one" }, user); await settled();
+    read = await unpack(requests[3].bundle); expect([read("고친 것.txt"), read("serviceAccountKey.json")]).toEqual([null, null]);
+  });
+
+  it("고친 뒤 자동으로 확인할 때는 고치면서 바뀐 것과 본 것만 넣고, 원래 있던 파일은 빼고 알린다", async () => {
+    const { root, work, service, requests, start, reply, latest, settled, world } = setup();
+    const old = path.join(root, "원래 있던 곳"); git(work, "worktree", "add", "-q", "-b", "old", old); write(old, "내 키.txt", "비밀");
+    write(work, "본 것.txt", "봄"); write(work, "안 본 것.txt", "비밀");
+    await start({ depth: "quick", files: ["본 것.txt"] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+    const fix = async (code: string, change: () => void): Promise<(file: string) => string | null> => {
+      const count = world.states.size; world.answer = null; service.fix(1, { ids: [1] }, user); await settled(); change();
+      world.answer = json({ code, results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll();
+      const read = await unpack(requests[count].bundle); await reply(count + 1, json({ results: [{ id: 1, verdict: "open" }], findings: [] })); return read;
+    };
+    let read = await fix("", () => { write(work, "src/a.ts", "고침"); write(work, "tests/a.test.ts", "새 시험"); });
+    expect([read("src/a.ts"), read("tests/a.test.ts"), read("본 것.txt"), read("안 본 것.txt")]).toEqual(["고침", "새 시험", "봄", null]);
+    expect(latest().notes.at(-1)).toContain("고르세요: 안 본 것.txt");
+    // 앞에서 고친 것은 다음 번에도 그대로 들어간다.
+    read = await fix("", () => write(work, "src/b.ts", "더 고침"));
+    expect([read("src/a.ts"), read("src/b.ts"), read("안 본 것.txt")]).toEqual(["고침", "더 고침", null]);
+    read = await fix("old", () => write(old, "src/a.ts", "여기서 고침"));
+    expect([read("src/a.ts"), read("내 키.txt")]).toEqual(["여기서 고침", null]);
+    // 고치면서 새로 만든 폴더의 파일은 모두 고친 쪽이 만든 것이다.
+    const made = path.join(root, "새 폴더"); read = await fix("fix/new", () => { git(work, "worktree", "add", "-q", "-b", "fix/new", made); write(made, "src/c.ts", "새로 고침"); });
+    expect(read("src/c.ts")).toBe("새로 고침");
   });
 
   it("커밋이 없는 저장소와 브랜치만 고른 때에도 목록이 맞다", async () => {
@@ -514,7 +553,7 @@ describe("연결된 컴퓨터에서 취약점 검사 (#213)", () => {
     main.sessions.start(7, false); write(main.directory(1), "src/a.ts", "커밋 전");
     pc.state.reply = (_chat, text) => text.includes(RETRY_PROMPT) ? json({ covered: "전체", findings: [finding("하나")] }) : text.includes("· 확인]") ? json({ results: [{ id: 1, verdict: "confirmed", evidence: "맥에서 재현" }] }) : "json을 빠뜨린 답";
     const { securityScans } = main.bridge;
-    await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex" }, user);
+    await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex", files: ["src/a.ts"] }, user);
     // 그 컴퓨터의 코어 수를 물어 온다(#253).
     expect(JSON.parse((main.database.prepare("SELECT settings_json FROM security_scans").get() as { settings_json: string }).settings_json)).toMatchObject({ cores: 8 });
     // 횟수가 아니라 시간으로 기다린다. 파일이 느린 컴퓨터에서는 사본을 푸는 데 오래 걸린다(#246).
