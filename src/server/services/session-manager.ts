@@ -1494,7 +1494,7 @@ export class SessionManager {
 
   // CLI에 정상 종료를 요청하고 제한 시간 뒤 남은 tmux 세션을 강제 종료한다.
   // user가 null이면 유휴 자동 종료처럼 시스템이 스스로 실행한 종료라 감사 로그에 사용자를 남기지 않는다.
-  async stop(chatId: number, user: AuthUser | null): Promise<void> {
+  async stop(chatId: number, user: AuthUser | null, keepEmpty = false): Promise<void> {
     const chat = this.getChat(chatId);
     if (this.structuredTransport?.owns(chatId)) {
       this.setStatus(chatId, "stopping", null);
@@ -1502,7 +1502,7 @@ export class SessionManager {
       this.structuredTransport.stop(chatId);
       this.clearChatCaches(chatId);
       writeAudit(this.database, user?.id ?? null, "terminal.stop", "chat", chatId, { transport: "app_server" });
-      this.removeEmptyChatAfterTerminalExit(chatId);
+      if (!keepEmpty) this.removeEmptyChatAfterTerminalExit(chatId);
       return;
     }
     this.setStatus(chatId, "stopping", null);
@@ -1532,7 +1532,8 @@ export class SessionManager {
     this.clearChatCaches(chatId);
     this.setStatus(chatId, "stopped", null);
     writeAudit(this.database, user?.id ?? null, "terminal.stop", "chat", chatId);
-    this.removeEmptyChatAfterTerminalExit(chatId);
+    // 곧바로 다시 켤 채팅(#267)은 대화가 비어 있어도 지우지 않는다.
+    if (!keepEmpty) this.removeEmptyChatAfterTerminalExit(chatId);
   }
 
   // 서버 종료 시 tmux는 유지하고 연결된 PTY 클라이언트만 정리한다.

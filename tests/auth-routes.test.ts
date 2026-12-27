@@ -323,7 +323,7 @@ describe("인증 라우트 보안", () => {
     "POST /agent-delegations", "POST /chats/1/subagents/discussions/1/continue", "POST /chats/1/subagents/discussions/1/pause",
     "POST /chats/1/security-scan", "POST /chats/1/security-scan/fix", "POST /chats/1/security-scan/retest", "POST /chats/1/security-scan/dismiss",
     // 되돌릴 수 있는 Git·파일·이슈 작업.
-    "POST /projects/1/git/branch", "POST /projects/1/git/worktree", "POST /projects/1/git/commit", "POST /projects/1/files/upload", "PUT /projects/1/files/content", "POST /projects/1/files/archive",
+    "POST /projects/1/git/branch", "POST /projects/1/git/worktree", "POST /projects/1/git/move", "POST /projects/1/git/commit", "POST /projects/1/files/upload", "PUT /projects/1/files/content", "POST /projects/1/files/archive",
     "POST /projects/1/github/issue", "POST /projects/1/github/issue/1/comment", "POST /projects/1/github/issue/1/close", "POST /projects/1/github/issue/1/reopen", "POST /projects/1/github/pr",
     "POST /projects/1/github/pr/1/comment", "POST /projects/1/github/pr/1/review", "POST /projects/1/github/pr/1/reopen", "POST /projects/1/github/run/1/rerun",
     // 비밀을 내보내거나 실행 권한을 바꾸지 않는 설정과 시험.

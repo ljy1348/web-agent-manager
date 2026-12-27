@@ -3,6 +3,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
+import type { ChatMoveResult } from "./chat-move";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } from "../providers/provider";
@@ -88,6 +89,8 @@ interface AgentBridgeDependencies {
   projectlessProject?: () => { id: number; path: string };
   federation?: Pick<FederationService, "list" | "request">;
   notifications?: Notifier;
+  // 에이전트가 자기 채팅을 다른 worktree로 옮기는 서비스(#267).
+  moves?: { request(chatId: number, folder: string, user: null): Promise<ChatMoveResult> };
   // 네 공급자가 함께 쓰는 규칙(#165).
   sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
   socketPath: string;
@@ -400,6 +403,7 @@ export class AgentBridge {
       case "context.get": return this.getContext(params);
       case "context.snapshot": return this.createSnapshot(params);
       case "computers.list": return placeOptions({ computers: async () => await this.dependencies.remote?.computers() ?? [], docker: (place) => this.dockerAt(place) });
+      case "chat.move": return this.moveChat(params);
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
       case "delegation.send": return this.dispatch(params);
@@ -417,6 +421,16 @@ export class AgentBridge {
       case "orchestration.status": return this.requireOrchestrations().status(params);
       default: throw new Error(`지원하지 않는 브리지 메서드입니다: ${request.method}`);
     }
+  }
+
+  // 부른 채팅만 옮길 수 있다. 채팅 번호는 서버가 확인한 값이다(#267).
+  private async moveChat(params: Record<string, unknown>): Promise<unknown> {
+    const { moves } = this.dependencies;
+    if (!moves) throw new Error("이 서버에서는 채팅을 옮길 수 없습니다.");
+    if (!Number.isInteger(params.sourceChatId)) throw new Error("WAM 채팅에서만 옮길 수 있습니다.");
+    if (typeof params.path !== "string" || !path.isAbsolute(params.path)) throw new Error("옮길 worktree의 절대 경로가 필요합니다.");
+    const result = await moves.request(Number(params.sourceChatId), params.path, null);
+    return { ...result, message: result.state === "moved" ? "이미 이 폴더에서 일하고 있습니다." : "예약했습니다. 이제 턴을 마치세요. 뒤에서 도는 작업까지 끝나면 CLI를 새 폴더에서 다시 켜고 새 메시지로 알립니다." };
   }
 
   // 다른 컴퓨터를 지정한 위임인지 본다.

@@ -912,18 +912,19 @@ export class CodexAdapter implements ProviderAdapter {
   constructor(private readonly hookArgs: string[] = [], private readonly hookEnvironment: Record<string, string> = {}) {}
 
   // 새 Codex TUI 또는 저장된 세션 resume 명령을 WAM 훅과 함께 구성한다.
-  createLaunch(_cwd: string, resumeSessionId?: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
+  createLaunch(cwd: string, resumeSessionId?: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const hookArgs = this.hookArgs.length ? [...this.hookArgs, "--dangerously-bypass-hook-trust"] : [];
     const base = this.baseLaunch(resumeSessionId, profile);
-    return { ...base, args: [...base.args, ...hookArgs], env: this.hookEnvironment };
+    // 이어 켠 대화는 폴더를 주지 않으면 처음 시작한 폴더에서 일한다(0.180.0 실측, #267).
+    return { ...base, args: [...base.args, "-C", cwd, ...hookArgs], env: this.hookEnvironment };
   }
 
   // Codex TUI 폴백용 네이티브 `codex fork <sessionId>` 실행 인자를 구성한다.
-  createForkLaunch(_cwd: string, sourceSessionId: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
+  createForkLaunch(cwd: string, sourceSessionId: string, _newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const hookArgs = this.hookArgs.length ? [...this.hookArgs, "--dangerously-bypass-hook-trust"] : [];
     const base = this.baseLaunch(sourceSessionId, profile);
     const args = base.args[0] === "resume" ? ["fork", ...base.args.slice(1)] : ["fork", sourceSessionId, ...base.args];
-    return { ...base, args: [...args, ...hookArgs], env: this.hookEnvironment };
+    return { ...base, args: [...args, "-C", cwd, ...hookArgs], env: this.hookEnvironment };
   }
 
   // 사용량·모델 조회 PTY는 채팅이 아니므로 훅과 신뢰 우회 플래그 없이 실행한다.

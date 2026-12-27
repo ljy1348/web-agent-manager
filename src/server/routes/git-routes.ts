@@ -10,6 +10,7 @@ import { ghEnvironment, runGitCommand } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
 import { assertGitBranch, type GitWorkspaceService } from "../services/git-workspaces";
+import type { ChatMoveService } from "../services/chat-move";
 import { GitDataCache } from "../services/git-cache";
 import { GitHunkReviewService, type HunkDecision } from "../services/git-hunk-review";
 import { GithubAutoMergeService } from "../services/github-auto-merge";
@@ -244,7 +245,7 @@ async function requestWorkspacePath(database: AppDatabase, workspaces: GitWorksp
 }
 
 // 로컬 Git과 gh CLI 기반 GitHub 관리 API를 구성한다.
-export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspaceService, cache = new GitDataCache(), hunkReviews = new GitHunkReviewService(), autoMerges = new GithubAutoMergeService(run)): Router {
+export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspaceService, cache = new GitDataCache(), hunkReviews = new GitHunkReviewService(), autoMerges = new GithubAutoMergeService(run), moves?: Pick<ChatMoveService, "request" | "cancel">): Router {
   const router = Router();
   // 저장소 상태를 바꾸는 요청이 성공하면 그 프로젝트의 캐시를 버린다. 개별 핸들러마다 무효화를 넣는
   // 대신 여기서 한 번에 처리해야 새 쓰기 API가 늘어나도 옛 상태가 남는 실수를 하지 않는다.
@@ -458,6 +459,21 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         create: Boolean(request.body?.create),
       });
       response.json(workspace);
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 실행 중인 채팅도 대화를 이어 가며 다른 worktree로 옮긴다. 일하는 중이면 끝난 뒤에 옮긴다(#267).
+  router.post("/projects/:id/git/move", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (!workspaces || !moves) throw new Error("채팅 이동이 준비되지 않았습니다.");
+      const projectId = Number(request.params.id);
+      const chatId = Number(request.body?.chatId);
+      // 다른 프로젝트의 채팅이면 여기서 오류가 난다.
+      workspaces.workspacePath(projectId, chatId);
+      if (request.body?.cancel === true) moves.cancel(chatId);
+      else await moves.request(chatId, String(request.body?.path ?? ""), request.authUser!);
+      response.json(await workspaces.describe(projectId, chatId));
     } catch (error) {
       next(error);
     }

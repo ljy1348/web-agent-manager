@@ -538,6 +538,27 @@ export class GrokAdapter implements ProviderAdapter {
     return { command: "grok", args, env: { ...this.hookEnvironment, ...WINDOWS_TERMINAL }, ...WINDOWS_NEWLINE };
   }
 
+  // Grok은 `--cwd`를 줘도 대화를 처음 시작한 폴더에서 일한다(1.0.116 실측). 폴더별로 나눈 기록을 새 폴더 자리로 옮긴다(#267).
+  relocateSession(session: { sessionId: string; historyFile: string }, from: string, to: string): string | null {
+    const folder = path.dirname(session.historyFile);
+    const root = path.dirname(path.dirname(folder));
+    if (!fs.existsSync(folder)) return null;
+    if (path.basename(folder) !== session.sessionId) throw new Error("Grok 대화 기록의 위치를 확인할 수 없습니다.");
+    const target = path.join(root, encodeURIComponent(to), session.sessionId);
+    if (fs.existsSync(target)) throw new Error("새 폴더에 같은 Grok 대화 기록이 이미 있습니다.");
+    const summary = path.join(folder, "summary.json");
+    const data = JSON.parse(fs.readFileSync(summary, "utf8")) as Record<string, any>;
+    if (path.resolve(String(data.info?.cwd ?? "")) !== path.resolve(from)) throw new Error("Grok 대화의 작업 폴더가 채팅과 다릅니다.");
+    data.info.cwd = to;
+    if (typeof data.git_root_dir === "string") data.git_root_dir = `${to}${path.sep}`;
+    const temporary = `${summary}.${process.pid}.tmp`;
+    fs.writeFileSync(temporary, JSON.stringify(data), { mode: fs.statSync(summary).mode });
+    fs.renameSync(temporary, summary);
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.renameSync(folder, target);
+    return path.join(target, path.basename(session.historyFile));
+  }
+
   // 기존 Grok 세션을 네이티브 `--fork-session`으로 분기해 새 UUID 세션으로 연다.
   createForkLaunch(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch {
     const base = this.createLaunch(cwd, sourceSessionId, undefined, profile);

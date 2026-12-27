@@ -290,6 +290,8 @@ export interface ProviderAdapter {
   createForkLaunch?(cwd: string, sourceSessionId: string, newSessionId?: string, profile?: ProviderLaunchProfile): ProviderLaunch;
   // 분기 실행 인자가 없는 공급자(Antigravity): 원래 대화를 연 화면에 command를 넣고, since 뒤에 생긴 새 세션을 find로 찾는다(#231).
   forkInTerminal?: { command: string; find(sourceSessionId: string, since: number): { sessionId: string; historyFile: string } | null };
+  // 대화가 원래 폴더를 기억하는 공급자는 이어 켜기 전에 기록의 폴더를 바꾼다. 기록 파일 위치가 바뀌면 새 위치를 돌려준다(#267).
+  relocateSession?(session: { sessionId: string; historyFile: string }, from: string, to: string): string | null;
   // 사용량·모델 조회 전용 CLI에 더 가벼운 실행 모드가 있으면 일반 채팅 실행과 분리해 제공한다.
   createMonitorLaunch?(cwd: string): ProviderLaunch;
   // 추가 계정의 설정 폴더에서 첫 실행 안내를 넘긴다. trustedWorkspace는 WAM 자신의 폴더를 여는 조회용 실행에만 준다(#125).

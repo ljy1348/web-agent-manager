@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 
 // agy 대화를 분기한 위치. 원래 대화의 lastStep 단계까지가 새 대화에 이어진다.
@@ -103,6 +104,75 @@ export function agyWorkspaceUri(appDataDir: string, conversationId: string): str
   } finally {
     database?.close();
   }
+}
+
+// 최상위와 1번 항목 안에서 이전 폴더 URI와 똑같은 문자열만 새 URI로 바꾼다. 길이도 함께 고쳐 적는다.
+export function replaceWorkspaceUri(data: Buffer, from: string, to: string, nested = false): Buffer {
+  const parts: Buffer[] = [];
+  let offset = 0;
+  const read = (): number => {
+    let value = 0;
+    for (let shift = 0; shift < 49; shift += 7) {
+      if (offset >= data.length) throw new Error("잘린 값");
+      const byte = data[offset++];
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+    // 큰 정수는 값이 필요 없어 끝까지 건너뛰기만 한다.
+    while (offset < data.length && data[offset++] >= 0x80);
+    return value;
+  };
+  const write = (value: number): Buffer => {
+    const bytes: number[] = [];
+    for (; value > 0x7f; value = Math.floor(value / 128)) bytes.push(value % 128 | 0x80);
+    return Buffer.from([...bytes, value]);
+  };
+  while (offset < data.length) {
+    const start = offset;
+    const tag = read();
+    const wire = tag % 8;
+    if (wire === 0) read();
+    else if (wire === 1) offset += 8;
+    else if (wire === 5) offset += 4;
+    else if (wire === 2) {
+      const length = read();
+      if (offset + length > data.length) throw new Error("잘린 값");
+      let body = data.subarray(offset, offset + length);
+      offset += length;
+      if (body.equals(Buffer.from(from))) body = Buffer.from(to);
+      else if (!nested && Math.floor(tag / 8) === 1) body = replaceWorkspaceUri(body, from, to, true);
+      parts.push(write(tag), write(body.length), body);
+      continue;
+    } else throw new Error("모르는 값");
+    if (offset > data.length) throw new Error("잘린 값");
+    parts.push(data.subarray(start, offset));
+  }
+  return Buffer.concat(parts);
+}
+
+// agy는 대화 파일에 적힌 폴더에서 일한다(1.6.4 실측). 꺼진 대화의 폴더를 바꿔, 이어 켜면 새 폴더에서 일하게 한다(#267).
+export function relocateAgyWorkspace(appDataDir: string, conversationId: string, from: string, to: string): void {
+  if (!CONVERSATION_ID.test(conversationId)) throw new Error("agy 대화 ID가 올바르지 않습니다.");
+  const file = conversationDatabase(appDataDir, conversationId);
+  // 한글이나 빈칸을 바꿔 적었는지는 저장된 모양을 따른다.
+  const forms = [[pathToFileURL(from).href, pathToFileURL(to).href], [`file://${from}`, `file://${to}`]];
+  const database = new Database(file, { fileMustExist: true });
+  try {
+    database.transaction(() => {
+      const rows = database.prepare("SELECT id, data FROM trajectory_metadata_blob").all() as Array<{ id: string; data: Buffer }>;
+      let changed = false;
+      for (const row of rows) {
+        const next = forms.reduce((data, [source, target]) => replaceWorkspaceUri(data, source, target), row.data);
+        if (next.equals(row.data)) continue;
+        database.prepare("UPDATE trajectory_metadata_blob SET data = ? WHERE id = ?").run(next, row.id);
+        changed = true;
+      }
+      if (!changed) throw new Error("agy 대화에서 작업 폴더를 찾지 못했습니다.");
+    })();
+  } finally {
+    database.close();
+  }
+  workspaces.delete(file);
 }
 
 // `/fork`를 보낸 뒤 새로 생긴 대화를 찾는다. 같은 원본에서 갈라졌고 since 뒤에 만들어진 것만 인정한다.

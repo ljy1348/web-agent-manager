@@ -12,6 +12,7 @@ import { HistoryFileStates } from "./history-file-states";
 import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
+import { readWorktree } from "./git-workspaces";
 import { managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
 import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
@@ -207,6 +208,8 @@ export class HistorySynchronizer {
   // 파일에서 실제 원본 파일 묶음을 역으로 찾는다. 전체 발견 스캔 때 채워 활성 채팅의 빠른 확인에 쓴다.
   private readonly sourceFilesByHistoryFile = new Map<string, Set<string>>();
   private readonly lastSeenMessageId = new Map<number, string>();
+  // 채팅별로 마지막에 본 기록의 폴더. 폴더가 바뀐 순간을 알아내는 데 쓴다(#267).
+  private readonly sessionFolders = new Map<number, string>();
   private readonly lastSeenTurnEnd = new Map<number, string>();
   // 부모 턴은 끝났지만 위임이 남아 아직 보내지 않은 완료 알림.
   private readonly heldCompletions = new Map<number, HeldCompletion>();
@@ -673,7 +676,16 @@ export class HistorySynchronizer {
       // 새 프로젝트 경로와 달라 위 `<> p.path` 방어를 통과한다) 잘못된 project_id를 매 동기화마다 재확인하며
       // 영구 고착됐다(실사용 보고, 2026-08-14 채팅 #257).
       const registeredProject = this.registeredProject(normalizedPath);
-      const worktreeOwner = registeredProject ? undefined : this.database.prepare(`
+      // CLI가 스스로 옮긴 worktree는 아직 주인 채팅이 없어도 같은 저장소면 그 채팅의 작업 폴더로 본다(#267).
+      const known = this.database.prepare(`SELECT c.id, c.project_id AS projectId, c.worktree_path AS worktree, p.path AS projectPath, m.from_path AS movedFrom FROM chats c JOIN projects p ON p.id = c.project_id
+        LEFT JOIN chat_moves m ON m.chat_id = c.id AND m.status = 'done' WHERE c.provider = ? AND c.provider_session_id = ?`)
+        .get(session.provider, session.sessionId) as { id: number; projectId: number; worktree: string | null; projectPath: string; movedFrom: string | null } | undefined;
+      const before = known && this.sessionFolders.get(known.id);
+      if (known) this.sessionFolders.set(known.id, normalizedPath);
+      const followed = before !== undefined && before !== normalizedPath;
+      const checkout = known && !registeredProject ? readWorktree(normalizedPath) : null;
+      const ownWorktree = known && checkout && canonicalPath(known.projectPath) === checkout.main ? { id: known.id, projectId: known.projectId, branch: checkout.branch } : undefined;
+      const worktreeOwner = registeredProject ? undefined : ownWorktree ?? this.database.prepare(`
         SELECT c.id, c.project_id AS projectId FROM chats c JOIN projects p ON p.id = c.project_id
         WHERE c.worktree_path = ? AND c.provider = ? AND c.worktree_path <> p.path
         ORDER BY c.id DESC LIMIT 1
@@ -774,9 +786,16 @@ export class HistorySynchronizer {
         // 이동은 귀속을 바꾸지 않는다.
         // 세션이 worktree에서 돌고 있으면 그 경로·브랜치도 함께 남긴다. 이게 없으면 목록에서
         // worktree 묶음이 아니라 프로젝트 채팅 묶음에 섞여 "워크트리 채팅이 안 보인다"가 된다.
+        // 기록에는 옮기기 전 폴더가 남아 있을 수 있어, 폴더가 새로 바뀐 때나 아직 연결이 없는 채팅만 따라간다. 같은 폴더면 브랜치만 새로 읽는다(#267).
         if (worktreeOwner) {
-          this.database.prepare("UPDATE chats SET project_id = ?, worktree_path = ?, git_branch = COALESCE(git_branch, ?) WHERE id = ?")
-            .run(project.id, normalizedPath, worktreeOwner.branch, chat.id);
+          this.database.prepare("UPDATE chats SET project_id = ? WHERE id = ?").run(project.id, chat.id);
+          if (followed || (known?.worktree ? known.worktree === normalizedPath : known?.movedFrom !== normalizedPath)) {
+            this.database.prepare("UPDATE chats SET worktree_path = ?, git_branch = COALESCE(?, git_branch) WHERE id = ?")
+              .run(normalizedPath, worktreeOwner.branch ?? readWorktree(normalizedPath)?.branch ?? null, chat.id);
+          }
+        } else if (followed && known?.worktree && registeredProject?.id === known.projectId) {
+          // CLI가 worktree에서 나와 원래 checkout으로 돌아왔다.
+          this.database.prepare("UPDATE chats SET worktree_path = NULL WHERE id = ?").run(chat.id);
         }
         // Codex thread/revert처럼 같은 session_id를 가진 새 롤아웃 파일이 생성됐을 때,
         // 파일시스템 스캔 순서 때문에 이전(더 오래된) 롤아웃 파일이 최신 history_file을 덮어쓰지 않게 막는다.
@@ -905,6 +924,11 @@ export class HistorySynchronizer {
       if (notifyCompletion && chatState && chatState.status !== "stopped") this.hookObserver?.recordPollingTurnEnd(adapter.id, chatId);
     }
     return { chatId, unfinished };
+  }
+
+  // 끄면 함께 사라질 서브 에이전트나 뒤에서 도는 명령이 이 채팅에 있는지 본다(#267).
+  hasChatBackgroundWork(chatId: number): boolean {
+    return this.activeBackgroundTasks(chatId).length > 0 || Boolean(this.backgroundCommands()[chatId]?.length);
   }
 
   // 답변이 끝난 뒤에도 서브 에이전트가 도는 채팅이 하나라도 있는지 알려준다. 자동 업데이트가 재시작을 미루는 데 쓴다(#118).

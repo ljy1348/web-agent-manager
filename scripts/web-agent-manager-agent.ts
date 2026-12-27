@@ -217,6 +217,16 @@ const TOOL_DEFINITIONS = [
     },
   },
   {
+    name: "web_agent_manager_move_workspace",
+    description: "이 채팅의 작업 폴더를 같은 저장소의 다른 worktree로 옮깁니다. `git worktree add`로 폴더를 따로 만들어 작업할 때는 곧바로 호출하세요. 대화는 이어지고, 화면의 폴더·브랜치·변경 내용이 실제 작업과 같아집니다. 호출한 뒤에는 턴을 마쳐야 옮겨지며, 옮긴 뒤 새 메시지가 옵니다.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string", description: "옮길 worktree의 절대 경로." } },
+      required: ["path"],
+      additionalProperties: false,
+    },
+  },
+  {
     name: "web_agent_manager_ask_parent",
     description: "위임받은 작업의 요구가 애매할 때 맡긴 부모 채팅에 질문합니다. 호출 뒤에는 기다리지 말고 턴을 마치며, 답은 이 채팅에 새 메시지로 옵니다.",
     inputSchema: {
@@ -381,6 +391,7 @@ const TOOL_METHODS: Record<string, string> = {
   web_agent_manager_delegate_and_wait: "delegation.send_wait",
   web_agent_manager_wait_delegation: "delegation.wait",
   web_agent_manager_delegation_status: "delegation.status",
+  web_agent_manager_move_workspace: "chat.move",
   web_agent_manager_ask_parent: "delegation.ask",
   web_agent_manager_answer_question: "delegation.answer",
   web_agent_manager_start_discussion: "discussion.start",

@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
-import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri } from "./antigravity-fork";
+import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri, relocateAgyWorkspace } from "./antigravity-fork";
 import { AGY_QUEUE_FOOTER, agySendNowKey, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
 import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
@@ -577,6 +577,14 @@ export class AntigravityAdapter implements ProviderAdapter {
     }
     if (resumeSessionId) args.push("--conversation", resumeSessionId);
     return { command: "agy", args };
+  }
+
+  // 기록 파일의 위치는 그대로이고 대화 파일에 적힌 폴더만 바꾼다(#267).
+  relocateSession(session: { sessionId: string; historyFile: string }, from: string, to: string): string | null {
+    const location = transcriptLocation(session.historyFile);
+    if (!location) throw new Error("agy 대화 기록의 위치를 확인할 수 없습니다.");
+    relocateAgyWorkspace(location.appDataDir, location.conversationId, from, to);
+    return null;
   }
 
   // transcript.jsonl만 대화 기록으로 받는다. 같은 폴더의 transcript_full.jsonl은 잘린 글을 채울 때만 읽는다.

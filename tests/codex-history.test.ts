@@ -109,10 +109,10 @@ function writeHistory(lines: Array<Record<string, unknown>>): string {
 describe("Codex 세션 기록 파싱", () => {
   it("새 세션과 resume 모두 Codex 샌드박스 풀 액세스를 명시한다", () => {
     const adapter = new CodexAdapter();
-    expect(adapter.createLaunch("/tmp").args).toEqual(["--no-alt-screen", "--sandbox", "danger-full-access"]);
-    expect(adapter.createLaunch("/tmp", "session-1").args).toEqual(["resume", "session-1", "--no-alt-screen", "--sandbox", "danger-full-access"]);
+    expect(adapter.createLaunch("/tmp").args).toEqual(["--no-alt-screen", "--sandbox", "danger-full-access", "-C", "/tmp"]);
+    expect(adapter.createLaunch("/tmp", "session-1").args).toEqual(["resume", "session-1", "--no-alt-screen", "--sandbox", "danger-full-access", "-C", "/tmp"]);
     expect(adapter.supportsNewSessionId).toBe(false);
-    expect(adapter.createLaunch("/tmp", undefined, "11111111-1111-4111-8111-111111111111").args).toEqual(["--no-alt-screen", "--sandbox", "danger-full-access"]);
+    expect(adapter.createLaunch("/tmp", undefined, "11111111-1111-4111-8111-111111111111").args).toEqual(["--no-alt-screen", "--sandbox", "danger-full-access", "-C", "/tmp"]);
   });
 
   it("pinned project profile의 sandbox·승인·모델·추론·추가 경로를 argv로 고정한다", () => {
@@ -123,7 +123,7 @@ describe("Codex 세션 기록 파싱", () => {
     };
     expect(adapter.createLaunch("/tmp", "session-1", undefined, profile).args).toEqual([
       "resume", "session-1", "--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "on-request",
-      "--model", "gpt-profile", "--config", "model_reasoning_effort=\"high\"", "--add-dir", "/tmp/approved-extra",
+      "--model", "gpt-profile", "--config", "model_reasoning_effort=\"high\"", "--add-dir", "/tmp/approved-extra", "-C", "/tmp",
     ]);
     expect(() => adapter.createLaunch("/tmp", undefined, undefined, { ...profile, allowedTools: ["Read"] })).toThrow("allow/deny");
   });
@@ -135,10 +135,10 @@ describe("Codex 세션 기록 파싱", () => {
 
     expect(adapter.createLaunch("/tmp")).toEqual({
       command: "codex",
-      args: ["--no-alt-screen", "--sandbox", "danger-full-access", ...hookArgs, bypass],
+      args: ["--no-alt-screen", "--sandbox", "danger-full-access", "-C", "/tmp", ...hookArgs, bypass],
       env: { WEB_AGENT_MANAGER_HOOK_TOKEN: "t" },
     });
-    expect(adapter.createLaunch("/tmp", "session-1").args).toEqual(["resume", "session-1", "--no-alt-screen", "--sandbox", "danger-full-access", ...hookArgs, bypass]);
+    expect(adapter.createLaunch("/tmp", "session-1").args).toEqual(["resume", "session-1", "--no-alt-screen", "--sandbox", "danger-full-access", "-C", "/tmp", ...hookArgs, bypass]);
     expect(adapter.createMonitorLaunch("/tmp")).toEqual({ command: "codex", args: ["--no-alt-screen", "--sandbox", "danger-full-access"] });
   });
 

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -392,5 +393,46 @@ describe("실험실 작업공간 세션 제외", () => {
     expect(isLabWorkspace(dataDir, dataDir)).toBe(false);
 
     fs.rmSync(dataDir, { recursive: true, force: true });
+  });
+});
+
+describe("CLI가 스스로 옮긴 작업 폴더 따라가기 (#267)", () => {
+  // 저장소와 worktree, 그 저장소에서 시작한 Claude 대화를 만든다.
+  function setup() {
+    const root = makeDir("wam-follow-"); const historyRoot = makeDir("wam-history-"); const dataDir = makeDir("wam-data-");
+    const [repo, tree] = [path.join(root, "repo"), path.join(root, "tree")]; fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+    const git = (...args: string[]) => execFileSync("git", ["-c", "user.email=a@b.c", "-c", "user.name=t", ...args], { cwd: repo });
+    git("init", "-q", "-b", "main"); git("commit", "-q", "--allow-empty", "-m", "첫 커밋"); git("worktree", "add", "-q", "-b", "feat/x", tree);
+    const { database, sync } = buildSynchronizer({ dataDir, allowedRoots: [root] } as unknown as AppConfig, historyRoot);
+    database.prepare("INSERT INTO projects(name, path, source) VALUES ('repo', ?, 'manual')").run(repo);
+    let minute = 0;
+    // 대화가 이 폴더에서 이어진 것처럼 기록을 덧붙인다.
+    const work = (cwd: string) => {
+      const file = path.join(historyRoot, "s.jsonl");
+      fs.appendFileSync(file, `${JSON.stringify({ type: "user", uuid: `u${minute}`, sessionId: "s", cwd, message: { content: `요청 ${minute}` }, timestamp: `2026-12-27T00:${String(minute++).padStart(2, "0")}:00.000Z` })}\n`);
+      sync.syncAll(false);
+      return database.prepare("SELECT c.id, p.path AS project, c.worktree_path AS folder, c.git_branch AS branch FROM chats c JOIN projects p ON p.id = c.project_id").all() as any[];
+    };
+    return { database, repo, tree, work };
+  }
+
+  it("worktree로 들어가면 폴더와 브랜치가 따라가고, 나오면 돌아온다. 하위 폴더 이동은 무시한다", () => {
+    const { database, repo, tree, work } = setup();
+    expect(work(repo)).toMatchObject([{ project: repo, folder: null }]);
+    database.prepare("UPDATE chats SET git_branch = 'main'").run();
+    expect(work(tree)).toMatchObject([{ project: repo, folder: tree, branch: "feat/x" }]);
+    database.prepare("UPDATE chats SET git_branch = 'dev'").run();
+    expect(work(tree)).toMatchObject([{ folder: tree, branch: "feat/x" }]);
+    expect(work(path.join(repo, "src"))).toMatchObject([{ project: repo, folder: tree }]);
+    expect(work(repo)).toMatchObject([{ project: repo, folder: null }]);
+    expect(database.prepare("SELECT COUNT(*) AS n FROM projects").get()).toEqual({ n: 1 });
+  });
+
+  it("WAM이 옮긴 채팅은 기록에 남은 옛 폴더로 되돌리지 않는다", () => {
+    const { database, repo, tree, work } = setup();
+    const [{ id }] = work(tree);
+    database.prepare("UPDATE chats SET worktree_path = NULL, git_branch = 'main' WHERE id = ?").run(id);
+    database.prepare("INSERT INTO chat_moves(chat_id, from_path, to_path, status) VALUES (?, ?, ?, 'done')").run(id, tree, repo);
+    expect(work(tree)).toMatchObject([{ folder: null, branch: "main" }]);
   });
 });

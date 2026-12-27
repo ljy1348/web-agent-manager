@@ -2085,6 +2085,27 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'auto_approve'").get()) {
     database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN auto_approve INTEGER NOT NULL DEFAULT 0");
   }
+  // 작업 폴더 밖 접근은 처음부터 묻는다(#268).
+  if (!database.prepare("SELECT 1 FROM pragma_table_info('cli_prompt_automation_settings') WHERE name = 'ask_outside'").get()) {
+    database.exec("ALTER TABLE cli_prompt_automation_settings ADD COLUMN ask_outside INTEGER NOT NULL DEFAULT 1");
+  }
+  database.exec(`
+    CREATE TABLE IF NOT EXISTS chat_allowed_folders (
+      chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+      path TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (chat_id, path)
+    );
+    CREATE TABLE IF NOT EXISTS chat_moves (
+      chat_id INTEGER PRIMARY KEY REFERENCES chats(id) ON DELETE CASCADE,
+      from_path TEXT NOT NULL,
+      to_path TEXT NOT NULL,
+      by_agent INTEGER NOT NULL DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'pending' CHECK(status IN ('pending', 'done', 'failed')),
+      error TEXT,
+      updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+  `);
   const keepaliveColumns = database.prepare("PRAGMA table_info(usage_keepalive_prompts)").all() as Array<{ name: string }>;
   if (!keepaliveColumns.some((column) => column.name === "window_key")) {
     database.exec("ALTER TABLE usage_keepalive_prompts ADD COLUMN window_key TEXT");
