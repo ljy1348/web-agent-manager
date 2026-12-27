@@ -138,7 +138,7 @@ describe("GitWorkspaceService", () => {
   });
 
   it("저장소가 정말 이 폴더의 것일 때만 worktree 기록을 건드린다", async () => {
-    const { root, repo, service, projectId } = createHarness(); const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", ...args], { cwd });
+    const { root, repo, service, projectId } = createHarness(); const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "protocol.file.allow=always", "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args], { cwd }); // 최신 Git은 커밋 뒤 뒤에서 기록을 정리해, 아래에서 만드는 기록을 지울 수 있다.
     const other = path.join(root, "other"); fs.mkdirSync(other); git(other, "init", "-q"); git(other, "commit", "-qm", "처음", "--allow-empty"); const victim = path.join(other, ".git", "worktrees", "victim"); fs.mkdirSync(victim, { recursive: true });
     // 정상 저장소의 하위 폴더, 연결된 worktree, 하위 모듈은 그대로 쓸 수 있다.
     fs.mkdirSync(path.join(repo, "sub-folder")); const linked = path.join(root, "linked"); git(repo, "worktree", "add", "-q", linked); git(repo, "submodule", "--quiet", "add", other, "module");
