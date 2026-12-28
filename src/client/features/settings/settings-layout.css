@@ -2,6 +2,8 @@
    styles.css의 디자인 토큰을 그대로 쓰고 설정 전용 배치만 여기 둔다. */
 .settings-layout { display: grid; grid-template-columns: minmax(260px, 320px) minmax(0, 1fr); gap: 20px; align-items: start; }
 .settings-menu { position: sticky; top: 12px; display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+/* 내용을 맨 위로 올려도 방금 고른 항목이 보이게 목록을 따로 스크롤한다(#287). */
+@media (min-width: 701px) { .settings-menu { max-height: max(240px, calc(100dvh - 245px)); overflow-y: auto; scrollbar-width: thin; } }
 .settings-menu-group h3 { margin: 0 0 6px 6px; color: var(--muted); font-size: 11px; font-weight: 700; letter-spacing: .04em; }
 .settings-menu-group ul { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--border); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow); }
 .settings-menu-item { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto 16px; align-items: center; gap: 10px; width: 100%; min-height: 54px; padding: 8px 10px; border: 0; border-radius: 10px; background: transparent; color: var(--text); text-align: left; cursor: pointer; }

@@ -66,6 +66,19 @@ for (const width of [1440, 1024]) {
     }
     await menu.getByRole("button", { name: /서버 로그/ }).click();
     await page.screenshot({ path: `artifacts/ui-settings-${width}-logs.png` });
+    // 긴 내용을 내려 본 뒤 아래쪽 항목을 골라도 바뀐 내용의 처음과 고른 항목이 함께 보인다(#287).
+    await page.evaluate(() => { document.body.style.minHeight = "3000px"; window.scrollTo(0, 1500); });
+    await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(300);
+    const chosen = menu.getByRole("button", { name: /문제 신고/ });
+    await chosen.click();
+    await expect(detail).toHaveAttribute("aria-label", "문제 신고");
+    await expect(detail.locator(".card-top").first()).toBeInViewport({ ratio: 1 });
+    await expect(chosen).toBeInViewport({ ratio: 1 });
+    // 위쪽 메뉴 줄까지 그대로 보이고, 맨 위에서 다른 항목을 골라도 화면이 움직이지 않는다.
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
+    await menu.getByRole("button", { name: /서버 로그/ }).click();
+    await expect(detail).toHaveAttribute("aria-label", "서버 로그");
+    expect(await page.evaluate(() => window.scrollY)).toBe(0);
     expect(await noHorizontalOverflow(page)).toBe(true);
   });
 }

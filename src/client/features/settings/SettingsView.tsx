@@ -737,7 +737,8 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
   const detailOpenOnMobile = narrow && selected !== null;
   const dismiss = useDialogHistory(detailOpenOnMobile, () => setSelectedId(null), "settings-detail");
   const pageRef = useRef<HTMLElement>(null);
-  useLayoutEffect(() => { if (narrow) pageRef.current?.scrollIntoView({ block: "start" }); }, [narrow, selectedId]);
+  // 항목을 바꾸면 화면 폭과 관계없이 바뀐 내용의 처음을 보여 준다(#287).
+  useLayoutEffect(() => { if (narrow) pageRef.current?.scrollIntoView({ block: "start" }); else window.scrollTo(0, 0); }, [narrow, selectedId]);
 
   return <section className="content-grid settings-page" ref={pageRef}>
     {!detailOpenOnMobile && <div className="section-head"><div><h2>설정</h2><p>알림 채널, 계정 인증과 운영 정책을 한곳에서 관리합니다.</p></div></div>}
