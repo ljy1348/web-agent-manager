@@ -14,7 +14,7 @@ import { mode } from "./support/platform";
 let closeServer: (() => Promise<void>) | undefined;
 
 // 테스트용 Express 앱을 띄우고 파일 라우터 의존성을 주입한다.
-async function startFileApi(database: AppDatabase, trustedNetwork = true, recentReauth = true): Promise<string> {
+async function startFileApi(database: AppDatabase, trustedNetwork = true, recentReauth = true, workspaces?: Parameters<typeof createFileRouter>[1]): Promise<string> {
   const app = express();
   app.use(express.json());
   app.use((request: AuthenticatedRequest, _response, next) => {
@@ -23,7 +23,7 @@ async function startFileApi(database: AppDatabase, trustedNetwork = true, recent
     request.recentReauth = recentReauth;
     next();
   });
-  app.use(createFileRouter(database));
+  app.use(createFileRouter(database, workspaces));
   app.use((error: unknown, _request: express.Request, response: express.Response, _next: express.NextFunction) => {
     response.status(400).json({ error: error instanceof Error ? error.message : "오류" });
   });
@@ -42,6 +42,27 @@ afterEach(async () => {
 });
 
 describe("파일 API", () => {
+  it("채팅의 폴더를 옮긴 뒤에도 예전 그림과 첨부는 원래 폴더에서 찾고, 코드 파일은 찾지 않는다 (#284)", async () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-moved-"));
+    const [original, moved] = ["original", "moved"].map((name) => path.join(base, name));
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(16)]);
+    for (const [folder, name, content] of [[original, "artifacts/old.png", png], [original, "artifacts/both.png", png], [original, ".web-agent-manager-uploads/7/note.txt", "예전 첨부"], [original, "src/a.ts", "다른 브랜치"], [moved, "artifacts/both.png", Buffer.concat([png, Buffer.alloc(4)])], [base, "outside.png", png]] as const) {
+      fs.mkdirSync(path.dirname(path.join(folder, name)), { recursive: true });
+      fs.writeFileSync(path.join(folder, name), content);
+    }
+    const database = { prepare: () => ({ get: () => ({ path: original }), run: () => ({}) }) } as unknown as AppDatabase;
+    const baseUrl = await startFileApi(database, true, true, { workspacePath: () => moved } as never);
+    const get = async (name: string) => { const response = await fetch(`${baseUrl}/projects/1/files/${name}${name.includes("?") ? "&" : "?"}chatId=7`); return { status: response.status, body: Buffer.from(await response.arrayBuffer()) }; };
+    expect((await get("content/artifacts/old.png")).body.equals(png)).toBe(true);
+    // 새 폴더에 있으면 그 파일이 먼저다.
+    expect((await get("content/artifacts/both.png")).body).toHaveLength(png.length + 4);
+    expect((await get("content/.web-agent-manager-uploads/7/note.txt")).body.toString()).toBe("예전 첨부");
+    expect((await get("download?path=artifacts/old.png")).status).toBe(200);
+    expect((await get("preview?path=artifacts/old.png")).status).toBe(200);
+    for (const name of ["content/src/a.ts", "content/artifacts/none.png", "content/%2e%2e%2foutside.png", "preview?path=../outside.png"]) expect((await get(name)).status, name).toBe(400);
+    fs.rmSync(base, { recursive: true, force: true });
+  });
+
   it("ZIP 다운로드 요청을 비활성 상태로 거부한다", async () => {
     const baseUrl = await startFileApi({} as AppDatabase);
 

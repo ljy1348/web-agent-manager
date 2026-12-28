@@ -8,7 +8,8 @@ import { isAgentControlFile } from "../core/instruction-files";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
-import { assertNonSensitiveRelativePath, chatWorkspacePath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
+import { ATTACHMENTS_DIRNAME } from "../services/chat-prompt";
+import { assertNonSensitiveRelativePath, chatWorkspacePath, getProjectPath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
 import type { GitWorkspaceService } from "../services/git-workspaces";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { resolveSessionArtifactPath } from "../services/session-artifacts";
@@ -220,6 +221,18 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
   // 선택한 채팅이 전용 worktree를 쓰면 파일 탭도 그 폴더를 봐야 한다(요청의 chatId 기준).
   const rootFor = (request: AuthenticatedRequest, projectId: number): string =>
     chatWorkspacePath(database, workspaces, projectId, Number(request.query.chatId) || null);
+  // 읽을 파일을 찾는다. 채팅의 폴더를 옮기기 전에 붙인 첨부와 그림은 원래 프로젝트 폴더에 남아 있으므로 거기서도 찾는다(#284).
+  // 코드 파일까지 넓히면 다른 브랜치의 내용이 이 채팅의 것처럼 보이므로 하지 않는다.
+  const readTarget = (request: AuthenticatedRequest, projectId: number, relativePath: string): string => {
+    const root = rootFor(request, projectId);
+    const find = (folder: string): string => resolveNonSensitiveProjectPath(folder, relativePath, true, fileReadAccess(request));
+    try { return find(root); } catch (error) {
+      const movable = INLINE_IMAGE_EXTENSIONS.has(path.extname(relativePath).toLowerCase()) || relativePath.split(/[\\/]/)[0] === ATTACHMENTS_DIRNAME;
+      const original = movable && (error as NodeJS.ErrnoException).code === "ENOENT" ? getProjectPath(database, projectId) : root;
+      if (original === root) throw error;
+      return find(original);
+    }
+  };
   // 지침과 CLI 설정은 저장하면 이후 모든 채팅에 적용되므로, 지침 화면과 똑같이 최근 본인 확인을 요구한다.
   const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
     || !isAgentControlFile(target, (database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir));
@@ -310,7 +323,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = String(request.query.path ?? "");
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
+      const target = readTarget(request, projectId, relativePath);
       if (!fs.statSync(target).isFile()) throw new Error("다운로드 대상이 파일이 아닙니다.");
       writeAudit(database, request.authUser!.id, "file.download", "project", projectId, { path: relativePath, size: fs.statSync(target).size });
       // res.download()은 항상 Content-Disposition: attachment를 보내 브라우저가 무조건 저장 창을
@@ -385,7 +398,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     try {
       const projectId = Number(request.params.id);
       const relativePath = wildcardPath(request.params.filePath);
-      const target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
+      const target = readTarget(request, projectId, relativePath);
       if (!fs.statSync(target).isFile()) throw new Error("미리보기 대상이 파일이 아닙니다.");
       const kind = previewKind(target);
       if (!kind || kind === "archive") throw new Error("미리보기 콘텐츠를 제공하지 않는 파일 형식입니다.");
@@ -414,7 +427,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       const relativePath = String(request.query.path ?? "");
       let target: string;
       try {
-        target = resolveNonSensitiveProjectPath(rootFor(request, projectId), relativePath, true, fileReadAccess(request));
+        target = readTarget(request, projectId, relativePath);
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new Error("파일이 없습니다. 지워졌거나 옮겨졌을 수 있습니다.");
         throw error;
