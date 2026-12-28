@@ -771,6 +771,14 @@ CREATE TABLE IF NOT EXISTS federation_chat_links (
   UNIQUE(node_id, chat_id)
 );
 
+-- 전체 현황(#271). computer_id는 이 컴퓨터면 'local', 아니면 federation_nodes.id다. mode가 비면 기본값을 쓴다.
+CREATE TABLE IF NOT EXISTS computer_watch (
+  computer_id TEXT PRIMARY KEY,
+  mode TEXT CHECK(mode IN ('always', 'sometimes')),
+  last_response_at TEXT,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS federation_push_cursors (
   node_id TEXT PRIMARY KEY REFERENCES federation_nodes(id) ON DELETE CASCADE,
   last_seq INTEGER NOT NULL DEFAULT 0,

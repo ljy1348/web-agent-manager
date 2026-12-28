@@ -1,0 +1,69 @@
+// 전체 컴퓨터 현황(#271)에서 서버와 화면이 함께 쓰는 모양.
+
+export interface SummaryDisk { mount: string; size: number; used: number; usePercent: number }
+// 값이 컴퓨터 전체 기준인지, 컨테이너에 할당된 만큼을 기준으로 한 것인지.
+export type MeasureScope = "computer" | "container";
+
+export interface SystemSummary {
+  measuredAt: string;
+  version: string;
+  platform: string;
+  container: boolean;
+  uptimeSeconds: number;
+  cpu: { percent: number | null; cores: number; scope: MeasureScope };
+  memory: { total: number; available: number; scope: MeasureScope };
+  disks: SummaryDisk[];
+}
+
+// 상시는 늘 켜 두는 서버, 수시는 껐다 켰다 하는 컴퓨터다.
+export type ComputerMode = "always" | "sometimes";
+// outdated: 응답은 하지만 요약 API가 없는 옛 버전, denied: 연결 토큰이 거절됨.
+export type ComputerState = "checking" | "online" | "offline" | "outdated" | "denied";
+
+export interface ComputerStatus {
+  id: string;
+  name: string;
+  mode: ComputerMode;
+  state: ComputerState;
+  checkedAt: string | null;
+  lastResponseAt: string | null;
+  summary: SystemSummary | null;
+}
+
+// 이 WAM이 도는 컴퓨터의 번호. 연결된 컴퓨터는 UUID라 겹치지 않는다.
+export const LOCAL_COMPUTER_ID = "local";
+export const DISK_WARN_PERCENT = 90;
+export const DISK_DANGER_PERCENT = 95;
+export const MEMORY_LOW_AVAILABLE_PERCENT = 10;
+const MAX_DISKS = 64;
+
+const amount = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value) && value >= 0;
+const scopeOf = (value: unknown): MeasureScope => (value === "container" ? "container" : "computer");
+
+// 다른 컴퓨터가 보낸 요약을 확인해 쓴다. 모양이 다르면 null이다(버전이 다르거나 다른 프로그램의 응답).
+export function parseSystemSummary(value: unknown): SystemSummary | null {
+  const input = value as Partial<SystemSummary> | null;
+  if (!input || typeof input !== "object" || typeof input.measuredAt !== "string" || Number.isNaN(Date.parse(input.measuredAt))) return null;
+  const { cpu, memory, disks } = input;
+  if (!cpu || !amount(cpu.cores) || !(cpu.percent === null || amount(cpu.percent)) || !memory || !amount(memory.total) || !amount(memory.available) || !Array.isArray(disks)) return null;
+  return {
+    measuredAt: input.measuredAt,
+    version: String(input.version ?? "").slice(0, 60),
+    platform: String(input.platform ?? "").slice(0, 30),
+    container: input.container === true,
+    uptimeSeconds: amount(input.uptimeSeconds) ? input.uptimeSeconds : 0,
+    cpu: { percent: cpu.percent === null ? null : Math.min(100, cpu.percent), cores: cpu.cores, scope: scopeOf(cpu.scope) },
+    memory: { total: memory.total, available: Math.min(memory.available, memory.total), scope: scopeOf(memory.scope) },
+    disks: disks.slice(0, MAX_DISKS).filter((disk) => disk && typeof disk.mount === "string" && amount(disk.size) && amount(disk.used) && amount(disk.usePercent))
+      .map((disk) => ({ mount: disk.mount.slice(0, 200), size: disk.size, used: disk.used, usePercent: Math.min(100, disk.usePercent) })),
+  };
+}
+
+// 가장 많이 찬 디스크. 카드에는 이것만 보인다.
+export function fullestDisk(disks: SummaryDisk[]): SummaryDisk | null {
+  return disks.reduce<SummaryDisk | null>((found, disk) => (!found || disk.usePercent > found.usePercent ? disk : found), null);
+}
+
+export function memoryUsedPercent(memory: SystemSummary["memory"]): number | null {
+  return memory.total > 0 ? ((memory.total - memory.available) / memory.total) * 100 : null;
+}

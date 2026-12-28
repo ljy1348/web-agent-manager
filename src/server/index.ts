@@ -6,7 +6,7 @@ import path from "node:path";
 import express, { type NextFunction, type Request, type Response } from "express";
 import { loadConfig, loadPrivateFcmEnv, loadServerEnv } from "./core/config";
 import { createNetworkCapability } from "./core/network";
-import { SelfUpdateService } from "./services/self-update";
+import { readAppVersion, SelfUpdateService } from "./services/self-update";
 import { UPDATE_EXIT_CODE } from "./core/update-swap";
 import { ensurePtyHelperExecutable } from "./core/pty-helper";
 import { createProblemReportRouter } from "./routes/problem-report-routes";
@@ -131,6 +131,9 @@ import { createProjectTransferRouter } from "./routes/project-transfer-routes";
 import { createCredentialSyncRouter } from "./routes/credential-sync-routes";
 import { agentSocketPath } from "./core/agent-socket";
 import { errorBody } from "./core/text-error";
+import { ComputerStatusService } from "./services/computer-status";
+import { readSystemSummary } from "./services/system-summary";
+import { createComputerRouter } from "./routes/computer-routes";
 import { setTerminalBackend } from "./services/direct-terminal";
 import { GithubProjectService } from "./services/github-projects";
 
@@ -307,6 +310,11 @@ async function main(): Promise<void> {
   const keepaliveOwner = new KeepaliveOwner(federation, () => usage.list());
   usage.setKeepaliveCoverage((row) => keepaliveOwner.covers(row));
   const metrics = new SystemMetricsService(realtime, database);
+  const summaryCapacity = createCapacityReader();
+  summaryCapacity(); // CPU 사용률은 직전 측정과의 차이라 기준점을 먼저 만든다.
+  const appVersion = readAppVersion(config.rootDir);
+  const localSummary = () => readSystemSummary(metrics, summaryCapacity(), appVersion);
+  const computerStatus = new ComputerStatusService(database, federation, localSummary);
   const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters);
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
   sessions.setCliPromptAutomation(cliPrompts);
@@ -481,6 +489,7 @@ async function main(): Promise<void> {
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
+  app.use("/api", createComputerRouter(database, computerStatus, localSummary));
   app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
@@ -549,6 +558,7 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) promptScheduler.start();
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
+  computerStatus.start();
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
   messengers.start();
@@ -600,6 +610,7 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) promptScheduler.stop();
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
+    computerStatus.stop();
     keepaliveOwner.stop();
     messengers.close();
     chatSearch.close();

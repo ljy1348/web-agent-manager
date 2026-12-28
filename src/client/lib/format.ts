@@ -206,6 +206,15 @@ export function elapsedLabel(value: unknown, now: Date = new Date()): string | n
   return minutes < 1_440 ? t("{count}시간째", { count: Math.floor(minutes / 60) }) : t("{count}일째", { count: Math.floor(minutes / 1_440) });
 }
 
+// 마지막으로 있었던 때를 "방금", "3분 전"처럼 짧게 적는다.
+export function agoLabel(value: string | null, now: Date = new Date()): string | null {
+  const minutes = Math.floor((now.getTime() - Date.parse(value ?? "")) / 60_000);
+  if (Number.isNaN(minutes)) return null;
+  if (minutes < 1) return t("방금");
+  if (minutes < 60) return t("{count}분 전", { count: minutes });
+  return minutes < 1_440 ? t("{count}시간 전", { count: Math.floor(minutes / 60) }) : t("{count}일 전", { count: Math.floor(minutes / 1_440) });
+}
+
 // 최근 직접 확인값을 안전하게 보존한 Claude fallback은 사용자 quota 초과나 계정 장애가 아니다.
 export function isUsageFallbackNotice(code: string | null | undefined): boolean {
   return !!code && [

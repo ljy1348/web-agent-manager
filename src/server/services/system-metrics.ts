@@ -5,6 +5,8 @@ import si from "systeminformation";
 import type { RealtimeHub } from "./realtime";
 import type { AppDatabase } from "../core/database";
 import type { Provider } from "../../shared/types";
+import type { SummaryDisk } from "../../shared/computer-status";
+import { meaningfulDisks, type RawDisk } from "./system-summary";
 
 export interface ProcessChatLink {
   chatId: number;
@@ -57,7 +59,7 @@ export function withoutProcesses(snapshot: SystemSnapshot): SystemSnapshot {
 export interface SystemMetricsRuntime {
   currentLoad(): Promise<{ currentLoad: number; avgLoad: number; currentLoadUser: number; currentLoadSystem: number }>;
   mem(): Promise<{ total: number; used: number; available: number; swaptotal: number; swapused: number }>;
-  fsSize(): Promise<Array<{ mount: string; size: number; used: number; use: number }>>;
+  fsSize(): Promise<RawDisk[]>;
   networkStats(): Promise<Array<{ rx_bytes: number; tx_bytes: number }>>;
   processes(): Promise<{ list: Array<{ pid: number; parentPid: number; name: string; cpu: number; memRss: number }> }>;
   panePids(): Map<string, number>;
@@ -234,6 +236,7 @@ export class SystemMetricsService {
   private collecting = false;
   private processesStale = false;
   private latest?: SystemSnapshot;
+  private summaryDisks: SummaryDisk[] = [];
   private readonly recent: SystemSnapshot[] = [];
   private lastNetworkCollectionAt = 0;
   private lastProcessCollectionAt = 0;
@@ -263,6 +266,11 @@ export class SystemMetricsService {
   // 최신 지표와 최근 순환 이력을 반환한다.
   snapshot(): { latest: SystemSnapshot | null; recent: SystemSnapshot[] } {
     return { latest: this.latest ?? null, recent: this.recent };
+  }
+
+  // 전체 현황에 보여줄 디스크. 중복 연결과 읽기 전용 이미지를 뺀 목록이다(#271).
+  disks(): SummaryDisk[] {
+    return this.summaryDisks;
   }
 
   // 터미널이나 프로세스를 끈 직후 목록을 바로 다시 읽는다. 정기 수집만 기다리면 최대 1분간 남아 있어 실패한 것처럼 보인다(#235).
@@ -326,6 +334,7 @@ export class SystemMetricsService {
       let diskSnapshot = this.latest?.disks ?? [];
       if (diskResult) {
         diskSnapshot = diskResult.map((disk) => ({ mount: disk.mount, size: disk.size, used: disk.used, usePercent: disk.use }));
+        this.summaryDisks = meaningfulDisks(diskResult);
         this.lastDiskCollectionAt = collectedAt;
       }
       const counts = this.database.prepare(`

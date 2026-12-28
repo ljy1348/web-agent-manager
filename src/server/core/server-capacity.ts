@@ -10,6 +10,14 @@ export interface ServerCapacity {
   cpuUsage: number | null;
 }
 
+// 화면에 보여줄 때 필요한 값까지 담은 측정 결과.
+export interface MeasuredCapacity extends ServerCapacity {
+  // 컨테이너에 할당된 메모리(바이트). 한도가 없으면 null.
+  memoryLimit: number | null;
+  // CPU 할당량이 걸려 있으면 true. cpuUsage가 그 할당량을 기준으로 한 값이다.
+  cpuLimited: boolean;
+}
+
 interface CapacityRuntime {
   readFile(file: string): string | null;
   hostCores(): number;
@@ -42,7 +50,7 @@ function statValue(text: string | null, name: string): number | null {
 
 // 서버 사양과 부하를 읽는 함수를 만든다. 컨테이너에서는 호스트 값(nproc 등)이 실제 할당보다 크게 보여 cgroup v2를 먼저 본다.
 // CPU 사용률은 직전 호출과의 차이로 계산하므로 같은 함수를 계속 써야 한다.
-export function createCapacityReader(runtime: CapacityRuntime = DEFAULT_RUNTIME): () => ServerCapacity {
+export function createCapacityReader(runtime: CapacityRuntime = DEFAULT_RUNTIME): () => MeasuredCapacity {
   let previous: { usage: number; at: number } | null = null;
   let lastUsage: number | null = null;
   return () => {
@@ -73,6 +81,6 @@ export function createCapacityReader(runtime: CapacityRuntime = DEFAULT_RUNTIME)
       }
       previous ??= { usage, at };
     }
-    return { cpuCores, availableMemory, cpuUsage: lastUsage };
+    return { cpuCores, availableMemory, cpuUsage: lastUsage, memoryLimit: Number.isFinite(memoryMax) ? memoryMax : null, cpuLimited: usage !== null };
   };
 }

@@ -4,6 +4,7 @@ import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/f
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
 import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
+import { ComputerStatusPanel } from "./ComputerStatusPanel";
 
 export interface ComputerWorkspaceLaunch {
   tab?: Tab;
@@ -32,6 +33,7 @@ export function ConnectedComputersView({
   onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
 }): React.ReactElement {
   const [snapshots, setSnapshots] = useState<Record<string, NodeSnapshot>>({});
+  const [statusRevision, setStatusRevision] = useState(0);
 
   async function refreshNode(nodeId: string): Promise<void> {
     setSnapshots((current) => ({
@@ -113,9 +115,10 @@ export function ConnectedComputersView({
       </div>
       <div className="federation-toolbar">
         {activeNodeId && <button type="button" onClick={() => onOpenWorkspace(null, { tab: "chat" })}>이 컴퓨터로 돌아가기</button>}
-        <button type="button" onClick={refreshAll}>전체 새로고침</button>
+        <button type="button" onClick={() => { refreshAll(); setStatusRevision((current) => current + 1); }}>전체 새로고침</button>
       </div>
     </div>
+    <ComputerStatusPanel revision={statusRevision} />
     <div className="federation-cards-grid">
       {nodes.map((node) => {
         const snapshot = snapshots[node.id];
