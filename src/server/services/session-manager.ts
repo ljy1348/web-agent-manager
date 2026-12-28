@@ -1302,7 +1302,9 @@ export class SessionManager {
     const terminal = this.terminals.get(chatId);
     if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
     this.leaveCopyMode(terminal);
-    terminal.pty.write(data);
+    // tmux는 Esc 바이트 뒤에 다른 키가 이어지는지 0.5초 기다린다. 이름 있는 키로 보내면 바로 전달된다(#286).
+    if (data === "\u001b") sendTmuxEscape(terminal.tmuxName);
+    else terminal.pty.write(data);
     writeAudit(this.database, user.id, "terminal.input", "chat", chatId, { bytes: Buffer.byteLength(data) });
   }
 

@@ -305,7 +305,6 @@ export class RealtimeHub {
           }
           if (client.terminalChatId !== message.chatId) this.releaseTerminal(client);
           client.terminalChatId = message.chatId!;
-          client.authProvider = null;
           this.subscribeHandler?.(message.chatId!, user, Number.isInteger(message.rows) ? message.rows : undefined);
         }
         if (message.type === "unsubscribe_terminal" && client.terminalChatId === message.chatId) this.releaseTerminal(client);
@@ -338,10 +337,11 @@ export class RealtimeHub {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 인증 터미널을 구독할 수 있습니다." } }));
             return;
           }
+          // 인증 창은 채팅 터미널 위에 뜬다. 여기서 채팅 구독을 끊으면 창을 닫은 뒤 화면이 멈춘다(#286).
           client.authProvider = message.provider;
-          this.releaseTerminal(client);
           this.authSubscribeHandler?.(message.provider, user);
         }
+        if (message.type === "unsubscribe_auth_terminal" && client.authProvider === message.provider) client.authProvider = null;
         if (message.type === "auth_terminal_input" && typeof message.provider === "string" && typeof message.data === "string") {
           if (user.role !== "admin") {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 인증 터미널에 입력할 수 있습니다." } }));

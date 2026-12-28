@@ -240,6 +240,27 @@ describe("실시간 연결 하트비트", () => {
     expect(await waitForMessage(client, "ping", 300)).toBe(false);
   });
 
+  it("인증 창을 열고 닫아도 뒤에 있는 채팅 터미널의 화면이 계속 온다 (#286)", async () => {
+    const hub = await serve({ intervalMs: 60_000, timeoutMs: 60_000 });
+    const client = await hub.connect();
+    const received: string[] = [];
+    client.on("message", (raw) => { const { type, payload } = JSON.parse(String(raw)); received.push(`${type}:${payload?.data ?? ""}`); });
+    const settle = async (...messages: object[]): Promise<void> => {
+      for (const message of messages) client.send(JSON.stringify(message));
+      client.send(JSON.stringify({ type: "ping" }));
+      const before = received.length;
+      await expect.poll(() => received.slice(before).includes("pong:")).toBe(true);
+    };
+    await settle({ type: "subscribe_terminal", chatId: 7 }, { type: "subscribe_auth_terminal", provider: "codex" });
+    hub.realtime.terminal(7, "창 뒤");
+    hub.realtime.authTerminal("codex", "인증");
+    await settle({ type: "unsubscribe_auth_terminal", provider: "codex" });
+    hub.realtime.terminal(7, "닫은 뒤");
+    hub.realtime.authTerminal("codex", "닫힌 창");
+    await settle();
+    expect(received.filter((item) => item !== "pong:")).toEqual(["terminal_output:창 뒤", "auth_terminal_output:인증", "terminal_output:닫은 뒤"]);
+  });
+
   it("깨진 연결 요청과 잘못된 프레임은 그 연결만 끊고 서버는 계속 돈다 (#176)", async () => {
     const hub = await serve({ intervalMs: 60_000, timeoutMs: 60_000 });
     const crashes: unknown[] = [];

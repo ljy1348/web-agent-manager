@@ -80,6 +80,7 @@ export function AuthTerminal({ provider, socket }: { provider: string; socket: W
     setDeviceCode("");
     setPasteValue("");
     socket.send(JSON.stringify({ type: "subscribe_auth_terminal", provider }));
+    return () => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: "unsubscribe_auth_terminal", provider })); };
   }, [provider, socket]);
 
   // 별도 입력창에서 받은 텍스트를 터미널에 직접 타이핑한 것과 동일하게 전달한다. xterm 터미널에

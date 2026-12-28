@@ -823,6 +823,9 @@ describe("Claude 세션 기록 파싱", () => {
       "Sonnet 5 · Claude Pro · user@example.com's Organization",
     ].join("\n");
     expect(new ClaudeAdapter("", {}).detectModel(banner)).toBe("Sonnet 5");
+    // 2.1.358 배너는 로고 옆에 추론 강도 없이 모델만 적는다.
+    const withLogo = " ▐▛███▛█   Claude Code v2.1.358\n▝▜██████▀  Opus 5.6 · Claude Pro\n ▝▝   ▝▝   /home/testuser/project";
+    expect(new ClaudeAdapter("", {}).detectModel(withLogo)).toBe("Opus 5.6");
   });
 
   it("일반 TUI 시작 배너와 placeholder 프롬프트도 준비 상태와 모델명으로 읽는다", () => {

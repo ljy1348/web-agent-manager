@@ -243,6 +243,12 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     expect(await hook("claude", w.repo, "ExitWorktree", { action: "keep" })).toEqual([w.tree]);
     expect(await hook("claude", w.tree, "EnterWorktree", { path: w.repo })).toEqual([w.repo]);
     expect(await hook("claude", w.repo, "WebSearch", { query: "x" })).toBeNull();
+    // 프로젝트의 스킬 폴더에는 WAM 설치 폴더를 가리키는 링크가 있다. 읽을 때는 묻지 않고 고치려면 묻는다(#286).
+    const skill = path.join(w.tree, "SKILL.md");
+    const source = path.resolve("skills", "web-agent-manager-delegate", "SKILL.md");
+    fs.symlinkSync(source, skill);
+    expect(await hook("grok", w.tree, "read_file", { target_file: skill })).toBeNull();
+    expect(await hook("claude", w.tree, "Edit", { file_path: skill })).toEqual([source]);
   }, 60_000);
 
   it("루트나 홈처럼 넓은 폴더는 계속 허용할 수 없다", () => {

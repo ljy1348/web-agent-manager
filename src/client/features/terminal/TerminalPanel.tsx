@@ -173,38 +173,72 @@ export function TerminalPanel({ chat, socket }: { chat: Json | null; socket: Web
     // 서버가 tmux 명령을 실행해야 하는 요청이라, 휠 한 번에 한 건씩 보내지 않고 잠깐 모아서 보낸다.
     let pendingScrollLines = 0;
     let scrollTimer: number | undefined;
+    let lastScrollAt = 0;
     const flushScroll = (): void => {
       scrollTimer = undefined;
+      lastScrollAt = performance.now();
       const lines = Math.trunc(pendingScrollLines);
       pendingScrollLines -= lines;
       if (lines) sendTerminalScroll(lines);
     };
     const requestHistoryScroll = (lines: number): void => {
       pendingScrollLines += lines;
-      if (scrollTimer === undefined) scrollTimer = window.setTimeout(flushScroll, TERMINAL_SCROLL_FLUSH_MS);
+      if (scrollTimer === undefined) scrollTimer = window.setTimeout(flushScroll, Math.max(0, TERMINAL_SCROLL_FLUSH_MS - (performance.now() - lastScrollAt)));
+    };
+    // 휠 한 번이 화면 몇 줄만큼의 움직임인지 구한다.
+    const wheelRows = (event: WheelEvent): number => {
+      if (event.deltaMode === WheelEvent.DOM_DELTA_LINE) return event.deltaY;
+      if (event.deltaMode === WheelEvent.DOM_DELTA_PAGE) return event.deltaY * instance.rows;
+      return event.deltaY / Math.max(1, (hostElement.querySelector<HTMLElement>(".xterm-rows")?.getBoundingClientRect().height ?? 0) / instance.rows);
+    };
+    // 마우스를 쓰는 CLI에는 일반 터미널처럼 한 줄 움직일 때마다 신호를 하나씩 보낸다. xterm은 트랙패드의 작은
+    // 움직임을 30%로 줄이고 큰 움직임도 신호 하나로 보내, 화면이 손가락보다 늦고 조금만 움직였다(#286).
+    let pendingWheelRows = 0;
+    let wheelReports: string | null = null;
+    const forwardWheel = (event: WheelEvent): void => {
+      const rows = wheelRows(event);
+      if (rows * pendingWheelRows < 0) pendingWheelRows = 0;
+      pendingWheelRows += rows;
+      const count = Math.trunc(pendingWheelRows);
+      pendingWheelRows -= count;
+      if (!count) return;
+      wheelReports = "";
+      const { clientX, clientY, altKey } = event;
+      for (let index = Math.min(Math.abs(count), instance.rows); index > 0; index -= 1) {
+        event.target?.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX, clientY, altKey, deltaMode: WheelEvent.DOM_DELTA_LINE, deltaY: Math.sign(count) }));
+      }
+      const reports = wheelReports;
+      wheelReports = null;
+      if (reports) sendTerminalInput(reports);
     };
     // 진짜 이전 내역은 tmux 기록에 있다. xterm 스크롤백은 0이지만 모바일의 잘린 고정 화면처럼 내부
     // viewport가 움직일 수 있는 경우를 먼저 처리하고, 끝에 닿으면 tmux 기록으로 이어간다. 그대로 두면
     // xterm이 휠을 위·아래 방향키로 바꿔 CLI에 보내거나, 휠이 바깥으로 새어 페이지가 밀렸다.
     instance.attachCustomWheelEventHandler((event) => {
       // TUI가 mouse mode를 켠 동안에는 휠이 그 TUI의 입력이다 — 우리가 가로채면 안 된다.
-      if (instance.modes.mouseTrackingMode !== "none") return true;
+      if (instance.modes.mouseTrackingMode !== "none") {
+        if (wheelReports !== null || event.shiftKey || event.ctrlKey) return true;
+        forwardWheel(event);
+        event.preventDefault();
+        event.stopPropagation();
+        return false;
+      }
       const buffer = instance.buffer.active;
       const scrollbackEnd = event.deltaY < 0 ? buffer.viewportY <= 0 : buffer.viewportY >= buffer.baseY;
       if (buffer.type === "normal" && buffer.baseY > 0 && !scrollbackEnd) return true;
       // 모바일처럼 고정 행이 상자보다 큰 경우에는 먼저 상자를 굴려 잘린 행을 보여준다.
       const overflow = hostElement.scrollHeight - hostElement.clientHeight;
       if (overflow > 0 && (event.deltaY < 0 ? hostElement.scrollTop > 0 : hostElement.scrollTop < overflow)) return true;
-      const cell = Math.max(1, (hostElement.querySelector<HTMLElement>(".xterm-rows")?.getBoundingClientRect().height ?? 0) / instance.rows);
-      const rows = event.deltaMode === WheelEvent.DOM_DELTA_LINE ? event.deltaY
-        : event.deltaMode === WheelEvent.DOM_DELTA_PAGE ? event.deltaY * instance.rows
-          : event.deltaY / cell;
-      requestHistoryScroll(-rows);
+      requestHistoryScroll(-wheelRows(event));
       event.preventDefault();
       event.stopPropagation();
       return false;
     });
     instance.onData((data) => {
+      if (wheelReports !== null) {
+        wheelReports += data;
+        return;
+      }
       const modified = controlRef.current || altRef.current ? modifiedKey(data, controlRef.current, altRef.current) : null;
       sendTerminalInput(modified ?? data);
       if (modified !== null) {

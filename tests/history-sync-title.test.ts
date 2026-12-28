@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { openDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
@@ -54,6 +54,31 @@ afterEach(() => {
 });
 
 describe("history-sync 제목 자동 업그레이드와 수동 잠금", () => {
+  it("훑는 사이 지워진 기록 폴더가 있어도 멈추지 않고 나머지를 읽는다", () => {
+    cwdDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-title-cwd-"));
+    projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-title-proj-"));
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-title-data-"));
+    const removed = path.join(projectDir, "a-removed");
+    fs.mkdirSync(removed);
+    writeSessionFixture("33333333-3333-3333-3333-333333333333", "남은 기록");
+    const readdir = fs.readdirSync;
+    // 목록에는 있었지만 들어가려는 순간 지워진 상황을 만든다(#286).
+    const spy = vi.spyOn(fs, "readdirSync").mockImplementation(((directory: string, ...rest: never[]) => {
+      if (directory === removed) fs.rmSync(removed, { recursive: true, force: true });
+      return (readdir as (...args: unknown[]) => unknown)(directory, ...rest);
+    }) as never);
+    const { database, sync } = buildSynchronizer({ dataDir, allowedRoots: [cwdDir] } as unknown as AppConfig);
+    try {
+      expect(() => sync.syncAll(false)).not.toThrow();
+      expect(fs.existsSync(removed)).toBe(false);
+      expect(database.prepare("SELECT title FROM chats").all()).toEqual([{ title: "남은 기록" }]);
+    } finally {
+      spy.mockRestore();
+      database.close();
+      for (const folder of [projectDir, dataDir]) fs.rmSync(folder, { recursive: true, force: true });
+    }
+  });
+
   it("아직 아무도 안 바꾼 제목은 새 aiTitle이 생기면 계속 업그레이드된다", () => {
     cwdDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-title-cwd-"));
     projectDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-title-proj-"));

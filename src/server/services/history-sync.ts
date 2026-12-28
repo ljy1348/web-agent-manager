@@ -33,7 +33,10 @@ function findJsonlFiles(root: string): string[] {
   if (!fs.existsSync(root)) return [];
   const output: string[] = [];
   const walk = (directory: string): void => {
-    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+    let entries: fs.Dirent[];
+    // 훑는 사이 CLI나 자동 정리가 지운 폴더는 건너뛴다. 여기서 던지면 서버 전체가 꺼진다(#286).
+    try { entries = fs.readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    for (const entry of entries) {
       if (entry.isDirectory() && entry.name === "subagents") continue;
       const target = path.join(directory, entry.name);
       if (entry.isDirectory()) walk(target);

@@ -22,6 +22,22 @@ describe("headless 터미널 화면", () => {
     screen.dispose();
   });
 
+  it("CLI가 켜 둔 마우스와 붙여넣기 방식을 새 클라이언트에도 켠다", async () => {
+    const screen = new TerminalScreen({ cols: 20, rows: 3, scrollback: 0 });
+    await new Promise<void>((resolve) => screen.write("\u001b[?1006h\u001b[?1000h\u001b[?1002h\u001b[?1003h\u001b[?2004h화면", resolve));
+    expect(screen.ansiSnapshot()).toContain("\u001b[?1006h\u001b[?1003h\u001b[?2004h");
+
+    // 새로 연 화면에 그대로 적용해도 같은 방식이 된다.
+    const opened = new TerminalScreen({ cols: 20, rows: 3, scrollback: 0 });
+    await new Promise<void>((resolve) => opened.write(screen.ansiSnapshot(), resolve));
+    expect(opened.ansiSnapshot()).toBe(screen.ansiSnapshot());
+
+    await new Promise<void>((resolve) => screen.write("\u001b[?1000l\u001b[?1002l\u001b[?1003l\u001b[?2004l", resolve));
+    expect(screen.ansiSnapshot()).not.toMatch(/\?100[0-3]h|\?2004h/);
+    screen.dispose();
+    opened.dispose();
+  });
+
   it("리사이즈한 행 수로 새 클라이언트 스냅샷을 만든다", () => {
     const screen = new TerminalScreen({ cols: 20, rows: 3, scrollback: 0 });
 

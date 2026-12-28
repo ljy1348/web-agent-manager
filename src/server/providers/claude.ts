@@ -1353,7 +1353,8 @@ export class ClaudeAdapter implements ProviderAdapter {
     const plainBanner = text.match(/(?:^|\s{2,})([A-Za-z][A-Za-z0-9 ._-]*?)\s+with\s+(?:low|medium|high|xhigh|max)\s+effort\s*·\s*Claude\b/m);
     if (plainBanner) return plainBanner[1].trim();
     const banner = text.match(/^([^\n·]+?)\s*·\s*Claude\b/m);
-    if (banner) return banner[1].trim();
+    // 2.1.358부터 로고와 모델 이름이 같은 줄에 있다.
+    if (banner) return banner[1].replace(/^[\s\u2580-\u259f]+/, "").trim();
     const confirmations = [...text.matchAll(/Set model to (.+?)\s+(?:and saved as your default for new sessions|for this session only)\b/g)];
     return confirmations.length ? confirmations[confirmations.length - 1][1].trim() : null;
   }

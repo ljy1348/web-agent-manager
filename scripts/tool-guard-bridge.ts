@@ -1,6 +1,8 @@
+import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import process from "node:process";
+import { fileURLToPath } from "node:url";
 import { isWithin, outsidePaths, realTarget } from "../src/server/core/outside-paths";
 import { hookIdentity } from "./hook-identity";
 
@@ -29,6 +31,17 @@ function sessionFolders(event: Record<string, any>): string[] {
   const project = transcript && path.dirname(transcript);
   return [...(uid === undefined ? [] : [path.join("/tmp", `claude-${uid}`), path.join(os.tmpdir(), `claude-${uid}`)]),
     ...(project && event.session_id ? [path.join(project, "memory"), path.join(project, text(event.session_id))] : [])];
+}
+
+// WAM이 설치한 스킬의 원본 폴더. CLI의 스킬 폴더에는 이곳을 가리키는 링크만 있다(#286).
+function ownSkillFolder(): string[] {
+  let folder = path.dirname(fileURLToPath(import.meta.url));
+  while (!fs.existsSync(path.join(folder, "skills", "web-agent-manager-delegate"))) {
+    const parent = path.dirname(folder);
+    if (parent === folder) return [];
+    folder = parent;
+  }
+  return [path.join(folder, "skills")];
 }
 
 // 공급자가 스스로 읽는 스킬 폴더. 읽을 때만 묻지 않는다.
@@ -79,7 +92,7 @@ async function main(): Promise<void> {
     const roots = isWithin(realTarget(base), realTarget(cwd), process.platform === "win32") ? [base] : [];
     // Claude가 worktree에서 나가면 처음 켠 폴더로 돌아간다.
     const target = tool === "ExitWorktree" ? { path: base } : input;
-    outside = outsidePaths({ tool, input: target, cwd, roots: [...roots, ...sessionFolders(event)], readRoots: skillFolders(), home: os.homedir(), tmp: os.tmpdir(), windows: process.platform === "win32" });
+    outside = outsidePaths({ tool, input: target, cwd, roots: [...roots, ...sessionFolders(event)], readRoots: [...skillFolders(), ...ownSkillFolder()], home: os.homedir(), tmp: os.tmpdir(), windows: process.platform === "win32" });
     // Grok은 128KB가 넘는 입력을 잘라서 준다. 잘린 명령은 뒤쪽의 경로를 알 수 없어 묻는다.
     if (event.toolInputTruncated && typeof input?.command === "string" && input.command.endsWith("[truncated]")) outside.push(path.parse(cwd).root);
     if (!outside.length) { reply(null); return; }

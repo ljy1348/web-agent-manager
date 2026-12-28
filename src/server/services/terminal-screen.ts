@@ -85,6 +85,14 @@ export class TerminalScreen {
     return lines.join("\n");
   }
 
+  // CLI가 켜 둔 마우스·붙여넣기·방향키 방식을 새 화면에도 켜는 문자열. tmux는 다시 그릴 때 이 값을 다시 보내지 않아,
+  // 빠지면 터미널을 다시 열었을 때 휠이 CLI로 가지 않는다(#286).
+  private modeSequence(): string {
+    const { mouseTrackingMode, bracketedPasteMode, applicationCursorKeysMode } = this.terminal.modes;
+    const mouse = { none: "", x10: "9", vt200: "1000", drag: "1002", any: "1003" }[mouseTrackingMode];
+    return `\u001b[?9;1000;1002;1003;1006l${mouse ? `\u001b[?1006h\u001b[?${mouse}h` : ""}\u001b[?2004${bracketedPasteMode ? "h" : "l"}\u001b[?1${applicationCursorKeysMode ? "h" : "l"}`;
+  }
+
   // 새 xterm 클라이언트가 같은 화면·커서에서 실시간 ANSI 스트림을 이어받도록 초기 프레임을 만든다.
   ansiSnapshot(): string {
     const buffer = this.terminal.buffer.active;
@@ -94,7 +102,7 @@ export class TerminalScreen {
     }
     const cursorRow = Math.min(this.terminal.rows, Math.max(1, buffer.cursorY + 1));
     const cursorColumn = Math.min(this.terminal.cols, Math.max(1, buffer.cursorX + 1));
-    return `\u001b[0m\u001b[2J\u001b[H${lines.join("\r\n")}\u001b[${cursorRow};${cursorColumn}H`;
+    return `${this.modeSequence()}\u001b[0m\u001b[2J\u001b[H${lines.join("\r\n")}\u001b[${cursorRow};${cursorColumn}H`;
   }
 
   // 이전 조회 화면과 스크롤백을 제거한다.

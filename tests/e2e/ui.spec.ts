@@ -602,6 +602,19 @@ test("채팅·터미널 모드 전환과 모바일 채팅 메뉴를 렌더링한
   await expect.poll(() => terminalScrolls.some((lines) => lines < 0)).toBe(true);
   expect(await page.evaluate(() => window.scrollY)).toBe(0);
   expect(await page.locator(".terminal-host").evaluate((element) => element.scrollTop)).toBe(0);
+  // CLI가 마우스를 쓰면 한 줄 움직일 때마다 신호를 하나씩, 한 번에 모아 보낸다. 트랙패드의 작은 움직임도 같다(#286).
+  pushTerminalOutput("\u001b[?1003h\u001b[?1006h");
+  await page.waitForTimeout(50);
+  const rowHeight = await page.locator(".xterm-rows").evaluate((element) => element.getBoundingClientRect().height / element.childElementCount);
+  for (const [step, times] of [[rowHeight / 2, 8], [rowHeight * 5, 1]]) {
+    terminalInputs.length = 0;
+    for (let index = 0; index < times; index += 1) await page.mouse.wheel(0, -step);
+    const reports = () => terminalInputs.join("").match(/\u001b\[<64;\d+;\d+M/g)?.length ?? 0;
+    await expect.poll(reports).toBeGreaterThanOrEqual(Math.round(step * times / rowHeight) - 1);
+    expect(reports()).toBeLessThanOrEqual(Math.round(step * times / rowHeight));
+    expect(terminalInputs.length).toBeLessThanOrEqual(times);
+  }
+  pushTerminalOutput("\u001b[?1003l\u001b[?1006l");
   pushTerminalOutput("\u001b[?1049l");
   await page.reload();
   await expect(page.getByLabel("채팅 터미널")).toBeVisible();
