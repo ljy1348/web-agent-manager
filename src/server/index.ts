@@ -133,6 +133,7 @@ import { agentSocketPath } from "./core/agent-socket";
 import { errorBody } from "./core/text-error";
 import { ComputerStatusService } from "./services/computer-status";
 import { ComputerAlertService } from "./services/computer-alerts";
+import { ComputerAssistService } from "./services/computer-assist";
 import { readSystemSummary } from "./services/system-summary";
 import { createComputerRouter } from "./routes/computer-routes";
 import { setTerminalBackend } from "./services/direct-terminal";
@@ -492,7 +493,11 @@ async function main(): Promise<void> {
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
-  app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady));
+  const computerAssist = new ComputerAssistService({
+    database, adapters, accounts, sessions, queue: chatPromptQueue, projectless: () => projectlessProject(database, config),
+    readSummary: localSummary, readProcesses: () => metrics.snapshot().latest?.processes ?? [],
+  });
+  app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady, computerAssist, federation));
   app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.

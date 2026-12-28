@@ -27,10 +27,16 @@ export function ConnectedComputersView({
   nodes,
   activeNodeId,
   onOpenWorkspace,
+  onOpenChat,
+  focus,
+  onFocused,
 }: {
   nodes: ConnectedComputer[];
   activeNodeId: string | null;
   onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
+  onOpenChat: (nodeId: string | null, chatId: number) => void;
+  focus: string | null;
+  onFocused: () => void;
 }): React.ReactElement {
   const [snapshots, setSnapshots] = useState<Record<string, NodeSnapshot>>({});
   const [statusRevision, setStatusRevision] = useState(0);
@@ -118,7 +124,7 @@ export function ConnectedComputersView({
         <button type="button" onClick={() => { refreshAll(); setStatusRevision((current) => current + 1); }}>전체 새로고침</button>
       </div>
     </div>
-    <ComputerStatusPanel revision={statusRevision} />
+    <ComputerStatusPanel revision={statusRevision} focus={focus} onFocused={onFocused} onOpenChat={onOpenChat} />
     <div className="federation-cards-grid">
       {nodes.map((node) => {
         const snapshot = snapshots[node.id];

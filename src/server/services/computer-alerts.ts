@@ -1,4 +1,5 @@
-import { DISK_LIMITS, DISK_WARN_PERCENT, diskAlertLevel, diskLimit, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, type AlertKind, type AlertLevel, type AlertLimits, type ComputerAlert, type ComputerStatus, type SummaryDisk, type WatchedComputer } from "../../shared/computer-status";
+import { DISK_LIMITS, DISK_WARN_PERCENT, diskAlertLevel, diskLimit, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, type AlertKind, type AlertLevel, type AlertLimits, type AssistProblem, type ComputerAlert, type ComputerStatus, type SummaryDisk, type WatchedComputer } from "../../shared/computer-status";
+import { COMPUTER_ALERT_LINK_BASE } from "../../shared/remote-chat-link";
 import type { AppDatabase } from "../core/database";
 import type { Notifier } from "./notifier";
 import { formatResetMoment } from "./usage-reset-notifier";
@@ -61,6 +62,16 @@ export class ComputerAlertService {
     const recent = this.database.prepare(`SELECT id, kind, target, level, percent, opened_at AS openedAt, closed_at AS closedAt FROM computer_alerts
       WHERE computer_id = ? ORDER BY closed_at IS NOT NULL, opened_at DESC, id DESC LIMIT ?`);
     return computers.map((computer) => ({ ...computer, ...this.settings(computer.id), alerts: recent.all(computer.id, HISTORY_SHOWN) as ComputerAlert[] }));
+  }
+
+  // 휴대폰 알림에 실은 번호가 어느 컴퓨터의 일인지 찾는다(#273).
+  computerOf(link: number): string | null {
+    return (this.database.prepare("SELECT computer_id AS id FROM computer_alerts WHERE id = ?").get(link - COMPUTER_ALERT_LINK_BASE) as { id: string } | undefined)?.id ?? null;
+  }
+
+  // 아직 이어지는 문제. AI에게 맡길 때 함께 전한다.
+  problems(id: string): AssistProblem[] {
+    return this.open(id).map(({ kind, target }) => ({ kind, target }));
   }
 
   // 점검하는 동안 이 컴퓨터의 알림을 멈춘다. 0이면 바로 다시 보낸다.
@@ -199,7 +210,7 @@ export class ComputerAlertService {
     for (const row of rows) {
       if (this.settings(row.computer_id).mutedUntil) continue;
       this.database.prepare("UPDATE computer_alerts SET sends = sends + 1 WHERE id = ?").run(row.id);
-      await this.notifications.notify(`computer-alert:${row.id}:${row.closed_at ? "closed" : row.level}`, row.closed_at ? "computer_recovered" : "computer_alert", row.body, { title: row.title, push: { title: row.title, body: row.body } });
+      await this.notifications.notify(`computer-alert:${row.id}:${row.closed_at ? "closed" : row.level}`, row.closed_at ? "computer_recovered" : "computer_alert", row.body, { title: row.title, push: { title: row.title, body: row.body, chatId: COMPUTER_ALERT_LINK_BASE + row.id } });
     }
   }
 }

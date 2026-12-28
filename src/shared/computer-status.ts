@@ -103,3 +103,8 @@ export function diskAlertLevel(usePercent: number, limit: DiskLimit): AlertLevel
   if (limit === 0 || usePercent < limit) return null;
   return usePercent >= Math.max(DISK_DANGER_PERCENT, limit) ? "danger" : "warn";
 }
+
+// AI에게 맡기기(#273). 문제가 있는 컴퓨터가 채팅을 만들고, 메인은 고를 것과 요청을 전달만 한다.
+export interface AssistProblem { kind: AlertKind; target: string }
+export interface AssistRequest { provider: string; projectId: number | null; problems: AssistProblem[] }
+export interface AssistChoices { providers: Array<{ id: string; label: string }>; projects: Array<{ id: number; name: string; path: string }> }

@@ -1,6 +1,6 @@
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
+import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
@@ -13,6 +13,7 @@ import { FederationSettingsCard, type ConnectedComputer } from "../federation/Fe
 import { AppUpdateCard } from "../../components/AppUpdate";
 import { ProblemReportCard } from "./ProblemReportCard";
 import { SecurityCheckCard } from "./SecurityCheckCard";
+import { ComputerStatusPanel } from "../federation/ComputerStatusPanel";
 import { ServerLogCard } from "./ServerLogCard";
 import { ProviderSettingsCard } from "./ProviderSettingsCard";
 import { ProjectTransferCard } from "./ProjectTransferCard";
@@ -31,6 +32,9 @@ interface SettingsViewProps {
   onOpenCliAuth(): void;
   onSignedOut(): void;
   connectedComputers: ConnectedComputer[];
+  onOpenChat: (nodeId: string | null, chatId: number) => void;
+  focusedComputer: string | null;
+  onComputerFocused: () => void;
   refreshConnectedComputers(): Promise<void>;
   // 공급자 사용 여부를 바꾼 뒤 상위 화면의 공급자·사용량 목록을 다시 읽는다(#194).
   onProvidersChanged(): Promise<void>;
@@ -684,7 +688,7 @@ function MobilePushSettingsCard(): React.ReactElement {
 }
 
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
-export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable }: SettingsViewProps): React.ReactElement {
+export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, onOpenChat, focusedComputer, onComputerFocused }: SettingsViewProps): React.ReactElement {
   const admin = user.role === "admin";
   const browserStatus = !notificationsSupported ? { label: "미지원", ready: false }
     : notificationPermission === "granted" ? { label: "허용됨", ready: true }
@@ -712,6 +716,8 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "backup", group: "운영", title: "전체 암호화 백업", description: "데이터 전체 백업 생성·다운로드", icon: DatabaseBackup, render: () => <FullBackupCard /> },
       ...(!temporary ? [
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
+        // 연결된 컴퓨터가 없으면 컴퓨터 탭이 없어 여기서 이 컴퓨터의 상태와 알림을 다룬다(#273).
+        ...(connectedComputers.length ? [] : [{ id: "computer-status", group: "운영", title: "컴퓨터 상태", description: "CPU·메모리·디스크, 이상 알림, AI에게 맡기기", icon: Gauge, render: () => <ComputerStatusPanel focus={focusedComputer} onFocused={onComputerFocused} onOpenChat={onOpenChat} /> } as SettingsItem]),
         { id: "security-check", group: "계정·보안", title: "보안 점검", description: "열린 포트, 내부망 접속, 방화벽, 업데이트 확인", icon: ShieldAlert, render: () => <SecurityCheckCard nodes={connectedComputers} /> },
         { id: "logs", group: "운영", title: "서버 로그", description: "이 WAM·연결 컴퓨터 로그 조회", icon: ScrollText, render: () => <ServerLogCard nodes={connectedComputers} /> },
         { id: "problem-report", group: "운영", title: "문제 신고", description: "최근 오류를 모아 GitHub에 신고", icon: Bug, render: () => <ProblemReportCard nodes={connectedComputers} /> },
@@ -724,7 +730,8 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
     ] as SettingsItem[] : []),
   ];
   const narrow = useNarrowSettings();
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(focusedComputer ? "computer-status" : null);
+  useEffect(() => { if (focusedComputer) setSelectedId("computer-status"); }, [focusedComputer]);
   // 데스크톱은 항상 한 항목을 보여주고, 모바일은 목록에서 고를 때만 상세로 들어간다.
   const selected = items.find((item) => item.id === selectedId && item.render) ?? (narrow ? null : items.find((item) => item.render) ?? null);
   const detailOpenOnMobile = narrow && selected !== null;

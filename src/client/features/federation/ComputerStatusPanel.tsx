@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { X } from "lucide-react";
-import { DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type ComputerAlert, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
+import { Bot, X } from "lucide-react";
+import { DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type AssistChoices, type ComputerAlert, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
 import { api } from "../../api";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { agoLabel, bytes } from "../../lib/format";
@@ -64,8 +64,56 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
   return <div><dt>{label}</dt><dd>{children}</dd></div>;
 }
 
+// 그 컴퓨터에서 AI 채팅을 열어 원인 찾기를 맡긴다(#273). 시작을 눌러야만 AI를 쓴다.
+function AssistForm({ computer, onStarted }: { computer: WatchedComputer; onStarted(chatId: number): void }): React.ReactElement {
+  const [choices, setChoices] = useState<AssistChoices | null>(null);
+  const [opened, setOpened] = useState(false);
+  const [provider, setProvider] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const path = `/federation/computers/${encodeURIComponent(computer.id)}/assist`;
+  const problem = computer.alerts.some((alert) => !alert.closedAt);
+
+  async function open(): Promise<void> {
+    setBusy(true); setError("");
+    try {
+      const data = await api(path) as AssistChoices;
+      setChoices(data); setProvider(data.providers[0]?.id ?? ""); setOpened(true);
+    } catch (caught) { setError(caught instanceof Error ? caught.message : t("채팅을 만들지 못했습니다.")); } finally { setBusy(false); }
+  }
+
+  async function start(): Promise<void> {
+    setBusy(true); setError("");
+    try {
+      const data = await api(path, { method: "POST", body: JSON.stringify({ provider, projectId: projectId ? Number(projectId) : null }) });
+      onStarted(Number(data.chatId));
+    } catch (caught) { setError(caught instanceof Error ? caught.message : t("채팅을 만들지 못했습니다.")); setBusy(false); }
+  }
+
+  return <section className="computer-assist" aria-label={t("AI에게 맡기기")}>
+    {!opened && <button type="button" className={problem ? "primary" : ""} disabled={busy || computer.state !== "online"} onClick={() => void open()}><Bot size={17} aria-hidden="true" />{t("AI에게 맡기기")}</button>}
+    {!opened && computer.state !== "online" && <p className="muted">{t("컴퓨터가 응답해야 맡길 수 있습니다.")}</p>}
+    {opened && choices && <>
+      <label className="computer-alert-setting"><span>AI</span>
+        <select value={provider} disabled={busy} onChange={(event) => setProvider(event.target.value)}>{choices.providers.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}</select>
+      </label>
+      <label className="computer-alert-setting"><span>{t("프로젝트")}</span>
+        <select value={projectId} disabled={busy} onChange={(event) => setProjectId(event.target.value)}>
+          <option value="">{t("프로젝트 없음")}</option>
+          {choices.projects.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select>
+      </label>
+      <p className="muted">{t("이 컴퓨터의 상태, 프로세스 이름, 프로젝트 경로를 AI에게 보냅니다. 지우거나 끄기 전에는 먼저 물어보라고 시킵니다.")}</p>
+      {computer.summary?.container && <p className="muted">{t("WAM이 컨테이너 안에 있어 AI도 컨테이너 안과 연결된 폴더만 볼 수 있습니다. 바깥 컴퓨터의 원인은 직접 확인할 명령으로 알려 줍니다.")}</p>}
+      <button type="button" className="primary" disabled={busy || !provider} onClick={() => void start()}>{busy ? t("채팅을 여는 중") : t("채팅 시작")}</button>
+    </>}
+    {error && <div className="error" role="alert">{error}</div>}
+  </section>;
+}
+
 // 카드를 눌렀을 때 보이는 자세한 값과 상시·수시 선택.
-function ComputerDetail({ computer, channelReady, onClose, onChange }: { computer: WatchedComputer; channelReady: boolean; onClose(): void; onChange(path: string, body: unknown): Promise<void> }): React.ReactElement {
+function ComputerDetail({ computer, channelReady, onClose, onChange, onOpenChat }: { computer: WatchedComputer; channelReady: boolean; onClose(): void; onOpenChat(chatId: number): void; onChange(path: string, body: unknown): Promise<void> }): React.ReactElement {
   const dismiss = useDialogHistory(true, onClose, "computer-status");
   const [error, setError] = useState("");
   // 누른 선택을 바로 보이고, 저장하지 못하면 원래대로 되돌린다.
@@ -92,6 +140,7 @@ function ComputerDetail({ computer, channelReady, onClose, onChange }: { compute
       <div className="computer-detail-body">
         <p className="computer-detail-state">{stateLabel(computer)}</p>
         {!summary && <p className="muted">{missingReason(computer)}</p>}
+        <AssistForm computer={computer} onStarted={(chatId) => dismiss(() => onOpenChat(chatId))} />
         {summary && <>
           <dl>
             <DetailRow label={t("측정 시각")}>{formatDate(new Date(summary.measuredAt), { dateStyle: "medium", timeStyle: "medium" })}</DetailRow>
@@ -143,7 +192,8 @@ function ComputerDetail({ computer, channelReady, onClose, onChange }: { compute
 }
 
 // 모든 컴퓨터의 상태를 순서가 고정된 두 줄 카드로 보여준다(#271).
-export function ComputerStatusPanel({ revision }: { revision: number }): React.ReactElement | null {
+// focus는 알림을 눌러 들어왔을 때 바로 펼칠 컴퓨터다. onOpenChat의 null은 이 컴퓨터를 뜻한다.
+export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat }: { revision?: number; focus?: string | null; onFocused?(): void; onOpenChat(nodeId: string | null, chatId: number): void }): React.ReactElement | null {
   const [computers, setComputers] = useState<WatchedComputer[]>([]);
   const [channelReady, setChannelReady] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
@@ -166,6 +216,12 @@ export function ComputerStatusPanel({ revision }: { revision: number }): React.R
     return () => { active = false; window.clearInterval(timer); };
   }, [revision]);
 
+  useEffect(() => {
+    if (!focus || !computers.length) return;
+    if (computers.some((computer) => computer.id === focus)) setSelected(focus);
+    onFocused?.();
+  }, [focus, computers.length]);
+
   async function change(id: string, path: string, body: unknown): Promise<void> {
     const data = await api(`/federation/computers/${encodeURIComponent(id)}${path}`, { method: "PUT", body: JSON.stringify(body) });
     if (Array.isArray(data.computers)) setComputers(data.computers);
@@ -187,6 +243,6 @@ export function ComputerStatusPanel({ revision }: { revision: number }): React.R
           : <span className="muted">{computer.state === "checking" ? t("확인 중") : t("확인 불가")}</span>}</span>
       </button>;
     })}</div>
-    {current && <ComputerDetail computer={current} onClose={() => setSelected(null)} channelReady={channelReady} onChange={(path, body) => change(current.id, path, body)} />}
+    {current && <ComputerDetail key={current.id} computer={current} onClose={() => setSelected(null)} onOpenChat={(chatId) => onOpenChat(current.id === LOCAL_COMPUTER_ID ? null : current.id, chatId)} channelReady={channelReady} onChange={(path, body) => change(current.id, path, body)} />}
   </section>;
 }

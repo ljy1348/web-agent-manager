@@ -5,7 +5,7 @@ import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import "./workbench.css";
 import { chatActivity } from "./lib/approvals";
-import { isRemoteChatLink } from "../shared/remote-chat-link";
+import { isComputerAlertLink, isNotificationLink, isRemoteChatLink } from "../shared/remote-chat-link";
 import { useOtherComputerChats } from "./use-other-computer-chats";
 import { useCatchUp } from "./use-catch-up";
 import { CanAnswerApprovals } from "./components/ApprovalCard";
@@ -104,13 +104,13 @@ function computerChatFromLink(href: string | null | undefined): { nodeId: string
 function chatIdFromLocation(): number | null {
   const value = new URLSearchParams(window.location.search).get("chat");
   const id = Number(value);
-  return Number.isInteger(id) && id > 0 && !isRemoteChatLink(id) ? id : null;
+  return Number.isInteger(id) && id > 0 && !isNotificationLink(id) ? id : null;
 }
 
-// 꺼져 있던 앱을 연결된 컴퓨터의 알림으로 열었을 때 주소창에 들어온 번호를 읽는다(#155).
-function remoteChatLinkFromLocation(): number | null {
+// 꺼져 있던 앱을 연결된 컴퓨터나 컴퓨터 이상 알림으로 열었을 때 주소창에 들어온 번호를 읽는다(#155, #273).
+function notificationLinkFromLocation(): number | null {
   const id = Number(new URLSearchParams(window.location.search).get("chat"));
-  return isRemoteChatLink(id) ? id : null;
+  return isNotificationLink(id) ? id : null;
 }
 
 // 현재 URL의 탐색 상태를 복원하고 삭제되었거나 유효하지 않은 탭은 기본 화면으로 돌린다.
@@ -158,7 +158,9 @@ function writeNavigation(location: NavigationLocation, mode: "push" | "replace")
   else url.searchParams.delete("project");
   if (location.tab === "files" && location.filePath !== null) url.searchParams.set("file", location.filePath);
   else url.searchParams.delete("file");
-  window.history[mode === "push" ? "pushState" : "replaceState"]({ webAgentManager: true }, "", `${url.pathname}${url.search}${url.hash}`);
+  // 주소만 고쳐 쓸 때 열린 창의 표시를 지우면, 위 창을 닫을 때 아래 창까지 닫힌다(#273).
+  const kept = mode === "replace" ? window.history.state : null;
+  window.history[mode === "push" ? "pushState" : "replaceState"]({ ...kept, webAgentManager: true }, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 declare global {
@@ -255,6 +257,9 @@ function App(): React.ReactElement {
   const [providerCapabilities, setProviderCapabilities] = useState<Json[]>([]);
   const [deploymentSecurity, setDeploymentSecurity] = useState<Json>({ issues: [] });
   const [connectedComputers, setConnectedComputers] = useState<ConnectedComputer[]>([]);
+  // 이상 알림을 눌러 들어와 상세 창을 펼칠 컴퓨터(#273)
+  const [focusedComputer, setFocusedComputer] = useState<string | null>(null);
+  const clearFocusedComputer = (): void => setFocusedComputer(null);
   const [computersLoaded, setComputersLoaded] = useState(false);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(() => {
     const initial = initialNavigation.current.nodeId;
@@ -1432,8 +1437,19 @@ function App(): React.ReactElement {
       window.alert(error?.message || "채팅을 찾을 수 없습니다.");
     }
   }
+  // 컴퓨터 이상 알림을 눌렀을 때 그 컴퓨터의 상세 창을 연다(#273). 한 대뿐이면 컴퓨터 탭이 없어 설정에서 연다.
+  async function openComputerAlert(link: number): Promise<void> {
+    try {
+      const target = await api(`/federation/computer-alerts/${link}`);
+      setFocusedComputer(String(target.computerId));
+      selectTab(target.alone ? "settings" : "computers");
+    } catch (error: any) {
+      window.alert(error?.message || "알림의 컴퓨터를 찾을 수 없습니다.");
+    }
+  }
   // 알림의 채팅을 연다. 연결된 컴퓨터의 채팅이면 그 컴퓨터로, 이 서버의 채팅이면 이 컴퓨터로 먼저 바꾼다(#155).
   async function openNotificationChat(number: number): Promise<void> {
+    if (isComputerAlertLink(number)) return openComputerAlert(number);
     let target: { nodeId: string | null; chatId: number } = { nodeId: null, chatId: number };
     if (isRemoteChatLink(number)) {
       try {
@@ -1463,7 +1479,7 @@ function App(): React.ReactElement {
     document.addEventListener("click", open);
     return () => document.removeEventListener("click", open);
   });
-  const pendingChatLink = useRef(remoteChatLinkFromLocation());
+  const pendingChatLink = useRef(notificationLinkFromLocation());
   useEffect(() => {
     if (loading || !user || pendingChatLink.current === null) return;
     const link = pendingChatLink.current;
@@ -1626,10 +1642,10 @@ function App(): React.ReactElement {
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}
       {tab === "schedules" && <SchedulesView key={`schedules:${workspaceKey}`} user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}
       {tab === "tools" && <ToolsView key={`tools:${workspaceKey}`} project={project} />}
-      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} />}
+      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} />}
       </ScreenErrorBoundary>
     </main>
-    {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} /></main>}
+    {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} /></main>}
     {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
