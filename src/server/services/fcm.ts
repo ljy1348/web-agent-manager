@@ -41,6 +41,8 @@ export function fcmTitle(eventType: string): string {
   if (eventType === "claude_reset_credit_auto_redeemed" || eventType === "claude_reset_credit_auto_redeem_failed") return "Claude 초기화권 자동 사용";
   if (eventType === "usage_keepalive_exhausted") return "세션 유지 실패";
   if (eventType === "terminal_exited") return "터미널 종료";
+  if (eventType === "computer_alert") return "컴퓨터 이상";
+  if (eventType === "computer_recovered") return "컴퓨터 회복";
   if (eventType === "test") return "알림 테스트";
   return "웹 에이전트 관리자";
 }

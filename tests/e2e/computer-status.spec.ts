@@ -7,27 +7,39 @@ const summary = (cpu: number, memoryUsed: number, disks: Array<[string, number]>
   measuredAt: ago(0), version: "1.0.0", platform: "linux", container: false, uptimeSeconds: 86_400 * 12, cpu: { percent: cpu, cores: 8, scope: "computer" },
   memory: { total: 32 * gib, available: 32 * gib * (1 - memoryUsed / 100), scope: "computer" }, disks: disks.map(([mount, used]) => ({ mount, size: 500 * gib, used: 5 * gib * used, usePercent: used })), ...extra,
 });
-const node = (id: string, name: string, state: string, minutes: number | null, value: unknown = null, mode = "sometimes") => ({ id, name, mode, state, checkedAt: ago(0), lastResponseAt: minutes === null ? null : ago(minutes), summary: value });
+const node = (id: string, name: string, state: string, minutes: number | null, value: unknown = null, mode = "sometimes") => ({ id, name, mode, state, checkedAt: ago(0), lastResponseAt: minutes === null ? null : ago(minutes), summary: value, mutedUntil: null as string | null, limits: { memory: true, disks: [] as Array<{ mount: string; limit: number }> }, alerts: [] as unknown[] });
 
 async function open(page: Page, width: number, height: number, language = "ko") {
-  const state = { refreshed: 0, modes: [] as unknown[], computers: [
+  const state = { refreshed: 0, modes: [] as unknown[], changes: [] as unknown[], channelReady: true, computers: [
     node("local", "", "online", 0, summary(23, 61, [["/", 67]], { container: true, cpu: { percent: 23, cores: 2, scope: "container" } }), "always"),
     node("n1", "backup-storage-server-seoul-idc-02", "online", 0, summary(100, 94, [["/", 41], ["/srv/very/long/mount/path/for/customer/backup/archive", 96]]), "always"),
     node("n2", "사무실 데스크톱(RTX 워크스테이션)", "offline", 190),
     node("n3", "mac-mini", "online", 1, summary(4, 38, [["/", 91]], { platform: "darwin" })),
     node("n4", "old-server", "outdated", 0), node("n5", "new-laptop", "checking", null),
   ] };
+  state.computers[1].alerts = [
+    { id: 3, kind: "disk", target: "/srv/very/long/mount/path/for/customer/backup/archive", level: "danger", percent: 96, openedAt: ago(40), closedAt: null },
+    { id: 2, kind: "memory", target: "", level: "warn", percent: 94, openedAt: ago(15), closedAt: null },
+    { id: 1, kind: "offline", target: "", level: "danger", percent: null, openedAt: ago(4000), closedAt: ago(3900) },
+  ];
   await page.addInitScript((value) => window.localStorage.setItem("web-agent-manager-language", value), language);
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws**", () => undefined);
   await page.route("**/api/**", async (route) => {
     const request = route.request(); const { pathname } = new URL(request.url());
-    if (pathname === "/api/federation/computers/refresh") { state.refreshed += 1; return route.fulfill({ json: { computers: state.computers } }); }
+    if (pathname === "/api/federation/computers/refresh") { state.refreshed += 1; return route.fulfill({ json: { computers: state.computers, channelReady: state.channelReady } }); }
     if (pathname === "/api/federation/computers/n2" && request.method() === "PUT") { state.modes.push(request.postDataJSON()); state.computers = state.computers.map((item) => (item.id === "n2" ? { ...item, ...request.postDataJSON() } : item)); return route.fulfill({ json: { computers: state.computers } }); }
+    if (pathname === "/api/federation/computers/n1/alerts") {
+      const body = request.postDataJSON(); state.changes.push(body); const target = state.computers[1];
+      if ("muteHours" in body) target.mutedUntil = body.muteHours ? ago(-60 * body.muteHours) : null;
+      if ("memory" in body) target.limits.memory = body.memory;
+      if (body.disk) target.limits.disks = [body.disk];
+      return route.fulfill({ json: { computers: state.computers, channelReady: state.channelReady } });
+    }
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "sample", role: "admin" }, csrfToken: "sample" }, "/api/providers": { providers: [{ id: "claude", label: "Claude" }] },
       "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }] }, "/api/chats": { chats: [] }, "/api/approvals": { approvals: [] }, "/api/usage": { usage: [] },
-      "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/system": {}, "/api/runtime": {}, "/api/federation/computers": { computers: state.computers },
+      "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/system": {}, "/api/runtime": {}, "/api/federation/computers": { computers: state.computers, channelReady: state.channelReady },
       "/api/federation/nodes": { nodes: state.computers.slice(1).map(({ id, name }) => ({ id, name, base_url: "http://192.0.2.1:14003" })) },
     };
     return route.fulfill({ json: responses[pathname] ?? { projects: [], approvals: [], usage: [], providers: [], chats: [] } });
@@ -73,7 +85,45 @@ test("카드를 누르면 볼륨별 값을 보고, 뒤로가기로 닫힌다", a
   await expect(dialog).toHaveCount(0);
   await expect(page.locator(".computer-status-card")).toHaveCount(6);
   await page.locator(".computer-status-card").nth(0).click();
-  await expect(page.getByRole("dialog", { name: "이 컴퓨터" })).toContainText("이 컨테이너에 할당된 만큼");
+  const local = page.getByRole("dialog", { name: "이 컴퓨터" });
+  await expect(local).toContainText("이 컨테이너에 할당된 만큼");
+  // 자기가 꺼진 것은 알릴 수 없으므로 켜 두는 방식을 고르게 하지 않는다.
+  await expect(local).toContainText("스스로 알리지 못합니다"); await expect(local.getByRole("radio")).toHaveCount(0);
+});
+
+for (const width of [390, 320]) {
+  test(`${width}px: 알림을 멈추고 기준을 바꾸고 최근 알림을 본다`, async ({ page }) => {
+    const state = await open(page, width, 844);
+    const card = page.locator(".computer-status-card").nth(1);
+    await card.click();
+    const dialog = page.getByRole("dialog", { name: "backup-storage-server-seoul-idc-02" });
+    const history = dialog.getByRole("list", { name: "최근 알림" }).getByRole("listitem");
+    await expect(history).toHaveCount(3);
+    await expect(history.nth(0)).toContainText("디스크 96%"); await expect(history.nth(2)).toContainText("응답 없음"); await expect(history.nth(2)).toContainText("끝남");
+    await dialog.getByRole("combobox", { name: /archive 알림 기준$/ }).selectOption({ label: "98%부터 알림" });
+    await dialog.getByRole("combobox", { name: "메모리 부족" }).selectOption({ label: "알리지 않음" });
+    const mute = dialog.getByRole("combobox", { name: "점검할 때 멈추기" });
+    await mute.selectOption({ label: "1시간 동안 멈추기" });
+    await expect(mute.locator("option").first()).toHaveText(/까지 멈춤$/);
+    await expect(dialog.getByRole("combobox", { name: /archive 알림 기준$/ })).toHaveValue("98");
+    expect(state.changes).toEqual([{ disk: { mount: "/srv/very/long/mount/path/for/customer/backup/archive", limit: 98 } }, { memory: false }, { muteHours: 1 }]);
+    expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await mute.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `test-results/computer-alerts-${width}.png` });
+    await dialog.getByRole("button", { name: "닫기" }).click();
+    await expect(card.locator("small").first()).toHaveText("알림 멈춤");
+    expect((await layout(page)).heights).toHaveLength(1);
+  });
+}
+
+test("알림을 받을 곳이 없으면 알려준다", async ({ page }) => {
+  const state = await open(page, 1440, 900);
+  state.channelReady = false;
+  await page.getByRole("button", { name: "전체 새로고침" }).click();
+  await expect.poll(() => state.refreshed).toBe(1);
+  await page.locator(".computer-status-card").nth(1).click();
+  await expect(page.getByRole("dialog")).toContainText("알림을 받을 곳이 없습니다");
+  await page.screenshot({ path: "test-results/computer-alerts-desktop.png" });
 });
 
 test("상시로 바꾸면 카드에 바로 보이고, 새로고침은 지금 다시 묻는다", async ({ page }) => {
@@ -97,5 +147,11 @@ for (const language of ["en", "ja", "zh-CN"]) {
     const text = await page.locator(".computer-status").evaluate((element) => { const copy = element.cloneNode(true) as HTMLElement; copy.querySelectorAll(".computer-status-top > b").forEach((item) => item.remove()); return copy.textContent; });
     expect(text).not.toMatch(/[가-힣]/);
     await page.screenshot({ path: `test-results/computer-status-${language}.png` });
+    await page.locator(".computer-status-card").nth(1).click();
+    const dialog = page.getByRole("dialog");
+    expect(await dialog.innerText()).not.toMatch(/[가-힣]/);
+    expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(0);
+    await dialog.getByRole("list").last().scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `test-results/computer-alerts-${language}.png` });
   });
 }

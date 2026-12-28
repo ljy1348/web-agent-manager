@@ -776,8 +776,27 @@ CREATE TABLE IF NOT EXISTS computer_watch (
   computer_id TEXT PRIMARY KEY,
   mode TEXT CHECK(mode IN ('always', 'sometimes')),
   last_response_at TEXT,
+  muted_until TEXT,
+  alert_limits TEXT,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+
+-- 컴퓨터 이상 알림(#272). closed_at이 비어 있으면 아직 이어지는 일이다. sends는 지금 문구를 보내 본 횟수다.
+CREATE TABLE IF NOT EXISTS computer_alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  computer_id TEXT NOT NULL,
+  computer_name TEXT NOT NULL,
+  kind TEXT NOT NULL CHECK(kind IN ('offline', 'disk', 'memory')),
+  target TEXT NOT NULL DEFAULT '',
+  level TEXT NOT NULL CHECK(level IN ('warn', 'danger')),
+  percent REAL,
+  opened_at TEXT NOT NULL,
+  closed_at TEXT,
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  sends INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_computer_alerts_open ON computer_alerts(computer_id, kind, target) WHERE closed_at IS NULL;
 
 CREATE TABLE IF NOT EXISTS federation_push_cursors (
   node_id TEXT PRIMARY KEY REFERENCES federation_nodes(id) ON DELETE CASCADE,

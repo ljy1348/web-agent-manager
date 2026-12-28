@@ -132,6 +132,7 @@ import { createCredentialSyncRouter } from "./routes/credential-sync-routes";
 import { agentSocketPath } from "./core/agent-socket";
 import { errorBody } from "./core/text-error";
 import { ComputerStatusService } from "./services/computer-status";
+import { ComputerAlertService } from "./services/computer-alerts";
 import { readSystemSummary } from "./services/system-summary";
 import { createComputerRouter } from "./routes/computer-routes";
 import { setTerminalBackend } from "./services/direct-terminal";
@@ -315,6 +316,8 @@ async function main(): Promise<void> {
   const appVersion = readAppVersion(config.rootDir);
   const localSummary = () => readSystemSummary(metrics, summaryCapacity(), appVersion);
   const computerStatus = new ComputerStatusService(database, federation, localSummary);
+  const computerAlerts = new ComputerAlertService(database, notifications);
+  const alertChannelReady = () => { const app = fcm.status(); return slack.status().enabled || ntfy.status().enabled || webhook.status().enabled || (app.enabled && app.registeredDevices > 0); };
   const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters);
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
   sessions.setCliPromptAutomation(cliPrompts);
@@ -489,7 +492,7 @@ async function main(): Promise<void> {
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
-  app.use("/api", createComputerRouter(database, computerStatus, localSummary));
+  app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady));
   app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
@@ -558,7 +561,7 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) promptScheduler.start();
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
-  computerStatus.start();
+  computerStatus.start((computers) => computerAlerts.evaluate(computers));
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
   messengers.start();

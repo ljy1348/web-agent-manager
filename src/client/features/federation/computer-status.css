@@ -17,7 +17,7 @@
 .computer-metric b { font-size: 14px; font-variant-numeric: tabular-nums; }
 .computer-metric.level-warn b, .computer-disks .level-warn b { color: #a35a00; }
 .computer-metric.level-danger b, .computer-disks .level-danger b { color: var(--danger); }
-.computer-detail-body { display: grid; gap: 12px; padding: 16px 20px 24px; }
+.computer-detail-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; padding: 16px 20px 24px; }
 .computer-detail-body :is(p, h3, dl, ul) { margin: 0; }
 .computer-detail-body h3 { margin-top: 8px; font-size: 15px; }
 .computer-detail-body :is(p, dt, dd) { font-size: 14px; }
@@ -29,10 +29,20 @@
 .computer-disks { display: grid; gap: 14px; padding: 0; list-style: none; }
 .computer-disks li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 5px 10px; font-size: 14px; }
 .computer-disks li > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.computer-disks li > :is(.meter, small) { grid-column: 1 / -1; }
+.computer-disks li > :is(.meter, .computer-disk-foot) { grid-column: 1 / -1; }
+.computer-disk-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 10px; }
 .computer-disks small, .computer-modes small { color: var(--muted); font-size: 13px; }
 .computer-disks .level-warn .meter i { background: #d98a1f; }
 .computer-disks .level-danger .meter i { background: var(--danger); }
+.computer-detail-body select { max-width: 100%; height: 40px; text-overflow: ellipsis; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; color: var(--text); font-size: 14px; }
+.computer-alert-setting { display: grid; grid-template-columns: 112px minmax(0, 1fr); align-items: center; gap: 10px; font-size: 14px; }
+.computer-alert-setting select { width: 100%; min-width: 0; max-width: 340px; }
+.computer-alerts { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; padding: 0; list-style: none; }
+.computer-alerts li { display: flex; justify-content: space-between; gap: 12px; font-size: 14px; }
+.computer-alerts b { min-width: 0; overflow: hidden; font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+.computer-alerts b.level-warn { color: #a35a00; }
+.computer-alerts b.level-danger { color: var(--danger); }
+.computer-alerts small { flex: none; color: var(--muted); font-size: 13px; }
 .computer-modes { display: grid; gap: 6px; }
 .computer-modes label { display: flex; align-items: center; gap: 10px; min-height: 44px; }
 .computer-modes label > span { display: grid; gap: 1px; }

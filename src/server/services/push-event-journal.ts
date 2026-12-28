@@ -18,6 +18,8 @@ export class PushEventJournal implements Notifier {
   constructor(private readonly database: AppDatabase) {}
 
   async notify(eventId: string, eventType: string, text: string, presentation?: NotificationPresentation): Promise<void> {
+    // 메인이 이 컴퓨터를 직접 보고 알리므로 넘기면 같은 알림이 두 번 간다(#272).
+    if (eventType === "computer_alert" || eventType === "computer_recovered") return;
     const title = presentation?.push?.title ?? presentation?.title ?? fcmTitle(eventType);
     this.database.prepare("INSERT OR IGNORE INTO push_event_journal(event_id, event_type, title, body, chat_id) VALUES (?, ?, ?, ?, ?)")
       .run(crypto.createHash("sha256").update(eventId).digest("hex"), eventType.slice(0, 80), title.slice(0, 200), (presentation?.push?.body ?? text).slice(0, 1_000), presentation?.push?.chatId ?? null);

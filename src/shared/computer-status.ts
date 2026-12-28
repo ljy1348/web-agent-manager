@@ -67,3 +67,39 @@ export function fullestDisk(disks: SummaryDisk[]): SummaryDisk | null {
 export function memoryUsedPercent(memory: SystemSummary["memory"]): number | null {
   return memory.total > 0 ? ((memory.total - memory.available) / memory.total) * 100 : null;
 }
+
+// 이상 알림(#272). 디스크 기준은 고를 수 있는 값만 받고, 0은 그 볼륨을 알리지 않는다는 뜻이다.
+export const DISK_LIMITS = [80, 85, 90, 95, 98, 0] as const;
+export type DiskLimit = (typeof DISK_LIMITS)[number];
+export interface AlertLimits { memory: boolean; disks: Array<{ mount: string; limit: DiskLimit }> }
+export type AlertKind = "offline" | "disk" | "memory";
+export type AlertLevel = "warn" | "danger";
+export const MUTE_HOURS = [1, 4, 24] as const;
+
+export interface ComputerAlert {
+  id: number;
+  kind: AlertKind;
+  // 디스크면 볼륨 경로, 나머지는 빈 문자열.
+  target: string;
+  level: AlertLevel;
+  percent: number | null;
+  openedAt: string;
+  closedAt: string | null;
+}
+
+// 화면에 주는 모양. 상태에 알림 설정과 최근 이력을 더한다.
+export interface WatchedComputer extends ComputerStatus {
+  mutedUntil: string | null;
+  limits: AlertLimits;
+  alerts: ComputerAlert[];
+}
+
+export function diskLimit(limits: AlertLimits, mount: string): DiskLimit {
+  return limits.disks.find((item) => item.mount === mount)?.limit ?? DISK_WARN_PERCENT;
+}
+
+// 알릴 만큼 찼는지 본다. 기준을 95%보다 높이면 위험도 그 값부터다.
+export function diskAlertLevel(usePercent: number, limit: DiskLimit): AlertLevel | null {
+  if (limit === 0 || usePercent < limit) return null;
+  return usePercent >= Math.max(DISK_DANGER_PERCENT, limit) ? "danger" : "warn";
+}

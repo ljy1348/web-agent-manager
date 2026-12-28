@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { DISK_DANGER_PERCENT, DISK_WARN_PERCENT, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, type ComputerMode, type ComputerStatus } from "../../../shared/computer-status";
+import { DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type ComputerAlert, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
 import { api } from "../../api";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { agoLabel, bytes } from "../../lib/format";
@@ -40,6 +40,22 @@ function missingReason(computer: ComputerStatus): string {
   }
 }
 
+// 알림 이력 한 줄에 적을 말.
+function alertLabel(alert: ComputerAlert): string {
+  if (alert.kind === "offline") return t("응답 없음");
+  if (alert.kind === "memory") return t("메모리 부족");
+  return t("디스크 {percent} · {mount}", { percent: percent(alert.percent), mount: alert.target });
+}
+
+function limitLabel(limit: DiskLimit): string {
+  if (limit === 0) return t("알리지 않음");
+  return limit === DISK_WARN_PERCENT ? t("{percent}%부터 알림 (기본)", { percent: limit }) : t("{percent}%부터 알림", { percent: limit });
+}
+
+// 오늘 끝나면 시각만 적어 좁은 화면에서도 잘리지 않게 한다.
+const untilTime = (value: string): string => (new Date(value).toDateString() === new Date().toDateString() ? formatDate(new Date(value), { hour: "numeric", minute: "2-digit" }) : shortTime(value));
+const shortTime = (value: string): string => formatDate(new Date(value), { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+
 function Metric({ label, value, level }: { label: string; value: string; level: Level }): React.ReactElement {
   return <span className={`computer-metric ${level}`}><small>{label}</small><b>{value}</b></span>;
 }
@@ -49,17 +65,25 @@ function DetailRow({ label, children }: { label: string; children: React.ReactNo
 }
 
 // 카드를 눌렀을 때 보이는 자세한 값과 상시·수시 선택.
-function ComputerDetail({ computer, onClose, onMode }: { computer: ComputerStatus; onClose(): void; onMode(mode: ComputerMode): Promise<void> }): React.ReactElement {
+function ComputerDetail({ computer, channelReady, onClose, onChange }: { computer: WatchedComputer; channelReady: boolean; onClose(): void; onChange(path: string, body: unknown): Promise<void> }): React.ReactElement {
   const dismiss = useDialogHistory(true, onClose, "computer-status");
   const [error, setError] = useState("");
   // 누른 선택을 바로 보이고, 저장하지 못하면 원래대로 되돌린다.
   const [pending, setPending] = useState<ComputerMode | null>(null);
+  const [busy, setBusy] = useState(false);
+  const local = computer.id === LOCAL_COMPUTER_ID;
   const { summary } = computer;
   const used = summary && memoryUsedPercent(summary.memory);
 
   async function choose(mode: ComputerMode): Promise<void> {
-    setPending(mode); setError("");
-    try { await onMode(mode); } catch (caught) { setError(caught instanceof Error ? caught.message : t("저장하지 못했습니다.")); } finally { setPending(null); }
+    setPending(mode);
+    await save("", { mode });
+    setPending(null);
+  }
+
+  async function save(path: string, body: unknown): Promise<void> {
+    setBusy(true); setError("");
+    try { await onChange(path, body); } catch (caught) { setError(caught instanceof Error ? caught.message : t("저장하지 못했습니다.")); } finally { setBusy(false); }
   }
 
   return createPortal(<div className="modal-backdrop" role="presentation">
@@ -83,14 +107,35 @@ function ComputerDetail({ computer, onClose, onMode }: { computer: ComputerStatu
           <ul className="computer-disks">{summary.disks.map((disk) => <li key={disk.mount} className={diskLevel(disk.usePercent)}>
             <span title={disk.mount}>{disk.mount}</span><b>{percent(disk.usePercent)}</b>
             <div className="meter"><i style={{ width: `${disk.usePercent}%` }} /></div>
-            <small>{t("{total} 중 {used} 사용", { total: bytes(disk.size), used: bytes(disk.used) })}</small>
+            <div className="computer-disk-foot"><small>{t("{total} 중 {used} 사용", { total: bytes(disk.size), used: bytes(disk.used) })}</small>
+            <select aria-label={t("{mount} 알림 기준", { mount: disk.mount })} value={diskLimit(computer.limits, disk.mount)} disabled={busy} onChange={(event) => void save("/alerts", { disk: { mount: disk.mount, limit: Number(event.target.value) } })}>
+              {DISK_LIMITS.map((limit) => <option key={limit} value={limit}>{limitLabel(limit)}</option>)}
+            </select></div>
           </li>)}</ul>
         </>}
-        <h3 id="computer-mode-title">{t("이 컴퓨터를 켜 두는 방식")}</h3>
+        <h3>{t("알림")}</h3>
+        {!channelReady && <p className="muted">{t("알림을 받을 곳이 없습니다. 설정의 알림에서 앱 푸시나 Slack, ntfy를 켜 주세요.")}</p>}
+        <label className="computer-alert-setting"><span>{t("점검할 때 멈추기")}</span>
+          <select value="" disabled={busy} onChange={(event) => void save("/alerts", { muteHours: Number(event.target.value) })}>
+            <option value="" disabled>{computer.mutedUntil ? t("{time}까지 멈춤", { time: untilTime(computer.mutedUntil) }) : t("알림 보내는 중")}</option>
+            {computer.mutedUntil && <option value={0}>{t("다시 보내기")}</option>}
+            {MUTE_HOURS.map((hours) => <option key={hours} value={hours}>{t("{count}시간 동안 멈추기", { count: hours })}</option>)}
+          </select>
+        </label>
+        <label className="computer-alert-setting"><span>{t("메모리 부족")}</span>
+          <select value={computer.limits.memory ? "on" : "off"} disabled={busy} onChange={(event) => void save("/alerts", { memory: event.target.value === "on" })}>
+            <option value="on">{t("{percent}% 이하로 이어지면 알림", { percent: MEMORY_LOW_AVAILABLE_PERCENT })}</option>
+            <option value="off">{t("알리지 않음")}</option>
+          </select>
+        </label>
+        {computer.alerts.length > 0 && <ul className="computer-alerts" aria-label={t("최근 알림")}>{computer.alerts.map((alert) => <li key={alert.id}>
+          <b className={alert.closedAt ? "" : `level-${alert.level}`}>{alertLabel(alert)}</b><small>{alert.closedAt ? t("{time} · 끝남", { time: shortTime(alert.openedAt) }) : t("{time}부터", { time: shortTime(alert.openedAt) })}</small>
+        </li>)}</ul>}
+        {local ? <p className="muted">{t("이 컴퓨터가 꺼지면 WAM도 꺼져서 스스로 알리지 못합니다.")}</p> : <><h3 id="computer-mode-title">{t("이 컴퓨터를 켜 두는 방식")}</h3>
         <div className="computer-modes" role="radiogroup" aria-labelledby="computer-mode-title">
-          {(["always", "sometimes"] as const).map((mode) => <label key={mode}><input type="radio" name="computer-mode" checked={(pending ?? computer.mode) === mode} disabled={pending !== null} onChange={() => void choose(mode)} />
-            <span><b>{modeLabel(mode)}</b><small>{mode === "always" ? t("늘 켜 두는 서버") : t("껐다 켰다 하는 컴퓨터")}</small></span></label>)}
-        </div>
+          {(["always", "sometimes"] as const).map((mode) => <label key={mode}><input type="radio" name="computer-mode" checked={(pending ?? computer.mode) === mode} disabled={busy} onChange={() => void choose(mode)} />
+            <span><b>{modeLabel(mode)}</b><small>{mode === "always" ? t("늘 켜 둡니다. 꺼지면 알립니다.") : t("껐다 켰다 합니다. 꺼져도 알리지 않습니다.")}</small></span></label>)}
+        </div></>}
         {error && <div className="error" role="alert">{error}</div>}
       </div>
     </section>
@@ -99,7 +144,8 @@ function ComputerDetail({ computer, onClose, onMode }: { computer: ComputerStatu
 
 // 모든 컴퓨터의 상태를 순서가 고정된 두 줄 카드로 보여준다(#271).
 export function ComputerStatusPanel({ revision }: { revision: number }): React.ReactElement | null {
-  const [computers, setComputers] = useState<ComputerStatus[]>([]);
+  const [computers, setComputers] = useState<WatchedComputer[]>([]);
+  const [channelReady, setChannelReady] = useState(true);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState("");
   const firstRevision = useRef(revision);
@@ -109,7 +155,7 @@ export function ComputerStatusPanel({ revision }: { revision: number }): React.R
     const load = async (ask: boolean): Promise<void> => {
       try {
         const data = await api(ask ? "/federation/computers/refresh" : "/federation/computers", ask ? { method: "POST" } : {});
-        if (active && Array.isArray(data.computers)) { setComputers(data.computers); setError(""); }
+        if (active && Array.isArray(data.computers)) { setComputers(data.computers); setChannelReady(data.channelReady !== false); setError(""); }
       } catch (caught) {
         if (active) setError(caught instanceof Error ? caught.message : t("컴퓨터 상태를 불러오지 못했습니다."));
       }
@@ -120,8 +166,8 @@ export function ComputerStatusPanel({ revision }: { revision: number }): React.R
     return () => { active = false; window.clearInterval(timer); };
   }, [revision]);
 
-  async function changeMode(id: string, mode: ComputerMode): Promise<void> {
-    const data = await api(`/federation/computers/${encodeURIComponent(id)}`, { method: "PUT", body: JSON.stringify({ mode }) });
+  async function change(id: string, path: string, body: unknown): Promise<void> {
+    const data = await api(`/federation/computers/${encodeURIComponent(id)}${path}`, { method: "PUT", body: JSON.stringify(body) });
     if (Array.isArray(data.computers)) setComputers(data.computers);
   }
 
@@ -135,12 +181,12 @@ export function ComputerStatusPanel({ revision }: { revision: number }): React.R
       const disk = summary && fullestDisk(summary.disks);
       const used = summary && memoryUsedPercent(summary.memory);
       return <button type="button" key={computer.id} className={`computer-status-card ${computer.state}`} onClick={() => setSelected(computer.id)}>
-        <span className="computer-status-top"><i aria-hidden="true" /><b title={computerName(computer)}>{computerName(computer)}</b><small>{modeLabel(computer.mode)}</small><em>{stateLabel(computer)}</em></span>
+        <span className="computer-status-top"><i aria-hidden="true" /><b title={computerName(computer)}>{computerName(computer)}</b><small>{computer.mutedUntil ? t("알림 멈춤") : modeLabel(computer.mode)}</small><em>{stateLabel(computer)}</em></span>
         <span className="computer-status-values">{summary
           ? <><Metric label="CPU" value={percent(summary.cpu.percent)} level="" /><Metric label={t("메모리")} value={percent(used)} level={memoryLevel(used)} /><Metric label={t("디스크")} value={percent(disk?.usePercent ?? null)} level={disk ? diskLevel(disk.usePercent) : ""} /></>
           : <span className="muted">{computer.state === "checking" ? t("확인 중") : t("확인 불가")}</span>}</span>
       </button>;
     })}</div>
-    {current && <ComputerDetail computer={current} onClose={() => setSelected(null)} onMode={(mode) => changeMode(current.id, mode)} />}
+    {current && <ComputerDetail computer={current} onClose={() => setSelected(null)} channelReady={channelReady} onChange={(path, body) => change(current.id, path, body)} />}
   </section>;
 }

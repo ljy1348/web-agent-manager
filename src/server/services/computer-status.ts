@@ -1,16 +1,19 @@
 import { LOCAL_COMPUTER_ID, parseSystemSummary, type ComputerMode, type ComputerState, type ComputerStatus, type SystemSummary } from "../../shared/computer-status";
 import type { AppDatabase } from "../core/database";
+import { createLogger } from "../core/logger";
 import type { FederationService } from "./federation";
 
 const CHECK_INTERVAL_MS = 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
 const CONCURRENCY = 2;
+const log = createLogger("computer-status");
 
 interface Checked { state: ComputerState; checkedAt: string; summary: SystemSummary | null }
 
 // 메인 WAM이 연결된 모든 컴퓨터의 상태를 주기적으로 모은다. 화면과 이상 알림은 이 결과만 읽는다(#271).
 export class ComputerStatusService {
   private timer?: NodeJS.Timeout;
+  private ticking = false;
   private running?: Promise<void>;
   private readonly checked = new Map<string, Checked>();
 
@@ -21,10 +24,16 @@ export class ComputerStatusService {
     private readonly now: () => number = Date.now,
   ) {}
 
-  start(): void {
+  // onChecked는 1분마다의 확인 뒤에만 부른다. 화면에서 누른 새로고침은 세지 않는다(#272).
+  start(onChecked: (computers: ComputerStatus[]) => Promise<void> = async () => undefined): void {
     if (this.timer) return;
-    void this.refresh().catch(() => undefined);
-    this.timer = setInterval(() => void this.refresh().catch(() => undefined), CHECK_INTERVAL_MS);
+    const tick = async (): Promise<void> => {
+      if (this.ticking) return;
+      this.ticking = true;
+      try { await this.refresh(); await onChecked(this.list()); } catch (error) { log.warn("컴퓨터 상태를 확인하지 못했습니다", { error }); } finally { this.ticking = false; }
+    };
+    void tick();
+    this.timer = setInterval(() => void tick(), CHECK_INTERVAL_MS);
     this.timer.unref();
   }
 
