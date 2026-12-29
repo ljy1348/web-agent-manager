@@ -1001,6 +1001,9 @@ function App(): React.ReactElement {
       },
     });
     connection.connect();
+    // 앱이 메인까지의 더 빠른 길을 찾거나 잃으면 실시간 연결도 그 길로 옮긴다(#334).
+    const changeRoute = (): void => connection.replace();
+    window.addEventListener("web-agent-manager:route-changed", changeRoute);
 
     // Android onResume 훅과 visibilitychange가 같은 resume()을 타게 해 소켓을 연달아 두 번 갈아끼우지 않는다.
     const foregroundResume = createForegroundResume({
@@ -1035,6 +1038,7 @@ function App(): React.ReactElement {
       chatRefresh.dispose();
       usageRefresh.dispose();
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
+      window.removeEventListener("web-agent-manager:route-changed", changeRoute);
       connection.dispose();
     };
   }, [user?.id, activeNodeId]);

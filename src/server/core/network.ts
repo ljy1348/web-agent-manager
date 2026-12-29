@@ -1,6 +1,7 @@
 import net from "node:net";
 import type { NextFunction, Response } from "express";
 import type { AuthenticatedRequest } from "./auth";
+import { isVisitSocket } from "../services/main-route";
 import { isTunnelSocket } from "../services/tunnel-uplink";
 
 export const DEFAULT_TRUSTED_NETWORKS = [
@@ -187,7 +188,8 @@ export function createNetworkCapability(trustedNetworks: string[] | undefined, t
   const blockList = createBlockList(explicit ? trustedNetworks! : DEFAULT_TRUSTED_NETWORKS);
   const httpsHost = httpsHostOf(publicUrl);
   return (request: AuthenticatedRequest, _response: Response, next: NextFunction): void => {
-    const privateOrigin = !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
+    // 연결된 컴퓨터의 앱이 직접 연결로 온 것은 주소와 상관없이 외부 접속이다(#334).
+    const privateOrigin = !isVisitSocket(request.socket) && !isUnverifiedProxyRequest(request, trustProxyConfigured, httpsHost)
       && checkBlockList(request.ip || request.socket.remoteAddress, blockList);
     const unknownOrigin = httpsHost !== null && !trustProxyConfigured && !explicit && !(request.socket as { encrypted?: boolean }).encrypted && !isTunnelSocket(request.socket);
     request.plainHttpAllowed = privateOrigin;

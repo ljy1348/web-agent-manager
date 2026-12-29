@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, shell, Tray } = require("electron");
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, nativeImage, powerSaveBlocker, session, shell, Tray } = require("electron");
 const { spawn, spawnSync } = require("node:child_process");
 const { randomInt } = require("node:crypto");
 const fs = require("node:fs");
@@ -8,6 +8,7 @@ const { fileURLToPath, pathToFileURL } = require("node:url");
 const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, readOpensMain, saveOpensMain, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
+const { applyMainRoutes } = require("./main-route.cjs");
 const { buildReport, issueUrl } = require("./problem-report.cjs");
 const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
@@ -197,21 +198,33 @@ function startLocalServer() {
       // 서버의 로그 화면과 연결된 메인이 앱 기록도 읽게 한다(#182).
       WEB_AGENT_MANAGER_APP_LOG_DIR: app.getPath("userData"),
     },
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: ["ignore", "pipe", "pipe", "ipc"],
     windowsHide: true,
   });
   serverProcess = child;
+  child.on("message", (message) => { if (serverProcess === child && message?.type === "main-routes") changeMainRoutes(message.routes); });
   child.stdout.on("data", appendServerLog);
   child.stderr.on("data", appendServerLog);
   child.once("error", (error) => appLog("error", "server", `서버 실행 실패: ${error.message}`));
   child.once("exit", (code) => {
     const stoppedItself = serverProcess === child;
     if (stoppedItself) serverProcess = null;
+    if (!serverProcess && !quitting) changeMainRoutes([]);
     if (stoppedItself && !quitting && code !== UPDATE_EXIT_CODE) appLog("error", "server", `서버가 스스로 꺼졌습니다(종료 코드 ${code ?? "없음"}). 자세한 내용은 server.log에 있습니다.`);
     updateTray();
     if (stoppedItself && code === UPDATE_EXIT_CODE && !quitting) void applyUpdate();
   });
   updateTray();
+}
+
+// 메인까지의 직접 연결이 열리거나 끊기면 창의 접속을 옮기고, 화면에 실시간 연결을 다시 맺게 한다(#334).
+let routeChange = Promise.resolve();
+function changeMainRoutes(routes) {
+  routeChange = routeChange.then(async () => {
+    await applyMainRoutes(session.defaultSession, routes);
+    appLog("info", "route", routes.length ? "메인을 직접 연결로 봅니다." : "메인을 원래 주소로 봅니다.");
+    if (viewsMain()) mainWindow?.webContents.send("web-agent-manager:route-changed");
+  }).catch((error) => appLog("warn", "route", error));
 }
 
 // 서버가 새 버전을 준비하고 끝나면 앱을 바꾸고 다시 켠다. 바꾸지 못하면 이전 버전의 서버를 다시 띄운다(#148).

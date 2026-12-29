@@ -16,7 +16,8 @@ export interface DirectLinkHandlers {
   opened(via: string): void;
   closed(reason: string): void;
   // 상대와 이어진 새 통로. 아직 암호화하지 않은 상태라 부르는 쪽이 암호화한다.
-  stream(socket: net.Socket): void;
+  // up이면 PC가 메인 쪽으로 연 통로다.
+  stream(socket: net.Socket, up: boolean): void;
 }
 
 // 빌드한 서버에서는 dist의 파일을, 개발 중에는 소스를 바로 쓴다.
@@ -125,11 +126,11 @@ export class DirectTransport {
         if (end < 0) { if (head.length > 200) socket.destroy(); return; }
         clearTimeout(timer);
         socket.off("data", read); socket.pause();
-        const [secret, link] = head.subarray(0, end).toString().split(" ");
+        const [secret, link, direction] = head.subarray(0, end).toString().split(" ");
         const handlers = this.links.get(link);
         if (secret !== this.secret || !handlers) { socket.destroy(); return; }
         if (head.length > end + 1) socket.unshift(head.subarray(end + 1));
-        handlers.stream(socket);
+        handlers.stream(socket, direction === "up");
       };
       socket.on("data", read);
     });

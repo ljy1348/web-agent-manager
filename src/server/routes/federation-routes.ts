@@ -59,7 +59,7 @@ export function createFederationLinkRouter(database: AppDatabase, pairing: Feder
     if (!direct?.settings.enabled) return response.status(409).json({ error: "이 컴퓨터에서 직접 연결을 꺼 두었습니다." });
     const sdp = request.body?.sdp;
     if (typeof sdp !== "string") return response.status(400).json({ error: "접속 정보가 필요합니다." });
-    uplink.answerDirect(direct.transport, sdp, stunServers()).then((answer) => response.json({ sdp: answer }), (error: Error) => response.status(502).json({ error: error.message }));
+    uplink.answerDirect(direct.transport, sdp, stunServers(), request.body.visits === true).then((answer) => response.json({ sdp: answer }), (error: Error) => response.status(502).json({ error: error.message }));
   });
   router.get("/federation/settings", requireAdmin, (_request, response) => response.json({ direct: direct?.settings.enabled ?? false }));
   router.put("/federation/settings", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {

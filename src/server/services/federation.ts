@@ -2,15 +2,18 @@ import crypto from "node:crypto";
 import { applyClientNetwork, CLIENT_REAUTH_HEADER, DEFAULT_TRUSTED_NETWORKS, isTrustedNetworkAddress } from "../core/network";
 import type { NextFunction, Request, Response } from "express";
 import type { AppDatabase } from "../core/database";
+import { loginClientIp } from "../core/audit";
 import type { AuthenticatedRequest } from "../core/auth";
 import { createToken, hashToken } from "../core/security";
 import type { CredentialVault } from "./credential-vault";
 import { Agent } from "undici";
 import { WebSocket } from "ws";
 import { Readable, type Duplex } from "node:stream";
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, Server } from "node:http";
+import { isIP } from "node:net";
 import { DirectLinks, type DirectLinkSettings } from "./direct-links";
 import type { DirectTransport } from "./direct-transport";
+import { acceptVisit } from "./main-route";
 import { TunnelHub } from "./tunnel-hub";
 
 export interface FederationNode {
@@ -47,6 +50,9 @@ export function createFederationAgentToken(database: AppDatabase, userId: number
     .run(crypto.randomUUID(), hashToken(token), userId);
   return token;
 }
+
+// 연결된 컴퓨터의 인터넷 주소를 모를 때 남기는 값. 내부망으로 보지 않는다.
+const UNKNOWN_ADDRESS = "0.0.0.0";
 
 // 원격 WAM에 중계·토큰 인증을 허용하는 워크스페이스 API 경로. 인증·관리자 보안·클라이언트 로그는 제외한다.
 // Node fetch(undici)가 응답 헤더를 기다리는 기본 한도.
@@ -98,6 +104,8 @@ export class FederationService {
   private readonly sockets = new Set<WebSocket>();
   private readonly tunnelKeys = new Map<string, Buffer>();
   private direct?: DirectLinks;
+  // 연결된 컴퓨터의 인터넷 주소. 그 컴퓨터의 앱이 직접 연결로 접속했을 때 로그인 기록과 시도 제한에 쓴다.
+  private readonly addresses = new Map<string, string>();
   constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string, private readonly tunnels = new TunnelHub()) {}
 
   list(): FederationNodeSummary[] {
@@ -161,6 +169,8 @@ export class FederationService {
     }
     // 열쇠를 읽는 사이에 연결이 해제됐으면 받지 않는다.
     if (!this.get(nodeId) || socket.destroyed) { this.tunnelKeys.delete(nodeId); socket.destroy(); return; }
+    const address = loginClientIp(request);
+    this.addresses.set(nodeId, isIP(address) && !isTrustedNetworkAddress(address, DEFAULT_TRUSTED_NETWORKS) ? address : UNKNOWN_ADDRESS);
     this.tunnels.accept(nodeId, this.tunnelKeys.get(nodeId)!, request, socket, head);
   }
 
@@ -171,6 +181,7 @@ export class FederationService {
     this.vault.remove(node.token_credential_id);
     if (node.tunnel_key_credential_id) this.vault.remove(node.tunnel_key_credential_id);
     this.tunnelKeys.delete(id);
+    this.addresses.delete(id);
     this.tunnels.disconnect(id);
     return true;
   }
@@ -297,12 +308,13 @@ export class FederationService {
   }
 
   // 직접 연결을 켠다. 접속 정보는 이미 있는 통로로 주고받으므로 다른 사람이 끼어들 수 없다(#167).
-  enableDirect(transport: DirectTransport, settings: DirectLinkSettings, stun?: string[]): DirectLinks {
+  // server를 넘기면 연결된 컴퓨터의 앱이 이 길로 메인 화면을 볼 수 있다(#334).
+  enableDirect(transport: DirectTransport, settings: DirectLinkSettings, stun?: string[], server?: Server): DirectLinks {
     this.direct = new DirectLinks(transport, this.tunnels, settings, (nodeId) => this.tunnelKeys.get(nodeId), async (nodeId, sdp) => {
-      const reply = await this.request(nodeId, "/federation/direct", "POST", { sdp }, 25_000);
+      const reply = await this.request(nodeId, "/federation/direct", "POST", { sdp, visits: Boolean(server) }, 25_000);
       const body = reply.status === 200 ? JSON.parse(Buffer.from(reply.body).toString("utf8")) as { sdp?: unknown } : {};
       return { status: reply.status, ...(typeof body.sdp === "string" ? { sdp: body.sdp } : {}) };
-    }, stun);
+    }, stun, server && ((nodeId, psk, socket) => acceptVisit(server, nodeId, psk, socket, this.addresses.get(nodeId) ?? UNKNOWN_ADDRESS)));
     return this.direct;
   }
 

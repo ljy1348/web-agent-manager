@@ -124,6 +124,7 @@ import { CodexStructuredTransportService } from "./services/codex-structured-tra
 import { setChatBusy } from "./core/chat-busy";
 import { DirectLinkSettings } from "./services/direct-links";
 import { DirectTransport } from "./services/direct-transport";
+import { MainRoutes } from "./services/main-route";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
 import { createFederationLinkRouter, createFederationPairRouter, createFederationRouter, restrictTunnelRequests } from "./routes/federation-routes";
 import { RemoteDelegationService } from "./services/remote-delegation";
@@ -186,11 +187,13 @@ async function main(): Promise<void> {
   const app = express();
   if (config.trustedProxies?.length) app.set("trust proxy", config.trustedProxies);
   const server = http.createServer(app);
-  const federationUplinks = new FederationUplinkService(database, credentialVault, config.publicUrl, server);
+  // 앱이 켠 서버면 메인을 직접 연결로 볼 길을 앱에 알린다. 앱이 먼저 꺼졌으면 보낼 곳이 없다(#334).
+  const mainRoutes = process.send ? new MainRoutes((routes) => { if (process.connected) process.send!({ type: "main-routes", routes }, () => undefined); }) : undefined;
+  const federationUplinks = new FederationUplinkService(database, credentialVault, config.publicUrl, server, mainRoutes);
   // 링크로 연결한 컴퓨터와 가능하면 직접 통신한다. 안 되면 메인 주소를 거치는 기존 통로를 쓴다(#167).
   const directTransport = new DirectTransport(config.rootDir);
   const directSettings = new DirectLinkSettings(database);
-  const directLinks = federation.enableDirect(directTransport, directSettings);
+  const directLinks = federation.enableDirect(directTransport, directSettings, undefined, server);
   const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation, config.reauthenticationWindowMinutes ?? 15);
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);

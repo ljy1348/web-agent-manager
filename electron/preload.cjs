@@ -1,5 +1,8 @@
 const { contextBridge, ipcRenderer } = require("electron");
 
+// 메인까지의 길이 바뀌면 화면이 실시간 연결을 새로 맺는다(#334).
+ipcRenderer.on("web-agent-manager:route-changed", () => window.dispatchEvent(new Event("web-agent-manager:route-changed")));
+
 contextBridge.exposeInMainWorld("webAgentManagerSetup", {
   createAdmin: (username, password) => ipcRenderer.invoke("web-agent-manager:create-admin", { username, password }),
 });

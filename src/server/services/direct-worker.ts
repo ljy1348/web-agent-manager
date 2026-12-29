@@ -41,7 +41,8 @@ function drop(id: string, reason: string): void {
 }
 
 // 데이터 채널 하나를 서버의 로컬 연결 하나와 잇는다. 글자 메시지는 제어용이다: 숫자는 처리한 양, "E"는 보내기 끝.
-function bridge(id: string, link: Link, channel: DataChannel): void {
+// up은 PC가 메인 쪽으로 연 통로다(#334).
+function bridge(id: string, link: Link, channel: DataChannel, up: boolean): void {
   if (link.channels.size >= MAX_CHANNELS) { channel.close(); return; }
   link.channels.add(channel);
   const socket = net.connect({ path: local.path, allowHalfOpen: true });
@@ -64,7 +65,7 @@ function bridge(id: string, link: Link, channel: DataChannel): void {
     ackQueued = true;
     setImmediate(() => { ackQueued = false; const bytes = taken; taken = 0; if (bytes) send(String(bytes)); finish(); });
   };
-  socket.write(`${local.secret} ${id}\n`);
+  socket.write(`${local.secret} ${id}${up ? " up" : ""}\n`);
   socket.on("data", (chunk: Buffer) => {
     for (let at = 0; at < chunk.length; at += CHUNK_BYTES) send(chunk.subarray(at, at + CHUNK_BYTES));
     sent += chunk.length;
@@ -121,9 +122,11 @@ function start(command: Extract<DirectCommand, { type: "start" }>): void {
   peer.onGatheringStateChange((state) => { if (state === "complete") reply(); });
   setTimeout(reply, GATHER_MS);
   peer.onStateChange((state) => { if (["disconnected", "failed", "closed"].includes(state)) drop(id, state === "failed" ? "직접 연결할 길을 찾지 못했습니다." : "연결이 끊겼습니다."); });
-  if (role === "main") watch(id, link, peer.createDataChannel("watch"));
-  else {
-    peer.onDataChannel((channel) => { if (channel.getLabel() === "watch") watch(id, link, channel); else bridge(id, link, channel); });
+  if (role === "main") {
+    watch(id, link, peer.createDataChannel("watch"));
+    peer.onDataChannel((channel) => { if (channel.getLabel() === "up") bridge(id, link, channel, true); else channel.close(); });
+  } else {
+    peer.onDataChannel((channel) => { if (channel.getLabel() === "watch") watch(id, link, channel); else bridge(id, link, channel, false); });
     peer.setRemoteDescription(sdp!, "offer");
   }
 }
@@ -136,7 +139,7 @@ function handle(command: DirectCommand): void {
     if (!link) return;
     if (command.type === "remote") link.peer.setRemoteDescription(command.sdp, "answer");
     else if (command.type === "close") drop(command.link, "연결을 닫았습니다.");
-    else { const channel = link.peer.createDataChannel("wam"); channel.onOpen(() => bridge(command.link, link, channel)); }
+    else { const up = link.role === "pc"; const channel = link.peer.createDataChannel(up ? "up" : "wam"); channel.onOpen(() => bridge(command.link, link, channel, up)); }
   } catch (error) { drop(command.link, error instanceof Error ? error.message : String(error)); }
 }
 

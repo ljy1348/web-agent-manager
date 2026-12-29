@@ -6,6 +6,7 @@ import { hashToken } from "../core/security";
 import type { CredentialVault } from "./credential-vault";
 import { createFederationAgentToken, normalizeFederationUrl, type FederationNode, type FederationService } from "./federation";
 import { createKeyPair, deriveTunnelSecrets, formatPairingLink, parsePairingLink, seal, unseal } from "./tunnel-crypto";
+import type { MainRoutes } from "./main-route";
 import { TunnelUplink, type UplinkState } from "./tunnel-uplink";
 
 const PAIRING_TTL_MS = 10 * 60_000;
@@ -61,7 +62,7 @@ export class FederationPairingService {
 export class FederationUplinkService {
   private readonly uplinks = new Map<string, TunnelUplink>();
 
-  constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string, private readonly server: Server) {}
+  constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string, private readonly server: Server, private readonly routes?: MainRoutes) {}
 
   async start(): Promise<void> {
     for (const row of this.rows()) await this.open(row);
@@ -132,7 +133,7 @@ export class FederationUplinkService {
   private async open(row: UplinkRow): Promise<void> {
     await this.vault.withSecret(row.secret_credential_id, `federation-uplink:${row.id}`, async (secret) => {
       const { psk, token } = JSON.parse(secret) as { psk: string; token: string };
-      const uplink = new TunnelUplink({ mainUrl: row.main_url, nodeId: row.node_id, psk: Buffer.from(psk, "base64url"), token }, this.server);
+      const uplink = new TunnelUplink({ mainUrl: row.main_url, nodeId: row.node_id, psk: Buffer.from(psk, "base64url"), token }, this.server, undefined, this.routes);
       this.uplinks.set(row.id, uplink);
       uplink.start();
     });
