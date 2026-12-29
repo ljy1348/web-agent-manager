@@ -13,7 +13,7 @@ import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
 import { readWorktree } from "./git-workspaces";
-import { managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
+import { isTemporaryFolder, managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
 import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
 import { setChatBusy, shouldHealStuckBusy } from "../core/chat-busy";
@@ -656,7 +656,7 @@ export class HistorySynchronizer {
   private projectlessTarget(session: Pick<HistorySession, "provider" | "historyFile">, normalizedPath: string): { project: { id: number }; workspace: string } | null {
     const managed = managedProjectlessWorkspace(this.database, normalizedPath);
     if (managed) return { project: projectlessProject(this.database, this.config), workspace: managed };
-    const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile);
+    const workspace = projectlessWorkspace(session.provider, normalizedPath, session.historyFile) ?? (isTemporaryFolder(this.config, normalizedPath) ? normalizedPath : null);
     if (!workspace) return null;
     const manual = this.database.prepare("SELECT path FROM projects WHERE source = 'manual' AND active = 1").all() as Array<{ path: string }>;
     if (manual.some((project) => isInsideRoot(normalizedPath, project.path))) return null;

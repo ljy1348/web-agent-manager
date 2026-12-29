@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../core/config";
 import type { AppDatabase } from "../core/database";
-import { canonicalPath } from "../core/security";
+import { canonicalPath, isInsideRoot } from "../core/security";
 
 // Codex·Claude 데스크톱 앱은 프로젝트 없이 시작해도 대화마다 전용 폴더를 만든다. 폴더마다 프로젝트로
 // 등록하면 목록이 대화 수만큼 늘어나므로, 앱이 만드는 폴더 모양을 알아보고 한 프로젝트로 모은다(#104).
@@ -42,6 +42,11 @@ export function projectlessWorkspace(provider: string, cwd: string, historyFile:
   return /^\d{4}-\d{2}-\d{2}[\\/][^\\/]+/.test(relative) ? cwd : null;
 }
 
+// AI가 잠깐 쓰는 임시 폴더이거나 그 아래인지 본다(#330).
+export function isTemporaryFolder(config: Pick<AppConfig, "temporaryRoots">, folder: string): boolean {
+  return (config.temporaryRoots ?? []).some((root) => fs.existsSync(root) && isInsideRoot(folder, canonicalPath(root)));
+}
+
 // '프로젝트 없음'이 등록돼 있으면 돌려준다.
 function findProjectlessProject(database: AppDatabase): { id: number; path: string } | undefined {
   return database.prepare("SELECT id, path FROM projects WHERE projectless = 1").get() as { id: number; path: string } | undefined;
@@ -77,7 +82,7 @@ export function managedProjectlessWorkspace(database: AppDatabase, cwd: string):
 }
 
 // 예전 버전이 대화마다 등록한 프로젝트를 한곳으로 옮긴다. 일정·프로필 등 다른 데이터가 연결됐으면 그대로 둔다.
-export function mergeProjectlessProjects(database: AppDatabase, config: Pick<AppConfig, "dataDir" | "projectsDir">): number {
+export function mergeProjectlessProjects(database: AppDatabase, config: Pick<AppConfig, "dataDir" | "projectsDir" | "temporaryRoots">): number {
   const linkedTables = (database.prepare(`
     SELECT m.name AS name, f."from" AS column FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
     WHERE m.type = 'table' AND f."table" = 'projects' AND m.name NOT IN ('chats', 'users')
@@ -86,7 +91,8 @@ export function mergeProjectlessProjects(database: AppDatabase, config: Pick<App
   let merged = 0;
   for (const project of projects) {
     const chats = database.prepare("SELECT provider, history_file FROM chats WHERE project_id = ?").all(project.id) as Array<{ provider: string; history_file: string | null }>;
-    if (!chats.length || !chats.every((chat) => projectlessWorkspace(chat.provider, project.path, chat.history_file))) continue;
+    // 임시 폴더는 채팅이 남아 있지 않아도 목록에서 치운다(#330).
+    if (!isTemporaryFolder(config, project.path) && (!chats.length || !chats.every((chat) => projectlessWorkspace(chat.provider, project.path, chat.history_file)))) continue;
     if (linkedTables.some((table) => database.prepare(`SELECT 1 FROM "${table.name}" WHERE "${table.column}" = ?`).get(project.id))) continue;
     database.transaction(() => {
       const target = projectlessProject(database, config);

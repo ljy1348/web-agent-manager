@@ -25,6 +25,8 @@ export interface AppConfig {
   // WAM 밖(Claude 앱·Codex 앱·터미널)에서 한 대화를 일반 채팅 목록에 보일지. 기본은 Windows 노드에서만 켠다(#142).
   // 다른 설치본은 #61 결정대로 목록에서 숨긴다.
   showExternalChats?: boolean;
+  // 운영체제의 임시 폴더. 여기에서 한 대화는 프로젝트를 새로 만들지 않는다(#330).
+  temporaryRoots?: string[];
   // Codex 채팅을 TUI(tmux) 대신 항상 app-server로 실행할지. tmux가 없는 Windows 노드에서 기본으로 켠다(#143).
   codexAppServerOnly?: boolean;
   // 채팅 CLI를 띄우는 터미널 백엔드. tmux가 없는 Windows 노드는 node-pty(ConPTY)로 직접 띄운다(#144).
@@ -155,6 +157,7 @@ export function loadConfig(): AppConfig {
     runtimeEnabled: readProductEnv("DISABLE_RUNTIME") !== "1",
     updateCheckEnabled: readProductEnv("UPDATE_CHECK") ? readProductEnv("UPDATE_CHECK") !== "0" : readProductEnv("DISABLE_RUNTIME") !== "1",
     showExternalChats: readProductEnv("SHOW_EXTERNAL_CHATS") ? readProductEnv("SHOW_EXTERNAL_CHATS") === "1" : showsExternalChatsByDefault(),
+    temporaryRoots: [...new Set([os.tmpdir(), ...(process.platform === "win32" ? [] : ["/tmp"])])],
     codexAppServerOnly: readProductEnv("CODEX_APP_SERVER_ONLY") === "1",
     terminalBackend: readProductEnv("TERMINAL_BACKEND") === "direct" || (!readProductEnv("TERMINAL_BACKEND") && process.platform === "win32") ? "direct" : "tmux",
     taskLedgerEnabled: readProductEnv("TASK_LEDGER_V1") !== "0",

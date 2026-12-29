@@ -436,3 +436,48 @@ describe("CLI가 스스로 옮긴 작업 폴더 따라가기 (#267)", () => {
     expect(work(tree)).toMatchObject([{ folder: null, branch: "main" }]);
   });
 });
+
+describe("임시 폴더에서 한 대화 (#330)", () => {
+  // 운영체제 임시 폴더를 흉내 낸 폴더를 쓴다.
+  function setup() {
+    const temporary = makeDir("wam-os-temp-");
+    const work = makeDir("wam-work-");
+    const historyRoot = makeDir("wam-history-");
+    const config = { dataDir: makeDir("wam-data-"), projectsDir: path.join(work, "Projects"), homeDir: work, allowedRoots: [temporary, work], temporaryRoots: [temporary], showExternalChats: true } as unknown as AppConfig;
+    const folder = (base: string, name: string): string => { const target = path.join(base, name); fs.mkdirSync(target, { recursive: true }); return target; };
+    return { temporary, work, historyRoot, config, folder, ...buildSynchronizer(config, historyRoot) };
+  }
+
+  it("프로젝트를 만들지 않고 '프로젝트 없음'에 모으되, 직접 등록한 프로젝트는 그대로 쓴다", () => {
+    const { temporary, work, historyRoot, folder, database, sync } = setup();
+    const scratch = folder(temporary, "claude-501/s/1/scratchpad/verify");
+    const registered = folder(temporary, "my-demo");
+    database.prepare("INSERT INTO projects(name, path, source) VALUES ('my-demo', ?, 'manual')").run(registered);
+    writeSession(historyRoot, "scratch", scratch, "2026-12-29T00:00:00.000Z");
+    writeSession(historyRoot, "demo", registered, "2026-12-29T00:00:00.000Z");
+    writeSession(historyRoot, "shop", folder(work, "shop"), "2026-12-29T00:00:00.000Z");
+    sync.syncAll(false);
+    const where = (id: string) => database.prepare("SELECT p.name, c.worktree_path AS folder FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.provider_session_id = ?").get(id);
+    expect(where("scratch")).toEqual({ name: "프로젝트 없음", folder: scratch });
+    expect(where("demo")).toEqual({ name: "my-demo", folder: null });
+    expect(where("shop")).toEqual({ name: "shop", folder: null });
+    expect(database.prepare("SELECT 1 FROM projects WHERE path = ?").get(scratch)).toBeUndefined();
+  });
+
+  it("이미 등록된 임시 폴더 프로젝트는 채팅을 옮기고 목록에서 치운다", () => {
+    const { temporary, config, folder, database } = setup();
+    const add = (name: string, source: string, chat: boolean): string => {
+      const target = folder(temporary, name);
+      const id = Number(database.prepare("INSERT INTO projects(name, path, source) VALUES (?, ?, ?)").run(name, target, source).lastInsertRowid);
+      if (chat) database.prepare("INSERT INTO chats(project_id, provider, provider_session_id, tmux_name, status, title) VALUES (?, 'grok', ?, ?, 'stopped', ?)").run(id, name, name, name);
+      return target;
+    };
+    const gpt = add("gpt", "discovered", true);
+    add("empty", "discovered", false);
+    add("kept", "manual", true);
+    expect(mergeProjectlessProjects(database, config)).toBe(2);
+    expect(database.prepare("SELECT p.name, c.worktree_path AS folder FROM chats c JOIN projects p ON p.id = c.project_id ORDER BY c.id").all())
+      .toEqual([{ name: "프로젝트 없음", folder: gpt }, { name: "kept", folder: null }]);
+    expect(database.prepare("SELECT name FROM projects WHERE projectless = 0").all()).toEqual([{ name: "kept" }]);
+  });
+});
