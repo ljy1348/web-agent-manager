@@ -13,7 +13,7 @@ vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");
-const { SessionManager, exitReason } = await import("../src/server/services/session-manager");
+const { SessionManager, exitReason, lastOutput } = await import("../src/server/services/session-manager");
 
 const temporaryDirectories: string[] = [];
 
@@ -43,6 +43,8 @@ beforeEach(() => {
 it("꺼진 CLI의 마지막 화면에서 이유만 남기고 비밀값은 가린다(#314)", () => {
   expect(exitReason(`Error loading config: expected a sequence\n\n  token ghp_${"a1".repeat(18)}  \n[exited]`)).toMatch(/^Error loading config: expected a sequence \/ token (?!.*ghp_a1)/);
   expect(exitReason("[exited]")).toBe("");
+  // 화면에 반영되기 전에 꺼져도 마지막 오류가 빠지지 않고, 폭 때문에 나뉜 줄은 겹쳐 적지 않는다.
+  expect(lastOutput("Starting\nlong li\nne", "Starting\r\nlong line\r\n\x1b[31mError: bad config\x1b[0m\r\n")).toBe("Starting\nlong li\nne\nError: bad config");
 });
 
 it("켜지자마자 꺼진 CLI는 15초를 기다리지 않고 바로 알린다(#314)", async () => {
@@ -59,6 +61,19 @@ it("시작 단추로 켠 CLI가 켜지지 못하면 빈 채팅이라도 지우�
   (manager as any).terminals.get(chatId).buffer = "Error loading config\r\n";
   ptyExitCallback!({ exitCode: 1 });
   expect(database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId)).toMatchObject({ status: "error", last_error: expect.stringContaining("Error loading config") });
+  manager.close(); database.close();
+}, 3_000);
+
+it("출력 없이 실패한 채팅은 남기고, 준비된 뒤 꺼진 것은 켜지지 못한 것으로 보지 않는다(#314)", () => {
+  const { manager, chatId, database } = buildManager("codex", false);
+  const state = () => database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId);
+  manager.start(chatId, false);
+  ptyExitCallback!({ exitCode: 1 });
+  expect(state()).toMatchObject({ status: "error", last_error: expect.stringContaining("남긴 글이 없습니다") });
+  manager.start(chatId, false);
+  (manager as any).terminals.get(chatId).started = true;
+  ptyExitCallback!({ exitCode: 1 });
+  expect(state()).toBeUndefined();
   manager.close(); database.close();
 }, 3_000);
 
@@ -213,6 +228,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
   it("예상하지 못한 빈 터미널 종료는 채팅을 목록에서 제거하고 외부 알림은 보내지 않는다", async () => {
     const { database, manager, chatId, notify } = buildManager("codex", false);
     manager.start(chatId, false);
+    (manager as any).terminals.get(chatId).started = true;
 
     ptyExitCallback?.({ exitCode: 1 });
     await Promise.resolve();
@@ -239,6 +255,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const { database, manager, chatId } = buildManager("codex", false);
     database.prepare("INSERT INTO chat_history_claims(chat_id, prompt, created_at) VALUES (?, '질문', ?)").run(chatId, new Date().toISOString());
     manager.start(chatId, false);
+    (manager as any).terminals.get(chatId).started = true;
 
     ptyExitCallback?.({ exitCode: 1 });
     await Promise.resolve();

@@ -59,6 +59,8 @@ interface ManagedTerminal {
   stateScanTimer?: NodeJS.Timeout;
   lastStateScanAt?: number;
   readySince?: number;
+  // 한 번이라도 입력을 받을 준비가 됐는지. 그 뒤에 꺼진 것은 켜지지 못한 것이 아니다.
+  started?: boolean;
   copyMode?: boolean;
   promptSuggestion?: string | null;
 }
@@ -156,8 +158,17 @@ export function exitReason(screen: string): string {
 }
 
 const EARLY_EXIT_MS = 15_000;
+// 켜지지 못하고 꺼진 CLI를 사용자에게 알리는 문구.
 function earlyExitMessage(label: string, reason: string): string {
-  return `${label}가 켜지지 못하고 꺼졌습니다.${reason ? ` 마지막 화면: ${reason}` : " 터미널 탭에서 화면을 확인해 주세요."}`;
+  return `${label}가 켜지지 못하고 꺼졌습니다. ${reason ? `마지막 화면: ${reason}` : "화면에 남긴 글이 없습니다."}`;
+}
+
+// 화면에 미처 반영되지 않은 마지막 출력까지 이어 붙인다. 폭 때문에 나뉜 줄은 공백을 빼고 견준다.
+export function lastOutput(screen: string, buffer: string): string {
+  const squeeze = (text: string): string => text.replace(/\s+/g, "");
+  const shown = squeeze(screen);
+  const missing = stripAnsi(buffer).slice(-2_000).split(/[\r\n]+/).slice(-8).filter((line) => line.trim() && !shown.includes(squeeze(line)));
+  return [screen, ...missing].join("\n");
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
@@ -1308,6 +1319,7 @@ export class SessionManager {
       if (terminal && !initializing && (adapter.isReady(`${buffered}\n${snapshot}`) || hasPromptBox(adapter, snapshot))) {
         const current = this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string } | undefined;
         if (current?.status === "error") this.setStatus(chatId, "running", null);
+        terminal.started = true;
         return terminal;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1673,12 +1685,11 @@ export class SessionManager {
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);
       const wasStopping = (this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chat.id) as { status: string } | undefined)?.status === "stopping";
-      const early = !alive && !wasStopping && Date.now() - attachedAt < EARLY_EXIT_MS;
-      // 바로 꺼지면 마지막 출력이 화면에 반영되기 전일 수 있어 받은 글도 본다.
-      const reason = exitReason(lastScreen) || (early ? exitReason(stripAnsi(terminal.buffer).slice(-2_000)) : "");
+      const early = !alive && !wasStopping && !terminal.started && Date.now() - attachedAt < EARLY_EXIT_MS;
+      const reason = exitReason(early ? lastOutput(lastScreen, terminal.buffer) : lastScreen);
       if (!alive && !wasStopping) this.exitScreens.set(chat.id, reason);
       // 시작 단추로 켠 채팅은 기다리는 요청이 없어 상태에 이유를 남긴다. tmux는 CLI의 종료 값을 알려 주지 않는다.
-      const failed = early && Boolean(reason) && Boolean(event?.exitCode);
+      const failed = early && Boolean(event?.exitCode);
       this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? earlyExitMessage(this.getAdapter(chat.provider).displayLabel, reason) : null);
       // 프로세스가 사라지면 그 승인 요청에 응답해도 더 이상 전달할 대상이 없으므로, 승인 목록에
       // 방치되지 않게 자동으로 정리한다.
@@ -1741,6 +1752,7 @@ export class SessionManager {
     snapshot ??= this.captureSnapshot(chat.id);
     const adapter = this.getAdapter(chat.provider);
     this.logStateCheck("busy", chat.id, snapshot, { isBusy: adapter.isBusy(snapshot), isReady: adapter.isReady(snapshot) });
+    if (!terminal.started) terminal.started = !adapter.isInitializing?.(snapshot) && (adapter.isBusy(snapshot) || adapter.isReady(snapshot));
     const slash = this.slashCommands.get(chat.id);
     if (adapter.isBusy(snapshot)) {
       // 명령이 실제 작업을 시작했으면 도중에 낯선 화면이 나와도 작업 중을 끄지 않는다.
