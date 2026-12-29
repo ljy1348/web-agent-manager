@@ -1438,9 +1438,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     const hint = title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i;
     const end = menu.map((line) => hint.test(line)).lastIndexOf(true);
     // 메뉴가 열려 있으면 그 아래에 입력창이 없다. 있으면 답변에 적힌 메뉴 설명이다. 고른 모델의 줄도 같은 표시로 시작하지만,
-    // 그 줄은 위나 아래에 다른 모델의 줄이 붙어 있다. 입력창의 초안은 모델 줄처럼 생겨도 홀로 있다(#308).
+    // 그 줄은 위나 아래에 다른 모델의 줄이 붙어 있다. 입력창의 초안은 모델 줄처럼 생겨도 홀로 있거나 바로 위에 테두리가 있다(#308).
     const isModel = (line: string | undefined): boolean => this.parseModelOptions(line ?? "").models.length > 0;
-    const isInput = (line: string, index: number): boolean => /^[\s│|]*[❯›>]/.test(line) && !(isModel(line) && (isModel(menu[index - 1]) || isModel(menu[index + 1])));
+    const isInput = (line: string, index: number): boolean => /^[\s│|]*[❯›>]/.test(line) && !(isModel(line) && !/^\s*[─━╭]{3}/.test(menu[index - 1] ?? "") && (isModel(menu[index - 1]) || isModel(menu[index + 1])));
     if (end < 0 || menu.some((line, index) => index > end && isInput(line, index))) return [];
     return this.parseModelOptions(menu.join("\n")).models;
   }

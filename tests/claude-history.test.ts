@@ -1018,7 +1018,7 @@ describe("Claude 세션 기록 파싱", () => {
     // 메뉴를 그리는 도중에는 아직 열린 것으로 보지 않는다.
     expect(adapter.isModelMenu(`${talk}\n${menu.slice(0, 5).join("\n")}`, "models")).toBe(false);
     // 답변에 메뉴 화면이 통째로 적혀 있어도 아래에 입력창이 있으면 열린 메뉴가 아니다(#308).
-    for (const prompt of ["❯ ", "❯ 다음 질문", "│ > │", "› ", "❯ 1. 결제부터 고쳐 줘", "❯ 1. API  수정"]) expect(adapter.isModelMenu(`⏺ 이런 화면이 나옵니다.\n${menu.join("\n")}\n\n────\n${prompt}\n────\n  ? for shortcuts`, "models")).toBe(false);
+    for (const prompt of ["❯ ", "❯ 다음 질문", "│ > │", "› ", "❯ 1. 결제부터 고쳐 줘", "❯ 1. API  수정", "❯ 1. API  수정\n  2. UI  수정"]) expect(adapter.isModelMenu(`⏺ 이런 화면이 나옵니다.\n${menu.join("\n")}\n\n────\n${prompt}\n────\n  ? for shortcuts`, "models")).toBe(false);
     // 안내가 목록보다 위에 있으면 고른 모델의 줄이 그 아래에 온다.
     expect(adapter.isModelMenu("  Select model\n● High effort ←/→ to adjust\n  1) Default (recommended)  Opus 5.5\n❯ 2) Opus 5.6               For complex work", "models")).toBe(true);
     const sentTexts: string[] = [];
