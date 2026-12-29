@@ -51,9 +51,13 @@ describe("직접 띄운 CLI가 스스로 꺼질 때(#314)", () => {
   let exits: Array<(event: { exitCode: number }) => void>; let print: (data: string) => void;
   beforeEach(() => {
     setTerminalBackend("direct"); exits = [];
+    // CLI가 설치되지 않은 컴퓨터에서도 돌도록 빈 실행 파일을 찾게 한다.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "wam-cli-")); temporaryDirectories.push(bin);
+    for (const name of ["codex", "codex.exe"]) fs.writeFileSync(path.join(bin, name), "", { mode: 0o755 });
+    vi.stubEnv("PATH", `${bin}${path.delimiter}${process.env.PATH ?? ""}`);
     ptySpawnMock.mockImplementation(() => ({ pid: 4242, write: vi.fn(), resize: vi.fn(), kill: vi.fn(), onData: (callback: typeof print) => { print = callback; }, onExit: (callback: (typeof exits)[number]) => { exits.push(callback); } }));
   });
-  afterEach(() => setTerminalBackend("tmux"));
+  afterEach(() => { setTerminalBackend("tmux"); vi.unstubAllEnvs(); });
   const exit = (exitCode: number): void => { for (const callback of exits.splice(0)) callback({ exitCode }); };
 
   it("오류로 꺼지면 언제 꺼졌든 마지막 출력까지 이유로 남기고 빈 채팅도 지우지 않는다", async () => {
