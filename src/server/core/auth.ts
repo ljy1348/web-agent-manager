@@ -222,7 +222,8 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     // 채팅에 작업 폴더 밖 접근을 계속 허용한다(#293).
     /^\/chats\/[^/]+\/outside-access$/,
     // 작업을 맡길 모델과 컴퓨터를 바꾸거나, 이 컴퓨터의 로그인 정보를 읽게 한다.
-    /^\/admin\/work-routing$/,
+    /^\/admin\/(?:work-routing|review-models)$/,
+    /^\/chats\/[^/]+\/review-models$/,
     /^\/usage\/claude\/keychain$/,
     /^\/instructions(?:\/|$)/,
     /^\/prompt-schedules(?:\/|$)/,

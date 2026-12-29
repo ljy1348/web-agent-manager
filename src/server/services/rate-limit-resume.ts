@@ -153,6 +153,15 @@ export function isLimitStillPending(notice: string, endedAt: string, now: Date):
   return resetAt ? resetAt > now : now.getTime() - ended.getTime() < UNKNOWN_RESET_REST_MS;
 }
 
+// 방금 끝난 턴이 한도 때문에 멈췄으면 기록에 남은 안내를 돌려준다. 대기 목록에 올라가기 전에도 알 수 있다(#316).
+// 화면에만 한도를 알리는 공급자는 null이고, 대기 목록으로만 안다.
+export function recordedLimit(session: { limitNotice?: string | null; turnEndedAt?: string | null }, messages: Array<{ role: string; kind: string; content: string; createdAt: string }>, now: Date): string | null {
+  if (session.limitNotice && session.turnEndedAt) return isLimitStillPending(session.limitNotice, session.turnEndedAt, now) ? session.limitNotice : null;
+  const last = [...messages].reverse().find((message) => message.role === "assistant" || message.role === "user");
+  if (last?.kind === "turn_error" && /\bhit your\b.*\blimit\b/i.test(last.content) && isLimitStillPending(last.content, last.createdAt, now)) return last.content;
+  return pendingLimitNotice(messages, now);
+}
+
 // 공급자의 대표 창을 상세 JSON에서 골라 자동 재개에 사용한다. usage_status의 평탄화 값은 예전
 // 서버가 저장한 주간 값일 수 있으므로(특히 Codex 5시간 창 복원 직후), 상세 창이 있으면 그것을
 // 우선하고 파싱할 수 없을 때만 기존 값으로 되돌아간다. 주간 한도에 걸린 채팅을 5시간 창의 여유만 보고

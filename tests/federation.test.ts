@@ -79,7 +79,7 @@ describe("optional WAM federation", () => {
     app.post("/api/admin/updates/install", (request, response) => response.status(202).json({ progress: { version: request.body.version } }));
     app.get("/api/admin/problem-report", (_request, response) => response.json({ report: "내용" }));
     // 메인에서 관리하는 설정과 자료(#299)
-    const managed = ["cli-prompt-settings", "idle-chat-settings", "work-routing", "slack-settings", "ntfy-settings", "webhook-settings", "messengers", "full-backups", "audit-logs", "data-summary"];
+    const managed = ["cli-prompt-settings", "idle-chat-settings", "work-routing", "review-models", "slack-settings", "ntfy-settings", "webhook-settings", "messengers", "full-backups", "audit-logs", "data-summary"];
     for (const name of managed) app.get(`/api/admin/${name}`, (_request, response) => response.json({ name }));
     app.get("/api/logs/server", (request, response) => response.json({ date: request.query.date }));
     const server = http.createServer(app);

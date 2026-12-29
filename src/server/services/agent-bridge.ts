@@ -10,6 +10,7 @@ import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } fr
 import type { AuthUser, Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
+import { parseLimitResetTime, recordedLimit } from "./rate-limit-resume";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
@@ -1060,8 +1061,6 @@ export class AgentBridge {
     // 질문을 남기고 턴을 마친 자식은 끝난 것이 아니다. 답을 넣은 뒤의 턴에서 다시 판정한다.
     if (this.questions.isUnresolved(delegationId)) return null;
 
-    if (this.stopLimitedReview(delegationId, delegation.target_chat_id)) return this.getDelegation({ delegationId });
-
     const chat = this.resolveChat({ chatId: delegation.target_chat_id });
     const session = this.historySession(chat);
     const messages = session?.messages ?? [];
@@ -1078,7 +1077,11 @@ export class AgentBridge {
     const response = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257).
     const failure = turnError(resultMessages);
-    if ((response || failure && !session?.limitNotice) && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages)
+    const ended = promptIndex >= 0 && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages);
+    const limit = ended ? recordedLimit(session!, resultMessages, new Date()) : null;
+    if (this.stopLimitedReview(delegationId, delegation.target_chat_id, limit)) return this.getDelegation({ delegationId });
+    // 한도로 멈춘 Codex는 풀리면 이어서 하므로, 그 전에 남긴 진행 설명은 답이 아니다.
+    if ((response || failure) && ended && !(limit && session?.limitNotice)
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       const result = {
         response: response?.content ?? `오류로 끝났습니다. ${failure}`,
@@ -1108,16 +1111,17 @@ export class AgentBridge {
 
   // 리뷰 모델의 한도가 끝났으면 초기화를 기다리지 않고 멈춰, 부모가 다음 순위의 모델에 새로 맡기게 한다(#316).
   // 사용자가 정한 리뷰 모델로 맡긴 채팅에만 적용한다. 이어서 시킨 요청에는 처음 고른 기록을 옮겨 적는다.
-  private stopLimitedReview(delegationId: string, targetChatId: number): boolean {
+  private stopLimitedReview(delegationId: string, targetChatId: number, notice: string | null): boolean {
     const { database } = this.dependencies;
     const wait = database.prepare("SELECT resume_after FROM rate_limit_waits WHERE chat_id = ?").get(targetChatId) as { resume_after: string | null } | undefined;
-    if (!wait) return false;
+    if (!wait && !notice) return false;
     const first = database.prepare("SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1").get(targetChatId) as { route_json: string } | undefined;
     if (!first || !(JSON.parse(first.route_json) as WorkRouteResult).reviewer) return false;
-    const reset = Date.parse(wait.resume_after ?? "");
+    const reset = wait?.resume_after ? Date.parse(wait.resume_after) : notice ? parseLimitResetTime(notice, new Date())?.getTime() ?? 0 : 0;
     const until = new Date(reset > Date.now() ? reset : Date.now() + UNKNOWN_REVIEW_LIMIT_MS).toISOString();
     database.transaction(() => {
-      database.prepare("UPDATE delegations SET status = 'failed', error = ?, route_json = ?, limited_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+      // 같은 키로 다시 맡겨도 멈춘 결과 대신 다음 순위의 모델로 가게 키를 놓아 준다.
+      database.prepare("UPDATE delegations SET status = 'failed', error = ?, route_json = ?, limited_until = ?, idempotency_key = idempotency_key || ':limited:' || id, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
         .run("리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", first.route_json, until, delegationId);
       // 다른 모델이 이어받으므로 한도가 풀려도 다시 시작하지 않는다.
       database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(targetChatId);
