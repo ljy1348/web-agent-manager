@@ -16,6 +16,8 @@ export interface ShellApproval {
   chatTitle: string;
   number: number;
   command: string | null;
+  // 키 누르기, 글만 넣기, 넣고 실행하기는 결과가 달라 글과 따로 보여준다.
+  kind: "key" | "text" | "run";
   // 에이전트가 넣으려는 글 또는 키
   input: string;
 }

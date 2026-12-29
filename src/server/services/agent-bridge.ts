@@ -376,6 +376,9 @@ export class AgentBridge {
   // JSON 요청 하나를 실행해 요청 ID와 함께 성공·오류 응답을 반환한다.
   private async handleLine(socket: net.Socket, line: string): Promise<void> {
     let request: AgentBridgeRequest;
+    // 도구가 기다리다 끊으면 아직 하지 않은 일을 나중에 하지 않게 알린다(#313).
+    const gone = new AbortController();
+    socket.once("close", () => gone.abort());
     try {
       request = JSON.parse(line) as AgentBridgeRequest;
       const requestedTimeout = Number(request.params?.timeoutSeconds);
@@ -387,7 +390,7 @@ export class AgentBridge {
         socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
       const { callers } = this.dependencies;
-      const result = await this.execute(callers ? { ...request, params: callers.identify(request.caller, request.method, request.params ?? {}) } : request);
+      const result = await this.execute(callers ? { ...request, params: callers.identify(request.caller, request.method, request.params ?? {}) } : request, gone.signal);
       socket.write(`${JSON.stringify({ id: request.id ?? null, ok: true, result })}\n`);
     } catch (error) {
       let id: string | number | null = null;
@@ -401,7 +404,7 @@ export class AgentBridge {
   }
 
   // 허용된 브리지 메서드만 명시적으로 분기해 내부 서비스에 전달한다.
-  async execute(request: AgentBridgeRequest): Promise<unknown> {
+  async execute(request: AgentBridgeRequest, signal?: AbortSignal): Promise<unknown> {
     const params = request.params ?? {};
     switch (request.method) {
       case "ping": return { ready: true };
@@ -416,7 +419,7 @@ export class AgentBridge {
       case "browser.read": return this.browser().agentRead(Number(params.sourceChatId), params.screenshot);
       case "browser.act": return this.browser().agentAct(Number(params.sourceChatId), params);
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
-      case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params);
+      case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params, signal);
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
       case "delegation.send": return this.dispatch(params);

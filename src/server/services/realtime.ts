@@ -83,11 +83,11 @@ export interface BrowserHandlers {
 }
 
 export interface ShellHandlers {
-  view(shellId: string, cols: unknown, rows: unknown): void;
-  unview(shellId: string): void;
-  input(shellId: string, data: string): void;
-  scroll(shellId: string, lines: number): void;
-  resize(shellId: string, cols: unknown, rows: unknown): void;
+  view(shellId: string, viewer: object, cols: unknown, rows: unknown): void;
+  unview(shellId: string, viewer: object): void;
+  input(shellId: string, viewer: object, data: string): void;
+  scroll(shellId: string, viewer: object, lines: number): void;
+  resize(shellId: string, viewer: object, cols: unknown, rows: unknown): void;
 }
 
 // HTTP 서버에 인증된 실시간 이벤트와 터미널 채널을 연결한다.
@@ -182,11 +182,15 @@ export class RealtimeHub {
   // 채팅 옆 터미널의 구독과 입력을 처리할 콜백을 등록한다(#313).
   setShellHandlers(handlers: ShellHandlers): void { this.shellHandlers = handlers; }
 
-  // 터미널 출력을 그 터미널을 보고 있는 관리자에게만 보낸다.
-  shellOutput(shellId: string, payload: { data: string; cols: number; rows: number }): void {
-    const encoded = JSON.stringify({ type: "shell_output", payload: { shellId, ...payload } });
-    for (const client of [...this.clients]) if (client.shellId === shellId && this.isUsable(client)) client.socket.send(encoded);
+  // 터미널 출력을 그 터미널을 보고 있는 관리자 화면 하나에 보내고, 아직 나가지 못한 양을 돌려준다.
+  shellOutput(viewer: object, shellId: string, payload: { data: string; cols: number; rows: number }): number {
+    const client = viewer as ClientState;
+    if (!this.clients.has(client) || client.shellId !== shellId || !this.isUsable(client)) return 0;
+    client.socket.send(JSON.stringify({ type: "shell_output", payload: { shellId, ...payload } }));
+    return client.socket.bufferedAmount;
   }
+
+  shellBacklog(viewer: object): number { return (viewer as ClientState).socket.bufferedAmount; }
 
   // 터미널 목록과 승인 요청을 관리자에게만 보낸다.
   shellState(payload: ShellState): void { this.sendToAdmins("shell_state", payload); }
@@ -450,22 +454,21 @@ export class RealtimeHub {
     if (message.type === "shell_view") {
       if (client.shellId !== shellId) this.releaseShell(client);
       client.shellId = shellId;
-      this.shellHandlers?.view(shellId, message.cols, message.rows);
+      this.shellHandlers?.view(shellId, client, message.cols, message.rows);
       return;
     }
     if (client.shellId !== shellId) return;
     if (message.type === "shell_leave") this.releaseShell(client);
-    if (message.type === "shell_input" && typeof message.data === "string") this.shellHandlers?.input(shellId, message.data);
-    if (message.type === "shell_scroll" && Number.isFinite(message.lines)) this.shellHandlers?.scroll(shellId, message.lines!);
-    if (message.type === "shell_resize") this.shellHandlers?.resize(shellId, message.cols, message.rows);
+    if (message.type === "shell_input" && typeof message.data === "string") this.shellHandlers?.input(shellId, client, message.data);
+    if (message.type === "shell_scroll" && Number.isFinite(message.lines)) this.shellHandlers?.scroll(shellId, client, message.lines!);
+    if (message.type === "shell_resize") this.shellHandlers?.resize(shellId, client, message.cols, message.rows);
   }
 
-  // 이 화면이 보던 터미널을 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
+  // 이 화면이 보던 터미널을 놓는다.
   private releaseShell(client: ClientState): void {
     const { shellId } = client;
     client.shellId = null;
-    if (!shellId || [...this.clients].some((other) => other !== client && other.shellId === shellId)) return;
-    this.shellHandlers?.unview(shellId);
+    if (shellId) this.shellHandlers?.unview(shellId, client);
   }
 
   // 이 화면이 보던 브라우저를 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.

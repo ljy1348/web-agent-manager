@@ -528,7 +528,7 @@ async function callBridge(method: string, params: Record<string, unknown>): Prom
     const requestedTimeout = Number(params.timeoutSeconds);
     const waitTimeout = method === "delegation.wait" || method === "delegation.send_wait"
       ? Math.min(900, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : 300)) * 1000 + 5_000
-      : params.computer || params.work || method.startsWith("orchestration.") || method.startsWith("browser.") ? 165_000 : 30_000;
+      : params.computer || params.work || method.startsWith("orchestration.") || method.startsWith("browser.") || method.startsWith("terminal.") ? 165_000 : 30_000;
     socket.setTimeout(waitTimeout);
     socket.once("connect", () => {
       socket.write(`${JSON.stringify({ id, method, caller: process.env.WEB_AGENT_MANAGER_CHAT_REF, params: withCallerContext(params) })}\n`);

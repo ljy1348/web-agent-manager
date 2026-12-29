@@ -37,6 +37,19 @@ export class TerminalScreen {
     return lines.join("\n");
   }
 
+  // 화면 폭 때문에 나뉜 줄을 이어 붙인 전체 글. 긴 비밀값이 두 줄로 갈라져 가림을 피하지 않게 한다(#313).
+  logicalText(): string {
+    const buffer = this.terminal.buffer.active;
+    const lines: string[] = [];
+    for (let index = 0; index < buffer.length; index += 1) {
+      const line = buffer.getLine(index);
+      const text = line?.translateToString(!buffer.getLine(index + 1)?.isWrapped) ?? "";
+      if (line?.isWrapped && lines.length) lines[lines.length - 1] += text;
+      else lines.push(text);
+    }
+    return lines.map((line) => line.trimEnd()).join("\n").trimEnd();
+  }
+
   // 빈 입력창에 CLI가 옅은 글씨로 미리 채워 둔 다음 말을 찾는다. 입력한 글이 아니라서 화면 글에서는 뺀다(#228).
   private ghostPrompt(): { first: number; last: number; text: string } | null {
     const buffer = this.terminal.buffer.active;

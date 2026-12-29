@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Bot, Plus, SquareTerminal, X } from "lucide-react";
 import type { ShellState } from "../../../shared/shells";
 import { api } from "../../api";
@@ -14,13 +14,17 @@ function message(error: unknown): string { return error instanceof Error ? error
 // 채팅이 속한 프로젝트의 터미널 목록을 받아 온다. 다른 채팅이나 기기에서 바뀐 것도 함께 반영한다(#313).
 export function useChatShells(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: ShellState | null; setState: SetState } {
   const [state, setState] = useState<ShellState | null>(null);
+  // 열기나 승인의 답이 늦게 오는 사이 다른 프로젝트로 옮겼으면 앞 프로젝트의 터미널을 보이지 않는다.
+  const shown = useRef(projectId);
+  shown.current = projectId;
+  const apply = useRef((next: ShellState): void => { if (next?.projectId === shown.current) setState(next); }).current;
   useEffect(() => {
     setState(null);
     if (!enabled || !chatId || !projectId) return;
     let active = true;
     let received = false;
     // 터미널 기능이 없는 옛 버전의 컴퓨터에서는 단추만 보이고, 열 때 이유를 알린다.
-    void api(`/chats/${chatId}/shells`).then((data) => { if (active && !received && data?.shells) setState(data.shells); }).catch(() => undefined);
+    void api(`/chats/${chatId}/shells`).then((data) => { if (active && !received && data?.shells) apply(data.shells); }).catch(() => undefined);
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string" || !event.data.startsWith('{"type":"shell_state"')) return;
       const { payload } = JSON.parse(event.data) as { payload: ShellState };
@@ -29,7 +33,7 @@ export function useChatShells(chatId: number | undefined, projectId: number | un
     socket?.addEventListener("message", receive);
     return () => { active = false; socket?.removeEventListener("message", receive); };
   }, [chatId, projectId, socket, enabled]);
-  return { state, setState };
+  return { state: state?.projectId === projectId ? state : null, setState: apply };
 }
 
 // 에이전트가 터미널에 넣으려는 글을 보여주고 허용을 받는다. 패널을 닫아 두어도 채팅 위에 보인다.
@@ -46,6 +50,7 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
   return <div className="browser-requests" role="alert">
     <div className="browser-request"><p><b>{t("AI가 터미널 {number}에 입력하려고 합니다", { number: approval.number })}</b>
       {approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: approval.chatTitle || `#${approval.chatId}` })}</em>}
+      <small>{approval.kind === "key" ? t("키 누르기") : approval.kind === "text" ? t("글만 넣기 · 실행하지 않음") : t("넣고 바로 실행")}</small>
       <code className="shell-request-input">{approval.input}</code>
       {approval.command && <small>{t("지금 {command} 실행 중", { command: approval.command })}</small>}</p>
       <div><button type="button" disabled={busy} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy} title={t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>

@@ -360,13 +360,7 @@ async function main(): Promise<void> {
     input: (chatId, input) => chatBrowser.input(chatId, input),
   });
   const chatShells = new ChatShellService({ database, transport: realtime, notifications, capacity: createCapacityReader() });
-  realtime.setShellHandlers({
-    view: (shellId, cols, rows) => chatShells.view(shellId, cols, rows),
-    unview: (shellId) => chatShells.unview(shellId),
-    input: (shellId, data) => chatShells.input(shellId, data),
-    scroll: (shellId, lines) => chatShells.scroll(shellId, lines),
-    resize: (shellId, cols, rows) => chatShells.resize(shellId, cols, rows),
-  });
+  realtime.setShellHandlers(chatShells);
   const agentBridge = new AgentBridge({
     browser: chatBrowser,
     shells: chatShells,

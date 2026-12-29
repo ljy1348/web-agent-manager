@@ -5,7 +5,7 @@ type Json = Record<string, any>;
 const shell = (number: number, command: string | null = ""): Json => ({ id: `s${number}`, number, cwd: `/workspace/shop-admin/packages/very-long-package-name-${number}`, command, direct: false });
 const EMPTY = { projectId: 1, shells: [], approval: null };
 const LINES = ["$ npm test", "\x1b[32m✓\x1b[0m 주문 목록을 보여준다", "\x1b[31m✗ 결제 취소 뒤 재고를 되돌린다\x1b[0m", "  expected 5, received 4", "$ "].join("\r\n");
-const APPROVAL = { id: "a1", chatId: 1, chatTitle: "관리자 주문 화면 고치기 1", number: 1, command: "ssh", input: "docker compose logs --tail 200 payment-service | grep -i 'refund failed' ⏎" };
+const APPROVAL = { id: "a1", chatId: 1, chatTitle: "관리자 주문 화면 고치기 1", kind: "run", number: 1, command: "ssh", input: "docker compose logs --tail 200 payment-service | grep -i 'refund failed' ⏎" };
 
 async function open(page: Page, width: number, height: number, state: Json = EMPTY) {
   const log = { sent: [] as Json[], calls: [] as string[], socket: null as WebSocketRoute | null, state };
@@ -98,7 +98,7 @@ test("AI가 넣으려는 글을 패널을 열지 않아도 보고 정한다", as
   const { log, push } = await open(page, 1440, 900, { ...EMPTY, shells: [shell(1, "ssh")] });
   push({ ...log.state, approval: APPROVAL });
   const card = page.locator(".browser-request");
-  await expect(card).toContainText("docker compose logs --tail 200"); await expect(card).toContainText("ssh 실행 중");
+  await expect(card).toContainText("docker compose logs --tail 200"); await expect(card).toContainText("ssh 실행 중"); await expect(card).toContainText("넣고 바로 실행");
   await card.getByRole("button", { name: "한 번 허용" }).click();
   await expect(card).toBeHidden(); expect(log.calls).toEqual(["POST shells/approval once"]);
 });
