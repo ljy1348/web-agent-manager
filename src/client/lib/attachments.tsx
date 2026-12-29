@@ -195,9 +195,10 @@ function UnavailableImage({ source, alt, outside }: { source: string; alt?: stri
 
 function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile }: { src: string; alt?: string; downloadUrl?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
   const insideLink = useContext(InsideLinkContext);
-  const [failed, setFailed] = useState(false);
-  if (failed) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}{projectFile && projectFile !== alt && <code>{projectFile}</code>}</span>;
-  if (insideLink) return <span className="attachment-thumb-box"><img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} /></span>;
+  // 이미지를 다시 만들어 주소가 바뀌면 새로 받아 본다.
+  const [failed, setFailed] = useState<string | null>(null);
+  if (failed === src) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}{projectFile && projectFile !== alt && <code>{projectFile}</code>}</span>;
+  if (insideLink) return <span className="attachment-thumb-box"><img src={src} alt={alt} loading="lazy" onError={() => setFailed(src)} /></span>;
   return <button
     type="button"
     className="attachment-thumb-box attachment-thumb-link"
@@ -209,7 +210,7 @@ function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile
     })}
     title="이미지 크게 보기 (확대·축소)"
   >
-    <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} />
+    <img src={src} alt={alt} loading="lazy" onError={() => setFailed(src)} />
   </button>;
 }
 
