@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from "react";
-import { ArrowLeft, Ellipsis, Globe, Hand, RotateCw, X } from "lucide-react";
+import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
 import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
+import { sendScreenInput, useScreenSocket } from "../../lib/direct-socket";
 import { t } from "../../lib/i18n";
 import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
@@ -66,7 +67,8 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
 const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
 // 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다. onPick이 있으면 누른 자리를 페이지에 보내지 않고 고른 자리로 알린다(#292).
-function BrowserScreen({ chatId, socket, onPick, marked }: { chatId: number; socket: WebSocket | null; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: number; socket: WebSocket | null; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+  const socket = useScreenSocket(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -80,7 +82,7 @@ function BrowserScreen({ chatId, socket, onPick, marked }: { chatId: number; soc
   const [hidden, setHidden] = useState(false);
   const coarse = window.matchMedia("(pointer: coarse)").matches;
   const send: Send = (value) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ ...value, chatId })); };
-  const input = (value: BrowserInput): void => send({ type: "browser_input", input: value });
+  const input = (value: BrowserInput): void => sendScreenInput(main, JSON.stringify({ type: "browser_input", input: value, chatId }));
   const key = (name: string, modifiers: string[] = []): void => input({ kind: "key", key: name, modifiers });
 
   useEffect(() => {
@@ -237,6 +239,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     void api(`/chats/${chatId}/browser/pick`, { method: "POST", body: JSON.stringify(at) }).then((data) => setPicked(data.pick)).catch((caught: unknown) => setError(message(caught)));
   };
   const ask: AskInChat = (text, image) => { setPicked(null); setShowProblems(false); onAsk(text, image); };
+  const addressInput = useRef<HTMLInputElement>(null);
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
   // 쓰던 브라우저에 연결한다. 그 브라우저에서 사용자가 허용할 때까지 기다린다(#291).
   const attach = (channel: "chrome" | "msedge"): void => { setWaiting(channel === "chrome" ? "Chrome" : "Edge"); void run("attach", { channel }).finally(() => setWaiting("")); };
@@ -248,7 +251,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       <button type="button" className="icon-button" aria-label={t("뒤로")} title={t("뒤로")} disabled={!running} onClick={() => void command("back")}><ArrowLeft size={18} aria-hidden="true" /></button>
       <button type="button" className="icon-button" aria-label={t("새로고침")} title={t("새로고침")} disabled={!running} onClick={() => void command("reload")}><RotateCw size={16} aria-hidden="true" /></button>
       <form onSubmit={(event) => { event.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); void run("open", { url: address }); }}>
-        <input aria-label={t("주소")} list={bookmarks.length ? `browser-bookmarks-${chatId}` : undefined} value={address} placeholder="localhost:3000" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={(event) => { setEditing(true); event.target.select(); }} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
+        <input ref={addressInput} aria-label={t("주소")} list={bookmarks.length ? `browser-bookmarks-${chatId}` : undefined} value={address} placeholder={t("주소나 검색어")} enterKeyHint="go" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={(event) => { setEditing(true); event.target.select(); }} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
         {bookmarks.length > 0 && <datalist id={`browser-bookmarks-${chatId}`}>{bookmarks.map((item, index) => <option key={index} value={item.url}>{item.title}</option>)}</datalist>}
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
@@ -262,10 +265,10 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       <button type="button" className="icon-button" aria-label={t("브라우저 닫기")} title={t("브라우저 닫기")} onClick={onClose}><X size={19} aria-hidden="true" /></button>
     </div>
     {importing && <BrowserImportDialog projectId={projectId} projectName={projectName} onClose={() => setImporting(false)} />}
-    {running && state!.tabs.length > 1 && <div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
+    {running && <div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
       <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{tab.label}</button>
-      <button type="button" aria-label={t("{name} 탭 닫기", { name: tab.label })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>
-    </span>)}</div>}
+      {state!.tabs.length > 1 && <button type="button" aria-label={t("{name} 탭 닫기", { name: tab.label })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>}
+    </span>)}<button type="button" className="browser-new-tab" aria-label={t("새 탭")} title={t("새 탭")} disabled={busy} onClick={() => void command("newTab").then(() => addressInput.current?.focus())}><Plus size={15} aria-hidden="true" /></button></div>}
     {running && state!.device && <BrowserTools device={state!.device} problems={state!.problems ?? 0} picking={picking} showProblems={showProblems}
       onDevice={(device) => void run("command", { command: "device", device })} onPick={() => { setPicked(null); setPicking(!picking); }} onProblems={() => setShowProblems(!showProblems)} />}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || t("이 브라우저에서는 아직 파일을 내려받을 수 없습니다.")}</p>}

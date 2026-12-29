@@ -59,6 +59,14 @@ export function normalizeBrowserUrl(input: unknown, ownUrls: readonly string[]):
   return url.href;
 }
 
+// 주소창에 넣은 글이 주소가 아니면 Google 검색 주소로 바꾼다. 점이 있는 이름, IP, localhost, 포트가 붙은 이름은 주소로 본다(#333).
+export function addressOrSearch(input: unknown): unknown {
+  const text = typeof input === "string" ? input.trim() : "";
+  const host = /^(?:[a-z][a-z\d+.-]*:\/\/|(?:javascript|data|file|chrome|edge|about|view-source|blob):|localhost(?=[:/?#]|$)|\[[\da-f:.]+\]|\d{1,3}(?:\.\d{1,3}){3}(?=[:/?#]|$)|[\p{L}\p{N}_-]+(?:\.[\p{L}\p{N}_-]+)*(?::\d{1,5}(?=[/?#]|$)|\/)|(?:[\p{L}\p{N}_-]+\.)+[\p{L}][\p{L}\p{N}-]+\.?(?=[/?#]|$))/iu;
+  if (!text || host.test(text) && (/^[a-z]+:\/\//i.test(text) || !/\s/.test(text))) return input;
+  return `https://www.google.com/search?q=${encodeURIComponent(text)}`;
+}
+
 // WAM 자신의 주소인지 본다. 에이전트가 관리자 화면을 조작하면 모든 권한 제한을 벗어난다.
 export function isOwnPage(url: string, ownUrls: readonly string[]): boolean {
   const key = (value: string): string => {

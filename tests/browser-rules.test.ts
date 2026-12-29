@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, isRiskyLabel, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
+import { addressOrSearch, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, isRiskyLabel, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
 import { parseBrowserInput } from "../src/shared/browser";
 
 const OWN = ["https://wam.example.com", "http://127.0.0.1:14003", "http://192.168.0.5:14003"];
@@ -60,5 +60,10 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     const lookup = async (host: string): Promise<string[]> => names[host] ?? Promise.reject(new Error("없음"));
     for (const url of ["http://192.168.0.10:8081/dashboard", "http://10.0.0.1", "http://172.16.0.1", "http://172.31.255.1", "http://100.64.0.1", "http://[fd00::1]:3000", "http://[::ffff:192.168.0.5]", "http://nas", "http://grafana.corp", "http://printer.local.", "https://wiki.example.com/", "https://six.example.com/"]) expect(await isInternalPage(url, lookup), url).toBe(true);
     for (const url of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://0.0.0.0:3000", "http://172.32.0.1", "http://100.128.0.1", "http://11.0.0.1", "https://site.test/", "https://unknown.test/", "https://10.example.com/", "http://me.test:3000", "about:blank"]) expect(await isInternalPage(url, lookup), url).toBe(false);
+  });
+
+  it("주소가 아닌 글은 Google에서 찾고, 주소는 그대로 연다 (#333)", () => {
+    for (const url of ["example.com", "한글.com/a", "localhost", "localhost:3000/a b".replace(" ", ""), "192.168.0.10:8081", "my-server:8080", "intranet/", "[::1]:3000", "https://example.com/a b", "file:///etc/passwd", "javascript:alert(1)", ""]) expect(addressOrSearch(url), url).toBe(url);
+    for (const text of ["npm", "서울 날씨", "3.14", "error: cannot find module", "react useEffect example.com", "what is a.b?"]) expect(addressOrSearch(text), text).toBe(`https://www.google.com/search?q=${encodeURIComponent(text)}`);
   });
 });

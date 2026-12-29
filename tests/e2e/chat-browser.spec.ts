@@ -237,3 +237,18 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await panel.getByRole("button", { name: "Chrome 연결 끊기" }).click();
   await expect.poll(() => log.posts.at(-1)!.path).toBe("close");
 });
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`새 탭을 열고 주소칸에 바로 검색어를 넣는다 (${device}, #333)`, async ({ page }) => {
+  const { log } = await open(page, width, height);
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel");
+  const address = panel.getByLabel("주소", { exact: true });
+  await address.fill("localhost:3000"); await address.press("Enter");
+  await panel.getByRole("button", { name: "새 탭", exact: true }).click();
+  await expect.poll(() => log.posts.at(-1)).toEqual({ path: "command", body: { command: "newTab" } });
+  await expect(address).toBeFocused();
+  await page.screenshot({ path: `artifacts/333-new-tab-${device}.png` });
+  await address.fill("서울 날씨"); await address.press("Enter");
+  await expect.poll(() => log.posts.at(-1)).toEqual({ path: "open", body: { url: "서울 날씨" } });
+  expect(await sideways(page)).toBe(0);
+});

@@ -489,6 +489,26 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.open(1, local, 1)).running).toBe(true);
   }, 40_000);
 
+  it("새 탭을 열어 검색하고, 장면은 답이 늦어도 몇 장까지 이어 보낸다 (#333)", async () => {
+    await service.open(1, local, 1);
+    await service.command(1, "newTab");
+    expect(service.state(1)).toMatchObject({ url: "", tabs: [{ active: false }, { active: true }] });
+    const session = (service as any).sessions.get(1);
+    // 화면이 계속 바뀌는 페이지
+    await session.page.evaluate(() => { let count = 0; setInterval(() => { document.body.textContent = String(count += 1); }, 20); });
+    await service.view(1, { width: 800, height: 600, scale: 1 });
+    await until(() => frames.length >= 5);
+    // 답이 없으면 5장에서 멈춘다. 답 하나에 한 장씩 더 온다.
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    const sent = frames.length;
+    // 크롬이 답을 기다리지 않고 보내는 한두 장까지는 더 올 수 있다.
+    expect(sent).toBeLessThanOrEqual(8);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(frames.length).toBe(sent);
+    service.frameSeen(1);
+    await until(() => frames.length > sent);
+  }, 40_000);
+
   it("새 창으로 옮겨 가고 닫으면 돌아온다", async () => {
     const opened = await service.agentOpen(1, local);
     await service.agentAct(1, { action: "click", ref: ref(opened.content, "새 창") });

@@ -12,7 +12,7 @@ import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
 import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
-import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
+import { addressOrSearch, findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
 import { parseLoginImport, replaceCookies, type Bookmark, type ImportedCookie } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
 
@@ -29,7 +29,9 @@ const APPROVAL_LIFE_MS = 10 * 60_000;
 const DIALOG_LIFE_MS = 2 * 60_000;
 // 화면이 받았다는 답이 오지 않아도 다음 장면을 보내는 시간
 const FRAME_ACK_MS = 1_000;
-const FRAME_GAP_MS = 60;
+const FRAME_GAP_MS = 30;
+// 보는 쪽의 답을 기다리지 않고 이어 보내는 장수. 왕복이 긴 회선에서도 끊기지 않고, 느린 회선에서는 이만큼만 밀린다(#333).
+const FRAME_WINDOW = 5;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
 const LOGIN_FOLLOW_MS = 2 * 60_000;
 const BROWSER_MEMORY = 700 * 1024 * 1024;
@@ -127,7 +129,7 @@ export class ChatBrowserService {
 
   // 사용자가 연다. 주소가 없으면 보던 화면을 그대로 보여준다.
   async open(chatId: number, url: unknown, userId: number): Promise<BrowserState> {
-    const target = url === undefined || url === null || url === "" ? null : normalizeBrowserUrl(url, this.dependencies.ownUrls);
+    const target = url === undefined || url === null || url === "" ? null : normalizeBrowserUrl(addressOrSearch(url), this.dependencies.ownUrls);
     const session = await this.ensure(this.projectOf(chatId));
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
     if (target) await this.navigate(session, target);
@@ -149,10 +151,11 @@ export class ChatBrowserService {
     const session = this.require(chatId);
     this.touch(session);
     session.lastUserInputAt = Date.now();
-    if (["back", "forward", "reload", "selectTab", "closeTab"].includes(String(command))) session.userInputs += 1;
+    if (["back", "forward", "reload", "newTab", "selectTab", "closeTab"].includes(String(command))) session.userInputs += 1;
     if (command === "back") await session.page.goBack({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
     else if (command === "forward") await session.page.goForward({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
     else if (command === "reload") await session.page.reload({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
+    else if (command === "newTab") await this.show(session, await session.launched.newPage());
     else if (command === "selectTab") await this.show(session, this.tab(session, tab));
     else if (command === "closeTab") await this.closeTab(session, this.tab(session, tab));
     else if (command === "device") await this.resize(session, parseDevice(device));
@@ -615,7 +618,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites): Promise<Session> {
     const { context } = launched;
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, readAt: new Map(), visits: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -712,7 +715,7 @@ export class ChatBrowserService {
 
   // 마지막 탭을 닫으면 크롬이 꺼지므로 새 탭을 먼저 연다.
   private async closeTab(session: Session, page: Page): Promise<void> {
-    if (session.launched.pages().length === 1) await session.context.newPage();
+    if (session.launched.pages().length === 1) await session.launched.newPage();
     await page.close({ runBeforeUnload: false });
   }
 
@@ -741,7 +744,7 @@ export class ChatBrowserService {
     return task;
   }
 
-  // 화면이 바뀔 때만 장면이 온다. 보는 쪽이 받은 뒤에 다음 장면을 청해 느린 회선에서 밀리지 않게 한다.
+  // 화면이 바뀔 때만 장면이 온다. 보는 쪽이 아직 받지 못한 장면이 쌓이면 멈춰 느린 회선에서 밀리지 않게 한다.
   private async restartCast(session: Session): Promise<void> {
     await session.stopFrames?.();
     session.stopFrames = null;
@@ -749,16 +752,23 @@ export class ChatBrowserService {
     const cdp = await this.applyViewport(session);
     if (!session.viewers.size) return;
     const { width, height, scale } = pageSize(session.device, session.viewport);
+    let unseen = 0;
+    // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
+    let held: number[] = [];
+    let timer: NodeJS.Timeout | undefined;
+    const next = (sessionId: number): void => { setTimeout(() => { void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); }, FRAME_GAP_MS); };
+    const release = (): void => { clearTimeout(timer); const waiting = held; held = []; waiting.forEach(next); };
+    session.frameAck = () => { unseen = Math.max(0, unseen - 1); if (unseen < FRAME_WINDOW) release(); };
     const onFrame = ({ data, sessionId }: { data: string; sessionId: number }): void => {
-      const next = (): void => { void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); };
-      let done = false;
-      const ack = (): void => { if (done) return; done = true; clearTimeout(timer); setTimeout(next, FRAME_GAP_MS); };
-      const timer = setTimeout(ack, FRAME_ACK_MS);
-      session.frameAck = ack;
+      unseen += 1;
       this.dependencies.transport.browserFrame(session.viewers, { data, width, height });
+      if (unseen < FRAME_WINDOW) { next(sessionId); return; }
+      held.push(sessionId);
+      clearTimeout(timer);
+      timer = setTimeout(() => { unseen = 0; release(); }, FRAME_ACK_MS);
     };
     cdp.on("Page.screencastFrame", onFrame);
-    session.stopFrames = async () => { cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    session.stopFrames = async () => { clearTimeout(timer); cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 65, maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) });
   }
 

@@ -22,13 +22,14 @@ export interface LaunchedBrowser {
   // 쓰던 브라우저에 연결했으면 그 종류. 이때 context에는 사용자의 다른 탭도 있으므로 탭은 pages로만 찾는다(#291).
   attached: BrowserChannel | null;
   pages(): Page[];
+  newPage(): Promise<Page>;
   onPage(listener: (page: Page) => void): void;
   close(): Promise<void>;
 }
 export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; onDownload: () => void; findProgram?: (name: string) => string | null }
 
 // WAM이 켠 브라우저는 모든 탭을 WAM이 쓴다.
-const everyPage = (context: BrowserContext): Pick<LaunchedBrowser, "attached" | "pages" | "onPage"> => ({ attached: null, pages: () => context.pages(), onPage: (listener) => { context.on("page", listener); } });
+const everyPage = (context: BrowserContext): Pick<LaunchedBrowser, "attached" | "pages" | "newPage" | "onPage"> => ({ attached: null, pages: () => context.pages(), newPage: () => context.newPage(), onPage: (listener) => { context.on("page", listener); } });
 
 const root = (): boolean => process.getuid?.() === 0;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -140,11 +141,13 @@ export async function attachBrowser(channel: BrowserChannel, endpoint: string = 
   const own = new Set<Page>();
   const listeners: Array<(page: Page) => void> = [];
   try { own.add(await context.newPage()); } catch (error) { void browser.close().catch(() => undefined); throw error; }
+  const add = (page: Page): void => { own.add(page); for (const listener of listeners) listener(page); };
   // WAM의 탭에서 열린 새 창만 함께 쓴다. 사용자가 연 탭은 보지 않는다.
-  context.on("page", (page) => { void page.opener().then((opener) => { if (!opener || !own.has(opener)) return; own.add(page); for (const listener of listeners) listener(page); }).catch(() => undefined); });
+  context.on("page", (page) => { void page.opener().then((opener) => { if (opener && own.has(opener)) add(page); }).catch(() => undefined); });
   return {
     context, limited: false, attached: channel,
     pages: () => context.pages().filter((page) => own.has(page)),
+    newPage: async () => { const page = await context.newPage(); add(page); return page; },
     onPage: (listener) => { listeners.push(listener); },
     // 연결만 끊는다. 브라우저와 탭은 그대로 둔다.
     close: async () => { await browser.close(); },
