@@ -65,7 +65,7 @@ export function createAgentDelegationRouter(
         `).all(projectId) as ChatRecord[];
         nativeWorkingByChatId = nativeSubagents.workingCountsForChats(recentChats);
       }
-      const chatIds = (database.prepare("SELECT DISTINCT source_chat_id AS id FROM remote_delegations WHERE project_id = ?").all(projectId) as Array<{ id: number }>).map((row) => row.id);
+      const chatIds = (database.prepare("SELECT id FROM chats WHERE project_id = ? AND id IN (SELECT source_chat_id FROM remote_delegations)").all(projectId) as Array<{ id: number }>).map((row) => row.id);
       response.json({ delegations, nativeWorkingByChatId, remoteWorkingByChatId: remoteWorkingCounts(database, chatIds), backgroundCommandsByChatId: history?.backgroundCommands() ?? {} });
     } catch (error) {
       next(error);

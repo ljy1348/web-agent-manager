@@ -95,12 +95,13 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
 }
 
 // 프로젝트의 채팅이 다른 컴퓨터에 맡긴 작업 목록. 화면에 보일 값만 고른다.
+// 맡길 때 다른 프로젝트를 고를 수 있어 맡긴 채팅의 프로젝트도 본다(#315).
 export function listRemoteDelegations(database: AppDatabase, projectId: number): unknown[] {
   return database.prepare(`
     SELECT r.id, r.source_chat_id, r.node_id, r.node_name, r.remote_chat_id, r.provider, r.title, r.prompt, r.status, r.error,
            r.question AS open_question, r.route_json, CASE WHEN r.idempotency_key LIKE 'orchestration:%' THEN substr(r.idempotency_key, 15, 36) END AS orchestration_id, r.offline_since, r.stop_requested_at, r.created_at, r.updated_at, r.completed_at
-    FROM remote_delegations r WHERE r.project_id = ? ORDER BY r.updated_at DESC LIMIT 50
-  `).all(projectId);
+    FROM remote_delegations r WHERE r.project_id = ? OR r.source_chat_id IN (SELECT id FROM chats WHERE project_id = ?) ORDER BY r.updated_at DESC LIMIT 50
+  `).all(projectId, projectId);
 }
 
 // 연결된 다른 컴퓨터에 작업을 맡기고, 그쪽의 질문과 결과를 가져와 부모 채팅에 전한다(#168).
