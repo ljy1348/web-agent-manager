@@ -19,7 +19,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let server: http.Server; let port = 0; let root = ""; let database: AppDatabase; let service: ChatBrowserService;
   const states: BrowserState[] = []; const frames: Array<{ data: string; width: number }> = [];
   // 외부 사이트처럼 다루게 하려고 이 컴퓨터로 이어지는 다른 이름을 쓴다.
-  let external = ""; let local = "";
+  let external = ""; let local = ""; let internal = "";
   const last = (): BrowserState => states.at(-1)!;
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
@@ -39,7 +39,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await new Promise((resolve) => server.once("listening", resolve));
     port = (server.address() as { port: number }).port;
     const address = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).find((item) => item.family === "IPv4" && !item.internal)?.address;
-    local = `http://127.0.0.1:${port}`; external = `http://${address ?? "0.0.0.0"}:${port}`;
+    local = `http://127.0.0.1:${port}`; external = `http://0.0.0.0:${port}`; internal = address ? `http://${address}:${port}` : "";
     root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-browser-"));
     database = openDatabase({ dataDir: root } as AppConfig);
     database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
@@ -124,6 +124,51 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     service.decide(1, waiting.id, false, 1);
     expect(await other).toMatchObject({ status: "denied" });
   }, 30_000);
+
+  it("QR이나 패스키로 로그인한 사이트는 사용자가 표시하면 읽기 전에 묻고, 앞서 허용한 채팅에도 다시 묻는다 (#304)", async () => {
+    const opened = await service.agentOpen(1, external);
+    expect(last()).toMatchObject({ site: "0.0.0.0", signedIn: false });
+    const acting = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
+    await until(() => last().approval?.kind === "site");
+    service.decide(1, last().approval!.id, true, 1);
+    await acting;
+    expect(await service.agentRead(1, false)).toHaveProperty("content");
+
+    expect(await service.command(1, "markSignedIn")).toMatchObject({ signedIn: true });
+    (service as any).sessions.get(1).lastUserInputAt = 0;
+    const reading = service.agentRead(1, false);
+    await until(() => last().approval);
+    expect(last().approval).toMatchObject({ kind: "site", summary: "로그인해 둔 0.0.0.0 읽기" });
+    service.decide(1, last().approval!.id, false, 1);
+    expect(await reading).toMatchObject({ status: "denied" });
+    // 브라우저를 껐다 켜도 표시가 남고, 지우면 묻지 않는다.
+    await service.close(1);
+    expect(await service.open(1, external, 1)).toMatchObject({ signedIn: true });
+    expect(await service.command(1, "unmarkSignedIn")).toMatchObject({ signedIn: false });
+    (service as any).sessions.get(1).lastUserInputAt = 0;
+    expect(await service.agentRead(1, false)).toHaveProperty("content");
+
+    expect(await service.open(1, local, 1)).toMatchObject({ site: "", signedIn: false });
+    await expect(service.command(1, "markSignedIn")).rejects.toThrow("표시할 화면이 아닙니다");
+  }, 40_000);
+
+  it("내부망 화면은 채팅마다 처음 읽을 때 묻고, 기다리는 사이 넘어간 화면은 읽지 않는다 (#304)", async (context) => {
+    if (!internal) return context.skip();
+    const opening = service.agentOpen(1, internal);
+    await until(() => last().approval);
+    expect(last().approval).toMatchObject({ kind: "site", summary: `내부망의 ${new URL(internal).hostname} 읽기` });
+    // 허락하기 전에는 접속하지도 않는다.
+    expect(last().url).toBe("");
+    service.decide(1, last().approval!.id, true, 1);
+    expect(await opening).toHaveProperty("content");
+    expect(await service.agentRead(1, false)).toHaveProperty("content");
+
+    const other = service.agentRead(3, false);
+    await until(() => last().approval?.chatId === 3);
+    await (service as any).sessions.get(1).page.goto(external);
+    service.decide(1, last().approval!.id, true, 1);
+    await expect(other).rejects.toThrow("화면이 바뀌었습니다");
+  }, 40_000);
 
   it("동시에 켜도 한도를 넘지 않고, 지운 프로젝트의 브라우저와 로그인을 지운다 (#303)", async () => {
     const one = create({ cpuCores: 1, availableMemory: 8e9, cpuUsage: 0 });

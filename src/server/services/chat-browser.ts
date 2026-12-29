@@ -10,7 +10,7 @@ import type { ServerCapacity } from "../core/server-capacity";
 import type { BrowserApproval, BrowserInput, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
-import { findBrowserExecutable, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
+import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
 import { projectProfileLaunch } from "./project-profile-launch";
 
 const log = createLogger("browser");
@@ -89,10 +89,12 @@ export class ChatBrowserService {
   private readonly sessions = new Map<number, Session>();
   private readonly starting = new Map<number, Promise<Session>>();
   private startQueue: Promise<unknown> = Promise.resolve();
+  private readonly lookup: (host: string) => Promise<string[]>;
   private readonly timer: NodeJS.Timeout;
   private closed = false;
 
   constructor(private readonly dependencies: ChatBrowserDependencies) {
+    this.lookup = dependencies.lookup ?? (async (host) => (await dns.lookup(host, { all: true })).map((item) => item.address));
     this.timer = setInterval(() => void this.sweep().catch((error) => log.warn("브라우저를 정리하지 못했습니다", { error })), SWEEP_MS);
     this.timer.unref();
     void this.removeOrphans();
@@ -123,6 +125,8 @@ export class ChatBrowserService {
     else if (command === "closeTab") await this.closeTab(session, this.tab(session, tab));
     else if (command === "pause") { session.paused = true; this.dropApproval(session); }
     else if (command === "resume") session.paused = false;
+    else if (command === "markSignedIn") this.markByUser(session, true);
+    else if (command === "unmarkSignedIn") this.markByUser(session, false);
     else throw new Error("알 수 없는 브라우저 동작입니다.");
     return this.publish(session);
   }
@@ -317,12 +321,14 @@ export class ChatBrowserService {
 
   private async read(session: Session, chatId: number, screenshot: boolean): Promise<AgentBrowserResult> {
     if (session.dialog) return this.dialogResult(session);
-    await this.assertPage(session.page.url());
     const { page } = session;
-    // 클릭으로 로그인해 둔 다른 사이트에 넘어갔을 수도 있어 읽을 때마다 확인한다.
-    const waiting = await this.requireSite(session, chatId, page.url(), "read");
-    if (waiting) return waiting;
+    // 허용을 받는 사이 다른 곳으로 넘어간 화면은 읽지 않도록, 확인한 주소를 끝까지 쓴다(#304).
     const url = page.url();
+    await this.assertPage(url);
+    // 클릭으로 로그인해 둔 다른 사이트에 넘어갔을 수도 있어 읽을 때마다 확인한다.
+    const waiting = await this.requireSite(session, chatId, url, "read");
+    if (waiting) return waiting;
+    if (page.url() !== url) throw new Error("기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.");
     const snapshot = await page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS });
     const refs = [...snapshot.matchAll(/^\s*- (?:textbox|searchbox|combobox|spinbutton)\b.*?\[ref=(\w+)\]/gm)].map((match) => match[1]);
     // 확인하지 못한 칸은 비밀로 본다.
@@ -343,11 +349,13 @@ export class ChatBrowserService {
     return { status: "dialog", dialog: { type: dialog.type(), message: dialog.message().slice(0, 1_000) }, message: isLocalPage(session.page.url()) ? "확인창이 떠 있습니다. accept_dialog나 dismiss_dialog로 답하세요." : "확인창이 떠 있어 사용자의 답을 기다립니다. 사용자에게 알리세요." };
   }
 
-  // 외부 사이트를 조작하거나 로그인해 둔 사이트를 읽으려면 사용자의 허용이 필요하다.
+  // 외부 사이트를 조작하거나, 로그인해 둔 사이트와 내부망 화면을 읽으려면 사용자의 허용이 필요하다.
   private async requireSite(session: Session, chatId: number, url: string, purpose: "read" | "act"): Promise<AgentBrowserResult | null> {
     const site = siteOf(url);
-    if (!site || isLocalPage(url) || session.allowedSites.has(`${chatId} ${site}`) || (purpose === "read" && !session.sites.signedIn.includes(site))) return null;
-    return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : `로그인해 둔 ${site} 읽기` });
+    if (!site || isLocalPage(url) || session.allowedSites.has(`${chatId} ${site}`)) return null;
+    const signedIn = session.sites.signedIn.includes(site);
+    if (purpose === "read" && !signedIn && !await isInternalPage(url, this.lookup)) return null;
+    return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : signedIn ? `로그인해 둔 ${site} 읽기` : `내부망의 ${site} 읽기` });
   }
 
   private async requireRiskApproval(session: Session, chatId: number, url: string, label: string, summary: string): Promise<AgentBrowserResult | null> {
@@ -422,8 +430,7 @@ export class ChatBrowserService {
 
   // 넘어간 뒤의 주소와 이름이 가리키는 곳까지 확인한다.
   private async assertPage(url: string): Promise<void> {
-    const lookup = this.dependencies.lookup ?? (async (host: string) => (await dns.lookup(host, { all: true })).map((item) => item.address));
-    if (await leadsToBlockedPage(url, this.dependencies.ownUrls, lookup)) throw new Error("WAM 자신의 화면이나 클라우드 내부 주소는 에이전트가 볼 수 없습니다.");
+    if (await leadsToBlockedPage(url, this.dependencies.ownUrls, this.lookup)) throw new Error("WAM 자신의 화면이나 클라우드 내부 주소는 에이전트가 볼 수 없습니다.");
   }
 
   private projectOf(chatId: number): number {
@@ -634,6 +641,21 @@ export class ChatBrowserService {
     this.writeSites(session);
   }
 
+  // QR이나 패스키처럼 입력칸 없이 한 로그인은 알아볼 수 없어 사용자가 표시한다(#304).
+  private markByUser(session: Session, signedIn: boolean): void {
+    const url = session.page.url();
+    const site = siteOf(url);
+    if (!site || isLocalPage(url)) throw new Error("로그인한 사이트로 표시할 화면이 아닙니다.");
+    if (!signedIn) {
+      session.sites.signedIn = session.sites.signedIn.filter((item) => item !== site);
+      this.writeSites(session);
+      return;
+    }
+    this.markSignedIn(session, url);
+    // 로그인하기 전에 허용한 채팅에도 다시 묻는다.
+    for (const allowed of session.allowedSites) if (allowed.endsWith(` ${site}`)) session.allowedSites.delete(allowed);
+  }
+
   private async settleDialog(session: Session, accept: boolean, text?: string): Promise<void> {
     const pending = session.dialog;
     if (!pending) return;
@@ -643,11 +665,13 @@ export class ChatBrowserService {
   }
 
   private describe(projectId: number, session?: Session): BrowserState {
-    if (!session) return { projectId, running: false, url: "", tabs: [], paused: false, agentChatId: null, approval: null, dialog: null, notice: null };
+    if (!session) return { projectId, running: false, url: "", site: "", signedIn: false, tabs: [], paused: false, agentChatId: null, approval: null, dialog: null, notice: null };
     const pages = session.context.pages();
     const { approval } = session;
+    const url = session.page.url();
+    const site = isLocalPage(url) ? "" : siteOf(url);
     return {
-      projectId, running: true, url: session.page.url() === "about:blank" ? "" : session.page.url(),
+      projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: session.sites.signedIn.includes(site),
       tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || "새 탭", active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, kind: approval.kind, site: approval.site, summary: approval.summary } : null,

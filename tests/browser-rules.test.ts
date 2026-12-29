@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findBrowserExecutable, isLocalPage, isOwnPage, isRiskyLabel, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
+import { findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, isRiskyLabel, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
 import { parseBrowserInput } from "../src/shared/browser";
 
 const OWN = ["https://wam.example.com", "http://127.0.0.1:14003", "http://192.168.0.5:14003"];
@@ -53,5 +53,12 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     const lookup = async (host: string): Promise<string[]> => names[host] ?? Promise.reject(new Error("없음"));
     for (const url of ["http://wam.nip.test:14003/", "http://lan.test:14003/", "http://six.test:14003/", "https://meta.test/"]) expect(await leadsToBlockedPage(url, OWN, lookup), url).toBe(true);
     for (const url of ["http://wam.nip.test:3000/", "https://site.test/", "https://unknown.test/", "about:blank"]) expect(await leadsToBlockedPage(url, OWN, lookup), url).toBe(false);
+  });
+
+  it("내부망 화면을 주소와 이름으로 알아보고, 개발 화면과 공개 사이트는 빼놓는다 (#304)", async () => {
+    const names: Record<string, string[]> = { "wiki.example.com": ["10.1.2.3"], "six.example.com": ["fd12::1"], "site.test": ["93.184.215.14"], "me.test": ["127.0.0.1"] };
+    const lookup = async (host: string): Promise<string[]> => names[host] ?? Promise.reject(new Error("없음"));
+    for (const url of ["http://192.168.0.38:8081/dashboard", "http://10.0.0.1", "http://172.16.0.1", "http://172.31.255.1", "http://100.64.0.1", "http://[fd00::1]:3000", "http://[::ffff:192.168.0.5]", "http://nas", "http://grafana.corp", "http://printer.local.", "https://wiki.example.com/", "https://six.example.com/"]) expect(await isInternalPage(url, lookup), url).toBe(true);
+    for (const url of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://0.0.0.0:3000", "http://172.32.0.1", "http://100.128.0.1", "http://11.0.0.1", "https://site.test/", "https://unknown.test/", "https://10.example.com/", "http://me.test:3000", "about:blank"]) expect(await isInternalPage(url, lookup), url).toBe(false);
   });
 });

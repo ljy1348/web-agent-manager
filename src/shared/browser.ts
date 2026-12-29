@@ -14,6 +14,10 @@ export interface BrowserState {
   projectId: number;
   running: boolean;
   url: string;
+  // 지금 화면의 사이트. 개발 화면이나 빈 화면이면 비어 있다.
+  site: string;
+  // 에이전트가 읽기 전에 묻는, 로그인한 사이트인지
+  signedIn: boolean;
   tabs: Array<{ index: number; label: string; active: boolean }>;
   paused: boolean;
   agentChatId: number | null;

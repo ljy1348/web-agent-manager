@@ -71,13 +71,26 @@ export function isOwnPage(url: string, ownUrls: readonly string[]): boolean {
 // 이름이 실제로 가리키는 주소까지 풀어, WAM 자신이나 클라우드 내부 주소인지 본다(#303).
 export async function leadsToBlockedPage(url: string, ownUrls: readonly string[], lookup: (host: string) => Promise<string[]>): Promise<boolean> {
   const blocked = (value: string): boolean => isOwnPage(value, ownUrls) || isMetadataPage(value);
-  if (blocked(url)) return true;
+  return blocked(url) || (await resolvedUrls(url, lookup)).some(blocked);
+}
+
+// 이름을 풀어 실제 주소로 바꾼 URL. 이미 주소이거나 풀지 못하면 비어 있다.
+async function resolvedUrls(url: string, lookup: (host: string) => Promise<string[]>): Promise<string[]> {
   const host = hostOf(url);
-  if (!host || isLocalPage(url) || host.startsWith("[") || /^[\d.]+$/.test(host)) return false;
+  if (!host || isLocalPage(url) || host.startsWith("[") || /^[\d.]+$/.test(host)) return [];
   const { protocol, port } = new URL(url);
-  // 이름을 풀지 못하면 화면도 열리지 않는다.
   const addresses = await lookup(host).catch(() => []);
-  return addresses.some((address) => blocked(`${protocol}//${address.includes(":") ? `[${address}]` : address}${port ? `:${port}` : ""}/`));
+  return addresses.map((address) => `${protocol}//${address.includes(":") ? `[${address}]` : address}${port ? `:${port}` : ""}/`);
+}
+
+// 회사나 집 안에서만 열리는 화면인지 본다. 로그인 없이 열려도 에이전트가 읽기 전에 묻는다(#304).
+export async function isInternalPage(url: string, lookup: (host: string) => Promise<string[]>): Promise<boolean> {
+  const host = hostOf(url);
+  if (!host || isLocalPage(url)) return false;
+  // 점이 없는 이름과 내부용 도메인은 풀어 보지 않아도 안다.
+  if (/^[^.:[\]]+$|\.(?:local|localdomain|internal|intranet|lan|home|corp|private|home\.arpa)$/.test(host)) return true;
+  const isPrivate = (value: string): boolean => /^(?:10\.|192\.168\.|172\.(?:1[6-9]|2\d|3[01])\.|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)[\d.]+$|^\[f[cd][\da-f]{2}:/.test(hostOf(value));
+  return isPrivate(url) || (await resolvedUrls(url, lookup)).some(isPrivate);
 }
 
 // 요소 목록에서 비밀 칸의 값을 가린다. 값은 같은 줄이나 바로 아래 들여 쓴 줄에 온다.

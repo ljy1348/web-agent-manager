@@ -4,8 +4,8 @@ import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 type Json = Record<string, any>;
 const SHOT = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
 const LONG = "https://admin.shop.example/orders/2026/12/28?status=waiting&sort=created_at&page=12";
-const IDLE = { projectId: 1, running: false, url: "", tabs: [], paused: false, agentChatId: null, approval: null, dialog: null, notice: null };
-const RUNNING = { ...IDLE, running: true, url: LONG, tabs: [{ index: 0, label: "주문 관리 - 아주 긴 이름의 쇼핑몰 관리자", active: true }, { index: 1, label: "결제 내역", active: false }] };
+const IDLE = { projectId: 1, running: false, url: "", site: "", signedIn: false, tabs: [], paused: false, agentChatId: null, approval: null, dialog: null, notice: null };
+const RUNNING = { ...IDLE, running: true, url: LONG, site: "shop.example", tabs: [{ index: 0, label: "주문 관리 - 아주 긴 이름의 쇼핑몰 관리자", active: true }, { index: 1, label: "결제 내역", active: false }] };
 
 async function open(page: Page, width: number, height: number, state: Json = IDLE) {
   const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state };
@@ -26,6 +26,7 @@ async function open(page: Page, width: number, height: number, state: Json = IDL
       const name = pathname.split("/").pop()!;
       if (request.method() !== "GET") log.posts.push({ path: name, body: request.postDataJSON() ?? {} });
       if (name === "open") log.state = RUNNING;
+      if (name === "command") log.state = { ...log.state, signedIn: request.postDataJSON().command === "markSignedIn" };
       if (name === "approval") log.state = { ...log.state, approval: null };
       return route.fulfill({ json: { browser: log.state } });
     }
@@ -84,6 +85,29 @@ test("패널을 닫아 두어도 채팅 위에서 승인하고, 다른 프로젝
   await request.getByRole("button", { name: "거절" }).click();
   await expect(request).toBeHidden();
   expect(log.posts).toEqual([{ path: "approval", body: { id: "a1", allow: false } }]);
+});
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`QR·패스키로 로그인한 사이트를 메뉴에서 표시하고 되돌린다 (${device}) #304`, async ({ page }) => {
+  const { log, push } = await open(page, width, height, RUNNING);
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel");
+  const menu = panel.getByRole("button", { name: "브라우저 메뉴" });
+  await menu.click();
+  const item = panel.getByRole("button", { name: "로그인한 사이트로 표시" });
+  await expect(item).toBeInViewport({ ratio: 1 });
+  await page.screenshot({ path: `artifacts/304-menu-${device}.png` });
+  await item.click();
+  await expect(panel.getByRole("status")).toHaveText("이제 AI가 shop.example을(를) 읽기 전에 묻습니다.");
+  await page.screenshot({ path: `artifacts/304-marked-${device}.png` });
+  await menu.click(); await panel.getByRole("button", { name: "로그인한 사이트 표시 지우기" }).click();
+  await expect(panel.getByRole("status")).toHaveText("shop.example의 로그인 표시를 지웠습니다.");
+  expect(log.posts.map((item) => item.body.command)).toEqual(["markSignedIn", "unmarkSignedIn"]);
+  expect(await sideways(page)).toBe(0);
+  // 개발 화면에는 표시할 것이 없다.
+  push({ ...RUNNING, url: "http://localhost:3000/", site: "" });
+  await expect(panel.getByRole("status")).toHaveCount(0);
+  await menu.click();
+  await expect(item).toHaveCount(0);
 });
 
 test("휴대폰에서는 전체 화면으로 열리고 글자를 보내며 뒤로가기로 채팅에 돌아온다", async ({ browser, baseURL }) => {

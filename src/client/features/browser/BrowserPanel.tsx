@@ -199,6 +199,7 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, floating
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [marked, setMarked] = useState("");
   const running = Boolean(state?.running);
   useEffect(() => { if (!editing) setAddress(state?.url ?? ""); }, [state?.url, editing]);
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
@@ -209,6 +210,8 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, floating
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
+  // 표시한 결과는 그 사이트를 보는 동안만 알린다.
+  const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
   return <aside className={`browser-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("브라우저")}>
     <div className="browser-bar">
       <button type="button" className="icon-button" aria-label={t("뒤로")} title={t("뒤로")} disabled={!running} onClick={() => void command("back")}><ArrowLeft size={18} aria-hidden="true" /></button>
@@ -218,6 +221,7 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, floating
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
+        {running && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" disabled={!running} onClick={() => void run("close")}>{t("브라우저 끄기")}</button>
         <button type="button" className="danger" onClick={() => { if (window.confirm(t("이 프로젝트 브라우저의 로그인과 방문 기록을 모두 지울까요?"))) void run("data", undefined, "DELETE"); }}>{t("로그인과 기록 지우기")}</button>
       </ActionMenu>
@@ -229,6 +233,7 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, floating
     </span>)}</div>}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || t("이 브라우저에서는 아직 파일을 내려받을 수 없습니다.")}</p>}
     {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
+    {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
     {running ? <BrowserScreen chatId={chatId} socket={socket} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
       <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
