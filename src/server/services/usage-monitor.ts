@@ -569,6 +569,8 @@ interface MonitorState {
   timer?: NodeJS.Timeout;
   parseTimer?: NodeJS.Timeout;
   retryTimer?: NodeJS.Timeout;
+  // 켠 직후 한 번씩 하는 조회
+  startTimers?: NodeJS.Timeout[];
   commandIndex: number;
   failureCount: number;
   // 마지막 정상 반영 이후 연속으로 거부된 fresh 조회 횟수. non-fresh가 끼면 즉시 0으로 돌아간다.
@@ -874,6 +876,7 @@ export class UsageMonitor {
     if (monitor.timer) clearInterval(monitor.timer);
     if (monitor.parseTimer) clearTimeout(monitor.parseTimer);
     if (monitor.retryTimer) clearTimeout(monitor.retryTimer);
+    monitor.startTimers?.forEach(clearTimeout);
     if (monitor.keepaliveTimer) clearTimeout(monitor.keepaliveTimer);
     if (monitor.keepaliveVerificationTimer) clearTimeout(monitor.keepaliveVerificationTimer);
     if (monitor.resetCreditAutoTimer) clearTimeout(monitor.resetCreditAutoTimer);
@@ -1239,6 +1242,8 @@ export class UsageMonitor {
       : { monitor_status: "starting", data_status: "unavailable", error_code: null });
     const initial = setTimeout(() => this.requestUsage(monitor), 3_000);
     initial.unref();
+    monitor.startTimers?.forEach(clearTimeout);
+    monitor.startTimers = [initial];
     if (!monitor.timer) {
       monitor.timer = setInterval(() => this.requestUsage(monitor), 60_000);
       monitor.timer.unref();
@@ -1247,6 +1252,7 @@ export class UsageMonitor {
     if (monitor.adapter.parseModelOptions && this.findMonitor(monitor.adapter.id) === monitor) {
       const initialModelFetch = setTimeout(() => this.fetchModelOptionsOnce(monitor), 4_000);
       initialModelFetch.unref();
+      monitor.startTimers.push(initialModelFetch);
     }
   }
 

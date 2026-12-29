@@ -144,4 +144,15 @@ describe("사용량 폴링의 인증 게이트", () => {
     expect(state.terminal).toBeUndefined();
     monitor.stop();
   });
+
+  it("멈춘 뒤에는 켠 직후의 조회가 뒤늦게 돌지 않는다", () => {
+    vi.useFakeTimers();
+    try {
+      const { database, accounts } = prepare();
+      const monitor = new UsageMonitor(database, [stubAdapter()], { broadcast: vi.fn() } as never, accounts, undefined, () => true);
+      const asked = vi.spyOn(monitor as unknown as { requestUsage: () => void }, "requestUsage").mockImplementation(() => undefined);
+      monitor.start(); monitor.stop(); vi.advanceTimersByTime(10_000);
+      expect(asked).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
 });
