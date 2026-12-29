@@ -25,7 +25,7 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
   let reply = { status: 200, body: new TextEncoder().encode("{}"), contentType: "application/json" };
   let links: BrowserLinkService;
   // 넣는 데 오래 걸리는 경우와 WAM이 꺼진 경우를 흉내 낸다.
-  let hold: Promise<void> | undefined; let down = false;
+  let hold: Promise<void> | undefined; let down = false; let holdHello: Promise<void> | undefined; let hellos = 0;
 
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-links-"));
@@ -37,7 +37,7 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
     });
     const app = express();
     app.use(express.json({ limit: "2mb" }));
-    app.use("/api/browser-link", (_request, response, next) => { if (down) response.status(503).json({}); else next(); });
+    app.use("/api/browser-link", (request, response, next) => { if (down) { response.status(503).json({}); return; } if (request.body?.kind !== "hello") { next(); return; } hellos += 1; void Promise.resolve(holdHello).then(() => next()); });
     app.use("/api", createBrowserLinkSyncRouter(links));
     app.use((request: any, _response, next) => { request.authUser = { id: 1, role: request.headers["x-role"] ?? "admin" }; next(); });
     app.use("/api", createBrowserLinkRouter(database, links, EXTENSION));
@@ -171,7 +171,41 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
     }, 60_000);
     afterAll(() => context?.close());
 
+    // 창에서 단추를 눌러 권한을 받은 것과 같은 순서로 시킨다.
+    const call = (message: object): Promise<any> => popup.evaluate((value) => (globalThis as any).chrome.runtime.sendMessage(value), message);
+    const begin = async (pending: object): Promise<string> => { const id = crypto.randomUUID(); await call({ action: "begin", pending: { ...pending, id } }); return id; };
+    const choose = async (pending: object): Promise<any> => call({ action: "finish", id: await begin(pending) });
+
+    it("늦게 끝난 앞선 연결은 새 연결을 덮어쓰거나 끊은 연결을 되살리지 않는다", async () => {
+      const [slow, fast] = ["slow", "fast"].map((name) => ({ kind: "link", link: { origin: base, token: links.create(null, 1, name, 1).token } }));
+      const linked = (): Promise<any> => popup.evaluate(() => (globalThis as any).chrome.storage.local.get(["link", "sites"]));
+      const hold = async (): Promise<{ answer: Promise<any>; open: () => void }> => {
+        let open!: () => void; const at = hellos; holdHello = new Promise((resolve) => { open = resolve; });
+        const answer = choose(slow); await vi.waitFor(() => expect(hellos).toBe(at + 1)); holdHello = undefined;
+        return { answer, open };
+      };
+      const first = await hold();
+      expect(await choose(fast)).toMatchObject({ ok: true });
+      await choose({ kind: "site", site: "shop.test" });
+      first.open();
+      expect(await first.answer).toMatchObject({ ok: false, error: expect.stringContaining("쓰지 않았습니다") });
+      expect(await linked()).toMatchObject({ link: { project: "fast" }, sites: { "shop.test": {} } });
+      const second = await hold();
+      await call({ action: "unlink" }); second.open();
+      expect(await second.answer).toMatchObject({ ok: false });
+      expect(await linked()).toEqual({ link: null, sites: {} });
+      // 앞 연결에서 고른 사이트를 다른 연결로 보내지 않는다.
+      await choose(fast);
+      const third = await hold(); const late = await begin({ kind: "site", site: "shop.test" });
+      third.open(); expect(await third.answer).toMatchObject({ ok: true });
+      const at = received.length;
+      expect(await call({ action: "finish", id: late })).toMatchObject({ ok: false, error: expect.stringContaining("연결이 바뀌어") });
+      expect(await linked()).toMatchObject({ link: { project: "slow" }, sites: {} }); expect(received).toHaveLength(at);
+      await call({ action: "unlink" });
+    }, 40_000);
+
     it("연결하고 고른 사이트만 보내며, 로그아웃하면 따라가고, 그만 보내면 지운다", async () => {
+      const start = received.length;
       const { token } = links.create(null, 1, "shop", 1);
       await popup.getByLabel("연결 코드").fill(code(base, token));
       await popup.getByRole("button", { name: "연결", exact: true }).click();
@@ -179,8 +213,8 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
       const port = new URL(base).port;
       const site = await context.newPage();
       await site.goto(`http://www.shop.test:${port}/login`);
-      expect(received.filter((item) => item.body.site === "shop.test")).toHaveLength(0);
-      await popup.evaluate(() => (globalThis as any).chrome.storage.local.set({ pending: { kind: "site", site: "shop.test" } }).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })));
+      expect(received).toHaveLength(start);
+      await choose({ kind: "site", site: "shop.test" });
       const last = (): any => received.filter((item) => item.body.site === "shop.test").at(-1)?.body;
       await vi.waitFor(() => expect(last()?.cookies.map((cookie: any) => `${cookie.name}=${cookie.value}`).sort()).toEqual(["remember=1", "session=abc"]), { timeout: 8_000 });
       expect(last().cookies.find((cookie: any) => cookie.name === "session")).toMatchObject({ httpOnly: true, expires: -1, domain: "www.shop.test" });
@@ -201,19 +235,18 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
       await vi.waitFor(() => expect(received.slice(before).map((item) => item.body.cookies)).toEqual([[]]), { timeout: 8_000 });
       await vi.waitFor(async () => expect(await popup.locator("#sites li").count()).toBe(0));
       // 다시 보내다가 그만 보내면 바로 지운다.
-      await popup.evaluate(() => (globalThis as any).chrome.storage.local.set({ pending: { kind: "site", site: "shop.test" } }).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })));
+      await choose({ kind: "site", site: "shop.test" });
       await popup.getByRole("button", { name: "그만 보내기" }).click();
       await popup.getByText("shop.test의 로그인을 WAM에서 지웠습니다.").waitFor();
       // 컴퓨터의 시계가 뒤로 가도 보낸 차례는 늘 커져, 지우라는 요청이 버려지지 않는다.
       const orders = received.filter((item) => item.body.site === "shop.test").length;
-      await popup.evaluate(() => (globalThis as any).chrome.storage.local.get("link").then(({ link }: any) => (globalThis as any).chrome.storage.local.set({ link: { ...link, order: Date.now() + 3_600_000 }, pending: { kind: "site", site: "shop.test" } })).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })));
+      await popup.evaluate(() => (globalThis as any).chrome.storage.local.get("link").then(({ link }: any) => (globalThis as any).chrome.storage.local.set({ link: { ...link, order: Date.now() + 3_600_000 } })));
+      await choose({ kind: "site", site: "shop.test" });
       await popup.getByRole("button", { name: "그만 보내기" }).click();
       await popup.getByText("shop.test의 로그인을 WAM에서 지웠습니다.").waitFor();
       expect(received.filter((item) => item.body.site === "shop.test").length).toBe(orders + 2);
       // 앞 연결로 보낸 답이 늦게 와도, 새로 연결한 뒤에 고른 사이트를 보낸 것으로 치지 않는다.
       let open!: () => void; hold = new Promise((resolve) => { open = resolve; });
-      const call = (message: object): Promise<any> => popup.evaluate((value) => (globalThis as any).chrome.runtime.sendMessage(value), message);
-      const choose = (value: object): Promise<any> => popup.evaluate((next) => (globalThis as any).chrome.storage.local.set({ pending: next }).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })), value);
       const waiting = choose({ kind: "site", site: "shop.test" });
       await new Promise((resolve) => setTimeout(resolve, 500));
       await call({ action: "unlink" });

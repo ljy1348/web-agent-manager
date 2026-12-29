@@ -170,7 +170,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       service.decide(1, last().approval!.id, true, 1);
       return acting;
     };
-    expect(await attempt({ kind: "key", key: "Tab", modifiers: [] })).toContain("화면이 바뀌었습니다");
+    expect(await attempt({ kind: "key", key: "Tab", modifiers: [] })).toContain("화면이 바뀌었");
     // 화면을 내려 보기만 한 것은 막지 않는다.
     expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 10 })).toHaveProperty("content");
     // 숫자 칸을 고른 채로는 휠로도 값이 바뀐다.
@@ -471,12 +471,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // s3 아래의 이름은 저마다 다른 사이트라 amazonaws.com을 바꿔도 남는다.
     await send("amazonaws.com", []);
     expect(await left()).toEqual(["a.github.io", "b.github.io", "bucket.s3.amazonaws.com"]);
-    // 예전 규칙으로 넓게 받은 것은 그 범위를 지우고, 새로 받은 것은 그 사이트만 지운다.
-    await send("github.io", []);
-    expect(await left()).toEqual(["bucket.s3.amazonaws.com"]);
-    await context.addCookies([cookie("a.github.io")]);
-    await send("github.io", []);
-    expect(await left()).toEqual(["a.github.io", "bucket.s3.amazonaws.com"]);
+    await send("a.github.io", []);
+    expect(await left()).toEqual(["b.github.io", "bucket.s3.amazonaws.com"]);
     // 넓게 저장된 표시에서 한 곳만 꺼도 다른 곳은 계속 먼저 묻는다.
     const mark = (host: string, on: boolean): void => { session.page = { url: () => `https://${host}/` }; (service as any).markByUser(session, on); };
     const asks = (host: string): Promise<boolean> => (service as any).mustAsk(session, 3, `https://${host}/`, "read");
@@ -488,6 +484,48 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       mark("b.github.io", true); mark("www.net.fr", false);
       expect([await asks("b.github.io"), await asks("www.net.fr")]).toEqual([true, false]);
     } finally { session.page = page; }
+  }, 40_000);
+
+  it("예전 규칙으로 받아 둔 로그인 가운데 지금은 다른 사이트인 것은 되살리지 않고, 지금도 한 사이트인 것만 넣는다 (#290)", async () => {
+    await service.clear(1, 1);
+    const { vault } = (service as any).dependencies;
+    const cookies = (...domains: string[]): string => JSON.stringify(domains.map((domain) => ({ name: "s", value: "v", domain, path: "/", expires: -1, secure: false, httpOnly: false, sameSite: "Lax" })));
+    const keep = (name: string, value: string): string => vault.put("project", "1", "browser", `imported:${name}`, value);
+    const shared = keep("github.io", cookies("a.github.io", "b.github.io"));
+    const folder = path.join(root, "browser-profiles", "project-1"); fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "wam-sites.json"), JSON.stringify({ signedIn: ["github.io"], imported: { "github.io": { at: "2026-12-28", credential: shared }, "amazonaws.com": { at: "2026-12-28", credential: keep("amazonaws.com", cookies("console.amazonaws.com", "bucket.s3.amazonaws.com")) } } }));
+    await service.open(1, local, 1);
+    const left = async (): Promise<string[]> => (await (service as any).sessions.get(1).context.cookies()).map((item: { domain: string }) => item.domain).sort();
+    expect(await left()).toEqual(["console.amazonaws.com"]);
+    expect(vault.has(shared)).toBe(false);
+    // 한 번만 치운다. 그 뒤에 새로 받은 로그인은 다시 켜도 남는다.
+    await service.importLogin(1, { kind: "site", site: "a.github.io", cookies: [{ name: "s", value: "v", domain: "a.github.io", path: "/", expires: Date.now() / 1_000 + 3_600 }] });
+    await service.close(1); await service.open(1, local, 1);
+    expect(await left()).toContain("a.github.io");
+  }, 40_000);
+
+  outside("로그인을 지우거나 바꾸면 이미 답한 허용도 거두고 다시 묻는다 (#290)", async () => {
+    await service.clear(1, 1); await service.open(1, external, 1);
+    const cookie = { name: "session", value: "one", domain: "0.0.0.0", path: "/" };
+    const send = (cookies: object[]): Promise<void> => service.importLogin(1, { kind: "site", site: "0.0.0.0", cookies });
+    const ask = async (): Promise<{ reading: Promise<any> }> => { (service as any).sessions.get(1).lastUserInputAt = 0; const reading = service.agentRead(1, false); reading.catch(() => undefined); await until(() => last().approval); return { reading }; };
+    await send([cookie]);
+    // 요청이 먼저 끝난 뒤에 허용했다. 그사이 로그인을 지웠으면 그 허용을 쓰지 않는다.
+    const first = (await ask()).reading;
+    for (const settle of (service as any).sessions.get(1).approval.settle.splice(0)) settle();
+    expect(await first).toMatchObject({ status: "waiting_for_user" });
+    service.decide(1, last().approval!.id, true, 1);
+    await send([]);
+    const second = (await ask()).reading;
+    // 로그인이 없을 때 받은 허용은 새로 들어온 로그인에 쓰지 않는다.
+    service.decide(1, last().approval!.id, true, 1);
+    expect(await second).toHaveProperty("content");
+    await send([{ ...cookie, value: "two" }]);
+    const third = (await ask()).reading;
+    // 답하기 전에 로그인이 바뀌어도 앞선 물음을 거두고 다시 묻게 한다.
+    await send([]);
+    expect(await third).toMatchObject({ status: "waiting_for_user", message: expect.stringContaining("거뒀습니다") });
+    expect(last().approval).toBeNull();
   }, 40_000);
 
   outside("쓰던 크롬에 연결하면 WAM이 연 탭만 쓰고, 모든 사이트를 묻고, 로그인을 저장하지 않으며, 끊어도 크롬은 켜져 있다 (#291)", async () => {
@@ -551,6 +589,26 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         expect(await second).toMatchObject({ status: "denied" });
         expect(await page.title()).toBe("시험");
       }
+      // 안쪽 틀이 늦게 답하는 사이 바깥에서 고쳐도, 읽은 뒤 생긴 틀에서 고쳐도 안다.
+      const session = (service as any).sessions.get(1);
+      const typing = async (): Promise<unknown> => { const { content } = await service.agentRead(1, false); return ref(content, "아이디"); };
+      const listeners = (): any => [...session.listeners.get(page).values()][0];
+      let field = await typing(); const cdp = await listeners(); const evaluate = cdp.send.bind(cdp);
+      cdp.send = async (method: string, params: unknown) => { const result = await evaluate(method, params); if (method === "Runtime.evaluate") { cdp.send = evaluate; await page.locator("[name=id]").pressSequentially("z"); } return result; };
+      const value = await page.inputValue("[name=id]");
+      await expect(service.agentAct(1, { action: "type", ref: field, text: "덮어쓰기" })).rejects.toThrow("바뀌었");
+      expect(await page.inputValue("[name=id]")).toBe(`${value}z`);
+      field = await typing();
+      await page.evaluate(() => new Promise((resolve) => { const frame = document.createElement("iframe"); frame.src = "/inner"; frame.onload = resolve; document.body.append(frame); }));
+      await page.frameLocator("iframe").last().locator("#pay").click();
+      await expect(service.agentAct(1, { action: "type", ref: field, text: "덮어쓰기" })).rejects.toThrow("바뀌었");
+      // 손대지 않은 틀이 생긴 것만으로는 막지 않는다.
+      field = await typing();
+      await page.evaluate(() => new Promise((resolve) => { const frame = document.createElement("iframe"); frame.src = "/inner"; frame.onload = resolve; document.body.append(frame); }));
+      expect(await service.agentAct(1, { action: "type", ref: field, text: "됨" })).toHaveProperty("content");
+      expect(await page.inputValue("[name=id]")).toBe("됨");
+      // 페이지는 신호를 보거나 부를 수 없다.
+      expect(await page.evaluate(() => "webAgentManagerInput" in window)).toBe(false);
       // WAM의 탭에서 열린 새 창은 함께 쓴다.
       await service.open(1, external, 1);
       await (service as any).sessions.get(1).page.click("text=새 창");

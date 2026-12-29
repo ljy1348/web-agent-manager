@@ -10,10 +10,10 @@ let queue = Promise.resolve();
 // 저장한 상태를 한 번에 하나씩 고친다. 겹치면 앞의 변경이 사라진다.
 function update(change) {
   const task = queue.then(async () => {
-    const state = { link: null, sites: {}, pending: null, ...await chrome.storage.local.get(["link", "sites", "pending", "rules"]) };
+    const state = { link: null, sites: {}, pending: null, linking: null, ...await chrome.storage.local.get(["link", "sites", "pending", "linking", "rules"]) };
     if (state.rules !== SITE_RULES) dropOldSites(state);
     const result = await change(state);
-    await chrome.storage.local.set({ link: state.link, sites: state.sites, pending: state.pending, rules: SITE_RULES });
+    await chrome.storage.local.set({ link: state.link, sites: state.sites, pending: state.pending, linking: state.linking, rules: SITE_RULES });
     return result;
   });
   queue = task.catch(() => undefined);
@@ -90,30 +90,40 @@ function mark(state, site, removing = false) {
 function flushSoon() { clearTimeout(timer); timer = setTimeout(() => { void flush(); }, FLUSH_DELAY_MS); }
 
 // 창에서 시작한 일을 권한을 받은 뒤 마친다. 권한을 묻는 창이 뜨면 확장 프로그램 창이 닫힐 수 있어 여기에서 한다.
-// 창과 권한 알림이 같은 일을 함께 시작해도 한 번만 한다. 앞의 일이 늦어지는 사이 새로 시작한 일은 기다리지 않는다.
-let finishing = null;
-async function finishPending() {
-  const { pending } = await chrome.storage.local.get("pending");
-  const key = JSON.stringify(pending);
-  if (!pending || finishing?.key === key) return finishing?.task;
-  const mine = { key, task: completePending(pending).finally(() => { if (finishing === mine) finishing = null; }) };
-  finishing = mine;
-  return mine.task;
+// 일마다 번호가 있어, 창과 권한 알림이 함께 불러도 한 번만 하고 같은 결과를 준다. 앞의 일이 늦어지는 사이 새로 시작한 일은 기다리지 않는다.
+const finishing = new Map();
+async function finishPending(id) {
+  const pending = await update((state) => state.pending);
+  const key = id ?? pending?.id;
+  if (pending && pending.id === key && !finishing.has(key)) finishing.set(key, completePending(pending));
+  return finishing.get(key);
+}
+
+// 그 일이 아직 할 일로 남아 있으면 꺼낸다. 시작할 때의 연결이 아니면 다른 곳으로 보내게 되므로 멈춘다.
+function claim(state, pending) {
+  if (state.pending?.id === pending.id) state.pending = null;
+  if (pending.kind !== "link" && (!state.link || state.link.sender !== pending.sender)) throw new Error("그사이 연결이 바뀌어 보내지 않았습니다. 다시 눌러 주세요.");
 }
 
 async function completePending(pending) {
+  const needed = pending.kind === "link" ? { origins: [`${pending.link.origin}/*`] } : pending.kind === "site" ? { origins: siteOrigins(pending.site) } : { permissions: ["bookmarks"] };
+  // 아직 허용하지 않았으면 허용한 뒤 다시 부른다.
+  if (!await chrome.permissions.contains(needed)) { finishing.delete(pending.id); return; }
   if (pending.kind === "link") {
-    if (!await chrome.permissions.contains({ origins: [`${pending.link.origin}/*`] })) return;
-    await update((state) => { state.pending = null; });
+    await update((state) => claim(state, pending));
     const { project, computer } = await send(pending.link, { kind: "hello" });
-    await update((state) => { state.link = { ...pending.link, project, computer, sender: crypto.randomUUID() }; state.sites = {}; });
+    // 답을 기다리는 사이 다른 곳에 연결했거나 끊었으면 늦은 답으로 되돌리지 않는다.
+    const linked = await update((state) => {
+      if (state.linking !== pending.id) return false;
+      state.linking = null; state.link = { ...pending.link, project, computer, sender: crypto.randomUUID() }; state.sites = {};
+      return true;
+    });
+    if (!linked) throw new Error("그사이 연결을 바꿔 이 연결은 쓰지 않았습니다.");
   } else if (pending.kind === "site") {
-    if (!await chrome.permissions.contains({ origins: siteOrigins(pending.site) })) return;
-    await update((state) => { state.pending = null; mark(state, pending.site); });
+    await update((state) => { claim(state, pending); mark(state, pending.site); });
     await flush();
   } else if (pending.kind === "bookmarks") {
-    if (!await chrome.permissions.contains({ permissions: ["bookmarks"] })) return;
-    const { link } = await update((state) => { state.pending = null; return state; });
+    const link = await update((state) => { claim(state, pending); return state.link; });
     const list = [];
     const walk = (nodes) => nodes.forEach((node) => { if (/^https?:/.test(node.url ?? "")) list.push({ title: node.title, url: node.url }); walk(node.children ?? []); });
     walk(await chrome.bookmarks.getTree());
@@ -136,7 +146,10 @@ chrome.runtime.onStartup.addListener(() => { void flush(); });
 chrome.permissions.onAdded.addListener(() => { void finishPending().catch(() => undefined); });
 
 const actions = {
-  finish: async () => ({ count: await finishPending() }),
+  // 할 일과 연결은 여기에서만 바꾼다. 마지막에 시작한 연결만 확정된다.
+  begin: ({ pending }) => update((state) => { state.pending = { ...pending, sender: state.link?.sender }; if (pending.kind === "link") state.linking = pending.id; }),
+  cancel: ({ id }) => update((state) => { if (state.pending?.id === id) state.pending = null; if (state.linking === id) state.linking = null; }),
+  finish: async ({ id }) => ({ count: await finishPending(id) }),
   // 그만 보내고, WAM에 보낸 로그인도 지운다.
   remove: async ({ site }) => {
     await update((state) => mark(state, site, true));
@@ -145,7 +158,7 @@ const actions = {
     const { sites } = await chrome.storage.local.get("sites");
     if (sites[site]?.removing) throw new Error("아직 WAM에서 지우지 못했습니다. 연결되면 자동으로 지웁니다.");
   },
-  unlink: async () => { await update((state) => { state.link = null; state.sites = {}; state.pending = null; }); await chrome.alarms.clear("flush"); },
+  unlink: async () => { await update((state) => { state.link = null; state.linking = null; state.sites = {}; state.pending = null; }); await chrome.alarms.clear("flush"); },
 };
 chrome.runtime.onMessage.addListener((message, _sender, respond) => {
   const run = actions[message.action];

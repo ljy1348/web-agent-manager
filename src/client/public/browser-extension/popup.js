@@ -14,9 +14,13 @@ async function ask(action, extra = {}) {
 
 // 단추를 누른 자리에서 권한을 묻는다. 권한 창 때문에 이 창이 닫혀도 뒤쪽에서 마저 한다.
 async function withPermission(pending, permissions) {
-  void chrome.storage.local.set({ pending });
-  if (!await chrome.permissions.request(permissions)) { await chrome.storage.local.set({ pending: null }); throw new Error("허용하지 않아 보내지 않았습니다."); }
-  return ask("finish");
+  const id = crypto.randomUUID();
+  const begun = ask("begin", { pending: { ...pending, id } });
+  begun.catch(() => undefined);
+  const allowed = await chrome.permissions.request(permissions);
+  await begun;
+  if (!allowed) { await ask("cancel", { id }); throw new Error("허용하지 않아 보내지 않았습니다."); }
+  return ask("finish", { id });
 }
 
 function when(at) { return at ? `${new Date(at).toLocaleString()}에 보냄` : "보내는 중"; }
