@@ -105,7 +105,7 @@ describe("전체 컴퓨터 현황 수집 (#271)", () => {
     const app = express();
     app.use(express.json());
     app.use((request: any, _response, next) => { request.authUser = { id: 1, username: "admin", role }; request.authSession = { temporary: false }; next(); });
-    app.use("/api", createComputerRouter(database, service, new ComputerAlertService(database, { notify: async () => undefined }), () => local, () => true, {} as never, {} as never));
+    app.use("/api", createComputerRouter(database, service, new ComputerAlertService(database, { notify: async () => undefined }), () => local, () => true, {} as never, {} as never, { status: () => ({ configured: false, host: null, lastSuccessAt: null, error: null }) } as never));
     app.use((error: any, _request: any, response: any, _next: any) => response.status(error.statusCode ?? 400).json(errorBody(error)));
     const server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));

@@ -794,6 +794,14 @@ CREATE TABLE IF NOT EXISTS computer_watch (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 외부 감시 서비스에 보내는 생존 신호(#274). 주소는 비밀이라 보관함에 두고 화면에는 host만 보인다.
+CREATE TABLE IF NOT EXISTS heartbeat_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  url_vault_id TEXT NOT NULL,
+  host TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 컴퓨터 이상 알림(#272). closed_at이 비어 있으면 아직 이어지는 일이다. sends는 지금 문구를 보내 본 횟수다.
 CREATE TABLE IF NOT EXISTS computer_alerts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

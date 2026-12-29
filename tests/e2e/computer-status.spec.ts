@@ -155,3 +155,39 @@ for (const language of ["en", "ja", "zh-CN"]) {
     await page.screenshot({ path: `test-results/computer-alerts-${language}.png` });
   });
 }
+
+// 이 WAM이 꺼졌을 때 알려 줄 외부 감시(#274): 거절된 주소, 연결, 실패 경고, 끊기까지 본다.
+for (const [name, width, height, language] of [["mobile", 390, 844, "ko"], ["desktop", 1440, 900, "ko"], ["small-en", 320, 640, "en"]] as const) {
+  test(`외부 감시를 연결하고 문제가 생기면 알려준다 (${name}, #274)`, async ({ page }) => {
+    const state = await open(page, width, height, language); const sent: unknown[] = [];
+    let heartbeat: Record<string, unknown> = { configured: false, host: null, lastSuccessAt: null, error: null };
+    await page.route("**/api/federation/computers", (route) => route.fulfill({ json: { computers: state.computers, channelReady: true, heartbeat } }));
+    await page.route("**/api/federation/heartbeat", (route) => {
+      const body = route.request().method() === "PUT" ? route.request().postDataJSON() : null; sent.push(body);
+      if (body?.url.includes("wrong")) return route.fulfill({ status: 400, json: { error: "감시 서비스에 없는 주소입니다. 주소를 다시 복사해 주세요.", errorText: { text: "감시 서비스에 없는 주소입니다. 주소를 다시 복사해 주세요." } } });
+      heartbeat = body ? { configured: true, host: "hc-ping.com", lastSuccessAt: ago(0), error: null } : { configured: false, host: null, lastSuccessAt: null, error: null };
+      return route.fulfill({ json: { computers: state.computers, channelReady: true, heartbeat } });
+    });
+    await page.reload();
+    await page.locator(".computer-status-card").first().click();
+    const box = page.locator(".computer-heartbeat");
+    await expect(box).toBeVisible();
+    await box.getByRole("textbox").fill("https://hc-ping.com/wrong"); await box.locator("button.primary").click();
+    await expect(box.getByRole("alert")).toBeVisible();
+    await box.scrollIntoViewIfNeeded();
+    await page.screenshot({ path: `artifacts/274-heartbeat-${name}.png` });
+    await box.getByRole("textbox").fill("https://hc-ping.com/0b7f0f3e-secret"); await box.locator("button.primary").click();
+    await expect(box).toContainText("hc-ping.com");
+    await expect(box.getByRole("textbox")).toHaveCount(0);
+    expect(await box.textContent()).not.toContain("secret");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBe(0);
+    heartbeat = { ...heartbeat, lastSuccessAt: ago(4), error: { text: "감시 서비스에 연결하지 못했습니다. 인터넷 연결을 확인해 주세요." } };
+    await page.reload();
+    await expect(page.locator(".computer-heartbeat-warning")).toBeVisible();
+    await page.screenshot({ path: `artifacts/274-heartbeat-warning-${name}.png` });
+    await page.locator(".computer-heartbeat-warning").click();
+    await box.getByRole("button").last().click();
+    await expect(box.getByRole("textbox")).toBeVisible();
+    expect(sent).toHaveLength(3);
+  });
+}

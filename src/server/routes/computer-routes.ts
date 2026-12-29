@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { DISK_LIMITS, LOCAL_COMPUTER_ID, MUTE_HOURS, type SystemSummary, type WatchedComputer } from "../../shared/computer-status";
+import { DISK_LIMITS, LOCAL_COMPUTER_ID, MUTE_HOURS, type HeartbeatStatus, type SystemSummary, type WatchedComputer } from "../../shared/computer-status";
 import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
@@ -9,13 +9,14 @@ import { parseAssistRequest, type ComputerAssistService } from "../services/comp
 import type { ComputerAlertService } from "../services/computer-alerts";
 import type { ComputerStatusService } from "../services/computer-status";
 import type { FederationService } from "../services/federation";
+import type { MainHeartbeat } from "../services/main-heartbeat";
 
 const ASSIST_TIMEOUT_MS = 20_000;
 
 // 이 컴퓨터의 요약과, 메인이 모은 전체 컴퓨터 현황(#271), 이상 알림 설정(#272), AI에게 맡기기(#273).
-export function createComputerRouter(database: AppDatabase, computers: ComputerStatusService, alerts: ComputerAlertService, readLocal: () => SystemSummary | null, channelReady: () => boolean, assist: Pick<ComputerAssistService, "choices" | "start">, federation: Pick<FederationService, "request">): Router {
+export function createComputerRouter(database: AppDatabase, computers: ComputerStatusService, alerts: ComputerAlertService, readLocal: () => SystemSummary | null, channelReady: () => boolean, assist: Pick<ComputerAssistService, "choices" | "start">, federation: Pick<FederationService, "request">, heartbeat: MainHeartbeat): Router {
   const router = Router();
-  const view = (): { computers: WatchedComputer[]; channelReady: boolean } => ({ computers: alerts.describe(computers.list()), channelReady: channelReady() });
+  const view = (): { computers: WatchedComputer[]; channelReady: boolean; heartbeat: HeartbeatStatus } => ({ computers: alerts.describe(computers.list()), channelReady: channelReady(), heartbeat: heartbeat.status() });
   router.get("/system/summary", (_request, response) => {
     const summary = readLocal();
     if (!summary) return response.status(503).json({ error: "아직 상태를 재고 있습니다." });
@@ -34,6 +35,19 @@ export function createComputerRouter(database: AppDatabase, computers: ComputerS
       writeAudit(database, request.authUser!.id, "computer.mode", "computer", id, { mode });
       response.json(view());
     } catch (error) { next(error); }
+  });
+  // 이 WAM이 꺼지면 알려 줄 외부 감시(#274). 저장한 주소는 다시 보여 주지 않는다.
+  router.put("/federation/heartbeat", requireAdmin, requireNonTemporarySession, async (request: AuthenticatedRequest, response, next) => {
+    try {
+      const { host } = await heartbeat.configure(request.body?.url);
+      writeAudit(database, request.authUser!.id, "heartbeat.update", "heartbeat", "1", { host });
+      response.json(view());
+    } catch (error) { next(error); }
+  });
+  router.delete("/federation/heartbeat", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
+    heartbeat.remove();
+    writeAudit(database, request.authUser!.id, "heartbeat.remove", "heartbeat", "1");
+    response.json(view());
   });
   // 이 컴퓨터에서 직접 받거나 메인이 전달한 요청으로 채팅을 연다.
   router.get("/system/assist", requireAdmin, (_request, response, next) => { try { response.json(assist.choices()); } catch (error) { next(error); } });

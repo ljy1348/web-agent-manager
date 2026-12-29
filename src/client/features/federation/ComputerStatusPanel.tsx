@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bot, X } from "lucide-react";
-import { DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type AssistChoices, type ComputerAlert, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
+import { DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type AssistChoices, type ComputerAlert, type HeartbeatStatus, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
 import { api } from "../../api";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { agoLabel, bytes } from "../../lib/format";
-import { formatDate, t } from "../../lib/i18n";
+import { formatDate, serverText, t } from "../../lib/i18n";
 import "./computer-status.css";
 
 const REFRESH_MS = 30_000;
@@ -112,8 +112,38 @@ function AssistForm({ computer, onStarted }: { computer: WatchedComputer; onStar
   </section>;
 }
 
+// 이 WAM이 꺼졌을 때 대신 알려 줄 외부 감시를 연결한다(#274). 저장한 주소는 다시 보이지 않는다.
+function HeartbeatForm({ heartbeat, onSave }: { heartbeat: HeartbeatStatus; onSave(url: string | null): Promise<void> }): React.ReactElement {
+  const [editing, setEditing] = useState(false);
+  const [url, setUrl] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const ago = agoLabel(heartbeat.lastSuccessAt);
+
+  async function save(value: string | null): Promise<void> {
+    setBusy(true); setError("");
+    try { await onSave(value); setUrl(""); setEditing(false); } catch (caught) { setError(caught instanceof Error ? caught.message : t("저장하지 못했습니다.")); } finally { setBusy(false); }
+  }
+
+  return <section className="computer-heartbeat" aria-labelledby="computer-heartbeat-title">
+    <h3 id="computer-heartbeat-title">{t("이 컴퓨터가 꺼졌을 때")}</h3>
+    {heartbeat.configured
+      ? <p className={heartbeat.error ? "level-danger" : ""}><b>{heartbeat.host}</b> · {heartbeat.error ? serverText({ errorText: heartbeat.error }) : ago ? t("신호 보냄 · {ago}", { ago }) : t("신호를 보내는 중")}</p>
+      : <p className="muted">{t("이 컴퓨터가 꺼지면 WAM도 꺼져서 스스로 알리지 못합니다. Healthchecks.io 같은 외부 감시를 연결하면 1분마다 신호를 보내고, 끊기면 그 서비스가 알립니다.")}</p>}
+    {editing || !heartbeat.configured
+      ? <form onSubmit={(event) => { event.preventDefault(); void save(url); }}>
+        <label><span>{t("감시 주소")}</span><input type="url" inputMode="url" autoComplete="off" spellCheck={false} placeholder="https://" value={url} disabled={busy} onChange={(event) => setUrl(event.target.value)} /></label>
+        <div className="computer-heartbeat-actions"><button type="submit" className="primary" disabled={busy || !url.trim()}>{busy ? t("확인 중") : t("확인하고 연결")}</button>
+          {heartbeat.configured && <button type="button" disabled={busy} onClick={() => { setEditing(false); setUrl(""); setError(""); }}>{t("취소")}</button>}</div>
+        <p className="muted">{t("주소를 아는 사람은 가짜 신호를 보낼 수 있어 암호화해 저장하고 다시 보여 주지 않습니다.")}</p>
+      </form>
+      : <div className="computer-heartbeat-actions"><button type="button" disabled={busy} onClick={() => setEditing(true)}>{t("주소 바꾸기")}</button><button type="button" disabled={busy} onClick={() => void save(null)}>{t("연결 끊기")}</button></div>}
+    {error && <div className="error" role="alert">{error}</div>}
+  </section>;
+}
+
 // 카드를 눌렀을 때 보이는 자세한 값과 상시·수시 선택.
-function ComputerDetail({ computer, channelReady, onClose, onChange, onOpenChat }: { computer: WatchedComputer; channelReady: boolean; onClose(): void; onOpenChat(chatId: number): void; onChange(path: string, body: unknown): Promise<void> }): React.ReactElement {
+function ComputerDetail({ computer, channelReady, heartbeat, onHeartbeat, onClose, onChange, onOpenChat }: { computer: WatchedComputer; heartbeat: HeartbeatStatus | null; onHeartbeat(url: string | null): Promise<void>; channelReady: boolean; onClose(): void; onOpenChat(chatId: number): void; onChange(path: string, body: unknown): Promise<void> }): React.ReactElement {
   const dismiss = useDialogHistory(true, onClose, "computer-status");
   const [error, setError] = useState("");
   // 누른 선택을 바로 보이고, 저장하지 못하면 원래대로 되돌린다.
@@ -180,7 +210,7 @@ function ComputerDetail({ computer, channelReady, onClose, onChange, onOpenChat 
         {computer.alerts.length > 0 && <ul className="computer-alerts" aria-label={t("최근 알림")}>{computer.alerts.map((alert) => <li key={alert.id}>
           <b className={alert.closedAt ? "" : `level-${alert.level}`}>{alertLabel(alert)}</b><small>{alert.closedAt ? t("{time} · 끝남", { time: shortTime(alert.openedAt) }) : t("{time}부터", { time: shortTime(alert.openedAt) })}</small>
         </li>)}</ul>}
-        {local ? <p className="muted">{t("이 컴퓨터가 꺼지면 WAM도 꺼져서 스스로 알리지 못합니다.")}</p> : <><h3 id="computer-mode-title">{t("이 컴퓨터를 켜 두는 방식")}</h3>
+        {local ? heartbeat && <HeartbeatForm heartbeat={heartbeat} onSave={onHeartbeat} /> : <><h3 id="computer-mode-title">{t("이 컴퓨터를 켜 두는 방식")}</h3>
         <div className="computer-modes" role="radiogroup" aria-labelledby="computer-mode-title">
           {(["always", "sometimes"] as const).map((mode) => <label key={mode}><input type="radio" name="computer-mode" checked={(pending ?? computer.mode) === mode} disabled={busy} onChange={() => void choose(mode)} />
             <span><b>{modeLabel(mode)}</b><small>{mode === "always" ? t("늘 켜 둡니다. 꺼지면 알립니다.") : t("껐다 켰다 합니다. 꺼져도 알리지 않습니다.")}</small></span></label>)}
@@ -196,6 +226,7 @@ function ComputerDetail({ computer, channelReady, onClose, onChange, onOpenChat 
 export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat }: { revision?: number; focus?: string | null; onFocused?(): void; onOpenChat(nodeId: string | null, chatId: number): void }): React.ReactElement | null {
   const [computers, setComputers] = useState<WatchedComputer[]>([]);
   const [channelReady, setChannelReady] = useState(true);
+  const [heartbeat, setHeartbeat] = useState<HeartbeatStatus | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [error, setError] = useState("");
   const firstRevision = useRef(revision);
@@ -205,7 +236,7 @@ export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat
     const load = async (ask: boolean): Promise<void> => {
       try {
         const data = await api(ask ? "/federation/computers/refresh" : "/federation/computers", ask ? { method: "POST" } : {});
-        if (active && Array.isArray(data.computers)) { setComputers(data.computers); setChannelReady(data.channelReady !== false); setError(""); }
+        if (active && Array.isArray(data.computers)) { setComputers(data.computers); setChannelReady(data.channelReady !== false); setHeartbeat(data.heartbeat ?? null); setError(""); }
       } catch (caught) {
         if (active) setError(caught instanceof Error ? caught.message : t("컴퓨터 상태를 불러오지 못했습니다."));
       }
@@ -227,11 +258,18 @@ export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat
     if (Array.isArray(data.computers)) setComputers(data.computers);
   }
 
+  // 주소를 저장하거나(문자열) 연결을 끊는다(null).
+  async function changeHeartbeat(url: string | null): Promise<void> {
+    const data = await api("/federation/heartbeat", url === null ? { method: "DELETE" } : { method: "PUT", body: JSON.stringify({ url }) });
+    setHeartbeat(data.heartbeat ?? null);
+  }
+
   const current = computers.find((computer) => computer.id === selected);
   if (!computers.length && !error) return null;
   return <section className="computer-status" aria-label={t("전체 현황")}>
     <h3>{t("전체 현황")}</h3>
     {error && <div className="global-error" role="alert">{error}</div>}
+    {heartbeat?.error && <button type="button" className="computer-heartbeat-warning" onClick={() => setSelected(LOCAL_COMPUTER_ID)}>{t("외부 감시에 신호를 보내지 못하고 있습니다. 곧 꺼졌다는 알림이 올 수 있습니다.")}</button>}
     <div className="computer-status-grid">{computers.map((computer) => {
       const { summary } = computer;
       const disk = summary && fullestDisk(summary.disks);
@@ -243,6 +281,6 @@ export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat
           : <span className="muted">{computer.state === "checking" ? t("확인 중") : t("확인 불가")}</span>}</span>
       </button>;
     })}</div>
-    {current && <ComputerDetail key={current.id} computer={current} onClose={() => setSelected(null)} onOpenChat={(chatId) => onOpenChat(current.id === LOCAL_COMPUTER_ID ? null : current.id, chatId)} channelReady={channelReady} onChange={(path, body) => change(current.id, path, body)} />}
+    {current && <ComputerDetail key={current.id} heartbeat={heartbeat} onHeartbeat={changeHeartbeat} computer={current} onClose={() => setSelected(null)} onOpenChat={(chatId) => onOpenChat(current.id === LOCAL_COMPUTER_ID ? null : current.id, chatId)} channelReady={channelReady} onChange={(path, body) => change(current.id, path, body)} />}
   </section>;
 }

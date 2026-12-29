@@ -143,6 +143,7 @@ import { agentSocketPath } from "./core/agent-socket";
 import { errorBody } from "./core/text-error";
 import { ComputerStatusService } from "./services/computer-status";
 import { ComputerAlertService } from "./services/computer-alerts";
+import { MainHeartbeat } from "./services/main-heartbeat";
 import { ComputerAssistService } from "./services/computer-assist";
 import { readSystemSummary } from "./services/system-summary";
 import { createComputerRouter } from "./routes/computer-routes";
@@ -331,6 +332,7 @@ async function main(): Promise<void> {
   const localSummary = () => readSystemSummary(metrics, summaryCapacity(), appVersion);
   const computerStatus = new ComputerStatusService(database, federation, localSummary);
   const computerAlerts = new ComputerAlertService(database, notifications);
+  const heartbeat = new MainHeartbeat(database, credentialVault);
   const alertChannelReady = () => { const app = fcm.status(); return slack.status().enabled || ntfy.status().enabled || webhook.status().enabled || (app.enabled && app.registeredDevices > 0); };
   const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters, (chatId) => agentBridge.settleChat(chatId));
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
@@ -544,7 +546,7 @@ async function main(): Promise<void> {
     database, adapters, accounts, sessions, queue: chatPromptQueue, projectless: () => projectlessProject(database, config),
     readSummary: localSummary, readProcesses: () => metrics.snapshot().latest?.processes ?? [],
   });
-  app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady, computerAssist, federation));
+  app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady, computerAssist, federation, heartbeat));
   app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
@@ -614,6 +616,7 @@ async function main(): Promise<void> {
   if (config.runtimeEnabled) codexShadow.start();
   federationPush.start();
   computerStatus.start((computers) => computerAlerts.evaluate(computers));
+  void heartbeat.start();
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
   messengers.start();
@@ -666,6 +669,7 @@ async function main(): Promise<void> {
     if (config.runtimeEnabled) codexShadow.stop();
     federationPush.stop();
     computerStatus.stop();
+    heartbeat.stop();
     keepaliveOwner.stop();
     messengers.close();
     chatSearch.close();

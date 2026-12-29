@@ -23,18 +23,22 @@ interface WebhookSettingsRow {
 
 export interface WebhookTransportInput {
   url: string;
+  // 비우면 POST다. 외부 감시 신호는 GET으로 보낸다(#274).
+  method?: "GET" | "POST";
   headers: Readonly<Record<string, string>>;
   body: string;
   signal: AbortSignal;
 }
 
 export interface WebhookTransport {
-  send(input: WebhookTransportInput): Promise<{ statusCode: number }>;
+  // text는 답의 앞부분이다.
+  send(input: WebhookTransportInput): Promise<{ statusCode: number; text?: string }>;
 }
 
 type ResolvedAddress = { address: string; family: number };
 type Resolver = (hostname: string) => Promise<ResolvedAddress[]>;
-type PinnedDispatch = (input: WebhookTransportInput, address: ResolvedAddress) => Promise<{ statusCode: number }>;
+type PinnedDispatch = (input: WebhookTransportInput, address: ResolvedAddress) => Promise<{ statusCode: number; text?: string }>;
+const REPLY_BYTES = 1_024;
 
 const blockedAddresses = new net.BlockList();
 for (const [address, prefix, type] of [
@@ -80,7 +84,7 @@ function safeFailure(error: unknown): string {
 }
 
 // 검사한 주소에 고정해 웹훅을 보낸다.
-export async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number }> {
+export async function defaultPinnedDispatch(input: WebhookTransportInput, target: ResolvedAddress): Promise<{ statusCode: number; text?: string }> {
   const dispatcher = new Agent({
     connect: {
       // Node 20부터는 all: true로 호출해 주소 배열을 기대한다(#110).
@@ -91,18 +95,20 @@ export async function defaultPinnedDispatch(input: WebhookTransportInput, target
   });
   try {
     const response = await request(input.url, {
-      method: "POST",
+      method: input.method ?? "POST",
       headers: input.headers,
-      body: input.body,
+      ...(input.method === "GET" ? {} : { body: input.body }),
       signal: input.signal,
       dispatcher,
       headersTimeout: DEFAULT_TIMEOUT_MS,
       bodyTimeout: DEFAULT_TIMEOUT_MS,
     });
-    await response.body.dump();
+    let text = "";
+    if (input.method === "GET") for await (const chunk of response.body) { text += String(chunk); if (text.length >= REPLY_BYTES) break; }
+    else await response.body.dump();
     if (response.statusCode >= 300 && response.statusCode < 400) throw new Error("redirect_blocked");
     if (response.statusCode < 200 || response.statusCode >= 300) throw new Error(`http_status_${response.statusCode}`);
-    return { statusCode: response.statusCode };
+    return { statusCode: response.statusCode, text: text.slice(0, REPLY_BYTES) };
   } finally {
     await dispatcher.close();
   }
@@ -115,7 +121,7 @@ export function createSecureWebhookTransport(
   dispatch: PinnedDispatch = defaultPinnedDispatch,
 ): WebhookTransport {
   return {
-    async send(input): Promise<{ statusCode: number }> {
+    async send(input): Promise<{ statusCode: number; text?: string }> {
       const parsed = validateEndpoint(input.url);
       let addresses: ResolvedAddress[];
       const hostname = parsed.hostname.startsWith("[") && parsed.hostname.endsWith("]") ? parsed.hostname.slice(1, -1) : parsed.hostname;

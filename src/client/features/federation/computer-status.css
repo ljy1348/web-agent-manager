@@ -49,3 +49,11 @@
 .computer-modes b { font-size: 14px; }
 .computer-assist { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
 .computer-assist > button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; justify-self: start; min-height: 40px; }
+.computer-heartbeat, .computer-heartbeat form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.computer-heartbeat p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.computer-heartbeat p.level-danger { color: var(--danger); }
+.computer-heartbeat label { display: grid; gap: 6px; font-size: 14px; }
+.computer-heartbeat input { width: 100%; min-width: 0; height: 40px; }
+.computer-heartbeat-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.computer-heartbeat-actions button { min-height: 40px; }
+.computer-heartbeat-warning { width: 100%; min-height: 44px; margin-bottom: 10px; padding: 8px 12px; border: 1px solid var(--danger); border-radius: 8px; background: #fff; color: var(--danger); font-size: 14px; text-align: left; white-space: normal; }

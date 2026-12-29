@@ -1,3 +1,4 @@
+import type { LocalizedText } from "./i18n";
 // 전체 컴퓨터 현황(#271)에서 서버와 화면이 함께 쓰는 모양.
 
 export interface SummaryDisk { mount: string; size: number; used: number; usePercent: number }
@@ -108,3 +109,6 @@ export function diskAlertLevel(usePercent: number, limit: DiskLimit): AlertLevel
 export interface AssistProblem { kind: AlertKind; target: string }
 export interface AssistRequest { provider: string; projectId: number | null; problems: AssistProblem[] }
 export interface AssistChoices { providers: Array<{ id: string; label: string }>; projects: Array<{ id: number; name: string; path: string }> }
+
+// 이 WAM이 꺼졌을 때 알려 줄 외부 감시의 상태(#274). error는 마지막 신호를 보내지 못한 이유다.
+export interface HeartbeatStatus { configured: boolean; host: string | null; lastSuccessAt: string | null; error: LocalizedText | null }
