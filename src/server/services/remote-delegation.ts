@@ -100,7 +100,8 @@ export function listRemoteDelegations(database: AppDatabase, projectId: number):
   return database.prepare(`
     SELECT r.id, r.source_chat_id, r.node_id, r.node_name, r.remote_chat_id, r.provider, r.title, r.prompt, r.status, r.error,
            r.question AS open_question, r.route_json, CASE WHEN r.idempotency_key LIKE 'orchestration:%' THEN substr(r.idempotency_key, 15, 36) END AS orchestration_id, r.offline_since, r.stop_requested_at, r.created_at, r.updated_at, r.completed_at
-    FROM remote_delegations r WHERE r.project_id = ? OR r.source_chat_id IN (SELECT id FROM chats WHERE project_id = ?) ORDER BY r.updated_at DESC LIMIT 50
+    FROM remote_delegations r WHERE r.project_id = ? OR r.source_chat_id IN (SELECT id FROM chats WHERE project_id = ?)
+    ORDER BY r.status IN ('pending', 'sent') DESC, r.updated_at DESC LIMIT 50
   `).all(projectId, projectId);
 }
 

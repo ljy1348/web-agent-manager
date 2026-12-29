@@ -43,6 +43,10 @@ it("다른 프로젝트로 맡긴 원격 작업도 맡긴 채팅의 프로젝트
   database.prepare("INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, status, created_at, updated_at) VALUES ('a', 'a', 1, 2, 'n', '맥', 'codex', '일', '{}', 'sent', 'x', 'x')").run();
   const ids = (projectId: number): unknown[] => (listRemoteDelegations(database, projectId) as Array<{ id: string }>).map((item) => item.id);
   expect([ids(1), ids(2), ids(3)]).toEqual([["a"], ["a"], []]);
+  // 끝난 작업이 많아도 진행 중인 것은 밀려나지 않는다.
+  const done = database.prepare("INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, status, created_at, updated_at) VALUES (?, ?, 1, 2, 'n', '맥', 'codex', '일', '{}', 'completed', 'y', 'y')");
+  for (let index = 0; index < 60; index += 1) done.run(`d${index}`, `d${index}`);
+  expect(ids(1)[0]).toBe("a");
 });
 
 it("맡긴 채팅과 CLI 자체 서브 에이전트를 합쳐 세고, 어느 프로젝트에서 봐도 작업 중으로 보인다(#229)", () => {
