@@ -87,7 +87,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await expect((viewport.name === "desktop" ? page.locator(".workspace") : list).getByText("21개 채팅을 목록에서 지웠습니다. 백업과 정리는 서버가 이어서 합니다.")).toBeVisible();
     expect(confirmText).toContain("백업할 기록이 없는 채팅은 그냥 삭제합니다");
     await expect(list.locator(".chat-item")).toHaveCount(3);
-    expect(requests).toEqual([{ chatIds: Array.from({ length: 21 }, (_, index) => index + 1), backup: true }]);
+    expect(requests).toEqual([{ chatIds: Array.from({ length: 21 }, (_, index) => index + 1), backup: true, requestId: expect.any(String) }]);
     expect(singles).toEqual([]);
 
     // 작업공간에 커밋하지 않은 변경이 있어 지우지 못한 채팅은 이유와 함께 돌아온다.

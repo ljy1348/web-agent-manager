@@ -61,13 +61,14 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
         }
         // Windows 폴더 심볼릭 링크는 관리자·개발자 모드가 필요해 EPERM이 난다. 권한 없이 되는 디렉터리 정션을 쓴다(#154).
         const linkType = process.platform === "win32" ? "junction" : "dir";
-        const previous = broken ? fs.readlinkSync(destination) : null;
-        if (broken) fs.unlinkSync(destination);
+        // 링크의 종류와 경로가 그대로 남게 이름만 바꿔 두고, 새로 잇지 못하면 되돌린다(#308).
+        const kept = `${destination}.wam-old`;
+        if (broken) fs.renameSync(destination, kept);
         try { fs.symlinkSync(source, destination, linkType); } catch (error) {
-          // 새로 잇지 못하면 있던 링크를 되돌려 놓는다.
-          if (previous) fs.symlinkSync(previous, destination, linkType);
+          if (broken) fs.renameSync(kept, destination);
           throw error;
         }
+        if (broken) fs.unlinkSync(kept);
         result.installed.push(destination);
       } catch (error) {
         result.errors.push(`${destination}: ${error instanceof Error ? error.message : String(error)}`);

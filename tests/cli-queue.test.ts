@@ -139,6 +139,13 @@ describe("다른 Claude 세션이 보낸 메시지(#294, #295)", () => {
       expect(readClaudeCliQueue(file, same)).toEqual([]);
       fs.appendFileSync(file, queue("02:05:00", "enqueue", "가") + read("02:05:03", "가"));
       expect(readClaudeCliQueue(file, same)).toEqual([]);
+
+      // 몇 초 만에 다시 보냈거나 기록에 시각이 없어도 새 글을 끝까지 남겨 두지 않는다.
+      fs.writeFileSync(file, queue("03:00:00", "enqueue", "가") + queue("03:00:01", "dequeue") + queue("03:00:08", "enqueue", "가") + read("03:00:09", "가"));
+      expect(readClaudeCliQueue(file, same)).toEqual([]);
+      const bare = (line: Record<string, unknown>): string => `${JSON.stringify(line)}\n`;
+      fs.writeFileSync(file, [{ operation: "enqueue", content: "가" }, { operation: "dequeue" }, { operation: "enqueue", content: "가" }].map((line) => bare({ type: "queue-operation", ...line })).join("") + bare({ type: "user", message: { content: "가" } }));
+      expect(readClaudeCliQueue(file, same)).toEqual([]);
     } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
   });
 

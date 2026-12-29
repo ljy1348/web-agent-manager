@@ -1017,6 +1017,8 @@ describe("Claude 세션 기록 파싱", () => {
     expect(adapter.isModelMenu(talk, "models")).toBe(false);
     // 메뉴를 그리는 도중에는 아직 열린 것으로 보지 않는다.
     expect(adapter.isModelMenu(`${talk}\n${menu.slice(0, 5).join("\n")}`, "models")).toBe(false);
+    // 답변에 메뉴 화면이 통째로 적혀 있어도 아래에 입력창이 있으면 열린 메뉴가 아니다(#308).
+    for (const prompt of ["❯ ", "❯ 다음 질문", "│ > │"]) expect(adapter.isModelMenu(`⏺ 이런 화면이 나옵니다.\n${menu.join("\n")}\n\n────\n${prompt}\n────\n  ? for shortcuts`, "models")).toBe(false);
     const sentTexts: string[] = [];
     const io = { tmuxName: "fake", sendText: (value: string) => sentTexts.push(value), sendEnter: () => undefined, wait: async () => undefined,
       snapshot: () => `${talk}\n${menu.join("\n")}`, waitForModelMenu: async () => true } as unknown as TmuxIO;

@@ -5,8 +5,8 @@ import { parseCrossSessionMessage } from "../../shared/cross-session";
 const INITIAL_TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_TRACKED_FILES = 200;
 const MAX_GUESSES = 50;
-// 꺼냈다는 기록과 그 글의 입력 기록 사이로 볼 수 있는 가장 긴 시간.
-const READ_DELAY_MS = 30_000;
+// 꺼낸 글의 입력 기록은 바로 뒤에 남는다. 이보다 늦게 같은 글을 다시 넣었으면 앞의 입력 기록은 오지 않는 것으로 본다.
+const READ_DELAY_MS = 2_000;
 
 interface TrackedQueue {
   offset: number;
@@ -41,14 +41,12 @@ function recordedText(content: unknown): string | null {
 }
 
 // CLI가 실제로 읽은 글을 대기열에서 뺀다. 짐작으로 다른 글을 지웠으면 그 글을 되돌린다(#294).
-function applyRead(state: TrackedQueue, content: unknown, at: number, unwrap: (text: string) => string): void {
+function applyRead(state: TrackedQueue, content: unknown, unwrap: (text: string) => string): void {
   const text = recordedText(content);
   if (text === null) return;
   const key = queueKey(unwrap(text));
   const settled = state.settled.indexOf(key);
   if (settled >= 0) { state.settled.splice(settled, 1); return; }
-  // 입력 기록은 꺼낸 바로 뒤에 남는다. 오래된 짐작이 나중에 다시 보낸 같은 글의 기록을 가져가지 않게 한다(#308).
-  state.guessed = state.guessed.filter((item) => !(item.sure && at - item.at > READ_DELAY_MS));
   const right = state.guessed.findIndex((item) => queueKey(item.text) === key);
   if (right >= 0) { state.guessed.splice(right, 1); return; }
   const index = state.texts.findIndex((item) => queueKey(item.text) === key);
@@ -78,14 +76,17 @@ function applyRecord(state: TrackedQueue, line: string, unwrap: (text: string) =
   let record: { type?: string; timestamp?: string; operation?: string; content?: unknown; isSidechain?: boolean; message?: { content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
   try { record = JSON.parse(line) as typeof record; } catch { return; }
   if (record.isSidechain) return;
-  const at = Date.parse(record.timestamp ?? "");
-  if (record.type === "user") return applyRead(state, record.message?.content, at, unwrap);
-  if (record.type === "attachment" && record.attachment?.type === "queued_command") return applyRead(state, record.attachment.prompt, at, unwrap);
+  if (record.type === "user") return applyRead(state, record.message?.content, unwrap);
+  if (record.type === "attachment" && record.attachment?.type === "queued_command") return applyRead(state, record.attachment.prompt, unwrap);
   if (record.type !== "queue-operation") return;
+  const at = Date.parse(record.timestamp ?? "");
   const { texts } = state;
   const text = typeof record.content === "string" ? unwrap(record.content) : null;
   if (record.operation === "enqueue") {
-    if (text !== null) texts.push({ text, order: state.nextOrder++ });
+    if (text === null) return;
+    // 앞서 꺼낸 같은 글의 짐작이 새로 넣은 글의 입력 기록을 가져가지 않게 한다(#308).
+    state.guessed = state.guessed.filter((item) => !item.sure || at - item.at <= READ_DELAY_MS || queueKey(item.text) !== queueKey(text));
+    texts.push({ text, order: state.nextOrder++ });
     return;
   }
   // 내용 없이 "꺼냄"만 남기는 기록은 사람이 보낸 글을 자동 알림보다 먼저 꺼낸다(실제 기록으로 확인).

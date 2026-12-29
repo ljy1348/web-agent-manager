@@ -5,7 +5,8 @@
 .computer-manage .git-tabs button { flex: none; }
 .computer-manage-body { display: grid; gap: 20px; min-width: 0; padding-top: 18px; }
 .computer-manage-body > * { min-width: 0; }
-.computer-manage .dash { padding: 0; }
+.computer-manage .dash { display: grid; gap: 28px; margin: 0; padding: 0; }
+.computer-manage .dash > * { min-width: 0; }
 .computer-manage-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 32px; margin: 0; }
 .computer-manage-list { display: grid; margin: 0; padding: 0; list-style: none; }
 .computer-manage-list > li { min-width: 0; padding: 12px 0; border-bottom: 1px solid var(--border); }

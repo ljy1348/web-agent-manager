@@ -154,9 +154,65 @@ test("대시보드와 설정은 늘 메인을 보여주고, 채팅으로 돌아�
   await tab("채팅").click();
   await expect(page.getByText("메인에서 온 답변")).toBeVisible();
   expect(node()).toBeNull();
+  // 대시보드에서 새로고침하거나 뒤로 갔다 와도 보던 채팅을 잊지 않는다(#308).
+  await group.getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  await tab("대시보드").click();
+  await page.reload();
+  await expect(page.locator(".computer-name")).toHaveText("메인");
+  await tab("설정").click();
+  await page.goBack();
+  await expect(tab("대시보드")).toHaveClass(/active/);
+  await tab("채팅").click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  expect(node()).toBe("mac");
   // 예전 주소로 들어와도 대시보드는 메인이다.
   await page.goto("/?node=mac&tab=overview");
   await expect(page.locator(".computer-name")).toHaveText("메인");
+});
+
+test("컴퓨터를 바꾸면 앞 채팅의 대기 글을 바로 치운다 (#308)", async ({ page }) => {
+  await open(page, 1440, 900);
+  let release = (): void => undefined;
+  await page.route("**/api/chats/1/messages*", async (route) => {
+    if (new URL(route.request().url()).pathname.startsWith("/api/federation/")) await new Promise<void>((resolve) => { release = resolve; });
+    else return route.fulfill({ json: { messages: [{ id: "m1", role: "assistant", kind: "text", content: "메인에서 온 답변" }], hasMore: false, queuedPrompts: [{ id: "q1", text: "메인에서 기다리는 글", status: "queued" }] } });
+    return route.fallback();
+  });
+  await page.reload();
+  await expect(page.getByText("메인에서 기다리는 글")).toBeVisible();
+  await page.locator(".active-chats-group:visible").getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.locator(".computer-name")).toHaveText("작업용 맥");
+  await expect(page.getByText("메인에서 기다리는 글")).toHaveCount(0);
+  release();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+});
+
+test("이슈로 작업공간을 만드는 사이 컴퓨터를 바꾸면 다른 컴퓨터에 만들지 않는다 (#308)", async ({ page }) => {
+  await open(page, 1440, 900);
+  const issue = { number: 7, title: "결제 고치기", state: "OPEN", url: "https://example.invalid/7", body: "", updatedAt: "2026-12-29T00:00:00Z", comments: [] };
+  let release = (): void => undefined;
+  let asked = 0; let made = 0; let prompts = 0;
+  page.on("dialog", (dialog) => { prompts += 1; void dialog.accept("issue-7"); });
+  await page.route("**/api/projects/1/git*", (route) => route.fulfill({ json: { isRepository: true, branches: [], files: [], commits: [] } }));
+  await page.route("**/api/projects/1/github*", (route) => route.fulfill({ json: { repository: { nameWithOwner: "a/b", url: "https://example.invalid" }, issues: [issue], pullRequests: [] } }));
+  await page.route("**/api/projects/1/github/issue/7*", (route) => route.fulfill({ json: { issue } }));
+  await page.route("**/api/projects/1/github/issue/7/branches*", async (route) => { asked += 1; await new Promise<void>((resolve) => { release = resolve; }); return route.fulfill({ json: { suggested: "issue-7", linked: [] } }); });
+  await page.route("**/api/chats/worktree", (route) => { made += 1; return route.fulfill({ json: { chat: { ...local, id: 3 } } }); });
+  await page.goto("/?chat=1&tab=git");
+  await page.getByRole("button", { name: "깃허브", exact: true }).click();
+  await page.locator(".github-list").getByText("결제 고치기").click();
+  await page.getByRole("button", { name: "새 작업공간에서 시작" }).click();
+  await expect.poll(() => asked).toBe(1);
+  // Git 화면에는 채팅 목록이 없어 위의 프로젝트 선택으로 옮긴다.
+  const projects = page.getByLabel("작업 프로젝트");
+  await projects.selectOption((await projects.locator('option[value^="mac:"]').first().getAttribute("value"))!);
+  await expect(page.locator(".computer-name")).toHaveText("작업용 맥");
+  const answered = page.waitForResponse("**/issue/7/branches*");
+  release();
+  await answered;
+  await page.waitForTimeout(300);
+  expect([made, prompts]).toEqual([0, 0]);
 });
 
 test("승인 요청 조회가 한 번 실패해도 다른 컴퓨터의 채팅을 다시 불러온다", async ({ page }) => {

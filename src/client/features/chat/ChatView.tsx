@@ -21,7 +21,7 @@ import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, usageResetNote, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
 import { MessageBody } from "../../lib/attachments";
-import { joinDraft, splitDraft } from "../../lib/draft-attachments";
+import { joinDraft, prependDraft, splitDraft } from "../../lib/draft-attachments";
 import { AttachmentCards, type PendingUpload } from "../../components/AttachmentCards";
 import { createClientUuid } from "../../lib/client-uuid";
 import type { Json } from "../../types";
@@ -1577,7 +1577,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
             if (result?.command?.state === "delivery_unknown") {
               setSendError("메시지 입력은 시도했지만 제출 여부를 확인하지 못했습니다. 자동 재전송하지 않았습니다. 터미널 또는 기록을 확인해주세요.");
             }
-          }).catch((error: any) => { setSendError(error?.message || "메시지 전송에 실패했습니다."); setDraft(outgoing); });
+          }).catch((error: any) => { setSendError(error?.message || "메시지 전송에 실패했습니다."); setDraft((current) => prependDraft(outgoing, current)); });
         }}>
           {attachmentStatus && <span className="attachment-status">{attachmentStatus}</span>}
           {sendError && <span className="attachment-status send-error">{sendError}</span>}

@@ -12,7 +12,7 @@ describe("채팅 삭제 요청(#112)", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(requestChatDeletion([3, 1], true)).resolves.toEqual([3, 1]);
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ chatIds: [3, 1], backup: true });
+    expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ chatIds: [3, 1], backup: true, requestId: expect.any(String) });
   });
 
   it("예전 버전 컴퓨터에는 한 건씩 보내고 일부가 실패해도 나머지를 계속한다", async () => {
@@ -49,6 +49,10 @@ describe("채팅 삭제 요청(#112)", () => {
     await vi.advanceTimersByTimeAsync(12_000);
     await expect(result).resolves.toEqual([26]);
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("/api/federation/nodes/mac/api/chats/delete"));
+    // 두 번 다 같은 요청임을 서버가 알 수 있어야 한다(#308).
+    const ids = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).requestId);
+    expect(ids[0]).toBeTruthy();
+    expect(ids[1]).toBe(ids[0]);
   });
 
   it("예전 버전 컴퓨터가 한 건에 답하지 않아도 알리고 나머지를 지운다(#308)", async () => {

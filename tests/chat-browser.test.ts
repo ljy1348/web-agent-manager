@@ -13,7 +13,7 @@ import type { BrowserState } from "../src/shared/browser";
 const executable = findBrowserExecutable();
 const PAGE = `<!doctype html><title>시험</title><h1>안녕</h1><label>아이디 <input name=id></label><label>비밀번호 <input type=password name=pw></label>
 <button onclick="document.title='검색됨'">검색</button><button onclick="document.title='삭제됨'">삭제</button><button onclick="document.title=confirm('정말?')?'예':'아니요'">묻기</button>
-<a href="/two" target=_blank>새 창</a>`;
+<a href="/two" target=_blank>새 창</a><input type=number name=count value=1>`;
 
 describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let server: http.Server; let port = 0; let root = ""; let database: AppDatabase; let service: ChatBrowserService;
@@ -146,9 +146,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const session = (service as any).sessions.get(1);
     session.lastUserInputAt = 0;
     session.allowedSites.add("1 0.0.0.0");
-    const remove = ref((await service.agentRead(1, false)).content, "삭제");
     const attempt = async (input: Parameters<typeof service.input>[1]): Promise<unknown> => {
       session.lastUserInputAt = 0;
+      const remove = ref((await service.agentRead(1, false)).content, "삭제");
       const acting = service.agentAct(1, { action: "click", ref: remove }).catch((error: Error) => error.message);
       await until(() => last().approval?.kind === "action");
       service.view(1, { width: 800, height: 600, scale: 1 });
@@ -160,7 +160,26 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await attempt({ kind: "key", key: "Tab", modifiers: [] })).toContain("화면이 바뀌었습니다");
     // 화면을 내려 보기만 한 것은 막지 않는다.
     expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 10 })).toHaveProperty("content");
+    // 숫자 칸을 고른 채로는 휠로도 값이 바뀐다.
+    await session.page.locator("[name=count]").focus();
+    expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 10 })).toContain("다시 읽고 시도해 주세요");
   }, 40_000);
+
+  it("사이트 허용을 기다리는 사이 사용자가 고친 화면은 다시 읽어야 조작한다 (#308)", async () => {
+    const opened = await service.agentOpen(1, external);
+    const session = (service as any).sessions.get(1);
+    const target = ref(opened.content, "검색");
+    const acting = service.agentAct(1, { action: "click", ref: target }).catch((error: Error) => error.message);
+    await until(() => last().approval?.kind === "site");
+    service.view(1, { width: 800, height: 600, scale: 1 });
+    await until(() => session.viewers.has(1));
+    service.input(1, { kind: "key", key: "Tab", modifiers: [] });
+    service.decide(1, last().approval!.id, true, 1);
+    expect(await acting).toContain("다시 읽고 시도해 주세요");
+    session.lastUserInputAt = 0;
+    const again = ref((await service.agentRead(1, false)).content, "검색");
+    expect((await service.agentAct(1, { action: "click", ref: again })).title).toBe("검색됨");
+  }, 30_000);
 
   it("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {
     await service.open(1, external, 1);

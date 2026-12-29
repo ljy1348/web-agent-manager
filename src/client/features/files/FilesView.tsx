@@ -191,22 +191,25 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   const draftKey = (filePath: string): string => [nodeId ?? "", project?.id, chat?.id ?? "", filePath].join("\n");
 
   const call = (path: string, options?: RequestInit): Promise<any> => apiOn(nodeId, path, options);
-  // 지금 보여 주는 프로젝트·채팅과 폴더. 화면이 닫히면 비운다.
+  // 지금 보여 주는 프로젝트·채팅. 화면이 닫히면 비운다.
   const place = `${project?.id ?? ""}:${chat?.id ?? ""}`;
   const shown = useRef<{ place: string; directory: string } | null>(null);
   useEffect(() => { shown.current = { place, directory }; });
+  // 마지막으로 열려고 한 폴더. 목록이 오기 전에도 어디로 가는 중인지 안다.
+  const wantedDirectory = useRef(directory);
   useEffect(() => () => { shown.current = null; }, []);
   const directoryRequest = useRef(0);
 
   // 기다리는 사이 다른 폴더나 화면으로 옮기지 않았을 때만 목록을 다시 읽는다(#308).
   async function refreshDirectory(clearPreview = true): Promise<void> {
-    if (shown.current?.place === place && shown.current.directory === directory) await loadDirectory(directory, clearPreview);
+    if (shown.current?.place === place && wantedDirectory.current === directory) await loadDirectory(directory, clearPreview);
   }
 
   // 지정 디렉터리의 목록을 불러오고 현재 탐색 위치를 갱신한다.
   async function loadDirectory(nextPath: string, clearPreview = true): Promise<Json[]> {
     if (!project) return [];
     const request = ++directoryRequest.current;
+    wantedDirectory.current = nextPath;
     try {
       const data = await call(`/projects/${project.id}/files?path=${encodeURIComponent(nextPath)}${chatQuery}`);
       if (request !== directoryRequest.current) return [];
@@ -217,7 +220,9 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       if (clearPreview) { setPreview(null); setPreviewFullscreen(false); }
       return nextEntries;
     } catch (error) {
-      if (request === directoryRequest.current) setListError(error instanceof Error ? error.message : "파일 목록을 불러오지 못했습니다.");
+      if (request !== directoryRequest.current) return [];
+      wantedDirectory.current = shown.current?.directory ?? "";
+      setListError(error instanceof Error ? error.message : "파일 목록을 불러오지 못했습니다.");
       return [];
     }
   }

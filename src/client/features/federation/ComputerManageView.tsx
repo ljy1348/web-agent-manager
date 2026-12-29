@@ -5,13 +5,16 @@ import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ComputerScopeProvider, useComputerApi } from "../../computer-scope";
 import { bytes } from "../../lib/format";
 import type { Json, Tab } from "../../types";
+import { CliVersions } from "../overview/CliVersions";
 import { ProcessTable } from "../overview/ProcessTable";
+import { TokenUsageSection } from "../overview/TokenUsageSection";
+import { UsageList } from "../overview/UsageList";
 import { ServerLogCard } from "../settings/ServerLogCard";
 import { COMPUTER_SETTINGS, FullBackupCard, sessionTime } from "../settings/SettingsView";
 import "./computer-manage.css";
 
-type Section = "status" | "terminals" | "logs" | "settings" | "data";
-const SECTIONS: Array<[Section, string]> = [["status", "상태"], ["terminals", "터미널"], ["logs", "로그"], ["settings", "설정"], ["data", "데이터"]];
+type Section = "status" | "usage" | "terminals" | "logs" | "settings" | "data";
+const SECTIONS: Array<[Section, string]> = [["status", "상태"], ["usage", "사용량"], ["terminals", "터미널"], ["logs", "로그"], ["settings", "설정"], ["data", "데이터"]];
 const STATUS_REFRESH_MS = 10_000;
 const SCREEN_REFRESH_MS = 3_000;
 const FOLDER_LABELS: Record<string, string> = { logs: "로그", "session-backups": "채팅 백업", "full-backups": "전체 백업", "browser-profiles": "브라우저 로그인" };
@@ -54,6 +57,7 @@ function StatusSection(): React.ReactElement {
   const summary = useComputerData<SystemSummary>("/system/summary", STATUS_REFRESH_MS);
   const system = useComputerData<Json>("/system", STATUS_REFRESH_MS);
   const runtime = useComputerData<Json>("/runtime", null);
+  const providers = useComputerData<{ providers?: Json[] }>("/providers", null);
   const { data } = summary;
   const memory = data && memoryUsedPercent(data.memory);
   const error = summary.error || system.error;
@@ -64,10 +68,24 @@ function StatusSection(): React.ReactElement {
       <div><dt>메모리</dt><dd>{memory === null ? "확인 중" : `${Math.round(memory)}%`} · {bytes(data.memory.available)} 남음</dd></div>
       {data.disks.map((disk) => <div key={disk.mount}><dt>디스크 {disk.mount}</dt><dd>{Math.round(disk.usePercent)}% · {bytes(disk.size - disk.used)} 남음</dd></div>)}
       <div><dt>WAM</dt><dd>{[data.version && `v${data.version}`, data.platform].filter(Boolean).join(" · ")}</dd></div>
-      {Object.entries(runtime.data ?? {}).map(([provider, version]) => <div key={provider}><dt>{provider}</dt><dd>{String(version || "없음")}</dd></div>)}
     </dl>}
-    <div className="dash"><ProcessTable processes={system.data?.latest?.processes ?? []} admin /></div>
+    <div className="dash"><CliVersions runtime={runtime.data} providers={providers.data?.providers ?? []} admin refresh={runtime.reload} /><ProcessTable processes={system.data?.latest?.processes ?? []} admin /></div>
   </>;
+}
+
+// 사용 한도와 토큰 사용 내역. 다시 조회와 초기화권도 그 컴퓨터에 보낸다(#311).
+function UsageSection(): React.ReactElement {
+  const usage = useComputerData<{ usage?: Json[] }>("/usage", STATUS_REFRESH_MS);
+  const providers = useComputerData<{ providers?: Json[] }>("/providers", null);
+  const error = usage.error || providers.error;
+  return <div className="dash">
+    {error && <p className="error-text" role="alert">{error}</p>}
+    <section className="dash-section dash-usage"><h3>사용 한도</h3>
+      <UsageList usage={usage.data?.usage ?? []} providers={providers.data?.providers ?? []} admin refresh={usage.reload} />
+      {usage.data && !usage.data.usage?.length && <p className="muted">조회한 사용량이 없습니다.</p>}
+    </section>
+    <TokenUsageSection />
+  </div>;
 }
 
 // 터미널에 지금 보이는 글자를 몇 초마다 다시 읽는다.
@@ -201,6 +219,7 @@ export function ComputerManageView({ nodeId, name, onBack, onOpenChat, onOpenWor
     <div className="git-tabs" role="tablist" aria-label="관리 항목">{SECTIONS.map(([id, label]) => <button key={id} type="button" role="tab" aria-selected={section === id} className={section === id ? "active" : ""} onClick={() => setSection(id)}>{label}</button>)}</div>
     <div className="computer-manage-body" role="tabpanel" aria-label={SECTIONS.find(([id]) => id === section)![1]}>
       {section === "status" && <StatusSection />}
+      {section === "usage" && <UsageSection />}
       {section === "terminals" && <TerminalSection onOpenChat={onOpenChat} />}
       {section === "logs" && <ServerLogCard nodes={[]} only={nodeId} />}
       {section === "settings" && <SettingsSection onOpenWorkspace={onOpenWorkspace} />}

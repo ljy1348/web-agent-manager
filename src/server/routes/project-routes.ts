@@ -891,13 +891,13 @@ function resolvePinnedPreset(
     }
   });
   // 삭제는 표시만 하고 바로 답한다. 백업과 정리는 ChatDeletionService가 뒤에서 마무리한다(#112).
-  const requestDeletion = (request: AuthenticatedRequest, chatIds: unknown, backup: boolean): number[] => {
+  const requestDeletion = (request: AuthenticatedRequest, chatIds: unknown, backup: boolean, requestId?: unknown): number[] => {
     if (!chatDeletion) throw new Error("채팅 삭제 서비스가 준비되지 않았습니다.");
-    return chatDeletion.request(chatIds, backup, request.authUser!);
+    return chatDeletion.request(chatIds, backup, request.authUser!, requestId);
   };
   router.post("/chats/delete", requireAdmin, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     try {
-      response.status(202).json({ deletedIds: requestDeletion(request, request.body?.chatIds, request.body?.backup !== false) });
+      response.status(202).json({ deletedIds: requestDeletion(request, request.body?.chatIds, request.body?.backup !== false, request.body?.requestId) });
     } catch (error) {
       next(error);
     }

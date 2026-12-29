@@ -1,4 +1,5 @@
 import { apiOn, ApiError, getActiveFederationNode } from "../api";
+import { createClientUuid } from "./client-uuid";
 
 const ATTEMPTS = 3;
 const SLOW_MS = 5_000;
@@ -13,9 +14,11 @@ const UNCONFIRMED = "연결이 불안정해 삭제됐는지 확인하지 못했�
 export async function requestChatDeletion(chatIds: number[], backup: boolean, onSlow?: () => void): Promise<number[]> {
   // 기다리는 사이 다른 컴퓨터로 바꿔도 번호가 같은 다른 채팅을 지우지 않게 처음 누른 컴퓨터로만 보낸다.
   const nodeId = getActiveFederationNode();
+  // 다시 보낸 요청이 같은 요청임을 서버가 알게 한다. 뒤늦게 도착해도 한 번만 처리한다(#308).
+  const requestId = createClientUuid();
   for (let attempt = 1; ; attempt += 1) {
     try {
-      const { deletedIds } = await apiOn(nodeId, "/chats/delete", { method: "POST", body: JSON.stringify({ chatIds, backup }), replyLimit: { slowMs: SLOW_MS, timeoutMs: TIMEOUT_MS, onSlow } });
+      const { deletedIds } = await apiOn(nodeId, "/chats/delete", { method: "POST", body: JSON.stringify({ chatIds, backup, requestId }), replyLimit: { slowMs: SLOW_MS, timeoutMs: TIMEOUT_MS, onSlow } });
       // 다시 보낸 요청에서 빠진 번호는 답을 못 받은 앞 요청이 이미 지운 것이다.
       return attempt === 1 ? deletedIds : chatIds;
     } catch (error) {

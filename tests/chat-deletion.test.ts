@@ -107,6 +107,23 @@ describe("채팅 삭제를 뒤에서 마무리(#112)", () => {
     expect((await fetch(`${base}/chats/delete`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chatIds: ["1 OR 1=1"] }) })).status).toBe(400);
   });
 
+  it("지우지 못해 되돌아온 채팅을, 늦게 도착한 같은 요청이 다시 지우지 않는다 (#308)", async () => {
+    const value = fixture();
+    const target = value.chat();
+    value.dirty.add(target.id);
+    const deletion = value.makeDeletion();
+    expect(deletion.request([target.id], true, admin, "r1")).toEqual([target.id]);
+    await deletion.settled();
+    value.dirty.clear();
+    expect(deletion.request([target.id], true, admin, "r1")).toEqual([target.id]);
+    await deletion.settled();
+    expect(value.ids()).toEqual([target.id]);
+    // 사용자가 다시 누른 삭제는 새 요청이다.
+    deletion.request([target.id], true, admin, "r2");
+    await deletion.settled();
+    expect(value.ids()).toEqual([]);
+  });
+
   it("처리 전에 서버가 꺼져도 다음 시작 때 이어서 지우고, 그동안 목록·단건 조회·실행에서 숨긴다", async () => {
     const value = fixture();
     const target = value.chat();

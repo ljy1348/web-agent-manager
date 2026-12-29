@@ -217,6 +217,7 @@ describe("에이전트 전역 연동 관리", () => {
     expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EPERM")]);
     symlink.mockRestore();
     expect(path.resolve(fs.readlinkSync(link))).toBe(old);
+    expect(fs.readdirSync(skills).filter((name) => name.endsWith(".wam-old"))).toEqual([]);
   });
 
   it("Claude는 사용자 범위 MCP와 Claude 전역 스킬 경로를 사용한다", async () => {

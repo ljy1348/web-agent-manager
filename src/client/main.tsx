@@ -80,6 +80,8 @@ interface NavigationLocation {
   chatId: number | null;
   projectId: number | null;
   filePath: string | null;
+  // 메인 기준 화면으로 오기 전에 보던 다른 컴퓨터의 채팅. 주소가 아니라 방문 기록에 남긴다(#311).
+  left?: NavigationLocation | null;
 }
 
 // 채팅과 요청에 붙이는 컴퓨터 이름. 이 화면을 내주는 서버는 어디서 보든 '메인'으로 적는다.
@@ -165,7 +167,7 @@ function writeNavigation(location: NavigationLocation, mode: "push" | "replace")
   else url.searchParams.delete("file");
   // 주소만 고쳐 쓸 때 열린 창의 표시를 지우면, 위 창을 닫을 때 아래 창까지 닫힌다(#273).
   const kept = mode === "replace" ? window.history.state : null;
-  window.history[mode === "push" ? "pushState" : "replaceState"]({ ...kept, webAgentManager: true }, "", `${url.pathname}${url.search}${url.hash}`);
+  window.history[mode === "push" ? "pushState" : "replaceState"]({ ...kept, webAgentManager: true, left: location.left ?? null }, "", `${url.pathname}${url.search}${url.hash}`);
 }
 
 declare global {
@@ -456,23 +458,33 @@ function App(): React.ReactElement {
       chatId: overrides.chatId !== undefined ? overrides.chatId : chatRef.current?.id ?? null,
       projectId: overrides.projectId !== undefined ? overrides.projectId : projectRef.current?.id ?? null,
       filePath: nextFilePath,
+      left: MAIN_TABS.has(nextTab) ? leftWorkRef.current : null,
     }, mode);
   }
 
+  // 앞 컴퓨터의 상태가 새 컴퓨터의 것으로 보이지 않게 비운다(#308, #311).
+  function clearComputerValues(): void {
+    setUsage([]);
+    setSystem({});
+    setRuntime({});
+    setSlack({});
+    setNtfy({});
+    setDeploymentSecurity({ issues: [] });
+  }
   // 메인 기준 화면으로 오기 전에 보던 다른 컴퓨터의 채팅. 그 사이 다른 것을 열면 잊는다(#311).
-  const leftWorkRef = useRef<NavigationLocation | null>(null);
+  const leftWorkRef = useRef<NavigationLocation | null>(MAIN_TABS.has(initialNavigation.current.tab) ? window.history.state?.left ?? null : null);
   // 주소를 바꾸고 그 주소의 화면을 연다.
   function showLocation(location: NavigationLocation): void {
     writeNavigation(location, "push");
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
   // 활성 워크스페이스 컴퓨터를 전환하고 원격·로컬 상태를 깨끗이 교체한다.
-  function selectComputer(nextNodeId: string | null, options: ComputerWorkspaceLaunch = {}): void {
+  function selectComputer(nextNodeId: string | null, options: ComputerWorkspaceLaunch = {}, left: NavigationLocation | null = null): void {
     const normalized = nextNodeId && nextNodeId.trim() ? nextNodeId.trim() : null;
     const currentNodeId = activeNodeIdRef.current;
     const wantedTab: Tab = options.tab ?? (tabRef.current === "computers" ? "chat" : tabRef.current);
     const nextTab: Tab = normalized !== null && MAIN_TABS.has(wantedTab) ? "chat" : wantedTab;
-    leftWorkRef.current = null;
+    leftWorkRef.current = left;
     if (normalized === currentNodeId) {
       if (options.projectId) {
         const matched = projects.find((item) => item.id === options.projectId) || null;
@@ -501,9 +513,7 @@ function App(): React.ReactElement {
     setHasMoreMessages(false);
     setApprovals([]);
     setSessionBackups([]);
-    setUsage([]);
-    setSystem({});
-    setRuntime({});
+    clearComputerValues();
     setComposerPrefill(null);
     setFileTarget(null);
     setError("");
@@ -532,9 +542,7 @@ function App(): React.ReactElement {
     if (tabRef.current === nextTab) return;
     if (MAIN_TABS.has(nextTab) && activeNodeIdRef.current !== null) {
       const left: NavigationLocation = { nodeId: activeNodeIdRef.current, tab: tabRef.current, chatId: chatRef.current?.id ?? targetChatIdRef.current, projectId: projectRef.current?.id ?? null, filePath: fileTargetRef.current?.path ?? null };
-      selectComputer(null, { tab: nextTab });
-      leftWorkRef.current = left;
-      return;
+      return selectComputer(null, { tab: nextTab }, left);
     }
     const left = leftWorkRef.current;
     if (left && !MAIN_TABS.has(nextTab)) return showLocation({ ...left, tab: nextTab, filePath: nextTab === "files" ? left.filePath ?? "" : null });
@@ -1002,7 +1010,7 @@ function App(): React.ReactElement {
       const nodeChanged = navigation.nodeId !== activeNodeIdRef.current;
       // 이미 받아 둔 그 컴퓨터의 프로젝트와 채팅으로 먼저 그려 화면이 비었다 차지 않게 한다(#311).
       const seen = nodeChanged ? seenOnComputersRef.current(navigation.nodeId) : { projects, chats };
-      leftWorkRef.current = null;
+      leftWorkRef.current = MAIN_TABS.has(navigation.tab) ? window.history.state?.left ?? null : null;
       if (nodeChanged) {
         setActiveFederationNode(navigation.nodeId);
         activeNodeIdRef.current = navigation.nodeId;
@@ -1015,9 +1023,7 @@ function App(): React.ReactElement {
         setAllProjectActiveChats([]);
         // 앞 컴퓨터의 권한 요청과 사용량이 새 컴퓨터의 것으로 보이지 않게 한다(#308).
         setApprovals([]);
-        setUsage([]);
-        setSystem({});
-        setRuntime({});
+        clearComputerValues();
         setSessionBackups([]);
         chatRef.current = null;
         setChat(null);
@@ -1080,11 +1086,12 @@ function App(): React.ReactElement {
         const expectedNodeId = navigation.nodeId;
         void api(`/chats/${nextChatId}`).then((data) => {
           if (selectionVersionRef.current !== selectionVersion || targetChatIdRef.current !== nextChatId || activeNodeIdRef.current !== expectedNodeId) return;
-          const nextProject = cachedProjects.find((item: Json) => item.id === data.chat.project_id);
+          // 그 사이 프로젝트 목록이 왔을 수 있다. 아직이면 목록이 올 때 이 프로젝트를 고르게 한다(#311).
+          const nextProject = [...cachedProjects, ...seenOnComputersRef.current(expectedNodeId).projects].find((item: Json) => item.id === data.chat.project_id);
           if (nextProject) {
             projectRef.current = nextProject;
             setProject(nextProject);
-          }
+          } else pendingProjectIdRef.current = data.chat.project_id ?? null;
           chatRef.current = data.chat;
           setChat(data.chat);
           setPendingChatTarget(null);
@@ -1103,7 +1110,7 @@ function App(): React.ReactElement {
     if (!projectId) { setSessionBackups([]); return; }
     const nodeId = activeNodeIdRef.current;
     const data = await apiOn(nodeId, `/projects/${projectId}/session-backups`);
-    if (backupsRequestRef.current === requestId && activeNodeIdRef.current === nodeId) setSessionBackups(data.backups || []);
+    if (backupsRequestRef.current === requestId && activeNodeIdRef.current === nodeId && projectRef.current?.id === projectId) setSessionBackups(data.backups || []);
   }
   // 손님은 백업 목록을 볼 수 없으므로 거절되면 빈 목록으로 둔다.
   useEffect(() => {
@@ -1125,6 +1132,9 @@ function App(): React.ReactElement {
     const selectionVersion = selectionVersionRef.current;
     let active = true;
     setPromptSuggestion(null);
+    // 앞 채팅의 대기 글이 새 채팅의 것으로 보이지 않게 한다(#308).
+    setQueuedPrompts([]);
+    setCliQueue(EMPTY_CLI_QUEUE);
     if (focusTargetRef.current?.chatId !== requestChatId) focusTargetRef.current = null;
     const focusId = focusTargetRef.current?.messageId;
     markNewer(null);
@@ -1205,16 +1215,19 @@ function App(): React.ReactElement {
   }
   // 채팅을 만들어 연다. 연 채팅이 화면에 나왔으면 true다.
   async function openNewChat(path: string, body: Json): Promise<boolean> {
-    const nodeId = activeNodeIdRef.current;
-    const selectionVersion = selectionVersionRef.current;
-    const data = await apiOn(nodeId, path, { method: "POST", body: JSON.stringify(body) });
-    return showNewChat(data.chat, nodeId, selectionVersion);
+    const from = whereNow();
+    const data = await apiOn(from.nodeId, path, { method: "POST", body: JSON.stringify(body) });
+    return showNewChat(data.chat, from);
   }
-  // 만들거나 복원한 채팅을 목록에 넣고 연다. 기다리는 사이 다른 컴퓨터나 채팅으로 옮겼으면 그 화면을 바꾸지 않는다(#308).
-  function showNewChat(created: Json | undefined, nodeId: string | null, selectionVersion: number): boolean {
-    if (!created || activeNodeIdRef.current !== nodeId) return false;
+  // 기다리기 전에 보고 있던 곳. 기다린 뒤 그대로인지 비교한다.
+  function whereNow(): { nodeId: string | null; selectionVersion: number; tab: Tab } {
+    return { nodeId: activeNodeIdRef.current, selectionVersion: selectionVersionRef.current, tab: tabRef.current };
+  }
+  // 만들거나 복원한 채팅을 목록에 넣고 연다. 기다리는 사이 다른 컴퓨터, 채팅, 탭으로 옮겼으면 그 화면을 바꾸지 않는다(#308).
+  function showNewChat(created: Json | undefined, from: ReturnType<typeof whereNow>): boolean {
+    if (!created || activeNodeIdRef.current !== from.nodeId) return false;
     if (projectRef.current?.id === created.project_id) setChats((items: Json[]) => [created, ...items.filter((item) => item.id !== created.id)]);
-    if (selectionVersionRef.current !== selectionVersion) return false;
+    if (selectionVersionRef.current !== from.selectionVersion || tabRef.current !== from.tab) return false;
     selectChat(created);
     return true;
   }
@@ -1415,7 +1428,11 @@ function App(): React.ReactElement {
     }
     return data;
   }
-  async function backupChat(id: number): Promise<void> { await api(`/chats/${id}/backup`, { method: "POST" }); await loadSessionBackups(); }
+  async function backupChat(id: number): Promise<void> {
+    const nodeId = activeNodeIdRef.current;
+    await apiOn(nodeId, `/chats/${id}/backup`, { method: "POST" });
+    if (activeNodeIdRef.current === nodeId) await loadSessionBackups(projectRef.current?.id);
+  }
   // 선택한 채팅을 삭제하고, 필요하면 삭제 전에 서버에서 백업을 생성한다.
   // 삭제를 서버에 맡기고 지운 채팅을 목록에서 바로 뺀다. 지우지 못한 채팅 수는 호출한 화면이 비교해 알린다.
   async function deleteChats(ids: number[], backup: boolean, onSlow?: () => void): Promise<number[]> {
@@ -1441,11 +1458,10 @@ function App(): React.ReactElement {
   }
   // 되돌린 채팅을 AI가 앞 대화까지 기억하며 이어 갈 수 있는지와, 권한 설정을 알 수 없는 백업인지 돌려준다.
   async function restoreBackup(id: string): Promise<{ resumable: boolean; permissionsUnknown: boolean }> {
-    const nodeId = activeNodeIdRef.current;
-    const selectionVersion = selectionVersionRef.current;
-    const data = await apiOn(nodeId, `/session-backups/${id}/restore`, { method: "POST" });
-    showNewChat(data.chat, nodeId, selectionVersion);
-    if (activeNodeIdRef.current === nodeId) await loadSessionBackups(projectRef.current?.id);
+    const from = whereNow();
+    const data = await apiOn(from.nodeId, `/session-backups/${id}/restore`, { method: "POST" });
+    showNewChat(data.chat, from);
+    if (activeNodeIdRef.current === from.nodeId) await loadSessionBackups(projectRef.current?.id);
     return { resumable: data.resumable !== false, permissionsUnknown: data.permissionsUnknown === true };
   }
   // 백업 사본(JSONL·메타데이터)만 지운다 — 원본 채팅·공급자 기록은 그대로 둔다.
@@ -1487,7 +1503,7 @@ function App(): React.ReactElement {
   // 이미 로드된 채팅 목록에 있으면 즉시 전환하고, 없으면 단건 조회로 소속 프로젝트를 확인해 전환한다.
   async function openChatById(chatId: number): Promise<void> {
     leftWorkRef.current = null;
-    if (chatRef.current?.id === chatId) { tabRef.current = "chat"; setTab("chat"); return; }
+    if (chatRef.current?.id === chatId) return selectTab("chat");
     logChatTrace("openChatById:start", { chatId, currentChatId: chatRef.current?.id ?? null });
     const selectionVersion = ++selectionVersionRef.current;
     chatListRequestRef.current += 1;

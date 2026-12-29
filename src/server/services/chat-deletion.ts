@@ -9,6 +9,7 @@ import type { SessionManager } from "./session-manager";
 
 const log = createLogger("chat-deletion");
 const MAX_CHATS_PER_REQUEST = 1_000;
+const MAX_REMEMBERED_REQUESTS = 500;
 
 interface PendingChat { id: number; provider: string; provider_session_id: string | null; title: string; status: string; delete_backup: number; delete_requested_by: number | null }
 
@@ -17,6 +18,8 @@ interface PendingChat { id: number; provider: string; provider_session_id: strin
 export class ChatDeletionService {
   private draining: Promise<void> | null = null;
   private closed = false;
+  // 이미 받은 요청의 결과. 늦게 도착한 같은 요청이 되돌아온 채팅을 다시 지우지 않게 한다(#308).
+  private readonly answered = new Map<string, number[]>();
 
   constructor(
     private readonly database: AppDatabase,
@@ -28,13 +31,20 @@ export class ChatDeletionService {
   ) {}
 
   // 삭제할 채팅을 표시하고 바로 돌려준다. 이미 삭제 중이거나 없는 번호는 건너뛴다.
-  request(chatIds: unknown, backup: boolean, user: AuthUser): number[] {
+  request(chatIds: unknown, backup: boolean, user: AuthUser, requestId?: unknown): number[] {
     if (!Array.isArray(chatIds) || !chatIds.length || chatIds.length > MAX_CHATS_PER_REQUEST || !chatIds.every((id) => Number.isInteger(id) && id > 0)) {
       throw new Error("삭제할 채팅 번호가 올바르지 않습니다.");
     }
+    const key = typeof requestId === "string" && requestId && requestId.length <= 100 ? `${user.id}:${requestId}` : null;
+    const before = key === null ? undefined : this.answered.get(key);
+    if (before) return before;
     const mark = this.database.prepare(`UPDATE chats SET delete_requested_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), delete_backup = ?,
       delete_requested_by = ?, delete_error = NULL WHERE id = ? AND delete_requested_at IS NULL`);
     const accepted = this.database.transaction(() => [...new Set(chatIds as number[])].filter((id) => mark.run(backup ? 1 : 0, user.id, id).changes > 0))();
+    if (key !== null) {
+      this.answered.set(key, accepted);
+      if (this.answered.size > MAX_REMEMBERED_REQUESTS) this.answered.delete(this.answered.keys().next().value!);
+    }
     for (const chatId of accepted) this.realtime.broadcast("chat_deleted", { chatId, reason: "delete_requested" });
     this.drain();
     return accepted;

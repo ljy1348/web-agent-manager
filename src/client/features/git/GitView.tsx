@@ -824,10 +824,16 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     void api(`/projects/${project.id}/git/workspaces`).then((data) => setWorkspaces(data.workspaces || [])).catch(() => undefined);
   }
 
+  // 지금 보여 주는 프로젝트. 화면이 닫히면 비운다.
+  const shownProject = useRef<number | null>(null);
+  useEffect(() => { shownProject.current = project?.id ?? null; return () => { shownProject.current = null; }; }, [project?.id]);
+
   // 이슈로 작업을 시작할 때 GitHub가 연결해 둔 브랜치가 있으면 그대로 쓰고, 없으면 제안 이름을 채운다.
   async function startIssueWork(issue: Json): Promise<void> {
     if (!project) return;
     setWorktreeStatus("이슈의 연결 브랜치를 확인하는 중…");
+    // 조회를 기다리는 사이 다른 컴퓨터나 프로젝트로 옮겼으면 거기에 만들지 않는다(#308).
+    const startedOn = getActiveFederationNode();
     let suggested = `issue-${issue.number}`;
     let linked = false;
     try {
@@ -838,6 +844,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
       // 연결 브랜치를 못 읽어도 제안 이름으로 계속 진행한다.
     }
     setWorktreeStatus("");
+    if (getActiveFederationNode() !== startedOn || shownProject.current !== project.id) return;
     await startWorktreeWork({ branch: suggested, create: !linked, title: `#${issue.number} ${issue.title ?? ""}`.trim() });
   }
 

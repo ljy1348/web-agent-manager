@@ -1434,9 +1434,12 @@ export class ClaudeAdapter implements ProviderAdapter {
     const lines = stripAnsi(output).split("\n");
     const title = lines.map((line) => /^\W*Select model\b/.test(line)).lastIndexOf(true);
     // 터미널이 낮아 제목이 잘렸으면 화면 끝의 안내로 알아보고 그 위의 목록을 읽는다.
-    const menu = (title < 0 ? lines.slice(-20) : lines.slice(title + 1)).join("\n");
-    if (!(title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i).test(menu)) return [];
-    return this.parseModelOptions(menu).models;
+    const menu = title < 0 ? lines.slice(-20) : lines.slice(title + 1);
+    const hint = title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i;
+    const end = menu.map((line) => hint.test(line)).lastIndexOf(true);
+    // 메뉴가 열려 있으면 그 아래에 입력창이 없다. 있으면 답변에 적힌 메뉴 설명이다.
+    if (end < 0 || menu.slice(end + 1).some((line) => /^[\s│|]*[❯>](?!\s*\d+\.)/.test(line))) return [];
+    return this.parseModelOptions(menu.join("\n")).models;
   }
 
   // Claude /model 단일 화면의 모델 목록 또는 effort 게이지가 실제로 열렸는지 판정한다.

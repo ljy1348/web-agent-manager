@@ -20,9 +20,10 @@ async function open(page: Page, width: number, height: number): Promise<{ sent: 
       "/auth/me": { user: { id: 1, username: "admin", role: "admin" }, csrfToken: "x" },
       "/federation/nodes": { nodes: [{ id: "mac", name: "작업용 맥", base_url: "http://tunnel.invalid", tunnel: 1 }, { id: "old", name: "오래된 노트북", base_url: "http://tunnel.invalid", tunnel: 1 }] },
       "/federation/computers": { computers: [], channelReady: true }, "/federation/computers/refresh": { computers: [], channelReady: true },
-      "/providers": { providers: [{ id: "claude", label: "Claude", enabled: true }, { id: "codex", label: "Codex", enabled: where === "main" }] },
+      "/providers": { providers: [{ id: "claude", label: "Claude", enabled: true, supportsCliUpdate: true }, { id: "codex", label: "Codex", enabled: where === "main" }] },
       "/projects": { projects: [{ id: 1, name: `${label} 프로젝트`, path: "/work/shop", chat_count: 3 }] },
-      "/usage": { usage: [] }, "/approvals": { approvals: [] }, "/runtime": { claude: "2.1.358", codex: "0.180.0" },
+      "/usage": { usage: where === "mac" ? [{ provider: "claude", account_id: 1, account_name: "기본", data_status: "fresh", monitor_status: "idle", last_checked_at: "2026-12-28T03:00:00Z", details_json: JSON.stringify({ windows: [{ id: "five_hour", label: "5시간", usedPercent: 91, resetAt: "2026-12-28T05:00:00Z" }], rateLimitResetCredits: { availableCount: 1, expiresAt: "2027-01-05T00:00:00Z" } }) }] : [] },
+      "/usage/claude/snapshot": { snapshot: { text: "맥에서 읽은 원본", capturedAt: "2026-12-28T03:00:00Z" } }, "/token-usage": { rows: [], summary: {}, projects: [] }, "/approvals": { approvals: [] }, "/runtime": { claude: "2.1.358", codex: "0.180.0" },
       "/system": { latest: { processes: [{ pid: 321, name: "claude", cpu: 12.5, memory: 3e8, group: { kind: "chat", key: "chat:9", label: `${label} 프로젝트 / 결제 고치기` }, chat: { chatId: 9 } }] }, recent: [] },
       "/system/summary": summary(where),
       "/chats": { chats: where === "main" ? [] : [{ id: 9, project_id: 1, provider: "claude", status: "running", busy: 1, title: "맥에서 결제 화면 고치기", project_name: "shop-web" }, { id: 10, project_id: 1, provider: "codex", status: "stopped", title: "끝난 채팅" }] },
@@ -92,6 +93,32 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     await expect(view).toHaveCount(0);
     await expect(page.locator(".federation-computer-card").first()).toBeVisible();
     expect(sent.filter((line) => line.startsWith("main PUT"))).toEqual([]);
+  });
+}
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) {
+  test(`다른 컴퓨터의 사용량과 CLI 버전도 메인에서 관리한다 (${device}) #311`, async ({ page }) => {
+    const { sent } = await open(page, width, height);
+    page.on("dialog", (dialog) => void dialog.accept());
+    await page.locator(".federation-computer-card", { hasText: "작업용 맥" }).getByRole("button", { name: "관리", exact: true }).click();
+    const view = page.getByRole("region", { name: "작업용 맥 관리" });
+    await view.getByRole("button", { name: "업데이트", exact: true }).click();
+    await expect.poll(() => sent).toContain("mac POST /providers/claude/update");
+    await view.getByRole("tab", { name: "사용량" }).click();
+    await expect(view.locator(".usage-card")).toContainText("91%");
+    for (const [name, path] of [["지금 다시 조회", "refresh"], ["수집기 재시작", "restart"]]) {
+      await view.getByRole("button", { name: /사용량 메뉴/ }).click();
+      await page.getByRole("button", { name }).click();
+      await expect.poll(() => sent).toContain(`mac POST /usage/claude/${path}`);
+    }
+    await view.getByRole("button", { name: /사용량 메뉴/ }).click();
+    await page.getByRole("button", { name: "조회 원본" }).click();
+    await expect(view).toContainText("맥에서 읽은 원본");
+    await view.getByRole("button", { name: "사용하기" }).click();
+    await expect.poll(() => sent.at(-1)).toBe('mac POST /usage/claude/reset-credit/redeem {"accountId":1}');
+    expect(sent.filter((line) => line.startsWith("main POST /usage") || line.startsWith("main POST /providers"))).toEqual([]);
+    expect(await noOverflow(page)).toBe(true);
+    await page.screenshot({ path: `artifacts/311-usage-${device}.png`, fullPage: true });
   });
 }
 

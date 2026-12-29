@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { Check, Copy } from "lucide-react";
-import { api } from "../../api";
+import { useComputerApi } from "../../computer-scope";
 import { copyText } from "../../lib/clipboard";
 import { compactTokenCount } from "../../lib/token-usage";
 import type { Json } from "../../types";
@@ -60,6 +60,7 @@ function Tokens({ value }: { value: number }): React.ReactElement {
 
 // 기간과 프로젝트로 거른 토큰을 공급자·계정·모델·채팅·날짜로 나눠 보여준다. 삭제한 채팅도 들어 있다(#236).
 export function TokenUsageSection(): React.ReactElement {
+  const api = useComputerApi();
   const [groupBy, setGroupBy] = useState<string>("account");
   const [period, setPeriod] = useState("30");
   const [project, setProject] = useState("");
@@ -78,7 +79,7 @@ export function TokenUsageSection(): React.ReactElement {
       .catch((reason: any) => { if (active) { setLoaded(null); setError(reason?.message || "토큰 사용량을 불러오지 못했습니다."); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [groupBy, period, project]);
+  }, [api, groupBy, period, project]);
   useEffect(() => {
     if (!copied) return;
     const timer = window.setTimeout(() => setCopied(false), 2_000);
