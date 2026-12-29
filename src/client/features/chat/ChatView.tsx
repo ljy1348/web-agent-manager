@@ -17,7 +17,7 @@ import { TerminalPanel } from "../terminal/TerminalPanel";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
-import { formatUsageResetAt, formatUsageResetCountdown, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
+import { formatUsageResetAt, usageResetNote, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
 import { MessageBody } from "../../lib/attachments";
 import { joinDraft, splitDraft } from "../../lib/draft-attachments";
 import { AttachmentCards, type PendingUpload } from "../../components/AttachmentCards";
@@ -544,7 +544,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   }, []);
   const summaryUsageSelection = selectSummaryUsageWindow(selectedUsageWindows, selectedProvider.usageWindowId);
   const summaryUsageWindow = summaryUsageSelection?.window ?? null;
-  const summaryUsageResetIn = summaryUsageWindow?.resetAt ? formatUsageResetCountdown(summaryUsageWindow.resetAt, countdownNow) : null;
+  const summaryUsageResetIn = summaryUsageWindow ? usageResetNote(summaryUsageWindow, countdownNow) : null;
   const summaryUsageTitle = summaryUsageWindow
     ? `${selectedProvider.usageWindowLabels?.[summaryUsageWindow.id] || summaryUsageWindow.label || "사용량"} ${summaryUsageWindow.usedPercent}%${summaryUsageWindow.resetAt ? ` · 초기화 ${formatUsageResetAt(summaryUsageWindow.resetAt, countdownNow)}` : ""}`
     : undefined;

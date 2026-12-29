@@ -7,7 +7,7 @@ import { openDatabase } from "../src/server/core/database";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import type { NotificationPresentation, Notifier } from "../src/server/services/notifier";
 import type { RealtimeHub } from "../src/server/services/realtime";
-import { formatResetMoment, parseUsageResetMoment, resetEventKey, UsageResetNotifier, usageResetMessage } from "../src/server/services/usage-reset-notifier";
+import { formatResetMoment, parseUsageResetMoment, resetEventKey, UsageResetNotifier, usageResetMessage, withAbsoluteResets } from "../src/server/services/usage-reset-notifier";
 import { CodexAdapter } from "../src/server/providers/codex";
 
 const temporaryDirectories: string[] = [];
@@ -377,5 +377,27 @@ describe("parseUsageResetMoment", () => {
     expect(early.title).toBe("Codex 주간 사용량 조기 초기화");
     expect(early.body).toBe(`Codex 주간 사용량이 예정(${formatResetMoment("2026-10-03T08:15:00.000Z")})보다 먼저 초기화된 것을 감지했습니다.`);
     expect(formatResetMoment("2026-10-03T08:15:00.000Z")).toMatch(/^10월 3일 \d{2}:\d{2}$/);
+  });
+});
+
+describe("화면으로 보내는 초기화 시각 (#298)", () => {
+  // 네 공급자의 화면 문구와 API 값이 모두 같은 형식으로 나가야 한다.
+  it.each([
+    ["claude", "3:09pm (America/New_York)", "2026-12-20T20:09:00.000Z"],
+    ["claude", "Dec 25, 1am (Asia/Seoul)", "2026-12-24T16:00:00.000Z"],
+    ["claude", "3:09pm (Europe/London)", "2026-12-20T15:09:00.000Z"],
+    ["grok", "December 25, 13:23 (Asia/Seoul)", "2026-12-25T04:23:00.000Z"],
+    ["codex", "2026-12-20T18:35:00.000Z", "2026-12-20T18:35:00.000Z"],
+    ["antigravity", "2026-12-20T18:35:00.000Z", "2026-12-20T18:35:00.000Z"],
+    ["claude", "다음 결제 주기", "다음 결제 주기"],
+    ["claude", null, null],
+  ])("%s의 %s를 절대 시각으로 바꾼다", (provider, resetAt, expected) => {
+    const sent = withAbsoluteResets({ provider, reset_at: resetAt, last_success_at: "2026-12-20T14:00:00.000Z", details_json: JSON.stringify({ windows: [{ id: "session", usedPercent: 5, resetAt }], activity: [] }) } as never);
+    expect(sent.reset_at).toBe(expected);
+    expect(JSON.parse(sent.details_json!)).toEqual({ windows: [{ id: "session", usedPercent: 5, resetAt: expected }], activity: [] });
+  });
+
+  it("상세가 없거나 깨진 행도 그대로 보낸다", () => {
+    for (const details_json of [null, "{"]) expect(withAbsoluteResets({ provider: "claude", reset_at: null, details_json } as never).details_json).toBe(details_json);
   });
 });

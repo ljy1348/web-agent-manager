@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formatUsageResetAt, formatUsageResetCountdown, isUsageFallbackNotice, selectSummaryUsageWindow, usageErrorLabel, usageWindows, elapsedLabel } from "../src/client/lib/format";
+import { formatUsageResetAt, formatUsageResetCountdown, isUsageFallbackNotice, selectSummaryUsageWindow, usageErrorLabel, usageResetNote, usageWindows, elapsedLabel } from "../src/client/lib/format";
 
 describe("사용량 초기화 시각 한국 시간 표시", () => {
   const now = new Date("2026-09-23T04:00:00.000Z");
@@ -69,6 +69,17 @@ describe("채팅 상단 요약 바 위젯식 사용량·초기화 카운트다�
     ["2026-12-20T14:59:00.000Z", null],
   ])("%s의 남은 시간을 %s로 표기한다", (resetAt, expected) => {
     expect(formatUsageResetCountdown(resetAt, now)).toBe(expected);
+  });
+
+  // 시각이 없다고 말없이 빼면 고장으로 보인다(#298).
+  it.each([
+    [{ usedPercent: 52, resetAt: "2026-12-20T18:35:00.000Z" }, "3h 35m"],
+    [{ usedPercent: 0, resetAt: null }, "시작 전"],
+    [{ usedPercent: 52, resetAt: null }, "초기화 시각 모름"],
+    [{ usedPercent: 52, resetAt: "2026-12-20T14:59:00.000Z" }, "초기화 확인 중"],
+    [{ usedPercent: 52, resetAt: "다음 결제 주기" }, "다음 결제 주기"],
+  ])("%o의 초기화는 %s로 적는다", (window, expected) => {
+    expect(usageResetNote(window, now)).toBe(expected);
   });
 
   it("5시간 창을 우선 표시하고 주간이 95% 이상이면 주간 창으로 전환한다", () => {

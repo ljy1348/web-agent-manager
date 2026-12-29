@@ -88,6 +88,14 @@ export function formatUsageResetCountdown(value: unknown, now: Date = new Date()
   return remHours > 0 ? `${days}d ${remHours}h` : `${days}d`;
 }
 
+// 한도 옆에 적을 남은 시간. 시각이 없거나 지났으면 빈칸 대신 이유를 적는다(#298).
+export function usageResetNote(window: Json, now: Date = new Date()): string {
+  const left = formatUsageResetCountdown(window.resetAt, now);
+  if (left) return left;
+  if (window.resetAt) return resetMoment(String(window.resetAt), now) ? t("초기화 확인 중") : String(window.resetAt);
+  return window.usedPercent === 0 ? t("시작 전") : t("초기화 시각 모름");
+}
+
 export const SUMMARY_WEEKLY_FALLBACK_THRESHOLD = 95;
 
 // 채팅 상단 요약 바에 표시할 사용량 창을 Android 위젯과 같은 규칙(5시간 창 우선, 주간 ≥ 95%면 주간 전환)으로 고른다.

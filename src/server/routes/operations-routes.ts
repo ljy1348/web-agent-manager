@@ -19,6 +19,7 @@ import type { CodexStructuredShadowService } from "../services/codex-structured-
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "../services/agent-integration";
 import { resolveCliUpdate } from "../services/homebrew-update";
+import { withAbsoluteResets } from "../services/usage-reset-notifier";
 
 const runFile = promisify(execFile);
 
@@ -243,7 +244,7 @@ export function createOperationsRouter(
       response.json(approvals.setAllowOutside(Number(request.params.id), request.body.enabled, request.authUser!));
     } catch (error) { next(error); }
   });
-  router.get("/usage", (_request, response) => response.json({ usage: usage.list() }));
+  router.get("/usage", (_request, response) => response.json({ usage: usage.list().map(withAbsoluteResets) }));
   router.post("/usage/:provider/refresh", requireNonTemporarySession, (request, response, next) => {
     try {
       const provider = getProvider(String(request.params.provider));

@@ -7,7 +7,7 @@ import type { SystemMetricsService } from "../services/system-metrics";
 import type { FcmNotifier } from "../services/fcm";
 import type { UsageRecord } from "../../shared/types";
 import type { ProviderAdapter } from "../providers/provider";
-import { parseUsageResetMoment } from "../services/usage-reset-notifier";
+import { parseUsageResetMoment, withAbsoluteResets } from "../services/usage-reset-notifier";
 import { parseResetTime } from "../services/rate-limit-resume";
 import { disabledProviders } from "../services/provider-preferences";
 
@@ -156,7 +156,7 @@ export function buildMobileWidgetSnapshot(database: AppDatabase, usageRows: Usag
 export function createMobileRouter(database: AppDatabase, usage: UsageMonitor, metrics: SystemMetricsService, fcm: FcmNotifier, adapters: ProviderAdapter[] = []): Router {
   const router = Router();
   router.get("/mobile/widget", (_request, response) => {
-    response.json(buildMobileWidgetSnapshot(database, usage.list(), metrics.snapshot(), adapters));
+    response.json(buildMobileWidgetSnapshot(database, usage.list().map(withAbsoluteResets), metrics.snapshot(), adapters));
   });
   router.get("/mobile/push", requireAdmin, (_request, response) => {
     const direct = fcm.status();
