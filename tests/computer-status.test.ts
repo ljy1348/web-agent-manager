@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { fullestDisk, parseSystemSummary, type SystemSummary } from "../src/shared/computer-status";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { loadConfig } from "../src/server/core/config";
-import { createCapacityReader } from "../src/server/core/server-capacity";
+import { createCapacityReader, hostAvailableMemory, parseMacAvailableMemory } from "../src/server/core/server-capacity";
 import { errorBody } from "../src/server/core/text-error";
 import { createComputerRouter } from "../src/server/routes/computer-routes";
 import { ComputerAlertService } from "../src/server/services/computer-alerts";
@@ -165,6 +165,25 @@ describe("컴퓨터 요약 값 (#271)", () => {
     expect(readSystemSummary({ snapshot: () => ({ latest: null, recent: [] }), disks: () => [] }, plain(), "1")).toBeNull();
     expect(runsInContainer("linux", (file) => file === "/.dockerenv")).toBe(true);
     expect(runsInContainer("darwin", () => true)).toBe(false);
+  });
+
+  it("맥에서는 비울 수 있는 캐시를 남은 메모리로 센다 (#322)", () => {
+    const output = `Mach Virtual Memory Statistics: (page size of 16384 bytes)
+Pages free:                                4123.
+Pages active:                            391204.
+Pages inactive:                          380112.
+Pages speculative:                         9120.
+Pages wired down:                        131072.
+Pages purgeable:                          16384.
+"Translation faults":                 912345678.
+File-backed pages:                       360000.
+Anonymous pages:                         409600.
+Pages occupied by compressor:             65536.
+`;
+    // 빈 페이지는 64MB뿐이어도 앱(6.25-0.25)·고정(2)·압축(1)을 뺀 7GB를 쓸 수 있다.
+    expect(parseMacAvailableMemory(output, 16 * GIB)).toBe(7 * GIB);
+    expect(parseMacAvailableMemory("", 16 * GIB)).toBeNull();
+    expect(hostAvailableMemory()).toBeGreaterThan(0);
   });
 
   it("다른 컴퓨터가 보낸 이상한 값은 받지 않거나 범위 안으로 맞춘다", () => {

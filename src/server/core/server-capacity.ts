@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 
@@ -28,6 +29,27 @@ interface CapacityRuntime {
 
 const CGROUP = "/sys/fs/cgroup";
 
+// macOS vm_stat 출력에서 남은 메모리를 계산한다. 상태 화면과 같이 앱·고정·압축 메모리만 사용 중으로 본다(#322).
+export function parseMacAvailableMemory(output: string, total: number): number | null {
+  const pageSize = Number(output.match(/page size of (\d+) bytes/)?.[1]);
+  const pages = (name: string): number => Number(output.match(new RegExp(`^"?${name}"?:\\s+(\\d+)`, "m"))?.[1] ?? NaN);
+  const used = (pages("Anonymous pages") - pages("Pages purgeable") + pages("Pages wired down") + pages("Pages occupied by compressor")) * pageSize;
+  return Number.isFinite(used) ? Math.max(0, total - used) : null;
+}
+
+const MAC_MEMORY_REUSE_MS = 1_000;
+let macMemory: { value: number; at: number } | null = null;
+
+// 새 프로세스가 쓸 수 있는 메모리. macOS의 os.freemem()은 바로 비울 수 있는 캐시까지 사용 중으로 쳐서 쓰지 않는다(#322).
+export function hostAvailableMemory(): number {
+  if (process.platform !== "darwin") return process.availableMemory();
+  if (macMemory && Date.now() - macMemory.at < MAC_MEMORY_REUSE_MS) return macMemory.value;
+  let value: number | null = null;
+  try { value = parseMacAvailableMemory(execFileSync("/usr/bin/vm_stat", { encoding: "utf8", timeout: 2_000 }), os.totalmem()); } catch { /* 읽지 못하면 아래 값을 쓴다. */ }
+  macMemory = { value: value ?? os.freemem(), at: Date.now() };
+  return macMemory.value;
+}
+
 const DEFAULT_RUNTIME: CapacityRuntime = {
   readFile: (file) => {
     try {
@@ -37,7 +59,7 @@ const DEFAULT_RUNTIME: CapacityRuntime = {
     }
   },
   hostCores: () => os.availableParallelism(),
-  hostAvailableMemory: () => os.freemem(),
+  hostAvailableMemory,
   loadAverage: () => os.loadavg()[0] ?? 0,
   now: () => Date.now(),
 };

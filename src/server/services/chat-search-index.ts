@@ -1,3 +1,4 @@
+import { hostAvailableMemory } from "../core/server-capacity";
 import fs from "node:fs";
 import Database from "better-sqlite3";
 import type { Provider } from "../../shared/types";
@@ -87,7 +88,7 @@ export function indexChat(database: SearchDatabase, chatId: number, file: string
 
 // 바뀐 대화만 다시 읽어 색인하고, 없어진 채팅은 뺀다. 읽지 못한 기록은 건너뛰고 다음에 다시 시도한다.
 // 메모리가 모자라 서버까지 멈추지 않게, 남은 메모리로 읽기 어려운 큰 기록은 이번에는 넘긴다.
-export function updateSearchIndex(main: Database.Database, index: SearchDatabase, adapters: ProviderAdapter[], availableMemory: () => number = () => process.availableMemory()): { chats: number; failed: number; skipped: number } {
+export function updateSearchIndex(main: Database.Database, index: SearchDatabase, adapters: ProviderAdapter[], availableMemory: () => number = hostAvailableMemory): { chats: number; failed: number; skipped: number } {
   const byId = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   const chats = main.prepare("SELECT id, provider, history_file FROM chats WHERE origin = 'user' AND delete_requested_at IS NULL AND history_file IS NOT NULL ORDER BY updated_at DESC")
     .all() as Array<{ id: number; provider: Provider; history_file: string }>;
