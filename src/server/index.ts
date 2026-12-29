@@ -111,6 +111,9 @@ import { ChatBrowserService } from "./services/chat-browser";
 import { ChatShellService } from "./services/chat-shells";
 import { createShellRouter } from "./routes/shell-routes";
 import { createBrowserRouter } from "./routes/browser-routes";
+import { createDeviceTestRouter } from "./routes/device-test-routes";
+import { DeviceTestRunner } from "./services/device-test-runner";
+import { DeviceTestService } from "./services/device-tests";
 import { FullBackupService } from "./services/full-backup";
 import { createFullBackupRouter } from "./routes/full-backup-routes";
 import { WebhookNotifier } from "./services/webhook";
@@ -361,9 +364,16 @@ async function main(): Promise<void> {
   });
   const chatShells = new ChatShellService({ database, transport: realtime, notifications, capacity: createCapacityReader() });
   realtime.setShellHandlers(chatShells);
+  const remoteDelegations = new RemoteDelegationService({ database, federation, sessions });
+  const deviceTestRunner = new DeviceTestRunner({ dataDir: config.dataDir, homeDir: config.homeDir, workspaceRoot: () => projectlessProject(database, config).path });
+  const deviceTests = new DeviceTestService({
+    database, federation, runner: deviceTestRunner, computers: () => remoteDelegations.computers(),
+    notifyChat: (chatId, text) => { chatPromptQueue.enqueue(chatId, text, null); },
+  });
   const agentBridge = new AgentBridge({
     browser: chatBrowser,
     shells: chatShells,
+    deviceTests,
     moves: chatMoves,
     database,
     callers,
@@ -372,7 +382,7 @@ async function main(): Promise<void> {
     historyCache,
     sessions,
     modelOptions: (provider) => usage.cachedModelOptions(provider),
-    remote: new RemoteDelegationService({ database, federation, sessions }),
+    remote: remoteDelegations,
     router: workRouter,
     accounts,
     workspaces: gitWorkspaces,
@@ -487,6 +497,7 @@ async function main(): Promise<void> {
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createBrowserRouter(chatBrowser));
   app.use("/api", createShellRouter(chatShells));
+  app.use("/api", createDeviceTestRouter(database, deviceTests, deviceTestRunner));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
@@ -661,6 +672,7 @@ async function main(): Promise<void> {
     sessions.close();
     cliAuth.close();
     chatShells.shutdown();
+    deviceTests.close();
 
     // 정상 종료와 시간 초과 경로가 함께 도달할 수 있어 마무리는 한 번만 수행한다.
     let finalized = false;
@@ -669,7 +681,7 @@ async function main(): Promise<void> {
       if (finalized) return;
       finalized = true;
       if (forceTimer) clearTimeout(forceTimer);
-      void Promise.allSettled([agentBridge.close(), chatBrowser.shutdown()]).finally(() => {
+      void Promise.allSettled([agentBridge.close(), chatBrowser.shutdown(), deviceTestRunner.shutdown()]).finally(() => {
         historyMessages.close();
         database.close();
         process.exit(exitCode);
@@ -695,6 +707,7 @@ async function main(): Promise<void> {
   process.on("SIGINT", () => shutdown());
   process.on("SIGTERM", () => shutdown());
   selfUpdate.start();
+  deviceTests.start();
 }
 
 main().catch((error) => {

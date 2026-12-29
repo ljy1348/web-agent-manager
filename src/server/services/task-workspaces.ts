@@ -11,6 +11,7 @@ import type { GitWorkspaceService } from "./git-workspaces";
 import { resolveMatchingProject } from "./remote-delegation";
 
 const GIT_TIMEOUT_MS = 120_000;
+const LONG_GIT_TIMEOUT_MS = 30 * 60_000;
 // 컴퓨터끼리 주고받는 코드 묶음의 최대 크기. 본문으로 보낼 때 약 1.3배가 된다.
 export const MAX_BUNDLE_BYTES = 40 * 1024 * 1024;
 // 상대가 이미 가진 커밋을 찾을 때 보여 줄 최근 커밋 수.
@@ -673,11 +674,45 @@ export async function codeAge(cwd: string): Promise<CodeAge | null> {
 export async function checkoutBundle(folder: string, branch: string, bundle: string): Promise<void> {
   await withTemporaryFile(async (file) => {
     fs.writeFileSync(file, Buffer.from(bundle, "base64"), { mode: 0o600 });
-    await git(folder, ["init", "--quiet"]);
-    const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
-    await git(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `${ref}:refs/heads/${branch}`]);
-    await git(folder, ["checkout", "--quiet", branch]);
+    await checkoutBundleFile(folder, branch, file);
   });
+}
+
+// 묶음 파일을 빈 폴더에 푼다. exact면 Windows의 Git이 줄 끝을 바꾸지 않게 커밋한 그대로 푼다(#306).
+export async function checkoutBundleFile(folder: string, branch: string, file: string, exact = false): Promise<void> {
+  await git(folder, ["init", "--quiet"]);
+  if (exact) await git(folder, ["config", "core.autocrlf", "false"]);
+  const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
+  await longGit(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `${ref}:refs/heads/${branch}`]);
+  await longGit(folder, ["checkout", "--quiet", branch]);
+}
+
+// 큰 저장소를 묶거나 푸는 명령. 보통 명령의 제한 시간으로는 끝나지 않을 수 있다.
+async function longGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
+  try { return (await runGitCommand(cwd, args, { env: { ...process.env, ...env }, timeout: LONG_GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.toString().trim(); } catch (error) {
+    const { stderr, message } = error as { stderr?: string; message: string }; throw new Error(stderr?.trim().slice(0, 1_000) || message);
+  }
+}
+
+// 시험할 코드를 지난 기록 없이 파일 하나로 묶는다. 나눠 보내므로 크기를 제한하지 않는다(#306).
+// commit이 null이면 커밋이 없는 폴더라, 사용자의 폴더에 Git을 만들지 않고 임시 Git으로 지금 파일을 담는다. 비밀 파일과 설치된 의존성은 뺀다.
+export async function writeSnapshotFile(folder: string, commit: string | null, file: string): Promise<void> {
+  const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
+  const pack = async (cwd: string, tree: string, env: NodeJS.ProcessEnv): Promise<void> => {
+    const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
+    await git(cwd, ["update-ref", ref, await git(cwd, ["commit-tree", "--no-gpg-sign", "-m", "시험할 코드", tree], { ...identity, ...env })], env);
+    try { await longGit(cwd, ["bundle", "create", file, ref], env); } finally { await git(cwd, ["update-ref", "-d", ref], env).catch(() => undefined); }
+  };
+  if (commit) return pack(folder, `${assertCommit(commit)}^{tree}`, {});
+  const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "wam-snapshot-"));
+  try {
+    const env = { GIT_DIR: path.join(temporary, "git"), GIT_WORK_TREE: folder };
+    await git(folder, ["init", "--quiet"], env);
+    const paths = path.join(temporary, "paths");
+    fs.writeFileSync(paths, [".", ...[ATTACHMENTS_DIRNAME, "node_modules", "__pycache__", ".venv"].map((name) => `:(exclude,glob)**/${name}/**`), ...SNAPSHOT_EXCLUDES].map((item) => `${item}\0`).join(""));
+    await longGit(folder, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env);
+    await pack(folder, await git(folder, ["write-tree"], env), env);
+  } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
 }
 
 // WAM이 넣은 첨부와 스킬 링크가 제출물에 섞이지 않게 이 저장소에서만 숨긴다. 이미 커밋된 것은 목록으로 돌려준다(#211).

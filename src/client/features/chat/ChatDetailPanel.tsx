@@ -6,6 +6,7 @@ import { delegationActivity, isDelegationForChat } from "../../components/Subage
 import { elapsedLabel, formatUsageResetAt } from "../../lib/format";
 import type { Json } from "../../types";
 import { AssignmentPanel } from "./AssignmentPanel";
+import { DeviceTestPanel } from "./DeviceTestPanel";
 import { SecurityScanPanel } from "./SecurityScanPanel";
 import { GoalPanel } from "./GoalPanel";
 import { LimitHandoverToggle } from "./LimitHandover";
@@ -158,6 +159,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
       {props.onOrchestrationChanged && chat.origin !== "delegation" && <ChatReviewModels key={`review:${chat.id}`} chatId={Number(chat.id)} />}
       {props.onOrchestrationChanged && <AssignmentPanel key={`assignment:${chat.id}`} chatId={Number(chat.id)} projectId={Number(project.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
       {props.onOrchestrationChanged && <SecurityScanPanel key={`security:${chat.id}`} chatId={Number(chat.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
+      {props.onOrchestrationChanged && !project.projectless && <DeviceTestPanel key={`device:${chat.id}`} chatId={Number(chat.id)} />}
       {props.onOrchestrationChanged && !project.projectless && <GoalPanel key={`goal:${chat.id}`} chatId={Number(chat.id)} provider={chat.provider} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
       {props.onOrchestrationChanged && !project.projectless && <PrWatchToggle key={`pr:${chat.id}`} chatId={Number(chat.id)} />}
       {(background.length > 0 || props.nativeWorking > 0 || props.backgroundCommands.length > 0) && <section><h3>뒤에서 실행 중</h3><ul>

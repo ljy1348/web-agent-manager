@@ -1515,6 +1515,29 @@ CREATE TABLE IF NOT EXISTS project_shells (
   UNIQUE(project_id, number)
 );
 
+-- 연결된 컴퓨터에서 돌리는 시험(#306). 명령은 관리자가 정하고, 실행마다 컴퓨터 하나를 적는다.
+CREATE TABLE IF NOT EXISTS device_test_settings (
+  project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+  commands_json TEXT NOT NULL,
+  agent_allowed INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS device_test_runs (
+  id TEXT PRIMARY KEY,
+  batch_id TEXT NOT NULL,
+  project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+  -- 에이전트가 시작했으면 결과를 알려 줄 채팅
+  notify_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
+  place TEXT NOT NULL,
+  place_name TEXT NOT NULL,
+  commit_id TEXT NOT NULL,
+  status TEXT NOT NULL CHECK(status IN ('sending', 'running', 'passed', 'failed', 'stopped')),
+  report_json TEXT NOT NULL,
+  offline_since TEXT,
+  created_at TEXT NOT NULL,
+  finished_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_device_test_runs_project ON device_test_runs(project_id, created_at);
+
 CREATE TABLE IF NOT EXISTS project_preview_targets (
   project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   url TEXT NOT NULL,

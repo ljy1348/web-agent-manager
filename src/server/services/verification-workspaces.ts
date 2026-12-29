@@ -10,12 +10,18 @@ const KEEP_MS = 3 * 24 * 60 * 60_000;
 
 // 받은 코드를 '프로젝트 없음' 아래 새 폴더에 푼다. 같은 프로젝트가 등록되지 않은 컴퓨터에서도 처음 받은 사람처럼 확인할 수 있다(#211).
 export async function createVerificationWorkspace(root: string, input: { branch?: unknown; bundle?: unknown }, now = new Date()): Promise<string> {
-  const branch = assertTaskBranch(input.branch);
+  const { bundle } = input;
   if (typeof input.bundle !== "string" || !input.bundle || input.bundle.length > MAX_BUNDLE_BYTES * 1.4) throw new Error("확인할 코드가 올바르지 않습니다.");
+  return newVerificationFolder(root, input.branch, (folder, branch) => checkoutBundle(folder, branch, bundle as string), now);
+}
+
+// 확인용 새 폴더를 만들어 코드를 채운다. 채우지 못하면 폴더를 남기지 않는다.
+export async function newVerificationFolder(root: string, branchName: unknown, fill: (folder: string, branch: string) => Promise<void>, now = new Date()): Promise<string> {
+  const branch = assertTaskBranch(branchName);
   const date = [now.getFullYear(), now.getMonth() + 1, now.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
   const folder = path.join(root, date, `verify-${branch.split("/")[1]}-${crypto.randomBytes(3).toString("hex")}`);
   fs.mkdirSync(folder, { recursive: true, mode: 0o700 });
-  try { await checkoutBundle(folder, branch, input.bundle); } catch (error) { fs.rmSync(folder, { recursive: true, force: true }); throw error; }
+  try { await fill(folder, branch); } catch (error) { fs.rmSync(folder, { recursive: true, force: true }); throw error; }
   return fs.realpathSync(folder);
 }
 

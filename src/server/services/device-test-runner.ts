@@ -1,0 +1,206 @@
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { StringDecoder } from "node:string_decoder";
+import { parseDeviceTestCommands, type DeviceTestReport, type DeviceTestStep } from "../../shared/device-tests";
+import { createLogger } from "../core/logger";
+import { killProcessTree } from "../core/windows-command";
+import { serverOnlyVariables } from "./chat-shells";
+import { maskSecrets } from "./shared-memory";
+import { checkoutBundleFile } from "./task-workspaces";
+import { newVerificationFolder } from "./verification-workspaces";
+
+const log = createLogger("device-tests");
+const STEP_LIMIT_MS = 2 * 60 * 60_000;
+const KILL_GRACE_MS = 5_000;
+const TAIL_CHARS = 12_000;
+const LOG_LIMIT = 50 * 1024 * 1024;
+const MAX_FAILURES = 50;
+// 보내는 쪽이 사라진 것으로 보고 다른 업로드를 받는 시간
+const UPLOAD_IDLE_MS = 10 * 60_000;
+export const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
+const KEEP_RUNS = 20;
+const RUN_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/;
+// 시험 도구들이 실패한 시험 하나를 적는 모양(Vitest·Jest, Playwright, TAP, pytest, Go, Rust)
+const FAILURE = /^\s*(?:FAIL(?:ED)?\s+\S|[✘×✗✕]\s|\d+\) \S.* › |not ok \d|--- FAIL: |test .+ \.\.\. FAILED$)/;
+const NOT_FOUND = new Set([127, 9009]);
+const BUSY = "이 컴퓨터에서 이미 다른 시험을 돌리고 있습니다. 끝난 뒤 다시 시작해 주세요.";
+
+const httpError = (statusCode: number, message: string): Error => Object.assign(new Error(message), { statusCode });
+// 색과 커서 이동 표시를 뺀다.
+const plain = (text: string): string => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+
+interface Active { report: DeviceTestReport; child: ChildProcess | null; stopping: boolean; done: Promise<void> }
+export interface DeviceTestRunnerDependencies { dataDir: string; homeDir: string; workspaceRoot: () => string; stepLimitMs?: number }
+
+// 받은 코드를 새 폴더에 풀어 정해진 명령을 차례로 실행한다. AI를 거치지 않으며, 한 컴퓨터에서 한 번에 하나만 돌린다(#306).
+export class DeviceTestRunner {
+  private active: Active | null = null;
+  private upload: { id: string; next: number; bytes: number; busy: boolean; at: number } | null = null;
+  private readonly folder: string;
+
+  constructor(private readonly dependencies: DeviceTestRunnerDependencies) { this.folder = path.join(dependencies.dataDir, "device-tests"); }
+
+  // 코드 묶음의 조각을 순서대로 이어 붙인다. 전체 크기는 제한하지 않고, 풀 자리가 남는지만 본다.
+  async receive(id: unknown, index: number, body: Readable): Promise<{ bytes: number }> {
+    if (typeof id !== "string" || !RUN_ID.test(id)) throw httpError(400, "시험 번호가 올바르지 않습니다.");
+    if (this.active || (this.upload && this.upload.id !== id && (this.upload.busy || Date.now() - this.upload.at < UPLOAD_IDLE_MS))) throw httpError(409, BUSY);
+    if (index === 0 && this.upload?.id !== id) { this.dropUpload(); fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 }); this.forgetOld(); this.upload = { id, next: 0, bytes: 0, busy: false, at: Date.now() }; }
+    const upload = this.upload;
+    if (upload?.id !== id || upload.busy || index !== upload.next) throw httpError(409, "코드를 받는 순서가 맞지 않습니다. 처음부터 다시 시작해 주세요.");
+    upload.busy = true;
+    try {
+      const { bavail, bsize } = await fs.promises.statfs(this.folder);
+      if (bavail * bsize < upload.bytes * 2 + MAX_CHUNK_BYTES) throw httpError(507, "그 컴퓨터의 디스크 공간이 부족합니다.");
+      let size = 0;
+      await pipeline(body, async function* (source) { for await (const chunk of source as AsyncIterable<Buffer>) { size += chunk.length; if (size > MAX_CHUNK_BYTES) throw httpError(413, "조각이 너무 큽니다."); yield chunk; } }, fs.createWriteStream(this.bundle(id), { flags: "a", mode: 0o600 }));
+      upload.next += 1; upload.bytes += size; upload.at = Date.now();
+      return { bytes: upload.bytes };
+    } catch (error) { if (this.upload === upload) this.dropUpload(); throw error; } finally { upload.busy = false; }
+  }
+
+  private bundle(id: string): string { return path.join(this.folder, `${id}.bundle`); }
+  private dropUpload(): void { if (this.upload) fs.rmSync(this.bundle(this.upload.id), { force: true }); this.upload = null; }
+
+  // 코드를 푼 뒤 바로 돌려주고 시험은 뒤에서 이어간다. 같은 번호로 다시 오면 앞서 시작한 것을 돌려준다.
+  // local은 이 컴퓨터에서 바로 시작할 때 쓰는 묶음 파일이다. 밖에서 온 요청에는 넘기지 않는다.
+  async start(input: { id?: unknown; branch?: unknown; folder?: unknown; commands?: unknown }, local?: string): Promise<DeviceTestReport> {
+    if (typeof input.id !== "string" || !RUN_ID.test(input.id)) throw httpError(400, "시험 번호가 올바르지 않습니다.");
+    const known = this.report(input.id);
+    if (known) return known;
+    if (this.active) throw httpError(409, BUSY);
+    const { id } = input; const inside = typeof input.folder === "string" ? input.folder : "";
+    if (path.isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) throw httpError(400, "시험할 폴더가 올바르지 않습니다.");
+    if (!local && (this.upload?.id !== id || this.upload.busy)) throw httpError(409, "받은 코드가 없습니다. 처음부터 다시 시작해 주세요.");
+    const commands = parseDeviceTestCommands(input.commands);
+    const steps = [commands.prepare, ...commands.tests].filter(Boolean).map((command): DeviceTestStep => ({ command, status: "pending", seconds: null }));
+    const report: DeviceTestReport = { id: input.id, status: "running", steps, failures: [], tail: "", error: null };
+    const active: Active = { report, child: null, stopping: false, done: Promise.resolve() };
+    this.active = active;
+    try {
+      fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+      this.forgetOld();
+      const workspace = await newVerificationFolder(this.dependencies.workspaceRoot(), input.branch, (folder, branch) => checkoutBundleFile(folder, branch, local ?? this.bundle(id), true));
+      this.save(report);
+      active.done = this.run(active, workspace, path.join(workspace, inside), Boolean(commands.prepare));
+    } catch (error) { this.active = null; throw error; } finally { if (!local) this.dropUpload(); }
+    return report;
+  }
+
+  // 돌고 있거나 끝난 시험의 상태. 돌던 중에 서버가 꺼졌으면 실패로 본다.
+  report(id: unknown): DeviceTestReport | null {
+    if (typeof id !== "string" || !RUN_ID.test(id)) return null;
+    if (this.active?.report.id === id) return this.active.report;
+    try {
+      const saved = JSON.parse(fs.readFileSync(path.join(this.folder, `${id}.json`), "utf8")) as DeviceTestReport;
+      return saved.status === "running" ? { ...saved, status: "failed", error: "시험하던 컴퓨터의 WAM이 다시 시작돼 중단됐습니다." } : saved;
+    } catch { return null; }
+  }
+
+  // 돌고 있는 시험을 멈추고 정리가 끝날 때까지 기다린다.
+  async stop(id: string): Promise<DeviceTestReport | null> {
+    if (this.upload?.id === id && !this.upload.busy && !this.active) this.dropUpload();
+    if (this.active?.report.id === id) { const { active } = this; active.stopping = true; this.kill(active.child); await active.done; }
+    return this.report(id);
+  }
+
+  async shutdown(): Promise<void> { if (this.active) await this.stop(this.active.report.id); }
+
+  private async run(active: Active, workspace: string, cwd: string, prepared: boolean): Promise<void> {
+    const { report } = active;
+    // 시험이 만드는 임시 파일과 tmux 서버가 이 컴퓨터에서 쓰는 것과 섞이지 않게 한다. 소켓 경로는 100자 남짓까지만 되어 짧게 둔다.
+    const temporaryRoot = path.join(fs.realpathSync(this.dependencies.homeDir), ".wam-test"); const temporary = path.join(temporaryRoot, report.id.slice(0, 8));
+    let output: fs.WriteStream | null = null;
+    try {
+      fs.mkdirSync(temporary, { recursive: true, mode: 0o700 });
+      output = fs.createWriteStream(path.join(this.folder, `${report.id}.log`), { mode: 0o600 });
+      output.on("error", (error) => log.warn("시험 기록을 남기지 못했습니다", { error }));
+      const hidden = new Set([...serverOnlyVariables(Object.keys(process.env)), "TMUX", "TMUX_PANE"]);
+      const env = { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !hidden.has(name))), CI: "1", TMPDIR: temporary, TEMP: temporary, TMP: temporary, TMUX_TMPDIR: temporary };
+      for (const [index, step] of report.steps.entries()) {
+        if (active.stopping) break;
+        step.status = "running"; this.save(report);
+        const started = Date.now();
+        const code = await this.execute(active, step.command, cwd, env, output);
+        step.seconds = Math.round((Date.now() - started) / 1000);
+        step.status = code === 0 && !active.stopping ? "passed" : "failed";
+        if (code !== null && NOT_FOUND.has(code)) report.error = `실행할 프로그램을 찾지 못했습니다: ${step.command}. 이 컴퓨터에 설치돼 있는지 확인해 주세요.`;
+        if (index === 0 && prepared && step.status === "failed") break;
+      }
+    } catch (error) { report.error = error instanceof Error ? error.message : String(error); }
+    for (const step of report.steps) if (step.status === "pending" || step.status === "running") step.status = "skipped";
+    output?.end();
+    this.closeTmux(temporary);
+    for (const folder of [workspace, temporary]) await fs.promises.rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch((error) => log.warn("시험 폴더를 지우지 못했습니다", { error }));
+    // 다른 시험이 쓰고 있으면 비어 있지 않아 지워지지 않는다.
+    try { fs.rmdirSync(temporaryRoot); } catch { /* 남은 폴더가 있다 */ }
+    report.status = active.stopping ? "stopped" : report.error || report.steps.some((step) => step.status !== "passed") ? "failed" : "passed";
+    this.active = null;
+    try { this.save(report); } catch (error) { log.warn("시험 결과를 저장하지 못했습니다", { error }); }
+  }
+
+  // 명령 하나를 실행하고 종료 값을 돌려준다. 멈추거나 시간이 지나면 null이다.
+  private execute(active: Active, command: string, cwd: string, env: NodeJS.ProcessEnv, output: fs.WriteStream): Promise<number | null> {
+    const { report } = active;
+    const child = spawn(command, { cwd, env, shell: true, detached: process.platform !== "win32", windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    active.child = child;
+    // 사용자가 쓰는 컴퓨터라 다른 일을 먼저 하게 한다.
+    if (child.pid) try { os.setPriority(child.pid, os.constants.priority.PRIORITY_BELOW_NORMAL); } catch { /* 이미 끝났다 */ }
+    let rest = "";
+    const append = (text: string): void => {
+      if (output.bytesWritten < LOG_LIMIT) output.write(text);
+      const lines = (rest + plain(text)).split(/\r?\n/); rest = lines.pop()!.slice(-4_000);
+      for (const line of lines) {
+        const failure = FAILURE.test(line) ? maskSecrets(line.trim()).slice(0, 300) : "";
+        if (failure && report.failures.length < MAX_FAILURES && !report.failures.includes(failure)) report.failures.push(failure);
+      }
+      if (lines.length) report.tail = maskSecrets(`${report.tail}${lines.join("\n")}\n`).slice(-TAIL_CHARS);
+    };
+    append(`$ ${command}\n`);
+    for (const stream of [child.stdout, child.stderr]) { const decoder = new StringDecoder("utf8"); stream.on("data", (data: Buffer) => append(decoder.write(data))); }
+    return new Promise((resolve, reject) => {
+      let limited = false;
+      const timer = setTimeout(() => { limited = true; report.error = "시험이 너무 오래 걸려 멈췄습니다."; this.kill(child); }, this.dependencies.stepLimitMs ?? STEP_LIMIT_MS);
+      const finish = (code: number | null): void => { clearTimeout(timer); active.child = null; append("\n"); resolve(limited ? null : code); };
+      child.once("error", (error) => { clearTimeout(timer); active.child = null; reject(error); });
+      // 뒤에 남긴 서버가 출력을 쥐고 있으면 close가 오지 않는다. 명령이 끝나면 남은 것을 끝낸다.
+      child.once("exit", (code) => { const late = setTimeout(() => { child.stdout.destroy(); child.stderr.destroy(); }, KILL_GRACE_MS); child.once("close", () => { clearTimeout(late); finish(code); }); this.killGroup(child, "SIGTERM"); });
+    });
+  }
+
+  // 명령과 그 명령이 띄운 것까지 끝낸다. 내가 띄운 묶음에만 신호를 보낸다.
+  private kill(child: ChildProcess | null): void {
+    if (!child?.pid) return;
+    if (process.platform === "win32") { killProcessTree(child.pid, () => child.kill()); return; }
+    this.killGroup(child, "SIGTERM");
+    setTimeout(() => { if (child.exitCode === null && child.signalCode === null) this.killGroup(child, "SIGKILL"); }, KILL_GRACE_MS).unref();
+  }
+
+  private killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
+    if (process.platform === "win32" || !child.pid) return;
+    try { process.kill(-child.pid, signal); } catch { /* 남은 것이 없다 */ }
+  }
+
+  // 시험이 따로 띄운 tmux 서버는 묶음을 벗어나 남는다. 이 시험의 폴더에 만든 것만 끝낸다.
+  private closeTmux(temporary: string): void {
+    if (process.platform === "win32" || !fs.existsSync(temporary)) return;
+    for (const folder of fs.readdirSync(temporary).filter((name) => /^tmux-\d+$/.test(name))) {
+      for (const socket of fs.readdirSync(path.join(temporary, folder))) spawnSync("tmux", ["-S", path.join(temporary, folder, socket), "kill-server"], { stdio: "ignore", timeout: KILL_GRACE_MS });
+    }
+  }
+
+  private save(report: DeviceTestReport): void {
+    fs.mkdirSync(this.folder, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(this.folder, `${report.id}.json`), JSON.stringify(report), { mode: 0o600 });
+  }
+
+  // 오래된 결과와 기록, 받다 만 코드를 지운다.
+  private forgetOld(): void {
+    for (const name of fs.readdirSync(this.folder)) if (name.endsWith(".bundle") && name !== `${this.upload?.id}.bundle`) fs.rmSync(path.join(this.folder, name), { force: true });
+    const saved = fs.readdirSync(this.folder).filter((name) => RUN_ID.test(name.replace(/\.json$/, "")) && name.endsWith(".json")).map((name) => ({ id: name.slice(0, -5), at: fs.statSync(path.join(this.folder, name)).mtimeMs })).sort((a, b) => b.at - a.at);
+    for (const { id } of saved.slice(KEEP_RUNS - 1)) for (const kind of ["json", "log"]) fs.rmSync(path.join(this.folder, `${id}.${kind}`), { force: true });
+  }
+}

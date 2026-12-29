@@ -19,6 +19,8 @@ stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent
 
 `web_agent_manager_browser_open`·`web_agent_manager_browser_read`·`web_agent_manager_browser_act`는 채팅 옆의 WAM 브라우저를 네 공급자가 똑같이 쓰는 도구다(#288, #289). 자세한 동작은 아래 [WAM 브라우저](#wam-브라우저)에 있다. `web_agent_manager_terminal_read`·`web_agent_manager_terminal_write`는 [WAM 터미널](#wam-터미널)을 읽고 입력하는 도구다(#313).
 
+`web_agent_manager_run_tests`는 커밋한 코드를 연결된 맥·윈도우로 보내 프로젝트에 저장된 시험 명령을 돌리고, `web_agent_manager_test_status`는 진행 상황과 실패한 시험을 읽는다(#306). 관리자가 채팅 상세 정보의 `연결된 컴퓨터에서 시험`에서 허용한 프로젝트에서만 시작할 수 있다. 결과는 모두 끝난 뒤 채팅에 새 메시지로 온다.
+
 웹 채팅의 서브 에이전트 버튼은 같은 위임 계층을 사용한다. 새 작업마다 별도 대상 채팅을 만들며 기존 같은 공급자 채팅을 임의로 재사용하지 않고, 프로젝트 위임 기록과 대상 채팅의 실제 `busy/status`를 3초마다 함께 갱신한다. 자식 채팅에 pending 권한 요청이 생기면 최신 활성 위임의 source/target 연결로 부모 대화와 서브 에이전트 카드에 함께 표시하므로, 부모를 보고 있던 관리자가 대상 채팅을 따로 찾지 않고 결정할 수 있다. 대기 도구는 대상 사용자 프롬프트 뒤의 assistant 응답과 실제 idle 상태가 함께 확인돼야 완료 결과를 반환한다. 1,000자 초과 입력이 첨부 안내문으로 바뀌는 경우에도 원본 지시와 별도로 실제 터미널·history에 전달된 문구를 기록해 결과를 정확히 연결한다. 조회·생성·중단·종료·재시작과 승인 결정은 관리자 전용 API다.
 
 ## WAM 브라우저

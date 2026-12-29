@@ -224,6 +224,9 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     // 작업을 맡길 모델과 컴퓨터를 바꾸거나, 이 컴퓨터의 로그인 정보를 읽게 한다.
     /^\/admin\/(?:work-routing|review-models)$/,
     /^\/chats\/[^/]+\/review-models$/,
+    // 다른 컴퓨터에서 명령을 실행한다(#306).
+    /^\/chats\/[^/]+\/device-tests(?:\/settings)?$/,
+    /^\/device-tests\/(?:runs|uploads\/[^/]+\/chunks\/[^/]+)$/,
     /^\/usage\/claude\/keychain$/,
     /^\/instructions(?:\/|$)/,
     /^\/prompt-schedules(?:\/|$)/,

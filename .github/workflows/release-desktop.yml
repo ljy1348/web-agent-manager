@@ -19,6 +19,11 @@ on:
         description: 미리보기로 공개해 미리보기 앱의 업데이트 버튼에 보이기
         type: boolean
         default: false
+      # 연결된 컴퓨터에서 같은 커밋을 이미 시험했으면 기다리지 않는다(#306).
+      skip_device_tests:
+        description: 맥·윈도우 시험 건너뛰기(연결된 컴퓨터에서 같은 커밋이 이미 통과했을 때만)
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -44,6 +49,7 @@ jobs:
 
   # 리눅스에서만 시험해 윈도우·맥 문제가 사용자에게서 드러났다. 두 시스템에서도 전체 시험을 통과해야 공개한다(#246).
   device:
+    if: ${{ !inputs.skip_device_tests }}
     needs: verify
     strategy:
       fail-fast: false
@@ -224,7 +230,8 @@ jobs:
           retention-days: ${{ github.event_name == 'workflow_dispatch' && 7 || 1 }}
 
   release:
-    if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)
+    # 시험을 건너뛰기로 고른 경우가 아니면 시험까지 통과해야 공개한다.
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.device.result == 'success' || (inputs.skip_device_tests && needs.device.result == 'skipped')) && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
     needs: [build, device]
     runs-on: ubuntu-latest
     permissions:

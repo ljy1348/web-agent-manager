@@ -887,6 +887,12 @@
 .assignment-loading { padding: 20px; }
 .project-form-note.assignment-warning { color: #a33b1f; }
 .security-panel .security-findings { display: grid; gap: 8px; margin: 10px 0 0; padding: 0; list-style: none; }
+.device-test-runs { margin: 8px 0 0; padding: 0; list-style: none; }
+.device-test-run { padding: 8px 0; border-top: 1px solid var(--border); }
+.device-test-run .hot { color: var(--need); }
+.device-test-panel .device-test-commands { font-family: var(--font-mono); font-size: 12.5px; -webkit-line-clamp: 12; }
+.device-test-panel pre.goal-panel-text { margin: 0; overflow-x: hidden; font-size: 12px; }
+.device-test-panel form > .chat-detail-switch { display: flex; }
 .security-recheck { display: grid; gap: 8px; margin-top: 8px; font-size: 13px; }
 .security-recheck label { display: grid; gap: 4px; }
 .security-recheck .check-row { display: flex; flex-direction: row; align-items: center; gap: 8px; min-height: 44px; }

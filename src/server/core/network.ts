@@ -139,6 +139,7 @@ const NETWORK_OR_MFA_ROUTES: Array<[method: string, path: RegExp]> = [
   ["DELETE", /^\/provider-settings\/backups\/[^/]+$/],
   ["PATCH", /^\/federation\/nodes\/[^/]+$/],
   ["POST", /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/],
+  ["POST", /^\/device-tests\/(?:runs|uploads\/[^/]+\/chunks\/[^/]+)$/],
   ["POST", /^\/project-transfer\/uploads(?:\/[^/]+\/(?:chunks\/[^/]+|complete))?$/],
 ];
 
