@@ -211,6 +211,7 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/admin\/full-backups(?:\/|$)/,
     /^\/projects\/[^/]+\/profiles(?:\/[^/]+\/(?:versions|activate))?$/,
     /^\/federation\/(?:agent-tokens|nodes|pairings|uplinks)(?:\/[^/]+)?$/,
+    /^\/federation\/agent-tokens\/[^/]+\/access$/,
     /^\/federation\/nodes\/[^/]+\/provider-settings\/sync$/,
     /^\/provider-settings\/(?:apply|backups\/[^/]+\/restore)$/,
     /^\/projects\/[^/]+\/transfer$/,
@@ -219,6 +220,7 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/credential-sync\//,
     // 자동 승인·지침·예약·알림 주소·컴퓨터 연결은 켜 두면 사람이 없어도 계속 효력이 있다.
     /^\/admin\/(?:cli-prompt|ntfy|slack|webhook)-settings$/,
+    /^\/federation\/heartbeat$/,
     // 채팅에 작업 폴더 밖 접근을 계속 허용한다(#293).
     /^\/chats\/[^/]+\/outside-access$/,
     // 작업을 맡길 모델과 컴퓨터를 바꾸거나, 이 컴퓨터의 로그인 정보를 읽게 한다.

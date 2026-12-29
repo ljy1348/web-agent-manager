@@ -1,3 +1,4 @@
+import { canManage } from "../../shared/computer-status";
 import { isProvider } from "../../shared/providers";
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
@@ -291,7 +292,7 @@ export class OrchestrationService {
   private namedComputer(options: TaskOptions): { id: string; name: string } | null | undefined {
     const { computer } = options;
     if (!computer || computer === "auto" || computer === "local") return null;
-    return this.dependencies.federation.list().find((node) => node.id === computer || node.name.toLowerCase() === computer.toLowerCase());
+    return this.dependencies.federation.list().filter(canManage).find((node) => node.id === computer || node.name.toLowerCase() === computer.toLowerCase());
   }
 
   // 작업에 맞는 곳을 고른다. computerId는 ''면 이 컴퓨터, 비우면 계획에 적은 범위다. limited면 컴퓨터별 동시 실행 수를 지킨다.

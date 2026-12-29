@@ -1,3 +1,4 @@
+import { canManage } from "../../shared/computer-status";
 import { REMOTE_CHAT_LINK_BASE } from "../../shared/remote-chat-link";
 import type { AppDatabase } from "../core/database";
 import type { FederationService } from "./federation";
@@ -46,7 +47,7 @@ export class FederationPushPoller {
     if (this.busy || !this.fcm.status().enabled) return;
     this.busy = true;
     try {
-      for (const node of this.federation.list()) {
+      for (const node of this.federation.list().filter(canManage)) {
         try { await this.pollNode(node.id, node.name); } catch { /* 오프라인 노드는 다음 주기에 같은 커서에서 재시도 */ }
       }
     } finally { this.busy = false; }

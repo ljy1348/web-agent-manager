@@ -2,13 +2,14 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import type { AppDatabase } from "../core/database";
 import { requestReauthentication, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
-import { createFederationAgentToken, FederationService } from "../services/federation";
+import { createFederationAgentToken, FederationService, setFederationTokenAccess } from "../services/federation";
 import type { FederationPairingService, FederationUplinkService } from "../services/federation-pairing";
 import { isTunnelSocket, uplinkOf } from "../services/tunnel-uplink";
 import { writeAudit } from "../core/audit";
 import type { PushEventJournal } from "../services/push-event-journal";
 import type { KeepaliveOwner } from "../services/keepalive-owner";
 import { resolveRemoteChatLink } from "../services/federation-push-poller";
+import { parseConnectionAccess } from "../../shared/computer-status";
 import { isRemoteChatLink } from "../../shared/remote-chat-link";
 import { createLogger } from "../core/logger";
 import { stunServers, type DirectLinks, type DirectLinkSettings } from "../services/direct-links";
@@ -76,11 +77,26 @@ export function createFederationLinkRouter(database: AppDatabase, pairing: Feder
   router.get("/federation/uplinks", requireAdmin, (_request, response) => response.json({ uplinks: uplinks.list() }));
   router.post("/federation/uplinks", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response, next) => {
     const { link, name } = request.body ?? {};
+    const access = parseConnectionAccess(request.body?.access ?? "full");
     if (typeof link !== "string" || link.length > 2_000) return response.status(400).json({ error: "연결 링크를 붙여넣어 주세요." });
-    void uplinks.connect(link, typeof name === "string" ? name.slice(0, 80) : "", request.authUser!.id).then((uplink) => {
-      writeAudit(database, request.authUser!.id, "federation.uplink.create", "federation_uplink", uplink.id, { mainUrl: uplink.mainUrl });
+    if (!access) return response.status(400).json({ error: "메인이 할 수 있는 일을 골라 주세요." });
+    void uplinks.connect(link, typeof name === "string" ? name.slice(0, 80) : "", request.authUser!.id, access).then((uplink) => {
+      writeAudit(database, request.authUser!.id, "federation.uplink.create", "federation_uplink", uplink.id, { mainUrl: uplink.mainUrl, access });
       response.status(201).json({ uplink });
     }).catch((error) => { log.warn("메인에 연결하지 못했습니다", { reason: error instanceof Error ? error.message : String(error) }); next(error); });
+  });
+  // 이미 연결한 메인이 할 수 있는 일을 바꾼다. 줄이는 것은 바로, 늘리는 것은 새로 연결할 때처럼 확인하고 한다(#275).
+  const guardWidening = (request: Request, response: Response, next: NextFunction): void => {
+    if (request.body?.access === "view") next();
+    else requireTrustedNetworkOrMfa(request, response, next);
+  };
+  router.put("/federation/agent-tokens/:id/access", requireAdmin, requireNonTemporarySession, guardWidening, (request: AuthenticatedRequest, response) => {
+    const id = String(request.params.id); const access = parseConnectionAccess(request.body?.access);
+    if (!access) return response.status(400).json({ error: "메인이 할 수 있는 일을 골라 주세요." });
+    if (!setFederationTokenAccess(database, id, access)) return response.status(404).json({ error: "연결을 찾을 수 없습니다." });
+    if (access === "view") uplinks.closeDirect();
+    writeAudit(database, request.authUser!.id, "federation.access.update", "federation_agent_token", id, { access });
+    response.json({ access });
   });
   router.delete("/federation/uplinks/:id", requireAdmin, requireNonTemporarySession, (request: AuthenticatedRequest, response) => {
     const id = String(request.params.id);
@@ -114,10 +130,12 @@ export function createFederationRouter(database: AppDatabase, federation: Federa
     response.status(204).end();
   });
   router.post("/federation/agent-tokens", requireAdmin, requireNonTemporarySession, requireTrustedNetworkOrMfa, (request: AuthenticatedRequest, response) => {
-    response.status(201).json({ token: createFederationAgentToken(database, request.authUser!.id) });
+    const access = parseConnectionAccess(request.body?.access ?? "full");
+    if (!access) return response.status(400).json({ error: "메인이 할 수 있는 일을 골라 주세요." });
+    response.status(201).json({ token: createFederationAgentToken(database, request.authUser!.id, access) });
   });
   router.get("/federation/agent-tokens", requireAdmin, (_request, response) => {
-    const tokens = database.prepare("SELECT id, created_at, revoked_at FROM federation_agent_tokens ORDER BY created_at DESC").all();
+    const tokens = database.prepare("SELECT id, access, created_at, revoked_at FROM federation_agent_tokens ORDER BY created_at DESC").all();
     response.json({ tokens });
   });
   router.delete("/federation/agent-tokens/:id", requireAdmin, requireNonTemporarySession, (request, response) => {

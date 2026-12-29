@@ -1,3 +1,4 @@
+import { canManage } from "../../../shared/computer-status";
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScanSearch, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
@@ -722,6 +723,7 @@ const COMPUTER_SETTING_IDS = new Set([...COMPUTER_SETTINGS.map((item) => item.id
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
 export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, previewAvailable, onOpenChat, focusedComputer, onComputerFocused }: SettingsViewProps): React.ReactElement {
   const admin = user.role === "admin";
+  const managedComputers = connectedComputers.filter(canManage);
   const browserStatus = !notificationsSupported ? { label: "미지원", ready: false }
     : notificationPermission === "granted" ? { label: "허용됨", ready: true }
       : notificationPermission === "denied" ? { label: "차단됨", ready: false } : { label: "허용 필요", ready: false };
@@ -751,12 +753,12 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
         // 연결된 컴퓨터가 없으면 컴퓨터 탭이 없어 여기서 이 컴퓨터의 상태와 알림을 다룬다(#273).
         ...(connectedComputers.length ? [] : [{ id: "computer-status", group: "운영", title: "컴퓨터 상태", description: "CPU·메모리·디스크, 이상 알림, AI에게 맡기기", icon: Gauge, render: () => <ComputerStatusPanel focus={focusedComputer} onFocused={onComputerFocused} onOpenChat={onOpenChat} /> } as SettingsItem]),
-        { id: "security-check", group: "계정·보안", title: "보안 점검", description: "열린 포트, 내부망 접속, 방화벽, 업데이트 확인", icon: ShieldAlert, render: () => <SecurityCheckCard nodes={connectedComputers} /> },
-        { id: "logs", group: "운영", title: "서버 로그", description: "이 WAM·연결 컴퓨터 로그 조회", icon: ScrollText, render: () => <ServerLogCard nodes={connectedComputers} /> },
-        { id: "problem-report", group: "운영", title: "문제 신고", description: "최근 오류를 모아 GitHub에 신고", icon: Bug, render: () => <ProblemReportCard nodes={connectedComputers} /> },
-        { id: "provider-settings", group: "운영", title: "공급자 설정 백업·동기화", description: "전역 지침·스킬·훅 백업·복원, 연결 컴퓨터로 보내기", icon: FolderSync, render: () => <ProviderSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
-        ...(connectedComputers.length ? [{ id: "project-transfer", group: "운영", title: "프로젝트 이동", description: "프로젝트를 연결 컴퓨터로 복사하고 실행 환경 재설치", icon: FolderInput, render: () => <ProjectTransferCard nodes={connectedComputers} /> } as SettingsItem,
-          { id: "credential-sync", group: "운영", title: "인증 동기화", description: "연결 컴퓨터에 gh·Codex 로그인 복사, Claude 원격 로그인", icon: KeyRound, render: () => <CredentialSyncCard nodes={connectedComputers} /> } as SettingsItem] : []),
+        { id: "security-check", group: "계정·보안", title: "보안 점검", description: "열린 포트, 내부망 접속, 방화벽, 업데이트 확인", icon: ShieldAlert, render: () => <SecurityCheckCard nodes={managedComputers} /> },
+        { id: "logs", group: "운영", title: "서버 로그", description: "이 WAM·연결 컴퓨터 로그 조회", icon: ScrollText, render: () => <ServerLogCard nodes={managedComputers} /> },
+        { id: "problem-report", group: "운영", title: "문제 신고", description: "최근 오류를 모아 GitHub에 신고", icon: Bug, render: () => <ProblemReportCard nodes={managedComputers} /> },
+        { id: "provider-settings", group: "운영", title: "공급자 설정 백업·동기화", description: "전역 지침·스킬·훅 백업·복원, 연결 컴퓨터로 보내기", icon: FolderSync, render: () => <ProviderSettingsCard nodes={managedComputers} refresh={refreshConnectedComputers} /> },
+        ...(managedComputers.length ? [{ id: "project-transfer", group: "운영", title: "프로젝트 이동", description: "프로젝트를 연결 컴퓨터로 복사하고 실행 환경 재설치", icon: FolderInput, render: () => <ProjectTransferCard nodes={managedComputers} /> } as SettingsItem,
+          { id: "credential-sync", group: "운영", title: "인증 동기화", description: "연결 컴퓨터에 gh·Codex 로그인 복사, Claude 원격 로그인", icon: KeyRound, render: () => <CredentialSyncCard nodes={managedComputers} /> } as SettingsItem] : []),
       ] as SettingsItem[] : []),
       { id: "profile", group: "고급", title: "프로젝트 Agent profile", description: "공급자·작업별 profile 버전 관리", icon: SlidersHorizontal, render: () => <ProjectProfileSettingsCard /> },
       { id: "shadow", group: "고급", title: "Codex structured shadow", description: "구조화 전송 전환 준비 상태", icon: FlaskConical, render: () => <StructuredShadowReadinessCard /> },
@@ -793,7 +795,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       </div>}
       {selected?.render && <div className="settings-detail" aria-label={selected.title}>
         {narrow && <button type="button" className="settings-back" onClick={() => dismiss()}><ChevronLeft size={18} aria-hidden="true" />설정</button>}
-        <React.Fragment key={selected.id}>{COMPUTER_SETTING_IDS.has(selected.id) ? <ComputerScopePicker key={getActiveFederationNode() ?? ""} nodes={connectedComputers}>{selected.render()}</ComputerScopePicker> : selected.render()}</React.Fragment>
+        <React.Fragment key={selected.id}>{COMPUTER_SETTING_IDS.has(selected.id) ? <ComputerScopePicker key={getActiveFederationNode() ?? ""} nodes={managedComputers}>{selected.render()}</ComputerScopePicker> : selected.render()}</React.Fragment>
       </div>}
     </div>
   </section>;

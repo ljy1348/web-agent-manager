@@ -1,3 +1,4 @@
+import { canManage } from "../../shared/computer-status";
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { promisify } from "node:util";
@@ -121,7 +122,7 @@ export class RemoteDelegationService {
 
   // 맡길 수 있는 컴퓨터와 지금 연결돼 있는지를 알려 준다.
   async computers(): Promise<Array<{ id: string; name: string; online: boolean }>> {
-    return Promise.all(this.dependencies.federation.list().map(async (node) => ({
+    return Promise.all(this.dependencies.federation.list().filter(canManage).map(async (node) => ({
       id: node.id, name: node.name,
       online: await this.dependencies.federation.request(node.id, "/federation/ping", "GET", undefined, 5_000).then((reply) => reply.status === 200, () => false),
     })));
@@ -151,7 +152,8 @@ export class RemoteDelegationService {
     const wanted = String(value).trim();
     const nodes = this.dependencies.federation.list();
     const node = nodes.find((item) => item.id === wanted) ?? nodes.find((item) => item.name.toLowerCase() === wanted.toLowerCase());
-    if (!node) throw new Error(`연결된 컴퓨터가 아닙니다: ${wanted}. 가능한 컴퓨터: ${nodes.map((item) => item.name).join(", ") || "없음"}`);
+    if (!node) throw new Error(`연결된 컴퓨터가 아닙니다: ${wanted}. 가능한 컴퓨터: ${nodes.filter(canManage).map((item) => item.name).join(", ") || "없음"}`);
+    if (!canManage(node)) throw new Error(`${node.name}은(는) 상태만 볼 수 있게 연결돼 있어 작업을 맡길 수 없습니다.`);
     return node;
   }
 
@@ -252,7 +254,9 @@ export class RemoteDelegationService {
   private async refreshOnce(id: string): Promise<void> {
     const row = this.row(id);
     if (!row || row.status === "completed" || row.status === "failed") return;
-    if (!this.dependencies.federation.list().some((node) => node.id === row.node_id)) return this.fail(id, "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다.");
+    const node = this.dependencies.federation.list().find((item) => item.id === row.node_id);
+    if (!node) return this.fail(id, "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다.");
+    if (!canManage(node)) return this.fail(id, "그 컴퓨터가 상태만 볼 수 있게 바뀌어 결과를 받을 수 없습니다.");
     let reply: { status: number; body: RemoteReply };
     try {
       if (row.stop_requested_at && row.remote_chat_id && await this.closeChat(row)) return;

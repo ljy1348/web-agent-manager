@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { Server } from "node:http";
 import os from "node:os";
+import { parseConnectionAccess, type ConnectionAccess } from "../../shared/computer-status";
 import type { AppDatabase } from "../core/database";
 import { hashToken } from "../core/security";
 import type { CredentialVault } from "./credential-vault";
@@ -13,7 +14,7 @@ const PAIRING_TTL_MS = 10 * 60_000;
 const MAX_PENDING_PAIRINGS = 20;
 
 interface PendingPairing { privateKey: crypto.KeyObject; publicKey: string; code: string; userId: number; expiresAt: number }
-interface UplinkRow { id: string; main_url: string; node_id: string; secret_credential_id: string; agent_token_id: string; created_at: string }
+interface UplinkRow { id: string; main_url: string; node_id: string; secret_credential_id: string; agent_token_id: string; access: ConnectionAccess; created_at: string }
 
 function pairingError(message: string, statusCode: number): Error {
   return Object.assign(new Error(message), { statusCode });
@@ -53,7 +54,7 @@ export class FederationPairingService {
       hello = unseal(secrets.box, "pc", body.sealed);
     } catch { throw pairingError("연결 요청을 확인하지 못했습니다.", 403); }
     this.pending.delete(id);
-    const node = this.federation.addTunnel(String(hello.name ?? ""), String(hello.agentToken ?? ""), secrets, pairing.userId);
+    const node = this.federation.addTunnel(String(hello.name ?? ""), String(hello.agentToken ?? ""), secrets, pairing.userId, parseConnectionAccess(hello.access) ?? "full");
     return { sealed: seal(secrets.box, "main", { nodeId: node.id, name: node.name }), node };
   }
 }
@@ -68,23 +69,23 @@ export class FederationUplinkService {
     for (const row of this.rows()) await this.open(row);
   }
 
-  list(): Array<{ id: string; main_url: string; created_at: string; state: UplinkState; error: string | null; direct: boolean }> {
-    return this.rows().map((row) => ({ id: row.id, main_url: row.main_url, created_at: row.created_at, state: this.uplinks.get(row.id)?.state ?? "connecting", error: this.uplinks.get(row.id)?.error ?? null, direct: this.uplinks.get(row.id)?.isDirect ?? false }));
+  list(): Array<{ id: string; main_url: string; token_id: string; access: ConnectionAccess; created_at: string; state: UplinkState; error: string | null; direct: boolean }> {
+    return this.rows().map((row) => ({ id: row.id, main_url: row.main_url, token_id: row.agent_token_id, access: row.access, created_at: row.created_at, state: this.uplinks.get(row.id)?.state ?? "connecting", error: this.uplinks.get(row.id)?.error ?? null, direct: this.uplinks.get(row.id)?.isDirect ?? false }));
   }
 
   // 링크로 메인에 이 컴퓨터를 등록한다. 메인에는 이 컴퓨터를 다룰 연결 토큰을 암호화해 넘긴다.
-  async connect(input: string, name: string, userId: number): Promise<{ id: string; mainUrl: string; name: string }> {
+  async connect(input: string, name: string, userId: number, access: ConnectionAccess = "full"): Promise<{ id: string; mainUrl: string; name: string }> {
     const link = parsePairingLink(input);
     const mainUrl = normalizeFederationUrl(link.origin);
     if (mainUrl === new URL(this.publicUrl).origin) throw pairingError("이 링크는 이 컴퓨터에서 만든 것입니다. 연결할 다른 컴퓨터의 WAM에 붙여넣어 주세요.", 400);
     const keys = createKeyPair();
     const secrets = deriveTunnelSecrets(keys.privateKey, link.publicKey, link.code, [link.id, keys.publicKey, link.publicKey]);
-    const agentToken = createFederationAgentToken(this.database, userId);
+    const agentToken = createFederationAgentToken(this.database, userId, access);
     const { id: agentTokenId } = this.database.prepare("SELECT id FROM federation_agent_tokens WHERE token_hash = ?").get(hashToken(agentToken)) as { id: string };
     try {
       const reply = await fetch(`${mainUrl}/api/federation/pair`, {
         method: "POST", headers: { "Content-Type": "application/json" }, redirect: "manual", signal: AbortSignal.timeout(20_000),
-        body: JSON.stringify({ id: link.id, key: keys.publicKey, sealed: seal(secrets.box, "pc", { name: name.trim() || os.hostname(), agentToken }) }),
+        body: JSON.stringify({ id: link.id, key: keys.publicKey, sealed: seal(secrets.box, "pc", { name: name.trim() || os.hostname(), agentToken, access }) }),
       }).catch(() => { throw pairingError(`메인 WAM(${mainUrl})에 접속하지 못했습니다. 인터넷 연결과 메인 상태를 확인해주세요.`, 502); });
       const result = await reply.json().catch(() => null) as { sealed?: string; error?: string } | null;
       if (!reply.ok || !result?.sealed) throw pairingError(result?.error ?? `메인 WAM이 연결을 받지 않았습니다(${reply.status}). 메인도 이 기능이 있는 버전인지 확인해주세요.`, 502);
@@ -127,7 +128,7 @@ export class FederationUplinkService {
   }
 
   private rows(): UplinkRow[] {
-    return this.database.prepare("SELECT * FROM federation_uplinks ORDER BY created_at, id").all() as UplinkRow[];
+    return this.database.prepare("SELECT u.*, t.access FROM federation_uplinks u JOIN federation_agent_tokens t ON t.id = u.agent_token_id ORDER BY u.created_at, u.id").all() as UplinkRow[];
   }
 
   private async open(row: UplinkRow): Promise<void> {

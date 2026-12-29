@@ -1,3 +1,4 @@
+import { canManage } from "../../shared/computer-status";
 import { isSameUsageAccount, type UsageAccountRow } from "../../shared/usage-account";
 import type { FederationService } from "./federation";
 
@@ -51,7 +52,7 @@ export class KeepaliveOwner {
     if (this.busy) return;
     this.busy = true;
     try {
-      const nodes = this.federation.list();
+      const nodes = this.federation.list().filter(canManage);
       if (!nodes.length) return;
       const rows = this.usage()
         .filter((row) => row.data_status === "fresh" && this.now() - Date.parse(row.last_success_at ?? "") < FRESH_MS && !this.covers(row))

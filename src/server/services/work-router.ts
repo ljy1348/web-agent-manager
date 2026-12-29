@@ -1,3 +1,4 @@
+import { canManage } from "../../shared/computer-status";
 import { isProvider } from "../../shared/providers";
 import fs from "node:fs";
 import os from "node:os";
@@ -193,7 +194,7 @@ export class WorkRouter {
     const unavailable: Array<{ id: string; name: string; reason: string }> = [];
     const [own, ...remote] = await Promise.all([
       this.describe().then((value): RoutingComputer => ({ id: null, name: "이 컴퓨터", ...value })),
-      ...(includeRemote ? this.dependencies.federation.list() : []).map(async (node): Promise<RoutingComputer | null> => {
+      ...(includeRemote ? this.dependencies.federation.list().filter(canManage) : []).map(async (node): Promise<RoutingComputer | null> => {
         try {
           const reply = await this.dependencies.federation.request(node.id, "/agent-delegations/capacity", "POST", { project }, CAPACITY_TIMEOUT_MS);
           const value = JSON.parse(Buffer.from(reply.body).toString("utf8")) as Partial<RoutingComputer>;

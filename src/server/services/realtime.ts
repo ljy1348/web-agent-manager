@@ -373,7 +373,7 @@ export class RealtimeHub {
       if (token.length < 32 || token.length > 256) return null;
       const row = this.database.prepare(`SELECT t.id AS token_id, u.id, u.username, u.role, u.access_scope,
         u.last_project_id, u.last_chat_id, u.chat_view_mode FROM federation_agent_tokens t JOIN users u ON u.id = t.created_by
-        WHERE t.token_hash = ? AND t.revoked_at IS NULL AND u.role = 'admin' AND u.temporary_expires_at IS NULL`)
+        WHERE t.token_hash = ? AND t.access = 'full' AND t.revoked_at IS NULL AND u.role = 'admin' AND u.temporary_expires_at IS NULL`)
         .get(hashToken(token)) as (AuthUser & { token_id: string }) | undefined;
       return row ? { user: row, expiresAt: Infinity, temporary: false, sessionId: -1, mobileTrustedDeviceId: null, networkAccessAllowed: 1, serviceTokenId: row.token_id } : null;
     }
@@ -631,7 +631,7 @@ export class RealtimeHub {
       if (!forceAuthorization && now - client.lastAuthValidatedAt < AUTH_REVALIDATE_INTERVAL_MS) return true;
       if (client.serviceTokenId) {
         const row = this.database.prepare(`SELECT 1 FROM federation_agent_tokens t JOIN users u ON u.id = t.created_by
-          WHERE t.id = ? AND t.revoked_at IS NULL AND u.role = 'admin' AND u.temporary_expires_at IS NULL`).get(client.serviceTokenId);
+          WHERE t.id = ? AND t.access = 'full' AND t.revoked_at IS NULL AND u.role = 'admin' AND u.temporary_expires_at IS NULL`).get(client.serviceTokenId);
         if (row) { client.lastAuthValidatedAt = now; return true; }
       } else {
       const row = this.database.prepare(`SELECT u.id, u.role, u.access_scope, u.temporary_expires_at, s.expires_at,

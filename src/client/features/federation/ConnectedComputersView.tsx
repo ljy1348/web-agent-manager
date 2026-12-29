@@ -3,6 +3,7 @@ import { api } from "../../api";
 import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/format";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
+import { canManage } from "../../../shared/computer-status";
 import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
 import { ComputerManageView } from "./ComputerManageView";
 import { ComputerStatusPanel } from "./ComputerStatusPanel";
@@ -95,14 +96,14 @@ export function ConnectedComputersView({
   }
 
   function refreshAll(): void {
-    for (const node of nodes) void refreshNode(node.id);
+    for (const node of nodes.filter(canManage)) void refreshNode(node.id);
   }
 
   useEffect(() => {
     refreshAll();
     const timer = window.setInterval(refreshAll, 30_000);
     return () => window.clearInterval(timer);
-  }, [nodes.map((node) => node.id).join(",")]);
+  }, [nodes.filter(canManage).map((node) => node.id).join(",")]);
 
   async function decide(nodeId: string, approvalId: string, decision: string, answer?: string): Promise<void> {
     await api(`/federation/nodes/${encodeURIComponent(nodeId)}/api/approvals/${approvalId}/decision`, {
@@ -117,7 +118,7 @@ export function ConnectedComputersView({
     return String(found?.label || found?.name || id);
   };
 
-  const managedNode = managed && nodes.find((node) => node.id === managed.id);
+  const managedNode = managed && nodes.find((node) => node.id === managed.id && canManage(node));
   if (managed && (managed.id === null || managedNode)) return <ComputerManageView key={managed.id ?? ""} nodeId={managed.id} name={managedNode?.name ?? MAIN_COMPUTER} onBack={() => closeManaged()}
     onOpenChat={(chatId) => closeManaged(() => onOpenChat(managed.id, chatId))} onOpenWorkspace={(options) => closeManaged(() => onOpenWorkspace(managed.id, options))} />;
 
@@ -135,6 +136,13 @@ export function ConnectedComputersView({
     <ComputerStatusPanel revision={statusRevision} focus={focus} onFocused={onFocused} onOpenChat={onOpenChat} />
     <div className="federation-cards-grid">
       {nodes.map((node) => {
+        if (!canManage(node)) return <article className="card federation-computer-card" key={node.id}>
+          <div className="federation-card-head"><div>
+            <div className="federation-card-title-row"><h3>{node.name}</h3><span className="settings-status">보기만</span></div>
+            <small className="federation-node-url">{computerAddressLabel(node)}</small>
+          </div></div>
+          <p className="muted">상태는 위의 전체 현황에서 봅니다. 채팅과 파일까지 다루려면 그 컴퓨터의 설정 → 컴퓨터 연결에서 권한을 바꾸세요.</p>
+        </article>;
         const snapshot = snapshots[node.id];
         const pendingApprovals = (snapshot?.approvals ?? []).filter((item) => item.status === "pending" || !item.status);
         return <article className="card federation-computer-card" key={node.id}>

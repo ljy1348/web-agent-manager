@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Bot, X } from "lucide-react";
-import { DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type AssistChoices, type ComputerAlert, type HeartbeatStatus, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
+import { canManage, DISK_DANGER_PERCENT, DISK_LIMITS, DISK_WARN_PERCENT, diskLimit, fullestDisk, LOCAL_COMPUTER_ID, MEMORY_LOW_AVAILABLE_PERCENT, memoryUsedPercent, MUTE_HOURS, type AssistChoices, type ComputerAlert, type HeartbeatStatus, type ComputerMode, type ComputerStatus, type DiskLimit, type WatchedComputer } from "../../../shared/computer-status";
 import { api } from "../../api";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { agoLabel, bytes } from "../../lib/format";
@@ -170,7 +170,7 @@ function ComputerDetail({ computer, channelReady, heartbeat, onHeartbeat, onClos
       <div className="computer-detail-body">
         <p className="computer-detail-state">{stateLabel(computer)}</p>
         {!summary && <p className="muted">{missingReason(computer)}</p>}
-        <AssistForm computer={computer} onStarted={(chatId) => dismiss(() => onOpenChat(chatId))} />
+        {canManage(computer) && <AssistForm computer={computer} onStarted={(chatId) => dismiss(() => onOpenChat(chatId))} />}
         {summary && <>
           <dl>
             <DetailRow label={t("측정 시각")}>{formatDate(new Date(summary.measuredAt), { dateStyle: "medium", timeStyle: "medium" })}</DetailRow>

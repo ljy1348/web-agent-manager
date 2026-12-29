@@ -16,6 +16,12 @@ export interface SystemSummary {
   disks: SummaryDisk[];
 }
 
+// 연결한 메인이 할 수 있는 일(#275). full은 채팅·파일·터미널까지 모두, view는 상태 조회만이다.
+export type ConnectionAccess = "full" | "view";
+export const parseConnectionAccess = (value: unknown): ConnectionAccess | null => (value === "full" || value === "view" ? value : null);
+// 채팅·파일을 다루고 작업을 맡길 수 있는 컴퓨터인지 본다. 옛 서버의 목록에는 값이 없다.
+export const canManage = (node: { access?: ConnectionAccess }): boolean => node.access !== "view";
+
 // 상시는 늘 켜 두는 서버, 수시는 껐다 켰다 하는 컴퓨터다.
 export type ComputerMode = "always" | "sometimes";
 // outdated: 응답은 하지만 요약 API가 없는 옛 버전, denied: 연결 토큰이 거절됨.
@@ -25,6 +31,7 @@ export interface ComputerStatus {
   id: string;
   name: string;
   mode: ComputerMode;
+  access: ConnectionAccess;
   state: ComputerState;
   checkedAt: string | null;
   lastResponseAt: string | null;

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import { copyText } from "../../lib/clipboard";
+import { canManage, type ConnectionAccess } from "../../../shared/computer-status";
 import { RemoteUpdate } from "./RemoteUpdate";
 
 export interface ConnectedComputer {
@@ -13,11 +14,13 @@ export interface ConnectedComputer {
   tunnel?: number;
   // 메인 주소를 거치지 않고 두 컴퓨터가 직접 통신하는 중인지.
   direct?: boolean;
+  // 그 컴퓨터가 허용한 일. 옛 서버 응답에는 없고 모두 관리할 수 있다(#275).
+  access?: ConnectionAccess;
   created_at: string;
   updated_at: string;
 }
 
-interface Uplink { id: string; main_url: string; created_at: string; state: "connecting" | "connected" | "rejected"; error?: string | null; direct?: boolean }
+interface Uplink { id: string; token_id?: string; access?: ConnectionAccess; main_url: string; created_at: string; state: "connecting" | "connected" | "rejected"; error?: string | null; direct?: boolean }
 
 const UPLINK_STATE_LABELS: Record<Uplink["state"], string> = { connecting: "연결하는 중", connected: "연결됨", rejected: "메인에서 연결을 해제함" };
 
@@ -26,16 +29,25 @@ export function computerAddressLabel(node: ConnectedComputer): string {
   return node.tunnel ? `링크로 연결 · 암호화${node.direct ? " · 직접 통신 중" : ""}` : node.base_url;
 }
 
+// 이 컴퓨터를 연결한 메인이 무엇까지 할 수 있는지 고른다(#275).
+function AccessSelect({ value, label, disabled, onChange }: { value: ConnectionAccess; label: string; disabled: boolean; onChange(value: ConnectionAccess): void }): React.ReactElement {
+  return <select aria-label={label} value={value} disabled={disabled} onChange={(event) => onChange(event.target.value as ConnectionAccess)}>
+    <option value="full">모두 관리</option><option value="view">보기만</option>
+  </select>;
+}
+
 export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedComputer[]; refresh(): Promise<void> }): React.ReactElement {
   const [name, setName] = useState("");
   const [url, setUrl] = useState("");
   const [token, setToken] = useState("");
   const [issuedToken, setIssuedToken] = useState("");
-  const [tokens, setTokens] = useState<Array<{ id: string; created_at: string; revoked_at: string | null }>>([]);
+  const [tokens, setTokens] = useState<Array<{ id: string; access?: ConnectionAccess; created_at: string; revoked_at: string | null }>>([]);
   const [link, setLink] = useState<{ link: string; expiresAt: string } | null>(null);
   const [receivedLink, setReceivedLink] = useState("");
   const [ownName, setOwnName] = useState("");
   const [uplinks, setUplinks] = useState<Uplink[]>([]);
+  const [access, setAccess] = useState<ConnectionAccess>("full");
+  const [tokenAccess, setTokenAccess] = useState<ConnectionAccess>("full");
   const [direct, setDirect] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
@@ -62,7 +74,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
   async function connectToMain(event: React.FormEvent): Promise<void> {
     event.preventDefault(); setBusy(true); setStatus("");
     try {
-      const data = await api("/federation/uplinks", { method: "POST", body: JSON.stringify({ link: receivedLink, name: ownName }) });
+      const data = await api("/federation/uplinks", { method: "POST", body: JSON.stringify({ link: receivedLink, name: ownName, access }) });
       setReceivedLink(""); setOwnName(""); loadUplinks(); loadTokens();
       setStatus(`메인에 "${data.uplink.name}"(으)로 연결했습니다.`);
     } catch (error: any) { setStatus(error?.message || "메인에 연결하지 못했습니다."); }
@@ -77,6 +89,17 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
     finally { setBusy(false); }
   }
 
+  // 이미 연결한 메인이 할 수 있는 일을 바꾼다. 보기만으로 줄이면 그쪽에서 열어 둔 화면이 바로 끊긴다.
+  async function changeAccess(tokenId: string, value: ConnectionAccess): Promise<void> {
+    if (value === "view" && !window.confirm("보기만으로 바꿀까요? 메인에서 연 이 컴퓨터의 채팅·터미널·파일 화면이 바로 끊기고, 메인이 맡긴 작업의 결과도 돌려보내지 않습니다. 이 컴퓨터에서 도는 채팅은 계속됩니다.")) return;
+    setBusy(true); setStatus("");
+    try {
+      await api(`/federation/agent-tokens/${tokenId}/access`, { method: "PUT", body: JSON.stringify({ access: value }) });
+      setStatus(value === "view" ? "메인은 이제 이 컴퓨터의 상태만 볼 수 있습니다." : "메인이 이 컴퓨터를 모두 관리할 수 있습니다. 메인에는 1분 안에 반영됩니다.");
+    } catch (error: any) { setStatus(error?.message || "권한을 바꾸지 못했습니다."); }
+    finally { loadUplinks(); loadTokens(); setBusy(false); }
+  }
+
   async function removeUplink(uplink: Uplink): Promise<void> {
     if (!window.confirm("메인과의 연결을 끊을까요? 이 컴퓨터의 채팅과 파일은 그대로 있습니다.")) return;
     setBusy(true);
@@ -88,7 +111,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
   async function issueToken(): Promise<void> {
     setBusy(true); setStatus("");
     try {
-      const data = await api("/federation/agent-tokens", { method: "POST" });
+      const data = await api("/federation/agent-tokens", { method: "POST", body: JSON.stringify({ access: tokenAccess }) });
       setIssuedToken(data.token);
       loadTokens();
       setStatus("연결 토큰을 만들었습니다. 이 값은 다시 표시되지 않습니다.");
@@ -135,20 +158,22 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
     </section>
     <form className="slack-settings-form federation-link" onSubmit={(event) => void connectToMain(event)}>
       <strong>이 컴퓨터를 다른 WAM에 연결</strong>
-      <p className="muted">메인에서 만든 링크를 붙여넣으세요. 메인의 관리자가 이 컴퓨터의 채팅, 파일, 터미널을 모두 다룰 수 있게 됩니다.</p>
+      <p className="muted">메인에서 만든 링크를 붙여넣으세요.</p>
       <label>받은 링크<input value={receivedLink} onChange={(event) => setReceivedLink(event.target.value)} type="password" autoComplete="off" required /></label>
       <label>메인에 보일 이름<input value={ownName} onChange={(event) => setOwnName(event.target.value)} placeholder="비우면 컴퓨터 이름" maxLength={76} /></label>
+      <label>메인이 할 수 있는 일<AccessSelect label="메인이 할 수 있는 일" value={access} disabled={busy} onChange={setAccess} /></label>
+      <p className="muted">{access === "view" ? "메인은 이 컴퓨터의 CPU·메모리·디스크 상태와 버전만 봅니다. 채팅, 파일, 터미널, 업데이트는 이 컴퓨터가 모두 거절합니다." : "메인의 관리자가 이 컴퓨터의 채팅, 파일, 터미널을 모두 다룰 수 있습니다."}</p>
       <div className="slack-settings-actions"><button disabled={busy || !receivedLink.trim()}>연결</button></div>
     </form>
-    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>메인 {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.direct ? " · 직접 통신 중" : ""}{uplink.error ? ` · ${uplink.error}` : ""}</small></span><button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>연결 끊기</button></div>)}
-    {direct !== null && (nodes.some((node) => node.tunnel) || uplinks.length > 0) && <>
+    {uplinks.map((uplink) => <div className="session-security-row" key={uplink.id}><span><strong>메인 {uplink.main_url}</strong><small>{UPLINK_STATE_LABELS[uplink.state]}{uplink.direct ? " · 직접 통신 중" : ""}{uplink.error ? ` · ${uplink.error}` : ""}</small></span>{uplink.token_id && <AccessSelect label={`${uplink.main_url}이 할 수 있는 일`} value={uplink.access ?? "full"} disabled={busy} onChange={(value) => void changeAccess(uplink.token_id!, value)} />}<button type="button" disabled={busy} onClick={() => void removeUplink(uplink)}>연결 끊기</button></div>)}
+    {direct !== null && (nodes.some((node) => node.tunnel && canManage(node)) || uplinks.some((uplink) => uplink.access !== "view")) && <>
       <label className="idle-toggle"><input type="checkbox" checked={direct} disabled={busy} onChange={(event) => void changeDirect(event.target.checked)} />가능하면 두 컴퓨터가 직접 통신</label>
       <p className="muted idle-note">파일과 화면이 메인 주소를 거치지 않아 빨라집니다. 안 되는 망이면 지금처럼 메인 주소를 거칩니다. 서로의 위치를 찾을 때 Cloudflare와 Google의 공개 서버에 IP 주소가 보이지만, 채팅이나 파일 내용은 보내지 않습니다.</p>
     </>}
     <details className="federation-manual"><summary>주소와 토큰으로 직접 연결 (같은 내부망·Tailscale)</summary>
-    <div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void issueToken()}>이 컴퓨터의 연결 토큰 만들기</button></div>
+    <div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void issueToken()}>이 컴퓨터의 연결 토큰 만들기</button><AccessSelect label="새 토큰으로 할 수 있는 일" value={tokenAccess} disabled={busy} onChange={setTokenAccess} /></div>
     {issuedToken && <div className="mfa-secret"><small>한 번만 표시되는 연결 토큰</small><code>{issuedToken}</code><button type="button" onClick={() => { copyText(issuedToken); setStatus("토큰을 복사했습니다."); }}>복사</button><button type="button" onClick={() => setIssuedToken("")}>가리기</button></div>}
-    {tokens.filter((item) => !item.revoked_at).map((item) => <div className="session-security-row" key={item.id}><span><strong>발급된 토큰</strong><small>{item.created_at}</small></span><button type="button" disabled={busy} onClick={() => void revokeToken(item.id)}>폐기</button></div>)}
+    {tokens.filter((item) => !item.revoked_at).map((item) => <div className="session-security-row" key={item.id}><span><strong>발급된 토큰</strong><small>{item.created_at}</small></span><AccessSelect label={`${item.created_at} 토큰으로 할 수 있는 일`} value={item.access ?? "full"} disabled={busy} onChange={(value) => void changeAccess(item.id, value)} /><button type="button" disabled={busy} onClick={() => void revokeToken(item.id)}>폐기</button></div>)}
     <form className="slack-settings-form" onSubmit={(event) => void addNode(event)}>
       <strong>다른 컴퓨터 추가</strong>
       <label>이름<input value={name} onChange={(event) => setName(event.target.value)} placeholder="작업용 PC" maxLength={80} required /></label>
@@ -158,7 +183,7 @@ export function FederationSettingsCard({ nodes, refresh }: { nodes: ConnectedCom
       <div className="slack-settings-actions"><button className="primary" disabled={busy}>연결 확인·추가</button></div>
     </form>
     </details>
-    {nodes.map((node) => <div className="session-security-row" key={node.id}><span><strong>{node.name}</strong><small>{computerAddressLabel(node)}</small><RemoteUpdate node={node} /></span><button type="button" disabled={busy} onClick={() => void removeNode(node)}>연결 해제</button></div>)}
+    {nodes.map((node) => <div className="session-security-row" key={node.id}><span><strong>{node.name}</strong><small>{computerAddressLabel(node)}{canManage(node) ? "" : " · 보기만"}</small>{canManage(node) && <RemoteUpdate node={node} />}</span><button type="button" disabled={busy} onClick={() => void removeNode(node)}>연결 해제</button></div>)}
     {status && <span className="attachment-status" aria-live="polite">{status}</span>}
   </article>;
 }

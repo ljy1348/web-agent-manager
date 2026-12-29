@@ -90,7 +90,7 @@ describe("맡기기 API (#273)", () => {
     queue: { enqueueIdempotent: (chatId: number, text: string) => { sent.push({ chatId, text }); return { item: { id: "q" }, replayed: false }; }, deliverFirst: async () => true } as never,
     projectless: () => projectlessProject(database, { dataDir: folder, projectsDir: folder } as never), readSummary: () => summary(), readProcesses: () => [process(1, "node", 1, 1)],
   });
-  const computer = (id: string): ComputerStatus => ({ id, name: id, mode: "always", state: "online", checkedAt: null, lastResponseAt: null, summary: summary() });
+  const computer = (id: string): ComputerStatus => ({ id, name: id, mode: "always", access: "full", state: "online", checkedAt: null, lastResponseAt: null, summary: summary() });
   async function serve(request: (...args: any[]) => Promise<unknown> = async () => { throw new Error("부르면 안 됨"); }, ids = ["local", "a"]) {
     const alerts = new ComputerAlertService(database, { notify: async () => undefined });
     const app = express();

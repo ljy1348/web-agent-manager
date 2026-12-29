@@ -152,6 +152,7 @@ export default {
   "이 컴퓨터가 꺼지면 WAM도 꺼져서 스스로 알리지 못합니다. Healthchecks.io 같은 외부 감시를 연결하면 1분마다 신호를 보내고, 끊기면 그 서비스가 알립니다.": "If this computer goes off, WAM goes off too and can't alert you. Connect an outside monitor such as Healthchecks.io: WAM sends it a signal every minute, and the monitor alerts you when the signals stop.",
   "이 컴퓨터가 연결을 거절했습니다. 연결을 지우고 새 링크로 다시 연결해 주세요.": "This computer refused the connection. Remove it and connect again with a new link.",
   "이 컴퓨터가 응답하지 않습니다. 다시 연결되면 맡겨 주세요.": "This computer is not responding. Try again when it reconnects.",
+  "이 컴퓨터는 상태만 볼 수 있게 연결돼 있습니다. 바꾸려면 그 컴퓨터의 설정 → 컴퓨터 연결에서 권한을 바꿔 주세요.": "This computer is connected for viewing status only. To change this, open Settings → Computer connections on that computer and change its access.",
   "이 컴퓨터를 켜 두는 방식": "How this computer is used",
   "이 컴퓨터의 WAM을 업데이트하면 맡길 수 있습니다.": "Update WAM on this computer to use this.",
   "이 컴퓨터의 WAM이 옛 버전이라 상태를 볼 수 없습니다. 새 버전으로 업데이트해 주세요.": "WAM on this computer is too old to report its status. Please update it.",

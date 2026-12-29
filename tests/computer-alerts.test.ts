@@ -29,7 +29,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); database.close(); f
 
 // 컴퓨터 한 대의 상태를 만든다. free는 남은 메모리 비율이다.
 function computer(id: string, state: ComputerState, mode: ComputerMode = "always", disks: SummaryDisk[] = [disk("/", 50)], free = 50): ComputerStatus {
-  return { id, name: id === "local" ? "" : id, mode, state, checkedAt: null, lastResponseAt: null, summary: state === "online" ? { measuredAt: "", version: "1", platform: "linux", container: false, uptimeSeconds: 1, cpu: { percent: 1, cores: 1, scope: "computer" }, memory: { total: 100 * GIB, available: free * GIB, scope: "computer" }, disks } : null };
+  return { id, name: id === "local" ? "" : id, mode, access: "full", state, checkedAt: null, lastResponseAt: null, summary: state === "online" ? { measuredAt: "", version: "1", platform: "linux", container: false, uptimeSeconds: 1, cpu: { percent: 1, cores: 1, scope: "computer" }, memory: { total: 100 * GIB, available: free * GIB, scope: "computer" }, disks } : null };
 }
 // 1분마다 한 번씩 차례대로 확인한 것처럼 돌린다.
 async function minutes(...steps: ComputerStatus[][]): Promise<string[]> {

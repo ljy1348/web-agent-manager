@@ -39,7 +39,7 @@ async function open(page: Page, width: number, height: number, language = "ko") 
     const responses: Record<string, unknown> = {
       "/api/auth/me": { user: { id: 1, username: "sample", role: "admin" }, csrfToken: "sample" }, "/api/providers": { providers: [{ id: "claude", label: "Claude" }] },
       "/api/projects": { projects: [{ id: 1, name: "shop-web", path: "/workspace/shop-web" }] }, "/api/chats": { chats: [] }, "/api/approvals": { approvals: [] }, "/api/usage": { usage: [] },
-      "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/system": {}, "/api/runtime": {}, "/api/federation/computers": { computers: state.computers, channelReady: state.channelReady },
+      "/api/slack": { enabled: false }, "/api/ntfy": { enabled: false }, "/api/system": {}, "/api/runtime": {}, "/api/federation/computers": { computers: state.computers, channelReady: state.channelReady, heartbeat: { configured: false, host: null, lastSuccessAt: null, error: null } },
       "/api/federation/nodes": { nodes: state.computers.slice(1).map(({ id, name }) => ({ id, name, base_url: "http://192.0.2.1:14003" })) },
     };
     return route.fulfill({ json: responses[pathname] ?? { projects: [], approvals: [], usage: [], providers: [], chats: [] } });

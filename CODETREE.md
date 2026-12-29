@@ -255,7 +255,7 @@
 | `src/client/use-catch-up.ts`, `tests/e2e/chat-catch-up.spec.ts` | `useCatchUp`, `firstNewReply` | 앱에 돌아왔을 때 최신 내용을 받는 중인지와 새 답변이 시작되는 자리를 정한다(#260). |
 | `src/client/features/chat/QuickPromptMenu.tsx` | `QuickPromptMenu` | 자주 쓰는 문구를 골라 넣거나 바로 보내고, 추가·수정·삭제한다(#160) |
 | `src/server/services/quick-prompts.ts` | `QuickPromptService` | 계정마다 자주 쓰는 문구를 저장한다. API는 `routes/quick-prompt-routes.ts`(#160) |
-| `src/server/services/federation-pairing.ts` | `FederationPairingService`, `FederationUplinkService` | 일회용 링크로 짝을 맺고, 추가한 컴퓨터에서 메인으로 가는 연결을 저장·유지·해제한다(#167) |
+| `src/server/services/federation-pairing.ts` | `FederationPairingService`, `FederationUplinkService` | 일회용 링크로 짝을 맺고, 추가한 컴퓨터에서 메인으로 가는 연결을 저장·유지·해제한다(#167). 연결할 때 메인의 권한(`모두 관리`/`보기만`)을 정한다(#275) |
 | `src/server/services/tunnel-hub.ts` | `TunnelHub` | 메인 쪽 통로. 컴퓨터가 걸어 둔 연결을 모아 HTTP·WebSocket 요청마다 꺼내 쓴다(#167) |
 | `src/server/services/direct-links.ts`, `tests/direct-link.test.ts` | `DirectLinks`, `DirectLinkSettings`, `stunServers` | 메인이 링크로 연결한 컴퓨터마다 직접 통신을 시도하고 끊기면 기존 통로로 돌린다(#167) |
 | `src/server/services/direct-transport.ts` | `DirectTransport` | 직접 통신 프로세스를 켜고 접속 정보와 통로를 주고받는다(#167) |
@@ -329,7 +329,7 @@
 | `src/client/features/federation/RemoteUpdate.tsx` | `RemoteUpdate` | 연결된 컴퓨터의 버전 표시와 메인에서 업데이트(#182) |
 | `src/client/features/settings/ServerLogCard.tsx` | `ServerLogCard` | 설정의 관리자 전용 서버 로그 카드. 이 WAM 또는 연결 컴퓨터를 골라 종류·날짜·레벨·검색어로 조회하고, 연결 컴퓨터는 `/federation/nodes/:id/api/logs/server` 중계로 같은 API를 쓴다. 최신 줄이 아래에 오므로 불러올 때마다 끝으로 스크롤한다(#116). |
 | `src/client/features/settings/SecurityCheckCard.tsx` | `SecurityCheckCard` | 이 WAM과 연결된 컴퓨터를 함께 보안 점검하고 컴퓨터별로 결과를 보여 주는 관리자 카드(#269) |
-| `src/server/services/federation.ts` | `authenticateFederationAgent`, `FederationService` | 연결 컴퓨터 토큰 인증과 원격 API 중계. 양쪽 허용 목록(토큰 인증 경로·중계 경로)에 있는 API만 통과한다. 로그는 조회 경로 `logs/server`만 열고 쓰기 경로 `logs/client`는 막는다(#116). 큰 본문은 메모리에 올리지 않는 `upload()`로 같은 경로 검증을 거쳐 스트리밍한다(#137). `assertRemoteRoute`는 다른 컴퓨터에 보낼 수 있는 주소인지 검사하며 테스트의 가짜 연결도 함께 쓴다(#173). |
+| `src/server/services/federation.ts` | `authenticateFederationAgent`, `FederationService` | 연결 컴퓨터 토큰 인증과 원격 API 중계. 양쪽 허용 목록(토큰 인증 경로·중계 경로)에 있는 API만 통과한다. `보기만` 토큰은 상태 조회(`VIEW_ROUTES`)만 받고 나머지는 연결된 컴퓨터가 거절한다(#275). 로그는 조회 경로 `logs/server`만 열고 쓰기 경로 `logs/client`는 막는다(#116). 큰 본문은 메모리에 올리지 않는 `upload()`로 같은 경로 검증을 거쳐 스트리밍한다(#137). `assertRemoteRoute`는 다른 컴퓨터에 보낼 수 있는 주소인지 검사하며 테스트의 가짜 연결도 함께 쓴다(#173). |
 | `src/server/services/provider-settings.ts` | `ProviderSettingsService`, `parseSettingsProviders`, `SETTINGS_PROVIDERS` | 공급자별 전역 지침·사용자 스킬·사용자 훅(Claude는 settings.json의 hooks 키만, Codex는 hooks.json, Grok은 hooks/*.json, agy는 `~/.gemini/config`의 hooks.json)을 번들로 만들고 적용·백업·복원한다. 적용은 선택 공급자의 관리 범위를 번들과 같게 맞추며(없는 스킬·훅 제거) 직전 상태를 자동 백업한다. 자격증명·WAM 자체 훅/스킬 symlink·Codex `.system`·Claude `skills/synced`·config.toml은 제외하고, 받은 번들 경로는 관리 범위 밖이면 거부한다(#135, #136). 받는 쪽이 Windows면 `windowsCompatibilityWarnings`로 Linux 경로·bash/sh 훅 명령과 스킬의 .sh 스크립트를 찾아 적용 결과 `warnings`로 알린다(적용은 막지 않음, #140). 옛 버전이 만든 번들은 그때 다루던 지침 파일만 지운다(#229). 동기화·복원은 홈 밖으로 이어지는 링크에 쓰지 않는다(`assertInsideHome`). |
 | `src/server/routes/provider-settings-routes.ts` | `createProviderSettingsRouter`, `PROVIDER_SETTINGS_APPLY_PATH` | 설정 요약·백업 목록/생성/복원/삭제, federation 토큰으로 받는 번들 적용(인증 뒤 32MB 파서), 연결 컴퓨터 설정 모드(PATCH `/federation/nodes/:id`)와 메인 따르기 컴퓨터로의 동기화 API(#135, #136). |
 | `src/client/features/settings/ProviderSettingsCard.tsx` | `ProviderSettingsCard` | 설정 운영 그룹의 공급자 설정 백업·동기화 카드. 이 WAM/연결 컴퓨터(중계)를 골라 요약·백업·복원하고, 이 WAM에서는 컴퓨터별 메인 따르기/따로 구성과 지금 동기화를 제공한다(#135, #136). |

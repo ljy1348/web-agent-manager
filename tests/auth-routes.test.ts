@@ -316,7 +316,7 @@ describe("인증 라우트 보안", () => {
   // 본인 확인 없이 둬도 되는 관리자 작업. 새 관리자 API를 만들면 여기에 넣을지 본인 확인 목록에 넣을지 정해야 한다.
   const ORDINARY_ADMIN_ROUTES = new Set([
     // 에이전트에게 일을 시키고 멈추는 평소 작업. 채팅 입력과 같은 권한이다.
-    "POST /projects", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
+    "POST /projects", "POST /folders", "POST /projects/1/profile-draft", "POST /github/projects", "POST /chats/1/terminal-snapshots", "POST /session-backups/1/restore", "POST /chats", "POST /chats/worktree",
     "POST /chats/1/model", "POST /chats/1/rename", "POST /chats/1/attachments", "POST /chats/1/start", "POST /chats/1/stop", "POST /chats/1/queue/1/interrupt-send", "POST /chats/1/cli-queue/send-now",
     "POST /chats/1/interrupt", "POST /chats/1/mode-cycle", "POST /chats/1/fork", "POST /chats/1/continue", "POST /chats/1/rewind", "POST /chats/1/backup", "PUT /chats/1/account", "PUT /chats/1/limit-handover",
     "PUT /chats/1/pr-watch", "POST /chats/1/assignment", "POST /chats/1/assignment/resume", "POST /chats/1/goal", "PUT /chats/1/orchestration", "POST /orchestrations/1/act", "POST /orchestrations/1/answer",
@@ -394,6 +394,7 @@ describe("인증 라우트 보안", () => {
     expect(requiresRecentReauthentication("POST", "/projects/1/github/pr/3/auto-merge")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/projects/1/git/hunks/decision")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/federation/agent-tokens")).toBe(true);
+    expect(requiresRecentReauthentication("PUT", "/federation/agent-tokens/token-1/access")).toBe(true);
     expect(requiresRecentReauthentication("POST", "/federation/nodes")).toBe(true);
     expect(requiresRecentReauthentication("DELETE", "/federation/nodes/node-1")).toBe(true);
     expect(requiresRecentReauthentication("DELETE", "/federation/nodes/node-1/api/chats/9")).toBe(true);

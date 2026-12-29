@@ -54,10 +54,10 @@ export class ComputerStatusService {
     const local = this.readLocal();
     const measured = local?.measuredAt ?? null;
     return [
-      { id: LOCAL_COMPUTER_ID, name: "", mode: rows.get(LOCAL_COMPUTER_ID)?.mode ?? "always", state: local ? "online" : "checking", checkedAt: measured, lastResponseAt: measured, summary: local },
+      { id: LOCAL_COMPUTER_ID, name: "", access: "full", mode: rows.get(LOCAL_COMPUTER_ID)?.mode ?? "always", state: local ? "online" : "checking", checkedAt: measured, lastResponseAt: measured, summary: local },
       ...this.federation.list().map((node): ComputerStatus => {
         const row = rows.get(node.id);
-        return { id: node.id, name: node.name, mode: row?.mode ?? "sometimes", lastResponseAt: row?.lastResponseAt ?? null, ...(this.checked.get(node.id) ?? { state: "checking", checkedAt: null, summary: null }) };
+        return { id: node.id, name: node.name, access: node.access, mode: row?.mode ?? "sometimes", lastResponseAt: row?.lastResponseAt ?? null, ...(this.checked.get(node.id) ?? { state: "checking", checkedAt: null, summary: null }) };
       }),
     ];
   }

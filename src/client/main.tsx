@@ -6,6 +6,7 @@ import "./styles.css";
 import "./workbench.css";
 import { byRecentChat } from "./lib/chat-order";
 import { chatActivity } from "./lib/approvals";
+import { canManage } from "../shared/computer-status";
 import { isComputerAlertLink, isNotificationLink, isRemoteChatLink } from "../shared/remote-chat-link";
 import { AttentionPanel, type AttentionAlert, type AttentionRequest } from "./components/AttentionPanel";
 import { MAIN_COMPUTER, useOtherComputerChats, type ComputerChats, useProjectChatsElsewhere } from "./use-other-computer-chats";
@@ -269,7 +270,9 @@ function App(): React.ReactElement {
   const [usage, setUsage] = useState<Json[]>([]); const [system, setSystem] = useState<Json>({}); const [runtime, setRuntime] = useState<Json>({}); const [slack, setSlack] = useState<Json>({}); const [ntfy, setNtfy] = useState<Json>({}); const [approvals, setApprovals] = useState<Json[]>([]); const [sessionBackups, setSessionBackups] = useState<Json[]>([]); const [socket, setSocket] = useState<WebSocket | null>(null); const [error, setError] = useState("");
   const [providerCapabilities, setProviderCapabilities] = useState<Json[]>([]);
   const [deploymentSecurity, setDeploymentSecurity] = useState<Json>({ issues: [] });
-  const [connectedComputers, setConnectedComputers] = useState<ConnectedComputer[]>([]);
+  const [allComputers, setAllComputers] = useState<ConnectedComputer[]>([]);
+  // 채팅과 파일을 여는 화면에는 관리할 수 있는 컴퓨터만 쓴다. 상태만 보는 컴퓨터는 컴퓨터 탭과 설정에만 나온다(#275).
+  const connectedComputers = useMemo(() => allComputers.filter(canManage), [allComputers]);
   // 이상 알림을 눌러 들어와 상세 창을 펼칠 컴퓨터(#273)
   const [focusedComputer, setFocusedComputer] = useState<string | null>(null);
   const clearFocusedComputer = (): void => setFocusedComputer(null);
@@ -381,7 +384,7 @@ function App(): React.ReactElement {
     setMessages([]);
     setHasMoreMessages(false);
     setAccounts([]);
-    setConnectedComputers([]);
+    setAllComputers([]);
     setComputersLoaded(false);
     setActiveFederationNode(null);
     activeNodeIdRef.current = null;
@@ -402,13 +405,13 @@ function App(): React.ReactElement {
 
   async function refreshConnectedComputers(): Promise<void> {
     const data = await api("/federation/nodes");
-    setConnectedComputers(data.nodes || []);
+    setAllComputers(data.nodes || []);
     setComputersLoaded(true);
   }
   useEffect(() => {
     if (loading) return;
     if (user?.role !== "admin" || temporary) {
-      setConnectedComputers([]);
+      setAllComputers([]);
       setComputersLoaded(false);
       if (activeNodeIdRef.current !== null) {
         setActiveFederationNode(null);
@@ -1773,7 +1776,7 @@ function App(): React.ReactElement {
       {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
       {project && !project.projectless && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
     </div>
-    <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title="모든 컴퓨터의 권한 요청 보기" onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>답변 필요 {attention.count}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
+    <nav>{TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title="모든 컴퓨터의 권한 요청 보기" onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>답변 필요 {attention.count}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
@@ -1785,10 +1788,10 @@ function App(): React.ReactElement {
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} openNewChat={openNewChat} />}
       {tab === "schedules" && <SchedulesView key={`schedules:${workspaceKey}`} user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}
       {tab === "tools" && <ToolsView key={`tools:${workspaceKey}`} project={project} />}
-      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} previewAvailable={Boolean(appUpdate.status?.preview && appUpdate.status.canInstall)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} />}
+      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} previewAvailable={Boolean(appUpdate.status?.preview && appUpdate.status.canInstall)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={allComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} />}
       </ScreenErrorBoundary>
     </main>
-    {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} /></main>}
+    {tab === "computers" && allComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={allComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} /></main>}
     {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
@@ -1797,7 +1800,7 @@ function App(): React.ReactElement {
       <button type="button" className="mobile-more-backdrop" aria-label="더보기 닫기" onClick={() => dismissMobileMore()} />
       <section id="mobile-more-menu" className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="더보기">
         <div className="mobile-more-head"><div><strong>더보기</strong><small>관리 화면과 설정</small></div><button type="button" aria-label="더보기 닫기" onClick={() => dismissMobileMore()}><X size={20} /></button></div>
-        <div className="mobile-more-grid">{MOBILE_MORE_TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? "CLI 로그인 필요" : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
+        <div className="mobile-more-grid">{MOBILE_MORE_TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? "CLI 로그인 필요" : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
       </section>
     </>}
     {showAttention && attention.count > 0 && <AttentionPanel requests={attention.requests} alerts={attention.alerts} decide={decideOn} onClose={() => dismissAttention()}

@@ -2286,7 +2286,7 @@ input, select, textarea { border-radius: 10px !important; }
 .federation-head { display: flex; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; gap: 12px 20px; margin-bottom: 16px; }
 .federation-head-title h2 { margin: 2px 0 0; }
 .federation-toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 10px; min-width: 0; }
-.federation-page select { min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: #fff; font: inherit; }
+:is(.federation-page, .federation-settings-card) select { min-width: 0; height: 38px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 7px; background: #fff; font: inherit; }
 .federation-toolbar select { width: 220px; max-width: 100%; font-weight: 600; }
 .federation-node-url { color: var(--muted); font: 11px var(--font-code); overflow-wrap: anywhere; }
 .federation-layout { display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 16px; align-items: start; }
@@ -2313,6 +2313,10 @@ input, select, textarea { border-radius: 10px !important; }
 .federation-usage b { font-size: 12px; }
 .federation-usage span { display: block; color: var(--muted); font-size: 12px; }
 .federation-settings-card .mfa-secret code { overflow-wrap: anywhere; }
+.federation-settings-card .session-security-row { flex-wrap: wrap; }
+.federation-settings-card .session-security-row > span { flex: 1 1 180px; }
+.federation-settings-card .session-security-row strong { overflow-wrap: anywhere; }
+.federation-settings-card .session-security-row > :is(select, button) { flex: 0 0 auto; }
 .project-bar .computer-select { min-width: 150px; max-width: 210px; }
 .model-bar-summary .summary-mode { display: inline-flex; align-items: center; flex: none; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); background: #f8fafc; color: var(--ink); font: 600 11px/1.3 var(--font-code); white-space: nowrap; }
 .federation-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
@@ -2322,6 +2326,7 @@ input, select, textarea { border-radius: 10px !important; }
 .federation-node-url { display: block; overflow-wrap: anywhere; }
 .federation-card-title-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .federation-card-title-row h3 { margin: 0; font-size: 16px; overflow-wrap: anywhere; }
+.federation-card-title-row .settings-status { margin-left: 0; white-space: nowrap; }
 .federation-card-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .federation-card-section { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); min-width: 0; }
 .federation-card-section > strong { font-size: 12px; color: var(--muted); }
