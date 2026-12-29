@@ -42,7 +42,7 @@ export function ScanFiles({ files }: { files: ScanFileChoice | null }): React.Re
   return <>{unconverted}<details><summary>커밋하지 않은 파일 {files.total}개{left ? ` 중 ${left}개 뺌` : "도 보냅니다"}</summary><div className="scan-files">
     <button type="button" onClick={() => files.choose(files.chosen.length < files.files.length ? files.files : [])}>{files.chosen.length < files.files.length ? "모두 넣기" : "모두 빼기"}</button>
     {files.files.map((file) => <label className="check-row" key={file}><input type="checkbox" checked={files.chosen.includes(file)} onChange={(event) => files.choose(event.target.checked ? [...files.chosen, file] : files.chosen.filter((item) => item !== file))} /><span>{file}</span></label>)}
-    {files.total > files.files.length && <p className="project-form-note">너무 많아 {files.files.length}개만 보여 주고 보냅니다. 나머지도 보내려면 먼저 커밋해 주세요.</p>}
+    {files.total > files.files.length && <p className="project-form-note">너무 많아 {files.files.length}개만 보여 주고 보냅니다. 나머지도 보내려면 필요 없는 파일을 .gitignore에 적어 줄이거나, Git을 쓰는 폴더면 먼저 커밋해 주세요.</p>}
   </div></details></>;
 }
 

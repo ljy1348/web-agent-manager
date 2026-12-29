@@ -17,6 +17,8 @@ export const MAX_BUNDLE_BYTES = 40 * 1024 * 1024;
 // 상대가 이미 가진 커밋을 찾을 때 보여 줄 최근 커밋 수.
 const KNOWN_COMMIT_LIMIT = 300;
 const COMMIT = /^[0-9a-f]{40,64}$/;
+// .gitignore가 없는 폴더에서도 담지 않는, 설치된 의존성
+const DEPENDENCY_FOLDERS = ["node_modules", "__pycache__", ".venv"];
 
 // 나눠 맡긴 작업이 쓰는 브랜치 이름. 다른 컴퓨터가 보낸 이름도 이 형식만 받는다.
 const TASK_BRANCH = /^wam\/[0-9a-f]{8}\/[a-z0-9][a-z0-9-]{0,49}$/;
@@ -29,12 +31,49 @@ export function assertCommit(value: unknown): string {
   return value;
 }
 
+// Git이 없는 폴더에 쓰는, 그 폴더 밖의 Git 기록. 커밋이 없는 저장소처럼 보이므로 사용자의 폴더에는 아무것도 만들지 않고 같은 방법으로 사본을 만든다.
+const outsideGits = new Map<string, string>();
+const OUTSIDE_GIT_DAYS = 30;
+// 이 폴더에 따로 둔 Git 기록. 그사이 사용자가 저장소로 만들었으면 진짜 저장소를 쓴다.
+function outsideGit(cwd: string): { GIT_DIR: string; GIT_WORK_TREE: string } | null {
+  if (!outsideGits.size) return null;
+  try {
+    for (let place = fs.realpathSync.native(cwd); !fs.existsSync(path.join(place, ".git")); place = path.dirname(place)) {
+      const found = outsideGits.get(place);
+      if (found) return { GIT_DIR: found, GIT_WORK_TREE: place };
+      if (place === path.dirname(place)) return null;
+    }
+  } catch { /* 지운 폴더 */ }
+  return null;
+}
+
+// Git이 없는 폴더면 root에 기록을 준비한다. 그 안에 따로 있는 저장소의 코드는 담지 못하므로 폴더 이름을 돌려준다.
+export async function prepareOutsideGit(cwd: string, root: string): Promise<string[]> {
+  const folder = fs.realpathSync.native(cwd);
+  for (let place = folder; ; place = path.dirname(place)) { if (fs.existsSync(path.join(place, ".git"))) return []; if (place === path.dirname(place)) break; }
+  if (await git(folder, ["rev-parse", "--git-dir"]).catch(() => null) && !outsideGit(folder)) return [];
+  const directory = path.join(root, crypto.createHash("sha256").update(folder).digest("hex").slice(0, 32));
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  // 기록은 언제든 다시 만들 수 있다. 오래 쓰지 않은 폴더의 것은 치운다.
+  fs.utimesSync(directory, new Date(), new Date());
+  for (const name of fs.readdirSync(root)) { const old = path.join(root, name); if (Date.now() - fs.statSync(old).mtimeMs > OUTSIDE_GIT_DAYS * 86_400_000) fs.rmSync(old, { recursive: true, force: true }); }
+  const env = { GIT_DIR: directory, GIT_WORK_TREE: folder };
+  await git(folder, ["init", "--quiet"], env); await git(folder, ["config", "core.longpaths", "true"], env);
+  const exclude = path.join(directory, "info", "exclude"); const base = [...DEPENDENCY_FOLDERS.map((name) => `${name}/`), `${ATTACHMENTS_DIRNAME}/`];
+  const write = (lines: string[]): void => { fs.mkdirSync(path.dirname(exclude), { recursive: true }); fs.writeFileSync(exclude, Buffer.from(`${lines.join("\n")}\n`, "latin1")); };
+  // 추적하지 않는 폴더 이름이 /로 끝나면 따로 만든 저장소다.
+  const found = (await rawGit(folder, ["ls-files", "--others", "-z", "--exclude-per-directory=.gitignore", ...base.map((item) => `--exclude=${item}`)], env)).split("\0").filter((item) => item.endsWith("/"));
+  write([...base, ...found.map((item) => `/${item.replace(/[\\*?[\]!# ]/g, "\\$&")}`)]);
+  outsideGits.set(folder, directory);
+  return found.map((item) => fileName(item.slice(0, -1)));
+}
+
 async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer): Promise<string> { return (await rawGit(cwd, args, env, isolateFilters, input, "utf8")).trim(); }
 
 // Git의 출력을 바이트 그대로(latin1) 읽는다. 파일 이름이 UTF-8이 아닐 수 있는 목록에 쓰고, 이름은 fileName으로 바꾼다.
 async function rawGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer, encoding: BufferEncoding = "latin1", timeout = GIT_TIMEOUT_MS): Promise<string> {
   try {
-    return (await runGitCommand(cwd, ["-c", "core.quotePath=false", ...args], { env: env ? { ...process.env, ...env } : process.env, isolateFilters, input, encoding, timeout, maxBuffer: 20 * 1024 * 1024 })).stdout;
+    return (await runGitCommand(cwd, ["-c", "core.quotePath=false", ...args], { env: { ...process.env, ...outsideGit(cwd), ...env }, isolateFilters, input, encoding, timeout, maxBuffer: 20 * 1024 * 1024 })).stdout;
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
     throw new Error((detail.stderr && Buffer.from(detail.stderr, encoding).toString("utf8").trim().slice(0, 1_000)) || detail.message || "Git 명령을 실행하지 못했습니다.");
@@ -67,6 +106,8 @@ export async function headCommit(cwd: string, ref = "HEAD"): Promise<string | nu
 // 같은 저장소의 브랜치와 작업 폴더. id는 브랜치 이름이고, 브랜치가 없는 작업 폴더는 그 경로다(#262).
 export interface CodePlace { id: string; branch: string | null; folder: string | null; committedAt: string | null; current: boolean }
 export async function codePlaces(cwd: string): Promise<CodePlace[]> {
+  const outside = outsideGit(cwd);
+  if (outside) return [{ id: outside.GIT_WORK_TREE, branch: null, folder: outside.GIT_WORK_TREE, committedAt: null, current: true }];
   // 윈도우의 Git은 C:/로 적어, 같은 폴더를 둘로 보지 않게 C:\ 모양으로 맞춘다.
   const [top, trees, refs] = await Promise.all([
     git(cwd, ["rev-parse", "--show-toplevel"]).then(path.normalize), git(cwd, ["worktree", "list", "--porcelain", "-z"]),
@@ -689,7 +730,7 @@ export async function checkoutBundleFile(folder: string, branch: string, file: s
 
 // 큰 저장소를 묶거나 푸는 명령. 보통 명령의 제한 시간으로는 끝나지 않을 수 있다.
 async function longGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
-  try { return (await runGitCommand(cwd, args, { env: { ...process.env, ...env }, timeout: LONG_GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.toString().trim(); } catch (error) {
+  try { return (await runGitCommand(cwd, args, { env: { ...process.env, ...outsideGit(cwd), ...env }, timeout: LONG_GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.toString().trim(); } catch (error) {
     const { stderr, message } = error as { stderr?: string; message: string }; throw new Error(stderr?.trim().slice(0, 1_000) || message);
   }
 }
@@ -720,7 +761,7 @@ export async function writeSnapshotFile(folder: string, commit: string | null, f
     try { await longGit(cwd, ["bundle", "create", file, ref], env); } finally { await git(cwd, ["update-ref", "-d", ref], env).catch(() => undefined); }
   };
   if (commit) return pack(folder, `${assertCommit(commit)}^{tree}`, {});
-  const dependencies = ["node_modules", "__pycache__", ".venv"].map((name) => `:(exclude,glob)**/${name}/**`);
+  const dependencies = DEPENDENCY_FOLDERS.map((name) => `:(exclude,glob)**/${name}/**`);
   if (await git(folder, ["rev-parse", "--git-dir"]).catch(() => null)) return withSnapshotIndex(folder, null, async (top, env) => pack(top, await git(top, ["write-tree"], env), {}), dependencies);
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "wam-snapshot-"));
   try {

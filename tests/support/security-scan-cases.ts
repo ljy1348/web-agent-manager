@@ -40,7 +40,7 @@ function setup(cores = 4, remoteCores: number | null = null) {
   const sessions = { stop: vi.fn(async (chat: number, _user: null) => { database.prepare("UPDATE chats SET status = 'stopped' WHERE id = ?").run(chat); }), deliverPromptIfRunning: vi.fn(async (_chat: number, text: string) => { prompts.push(text); return text; }) };
   const notify = vi.fn(async (..._args: unknown[]) => undefined);
   const service = new SecurityScanService({
-    database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedAnswer: () => world.answer, hasOpenWork: () => false, scanSecret: () => world.secret,
+    database, sessions: sessions as never, notifications: { notify } as never, now: () => world.now, finishedAnswer: () => world.answer, hasOpenWork: () => false, scanSecret: () => world.secret, scanFolder: path.join(root, "scan-git"),
     startVerification: async (request) => {
       if (world.offline) { world.tries += 1; throw new ComputerUnreachableError("연결이 끊겼습니다."); }
       if (world.fail) throw new Error(world.fail);
@@ -1174,15 +1174,48 @@ export function securityScanCases(part: number): void {
       expect(git(copy, "diff", "--name-only", "HEAD~1", "HEAD")).toBe("src/b.ts");
     });
 
-    it("잘못된 설정, 저장소가 아닌 폴더, 진행 중인 과제가 있을 때의 고치기를 거절한다", async () => {
+    it("잘못된 설정, 진행 중인 과제가 있을 때의 고치기를 거절한다", async () => {
       const { service, work, start, reply, database } = setup();
       for (const [input, message] of [[{ depth: "무한" }, "범위와 깊이"], [{ scope: "example.com" }, "범위와 깊이"], [{ place: "없는 컴퓨터" }, "컴퓨터를 골라"], [{ finder: "x" }, "공급자"]] as const) await expect(service.start(1, input, user)).rejects.toThrow(message);
       await expect(service.start(9, {}, user)).rejects.toThrow("채팅을 찾을 수 없습니다");
       await start({ depth: "quick" }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
       database.prepare("INSERT INTO goal_runs(id, chat_id, goal, criteria, judge_provider, max_rounds, status, created_at) VALUES ('g', 1, '목표', '[]', 'codex', 3, 'running', '2026-12-25')").run();
       expect(() => service.fix(1, { ids: [1] }, user)).toThrow("끝난 뒤");
-      fs.renameSync(path.join(work, ".git"), path.join(work, "git-old"));
-      await expect(service.start(1, {}, user)).rejects.toThrow("Git 저장소가 아니어서");
+    });
+
+    it("Git이 없는 폴더도 그 폴더에 아무것도 만들지 않고 검사하고, 고친 뒤 다시 확인한다", async () => {
+      const { root, work, service, requests, prompts, world, start, reply, latest, settled } = setup();
+      const unpack = async (index: number): Promise<string[]> => { const folder = temporary(); await checkoutBundle(folder, "check", requests[index].bundle); return git(folder, "ls-files").split("\n").map((file) => `${file}=${fs.readFileSync(path.join(folder, file), "utf8")}`); };
+      fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "node_modules/x/index.js", "설치된 것"); write(work, ".env", "비밀"); write(work, "메모.txt", "빼기");
+      const list = fs.readdirSync(work).sort();
+      expect(await service.options(1)).toMatchObject({ code: null });
+      expect((await service.files(1, null)).files.sort()).toEqual(["src/a.ts", "메모.txt"].sort());
+      await start({ depth: "quick", files: ["src/a.ts"] });
+      expect(await unpack(0)).toEqual(["src/a.ts=코드"]);
+      await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      service.fix(1, { ids: [1] }, user); await settled(); expect(prompts).toHaveLength(1);
+      write(work, "src/a.ts", "고침"); write(work, "src/guard.ts", "새 파일");
+      world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed", evidence: "막음" }] });
+      await service.advanceAll(); await service.advanceAll();
+      // 고치면서 바뀐 것은 넣고, 보내지 않기로 한 메모는 계속 뺀다.
+      expect((await unpack(requests.length - 1)).sort()).toEqual(["src/a.ts=고침", "src/guard.ts=새 파일"]);
+      expect(latest().phase).toBe("retest");
+      expect(fs.readdirSync(work).sort()).toEqual(list);
+      expect(fs.readdirSync(path.join(root, "scan-git"))).toHaveLength(1);
+      // 뒤에 저장소로 만들면 그 저장소를 쓴다.
+      git(work, "init", "-q", "-b", "main"); git(work, "add", "src"); git(work, "commit", "-q", "-m", "처음");
+      expect((await service.files(1, null)).files).not.toContain("src/a.ts");
+    });
+
+    it("Git이 없는 폴더 안에 따로 있는 저장소는 검사하지 않았다고 알리고, 그것뿐이면 시작하지 않는다", async () => {
+      const { work, start, service, latest } = setup();
+      fs.rmSync(path.join(work, ".git"), { recursive: true });
+      const inner = path.join(work, "앱 [1]"); fs.mkdirSync(inner); git(inner, "init", "-q"); write(inner, "b.ts", "안쪽");
+      await start({ depth: "quick", files: ["src/a.ts"] });
+      expect(latest().notes.join()).toContain("따로 있는 Git 저장소 1개는 검사하지 않았습니다. 그 폴더를 프로젝트로 추가해 검사하세요: 앱 [1]");
+      await service.stop(1, user).catch(() => undefined);
+      fs.rmSync(path.join(work, "src"), { recursive: true });
+      await expect(service.files(1, null)).rejects.toThrow("따로 만든 Git 저장소만 있습니다");
     });
   });
 

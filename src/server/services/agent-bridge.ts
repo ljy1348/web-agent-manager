@@ -2,6 +2,7 @@ import { PROVIDER_IDS, supportsFeature } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { ChatMoveResult } from "./chat-move";
 import { chatRecentAt } from "../core/chat-recency";
@@ -117,6 +118,7 @@ interface AgentBridgeDependencies {
   socketPath: string;
   // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
   scanSecret?: () => Buffer;
+  scanFolder?: string;
   // 소켓 요청이 어느 채팅에서 왔는지 확인한다.
   callers?: Pick<ChatCallerRegistry, "identify">;
 }
@@ -241,7 +243,7 @@ export class AgentBridge {
       defaultJudge: (provider: Provider) => this.defaultJudge(provider),
     };
     const temporarySecret = crypto.randomBytes(32);
-    this.securityScans = new SecurityScanService({ ...verification, scanSecret: dependencies.scanSecret ?? (() => temporarySecret), computerCores: (place) => this.coresAt(place), capacity: dependencies.capacity ?? createCapacityReader() });
+    this.securityScans = new SecurityScanService({ ...verification, scanSecret: dependencies.scanSecret ?? (() => temporarySecret), scanFolder: dependencies.scanFolder ?? path.join(os.tmpdir(), "wam-scan-git"), computerCores: (place) => this.coresAt(place), capacity: dependencies.capacity ?? createCapacityReader() });
     this.assignments = new AssignmentService({
       ...verification,
       transcript: (chatId, since) => {

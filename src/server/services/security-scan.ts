@@ -11,7 +11,7 @@ import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclined, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
 import type { SessionManager } from "./session-manager";
-import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, workspaceTop, type HeldFile, within } from "./task-workspaces";
+import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, prepareOutsideGit, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, workspaceTop, type HeldFile, within } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
@@ -99,6 +99,8 @@ interface Dependencies {
   docker(place: string): Promise<DockerState | null>;
   // 고쳐 둔 글의 지문에 섞을 비밀키. DB만 읽어서는 지문으로 글을 맞혀 볼 수 없게 DB 밖에 둔다.
   scanSecret(): Buffer;
+  // Git이 없는 폴더의 기록을 둘 곳. 사용자의 폴더에는 만들지 않는다.
+  scanFolder: string;
   // 다른 컴퓨터의 CPU 코어 수. 알 수 없으면 null이다.
   computerCores?(place: string): Promise<number | null>;
   validateProvider(provider: unknown): asserts provider is Provider;
@@ -167,6 +169,11 @@ export class SecurityScanService {
       const note = `보여 준 적이 없는 ${what} ${paths.length}개는 사본에서 뺐습니다. 넣으려면 '이미 고쳤으면 다시 확인만 하기'에서 고르세요: ${paths.slice(0, 10).join(", ")}${paths.length > 10 ? " 등" : ""}`;
       this.noteOnce(id, note);
     }
+  }
+
+  // 폴더 안에 따로 있는 저장소의 코드는 보지 못했다고 남긴다.
+  private noteSeparate(id: string, { separate = [] }: { separate?: string[] }): void {
+    if (separate.length) this.noteOnce(id, `이 폴더 안에 따로 있는 Git 저장소 ${separate.length}개는 검사하지 않았습니다. 그 폴더를 프로젝트로 추가해 검사하세요: ${separate.slice(0, 10).join(", ")}${separate.length > 10 ? " 등" : ""}`);
   }
 
   // 저장소에만 적힌 변환(암호화 등)을 쓰는 파일은 고쳤어도 커밋된 내용으로 보냈다고 남긴다.
@@ -314,8 +321,11 @@ export class SecurityScanService {
   }
 
   // 고른 브랜치나 작업 폴더의 코드를 꺼낼 곳. 작업 폴더가 있으면 커밋하지 않은 것까지, 없으면 브랜치의 마지막 커밋을 쓴다.
-  private async source(workspace: string, code: string | null | undefined): Promise<{ cwd: string; ref: string | null; code: string | null }> {
-    if (!code) return { cwd: workspace, ref: null, code: null };
+  // Git이 없는 폴더도 검사한다. separate는 그 안에 따로 있어 담지 못하는 저장소다.
+  private async source(workspace: string, code: string | null | undefined): Promise<{ cwd: string; ref: string | null; code: string | null; separate?: string[] }> {
+    const separate = await prepareOutsideGit(workspace, this.dependencies.scanFolder);
+    if (separate.length && !(await snapshotChanges(workspace)).length) throw fail(`이 폴더에는 따로 만든 Git 저장소만 있습니다. 검사할 폴더를 프로젝트로 추가해 주세요: ${separate.slice(0, 10).join(", ")}`, 400);
+    if (!code) return { cwd: workspace, ref: null, code: null, separate };
     const place = await findCode(workspace, code);
     if (!place) throw fail(`이 저장소에서 브랜치나 작업 폴더를 찾지 못했습니다: ${code}`, 400);
     return { cwd: place.folder ?? workspace, ref: place.folder ? null : `refs/heads/${place.branch}`, code: place.current ? null : place.id };
@@ -362,7 +372,7 @@ export class SecurityScanService {
 
   // 사본을 만들 수 있는지 채팅을 열기 전에 확인한다.
   private async checkSource(source: { cwd: string; ref: string | null }, base: string | null, files: string[]): Promise<void> {
-    await exportSnapshot(source.cwd, base, source.ref, files).catch((error: unknown) => { throw fail(/not a git repository/i.test(messageOf(error)) ? "Git 저장소가 아니어서 검사할 수 없습니다. 채팅에서 `git init`을 먼저 해주세요." : messageOf(error), 400); });
+    await exportSnapshot(source.cwd, base, source.ref, files).catch((error: unknown) => { throw fail(messageOf(error), 400); });
   }
 
   // 고치기를 시키지 않고, 고른 브랜치나 작업 폴더의 코드로 다시 확인만 한다. 이미 고쳐 둔 코드를 반영하기 전에 볼 때 쓴다(#262).
@@ -460,7 +470,7 @@ export class SecurityScanService {
     if (next.length) {
       if (!save()) return this.stopTasks(tasks);
       const source = await this.source(chat.workspace, settings.code);
-      const bundle = await this.snapshot(row, settings, source);
+      const bundle = await this.snapshot(row, settings, source); this.noteSeparate(row.id, source);
       await Promise.all(next.map((task) => this.openTask(row, task, bundle, tasks, findings)));
     }
     // 맡기는 사이 사용자가 멈췄으면 막 연 채팅을 닫는다.
@@ -652,6 +662,7 @@ export class SecurityScanService {
     const fixing = this.findings(row).filter((item) => item.retest === "fixing");
     if (!row.prompt_at) {
       const prompt = fixPrompt(fixing, row.round, this.settings(row).code);
+      await prepareOutsideGit(workspace, this.dependencies.scanFolder);
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
       const folders = (await codePlaces(workspace)).flatMap((item) => item.folder ?? []); const settings = this.settings(row);
       // 폴더만 남고 Git 작업 폴더가 아니게 된 곳은 뺀다.
@@ -668,6 +679,8 @@ export class SecurityScanService {
     }
     const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at);
     if (answer !== null) {
+      // 고치는 사이 서버를 다시 켰을 수 있다.
+      await prepareOutsideGit(workspace, this.dependencies.scanFolder);
       // 답의 모양을 읽지 못하면 고친 것으로 보고 모두 다시 확인한다.
       const replies = parseJudgements(answer, ["fixed", "rejected", "blocked"]) ?? []; const findings = this.findings(row);
       for (const item of findings.filter((entry) => entry.retest === "fixing")) { const reply = replies.find((entry) => entry.id === item.id); Object.assign(item, { reply: reply?.evidence ?? "", disputed: reply?.verdict === "rejected", blocked: reply?.verdict === "blocked" }); }
