@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Download, RefreshCw, ShieldAlert } from "lucide-react";
-import { api, UPDATE_REQUIRED_EVENT } from "../api";
+import { UPDATE_REQUIRED_EVENT } from "../api";
+import { useComputerApi, useComputerScope } from "../computer-scope";
 import type { Json } from "../types";
 
 const KIND_LABEL: Record<string, { title: string; note: string }> = {
@@ -12,15 +13,18 @@ const STEP_LABEL: Record<string, string> = { download: "내려받는 중…", in
 
 // 업데이트 상태를 읽고, 설치하는 동안에는 자주 확인하다가 새 버전으로 바뀌면 화면을 새로 연다.
 export function useAppUpdate(active: boolean): { status: Json | null; setStatus(value: Json): void; reload(): Promise<void> } {
+  const api = useComputerApi();
   const [status, setStatus] = useState<Json | null>(null);
+  const scope = useComputerScope();
   const installing = Boolean(status?.progress);
   const reload = useCallback(async () => {
     const next = await api("/admin/updates");
     setStatus((previous) => {
-      if (previous && previous.current !== next.current) window.location.reload();
+      // 다른 컴퓨터가 새 버전이 된 것은 이 화면과 상관없다.
+      if (!scope && previous && previous.current !== next.current) window.location.reload();
       return next;
     });
-  }, []);
+  }, [api, scope]);
   useEffect(() => {
     if (!active) { setStatus(null); return; }
     const load = (): void => { void reload().catch(() => undefined); };
@@ -43,6 +47,7 @@ function ManualGuide({ status }: { status: Json }): React.ReactElement {
 
 // 패치·마이너·메이저 가운데 설치할 버전을 고른다.
 function UpdateChoices({ status, admin, onStatus }: { status: Json; admin: boolean; onStatus(value: Json): void }): React.ReactElement | null {
+  const api = useComputerApi();
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   if (!status.choices?.length) return null;
@@ -86,6 +91,7 @@ export function RequiredUpdateScreen({ status, admin, onStatus, onLogout }: { st
 
 // 설정 화면에서 새 버전을 확인하고 자동 패치를 켠다.
 export function AppUpdateCard(): React.ReactElement {
+  const api = useComputerApi();
   const { status, setStatus } = useAppUpdate(true);
   const [message, setMessage] = useState("");
   const [checking, setChecking] = useState(false);

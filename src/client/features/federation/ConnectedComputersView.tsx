@@ -4,7 +4,10 @@ import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/f
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
 import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
+import { ComputerManageView } from "./ComputerManageView";
 import { ComputerStatusPanel } from "./ComputerStatusPanel";
+import { useDialogHistory } from "../../lib/dialog-history";
+import { MAIN_COMPUTER } from "../../use-other-computer-chats";
 
 export interface ComputerWorkspaceLaunch {
   tab?: Tab;
@@ -40,6 +43,9 @@ export function ConnectedComputersView({
 }): React.ReactElement {
   const [snapshots, setSnapshots] = useState<Record<string, NodeSnapshot>>({});
   const [statusRevision, setStatusRevision] = useState(0);
+  // 관리 화면을 연 컴퓨터. 뒤로가기로 목록에 돌아온다(#299).
+  const [managed, setManaged] = useState<{ id: string | null } | null>(null);
+  const closeManaged = useDialogHistory(managed !== null, () => setManaged(null), "computer-manage");
 
   async function refreshNode(nodeId: string): Promise<void> {
     setSnapshots((current) => ({
@@ -113,6 +119,10 @@ export function ConnectedComputersView({
     return String(found?.label || found?.name || id);
   };
 
+  const managedNode = managed && nodes.find((node) => node.id === managed.id);
+  if (managed && (managed.id === null || managedNode)) return <ComputerManageView key={managed.id ?? ""} nodeId={managed.id} name={managedNode?.name ?? MAIN_COMPUTER} onBack={() => closeManaged()}
+    onOpenChat={(chatId) => closeManaged(() => onOpenChat(managed.id, chatId))} onOpenWorkspace={(options) => closeManaged(() => onOpenWorkspace(managed.id, options))} />;
+
   return <section className="content-grid federation-page">
     <div className="federation-head">
       <div className="federation-head-title">
@@ -120,6 +130,7 @@ export function ConnectedComputersView({
         <p className="muted">연결된 컴퓨터나 프로젝트를 고르면 기존 채팅·파일·GitHub·지침·도구·대시보드 화면 그대로 관리합니다.</p>
       </div>
       <div className="federation-toolbar">
+        <button type="button" onClick={() => setManaged({ id: null })}>메인 관리</button>
         {activeNodeId && <button type="button" onClick={() => onOpenWorkspace(null, { tab: "chat" })}>이 컴퓨터로 돌아가기</button>}
         <button type="button" onClick={() => { refreshAll(); setStatusRevision((current) => current + 1); }}>전체 새로고침</button>
       </div>
@@ -144,6 +155,7 @@ export function ConnectedComputersView({
             </div>
             <div className="federation-card-actions">
               <button type="button" className="primary" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat" })}>워크스페이스 열기</button>
+              <button type="button" onClick={() => setManaged({ id: node.id })}>관리</button>
               <button type="button" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "overview" })}>대시보드</button>
               <button type="button" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat", openProjectDialog: true })}>+ 프로젝트</button>
               <button type="button" onClick={() => void refreshNode(node.id)}>새로고침</button>

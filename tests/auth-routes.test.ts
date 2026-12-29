@@ -324,10 +324,15 @@ describe("인증 라우트 보안", () => {
     "POST /chats/1/security-scan", "POST /chats/1/security-scan/fix", "POST /chats/1/security-scan/retest", "POST /chats/1/security-scan/dismiss",
     // 되돌릴 수 있는 Git·파일·이슈 작업.
     "POST /projects/1/git/branch", "POST /projects/1/git/worktree", "POST /projects/1/git/move", "POST /projects/1/git/commit", "POST /projects/1/files/upload", "PUT /projects/1/files/content", "POST /projects/1/files/archive",
+    // 지침과 계정 설정이 되는 이름은 라우트가 따로 본인 확인을 요구한다(#301).
+    "POST /projects/1/files/entry", "POST /projects/1/files/move",
     "POST /projects/1/github/issue", "POST /projects/1/github/issue/1/comment", "POST /projects/1/github/issue/1/close", "POST /projects/1/github/issue/1/reopen", "POST /projects/1/github/pr",
     "POST /projects/1/github/pr/1/comment", "POST /projects/1/github/pr/1/review", "POST /projects/1/github/pr/1/reopen", "POST /projects/1/github/run/1/rerun",
     // 비밀을 내보내거나 실행 권한을 바꾸지 않는 설정과 시험.
-    "PUT /admin/idle-chat-settings", "PUT /providers/1/enabled", "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
+    "PUT /admin/idle-chat-settings", "PUT /providers/1/enabled",
+    // 컴퓨터 상태 확인과 알림 기준, 상태를 담아 채팅을 여는 작업(#271~#273).
+    "POST /federation/computers/refresh", "PUT /federation/computers/1", "PUT /federation/computers/1/alerts", "POST /system/assist", "POST /federation/computers/1/assist",
+    "POST /admin/updates/check", "POST /admin/problem-report/issue-url",
     "POST /admin/providers/codex/shadow/chats/1/probe", "POST /usage/1/reset-credit/redeem", "POST /slack/test", "POST /ntfy/test", "POST /provider-settings/backups",
     "POST /mobile/push-token", "POST /mobile/push/test",
     // 스스로 본인 확인을 하거나 기기 서명을 검사하는 경로.
@@ -347,7 +352,7 @@ describe("인증 라우트 보안", () => {
     expect(undecided).toEqual([]);
     const known = new Set(routes.map(({ method, route }) => `${method} ${route}`));
     expect([...ORDINARY_ADMIN_ROUTES].filter((route) => !known.has(route) || requiresRecentReauthentication(route.split(" ")[0], route.split(" ")[1]))).toEqual([]);
-    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
+    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/chats/1/outside-access"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
       expect(requiresRecentReauthentication(method, route), route).toBe(true);
     }
   });

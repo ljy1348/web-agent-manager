@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { api } from "../../api";
+import { useComputerApi } from "../../computer-scope";
 import { DIFFICULTIES, DOCKER_LABELS, ruleKey, WORK_KINDS, type MachineCapacity, type RoutingRule, type RoutingSettings } from "../../../shared/work-routing";
 import type { Provider } from "../../../shared/types";
 
@@ -26,6 +26,7 @@ export function machineSummary(machine: MachineCapacity): string {
 
 // 작업 종류·난이도마다 쓸 모델과, 비워 둔 칸을 자동으로 고르는 기준을 정한다(#169).
 export function WorkRoutingCard(): React.ReactElement {
+  const api = useComputerApi();
   const [preview, setPreview] = useState<Preview | null>(null);
   const [settings, setSettings] = useState<RoutingSettings | null>(null);
   const [status, setStatus] = useState("");

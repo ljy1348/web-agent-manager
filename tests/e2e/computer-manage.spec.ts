@@ -1,0 +1,119 @@
+import { expect, test, type Page } from "@playwright/test";
+
+const summary = (name: string) => ({ measuredAt: "2026-12-28T03:00:00.000Z", version: name === "main" ? "1.0.0" : "1.0.1", platform: name === "main" ? "linux" : "darwin", container: false, uptimeSeconds: 90_000, cpu: { percent: 37, cores: 8, scope: "computer" }, memory: { total: 16e9, available: 6e9, scope: "computer" }, disks: [{ mount: "/", size: 5e11, used: 2e11, usePercent: 40 }] });
+
+// 메인과 맥, 이전 버전 컴퓨터를 흉내 낸다. 어느 컴퓨터로 갔는지 요청 주소로 기록한다.
+async function open(page: Page, width: number, height: number): Promise<{ sent: string[] }> {
+  await page.setViewportSize({ width, height });
+  const sent: string[] = [];
+  await page.routeWebSocket("**/ws**", () => undefined);
+  await page.route("**/api/**", async (route) => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const remote = /^\/api\/federation\/nodes\/(mac|old)\/api(\/.*)$/.exec(url.pathname);
+    const where = remote?.[1] ?? "main";
+    const path = remote?.[2] ?? url.pathname.replace(/^\/api/, "");
+    if (request.method() !== "GET") sent.push(`${where} ${request.method()} ${path} ${request.postData() ?? ""}`.trim());
+    if (where === "old" && (path.startsWith("/admin/") || path === "/system/summary")) return route.fulfill({ status: 401, headers: { "x-wam-federation-upstream": "1" }, json: { error: "로그인이 필요합니다." } });
+    const label = where === "main" ? "메인" : "맥";
+    const responses: Record<string, unknown> = {
+      "/auth/me": { user: { id: 1, username: "admin", role: "admin" }, csrfToken: "x" },
+      "/federation/nodes": { nodes: [{ id: "mac", name: "작업용 맥", base_url: "http://tunnel.invalid", tunnel: 1 }, { id: "old", name: "오래된 노트북", base_url: "http://tunnel.invalid", tunnel: 1 }] },
+      "/federation/computers": { computers: [], channelReady: true }, "/federation/computers/refresh": { computers: [], channelReady: true },
+      "/providers": { providers: [{ id: "claude", label: "Claude", enabled: true }, { id: "codex", label: "Codex", enabled: where === "main" }] },
+      "/projects": { projects: [{ id: 1, name: `${label} 프로젝트`, path: "/work/shop", chat_count: 3 }] },
+      "/usage": { usage: [] }, "/approvals": { approvals: [] }, "/runtime": { claude: "2.1.358", codex: "0.180.0" },
+      "/system": { latest: { processes: [{ pid: 321, name: "claude", cpu: 12.5, memory: 3e8, group: { kind: "chat", key: "chat:9", label: `${label} 프로젝트 / 결제 고치기` }, chat: { chatId: 9 } }] }, recent: [] },
+      "/system/summary": summary(where),
+      "/chats": { chats: where === "main" ? [] : [{ id: 9, project_id: 1, provider: "claude", status: "running", busy: 1, title: "맥에서 결제 화면 고치기", project_name: "shop-web" }, { id: 10, project_id: 1, provider: "codex", status: "stopped", title: "끝난 채팅" }] },
+      "/chats/9/terminal-screen": { capturedAt: "", busy: true, screen: "● 결제 화면을 고치고 있습니다\n\n✻ Working… (12s)\n\n\n" },
+      "/logs/server": { kind: "server", date: "2026-12-28", dates: ["2026-12-28"], lines: [`2026-12-28T03:00:00.000Z INFO [start] ${label} 시작`], matched: 1, truncated: false },
+      "/admin/cli-prompt-settings": { autoUpdate: false, autoTrust: false, autoApprove: where === "mac", askOutside: true },
+      "/admin/idle-chat-settings": { enabled: true, timeoutHours: where === "mac" ? 72 : 24 },
+      "/admin/data-summary": { counts: { projects: 1, chats: 1234, auditLogs: 2 }, databaseBytes: 5e7, folders: [{ name: "logs", bytes: 2e6, partial: false }] },
+      "/admin/audit-logs": { logs: [{ id: 2, action: "file.move", target_type: "project", target_id: "1", username: "admin", created_at: "2026-12-28 03:00:00", details: JSON.stringify({ path: "a.ts", to: "b.ts" }) }], hasMore: false },
+      "/admin/full-backups": { backups: [] },
+    };
+    return route.fulfill({ json: responses[path] ?? {} });
+  });
+  await page.goto("/");
+  if (width < 700) {
+    await page.getByRole("button", { name: "더보기" }).click();
+    await page.getByRole("dialog", { name: "더보기" }).getByRole("button", { name: /^컴퓨터/ }).click();
+  } else await page.getByRole("button", { name: "컴퓨터", exact: true }).first().click();
+  return { sent };
+}
+
+const noOverflow = (page: Page): Promise<boolean> => page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) {
+  test(`메인에서 연결된 컴퓨터의 상태·터미널·로그·설정·데이터를 다룬다 (${device}) #299`, async ({ page }) => {
+    const { sent } = await open(page, width, height);
+    await page.locator(".federation-computer-card", { hasText: "작업용 맥" }).getByRole("button", { name: "관리", exact: true }).click();
+    const view = page.getByRole("region", { name: "작업용 맥 관리" });
+    await expect(view).toContainText("v1.0.1 · darwin");
+    await expect(view).toContainText("맥 프로젝트 / 결제 고치기");
+    expect(await noOverflow(page)).toBe(true);
+    await page.screenshot({ path: `artifacts/299-status-${device}.png` });
+
+    await view.getByRole("tab", { name: "터미널" }).click();
+    await expect(view.getByText("끝난 채팅")).toHaveCount(0);
+    await view.getByRole("button", { name: "화면 보기" }).click();
+    await expect(view.getByLabel("터미널 화면")).toContainText("결제 화면을 고치고 있습니다");
+    expect(await noOverflow(page)).toBe(true);
+    await page.screenshot({ path: `artifacts/299-terminals-${device}.png` });
+    page.once("dialog", (dialog) => void dialog.accept());
+    await view.getByRole("button", { name: "종료", exact: true }).click();
+    await expect.poll(() => sent).toContain("mac POST /chats/9/stop");
+
+    await view.getByRole("tab", { name: "로그" }).click();
+    await expect(view.getByRole("log")).toContainText("맥 시작");
+    await expect(view.getByLabel("컴퓨터", { exact: true })).toHaveCount(0);
+
+    // 관리자 설정도 메인이 아니라 그 컴퓨터의 것을 읽고 고친다.
+    await view.getByRole("tab", { name: "설정" }).click();
+    await expect(view.getByLabel("권한 요청 자동 승인")).toBeChecked();
+    await view.getByLabel("설정 항목").selectOption({ label: "유휴 채팅 자동 종료" });
+    await expect(view.getByLabel("기준 시간(시간)")).toHaveValue("72");
+    await view.getByLabel("기준 시간(시간)").fill("48");
+    await view.getByRole("button", { name: "저장" }).click();
+    await expect.poll(() => sent.at(-1)).toBe('mac PUT /admin/idle-chat-settings {"enabled":true,"timeoutHours":48}');
+    expect(await noOverflow(page)).toBe(true);
+    await page.screenshot({ path: `artifacts/299-settings-${device}.png` });
+
+    await view.getByRole("tab", { name: "데이터" }).click();
+    await expect(view).toContainText("1,234개");
+    await expect(view).toContainText("path: a.ts · to: b.ts");
+    expect(await noOverflow(page)).toBe(true);
+    await page.screenshot({ path: `artifacts/299-data-${device}.png`, fullPage: true });
+
+    // 뒤로가기로 목록에 돌아오고, 보고 있던 컴퓨터는 메인 그대로다.
+    await page.goBack();
+    await expect(view).toHaveCount(0);
+    await expect(page.locator(".federation-computer-card").first()).toBeVisible();
+    expect(sent.filter((line) => line.startsWith("main PUT"))).toEqual([]);
+  });
+}
+
+test("이전 버전 컴퓨터는 업데이트하라고 알리고, 메인도 같은 화면에서 관리한다 (#299)", async ({ page }) => {
+  await open(page, 1440, 900);
+  await page.locator(".federation-computer-card", { hasText: "오래된 노트북" }).getByRole("button", { name: "관리", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("이전 버전입니다. 업데이트해 주세요.");
+  await page.getByRole("button", { name: "모든 컴퓨터" }).click();
+  await page.getByRole("button", { name: "메인 관리" }).click();
+  await expect(page.getByRole("region", { name: "메인 관리" })).toContainText("v1.0.0 · linux");
+});
+
+test("설정 화면에서도 어느 컴퓨터의 설정인지 고른다 (#299)", async ({ page }) => {
+  const { sent } = await open(page, 1440, 900);
+  await page.getByRole("button", { name: "설정", exact: true }).first().click();
+  await page.locator(".settings-menu").getByRole("button", { name: /유휴 채팅 자동 종료/ }).click();
+  await expect(page.getByLabel("기준 시간(시간)")).toHaveValue("24");
+  await page.getByLabel("설정할 컴퓨터").selectOption({ label: "작업용 맥" });
+  await expect(page.getByLabel("기준 시간(시간)")).toHaveValue("72");
+  await page.getByRole("button", { name: "저장" }).click();
+  await expect.poll(() => sent.at(-1)).toBe('mac PUT /admin/idle-chat-settings {"enabled":true,"timeoutHours":72}');
+  // 메인에만 있는 설정에는 고르기가 없다.
+  await page.locator(".settings-menu").getByRole("button", { name: /브라우저 알림/ }).click();
+  await expect(page.getByLabel("설정할 컴퓨터")).toHaveCount(0);
+});

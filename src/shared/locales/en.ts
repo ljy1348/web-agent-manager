@@ -99,6 +99,7 @@ export default {
   "이 컴퓨터를 켜 두는 방식": "How this computer is used",
   "이 컴퓨터의 WAM을 업데이트하면 맡길 수 있습니다.": "Update WAM on this computer to use this.",
   "이 컴퓨터의 WAM이 옛 버전이라 상태를 볼 수 없습니다. 새 버전으로 업데이트해 주세요.": "WAM on this computer is too old to report its status. Please update it.",
+  "이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전입니다. 업데이트해 주세요.": "WAM on this computer is an older version without this feature. Please update it.",
   "이 컴퓨터의 상태, 프로세스 이름, 프로젝트 경로를 AI에게 보냅니다. 지우거나 끄기 전에는 먼저 물어보라고 시킵니다.": "Sends this computer's status, process names and project paths to the AI. The AI is told to ask before it deletes or stops anything.",
   "이 프로젝트 브라우저의 로그인과 방문 기록을 모두 지울까요?": "Clear all sign-ins and history for this project's browser?",
   "입력": "Enter text",

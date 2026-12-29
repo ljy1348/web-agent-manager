@@ -138,6 +138,7 @@ import { ComputerAlertService } from "./services/computer-alerts";
 import { ComputerAssistService } from "./services/computer-assist";
 import { readSystemSummary } from "./services/system-summary";
 import { createComputerRouter } from "./routes/computer-routes";
+import { createComputerManageRouter } from "./routes/computer-manage-routes";
 import { setTerminalBackend } from "./services/direct-terminal";
 import { GithubProjectService } from "./services/github-projects";
 
@@ -507,6 +508,7 @@ async function main(): Promise<void> {
   app.use("/api", createGitRouter(database, gitWorkspaces, undefined, undefined, undefined, chatMoves));
   app.use("/api", createToolRouter(database, credentialVault, defaultCodexHome(config.homeDir)));
   app.use("/api", createFullBackupRouter(database, fullBackups));
+  app.use("/api", createComputerManageRouter(database, { dataDir: config.dataDir, terminal: (chatId) => sessions.captureTerminalDiagnostic(chatId) }));
   app.use("/api", createFederationRouter(database, federation, pushEvents, keepaliveOwner));
   const computerAssist = new ComputerAssistService({
     database, adapters, accounts, sessions, queue: chatPromptQueue, projectless: () => projectlessProject(database, config),

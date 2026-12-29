@@ -18,8 +18,9 @@ const LEVEL_CLASS = /^\S+ (DEBUG|INFO|WARN|ERROR)\b/;
 
 // 이 WAM 또는 연결 컴퓨터의 서버·클라이언트 로그를 날짜·레벨·검색어로 조회하는 관리자 카드.
 // 연결 컴퓨터는 federation 중계(/federation/nodes/:id/api)로 같은 조회 API를 호출한다.
-export function ServerLogCard({ nodes }: { nodes: ConnectedComputer[] }): React.ReactElement {
-  const [target, setTarget] = useState(LOCAL);
+// only를 주면 그 컴퓨터의 로그만 본다(#299).
+export function ServerLogCard({ nodes, only }: { nodes: ConnectedComputer[]; only?: string | null }): React.ReactElement {
+  const [target, setTarget] = useState(only ?? LOCAL);
   const [kind, setKind] = useState<LogKind>("server");
   const [date, setDate] = useState("");
   const [level, setLevel] = useState("info");
@@ -58,10 +59,10 @@ export function ServerLogCard({ nodes }: { nodes: ConnectedComputer[] }): React.
 
   return <article className="card server-log-card"><div className="card-top">서버 로그</div>
     <form className="server-log-filters" onSubmit={(event) => { event.preventDefault(); setAppliedSearch(search.trim()); }}>
-      <label>컴퓨터<select value={target} onChange={(event) => resetDate(setTarget)(event.target.value)}>
+      {only === undefined && <label>컴퓨터<select value={target} onChange={(event) => resetDate(setTarget)(event.target.value)}>
         <option value={LOCAL}>이 WAM</option>
         {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
-      </select></label>
+      </select></label>}
       <label>종류<select value={kind} onChange={(event) => resetDate(setKind)(event.target.value as LogKind)}><option value="server">서버</option><option value="client">클라이언트</option><option value="app">앱 (시작·연결 오류)</option><option value="boot">앱의 서버 출력</option></select></label>
       {(kind === "server" || kind === "client") && <label>날짜<select value={date || result?.date || ""} onChange={(event) => setDate(event.target.value)}>
         {(result?.dates.length ? result.dates : [result?.date || ""]).map((item) => <option key={item} value={item}>{item || "오늘"}</option>)}

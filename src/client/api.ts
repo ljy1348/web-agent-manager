@@ -104,6 +104,19 @@ export function apiOn(nodeId: string | null, path: string, options: RequestInit 
   return requestApi(path, options, false, nodeId);
 }
 
+// 관리 화면에서 정한 컴퓨터(null이면 메인)의 주소. apiOn과 달리 관리자 설정도 그 컴퓨터로 보낸다(#299).
+export function computerUrl(nodeId: string | null, path: string): string {
+  return nodeId ? `/api/federation/nodes/${encodeURIComponent(nodeId)}/api${path}` : `/api${path}`;
+}
+
+// 정한 컴퓨터의 관리 API를 호출한다. 이 기능을 모르는 이전 버전이면 무엇을 해야 하는지 알려 준다.
+export function manageApi(nodeId: string | null, path: string, options: RequestInit = {}): Promise<any> {
+  return requestApi(nodeId ? `/federation/nodes/${encodeURIComponent(nodeId)}/api${path}` : path, options, false, null).catch((error: unknown) => {
+    if (nodeId && error instanceof ApiError && [401, 404].includes(error.status)) throw new ApiError(t("이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전입니다. 업데이트해 주세요."), error.status);
+    throw error;
+  });
+}
+
 // 재인증 후 재시도는 1회만 하도록 retried로 구분한다. 재인증 가드는 라우트 실행 전에 막으므로 재시도해도 작업이 두 번 실행되지 않는다.
 async function requestApi(path: string, options: RequestInit, retried: boolean, nodeId: string | null = activeFederationNodeId): Promise<any> {
   const headers = new Headers(options.headers);

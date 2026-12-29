@@ -1,7 +1,7 @@
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
-import { api } from "../../api";
+import { api, getActiveFederationNode } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
@@ -16,6 +16,7 @@ import { SecurityCheckCard } from "./SecurityCheckCard";
 import { ComputerStatusPanel } from "../federation/ComputerStatusPanel";
 import { ServerLogCard } from "./ServerLogCard";
 import { ProviderSettingsCard } from "./ProviderSettingsCard";
+import { ComputerScopePicker, useComputerApi, useComputerScope, useComputerUrl } from "../../computer-scope";
 import { ProjectTransferCard } from "./ProjectTransferCard";
 import { CredentialSyncCard } from "./CredentialSyncCard";
 import "./settings-layout.css";
@@ -78,7 +79,7 @@ interface WebSession {
   expiresAt: string;
 }
 
-function sessionTime(value: string): string {
+export function sessionTime(value: string): string {
   const normalized = /(?:Z|[+-]\d\d:\d\d)$/.test(value) ? value : `${value.replace(" ", "T")}Z`;
   const parsed = Date.parse(normalized);
   return Number.isFinite(parsed) ? new Intl.DateTimeFormat("ko-KR", { dateStyle: "short", timeStyle: "short" }).format(parsed) : value;
@@ -261,8 +262,11 @@ function MfaSettingsCard({ onSignedOut }: { onSignedOut(): void }): React.ReactE
 }
 
 // 관리자 전용 Slack bot token·channel id 설정 카드.
-function SlackSettingsCard({ connected }: { connected: boolean }): React.ReactElement {
+function SlackSettingsCard({ connected: linked }: { connected: boolean }): React.ReactElement {
+  const api = useComputerApi();
   const [settings, setSettings] = useState<Json | null>(null);
+  const scope = useComputerScope();
+  const connected = scope === undefined ? linked : Boolean(settings?.botTokenConfigured && settings.channelId);
   const [botToken, setBotToken] = useState("");
   const [channelId, setChannelId] = useState("");
   const [status, setStatus] = useState("");
@@ -292,8 +296,11 @@ function SlackSettingsCard({ connected }: { connected: boolean }): React.ReactEl
 }
 
 // 관리자 전용 ntfy topic·서버 URL 설정 카드.
-function NtfySettingsCard({ connected }: { connected: boolean }): React.ReactElement {
+function NtfySettingsCard({ connected: linked }: { connected: boolean }): React.ReactElement {
+  const api = useComputerApi();
   const [settings, setSettings] = useState<Json | null>(null);
+  const scope = useComputerScope();
+  const connected = scope === undefined ? linked : Boolean(settings?.topic);
   const [topic, setTopic] = useState("");
   const [serverUrl, setServerUrl] = useState("");
   const [status, setStatus] = useState("");
@@ -324,6 +331,7 @@ function NtfySettingsCard({ connected }: { connected: boolean }): React.ReactEle
 
 // 범용 webhook URL은 path/query에 토큰이 있을 수 있으므로 기존 값은 host만 보여준다.
 function WebhookSettingsCard(): React.ReactElement {
+  const api = useComputerApi();
   const [settings, setSettings] = useState<Json | null>(null);
   const [endpointUrl, setEndpointUrl] = useState("");
   const [signingSecret, setSigningSecret] = useState("");
@@ -382,6 +390,7 @@ function BrowserNotificationCard({ permission, supported, onEnable }: { permissi
 // 관리자 전용 유휴 채팅 자동 종료 정책 카드.
 // 안 쓰는 공급자를 끄고 켠다. 끈 공급자는 인증 안내·사용량 조회·새 채팅 버튼에서 빠지고 기존 채팅은 그대로 볼 수 있다(#194).
 function ProviderUsageSettingsCard({ onChanged }: { onChanged(): Promise<void> }): React.ReactElement {
+  const api = useComputerApi();
   const [providers, setProviders] = useState<Json[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [status, setStatus] = useState("");
@@ -423,6 +432,7 @@ function ProviderUsageSettingsCard({ onChanged }: { onChanged(): Promise<void> }
 }
 
 function IdleChatSettingsCard(): React.ReactElement {
+  const api = useComputerApi();
   const [enabled, setEnabled] = useState(true);
   const [timeoutHours, setTimeoutHours] = useState(24);
   const [status, setStatus] = useState("");
@@ -454,6 +464,7 @@ function IdleChatSettingsCard(): React.ReactElement {
 
 // 모든 공급자의 권한 요청과 CLI 시작 화면에 각각 독립적인 자동 처리 정책을 설정한다.
 function CliPromptSettingsCard(): React.ReactElement {
+  const api = useComputerApi();
   const [autoUpdate, setAutoUpdate] = useState(false);
   const [autoTrust, setAutoTrust] = useState(false);
   const [autoApprove, setAutoApprove] = useState(false);
@@ -583,8 +594,10 @@ function ProjectProfileSettingsCard(): React.ReactElement {
 }
 
 // 전체 DB와 WAM 관리 key를 하나의 passphrase 암호화 package로 만들고 offline 복구용으로 내려받는다.
-function FullBackupCard(): React.ReactElement {
+export function FullBackupCard(): React.ReactElement {
+  const api = useComputerApi();
   const [backups, setBackups] = useState<FullBackupSummary[]>([]);
+  const backupUrl = useComputerUrl();
   const [passphrase, setPassphrase] = useState("");
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
@@ -610,7 +623,7 @@ function FullBackupCard(): React.ReactElement {
   async function download(backup: FullBackupSummary): Promise<void> {
     setStatus("백업 파일을 확인하는 중…");
     try {
-      const response = await fetch(`/api/admin/full-backups/${encodeURIComponent(backup.id)}/download`);
+      const response = await fetch(backupUrl(`/admin/full-backups/${encodeURIComponent(backup.id)}/download`));
       if (!response.ok) {
         const error = await response.json().catch(() => ({}));
         throw new Error(error.error || `HTTP ${response.status}`);
@@ -633,7 +646,7 @@ function FullBackupCard(): React.ReactElement {
     finally { setBusy(false); }
   }
   return <article className="card"><div className="card-top">전체 암호화 백업</div>
-    <p className="muted one-time-login-description">WAM의 프로젝트·프로필·일정·채팅 목록과 암호화 key를 묶습니다. AI와 나눈 대화 내용은 들어 있지 않으니 채팅의 ⋯ 메뉴에서 따로 백업하세요. 생성·다운로드·삭제 전에는 위 로그인 보안 카드에서 본인 확인이 필요합니다.</p>
+    <p className="muted one-time-login-description">WAM의 프로젝트·프로필·일정·채팅 목록과 암호화 key를 묶습니다. AI와 나눈 대화 내용은 들어 있지 않으니 채팅의 ⋯ 메뉴에서 따로 백업하세요. 생성·다운로드·삭제 전에는 설정의 로그인 보안 카드에서 본인 확인이 필요합니다.</p>
     <form className="slack-settings-form" onSubmit={create}>
       <label>백업 passphrase<input type="password" autoComplete="new-password" minLength={16} maxLength={1024} value={passphrase} onChange={(event) => setPassphrase(event.target.value)} required /></label>
       <label>passphrase 확인<input type="password" autoComplete="new-password" minLength={16} maxLength={1024} value={confirmation} onChange={(event) => setConfirmation(event.target.value)} required /></label>
@@ -686,6 +699,20 @@ function MobilePushSettingsCard(): React.ReactElement {
     {message && <span className="attachment-status" aria-live="polite">{message}</span>}
   </article>;
 }
+
+// 컴퓨터마다 따로 저장되는 설정. 설정 화면에서는 컴퓨터를 고르고, 컴퓨터 관리 화면에서는 그 컴퓨터의 것을 바로 연다(#299).
+export const COMPUTER_SETTINGS: Array<{ id: string; title: string; render(): React.ReactElement }> = [
+  { id: "cli-prompts", title: "권한 요청 및 시작 화면", render: () => <CliPromptSettingsCard /> },
+  { id: "idle", title: "유휴 채팅 자동 종료", render: () => <IdleChatSettingsCard /> },
+  { id: "providers", title: "공급자 사용", render: () => <ProviderUsageSettingsCard onChanged={async () => undefined} /> },
+  { id: "work-routing", title: "작업 자동 배정", render: () => <WorkRoutingCard /> },
+  { id: "slack", title: "Slack 알림", render: () => <SlackSettingsCard connected={false} /> },
+  { id: "ntfy", title: "ntfy 알림", render: () => <NtfySettingsCard connected={false} /> },
+  { id: "webhook", title: "Webhook", render: () => <WebhookSettingsCard /> },
+  { id: "messenger", title: "Slack·Discord에서 일 시키기", render: () => <MessengerSettingsCard /> },
+  { id: "app-update", title: "앱 업데이트", render: () => <AppUpdateCard /> },
+];
+const COMPUTER_SETTING_IDS = new Set([...COMPUTER_SETTINGS.map((item) => item.id), "backup"]);
 
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
 export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, onOpenChat, focusedComputer, onComputerFocused }: SettingsViewProps): React.ReactElement {
@@ -760,7 +787,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       </div>}
       {selected?.render && <div className="settings-detail" aria-label={selected.title}>
         {narrow && <button type="button" className="settings-back" onClick={() => dismiss()}><ChevronLeft size={18} aria-hidden="true" />설정</button>}
-        <React.Fragment key={selected.id}>{selected.render()}</React.Fragment>
+        <React.Fragment key={selected.id}>{COMPUTER_SETTING_IDS.has(selected.id) ? <ComputerScopePicker key={getActiveFederationNode() ?? ""} nodes={connectedComputers}>{selected.render()}</ComputerScopePicker> : selected.render()}</React.Fragment>
       </div>}
     </div>
   </section>;

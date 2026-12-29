@@ -78,6 +78,9 @@ describe("optional WAM federation", () => {
     app.get("/api/admin/updates", (_request, response) => response.json({ current: "0.9.0" }));
     app.post("/api/admin/updates/install", (request, response) => response.status(202).json({ progress: { version: request.body.version } }));
     app.get("/api/admin/problem-report", (_request, response) => response.json({ report: "내용" }));
+    // 메인에서 관리하는 설정과 자료(#299)
+    const managed = ["cli-prompt-settings", "idle-chat-settings", "work-routing", "slack-settings", "ntfy-settings", "webhook-settings", "messengers", "full-backups", "audit-logs", "data-summary"];
+    for (const name of managed) app.get(`/api/admin/${name}`, (_request, response) => response.json({ name }));
     app.get("/api/logs/server", (request, response) => response.json({ date: request.query.date }));
     const server = http.createServer(app);
     const baseUrl = await listen(server);
@@ -95,9 +98,10 @@ describe("optional WAM federation", () => {
       for (const workspacePath of ["/models/claude", "/instructions", "/github/repositories", "/prompt-schedules", "/tools/commands", "/token-usage/summary", "/agent-delegations", "/agent-integrations", "/admin/updates", "/admin/problem-report"]) {
         expect((await federation.request(nodeRecord.id, workspacePath)).status).toBe(200);
       }
-      // 메인에서 연결된 컴퓨터를 업데이트한다(#182). 다른 관리자 설정은 계속 막는다.
+      for (const name of managed) expect((await federation.request(nodeRecord.id, `/admin/${name}`)).status, name).toBe(200);
+      // 메인에서 연결된 컴퓨터를 업데이트한다(#182). 로그인과 등록 기기는 계속 막는다.
       expect((await federation.request(nodeRecord.id, "/admin/updates/install", "POST", { version: "0.9.1" })).status).toBe(202);
-      for (const blockedPath of ["/auth/sessions", "/admin/idle-chat-settings", "/admin/full-backups", "/admin/updates-x", "/mobile/push", "/federation/nodes"]) {
+      for (const blockedPath of ["/auth/sessions", "/admin/hook-stats", "/admin/messengers-x", "/webhook/other", "/admin/updates-x", "/mobile/push", "/federation/nodes"]) {
         await expect(federation.request(nodeRecord.id, blockedPath)).rejects.toThrow(/사용할 수 없습니다/);
       }
       // 로그 조회(#116)는 읽기 경로만 중계하고 로그 쓰기 경로는 계속 막는다.

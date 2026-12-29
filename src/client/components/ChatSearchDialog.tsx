@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
-import { api, ApiError } from "../api";
+import { ApiError } from "../api";
+import { useComputerApi } from "../computer-scope";
 import { useDialogHistory } from "../lib/dialog-history";
 
 interface SearchHit { messageId: string; role: "user" | "assistant"; createdAt: string; snippet: string }
@@ -48,6 +49,7 @@ export function ChatSearchDialog({ project, providerLabel, onClose, onOpen }: {
   onClose: () => void;
   onOpen: (chatId: number, messageId: string | null) => void;
 }): React.ReactElement {
+  const api = useComputerApi();
   const [query, setQuery] = useState("");
   const [projectOnly, setProjectOnly] = useState(false);
   const [data, setData] = useState<SearchResponse | null>(null);

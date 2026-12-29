@@ -1,6 +1,6 @@
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useState } from "react";
-import { api } from "../../api";
+import { useComputerApi } from "../../computer-scope";
 import type { Provider } from "../../../shared/types";
 
 type Service = "slack" | "discord";
@@ -33,6 +33,7 @@ function toForm(item: Messenger): Form {
 
 // Slack·Discord에서 채팅을 시작하고 답과 권한 요청을 받는 연동을 설정한다(#166).
 export function MessengerSettingsCard(): React.ReactElement {
+  const api = useComputerApi();
   const [items, setItems] = useState<Messenger[] | null>(null);
   const [projects, setProjects] = useState<Array<{ id: number; name: string }>>([]);
   const [service, setService] = useState<Service>("slack");

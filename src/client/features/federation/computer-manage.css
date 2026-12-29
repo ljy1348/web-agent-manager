@@ -1,0 +1,35 @@
+/* 컴퓨터 한 대 관리(#299) */
+.computer-manage-back { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 6px -8px; padding: 0 8px; border: 0; background: transparent; color: var(--muted); }
+.computer-manage-back:hover { background: var(--surface-muted); color: var(--text); }
+.computer-manage .git-tabs { overflow-x: auto; }
+.computer-manage .git-tabs button { flex: none; }
+.computer-manage-body { display: grid; gap: 20px; min-width: 0; padding-top: 18px; }
+.computer-manage-body > * { min-width: 0; }
+.computer-manage .dash { padding: 0; }
+.computer-manage-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 0 32px; margin: 0; }
+.computer-manage-list { display: grid; margin: 0; padding: 0; list-style: none; }
+.computer-manage-list > li { min-width: 0; padding: 12px 0; border-bottom: 1px solid var(--border); }
+.computer-manage-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; }
+.computer-manage-row > div { display: flex; gap: 6px; margin-left: auto; }
+.computer-manage-row > span, .computer-audit li > span { display: grid; flex: 1 1 240px; min-width: 0; gap: 2px; }
+.computer-manage-list :is(b, small) { overflow-wrap: anywhere; }
+.computer-manage-list b { font-size: 14.5px; font-weight: 600; }
+.computer-manage-list small { color: var(--muted); font-size: 13px; }
+.computer-audit code { display: block; margin-top: 4px; overflow-wrap: anywhere; color: var(--muted); font-size: 12.5px; }
+.computer-terminal-screen { max-height: 60vh; margin: 12px 0 0; padding: 12px; overflow: auto; border: 1px solid var(--side-line); border-radius: 8px; background: #101420; color: #e6e9f2; font: 12.5px/1.45 var(--font-code); white-space: pre; }
+.computer-manage-block { display: grid; gap: 10px; }
+.computer-manage-block h3 { margin: 0; font-size: 16px; }
+.computer-manage-block > button { justify-self: start; }
+.computer-manage-search { display: flex; gap: 8px; }
+.computer-manage-search input { flex: 1; min-width: 0; max-width: 420px; min-height: 38px; padding: 0 12px; border: 1px solid var(--border-strong); border-radius: 8px; font-size: 14px; }
+.computer-manage-links { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; color: var(--muted); font-size: 14px; }
+.computer-manage-links button { display: inline-flex; align-items: center; gap: 6px; min-height: 36px; }
+.computer-manage-settings { display: grid; gap: 16px; }
+.computer-scope-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 14px; font-size: 14px; }
+.computer-scope-picker select { min-width: 0; max-width: 100%; min-height: 38px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
+@media (max-width: 700px) {
+  .computer-manage-row > div { width: 100%; margin-left: 0; }
+  .computer-manage-row button, .computer-scope-picker select, .computer-manage-search :is(input, button) { min-height: 44px; }
+  .computer-manage-row > div button { flex: 1; }
+  .computer-manage-search input { font-size: 16px; }
+}
