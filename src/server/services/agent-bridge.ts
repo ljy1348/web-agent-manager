@@ -165,6 +165,11 @@ function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
 const BRIDGE_CLOSE_GRACE_MS = 500;
 
 // 로컬 에이전트가 세션 문맥을 조회하고 명시적으로 작업을 전달하는 Unix 소켓 API를 제공한다.
+// 마지막 답이 끝난 시각. Claude는 메시지로, 나머지는 세션의 종료 시각으로 남긴다.
+function lastTurnEnd(session: HistorySession | null): string | null {
+  return [...session?.messages ?? []].reverse().find((message) => message.kind === "turn_end")?.createdAt ?? session?.turnEndedAt ?? null;
+}
+
 export class AgentBridge {
   private readonly adapterById: Map<Provider, ProviderAdapter>;
   // 전달 직전 세션의 턴 종료 시각. 이후 값이 바뀌어야 이번 위임 턴이 끝난 것이다.
@@ -657,12 +662,12 @@ export class AgentBridge {
   private waitsForSubagents(chat: BridgeChat, session: HistorySession | null, since?: string): boolean {
     if (!session || ["stopped", "error"].includes(chat.status)) return false;
     // 다른 컴퓨터에서 도는 시험(#306)의 결과를 기다리는 것도 중간 보고다.
-    if (awaitsDeviceTests(this.dependencies.database, chat.id, session.turnEndedAt)) return true;
+    if (awaitsDeviceTests(this.dependencies.database, chat.id, lastTurnEnd(session))) return true;
     // CLI가 이미 쉬고 있다고 알려주면 끝 기록만 빠진 것이다.
     const alive = chat.history_file ? this.adapterById.get(chat.provider)?.hasRunningBackgroundWork?.(chat.history_file) !== false : true;
     if (alive && (session.backgroundTasks ?? []).some((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS && !(Date.parse(task.startedAt) < Date.parse(since ?? "")))) return true;
     const finished = Date.parse(session.backgroundEndedAt ?? "");
-    const answered = Date.parse([...session.messages].reverse().find((message) => message.kind === "turn_end")?.createdAt ?? session.turnEndedAt ?? "");
+    const answered = Date.parse(lastTurnEnd(session) ?? "");
     return finished > answered && (Boolean(chat.busy) || Date.now() - finished < BACKGROUND_FOLLOW_UP_MS);
   }
 
@@ -824,12 +829,13 @@ export class AgentBridge {
     return answer && ended ? answer.content : null;
   }
 
-  // 맡긴 작업이나 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
+  // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
   private hasOpenWork(chatId: number): boolean {
-    const { database } = this.dependencies;
+    const { database } = this.dependencies; const session = this.historySession(this.resolveChat({ chatId }));
     return listOpenSourceDelegations(database, chatId).length > 0
+      || awaitsDeviceTests(database, chatId, lastTurnEnd(session))
       || Boolean(database.prepare("SELECT 1 FROM orchestrations WHERE source_chat_id = ? AND (status = 'running' OR (status = 'completed' AND reported_at IS NULL))").get(chatId))
-      || (this.historySession(this.resolveChat({ chatId }))?.backgroundTasks ?? []).some((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS);
+      || (session?.backgroundTasks ?? []).some((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS);
   }
 
   // 같은 모델의 버릇을 피하려고 이 컴퓨터에서 써 본 다른 공급자에게 평가를 맡긴다. 없으면 같은 공급자의 새 채팅이 한다.

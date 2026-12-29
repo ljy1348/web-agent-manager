@@ -25,17 +25,18 @@ export function createDeviceTestRouter(database: AppDatabase, tests: DeviceTestS
     void runner.receive(request.params.id, Number(request.params.index), request).then((result) => response.json(result)).catch(next);
   });
   router.post("/device-tests/runs", ...guards, requireMainOrTrustedNetwork, (request: AuthenticatedRequest, response, next) => {
-    void runner.start(request.body ?? {}).then((run) => {
+    try {
+      const run = runner.start(request.body ?? {});
       writeAudit(database, request.authUser!.id, "device_tests.receive", "device_test", run.id, { federation: Boolean(request.federationAuthenticated), commands: run.steps.map((step) => step.command) });
       response.status(201).json({ run });
-    }).catch(next);
+    } catch (error) { next(error); }
   });
   router.get("/device-tests/runs/:id", ...guards, (request, response) => {
     const run = runner.report(request.params.id);
-    if (run) response.json({ run }); else response.status(404).json({ error: "시험을 찾을 수 없습니다." });
+    if (run) response.json({ run }); else response.status(404).json({ error: "시험을 찾을 수 없습니다.", missing: true });
   });
   router.delete("/device-tests/runs/:id", ...guards, (request, response, next) => {
-    void runner.stop(String(request.params.id)).then((run) => { if (run) response.json({ run }); else response.status(404).json({ error: "시험을 찾을 수 없습니다." }); }).catch(next);
+    void runner.stop(String(request.params.id)).then((run) => { if (run) response.json({ run }); else response.status(404).json({ error: "시험을 찾을 수 없습니다.", missing: true }); }).catch(next);
   });
   return router;
 }

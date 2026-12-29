@@ -5,7 +5,7 @@ import fs from "node:fs";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import type { Readable } from "node:stream";
+import { PassThrough, Readable } from "node:stream";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
@@ -53,7 +53,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
       try {
         if (method === "POST") await onStart();
         const run = method === "POST" ? await remote.start(body) : method === "GET" ? remote.report(route.split("/").at(-1)) : await remote.stop(route.split("/").at(-1)!);
-        return run ? reply(200, { run }) : reply(404, { error: "없음" });
+        return run ? reply(200, { run }) : reply(404, { error: "없음", missing: true });
       } catch (error: any) { return reply(error.statusCode ?? 400, { error: error.message }); }
     };
     service = new DeviceTestService({ database, runner: local, federation: { request, upload, get: (id: string) => computers.find((item) => item.id === id) } as never, now: () => Date.now() + clock, computers: async () => computers, notifyChat: (chatId, text, key) => { notified.push([chatId, text]); keys.push(key); } });
@@ -100,7 +100,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     await begin(["mac"]);
     await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].steps[0].status).toBe("running"); }, { timeout: 5_000 });
     await expect(begin(["mac"])).rejects.toThrow("이미 시험을 돌리고 있습니다");
-    await expect(remote.start({ id: crypto.randomUUID(), commands: { tests: ["x"] } })).rejects.toThrow("이미 다른 시험");
+    expect(() => remote.start({ id: crypto.randomUUID(), commands: { tests: ["x"] } })).toThrow("이미 다른 시험");
     online = false;
     await expect(service.stop(1, (await service.state(1)).runs[0].id, 1)).rejects.toThrow("다시 연결되면 바로 멈춥니다");
     // 확인하지 못했으면 멈췄다고 하지 않고, 연결되면 다시 알린다.
@@ -183,7 +183,6 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
 
   it("시작 요청의 답만 잃으면 다시 연결된 뒤 실제 결과를 받는다", async () => {
     save("", [node("0")]);
-    onStart = async () => { const [run] = (await service.state(1)).runs; onStart = async () => undefined; await remote.start({ id: run.id, branch: `wam/${run.id.slice(0, 8)}/device-test`, commands: { tests: [node("0")] } }); throw new TypeError("fetch failed"); };
     const real = service["dependencies"].federation.request;
     service["dependencies"].federation.request = (async (...args: Parameters<typeof real>) => { const answer = await real(...args); if (args[2] === "POST") throw new TypeError("fetch failed"); return answer; }) as typeof real;
     await begin(["mac"]);
@@ -213,6 +212,52 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     clock = 0; await begin(["mac"]); await vi.waitFor(() => expect(remote.busy()).toBe(true)); computers = [];
     expect((await settle())[0]).toMatchObject({ status: "failed", error: expect.stringContaining("지워") });
   }, 30_000);
+
+  it("조각을 받는 도중 멈추면 받던 것을 끊고 버린 뒤에 답해, 바로 다음 시험을 받는다", async () => {
+    const id = crypto.randomUUID(); const body = new PassThrough(); body.write("반쯤"); const receiving = remote.receive(id, 0, body); const failed = expect(receiving).rejects.toThrow("멈춘 시험");
+    await vi.waitFor(() => expect(fs.existsSync(path.join(root, `mac/data/device-tests/${id}.bundle`))).toBe(true)); expect(remote.busy()).toBe(true);
+    expect(await remote.stop(id)).toBeNull(); await failed;
+    expect(remote.busy()).toBe(false); expect(fs.existsSync(path.join(root, `mac/data/device-tests/${id}.bundle`))).toBe(false);
+    await expect(remote.receive(crypto.randomUUID(), 0, Readable.from([Buffer.from("다음")]))).resolves.toEqual({ bytes: 6 });
+  });
+
+  it("코드를 풀지 못하면 그 이유를 결과로 알리고, 푸는 동안에도 바로 답한다", async () => {
+    const id = crypto.randomUUID(); await remote.receive(id, 0, Readable.from(["묶음이 아님"]));
+    expect(remote.start({ id, branch: `wam/${id.slice(0, 8)}/device-test`, commands: { tests: [node("0")] } })).toMatchObject({ status: "running", steps: [{ status: "pending" }] });
+    await vi.waitFor(() => expect(remote.report(id)).toMatchObject({ status: "failed", error: expect.stringMatching(/bundle/i), steps: [{ status: "skipped" }] }), { timeout: 5_000 });
+    expect(remote.busy()).toBe(false); expect(left("mac")).toEqual([]);
+  });
+
+  it("프록시의 답은 시험 상태로 보지 않고, 답이 늦은 컴퓨터가 다른 컴퓨터의 확인을 막지 않는다", async () => {
+    save("", [node("setTimeout(()=>0,300)")]); const federation = service["dependencies"].federation; const real = federation.request;
+    computers = [...computers, { id: "slow", name: "느린 컴퓨터", online: true }];
+    database.exec("INSERT INTO device_test_runs(id, batch_id, project_id, place, place_name, status, report_json, created_at) VALUES ('s', 's', 1, 'slow', '느린 컴퓨터', 'running', '{\"steps\":[],\"failures\":[]}', '2026-01-01')");
+    let release = (): void => undefined; const stuck = new Promise<void>((resolve) => { release = resolve; }); const answers = [{ status: 404, body: Buffer.from("<html>") }, { status: 502, body: Buffer.from('{"error":"bad gateway"}') }];
+    federation.request = (async (...args: Parameters<typeof real>) => {
+      if (args[0] === "slow") { await stuck; throw new TypeError("fetch failed"); }
+      const answer = await real(...args); return args[2] === "POST" ? { status: 503, body: Buffer.from('{"error":"no upstream"}') } : answers.shift() ?? answer;
+    }) as typeof real;
+    void service.poll(); await begin(["mac"]);
+    await vi.waitFor(async () => { void service.poll(); expect((await service.state(1)).runs.find((run) => run.place === "mac")).toMatchObject({ status: "passed", error: null }); }, { timeout: 10_000 });
+    expect(answers).toEqual([]); release();
+  }, 30_000);
+
+  it("끝난 시험을 멈추라고 알리는 일은 하루까지만 되풀이하고, 다시 켠 뒤 남은 것은 자동 업데이트를 막지 않는다", async () => {
+    const add = (id: string, status: string, stop: number, finished: string | null): void => { database.prepare("INSERT INTO device_test_runs(id, batch_id, project_id, place, place_name, status, stop_requested, report_json, created_at, finished_at) VALUES (?, ?, 1, 'mac', '맥', ?, ?, '{\"steps\":[],\"failures\":[]}', '2026-01-01', ?)").run(id, id, status, stop, finished); };
+    const left = (): unknown[] => (database.prepare("SELECT id FROM device_test_runs WHERE stop_requested = 1 ORDER BY id").all() as Array<{ id: string }>).map((row) => row.id);
+    online = false; add("new", "failed", 1, new Date().toISOString()); add("old", "failed", 1, new Date(Date.now() - 25 * 3_600_000).toISOString());
+    await service.poll(); expect(left()).toEqual(["new"]);
+    add("sent", "sending", 0, null); service.start(); expect(left()).toEqual(["new", "sent"]); expect(service.busy()).toBe(false);
+  });
+
+  it("권한 설정이 있는 채팅의 에이전트와, 목록에서 뺐거나 프로젝트가 없는 채팅은 시작할 수 없다", async () => {
+    save("", [node("0")], true); const commands = (await service.state(1)).commands;
+    database.exec("UPDATE chats SET preset_config_json = '{}'"); await expect(service.agentRun(1, undefined)).rejects.toThrow("권한 설정이 적용된 채팅"); database.exec("UPDATE chats SET preset_config_json = NULL");
+    for (const [off, on] of [["UPDATE projects SET active = 0", "UPDATE projects SET active = 1"], ["UPDATE projects SET projectless = 1", "UPDATE projects SET projectless = 0"], ["UPDATE chats SET delete_requested_at = '2026-01-01'", "UPDATE chats SET delete_requested_at = NULL"]]) {
+      database.exec(off); await expect(service.agentRun(1, undefined)).rejects.toThrow("등록된 프로젝트"); await expect(service.run(1, ["mac"], commands, 1)).rejects.toThrow("등록된 프로젝트"); expect(() => save("", ["x"])).toThrow("등록된 프로젝트"); database.exec(on);
+    }
+    expect((await service.state(1)).runs).toEqual([]);
+  });
 
   it("추천 명령으로 처음 시작해도 다른 창에서 정한 설정을 덮어쓰지 않는다", async () => {
     save("", [node("0")], true);
@@ -245,11 +290,17 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     const closed: number[] = []; const reaper = new IdleChatReaper(database, async (id) => { closed.push(id); }, Date.now, () => true);
     await reaper.sweep(); expect(closed).toEqual([]);
     await settle(); await reaper.sweep(); expect(closed).toEqual([1]);
-    const answered = turn();
+    // 결과를 넣기 전, 넣었지만 이어서 답하기 전에도 닫지 않는다. 멈춰 둔 채팅은 기다리지 않는다.
+    closed.length = 0; const answered = turn();
     database.prepare("INSERT INTO chat_prompt_queue(id, chat_id, text, status, idempotency_key) VALUES ('q', 1, 'a', 'queued', 'device-tests:b')").run();
-    expect(awaitsDeviceTests(database, 1, answered)).toBe(true);
+    expect(awaitsDeviceTests(database, 1, answered)).toBe(true); await reaper.sweep(); expect(closed).toEqual([]);
+    database.exec("INSERT INTO chat_prompt_queue_pauses(chat_id, paused_at) VALUES (1, CURRENT_TIMESTAMP)"); expect(awaitsDeviceTests(database, 1, answered)).toBe(false);
+    database.exec("DELETE FROM chat_prompt_queue_pauses");
     database.exec("UPDATE chat_prompt_queue SET status = 'sent', updated_at = CURRENT_TIMESTAMP");
-    expect(awaitsDeviceTests(database, 1, answered)).toBe(true);
+    expect(awaitsDeviceTests(database, 1, answered)).toBe(true); expect(awaitsDeviceTests(database, 1, null)).toBe(true); await reaper.sweep(); expect(closed).toEqual([]);
+    // 2분이 지나도 답하는 중이면 기다린다.
+    const later = Date.now() + 5 * 60_000; expect(awaitsDeviceTests(database, 1, null, later)).toBe(false);
+    database.exec("UPDATE chats SET busy = 1"); expect(awaitsDeviceTests(database, 1, null, later)).toBe(true); database.exec("UPDATE chats SET busy = 0");
     expect(awaitsDeviceTests(database, 1, new Date(Date.now() + 5_000).toISOString())).toBe(false);
   }, 30_000);
 
@@ -327,7 +378,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
 
   it("실제 HTTP로 나눠 받아 시험하고, 관리자가 아니면 거절한다", async () => {
     const app = express(); app.use(express.json({ limit: "2mb" }));
-    app.use((request: any, _response, next) => { request.authUser = { id: 1, role: request.headers["x-role"] }; request.federationAuthenticated = true; request.networkAccessAllowed = true; next(); });
+    app.use((request: any, _response, next) => { request.authUser = { id: 1, role: request.headers["x-role"] }; request.federationAuthenticated = true; next(); });
     app.use("/api", createDeviceTestRouter(database, service, remote));
     app.use((error: any, _request: any, response: any, _next: any) => { response.status(error.statusCode ?? 500).json({ error: error.message }); });
     const server = app.listen(0, "127.0.0.1"); await once(server, "listening");
@@ -339,10 +390,13 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
       expect((await chunk(0, code.subarray(0, 50))).status).toBe(200); expect((await chunk(1, code.subarray(50))).status).toBe(200);
       const post = (body: unknown) => fetch(`${base}/runs`, { method: "POST", headers: { "content-type": "application/json", "x-role": "admin" }, body: JSON.stringify(body) });
       const request = { id, branch: `wam/${id.slice(0, 8)}/device-test`, commands: { tests: [node("0")] } };
-      expect((await post({ ...request, folder: "../.." })).status).toBe(400);
       expect((await post(request)).status).toBe(201);
       await vi.waitFor(async () => expect((await (await fetch(`${base}/runs/${id}`, { headers: { "x-role": "admin" } })).json()).run.status).toBe("passed"), { timeout: 10_000 });
       expect((await post({ ...request, id: crypto.randomUUID() })).status).toBe(409);
+      // 시작을 거절하면 받은 코드를 바로 비워 다음 시험을 막지 않는다.
+      const wrong = crypto.randomUUID(); await remote.receive(wrong, 0, Readable.from([code]));
+      expect((await post({ ...request, id: wrong, folder: "../.." })).status).toBe(400); expect(remote.busy()).toBe(false);
+      expect(await (await fetch(`${base}/runs/${wrong}`, { headers: { "x-role": "admin" } })).json()).toMatchObject({ missing: true });
     } finally { server.close(); }
   }, 30_000);
 

@@ -561,6 +561,37 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  it.each(["claude", "codex", "grok", "antigravity"])("%s 자식이 다른 컴퓨터의 시험을 시작하고 남긴 중간 보고를 결과로 받지 않는다 (#306)", async (provider) => {
+    const dataDir = createRoot("web-agent-manager-bridge-test-data-"); const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("web-agent-manager-bridge-test-project-"));
+    for (const [id, name] of [[1, "codex"], [2, provider]]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, ?, ?, 'running', 't', ?, 0)").run(id, name, `c${id}`, `${id}.jsonl`);
+    const at = (ago: number): string => new Date(Date.now() - ago).toISOString();
+    const child: { messages: Array<Record<string, string>>; turnEndedAt?: string } = { messages: [] };
+    // 실제 어댑터처럼 Claude에는 turnEndedAt이 아예 없다.
+    const say = (content: string, ago: number): void => { child.messages.push({ id: `a${child.messages.length}`, role: "assistant", kind: provider === "claude" ? "turn_end" : "text", content, createdAt: at(ago) }); if (provider !== "claude") child.turnEndedAt = at(ago); };
+    const bridge = new AgentBridge({
+      database, adapters: ["claude", "codex", "grok", "antigravity"].map((id) => ({ id, displayLabel: id })) as unknown as ProviderAdapter[],
+      historyCache: { get: (_adapter: unknown, file: string) => file === "2.jsonl" ? child : { messages: [], turnEndedAt: null } } as unknown as HistoryCache,
+      sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
+        child.messages.push({ id: "u1", role: "user", kind: "message", content: text, createdAt: at(50_000) }); say("시험을 시작했습니다.", 40_000);
+        database.exec("INSERT INTO device_test_runs(id, batch_id, project_id, notify_chat_id, place, place_name, status, report_json, created_at) VALUES ('r', 'r', 1, 2, 'mac', '맥', 'running', '{}', '2026-01-01')");
+        return text;
+      } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+      socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
+    });
+    await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "고치고 시험하세요.", idempotencyKey: `test-${provider}` } });
+    expect(await bridge.settleOpenDelegations()).toBe(0);
+    // 시험이 끝나 결과를 넣은 직후와, 결과를 읽고 고치는 동안
+    database.exec("UPDATE device_test_runs SET status = 'failed'; INSERT INTO chat_prompt_queue(id, chat_id, text, status, idempotency_key, updated_at) VALUES ('q', 2, '결과', 'sent', 'device-tests:r', datetime('now', '-20 seconds'))");
+    expect(await bridge.settleOpenDelegations()).toBe(0);
+    database.exec("UPDATE chats SET busy = 1 WHERE id = 2; UPDATE chat_prompt_queue SET updated_at = datetime('now', '-10 minutes')"); child.messages.find((message) => message.role === "assistant")!.createdAt = at(11 * 60_000); if (provider !== "claude") child.turnEndedAt = at(11 * 60_000);
+    child.messages[0].createdAt = at(12 * 60_000); expect(await bridge.settleOpenDelegations()).toBe(0);
+    say("고쳐서 통과했습니다.", 6_000); database.exec("UPDATE chats SET busy = 0 WHERE id = 2");
+    expect(await bridge.settleOpenDelegations()).toBe(1);
+    expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("고쳐서 통과했습니다.");
+    database.close();
+  });
+
   it("서브 에이전트의 끝 기록이 빠졌거나 이어서 답하지 않으면 받은 답으로 끝낸다 (#263)", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-sub2-data-");
     const database = createDatabase(dataDir);

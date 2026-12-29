@@ -32,9 +32,9 @@ export function assertCommit(value: unknown): string {
 async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer): Promise<string> { return (await rawGit(cwd, args, env, isolateFilters, input, "utf8")).trim(); }
 
 // Git의 출력을 바이트 그대로(latin1) 읽는다. 파일 이름이 UTF-8이 아닐 수 있는 목록에 쓰고, 이름은 fileName으로 바꾼다.
-async function rawGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer, encoding: BufferEncoding = "latin1"): Promise<string> {
+async function rawGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer, encoding: BufferEncoding = "latin1", timeout = GIT_TIMEOUT_MS): Promise<string> {
   try {
-    return (await runGitCommand(cwd, ["-c", "core.quotePath=false", ...args], { env: env ? { ...process.env, ...env } : process.env, isolateFilters, input, encoding, timeout: GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout;
+    return (await runGitCommand(cwd, ["-c", "core.quotePath=false", ...args], { env: env ? { ...process.env, ...env } : process.env, isolateFilters, input, encoding, timeout, maxBuffer: 20 * 1024 * 1024 })).stdout;
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
     throw new Error((detail.stderr && Buffer.from(detail.stderr, encoding).toString("utf8").trim().slice(0, 1_000)) || detail.message || "Git 명령을 실행하지 못했습니다.");
@@ -201,7 +201,7 @@ async function withSnapshotIndex<Result>(cwd: string, source: string | null, wor
       const modules = [...listEntries(await rawGit(top, ["ls-files", "--stage", "-z"], env))].filter(([, entry]) => entry.startsWith("160000 ")).map(([file]) => Buffer.concat([Buffer.from(":(top,exclude,literal)"), nameBytes(file)]));
       const paths = path.join(directory, "paths");
       fs.writeFileSync(paths, Buffer.concat([".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES, ...excludes, ...modules].map((item) => Buffer.concat([Buffer.from(item as string), Buffer.from("\0")]))));
-      await git(top, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env, true);
+      await rawGit(top, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env, true, undefined, "utf8", LONG_GIT_TIMEOUT_MS);
       // 변환을 끈 채 담은 파일은 암호화하기 전 내용일 수 있어, 커밋된 내용으로 되돌리거나 뺀다.
       const plain = await unconverted(top, await indexChanges(top, env));
       if (plain.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, indexInput(plain.map((item) => ({ file: item.file, value: `${item.mode} ${item.blob}` }))));
@@ -726,6 +726,7 @@ export async function writeSnapshotFile(folder: string, commit: string | null, f
   try {
     const env = { GIT_DIR: path.join(temporary, "git"), GIT_WORK_TREE: folder };
     await git(folder, ["init", "--quiet"], env);
+    await git(folder, ["config", "core.longpaths", "true"], env);
     const paths = path.join(temporary, "paths");
     fs.writeFileSync(paths, [".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...dependencies, ...SNAPSHOT_EXCLUDES].map((item) => `${item}\0`).join(""));
     await longGit(folder, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env);
