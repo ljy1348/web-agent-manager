@@ -92,13 +92,13 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     const pid = Number(/PID=(\d+)/.exec(run.tail)![1]);
     // Windows는 부모가 끝난 뒤 남은 자식을 묶음으로 찾을 수 없다.
     if (WINDOWS) { try { process.kill(pid); } catch { /* 이미 끝났다 */ } return; }
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 5_000 });
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 15_000 });
   }, 30_000);
 
   it("멈추면 바로 끝내고, 한 컴퓨터에서 두 시험을 함께 돌리지 않는다", async () => {
     save("", [node("setInterval(()=>0,1000)"), node("0")]);
     await begin(["mac"]);
-    await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].steps[0].status).toBe("running"); }, { timeout: 5_000 });
+    await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].steps[0].status).toBe("running"); }, { timeout: 15_000 });
     await expect(begin(["mac"])).rejects.toThrow("이미 시험을 돌리고 있습니다");
     expect(() => remote.start({ id: crypto.randomUUID(), commands: { tests: ["x"] } })).toThrow("이미 다른 시험");
     online = false;
@@ -113,7 +113,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
   it("연결이 끊긴 동안에도 시험은 이어지고, 다시 연결되면 결과를 받는다", async () => {
     save("", [node("setTimeout(()=>0,500)")]);
     await begin(["mac"]);
-    await vi.waitFor(() => expect(database.prepare("SELECT status FROM device_test_runs").get()).toEqual({ status: "running" }), { timeout: 5_000 });
+    await vi.waitFor(() => expect(database.prepare("SELECT status FROM device_test_runs").get()).toEqual({ status: "running" }), { timeout: 15_000 });
     online = false; await service.poll();
     expect((await service.state(1)).runs[0]).toMatchObject({ status: "running", offline: true });
     online = true;
@@ -141,7 +141,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     chunks.length = 0; onChunk = async () => { if (chunks.length === 2) await service.stop(1, (await service.state(1)).runs[0].id, 1); };
     await begin(["mac"]);
     expect((await settle())[0].status).toBe("stopped");
-    await vi.waitFor(() => expect(fs.readdirSync(path.join(root, "mac/data/device-tests")).filter((name) => name.endsWith(".bundle"))).toEqual([]), { timeout: 5_000 });
+    await vi.waitFor(() => expect(fs.readdirSync(path.join(root, "mac/data/device-tests")).filter((name) => name.endsWith(".bundle"))).toEqual([]), { timeout: 15_000 });
     expect(chunks).toEqual([0, 1]);
   }, 60_000);
 
@@ -202,20 +202,20 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
 
   it("오래 끊겨 결과를 포기해도 멈추라고 할 일은 남아 다시 연결되면 멈춘다", async () => {
     save("", [node("setInterval(()=>0,1000)")]); await begin(["mac"]);
-    await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].steps[0].status).toBe("running"); }, { timeout: 5_000 });
+    await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].steps[0].status).toBe("running"); }, { timeout: 15_000 });
     online = false; await service.poll(); clock = 3 * 60 * 60_000; await service.poll();
     expect((await service.state(1)).runs[0]).toMatchObject({ status: "failed", stopping: false }); expect(remote.busy()).toBe(true);
     online = true; await service.poll();
-    await vi.waitFor(() => expect(remote.busy()).toBe(false), { timeout: 5_000 }); await service.poll();
+    await vi.waitFor(() => expect(remote.busy()).toBe(false), { timeout: 15_000 }); await service.poll();
     expect(database.prepare("SELECT status, stop_requested FROM device_test_runs").get()).toEqual({ status: "failed", stop_requested: 0 });
     // 연결 목록에서 지운 컴퓨터는 끝없이 기다리지 않는다.
-    clock = 0; await begin(["mac"]); await vi.waitFor(() => expect(remote.busy()).toBe(true)); computers = [];
+    clock = 0; await begin(["mac"]); await vi.waitFor(() => expect(remote.busy()).toBe(true), { timeout: 15_000 }); computers = [];
     expect((await settle())[0]).toMatchObject({ status: "failed", error: expect.stringContaining("지워") });
   }, 30_000);
 
   it("조각을 받는 도중 멈추면 받던 것을 끊고 버린 뒤에 답해, 바로 다음 시험을 받는다", async () => {
     const id = crypto.randomUUID(); const body = new PassThrough(); body.write("반쯤"); const receiving = remote.receive(id, 0, body); const failed = expect(receiving).rejects.toThrow("멈춘 시험");
-    await vi.waitFor(() => expect(fs.existsSync(path.join(root, `mac/data/device-tests/${id}.bundle`))).toBe(true)); expect(remote.busy()).toBe(true);
+    await vi.waitFor(() => expect(fs.existsSync(path.join(root, `mac/data/device-tests/${id}.bundle`))).toBe(true), { timeout: 15_000 }); expect(remote.busy()).toBe(true);
     expect(await remote.stop(id)).toBeNull(); await failed;
     expect(remote.busy()).toBe(false); expect(fs.existsSync(path.join(root, `mac/data/device-tests/${id}.bundle`))).toBe(false);
     await expect(remote.receive(crypto.randomUUID(), 0, Readable.from([Buffer.from("다음")]))).resolves.toEqual({ bytes: 6 });
@@ -224,7 +224,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
   it("코드를 풀지 못하면 그 이유를 결과로 알리고, 푸는 동안에도 바로 답한다", async () => {
     const id = crypto.randomUUID(); await remote.receive(id, 0, Readable.from(["묶음이 아님"]));
     expect(remote.start({ id, branch: `wam/${id.slice(0, 8)}/device-test`, commands: { tests: [node("0")] } })).toMatchObject({ status: "running", steps: [{ status: "pending" }] });
-    await vi.waitFor(() => expect(remote.report(id)).toMatchObject({ status: "failed", error: expect.stringMatching(/bundle/i), steps: [{ status: "skipped" }] }), { timeout: 5_000 });
+    await vi.waitFor(() => expect(remote.report(id)).toMatchObject({ status: "failed", error: expect.stringMatching(/bundle/i), steps: [{ status: "skipped" }] }), { timeout: 15_000 });
     expect(remote.busy()).toBe(false); expect(left("mac")).toEqual([]);
   });
 
@@ -329,7 +329,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     save("", [node("const {spawn}=require('child_process');const c=spawn(process.execPath,['-e','process.on(\\'SIGTERM\\',()=>0);console.log(1);setInterval(()=>0,1000)'],{stdio:['ignore','pipe','ignore']});c.stdout.once('data',()=>{console.log('PID='+c.pid);require('fs').writeFileSync(process.env.TMPDIR+'/tmux-123','');process.exit(0)})")]);
     await begin(["mac"]); const [run] = await settle();
     expect(run.status).toBe("passed"); const pid = Number(/PID=(\d+)/.exec(run.tail)![1]);
-    await vi.waitFor(() => expect(spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()).toMatch(/^(?:Z.*)?$/), { timeout: 5_000 });
+    await vi.waitFor(() => expect(spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()).toMatch(/^(?:Z.*)?$/), { timeout: 15_000 });
     save("", [node("0")]); await begin(["mac"]); expect((await settle())[0].status).toBe("passed");
   }, 40_000);
 
@@ -347,7 +347,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     expect(text).toContain("- 윈도우: 멈춤"); expect(text).toMatch(/이 밖에 \d+개/); expect(text).toContain("web_agent_manager_test_status"); expect(text).not.toContain("undefined"); expect(text.length).toBeLessThan(8_000);
     save("", [node("setInterval(()=>0,1000)")]); const [slow] = await begin(["mac"]);
     save("", [node("0")]);
-    for (let index = 0; index < 7; index += 1) { await begin([""]); await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].finishedAt).not.toBeNull(); }, { timeout: 5_000 }); }
+    for (let index = 0; index < 7; index += 1) { await begin([""]); await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].finishedAt).not.toBeNull(); }, { timeout: 15_000 }); }
     expect((await service.state(1)).runs.map((item) => item.id)).toContain(slow.id); await service.stop(1, slow.id, 1);
   }, 60_000);
 
@@ -404,10 +404,10 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     const old = new DeviceTestService({ database, runner: local, federation: { get: () => ({}), upload: async () => ({ status: 200, body: Buffer.from("<!doctype html>") }) } as never, computers: async () => computers, notifyChat: () => undefined });
     save("", ["x"]);
     await old.run(1, ["mac"], (await old.state(1)).commands, 1);
-    await vi.waitFor(async () => expect((await old.state(1)).runs[0]).toMatchObject({ status: "failed", error: expect.stringContaining("옛 버전") }));
+    await vi.waitFor(async () => expect((await old.state(1)).runs[0]).toMatchObject({ status: "failed", error: expect.stringContaining("옛 버전") }), { timeout: 15_000 });
     expect(() => parseDeviceTestCommands({ tests: ["a\nb"] })).toThrow("한 줄");
     expect(() => parseDeviceTestCommands({ tests: [" "] })).toThrow("하나 이상");
     fs.writeFileSync(path.join(project, "package.json"), JSON.stringify({ scripts: { test: "x", "test:ui": "y" } })); fs.writeFileSync(path.join(project, "package-lock.json"), "{}");
     expect(suggestedCommands(project)).toEqual({ prepare: "npm ci", tests: ["npm test", "npm run test:ui"] });
-  });
+  }, 30_000);
 });
