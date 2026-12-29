@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -50,6 +51,41 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     const browser = await launch("limited", { findProgram: () => null });
     try { expect(browser.limited).toBe(true); await browser.context.pages()[0].goto(url); } finally { await browser.close(); }
   }, 60_000);
+
+  it.skipIf(!hasScreen)("스스로 끝나 저장까지 했는지 알려 준다", async () => {
+    expect(await (await launch("clean")).close()).toBe(true);
+    const crashed = await launch("crashed"); const closed = vi.fn(); crashed.context.on("close", closed);
+    // 이 시험이 켠 크롬만 끝낸다.
+    process.kill(JSON.parse(fs.readFileSync(path.join(root, "crashed", "wam-browser.json"), "utf8")).pid, "SIGKILL");
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled(), { timeout: 5_000 });
+    expect(await crashed.close()).toBe(false);
+  }, 60_000);
+
+  it.skipIf(!hasScreen || process.platform === "win32")("tmux를 거쳐 켜면 tmux의 자식으로 뜨고, 서버의 환경변수는 받지 않으며, 똑같이 닫힌다 (#336)", async () => {
+    const before = process.env.TMUX_TMPDIR; const { TMUX } = process.env; delete process.env.TMUX;
+    // 쓰고 있는 tmux를 건드리지 않게 따로 켠다.
+    process.env.TMUX_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tm-"));
+    const tmux = (...words: string[]): string => spawnSync("tmux", words, { encoding: "utf8" }).stdout.trim();
+    const saved = (name: string): number => JSON.parse(fs.readFileSync(path.join(root, name, "wam-browser.json"), "utf8")).pid;
+    const sessions = (): string[] => tmux("list-sessions", "-F", "#{session_name}").split("\n").filter((name) => name.startsWith("wam-browser-"));
+    try {
+      // tmux가 꺼져 있으면 새로 켜지 않고 직접 켠다.
+      const direct = await launch("tmux-off", { throughTmux: true }); expect(tmux("list-sessions")).toBe(""); expect(await direct.close()).toBe(true);
+      spawnSync("tmux", ["new-session", "-d", "-s", "keep"], { env: { ...process.env, WAM_SECRET: "비밀" } });
+      const browser = await launch("tmux 켜짐", { throughTmux: true }); const pid = saved("tmux 켜짐");
+      await browser.context.pages()[0].goto(url);
+      expect(spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()).toBe(tmux("display-message", "-p", "#{pid}"));
+      if (process.platform === "linux") expect(fs.readFileSync(`/proc/${pid}/environ`, "utf8")).not.toMatch(/WAM_SECRET|TMUX/);
+      expect(sessions()).toHaveLength(1); expect(await browser.close()).toBe(true); await vi.waitFor(() => expect(sessions()).toEqual([]));
+      // 연결이 끊겨 닫으라고 할 수 없는 크롬은 강제로 끝낸다.
+      const stuck = await launch("tmux-stuck", { throughTmux: true }); await stuck.context.browser()!.close();
+      expect(await stuck.close()).toBe(false); await vi.waitFor(() => expect(sessions()).toEqual([]));
+    } finally {
+      tmux("kill-session", "-t", "=keep"); fs.rmSync(process.env.TMUX_TMPDIR, { recursive: true, force: true });
+      if (before === undefined) delete process.env.TMUX_TMPDIR; else process.env.TMUX_TMPDIR = before;
+      if (TMUX) process.env.TMUX = TMUX;
+    }
+  }, 90_000);
 
   it.skipIf(!hasScreen)("기록한 포트를 다른 프로젝트의 크롬이 쓰고 있으면 닫지 않는다", async () => {
     const other = await launch("other"); const closed = vi.fn(); other.context.on("close", closed);

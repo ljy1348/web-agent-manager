@@ -1,10 +1,12 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import type { Browser, BrowserContext, Page } from "playwright-core";
 import type { BrowserChannel } from "../../shared/browser";
 import { createLogger } from "../core/logger";
+import { usesDirectTerminals } from "./direct-terminal";
+import { exactTmuxTarget, startTmuxSession } from "./tmux-input";
 
 // 사람이 직접 쓰는 브라우저이므로 크롬을 평소처럼 보통 창으로 켠 뒤 연결한다(#318). Playwright가 켜면
 // 자동화 표시와 HeadlessChrome이라는 이름이 붙어, 사람이 눌러도 막는 사이트가 많다.
@@ -24,16 +26,18 @@ export interface LaunchedBrowser {
   pages(): Page[];
   newPage(): Promise<Page>;
   onPage(listener: (page: Page) => void): void;
-  close(): Promise<void>;
+  // 스스로 끝나 프로필까지 저장했으면 true. 멈춰서 강제로 끝냈거나 갑자기 꺼졌으면 false다.
+  close(): Promise<boolean>;
 }
-export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; onDownload: () => void; findProgram?: (name: string) => string | null }
+export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; onDownload: () => void; findProgram?: (name: string) => string | null; throughTmux?: boolean }
+// 켜 둔 크롬의 프로세스. tmux를 거쳐 켜면 우리의 자식이 아니라서 번호로 다룬다.
+interface Running { pid: number | undefined; ended(): boolean; kill(): void }
 
 // WAM이 켠 브라우저는 모든 탭을 WAM이 쓴다.
 const everyPage = (context: BrowserContext): Pick<LaunchedBrowser, "attached" | "pages" | "newPage" | "onPage"> => ({ attached: null, pages: () => context.pages(), newPage: () => context.newPage(), onPage: (listener) => { context.on("page", listener); } });
 
 const root = (): boolean => process.getuid?.() === 0;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
-const ended = (child: ChildProcess): boolean => child.exitCode !== null || child.signalCode !== null;
 
 // PATH에서 프로그램을 찾는다.
 function findProgram(name: string): string | null {
@@ -73,7 +77,9 @@ async function endpoint(port: number): Promise<string | null> {
 // 그 번호의 프로세스가 아직 있는지. 권한이 없어 신호를 못 보내도 있는 것이다.
 function alive(pid: number): boolean {
   if (!pid) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  try { process.kill(pid, 0); } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+  // tmux는 끝난 자식의 번호를 늦게 거둘 때가 있다. 그 번호는 이미 끝난 것이다.
+  return process.platform === "win32" || !spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8", timeout: 2_000 }).stdout?.trim().startsWith("Z");
 }
 
 // 크롬에 닫으라고 하고 끝날 때까지 기다린다. 크롬이 멈춰 답하지 않아도 정해진 시간 안에 돌아온다.
@@ -103,9 +109,33 @@ export async function closeLeftover(profile: string): Promise<void> {
 }
 
 // 크롬을 끝낸다. 스스로 닫게 해 로그인을 저장하고, 멈춰 있으면 강제로 끝낸다.
-async function closeChrome(chrome: ChildProcess, browser: Browser | null): Promise<void> {
-  if (!ended(chrome) && !(browser?.isConnected() && await askToClose(browser, () => ended(chrome)))) chrome.kill("SIGKILL");
+async function closeChrome(chrome: Running, browser: Browser | null): Promise<boolean> {
+  const clean = !chrome.ended() && Boolean(browser?.isConnected()) && await askToClose(browser!, () => chrome.ended());
+  if (!chrome.ended()) chrome.kill();
   void browser?.close().catch(() => undefined);
+  return clean;
+}
+
+// 크롬을 직접 켠다.
+function startDirectly(executablePath: string, args: string[], env: Record<string, string>): Running {
+  const child = spawn(executablePath, args, { env, stdio: "ignore", detached: process.platform !== "win32" });
+  let failed = false;
+  child.once("error", () => { failed = true; });
+  return { pid: child.pid, ended: () => failed || child.exitCode !== null || child.signalCode !== null, kill: () => { child.kill("SIGKILL"); } };
+}
+
+// 맥은 정식 서명이 없는 앱이 켠 크롬이 같은 네트워크의 기기에 접속하지 못하게 막는다. 터미널에서 켠 tmux를 거치면 막지 않는다(#206, #336).
+// tmux가 꺼져 있으면 null이다. 여기서 tmux를 켜면 채팅까지 막힌다.
+function startThroughTmux(name: string, cwd: string, executablePath: string, args: string[], env: Record<string, string>): Running | null {
+  const tmux = (...words: string[]): string | null => { const { status, stdout } = spawnSync("tmux", words, { encoding: "utf8", timeout: 5_000 }); return status === 0 ? stdout.trim() : null; };
+  if (tmux("list-sessions") === null) return null;
+  // tmux 서버의 환경변수는 넘기지 않는다. env는 크롬으로 바뀌므로 창의 프로세스 번호가 곧 크롬의 번호다.
+  const command = ["-i", ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executablePath, ...args];
+  if (startTmuxSession(name, { cols: 80, rows: 24, cwd, env: {}, command: "/usr/bin/env", args: command }).status !== 0) return null;
+  const current = (): number => Number(tmux("display-message", "-p", "-t", exactTmuxTarget(name), "#{pane_pid}")) || 0;
+  const pid = current();
+  // 번호는 다른 프로그램이 다시 쓸 수 있어, 아직 그 창의 크롬일 때만 끝낸다.
+  return { pid: pid || undefined, ended: () => !alive(pid), kill: () => { if (pid && current() === pid) try { process.kill(pid, "SIGKILL"); } catch { /* 그사이 끝났다. */ } } };
 }
 
 // 화면 없는 자동화 방식. 가상 화면을 쓸 수 없는 서버에서만 쓴다.
@@ -119,7 +149,7 @@ async function launchLimited({ executablePath, profile, env, onDownload }: Launc
   });
   const watch = (page: { on(event: "download", listener: () => void): unknown }): void => { page.on("download", onDownload); };
   context.pages().forEach(watch); context.on("page", watch);
-  return { context, limited: true, ...everyPage(context), close: () => context.close() };
+  return { context, limited: true, ...everyPage(context), close: async () => { await context.close(); return true; } };
 }
 
 // 켜져 있는 사용자의 브라우저에 연결해 새 탭을 연다. 사용자가 원격 디버깅을 켜고 연결할 때마다 허용해야 한다(#291).
@@ -150,7 +180,7 @@ export async function attachBrowser(channel: BrowserChannel, endpoint: string = 
     newPage: async () => { const page = await context.newPage(); add(page); return page; },
     onPage: (listener) => { listeners.push(listener); },
     // 연결만 끊는다. 브라우저와 탭은 그대로 둔다.
-    close: async () => { await browser.close(); },
+    close: async () => { await browser.close(); return true; },
   };
 }
 
@@ -166,10 +196,10 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     if (!display) return launchLimited(options);
     screen = display.child; env.DISPLAY = display.display;
   }
-  let chrome: ChildProcess | null = null; let browser: Browser | null = null;
+  let chrome: Running | null = null; let browser: Browser | null = null;
   try {
     const port = await freePort();
-    chrome = spawn(executablePath, [
+    const args = [
       `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble",
       // 창이 가려져 있어도 채팅 옆 화면은 계속 그려야 한다.
       "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
@@ -178,15 +208,15 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       ...(process.platform === "linux" ? ["--password-store=basic", "--ozone-platform=x11", "--disable-dev-shm-usage"] : []),
       ...(root() ? ["--no-sandbox"] : []),
       "about:blank",
-    ], { env, stdio: "ignore", detached: process.platform !== "win32" });
-    let failed: Error | null = null;
-    chrome.once("error", (error) => { failed = error; });
+    ];
+    const throughTmux = options.throughTmux ?? (process.platform === "darwin" && !usesDirectTerminals());
+    chrome = (throughTmux ? startThroughTmux(`wam-browser-${port}`, profile, executablePath, args, env) : null) ?? startDirectly(executablePath, args, env);
     const { pid } = chrome;
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid, url }), { mode: 0o600 });
     remember();
     let url: string | null = null;
     for (const until = Date.now() + START_TIMEOUT_MS; !url && Date.now() < until;) {
-      if (failed || ended(chrome)) throw new Error("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
+      if (chrome.ended()) throw new Error("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
       url = await endpoint(port);
       if (!url) await sleep(100);
     }
@@ -200,7 +230,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     const running = chrome; const connected = browser; const context = browser.contexts()[0];
     return {
       context, limited: false, ...everyPage(context),
-      close: async () => { await closeChrome(running, connected); screen?.kill(); fs.rmSync(path.join(profile, PORT_FILE), { force: true }); },
+      close: async () => { const clean = await closeChrome(running, connected); screen?.kill(); fs.rmSync(path.join(profile, PORT_FILE), { force: true }); return clean; },
     };
   } catch (error) {
     if (chrome) await closeChrome(chrome, browser);
