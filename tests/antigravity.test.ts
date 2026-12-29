@@ -201,6 +201,38 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
     expect(adapter.isReady(screen("busy"))).toBe(false);
   });
 
+  // agy 1.6.4 실측. 백그라운드 명령이 있으면 입력창 아래에 목록과 가로줄이 하나 더 생긴다(#302).
+  const RULE = "─".repeat(120);
+  const withTasks = (input: string, tasks: string[], status: string, above: string[] = ["  OK"]): string =>
+    [...above, RULE, `> ${input}`, RULE, ...tasks, RULE, "", status].join("\n");
+  const IDLE_STATUS = "? for shortcuts            auto · Gemini Neon · high · 1 task(s) · /tasks";
+  const ONE_TASK = ["  ● [23:04:22] sleep 300 running"];
+  const MANY_TASKS = [...["208", "207", "206", "205"].map((id) => `  ● [23:05:38] sleep ${id} running`), "  ↓ 5 more"];
+
+  it("백그라운드 명령 목록이 떠 있어도 입력창을 찾는다", () => {
+    for (const tasks of [ONE_TASK, MANY_TASKS]) {
+      expect(adapter.isReady(withTasks("", tasks, IDLE_STATUS))).toBe(true);
+      expect(adapter.isBusy(withTasks("", tasks, IDLE_STATUS))).toBe(false);
+      expect(adapter.readPromptDraft(withTasks("첫 줄 글", tasks, IDLE_STATUS))).toBe("첫 줄 글");
+      expect(adapter.isReady(withTasks("첫 줄 글", tasks, IDLE_STATUS))).toBe(false);
+      const busy = withTasks("", tasks, "esc to cancel            Gemini Neon · high", ["⣯ Running command... 5s"]);
+      expect(adapter.isBusy(busy)).toBe(true);
+      expect(adapter.isReady(busy)).toBe(false);
+      expect(adapter.readPromptDraft(busy)).toBe("");
+      const queued = withTasks("", tasks, "  Press up to edit queued messages            Gemini Neon · high", ["⣾ Running command... 6s", "▸ 대기 글 (alt+m to send immediately)"]);
+      expect(adapter.readCliQueue({ screen: queued, historyFile: null })).toEqual(["대기 글"]);
+    }
+  });
+
+  it("권한 모드 안내를 쓰다 만 글로 보지 않는다", () => {
+    for (const hint of ["Auto mode: edits & safe commands auto-approved", "Accept-edits mode: file edits auto-approved", "Plan mode: research & plan only", "Best-of-N mode: parallel arms, /model to pick models"]) {
+      const output = withTasks(`${hint} (shift+tab to cycle)`, ONE_TASK, IDLE_STATUS);
+      expect(adapter.readPromptDraft(output)).toBe("");
+      expect(adapter.isReady(output)).toBe(true);
+    }
+    expect(adapter.readPromptDraft(withTasks("Plan mode: 이 글은 사용자가 썼다", ONE_TASK, IDLE_STATUS))).toBe("Plan mode: 이 글은 사용자가 썼다");
+  });
+
   it("슬래시 자동완성·모델 메뉴의 esc to cancel을 작업 중으로 오인하지 않는다", () => {
     expect(adapter.isBusy(screen("slash-menu"))).toBe(false);
     expect(adapter.readPromptDraft(screen("slash-menu"))).toBe("/model");
