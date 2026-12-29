@@ -225,6 +225,8 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     // 그 사이 다른 채팅이 요청해도 넣은 기록은 남는다.
     (service as any).allowed.add(`3 ${id}`);
     await service.agentWrite(3, { text: "echo other" });
+    // 같은 채팅이 상태를 확인하는 명령을 먼저 보내도 마찬가지다.
+    await service.agentWrite(1, { text: "pwd" });
     expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent" });
     expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\n");
     await service.agentWrite(1, run);
@@ -265,6 +267,15 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     await until(() => service.state(1).approval?.chatId === 1);
     service.decide(1, service.state(1).approval!.id, "deny", 1);
     expect(await again).toMatchObject({ status: "denied" });
+    // 거절한 답은 다른 채팅이 입력해도 남아 같은 것을 다시 묻지 않는다.
+    const leave = new AbortController();
+    const asked = service.agentWrite(1, { text: "ls" }, leave.signal).catch(() => undefined);
+    await until(() => service.state(1).approval);
+    leave.abort(); await asked;
+    service.decide(1, service.state(1).approval!.id, "deny", 1);
+    (service as any).allowed.add(`3 ${service.state(1).shells[0].id}`);
+    await service.agentWrite(3, { text: "echo other" });
+    expect(await service.agentWrite(1, { text: "ls" })).toMatchObject({ status: "denied" });
   }, 20_000);
 
   it("제때 답하지 않은 tmux를 끝난 터미널로 보지 않는다", () => {
