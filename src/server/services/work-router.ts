@@ -142,9 +142,11 @@ export class WorkRouter {
     return this.reviewModels(chatId);
   }
 
-  // 리뷰하다 한도가 끝난 계정과 모델. 사용량 조회가 갱신되기 전에 같은 곳을 다시 고르지 않게 한다.
+  // 리뷰하다 한도가 끝난 계정과 모델(다른 컴퓨터에 맡긴 것 포함). 사용량 조회가 갱신되기 전에 같은 곳을 다시 고르지 않게 한다.
   private limitedReviewers(): RoutingChoice[] {
-    const rows = this.dependencies.database.prepare("SELECT route_json, limited_until FROM delegations WHERE limited_until IS NOT NULL AND route_json IS NOT NULL").all() as Array<{ route_json: string; limited_until: string }>;
+    const rows = this.dependencies.database.prepare(`
+      SELECT route_json, limited_until FROM delegations WHERE limited_until IS NOT NULL AND route_json IS NOT NULL
+      UNION ALL SELECT route_json, limited_until FROM remote_delegations WHERE limited_until IS NOT NULL AND route_json IS NOT NULL`).all() as Array<{ route_json: string; limited_until: string }>;
     return rows.filter((row) => Date.parse(row.limited_until) > this.now()).map((row) => JSON.parse(row.route_json) as RoutingChoice);
   }
 

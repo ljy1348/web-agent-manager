@@ -2266,6 +2266,17 @@ export function openDatabase(config: AppConfig): AppDatabase {
   if (!delegationColumns.some((column) => column.name === "limited_until")) {
     database.exec("ALTER TABLE delegations ADD COLUMN limited_until TEXT");
   }
+  // 한도로 멈춘 지점과 시각(JSON). 대기 목록은 재개하려는 순간 지워지므로 멈췄다는 사실은 위임에 남긴다(#316).
+  if (!delegationColumns.some((column) => column.name === "limit_state")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN limit_state TEXT");
+  }
+  // 사용자가 정한 리뷰 모델로 맡긴 위임인지. 다른 컴퓨터에서 받은 위임은 고른 기록(route_json)이 없어 따로 둔다(#316).
+  if (!delegationColumns.some((column) => column.name === "reviewer")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN reviewer INTEGER NOT NULL DEFAULT 0");
+  }
+  if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "limited_until")) {
+    database.exec("ALTER TABLE remote_delegations ADD COLUMN limited_until TEXT");
+  }
   if (!delegationColumns.some((column) => column.name === "route_json")) {
     database.exec("ALTER TABLE delegations ADD COLUMN route_json TEXT");
   }

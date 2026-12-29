@@ -194,6 +194,16 @@ export function usageRecoveryWindow(row: UsageRecoveryRow, windowId: string | un
   }
 }
 
+// 한도로 끝낸 위임의 채팅인지 본다. 다른 모델이 이어받았거나 부모가 실패로 알았으므로, 사용자가 그 채팅을 직접 쓰기 전에는
+// 한도가 풀려도 다시 시작하지 않는다(#316).
+export function isResumeCancelled(database: AppDatabase, chatId: number): boolean {
+  return Boolean(database.prepare(`
+    SELECT 1 FROM delegations d JOIN chats c ON c.id = d.target_chat_id
+    WHERE d.rowid = (SELECT MAX(rowid) FROM delegations WHERE target_chat_id = ?) AND d.limited_until IS NOT NULL
+      AND (c.last_user_activity_at IS NULL OR c.last_user_activity_at <= d.updated_at)
+  `).get(chatId));
+}
+
 // 공급자 설정에서 계정 전체에 걸리는 창을 골라 한도가 풀렸는지 볼 창을 정한다. Antigravity는
 // 모델 묶음(gemini·3p)마다 한도가 따로라 대표 창과 같은 묶음만 본다.
 export function recoveryWindow(adapter: Pick<ProviderAdapter, "id" | "usageWindowId" | "usageResetWindowIds"> | undefined, usage: UsageRecoveryRow, resumeAfter: string | null, now: Date): UsageRecoveryRow {
@@ -256,7 +266,7 @@ export class RateLimitResumeService {
         }
         continue;
       }
-      if (await this.resumeChat(wait.chatId)) void this.notifyReset(wait.provider, new Date(wait.resumeAfter));
+      if (await this.resumeChat(wait)) void this.notifyReset(wait.provider, new Date(wait.resumeAfter));
     }
     for (const usage of usageRows) {
       const affected = waits.filter((wait) => wait.provider === usage.provider && wait.accountId === usage.accountId && !(wait.resumeAfter && new Date(wait.resumeAfter) <= now));
@@ -267,17 +277,18 @@ export class RateLimitResumeService {
         if (!wait.resumeAfter && now.getTime() - Date.parse(`${wait.createdAt.replace(" ", "T")}Z`) < UNKNOWN_RESET_REST_MS) continue;
         const recovery = recoveryWindow(this.adapters.get(usage.provider), usage, wait.resumeAfter, now);
         if (!isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) continue;
-        if (await this.resumeChat(wait.chatId)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;
+        if (await this.resumeChat(wait)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;
       }
       if (resumedAt) void this.notifyReset(usage.provider, resumedAt);
     }
   }
 
   // 대기 목록을 정리하고, 종료·오류·busy 상태가 아닌 실제 실행 중 터미널에만 "계속"을 보낸다.
-  private async resumeChat(chatId: number): Promise<boolean> {
-    this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
+  // 앞 채팅에 보내는 동안 취소되거나 새 대기로 바뀐 건은 건너뛴다.
+  private async resumeChat({ chatId, createdAt }: { chatId: number; createdAt: string }): Promise<boolean> {
+    if (!this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chatId, createdAt).changes) return false;
     try {
-      const sent = await this.sessions.sendPromptIfRunning(chatId, "계속", null);
+      const sent = await this.sessions.sendPromptIfRunning(chatId, "계속", null, () => !isResumeCancelled(this.database, chatId));
       if (!sent) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
       return sent;
     } catch (error) {

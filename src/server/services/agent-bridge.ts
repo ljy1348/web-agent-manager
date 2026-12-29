@@ -10,7 +10,7 @@ import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } fr
 import type { AuthUser, Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
-import { endedByLimit, parseLimitResetTime, recoveryWindow } from "./rate-limit-resume";
+import { endedByLimit, isLimitStillPending, isRateLimitRecovered, parseLimitResetTime, recoveryWindow } from "./rate-limit-resume";
 import { parseUsageResetMoment } from "./usage-reset-notifier";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
@@ -86,7 +86,7 @@ interface AgentBridgeDependencies {
   database: AppDatabase;
   adapters: ProviderAdapter[];
   historyCache: HistoryCache;
-  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel" | "deliverPromptIfRunning" | "sendPromptIfRunning">>;
+  sessions: Pick<SessionManager, "start" | "sendPrompt"> & Partial<Pick<SessionManager, "stop" | "setLaunchModel" | "deliverPromptIfRunning" | "sendPromptIfRunning" | "registerRateLimitWaitFromHook">>;
   // 공급자별 캐시된 모델·추론 강도 목록. 위임 모델 검증과 models.list에 쓴다(#169).
   modelOptions?: (provider: Provider) => ModelOptions | null;
   // 서버 사양·부하 조회. 토론 한도 계산에 쓰며 생략하면 실제 서버 값을 읽는다.
@@ -140,6 +140,16 @@ interface BridgeDelegation {
   baseline_message_count: number;
   result_json: string | null;
   completed_at: string | null;
+  limit_state: string | null;
+  reviewer: number;
+}
+
+// 한도로 멈춘 지점(마지막 메시지와 턴 종료 시각), 멈춘 시각, 풀릴 시각. 이 지점 뒤에 나온 것만 이어서 한 일로 본다(#316).
+interface LimitStop { messageId: string | null; turnEndedAt: string | null; at: string; resetAt: string | null }
+
+// ISO 시각 가운데 가장 늦은 것
+function latest(...times: Array<string | null>): string | null {
+  return times.filter((time): time is string => Boolean(time)).sort().at(-1) ?? null;
 }
 
 // 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#100)도 우리 요청이 온전히
@@ -612,7 +622,7 @@ export class AgentBridge {
     return this.sendDelegation({
       prompt: params.prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
       provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId, createNew: true,
-    }, { allowQuestions: params.noQuestions !== true, external: { parent, depth }, worktree });
+    }, { allowQuestions: params.noQuestions !== true, external: { parent, depth, reviewer: params.reviewer === true }, worktree });
   }
 
   // 메인이 맡긴 작업의 상태를 돌려준다. 메인이 맡긴 것이 아닌 작업은 없는 것으로 본다(#168).
@@ -813,10 +823,11 @@ export class AgentBridge {
   }
 
   // 이번 위임 프롬프트에 대한 턴이 실제로 끝났는지 확인한다.
-  private hasDelegationTurnEnded(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[]): boolean {
+  private hasDelegationTurnEnded(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[], stop: LimitStop | null): boolean {
     if (resultMessages.some((message) => message.role === "assistant" && message.kind === "turn_end")) return true;
     const current = session?.turnEndedAt ?? null;
     if (!current) return false;
+    if (stop) return current !== stop.turnEndedAt;
     // 재시작으로 전달 시점의 기준을 잃었으면 프롬프트 시각과 비교한다. 같은 자식을 다시 쓰면 앞선 턴의 종료 시각이 남아 있다.
     if (!this.turnEndedAtAtDelivery.has(delegationId)) return !(Date.parse(current) < Date.parse(promptAt));
     return current !== this.turnEndedAtAtDelivery.get(delegationId);
@@ -924,7 +935,7 @@ export class AgentBridge {
 
   // 명시한 대상 세션 또는 프로젝트의 공급자 세션에 작업을 중복 없이 전달한다.
   // allowQuestions가 false면 부모에게 묻는 방법을 붙이지 않는다(토론 참가자는 의견만 낸다).
-  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number }; route?: WorkRouteResult; worktree?: { path: string; branch: string } } = { allowQuestions: true }): Promise<unknown> {
+  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number; reviewer?: boolean }; route?: WorkRouteResult; worktree?: { path: string; branch: string } } = { allowQuestions: true }): Promise<unknown> {
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
     const validSourceChatId = options.external ? null : this.resolveSourceChatId(params);
@@ -986,10 +997,12 @@ export class AgentBridge {
     this.dependencies.database.prepare(`
       INSERT INTO delegations(
         id, idempotency_key, parent_delegation_id, depth, source_chat_id, target_chat_id,
-        prompt, history_prompt, external_parent, route_json, status
+        prompt, history_prompt, external_parent, route_json, status, reviewer
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
-    `).run(id, idempotencyKey, parentDelegationId, lineage.depth, validSourceChatId, target.id, prompt, text, options.external?.parent ?? null, options.route ? JSON.stringify(options.route) : null);
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', COALESCE(?, (SELECT reviewer FROM delegations WHERE target_chat_id = ? ORDER BY rowid LIMIT 1), 0))
+    `).run(id, idempotencyKey, parentDelegationId, lineage.depth, validSourceChatId, target.id, prompt, text, options.external?.parent ?? null, options.route ? JSON.stringify(options.route) : null,
+      // 이어서 시킨 요청은 그 채팅에 처음 맡긴 것을 따른다.
+      options.route?.reviewer || options.external?.reviewer ? 1 : null, target.id);
     try {
       await this.deliverFollowUp(id, target.id, text);
       this.dependencies.database.prepare("UPDATE delegations SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
@@ -1007,7 +1020,7 @@ export class AgentBridge {
   // 위임 대상에게 메시지를 넣고, 완료 판정이 이 메시지 뒤의 턴만 보도록 기준을 새로 잡는다.
   private async deliverFollowUp(delegationId: string, targetChatId: number, text: string): Promise<void> {
     const session = this.historySession(this.resolveChat({ chatId: targetChatId }));
-    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ? WHERE id = ?")
+    this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ?, limit_state = NULL WHERE id = ?")
       .run(text, session?.messages.length ?? 0, delegationId);
     this.turnEndedAtAtDelivery.set(delegationId, session?.turnEndedAt ?? null);
     const delivered = await this.dependencies.sessions.sendPrompt(targetChatId, text, null);
@@ -1060,7 +1073,7 @@ export class AgentBridge {
   private async resolveDelegationResult(delegationId: string): Promise<unknown | null> {
     const delegation = this.dependencies.database.prepare(`
       SELECT id, source_chat_id, target_chat_id, prompt, history_prompt, status, error,
-             baseline_message_count, result_json, completed_at
+             baseline_message_count, result_json, completed_at, limit_state, reviewer
       FROM delegations WHERE id = ?
     `).get(delegationId) as BridgeDelegation | undefined;
     if (!delegation) throw new Error("작업 전달 기록을 찾을 수 없습니다.");
@@ -1082,14 +1095,16 @@ export class AgentBridge {
       if (added[index].role === "user" && matchesDeliveredPrompt(added[index].content, expectedPrompt)) { promptIndex = index; break; }
     }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
-    const response = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.content.trim());
+    // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).
+    const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
+    const fresh = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
+    const response = [...fresh].reverse().find((message) => message.role === "assistant" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257).
-    const failure = turnError(resultMessages);
-    const ended = promptIndex >= 0 && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages);
-    const limit = endedByLimit(ended ? session! : {}, resultMessages);
-    const limited = this.settleLimit(delegationId, chat, { ended, endedAt: session?.turnEndedAt ?? null, failed: Boolean(failure) }, limit);
+    const failure = turnError(fresh);
+    const ended = promptIndex >= 0 && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, fresh, stop);
+    const limit = endedByLimit(ended ? session! : {}, fresh);
+    const limited = this.settleLimit(delegation, chat, { ended, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
     if (limited === "failed") return this.getDelegation({ delegationId });
-    // 한도로 멈춘 턴은 풀리면 이어서 하므로, 그 전에 남긴 진행 설명은 답이 아니다.
     if ((response || failure) && ended && limited === "none"
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       const result = {
@@ -1118,45 +1133,63 @@ export class AgentBridge {
     return null;
   }
 
-  // 한도로 멈춘 위임을 기다릴지 끝낼지 여기서만 정한다(#316). 기록에 남은 한도와 화면에서 찾은 대기 목록을 함께 본다.
+  // 한도로 멈춘 위임을 기다릴지 끝낼지 여기서만 정한다(#316). 멈춘 것을 알면 그 지점과 시각을 위임에 남기고, 그 뒤로는 남긴 것만 본다.
   // 사용자가 정한 리뷰 모델이면 바로 끝내 다음 순위로 가게 하고, 다른 위임은 풀리기를 기다리다 기한이 지나면 끝낸다.
-  private settleLimit(delegationId: string, chat: BridgeChat, turn: { ended: boolean; endedAt: string | null; failed: boolean }, limit: ReturnType<typeof endedByLimit>): "none" | "waiting" | "failed" {
-    const { database } = this.dependencies;
+  private settleLimit(delegation: BridgeDelegation, chat: BridgeChat, turn: { ended: boolean; turnEndedAt: string | null; messageId: string | null; failed: boolean }, stop: LimitStop | null, limit: ReturnType<typeof endedByLimit>): "none" | "waiting" | "failed" {
+    const { database, sessions } = this.dependencies;
     const now = new Date();
     const row = database.prepare("SELECT resume_after, created_at FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null; created_at: string } | undefined;
-    const waitedAt = row ? Date.parse(`${row.created_at.replace(" ", "T")}Z`) : 0;
-    const endedAt = turn.ended && turn.endedAt ? Date.parse(turn.endedAt) : NaN;
+    const waitedAt = row ? new Date(`${row.created_at.replace(" ", "T")}Z`) : null;
+    const endedAt = turn.ended && turn.turnEndedAt ? Date.parse(turn.turnEndedAt) : NaN;
     // 대기에 오른 뒤 한참 지나 정상으로 끝난 턴은 사용자가 직접 이어서 한 것이다.
-    const wait = row && (turn.failed || !(endedAt > waitedAt + LIMIT_SCREEN_SLACK_MS)) ? row : undefined;
-    if (!wait && !limit) return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
-    const noticed = limit && parseLimitResetTime(limit.notice, new Date(limit.at));
-    const reset = wait?.resume_after ? new Date(wait.resume_after) : noticed;
-    const first = database.prepare("SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1").get(chat.id) as { route_json: string } | undefined;
-    // 이어서 시킨 요청에는 처음 고른 기록이 없으므로 그 채팅의 첫 위임을 본다.
-    if (first && (JSON.parse(first.route_json) as WorkRouteResult).reviewer) {
-      // 같은 키로 다시 맡겨도 멈춘 결과 대신 다음 순위의 모델로 가게 키를 놓아 준다.
-      database.prepare("UPDATE delegations SET route_json = ?, idempotency_key = idempotency_key || ':limited:' || id WHERE id = ?").run(first.route_json, delegationId);
-      this.failLimited(delegationId, chat.id, "리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", reset ?? new Date(now.getTime() + UNKNOWN_REVIEW_LIMIT_MS));
+    const wait = waitedAt && (turn.failed || !(endedAt > waitedAt.getTime() + LIMIT_SCREEN_SLACK_MS)) ? row : undefined;
+    let current = stop;
+    if (limit || wait) {
+      const reset = wait?.resume_after ?? (limit && parseLimitResetTime(limit.notice, new Date(limit.at))?.toISOString()) ?? null;
+      // 이어서 하다 다시 멈췄을 때만 지점을 옮긴다. 일하는 중에 옮기면 그사이 나온 답을 놓친다.
+      if (!stop || ((limit || turn.ended) && (stop.messageId !== turn.messageId || stop.turnEndedAt !== turn.turnEndedAt))) {
+        current = { messageId: turn.messageId, turnEndedAt: turn.turnEndedAt, at: limit?.at ?? waitedAt!.toISOString(), resetAt: reset };
+      }
+    } else if (!stop || turn.ended) return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
+    // 여기부터는 한도로 멈춰 있고, 멈춘 지점 뒤에 끝난 턴이 없다.
+    const known = current!;
+    if (delegation.reviewer) {
+      this.failLimited(delegation.id, chat.id, "리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", known.resetAt ?? new Date(now.getTime() + UNKNOWN_REVIEW_LIMIT_MS).toISOString(), true);
       return "failed";
     }
+    // 아직 한도가 남지 않았을 때만 초기화 시각을 늦춘다. 이미 풀린 뒤의 다음 초기화 시각은 이 한도와 관계없다.
+    if (wait) known.resetAt = latest(known.resetAt, wait.resume_after, this.exhaustedUntil(chat, wait.resume_after, now));
+    const state = JSON.stringify(known);
+    if (state !== delegation.limit_state) database.prepare("UPDATE delegations SET limit_state = ? WHERE id = ?").run(state, delegation.id);
+    // 화면과 훅이 놓친 한도도 풀리면 이어서 하고, 그동안 유휴 정리가 채팅을 닫지 않게 대기 목록에 올린다.
+    if (limit && !row && current !== stop) sessions.registerRateLimitWaitFromHook?.(chat.id, isLimitStillPending(limit.notice, limit.at, now) ? limit.notice : null);
     if (chat.busy) return "waiting";
-    const since = limit ? Date.parse(limit.at) : waitedAt;
-    const usage = database.prepare(`
-      SELECT reset_at AS resetAt, remaining_percent AS remainingPercent, details_json AS detailsJson FROM usage_status
-      WHERE provider = ? AND account_id = COALESCE((SELECT account_id FROM chats WHERE id = ?), (SELECT id FROM agent_accounts WHERE provider = ? AND is_default = 1))
-    `).get(chat.provider, chat.id, chat.provider) as Parameters<typeof recoveryWindow>[1] | undefined;
-    const usageReset = usage && parseUsageResetMoment(recoveryWindow(this.adapterById.get(chat.provider), usage, wait?.resume_after ?? null, now).resetAt, now);
-    const deadline = Math.min(Math.max(since, reset?.getTime() ?? 0, usageReset?.getTime() ?? 0) + LIMIT_RECOVERY_GRACE_MS, since + MAX_LIMIT_WAIT_MS);
+    const since = Date.parse(known.at);
+    const deadline = Math.min(Math.max(since, Date.parse(known.resetAt ?? "") || 0) + LIMIT_RECOVERY_GRACE_MS, since + MAX_LIMIT_WAIT_MS);
     if (now.getTime() < deadline) return "waiting";
-    this.failLimited(delegationId, chat.id, `한도로 멈춘 뒤 풀린 것을 확인하지 못해 더 기다리지 않습니다. 작업은 끝나지 않았습니다. 채팅 #${chat.id}에 이어서 시키거나 새로 맡기세요.`, now);
+    this.failLimited(delegation.id, chat.id, `한도로 멈춘 뒤 이어서 하지 못해 더 기다리지 않습니다. 작업은 끝나지 않았습니다. 채팅 #${chat.id}에 이어서 시키거나 새로 맡기세요.`, now.toISOString(), false);
     return "failed";
   }
 
-  // 한도로 멈춘 위임을 실패로 끝낸다. limited_until이 있으면 나중에 한도가 풀려도 저절로 다시 시작하지 않는다.
-  private failLimited(delegationId: string, chatId: number, error: string, until: Date): void {
+  // 사용량으로 보아 아직 한도가 남지 않은 채팅이면 그 한도의 초기화 시각을 돌려준다.
+  private exhaustedUntil(chat: BridgeChat, resumeAfter: string | null, now: Date): string | null {
+    const usage = this.dependencies.database.prepare(`
+      SELECT reset_at AS resetAt, remaining_percent AS remainingPercent, details_json AS detailsJson FROM usage_status
+      WHERE provider = ? AND account_id = COALESCE((SELECT account_id FROM chats WHERE id = ?), (SELECT id FROM agent_accounts WHERE provider = ? AND is_default = 1))
+    `).get(chat.provider, chat.id, chat.provider) as Parameters<typeof recoveryWindow>[1] | undefined;
+    const window = usage && recoveryWindow(this.adapterById.get(chat.provider), usage, resumeAfter, now);
+    if (window?.remainingPercent == null || isRateLimitRecovered(null, window.remainingPercent, now)) return null;
+    return parseUsageResetMoment(window.resetAt, now)?.toISOString() ?? null;
+  }
+
+  // 한도로 멈춘 위임을 실패로 끝내고 자동 재개를 취소한다. limited_until이 있으면 나중에 한도가 풀려도 저절로 다시 시작하지 않는다.
+  // 리뷰는 같은 키로 다시 맡겨도 멈춘 결과 대신 다음 순위의 모델로 가게 키를 놓아 주고, 뺄 모델을 알 수 있게 고른 기록을 옮겨 적는다.
+  private failLimited(delegationId: string, chatId: number, error: string, until: string, reviewer: boolean): void {
     const { database } = this.dependencies;
     database.transaction(() => {
-      database.prepare("UPDATE delegations SET status = 'failed', error = ?, limited_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(error, until.toISOString(), delegationId);
+      database.prepare("UPDATE delegations SET status = 'failed', error = ?, limited_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(error, until, delegationId);
+      if (reviewer) database.prepare(`UPDATE delegations SET idempotency_key = idempotency_key || ':limited:' || id,
+        route_json = (SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1) WHERE id = ?`).run(chatId, delegationId);
       database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
     })();
     this.turnEndedAtAtDelivery.delete(delegationId);
@@ -1218,7 +1251,7 @@ export class AgentBridge {
     if (!id) throw new Error("전달 ID가 필요합니다.");
     const delegation = this.dependencies.database.prepare(`
       SELECT d.id, d.parent_delegation_id, d.depth, d.source_chat_id, d.target_chat_id,
-             d.status, d.error, d.result_json, d.completed_at, d.created_at, d.updated_at,
+             d.status, d.error, d.limited_until, d.result_json, d.completed_at, d.created_at, d.updated_at,
              c.provider, c.title, c.status AS chat_status, c.busy
       FROM delegations d JOIN chats c ON c.id = d.target_chat_id WHERE d.id = ?
     `).get(id) as Record<string, unknown> | undefined;

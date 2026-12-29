@@ -36,6 +36,31 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(main.database.prepare("SELECT project_id FROM remote_delegations").all()).toEqual([{ project_id: 1 }, { project_id: 1 }]);
   });
 
+  it("다른 컴퓨터에 맡긴 리뷰도 한도가 끝나면 멈추고, 같은 키로 다시 맡기면 다음 순위를 고른다 (#316)", async () => {
+    const [first, second] = ["gpt-6.3-astra", "gpt-6.1-terra"];
+    main.router(main.federation).saveReviewModels([first, second].map((model) => ({ provider: "codex", model, effort: null })));
+    pc.state.reply = () => null;
+    const review = (extra: Record<string, unknown> = {}) => send({ provider: undefined, work: { kind: "review", difficulty: "medium" }, idempotencyKey: "review", ...extra }) as Promise<Sent & { route: Record<string, unknown> }>;
+    const sent = await review();
+    expect(sent.route).toMatchObject({ model: first, reviewer: 1, computerId: "node-1" });
+    const limit = (id: number) => pc.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(id);
+    limit(sent.delegation.target_chat_id);
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } });
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
+    const next = await review();
+    expect(next.route).toMatchObject({ model: second, reviewer: 2 });
+    // 이어서 시킨 확인 리뷰도 같다.
+    pc.state.reply = () => "필수 1건"; pc.finish(next.delegation.target_chat_id, "필수 1건"); await wait(next.delegation.id);
+    pc.state.reply = () => null;
+    const again = await send({ provider: undefined, targetChatId: next.delegation.target_chat_id, idempotencyKey: "again" });
+    limit(next.delegation.target_chat_id);
+    expect(await wait(again.delegation.id)).toMatchObject({ delegation: { status: "failed" } });
+    await expect(review({ idempotencyKey: "third" })).rejects.toThrow(/1순위.*한도가 끝났습니다.*2순위.*한도가 끝났습니다/);
+    // 리뷰가 아닌 작업은 풀리기를 기다린다.
+    const other = await send({ idempotencyKey: "other" }); limit(other.delegation.target_chat_id);
+    expect(await wait(other.delegation.id, 1)).toMatchObject({ timedOut: true });
+  });
+
   it("자식의 질문을 부모에게 전하고 답을 돌려준다", async () => {
     pc.state.reply = (_chatId, text) => text.includes("질문에 답했습니다") ? "저장 버튼으로 했습니다" : null;
     const sent = await send();

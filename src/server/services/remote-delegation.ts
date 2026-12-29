@@ -30,7 +30,7 @@ interface RemoteRow {
   remote_delegation_id: string | null; remote_chat_id: number | null; provider: string | null; title: string | null;
   prompt: string; request_json: string; status: "pending" | "sent" | "completed" | "failed"; error: string | null; result_json: string | null;
   question_id: string | null; question: string | null; question_seen_at: string | null; question_notified_at: string | null;
-  offline_since: string | null; attention: string | null; stop_requested_at: string | null; created_at: string; updated_at: string; completed_at: string | null;
+  offline_since: string | null; attention: string | null; stop_requested_at: string | null; limited_until: string | null; route_json: string | null; created_at: string; updated_at: string; completed_at: string | null;
 }
 const NO_QUESTIONS_ANSWER = "이 작업에서는 부모 채팅에 물을 수 없습니다. 받은 자료만으로 답하고, 확인하지 못한 것은 못 했다고 적으세요.";
 
@@ -160,7 +160,7 @@ export class RemoteDelegationService {
     const project = context.project && !context.workspaceFolder && await projectHint(context.project, params.remoteProjectPath);
     const request = {
       idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
-      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}),
+      ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}), ...(context.route?.reviewer ? { reviewer: true } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
     const at = this.timestamp();
@@ -260,6 +260,8 @@ export class RemoteDelegationService {
     }
     const done = body.delegation.status === "completed" || Boolean(body.delegation.completed_at);
     const failed = body.delegation.status === "failed";
+    // 리뷰 모델의 한도가 끝나 멈췄으면 같은 키로 다시 맡겨도 다음 순위로 가게 키를 놓아 주고, 그 계정의 모델을 당분간 고르지 않는다(#316).
+    const route = failed && body.delegation.limited_until ? this.reviewRoute(row) : null;
     const questionId = !done && !failed && body.question ? body.question.id : null;
     this.update(id, {
       remote_delegation_id: String(body.delegation.id), remote_chat_id: Number(body.delegation.target_chat_id),
@@ -269,9 +271,17 @@ export class RemoteDelegationService {
       ...(done ? { result_json: JSON.stringify(body.result ?? null) } : {}), ...(done || failed ? { completed_at: this.timestamp() } : {}),
       question_id: questionId, question: questionId ? body.question!.question : null,
       ...(questionId !== row.question_id ? { question_seen_at: null, question_notified_at: null } : {}),
+      ...(route ? { route_json: route, limited_until: String(body.delegation.limited_until), idempotency_key: `${row.idempotency_key}:limited:${id}` } : {}),
     });
     // 멈춘 뒤에야 채팅 번호를 알았으면 바로 닫는다. 실패하면 다음 주기에 다시 한다.
     if (row.stop_requested_at && !row.remote_chat_id && !done && !failed) await this.closeChat(this.row(id)!).catch(() => false);
+  }
+
+  // 리뷰 모델로 고른 기록. 이어서 시킨 요청에는 없으므로 그 채팅에 처음 맡긴 기록을 본다.
+  private reviewRoute(row: RemoteRow): string | null {
+    const first = this.dependencies.database.prepare(`SELECT route_json FROM remote_delegations
+      WHERE node_id = ? AND (id = ? OR remote_chat_id = ?) AND route_json IS NOT NULL ORDER BY rowid LIMIT 1`).get(row.node_id, row.id, row.remote_chat_id) as { route_json: string } | undefined;
+    return first && (JSON.parse(first.route_json) as WorkRouteResult).reviewer ? first.route_json : null;
   }
 
   // 그 컴퓨터의 채팅을 닫는다. 사용자가 이어 쓰는 채팅은 닫지 않고, 닫지 못하면 false로 알려 상태를 확인하고 다음 주기에 다시 한다.

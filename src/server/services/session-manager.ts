@@ -22,7 +22,7 @@ import { createLogger } from "../core/logger";
 import { normalizePrompt } from "../core/prompt-match";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
 import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, startTmuxSession, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
-import { parseLimitResetTime } from "./rate-limit-resume";
+import { isResumeCancelled, parseLimitResetTime } from "./rate-limit-resume";
 import { maskSecrets } from "./shared-memory";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
@@ -659,12 +659,13 @@ export class SessionManager {
   }
 
   // 시스템 자동 입력은 종료된 세션을 되살리지 않고, 실행 중인 실제 터미널이 있을 때만 직렬 전송한다.
-  async sendPromptIfRunning(chatId: number, text: string, user: AuthUser | null): Promise<boolean> {
-    return await this.deliverPromptIfRunning(chatId, text, user) !== null;
+  // allowed는 앞선 입력을 기다린 뒤 넣기 직전에 확인한다.
+  async sendPromptIfRunning(chatId: number, text: string, user: AuthUser | null, allowed?: () => boolean): Promise<boolean> {
+    return await this.deliverPromptIfRunning(chatId, text, user, allowed) !== null;
   }
 
   // 위와 같되 채팅에 실제로 들어간 글을 돌려준다. 긴 글은 첨부 안내문으로 바뀌므로, 답을 찾으려면 이 글로 대조해야 한다(#212).
-  async deliverPromptIfRunning(chatId: number, text: string, user: AuthUser | null): Promise<string | null> {
+  async deliverPromptIfRunning(chatId: number, text: string, user: AuthUser | null, allowed?: () => boolean): Promise<string | null> {
     let sent: string | null = null;
     const previous = this.inputQueues.get(chatId) ?? Promise.resolve();
     const queued = previous.then(async () => {
@@ -672,7 +673,7 @@ export class SessionManager {
       if (!this.database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)) return;
       const chat = this.getChat(chatId);
       const structured = this.structuredTransport?.owns(chatId) ?? false;
-      if (chat.status !== "running" || chat.busy || (!structured && !this.terminals.has(chatId))) return;
+      if (chat.status !== "running" || chat.busy || (!structured && !this.terminals.has(chatId)) || allowed?.() === false) return;
       sent = await this.sendPromptNow(chatId, text, user);
     });
     this.inputQueues.set(chatId, queued.catch(() => undefined));
@@ -1925,11 +1926,7 @@ export class SessionManager {
   // 이벤트라(rate_limit_options는 승인 카드가 notify=false로 안 뜨므로 더더욱) 여기서 별도로 알린다.
   private registerRateLimitWait(chat: ChatWithProject, summary: string): void {
     // 한도로 멈춘 리뷰는 다른 모델이 이어받았으므로 기다렸다가 다시 시작하지 않는다. 사용자가 그 채팅을 직접 쓰면 기다린다(#316).
-    if (this.database.prepare(`
-      SELECT 1 FROM delegations d JOIN chats c ON c.id = d.target_chat_id
-      WHERE d.rowid = (SELECT MAX(rowid) FROM delegations WHERE target_chat_id = ?) AND d.limited_until IS NOT NULL
-        AND (c.last_user_activity_at IS NULL OR c.last_user_activity_at <= d.updated_at)
-    `).get(chat.id)) return;
+    if (isResumeCancelled(this.database, chat.id)) return;
     const resumeAfter = parseLimitResetTime(summary, new Date())?.toISOString() ?? null;
     this.database.prepare(`
       INSERT INTO rate_limit_waits(chat_id, provider, resume_after, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)
