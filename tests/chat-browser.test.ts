@@ -328,6 +328,28 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.agentOpen(1, `${local}/who`)).content).toContain("없음");
   }, 40_000);
 
+  it("서버가 갑자기 꺼져 남은 크롬은 서버가 다시 켜질 때와 기록을 지울 때 닫는다 (#318)", async () => {
+    await service.open(1, `${local}/login`, 1);
+    const left = (service as any).sessions.get(1); const closed = vi.fn(); left.context.on("close", closed);
+    if (left.launched.limited) return;
+    // 새 서버는 남은 크롬을 모른다. 켜자마자 기록을 지워도 크롬이 남지 않아야 한다.
+    const next = create();
+    try {
+      await next.clear(1, 1);
+      await until(() => closed.mock.calls.length);
+      expect(fs.existsSync(path.join(root, "browser-profiles", "project-1"))).toBe(false);
+    } finally { await next.shutdown(); }
+  }, 40_000);
+
+  it("마지막 탭을 닫으면 새 탭이 열리고, 크롬 창이 닫히면 꺼진 것으로 보인다 (#318)", async () => {
+    await service.open(1, local, 1);
+    await service.command(1, "closeTab", 0);
+    await until(() => { const state = service.state(1); return state.running && state.tabs.length === 1 && state.url === ""; });
+    await (service as any).sessions.get(1).page.close();
+    await until(() => !service.state(1).running);
+    expect((await service.open(1, local, 1)).running).toBe(true);
+  }, 40_000);
+
   it("새 창으로 옮겨 가고 닫으면 돌아온다", async () => {
     const opened = await service.agentOpen(1, local);
     await service.agentAct(1, { action: "click", ref: ref(opened.content, "새 창") });

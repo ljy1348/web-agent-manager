@@ -10,7 +10,7 @@ import type { ServerCapacity } from "../core/server-capacity";
 import type { BrowserApproval, BrowserInput, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
-import { launchBrowser, type LaunchedBrowser } from "./browser-launch";
+import { closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
 import { isReadOnlyChat } from "./project-profile-launch";
 
@@ -109,7 +109,8 @@ export class ChatBrowserService {
     this.lookup = dependencies.lookup ?? (async (host) => (await dns.lookup(host, { all: true })).map((item) => item.address));
     this.timer = setInterval(() => void this.sweep().catch((error) => log.warn("브라우저를 정리하지 못했습니다", { error })), SWEEP_MS);
     this.timer.unref();
-    void this.removeOrphans();
+    // 앞선 서버가 갑자기 꺼지며 남긴 로그인한 크롬을 먼저 닫는다. 새로 켠 것을 닫지 않게 켜는 줄에 함께 세운다(#318).
+    this.startQueue = this.closeLeftovers().then(() => this.removeOrphans());
   }
 
   state(chatId: number): BrowserState {
@@ -157,7 +158,7 @@ export class ChatBrowserService {
     await this.starting.get(projectId)?.catch(() => undefined);
     const session = this.sessions.get(projectId);
     if (session) await this.stop(session, false);
-    this.removeProfile(projectId);
+    await this.removeProfile(projectId);
     writeAudit(this.dependencies.database, userId, "browser.clear", "chat", String(chatId));
   }
 
@@ -584,14 +585,19 @@ export class ChatBrowserService {
       if (frame !== page.mainFrame()) return;
       session.visits.set(page, (session.visits.get(page) ?? 0) + 1);
       session.notice = session.launched.limited ? LIMITED_NOTICE : null;
-      if (Date.now() < session.loginUntil) this.markSignedIn(session, page.url());
+      if (Date.now() < session.loginUntil) {
+        this.markSignedIn(session, page.url());
+        // 다음 저장 전에 창을 닫아도 방금 한 로그인이 남게 한다.
+        void this.saveCookies(session).catch(() => undefined);
+      }
       this.publish(session);
     });
     page.on("load", () => this.publish(session));
     page.on("close", () => {
       if (session.page !== page || this.sessions.get(session.projectId) !== session) return;
       const next = session.context.pages().at(-1);
-      void (next ? this.show(session, next) : session.context.newPage()).then(() => this.publish(session)).catch(() => undefined);
+      // 남은 탭이 없으면 사용자가 크롬 창을 직접 닫은 것이다.
+      void (next ? this.show(session, next).then(() => { this.publish(session); }) : this.stop(session)).catch(() => undefined);
     });
   }
 
@@ -631,7 +637,11 @@ export class ChatBrowserService {
     await previous?.detach().catch(() => undefined);
   }
 
-  private async closeTab(session: Session, page: Page): Promise<void> { await page.close({ runBeforeUnload: false }); }
+  // 마지막 탭을 닫으면 크롬이 꺼지므로 새 탭을 먼저 연다.
+  private async closeTab(session: Session, page: Page): Promise<void> {
+    if (session.context.pages().length === 1) await session.context.newPage();
+    await page.close({ runBeforeUnload: false });
+  }
 
   private async applyViewport(session: Session): Promise<CDPSession> {
     const { page, viewport } = session;
@@ -815,23 +825,30 @@ export class ChatBrowserService {
     try { fs.writeFileSync(this.sitesFile(session.projectId), JSON.stringify(session.sites), { mode: 0o600 }); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }
   }
 
-  private removeProfile(projectId: number): void {
+  // 프로필과 저장한 로그인을 지운다. 남은 크롬이 있으면 먼저 닫고, 닫지 못하면 지우지 않는다.
+  private async removeProfile(projectId: number): Promise<void> {
+    await closeLeftover(this.profileDir(projectId));
     const { cookieCredential } = this.readSites(projectId);
     if (cookieCredential) this.dependencies.vault.remove(cookieCredential);
     fs.rmSync(this.profileDir(projectId), { recursive: true, force: true, maxRetries: 3 });
   }
 
+  private profileIds(): number[] {
+    try { return fs.readdirSync(this.profilesRoot()).flatMap((name) => { const id = Number(/^project-(\d+)$/.exec(name)?.[1]); return id ? [id] : []; }); } catch { return []; }
+  }
+
+  private async closeLeftovers(): Promise<void> {
+    for (const id of this.profileIds()) await closeLeftover(this.profileDir(id)).catch((error) => log.warn("남은 브라우저를 닫지 못했습니다", { projectId: id, error }));
+  }
+
   // 지운 프로젝트의 로그인을 남기지 않는다.
   private async removeOrphans(): Promise<void> {
-    let names: string[] = [];
-    try { names = fs.readdirSync(this.profilesRoot()); } catch { return; }
-    for (const name of names) {
-      const id = Number(/^project-(\d+)$/.exec(name)?.[1]);
-      if (!id || this.starting.has(id) || this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(id)) continue;
+    for (const id of this.profileIds()) {
+      if (this.starting.has(id) || this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(id)) continue;
       try {
         const session = this.sessions.get(id);
         if (session) await this.stop(session, false);
-        this.removeProfile(id);
+        await this.removeProfile(id);
       } catch (error) { log.warn("지운 프로젝트의 브라우저를 정리하지 못했습니다", { projectId: id, error }); }
     }
   }

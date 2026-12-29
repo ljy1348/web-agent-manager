@@ -59,8 +59,23 @@ async function endpoint(port: number): Promise<string | null> {
   } catch { return null; }
 }
 
-// 서버가 갑자기 꺼지면 크롬만 남아 같은 프로필을 다시 열지 못한다. 이 프로필로 켠 크롬이 맞을 때만 닫는다.
-async function closeLeftover(profile: string): Promise<void> {
+// 크롬에 닫으라고 하고 끝날 때까지 기다린다. 크롬이 멈춰 답하지 않아도 정해진 시간 안에 돌아온다.
+async function askToClose(browser: Browser, gone: () => boolean | Promise<boolean>): Promise<boolean> {
+  const until = Date.now() + CLOSE_TIMEOUT_MS;
+  void browser.newBrowserCDPSession().then((cdp) => cdp.send("Browser.close")).catch(() => undefined);
+  while (Date.now() < until) { if (await gone()) return true; await sleep(50); }
+  return false;
+}
+
+// 명령줄이 바로 이 프로필로 켠 크롬인지. project-1이 project-10에 걸리지 않게 끝까지 견준다.
+export function usesProfile(commandLine: string, profile: string): boolean {
+  const flag = `--user-data-dir=${profile}`;
+  for (let at = commandLine.indexOf(flag); at >= 0; at = commandLine.indexOf(flag, at + 1)) if (/^(?:$|[\s"'])/.test(commandLine.slice(at + flag.length))) return true;
+  return false;
+}
+
+// 서버가 갑자기 꺼지면 로그인한 크롬만 남는다. 이 프로필로 켠 크롬이 맞을 때만 닫고, 닫지 못하면 다시 찾을 수 있게 기록을 남긴다.
+export async function closeLeftover(profile: string): Promise<void> {
   const file = path.join(profile, PORT_FILE);
   let port = 0;
   try { port = Number(JSON.parse(fs.readFileSync(file, "utf8")).port); } catch { return; }
@@ -68,24 +83,19 @@ async function closeLeftover(profile: string): Promise<void> {
   if (url) {
     const { chromium } = await import("playwright-core");
     const browser = await chromium.connectOverCDP(url, { timeout: START_TIMEOUT_MS });
-    const cdp = await browser.newBrowserCDPSession();
-    const { commandLine } = await cdp.send("SystemInfo.getInfo");
-    if (commandLine.includes(profile)) {
-      await cdp.send("Browser.close").catch(() => undefined);
-      for (const until = Date.now() + CLOSE_TIMEOUT_MS; Date.now() < until && await endpoint(port);) await sleep(100);
-    }
-    await browser.close().catch(() => undefined);
+    try {
+      const info = browser.newBrowserCDPSession().then((cdp) => cdp.send("SystemInfo.getInfo"));
+      const found = await Promise.race([info, sleep(CLOSE_TIMEOUT_MS).then(() => null)]);
+      if (!found || (usesProfile(found.commandLine, profile) && !await askToClose(browser, async () => !await endpoint(port)))) throw new Error("앞서 켠 브라우저가 닫히지 않습니다.");
+    } finally { void browser.close().catch(() => undefined); }
   }
   fs.rmSync(file, { force: true });
 }
 
 // 크롬을 끝낸다. 스스로 닫게 해 로그인을 저장하고, 멈춰 있으면 강제로 끝낸다.
 async function closeChrome(chrome: ChildProcess, browser: Browser | null): Promise<void> {
-  if (!ended(chrome) && browser?.isConnected()) await browser.newBrowserCDPSession().then((cdp) => cdp.send("Browser.close")).catch(() => undefined);
-  else chrome.kill();
-  for (const until = Date.now() + CLOSE_TIMEOUT_MS; Date.now() < until && !ended(chrome);) await sleep(50);
-  if (!ended(chrome)) chrome.kill("SIGKILL");
-  await browser?.close().catch(() => undefined);
+  if (!ended(chrome) && !(browser?.isConnected() && await askToClose(browser, () => ended(chrome)))) chrome.kill("SIGKILL");
+  void browser?.close().catch(() => undefined);
 }
 
 // 화면 없는 자동화 방식. 가상 화면을 쓸 수 없는 서버에서만 쓴다.

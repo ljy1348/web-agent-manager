@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { launchBrowser } from "../src/server/services/browser-launch";
+import { launchBrowser, usesProfile } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 
 const executable = findBrowserExecutable();
@@ -50,6 +50,12 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     const browser = await launch("limited", { findProgram: () => null });
     try { expect(browser.limited).toBe(true); await browser.context.pages()[0].goto(url); } finally { await browser.close(); }
   }, 60_000);
+
+  it("이름이 비슷한 다른 프로젝트의 크롬을 닫지 않는다", () => {
+    expect(usesProfile("chrome --user-data-dir=/p/project-10 --x", "/p/project-1")).toBe(false);
+    expect(usesProfile("chrome --user-data-dir=/p/project-10 --user-data-dir=/p/project-1", "/p/project-1")).toBe(true);
+    expect(usesProfile('"chrome.exe" "--user-data-dir=C:\\a b\\project-1" --x', "C:\\a b\\project-1")).toBe(true);
+  });
 
   it("켜지자마자 꺼지면 이유를 알리고 오래 기다리지 않는다", async () => {
     const started = Date.now();
