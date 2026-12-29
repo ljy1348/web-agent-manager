@@ -1246,6 +1246,39 @@ export function securityScanCases(part: number): void {
       const checked = await snapshotEntries(work); await exportSnapshot(work, null, null, ["src/a.ts"], [], checked);
       write(work, "src/a.ts", "그 뒤에 바뀐 것");
       await expect(exportSnapshot(work, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
+      // 커밋된 내용으로 되돌아가거나 사라진 것도 바뀐 것이다. 보내지 않는 파일은 상관없다.
+      write(work, "src/a.ts", "코드"); await expect(exportSnapshot(work, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
+      write(work, "src/a.ts", "살펴본 것"); write(work, "기록.log", "계속 바뀜"); await exportSnapshot(work, null, null, ["src/a.ts"], [], checked);
+    });
+
+    it("고치는 사이 폴더를 Git 저장소로 만들어도 보내지 않기로 한 파일은 계속 뺀다", async () => {
+      for (const [where, commits] of [["", false], ["", true], ["..", false]] as const) {
+        const { work, service, requests, world, start, reply, latest, settled, database } = setup();
+        const files = (index: number): Promise<string[]> => { const folder = temporary(); return checkoutBundle(folder, "check", requests[index].bundle).then(() => git(folder, "ls-files").split("\n").sort()); };
+        fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "자료.txt", "큰 자료 ".repeat(200_000)); write(work, "메모.txt", "비밀 메모"); write(work, "node_modules/x/index.js", "설치된 것");
+        await start({ depth: "quick", files: ["src/a.ts"] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+        service.fix(1, { ids: [1] }, user); await settled();
+        const top = path.join(work, where); if (where) write(top, ".gitignore", "scan-git/\n"); git(top, "init", "-q", "-b", "main"); write(work, "src/a.ts", "고침");
+        if (commits) { git(top, "add", "src", "메모.txt"); git(top, "commit", "-q", "-m", "처음"); }
+        world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed", evidence: "막음" }] });
+        await service.advanceAll(); await service.advanceAll();
+        // 바깥 폴더가 저장소가 되면 무엇이 원래 있었는지 알 수 없어, 보내는 대신 멈춘다.
+        if (where) { expect(latest()).toMatchObject({ status: "failed", detail: expect.stringContaining("검사할 파일이 없습니다") }); expect(requests).toHaveLength(2); continue; }
+        expect(requests).toHaveLength(3); expect(await files(2)).toEqual(["src/a.ts"]);
+        // 검사가 만든 폴더로 적으면 정리할 때 사용자의 폴더를 지우게 된다.
+        expect(JSON.parse((database.prepare("SELECT settings_json AS json FROM security_scans").get() as { json: string }).json).made).toEqual([]);
+      }
+    });
+
+    it("사본을 만드는 사이 멈추면 코드를 보내지 않고, 바로 다시 시작해도 앞 실행이 섞이지 않는다", async () => {
+      const { root, service, requests, start, reply, latest, settled } = setup();
+      await service.start(1, { depth: "quick" }, user); await service.stop(1, user); await settled();
+      expect(requests).toHaveLength(0); expect(latest().status).toBe("stopped");
+      await start({ depth: "quick" }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      await service.retest(1, {}, user); await service.stop(1, user); await service.retest(1, {}, user); await settled();
+      expect(requests).toHaveLength(3); expect(latest()).toMatchObject({ status: "running", phase: "retest", tasks: [{ state: "running", chatId: 103 }] });
+      expect(fs.readdirSync(path.join(root, "scan-git")).filter((name) => name.startsWith("copy-"))).toHaveLength(1);
+      await reply(3, json({ results: [{ id: 1, verdict: "fixed" }], findings: [] })); expect(latest()).toMatchObject({ status: "done", findings: [{ retest: "fixed" }] });
     });
 
     it("Git이 없는 폴더 안에 따로 있는 저장소는 검사하지 않았다고 알리고, 그것뿐이면 시작하지 않는다", async () => {

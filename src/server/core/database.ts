@@ -457,6 +457,7 @@ CREATE TABLE IF NOT EXISTS security_scans (
   prompt_at TEXT,
   idle_since TEXT,
   detail TEXT NOT NULL DEFAULT '',
+  run_id TEXT NOT NULL DEFAULT '', -- 검사, 고치기, 다시 확인을 시작할 때마다 새로 정한다. 멈춘 실행의 늦은 결과를 가려낸다.
   created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
   created_at TEXT NOT NULL,
   ended_at TEXT
@@ -2352,6 +2353,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   if (!(database.prepare("PRAGMA table_info(remote_delegations)").all() as Array<{ name: string }>).some((column) => column.name === "limited_until")) {
     database.exec("ALTER TABLE remote_delegations ADD COLUMN limited_until TEXT");
+  }
+  if (!(database.prepare("PRAGMA table_info(security_scans)").all() as Array<{ name: string }>).some((column) => column.name === "run_id")) {
+    database.exec("ALTER TABLE security_scans ADD COLUMN run_id TEXT NOT NULL DEFAULT ''");
   }
   if (!delegationColumns.some((column) => column.name === "route_json")) {
     database.exec("ALTER TABLE delegations ADD COLUMN route_json TEXT");

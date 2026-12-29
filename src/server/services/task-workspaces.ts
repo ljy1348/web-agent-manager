@@ -219,8 +219,8 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
       if (hidden.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, indexInput(hidden.map((item) => ({ file: item.file, value: `${item.mode} ${item.blob}` }))));
       if (hidden.length && (await indexChanges(top, index)).some((item) => !known.has(item.file))) throw new Error("보내지 않기로 한 파일을 사본에서 빼지 못해 멈췄습니다.");
     }
-    // 살펴본 뒤에 파일이 바뀌었으면 살펴보지 않은 내용이 나간다.
-    if (checked && (await indexChanges(top, index)).some((item) => checked.get(item.file) !== item.id)) throw new SnapshotChangedError();
+    // 보낼 파일이 살펴본 뒤에 바뀌었거나 사라졌으면 살펴본 것과 다른 코드가 나간다.
+    if (checked && allowed) { const now = new Map((await indexChanges(top, index)).map((item) => [item.file, item.id])); if (allowed.some((file) => checked.get(file) !== now.get(file))) throw new SnapshotChangedError(); }
     const tree = await treeWithoutHeld(top, index, held);
     if (tree === await git(top, ["hash-object", "-t", "tree", "--stdin"], undefined, undefined, "")) throw new Error("검사할 파일이 없습니다. 보낼 파일을 하나 이상 골라 주세요.");
     // 이전 코드에도 가려야 할 파일이 커밋돼 있을 수 있다.
@@ -655,7 +655,7 @@ export async function contentIds(cwd: string, files: string[], raw = false, limi
 }
 
 // 저장소를 가리키는 하나뿐인 경로. 작업 폴더나 하위 폴더 어디서 불러도 같다.
-export async function repositoryPath(cwd: string): Promise<string> { return fs.realpathSync.native(path.resolve(cwd, await git(cwd, ["rev-parse", "--git-common-dir"]))); }
+export async function repositoryPath(cwd: string): Promise<string> { const outside = outsideFolder(cwd); return outside ? path.join(outside, ".git") : fs.realpathSync.native(path.resolve(cwd, await git(cwd, ["rev-parse", "--git-common-dir"]))); }
 
 // 어느 폴더에서 직접 커밋한 파일 가운데 이 코드에도 들어온 것. 그 커밋이 기록에 있거나 내용이 같으면 들어온 것이고, 그 폴더에 고쳐 둔 내용이 섞였을 수 있다. 확인하지 못하면 모두 돌려준다. ref가 null이면 어느 브랜치에 남았는지 보지 않고 모두 찾는다.
 export async function filesCommittedIn(folder: string, cwd: string, ref: string | null, since: string[], files: string[]): Promise<string[]> {
@@ -679,7 +679,9 @@ export async function filesCommittedIn(folder: string, cwd: string, ref: string 
 }
 
 // 작업 폴더의 맨 위 경로. 폴더마다 보여 준 파일을 따로 기억할 때 이름으로 쓴다.
-export async function workspaceTop(cwd: string): Promise<string> { return outsideFolder(cwd) ? cwd : git(cwd, ["rev-parse", "--show-toplevel"]); }
+async function workspaceTop(cwd: string): Promise<string> { return outsideFolder(cwd) ? cwd : git(cwd, ["rev-parse", "--show-toplevel"]); }
+// 기록에 적는 폴더와 저장소의 이름. Git 기록을 어디에 두었든 실제 폴더로 불러, 검사하는 사이 그 폴더가 저장소가 돼도 같은 이름이다(#335).
+export async function folderName(cwd: string): Promise<string> { return outsideFolder(cwd)?.split(path.sep).join("/") ?? workspaceTop(cwd); }
 
 // 임시 인덱스에서 커밋된 것과 다른 파일과, 커밋된 내용으로 되돌릴 때 쓸 값. 지운 파일은 내용이 없어 뺀다.
 async function indexChanges(top: string, env: { GIT_INDEX_FILE: string }): Promise<RawChange[]> {
