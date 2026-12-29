@@ -111,6 +111,8 @@ import { ChatBrowserService } from "./services/chat-browser";
 import { ChatShellService } from "./services/chat-shells";
 import { createShellRouter } from "./routes/shell-routes";
 import { createBrowserRouter } from "./routes/browser-routes";
+import { createBrowserLinkRouter, createBrowserLinkSyncRouter } from "./routes/browser-link-routes";
+import { BrowserLinkService } from "./services/browser-links";
 import { createDeviceTestRouter } from "./routes/device-test-routes";
 import { DeviceTestRunner } from "./services/device-test-runner";
 import { DeviceTestService } from "./services/device-tests";
@@ -451,6 +453,8 @@ async function main(): Promise<void> {
     restart: () => shutdown(UPDATE_EXIT_CODE),
   });
   app.use("/api", createFederationPairRouter(database, federationPairing));
+  const browserLinks = new BrowserLinkService({ database, federation, importLocal: (projectId, body) => chatBrowser.importLogin(projectId, body) });
+  app.use("/api", createBrowserLinkSyncRouter(browserLinks));
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
   app.use("/api/chats/:id", limitViewerToUserChats(database));
@@ -501,6 +505,7 @@ async function main(): Promise<void> {
     (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createBrowserRouter(chatBrowser));
+  app.use("/api", createBrowserLinkRouter(database, browserLinks, path.join(config.rootDir, ...(process.env.NODE_ENV === "production" ? ["dist", "client"] : ["src", "client", "public"]), "browser-extension")));
   app.use("/api", createShellRouter(chatShells));
   app.use("/api", createDeviceTestRouter(database, deviceTests, deviceTestRunner));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));

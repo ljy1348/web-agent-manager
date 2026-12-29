@@ -4,6 +4,7 @@ import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/br
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { t } from "../../lib/i18n";
+import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
 import "./browser-panel.css";
 
@@ -206,7 +207,7 @@ function BrowserScreen({ chatId, socket, onPick, marked }: { chatId: number; soc
 }
 
 // 채팅 옆에 두는 브라우저. 사용자가 로그인하면 에이전트가 같은 화면에서 이어서 일한다(#288).
-export function BrowserPanel({ chatId, state, onState, socket, onClose, onAsk, floating }: { chatId: number; state: BrowserState | null; onState: (state: BrowserState) => void; socket: WebSocket | null; onClose: () => void; onAsk: AskInChat; floating: boolean }): React.ReactElement {
+export function BrowserPanel({ chatId, projectId, projectName, state, onState, socket, onClose, onAsk, floating }: { chatId: number; projectId: number; projectName: string; state: BrowserState | null; onState: (state: BrowserState) => void; socket: WebSocket | null; onClose: () => void; onAsk: AskInChat; floating: boolean }): React.ReactElement {
   const [address, setAddress] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -215,6 +216,8 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, onAsk, f
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<BrowserPick | null>(null);
   const [showProblems, setShowProblems] = useState(false);
+  const [importing, setImporting] = useState(false);
+  const [bookmarks, setBookmarks] = useState<Array<{ title: string; url: string }>>([]);
   const running = Boolean(state?.running);
   useEffect(() => { if (!editing) setAddress(state?.url ?? ""); }, [state?.url, editing]);
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
@@ -224,6 +227,8 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, onAsk, f
       if (result?.browser) onState(result.browser);
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
+  // 가져온 북마크는 주소를 입력할 때 제안한다. 옛 버전의 컴퓨터에는 없다(#290).
+  useEffect(() => { if (!importing) void api(`/projects/${projectId}/browser-import`).then((data) => setBookmarks(Array.isArray(data?.bookmarks) ? data.bookmarks : [])).catch(() => undefined); }, [projectId, importing]);
   // 화면이 바뀌면 고른 자리도 더는 맞지 않는다.
   useEffect(() => { setPicking(false); setPicked(null); }, [state?.url, state?.device, running]);
   const pickAt = (at: { x: number; y: number }): void => {
@@ -239,16 +244,19 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, onAsk, f
       <button type="button" className="icon-button" aria-label={t("뒤로")} title={t("뒤로")} disabled={!running} onClick={() => void command("back")}><ArrowLeft size={18} aria-hidden="true" /></button>
       <button type="button" className="icon-button" aria-label={t("새로고침")} title={t("새로고침")} disabled={!running} onClick={() => void command("reload")}><RotateCw size={16} aria-hidden="true" /></button>
       <form onSubmit={(event) => { event.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); void run("open", { url: address }); }}>
-        <input aria-label={t("주소")} value={address} placeholder="localhost:3000" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={(event) => { setEditing(true); event.target.select(); }} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
+        <input aria-label={t("주소")} list={bookmarks.length ? `browser-bookmarks-${chatId}` : undefined} value={address} placeholder="localhost:3000" inputMode="url" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={(event) => { setEditing(true); event.target.select(); }} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
+        {bookmarks.length > 0 && <datalist id={`browser-bookmarks-${chatId}`}>{bookmarks.map((item, index) => <option key={index} value={item.url}>{item.title}</option>)}</datalist>}
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
         {running && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
+        <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
         <button type="button" disabled={!running} onClick={() => void run("close")}>{t("브라우저 끄기")}</button>
         <button type="button" className="danger" onClick={() => { if (window.confirm(t("이 프로젝트 브라우저의 로그인과 방문 기록을 모두 지울까요?"))) void run("data", undefined, "DELETE"); }}>{t("로그인과 기록 지우기")}</button>
       </ActionMenu>
       <button type="button" className="icon-button" aria-label={t("브라우저 닫기")} title={t("브라우저 닫기")} onClick={onClose}><X size={19} aria-hidden="true" /></button>
     </div>
+    {importing && <BrowserImportDialog projectId={projectId} projectName={projectName} onClose={() => setImporting(false)} />}
     {running && state!.tabs.length > 1 && <div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
       <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{tab.label}</button>
       <button type="button" aria-label={t("{name} 탭 닫기", { name: tab.label })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>

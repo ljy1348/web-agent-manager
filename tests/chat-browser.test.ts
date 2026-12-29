@@ -388,6 +388,42 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.agentOpen(1, `${local}/who`)).content).toContain("없음");
   }, 40_000);
 
+  outside("쓰던 브라우저에서 받은 로그인을 꺼져 있으면 켤 때, 켜져 있으면 바로 넣고, 로그아웃도 따라간다 (#290)", async () => {
+    const cookie = { name: "session", value: "IMPORTED", domain: "0.0.0.0", path: "/", secure: false, httpOnly: true, expires: -1 };
+    const send = (cookies: object[], projectId = 1): Promise<void> => service.importLogin(projectId, { kind: "site", site: "0.0.0.0", cookies });
+    const body = (): Promise<string> => (service as any).sessions.get(1).page.textContent("body");
+    await service.clear(1, 1);
+    await send([cookie]);
+    // 꺼져 있는 동안에는 암호화된 곳에만 둔다.
+    const file = path.join(root, "browser-profiles", "project-1", "wam-sites.json");
+    expect(fs.readFileSync(file, "utf8")).not.toContain("IMPORTED");
+    expect(service.imports(1).sites).toMatchObject([{ site: "0.0.0.0" }]);
+    await service.open(1, `${external}/who`, 1);
+    expect(await body()).toContain("session=IMPORTED");
+    expect(service.state(1).signedIn).toBe(true);
+    expect(JSON.parse(fs.readFileSync(file, "utf8")).imported["0.0.0.0"].credential).toBeUndefined();
+    // 켜져 있을 때 바뀐 로그인은 바로 바뀐다.
+    await send([{ ...cookie, value: "RENEWED" }]);
+    await service.open(1, `${external}/who`, 1);
+    expect(await body()).toContain("session=RENEWED");
+    await send([]);
+    await service.open(1, `${external}/who`, 1);
+    expect(await body()).toContain("쿠키 없음");
+    expect(service.imports(1).sites).toEqual([]);
+    expect(service.state(1).signedIn).toBe(false);
+    // 껐다 켠 뒤에도 지우라는 요청이 지켜진다.
+    await send([cookie]); await service.close(1);
+    await service.importLogin(1, { kind: "bookmarks", bookmarks: [{ title: "a", url: "https://a.com" }] });
+    expect(service.imports(1).bookmarks).toHaveLength(1);
+    await service.importLogin(1, { kind: "clear" });
+    expect(service.imports(1).bookmarks).toEqual([]);
+    await service.open(1, `${external}/who`, 1);
+    expect(await body()).toContain("쿠키 없음");
+    // WAM 자신과 이 컴퓨터의 주소, 없는 프로젝트에는 넣지 않는다.
+    await expect(service.importLogin(1, { kind: "site", site: "127.0.0.1", cookies: [] })).rejects.toThrow("받을 수 없습니다");
+    await expect(send([cookie], 9)).rejects.toThrow("프로젝트를 찾을 수 없습니다");
+  }, 40_000);
+
   it("서버가 갑자기 꺼져 남은 크롬은 서버가 다시 켜질 때와 기록을 지울 때 닫는다 (#318)", async () => {
     await service.open(1, `${local}/login`, 1);
     const left = (service as any).sessions.get(1); const closed = vi.fn(); left.context.on("close", closed);

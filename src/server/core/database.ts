@@ -612,6 +612,18 @@ CREATE TABLE IF NOT EXISTS federation_agent_tokens (
   revoked_at TEXT
 );
 
+-- 쓰던 브라우저의 로그인을 프로젝트의 WAM 브라우저로 보내는 연결(#290). node_id가 비어 있으면 이 컴퓨터의 프로젝트다.
+CREATE TABLE IF NOT EXISTS browser_links (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  node_id TEXT REFERENCES federation_nodes(id) ON DELETE CASCADE,
+  project_id INTEGER NOT NULL,
+  created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_used_at TEXT
+);
+
 -- 이 컴퓨터가 먼저 접속해 둘 메인 WAM(#167). 통로 열쇠와 접속 토큰은 credential vault에만 둔다.
 CREATE TABLE IF NOT EXISTS federation_uplinks (
   id TEXT PRIMARY KEY,

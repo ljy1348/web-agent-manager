@@ -14,7 +14,7 @@ const PROBLEMS = [
 const PICK = { url: "http://localhost:3000/orders", selector: "main.orders > section.summary > button.primary.large:nth-of-type(2)", html: '<button class="primary large"></button>', text: "주문 확정하기", rect: { x: 40, y: 90, width: 160, height: 44 }, image: SHOT };
 
 async function open(page: Page, width: number, height: number, state: Json = IDLE) {
-  const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state };
+  const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state, imported: { sites: [], bookmarks: [] } as Json };
   const push = (next: Json): void => { log.state = next; log.socket?.send(JSON.stringify({ type: "browser_state", payload: next })); };
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws**", (socket) => {
@@ -40,6 +40,11 @@ async function open(page: Page, width: number, height: number, state: Json = IDL
       return route.fulfill({ json: { browser: log.state } });
     }
     if (pathname === "/api/chats/1/attachments") return route.fulfill({ status: 201, json: { uploads: [{ path: ".web-agent-manager-uploads/1/browser-element.jpg" }] } });
+    if (pathname === "/api/projects/1/browser-import") {
+      if (request.method() === "POST") { log.posts.push({ path: "import", body: request.postDataJSON() }); log.imported = { sites: [], bookmarks: [] }; }
+      return route.fulfill({ json: log.imported });
+    }
+    if (pathname === "/api/browser-links") return route.fulfill(request.method() === "POST" ? { status: 201, json: { token: "t".repeat(43), link: { id: "a" } } } : { json: { links: [{ id: "a", created_at: "2026-12-29 01:00:00", last_used_at: "2026-12-29 02:00:00" }, { id: "b", created_at: "2026-12-28 01:00:00", last_used_at: null }] } });
     const responses: Json = {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "five_hour", supportsPermissionMode: false }] },
@@ -190,4 +195,25 @@ test("옛 버전 컴퓨터의 브라우저에서는 새 도구 줄을 숨긴다 
   await toggle(page).click();
   await expect(page.getByAltText("브라우저 화면")).toBeVisible();
   await expect(page.getByRole("button", { name: "요소 고르기" })).toHaveCount(0);
+});
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`쓰던 브라우저와 연결하는 코드를 만들고, 가져온 로그인을 지운다 (${device}, #290)`, async ({ page }) => {
+  const { log } = await open(page, width, height, RUNNING);
+  log.imported = { sites: Array.from({ length: 8 }, (_, index) => ({ site: `very-long-company-workspace-name-${index}.example.com`, at: "2026-12-29T02:00:00.000Z" })), bookmarks: [{ title: "관리자", url: "https://admin.example.com" }] };
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel");
+  await expect(panel.locator('datalist option[value="https://admin.example.com"]')).toHaveCount(1);
+  await panel.getByRole("button", { name: "브라우저 메뉴" }).click();
+  await panel.getByRole("button", { name: "쓰던 브라우저에서 가져오기" }).click();
+  const dialog = page.getByRole("dialog", { name: "쓰던 브라우저에서 가져오기" });
+  await dialog.getByRole("button", { name: "연결 코드 만들기" }).click();
+  const code = await dialog.getByLabel("연결 코드").inputValue();
+  expect(JSON.parse(Buffer.from(code.slice(6), "base64url").toString())).toEqual({ u: new URL(page.url()).origin, t: "t".repeat(43) });
+  await expect(dialog.getByText("아직 받은 것이 없습니다.")).toBeVisible();
+  await page.screenshot({ path: `artifacts/290-browser-import-${device}.png` });
+  expect(await dialog.evaluate((element) => element.scrollWidth - element.clientWidth)).toBeLessThanOrEqual(1);
+  page.once("dialog", (confirm) => void confirm.accept());
+  await dialog.getByRole("button", { name: "가져온 것 모두 지우기" }).click();
+  await expect(dialog.getByText("very-long-company-workspace-name-0.example.com")).toHaveCount(0);
+  expect(log.posts.at(-1)).toEqual({ path: "import", body: { kind: "clear" } });
 });

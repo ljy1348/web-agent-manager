@@ -21,5 +21,11 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
   router.post("/chats/:id/browser/dialog", ...guards, handle((chatId, request) => browser.answerDialog(chatId, request.body?.accept, request.body?.text)));
   router.post("/chats/:id/browser/close", ...guards, handle((chatId) => browser.close(chatId)));
   router.delete("/chats/:id/browser/data", ...guards, handle((chatId, request) => browser.clear(chatId, request.authUser!.id)));
+  // 쓰던 브라우저에서 받은 로그인과 북마크(#290). 다른 컴퓨터의 프로젝트에는 메인이 이 주소로 전한다.
+  const project = (run: (projectId: number, request: AuthenticatedRequest) => unknown) => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
+    try { response.json(await run(Number(request.params.id), request) ?? {}); } catch (error) { next(error); }
+  };
+  router.get("/projects/:id/browser-import", ...guards, project((projectId) => browser.imports(projectId)));
+  router.post("/projects/:id/browser-import", ...guards, project((projectId, request) => browser.importLogin(projectId, request.body)));
   return router;
 }

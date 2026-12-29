@@ -13,6 +13,7 @@ import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
 import { closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
+import { parseLoginImport, replaceCookies, type Bookmark, type ImportedCookie } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
 
 const log = createLogger("browser");
@@ -36,7 +37,8 @@ const MAX_SNAPSHOT_CHARS = 40_000;
 const NAMED_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space"]);
 const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "USER", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "FONTCONFIG_PATH"];
 
-interface SavedSites { signedIn: string[]; cookieCredential?: string }
+// imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
+interface SavedSites { signedIn: string[]; cookieCredential?: string; imported?: Record<string, { at: string; credential?: string }> }
 interface PendingApproval extends BrowserApproval { signature: string; decision?: "allow" | "deny"; expiresAt: number; userInputs: number; settle: Array<() => void> }
 interface Session {
   projectId: number;
@@ -152,6 +154,29 @@ export class ChatBrowserService {
   // 지금 탭의 콘솔 오류와 실패한 요청
   listProblems(chatId: number): BrowserProblem[] {
     return this.problems.list(this.require(chatId).page);
+  }
+
+  // 쓰던 브라우저에서 받은 사이트와 북마크. 로그인 값은 주지 않는다(#290).
+  imports(projectId: number): { sites: Array<{ site: string; at: string }>; bookmarks: Bookmark[] } {
+    let bookmarks: Bookmark[] = [];
+    try { bookmarks = JSON.parse(fs.readFileSync(this.bookmarksFile(projectId), "utf8")); } catch { /* 받은 북마크가 없다. */ }
+    return { sites: Object.entries(this.sitesOf(projectId).imported ?? {}).map(([site, { at }]) => ({ site, at })), bookmarks };
+  }
+
+  // 확장 프로그램이 보낸 로그인과 북마크를 이 프로젝트의 브라우저에 넣는다. 꺼져 있으면 암호화해 두었다가 켤 때 넣는다(#290).
+  async importLogin(projectId: number, body: unknown): Promise<void> {
+    const received = parseLoginImport(body);
+    if (!this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(projectId)) throw new Error("프로젝트를 찾을 수 없습니다.");
+    if (received.kind === "site" && (isLocalPage(`https://${received.site}`) || this.dependencies.ownUrls.some((own) => siteOf(own) === received.site))) throw new Error("이 사이트의 로그인은 받을 수 없습니다.");
+    await this.starting.get(projectId)?.catch(() => undefined);
+    fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
+    if (received.kind === "bookmarks") { fs.writeFileSync(this.bookmarksFile(projectId), JSON.stringify(received.bookmarks), { mode: 0o600 }); return; }
+    if (received.kind === "clear") {
+      for (const site of Object.keys(this.sitesOf(projectId).imported ?? {})) await this.importSite(projectId, site, []);
+      fs.rmSync(this.bookmarksFile(projectId), { force: true });
+      return;
+    }
+    await this.importSite(projectId, received.site, received.cookies);
   }
 
   // 사용자가 화면에서 고른 자리의 요소를 설명과 사진으로 준다. 페이지는 바꾸지 않는다(#292).
@@ -575,6 +600,7 @@ export class ChatBrowserService {
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
+    try { await this.applyImports(session); } catch (error) { log.warn("가져온 로그인을 넣지 못했습니다", { projectId, error }); }
     if (this.closed) throw new Error("서버가 종료되는 중입니다.");
     this.sessions.set(projectId, session);
     context.on("close", () => this.forget(session));
@@ -844,9 +870,48 @@ export class ChatBrowserService {
     await this.dependencies.vault.withSecret(id, `browser:${session.projectId}`, async (value) => { await session.context.addCookies(JSON.parse(value)); });
   }
 
+  // 켜져 있으면 바로 넣고, 꺼져 있으면 켤 때 넣도록 남긴다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
+  private async importSite(projectId: number, site: string, cookies: ImportedCookie[]): Promise<void> {
+    const session = this.sessions.get(projectId);
+    if (session) await replaceCookies(session.context, site, cookies);
+    const sites = this.sitesOf(projectId);
+    const { vault } = this.dependencies;
+    const previous = sites.imported?.[site]?.credential;
+    if (session && previous) vault.remove(previous);
+    // 지우라는 것도 켤 때 해야 하므로 빈 목록으로 남긴다.
+    const credential = session ? undefined : vault.put("project", String(projectId), "browser", `imported:${site}`, JSON.stringify(cookies));
+    if (cookies.length || credential) sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), ...(credential ? { credential } : {}) } };
+    else delete sites.imported?.[site];
+    const known = sites.signedIn.includes(site);
+    if (!cookies.length) sites.signedIn = sites.signedIn.filter((item) => item !== site);
+    else if (!known) sites.signedIn.push(site);
+    // 로그인하기 전에 허용한 채팅에도 다시 묻는다.
+    if (session && cookies.length && !known) for (const allowed of session.allowedSites) if (allowed.endsWith(` ${site}`)) session.allowedSites.delete(allowed);
+    this.saveSites(projectId, sites);
+    if (session) this.publish(session);
+  }
+
+  // 꺼져 있는 동안 받은 로그인을 넣는다.
+  private async applyImports(session: Session): Promise<void> {
+    const { vault } = this.dependencies;
+    for (const [site, item] of Object.entries(session.sites.imported ?? {})) {
+      if (!item.credential) continue;
+      let count = 0;
+      if (vault.has(item.credential)) await vault.withSecret(item.credential, `browser:${session.projectId}`, async (value) => { const cookies = JSON.parse(value) as ImportedCookie[]; count = cookies.length; await replaceCookies(session.context, site, cookies); });
+      vault.remove(item.credential);
+      if (count) delete item.credential; else delete session.sites.imported![site];
+      this.writeSites(session);
+    }
+  }
+
   private profilesRoot(): string { return path.join(this.dependencies.dataDir, "browser-profiles"); }
   private profileDir(projectId: number): string { return path.join(this.profilesRoot(), `project-${projectId}`); }
   private sitesFile(projectId: number): string { return path.join(this.profileDir(projectId), "wam-sites.json"); }
+
+  private bookmarksFile(projectId: number): string { return path.join(this.profileDir(projectId), "wam-bookmarks.json"); }
+
+  // 켜져 있으면 브라우저가 들고 있는 것이 최신이다.
+  private sitesOf(projectId: number): SavedSites { return this.sessions.get(projectId)?.sites ?? this.readSites(projectId); }
 
   private readSites(projectId: number): SavedSites {
     try {
@@ -855,15 +920,17 @@ export class ChatBrowserService {
     } catch { return { signedIn: [] }; }
   }
 
-  private writeSites(session: Session): void {
-    try { fs.writeFileSync(this.sitesFile(session.projectId), JSON.stringify(session.sites), { mode: 0o600 }); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }
+  private writeSites(session: Session): void { this.saveSites(session.projectId, session.sites); }
+
+  private saveSites(projectId: number, sites: SavedSites): void {
+    try { fs.writeFileSync(this.sitesFile(projectId), JSON.stringify(sites), { mode: 0o600 }); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }
   }
 
   // 프로필과 저장한 로그인을 지운다. 남은 크롬이 있으면 먼저 닫고, 닫지 못하면 지우지 않는다.
   private async removeProfile(projectId: number): Promise<void> {
     await closeLeftover(this.profileDir(projectId));
-    const { cookieCredential } = this.readSites(projectId);
-    if (cookieCredential) this.dependencies.vault.remove(cookieCredential);
+    const { cookieCredential, imported } = this.readSites(projectId);
+    for (const credential of [cookieCredential, ...Object.values(imported ?? {}).map((item) => item.credential)]) if (credential) this.dependencies.vault.remove(credential);
     await fs.promises.rm(this.profileDir(projectId), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
