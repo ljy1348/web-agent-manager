@@ -13,7 +13,7 @@ vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");
-const { SessionManager, exitReason, lastOutput } = await import("../src/server/services/session-manager");
+const { SessionManager, exitReason } = await import("../src/server/services/session-manager");
 
 const temporaryDirectories: string[] = [];
 
@@ -43,8 +43,6 @@ beforeEach(() => {
 it("꺼진 CLI의 마지막 화면에서 이유만 남기고 비밀값은 가린다(#314)", () => {
   expect(exitReason(`Error loading config: expected a sequence\n\n  token ghp_${"a1".repeat(18)}  \n[exited]`)).toMatch(/^Error loading config: expected a sequence \/ token (?!.*ghp_a1)/);
   expect(exitReason("[exited]")).toBe("");
-  // 화면에 반영되기 전에 꺼져도 마지막 오류가 빠지지 않고, 폭 때문에 나뉜 줄은 겹쳐 적지 않는다.
-  expect(lastOutput("Starting\nlong li\nne", "Starting\r\nlong line\r\n\x1b[31mError: bad config\x1b[0m\r\n")).toBe("Starting\nlong li\nne\nError: bad config");
 });
 
 it("켜지자마자 꺼진 CLI는 15초를 기다리지 않고 바로 알린다(#314)", async () => {
@@ -58,7 +56,11 @@ it("켜지자마자 꺼진 CLI는 15초를 기다리지 않고 바로 알린다(
 it("시작 단추로 켠 CLI가 켜지지 못하면 빈 채팅이라도 지우지 않고 이유를 남긴다(#314)", () => {
   const { manager, chatId, database } = buildManager("codex", false);
   manager.start(chatId, false);
-  (manager as any).terminals.get(chatId).buffer = "Error loading config\r\n";
+  // 화면에 반영되기 전에 꺼져도 마지막 오류가 빠지지 않는다. 작업 중 표시처럼 보이는 말이 있어도 켜진 것으로 보지 않는다.
+  const terminal = (manager as any).terminals.get(chatId);
+  terminal.unshown = "\x1b[31mError loading config: invalid value for thinking\x1b[0m\r\n";
+  terminal.screen.visibleText = () => "Error: thinking";
+  (manager as any).syncTerminalBusy({ id: chatId, provider: "codex" }, "Error: thinking");
   ptyExitCallback!({ exitCode: 1 });
   expect(database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId)).toMatchObject({ status: "error", last_error: expect.stringContaining("Error loading config") });
   manager.close(); database.close();

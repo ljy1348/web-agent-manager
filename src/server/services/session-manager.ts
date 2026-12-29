@@ -61,6 +61,8 @@ interface ManagedTerminal {
   readySince?: number;
   // 한 번이라도 입력을 받을 준비가 됐는지. 그 뒤에 꺼진 것은 켜지지 못한 것이 아니다.
   started?: boolean;
+  // 받았지만 화면에 아직 반영되지 않은 출력
+  unshown?: string;
   copyMode?: boolean;
   promptSuggestion?: string | null;
 }
@@ -163,14 +165,6 @@ function earlyExitMessage(label: string, reason: string): string {
   return `${label}가 켜지지 못하고 꺼졌습니다. ${reason ? `마지막 화면: ${reason}` : "화면에 남긴 글이 없습니다."}`;
 }
 
-// 화면에 미처 반영되지 않은 마지막 출력까지 이어 붙인다. 폭 때문에 나뉜 줄은 공백을 빼고 견준다.
-export function lastOutput(screen: string, buffer: string): string {
-  const squeeze = (text: string): string => text.replace(/\s+/g, "");
-  const shown = squeeze(screen);
-  const missing = stripAnsi(buffer).slice(-2_000).split(/[\r\n]+/).slice(-8).filter((line) => line.trim() && !shown.includes(squeeze(line)));
-  return [screen, ...missing].join("\n");
-}
-
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 남은 초안을 지우는 최대 반복 횟수. 두 번째부터 200·400·800…자를 지워 6,000자가 넘는 초안까지 비운다.
@@ -188,6 +182,11 @@ const CLI_MENU_NOTICE_MS = 1_500;
 // 기존 isReady 경로만 쓰게 한다.
 function hasPromptBox(adapter: ProviderAdapter, screen: string): boolean {
   return adapter.readPromptDraft ? adapter.readPromptDraft(screen) !== null : false;
+}
+
+// CLI가 다 켜져 입력창을 보이는지. 오류 문구에도 나올 수 있는 작업 중 표시는 보지 않는다(#314).
+function showsInput(adapter: ProviderAdapter, screen: string): boolean {
+  return !adapter.isInitializing?.(screen) && (adapter.isReady(screen) || hasPromptBox(adapter, screen));
 }
 
 // 기록 파일의 변경 여부를 비교할 수 있게 수정 시각·크기를 한 문자열로 돌려준다. 파일이 없으면 null.
@@ -1668,7 +1667,11 @@ export class SessionManager {
     child.onData((data) => {
       terminal.buffer = `${terminal.buffer}${data}`.slice(-120_000);
       this.realtime.terminal(chat.id, data);
-      terminal.screen?.write(data, () => this.scheduleTerminalStateScan(chat, terminal));
+      terminal.unshown = `${terminal.unshown ?? ""}${data}`;
+      terminal.screen?.write(data, () => {
+        terminal.unshown = terminal.unshown?.slice(data.length);
+        this.scheduleTerminalStateScan(chat, terminal);
+      });
     });
     const attachedAt = Date.now();
     child.onExit((event) => {
@@ -1685,8 +1688,8 @@ export class SessionManager {
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);
       const wasStopping = (this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chat.id) as { status: string } | undefined)?.status === "stopping";
-      const early = !alive && !wasStopping && !terminal.started && Date.now() - attachedAt < EARLY_EXIT_MS;
-      const reason = exitReason(early ? lastOutput(lastScreen, terminal.buffer) : lastScreen);
+      const early = !alive && !wasStopping && !terminal.started && !showsInput(this.getAdapter(chat.provider), lastScreen) && Date.now() - attachedAt < EARLY_EXIT_MS;
+      const reason = exitReason(early ? `${lastScreen}\n${stripAnsi(terminal.unshown ?? "")}` : lastScreen);
       if (!alive && !wasStopping) this.exitScreens.set(chat.id, reason);
       // 시작 단추로 켠 채팅은 기다리는 요청이 없어 상태에 이유를 남긴다. tmux는 CLI의 종료 값을 알려 주지 않는다.
       const failed = early && Boolean(event?.exitCode);
@@ -1752,7 +1755,7 @@ export class SessionManager {
     snapshot ??= this.captureSnapshot(chat.id);
     const adapter = this.getAdapter(chat.provider);
     this.logStateCheck("busy", chat.id, snapshot, { isBusy: adapter.isBusy(snapshot), isReady: adapter.isReady(snapshot) });
-    if (!terminal.started) terminal.started = !adapter.isInitializing?.(snapshot) && (adapter.isBusy(snapshot) || adapter.isReady(snapshot));
+    terminal.started ||= showsInput(adapter, snapshot);
     const slash = this.slashCommands.get(chat.id);
     if (adapter.isBusy(snapshot)) {
       // 명령이 실제 작업을 시작했으면 도중에 낯선 화면이 나와도 작업 중을 끄지 않는다.
