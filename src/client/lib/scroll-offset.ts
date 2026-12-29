@@ -16,3 +16,13 @@ export function observeScrollOffset<T extends Element>(instance: Virtualizer<T, 
   element.addEventListener("scroll", handleScroll, { passive: true });
   return () => { clearTimeout(idleTimer); element.removeEventListener("scroll", handleScroll); };
 }
+
+// 목록 라이브러리가 기억하는 위치가 갈 수 없을 만큼 아래면 실제 위치로 바로잡는다. 앞에 글을 붙이면 라이브러리는 그 높이만큼 위치를 내려 두는데,
+// 대화가 화면보다 짧으면 스크롤이 움직이지 않아 알림이 오지 않고, 위쪽 줄을 그리지 않은 채로 남는다(#327).
+export function fixUnreachableOffset<T extends Element>(instance: Virtualizer<T, Element>): void {
+  const element = instance.scrollElement;
+  if (!element || instance.scrollOffset === null) return;
+  if (instance.scrollOffset <= element.scrollHeight - element.clientHeight + 1 || Math.abs(instance.scrollOffset - element.scrollTop) <= 1) return;
+  instance.scrollOffset = element.scrollTop;
+  instance.options.onChange(instance, false);
+}

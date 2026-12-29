@@ -33,7 +33,7 @@ import { PromptQueuePanel } from "./PromptQueuePanel";
 import { QuickPromptMenu } from "./QuickPromptMenu";
 import { useComposerOpen } from "../../use-composer-open";
 import { MAIN_COMPUTER, type OtherComputerChat } from "../../use-other-computer-chats";
-import { observeScrollOffset } from "../../lib/scroll-offset";
+import { fixUnreachableOffset, observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { preloadDetail } from "../../lib/detail-views";
 import { useDialogHistory } from "../../lib/dialog-history";
@@ -813,6 +813,8 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
     initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
   useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
+  // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
+  useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
   // 이전 메시지 자동 로드는 실제로 사용자가 손으로 위로 스크롤했을 때만 허용한다. 그렇지 않으면 아래
   // "맨 아래 정렬"·"위치 유지"가 실행하는 프로그래밍적 스크롤 중에도 자동 로드가 발동해, 과거 메시지가
   // 앞에 붙어 배열이 바뀌고 다시 로드 조건에 걸리는 무한 로드로 이어졌다.
