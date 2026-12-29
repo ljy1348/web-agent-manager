@@ -1,3 +1,4 @@
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
@@ -22,12 +23,14 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let external = ""; let local = ""; let internal = "";
   // Windows의 크롬은 0.0.0.0을 열지 않는다. 승인 판정은 운영체제와 상관없는 코드라 다른 곳에서 확인한다.
   const outside = it.skipIf(process.platform === "win32");
+  let attachUrl = "";
   const last = (): BrowserState => states.at(-1)!;
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
 
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
+    attachEndpoint: () => attachUrl,
     transport: { browserFrame: (_ids, frame) => { frames.push(frame); }, browserState: (state) => { states.push(state); } },
   });
 
@@ -423,6 +426,46 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.importLogin(1, { kind: "site", site: "127.0.0.1", cookies: [] })).rejects.toThrow("받을 수 없습니다");
     await expect(send([cookie], 9)).rejects.toThrow("프로젝트를 찾을 수 없습니다");
   }, 40_000);
+
+  outside("쓰던 크롬에 연결하면 WAM이 연 탭만 쓰고, 모든 사이트를 묻고, 로그인을 저장하지 않으며, 끊어도 크롬은 켜져 있다 (#291)", async () => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wam-daily-"));
+    const chrome = spawn(executable!, ["--headless=new", "--no-sandbox", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", `${external}/login`], { stdio: "ignore" });
+    try {
+      const portFile = path.join(profile, "DevToolsActivePort");
+      await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8").includes("\n/"));
+      const [debugPort, target] = fs.readFileSync(portFile, "utf8").split("\n");
+      attachUrl = `ws://127.0.0.1:${debugPort}${target}`;
+      const tabs = async (): Promise<string[]> => ((await (await fetch(`http://127.0.0.1:${debugPort}/json/list`)).json()) as Array<{ type: string; url: string }>).filter((item) => item.type === "page").map((item) => item.url);
+      await until(async () => (await tabs()).includes(`${external}/login`));
+      await service.clear(1, 1);
+      const state = await service.attach(1, "chrome", 1);
+      expect(state).toMatchObject({ running: true, attached: "chrome", url: "" });
+      expect(state.tabs).toHaveLength(1);
+      // 사용자가 로그인해 둔 상태를 그대로 쓴다. 에이전트는 처음 보는 사이트라도 묻고 기다린다.
+      const waiting = service.agentOpen(1, `${external}/who`);
+      await until(() => last().approval);
+      expect(last().approval!.summary).toContain("쓰던 브라우저에서");
+      service.decide(1, last().approval!.id, true, 1);
+      const read = await waiting;
+      expect(read.content).toContain("session=abc");
+      expect(read.tabs).toHaveLength(1);
+      // WAM의 탭에서 열린 새 창은 함께 쓴다.
+      await service.open(1, external, 1);
+      await (service as any).sessions.get(1).page.click("text=새 창");
+      await until(() => last().tabs.length === 2);
+      expect(await tabs()).toHaveLength(3);
+      await service.close(1);
+      expect(chrome.exitCode).toBeNull();
+      expect(await tabs()).toContain(`${external}/login`);
+      expect(database.prepare("SELECT COUNT(*) AS n FROM credential_vault_entries WHERE purpose = 'browser' AND owner_id = '1'").get()).toEqual({ n: 0 });
+      await service.open(1, `${external}/who`, 1);
+      expect(service.state(1).attached).toBeNull();
+      expect(await (service as any).sessions.get(1).page.textContent("body")).toContain("쿠키 없음");
+      attachUrl = "ws://127.0.0.1:1/devtools/browser";
+      await expect(service.attach(1, "chrome", 1)).rejects.toThrow("chrome://inspect/#remote-debugging");
+      await expect(service.attach(1, "firefox", 1)).rejects.toThrow("Chrome과 Edge");
+    } finally { chrome.kill("SIGKILL"); await new Promise((resolve) => setTimeout(resolve, 300)); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  }, 60_000);
 
   it("서버가 갑자기 꺼져 남은 크롬은 서버가 다시 켜질 때와 기록을 지울 때 닫는다 (#318)", async () => {
     await service.open(1, `${local}/login`, 1);

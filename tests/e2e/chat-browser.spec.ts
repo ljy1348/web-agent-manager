@@ -34,6 +34,7 @@ async function open(page: Page, width: number, height: number, state: Json = IDL
       if (name === "problems") return route.fulfill({ json: { problems: PROBLEMS } });
       if (name === "pick") return route.fulfill({ json: { pick: PICK } });
       if (pathname.endsWith("/command") && request.postDataJSON().device) { log.state = { ...log.state, device: request.postDataJSON().device }; return route.fulfill({ json: { browser: log.state } }); }
+      if (name === "attach") { await new Promise((resolve) => setTimeout(resolve, 600)); log.state = { ...RUNNING, attached: "chrome" }; }
       if (name === "open") log.state = RUNNING;
       if (name === "command") log.state = { ...log.state, signedIn: request.postDataJSON().command === "markSignedIn" };
       if (name === "approval") log.state = { ...log.state, approval: null };
@@ -216,4 +217,23 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await dialog.getByRole("button", { name: "가져온 것 모두 지우기" }).click();
   await expect(dialog.getByText("very-long-company-workspace-name-0.example.com")).toHaveCount(0);
   expect(log.posts.at(-1)).toEqual({ path: "import", body: { kind: "clear" } });
+});
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`쓰던 크롬에 연결하고 끊는다 (${device}, #291)`, async ({ page }) => {
+  const { log } = await open(page, width, height);
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel"); const menu = panel.getByRole("button", { name: "브라우저 메뉴" });
+  await menu.click();
+  await panel.getByRole("button", { name: "쓰던 Chrome에 연결" }).click();
+  await expect(panel.getByText("허용을 묻는 창이 떴으면")).toBeVisible();
+  await expect(panel.getByText("쓰던 Chrome에 연결했습니다.")).toBeVisible();
+  await expect(panel.getByText("허용을 묻는 창이 떴으면")).toHaveCount(0);
+  expect(log.posts[0]).toEqual({ path: "attach", body: { channel: "chrome" } });
+  await menu.click();
+  await page.screenshot({ path: `artifacts/291-attached-${device}.png` });
+  expect(await sideways(page)).toBe(0);
+  await expect(panel.getByRole("button", { name: "쓰던 Edge에 연결" })).toHaveCount(0);
+  await expect(panel.getByRole("button", { name: "로그인과 기록 지우기" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Chrome 연결 끊기" }).click();
+  await expect.poll(() => log.posts.at(-1)!.path).toBe("close");
 });

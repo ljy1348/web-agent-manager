@@ -298,6 +298,7 @@
 | `src/server/services/browser-inspect.ts` | `BrowserProblems`, `pickElement`, `pageSize`, `parseDevice` | WAM 브라우저의 화면 크기, 탭마다 난 콘솔 오류와 실패한 요청, 고른 자리의 요소 설명과 캡처(#292) |
 | `src/server/services/browser-links.ts`, `src/server/routes/browser-link-routes.ts`, `tests/browser-links.test.ts` | `BrowserLinkService`, `createBrowserLinkSyncRouter`, `createBrowserLinkRouter` | 쓰던 브라우저의 확장 프로그램과 프로젝트를 잇는 연결 코드. 받은 것을 프로젝트가 있는 컴퓨터로 전한다(#290) |
 | `src/server/services/browser-login-import.ts` | `parseLoginImport`, `replaceCookies` | 확장 프로그램이 보낸 쿠키와 북마크를 검사하고 브라우저에 넣는다(#290) |
+| `src/server/services/browser-launch.ts` | `attachBrowser` | 켜져 있는 사용자의 Chrome·Edge에 연결해 WAM의 탭만 다룬다(#291) |
 | `src/client/public/browser-extension/` | `rules.js`, `background.js`, `popup.js` | 고른 사이트의 로그인을 보내는 Chrome·Edge 확장 프로그램. 빌드하지 않고 그대로 배포한다(#290) |
 | `src/server/services/browser-rules.ts`, `tests/browser-rules.test.ts` | `isSecretField`, `siteOf`, `isLocalPage`, `isRiskyLabel`, `normalizeBrowserUrl`, `isOwnPage`, `isMetadataPage`, `leadsToBlockedPage`, `isInternalPage`, `maskSnapshot`, `findBrowserExecutable` | 비밀 입력칸 가리기, 위험한 단추 글자, 열 수 있는 주소, 설치된 브라우저 찾기 규칙(#289). |
 | `src/client/features/browser/BrowserPanel.tsx`, `tests/e2e/chat-browser.spec.ts` | `BrowserPanel`, `BrowserRequests`, `useChatBrowser` | 브라우저 장면을 그리고 누르기·스크롤·한글 입력을 보낸다. 넓은 화면은 상세 정보 자리, 좁은 화면은 전체 화면이다. 승인과 확인창은 패널을 닫아도 채팅 위에 보인다. |

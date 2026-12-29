@@ -216,6 +216,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const [picking, setPicking] = useState(false);
   const [picked, setPicked] = useState<BrowserPick | null>(null);
   const [showProblems, setShowProblems] = useState(false);
+  const [waiting, setWaiting] = useState("");
   const [importing, setImporting] = useState(false);
   const [bookmarks, setBookmarks] = useState<Array<{ title: string; url: string }>>([]);
   const running = Boolean(state?.running);
@@ -237,6 +238,9 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   };
   const ask: AskInChat = (text, image) => { setPicked(null); setShowProblems(false); onAsk(text, image); };
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
+  // 쓰던 브라우저에 연결한다. 그 브라우저에서 사용자가 허용할 때까지 기다린다(#291).
+  const attach = (channel: "chrome" | "msedge"): void => { setWaiting(channel === "chrome" ? "Chrome" : "Edge"); void run("attach", { channel }).finally(() => setWaiting("")); };
+  const attached = state?.attached ? { chrome: "Chrome", msedge: "Edge" }[state.attached] : "";
   // 표시한 결과는 그 사이트를 보는 동안만 알린다.
   const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
   return <aside className={`browser-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("브라우저")}>
@@ -249,10 +253,11 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
-        {running && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
+        {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
-        <button type="button" disabled={!running} onClick={() => void run("close")}>{t("브라우저 끄기")}</button>
-        <button type="button" className="danger" onClick={() => { if (window.confirm(t("이 프로젝트 브라우저의 로그인과 방문 기록을 모두 지울까요?"))) void run("data", undefined, "DELETE"); }}>{t("로그인과 기록 지우기")}</button>
+        {!attached && <><button type="button" disabled={busy} onClick={() => attach("chrome")}>{t("쓰던 {name}에 연결", { name: "Chrome" })}</button><button type="button" disabled={busy} onClick={() => attach("msedge")}>{t("쓰던 {name}에 연결", { name: "Edge" })}</button></>}
+        <button type="button" disabled={!running} onClick={() => void run("close")}>{attached ? t("{name} 연결 끊기", { name: attached }) : t("브라우저 끄기")}</button>
+        {!attached && <button type="button" className="danger" onClick={() => { if (window.confirm(t("이 프로젝트 브라우저의 로그인과 방문 기록을 모두 지울까요?"))) void run("data", undefined, "DELETE"); }}>{t("로그인과 기록 지우기")}</button>}
       </ActionMenu>
       <button type="button" className="icon-button" aria-label={t("브라우저 닫기")} title={t("브라우저 닫기")} onClick={onClose}><X size={19} aria-hidden="true" /></button>
     </div>
@@ -266,6 +271,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {(error || state?.notice) && <p className="browser-error" role="status">{error || t("이 브라우저에서는 아직 파일을 내려받을 수 없습니다.")}</p>}
     {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
     {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}
+    {waiting && <p className="browser-status" role="status">{t("이 채팅이 도는 컴퓨터의 {name}에 허용을 묻는 창이 떴으면 허용해 주세요.", { name: waiting })}</p>}
+    {attached && <p className="browser-status" role="status">{t("쓰던 {name}에 연결했습니다. AI는 여기서 연 탭만 보고, 사이트마다 먼저 묻습니다.", { name: attached })}</p>}
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}

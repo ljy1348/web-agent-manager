@@ -7,11 +7,11 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
-import type { BrowserApproval, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
+import type { BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
-import { closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
+import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
 import { parseLoginImport, replaceCookies, type Bookmark, type ImportedCookie } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
@@ -92,6 +92,8 @@ interface ChatBrowserDependencies {
   capacity: () => ServerCapacity;
   notifications?: Notifier;
   executable?: () => string | null;
+  // 쓰던 브라우저의 연결 주소. 시험에서 바꿔 끼운다.
+  attachEndpoint?: (channel: BrowserChannel) => string;
   // 시험에서 가상 화면이 없는 서버를 흉내 낸다.
   findProgram?: (name: string) => string | null;
   // 이름이 가리키는 주소. 시험에서 바꿔 끼운다.
@@ -130,6 +132,17 @@ export class ChatBrowserService {
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
     if (target) await this.navigate(session, target);
     return this.publish(session);
+  }
+
+  // 켜져 있는 사용자의 Chrome이나 Edge에 연결한다. 이 프로젝트의 WAM 브라우저를 켜 두었으면 먼저 끈다(#291).
+  async attach(chatId: number, channel: unknown, userId: number): Promise<BrowserState> {
+    if (channel !== "chrome" && channel !== "msedge") throw new Error("연결할 수 있는 브라우저는 Chrome과 Edge입니다.");
+    const projectId = this.projectOf(chatId);
+    await this.starting.get(projectId)?.catch(() => undefined);
+    const running = this.sessions.get(projectId);
+    if (running) await this.stop(running);
+    writeAudit(this.dependencies.database, userId, "browser.attach", "chat", String(chatId), { channel });
+    return this.publish(await this.ensure(projectId, channel));
   }
 
   async command(chatId: number, command: unknown, tab?: unknown, device?: unknown): Promise<BrowserState> {
@@ -461,14 +474,15 @@ export class ChatBrowserService {
     if (!await this.mustAsk(session, chatId, url, purpose)) return null;
     const site = siteOf(url);
     const signedIn = session.sites.signedIn.includes(site);
-    return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : signedIn ? `로그인해 둔 ${site} 읽기` : `내부망의 ${site} 읽기` });
+    return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : session.launched.attached ? `쓰던 브라우저에서 ${site} 읽기` : signedIn ? `로그인해 둔 ${site} 읽기` : `내부망의 ${site} 읽기` });
   }
 
   // 이 채팅이 그 화면을 쓰기 전에 사용자에게 물어야 하는지 본다.
   private async mustAsk(session: Session, chatId: number, url: string, purpose: "read" | "act"): Promise<boolean> {
     const site = siteOf(url);
     if (!site || isLocalPage(url) || session.allowedSites.has(`${chatId} ${site}`)) return false;
-    return purpose === "act" || session.sites.signedIn.includes(site) || await isInternalPage(url, this.lookup);
+    // 쓰던 브라우저는 어느 사이트에 로그인했는지 알 수 없어 모두 묻는다(#291).
+    return purpose === "act" || session.launched.attached !== null || session.sites.signedIn.includes(site) || await isInternalPage(url, this.lookup);
   }
 
   private async requireRiskApproval(session: Session, chatId: number, url: string, label: string, summary: string): Promise<AgentBrowserResult | null> {
@@ -561,14 +575,15 @@ export class ChatBrowserService {
 
   private touch(session: Session): void { session.lastActiveAt = Date.now(); }
 
-  private ensure(projectId: number): Promise<Session> {
+  private ensure(projectId: number, channel?: BrowserChannel): Promise<Session> {
     const running = this.sessions.get(projectId);
     if (running) return Promise.resolve(running);
     const waiting = this.starting.get(projectId);
     if (waiting) return waiting;
     // 동시에 켜면 저마다 자리가 있다고 보고 한도를 넘으므로 차례로 켠다(#303).
-    const pending = this.startQueue.then(() => this.start(projectId)).finally(() => this.starting.delete(projectId));
-    this.startQueue = pending.catch(() => undefined);
+    // 쓰던 브라우저는 새로 켜지 않고 사용자의 허용을 오래 기다리므로 줄을 세우지 않는다.
+    const pending = (channel ? this.connect(projectId, channel) : this.startQueue.then(() => this.start(projectId))).finally(() => this.starting.delete(projectId));
+    if (!channel) this.startQueue = pending.catch(() => undefined);
     this.starting.set(projectId, pending);
     return pending;
   }
@@ -591,20 +606,25 @@ export class ChatBrowserService {
     try { return await this.prepare(projectId, launched, sites); } catch (error) { await launched.close().catch(() => undefined); throw error; }
   }
 
+  private async connect(projectId: number, channel: BrowserChannel): Promise<Session> {
+    const launched = await attachBrowser(channel, this.dependencies.attachEndpoint?.(channel));
+    try { return await this.prepare(projectId, launched, { signedIn: [] }); } catch (error) { await launched.close().catch(() => undefined); throw error; }
+  }
+
   // 켠 브라우저를 등록하고 저장해 둔 로그인을 되살린다.
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites): Promise<Session> {
     const { context } = launched;
     const session: Session = {
-      projectId, launched, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
+      projectId, launched, context, page: launched.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, readAt: new Map(), visits: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
-    try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
-    try { await this.applyImports(session); } catch (error) { log.warn("가져온 로그인을 넣지 못했습니다", { projectId, error }); }
+    if (!launched.attached) try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
+    if (!launched.attached) try { await this.applyImports(session); } catch (error) { log.warn("가져온 로그인을 넣지 못했습니다", { projectId, error }); }
     if (this.closed) throw new Error("서버가 종료되는 중입니다.");
     this.sessions.set(projectId, session);
     context.on("close", () => this.forget(session));
-    context.on("page", (page) => { this.watch(session, page); void this.show(session, page).then(() => this.publish(session)).catch(() => undefined); });
+    launched.onPage((page) => { this.watch(session, page); void this.show(session, page).then(() => this.publish(session)).catch(() => undefined); });
     this.watch(session, session.page);
     await this.applyViewport(session);
     return session;
@@ -614,10 +634,12 @@ export class ChatBrowserService {
   private async makeRoom(): Promise<void> {
     const { cpuCores, availableMemory } = this.dependencies.capacity();
     const limit = Math.max(1, Math.floor(cpuCores));
-    const idle = [...this.sessions.values()].filter((session) => !session.viewers.size && session.agentChatId === null && !session.approval).sort((a, b) => a.lastActiveAt - b.lastActiveAt);
-    if (this.sessions.size < limit && availableMemory >= BROWSER_MEMORY) return;
+    // 쓰던 브라우저에 연결한 것은 이 컴퓨터의 자원을 더 쓰지 않는다.
+    const own = [...this.sessions.values()].filter((session) => !session.launched.attached);
+    const idle = own.filter((session) => !session.viewers.size && session.agentChatId === null && !session.approval).sort((a, b) => a.lastActiveAt - b.lastActiveAt);
+    if (own.length < limit && availableMemory >= BROWSER_MEMORY) return;
     if (idle[0]) return this.stop(idle[0]);
-    throw new Error(this.sessions.size >= limit ? "이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요." : "메모리가 부족해 브라우저를 켤 수 없습니다.");
+    throw new Error(own.length >= limit ? "이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요." : "메모리가 부족해 브라우저를 켤 수 없습니다.");
   }
 
   private watch(session: Session, page: Page): void {
@@ -646,7 +668,7 @@ export class ChatBrowserService {
     page.on("load", () => this.publish(session));
     page.on("close", () => {
       if (session.page !== page || this.sessions.get(session.projectId) !== session) return;
-      const next = session.context.pages().at(-1);
+      const next = session.launched.pages().at(-1);
       // 남은 탭이 없으면 사용자가 크롬 창을 직접 닫은 것이다.
       void (next ? this.show(session, next).then(() => { this.publish(session); }) : this.stop(session)).catch(() => undefined);
     });
@@ -663,14 +685,14 @@ export class ChatBrowserService {
   }
 
   private tab(session: Session, index: unknown): Page {
-    const page = Number.isInteger(index) ? session.context.pages()[index as number] : undefined;
+    const page = Number.isInteger(index) ? session.launched.pages()[index as number] : undefined;
     if (!page) throw new Error("그 탭을 찾을 수 없습니다.");
     return page;
   }
 
   // 에이전트에게 줄 탭 목록. 읽기 전에 물어야 하는 탭은 제목 대신 사이트 이름만 준다(#308).
   private tabs(session: Session, chatId: number): Promise<Array<{ index: number; title: string; active: boolean }>> {
-    return Promise.all(session.context.pages().map(async (page, index) => {
+    return Promise.all(session.launched.pages().map(async (page, index) => {
       const url = page.url();
       const hidden = await this.mustAsk(session, chatId, url, "read") || await leadsToBlockedPage(url, this.dependencies.ownUrls, this.lookup);
       const title = hidden ? "" : (await page.title().catch(() => "")).slice(0, 80);
@@ -690,7 +712,7 @@ export class ChatBrowserService {
 
   // 마지막 탭을 닫으면 크롬이 꺼지므로 새 탭을 먼저 연다.
   private async closeTab(session: Session, page: Page): Promise<void> {
-    if (session.context.pages().length === 1) await session.context.newPage();
+    if (session.launched.pages().length === 1) await session.context.newPage();
     await page.close({ runBeforeUnload: false });
   }
 
@@ -806,7 +828,7 @@ export class ChatBrowserService {
 
   private describe(projectId: number, session?: Session): BrowserState {
     if (!session) return { projectId, running: false, url: "", site: "", signedIn: false, tabs: [], paused: false, agentChatId: null, approval: null, dialog: null, notice: null };
-    const pages = session.context.pages();
+    const pages = session.launched.pages();
     const { approval } = session;
     const url = session.page.url();
     const site = isLocalPage(url) ? "" : siteOf(url);
@@ -816,7 +838,7 @@ export class ChatBrowserService {
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, site: approval.site, summary: approval.summary } : null,
       dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
-      notice: session.notice, device: session.device, problems: this.problems.list(session.page).length,
+      notice: session.notice, device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
     };
   }
 
@@ -853,6 +875,8 @@ export class ChatBrowserService {
 
   // 만료일이 없는 쿠키는 브라우저를 끄면 사라져 로그인이 풀린다. 암호화해 두었다가 다시 켤 때 넣는다.
   private async saveCookies(session: Session): Promise<void> {
+    // 쓰던 브라우저의 로그인은 가져다 두지 않는다(#291).
+    if (session.launched.attached) return;
     const cookies = (await session.context.cookies()).filter((cookie) => cookie.expires === -1);
     const value = JSON.stringify(cookies);
     const hash = crypto.createHash("sha256").update(value).digest("hex");
@@ -872,7 +896,7 @@ export class ChatBrowserService {
 
   // 켜져 있으면 바로 넣고, 꺼져 있으면 켤 때 넣도록 남긴다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
   private async importSite(projectId: number, site: string, cookies: ImportedCookie[]): Promise<void> {
-    const session = this.sessions.get(projectId);
+    const session = this.ownSession(projectId);
     if (session) await replaceCookies(session.context, site, cookies);
     const sites = this.sitesOf(projectId);
     const { vault } = this.dependencies;
@@ -910,8 +934,11 @@ export class ChatBrowserService {
 
   private bookmarksFile(projectId: number): string { return path.join(this.profileDir(projectId), "wam-bookmarks.json"); }
 
+  // WAM이 켠 브라우저. 쓰던 브라우저에 연결한 것은 이 프로젝트의 로그인과 상관없다(#291).
+  private ownSession(projectId: number): Session | undefined { const session = this.sessions.get(projectId); return session?.launched.attached ? undefined : session; }
+
   // 켜져 있으면 브라우저가 들고 있는 것이 최신이다.
-  private sitesOf(projectId: number): SavedSites { return this.sessions.get(projectId)?.sites ?? this.readSites(projectId); }
+  private sitesOf(projectId: number): SavedSites { return this.ownSession(projectId)?.sites ?? this.readSites(projectId); }
 
   private readSites(projectId: number): SavedSites {
     try {
@@ -920,7 +947,7 @@ export class ChatBrowserService {
     } catch { return { signedIn: [] }; }
   }
 
-  private writeSites(session: Session): void { this.saveSites(session.projectId, session.sites); }
+  private writeSites(session: Session): void { if (!session.launched.attached) this.saveSites(session.projectId, session.sites); }
 
   private saveSites(projectId: number, sites: SavedSites): void {
     try { fs.writeFileSync(this.sitesFile(projectId), JSON.stringify(sites), { mode: 0o600 }); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }

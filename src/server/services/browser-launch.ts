@@ -2,7 +2,8 @@ import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
 import path from "node:path";
-import type { Browser, BrowserContext } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
+import type { BrowserChannel } from "../../shared/browser";
 import { createLogger } from "../core/logger";
 
 // 사람이 직접 쓰는 브라우저이므로 크롬을 평소처럼 보통 창으로 켠 뒤 연결한다(#318). Playwright가 켜면
@@ -10,15 +11,24 @@ import { createLogger } from "../core/logger";
 const log = createLogger("browser");
 const START_TIMEOUT_MS = 20_000;
 const CLOSE_TIMEOUT_MS = 5_000;
+// 사용자가 자기 브라우저에서 허용을 누를 시간
+const ATTACH_TIMEOUT_MS = 80_000;
 const PORT_FILE = "wam-browser.json";
 
 export interface LaunchedBrowser {
   context: BrowserContext;
   // 보통 창을 띄울 화면이 없어 화면 없는 자동화 방식으로 켰다. 막는 사이트가 있다.
   limited: boolean;
+  // 쓰던 브라우저에 연결했으면 그 종류. 이때 context에는 사용자의 다른 탭도 있으므로 탭은 pages로만 찾는다(#291).
+  attached: BrowserChannel | null;
+  pages(): Page[];
+  onPage(listener: (page: Page) => void): void;
   close(): Promise<void>;
 }
 export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; onDownload: () => void; findProgram?: (name: string) => string | null }
+
+// WAM이 켠 브라우저는 모든 탭을 WAM이 쓴다.
+const everyPage = (context: BrowserContext): Pick<LaunchedBrowser, "attached" | "pages" | "onPage"> => ({ attached: null, pages: () => context.pages(), onPage: (listener) => { context.on("page", listener); } });
 
 const root = (): boolean => process.getuid?.() === 0;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -108,7 +118,37 @@ async function launchLimited({ executablePath, profile, env, onDownload }: Launc
   });
   const watch = (page: { on(event: "download", listener: () => void): unknown }): void => { page.on("download", onDownload); };
   context.pages().forEach(watch); context.on("page", watch);
-  return { context, limited: true, close: () => context.close() };
+  return { context, limited: true, ...everyPage(context), close: () => context.close() };
+}
+
+// 켜져 있는 사용자의 브라우저에 연결해 새 탭을 연다. 사용자가 원격 디버깅을 켜고 연결할 때마다 허용해야 한다(#291).
+export async function attachBrowser(channel: BrowserChannel, endpoint: string = channel): Promise<LaunchedBrowser> {
+  const { chromium } = await import("playwright-core");
+  const name = channel === "chrome" ? "Chrome" : "Edge";
+  let browser: Browser;
+  // 쓰던 브라우저의 내려받기나 화면 설정을 바꾸지 않는다.
+  try { browser = await chromium.connectOverCDP(endpoint, { noDefaults: true, timeout: ATTACH_TIMEOUT_MS }); } catch (error) {
+    const text = String(error);
+    log.info("쓰던 브라우저에 연결하지 못했습니다", { channel, error });
+    throw new Error(/DevToolsActivePort|ECONNREFUSED/.test(text)
+      ? `이 컴퓨터에서 켜져 있는 ${name}에 연결할 수 없습니다. ${name} 주소창에 ${channel === "chrome" ? "chrome" : "edge"}://inspect/#remote-debugging을 열어 원격 디버깅을 허용한 뒤 다시 눌러 주세요.`
+      : `${name}에서 연결을 허용하지 않았습니다. 다시 누르고 ${name}에 뜨는 창에서 허용해 주세요.`);
+  }
+  const context = browser.contexts()[0];
+  // 듣는 곳이 없으면 사용자의 다른 탭에 뜬 확인창까지 저절로 닫힌다.
+  context.on("dialog", () => undefined);
+  const own = new Set<Page>();
+  const listeners: Array<(page: Page) => void> = [];
+  try { own.add(await context.newPage()); } catch (error) { void browser.close().catch(() => undefined); throw error; }
+  // WAM의 탭에서 열린 새 창만 함께 쓴다. 사용자가 연 탭은 보지 않는다.
+  context.on("page", (page) => { void page.opener().then((opener) => { if (!opener || !own.has(opener)) return; own.add(page); for (const listener of listeners) listener(page); }).catch(() => undefined); });
+  return {
+    context, limited: false, attached: channel,
+    pages: () => context.pages().filter((page) => own.has(page)),
+    onPage: (listener) => { listeners.push(listener); },
+    // 연결만 끊는다. 브라우저와 탭은 그대로 둔다.
+    close: async () => { await browser.close(); },
+  };
 }
 
 // 프로필 하나로 브라우저를 켠다.
@@ -156,7 +196,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
     const running = chrome; const connected = browser; const context = browser.contexts()[0];
     return {
-      context, limited: false,
+      context, limited: false, ...everyPage(context),
       close: async () => { await closeChrome(running, connected); screen?.kill(); fs.rmSync(path.join(profile, PORT_FILE), { force: true }); },
     };
   } catch (error) {

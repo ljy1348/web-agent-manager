@@ -4,6 +4,9 @@ export interface BrowserViewport { width: number; height: number; scale: number 
 // 페이지를 어떤 화면 크기로 볼지. fit은 보고 있는 칸에 맞춘다(#292).
 export type BrowserDevice = "fit" | "phone" | "tablet" | "desktop";
 
+// 로그인을 옮기지 않고 직접 연결하는, 사용자가 쓰던 브라우저(#291).
+export type BrowserChannel = "chrome" | "msedge";
+
 // 지금 문서에서 난 오류. request는 실패한 요청이다.
 export interface BrowserProblem { kind: "error" | "console" | "request"; text: string; url: string; count: number }
 
@@ -38,6 +41,8 @@ export interface BrowserState {
   // 옛 버전의 컴퓨터는 아래 둘을 보내지 않는다(#292).
   device?: BrowserDevice;
   problems?: number;
+  // 쓰던 브라우저에 연결한 상태면 그 종류(#291)
+  attached?: BrowserChannel | null;
 }
 
 export type BrowserInput =
