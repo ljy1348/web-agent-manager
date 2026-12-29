@@ -10,6 +10,7 @@ import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import { findExecutable } from "./agent-integration";
+import type { ComputerAccessService } from "./computer-access";
 import { directTerminalExists, getDirectTerminal, killDirectTerminal, spawnDirectTerminal, usesDirectTerminals } from "./direct-terminal";
 import type { Notifier } from "./notifier";
 import { isReadOnlyChat } from "./project-profile-launch";
@@ -90,6 +91,8 @@ export interface ChatShellDependencies {
   transport: ShellTransport;
   capacity: () => Pick<ServerCapacity, "cpuCores">;
   notifications?: Notifier;
+  // 다른 컴퓨터에서 실행할 명령도 같은 카드로 허용받는다(#338).
+  computers?: () => Pick<ComputerAccessService, "approval" | "decide">;
 }
 
 export type AgentShellResult = Record<string, unknown>;
@@ -211,9 +214,10 @@ export class ChatShellService {
   // 사용자의 답을 받는다. 허용하면 그 자리에서 터미널에 넣으므로, 허용과 실행 사이에 상태가 바뀌지 않는다.
   decide(chatId: number, requestId: unknown, decision: unknown, userId: number): ShellState {
     this.assertChat(chatId);
+    if (decision !== "deny" && decision !== "once" && decision !== "always") throw new Error("승인 여부를 확인해 주세요.");
+    if (this.dependencies.computers?.().decide(chatId, requestId, decision, userId)) return this.publish(chatId);
     const request = [...this.requests.values()].find((item) => item.chatId === chatId && item.id === requestId);
     if (!request || request.state !== "waiting") throw new Error("이미 끝난 승인 요청입니다.");
-    if (decision !== "deny" && decision !== "once" && decision !== "always") throw new Error("승인 여부를 확인해 주세요.");
     writeAudit(this.dependencies.database, userId, "shell.approval", "chat", String(chatId), { number: request.number, decision });
     if (decision === "deny") {
       this.finish(request, { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." });
@@ -278,6 +282,7 @@ export class ChatShellService {
 
   // 이 화면의 연결만 끊는다. 명령은 계속 돈다.
   unview(shellId: string, key: object): void {
+    if (this.stopped) return;
     const live = this.live.get(shellId);
     const row = this.row(shellId);
     if (!live || !row) return;
@@ -547,8 +552,11 @@ export class ChatShellService {
       return direct || pane ? [{ id: row.id, number: row.number, cwd: pane?.cwd || row.cwd, command: direct ? null : SHELL_NAMES.test(pane!.command) ? "" : pane!.command, direct }] : [];
     });
     const approval = [...this.requests.values()].find((item) => item.chatId === chatId && item.state === "waiting" && item.expiresAt >= Date.now());
-    return { chatId, shells, approval: approval ? { id: approval.id, chatId, number: approval.number, command: approval.command, kind: approval.kind, input: approval.input } : null };
+    return { chatId, shells, approval: approval ? { id: approval.id, chatId, number: approval.number, command: approval.command, kind: approval.kind, input: approval.input } : this.dependencies.computers?.().approval(chatId) ?? null };
   }
+
+  // 다른 컴퓨터의 명령 승인이 바뀌었을 때 화면에 알린다.
+  refresh(chatId: number): void { this.publish(chatId); }
 
   private publish(chatId: number): ShellState {
     const state = this.stateOf(chatId);

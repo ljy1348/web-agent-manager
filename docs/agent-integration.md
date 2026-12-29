@@ -17,7 +17,7 @@ stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent
 
 `web_agent_manager_ask_parent`·`web_agent_manager_answer_question`은 위임받은 자식과 부모 사이의 질문·답변에, `web_agent_manager_start_discussion`·`web_agent_manager_discussion_status`·`web_agent_manager_cancel_discussion`은 여러 에이전트의 토론에 쓴다. `web_agent_manager_start_orchestration`·`web_agent_manager_update_orchestration`·`web_agent_manager_orchestration_status`는 큰 작업을 나눠 맡기고 고치고 확인할 때 쓰며, 채팅에서 오케스트레이션을 켰을 때만 동작한다. `web_agent_manager_remember`·`web_agent_manager_list_memories`는 네 공급자가 함께 따르는 공용 기억에 규칙을 저장하고 조회하며, 수정과 삭제는 사용자가 화면에서 한다. 질문한 자식은 턴을 마치고, 답과 토론 결과는 해당 채팅에 새 메시지로 들어가므로 도구 호출을 붙잡고 기다릴 필요가 없다.
 
-`web_agent_manager_browser_open`·`web_agent_manager_browser_read`·`web_agent_manager_browser_act`는 채팅 옆의 WAM 브라우저를 네 공급자가 똑같이 쓰는 도구다(#288, #289). 자세한 동작은 아래 [WAM 브라우저](#wam-브라우저)에 있다. `web_agent_manager_terminal_read`·`web_agent_manager_terminal_write`는 [WAM 터미널](#wam-터미널)을 읽고 입력하는 도구다(#313).
+`web_agent_manager_browser_open`·`web_agent_manager_browser_read`·`web_agent_manager_browser_act`는 채팅 옆의 WAM 브라우저를 네 공급자가 똑같이 쓰는 도구다(#288, #289). 자세한 동작은 아래 [WAM 브라우저](#wam-브라우저)에 있다. `web_agent_manager_terminal_read`·`web_agent_manager_terminal_write`는 [WAM 터미널](#wam-터미널)을 읽고 입력하는 도구다(#313). `web_agent_manager_computer_read`·`web_agent_manager_computer_command`는 연결된 다른 컴퓨터의 상태·채팅·터미널 화면·메시지·서버 로그·감사 기록을 그쪽 AI를 거치지 않고 직접 읽고, 사용자 승인을 받아 새 셸에서 명령을 실행하는 도구다(#338). `보기만` 권한으로 연결된 컴퓨터는 거절한다.
 
 `web_agent_manager_run_tests`는 커밋한 코드를 연결된 맥·윈도우로 보내 프로젝트에 저장된 시험 명령을 돌리고, `web_agent_manager_test_status`는 진행 상황과 실패한 시험을 읽는다(#306). 관리자가 채팅 상세 정보의 `연결된 컴퓨터에서 시험`에서 허용한 프로젝트에서만 시작할 수 있다. 결과는 모두 끝난 뒤 채팅에 새 메시지로 온다.
 

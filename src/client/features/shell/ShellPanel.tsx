@@ -53,11 +53,11 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
     try { onState((await api(`/chats/${approval.chatId}/shells/approval`, { method: "POST", body: JSON.stringify({ id: approval.id, decision }) })).shells); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
   return <div className="browser-requests" role="alert">
-    <div className="browser-request"><p><b>{t("AI가 터미널 {number}에 입력하려고 합니다", { number: approval.number })}</b>
+    <div className="browser-request"><p><b>{approval.computer ? t("AI가 {computer}에서 명령을 실행하려고 합니다", { computer: approval.computer }) : t("AI가 터미널 {number}에 입력하려고 합니다", { number: approval.number })}</b>
       <small>{approval.kind === "key" ? t("키 누르기") : approval.kind === "text" ? t("글만 넣기 · 실행하지 않음") : t("넣고 바로 실행")}</small>
       <code className="shell-request-input">{approval.input}</code>
       {approval.command && <small>{t("지금 {command} 실행 중", { command: approval.command })}</small>}</p>
-      <div><button type="button" disabled={busy} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy} title={t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
+      <div><button type="button" disabled={busy} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy} title={approval.computer ? t("이 채팅은 이 컴퓨터에 묻지 않고 명령합니다") : t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
     </div>
     {error && <p className="browser-error">{error}</p>}
   </div>;

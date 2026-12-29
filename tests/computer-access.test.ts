@@ -1,0 +1,104 @@
+import { spawnSync } from "node:child_process";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import type { AddressInfo } from "node:net";
+import os from "node:os";
+import path from "node:path";
+import express from "express";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { requireAuth, requireCsrf } from "../src/server/core/auth";
+import type { AppConfig } from "../src/server/core/config";
+import { openDatabase } from "../src/server/core/database";
+import { createShellRouter } from "../src/server/routes/shell-routes";
+import { ChatShellService } from "../src/server/services/chat-shells";
+import { between, ComputerAccessService, wrap } from "../src/server/services/computer-access";
+import { CredentialVault } from "../src/server/services/credential-vault";
+import { setTerminalBackend } from "../src/server/services/direct-terminal";
+import { authenticateFederationAgent, createFederationAgentToken, FederationService } from "../src/server/services/federation";
+import { RealtimeHub } from "../src/server/services/realtime";
+
+const windows = process.platform === "win32"; const hasTmux = spawnSync("tmux", ["-V"]).status === 0;
+const cleanups: Array<() => void | Promise<void>> = [];
+afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); setTerminalBackend("tmux"); });
+
+function folder(): { root: string; config: AppConfig; database: ReturnType<typeof openDatabase> } {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wam-access-"))); fs.mkdirSync(path.join(root, "작업 폴더"));
+  const config = { rootDir: root, homeDir: root, dataDir: root } as AppConfig; const database = openDatabase(config);
+  database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
+  database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'a', ?)").run(path.join(root, "작업 폴더"));
+  database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name, status) VALUES (1, 1, 'codex', '멈춘 채팅', 't1', 'running')");
+  cleanups.push(() => { database.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
+  return { root, config, database };
+}
+
+// 실제 HTTP와 웹소켓으로 이은 두 대. 다른 컴퓨터는 지금 있는 API만 쓴다.
+async function connect(access = "full") {
+  const pc = folder(); const app = express(); const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)); const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+  const realtime = new RealtimeHub(server, pc.database, url);
+  const shells = new ChatShellService({ database: pc.database, transport: realtime, capacity: () => ({ cpuCores: 2 }) }); realtime.setShellHandlers(shells);
+  app.use(express.json()); app.use(authenticateFederationAgent(pc.database)); app.use("/api", requireAuth, requireCsrf); app.use("/api", createShellRouter(shells));
+  app.get("/api/chats", (_request, response) => response.json({ chats: [{ id: 1, title: "멈춘 채팅", project_name: "a", provider: "codex", status: "running", busy: 1, last_error: null, secret: "x" }] }));
+  app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}` }));
+  app.get("/api/logs/server", (request, response) => response.json({ lines: [`찾은 말 ${request.query.q}, ${request.query.date}`] }));
+  cleanups.push(async () => { shells.shutdown(); realtime.close(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
+  const main = folder(); const vault = new CredentialVault(main.database, main.root); const federation = new FederationService(main.database, vault, "http://10.0.0.1:1"); cleanups.push(() => federation.close());
+  const token = vault.put("system", "pc", "federation", "agent-token", createFederationAgentToken(pc.database, 1));
+  main.database.prepare("INSERT INTO federation_nodes(id, name, base_url, token_credential_id, access, created_by) VALUES ('pc', '윈도우', ?, ?, ?, 1)").run(url, token, access);
+  const changed = vi.fn();
+  const service = new ComputerAccessService({ database: main.database, federation, changed, findComputer: () => ({ id: "pc", name: "윈도우" }) });
+  const approve = async (decision: "deny" | "once" | "always" = "once"): Promise<void> => { await vi.waitFor(() => expect(service.approval(1)).not.toBeNull()); service.decide(1, service.approval(1)!.id, decision, 1); };
+  return { pc, main, shells, federation, service, changed, approve };
+}
+
+describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
+  it("그쪽 AI를 거치지 않고 채팅 화면과 기록을 읽고, 비밀값은 가린다", async () => {
+    const { service } = await connect();
+    expect(String((await service.read({ computer: "윈도우", view: "chats" })).content)).toBe(JSON.stringify({ id: 1, title: "멈춘 채팅", project: "a", provider: "codex", status: "running", busy: true, error: null }));
+    const { content } = await service.read({ computer: "윈도우", view: "screen", chatId: 1 }); expect(content).toContain("model is not supported"); expect(content).not.toContain("ghp_");
+    expect((await service.read({ computer: "윈도우", view: "log", search: "update&x=1", date: "2026-12-29" })).content).toContain("찾은 말 update&x=1, 2026-12-29");
+    await expect(service.read({ computer: "윈도우", view: "screen" })).rejects.toThrow("채팅 번호"); await expect(service.read({ computer: "윈도우", view: "../x" })).rejects.toThrow("view는");
+    await expect(service.read({ computer: "윈도우", view: "activity" })).rejects.toThrow("윈도우:");
+  });
+
+  for (const backend of ["direct", "tmux"] as const) it.skipIf(backend === "tmux" && (!hasTmux || windows))(`허용하면 명령을 실행해 결과와 끝난 값을 주고, 연 터미널은 닫는다 (${backend})`, async () => {
+    const saved = { TMUX: process.env.TMUX, TMUX_TMPDIR: process.env.TMUX_TMPDIR };
+    // 쓰고 있는 tmux를 건드리지 않는다.
+    delete process.env.TMUX; process.env.TMUX_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "wam-at-"));
+    cleanups.push(() => { fs.rmSync(process.env.TMUX_TMPDIR!, { recursive: true, force: true }); for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+    setTerminalBackend(backend);
+    const { service, shells, approve, pc, main } = await connect(); const mine = shells.create(1, 1).shells[0];
+    const command = windows ? "'한글 결과'; (Get-Location).Path; 1..300 | ForEach-Object { \"줄 $_\" }; cmd /c exit 3" : "echo '한글 결과'; pwd; seq -f '줄 %g' 300; exit 3";
+    const running = service.command(1, { computer: "윈도우", command }); await approve("always");
+    const result = await running; expect(result).toMatchObject({ status: "done", computer: "윈도우", exitCode: 3 });
+    const lines = String(result.output).split("\n").map((line) => line.trim()); expect(lines[0]).toBe("한글 결과"); expect(lines[1]).toBe(path.join(pc.root, "작업 폴더")); expect(lines.slice(2)).toEqual(Array.from({ length: 300 }, (_, index) => `줄 ${index + 1}`));
+    // 계속 허용한 채팅은 다시 묻지 않는다. 다른 채팅은 묻는다.
+    expect(await service.command(1, { computer: "윈도우", command: windows ? "'다시'" : "printf 다시" })).toMatchObject({ status: "done", output: "다시" }); expect(service.approval(1)).toBeNull();
+    // 오래 걸리면 멈추고, 사용자가 쓰던 터미널은 그대로 둔다.
+    expect(await service.command(1, { computer: "윈도우", command: windows ? "'시작'; Start-Sleep 30" : "echo 시작; sleep 30", timeoutSeconds: 2 })).toMatchObject({ status: "timeout", output: "시작" });
+    expect(shells.state(1).shells.map((item) => item.id)).toEqual([mine.id]); shells.close(1, mine.id, 1);
+    expect(main.database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get()).toEqual({ count: 3 });
+  }, 90_000);
+
+  it("허용하지 않으면 실행하지 않고, 결과를 못 받은 명령은 다시 실행하지 않는다", async () => {
+    const { service, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "작업 폴더", "횟수");
+    const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
+    const refused = service.command(1, request); await approve("deny"); expect(await refused).toMatchObject({ status: "denied" }); expect(fs.existsSync(file)).toBe(false);
+    const gone = new AbortController(); const lost = service.command(1, request, gone.signal); await approve(); gone.abort(); await lost;
+    expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
+    await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
+  }, 60_000);
+
+  it("상태만 볼 수 있게 연결한 컴퓨터에는 아무것도 요청하지 않는다", async () => {
+    const { service, federation, approve } = await connect("view");
+    await expect(service.read({ computer: "윈도우", view: "chats" })).rejects.toThrow("상태만 볼 수 있게"); await expect(federation.openSocket("pc")).rejects.toThrow("상태만 볼 수 있게");
+    const result = service.command(1, { computer: "윈도우", command: "echo x" }); await approve(); expect(await result).toMatchObject({ status: "failed", message: expect.stringContaining("상태만 볼 수 있게") });
+  });
+
+  it("입력한 줄이 화면에 보여도 결과로 읽지 않는다", () => {
+    const id = crypto.randomBytes(6).toString("hex");
+    for (const os of [true, false]) { const line = wrap("echo '안녕'\necho 2", id, os); expect(line).not.toMatch(/[\n안]/); expect(between(`PS> ${line}`, id)).toEqual({ text: "", ended: false, code: null }); }
+    expect(between(`입력\nWAM-BEGIN ${id}\n결과\n둘\nWAM-END ${id} 1\nPS>`, id)).toEqual({ text: "결과\n둘", ended: true, code: 1 });
+  });
+});

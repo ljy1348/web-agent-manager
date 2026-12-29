@@ -44,6 +44,7 @@ import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
 import type { ChatBrowserService } from "./chat-browser";
 import type { ChatShellService } from "./chat-shells";
+import type { ComputerAccessService } from "./computer-access";
 import { awaitsDeviceTests, type DeviceTestService } from "./device-tests";
 import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
@@ -115,6 +116,7 @@ interface AgentBridgeDependencies {
   // 사용자가 로그인해 둔 WAM 브라우저를 에이전트가 이어서 쓰게 한다(#289).
   browser?: Pick<ChatBrowserService, "agentOpen" | "agentRead" | "agentAct">;
   shells?: Pick<ChatShellService, "agentRead" | "agentWrite">;
+  computerAccess?: Pick<ComputerAccessService, "read" | "command">;
   deviceTests?: Pick<DeviceTestService, "agentRun" | "agentStatus">;
   socketPath: string;
   // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
@@ -461,6 +463,8 @@ export class AgentBridge {
       case "tests.run": return this.tests().agentRun(Number(params.sourceChatId), params.computers, signal);
       case "tests.status": return this.tests().agentStatus(Number(params.sourceChatId));
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
+      case "computer.read": return this.computerAccess().read(params);
+      case "computer.command": return this.computerAccess().command(Number(params.sourceChatId), params, signal);
       case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params, signal);
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
@@ -484,6 +488,11 @@ export class AgentBridge {
   private browser(): NonNullable<AgentBridgeDependencies["browser"]> {
     if (!this.dependencies.browser) throw new Error("이 서버에서는 브라우저를 쓸 수 없습니다.");
     return this.dependencies.browser;
+  }
+
+  private computerAccess(): NonNullable<AgentBridgeDependencies["computerAccess"]> {
+    if (!this.dependencies.computerAccess) throw new Error("이 서버에서는 다른 컴퓨터를 직접 볼 수 없습니다.");
+    return this.dependencies.computerAccess;
   }
 
   private shells(): NonNullable<AgentBridgeDependencies["shells"]> {

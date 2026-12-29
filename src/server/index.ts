@@ -109,6 +109,7 @@ import { CodexStructuredShadowService } from "./services/codex-structured-shadow
 import { CredentialVault } from "./services/credential-vault";
 import { ChatBrowserService } from "./services/chat-browser";
 import { ChatShellService } from "./services/chat-shells";
+import { ComputerAccessService } from "./services/computer-access";
 import { createShellRouter } from "./routes/shell-routes";
 import { createBrowserRouter } from "./routes/browser-routes";
 import { createBrowserLinkRouter, createBrowserLinkSyncRouter } from "./routes/browser-link-routes";
@@ -370,9 +371,10 @@ async function main(): Promise<void> {
     frameSeen: (chatId) => chatBrowser.frameSeen(chatId),
     input: (chatId, input) => chatBrowser.input(chatId, input),
   });
-  const chatShells = new ChatShellService({ database, transport: realtime, notifications, capacity: createCapacityReader() });
+  const chatShells = new ChatShellService({ database, transport: realtime, notifications, capacity: createCapacityReader(), computers: () => computerAccess });
   realtime.setShellHandlers(chatShells);
   const remoteDelegations = new RemoteDelegationService({ database, federation, sessions });
+  const computerAccess = new ComputerAccessService({ database, federation, notifications, findComputer: (value) => remoteDelegations.findComputer(value), changed: (chatId) => chatShells.refresh(chatId) });
   const deviceTestRunner = new DeviceTestRunner({ dataDir: config.dataDir, homeDir: config.homeDir, workspaceRoot: () => projectlessProject(database, config).path });
   const deviceTests = new DeviceTestService({
     database, federation, runner: deviceTestRunner, computers: () => remoteDelegations.computers(),
@@ -386,6 +388,7 @@ async function main(): Promise<void> {
   const agentBridge = new AgentBridge({
     browser: chatBrowser,
     shells: chatShells,
+    computerAccess,
     deviceTests,
     moves: chatMoves,
     database,

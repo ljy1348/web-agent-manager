@@ -19,6 +19,8 @@ export interface ShellApproval {
   kind: "key" | "text" | "run";
   // 에이전트가 넣으려는 글 또는 키
   input: string;
+  // 연결된 다른 컴퓨터에서 실행할 명령이면 그 컴퓨터의 이름(#338)
+  computer?: string;
 }
 
 export interface ShellState { chatId: number; shells: ShellInfo[]; approval: ShellApproval | null }

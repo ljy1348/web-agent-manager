@@ -297,6 +297,27 @@ export class FederationService {
     return result;
   }
 
+  // 서버가 직접 쓸 실시간 연결을 연다(#338). 화면을 이어 주는 relaySocket과 같은 주소와 권한을 쓴다.
+  async openSocket(nodeId: string): Promise<WebSocket> {
+    const node = this.get(nodeId);
+    if (!node) throw new Error("연결된 컴퓨터를 찾을 수 없습니다.");
+    if (node.access === "view") throw viewOnlyError();
+    const tunnel = node.tunnel_key_credential_id ? await this.tunnels.take(nodeId) : undefined;
+    if (tunnel === null) throw new Error("컴퓨터가 연결돼 있지 않습니다.");
+    let socket!: WebSocket;
+    await this.vault.withSecret(node.token_credential_id, `federation-ws:${nodeId}`, async (token) => { socket = this.upstream(node, token, tunnel); });
+    this.sockets.add(socket); socket.once("close", () => this.sockets.delete(socket));
+    await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); socket.once("close", () => reject(new Error("컴퓨터와 연결이 끊겼습니다."))); });
+    return socket;
+  }
+
+  private upstream(node: FederationNode, token: string, tunnel: Duplex | undefined): WebSocket {
+    return new WebSocket(`${node.base_url.replace(/^http/, "ws")}/ws/federation`, {
+      ...(tunnel ? { createConnection: (() => tunnel) as never } : {}),
+      headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: 10_000, maxPayload: 2 * 1024 * 1024,
+    });
+  }
+
   // allow가 false를 돌려주면 그 메시지는 보내지 않는다. 로그아웃된 화면의 입력이 섞여 나가지 않게 보내기 직전에 확인한다.
   async relaySocket(nodeId: string, browser: WebSocket, allow: (data: Buffer) => boolean = () => true): Promise<void> {
     const node = this.get(nodeId);
@@ -309,10 +330,7 @@ export class FederationService {
     if (tunnel === null) { browser.close(1011, "컴퓨터가 연결돼 있지 않습니다."); return; }
     if (tunnel && browser.readyState !== WebSocket.OPEN) { tunnel.destroy(); return; }
     await this.vault.withSecret(node.token_credential_id, `federation-ws:${nodeId}`, async (token) => {
-      const upstream = new WebSocket(`${node.base_url.replace(/^http/, "ws")}/ws/federation`, {
-        ...(tunnel ? { createConnection: (() => tunnel) as never } : {}),
-        headers: { Authorization: `Bearer ${token}` }, handshakeTimeout: 10_000, maxPayload: 2 * 1024 * 1024,
-      });
+      const upstream = this.upstream(node, token, tunnel);
       this.sockets.add(upstream);
       const pending: Array<{ data: Buffer; binary: boolean }> = [];
       let pendingBytes = 0;
