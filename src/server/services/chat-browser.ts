@@ -10,11 +10,13 @@ import type { ServerCapacity } from "../core/server-capacity";
 import type { BrowserApproval, BrowserInput, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
+import { launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
 import { isReadOnlyChat } from "./project-profile-launch";
 
 const log = createLogger("browser");
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
+const LIMITED_NOTICE = "이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.";
 const IDLE_CLOSE_MS = 10 * 60_000;
 const SWEEP_MS = 60_000;
 const ACTION_TIMEOUT_MS = 10_000;
@@ -37,6 +39,7 @@ interface SavedSites { signedIn: string[]; cookieCredential?: string }
 interface PendingApproval extends BrowserApproval { signature: string; decision?: "allow" | "deny"; expiresAt: number; userInputs: number; settle: Array<() => void> }
 interface Session {
   projectId: number;
+  launched: LaunchedBrowser;
   context: BrowserContext;
   page: Page;
   cdp: CDPSession | null;
@@ -85,6 +88,8 @@ interface ChatBrowserDependencies {
   capacity: () => ServerCapacity;
   notifications?: Notifier;
   executable?: () => string | null;
+  // 시험에서 가상 화면이 없는 서버를 흉내 낸다.
+  findProgram?: (name: string) => string | null;
   // 이름이 가리키는 주소. 시험에서 바꿔 끼운다.
   lookup?: (host: string) => Promise<string[]>;
 }
@@ -528,23 +533,21 @@ export class ChatBrowserService {
     const sites = this.readSites(projectId);
     // 서버의 비밀 환경변수를 브라우저에 넘기지 않는다.
     const env = Object.fromEntries(PASSED_ENV.flatMap((name) => process.env[name] ? [[name, process.env[name]!]] : []));
-    const { chromium } = await import("playwright-core");
-    const context = await chromium.launchPersistentContext(profile, {
-      executablePath, headless: true, viewport: null, acceptDownloads: false, env,
-      // 크롬은 관리자 계정에서 격리 기능을 켠 채로 뜨지 않는다.
-      chromiumSandbox: process.getuid?.() !== 0,
-      handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
+    const launched = await launchBrowser({
+      executablePath, profile, env, findProgram: this.dependencies.findProgram,
+      onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = "이 브라우저에서는 아직 파일을 내려받을 수 없습니다."; this.publish(session); } },
     });
     // 준비하다 실패하면 아무도 닫지 않는 브라우저가 남는다.
-    try { return await this.prepare(projectId, context, sites); } catch (error) { await context.close().catch(() => undefined); throw error; }
+    try { return await this.prepare(projectId, launched, sites); } catch (error) { await launched.close().catch(() => undefined); throw error; }
   }
 
   // 켠 브라우저를 등록하고 저장해 둔 로그인을 되살린다.
-  private async prepare(projectId: number, context: BrowserContext, sites: SavedSites): Promise<Session> {
+  private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites): Promise<Session> {
+    const { context } = launched;
     const session: Session = {
-      projectId, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 },
+      projectId, launched, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 },
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, readAt: new Map(), visits: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
-      approval: null, dialog: null, dialogWaiters: new Set(), notice: null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
+      approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
     if (this.closed) throw new Error("서버가 종료되는 중입니다.");
@@ -577,11 +580,10 @@ export class ChatBrowserService {
       for (const wake of session.dialogWaiters) wake();
       this.publish(session);
     });
-    page.on("download", () => { session.notice = "이 브라우저에서는 아직 파일을 내려받을 수 없습니다."; this.publish(session); });
     page.on("framenavigated", (frame) => {
       if (frame !== page.mainFrame()) return;
       session.visits.set(page, (session.visits.get(page) ?? 0) + 1);
-      session.notice = null;
+      session.notice = session.launched.limited ? LIMITED_NOTICE : null;
       if (Date.now() < session.loginUntil) this.markSignedIn(session, page.url());
       this.publish(session);
     });
@@ -759,7 +761,7 @@ export class ChatBrowserService {
     if (save) await this.saveCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId: session.projectId, error }));
     this.dropApproval(session);
     await this.settleDialog(session, false);
-    await session.context.close().catch(() => undefined);
+    await session.launched.close().catch(() => undefined);
     this.forget(session);
   }
 

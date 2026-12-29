@@ -276,7 +276,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   it("동시에 켜도 한도를 넘지 않고, 지운 프로젝트의 브라우저와 로그인을 지운다 (#303)", async () => {
     const one = create({ cpuCores: 1, availableMemory: 8e9, cpuUsage: 0 });
     try {
-      await Promise.all([one.open(1, local, 1), one.open(2, local, 1)]);
+      // 자리가 하나면 먼저 연 쪽은 페이지를 여는 중에도 비켜 줄 수 있다.
+      const [, second] = await Promise.allSettled([one.open(1, local, 1), one.open(2, local, 1)]);
+      expect(second.status).toBe("fulfilled");
       expect((one as any).sessions.size).toBe(1);
       await one.open(2, `${local}/login`, 1);
       database.prepare("UPDATE projects SET active = 0 WHERE id = 2").run();
