@@ -5,7 +5,7 @@ import {
 import { api, apiOn, ApiError, getActiveFederationNode } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { isImagePath, MessageBody } from "../../lib/attachments";
-import { projectFileContentUrl, projectFileDownloadUrl } from "../../lib/file-links";
+import { projectFileContentUrl, projectFileDownloadUrl, versionedUrl } from "../../lib/file-links";
 import { openImageLightbox } from "../../components/ImageLightbox";
 import { copyText } from "../../lib/clipboard";
 import { useDialogHistory } from "../../lib/dialog-history";
@@ -120,8 +120,7 @@ function isEditable(preview: Json | null): boolean {
 // 서버가 판정한 파일 종류에 맞는 미리보기 본문을 렌더링한다.
 function PreviewContent({ preview, project, chatId, workspacePath, openProjectFile, targetLine, providers, projects, onLinkLine }: { preview: Json; project: Json; chatId?: number | null; workspacePath?: string; openProjectFile: (path: string, line?: number) => void; targetLine?: number | null; providers: Json[]; projects: Json[]; onLinkLine: (line: number, target: LineLinkTarget) => void }): React.ReactElement {
   // 파일이 바뀌면 주소도 달라져야 그림과 HTML이 새 내용으로 다시 그려진다.
-  const contentUrl = projectFileContentUrl(project.id, preview.path, chatId);
-  const url = preview.modifiedAt ? `${contentUrl}${contentUrl.includes("?") ? "&" : "?"}v=${encodeURIComponent(preview.modifiedAt)}` : contentUrl;
+  const url = versionedUrl(projectFileContentUrl(project.id, preview.path, chatId), preview.modifiedAt);
   const downloadUrl = projectFileDownloadUrl(project.id, preview.path, chatId);
   if (!preview.previewable) return <div className="file-preview-empty">
     <p className="muted">{preview.reason || "미리볼 수 없는 파일입니다."}</p>
@@ -129,7 +128,7 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
   </div>;
   if (preview.kind === "markdown") {
     const linkBasePath = preview.path.split("/").slice(0, -1).join("/");
-    return <div className="file-preview-markdown"><MessageBody content={preview.content || ""} projectId={project.id} projectPath={project.path} workspacePath={workspacePath} chatId={chatId} linkBasePath={linkBasePath} onOpenProjectFile={openProjectFile} />{preview.truncated && <p className="preview-truncated">일부만 표시됨</p>}</div>;
+    return <div className="file-preview-markdown"><MessageBody content={preview.content || ""} projectId={project.id} projectPath={project.path} workspacePath={workspacePath} chatId={chatId} linkBasePath={linkBasePath} imageVersion={preview.modifiedAt} onOpenProjectFile={openProjectFile} />{preview.truncated && <p className="preview-truncated">일부만 표시됨</p>}</div>;
   }
   if (preview.kind === "html") return <iframe className="file-preview-frame" src={url} sandbox="" title={`${preview.path} HTML 미리보기`} />;
   if (preview.kind === "image") return <button type="button" className="file-preview-media-button" onClick={() => openImageLightbox({ src: url, alt: preview.path, downloadUrl })} title="이미지 크게 보기 (확대·축소)">
@@ -567,7 +566,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         className={`file-row ${entry.directory ? "file-folder" : "file-item"}${preview?.path === relativePath ? " active" : ""}`}
       >
         <button type="button" className="file-row-open" title={entry.name} aria-label={`${entry.directory ? "폴더 열기" : "파일 미리보기"}: ${entry.name}`} onClick={() => openEntry(entry, relativePath)}>
-          {image && <span className="file-thumb"><img src={projectFileContentUrl(project.id, relativePath, chat?.id)} alt={entry.name} loading="lazy" /></span>}
+          {image && <span className="file-thumb"><img src={versionedUrl(projectFileContentUrl(project.id, relativePath, chat?.id), entry.modifiedAt)} alt={entry.name} loading="lazy" /></span>}
           {!image && <span className="file-row-icon">{entry.directory ? <FolderOpen aria-hidden="true" /> : <FileIcon path={relativePath} />}</span>}
           <b>{entry.name}</b>
         </button>

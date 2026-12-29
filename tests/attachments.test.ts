@@ -284,4 +284,14 @@ describe("첨부 이미지 판정·URL", () => {
     // 프로젝트를 모르는 화면에서는 밖이라고 단정하지 않는다.
     expect(renderToStaticMarkup(React.createElement(MessageBody, { content: "![a](artifacts/a.png)" }))).toContain("여기서는 이미지를 열 수 없습니다");
   });
+
+  it("이미지 주소는 글마다 달라 같은 경로에 다시 만든 이미지를 새로 받고, 올린 첨부는 그대로 둔다 (#317)", () => {
+    const render = (imageVersion?: string): string => renderToStaticMarkup(React.createElement(MessageBody, {
+      content: `![a](/workspace/repo/shot.png)\n\n[첨부: .web-agent-manager-uploads/199/sample.png]`, projectId: 7, projectPath: "/workspace/repo", chatId: 199, imageVersion,
+    }));
+    expect(render("step-1")).toContain("/files/content/shot.png?chatId=199&amp;v=step-1");
+    expect(render("step-2")).toContain("/files/content/shot.png?chatId=199&amp;v=step-2");
+    expect(render("step-1").match(/v=step-1/g)).toHaveLength(1);
+    expect(render()).not.toContain("v=");
+  });
 });

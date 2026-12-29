@@ -236,6 +236,11 @@ export function projectFileContentUrl(projectId: number, filePath: string, chatI
   return resolveApiUrl(`/projects/${projectId}/files/content/${encodedPath}${chatId ? `?chatId=${chatId}` : ""}`);
 }
 
+// 브라우저는 한 화면에서 주소가 같은 이미지를 다시 받지 않으므로, 내용이 달라질 수 있을 때마다 주소를 바꾼다.
+export function versionedUrl(url: string, version?: string | null): string {
+  return version ? `${url}${url.includes("?") ? "&" : "?"}v=${encodeURIComponent(version)}` : url;
+}
+
 // 다운로드 주소 끝에 붙일 실제 파일 이름을 만든다. 안드로이드 앱은 헤더의 한글 이름을 못 읽으면 주소 끝을 이름으로 쓴다(#103).
 export function downloadNameSegment(filePath: string): string {
   const name = filePath.replaceAll("\\", "/").split("/").pop();

@@ -19,6 +19,7 @@ import {
   sessionArtifactFromInlineCode,
   sessionArtifactPathFromHref,
   sessionArtifactUrl,
+  versionedUrl,
   type SessionArtifactContext,
 } from "./file-links";
 import { useFileReference } from "./file-reference-store";
@@ -37,6 +38,8 @@ const FILE_SCHEME = /^file:\/\//i;
 // 코드 블록(<pre>)과 기존 <a> 안에서는 인라인 코드 자동 파일 링크를 중첩 생성하지 않는다.
 const InsideCodeBlockContext = createContext(false);
 const InsideLinkContext = createContext(false);
+// 이 글을 가리키는 값(메시지 번호나 파일을 고친 시각). AI가 같은 경로에 이미지를 다시 만들어도 새 답변은 새 이미지를 받게 한다(#317).
+const ImageVersionContext = createContext<string | undefined>(undefined);
 
 interface MdastNode {
   type: string;
@@ -271,12 +274,18 @@ function ProjectImage({ projectFile: written, alt, projectId, chatId, onOpenProj
   const projectFile = matches?.length === 1 ? matches[0] : written;
   return <AttachmentImage
     key={projectFile}
-    src={projectFileContentUrl(projectId, projectFile, chatId)}
+    src={versionedUrl(projectFileContentUrl(projectId, projectFile, chatId), useContext(ImageVersionContext))}
     alt={alt}
     downloadUrl={projectFileDownloadUrl(projectId, projectFile, chatId)}
     projectFile={projectFile}
     onOpenProjectFile={onOpenProjectFile}
   />;
+}
+
+// 본문에 넣은 세션 산출물 이미지를 그린다.
+function SessionArtifactImage({ artifactPath, alt, projectId, chatId }: { artifactPath: string; alt?: string; projectId: number; chatId: number }): React.ReactElement {
+  const src = versionedUrl(sessionArtifactUrl(projectId, chatId, artifactPath, false), useContext(ImageVersionContext));
+  return <AttachmentImage src={src} alt={alt} downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)} />;
 }
 
 // 폴더 없이 이름만 적힌 파일을 서버에서 확인된 경우에만 링크로 만든다. 여러 개면 누를 때 고르게 한다(#131).
@@ -337,7 +346,7 @@ function SessionArtifactAnchor({ artifactPath, projectId, chatId, hasNestedImage
   const { artifact } = useFileReference(projectId, chatId, unchecked ? artifactPath : null);
   // 다른 채팅의 임시 파일이거나 이미 지워진 파일이면 눌러도 열리지 않으므로 글자로만 둔다.
   if (unchecked && !artifact) return <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>;
-  const inlineUrl = sessionArtifactUrl(projectId, chatId, artifactPath, false);
+  const inlineUrl = versionedUrl(sessionArtifactUrl(projectId, chatId, artifactPath, false), useContext(ImageVersionContext));
   const downloadUrl = sessionArtifactUrl(projectId, chatId, artifactPath, true);
   const image = isImagePath(artifactPath);
   const label = fileBasename(artifactPath);
@@ -411,7 +420,7 @@ function InlineCodeOrFileLink({ className, children, projectId, projectPath, wor
 const REMARK_GFM_NO_SINGLE_TILDE: [typeof remarkGfm, { singleTilde: false }] = [remarkGfm, { singleTilde: false }];
 
 // Markdown 링크·인라인 코드·평문 중 현재 프로젝트 파일은 파일 탭으로, 허용된 세션 산출물은 전용 읽기 API로 연결한다.
-export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, provider, providerSessionId, historyFile, linkBasePath = "", onOpenProjectFile, onOpenChat }: { content: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; provider?: string; providerSessionId?: string | null; historyFile?: string | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
+export function MessageBody({ content, projectId, projectPath, workspacePath, chatId, provider, providerSessionId, historyFile, linkBasePath = "", imageVersion, onOpenProjectFile, onOpenChat }: { content: string; imageVersion?: string; projectId?: number; projectPath?: string; workspacePath?: string; chatId?: number | null; provider?: string; providerSessionId?: string | null; historyFile?: string | null; linkBasePath?: string; onOpenProjectFile?: (path: string, line?: number) => void; onOpenChat?: (chatId: number) => void }): React.ReactElement {
   const hasOpenProjectFile = Boolean(onOpenProjectFile);
   const artifactContext = useMemo<SessionArtifactContext>(
     () => ({ projectPath, workspacePath, historyFile, provider, providerSessionId }),
@@ -478,11 +487,7 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
         }
         const artifactPath = hasArtifactAccess && !isAttachmentUrl(source, projectId) ? sessionArtifactPathFromHref(source, artifactContext) : null;
         if (artifactPath && projectId && chatId) {
-          return <AttachmentImage
-            src={sessionArtifactUrl(projectId, chatId, artifactPath, false)}
-            alt={alt}
-            downloadUrl={sessionArtifactUrl(projectId, chatId, artifactPath, true)}
-          />;
+          return <SessionArtifactImage artifactPath={artifactPath} alt={alt} projectId={projectId} chatId={chatId} />;
         }
         const host = externalHost(source);
         if (host) return <ExternalImage src={source} host={host} alt={alt} />;
@@ -527,7 +532,7 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
     };
   }, [projectId, projectPath, workspacePath, chatId, linkBasePath, artifactContext, hasArtifactAccess, hasOpenProjectFile, hasOpenChat]);
 
-  return <div className="message-body markdown-body">
+  return <ImageVersionContext.Provider value={imageVersion}><div className="message-body markdown-body">
     <ReactMarkdown
       remarkPlugins={remarkPlugins}
       urlTransform={urlTransform}
@@ -535,5 +540,5 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
     >
       {substituteAttachments(content, projectId, projectPath, workspacePath, linkBasePath)}
     </ReactMarkdown>
-  </div>;
+  </div></ImageVersionContext.Provider>;
 }
