@@ -1,0 +1,63 @@
+import React, { useEffect, useState } from "react";
+import { CircleAlert, MousePointerClick } from "lucide-react";
+import type { BrowserDevice, BrowserPick, BrowserProblem } from "../../../shared/browser";
+import { api } from "../../api";
+import { t } from "../../lib/i18n";
+
+// 채팅 입력창에 넣을 글과 캡처. 보내는 것은 사용자가 확인한 뒤에 한다.
+export type AskInChat = (text: string, image?: File) => void;
+
+function problemLine({ kind, text, url, count }: BrowserProblem): string {
+  return `${kind === "request" ? `${text} ${url}` : url ? `${text} (${url})` : text}${count > 1 ? ` ×${count}` : ""}`;
+}
+
+// 화면 크기, 요소 고르기, 오류 단추를 모은 줄(#292).
+export function BrowserTools({ device, problems, picking, showProblems, onDevice, onPick, onProblems }: { device: BrowserDevice; problems: number; picking: boolean; showProblems: boolean; onDevice: (device: BrowserDevice) => void; onPick: () => void; onProblems: () => void }): React.ReactElement {
+  return <div className="browser-tools">
+    <select aria-label={t("화면 크기")} value={device} onChange={(event) => onDevice(event.target.value as BrowserDevice)}>
+      <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{t("휴대폰")} 390</option><option value="tablet">{t("태블릿")} 820</option><option value="desktop">PC 1440</option>
+    </select>
+    <button type="button" aria-pressed={picking} onClick={onPick}><MousePointerClick size={15} aria-hidden="true" />{t("요소 고르기")}</button>
+    {problems > 0 && <button type="button" className="browser-problem-count" aria-pressed={showProblems} onClick={onProblems}><CircleAlert size={15} aria-hidden="true" />{t("오류 {count}", { count: problems })}</button>}
+  </div>;
+}
+
+// 지금 화면에서 난 오류를 보여주고 채팅으로 보낸다.
+export function BrowserProblemList({ chatId, url, count, onAsk }: { chatId: number; url: string; count: number; onAsk: AskInChat }): React.ReactElement {
+  const [problems, setProblems] = useState<BrowserProblem[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let active = true;
+    void api(`/chats/${chatId}/browser/problems`).then((data) => { if (active) { setProblems(data.problems); setError(""); } }).catch((caught: unknown) => { if (active) setError(caught instanceof Error ? caught.message : t("요청을 처리하지 못했습니다.")); });
+    return () => { active = false; };
+  }, [chatId, url, count]);
+  return <section className="browser-problems" aria-label={t("화면 오류")}>
+    <ul>{problems.map((problem, index) => <li key={index}><b>{problem.kind === "request" ? t("요청 실패") : t("코드 오류")}</b><span>{problemLine(problem)}</span></li>)}</ul>
+    {error && <p className="browser-error">{error}</p>}
+    <button type="button" className="primary" disabled={!problems.length} onClick={() => onAsk([t("브라우저 화면에서 난 오류를 확인하고 고쳐 줘."), t("주소: {url}", { url }), ...problems.map((problem) => `- ${problemLine(problem)}`)].join("\n"))}>{t("채팅에 넣기")}</button>
+  </section>;
+}
+
+// base64 캡처를 첨부할 파일로 바꾼다.
+function captureFile(image: string): File {
+  return new File([Uint8Array.from(atob(image), (letter) => letter.charCodeAt(0))], "browser-element.jpg", { type: "image/jpeg" });
+}
+
+// 고른 요소에 무엇을 바랄지 적어 채팅으로 보낸다.
+export function BrowserPickForm({ pick, onAsk, onCancel }: { pick: BrowserPick; onAsk: AskInChat; onCancel: () => void }): React.ReactElement {
+  const [wish, setWish] = useState("");
+  const { rect } = pick;
+  const submit = (event: React.FormEvent): void => {
+    event.preventDefault();
+    onAsk([
+      wish.trim(), "", t("브라우저에서 고른 요소"), `- ${t("주소: {url}", { url: pick.url })}`, `- ${t("위치: {selector}", { selector: `\`${pick.selector}\`` })}`,
+      ...(pick.text ? [`- ${t("글: {text}", { text: pick.text })}`] : []), `- HTML: \`${pick.html.replaceAll("`", "'")}\``,
+      `- ${t("크기: {size}", { size: `${Math.round(rect.width)}×${Math.round(rect.height)} (x ${Math.round(rect.x)}, y ${Math.round(rect.y)})` })}`,
+    ].join("\n"), captureFile(pick.image));
+  };
+  return <form className="browser-pick" aria-label={t("고른 요소 수정 요청")} onSubmit={submit}>
+    <p><b>{pick.text || pick.selector}</b>{pick.text && <small>{pick.selector}</small>}</p>
+    <textarea aria-label={t("바꾸고 싶은 내용")} placeholder={t("바꾸고 싶은 내용")} rows={2} value={wish} autoFocus onChange={(event) => setWish(event.target.value)} />
+    <div><button type="button" onClick={onCancel}>{t("취소")}</button><button type="submit" className="primary" disabled={!wish.trim()}>{t("채팅에 넣기")}</button></div>
+  </form>;
+}

@@ -1665,7 +1665,8 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
         </form>}
       </div>}
     </div>
-    {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked} />}
+    {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked}
+      onAsk={(text, image) => { setDraft((current) => prependDraft(current, text)); if (image) void uploadAttachments([image]); if (browserDocked) textarea.current?.focus(); else closeBrowser(); }} />}
     {shellVisible && <ShellPanel key={`shell:${selectedChat.id}`} chat={selectedChat} state={shells.state} onState={shells.setState} socket={socket} onClose={closeShell} floating={!browserDocked}
       onAsk={(number) => { setDraft((current) => prependDraft(current, `WAM 터미널 ${number}번 화면을 확인해 줘.`)); if (browserDocked) textarea.current?.focus(); else closeShell(); }} />}
     {filesTarget && project && <FilesView key={`files:${selectedChat.id}`} project={project} chat={selectedChat} target={filesTarget} providers={providerList} projects={projects} onLinkFileLine={onLinkFileLine}

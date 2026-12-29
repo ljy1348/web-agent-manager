@@ -7,6 +7,12 @@ const LONG = "https://admin.shop.example/orders/2026/12/28?status=waiting&sort=c
 const IDLE = { projectId: 1, running: false, url: "", site: "", signedIn: false, tabs: [], paused: false, agentChatId: null, approval: null, dialog: null, notice: null };
 const RUNNING = { ...IDLE, running: true, url: LONG, site: "shop.example", tabs: [{ index: 0, label: "주문 관리 - 아주 긴 이름의 쇼핑몰 관리자", active: true }, { index: 1, label: "결제 내역", active: false }] };
 
+const PROBLEMS = [
+  { kind: "error", text: "TypeError: Cannot read properties of undefined (reading 'total')\n    at OrderSummary (http://localhost:3000/src/features/orders/OrderSummary.tsx:128:33)", url: "", count: 1 },
+  ...Array.from({ length: 14 }, (_, index) => ({ kind: "request", text: "GET 404", url: `http://localhost:3000/api/orders/2026/12/very-long-resource-name-${index}/items.json`, count: index + 1 })),
+];
+const PICK = { url: "http://localhost:3000/orders", selector: "main.orders > section.summary > button.primary.large:nth-of-type(2)", html: '<button class="primary large"></button>', text: "주문 확정하기", rect: { x: 40, y: 90, width: 160, height: 44 }, image: SHOT };
+
 async function open(page: Page, width: number, height: number, state: Json = IDLE) {
   const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state };
   const push = (next: Json): void => { log.state = next; log.socket?.send(JSON.stringify({ type: "browser_state", payload: next })); };
@@ -25,11 +31,15 @@ async function open(page: Page, width: number, height: number, state: Json = IDL
     if (pathname.startsWith("/api/chats/1/browser")) {
       const name = pathname.split("/").pop()!;
       if (request.method() !== "GET") log.posts.push({ path: name, body: request.postDataJSON() ?? {} });
+      if (name === "problems") return route.fulfill({ json: { problems: PROBLEMS } });
+      if (name === "pick") return route.fulfill({ json: { pick: PICK } });
+      if (pathname.endsWith("/command") && request.postDataJSON().device) { log.state = { ...log.state, device: request.postDataJSON().device }; return route.fulfill({ json: { browser: log.state } }); }
       if (name === "open") log.state = RUNNING;
       if (name === "command") log.state = { ...log.state, signedIn: request.postDataJSON().command === "markSignedIn" };
       if (name === "approval") log.state = { ...log.state, approval: null };
       return route.fulfill({ json: { browser: log.state } });
     }
+    if (pathname === "/api/chats/1/attachments") return route.fulfill({ status: 201, json: { uploads: [{ path: ".web-agent-manager-uploads/1/browser-element.jpg" }] } });
     const responses: Json = {
       "/api/auth/me": { user: { id: 1, username: "ui-test", role: "admin" }, csrfToken: "ui-test" },
       "/api/providers": { providers: [{ id: "claude", label: "Claude", usageWindowId: "five_hour", supportsPermissionMode: false }] },
@@ -139,4 +149,45 @@ test("휴대폰에서는 전체 화면으로 열리고 글자를 보내며 뒤�
   await page.goBack();
   await expect(panel).toBeHidden(); await expect(page.getByText("주문 화면 확인 30", { exact: true })).toBeVisible();
   await context.close();
+});
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`화면 크기를 바꾸고, 고른 요소와 오류를 확인한 뒤 채팅에 넣는다 (${device}, #292)`, async ({ page }) => {
+  const { log } = await open(page, width, height, { ...RUNNING, device: "fit", problems: 15 });
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel"); const composer = page.getByPlaceholder("질문을 입력하세요");
+  await panel.getByLabel("화면 크기").selectOption("phone");
+  await expect.poll(() => log.posts.at(-1)).toEqual({ path: "command", body: { command: "device", device: "phone" } });
+
+  // 고르는 동안에는 페이지를 누르지 않는다.
+  await panel.getByRole("button", { name: "요소 고르기" }).click();
+  const box = (await panel.getByAltText("브라우저 화면").boundingBox())!;
+  const before = inputs(log, "mouse").filter((item) => item.type !== "move").length;
+  await page.mouse.click(box.x + 60, box.y + 100);
+  await expect(panel.locator(".browser-mark")).toBeVisible();
+  expect(log.posts.at(-1)!.path).toBe("pick");
+  expect(inputs(log, "mouse").filter((item) => item.type !== "move")).toHaveLength(before);
+  const form = panel.getByRole("form", { name: "고른 요소 수정 요청" });
+  await expect(form.getByRole("button", { name: "채팅에 넣기" })).toBeDisabled();
+  await form.getByLabel("바꾸고 싶은 내용").fill("단추를 더 크게 하고 색을 초록으로 바꿔 줘");
+  await page.screenshot({ path: `artifacts/292-browser-pick-${device}.png` });
+  expect(await sideways(page)).toBe(0);
+  await form.getByRole("button", { name: "채팅에 넣기" }).click();
+  await expect(composer).toHaveValue(/단추를 더 크게[\s\S]*위치: `main\.orders[\s\S]*글: 주문 확정하기/);
+  await expect(page.getByText("browser-element.jpg").first()).toBeVisible();
+
+  if (device === "mobile") { await expect(panel).toBeHidden(); await toggle(page).click(); }
+  await panel.getByRole("button", { name: "오류 15" }).click();
+  const problems = panel.getByRole("region", { name: "화면 오류" });
+  await expect(problems.getByText("OrderSummary.tsx:128:33")).toBeVisible();
+  await page.screenshot({ path: `artifacts/292-browser-problems-${device}.png` });
+  expect(await sideways(page)).toBe(0);
+  await problems.getByRole("button", { name: "채팅에 넣기" }).click();
+  await expect(composer).toHaveValue(/단추를 더 크게[\s\S]*오류를 확인하고 고쳐 줘[\s\S]*Cannot read properties/);
+});
+
+test("옛 버전 컴퓨터의 브라우저에서는 새 도구 줄을 숨긴다 (#292)", async ({ page }) => {
+  await open(page, 1440, 900, RUNNING);
+  await toggle(page).click();
+  await expect(page.getByAltText("브라우저 화면")).toBeVisible();
+  await expect(page.getByRole("button", { name: "요소 고르기" })).toHaveCount(0);
 });

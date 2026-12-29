@@ -1,6 +1,15 @@
 // 채팅 옆 브라우저(#288)를 화면과 서버가 함께 쓰는 형식.
 export interface BrowserViewport { width: number; height: number; scale: number }
 
+// 페이지를 어떤 화면 크기로 볼지. fit은 보고 있는 칸에 맞춘다(#292).
+export type BrowserDevice = "fit" | "phone" | "tablet" | "desktop";
+
+// 지금 문서에서 난 오류. request는 실패한 요청이다.
+export interface BrowserProblem { kind: "error" | "console" | "request"; text: string; url: string; count: number }
+
+// 화면에서 고른 요소. rect는 보이는 화면의 좌표이고 image는 요소와 그 주변의 JPEG다.
+export interface BrowserPick { url: string; selector: string; html: string; text: string; rect: { x: number; y: number; width: number; height: number }; image: string }
+
 export interface BrowserApproval {
   id: string;
   chatId: number;
@@ -26,6 +35,9 @@ export interface BrowserState {
   approval: BrowserApproval | null;
   dialog: { type: string; message: string } | null;
   notice: string | null;
+  // 옛 버전의 컴퓨터는 아래 둘을 보내지 않는다(#292).
+  device?: BrowserDevice;
+  problems?: number;
 }
 
 export type BrowserInput =

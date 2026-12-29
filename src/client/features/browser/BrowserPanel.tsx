@@ -1,9 +1,10 @@
 import React, { useEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, RotateCw, X } from "lucide-react";
-import type { BrowserInput, BrowserState } from "../../../shared/browser";
+import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { t } from "../../lib/i18n";
+import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
@@ -63,8 +64,8 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
 
 const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
-// 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다.
-function BrowserScreen({ chatId, socket }: { chatId: number; socket: WebSocket | null }): React.ReactElement {
+// 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다. onPick이 있으면 누른 자리를 페이지에 보내지 않고 고른 자리로 알린다(#292).
+function BrowserScreen({ chatId, socket, onPick, marked }: { chatId: number; socket: WebSocket | null; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -148,14 +149,16 @@ function BrowserScreen({ chatId, socket }: { chatId: number; socket: WebSocket |
   function submitTyped(): void { if (typed) input({ kind: "text", text: typed }); setTyped(""); }
 
   return <>
-    <div className="browser-screen" ref={box}
+    <div className={`browser-screen${onPick ? " picking" : ""}`} ref={box}
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => {
+        if (onPick) { event.preventDefault(); return; }
         if (event.pointerType === "touch") { touch.current = { x: event.clientX, y: event.clientY, moved: false }; return; }
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
         keyboard.current?.focus({ preventScroll: true }); press("down", event.clientX, event.clientY, buttonOf(event));
       }}
       onPointerMove={(event) => {
+        if (onPick) return;
         const start = touch.current;
         if (event.pointerType === "touch") {
           if (!start || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8)) return;
@@ -169,12 +172,17 @@ function BrowserScreen({ chatId, socket }: { chatId: number; socket: WebSocket |
         if (at) input({ kind: "mouse", type: "move", ...at, button: "left", clicks: 1 });
       }}
       onPointerUp={(event) => {
+        // 누를 때 고르면 떼는 동작이 페이지로 간다.
+        if (onPick) { const at = point(event.clientX, event.clientY); if (at) onPick(at); return; }
         if (event.pointerType !== "touch") { press("up", event.clientX, event.clientY, buttonOf(event)); return; }
         const start = touch.current; touch.current = null;
         if (start && !start.moved) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
       }}
       onPointerCancel={() => { touch.current = null; }}>
-      {frame ? <img ref={image} alt={t("브라우저 화면")} draggable={false} src={`data:image/jpeg;base64,${frame.data}`} style={{ aspectRatio: `${frame.width} / ${frame.height}`, width: `min(${frame.width}px, 100cqw, ${100 * frame.width / frame.height}cqh)` }} /> : <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
+      {frame ? <div className="browser-frame" style={{ width: `min(${frame.width}px, 100cqw, ${100 * frame.width / frame.height}cqh)` }}>
+        <img ref={image} alt={t("브라우저 화면")} draggable={false} src={`data:image/jpeg;base64,${frame.data}`} style={{ aspectRatio: `${frame.width} / ${frame.height}` }} />
+        {marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
+      </div> : <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
       {/* 한글 조합이 끝난 글자만 보내려고 보이지 않는 입력칸으로 받는다. */}
       {!coarse && <textarea ref={keyboard} className="browser-keyboard" aria-label={t("브라우저에 입력")} autoComplete="off" autoCapitalize="off" spellCheck={false}
         onInput={(event) => { if (!(event.nativeEvent as InputEvent).isComposing) flush(event.currentTarget); }}
@@ -198,12 +206,15 @@ function BrowserScreen({ chatId, socket }: { chatId: number; socket: WebSocket |
 }
 
 // 채팅 옆에 두는 브라우저. 사용자가 로그인하면 에이전트가 같은 화면에서 이어서 일한다(#288).
-export function BrowserPanel({ chatId, state, onState, socket, onClose, floating }: { chatId: number; state: BrowserState | null; onState: (state: BrowserState) => void; socket: WebSocket | null; onClose: () => void; floating: boolean }): React.ReactElement {
+export function BrowserPanel({ chatId, state, onState, socket, onClose, onAsk, floating }: { chatId: number; state: BrowserState | null; onState: (state: BrowserState) => void; socket: WebSocket | null; onClose: () => void; onAsk: AskInChat; floating: boolean }): React.ReactElement {
   const [address, setAddress] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [marked, setMarked] = useState("");
+  const [picking, setPicking] = useState(false);
+  const [picked, setPicked] = useState<BrowserPick | null>(null);
+  const [showProblems, setShowProblems] = useState(false);
   const running = Boolean(state?.running);
   useEffect(() => { if (!editing) setAddress(state?.url ?? ""); }, [state?.url, editing]);
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
@@ -213,6 +224,13 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, floating
       if (result?.browser) onState(result.browser);
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
+  // 화면이 바뀌면 고른 자리도 더는 맞지 않는다.
+  useEffect(() => { setPicking(false); setPicked(null); }, [state?.url, state?.device, running]);
+  const pickAt = (at: { x: number; y: number }): void => {
+    setPicking(false); setError("");
+    void api(`/chats/${chatId}/browser/pick`, { method: "POST", body: JSON.stringify(at) }).then((data) => setPicked(data.pick)).catch((caught: unknown) => setError(message(caught)));
+  };
+  const ask: AskInChat = (text, image) => { setPicked(null); setShowProblems(false); onAsk(text, image); };
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
   // 표시한 결과는 그 사이트를 보는 동안만 알린다.
   const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
@@ -235,11 +253,15 @@ export function BrowserPanel({ chatId, state, onState, socket, onClose, floating
       <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{tab.label}</button>
       <button type="button" aria-label={t("{name} 탭 닫기", { name: tab.label })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>
     </span>)}</div>}
+    {running && state!.device && <BrowserTools device={state!.device} problems={state!.problems ?? 0} picking={picking} showProblems={showProblems}
+      onDevice={(device) => void run("command", { command: "device", device })} onPick={() => { setPicked(null); setPicking(!picking); }} onProblems={() => setShowProblems(!showProblems)} />}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || t("이 브라우저에서는 아직 파일을 내려받을 수 없습니다.")}</p>}
     {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
     {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}
+    {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
+    {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <BrowserScreen chatId={chatId} socket={socket} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
       <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
       <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
     </div>}

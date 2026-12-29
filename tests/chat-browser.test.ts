@@ -34,6 +34,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   beforeAll(async () => {
     server = http.createServer((request, response) => {
       response.setHeader("content-type", "text/html; charset=utf-8");
+      if (request.url?.startsWith("/missing.json")) { response.statusCode = 404; return void response.end("{}"); }
+      if (request.url === "/inner") return void response.end(`<body style="margin:0"><button id=pay style="position:absolute;left:10px;top:20px;width:80px;height:30px">결제</button>`);
+      if (request.url === "/broken") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><title>오류</title><style>body{margin:0}@media(max-width:600px){h1{color:red}}</style>
+        <main class="cart wide extra"><h1>장바구니</h1><input class=card value="4111 1111" style="display:block;width:200px;height:30px"></main><iframe src="/inner" style="position:absolute;left:50px;top:200px;width:300px;height:200px;border:5px solid"></iframe>
+        <script>for (let i = 0; i < 3; i++) console.error("같은 오류"); fetch("/missing.json?token=SECRET"); setTimeout(() => { throw new Error("계산 실패"); })</script>`);
       if (request.url === "/login") response.setHeader("set-cookie", "session=abc; HttpOnly");
       if (request.url?.startsWith("/alert")) return void response.end(`<title>끝</title><script>alert("${request.url}")</script><p>확인 뒤</p>`);
       response.end(request.url === "/who" ? `<p>쿠키 ${request.headers.cookie ?? "없음"}</p>` : PAGE);
@@ -292,6 +297,59 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       await one.shutdown();
     }
   }, 40_000);
+
+  it("콘솔 오류와 실패한 요청을 모아 에이전트에게도 주고, 새 화면을 열면 비운다 (#292)", async () => {
+    await service.open(1, `${local}/broken`, 1);
+    await until(() => last().problems === 3);
+    const problems = service.listProblems(1);
+    expect(problems.find((item) => item.kind === "console")).toMatchObject({ text: "같은 오류", count: 3 });
+    expect(problems.find((item) => item.kind === "request")).toMatchObject({ text: "GET 404", url: `${local}/missing.json` });
+    expect(problems.find((item) => item.kind === "error")!.text).toContain("계산 실패");
+    expect(JSON.stringify(problems)).not.toContain("SECRET");
+    expect((await service.agentRead(1, false)).problems).toHaveLength(3);
+    await service.open(1, local, 1);
+    expect(service.listProblems(1)).toEqual([]);
+    expect(service.state(1).problems).toBe(0);
+    expect(await service.agentRead(1, false)).not.toHaveProperty("problems");
+  }, 30_000);
+
+  it("휴대폰 크기로 바꾸면 장면과 배치가 바뀌고, 보는 칸의 크기가 달라져도 유지된다 (#292)", async () => {
+    await service.open(1, `${local}/broken`, 1);
+    await service.view(1, { width: 900, height: 700, scale: 1 });
+    const { page } = (service as any).sessions.get(1);
+    const color = (): Promise<string> => page.evaluate(() => getComputedStyle(document.querySelector("h1")!).color);
+    expect(await color()).toBe("rgb(0, 0, 0)");
+    await service.agentRead(1, false);
+    expect((await service.command(1, "device", undefined, "phone")).device).toBe("phone");
+    await until(() => frames.at(-1)?.width === 390);
+    expect(await color()).toBe("rgb(255, 0, 0)");
+    await service.view(1, { width: 700, height: 500, scale: 1 });
+    expect(await page.evaluate(() => window.innerWidth)).toBe(390);
+    // 배치가 바뀌었으므로 앞서 읽은 화면으로는 조작하지 못한다.
+    await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("다시 읽고");
+    const read = await service.agentAct(1, { action: "set_device", device: "fit" });
+    expect(read.image).toBeTruthy();
+    expect(await page.evaluate(() => window.innerWidth)).toBe(700);
+    await expect(service.command(1, "device", undefined, "watch")).rejects.toThrow("화면 크기");
+    await expect(service.command(1, "device", undefined, "toString")).rejects.toThrow("화면 크기");
+  }, 30_000);
+
+  it("고른 자리의 요소를 위치와 사진으로 주고, 입력한 값은 담지 않으며 안쪽 틀에도 들어간다 (#292)", async () => {
+    await service.open(1, `${local}/broken`, 1);
+    await service.view(1, { width: 900, height: 700, scale: 1 });
+    const { page } = (service as any).sessions.get(1);
+    const box = await page.locator("h1").boundingBox();
+    const heading = await service.pick(1, box.x + 5, box.y + 5);
+    expect(heading).toMatchObject({ url: `${local}/broken`, selector: "body > main.cart.wide > h1", text: "장바구니", html: "<h1></h1>" });
+    expect(heading.rect).toMatchObject({ x: box.x, y: box.y });
+    expect(Buffer.from(heading.image, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    const input = await page.locator("input").boundingBox();
+    const picked = await service.pick(1, input.x + 5, input.y + 5);
+    expect(JSON.stringify({ ...picked, image: "" })).not.toContain("4111");
+    const inner = await service.pick(1, 50 + 5 + 10 + 5, 200 + 5 + 20 + 5);
+    expect(inner).toMatchObject({ selector: "button#pay", text: "결제", rect: { x: 65, y: 225, width: 80, height: 30 } });
+    await expect(service.pick(1, "1", 2)).rejects.toThrow("고른 자리");
+  }, 30_000);
 
   it("여는 즉시 뜬 확인창을 바로 알리고, 다른 탭의 확인창이 겹쳐도 멈추지 않는다", async () => {
     const started = Date.now();
