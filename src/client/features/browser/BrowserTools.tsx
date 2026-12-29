@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { CircleAlert, MousePointerClick } from "lucide-react";
-import type { BrowserDevice, BrowserPick, BrowserProblem } from "../../../shared/browser";
+import { withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem } from "../../../shared/browser";
 import { api } from "../../api";
 import { t } from "../../lib/i18n";
 
@@ -34,7 +34,7 @@ export function BrowserProblemList({ chatId, url, count, onAsk }: { chatId: numb
   return <section className="browser-problems" aria-label={t("화면 오류")}>
     <ul>{problems.map((problem, index) => <li key={index}><b>{problem.kind === "request" ? t("요청 실패") : t("코드 오류")}</b><span>{problemLine(problem)}</span></li>)}</ul>
     {error && <p className="browser-error">{error}</p>}
-    <button type="button" className="primary" disabled={!problems.length} onClick={() => onAsk([t("브라우저 화면에서 난 오류를 확인하고 고쳐 줘."), t("주소: {url}", { url }), ...problems.map((problem) => `- ${problemLine(problem)}`)].join("\n"))}>{t("채팅에 넣기")}</button>
+    <button type="button" className="primary" disabled={!problems.length} onClick={() => onAsk([t("브라우저 화면에서 난 오류를 확인하고 고쳐 줘."), t("주소: {url}", { url: withoutQuery(url) }), ...problems.map((problem) => `- ${problemLine(problem)}`)].join("\n"))}>{t("채팅에 넣기")}</button>
   </section>;
 }
 

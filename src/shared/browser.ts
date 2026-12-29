@@ -13,6 +13,17 @@ export interface BrowserProblem { kind: "error" | "console" | "request"; text: s
 // 화면에서 고른 요소. rect는 보이는 화면의 좌표이고 image는 요소와 그 주변의 JPEG다.
 export interface BrowserPick { url: string; selector: string; html: string; text: string; rect: { x: number; y: number; width: number; height: number }; image: string }
 
+// 주소의 물음표나 # 뒤에는 로그인 값이 들어 있을 수 있어 뺀다.
+export function withoutQuery(url: string): string {
+  return url.replace(/^data:.*/s, "data:…").replace(/[?#].*$/s, "");
+}
+
+// 오류 글이나 HTML 안에 든 주소에서도 뺀다. 코드 위치(:줄:칸)는 남긴다.
+export function withoutQueries(text: string): string {
+  return text.replace(/(\bhttps?:\/\/[^\s"'<>()?#]*)[?#][^\s"'<>()]*?((?::\d+){1,2})?(?=[\s"'<>()]|$)/gi, "$1$2")
+    .replace(/[?#&][\w.~%[\]-]+=[^\s"'<>()]*?((?::\d+){2})?(?=[\s"'<>()]|$)/g, "$1");
+}
+
 export interface BrowserApproval {
   id: string;
   chatId: number;

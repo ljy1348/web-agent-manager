@@ -1,5 +1,6 @@
 import type { BrowserContext } from "playwright-core";
-import { siteOf } from "./browser-rules";
+import { belongsTo, isSharedDomain } from "../../client/public/browser-extension/rules.js";
+import { hostOf, siteOf } from "./browser-rules";
 
 const MAX_COOKIES = 500;
 const MAX_COOKIE_CHARS = 8_192;
@@ -34,9 +35,17 @@ export function parseLoginImport(value: unknown): LoginImport {
   return { kind: "site", site, cookies: body.cookies.map((cookie) => parseCookie(cookie, site)) };
 }
 
+// WAM 자신의 로그인을 뺀다. 같은 사이트 아래에 WAM과 다른 서비스가 함께 있을 수 있다.
+export function withoutOwnLogin(body: unknown, ownUrls: readonly string[]): unknown {
+  const { kind, cookies } = (body ?? {}) as { kind?: unknown; cookies?: unknown };
+  if (kind !== "site" || !Array.isArray(cookies)) return body;
+  const own = ownUrls.map(hostOf).filter(Boolean);
+  return { ...body as object, cookies: cookies.filter((cookie: { domain?: unknown } | null) => typeof cookie?.domain !== "string" || !own.some((host) => belongsTo(cookie.domain as string, host))) };
+}
+
 // 그 사이트의 쿠키를 받은 것으로 바꾼다. 지운 로그인이 남지 않게 먼저 비운다.
 export async function replaceCookies(context: BrowserContext, site: string, cookies: ImportedCookie[]): Promise<void> {
-  await context.clearCookies({ domain: new RegExp(`(?:^|\\.)${site.replaceAll(".", "\\.")}$`) });
+  await context.clearCookies({ domain: new RegExp(`${isSharedDomain(site) ? "^\\.?" : "(?:^|\\.)"}${site.replaceAll(".", "\\.")}$`) });
   if (!cookies.length) return;
   // 하나라도 규칙에 어긋나면 모두 거절되므로, 그때는 하나씩 넣어 되는 것만 남긴다.
   await context.addCookies(cookies).catch(async () => { for (const cookie of cookies) await context.addCookies([cookie]).catch(() => undefined); });

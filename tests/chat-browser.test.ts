@@ -24,6 +24,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   // Windows의 크롬은 0.0.0.0을 열지 않는다. 승인 판정은 운영체제와 상관없는 코드라 다른 곳에서 확인한다.
   const outside = it.skipIf(process.platform === "win32");
   let attachUrl = "";
+  // 이만큼 보낸 뒤에는 받을 화면이 없다고 답한다.
+  let room = Infinity;
   const last = (): BrowserState => states.at(-1)!;
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
@@ -31,7 +33,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl,
-    transport: { browserFrame: (_ids, frame) => { frames.push(frame); }, browserState: (state) => { states.push(state); } },
+    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); } },
   });
 
   beforeAll(async () => {
@@ -41,7 +43,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       if (request.url === "/inner") return void response.end(`<body style="margin:0"><button id=pay style="position:absolute;left:10px;top:20px;width:80px;height:30px">결제</button>`);
       if (request.url === "/broken") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><title>오류</title><style>body{margin:0}@media(max-width:600px){h1{color:red}}</style>
         <main class="cart wide extra"><h1>장바구니</h1><input class=card value="4111 1111" style="display:block;width:200px;height:30px"></main><iframe src="/inner" style="position:absolute;left:50px;top:200px;width:300px;height:200px;border:5px solid"></iframe>
-        <script>for (let i = 0; i < 3; i++) console.error("같은 오류"); fetch("/missing.json?token=SECRET"); setTimeout(() => { throw new Error("계산 실패"); })</script>`);
+        <script>for (let i = 0; i < 3; i++) console.error("같은 오류"); fetch("/missing.json?token=SECRET"); setTimeout(() => { throw new Error("계산 실패 " + location.origin + "/app.js?token=SECRET:10:5"); })</script>`);
       if (request.url === "/login") response.setHeader("set-cookie", "session=abc; HttpOnly");
       if (request.url?.startsWith("/alert")) return void response.end(`<title>끝</title><script>alert("${request.url}")</script><p>확인 뒤</p>`);
       response.end(request.url === "/who" ? `<p>쿠키 ${request.headers.cookie ?? "없음"}</p>` : PAGE);
@@ -57,7 +59,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name) VALUES (1, 1, 'claude', 'a', 't1'), (2, 2, 'codex', 'b', 't2'), (3, 1, 'grok', 'c', 't3')");
     service = create();
   });
-  afterEach(async () => { await service.close(1); await service.close(2); states.length = 0; frames.length = 0; });
+  afterEach(async () => { await service.close(1); await service.close(2); states.length = 0; frames.length = 0; room = Infinity; });
   afterAll(async () => { await service.shutdown(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); });
 
   it("화면을 보내고 사용자의 누르기와 글자를 전달하며, 에이전트에게는 비밀번호를 가린다", async () => {
@@ -413,7 +415,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.open(1, `${external}/who`, 1);
     expect(await body()).toContain("쿠키 없음");
     expect(service.imports(1).sites).toEqual([]);
-    expect(service.state(1).signedIn).toBe(false);
+    // 이미 열린 화면에 내용이 남아 있을 수 있어, 로그인을 지운 뒤에도 허용받지 않은 채팅은 먼저 묻는다.
+    expect(service.state(1).signedIn).toBe(true);
+    const reading = service.agentRead(3, false);
+    await until(() => last().approval?.chatId === 3);
+    service.decide(3, last().approval!.id, false, 1);
+    expect(await reading).toMatchObject({ status: "denied" });
     // 껐다 켠 뒤에도 지우라는 요청이 지켜진다.
     await send([cookie]); await service.close(1);
     await service.importLogin(1, { kind: "bookmarks", bookmarks: [{ title: "a", url: "https://a.com" }] });
@@ -425,6 +432,10 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // WAM 자신과 이 컴퓨터의 주소, 없는 프로젝트에는 넣지 않는다.
     await expect(service.importLogin(1, { kind: "site", site: "127.0.0.1", cookies: [] })).rejects.toThrow("받을 수 없습니다");
     await expect(send([cookie], 9)).rejects.toThrow("프로젝트를 찾을 수 없습니다");
+    // 겹쳐 온 요청은 받은 차례대로 넣는다.
+    await Promise.all([send([cookie]), send([])]);
+    await service.open(1, `${external}/who`, 1);
+    expect(await body()).toContain("쿠키 없음");
   }, 40_000);
 
   outside("쓰던 크롬에 연결하면 WAM이 연 탭만 쓰고, 모든 사이트를 묻고, 로그인을 저장하지 않으며, 끊어도 크롬은 켜져 있다 (#291)", async () => {
@@ -449,6 +460,22 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       const read = await waiting;
       expect(read.content).toContain("session=abc");
       expect(read.tabs).toHaveLength(1);
+      // 승인을 기다리는 사이 사용자가 크롬 창에서 직접 고치면, 고친 내용으로는 실행하지 않는다.
+      const opened = await service.agentOpen(1, external);
+      const removing = service.agentAct(1, { action: "click", ref: ref(opened.content, "삭제") });
+      removing.catch(() => undefined);
+      await until(() => last().approval?.kind === "action");
+      const { page } = (service as any).sessions.get(1);
+      await page.locator("[name=id]").pressSequentially("x");
+      service.decide(1, last().approval!.id, true, 1);
+      await expect(removing).rejects.toThrow("바뀌었");
+      expect(await page.title()).toBe("시험");
+      // 다시 읽고 손대지 않았으면 그대로 실행한다.
+      const again = service.agentAct(1, { action: "click", ref: ref((await service.agentRead(1, false)).content, "삭제") });
+      await until(() => last().approval?.kind === "action");
+      service.decide(1, last().approval!.id, true, 1);
+      await again;
+      expect(await page.title()).toBe("삭제됨");
       // WAM의 탭에서 열린 새 창은 함께 쓴다.
       await service.open(1, external, 1);
       await (service as any).sessions.get(1).page.click("text=새 창");
@@ -494,19 +521,23 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.command(1, "newTab");
     expect(service.state(1)).toMatchObject({ url: "", tabs: [{ active: false }, { active: true }] });
     const session = (service as any).sessions.get(1);
+    room = 5;
     // 화면이 계속 바뀌는 페이지
     await session.page.evaluate(() => { let count = 0; setInterval(() => { document.body.textContent = String(count += 1); }, 20); });
     await service.view(1, { width: 800, height: 600, scale: 1 });
+    // 받을 화면이 없으면 멈춘다. 크롬이 답을 기다리지 않고 보내는 한두 장까지는 더 올 수 있다.
     await until(() => frames.length >= 5);
-    // 답이 없으면 5장에서 멈춘다. 답 하나에 한 장씩 더 온다.
-    await new Promise((resolve) => setTimeout(resolve, 300));
+    await new Promise((resolve) => setTimeout(resolve, 200));
     const sent = frames.length;
-    // 크롬이 답을 기다리지 않고 보내는 한두 장까지는 더 올 수 있다.
     expect(sent).toBeLessThanOrEqual(8);
     await new Promise((resolve) => setTimeout(resolve, 300));
     expect(frames.length).toBe(sent);
+    // 자리가 났다고 알리면 1초 자동 해제를 기다리지 않고 바로 이어 보낸다.
+    room = Infinity;
+    const at = Date.now();
     service.frameSeen(1);
-    await until(() => frames.length > sent);
+    await until(() => frames.length > sent + 2);
+    expect(Date.now() - at).toBeLessThan(450);
   }, 40_000);
 
   it("새 창으로 옮겨 가고 닫으면 돌아온다", async () => {

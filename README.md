@@ -181,3 +181,5 @@ npm run test:ui    # 화면 테스트
 CLI의 화면이나 기록 형식이 바뀌면 일부 기능이 잠시 동작하지 않을 수 있습니다. 문제를 발견하면 CLI 버전과 함께 [이슈](https://github.com/ljy1348/web-agent-manager/issues)로 알려 주세요.
 
 [MIT License](LICENSE)
+
+브라우저 확장 프로그램에 든 [공개 접미사 목록](https://publicsuffix.org/)은 [MPL 2.0](https://mozilla.org/MPL/2.0/)을 따릅니다.

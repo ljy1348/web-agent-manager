@@ -1,4 +1,4 @@
-import { siteOf, siteOrigins } from "./rules.js";
+import { belongsTo, siteOf, siteOrigins } from "./rules.js";
 
 // 고른 사이트의 쿠키가 바뀌면 모아서 보낸다. 로그인 정보는 저장하지 않고 보낼 때마다 브라우저에서 읽는다(#290).
 const FLUSH_DELAY_MS = 3_000;
@@ -27,28 +27,47 @@ async function send(link, body) {
   throw Object.assign(new Error(data.error || `WAM이 받지 못했습니다(${response.status}).`), { status: response.status });
 }
 
-async function cookiesOf(site) {
+// 그 사이트의 쿠키. 같은 사이트 아래에 WAM이 있으면 WAM의 로그인은 뺀다.
+async function cookiesOf(site, link) {
   const cookies = await chrome.cookies.getAll({ domain: site });
-  return cookies.filter((cookie) => siteOf(cookie.domain) === site).map(({ name, value, domain, path, secure, httpOnly, sameSite, expirationDate }) => ({ name, value, domain, path, secure, httpOnly, sameSite, expires: expirationDate ?? -1 }));
+  const own = new URL(link.origin).hostname;
+  return cookies.filter((cookie) => siteOf(cookie.domain) === site && !belongsTo(cookie.domain, own)).map(({ name, value, domain, path, secure, httpOnly, sameSite, expirationDate }) => ({ name, value, domain, path, secure, httpOnly, sameSite, expires: expirationDate ?? -1 }));
 }
 
-// 바뀐 사이트를 보낸다. 실패하면 표시를 남겨 1분 뒤에 다시 보낸다.
-async function flush() {
+// 바뀐 사이트를 한 번에 하나씩 보낸다. 겹쳐 보내면 늦게 도착한 옛 로그인이 로그아웃을 되돌린다.
+let flushing = Promise.resolve();
+function flush() { flushing = flushing.then(sendChanged).catch(() => undefined); return flushing; }
+
+async function sendChanged() {
   const { link, sites = {} } = await chrome.storage.local.get(["link", "sites"]);
   if (!link) return;
-  for (const site of Object.keys(sites).filter((name) => sites[name].dirty)) {
-    await update((state) => { if (state.sites[site]) state.sites[site].dirty = false; });
+  const changed = Object.keys(sites).filter((name) => sites[name].dirty);
+  // 보내는 도중에 뒤쪽 작업이 꺼져도 다시 보내게 먼저 알람을 건다.
+  if (changed.length) await chrome.alarms.create("flush", { delayInMinutes: 1 });
+  for (const site of changed) {
+    const { rev, removing } = sites[site];
     let error = "";
-    try { await send(link, { kind: "site", site, cookies: await cookiesOf(site) }); } catch (caught) { error = caught.message; }
+    // order는 보낸 순서다. 서버는 이미 받은 것보다 앞선 요청을 버린다.
+    try { await send(link, { kind: "site", site, order: Date.now(), cookies: removing ? [] : await cookiesOf(site, link) }); } catch (caught) { error = caught.message; }
     await update((state) => {
       const item = state.sites[site];
       if (!item) return;
       item.error = error;
-      if (error) item.dirty = true; else item.at = Date.now();
+      if (error) return;
+      item.at = Date.now();
+      // 보내는 사이 또 바뀌었으면 다시 보낸다.
+      if (item.rev !== rev) return;
+      if (item.removing) delete state.sites[site]; else item.dirty = false;
     });
   }
   const left = Object.values((await chrome.storage.local.get("sites")).sites ?? {}).some((item) => item.dirty);
-  if (left) await chrome.alarms.create("flush", { delayInMinutes: 1 }); else await chrome.alarms.clear("flush");
+  if (!left) await chrome.alarms.clear("flush");
+}
+
+// 보낼 것이 생겼다고 표시한다. 보냈다는 확인을 받을 때까지 남는다.
+function mark(state, site, removing = false) {
+  const { at = 0, rev = 0 } = state.sites[site] ?? {};
+  state.sites[site] = { at, error: "", dirty: true, rev: rev + 1, removing };
 }
 
 function flushSoon() { clearTimeout(timer); timer = setTimeout(() => { void flush(); }, FLUSH_DELAY_MS); }
@@ -67,7 +86,7 @@ async function completePending() {
     await update((state) => { state.link = { ...pending.link, project, computer }; state.sites = {}; });
   } else if (pending.kind === "site") {
     if (!await chrome.permissions.contains({ origins: siteOrigins(pending.site) })) return;
-    await update((state) => { state.pending = null; state.sites[pending.site] = { at: 0, error: "", dirty: true }; });
+    await update((state) => { state.pending = null; mark(state, pending.site); });
     await flush();
   } else if (pending.kind === "bookmarks") {
     if (!await chrome.permissions.contains({ permissions: ["bookmarks"] })) return;
@@ -82,7 +101,7 @@ async function completePending() {
 
 chrome.cookies.onChanged.addListener(({ cookie }) => {
   const site = siteOf(cookie.domain);
-  void update((state) => { if (!state.sites[site]) return false; state.sites[site].dirty = true; return true; }).then((changed) => {
+  void update((state) => { if (!state.sites[site] || state.sites[site].removing) return false; mark(state, site); return true; }).then((changed) => {
     if (!changed) return;
     // 뒤쪽 작업이 잠들어도 잊지 않게 알람도 걸어 둔다.
     void chrome.alarms.create("flush", { delayInMinutes: 1 });
@@ -97,9 +116,11 @@ const actions = {
   finish: async () => ({ count: await finishPending() }),
   // 그만 보내고, WAM에 보낸 로그인도 지운다.
   remove: async ({ site }) => {
-    const { link } = await update((state) => { delete state.sites[site]; return state; });
+    await update((state) => mark(state, site, true));
     await chrome.permissions.remove({ origins: siteOrigins(site) }).catch(() => undefined);
-    await send(link, { kind: "site", site, cookies: [] });
+    await flush();
+    const { sites } = await chrome.storage.local.get("sites");
+    if (sites[site]?.removing) throw new Error("아직 WAM에서 지우지 못했습니다. 연결되면 자동으로 지웁니다.");
   },
   unlink: async () => { await update((state) => { state.link = null; state.sites = {}; state.pending = null; }); await chrome.alarms.clear("flush"); },
 };

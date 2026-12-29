@@ -359,9 +359,9 @@ async function main(): Promise<void> {
     return chat ? (await gitWorkspaces.findWorktree(chat.projectId, folder))?.path ?? null : null;
   }, (chatId, folder, user) => chatMoves.request(chatId, folder, user));
   const lanAddresses = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).map((item) => item.family === "IPv6" ? `[${item.address}]` : item.address);
+  const ownUrls = [config.publicUrl, ...["127.0.0.1", ...lanAddresses].map((host) => `http://${host}:${config.port}`)];
   const chatBrowser = new ChatBrowserService({
-    database, dataDir: config.dataDir, vault: credentialVault, transport: realtime, notifications, capacity: createCapacityReader(),
-    ownUrls: [config.publicUrl, ...["127.0.0.1", ...lanAddresses].map((host) => `http://${host}:${config.port}`)],
+    database, dataDir: config.dataDir, vault: credentialVault, transport: realtime, notifications, capacity: createCapacityReader(), ownUrls,
   });
   realtime.setBrowserHandlers({
     view: (chatId, viewport) => void chatBrowser.view(chatId, viewport).catch((error) => log.warn("브라우저 화면을 보내지 못했습니다", { chatId, error })),
@@ -458,7 +458,7 @@ async function main(): Promise<void> {
     restart: () => shutdown(UPDATE_EXIT_CODE),
   });
   app.use("/api", createFederationPairRouter(database, federationPairing));
-  const browserLinks = new BrowserLinkService({ database, federation, importLocal: (projectId, body) => chatBrowser.importLogin(projectId, body) });
+  const browserLinks = new BrowserLinkService({ database, federation, ownUrls, importLocal: (projectId, body) => chatBrowser.importLogin(projectId, body) });
   app.use("/api", createBrowserLinkSyncRouter(browserLinks));
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);

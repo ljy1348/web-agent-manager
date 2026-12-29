@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { AppDatabase } from "../core/database";
 import { createToken, hashToken } from "../core/security";
+import { withoutOwnLogin } from "./browser-login-import";
 import type { FederationService } from "./federation";
 
 export interface BrowserLink { id: string; name: string; node_id: string | null; project_id: number; created_at: string; last_used_at: string | null }
@@ -8,6 +9,8 @@ export interface BrowserLink { id: string; name: string; node_id: string | null;
 interface BrowserLinkDependencies {
   database: AppDatabase;
   federation: Pick<FederationService, "get" | "request">;
+  // 이 메인 자신의 주소. 여기 로그인은 어느 컴퓨터로도 보내지 않는다.
+  ownUrls: readonly string[];
   // 이 컴퓨터의 브라우저에 넣는다.
   importLocal: (projectId: number, body: unknown) => Promise<void>;
 }
@@ -17,6 +20,10 @@ const COLUMNS = "id, name, node_id, project_id, created_at, last_used_at";
 // 쓰던 브라우저의 확장 프로그램과 프로젝트의 WAM 브라우저를 잇는다(#290).
 // 연결 코드로는 정해진 프로젝트에 넣기만 할 수 있고 아무것도 읽어 갈 수 없다.
 export class BrowserLinkService {
+  // 연결마다 받은 차례대로 하나씩 넣는다. latest는 사이트마다 마지막으로 받은 요청의 순서다.
+  private readonly queues = new Map<string, Promise<unknown>>();
+  private readonly latest = new Map<string, number>();
+
   constructor(private readonly dependencies: BrowserLinkDependencies) {}
 
   list(nodeId: string | null, projectId: number): BrowserLink[] {
@@ -39,18 +46,32 @@ export class BrowserLinkService {
 
   // 확장 프로그램이 보낸 것을 프로젝트가 있는 컴퓨터로 전한다. 코드가 틀리거나 끊긴 연결이면 null이다.
   async receive(token: string, body: unknown): Promise<{ project: string; computer: string | null } | null> {
-    const { database, federation, importLocal } = this.dependencies;
+    const { database, federation } = this.dependencies;
     const link = database.prepare(`SELECT ${COLUMNS} FROM browser_links WHERE token_hash = ?`).get(hashToken(token)) as BrowserLink | undefined;
     if (!link) return null;
     const node = link.node_id ? federation.get(link.node_id) : undefined;
     const kind = (body as { kind?: unknown } | null)?.kind;
     if (kind !== "hello") {
       if (kind !== "site" && kind !== "bookmarks") throw new Error("보낸 내용의 형식이 올바르지 않습니다.");
-      if (node) await this.forward(node.id, link.project_id, body);
-      else await importLocal(link.project_id, body);
+      const task = (this.queues.get(link.id) ?? Promise.resolve()).catch(() => undefined).then(() => this.deliver(link, body));
+      this.queues.set(link.id, task);
+      try { await task; } finally { if (this.queues.get(link.id) === task) this.queues.delete(link.id); }
     }
     database.prepare("UPDATE browser_links SET last_used_at = CURRENT_TIMESTAMP WHERE id = ?").run(link.id);
     return { project: link.name, computer: node?.name ?? null };
+  }
+
+  // 앞서 받은 것보다 먼저 보낸 요청이 늦게 왔으면 버린다. 로그아웃한 뒤에 옛 로그인이 되살아나지 않게 한다.
+  private async deliver(link: BrowserLink, body: unknown): Promise<void> {
+    const { site, order, ...rest } = body as { site?: unknown; order?: unknown };
+    const key = `${link.id} ${String(site)}`;
+    if (typeof order === "number") {
+      if (order < (this.latest.get(key) ?? 0)) return;
+      this.latest.set(key, order);
+    }
+    const content = withoutOwnLogin(site === undefined ? rest : { ...rest, site }, this.dependencies.ownUrls);
+    if (link.node_id) await this.forward(link.node_id, link.project_id, content);
+    else await this.dependencies.importLocal(link.project_id, content);
   }
 
   private async forward(nodeId: string, projectId: number, body: unknown): Promise<void> {

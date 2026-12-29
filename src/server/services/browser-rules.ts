@@ -1,10 +1,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 
 // 되돌리기 어려운 동작으로 볼 버튼 글자. 놓칠 수 있으므로 사이트 허용과 함께 쓴다(#289).
 const RISKY_LABEL = /결제|구매|주문|송금|이체|입금|출금|충전|환불|삭제|제거|지우|탈퇴|해지|취소하|초기화|게시|올리기|발행|등록|보내기|전송|발송|답장|공유|초대|승인|동의|제출|배포|병합|\b(?:pay|buy|purchase|checkout|order|transfer|withdraw|refund|delete|remove|destroy|erase|deactivate|unsubscribe|cancel|reset|post|publish|tweet|send|reply|share|invite|approve|authorize|confirm|submit|deploy|merge)\b/i;
-const SECOND_LEVEL = /^(?:co|or|go|ac|ne|re|pe|com|net|org|gov|edu)$/;
 
 // 페이지 안에서 실행해, 값을 에이전트에게 보이면 안 되는 입력칸인지 본다.
 export function isSecretField(element: Element): boolean {
@@ -15,7 +15,7 @@ export function isSecretField(element: Element): boolean {
 }
 
 // 비교할 호스트 이름. 같은 곳을 가리키는 다른 표기(끝의 점, IPv4를 담은 IPv6)를 하나로 맞춘다(#303).
-function hostOf(url: string): string {
+export function hostOf(url: string): string {
   let host: string;
   try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return ""; }
   const mapped = /^\[::ffff:([\da-f]+):([\da-f]+)\]$/.exec(host);
@@ -24,12 +24,12 @@ function hostOf(url: string): string {
   return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
 }
 
-// 같은 사이트로 볼 이름. mail.example.com과 www.example.com은 로그인을 함께 쓰므로 하나로 본다.
-export function siteOf(url: string): string {
-  const host = hostOf(url);
-  const labels = host.split(".");
-  if (host.includes(":") || /^[\d.]+$/.test(host) || labels.length <= 2) return host;
-  return labels.slice(labels.at(-1)!.length === 2 && SECOND_LEVEL.test(labels.at(-2)!) ? -3 : -2).join(".");
+// 같은 사이트로 볼 이름. mail.example.com과 www.example.com은 로그인을 함께 쓰므로 하나로 본다. 확장 프로그램과 같은 규칙을 쓴다(#290).
+export function siteOf(url: string): string { return siteOfHost(hostOf(url)); }
+
+// 저장해 둔 사이트 가운데 이 사이트를 가리키는 것이 있는지. 예전에는 github.io처럼 넓게 저장했으므로 그 아래도 함께 본다.
+export function includesSite(saved: readonly string[], site: string): boolean {
+  return saved.some((item) => site === item || site.endsWith(`.${item}`));
 }
 
 // 이 컴퓨터에서 띄운 개발 화면인지 본다.

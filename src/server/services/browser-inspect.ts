@@ -1,5 +1,5 @@
 import type { Page, Request } from "playwright-core";
-import type { BrowserDevice, BrowserPick, BrowserProblem, BrowserViewport } from "../../shared/browser";
+import { withoutQueries, withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem, type BrowserViewport } from "../../shared/browser";
 
 const MAX_PROBLEMS = 50;
 const MAX_PROBLEM_CHARS = 500;
@@ -23,11 +23,6 @@ export function pageSize(device: BrowserDevice, viewport: BrowserViewport): Brow
   return device === "fit" ? { ...viewport, mobile: false } : { ...DEVICES[device], scale: viewport.scale };
 }
 
-// 주소의 물음표 뒤에는 로그인 값이 들어 있을 수 있어 뺀다.
-function withoutQuery(url: string): string {
-  return url.replace(/^data:.*/s, "data:…").replace(/[?#].*$/s, "");
-}
-
 // 탭마다 지금 문서에서 난 콘솔 오류와 실패한 요청을 모은다(#292).
 export class BrowserProblems {
   private readonly pages = new WeakMap<Page, BrowserProblem[]>();
@@ -39,7 +34,7 @@ export class BrowserProblems {
     const opensDocument = (request: Request): boolean => { try { return request.isNavigationRequest() && request.frame() === page.mainFrame(); } catch { return false; } };
     const add = (kind: BrowserProblem["kind"], text: string, url: string): void => {
       const items = this.list(page);
-      const problem = { kind, text: text.trim().slice(0, MAX_PROBLEM_CHARS), url: withoutQuery(url).slice(0, MAX_PROBLEM_CHARS), count: 1 };
+      const problem = { kind, text: withoutQueries(text.trim()).slice(0, MAX_PROBLEM_CHARS), url: withoutQuery(url).slice(0, MAX_PROBLEM_CHARS), count: 1 };
       const same = items.find((item) => item.kind === kind && item.text === problem.text && item.url === problem.url);
       if (same) { same.count += 1; return; }
       if (!problem.text || items.length >= MAX_PROBLEMS) return;
@@ -127,5 +122,5 @@ export async function pickElement(page: Page, at: { x: number; y: number }): Pro
   const clip = { x: left, y: top, width: Math.min(size.width, found.rect.x + found.rect.width + PICK_MARGIN) - left, height: Math.min(size.height, found.rect.y + found.rect.height + PICK_MARGIN) - top };
   const whole = view.scale !== 1 || clip.width < 1 || clip.height < 1;
   const image = await page.screenshot({ type: "jpeg", quality: 85, scale: "css", timeout: 10_000, ...(whole ? {} : { clip }) });
-  return { url: withoutQuery(page.url()), selector: found.selector, html: found.html, text: found.text, rect: onScreen, image: image.toString("base64") };
+  return { url: withoutQuery(page.url()), selector: found.selector, html: withoutQueries(found.html), text: found.text, rect: onScreen, image: image.toString("base64") };
 }

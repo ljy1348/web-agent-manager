@@ -1,13 +1,36 @@
-// 확장 프로그램의 창과 뒤쪽 작업이 함께 쓰는 규칙(#290).
-const SECOND_LEVEL = /^(?:co|or|go|ac|ne|re|pe|com|net|org|gov|edu)$/;
+import { SUFFIXES } from "./suffixes.js";
+
+// 확장 프로그램의 창과 뒤쪽 작업이 함께 쓰는 규칙(#290). siteOf와 isSharedDomain은 서버도 쓴다.
+const RULES = new Set(SUFFIXES.split("\n"));
+
+// 여러 사람이 나눠 쓰는 도메인(com, co.kr, github.io)이 이름의 몇 번째 칸에서 시작하는지
+function suffixStart(labels) {
+  for (let index = 0; index < labels.length; index += 1) {
+    const name = labels.slice(index).join(".");
+    if (RULES.has(`!${name}`)) return index + 1;
+    if (RULES.has(name) || RULES.has(`*.${labels.slice(index + 1).join(".")}`)) return index;
+  }
+  return labels.length - 1;
+}
+
+const isAddress = (name) => name.includes(":") || /^[\d.]+$/.test(name);
 const MONEY = /(?:^|[.-])(?:toss|paypal|stripe|wise|payco|inicis|kcp|kakaopay|naverpay|alipay|venmo|revolut|coinbase|binance|upbit|bithumb|kbstar|shinhan|wooribank|kebhana|hanabank|ibk|nonghyup|epostbank|kbanknow|citi|chase|wellsfargo|hsbc|barclays|samsungpop|kiwoom|miraeasset|schwab|fidelity|robinhood)(?:[.-]|$)|bank|securities|creditcard|은행|증권/i;
 
-// 로그인을 함께 쓰는 사이트 이름. 서버의 siteOf와 같은 규칙이다.
+// 로그인을 함께 쓰는 사이트 이름. 크롬이 쿠키를 나누는 기준과 같다. team-a.github.io와 team-b.github.io는 서로 다른 사이트다.
 export function siteOf(host) {
   const name = host.toLowerCase().replace(/^\./, "").replace(/\.$/, "");
+  if (isAddress(name)) return name;
   const labels = name.split(".");
-  if (name.includes(":") || /^[\d.]+$/.test(name) || labels.length <= 2) return name;
-  return labels.slice(labels.at(-1).length === 2 && SECOND_LEVEL.test(labels.at(-2)) ? -3 : -2).join(".");
+  return labels.slice(Math.max(0, suffixStart(labels) - 1)).join(".");
+}
+
+// 여러 사람이 나눠 쓰는 도메인 자체인지. 하위 주소는 남의 사이트다.
+export function isSharedDomain(site) { return site.includes(".") && !isAddress(site) && suffixStart(site.split(".")) === 0; }
+
+// 그 주소에만 보내는 쿠키인지. WAM 자신의 로그인을 골라내는 데 쓴다.
+export function belongsTo(cookieDomain, host) {
+  const domain = cookieDomain.toLowerCase().replace(/^\./, "");
+  return domain === host || domain.endsWith(`.${host}`);
 }
 
 // 은행과 결제 사이트로 보이는지. 기본으로 보내지 않는다.
@@ -35,6 +58,6 @@ export function parseCode(code) {
 
 // 그 사이트와 하위 주소의 접근 권한
 export function siteOrigins(site) {
-  const hosts = /^[\d.]+$|:/.test(site) || !site.includes(".") ? [site] : [site, `*.${site}`];
+  const hosts = isAddress(site) || !site.includes(".") || isSharedDomain(site) ? [site] : [site, `*.${site}`];
   return hosts.flatMap((host) => [`https://${host}/*`, `http://${host}/*`]);
 }

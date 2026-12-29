@@ -32,18 +32,18 @@ async function render() {
   const url = /^https?:/.test(tab?.url ?? "") ? new URL(tab.url) : null;
   current = url && url.origin !== link.origin ? siteOf(url.hostname) : "";
   $("current").textContent = current || "보낼 사이트를 연 탭에서 눌러 주세요.";
-  $("add").hidden = !current || Boolean(sites[current]);
+  $("add").hidden = !current || Boolean(sites[current] && !sites[current].removing);
   $("money").hidden = $("add").hidden || !isMoneySite(current);
   $("add").disabled = !$("money").hidden && !$("money-ok").checked;
-  $("note").textContent = sites[current] ? "로그인이 바뀌면 자동으로 다시 보냅니다." : "";
+  $("note").textContent = sites[current] && !sites[current].removing ? "로그인이 바뀌면 자동으로 다시 보냅니다." : "";
   $("list").hidden = !Object.keys(sites).length;
   $("sites").replaceChildren(...Object.entries(sites).map(([site, item]) => {
     const row = document.createElement("li"); const text = document.createElement("div"); const status = document.createElement("small"); const stop = document.createElement("button");
-    status.textContent = item.error || when(item.at); status.className = item.error ? "error" : "";
+    status.textContent = item.removing ? "WAM에 연결되면 지웁니다" : item.error || when(item.at); status.className = item.error ? "error" : "";
     text.append(site, status);
     stop.className = "link"; stop.textContent = "그만 보내기";
     stop.addEventListener("click", () => run(() => ask("remove", { site }), `${site}의 로그인을 WAM에서 지웠습니다.`));
-    row.append(text, stop);
+    row.append(text, ...(item.removing ? [] : [stop]));
     return row;
   }));
 }

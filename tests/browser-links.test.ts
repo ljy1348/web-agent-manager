@@ -13,7 +13,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createBrowserLinkRouter, createBrowserLinkSyncRouter } from "../src/server/routes/browser-link-routes";
 import { BrowserLinkService } from "../src/server/services/browser-links";
 import { parseLoginImport } from "../src/server/services/browser-login-import";
-import { siteOf } from "../src/server/services/browser-rules";
+import { includesSite, siteOf } from "../src/server/services/browser-rules";
 
 const EXTENSION = path.resolve(import.meta.dirname, "../src/client/public/browser-extension");
 const code = (origin: string, token = "t".repeat(43)): string => `wamb1.${Buffer.from(JSON.stringify({ u: origin, t: token })).toString("base64url")}`;
@@ -24,17 +24,20 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
   const forwarded: Array<{ nodeId: string; path: string; body: any }> = [];
   let reply = { status: 200, body: new TextEncoder().encode("{}"), contentType: "application/json" };
   let links: BrowserLinkService;
+  // 넣는 데 오래 걸리는 경우와 WAM이 꺼진 경우를 흉내 낸다.
+  let hold: Promise<void> | undefined; let down = false;
 
   beforeAll(async () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-links-"));
     database = openDatabase({ dataDir: root } as AppConfig);
     database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin'); INSERT INTO projects(id, name, path) VALUES (1, 'shop', '/tmp/a')");
     links = new BrowserLinkService({
-      database, importLocal: async (projectId, body) => { parseLoginImport(body); received.push({ projectId, body }); },
+      database, ownUrls: ["https://wam.example.com", "http://127.0.0.1:1"], importLocal: async (projectId, body) => { await hold; parseLoginImport(body); received.push({ projectId, body }); },
       federation: { get: (id: string) => id === "mac" ? { id, name: "작업용 맥" } : undefined, request: async (nodeId: string, target: string, _method: string, body: unknown) => { forwarded.push({ nodeId, path: target, body }); return reply; } } as never,
     });
     const app = express();
     app.use(express.json({ limit: "2mb" }));
+    app.use("/api/browser-link", (_request, response, next) => { if (down) response.status(503).json({}); else next(); });
     app.use("/api", createBrowserLinkSyncRouter(links));
     app.use((request: any, _response, next) => { request.authUser = { id: 1, role: request.headers["x-role"] ?? "admin" }; next(); });
     app.use("/api", createBrowserLinkRouter(database, links, EXTENSION));
@@ -50,8 +53,15 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
   const sync = (token: string, body: unknown): Promise<Response> => fetch(`${base}/api/browser-link/sync`, { method: "POST", headers: { "content-type": "application/json", authorization: `Bearer ${token}` }, body: JSON.stringify(body) });
 
   it("확장 프로그램과 서버가 사이트를 똑같이 나누고, 은행과 암호화되지 않은 주소를 가려낸다", () => {
-    for (const host of ["www.github.com", "github.com", "mail.example.co.kr", "example.co.kr", "a.b.example.io", "localhost", "192.168.0.10", "x.com."]) expect(extensionSiteOf(host), host).toBe(siteOf(`https://${host}`));
+    for (const host of ["www.github.com", "github.com", "mail.example.co.kr", "example.co.kr", "a.b.example.io", "localhost", "192.168.0.10", "x.com.", "team-a.github.io", "github.io", "[::1]"]) expect(extensionSiteOf(host), host).toBe(siteOf(`https://${host}`));
     expect(extensionSiteOf(".google.com")).toBe("google.com");
+    // 여러 사람이 나눠 쓰는 도메인 아래는 저마다 다른 사이트다.
+    for (const [host, site] of [["team-a.github.io", "team-a.github.io"], ["x.team-a.vercel.app", "team-a.vercel.app"], ["www.example.co.kr", "example.co.kr"], ["a.b.c.ck", "b.c.ck"], ["a.www.ck", "www.ck"], ["mail.unlisted.zzz", "unlisted.zzz"]]) expect(siteOf(`https://${host}`), host).toBe(site);
+    expect(siteOrigins("github.io")).toEqual(["https://github.io/*", "http://github.io/*"]);
+    expect(siteOrigins("example.com")).toContain("https://*.example.com/*");
+    // 예전에 넓게 저장한 로그인 표시는 그 아래 사이트에도 계속 쓴다.
+    expect(includesSite(["github.io"], "team-a.github.io")).toBe(true);
+    expect(includesSite(["example.com"], "badexample.com")).toBe(false);
     for (const site of ["kakaobank.com", "kbstar.com", "paypal.com", "toss.im", "chase.com", "wooribank.com"]) expect(isMoneySite(site), site).toBe(true);
     for (const site of ["github.com", "notion.so", "purchase-guide.org", "google.com", "wisecracker.dev", "citizen.org"]) expect(isMoneySite(site), site).toBe(false);
     expect(parseCode(code("https://wam.example.com/")).origin).toBe("https://wam.example.com");
@@ -88,6 +98,29 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
     expect((await (await sync(token, { kind: "bookmarks", bookmarks: [] })).json() as { error: string }).error).toContain("업데이트해야");
     expect(() => links.create("none", 1, "x", 1)).toThrow("찾을 수 없습니다");
     expect(() => links.create(null, 99, "x", 1)).toThrow("찾을 수 없습니다");
+  });
+
+  it("같은 사이트 아래에 WAM이 있으면 WAM의 로그인은 이 컴퓨터에도 다른 컴퓨터에도 넣지 않는다", async () => {
+    const cookies = ["wam.example.com", "a.wam.example.com", ".example.com", "shop.example.com"].map((domain) => ({ name: "s", value: domain, domain, path: "/" }));
+    const domains = (body: any): string[] => body.cookies.map((cookie: any) => cookie.domain);
+    reply = { status: 200, body: new TextEncoder().encode("{}"), contentType: "application/json" };
+    for (const [node, project] of [[null, 1], ["mac", 7]] as const) expect((await sync(links.create(node, project, "x", 1).token, { kind: "site", site: "example.com", cookies })).status).toBe(200);
+    expect(domains(received.at(-1)!.body)).toEqual([".example.com", "shop.example.com"]);
+    expect(domains(forwarded.at(-1)!.body)).toEqual([".example.com", "shop.example.com"]);
+  });
+
+  it("로그아웃한 뒤 늦게 도착한 옛 로그인은 버리고, 겹친 요청은 차례대로 넣는다", async () => {
+    const { token } = links.create(null, 1, "x", 1); const cookie = { name: "s", value: "old", domain: "example.com", path: "/" };
+    const start = received.length; const send = (order: number, cookies: object[]): Promise<Response> => sync(token, { kind: "site", site: "example.com", order, cookies });
+    expect((await send(20, [])).status).toBe(200);
+    expect((await send(10, [cookie])).status).toBe(200);
+    expect(received.slice(start).map((item) => item.body.cookies)).toEqual([[]]);
+    let open!: () => void; hold = new Promise((resolve) => { open = resolve; });
+    const slow = send(30, [cookie]); await new Promise((resolve) => setTimeout(resolve, 50));
+    const fast = send(40, []); await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(received).toHaveLength(start + 1);
+    open(); await Promise.all([slow, fast]); hold = undefined;
+    expect(received.slice(start + 1).map((item) => item.body.cookies.length)).toEqual([1, 0]);
   });
 
   it("고른 사이트가 아닌 쿠키, 잘못된 형식과 위험한 북마크는 받지 않는다", () => {
@@ -143,6 +176,19 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
       await popup.screenshot({ path: "artifacts/290-extension.png" });
       await site.goto(`http://www.shop.test:${port}/logout`);
       await vi.waitFor(() => expect(last().cookies).toEqual([]), { timeout: 10_000 });
+      // WAM이 꺼져 있으면 지웠다고 하지 않고, 연결될 때까지 기억했다가 지운다.
+      down = true;
+      const before = received.length;
+      await popup.getByRole("button", { name: "그만 보내기" }).click();
+      await popup.getByText("아직 WAM에서 지우지 못했습니다").waitFor();
+      await popup.getByText("WAM에 연결되면 지웁니다").waitFor();
+      await popup.screenshot({ path: "artifacts/290-extension-removing.png" });
+      down = false;
+      await popup.evaluate(() => (globalThis as any).chrome.alarms.create("flush", { delayInMinutes: 0.01 }));
+      await vi.waitFor(() => expect(received.slice(before).map((item) => item.body.cookies)).toEqual([[]]), { timeout: 8_000 });
+      await vi.waitFor(async () => expect(await popup.locator("#sites li").count()).toBe(0));
+      // 다시 보내다가 그만 보내면 바로 지운다.
+      await popup.evaluate(() => (globalThis as any).chrome.storage.local.set({ pending: { kind: "site", site: "shop.test" } }).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })));
       await popup.getByRole("button", { name: "그만 보내기" }).click();
       await popup.getByText("shop.test의 로그인을 WAM에서 지웠습니다.").waitFor();
       const count = received.length;
