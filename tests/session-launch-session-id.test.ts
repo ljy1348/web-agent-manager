@@ -70,6 +70,27 @@ describe("직접 띄운 CLI가 스스로 꺼질 때(#314)", () => {
     manager.close(); database.close();
   }, 3_000);
 
+  it("입력창을 기다리는 사이 빈 채팅이 끝나 지워져도 기다리던 쪽에 바로 이유를 알린다", async () => {
+    const { manager, chatId, database } = buildManager("codex", false);
+    manager.start(chatId, false);
+    const waiting = expect((manager as any).waitUntilReady(chatId, "codex")).rejects.toThrow("로그인이 필요합니다");
+    print("로그인이 필요합니다\r\n");
+    exit(0);
+    expect(database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)).toBeUndefined();
+    await waiting;
+    manager.close(); database.close();
+  }, 3_000);
+
+  it("서버를 끈 뒤 늦게 온 종료는 채팅의 상태를 바꾸지 않는다", async () => {
+    const { manager, chatId, database } = buildManager("codex", false);
+    manager.start(chatId, false);
+    manager.close();
+    exit(1);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running" });
+    database.close();
+  }, 3_000);
+
   it("정상으로 끝난 빈 채팅은 지우고, 서버를 끄는 중에는 상태를 건드리지 않는다", async () => {
     const { manager, chatId, database } = buildManager("codex", false);
     manager.start(chatId, false);

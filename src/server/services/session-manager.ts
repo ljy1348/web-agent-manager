@@ -235,14 +235,14 @@ export class SessionManager {
     this.slashCommands.delete(chatId);
     this.promptSubmittedAt.delete(chatId);
     this.promptPastingChats.delete(chatId);
-    this.exitScreens.delete(chatId);
+    this.exits.delete(chatId);
   }
 
   private readonly launchModels = new Map<number, LaunchModel>();
   private readonly terminals = new Map<number, ManagedTerminal>();
   private closed = false;
-  // 스스로 꺼진 CLI의 마지막 화면. 다시 켜면 지운다(#314).
-  private readonly exitScreens = new Map<number, string>();
+  // 스스로 꺼진 CLI가 남긴 이유. 마지막 출력까지 읽으면 채워진다. 빈 채팅은 바로 지워지므로 채팅 상태와 따로 둔다(#314).
+  private readonly exits = new Map<number, Promise<string>>();
   private readonly adapters: Map<Provider, ProviderAdapter>;
   private readonly inputQueues = new Map<number, Promise<unknown>>();
   private readonly cliQueueHolds = new Map<number, number>();
@@ -1271,8 +1271,8 @@ export class SessionManager {
     let menuSince = 0;
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
-      const exited = terminal ? undefined : this.exitScreens.get(chatId);
-      if (exited !== undefined) throw new Error(exitMessage(this.getAdapter(provider).displayLabel, exited));
+      const exit = terminal ? undefined : this.exits.get(chatId);
+      if (exit) throw new Error(exitMessage(this.getAdapter(provider).displayLabel, await exit));
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
       const snapshot = terminal ? this.captureSnapshot(chatId) : "";
       const adapter = this.getAdapter(provider);
@@ -1640,7 +1640,7 @@ export class SessionManager {
       rows: DEFAULT_ROWS,
     };
     this.terminals.set(chat.id, terminal);
-    this.exitScreens.delete(chat.id);
+    this.exits.delete(chat.id);
     // detectTerminalApproval은 원래 onData(새 출력 도착)에서만 돌았는데, 서버 재시작 등으로 이미
     // "한도 초과 → 대기 프롬프트로 복귀"까지 끝나 화면이 정적으로 멈춘 채팅을 재attach하면 그 뒤로
     // 새 출력이 전혀 없어 감지가 한 번도 안 돌아 rate_limit_waits에 영영 안 올라갔다(실사용 재현:
@@ -1669,7 +1669,8 @@ export class SessionManager {
       terminal.screen = undefined;
       // 껐다가 바로 켜면 옛 터미널의 종료가 새 터미널이 붙은 뒤에 온다. 새 터미널의 연결을 지우지 않는다(#246).
       const current = this.terminals.get(chat.id);
-      if (current && current !== terminal) { screen?.dispose(); return; }
+      // 서버를 끄며 끊은 연결도 채팅의 종료가 아니다.
+      if (this.closed || current && current !== terminal) { screen?.dispose(); return; }
       this.terminals.delete(chat.id);
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);
@@ -1679,14 +1680,12 @@ export class SessionManager {
       const { displayLabel } = this.getAdapter(chat.provider);
       this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? `${displayLabel}가 꺼졌습니다.` : null);
       // 마지막 출력까지 화면에 반영된 뒤에 꺼진 이유를 읽는다.
-      const explain = (): void => {
-        const reason = exitReason(screen?.visibleText() ?? "");
-        screen?.dispose();
-        if (this.closed || alive || wasStopping || this.terminals.has(chat.id) || !this.database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chat.id)) return;
-        this.exitScreens.set(chat.id, reason);
-        if (failed) this.setStatus(chat.id, "error", exitMessage(displayLabel, reason));
-      };
-      if (screen) screen.write("", explain); else explain();
+      const exit = new Promise<string>((resolve) => {
+        const read = (): void => { resolve(exitReason(screen?.visibleText() ?? "")); screen?.dispose(); };
+        if (screen) screen.write("", read); else read();
+      });
+      if (!alive && !wasStopping) this.exits.set(chat.id, exit);
+      if (failed) void exit.then((reason) => { if (!this.closed && this.exits.get(chat.id) === exit) this.setStatus(chat.id, "error", exitMessage(displayLabel, reason)); });
       // 프로세스가 사라지면 그 승인 요청에 응답해도 더 이상 전달할 대상이 없으므로, 승인 목록에
       // 방치되지 않게 자동으로 정리한다.
       if (!alive) {
