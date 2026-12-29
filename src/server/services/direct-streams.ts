@@ -13,7 +13,7 @@ interface DirectStreamsOptions {
   secure(socket: Duplex): TLSSocket;
   ready: "secure" | "secureConnect";
   max: number;
-  // 여기에 줄 선 요청이 없을 때 새 통로를 쓸, 바깥에서 기다리는 요청. 새 통로를 가져가면 true를 준다.
+  // 여기에서 기다리다 바깥으로 옮겨 간 요청. 먼저 기다렸으므로 새 통로를 먼저 준다. 가져가면 true를 준다.
   others?: { waiting(): number; offer(secure: TLSSocket): boolean };
 }
 
@@ -68,8 +68,9 @@ export class DirectStreams {
 
   private hand(secure: TLSSocket): void {
     if (this.closed || secure.destroyed) { secure.destroy(); return; }
+    if (this.options.others?.offer(secure)) return;
     const next = this.queue[0];
-    if (next) next(secure); else if (!this.options.others?.offer(secure)) this.idle.push(secure);
+    if (next) next(secure); else this.idle.push(secure);
   }
 
   // 통로를 열고 암호화가 끝날 때까지 기다린다. 다 쓴 통로가 닫히면 그 자리를 기다리던 요청에 준다.

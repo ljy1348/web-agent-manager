@@ -14,7 +14,6 @@ const run = promisify(execFile);
 export const REMOTE_SEND_TIMEOUT_MS = 150_000;
 const STATUS_TIMEOUT_MS = 15_000;
 const WAIT_POLL_MS = 2_000;
-const RESEND_LIMIT_MS = 15 * 60_000;
 const SEEN_REMINDER_MS = 10 * 60_000;
 
 // 접속 단계에서 난 오류의 코드. 이때는 요청이 상대에게 닿지 않은 것이 확실하다.
@@ -185,7 +184,7 @@ export class RemoteDelegationService {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
       .run(id, key, context.sourceChatId, context.project?.id ?? previous?.project_id ?? null, node.id, node.name, typeof params.provider === "string" ? params.provider : null, prompt, JSON.stringify(request), context.route ? JSON.stringify(context.route) : null, at, at);
     writeAudit(database, null, "agent.delegate_remote", "federation_node", node.id, { delegationId: id, sourceChatId: context.sourceChatId });
-    await this.refresh(id);
+    await this.refresh(id, true);
     const row = this.row(id)!;
     if (row.status === "failed") throw new Error(`${node.name}에 작업을 맡기지 못했습니다: ${row.error}`);
     return this.view(id);
@@ -242,16 +241,18 @@ export class RemoteDelegationService {
     await Promise.all(rows.map(({ id }) => this.refresh(id)));
   }
 
-  // 같은 작업을 동시에 두 번 확인하지 않는다.
-  private refresh(id: string): Promise<void> {
+  // 같은 작업을 동시에 두 번 확인하지 않는다. first는 막 적은 작업을 처음 보낼 때다.
+  private refresh(id: string, first = false): Promise<void> {
     const running = this.inFlight.get(id);
     if (running) return running;
-    const task = this.refreshOnce(id).finally(() => this.inFlight.delete(id));
+    const task = this.refreshOnce(id, first).finally(() => this.inFlight.delete(id));
     this.inFlight.set(id, task);
     return task;
   }
 
-  private async refreshOnce(id: string): Promise<void> {
+  // 처음 보낸 요청이 닿지 않은 것이 확실할 때만 맡기지 못한 것이다. 그 뒤로는 저쪽에서 시작됐을 수 있으므로, 시간이 지나거나 권한이 바뀌어도 실패로 보지 않고 같은 키로 다시 확인한다.
+  // 실패로 보면 하던 일을 다른 컴퓨터에 또 맡기게 된다.
+  private async refreshOnce(id: string, first: boolean): Promise<void> {
     const row = this.row(id);
     if (!row || row.status === "completed" || row.status === "failed") return;
     const node = this.dependencies.federation.list().find((item) => item.id === row.node_id);
@@ -263,15 +264,13 @@ export class RemoteDelegationService {
         ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
         : await this.call(row, "/agent-delegations/external", "POST", JSON.parse(row.request_json));
     } catch (error) {
-      // 상태만 볼 수 있게 바뀐 컴퓨터도 여기로 온다(#275). 작업은 그쪽에서 계속되므로 실패로 보고 다른 곳에 다시 맡기지 않는다.
-      // 저쪽에서 시작됐을 수 있으면 같은 키로 다시 물어 확인한다. 앞서 한 번이라도 그랬으면(offline_since) 이번에 접속하지 못했어도 마찬가지다.
-      const uncertain = maybeDelivered(error) || Boolean(row.offline_since) || this.now() - Date.parse(row.created_at) > REMOTE_SEND_TIMEOUT_MS;
-      if (row.status === "pending" && (!uncertain || this.now() - Date.parse(row.created_at) > RESEND_LIMIT_MS)) return this.fail(id, `컴퓨터에 연결하지 못했습니다. ${(error as Error).message}`);
-      if (!row.offline_since) this.update(id, { offline_since: this.timestamp() });
-      return;
+      // 상태만 볼 수 있게 바뀐 컴퓨터도 여기로 온다(#275).
+      if (first && !maybeDelivered(error)) return this.fail(id, `컴퓨터에 연결하지 못했습니다. ${(error as Error).message}`);
+      return this.unreachable(row);
     }
     const { status, body } = reply;
-    if (status === 502 || status === 503 || status === 504) { if (!row.offline_since) this.update(id, { offline_since: this.timestamp() }); return; }
+    // 중간의 서버가 대신 답했거나, 이 연결로는 더 물을 수 없다는 답이다. 맡긴 작업이 어떻게 됐는지는 알 수 없다.
+    if ([502, 503, 504].includes(status) || (!first && [401, 403].includes(status))) return this.unreachable(row);
     if (!body.delegation) {
       if (row.status === "pending") return this.fail(id, body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
       if (body.missing) return this.fail(id, "맡긴 채팅이 그 컴퓨터에서 삭제됐습니다.");
@@ -295,6 +294,9 @@ export class RemoteDelegationService {
     // 멈춘 뒤에야 채팅 번호를 알았으면 바로 닫는다. 실패하면 다음 주기에 다시 한다.
     if (row.stop_requested_at && !row.remote_chat_id && !done && !failed) await this.closeChat(this.row(id)!).catch(() => false);
   }
+
+  // 지금은 확인할 수 없다고 적는다. 다시 이어지면 결과를 가져온다.
+  private unreachable(row: RemoteRow): void { if (!row.offline_since) this.update(row.id, { offline_since: this.timestamp() }); }
 
   // 리뷰 모델로 고른 기록. 이어서 시킨 요청에는 없으므로 그 채팅에 처음 맡긴 기록을 본다.
   private reviewRoute(row: RemoteRow): string | null {

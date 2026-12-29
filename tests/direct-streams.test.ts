@@ -53,6 +53,16 @@ describe("직접 연결의 암호화된 통로 (#167, #334)", () => {
     streams.close();
   });
 
+  it("바깥으로 옮겨 가 더 오래 기다린 요청에 새 통로를 먼저 준다", async () => {
+    const order: string[] = []; const opening: FakeStream[] = []; let waiting = 1;
+    const { streams } = setup(32, (secure) => { opening.push(secure); }, { waiting: () => waiting, offer: () => { if (!waiting) return false; waiting -= 1; order.push("먼저 온 요청"); return true; } });
+    const later = streams.take(2_000).then(() => { order.push("나중에 온 요청"); });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    for (const secure of opening) { secure.emit("secure"); await new Promise((resolve) => setImmediate(resolve)); }
+    await later; expect(order).toEqual(["먼저 온 요청", "나중에 온 요청"]);
+    streams.close();
+  });
+
   it("처음 준비한 통로가 모두 실패해도, 바깥에서 기다리던 요청이 있으면 다시 열어 준다", async () => {
     let broken = true; const served: TLSSocket[] = []; let waiting = 1;
     const { streams } = setup(32, (secure) => { setTimeout(() => { if (broken) secure.destroy(); else secure.emit("secure"); }, 5); }, {

@@ -91,7 +91,7 @@ export type Installation = ReturnType<typeof installation>;
 export async function connect(here: Installation, pc: Installation) {
   here.database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, busy) VALUES (7, 1, 'claude', 'chat_7', 'running', '부모', 0)").run();
   // cut이면 요청은 저쪽에 닿지만 답을 받기 전에 끊긴다.
-  const link = { online: true, cut: false, authenticated: true, supported: true, nodes: [{ id: "node-1", name: "맥미니" }] as Array<{ id: string; name: string; access?: "view" | "full" }> };
+  const link = { online: true, cut: false, refused: false, authenticated: true, supported: true, nodes: [{ id: "node-1", name: "맥미니" }] as Array<{ id: string; name: string; access?: "view" | "full" }> };
   const app = express();
   app.use(express.json({ limit: "64mb" }));
   app.use((request: AuthenticatedRequest, _response, next) => {
@@ -119,6 +119,8 @@ export async function connect(here: Installation, pc: Installation) {
       // 실제 연결과 같은 허용 목록을 거쳐, 막힌 주소를 부르는 실수를 테스트가 놓치지 않게 한다(#173).
       assertRemoteRoute(target);
       if (link.nodes[0]?.access === "view") throw Object.assign(new Error("상태만 볼 수 있게 연결돼 있습니다."), { statusCode: 403 });
+      // 저쪽이 거절한 답이 그대로 온 때다.
+      if (link.refused) return { status: 403, body: new TextEncoder().encode(JSON.stringify({ error: "거절" })), contentType: "application/json" };
       if (!link.online) throw new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) });
       if (link.cut) { await call(target, method, body); throw new TypeError("fetch failed", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) }); }
       if (!link.supported) return { status: 200, body: new TextEncoder().encode("<!doctype html>"), contentType: "text/html" };

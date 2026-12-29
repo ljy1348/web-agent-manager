@@ -233,7 +233,10 @@ export class FederationService {
   private async send(node: FederationNode, path: string, init: RequestInit & { dispatcher?: Agent; duplex?: "half" }): Promise<globalThis.Response> {
     try {
       const reply = await fetch(`${node.base_url}/api${path}`, init as RequestInit);
-      this.noteAccess(node, reply.headers.get(ACCESS_HEADER));
+      const access = reply.headers.get(ACCESS_HEADER);
+      this.noteAccess(node, access);
+      // 권한이 줄어든 것을 이 답으로 처음 알았어도, 미리 알고 보내지 않은 때와 같은 오류로 알린다. 부르는 쪽이 둘을 따로 다루지 않게 한다.
+      if (reply.status === 403 && access === "view" && !allowedForView(init.method ?? "GET", path)) { await reply.body?.cancel().catch(() => undefined); throw viewOnlyError(); }
       return reply;
     } catch (error) {
       const cause = (error as Error).cause as (Error & { statusCode?: number }) | undefined;

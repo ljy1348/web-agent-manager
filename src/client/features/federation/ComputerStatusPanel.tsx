@@ -231,12 +231,15 @@ export function ComputerStatusPanel({ revision = 0, focus, onFocused, onAccess, 
   const [error, setError] = useState("");
   const firstRevision = useRef(revision);
 
+  // 서버가 준 목록은 모두 여기로 받는다. 권한은 목록의 주인에게도 알린다.
+  function receive(list: WatchedComputer[]): void { setComputers(list); onAccess?.(list); }
+
   useEffect(() => {
     let active = true;
     const load = async (ask: boolean): Promise<void> => {
       try {
         const data = await api(ask ? "/federation/computers/refresh" : "/federation/computers", ask ? { method: "POST" } : {});
-        if (active && Array.isArray(data.computers)) { setComputers(data.computers); onAccess?.(data.computers); setChannelReady(data.channelReady !== false); setHeartbeat(data.heartbeat ?? null); setError(""); }
+        if (active && Array.isArray(data.computers)) { receive(data.computers); setChannelReady(data.channelReady !== false); setHeartbeat(data.heartbeat ?? null); setError(""); }
       } catch (caught) {
         if (active) setError(caught instanceof Error ? caught.message : t("컴퓨터 상태를 불러오지 못했습니다."));
       }
@@ -255,7 +258,7 @@ export function ComputerStatusPanel({ revision = 0, focus, onFocused, onAccess, 
 
   async function change(id: string, path: string, body: unknown): Promise<void> {
     const data = await api(`/federation/computers/${encodeURIComponent(id)}${path}`, { method: "PUT", body: JSON.stringify(body) });
-    if (Array.isArray(data.computers)) setComputers(data.computers);
+    if (Array.isArray(data.computers)) receive(data.computers);
   }
 
   // 주소를 저장하거나(문자열) 연결을 끊는다(null).

@@ -201,6 +201,7 @@ test("상태를 조회하다 권한이 바뀐 것을 알면 아래 컴퓨터 카
   await page.getByRole("button", { name: "전체 새로고침" }).click();
   await expect(card.locator(".settings-status", { hasText: "보기만" })).toHaveCount(1);
   change("full");
-  await page.getByRole("button", { name: "전체 새로고침" }).click();
+  // 새로고침이 아니라 설정을 바꾸고 받은 답으로 알아도 같다.
+  await page.locator(".computer-status-card").nth(2).click(); await page.getByRole("radio", { name: /^상시/ }).check(); await page.getByRole("button", { name: "닫기" }).click();
   await expect(card.locator(".settings-status", { hasText: "보기만" })).toHaveCount(0);
 });

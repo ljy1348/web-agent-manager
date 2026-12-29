@@ -175,8 +175,8 @@ describe("링크로 연결하는 통로 #167", () => {
     expect(sockets.size).toBe(1);
     expect(pc.uplinks.setAccess(uplink.token_id, "view")).toBe(true);
     expect([sockets.size, closed]).toEqual([0, [uplink.id]]);
-    expect((await main.federation.request(node().id, "/projects")).status).toBe(403);
-    expect(node().access).toBe("view");
+    // 이 답으로 처음 알았어도, 알고 난 뒤 보내지 않은 때와 같은 오류다.
+    for (let time = 0; time < 2; time += 1) { await expect(main.federation.request(node().id, "/projects")).rejects.toMatchObject({ statusCode: 403 }); expect(node().access).toBe("view"); }
     await expect.poll(working.closed, { timeout: 4_000 }).toBe(true);
   }, 20_000);
 

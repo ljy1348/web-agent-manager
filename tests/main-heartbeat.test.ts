@@ -75,6 +75,17 @@ describe("메인이 꺼졌을 때 외부에서 알리기 (#274)", () => {
     expect(database.prepare("SELECT count(*) AS n FROM credential_vault_entries").get()).toEqual({ n: 1 });
   });
 
+  it("새 주소를 확인하는 사이 옛 주소로 보낸 신호의 결과는 새 설정에 적지 않는다", async () => {
+    const { database, dataDir } = await setup(); const answers: Array<{ url: string; done: (error?: Error) => void }> = [];
+    const beat = new MainHeartbeat(database, new CredentialVault(database, dataDir), { send: ({ url }: { url: string }) => new Promise((resolve, reject) => { answers.push({ url, done: (error) => error ? reject(error) : resolve({ status: 200, text: "OK" }) }); }) } as never);
+    cleanups.push(() => beat.stop());
+    const first = beat.configure(SECRET); answers[0].done(); await first;
+    const next = beat.configure(`${SECRET}-2`); const old = beat.beat();
+    expect(answers.map(({ url }) => url)).toEqual([SECRET, `${SECRET}-2`, SECRET]);
+    answers[1].done(); await next; answers[2].done(new Error("http_status_500")); await old;
+    expect(beat.status()).toMatchObject({ configured: true, error: null });
+  });
+
   it("나중에 실패하면 이유를 알리고, 나아지면 지운다", async () => {
     const { reply, create } = await setup(); const beat = create(); await beat.configure(SECRET);
     const { lastSuccessAt } = beat.status();

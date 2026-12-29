@@ -140,6 +140,23 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
   });
 
+  it("첫 답을 잃은 작업은 그 뒤 권한이 바뀌거나 오래 지나도 실패로 보지 않아, 다른 곳에 또 맡기지 않는다 (#275)", async () => {
+    link.cut = true; const sent = await send(); link.cut = false; const [node] = link.nodes;
+    const long = (): void => { main.database.prepare("UPDATE remote_delegations SET created_at = '2020-01-01T00:00:00.000Z'").run(); };
+    for (const change of [() => { link.refused = true; }, () => { link.refused = false; link.nodes = [{ ...node, access: "view" }]; }, () => { link.nodes = [node]; link.online = false; }]) {
+      change(); expect(await main.remote.status({ delegationId: sent.delegation.id })).toMatchObject({ delegation: { status: "pending", error: null } });
+      long(); expect(await main.remote.status({ delegationId: sent.delegation.id })).toMatchObject({ delegation: { status: "pending", error: null } });
+    }
+    link.online = true;
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } });
+    expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
+  });
+
+  it("처음부터 거절당한 작업은 시작되지 않았으므로 바로 알린다 (#275)", async () => {
+    link.refused = true;
+    await expect(send()).rejects.toThrow("거절");
+  });
+
   it("같은 요청이 준비 중에 다시 와도 채팅을 하나만 만든다", async () => {
     const body = { idempotencyKey: "main:again", prompt: "테스트를 고쳐 주세요.", depth: 1, provider: "codex", parentLabel: "메인 WAM", project: { name: "shop", remote: "github.com/team/shop" } };
     const bridge = pc.bridge();
