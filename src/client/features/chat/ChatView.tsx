@@ -15,6 +15,7 @@ import { BrowserPanel, BrowserRequests, useChatBrowser } from "../browser/Browse
 import { FilesView, type FileTarget } from "../files/FilesView";
 import { LimitHandoverNotice } from "./LimitHandover";
 import { TerminalPanel } from "../terminal/TerminalPanel";
+import { OpenElsewhereNotice } from "./OpenElsewhereNotice";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
 import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
@@ -135,7 +136,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
   const turnId = typeof message.turnId === "string" && message.turnId ? message.turnId : null;
   const showTurnActions = Boolean(turnId && !message.optimistic && message.role === "user" && (onForkTurn || onRewindBeforeTurn));
   return <article className={`message ${automatic ? "automatic" : message.role}${automatic || statusBadge ? "" : " no-head"}${stateClass}`}>
-    <small className="message-head"><span className={automatic ? undefined : "sr-only"}>{automatic ? `WAM 자동 메시지 · ${automatic.label}` : message.role === "user" ? "나" : "답변"}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
+    <small className="message-head"><span className={automatic ? undefined : "sr-only"}>{automatic ? `${automatic.source ?? "WAM 자동 메시지"} · ${automatic.label}` : message.role === "user" ? "나" : "답변"}</span>{statusBadge && <span className={`delivery-state ${statusBadge.className}`}>{statusBadge.label}</span>}</small>
     {display.primary && (automatic && automatic.summary !== null
       ? <details className="message-automatic"><summary>{automatic.summary}</summary><MessageBody content={automatic.body} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} /></details>
       : <MessageBody content={display.primary} projectId={project?.id} projectPath={project?.path} workspacePath={chat?.worktree_path} chatId={chat?.id} provider={chat?.provider} providerSessionId={chat?.provider_session_id} historyFile={chat?.history_file} onOpenProjectFile={onOpenProjectFile} onOpenChat={onOpenChat} />)}
@@ -1547,6 +1548,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         </div>
         {hasNewerMessages && <div className="return-latest"><button type="button" onClick={goToLatest}>최신 대화로</button></div>}
         {selectedChat && !viewOnly && (selectedChat.rate_limit_waiting || selectedChat.status === "stopped") && <LimitHandoverNotice key={`handover:${selectedChat.id}`} chat={selectedChat} onOpenChat={(chatId) => void onOpenChat(chatId)} />}
+        {selectedChat && !viewOnly && ["running", "resuming"].includes(selectedChat.status) && <OpenElsewhereNotice key={`elsewhere:${selectedChat.id}`} chat={selectedChat} providerLabel={selectedProvider.label} />}
         {selectedChat && !viewOnly && <PromptQueuePanel key={selectedChat.id} items={queuedPrompts ?? []} cliQueue={cliQueue} providerLabel={selectedProvider.label} canInterrupt onError={setSendError}
           onEdit={(entryId, nextText) => editQueuedPrompt(selectedChat.id, entryId, nextText)} onSendToCli={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId)} onInterruptSend={(entryId) => sendQueuedPromptNow(selectedChat.id, entryId, true)}
           onCancel={(entryId) => cancelQueuedPrompt(selectedChat.id, entryId)} onSendCliNow={() => sendCliQueueNow(selectedChat.id)} />}

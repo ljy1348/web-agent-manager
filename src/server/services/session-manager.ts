@@ -15,6 +15,7 @@ import type { Notifier } from "./notifier";
 import type { AgentAccountService } from "./agent-accounts";
 import type { CredentialVault } from "./credential-vault";
 import { writeAudit } from "../core/audit";
+import type { OpenElsewhere } from "../../shared/cross-session";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
@@ -229,6 +230,7 @@ export class SessionManager {
   private readonly adapters: Map<Provider, ProviderAdapter>;
   private readonly inputQueues = new Map<number, Promise<unknown>>();
   private readonly cliQueueHolds = new Map<number, number>();
+  private readonly openedElsewhere = new WeakMap<object, OpenElsewhere>();
   private readonly emptyExitCleanupTimers = new Map<number, NodeJS.Timeout>();
   // 중단 시 Claude가 자기 입력창에 복구해두는 텍스트를 정확한 길이만큼 Backspace로 지우기 위해 기억해둔다.
   private readonly lastPromptText = new Map<number, string>();
@@ -1436,6 +1438,16 @@ export class SessionManager {
     }
   }
 
+  // 켜 둔 대화가 다른 앱이나 터미널에도 열려 있는지 본다. agy는 켤 때 한 번만 알려 주므로 그 터미널이 끝날 때까지 기억한다(#296).
+  openElsewhere(chatId: number): OpenElsewhere | null {
+    const chat = this.getChat(chatId);
+    const terminal = this.terminals.get(chatId);
+    if (!terminal) return null;
+    const found = this.adapters.get(chat.provider)?.openElsewhere?.({ screen: this.captureSnapshot(chatId), historyFile: chat.history_file, sessionId: chat.provider_session_id }) ?? null;
+    if (found && chat.provider === "antigravity") this.openedElsewhere.set(terminal, found);
+    return found ?? this.openedElsewhere.get(terminal) ?? null;
+  }
+
   // CLI 대기열을 실제로 읽는다. 바로 보내기의 진행 확인은 숨긴 동안에도 이 값을 쓴다.
   private readCliQueue(chatId: number): CliQueueState {
     const empty = { items: [], canSendNow: false };
@@ -1471,7 +1483,8 @@ export class SessionManager {
     if (!terminal) throw new Error("실행 중인 터미널이 없습니다.");
     this.leaveCopyMode(terminal);
     const key = this.getAdapter(this.getChat(chatId).provider).cliSendNowKey?.(this.captureSnapshot(chatId));
-    if (!key || !this.readCliQueue(chatId).items.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
+    const before = this.readCliQueue(chatId).items;
+    if (!key || !before.length) throw new Error("지금은 CLI 대기열을 바로 보낼 수 없습니다. 이미 실행을 시작했을 수 있습니다.");
     if (key === "escape") sendTmuxEscape(terminal.tmuxName);
     else if (key === "agy_send_now") sendTmuxAgySendNow(terminal.tmuxName);
     else if (key === "grok_send_now") sendTmuxEnter(terminal.tmuxName);
@@ -1479,7 +1492,8 @@ export class SessionManager {
     writeAudit(this.database, user.id, "chat.cli_queue_send_now", "chat", chatId);
     for (const deadline = Date.now() + 5_000; Date.now() < deadline;) {
       await new Promise((resolve) => setTimeout(resolve, CLI_QUEUE_POLL_MS));
-      if (!this.readCliQueue(chatId).items.length || (key === "agy_send_now" && AGY_QUEUE_SENDING.test(this.captureSnapshot(chatId)))) return;
+      // 누른 뒤에 새로 들어온 글은 남아 있어도 된다. 누를 때 있던 글이 모두 나갔으면 보낸 것이다(#294).
+      if (!this.readCliQueue(chatId).items.some((item) => before.includes(item)) || (key === "agy_send_now" && AGY_QUEUE_SENDING.test(this.captureSnapshot(chatId)))) return;
     }
     throw new Error("CLI가 바로 보내기에 반응하지 않았습니다. 터미널 모드에서 확인해 주세요.");
   }

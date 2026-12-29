@@ -3,6 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { agySendNowKey, claudeSendNowKey, codexSendNowKey, readAgyCliQueue, readClaudeCliQueue, readCodexCliQueue } from "../src/server/providers/cli-queue";
+import { ClaudeAdapter } from "../src/server/providers/claude";
+import { CodexAdapter } from "../src/server/providers/codex";
+import { GrokAdapter } from "../src/server/providers/grok";
+import { automaticMessage, queuedText, splitMessageContent } from "../src/client/message-display";
 import { reconcileOptimisticMessages, withoutCliQueued } from "../src/client/message-display";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
 
@@ -85,5 +89,93 @@ describe("agy 대기열 (#226)", () => {
     const merged = { id: "m1", role: "user", content: "첫 글\n둘째 글\n  이어지는 줄", createdAt: "2026-12-25T08:56:17Z" };
     const result = reconcileOptimisticMessages([bubble("a", "첫 글"), bubble("b", "둘째 글\n이어지는 줄"), bubble("c", "둘째")], [merged]);
     expect(result.map(({ id }) => id)).toEqual(["m1", "c"]);
+  });
+});
+
+describe("다른 Claude 세션이 보낸 메시지(#294, #295)", () => {
+  let dir: string;
+  let file: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-peer-")); file = path.join(dir, "s.jsonl"); });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // Claude Code 2.1.358 두 개로 주고받은 실제 기록의 모양이다.
+  const tag = (body: string, hop = ""): string => `<cross-session-message from="uds:/tmp/cc-socks/1.sock"${hop && ` hop-chain="${hop}"`} from-name="리뷰 세션" from-mode="prompting">\n${body}\n</cross-session-message>`;
+  const line = (value: unknown): string => `${JSON.stringify(value)}\n`;
+  const read = (body: string, uuid = "a1"): string => line({ type: "attachment", uuid, timestamp: "2026-12-28T00:00:02Z", attachment: { type: "queued_command", commandMode: "prompt", isMeta: true, prompt: tag(body), origin: { kind: "peer", name: "리뷰 세션", body } } });
+  const user = (content: string): string => line({ type: "user", uuid: "u1", message: { role: "user", content } });
+  const queue = (...lines: string[]): string[] => { fs.appendFileSync(file, lines.join("")); return readClaudeCliQueue(file, same); };
+
+  it("넣을 때만 hop-chain이 붙어도 읽은 메시지를 지우고, 본문이나 보낸 곳이 다르면 남긴다", () => {
+    expect(queue(record("enqueue", tag("확인 부탁", "92257b3c0ee2b3f1758c2587")), record("enqueue", tag("다른 글", "92257b3c0ee2b3f1758c2587")), record("remove", tag("확인 부탁")))).toEqual([tag("다른 글", "92257b3c0ee2b3f1758c2587")]);
+    expect(queue(record("remove", tag("다른 글")))).toEqual([]);
+  });
+
+  it("내용 없는 꺼냄이 다른 글을 지웠으면 바로 뒤의 입력 기록으로 바로잡는다", () => {
+    expect(queue(record("enqueue", tag("먼저 온 글")), record("enqueue", "내가 보낸 요청"), record("dequeue"))).toEqual(["내가 보낸 요청"]);
+    expect(queue(user("내가 보낸 요청"))).toEqual([tag("먼저 온 글")]);
+    // 뺐다는 기록이 없어도 읽었다는 기록이 있으면 지운다.
+    expect(queue(read("먼저 온 글"))).toEqual([]);
+  });
+
+  it("같은 글을 두 번 보냈으면 하나를 읽어도 다른 하나는 남는다", () => {
+    expect(queue(record("enqueue", "계속"), record("enqueue", "계속"), record("remove", "계속"), line({ type: "attachment", attachment: { type: "queued_command", prompt: "계속" } }))).toEqual(["계속"]);
+    expect(queue(record("dequeue"), user("계속"))).toEqual([]);
+  });
+
+  it("작업 중에 읽은 것과 쉴 때 받은 것 모두 보낸 세션의 이름과 함께 대화에 남기고, 사용자 글과 구분한다", () => {
+    const idle = `Another Claude session sent a message:\n${tag("쉬는 동안 온 글")}\n\nThis came from another Claude session — not typed by your user`;
+    fs.writeFileSync(file, [
+      line({ type: "user", uuid: "u0", sessionId: "s", cwd: "/w", timestamp: "2026-12-28T00:00:01Z", origin: { kind: "human" }, message: { role: "user", content: "시작" } }), read("작업 중에 온 글"),
+      line({ type: "user", uuid: "u2", isMeta: true, timestamp: "2026-12-28T00:00:03Z", origin: { kind: "peer" }, message: { role: "user", content: idle } }),
+      line({ type: "user", uuid: "u3", timestamp: "2026-12-28T00:00:04Z", origin: { kind: "human" }, message: { role: "user", content: `이 태그가 뭐야? ${tag("예시")}` } }),
+    ].join(""));
+    const messages = new ClaudeAdapter("", {}).parseHistoryFile(file)!.messages;
+    expect(messages.map(({ role, kind, content, sender }) => [role, kind, content.slice(0, 9), sender])).toEqual([
+      ["user", "text", "시작", undefined], ["system", "peer_message", "작업 중에 온 글", "리뷰 세션"], ["system", "peer_message", "쉬는 동안 온 글", "리뷰 세션"], ["user", "text", "이 태그가 뭐야?", undefined],
+    ]);
+    expect(automaticMessage(messages[1])).toEqual({ source: "다른 Claude 세션", label: "리뷰 세션", summary: null, body: "작업 중에 온 글" });
+    expect(splitMessageContent(messages[1]).primary).toBe("작업 중에 온 글");
+    expect(queuedText(tag("대기 중", "92257b3c0ee2b3f1758c2587"))).toEqual({ sender: "다른 Claude 세션(리뷰 세션)이 보낸 메시지", body: "대기 중" });
+    expect(queuedText("내 요청")).toEqual({ sender: null, body: "내 요청" });
+  });
+});
+
+describe("같은 대화가 다른 곳에도 열려 있는지(#296)", () => {
+  let dir: string;
+  beforeEach(() => { dir = fs.mkdtempSync(path.join(os.tmpdir(), "cli-open-")); });
+  afterEach(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // 살아 있는 프로세스 두 개로는 이 시험과 부모 프로세스를 쓴다.
+  const alive = [process.pid, process.ppid];
+
+  it("Claude는 살아 있는 세션 파일이 둘 이상일 때만, 어디에 열렸는지와 함께 알린다", () => {
+    const historyFile = path.join(dir, "projects/w/s1.jsonl");
+    fs.mkdirSync(path.join(dir, "sessions"), { recursive: true });
+    const write = (name: string, value: object): void => fs.writeFileSync(path.join(dir, "sessions", `${name}.json`), JSON.stringify({ sessionId: "s1", kind: "interactive", entrypoint: "cli", ...value }));
+    const check = () => new ClaudeAdapter("", {}).openElsewhere({ screen: "", historyFile, sessionId: "s1" });
+    write("a", { pid: alive[0] });
+    write("dead", { pid: 2 ** 22 + 1 });
+    write("bg", { pid: alive[1], kind: "bg" });
+    write("other", { pid: alive[1], sessionId: "s2" });
+    expect(check()).toBeNull();
+    write("b", { pid: alive[1] });
+    expect(check()).toEqual({ where: "terminal", blocked: false });
+    write("b", { pid: alive[1], entrypoint: "claude-desktop" });
+    expect(check()).toEqual({ where: "app", blocked: false });
+    // 번호만 물려받은 다른 프로세스는 세지 않는다.
+    if (process.platform === "linux") { write("b", { pid: alive[1], procStart: "1" }); expect(check()).toBeNull(); }
+  });
+
+  it("Grok은 켜 둔 목록에서, Codex와 agy는 CLI가 보여주는 안내에서 안다", () => {
+    const historyFile = path.join(dir, "sessions/w/g1/chat_history.jsonl");
+    const list = (pids: number[]): void => fs.writeFileSync(path.join(dir, "active_sessions.json"), JSON.stringify(pids.map((pid) => ({ session_id: "g1", pid }))));
+    const grok = () => new GrokAdapter().openElsewhere({ screen: "", historyFile, sessionId: "g1" });
+    expect(grok()).toBeNull();
+    list([alive[0], 2 ** 22 + 1]);
+    expect(grok()).toBeNull();
+    list(alive);
+    expect(grok()).toEqual({ where: "terminal", blocked: false });
+    expect(new CodexAdapter().openElsewhere({ screen: "  🔒  This conversation is open in another app        r to retry\n      Close it there and press R to continue here." })).toEqual({ where: "unknown", blocked: true });
+    expect(new CodexAdapter().openElsewhere({ screen: "› Ask Codex to do anything" })).toBeNull();
+    expect(new AntigravityAdapter().openElsewhere({ screen: "⚠ Conversation already open\n  ⎿  When you opened this conversation it was already open in another CLI instance on this machine." })).toEqual({ where: "terminal", blocked: false });
+    expect(new AntigravityAdapter().openElsewhere({ screen: "> 대화 내용 Conversation already open" })).toBeNull();
   });
 });

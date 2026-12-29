@@ -1,3 +1,4 @@
+import type { OpenElsewhere } from "../../shared/cross-session";
 import type { CliSendNowKey } from "./cli-queue";
 import type { Provider, UsageRecord } from "../../shared/types";
 import type { ProviderUsageCollector } from "./usage-collector";
@@ -65,6 +66,8 @@ export interface HistoryMessage {
   content: string;
   createdAt: string;
   tokenUsage?: HistoryTokenUsage;
+  // 다른 세션이 보낸 메시지(kind: "peer_message")면 그 세션의 이름(#295).
+  sender?: string | null;
   // 공급자가 턴 ID를 기록하는 경우(예: Codex rollout의 turn_id) 특정 턴 기준 네이티브 분기·되감기에 쓴다.
   turnId?: string | null;
 }
@@ -307,6 +310,8 @@ export interface ProviderAdapter {
   cliStartedAt?(file: string, sessionId: string): number | null;
   // WAM 밖에서 이 대화를 켜 둔 CLI가 지금 답변을 만드는 중인지. 켜 둔 CLI를 찾지 못하면 null(#151).
   isWorkingElsewhere?(file: string, sessionId: string): boolean | null;
+  // WAM이 켜 둔 대화가 다른 앱이나 터미널에도 열려 있는지. 아니면 null(#296).
+  openElsewhere?(context: { screen: string; historyFile: string | null; sessionId: string | null }): OpenElsewhere | null;
   // append-only JSONL의 새 레코드만 기존 파싱 결과에 합친다. 불완전하면 undefined로 전체 재파싱을 요청한다.
   appendHistoryLines?(file: string, previous: HistorySession, lines: string[]): HistorySession | undefined;
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision;

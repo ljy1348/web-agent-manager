@@ -4,7 +4,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
 import { agyForkOrigin, agyTranscriptFile, findAgyFork, agyWorkspaceUri, relocateAgyWorkspace } from "./antigravity-fork";
-import { AGY_QUEUE_FOOTER, agySendNowKey, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
+import { AGY_QUEUE_FOOTER, agySendNowKey, agyOpenElsewhere, readAgyCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { OpenElsewhere } from "../../shared/cross-session";
 import type { ApprovalHint, ApprovalHintOption, BackgroundTaskState, HistoryMessage, HistorySession, HistorySyncContext, HistorySyncDecision, HistoryTokenEvent, HistoryTokenUsage, ModelOptions, ProviderAdapter, ProviderLaunch, ProviderLaunchProfile, TmuxIO } from "./provider";
 import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startBackgroundTask, upsertTokenEvent } from "./provider";
 import type { UsageRecord } from "../../shared/types";
@@ -674,6 +675,11 @@ export class AntigravityAdapter implements ProviderAdapter {
   }
 
   // agy가 Alt+M을 안내할 때만 바로 보내기를 쓴다(#226).
+  // WAM이 두 번째로 열었을 때만 안다. 먼저 연 쪽에는 CLI가 아무 흔적도 남기지 않는다(#296).
+  openElsewhere({ screen }: { screen: string }): OpenElsewhere | null {
+    return agyOpenElsewhere(screen) ? { where: "terminal", blocked: false } : null;
+  }
+
   cliSendNowKey(screen: string): CliSendNowKey | null {
     return agySendNowKey(screenLines(screen).join("\n"));
   }

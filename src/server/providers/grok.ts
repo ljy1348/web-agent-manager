@@ -10,6 +10,8 @@ import { isExpiredResetTime } from "./usage-utils";
 import { collectGrokModelOptions, collectGrokUsage } from "./grok-usage-collector";
 import { readShellModeDraft } from "./shell-mode";
 import { grokSendNowKey, readGrokCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { OpenElsewhere } from "../../shared/cross-session";
+import { isSameProcessAlive } from "../core/process-alive";
 import { answerGrokPlan, answerGrokQuestion, grokQuestionHint, readGrokPlan, readGrokQuestion, readGrokRateLimit } from "./grok-question";
 
 // Grok은 세션 하나를 파일이 아니라 디렉터리로 저장한다(`<기록루트>/<URL인코딩 cwd>/<세션UUID>/`).
@@ -762,6 +764,15 @@ export class GrokAdapter implements ProviderAdapter {
 
   readCliQueue({ screen }: { screen: string; historyFile: string | null }): string[] {
     return readGrokCliQueue(stripAnsi(screen));
+  }
+
+  // 켜 둔 Grok은 모두 active_sessions.json에 적힌다. 꺼진 뒤 남은 줄은 세지 않는다(#296).
+  openElsewhere({ historyFile, sessionId }: { screen: string; historyFile: string | null; sessionId: string | null }): OpenElsewhere | null {
+    if (!historyFile || !sessionId) return null;
+    try {
+      const rows = JSON.parse(fs.readFileSync(path.resolve(historyFile, "../../../../active_sessions.json"), "utf8")) as Array<{ session_id?: string; pid?: number; pid_start?: number }>;
+      return rows.filter((row) => row.session_id === sessionId && isSameProcessAlive(row.pid, row.pid_start)).length > 1 ? { where: "terminal", blocked: false } : null;
+    } catch { return null; }
   }
 
   cliSendNowKey(screen: string): CliSendNowKey | null {

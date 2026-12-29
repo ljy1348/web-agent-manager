@@ -1,9 +1,11 @@
 import { parseDiffFiles } from "./lib/diff-parse";
+import { parseCrossSessionMessage } from "../shared/cross-session";
 
 interface DisplayMessage {
   role?: string;
   kind?: string;
   content?: string;
+  sender?: string | null;
 }
 
 export function normalizePromptForMatch(value: unknown): string {
@@ -179,6 +181,8 @@ export function reconcileOptimisticMessages(
 
 export interface AutomaticMessage {
   label: string;
+  // 보낸 쪽. 없으면 WAM이 넣은 글이다.
+  source?: string;
   // 접힌 상태로 보여줄 한 줄. null이면 본문(body)을 펼쳐 보여준다.
   summary: string | null;
   body: string;
@@ -188,6 +192,7 @@ const DELEGATION_FOOTER = /\s+---\s+(?:\[WAM 오케스트레이션 안내\][\s\S
 
 // WAM이 입력창에 대신 넣은 토론·위임 메시지를 알아본다. CLI 기록에는 사람이 친 것과 똑같이 남아 문구로 구분한다(#106).
 export function automaticMessage(message: DisplayMessage): AutomaticMessage | null {
+  if (message.kind === "peer_message") return { label: message.sender || "이름 없음", source: "다른 Claude 세션", summary: null, body: String(message.content ?? "").trim() };
   if (message.role !== "user") return null;
   const body = String(message.content ?? "").trim();
   const line = (name: string): string => body.match(new RegExp(`^${name}: (.+)$`, "m"))?.[1] ?? "";
@@ -219,6 +224,12 @@ export function automaticMessage(message: DisplayMessage): AutomaticMessage | nu
   return null;
 }
 
+// CLI 대기열의 글을 보여줄 모양으로 바꾼다. 다른 세션이 보낸 것이면 보낸 쪽을 함께 돌려준다(#295).
+export function queuedText(text: string): { sender: string | null; body: string } {
+  const peer = parseCrossSessionMessage(text);
+  return peer ? { sender: peer.name ? `다른 Claude 세션(${peer.name})이 보낸 메시지` : "다른 Claude 세션이 보낸 메시지", body: peer.body } : { sender: null, body: text };
+}
+
 export interface MessageDisplay {
   primary: string;
   details: string[];
@@ -233,7 +244,7 @@ const RAW_CHANGE = /(?:^|\n)(?:diff --git |--- a\/|\*\*\* Begin Patch)/m;
 export function splitMessageContent(message: DisplayMessage): MessageDisplay {
   const content = String(message.content ?? "").trim();
   const kind = String(message.kind ?? "");
-  const detailOnly = message.role === "tool" || message.role === "system";
+  const detailOnly = message.role === "tool" || (message.role === "system" && kind !== "peer_message");
   if (detailOnly) {
     const detailLabel = kind === "project_instructions" ? "프로젝트 지침 보기" : kind === "local_command" ? "로컬 명령 실행 보기" : kind === "task_notification" ? "백그라운드 작업 알림 보기" : kind === "skill_instructions" ? "스킬 설명 보기(자동 입력)" : kind === "cli_note" ? "CLI 자동 안내 보기" : kind === "compact_summary" ? "컨텍스트 요약 보기(자동 생성, 실제 발화 아님)" : message.role === "system" ? "시스템 정보 보기" : "도구 실행 내용 보기";
     return { primary: "", details: content ? [content] : [], detailLabel };

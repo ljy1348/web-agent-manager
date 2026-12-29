@@ -1,6 +1,8 @@
 import { emptyLostRecordState, recoverLostRecords, type LostRecordState } from "./claude-lost-records";
 import fs from "node:fs";
 import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-queue";
+import { parseCrossSessionMessage, type OpenElsewhere } from "../../shared/cross-session";
+import { isProcessAlive, isSameProcessAlive } from "../core/process-alive";
 import { answerClaudeQuestion, readClaudeQuestion } from "./claude-question";
 import { questionHint } from "./screen-question";
 import os from "node:os";
@@ -135,11 +137,18 @@ function unwrapPastedContent(text: string): string {
   return unwrapped === text ? text : unwrapped.trim();
 }
 
+// 다른 Claude 세션이 보낸 메시지를 태그와 안내문 없이 보낸 세션의 이름과 함께 남긴다(#295).
+function peerMessage(content: string, id: string, createdAt: string): HistoryMessage | null {
+  const peer = parseCrossSessionMessage(content);
+  return peer && { id, role: "system", kind: "peer_message", content: peer.body, createdAt, sender: peer.name };
+}
+
 // 작업 중에 사람이 보낸 입력을 담은 queued_command 첨부를 user 메시지로 바꾼다(작업 알림·서브에이전트 보고는 제외).
 function parseClaudeQueuedPrompt(record: Record<string, unknown>, line: string): HistoryMessage | null {
   const attachment = record.attachment && typeof record.attachment === "object" ? record.attachment as Record<string, unknown> : null;
   if (!attachment || attachment.type !== "queued_command" || attachment.commandMode !== "prompt") return null;
   const origin = attachment.origin && typeof attachment.origin === "object" ? (attachment.origin as Record<string, unknown>).kind : undefined;
+  if (origin === "peer") return peerMessage(extractContent(attachment.prompt), String(record.uuid ?? fallbackId(line)), String(attachment.timestamp ?? record.timestamp ?? new Date().toISOString()));
   if (origin !== "human") return null;
   const content = unwrapPastedContent(extractContent(attachment.prompt));
   if (!content.trim()) return null;
@@ -166,6 +175,9 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   const typedSkill = type === "user" && !isToolResultOnly(rawContent) ? typedSkillCommand(recordedContent) ?? typedShellCommand(recordedContent) : null;
   const content = typedSkill ?? (type === "user" ? claudeFileDiff(record) : null) ?? recordedContent;
   if (!content) return null;
+  // 쉬는 동안 받은 세션 간 메시지. 사람이 태그를 직접 쓴 글과 섞이지 않게 CLI가 넣은 턴만 본다(#295).
+  const peer = type === "user" && record.isMeta === true ? peerMessage(content, String(record.uuid ?? fallbackId(line)), String(record.timestamp ?? new Date().toISOString())) : null;
+  if (peer) return peer;
   const isProgressUpdate = type === "assistant" && !extractContent(rawContent);
   const isToolResult = type === "user" && isToolResultOnly(rawContent);
   const isTaskNotif = type === "user" && !isToolResult && isTaskNotification(content);
@@ -394,11 +406,6 @@ function readClaudeCliStartedAt(configDir: string | undefined, sessionId: string
   return started.length ? Math.max(...started) : null;
 }
 
-// 그 번호의 프로세스가 살아 있는지 본다. 권한이 없어 거절된 것도 살아 있는 것이다.
-function isProcessAlive(pid: unknown): boolean {
-  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
-  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
-}
 
 export function readClaudeSessionDisplayNames(configDir?: string): Map<string, string> {
   const base = configDir || process.env.CLAUDE_CONFIG_DIR?.trim() || path.join(os.homedir(), ".claude");
@@ -1053,6 +1060,15 @@ export class ClaudeAdapter implements ProviderAdapter {
   isWorkingElsewhere(file: string, sessionId: string): boolean | null {
     const states = claudeCliSessions(claudeConfigDirForHistoryFile(file), sessionId).filter((item) => typeof item.status === "string" && isProcessAlive(item.pid));
     return states.length ? states.some((item) => item.status === "busy") : null;
+  }
+
+  // 켜 둔 CLI마다 파일을 하나씩 남기므로, 살아 있는 것이 둘 이상이면 WAM 말고 다른 곳에도 열린 것이다(#296).
+  openElsewhere({ historyFile, sessionId }: { screen: string; historyFile: string | null; sessionId: string | null }): OpenElsewhere | null {
+    if (!historyFile || !sessionId) return null;
+    const open = claudeCliSessions(claudeConfigDirForHistoryFile(historyFile), sessionId).filter((item) => item.kind !== "bg" && isSameProcessAlive(item.pid, item.procStart));
+    if (open.length < 2) return null;
+    const entry = open.map((item) => String(item.entrypoint ?? ""));
+    return { where: entry.some((name) => /desktop/.test(name)) ? "app" : entry.some((name) => /vscode|jetbrains|ide/.test(name)) ? "editor" : "terminal", blocked: false };
   }
 
   parseHistoryFile(file: string, endByteOffset?: number): HistorySession | null {

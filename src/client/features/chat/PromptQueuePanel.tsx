@@ -2,6 +2,7 @@ import React, { useState } from "react";
 import { ChevronDown, ChevronUp } from "lucide-react";
 import type { Json } from "../../types";
 import type { CliQueueState } from "../../../shared/types";
+import { queuedText } from "../../message-display";
 
 const COLLAPSED_KEY = "web_agent_manager_queue_collapsed";
 
@@ -68,7 +69,10 @@ export function PromptQueuePanel(props: PromptQueuePanelProps): React.JSX.Elemen
             void run("cli", props.onSendCliNow, "바로 실행하지 못했습니다.");
           }}>{busyId === "cli" ? "보내는 중…" : "멈추고 바로 실행"}</button>}
         </div>
-        {cliOpen && cliQueue.items.map((text, index) => <p className="queued-prompt-text" key={`${index}:${text.slice(0, 40)}`}>{text}</p>)}
+        {cliOpen && cliQueue.items.map((text, index) => {
+          const { sender, body } = queuedText(text);
+          return <p className="queued-prompt-text" key={`${index}:${text.slice(0, 40)}`}>{sender && <small>{sender}</small>}{body}</p>;
+        })}
       </div>}
       {items.length > 0 && <div className="queue-group" role="group" aria-label="WAM 대기열">
         <div className="queue-group-head">

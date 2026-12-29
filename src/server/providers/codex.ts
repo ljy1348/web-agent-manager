@@ -1,5 +1,6 @@
 import fs from "node:fs";
-import { codexSendNowKey, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
+import { codexSendNowKey, codexOpenElsewhere, readCodexCliQueue, type CliSendNowKey } from "./cli-queue";
+import type { OpenElsewhere } from "../../shared/cross-session";
 import { answerCodexQuestion, readCodexQuestion } from "./codex-question";
 import { questionHint } from "./screen-question";
 import os from "node:os";
@@ -1013,6 +1014,11 @@ export class CodexAdapter implements ProviderAdapter {
   }
 
   // Codex가 "멈추고 바로 보내기"를 안내할 때만 Esc를 쓴다(#133).
+  // 두 번째로 연 화면은 읽기만 된다(#296).
+  openElsewhere({ screen }: { screen: string }): OpenElsewhere | null {
+    return codexOpenElsewhere(screen) ? { where: "unknown", blocked: true } : null;
+  }
+
   cliSendNowKey(screen: string): CliSendNowKey | null {
     return codexSendNowKey(screen);
   }

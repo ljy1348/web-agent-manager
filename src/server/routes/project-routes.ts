@@ -515,6 +515,10 @@ function resolvePinnedPreset(
       next(error);
     }
   });
+  // 켜 둔 대화가 다른 앱이나 터미널에도 열려 있는지 알려 준다(#296).
+  router.get("/chats/:id/open-elsewhere", requireAdmin, (request, response, next) => {
+    try { response.json({ elsewhere: sessions.openElsewhere(Number(request.params.id)) }); } catch (error) { next(error); }
+  });
   // DB에 미러링하지 않고 매 요청 JSONL을 다시 읽어 응답한다(history-cache가 파일 변경 없으면 재파싱을 건너뜀).
   // before=<messageId>로 그 이전 구간을 커서 페이지네이션하여, 세션이 아무리 길어도 응답 크기를 제한한다.
   router.get("/chats/:id/messages", (request, response, next) => {
