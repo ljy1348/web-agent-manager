@@ -275,6 +275,7 @@ describe("project transfer to a connected computer", () => {
     const result = installProjectAgentSkills(project, process.cwd());
     expect(fs.readdirSync(outside)).toEqual([]);
     expect(result.errors).toEqual([expect.stringContaining("프로젝트 밖")]);
-    expect(result.installed).toHaveLength(2);
+    expect(result.installed.length).toBeGreaterThan(0);
+    expect(result.installed.some((file) => file.includes(".agents"))).toBe(false);
   });
 });

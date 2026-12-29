@@ -93,7 +93,9 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
 
   it("사용자가 실행한 결과를 같은 프로젝트의 에이전트가 읽고, 다른 프로젝트에는 보이지 않는다", async () => {
     const { shells } = service.create(1, 1);
-    expect(shells).toMatchObject([{ number: 1, cwd: path.join(root, "work"), direct: false }]);
+    expect(shells).toMatchObject([{ number: 1, direct: false }]);
+    // 셸이 막 켜지는 순간에는 tmux 서버의 폴더가 잠깐 보인다.
+    await until(() => service.state(1).shells[0].cwd === path.join(root, "work"));
     await type(shells[0].id, "echo $((40+2))-ok\r", "42-ok");
     await until(() => output.includes("42-ok"));
     expect(service.agentRead(3, {})).toMatchObject({ terminal: 1, content: expect.stringContaining("42-ok"), terminals: [{ terminal: 1, command: "" }] });

@@ -1,4 +1,4 @@
-import { PROVIDER_IDS } from "../../shared/providers";
+import { PROVIDER_IDS, supportsFeature } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import net from "node:net";
@@ -55,7 +55,6 @@ const UNKNOWN_REVIEW_LIMIT_MS = 60 * 60_000;
 const LIMIT_RECOVERY_GRACE_MS = 60 * 60_000;
 const MAX_LIMIT_WAIT_MS = 8 * 24 * 60 * 60_000;
 // 한도를 화면에만 알리는 공급자는 턴이 끝난 뒤 화면에서 찾을 때까지 결과를 확정하지 않는다.
-const SCREEN_LIMIT_PROVIDERS = new Set<Provider>(["grok", "antigravity"]);
 const LIMIT_SCREEN_DELAY_MS = 5_000;
 const LIMIT_SCREEN_SLACK_MS = 60_000;
 const MAX_DELEGATION_TIMEOUT_SECONDS = 900;
@@ -1160,7 +1159,7 @@ export class AgentBridge {
     } else if (!stop || turn.endedAt) {
       // 사용자가 직접 이어서 끝냈으면 남은 대기로 "계속"을 또 보내지 않는다.
       if (row && turn.endedAt) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, row.created_at);
-      return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
+      return !supportsFeature("limitRecord", chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
     }
     // 여기부터는 한도로 멈춰 있고, 멈춘 지점 뒤에 끝난 턴이 없다.
     const known = current!;
