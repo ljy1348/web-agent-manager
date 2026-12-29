@@ -166,5 +166,6 @@ describe("전체 암호화 백업과 빈 환경 복구", () => {
     expect((restored.prepare("SELECT COUNT(*) AS count FROM chats").get() as { count: number }).count).toBe(5_000);
     restored.close();
     expect(elapsed).toBeLessThan(5_000);
-  }, 10_000);
+    // 자료를 만드는 시간은 기준에 넣지 않는다. 느린 CI에서는 준비만으로 10초를 넘기도 한다.
+  }, 60_000);
 });
