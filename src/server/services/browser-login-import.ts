@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { BrowserContext } from "playwright-core";
+import type { BrowserCookie, CdpContext, CookieInput } from "./browser-cdp";
 import { belongsTo, isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { hostOf, siteOf } from "./browser-rules";
 
@@ -7,7 +7,7 @@ const MAX_COOKIES = 500;
 const MAX_COOKIE_CHARS = 8_192;
 const MAX_BOOKMARKS = 1_000;
 
-export type ImportedCookie = Parameters<BrowserContext["addCookies"]>[0][number];
+export type ImportedCookie = CookieInput;
 export interface Bookmark { title: string; url: string }
 // from은 보낸 브라우저다. renewed는 앞서 보낸 뒤로 지워진 쿠키 없이 값만 바뀌었다는 뜻이다. 없으면 다른 계정일 수 있다고 본다.
 export type LoginImport = { kind: "site"; site: string; cookies: ImportedCookie[]; from: string; renewed: boolean } | { kind: "bookmarks"; bookmarks: Bookmark[] } | { kind: "clear" };
@@ -46,40 +46,40 @@ export function withoutOwnLogin(body: unknown, ownUrls: readonly string[]): unkn
 }
 
 // 고른 도메인의 쿠키를 지운다.
-async function removeCookies(context: BrowserContext, chosen: (domain: string) => boolean): Promise<void> {
+async function removeCookies(context: CdpContext, chosen: (domain: string) => boolean): Promise<void> {
   const domains = [...new Set((await context.cookies()).map(({ domain }) => domain).filter(chosen))];
   if (domains.length) await context.clearCookies({ domain: new RegExp(`^(?:${domains.map((domain) => domain.replace(/[^\w-]/g, "\\$&")).join("|")})$`) });
 }
 
-type StoredCookie = Awaited<ReturnType<BrowserContext["cookies"]>>[number];
+type StoredCookie = BrowserCookie;
 const cookieKey = ({ name, domain, path }: { name: string; domain?: string; path?: string }): string => JSON.stringify([name, domain, path]);
 const fingerprint = (cookie: StoredCookie): string => crypto.createHash("sha256").update(JSON.stringify([cookieKey(cookie), cookie.value])).digest("base64url");
 
 // 예전 규칙으로 함께 받았지만 지금은 다른 사이트인 쿠키의 지문. 어느 것을 더 보낼지는 사용자가 사이트마다 다시 고른다. kept는 그 뒤에 다시 고른 사이트다.
-export async function legacyCookies(context: BrowserContext, names: string[], kept: string[]): Promise<string[]> {
+export async function legacyCookies(context: CdpContext, names: string[], kept: string[]): Promise<string[]> {
   return (await context.cookies()).filter(({ domain }) => !kept.includes(siteOfHost(domain)) && names.some((name) => belongsTo(domain, name) && (siteOfHost(domain) !== name || isSharedDomain(name)))).map(fingerprint);
 }
 
 // 지문이 같은 쿠키만 지우고, 있었던 수를 준다. 그 뒤에 새로 한 로그인은 값이 달라 건드리지 않는다.
-export async function removeExact(context: BrowserContext, fingerprints: string[], kept: string[]): Promise<number> {
+export async function removeExact(context: CdpContext, fingerprints: string[], kept: string[]): Promise<number> {
   const found = (await context.cookies()).filter((cookie) => !kept.includes(siteOfHost(cookie.domain)) && fingerprints.includes(fingerprint(cookie)));
   for (const { name, domain, path } of found) await context.clearCookies({ name, domain, path });
   return found.length;
 }
 
 // 받은 쿠키가 모두 이미 있던 것이면 참이다. 새 이름이 있으면 새로 로그인했을 수 있다.
-export async function hasAll(context: BrowserContext, received: ImportedCookie[]): Promise<boolean> {
+export async function hasAll(context: CdpContext, received: ImportedCookie[]): Promise<boolean> {
   const present = new Set((await context.cookies()).map(cookieKey));
   return received.every((cookie) => present.has(cookieKey(cookie)));
 }
 
 // 브라우저에 실제로 있는 그 사이트의 쿠키 수
-export async function countCookies(context: BrowserContext, site: string): Promise<number> {
+export async function countCookies(context: CdpContext, site: string): Promise<number> {
   return (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site).length;
 }
 
 // 그 사이트의 쿠키를 받은 것으로 바꾸고, 실제로 들어간 수를 준다. 지운 로그인이 남지 않게 먼저 비운다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
-export async function replaceCookies(context: BrowserContext, site: string, received: ImportedCookie[]): Promise<number> {
+export async function replaceCookies(context: CdpContext, site: string, received: ImportedCookie[]): Promise<number> {
   await removeCookies(context, (domain) => siteOfHost(domain) === site);
   const cookies = received.filter(({ domain }) => siteOfHost(domain!) === site);
   if (!cookies.length) return 0;

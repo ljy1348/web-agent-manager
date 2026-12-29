@@ -283,7 +283,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   outside("내부망 화면은 채팅마다 처음 읽을 때 묻고, 기다리는 사이 넘어간 화면은 읽지 않는다 (#304)", async (context) => {
     if (!internal) return context.skip();
     const opening = service.agentOpen(1, internal);
-    await until(() => last().approval);
+    // 새 브라우저가 준비되는 동안에는 첫 상태도 아직 도착하지 않을 수 있다.
+    await vi.waitFor(() => expect(states.at(-1)?.approval).toBeTruthy(), { timeout: 30_000, interval: 100 });
     expect(last().approval).toMatchObject({ kind: "site", summary: `내부망의 ${new URL(internal).hostname} 읽기` });
     // 허락하기 전에는 접속하지도 않는다.
     expect(last().url).toBe("");

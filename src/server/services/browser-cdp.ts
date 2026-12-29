@@ -1,0 +1,1245 @@
+import { EventEmitter } from "node:events";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import type { BrowserChannel } from "../../shared/browser";
+import { isLocalPage } from "./browser-rules";
+
+const DEFAULT_TIMEOUT_MS = 20_000;
+const KEY_CODES: Record<string, { code: string; keyCode: number; text?: string }> = {
+  Enter: { code: "Enter", keyCode: 13, text: "\r" },
+  Tab: { code: "Tab", keyCode: 9 },
+  Escape: { code: "Escape", keyCode: 27 },
+  Backspace: { code: "Backspace", keyCode: 8 },
+  Delete: { code: "Delete", keyCode: 46 },
+  ArrowUp: { code: "ArrowUp", keyCode: 38 },
+  ArrowDown: { code: "ArrowDown", keyCode: 40 },
+  ArrowLeft: { code: "ArrowLeft", keyCode: 37 },
+  ArrowRight: { code: "ArrowRight", keyCode: 39 },
+  Home: { code: "Home", keyCode: 36 },
+  End: { code: "End", keyCode: 35 },
+  PageUp: { code: "PageUp", keyCode: 33 },
+  PageDown: { code: "PageDown", keyCode: 34 },
+  Space: { code: "Space", keyCode: 32, text: " " },
+  " ": { code: "Space", keyCode: 32, text: " " },
+};
+const MODIFIER_BITS: Record<string, number> = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Shift: 8 };
+
+interface PendingCall {
+  resolve: (value: unknown) => void;
+  reject: (error: Error) => void;
+  timer?: NodeJS.Timeout;
+}
+
+interface CdpMessage {
+  id?: number;
+  method?: string;
+  params?: Record<string, unknown>;
+  sessionId?: string;
+  result?: unknown;
+  error?: { code?: number; message?: string };
+}
+
+interface TargetInfo {
+  targetId: string;
+  type: string;
+  title?: string;
+  url?: string;
+  openerId?: string;
+}
+
+interface AxValue {
+  value?: unknown;
+}
+
+interface AxNode {
+  nodeId: string;
+  ignored?: boolean;
+  role?: AxValue;
+  name?: AxValue;
+  value?: AxValue;
+  properties?: Array<{ name: string; value?: AxValue }>;
+  childIds?: string[];
+  backendDOMNodeId?: number;
+}
+
+export interface BrowserCookie {
+  name: string;
+  value: string;
+  domain: string;
+  path: string;
+  expires: number;
+  httpOnly: boolean;
+  secure: boolean;
+  sameSite?: "Strict" | "Lax" | "None";
+}
+
+export interface CookieInput {
+  name: string;
+  value: string;
+  domain?: string;
+  url?: string;
+  path?: string;
+  expires?: number;
+  httpOnly?: boolean;
+  secure?: boolean;
+  sameSite?: "Strict" | "Lax" | "None";
+}
+
+export interface CdpRequest {
+  url(): string;
+  method(): string;
+  frame(): CdpFrame | null;
+  isNavigationRequest(): boolean;
+  failure(): { errorText: string } | null;
+}
+
+export interface CdpResponse {
+  url(): string;
+  status(): number;
+  request(): CdpRequest;
+}
+
+export interface CdpConsoleMessage {
+  type(): string;
+  text(): string;
+  location(): { url: string };
+}
+
+// Node 내장 WebSocket 위에서 동작하는 순수 CDP 전송 계층.
+class CdpConnection extends EventEmitter {
+  private nextId = 0;
+  private readonly pending = new Map<number, PendingCall>();
+  private open = true;
+
+  constructor(private readonly ws: WebSocket) {
+    super();
+    ws.addEventListener("message", (event) => {
+      let message: CdpMessage;
+      try { message = JSON.parse(String(event.data)) as CdpMessage; } catch { return; }
+      if (typeof message.id === "number") {
+        const entry = this.pending.get(message.id);
+        if (!entry) return;
+        this.pending.delete(message.id);
+        if (entry.timer) clearTimeout(entry.timer);
+        if (message.error) entry.reject(new Error(message.error.message || `CDP error ${message.error.code ?? ""}`));
+        else entry.resolve(message.result ?? {});
+        return;
+      }
+      if (message.method) {
+        this.emit("cdpEvent", { method: message.method, params: message.params ?? {}, sessionId: message.sessionId });
+      }
+    });
+    const onClose = (): void => {
+      if (!this.open) return;
+      this.open = false;
+      const error = new Error("CDP 연결이 닫혔습니다.");
+      for (const entry of this.pending.values()) {
+        if (entry.timer) clearTimeout(entry.timer);
+        entry.reject(error);
+      }
+      this.pending.clear();
+      this.emit("close");
+    };
+    ws.addEventListener("close", onClose, { once: true });
+    ws.addEventListener("error", onClose, { once: true });
+  }
+
+  // HTTP 또는 WS 주소로 CDP WebSocket을 연다.
+  static async connect(endpoint: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<CdpConnection> {
+    const wsUrl = await resolveWsEndpoint(endpoint, timeoutMs);
+    const ws = new WebSocket(wsUrl);
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => { try { ws.close(); } catch {} reject(new Error("CDP 연결 시간이 지났습니다.")); }, timeoutMs);
+      ws.addEventListener("open", () => { clearTimeout(timer); resolve(); }, { once: true });
+      ws.addEventListener("error", () => { clearTimeout(timer); reject(new Error("ECONNREFUSED: CDP 연결에 실패했습니다.")); }, { once: true });
+    });
+    return new CdpConnection(ws);
+  }
+
+  isConnected(): boolean { return this.open; }
+
+  send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, sessionId?: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    if (!this.open) return Promise.reject(new Error("CDP 연결이 닫혀 있습니다."));
+    const id = ++this.nextId;
+    const payload = sessionId ? { id, method, params, sessionId } : { id, method, params };
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (!this.pending.delete(id)) return;
+        reject(new Error(`CDP 명령(${method}) 응답 시간이 지났습니다.`));
+      }, timeoutMs);
+      timer.unref();
+      this.pending.set(id, { resolve: resolve as (value: unknown) => void, reject, timer });
+      try {
+        this.ws.send(JSON.stringify(payload));
+      } catch (error) {
+        clearTimeout(timer);
+        this.pending.delete(id);
+        reject(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+  }
+
+  close(): void {
+    if (!this.open) return;
+    try { this.ws.close(); } catch { /* 이미 닫힘 */ }
+  }
+}
+
+// Chrome/Edge 채널 이름이나 HTTP 주소를 실제 WebSocket 디버거 URL로 변환한다.
+async function resolveWsEndpoint(endpoint: string, timeoutMs: number): Promise<string> {
+  if (/^wss?:\/\//i.test(endpoint)) return endpoint;
+  if (/^https?:\/\//i.test(endpoint)) {
+    const base = endpoint.replace(/\/+$/, "");
+    const res = await fetch(`${base}/json/version`, { signal: AbortSignal.timeout(timeoutMs) });
+    const data = await res.json() as { webSocketDebuggerUrl?: string };
+    if (typeof data.webSocketDebuggerUrl === "string") return data.webSocketDebuggerUrl;
+    throw new Error("DevToolsActivePort: CDP 연결 주소를 찾지 못했습니다.");
+  }
+  const file = devToolsActivePortPath(endpoint as BrowserChannel);
+  if (!file || !fs.existsSync(file)) throw new Error("DevToolsActivePort 파일을 찾지 못했습니다.");
+  const [portLine, wsPath] = fs.readFileSync(file, "utf8").trim().split(/\r?\n/);
+  if (!portLine || !wsPath) throw new Error("DevToolsActivePort 파일 형식이 올바르지 않습니다.");
+  return `ws://127.0.0.1:${portLine.trim()}${wsPath.trim()}`;
+}
+
+// OS별 기본 Chrome/Edge 프로필의 DevToolsActivePort 경로를 찾는다.
+function devToolsActivePortPath(channel: BrowserChannel): string | null {
+  const home = os.homedir();
+  const candidates = process.platform === "darwin"
+    ? [path.join(home, "Library/Application Support", channel === "chrome" ? "Google/Chrome" : "Microsoft Edge", "DevToolsActivePort")]
+    : process.platform === "win32"
+      ? [path.join(process.env.LOCALAPPDATA ?? path.join(home, "AppData/Local"), channel === "chrome" ? "Google/Chrome/User Data" : "Microsoft/Edge/User Data", "DevToolsActivePort")]
+      : [path.join(home, ".config", channel === "chrome" ? "google-chrome" : "microsoft-edge", "DevToolsActivePort")];
+  return candidates.find((item) => fs.existsSync(item)) ?? candidates[0] ?? null;
+}
+
+// 특정 타깃(또는 브라우저 루트)에 연결된 CDP 세션.
+export class CdpSession extends EventEmitter {
+  private detached = false;
+  private readonly onEvent: (event: { method: string; params: Record<string, unknown>; sessionId?: string }) => void;
+
+  constructor(private readonly connection: CdpConnection, readonly sessionId?: string, private readonly ownsSession = false) {
+    super();
+    this.onEvent = ({ method, params, sessionId: eventSessionId }) => {
+      if (eventSessionId !== this.sessionId) return;
+      this.emit(method, params);
+    };
+    this.connection.on("cdpEvent", this.onEvent);
+  }
+
+  send<T = Record<string, unknown>>(method: string, params: Record<string, unknown> = {}, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<T> {
+    if (this.detached) return Promise.reject(new Error("CDP 세션이 분리되었습니다."));
+    return this.connection.send<T>(method, params, this.sessionId, timeoutMs);
+  }
+
+  async detach(): Promise<void> {
+    if (this.detached) return;
+    this.detached = true;
+    this.connection.off("cdpEvent", this.onEvent);
+    this.removeAllListeners();
+    if (this.ownsSession && this.sessionId && this.connection.isConnected()) {
+      await this.connection.send("Target.detachFromTarget", { sessionId: this.sessionId }).catch(() => undefined);
+    }
+  }
+}
+
+// JS 확인창(alert/confirm/prompt/beforeunload) 래퍼.
+export class CdpDialog {
+  private handled = false;
+  constructor(
+    private readonly session: CdpSession,
+    private readonly kind: string,
+    private readonly text: string,
+  ) {}
+
+  type(): string { return this.kind; }
+  message(): string { return this.text; }
+
+  async accept(promptText?: string): Promise<void> {
+    if (this.handled) return;
+    this.handled = true;
+    await this.session.send("Page.handleJavaScriptDialog", { accept: true, ...(promptText !== undefined ? { promptText } : {}) });
+  }
+
+  async dismiss(): Promise<void> {
+    if (this.handled) return;
+    this.handled = true;
+    await this.session.send("Page.handleJavaScriptDialog", { accept: false });
+  }
+}
+
+// RemoteObject(objectId) 기반 DOM 요소 핸들.
+export class CdpElementHandle {
+  constructor(
+    private readonly frame: CdpFrame,
+    readonly objectId: string,
+    readonly session: CdpSession,
+  ) {}
+
+  asElement(): CdpElementHandle { return this; }
+
+  async evaluate<R, Arg = unknown>(fn: (element: Element, arg: Arg) => R, arg?: Arg): Promise<R> {
+    return callFunctionOnObject<R, Arg>(this.session, this.objectId, fn, arg);
+  }
+
+  async contentFrame(): Promise<CdpFrame | null> {
+    try {
+      const { node } = await this.session.send<{ node?: { frameId?: string; contentDocument?: { frameId?: string } } }>("DOM.describeNode", { objectId: this.objectId, depth: 1 });
+      const frameId = node?.contentDocument?.frameId ?? (node?.frameId && node.frameId !== this.frame.id ? node.frameId : undefined);
+      if (!frameId) return null;
+      return this.frame.page.frameById(frameId);
+    } catch { return null; }
+  }
+
+  async dispose(): Promise<void> {
+    await this.session.send("Runtime.releaseObject", { objectId: this.objectId }).catch(() => undefined);
+  }
+}
+
+// 페이지 내 프레임(메인 프레임, 동일 출처 iframe, OOPIF) 래퍼.
+export class CdpFrame {
+  urlValue: string;
+  session: CdpSession;
+  private isolatedContextId: number | null = null;
+
+  constructor(
+    readonly page: CdpPage,
+    readonly id: string,
+    url: string,
+    session: CdpSession,
+    readonly parentId?: string,
+  ) {
+    this.urlValue = url;
+    this.session = session;
+  }
+
+  url(): string { return this.urlValue; }
+
+  // 프레임 이동 시 이전 격리 실행 컨텍스트 ID를 초기화한다.
+  resetContext(): void { this.isolatedContextId = null; }
+
+  // 메인 프레임은 기본 컨텍스트, 동일 출처 자식 프레임은 격리 월드 ID를 얻어 Runtime.enable 없이 평가한다.
+  async executionContextId(): Promise<number | undefined> {
+    if (this.session !== this.page.mainSession || this.id === this.page.mainFrameId) return undefined;
+    if (this.isolatedContextId !== null) return this.isolatedContextId;
+    const { executionContextId } = await this.session.send<{ executionContextId: number }>("Page.createIsolatedWorld", {
+      frameId: this.id, worldName: "wam-frame", grantUniveralAccess: true,
+    });
+    this.isolatedContextId = executionContextId;
+    return executionContextId;
+  }
+
+  async evaluate<R, Arg = unknown>(fn: ((arg: Arg) => R) | string, arg?: Arg): Promise<R> {
+    const contextId = await this.executionContextId();
+    return evaluateInSession<R, Arg>(this.session, fn, arg, contextId);
+  }
+
+  async evaluateHandle<Arg = unknown>(fn: (arg: Arg) => unknown, arg?: Arg): Promise<CdpElementHandle | { asElement(): null; dispose(): Promise<void> }> {
+    const contextId = await this.executionContextId();
+    const expression = typeof fn === "string" ? fn : `(${fn.toString()})(${arg === undefined ? "" : JSON.stringify(arg)})`;
+    const response = await this.session.send<{ result?: { objectId?: string; subtype?: string; type?: string }; exceptionDetails?: { text?: string } }>("Runtime.evaluate", {
+      expression, ...(contextId !== undefined ? { contextId } : {}), returnByValue: false, awaitPromise: true,
+    });
+    if (response.exceptionDetails) throw new Error(response.exceptionDetails.text || "스크립트 실행 오류");
+    const objectId = response.result?.objectId;
+    if (!objectId || response.result?.subtype === "null" || response.result?.type === "undefined") {
+      return { asElement: () => null, dispose: async () => undefined };
+    }
+    return new CdpElementHandle(this, objectId, this.session);
+  }
+
+  locator(selector: string): CdpLocator {
+    return new CdpLocator(this.page, this, selector);
+  }
+}
+
+// aria-ref, CSS, text= 선택자를 지원하는 순수 CDP 로케이터.
+export class CdpLocator {
+  private pickLast = false;
+
+  constructor(
+    private readonly page: CdpPage,
+    private readonly frame: CdpFrame,
+    private readonly selector: string,
+  ) {}
+
+  last(): CdpLocator {
+    const clone = new CdpLocator(this.page, this.frame, this.selector);
+    clone.pickLast = true;
+    return clone;
+  }
+
+  first(): CdpLocator { return this; }
+
+  private async resolve(timeoutMs = DEFAULT_TIMEOUT_MS): Promise<{ handle: CdpElementHandle; frame: CdpFrame }> {
+    const deadline = Date.now() + timeoutMs;
+    while (true) {
+      const found = await this.tryResolve();
+      if (found) return found;
+      if (Date.now() >= deadline) throw new Error(`요소를 찾지 못했습니다: ${this.selector}`);
+      await sleep(50);
+    }
+  }
+
+  private async tryResolve(): Promise<{ handle: CdpElementHandle; frame: CdpFrame } | null> {
+    if (this.selector.startsWith("aria-ref=")) {
+      const ref = this.selector.slice("aria-ref=".length);
+      const target = this.page.resolveAriaRef(ref);
+      if (!target) return null;
+      const frame = this.page.frameById(target.frameId) ?? this.page.mainFrame();
+      try {
+        const { object } = await target.session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId: target.backendNodeId });
+        if (!object?.objectId) return null;
+        return { handle: new CdpElementHandle(frame, object.objectId, target.session), frame };
+      } catch { return null; }
+    }
+    const contextId = await this.frame.executionContextId().catch(() => undefined);
+    const expr = this.selector.startsWith("text=")
+      ? `(() => {
+          const want = ${JSON.stringify(this.selector.slice(5))};
+          const all = [...document.querySelectorAll("a, button, label, span, div, p, li, h1, h2, h3, h4, [role=button], [role=link]")];
+          const matched = all.filter((el) => (el.textContent || "").trim().includes(want));
+          return matched.length ? matched[${this.pickLast ? "matched.length - 1" : "0"}] : null;
+        })()`
+      : `(() => {
+          const list = document.querySelectorAll(${JSON.stringify(this.selector)});
+          return list.length ? list[${this.pickLast ? "list.length - 1" : "0"}] : null;
+        })()`;
+    const res = await this.frame.session.send<{ result?: { objectId?: string; subtype?: string } }>("Runtime.evaluate", {
+      expression: expr, ...(contextId !== undefined ? { contextId } : {}), returnByValue: false,
+    }).catch(() => null);
+    const objectId = res?.result?.objectId;
+    if (!objectId || res?.result?.subtype === "null") return null;
+    return { handle: new CdpElementHandle(this.frame, objectId, this.frame.session), frame: this.frame };
+  }
+
+  async evaluate<R, Arg = unknown>(fn: (element: Element, arg: Arg) => R, arg?: Arg, options?: { timeout?: number }): Promise<R> {
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try { return await handle.evaluate(fn, arg); } finally { await handle.dispose(); }
+  }
+
+  async boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> {
+    const { handle, frame } = await this.resolve(5_000);
+    try {
+      const rect = await handle.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      });
+      const offset = await this.page.frameOffset(frame);
+      return { x: rect.x + offset.x, y: rect.y + offset.y, width: rect.width, height: rect.height };
+    } finally { await handle.dispose(); }
+  }
+
+  async click(options?: { timeout?: number }): Promise<void> {
+    const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try {
+      await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center" }); });
+      const rect = await handle.evaluate((el) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      });
+      const offset = await this.page.frameOffset(frame);
+      const x = offset.x + rect.x + Math.max(1, rect.width / 2);
+      const y = offset.y + rect.y + Math.max(1, rect.height / 2);
+      await this.page.mouse.move(x, y);
+      await sleep(50 + Math.floor(Math.random() * 40));
+      await this.page.mouse.down({ button: "left", clickCount: 1 });
+      await sleep(50 + Math.floor(Math.random() * 40));
+      await this.page.mouse.up({ button: "left", clickCount: 1 });
+    } finally { await handle.dispose(); }
+  }
+
+  async focus(options?: { timeout?: number }): Promise<void> {
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try { await handle.evaluate((el) => { (el as HTMLElement).focus(); }); } finally { await handle.dispose(); }
+  }
+
+  async fill(text: string, options?: { timeout?: number }): Promise<void> {
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try {
+      await handle.evaluate((el, value) => {
+        const input = el as HTMLInputElement | HTMLTextAreaElement;
+        input.focus();
+        if ("value" in input) {
+          const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
+          if (setter) setter.call(input, value); else input.value = value;
+        } else if (el instanceof HTMLElement && el.isContentEditable) {
+          el.textContent = value;
+        }
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+      }, text);
+    } finally { await handle.dispose(); }
+  }
+
+  async selectOption(value: string, options?: { timeout?: number }): Promise<void> {
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try {
+      await handle.evaluate((el, wanted) => {
+        const select = el as HTMLSelectElement;
+        const option = [...select.options].find((item) => item.value === wanted || item.label === wanted || item.text === wanted);
+        if (!option) throw new Error(`선택할 항목을 찾지 못했습니다: ${wanted}`);
+        select.value = option.value;
+        select.dispatchEvent(new Event("input", { bubbles: true }));
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+      }, value);
+    } finally { await handle.dispose(); }
+  }
+
+  async pressSequentially(text: string): Promise<void> {
+    await this.focus();
+    for (const ch of text) await this.page.keyboard.press(ch);
+  }
+}
+
+// iframe 내부 요소를 찾기 위한 프레임 로케이터(테스트 호환용).
+class CdpFrameLocator {
+  private pickLast = false;
+  constructor(private readonly page: CdpPage, private readonly frameSelector: string) {}
+  last(): CdpFrameLocator { const copy = new CdpFrameLocator(this.page, this.frameSelector); copy.pickLast = true; return copy; }
+  locator(selector: string): { click(): Promise<void> } {
+    return {
+      click: async () => {
+        const host = this.pickLast ? this.page.locator(this.frameSelector).last() : this.page.locator(this.frameSelector);
+        const handle = await this.page.mainFrame().evaluateHandle((sel: { s: string; last: boolean }) => {
+          const items = document.querySelectorAll(sel.s);
+          return items.length ? items[sel.last ? items.length - 1 : 0] : null;
+        }, { s: this.frameSelector, last: this.pickLast });
+        const el = handle.asElement();
+        if (!el) throw new Error(`프레임을 찾지 못했습니다: ${this.frameSelector}`);
+        try {
+          const inner = await el.contentFrame();
+          if (!inner) throw new Error("안쪽 프레임에 접근하지 못했습니다.");
+          await inner.locator(selector).click();
+        } finally {
+          await handle.dispose();
+          void host;
+        }
+      },
+    };
+  }
+}
+
+// 단일 브라우저 탭(Page 타깃) 래퍼. 외부 사이트에서는 Runtime.enable을 호출하지 않는다.
+export class CdpPage extends EventEmitter {
+  readonly targetId: string;
+  readonly mainSession: CdpSession;
+  mainFrameId = "";
+  private readonly frameMap = new Map<string, CdpFrame>();
+  private readonly extraSessions = new Map<string, CdpSession>();
+  private readonly oopifTargets = new Map<string, string>();
+  private readonly ariaRefs = new Map<string, { backendNodeId: number; frameId: string; session: CdpSession }>();
+  private readonly requests = new Map<string, { url: string; method: string; frameId: string; isNav: boolean }>();
+  private runtimeEnabled = false;
+  private mousePos = { x: 0, y: 0 };
+  private closed = false;
+  private openerTargetId?: string;
+  private domLoaded = true;
+  private readonly domLoadWaiters = new Set<() => void>();
+  private cleanUAOverride: Record<string, unknown> | null = null;
+
+  readonly mouse: {
+    move: (x: number, y: number) => Promise<void>;
+    down: (options?: { button?: "left" | "middle" | "right"; clickCount?: number }) => Promise<void>;
+    up: (options?: { button?: "left" | "middle" | "right"; clickCount?: number }) => Promise<void>;
+    wheel: (dx: number, dy: number) => Promise<void>;
+  };
+
+  readonly keyboard: {
+    insertText: (text: string) => Promise<void>;
+    press: (key: string) => Promise<void>;
+  };
+
+  constructor(
+    readonly context: CdpContext,
+    private readonly connection: CdpConnection,
+    target: TargetInfo,
+    session: CdpSession,
+  ) {
+    super();
+    this.targetId = target.targetId;
+    this.openerTargetId = target.openerId;
+    this.mainSession = session;
+    const initialFrame = new CdpFrame(this, target.targetId, target.url || "about:blank", session);
+    this.mainFrameId = target.targetId;
+    this.frameMap.set(this.mainFrameId, initialFrame);
+
+    this.mouse = {
+      move: async (x, y) => {
+        this.mousePos = { x, y };
+        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
+      },
+      down: async (options) => {
+        const button = options?.button ?? "left";
+        const clickCount = options?.clickCount ?? 1;
+        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mousePressed", x: this.mousePos.x, y: this.mousePos.y, button, clickCount, buttons: button === "right" ? 2 : button === "middle" ? 4 : 1 });
+      },
+      up: async (options) => {
+        const button = options?.button ?? "left";
+        const clickCount = options?.clickCount ?? 1;
+        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: this.mousePos.x, y: this.mousePos.y, button, clickCount, buttons: 0 });
+      },
+      wheel: async (dx, dy) => {
+        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: this.mousePos.x, y: this.mousePos.y, deltaX: dx, deltaY: dy });
+      },
+    };
+
+    this.keyboard = {
+      insertText: async (text) => {
+        await this.mainSession.send("Input.insertText", { text });
+      },
+      press: async (combo) => {
+        await dispatchKeyCombo(this.mainSession, combo);
+      },
+    };
+
+    this.bindSessionEvents(session, true);
+  }
+
+  // Page/DOM/Network/Accessibility 도메인만 초기화한다(Runtime.enable 미호출).
+  async init(cleanUA?: Record<string, unknown> | null): Promise<void> {
+    await this.mainSession.send("Page.enable");
+    await this.mainSession.send("DOM.enable");
+    await this.mainSession.send("Network.enable");
+    await this.mainSession.send("Accessibility.enable").catch(() => undefined);
+    await this.mainSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
+    const { frameTree } = await this.mainSession.send<{ frameTree: { frame: { id: string; url: string }; childFrames?: Array<{ frame: { id: string; url: string; parentId?: string } }> } }>("Page.getFrameTree");
+    this.syncFrameTree(frameTree);
+    if (cleanUA) {
+      this.cleanUAOverride = cleanUA;
+      await this.mainSession.send("Emulation.setUserAgentOverride", cleanUA).catch(() => undefined);
+    }
+    await this.syncRuntimeMode(this.url());
+  }
+
+  // 로컬 개발 페이지에서만 Runtime.enable을 켜 오류를 수집하고, 외부 사이트에서는 꺼서 봇 탐지를 피한다.
+  private async syncRuntimeMode(url: string): Promise<void> {
+    const want = isLocalPage(url);
+    if (want === this.runtimeEnabled) return;
+    this.runtimeEnabled = want;
+    await this.mainSession.send(want ? "Runtime.enable" : "Runtime.disable").catch(() => undefined);
+  }
+
+  private syncFrameTree(tree: { frame: { id: string; url: string; parentId?: string }; childFrames?: Array<{ frame: { id: string; url: string; parentId?: string }; childFrames?: unknown[] }> }): void {
+    const main = tree.frame;
+    if (this.mainFrameId !== main.id) {
+      const existing = this.frameMap.get(this.mainFrameId);
+      this.frameMap.delete(this.mainFrameId);
+      this.mainFrameId = main.id;
+      const frame = existing ?? new CdpFrame(this, main.id, main.url || "about:blank", this.mainSession);
+      (frame as { id: string }).id = main.id;
+      frame.urlValue = main.url || "about:blank";
+      this.frameMap.set(main.id, frame);
+    } else {
+      const frame = this.frameMap.get(main.id)!;
+      frame.urlValue = main.url || "about:blank";
+    }
+    const visit = (children?: typeof tree.childFrames): void => {
+      for (const child of children ?? []) {
+        if (!this.frameMap.has(child.frame.id)) {
+          this.frameMap.set(child.frame.id, new CdpFrame(this, child.frame.id, child.frame.url || "about:blank", this.mainSession, child.frame.parentId));
+        }
+        visit(child.childFrames as typeof tree.childFrames);
+      }
+    };
+    visit(tree.childFrames);
+  }
+
+  private bindSessionEvents(session: CdpSession, isMain: boolean): void {
+    session.on("Page.frameAttached", (params: { frameId: string; parentFrameId?: string }) => {
+      if (!this.frameMap.has(params.frameId)) {
+        this.frameMap.set(params.frameId, new CdpFrame(this, params.frameId, "about:blank", session, params.parentFrameId));
+      }
+    });
+    session.on("Page.frameNavigated", (params: { frame: { id: string; url: string; parentId?: string } }) => {
+      const { id, url, parentId } = params.frame;
+      let frame = this.frameMap.get(id);
+      if (!frame) {
+        frame = new CdpFrame(this, id, url, session, parentId);
+        this.frameMap.set(id, frame);
+      } else {
+        frame.urlValue = url;
+        frame.session = session;
+        frame.resetContext();
+      }
+      if (isMain && id === this.mainFrameId) {
+        this.domLoaded = false;
+        void this.syncRuntimeMode(url);
+      }
+      this.emit("framenavigated", frame);
+    });
+    session.on("Page.navigatedWithinDocument", (params: { frameId: string; url: string }) => {
+      const frame = this.frameMap.get(params.frameId);
+      if (!frame) return;
+      frame.urlValue = params.url;
+      this.emit("framenavigated", frame);
+    });
+    session.on("Page.frameDetached", (params: { frameId: string }) => {
+      const frame = this.frameMap.get(params.frameId);
+      if (!frame || params.frameId === this.mainFrameId) return;
+      this.frameMap.delete(params.frameId);
+      this.emit("framedetached", frame);
+    });
+    session.on("Page.domContentEventFired", () => {
+      if (!isMain) return;
+      this.domLoaded = true;
+      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+    });
+    session.on("Page.loadEventFired", () => {
+      if (!isMain) return;
+      this.domLoaded = true;
+      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+      this.emit("load");
+    });
+    session.on("Page.frameStoppedLoading", (params: { frameId: string }) => {
+      if (!isMain || params.frameId !== this.mainFrameId) return;
+      this.domLoaded = true;
+      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+    });
+    session.on("Page.javascriptDialogOpening", (params: { type: string; message: string }) => {
+      const dialog = new CdpDialog(session, params.type, params.message);
+      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+      this.emit("dialog", dialog);
+      this.context.emit("dialog", dialog);
+    });
+    session.on("Network.requestWillBeSent", (params: { requestId: string; frameId?: string; type?: string; request: { url: string; method: string } }) => {
+      const record = { url: params.request.url, method: params.request.method, frameId: params.frameId ?? this.mainFrameId, isNav: params.type === "Document" };
+      this.requests.set(params.requestId, record);
+      this.emit("request", this.wrapRequest(record));
+    });
+    session.on("Network.responseReceived", (params: { requestId: string; response: { url: string; status: number } }) => {
+      const record = this.requests.get(params.requestId) ?? { url: params.response.url, method: "GET", frameId: this.mainFrameId, isNav: false };
+      const req = this.wrapRequest(record);
+      this.emit("response", { url: () => params.response.url, status: () => params.response.status, request: () => req } satisfies CdpResponse);
+    });
+    session.on("Network.loadingFailed", (params: { requestId: string; errorText?: string }) => {
+      const record = this.requests.get(params.requestId);
+      if (!record) return;
+      this.requests.delete(params.requestId);
+      this.emit("requestfailed", this.wrapRequest(record, params.errorText ?? "실패"));
+    });
+    session.on("Runtime.consoleAPICalled", (params: { type: string; args?: Array<{ value?: unknown; description?: string }>; stackTrace?: { callFrames?: Array<{ url?: string }> } }) => {
+      const text = (params.args ?? []).map((item) => item.value !== undefined ? String(item.value) : (item.description ?? "")).join(" ");
+      const url = params.stackTrace?.callFrames?.[0]?.url ?? "";
+      this.emit("console", { type: () => params.type, text: () => text, location: () => ({ url }) } satisfies CdpConsoleMessage);
+    });
+    session.on("Runtime.exceptionThrown", (params: { exceptionDetails?: { text?: string; exception?: { description?: string } } }) => {
+      const message = params.exceptionDetails?.exception?.description || params.exceptionDetails?.text || "오류";
+      const error = new Error(message);
+      error.stack = message;
+      this.emit("pageerror", error);
+    });
+    session.on("Target.attachedToTarget", (params: { sessionId: string; targetInfo: TargetInfo }) => {
+      if (params.targetInfo.type !== "iframe") return;
+      const childSession = new CdpSession(this.connection, params.sessionId, true);
+      this.extraSessions.set(params.targetInfo.targetId, childSession);
+      this.oopifTargets.set(params.targetInfo.targetId, params.targetInfo.targetId);
+      this.bindSessionEvents(childSession, false);
+      const frame = this.frameMap.get(params.targetInfo.targetId) ?? new CdpFrame(this, params.targetInfo.targetId, params.targetInfo.url || "about:blank", childSession, this.mainFrameId);
+      frame.session = childSession;
+      frame.urlValue = params.targetInfo.url || frame.urlValue;
+      this.frameMap.set(params.targetInfo.targetId, frame);
+      void childSession.send("Page.enable").catch(() => undefined);
+      void childSession.send("DOM.enable").catch(() => undefined);
+      if (this.cleanUAOverride) void childSession.send("Emulation.setUserAgentOverride", this.cleanUAOverride).catch(() => undefined);
+    });
+    session.on("Target.detachedFromTarget", (params: { targetId?: string }) => {
+      if (!params.targetId) return;
+      const childSession = this.extraSessions.get(params.targetId);
+      if (childSession) {
+        this.extraSessions.delete(params.targetId);
+        void childSession.detach();
+      }
+      this.oopifTargets.delete(params.targetId);
+    });
+  }
+
+  private wrapRequest(record: { url: string; method: string; frameId: string; isNav: boolean }, errorText?: string): CdpRequest {
+    return {
+      url: () => record.url,
+      method: () => record.method,
+      frame: () => this.frameMap.get(record.frameId) ?? null,
+      isNavigationRequest: () => record.isNav,
+      failure: () => errorText ? { errorText } : null,
+    };
+  }
+
+  url(): string { return this.mainFrame().url(); }
+  mainFrame(): CdpFrame { return this.frameMap.get(this.mainFrameId)!; }
+  frames(): CdpFrame[] { return [...this.frameMap.values()]; }
+  frameById(id: string): CdpFrame | null { return this.frameMap.get(id) ?? null; }
+  oopifTargetId(frame: CdpFrame): string | null { return this.oopifTargets.get(frame.id) ?? null; }
+  resolveAriaRef(ref: string): { backendNodeId: number; frameId: string; session: CdpSession } | undefined { return this.ariaRefs.get(ref); }
+  async opener(): Promise<CdpPage | null> { return this.openerTargetId ? this.context.pageByTargetId(this.openerTargetId) : null; }
+
+  // 중첩 iframe의 메인 뷰포트 기준 좌표를 계산한다.
+  async frameOffset(frame: CdpFrame): Promise<{ x: number; y: number }> {
+    if (frame === this.mainFrame()) return { x: 0, y: 0 };
+    try {
+      const { backendNodeId } = await this.mainSession.send<{ backendNodeId: number }>("DOM.getFrameOwner", { frameId: frame.id });
+      const { object } = await this.mainSession.send<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId });
+      if (!object?.objectId) return { x: 0, y: 0 };
+      const handle = new CdpElementHandle(this.mainFrame(), object.objectId, this.mainSession);
+      try {
+        return await handle.evaluate((el) => {
+          const r = el.getBoundingClientRect();
+          return { x: r.x + el.clientLeft, y: r.y + el.clientTop };
+        });
+      } finally { await handle.dispose(); }
+    } catch { return { x: 0, y: 0 }; }
+  }
+
+  async title(): Promise<string> {
+    return this.evaluate(() => document.title).catch(() => "");
+  }
+
+  async goto(url: string, options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" | "load" }): Promise<void> {
+    const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
+    const waitUntil = options?.waitUntil ?? "domcontentloaded";
+    // 외부 사이트 이동 전에 Runtime.enable이 켜져 있었다면 즉시 끈다.
+    await this.syncRuntimeMode(url);
+    this.domLoaded = false;
+    const result = await this.mainSession.send<{ frameId?: string; loaderId?: string; errorText?: string }>("Page.navigate", { url }, timeout);
+    if (result.errorText) throw new Error(result.errorText);
+    if (waitUntil !== "commit" && result.loaderId) await this.waitForLoadState("domcontentloaded", { timeout });
+    else if (result.frameId) this.mainFrame().urlValue = url;
+  }
+
+  async goBack(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
+    const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>("Page.getNavigationHistory");
+    const target = entries[currentIndex - 1];
+    if (!target) return;
+    await this.syncRuntimeMode(target.url);
+    this.domLoaded = false;
+    await this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id });
+    if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
+  }
+
+  async goForward(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
+    const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>("Page.getNavigationHistory");
+    const target = entries[currentIndex + 1];
+    if (!target) return;
+    await this.syncRuntimeMode(target.url);
+    this.domLoaded = false;
+    await this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id });
+    if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
+  }
+
+  async reload(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
+    this.domLoaded = false;
+    await this.mainSession.send("Page.reload");
+    if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
+  }
+
+  async waitForLoadState(_state?: "domcontentloaded" | "load", options?: { timeout?: number }): Promise<void> {
+    if (this.domLoaded) return;
+    const timeout = options?.timeout ?? 5_000;
+    await new Promise<void>((resolve, reject) => {
+      const wake = (): void => { clearTimeout(timer); this.domLoadWaiters.delete(wake); resolve(); };
+      const timer = setTimeout(() => { this.domLoadWaiters.delete(wake); reject(new Error("페이지 로딩 시간이 지났습니다.")); }, timeout);
+      timer.unref();
+      this.domLoadWaiters.add(wake);
+    });
+  }
+
+  async bringToFront(): Promise<void> {
+    await this.mainSession.send("Page.bringToFront");
+  }
+
+  async close(_options?: { runBeforeUnload?: boolean }): Promise<void> {
+    if (this.closed) return;
+    await this.connection.send("Target.closeTarget", { targetId: this.targetId }).catch(() => undefined);
+  }
+
+  // 타깃 종료 알림 시 내부 세션과 리스너를 정리한다.
+  markClosed(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+    for (const session of this.extraSessions.values()) void session.detach();
+    this.extraSessions.clear();
+    void this.mainSession.detach();
+    this.emit("close");
+  }
+
+  async screenshot(options?: { type?: "jpeg" | "png"; quality?: number; scale?: "css" | "device"; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }): Promise<Buffer> {
+    const format = options?.type ?? "png";
+    const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
+      format,
+      ...(format === "jpeg" && options?.quality !== undefined ? { quality: options.quality } : {}),
+      ...(options?.clip ? { clip: { ...options.clip, scale: 1 } } : {}),
+    }, options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    return Buffer.from(data, "base64");
+  }
+
+  // CDP Accessibility.getFullAXTree를 AI 읽기용 YAML 스냅샷으로 변환한다.
+  async ariaSnapshot(_options?: { mode?: "ai"; timeout?: number }): Promise<string> {
+    this.ariaRefs.clear();
+    const { nodes } = await this.mainSession.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree");
+    const byId = new Map(nodes.map((node) => [node.nodeId, node]));
+    let counter = 0;
+    const lines: string[] = [];
+
+    const visit = (node: AxNode, depth: number): void => {
+      const role = normalizeAxRole(String(node.role?.value ?? ""));
+      const name = String(node.name?.value ?? "").replace(/\s+/g, " ").trim();
+      const value = node.value?.value !== undefined && node.value.value !== null ? String(node.value.value) : "";
+      const children = (node.childIds ?? []).map((id) => byId.get(id)).filter((child): child is AxNode => Boolean(child));
+
+      if (node.ignored || role === "generic" || role === "none" || role === "rootwebarea" || role === "inlinetextbox") {
+        for (const child of children) visit(child, depth);
+        return;
+      }
+
+      if (role === "statictext") {
+        if (name) lines.push(`${"  ".repeat(depth)}- text: ${name}`);
+        return;
+      }
+
+      let refPart = "";
+      if (node.backendDOMNodeId) {
+        const ref = `e${++counter}`;
+        this.ariaRefs.set(ref, { backendNodeId: node.backendDOMNodeId, frameId: this.mainFrameId, session: this.mainSession });
+        refPart = ` [ref=${ref}]`;
+      }
+
+      const levelProp = node.properties?.find((p) => p.name === "level")?.value?.value;
+      const attrs = levelProp !== undefined ? ` [level=${levelProp}]` : "";
+      const quotedName = name ? ` ${JSON.stringify(name)}` : "";
+      const valueSuffix = value && ["textbox", "searchbox", "combobox", "spinbutton"].includes(role) ? `: ${value}` : "";
+      lines.push(`${"  ".repeat(depth)}- ${role}${quotedName}${attrs}${refPart}${valueSuffix}`);
+
+      // 버튼·링크·제목·입력칸의 이름이 이미 출력되었으면 중복되는 자식 StaticText는 생략한다.
+      const leafRoles = new Set(["button", "link", "heading", "textbox", "searchbox", "combobox", "spinbutton", "menuitem", "checkbox", "radio"]);
+      for (const child of children) {
+        if (leafRoles.has(role) && normalizeAxRole(String(child.role?.value ?? "")) === "statictext" && String(child.name?.value ?? "").trim() === name) continue;
+        visit(child, depth + 1);
+      }
+    };
+
+    const root = nodes[0];
+    if (root) visit(root, 0);
+    return lines.join("\n");
+  }
+
+  evaluate<R, Arg = unknown>(fn: ((arg: Arg) => R) | string, arg?: Arg): Promise<R> { return this.mainFrame().evaluate(fn, arg); }
+  evaluateHandle<Arg = unknown>(fn: (arg: Arg) => unknown, arg?: Arg): Promise<CdpElementHandle | { asElement(): null; dispose(): Promise<void> }> { return this.mainFrame().evaluateHandle(fn, arg); }
+  locator(selector: string): CdpLocator { return this.mainFrame().locator(selector); }
+  frameLocator(selector: string): CdpFrameLocator { return new CdpFrameLocator(this, selector); }
+  async click(selector: string): Promise<void> { await this.locator(selector).click(); }
+  async focus(selector: string): Promise<void> { await this.locator(selector).focus(); }
+  async inputValue(selector: string): Promise<string> { return this.locator(selector).evaluate((el) => (el as HTMLInputElement).value ?? ""); }
+  async textContent(selector: string): Promise<string> { return this.locator(selector).evaluate((el) => el.textContent ?? ""); }
+}
+
+// 브라우저 컨텍스트(탭 목록·쿠키·CDP 세션 관리).
+export class CdpContext extends EventEmitter {
+  private readonly pageList: CdpPage[] = [];
+  private readonly pagesByTarget = new Map<string, CdpPage>();
+  private readonly pendingTargets = new Map<string, Promise<CdpPage | null>>();
+  private closed = false;
+  cleanUAOverride: Record<string, unknown> | null = null;
+
+  constructor(
+    private readonly cdpBrowser: CdpBrowser,
+    private readonly connection: CdpConnection,
+    private readonly noDefaults: boolean,
+  ) {
+    super();
+  }
+
+  browser(): CdpBrowser { return this.cdpBrowser; }
+  pages(): CdpPage[] { return [...this.pageList]; }
+  pageByTargetId(targetId: string): CdpPage | null { return this.pagesByTarget.get(targetId) ?? null; }
+
+  // 기존 또는 새로 생성된 페이지 타깃을 CdpPage로 attach한다.
+  async attachTarget(target: TargetInfo, emitPageEvent: boolean): Promise<CdpPage | null> {
+    if (this.pagesByTarget.has(target.targetId)) return this.pagesByTarget.get(target.targetId)!;
+    const inflight = this.pendingTargets.get(target.targetId);
+    if (inflight) return inflight;
+    const task = (async (): Promise<CdpPage | null> => {
+      try {
+        const { sessionId } = await this.connection.send<{ sessionId: string }>("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+        const session = new CdpSession(this.connection, sessionId, true);
+        const page = new CdpPage(this, this.connection, target, session);
+        await page.init(this.cleanUAOverride);
+        this.pageList.push(page);
+        this.pagesByTarget.set(target.targetId, page);
+        if (emitPageEvent) this.emit("page", page);
+        return page;
+      } catch {
+        return null;
+      } finally {
+        this.pendingTargets.delete(target.targetId);
+      }
+    })();
+    this.pendingTargets.set(target.targetId, task);
+    return task;
+  }
+
+  // 타깃이 사라지면 목록에서 제거하고 마지막 탭이 닫혔을 때 close 이벤트를 알린다.
+  handleTargetDestroyed(targetId: string): void {
+    const page = this.pagesByTarget.get(targetId);
+    if (!page) return;
+    this.pagesByTarget.delete(targetId);
+    const index = this.pageList.indexOf(page);
+    if (index >= 0) this.pageList.splice(index, 1);
+    page.markClosed();
+  }
+
+  markClosed(): void {
+    if (this.closed) return;
+    this.closed = true;
+    for (const page of [...this.pageList]) page.markClosed();
+    this.pageList.length = 0;
+    this.pagesByTarget.clear();
+    this.emit("close");
+  }
+
+  async newPage(): Promise<CdpPage> {
+    const { targetId } = await this.connection.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+    const existing = this.pagesByTarget.get(targetId);
+    if (existing) return existing;
+    const page = await this.attachTarget({ targetId, type: "page", url: "about:blank" }, !this.noDefaults);
+    if (!page) throw new Error("새 탭을 열지 못했습니다.");
+    return page;
+  }
+
+  // 페이지 또는 OOPIF 프레임에 대해 별도 CDP 세션을 연다.
+  async newCDPSession(target: CdpPage | CdpFrame): Promise<CdpSession> {
+    if (target instanceof CdpPage) {
+      const { sessionId } = await this.connection.send<{ sessionId: string }>("Target.attachToTarget", { targetId: target.targetId, flatten: true });
+      return new CdpSession(this.connection, sessionId, true);
+    }
+    const oopifId = target.page.oopifTargetId(target);
+    if (!oopifId) throw new Error("같은 프로세스의 안쪽 프레임은 별도 CDP 세션이 없습니다.");
+    const { sessionId } = await this.connection.send<{ sessionId: string }>("Target.attachToTarget", { targetId: oopifId, flatten: true });
+    return new CdpSession(this.connection, sessionId, true);
+  }
+
+  async cookies(): Promise<BrowserCookie[]> {
+    const { cookies } = await this.connection.send<{ cookies: Array<Record<string, unknown>> }>("Storage.getCookies");
+    return cookies.map((item) => ({
+      name: String(item.name ?? ""),
+      value: String(item.value ?? ""),
+      domain: String(item.domain ?? ""),
+      path: String(item.path ?? "/"),
+      expires: typeof item.expires === "number" ? item.expires : -1,
+      httpOnly: item.httpOnly === true,
+      secure: item.secure === true,
+      ...(typeof item.sameSite === "string" ? { sameSite: item.sameSite as "Strict" | "Lax" | "None" } : {}),
+    }));
+  }
+
+  async addCookies(cookies: CookieInput[]): Promise<void> {
+    if (!cookies.length) return;
+    const formatted = cookies.map((cookie) => ({
+      name: cookie.name,
+      value: cookie.value,
+      ...(cookie.domain ? { domain: cookie.domain } : {}),
+      ...(cookie.url ? { url: cookie.url } : {}),
+      path: cookie.path ?? "/",
+      secure: cookie.secure === true,
+      httpOnly: cookie.httpOnly === true,
+      ...(cookie.expires !== undefined && cookie.expires > 0 ? { expires: cookie.expires } : {}),
+      ...(cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
+    }));
+    await this.connection.send("Storage.setCookies", { cookies: formatted });
+  }
+
+  async clearCookies(filter?: { name?: string; domain?: string | RegExp; path?: string }): Promise<void> {
+    if (!filter) { await this.connection.send("Storage.clearCookies"); return; }
+    const all = await this.cookies();
+    const matched = all.filter((cookie) => {
+      if (filter.name !== undefined && cookie.name !== filter.name) return false;
+      if (filter.path !== undefined && cookie.path !== filter.path) return false;
+      if (filter.domain !== undefined) {
+        if (filter.domain instanceof RegExp) { if (!filter.domain.test(cookie.domain)) return false; }
+        else if (cookie.domain !== filter.domain) return false;
+      }
+      return true;
+    });
+    const session = this.pageList[0]?.mainSession;
+    for (const cookie of matched) {
+      if (session) {
+        await session.send("Network.deleteCookies", { name: cookie.name, domain: cookie.domain, path: cookie.path }).catch(() => undefined);
+      } else {
+        await this.connection.send("Storage.setCookies", { cookies: [{ name: cookie.name, value: "", domain: cookie.domain, path: cookie.path, expires: 1 }] }).catch(() => undefined);
+      }
+    }
+  }
+
+  // attach 모드에서 WAM 탭의 팝업만 추적할지 판단한다.
+  shouldAutoAttach(target: TargetInfo): boolean {
+    if (target.type !== "page") return false;
+    if (!this.noDefaults) return true;
+    return Boolean(target.openerId && this.pagesByTarget.has(target.openerId));
+  }
+}
+
+// 브라우저 루트 CDP 연결 객체.
+export class CdpBrowser extends EventEmitter {
+  private readonly context: CdpContext;
+
+  private constructor(private readonly connection: CdpConnection, noDefaults: boolean) {
+    super();
+    this.context = new CdpContext(this, connection, noDefaults);
+    connection.on("cdpEvent", ({ method, params, sessionId }: { method: string; params: Record<string, unknown>; sessionId?: string }) => {
+      if (sessionId) return;
+      if (method === "Target.targetCreated") {
+        const info = params.targetInfo as TargetInfo | undefined;
+        if (info && this.context.shouldAutoAttach(info)) void this.context.attachTarget(info, true);
+      } else if (method === "Target.targetDestroyed") {
+        if (typeof params.targetId === "string") this.context.handleTargetDestroyed(params.targetId);
+      }
+    });
+    connection.on("close", () => {
+      this.context.markClosed();
+      this.emit("disconnected");
+    });
+  }
+
+  // CDP 엔드포인트에 연결하고 기존 page 타깃을 준비한다.
+  static async connect(endpoint: string, options?: { timeout?: number; noDefaults?: boolean }): Promise<CdpBrowser> {
+    const noDefaults = options?.noDefaults === true;
+    const connection = await CdpConnection.connect(endpoint, options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    const browser = new CdpBrowser(connection, noDefaults);
+    await connection.send("Target.setDiscoverTargets", { discover: true });
+    if (!noDefaults) {
+      const { targetInfos } = await connection.send<{ targetInfos: TargetInfo[] }>("Target.getTargets");
+      for (const info of targetInfos) {
+        if (info.type === "page") await browser.context.attachTarget(info, false);
+      }
+    }
+    return browser;
+  }
+
+  contexts(): CdpContext[] { return [this.context]; }
+  isConnected(): boolean { return this.connection.isConnected(); }
+
+  async newBrowserCDPSession(): Promise<CdpSession> {
+    return new CdpSession(this.connection, undefined, false);
+  }
+
+  async close(): Promise<void> {
+    this.connection.close();
+  }
+}
+
+// HeadlessChrome 표기가 있을 때 실제 Chrome Client Hints 메타데이터를 유지한 채 UA만 정리한다.
+export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
+  const page = context.pages()[0];
+  if (!page) return;
+  const probe = await page.evaluate(async () => {
+    const ua = navigator.userAgent;
+    let ch: Record<string, unknown> | null = null;
+    const uaData = (navigator as Navigator & { userAgentData?: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData;
+    if (uaData?.getHighEntropyValues) {
+      ch = await uaData.getHighEntropyValues(["architecture", "bitness", "brands", "fullVersionList", "mobile", "model", "platform", "platformVersion", "wow64"]).catch(() => null);
+    }
+    return { ua, platform: navigator.platform, languages: [...navigator.languages], ch };
+  }).catch(() => null);
+  if (!probe || !probe.ua.includes("Headless")) return;
+
+  const cleanUA = probe.ua.replace(/HeadlessChrome\//g, "Chrome/");
+  const mapBrands = (list: unknown): Array<{ brand: string; version: string }> =>
+    Array.isArray(list)
+      ? list.map((item: { brand?: string; version?: string }) => ({
+          brand: item.brand === "HeadlessChrome" ? "Google Chrome" : String(item.brand ?? ""),
+          version: String(item.version ?? ""),
+        }))
+      : [];
+  const ch = probe.ch;
+  const override: Record<string, unknown> = {
+    userAgent: cleanUA,
+    acceptLanguage: (probe.languages.length ? probe.languages : ["ko-KR", "ko", "en-US", "en"]).join(","),
+    platform: probe.platform || "Linux x86_64",
+    ...(ch ? {
+      userAgentMetadata: {
+        brands: mapBrands(ch.brands),
+        fullVersionList: mapBrands(ch.fullVersionList),
+        platform: String(ch.platform ?? "Linux"),
+        platformVersion: String(ch.platformVersion ?? ""),
+        architecture: String(ch.architecture ?? "x86"),
+        model: String(ch.model ?? ""),
+        mobile: Boolean(ch.mobile),
+        bitness: String(ch.bitness ?? "64"),
+        wow64: Boolean(ch.wow64),
+      },
+    } : {}),
+  };
+  context.cleanUAOverride = override;
+  for (const item of context.pages()) {
+    await item.mainSession.send("Emulation.setUserAgentOverride", override).catch(() => undefined);
+  }
+}
+
+// ── 내부 도우미 ──
+
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+function normalizeAxRole(raw: string): string {
+  const lower = raw.toLowerCase();
+  if (lower === "text" || lower === "statictext") return "statictext";
+  if (lower === "textfield" || lower === "textarea") return "textbox";
+  return lower;
+}
+
+async function evaluateInSession<R, Arg = unknown>(session: CdpSession, fn: ((arg: Arg) => R) | string, arg?: Arg, contextId?: number): Promise<R> {
+  const expression = typeof fn === "string"
+    ? fn
+    : arg === undefined
+      ? `(${fn.toString()})()`
+      : `(${fn.toString()})(${JSON.stringify(arg)})`;
+  const response = await session.send<{ result?: { value?: R; type?: string; description?: string }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>("Runtime.evaluate", {
+    expression, ...(contextId !== undefined ? { contextId } : {}), returnByValue: true, awaitPromise: true,
+  });
+  if (response.exceptionDetails) {
+    throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text || "스크립트 실행 오류");
+  }
+  return response.result?.value as R;
+}
+
+async function callFunctionOnObject<R, Arg = unknown>(session: CdpSession, objectId: string, fn: (element: Element, arg: Arg) => R, arg?: Arg): Promise<R> {
+  const response = await session.send<{ result?: { value?: R }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>("Runtime.callFunctionOn", {
+    objectId,
+    functionDeclaration: `function(__arg) { return (${fn.toString()})(this, __arg); }`,
+    arguments: [arg === undefined ? { unserializableValue: "undefined" } : { value: arg }],
+    returnByValue: true,
+    awaitPromise: true,
+  });
+  if (response.exceptionDetails) {
+    throw new Error(response.exceptionDetails.exception?.description || response.exceptionDetails.text || "요소 실행 오류");
+  }
+  return response.result?.value as R;
+}
+
+// 조합키("Control+A", "Enter", 단일 문자 등)를 CDP Input.dispatchKeyEvent로 전송한다.
+async function dispatchKeyCombo(session: CdpSession, combo: string): Promise<void> {
+  const parts = combo.split("+");
+  const keyName = parts.pop() || "";
+  let modifiers = 0;
+  for (const mod of parts) modifiers |= MODIFIER_BITS[mod] ?? 0;
+  const known = KEY_CODES[keyName];
+  const key = keyName === "Space" ? " " : keyName;
+  const code = known?.code ?? (key.length === 1 && /[a-z]/i.test(key) ? `Key${key.toUpperCase()}` : key.length === 1 && /\d/.test(key) ? `Digit${key}` : key);
+  const windowsVirtualKeyCode = known?.keyCode ?? (key.length === 1 ? key.toUpperCase().charCodeAt(0) : 0);
+  const text = known?.text ?? (key.length === 1 && !(modifiers & (2 | 4)) ? key : undefined);
+  await session.send("Input.dispatchKeyEvent", {
+    type: text ? "keyDown" : "rawKeyDown",
+    modifiers,
+    key,
+    code,
+    windowsVirtualKeyCode,
+    ...(text ? { text, unmodifiedText: text } : {}),
+  });
+  await session.send("Input.dispatchKeyEvent", {
+    type: "keyUp",
+    modifiers,
+    key,
+    code,
+    windowsVirtualKeyCode,
+  });
+}

@@ -4,7 +4,7 @@ import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/br
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
-import { t } from "../../lib/i18n";
+import { language, t } from "../../lib/i18n";
 import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
 import "./browser-panel.css";
@@ -228,7 +228,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
     setBusy(true); setError("");
     try {
-      const result = await api(`/chats/${chatId}/browser/${path}`, { method, body: body && JSON.stringify(body) });
+      const payload = path === "open" ? { ...body, language } : body;
+      const result = await api(`/chats/${chatId}/browser/${path}`, { method, body: payload && JSON.stringify(payload) });
       if (result?.browser) onState(result.browser);
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };

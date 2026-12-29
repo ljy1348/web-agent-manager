@@ -1,4 +1,4 @@
-import type { Page, Request } from "playwright-core";
+import type { CdpConsoleMessage, CdpPage, CdpRequest, CdpResponse } from "./browser-cdp";
 import { withoutQueries, withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem, type BrowserViewport } from "../../shared/browser";
 
 const MAX_PROBLEMS = 50;
@@ -25,13 +25,13 @@ export function pageSize(device: BrowserDevice, viewport: BrowserViewport): Brow
 
 // 탭마다 지금 문서에서 난 콘솔 오류와 실패한 요청을 모은다(#292).
 export class BrowserProblems {
-  private readonly pages = new WeakMap<Page, BrowserProblem[]>();
+  private readonly pages = new WeakMap<CdpPage, BrowserProblem[]>();
 
-  list(page: Page): BrowserProblem[] { return this.pages.get(page) ?? []; }
+  list(page: CdpPage): BrowserProblem[] { return this.pages.get(page) ?? []; }
 
   // 새로운 오류가 생기거나 비워질 때만 알린다. 같은 오류가 반복되면 횟수만 센다.
-  watch(page: Page, onChange: () => void): void {
-    const opensDocument = (request: Request): boolean => { try { return request.isNavigationRequest() && request.frame() === page.mainFrame(); } catch { return false; } };
+  watch(page: CdpPage, onChange: () => void): void {
+    const opensDocument = (request: CdpRequest): boolean => { try { return request.isNavigationRequest() && request.frame() === page.mainFrame(); } catch { return false; } };
     const add = (kind: BrowserProblem["kind"], text: string, url: string): void => {
       const items = this.list(page);
       const problem = { kind, text: withoutQueries(text.trim()).slice(0, MAX_PROBLEM_CHARS), url: withoutQuery(url).slice(0, MAX_PROBLEM_CHARS), count: 1 };
@@ -41,20 +41,20 @@ export class BrowserProblems {
       this.pages.set(page, [...items, problem]);
       onChange();
     };
-    page.on("request", (request) => {
+    page.on("request", (request: CdpRequest) => {
       if (!opensDocument(request) || !this.list(page).length) return;
       this.pages.delete(page);
       onChange();
     });
-    page.on("response", (response) => { if (response.status() >= 400) add("request", `${response.request().method()} ${response.status()}`, response.url()); });
-    page.on("requestfailed", (request) => {
+    page.on("response", (response: CdpResponse) => { if (response.status() >= 400) add("request", `${response.request().method()} ${response.status()}`, response.url()); });
+    page.on("requestfailed", (request: CdpRequest) => {
       const reason = request.failure()?.errorText ?? "";
       // 화면을 옮기거나 새로고침하면 받던 요청이 끊긴다. 오류가 아니다.
       if (!/ERR_ABORTED/.test(reason)) add("request", `${request.method()} ${reason.replace(/^net::/, "") || "실패"}`, request.url());
     });
-    page.on("pageerror", (error) => add("error", (error.stack || String(error)).split("\n").slice(0, 4).join("\n"), ""));
+    page.on("pageerror", (error: Error) => add("error", (error.stack || String(error)).split("\n").slice(0, 4).join("\n"), ""));
     // 실패한 요청은 위에서 이미 모은다.
-    page.on("console", (entry) => { if (entry.type() === "error" && !entry.text().startsWith("Failed to load resource:")) add("console", entry.text(), entry.location().url); });
+    page.on("console", (entry: CdpConsoleMessage) => { if (entry.type() === "error" && !entry.text().startsWith("Failed to load resource:")) add("console", entry.text(), entry.location().url); });
   }
 }
 
@@ -99,7 +99,7 @@ function describeElement(element: Element): FoundElement {
 }
 
 // 보이는 화면에서 누른 자리의 요소와 그 주변 사진을 준다. 안쪽 틀에 있으면 그 안까지 들어간다(#292).
-export async function pickElement(page: Page, at: { x: number; y: number }): Promise<BrowserPick> {
+export async function pickElement(page: CdpPage, at: { x: number; y: number }): Promise<BrowserPick> {
   // 휴대폰 크기에서 작게 줄여 보여주는 페이지는 화면의 좌표와 페이지의 좌표가 다르다.
   const view = await page.evaluate(() => ({ scale: window.visualViewport?.scale ?? 1, left: window.visualViewport?.offsetLeft ?? 0, top: window.visualViewport?.offsetTop ?? 0 }));
   let frame = page.mainFrame();

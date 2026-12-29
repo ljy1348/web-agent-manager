@@ -2,11 +2,12 @@ import crypto from "node:crypto";
 import dns from "node:dns/promises";
 import fs from "node:fs";
 import path from "node:path";
-import type { BrowserContext, CDPSession, Dialog, Frame, Page } from "playwright-core";
+import type { CdpContext as BrowserContext, CdpDialog as Dialog, CdpFrame as Frame, CdpPage as Page, CdpSession as CDPSession } from "./browser-cdp";
 import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
+import { isLanguage, pickLanguage, type Language } from "../../shared/i18n";
 import type { BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
@@ -42,7 +43,7 @@ const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "T
 
 // imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
 // legacy는 예전 규칙으로 받아 지금 규칙으로는 나눌 수 없는 이름과 남은 보관함 번호다. 브라우저를 켤 때 지울 쿠키를 골라 지문만 removed로 옮긴다. removed는 다음에 켰을 때 그 쿠키가 하나도 없으면 없앤다. signedOut은 넓게 저장된 로그인 표시에서 사용자가 끈 사이트다.
-interface SavedSites { rules?: number; signedIn: string[]; signedOut?: string[]; cookieCredential?: string; imported?: Record<string, { at: string; from?: string; credential?: string }>; legacy?: Record<string, string | null>; removed?: string[] }
+interface SavedSites { rules?: number; language?: Language; signedIn: string[]; signedOut?: string[]; cookieCredential?: string; imported?: Record<string, { at: string; from?: string; credential?: string }>; legacy?: Record<string, string | null>; removed?: string[] }
 // 어떤 화면을 보고 판단했는지. 읽기와 승인이 같은 기준으로 그 화면이 그대로인지 본다(#308, #291).
 // documents는 그때 있던 틀마다 문서를 몇 번 열었는지다. 안쪽 틀이 다른 문서로 바뀌거나 사라진 것도 화면이 바뀐 것이다.
 interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number }
@@ -60,6 +61,7 @@ interface Session {
   stopFrames: (() => Promise<void>) | null;
   castQueue: Promise<unknown>;
   paused: boolean;
+  stopping?: boolean;
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
@@ -137,10 +139,12 @@ export class ChatBrowserService {
     return this.describe(projectId, this.sessions.get(projectId));
   }
 
-  // 사용자가 연다. 주소가 없으면 보던 화면을 그대로 보여준다.
-  async open(chatId: number, url: unknown, userId: number): Promise<BrowserState> {
+  // 사용자가 연다. 주소가 없으면 보던 화면을 그대로 보여준다. WAM 화면 언어를 함께 기억해 브라우저에 반영한다.
+  async open(chatId: number, url: unknown, userId: number, language?: unknown): Promise<BrowserState> {
     const target = url === undefined || url === null || url === "" ? null : normalizeBrowserUrl(addressOrSearch(url), this.dependencies.ownUrls);
-    const session = await this.ensure(this.projectOf(chatId));
+    const projectId = this.projectOf(chatId);
+    if (isLanguage(language)) this.rememberLanguage(projectId, language);
+    const session = await this.ensure(projectId);
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
     if (target) await this.navigate(session, target);
     return this.publish(session);
@@ -437,7 +441,7 @@ export class ChatBrowserService {
       // 따로 돌지 않는 안쪽 틀은 바깥 문서의 연결이 함께 듣는다.
       const cdp = frame === page.mainFrame() ? await session.context.newCDPSession(page) : await session.context.newCDPSession(frame).catch(() => null);
       if (!cdp) return null;
-      cdp.on("Runtime.bindingCalled", ({ name }) => { if (name === INPUT_SIGNAL) session.userInputs += 1; });
+      cdp.on("Runtime.bindingCalled", ({ name }: { name: string }) => { if (name === INPUT_SIGNAL) session.userInputs += 1; });
       // 켜 두어야 새로 여는 문서에도 신호가 붙는다.
       await cdp.send("Runtime.enable"); await cdp.send("Page.enable");
       await cdp.send("Runtime.addBinding", { name: INPUT_SIGNAL, executionContextName: INPUT_SIGNAL });
@@ -694,7 +698,7 @@ export class ChatBrowserService {
     // 서버의 비밀 환경변수를 브라우저에 넘기지 않는다.
     const env = Object.fromEntries(PASSED_ENV.flatMap((name) => process.env[name] ? [[name, process.env[name]!]] : []));
     const launched = await launchBrowser({
-      executablePath, profile, env, findProgram: this.dependencies.findProgram,
+      executablePath, profile, env, language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram,
       onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = "이 브라우저에서는 아직 파일을 내려받을 수 없습니다."; this.publish(session); } },
     });
     // 준비하다 실패하면 아무도 닫지 않는 브라우저가 남는다.
@@ -766,7 +770,7 @@ export class ChatBrowserService {
     });
     page.on("load", () => this.publish(session));
     page.on("close", () => {
-      if (session.page !== page || this.sessions.get(session.projectId) !== session) return;
+      if (session.stopping || session.page !== page || this.sessions.get(session.projectId) !== session) return;
       const next = session.launched.pages().at(-1);
       // 남은 탭이 없으면 사용자가 크롬 창을 직접 닫은 것이다.
       void (next ? this.show(session, next).then(() => { this.publish(session); }) : this.stop(session)).catch(() => undefined);
@@ -831,9 +835,29 @@ export class ChatBrowserService {
     if (session.page !== page) return cdp;
     session.cdp = cdp;
     if (session.dialog?.page !== page) {
-      await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
+      if (session.device === "fit" && !session.launched.attached) {
+        // 기본 모드에서는 개발자도구 기기 에뮬레이션을 끄고 실제 창 크기를 뷰포트에 맞춘다(#342).
+        await this.untilDialog(session, cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined));
+        if (session.viewers.size && !session.launched.limited) {
+          await this.untilDialog(session, this.resizeWindowToViewport(page, cdp, width, height).catch(() => undefined));
+        } else if (session.viewers.size && session.launched.limited) {
+          await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
+        }
+      } else {
+        await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
+      }
     }
     return cdp;
+  }
+
+  // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다.
+  private async resizeWindowToViewport(page: Page, cdp: CDPSession, width: number, height: number): Promise<void> {
+    const chromeFrame = await page.evaluate(() => ({
+      dx: Math.max(0, window.outerWidth - window.innerWidth),
+      dy: Math.max(0, window.outerHeight - window.innerHeight),
+    })).catch(() => ({ dx: 0, dy: 88 }));
+    const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
+    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { left: 0, top: 0, width: width + chromeFrame.dx, height: height + chromeFrame.dy } });
   }
 
   // 지금 탭과 크기로 장면 보내기를 맞춘다. 보는 화면이 없으면 멈춘다. 겹쳐 부르면 이중으로 보내므로 차례로 한다.
@@ -954,7 +978,8 @@ export class ChatBrowserService {
   }
 
   private async stop(session: Session, save = true): Promise<void> {
-    if (this.sessions.get(session.projectId) !== session) return;
+    if (session.stopping || this.sessions.get(session.projectId) !== session) return;
+    session.stopping = true;
     if (save) await this.saveCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId: session.projectId, error }));
     this.dropApproval(session);
     await this.settleDialog(session, false);
@@ -1061,6 +1086,22 @@ export class ChatBrowserService {
     } catch { return { rules: SITE_RULES, signedIn: [] }; }
   }
 
+  // WAM 화면 언어를 프로젝트 프로필에 기록해 다음 기동과 에이전트 실행에도 이어서 쓴다.
+  private rememberLanguage(projectId: number, language: Language): void {
+    const running = this.ownSession(projectId);
+    if (running) {
+      if (running.sites.language === language) return;
+      running.sites.language = language;
+      this.writeSites(running);
+      return;
+    }
+    const sites = this.readSites(projectId);
+    if (sites.language === language) return;
+    fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
+    sites.language = language;
+    this.saveSites(projectId, sites);
+  }
+
   private writeSites(session: Session): void { if (!session.launched.attached) this.saveSites(session.projectId, session.sites); }
 
   private saveSites(projectId: number, sites: SavedSites): void {
@@ -1122,6 +1163,13 @@ function withCurrentRules(sites: SavedSites): SavedSites {
 function clampViewport({ width, height, scale }: BrowserViewport): BrowserViewport {
   const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(value) || min));
   return { width: clamp(width, 320, 1_920), height: clamp(height, 240, 1_400), scale: scale >= 1.5 ? 2 : 1 };
+}
+
+// WAM에서 따로 받은 언어가 없으면 서버 로케일을 보되, 비어 있거나 POSIX이면 WAM 기본 언어(한국어)를 쓴다.
+function defaultBrowserLanguage(): Language {
+  const raw = (process.env.LC_ALL || process.env.LANG || "").split(".")[0].replace("_", "-");
+  if (!raw || /^(?:c|posix)$/i.test(raw)) return "ko";
+  return pickLanguage([raw]);
 }
 
 // 페이지 안에서 실행한다. 사용자가 그 문서에서 누르거나 고칠 때마다 신호만 보낸다.

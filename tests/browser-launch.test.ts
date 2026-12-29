@@ -8,6 +8,10 @@ import { launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 
 const executable = findBrowserExecutable();
+
+function parentPid(pid: number): string {
+  return spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
+}
 const hasScreen = process.platform !== "linux" || (process.env.PATH ?? "").split(":").some((folder) => fs.existsSync(path.join(folder, "Xvfb")));
 
 describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
@@ -20,6 +24,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-launch-"));
     server = http.createServer((request, response) => {
       if (request.url === "/file") { response.setHeader("content-disposition", "attachment; filename=a.txt"); response.end("받으면 안 됨"); return; }
+      if (request.url === "/lang") { response.setHeader("content-type", "text/html"); response.end(`<pre>${request.headers["accept-language"] ?? ""}</pre>`); return; }
       response.setHeader("content-type", "text/html"); response.end("<a href=/file>file</a>");
     }).listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
@@ -38,6 +43,32 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     expect(fs.existsSync(path.join(root, "plain", "wam-browser.json"))).toBe(false);
   }, 60_000);
 
+  it.runIf(process.platform === "linux" && hasScreen)("창을 가상 화면에 꼭 맞춘다 (#342)", async () => {
+    const browser = await launch("window");
+    try {
+      // 크롬은 화면과 똑같은 크기의 창을 1px 줄이므로 그만큼은 허용한다.
+      const gaps = () => browser.context.pages()[0].evaluate(() => [screenX, screenY, screen.width - outerWidth, screen.height - outerHeight]);
+      await vi.waitFor(async () => { for (const gap of await gaps()) expect([0, 1]).toContain(gap); }, { timeout: 5_000 });
+    } finally { await browser.close(); }
+  }, 60_000);
+
+  it.skipIf(!hasScreen)("WAM 언어 설정에 맞춰 브라우저 언어와 Accept-Language를 설정한다 (#342)", async () => {
+    const ko = await launch("lang-ko", { language: "ko" });
+    try {
+      const page = ko.context.pages()[0];
+      await page.goto(`${url}/lang`);
+      expect(await page.textContent("pre")).toContain("ko-KR");
+      expect(await page.evaluate(() => navigator.languages[0])).toBe("ko-KR");
+    } finally { await ko.close(); }
+    const en = await launch("lang-en", { language: "en" });
+    try {
+      const page = en.context.pages()[0];
+      await page.goto(`${url}/lang`);
+      expect(await page.textContent("pre")).toContain("en-US");
+      expect(await page.evaluate(() => navigator.languages[0])).toBe("en-US");
+    } finally { await en.close(); }
+  }, 60_000);
+
   it.skipIf(!hasScreen)("서버가 갑자기 꺼져 남은 크롬은 닫고 같은 프로필을 다시 연다", async () => {
     const first = await launch("left"); const closed = vi.fn(); first.context.on("close", closed);
     const second = await launch("left");
@@ -47,9 +78,14 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await second.close(); await first.close(); }
   }, 60_000);
 
-  it.runIf(process.platform === "linux")("가상 화면이 없으면 화면 없는 방식으로 켜고 그렇다고 알린다", async () => {
+  it.runIf(process.platform === "linux")("가상 화면이 없으면 화면 없는 방식으로 켜고 그렇다고 알리며 UA 표기를 정리한다", async () => {
     const browser = await launch("limited", { findProgram: () => null });
-    try { expect(browser.limited).toBe(true); await browser.context.pages()[0].goto(url); } finally { await browser.close(); }
+    try {
+      expect(browser.limited).toBe(true);
+      const page = browser.context.pages()[0];
+      await page.goto(url);
+      expect(await page.evaluate(marks)).toEqual({ webdriver: false, headless: false });
+    } finally { await browser.close(); }
   }, 60_000);
 
   it.skipIf(!hasScreen)("스스로 끝나 저장까지 했는지 알려 준다", async () => {
@@ -74,7 +110,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
       spawnSync("tmux", ["new-session", "-d", "-s", "keep"], { env: { ...process.env, WAM_SECRET: "비밀" } });
       const browser = await launch("tmux 켜짐", { throughTmux: true }); const pid = saved("tmux 켜짐");
       await browser.context.pages()[0].goto(url);
-      expect(spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()).toBe(tmux("display-message", "-p", "#{pid}"));
+      expect(parentPid(pid)).toBe(tmux("display-message", "-p", "#{pid}"));
       if (process.platform === "linux") expect(fs.readFileSync(`/proc/${pid}/environ`, "utf8")).not.toMatch(/WAM_SECRET|TMUX/);
       expect(sessions()).toHaveLength(1); expect(await browser.close()).toBe(true); await vi.waitFor(() => expect(sessions()).toEqual([]));
       // 연결이 끊겨 닫으라고 할 수 없는 크롬은 강제로 끝낸다.
