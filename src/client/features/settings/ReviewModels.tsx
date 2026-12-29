@@ -40,6 +40,9 @@ function ReviewModelFields({ models, providers, disabled, onChange }: { models: 
   })}</div>;
 }
 
+// 화면에 필요한 목록이 다 있는 응답인지. 없는 채로 그리면 채팅 화면 전체가 멈춘다(#320).
+const complete = (data: any): data is ReviewModelSettings => Array.isArray(data?.providers) && Array.isArray(data?.defaults);
+
 // 바꾸면 바로 저장하고, 실패하면 앞의 값으로 되돌린다.
 function useReviewModels(path: string, call: typeof api): { settings: ReviewModelSettings | null; saving: boolean; status: string; save: (models: RoutingRule[] | null) => void } {
   const [settings, setSettings] = useState<ReviewModelSettings | null>(null);
@@ -47,7 +50,7 @@ function useReviewModels(path: string, call: typeof api): { settings: ReviewMode
   const [status, setStatus] = useState("");
   useEffect(() => {
     let active = true;
-    void call(path).then((data) => { if (!active) return; if (data?.providers) setSettings(data); else setStatus("이 컴퓨터의 WAM을 업데이트하면 고를 수 있습니다."); }).catch((error) => { if (active) setStatus(reason(error)); });
+    void call(path).then((data) => { if (!active) return; if (complete(data)) setSettings(data); else setStatus("이 컴퓨터의 WAM을 업데이트하면 고를 수 있습니다."); }).catch((error) => { if (active) setStatus(reason(error)); });
     return () => { active = false; };
   }, [path]);
   const save = (models: RoutingRule[] | null): void => {
