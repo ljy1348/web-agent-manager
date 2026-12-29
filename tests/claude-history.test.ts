@@ -916,6 +916,7 @@ describe("Claude 세션 기록 파싱", () => {
       "  3. Fable                  Fable 5 · Most capable for hard tasks",
       "❯ 4. Opus ✔                 Opus 5 · Best for complex tasks",
       "  5. Haiku                  Haiku 4.5 · Fastest for quick answers",
+      "Enter to set as default · s to use this session only · Esc to cancel",
     ].join("\n");
     const io: TmuxIO = {
       tmuxName: "fake",
@@ -939,6 +940,7 @@ describe("Claude 세션 기록 파싱", () => {
       "  1. Default (recommended)  Opus 5.5 · Best for complex tasks",
       "  2. Opus                   Opus 5.5 · Best for complex tasks",
       "❯ 6. Opus 5 ✔               Newer version available · select Opus for Opus 5.5",
+      "Enter to set as default · s to use this session only · Esc to cancel",
     ].join("\n");
     const io: TmuxIO = {
       tmuxName: "fake",
@@ -994,6 +996,35 @@ describe("Claude 세션 기록 파싱", () => {
     // 실제 이름이 없으면 같은 family 구버전(Opus 5.5)을 추측해 고르지 않고 실패한다.
     await expect(adapter.applyModelSelection(io, 2, "high", "alias:opus")).rejects.toThrow("선택 항목을 찾지 못했습니다");
     expect(sentTexts).toHaveLength(4);
+  });
+
+  // 답변의 번호 목록이 화면에 남아 있으면 메뉴로 잘못 보아, 진짜 메뉴가 뜨기 전에 실패했다(#310).
+  it("대화의 번호 목록을 모델 메뉴로 보지 않고, 아래에 열린 메뉴에서만 고른다", async () => {
+    const adapter = new ClaudeAdapter("", {});
+    const talk = "⏺ 정리했습니다.\n\n  1. 결제 대사 — 금액이 다른 건만 찾습니다.\n  3. Opus 5.6 — 큰 작업에 씁니다.\n\n❯ ";
+    const menu = [
+      "  Select model",
+      "  Your pick is the default for new sessions. For other models, use --model.",
+      "",
+      "  1. Default (recommended)  Opus 5.5 · For complex work and everyday tasks",
+      "❯ 2. Opus 5.5 ✔             For complex work and everyday tasks",
+      "  4. Opus 5.6               For complex work and everyday tasks",
+      "",
+      "● High effort ←/→ to adjust",
+      "",
+      "Enter to set as default · s to use this session only · Esc to cancel",
+    ];
+    expect(adapter.isModelMenu(talk, "models")).toBe(false);
+    // 메뉴를 그리는 도중에는 아직 열린 것으로 보지 않는다.
+    expect(adapter.isModelMenu(`${talk}\n${menu.slice(0, 5).join("\n")}`, "models")).toBe(false);
+    const sentTexts: string[] = [];
+    const io = { tmuxName: "fake", sendText: (value: string) => sentTexts.push(value), sendEnter: () => undefined, wait: async () => undefined,
+      snapshot: () => `${talk}\n${menu.join("\n")}`, waitForModelMenu: async () => true } as unknown as TmuxIO;
+    await adapter.applyModelSelection(io, 3, null, "opus-5-6");
+    expect(sentTexts).toEqual(["4"]);
+    // 터미널이 낮아 제목이 잘려도 읽고, 없는 모델이면 보이는 이름을 알려준다.
+    expect(adapter.isModelMenu(menu.slice(3).join("\n"), "models")).toBe(true);
+    await expect(adapter.applyModelSelection(io, 9, null, "exact:opus-5", "Opus 5")).rejects.toThrow("메뉴에 보이는 모델: Default (recommended), Opus 5.5, Opus 5.6");
   });
 
   it("기존 세션 재개 후 /model 메뉴에서 현재 모델명과 중간 effort 게이지를 읽는다", () => {

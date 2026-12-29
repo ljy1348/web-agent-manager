@@ -1428,9 +1428,20 @@ export class ClaudeAdapter implements ProviderAdapter {
     };
   }
 
+  // 지금 열린 /model 창의 모델만 읽는다. 대화에 있는 번호 목록을 모델로 보지 않도록 제목 아래만 보고,
+  // 창 아래의 조작 안내까지 그려져야 열린 것으로 본다(#310).
+  private openModelMenu(output: string): ModelChoice[] {
+    const lines = stripAnsi(output).split("\n");
+    const title = lines.findLastIndex((line) => /^\W*Select model\b/.test(line));
+    // 터미널이 낮아 제목이 잘렸으면 화면 끝의 안내로 알아보고 그 위의 목록을 읽는다.
+    const menu = (title < 0 ? lines.slice(-20) : lines.slice(title + 1)).join("\n");
+    if (!(title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i).test(menu)) return [];
+    return this.parseModelOptions(menu).models;
+  }
+
   // Claude /model 단일 화면의 모델 목록 또는 effort 게이지가 실제로 열렸는지 판정한다.
   isModelMenu(output: string, part: "models" | "efforts"): boolean {
-    if (part === "models") return this.parseModelOptions(output).models.length > 0;
+    if (part === "models") return this.openModelMenu(output).length > 0;
     return /^\s*[›❯>]?\s*(?:\d+[.)]\s+)?(?:\((?:selected|current)\)|[✓*○●◐◑◒◓])?\s*(Low|Medium|High|xHigh|Max)\s+effort\b/im.test(stripAnsi(output));
   }
 
@@ -1438,7 +1449,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 목록 항목의 실제 이름(modelLabel)과 정확히 같은 메뉴 항목을 고른다(#236).
   async applyModelSelection(io: TmuxIO, _modelIndex: number, _effortId: string | null, modelId?: string | null, modelLabel?: string | null): Promise<void> {
     if (!await io.waitForModelMenu("models", 2_500)) throw new Error("Claude 모델 선택 화면을 찾지 못했습니다.");
-    const models = this.parseModelOptions(io.snapshot()).models;
+    const models = this.openModelMenu(io.snapshot());
     let target: ModelChoice | undefined;
     if (modelId === "default") target = models.find((model) => model.id === "default" || model.id.startsWith("default-"));
     else if (modelId?.startsWith("alias:")) target = models.find((model) => model.id === claudeSelectionSlug(modelId.slice("alias:".length)));
@@ -1457,7 +1468,7 @@ export class ClaudeAdapter implements ProviderAdapter {
       const labelSlug = claudeSelectionSlug(modelLabel);
       target = models.find((model) => model.id === labelSlug);
     }
-    if (!target) throw new Error("Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다.");
+    if (!target) throw new Error(`Claude 현재 모델 메뉴에서 선택 항목을 찾지 못했습니다. 메뉴에 보이는 모델: ${models.map((model) => model.label).join(", ")}`);
     io.sendText(String(target.index));
     io.sendEnter();
   }
