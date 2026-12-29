@@ -59,10 +59,6 @@ interface ManagedTerminal {
   stateScanTimer?: NodeJS.Timeout;
   lastStateScanAt?: number;
   readySince?: number;
-  // 한 번이라도 입력을 받을 준비가 됐는지. 그 뒤에 꺼진 것은 켜지지 못한 것이 아니다.
-  started?: boolean;
-  // 받았지만 화면에 아직 반영되지 않은 출력
-  unshown?: string;
   copyMode?: boolean;
   promptSuggestion?: string | null;
 }
@@ -159,10 +155,9 @@ export function exitReason(screen: string): string {
   return lines.filter((line) => line && !/^\[(?:exited|lost server|server exited).*\]$|^(?:can't find session|no server running|no sessions)/.test(line)).slice(-8).join(" / ").slice(0, 500);
 }
 
-const EARLY_EXIT_MS = 15_000;
-// 켜지지 못하고 꺼진 CLI를 사용자에게 알리는 문구.
-function earlyExitMessage(label: string, reason: string): string {
-  return `${label}가 켜지지 못하고 꺼졌습니다. ${reason ? `마지막 화면: ${reason}` : "화면에 남긴 글이 없습니다."}`;
+// 스스로 꺼진 CLI를 사용자에게 알리는 문구.
+function exitMessage(label: string, reason: string): string {
+  return `${label}가 꺼졌습니다. ${reason ? `마지막 화면: ${reason}` : "화면에 남긴 글이 없습니다."}`;
 }
 
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
@@ -182,11 +177,6 @@ const CLI_MENU_NOTICE_MS = 1_500;
 // 기존 isReady 경로만 쓰게 한다.
 function hasPromptBox(adapter: ProviderAdapter, screen: string): boolean {
   return adapter.readPromptDraft ? adapter.readPromptDraft(screen) !== null : false;
-}
-
-// CLI가 다 켜져 입력창을 보이는지. 오류 문구에도 나올 수 있는 작업 중 표시는 보지 않는다(#314).
-function showsInput(adapter: ProviderAdapter, screen: string): boolean {
-  return !adapter.isInitializing?.(screen) && (adapter.isReady(screen) || hasPromptBox(adapter, screen));
 }
 
 // 기록 파일의 변경 여부를 비교할 수 있게 수정 시각·크기를 한 문자열로 돌려준다. 파일이 없으면 null.
@@ -250,6 +240,7 @@ export class SessionManager {
 
   private readonly launchModels = new Map<number, LaunchModel>();
   private readonly terminals = new Map<number, ManagedTerminal>();
+  private closed = false;
   // 스스로 꺼진 CLI의 마지막 화면. 다시 켜면 지운다(#314).
   private readonly exitScreens = new Map<number, string>();
   private readonly adapters: Map<Provider, ProviderAdapter>;
@@ -1281,7 +1272,7 @@ export class SessionManager {
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
       const exited = terminal ? undefined : this.exitScreens.get(chatId);
-      if (exited !== undefined) throw new Error(earlyExitMessage(this.getAdapter(provider).displayLabel, exited));
+      if (exited !== undefined) throw new Error(exitMessage(this.getAdapter(provider).displayLabel, exited));
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
       const snapshot = terminal ? this.captureSnapshot(chatId) : "";
       const adapter = this.getAdapter(provider);
@@ -1318,7 +1309,6 @@ export class SessionManager {
       if (terminal && !initializing && (adapter.isReady(`${buffered}\n${snapshot}`) || hasPromptBox(adapter, snapshot))) {
         const current = this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string } | undefined;
         if (current?.status === "error") this.setStatus(chatId, "running", null);
-        terminal.started = true;
         return terminal;
       }
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -1590,6 +1580,7 @@ export class SessionManager {
 
   // 서버 종료 시 tmux는 유지하고 연결된 PTY 클라이언트만 정리한다.
   close(): void {
+    this.closed = true;
     this.structuredTransport?.close();
     for (const terminal of this.terminals.values()) {
       if (terminal.busyPollTimer) clearInterval(terminal.busyPollTimer);
@@ -1667,40 +1658,42 @@ export class SessionManager {
     child.onData((data) => {
       terminal.buffer = `${terminal.buffer}${data}`.slice(-120_000);
       this.realtime.terminal(chat.id, data);
-      terminal.unshown = `${terminal.unshown ?? ""}${data}`;
-      terminal.screen?.write(data, () => {
-        terminal.unshown = terminal.unshown?.slice(data.length);
-        this.scheduleTerminalStateScan(chat, terminal);
-      });
+      terminal.screen?.write(data, () => this.scheduleTerminalStateScan(chat, terminal));
     });
-    const attachedAt = Date.now();
     child.onExit((event) => {
       if (terminal.busyPollTimer) clearInterval(terminal.busyPollTimer);
       if (terminal.stateScanTimer) clearTimeout(terminal.stateScanTimer);
       if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
       if (terminal.autoApproveRecheckTimer) clearTimeout(terminal.autoApproveRecheckTimer);
-      const lastScreen = terminal.screen?.visibleText() ?? "";
-      this.disposeTerminalScreen(terminal);
+      const { screen } = terminal;
+      terminal.screen = undefined;
       // 껐다가 바로 켜면 옛 터미널의 종료가 새 터미널이 붙은 뒤에 온다. 새 터미널의 연결을 지우지 않는다(#246).
       const current = this.terminals.get(chat.id);
-      if (current && current !== terminal) return;
+      if (current && current !== terminal) { screen?.dispose(); return; }
       this.terminals.delete(chat.id);
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);
       const wasStopping = (this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chat.id) as { status: string } | undefined)?.status === "stopping";
-      const early = !alive && !wasStopping && !terminal.started && !showsInput(this.getAdapter(chat.provider), lastScreen) && Date.now() - attachedAt < EARLY_EXIT_MS;
-      const reason = exitReason(early ? `${lastScreen}\n${stripAnsi(terminal.unshown ?? "")}` : lastScreen);
-      if (!alive && !wasStopping) this.exitScreens.set(chat.id, reason);
-      // 시작 단추로 켠 채팅은 기다리는 요청이 없어 상태에 이유를 남긴다. tmux는 CLI의 종료 값을 알려 주지 않는다.
-      const failed = early && Boolean(event?.exitCode);
-      this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? earlyExitMessage(this.getAdapter(chat.provider).displayLabel, reason) : null);
+      // CLI가 오류로 끝났는지는 종료 값으로만 정한다. tmux는 CLI의 종료 값을 알려 주지 않는다.
+      const failed = !alive && !wasStopping && Boolean(direct && event?.exitCode);
+      const { displayLabel } = this.getAdapter(chat.provider);
+      this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? `${displayLabel}가 꺼졌습니다.` : null);
+      // 마지막 출력까지 화면에 반영된 뒤에 꺼진 이유를 읽는다.
+      const explain = (): void => {
+        const reason = exitReason(screen?.visibleText() ?? "");
+        screen?.dispose();
+        if (this.closed || alive || wasStopping || this.terminals.has(chat.id) || !this.database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chat.id)) return;
+        this.exitScreens.set(chat.id, reason);
+        if (failed) this.setStatus(chat.id, "error", exitMessage(displayLabel, reason));
+      };
+      if (screen) screen.write("", explain); else explain();
       // 프로세스가 사라지면 그 승인 요청에 응답해도 더 이상 전달할 대상이 없으므로, 승인 목록에
       // 방치되지 않게 자동으로 정리한다.
       if (!alive) {
         this.approvals.closeChatApprovals(chat.id, "터미널 세션이 종료되어 자동으로 정리되었습니다.");
         // stop()이 진행 중이면 그 함수가 terminal.stop 감사 기록을 남긴 뒤 삭제한다. 예기치 않은 종료만
         // 여기서 즉시 수명주기를 마감해 두 경로가 서로 상태/삭제 이벤트 순서를 뒤집지 않게 한다.
-        // 켜지지 못한 채팅은 이유를 볼 수 있게 남긴다.
+        // 오류로 꺼진 채팅은 이유를 볼 수 있게 남긴다.
         if (!wasStopping && !failed) this.removeEmptyChatAfterTerminalExit(chat.id);
       }
       // 사용자의 결정으로 터미널 종료 자체는 외부 알림을 보내지 않는다. 완료·승인·한도 알림은
@@ -1755,7 +1748,6 @@ export class SessionManager {
     snapshot ??= this.captureSnapshot(chat.id);
     const adapter = this.getAdapter(chat.provider);
     this.logStateCheck("busy", chat.id, snapshot, { isBusy: adapter.isBusy(snapshot), isReady: adapter.isReady(snapshot) });
-    terminal.started ||= showsInput(adapter, snapshot);
     const slash = this.slashCommands.get(chat.id);
     if (adapter.isBusy(snapshot)) {
       // 명령이 실제 작업을 시작했으면 도중에 낯선 화면이 나와도 작업 중을 끄지 않는다.

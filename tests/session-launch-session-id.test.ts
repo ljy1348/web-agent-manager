@@ -14,6 +14,7 @@ vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");
 const { SessionManager, exitReason } = await import("../src/server/services/session-manager");
+const { setTerminalBackend } = await import("../src/server/services/direct-terminal");
 
 const temporaryDirectories: string[] = [];
 
@@ -45,39 +46,39 @@ it("꺼진 CLI의 마지막 화면에서 이유만 남기고 비밀값은 가린
   expect(exitReason("[exited]")).toBe("");
 });
 
-it("켜지자마자 꺼진 CLI는 15초를 기다리지 않고 바로 알린다(#314)", async () => {
-  const { manager, chatId, database } = buildManager("codex", false);
-  manager.start(chatId, false);
-  ptyExitCallback!({ exitCode: 1 });
-  await expect((manager as any).waitUntilReady(chatId, "codex")).rejects.toThrow("꺼졌습니다");
-  manager.close(); database.close();
-}, 3_000);
+// 윈도우처럼 CLI를 직접 띄우면 종료 값을 안다. 등록부와 세션 관리자가 함께 종료를 듣는다.
+describe("직접 띄운 CLI가 스스로 꺼질 때(#314)", () => {
+  let exits: Array<(event: { exitCode: number }) => void>; let print: (data: string) => void;
+  beforeEach(() => {
+    setTerminalBackend("direct"); exits = [];
+    ptySpawnMock.mockImplementation(() => ({ pid: 4242, write: vi.fn(), resize: vi.fn(), kill: vi.fn(), onData: (callback: typeof print) => { print = callback; }, onExit: (callback: (typeof exits)[number]) => { exits.push(callback); } }));
+  });
+  afterEach(() => setTerminalBackend("tmux"));
+  const exit = (exitCode: number): void => { for (const callback of exits.splice(0)) callback({ exitCode }); };
 
-it("시작 단추로 켠 CLI가 켜지지 못하면 빈 채팅이라도 지우지 않고 이유를 남긴다(#314)", () => {
-  const { manager, chatId, database } = buildManager("codex", false);
-  manager.start(chatId, false);
-  // 화면에 반영되기 전에 꺼져도 마지막 오류가 빠지지 않는다. 작업 중 표시처럼 보이는 말이 있어도 켜진 것으로 보지 않는다.
-  const terminal = (manager as any).terminals.get(chatId);
-  terminal.unshown = "\x1b[31mError loading config: invalid value for thinking\x1b[0m\r\n";
-  terminal.screen.visibleText = () => "Error: thinking";
-  (manager as any).syncTerminalBusy({ id: chatId, provider: "codex" }, "Error: thinking");
-  ptyExitCallback!({ exitCode: 1 });
-  expect(database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId)).toMatchObject({ status: "error", last_error: expect.stringContaining("Error loading config") });
-  manager.close(); database.close();
-}, 3_000);
+  it("오류로 꺼지면 언제 꺼졌든 마지막 출력까지 이유로 남기고 빈 채팅도 지우지 않는다", async () => {
+    const { manager, chatId, database } = buildManager("codex", false);
+    const state = () => database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId);
+    manager.start(chatId, false);
+    print("\x1b[31mError loading config: invalid value for thinking\x1b[0m\r\n");
+    exit(1);
+    await expect((manager as any).waitUntilReady(chatId, "codex")).rejects.toThrow("Error loading config");
+    expect(state()).toMatchObject({ status: "error", last_error: expect.stringContaining("Error loading config") });
+    manager.start(chatId, false);
+    exit(1);
+    await vi.waitFor(() => expect(state()).toMatchObject({ status: "error", last_error: expect.stringContaining("남긴 글이 없습니다") }));
+    manager.close(); database.close();
+  }, 3_000);
 
-it("출력 없이 실패한 채팅은 남기고, 준비된 뒤 꺼진 것은 켜지지 못한 것으로 보지 않는다(#314)", () => {
-  const { manager, chatId, database } = buildManager("codex", false);
-  const state = () => database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId);
-  manager.start(chatId, false);
-  ptyExitCallback!({ exitCode: 1 });
-  expect(state()).toMatchObject({ status: "error", last_error: expect.stringContaining("남긴 글이 없습니다") });
-  manager.start(chatId, false);
-  (manager as any).terminals.get(chatId).started = true;
-  ptyExitCallback!({ exitCode: 1 });
-  expect(state()).toBeUndefined();
-  manager.close(); database.close();
-}, 3_000);
+  it("정상으로 끝난 빈 채팅은 지우고, 서버를 끄는 중에는 상태를 건드리지 않는다", async () => {
+    const { manager, chatId, database } = buildManager("codex", false);
+    manager.start(chatId, false);
+    exit(0);
+    expect(database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)).toBeUndefined();
+    manager.close(); database.close();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }, 3_000);
+});
 
 // 표준 입력으로 넘긴 tmux 명령을 인자 목록으로 되돌린다. 마지막에 시작한 것이 맨 뒤다.
 const startedWith = (): string[][] => spawnSyncMock.mock.calls.filter((call) => call[1]?.[0] === "start-server").map((call) =>
@@ -230,7 +231,6 @@ describe("SessionManager 새 세션 ID 예약", () => {
   it("예상하지 못한 빈 터미널 종료는 채팅을 목록에서 제거하고 외부 알림은 보내지 않는다", async () => {
     const { database, manager, chatId, notify } = buildManager("codex", false);
     manager.start(chatId, false);
-    (manager as any).terminals.get(chatId).started = true;
 
     ptyExitCallback?.({ exitCode: 1 });
     await Promise.resolve();
@@ -257,7 +257,6 @@ describe("SessionManager 새 세션 ID 예약", () => {
     const { database, manager, chatId } = buildManager("codex", false);
     database.prepare("INSERT INTO chat_history_claims(chat_id, prompt, created_at) VALUES (?, '질문', ?)").run(chatId, new Date().toISOString());
     manager.start(chatId, false);
-    (manager as any).terminals.get(chatId).started = true;
 
     ptyExitCallback?.({ exitCode: 1 });
     await Promise.resolve();
