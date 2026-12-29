@@ -710,7 +710,7 @@ describe("서버 사양 조회", () => {
       "/proc/meminfo": `MemTotal: 1 kB\nMemAvailable:   ${10 * 1024 * 1024} kB\n`,
     };
     const read = reader(files, clock, 100);
-    expect(read()).toEqual({ cpuCores: 2, availableMemory: 3 * GB, cpuUsage: null });
+    expect(read()).toEqual({ cpuCores: 2, availableMemory: 3 * GB, cpuUsage: null, memoryLimit: 8 * GB, cpuLimited: true });
     clock.now = 5_000;
     files["/sys/fs/cgroup/cpu.stat"] = "usage_usec 6000000\n";
     expect(read().cpuUsage).toBeCloseTo(0.5);
@@ -718,6 +718,6 @@ describe("서버 사양 조회", () => {
 
   it("할당량이 없으면 호스트 코어와 평균 부하를 쓴다", () => {
     const read = reader({ "/sys/fs/cgroup/cpu.max": "max 100000\n", "/sys/fs/cgroup/memory.max": "max\n" }, { now: 0 }, 4);
-    expect(read()).toEqual({ cpuCores: 8, availableMemory: 3 * GB, cpuUsage: 0.5 });
+    expect(read()).toEqual({ cpuCores: 8, availableMemory: 3 * GB, cpuUsage: 0.5, memoryLimit: null, cpuLimited: false });
   });
 });
