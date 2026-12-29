@@ -17,7 +17,7 @@ stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent
 
 `web_agent_manager_ask_parent`·`web_agent_manager_answer_question`은 위임받은 자식과 부모 사이의 질문·답변에, `web_agent_manager_start_discussion`·`web_agent_manager_discussion_status`·`web_agent_manager_cancel_discussion`은 여러 에이전트의 토론에 쓴다. `web_agent_manager_start_orchestration`·`web_agent_manager_update_orchestration`·`web_agent_manager_orchestration_status`는 큰 작업을 나눠 맡기고 고치고 확인할 때 쓰며, 채팅에서 오케스트레이션을 켰을 때만 동작한다. `web_agent_manager_remember`·`web_agent_manager_list_memories`는 네 공급자가 함께 따르는 공용 기억에 규칙을 저장하고 조회하며, 수정과 삭제는 사용자가 화면에서 한다. 질문한 자식은 턴을 마치고, 답과 토론 결과는 해당 채팅에 새 메시지로 들어가므로 도구 호출을 붙잡고 기다릴 필요가 없다.
 
-`web_agent_manager_browser_open`·`web_agent_manager_browser_read`·`web_agent_manager_browser_act`는 채팅 옆의 WAM 브라우저를 네 공급자가 똑같이 쓰는 도구다(#288, #289). 자세한 동작은 아래 [WAM 브라우저](#wam-브라우저)에 있다.
+`web_agent_manager_browser_open`·`web_agent_manager_browser_read`·`web_agent_manager_browser_act`는 채팅 옆의 WAM 브라우저를 네 공급자가 똑같이 쓰는 도구다(#288, #289). 자세한 동작은 아래 [WAM 브라우저](#wam-브라우저)에 있다. `web_agent_manager_terminal_read`·`web_agent_manager_terminal_write`는 [WAM 터미널](#wam-터미널)을 읽고 입력하는 도구다(#313).
 
 웹 채팅의 서브 에이전트 버튼은 같은 위임 계층을 사용한다. 새 작업마다 별도 대상 채팅을 만들며 기존 같은 공급자 채팅을 임의로 재사용하지 않고, 프로젝트 위임 기록과 대상 채팅의 실제 `busy/status`를 3초마다 함께 갱신한다. 자식 채팅에 pending 권한 요청이 생기면 최신 활성 위임의 source/target 연결로 부모 대화와 서브 에이전트 카드에 함께 표시하므로, 부모를 보고 있던 관리자가 대상 채팅을 따로 찾지 않고 결정할 수 있다. 대기 도구는 대상 사용자 프롬프트 뒤의 assistant 응답과 실제 idle 상태가 함께 확인돼야 완료 결과를 반환한다. 1,000자 초과 입력이 첨부 안내문으로 바뀌는 경우에도 원본 지시와 별도로 실제 터미널·history에 전달된 문구를 기록해 결과를 정확히 연결한다. 조회·생성·중단·종료·재시작과 승인 결정은 관리자 전용 API다.
 
@@ -32,6 +32,16 @@ stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent
 - 에이전트가 외부 사이트를 조작하거나, 로그인해 둔 사이트나 내부망 화면(`192.168.0.10`, `nas.local` 등)을 읽으려면 사용자가 사이트를 허용해야 합니다. 허용은 채팅마다 따로이고 브라우저를 끌 때까지 이어집니다. 결제, 삭제, 게시 같은 단추는 누를 때마다 묻습니다. `localhost`는 묻지 않습니다.
 - 비밀번호나 인증번호를 입력하면 로그인한 사이트로 기억합니다. QR이나 패스키로 로그인했다면 알아볼 수 없으므로, 메뉴의 `로그인한 사이트로 표시`를 눌러 주세요. 그 사이트를 앞서 허용한 채팅에도 다시 묻습니다.
 - 아직 안 되는 것: 파일 내려받기와 올리기, 화면의 글 복사, 소리. 배포하는 Docker 이미지에는 브라우저가 들어 있지 않습니다. 자동화된 브라우저의 로그인을 막는 사이트도 있습니다.
+
+## WAM 터미널
+
+채팅 머리의 `명령 터미널` 단추(좁은 화면은 채팅 메뉴의 `명령 터미널 열기`)를 누르면 채팅 옆에 일반 터미널이 열립니다. 채팅에서 도는 CLI 화면을 보여주는 `터미널` 탭과는 다릅니다. 여기서 명령을 실행하고 "터미널 확인해 봐"라고 하면 에이전트가 최근 출력을 읽습니다. `AI에게 보여주기`를 누르면 그 말을 입력창에 넣어 줍니다.
+
+- 터미널은 채팅이 도는 컴퓨터에서, 그 채팅의 작업 폴더에서 열립니다. 연결된 컴퓨터의 채팅이면 그 컴퓨터에서 실행됩니다.
+- 여러 개를 열 수 있고, 같은 프로젝트의 채팅이 함께 봅니다. 동시에 켤 수 있는 수는 그 컴퓨터의 CPU로 정합니다.
+- 화면을 접어도 명령은 계속 돕니다. 리눅스와 맥에서는 WAM을 다시 켜도 이어집니다. 윈도우에서는 WAM을 끄면 함께 끝납니다. 탭의 X를 누르면 터미널을 닫으며, 실행 중인 명령이 있으면 먼저 묻습니다.
+- 에이전트는 읽기를 바로 할 수 있습니다. 글이나 키를 넣으려면 넣을 내용을 보여주고 허용을 받습니다. `계속 허용`은 그 채팅과 그 터미널에만 적용됩니다.
+- 비밀번호를 기다리는 화면에는 에이전트가 입력하지 못합니다. 알아볼 수 있는 토큰과 비밀번호는 가려서 넘기지만 모두 찾아내지는 못합니다.
 
 ## 큰 작업 나눠 맡기기(오케스트레이션)
 

@@ -8,6 +8,7 @@ import type { AuthUser } from "../../shared/types";
 import { withoutProcesses, type SystemSnapshot } from "./system-metrics";
 import type { FederationService } from "./federation";
 import { isTunnelSocket } from "./tunnel-uplink";
+import type { ShellState } from "../../shared/shells";
 import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 interface ClientState {
@@ -16,6 +17,8 @@ interface ClientState {
   terminalChatId: number | null;
   // 이 화면이 보고 있는 브라우저의 채팅(#288)
   browserChatId?: number | null;
+  // 이 화면이 보고 있는 채팅 옆 터미널(#313)
+  shellId?: string | null;
   authProvider: string | null;
   // 마지막으로 이 클라이언트가 살아있다고 확인된 시각(pong 또는 아무 메시지 수신).
   lastSeenAt: number;
@@ -79,6 +82,14 @@ export interface BrowserHandlers {
   input(chatId: number, input: BrowserInput): void;
 }
 
+export interface ShellHandlers {
+  view(shellId: string, cols: unknown, rows: unknown): void;
+  unview(shellId: string): void;
+  input(shellId: string, data: string): void;
+  scroll(shellId: string, lines: number): void;
+  resize(shellId: string, cols: unknown, rows: unknown): void;
+}
+
 // HTTP 서버에 인증된 실시간 이벤트와 터미널 채널을 연결한다.
 export class RealtimeHub {
   private readonly server = new WebSocketServer({ noServer: true });
@@ -89,6 +100,7 @@ export class RealtimeHub {
   private resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void;
   private releaseHandler?: (chatId: number) => void;
   private browserHandlers?: BrowserHandlers;
+  private shellHandlers?: ShellHandlers;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
   private heartbeatTimer?: NodeJS.Timeout;
@@ -167,9 +179,23 @@ export class RealtimeHub {
     }
   }
 
+  // 채팅 옆 터미널의 구독과 입력을 처리할 콜백을 등록한다(#313).
+  setShellHandlers(handlers: ShellHandlers): void { this.shellHandlers = handlers; }
+
+  // 터미널 출력을 그 터미널을 보고 있는 관리자에게만 보낸다.
+  shellOutput(shellId: string, payload: { data: string; cols: number; rows: number }): void {
+    const encoded = JSON.stringify({ type: "shell_output", payload: { shellId, ...payload } });
+    for (const client of [...this.clients]) if (client.shellId === shellId && this.isUsable(client)) client.socket.send(encoded);
+  }
+
+  // 터미널 목록과 승인 요청을 관리자에게만 보낸다.
+  shellState(payload: ShellState): void { this.sendToAdmins("shell_state", payload); }
+
   // 열린 주소와 승인 요청이 실려 있어 관리자에게만 보낸다.
-  browserState(payload: BrowserState): void {
-    const encoded = JSON.stringify({ type: "browser_state", payload });
+  browserState(payload: BrowserState): void { this.sendToAdmins("browser_state", payload); }
+
+  private sendToAdmins(type: string, payload: unknown): void {
+    const encoded = JSON.stringify({ type, payload });
     for (const client of [...this.clients]) {
       if (!client.proxyNodeId && !client.temporary && client.user.role === "admin" && this.isUsable(client)) client.socket.send(encoded);
     }
@@ -309,7 +335,7 @@ export class RealtimeHub {
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); this.releaseBrowser(client); });
+    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     socket.on("message", (raw) => {
@@ -321,7 +347,7 @@ export class RealtimeHub {
         client.lastActivityPersistedAt = client.lastSeenAt;
       }
       try {
-        const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number };
+        const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string };
         // 클라이언트가 우리 ping에 답한 것. 위에서 이미 생존 시각을 갱신했으므로 더 할 일이 없다.
         if (message.type === "pong") return;
         // 클라이언트가 먼저 살아있는지 물어보는 경우엔 즉시 답해 준다.
@@ -371,6 +397,14 @@ export class RealtimeHub {
           this.handleBrowserMessage(client, message.chatId!, message as Record<string, unknown>);
           return;
         }
+        if (message.type?.startsWith("shell_") && typeof message.shellId === "string") {
+          if (user.role !== "admin" || client.temporary) {
+            socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 터미널을 쓸 수 있습니다." } }));
+            return;
+          }
+          this.handleShellMessage(client, message.shellId, message);
+          return;
+        }
         if (message.type === "subscribe_auth_terminal" && typeof message.provider === "string") {
           if (user.role !== "admin") {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 인증 터미널을 구독할 수 있습니다." } }));
@@ -409,6 +443,29 @@ export class RealtimeHub {
       const input = parseBrowserInput(message.input);
       if (input) this.browserHandlers?.input(chatId, input);
     }
+  }
+
+  // 채팅 옆 터미널의 보기·입력 요청을 나눠 처리한다. 보고 있는 터미널의 입력만 받는다.
+  private handleShellMessage(client: ClientState, shellId: string, message: { type?: string; data?: string; lines?: number; rows?: number; cols?: number }): void {
+    if (message.type === "shell_view") {
+      if (client.shellId !== shellId) this.releaseShell(client);
+      client.shellId = shellId;
+      this.shellHandlers?.view(shellId, message.cols, message.rows);
+      return;
+    }
+    if (client.shellId !== shellId) return;
+    if (message.type === "shell_leave") this.releaseShell(client);
+    if (message.type === "shell_input" && typeof message.data === "string") this.shellHandlers?.input(shellId, message.data);
+    if (message.type === "shell_scroll" && Number.isFinite(message.lines)) this.shellHandlers?.scroll(shellId, message.lines!);
+    if (message.type === "shell_resize") this.shellHandlers?.resize(shellId, message.cols, message.rows);
+  }
+
+  // 이 화면이 보던 터미널을 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
+  private releaseShell(client: ClientState): void {
+    const { shellId } = client;
+    client.shellId = null;
+    if (!shellId || [...this.clients].some((other) => other !== client && other.shellId === shellId)) return;
+    this.shellHandlers?.unview(shellId);
   }
 
   // 이 화면이 보던 브라우저를 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.

@@ -23,6 +23,12 @@ const SECRET_PATTERNS = [
 ];
 export function containsSecret(text: string): boolean { return SECRET_PATTERNS.some((pattern) => pattern.test(text)); }
 
+// 에이전트에게 넘기는 화면 글에서 알아볼 수 있는 비밀값을 가린다(#313).
+export function maskSecrets(text: string): string {
+  const keys = text.replace(/-----BEGIN [^-\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-\n]*-----|$)/g, "[가림]");
+  return SECRET_PATTERNS.slice(1).reduce((masked, pattern) => masked.replace(new RegExp(pattern.source, `${pattern.flags}g`), "[가림]"), keys);
+}
+
 const failure = (message: string, statusCode = 400): Error => Object.assign(new Error(message), { statusCode });
 
 // 네 공급자가 함께 따르는 규칙과 결정을 저장한다(#165). 채팅을 시작할 때 공급자마다 맞는 방법으로 넘긴다.

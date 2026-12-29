@@ -1,0 +1,19 @@
+/* 채팅 옆 터미널(#313). 자리와 승인 카드는 브라우저와 같은 모양을 쓴다. */
+.shell-bar { display: flex; align-items: center; gap: 4px; padding: 8px; }
+.shell-bar > button { flex: none; }
+.shell-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; }
+.shell-tabs span { display: flex; flex: none; align-items: center; border-radius: 7px; }
+.shell-tabs span.active { background: #fff; }
+.shell-tabs button { min-height: 32px; padding: 0 4px 0 10px; border: 0; background: transparent; font-size: 13px; white-space: nowrap; }
+.shell-tabs .icon-button { width: 28px; padding: 0; color: var(--muted); }
+.shell-ask { display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 10px; font-size: 13px; }
+.shell-screen { display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; }
+.shell-screen .terminal-host { width: 100%; height: 100%; overflow: hidden; touch-action: none; }
+.shell-request-input { max-height: 160px; overflow: auto; padding: 6px 8px; border-radius: 6px; background: #fff; font-size: 13px; white-space: pre-wrap; }
+@media (max-width: 760px) {
+  .shell-bar { flex-wrap: wrap; justify-content: flex-end; }
+  .shell-ask { margin-right: auto; order: -1; }
+  .shell-tabs { flex: 1 0 100%; order: 1; }
+  .shell-tabs button, .shell-ask { min-height: 40px; }
+  .shell-tabs .icon-button { width: 36px; height: 40px; }
+}

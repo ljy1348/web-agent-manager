@@ -17,8 +17,7 @@ type SubscribeSocket = {
 
 type SubscribeTerminalWhenReady = (options: {
   socket: SubscribeSocket;
-  chatId: number;
-  resolveRows: () => number;
+  request: () => Record<string, unknown>;
   onReady?: () => void;
 }) => () => void;
 
@@ -67,7 +66,7 @@ describe("터미널 복귀 재구독", () => {
     const subscribeTerminalWhenReady = loadSubscribeTerminalWhenReady();
     const socket = fakeSocket(1);
     const onReady = vi.fn();
-    subscribeTerminalWhenReady({ socket, chatId: 12, resolveRows: () => 36, onReady });
+    subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 12, rows: 36 }), onReady });
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "subscribe_terminal", chatId: 12, rows: 36 }));
     expect(socket.listenerCount("open")).toBe(0);
@@ -78,7 +77,7 @@ describe("터미널 복귀 재구독", () => {
     const socket = fakeSocket(0);
     const onReady = vi.fn();
     let rows = 36;
-    subscribeTerminalWhenReady({ socket, chatId: 7, resolveRows: () => rows, onReady });
+    subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 7, rows: rows }), onReady });
     expect(socket.send).not.toHaveBeenCalled();
     expect(onReady).not.toHaveBeenCalled();
     rows = 48;
@@ -90,7 +89,7 @@ describe("터미널 복귀 재구독", () => {
   it("정리하면 이전 소켓의 open에서 구독이 나가지 않는다", () => {
     const subscribeTerminalWhenReady = loadSubscribeTerminalWhenReady();
     const socket = fakeSocket(0);
-    const dispose = subscribeTerminalWhenReady({ socket, chatId: 3, resolveRows: () => 36 });
+    const dispose = subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 3, rows: 36 }) });
     dispose();
     socket.open();
     expect(socket.send).not.toHaveBeenCalled();
@@ -99,7 +98,7 @@ describe("터미널 복귀 재구독", () => {
   it("닫힌 소켓은 구독을 보내지 않는다", () => {
     const subscribeTerminalWhenReady = loadSubscribeTerminalWhenReady();
     const socket = fakeSocket(3);
-    subscribeTerminalWhenReady({ socket, chatId: 3, resolveRows: () => 36 });
+    subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 3, rows: 36 }) });
     expect(socket.send).not.toHaveBeenCalled();
     expect(socket.listenerCount("open")).toBe(0);
   });
@@ -108,8 +107,8 @@ describe("터미널 복귀 재구독", () => {
 describe("터미널 인스턴스 수명", () => {
   it("xterm 생성 이펙트는 소켓이 아니라 채팅 id만 본다", () => {
     const text = source("src/client/features/terminal/TerminalPanel.tsx");
-    expect(text).toMatch(/instance\.dispose\(\);\s*terminal\.current = null;\s*\};\s*\}, \[chat\?\.id\]\);/);
-    expect(text).not.toMatch(/instance\.dispose\(\);\s*terminal\.current = null;\s*\};\s*\}, \[chat\?\.id, socket\]\);/);
+    expect(text).toMatch(/instance\.dispose\(\);\s*terminal\.current = null;\s*\};\s*\}, \[target\]\);/);
+    expect(text).not.toMatch(/instance\.dispose\(\);\s*terminal\.current = null;\s*\};\s*\}, \[target, socket\]\);/);
     expect(text).toContain("소켓 교체는 파괴 없이 재구독한다");
   });
 
@@ -118,13 +117,13 @@ describe("터미널 인스턴스 수명", () => {
     expect(text).toContain("const socketRef = useRef(socket)");
     expect(text).toContain("socketRef.current = socket");
     expect(text).toContain("const currentSocket = socketRef.current");
-    expect(text).toContain("const currentChat = chatRef.current");
+    expect(text).toContain("chatId: chatRef.current.id");
   });
 
   it("재구독은 rAF에 의존하지 않고 현재 행 수를 다시 계산한다", () => {
     const text = source("src/client/features/terminal/TerminalPanel.tsx");
     const start = text.indexOf("const stop = subscribeTerminalWhenReady(");
-    const end = text.indexOf("}, [chat?.id, socket]);", start);
+    const end = text.indexOf("}, [target, socket]);", start);
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     const subscribeEffect = text.slice(text.lastIndexOf("useEffect(() => {", start), end);

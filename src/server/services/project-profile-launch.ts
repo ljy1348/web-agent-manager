@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import type { AppDatabase } from "../core/database";
 import { isWithin, realTarget } from "../core/outside-paths";
 import type { ProviderLaunchProfile } from "../providers/provider";
 import type { Provider } from "../../shared/types";
@@ -112,4 +113,10 @@ export function withinRestrictions(targetJson: string | null | undefined, caller
   return SANDBOXES.indexOf(target.sandbox) <= SANDBOXES.indexOf(caller.sandbox) && target.approvalMode === caller.approvalMode
     && (target.sandbox === "read-only" || [targetFolder, ...target.additionalWritePaths].every((folder) => canWriteFolder(callerJson, callerFolder, folder)))
     && target.allowedTools.every((tool) => caller.allowedTools.includes(tool)) && caller.disallowedTools.every((tool) => target.disallowedTools.includes(tool));
+}
+
+// 읽기 전용으로 좁힌 채팅인지 CLI를 띄울 때와 같은 기준으로 본다. 읽지 못한 설정은 오류로 알려 아무것도 바꾸지 못하게 한다.
+export function isReadOnlyChat(database: AppDatabase, chatId: number): boolean {
+  const row = database.prepare("SELECT c.preset_config_json AS config, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { config: string | null; workspace: string } | undefined;
+  return Boolean(row?.config) && projectProfileLaunch(row!.config, row!.workspace)?.sandbox === "read-only";
 }

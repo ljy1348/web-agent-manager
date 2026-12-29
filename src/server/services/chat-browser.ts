@@ -11,7 +11,7 @@ import type { BrowserApproval, BrowserInput, BrowserState, BrowserViewport } fro
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
 import { findBrowserExecutable, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
-import { projectProfileLaunch } from "./project-profile-launch";
+import { isReadOnlyChat } from "./project-profile-launch";
 
 const log = createLogger("browser");
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
@@ -483,9 +483,7 @@ export class ChatBrowserService {
 
   // 읽기 전용으로 좁힌 채팅이 로그인된 브라우저로 밖을 바꾸지 못하게 한다.
   private assertCanAct(chatId: number): void {
-    const row = this.dependencies.database.prepare("SELECT c.preset_config_json AS config, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { config: string | null; workspace: string } | undefined;
-    // CLI를 띄울 때와 같은 기준으로 읽는다. 읽지 못한 설정은 읽기 전용으로 본다.
-    if (row?.config && projectProfileLaunch(row.config, row.workspace)?.sandbox === "read-only") throw new Error("읽기 전용 채팅은 브라우저를 조작할 수 없습니다.");
+    if (isReadOnlyChat(this.dependencies.database, chatId)) throw new Error("읽기 전용 채팅은 브라우저를 조작할 수 없습니다.");
   }
 
   // 넘어간 뒤의 주소와 이름이 가리키는 곳까지 확인한다.

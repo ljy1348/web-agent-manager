@@ -1,0 +1,95 @@
+import React, { useEffect, useState } from "react";
+import { Bot, Plus, SquareTerminal, X } from "lucide-react";
+import type { ShellState } from "../../../shared/shells";
+import { api } from "../../api";
+import { t } from "../../lib/i18n";
+import type { Json } from "../../types";
+import { TerminalPanel } from "../terminal/TerminalPanel";
+import "./shell-panel.css";
+
+type SetState = (state: ShellState) => void;
+
+function message(error: unknown): string { return error instanceof Error ? error.message : t("요청을 처리하지 못했습니다."); }
+
+// 채팅이 속한 프로젝트의 터미널 목록을 받아 온다. 다른 채팅이나 기기에서 바뀐 것도 함께 반영한다(#313).
+export function useChatShells(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: ShellState | null; setState: SetState } {
+  const [state, setState] = useState<ShellState | null>(null);
+  useEffect(() => {
+    setState(null);
+    if (!enabled || !chatId || !projectId) return;
+    let active = true;
+    let received = false;
+    // 터미널 기능이 없는 옛 버전의 컴퓨터에서는 단추만 보이고, 열 때 이유를 알린다.
+    void api(`/chats/${chatId}/shells`).then((data) => { if (active && !received && data?.shells) setState(data.shells); }).catch(() => undefined);
+    const receive = (event: MessageEvent): void => {
+      if (typeof event.data !== "string" || !event.data.startsWith('{"type":"shell_state"')) return;
+      const { payload } = JSON.parse(event.data) as { payload: ShellState };
+      if (payload.projectId === projectId) { received = true; setState(payload); }
+    };
+    socket?.addEventListener("message", receive);
+    return () => { active = false; socket?.removeEventListener("message", receive); };
+  }, [chatId, projectId, socket, enabled]);
+  return { state, setState };
+}
+
+// 에이전트가 터미널에 넣으려는 글을 보여주고 허용을 받는다. 패널을 닫아 두어도 채팅 위에 보인다.
+export function ShellRequests({ chatId, state, onState }: { chatId: number; state: ShellState | null; onState: SetState }): React.ReactElement | null {
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const approval = state?.approval ?? null;
+  useEffect(() => { setError(""); }, [approval?.id]);
+  if (!approval) return null;
+  const decide = async (decision: "deny" | "once" | "always"): Promise<void> => {
+    setBusy(true); setError("");
+    try { onState((await api(`/chats/${approval.chatId}/shells/approval`, { method: "POST", body: JSON.stringify({ id: approval.id, decision }) })).shells); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+  };
+  return <div className="browser-requests" role="alert">
+    <div className="browser-request"><p><b>{t("AI가 터미널 {number}에 입력하려고 합니다", { number: approval.number })}</b>
+      {approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: approval.chatTitle || `#${approval.chatId}` })}</em>}
+      <code className="shell-request-input">{approval.input}</code>
+      {approval.command && <small>{t("지금 {command} 실행 중", { command: approval.command })}</small>}</p>
+      <div><button type="button" disabled={busy} onClick={() => void decide("deny")}>{t("거절")}</button><button type="button" disabled={busy} title={t("이 채팅은 이 터미널에 묻지 않고 입력합니다")} onClick={() => void decide("always")}>{t("계속 허용")}</button><button type="button" className="primary" disabled={busy} onClick={() => void decide("once")}>{t("한 번 허용")}</button></div>
+    </div>
+    {error && <p className="browser-error">{error}</p>}
+  </div>;
+}
+
+// 채팅 옆에서 명령을 실행하는 터미널. 에이전트가 같은 화면을 읽는다(#313).
+export function ShellPanel({ chat, state, onState, socket, onClose, onAsk, floating }: { chat: Json; state: ShellState | null; onState: SetState; socket: WebSocket | null; onClose: () => void; onAsk: (number: number) => void; floating: boolean }): React.ReactElement {
+  const [selected, setSelected] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const shells = state?.shells ?? [];
+  const current = shells.find((item) => item.id === selected) ?? shells.at(-1) ?? null;
+  const run = async (request: () => Promise<Json>, after?: (next: ShellState) => void): Promise<void> => {
+    setBusy(true); setError("");
+    try { const { shells: next } = await request() as { shells: ShellState }; onState(next); after?.(next); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+  };
+  const open = (): void => {
+    const known = new Set(shells.map((item) => item.id));
+    void run(() => api(`/chats/${chat.id}/shells`, { method: "POST" }), (next) => setSelected(next.shells.find((item) => !known.has(item.id))?.id ?? null));
+  };
+  // 목록의 명령은 받은 때의 것이라, 닫기 직전에 다시 확인하고 돌고 있으면 묻는다.
+  const close = (id: string, number: number): void => void run(async () => {
+    const latest = await api(`/chats/${chat.id}/shells`) as { shells: ShellState };
+    const target = latest.shells.shells.find((item) => item.id === id);
+    if (!target || target.command !== "" && !window.confirm(target.command ? t("터미널 {number}에서 {command} 실행 중입니다. 끝내고 닫을까요?", { number, command: target.command }) : t("터미널 {number}번을 닫으면 실행 중인 명령도 끝납니다. 닫을까요?", { number }))) return latest;
+    return api(`/chats/${chat.id}/shells/${id}`, { method: "DELETE" });
+  });
+  return <aside className={`browser-panel shell-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("터미널")}>
+    <div className="shell-bar">
+      <div className="shell-tabs">{shells.map((item) => <span key={item.id} className={item.id === current?.id ? "active" : ""}>
+        <button type="button" aria-pressed={item.id === current?.id} title={item.cwd} onClick={() => setSelected(item.id)}>{t("터미널 {number}", { number: item.number })}</button>
+        <button type="button" className="icon-button" disabled={busy} aria-label={t("터미널 {number} 닫기", { number: item.number })} onClick={() => close(item.id, item.number)}><X size={14} aria-hidden="true" /></button>
+      </span>)}</div>
+      {current && <button type="button" className="icon-button" disabled={busy} aria-label={t("새 터미널")} title={t("새 터미널")} onClick={open}><Plus size={17} aria-hidden="true" /></button>}
+      {current && <button type="button" className="shell-ask" title={t("입력창에 이 터미널을 봐 달라는 글을 넣습니다")} onClick={() => onAsk(current.number)}><Bot size={16} aria-hidden="true" />{t("AI에게 보여주기")}</button>}
+      <button type="button" className="icon-button" aria-label={t("터미널 접기")} title={t("접기 · 명령은 계속 실행됩니다")} onClick={onClose}><X size={18} aria-hidden="true" /></button>
+    </div>
+    {error && <p className="browser-error" role="alert">{error}</p>}
+    {current ? <div className="shell-screen"><TerminalPanel key={current.id} chat={chat} socket={socket} shell={current} /></div>
+      : <div className="browser-empty"><SquareTerminal size={28} aria-hidden="true" /><b>{t("명령을 실행하고 AI와 함께 봅니다")}</b>
+        <p>{t("채팅의 작업 폴더에서 열립니다. AI는 화면을 읽을 수 있고, 입력하려면 허용을 받아야 합니다.")}</p>
+        <button type="button" className="primary" disabled={busy} onClick={open}>{t("터미널 열기")}</button></div>}
+  </aside>;
+}

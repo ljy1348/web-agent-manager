@@ -1,0 +1,28 @@
+// 채팅 옆 터미널(#313)을 화면과 서버가 함께 쓰는 형식.
+export interface ShellInfo {
+  id: string;
+  // 프로젝트 안에서 붙는 번호. 사용자와 에이전트가 이 번호로 부른다.
+  number: number;
+  cwd: string;
+  // 지금 돌고 있는 명령. 셸이 입력을 기다리는 중이면 비어 있고, 알 수 없으면 null이다.
+  command: string | null;
+  // tmux 없이 직접 띄운 터미널은 지난 출력을 화면 쪽에 쌓아 본다.
+  direct: boolean;
+}
+
+export interface ShellApproval {
+  id: string;
+  chatId: number;
+  chatTitle: string;
+  number: number;
+  command: string | null;
+  // 에이전트가 넣으려는 글 또는 키
+  input: string;
+}
+
+export interface ShellState { projectId: number; shells: ShellInfo[]; approval: ShellApproval | null }
+
+export const SHELL_MIN_COLS = 20;
+export const SHELL_MAX_COLS = 400;
+export const SHELL_MIN_ROWS = 5;
+export const SHELL_MAX_ROWS = 200;

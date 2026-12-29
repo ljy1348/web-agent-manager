@@ -38,6 +38,7 @@ import { BACKGROUND_FOLLOW_UP_MS, BACKGROUND_HOLD_MS, listOpenSourceDelegations 
 import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
 import type { ChatBrowserService } from "./chat-browser";
+import type { ChatShellService } from "./chat-shells";
 import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
@@ -96,6 +97,7 @@ interface AgentBridgeDependencies {
   sharedMemory?: Pick<SharedMemoryService, "remember" | "list">;
   // 사용자가 로그인해 둔 WAM 브라우저를 에이전트가 이어서 쓰게 한다(#289).
   browser?: Pick<ChatBrowserService, "agentOpen" | "agentRead" | "agentAct">;
+  shells?: Pick<ChatShellService, "agentRead" | "agentWrite">;
   socketPath: string;
   // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
   scanSecret?: () => Buffer;
@@ -380,7 +382,7 @@ export class AgentBridge {
       if (request.method === "delegation.wait" || request.method === "delegation.send_wait") {
         const timeoutSeconds = Math.min(MAX_DELEGATION_TIMEOUT_SECONDS, Math.max(1, Number.isFinite(requestedTimeout) ? requestedTimeout : DEFAULT_DELEGATION_TIMEOUT_SECONDS));
         socket.setTimeout((timeoutSeconds + 5) * 1000, () => socket.destroy());
-      } else if (this.wantsRemote(request.params ?? {}) || request.params?.work || request.method.startsWith("orchestration.") || request.method.startsWith("browser.")) {
+      } else if (this.wantsRemote(request.params ?? {}) || request.params?.work || request.method.startsWith("orchestration.") || request.method.startsWith("browser.") || request.method.startsWith("terminal.")) {
         // 다른 컴퓨터의 상태를 묻고 새 채팅의 CLI가 뜰 때까지 기다린다(#168, #169).
         socket.setTimeout(REMOTE_SEND_TIMEOUT_MS + 10_000, () => socket.destroy());
       }
@@ -413,6 +415,8 @@ export class AgentBridge {
       case "browser.open": return this.browser().agentOpen(Number(params.sourceChatId), params.url);
       case "browser.read": return this.browser().agentRead(Number(params.sourceChatId), params.screenshot);
       case "browser.act": return this.browser().agentAct(Number(params.sourceChatId), params);
+      case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
+      case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params);
       case "memory.save": return this.memory().remember(params, this.memoryChat(params));
       case "memory.list": return { memories: this.memory().list(this.memoryChat(params).project_id) };
       case "delegation.send": return this.dispatch(params);
@@ -435,6 +439,11 @@ export class AgentBridge {
   private browser(): NonNullable<AgentBridgeDependencies["browser"]> {
     if (!this.dependencies.browser) throw new Error("이 서버에서는 브라우저를 쓸 수 없습니다.");
     return this.dependencies.browser;
+  }
+
+  private shells(): NonNullable<AgentBridgeDependencies["shells"]> {
+    if (!this.dependencies.shells) throw new Error("이 서버에서는 터미널을 쓸 수 없습니다.");
+    return this.dependencies.shells;
   }
 
   // 부른 채팅만 옮길 수 있다. 채팅 번호는 서버가 확인한 값이다(#267).

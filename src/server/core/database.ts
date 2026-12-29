@@ -1490,6 +1490,17 @@ CREATE TABLE IF NOT EXISTS task_queue_entries (
   released_at TEXT
 );
 
+-- 채팅 옆 터미널(#313). 프로젝트를 지워도 켜진 터미널을 찾아 끝낼 수 있게 외래 키로 묶지 않는다.
+CREATE TABLE IF NOT EXISTS project_shells (
+  id TEXT PRIMARY KEY,
+  project_id INTEGER NOT NULL,
+  number INTEGER NOT NULL,
+  cwd TEXT NOT NULL,
+  tmux_name TEXT NOT NULL UNIQUE,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  UNIQUE(project_id, number)
+);
+
 CREATE TABLE IF NOT EXISTS project_preview_targets (
   project_id INTEGER PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
   url TEXT NOT NULL,

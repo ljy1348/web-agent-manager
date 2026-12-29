@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUp, Bot, Ellipsis, FolderOpen, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square } from "lucide-react";
+import { ArrowUp, Bot, Ellipsis, FolderOpen, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square, SquareTerminal } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
 import { ActionMenu } from "../../components/ActionMenu";
@@ -12,6 +12,7 @@ import { missingInstructions } from "./workspace-instructions";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
 import { BrowserPanel, BrowserRequests, useChatBrowser } from "../browser/BrowserPanel";
+import { ShellPanel, ShellRequests, useChatShells } from "../shell/ShellPanel";
 import { FilesView, type FileTarget } from "../files/FilesView";
 import { LimitHandoverNotice } from "./LimitHandover";
 import { TerminalPanel } from "../terminal/TerminalPanel";
@@ -229,6 +230,12 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   const dismissBrowser = useDialogHistory(browserOpen && !browserDocked, () => setBrowserOpen(false), "chat-browser");
   const closeBrowser = (): void => { if (browserDocked) setBrowserOpen(false); else dismissBrowser(); };
   const browserVisible = browserOpen && Boolean(selectedChat) && user?.role === "admin";
+  // 채팅 옆 터미널도 같은 자리를 쓴다(#313).
+  const shells = useChatShells(selectedChat?.id, project?.id, socket, user?.role === "admin");
+  const [shellOpen, setShellOpen] = useState(false);
+  const dismissShell = useDialogHistory(shellOpen && !browserDocked, () => setShellOpen(false), "chat-shell");
+  const closeShell = (): void => { if (browserDocked) setShellOpen(false); else dismissShell(); };
+  const shellVisible = shellOpen && Boolean(selectedChat) && user?.role === "admin";
   // 채팅에서 누른 파일은 같은 자리에 나란히 연다. 채팅마다 보던 파일을 따로 기억한다(#301).
   const [filesByChat, setFilesByChat] = useState<Record<number, FileTarget | null>>({});
   const filesTarget = selectedChat && project ? filesByChat[selectedChat.id] ?? null : null;
@@ -237,9 +244,11 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   const openFiles = (path: string, line?: number): void => {
     if (!selectedChat || !project) { onOpenProjectFile(path, line); return; }
     setBrowserOpen(false);
+    setShellOpen(false);
     setFilesTarget({ projectId: project.id, path, line: line ?? null, requestId: Date.now() });
   };
-  const sidePanelDocked = browserDocked && (browserVisible || Boolean(filesTarget));
+  const openShell = (): void => { setBrowserOpen(false); setFilesTarget(null); setShellOpen(true); };
+  const sidePanelDocked = browserDocked && (browserVisible || shellVisible || Boolean(filesTarget));
   const [openStepRows, setOpenStepRows] = useState<Record<string, boolean>>({});
   // 태블릿(701px~1180px)에서 긴 코드·diff 열람 시 좌측 채팅 목록을 접어 본문 폭을 넓힐 수 있게 한다.
   const [tabletSidebarCollapsed, setTabletSidebarCollapsed] = useState(false);
@@ -1423,7 +1432,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
   </div>;
   return <>
-    <section className={`chat-layout${browserVisible && browserDocked ? " has-browser" : filesTarget && browserDocked ? " has-files" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+    <section className={`chat-layout${(browserVisible || shellVisible) && browserDocked ? " has-browser" : filesTarget && browserDocked ? " has-files" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
     <aside className="chat-list"><div className="list-title"><h3 className="sr-only">채팅</h3>
         {!selectingChats && newChatMenu()}
         {!selectingChats && <button type="button" className="chat-search-toggle" aria-label="대화 검색" title="대화 검색" onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
@@ -1479,17 +1488,20 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
           <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}
         </button>
-        <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>
+        <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setShellOpen(false); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>
+        {browserDocked && user?.role === "admin" && <button type="button" className={`icon-button browser-toggle${shells.state?.shells.length ? " running" : ""}`} aria-label="명령 터미널" title="명령 터미널 · 명령을 실행하고 AI와 함께 보기" aria-pressed={shellVisible} onClick={() => { if (shellOpen) closeShell(); else openShell(); }}><SquareTerminal size={18} aria-hidden="true" /></button>}
         {!phone && project && <button type="button" className="icon-button files-toggle" aria-label="채팅 옆 파일" title="파일 · 채팅 옆에서 보고 고치기" aria-pressed={Boolean(filesTarget)} onClick={() => { if (!filesTarget) openFiles(""); else if (browserDocked) setFilesTarget(null); else dismissFiles(); }}><FolderOpen size={18} aria-hidden="true" /></button>}
-        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(sidePanelDocked && detailDocked)} onClick={() => { if (sidePanelDocked && detailDocked) { setBrowserOpen(false); setFilesTarget(null); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
+        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(sidePanelDocked && detailDocked)} onClick={() => { if (sidePanelDocked && detailDocked) { setBrowserOpen(false); setShellOpen(false); setFilesTarget(null); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
         <ActionMenu className="chat-actions-menu" label="채팅 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
           {phone && modeTabs}
           {phone && project && <button type="button" onClick={() => openFiles("")}>파일 보기</button>}
+          {!browserDocked && user?.role === "admin" && <button type="button" onClick={openShell}>명령 터미널 열기</button>}
           {chatActions}
         </ActionMenu>
       </div>}</div>
       {sessionActionStatus && !menuOpen && <div className="session-action-status" role="status">{sessionActionStatus}</div>}
       {selectedChat && user?.role === "admin" && <BrowserRequests chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} />}
+      {selectedChat && user?.role === "admin" && <ShellRequests chatId={Number(selectedChat.id)} state={shells.state} onState={shells.setState} />}
       {missingInstructions(selectedChat).length > 0 && <div className="workspace-validation needs-review" role="status">
         <strong>지침 파일 없음</strong>
         <span>프로젝트에 있는 {missingInstructions(selectedChat).join(", ")} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.</span>
@@ -1644,6 +1656,8 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       </div>}
     </div>
     {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked} />}
+    {shellVisible && <ShellPanel key={`shell:${selectedChat.id}`} chat={selectedChat} state={shells.state} onState={shells.setState} socket={socket} onClose={closeShell} floating={!browserDocked}
+      onAsk={(number) => { setDraft((current) => prependDraft(current, `WAM 터미널 ${number}번 화면을 확인해 줘.`)); if (browserDocked) textarea.current?.focus(); else closeShell(); }} />}
     {filesTarget && project && <FilesView key={`files:${selectedChat.id}`} project={project} chat={selectedChat} target={filesTarget} providers={providerList} projects={projects} onLinkFileLine={onLinkFileLine}
       onNavigate={(path) => setFilesTarget({ ...filesTarget, path, line: null })}
       panel={{ floating: !browserDocked, onClose: () => { if (browserDocked) setFilesTarget(null); else dismissFiles(); }, onOpenInTab: (path) => { if (browserDocked) onOpenProjectFile(path); else dismissFiles(() => onOpenProjectFile(path)); } }} />}

@@ -108,6 +108,8 @@ import { ProviderEventJournal } from "./services/provider-event-journal";
 import { CodexStructuredShadowService } from "./services/codex-structured-shadow";
 import { CredentialVault } from "./services/credential-vault";
 import { ChatBrowserService } from "./services/chat-browser";
+import { ChatShellService } from "./services/chat-shells";
+import { createShellRouter } from "./routes/shell-routes";
 import { createBrowserRouter } from "./routes/browser-routes";
 import { FullBackupService } from "./services/full-backup";
 import { createFullBackupRouter } from "./routes/full-backup-routes";
@@ -357,8 +359,17 @@ async function main(): Promise<void> {
     frameSeen: (chatId) => chatBrowser.frameSeen(chatId),
     input: (chatId, input) => chatBrowser.input(chatId, input),
   });
+  const chatShells = new ChatShellService({ database, transport: realtime, notifications, capacity: createCapacityReader() });
+  realtime.setShellHandlers({
+    view: (shellId, cols, rows) => chatShells.view(shellId, cols, rows),
+    unview: (shellId) => chatShells.unview(shellId),
+    input: (shellId, data) => chatShells.input(shellId, data),
+    scroll: (shellId, lines) => chatShells.scroll(shellId, lines),
+    resize: (shellId, cols, rows) => chatShells.resize(shellId, cols, rows),
+  });
   const agentBridge = new AgentBridge({
     browser: chatBrowser,
+    shells: chatShells,
     moves: chatMoves,
     database,
     callers,
@@ -481,6 +492,7 @@ async function main(): Promise<void> {
     (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createBrowserRouter(chatBrowser));
+  app.use("/api", createShellRouter(chatShells));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
@@ -654,6 +666,7 @@ async function main(): Promise<void> {
     chatMoves.close();
     sessions.close();
     cliAuth.close();
+    chatShells.shutdown();
 
     // 정상 종료와 시간 초과 경로가 함께 도달할 수 있어 마무리는 한 번만 수행한다.
     let finalized = false;
