@@ -13,5 +13,6 @@ contextBridge.exposeInMainWorld("webAgentManagerDesktop", {
   problemReport: () => ipcRenderer.invoke("web-agent-manager:problem-report"),
   openIssue: (report) => ipcRenderer.invoke("web-agent-manager:open-issue", report),
   copyReport: (report) => ipcRenderer.invoke("web-agent-manager:copy-report", report),
-  chooseRemote: () => ipcRenderer.invoke("web-agent-manager:choose-remote"),
+  chooseRemote: (keepServer) => ipcRenderer.invoke("web-agent-manager:choose-remote", { keepServer }),
+  openThisComputer: () => ipcRenderer.invoke("web-agent-manager:open-this-computer"),
 });

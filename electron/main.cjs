@@ -6,7 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
-const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, probeServer } = require("./connection.cjs");
+const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, readOpensMain, saveOpensMain, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
 const { buildReport, issueUrl } = require("./problem-report.cjs");
 const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
@@ -15,7 +15,12 @@ const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalCo
 let mainWindow = null;
 let serverProcess = null;
 let backendRoot = "";
+// 이 PC에서 띄운 서버의 주소. 다른 WAM에 접속만 하는 앱이면 비어 있다.
 let serverUrl = "";
+// 접속한 다른 WAM(메인)의 주소.
+let mainUrl = "";
+// 이 PC의 서버를 켜 둔 채 창에는 메인 WAM을 여는 중인지(#300).
+let opensMain = false;
 // "local": 앱 안에서 서버 실행, "remote": 다른 WAM에 접속(#139), "choose": 첫 실행 선택 화면(#156).
 let mode = "local";
 let remoteMode = false;
@@ -70,6 +75,16 @@ function localAppUrl(config) {
   return `http://127.0.0.1:${config.port}`;
 }
 
+// 창에 다른 WAM을 여는 중인지.
+function viewsMain() {
+  return remoteMode || opensMain;
+}
+
+// 창에 여는 WAM의 주소.
+function viewedUrl() {
+  return viewsMain() ? mainUrl : serverUrl;
+}
+
 // 다른 컴퓨터(메인 WAM)가 이 서버에 접속할 주소. 외부 접속을 허용하지 않았으면 앱 주소와 같다.
 function publicServerUrl() {
   return localConfig?.publicUrl ?? serverUrl;
@@ -80,7 +95,7 @@ function isAllowedNavigation(url) {
   const withoutQuery = url.split(/[?#]/, 1)[0];
   if (["setup.html", "connect.html", "mode.html"].some((page) => withoutQuery === pathToFileURL(path.join(__dirname, page)).href)) return true;
   try {
-    return new URL(url).origin === new URL(serverUrl).origin;
+    return new URL(url).origin === new URL(viewedUrl()).origin;
   } catch {
     return false;
   }
@@ -373,8 +388,8 @@ function createWindow() {
   mainWindow.webContents.on("will-redirect", guardNavigation);
   // 중계 모드에서 서버가 꺼졌거나 네트워크가 끊겨 화면을 못 열면 연결 화면으로 돌아간다(-3은 사용자 이동에 따른 취소).
   mainWindow.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
-    if (!remoteMode || !isMainFrame || code === -3 || !serverUrl || !url.startsWith(serverUrl)) return;
-    void showConnectPage(`${serverUrl}에 연결할 수 없습니다(${description}). 서버 상태를 확인하거나 다른 주소를 입력하세요.`, serverUrl);
+    if (!viewsMain() || !isMainFrame || code === -3 || !mainUrl || !url.startsWith(mainUrl)) return;
+    void showConnectPage(`${mainUrl}에 연결할 수 없습니다(${description}). 서버 상태를 확인하거나 다른 주소를 입력하세요.`, mainUrl);
   });
   // 트레이가 있으면 창을 닫아도 끄지 않고 숨긴다(#156, #174). 트레이의 "종료"로 끝낸다.
   mainWindow.on("close", (event) => {
@@ -390,11 +405,11 @@ function createWindow() {
 }
 
 // 중계 모드 연결 화면을 연다. 직전 오류와 입력하던 주소를 함께 보여준다.
-async function showConnectPage(error = "", url = serverUrl) {
+async function showConnectPage(error = "", url = mainUrl) {
   if (error) appLog("warn", "connect", `${url || "주소 없음"}: ${error}`);
-  serverUrl = url || "";
-  updateTray();
-  await mainWindow.loadFile(path.join(__dirname, "connect.html"), { query: { ...(url ? { url } : {}), ...(error ? { error } : {}) } });
+  mainUrl = url || "";
+  refreshMenus();
+  await mainWindow.loadFile(path.join(__dirname, "connect.html"), { query: { ...(url ? { url } : {}), ...(error ? { error } : {}), ...(remoteMode ? {} : { local: "1" }) } });
 }
 
 // 시작 방식 선택 화면을 연다(#156).
@@ -404,12 +419,59 @@ async function showModePage() {
 }
 
 // 원격 WAM을 확인한 뒤 창에 연다. 초기 관리자가 없는 서버는 이 앱에서 만들 수 없으므로 안내만 한다.
+// 확인하는 사이 이 컴퓨터의 WAM으로 돌아갔으면 열지 않고 false를 돌려준다.
 async function openRemoteServer(url) {
   const { setupRequired: needsSetup } = await probeServer(url);
   if (needsSetup) throw new Error(`${url}에 아직 관리자 계정이 없습니다. 서버 컴퓨터에서 초기 설정(관리자 생성)을 먼저 마치세요.`);
-  serverUrl = url;
+  if (!viewsMain()) return false;
+  mainUrl = url;
+  refreshMenus();
+  await mainWindow.loadURL(mainUrl);
+  return true;
+}
+
+// 이 PC의 서버를 켜 둔 채 창에 메인 WAM을 연다. 접속한 적이 없거나 닿지 않으면 연결 화면을 연다(#300).
+async function openMain() {
+  opensMain = true;
+  showWindow();
+  const saved = readSavedServer(app.getPath("userData"));
+  if (!saved) return showConnectPage();
+  try { if (await openRemoteServer(saved)) saveOpensMain(app.getPath("userData"), true); }
+  catch (error) { if (opensMain) await showConnectPage(error instanceof Error ? error.message : String(error), saved); }
+}
+
+// 창을 이 컴퓨터의 WAM으로 되돌린다. 접속했던 메인 주소는 남겨 둔다(#300).
+async function openThisComputer() {
+  // 서버가 꺼져 있으면 여기서 오류가 나고, 보던 화면은 그대로 둔다.
+  const needsSetup = await setupRequired();
+  opensMain = false;
+  saveOpensMain(app.getPath("userData"), false);
+  refreshMenus();
+  showWindow();
+  if (needsSetup) await mainWindow.loadFile(path.join(__dirname, "setup.html"));
+  else await mainWindow.loadURL(serverUrl);
+}
+
+// 서버를 켜 둔 앱에서 창에 무엇을 볼지 고르는 메뉴 항목
+function viewItems() {
+  if (mode !== "local") return [];
+  const report = (error) => {
+    const message = error instanceof Error ? error.message : String(error);
+    appLog("error", "window", `화면을 열지 못했습니다: ${message}`);
+    refreshMenus();
+    void dialog.showMessageBox(mainWindow, { type: "error", title: "web-agent-manager", message: "화면을 열지 못했습니다.", detail: message });
+  };
+  return [
+    { label: "이 컴퓨터의 WAM 보기", type: "radio", checked: !opensMain, click: () => { if (mainWindow) openThisComputer().catch(report); } },
+    { label: "메인 WAM 보기(이 컴퓨터의 서버는 계속 실행)", type: "radio", checked: opensMain, click: () => { if (mainWindow) openMain().catch(report); } },
+    { type: "separator" },
+  ];
+}
+
+// 창에 연 WAM이 바뀌면 앱 메뉴와 트레이를 함께 맞춘다.
+function refreshMenus() {
+  installMenu();
   updateTray();
-  await mainWindow.loadURL(serverUrl);
 }
 
 // 중계 모드 시작: 환경변수 주소 → 저장된 주소 순서로 접속하고, 없거나 실패하면 연결 화면을 연다.
@@ -461,7 +523,8 @@ function openReportWindow() {
 // 메뉴. 중계 모드는 연결 서버 변경, 선택형 설치본은 시작 방식 변경·로그 폴더를 둔다.
 function installMenu() {
   const wamItems = [
-    ...(remoteMode ? [{ label: "연결 서버 변경…", click: () => { if (mainWindow) void showConnectPage("", serverUrl); } }] : []),
+    ...viewItems(),
+    ...(viewsMain() ? [{ label: "연결 서버 변경…", click: () => { if (mainWindow) void showConnectPage("", mainUrl); } }] : []),
     ...(usesChooser() ? [{ label: "시작 방식 변경…", click: () => { if (mainWindow) void showModePage(); } }] : []),
     { label: "로그 폴더 열기", click: () => { void shell.openPath(app.getPath("userData")); } },
     { label: "문제 신고…", click: openReportWindow },
@@ -505,13 +568,15 @@ function updateTray() {
     tray = new Tray(process.platform === "darwin" ? icon.resize({ width: 18, height: 18 }) : icon);
     if (process.platform !== "darwin") tray.on("click", showWindow);
   }
-  const state = remoteMode ? serverUrl || "연결 안 됨" : serverProcess ? publicServerUrl() : "서버 중지됨";
+  const address = remoteMode ? mainUrl : publicServerUrl();
+  const state = remoteMode ? mainUrl || "연결 안 됨" : serverProcess ? publicServerUrl() : "서버 중지됨";
   tray.setToolTip(`web-agent-manager — ${state}`);
   const openAtLogin = app.getLoginItemSettings({ args: ["--hidden"] }).openAtLogin;
   tray.setContextMenu(Menu.buildFromTemplate([
     { label: "WAM 열기", click: showWindow },
-    { label: serverUrl ? `접속 주소 복사 (${publicServerUrl()})` : "접속 주소 복사", enabled: Boolean(serverUrl), click: () => clipboard.writeText(publicServerUrl()) },
+    { label: address ? `접속 주소 복사 (${address})` : "접속 주소 복사", enabled: Boolean(address), click: () => clipboard.writeText(address) },
     { type: "separator" },
+    ...viewItems(),
     ...(remoteMode ? [] : [{ label: "절전 방지(화면은 꺼짐)", type: "checkbox", checked: sleepBlocker !== null, click: (item) => { saveKeepAwake(app.getPath("userData"), item.checked); updateTray(); } }]),
     { label: "로그온 시 자동 시작", type: "checkbox", checked: openAtLogin, click: (item) => { app.setLoginItemSettings({ openAtLogin: item.checked, args: ["--hidden"] }); updateTray(); } },
     { label: "로그 폴더 열기", click: () => { void shell.openPath(app.getPath("userData")); } },
@@ -541,6 +606,7 @@ async function loadInitialPage() {
   // 연동 확인은 CLI를 실행해 오래 걸릴 수 있다. 화면을 먼저 열고 확인은 뒤에서 마친다(#192).
   await Promise.race([installAgentIntegrations(), new Promise((resolve) => setTimeout(resolve, INTEGRATION_WAIT_MS))]);
   if (await setupRequired()) await mainWindow.loadFile(path.join(__dirname, "setup.html"));
+  else if (opensMain) await loadRemoteStartPage();
   else await mainWindow.loadURL(serverUrl);
 }
 
@@ -562,17 +628,27 @@ handleFrom("connect.html", "web-agent-manager:inspect-server-url", (_event, inpu
 
 // 연결 화면에서 입력한 주소를 확인·저장하고 접속한다. 성공한 주소만 저장한다.
 handleFrom("connect.html", "web-agent-manager:connect-server", async (_event, input) => {
-  if (!remoteMode) throw new Error("이 앱은 로컬 서버 모드로 실행 중입니다.");
   const url = normalizeServerUrl(input);
-  try { await openRemoteServer(url); } catch (error) { appLog("warn", "connect", `${url}: ${error.message}`); throw error; }
-  saveServer(app.getPath("userData"), url);
+  let opened = false;
+  try { opened = await openRemoteServer(url); } catch (error) { appLog("warn", "connect", `${url}: ${error.message}`); throw error; }
+  if (opened) {
+    saveServer(app.getPath("userData"), url);
+    saveOpensMain(app.getPath("userData"), opensMain);
+  }
   return { ok: true, serverUrl: url };
+});
+
+handleFrom("connect.html", "web-agent-manager:open-this-computer", async () => {
+  if (remoteMode) throw new Error("이 앱은 다른 WAM에 접속만 합니다. 메뉴의 시작 방식 변경에서 이 PC에서 실행을 고르세요.");
+  await openThisComputer();
+  return { ok: true };
 });
 
 // 선택 화면 기본값: 저장된 포트와 이 PC의 Tailscale·사설망 주소 후보.
 handleFrom("mode.html", "web-agent-manager:local-defaults", () => ({
   port: readLocalConfig(app.getPath("userData"))?.port ?? DEFAULT_PORT,
   addresses: detectAddresses(),
+  running: Boolean(serverProcess),
 }));
 
 // "이 PC에서 WAM 실행"을 고르면 설정을 저장하고 서버를 띄운다. 포트가 이미 쓰이면 저장 전에 알린다.
@@ -588,6 +664,8 @@ handleFrom("mode.html", "web-agent-manager:choose-local", async (_event, input) 
   saveLocalConfig(app.getPath("userData"), next);
   saveMode(app.getPath("userData"), "local");
   setMode("local");
+  opensMain = false;
+  saveOpensMain(app.getPath("userData"), false);
   updateTarget = findUpdateTarget({ packaged: app.isPackaged, execPath: process.execPath, dataDir: dataDir() });
   installMenu();
   startLocalServer();
@@ -608,9 +686,16 @@ handleFrom("report.html", "web-agent-manager:problem-report", () => {
 handleFrom("report.html", "web-agent-manager:open-issue", (_event, report) => shell.openExternal(issueUrl(String(report).slice(0, 200_000))));
 handleFrom("report.html", "web-agent-manager:copy-report", (_event, report) => clipboard.writeText(String(report).slice(0, 200_000)));
 
-// "다른 WAM에 접속"을 고르면 로컬 서버를 멈추고 연결 화면을 연다.
-handleFrom("mode.html", "web-agent-manager:choose-remote", async () => {
+// "다른 WAM에 접속"을 고르면 연결 화면을 연다. 서버를 켜 두기로 했으면 창만 바꾸고, 아니면 로컬 서버를 멈춘다.
+handleFrom("mode.html", "web-agent-manager:choose-remote", async (_event, input) => {
   if (!usesChooser()) throw new Error("이 설치본은 시작 방식을 바꿀 수 없습니다.");
+  if (input?.keepServer === true && mode === "local" && serverProcess) {
+    opensMain = true;
+    await showConnectPage("", readSavedServer(app.getPath("userData")) ?? "");
+    return { ok: true };
+  }
+  opensMain = false;
+  serverUrl = "";
   stopLocalServer();
   saveMode(app.getPath("userData"), "remote");
   setMode("remote");
@@ -628,7 +713,7 @@ handleFrom("setup.html", "web-agent-manager:create-admin", async (_event, creden
   const password = typeof credentials?.password === "string" ? credentials.password : "";
   if (!username || password.length < 12) throw new Error("아이디와 12자 이상의 비밀번호가 필요합니다.");
   await createAdmin(username, password);
-  await mainWindow.loadURL(serverUrl);
+  await openThisComputer();
   return { ok: true };
 });
 
@@ -653,6 +738,7 @@ if (!app.requestSingleInstanceLock()) {
       justUpdated = settleOnStart(dataDir(), updateTarget, app.getVersion());
       if (failed) appLog(justUpdated ? "info" : "error", "update", justUpdated ? `v${failed.from}에서 v${failed.to}(으)로 바꿨습니다.` : `v${failed.to}(으)로 바꾸지 못해 v${app.getVersion()}을(를) 그대로 씁니다.`);
     }
+    opensMain = mode === "local" && readOpensMain(app.getPath("userData"));
     serverUrl = mode === "local" ? (localConfig ? localAppUrl(localConfig) : createLocalServerUrl()) : "";
     createWindow();
     started = true;
