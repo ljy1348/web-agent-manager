@@ -136,6 +136,9 @@ describe("SessionManager StopFailure 리밋 보완 등록(#94)", () => {
     const running = buildClaudeManager();
     expect(running.manager.registerRateLimitWaitFromHook(running.chatId, "rate limited")).toBe(true);
     expect(running.database.prepare("SELECT resume_after AS resumeAfter FROM rate_limit_waits WHERE chat_id = ?").get(running.chatId)).toEqual({ resumeAfter: null });
+    // 기록에서 시각을 알게 되면 빈 시각만 채운다(#316).
+    expect(running.manager.registerRateLimitWaitFromHook(running.chatId, "You've hit your limit · resets 3am (Asia/Seoul)")).toBe(false);
+    expect(running.database.prepare("SELECT resume_after AS resumeAfter FROM rate_limit_waits WHERE chat_id = ?").get(running.chatId)).toEqual({ resumeAfter: expect.stringMatching(/T18:00:00/) });
     running.database.close();
     fs.rmSync(running.dataDir, { recursive: true, force: true });
 

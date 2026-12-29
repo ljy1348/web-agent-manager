@@ -226,6 +226,8 @@ export class RateLimitResumeService {
     private readonly notifications: Notifier,
     private readonly realtime: RealtimeHub,
     adapters: ProviderAdapter[],
+    // 이어서 하기 전에 그 채팅이 맡은 위임을 먼저 판정한다(#316). 멈춘 지점을 남기고, 끝났거나 실패로 끝낸 위임이면 대기를 지운다.
+    private readonly beforeResume?: (chatId: number) => Promise<void>,
   ) {
     this.adapters = new Map(adapters.map((adapter) => [adapter.id, adapter]));
   }
@@ -286,8 +288,10 @@ export class RateLimitResumeService {
   // 대기 목록을 정리하고, 종료·오류·busy 상태가 아닌 실제 실행 중 터미널에만 "계속"을 보낸다.
   // 앞 채팅에 보내는 동안 취소되거나 새 대기로 바뀐 건은 건너뛴다.
   private async resumeChat({ chatId, createdAt }: { chatId: number; createdAt: string }): Promise<boolean> {
-    if (!this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chatId, createdAt).changes) return false;
     try {
+      // 판정하지 못했으면 대기를 그대로 두고 다음 주기에 다시 한다.
+      await this.beforeResume?.(chatId);
+      if (!this.database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chatId, createdAt).changes) return false;
       const sent = await this.sessions.sendPromptIfRunning(chatId, "계속", null, () => !isResumeCancelled(this.database, chatId));
       if (!sent) console.info("[web-agent-manager:rate-limit]", "resume-skipped", { chatId });
       return sent;

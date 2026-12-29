@@ -343,6 +343,12 @@ export class AgentBridge {
     console.warn("[web-agent-manager:bridge]", "periodic-work-failed", { step, error: error instanceof Error ? error.message : String(error) });
   }
 
+  // 한 채팅이 맡은 열린 위임을 지금 판정한다. 한도가 풀려 이어서 하기 전에 재개 서비스가 부른다(#316).
+  async settleChat(chatId: number): Promise<void> {
+    const rows = this.dependencies.database.prepare("SELECT id FROM delegations WHERE target_chat_id = ? AND completed_at IS NULL AND status != 'failed'").all(chatId) as Array<{ id: string }>;
+    for (const { id } of rows) await this.resolveDelegationResult(id);
+  }
+
   // 아직 완료되지 않은 위임만 훑어 기존 완료 판정으로 확정한다.
   async settleOpenDelegations(): Promise<number> {
     if (this.settling) return 0;
@@ -1150,7 +1156,11 @@ export class AgentBridge {
       if (!stop || ((limit || turn.ended) && (stop.messageId !== turn.messageId || stop.turnEndedAt !== turn.turnEndedAt))) {
         current = { messageId: turn.messageId, turnEndedAt: turn.turnEndedAt, at: limit?.at ?? waitedAt!.toISOString(), resetAt: reset };
       }
-    } else if (!stop || turn.ended) return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
+    } else if (!stop || turn.ended) {
+      // 사용자가 직접 이어서 끝냈으면 남은 대기로 "계속"을 또 보내지 않는다.
+      if (row && turn.ended) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, row.created_at);
+      return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
+    }
     // 여기부터는 한도로 멈춰 있고, 멈춘 지점 뒤에 끝난 턴이 없다.
     const known = current!;
     if (delegation.reviewer) {
@@ -1161,8 +1171,8 @@ export class AgentBridge {
     if (wait) known.resetAt = latest(known.resetAt, wait.resume_after, this.exhaustedUntil(chat, wait.resume_after, now));
     const state = JSON.stringify(known);
     if (state !== delegation.limit_state) database.prepare("UPDATE delegations SET limit_state = ? WHERE id = ?").run(state, delegation.id);
-    // 화면과 훅이 놓친 한도도 풀리면 이어서 하고, 그동안 유휴 정리가 채팅을 닫지 않게 대기 목록에 올린다.
-    if (limit && !row && current !== stop) sessions.registerRateLimitWaitFromHook?.(chat.id, isLimitStillPending(limit.notice, limit.at, now) ? limit.notice : null);
+    // 화면과 훅이 놓친 한도도 풀리면 이어서 하고, 그동안 유휴 정리가 채팅을 닫지 않게 대기 목록에 올린다. 이미 있으면 빈 시각만 채운다.
+    if (limit && current !== stop) sessions.registerRateLimitWaitFromHook?.(chat.id, isLimitStillPending(limit.notice, limit.at, now) ? limit.notice : null);
     if (chat.busy) return "waiting";
     const since = Date.parse(known.at);
     const deadline = Math.min(Math.max(since, Date.parse(known.resetAt ?? "") || 0) + LIMIT_RECOVERY_GRACE_MS, since + MAX_LIMIT_WAIT_MS);

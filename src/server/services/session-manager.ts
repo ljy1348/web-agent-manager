@@ -1911,9 +1911,13 @@ export class SessionManager {
 
   // Claude StopFailure(rate_limit) 훅의 보완 경로(#94). 화면 감지가 이미 대기를 등록했으면 그 값(화면의
   // 리셋 시각)을 덮지 않고 아무것도 하지 않는다. 훅 세부 문구에서 리셋 시각을 못 읽으면 resume_after가
-  // 비어 재개 서비스가 그 계정 사용량의 실제 회복을 보고 이어 준다.
+  // 비어 재개 서비스가 그 계정 사용량의 실제 회복을 보고 이어 준다. 비어 있던 시각은 나중에 알게 되면 채운다(#316).
   registerRateLimitWaitFromHook(chatId: number, details: string | null): boolean {
-    if (this.database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(chatId)) return false;
+    if (this.database.prepare("SELECT 1 FROM rate_limit_waits WHERE chat_id = ?").get(chatId)) {
+      const resumeAfter = parseLimitResetTime(details ?? "", new Date())?.toISOString() ?? null;
+      this.database.prepare("UPDATE rate_limit_waits SET resume_after = ? WHERE chat_id = ? AND resume_after IS NULL").run(resumeAfter, chatId);
+      return false;
+    }
     const chat = this.database.prepare("SELECT 1 FROM chats WHERE id = ? AND status IN ('starting', 'running', 'resuming')").get(chatId);
     if (!chat) return false;
     this.registerRateLimitWait(this.getChat(chatId), details ?? "");

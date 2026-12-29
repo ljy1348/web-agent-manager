@@ -6,7 +6,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AgentBridge } from "../src/server/services/agent-bridge";
 import { ClaudeAdapter } from "../src/server/providers/claude";
-import { parseLimitResetTime } from "../src/server/services/rate-limit-resume";
+import { parseLimitResetTime, RateLimitResumeService } from "../src/server/services/rate-limit-resume";
 import { SessionManager } from "../src/server/services/session-manager";
 import { parseReviewModels, WorkRouter } from "../src/server/services/work-router";
 
@@ -170,7 +170,28 @@ describe("코드 리뷰 모델", () => {
       history = { turnEndedAt: new Date(start + 5 * 60_000).toISOString(), messages: [...history.messages as unknown[], say("user", "text", "계속"), say("assistant", "message", "끝냈습니다.")] };
       expect(await bridge.settleOpenDelegations()).toBe(1);
       expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
+      // 이미 끝난 작업에 남은 대기로 "계속"을 보내지 않는다.
+      expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
     } finally { vi.useRealTimers(); }
+  });
+
+  // 재개 서비스(60초)가 위임 판정(5초)보다 먼저 돌 수 있다.
+  it.each([["리뷰", true], ["일반 위임", false]])("한도를 찾자마자 풀려도 %s는 위임을 먼저 판정한 뒤 이어 간다", async (_label, reviewer) => {
+    router.saveReviewModels([SOL, OPUS]);
+    const { delegation } = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "작업", createNew: true, idempotencyKey: "race", ...(reviewer ? { work: review } : { provider: "codex" }) } }) as any;
+    const child = Number(delegation.target_chat_id); const at = new Date(Date.now() - 10_000).toISOString();
+    database.prepare("UPDATE chats SET provider = ?, history_file = '/x', last_user_activity_at = NULL WHERE id = ?").run(reviewer ? "codex" : "grok", child);
+    const say = (role: string, content: string) => ({ id: content, role, kind: "text", content, createdAt: at });
+    history = { turnEndedAt: at, messages: [say("user", promptOf(delegation.id)), say("assistant", "관련 파일을 확인하겠습니다.")] };
+    database.prepare("INSERT INTO rate_limit_waits(chat_id, provider, resume_after) VALUES (?, 'codex', '2020-01-01T00:00:00.000Z')").run(child);
+    const resumed: number[] = [];
+    // 전송이 거절돼도 멈춘 사실은 남아 있어야 한다.
+    const service = new RateLimitResumeService(database, { sendPromptIfRunning: async (id: number, _text: string, _user: null, allowed: () => boolean) => { if (allowed()) resumed.push(id); return false; } } as never, { notify: async () => undefined }, { broadcast: () => undefined } as never, [], (id) => bridge.settleChat(id));
+    await (service as unknown as { tick(): Promise<void> }).tick();
+    expect(resumed).toEqual(reviewer ? [] : [child]);
+    expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
+    expect(await bridge.settleOpenDelegations()).toBe(0);
+    expect(await wait(delegation.id)).toMatchObject(reviewer ? { delegation: { status: "failed" } } : { timedOut: true, result: null });
   });
 
   // 풀릴 시각에서 한 시간, 가장 길게는 멈춘 때부터 8일(192시간)

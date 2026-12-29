@@ -324,7 +324,7 @@ async function main(): Promise<void> {
   const computerStatus = new ComputerStatusService(database, federation, localSummary);
   const computerAlerts = new ComputerAlertService(database, notifications);
   const alertChannelReady = () => { const app = fcm.status(); return slack.status().enabled || ntfy.status().enabled || webhook.status().enabled || (app.enabled && app.registeredDevices > 0); };
-  const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters);
+  const rateLimitResume = new RateLimitResumeService(database, sessions, notifications, realtime, adapters, (chatId) => agentBridge.settleChat(chatId));
   const cliPrompts = new CliPromptAutomation(database, adapters, notifications);
   sessions.setCliPromptAutomation(cliPrompts);
   const idleChatReaper = new IdleChatReaper(database, (chatId) => sessions.stop(chatId, null), Date.now, (chatId) => sessions.hasLiveTerminal(chatId));
