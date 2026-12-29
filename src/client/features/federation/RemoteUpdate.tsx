@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../../api";
+import { PREVIEW_WARNING } from "../../components/AppUpdate";
 import type { Json } from "../../types";
 import type { ConnectedComputer } from "./FederationSettingsCard";
 
@@ -48,7 +49,8 @@ export function RemoteUpdate({ node, pollMs = 3_000 }: { node: ConnectedComputer
 
   async function install(version: string): Promise<void> {
     const warning = status?.restartStopsChats ? "실행 중인 채팅이 꺼지며, 다시 열어 이어갈 수 있습니다." : "실행 중인 채팅은 유지됩니다.";
-    if (!window.confirm(`${node.name}을(를) v${version}(으)로 업데이트할까요?\n${status?.busy ? "지금 작업 중인 채팅이 있습니다. " : ""}${warning}`)) return;
+    const notice = status?.preview?.version === version ? `${PREVIEW_WARNING}\n` : "";
+    if (!window.confirm(`${node.name}을(를) v${version}(으)로 업데이트할까요?\n${notice}${status?.busy ? "지금 작업 중인 채팅이 있습니다. " : ""}${warning}`)) return;
     setBusy(true);
     try {
       const next = await api(`${path}/install`, { method: "POST", body: JSON.stringify({ version }) });
@@ -65,5 +67,6 @@ export function RemoteUpdate({ node, pollMs = 3_000 }: { node: ConnectedComputer
         ? choices.map((choice) => <button key={choice.version} type="button" disabled={busy} onClick={() => void install(choice.version)}>v{choice.version}로 업데이트</button>)
         : <small>v{choices[0].version}이 나왔습니다. 이 컴퓨터는 직접 업데이트해야 합니다.</small>
       : <button type="button" disabled={busy} onClick={() => void load(true)}>새 버전 확인</button>)}
+    {!installing && status?.preview && status.canInstall && <button type="button" disabled={busy} onClick={() => void install(status.preview.version)}>프리뷰 v{status.preview.version} 받기</button>}
   </div>;
 }

@@ -2463,6 +2463,8 @@ details[open] > summary.security-check-row::after { transform: rotate(90deg); }
 .app-update-choices small { display: block; margin: 4px 0; color: var(--muted); }
 .app-update-choices button { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .app-update-kind { padding: 2px 8px; border-radius: 999px; background: #ece9ff; color: #4a3fc0; font-size: 12px; }
+.app-update-kind.preview { background: #fff1d6; color: #8a4b00; }
+.app-update-choices li.app-update-preview { border-style: dashed; }
 .app-update-guide code { overflow-wrap: anywhere; }
 .app-update-footer { display: flex; justify-content: flex-end; margin-top: 16px; }
 .app-update-card .slack-settings-actions { margin-top: 12px; }

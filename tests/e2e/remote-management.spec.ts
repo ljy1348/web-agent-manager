@@ -19,7 +19,7 @@ async function open(page: Page): Promise<{ sent: string[]; state: { current: str
       if (path.startsWith("/admin/updates")) {
         if (id === "n2") return route.fulfill({ status: 401, json: { error: "로그인이 필요합니다." }, headers: { "x-wam-federation-upstream": "1" } });
         if (path.endsWith("/install")) { state.down = true; return route.fulfill({ status: 202, json: { ...base, current: state.current, progress: { version: "0.9.1", step: "download" } } }); }
-        return route.fulfill({ json: id === "n0" ? { ...base, current: state.current, choices: state.current === "0.9.0" ? [{ kind: "patch", version: "0.9.1" }] : [] } : { ...base, current: "0.9.1" } });
+        return route.fulfill({ json: id === "n0" ? { ...base, current: state.current, choices: state.current === "0.9.0" ? [{ kind: "patch", version: "0.9.1" }] : [] } : { ...base, current: "0.9.1", ...(id === "n1" ? { preview: { version: "1.0.0-preview.60" } } : {}) } });
       }
       if (path === "/logs/server") {
         const kind = url.searchParams.get("kind");
@@ -65,6 +65,9 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
     await card.screenshot({ path: `artifacts/364-remote-update-${name}.png` });
 
+    // 프리뷰는 시험용임을 먼저 알린다(#319).
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("정식 버전이 아닌 시험용 프리뷰입니다"); void dialog.dismiss(); });
+    await row("사무실").getByRole("button", { name: "프리뷰 v1.0.0-preview.60 받기" }).click();
     // 취소하면 아무것도 보내지 않는다.
     page.once("dialog", (dialog) => { expect(dialog.message()).toContain("실행 중인 채팅이 꺼지며"); void dialog.dismiss(); });
     await row("맥미니").getByRole("button", { name: "v0.9.1로 업데이트" }).click();

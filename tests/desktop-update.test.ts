@@ -25,26 +25,26 @@ const versionOf = (app: string): string => fs.readFileSync(path.join(app, "Conte
 
 describe("데스크톱 앱 업데이트 준비 (#148)", () => {
   // GitHub 릴리스를 흉내 내는 데스크톱용 업데이트 서비스를 만든다.
-  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null; current?: string; next?: string; portable?: boolean } = {}) {
+  function createService(platform: NodeJS.Platform, change: { sum?: string; appVersion?: string; assets?: string[]; updateDir?: string | null; current?: string; next?: string; portable?: boolean; idle?: boolean; prerelease?: boolean } = {}) {
     const next = change.next ?? "0.9.1"; const root = tempDir(); const dataDir = path.join(root, "data"); const updateDir = change.updateDir === undefined ? path.join(root, "apps/.update-dir") : change.updateDir;
     put(path.join(root, "app/package.json"), JSON.stringify({ version: change.current ?? "0.9.0" })); fs.mkdirSync(dataDir);
-    const name = desktopAsset(next, platform, "arm64", change.portable); const body = Buffer.from("새 앱 파일"); const restart = vi.fn();
+    const name = desktopAsset(next, platform, "arm64", change.portable); const body = Buffer.from("새 앱 파일"); const restart = vi.fn(); const notify = vi.fn(async () => undefined);
     const fetcher = (async (input: string) => {
-      if (input.includes("api.github.com")) return Response.json([{ tag_name: `v${next}`, draft: false, prerelease: next.includes("-"), assets: ["RELEASE-SHA256SUMS", ...(next.includes("-") ? [] : ["SHA256SUMS"]), ...(change.assets ?? [name])].map((asset) => ({ name: asset })) }]);
+      if (input.includes("api.github.com")) return Response.json([{ tag_name: `v${next}`, draft: false, prerelease: change.prerelease ?? next.includes("-"), assets: ["RELEASE-SHA256SUMS", ...(next.includes("-") ? [] : ["SHA256SUMS"]), ...(change.assets ?? [name])].map((asset) => ({ name: asset })) }]);
       if (input.endsWith("update-policy.json")) return new Response("", { status: 404 });
       if (input.endsWith("/RELEASE-SHA256SUMS")) return new Response(`${change.sum ?? createHash("sha256").update(body).digest("hex")}  ${name}\n`);
       return input.endsWith(`/v${next}/${name}`) ? new Response(new Uint8Array(body)) : new Response("", { status: 404 });
     }) as unknown as typeof fetch;
     const service = new SelfUpdateService({
-      rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", portable: change.portable, fetcher, restart, isIdle: () => false,
-      notifications: { notify: async () => undefined } as never, backupDatabase: async (target) => { put(target, "db"); },
+      rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", portable: change.portable, fetcher, restart, isIdle: () => change.idle === true,
+      notifications: { notify } as never, backupDatabase: async (target) => { put(target, "db"); },
       extractApp: async (_archive, directory) => {
         if (!change.portable) return fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? next);
         for (const file of ["web-agent-manager.exe", "resources/app.asar", "resources/node/node.exe"]) put(path.join(directory, file));
         put(path.join(directory, "resources/app.asar.unpacked/package.json"), JSON.stringify({ version: change.appVersion ?? next }));
       },
     });
-    return { service, dataDir, updateDir: updateDir ?? "", restart, name };
+    return { service, dataDir, updateDir: updateDir ?? "", restart, name, notify };
   }
 
   it("macOS는 앱을 풀어 두고 Windows는 설치 파일을 둔 뒤 재시작을 요청한다", async () => {
@@ -84,6 +84,23 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
     const stable = createService("darwin", { current: "0.8.2", next }).service;
     await stable.check();
     expect(stable.status().choices).toEqual([]);
+  });
+
+  it("정식 앱은 프리뷰를 자동으로 받거나 알리지 않고, 직접 고르면 받는다 (#319)", async () => {
+    const next = "1.0.0-preview.60";
+    const { service, dataDir, restart, notify } = createService("win32", { current: "0.9.0", next, idle: true });
+    service.setAutoPatch(true);
+    await service.check(); service.tryAutoPatch();
+    expect(service.status()).toMatchObject({ choices: [], preview: { version: next }, progress: null, required: false });
+    expect(notify).not.toHaveBeenCalled();
+    expect(() => service.install("1.0.0-preview.59")).toThrow("설치할 수 있는 버전이 아닙니다");
+    service.install(next);
+    await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce(), { timeout: 5_000 });
+    expect(readPending(dataDir)).toEqual({ from: "0.9.0", to: next });
+    // 사전 릴리스로 표시한 정식 번호는 새 버전으로도 프리뷰로도 내놓지 않는다.
+    const marked = createService("win32", { current: "0.9.0", next: "0.9.1", prerelease: true }).service;
+    await marked.check();
+    expect(marked.status()).toMatchObject({ choices: [], preview: null });
   });
 
   it("체크섬이나 앱 버전이 다르면 재시작하지 않고 받은 파일을 지운다", async () => {

@@ -6,7 +6,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { createLogger } from "../core/logger";
 import { extractZip } from "../core/unzip";
-import { evaluateUpdate, parseCurrentVersion, parseUpdatePolicy, type UpdateAdvisory, type UpdateChoice, type UpdatePolicy } from "../core/update-policy";
+import { evaluateUpdate, parseCurrentVersion, parsePreview, parseUpdatePolicy, type UpdateAdvisory, type UpdateChoice, type UpdatePolicy } from "../core/update-policy";
 import { readUpdateResult, UPDATE_DIR, writePending, type UpdateResult } from "../core/update-swap";
 import { resolveExecutableCommand } from "../core/windows-command";
 import { findExecutable } from "./agent-integration";
@@ -42,6 +42,8 @@ export interface UpdateStatus {
   required: boolean;
   advisories: UpdateAdvisory[];
   choices: UpdateChoice[];
+  // 직접 골라야만 받는 시험용 버전. 알림과 자동 업데이트에는 쓰지 않는다(#319).
+  preview: { version: string } | null;
   progress: { version: string; step: "download" | "install" | "wait" | "restart" } | null;
   installError: string | null;
   lastResult: UpdateResult | null;
@@ -177,7 +179,7 @@ export class SelfUpdateService {
 
   status(): UpdateStatus {
     const { enabled } = this.dependencies;
-    const evaluated = enabled ? evaluateUpdate(this.current, this.state.released, this.state.policy) : { advisories: [], choices: [], required: false };
+    const evaluated = enabled ? evaluateUpdate(this.current, this.state.released, this.state.policy) : { advisories: [], choices: [], preview: null, required: false };
     return {
       enabled, current: this.current, installKind: this.installKind, canInstall: enabled && (this.installKind === "archive" ? this.launcher : this.desktopUpdateDir !== null),
       restartStopsChats: this.dependencies.restartStopsChats === true, busy: !this.dependencies.isIdle(), autoPatch: this.state.autoPatch, checkedAt: this.state.checkedAt, checkError: this.checkError, ...evaluated,
@@ -202,12 +204,10 @@ export class SelfUpdateService {
     try {
       const [releases, policy] = await Promise.all([this.fetchJson(RELEASES_URL), this.fetchPolicy()]);
       if (!Array.isArray(releases)) throw new Error("릴리스 목록 형식을 알 수 없습니다.");
-      // 미리보기를 쓰는 동안은 새 미리보기도 찾는다. 정식 버전으로 올라가면 정식 버전만 찾는다(#156).
-      const preview = parseCurrentVersion(this.current)?.preview !== undefined;
       const checksums = this.desktopUpdateDir ? "RELEASE-SHA256SUMS" : "SHA256SUMS";
       const released = releases
-        // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다.
-        .filter((item) => item?.draft === false && (preview || item?.prerelease === false) && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === checksums))
+        // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다. 사전 릴리스는 번호로 구분되는 미리보기만 읽는다(#319).
+        .filter((item) => item?.draft === false && (item?.prerelease === false || parsePreview(String(item?.tag_name)) !== null) && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === checksums))
         // 데스크톱 앱은 이 컴퓨터용 파일이 올라온 릴리스만 설치할 수 있다.
         .filter((item) => !this.desktopUpdateDir || item.assets.some((asset: any) => asset?.name === this.assetName(String(item.tag_name).replace(/^v/, ""))))
         .map((item) => String(item.tag_name)).filter((tag) => parseCurrentVersion(tag));
@@ -257,7 +257,7 @@ export class SelfUpdateService {
     const status = this.status();
     if (!status.canInstall) throw new Error("이 설치 방식은 여기서 업데이트할 수 없습니다. 안내에 따라 직접 업데이트하세요.");
     if (this.progress) throw new Error("이미 업데이트하고 있습니다.");
-    if (!status.choices.some((choice) => choice.version === version)) throw new Error("설치할 수 있는 버전이 아닙니다. 다시 확인해 주세요.");
+    if (status.preview?.version !== version && !status.choices.some((choice) => choice.version === version)) throw new Error("설치할 수 있는 버전이 아닙니다. 다시 확인해 주세요.");
     this.installError = null;
     this.progress = { version, step: "download" };
     void this.prepare(version).then(() => this.restartWhenReady(version, automatic)).catch((error) => {

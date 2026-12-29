@@ -94,3 +94,29 @@ for (const [name, width, height] of [["desktop", 1280, 800], ["mobile", 390, 844
     expect(sent).toHaveLength(1);
   });
 }
+
+for (const [name, width, height] of [["desktop", 1280, 800], ["mobile", 390, 844]] as const) {
+  test(`정식 버전에서는 프리뷰를 따로 표시하고, 시험용임을 확인해야 받는다(${name}, #319)`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    const next = "1.0.0-preview.60";
+    const { sent, state } = await open(page, { installKind: "desktop", preview: { version: next } }, "admin", "/?tab=settings");
+    await page.getByRole("button", { name: /앱 업데이트.*프리뷰/ }).click();
+    await expect(page.getByText("최신 정식 버전을 쓰고 있습니다.")).toBeVisible();
+    const item = page.getByRole("listitem").filter({ hasText: `v${next}` });
+    await expect(item).toContainText("정식으로 나오기 전의 시험용입니다");
+    await expect(item).toContainText("자동으로 설치하지 않습니다");
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.screenshot({ path: `artifacts/ui-503-preview-${name}.png` });
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("정식 버전이 아닌 시험용 프리뷰입니다"); void dialog.dismiss(); });
+    await item.getByRole("button", { name: "프리뷰 받기" }).click();
+    expect(sent).toEqual([]);
+    page.once("dialog", (dialog) => void dialog.accept());
+    await item.getByRole("button", { name: "프리뷰 받기" }).click();
+    await expect(page.getByRole("status").filter({ hasText: next })).toContainText("내려받는 중");
+    expect(sent).toEqual([`POST /api/admin/updates/install {"version":"${next}"}`]);
+    // 프리뷰를 쓰는 동안에는 지금 버전과 새 버전 모두 프리뷰라고 표시한다.
+    Object.assign(state, { current: next, preview: null, progress: null, choices: [{ kind: "patch", version: "1.0.0-preview.61" }] });
+    await page.goto("/?tab=settings"); await page.getByRole("button", { name: /앱 업데이트.*새 버전/ }).click();
+    await expect(page.locator(".app-update-card .app-update-kind")).toHaveText(["프리뷰", "프리뷰"]);
+  });
+}

@@ -42,6 +42,8 @@ interface SettingsViewProps {
   onProvidersChanged(): Promise<void>;
   // 설치할 수 있는 새 버전이 있으면 목록에 표시한다(#118).
   updateAvailable: boolean;
+  // 정식 업데이트 없이 시험용 프리뷰만 있을 때는 다른 말로 표시한다(#319).
+  previewAvailable: boolean;
 }
 
 // 설정 1단계 목록의 항목. render가 있으면 2단계 상세로 열고, onOpen만 있으면 바로 실행한다.
@@ -718,7 +720,7 @@ export const COMPUTER_SETTINGS: Array<{ id: string; title: string; render(): Rea
 const COMPUTER_SETTING_IDS = new Set([...COMPUTER_SETTINGS.map((item) => item.id), "backup"]);
 
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
-export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, onOpenChat, focusedComputer, onComputerFocused }: SettingsViewProps): React.ReactElement {
+export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, previewAvailable, onOpenChat, focusedComputer, onComputerFocused }: SettingsViewProps): React.ReactElement {
   const admin = user.role === "admin";
   const browserStatus = !notificationsSupported ? { label: "미지원", ready: false }
     : notificationPermission === "granted" ? { label: "허용됨", ready: true }
@@ -743,7 +745,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "review-models", group: "운영", title: "코드 리뷰 모델", description: "리뷰를 맡길 1순위 모델과 한도가 다 되면 쓸 2순위 모델", icon: ScanSearch, render: () => <ReviewModelsCard /> },
       { id: "idle", group: "운영", title: "유휴 채팅 자동 종료", description: "오래 쉬는 채팅의 터미널 정리", icon: Timer, render: () => <IdleChatSettingsCard /> },
       { id: "cli-prompts", group: "운영", title: "권한 요청 및 시작 화면", description: "자동 승인·업데이트·폴더 신뢰", icon: FastForward, render: () => <CliPromptSettingsCard /> },
-      { id: "app-update", group: "운영", title: "앱 업데이트", description: "새 버전 확인·설치, 패치 자동 업데이트", icon: CircleArrowUp, status: updateAvailable ? { label: "새 버전", ready: true } : undefined, render: () => <AppUpdateCard /> },
+      { id: "app-update", group: "운영", title: "앱 업데이트", description: "새 버전 확인·설치, 패치 자동 업데이트, 프리뷰 받기", icon: CircleArrowUp, status: updateAvailable ? { label: "새 버전", ready: true } : previewAvailable ? { label: "프리뷰", ready: false } : undefined, render: () => <AppUpdateCard /> },
       { id: "backup", group: "운영", title: "전체 암호화 백업", description: "데이터 전체 백업 생성·다운로드", icon: DatabaseBackup, render: () => <FullBackupCard /> },
       ...(!temporary ? [
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
