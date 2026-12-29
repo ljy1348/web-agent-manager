@@ -133,11 +133,18 @@ export function parseLimitResetTime(text: string, now: Date): Date | null {
   return (dated && parseUsageResetMoment(dated[0], now)) || parseResetTime(line, now);
 }
 
+interface LimitMessage { role: string; kind: string; content: string; createdAt: string }
+
+function lastLimitNotice(messages: LimitMessage[]): LimitMessage | null {
+  const last = [...messages].reverse().find((message) => message.role === "user" || message.kind === "informational" && /^Usage limit reached\b.*\bcontinue automatically\b/i.test(message.content));
+  return last && last.role !== "user" ? last : null;
+}
+
 // Claude는 한도에 닿으면 오류 대신 정리 답변을 하고 이 안내로 턴을 끝내기도 한다(#220). CLI가 직접 남긴 안내 줄만 보며,
 // 그 뒤에 새 말이 있거나 이어갈 시각이 이미 지났으면 대기로 보지 않는다.
-export function pendingLimitNotice(messages: Array<{ role: string; kind: string; content: string; createdAt: string }>, now: Date): string | null {
-  const last = [...messages].reverse().find((message) => message.role === "user" || message.kind === "informational" && /^Usage limit reached\b.*\bcontinue automatically\b/i.test(message.content));
-  if (!last || last.role === "user") return null;
+export function pendingLimitNotice(messages: LimitMessage[], now: Date): string | null {
+  const last = lastLimitNotice(messages);
+  if (!last) return null;
   const resetAt = parseLimitResetTime(last.content, new Date(last.createdAt));
   return resetAt && resetAt > now ? last.content : null;
 }
@@ -153,13 +160,13 @@ export function isLimitStillPending(notice: string, endedAt: string, now: Date):
   return resetAt ? resetAt > now : now.getTime() - ended.getTime() < UNKNOWN_RESET_REST_MS;
 }
 
-// 방금 끝난 턴이 한도 때문에 멈췄으면 기록에 남은 안내를 돌려준다. 대기 목록에 올라가기 전에도 알 수 있다(#316).
-// 화면에만 한도를 알리는 공급자는 null이고, 대기 목록으로만 안다.
-export function recordedLimit(session: { limitNotice?: string | null; turnEndedAt?: string | null }, messages: Array<{ role: string; kind: string; content: string; createdAt: string }>, now: Date): string | null {
-  if (session.limitNotice && session.turnEndedAt) return isLimitStillPending(session.limitNotice, session.turnEndedAt, now) ? session.limitNotice : null;
+// 한도 때문에 멈춘 턴이면 기록에 남은 안내와 시각을 돌려준다(#316). 이미 일어난 일이라 시간이 지나도 답이 바뀌지 않는다.
+// 언제 풀리는지는 재개와 모델 선택에서만 따진다. 화면에만 한도를 알리는 공급자는 null이고, 대기 목록으로만 안다.
+export function endedByLimit(session: { limitNotice?: string | null; turnEndedAt?: string | null }, messages: LimitMessage[]): { notice: string; at: string } | null {
+  if (session.limitNotice && session.turnEndedAt) return { notice: session.limitNotice, at: session.turnEndedAt };
   const last = [...messages].reverse().find((message) => message.role === "assistant" || message.role === "user");
-  if (last?.kind === "turn_error" && /\bhit your\b.*\blimit\b/i.test(last.content) && isLimitStillPending(last.content, last.createdAt, now)) return last.content;
-  return pendingLimitNotice(messages, now);
+  const told = last?.kind === "turn_error" && /\bhit your\b.*\blimit\b/i.test(last.content) ? last : lastLimitNotice(messages);
+  return told ? { notice: told.content, at: told.createdAt } : null;
 }
 
 // 공급자의 대표 창을 상세 JSON에서 골라 자동 재개에 사용한다. usage_status의 평탄화 값은 예전

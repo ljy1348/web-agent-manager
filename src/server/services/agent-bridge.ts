@@ -10,7 +10,7 @@ import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } fr
 import type { AuthUser, Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
-import { parseLimitResetTime, recordedLimit } from "./rate-limit-resume";
+import { endedByLimit, parseLimitResetTime } from "./rate-limit-resume";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
@@ -1078,10 +1078,10 @@ export class AgentBridge {
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257).
     const failure = turnError(resultMessages);
     const ended = promptIndex >= 0 && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages);
-    const limit = ended ? recordedLimit(session!, resultMessages, new Date()) : null;
+    const limit = endedByLimit(ended ? session! : {}, resultMessages);
     if (this.stopLimitedReview(delegationId, delegation.target_chat_id, limit)) return this.getDelegation({ delegationId });
-    // 한도로 멈춘 Codex는 풀리면 이어서 하므로, 그 전에 남긴 진행 설명은 답이 아니다.
-    if ((response || failure) && ended && !(limit && session?.limitNotice)
+    // 한도로 멈춘 턴은 풀리면 이어서 하므로, 그 전에 남긴 진행 설명은 답이 아니다.
+    if ((response || failure) && ended && !limit
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       const result = {
         response: response?.content ?? `오류로 끝났습니다. ${failure}`,
@@ -1111,14 +1111,14 @@ export class AgentBridge {
 
   // 리뷰 모델의 한도가 끝났으면 초기화를 기다리지 않고 멈춰, 부모가 다음 순위의 모델에 새로 맡기게 한다(#316).
   // 사용자가 정한 리뷰 모델로 맡긴 채팅에만 적용한다. 이어서 시킨 요청에는 처음 고른 기록을 옮겨 적는다.
-  private stopLimitedReview(delegationId: string, targetChatId: number, notice: string | null): boolean {
+  private stopLimitedReview(delegationId: string, targetChatId: number, limit: ReturnType<typeof endedByLimit>): boolean {
     const { database } = this.dependencies;
     const wait = database.prepare("SELECT resume_after FROM rate_limit_waits WHERE chat_id = ?").get(targetChatId) as { resume_after: string | null } | undefined;
-    if (!wait && !notice) return false;
+    if (!wait && !limit) return false;
     const first = database.prepare("SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1").get(targetChatId) as { route_json: string } | undefined;
     if (!first || !(JSON.parse(first.route_json) as WorkRouteResult).reviewer) return false;
-    const reset = wait?.resume_after ? Date.parse(wait.resume_after) : notice ? parseLimitResetTime(notice, new Date())?.getTime() ?? 0 : 0;
-    const until = new Date(reset > Date.now() ? reset : Date.now() + UNKNOWN_REVIEW_LIMIT_MS).toISOString();
+    const reset = wait?.resume_after ?? (limit && parseLimitResetTime(limit.notice, new Date(limit.at))?.toISOString());
+    const until = reset ?? new Date(Date.now() + UNKNOWN_REVIEW_LIMIT_MS).toISOString();
     database.transaction(() => {
       // 같은 키로 다시 맡겨도 멈춘 결과 대신 다음 순위의 모델로 가게 키를 놓아 준다.
       database.prepare("UPDATE delegations SET status = 'failed', error = ?, route_json = ?, limited_until = ?, idempotency_key = idempotency_key || ':limited:' || id, updated_at = CURRENT_TIMESTAMP WHERE id = ?")

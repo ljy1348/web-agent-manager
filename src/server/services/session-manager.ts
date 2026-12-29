@@ -1927,9 +1927,9 @@ export class SessionManager {
     // 한도로 멈춘 리뷰는 다른 모델이 이어받았으므로 기다렸다가 다시 시작하지 않는다. 사용자가 그 채팅을 직접 쓰면 기다린다(#316).
     if (this.database.prepare(`
       SELECT 1 FROM delegations d JOIN chats c ON c.id = d.target_chat_id
-      WHERE d.rowid = (SELECT MAX(rowid) FROM delegations WHERE target_chat_id = ?) AND d.limited_until > ?
+      WHERE d.rowid = (SELECT MAX(rowid) FROM delegations WHERE target_chat_id = ?) AND d.limited_until IS NOT NULL
         AND (c.last_user_activity_at IS NULL OR c.last_user_activity_at <= d.updated_at)
-    `).get(chat.id, new Date().toISOString())) return;
+    `).get(chat.id)) return;
     const resumeAfter = parseLimitResetTime(summary, new Date())?.toISOString() ?? null;
     this.database.prepare(`
       INSERT INTO rate_limit_waits(chat_id, provider, resume_after, created_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)

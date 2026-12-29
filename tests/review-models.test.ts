@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AgentBridge } from "../src/server/services/agent-bridge";
+import { ClaudeAdapter } from "../src/server/providers/claude";
 import { SessionManager } from "../src/server/services/session-manager";
 import { parseReviewModels, WorkRouter } from "../src/server/services/work-router";
 
@@ -94,20 +95,33 @@ describe("코드 리뷰 모델", () => {
     expect(await router.route(review, { includeRemote: false, chatId: 1 })).toMatchObject({ provider: "codex", reviewer: 1 });
   });
 
-  it.each([
-    ["Codex", { limitNotice: "You've hit your usage limit. Try again later.", kind: "message" }],
-    ["Claude", { limitNotice: undefined, kind: "turn_error" }],
-  ])("%s가 진행 설명 뒤 한도로 끝나면 대기 목록보다 기록이 먼저 와도 완료로 보지 않는다", async (_name, { limitNotice, kind }) => {
-    router.saveReviewModels([SOL, OPUS]);
+  // 한도에 걸린 자식의 기록. Claude는 CLI가 실제로 남기는 기록을 어댑터로 읽는다.
+  const limited = (provider: string, prompt: string, at: string): Record<string, unknown> => {
+    if (provider === "codex") {
+      const say = (role: string, kind: string, content: string) => ({ id: content, role, kind, content, createdAt: at });
+      return { turnEndedAt: at, limitNotice: "You've hit your usage limit. Try again later.", messages: [say("user", "text", prompt), say("assistant", "message", "관련 파일을 확인하겠습니다."), say("system", "error", "You've hit your usage limit. Try again later.")] };
+    }
+    const file = path.join(root, "11111111-1111-4111-8111-111111111111.jsonl");
+    const record = (uuid: string, type: string, message: unknown, extra = {}) => JSON.stringify({ sessionId: "11111111-1111-4111-8111-111111111111", cwd: root, uuid, type, timestamp: at, message, ...extra });
+    fs.writeFileSync(file, [
+      record("u1", "user", { role: "user", content: prompt }),
+      record("a1", "assistant", { role: "assistant", stop_reason: "tool_use", content: [{ type: "text", text: "관련 파일을 확인하겠습니다." }, { type: "tool_use", id: "t1", name: "Bash", input: { command: "ls" } }] }),
+      record("e1", "assistant", { role: "assistant", model: "<synthetic>", stop_reason: "stop_sequence", content: [{ type: "text", text: `You've hit your weekly limit · resets ${new Date(Date.parse(at) + 3 * 86_400_000).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "Asia/Seoul" })}, 1am (Asia/Seoul)` }] }, { isApiErrorMessage: true, error: "rate_limit" }),
+    ].join("\n") + "\n");
+    return new ClaudeAdapter("", {}).parseHistoryFile(file) as never;
+  };
+  const wait = (id: string) => bridge.execute({ method: "delegation.wait", params: { delegationId: id, timeoutSeconds: 1 } });
+  const promptOf = (id: string): string => (database.prepare("SELECT history_prompt AS prompt FROM delegations WHERE id = ?").get(id) as { prompt: string }).prompt;
+
+  it.each([["codex", [SOL, OPUS], "claude"], ["claude", [OPUS, SOL], "codex"]] as const)("%s가 진행 설명 뒤 한도로 끝나면 대기 목록보다 기록이 먼저 와도 멈추고 다음 순위로 간다", async (provider, models, next) => {
+    router.saveReviewModels([...models]);
     const delegate = () => bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "리뷰", work: review, createNew: true, idempotencyKey: "same" } }) as Promise<any>;
     const first = await delegate();
+    expect(first.route).toMatchObject({ provider, reviewer: 1 });
     const child = Number(first.delegation.target_chat_id);
-    const now = new Date().toISOString();
-    const { history_prompt: prompt } = database.prepare("SELECT history_prompt FROM delegations").get() as { history_prompt: string };
     database.prepare("UPDATE chats SET history_file = '/x', last_user_activity_at = NULL WHERE id = ?").run(child);
-    const say = (role: string, type: string, content: string) => ({ id: content, role, kind: type, content, createdAt: now });
-    history = { turnEndedAt: now, limitNotice, messages: [say("user", "text", prompt), say("assistant", "message", "관련 파일을 확인하겠습니다."), kind === "turn_error" ? say("assistant", kind, "You've hit your weekly limit") : say("system", "error", limitNotice!)] };
-    expect(await bridge.execute({ method: "delegation.wait", params: { delegationId: first.delegation.id, timeoutSeconds: 1 } })).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } });
+    history = limited(provider, promptOf(first.delegation.id), new Date().toISOString());
+    expect(await wait(first.delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } });
     history = null;
     // 멈춘 뒤 늦게 온 한도 신호로 옛 리뷰가 다시 시작되지 않는다.
     const register = (SessionManager.prototype as any).registerRateLimitWait;
@@ -117,7 +131,23 @@ describe("코드 리뷰 모델", () => {
     database.prepare("UPDATE chats SET last_user_activity_at = '2099-01-01 00:00:00' WHERE id = ?").run(child);
     register.call(self, { id: child, provider: "codex" }, "limit");
     expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 1 });
-    expect((await delegate()).route).toMatchObject({ provider: "claude", reviewer: 2 });
+    expect((await delegate()).route).toMatchObject({ provider: next, reviewer: 2 });
+  });
+
+  it.each(["codex", "claude"])("리뷰가 아닌 %s 위임은 한도 안내의 시각이 지나도 이어서 한 답이 올 때까지 완료하지 않는다", async (provider) => {
+    const { delegation } = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "구현", provider, createNew: true, idempotencyKey: "long" } }) as any;
+    database.prepare("UPDATE chats SET history_file = '/x' WHERE id = ?").run(delegation.target_chat_id);
+    // 위임보다 뒤이면서 안내한 시각은 이미 지난 기록
+    const at = new Date().toISOString();
+    history = limited(provider, promptOf(delegation.id), at);
+    vi.useFakeTimers({ now: Date.now() + 30 * 86_400_000, toFake: ["Date"] });
+    try {
+      expect(await bridge.settleOpenDelegations()).toBe(0);
+      const say = (role: string, kind: string, content: string) => ({ id: content, role, kind, content, createdAt: new Date().toISOString() });
+      history = { ...history, limitNotice: null, turnEndedAt: new Date().toISOString(), messages: [...history.messages as unknown[], say("user", "text", "계속"), say("assistant", "turn_end", "끝냈습니다.")] };
+      expect(await bridge.settleOpenDelegations()).toBe(1);
+      expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
+    } finally { vi.useRealTimers(); }
   });
 
   it("리뷰 모델로 고르지 않은 위임은 전처럼 한도가 풀리기를 기다린다", async () => {
