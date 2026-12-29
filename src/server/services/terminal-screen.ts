@@ -110,9 +110,14 @@ export class TerminalScreen {
   beforeFullScreen(): string {
     const { active, normal } = this.terminal.buffer;
     if (active.type !== "alternate") return "";
-    const lines: string[] = [];
-    for (let row = 0; row < normal.baseY + this.terminal.rows; row += 1) lines.push(normal.getLine(row)?.translateToString(true).trimEnd() ?? "");
-    return `${lines.join("\r\n")}\u001b[${normal.cursorY + 1};${normal.cursorX + 1}H\u001b[?1049h`;
+    let text = "";
+    for (let row = 0; row < normal.baseY + this.terminal.rows; row += 1) {
+      // 폭 때문에 나뉜 줄은 이어서 적어야 새 화면에서도 한 줄로 남는다.
+      const wrapped = normal.getLine(row)?.isWrapped;
+      const line = normal.getLine(row)?.translateToString(!normal.getLine(row + 1)?.isWrapped) ?? "";
+      text += `${row && !wrapped ? "\r\n" : ""}${line}`;
+    }
+    return `${text}\u001b[${normal.cursorY + 1};${normal.cursorX + 1}H\u001b[?1049h`;
   }
 
   // 새 xterm 클라이언트가 같은 화면·커서에서 실시간 ANSI 스트림을 이어받도록 초기 프레임을 만든다.

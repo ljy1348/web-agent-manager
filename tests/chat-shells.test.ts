@@ -229,6 +229,13 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\n");
     await service.agentWrite(1, run);
     expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\nrun-8\n");
+    // 같은 채팅이 다음 글을 넣었으면 앞의 Enter와 다른 Enter다.
+    const enter = new AbortController();
+    const first = service.agentWrite(1, { key: "Enter" }, enter.signal);
+    setTimeout(() => enter.abort(), 200);
+    await first;
+    await service.agentWrite(1, { text: "echo $((4+5))-next", enter: false });
+    expect(await service.agentWrite(1, { key: "Enter" })).toMatchObject({ content: expect.stringContaining("9-next") });
   }, 30_000);
 
   it("계속 허용을 받았어도 첫 입력을 넣지 못하면 허용이 남지 않는다", async () => {
@@ -253,8 +260,11 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     await until(() => service.state(1).approval?.chatId === 3);
     service.decide(3, service.state(1).approval!.id, "once", 1);
     expect(await second).toMatchObject({ content: expect.stringContaining("6-b") });
-    // 먼저 받은 답도 그대로 쓴다.
-    expect(await service.agentWrite(1, { text: "echo $((2+3))-a" })).toMatchObject({ content: expect.stringContaining("5-a") });
+    // 다른 채팅이 폴더를 바꿨을 수 있으므로 먼저 받은 답은 쓰지 않고 다시 묻는다.
+    const again = service.agentWrite(1, { text: "echo $((2+3))-a" });
+    await until(() => service.state(1).approval?.chatId === 1);
+    service.decide(1, service.state(1).approval!.id, "deny", 1);
+    expect(await again).toMatchObject({ status: "denied" });
   }, 20_000);
 
   it("제때 답하지 않은 tmux를 끝난 터미널로 보지 않는다", () => {

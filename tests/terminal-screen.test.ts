@@ -59,5 +59,13 @@ it("전체 화면 프로그램이 떠 있을 때 새로 연 화면도, 닫으면
   expect(copy.text()).toBe("editor");
   await write(copy, "\x1b[?1049l!");
   expect(copy.text()).toBe("one\ntwo\n$ vim!");
+  // 폭 때문에 나뉜 줄은 화면을 넓히면 다시 한 줄이 된다.
+  const long = new TerminalScreen({ cols: 10, rows: 5 });
+  await write(long, "0123456789abcde\r\n$ \x1b[?1049heditor");
+  const wide = new TerminalScreen({ cols: 10, rows: 5 });
+  await write(wide, `\x1bc${long.beforeFullScreen()}${long.ansiSnapshot()}\x1b[?1049l`);
+  wide.resize(40, 5);
+  expect(wide.text()).toContain("0123456789abcde");
+  long.dispose(); wide.dispose();
   source.dispose(); copy.dispose();
 });
