@@ -4,18 +4,21 @@ import type { Duplex } from "node:stream";
 import type { TLSSocket } from "node:tls";
 import { WebSocket } from "ws";
 import { createLogger } from "../core/logger";
+import { DirectStreams } from "./direct-streams";
 import type { DirectTransport } from "./direct-transport";
 import type { MainRoutes } from "./main-route";
 import { securePcSide, tunnelByteStream, TUNNEL_MAX_PAYLOAD } from "./tunnel-crypto";
 
 export type UplinkState = "connecting" | "connected" | "rejected";
-// opening은 열고 있는 통로 수, queue는 통로를 기다리는 앱의 접속이다.
-interface DirectState { link: string; open: boolean; transport: DirectTransport; opening: number; idle: TLSSocket[]; queue: Array<(secure?: TLSSocket) => void> }
+// visits는 앱이 메인을 볼 때 쓰는 통로다.
+interface DirectState { link: string; open: boolean; transport: DirectTransport; visits?: DirectStreams }
 export interface UplinkTarget { mainUrl: string; nodeId: string; psk: Buffer; token: string }
 
 const IDLE_CONNECTIONS = 3;
 const MAX_CONNECTIONS = 48;
 const VISIT_WAIT_MS = 10_000;
+// 메인이 컴퓨터 하나에 허용하는 수와 같다.
+const MAX_VISITS = 32;
 const MAX_RETRY_MS = 60_000;
 // 메인이 연결을 해제했을 때의 재시도 간격. 메인이 잘못 응답한 경우를 위해 완전히 멈추지는 않는다.
 const REJECTED_RETRY_MS = 10 * 60_000;
@@ -151,17 +154,19 @@ export class TunnelUplink {
   async answerDirect(transport: DirectTransport, offer: string, stun: string[], visits = false): Promise<string> {
     this.closeDirect();
     const link = crypto.randomUUID();
-    const direct: DirectState = { link, open: false, transport, opening: 0, idle: [], queue: [] };
+    const direct: DirectState = { link, open: false, transport };
     this.direct = direct;
     return transport.start(link, {
       opened: () => {
         direct.open = true;
         if (!visits || !this.routes || this.direct !== direct) return;
-        this.fillVisits(direct);
-        this.routes.start(this.target.mainUrl, () => this.visit(direct)).catch((error: Error) => log.warn("앱이 메인을 직접 볼 길을 열지 못했습니다", { reason: error.message }));
+        const { nodeId, psk } = this.target;
+        const streams = direct.visits = new DirectStreams({ open: () => transport.openStream(link), secure: (socket) => securePcSide(socket, nodeId, psk), ready: "secureConnect", max: MAX_VISITS });
+        const visit = async (): Promise<Duplex> => { const stream = await streams.take(VISIT_WAIT_MS); if (!stream) throw new Error("직접 연결의 통로를 열지 못했습니다."); return stream; };
+        this.routes.start(this.target.mainUrl, direct, visit).catch((error: Error) => log.warn("앱이 메인을 직접 볼 길을 열지 못했습니다", { reason: error.message }));
       },
       closed: () => { if (this.direct === direct) this.endDirect(); },
-      stream: (socket, up) => { if (this.closed) socket.destroy(); else if (up) this.addVisit(direct, socket); else { const secure = this.serve(socket); secure.on("close", () => socket.destroy()); } },
+      stream: (socket) => { if (this.closed) socket.destroy(); else { const secure = this.serve(socket); secure.on("close", () => socket.destroy()); } },
     }, stun, offer);
   }
 
@@ -175,43 +180,10 @@ export class TunnelUplink {
     const direct = this.direct;
     this.direct = undefined;
     if (!direct) return undefined;
-    this.routes?.stop(this.target.mainUrl);
+    this.routes?.stop(this.target.mainUrl, direct);
     direct.open = false;
-    for (const secure of direct.idle.splice(0)) secure.destroy();
-    for (const waiting of direct.queue.splice(0)) waiting();
+    direct.visits?.close();
     return direct;
-  }
-
-  // 메인으로 가는 통로를 몇 개 미리 열어 둔다. 화면을 옮길 때마다 새로 여는 왕복을 줄인다.
-  private fillVisits(direct: DirectState): void {
-    while (direct.open && direct.idle.length + direct.opening < IDLE_CONNECTIONS + direct.queue.length) { direct.opening += 1; direct.transport.openStream(direct.link); }
-  }
-
-  // 메인 쪽으로 열린 통로를 암호화해 기다리는 접속에 주거나 모아 둔다.
-  private addVisit(direct: DirectState, socket: Duplex): void {
-    const secure = securePcSide(socket, this.target.nodeId, this.target.psk);
-    let ready = false;
-    const settle = (): void => { if (!ready) { ready = true; direct.opening = Math.max(0, direct.opening - 1); } };
-    secure.on("error", () => socket.destroy());
-    secure.on("close", () => socket.destroy());
-    socket.on("close", () => { settle(); secure.destroy(); const index = direct.idle.indexOf(secure); if (index >= 0) direct.idle.splice(index, 1); });
-    secure.once("secureConnect", () => {
-      settle();
-      if (!direct.open) { socket.destroy(); return; }
-      const next = direct.queue.shift();
-      if (next) next(secure); else direct.idle.push(secure);
-    });
-  }
-
-  // 앱의 접속 하나에 쓸 통로를 꺼낸다. 없으면 새로 열리기를 기다린다.
-  private visit(direct: DirectState): Promise<Duplex> {
-    return new Promise((resolve, reject) => {
-      const done = (secure?: TLSSocket): void => { clearTimeout(timer); if (secure) resolve(secure); else reject(new Error("직접 연결의 통로를 열지 못했습니다.")); };
-      const timer = setTimeout(() => { const index = direct.queue.indexOf(done); if (index >= 0) direct.queue.splice(index, 1); done(); }, VISIT_WAIT_MS);
-      const ready = direct.idle.shift();
-      if (ready) done(ready); else if (direct.open) direct.queue.push(done); else done();
-      this.fillVisits(direct);
-    });
   }
 
   get isDirect(): boolean { return Boolean(this.direct?.open); }

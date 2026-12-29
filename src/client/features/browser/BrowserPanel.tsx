@@ -3,7 +3,7 @@ import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-reac
 import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
-import { sendScreenInput, useScreenSocket } from "../../lib/direct-socket";
+import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { t } from "../../lib/i18n";
 import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
@@ -68,7 +68,7 @@ const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "
 
 // 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다. onPick이 있으면 누른 자리를 페이지에 보내지 않고 고른 자리로 알린다(#292).
 function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: number; socket: WebSocket | null; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
-  const socket = useScreenSocket(main);
+  const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
   const image = useRef<HTMLImageElement>(null);
@@ -81,13 +81,14 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
   const [typed, setTyped] = useState("");
   const [hidden, setHidden] = useState(false);
   const coarse = window.matchMedia("(pointer: coarse)").matches;
-  const send: Send = (value) => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ ...value, chatId })); };
-  const input = (value: BrowserInput): void => sendScreenInput(main, JSON.stringify({ type: "browser_input", input: value, chatId }));
+  const send: Send = (value) => sendScreen(main, { ...value, chatId });
+  const input = (value: BrowserInput): void => send({ type: "browser_input", input: value });
   const key = (name: string, modifiers: string[] = []): void => input({ kind: "key", key: name, modifiers });
 
   useEffect(() => {
     const element = box.current;
-    if (!element || !socket) return;
+    if (!element || !link) return;
+    const { socket } = link;
     let timer = 0;
     let size = "";
     const view = (): void => {
@@ -98,18 +99,19 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
     };
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string" || !event.data.startsWith('{"type":"browser_frame"')) return;
-      const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number } };
+      const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
       if (payload.chatId !== chatId) return;
       frameRef.current = payload;
       setFrame(payload);
-      send({ type: "browser_ack" });
+      send({ type: "browser_ack", id: payload.id });
     };
     const observer = new ResizeObserver(() => { window.clearTimeout(timer); timer = window.setTimeout(view, 200); });
     socket.addEventListener("message", receive);
     observer.observe(element);
     view();
-    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); send({ type: "browser_leave" }); };
-  }, [chatId, socket]);
+    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); };
+  }, [chatId, link]);
+  useEffect(() => () => send({ type: "browser_leave" }), [chatId, main]);
 
   // 휠은 기본 스크롤을 막아야 하므로 직접 등록한다.
   useEffect(() => {

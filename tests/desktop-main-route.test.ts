@@ -5,7 +5,7 @@ import { createTemporaryCertificate } from "../src/server/services/temporary-cer
 import { X509Certificate } from "node:crypto";
 
 const require = createRequire(import.meta.url);
-const { applyMainRoutes, pacScript, validRoutes } = require("../electron/main-route.cjs");
+const { applyMainRoutes, pacScript, routeKey, validRoutes } = require("../electron/main-route.cjs");
 const fingerprint = createTemporaryCertificate("wam.example").fingerprint;
 const route = { origin: "https://wam.example", port: 4321, fingerprint };
 
@@ -29,6 +29,13 @@ describe("앱에서 메인으로 가는 길 바꾸기 (#334)", () => {
     await applyMainRoutes(session, [{ ...route, origin: "http://wam.example" }, { ...route, port: 0 }, { ...route, fingerprint: "x" }, null]);
     expect(verify).toBeNull();
     expect(proxy).toEqual({ mode: "system" });
+  });
+
+  it("보고 있는 메인의 길이 바뀐 때만 알아챈다", () => {
+    const other = { ...route, origin: "https://other.example" };
+    expect(routeKey([route, other], "https://wam.example/chat")).toBe(routeKey([route], "https://wam.example/"));
+    expect(routeKey([{ ...route, port: 5 }], "https://wam.example/")).not.toBe(routeKey([route], "https://wam.example/"));
+    for (const [routes, url] of [[[other], "https://wam.example/"], [[route], "http://wam.example/"], [[], "https://wam.example/"], [[route], "주소 아님"]] as const) expect(routeKey(routes, url)).toBe("");
   });
 
   it("켤 때마다 새 인증서를 만든다", () => {

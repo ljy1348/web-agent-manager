@@ -8,7 +8,7 @@ const { fileURLToPath, pathToFileURL } = require("node:url");
 const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, readOpensMain, saveOpensMain, probeServer } = require("./connection.cjs");
 const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
-const { applyMainRoutes } = require("./main-route.cjs");
+const { applyMainRoutes, routeKey } = require("./main-route.cjs");
 const { buildReport, issueUrl } = require("./problem-report.cjs");
 const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
 const { DEFAULT_PORT, readSavedMode, saveMode, detectAddresses, normalizeLocalConfig, readLocalConfig, saveLocalConfig, readKeepAwake, saveKeepAwake, bundledNode, readLoginShellPath, macLaunchEnvironment, findCommand } = require("./local-node.cjs");
@@ -218,12 +218,16 @@ function startLocalServer() {
 }
 
 // 메인까지의 직접 연결이 열리거나 끊기면 창의 접속을 옮기고, 화면에 실시간 연결을 다시 맺게 한다(#334).
+// 다른 메인의 길만 바뀌었으면 보고 있는 화면은 건드리지 않는다.
 let routeChange = Promise.resolve();
+let currentRoutes = [];
 function changeMainRoutes(routes) {
   routeChange = routeChange.then(async () => {
+    const moved = routeKey(currentRoutes, viewedUrl()) !== routeKey(routes, viewedUrl());
     await applyMainRoutes(session.defaultSession, routes);
+    currentRoutes = routes;
     appLog("info", "route", routes.length ? "메인을 직접 연결로 봅니다." : "메인을 원래 주소로 봅니다.");
-    if (viewsMain()) mainWindow?.webContents.send("web-agent-manager:route-changed");
+    if (moved && viewsMain()) mainWindow?.webContents.send("web-agent-manager:route-changed");
   }).catch((error) => appLog("warn", "route", error));
 }
 
@@ -645,6 +649,13 @@ function handleFrom(page, channel, handler) {
     return handler(event, input);
   });
 }
+
+// 보고 있는 WAM의 화면에만 이 앱이 켠 서버의 포트를 알려 준다. 켠 서버가 없으면 0이다.
+ipcMain.handle("web-agent-manager:server-port", ({ senderFrame }) => {
+  const viewed = viewedUrl();
+  if (!serverProcess || !viewed || !senderFrame || senderFrame.parent || new URL(senderFrame.url).origin !== new URL(viewed).origin) return 0;
+  return Number(localConfig?.port ?? new URL(serverUrl).port);
+});
 
 handleFrom("connect.html", "web-agent-manager:inspect-server-url", (_event, input) => {
   const normalized = normalizeServerUrl(input);

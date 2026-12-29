@@ -14,12 +14,16 @@ import { isTunnelSocket } from "./tunnel-uplink";
 import type { ShellState } from "../../shared/shells";
 import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
+// 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
+interface ViewerFrames { next: number; sent: Array<{ id: number; at: number }>; latest: BrowserFrame | null }
+
 interface ClientState {
   socket: WebSocket;
   user: AuthUser;
   terminalChatId: number | null;
   // 이 화면이 보고 있는 브라우저의 채팅(#288)
   browserChatId?: number | null;
+  frames?: ViewerFrames;
   // 이 화면이 보고 있는 채팅 옆 터미널(#313)
   shellId?: string | null;
   authProvider: string | null;
@@ -85,6 +89,12 @@ export function isSameOrigin(request: IncomingMessage, publicUrl?: string): bool
     return false;
   }
 }
+
+// 답을 기다리지 않고 이만큼까지 이어 보낸다. 왕복이 긴 회선에서도 끊겨 보이지 않는다(#333).
+const FRAME_WINDOW = 5;
+// 답이 사라져도 이 시간이 지나면 다시 보낸다.
+const FRAME_ACK_MS = 1_000;
+export interface BrowserFrame { data: string; width: number; height: number }
 
 export interface BrowserHandlers {
   view(chatId: number, viewport: BrowserViewport): void;
@@ -182,13 +192,31 @@ export class RealtimeHub {
   // 채팅 옆 브라우저의 구독과 조작을 처리할 콜백을 등록한다(#288).
   setBrowserHandlers(handlers: BrowserHandlers): void { this.browserHandlers = handlers; }
 
-  // 브라우저 장면을 그 채팅의 브라우저를 보고 있는 관리자에게만 보낸다. 밀려 있으면 이번 장면은 건너뛴다.
-  browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number }): void {
+  // 브라우저 장면을 보고 있는 관리자에게 보낸다. 받는 쪽이 밀려 있으면 가장 새 장면만 남겨 두었다가 보낸다.
+  // 한 명이라도 다음 장면을 받을 수 있으면 true를 준다.
+  browserFrame(chatIds: ReadonlySet<number>, frame: BrowserFrame): boolean {
+    let ready = false;
     for (const client of [...this.clients]) {
       const chatId = client.browserChatId;
-      if (!chatId || !chatIds.has(chatId) || this.screenSocket(client).bufferedAmount > 1024 * 1024 || !this.isUsable(client)) continue;
-      this.screenSocket(client).send(JSON.stringify({ type: "browser_frame", payload: { chatId, ...payload } }));
+      if (!chatId || !chatIds.has(chatId) || !this.isUsable(client)) continue;
+      const frames = client.frames ??= { next: 1, sent: [], latest: null };
+      frames.latest = frame;
+      this.sendLatestFrame(client);
+      ready ||= frames.sent.length < FRAME_WINDOW;
     }
+    return ready;
+  }
+
+  // 자리가 있으면 기다리던 가장 새 장면을 보낸다.
+  private sendLatestFrame(client: ClientState): void {
+    const { frames } = client; const socket = this.screenSocket(client);
+    if (!frames?.latest) return;
+    if (frames.sent.length && Date.now() - frames.sent[0].at > FRAME_ACK_MS) frames.sent = [];
+    if (frames.sent.length >= FRAME_WINDOW || socket.bufferedAmount > 1024 * 1024) return;
+    const id = frames.next++;
+    frames.sent.push({ id, at: Date.now() });
+    socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: client.browserChatId, id, ...frames.latest } }));
+    frames.latest = null;
   }
 
   // 채팅 옆 터미널의 구독과 입력을 처리할 콜백을 등록한다(#313).
@@ -495,11 +523,19 @@ export class RealtimeHub {
     if (message.type === "browser_view") {
       if (client.browserChatId !== chatId) this.releaseBrowser(client);
       client.browserChatId = chatId;
+      // 새로 보기 시작하거나 길을 옮기면 앞서 보낸 장면의 답은 오지 않는다. 늦게 온 답은 번호가 달라 세지 않는다.
+      if (client.frames) client.frames = { ...client.frames, sent: [], latest: null };
       this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale) });
     }
     if (client.browserChatId !== chatId) return;
     if (message.type === "browser_leave") this.releaseBrowser(client);
-    if (message.type === "browser_ack") this.browserHandlers?.frameSeen(chatId);
+    if (message.type === "browser_ack" && client.frames) {
+      const { id } = message;
+      // 옛 화면은 번호 없이 답한다. 그때는 가장 먼저 보낸 것으로 본다.
+      if (typeof id === "number") client.frames.sent = client.frames.sent.filter((frame) => frame.id > id); else client.frames.sent.shift();
+      this.sendLatestFrame(client);
+      if (client.frames.sent.length < FRAME_WINDOW) this.browserHandlers?.frameSeen(chatId);
+    }
     if (message.type === "browser_input") {
       const input = parseBrowserInput(message.input);
       if (input) this.browserHandlers?.input(chatId, input);

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import type { Json } from "../../types";
 import { copyText } from "../../lib/clipboard";
-import { sendScreenInput, useScreenSocket } from "../../lib/direct-socket";
+import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { SHELL_MAX_COLS, SHELL_MAX_ROWS, SHELL_MIN_COLS, SHELL_MIN_ROWS } from "../../../shared/shells";
 
 // 가로 폭을 바꾸면 기존 tmux 스크롤백의 줄바꿈이 깨질 수 있어 256열로 고정한다. 세로 행 수는
@@ -74,11 +74,12 @@ function terminalRowsForHeight(instance: Terminal, hostElement: HTMLElement): nu
   return Math.max(TERMINAL_MIN_ROWS, Math.min(TERMINAL_MAX_ROWS, Math.floor(available / cellHeight)));
 }
 
-type TerminalSubscribeSocket = Pick<WebSocket, "readyState" | "send" | "addEventListener" | "removeEventListener">;
+type TerminalSubscribeSocket = Pick<WebSocket, "readyState" | "addEventListener" | "removeEventListener">;
 
 // 소켓이 열려 있으면 즉시, 연결 중이면 open에서 터미널을 재구독한다.
 export function subscribeTerminalWhenReady(options: {
   socket: TerminalSubscribeSocket;
+  send: (message: Record<string, unknown>) => void;
   // 화면을 달라는 요청. 보내기 직전의 크기를 담는다.
   request: () => Record<string, unknown>;
   onReady?: () => void;
@@ -86,7 +87,7 @@ export function subscribeTerminalWhenReady(options: {
   const send = (): void => {
     if (options.socket.readyState !== WebSocket.OPEN) return;
     options.onReady?.();
-    options.socket.send(JSON.stringify(options.request()));
+    options.send(options.request());
   };
   if (options.socket.readyState === WebSocket.OPEN) {
     send();
@@ -101,7 +102,7 @@ export function subscribeTerminalWhenReady(options: {
 
 // 선택 채팅의 원본 PTY 출력을 xterm에 표시하고 키 입력과 크기를 동기화한다. shell을 주면 채팅 옆 터미널(#313)을 보여준다.
 export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null; socket: WebSocket | null; shell?: { id: string; direct: boolean } }): React.ReactElement {
-  const socket = useScreenSocket(main);
+  const link = useScreenLink(main);
   const target = shell?.id ?? chat?.id;
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
@@ -121,8 +122,8 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
 
   // 보고 있는 터미널에 요청을 보낸다. 채팅 터미널과 채팅 옆 터미널은 이름만 다르고 내용이 같다.
   function sendFrame(name: "input" | "scroll" | "resize", values: Record<string, unknown>): void {
-    if (shellRef.current) sendScreenInput(mainRef.current, JSON.stringify({ type: `shell_${name}`, shellId: shellRef.current.id, ...values }));
-    else if (chatRef.current) sendScreenInput(mainRef.current, JSON.stringify({ type: `terminal_${name}`, chatId: chatRef.current.id, ...values }));
+    if (shellRef.current) sendScreen(mainRef.current, { type: `shell_${name}`, shellId: shellRef.current.id, ...values });
+    else if (chatRef.current) sendScreen(mainRef.current, { type: `terminal_${name}`, chatId: chatRef.current.id, ...values });
   }
   // 현재 터미널의 PTY 입력 채널로 원시 터미널 바이트를 보낸다.
   function sendTerminalInput(data: string): void { sendFrame("input", { data }); }
@@ -317,7 +318,8 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
   }, [target]);
 
   useEffect(() => {
-    if (!socket) return;
+    if (!link) return;
+    const { socket } = link;
     const receive = (event: MessageEvent): void => {
       const message = JSON.parse(event.data);
       if (shell ? message.type !== "shell_output" || message.payload.shellId !== shell.id : message.type !== "terminal_output" || message.payload.chatId !== chat?.id) return;
@@ -329,10 +331,10 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
     };
     socket.addEventListener("message", receive);
     return () => socket.removeEventListener("message", receive);
-  }, [socket, target]);
+  }, [link, target]);
 
   useEffect(() => {
-    if (!chat || !socket) return;
+    if (!chat || !link) return;
     // 복귀 직후 놓친 크기 변경을 구독 크기에 반영한다.
     const request = (): Record<string, unknown> => {
       const instance = terminal.current;
@@ -345,13 +347,14 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
       return shell ? { type: "shell_view", shellId: shell.id, cols: instance?.cols, rows: terminalRows.current } : { type: "subscribe_terminal", chatId, rows: terminalRows.current };
     };
     const chatId = chat.id;
-    const stop = subscribeTerminalWhenReady({ socket, request, onReady: () => { if (shell) terminal.current?.reset(); else terminal.current?.clear(); } });
-    // 화면을 떠났음을 알려 위로 스크롤해 둔 상태가 서버에 남지 않게 한다(#172).
-    return () => {
-      stop();
-      if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(shell ? { type: "shell_leave", shellId: shell.id } : { type: "unsubscribe_terminal", chatId }));
-    };
-  }, [target, socket]);
+    return subscribeTerminalWhenReady({ socket: link.socket, send: (message) => sendScreen(main, message), request, onReady: () => { if (shell) terminal.current?.reset(); else terminal.current?.clear(); } });
+  }, [target, link]);
+
+  // 화면을 떠났음을 알려 위로 스크롤해 둔 상태가 서버에 남지 않게 한다(#172). 길만 바뀐 것은 떠난 것이 아니다.
+  useEffect(() => {
+    if (!chat) return;
+    return () => sendScreen(main, shell ? { type: "shell_leave", shellId: shell.id } : { type: "unsubscribe_terminal", chatId: chat.id });
+  }, [target, main]);
 
   return <div className="terminal-console">
     <div className="terminal-stage"><div className="terminal-host" ref={host}>{!chat && <span>채팅을 선택하세요.</span>}</div></div>

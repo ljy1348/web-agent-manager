@@ -32,4 +32,13 @@ async function applyMainRoutes(session, announced) {
   await session.setProxy(routes.length ? { mode: "pac_script", pacScript: `data:application/x-ns-proxy-autoconfig;base64,${Buffer.from(pacScript(routes)).toString("base64")}` } : { mode: "system" });
 }
 
-module.exports = { applyMainRoutes, pacScript, validRoutes };
+// 보고 있는 주소가 쓰는 길을 글로 나타낸다. 앞뒤가 다를 때만 화면의 실시간 연결을 옮긴다.
+function routeKey(announced, viewedUrl) {
+  try {
+    const url = new URL(viewedUrl);
+    const route = validRoutes(announced).findLast(({ target }) => url.protocol === "https:" && target === `${url.hostname}:${url.port || 443}`);
+    return route ? `${route.port} ${route.fingerprint}` : "";
+  } catch { return ""; }
+}
+
+module.exports = { applyMainRoutes, pacScript, routeKey, validRoutes };

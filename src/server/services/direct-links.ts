@@ -116,7 +116,7 @@ export class DirectLinks {
           this.hub.setDirect(nodeId, psk, () => this.transport.openStream(link));
         },
         closed,
-        stream: (socket, up) => { if (!up) this.hub.acceptDirect(nodeId, psk, socket); else if (this.visit) this.visit(nodeId, psk, socket); else socket.destroy(); },
+        stream: (socket) => { if (this.visit) this.visit(nodeId, psk, socket); else socket.destroy(); },
       }, this.stun);
       const reply = await this.exchange(nodeId, offer);
       if (reply.status !== 200 || !reply.sdp) { refused = true; throw new Error(reply.status === 409 ? "상대 컴퓨터에서 직접 연결을 꺼 두었습니다." : "상대 컴퓨터의 WAM이 직접 연결을 지원하지 않습니다."); }

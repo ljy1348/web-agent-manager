@@ -12,6 +12,8 @@ export type DirectCommand =
 export type DirectEvent =
   | { type: "local"; link: string; sdp: string }
   | { type: "open"; link: string; via: string }
+  // 부탁받은 통로를 열지 못했다. 열면 대신 서버의 로컬 주소로 접속한다.
+  | { type: "refused"; link: string }
   | { type: "closed"; link: string; reason: string };
 
 interface Link { peer: PeerConnection; role: "main" | "pc"; channels: Set<DataChannel>; heartbeat?: NodeJS.Timeout; heardAt: number }
@@ -43,7 +45,11 @@ function drop(id: string, reason: string): void {
 // 데이터 채널 하나를 서버의 로컬 연결 하나와 잇는다. 글자 메시지는 제어용이다: 숫자는 처리한 양, "E"는 보내기 끝.
 // up은 PC가 메인 쪽으로 연 통로다(#334).
 function bridge(id: string, link: Link, channel: DataChannel, up: boolean): void {
-  if (link.channels.size >= MAX_CHANNELS) { channel.close(); return; }
+  if (link.channels.size >= MAX_CHANNELS) {
+    if (up === (link.role === "pc")) emit({ type: "refused", link: id });
+    channel.close();
+    return;
+  }
   link.channels.add(channel);
   const socket = net.connect({ path: local.path, allowHalfOpen: true });
   let sent = 0; let acknowledged = 0; let taken = 0; let ackQueued = false; let localEnded = false; let remoteEnded = false; let closed = false;
@@ -139,7 +145,11 @@ function handle(command: DirectCommand): void {
     if (!link) return;
     if (command.type === "remote") link.peer.setRemoteDescription(command.sdp, "answer");
     else if (command.type === "close") drop(command.link, "연결을 닫았습니다.");
-    else { const up = link.role === "pc"; const channel = link.peer.createDataChannel(up ? "up" : "wam"); channel.onOpen(() => bridge(command.link, link, channel, up)); }
+    else {
+      const up = link.role === "pc"; const channel = link.peer.createDataChannel(up ? "up" : "wam"); let opened = false;
+      channel.onClosed(() => { if (!opened) emit({ type: "refused", link: command.link }); });
+      channel.onOpen(() => { opened = true; bridge(command.link, link, channel, up); });
+    }
   } catch (error) { drop(command.link, error instanceof Error ? error.message : String(error)); }
 }
 

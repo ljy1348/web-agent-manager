@@ -47,14 +47,15 @@ export interface MainRoute { origin: string; port: number; fingerprint: string }
 
 // 연결된 컴퓨터 쪽: 앱이 메인 주소로 보내는 접속을 받아 직접 연결로 넘긴다. 직접 연결이 있는 동안만 열어 둔다.
 export class MainRoutes {
-  private readonly open = new Map<string, { route: MainRoute; close(): void }>();
+  private readonly open = new Map<string, { owner: object; route: MainRoute; close(): void }>();
 
   // announce는 길이 바뀔 때마다 앱에 지금 쓸 수 있는 길 전체를 알린다.
   constructor(private readonly announce: (routes: MainRoute[]) => void) {}
 
-  // 메인으로 가는 길을 연다. visit은 직접 연결의 새 통로를 준다.
-  async start(mainUrl: string, visit: () => Promise<Duplex>): Promise<void> {
-    this.stop(mainUrl);
+  // 메인으로 가는 길을 연다. owner는 길을 연 직접 연결이고 visit은 그 연결의 새 통로를 준다.
+  // 같은 메인에 두 번 연결돼 있으면 나중 것이 길을 이어받는다.
+  async start(mainUrl: string, owner: object, visit: () => Promise<Duplex>): Promise<void> {
+    this.remove(mainUrl);
     const url = new URL(mainUrl);
     // 앱이 이 컴퓨터를 진짜 메인으로 믿게 하는 길이라 암호화된 주소에만 쓴다. http 주소는 원래 가까운 내부망이다.
     if (url.protocol !== "https:") return;
@@ -81,7 +82,7 @@ export class MainRoutes {
       if (head.length) socket.unshift(head);
       front.emit("connection", socket);
     });
-    const entry = { route: { origin: url.origin, port: 0, fingerprint }, close: (): void => { proxy.close(); for (const socket of [...sockets]) socket.destroy(); } };
+    const entry = { owner, route: { origin: url.origin, port: 0, fingerprint }, close: (): void => { proxy.close(); for (const socket of [...sockets]) socket.destroy(); } };
     this.open.set(mainUrl, entry);
     await new Promise<void>((resolve, reject) => { proxy.once("error", reject); proxy.listen(0, "127.0.0.1", resolve); });
     // 여는 사이에 직접 연결이 끊겼으면 알리지 않는다.
@@ -92,7 +93,10 @@ export class MainRoutes {
     this.announce(this.list());
   }
 
-  stop(mainUrl: string): void {
+  // 직접 연결이 끝나 길을 닫는다. 다른 연결이 이어받은 길은 건드리지 않는다.
+  stop(mainUrl: string, owner: object): void { if (this.open.get(mainUrl)?.owner === owner) this.remove(mainUrl); }
+
+  private remove(mainUrl: string): void {
     const entry = this.open.get(mainUrl);
     if (!entry) return;
     this.open.delete(mainUrl);
@@ -101,7 +105,7 @@ export class MainRoutes {
     entry.close();
   }
 
-  close(): void { for (const mainUrl of [...this.open.keys()]) this.stop(mainUrl); }
+  close(): void { for (const mainUrl of [...this.open.keys()]) this.remove(mainUrl); }
 
   private list(): MainRoute[] { return [...this.open.values()].map((entry) => entry.route).filter((route) => route.port); }
 }

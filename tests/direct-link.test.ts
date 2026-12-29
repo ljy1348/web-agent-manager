@@ -157,9 +157,10 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     const offer = await left.start("x", handlers("a"), []);
     left.answer("x", await right.start("y", handlers("b"), [], offer));
     await expect.poll(() => opened.length, DIRECT).toBe(2);
-    left.openStream("x");
-    await expect.poll(() => streams.a.length + streams.b.length, DIRECT).toBe(2);
-    const [sender, receiver] = [streams.a[0], streams.b[0]];
+    const sender = await left.openStream("x");
+    await expect.poll(() => streams.b.length, DIRECT).toBe(1);
+    const [receiver] = streams.b;
+    expect(streams.a).toHaveLength(0);
     // 받는 쪽이 읽지 않는 동안 40MB를 보낸다. 소켓 버퍼와 약속한 양(4MB)을 넘지 않아야 한다.
     const chunk = crypto.randomBytes(1024 * 1024); const hash = crypto.createHash("sha256"); let written = 0;
     const send = (async () => { for (let index = 0; index < 40; index += 1) { hash.update(chunk); if (!sender.write(chunk)) await new Promise((resolve) => sender.once("drain", resolve)); written += chunk.length; } sender.end(); })();
@@ -170,7 +171,28 @@ describe("컴퓨터끼리 직접 연결 #167", () => {
     receiver.resume();
     await send; await new Promise((resolve) => receiver.once("end", resolve));
     expect([bytes, got.digest("hex")]).toEqual([40 * 1024 * 1024, hash.digest("hex")]);
+    // 한도를 넘겨 부탁한 통로는 기다리게 두지 않고 거절하고, 자리가 나면 다시 열린다.
+    const results = await Promise.allSettled(Array.from({ length: 70 }, () => left.openStream("x")));
+    const opens = results.flatMap((item) => item.status === "fulfilled" ? [item.value] : []);
+    expect(opens.length).toBeGreaterThan(50); expect(opens.length).toBeLessThan(70);
+    for (const socket of opens) socket.destroy();
+    for (const socket of streams.b) socket.destroy();
+    await expect.poll(() => left.openStream("x").then(() => true, () => false), DIRECT).toBe(true);
+    const cut = left.openStream("x"); left.drop("x");
+    await expect(cut).rejects.toThrow();
   }, 60_000);
+
+  it("같은 메인에 두 번 연결돼 있으면 먼저 것이 끊겨도 나중 것이 연 길은 남는다 (#334)", async () => {
+    let routes: MainRoute[] = []; const mainRoutes = new MainRoutes((next) => { routes = next; }); const [first, second] = [{}, {}];
+    const visit = async (): Promise<never> => { throw new Error("통로 없음"); };
+    await mainRoutes.start("https://main.example", first, visit);
+    await mainRoutes.start("https://main.example", second, visit);
+    const [route] = routes;
+    mainRoutes.stop("https://main.example", first);
+    expect(routes).toEqual([route]);
+    mainRoutes.stop("https://main.example", second);
+    expect(routes).toEqual([]);
+  });
 
   it("잘못된 접속 정보와 통로가 아닌 요청을 거절하고, 이 컴퓨터의 다른 프로그램이 끼어들지 못한다", async () => {
     const main = await installation();
@@ -222,7 +244,7 @@ describe("앱에서 메인을 직접 연결로 보기 #334", () => {
     const main = await installation({ visits: true }); let routes: MainRoute[] = []; const seen: number[] = [];
     const mainRoutes = new MainRoutes((next) => { routes = next; seen.push(next.length); });
     const start = mainRoutes.start.bind(mainRoutes); const stop = mainRoutes.stop.bind(mainRoutes);
-    mainRoutes.start = (_url, visit) => start("https://main.example", visit); mainRoutes.stop = () => stop("https://main.example");
+    mainRoutes.start = (_url, owner, visit) => start("https://main.example", owner, visit); mainRoutes.stop = (_url, owner) => stop("https://main.example", owner);
     const pc = await installation({ routes: mainRoutes });
     await pc.uplinks.connect(main.link(), "맥미니", 1);
     await expect.poll(() => routes.length, DIRECT).toBe(1);

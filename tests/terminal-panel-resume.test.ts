@@ -17,6 +17,7 @@ type SubscribeSocket = {
 
 type SubscribeTerminalWhenReady = (options: {
   socket: SubscribeSocket;
+  send: (message: Record<string, unknown>) => void;
   request: () => Record<string, unknown>;
   onReady?: () => void;
 }) => () => void;
@@ -66,7 +67,7 @@ describe("터미널 복귀 재구독", () => {
     const subscribeTerminalWhenReady = loadSubscribeTerminalWhenReady();
     const socket = fakeSocket(1);
     const onReady = vi.fn();
-    subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 12, rows: 36 }), onReady });
+    subscribeTerminalWhenReady({ socket, send: (message) => socket.send(JSON.stringify(message)), request: () => ({ type: "subscribe_terminal", chatId: 12, rows: 36 }), onReady });
     expect(onReady).toHaveBeenCalledTimes(1);
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: "subscribe_terminal", chatId: 12, rows: 36 }));
     expect(socket.listenerCount("open")).toBe(0);
@@ -77,7 +78,7 @@ describe("터미널 복귀 재구독", () => {
     const socket = fakeSocket(0);
     const onReady = vi.fn();
     let rows = 36;
-    subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 7, rows: rows }), onReady });
+    subscribeTerminalWhenReady({ socket, send: (message) => socket.send(JSON.stringify(message)), request: () => ({ type: "subscribe_terminal", chatId: 7, rows: rows }), onReady });
     expect(socket.send).not.toHaveBeenCalled();
     expect(onReady).not.toHaveBeenCalled();
     rows = 48;
@@ -89,7 +90,7 @@ describe("터미널 복귀 재구독", () => {
   it("정리하면 이전 소켓의 open에서 구독이 나가지 않는다", () => {
     const subscribeTerminalWhenReady = loadSubscribeTerminalWhenReady();
     const socket = fakeSocket(0);
-    const dispose = subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 3, rows: 36 }) });
+    const dispose = subscribeTerminalWhenReady({ socket, send: (message) => socket.send(JSON.stringify(message)), request: () => ({ type: "subscribe_terminal", chatId: 3, rows: 36 }) });
     dispose();
     socket.open();
     expect(socket.send).not.toHaveBeenCalled();
@@ -98,7 +99,7 @@ describe("터미널 복귀 재구독", () => {
   it("닫힌 소켓은 구독을 보내지 않는다", () => {
     const subscribeTerminalWhenReady = loadSubscribeTerminalWhenReady();
     const socket = fakeSocket(3);
-    subscribeTerminalWhenReady({ socket, request: () => ({ type: "subscribe_terminal", chatId: 3, rows: 36 }) });
+    subscribeTerminalWhenReady({ socket, send: (message) => socket.send(JSON.stringify(message)), request: () => ({ type: "subscribe_terminal", chatId: 3, rows: 36 }) });
     expect(socket.send).not.toHaveBeenCalled();
     expect(socket.listenerCount("open")).toBe(0);
   });
@@ -112,18 +113,10 @@ describe("터미널 인스턴스 수명", () => {
     expect(text).toContain("소켓 교체는 파괴 없이 재구독한다");
   });
 
-  it("입력·스크롤·리사이즈는 교체된 소켓을 ref로 따른다", () => {
-    const text = source("src/client/features/terminal/TerminalPanel.tsx");
-    expect(text).toContain("const socketRef = useRef(socket)");
-    expect(text).toContain("socketRef.current = socket");
-    expect(text).toContain("const currentSocket = socketRef.current");
-    expect(text).toContain("chatId: chatRef.current.id");
-  });
-
   it("재구독은 rAF에 의존하지 않고 현재 행 수를 다시 계산한다", () => {
     const text = source("src/client/features/terminal/TerminalPanel.tsx");
-    const start = text.indexOf("const stop = subscribeTerminalWhenReady(");
-    const end = text.indexOf("}, [target, socket]);", start);
+    const start = text.indexOf("return subscribeTerminalWhenReady({ socket: link.socket");
+    const end = text.indexOf("}, [target, link]);", start);
     expect(start).toBeGreaterThan(0);
     expect(end).toBeGreaterThan(start);
     const subscribeEffect = text.slice(text.lastIndexOf("useEffect(() => {", start), end);
@@ -132,6 +125,6 @@ describe("터미널 인스턴스 수명", () => {
     expect(subscribeEffect).not.toContain("requestAnimationFrame");
     expect(subscribeEffect).toContain("terminal.current?.clear()");
     // 화면을 떠나면 구독을 풀어 위로 스크롤한 상태가 서버에 남지 않게 한다(#172).
-    expect(subscribeEffect).toContain('type: "unsubscribe_terminal"');
+    expect(text.slice(end)).toContain('type: "unsubscribe_terminal"');
   });
 });
