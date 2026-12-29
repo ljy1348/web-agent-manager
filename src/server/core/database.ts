@@ -1517,15 +1517,15 @@ CREATE TABLE IF NOT EXISTS chat_delete_requests (
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- 채팅 옆 터미널(#313). 프로젝트를 지워도 켜진 터미널을 찾아 끝낼 수 있게 외래 키로 묶지 않는다.
-CREATE TABLE IF NOT EXISTS project_shells (
+-- 채팅 옆 터미널(#313). 채팅마다 따로 쓴다(#332). 채팅을 지워도 켜진 터미널을 찾아 끝낼 수 있게 외래 키로 묶지 않는다.
+CREATE TABLE IF NOT EXISTS chat_shells (
   id TEXT PRIMARY KEY,
-  project_id INTEGER NOT NULL,
+  chat_id INTEGER NOT NULL,
   number INTEGER NOT NULL,
   cwd TEXT NOT NULL,
   tmux_name TEXT NOT NULL UNIQUE,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  UNIQUE(project_id, number)
+  UNIQUE(chat_id, number)
 );
 
 -- 연결된 컴퓨터에서 돌리는 시험(#306). 명령은 관리자가 정하고, 실행마다 컴퓨터 하나를 적는다.
@@ -1955,11 +1955,27 @@ export function expectedDatabaseShape(): Record<string, string[]> {
   return result;
 }
 
+// 프로젝트가 함께 쓰던 터미널을 연 채팅에 붙인다. 연 채팅을 모르면 그 프로젝트에서 마지막으로 쓴 채팅에 붙인다(#332).
+function moveProjectShells(database: AppDatabase): void {
+  if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_shells'").get()) return;
+  database.transaction(() => {
+    database.exec(`INSERT OR IGNORE INTO chat_shells(id, chat_id, number, cwd, tmux_name, created_at)
+      SELECT id, chat_id, number, cwd, tmux_name, created_at FROM (
+        SELECT s.*, COALESCE(
+          (SELECT c.id FROM audit_logs a JOIN chats c ON c.id = CAST(a.target_id AS INTEGER) AND c.project_id = s.project_id
+            WHERE a.action = 'shell.open' AND json_valid(a.details) AND json_extract(a.details, '$.number') = s.number ORDER BY a.id DESC LIMIT 1),
+          (SELECT id FROM chats WHERE project_id = s.project_id ORDER BY updated_at DESC, id DESC LIMIT 1)) AS chat_id
+        FROM project_shells s) WHERE chat_id IS NOT NULL`);
+    database.exec("DROP TABLE project_shells");
+  })();
+}
+
 // SQLite 연결을 열고 필요한 스키마를 생성한다.
 export function openDatabase(config: AppConfig): AppDatabase {
   const database = new Database(path.join(config.dataDir, "web-agent-manager.sqlite"));
   database.pragma("busy_timeout = 5000");
   database.exec(schema);
+  moveProjectShells(database);
   const usageColumns = database.prepare("PRAGMA table_info(usage_status)").all() as Array<{ name: string }>;
   const evaluationColumns = database.prepare("PRAGMA table_info(experiment_evaluations)").all() as Array<{ name: string }>;
   const judgmentColumns = database.prepare("PRAGMA table_info(experiment_judgments)").all() as Array<{ name: string }>;

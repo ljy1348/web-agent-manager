@@ -3,9 +3,9 @@ import { expect, test, type Page, type WebSocketRoute } from "@playwright/test";
 // 채팅 옆 터미널(#313): 배치, 크기 맞춤, 입력 전달, 승인, 닫기 확인, 휴대폰의 뒤로가기를 가짜 출력으로 확인한다.
 type Json = Record<string, any>;
 const shell = (number: number, command: string | null = ""): Json => ({ id: `s${number}`, number, cwd: `/workspace/shop-admin/packages/very-long-package-name-${number}`, command, direct: false });
-const EMPTY = { projectId: 1, shells: [], approval: null };
+const EMPTY = { chatId: 1, shells: [], approval: null };
 const LINES = ["$ npm test", "\x1b[32m✓\x1b[0m 주문 목록을 보여준다", "\x1b[31m✗ 결제 취소 뒤 재고를 되돌린다\x1b[0m", "  expected 5, received 4", "$ "].join("\r\n");
-const APPROVAL = { id: "a1", chatId: 1, chatTitle: "관리자 주문 화면 고치기 1", kind: "run", number: 1, command: "ssh", input: "docker compose logs --tail 200 payment-service | grep -i 'refund failed' ⏎" };
+const APPROVAL = { id: "a1", chatId: 1, kind: "run", number: 1, command: "ssh", input: "docker compose logs --tail 200 payment-service | grep -i 'refund failed' ⏎" };
 
 async function open(page: Page, width: number, height: number, state: Json = EMPTY) {
   const log = { sent: [] as Json[], calls: [] as string[], socket: null as WebSocketRoute | null, state };

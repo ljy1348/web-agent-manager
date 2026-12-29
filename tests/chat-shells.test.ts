@@ -85,21 +85,25 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
   });
   beforeEach(() => { service = create(); states.length = 0; output = ""; backlog = 0; seen.clear(); });
   // 시험이 연 터미널만 이름으로 닫는다. 세션이 모두 없어지면 시험용 tmux는 스스로 끝난다.
-  afterEach(() => { for (const chatId of [1, 2]) for (const shell of service.state(chatId).shells) service.close(chatId, shell.id, 1); service.shutdown(); });
+  afterEach(() => { for (const chatId of [1, 2, 3]) for (const shell of service.state(chatId).shells) service.close(chatId, shell.id, 1); service.shutdown(); });
   afterAll(() => {
     for (const [key, value] of Object.entries(saved)) if (value === undefined) delete process.env[key]; else process.env[key] = value;
     database.close(); fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("사용자가 실행한 결과를 같은 프로젝트의 에이전트가 읽고, 다른 프로젝트에는 보이지 않는다", async () => {
+  it("사용자가 실행한 결과를 그 채팅의 에이전트가 읽고, 같은 프로젝트의 다른 채팅에는 보이지 않는다 (#332)", async () => {
     const { shells } = service.create(1, 1);
     expect(shells).toMatchObject([{ number: 1, direct: false }]);
     // 셸이 막 켜지는 순간에는 tmux 서버의 폴더가 잠깐 보인다.
     await until(() => service.state(1).shells[0].cwd === path.join(root, "work"));
     await type(shells[0].id, "echo $((40+2))-ok\r", "42-ok");
     await until(() => output.includes("42-ok"));
-    expect(service.agentRead(3, {})).toMatchObject({ terminal: 1, content: expect.stringContaining("42-ok"), terminals: [{ terminal: 1, command: "" }] });
-    expect(service.agentRead(2, {})).toMatchObject({ terminals: [] });
+    expect(service.agentRead(1, {})).toMatchObject({ terminal: 1, content: expect.stringContaining("42-ok"), terminals: [{ terminal: 1, command: "" }] });
+    expect(service.agentRead(3, {})).toMatchObject({ terminals: [] });
+    expect(service.state(3)).toEqual({ chatId: 3, shells: [], approval: null });
+    service.close(3, shells[0].id, 1);
+    expect(service.state(1).shells).toHaveLength(1);
+    expect(service.create(3, 1).shells).toMatchObject([{ number: 1 }]);
     expect(() => service.agentRead(1, { terminal: 9 })).toThrow("열린 터미널: 1");
   }, 20_000);
 
@@ -116,15 +120,15 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     service.input(id, me, "\x03");
     service.input(id, me, "exit\r");
     await until(() => states.at(-1)?.shells.length === 0);
-    expect(database.prepare("SELECT COUNT(*) AS count FROM project_shells").get()).toEqual({ count: 0 });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM chat_shells").get()).toEqual({ count: 0 });
   }, 20_000);
 
-  it("에이전트의 입력은 허용을 받아야 하고, 계속 허용은 그 채팅에만 적용된다", async () => {
+  it("에이전트의 입력은 허용을 받아야 하고, 계속 허용은 그 터미널에만 적용된다", async () => {
     service.create(1, 1);
     const denied = service.agentWrite(1, { text: "echo no" });
     await until(() => states.at(-1)?.approval);
     expect(states.at(-1)!.approval).toMatchObject({ chatId: 1, number: 1, kind: "run", input: "echo no" });
-    expect(() => service.decide(3, states.at(-1)!.approval!.id, "once", 1)).toThrow("다른 채팅의 승인 요청");
+    expect(() => service.decide(3, states.at(-1)!.approval!.id, "once", 1)).toThrow("이미 끝난 승인 요청");
     service.decide(1, states.at(-1)!.approval!.id, "deny", 1);
     expect(await denied).toMatchObject({ status: "denied" });
     expect(content()).not.toContain("echo no");
@@ -134,16 +138,17 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     service.decide(1, states.at(-1)!.approval!.id, "always", 1);
     expect(await allowed).toMatchObject({ content: expect.stringContaining("2-yes") });
     expect(await service.agentWrite(1, { text: "echo $((2+1))-again" })).toMatchObject({ content: expect.stringContaining("3-again") });
-    const other = service.agentWrite(3, { key: "Ctrl+C" });
-    await until(() => states.at(-1)?.approval?.chatId === 3);
-    service.decide(3, states.at(-1)!.approval!.id, "deny", 1);
+    service.create(1, 1);
+    const other = service.agentWrite(1, { terminal: 2, key: "Ctrl+C" });
+    await until(() => states.at(-1)?.approval?.number === 2);
+    service.decide(1, states.at(-1)!.approval!.id, "deny", 1);
     await other;
     for (const text of ["ls\nrm x", "ls\u202e", "  "]) await expect(service.agentWrite(1, { text })).rejects.toThrow("한 줄만");
   }, 30_000);
 
   it("비밀번호를 기다리거나 사용자가 쓰다 만 글이 있으면 입력하지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(`1 ${id}`);
+    (service as any).allowed.add(id);
     await type(id, "stty -echo; echo rea''dy; read x; stty echo\r", "ready");
     await until(() => (service as any).asksPassword((service as any).row(id)));
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("비밀번호를 기다리고");
@@ -223,7 +228,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     const file = path.join(root, "work", "other.txt");
     const run = { text: "echo x >> other.txt" };
     const [first, second] = service.create(1, 1).shells.concat(service.create(1, 1).shells[1]);
-    (service as any).allowed.add(`1 ${second.id}`);
+    (service as any).allowed.add(second.id);
     // 터미널 1에서 허용받아 넣었지만 도구는 결과를 받지 못했다.
     const approve = async (): Promise<void> => {
       (service as any).lastUsed.set(1, first.id);
@@ -259,16 +264,14 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect(content().match(/5-a/g)).toHaveLength(1);
   }, 20_000);
 
-  it("터미널마다 따로 묻고, 누가 넣으면 그 터미널에서 기다리던 다른 채팅의 요청만 취소한다", async () => {
+  it("터미널마다 따로 묻고, 하나를 허용해도 다른 터미널의 요청은 남는다", async () => {
     service.create(1, 1); service.create(1, 1);
     const first = service.agentWrite(1, { terminal: 1, text: "echo $((1+0))-one" });
     const second = service.agentWrite(1, { terminal: 2, text: "echo $((1+1))-two" });
-    const other = service.agentWrite(3, { terminal: 1, text: "ls" });
     const card = service.state(1).approval!;
     expect(card).toMatchObject({ number: 1, chatId: 1 });
     service.decide(1, card.id, "once", 1);
     expect(service.state(1).approval).toMatchObject({ number: 2, chatId: 1 });
-    expect(await other).toMatchObject({ status: "stopped" });
     service.decide(1, service.state(1).approval!.id, "once", 1);
     expect(await first).toMatchObject({ content: expect.stringContaining("1-one") });
     expect(await second).toMatchObject({ content: expect.stringContaining("2-two") });
@@ -295,14 +298,13 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
 
   it("에이전트가 남긴 글은 그 채팅이 마무리하고, 서버를 다시 켠 뒤에는 줄을 비우기 전까지 넣지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(`1 ${id}`); (service as any).allowed.add(`3 ${id}`);
+    (service as any).allowed.add(id);
     await service.agentWrite(1, { text: "echo $((5+5))-end", enter: false });
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("Enter나 Ctrl+C를 먼저");
-    await expect(service.agentWrite(3, { key: "Enter" })).rejects.toThrow("쓰다 만 글");
     expect(await service.agentWrite(1, { key: "Enter" })).toMatchObject({ content: expect.stringContaining("10-end") });
     await expect(service.agentWrite(1, { text: "ls" }, AbortSignal.abort())).rejects.toThrow("연결이 끊겨");
     service.shutdown(); service = create();
-    (service as any).allowed.add(`1 ${id}`);
+    (service as any).allowed.add(id);
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("알 수 없습니다");
     await service.agentWrite(1, { key: "Ctrl+C" });
     expect(await service.agentWrite(1, { text: "echo $((6+6))-again" })).toMatchObject({ content: expect.stringContaining("12-again") });
@@ -333,7 +335,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
 
   it("끝난 터미널의 번호를 다시 써도 앞 터미널의 허용이 남지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(`1 ${id}`);
+    (service as any).allowed.add(id);
     spawnSync("tmux", ["kill-session", "-t", (service as any).row(id).tmux_name]);
     const { shells } = service.create(1, 1);
     expect(shells).toMatchObject([{ number: 1 }]);
@@ -374,17 +376,34 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
       service = create();
       expect(service.state(1).shells).toEqual([]);
       service.sweep();
-      expect(database.prepare("SELECT COUNT(*) AS count FROM project_shells").get()).toEqual({ count: 0 });
+      expect(database.prepare("SELECT COUNT(*) AS count FROM chat_shells").get()).toEqual({ count: 0 });
     } finally { setTerminalBackend("tmux"); }
   }, 20_000);
 
-  it("지운 프로젝트의 터미널을 끝내고, 한도를 넘겨 열지 않는다", () => {
+  it("지운 채팅의 터미널을 끝내고, 한도를 넘겨 열지 않는다", () => {
     for (let index = 0; index < 4; index += 1) service.create(2, 1);
     expect(service.state(2).shells.map((shell) => shell.number)).toEqual([1, 2, 3, 4]);
     expect(() => service.create(1, 1)).toThrow("4개입니다");
-    database.exec("UPDATE project_shells SET project_id = 99");
+    database.exec("UPDATE chat_shells SET chat_id = 99 + number");
     service.sweep();
-    expect(database.prepare("SELECT COUNT(*) AS count FROM project_shells").get()).toEqual({ count: 0 });
+    expect(database.prepare("SELECT COUNT(*) AS count FROM chat_shells").get()).toEqual({ count: 0 });
     expect(spawnSync("tmux", ["list-sessions"], { encoding: "utf8" }).stdout).not.toContain("wam_shell_");
   }, 20_000);
+
+  it("프로젝트가 함께 쓰던 터미널은 연 채팅에 붙이고, 모르면 마지막으로 쓴 채팅에 붙인다 (#332)", () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "wam-shells-old-"));
+    try {
+      const old = openDatabase({ dataDir } as AppConfig);
+      old.exec(`INSERT INTO projects(id, name, path) VALUES (1, 'a', '/a');
+        INSERT INTO chats(id, project_id, provider, title, tmux_name, updated_at) VALUES (1, 1, 'claude', 'a', 't1', '2026-01-01'), (3, 1, 'grok', 'c', 't3', '2026-02-01');
+        INSERT INTO audit_logs(action, target_type, target_id, details) VALUES ('shell.open', 'chat', '3', '{"number":1}'), ('shell.open', 'chat', '1', '{"number":1}');
+        CREATE TABLE project_shells (id TEXT PRIMARY KEY, project_id INTEGER NOT NULL, number INTEGER NOT NULL, cwd TEXT NOT NULL, tmux_name TEXT NOT NULL UNIQUE, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+        INSERT INTO project_shells(id, project_id, number, cwd, tmux_name) VALUES ('x', 1, 1, '/a', 'wam_shell_x'), ('y', 1, 2, '/a', 'wam_shell_y'), ('z', 9, 1, '/z', 'wam_shell_z')`);
+      old.close();
+      const moved = openDatabase({ dataDir } as AppConfig);
+      expect(moved.prepare("SELECT id, chat_id, number FROM chat_shells ORDER BY id").all()).toEqual([{ id: "x", chat_id: 1, number: 1 }, { id: "y", chat_id: 3, number: 2 }]);
+      expect(moved.prepare("SELECT 1 FROM sqlite_master WHERE name = 'project_shells'").get()).toBeUndefined();
+      moved.close();
+    } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }
+  });
 });
