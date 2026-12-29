@@ -32,6 +32,8 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    outputs:
+      preview: ${{ steps.preview.outputs.number }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
@@ -44,6 +46,14 @@ jobs:
         run: node -e "const version=require('./package.json').version; if ('v'+version !== process.env.RELEASE_TAG) throw new Error('태그와 package.json 버전이 다릅니다.')"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
+      # 사용자 컴퓨터에서 공개한 미리보기와 번호가 겹치지 않게 한 번만 정해 모든 단계가 같이 쓴다(#328).
+      - name: 미리보기 번호 정하기
+        id: preview
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        run: echo "number=$(node scripts/preview-number.mjs "$PLATFORM" "$GITHUB_RUN_NUMBER")" >> "$GITHUB_OUTPUT"
+        env:
+          PLATFORM: ${{ inputs.platform }}
+          GH_TOKEN: ${{ github.token }}
       - run: npm audit --audit-level=high
       - run: npm run verify
 
@@ -116,7 +126,7 @@ jobs:
       # 태그 없이 만든 빌드는 정식 버전과 구분되게 번호 뒤에 미리보기 표시를 붙인다(#149).
       - name: 미리보기 버전 표시
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        run: node scripts/mark-preview-version.mjs ${{ github.run_number }}
+        run: node scripts/mark-preview-version.mjs ${{ needs.verify.outputs.preview }}
       - run: npm run build
       # Windows 설치 파일은 Node 설치 없이 서버를 띄우도록, 네이티브 모듈을 설치한 바로 그 node.exe를 함께 넣는다(#156).
       - name: Windows 설치 파일에 서버용 node.exe 포함
@@ -233,7 +243,7 @@ jobs:
   release:
     # 시험을 건너뛰기로 고른 경우가 아니면 시험까지 통과해야 공개한다.
     if: ${{ !cancelled() && needs.build.result == 'success' && (needs.device.result == 'success' || (inputs.skip_device_tests && !startsWith(github.ref, 'refs/tags/') && needs.device.result == 'skipped')) && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
-    needs: [build, device]
+    needs: [verify, build, device]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -267,12 +277,13 @@ jobs:
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
         shell: bash
         run: |
-          node scripts/mark-preview-version.mjs "$GITHUB_RUN_NUMBER"
+          node scripts/mark-preview-version.mjs "$PREVIEW_NUMBER"
           tag="v$(node -p "require('./package.json').version")"
           mapfile -d '' assets < <(node scripts/release-assets.mjs arguments release-files)
           [[ ${#assets[@]} -gt 0 ]] || { echo "올릴 파일이 없습니다" >&2; exit 1; }
           gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag$PLATFORM_LABEL" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
         env:
+          PREVIEW_NUMBER: ${{ needs.verify.outputs.preview }}
           PLATFORM_LABEL: ${{ inputs.platform == 'windows' && ' (Windows)' || inputs.platform == 'mac' && ' (Mac)' || '' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

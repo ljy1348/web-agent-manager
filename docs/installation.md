@@ -46,7 +46,7 @@ npm run desktop
 npm run desktop:package
 ```
 
-Apple Silicon 맥에서는 저장소를 받은 뒤 `bash scripts/build-mac-local.sh <미리보기 번호>`로 GitHub 빌드와 같은 설치 파일을 만들 수 있다. Xcode 명령줄 도구가 필요하고, 결과는 `다운로드` 폴더에 놓인다. 이 파일은 빌드 확인용이라 앱의 업데이트 버튼에는 나오지 않는다. 버튼으로 받게 하려면 GitHub 미리보기로 공개한다.
+맥(Apple Silicon)이나 윈도우의 Git Bash에서는 저장소를 받은 뒤 `bash scripts/build-desktop-local.sh`로 GitHub 빌드와 같은 앱을 만들 수 있다. GitHub CLI 로그인이 필요하고, 맥에는 Xcode 명령줄 도구도 있어야 한다. 결과는 `release/local`에 놓인다. 저장소에 올릴 권한이 있으면 `--publish`를 붙여 미리보기로 바로 공개할 수 있고, 미리보기 앱은 업데이트 버튼으로 받는다. 공개하려면 커밋을 먼저 푸시해야 한다. GitHub 빌드와 달리 완성된 앱을 켜 보는 확인은 하지 않으므로 정식 버전은 GitHub에서 만든다.
 
 [릴리스 페이지](https://github.com/ljy1348/web-agent-manager/releases)에는 파일마다 설명이 함께 나온다. 보통은 아래 표의 설치 파일 하나만 받으면 된다.
 
