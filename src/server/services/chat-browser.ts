@@ -52,7 +52,9 @@ interface Session {
   // 화면의 값을 바꿀 수 있는 사용자 조작의 수. 승인을 기다리는 사이 바뀌었는지 본다(#308).
   userInputs: number;
   // 채팅마다 마지막으로 읽은 때의 조작 수. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
-  readAt: Map<number, { inputs: number; page: Page; url: string }>;
+  readAt: Map<number, { inputs: number; page: Page; url: string; visits: number }>;
+  // 탭마다 문서를 연 횟수. 같은 주소를 다시 열어도 다른 화면으로 본다(#308).
+  visits: WeakMap<Page, number>;
   loginUntil: number;
   // 사용자가 허용한 "채팅 사이트". 같은 프로젝트의 다른 채팅에는 따로 묻는다(#303).
   allowedSites: Set<string>;
@@ -334,7 +336,7 @@ export class ChatBrowserService {
     await this.untilDialog(session, session.inputQueue);
     const read = session.readAt.get(chatId);
     if (!read) throw new Error("먼저 화면을 읽어 주세요.");
-    if (read.inputs !== session.userInputs || read.page !== session.page || read.url !== session.page.url()) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
+    if (read.inputs !== session.userInputs || read.page !== session.page || read.url !== session.page.url() || read.visits !== (session.visits.get(session.page) ?? 0)) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
   }
 
   // 동작을 끝내고 바뀐 화면을 돌려준다. 확인창이 뜨면 동작이 끝나지 않으므로 먼저 알린다.
@@ -366,7 +368,7 @@ export class ChatBrowserService {
     if (page.url() !== url) throw new Error(SCREEN_CHANGED);
     // 읽는 사이 한 번이라도 옮겨 다니면 주소가 같아도 다른 화면이 섞일 수 있다(#308).
     let moved = false;
-    const readAt = { inputs: session.userInputs, page, url };
+    const readAt = { inputs: session.userInputs, page, url, visits: session.visits.get(page) ?? 0 };
     const onNavigated = (frame: Frame): void => { if (frame === page.mainFrame()) moved = true; };
     page.on("framenavigated", onNavigated);
     try {
@@ -541,7 +543,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, context: BrowserContext, sites: SavedSites): Promise<Session> {
     const session: Session = {
       projectId, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 },
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, readAt: new Map(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, readAt: new Map(), visits: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
@@ -578,6 +580,7 @@ export class ChatBrowserService {
     page.on("download", () => { session.notice = "이 브라우저에서는 아직 파일을 내려받을 수 없습니다."; this.publish(session); });
     page.on("framenavigated", (frame) => {
       if (frame !== page.mainFrame()) return;
+      session.visits.set(page, (session.visits.get(page) ?? 0) + 1);
       session.notice = null;
       if (Date.now() < session.loginUntil) this.markSignedIn(session, page.url());
       this.publish(session);

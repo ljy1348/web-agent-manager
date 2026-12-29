@@ -12,13 +12,17 @@ interface Frame { data: string; width: number; height: number }
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
 export function useChatBrowser(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: BrowserState | null; setState: (state: BrowserState) => void } {
   const [state, setState] = useState<BrowserState | null>(null);
+  // 늦게 온 답이 그 사이 옮겨 간 다른 프로젝트의 화면을 덮지 않게 한다.
+  const shown = useRef(projectId);
+  shown.current = projectId;
+  const apply = useRef((next: BrowserState): void => { if (next?.projectId === shown.current) setState(next); }).current;
   useEffect(() => {
     setState(null);
     if (!enabled || !chatId || !projectId) return;
     let active = true;
     let received = false;
     // 브라우저 기능이 없는 옛 버전의 컴퓨터에서는 단추만 보이고, 열 때 이유를 알린다.
-    void api(`/chats/${chatId}/browser`).then((data) => { if (active && !received && data?.browser) setState(data.browser); }).catch(() => undefined);
+    void api(`/chats/${chatId}/browser`).then((data) => { if (active && !received && data?.browser) apply(data.browser); }).catch(() => undefined);
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string" || !event.data.startsWith('{"type":"browser_state"')) return;
       const { payload } = JSON.parse(event.data) as { payload: BrowserState };
@@ -27,7 +31,7 @@ export function useChatBrowser(chatId: number | undefined, projectId: number | u
     socket?.addEventListener("message", receive);
     return () => { active = false; socket?.removeEventListener("message", receive); };
   }, [chatId, projectId, socket, enabled]);
-  return { state, setState };
+  return { state: state?.projectId === projectId ? state : null, setState: apply };
 }
 
 function message(error: unknown): string { return error instanceof Error ? error.message : t("요청을 처리하지 못했습니다."); }

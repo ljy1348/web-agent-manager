@@ -201,6 +201,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("다시 읽고 시도해 주세요");
     await service.agentRead(1, false);
     expect(await service.agentAct(1, { action: "press", key: "Tab" })).toHaveProperty("content");
+    // 같은 주소를 다시 열어도 읽은 화면이 아니다.
+    await other.goto(external);
+    await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("다시 읽고 시도해 주세요");
   }, 40_000);
 
   it("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {

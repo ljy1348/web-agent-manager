@@ -154,7 +154,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 const NEW_REPLY_NOTICE_MS = 10_000;
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draftKey = selectedChat?.id ? `${activeNodeId ?? ""}:${selectedChat.id}` : "";
@@ -223,19 +223,21 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   // 넓은 화면에서 접어 둔 상태는 다음에 열 때도 유지한다.
   const [detailCollapsed, setDetailCollapsed] = useState(() => localStorage.getItem("web_agent_manager_detail_collapsed") === "1");
   const detailVisible = detailDocked ? !detailCollapsed : detailOpen;
+  // 임시로 로그인한 관리자는 서버가 브라우저와 명령 터미널을 열어 주지 않는다.
+  const canOperate = user?.role === "admin" && !temporary;
   // 브라우저는 넓은 화면에서 상세 정보 자리에 나란히 두고, 좁은 화면에서는 전체 화면으로 연다(#288).
-  const browser = useChatBrowser(selectedChat?.id, project?.id, socket, user?.role === "admin");
+  const browser = useChatBrowser(selectedChat?.id, project?.id, socket, canOperate);
   const [browserOpen, setBrowserOpen] = useState(false);
   const browserDocked = useMediaQuery("(min-width: 1100px)");
   const dismissBrowser = useDialogHistory(browserOpen && !browserDocked, () => setBrowserOpen(false), "chat-browser");
   const closeBrowser = (): void => { if (browserDocked) setBrowserOpen(false); else dismissBrowser(); };
-  const browserVisible = browserOpen && Boolean(selectedChat) && user?.role === "admin";
+  const browserVisible = browserOpen && Boolean(selectedChat) && canOperate;
   // 채팅 옆 터미널도 같은 자리를 쓴다(#313).
-  const shells = useChatShells(selectedChat?.id, project?.id, socket, user?.role === "admin");
+  const shells = useChatShells(selectedChat?.id, project?.id, socket, canOperate);
   const [shellOpen, setShellOpen] = useState(false);
   const dismissShell = useDialogHistory(shellOpen && !browserDocked, () => setShellOpen(false), "chat-shell");
   const closeShell = (): void => { if (browserDocked) setShellOpen(false); else dismissShell(); };
-  const shellVisible = shellOpen && Boolean(selectedChat) && user?.role === "admin";
+  const shellVisible = shellOpen && Boolean(selectedChat) && canOperate;
   // 채팅에서 누른 파일은 같은 자리에 나란히 연다. 채팅마다 보던 파일을 따로 기억한다(#301).
   const [filesByChat, setFilesByChat] = useState<Record<number, FileTarget | null>>({});
   const filesTarget = selectedChat && project ? filesByChat[selectedChat.id] ?? null : null;
@@ -1488,20 +1490,20 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
           <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}
         </button>
-        <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setShellOpen(false); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>
-        {browserDocked && user?.role === "admin" && <button type="button" className={`icon-button browser-toggle${shells.state?.shells.length ? " running" : ""}`} aria-label="명령 터미널" title="명령 터미널 · 명령을 실행하고 AI와 함께 보기" aria-pressed={shellVisible} onClick={() => { if (shellOpen) closeShell(); else openShell(); }}><SquareTerminal size={18} aria-hidden="true" /></button>}
+        {canOperate && <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setShellOpen(false); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>}
+        {browserDocked && canOperate && <button type="button" className={`icon-button browser-toggle${shells.state?.shells.length ? " running" : ""}`} aria-label="명령 터미널" title="명령 터미널 · 명령을 실행하고 AI와 함께 보기" aria-pressed={shellVisible} onClick={() => { if (shellOpen) closeShell(); else openShell(); }}><SquareTerminal size={18} aria-hidden="true" /></button>}
         {!phone && project && <button type="button" className="icon-button files-toggle" aria-label="채팅 옆 파일" title="파일 · 채팅 옆에서 보고 고치기" aria-pressed={Boolean(filesTarget)} onClick={() => { if (!filesTarget) openFiles(""); else if (browserDocked) setFilesTarget(null); else dismissFiles(); }}><FolderOpen size={18} aria-hidden="true" /></button>}
         {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(sidePanelDocked && detailDocked)} onClick={() => { if (sidePanelDocked && detailDocked) { setBrowserOpen(false); setShellOpen(false); setFilesTarget(null); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
         <ActionMenu className="chat-actions-menu" label="채팅 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
           {phone && modeTabs}
           {phone && project && <button type="button" onClick={() => openFiles("")}>파일 보기</button>}
-          {!browserDocked && user?.role === "admin" && <button type="button" onClick={openShell}>명령 터미널 열기</button>}
+          {!browserDocked && canOperate && <button type="button" onClick={openShell}>명령 터미널 열기</button>}
           {chatActions}
         </ActionMenu>
       </div>}</div>
       {sessionActionStatus && !menuOpen && <div className="session-action-status" role="status">{sessionActionStatus}</div>}
-      {selectedChat && user?.role === "admin" && <BrowserRequests chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} />}
-      {selectedChat && user?.role === "admin" && <ShellRequests chatId={Number(selectedChat.id)} state={shells.state} onState={shells.setState} />}
+      {selectedChat && canOperate && <BrowserRequests chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} />}
+      {selectedChat && canOperate && <ShellRequests chatId={Number(selectedChat.id)} state={shells.state} onState={shells.setState} />}
       {missingInstructions(selectedChat).length > 0 && <div className="workspace-validation needs-review" role="status">
         <strong>지침 파일 없음</strong>
         <span>프로젝트에 있는 {missingInstructions(selectedChat).join(", ")} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.</span>

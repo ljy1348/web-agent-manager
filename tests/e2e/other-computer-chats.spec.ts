@@ -196,6 +196,21 @@ test("보던 컴퓨터의 연결이 지워졌으면 채팅 탭은 메인을 열�
   await expect(page.getByText("메인에서 온 답변")).toBeVisible();
 });
 
+test("컴퓨터 목록을 한 번 받지 못해도 보던 컴퓨터의 채팅으로 돌아간다 (#308)", async ({ page }) => {
+  await open(page, 1440, 900);
+  const tab = (name: string) => page.locator("header nav").getByRole("button", { name, exact: true });
+  await page.locator(".active-chats-group:visible").getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  await tab("대시보드").click();
+  await page.waitForTimeout(1_000);
+  await page.route("**/api/federation/nodes", (route) => route.fulfill({ status: 503, json: { error: "잠시 뒤 다시" } }));
+  await page.reload();
+  await expect(tab("대시보드")).toHaveClass(/active/);
+  await tab("채팅").click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("node")).toBe("mac");
+});
+
 test("컴퓨터를 바꾸면 앞 채팅의 대기 글을 바로 치운다 (#308)", async ({ page }) => {
   await open(page, 1440, 900);
   let release = (): void => undefined;
