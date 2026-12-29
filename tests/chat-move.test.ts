@@ -162,7 +162,7 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
       const asked = w.approvals.handleOutsideAccess(provider, w.chats[provider], { tool_name: "Bash", tool_input: { command: "x" }, outside: [path.join(w.outside, "a")] });
       await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
       const [card] = pending(w);
-      expect(approvalActions(card).map((item) => item.decision)).toEqual(["accept", "acceptForSession", "decline"]);
+      expect(approvalActions(card).map((item) => item.decision)).toEqual(["accept", "acceptForSession", "acceptAllFolders", "decline"]);
       w.approvals.decide(card.id, provider === "codex" ? "decline" : "accept", admin);
       expect((await asked).decision).toBe(provider === "codex" ? "deny" : "allow");
     }
@@ -177,6 +177,26 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     expect(await ask(w.chats.claude, path.join(w.outside, "c"))).toEqual({});
     void w.approvals.handleOutsideAccess("codex", w.chats.codex, { outside: [path.join(w.outside, "c")] });
     await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
+  });
+
+  it("네 공급자 모두 모든 폴더 허용은 누른 채팅에만 적용되고, 기다리던 카드를 풀며, 끄면 다시 묻는다(#293)", async () => {
+    const w = world();
+    for (const provider of PROVIDER_IDS) {
+      const ask = (file: string) => w.approvals.handleOutsideAccess(provider, w.chats[provider], { tool_name: "Read", tool_input: { file_path: file }, outside: [file] });
+      const waiting = [ask(path.join(w.outside, "a")), ask("/etc/hosts")];
+      await vi.waitFor(() => expect(pending(w)).toHaveLength(2));
+      expect(() => w.approvals.acceptAllFolders(pending(w)[0].id, { ...admin, role: "user" } as typeof admin)).toThrow("관리자만");
+      w.approvals.acceptAllFolders(pending(w)[0].id, admin);
+      expect((await Promise.all(waiting)).map((item) => item.decision)).toEqual(["allow", "allow"]);
+      expect(await ask("/etc/passwd")).toEqual({});
+      const others = w.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE allow_outside = 1 AND id <> ?").get(w.chats[provider]) as { count: number };
+      expect(others.count).toBe(0);
+      w.approvals.setAllowOutside(w.chats[provider], false, admin);
+      const again = ask("/etc/passwd");
+      await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
+      w.approvals.decide(pending(w)[0].id, "decline", admin);
+      expect((await again).decision).toBe("deny");
+    }
   });
 
   it("다른 worktree면 허용하면서 채팅을 옮길 수 있다", async () => {
@@ -210,7 +230,7 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     const w = world(); const id = w.chats.claude; w.database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(w.tree, id);
     const leave = w.approvals.handleOutsideAccess("claude", id, { tool_name: "ExitWorktree", outside: [w.repo] });
     await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
-    expect(approvalActions(pending(w)[0]).map((item) => item.decision)).toEqual(["accept", "decline"]);
+    expect(approvalActions(pending(w)[0]).map((item) => item.decision)).toEqual(["accept", "acceptAllFolders", "decline"]);
     w.approvals.decide(pending(w)[0].id, "accept", admin); expect((await leave).decision).toBe("allow");
     expect(await w.approvals.handleOutsideAccess("claude", id, { tool_name: "Bash", outside: [w.repo] })).toEqual({});
     // 에이전트가 요청한 이동 카드는 턴이 끝나도 닫히지 않는다.

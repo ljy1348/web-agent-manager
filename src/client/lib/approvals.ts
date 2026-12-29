@@ -181,6 +181,7 @@ function allActions(item: Json): ApprovalAction[] {
   if (outside) return [
     { decision: "accept", label: "1회 허용", className: "primary" },
     ...(outside.folders.length ? [{ decision: "acceptForSession", label: "이 폴더 계속 허용" }] : []),
+    { decision: "acceptAllFolders", label: "모든 폴더 항상 허용" },
     ...(outside.worktree ? [{ decision: "acceptAndMove", label: "허용하고 채팅 옮기기" }] : []),
     { decision: "decline", label: "거부", className: "danger" },
   ];

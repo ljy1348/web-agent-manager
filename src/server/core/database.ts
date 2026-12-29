@@ -2200,7 +2200,7 @@ export function openDatabase(config: AppConfig): AppDatabase {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
   // 채팅마다 켜고 끄는 오케스트레이션(#170). 켠 사실은 에이전트에게 한 번만 알린다.
-  for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"]]) {
+  for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"], ["allow_outside", "INTEGER NOT NULL DEFAULT 0"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
   if (!(database.prepare("PRAGMA table_info(pr_watches)").all() as Array<{ name: string }>).some((column) => column.name === "bots")) {

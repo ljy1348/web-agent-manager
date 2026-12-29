@@ -220,6 +220,7 @@ export function ApprovalCard({ item, decide }: { item: Json; decide: (id: string
     {content.fields.map(({ name, value }, index) => <ApprovalField key={index} name={name} value={value} />)}
     {canAnswer && content.session.length > 0 && approvalActions(item).some((action) => action.decision === "acceptForSession") && <p className="approval-note">세션 허용을 누르면 이 채팅에서 {content.session.join(" · ")}</p>}
     {canAnswer && !!outside?.folders.length && <p className="approval-note">계속 허용하면 이 채팅에서 묻지 않습니다: {outside.folders.join(", ")}</p>}
+    {canAnswer && outside && <p className="approval-note">모든 폴더를 허용하면 이 채팅은 다른 폴더의 파일도 묻지 않고 읽고 고칩니다. 상세 정보에서 끌 수 있습니다.</p>}
     {canAnswer && outside?.worktree && <p className="approval-note">옮기면 답변이 끝난 뒤 이 폴더에서 이어집니다: {outside.worktree}</p>}
     {content.incomplete && <p className="approval-note warning">요청 전체를 읽지 못했습니다. 허용하려면 터미널에서 내용을 확인하고 직접 답해 주세요.</p>}
     {error && <p className="approval-error">{error}</p>}

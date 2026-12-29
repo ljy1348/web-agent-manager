@@ -219,6 +219,13 @@ export function createOperationsRouter(
         }).catch(next);
         return;
       }
+      // 이 채팅에서는 어느 폴더든 묻지 않게 한다(#293).
+      if (decision === "acceptAllFolders") {
+        approvals.acceptAllFolders(approvalId, request.authUser!);
+        writeAudit(database, request.authUser!.id, "approval.decide", "approval", approvalId, { decision });
+        response.status(204).end();
+        return;
+      }
       if (!["accept", "acceptForSession", "decline", "cancel"].includes(decision)) throw new Error("유효하지 않은 승인 결정입니다.");
       // AskUserQuestion처럼 실제 답변이 필요한 도구 호출은 사용자가 고른 답을 여기 실어 보낸다.
       const answer = typeof request.body?.answer === "string" && request.body.answer.trim() ? request.body.answer.trim().slice(0, 4000) : undefined;
@@ -228,6 +235,13 @@ export function createOperationsRouter(
     } catch (error) {
       next(error);
     }
+  });
+  // 채팅의 상세 정보에서 작업 폴더 밖 접근을 모두 허용하거나 다시 묻게 한다(#293).
+  router.put("/chats/:id/outside-access", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      if (typeof request.body?.enabled !== "boolean") throw new Error("허용 여부를 확인해 주세요.");
+      response.json(approvals.setAllowOutside(Number(request.params.id), request.body.enabled, request.authUser!));
+    } catch (error) { next(error); }
   });
   router.get("/usage", (_request, response) => response.json({ usage: usage.list() }));
   router.post("/usage/:provider/refresh", requireNonTemporarySession, (request, response, next) => {

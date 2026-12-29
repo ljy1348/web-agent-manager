@@ -9,6 +9,7 @@ import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { CodexStructuredApprovalDecision, CodexStructuredApprovalRequest, CodexStructuredUserInputRequest, CodexStructuredUserInputResponse } from "../providers/codex-structured-session";
 import { readCliPromptSettings } from "./cli-prompt-automation";
+import { writeAudit } from "../core/audit";
 import { PROVIDER_LABELS } from "../core/provider-labels";
 import { isWithin, realTarget } from "../core/outside-paths";
 import { projectProfileLaunch } from "./project-profile-launch";
@@ -199,9 +200,10 @@ export class ApprovalService {
   // 작업 폴더 밖을 건드리는 도구 호출을 자동 승인과 상관없이 사용자에게 묻는다(#268). 네 공급자의 훅이 답을 기다린다.
   async handleOutsideAccess(provider: Provider, chatId: number, input: OutsideRequest): Promise<{ decision?: "allow" | "deny"; reason?: string }> {
     if (!readCliPromptSettings(this.database).askOutside) return {};
-    const chat = this.database.prepare(`SELECT COALESCE(c.worktree_path, p.path) AS workspace, p.path AS project, p.id AS projectId, c.preset_config_json AS profile FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.provider = ?`)
-      .get(chatId, provider) as { workspace: string; project: string; projectId: number; profile: string | null } | undefined;
+    const chat = this.database.prepare(`SELECT COALESCE(c.worktree_path, p.path) AS workspace, p.path AS project, p.id AS projectId, c.preset_config_json AS profile, c.allow_outside AS allowOutside FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.provider = ?`)
+      .get(chatId, provider) as { workspace: string; project: string; projectId: number; profile: string | null; allowOutside: number } | undefined;
     if (!chat) return { decision: "deny", reason: "연결된 웹 채팅을 찾지 못했습니다." };
+    if (chat.allowOutside) return {};
     const reported = Array.isArray(input.outside) ? input.outside.filter((item): item is string => typeof item === "string" && path.isAbsolute(item)) : [];
     // 첨부 파일은 프로젝트 폴더에도 저장하므로 이 채팅의 첨부는 묻지 않는다.
     const outside = this.notAllowed(chatId, reported, [chat.workspace, path.join(chat.project, ".web-agent-manager-uploads", String(chatId)),
@@ -472,6 +474,24 @@ export class ApprovalService {
     if (!row || !worktree || !this.moveHandler) throw new Error("이 요청에서는 채팅을 옮길 수 없습니다.");
     this.decide(id, "acceptForSession", user);
     return this.moveHandler(row.chat_id, worktree, user);
+  }
+
+  // 카드의 접근을 허용하고, 이 채팅은 앞으로 어느 폴더든 묻지 않게 한다(#293).
+  acceptAllFolders(id: string, user: AuthUser): void {
+    const row = this.database.prepare("SELECT chat_id, request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number; request_payload: string } | undefined;
+    if (!row || !(JSON.parse(row.request_payload) as { outside?: string[] }).outside?.length) throw new Error("작업 폴더 밖 접근 요청이 아닙니다.");
+    this.decide(id, "accept", user);
+    this.setAllowOutside(row.chat_id, true, user);
+  }
+
+  // 이 채팅의 작업 폴더 밖 접근을 모두 허용하거나 다시 묻게 한다(#293). 켜면 기다리던 카드도 함께 허용한다.
+  setAllowOutside(chatId: number, enabled: boolean, user: AuthUser): { enabled: boolean } {
+    assertAdmin(user);
+    if (!this.database.prepare("UPDATE chats SET allow_outside = ? WHERE id = ? AND delete_requested_at IS NULL").run(enabled ? 1 : 0, chatId).changes) throw new Error("채팅을 찾을 수 없습니다.");
+    writeAudit(this.database, user.id, "chat.allow_outside", "chat", chatId, { enabled });
+    const waiting = enabled ? this.database.prepare("SELECT id, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending'").all(chatId) as Array<{ id: string; request_payload: string }> : [];
+    for (const card of waiting) if ((JSON.parse(card.request_payload) as { outside?: string[] }).outside?.length) this.finalizeApproval(card.id, "accept", user.id, undefined, true);
+    return { enabled };
   }
 
   // 일부만 보여준 요청은 내용을 모르고 허용하는 셈이라 받지 않는다.
