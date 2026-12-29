@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUp, Bot, Ellipsis, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square } from "lucide-react";
+import { ArrowUp, Bot, Ellipsis, FolderOpen, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
 import { ActionMenu } from "../../components/ActionMenu";
@@ -12,6 +12,7 @@ import { missingInstructions } from "./workspace-instructions";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
 import { BrowserPanel, BrowserRequests, useChatBrowser } from "../browser/BrowserPanel";
+import { FilesView, type FileTarget } from "../files/FilesView";
 import { LimitHandoverNotice } from "./LimitHandover";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
@@ -151,7 +152,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 const NEW_REPLY_NOTICE_MS = 10_000;
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
@@ -226,6 +227,17 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   const dismissBrowser = useDialogHistory(browserOpen && !browserDocked, () => setBrowserOpen(false), "chat-browser");
   const closeBrowser = (): void => { if (browserDocked) setBrowserOpen(false); else dismissBrowser(); };
   const browserVisible = browserOpen && Boolean(selectedChat) && user?.role === "admin";
+  // 채팅에서 누른 파일은 같은 자리에 나란히 연다. 채팅마다 보던 파일을 따로 기억한다(#301).
+  const [filesByChat, setFilesByChat] = useState<Record<number, FileTarget | null>>({});
+  const filesTarget = selectedChat && project ? filesByChat[selectedChat.id] ?? null : null;
+  const setFilesTarget = (value: FileTarget | null): void => { if (selectedChat) setFilesByChat((current) => ({ ...current, [selectedChat.id]: value })); };
+  const dismissFiles = useDialogHistory(Boolean(filesTarget) && !browserDocked, () => setFilesTarget(null), "chat-files");
+  const openFiles = (path: string, line?: number): void => {
+    if (!selectedChat || !project) { onOpenProjectFile(path, line); return; }
+    setBrowserOpen(false);
+    setFilesTarget({ projectId: project.id, path, line: line ?? null, requestId: Date.now() });
+  };
+  const sidePanelDocked = browserDocked && (browserVisible || Boolean(filesTarget));
   const [openStepRows, setOpenStepRows] = useState<Record<string, boolean>>({});
   // 태블릿(701px~1180px)에서 긴 코드·diff 열람 시 좌측 채팅 목록을 접어 본문 폭을 넓힐 수 있게 한다.
   const [tabletSidebarCollapsed, setTabletSidebarCollapsed] = useState(false);
@@ -1413,7 +1425,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
   </div>;
   return <>
-    <section className={`chat-layout${browserVisible && browserDocked ? " has-browser" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+    <section className={`chat-layout${browserVisible && browserDocked ? " has-browser" : filesTarget && browserDocked ? " has-files" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
     <aside className="chat-list"><div className="list-title"><h3 className="sr-only">채팅</h3>
         {!selectingChats && newChatMenu()}
         {!selectingChats && <button type="button" className="chat-search-toggle" aria-label="대화 검색" title="대화 검색" onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
@@ -1469,10 +1481,12 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
           <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}
         </button>
-        <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else setBrowserOpen(true); }}><Globe size={18} aria-hidden="true" /></button>
-        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(browserVisible && detailDocked)} onClick={() => { if (browserVisible && detailDocked) { setBrowserOpen(false); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
+        <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else { setFilesTarget(null); setBrowserOpen(true); } }}><Globe size={18} aria-hidden="true" /></button>
+        {!phone && project && <button type="button" className="icon-button files-toggle" aria-label="채팅 옆 파일" title="파일 · 채팅 옆에서 보고 고치기" aria-pressed={Boolean(filesTarget)} onClick={() => { if (!filesTarget) openFiles(""); else if (browserDocked) setFilesTarget(null); else dismissFiles(); }}><FolderOpen size={18} aria-hidden="true" /></button>}
+        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(sidePanelDocked && detailDocked)} onClick={() => { if (sidePanelDocked && detailDocked) { setBrowserOpen(false); setFilesTarget(null); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
         <ActionMenu className="chat-actions-menu" label="채팅 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
           {phone && modeTabs}
+          {phone && project && <button type="button" onClick={() => openFiles("")}>파일 보기</button>}
           {chatActions}
         </ActionMenu>
       </div>}</div>
@@ -1508,7 +1522,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
                 isActiveTurn={visibleMessages[virtualRow.index].id === activeTurnUserMessageId}
                 project={project}
                 chat={selectedChat}
-                onOpenProjectFile={onOpenProjectFile}
+                onOpenProjectFile={openFiles}
                 onOpenChat={onOpenChat}
                 onForkTurn={user?.role === "admin" && !busy && !branching && forkChat && selectedProvider.supportsTurnFork
                   ? (turnId) => {
@@ -1631,14 +1645,17 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       </div>}
     </div>
     {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked} />}
-    {detailVisible && !(browserVisible && detailDocked) && selectedChat && project && <ChatDetailPanel
+    {filesTarget && project && <FilesView key={`files:${selectedChat.id}`} project={project} chat={selectedChat} target={filesTarget} providers={providerList} projects={projects} onLinkFileLine={onLinkFileLine}
+      onNavigate={(path) => setFilesTarget({ ...filesTarget, path, line: null })}
+      panel={{ floating: !browserDocked, onClose: () => { if (browserDocked) setFilesTarget(null); else dismissFiles(); }, onOpenInTab: (path) => { if (browserDocked) onOpenProjectFile(path); else dismissFiles(() => onOpenProjectFile(path)); } }} />}
+    {detailVisible && !(sidePanelDocked && detailDocked) && selectedChat && project && <ChatDetailPanel
       branchControl={!project.projectless && <GitBranchControl projectId={project.id} chat={selectedChat} canManage={user?.role === "admin"} variant="inline" onChanged={refreshChats} />}
       project={project} chat={selectedChat} activity={selectedActivity} accountName={accountLabel(selectedChat)} providerLabel={selectedProvider.label}
       effortLabel={currentEffortOption?.label} busy={busy} usageWindows={selectedUsageWindows} usageWindowLabels={selectedProvider.usageWindowLabels}
       delegations={subagentDelegations} nativeWorking={nativeWorkingByChatId[selectedChat.id] ?? 0} backgroundCommands={backgroundCommandsByChatId[selectedChat.id] ?? []} docked={detailDocked} onClose={closeDetail}
       onOpenChat={(chatId) => dismissDetail(() => void onOpenChat(chatId))}
       onOpenSubagents={user?.role === "admin" ? () => dismissDetail(() => setSubagentOpen(true)) : undefined}
-      onOpenProjectFile={(...target) => dismissDetail(() => onOpenProjectFile(...target))} onOpenGit={onOpenGit && (() => dismissDetail(onOpenGit))} controls={viewOnly ? null : detailControls}
+      onOpenProjectFile={(...target) => dismissDetail(() => openFiles(...target))} onOpenGit={onOpenGit && (() => dismissDetail(onOpenGit))} controls={viewOnly ? null : detailControls}
       onOrchestrationChanged={!viewOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
     />}
     </section>

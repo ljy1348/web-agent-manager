@@ -1,0 +1,35 @@
+/* 채팅 옆 파일(#301) */
+.chat-layout.has-files { grid-template-columns: 290px minmax(320px, 1fr) minmax(400px, 1fr); }
+.chat-layout.has-files.sidebar-collapsed { grid-template-columns: minmax(320px, 1fr) minmax(400px, 1fr); }
+.files-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; border-left: 1px solid var(--side-line); background: #fff; }
+.files-panel.floating { position: fixed; inset: 0; z-index: 28; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); border: 0; }
+.files-panel-bar { display: flex; align-items: center; gap: 4px; min-height: 50px; padding: 6px 8px 6px 16px; border-bottom: 1px solid var(--border); }
+.files-panel-bar h2 { flex: 1; min-width: 0; margin: 0; font-size: 16px; }
+.files-panel-bar .icon-button { border: 0; background: transparent; }
+.files-panel-bar .icon-button:hover { background: var(--surface-muted); }
+.files-panel .breadcrumb { flex: none; margin: 0; padding: 6px 10px; overflow-x: auto; }
+.files-panel .breadcrumb button { flex: none; }
+.files-panel > .error-text { margin: 0; padding: 6px 16px; }
+.files-panel .file-browser, .files-panel .file-browser.has-preview { display: flex; align-items: stretch; gap: 0; flex: 1; min-width: 0; min-height: 0; flex-direction: column; }
+.files-panel .file-list { flex: 1; min-height: 0; padding: 0 12px 16px; overflow-y: auto; }
+.files-panel .file-list-head { display: none; }
+.files-panel .file-row { grid-template-columns: minmax(0, 1fr) auto; }
+.files-panel :is(.file-row-size, .file-row-modified) { display: none; }
+.files-panel .file-actions { grid-row: auto; }
+.files-panel .file-preview:not(.is-fullscreen) { position: static; display: flex; flex: 1; min-height: 0; flex-direction: column; padding: 4px 16px 16px; border: 0; border-radius: 0; box-shadow: none; overflow: hidden; }
+.files-panel .file-preview:not(.is-fullscreen) .git-box-head { position: static; margin: 0 0 4px; padding: 0; border: 0; }
+.files-panel .file-preview:not(.is-fullscreen) > :is(.file-preview-markdown, .file-preview-lines, .file-preview-editor, .file-preview-frame, .file-preview-media-button) { flex: 1; min-height: 0; max-height: none; height: auto; overflow: auto; }
+.files-back { margin: 0 0 8px -6px; padding: 0 10px 0 6px; }
+.main .section-head .files-back { display: inline-flex; align-items: center; gap: 6px; border: 0; background: transparent; color: var(--muted); }
+.main .section-head .files-back:hover { background: var(--surface-muted); color: var(--text); }
+.file-upload-controls .action-menu-trigger { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 36px; padding: 0 12px; border: 1px solid var(--border-strong); font-size: 14px; }
+.file-list-head, .file-row { grid-template-columns: minmax(200px, 1fr) 90px 170px 122px; }
+.file-changed { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: 6px 12px; margin: 0 0 8px; padding: 8px 12px; border-radius: 8px; background: #fff7e6; font-size: 14px; }
+.file-changed button { min-height: 32px; margin-left: auto; background: #fff; }
+@media (max-width: 1280px) and (min-width: 1100px) {
+  .chat-layout.has-files { grid-template-columns: 248px minmax(320px, 1fr) minmax(380px, 1fr); }
+}
+@media (max-width: 700px) {
+  .file-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .file-preview .file-preview-head-actions { gap: 0; }
+}

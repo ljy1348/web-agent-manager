@@ -6,7 +6,7 @@ import type { AppDatabase } from "../core/database";
 import { requestReauthentication, requireAdmin, type AuthenticatedRequest } from "../core/auth";
 import { isAgentControlFile } from "../core/instruction-files";
 import { requireTrustedNetworkOrMfa } from "../core/network";
-import { safeBasename } from "../core/security";
+import { foldFileName, safeBasename } from "../core/security";
 import { writeAudit } from "../core/audit";
 import { ATTACHMENTS_DIRNAME } from "../services/chat-prompt";
 import { assertNonSensitiveRelativePath, chatWorkspacePath, getProjectPath, resolveNonSensitiveProjectPath, assertNoSymlinkPath, resolveProjectPath, writeFileAtomic, type FilePathAccess } from "./helpers";
@@ -234,8 +234,11 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     }
   };
   // 지침과 CLI 설정은 저장하면 이후 모든 채팅에 적용되므로, 지침 화면과 똑같이 최근 본인 확인을 요구한다.
-  const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
-    || !isAgentControlFile(target, (database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir));
+  const configFolders = (): string[] => (database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir);
+  const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true || !isAgentControlFile(target, configFolders());
+  // 폴더를 옮기면 그 안에 든 계정 설정 폴더도 함께 바뀌므로, 안쪽에 설정 폴더가 있는 경로도 본인 확인을 요구한다(#301).
+  const mayMoveFolder = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
+    || (mayWrite(request, target) && !configFolders().some((folder) => foldFileName(path.resolve(folder)).startsWith(`${foldFileName(target)}${path.sep}`)));
   const router = Router();
   // 권한 정책: 파일 목록 조회는 로그인 사용자에게 허용하고, 파일 반출·업로드·압축은 관리자만 허용한다.
   router.get("/projects/:id/files", (request: AuthenticatedRequest, response, next) => {
@@ -434,13 +437,19 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       }
       const stat = fs.statSync(target);
       if (!stat.isFile()) throw new Error("미리보기 대상이 파일이 아닙니다.");
+      const modifiedAt = stat.mtime.toISOString();
+      // 열어 둔 화면이 바뀐 것이 있는지만 물을 때는 내용을 다시 보내지 않는다(#301).
+      if (request.query.known === modifiedAt) {
+        response.json({ unchanged: true, modifiedAt });
+        return;
+      }
       const kind = previewKind(target);
       if (!kind) {
-        response.json({ previewable: false, reason: "지원하거나 검증할 수 없는 파일 형식입니다.", size: stat.size });
+        response.json({ previewable: false, reason: "지원하거나 검증할 수 없는 파일 형식입니다.", size: stat.size, modifiedAt });
         return;
       }
       if (!["markdown", "text"].includes(kind)) {
-        response.json({ previewable: true, kind, size: stat.size });
+        response.json({ previewable: true, kind, size: stat.size, modifiedAt });
         return;
       }
       const buffer = Buffer.alloc(Math.min(stat.size, TEXT_PREVIEW_LIMIT));
@@ -450,7 +459,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       } finally {
         fs.closeSync(fd);
       }
-      response.json({ previewable: true, kind, content: buffer.toString("utf8"), truncated: stat.size > TEXT_PREVIEW_LIMIT, size: stat.size });
+      response.json({ previewable: true, kind, content: buffer.toString("utf8"), truncated: stat.size > TEXT_PREVIEW_LIMIT, size: stat.size, modifiedAt });
     } catch (error) {
       next(error);
     }
@@ -472,9 +481,72 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       const kind = previewKind(target);
       if (kind !== "text" && kind !== "markdown") throw new Error("텍스트 형식이 아닌 파일은 편집할 수 없습니다.");
       if (!mayWrite(request, target)) return requestReauthentication(response);
+      // 편집하는 사이 에이전트가 같은 파일을 고쳤으면 그 내용을 말없이 지우지 않는다(#301).
+      if (typeof request.body?.modifiedAt === "string" && request.body.modifiedAt !== stat.mtime.toISOString()) {
+        response.status(409).json({ error: "편집하는 사이 파일이 바뀌었습니다." });
+        return;
+      }
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "file.write", "project", projectId, { path: relativePath, bytes: size });
       response.json({ saved: true, size });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 새로 만들거나 옮겨 갈 자리를 찾는다. 폴더가 이미 있어야 하고, 링크를 거친 경로와 쓸 수 없는 이름은 거부한다(#301).
+  const newEntryTarget = (root: string, relativePath: string, access: FilePathAccess): string => {
+    safeBasename(relativePath.split("/").at(-1) ?? "");
+    assertNoSymlinkPath(root, relativePath);
+    const target = resolveNonSensitiveProjectPath(root, relativePath, false, access);
+    if (!fs.statSync(path.dirname(target), { throwIfNoEntry: false })?.isDirectory()) throw new Error("넣을 폴더가 없습니다. 폴더를 먼저 만들어 주세요.");
+    return target;
+  };
+  // 빈 파일이나 폴더를 만든다. 같은 이름이 있으면 건드리지 않는다.
+  router.post("/projects/:id/files/entry", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const projectId = Number(request.params.id);
+      const relativePath = String(request.body?.path ?? "").trim();
+      const directory = request.body?.directory === true;
+      const target = newEntryTarget(rootFor(request, projectId), relativePath, fileAccess(request));
+      if (!mayWrite(request, target)) return requestReauthentication(response);
+      try {
+        if (directory) fs.mkdirSync(target);
+        else fs.writeFileSync(target, "", { flag: "wx" });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "EEXIST") throw new Error("같은 이름이 이미 있습니다.");
+        throw error;
+      }
+      writeAudit(database, request.authUser!.id, "file.create", "project", projectId, { path: relativePath, directory });
+      response.status(201).json({ path: relativePath, directory });
+    } catch (error) {
+      next(error);
+    }
+  });
+  // 파일이나 폴더의 이름을 바꾸거나 프로젝트 안의 다른 폴더로 옮긴다. 이미 있는 것은 덮어쓰지 않는다.
+  router.post("/projects/:id/files/move", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const projectId = Number(request.params.id);
+      const from = String(request.body?.from ?? "").trim();
+      const to = String(request.body?.to ?? "").trim();
+      if (!from) throw new Error("이름을 바꿀 파일이 필요합니다.");
+      const root = rootFor(request, projectId);
+      assertNoSymlinkPath(root, from);
+      const directory = fs.lstatSync(resolveProjectPath(root, from)).isDirectory();
+      // 폴더는 안에 든 것까지 함께 움직이므로 삭제와 똑같이 .git 같은 숨김 폴더를 막는다.
+      const access = directory ? {} : fileAccess(request);
+      const source = resolveNonSensitiveProjectPath(root, from, true, access);
+      const target = newEntryTarget(root, to, access);
+      if (directory && target.startsWith(`${source}${path.sep}`)) throw new Error("폴더를 자기 안으로 옮길 수 없습니다.");
+      const allowed = directory ? mayMoveFolder : mayWrite;
+      if (!allowed(request, source) || !allowed(request, target)) return requestReauthentication(response);
+      const existing = fs.lstatSync(target, { throwIfNoEntry: false });
+      const current = fs.lstatSync(source);
+      // 맥과 윈도우에서 대소문자만 바꿀 때는 같은 파일이 이미 있는 것으로 보인다.
+      const sameEntry = existing?.ino === current.ino && existing.dev === current.dev && foldFileName(source) === foldFileName(target);
+      if (existing && !sameEntry) throw new Error("같은 이름이 이미 있습니다.");
+      fs.renameSync(source, target);
+      writeAudit(database, request.authUser!.id, "file.move", "project", projectId, { path: from, to, directory });
+      response.json({ path: to, directory });
     } catch (error) {
       next(error);
     }

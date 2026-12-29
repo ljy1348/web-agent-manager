@@ -1709,6 +1709,8 @@ test("채팅의 프로젝트 파일 링크는 파일 탭 미리보기로 이동�
   await page.goto("/");
   await page.getByRole("navigation").getByRole("button", { name: "채팅", exact: true }).click();
   await page.getByRole("link", { name: "README.md" }).click();
+  // 링크는 채팅 옆에 열리고, 거기서 파일 탭으로 넓혀 본다(#301).
+  await page.locator(".files-panel").getByRole("button", { name: "파일 탭에서 열기" }).click();
   await expect(page.getByRole("button", { name: "파일", exact: true }).first()).toHaveClass(/active/);
   await expect(page.locator(".file-list-head")).toBeVisible();
   await expect(page.locator(".file-row")).toHaveCount(rootEntries.length);

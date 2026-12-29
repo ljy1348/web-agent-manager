@@ -478,6 +478,64 @@ describe("파일 API", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
+  it("파일과 폴더를 만들고 이름을 바꾸되, 이미 있는 것과 프로젝트 밖은 건드리지 않는다 (#301)", async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-entry-"));
+    const accounts = path.join(project, "accounts");
+    for (const folder of ["src", "docs", ".git", "accounts/one", "fake/one"]) fs.mkdirSync(path.join(project, folder), { recursive: true });
+    for (const [name, content] of [["src/a.ts", "가"], ["src/b.ts", "나"], [".git/HEAD", "ref"], ["fake/one/settings.json", "{}"]]) fs.writeFileSync(path.join(project, name), content);
+    if (process.platform !== "win32") fs.symlinkSync(os.tmpdir(), path.join(project, "link"));
+    const audits: string[] = [];
+    const database = { prepare: (sql: string) => ({ get: () => ({ path: project }), all: () => sql.includes("agent_accounts") ? [{ config_dir: path.join(accounts, "one") }] : [], run: (...values: unknown[]) => { audits.push(String(values[1])); return {}; } }) } as unknown as AppDatabase;
+    const send = async (base: string, name: string, body: unknown) => (await fetch(`${base}/projects/1/files/${name}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })).status;
+    const base = await startFileApi(database, true, false);
+    const read = (name: string): string => fs.readFileSync(path.join(project, name), "utf8");
+
+    expect(await send(base, "entry", { path: "src/새 파일.ts" })).toBe(201);
+    expect(read("src/새 파일.ts")).toBe("");
+    expect(await send(base, "entry", { path: "src/part", directory: true })).toBe(201);
+    expect(fs.statSync(path.join(project, "src/part")).isDirectory()).toBe(true);
+    for (const name of ["src/a.ts", "src", "../밖.ts", "/etc/밖.ts", "없는폴더/a.ts", "src/", "", "..", ...(process.platform === "win32" ? [] : ["link/밖.ts"])]) expect(await send(base, "entry", { path: name }), name).toBe(400);
+    expect(read("src/a.ts")).toBe("가");
+
+    expect(await send(base, "move", { from: "src/a.ts", to: "docs/A 설명.ts" })).toBe(200);
+    expect(read("docs/A 설명.ts")).toBe("가");
+    expect(fs.existsSync(path.join(project, "src/a.ts"))).toBe(false);
+    expect(await send(base, "move", { from: "src/part", to: "docs/part" })).toBe(200);
+    for (const [from, to] of [["src/b.ts", "docs/A 설명.ts"], ["src/b.ts", "../b.ts"], ["src/b.ts", "없음/b.ts"], ["src", "src/안쪽"], ["src", "docs"], ["없음.ts", "c.ts"], ["", "c.ts"], [".", "c"], [".git", "git"], ["src", ".git2"]]) expect(await send(base, "move", { from, to }), `${from} → ${to}`).toBe(400);
+    expect(read("src/b.ts")).toBe("나");
+    expect(read("docs/A 설명.ts")).toBe("가");
+
+    // 지침과 계정 설정은 이름을 바꿔 끼워 넣는 것도 저장과 똑같이 본인 확인이 필요하다.
+    for (const [from, to] of [["src/b.ts", "AGENTS.md"], ["accounts", "accounts2"], ["src", "_agents"]]) expect(await send(base, "move", { from, to }), to).toBe(403);
+    fs.renameSync(accounts, path.join(project, "moved"));
+    expect(await send(base, "move", { from: "fake", to: "accounts" })).toBe(403);
+    expect(await send(base, "entry", { path: "CLAUDE.md" })).toBe(403);
+    expect(audits).toEqual(["file.create", "file.create", "file.move", "file.move"]);
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
+  it("편집하는 사이 바뀐 파일은 덮어쓰지 않고, 그대로인 파일은 내용을 다시 보내지 않는다 (#301)", async () => {
+    const project = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-conflict-"));
+    const file = path.join(project, "a.ts");
+    fs.writeFileSync(file, "처음");
+    const database = { prepare: () => ({ get: () => ({ path: project }), all: () => [], run: () => ({}) }) } as unknown as AppDatabase;
+    const base = await startFileApi(database);
+    const preview = async (known = "") => (await fetch(`${base}/projects/1/files/preview?path=a.ts&known=${encodeURIComponent(known)}`)).json();
+    const save = async (body: Record<string, unknown>) => (await fetch(`${base}/projects/1/files/content`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify({ path: "a.ts", ...body }) })).status;
+    const opened = await preview();
+    expect(opened).toMatchObject({ content: "처음", kind: "text" });
+    expect(await preview(opened.modifiedAt)).toEqual({ unchanged: true, modifiedAt: opened.modifiedAt });
+    fs.writeFileSync(file, "에이전트가 고침");
+    fs.utimesSync(file, new Date(), new Date(Date.now() + 5_000));
+    expect((await preview(opened.modifiedAt)).content).toBe("에이전트가 고침");
+    expect(await save({ content: "내 편집", modifiedAt: opened.modifiedAt })).toBe(409);
+    expect(fs.readFileSync(file, "utf8")).toBe("에이전트가 고침");
+    // 확인하고 덮어쓰거나, 이 값을 모르는 예전 화면이 저장하면 그대로 저장한다.
+    expect(await save({ content: "내 편집" })).toBe(200);
+    expect(fs.readFileSync(file, "utf8")).toBe("내 편집");
+    fs.rmSync(project, { recursive: true, force: true });
+  });
+
   it("심볼릭 링크로 프로젝트 전체를 지우거나 첨부로 민감한 파일을 읽지 못한다 (#176)", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     fs.writeFileSync(path.join(root, ".env"), "TOKEN=secret");

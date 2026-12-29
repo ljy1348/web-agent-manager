@@ -1,23 +1,28 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Download, File, FileArchive, FilePlus2, FileText, Film, FolderOpen, Image, Link2, Maximize2, Minimize2, Music, Pencil, Trash2, Upload, X,
+  ArrowLeft, Copy, Download, File, FileArchive, FilePlus2, FileText, Film, FolderOpen, Image, Link2, Maximize2, Minimize2, Music, PanelTopOpen, Pencil, Plus, TextCursorInput, Trash2, Upload, X,
 } from "lucide-react";
-import { api } from "../../api";
+import { api, ApiError, getActiveFederationNode } from "../../api";
+import { ActionMenu } from "../../components/ActionMenu";
 import { isImagePath, MessageBody } from "../../lib/attachments";
 import { projectFileContentUrl, projectFileDownloadUrl } from "../../lib/file-links";
 import { openImageLightbox } from "../../components/ImageLightbox";
+import { copyText } from "../../lib/clipboard";
+import { useDialogHistory } from "../../lib/dialog-history";
 import { bytes } from "../../lib/format";
 import { enabledProviders } from "../../lib/providers";
 import type { Json } from "../../types";
+import { FileNameDialog } from "./FileNameDialog";
+import "./files-panel.css";
 
-interface FileTarget {
+export interface FileTarget {
   projectId: number;
   path: string;
   line?: number | null;
   requestId: number;
 }
 
-type LineLinkTarget = { chatId: number } | { provider: string; accountId?: number | null };
+export type LineLinkTarget = { chatId: number } | { provider: string; accountId?: number | null };
 
 // 채팅 검색·새 채팅 만들기를 함께 보여주는 줄 단위 링크 팝오버. 목록은 열릴 때 한 번만 불러오고
 // 이후 입력은 클라이언트에서 제목·번호·공급자로 걸러 보여준다(입력창의 "#채팅" 멘션과 같은 방식).
@@ -98,6 +103,11 @@ function FileIcon({ path }: { path: string }): React.ReactElement {
   return <File aria-hidden="true" />;
 }
 
+// 열어 둔 파일이 바뀌었는지 확인하는 간격
+const FILE_CHECK_INTERVAL_MS = 4_000;
+// 저장하지 않은 편집. 채팅이나 화면을 옮겨도 같은 파일을 다시 열면 이어서 고칠 수 있게 페이지가 열려 있는 동안 갖고 있는다(#301).
+const keptDrafts = new Map<string, { content: string; base?: string }>();
+
 // 서버가 텍스트로 판정했고 전체 내용을 받은 파일만 편집을 허용한다(잘린 내용으로 저장하면 뒷부분이 사라짐).
 function isEditable(preview: Json | null): boolean {
   return !!preview?.previewable && !preview.truncated && (preview.kind === "text" || preview.kind === "markdown");
@@ -105,7 +115,9 @@ function isEditable(preview: Json | null): boolean {
 
 // 서버가 판정한 파일 종류에 맞는 미리보기 본문을 렌더링한다.
 function PreviewContent({ preview, project, chatId, workspacePath, openProjectFile, targetLine, providers, projects, onLinkLine }: { preview: Json; project: Json; chatId?: number | null; workspacePath?: string; openProjectFile: (path: string, line?: number) => void; targetLine?: number | null; providers: Json[]; projects: Json[]; onLinkLine: (line: number, target: LineLinkTarget) => void }): React.ReactElement {
-  const url = projectFileContentUrl(project.id, preview.path, chatId);
+  // 파일이 바뀌면 주소도 달라져야 그림과 HTML이 새 내용으로 다시 그려진다.
+  const contentUrl = projectFileContentUrl(project.id, preview.path, chatId);
+  const url = preview.modifiedAt ? `${contentUrl}${contentUrl.includes("?") ? "&" : "?"}v=${encodeURIComponent(preview.modifiedAt)}` : contentUrl;
   const downloadUrl = projectFileDownloadUrl(project.id, preview.path, chatId);
   if (!preview.previewable) return <div className="file-preview-empty">
     <p className="muted">{preview.reason || "미리볼 수 없는 파일입니다."}</p>
@@ -129,8 +141,22 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
   return <LineNumberedPreview content={preview.content || ""} truncated={!!preview.truncated} targetLine={targetLine} providers={providers} projects={projects} onLinkLine={onLinkLine} />;
 }
 
-// 선택 프로젝트의 파일 목록과 탐색·업로드·형식별 미리보기를 제공한다.
-export function FilesView({ project, chat, target, onNavigate, providers, projects, onLinkFileLine }: { project: Json | null; chat?: Json | null; target?: FileTarget | null; onNavigate?: (path: string) => void; providers?: Json[]; projects?: Json[]; onLinkFileLine?: (path: string, line: number, target: LineLinkTarget) => void }): React.ReactElement {
+interface FilesViewProps {
+  project: Json | null;
+  chat?: Json | null;
+  target?: FileTarget | null;
+  onNavigate?: (path: string) => void;
+  providers?: Json[];
+  projects?: Json[];
+  onLinkFileLine?: (path: string, line: number, target: LineLinkTarget) => void;
+  // 파일 탭에서 채팅으로 돌아간다.
+  onBackToChat?: () => void;
+  // 채팅 옆 칸으로 쓸 때. 휴대폰처럼 좁으면 화면을 덮는다.
+  panel?: { floating: boolean; onClose: () => void; onOpenInTab: (path: string) => void };
+}
+
+// 선택 프로젝트의 파일 목록과 탐색·업로드·형식별 미리보기를 제공한다. 파일 탭과 채팅 옆 칸이 함께 쓴다.
+export function FilesView({ project, chat, target, onNavigate, providers, projects, onLinkFileLine, onBackToChat, panel }: FilesViewProps): React.ReactElement {
   // 선택한 채팅이 전용 worktree를 쓰면 파일 탭도 그 폴더를 봐야 한다.
   const chatQuery = chat?.id ? `&chatId=${chat.id}` : "";
   const [directory, setDirectory] = useState("");
@@ -146,6 +172,16 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   // 채팅 메시지의 줄 링크로 들어왔을 때 텍스트 미리보기에서 스크롤·강조할 대상 줄.
   const [previewTargetLine, setPreviewTargetLine] = useState<number | null>(null);
   const input = useRef<HTMLInputElement>(null);
+  // 편집을 시작했을 때의 파일 시각과, 그 뒤에 다른 곳에서 바뀌었는지
+  const [editBase, setEditBase] = useState<string | undefined>();
+  const [changedOutside, setChangedOutside] = useState(false);
+  const [nameDialog, setNameDialog] = useState<{ mode: "file" | "folder" } | { mode: "move"; from: string; directory: boolean } | null>(null);
+  const previewRequest = useRef(0);
+  // 옆 칸에서 목록을 거쳐 연 파일은 Esc로 목록에 돌아가고, 채팅에서 바로 연 파일은 칸을 닫는다.
+  const openedFromList = useRef(false);
+  const dismissFullscreen = useDialogHistory(previewFullscreen, () => setPreviewFullscreen(false), "file-fullscreen");
+  const dirty = draft !== null && draft !== (preview?.content ?? "");
+  const draftKey = (filePath: string): string => [getActiveFederationNode() ?? "", project?.id, chat?.id ?? "", filePath].join("\n");
 
   // 지정 디렉터리의 목록을 불러오고 현재 탐색 위치를 갱신한다.
   async function loadDirectory(nextPath: string, clearPreview = true): Promise<Json[]> {
@@ -166,27 +202,58 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
 
   // 편집 중인 내용을 버리고 다른 곳으로 이동해도 되는지 사용자에게 확인한다.
   function confirmDiscard(): boolean {
-    if (draft === null) return true;
-    return window.confirm("편집 중인 내용이 저장되지 않았습니다. 변경을 버리고 이동할까요?");
+    if (dirty && !window.confirm("편집 중인 내용이 저장되지 않았습니다. 변경을 버리고 이동할까요?")) return false;
+    if (preview) keptDrafts.delete(draftKey(preview.path));
+    return true;
+  }
+
+  // 미리보기를 닫고 목록으로 돌아간다. 전체 화면이었으면 뒤로가기 기록부터 정리한다.
+  function closePreview(): void {
+    if (!confirmDiscard()) return;
+    const close = (): void => { setDraft(null); setPreview(null); setPreviewFullscreen(false); onNavigate?.(directory); };
+    if (previewFullscreen) dismissFullscreen(close); else close();
+  }
+
+  // 편집을 버릴지 확인한 뒤 채팅 옆 칸을 닫는다.
+  function closePanel(): void {
+    if (confirmDiscard()) panel?.onClose();
+  }
+
+  // 편집을 시작하고 그때의 파일 시각을 기억한다.
+  function startEdit(content: string, base?: string): void {
+    setDraft(content);
+    setEditBase(base);
+    setEditStatus("");
   }
 
   // 서버의 형식 판정을 읽어 선택 파일의 미리보기를 연다. 대상 줄은 revealPath가 이 함수의 완료를
   // 기다린 뒤 별도로 설정하므로, 여기서는 직접 클릭 등 줄 지정 없는 진입을 기본값(null)으로 되돌린다.
-  async function previewFile(filePath: string): Promise<void> {
-    if (!project) return;
-    setPreviewFullscreen(false);
+  async function previewFile(filePath: string): Promise<Json | null> {
+    if (!project) return null;
+    const request = ++previewRequest.current;
+    if (preview?.path !== filePath) setPreviewFullscreen(false);
     setDraft(null);
     setEditStatus("");
     setPreviewTargetLine(null);
+    setChangedOutside(false);
     setPreviewLoading(true);
     setPreview({ path: filePath, previewable: true, kind: "loading" });
     try {
       const data = await api(`/projects/${project.id}/files/preview?path=${encodeURIComponent(filePath)}${chatQuery}`);
+      if (request !== previewRequest.current) return null;
       setPreview({ ...data, path: filePath });
+      const kept = keptDrafts.get(draftKey(filePath));
+      if (kept && isEditable(data)) {
+        startEdit(kept.content, kept.base);
+        setChangedOutside(kept.base !== data.modifiedAt);
+        setEditStatus("저장하지 않은 편집을 이어서 보여 줍니다.");
+      }
+      return data;
     } catch (error) {
-      setPreview({ path: filePath, previewable: false, error: true, reason: error instanceof Error ? error.message : "미리보기 실패" });
+      if (request === previewRequest.current) setPreview({ path: filePath, previewable: false, error: true, reason: error instanceof Error ? error.message : "미리보기 실패" });
+      return null;
     } finally {
-      setPreviewLoading(false);
+      if (request === previewRequest.current) setPreviewLoading(false);
     }
   }
 
@@ -194,6 +261,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   // (채팅 메시지의 줄 링크를 눌러 들어온 경우) 미리보기가 실제로 로드된 뒤에 대상 줄을 지정한다.
   async function revealPath(filePath: string, line?: number): Promise<void> {
     const normalized = filePath.replaceAll("\\", "/").replace(/^\/+|\/+$/g, "");
+    openedFromList.current = false;
     if (!normalized) {
       await loadDirectory("");
       return;
@@ -225,20 +293,70 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     else void loadDirectory("");
   }, [project?.id, chat?.id, target?.requestId]);
 
-  // 화면을 가득 채운 미리보기에서 배경 스크롤을 막고 Escape로 원래 크기로 돌아간다.
+  // 화면을 가득 채운 미리보기에서 배경 스크롤을 막는다.
   useEffect(() => {
     if (!previewFullscreen) return;
     const previousOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === "Escape") setPreviewFullscreen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      document.body.style.overflow = previousOverflow;
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => { document.body.style.overflow = previousOverflow; };
   }, [previewFullscreen]);
+
+  // Esc는 전체 화면 → 미리보기 → 옆 칸이나 파일 탭 순서로 한 단계씩 채팅으로 돌아간다(#301).
+  const stepBack = useRef<(event: KeyboardEvent) => void>(() => undefined);
+  stepBack.current = (event) => {
+    if (event.key !== "Escape" || event.isComposing || event.defaultPrevented) return;
+    // 위에 떠 있는 창이나 메뉴가 먼저 닫혀야 한다.
+    if (document.querySelector(".modal-backdrop, .action-menu-panel, [role=dialog][aria-modal=true]:not(.file-preview)")) return;
+    if (previewFullscreen) { dismissFullscreen(); return; }
+    if ((event.target as HTMLElement).closest?.("input, textarea, select, [contenteditable=true], .xterm")) return;
+    if (preview && (!panel || openedFromList.current)) closePreview();
+    else if (panel) closePanel();
+    else onBackToChat?.();
+  };
+  useEffect(() => {
+    // 다른 창이 같은 Esc로 먼저 닫혀 화면에서 사라지면 겹쳐 떠 있었는지 알 수 없으므로 가장 먼저 본다.
+    const onKeyDown = (event: KeyboardEvent): void => stepBack.current(event);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
+  // 저장하지 않은 편집을 기억해 두고, 창을 닫거나 새로고침하려 하면 브라우저가 묻게 한다.
+  useEffect(() => {
+    if (draft === null || !preview || previewLoading) return;
+    if (!dirty) { keptDrafts.delete(draftKey(preview.path)); return; }
+    keptDrafts.set(draftKey(preview.path), { content: draft, base: editBase });
+    const warn = (event: BeforeUnloadEvent): void => event.preventDefault();
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [draft, dirty, editBase]);
+
+  // 에이전트가 열어 둔 파일을 고치면 새 내용으로 바꾼다. 내가 편집하는 중이면 알리기만 한다(#301).
+  const previewPath = preview?.path;
+  const shownModifiedAt = preview?.modifiedAt;
+  const editing = draft !== null;
+  useEffect(() => {
+    if (!project || !previewPath || !shownModifiedAt || (editing && changedOutside)) return;
+    let checking = false;
+    let stopped = false;
+    const timer = window.setInterval(() => {
+      if (checking || document.visibilityState !== "visible") return;
+      checking = true;
+      void api(`/projects/${project.id}/files/preview?path=${encodeURIComponent(previewPath)}&known=${encodeURIComponent(shownModifiedAt)}${chatQuery}`).then((data) => {
+        if (stopped || data.unchanged || data.modifiedAt === shownModifiedAt) return;
+        if (editing) setChangedOutside(true);
+        else setPreview({ ...data, path: previewPath });
+      }).catch(() => undefined).finally(() => { checking = false; });
+    }, FILE_CHECK_INTERVAL_MS);
+    return () => { stopped = true; window.clearInterval(timer); };
+  }, [project?.id, chat?.id, previewPath, shownModifiedAt, editing, changedOutside]);
+
+  // 에이전트가 작업을 시작하거나 마치면 새로 생긴 파일이 보이게 목록을 다시 읽는다.
+  const lastStatus = useRef(chat?.status);
+  useEffect(() => {
+    if (lastStatus.current === chat?.status) return;
+    lastStatus.current = chat?.status;
+    void loadDirectory(directory, false);
+  }, [chat?.status]);
 
   // 선택한 파일들을 현재 디렉터리에 업로드한 뒤 목록을 갱신한다.
   async function upload(): Promise<void> {
@@ -251,13 +369,60 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     await loadDirectory(directory);
   }
 
+  // 새 파일·새 폴더를 만들거나 이름을 바꾼다.
+  async function submitName(value: string): Promise<void> {
+    if (!project || !nameDialog) return;
+    const [action, body] = nameDialog.mode === "move"
+      ? ["move", { from: nameDialog.from, to: value }]
+      : ["entry", { path: joinPath(directory, value), directory: nameDialog.mode === "folder" }];
+    await api(`/projects/${project.id}/files/${action}?chatId=${chat?.id ?? ""}`, { method: "POST", body: JSON.stringify(body) });
+  }
+
+  // 만든 파일은 바로 편집할 수 있게 열고, 보고 있던 파일을 옮겼으면 새 경로로 이어서 보여 준다.
+  async function afterName(value: string): Promise<void> {
+    if (!nameDialog) return;
+    if (nameDialog.mode === "file") {
+      const created = joinPath(directory, value);
+      const folder = created.split("/").slice(0, -1).join("/");
+      onNavigate?.(created);
+      await loadDirectory(folder, false);
+      openedFromList.current = true;
+      const data = await previewFile(created);
+      if (data && isEditable(data)) startEdit(data.content || "", data.modifiedAt);
+      return;
+    }
+    await loadDirectory(directory, false);
+    if (nameDialog.mode !== "move" || !preview) return;
+    const { from } = nameDialog;
+    if (preview.path !== from && !preview.path.startsWith(`${from}/`)) return;
+    const moved = value + preview.path.slice(from.length);
+    onNavigate?.(moved);
+    await previewFile(moved);
+  }
+
+  // 이름을 바꿀 항목이 편집 중인 파일이면 저장하지 않은 내용을 어떻게 할지 먼저 묻는다.
+  function askMove(from: string, isDirectory: boolean): void {
+    if (preview && (preview.path === from || preview.path.startsWith(`${from}/`))) {
+      if (!confirmDiscard()) return;
+      setDraft(null);
+    }
+    setNameDialog({ mode: "move", from, directory: isDirectory });
+  }
+
   // 편집 중인 텍스트를 저장하고 미리보기와 목록의 크기·수정 시각을 갱신한다.
   async function saveDraft(): Promise<void> {
     if (!project || !preview || draft === null) return;
     setSaving(true);
     setEditStatus("");
     try {
-      await api(`/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content: draft }) });
+      const save = (modifiedAt?: string): Promise<Json> => api(`/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content: draft, modifiedAt }) });
+      try { await save(editBase); } catch (error) {
+        if (!(error instanceof ApiError) || error.status !== 409) throw error;
+        setChangedOutside(true);
+        if (!window.confirm("편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?")) return;
+        await save();
+      }
+      keptDrafts.delete(draftKey(preview.path));
       setDraft(null);
       await previewFile(preview.path);
       await loadDirectory(directory, false);
@@ -279,7 +444,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     if (!window.confirm(message)) return;
     try {
       await api(`/projects/${project.id}/files?path=${encodeURIComponent(entryPath)}${chatQuery}`, { method: "DELETE" });
-      if (preview?.path === entryPath) { setDraft(null); setPreview(null); setPreviewFullscreen(false); }
+      if (preview?.path === entryPath) { keptDrafts.delete(draftKey(entryPath)); setDraft(null); setPreview(null); setPreviewFullscreen(false); }
       await loadDirectory(directory, false);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "삭제하지 못했습니다.");
@@ -290,22 +455,44 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   function openEntry(entry: Json, relativePath: string): void {
     if (!confirmDiscard()) return;
     onNavigate?.(relativePath);
-    if (entry.directory) void loadDirectory(relativePath);
+    openedFromList.current = true;
+    if (entry.directory) { setDraft(null); void loadDirectory(relativePath); }
     else void previewFile(relativePath);
   }
 
-  return <section className="panel"><div className="section-head"><div><h2>{project?.name || "프로젝트를 선택하세요"}</h2></div><div className="file-upload-controls">
+  // 경로 표시에서 고른 폴더로 옮긴다.
+  const openFolder = (path: string): void => {
+    if (!confirmDiscard()) return;
+    setDraft(null);
+    onNavigate?.(path);
+    void loadDirectory(path);
+  };
+  const createMenu = project && <ActionMenu label="새로 만들기" trigger={<><Plus size={18} aria-hidden="true" />{!panel && "새로 만들기"}</>}>
+    <button type="button" onClick={() => { if (confirmDiscard()) setNameDialog({ mode: "file" }); }}>새 파일</button>
+    <button type="button" onClick={() => setNameDialog({ mode: "folder" })}>새 폴더</button>
+  </ActionMenu>;
+  const head = panel ? <div className="files-panel-bar">
+    <h2>파일</h2>
+    {createMenu}
+    <button type="button" className="icon-button" title="파일 탭에서 열기" aria-label="파일 탭에서 열기" onClick={() => panel.onOpenInTab(preview?.path ?? directory)}><PanelTopOpen size={18} aria-hidden="true" /></button>
+    <button type="button" className="icon-button" title="파일 닫기 (Esc)" aria-label="파일 닫기" onClick={closePanel}><X size={19} aria-hidden="true" /></button>
+  </div> : <div className="section-head"><div>
+    {onBackToChat && <button type="button" className="files-back" title="채팅으로 돌아가기 (Esc)" onClick={() => { if (confirmDiscard()) onBackToChat(); }}><ArrowLeft size={16} aria-hidden="true" />채팅으로 돌아가기</button>}
+    <h2>{project?.name || "프로젝트를 선택하세요"}</h2></div><div className="file-upload-controls">
+    {createMenu}
     <input ref={input} className="file-input" type="file" multiple onChange={(event) => setUploadCount(event.currentTarget.files?.length || 0)} />
     <button type="button" onClick={() => input.current?.click()}><FilePlus2 />파일 선택</button>
     {uploadCount > 0 && <span>{uploadCount}개 선택</span>}
     <button type="button" className="primary" disabled={!uploadCount} onClick={() => void upload()}><Upload />업로드</button>
-  </div></div>
-    <div className="breadcrumb"><button onClick={() => { onNavigate?.(""); void loadDirectory(""); }}>맨 위 폴더</button>{directory.split("/").filter(Boolean).map((part, index, all) => {
+  </div></div>;
+
+  return <section className={panel ? `files-panel${panel.floating ? " floating" : ""}` : "panel"} aria-label={panel ? "채팅 옆 파일" : undefined}>{head}
+    <div className="breadcrumb"><button onClick={() => openFolder("")}>맨 위 폴더</button>{directory.split("/").filter(Boolean).map((part, index, all) => {
       const targetPath = all.slice(0, index + 1).join("/");
-      return <button key={index} onClick={() => { onNavigate?.(targetPath); void loadDirectory(targetPath); }}>/ {part}</button>;
+      return <button key={index} onClick={() => openFolder(targetPath)}>/ {part}</button>;
     })}</div>
     {listError && <p className="error-text">{listError}</p>}
-    <div className={`file-browser${preview ? " has-preview" : ""}`}><div className="file-list">
+    <div className={`file-browser${preview ? " has-preview" : ""}`}>{!(panel && preview) && <div className="file-list">
       <div className="file-list-head" aria-hidden="true"><span>이름</span><span>크기</span><span>수정</span><span>작업</span></div>
       {entries.map((entry) => {
       const relativePath = joinPath(directory, entry.name);
@@ -323,25 +510,29 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         <time className="file-row-modified" dateTime={entry.modifiedAt || undefined}>{fileDate(entry.modifiedAt)}</time>
         <div className="file-actions">
           {!entry.directory && project && <a title="다운로드" aria-label={`${entry.name} 다운로드`} href={projectFileDownloadUrl(project.id, relativePath, chat?.id)}><Download /></a>}
+          {project && <button type="button" title="이름 바꾸기·옮기기" aria-label={`${entry.name} 이름 바꾸기`} onClick={() => askMove(relativePath, !!entry.directory)}><TextCursorInput /></button>}
           {project && <button type="button" className="danger" title="삭제" aria-label={`${entry.name} 삭제`} onClick={() => void deleteEntry(relativePath, !!entry.directory)}><Trash2 /></button>}
         </div>
       </div>;
     })}
       {!entries.length && <p className="file-list-empty">이 폴더는 비어 있습니다.</p>}
-    </div>
-    {preview && project && <aside className={`file-preview${previewFullscreen ? " is-fullscreen" : ""}`} role="dialog" aria-modal="true" aria-label={`${preview.path} 미리보기`}><div className="git-box-head"><h3>{draft === null ? "미리보기" : "편집"}</h3><div className="file-preview-head-actions">
+    </div>}
+    {preview && project && <aside className={`file-preview${previewFullscreen ? " is-fullscreen" : ""}`} role={panel ? "region" : "dialog"} aria-modal={panel ? undefined : true} aria-label={`${preview.path} 미리보기`}><div className="git-box-head"><h3>{draft === null ? "미리보기" : "편집"}</h3><div className="file-preview-head-actions">
       <a title="다운로드" aria-label={`${preview.path} 다운로드`} href={projectFileDownloadUrl(project.id, preview.path, chat?.id)}><Download /></a>
-      {draft === null && isEditable(preview) && <button type="button" title="편집" aria-label={`${preview.path} 편집`} onClick={() => { setDraft(preview.content || ""); setEditStatus(""); }}><Pencil /></button>}
-      <button type="button" title={previewFullscreen ? "전체화면 종료" : "전체화면 보기"} aria-label={previewFullscreen ? "전체화면 종료" : "전체화면 보기"} aria-pressed={previewFullscreen} onClick={() => setPreviewFullscreen((current) => !current)}>{previewFullscreen ? <Minimize2 /> : <Maximize2 />}</button>
+      {draft === null && isEditable(preview) && <button type="button" title="편집" aria-label={`${preview.path} 편집`} onClick={() => startEdit(preview.content || "", preview.modifiedAt)}><Pencil /></button>}
+      <button type="button" title="이름 바꾸기·옮기기" aria-label={`${preview.path} 이름 바꾸기`} onClick={() => askMove(preview.path, false)}><TextCursorInput /></button>
+      <button type="button" title="경로 복사" aria-label="경로 복사" onClick={() => { copyText(preview.path); setEditStatus("경로를 복사했습니다."); }}><Copy /></button>
+      <button type="button" title={previewFullscreen ? "전체화면 종료" : "전체화면 보기"} aria-label={previewFullscreen ? "전체화면 종료" : "전체화면 보기"} aria-pressed={previewFullscreen} onClick={() => { if (previewFullscreen) dismissFullscreen(); else setPreviewFullscreen(true); }}>{previewFullscreen ? <Minimize2 /> : <Maximize2 />}</button>
       <button type="button" className="danger" title="삭제" aria-label={`${preview.path} 삭제`} onClick={() => void deleteEntry(preview.path, false)}><Trash2 /></button>
-      <button type="button" title="미리보기 닫기" aria-label="미리보기 닫기" onClick={() => { if (!confirmDiscard()) return; setDraft(null); setPreview(null); setPreviewFullscreen(false); onNavigate?.(directory); }}><X /></button>
+      <button type="button" title="미리보기 닫기" aria-label="미리보기 닫기" onClick={closePreview}><X /></button>
     </div></div>
       {preview && <strong>{preview.path}</strong>}
+      {changedOutside && draft !== null && <p className="file-changed" role="status">편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다.<button type="button" onClick={() => { if (confirmDiscard()) void previewFile(preview.path); }}>새 내용 보기</button></p>}
       {previewLoading ? <p className="muted">불러오는 중...</p> : draft !== null ? <>
         <textarea className="file-preview-editor" value={draft} onChange={(event) => setDraft(event.target.value)} spellCheck={false} aria-label={`${preview.path} 내용 편집`} />
         <div className="file-edit-actions">
           <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>{saving ? "저장 중..." : "저장"}</button>
-          <button type="button" disabled={saving} onClick={() => { if (!confirmDiscard()) return; setDraft(null); setEditStatus(""); }}>취소</button>
+          <button type="button" disabled={saving} onClick={() => { if (confirmDiscard()) void previewFile(preview.path); }}>취소</button>
           {editStatus && <span className="inline-status">{editStatus}</span>}
         </div>
       </> : preview && project ? <><PreviewContent
@@ -358,5 +549,15 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         {editStatus && <p className="inline-status">{editStatus}</p>}
       </> : <p className="muted">파일을 선택하면 형식에 맞는 미리보기가 표시됩니다.</p>}
     </aside>}</div>
+    {nameDialog && <FileNameDialog
+      key={nameDialog.mode}
+      title={nameDialog.mode === "file" ? "새 파일" : nameDialog.mode === "folder" ? "새 폴더" : "이름 바꾸기·옮기기"}
+      hint={nameDialog.mode === "move" ? "경로의 폴더를 고치면 그 폴더로 옮깁니다" : `${directory || "맨 위 폴더"}에 만들 이름`}
+      action={nameDialog.mode === "move" ? "바꾸기" : "만들기"}
+      initial={nameDialog.mode === "move" ? nameDialog.from : ""}
+      onSubmit={submitName}
+      onDone={(value) => void afterName(value)}
+      onClose={() => setNameDialog(null)}
+    />}
   </section>;
 }
