@@ -13,7 +13,8 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { createDeviceTestRouter } from "../src/server/routes/device-test-routes";
 import { DeviceTestRunner } from "../src/server/services/device-test-runner";
 import { ChatPromptQueueService } from "../src/server/services/chat-prompt-queue";
-import { DeviceTestService, deviceTestSummary, suggestedCommands } from "../src/server/services/device-tests";
+import { IdleChatReaper } from "../src/server/services/idle-chat-reaper";
+import { awaitsDeviceTests, DeviceTestService, deviceTestSummary, suggestedCommands } from "../src/server/services/device-tests";
 import { writeSnapshotFile } from "../src/server/services/task-workspaces";
 import { parseDeviceTestCommands, type DeviceTestRun } from "../src/shared/device-tests";
 import { WINDOWS } from "./support/platform";
@@ -22,7 +23,7 @@ const node = (script: string): string => `node -e "${script}"`;
 
 describe("연결된 컴퓨터에서 시험 (#306)", () => {
   let root = ""; let project = ""; let database: AppDatabase; let remote: DeviceTestRunner; let local: DeviceTestRunner; let service: DeviceTestService;
-  let online = true; let computers = [{ id: "mac", name: "맥", online: true }]; const notified: Array<[number, string]> = []; const chunks: number[] = []; const keys: string[] = []; let onStart = async (): Promise<void> => undefined; let onChunk = async (): Promise<void> => undefined;
+  let online = true; let clock = 0; let computers = [{ id: "mac", name: "맥", online: true }]; const notified: Array<[number, string]> = []; const chunks: number[] = []; const keys: string[] = []; let onStart = async (): Promise<void> => undefined; let onChunk = async (): Promise<void> => undefined;
   const git = (...args: string[]): string => spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@localhost", ...args], { cwd: project, encoding: "utf8" }).stdout.trim();
   const runner = (name: string): DeviceTestRunner => { const folder = path.join(root, name); for (const part of ["data", "home", "work"]) fs.mkdirSync(path.join(folder, part), { recursive: true }); return new DeviceTestRunner({ dataDir: path.join(folder, "data"), homeDir: path.join(folder, "home"), workspaceRoot: () => path.join(folder, "work") }); };
   const left = (name: string): string[] => [...fs.readdirSync(path.join(root, name, "home")), ...fs.readdirSync(path.join(root, name, "work")).flatMap((date) => fs.readdirSync(path.join(root, name, "work", date)))];
@@ -33,7 +34,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
 
   beforeEach(() => {
     root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "wam-device-"))); project = path.join(root, "project"); fs.mkdirSync(project);
-    online = true; computers = [{ id: "mac", name: "맥", online: true }]; notified.length = 0; chunks.length = 0; keys.length = 0; onChunk = async () => undefined; onStart = async () => undefined;
+    online = true; clock = 0; computers = [{ id: "mac", name: "맥", online: true }]; notified.length = 0; chunks.length = 0; keys.length = 0; onChunk = async () => undefined; onStart = async () => undefined;
     fs.writeFileSync(path.join(project, "value.txt"), "committed\n"); git("init", "-q"); git("add", "."); git("commit", "-qm", "첫 커밋");
     fs.writeFileSync(path.join(project, "value.txt"), "아직 커밋하지 않음\n");
     fs.mkdirSync(path.join(root, "main")); database = openDatabase({ dataDir: path.join(root, "main") } as AppConfig);
@@ -55,7 +56,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
         return run ? reply(200, { run }) : reply(404, { error: "없음" });
       } catch (error: any) { return reply(error.statusCode ?? 400, { error: error.message }); }
     };
-    service = new DeviceTestService({ database, runner: local, federation: { request, upload } as never, computers: async () => computers, notifyChat: (chatId, text, key) => { notified.push([chatId, text]); keys.push(key); } });
+    service = new DeviceTestService({ database, runner: local, federation: { request, upload, get: (id: string) => computers.find((item) => item.id === id) } as never, now: () => Date.now() + clock, computers: async () => computers, notifyChat: (chatId, text, key) => { notified.push([chatId, text]); keys.push(key); } });
   });
   afterEach(async () => { vi.unstubAllEnvs(); service.close(); await remote.shutdown(); await local.shutdown(); database.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
 
@@ -189,12 +190,86 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     expect((await settle())[0]).toMatchObject({ status: "passed", error: null });
   }, 30_000);
 
+  it("시작 요청이 도착하지 않았거나 중간에서 다른 답이 오면 그 컴퓨터에 확인한 뒤 끝내고, 받은 코드도 바로 비운다", async () => {
+    save("", [node("0")]); const federation = service["dependencies"].federation; const real = federation.request;
+    // 요청이 도착하지 않았다.
+    federation.request = (async (...args: Parameters<typeof real>) => { if (args[2] === "POST") throw new TypeError("terminated"); return real(...args); }) as typeof real;
+    await begin(["mac"]); expect((await settle())[0]).toMatchObject({ status: "failed", error: expect.stringContaining("시작되지 않았습니다") });
+    expect(remote.busy()).toBe(false);
+    // 시작했지만 프록시가 504로 답했다.
+    federation.request = (async (...args: Parameters<typeof real>) => { const answer = await real(...args); return args[2] === "POST" ? { status: 504, body: Buffer.from("<html>") } : answer; }) as typeof real;
+    await begin(["mac"]); expect((await settle())[0]).toMatchObject({ status: "passed", error: null });
+  }, 30_000);
+
+  it("오래 끊겨 결과를 포기해도 멈추라고 할 일은 남아 다시 연결되면 멈춘다", async () => {
+    save("", [node("setInterval(()=>0,1000)")]); await begin(["mac"]);
+    await vi.waitFor(async () => { await service.poll(); expect((await service.state(1)).runs[0].steps[0].status).toBe("running"); }, { timeout: 5_000 });
+    online = false; await service.poll(); clock = 3 * 60 * 60_000; await service.poll();
+    expect((await service.state(1)).runs[0]).toMatchObject({ status: "failed", stopping: false }); expect(remote.busy()).toBe(true);
+    online = true; await service.poll();
+    await vi.waitFor(() => expect(remote.busy()).toBe(false), { timeout: 5_000 }); await service.poll();
+    expect(database.prepare("SELECT status, stop_requested FROM device_test_runs").get()).toEqual({ status: "failed", stop_requested: 0 });
+    // 연결 목록에서 지운 컴퓨터는 끝없이 기다리지 않는다.
+    clock = 0; await begin(["mac"]); await vi.waitFor(() => expect(remote.busy()).toBe(true)); computers = [];
+    expect((await settle())[0]).toMatchObject({ status: "failed", error: expect.stringContaining("지워") });
+  }, 30_000);
+
+  it("추천 명령으로 처음 시작해도 다른 창에서 정한 설정을 덮어쓰지 않는다", async () => {
+    save("", [node("0")], true);
+    await expect(service.run(1, ["mac"], { tests: ["npm test"] }, 1)).rejects.toThrow("명령이 바뀌었습니다");
+    expect(await service.state(1)).toMatchObject({ agentAllowed: true, commands: { tests: [node("0")] } });
+    database.exec("DELETE FROM device_test_settings");
+    await service.run(1, ["mac"], { tests: [node("0")] }, 1); await settle();
+    expect(await service.state(1)).toMatchObject({ agentAllowed: false, commands: { tests: [node("0")] } });
+  }, 30_000);
+
+  it("명령에 적힌 비밀값은 실행에만 쓰고 결과와 기록에는 가린다", async () => {
+    const secret = `ghp_${"a1B2".repeat(9)}`; save("", [`${node("process.exit(process.argv[1].length===40?0:1)")} ${secret}`], true);
+    await service.agentRun(1, ["맥"]); const [run] = await settle();
+    expect(run.status).toBe("passed");
+    const seen = [JSON.stringify(service.agentStatus(1)), JSON.stringify(notified), JSON.stringify(database.prepare("SELECT * FROM audit_logs").all()), ...fs.readdirSync(path.join(root, "mac/data/device-tests")).map((name) => fs.readFileSync(path.join(root, "mac/data/device-tests", name), "utf8"))].join();
+    expect(seen).toContain("[가림]"); expect(seen).not.toContain(secret);
+  }, 30_000);
+
+  it("컴퓨터 이름을 잘못된 모양으로 적으면 모든 컴퓨터로 넓히지 않고 거절한다", async () => {
+    save("", [node("0")], true);
+    for (const wrong of ["맥", null, [1], [""], {}]) await expect(service.agentRun(1, wrong)).rejects.toThrow("배열로 적어");
+    expect((await service.state(1)).runs).toEqual([]);
+  });
+
+  it("시험을 시작한 채팅은 결과를 받고 이어서 답할 때까지 일하는 중으로 본다", async () => {
+    save("", [node("0")], true); const turn = (): string => new Date().toISOString();
+    expect(awaitsDeviceTests(database, 1, turn())).toBe(false);
+    await service.agentRun(1, []); expect(awaitsDeviceTests(database, 1, turn())).toBe(true);
+    database.exec("UPDATE chats SET origin = 'delegation', status = 'running', busy = 0, updated_at = '2020-01-01 00:00:00', last_user_activity_at = '2020-01-01 00:00:00'");
+    const closed: number[] = []; const reaper = new IdleChatReaper(database, async (id) => { closed.push(id); }, Date.now, () => true);
+    await reaper.sweep(); expect(closed).toEqual([]);
+    await settle(); await reaper.sweep(); expect(closed).toEqual([1]);
+    const answered = turn();
+    database.prepare("INSERT INTO chat_prompt_queue(id, chat_id, text, status, idempotency_key) VALUES ('q', 1, 'a', 'queued', 'device-tests:b')").run();
+    expect(awaitsDeviceTests(database, 1, answered)).toBe(true);
+    database.exec("UPDATE chat_prompt_queue SET status = 'sent', updated_at = CURRENT_TIMESTAMP");
+    expect(awaitsDeviceTests(database, 1, answered)).toBe(true);
+    expect(awaitsDeviceTests(database, 1, new Date(Date.now() + 5_000).toISOString())).toBe(false);
+  }, 30_000);
+
+  it("첫 커밋 전 저장소는 그 저장소에서만 제외한 파일과 암호화할 파일을 보내지 않는다", async () => {
+    fs.rmSync(path.join(project, ".git"), { recursive: true, force: true }); git("init", "-q");
+    fs.writeFileSync(path.join(project, ".git/info/exclude"), "local.yml\n"); fs.writeFileSync(path.join(project, "local.yml"), "x");
+    fs.writeFileSync(path.join(project, ".gitattributes"), "hidden.txt filter=lock\n"); fs.writeFileSync(path.join(project, "hidden.txt"), "평문"); git("config", "filter.lock.clean", "cat");
+    fs.mkdirSync(path.join(project, "node_modules")); fs.writeFileSync(path.join(project, "node_modules/a.js"), "");
+    save("", [node("console.log('FILES='+require('fs').readdirSync('.').filter((name)=>name!=='.git').join())")]);
+    await begin(["mac"]); const [run] = await settle();
+    expect(run).toMatchObject({ status: "passed", commit: "" }); expect(run.tail).toContain("FILES=.gitattributes,value.txt\n");
+    expect(git("status", "--porcelain")).not.toMatch(/^A/m);
+  }, 30_000);
+
   it("저장소를 읽지 못하면 커밋이 없는 것으로 보지 않고 아무것도 보내지 않는다", async () => {
     save("", [node("0")]);
     fs.writeFileSync(path.join(project, ".git", "HEAD"), "ref: refs/heads/broken\n"); fs.writeFileSync(path.join(project, ".git/refs/heads/broken"), "0123\n");
     for (const damage of [() => undefined, () => fs.rmSync(path.join(project, ".git/HEAD"))]) {
       damage(); await begin(["mac"]);
-      expect((await settle())[0]).toMatchObject({ status: "failed", error: expect.stringContaining("코드를 묶지 못했습니다") });
+      expect((await settle())[0]).toMatchObject({ status: "failed", error: expect.stringContaining("보내지 않았습니다") });
     }
     expect(chunks).toEqual([]);
   }, 30_000);
@@ -203,7 +278,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
     save("", [node("const {spawn}=require('child_process');const c=spawn(process.execPath,['-e','process.on(\\'SIGTERM\\',()=>0);console.log(1);setInterval(()=>0,1000)'],{stdio:['ignore','pipe','ignore']});c.stdout.once('data',()=>{console.log('PID='+c.pid);require('fs').writeFileSync(process.env.TMPDIR+'/tmux-123','');process.exit(0)})")]);
     await begin(["mac"]); const [run] = await settle();
     expect(run.status).toBe("passed"); const pid = Number(/PID=(\d+)/.exec(run.tail)![1]);
-    await vi.waitFor(() => { const state = fs.existsSync(`/proc/${pid}/stat`) ? fs.readFileSync(`/proc/${pid}/stat`, "utf8").split(") ")[1][0] : "Z"; expect(process.platform === "linux" ? state : "Z").toBe("Z"); }, { timeout: 5_000 });
+    await vi.waitFor(() => expect(spawnSync("ps", ["-o", "stat=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim()).toMatch(/^(?:Z.*)?$/), { timeout: 5_000 });
     save("", [node("0")]); await begin(["mac"]); expect((await settle())[0].status).toBe("passed");
   }, 40_000);
 
@@ -272,8 +347,7 @@ describe("연결된 컴퓨터에서 시험 (#306)", () => {
   }, 30_000);
 
   it("이 기능이 없는 옛 버전이나 잘못된 명령은 이유를 알린다", async () => {
-    const old = new DeviceTestService({ database, runner: local, federation: { upload: async () => ({ status: 200, body: Buffer.from("<!doctype html>") }) } as never, computers: async () => computers, notifyChat: () => undefined });
-    await expect(old.run(1, ["mac"], { tests: ["x"] }, 1)).rejects.toThrow("먼저 시험 명령을 저장");
+    const old = new DeviceTestService({ database, runner: local, federation: { get: () => ({}), upload: async () => ({ status: 200, body: Buffer.from("<!doctype html>") }) } as never, computers: async () => computers, notifyChat: () => undefined });
     save("", ["x"]);
     await old.run(1, ["mac"], (await old.state(1)).commands, 1);
     await vi.waitFor(async () => expect((await old.state(1)).runs[0]).toMatchObject({ status: "failed", error: expect.stringContaining("옛 버전") }));

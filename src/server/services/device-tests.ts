@@ -7,7 +7,7 @@ import { isDeviceTestActive, parseDeviceTestCommands, type DeviceTestCommands, t
 import { writeAudit } from "../core/audit";
 import type { AppDatabase } from "../core/database";
 import { createLogger } from "../core/logger";
-import type { DeviceTestRunner } from "./device-test-runner";
+import { pendingSteps, type DeviceTestRunner } from "./device-test-runner";
 import type { FederationService } from "./federation";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { CHUNK_BYTES } from "./project-transfer";
@@ -22,13 +22,19 @@ const STATUS_TIMEOUT_MS = 15_000;
 const OFFLINE_LIMIT_MS = 2 * 60 * 60_000;
 const MAX_LISTED_RUNS = 6;
 const HERE = "이 컴퓨터";
+const MAX_NAMES = 10;
+// 결과를 보낸 뒤 채팅이 이어서 답하기 시작할 때까지 기다리는 시간
+const FOLLOW_UP_MS = 2 * 60_000;
 const ACTIVE = "status IN ('sending', 'running')";
 const SUMMARY_FAILURES = 6_000;
 
 interface RunRow { id: string; batch_id: string; project_id: number; notify_chat_id: number | null; place: string; place_name: string; commit_id: string | null; stop_requested: number; status: DeviceTestStatus; report_json: string; offline_since: string | null; created_at: string; finished_at: string | null }
+// 시험할 컴퓨터가 이유를 알려 주고 거절한 것
+class Refusal extends Error {}
+
 export interface DeviceTestDependencies {
   database: AppDatabase;
-  federation: Pick<FederationService, "request" | "upload">;
+  federation: Pick<FederationService, "request" | "upload" | "get">;
   runner: Pick<DeviceTestRunner, "start" | "report" | "stop">;
   computers: () => Promise<Computer[]>;
   // 에이전트가 시작한 시험의 결과를 그 채팅에 넣는다.
@@ -37,7 +43,7 @@ export interface DeviceTestDependencies {
 }
 
 const parse = (body: Uint8Array): { run?: DeviceTestReport; error?: string } | null => { try { return JSON.parse(Buffer.from(body).toString("utf8")); } catch { return null; } };
-const emptyReport = (id: string, commands: DeviceTestCommands): DeviceTestReport => ({ id, status: "running", steps: [commands.prepare, ...commands.tests].filter(Boolean).map((command) => ({ command, status: "pending", seconds: null })), failures: [], tail: "", error: null });
+const emptyReport = (id: string, commands: DeviceTestCommands): DeviceTestReport => ({ id, status: "running", steps: pendingSteps(commands), failures: [], tail: "", error: null });
 
 // package.json을 보고 처음 채워 둘 명령을 고른다.
 export function suggestedCommands(folder: string): DeviceTestCommands {
@@ -48,6 +54,17 @@ export function suggestedCommands(folder: string): DeviceTestCommands {
   } catch { return { prepare: "", tests: [] }; }
 }
 
+// 이 채팅이 시작한 시험이 끝나 결과를 받고 이어서 답할 때까지 기다리는 중인지. turnEndedAt은 마지막 답이 끝난 시각이다.
+export function awaitsDeviceTests(database: AppDatabase, chatId: number, turnEndedAt: string | null | undefined, now = Date.now()): boolean {
+  if (database.prepare(`SELECT 1 FROM device_test_runs WHERE notify_chat_id = ? AND ${ACTIVE}`).get(chatId)) return true;
+  const result = database.prepare("SELECT status, updated_at FROM chat_prompt_queue WHERE chat_id = ? AND idempotency_key LIKE 'device-tests:%' AND status IN ('queued', 'sending', 'sent') ORDER BY created_at DESC, rowid DESC LIMIT 1").get(chatId) as { status: string; updated_at: string } | undefined;
+  if (!result) return false;
+  if (result.status !== "sent") return true;
+  // DB의 시각은 초 아래를 버리므로 1초를 더해 견준다.
+  const sentAt = Date.parse(`${result.updated_at.replace(" ", "T")}Z`) + 1_000;
+  return sentAt > Date.parse(turnEndedAt ?? "") && now - sentAt < FOLLOW_UP_MS;
+}
+
 // 채팅에 보낼 결과. 모든 컴퓨터의 결과를 먼저 적고, 실패한 시험은 컴퓨터마다 같은 분량으로 줄여 적는다.
 export function deviceTestSummary(runs: DeviceTestRun[]): string {
   const label: Record<string, string> = { passed: "통과", failed: "실패", stopped: "멈춤", skipped: "하지 않음", pending: "하지 않음", running: "하지 않음" };
@@ -56,7 +73,7 @@ export function deviceTestSummary(runs: DeviceTestRun[]): string {
     return shown.length ? [`${run.name}에서 실패한 시험`, ...shown.map((line) => `- ${line}`), ...(hidden ? [`- 이 밖에 ${hidden}개`] : [])] : [];
   });
   return [
-    `[WAM 시험 결과] ${runs[0].commit ? `커밋 ${runs[0].commit.slice(0, 8)}` : "커밋이 없어 폴더의 파일로 시험"}`,
+    `[WAM 시험 결과] ${runs[0].commit ? `커밋 ${runs[0].commit.slice(0, 8)}` : runs[0].commit === "" ? "커밋이 없어 폴더의 파일로 시험" : "코드를 보내지 못함"}`,
     ...runs.map((run) => `- ${run.name}: ${label[run.status]}${run.error ? ` (${run.error.slice(0, 300)})` : ""}`),
     ...runs.flatMap((run) => run.steps.map((step) => `  - ${run.name}, ${step.command.slice(0, 80)}: ${label[step.status]}${step.seconds === null ? "" : `, ${step.seconds}초`}`)),
     ...failures,
@@ -75,8 +92,7 @@ export class DeviceTestService {
   // 서버를 다시 켜면 보내던 것은 멈추게 하고, 돌고 있던 것은 이어서 지켜본다.
   start(): void {
     for (const row of this.rows("status = 'sending'")) {
-      this.dependencies.database.prepare("UPDATE device_test_runs SET report_json = ? WHERE id = ?").run(JSON.stringify({ ...JSON.parse(row.report_json), error: "코드를 보내는 중에 WAM이 다시 시작돼 멈췄습니다." }), row.id);
-      this.requestStop(row.id);
+      this.abandon(row, "코드를 보내는 중에 WAM이 다시 시작돼 멈췄습니다.");
     }
     this.timer = setInterval(() => void this.poll(), POLL_MS); this.timer.unref();
   }
@@ -86,17 +102,20 @@ export class DeviceTestService {
     const { projectId, folder } = this.placeOf(chatId);
     const settings = this.settings(projectId);
     return {
-      commands: settings?.commands ?? suggestedCommands(folder), saved: settings !== null, agentAllowed: settings?.agentAllowed ?? false,
+      commands: settings?.commands ?? suggestedCommands(folder), agentAllowed: settings?.agentAllowed ?? false,
       computers: [{ id: "", name: HERE, online: true }, ...await this.dependencies.computers().catch(() => [])],
       runs: this.listed(projectId),
     };
   }
 
+  // 자동 업데이트로 끊기면 안 되는 일이 있는지. 다른 컴퓨터에서 도는 시험은 다시 켜져도 이어서 지켜본다.
+  busy(): boolean { return this.rows("status = 'sending'").length > 0; }
+
   save(chatId: number, input: { commands?: unknown; agentAllowed?: unknown }, userId: number): void {
     const { projectId } = this.placeOf(chatId); const commands = parseDeviceTestCommands(input.commands); const agentAllowed = input.agentAllowed === true;
     this.dependencies.database.prepare("INSERT INTO device_test_settings(project_id, commands_json, agent_allowed) VALUES (?, ?, ?) ON CONFLICT(project_id) DO UPDATE SET commands_json = excluded.commands_json, agent_allowed = excluded.agent_allowed")
       .run(projectId, JSON.stringify(commands), agentAllowed ? 1 : 0);
-    writeAudit(this.dependencies.database, userId, "device_tests.settings", "project", String(projectId), { ...commands, agentAllowed });
+    writeAudit(this.dependencies.database, userId, "device_tests.settings", "project", String(projectId), { commands: pendingSteps(commands).map((step) => step.command), agentAllowed });
   }
 
   // 화면에서 시작한다. commands는 사용자가 화면에서 본 명령이다.
@@ -112,8 +131,10 @@ export class DeviceTestService {
 
   // 에이전트의 요청. 관리자가 켜 둔 프로젝트에서 저장된 명령만 돌린다.
   async agentRun(chatId: number, names: unknown, signal?: AbortSignal): Promise<unknown> {
+    // 잘못 적은 이름을 "모두"로 받아들이면 시키지 않은 컴퓨터에서 실행된다.
+    if (names !== undefined && (!Array.isArray(names) || names.length > MAX_NAMES || names.some((name) => typeof name !== "string" || !name.trim()))) throw new Error("computers에는 컴퓨터 이름을 배열로 적어 주세요. 비우면 지금 연결된 컴퓨터 모두에서 돌립니다.");
     const computers = await this.dependencies.computers();
-    const wanted = Array.isArray(names) ? names.map((name) => String(name).trim()) : [];
+    const wanted = (names === undefined ? [] : names as string[]).map((name) => name.trim());
     const chosen = wanted.length ? [...new Set(wanted.map((name) => {
       const same = computers.filter((item) => item.name === name); const found = same.length ? same : computers.filter((item) => item.name.toLowerCase() === name.toLowerCase());
       if (found.length !== 1) throw new Error(`${found.length ? "이름이 비슷한 컴퓨터가 여러 대입니다. 정확히 적어 주세요" : "연결된 컴퓨터가 아닙니다"}: ${name}. 가능한 컴퓨터: ${computers.map((item) => item.name).join(", ") || "없음"}`);
@@ -122,7 +143,7 @@ export class DeviceTestService {
     // 도구가 기다리다 끊었으면 실패로 알고 있으므로 뒤늦게 시작하지 않는다.
     if (signal?.aborted) throw new Error("요청이 끊겨 시작하지 않았습니다.");
     const runs = this.launch(chatId, chosen, { userId: null });
-    return { runs, guidance: "커밋하지 않은 변경은 시험에 들어가지 않습니다. 모두 끝나면 이 채팅에 결과가 새 메시지로 옵니다. 반복해서 조회하지 말고 턴을 마치세요." };
+    return { runs, guidance: "커밋이 있는 프로젝트는 마지막 커밋을 보내므로 커밋하지 않은 변경은 들어가지 않습니다. 모두 끝나면 이 채팅에 결과가 새 메시지로 옵니다. 반복해서 조회하지 말고 턴을 마치세요." };
   }
 
   // 시작을 한 번에 확정한다. 권한·명령·점유를 확인하고 등록하는 사이에 기다리는 일이 없어 그 사이 설정이 바뀌거나 겹칠 수 없다.
@@ -130,6 +151,8 @@ export class DeviceTestService {
     const { database } = this.dependencies; const agent = actor.userId === null;
     const { rows, folder, commands } = database.transaction(() => {
       const { projectId, folder } = this.placeOf(chatId);
+      // 추천 명령으로 처음 시작하면 화면에서 본 그대로 저장한다. 그 사이 다른 창에서 정했으면 덮어쓰지 않고 견준다.
+      if (actor.commands) database.prepare("INSERT OR IGNORE INTO device_test_settings(project_id, commands_json) VALUES (?, ?)").run(projectId, JSON.stringify(actor.commands));
       const settings = this.settings(projectId);
       if (agent && !settings?.agentAllowed) throw new Error("이 프로젝트에서는 에이전트가 시험을 시작할 수 없습니다. 사용자에게 채팅 상세 정보의 '연결된 컴퓨터에서 시험'에서 허용해 달라고 알려 주세요.");
       if (agent && isReadOnlyChat(database, chatId)) throw new Error("읽기 전용 채팅에서는 시험을 시작할 수 없습니다.");
@@ -145,7 +168,7 @@ export class DeviceTestService {
           .run(id, batch, projectId, agent ? chatId : null, computer.id, computer.name, JSON.stringify(emptyReport(id, settings.commands)), at);
         return id;
       });
-      writeAudit(database, actor.userId, "device_tests.run", "project", String(projectId), { chatId, agent, computers: chosen.map((item) => item.name), ...settings.commands });
+      writeAudit(database, actor.userId, "device_tests.run", "project", String(projectId), { chatId, agent, computers: chosen.map((item) => item.name), commands: pendingSteps(settings.commands).map((step) => step.command) });
       return { rows: ids.map((id) => this.row(id)!), folder, commands: settings.commands };
     })();
     void this.sendAll(rows, folder, commands);
@@ -163,7 +186,14 @@ export class DeviceTestService {
     try { await this.check(this.row(row.id)!); } catch { throw new Error(`${row.place_name}에 닿지 못했습니다. 다시 연결되면 바로 멈춥니다.`); }
   }
 
-  private requestStop(id: string): void { this.dependencies.database.prepare(`UPDATE device_test_runs SET stop_requested = 1 WHERE id = ? AND ${ACTIVE}`).run(id); }
+  // 그 컴퓨터에 멈추라고 할 일을 적는다. 결과를 이미 정했어도 확인받을 때까지 남아 poll이 다시 알린다.
+  private requestStop(id: string): void { this.dependencies.database.prepare("UPDATE device_test_runs SET stop_requested = 1 WHERE id = ?").run(id); }
+
+  // 이유를 적고 멈추게 한다. 그 컴퓨터가 확인하면 실패로 끝난다.
+  private abandon(row: RunRow, error: string): void {
+    this.dependencies.database.prepare(`UPDATE device_test_runs SET report_json = ? WHERE id = ? AND ${ACTIVE}`).run(JSON.stringify({ ...JSON.parse(row.report_json), error }), row.id);
+    this.requestStop(row.id);
+  }
 
   agentStatus(chatId: number): unknown {
     const { projectId } = this.placeOf(chatId);
@@ -175,23 +205,31 @@ export class DeviceTestService {
     if (this.polling) return;
     this.polling = true;
     try {
-      await Promise.all(this.rows(`status = 'running' OR (stop_requested = 1 AND ${ACTIVE})`).map(async (row) => {
+      await Promise.all(this.rows("status = 'running' OR stop_requested = 1").map(async (row) => {
         try { await this.check(row); } catch (error) {
-          if (!isUnreachable(error)) log.warn("시험 상태를 확인하지 못했습니다", { runId: row.id, error });
+          if (!isDeviceTestActive(row.status)) return;
+          if (!isUnreachable(error) && !row.offline_since) log.warn("시험 상태를 확인하지 못했습니다", { runId: row.id, error });
           const since = row.offline_since ?? new Date(this.now()).toISOString();
-          if (this.now() - Date.parse(since) > OFFLINE_LIMIT_MS) this.finish(row, { ...JSON.parse(row.report_json), status: "failed", error: "그 컴퓨터와 연결이 끊겨 결과를 받지 못했습니다." });
+          // 결과를 그만 기다려도 저쪽은 돌고 있을 수 있어, 멈추라고 할 일은 남긴다.
+          if (this.now() - Date.parse(since) > OFFLINE_LIMIT_MS) { this.finish(row, { ...JSON.parse(row.report_json), status: "failed", error: "그 컴퓨터와 연결이 끊겨 결과를 받지 못했습니다. 다시 연결되면 시험을 멈춥니다." }); this.requestStop(row.id); }
           else this.dependencies.database.prepare(`UPDATE device_test_runs SET offline_since = ? WHERE id = ? AND ${ACTIVE}`).run(since, row.id);
         }
       }));
     } finally { this.polling = false; }
   }
 
-  // 그 컴퓨터가 아는 상태를 그대로 옮긴다. 멈추라고 한 시험을 모른다고 하면 시작하지 않았고 앞으로도 시작하지 않는다는 뜻이다.
+  // 그 컴퓨터가 아는 상태를 그대로 옮긴다. 멈추라고 한 시험을 모른다고 하면 돌고 있지 않고 앞으로도 시작하지 않는다는 뜻이다.
   private async check(row: RunRow): Promise<void> {
-    const stopping = row.stop_requested === 1;
-    const report = await this.ask(row, stopping ? "DELETE" : "GET");
-    const last = JSON.parse(row.report_json) as DeviceTestReport;
-    this.apply(row, report ?? (stopping ? { ...last, status: "stopped" } : { ...last, status: "failed", error: "그 컴퓨터에 이 시험의 기록이 없습니다." }));
+    const last = JSON.parse(row.report_json) as DeviceTestReport; const stopping = row.stop_requested === 1;
+    const removed = row.place !== "" && !this.dependencies.federation.get(row.place);
+    const report = removed ? { ...last, status: "failed" as const, error: "연결된 컴퓨터에서 지워 결과를 받지 못했습니다." } : await this.ask(row, stopping ? "DELETE" : "GET");
+    if (!report && !stopping) {
+      this.abandon(row, "그 컴퓨터에서 시험이 시작되지 않았습니다.");
+      return this.check(this.row(row.id)!);
+    }
+    const next = report ?? { ...last, status: last.error ? "failed" as const : "stopped" as const };
+    this.apply(row, next);
+    if (!isDeviceTestActive(next.status)) this.dependencies.database.prepare("UPDATE device_test_runs SET stop_requested = 0 WHERE id = ?").run(row.id);
   }
 
   // 코드를 한 번 묶어 모든 컴퓨터에 보내고, 다 보내면 묶음을 지운다.
@@ -202,10 +240,10 @@ export class DeviceTestService {
       const commit = await sourceCommit(folder);
       for (const row of rows) this.dependencies.database.prepare("UPDATE device_test_runs SET commit_id = ? WHERE id = ?").run(commit ?? "", row.id);
       await writeSnapshotFile(folder, commit, file);
-      const inside = commit ? await repositoryPrefix(folder) : "";
+      const inside = await repositoryPrefix(folder).catch(() => "");
       await Promise.all(rows.map((row) => this.send(row, file, inside, commands)));
     } catch (error) {
-      for (const row of rows) this.finish(row, { ...JSON.parse(row.report_json), status: "failed", error: `코드를 묶지 못했습니다. ${error instanceof Error ? error.message : String(error)}` });
+      for (const row of rows) this.finish(row, { ...JSON.parse(row.report_json), status: "failed", error: error instanceof Error ? error.message : String(error) });
     } finally { if (temporary) fs.rmSync(temporary, { recursive: true, force: true }); }
   }
 
@@ -213,11 +251,13 @@ export class DeviceTestService {
   private async send(row: RunRow, file: string, folder: string, commands: DeviceTestCommands): Promise<void> {
     const { runner, federation } = this.dependencies;
     const request = { id: row.id, branch: `wam/${row.id.slice(0, 8)}/device-test`, folder, commands };
-    const stopping = (): boolean => { const now = this.row(row.id); return !now || now.stop_requested === 1; };
-    // 이 기능이 없는 버전은 주소를 몰라 화면 HTML이나 404로 답한다.
+    const stopping = (): boolean => { const now = this.row(row.id); return !now || now.stop_requested === 1 || !isDeviceTestActive(now.status); };
+    // WAM이 이유를 적어 거절한 것과, 중간에서 끊겨 결과를 모르는 것을 구분한다. 이 기능이 없는 버전은 주소를 몰라 화면 HTML이나 404로 답한다.
     const read = (reply: { status: number; body: Uint8Array }) => {
       const body = parse(reply.body);
-      if (!body || reply.status >= 400) throw new Error([400, 403, 409, 413, 507].includes(reply.status) ? body?.error ?? OUTDATED_COMPUTER : OUTDATED_COMPUTER);
+      if (reply.status === 404 || (reply.status < 500 && !body)) throw new Refusal(OUTDATED_COMPUTER);
+      if (body?.error) throw new Refusal(body.error);
+      if (!body || reply.status >= 400) throw new Error(`그 컴퓨터가 HTTP ${reply.status}(으)로 답했습니다.`);
       return body;
     };
     let asked = false;
@@ -231,16 +271,16 @@ export class DeviceTestService {
       }
       asked = true;
       const { run } = read(await federation.request(row.place, "/device-tests/runs", "POST", request, START_TIMEOUT_MS));
-      if (!run) throw new Error(OUTDATED_COMPUTER);
+      if (!run) throw new Refusal(OUTDATED_COMPUTER);
       this.apply(row, run);
     } catch (error) {
       if (stopping()) return;
       const last = JSON.parse(row.report_json) as DeviceTestReport;
-      // 시작하라는 요청의 답만 잃었을 수 있다. 짐작하지 않고 다시 연결되면 그 컴퓨터에 물어본다.
-      if (asked && isUnreachable(error)) { this.apply(row, last); return; }
-      // 받다 만 코드를 버리게 한다.
-      void this.ask(row, "DELETE").catch(() => undefined);
+      // 시작하라는 요청의 답을 잃었으면 돌고 있을 수 있다. 짐작하지 않고 그 컴퓨터에 물어본다.
+      if (asked && !(error instanceof Refusal)) { this.apply(row, last); return; }
       this.finish(row, { ...last, status: "failed", error: isUnreachable(error) ? "그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다." : error instanceof Error ? error.message : String(error) });
+      // 받다 만 코드를 버리게 한다.
+      if (!(error instanceof Refusal)) this.requestStop(row.id);
     }
   }
 
@@ -273,7 +313,7 @@ export class DeviceTestService {
 
   private view(row: RunRow): DeviceTestRun {
     const report = JSON.parse(row.report_json) as DeviceTestReport;
-    return { ...report, id: row.id, status: row.status, place: row.place, name: row.place_name, commit: row.commit_id, stopping: row.stop_requested === 1, offline: row.offline_since !== null, createdAt: row.created_at, finishedAt: row.finished_at };
+    return { ...report, id: row.id, status: row.status, place: row.place, name: row.place_name, commit: row.commit_id, stopping: row.stop_requested === 1 && isDeviceTestActive(row.status), offline: row.offline_since !== null, createdAt: row.created_at, finishedAt: row.finished_at };
   }
 
   private settings(projectId: number): { commands: DeviceTestCommands; agentAllowed: boolean } | null {

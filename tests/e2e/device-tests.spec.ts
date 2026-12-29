@@ -9,7 +9,7 @@ async function mockApi(page: Page) {
   const state = {
     posted: [] as unknown[], saved: [] as unknown[], stopped: [] as string[], fail: "",
     tests: {
-      commands: { prepare: "npm ci", tests: ["npm test", "npm run test:ui"] }, saved: false, agentAllowed: false, runs: [] as unknown[],
+      commands: { prepare: "npm ci", tests: ["npm test", "npm run test:ui"] }, agentAllowed: false, runs: [] as unknown[],
       computers: [{ id: "", name: "이 컴퓨터", online: true }, { id: "mac", name: "거실에 있는 아주 긴 이름의 맥미니 (Apple Silicon)", online: true }, { id: "win", name: "작업실 윈도우", online: true }, { id: "old", name: "회사 노트북", online: false }],
     },
   };
@@ -18,7 +18,7 @@ async function mockApi(page: Page) {
     const url = new URL(route.request().url()); const method = route.request().method();
     if (url.pathname.startsWith("/api/chats/1/device-tests")) {
       if (method !== "GET" && state.fail) return route.fulfill({ status: 400, json: { error: state.fail } });
-      if (method === "PUT") { const body = route.request().postDataJSON(); state.saved.push(body); Object.assign(state.tests, { commands: { ...body.commands, tests: body.commands.tests.filter(Boolean) }, agentAllowed: body.agentAllowed, saved: true }); }
+      if (method === "PUT") { const body = route.request().postDataJSON(); state.saved.push(body); Object.assign(state.tests, { commands: { ...body.commands, tests: body.commands.tests.filter(Boolean) }, agentAllowed: body.agentAllowed }); }
       if (method === "POST") { state.posted.push(route.request().postDataJSON()); state.tests.runs = [run("mac", "거실에 있는 아주 긴 이름의 맥미니 (Apple Silicon)", { status: "running", steps: [step("npm ci", "passed", 42), step("npm test", "running"), step("npm run test:ui", "pending")], tail: "RUN v4\n" }), run("win", "작업실 윈도우", { status: "sending", steps: [step("npm ci", "pending"), step("npm test", "pending"), step("npm run test:ui", "pending")] })]; }
       if (method === "DELETE") { state.stopped.push(url.pathname.split("/").at(-1)!); (state.tests.runs[0] as Record<string, unknown>).stopping = true; }
       return route.fulfill({ json: { tests: state.tests } });

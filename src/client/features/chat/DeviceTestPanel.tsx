@@ -55,11 +55,8 @@ export function DeviceTestPanel({ chatId }: { chatId: number }): React.ReactElem
   const picked = (chosen ?? tests.computers.filter((item) => item.id && item.online).map((item) => item.id)).filter((id) => tests.computers.some((item) => item.id === id && item.online));
   const edit = (): void => setDraft({ prepare: tests.commands.prepare, tests: tests.commands.tests.join("\n"), agentAllowed: tests.agentAllowed });
   const commands = (value: { prepare: string; tests: string }) => ({ prepare: value.prepare, tests: value.tests.split("\n") });
-  // 보이는 명령을 그대로 저장한 뒤 시작한다. 저장하지 않은 추천 명령도 눈으로 확인한 것만 실행된다.
-  const start = async (): Promise<void> => {
-    if (!tests.saved && !await send("/settings", { method: "PUT", body: JSON.stringify({ commands: tests.commands, agentAllowed: tests.agentAllowed }) })) return;
-    await send("", { method: "POST", body: JSON.stringify({ computers: picked, commands: tests.commands }) });
-  };
+  // 화면에 보이는 명령을 함께 보내, 본 것과 다른 명령은 실행되지 않게 한다.
+  const start = (): Promise<boolean> => send("", { method: "POST", body: JSON.stringify({ computers: picked, commands: tests.commands }) });
   const ready = tests.commands.tests.length > 0;
   const others = tests.computers.some((item) => item.id);
   return <section className="goal-panel assignment-panel device-test-panel"><h3>연결된 컴퓨터에서 시험</h3>

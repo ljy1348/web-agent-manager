@@ -24,8 +24,6 @@ export interface DeviceTestRun extends Omit<DeviceTestReport, "status"> {
 
 export interface DeviceTestState {
   commands: DeviceTestCommands;
-  // 저장한 명령인지. 아니면 프로젝트를 보고 고른 추천이다.
-  saved: boolean;
   // 에이전트가 저장된 명령으로 시험을 시작해도 되는지
   agentAllowed: boolean;
   computers: Array<{ id: string; name: string; online: boolean }>;

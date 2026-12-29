@@ -41,7 +41,7 @@ import { assertTaskBranch, ExternalTaskWorkspaces } from "./task-workspaces";
 import type { ChatCallerRegistry } from "./chat-caller";
 import type { ChatBrowserService } from "./chat-browser";
 import type { ChatShellService } from "./chat-shells";
-import type { DeviceTestService } from "./device-tests";
+import { awaitsDeviceTests, type DeviceTestService } from "./device-tests";
 import { canWriteFolder, inheritedRestrictions, withinRestrictions } from "./project-profile-launch";
 import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
@@ -656,6 +656,8 @@ export class AgentBridge {
   // 답을 끝냈어도 서브 에이전트가 돌고 있으면 중간 보고다. 결과를 받아 이어서 답할 때까지 기다린다(#263).
   private waitsForSubagents(chat: BridgeChat, session: HistorySession | null, since?: string): boolean {
     if (!session || ["stopped", "error"].includes(chat.status)) return false;
+    // 다른 컴퓨터에서 도는 시험(#306)의 결과를 기다리는 것도 중간 보고다.
+    if (awaitsDeviceTests(this.dependencies.database, chat.id, session.turnEndedAt)) return true;
     // CLI가 이미 쉬고 있다고 알려주면 끝 기록만 빠진 것이다.
     const alive = chat.history_file ? this.adapterById.get(chat.provider)?.hasRunningBackgroundWork?.(chat.history_file) !== false : true;
     if (alive && (session.backgroundTasks ?? []).some((task) => Date.now() - Date.parse(task.startedAt) < BACKGROUND_HOLD_MS && !(Date.parse(task.startedAt) < Date.parse(since ?? "")))) return true;

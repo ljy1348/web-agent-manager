@@ -5,7 +5,7 @@ import path from "node:path";
 import type { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { StringDecoder } from "node:string_decoder";
-import { parseDeviceTestCommands, type DeviceTestReport, type DeviceTestStep } from "../../shared/device-tests";
+import { parseDeviceTestCommands, type DeviceTestCommands, type DeviceTestReport, type DeviceTestStep } from "../../shared/device-tests";
 import { createLogger } from "../core/logger";
 import { killProcessTree } from "../core/windows-command";
 import { serverOnlyVariables } from "./chat-shells";
@@ -22,7 +22,7 @@ const TAIL_CHARS = 12_000;
 const LOG_LIMIT = 50 * 1024 * 1024;
 const MAX_FAILURES = 50;
 // 보내는 쪽이 사라진 것으로 보고 다른 업로드를 받는 시간
-const UPLOAD_IDLE_MS = 10 * 60_000;
+const UPLOAD_IDLE_MS = 60_000;
 export const MAX_CHUNK_BYTES = 32 * 1024 * 1024;
 const KEEP_RUNS = 20;
 const RUN_ID = /^[0-9a-f]{8}-[0-9a-f-]{27}$/;
@@ -36,6 +36,9 @@ const BUSY = "이 컴퓨터에서 이미 다른 시험을 돌리고 있습니다
 const httpError = (statusCode: number, message: string): Error => Object.assign(new Error(message), { statusCode });
 // 색과 커서 이동 표시를 뺀다.
 const plain = (text: string): string => text.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "");
+
+// 보여줄 단계. 명령에 적힌 비밀값은 여기서 가려, 화면·에이전트·알림·기록 어디에도 원문이 가지 않게 한다. 실행에는 원문을 쓴다.
+export const pendingSteps = (commands: DeviceTestCommands): DeviceTestStep[] => [commands.prepare, ...commands.tests].filter(Boolean).map((command) => ({ command: maskSecrets(command), status: "pending", seconds: null }));
 
 interface Active { report: DeviceTestReport; child: ChildProcess | null; stopping: boolean; done: Promise<void> }
 export interface DeviceTestRunnerDependencies { dataDir: string; homeDir: string; workspaceRoot: () => string; stepLimitMs?: number }
@@ -85,7 +88,8 @@ export class DeviceTestRunner {
     if (path.isAbsolute(inside) || inside.split(/[\\/]/).includes("..")) throw httpError(400, "시험할 폴더가 올바르지 않습니다.");
     if (!local && (this.upload?.id !== id || this.upload.busy)) throw httpError(409, "받은 코드가 없습니다. 처음부터 다시 시작해 주세요.");
     const commands = parseDeviceTestCommands(input.commands);
-    const steps = [commands.prepare, ...commands.tests].filter(Boolean).map((command): DeviceTestStep => ({ command, status: "pending", seconds: null }));
+    const lines = [commands.prepare, ...commands.tests].filter(Boolean);
+    const steps = pendingSteps(commands);
     const report: DeviceTestReport = { id: input.id, status: "running", steps, failures: [], tail: "", error: null };
     const active: Active = { report, child: null, stopping: false, done: Promise.resolve() };
     this.active = active;
@@ -94,7 +98,7 @@ export class DeviceTestRunner {
       this.forgetOld();
       const workspace = await newVerificationFolder(this.dependencies.workspaceRoot(), input.branch, (folder, branch) => checkoutBundleFile(folder, branch, local ?? this.bundle(id), true));
       this.save(report);
-      active.done = this.run(active, workspace, path.join(workspace, inside), Boolean(commands.prepare));
+      active.done = this.run(active, workspace, path.join(workspace, inside), lines, Boolean(commands.prepare));
     } catch (error) { this.active = null; throw error; } finally { if (!local) this.dropUpload(); }
     return report;
   }
@@ -118,16 +122,19 @@ export class DeviceTestRunner {
     return this.report(id);
   }
 
+  // 코드를 받거나 시험하는 중인지. 자동 업데이트가 도중에 끊지 않게 한다.
+  busy(): boolean { return this.active !== null || (this.upload !== null && Date.now() - this.upload.at < UPLOAD_IDLE_MS); }
+
   async shutdown(): Promise<void> { if (this.active) await this.stop(this.active.report.id); }
 
   // 시험을 끝까지 돌리고 상태를 확정한다. 정리하다 실패해도 다음 시험을 막지 않는다.
-  private async run(active: Active, workspace: string, cwd: string, prepared: boolean): Promise<void> {
+  private async run(active: Active, workspace: string, cwd: string, lines: string[], prepared: boolean): Promise<void> {
     const { report } = active;
     // 시험이 만드는 임시 파일과 tmux 서버가 이 컴퓨터에서 쓰는 것과 섞이지 않게 한다. 소켓 경로는 100자 남짓까지만 되어 짧게 둔다.
     const temporaryRoot = path.join(this.dependencies.homeDir, ".wam-test"); const temporary = path.join(temporaryRoot, report.id.slice(0, 8));
     try {
-      await this.runSteps(active, cwd, temporary, prepared);
-    } catch (error) { report.error = error instanceof Error ? error.message : String(error); }
+      await this.runSteps(active, cwd, temporary, lines, prepared);
+    } catch (error) { report.error = maskSecrets(error instanceof Error ? error.message : String(error)); }
     for (const step of report.steps) if (step.status === "pending" || step.status === "running") step.status = "skipped";
     const cleanups: Array<() => unknown> = [
       () => this.closeTmux(temporary),
@@ -140,7 +147,7 @@ export class DeviceTestRunner {
   }
 
   // 명령을 차례로 실행한다.
-  private async runSteps(active: Active, cwd: string, temporary: string, prepared: boolean): Promise<void> {
+  private async runSteps(active: Active, cwd: string, temporary: string, lines: string[], prepared: boolean): Promise<void> {
     const { report } = active;
     fs.mkdirSync(temporary, { recursive: true, mode: 0o700 });
     const place = fs.realpathSync(temporary);
@@ -153,7 +160,7 @@ export class DeviceTestRunner {
         if (active.stopping) break;
         step.status = "running"; this.save(report);
         const started = Date.now();
-        const code = await this.execute(active, step.command, cwd, env, output);
+        const code = await this.execute(active, lines[index], cwd, env, output);
         step.seconds = Math.round((Date.now() - started) / 1000);
         step.status = code === 0 && !active.stopping ? "passed" : "failed";
         if (code !== null && NOT_FOUND.has(code)) report.error = `실행할 프로그램을 찾지 못했습니다: ${step.command}. 이 컴퓨터에 설치돼 있는지 확인해 주세요.`;
@@ -179,7 +186,7 @@ export class DeviceTestRunner {
       }
       if (lines.length) report.tail = maskSecrets(`${report.tail}${lines.join("\n")}\n`).slice(-TAIL_CHARS);
     };
-    append(`$ ${command}\n`);
+    append(`$ ${maskSecrets(command)}\n`);
     for (const stream of [child.stdout, child.stderr]) { const decoder = new StringDecoder("utf8"); stream.on("data", (data: Buffer) => append(decoder.write(data))); }
     const closed = new Promise<void>((resolve) => { child.once("close", () => resolve()); });
     let limited = false;

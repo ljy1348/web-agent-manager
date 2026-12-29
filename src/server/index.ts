@@ -446,7 +446,7 @@ async function main(): Promise<void> {
   }
   const selfUpdate = new SelfUpdateService({
     rootDir: config.rootDir, dataDir: config.dataDir, enabled: config.updateCheckEnabled !== false, notifications, restartStopsChats: config.terminalBackend === "direct",
-    isIdle: () => !database.prepare("SELECT 1 FROM chats WHERE busy = 1 AND status IN ('starting', 'running', 'resuming') LIMIT 1").get() && !history.hasBackgroundWork(),
+    isIdle: () => !database.prepare("SELECT 1 FROM chats WHERE busy = 1 AND status IN ('starting', 'running', 'resuming') LIMIT 1").get() && !history.hasBackgroundWork() && !deviceTestRunner.busy() && !deviceTests.busy(),
     backupDatabase: (target) => { fs.rmSync(target, { force: true }); return database.backup(target); },
     restart: () => shutdown(UPDATE_EXIT_CODE),
   });

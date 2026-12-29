@@ -190,7 +190,7 @@ async function treeWithoutHeld(top: string, env: { GIT_INDEX_FILE: string }, hel
 }
 
 // 사본에 들어갈 파일을 임시 인덱스에 담는다. 사용자의 작업 폴더와 스테이징은 건드리지 않는다.
-async function withSnapshotIndex<Result>(cwd: string, source: string | null, work: (top: string, env: { GIT_INDEX_FILE: string }) => Promise<Result>): Promise<Result> {
+async function withSnapshotIndex<Result>(cwd: string, source: string | null, work: (top: string, env: { GIT_INDEX_FILE: string }) => Promise<Result>, excludes: string[] = []): Promise<Result> {
   const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
   const env = { GIT_INDEX_FILE: path.join(directory, "index") };
@@ -200,7 +200,7 @@ async function withSnapshotIndex<Result>(cwd: string, source: string | null, wor
       // 하위 모듈은 내용이 사본에 들어가지 않는다. 바뀌었는지 보려고 그 안의 설정으로 Git을 실행하지 않게 뺀다.
       const modules = [...listEntries(await rawGit(top, ["ls-files", "--stage", "-z"], env))].filter(([, entry]) => entry.startsWith("160000 ")).map(([file]) => Buffer.concat([Buffer.from(":(top,exclude,literal)"), nameBytes(file)]));
       const paths = path.join(directory, "paths");
-      fs.writeFileSync(paths, Buffer.concat([".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES, ...modules].map((item) => Buffer.concat([Buffer.from(item as string), Buffer.from("\0")]))));
+      fs.writeFileSync(paths, Buffer.concat([".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...SNAPSHOT_EXCLUDES, ...excludes, ...modules].map((item) => Buffer.concat([Buffer.from(item as string), Buffer.from("\0")]))));
       await git(top, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env, true);
       // 변환을 끈 채 담은 파일은 암호화하기 전 내용일 수 있어, 커밋된 내용으로 되돌리거나 뺀다.
       const plain = await unconverted(top, await indexChanges(top, env));
@@ -711,7 +711,7 @@ export async function sourceCommit(folder: string): Promise<string | null> {
 }
 
 // 시험할 코드를 지난 기록 없이 파일 하나로 묶는다. 나눠 보내므로 크기를 제한하지 않는다(#306).
-// commit이 null이면 커밋이 없는 폴더라, 사용자의 폴더에 Git을 만들지 않고 임시 Git으로 지금 파일을 담는다. 비밀 파일과 설치된 의존성은 뺀다.
+// commit이 null이면 지금 파일을 담고 비밀 파일과 설치된 의존성은 뺀다. 첫 커밋 전이면 그 저장소의 제외·변환 설정을 따르고, Git이 없으면 사용자의 폴더에 만들지 않고 임시 Git을 쓴다.
 export async function writeSnapshotFile(folder: string, commit: string | null, file: string): Promise<void> {
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
   const pack = async (cwd: string, tree: string, env: NodeJS.ProcessEnv): Promise<void> => {
@@ -720,12 +720,14 @@ export async function writeSnapshotFile(folder: string, commit: string | null, f
     try { await longGit(cwd, ["bundle", "create", file, ref], env); } finally { await git(cwd, ["update-ref", "-d", ref], env).catch(() => undefined); }
   };
   if (commit) return pack(folder, `${assertCommit(commit)}^{tree}`, {});
+  const dependencies = ["node_modules", "__pycache__", ".venv"].map((name) => `:(exclude,glob)**/${name}/**`);
+  if (await git(folder, ["rev-parse", "--git-dir"]).catch(() => null)) return withSnapshotIndex(folder, null, async (top, env) => pack(top, await git(top, ["write-tree"], env), {}), dependencies);
   const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "wam-snapshot-"));
   try {
     const env = { GIT_DIR: path.join(temporary, "git"), GIT_WORK_TREE: folder };
     await git(folder, ["init", "--quiet"], env);
     const paths = path.join(temporary, "paths");
-    fs.writeFileSync(paths, [".", ...[ATTACHMENTS_DIRNAME, "node_modules", "__pycache__", ".venv"].map((name) => `:(exclude,glob)**/${name}/**`), ...SNAPSHOT_EXCLUDES].map((item) => `${item}\0`).join(""));
+    fs.writeFileSync(paths, [".", `:(exclude,glob)**/${ATTACHMENTS_DIRNAME}/**`, ...dependencies, ...SNAPSHOT_EXCLUDES].map((item) => `${item}\0`).join(""));
     await longGit(folder, ["add", "--all", `--pathspec-from-file=${paths}`, "--pathspec-file-nul"], env);
     await pack(folder, await git(folder, ["write-tree"], env), env);
   } finally { fs.rmSync(temporary, { recursive: true, force: true }); }
