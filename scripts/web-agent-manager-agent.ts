@@ -77,8 +77,8 @@ const TOOL_DEFINITIONS = [
   {
     name: "web_agent_manager_list_projects",
     annotations: READ_ONLY_ANNOTATIONS,
-    description: "web-agent-manager에 등록된 프로젝트를 조회합니다.",
-    inputSchema: { type: "object", properties: {}, additionalProperties: false },
+    description: "web-agent-manager에 등록된 프로젝트를 조회합니다. computer를 넣으면 연결된 다른 컴퓨터의 프로젝트를 보여 줍니다.",
+    inputSchema: { type: "object", properties: { computer: { type: "string", maxLength: 80, description: "다른 컴퓨터의 프로젝트를 볼 때 그 이름." } }, additionalProperties: false },
   },
   {
     name: "web_agent_manager_list_chats",
@@ -145,7 +145,7 @@ const TOOL_DEFINITIONS = [
       type: "object",
       properties: {
         computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). \"auto\"면 work에 맞는 컴퓨터를 연결된 컴퓨터까지 포함해 고릅니다. 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
-        remoteProjectPath: { type: "string", description: "그 컴퓨터에 같은 저장소가 여러 개일 때 쓸 프로젝트 경로." },
+        remoteProjectPath: { type: "string", description: "그 컴퓨터에서 일할 프로젝트 경로(web_agent_manager_list_projects에 computer를 넣어 확인). 비우면 같은 저장소를 찾고, 없으면 빈 새 폴더에서 시작합니다." },
         targetChatId: { type: "integer" },
         sourceChatId: { type: "integer" },
         parentDelegationId: { type: "string" },
@@ -171,7 +171,7 @@ const TOOL_DEFINITIONS = [
       type: "object",
       properties: {
         computer: { type: "string", maxLength: 80, description: "작업을 맡길 연결된 다른 컴퓨터의 이름(web_agent_manager_list_computers). \"auto\"면 work에 맞는 컴퓨터를 연결된 컴퓨터까지 포함해 고릅니다. 비우면 이 컴퓨터에서 실행합니다. targetChatId는 그 컴퓨터의 채팅 번호로 봅니다." },
-        remoteProjectPath: { type: "string", description: "그 컴퓨터에 같은 저장소가 여러 개일 때 쓸 프로젝트 경로." },
+        remoteProjectPath: { type: "string", description: "그 컴퓨터에서 일할 프로젝트 경로(web_agent_manager_list_projects에 computer를 넣어 확인). 비우면 같은 저장소를 찾고, 없으면 빈 새 폴더에서 시작합니다." },
         targetChatId: { type: "integer" },
         sourceChatId: { type: "integer" },
         parentDelegationId: { type: "string" },

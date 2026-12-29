@@ -1,3 +1,4 @@
+import fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeGitRemote } from "../src/server/services/remote-delegation";
 import { parseRoutingSettings } from "../src/server/services/work-router";
@@ -135,9 +136,28 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
   });
 
+  it("같은 프로젝트가 없는 컴퓨터를 직접 정하면 채팅마다 빈 새 폴더에서 시작한다 (#325)", async () => {
+    const sent = await send({ projectId: 2 }); await send({ projectId: 2, prompt: "앱을 빌드해 주세요." });
+    const chats = pc.database.prepare("SELECT c.worktree_path AS folder, p.projectless FROM chats c JOIN projects p ON p.id = c.project_id ORDER BY c.id").all() as Array<{ folder: string; projectless: number }>;
+    expect(chats.map((chat) => chat.projectless)).toEqual([1, 1]); expect(new Set(chats.map((chat) => chat.folder)).size).toBe(2);
+    for (const chat of chats) expect(fs.readdirSync(chat.folder)).toEqual([]);
+    expect(pc.state.received[0].text).toContain("빈 새 폴더에서 시작했습니다");
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } });
+    // 모델을 맡겨 고르는 요청도 컴퓨터를 직접 정했으면 같다. 명령에는 안내를 붙이지 않는다.
+    expect(await send({ projectId: 2, provider: undefined, work: { kind: "implement", difficulty: "easy" } })).toMatchObject({ route: { computerId: "node-1" } });
+    // 나눠 맡긴 코드 작업은 같은 저장소가 있어야 한다.
+    await expect(main.remote.send({ computer: "맥미니", provider: "codex", prompt: "나눈 작업" }, { sourceChatId: 7, depth: 1, project: { id: 2, name: "notes", path: main.directory(2) }, workspaceBranch: "wam/task/x" })).rejects.toThrow('"notes" 프로젝트가 없습니다');
+  });
+
+  it("다른 컴퓨터의 프로젝트를 보고 메인에 없는 프로젝트에도 맡긴다 (#325)", async () => {
+    const { projects } = await main.bridge.execute({ method: "projects.list", params: { computer: "맥미니" } }) as { projects: Array<{ name: string; path: string }> };
+    expect(projects.map((project) => project.name).sort()).toEqual(["memo", "shop", "shop-work"]);
+    await send({ remoteProjectPath: projects.find((project) => project.name === "memo")!.path });
+    expect(pc.database.prepare("SELECT p.name FROM chats c JOIN projects p ON p.id = c.project_id").all()).toEqual([{ name: "memo" }]);
+  });
+
   it("맡길 수 없으면 이유를 알려 주고 아무 채팅도 만들지 않는다", async () => {
     await expect(send({ computer: "없는 PC" })).rejects.toThrow("가능한 컴퓨터: 맥미니");
-    await expect(send({ projectId: 2 })).rejects.toThrow('"notes" 프로젝트가 없습니다');
     await expect(send({ remoteProjectPath: "/etc" })).rejects.toThrow("등록된 프로젝트가 아닙니다");
     link.online = false;
     await expect(send()).rejects.toThrow("연결하지 못했습니다");

@@ -51,7 +51,7 @@ npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call delegation.sen
 ## 다른 컴퓨터에 맡기기
 
 - 사용자가 다른 컴퓨터에서 하라고 하면 `web_agent_manager_list_computers`로 이름, 연결 상태, 도커 상태를 확인하고, 위임 도구에 `computer`를 넣는다. 사용자가 말하지 않았으면 이 컴퓨터에서 한다.
-- 그 컴퓨터에 같은 저장소가 프로젝트로 등록돼 있어야 한다. 같은 저장소가 여러 개라는 오류가 나오면 `remoteProjectPath`로 고른다. 모델을 정하려면 `web_agent_manager_list_models`에도 `computer`를 넣어 그쪽 목록을 확인한다.
+- 같은 저장소의 프로젝트를 찾아 거기서 시작한다. 없으면 빈 새 폴더에서 시작하므로, 코드가 필요하면 받을 저장소 주소와 브랜치를 프롬프트에 적는다. 앱 빌드나 컴퓨터 점검처럼 프로젝트와 상관없는 일도 맡길 수 있다. 다른 프로젝트에서 시키거나 같은 저장소가 여러 개라는 오류가 나오면 `web_agent_manager_list_projects`에 `computer`를 넣어 경로를 확인하고 `remoteProjectPath`로 정한다. `computer: "auto"`와 오케스트레이션은 같은 저장소가 있는 컴퓨터만 고른다. 모델을 정하려면 `web_agent_manager_list_models`에도 `computer`를 넣어 그쪽 목록을 확인한다.
 - 그 컴퓨터에는 지금 폴더의 커밋하지 않은 변경이 없다. 필요한 변경은 먼저 브랜치로 올리거나 프롬프트에 적고, 기준이 되는 브랜치와 커밋을 알려 준다.
 - 바뀐 파일도 그 컴퓨터에 남는다. 결과를 여기에서 써야 하면 브랜치 이름을 정해 주고 푸시까지 시킨다. 푸시를 사용자가 허락하지 않았으면 먼저 묻는다.
 - 이어서 시킬 때는 `computer`와 그 컴퓨터의 `targetChatId`를 함께 넣는다. 채팅 번호는 컴퓨터마다 따로다.

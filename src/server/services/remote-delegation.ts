@@ -35,7 +35,7 @@ interface RemoteRow {
 const NO_QUESTIONS_ANSWER = "이 작업에서는 부모 채팅에 물을 수 없습니다. 받은 자료만으로 답하고, 확인하지 못한 것은 못 했다고 적으세요.";
 
 interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean }
-interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown }
+interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown; optional?: unknown }
 
 interface RemoteDependencies {
   database: AppDatabase;
@@ -66,10 +66,16 @@ async function gitRemote(directory: string): Promise<string | null> {
   } catch { return null; }
 }
 
-// 다른 컴퓨터에서 같은 프로젝트를 찾을 때 쓸 정보를 만든다.
-export async function projectHint(project: { name: string; path: string }, remoteProjectPath: unknown): Promise<ProjectHint> {
-  return { name: project.name, remoteUrl: await gitRemote(project.path), ...(typeof remoteProjectPath === "string" && remoteProjectPath ? { path: remoteProjectPath } : {}) };
+// 다른 컴퓨터에서 같은 프로젝트를 찾을 때 쓸 정보를 만든다. optional이면 같은 프로젝트가 없어도 새 폴더에서 시작한다(#325).
+export async function projectHint(project: { name: string; path: string }, remoteProjectPath: unknown, optional = false): Promise<ProjectHint> {
+  return { name: project.name, remoteUrl: await gitRemote(project.path), ...(optional ? { optional } : {}), ...(typeof remoteProjectPath === "string" && remoteProjectPath ? { path: remoteProjectPath } : {}) };
 }
+
+// 이 컴퓨터에 같은 프로젝트가 없다는 오류. 프로젝트와 상관없는 일이면 새 폴더에서 시작할 수 있다(#325).
+export class NoMatchingProjectError extends Error {}
+
+// 같은 프로젝트가 없어도 되는 요청인지 본다.
+export const allowsNoProject = (hint: unknown, error: unknown): boolean => error instanceof NoMatchingProjectError && (hint as ProjectHint | null)?.optional === true;
 
 // 메인의 프로젝트와 같은 프로젝트를 이 컴퓨터에서 찾는다. 엉뚱한 폴더에서 작업하지 않도록 확실할 때만 고른다(#168).
 export async function resolveMatchingProject(database: AppDatabase, hint: unknown): Promise<number> {
@@ -91,7 +97,7 @@ export async function resolveMatchingProject(database: AppDatabase, hint: unknow
   }
   if (candidates.length === 1) return candidates[0].id;
   if (candidates.length) throw new Error(`같은 프로젝트가 여러 개라 고를 수 없습니다. remoteProjectPath로 지정하세요: ${candidates.map((item) => item.path).join(", ")}`);
-  throw new Error(`이 컴퓨터에 "${String(name ?? "")}" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.`);
+  throw new NoMatchingProjectError(`이 컴퓨터에 "${String(name ?? "")}" 프로젝트가 없습니다. 같은 저장소를 프로젝트로 등록한 뒤 다시 맡기세요.`);
 }
 
 // 프로젝트의 채팅이 다른 컴퓨터에 맡긴 작업 목록. 화면에 보일 값만 고른다.
@@ -131,6 +137,15 @@ export class RemoteDelegationService {
     return { computer: node.name, ...body };
   }
 
+  // 다른 컴퓨터에 등록된 프로젝트. 메인에 없는 프로젝트에도 path로 맡길 수 있게 한다(#325).
+  async projects(params: Record<string, unknown>): Promise<unknown> {
+    const node = this.findComputer(params.computer);
+    const reply = await this.dependencies.federation.request(node.id, "/projects", "GET", undefined, STATUS_TIMEOUT_MS);
+    const body = parseReply(reply.body) as { projects?: Array<Record<string, unknown>>; error?: string };
+    if (!Array.isArray(body.projects)) throw new Error(body.error ?? "그 컴퓨터의 프로젝트를 읽지 못했습니다.");
+    return { computer: node.name, projects: body.projects.map(({ name, path, updated_at }) => ({ name, path, updated_at })) };
+  }
+
   // 이름이나 번호로 연결된 컴퓨터를 찾는다.
   findComputer(value: unknown): { id: string; name: string } {
     const wanted = String(value).trim();
@@ -157,7 +172,7 @@ export class RemoteDelegationService {
     const targetChatId = Number(params.targetChatId) || null;
     const previous = targetChatId ? database.prepare("SELECT project_id FROM remote_delegations WHERE node_id = ? AND remote_chat_id = ? LIMIT 1").get(node.id, targetChatId) as { project_id: number | null } | undefined : undefined;
     // 확인용 폴더를 따로 보냈으면 그 컴퓨터에 같은 프로젝트가 없어도 된다(#211).
-    const project = context.project && !context.workspaceFolder && await projectHint(context.project, params.remoteProjectPath);
+    const project = context.project && !context.workspaceFolder && await projectHint(context.project, params.remoteProjectPath, !context.workspaceBranch);
     const request = {
       idempotencyKey: `main:${id}`, prompt, depth: context.depth, project, targetChatId, provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId,
       ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}), ...(context.route?.reviewer ? { reviewer: true } : {}),

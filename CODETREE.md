@@ -244,7 +244,7 @@
 | `src/client/components/ActionMenu.tsx` | `ActionMenu` | 버튼을 눌러 여는 메뉴. 항목을 고르거나 바깥을 누르거나 Esc를 누르면 닫힌다(#130) |
 | `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 옆 상세 정보 칸. 상태·모델 설정·브랜치·뒤 작업·바뀐 파일·한도를 모으고, 작업 중에는 20초마다 바뀐 파일을 다시 읽는다(#130) 오케스트레이션을 켜고 끄는 `OrchestrationToggle`도 있다(#170). |
 | `src/client/use-composer-open.ts` | `useComposerOpen` | 채팅 입력창을 쓰는 동안만 펼친다. 누르고 있던 손을 뗀 뒤에 줄여 클릭이 빗나가지 않게 한다(#159). `collapse`는 대화를 스크롤할 때 바로 줄인다(#189) |
-| `src/client/use-other-computer-chats.ts`, `tests/e2e/other-computer-chats.spec.ts` | `useOtherComputerChats`, `useProjectChatsElsewhere` | 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅과 권한 요청, 같은 프로젝트의 채팅을 모은다(#193·#196·#297) |
+| `src/client/use-other-computer-chats.ts`, `tests/e2e/other-computer-chats.spec.ts` | `useOtherComputerChats`, `useProjectChatsElsewhere` | 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅과 권한 요청, 같은 프로젝트의 채팅을 모은다(#193·#196·#297). 컴퓨터마다 마지막으로 본 채팅을 기억해 옮길 때 바로 보여 준다. 화면이 비지 않는지는 `tests/e2e/computer-switch-steady.spec.ts`가 본다(#324) |
 | `src/client/components/AttentionPanel.tsx`, `tests/e2e/attention-panel.spec.ts` | `AttentionPanel`, `AttentionRequests` | 모든 컴퓨터의 권한 요청에 한곳에서 답하는 `답변 필요` 창. 대시보드도 같은 목록을 쓴다(#297). 정한 컴퓨터로 보내는 호출은 `api.ts`의 `apiOn` |
 | `src/client/use-catch-up.ts`, `tests/e2e/chat-catch-up.spec.ts` | `useCatchUp`, `firstNewReply` | 앱에 돌아왔을 때 최신 내용을 받는 중인지와 새 답변이 시작되는 자리를 정한다(#260). |
 | `src/client/features/chat/QuickPromptMenu.tsx` | `QuickPromptMenu` | 자주 쓰는 문구를 골라 넣거나 바로 보내고, 추가·수정·삭제한다(#160) |
@@ -257,7 +257,7 @@
 | `scripts/check-direct-nat.sh`, `scripts/check-direct-nat.ts` | - | 공유기 두 대를 흉내 내 직접 통신을 확인하는 시험. 관리자 권한이 필요해 GitHub Actions에서 돌린다(#167) |
 | `src/server/services/tunnel-uplink.ts` | `TunnelUplink`, `isTunnelSocket` | 추가한 컴퓨터 쪽 통로. 메인으로 먼저 접속하고 끊기면 다시 건다(#167) |
 | `src/server/services/tunnel-crypto.ts` | `deriveTunnelSecrets`, `formatPairingLink`, `secureMainSide`, `securePcSide` | 통로의 열쇠 만들기, 링크 형식, 종단간 암호화(#167) |
-| `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 멈추면 그쪽 채팅도 닫고, 끊겨 있으면 이어졌을 때 닫는다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾는다(#168) |
+| `src/server/services/remote-delegation.ts` | `RemoteDelegationService`, `resolveMatchingProject`, `listRemoteDelegations` | 연결된 다른 컴퓨터에 작업을 맡기고 질문·결과를 가져온다. 멈추면 그쪽 채팅도 닫고, 끊겨 있으면 이어졌을 때 닫는다. 맡은 쪽에서는 같은 저장소의 프로젝트를 찾고(#168), 없으면 `allowsNoProject`일 때 `프로젝트 없음`의 새 폴더에서 시작한다. `projects`는 다른 컴퓨터의 프로젝트를 보여 준다(#325) |
 | `src/server/services/remote-delegation.ts` | `maybeDelivered` | 맡기는 요청의 오류가 접속 실패인지, 이미 닿았을 수 있는 끊김인지 구분한다 |
 | `src/server/services/orchestration.ts` | `OrchestrationService`, `parseTasks`, `chatAttention` | 큰 작업을 나눠 순서·동시 실행 수를 지키며 맡기고, 한도·종료·끊김을 구분해 다시 맡기고, 끝난 코드를 한 브랜치에 모아 부모에게 알린다(#170) |
 | `src/server/services/task-workspaces.ts` | `ExternalTaskWorkspaces`, `mergeBranch`, `exportBranch`, `importBranch`, `exportHead`, `checkoutBundle`, `hideManagedFiles`, `uncommittedFiles`, `codeAge`, `codePlaces`, `findCode`, `localFiles`, `committedFiles`, `contentIds`, `stillHeld`, `repositoryPath`, `filesCommittedIn`, `filesWithMarks`, `contentMarks`, `unconvertedFiles`, `blobSizes`, `snapshotEntries`, `stashedFiles`, `committedVersions`, `plainIds`, `within`, `rawName` | 나눈 작업의 브랜치 합치기와, GitHub 없이 컴퓨터끼리 커밋만 주고받는 처리(#170). 같은 저장소의 브랜치·작업 폴더 목록과 찾기(#262) |

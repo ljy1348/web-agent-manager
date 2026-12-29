@@ -102,6 +102,7 @@ export async function connect(here: Installation, pc: Installation) {
   pc.database.prepare("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')").run();
   app.get("/federation/ping", (_request, response) => response.json({ protocol: 1 }));
   app.use(createAgentDelegationRouter(pc.database, pc.bridge()));
+  app.get("/projects", (_request, response) => response.json({ projects: pc.database.prepare("SELECT * FROM projects WHERE active = 1").all() }));
   app.get("/chats/:id", (request, response) => { const chat = pc.database.prepare("SELECT * FROM chats WHERE id = ?").get(request.params.id); if (!chat) throw new Error("채팅을 찾을 수 없습니다."); response.json({ chat }); });
   app.post("/chats/:id/stop", (request, response, next) => { void pc.sessions.stop(Number(request.params.id), null).then(() => response.status(204).end(), next); });
   app.use((error: Error, _request: express.Request, response: express.Response, _next: express.NextFunction) => { response.status(400).json({ error: error.message }); });

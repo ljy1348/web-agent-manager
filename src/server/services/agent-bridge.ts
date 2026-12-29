@@ -19,7 +19,7 @@ import { createCapacityReader, type ServerCapacity } from "../core/server-capaci
 import { normalizePrompt } from "../core/prompt-match";
 import { DiscussionService } from "./agent-discussion";
 import { askParentFooter, DelegationQuestionService } from "./delegation-questions";
-import { REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService, projectHint } from "./remote-delegation";
+import { allowsNoProject, REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService, projectHint } from "./remote-delegation";
 import type { WorkRouter, WorkRouteResult } from "./work-router";
 import type { AgentAccountService } from "./agent-accounts";
 import type { FederationService } from "./federation";
@@ -33,6 +33,7 @@ import { SecurityScanService } from "./security-scan";
 import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, placeOptions, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
+import { createProjectlessWorkspace } from "./projectless";
 import { cleanVerificationWorkspaces, createVerificationWorkspace, requireVerificationWorkspace } from "./verification-workspaces";
 import type { Notifier } from "./notifier";
 import type { SharedMemoryService } from "./shared-memory";
@@ -47,6 +48,8 @@ import { assertDelegablePrompt } from "../routes/tool-routes";
 import { promptCommandKind } from "../../shared/prompt-input";
 
 const MAX_REQUEST_BYTES = 1024 * 1024;
+// 같은 프로젝트가 없는 컴퓨터에서 시작한 자식에게 알리는 글(#325).
+const NO_PROJECT_NOTE = "[WAM 안내] 이 컴퓨터에는 부모 채팅과 같은 프로젝트가 등록돼 있지 않아 빈 새 폴더에서 시작했습니다. 코드가 필요하면 위 내용에 적힌 저장소를 받아 쓰고, 어느 폴더에서 작업했는지 결과에 적으세요.";
 const MAX_CONTEXT_MESSAGES = 200;
 const MAX_DELEGATION_DEPTH = 4;
 const DEFAULT_DELEGATION_TIMEOUT_SECONDS = 300;
@@ -441,7 +444,7 @@ export class AgentBridge {
     const params = request.params ?? {};
     switch (request.method) {
       case "ping": return { ready: true };
-      case "projects.list": return this.listProjects();
+      case "projects.list": return this.wantsRemote(params) && this.dependencies.remote ? this.dependencies.remote.projects(params) : this.listProjects();
       case "chats.list": return this.listChats(params);
       case "models.list": return this.wantsRemote(params) && this.dependencies.remote ? this.dependencies.remote.models(params) : this.listModels(params);
       case "context.get": return this.getContext(params);
@@ -528,7 +531,7 @@ export class AgentBridge {
     const computer = automatic ? undefined : text(params.computer);
     const route = await router.route(params.work, {
       includeRemote: automatic, computerId: computer && this.dependencies.remote ? this.dependencies.remote.findComputer(computer).id : undefined,
-      project: automatic || computer ? await projectHint(project, params.remoteProjectPath) : undefined, chatId: this.resolveSourceChatId(params) ?? undefined,
+      project: automatic || computer ? await projectHint(project, params.remoteProjectPath, !automatic) : undefined, chatId: this.resolveSourceChatId(params) ?? undefined,
       provider: params.provider as Provider | undefined, model: text(params.model), effort: text(params.effort), account: text(params.account),
     });
     const sent = await send({
@@ -547,7 +550,7 @@ export class AgentBridge {
   // 메인이 맡길 곳을 고를 때 쓰는 이 컴퓨터의 사양·한도와, 같은 프로젝트가 있는지를 알려 준다(#169).
   async capacity(project: unknown): Promise<unknown> {
     if (!this.dependencies.router) throw new Error("이 서버에서는 자동 선택을 쓸 수 없습니다.");
-    const problem = project ? await resolveMatchingProject(this.dependencies.database, project).then(() => null, (error: Error) => error.message) : null;
+    const problem = project ? await resolveMatchingProject(this.dependencies.database, project).then(() => null, (error: Error) => allowsNoProject(project, error) ? null : error.message) : null;
     return { ...await this.dependencies.router.describe(), problem };
   }
 
@@ -632,14 +635,21 @@ export class AgentBridge {
       return this.sendDelegation({ prompt: params.prompt, idempotencyKey: params.idempotencyKey, projectId: project.id, provider: params.provider, createNew: true },
         { allowQuestions: false, external: { parent, depth }, worktree: { path: requireVerificationWorkspace(this.dependencies.database, params.workspaceFolder), branch: assertTaskBranch(params.workspaceBranch) } });
     }
-    const projectId = Number(params.targetChatId) ? undefined : await resolveMatchingProject(this.dependencies.database, params.project);
+    let prompt = params.prompt;
+    const projectId = Number(params.targetChatId) ? undefined : await resolveMatchingProject(this.dependencies.database, params.project).catch((error: unknown) => {
+      const empty = allowsNoProject(params.project, error) ? this.dependencies.projectlessProject?.() : null;
+      if (!empty) throw error;
+      // 슬래시 명령은 뒤에 글을 붙이면 명령 인자가 바뀐다.
+      if (typeof prompt === "string" && !prompt.trim().startsWith("/")) prompt = `${prompt.trim()}\n\n${NO_PROJECT_NOTE}`;
+      return empty.id;
+    });
     // 나눠 맡긴 작업이면 메인이 미리 만들게 한 전용 폴더에서 한다(#170).
     const branch = params.workspaceBranch ? assertTaskBranch(params.workspaceBranch) : null;
     const worktree = branch && projectId && this.dependencies.workspaces ? { path: await this.dependencies.workspaces.ensureTaskWorktree(projectId, branch, null), branch } : undefined;
     if (branch && !worktree) throw new Error("그 컴퓨터의 WAM이 나눠 맡긴 작업을 지원하지 않습니다.");
     // 받은 값 가운데 위임에 필요한 것만 넘긴다. 이 컴퓨터의 채팅을 부모로 꾸밀 수 없게 부모 번호는 받지 않는다.
     return this.sendDelegation({
-      prompt: params.prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
+      prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
       provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId, createNew: true,
     }, { allowQuestions: params.noQuestions !== true, external: { parent, depth, reviewer: params.reviewer === true }, worktree });
   }
@@ -914,6 +924,12 @@ export class AgentBridge {
     `).run(projectId, provider, accountId, placeholder, `새 ${adapter.displayLabel} 채팅`, worktree?.path ?? null, worktree?.branch || null, restrictions);
     const chatId = Number(created.lastInsertRowid);
     this.dependencies.database.prepare("UPDATE chats SET tmux_name = ? WHERE id = ?").run(`web_agent_manager_chat_${chatId}`, chatId);
+    const project = this.dependencies.database.prepare("SELECT path, projectless FROM projects WHERE id = ?").get(projectId) as { path: string; projectless: number };
+    if (project.projectless && !worktree) {
+      // 프로젝트 없는 채팅끼리 파일이 섞이지 않게 채팅마다 새 폴더를 쓴다(#104).
+      try { this.dependencies.database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(createProjectlessWorkspace(project.path, chatId), chatId); }
+      catch (error) { this.dependencies.database.prepare("DELETE FROM chats WHERE id = ?").run(chatId); throw error; }
+    }
     if (launchModel) {
       if (!this.dependencies.sessions.setLaunchModel) throw new Error("이 서버는 위임 채팅의 모델 지정을 지원하지 않습니다.");
       this.dependencies.sessions.setLaunchModel(chatId, launchModel);
