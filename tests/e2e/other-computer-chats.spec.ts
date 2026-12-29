@@ -158,6 +158,8 @@ test("대시보드와 설정은 늘 메인을 보여주고, 채팅으로 돌아�
   await group.getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
   await expect(page.getByText("맥에서 온 답변")).toBeVisible();
   await tab("대시보드").click();
+  // 크롬은 방문 기록에 넣은 값을 조금 늦게 저장한다. 누르자마자 새로고침하면 값이 사라진다.
+  await page.waitForTimeout(1_000);
   await page.reload();
   await expect(page.locator(".computer-name")).toHaveText("메인");
   await tab("설정").click();
@@ -169,6 +171,29 @@ test("대시보드와 설정은 늘 메인을 보여주고, 채팅으로 돌아�
   // 예전 주소로 들어와도 대시보드는 메인이다.
   await page.goto("/?node=mac&tab=overview");
   await expect(page.locator(".computer-name")).toHaveText("메인");
+});
+
+test("보던 컴퓨터의 연결이 지워졌으면 채팅 탭은 메인을 열고, 뒤로 가기가 맴돌지 않는다 (#308)", async ({ page }) => {
+  await open(page, 1440, 900);
+  const tab = (name: string) => page.locator("header nav").getByRole("button", { name, exact: true });
+  await page.locator(".active-chats-group:visible").getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  await tab("대시보드").click();
+  await page.route("**/api/federation/nodes", (route) => route.fulfill({ json: { nodes: [] } }));
+  await page.waitForTimeout(1_000);
+  await page.reload();
+  await expect(page.locator(".active-chats-group:visible, .dash-now-row").first()).toBeVisible();
+  await tab("채팅").click();
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+  expect(new URL(page.url()).searchParams.get("node")).toBeNull();
+  await page.goBack();
+  await expect(tab("대시보드")).toHaveClass(/active/);
+  // 지워진 컴퓨터의 옛 주소는 메인으로 바뀌고 기록에 남지 않는다.
+  await page.goBack();
+  await expect.poll(() => new URL(page.url()).searchParams.get("node")).toBeNull();
+  await page.goBack();
+  await expect.poll(() => new URL(page.url()).searchParams.get("node")).toBeNull();
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
 });
 
 test("컴퓨터를 바꾸면 앞 채팅의 대기 글을 바로 치운다 (#308)", async ({ page }) => {

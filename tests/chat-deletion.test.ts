@@ -115,8 +115,10 @@ describe("채팅 삭제를 뒤에서 마무리(#112)", () => {
     expect(deletion.request([target.id], true, admin, "r1")).toEqual([target.id]);
     await deletion.settled();
     value.dirty.clear();
-    expect(deletion.request([target.id], true, admin, "r1")).toEqual([target.id]);
-    await deletion.settled();
+    // 그 사이 서버를 다시 켰어도 같다.
+    const restarted = value.makeDeletion();
+    expect(restarted.request([target.id], true, admin, "r1")).toEqual([target.id]);
+    await restarted.settled();
     expect(value.ids()).toEqual([target.id]);
     // 사용자가 다시 누른 삭제는 새 요청이다.
     deletion.request([target.id], true, admin, "r2");

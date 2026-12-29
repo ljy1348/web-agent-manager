@@ -9,7 +9,6 @@ import type { SessionManager } from "./session-manager";
 
 const log = createLogger("chat-deletion");
 const MAX_CHATS_PER_REQUEST = 1_000;
-const MAX_REMEMBERED_REQUESTS = 500;
 
 interface PendingChat { id: number; provider: string; provider_session_id: string | null; title: string; status: string; delete_backup: number; delete_requested_by: number | null }
 
@@ -18,8 +17,6 @@ interface PendingChat { id: number; provider: string; provider_session_id: strin
 export class ChatDeletionService {
   private draining: Promise<void> | null = null;
   private closed = false;
-  // 이미 받은 요청의 결과. 늦게 도착한 같은 요청이 되돌아온 채팅을 다시 지우지 않게 한다(#308).
-  private readonly answered = new Map<string, number[]>();
 
   constructor(
     private readonly database: AppDatabase,
@@ -36,15 +33,19 @@ export class ChatDeletionService {
       throw new Error("삭제할 채팅 번호가 올바르지 않습니다.");
     }
     const key = typeof requestId === "string" && requestId && requestId.length <= 100 ? `${user.id}:${requestId}` : null;
-    const before = key === null ? undefined : this.answered.get(key);
-    if (before) return before;
+    // 늦게 도착한 같은 요청이 되돌아온 채팅을 다시 지우지 않게, 받은 요청의 결과를 서버를 다시 켜도 남겨 둔다(#308).
+    const before = key === null ? undefined : this.database.prepare("SELECT accepted_json AS accepted FROM chat_delete_requests WHERE id = ?").get(key) as { accepted: string } | undefined;
+    if (before) return JSON.parse(before.accepted) as number[];
     const mark = this.database.prepare(`UPDATE chats SET delete_requested_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), delete_backup = ?,
       delete_requested_by = ?, delete_error = NULL WHERE id = ? AND delete_requested_at IS NULL`);
-    const accepted = this.database.transaction(() => [...new Set(chatIds as number[])].filter((id) => mark.run(backup ? 1 : 0, user.id, id).changes > 0))();
-    if (key !== null) {
-      this.answered.set(key, accepted);
-      if (this.answered.size > MAX_REMEMBERED_REQUESTS) this.answered.delete(this.answered.keys().next().value!);
-    }
+    const accepted = this.database.transaction(() => {
+      const marked = [...new Set(chatIds as number[])].filter((id) => mark.run(backup ? 1 : 0, user.id, id).changes > 0);
+      if (key !== null) {
+        this.database.prepare("INSERT INTO chat_delete_requests(id, accepted_json) VALUES (?, ?)").run(key, JSON.stringify(marked));
+        this.database.prepare("DELETE FROM chat_delete_requests WHERE created_at < datetime('now', '-7 days')").run();
+      }
+      return marked;
+    })();
     for (const chatId of accepted) this.realtime.broadcast("chat_deleted", { chatId, reason: "delete_requested" });
     this.drain();
     return accepted;

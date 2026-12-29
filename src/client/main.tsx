@@ -417,7 +417,8 @@ function App(): React.ReactElement {
   useEffect(() => {
     if (!computersLoaded || !activeNodeId) return;
     if (!connectedComputers.some((node) => node.id === activeNodeId)) {
-      selectComputer(null, { tab: tabRef.current === "computers" ? "chat" : tabRef.current });
+      // 열 수 없는 주소를 기록에 남기면 뒤로 갈 때마다 다시 거친다(#308).
+      selectComputer(null, { tab: tabRef.current === "computers" ? "chat" : tabRef.current }, null, "replace");
     }
   }, [computersLoaded, connectedComputers, activeNodeId]);
 
@@ -479,7 +480,7 @@ function App(): React.ReactElement {
     window.dispatchEvent(new PopStateEvent("popstate"));
   }
   // 활성 워크스페이스 컴퓨터를 전환하고 원격·로컬 상태를 깨끗이 교체한다.
-  function selectComputer(nextNodeId: string | null, options: ComputerWorkspaceLaunch = {}, left: NavigationLocation | null = null): void {
+  function selectComputer(nextNodeId: string | null, options: ComputerWorkspaceLaunch = {}, left: NavigationLocation | null = null, mode: "push" | "replace" = "push"): void {
     const normalized = nextNodeId && nextNodeId.trim() ? nextNodeId.trim() : null;
     const currentNodeId = activeNodeIdRef.current;
     const wantedTab: Tab = options.tab ?? (tabRef.current === "computers" ? "chat" : tabRef.current);
@@ -521,7 +522,7 @@ function App(): React.ReactElement {
     tabRef.current = nextTab;
     setTab(nextTab);
     if (options.openProjectDialog) setShowProjectDialog(true);
-    syncNavigation("push", { nodeId: normalized, tab: nextTab, projectId: options.projectId ?? null, chatId: null, filePath: null });
+    syncNavigation(mode, { nodeId: normalized, tab: nextTab, projectId: options.projectId ?? null, chatId: null, filePath: null });
   }
 
   // 통합 프로젝트 선택기에서 어느 컴퓨터의 프로젝트든 바로 열어 전환한다.
@@ -544,6 +545,8 @@ function App(): React.ReactElement {
       const left: NavigationLocation = { nodeId: activeNodeIdRef.current, tab: tabRef.current, chatId: chatRef.current?.id ?? targetChatIdRef.current, projectId: projectRef.current?.id ?? null, filePath: fileTargetRef.current?.path ?? null };
       return selectComputer(null, { tab: nextTab }, left);
     }
+    // 그 사이 연결을 지운 컴퓨터의 채팅은 다시 열지 않는다(#308).
+    if (computersLoaded && leftWorkRef.current?.nodeId && !connectedComputers.some((node) => node.id === leftWorkRef.current?.nodeId)) leftWorkRef.current = null;
     const left = leftWorkRef.current;
     if (left && !MAIN_TABS.has(nextTab)) return showLocation({ ...left, tab: nextTab, filePath: nextTab === "files" ? left.filePath ?? "" : null });
     tabRef.current = nextTab;
@@ -1219,15 +1222,18 @@ function App(): React.ReactElement {
     const data = await apiOn(from.nodeId, path, { method: "POST", body: JSON.stringify(body) });
     return showNewChat(data.chat, from);
   }
+  // 다른 탭에 다녀왔는지 알아보는 번호. 돌아온 탭의 이름만으로는 알 수 없다(#308).
+  const tabVisitRef = useRef(0);
+  useEffect(() => { tabVisitRef.current += 1; }, [tab]);
   // 기다리기 전에 보고 있던 곳. 기다린 뒤 그대로인지 비교한다.
-  function whereNow(): { nodeId: string | null; selectionVersion: number; tab: Tab } {
-    return { nodeId: activeNodeIdRef.current, selectionVersion: selectionVersionRef.current, tab: tabRef.current };
+  function whereNow(): { nodeId: string | null; selectionVersion: number; tab: Tab; tabVisit: number } {
+    return { nodeId: activeNodeIdRef.current, selectionVersion: selectionVersionRef.current, tab: tabRef.current, tabVisit: tabVisitRef.current };
   }
   // 만들거나 복원한 채팅을 목록에 넣고 연다. 기다리는 사이 다른 컴퓨터, 채팅, 탭으로 옮겼으면 그 화면을 바꾸지 않는다(#308).
   function showNewChat(created: Json | undefined, from: ReturnType<typeof whereNow>): boolean {
     if (!created || activeNodeIdRef.current !== from.nodeId) return false;
     if (projectRef.current?.id === created.project_id) setChats((items: Json[]) => [created, ...items.filter((item) => item.id !== created.id)]);
-    if (selectionVersionRef.current !== from.selectionVersion || tabRef.current !== from.tab) return false;
+    if (selectionVersionRef.current !== from.selectionVersion || tabRef.current !== from.tab || tabVisitRef.current !== from.tabVisit) return false;
     selectChat(created);
     return true;
   }

@@ -140,6 +140,10 @@ describe("다른 Claude 세션이 보낸 메시지(#294, #295)", () => {
       fs.appendFileSync(file, queue("02:05:00", "enqueue", "가") + read("02:05:03", "가"));
       expect(readClaudeCliQueue(file, same)).toEqual([]);
 
+      // 곧바로 다시 보낸 글의 입력 기록만 늦게 와도 남겨 두지 않는다.
+      fs.writeFileSync(file, queue("02:30:00", "enqueue", "가") + queue("02:30:01", "dequeue") + queue("02:30:02", "enqueue", "가") + read("02:30:41", "가"));
+      expect(readClaudeCliQueue(file, same)).toEqual([]);
+
       // 몇 초 만에 다시 보냈거나 기록에 시각이 없어도 새 글을 끝까지 남겨 두지 않는다.
       fs.writeFileSync(file, queue("03:00:00", "enqueue", "가") + queue("03:00:01", "dequeue") + queue("03:00:08", "enqueue", "가") + read("03:00:09", "가"));
       expect(readClaudeCliQueue(file, same)).toEqual([]);

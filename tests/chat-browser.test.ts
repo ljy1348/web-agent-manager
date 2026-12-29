@@ -181,6 +181,28 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.agentAct(1, { action: "click", ref: again })).title).toBe("검색됨");
   }, 30_000);
 
+  it("읽은 뒤 사용자가 탭을 바꿨거나 아직 읽지 않았으면 조작하지 않는다 (#308)", async () => {
+    await service.open(1, external, 1);
+    const session = (service as any).sessions.get(1);
+    session.allowedSites.add("1 0.0.0.0");
+    session.lastUserInputAt = 0;
+    await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("먼저 화면을 읽어 주세요");
+    await service.agentRead(1, false);
+    const first = session.page;
+    const other = await session.context.newPage();
+    await other.goto(external);
+    await until(() => session.page === other);
+    // 페이지가 스스로 연 탭으로 넘어간 때도 같다.
+    await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("다시 읽고 시도해 주세요");
+    await service.agentRead(1, false);
+    await service.command(1, "selectTab", session.context.pages().indexOf(first));
+    await service.command(1, "selectTab", session.context.pages().indexOf(other));
+    session.lastUserInputAt = 0;
+    await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("다시 읽고 시도해 주세요");
+    await service.agentRead(1, false);
+    expect(await service.agentAct(1, { action: "press", key: "Tab" })).toHaveProperty("content");
+  }, 40_000);
+
   it("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {
     await service.open(1, external, 1);
     await service.command(1, "markSignedIn");

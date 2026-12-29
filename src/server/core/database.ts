@@ -1490,6 +1490,13 @@ CREATE TABLE IF NOT EXISTS task_queue_entries (
   released_at TEXT
 );
 
+-- 이미 받은 채팅 삭제 요청의 결과(#308). 늦게 다시 온 같은 요청이 되돌아온 채팅을 지우지 않게 한다.
+CREATE TABLE IF NOT EXISTS chat_delete_requests (
+  id TEXT PRIMARY KEY,
+  accepted_json TEXT NOT NULL,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 채팅 옆 터미널(#313). 프로젝트를 지워도 켜진 터미널을 찾아 끝낼 수 있게 외래 키로 묶지 않는다.
 CREATE TABLE IF NOT EXISTS project_shells (
   id TEXT PRIMARY KEY,

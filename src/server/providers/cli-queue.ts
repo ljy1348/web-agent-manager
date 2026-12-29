@@ -7,6 +7,8 @@ const MAX_TRACKED_FILES = 200;
 const MAX_GUESSES = 50;
 // 꺼낸 글의 입력 기록은 바로 뒤에 남는다. 이보다 늦게 같은 글을 다시 넣었으면 앞의 입력 기록은 오지 않는 것으로 본다.
 const READ_DELAY_MS = 2_000;
+// 이만큼 지나도 오지 않은 입력 기록은 끝내 오지 않는 것으로 본다.
+const GUESS_LIFE_MS = 30_000;
 
 interface TrackedQueue {
   offset: number;
@@ -41,9 +43,11 @@ function recordedText(content: unknown): string | null {
 }
 
 // CLI가 실제로 읽은 글을 대기열에서 뺀다. 짐작으로 다른 글을 지웠으면 그 글을 되돌린다(#294).
-function applyRead(state: TrackedQueue, content: unknown, unwrap: (text: string) => string): void {
+function applyRead(state: TrackedQueue, content: unknown, unwrap: (text: string) => string, at: number): void {
   const text = recordedText(content);
   if (text === null) return;
+  // 앞서 꺼낸 같은 글의 짐작이 나중에 넣은 글의 입력 기록을 가져가지 않게 한다(#308).
+  state.guessed = state.guessed.filter((item) => !item.sure || !(at - item.at > GUESS_LIFE_MS));
   const key = queueKey(unwrap(text));
   const settled = state.settled.indexOf(key);
   if (settled >= 0) { state.settled.splice(settled, 1); return; }
@@ -76,10 +80,10 @@ function applyRecord(state: TrackedQueue, line: string, unwrap: (text: string) =
   let record: { type?: string; timestamp?: string; operation?: string; content?: unknown; isSidechain?: boolean; message?: { content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
   try { record = JSON.parse(line) as typeof record; } catch { return; }
   if (record.isSidechain) return;
-  if (record.type === "user") return applyRead(state, record.message?.content, unwrap);
-  if (record.type === "attachment" && record.attachment?.type === "queued_command") return applyRead(state, record.attachment.prompt, unwrap);
-  if (record.type !== "queue-operation") return;
   const at = Date.parse(record.timestamp ?? "");
+  if (record.type === "user") return applyRead(state, record.message?.content, unwrap, at);
+  if (record.type === "attachment" && record.attachment?.type === "queued_command") return applyRead(state, record.attachment.prompt, unwrap, at);
+  if (record.type !== "queue-operation") return;
   const { texts } = state;
   const text = typeof record.content === "string" ? unwrap(record.content) : null;
   if (record.operation === "enqueue") {

@@ -51,9 +51,8 @@ interface Session {
   lastUserInputAt: number;
   // 화면의 값을 바꿀 수 있는 사용자 조작의 수. 승인을 기다리는 사이 바뀌었는지 본다(#308).
   userInputs: number;
-  userWheels: number;
   // 채팅마다 마지막으로 읽은 때의 조작 수. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
-  readAt: Map<number, { inputs: number; wheels: number }>;
+  readAt: Map<number, { inputs: number; page: Page; url: string }>;
   loginUntil: number;
   // 사용자가 허용한 "채팅 사이트". 같은 프로젝트의 다른 채팅에는 따로 묻는다(#303).
   allowedSites: Set<string>;
@@ -124,6 +123,7 @@ export class ChatBrowserService {
     const session = this.require(chatId);
     this.touch(session);
     session.lastUserInputAt = Date.now();
+    if (["back", "forward", "reload", "selectTab", "closeTab"].includes(String(command))) session.userInputs += 1;
     if (command === "back") await session.page.goBack({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
     else if (command === "forward") await session.page.goForward({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
     else if (command === "reload") await session.page.reload({ timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "commit" }).catch(() => null);
@@ -204,7 +204,6 @@ export class ChatBrowserService {
     this.touch(session);
     if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = Date.now();
     if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) session.userInputs += 1;
-    if (input.kind === "wheel") session.userWheels += 1;
     session.inputPending += 1;
     session.inputQueue = session.inputQueue.then(() => this.applyInput(session, input)).catch(() => undefined).finally(() => { session.inputPending -= 1; });
   }
@@ -329,13 +328,13 @@ export class ChatBrowserService {
     if (session.page !== page || page.url() !== url || session.paused) throw new Error(SCREEN_CHANGED);
   }
 
-  // 에이전트가 읽은 뒤 사용자가 누르거나 입력했으면 다시 읽게 한다. 화면을 내린 것은 숫자 칸의 값을 바꿀 수 있을 때만 본다(#308).
+  // 에이전트가 읽은 뒤 사용자가 누르거나 입력했거나, 탭이나 주소가 바뀌었으면 다시 읽게 한다(#308).
   private async assertAsRead(session: Session, chatId: number): Promise<void> {
+    // 앞서 받은 사용자의 조작이 페이지에 모두 전해진 뒤에 비교한다.
+    await this.untilDialog(session, session.inputQueue);
     const read = session.readAt.get(chatId);
-    if (!read) return;
-    const changed = read.inputs !== session.userInputs
-      || read.wheels !== session.userWheels && await session.page.evaluate(() => { const focused = document.activeElement; return focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number"; });
-    if (changed) throw new Error("화면을 읽은 뒤 사용자가 직접 조작해 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.");
+    if (!read) throw new Error("먼저 화면을 읽어 주세요.");
+    if (read.inputs !== session.userInputs || read.page !== session.page || read.url !== session.page.url()) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
   }
 
   // 동작을 끝내고 바뀐 화면을 돌려준다. 확인창이 뜨면 동작이 끝나지 않으므로 먼저 알린다.
@@ -367,7 +366,7 @@ export class ChatBrowserService {
     if (page.url() !== url) throw new Error(SCREEN_CHANGED);
     // 읽는 사이 한 번이라도 옮겨 다니면 주소가 같아도 다른 화면이 섞일 수 있다(#308).
     let moved = false;
-    const readAt = { inputs: session.userInputs, wheels: session.userWheels };
+    const readAt = { inputs: session.userInputs, page, url };
     const onNavigated = (frame: Frame): void => { if (frame === page.mainFrame()) moved = true; };
     page.on("framenavigated", onNavigated);
     try {
@@ -542,7 +541,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, context: BrowserContext, sites: SavedSites): Promise<Session> {
     const session: Session = {
       projectId, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 },
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, userWheels: 0, readAt: new Map(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, readAt: new Map(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
@@ -675,6 +674,8 @@ export class ChatBrowserService {
       else if (input.type === "up") await page.mouse.up({ button: input.button, clickCount: input.clicks });
     } else if (input.kind === "wheel") {
       await page.mouse.move(input.x, input.y);
+      // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
+      if (await page.evaluate(() => { const focused = document.activeElement; return focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number"; }).catch(() => true)) session.userInputs += 1;
       await page.mouse.wheel(input.dx, input.dy);
     } else {
       await this.noteLogin(session);

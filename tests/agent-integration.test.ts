@@ -213,11 +213,16 @@ describe("에이전트 전역 연동 관리", () => {
     expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EACCES")]);
     stat.mockRestore();
     expect(path.resolve(fs.readlinkSync(link))).toBe(old);
+    fs.writeFileSync(`${link}.wam-old`, "사용자 파일");
     const symlink = vi.spyOn(fs, "symlinkSync").mockImplementationOnce(() => { throw new Error("EPERM: not permitted"); });
     expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EPERM")]);
     symlink.mockRestore();
     expect(path.resolve(fs.readlinkSync(link))).toBe(old);
-    expect(fs.readdirSync(skills).filter((name) => name.endsWith(".wam-old"))).toEqual([]);
+    expect(fs.readdirSync(skills).filter((name) => name.startsWith(".wam-old-"))).toEqual([]);
+    // 임시로 옮겨 두는 이름과 같은 파일이 있어도 건드리지 않는다.
+    expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([]);
+    expect(fs.realpathSync(link)).toBe(fs.realpathSync(path.join(config.rootDir, "skills", first)));
+    expect(fs.readFileSync(`${link}.wam-old`, "utf8")).toBe("사용자 파일");
   });
 
   it("Claude는 사용자 범위 MCP와 Claude 전역 스킬 경로를 사용한다", async () => {

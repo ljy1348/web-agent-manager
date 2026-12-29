@@ -61,14 +61,21 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
         }
         // Windows 폴더 심볼릭 링크는 관리자·개발자 모드가 필요해 EPERM이 난다. 권한 없이 되는 디렉터리 정션을 쓴다(#154).
         const linkType = process.platform === "win32" ? "junction" : "dir";
-        // 링크의 종류와 경로가 그대로 남게 이름만 바꿔 두고, 새로 잇지 못하면 되돌린다(#308).
-        const kept = `${destination}.wam-old`;
-        if (broken) fs.renameSync(destination, kept);
-        try { fs.symlinkSync(source, destination, linkType); } catch (error) {
-          if (broken) fs.renameSync(kept, destination);
+        // 링크의 종류와 경로가 그대로 남게 새로 만든 폴더로 옮겨 두고, 새로 잇지 못하면 되돌린다(#308).
+        // 같은 이름의 파일을 덮어쓰지 않도록 폴더 이름은 매번 새로 정한다.
+        const keptFolder = broken ? fs.mkdtempSync(path.join(destinationRoot, ".wam-old-")) : null;
+        const kept = keptFolder && path.join(keptFolder, skillName);
+        try {
+          if (kept) fs.renameSync(destination, kept);
+          fs.symlinkSync(source, destination, linkType);
+        } catch (error) {
+          if (kept && fs.lstatSync(kept, { throwIfNoEntry: false })) {
+            try { fs.renameSync(kept, destination); } catch { throw new Error(`${error instanceof Error ? error.message : String(error)} (원래 링크는 ${kept}에 있습니다.)`); }
+          }
+          if (keptFolder) fs.rmdirSync(keptFolder);
           throw error;
         }
-        if (broken) fs.unlinkSync(kept);
+        if (kept) { fs.unlinkSync(kept); fs.rmdirSync(keptFolder!); }
         result.installed.push(destination);
       } catch (error) {
         result.errors.push(`${destination}: ${error instanceof Error ? error.message : String(error)}`);

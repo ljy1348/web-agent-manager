@@ -2,7 +2,7 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "re
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { LoaderCircle } from "lucide-react";
-import { api, getActiveFederationNode } from "../../api";
+import { api, apiOn, getActiveFederationNode } from "../../api";
 import { LoadingState } from "../../components/LoadingState";
 import { GithubRepositoryList } from "../../components/GithubRepositoryList";
 import { GitBranchControl } from "../../components/GitBranchControl";
@@ -797,12 +797,16 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     const selected = workspaces.find((item: Json) => item.path === workspacePath);
     if (!window.confirm(`작업공간을 정리할까요?\n\n${selected?.branch ?? ""}\n${workspacePath}\n\n연결된 채팅은 남고 작업공간 연결만 끊깁니다.`)) return;
     setWorktreeStatus("작업공간을 정리하는 중…");
+    // 답을 기다리는 사이 다른 컴퓨터로 옮겨도 처음 고른 컴퓨터에만 보낸다(#308).
+    const startedOn = getActiveFederationNode();
+    const moved = (): boolean => getActiveFederationNode() !== startedOn || shownProject.current !== project.id;
     const remove = async (force: boolean): Promise<void> => {
-      await api(`/projects/${project.id}/git/worktree?path=${encodeURIComponent(workspacePath)}${force ? "&force=1" : ""}`, { method: "DELETE" });
+      await apiOn(startedOn, `/projects/${project.id}/git/worktree?path=${encodeURIComponent(workspacePath)}${force ? "&force=1" : ""}`, { method: "DELETE" });
     };
     try {
       await remove(false);
     } catch (error: any) {
+      if (moved()) return;
       const message = error?.message || "정리하지 못했습니다.";
       // 미커밋 변경이 남아 있으면 커밋할 기회를 준 뒤, 그래도 지울지 다시 확인한다.
       if (!/미커밋|커밋되지|정리한 뒤/.test(message) || !window.confirm(`${message}\n\n커밋하지 않은 변경을 버리고 그대로 삭제할까요?`)) {
@@ -816,6 +820,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
         return;
       }
     }
+    if (moved()) return;
     setWorktreeStatus("작업공간을 정리했습니다.");
     setWorkspacePath("");
     setSelectedCommit(null);

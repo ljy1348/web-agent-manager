@@ -1437,8 +1437,9 @@ export class ClaudeAdapter implements ProviderAdapter {
     const menu = title < 0 ? lines.slice(-20) : lines.slice(title + 1);
     const hint = title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i;
     const end = menu.map((line) => hint.test(line)).lastIndexOf(true);
-    // 메뉴가 열려 있으면 그 아래에 입력창이 없다. 있으면 답변에 적힌 메뉴 설명이다.
-    if (end < 0 || menu.slice(end + 1).some((line) => /^[\s│|]*[❯>](?!\s*\d+\.)/.test(line))) return [];
+    // 메뉴가 열려 있으면 그 아래에 입력창이 없다. 있으면 답변에 적힌 메뉴 설명이다. 고른 모델의 줄도 같은 표시로 시작한다.
+    const isInput = (line: string): boolean => /^[❯›>]/.test(line) && !this.parseModelOptions(line).models.length;
+    if (end < 0 || menu.slice(end + 1).some((line) => isInput(line.replace(/^[\s│|]+/, "")))) return [];
     return this.parseModelOptions(menu.join("\n")).models;
   }
 
