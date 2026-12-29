@@ -401,7 +401,8 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
         INSERT INTO project_shells(id, project_id, number, cwd, tmux_name) VALUES ('x', 1, 1, '/a', 'wam_shell_x'), ('y', 1, 2, '/a', 'wam_shell_y'), ('z', 9, 1, '/z', 'wam_shell_z')`);
       old.close();
       const moved = openDatabase({ dataDir } as AppConfig);
-      expect(moved.prepare("SELECT id, chat_id, number FROM chat_shells ORDER BY id").all()).toEqual([{ id: "x", chat_id: 1, number: 1 }, { id: "y", chat_id: 3, number: 2 }]);
+      // 채팅이 없는 프로젝트의 터미널도 기록을 남겨야 실행 중인 것을 끝낼 수 있다. 지운 채팅의 터미널은 정리할 때 끝낸다.
+      expect(moved.prepare("SELECT id, chat_id, number FROM chat_shells ORDER BY id").all()).toEqual([{ id: "x", chat_id: 1, number: 1 }, { id: "y", chat_id: 3, number: 2 }, { id: "z", chat_id: -9, number: 1 }]);
       expect(moved.prepare("SELECT 1 FROM sqlite_master WHERE name = 'project_shells'").get()).toBeUndefined();
       moved.close();
     } finally { fs.rmSync(dataDir, { recursive: true, force: true }); }

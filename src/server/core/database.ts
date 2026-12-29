@@ -1964,6 +1964,7 @@ export function expectedDatabaseShape(): Record<string, string[]> {
 }
 
 // 프로젝트가 함께 쓰던 터미널을 연 채팅에 붙인다. 연 채팅을 모르면 그 프로젝트에서 마지막으로 쓴 채팅에 붙인다(#332).
+// 채팅이 하나도 없으면 없는 채팅 번호로 남겨, 지운 채팅의 터미널처럼 정리(sweep)가 실행 중인 것까지 끝내게 한다.
 function moveProjectShells(database: AppDatabase): void {
   if (!database.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'project_shells'").get()) return;
   database.transaction(() => {
@@ -1972,8 +1973,8 @@ function moveProjectShells(database: AppDatabase): void {
         SELECT s.*, COALESCE(
           (SELECT c.id FROM audit_logs a JOIN chats c ON c.id = CAST(a.target_id AS INTEGER) AND c.project_id = s.project_id
             WHERE a.action = 'shell.open' AND json_valid(a.details) AND json_extract(a.details, '$.number') = s.number ORDER BY a.id DESC LIMIT 1),
-          (SELECT id FROM chats WHERE project_id = s.project_id ORDER BY updated_at DESC, id DESC LIMIT 1)) AS chat_id
-        FROM project_shells s) WHERE chat_id IS NOT NULL`);
+          (SELECT id FROM chats WHERE project_id = s.project_id ORDER BY updated_at DESC, id DESC LIMIT 1), -s.project_id) AS chat_id
+        FROM project_shells s)`);
     database.exec("DROP TABLE project_shells");
   })();
 }
