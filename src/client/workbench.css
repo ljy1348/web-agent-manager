@@ -778,6 +778,13 @@
   .work-routing-difficulty { padding-top: 11px; font-size: 13px; }
 }
 
+/* 코드 리뷰 모델(#316) */
+.review-models { display: grid; gap: 12px; margin: 10px 0; }
+.review-models > div { display: grid; min-width: 0; gap: 6px; }
+.review-models label { display: grid; min-width: 0; gap: 5px; font-size: 13px; }
+.review-models select { width: 100%; min-width: 0; min-height: 40px; padding: 0 10px; border: 1px solid var(--border); border-radius: 10px; background: #fff; font-size: 14px; }
+.review-models-card .review-models { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); align-items: start; }
+
 /* 나눠 맡긴 작업(#170) */
 .chat-detail-switch { display: flex; min-height: 36px; align-items: center; gap: 8px; cursor: pointer; }
 .chat-detail-switch input { flex: none; margin: 0; }

@@ -188,7 +188,7 @@ describe("에이전트 전역 연동 관리", () => {
 
   it("예전 WAM 폴더가 없어져 끊어진 스킬 링크는 다시 잇고, 사용자가 둔 폴더는 덮어쓰지 않는다 (#309)", () => {
     const { config } = createFixture();
-    const [first, second] = AGENT_SKILL_NAMES;
+    const [first, second, ...rest] = AGENT_SKILL_NAMES;
     const skills = path.join(config.homeDir!, ".codex", "skills");
     fs.mkdirSync(path.join(skills, second), { recursive: true });
     const old = path.join(config.rootDir, "old-wam");
@@ -196,7 +196,7 @@ describe("에이전트 전역 연동 관리", () => {
     fs.symlinkSync(old, path.join(skills, first), process.platform === "win32" ? "junction" : "dir");
     fs.rmdirSync(old);
     const result = installGlobalAgentSkills("codex", config.homeDir!, config.rootDir);
-    expect(result.installed).toEqual([path.join(skills, first)]);
+    expect(result.installed).toEqual([first, ...rest].map((name) => path.join(skills, name)));
     expect(fs.readFileSync(path.join(skills, first, "SKILL.md"), "utf8")).toBe(first);
     expect(result.errors).toEqual([expect.stringContaining("덮어쓰지 않았습니다")]);
   });

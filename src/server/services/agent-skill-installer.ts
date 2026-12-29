@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isInsideRoot } from "../core/security";
 
-export const AGENT_SKILL_NAMES = ["web-agent-manager-session-context", "web-agent-manager-delegate"] as const;
+export const AGENT_SKILL_NAMES = ["web-agent-manager-session-context", "web-agent-manager-delegate", "web-agent-manager-review"] as const;
 // 이름이 바뀌었거나(myagent-*) 기능이 제거된(실험실, #206) 스킬. 이 저장소 원본을 가리키는 링크만 정리한다.
 const LEGACY_AGENT_SKILL_NAMES = ["myagent-session-context", "myagent-delegate", "web-agent-manager-experiment"] as const;
 

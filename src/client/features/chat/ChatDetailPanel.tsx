@@ -11,6 +11,7 @@ import { GoalPanel } from "./GoalPanel";
 import { LimitHandoverToggle } from "./LimitHandover";
 import type { ContinueTarget } from "../../components/ContinueChatDialog";
 import { PrWatchToggle } from "./PrWatchToggle";
+import { ChatReviewModels } from "../settings/ReviewModels";
 
 // 넓은 화면에서 상세 정보 칸을 채팅 옆에 늘 펼쳐 두는 최소 폭.
 export const DETAIL_PANEL_DOCKED_QUERY = "(min-width: 1280px)";
@@ -154,6 +155,7 @@ export function ChatDetailPanel(props: ChatDetailPanelProps): React.ReactElement
       {props.onOrchestrationChanged && chat.origin !== "delegation" && <LimitHandoverToggle key={`handover:${chat.id}`} chat={chat} targets={props.handoverTargets} />}
       {props.onOrchestrationChanged && <OutsideAccessToggle key={`outside:${chat.id}`} chat={chat} onChanged={props.onOrchestrationChanged} />}
       {props.onOrchestrationChanged && <OrchestrationToggle key={chat.id} chat={chat} onChanged={props.onOrchestrationChanged} onOpen={props.onOpenSubagents} />}
+      {props.onOrchestrationChanged && chat.origin !== "delegation" && <ChatReviewModels key={`review:${chat.id}`} chatId={Number(chat.id)} />}
       {props.onOrchestrationChanged && <AssignmentPanel key={`assignment:${chat.id}`} chatId={Number(chat.id)} projectId={Number(project.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
       {props.onOrchestrationChanged && <SecurityScanPanel key={`security:${chat.id}`} chatId={Number(chat.id)} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}
       {props.onOrchestrationChanged && !project.projectless && <GoalPanel key={`goal:${chat.id}`} chatId={Number(chat.id)} provider={chat.provider} running={chat.status === "running"} providers={props.providers} onOpenChat={props.onOpenChat} />}

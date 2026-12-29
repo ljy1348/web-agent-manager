@@ -32,7 +32,7 @@ const PROVIDER_SCHEMA = {
 // 맡길 작업의 성격. 이 값으로 서버가 컴퓨터·계정·모델을 고른다(#169).
 const WORK_SCHEMA = {
   type: "object",
-  description: "새 작업을 맡길 때 알맞은 모델과 계정을 서버가 고르게 합니다. 사용자가 공급자·모델·계정을 정했으면 그 값을 함께 넣으면 그대로 지킵니다. 고른 결과와 이유는 route로 돌아옵니다.",
+  description: "새 작업을 맡길 때 알맞은 모델과 계정을 서버가 고르게 합니다. 사용자가 공급자·모델·계정을 정했으면 그 값을 함께 넣으면 그대로 지킵니다. kind가 review면 사용자가 정한 리뷰 모델을 1순위부터 씁니다. 고른 결과와 이유는 route로 돌아옵니다.",
   properties: {
     kind: { type: "string", enum: ["implement", "debug", "ui", "review", "research", "docs"], description: "코드 구현, 오류 수정, 화면 개발, 코드 검토, 조사·분석, 문서·글쓰기." },
     difficulty: { type: "string", enum: ["easy", "medium", "hard"], description: "easy는 방법이 정해진 작은 수정, medium은 보통 기능 하나, hard는 설계나 원인 분석이 필요한 작업." },

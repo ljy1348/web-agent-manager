@@ -212,7 +212,7 @@ export class LimitHandoverService {
       database.prepare("UPDATE limit_handovers SET limited_until = ?, detail = '' WHERE chat_id = ?")
         .run(row.resume_after ?? new Date(this.now() + UNKNOWN_LIMIT_MS).toISOString(), row.chat_id);
       database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(row.chat_id);
-      database.prepare("UPDATE chats SET orchestration_enabled = (SELECT orchestration_enabled FROM chats WHERE id = ?) WHERE id = ?").run(row.chat_id, nextId);
+      database.prepare("UPDATE chats SET (orchestration_enabled, review_models) = (SELECT orchestration_enabled, review_models FROM chats WHERE id = ?) WHERE id = ?").run(row.chat_id, nextId);
       // PR 리뷰와 메신저 스레드가 멈춘 채팅을 다시 깨우지 않게 함께 옮긴다.
       database.prepare("UPDATE pr_watches SET chat_id = ? WHERE chat_id = ? AND enabled = 1").run(nextId, row.chat_id);
       database.prepare("UPDATE messenger_threads SET chat_id = ? WHERE chat_id = ?").run(nextId, row.chat_id);

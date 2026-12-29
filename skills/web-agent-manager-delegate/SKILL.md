@@ -23,6 +23,8 @@ npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call models.list '{
 npm --silent --prefix "$WEB_AGENT_MANAGER_ROOT" run agent -- call delegation.send_wait '{"sourceChatId":160,"projectId":1,"provider":"claude","createNew":true,"prompt":"#160의 남은 작업을 이어서 완료하고 검증 결과를 보고하세요.","idempotencyKey":"160-to-claude-finalize","timeoutSeconds":300}'
 ```
 
+끝낸 코드 변경의 리뷰는 `web-agent-manager-review` 스킬을 따른다.
+
 사용자가 단순히 세션을 참고하라고 했으면 메시지를 보내지 않는다. 명시적 위임 요청 또는 9번의 제한된 자율 위임 조건에서만 전달한다.
 
 ## 큰 작업 나눠 맡기기(오케스트레이션)

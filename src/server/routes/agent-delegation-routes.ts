@@ -45,7 +45,7 @@ export function createAgentDelegationRouter(
   bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity" | "dockerAt" | "orchestrations" | "externalWorkspaces">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
-  workRouter?: Pick<WorkRouter, "preview" | "save">,
+  workRouter?: Pick<WorkRouter, "preview" | "save" | "reviewModels" | "saveReviewModels">,
 ): Router {
   const router = Router();
 
@@ -205,6 +205,18 @@ export function createAgentDelegationRouter(
         const settings = workRouter.save(request.body);
         writeAudit(database, request.authUser!.id, "work_routing.settings.update", "work_routing_settings", "1", { preference: settings.preference, reservePercent: settings.reservePercent, rules: Object.keys(settings.rules).length });
         workRouter.preview().then((result) => response.json(result)).catch(next);
+      } catch (error) { next(error); }
+    });
+    // 코드 리뷰에 쓸 모델(#316). 채팅 주소로 부르면 그 채팅만 따로 정한다.
+    router.get(["/admin/review-models", "/chats/:id/review-models"], requireAdmin, (request, response, next) => {
+      try { response.json(workRouter.reviewModels(request.params.id === undefined ? undefined : Number(request.params.id))); } catch (error) { next(error); }
+    });
+    router.put(["/admin/review-models", "/chats/:id/review-models"], requireAdmin, (request: AuthenticatedRequest, response, next) => {
+      try {
+        const chatId = request.params.id === undefined ? undefined : Number(request.params.id);
+        const saved = workRouter.saveReviewModels(request.body?.models, chatId);
+        writeAudit(database, request.authUser!.id, "review_models.update", chatId === undefined ? "review_model_settings" : "chat", String(chatId ?? 1), { models: request.body?.models });
+        response.json(saved);
       } catch (error) { next(error); }
     });
   }

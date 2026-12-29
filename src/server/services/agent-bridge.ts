@@ -47,6 +47,8 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 const MAX_CONTEXT_MESSAGES = 200;
 const MAX_DELEGATION_DEPTH = 4;
 const DEFAULT_DELEGATION_TIMEOUT_SECONDS = 300;
+// 초기화 시각을 모르는 리뷰 모델을 다시 고르지 않는 시간(#316)
+const UNKNOWN_REVIEW_LIMIT_MS = 60 * 60_000;
 const MAX_DELEGATION_TIMEOUT_SECONDS = 900;
 // 아무도 결과를 묻지 않는 fire-and-forget 위임이 completed_at 없이 남지 않도록 열린 기록만 주기 확정한다.
 const DELEGATION_SETTLE_INTERVAL_MS = 5_000;
@@ -488,7 +490,7 @@ export class AgentBridge {
     const computer = automatic ? undefined : text(params.computer);
     const route = await router.route(params.work, {
       includeRemote: automatic, computerId: computer && this.dependencies.remote ? this.dependencies.remote.findComputer(computer).id : undefined,
-      project: automatic || computer ? await projectHint(project, params.remoteProjectPath) : undefined,
+      project: automatic || computer ? await projectHint(project, params.remoteProjectPath) : undefined, chatId: this.resolveSourceChatId(params) ?? undefined,
       provider: params.provider as Provider | undefined, model: text(params.model), effort: text(params.effort), account: text(params.account),
     });
     const sent = await send({
@@ -1058,6 +1060,8 @@ export class AgentBridge {
     // 질문을 남기고 턴을 마친 자식은 끝난 것이 아니다. 답을 넣은 뒤의 턴에서 다시 판정한다.
     if (this.questions.isUnresolved(delegationId)) return null;
 
+    if (this.stopLimitedReview(delegationId, delegation.target_chat_id)) return this.getDelegation({ delegationId });
+
     const chat = this.resolveChat({ chatId: delegation.target_chat_id });
     const session = this.historySession(chat);
     const messages = session?.messages ?? [];
@@ -1100,6 +1104,26 @@ export class AgentBridge {
       return this.getDelegation({ delegationId });
     }
     return null;
+  }
+
+  // 리뷰 모델의 한도가 끝났으면 초기화를 기다리지 않고 멈춰, 부모가 다음 순위의 모델에 새로 맡기게 한다(#316).
+  // 사용자가 정한 리뷰 모델로 맡긴 채팅에만 적용한다. 이어서 시킨 요청에는 처음 고른 기록을 옮겨 적는다.
+  private stopLimitedReview(delegationId: string, targetChatId: number): boolean {
+    const { database } = this.dependencies;
+    const wait = database.prepare("SELECT resume_after FROM rate_limit_waits WHERE chat_id = ?").get(targetChatId) as { resume_after: string | null } | undefined;
+    if (!wait) return false;
+    const first = database.prepare("SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1").get(targetChatId) as { route_json: string } | undefined;
+    if (!first || !(JSON.parse(first.route_json) as WorkRouteResult).reviewer) return false;
+    const reset = Date.parse(wait.resume_after ?? "");
+    const until = new Date(reset > Date.now() ? reset : Date.now() + UNKNOWN_REVIEW_LIMIT_MS).toISOString();
+    database.transaction(() => {
+      database.prepare("UPDATE delegations SET status = 'failed', error = ?, route_json = ?, limited_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+        .run("리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", first.route_json, until, delegationId);
+      // 다른 모델이 이어받으므로 한도가 풀려도 다시 시작하지 않는다.
+      database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(targetChatId);
+    })();
+    this.turnEndedAtAtDelivery.delete(delegationId);
+    return true;
   }
 
   // 이 채팅을 대상으로 한 최근 위임을 찾아, 부모 ID가 없어도 조상 체인을 잇는다.

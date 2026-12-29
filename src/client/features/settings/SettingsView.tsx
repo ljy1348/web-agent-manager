@@ -1,12 +1,13 @@
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
+import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScanSearch, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api, getActiveFederationNode, requestReauthentication } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
 import { TRANSLATION_READY } from "../../lib/i18n";
 import { LanguageCard } from "./LanguageCard";
+import { ReviewModelsCard } from "./ReviewModels";
 import { WorkRoutingCard } from "./WorkRoutingCard";
 import { MessengerSettingsCard } from "./MessengerSettingsCard";
 import { FederationSettingsCard, type ConnectedComputer } from "../federation/FederationSettingsCard";
@@ -707,6 +708,7 @@ export const COMPUTER_SETTINGS: Array<{ id: string; title: string; render(): Rea
   { id: "idle", title: "유휴 채팅 자동 종료", render: () => <IdleChatSettingsCard /> },
   { id: "providers", title: "공급자 사용", render: () => <ProviderUsageSettingsCard onChanged={async () => undefined} /> },
   { id: "work-routing", title: "작업 자동 배정", render: () => <WorkRoutingCard /> },
+  { id: "review-models", title: "코드 리뷰 모델", render: () => <ReviewModelsCard /> },
   { id: "slack", title: "Slack 알림", render: () => <SlackSettingsCard connected={false} /> },
   { id: "ntfy", title: "ntfy 알림", render: () => <NtfySettingsCard connected={false} /> },
   { id: "webhook", title: "Webhook", render: () => <WebhookSettingsCard /> },
@@ -738,6 +740,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       { id: "providers", group: "운영", title: "공급자 사용", description: "안 쓰는 공급자 끄기(인증 안내·사용량 조회 중지)", icon: Power, render: () => <ProviderUsageSettingsCard onChanged={onProvidersChanged} /> },
       { id: "messenger", group: "운영", title: "Slack·Discord에서 일 시키기", description: "메신저로 채팅 시작, 답과 권한 요청 받기", icon: MessageSquare, render: () => <MessengerSettingsCard /> },
       { id: "work-routing", group: "운영", title: "작업 자동 배정", description: "작업 종류·난이도별 모델, 계정·컴퓨터 고르는 기준", icon: Route, render: () => <WorkRoutingCard /> },
+      { id: "review-models", group: "운영", title: "코드 리뷰 모델", description: "리뷰를 맡길 1순위 모델과 한도가 다 되면 쓸 2순위 모델", icon: ScanSearch, render: () => <ReviewModelsCard /> },
       { id: "idle", group: "운영", title: "유휴 채팅 자동 종료", description: "오래 쉬는 채팅의 터미널 정리", icon: Timer, render: () => <IdleChatSettingsCard /> },
       { id: "cli-prompts", group: "운영", title: "권한 요청 및 시작 화면", description: "자동 승인·업데이트·폴더 신뢰", icon: FastForward, render: () => <CliPromptSettingsCard /> },
       { id: "app-update", group: "운영", title: "앱 업데이트", description: "새 버전 확인·설치, 패치 자동 업데이트", icon: CircleArrowUp, status: updateAvailable ? { label: "새 버전", ready: true } : undefined, render: () => <AppUpdateCard /> },

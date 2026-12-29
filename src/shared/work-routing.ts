@@ -36,6 +36,17 @@ export interface RoutingSettings {
 }
 export const DEFAULT_ROUTING_SETTINGS: RoutingSettings = { preference: "balanced", computer: "auto", reservePercent: 10, rules: {} };
 
+// 코드 리뷰에 쓸 모델(#316). 앞의 것부터 쓰고 한도가 부족하면 다음 것을 쓴다. 비어 있으면 자동으로 고른다.
+export const MAX_REVIEW_MODELS = 2;
+export interface ReviewModelOptions { provider: Provider; label: string; models: Array<{ id: string; label: string }>; efforts: string[] }
+export interface ReviewModelSettings {
+  // 설정에서 정한 기본값
+  defaults: RoutingRule[];
+  // 이 채팅에서 따로 정한 값. null이면 기본값을 따른다.
+  chat: RoutingRule[] | null;
+  providers: ReviewModelOptions[];
+}
+
 export interface BenchmarkRow { benchmark: string; model: string; effort: string | null; score: number; cost: number | null; released: string | null }
 export interface BenchmarkData { fetchedAt: string; rows: BenchmarkRow[] }
 
@@ -54,6 +65,8 @@ export interface RoutingComputer { id: string | null; name: string; machine: Mac
 export interface RoutingChoice {
   computerId: string | null; computerName: string; provider: Provider; providerLabel: string;
   accountId: number; accountLabel: string; model: string | null; modelLabel: string; effort: string | null; reasons: string[];
+  // 사용자가 정한 리뷰 모델로 골랐으면 몇 순위인지
+  reviewer?: number;
 }
 
 const GIB = 1024 ** 3;
@@ -281,6 +294,8 @@ export function taskLimit(machine: MachineCapacity, running: number): number {
 // 빌드·전체 테스트처럼 무거운 작업은 코어 4개마다 하나씩만 함께 한다.
 export function heavyTaskLimit(machine: MachineCapacity): number { return Math.max(1, Math.floor(machine.cpuCores / 4)); }
 
+export const FIXED_MODEL_REASON = "직접 지정한 모델";
+
 interface Candidate { computer: RoutingComputer; provider: RoutingProvider; account: RoutingAccount; model: RoutingModel | null; effort: string | null; rating: ModelRating | null; quota: QuotaRating; hardware: number }
 
 export interface RoutingInput {
@@ -394,7 +409,7 @@ export function chooseRoute(input: RoutingInput): { choice: RoutingChoice | null
   const kind = WORK_KINDS.find((item) => item.id === work.kind)!.label;
   const difficulty = DIFFICULTIES.find((item) => item.id === work.difficulty)!.label;
   const modelReason = ruled ? `설정에서 정한 모델(${kind}·${difficulty})`
-    : input.fixed?.model ? "직접 지정한 모델"
+    : input.fixed?.model ? FIXED_MODEL_REASON
       : chosen.model ? `${kind}·${difficulty} 벤치마크로 고름${chosen.rating!.coverage < 0.5 ? "(이 종류의 시험 기록이 적어 전반적인 성능으로 판단)" : ""}` : "벤치마크 자료가 없어 기본 모델 사용";
   return {
     choice: {

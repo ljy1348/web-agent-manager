@@ -864,6 +864,13 @@ CREATE TABLE IF NOT EXISTS delegations (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 코드 리뷰에 쓸 모델의 기본값(#316). 순서대로 1순위와 2순위다.
+CREATE TABLE IF NOT EXISTS review_model_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  models_json TEXT NOT NULL,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 맡길 작업에 맞는 컴퓨터·계정·모델을 고르는 기준과 직접 정한 모델 표(#169).
 CREATE TABLE IF NOT EXISTS work_routing_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -2218,7 +2225,9 @@ export function openDatabase(config: AppConfig): AppDatabase {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
   // 채팅마다 켜고 끄는 오케스트레이션(#170). 켠 사실은 에이전트에게 한 번만 알린다.
-  for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"], ["allow_outside", "INTEGER NOT NULL DEFAULT 0"]]) {
+  for (const [name, type] of [["orchestration_enabled", "INTEGER NOT NULL DEFAULT 0"], ["orchestration_notified_at", "TEXT"], ["allow_outside", "INTEGER NOT NULL DEFAULT 0"],
+    // 이 채팅에서 따로 정한 리뷰 모델(#316). 비어 있으면 설정을 따른다.
+    ["review_models", "TEXT"]]) {
     if (!chatColumns.some((column) => column.name === name)) database.exec(`ALTER TABLE chats ADD COLUMN ${name} ${type}`);
   }
   if (!(database.prepare("PRAGMA table_info(pr_watches)").all() as Array<{ name: string }>).some((column) => column.name === "bots")) {
@@ -2252,6 +2261,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   }
   if (!delegationColumns.some((column) => column.name === "external_parent")) {
     database.exec("ALTER TABLE delegations ADD COLUMN external_parent TEXT");
+  }
+  // 리뷰 모델의 한도가 끝나 멈춘 위임. 이 시각까지 그 계정의 그 모델을 다시 고르지 않는다(#316).
+  if (!delegationColumns.some((column) => column.name === "limited_until")) {
+    database.exec("ALTER TABLE delegations ADD COLUMN limited_until TEXT");
   }
   if (!delegationColumns.some((column) => column.name === "route_json")) {
     database.exec("ALTER TABLE delegations ADD COLUMN route_json TEXT");

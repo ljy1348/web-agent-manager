@@ -43,6 +43,8 @@ artifacts/*
 .claude/skills/myagent-delegate
 .agents/skills/web-agent-manager-session-context
 .agents/skills/web-agent-manager-delegate
+.agents/skills/web-agent-manager-review
 .claude/skills/web-agent-manager-session-context
 .claude/skills/web-agent-manager-delegate
+.claude/skills/web-agent-manager-review
 build-resources/

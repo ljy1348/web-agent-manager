@@ -12,7 +12,7 @@ interface Preview {
   benchmarks: { fetchedAt: string | null; error: string | null; source: { name: string; url: string; license: string } };
 }
 
-const EFFORT_LABELS: Record<string, string> = { low: "낮음", medium: "보통", high: "높음", xhigh: "아주 높음", "extra-high": "아주 높음", max: "최대" };
+export const EFFORT_LABELS: Record<string, string> = { low: "낮음", medium: "보통", high: "높음", xhigh: "아주 높음", "extra-high": "아주 높음", max: "최대" };
 const OS_LABELS: Record<MachineCapacity["os"], string> = { macos: "macOS", windows: "Windows", linux: "Linux" };
 
 // 컴퓨터 한 대의 사양과 지금 쓰는 정도를 한 줄로 줄인다.
