@@ -9,7 +9,7 @@ import type { AppConfig } from "../../src/server/core/config";
 import { openDatabase } from "../../src/server/core/database";
 import { SecurityScanService } from "../../src/server/services/security-scan";
 import { parseDeclined, parseFindings, parseJudgements, parseMap, RETRY_PROMPT } from "../../src/server/services/security-scan-prompts";
-import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges, stashedFiles } from "../../src/server/services/task-workspaces";
+import { codeAge, codePlaces, changeBase, checkoutBundle, exportSnapshot, findCode, snapshotChanges, stashedFiles, writeSnapshotFile, checkoutBundleFile, headCommit, snapshotEntries, SnapshotChangedError } from "../../src/server/services/task-workspaces";
 import { GitWorkspaceService } from "../../src/server/services/git-workspaces";
 import { ComputerUnreachableError, type VerificationRequest } from "../../src/server/services/verification-tasks";
 import { connect, installation, runCleanups } from "./two-computers";
@@ -273,13 +273,16 @@ export function securityScanCases(part: number): void {
       }
     });
 
-    it("같은 프로젝트의 다른 채팅에서 검사해도 앞에서 커밋된 사용자의 파일을 가리고, 검사 도중 커밋된 것도 가린다", async () => {
+    it("같은 프로젝트의 다른 채팅에서 검사해도 앞에서 커밋된 사용자의 파일을 가리고, 검사 도중 커밋된 것은 그 검사에 들어가지 않는다", async () => {
       const { database, service, requests, settled, reply, commitAll, work } = await fixing(); await service.stop(1, user); const count = requests.length;
       database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'claude', 't2', 'running', '다른 채팅')").run();
       await service.start(2, { files: [] }, user); await settled(); commitAll();
       expect((await service.files(2, null)).files.sort()).toEqual([...hidden].sort());
       await reply(count + 1, MAP); const read = await unpack(requests[count + 1].bundle); expect(git(work, "status", "--porcelain")).toBe("");
-      expect([read("src/a.ts"), ...hidden.map(read)]).toEqual(["고침", null, null, "주소: 예시\n"]);
+      expect([read("src/a.ts"), ...hidden.map(read)]).toEqual(["코드", null, null, "주소: 예시\n"]);
+      // 새로 시작한 검사에는 고친 코드가 들어가고 사용자의 파일은 계속 빠진다.
+      await service.stop(2, user); const next = requests.length; await service.start(2, { files: [] }, user); await settled(); const fresh = await unpack(requests[next].bundle);
+      expect([fresh("src/a.ts"), ...hidden.map(fresh)]).toEqual(["고침", null, null, "주소: 예시\n"]);
     });
 
     it("두 채팅이 따로 고쳤어도 다른 채팅에서 나중에 커밋된 사용자의 파일을 가린다", async () => {
@@ -290,14 +293,13 @@ export function securityScanCases(part: number): void {
       expect((await service.files(2, null)).files.sort()).toEqual([...hidden, "새 비밀.txt"].sort());
     });
 
-    it("이미 검사하던 다른 채팅도 그 뒤에 커밋된 사용자의 파일을 가리고 알린다", async () => {
+    it("이미 검사하던 다른 채팅에는 그 뒤에 커밋된 사용자의 파일이 들어가지 않는다", async () => {
       const { database, service, requests, settled, reply, commitAll, work } = await fixing(); await service.stop(1, user); git(work, "stash", "-u", "-q"); database.prepare("DELETE FROM security_scan_memory").run();
       database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title) VALUES (2, 1, 'claude', 't2', 'running', '다른 채팅')").run();
       const count = requests.length; await service.start(2, { files: [] }, user); await settled(); git(work, "stash", "pop", "-q");
       // 다른 채팅의 검사가 도는 사이 이 채팅에서 고치며 커밋한다.
       service.fix(1, { ids: [1] }, user); await settled(); commitAll(); await reply(count + 1, MAP);
-      const read = await unpack(requests[count + 1].bundle); expect([read("src/a.ts"), ...hidden.map(read)]).toEqual(["고침", null, null, "주소: 예시\n"]);
-      expect(service.latest(2)!.notes.join("\n")).toContain("운영 접속.txt");
+      const read = await unpack(requests[count + 1].bundle); expect([read("src/a.ts"), ...hidden.map(read)]).toEqual(["코드", null, null, "주소: 예시\n"]);
     });
 
     it("고치기를 시킨 채팅과 프로젝트를 지워도, 같은 저장소의 하위 폴더나 옮기고 복제한 폴더에서도 사용자의 파일을 가린다", async () => {
@@ -1202,10 +1204,48 @@ export function securityScanCases(part: number): void {
       expect((await unpack(requests.length - 1)).sort()).toEqual(["src/a.ts=고침", "src/guard.ts=새 파일"]);
       expect(latest().phase).toBe("retest");
       expect(fs.readdirSync(work).sort()).toEqual(list);
-      expect(fs.readdirSync(path.join(root, "scan-git"))).toHaveLength(1);
+      expect(fs.readdirSync(path.join(root, "scan-git")).filter((name) => !name.startsWith("copy-"))).toHaveLength(1);
       // 뒤에 저장소로 만들면 그 저장소를 쓴다.
       git(work, "init", "-q", "-b", "main"); git(work, "add", "src"); git(work, "commit", "-q", "-m", "처음");
       expect((await service.files(1, null)).files).not.toContain("src/a.ts");
+    });
+
+    it("검사 창을 열어도 다른 기능이 보는 폴더는 달라지지 않는다", async () => {
+      const { work, service } = setup();
+      fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "형제/남의것.ts", "형제"); const inner = path.join(work, "src");
+      await service.files(1, null);
+      // 하위 폴더를 따로 등록한 프로젝트에서 시험을 보내면 그 폴더만 담는다.
+      const file = path.join(temporary(), "copy.bundle"); await writeSnapshotFile(inner, null, file);
+      const folder = temporary(); await checkoutBundleFile(folder, "check", file);
+      expect(git(folder, "ls-files")).toBe("a.ts");
+      expect(await headCommit(work)).toBeNull(); await expect(codePlaces(work)).rejects.toThrow();
+    });
+
+    it("한 회차는 그사이 코드가 바뀌어도 처음 만든 사본만 보고, 끝나면 사본을 지운다", async () => {
+      const { root, work, requests, start, reply, latest } = setup();
+      const copies = (): string[] => fs.readdirSync(path.join(root, "scan-git")).filter((name) => name.startsWith("copy-"));
+      fs.rmSync(path.join(work, ".git"), { recursive: true });
+      await start({ depth: "quick", files: ["src/a.ts"] });
+      expect(copies()).toHaveLength(1);
+      write(work, "src/a.ts", "다른 채팅이 고침");
+      await reply(1, json({ findings: [finding("하나")] }));
+      expect(requests).toHaveLength(2); expect(requests[1].bundle).toBe(requests[0].bundle);
+      await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      expect(latest().status).toBe("done"); expect(copies()).toEqual([]);
+    });
+
+    it("보낼 파일을 하나도 고르지 않으면 빈 사본으로 검사하지 않는다", async () => {
+      const { work, service, requests } = setup();
+      fs.rmSync(path.join(work, ".git"), { recursive: true });
+      for (const files of [[], ["없는 파일.ts"]]) await expect(service.start(1, { depth: "quick", files }, user)).rejects.toThrow("검사할 파일이 없습니다");
+      expect(requests).toHaveLength(0);
+    });
+
+    it("살펴본 뒤에 파일이 바뀌면 살펴보지 않은 내용으로 사본을 만들지 않는다", async () => {
+      const { work } = setup(); write(work, "src/a.ts", "살펴본 것");
+      const checked = await snapshotEntries(work); await exportSnapshot(work, null, null, ["src/a.ts"], [], checked);
+      write(work, "src/a.ts", "그 뒤에 바뀐 것");
+      await expect(exportSnapshot(work, null, null, ["src/a.ts"], [], checked)).rejects.toThrow(SnapshotChangedError);
     });
 
     it("Git이 없는 폴더 안에 따로 있는 저장소는 검사하지 않았다고 알리고, 그것뿐이면 시작하지 않는다", async () => {
@@ -1297,7 +1337,7 @@ export function securityScanCases(part: number): void {
       main.sessions.start(7, false); write(main.directory(1), "src/a.ts", "내용");
       pc.state.reply = () => null;
       const { securityScans } = main.bridge;
-      await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex" }, user);
+      await securityScans.start(7, { depth: "quick", place: "node-1", judge: "codex", files: ["src/a.ts"] }, user);
       const status = (): string | undefined => (pc.database.prepare("SELECT status FROM chats").get() as { status: string } | undefined)?.status;
       await vi.waitFor(() => { expect(status()).toBe("running"); expect(securityScans.latest(7)!.tasks[0].chatId).toBeTruthy(); }, { timeout: 25_000 });
       link.online = online;

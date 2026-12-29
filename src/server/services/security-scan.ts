@@ -11,7 +11,7 @@ import type { Notifier } from "./notifier";
 import { isChatIdle } from "./orchestration";
 import { confirmPrompt, findPrompt, fixPrompt, mapPrompt, parseCode, parseDeclined, parseFindings, parseJudgements, parseMap, retestPrompt, RETRY_PROMPT, SEVERITIES, type Area, type Finding } from "./security-scan-prompts";
 import type { SessionManager } from "./session-manager";
-import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, prepareOutsideGit, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, workspaceTop, type HeldFile, within } from "./task-workspaces";
+import { codeAge, codePlaces, changeBase, committedFiles, contentIds, EMPTY_BLOBS, blobSizes, committedVersions, contentMarks, marksWith, ANY_CHANGE, exportSnapshot, filesCommittedIn, filesWithMarks, findCode, headCommit, localFiles, newestKnownCommit, outsideFolder, plainIds, repositoryPath, snapshotChanges, snapshotEntries, stashedFiles, stillHeld, unconvertedFiles, workspaceTop, type HeldFile, within, scanPlace, SnapshotChangedError } from "./task-workspaces";
 import type { DockerState } from "../../shared/work-routing";
 import { ComputerUnreachableError, OUTDATED_COMPUTER, placeOptions, readVerification, stopVerifications, type Computer, type DelegationState, type VerificationRequest, type VerificationRun } from "./verification-tasks";
 
@@ -99,7 +99,7 @@ interface Dependencies {
   docker(place: string): Promise<DockerState | null>;
   // 고쳐 둔 글의 지문에 섞을 비밀키. DB만 읽어서는 지문으로 글을 맞혀 볼 수 없게 DB 밖에 둔다.
   scanSecret(): Buffer;
-  // Git이 없는 폴더의 기록을 둘 곳. 사용자의 폴더에는 만들지 않는다.
+  // Git이 없는 폴더의 기록과 검사 중인 사본을 둘 곳. 사용자의 폴더에는 만들지 않는다.
   scanFolder: string;
   // 다른 컴퓨터의 CPU 코어 수. 알 수 없으면 null이다.
   computerCores?(place: string): Promise<number | null>;
@@ -207,7 +207,7 @@ export class SecurityScanService {
     for (const folder of folders) {
       // 다 적지 못하면 고친 뒤에 사용자의 파일을 가려낼 수 없으므로 시작하지 않는다.
       try { const top = await workspaceTop(folder); result[top] = await read(folder, top); }
-      catch (error) { throw new Error(`작업 폴더의 커밋하지 않은 파일을 다 확인하지 못해 고치기를 시작하지 않았습니다. 필요 없는 파일을 .gitignore에 넣거나 정리한 뒤 다시 누르거나, 직접 고친 뒤 '이미 고쳤으면 다시 확인만 하기'를 쓰세요. 폴더: ${folder} (${messageOf(error).slice(0, 200)})`); }
+      catch (error) { throw new Error(`작업 폴더의 커밋하지 않은 파일을 다 확인하지 못해 고치기를 시작하지 않았습니다. 필요 없는 파일을 .gitignore에 넣거나 정리한 뒤 다시 누르거나, 직접 고친 뒤 '이미 고쳤으면 다시 확인만 하기'를 쓰세요. 폴더: ${outsideFolder(folder) ?? folder} (${messageOf(error).slice(0, 200)})`); }
     }
     const stash = await stashedFiles(folders[0], markOf, examples, chosen).catch((error: unknown) => { throw new Error(`고치기를 시작하지 않았습니다. ${messageOf(error).slice(0, 600)}`); }); limit(Math.max(stash.outside.length, stash.ids.length));
     if (stash.ids.length) result[STASH] = { files: [], outside: stash.outside, unseen: stash.ids, head: null, marks: stash.marks };
@@ -323,12 +323,12 @@ export class SecurityScanService {
   // 고른 브랜치나 작업 폴더의 코드를 꺼낼 곳. 작업 폴더가 있으면 커밋하지 않은 것까지, 없으면 브랜치의 마지막 커밋을 쓴다.
   // Git이 없는 폴더도 검사한다. separate는 그 안에 따로 있어 담지 못하는 저장소다.
   private async source(workspace: string, code: string | null | undefined): Promise<{ cwd: string; ref: string | null; code: string | null; separate?: string[] }> {
-    const separate = await prepareOutsideGit(workspace, this.dependencies.scanFolder);
-    if (separate.length && !(await snapshotChanges(workspace)).length) throw fail(`이 폴더에는 따로 만든 Git 저장소만 있습니다. 검사할 폴더를 프로젝트로 추가해 주세요: ${separate.slice(0, 10).join(", ")}`, 400);
-    if (!code) return { cwd: workspace, ref: null, code: null, separate };
-    const place = await findCode(workspace, code);
+    const { cwd, separate } = await scanPlace(workspace, this.dependencies.scanFolder);
+    if (separate.length && !(await snapshotChanges(cwd)).length) throw fail(`이 폴더에는 따로 만든 Git 저장소만 있습니다. 검사할 폴더를 프로젝트로 추가해 주세요: ${separate.slice(0, 10).join(", ")}`, 400);
+    if (!code) return { cwd, ref: null, code: null, separate };
+    const place = await findCode(cwd, code);
     if (!place) throw fail(`이 저장소에서 브랜치나 작업 폴더를 찾지 못했습니다: ${code}`, 400);
-    return { cwd: place.folder ?? workspace, ref: place.folder ? null : `refs/heads/${place.branch}`, code: place.current ? null : place.id };
+    return { cwd: place.folder ?? cwd, ref: place.folder ? null : `refs/heads/${place.branch}`, code: place.current ? null : place.id };
   }
 
   async start(chatId: number, input: Record<string, unknown>, user: AuthUser): Promise<ScanView> {
@@ -469,8 +469,7 @@ export class SecurityScanService {
     const next = tasks.filter((task) => task.state === "pending" && (task.retryAt ?? 0) <= this.now()).slice(0, Math.max(0, free));
     if (next.length) {
       if (!save()) return this.stopTasks(tasks);
-      const source = await this.source(chat.workspace, settings.code);
-      const bundle = await this.snapshot(row, settings, source); this.noteSeparate(row.id, source);
+      const bundle = await this.roundCopy(row, settings, chat.workspace);
       await Promise.all(next.map((task) => this.openTask(row, task, bundle, tasks, findings)));
     }
     // 맡기는 사이 사용자가 멈췄으면 막 연 채팅을 닫는다.
@@ -479,7 +478,30 @@ export class SecurityScanService {
     this.nextPhase(this.find(row.id)!, tasks, findings);
   }
 
-  // 검사 채팅에 보낼 사본을 만든다. 검사하는 사이 다른 채팅에서 고치며 커밋한 사용자의 파일도 그때그때 다시 가린다.
+  // 한 회차에서 쓰는 사본. 정리, 찾기, 확인과 다시 시키기가 모두 처음 만든 것 하나를 본다. 그사이 코드가 바뀌어도 서로 다른 코드를 보고 판정하지 않는다. 고친 뒤에는 새로 만든다.
+  private async roundCopy(row: ScanRow, settings: Settings, workspace: string): Promise<string> {
+    const file = path.join(this.dependencies.scanFolder, `${this.copyName(row.id)}${row.phase === "retest" ? `retest-${row.round}` : "find"}`);
+    if (fs.existsSync(file)) return fs.readFileSync(file, "utf8");
+    const source = await this.source(workspace, settings.code);
+    const bundle = await this.snapshot(row, settings, source); this.noteSeparate(row.id, source);
+    this.dropCopies(row.id);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    // 쓰다가 꺼지면 잘린 사본을 쓰게 되므로 다 쓴 뒤에 이름을 붙인다.
+    fs.writeFileSync(`${file}.tmp`, bundle, { mode: 0o600 }); fs.renameSync(`${file}.tmp`, file);
+    // 만드는 사이 사용자가 멈췄으면 다음 회차가 옛 사본을 쓰지 않게 치운다.
+    if (this.find(row.id)?.status !== "running") this.dropCopies(row.id);
+    return bundle;
+  }
+
+  private copyName(id: string): string { return `copy-${id}-`; }
+
+  // 끝난 회차의 사본을 남기지 않는다.
+  private dropCopies(id: string): void {
+    const { scanFolder } = this.dependencies;
+    if (fs.existsSync(scanFolder)) for (const name of fs.readdirSync(scanFolder)) if (name.startsWith(this.copyName(id))) fs.rmSync(path.join(scanFolder, name), { force: true });
+  }
+
+  // 검사 채팅에 보낼 사본을 만든다.
   private async snapshot(row: ScanRow, settings: Settings, source: { cwd: string; ref: string | null }): Promise<string> {
     const ref = source.ref ?? "HEAD";
     for (let attempt = 0; attempt < 5; attempt += 1) {
@@ -487,15 +509,15 @@ export class SecurityScanService {
       const top = await workspaceTop(source.cwd); const allowed = [...settings.seen?.[top] ?? [], ...Object.keys(settings.fixed?.[top] ?? {})];
       const entries = source.ref || !allowed.length ? new Map<string, string>() : await snapshotEntries(source.cwd); const carried = await this.carried(memory, settings.seen, source.cwd, entries);
       for (const [file, id] of Object.entries(settings.fixed?.[top] ?? {})) if (entries.has(file) && entries.get(file) !== id) carried.add(file);
-      const bundle = await exportSnapshot(source.cwd, row.phase === "retest" ? null : settings.base, source.ref, allowed.filter((file) => !carried.has(file)), held);
-      // 가릴 파일을 고른 뒤에 새로 커밋된 것이 있으면 그 파일은 보지 못했으므로 다시 만든다.
-      if (head !== await headCommit(source.cwd, ref)) continue;
+      const bundle = await exportSnapshot(source.cwd, row.phase === "retest" ? null : settings.base, source.ref, allowed.filter((file) => !carried.has(file)), held, source.ref ? null : entries).catch((error: unknown) => { if (error instanceof SnapshotChangedError) return null; throw error; });
+      // 가릴 파일을 고른 뒤에 바뀌거나 새로 커밋된 것이 있으면 그 내용은 보지 못했으므로 다시 만든다.
+      if (bundle === null || head !== await headCommit(source.cwd, ref)) continue;
       const known = new Set(memory.held.map((item) => item.file));
       await this.remember(source, { held, unseen }); this.noteHidden(row.id, allowed.filter((file) => carried.has(file)), shown.filter((file) => !known.has(file)));
       if (!source.ref) this.noteUnconverted(row.id, await unconvertedFiles(source.cwd));
       return bundle;
     }
-    throw new Error("사본을 만드는 동안 커밋이 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
+    throw new Error("사본을 만드는 동안 코드가 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
   }
 
   private async openTask(row: ScanRow, task: Task, bundle: string, tasks: Task[], findings: Finding[]): Promise<void> {
@@ -661,17 +683,16 @@ export class SecurityScanService {
     if (!isChatIdle(database, row.chat_id) || queued || this.dependencies.hasOpenWork(row.chat_id)) { if (row.idle_since) this.update(row.id, { idle_since: null }); return; }
     const fixing = this.findings(row).filter((item) => item.retest === "fixing");
     if (!row.prompt_at) {
-      const prompt = fixPrompt(fixing, row.round, this.settings(row).code);
-      await prepareOutsideGit(workspace, this.dependencies.scanFolder);
+      const prompt = fixPrompt(fixing, row.round, this.settings(row).code); const { cwd } = await scanPlace(workspace, this.dependencies.scanFolder);
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
-      const folders = (await codePlaces(workspace)).flatMap((item) => item.folder ?? []); const settings = this.settings(row);
+      const folders = (await codePlaces(cwd)).flatMap((item) => item.folder ?? []); const settings = this.settings(row);
       // 폴더만 남고 Git 작업 폴더가 아니게 된 곳은 뺀다.
-      const places = [...new Set([workspace, ...folders.filter((folder) => fs.existsSync(path.join(folder, ".git")))])];
-      const heads = [...new Set((await Promise.all(places.map((folder) => headCommit(folder)))).flatMap((head) => head ?? []))]; const memory = await this.memory(workspace);
+      const places = [...new Set([cwd, ...folders.filter((folder) => fs.existsSync(path.join(folder, ".git")))])];
+      const heads = [...new Set((await Promise.all(places.map((folder) => headCommit(folder)))).flatMap((head) => head ?? []))]; const memory = await this.memory(cwd);
       // 다른 저장소에서 이어받은 기준 커밋은 이 저장소에 실제로 있을 때만 쓴다.
-      const base = memory.heads && (!memory.heads.length || await newestKnownCommit(workspace, memory.heads)) ? memory.heads : heads;
+      const base = memory.heads && (!memory.heads.length || await newestKnownCommit(cwd, memory.heads)) ? memory.heads : heads;
       const before = await this.uncommitted(places, settings, base);
-      await this.remember({ cwd: workspace }, { earlier: before, heads: base }, [], await this.settled(memory, before));
+      await this.remember({ cwd }, { earlier: before, heads: base }, [], await this.settled(memory, before));
       if (!this.update(row.id, { prompt, prompt_at: this.timestamp(), settings_json: JSON.stringify({ ...settings, folders: settings.folders ?? folders, before: Object.fromEntries(Object.entries(before).map(([top, item]) => [top, { ...item, marks: undefined }])) }) })) return;
       const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
       this.update(row.id, delivered ? { prompt: delivered } : { prompt: "", prompt_at: null });
@@ -679,18 +700,17 @@ export class SecurityScanService {
     }
     const answer = this.dependencies.finishedAnswer(row.chat_id, row.prompt, row.prompt_at);
     if (answer !== null) {
-      // 고치는 사이 서버를 다시 켰을 수 있다.
-      await prepareOutsideGit(workspace, this.dependencies.scanFolder);
+      const { cwd } = await scanPlace(workspace, this.dependencies.scanFolder);
       // 답의 모양을 읽지 못하면 고친 것으로 보고 모두 다시 확인한다.
       const replies = parseJudgements(answer, ["fixed", "rejected", "blocked"]) ?? []; const findings = this.findings(row);
       for (const item of findings.filter((entry) => entry.retest === "fixing")) { const reply = replies.find((entry) => entry.id === item.id); Object.assign(item, { reply: reply?.evidence ?? "", disputed: reply?.verdict === "rejected", blocked: reply?.verdict === "blocked" }); }
       // 고친 쪽이 적은 곳의 코드로 확인한다. 적지 않았으면 앞에서 보던 곳을 그대로 본다.
-      const named = parseCode(answer); const place = named ? await findCode(workspace, named).catch(() => null) : null; const settings = this.settings(row);
+      const named = parseCode(answer); const place = named ? await findCode(cwd, named).catch(() => null) : null; const settings = this.settings(row);
       if (named && !place) this.note(row.id, `고친 쪽이 적은 브랜치나 작업 폴더를 이 저장소에서 찾지 못해 ${settings.code || "이 채팅의 폴더"}의 코드로 확인했습니다: ${named}`);
       const code = named === "" || place?.current ? null : place?.id ?? settings.code ?? null;
       const made = [...new Set([...settings.made ?? [], ...place?.folder && settings.folders && !settings.folders.includes(place.folder) ? [place.folder] : []])];
       const source = await this.source(workspace, code).catch(() => null);
-      const memory = await this.memory(source?.cwd ?? workspace); const kept = source && !source.ref ? await this.afterFix(memory, settings, source.cwd) : null;
+      const memory = await this.memory(source?.cwd ?? cwd); const kept = source && !source.ref ? await this.afterFix(memory, settings, source.cwd) : null;
       // 고른 것과 고치면서 바뀐 것은 따로 적는다. 가리게 된 파일은 둘 다에서 뺀다.
       const chosen = new Set(kept ? settings.seen?.[kept.top] : []); const seen = kept ? { ...settings.seen, [kept.top]: [...kept.files.keys()].filter((file) => chosen.has(file)) } : settings.seen; const fixed = kept ? { ...settings.fixed, [kept.top]: Object.fromEntries([...kept.files].filter(([file]) => !chosen.has(file))) } : settings.fixed;
       const found = source ? await this.heldIn(memory, settings.seen, source) : null;
@@ -740,6 +760,7 @@ export class SecurityScanService {
 
   // 끝난 이유를 적는다. 고치다 멈춘 항목은 다시 고를 수 있게 되돌린다. 이미 끝났으면 false다.
   private end(row: ScanRow, status: Exclude<ScanStatus, "running">, detail: string): boolean {
+    this.dropCopies(row.id);
     const findings = this.findings(row).map((item) => item.retest === "fixing" ? { ...item, retest: null } : item.status === "new" ? { ...item, status: "unconfirmed" as const, evidence: "확인하기 전에 멈췄습니다." } : item);
     return this.update(row.id, { status, detail: detail.slice(0, 500), findings_json: JSON.stringify(findings), ended_at: this.timestamp() });
   }

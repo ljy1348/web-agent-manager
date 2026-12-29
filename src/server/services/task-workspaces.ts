@@ -31,58 +31,57 @@ export function assertCommit(value: unknown): string {
   return value;
 }
 
-// Git이 없는 폴더에 쓰는, 그 폴더 밖의 Git 기록. 커밋이 없는 저장소처럼 보이므로 사용자의 폴더에는 아무것도 만들지 않고 같은 방법으로 사본을 만든다.
-const outsideGits = new Map<string, string>();
-const OUTSIDE_GIT_DAYS = 30;
-// 이 폴더에 따로 둔 Git 기록. 그사이 사용자가 저장소로 만들었으면 진짜 저장소를 쓴다.
-function outsideGit(cwd: string): { GIT_DIR: string; GIT_WORK_TREE: string } | null {
-  if (!outsideGits.size) return null;
-  try {
-    for (let place = fs.realpathSync.native(cwd); !fs.existsSync(path.join(place, ".git")); place = path.dirname(place)) {
-      const found = outsideGits.get(place);
-      if (found) return { GIT_DIR: found, GIT_WORK_TREE: place };
-      if (place === path.dirname(place)) return null;
-    }
-  } catch { /* 지운 폴더 */ }
-  return null;
+// Git이 없는 폴더를 검사하는 자리(#335). WAM의 폴더에 Git 기록만 두고, 작업 폴더로는 사용자의 폴더를 가리킨다. 커밋이 없는 저장소처럼 보인다.
+// 이 자리의 경로를 받은 쪽만 저장소로 본다. 사용자의 폴더에는 아무것도 만들지 않고, 같은 폴더를 쓰는 다른 기능도 달라지지 않는다.
+const OUTSIDE_DAYS = 30;
+const TARGET_FILE = "wam-folder";
+export function outsideFolder(place: string): string | null {
+  try { return fs.readFileSync(path.join(place, ".git", TARGET_FILE), "utf8"); } catch { return null; }
+}
+// 그 자리에서 Git을 실행할 곳과 환경변수
+function gitPlace(cwd: string): { cwd: string; env: NodeJS.ProcessEnv } {
+  const folder = outsideFolder(cwd);
+  return folder ? { cwd: folder, env: { GIT_DIR: path.join(cwd, ".git"), GIT_WORK_TREE: folder } } : { cwd, env: {} };
 }
 
-// Git이 없는 폴더면 root에 기록을 준비한다. 그 안에 따로 있는 저장소의 코드는 담지 못하므로 폴더 이름을 돌려준다.
+// 검사할 폴더의 Git 자리. 저장소면 그 폴더 그대로고, Git이 없으면 root에 자리를 준비한다. separate는 그 안에 따로 있어 담지 못하는 저장소의 이름이다.
 // 같은 폴더를 함께 준비하면 설정 파일의 잠금이 부딪히므로 하나로 합친다.
-const preparing = new Map<string, Promise<string[]>>();
-export function prepareOutsideGit(cwd: string, root: string): Promise<string[]> {
-  const folder = fs.realpathSync.native(cwd); const running = preparing.get(folder);
+export interface ScanPlace { cwd: string; separate: string[] }
+const preparing = new Map<string, Promise<ScanPlace>>();
+export function scanPlace(workspace: string, root: string): Promise<ScanPlace> {
+  const running = preparing.get(workspace);
   if (running) return running;
-  const task = createOutsideGit(folder, root).finally(() => { preparing.delete(folder); });
-  preparing.set(folder, task);
+  const task = createScanPlace(workspace, root).finally(() => { preparing.delete(workspace); });
+  preparing.set(workspace, task);
   return task;
 }
 
-async function createOutsideGit(folder: string, root: string): Promise<string[]> {
-  for (let place = folder; ; place = path.dirname(place)) { if (fs.existsSync(path.join(place, ".git"))) return []; if (place === path.dirname(place)) break; }
-  if (await git(folder, ["rev-parse", "--git-dir"]).catch(() => null) && !outsideGit(folder)) return [];
-  const directory = path.join(root, crypto.createHash("sha256").update(folder).digest("hex").slice(0, 32));
+async function createScanPlace(workspace: string, root: string): Promise<ScanPlace> {
+  const folder = fs.realpathSync.native(workspace);
+  for (let place = folder; ; place = path.dirname(place)) { if (fs.existsSync(path.join(place, ".git"))) return { cwd: workspace, separate: [] }; if (place === path.dirname(place)) break; }
+  if (await git(folder, ["rev-parse", "--git-dir"]).catch(() => null)) return { cwd: workspace, separate: [] };
+  const place = path.join(root, crypto.createHash("sha256").update(folder).digest("hex").slice(0, 32)); const directory = path.join(place, ".git");
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   // 기록은 언제든 다시 만들 수 있다. 오래 쓰지 않은 폴더의 것은 치운다.
-  fs.utimesSync(directory, new Date(), new Date());
-  for (const name of fs.readdirSync(root)) { const old = path.join(root, name); if (Date.now() - fs.statSync(old).mtimeMs > OUTSIDE_GIT_DAYS * 86_400_000) fs.rmSync(old, { recursive: true, force: true }); }
-  const env = { GIT_DIR: directory, GIT_WORK_TREE: folder };
-  await git(folder, ["init", "--quiet"], env); await git(folder, ["config", "core.longpaths", "true"], env);
+  fs.utimesSync(place, new Date(), new Date());
+  for (const name of fs.readdirSync(root)) { const old = path.join(root, name); if (Date.now() - fs.statSync(old).mtimeMs > OUTSIDE_DAYS * 86_400_000) fs.rmSync(old, { recursive: true, force: true }); }
+  fs.writeFileSync(path.join(directory, TARGET_FILE), folder);
+  await git(place, ["init", "--quiet"]); await git(place, ["config", "core.longpaths", "true"]);
   const exclude = path.join(directory, "info", "exclude"); const base = [...DEPENDENCY_FOLDERS.map((name) => `${name}/`), `${ATTACHMENTS_DIRNAME}/`];
-  const write = (lines: string[]): void => { fs.mkdirSync(path.dirname(exclude), { recursive: true }); fs.writeFileSync(exclude, Buffer.from(`${lines.join("\n")}\n`, "latin1")); };
   // 추적하지 않는 폴더 이름이 /로 끝나면 따로 만든 저장소다.
-  const found = (await rawGit(folder, ["ls-files", "--others", "-z", "--exclude-per-directory=.gitignore", ...base.map((item) => `--exclude=${item}`)], env)).split("\0").filter((item) => item.endsWith("/"));
-  write([...base, ...found.map((item) => `/${item.replace(/[\\*?[\]!# ]/g, "\\$&")}`)]);
-  outsideGits.set(folder, directory);
-  return found.map((item) => fileName(item.slice(0, -1)));
+  const found = (await rawGit(place, ["ls-files", "--others", "-z", "--exclude-per-directory=.gitignore", ...base.map((item) => `--exclude=${item}`)])).split("\0").filter((item) => item.endsWith("/"));
+  fs.mkdirSync(path.dirname(exclude), { recursive: true });
+  fs.writeFileSync(exclude, Buffer.from(`${[...base, ...found.map((item) => `/${item.replace(/[\\*?[\]!# ]/g, "\\$&")}`)].join("\n")}\n`, "latin1"));
+  return { cwd: place, separate: found.map((item) => fileName(item.slice(0, -1))) };
 }
 
 async function git(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer): Promise<string> { return (await rawGit(cwd, args, env, isolateFilters, input, "utf8")).trim(); }
 
 // Git의 출력을 바이트 그대로(latin1) 읽는다. 파일 이름이 UTF-8이 아닐 수 있는 목록에 쓰고, 이름은 fileName으로 바꾼다.
 async function rawGit(cwd: string, args: string[], env?: NodeJS.ProcessEnv, isolateFilters?: boolean, input?: string | Buffer, encoding: BufferEncoding = "latin1", timeout = GIT_TIMEOUT_MS): Promise<string> {
+  const place = gitPlace(cwd);
   try {
-    return (await runGitCommand(cwd, ["-c", "core.quotePath=false", ...args], { env: { ...process.env, ...outsideGit(cwd), ...env }, isolateFilters, input, encoding, timeout, maxBuffer: 20 * 1024 * 1024 })).stdout;
+    return (await runGitCommand(place.cwd, ["-c", "core.quotePath=false", ...args], { env: { ...process.env, ...place.env, ...env }, isolateFilters, input, encoding, timeout, maxBuffer: 20 * 1024 * 1024 })).stdout;
   } catch (error) {
     const detail = error as { stderr?: string; message?: string };
     throw new Error((detail.stderr && Buffer.from(detail.stderr, encoding).toString("utf8").trim().slice(0, 1_000)) || detail.message || "Git 명령을 실행하지 못했습니다.");
@@ -102,7 +101,7 @@ function nameBytes(name: string): Buffer {
 }
 // 폴더 안의 파일인지 견줄 때 쓰는 원래 이름(latin1). 바꿔 적은 이름은 앞뒤에 따옴표가 붙어 폴더 이름과 바로 견줄 수 없다.
 export const rawName = (name: string): string => nameBytes(name).toString("latin1");
-const filePath = (top: string, name: string): Buffer => Buffer.concat([Buffer.from(`${top}${path.sep}`), nameBytes(name)]);
+const filePath = (top: string, name: string): Buffer => Buffer.concat([Buffer.from(`${outsideFolder(top) ?? top}${path.sep}`), nameBytes(name)]);
 
 // 임시 인덱스의 파일을 바꿀 때 넘길 글. value는 "모드 내용번호"다.
 const indexInput = (items: Array<{ file: string; value: string }>): Buffer => Buffer.concat(items.map(({ file, value }) => Buffer.concat([Buffer.from(`${value}\t`), nameBytes(file), Buffer.from("\0")])));
@@ -115,8 +114,8 @@ export async function headCommit(cwd: string, ref = "HEAD"): Promise<string | nu
 // 같은 저장소의 브랜치와 작업 폴더. id는 브랜치 이름이고, 브랜치가 없는 작업 폴더는 그 경로다(#262).
 export interface CodePlace { id: string; branch: string | null; folder: string | null; committedAt: string | null; current: boolean }
 export async function codePlaces(cwd: string): Promise<CodePlace[]> {
-  const outside = outsideGit(cwd);
-  if (outside) return [{ id: outside.GIT_WORK_TREE, branch: null, folder: outside.GIT_WORK_TREE, committedAt: null, current: true }];
+  const outside = outsideFolder(cwd);
+  if (outside) return [{ id: outside, branch: null, folder: cwd, committedAt: null, current: true }];
   // 윈도우의 Git은 C:/로 적어, 같은 폴더를 둘로 보지 않게 C:\ 모양으로 맞춘다.
   const [top, trees, refs] = await Promise.all([
     git(cwd, ["rev-parse", "--show-toplevel"]).then(path.normalize), git(cwd, ["worktree", "list", "--porcelain", "-z"]),
@@ -204,9 +203,12 @@ export async function exportHead(cwd: string): Promise<string> {
   return createBundle(cwd, ["HEAD"], "큰 파일을 저장소에서 빼 주세요.");
 }
 
+export class SnapshotChangedError extends Error {}
+
 // 커밋하지 않은 파일까지 지금 작업 폴더의 사본을 묶는다. 작업 폴더와 스테이징은 건드리지 않고, .gitignore에 있는 파일과 커밋하지 않은 비밀 파일과 지난 커밋 기록은 넣지 않는다(#213).
 // allowed는 사용자가 보고 보내기로 한 커밋하지 않은 파일이다. 나머지는 커밋된 내용으로 넣고, null이면 가리지 않는다. held는 사용자가 본 적 없이 커밋된 내용이라 커밋된 것이라도 되돌리거나 뺀다. base를 주면 그 시점의 파일을 앞 커밋으로 넣어 받는 쪽이 바뀐 곳을 볼 수 있다. ref를 주면 작업 폴더가 없는 브랜치의 커밋된 파일을 묶는다.
-export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null, held: HeldFile[] = []): Promise<string> {
+// checked는 앞에서 살펴본 파일별 내용번호다. 그 뒤에 바뀌었으면 SnapshotChangedError로 알린다.
+export async function exportSnapshot(cwd: string, base: string | null, source: string | null = null, allowed: string[] | null = null, held: HeldFile[] = [], checked: Map<string, string> | null = null): Promise<string> {
   const identity = Object.fromEntries(["AUTHOR", "COMMITTER"].flatMap((who) => [[`GIT_${who}_NAME`, "web-agent-manager"], [`GIT_${who}_EMAIL`, "web-agent-manager@localhost"]]));
   const ref = `refs/web-agent-manager/snapshot-${crypto.randomUUID()}`;
   return withSnapshotIndex(cwd, source, async (top, index) => {
@@ -217,7 +219,10 @@ export async function exportSnapshot(cwd: string, base: string | null, source: s
       if (hidden.length) await git(top, ["update-index", "-z", "--index-info"], env, undefined, indexInput(hidden.map((item) => ({ file: item.file, value: `${item.mode} ${item.blob}` }))));
       if (hidden.length && (await indexChanges(top, index)).some((item) => !known.has(item.file))) throw new Error("보내지 않기로 한 파일을 사본에서 빼지 못해 멈췄습니다.");
     }
+    // 살펴본 뒤에 파일이 바뀌었으면 살펴보지 않은 내용이 나간다.
+    if (checked && (await indexChanges(top, index)).some((item) => checked.get(item.file) !== item.id)) throw new SnapshotChangedError();
     const tree = await treeWithoutHeld(top, index, held);
+    if (tree === await git(top, ["hash-object", "-t", "tree", "--stdin"], undefined, undefined, "")) throw new Error("검사할 파일이 없습니다. 보낼 파일을 하나 이상 골라 주세요.");
     // 이전 코드에도 가려야 할 파일이 커밋돼 있을 수 있다.
     const parent = base ? await git(top, ["commit-tree", "--no-gpg-sign", "-m", "이전 코드", await withSnapshotIndex(top, assertCommit(base), (_top, before) => treeWithoutHeld(top, before, held))], env) : null;
     const commit = await git(top, ["commit-tree", "--no-gpg-sign", "-m", "검사할 코드", ...(parent ? ["-p", parent] : []), tree], env);
@@ -241,7 +246,7 @@ async function treeWithoutHeld(top: string, env: { GIT_INDEX_FILE: string }, hel
 
 // 사본에 들어갈 파일을 임시 인덱스에 담는다. 사용자의 작업 폴더와 스테이징은 건드리지 않는다.
 async function withSnapshotIndex<Result>(cwd: string, source: string | null, work: (top: string, env: { GIT_INDEX_FILE: string }) => Promise<Result>, excludes: string[] = []): Promise<Result> {
-  const top = await git(cwd, ["rev-parse", "--show-toplevel"]);
+  const top = await workspaceTop(cwd);
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "wam-index-"));
   const env = { GIT_INDEX_FILE: path.join(directory, "index") };
   try {
@@ -674,7 +679,7 @@ export async function filesCommittedIn(folder: string, cwd: string, ref: string 
 }
 
 // 작업 폴더의 맨 위 경로. 폴더마다 보여 준 파일을 따로 기억할 때 이름으로 쓴다.
-export async function workspaceTop(cwd: string): Promise<string> { return git(cwd, ["rev-parse", "--show-toplevel"]); }
+export async function workspaceTop(cwd: string): Promise<string> { return outsideFolder(cwd) ? cwd : git(cwd, ["rev-parse", "--show-toplevel"]); }
 
 // 임시 인덱스에서 커밋된 것과 다른 파일과, 커밋된 내용으로 되돌릴 때 쓸 값. 지운 파일은 내용이 없어 뺀다.
 async function indexChanges(top: string, env: { GIT_INDEX_FILE: string }): Promise<RawChange[]> {
@@ -739,7 +744,8 @@ export async function checkoutBundleFile(folder: string, branch: string, file: s
 
 // 큰 저장소를 묶거나 푸는 명령. 보통 명령의 제한 시간으로는 끝나지 않을 수 있다.
 async function longGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = {}): Promise<string> {
-  try { return (await runGitCommand(cwd, args, { env: { ...process.env, ...outsideGit(cwd), ...env }, timeout: LONG_GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.toString().trim(); } catch (error) {
+  const place = gitPlace(cwd);
+  try { return (await runGitCommand(place.cwd, args, { env: { ...process.env, ...place.env, ...env }, timeout: LONG_GIT_TIMEOUT_MS, maxBuffer: 20 * 1024 * 1024 })).stdout.toString().trim(); } catch (error) {
     const { stderr, message } = error as { stderr?: string; message: string }; throw new Error(stderr?.trim().slice(0, 1_000) || message);
   }
 }
