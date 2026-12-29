@@ -553,7 +553,8 @@ describe("로컬 에이전트 브리지", () => {
     await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
     child.backgroundEndedAt = at(20_000); database.prepare("UPDATE chats SET busy = 1 WHERE id = 2").run();
     await bridge.settleOpenDelegations(); expect(status().completed_at).toBeNull();
-    say("최종: 문제 없습니다.", 0); database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
+    // Grok과 agy는 화면에서 한도를 찾을 5초가 지난 답만 결과로 받는다(#316).
+    say("최종: 문제 없습니다.", 6_000); database.prepare("UPDATE chats SET busy = 0 WHERE id = 2").run();
     await bridge.settleOpenDelegations(); expect(status().completed_at).toBeTruthy();
     const { result_json: result } = database.prepare("SELECT result_json FROM delegations WHERE id = ?").get(sent.delegation.id) as { result_json: string };
     expect(JSON.parse(result).response).toBe("최종: 문제 없습니다.");
@@ -571,7 +572,7 @@ describe("로컬 에이전트 브리지", () => {
       database, adapters: [{ id: "codex", displayLabel: "Codex" }, { id: "antigravity", displayLabel: "agy", hasRunningBackgroundWork: () => working }] as unknown as ProviderAdapter[],
       historyCache: { get: () => child } as unknown as HistoryCache,
       sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
-        child.messages.push({ id: "u", role: "user", kind: "message", content: text, createdAt: at(2_000) }, { id: "a", role: "assistant", kind: "text", content: "끝", createdAt: at(500) }); child.turnEndedAt = at(500); return text;
+        child.messages.push({ id: "u", role: "user", kind: "message", content: text, createdAt: at(7_000) }, { id: "a", role: "assistant", kind: "text", content: "끝", createdAt: at(6_000) }); child.turnEndedAt = at(6_000); return text;
       } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });

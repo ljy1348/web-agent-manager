@@ -194,6 +194,14 @@ export function usageRecoveryWindow(row: UsageRecoveryRow, windowId: string | un
   }
 }
 
+// 공급자 설정에서 계정 전체에 걸리는 창을 골라 한도가 풀렸는지 볼 창을 정한다. Antigravity는
+// 모델 묶음(gemini·3p)마다 한도가 따로라 대표 창과 같은 묶음만 본다.
+export function recoveryWindow(adapter: Pick<ProviderAdapter, "id" | "usageWindowId" | "usageResetWindowIds"> | undefined, usage: UsageRecoveryRow, resumeAfter: string | null, now: Date): UsageRecoveryRow {
+  const group = adapter?.id === "antigravity" ? adapter.usageWindowId?.split("-")[0] : undefined;
+  const ids = (adapter?.usageResetWindowIds ?? []).filter((id) => !group || id.startsWith(`${group}-`));
+  return usageRecoveryWindow(usage, adapter?.usageWindowId, ids, resumeAfter, now);
+}
+
 // rate_limit_options 화면에서 "재설정까지 대기"를 자동 선택해둔 채팅들을, 실제 사용량이 회복되면
 // "계속"을 보내 이어가게 한다. usage-monitor.ts가 60초마다 갱신하는 usage_status를 그대로 폴링
 // 기준으로 쓴다 — 별도의 예약 타이머를 두지 않아 서버가 재시작돼도 다음 폴링에서 그대로 이어서
@@ -240,7 +248,7 @@ export class RateLimitResumeService {
       // "한도 해제됐다"고 알린 뒤 곧바로 다시 한도에 걸리는 일이 반복됐다. usage_status의 최신
       // reset_at으로 대기 시각을 다시 맞춰 다음 폴링(60초 뒤)에 재시도한다.
       const usage = usageByAccount.get(`${wait.provider}:${wait.accountId}`);
-      const recovery = usage ? this.recoveryWindow(wait.provider, usage, wait.resumeAfter, now) : null;
+      const recovery = usage ? recoveryWindow(this.adapters.get(wait.provider), usage, wait.resumeAfter, now) : null;
       if (recovery && !isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) {
         const nextResumeAfter = parseResetTime(recovery.resetAt, now);
         if (nextResumeAfter && nextResumeAfter.toISOString() !== wait.resumeAfter) {
@@ -257,21 +265,12 @@ export class RateLimitResumeService {
       let resumedAt: Date | null = null;
       for (const wait of affected) {
         if (!wait.resumeAfter && now.getTime() - Date.parse(`${wait.createdAt.replace(" ", "T")}Z`) < UNKNOWN_RESET_REST_MS) continue;
-        const recovery = this.recoveryWindow(usage.provider, usage, wait.resumeAfter, now);
+        const recovery = recoveryWindow(this.adapters.get(usage.provider), usage, wait.resumeAfter, now);
         if (!isRateLimitRecovered(recovery.resetAt, recovery.remainingPercent, now)) continue;
         if (await this.resumeChat(wait.chatId)) resumedAt = parseResetTime(recovery.resetAt, now) ?? now;
       }
       if (resumedAt) void this.notifyReset(usage.provider, resumedAt);
     }
-  }
-
-  // 공급자 설정에서 계정 전체에 걸리는 창을 골라 이 대기가 풀렸는지 볼 창을 정한다. Antigravity는
-  // 모델 묶음(gemini·3p)마다 한도가 따로라 대표 창과 같은 묶음만 본다.
-  private recoveryWindow(provider: Provider, usage: UsageRecoveryRow, resumeAfter: string | null, now: Date): UsageRecoveryRow {
-    const adapter = this.adapters.get(provider);
-    const group = provider === "antigravity" ? adapter?.usageWindowId?.split("-")[0] : undefined;
-    const ids = (adapter?.usageResetWindowIds ?? []).filter((id) => !group || id.startsWith(`${group}-`));
-    return usageRecoveryWindow(usage, adapter?.usageWindowId, ids, resumeAfter, now);
   }
 
   // 대기 목록을 정리하고, 종료·오류·busy 상태가 아닌 실제 실행 중 터미널에만 "계속"을 보낸다.

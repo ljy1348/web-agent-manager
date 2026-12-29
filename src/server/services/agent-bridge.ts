@@ -10,7 +10,8 @@ import type { HistoryMessage, HistorySession, ModelOptions, ProviderAdapter } fr
 import type { AuthUser, Provider } from "../../shared/types";
 import type { HistoryCache } from "./history-cache";
 import type { SessionManager } from "./session-manager";
-import { endedByLimit, parseLimitResetTime } from "./rate-limit-resume";
+import { endedByLimit, parseLimitResetTime, recoveryWindow } from "./rate-limit-resume";
+import { parseUsageResetMoment } from "./usage-reset-notifier";
 import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch-model";
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
@@ -50,6 +51,13 @@ const MAX_DELEGATION_DEPTH = 4;
 const DEFAULT_DELEGATION_TIMEOUT_SECONDS = 300;
 // 초기화 시각을 모르는 리뷰 모델을 다시 고르지 않는 시간(#316)
 const UNKNOWN_REVIEW_LIMIT_MS = 60 * 60_000;
+// 풀릴 시각(모르면 멈춘 시각)에서 이만큼 지나도 이어지지 않으면 한도로 멈춘 위임을 끝낸다. 가장 긴 주간 한도보다 오래 기다리지 않는다.
+const LIMIT_RECOVERY_GRACE_MS = 60 * 60_000;
+const MAX_LIMIT_WAIT_MS = 8 * 24 * 60 * 60_000;
+// 한도를 화면에만 알리는 공급자는 턴이 끝난 뒤 화면에서 찾을 때까지 결과를 확정하지 않는다.
+const SCREEN_LIMIT_PROVIDERS = new Set<Provider>(["grok", "antigravity"]);
+const LIMIT_SCREEN_DELAY_MS = 5_000;
+const LIMIT_SCREEN_SLACK_MS = 60_000;
 const MAX_DELEGATION_TIMEOUT_SECONDS = 900;
 // 아무도 결과를 묻지 않는 fire-and-forget 위임이 completed_at 없이 남지 않도록 열린 기록만 주기 확정한다.
 const DELEGATION_SETTLE_INTERVAL_MS = 5_000;
@@ -1079,9 +1087,10 @@ export class AgentBridge {
     const failure = turnError(resultMessages);
     const ended = promptIndex >= 0 && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, resultMessages);
     const limit = endedByLimit(ended ? session! : {}, resultMessages);
-    if (this.stopLimitedReview(delegationId, delegation.target_chat_id, limit)) return this.getDelegation({ delegationId });
+    const limited = this.settleLimit(delegationId, chat, { ended, endedAt: session?.turnEndedAt ?? null, failed: Boolean(failure) }, limit);
+    if (limited === "failed") return this.getDelegation({ delegationId });
     // 한도로 멈춘 턴은 풀리면 이어서 하므로, 그 전에 남긴 진행 설명은 답이 아니다.
-    if ((response || failure) && ended && !limit
+    if ((response || failure) && ended && limited === "none"
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       const result = {
         response: response?.content ?? `오류로 끝났습니다. ${failure}`,
@@ -1109,25 +1118,48 @@ export class AgentBridge {
     return null;
   }
 
-  // 리뷰 모델의 한도가 끝났으면 초기화를 기다리지 않고 멈춰, 부모가 다음 순위의 모델에 새로 맡기게 한다(#316).
-  // 사용자가 정한 리뷰 모델로 맡긴 채팅에만 적용한다. 이어서 시킨 요청에는 처음 고른 기록을 옮겨 적는다.
-  private stopLimitedReview(delegationId: string, targetChatId: number, limit: ReturnType<typeof endedByLimit>): boolean {
+  // 한도로 멈춘 위임을 기다릴지 끝낼지 여기서만 정한다(#316). 기록에 남은 한도와 화면에서 찾은 대기 목록을 함께 본다.
+  // 사용자가 정한 리뷰 모델이면 바로 끝내 다음 순위로 가게 하고, 다른 위임은 풀리기를 기다리다 기한이 지나면 끝낸다.
+  private settleLimit(delegationId: string, chat: BridgeChat, turn: { ended: boolean; endedAt: string | null; failed: boolean }, limit: ReturnType<typeof endedByLimit>): "none" | "waiting" | "failed" {
     const { database } = this.dependencies;
-    const wait = database.prepare("SELECT resume_after FROM rate_limit_waits WHERE chat_id = ?").get(targetChatId) as { resume_after: string | null } | undefined;
-    if (!wait && !limit) return false;
-    const first = database.prepare("SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1").get(targetChatId) as { route_json: string } | undefined;
-    if (!first || !(JSON.parse(first.route_json) as WorkRouteResult).reviewer) return false;
-    const reset = wait?.resume_after ?? (limit && parseLimitResetTime(limit.notice, new Date(limit.at))?.toISOString());
-    const until = reset ?? new Date(Date.now() + UNKNOWN_REVIEW_LIMIT_MS).toISOString();
-    database.transaction(() => {
+    const now = new Date();
+    const row = database.prepare("SELECT resume_after, created_at FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null; created_at: string } | undefined;
+    const waitedAt = row ? Date.parse(`${row.created_at.replace(" ", "T")}Z`) : 0;
+    const endedAt = turn.ended && turn.endedAt ? Date.parse(turn.endedAt) : NaN;
+    // 대기에 오른 뒤 한참 지나 정상으로 끝난 턴은 사용자가 직접 이어서 한 것이다.
+    const wait = row && (turn.failed || !(endedAt > waitedAt + LIMIT_SCREEN_SLACK_MS)) ? row : undefined;
+    if (!wait && !limit) return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
+    const noticed = limit && parseLimitResetTime(limit.notice, new Date(limit.at));
+    const reset = wait?.resume_after ? new Date(wait.resume_after) : noticed;
+    const first = database.prepare("SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1").get(chat.id) as { route_json: string } | undefined;
+    // 이어서 시킨 요청에는 처음 고른 기록이 없으므로 그 채팅의 첫 위임을 본다.
+    if (first && (JSON.parse(first.route_json) as WorkRouteResult).reviewer) {
       // 같은 키로 다시 맡겨도 멈춘 결과 대신 다음 순위의 모델로 가게 키를 놓아 준다.
-      database.prepare("UPDATE delegations SET status = 'failed', error = ?, route_json = ?, limited_until = ?, idempotency_key = idempotency_key || ':limited:' || id, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .run("리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", first.route_json, until, delegationId);
-      // 다른 모델이 이어받으므로 한도가 풀려도 다시 시작하지 않는다.
-      database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(targetChatId);
+      database.prepare("UPDATE delegations SET route_json = ?, idempotency_key = idempotency_key || ':limited:' || id WHERE id = ?").run(first.route_json, delegationId);
+      this.failLimited(delegationId, chat.id, "리뷰 모델의 한도가 끝나 멈췄습니다. 같은 요청을 createNew와 work로 새로 맡기면 다음 순위의 모델을 고릅니다.", reset ?? new Date(now.getTime() + UNKNOWN_REVIEW_LIMIT_MS));
+      return "failed";
+    }
+    if (chat.busy) return "waiting";
+    const since = limit ? Date.parse(limit.at) : waitedAt;
+    const usage = database.prepare(`
+      SELECT reset_at AS resetAt, remaining_percent AS remainingPercent, details_json AS detailsJson FROM usage_status
+      WHERE provider = ? AND account_id = COALESCE((SELECT account_id FROM chats WHERE id = ?), (SELECT id FROM agent_accounts WHERE provider = ? AND is_default = 1))
+    `).get(chat.provider, chat.id, chat.provider) as Parameters<typeof recoveryWindow>[1] | undefined;
+    const usageReset = usage && parseUsageResetMoment(recoveryWindow(this.adapterById.get(chat.provider), usage, wait?.resume_after ?? null, now).resetAt, now);
+    const deadline = Math.min(Math.max(since, reset?.getTime() ?? 0, usageReset?.getTime() ?? 0) + LIMIT_RECOVERY_GRACE_MS, since + MAX_LIMIT_WAIT_MS);
+    if (now.getTime() < deadline) return "waiting";
+    this.failLimited(delegationId, chat.id, `한도로 멈춘 뒤 풀린 것을 확인하지 못해 더 기다리지 않습니다. 작업은 끝나지 않았습니다. 채팅 #${chat.id}에 이어서 시키거나 새로 맡기세요.`, now);
+    return "failed";
+  }
+
+  // 한도로 멈춘 위임을 실패로 끝낸다. limited_until이 있으면 나중에 한도가 풀려도 저절로 다시 시작하지 않는다.
+  private failLimited(delegationId: string, chatId: number, error: string, until: Date): void {
+    const { database } = this.dependencies;
+    database.transaction(() => {
+      database.prepare("UPDATE delegations SET status = 'failed', error = ?, limited_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(error, until.toISOString(), delegationId);
+      database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
     })();
     this.turnEndedAtAtDelivery.delete(delegationId);
-    return true;
   }
 
   // 이 채팅을 대상으로 한 최근 위임을 찾아, 부모 ID가 없어도 조상 체인을 잇는다.

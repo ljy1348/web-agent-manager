@@ -6,6 +6,7 @@ import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { AgentBridge } from "../src/server/services/agent-bridge";
 import { ClaudeAdapter } from "../src/server/providers/claude";
+import { parseLimitResetTime } from "../src/server/services/rate-limit-resume";
 import { SessionManager } from "../src/server/services/session-manager";
 import { parseReviewModels, WorkRouter } from "../src/server/services/work-router";
 
@@ -36,7 +37,7 @@ describe("코드 리뷰 모델", () => {
       federation: { list: () => [], request: vi.fn() } as never, benchmarks: { get: async () => ({ data: null, error: null }) } as never,
     });
     // 채팅을 실제로 켜지는 않는다.
-    bridge = new AgentBridge({ database, adapters: adapters as never, historyCache: { get: () => history } as never, sessions: { start: () => undefined, setLaunchModel: () => undefined, sendPrompt: async (chatId: number, text: string) => { sent.push(chatId); return text; } } as never, router, modelOptions: models as never, accounts: { list: (provider: string) => [{ id: ids[provider], label: "기본" }], requireForProvider: (_provider: string, id: number) => ({ id }) } as never, socketPath: path.join(root, "agent.sock") });
+    bridge = new AgentBridge({ database, adapters: [...adapters, { id: "antigravity", displayLabel: "Antigravity" }] as never, historyCache: { get: () => history } as never, sessions: { start: () => undefined, setLaunchModel: () => undefined, sendPrompt: async (chatId: number, text: string) => { sent.push(chatId); return text; } } as never, router, modelOptions: models as never, accounts: { list: (provider: string) => [{ id: ids[provider], label: "기본" }], requireForProvider: (_provider: string, id: number) => ({ id }) } as never, socketPath: path.join(root, "agent.sock") });
   });
   afterEach(() => { database.close(); fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -140,7 +141,8 @@ describe("코드 리뷰 모델", () => {
     // 위임보다 뒤이면서 안내한 시각은 이미 지난 기록
     const at = new Date().toISOString();
     history = limited(provider, promptOf(delegation.id), at);
-    vi.useFakeTimers({ now: Date.now() + 30 * 86_400_000, toFake: ["Date"] });
+    const notice = (history.messages as Array<{ content: string }>).at(-1)!.content;
+    vi.useFakeTimers({ now: (parseLimitResetTime(notice, new Date(at))?.getTime() ?? Date.now()) + 30 * 60_000, toFake: ["Date"] });
     try {
       expect(await bridge.settleOpenDelegations()).toBe(0);
       const say = (role: string, kind: string, content: string) => ({ id: content, role, kind, content, createdAt: new Date().toISOString() });
@@ -148,6 +150,56 @@ describe("코드 리뷰 모델", () => {
       expect(await bridge.settleOpenDelegations()).toBe(1);
       expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
     } finally { vi.useRealTimers(); }
+  });
+
+  // Grok과 agy는 한도를 화면에만 알려 대기 목록에만 남는다.
+  it.each([["grok", false], ["antigravity", true]])("%s 위임은 화면에서 찾은 한도로 멈춘 동안 진행 설명을 답으로 돌려주지 않는다", async (provider, failed) => {
+    const { delegation } = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "구현", provider: "codex", createNew: true, idempotencyKey: "screen" } }) as any;
+    const child = Number(delegation.target_chat_id);
+    database.prepare("UPDATE chats SET provider = ?, history_file = '/x' WHERE id = ?").run(provider, child);
+    const start = Date.now();
+    const say = (role: string, kind: string, content: string) => ({ id: content, role, kind, content, createdAt: new Date().toISOString() });
+    history = { turnEndedAt: new Date(start).toISOString(), messages: [say("user", "text", promptOf(delegation.id)), say("assistant", "message", "관련 파일을 확인하겠습니다."), ...(failed ? [say("system", "error", "quota exceeded")] : [])] };
+    // 턴이 끝난 직후에는 화면에서 한도를 찾을 때까지 기다린다.
+    expect(await bridge.settleOpenDelegations()).toBe(0);
+    database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, ?)").run(child, provider);
+    vi.useFakeTimers({ now: start + 10 * 60_000, toFake: ["Date"] });
+    try {
+      expect(await bridge.settleOpenDelegations()).toBe(0);
+      // 사용자가 직접 이어서 끝냈으면 대기 목록이 남아 있어도 완료다.
+      history = { turnEndedAt: new Date(start + 5 * 60_000).toISOString(), messages: [...history.messages as unknown[], say("user", "text", "계속"), say("assistant", "message", "끝냈습니다.")] };
+      expect(await bridge.settleOpenDelegations()).toBe(1);
+      expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("풀릴 시각이 지나도 이어지지 않으면 실패로 끝내고 나중에 저절로 다시 시작하지 않는다", async () => {
+    const { delegation } = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "구현", provider: "codex", createNew: true, idempotencyKey: "stuck" } }) as any;
+    const child = Number(delegation.target_chat_id);
+    database.prepare("UPDATE chats SET history_file = '/x', last_user_activity_at = NULL WHERE id = ?").run(child);
+    const start = Date.now(); const hour = 60 * 60_000;
+    history = limited("codex", promptOf(delegation.id), new Date(start).toISOString());
+    database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) VALUES (?, 'codex')").run(child);
+    const account = (database.prepare("SELECT id FROM agent_accounts WHERE provider = 'codex'").get() as { id: number }).id;
+    const settleAt = async (at: number) => { vi.setSystemTime(at); return await bridge.settleOpenDelegations(); };
+    vi.useFakeTimers({ now: start, toFake: ["Date"] });
+    try {
+      // 사용량으로 풀릴 시각을 알면 그때까지 기다린다.
+      database.prepare("INSERT OR REPLACE INTO usage_status(provider, account_id, remaining_percent, reset_at) VALUES ('codex', ?, 0, ?)").run(account, new Date(start + 48 * hour).toISOString());
+      expect(await settleAt(start + 47 * hour)).toBe(0);
+      expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 1 });
+      // 아무것도 모르면 한 시간만 기다린다.
+      database.exec("DELETE FROM usage_status");
+      expect(await settleAt(start + hour / 2)).toBe(0);
+      // 다시 일하는 중이면 끝내지 않는다.
+      database.prepare("UPDATE chats SET busy = 1 WHERE id = ?").run(child);
+      expect(await settleAt(start + 2 * hour)).toBe(0);
+      database.prepare("UPDATE chats SET busy = 0 WHERE id = ?").run(child);
+      expect(await settleAt(start + 2 * hour)).toBe(1);
+    } finally { vi.useRealTimers(); }
+    expect(await wait(delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("끝나지 않았습니다") } });
+    (SessionManager.prototype as any).registerRateLimitWait.call({ database, getAdapter: () => ({ displayLabel: "x" }), notifications: { notify: async () => undefined } }, { id: child, provider: "codex" }, "limit");
+    expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
   });
 
   it("리뷰 모델로 고르지 않은 위임은 전처럼 한도가 풀리기를 기다린다", async () => {
