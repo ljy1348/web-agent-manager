@@ -209,7 +209,7 @@ const stateLog = createLogger("state-check");
 const terminalLog = createLogger("terminal");
 
 export class SessionManager {
-  private cliPrompts?: Pick<CliPromptAutomation, "shouldAutoResolve" | "requestUpdate">;
+  private cliPrompts?: Pick<CliPromptAutomation, "shouldAutoResolve" | "autoDecision" | "requestUpdate">;
   // 원문 화면을 보관하면 채팅 수·화면 크기만큼 힙을 계속 붙드므로 짧은 해시와 판정만 기억한다.
   private lastStateLog = new Map<string, { fingerprint: string; result: string; loggedAt: number }>();
 
@@ -294,7 +294,7 @@ export class SessionManager {
   setSharedMemory(memory: { launchArgs(provider: Provider, projectId: number): string[] }): void { this.sharedMemory = memory; }
 
   // 권한 요청과 CLI 시작 화면에 관리자 자동 처리 정책을 연결한다.
-  setCliPromptAutomation(automation: Pick<CliPromptAutomation, "shouldAutoResolve" | "requestUpdate">): void {
+  setCliPromptAutomation(automation: Pick<CliPromptAutomation, "shouldAutoResolve" | "autoDecision" | "requestUpdate">): void {
     this.cliPrompts = automation;
   }
 
@@ -1898,7 +1898,7 @@ export class SessionManager {
     if (autoResolve) {
       // 같은 채팅에 다른 종류의 대기 카드가 이미 있으면 그 ID가 돌아오므로, 이번 화면의 카드일 때만 확정한다.
       const created = this.database.prepare("SELECT request_type FROM approvals WHERE id = ?").get(approvalId) as { request_type: string } | undefined;
-      if (created?.request_type === hint.requestType) this.approvals.autoResolve(approvalId, "accept");
+      if (created?.request_type === hint.requestType) this.approvals.autoResolve(approvalId, this.cliPrompts?.autoDecision(hint.requestType) ?? "accept");
       return;
     }
     if (isRateLimit) {

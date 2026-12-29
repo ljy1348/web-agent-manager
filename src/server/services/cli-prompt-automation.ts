@@ -68,12 +68,16 @@ export class CliPromptAutomation {
   }
 
   // 지금 화면의 이 요청을 사람에게 묻지 않고 자동으로 확정해도 되는지 판단한다.
+  // 업데이트 안내는 건너뛰어도 바뀌는 것이 없어 늘 넘긴다. 물으면 맡긴 작업이 시작하지 못한다(#337).
   shouldAutoResolve(requestType: string, permission = false): boolean {
-    const { autoUpdate, autoTrust, autoApprove } = this.settings();
-    if (requestType === "cli_update") return autoUpdate;
+    const { autoTrust, autoApprove } = this.settings();
+    if (requestType === "cli_update") return true;
     if (requestType === "trust_directory") return autoTrust;
     return permission && autoApprove;
   }
+
+  // 자동으로 확정할 때의 답. 업데이트는 관리자가 켜 두었을 때만 설치한다(#337).
+  autoDecision(requestType: string): "accept" | "decline" { return requestType === "cli_update" && !this.settings().autoUpdate ? "decline" : "accept"; }
 
   // 공급자 업데이트를 백그라운드로 한 번만 실행하고 결과를 알린다. 이미 실행 중이거나 최근에 시도했으면
   // 건너뛴다. 실행 중인 채팅은 기존 프로세스를 그대로 쓰고, 새로 시작하는 채팅부터 새 버전을 쓴다.

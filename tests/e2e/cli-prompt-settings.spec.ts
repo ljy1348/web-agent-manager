@@ -65,7 +65,7 @@ test("설정 카드가 저장된 정책을 보여주고 체크한 값을 그대�
   const { saved } = await mockApi(page);
   await page.setViewportSize({ width: 390, height: 844 });
   const card = await openCard(page);
-  const update = card.getByLabel(/업데이트 안내는 건너뛰고/);
+  const update = card.getByLabel(/CLI의 새 버전 안내가 뜨면/);
   const trust = card.getByLabel(/작업 폴더 신뢰 확인에 자동으로/);
   const approve = card.getByLabel("권한 요청 자동 승인");
   const outside = card.getByLabel("작업 폴더 밖의 파일도 항상 허용");

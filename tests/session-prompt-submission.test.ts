@@ -771,6 +771,7 @@ describe("자동 승인 메뉴와 작업 중 입력 경합 방지", () => {
       : null;
     manager.setCliPromptAutomation({
       shouldAutoResolve: (requestType, executionPermission) => requestType === "tool_permission_prompt" && Boolean(executionPermission),
+      autoDecision: () => "accept",
       requestUpdate: () => false,
     });
 
@@ -832,6 +833,7 @@ describe("자동 승인 메뉴와 작업 중 입력 경합 방지", () => {
     adapter.resolveApprovalInput = () => "1";
     manager.setCliPromptAutomation({
       shouldAutoResolve: (requestType, executionPermission) => requestType === "tool_permission_prompt" && Boolean(executionPermission),
+      autoDecision: () => "accept",
       requestUpdate: () => false,
     });
 

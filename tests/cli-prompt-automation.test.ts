@@ -32,14 +32,16 @@ function createDatabase(dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "web-age
 describe("CLI 시작 화면 자동 처리 정책", () => {
   const codex = { id: "codex", displayLabel: "Codex", cliUpdateCommand: { command: "codex", args: ["update"] } } as unknown as ProviderAdapter;
 
-  it("기본은 모두 꺼져 있어 승인 카드로 묻고, 저장한 정책을 요청 유형별로 적용한다", () => {
+  it("업데이트 안내는 늘 넘기되 설치는 켜 두었을 때만 하고, 나머지는 저장한 정책을 요청 유형별로 적용한다", () => {
     const database = createDatabase();
     const automation = new CliPromptAutomation(database, [codex], { notify: async () => undefined });
     expect(automation.settings()).toEqual({ autoUpdate: false, autoTrust: false, autoApprove: false, askOutside: true });
-    expect(automation.shouldAutoResolve("cli_update")).toBe(false);
+    expect(automation.shouldAutoResolve("cli_update")).toBe(true);
+    expect(automation.autoDecision("cli_update")).toBe("decline");
+    expect(automation.autoDecision("trust_directory")).toBe("accept");
 
     expect(automation.updateSettings({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true })).toEqual({ autoUpdate: true, autoTrust: false, autoApprove: false, askOutside: true });
-    expect(automation.shouldAutoResolve("cli_update")).toBe(true);
+    expect(automation.autoDecision("cli_update")).toBe("accept");
     expect(automation.shouldAutoResolve("trust_directory")).toBe(false);
     expect(automation.shouldAutoResolve("terminal_approval")).toBe(false);
     database.close();
@@ -59,7 +61,7 @@ describe("CLI 시작 화면 자동 처리 정책", () => {
     const reopened = createDatabase(dir);
     const restored = new CliPromptAutomation(reopened, [], { notify: async () => undefined });
     expect(restored.shouldAutoResolve("tool_permission_prompt", true)).toBe(true);
-    for (const type of ["trust_directory", "cli_update", "confirm_yn", "resume_session_prompt", "model_switch_prompt", "tool_permission_prompt"]) {
+    for (const type of ["trust_directory", "confirm_yn", "resume_session_prompt", "model_switch_prompt", "tool_permission_prompt"]) {
       expect(restored.shouldAutoResolve(type)).toBe(false);
     }
     reopened.close();
@@ -142,7 +144,8 @@ function createManager(options: { auto: boolean; screens: string[]; adapter?: Pr
   const manager = new SessionManager(database, [adapter], { setTerminalHandlers: () => undefined } as never, approvals as never,
     { notify: async () => undefined }, { resolveForChat: () => ({ id: 1, config_dir: null }), environment: () => ({}) } as never);
   manager.setCliPromptAutomation({
-    shouldAutoResolve: (requestType: string, permission = false) => options.auto && (requestType === "cli_update" || permission),
+    shouldAutoResolve: (requestType: string, permission = false) => requestType === "cli_update" || (options.auto && permission),
+    autoDecision: () => options.auto ? "accept" : "decline",
     requestUpdate: (provider: string) => { updates.push(provider); return true; },
   } as never);
   const screens = [...options.screens];
@@ -163,14 +166,14 @@ describe("업데이트 안내 화면 처리(SessionManager)", () => {
     expect(resolved).toEqual([{ id: "approval-1", decision: "accept" }]);
   });
 
-  it("자동화가 꺼져 있으면 권한 요청처럼 알림과 함께 카드로 안내하고 확정하지 않는다", () => {
+  it("업데이트 설치가 꺼져 있어도 묻지 않고 건너뛰기로 확정한다", () => {
     const { manager, created, resolved } = createManager({ auto: false, screens: [CODEX_UPDATE_SCREEN] });
     const hint = new CodexAdapter().detectApproval(CODEX_UPDATE_SCREEN)!;
     const fingerprint = `${hint.requestType}:${hint.summary.slice(-500)}`;
     (manager as any).terminals.get(7).approvalCandidateFingerprint = fingerprint;
     (manager as any).confirmTerminalApproval(7, fingerprint);
-    expect(created).toEqual([{ requestType: "cli_update", notify: true }]);
-    expect(resolved).toEqual([]);
+    expect(created).toEqual([{ requestType: "cli_update", notify: false }]);
+    expect(resolved).toEqual([{ id: "approval-1", decision: "decline" }]);
   });
 
   it("카드에서 업데이트를 고르면 백그라운드 업데이트를 요청하고, 건너뛰기는 요청하지 않는다", () => {
@@ -183,14 +186,11 @@ describe("업데이트 안내 화면 처리(SessionManager)", () => {
     expect(updates).toEqual(["codex"]);
   });
 
-  it("입력 준비 대기 중 자동화가 꺼져 있으면 업데이트 안내라고 바로 알려 실패한다", async () => {
-    const { manager } = createManager({ auto: false, screens: [CODEX_UPDATE_SCREEN] });
-    await expect((manager as any).waitUntilReady(7, "codex")).rejects.toThrow(/업데이트 안내/);
-  });
-
-  it("입력 준비 대기 중 자동화가 켜져 있으면 화면이 넘어갈 때까지 기다린다", async () => {
-    const { manager } = createManager({ auto: true, screens: [CODEX_UPDATE_SCREEN, CODEX_UPDATE_SCREEN, CODEX_READY_SCREEN] });
-    await expect((manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
+  it("입력 준비 대기 중에는 설정과 상관없이 화면이 넘어갈 때까지 기다린다", async () => {
+    for (const auto of [true, false]) {
+      const { manager } = createManager({ auto, screens: [CODEX_UPDATE_SCREEN, CODEX_UPDATE_SCREEN, CODEX_READY_SCREEN] });
+      await expect((manager as any).waitUntilReady(7, "codex")).resolves.toBeTruthy();
+    }
   });
 });
 
