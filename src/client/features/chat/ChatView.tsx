@@ -29,7 +29,7 @@ import { tokenUsageLabel } from "../../lib/token-usage";
 import { PromptQueuePanel } from "./PromptQueuePanel";
 import { QuickPromptMenu } from "./QuickPromptMenu";
 import { useComposerOpen } from "../../use-composer-open";
-import type { OtherComputerChat } from "../../use-other-computer-chats";
+import { MAIN_COMPUTER, type OtherComputerChat } from "../../use-other-computer-chats";
 import { observeScrollOffset } from "../../lib/scroll-offset";
 import { effectiveChatViewMode } from "../../lib/chat-view-mode";
 import { preloadDetail } from "../../lib/detail-views";
@@ -151,7 +151,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 const NEW_REPLY_NOTICE_MS = 10_000;
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
@@ -417,6 +417,14 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       group.chats.push(item);
       groups.set(key, group);
     }
+    // 같은 프로젝트를 둔 다른 컴퓨터의 채팅은 프로젝트 묶음에 최근 순서로 섞는다(#297).
+    const elsewhere = projectElsewhere as Array<{ nodeId: string | null; computer: string; chat: Json }>;
+    if (elsewhere.length) {
+      const group = groups.get("__project__") ?? { key: "__project__", label: "프로젝트 채팅", branch: null, worktreePath: null, chats: [] as Json[] };
+      group.chats = [...group.chats, ...elsewhere.map(({ nodeId, computer, chat }): Json => ({ ...chat, elsewhere: { nodeId, computer } }))]
+        .sort((left, right) => String(right.updated_at ?? "").localeCompare(String(left.updated_at ?? "")));
+      groups.set(group.key, group);
+    }
     // 채팅이 하나도 없는 worktree도 빈 묶음으로 넣어둔다. 공유 checkout(main)은 "프로젝트 채팅"과
     // 같은 폴더라 중복이므로 제외한다.
     for (const item of projectWorktrees) {
@@ -437,7 +445,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       if (!b.worktreePath) return 1;
       return a.label.localeCompare(b.label);
     });
-  }, [chats, projectWorktrees, project?.projectless]);
+  }, [chats, projectWorktrees, project?.projectless, projectElsewhere]);
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [groupBusy, setGroupBusy] = useState("");
 
@@ -498,10 +506,6 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
     item.chat_id !== selectedChat?.id
     && Number(item.delegation_source_chat_id) === Number(selectedChat?.id)
   ));
-  // 모바일 메뉴 목록은 선택된 채팅 것을 빼서 보여준다 — 그건 이미 대화창 안(inline-approvals)에 떠
-  // 있어서 메뉴에도 또 나오면 같은 카드가 두 번 보였다(모바일에서 "2장씩" 보고된 원인).
-  // 이 채팅이 맡긴 작업의 요청도 대화 안에 따로 보이므로 뺀다.
-  const otherPendingApprovals = pendingApprovals.filter((item: Json) => item.chat_id !== selectedChat?.id && !delegatedApprovals.includes(item));
   // 채팅 상태에 뒤에서 도는 서브 에이전트를 합쳐 표시한다.
   const activityOf = (chat: Json) => chatActivity(withSubagents(chat), pendingApprovals);
   const selectedActivity = selectedChat ? activityOf(selectedChat) : null;
@@ -1240,6 +1244,10 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
     const elsewhere = (otherComputerChats || []) as OtherComputerChat[];
     if ((!items.length && !elsewhere.length) || selectingChats) return null;
     const pending = (approvals || []).filter((item: Json) => item.status === "pending");
+    // 컴퓨터를 옮겨 다녀도 순서가 바뀌지 않게, 컴퓨터 목록의 순서로 늘어놓는다(#297).
+    const computerOrder = ((computerProjectGroups || []) as Json[]).map((group) => group.nodeId ?? null);
+    const hereName = computerOrder.length > 1 ? activeNodeId ? activeComputerName || "원격 컴퓨터" : MAIN_COMPUTER : "";
+    const rank = (other?: OtherComputerChat): number => computerOrder.indexOf(other ? other.nodeId : activeNodeId ?? null);
     const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string }; other?: OtherComputerChat }> }> = [
       { key: "active-attention", label: "답변 필요", chats: [] }, { key: "active-working", label: "작업 중", chats: [] }, { key: "active-idle", label: "열려 있음", chats: [] },
     ];
@@ -1250,6 +1258,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
     }
     // 다른 컴퓨터의 채팅은 같은 묶음 뒤에 컴퓨터 이름과 함께 보여준다(#193).
     for (const other of elsewhere) sections[sectionOf(other.activity)].chats.push({ chat: other.chat, activity: other.activity, other });
+    for (const section of sections) section.chats.sort((left, right) => rank(left.other) - rank(right.other));
     return <div className="active-chats-group">{sections.filter((section) => section.chats.length).map((section) => {
       const collapsed = !!collapsedGroups[section.key];
       return <div className="active-chats-section" key={section.key}>
@@ -1258,7 +1267,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         </button>
         {!collapsed && section.chats.map(({ chat, activity, other }) => {
           const providerFull = providerMeta(chat.provider).label;
-          const projectName = `${other ? `${other.computer} · ` : ""}${chat.project_name || "프로젝트"}`;
+          const projectName = [other ? other.computer : hereName, chat.project_name || "프로젝트"].filter(Boolean).join(" · ");
           return <button type="button" className={`active-chat-row${!other && selectedChat?.id === chat.id ? " active" : ""}`} key={other ? `${other.nodeId ?? ""}:${chat.id}` : chat.id}
             aria-label={`${chat.title} · ${projectName} · ${providerFull} · ${activity.label}`} title={`#${chat.id} ${chat.title} · ${activity.label}`}
             onClick={() => { void (other ? onOpenComputerChat(other.nodeId, Number(chat.id)) : onOpenChat(Number(chat.id))); if (mobile) setMenuOpen(false); }}>
@@ -1277,7 +1286,20 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       {createTargets.map((target) => <button type="button" key={target.key} title={`새 ${target.label} 채팅`} onClick={() => { void createChat(target.provider, target.accountId); onCreated?.(); }}>{target.label}</button>)}
     </ActionMenu>;
   }
-  function renderChatItem(chat: Json, mobile = false): React.ReactElement {
+  function renderChatItem(chat: Json, mobile = false): React.ReactElement | null {
+    // 번호가 같아도 다른 컴퓨터의 채팅이므로, 여기서는 열기만 하고 다중 선택에는 넣지 않는다(#297).
+    const place = chat.elsewhere as { nodeId: string | null; computer: string } | undefined;
+    if (place) {
+      if (selectingChats) return null;
+      const state = (otherComputerChats as OtherComputerChat[]).find((item) => item.nodeId === place.nodeId && item.chat.id === chat.id)?.activity ?? chatActivity(chat, []);
+      const label = providerMeta(chat.provider).label;
+      return <button type="button" className="chat-item" key={`${place.nodeId ?? ""}:${chat.id}`} onClick={() => { void onOpenComputerChat(place.nodeId, Number(chat.id)); if (mobile) setMenuOpen(false); }}>
+        <span className={`active-chat-dot ${state.className}`} aria-hidden="true" />
+        <strong>{chat.title}</strong>
+        <span className="chat-item-id"><span className="chat-id">#{chat.id}</span></span>
+        <small><span className={`provider ${chat.provider}`} title={label}>{compactProviderLabel(chat.provider, label)}</span><span className={`activity-chip ${state.className}`}>{state.label}</span><span className="chat-branch">{[place.computer, chat.git_branch].filter(Boolean).join(" · ")}</span></small>
+      </button>;
+    }
     const activity = activityOf(chat);
     const workingSubagents = Number(withSubagents(chat).working_subagents) || 0;
     const selectedForBulk = selectedChatIds.includes(Number(chat.id));
@@ -1286,7 +1308,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       <span className={`active-chat-dot ${activity.className}`} aria-hidden="true" />
       <strong>{chat.title}</strong>
       <span className="chat-item-id"><span className="chat-id">#{chat.id}</span>{workingSubagents > 0 && <span className="chat-subagent-badge" title="진행 중 서브에이전트" aria-label={`진행 중 서브에이전트 ${workingSubagents}개`}>{workingSubagents}</span>}</span>
-      <small><span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{chat.git_branch || "프로젝트 공유"}</span>}</small>
+      <small><span className={`provider ${chat.provider}`} title={providerFull}>{compactProviderLabel(chat.provider, providerFull)}</span><span className={`activity-chip ${activity.className}`}>{activity.label}</span>{!project?.projectless && <span className="chat-branch">{projectElsewhere.length ? [activeNodeId ? activeComputerName : MAIN_COMPUTER, chat.git_branch].filter(Boolean).join(" · ") : chat.git_branch || "프로젝트 공유"}</span>}</small>
       {chat.delete_error && <small className="chat-delete-error">삭제하지 못함: {chat.delete_error}</small>}
     </>;
     if (selectingChats) return <div className={`chat-select-row${selectedForBulk ? " selected" : ""}`} key={chat.id}>
@@ -1402,7 +1424,6 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(false)}>{bulkDeleting ? "처리 중…" : "선택 삭제"}</button>
         <button type="button" className="danger" disabled={!selectedChatIds.length || bulkDeleting} onClick={() => void handleBulkDelete(true)}>{bulkDeleting ? "처리 중…" : "선택 백업 후 삭제"}</button>
       </div>}
-      {!!otherPendingApprovals.length && <section className="approval-list"><h3>권한 요청</h3>{otherPendingApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}</section>}
       {renderActiveChatsGroup()}
       {!project && <p className="muted">프로젝트를 먼저 선택하세요.</p>}
       {chatGroups.map((group) => <div className="chat-group" key={group.key}>
@@ -1425,7 +1446,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
     </aside>
     {searchOpen && <ChatSearchDialog project={project ? { id: project.id, name: project.name } : null} providerLabel={(id) => providerMeta(id).label} onClose={() => setSearchOpen(false)} onOpen={(chatId, messageId) => { setMenuOpen(false); void onOpenSearchResult(chatId, messageId); }} />}
     {continuing && selectedChat && continueChat && <ContinueChatDialog targets={continueTargets} onClose={() => setContinuing(false)} onContinue={(target, instruction) => continueChat(selectedChat.id, { provider: target.provider, accountId: target.accountId, instruction })} />}
-    <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={22} aria-hidden="true" /></button><button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
+    <div className={`workspace${terminalMode ? " terminal-mode" : ""}`}><div className="workspace-head"><div className="workspace-head-leading"><button type="button" className="mobile-menu-button" aria-label="메뉴 열기" aria-expanded={menuOpen} onClick={() => setMenuOpen(true)}><Menu size={22} aria-hidden="true" /></button>{attentionCount > 0 && <button type="button" className="mobile-attention" aria-haspopup="dialog" aria-label={`다른 채팅의 답변 필요 ${attentionCount}개`} onClick={onOpenAttention}>{attentionCount}</button>}<button type="button" className="icon-button tablet-sidebar-toggle" aria-label={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} title={tabletSidebarCollapsed ? "채팅 목록 펼치기" : "채팅 목록 접기"} aria-expanded={!tabletSidebarCollapsed} onClick={() => setTabletSidebarCollapsed((value) => !value)}>{tabletSidebarCollapsed ? <PanelLeftOpen size={17} aria-hidden="true" /> : <PanelLeftClose size={17} aria-hidden="true" />}</button></div><div>
       {editingTitle
         ? <form className="title-edit" onSubmit={(event) => { event.preventDefault(); void submitRename(); }}>
             <input autoFocus aria-label="채팅 이름" value={renameValue} onChange={(event) => setRenameValue(event.target.value)} onKeyDown={(event) => { if (event.key === "Escape") setEditingTitle(false); }} />
@@ -1623,6 +1644,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
     </section>
     {menuOpen && <><button className="mobile-menu-backdrop" aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label="모바일 메뉴">
       <div className="mobile-menu-head"><strong>{activeNodeId ? `${activeComputerName || "원격 컴퓨터"} · WAM` : "web-agent-manager"}</strong><button aria-label="메뉴 닫기" onClick={() => setMenuOpen(false)}>×</button></div>
+      {attentionCount > 0 && <button type="button" className="mobile-menu-attention" onClick={() => { setMenuOpen(false); onOpenAttention?.(); }}>답변 필요 {attentionCount}</button>}
       {computerProjectGroups && computerProjectGroups.length > 1
         ? <label className="mobile-project-select"><span>프로젝트 (전체 컴퓨터)</span><select value={project ? `${activeNodeId ?? "local"}:${project.id}` : ""} onChange={(event) => {
             const raw = event.target.value;
@@ -1678,8 +1700,6 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
       </div>)}
       {showBackups && !!sessionBackups?.length && <h4>백업</h4>}
       {showBackups && sessionBackups?.map((backup: Json) => <article className="backup-item" key={backup.id}><b>{backup.auto ? "[자동] " : ""}{backup.title}</b><span>{providerMeta(backup.provider).label} · {formatBackupTime(backup.backedUpAt)}</span><div className="backup-item-actions"><button disabled={backup.chatExists} onClick={() => void handleRestore(backup.id)}>{backup.chatExists ? "복원됨" : "복원"}</button><button className="danger" onClick={() => void handleDeleteBackup(backup.id)}>삭제</button></div></article>)}
-      {!!otherPendingApprovals.length && <h4>권한 요청</h4>}
-      {otherPendingApprovals.map((item: Json) => <ApprovalCard key={item.id} item={item} decide={decide} />)}
     </aside></>}
     {subagentOpen && user?.role === "admin" && project && selectedChat && <SubagentManager
       project={project}

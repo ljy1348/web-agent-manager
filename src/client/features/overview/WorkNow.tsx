@@ -1,11 +1,12 @@
 import React from "react";
-import { ApprovalCard } from "../../components/ApprovalCard";
+import { AttentionRequests, type AttentionRequest, type DecideOn } from "../../components/AttentionPanel";
 import { chatActivity } from "../../lib/approvals";
-import { elapsedLabel } from "../../lib/format";
 import type { Json } from "../../types";
 import type { OtherComputerChat } from "../../use-other-computer-chats";
 
 interface Props {
+  // 모든 컴퓨터에서 답을 기다리는 요청(#297).
+  requests: AttentionRequest[];
   approvals: Json[];
   // 모든 프로젝트의 켜져 있는 채팅.
   activeChats: Json[];
@@ -13,7 +14,7 @@ interface Props {
   otherComputerChats: OtherComputerChat[];
   projects: Json[];
   providerLabel: (provider: string) => string;
-  decide: (id: string, decision: string, answer?: string) => Promise<void>;
+  decide: DecideOn;
   openChat: (chatId: number) => void;
   openComputerChat: (nodeId: string | null, chatId: number) => void;
 }
@@ -21,7 +22,7 @@ interface Props {
 const ATTENTION_STATES = ["rate-limited", "error"];
 
 // 답을 기다리는 요청을 맨 위에 두고, 그 아래에 지금 돌고 있는 채팅을 보여준다(#130).
-export function WorkNow({ approvals, activeChats, otherComputerChats, projects, providerLabel, decide, openChat, openComputerChat }: Props): React.ReactElement {
+export function WorkNow({ requests, approvals, activeChats, otherComputerChats, projects, providerLabel, decide, openChat, openComputerChat }: Props): React.ReactElement {
   const pending = approvals.filter((item) => item.status === "pending");
   const projectName = (id: unknown): string => projects.find((item) => Number(item.id) === Number(id))?.name || "프로젝트";
   const rows = activeChats
@@ -31,15 +32,9 @@ export function WorkNow({ approvals, activeChats, otherComputerChats, projects, 
   const elsewhere = otherComputerChats.filter(({ activity }) => !["idle", "completed"].includes(activity.className));
   const idleCount = activeChats.filter((chat) => chatActivity(chat, pending).className === "idle").length + otherComputerChats.length - elsewhere.length;
   return <>
-    {pending.length > 0 && <section className="dash-waiting" aria-label="답을 기다리는 요청">
-      <h3>답을 기다리는 요청 <span>{pending.length}</span></h3>
-      {pending.map((item) => <div className="dash-waiting-item" key={item.id}>
-        <button type="button" className="dash-waiting-chat" title="채팅 열기" onClick={() => openChat(Number(item.chat_id))}>
-          <strong>{item.chat_title || `채팅 #${item.chat_id}`}</strong>
-          <small>{providerLabel(item.provider)} · {projectName(item.chat_project_id)}{elapsedLabel(item.created_at) && ` · ${elapsedLabel(item.created_at)} 기다림`}</small>
-        </button>
-        <ApprovalCard item={item} decide={decide} />
-      </div>)}
+    {requests.length > 0 && <section className="dash-waiting" aria-label="답을 기다리는 요청">
+      <h3>답을 기다리는 요청 <span>{requests.length}</span></h3>
+      <AttentionRequests requests={requests} decide={decide} openChat={openComputerChat} />
     </section>}
     <section className="dash-section dash-now">
       <h3>지금 진행 중</h3>

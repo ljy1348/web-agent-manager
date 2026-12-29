@@ -99,8 +99,13 @@ export function api(path: string, options: RequestInit = {}): Promise<any> {
   });
 }
 
+// 지금 보고 있는 컴퓨터와 상관없이 정한 컴퓨터(null이면 메인)의 API를 호출한다(#297).
+export function apiOn(nodeId: string | null, path: string, options: RequestInit = {}): Promise<any> {
+  return requestApi(path, options, false, nodeId);
+}
+
 // 재인증 후 재시도는 1회만 하도록 retried로 구분한다. 재인증 가드는 라우트 실행 전에 막으므로 재시도해도 작업이 두 번 실행되지 않는다.
-async function requestApi(path: string, options: RequestInit, retried: boolean): Promise<any> {
+async function requestApi(path: string, options: RequestInit, retried: boolean, nodeId: string | null = activeFederationNodeId): Promise<any> {
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (options.method && !["GET", "HEAD"].includes(options.method)) headers.set("x-csrf-token", csrfToken);
@@ -109,7 +114,7 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
   const requestBody = options.body instanceof FormData ? "[FormData]" : options.body ? maskForLog(options.body) : "";
   let response: Response;
   try {
-    response = await fetch(resolveApiUrl(path), { ...options, headers });
+    response = await fetch(resolveApiUrl(path, nodeId), { ...options, headers });
   } catch (error) {
     console.debug("[web-agent-manager:api]", method, path, "network-error", { ms: Date.now() - startedAt, in: requestBody, error: String(error) });
     throw error;
@@ -132,7 +137,7 @@ async function requestApi(path: string, options: RequestInit, retried: boolean):
     if (response.status === 426 && !upstream && typeof window !== "undefined") window.dispatchEvent(new Event(UPDATE_REQUIRED_EVENT));
     if (response.status === 403 && !upstream) {
       if (data.reauthRequired === true && !retried) {
-        if (await requestReauthentication(message)) return requestApi(path, options, true);
+        if (await requestReauthentication(message)) return requestApi(path, options, true, nodeId);
       } else if (data.networkRestricted === true) void securityBlockHandler?.(data.mfaUnlocks === true ? "mfa" : "network", message);
     }
     throw new ApiError(message, response.status);

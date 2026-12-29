@@ -26,7 +26,8 @@
 .app-shell > header .project-bar-label { display: none; }
 .app-shell > header .project-bar select { width: auto; min-width: 0; max-width: 220px; height: 36px; flex: 0 1 auto; padding: 0 8px; border-color: transparent; background: transparent; font-size: 15px; font-weight: 700; text-overflow: ellipsis; }
 .app-shell > header .project-bar select:hover { background: var(--surface-muted); }
-.app-shell > header .project-bar .computer-select { max-width: 150px; font-weight: 500; }
+.app-shell > header .project-bar .computer-select { width: 130px; min-width: 130px; max-width: 130px; font-weight: 500; }
+.app-shell > header .project-bar .computer-name { flex: 0 1 auto; overflow: hidden; padding: 0 8px; color: var(--muted); font-size: 15px; text-overflow: ellipsis; white-space: nowrap; }
 .app-shell > header .project-bar > button { width: 34px; height: 34px; min-height: 34px; justify-content: center; padding: 0; border: 0; background: transparent; color: var(--muted); }
 .app-shell > header .project-bar > button:hover { background: var(--surface-muted); color: var(--text); }
 .app-shell > header .project-bar .project-add span { display: none; }
@@ -949,3 +950,21 @@
 /* 화면 한 곳이 그려지지 않을 때 그 자리에 보이는 안내(#239) */
 .screen-error { display: grid; gap: 10px; justify-items: center; align-content: center; min-height: 50vh; padding: 24px; text-align: center; }
 .screen-error p { margin: 0; color: var(--muted); }
+
+/* 모든 컴퓨터의 요청을 모은 '답변 필요' 창(#297) */
+.attention-backdrop, .attention-backdrop:hover:not(:disabled) { position: fixed; inset: 0; z-index: 40; min-height: 0; border: 0; border-radius: 0; background: rgba(27, 30, 36, .36); }
+.attention-panel { position: fixed; top: 58px; right: 12px; z-index: 41; display: flex; width: min(520px, calc(100vw - 24px)); max-height: calc(100dvh - 70px); flex-direction: column; overflow: hidden; border-radius: 12px; background: #fdf1e1; box-shadow: 0 18px 50px rgba(27, 30, 36, .28); }
+.attention-panel > header { display: flex; flex: none; align-items: center; justify-content: space-between; padding: 10px 10px 10px 18px; border-bottom: 1px solid #f0dcc0; }
+.attention-panel h2 { margin: 0; color: var(--need); font-size: 16px; }
+.attention-panel > header button { display: grid; width: 40px; min-height: 40px; place-items: center; padding: 0; border: 0; background: transparent; color: var(--text); }
+.attention-body { min-height: 0; overflow: auto; border-radius: 0; overscroll-behavior: contain; }
+.mobile-attention, .mobile-menu-attention { display: none; }
+@media (max-width: 700px) {
+  .attention-panel { inset: auto 0 0; width: 100%; max-height: 88dvh; border-radius: 16px 16px 0 0; padding-bottom: env(safe-area-inset-bottom); }
+  .attention-panel > header button { width: 44px; min-height: 44px; }
+  .attention-body.dash-waiting { margin: 0; }
+  .workspace-head:has(.mobile-attention) { grid-template-columns: auto minmax(0, 1fr) auto; }
+  .workspace-head:has(.mobile-attention) .workspace-head-leading { gap: 4px; padding-right: 8px; }
+  .mobile-attention { display: grid; min-width: 30px; min-height: 30px; flex: none; place-items: center; padding: 0 8px; border: 0; border-radius: 15px; background: var(--need); color: #fff; font-size: 14px; font-weight: 700; }
+  .mobile-menu-attention { display: block; width: 100%; min-height: 44px; margin: 0 0 10px; border: 0; border-radius: 10px; background: #fdf1e1; color: var(--need); font-size: 15px; font-weight: 700; text-align: left; }
+}

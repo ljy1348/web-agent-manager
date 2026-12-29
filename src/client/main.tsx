@@ -6,13 +6,14 @@ import "./styles.css";
 import "./workbench.css";
 import { chatActivity } from "./lib/approvals";
 import { isComputerAlertLink, isNotificationLink, isRemoteChatLink } from "../shared/remote-chat-link";
-import { useOtherComputerChats } from "./use-other-computer-chats";
+import { AttentionPanel, type AttentionAlert, type AttentionRequest } from "./components/AttentionPanel";
+import { MAIN_COMPUTER, useOtherComputerChats, useProjectChatsElsewhere } from "./use-other-computer-chats";
 import { useCatchUp } from "./use-catch-up";
 import { CanAnswerApprovals } from "./components/ApprovalCard";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { clearLastViews } from "./lib/last-view";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
-import { api, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
+import { api, apiOn, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
 import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
 import { CliAuthPanel } from "./components/CliAuthPanel";
@@ -79,6 +80,11 @@ interface NavigationLocation {
   chatId: number | null;
   projectId: number | null;
   filePath: string | null;
+}
+
+// 채팅과 요청에 붙이는 컴퓨터 이름. 이 화면을 내주는 서버는 어디서 보든 '메인'으로 적는다.
+function computerLabel(nodeId: string | null, computers: ConnectedComputer[]): string {
+  return nodeId === null ? MAIN_COMPUTER : computers.find((item) => item.id === nodeId)?.name || nodeId;
 }
 
 interface ComputerProjectGroup {
@@ -272,6 +278,8 @@ function App(): React.ReactElement {
   const [showCliAuth, setShowCliAuth] = useState(false);
   const [cliAuthPending, setCliAuthPending] = useState(false);
   const [showMobileMore, setShowMobileMore] = useState(false);
+  const [showAttention, setShowAttention] = useState(false);
+  const dismissAttention = useDialogHistory(showAttention, () => setShowAttention(false), "attention");
   const dismissMobileMore = useDialogHistory(showMobileMore, () => setShowMobileMore(false), "mobile-more");
   const [fileTarget, setFileTarget] = useState<{ projectId: number; path: string; line?: number | null; requestId: number } | null>(
     initialNavigation.current.projectId && initialNavigation.current.filePath !== null
@@ -1377,6 +1385,12 @@ function App(): React.ReactElement {
   async function cycleMode(id: number): Promise<void> { await api(`/chats/${id}/mode-cycle`, { method: "POST" }); }
   // 종료된 채팅을 웹에서 다시 시작한다. chat_status 웹소켓 알림이 실제 진행 상태를 반영한다.
   async function startChat(id: number): Promise<void> { await api(`/chats/${id}/start`, { method: "POST" }); }
+  // 요청이 온 컴퓨터로 답을 보낸다. 지금 보고 있는 컴퓨터를 바꾸지 않는다(#297).
+  async function decideOn(nodeId: string | null, id: string, decision: string, answer?: string): Promise<void> {
+    if (nodeId === activeNodeIdRef.current) return decide(id, decision, answer);
+    await apiOn(nodeId, `/approvals/${id}/decision`, { method: "POST", body: JSON.stringify({ decision, answer }) });
+    forgetApproval(nodeId, id);
+  }
   async function decide(id: string, decision: string, answer?: string): Promise<void> { await api(`/approvals/${id}/decision`, { method: "POST", body: JSON.stringify({ decision, answer }) }); await loadCore(); }
   // 실제 클릭(사용자 제스처) 안에서 호출해야 브라우저가 권한 팝업을 띄워준다.
   async function enableNotifications(): Promise<void> { setNotifPermission(await requestNotificationPermission()); }
@@ -1529,7 +1543,7 @@ function App(): React.ReactElement {
     if (project?.id === target.id) selectProject(null);
     await loadCore();
   }
-  const otherComputerChats = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary);
+  const { chats: otherComputerChats, approvals: otherComputerApprovals, forgetApproval } = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary);
   const activeComputer = connectedComputers.find((node) => node.id === activeNodeId) ?? null;
   const computerProjectGroups = useMemo<ComputerProjectGroup[]>(() => {
     const localProjects = activeNodeId === null ? projects : localProjectsSnapshot.projects;
@@ -1547,6 +1561,26 @@ function App(): React.ReactElement {
     }
     return groups;
   }, [activeNodeId, projects, defaultProjectPath, localProjectsSnapshot, connectedComputers, remoteProjectsByNode]);
+  // 같은 이름의 프로젝트를 둔 다른 컴퓨터의 채팅도 한 목록에 보여준다(#297).
+  const projectElsewhere = useProjectChatsElsewhere(!project || project.projectless ? [] : computerProjectGroups.filter((group) => group.nodeId !== activeNodeId && group.online).flatMap((group) => {
+    const matched = group.projects.filter((item) => !item.projectless && item.name === project.name);
+    return matched.length === 1 ? [{ nodeId: group.nodeId, computer: computerLabel(group.nodeId, connectedComputers), projectId: Number(matched[0].id) }] : [];
+  }));
+  // 권한 요청과 사람이 봐야 하는 채팅을 모든 컴퓨터에서 모은다(#297).
+  const attention = useMemo(() => {
+    const several = connectedComputers.length > 0;
+    const label = (provider: string): string => providers.find((item) => item.id === provider)?.label || provider;
+    const projectName = (nodeId: string | null, id: unknown): string => computerProjectGroups.find((group) => group.nodeId === nodeId)?.projects.find((item) => Number(item.id) === Number(id))?.name || "";
+    const pending = approvals.filter((item) => item.status === "pending");
+    const here = several ? computerLabel(activeNodeId, connectedComputers) : "";
+    const requests: AttentionRequest[] = [...pending.map((item) => ({ nodeId: activeNodeId, computer: here, item })), ...otherComputerApprovals]
+      .map((entry) => ({ ...entry, project: projectName(entry.nodeId, entry.item.chat_project_id), provider: label(entry.item.provider) }));
+    const alerts: AttentionAlert[] = [...allProjectActiveChats.map((item) => ({ nodeId: activeNodeId, computer: here, chat: item, activity: chatActivity(item, pending) })), ...otherComputerChats]
+      .filter((entry) => ["rate-limited", "error"].includes(entry.activity.className)).map((entry) => ({ ...entry, provider: label(entry.chat.provider) }));
+    return { requests, alerts, count: requests.length + alerts.length };
+  }, [approvals, otherComputerApprovals, otherComputerChats, allProjectActiveChats, computerProjectGroups, connectedComputers, activeNodeId, providers]);
+  // 마지막 요청까지 답하면 창을 닫는다.
+  useEffect(() => { if (showAttention && !attention.count) dismissAttention(); }, [showAttention, attention.count]);
   const workspaceKey = activeNodeId ?? "local";
   const appUpdate = useAppUpdate(Boolean(user));
   if (loading) return <div className="splash">web-agent-manager</div>;
@@ -1572,8 +1606,9 @@ function App(): React.ReactElement {
   // 위쪽 메뉴에 모든 프로젝트의 답변 필요·작업 중 채팅 수를 보여준다(#130).
   const pendingApprovalList = approvals.filter((item) => item.status === "pending");
   const activeStates = allProjectActiveChats.map((item) => ({ chat: item, state: chatActivity(item, pendingApprovalList).className }));
-  const attentionChats = activeStates.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.state)).map((item) => item.chat);
-  const attentionElsewhere = otherComputerChats.filter((item) => ["needs-approval", "rate-limited", "error"].includes(item.activity.className));
+  // 휴대폰의 채팅 화면에서는 지금 보는 채팅 밖에서 기다리는 것만 센다. 이 채팅의 요청은 대화 안에 보인다.
+  const attentionOutside = attention.requests.filter((item) => item.nodeId !== activeNodeId || Number(item.item.chat_id) !== Number(chat?.id)).length
+    + attention.alerts.filter((item) => item.nodeId !== activeNodeId || Number(item.chat.id) !== Number(chat?.id)).length;
   const workingChatCount = activeStates.filter((item) => ["working", "background"].includes(item.state)).length
     + otherComputerChats.filter((item) => ["working", "background"].includes(item.activity.className)).length;
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
@@ -1582,9 +1617,10 @@ function App(): React.ReactElement {
   return <CanAnswerApprovals.Provider value={user.role === "admin"}><div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
     {/* 메뉴마다 숨기거나 보이면 메뉴 줄이 좌우로 움직이므로 늘 보여준다(#139). */}
     <div className="project-bar">
+      {/* 채팅은 컴퓨터로 나누지 않으므로 이름만 보인다(#297). 메뉴 줄이 움직이지 않게 자리는 그대로 둔다(#139). */}
       {connectedComputers.length > 0 && <>
         <span className="project-bar-label">컴퓨터</span>
-        <select
+        {tab === "chat" ? <span className="computer-select computer-name">{computerLabel(activeNodeId, connectedComputers)}</span> : <select
           className="computer-select"
           aria-label="작업 컴퓨터"
           disabled={testOnly}
@@ -1595,7 +1631,7 @@ function App(): React.ReactElement {
           {connectedComputers.map((node) => (
             <option key={node.id} value={node.id}>{node.name}{remoteProjectsByNode[node.id]?.online === false ? " (오프라인)" : ""}</option>
           ))}
-        </select>
+        </select>}
       </>}
       <span className="project-bar-label">작업 프로젝트</span>
       {connectedComputers.length > 0
@@ -1631,14 +1667,13 @@ function App(): React.ReactElement {
         <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>
       </span>}
     </div>
-    <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attentionChats.length + attentionElsewhere.length > 0 && <button type="button" className="header-attention" title={(attentionChats[0] ?? attentionElsewhere[0].chat).title}
-      onClick={() => void (attentionChats[0] ? openChatById(Number(attentionChats[0].id)) : openChatOnComputer(attentionElsewhere[0].nodeId, Number(attentionElsewhere[0].chat.id)))}>답변 필요 {attentionChats.length + attentionElsewhere.length}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
+    <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title="모든 컴퓨터의 권한 요청 보기" onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>답변 필요 {attention.count}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       <ScreenErrorBoundary resetKey={`${workspaceKey}:${tab}:${chat?.id ?? ""}`}>
-      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} temporary={temporary} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} approvals={approvals} decide={decide} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
+      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} temporary={temporary} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} requests={attention.requests} approvals={approvals} decide={decideOn} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} projectElsewhere={projectElsewhere} attentionCount={attentionOutside} onOpenAttention={() => setShowAttention(true)} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} canManage={user?.role === "admin"} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} onOpenChat={(next) => { selectChat(next); setTab("chat"); }} />}
@@ -1659,6 +1694,8 @@ function App(): React.ReactElement {
         <div className="mobile-more-grid">{MOBILE_MORE_TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? "CLI 로그인 필요" : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
       </section>
     </>}
+    {showAttention && attention.count > 0 && <AttentionPanel requests={attention.requests} alerts={attention.alerts} decide={decideOn} onClose={() => dismissAttention()}
+      openChat={(nodeId, chatId) => dismissAttention(() => void openChatOnComputer(nodeId, chatId))} />}
     {/* 모바일은 핵심 3개와 더보기만 고정한다. 나머지는 위 시트에서 같은 탭 상태로 이동한다. */}
     <nav className="mobile-tabbar" aria-label="주요 탭">{MOBILE_PRIMARY_TABS.map((item) => <button type="button" key={item} className={tab === item ? "active" : ""} onClick={() => showMobileMore ? dismissMobileMore(() => selectTab(item)) : selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 19, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}<button type="button" className={`mobile-more-trigger${showMobileMore || MOBILE_MORE_TABS.includes(tab) ? " active" : ""}`} title={cliAuthPending ? "CLI 인증 필요" : "관리 화면 더보기"} aria-expanded={showMobileMore} aria-controls="mobile-more-menu" onClick={() => showMobileMore ? dismissMobileMore() : setShowMobileMore(true)}><Menu size={20} aria-hidden="true" /><span>더보기</span>{cliAuthPending && <i className="mobile-auth-dot" aria-hidden="true" />}</button></nav>
   </div></CanAnswerApprovals.Provider>;

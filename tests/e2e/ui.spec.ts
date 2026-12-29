@@ -2424,9 +2424,11 @@ test("Codex 훅 승인 카드는 세션 허용 없이 1회 허용·거부만 보
   });
 
   await page.goto("/?chat=5");
-  const list = page.locator(".approval-list");
+  // 지금 보는 채팅의 요청은 대화 안에, 다른 채팅의 요청은 '답변 필요' 창에 보인다(#297).
+  await expect(page.locator(".inline-approvals")).toBeVisible();
+  await page.locator(".header-attention").click();
+  const list = page.locator(".attention-panel");
   await expect(list).toBeVisible();
-  // 지금 보는 채팅의 요청은 대화 안에, 다른 채팅의 요청은 목록에 보인다.
   const codexCard = page.locator(".inline-approvals").locator(".approval-card, article, li, div").filter({ hasText: "touch /tmp/wam-perm-test.txt" }).last();
   const claudeCard = list.locator(".approval-card, article, li, div").filter({ hasText: "npm test" }).last();
   await expect(codexCard.getByRole("button", { name: "1회 허용" })).toBeVisible();
