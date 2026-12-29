@@ -1,3 +1,4 @@
+import { plainResetText } from "../../shared/usage-reset";
 import { emptyLostRecordState, recoverLostRecords, type LostRecordState } from "./claude-lost-records";
 import fs from "node:fs";
 import { claudeSendNowKey, readClaudeCliQueue, type CliSendNowKey } from "./cli-queue";
@@ -903,7 +904,12 @@ function parseClaudeWindow(text: string, id: string, label: string): UsageWindow
   const match = text.match(new RegExp(`${escaped}\\s*\\n[^\\n]*?(\\d+(?:\\.\\d+)?)%[^\\n]*used(?:\\s*\\n\\s*Resets\\s+([^\\n]+))?`, "i"));
   if (!match) return null;
   const usedPercent = Number(match[1]);
-  return { id, label, usedPercent, remainingPercent: 100 - usedPercent, resetAt: match[2]?.trim() ?? null };
+  return { id, label, usedPercent, remainingPercent: 100 - usedPercent, resetAt: match[2] ? plainResetText(match[2]) : null };
+}
+
+// 제목 뒤에 붙는 안내("Current session · 2x")와 줄 앞뒤 빈칸을 떼어, 행사나 안내가 붙어도 한도를 읽게 한다(#321).
+function plainClaudeUsage(text: string): string {
+  return text.replace(/^[ \t]+|[ \t]+$/gm, "").replace(/^(Current (?:session|week \([^\n)]+\)))\s+·[^\n]*$/gim, "$1");
 }
 
 // Claude 대표 창은 session이다. 제목만 있고 Resets가 없는 0% 블록은 주간 숫자로 세션을 덮으면 안 된다.
@@ -1148,7 +1154,7 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   // Claude /usage 화면에서 사용량 상태를 구조화한다.
   parseUsage(output: string, now: Date = new Date()): Partial<UsageRecord> {
-    const text = stripAnsi(output);
+    const text = plainClaudeUsage(stripAnsi(output));
     const authRequired = /(sign in|login required|not authenticated|로그인)/i.test(text);
     const fallbackCode = claudeUsageFallbackCode(text);
     const windows = parseClaudeWindows(text);

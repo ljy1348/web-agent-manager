@@ -369,6 +369,8 @@ describe("parseUsageResetMoment", () => {
   it("Claude의 날짜 없는 타임존 표기는 기준 시각과 가장 가까운 발생 시각으로 고른다", () => {
     const now = new Date("2026-08-05T00:00:00.000Z");
     expect(parseUsageResetMoment("9:01am (Asia/Seoul)", now)?.toISOString()).toBe("2026-08-05T00:01:00.000Z");
+    expect(parseUsageResetMoment("9:01am (Asia/Seoul) · 1h 27m of 5h", now)?.toISOString()).toBe("2026-08-05T00:01:00.000Z");
+    expect(parseUsageResetMoment("Jan 2, 2027, 1am (Asia/Seoul) · day 4 of 7", new Date("2026-12-29T03:00:00Z"))?.toISOString()).toBe("2027-01-01T16:00:00.000Z");
   });
 
   it("조기 감지 여부에 따라 초기화 알림 제목·본문을 나눈다", () => {

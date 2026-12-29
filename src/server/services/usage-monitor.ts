@@ -75,6 +75,17 @@ const KEEPALIVE_READY_TIMEOUTS_MS = [30_000, 60_000];
 const KEEPALIVE_RETRY_INTERVAL_MS = 60_000;
 // 실패가 이어지면 간격을 두 배씩 늘린다. 스스로 풀리지 않는 실패가 CLI를 끝없이 띄우지 않게 한다(#125).
 const KEEPALIVE_RETRY_MAX_MS = 30 * 60_000;
+// 직접 조회 하나를 기다리는 시간. 공급자마다 요청에 거는 제한보다 넉넉하게 둔다.
+const DIRECT_USAGE_LIMIT_MS = 60_000;
+
+// 끝나지 않는 조회가 다음 조회를 영영 막지 않게, 시간이 지나면 실패로 끝낸다(#321).
+function withinLimit<Result>(work: Promise<Result>, limitMs: number): Promise<Result> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`사용량 조회가 ${limitMs / 1_000}초 안에 끝나지 않았습니다.`)), limitMs); timer.unref();
+    work.then(resolve, reject).finally(() => clearTimeout(timer));
+  });
+}
+
 // Codex 응답 뒤 첫 사용량 재확인을 당기는 시간과, 0% reset 시각이 정말 멈췄는지 보는 최소 간격.
 const KEEPALIVE_VERIFY_DELAY_MS = 10_000;
 // reset 표시는 분 단위라 60초보다 길게 떨어져야, 계속 미끄러지는 창을 같은 문자열로 오인하지 않는다.
@@ -1560,7 +1571,7 @@ export class UsageMonitor {
       const includeResetCredits = !monitor.resetCreditsCheckedAt || Date.now() - monitor.resetCreditsCheckedAt >= CLAUDE_RESET_CREDITS_INTERVAL_MS;
       // 거절돼도 다음 주기에 같은 조회를 되풀이하지 않도록 보내기 전에 기록한다.
       if (includeResetCredits) monitor.resetCreditsCheckedAt = Date.now();
-      void monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account), includeResetCredits, readCredentials: this.readClaudeCredentials }).then(
+      void withinLimit(monitor.adapter.collectUsage({ environment: this.accounts.environment(monitor.account), includeResetCredits, readCredentials: this.readClaudeCredentials }), DIRECT_USAGE_LIMIT_MS).then(
         (collection) => this.finishUsageRecord(monitor, collection.record, collection.snapshot, "direct"),
         (error) => {
           if (error instanceof UsageThrottledError && this.holdThrottledUsage(monitor, error)) return;

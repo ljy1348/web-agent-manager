@@ -145,6 +145,21 @@ describe("사용량 폴링의 인증 게이트", () => {
     monitor.stop();
   });
 
+  it("끝나지 않는 조회는 제한 시간 뒤 실패로 끝내고 다음 조회를 이어간다 (#321)", async () => {
+    vi.useFakeTimers();
+    try {
+      const { database, accounts } = prepare();
+      const collectUsage = vi.fn(() => new Promise<never>(() => undefined));
+      const monitor = new UsageMonitor(database, [{ ...stubAdapter(), collectUsage } as unknown as ProviderAdapter], { broadcast: vi.fn() } as never, accounts, undefined, () => true);
+      const internal = monitor as unknown as { beginPtyUsageFallback: (state: { busy: boolean }) => void };
+      const fallback = vi.spyOn(internal, "beginPtyUsageFallback").mockImplementation((state) => { state.busy = false; });
+      monitor.start(); await vi.advanceTimersByTimeAsync(4_000); expect(collectUsage).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(130_000);
+      expect(fallback).toHaveBeenCalled(); expect(collectUsage.mock.calls.length).toBeGreaterThan(1);
+      monitor.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("멈춘 뒤에는 켠 직후의 조회가 뒤늦게 돌지 않는다", () => {
     vi.useFakeTimers();
     try {

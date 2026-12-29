@@ -120,8 +120,9 @@
 .model-chip:hover:not(:disabled) { background: var(--surface-muted); }
 /* 예전 머리줄의 span 기본값(작은 회색 글자, 줄바꿈)이 걸리지 않게 되돌린다. */
 .workspace-head .model-chip span { display: inline; margin: 0; color: inherit; font-size: inherit; }
-.workspace-head .model-chip .summary-model { overflow: hidden; min-width: 0; text-overflow: ellipsis; }
-.workspace-head .model-chip .summary-usage { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; }
+.workspace-head .model-chip .summary-model { flex-shrink: 1000; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
+/* 모델 이름이 먼저 줄고, 그래도 모자라면 한도 글이 줄어 옆 단추를 덮지 않는다. */
+.workspace-head .model-chip .summary-usage { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; color: var(--muted); font-variant-numeric: tabular-nums; }
 .workspace-head .model-chip .summary-usage.hot { color: #c2410c; font-weight: 700; }
 .workspace-head > :nth-child(2) > h2 { flex-shrink: 10000; }
 @media (max-width: 1100px) { .workspace-head .model-chip .summary-effort { display: none; } }

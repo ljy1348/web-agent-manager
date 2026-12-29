@@ -1,5 +1,6 @@
 import type { Json } from "../types";
 import { t } from "./i18n";
+import { plainResetText } from "../../shared/usage-reset";
 
 const KST_OFFSET_MS = 9 * 60 * 60_000;
 const MONTHS: Record<string, number> = {
@@ -21,7 +22,7 @@ function nearestYearDate(month: number, day: number, hour: number, minute: numbe
 }
 
 function resetMoment(value: string, now: Date): Date | null {
-  const text = value.trim();
+  const text = plainResetText(value);
   if (/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(text)) {
     const explicitZone = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(text);
     const normalized = explicitZone ? text.replace(" ", "T") : `${text.replace(" ", "T")}Z`;

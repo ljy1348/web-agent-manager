@@ -5,6 +5,7 @@ import type { RealtimeHub } from "./realtime";
 import type { NotificationPresentation, Notifier } from "./notifier";
 import { todayResetTime } from "../providers/usage-utils";
 import { zonedTimeToUtc } from "./rate-limit-resume";
+import { plainResetText } from "../../shared/usage-reset";
 
 const SAME_RESET_TOLERANCE_MS = 15 * 60_000;
 const MONTHS: Record<string, number> = {
@@ -28,8 +29,9 @@ function nearestDate(candidates: Date[], now: Date): Date | null {
 }
 
 // 공급자 사용량 화면의 날짜·타임존 혼합 초기화 문구를 실제 발생 시각으로 변환한다.
-export function parseUsageResetMoment(resetAt: string | null | undefined, now: Date): Date | null {
-  if (!resetAt) return null;
+export function parseUsageResetMoment(value: string | null | undefined, now: Date): Date | null {
+  if (!value) return null;
+  const resetAt = plainResetText(value);
   // Direct API/RPC collectors normalize absolute reset timestamps to ISO 8601. These must not be
   // reduced to a clock-only value, otherwise a weekly reset can be mistaken for today's reset.
   if (/^\d{4}-\d{2}-\d{2}T/i.test(resetAt)) {

@@ -78,6 +78,9 @@ describe("채팅 상단 요약 바 위젯식 사용량·초기화 카운트다�
     [{ usedPercent: 52, resetAt: null }, "초기화 시각 모름"],
     [{ usedPercent: 52, resetAt: "2026-12-20T14:59:00.000Z" }, "초기화 확인 중"],
     [{ usedPercent: 52, resetAt: "다음 결제 주기" }, "다음 결제 주기"],
+    // 옛 버전 컴퓨터가 보낸 Claude CLI 2.1.358의 문구(#321)
+    [{ usedPercent: 9, resetAt: "3:30am (Asia/Seoul) · 2h 2m of 5h" }, "3h 30m"],
+    [{ usedPercent: 83, resetAt: "Jan 2, 2027, 1am (Asia/Seoul) · day 4 of 7" }, "12d 1h"],
   ])("%o의 초기화는 %s로 적는다", (window, expected) => {
     expect(usageResetNote(window, now)).toBe(expected);
   });

@@ -686,3 +686,21 @@ describe("빈 사용량 창 최소 턴 판정", () => {
     expect(isUsageKeepaliveDue("2026-08-11T05:00:00.000Z", null, null, now)).toBe(true);
   });
 });
+
+// Claude CLI 2.1.358의 실제 /usage 화면(#321)
+describe("제목과 초기화 줄 뒤에 안내가 붙는 Claude 한도 화면", () => {
+  const screen = (note: string): string => [
+    "  Settings  Status   Config   Usage   Stats", "",
+    `  Current session${note}`, "  ██████        ┃         ▌                          12% used", "  Resets 4:10pm (Asia/Seoul) · 1h 27m of 5h", "",
+    `  Current week (all models)${note}`, "  ███████████████████████┃▌████████████████▌         83% used", "  Resets Jan 2, 2027, 1am (Asia/Seoul) · day 4 of 7", "",
+    `  Current week (Fable)${note}`, "  ███                                                 6% used", "  Resets Jan 2, 2027, 1am (Asia/Seoul) · day 4 of 7", "",
+    "  Up to 2x usage until Jan 3, 4pm PT · Terms apply: clau.de/2x-terms",
+  ].join("\n");
+  it.each(["", " · 2x"])("안내가 \"%s\"여도 모든 한도와 초기화 시각을 읽는다", (note) => {
+    const usage = claude.parseUsage(screen(note), new Date("2026-12-29T03:40:00Z"));
+    expect(usage).toMatchObject({ data_status: "fresh", error_code: null, used_percent: 12, reset_at: "4:10pm (Asia/Seoul)" });
+    expect(JSON.parse(String(usage.details_json)).windows.map((window: { label: string; usedPercent: number; resetAt: string }) => [window.label, window.usedPercent, window.resetAt])).toEqual([
+      ["Current session", 12, "4:10pm (Asia/Seoul)"], ["Current week (all models)", 83, "Jan 2, 1am (Asia/Seoul)"], ["Current week (Fable)", 6, "Jan 2, 1am (Asia/Seoul)"],
+    ]);
+  });
+});
