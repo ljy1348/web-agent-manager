@@ -126,6 +126,39 @@ test("보내거나 새 채팅을 만드는 사이 컴퓨터를 바꿔도 처음 
   expect(new URL(page.url()).searchParams.get("chat")).toBe("1");
 });
 
+test("대시보드와 설정은 늘 메인을 보여주고, 채팅으로 돌아오면 보던 다른 컴퓨터의 채팅이 그대로 열린다 (#311)", async ({ page }) => {
+  await open(page, 1440, 900);
+  const node = (): string | null => new URL(page.url()).searchParams.get("node");
+  const tab = (name: string) => page.locator("header nav").getByRole("button", { name, exact: true });
+  const group = page.locator(".active-chats-group:visible");
+  await expect(page.getByLabel("작업 컴퓨터")).toHaveCount(0);
+  await group.getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  await expect(page.locator(".computer-name")).toHaveText("작업용 맥");
+  await expect(page.getByRole("button", { name: "이 컴퓨터로" })).toHaveCount(0);
+  await page.screenshot({ path: "artifacts/311-remote-chat-desktop.png" });
+
+  for (const name of ["대시보드", "설정", "컴퓨터"]) {
+    await tab(name).click();
+    await expect(page.locator(".computer-name")).toHaveText("메인");
+    expect(node()).toBeNull();
+    await tab("채팅").click();
+    await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+    expect([node(), new URL(page.url()).searchParams.get("chat")]).toEqual(["mac", "1"]);
+  }
+  // 그 사이 메인의 채팅을 열었으면 메인에 머문다.
+  await tab("대시보드").click();
+  await page.locator(".dash-now-row", { hasText: "메인 작업" }).click();
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+  await tab("설정").click();
+  await tab("채팅").click();
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+  expect(node()).toBeNull();
+  // 예전 주소로 들어와도 대시보드는 메인이다.
+  await page.goto("/?node=mac&tab=overview");
+  await expect(page.locator(".computer-name")).toHaveText("메인");
+});
+
 test("승인 요청 조회가 한 번 실패해도 다른 컴퓨터의 채팅을 다시 불러온다", async ({ page }) => {
   let failed = 0;
   await page.clock.install();

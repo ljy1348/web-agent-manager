@@ -120,6 +120,9 @@ function notificationLinkFromLocation(): number | null {
 }
 
 // 현재 URL의 탐색 상태를 복원하고 삭제되었거나 유효하지 않은 탭은 기본 화면으로 돌린다.
+// 어느 컴퓨터의 채팅을 보다 왔든 늘 메인을 기준으로 보여주는 화면(#311)
+const MAIN_TABS: ReadonlySet<Tab> = new Set<Tab>(["overview", "computers", "settings"]);
+
 function navigationFromLocation(): NavigationLocation {
   const search = new URLSearchParams(window.location.search);
   const rawNode = search.get("node")?.trim() || "";
@@ -130,13 +133,9 @@ function navigationFromLocation(): NavigationLocation {
   const projectId = Number.isInteger(projectValue) && projectValue > 0 ? projectValue : null;
   const filePath = search.get("file");
   const inferredTab: Tab = chatId ? "chat" : filePath !== null ? "files" : window.matchMedia("(max-width: 700px)").matches ? "chat" : "overview";
-  return {
-    nodeId,
-    tab: TABS.includes(requestedTab as Tab) ? requestedTab as Tab : inferredTab,
-    chatId,
-    projectId,
-    filePath,
-  };
+  const tab = TABS.includes(requestedTab as Tab) ? requestedTab as Tab : inferredTab;
+  if (nodeId && MAIN_TABS.has(tab)) return { nodeId: null, tab, chatId: null, projectId: null, filePath: null };
+  return { nodeId, tab, chatId, projectId, filePath };
 }
 
 // 프로젝트 경로 표시에서 서버가 알려준 홈 디렉터리(defaultPath, 하드코딩 아님) 접두사를 지워 목록을 덜 장황하게 보여준다.
@@ -460,11 +459,20 @@ function App(): React.ReactElement {
     }, mode);
   }
 
+  // 메인 기준 화면으로 오기 전에 보던 다른 컴퓨터의 채팅. 그 사이 다른 것을 열면 잊는다(#311).
+  const leftWorkRef = useRef<NavigationLocation | null>(null);
+  // 주소를 바꾸고 그 주소의 화면을 연다.
+  function showLocation(location: NavigationLocation): void {
+    writeNavigation(location, "push");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  }
   // 활성 워크스페이스 컴퓨터를 전환하고 원격·로컬 상태를 깨끗이 교체한다.
   function selectComputer(nextNodeId: string | null, options: ComputerWorkspaceLaunch = {}): void {
     const normalized = nextNodeId && nextNodeId.trim() ? nextNodeId.trim() : null;
     const currentNodeId = activeNodeIdRef.current;
-    const nextTab: Tab = options.tab ?? (tabRef.current === "computers" ? "chat" : tabRef.current);
+    const wantedTab: Tab = options.tab ?? (tabRef.current === "computers" ? "chat" : tabRef.current);
+    const nextTab: Tab = normalized !== null && MAIN_TABS.has(wantedTab) ? "chat" : wantedTab;
+    leftWorkRef.current = null;
     if (normalized === currentNodeId) {
       if (options.projectId) {
         const matched = projects.find((item) => item.id === options.projectId) || null;
@@ -515,13 +523,21 @@ function App(): React.ReactElement {
     }
     selectComputer(targetNodeId, {
       projectId: targetProjectId,
-      tab: tabRef.current === "computers" ? "chat" : tabRef.current,
     });
   }
 
   // 사용자가 탭을 누르면 현재 채팅·프로젝트를 유지한 새 브라우저 history 항목을 만든다.
+  // 메인 기준 화면으로 가면 메인으로 돌아오고, 채팅 쪽으로 다시 오면 보던 컴퓨터의 채팅을 그대로 연다(#311).
   function selectTab(nextTab: Tab): void {
     if (tabRef.current === nextTab) return;
+    if (MAIN_TABS.has(nextTab) && activeNodeIdRef.current !== null) {
+      const left: NavigationLocation = { nodeId: activeNodeIdRef.current, tab: tabRef.current, chatId: chatRef.current?.id ?? targetChatIdRef.current, projectId: projectRef.current?.id ?? null, filePath: fileTargetRef.current?.path ?? null };
+      selectComputer(null, { tab: nextTab });
+      leftWorkRef.current = left;
+      return;
+    }
+    const left = leftWorkRef.current;
+    if (left && !MAIN_TABS.has(nextTab)) return showLocation({ ...left, tab: nextTab, filePath: nextTab === "files" ? left.filePath ?? "" : null });
     tabRef.current = nextTab;
     setTab(nextTab);
     syncNavigation("push", { tab: nextTab, filePath: nextTab === "files" ? fileTargetRef.current?.path ?? "" : null });
@@ -742,6 +758,7 @@ function App(): React.ReactElement {
   }
   // 채팅 선택은 URL과 계정별 마지막 세션 저장을 함께 처리한다.
   function selectChat(next: Json | null): void {
+    leftWorkRef.current = null;
     logChatTrace("selectChat:user", { previousChatId: chatRef.current?.id ?? null, nextChatId: next?.id ?? null, projectId: next?.project_id ?? projectRef.current?.id ?? null });
     selectionVersionRef.current += 1;
     chatListRequestRef.current += 1;
@@ -762,6 +779,7 @@ function App(): React.ReactElement {
   }
   // 프로젝트 선택은 계정별 마지막 프로젝트 저장을 함께 처리한다.
   function selectProject(next: Json | null): void {
+    leftWorkRef.current = null;
     logChatTrace("selectProject:user", { previousProjectId: projectRef.current?.id ?? null, nextProjectId: next?.id ?? null, currentChatId: chatRef.current?.id ?? null });
     selectionVersionRef.current += 1;
     projectSwitchRef.current += 1;
@@ -977,10 +995,14 @@ function App(): React.ReactElement {
     };
   }, [user?.id, activeNodeId]);
   useEffect(() => { if (!project) { setChats([]); return; } void refetchChats(); }, [project?.id, activeNodeId, usage.length, approvals.length]);
+  const seenOnComputersRef = useRef<(nodeId: string | null) => { projects: Json[]; chats: Json[] }>(() => ({ projects: [], chats: [] }));
   useEffect(() => {
     function handlePopState(): void {
       const navigation = navigationFromLocation();
       const nodeChanged = navigation.nodeId !== activeNodeIdRef.current;
+      // 이미 받아 둔 그 컴퓨터의 프로젝트와 채팅으로 먼저 그려 화면이 비었다 차지 않게 한다(#311).
+      const seen = nodeChanged ? seenOnComputersRef.current(navigation.nodeId) : { projects, chats };
+      leftWorkRef.current = null;
       if (nodeChanged) {
         setActiveFederationNode(navigation.nodeId);
         activeNodeIdRef.current = navigation.nodeId;
@@ -988,7 +1010,7 @@ function App(): React.ReactElement {
         pendingProjectIdRef.current = navigation.projectId;
         projectRef.current = null;
         setProject(null);
-        setProjects([]);
+        setProjects(seen.projects);
         setChats([]);
         setAllProjectActiveChats([]);
         // 앞 컴퓨터의 권한 요청과 사용량이 새 컴퓨터의 것으로 보이지 않게 한다(#308).
@@ -1032,8 +1054,8 @@ function App(): React.ReactElement {
         setHasMoreMessages(false);
       }
       setPendingChatTarget(nextChatId);
-      const cachedProjects = nodeChanged ? [] : projects;
-      const cachedChats = nodeChanged ? [] : chats;
+      const cachedProjects = seen.projects;
+      const cachedChats = seen.chats;
       if (navigation.projectId && projectRef.current?.id !== navigation.projectId) {
         const nextProject = cachedProjects.find((item: Json) => item.id === navigation.projectId) || null;
         if (nextProject) {
@@ -1043,7 +1065,13 @@ function App(): React.ReactElement {
       }
       if (nextChatId) {
         const knownChat = cachedChats.find((item: Json) => item.id === nextChatId);
-        if (knownChat) {
+        const knownProject = cachedProjects.find((item: Json) => item.id === knownChat?.project_id);
+        // 다른 컴퓨터의 채팅은 프로젝트까지 알 때만 바로 연다. 모르면 첫 프로젝트로 잘못 맞춰진다.
+        if (knownChat && (knownProject || !nodeChanged)) {
+          if (nodeChanged) {
+            projectRef.current = knownProject!;
+            setProject(knownProject!);
+          }
           chatRef.current = knownChat;
           setChat(knownChat);
           setPendingChatTarget(null);
@@ -1458,6 +1486,7 @@ function App(): React.ReactElement {
   // 그 채팅으로 바로 이동한다. popstate 핸들러의 크로스 프로젝트 전환 로직과 같은 순서를 따른다:
   // 이미 로드된 채팅 목록에 있으면 즉시 전환하고, 없으면 단건 조회로 소속 프로젝트를 확인해 전환한다.
   async function openChatById(chatId: number): Promise<void> {
+    leftWorkRef.current = null;
     if (chatRef.current?.id === chatId) { tabRef.current = "chat"; setTab("chat"); return; }
     logChatTrace("openChatById:start", { chatId, currentChatId: chatRef.current?.id ?? null });
     const selectionVersion = ++selectionVersionRef.current;
@@ -1528,8 +1557,7 @@ function App(): React.ReactElement {
   // 어느 컴퓨터의 채팅이든 연다. 다른 컴퓨터면 그 컴퓨터로 먼저 바꾼다(null이면 이 컴퓨터).
   async function openChatOnComputer(nodeId: string | null, chatId: number): Promise<void> {
     if (nodeId === activeNodeIdRef.current) return openChatById(chatId);
-    writeNavigation({ nodeId, tab: "chat", chatId, projectId: null, filePath: null }, "push");
-    window.dispatchEvent(new PopStateEvent("popstate"));
+    showLocation({ nodeId, tab: "chat", chatId, projectId: null, filePath: null });
   }
   // 다른 컴퓨터의 채팅을 여는 링크는 페이지를 새로 불러오지 않고 앱 안에서 바꾼다(#251). 새 탭으로 여는 동작은 브라우저에 맡긴다.
   useEffect(() => {
@@ -1614,6 +1642,11 @@ function App(): React.ReactElement {
     const matched = group.projects.filter((item) => !item.projectless && item.name === project.name);
     return matched.length === 1 ? [{ nodeId: group.nodeId, computer: computerLabel(group.nodeId, connectedComputers), projectId: Number(matched[0].id) }] : [];
   }));
+  // 다른 컴퓨터에서 이미 받아 둔 프로젝트와 채팅을 찾는다.
+  seenOnComputersRef.current = (nodeId) => ({
+    projects: computerProjectGroups.find((group) => group.nodeId === nodeId)?.projects ?? [],
+    chats: [...projectElsewhere, ...otherComputerChats].filter((item) => item.nodeId === nodeId).map((item) => item.chat),
+  });
   // 권한 요청과 사람이 봐야 하는 채팅을 모든 컴퓨터에서 모은다(#297).
   const attention = useMemo(() => {
     const several = connectedComputers.length > 0;
@@ -1662,24 +1695,13 @@ function App(): React.ReactElement {
   const visibleChatViewMode = chat?.interactive_transport === "app_server"
     ? "chat"
     : effectiveChatViewMode(user.role, user.chat_view_mode);
-  return <CanAnswerApprovals.Provider value={user.role === "admin"}><div className={`app-shell tab-${tab}${activeNodeId ? " is-remote-computer" : ""}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>{activeComputer ? `원격 · ${activeComputer.name}` : "Agent workspace"}</small></div></div>
+  return <CanAnswerApprovals.Provider value={user.role === "admin"}><div className={`app-shell tab-${tab}`}><header><div className="brand"><span style={brandMarkSlotStyle}><BrandMark /></span><div><b>web-agent-manager</b><small>Agent workspace</small></div></div>
     {/* 메뉴마다 숨기거나 보이면 메뉴 줄이 좌우로 움직이므로 늘 보여준다(#139). */}
     <div className="project-bar">
-      {/* 채팅은 컴퓨터로 나누지 않으므로 이름만 보인다(#297). 메뉴 줄이 움직이지 않게 자리는 그대로 둔다(#139). */}
+      {/* 컴퓨터는 고르지 않고 연 채팅이나 프로젝트를 따라간다. 어디 것인지 이름만 보인다(#297, #311). */}
       {connectedComputers.length > 0 && <>
         <span className="project-bar-label">컴퓨터</span>
-        {tab === "chat" ? <span className="computer-select computer-name">{computerLabel(activeNodeId, connectedComputers)}</span> : <select
-          className="computer-select"
-          aria-label="작업 컴퓨터"
-          disabled={testOnly}
-          value={activeNodeId ?? ""}
-          onChange={(event) => selectComputer(event.target.value || null)}
-        >
-          <option value="">이 컴퓨터</option>
-          {connectedComputers.map((node) => (
-            <option key={node.id} value={node.id}>{node.name}{remoteProjectsByNode[node.id]?.online === false ? " (오프라인)" : ""}</option>
-          ))}
-        </select>}
+        <span className="computer-select computer-name">{computerLabel(activeNodeId, connectedComputers)}</span>
       </>}
       <span className="project-bar-label">작업 프로젝트</span>
       {connectedComputers.length > 0
@@ -1710,17 +1732,13 @@ function App(): React.ReactElement {
         : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 선택</option>{projects.map((item) => <option value={item.id} key={item.id}>{projectOptionLabel(item, defaultProjectPath)}</option>)}</select>}
       {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
       {project && !project.projectless && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
-      {activeComputer && <span className="remote-host-pill" title={activeComputer.base_url}>
-        <b>원격 · {activeComputer.name}</b>
-        <button type="button" onClick={() => selectComputer(null)}>이 컴퓨터로</button>
-      </span>}
     </div>
     <nav>{TABS.filter((item) => item !== "computers" || connectedComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title="모든 컴퓨터의 권한 요청 보기" onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>답변 필요 {attention.count}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       <ScreenErrorBoundary resetKey={`${workspaceKey}:${tab}:${chat?.id ?? ""}`}>
-      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} temporary={temporary} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={activeNodeId ? [] : connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} requests={attention.requests} approvals={approvals} decide={decideOn} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
+      {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} temporary={temporary} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} requests={attention.requests} approvals={approvals} decide={decideOn} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
       {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} projectElsewhere={projectElsewhere} attentionCount={attentionOutside} onOpenAttention={() => setShowAttention(true)} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} openNewChat={openNewChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onLinkFileLine={linkFileLineToChat} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} onBackToChat={() => selectTab("chat")} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} canManage={user?.role === "admin"} />}
@@ -1730,7 +1748,7 @@ function App(): React.ReactElement {
       {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={connectedComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} />}
       </ScreenErrorBoundary>
     </main>
-    {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} activeNodeId={activeNodeId} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} /></main>}
+    {tab === "computers" && connectedComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={connectedComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} /></main>}
     {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />

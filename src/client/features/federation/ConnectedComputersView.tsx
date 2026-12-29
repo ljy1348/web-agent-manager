@@ -28,14 +28,12 @@ interface NodeSnapshot {
 // 연결된 각 WAM 컴퓨터의 상태·사용량·대기 승인·프로젝트를 한눈에 보여주고, 클릭 시 기존 메인 워크스페이스로 바로 연다.
 export function ConnectedComputersView({
   nodes,
-  activeNodeId,
   onOpenWorkspace,
   onOpenChat,
   focus,
   onFocused,
 }: {
   nodes: ConnectedComputer[];
-  activeNodeId: string | null;
   onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
   onOpenChat: (nodeId: string | null, chatId: number) => void;
   focus: string | null;
@@ -127,11 +125,10 @@ export function ConnectedComputersView({
     <div className="federation-head">
       <div className="federation-head-title">
         <h2>컴퓨터</h2>
-        <p className="muted">연결된 컴퓨터나 프로젝트를 고르면 기존 채팅·파일·GitHub·지침·도구·대시보드 화면 그대로 관리합니다.</p>
+        <p className="muted">프로젝트를 고르면 그 컴퓨터의 채팅·파일·GitHub·지침·도구를 바로 엽니다. 상태와 설정은 관리에서 봅니다.</p>
       </div>
       <div className="federation-toolbar">
         <button type="button" onClick={() => setManaged({ id: null })}>메인 관리</button>
-        {activeNodeId && <button type="button" onClick={() => onOpenWorkspace(null, { tab: "chat" })}>이 컴퓨터로 돌아가기</button>}
         <button type="button" onClick={() => { refreshAll(); setStatusRevision((current) => current + 1); }}>전체 새로고침</button>
       </div>
     </div>
@@ -140,8 +137,7 @@ export function ConnectedComputersView({
       {nodes.map((node) => {
         const snapshot = snapshots[node.id];
         const pendingApprovals = (snapshot?.approvals ?? []).filter((item) => item.status === "pending" || !item.status);
-        const isCurrent = activeNodeId === node.id;
-        return <article className={`card federation-computer-card${isCurrent ? " current" : ""}`} key={node.id}>
+        return <article className="card federation-computer-card" key={node.id}>
           <div className="federation-card-head">
             <div>
               <div className="federation-card-title-row">
@@ -149,14 +145,12 @@ export function ConnectedComputersView({
                 <span className={`settings-status ${snapshot?.online ? "ready" : ""}`}>
                   {snapshot?.loading ? "확인 중" : snapshot?.online ? "연결됨" : "오프라인"}
                 </span>
-                {isCurrent && <span className="remote-host-badge">현재 작업 중</span>}
               </div>
               <small className="federation-node-url">{computerAddressLabel(node)}</small>
             </div>
             <div className="federation-card-actions">
               <button type="button" className="primary" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat" })}>워크스페이스 열기</button>
               <button type="button" onClick={() => setManaged({ id: node.id })}>관리</button>
-              <button type="button" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "overview" })}>대시보드</button>
               <button type="button" disabled={!snapshot?.online} onClick={() => onOpenWorkspace(node.id, { tab: "chat", openProjectDialog: true })}>+ 프로젝트</button>
               <button type="button" onClick={() => void refreshNode(node.id)}>새로고침</button>
             </div>

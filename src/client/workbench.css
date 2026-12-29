@@ -681,13 +681,12 @@
 /* 컴퓨터 */
 .federation-head { align-items: flex-start; }
 .federation-cards-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
-.federation-computer-card, .federation-computer-card.current { padding: 22px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
+.federation-computer-card { padding: 22px 0; border: 0; border-top: 1px solid var(--border); border-radius: 0; background: transparent; box-shadow: none; }
 .federation-card-title-row { justify-content: flex-start; gap: 10px; }
 .federation-card-title-row h3 { font-size: 17px; }
 .federation-node-url { font-size: 13px; }
-.settings-status, .settings-status.ready, .remote-host-badge { padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
+.settings-status, .settings-status.ready { padding: 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 600; }
 .settings-status.ready { color: #1f7a4a; }
-.remote-host-badge { color: var(--accent); }
 .federation-card-actions button { min-height: 36px; font-size: 14px; }
 .federation-card-section { border: 0; }
 .federation-card-section > strong { color: var(--text); font-size: 14px; }

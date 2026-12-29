@@ -2287,14 +2287,9 @@ input, select, textarea { border-radius: 10px !important; }
 .federation-usage span { display: block; color: var(--muted); font-size: 12px; }
 .federation-settings-card .mfa-secret code { overflow-wrap: anywhere; }
 .project-bar .computer-select { min-width: 150px; max-width: 210px; }
-.remote-host-pill { display: inline-flex; align-items: center; gap: 8px; margin-left: auto; padding: 4px 10px; border: 1px solid #c7d2fe; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 12px; }
-.remote-host-pill b { font-weight: 700; }
-.remote-host-pill button { min-height: 24px; height: 24px; padding: 0 8px; border-radius: 999px; font-size: 11px; }
-.remote-host-badge { display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px; background: #eef2ff; color: #3730a3; font-size: 11px; font-weight: 700; }
 .model-bar-summary .summary-mode { display: inline-flex; align-items: center; flex: none; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); background: #f8fafc; color: var(--ink); font: 600 11px/1.3 var(--font-code); white-space: nowrap; }
 .federation-cards-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr)); gap: 16px; }
 .federation-computer-card { display: grid; gap: 14px; align-content: start; min-width: 0; overflow: hidden; }
-.federation-computer-card.current { border-color: #818cf8; box-shadow: 0 0 0 1px rgba(99, 102, 241, 0.25); }
 .federation-card-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 10px; min-width: 0; }
 .federation-card-head > div { min-width: 0; max-width: 100%; }
 .federation-node-url { display: block; overflow-wrap: anywhere; }
@@ -2311,7 +2306,6 @@ input, select, textarea { border-radius: 10px !important; }
 .federation-project-chip small { color: var(--muted); font-size: 11px; flex-shrink: 0; }
 @media (max-width: 700px) {
   .project-bar .computer-select { min-width: 110px; max-width: 140px; flex: 0 1 auto; }
-  .remote-host-pill { display: none; }
   .federation-cards-grid { grid-template-columns: 1fr; }
   .federation-head { align-items: stretch; margin-bottom: 10px; }
   .federation-toolbar { width: 100%; }

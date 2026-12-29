@@ -84,11 +84,11 @@ test("꺼진 컴퓨터를 기다리지 않고 답이 온 컴퓨터의 프로젝�
   });
   await page.goto("/");
   const projects = page.getByLabel("작업 프로젝트").locator("option");
-  const computers = page.getByLabel("작업 컴퓨터").locator("option");
+  const computers = page.getByLabel("작업 프로젝트").locator("optgroup");
   // 꺼진 컴퓨터는 아직 답하지 않았다.
   await expect(projects.filter({ hasText: "맥 프로젝트" })).toHaveCount(1);
-  await expect(computers.filter({ hasText: "꺼진 PC" })).toHaveText("꺼진 PC");
+  await expect(computers.nth(1)).toHaveAttribute("label", "꺼진 PC");
   failOffline();
-  await expect(computers.filter({ hasText: "꺼진 PC" })).toHaveText("꺼진 PC (오프라인)");
+  await expect(computers.nth(1)).toHaveAttribute("label", "꺼진 PC (오프라인)");
   await expect(projects.filter({ hasText: "맥 프로젝트" })).toHaveCount(1);
 });

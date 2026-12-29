@@ -106,7 +106,9 @@ test("이전 버전 컴퓨터는 업데이트하라고 알리고, 메인도 같�
 
 test("다른 컴퓨터를 보는 중에도 메인의 로그는 메인에서 읽는다 (#303)", async ({ page }) => {
   await open(page, 1440, 900);
-  await page.locator("select.computer-select").selectOption({ label: "작업용 맥" });
+  const projects = page.getByLabel("작업 프로젝트");
+  await projects.selectOption((await projects.locator('option[value^="mac:"]').first().getAttribute("value"))!);
+  await expect(page.locator(".computer-name")).toHaveText("작업용 맥");
   await page.getByRole("button", { name: "컴퓨터", exact: true }).first().click();
   await page.getByRole("button", { name: "메인 관리" }).click();
   await page.getByRole("tab", { name: "로그" }).click();
