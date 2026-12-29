@@ -41,6 +41,7 @@ async function installation(waitMs = 1_000) {
   const pairing = new FederationPairingService(federation, "http://10.0.0.1:1");
   const uplinks = new FederationUplinkService(database, vault, url, server);
   const realtime = new RealtimeHub(server, database, url, undefined, 720, federation);
+  uplinks.onAccessReduced = () => realtime.sweepAuthorization();
   app.use(express.json()); app.use(createNetworkCapability(DEFAULT_TRUSTED_NETWORKS)); app.use(authenticateFederationAgent(database)); app.use(restrictTunnelRequests);
   app.get("/health", (_request, response) => response.json({ ok: true }));
   app.use("/api", createFederationPairRouter(database, pairing)); app.use("/api", requireAuth, requireCsrf);
@@ -57,7 +58,7 @@ async function installation(waitMs = 1_000) {
   });
   // 만든 링크의 주소를 실제로 떠 있는 시험 서버로 바꾼다.
   const link = (): string => formatPairingLink({ ...parsePairingLink(pairing.createLink(1).link), origin: url });
-  return { database, server, url, federation, pairing, uplinks, link };
+  return { database, server, url, federation, pairing, uplinks, realtime, link };
 }
 
 const json = (result: { body: Uint8Array }): Record<string, unknown> => JSON.parse(Buffer.from(result.body).toString());
@@ -166,8 +167,14 @@ describe("링크로 연결하는 통로 #167", () => {
     const working = open();
     await expect.poll(() => working.received.length).toBeGreaterThan(0);
 
-    // 줄이면 메인이 아직 몰라도 막히고, 열려 있던 화면이 끊긴다. 거절한 답으로 메인도 안다.
-    setFederationTokenAccess(pc.database, uplink.token_id, "view");
+    // 줄이면 메인이 아직 몰라도 막히고, 열려 있던 화면이 바로 끊긴다. 거절한 답으로 메인도 안다. 다른 메인과의 직접 연결은 건드리지 않는다.
+    const other = await installation(); await pc.uplinks.connect(other.link(), "서버", 1);
+    const closed: string[] = [];
+    for (const [id, tunnel] of (pc.uplinks as unknown as { uplinks: Map<string, { closeDirect(): void }> }).uplinks) tunnel.closeDirect = () => { closed.push(id); };
+    const sockets = (pc.realtime as unknown as { clients: Set<unknown> }).clients;
+    expect(sockets.size).toBe(1);
+    expect(pc.uplinks.setAccess(uplink.token_id, "view")).toBe(true);
+    expect([sockets.size, closed]).toEqual([0, [uplink.id]]);
     expect((await main.federation.request(node().id, "/projects")).status).toBe(403);
     expect(node().access).toBe("view");
     await expect.poll(working.closed, { timeout: 4_000 }).toBe(true);

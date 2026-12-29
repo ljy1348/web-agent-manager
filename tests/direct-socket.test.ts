@@ -110,6 +110,14 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
       // 느린 화면이 하나를 보면 밀린 것 가운데 가장 새 장면만 간다.
       slow.say({ type: "browser_ack", id: slow.frames[0].id });
       await vi.waitFor(() => expect(slow.data()).toBe("bcdefh"));
+      // 오래된 장면 하나의 답이 늦었다고, 방금 보낸 장면까지 받은 것으로 보지 않는다.
+      const late = [...(hub as any).clients].find((client: any) => client.browserChatId === 2);
+      expect(late.frames.sent).toHaveLength(5); late.frames.sent[0].at -= 2_000;
+      show("x"); await vi.waitFor(() => expect(slow.data()).toBe("bcdefhx"));
+      show("y"); await new Promise((resolve) => setTimeout(resolve, 150));
+      expect([late.frames.sent.length, slow.data()]).toEqual([5, "bcdefhx"]);
+      slow.say({ type: "browser_ack", id: slow.frames.at(-1)!.id });
+      await vi.waitFor(() => expect(slow.data()).toBe("bcdefhxy"));
       // 보내지 못한 채 쌓였으면 받을 수 있다고 하지 않고, 비면 화면이 더 바뀌지 않아도 마지막 장면을 보낸다.
       fast.socket.terminate(); slow.say({ type: "browser_ack", id: slow.frames.at(-1)!.id });
       await vi.waitFor(() => expect([...(hub as any).clients]).toHaveLength(1));
@@ -118,9 +126,9 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
       seen.mockClear();
       for (const data of "ijk") expect(show(data)).toBe(false);
       await new Promise((resolve) => setTimeout(resolve, 250));
-      expect([slow.data(), seen.mock.calls.length]).toEqual(["bcdefh", 0]);
+      expect([slow.data(), seen.mock.calls.length]).toEqual(["bcdefhxy", 0]);
       full = false;
-      await vi.waitFor(() => expect(slow.data()).toBe("bcdefhk"));
+      await vi.waitFor(() => expect(slow.data()).toBe("bcdefhxyk"));
       expect(seen).toHaveBeenCalledTimes(1);
     } finally { fast.socket.terminate(); slow.socket.terminate(); hub.close(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); }
   });

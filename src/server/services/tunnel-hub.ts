@@ -85,7 +85,7 @@ export class TunnelHub {
     const state = this.nodes.get(nodeId);
     if (!state) return;
     this.clearDirect(nodeId);
-    state.direct = new DirectStreams({ open, secure: (socket) => secureMainSide(socket, nodeId, psk), ready: "secure", max: MAX_OPEN_PER_NODE, offer: (secure) => this.serveWaiter(state, secure) });
+    state.direct = new DirectStreams({ open, secure: (socket) => secureMainSide(socket, nodeId, psk), ready: "secure", max: MAX_OPEN_PER_NODE, others: { waiting: () => state.waiters.length, offer: (secure) => this.serveWaiter(state, secure) } });
     // 요청이 계속되면 전에 열어 둔 통로를 재사용해 옮겨 가지 않는다. 하던 요청은 마치게 두고 새 요청부터 새 연결을 쓴다.
     // 지금 막 출발하는 요청이 닫힌 연결을 쥐지 않게 잠시 뒤에 닫는다.
     const previous = state.agent;

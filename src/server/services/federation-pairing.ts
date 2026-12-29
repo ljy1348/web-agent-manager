@@ -5,7 +5,7 @@ import { parseConnectionAccess, type ConnectionAccess } from "../../shared/compu
 import type { AppDatabase } from "../core/database";
 import { hashToken } from "../core/security";
 import type { CredentialVault } from "./credential-vault";
-import { createFederationAgentToken, normalizeFederationUrl, type FederationNode, type FederationService } from "./federation";
+import { createFederationAgentToken, normalizeFederationUrl, setFederationTokenAccess, type FederationNode, type FederationService } from "./federation";
 import { createKeyPair, deriveTunnelSecrets, formatPairingLink, parsePairingLink, seal, unseal } from "./tunnel-crypto";
 import type { MainRoutes } from "./main-route";
 import { TunnelUplink, type UplinkState } from "./tunnel-uplink";
@@ -62,6 +62,8 @@ export class FederationPairingService {
 // PC 쪽 짝 맺기와 연결 유지. 저장한 메인마다 통로를 하나씩 켜 둔다(#167).
 export class FederationUplinkService {
   private readonly uplinks = new Map<string, TunnelUplink>();
+  // 메인의 권한을 줄이거나 연결을 해제했을 때 부른다. 이미 열린 실시간 연결을 바로 끊는 데 쓴다.
+  onAccessReduced?: () => void;
 
   constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly publicUrl: string, private readonly server: Server, private readonly routes?: MainRoutes) {}
 
@@ -116,6 +118,16 @@ export class FederationUplinkService {
       this.database.prepare("DELETE FROM federation_uplinks WHERE id = ?").run(id);
       this.vault.remove(row.secret_credential_id);
     })();
+    this.onAccessReduced?.();
+    return true;
+  }
+
+  // 메인이 할 수 있는 일을 바꾼다. 줄이면 그 메인과 이미 열어 둔 연결도 바로 닫는다. 다른 메인과의 연결은 그대로 둔다(#275).
+  setAccess(tokenId: string, access: ConnectionAccess): boolean {
+    if (!setFederationTokenAccess(this.database, tokenId, access)) return false;
+    if (access !== "view") return true;
+    for (const row of this.rows()) if (row.agent_token_id === tokenId) this.uplinks.get(row.id)?.closeDirect();
+    this.onAccessReduced?.();
     return true;
   }
 

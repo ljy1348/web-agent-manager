@@ -226,6 +226,22 @@ describe("멈췄을 때", () => {
     expect(pc.state.received).toHaveLength(1);
   });
 
+  it("상태만 볼 수 있게 바뀐 컴퓨터의 작업은 실패로 보거나 다른 곳에 다시 맡기지 않는다 (#275)", async () => {
+    main.usage.remaining = 3; pc.state.reply = () => null;
+    await start([{ key: "a" }]);
+    await tick();
+    const [node] = link.nodes; link.nodes = [{ ...node, access: "view" }]; main.usage.remaining = 90;
+    await tick(2); later(31_000); await tick(3);
+    expect((await status()).a).toMatchObject({ status: "running", attempt: 1, note: expect.stringContaining("상태만 볼 수 있게 바뀌어") });
+    expect(main.state.received).toHaveLength(0);
+    link.nodes = [node];
+    const child = pc.database.prepare("SELECT id FROM chats").get() as { id: number };
+    commit(pc, child.id, "a.txt", "a"); pc.finish(child.id, "끝");
+    await tick(3);
+    expect((await status()).a.status).toBe("completed");
+    expect(pc.state.received).toHaveLength(1);
+  });
+
   it("보내기 직전에 서버가 꺼졌으면 다시 켠 뒤 이어서 맡기고, 이미 보냈으면 두 번 보내지 않는다", async () => {
     main.state.reply = () => null;
     await start([{ key: "a" }]);

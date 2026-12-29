@@ -83,13 +83,13 @@ export class MainHeartbeat {
 
   // 신호 한 번. 실패해도 멈추지 않고 다음 분에 다시 보내며, 처음 실패했을 때와 나아졌을 때만 기록한다.
   async beat(): Promise<void> {
-    const { url } = this;
+    const { url, changes } = this;
     if (!url || this.sending) return;
     this.sending = true;
     let error: LocalizedText | null = null;
     try { await this.send(url); } catch (caught) { error = failure(caught).localized; } finally { this.sending = false; }
     // 보내는 사이에 주소를 바꾸거나 지웠으면 옛 결과를 남기지 않는다.
-    if (this.url !== url) return;
+    if (changes !== this.changes) return;
     if (error && !this.error) log.warn("외부 감시에 신호를 보내지 못했습니다", { reason: error.text });
     if (!error && this.error) log.info("외부 감시에 다시 신호를 보냅니다");
     this.error = error;

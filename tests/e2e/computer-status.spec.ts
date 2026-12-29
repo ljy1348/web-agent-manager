@@ -191,3 +191,16 @@ for (const [name, width, height, language] of [["mobile", 390, 844, "ko"], ["des
     expect(sent).toHaveLength(3);
   });
 }
+
+test("상태를 조회하다 권한이 바뀐 것을 알면 아래 컴퓨터 카드도 함께 바뀐다(#275)", async ({ page }) => {
+  const state = await open(page, 1440, 900);
+  const card = page.locator(".federation-computer-card", { hasText: "mac-mini" });
+  await expect(card).toHaveCount(1); await expect(card.locator(".settings-status", { hasText: "보기만" })).toHaveCount(0);
+  const change = (access: string) => { state.computers = state.computers.map((item) => (item.id === "n3" ? { ...item, access } : item)); };
+  change("view");
+  await page.getByRole("button", { name: "전체 새로고침" }).click();
+  await expect(card.locator(".settings-status", { hasText: "보기만" })).toHaveCount(1);
+  change("full");
+  await page.getByRole("button", { name: "전체 새로고침" }).click();
+  await expect(card.locator(".settings-status", { hasText: "보기만" })).toHaveCount(0);
+});

@@ -13,8 +13,8 @@ interface DirectStreamsOptions {
   secure(socket: Duplex): TLSSocket;
   ready: "secure" | "secureConnect";
   max: number;
-  // 기다리는 요청이 없을 때 새 통로를 먼저 쓸 곳이 있으면 가져가고 true를 준다.
-  offer?(secure: TLSSocket): boolean;
+  // 여기에 줄 선 요청이 없을 때 새 통로를 쓸, 바깥에서 기다리는 요청. 새 통로를 가져가면 true를 준다.
+  others?: { waiting(): number; offer(secure: TLSSocket): boolean };
 }
 
 // 직접 연결 하나로 여는 암호화된 통로들. 여는 왕복을 줄이려고 몇 개를 미리 열어 두고 하나씩 꺼내 준다.
@@ -52,21 +52,24 @@ export class DirectStreams {
   // 기다리는 요청과 미리 열어 둘 몫만큼 연다. 준비하지 못한 뒤에는 잠시 쉬어, 계속 실패해도 쉬지 않고 다시 열지 않는다.
   private fill(): void {
     if (this.retry) return;
-    while (!this.closed && this.idle.length + this.preparing < IDLE_STREAMS + this.queue.length && this.streams.size < this.options.max) {
+    while (!this.closed && this.idle.length + this.preparing < IDLE_STREAMS + this.waiting() && this.streams.size < this.options.max) {
       this.preparing += 1;
       void this.prepare().then((secure) => { this.preparing -= 1; this.hand(secure); }, () => {
         this.preparing -= 1;
         if (this.closed) return;
-        this.retry ??= setTimeout(() => { this.retry = undefined; if (this.queue.length) this.fill(); }, RETRY_MS);
+        this.retry ??= setTimeout(() => { this.retry = undefined; if (this.waiting()) this.fill(); }, RETRY_MS);
         this.retry.unref();
       });
     }
   }
 
+  // 통로를 기다리는 요청의 수. 어디에 줄 섰든 함께 센다.
+  private waiting(): number { return this.queue.length + (this.options.others?.waiting() ?? 0); }
+
   private hand(secure: TLSSocket): void {
     if (this.closed || secure.destroyed) { secure.destroy(); return; }
     const next = this.queue[0];
-    if (next) next(secure); else if (!this.options.offer?.(secure)) this.idle.push(secure);
+    if (next) next(secure); else if (!this.options.others?.offer(secure)) this.idle.push(secure);
   }
 
   // 통로를 열고 암호화가 끝날 때까지 기다린다. 다 쓴 통로가 닫히면 그 자리를 기다리던 요청에 준다.
@@ -79,7 +82,7 @@ export class DirectStreams {
       const index = secure ? this.idle.indexOf(secure) : -1;
       if (index >= 0) this.idle.splice(index, 1);
       secure?.destroy(); stream.socket?.destroy();
-      if (ready && this.queue.length) this.fill();
+      if (ready && this.waiting()) this.fill();
     };
     try {
       const socket = stream.socket = await this.options.open();

@@ -215,7 +215,8 @@ export class RealtimeHub {
     const { frames } = client; const socket = this.screenSocket(client);
     if (!frames) return false;
     const hasRoom = (): boolean => {
-      if (frames.sent.length && Date.now() - frames.sent[0].at > FRAME_ACK_MS) frames.sent = [];
+      // 답을 기다리는 시간은 장면마다 따로 잰다. 하나가 늦었다고 방금 보낸 것까지 받은 것으로 보지 않는다.
+      frames.sent = frames.sent.filter(({ at }) => Date.now() - at <= FRAME_ACK_MS);
       return frames.sent.length < FRAME_WINDOW && socket.bufferedAmount <= FRAME_BUFFER_BYTES;
     };
     if (frames.latest && hasRoom()) {
@@ -360,7 +361,8 @@ export class RealtimeHub {
     }
   }
 
-  private sweepAuthorization(): void {
+  // 권한이 없어진 연결을 끊는다. 주기마다 부르고, 권한을 줄이거나 연결을 해제한 쪽은 바로 부른다.
+  sweepAuthorization(): void {
     for (const client of [...this.clients]) this.isUsable(client, true);
   }
 

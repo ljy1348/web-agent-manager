@@ -2,7 +2,7 @@ import { Router, type NextFunction, type Request, type Response } from "express"
 import type { AppDatabase } from "../core/database";
 import { requestReauthentication, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import { clientNetworkHeaders, requiresTrustedNetworkOrMfa, requireTrustedNetworkOrMfa } from "../core/network";
-import { createFederationAgentToken, FederationService, setFederationTokenAccess } from "../services/federation";
+import { createFederationAgentToken, FederationService } from "../services/federation";
 import type { FederationPairingService, FederationUplinkService } from "../services/federation-pairing";
 import { isTunnelSocket, uplinkOf } from "../services/tunnel-uplink";
 import { writeAudit } from "../core/audit";
@@ -93,8 +93,7 @@ export function createFederationLinkRouter(database: AppDatabase, pairing: Feder
   router.put("/federation/agent-tokens/:id/access", requireAdmin, requireNonTemporarySession, guardWidening, (request: AuthenticatedRequest, response) => {
     const id = String(request.params.id); const access = parseConnectionAccess(request.body?.access);
     if (!access) return response.status(400).json({ error: "메인이 할 수 있는 일을 골라 주세요." });
-    if (!setFederationTokenAccess(database, id, access)) return response.status(404).json({ error: "연결을 찾을 수 없습니다." });
-    if (access === "view") uplinks.closeDirect();
+    if (!uplinks.setAccess(id, access)) return response.status(404).json({ error: "연결을 찾을 수 없습니다." });
     writeAudit(database, request.authUser!.id, "federation.access.update", "federation_agent_token", id, { access });
     response.json({ access });
   });

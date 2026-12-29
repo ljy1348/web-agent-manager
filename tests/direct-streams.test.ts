@@ -8,12 +8,12 @@ import { DirectStreams } from "../src/server/services/direct-streams";
 class FakeStream extends EventEmitter { destroyed = false; destroy(): this { if (!this.destroyed) { this.destroyed = true; setImmediate(() => this.emit("close")); } return this; } }
 
 // 통로를 몇 개나 열려고 했는지 세고, 암호화가 언제 어떻게 끝날지 정한다.
-function setup(max: number, settle: (secure: FakeStream, attempt: number) => void) {
+function setup(max: number, settle: (secure: FakeStream, attempt: number) => void, others?: { waiting(): number; offer(secure: TLSSocket): boolean }) {
   let attempts = 0;
   const streams = new DirectStreams({
     open: async () => { attempts += 1; return new FakeStream() as unknown as Duplex; },
     secure: () => { const secure = new FakeStream(); settle(secure, attempts); return secure as unknown as TLSSocket; },
-    ready: "secure", max,
+    ready: "secure", max, others,
   });
   return { streams, attempts: () => attempts };
 }
@@ -50,6 +50,17 @@ describe("직접 연결의 암호화된 통로 (#167, #334)", () => {
     broken = false;
     expect(await waiting).toBeDefined();
     expect(attempts()).toBeLessThanOrEqual(8);
+    streams.close();
+  });
+
+  it("처음 준비한 통로가 모두 실패해도, 바깥에서 기다리던 요청이 있으면 다시 열어 준다", async () => {
+    let broken = true; const served: TLSSocket[] = []; let waiting = 1;
+    const { streams } = setup(32, (secure) => { setTimeout(() => { if (broken) secure.destroy(); else secure.emit("secure"); }, 5); }, {
+      waiting: () => waiting, offer: (secure) => { if (!waiting) return false; waiting -= 1; served.push(secure); return true; },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    broken = false;
+    await expect.poll(() => served.length, { timeout: 2_000 }).toBe(1);
     streams.close();
   });
 });

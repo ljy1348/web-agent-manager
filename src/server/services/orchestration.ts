@@ -40,6 +40,7 @@ interface TaskOptions { work: WorkRequest; computer?: string; provider?: Provide
 interface Place { computerId: string | null; provider: Provider; accountId: number }
 interface DelegationView {
   delegation: { id: string; status: string; error?: string | null; target_chat_id: number | null; offline_since?: string | null; attention?: string | null };
+  note?: string;
   result: { response?: string } | null; question?: { id: string; question: string };
 }
 
@@ -356,7 +357,7 @@ export class OrchestrationService {
       return this.integrate(row, this.task(row.id, task.key)!);
     }
     // 연결이 끊긴 컴퓨터에서는 작업이 계속되고 있을 수 있어 다른 곳에 다시 맡기지 않는다.
-    if (delegation.offline_since) { this.updateTask(task, { note: "컴퓨터 연결이 끊겼습니다. 다시 연결되면 이어서 확인합니다." }); return; }
+    if (delegation.offline_since) { this.updateTask(task, { note: view.note ?? "컴퓨터 연결이 끊겼습니다. 다시 연결되면 이어서 확인합니다." }); return; }
     const attention = task.node_id ? delegation.attention : chatAttention(database, task.chat_id);
     if (attention === "rate_limited") return this.leaveLimited(row, task);
     if (attention === "approval") { this.updateTask(task, { note: "권한 요청에 답을 기다립니다." }); return; }

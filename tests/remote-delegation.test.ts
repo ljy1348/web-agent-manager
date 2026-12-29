@@ -116,6 +116,18 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     expect((await wait(unlinked.delegation.id)).delegation).toMatchObject({ status: "failed", error: expect.stringContaining("연결이 해제") });
   });
 
+  it("맡긴 뒤 상태만 볼 수 있게 바뀐 컴퓨터의 작업은 실패로 보지 않고, 다시 바꾸면 결과를 가져온다 (#275)", async () => {
+    pc.state.reply = () => null;
+    const sent = await send(); const [node] = link.nodes;
+    link.nodes = [{ ...node, access: "view" }];
+    const blocked = await wait(sent.delegation.id, 1);
+    expect(blocked).toMatchObject({ timedOut: true, delegation: { status: "sent", completed_at: null }, note: expect.stringContaining("상태만 볼 수 있게 바뀌어") });
+    link.nodes = [node];
+    pc.state.reply = () => "끝";
+    await pc.sessions.sendPrompt(sent.delegation.target_chat_id, pc.state.received[0].text, null);
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed", offline_since: null } });
+  });
+
   it("맡기는 요청이 닿은 뒤 연결이 끊기면 실패로 보지 않고 같은 작업의 결과를 가져온다", async () => {
     link.cut = true;
     const sent = await send();

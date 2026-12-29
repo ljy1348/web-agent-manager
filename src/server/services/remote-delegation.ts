@@ -256,7 +256,6 @@ export class RemoteDelegationService {
     if (!row || row.status === "completed" || row.status === "failed") return;
     const node = this.dependencies.federation.list().find((item) => item.id === row.node_id);
     if (!node) return this.fail(id, "컴퓨터 연결이 해제돼 결과를 받을 수 없습니다.");
-    if (!canManage(node)) return this.fail(id, "그 컴퓨터가 상태만 볼 수 있게 바뀌어 결과를 받을 수 없습니다.");
     let reply: { status: number; body: RemoteReply };
     try {
       if (row.stop_requested_at && row.remote_chat_id && await this.closeChat(row)) return;
@@ -264,6 +263,7 @@ export class RemoteDelegationService {
         ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
         : await this.call(row, "/agent-delegations/external", "POST", JSON.parse(row.request_json));
     } catch (error) {
+      // 상태만 볼 수 있게 바뀐 컴퓨터도 여기로 온다(#275). 작업은 그쪽에서 계속되므로 실패로 보고 다른 곳에 다시 맡기지 않는다.
       // 저쪽에서 시작됐을 수 있으면 같은 키로 다시 물어 확인한다. 앞서 한 번이라도 그랬으면(offline_since) 이번에 접속하지 못했어도 마찬가지다.
       const uncertain = maybeDelivered(error) || Boolean(row.offline_since) || this.now() - Date.parse(row.created_at) > REMOTE_SEND_TIMEOUT_MS;
       if (row.status === "pending" && (!uncertain || this.now() - Date.parse(row.created_at) > RESEND_LIMIT_MS)) return this.fail(id, `컴퓨터에 연결하지 못했습니다. ${(error as Error).message}`);
@@ -356,8 +356,14 @@ export class RemoteDelegationService {
       result: row.result_json ? JSON.parse(row.result_json) as unknown : null,
       ...(row.question_id ? { question: { id: row.question_id, question: row.question } } : {}),
       ...(row.status === "completed" ? { note: `바뀐 파일은 ${row.node_name} 컴퓨터에 있습니다. 여기에서 쓰려면 그쪽 자식에게 브랜치를 푸시하게 한 뒤 가져오세요. 이어서 시키려면 computer와 targetChatId를 함께 넣으세요.` } : {}),
-      ...(row.offline_since ? { note: `${row.node_name} 컴퓨터와 연결이 끊겼습니다. 그쪽 작업은 계속되고 있을 수 있으며 다시 연결되면 결과를 가져옵니다.` } : {}),
+      ...(row.offline_since ? { note: this.unreachableNote(row) } : {}),
     };
+  }
+
+  private unreachableNote(row: RemoteRow): string {
+    const node = this.dependencies.federation.list().find((item) => item.id === row.node_id);
+    return node && !canManage(node) ? `${row.node_name} 컴퓨터가 상태만 볼 수 있게 바뀌어 결과를 확인할 수 없습니다. 그쪽 작업은 계속되고 있을 수 있으며, 그 컴퓨터에서 권한을 다시 바꾸면 결과를 가져옵니다.`
+      : `${row.node_name} 컴퓨터와 연결이 끊겼습니다. 그쪽 작업은 계속되고 있을 수 있으며 다시 연결되면 결과를 가져옵니다.`;
   }
 
   private row(id: string): RemoteRow | undefined {

@@ -3,7 +3,7 @@ import { api } from "../../api";
 import { usageAccountLabel, formatUsageResetAt, usageWindows } from "../../lib/format";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import type { Json, Tab } from "../../types";
-import { canManage } from "../../../shared/computer-status";
+import { canManage, type ConnectionAccess } from "../../../shared/computer-status";
 import { computerAddressLabel, type ConnectedComputer } from "./FederationSettingsCard";
 import { ComputerManageView } from "./ComputerManageView";
 import { ComputerStatusPanel } from "./ComputerStatusPanel";
@@ -33,12 +33,14 @@ export function ConnectedComputersView({
   onOpenChat,
   focus,
   onFocused,
+  onAccess,
 }: {
   nodes: ConnectedComputer[];
   onOpenWorkspace: (nodeId: string | null, options?: ComputerWorkspaceLaunch) => void;
   onOpenChat: (nodeId: string | null, chatId: number) => void;
   focus: string | null;
   onFocused: () => void;
+  onAccess?: (computers: Array<{ id: string; access: ConnectionAccess }>) => void;
 }): React.ReactElement {
   const [snapshots, setSnapshots] = useState<Record<string, NodeSnapshot>>({});
   const [statusRevision, setStatusRevision] = useState(0);
@@ -133,7 +135,7 @@ export function ConnectedComputersView({
         <button type="button" onClick={() => { refreshAll(); setStatusRevision((current) => current + 1); }}>전체 새로고침</button>
       </div>
     </div>
-    <ComputerStatusPanel revision={statusRevision} focus={focus} onFocused={onFocused} onOpenChat={onOpenChat} />
+    <ComputerStatusPanel revision={statusRevision} focus={focus} onFocused={onFocused} onAccess={onAccess} onOpenChat={onOpenChat} />
     <div className="federation-cards-grid">
       {nodes.map((node) => {
         if (!canManage(node)) return <article className="card federation-computer-card" key={node.id}>

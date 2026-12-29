@@ -222,8 +222,8 @@ function ComputerDetail({ computer, channelReady, heartbeat, onHeartbeat, onClos
 }
 
 // 모든 컴퓨터의 상태를 순서가 고정된 두 줄 카드로 보여준다(#271).
-// focus는 알림을 눌러 들어왔을 때 바로 펼칠 컴퓨터다. onOpenChat의 null은 이 컴퓨터를 뜻한다.
-export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat }: { revision?: number; focus?: string | null; onFocused?(): void; onOpenChat(nodeId: string | null, chatId: number): void }): React.ReactElement | null {
+// onAccess는 서버가 새로 알게 된 컴퓨터별 권한을 목록의 주인에게 알린다(#275). focus는 알림을 눌러 들어왔을 때 바로 펼칠 컴퓨터다. onOpenChat의 null은 이 컴퓨터를 뜻한다.
+export function ComputerStatusPanel({ revision = 0, focus, onFocused, onAccess, onOpenChat }: { revision?: number; focus?: string | null; onFocused?(): void; onAccess?(computers: Array<Pick<WatchedComputer, "id" | "access">>): void; onOpenChat(nodeId: string | null, chatId: number): void }): React.ReactElement | null {
   const [computers, setComputers] = useState<WatchedComputer[]>([]);
   const [channelReady, setChannelReady] = useState(true);
   const [heartbeat, setHeartbeat] = useState<HeartbeatStatus | null>(null);
@@ -236,7 +236,7 @@ export function ComputerStatusPanel({ revision = 0, focus, onFocused, onOpenChat
     const load = async (ask: boolean): Promise<void> => {
       try {
         const data = await api(ask ? "/federation/computers/refresh" : "/federation/computers", ask ? { method: "POST" } : {});
-        if (active && Array.isArray(data.computers)) { setComputers(data.computers); setChannelReady(data.channelReady !== false); setHeartbeat(data.heartbeat ?? null); setError(""); }
+        if (active && Array.isArray(data.computers)) { setComputers(data.computers); onAccess?.(data.computers); setChannelReady(data.channelReady !== false); setHeartbeat(data.heartbeat ?? null); setError(""); }
       } catch (caught) {
         if (active) setError(caught instanceof Error ? caught.message : t("컴퓨터 상태를 불러오지 못했습니다."));
       }

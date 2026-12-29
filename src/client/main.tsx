@@ -403,6 +403,12 @@ function App(): React.ReactElement {
     setUser(null);
   }
 
+  // 상태를 조회하다 알게 된 권한을 컴퓨터 목록에 바로 반영한다. 화면마다 다른 권한을 보이지 않게 목록은 하나만 둔다(#275).
+  function updateAccess(computers: Array<Pick<ConnectedComputer, "id" | "access">>): void {
+    const known = new Map(computers.map(({ id, access }) => [id, access]));
+    setAllComputers((current) => current.some((node) => known.has(node.id) && canManage(node) !== canManage({ access: known.get(node.id) })) ? current.map((node) => known.has(node.id) ? { ...node, access: known.get(node.id) } : node) : current);
+  }
+
   async function refreshConnectedComputers(): Promise<void> {
     const data = await api("/federation/nodes");
     setAllComputers(data.nodes || []);
@@ -995,6 +1001,8 @@ function App(): React.ReactElement {
       onMessage: (ws, event) => receiveSocketMessage(ws as WebSocket, event),
       onSocketCleared: (ws) => setSocket((currentSocket) => (currentSocket === ws ? null : currentSocket)),
       onUnexpectedClose(scheduleReconnect) {
+        // 보던 컴퓨터가 상태만 볼 수 있게 바뀌어 끊겼을 수 있다. 목록을 다시 받아 그렇다면 이 컴퓨터로 돌아온다(#275).
+        if (activeNodeIdRef.current) void refreshConnectedComputers().catch(() => undefined);
         // 서버가 만료된 세션의 소켓을 끊은 경우 곧바로 /auth/me의 401을 공통 로그인 전환으로
         // 전달한다. 응답을 기다리는 사이 새 generation이 열리면 manager가 이 재연결을 무효화한다.
         void api("/auth/me").then(scheduleReconnect).catch((caught) => {
@@ -1791,7 +1799,7 @@ function App(): React.ReactElement {
       {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} previewAvailable={Boolean(appUpdate.status?.preview && appUpdate.status.canInstall)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={allComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} />}
       </ScreenErrorBoundary>
     </main>
-    {tab === "computers" && allComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={allComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} /></main>}
+    {tab === "computers" && allComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={allComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} onAccess={updateAccess} /></main>}
     {securityDialog}
     <ProjectDialog key={`project-dialog:${workspaceKey}`} open={showProjectDialog} defaultPath={defaultProjectPath} defaultWorkspacePath={defaultWorkspacePath || defaultProjectPath} onClose={() => setShowProjectDialog(false)} onProject={(next) => void openProject(next)} />
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />

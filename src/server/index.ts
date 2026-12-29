@@ -196,6 +196,7 @@ async function main(): Promise<void> {
   const directSettings = new DirectLinkSettings(database);
   const directLinks = federation.enableDirect(directTransport, directSettings, undefined, server);
   const realtime = new RealtimeHub(server, database, config.publicUrl, undefined, config.sessionIdleMinutes ?? 720, federation, config.reauthenticationWindowMinutes ?? 15);
+  federationUplinks.onAccessReduced = () => realtime.sweepAuthorization();
   const slack = new SlackNotifier(config, database, credentialVault);
   const ntfy = new NtfyNotifier(config, database);
   const fcm = new FcmNotifier(config, database);
