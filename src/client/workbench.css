@@ -125,6 +125,20 @@
 .workspace-head .model-chip .summary-usage.hot { color: #c2410c; font-weight: 700; }
 .workspace-head > :nth-child(2) > h2 { flex-shrink: 10000; }
 @media (max-width: 1100px) { .workspace-head .model-chip .summary-effort { display: none; } }
+/* 좁은 노트북에서는 한 줄에 다 들어가지 않아 모델 이름이 눌린다. 상태·모델·한도를 제목과 버튼 아래의 한 줄에 둔다. */
+/* 1280px부터는 옆에 상세 정보 칸이 열려 머리글이 다시 좁아진다. */
+@media (min-width: 701px) and (max-width: 1100px), (min-width: 1280px) and (max-width: 1365px) {
+  .workspace-head { row-gap: 0; }
+  .workspace-head > :nth-child(2) { display: contents; }
+  .workspace-head > :nth-child(2) > * { grid-row: 1; grid-column: 2; }
+  .workspace-head > :nth-child(3) { grid-row: 1; }
+  .workspace-head > :nth-child(2) > .workspace-meta { grid-row: 2; grid-column: 1 / -1; }
+  .workspace-head > :nth-child(2) > h2 { min-width: 0; }
+  .workspace-status { min-height: 26px; padding-left: 0; }
+  .model-chip { min-height: 26px; }
+}
+/* 이 폭에서는 앞의 버튼이 없어 제목이 칸 간격만큼 들어가 있다. 아래 줄도 맞춘다. */
+@media (min-width: 1280px) and (max-width: 1365px) { .workspace-meta { padding-left: 12px; } }
 .workspace-head-actions { gap: 4px; }
 .workspace-head-actions .icon-button { position: relative; width: 36px; height: 36px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; }
 .workspace-head-actions .icon-button:hover { background: var(--surface-muted); }
