@@ -16,14 +16,19 @@ export interface OtherComputers {
   approvals: OtherComputerApproval[];
   // 답을 보낸 요청은 다음 조회를 기다리지 않고 목록에서 뺀다.
   forgetApproval: (nodeId: string | null, id: string) => void;
+  // 그 컴퓨터에서 마지막으로 받은 채팅과 요청. 받은 적이 없으면 undefined다.
+  lastSeen: (nodeId: string | null) => ComputerChats | undefined;
+  // 보던 컴퓨터를 떠날 때 그 채팅을 넘겨받아, 다시 받을 때까지 목록에서 빠지지 않게 한다(#324).
+  remember: (nodeId: string | null, seen: ComputerChats) => void;
 }
+export interface ComputerChats { chats: Json[]; pending: Json[] }
 
 const approvalKey = (nodeId: string | null, id: unknown): string => `${nodeId ?? ""}:${String(id)}`;
 
 // 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅과 답을 기다리는 요청을 모은다(#193, #297). 대기 중인 채팅도 넣는다(#196).
 // 화면을 보는 동안만 다시 묻고, 꺼진 컴퓨터는 답이 늦으므로 드물게 묻는다.
 export function useOtherComputerChats(computers: Array<{ id: string; name: string }>, activeNodeId: string | null, enabled: boolean): OtherComputers {
-  const [byComputer, setByComputer] = useState<Record<string, { chats: Json[]; pending: Json[] }>>({});
+  const [byComputer, setByComputer] = useState<Record<string, ComputerChats>>({});
   const [answered, setAnswered] = useState<ReadonlySet<string>>(new Set());
   const others: Array<{ id: string | null; name: string }> = !enabled ? [] : [
     ...(activeNodeId === null || !computers.length ? [] : [{ id: null, name: MAIN_COMPUTER }]),
@@ -54,9 +59,13 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
     document.addEventListener("visibilitychange", load);
     return () => { active = false; clearInterval(timer); document.removeEventListener("visibilitychange", load); };
   }, [key]);
+  // 로그아웃하면 앞 사람이 보던 채팅을 남기지 않는다.
+  useEffect(() => { if (!enabled) setByComputer({}); }, [enabled]);
   const forgetApproval = useCallback((nodeId: string | null, id: string): void => {
     setAnswered((current) => new Set(current).add(approvalKey(nodeId, id)));
   }, []);
+  const remember = useCallback((nodeId: string | null, seen: ComputerChats): void => setByComputer((current) => ({ ...current, [nodeId ?? ""]: seen })), []);
+  const lastSeen = (nodeId: string | null): ComputerChats | undefined => byComputer[nodeId ?? ""];
   const lists = others.map(({ id: nodeId, name: computer }) => {
     const { chats, pending: received } = byComputer[nodeId ?? ""] ?? { chats: [], pending: [] };
     const pending = received.filter((item) => !answered.has(approvalKey(nodeId, item.id)));
@@ -65,7 +74,7 @@ export function useOtherComputerChats(computers: Array<{ id: string; name: strin
       approvals: pending.map((item) => ({ nodeId, computer, item })),
     };
   });
-  return { chats: lists.flatMap((item) => item.chats), approvals: lists.flatMap((item) => item.approvals), forgetApproval };
+  return { chats: lists.flatMap((item) => item.chats), approvals: lists.flatMap((item) => item.approvals), forgetApproval, lastSeen, remember };
 }
 
 export interface ProjectOnComputer { nodeId: string | null; computer: string; projectId: number }

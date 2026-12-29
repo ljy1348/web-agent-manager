@@ -153,8 +153,11 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 // 돌아왔을 때 새 답변 버튼을 보여주는 시간. 줄 표시는 그대로 남는다.
 const NEW_REPLY_NOTICE_MS = 10_000;
 
+// 채팅 화면이 새로 만들어져도 이어 갈 옆 목록의 상태.
+export interface ChatListState { scrollTop: number; collapsed: Record<string, boolean> }
+
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, listState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draftKey = selectedChat?.id ? `${activeNodeId ?? ""}:${selectedChat.id}` : "";
@@ -471,7 +474,11 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
       return a.label.localeCompare(b.label);
     });
   }, [chats, projectWorktrees, project?.projectless, projectElsewhere]);
-  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>(() => listState.collapsed);
+  useEffect(() => { listState.collapsed = collapsedGroups; }, [collapsedGroups]);
+  // 컴퓨터를 옮겨 화면이 새로 만들어져도 목록을 보던 자리에 둔다(#324).
+  const chatListRef = useRef<HTMLElement>(null);
+  useLayoutEffect(() => { if (chatListRef.current) chatListRef.current.scrollTop = listState.scrollTop; }, []);
   const [groupBusy, setGroupBusy] = useState("");
 
   // 묶음에서 채팅을 시작한다. worktree 묶음이면 같은 폴더를 쓰는 채팅으로 만든다.
@@ -1435,7 +1442,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
   </div>;
   return <>
     <section className={`chat-layout${(browserVisible || shellVisible) && browserDocked ? " has-browser" : filesTarget && browserDocked ? " has-files" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
-    <aside className="chat-list"><div className="list-title"><h3 className="sr-only">채팅</h3>
+    <aside className="chat-list" ref={chatListRef} onScroll={(event) => { listState.scrollTop = event.currentTarget.scrollTop; }}><div className="list-title"><h3 className="sr-only">채팅</h3>
         {!selectingChats && newChatMenu()}
         {!selectingChats && <button type="button" className="chat-search-toggle" aria-label="대화 검색" title="대화 검색" onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
         {!!(chats as Json[]).length && <button type="button" className="chat-select-toggle" aria-pressed={selectingChats} disabled={bulkDeleting} onClick={() => selectingChats ? closeChatSelection() : setSelectingChats(true)}>{selectingChats ? "취소" : "다중 선택"}</button>}

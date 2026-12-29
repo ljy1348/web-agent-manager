@@ -127,6 +127,8 @@ test("보내거나 새 채팅을 만드는 사이 컴퓨터를 바꿔도 처음 
 });
 
 test("대시보드와 설정은 늘 메인을 보여주고, 채팅으로 돌아오면 보던 다른 컴퓨터의 채팅이 그대로 열린다 (#311)", async ({ page }) => {
+  // 화면을 네 번 새로 여는 긴 흐름이라 느린 서버에서는 기본 30초가 빠듯하다.
+  test.setTimeout(60_000);
   await open(page, 1440, 900);
   const node = (): string | null => new URL(page.url()).searchParams.get("node");
   const tab = (name: string) => page.locator("header nav").getByRole("button", { name, exact: true });

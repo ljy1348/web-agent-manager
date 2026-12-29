@@ -7,7 +7,7 @@ import "./workbench.css";
 import { chatActivity } from "./lib/approvals";
 import { isComputerAlertLink, isNotificationLink, isRemoteChatLink } from "../shared/remote-chat-link";
 import { AttentionPanel, type AttentionAlert, type AttentionRequest } from "./components/AttentionPanel";
-import { MAIN_COMPUTER, useOtherComputerChats, useProjectChatsElsewhere } from "./use-other-computer-chats";
+import { MAIN_COMPUTER, useOtherComputerChats, type ComputerChats, useProjectChatsElsewhere } from "./use-other-computer-chats";
 import { useCatchUp } from "./use-catch-up";
 import { CanAnswerApprovals } from "./components/ApprovalCard";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
@@ -26,7 +26,7 @@ import {
   CalendarClock, Files, FolderPlus, Gauge, GitPullRequest, Menu, MessageSquareText, Monitor, ScrollText, Settings2, Trash2, Wrench, X,
 } from "lucide-react";
 import { Overview } from "./features/overview/Overview";
-import { ChatView } from "./features/chat/ChatView";
+import { ChatView, type ChatListState } from "./features/chat/ChatView";
 import { FilesView } from "./features/files/FilesView";
 import { InstructionsView } from "./features/instructions/InstructionsView";
 import { GitView } from "./features/git/GitView";
@@ -252,6 +252,11 @@ function createForegroundResume(options: {
 // CLI가 받아 둔 글이 없는 상태. 같은 객체를 써서 불필요한 다시 그리기를 막는다.
 const EMPTY_CLI_QUEUE: CliQueueState = { items: [], canSendNow: false };
 
+interface ComputerScreen {
+  chats: Json[]; activeChats: Json[]; approvals: Json[]; providers: Json[]; providerCapabilities: Json[]; accounts: Json[]; defaultProjectPath: string; defaultWorkspacePath: string;
+  usage: Json[]; system: Json; runtime: Json; slack: Json; ntfy: Json; deploymentSecurity: Json;
+}
+
 // 전체 관리 화면 상태와 실시간 갱신을 조정한다.
 function App(): React.ReactElement {
   const initialNavigation = useRef<NavigationLocation>(navigationFromLocation());
@@ -390,6 +395,7 @@ function App(): React.ReactElement {
     setShowMobileMore(false);
     setError("");
     clearLastViews();
+    screensRef.current.clear();
     setUser(null);
   }
 
@@ -465,14 +471,51 @@ function App(): React.ReactElement {
   }
 
   // 앞 컴퓨터의 상태가 새 컴퓨터의 것으로 보이지 않게 비운다(#308, #311).
-  function clearComputerValues(): void {
-    setUsage([]);
-    setSystem({});
-    setRuntime({});
-    setSlack({});
-    setNtfy({});
-    setDeploymentSecurity({ issues: [] });
+  // 화면의 값을 그 컴퓨터에서 마지막으로 본 값으로 바꾼다. 비웠다가 다시 받으면 화면 전체가 새로고침된 것처럼 보인다(#324).
+  // 값은 컴퓨터마다 따로 기억하므로 앞 컴퓨터의 요청이나 한도가 새 컴퓨터의 것으로 보이지 않는다(#308).
+  function moveToComputer(nodeId: string | null, projectId: number | null): void {
+    const leaving = activeNodeIdRef.current; const now = screenNowRef.current;
+    screensRef.current.set(leaving, now);
+    rememberChats(leaving, { chats: now.activeChats, pending: now.approvals.filter((item) => item.status === "pending") });
+    const saved = screensRef.current.get(nodeId); const seen = seenOnComputersRef.current(nodeId);
+    setActiveFederationNode(nodeId);
+    activeNodeIdRef.current = nodeId;
+    setActiveNodeId(nodeId);
+    pendingProjectIdRef.current = projectId;
+    projectRef.current = null;
+    setProject(null);
+    setProjects(seen.projects);
+    setChats([]);
+    setAllProjectActiveChats(seen.active?.chats ?? saved?.activeChats ?? []);
+    setApprovals(seen.active?.pending ?? saved?.approvals ?? []);
+    if (saved?.providers.length) { setProviders(saved.providers); setProviderCapabilities(saved.providerCapabilities); setAccounts(saved.accounts); }
+    if (saved?.defaultProjectPath) { setDefaultProjectPath(saved.defaultProjectPath); setDefaultWorkspacePath(saved.defaultWorkspacePath); }
+    setUsage(saved?.usage ?? []);
+    setSystem(saved?.system ?? {});
+    setRuntime(saved?.runtime ?? {});
+    setSlack(saved?.slack ?? {});
+    setNtfy(saved?.ntfy ?? {});
+    setDeploymentSecurity(saved?.deploymentSecurity ?? { issues: [] });
+    setSessionBackups([]);
+    chatRef.current = null;
+    setChat(null);
+    setMessages([]);
+    setHasMoreMessages(false);
   }
+  // 옮겨 간 컴퓨터의 프로젝트를 고르고, 이미 받아 둔 그 프로젝트의 채팅을 먼저 보여준다. 최신 목록은 뒤이어 받는다.
+  function showSeenProject(nodeId: string | null, next: Json): void {
+    // 새로 받은 값이 뒤에 와서 예전에 보던 값을 덮는다.
+    const known = new Map([...(screensRef.current.get(nodeId)?.chats ?? []), ...seenOnComputersRef.current(nodeId).chats].filter((item) => item.project_id === next.id).map((item) => [item.id, item]));
+    projectRef.current = next;
+    setProject(next);
+    setChats([...known.values()].sort((left, right) => String(right.updated_at ?? "").localeCompare(String(left.updated_at ?? ""))));
+  }
+  // 컴퓨터마다 마지막으로 보던 화면의 값.
+  const screensRef = useRef(new Map<string | null, ComputerScreen>());
+  const screenNowRef = useRef<ComputerScreen>(null as never);
+  screenNowRef.current = { chats, activeChats: allProjectActiveChats, approvals, providers, providerCapabilities, accounts, defaultProjectPath, defaultWorkspacePath, usage, system, runtime, slack, ntfy, deploymentSecurity };
+  // 옆 목록의 스크롤과 접은 묶음. 컴퓨터를 옮기면 채팅 화면이 새로 만들어지므로 여기서 들고 있는다(#324).
+  const chatListStateRef = useRef<ChatListState>({ scrollTop: 0, collapsed: {} });
   // 메인 기준 화면으로 오기 전에 보던 다른 컴퓨터의 채팅. 그 사이 다른 것을 열면 잊는다(#311).
   const leftWorkRef = useRef<NavigationLocation | null>(MAIN_TABS.has(initialNavigation.current.tab) ? window.history.state?.left ?? null : null);
   // 주소를 바꾸고 그 주소의 화면을 연다.
@@ -496,26 +539,13 @@ function App(): React.ReactElement {
       if (options.openProjectDialog) setShowProjectDialog(true);
       return;
     }
-    setActiveFederationNode(normalized);
-    activeNodeIdRef.current = normalized;
-    setActiveNodeId(normalized);
-    pendingProjectIdRef.current = options.projectId ?? null;
+    moveToComputer(normalized, options.projectId ?? null);
+    const nextProject = options.projectId ? seenOnComputersRef.current(normalized).projects.find((item) => item.id === options.projectId) : null;
+    if (nextProject) showSeenProject(normalized, nextProject);
     selectionVersionRef.current += 1;
     projectSwitchRef.current += 1;
     chatListRequestRef.current += 1;
-    projectRef.current = null;
-    chatRef.current = null;
     fileTargetRef.current = null;
-    setProjects([]);
-    setProject(null);
-    setChats([]);
-    setAllProjectActiveChats([]);
-    setChat(null);
-    setMessages([]);
-    setHasMoreMessages(false);
-    setApprovals([]);
-    setSessionBackups([]);
-    clearComputerValues();
     setComposerPrefill(null);
     setFileTarget(null);
     setError("");
@@ -1007,7 +1037,7 @@ function App(): React.ReactElement {
     };
   }, [user?.id, activeNodeId]);
   useEffect(() => { if (!project) { setChats([]); return; } void refetchChats(); }, [project?.id, activeNodeId, usage.length, approvals.length]);
-  const seenOnComputersRef = useRef<(nodeId: string | null) => { projects: Json[]; chats: Json[] }>(() => ({ projects: [], chats: [] }));
+  const seenOnComputersRef = useRef<(nodeId: string | null) => { projects: Json[]; chats: Json[]; active?: ComputerChats }>(() => ({ projects: [], chats: [] }));
   useEffect(() => {
     function handlePopState(): void {
       const navigation = navigationFromLocation();
@@ -1015,25 +1045,7 @@ function App(): React.ReactElement {
       // 이미 받아 둔 그 컴퓨터의 프로젝트와 채팅으로 먼저 그려 화면이 비었다 차지 않게 한다(#311).
       const seen = nodeChanged ? seenOnComputersRef.current(navigation.nodeId) : { projects, chats };
       leftWorkRef.current = MAIN_TABS.has(navigation.tab) ? window.history.state?.left ?? null : null;
-      if (nodeChanged) {
-        setActiveFederationNode(navigation.nodeId);
-        activeNodeIdRef.current = navigation.nodeId;
-        setActiveNodeId(navigation.nodeId);
-        pendingProjectIdRef.current = navigation.projectId;
-        projectRef.current = null;
-        setProject(null);
-        setProjects(seen.projects);
-        setChats([]);
-        setAllProjectActiveChats([]);
-        // 앞 컴퓨터의 권한 요청과 사용량이 새 컴퓨터의 것으로 보이지 않게 한다(#308).
-        setApprovals([]);
-        clearComputerValues();
-        setSessionBackups([]);
-        chatRef.current = null;
-        setChat(null);
-        setMessages([]);
-        setHasMoreMessages(false);
-      }
+      if (nodeChanged) moveToComputer(navigation.nodeId, navigation.projectId);
       const nextChatId = navigation.chatId;
       const selectionVersion = ++selectionVersionRef.current;
       chatListRequestRef.current += 1;
@@ -1068,7 +1080,8 @@ function App(): React.ReactElement {
       const cachedChats = seen.chats;
       if (navigation.projectId && projectRef.current?.id !== navigation.projectId) {
         const nextProject = cachedProjects.find((item: Json) => item.id === navigation.projectId) || null;
-        if (nextProject) {
+        if (nextProject && nodeChanged) showSeenProject(navigation.nodeId, nextProject);
+        else if (nextProject) {
           projectRef.current = nextProject;
           setProject(nextProject);
         }
@@ -1078,10 +1091,7 @@ function App(): React.ReactElement {
         const knownProject = cachedProjects.find((item: Json) => item.id === knownChat?.project_id);
         // 다른 컴퓨터의 채팅은 프로젝트까지 알 때만 바로 연다. 모르면 첫 프로젝트로 잘못 맞춰진다.
         if (knownChat && (knownProject || !nodeChanged)) {
-          if (nodeChanged) {
-            projectRef.current = knownProject!;
-            setProject(knownProject!);
-          }
+          if (nodeChanged) showSeenProject(navigation.nodeId, knownProject!);
           chatRef.current = knownChat;
           setChat(knownChat);
           setPendingChatTarget(null);
@@ -1642,7 +1652,7 @@ function App(): React.ReactElement {
     if (project?.id === target.id) selectProject(null);
     await loadCore();
   }
-  const { chats: otherComputerChats, approvals: otherComputerApprovals, forgetApproval } = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary);
+  const { chats: otherComputerChats, approvals: otherComputerApprovals, forgetApproval, lastSeen: lastSeenChats, remember: rememberChats } = useOtherComputerChats(connectedComputers, activeNodeId, user?.role === "admin" && !temporary);
   const activeComputer = connectedComputers.find((node) => node.id === activeNodeId) ?? null;
   const computerProjectGroups = useMemo<ComputerProjectGroup[]>(() => {
     const localProjects = activeNodeId === null ? projects : localProjectsSnapshot.projects;
@@ -1668,7 +1678,8 @@ function App(): React.ReactElement {
   // 다른 컴퓨터에서 이미 받아 둔 프로젝트와 채팅을 찾는다.
   seenOnComputersRef.current = (nodeId) => ({
     projects: computerProjectGroups.find((group) => group.nodeId === nodeId)?.projects ?? [],
-    chats: [...projectElsewhere, ...otherComputerChats].filter((item) => item.nodeId === nodeId).map((item) => item.chat),
+    chats: [...projectElsewhere.filter((item) => item.nodeId === nodeId).map((item) => item.chat), ...(lastSeenChats(nodeId)?.chats ?? [])],
+    active: lastSeenChats(nodeId),
   });
   // 권한 요청과 사람이 봐야 하는 채팅을 모든 컴퓨터에서 모은다(#297).
   const attention = useMemo(() => {
@@ -1762,7 +1773,7 @@ function App(): React.ReactElement {
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
       <ScreenErrorBoundary resetKey={`${workspaceKey}:${tab}:${chat?.id ?? ""}`}>
       {tab === "overview" && <Overview key={`overview:${workspaceKey}`} user={user} temporary={temporary} deploymentSecurity={deploymentSecurity} providers={providers} usage={usage} connectedComputers={connectedComputers} system={system} runtime={runtime} projects={projects} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} openComputerChat={openChatOnComputer} requests={attention.requests} approvals={approvals} decide={decideOn} openChat={(id: number) => void openChatById(id)} refresh={loadCore} />}
-      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} temporary={temporary} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} projectElsewhere={projectElsewhere} attentionCount={attentionOutside} onOpenAttention={() => setShowAttention(true)} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} openNewChat={openNewChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onLinkFileLine={linkFileLineToChat} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
+      {tab === "chat" && <ChatView key={`chat:${workspaceKey}`} listState={chatListStateRef.current} catchUp={catchUp} onRetryCatchUp={() => void refetchCurrentMessages().catch(failCatchUp)} user={user} temporary={temporary} chatViewMode={visibleChatViewMode} changeChatViewMode={changeChatViewMode} providers={providers} accounts={accounts} project={project} projects={projects} setProject={selectProject} addProject={addProject} deleteProject={deleteProject} chats={chats} unloadedChatCount={Math.max(0, chatTotal - chats.length)} loadMoreChats={loadMoreChats} activeChats={allProjectActiveChats} otherComputerChats={otherComputerChats} projectElsewhere={projectElsewhere} attentionCount={attentionOutside} onOpenAttention={() => setShowAttention(true)} onOpenComputerChat={openChatOnComputer} selectedChat={chat} setSelectedChat={selectChat} refreshChats={refetchChats} createChat={createChat} openNewChat={openNewChat} send={send} stop={stop} interrupt={interrupt} cycleMode={cycleMode} startChat={startChat} forkChat={forkChat} continueChat={continueChat} rewindChat={rewindChat} messages={messages} queuedPrompts={queuedPrompts} editQueuedPrompt={editQueuedPrompt} cancelQueuedPrompt={cancelQueuedPrompt} sendQueuedPromptNow={sendQueuedPromptNow} cliQueue={chat?.busy ? cliQueue : EMPTY_CLI_QUEUE} sendCliQueueNow={sendCliQueueNow} promptSuggestion={chat?.busy ? null : promptSuggestion} hasMoreMessages={hasMoreMessages} loadMoreMessages={loadMoreMessages} usage={usage} busy={!!chat?.busy} socket={socket} approvals={approvals} decide={decide} scrollState={chatScrollStateRef.current} sessionBackups={sessionBackups} backupChat={backupChat} deleteChats={deleteChats} restoreBackup={restoreBackup} deleteBackup={deleteBackup} onOpenProjectFile={openProjectFile} onLinkFileLine={linkFileLineToChat} onOpenChat={openChatById} onOpenSearchResult={openSearchResult} messageFocus={messageFocus} hasNewerMessages={newerChatId !== null && newerChatId === chat?.id} loadNewerMessages={loadNewerMessages} returnToLatestMessages={returnToLatestMessages} composerPrefill={composerPrefill} clearComposerPrefill={() => setComposerPrefill(null)} composerDrafts={composerDrafts} setComposerDraft={setComposerDraft} activeNodeId={activeNodeId} activeComputerName={activeComputer?.name ?? null} computerProjectGroups={computerProjectGroups} onSelectComputerProject={selectComputerProject} onOpenGit={() => selectTab("git")} />}
       {tab === "files" && <FilesView key={`files:${workspaceKey}`} project={project} chat={chat} target={fileTarget} onNavigate={navigateFile} providers={providers} projects={projects} onLinkFileLine={linkFileLineToChat} onBackToChat={() => selectTab("chat")} />}
       {tab === "instructions" && <InstructionsView key={`instructions:${workspaceKey}`} project={project} chat={chat} canManage={user?.role === "admin"} />}
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} openNewChat={openNewChat} />}
