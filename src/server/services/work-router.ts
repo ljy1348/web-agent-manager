@@ -74,6 +74,19 @@ export function parseRoutingSettings(value: unknown): RoutingSettings {
   return { preference: input.preference as RoutingSettings["preference"], computer: computer as RoutingSettings["computer"], reservePercent: Math.round(reserve), rules };
 }
 
+// 작업에 쓸 GPU 하나를 고른다. CPU 내장 그래픽이 목록에 먼저 나와도 외장 GPU를 앞세운다(#312).
+export function pickGpu(controllers: Array<{ vendor: string; model: string; vram?: number | null }>): string | null {
+  const rank = ({ vendor, model }: { vendor: string; model: string }): number => {
+    if (/nvidia/i.test(`${vendor} ${model}`)) return 2;
+    // 내장 라데온은 "AMD Radeon(TM) Graphics", "AMD Radeon 780M Graphics"처럼 나온다.
+    return /radeon.*graphics/i.test(model) && !/\b(?:RX|Pro)\b/i.test(model) ? 0 : 1;
+  };
+  const [best] = controllers
+    .filter((item) => /nvidia|amd|radeon|apple/i.test(`${item.vendor} ${item.model}`) && !/virtual|basic/i.test(item.model))
+    .sort((left, right) => rank(right) - rank(left) || (right.vram ?? 0) - (left.vram ?? 0));
+  return best ? best.model || best.vendor : null;
+}
+
 // 이 컴퓨터와 연결된 컴퓨터의 사양, 한도, 모델을 모아 맡길 곳을 고른다(#169).
 export class WorkRouter {
   private readonly now: () => number;
@@ -120,10 +133,7 @@ export class WorkRouter {
     const measured = process.platform === "linux" ? null : latest;
     let diskFree: number | null = null;
     try { const stat = fs.statfsSync(this.dependencies.homeDir); diskFree = stat.bavail * stat.bsize; } catch { /* 확인할 수 없으면 조건에서 뺀다. */ }
-    this.gpu ??= si.graphics().then(({ controllers }) => {
-      const found = controllers.find((item) => /nvidia|amd|radeon|apple/i.test(`${item.vendor} ${item.model}`) && !/virtual|basic/i.test(item.model));
-      return found ? found.model || found.vendor : null;
-    }).catch(() => null);
+    this.gpu ??= si.graphics().then(({ controllers }) => pickGpu(controllers)).catch(() => null);
     return {
       os: process.platform === "darwin" ? "macos" : process.platform === "win32" ? "windows" : "linux", cpuModel: os.cpus()[0]?.model.trim() ?? null,
       cpuCores: capacity.cpuCores, cpuUsage: measured ? measured.cpuPercent / 100 : capacity.cpuUsage,
