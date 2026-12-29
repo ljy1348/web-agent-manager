@@ -113,7 +113,8 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
     const { token } = links.create(null, 1, "x", 1); const cookie = { name: "s", value: "old", domain: "example.com", path: "/" };
     const start = received.length; const send = (order: number, cookies: object[]): Promise<Response> => sync(token, { kind: "site", site: "example.com", order, cookies });
     expect((await send(20, [])).status).toBe(200);
-    expect((await send(10, [cookie])).status).toBe(200);
+    // 넣지 않은 요청을 성공으로 답하면 보낸 쪽이 지운 줄 안다.
+    expect((await send(10, [cookie])).status).toBe(400);
     expect(received.slice(start).map((item) => item.body.cookies)).toEqual([[]]);
     let open!: () => void; hold = new Promise((resolve) => { open = resolve; });
     const slow = send(30, [cookie]); await new Promise((resolve) => setTimeout(resolve, 50));
@@ -121,6 +122,18 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
     expect(received).toHaveLength(start + 1);
     open(); await Promise.all([slow, fast]); hold = undefined;
     expect(received.slice(start + 1).map((item) => item.body.cookies.length)).toEqual([1, 0]);
+    // 같은 코드를 쓰는 다른 브라우저의 차례와는 견주지 않는다.
+    expect((await sync(token, { kind: "site", site: "example.com", sender: "other", order: 1, cookies: [] })).status).toBe(200);
+  });
+
+  it("줄을 서는 사이 연결을 끊으면 기다리던 요청은 넣지 않는다", async () => {
+    const { token, link } = links.create(null, 1, "x", 1); const start = received.length;
+    let open!: () => void; hold = new Promise((resolve) => { open = resolve; });
+    const [first, second] = ["a.com", "b.com"].map((site) => sync(token, { kind: "site", site, cookies: [] }));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    links.remove(link.id); open();
+    expect([(await first).status, (await second).status]).toEqual([200, 400]); hold = undefined;
+    expect(received.slice(start).map((item) => item.body.site)).toEqual(["a.com"]);
   });
 
   it("고른 사이트가 아닌 쿠키, 잘못된 형식과 위험한 북마크는 받지 않는다", () => {
@@ -191,10 +204,36 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
       await popup.evaluate(() => (globalThis as any).chrome.storage.local.set({ pending: { kind: "site", site: "shop.test" } }).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })));
       await popup.getByRole("button", { name: "그만 보내기" }).click();
       await popup.getByText("shop.test의 로그인을 WAM에서 지웠습니다.").waitFor();
+      // 컴퓨터의 시계가 뒤로 가도 보낸 차례는 늘 커져, 지우라는 요청이 버려지지 않는다.
+      const orders = received.filter((item) => item.body.site === "shop.test").length;
+      await popup.evaluate(() => (globalThis as any).chrome.storage.local.get("link").then(({ link }: any) => (globalThis as any).chrome.storage.local.set({ link: { ...link, order: Date.now() + 3_600_000 }, pending: { kind: "site", site: "shop.test" } })).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })));
+      await popup.getByRole("button", { name: "그만 보내기" }).click();
+      await popup.getByText("shop.test의 로그인을 WAM에서 지웠습니다.").waitFor();
+      expect(received.filter((item) => item.body.site === "shop.test").length).toBe(orders + 2);
+      // 앞 연결로 보낸 답이 늦게 와도, 새로 연결한 뒤에 고른 사이트를 보낸 것으로 치지 않는다.
+      let open!: () => void; hold = new Promise((resolve) => { open = resolve; });
+      const call = (message: object): Promise<any> => popup.evaluate((value) => (globalThis as any).chrome.runtime.sendMessage(value), message);
+      const choose = (value: object): Promise<any> => popup.evaluate((next) => (globalThis as any).chrome.storage.local.set({ pending: next }).then(() => (globalThis as any).chrome.runtime.sendMessage({ action: "finish" })), value);
+      const waiting = choose({ kind: "site", site: "shop.test" });
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      await call({ action: "unlink" });
+      const next = links.create(null, 1, "second", 1);
+      await choose({ kind: "link", link: { origin: base, token: next.token } });
+      const again = choose({ kind: "site", site: "shop.test" });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const at = received.length; open(); hold = undefined;
+      await Promise.all([waiting, again]);
+      expect(received.slice(at).map((item) => item.body.site)).toEqual(["shop.test", "shop.test"]);
+      // 규칙이 바뀌기 전에 고른 이름은 지우고 다시 고르게 한다.
+      await popup.evaluate(() => (globalThis as any).chrome.storage.local.set({ rules: 1, sites: { "github.io": { at: 1, dirty: false, rev: 1 }, "www.net.fr": { at: 1, dirty: false, rev: 1 }, "shop.test": { at: 1, dirty: false, rev: 1 } } }).then(() => (globalThis as any).chrome.alarms.create("flush", { delayInMinutes: 0.01 })));
+      await vi.waitFor(() => expect(received.slice(at + 2).map((item) => [item.body.site, item.body.cookies.length]).sort()).toEqual([["github.io", 0], ["net.fr", 0]]), { timeout: 8_000 });
+      await vi.waitFor(async () => expect(await popup.locator("#sites li").allTextContents()).toHaveLength(1));
+      await popup.getByRole("button", { name: "그만 보내기" }).click();
+      await popup.getByText("shop.test의 로그인을 WAM에서 지웠습니다.").waitFor();
       const count = received.length;
       await site.goto(`http://www.shop.test:${port}/login`);
       await new Promise((resolve) => setTimeout(resolve, 4_000));
       expect(received).toHaveLength(count);
-    }, 40_000);
+    }, 60_000);
   });
 });

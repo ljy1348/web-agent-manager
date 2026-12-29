@@ -18,10 +18,14 @@ export function withoutQuery(url: string): string {
   return url.replace(/^data:.*/s, "data:…").replace(/[?#].*$/s, "");
 }
 
-// 오류 글이나 HTML 안에 든 주소에서도 뺀다. 코드 위치(:줄:칸)는 남긴다.
+// 오류 글이나 HTML 안에 든 주소에서도 뺀다. 띄어쓰기로 나뉜 조각마다, 앞부분이 주소처럼 보이면 물음표나 # 뒤를 모두 버린다.
+// 어디까지가 비밀인지 알 수 없으므로 괄호나 따옴표가 섞여 있어도 자른다. 끝에 붙은 코드 위치(:줄:칸)와 닫는 문장 부호만 남긴다.
 export function withoutQueries(text: string): string {
-  return text.replace(/(\bhttps?:\/\/[^\s"'<>()?#]*)[?#][^\s"'<>()]*?((?::\d+){1,2})?(?=[\s"'<>()]|$)/gi, "$1$2")
-    .replace(/[?#&][\w.~%[\]-]+=[^\s"'<>()]*?((?::\d+){2})?(?=[\s"'<>()]|$)/g, "$1");
+  return text.replace(/[^\s"<>`]+/g, (part) => {
+    const cut = part.search(/[?#]/);
+    if (cut < 0 || !part.slice(0, cut).includes("/") && !/[?#&][^=]+=./.test(part.slice(cut))) return part;
+    return part.slice(0, cut) + /(?::\d+:\d+)?['),.;\]]*$/.exec(part)![0];
+  });
 }
 
 export interface BrowserApproval {

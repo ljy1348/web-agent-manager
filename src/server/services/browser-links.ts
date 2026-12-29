@@ -20,7 +20,7 @@ const COLUMNS = "id, name, node_id, project_id, created_at, last_used_at";
 // 쓰던 브라우저의 확장 프로그램과 프로젝트의 WAM 브라우저를 잇는다(#290).
 // 연결 코드로는 정해진 프로젝트에 넣기만 할 수 있고 아무것도 읽어 갈 수 없다.
 export class BrowserLinkService {
-  // 연결마다 받은 차례대로 하나씩 넣는다. latest는 사이트마다 마지막으로 받은 요청의 순서다.
+  // 연결마다 받은 차례대로 하나씩 넣는다. latest는 연결한 브라우저와 사이트마다 마지막으로 받은 요청의 순서다.
   private readonly queues = new Map<string, Promise<unknown>>();
   private readonly latest = new Map<string, number>();
 
@@ -61,12 +61,14 @@ export class BrowserLinkService {
     return { project: link.name, computer: node?.name ?? null };
   }
 
-  // 앞서 받은 것보다 먼저 보낸 요청이 늦게 왔으면 버린다. 로그아웃한 뒤에 옛 로그인이 되살아나지 않게 한다.
+  // 앞서 받은 것보다 먼저 보낸 요청이 늦게 왔으면 넣지 않는다. 로그아웃한 뒤에 옛 로그인이 되살아나지 않게 한다.
+  // 넣지 않은 것은 성공으로 답하지 않는다. 줄을 서는 사이 연결을 끊었어도 넣지 않는다.
   private async deliver(link: BrowserLink, body: unknown): Promise<void> {
-    const { site, order, ...rest } = body as { site?: unknown; order?: unknown };
-    const key = `${link.id} ${String(site)}`;
+    if (!this.dependencies.database.prepare("SELECT 1 FROM browser_links WHERE id = ?").get(link.id)) throw new Error("연결이 끊겨 받지 않았습니다. WAM에서 연결 코드를 다시 만들어 주세요.");
+    const { site, order, sender, ...rest } = body as { site?: unknown; order?: unknown; sender?: unknown };
+    const key = JSON.stringify([link.id, sender, site]);
     if (typeof order === "number") {
-      if (order < (this.latest.get(key) ?? 0)) return;
+      if (order < (this.latest.get(key) ?? 0)) throw new Error("더 새로운 요청을 이미 받았습니다.");
       this.latest.set(key, order);
     }
     const content = withoutOwnLogin(site === undefined ? rest : { ...rest, site }, this.dependencies.ownUrls);

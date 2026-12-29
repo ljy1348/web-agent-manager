@@ -1,20 +1,32 @@
-import { belongsTo, siteOf, siteOrigins } from "./rules.js";
+import { belongsTo, isSharedDomain, siteOf, siteOrigins } from "./rules.js";
 
 // 고른 사이트의 쿠키가 바뀌면 모아서 보낸다. 로그인 정보는 저장하지 않고 보낼 때마다 브라우저에서 읽는다(#290).
 const FLUSH_DELAY_MS = 3_000;
+// 사이트를 나누는 규칙의 번호. 바꾸면 앞서 고른 사이트를 다시 골라야 한다.
+const SITE_RULES = 2;
 let timer = 0;
 let queue = Promise.resolve();
 
 // 저장한 상태를 한 번에 하나씩 고친다. 겹치면 앞의 변경이 사라진다.
 function update(change) {
   const task = queue.then(async () => {
-    const state = { link: null, sites: {}, pending: null, ...await chrome.storage.local.get(["link", "sites", "pending"]) };
+    const state = { link: null, sites: {}, pending: null, ...await chrome.storage.local.get(["link", "sites", "pending", "rules"]) };
+    if (state.rules !== SITE_RULES) dropOldSites(state);
     const result = await change(state);
-    await chrome.storage.local.set({ link: state.link, sites: state.sites, pending: state.pending });
+    await chrome.storage.local.set({ link: state.link, sites: state.sites, pending: state.pending, rules: SITE_RULES });
     return result;
   });
   queue = task.catch(() => undefined);
   return task;
+}
+
+// 예전 규칙으로 고른 이름은 지금 규칙의 어느 사이트인지 알 수 없다. WAM에서 지우고, 필요하면 그 사이트에서 다시 고르게 한다.
+function dropOldSites(state) {
+  for (const name of Object.keys(state.sites)) {
+    if (siteOf(name) === name && !isSharedDomain(name)) continue;
+    delete state.sites[name];
+    mark(state, siteOf(name), true);
+  }
 }
 
 async function send(link, body) {
@@ -39,19 +51,24 @@ let flushing = Promise.resolve();
 function flush() { flushing = flushing.then(sendChanged).catch(() => undefined); return flushing; }
 
 async function sendChanged() {
-  const { link, sites = {} } = await chrome.storage.local.get(["link", "sites"]);
-  if (!link) return;
-  const changed = Object.keys(sites).filter((name) => sites[name].dirty);
+  const changed = await update(({ link, sites }) => link ? Object.keys(sites).filter((name) => sites[name].dirty) : []);
   // 보내는 도중에 뒤쪽 작업이 꺼져도 다시 보내게 먼저 알람을 건다.
   if (changed.length) await chrome.alarms.create("flush", { delayInMinutes: 1 });
   for (const site of changed) {
-    const { rev, removing } = sites[site];
+    // 보내기 직전에 지금 연결과 상태를 다시 읽고 보낼 차례를 정한다. order는 시계가 뒤로 가도 늘 커진다. 서버는 앞선 요청을 거절한다.
+    const job = await update(({ link, sites }) => {
+      if (!link || !sites[site]?.dirty) return null;
+      link.order = Math.max((link.order ?? 0) + 1, Date.now());
+      return { link: { ...link }, rev: sites[site].rev, removing: sites[site].removing };
+    });
+    if (!job) continue;
+    const { link, rev, removing } = job;
     let error = "";
-    // order는 보낸 순서다. 서버는 이미 받은 것보다 앞선 요청을 버린다.
-    try { await send(link, { kind: "site", site, order: Date.now(), cookies: removing ? [] : await cookiesOf(site, link) }); } catch (caught) { error = caught.message; }
+    try { await send(link, { kind: "site", site, sender: link.sender, order: link.order, cookies: removing ? [] : await cookiesOf(site, link) }); } catch (caught) { error = caught.message; }
     await update((state) => {
       const item = state.sites[site];
-      if (!item) return;
+      // 그사이 연결을 바꿨으면 앞 연결의 답이다.
+      if (!item || state.link?.sender !== link.sender || state.link.token !== link.token) return;
       item.error = error;
       if (error) return;
       item.at = Date.now();
@@ -73,17 +90,23 @@ function mark(state, site, removing = false) {
 function flushSoon() { clearTimeout(timer); timer = setTimeout(() => { void flush(); }, FLUSH_DELAY_MS); }
 
 // 창에서 시작한 일을 권한을 받은 뒤 마친다. 권한을 묻는 창이 뜨면 확장 프로그램 창이 닫힐 수 있어 여기에서 한다.
+// 창과 권한 알림이 같은 일을 함께 시작해도 한 번만 한다. 앞의 일이 늦어지는 사이 새로 시작한 일은 기다리지 않는다.
 let finishing = null;
-function finishPending() { finishing ??= completePending().finally(() => { finishing = null; }); return finishing; }
-
-async function completePending() {
+async function finishPending() {
   const { pending } = await chrome.storage.local.get("pending");
-  if (!pending) return;
+  const key = JSON.stringify(pending);
+  if (!pending || finishing?.key === key) return finishing?.task;
+  const mine = { key, task: completePending(pending).finally(() => { if (finishing === mine) finishing = null; }) };
+  finishing = mine;
+  return mine.task;
+}
+
+async function completePending(pending) {
   if (pending.kind === "link") {
     if (!await chrome.permissions.contains({ origins: [`${pending.link.origin}/*`] })) return;
     await update((state) => { state.pending = null; });
     const { project, computer } = await send(pending.link, { kind: "hello" });
-    await update((state) => { state.link = { ...pending.link, project, computer }; state.sites = {}; });
+    await update((state) => { state.link = { ...pending.link, project, computer, sender: crypto.randomUUID() }; state.sites = {}; });
   } else if (pending.kind === "site") {
     if (!await chrome.permissions.contains({ origins: siteOrigins(pending.site) })) return;
     await update((state) => { state.pending = null; mark(state, pending.site); });

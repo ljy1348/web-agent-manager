@@ -1,5 +1,5 @@
 import type { BrowserContext } from "playwright-core";
-import { belongsTo, isSharedDomain } from "../../client/public/browser-extension/rules.js";
+import { belongsTo, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { hostOf, siteOf } from "./browser-rules";
 
 const MAX_COOKIES = 500;
@@ -43,9 +43,11 @@ export function withoutOwnLogin(body: unknown, ownUrls: readonly string[]): unkn
   return { ...body as object, cookies: cookies.filter((cookie: { domain?: unknown } | null) => typeof cookie?.domain !== "string" || !own.some((host) => belongsTo(cookie.domain as string, host))) };
 }
 
-// 그 사이트의 쿠키를 받은 것으로 바꾼다. 지운 로그인이 남지 않게 먼저 비운다.
-export async function replaceCookies(context: BrowserContext, site: string, cookies: ImportedCookie[]): Promise<void> {
-  await context.clearCookies({ domain: new RegExp(`${isSharedDomain(site) ? "^\\.?" : "(?:^|\\.)"}${site.replaceAll(".", "\\.")}$`) });
+// 그 사이트의 쿠키를 받은 것으로 바꾼다. 지운 로그인이 남지 않게 먼저 비운다. 받을 때와 같은 규칙으로 그 사이트의 것만 고른다.
+// wide는 예전 규칙으로 하위 주소까지 함께 받은 것이라, 그 범위를 모두 비운다.
+export async function replaceCookies(context: BrowserContext, site: string, cookies: ImportedCookie[], wide = false): Promise<void> {
+  const domains = new Set((await context.cookies()).map(({ domain }) => domain).filter((domain) => siteOfHost(domain) === site || wide && belongsTo(domain, site)));
+  if (domains.size) await context.clearCookies({ domain: new RegExp(`^(?:${[...domains].map((domain) => domain.replace(/[^\w-]/g, "\\$&")).join("|")})$`) });
   if (!cookies.length) return;
   // 하나라도 규칙에 어긋나면 모두 거절되므로, 그때는 하나씩 넣어 되는 것만 남긴다.
   await context.addCookies(cookies).catch(async () => { for (const cookie of cookies) await context.addCookies([cookie]).catch(() => undefined); });

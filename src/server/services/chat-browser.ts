@@ -12,6 +12,7 @@ import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
 import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
+import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { addressOrSearch, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
 import { parseLoginImport, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
@@ -21,14 +22,14 @@ const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시
 const LIMITED_NOTICE = "이 서버에 가상 화면(Xvfb)이 없어 자동화 방식으로 켰습니다. 막는 사이트가 있을 수 있습니다.";
 const IDLE_CLOSE_MS = 10 * 60_000;
 const SWEEP_MS = 60_000;
+// 사이트를 나누는 규칙의 번호. 바꾸면 저장한 이름을 옮겨야 한다.
+const SITE_RULES = 2;
 const ACTION_TIMEOUT_MS = 10_000;
 const NAVIGATION_TIMEOUT_MS = 20_000;
 // 공급자의 도구 제한 시간보다 짧게 기다리고, 그 뒤에는 같은 요청을 다시 부르게 한다.
 const APPROVAL_WAIT_MS = 25_000;
 const APPROVAL_LIFE_MS = 10 * 60_000;
 const DIALOG_LIFE_MS = 2 * 60_000;
-// 화면이 받았다는 답이 오지 않아도 다음 장면을 보내는 시간
-const FRAME_ACK_MS = 1_000;
 const FRAME_GAP_MS = 30;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
 const LOGIN_FOLLOW_MS = 2 * 60_000;
@@ -38,8 +39,12 @@ const NAMED_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "Ar
 const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "USER", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "FONTCONFIG_PATH"];
 
 // imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
-interface SavedSites { signedIn: string[]; cookieCredential?: string; imported?: Record<string, { at: string; credential?: string }> }
-interface PendingApproval extends BrowserApproval { signature: string; decision?: "allow" | "deny"; expiresAt: number; userInputs: number; settle: Array<() => void> }
+// wide는 예전 규칙으로 하위 주소까지 넓게 받은 것이다. signedOut은 넓게 저장된 로그인 표시에서 사용자가 끈 사이트다.
+interface SavedSites { rules?: number; signedIn: string[]; signedOut?: string[]; cookieCredential?: string; imported?: Record<string, { at: string; credential?: string; wide?: boolean }> }
+// 어떤 화면을 보고 판단했는지. 읽기와 승인이 같은 기준으로 그 화면이 그대로인지 본다(#308, #291).
+// inputs는 WAM으로 받은 조작의 수, frames는 쓰던 브라우저의 문서마다 사용자가 직접 조작한 횟수다. 확인하지 못했으면 null이다.
+interface Look { page: Page; url: string; visits: number; inputs: number; frames: Map<string, number> | null }
+interface PendingApproval extends BrowserApproval { signature: string; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; settle: Array<() => void> }
 interface Session {
   projectId: number;
   launched: LaunchedBrowser;
@@ -56,10 +61,10 @@ interface Session {
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
-  // 화면의 값을 바꿀 수 있는 사용자 조작의 수. 승인을 기다리는 사이 바뀌었는지 본다(#308).
+  // 화면의 값을 바꿀 수 있는 사용자 조작의 수(#308).
   userInputs: number;
-  // 채팅마다 마지막으로 읽은 때의 조작 수. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
-  readAt: Map<number, { inputs: number; page: Page; url: string; visits: number }>;
+  // 채팅마다 마지막으로 읽은 화면. 읽은 뒤 사용자가 고친 화면은 다시 읽어야 조작한다(#308).
+  readAt: Map<number, Look>;
   // 탭마다 문서를 연 횟수. 같은 주소를 다시 열어도 다른 화면으로 본다(#308).
   visits: WeakMap<Page, number>;
   loginUntil: number;
@@ -406,22 +411,33 @@ export class ChatBrowserService {
     if (session.page !== page || page.url() !== url || session.paused) throw new Error(SCREEN_CHANGED);
   }
 
-  // 사용자가 누르거나 입력한 횟수. 쓰던 브라우저에 연결했으면 그 창에서 직접 한 것도 센다(#291).
-  private async countInputs(session: Session): Promise<number> {
-    if (!session.launched.attached) return session.userInputs;
-    // 답이 없는 틀은 0으로 본다. 틀이 바뀌면 횟수가 달라져 다시 읽게 된다.
-    const late = new Promise<number>((resolve) => { setTimeout(() => resolve(0), 2_000).unref(); });
-    const counts = await Promise.all(session.page.frames().map((frame) => Promise.race([frame.evaluate(countPageInputs).catch(() => 0), late])));
-    return counts.reduce((sum, count) => sum + count, session.userInputs);
+  // 지금 화면이 무엇인지 적어 둔다. 쓰던 브라우저에 연결했으면 그 창에서 직접 한 조작도 문서마다 센다(#291).
+  private async look(session: Session): Promise<Look> {
+    const { page } = session;
+    const look: Look = { page, url: page.url(), visits: session.visits.get(page) ?? 0, inputs: session.userInputs, frames: new Map() };
+    if (!session.launched.attached) return look;
+    const late = new Promise<null>((resolve) => { setTimeout(() => resolve(null), 2_000).unref(); });
+    const counts = await Promise.all(page.frames().map((frame) => Promise.race([frame.evaluate(countPageInputs).catch(() => null), late])));
+    // 답이 없는 틀에서는 무엇을 했는지 알 수 없다.
+    look.frames = counts.includes(null) ? null : new Map(counts as Array<[string, number]>);
+    return look;
+  }
+
+  // 그때 본 화면이 그대로인지 본다. 사라진 틀에서는 무엇을 고쳤는지 알 수 없으므로 바뀐 것으로 본다.
+  private async sameLook(session: Session, before: Look): Promise<boolean> {
+    // 앞서 받은 사용자의 조작이 페이지에 모두 전해진 뒤에 비교한다.
+    await this.untilDialog(session, session.inputQueue);
+    const now = await this.look(session);
+    if (now.page !== before.page || now.url !== before.url || now.visits !== before.visits || now.inputs !== before.inputs || !now.frames || !before.frames) return false;
+    const { frames } = before;
+    return [...frames].every(([id, count]) => now.frames!.get(id) === count) && [...now.frames].every(([id, count]) => frames.has(id) || count === 0);
   }
 
   // 에이전트가 읽은 뒤 사용자가 누르거나 입력했거나, 탭이나 주소가 바뀌었으면 다시 읽게 한다(#308).
   private async assertAsRead(session: Session, chatId: number): Promise<void> {
-    // 앞서 받은 사용자의 조작이 페이지에 모두 전해진 뒤에 비교한다.
-    await this.untilDialog(session, session.inputQueue);
     const read = session.readAt.get(chatId);
     if (!read) throw new Error("먼저 화면을 읽어 주세요.");
-    if (read.inputs !== await this.countInputs(session) || read.page !== session.page || read.url !== session.page.url() || read.visits !== (session.visits.get(session.page) ?? 0)) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
+    if (!await this.sameLook(session, read)) throw new Error("화면을 읽은 뒤 화면이 바뀌었거나 사용자가 직접 조작했습니다. 다시 읽고 시도해 주세요.");
   }
 
   // 동작을 끝내고 바뀐 화면을 돌려준다. 확인창이 뜨면 동작이 끝나지 않으므로 먼저 알린다.
@@ -451,11 +467,10 @@ export class ChatBrowserService {
     const waiting = await this.requireSite(session, chatId, url, "read");
     if (waiting) return waiting;
     // 읽기 전에 세야 읽는 사이의 조작도 바뀐 것으로 본다.
-    const inputs = await this.countInputs(session);
-    if (page.url() !== url) throw new Error(SCREEN_CHANGED);
+    const readAt = await this.look(session);
+    if (readAt.page !== page || readAt.url !== url) throw new Error(SCREEN_CHANGED);
     // 읽는 사이 한 번이라도 옮겨 다니면 주소가 같아도 다른 화면이 섞일 수 있다(#308).
     let moved = false;
-    const readAt = { inputs, page, url, visits: session.visits.get(page) ?? 0 };
     const onNavigated = (frame: Frame): void => { if (frame === page.mainFrame()) moved = true; };
     page.on("framenavigated", onNavigated);
     try {
@@ -494,7 +509,7 @@ export class ChatBrowserService {
   private async requireSite(session: Session, chatId: number, url: string, purpose: "read" | "act"): Promise<AgentBrowserResult | null> {
     if (!await this.mustAsk(session, chatId, url, purpose)) return null;
     const site = siteOf(url);
-    const signedIn = includesSite(session.sites.signedIn, site);
+    const signedIn = isSignedIn(session.sites, site);
     return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : session.launched.attached ? `쓰던 브라우저에서 ${site} 읽기` : signedIn ? `로그인해 둔 ${site} 읽기` : `내부망의 ${site} 읽기` });
   }
 
@@ -503,7 +518,7 @@ export class ChatBrowserService {
     const site = siteOf(url);
     if (!site || isLocalPage(url) || session.allowedSites.has(`${chatId} ${site}`)) return false;
     // 쓰던 브라우저는 어느 사이트에 로그인했는지 알 수 없어 모두 묻는다(#291).
-    return purpose === "act" || session.launched.attached !== null || includesSite(session.sites.signedIn, site) || await isInternalPage(url, this.lookup);
+    return purpose === "act" || session.launched.attached !== null || isSignedIn(session.sites, site) || await isInternalPage(url, this.lookup);
   }
 
   private async requireRiskApproval(session: Session, chatId: number, url: string, label: string, summary: string): Promise<AgentBrowserResult | null> {
@@ -515,13 +530,17 @@ export class ChatBrowserService {
   // 허용되면 null을, 아직이거나 거절되면 에이전트에게 돌려줄 답을 준다.
   private async askUser(session: Session, request: Omit<BrowserApproval, "id">): Promise<AgentBrowserResult | null> {
     const signature = JSON.stringify(request);
+    // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
+    const waiting = session.approval;
+    const stale = Boolean(waiting?.look && waiting.signature === signature && !await this.sameLook(session, waiting.look));
+    const look = request.kind === "action" ? await this.look(session) : null;
     let approval = session.approval;
     // 답을 기다리는 다른 채팅의 요청을 지우지 않는다.
     if (approval && approval.chatId !== request.chatId && !approval.decision && approval.expiresAt >= Date.now()) return { status: "waiting_for_user", message: "같은 브라우저에서 다른 채팅의 승인 요청이 먼저 기다리고 있습니다. 사용자가 답한 뒤 같은 요청을 다시 부르세요." };
-    if (!approval || approval.signature !== signature || approval.expiresAt < Date.now() || request.kind === "action" && approval.userInputs !== session.userInputs) {
+    if (!approval || approval.signature !== signature || approval.expiresAt < Date.now() || stale) {
       this.dropApproval(session);
       const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(request.chatId) as { title: string | null } | undefined;
-      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, userInputs: session.userInputs, settle: [] };
+      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, look, settle: [] };
       session.approval = approval;
       this.publish(session);
       void this.dependencies.notifications?.notify(`browser-approval:${approval.id}`, "approval_requested", `브라우저 승인 필요: ${request.summary}`, { push: { title: "브라우저 승인 필요", body: request.summary, chatId: request.chatId } }).catch(() => undefined);
@@ -537,8 +556,7 @@ export class ChatBrowserService {
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
     session.approval = null;
     this.publish(session);
-    // 물어본 뒤 사용자가 금액이나 수량을 고쳤을 수 있어, 그 화면으로 다시 확인받는다(#308).
-    if (approval.decision === "allow" && request.kind === "action" && approval.userInputs !== session.userInputs) throw new Error(SCREEN_CHANGED);
+    if (approval.decision === "allow" && approval.look && !await this.sameLook(session, approval.look)) throw new Error(SCREEN_CHANGED);
     return approval.decision === "allow" ? null : { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
   }
 
@@ -772,18 +790,14 @@ export class ChatBrowserService {
     const { width, height, scale } = pageSize(session.device, session.viewport);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
     let held: number[] = [];
-    let timer: NodeJS.Timeout | undefined;
     const next = (sessionId: number): void => { setTimeout(() => { void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); }, FRAME_GAP_MS); };
-    const release = (): void => { clearTimeout(timer); const waiting = held; held = []; waiting.forEach(next); };
+    const release = (): void => { const waiting = held; held = []; waiting.forEach(next); };
     session.frameAck = release;
     const onFrame = ({ data, sessionId }: { data: string; sessionId: number }): void => {
-      if (this.dependencies.transport.browserFrame(session.viewers, { data, width, height })) { next(sessionId); return; }
-      held.push(sessionId);
-      clearTimeout(timer);
-      timer = setTimeout(release, FRAME_ACK_MS);
+      if (this.dependencies.transport.browserFrame(session.viewers, { data, width, height })) next(sessionId); else held.push(sessionId);
     };
     cdp.on("Page.screencastFrame", onFrame);
-    session.stopFrames = async () => { clearTimeout(timer); cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    session.stopFrames = async () => { cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
     await cdp.send("Page.startScreencast", { format: "jpeg", quality: 65, maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) });
   }
 
@@ -816,16 +830,20 @@ export class ChatBrowserService {
       await focused?.dispose().catch(() => undefined);
       if (!secret) continue;
       session.loginUntil = Date.now() + LOGIN_FOLLOW_MS;
-      this.markSignedIn(session, session.page.url());
-      this.markSignedIn(session, frame.url());
+      for (const url of [session.page.url(), frame.url()]) { this.markSignedIn(session, url); this.askAgain(session, siteOf(url)); }
     }
   }
 
   private markSignedIn(session: Session, url: string): void {
     const site = siteOf(url);
-    if (!site || isLocalPage(url) || includesSite(session.sites.signedIn, site)) return;
-    session.sites.signedIn.push(site);
+    if (!site || isLocalPage(url) || isSignedIn(session.sites, site)) return;
+    setSignedIn(session.sites, site, true);
     this.writeSites(session);
+  }
+
+  // 로그인이 새로 생기거나 사라지면 앞서 받은 허용을 거둔다. 다음에 다른 계정으로 로그인해도 다시 묻는다.
+  private askAgain(session: Session, site: string): void {
+    for (const allowed of session.allowedSites) if (allowed.endsWith(` ${site}`)) session.allowedSites.delete(allowed);
   }
 
   // QR이나 패스키처럼 입력칸 없이 한 로그인은 알아볼 수 없어 사용자가 표시한다(#304).
@@ -833,14 +851,9 @@ export class ChatBrowserService {
     const url = session.page.url();
     const site = siteOf(url);
     if (!site || isLocalPage(url)) throw new Error("로그인한 사이트로 표시할 화면이 아닙니다.");
-    if (!signedIn) {
-      session.sites.signedIn = session.sites.signedIn.filter((item) => !includesSite([item], site));
-      this.writeSites(session);
-      return;
-    }
-    this.markSignedIn(session, url);
-    // 로그인하기 전에 허용한 채팅에도 다시 묻는다.
-    for (const allowed of session.allowedSites) if (allowed.endsWith(` ${site}`)) session.allowedSites.delete(allowed);
+    setSignedIn(session.sites, site, signedIn);
+    this.writeSites(session);
+    if (signedIn) this.askAgain(session, site);
   }
 
   private async settleDialog(session: Session, accept: boolean, text?: string): Promise<void> {
@@ -858,7 +871,7 @@ export class ChatBrowserService {
     const url = session.page.url();
     const site = isLocalPage(url) ? "" : siteOf(url);
     return {
-      projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: includesSite(session.sites.signedIn, site),
+      projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: isSignedIn(session.sites, site),
       tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || "새 탭", active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, site: approval.site, summary: approval.summary } : null,
@@ -922,20 +935,19 @@ export class ChatBrowserService {
   // 켜져 있으면 바로 넣고, 꺼져 있으면 켤 때 넣도록 남긴다. 쿠키가 없으면 그 사이트에서 로그아웃한 것이다.
   private async importSite(projectId: number, site: string, cookies: ImportedCookie[]): Promise<void> {
     const session = this.ownSession(projectId);
-    if (session) await replaceCookies(session.context, site, cookies);
     const sites = this.sitesOf(projectId);
     const { vault } = this.dependencies;
-    const previous = sites.imported?.[site]?.credential;
+    const { credential: previous, wide } = sites.imported?.[site] ?? {};
+    if (session) await replaceCookies(session.context, site, cookies, wide);
     if (session && previous) vault.remove(previous);
     // 지우라는 것도 켤 때 해야 하므로 빈 목록으로 남긴다.
     const credential = session ? undefined : vault.put("project", String(projectId), "browser", `imported:${site}`, JSON.stringify(cookies));
-    if (cookies.length || credential) sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), ...(credential ? { credential } : {}) } };
+    if (cookies.length || credential) sites.imported = { ...sites.imported, [site]: { at: new Date().toISOString(), ...(credential ? { credential, ...(wide ? { wide } : {}) } : {}) } };
     else delete sites.imported?.[site];
-    const known = includesSite(sites.signedIn, site);
+    const known = isSignedIn(sites, site);
     // 로그인을 지워도 표시는 남긴다. 이미 열린 화면과 사이트 저장소에 내용이 남아 있을 수 있어 AI는 계속 먼저 묻는다. 필요 없으면 사용자가 끈다.
-    if (cookies.length && !known) sites.signedIn.push(site);
-    // 로그인하기 전에 허용한 채팅에도 다시 묻는다.
-    if (session && cookies.length && !known) for (const allowed of session.allowedSites) if (allowed.endsWith(` ${site}`)) session.allowedSites.delete(allowed);
+    if (cookies.length) setSignedIn(sites, site, true);
+    if (session && (!known || !cookies.length)) this.askAgain(session, site);
     this.saveSites(projectId, sites);
     if (session) this.publish(session);
   }
@@ -946,9 +958,9 @@ export class ChatBrowserService {
     for (const [site, item] of Object.entries(session.sites.imported ?? {})) {
       if (!item.credential) continue;
       let count = 0;
-      if (vault.has(item.credential)) await vault.withSecret(item.credential, `browser:${session.projectId}`, async (value) => { const cookies = JSON.parse(value) as ImportedCookie[]; count = cookies.length; await replaceCookies(session.context, site, cookies); });
+      if (vault.has(item.credential)) await vault.withSecret(item.credential, `browser:${session.projectId}`, async (value) => { const cookies = JSON.parse(value) as ImportedCookie[]; count = cookies.length; await replaceCookies(session.context, site, cookies, item.wide); });
       vault.remove(item.credential);
-      if (count) delete item.credential; else delete session.sites.imported![site];
+      if (count) { delete item.credential; delete item.wide; } else delete session.sites.imported![site];
       this.writeSites(session);
     }
   }
@@ -968,8 +980,8 @@ export class ChatBrowserService {
   private readSites(projectId: number): SavedSites {
     try {
       const saved = JSON.parse(fs.readFileSync(this.sitesFile(projectId), "utf8")) as SavedSites;
-      return { ...saved, signedIn: Array.isArray(saved.signedIn) ? saved.signedIn : [] };
-    } catch { return { signedIn: [] }; }
+      return withCurrentRules({ ...saved, signedIn: Array.isArray(saved.signedIn) ? saved.signedIn : [] });
+    } catch { return { rules: SITE_RULES, signedIn: [] }; }
   }
 
   private writeSites(session: Session): void { if (!session.launched.attached) this.saveSites(session.projectId, session.sites); }
@@ -1007,25 +1019,44 @@ export class ChatBrowserService {
   }
 }
 
+// 로그인한 사이트로 볼지. 예전에 넓게 저장한 표시는 그 아래 사이트에도 쓰되, 사용자가 끈 곳은 뺀다.
+function isSignedIn(sites: SavedSites, site: string): boolean {
+  return includesSite(sites.signedIn, site) && !sites.signedOut?.includes(site);
+}
+
+function setSignedIn(sites: SavedSites, site: string, signedIn: boolean): void {
+  sites.signedOut = sites.signedOut?.filter((item) => item !== site);
+  if (!signedIn) sites.signedIn = sites.signedIn.filter((item) => item !== site);
+  if (includesSite(sites.signedIn, site) === signedIn) return;
+  if (signedIn) sites.signedIn.push(site); else sites.signedOut = [...sites.signedOut ?? [], site];
+}
+
+// 사이트를 나누는 규칙이 바뀌기 전에 저장한 이름을 지금 규칙으로 옮긴다. 여럿이 나눠 쓰는 도메인으로 넓게 저장한 것은 범위를 그대로 지킨다.
+function withCurrentRules(sites: SavedSites): SavedSites {
+  if (sites.rules === SITE_RULES) return sites;
+  const imported = Object.fromEntries(Object.entries(sites.imported ?? {}).map(([name, item]) => [siteOfHost(name), isSharedDomain(name) ? { ...item, wide: true } : item]));
+  return { ...sites, rules: SITE_RULES, signedIn: [...new Set(sites.signedIn.map(siteOfHost))], ...(sites.imported ? { imported } : {}) };
+}
+
 function clampViewport({ width, height, scale }: BrowserViewport): BrowserViewport {
   const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(value) || min));
   return { width: clamp(width, 320, 1_920), height: clamp(height, 240, 1_400), scale: scale >= 1.5 ? 2 : 1 };
 }
 
-// 페이지 안에서 실행한다. 사용자가 그 문서에서 누르거나 고친 횟수를 세고 돌려준다. 처음 부르면 세기 시작한다.
-function countPageInputs(): number {
+// 페이지 안에서 실행한다. 사용자가 그 문서에서 누르거나 고친 횟수를 문서의 이름표와 함께 돌려준다. 처음 부르면 세기 시작한다.
+function countPageInputs(): [string, number] {
   const key = Symbol.for("web-agent-manager.inputs");
-  const store = window as unknown as Record<symbol, { count: number } | undefined>;
+  const store = window as unknown as Record<symbol, { id: string; count: number } | undefined>;
   let state = store[key];
   if (!state) {
-    const created = { count: 0 };
+    const created = { id: `${Date.now()}-${Math.random()}`, count: 0 };
     state = created;
     Object.defineProperty(store, key, { value: created });
     // 스크립트가 만든 이벤트와, 다른 키와 함께 누르는 키는 세지 않는다.
     const note = (event: Event): void => { if (event.isTrusted && !["Shift", "Control", "Alt", "Meta"].includes((event as KeyboardEvent).key)) created.count += 1; };
     for (const type of ["pointerdown", "keydown", "input", "change"]) window.addEventListener(type, note, { capture: true, passive: true });
   }
-  return state.count;
+  return [state.id, state.count];
 }
 
 // 페이지 안에서 실행한다. 누르면 무슨 일이 생기는지 알 수 있는 글자를 모은다.

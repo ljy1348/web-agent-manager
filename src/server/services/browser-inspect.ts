@@ -85,6 +85,11 @@ function describeElement(element: Element): FoundElement {
   }
   const shell = element.cloneNode(false) as Element;
   shell.removeAttribute("value");
+  // 주소를 담는 속성은 슬래시가 없는 상대 주소(?a, #b)여도 알 수 있는 여기서 정리한다.
+  for (const name of ["href", "xlink:href", "src", "srcset", "action", "formaction", "poster", "data", "cite", "ping", "background"]) {
+    const value = shell.getAttribute(name);
+    if (value) shell.setAttribute(name, value.replace(/[?#][^\s,]*/g, ""));
+  }
   const { x, y, width, height } = element.getBoundingClientRect();
   const editable = element.matches("input, textarea, select, [contenteditable]");
   return {
@@ -122,5 +127,5 @@ export async function pickElement(page: Page, at: { x: number; y: number }): Pro
   const clip = { x: left, y: top, width: Math.min(size.width, found.rect.x + found.rect.width + PICK_MARGIN) - left, height: Math.min(size.height, found.rect.y + found.rect.height + PICK_MARGIN) - top };
   const whole = view.scale !== 1 || clip.width < 1 || clip.height < 1;
   const image = await page.screenshot({ type: "jpeg", quality: 85, scale: "css", timeout: 10_000, ...(whole ? {} : { clip }) });
-  return { url: withoutQuery(page.url()), selector: found.selector, html: withoutQueries(found.html), text: found.text, rect: onScreen, image: image.toString("base64") };
+  return { url: withoutQuery(page.url()), selector: found.selector, html: withoutQueries(found.html), text: withoutQueries(found.text), rect: onScreen, image: image.toString("base64") };
 }
