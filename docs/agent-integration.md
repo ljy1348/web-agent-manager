@@ -17,7 +17,20 @@ stdio MCP 서버 진입점은 production build의 `dist/server/scripts/web-agent
 
 `web_agent_manager_ask_parent`·`web_agent_manager_answer_question`은 위임받은 자식과 부모 사이의 질문·답변에, `web_agent_manager_start_discussion`·`web_agent_manager_discussion_status`·`web_agent_manager_cancel_discussion`은 여러 에이전트의 토론에 쓴다. `web_agent_manager_start_orchestration`·`web_agent_manager_update_orchestration`·`web_agent_manager_orchestration_status`는 큰 작업을 나눠 맡기고 고치고 확인할 때 쓰며, 채팅에서 오케스트레이션을 켰을 때만 동작한다. `web_agent_manager_remember`·`web_agent_manager_list_memories`는 네 공급자가 함께 따르는 공용 기억에 규칙을 저장하고 조회하며, 수정과 삭제는 사용자가 화면에서 한다. 질문한 자식은 턴을 마치고, 답과 토론 결과는 해당 채팅에 새 메시지로 들어가므로 도구 호출을 붙잡고 기다릴 필요가 없다.
 
+`web_agent_manager_browser_open`·`web_agent_manager_browser_read`·`web_agent_manager_browser_act`는 채팅 옆의 WAM 브라우저를 네 공급자가 똑같이 쓰는 도구다(#288, #289). 자세한 동작은 아래 [WAM 브라우저](#wam-브라우저)에 있다.
+
 웹 채팅의 서브 에이전트 버튼은 같은 위임 계층을 사용한다. 새 작업마다 별도 대상 채팅을 만들며 기존 같은 공급자 채팅을 임의로 재사용하지 않고, 프로젝트 위임 기록과 대상 채팅의 실제 `busy/status`를 3초마다 함께 갱신한다. 자식 채팅에 pending 권한 요청이 생기면 최신 활성 위임의 source/target 연결로 부모 대화와 서브 에이전트 카드에 함께 표시하므로, 부모를 보고 있던 관리자가 대상 채팅을 따로 찾지 않고 결정할 수 있다. 대기 도구는 대상 사용자 프롬프트 뒤의 assistant 응답과 실제 idle 상태가 함께 확인돼야 완료 결과를 반환한다. 1,000자 초과 입력이 첨부 안내문으로 바뀌는 경우에도 원본 지시와 별도로 실제 터미널·history에 전달된 문구를 기록해 결과를 정확히 연결한다. 조회·생성·중단·종료·재시작과 승인 결정은 관리자 전용 API다.
+
+## WAM 브라우저
+
+채팅 머리의 지구본 단추를 누르면 채팅 옆에 브라우저가 열립니다. 휴대폰에서는 전체 화면으로 열립니다. 사용자가 여기서 직접 로그인하면 에이전트가 같은 화면에서 이어서 작업합니다. 에이전트가 만든 개발 화면은 `localhost:3000` 같은 주소로 봅니다.
+
+- 브라우저는 채팅이 도는 컴퓨터에서 켜집니다. 연결된 컴퓨터의 채팅이면 그 컴퓨터의 `localhost`가 보입니다. 그 컴퓨터에 Chrome, Edge, Chromium, Brave 중 하나가 있어야 합니다. 다른 곳에 설치했다면 `WEB_AGENT_MANAGER_BROWSER_PATH`로 실행 파일을 지정합니다.
+- 프로젝트마다 브라우저가 하나이고 로그인도 프로젝트별로 나뉩니다. 껐다 켜도 로그인은 남습니다. 메뉴의 `로그인과 기록 지우기`로 모두 지웁니다.
+- 10분 동안 아무도 쓰지 않으면 꺼집니다. 동시에 켤 수 있는 수는 그 컴퓨터의 CPU와 메모리로 정합니다.
+- 손바닥 단추를 누르면 다시 누를 때까지 에이전트가 브라우저를 쓰지 못합니다.
+- 에이전트가 외부 사이트를 조작하거나 로그인해 둔 사이트를 읽으려면 사용자가 사이트를 허용해야 합니다. 결제, 삭제, 게시 같은 단추는 누를 때마다 묻습니다. `localhost`는 묻지 않습니다.
+- 아직 안 되는 것: 파일 내려받기와 올리기, 화면의 글 복사, 소리. 배포하는 Docker 이미지에는 브라우저가 들어 있지 않습니다. 자동화된 브라우저의 로그인을 막는 사이트도 있습니다.
 
 ## 큰 작업 나눠 맡기기(오케스트레이션)
 

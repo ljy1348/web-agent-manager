@@ -1,0 +1,155 @@
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import type { AppConfig } from "../src/server/core/config";
+import { openDatabase, type AppDatabase } from "../src/server/core/database";
+import { findBrowserExecutable } from "../src/server/services/browser-rules";
+import { ChatBrowserService } from "../src/server/services/chat-browser";
+import { CredentialVault } from "../src/server/services/credential-vault";
+import type { BrowserState } from "../src/shared/browser";
+
+const executable = findBrowserExecutable();
+const PAGE = `<!doctype html><title>시험</title><h1>안녕</h1><label>아이디 <input name=id></label><label>비밀번호 <input type=password name=pw></label>
+<button onclick="document.title='검색됨'">검색</button><button onclick="document.title='삭제됨'">삭제</button><button onclick="document.title=confirm('정말?')?'예':'아니요'">묻기</button>
+<a href="/two" target=_blank>새 창</a>`;
+
+describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
+  let server: http.Server; let port = 0; let root = ""; let database: AppDatabase; let service: ChatBrowserService;
+  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number }> = [];
+  // 외부 사이트처럼 다루게 하려고 이 컴퓨터로 이어지는 다른 이름을 쓴다.
+  let external = ""; let local = "";
+  const last = (): BrowserState => states.at(-1)!;
+  const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
+  const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
+
+  const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
+    database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
+    transport: { browserFrame: (_ids, frame) => { frames.push(frame); }, browserState: (state) => { states.push(state); } },
+  });
+
+  beforeAll(async () => {
+    server = http.createServer((request, response) => {
+      response.setHeader("content-type", "text/html; charset=utf-8");
+      if (request.url === "/login") response.setHeader("set-cookie", "session=abc; HttpOnly");
+      if (request.url?.startsWith("/alert")) return void response.end(`<title>끝</title><script>alert("${request.url}")</script><p>확인 뒤</p>`);
+      response.end(request.url === "/who" ? `<p>쿠키 ${request.headers.cookie ?? "없음"}</p>` : PAGE);
+    }).listen(0, "0.0.0.0");
+    await new Promise((resolve) => server.once("listening", resolve));
+    port = (server.address() as { port: number }).port;
+    const address = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).find((item) => item.family === "IPv4" && !item.internal)?.address;
+    local = `http://127.0.0.1:${port}`; external = `http://${address ?? "0.0.0.0"}:${port}`;
+    root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-browser-"));
+    database = openDatabase({ dataDir: root } as AppConfig);
+    database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
+    database.exec("INSERT INTO projects(id, name, path) VALUES (1, 'a', '/tmp/a'), (2, 'b', '/tmp/b')");
+    database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name) VALUES (1, 1, 'claude', 'a', 't1'), (2, 2, 'codex', 'b', 't2')");
+    service = create();
+  });
+  afterEach(async () => { await service.close(1); await service.close(2); states.length = 0; frames.length = 0; });
+  afterAll(async () => { await service.shutdown(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); });
+
+  it("화면을 보내고 사용자의 누르기와 글자를 전달하며, 에이전트에게는 비밀번호를 가린다", async () => {
+    await service.open(1, local, 1);
+    await service.view(1, { width: 800, height: 600, scale: 1 });
+    await until(() => frames.length);
+    expect(frames[0]).toMatchObject({ width: 800, height: 600 });
+    const click = (x: number, y: number): void => { for (const type of ["down", "up"] as const) service.input(1, { kind: "mouse", type, x, y, button: "left", clicks: 1 }); };
+    const box = await (service as any).sessions.get(1).page.locator("[name=pw]").boundingBox();
+    click(box.x + 5, box.y + 5);
+    service.input(1, { kind: "text", text: "SECRET한글" });
+    await until(async () => true);
+    await (service as any).sessions.get(1).inputQueue;
+    expect(await (service as any).sessions.get(1).page.inputValue("[name=pw]")).toBe("SECRET한글");
+    const result = await service.agentRead(1, true);
+    expect(JSON.stringify({ ...result, image: null })).not.toContain("SECRET");
+    expect(result.content).toContain("안녕");
+    expect(result.image!.mimeType).toBe("image/jpeg");
+  }, 30_000);
+
+  it("개발 화면은 바로 조작하고 확인창에도 답한다", async () => {
+    const opened = await service.agentOpen(1, local);
+    expect((await service.agentAct(1, { action: "click", ref: ref(opened.content, "삭제") })).title).toBe("삭제됨");
+    const asked = await service.agentAct(1, { action: "click", ref: ref(opened.content, "묻기") });
+    expect(asked).toMatchObject({ status: "dialog", dialog: { message: "정말?" } });
+    expect((await service.agentAct(1, { action: "accept_dialog" })).title).toBe("예");
+  }, 30_000);
+
+  it("외부 사이트는 처음에 허용을 받고, 위험한 단추는 매번 승인을 받는다", async () => {
+    const opened = await service.agentOpen(1, external);
+    const search = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
+    await until(() => last().approval?.kind === "site");
+    service.decide(1, last().approval!.id, true, 1);
+    expect((await search).title).toBe("검색됨");
+
+    const denied = service.agentAct(1, { action: "click", ref: ref(opened.content, "삭제") });
+    await until(() => last().approval?.kind === "action");
+    service.decide(1, last().approval!.id, false, 1);
+    expect(await denied).toMatchObject({ status: "denied" });
+
+    const allowed = service.agentAct(1, { action: "click", ref: ref(opened.content, "삭제") });
+    await until(() => last().approval?.kind === "action");
+    service.decide(1, last().approval!.id, true, 1);
+    expect((await allowed).title).toBe("삭제됨");
+    await expect(service.agentAct(1, { action: "type", ref: ref(opened.content, "비밀번호"), text: "x" })).rejects.toThrow("직접 입력");
+  }, 30_000);
+
+  it("사용자가 직접 조작하는 동안과 읽기 전용 채팅은 에이전트가 조작하지 못한다", async () => {
+    await service.agentOpen(1, local);
+    await service.command(1, "pause");
+    (service as any).sessions.get(1).lastUserInputAt = 0;
+    await expect(service.agentRead(1, false)).rejects.toThrow("직접 조작");
+    await service.command(1, "resume");
+    database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(JSON.stringify({ permissions: { sandbox: "read-only" } }));
+    await expect(service.agentAct(1, { action: "scroll" })).rejects.toThrow("읽기 전용");
+    database.prepare("UPDATE chats SET preset_config_json = NULL WHERE id = 1").run();
+  }, 30_000);
+
+  it("여는 즉시 뜬 확인창을 바로 알리고, 다른 탭의 확인창이 겹쳐도 멈추지 않는다", async () => {
+    const started = Date.now();
+    expect(await service.agentOpen(1, `${local}/alert1`)).toMatchObject({ status: "dialog", dialog: { message: "/alert1" } });
+    expect(Date.now() - started).toBeLessThan(10_000);
+    const { context } = (service as any).sessions.get(1);
+    const first = context.pages()[0];
+    void context.newPage().then((page: any) => page.goto(`${local}/alert2`)).catch(() => undefined);
+    await until(() => last().dialog?.message === "/alert2");
+    await until(() => first.url().endsWith("/alert1"));
+    expect(await first.title()).toBe("끝");
+    await service.answerDialog(1, true, undefined);
+    expect((await service.agentRead(1, false)).content).toContain("확인 뒤");
+  }, 30_000);
+
+  it("크기를 잇달아 바꿔도 장면을 이중으로 보내지 않고, 보는 화면이 없으면 멈춘다", async () => {
+    await service.open(1, local, 1);
+    await Promise.all([600, 700, 800].map((width) => service.view(1, { width, height: 600, scale: 1 })));
+    const session = (service as any).sessions.get(1);
+    expect(session.cdp.listenerCount("Page.screencastFrame")).toBe(1);
+    await until(() => frames.at(-1)?.width === 800);
+    service.unview(1);
+    await session.castQueue;
+    expect(session.cdp.listenerCount("Page.screencastFrame")).toBe(0);
+  }, 30_000);
+
+  it("껐다 켜도 로그인이 남고, 프로젝트끼리 나뉘며, 지우면 사라진다", async () => {
+    await service.open(1, `${local}/login`, 1);
+    await service.close(1);
+    expect(database.prepare("SELECT encrypted_value AS v FROM credential_vault_entries").all().map((row: any) => String(row.v)).join()).not.toContain("abc");
+    expect((await service.agentOpen(1, `${local}/who`)).content).toContain("session=abc");
+    expect((await service.agentOpen(2, `${local}/who`)).content).toContain("없음");
+    await service.clear(1, 1);
+    expect(fs.existsSync(path.join(root, "browser-profiles", "project-1"))).toBe(false);
+    expect(database.prepare("SELECT 1 FROM credential_vault_entries WHERE owner_id = '1'").get()).toBeUndefined();
+    expect((await service.agentOpen(1, `${local}/who`)).content).toContain("없음");
+  }, 40_000);
+
+  it("새 창으로 옮겨 가고 닫으면 돌아온다", async () => {
+    const opened = await service.agentOpen(1, local);
+    await service.agentAct(1, { action: "click", ref: ref(opened.content, "새 창") });
+    await until(() => last().url.endsWith("/two") && last().tabs.length === 2);
+    await service.command(1, "closeTab", 1);
+    await until(() => last().tabs.length === 1 && last().url === `${local}/`);
+    await service.command(1, "closeTab", 0);
+    await until(() => last().running && last().url === "" && last().tabs.length === 1);
+  }, 30_000);
+});

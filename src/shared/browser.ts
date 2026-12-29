@@ -1,0 +1,54 @@
+// 채팅 옆 브라우저(#288)를 화면과 서버가 함께 쓰는 형식.
+export interface BrowserViewport { width: number; height: number; scale: number }
+
+export interface BrowserApproval {
+  id: string;
+  chatId: number;
+  // site는 그 사이트를 계속 허용하고, action은 이번 한 번만 허용한다.
+  kind: "site" | "action";
+  site: string;
+  summary: string;
+}
+
+export interface BrowserState {
+  projectId: number;
+  running: boolean;
+  url: string;
+  tabs: Array<{ index: number; label: string; active: boolean }>;
+  paused: boolean;
+  agentChatId: number | null;
+  approval: BrowserApproval | null;
+  dialog: { type: string; message: string } | null;
+  notice: string | null;
+}
+
+export type BrowserInput =
+  | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number }
+  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
+  | { kind: "text"; text: string }
+  | { kind: "key"; key: string; modifiers: string[] };
+
+const KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
+const MODIFIERS = new Set(["Shift", "Alt", "ControlOrMeta"]);
+
+// 화면에서 온 조작을 확인한다. 모르는 형식이면 null을 준다.
+export function parseBrowserInput(value: unknown): BrowserInput | null {
+  const input = value as Record<string, unknown> | null;
+  if (!input || typeof input !== "object") return null;
+  const number = (name: string, limit: number): number | null => { const item = input[name]; return typeof item === "number" && Number.isFinite(item) && Math.abs(item) <= limit ? item : null; };
+  if (input.kind === "text") return typeof input.text === "string" && input.text.length > 0 && input.text.length <= 20_000 ? { kind: "text", text: input.text } : null;
+  if (input.kind === "key") {
+    const modifiers = Array.isArray(input.modifiers) ? input.modifiers.map(String) : [];
+    const key = String(input.key ?? "");
+    if (modifiers.some((modifier) => !MODIFIERS.has(modifier)) || !(KEYS.has(key) || (modifiers.includes("ControlOrMeta") && /^[a-z]$/.test(key)))) return null;
+    return { kind: "key", key, modifiers };
+  }
+  const x = number("x", 10_000); const y = number("y", 10_000);
+  if (x === null || y === null || x < 0 || y < 0) return null;
+  if (input.kind === "wheel") {
+    const dx = number("dx", 10_000); const dy = number("dy", 10_000);
+    return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy };
+  }
+  if (input.kind !== "mouse" || !["move", "down", "up"].includes(String(input.type)) || !["left", "right", "middle"].includes(String(input.button))) return null;
+  return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))) };
+}

@@ -1,0 +1,23 @@
+import { Router, type NextFunction, type Response } from "express";
+import { requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import type { ChatBrowserService } from "../services/chat-browser";
+
+// 채팅 옆 브라우저를 열고 닫고 승인하는 API(#288, #289). 화면과 조작은 실시간 연결로 주고받는다.
+export function createBrowserRouter(browser: ChatBrowserService): Router {
+  const router = Router();
+  // 로그인된 화면을 다루므로 모든 요청을 관리자만 쓴다.
+  const handle = (run: (chatId: number, request: AuthenticatedRequest) => unknown) => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {
+    const chatId = Number(request.params.id);
+    if (!Number.isInteger(chatId) || chatId < 1) { response.status(400).json({ error: "채팅 번호가 올바르지 않습니다." }); return; }
+    try { response.json({ browser: await run(chatId, request) ?? null }); } catch (error) { next(error); }
+  };
+  const guards = [requireAdmin, requireNonTemporarySession];
+  router.get("/chats/:id/browser", ...guards, handle((chatId) => browser.state(chatId)));
+  router.post("/chats/:id/browser/open", ...guards, handle((chatId, request) => browser.open(chatId, request.body?.url, request.authUser!.id)));
+  router.post("/chats/:id/browser/command", ...guards, handle((chatId, request) => browser.command(chatId, request.body?.command, request.body?.tab)));
+  router.post("/chats/:id/browser/approval", ...guards, handle((chatId, request) => browser.decide(chatId, request.body?.id, request.body?.allow, request.authUser!.id)));
+  router.post("/chats/:id/browser/dialog", ...guards, handle((chatId, request) => browser.answerDialog(chatId, request.body?.accept, request.body?.text)));
+  router.post("/chats/:id/browser/close", ...guards, handle((chatId) => browser.close(chatId)));
+  router.delete("/chats/:id/browser/data", ...guards, handle((chatId, request) => browser.clear(chatId, request.authUser!.id)));
+  return router;
+}

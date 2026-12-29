@@ -8,11 +8,14 @@ import type { AuthUser } from "../../shared/types";
 import { withoutProcesses, type SystemSnapshot } from "./system-metrics";
 import type { FederationService } from "./federation";
 import { isTunnelSocket } from "./tunnel-uplink";
+import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 interface ClientState {
   socket: WebSocket;
   user: AuthUser;
   terminalChatId: number | null;
+  // 이 화면이 보고 있는 브라우저의 채팅(#288)
+  browserChatId?: number | null;
   authProvider: string | null;
   // 마지막으로 이 클라이언트가 살아있다고 확인된 시각(pong 또는 아무 메시지 수신).
   lastSeenAt: number;
@@ -69,6 +72,13 @@ export function isSameOrigin(request: IncomingMessage, publicUrl?: string): bool
   }
 }
 
+export interface BrowserHandlers {
+  view(chatId: number, viewport: BrowserViewport): void;
+  unview(chatId: number): void;
+  frameSeen(chatId: number): void;
+  input(chatId: number, input: BrowserInput): void;
+}
+
 // HTTP 서버에 인증된 실시간 이벤트와 터미널 채널을 연결한다.
 export class RealtimeHub {
   private readonly server = new WebSocketServer({ noServer: true });
@@ -78,6 +88,7 @@ export class RealtimeHub {
   private scrollHandler?: (chatId: number, lines: number, user: AuthUser) => void;
   private resizeHandler?: (chatId: number, rows: number, user: AuthUser) => void;
   private releaseHandler?: (chatId: number) => void;
+  private browserHandlers?: BrowserHandlers;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
   private heartbeatTimer?: NodeJS.Timeout;
@@ -142,6 +153,26 @@ export class RealtimeHub {
     this.subscribeHandler = subscribeHandler;
     this.scrollHandler = scrollHandler;
     this.resizeHandler = resizeHandler;
+  }
+
+  // 채팅 옆 브라우저의 구독과 조작을 처리할 콜백을 등록한다(#288).
+  setBrowserHandlers(handlers: BrowserHandlers): void { this.browserHandlers = handlers; }
+
+  // 브라우저 장면을 그 채팅의 브라우저를 보고 있는 관리자에게만 보낸다. 밀려 있으면 이번 장면은 건너뛴다.
+  browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number }): void {
+    for (const client of [...this.clients]) {
+      const chatId = client.browserChatId;
+      if (!chatId || !chatIds.has(chatId) || client.socket.bufferedAmount > 1024 * 1024 || !this.isUsable(client)) continue;
+      client.socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId, ...payload } }));
+    }
+  }
+
+  // 열린 주소와 승인 요청이 실려 있어 관리자에게만 보낸다.
+  browserState(payload: BrowserState): void {
+    const encoded = JSON.stringify({ type: "browser_state", payload });
+    for (const client of [...this.clients]) {
+      if (!client.proxyNodeId && !client.temporary && client.user.role === "admin" && this.isUsable(client)) client.socket.send(encoded);
+    }
   }
 
   // CLI 인증 터미널의 입력과 구독 콜백을 등록한다.
@@ -278,7 +309,7 @@ export class RealtimeHub {
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); });
+    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); this.releaseBrowser(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     socket.on("message", (raw) => {
@@ -332,6 +363,14 @@ export class RealtimeHub {
           }
           this.resizeHandler?.(message.chatId!, message.rows!, user);
         }
+        if (message.type?.startsWith("browser_") && Number.isInteger(message.chatId)) {
+          if (user.role !== "admin" || client.temporary) {
+            socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 브라우저를 쓸 수 있습니다." } }));
+            return;
+          }
+          this.handleBrowserMessage(client, message.chatId!, message as Record<string, unknown>);
+          return;
+        }
         if (message.type === "subscribe_auth_terminal" && typeof message.provider === "string") {
           if (user.role !== "admin") {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 인증 터미널을 구독할 수 있습니다." } }));
@@ -354,6 +393,30 @@ export class RealtimeHub {
         socket.send(JSON.stringify({ type: "error", payload: { message: "잘못된 실시간 요청입니다." } }));
       }
     });
+  }
+
+  // 브라우저 보기·조작 요청을 나눠 처리한다. 보고 있는 화면의 조작만 받는다.
+  private handleBrowserMessage(client: ClientState, chatId: number, message: Record<string, unknown>): void {
+    if (message.type === "browser_view") {
+      if (client.browserChatId !== chatId) this.releaseBrowser(client);
+      client.browserChatId = chatId;
+      this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale) });
+    }
+    if (client.browserChatId !== chatId) return;
+    if (message.type === "browser_leave") this.releaseBrowser(client);
+    if (message.type === "browser_ack") this.browserHandlers?.frameSeen(chatId);
+    if (message.type === "browser_input") {
+      const input = parseBrowserInput(message.input);
+      if (input) this.browserHandlers?.input(chatId, input);
+    }
+  }
+
+  // 이 화면이 보던 브라우저를 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.
+  private releaseBrowser(client: ClientState): void {
+    const chatId = client.browserChatId;
+    client.browserChatId = null;
+    if (!chatId || [...this.clients].some((other) => other !== client && other.browserChatId === chatId)) return;
+    this.browserHandlers?.unview(chatId);
   }
 
   // 이 화면이 보던 터미널을 놓는다. 다른 화면도 보고 있지 않을 때만 알린다.

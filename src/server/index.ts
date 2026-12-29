@@ -107,6 +107,8 @@ import { TaskCommandService } from "./services/task-command-service";
 import { ProviderEventJournal } from "./services/provider-event-journal";
 import { CodexStructuredShadowService } from "./services/codex-structured-shadow";
 import { CredentialVault } from "./services/credential-vault";
+import { ChatBrowserService } from "./services/chat-browser";
+import { createBrowserRouter } from "./routes/browser-routes";
 import { FullBackupService } from "./services/full-backup";
 import { createFullBackupRouter } from "./routes/full-backup-routes";
 import { WebhookNotifier } from "./services/webhook";
@@ -343,7 +345,19 @@ async function main(): Promise<void> {
     const chat = database.prepare("SELECT project_id AS projectId FROM chats WHERE id = ?").get(chatId) as { projectId: number } | undefined;
     return chat ? (await gitWorkspaces.findWorktree(chat.projectId, folder))?.path ?? null : null;
   }, (chatId, folder, user) => chatMoves.request(chatId, folder, user));
+  const lanAddresses = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).map((item) => item.family === "IPv6" ? `[${item.address}]` : item.address);
+  const chatBrowser = new ChatBrowserService({
+    database, dataDir: config.dataDir, vault: credentialVault, transport: realtime, notifications, capacity: createCapacityReader(),
+    ownUrls: [config.publicUrl, ...["127.0.0.1", ...lanAddresses].map((host) => `http://${host}:${config.port}`)],
+  });
+  realtime.setBrowserHandlers({
+    view: (chatId, viewport) => void chatBrowser.view(chatId, viewport).catch((error) => log.warn("브라우저 화면을 보내지 못했습니다", { chatId, error })),
+    unview: (chatId) => chatBrowser.unview(chatId),
+    frameSeen: (chatId) => chatBrowser.frameSeen(chatId),
+    input: (chatId, input) => chatBrowser.input(chatId, input),
+  });
   const agentBridge = new AgentBridge({
+    browser: chatBrowser,
     moves: chatMoves,
     database,
     callers,
@@ -465,6 +479,7 @@ async function main(): Promise<void> {
   app.use("/api", createProjectRouter(database, config, sessions, adapters, accounts, historyCache, backups, gitWorkspaces, taskCommands, chatPromptQueue, conversationBranches, chatDeletion,
     (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
+  app.use("/api", createBrowserRouter(chatBrowser));
   app.use("/api", createAssignmentRouter(agentBridge.assignments));
   app.use("/api", createSecurityScanRouter(agentBridge.securityScans));
   app.use("/api", createSharedMemoryRouter(sharedMemory));
@@ -645,7 +660,7 @@ async function main(): Promise<void> {
       if (finalized) return;
       finalized = true;
       if (forceTimer) clearTimeout(forceTimer);
-      void Promise.allSettled([agentBridge.close()]).finally(() => {
+      void Promise.allSettled([agentBridge.close(), chatBrowser.shutdown()]).finally(() => {
         historyMessages.close();
         database.close();
         process.exit(exitCode);

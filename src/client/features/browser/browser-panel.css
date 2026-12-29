@@ -1,0 +1,44 @@
+/* 채팅 옆 브라우저(#288) */
+.chat-layout.has-browser { grid-template-columns: 290px minmax(320px, 1fr) minmax(420px, 1.25fr); }
+.chat-layout.has-browser.sidebar-collapsed { grid-template-columns: minmax(320px, 1fr) minmax(420px, 1.25fr); }
+.browser-panel { display: flex; min-width: 0; min-height: 0; flex-direction: column; border-left: 1px solid var(--side-line); background: var(--side); }
+.browser-panel.floating { position: fixed; inset: 0; z-index: 28; padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); border: 0; }
+.browser-bar { display: flex; align-items: center; gap: 4px; padding: 8px; }
+.browser-bar > :is(button, .action-menu) { flex: none; }
+.browser-bar form { flex: 1; min-width: 0; }
+.browser-bar input { width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
+.browser-bar [aria-pressed="true"] { background: var(--accent); color: #fff; }
+.browser-tabs { display: flex; gap: 4px; padding: 0 8px 6px; overflow-x: auto; }
+.browser-tabs span { display: flex; flex: none; align-items: center; border-radius: 7px; }
+.browser-tabs span.active { background: #fff; }
+.browser-tabs button { min-height: 30px; padding: 0 8px; border: 0; background: transparent; font-size: 13px; }
+.browser-status, .browser-error { margin: 0; padding: 6px 12px; color: var(--muted); font-size: 13px; }
+.browser-error { color: var(--danger); }
+.browser-screen { position: relative; container-type: size; flex: 1; min-height: 0; overflow: hidden; background: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
+/* 받은 그림의 픽셀 수가 달라도 페이지 크기로 그려야 누른 자리가 맞는다. */
+.browser-screen img { display: block; height: auto; }
+.browser-loading { padding: 24px; color: var(--muted); text-align: center; }
+.browser-keyboard { position: absolute; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; resize: none; pointer-events: none; }
+.browser-empty { display: grid; flex: 1; align-content: center; justify-items: center; gap: 8px; padding: 24px; text-align: center; }
+.browser-empty svg, .browser-empty p { color: var(--muted); }
+.browser-empty p { max-width: 340px; margin: 0; font-size: 14px; }
+.browser-touch-keys { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 6px; padding: 8px; }
+.browser-touch-keys input { min-width: 0; min-height: 44px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 16px; }
+.browser-touch-keys button { min-height: 44px; padding: 0 12px; }
+.browser-touch-keys [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+.browser-touch-keys div { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.browser-requests { display: grid; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: #fff7e6; }
+.browser-request { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.browser-request p { display: grid; flex: 1 1 240px; min-width: 0; gap: 2px; margin: 0; font-size: 14px; }
+.browser-request p > * { overflow-wrap: anywhere; }
+.browser-request small { color: var(--muted); font-size: 13px; }
+.browser-request div { display: flex; gap: 8px; margin-left: auto; }
+.browser-request input { min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; }
+.browser-toggle { position: relative; }
+.browser-toggle.running::after { position: absolute; top: 6px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: #1a7f37; content: ""; }
+@media (max-width: 760px) {
+  .browser-bar input { min-height: 42px; font-size: 16px; }
+  .browser-request button { min-height: 44px; }
+  .browser-request div { width: 100%; }
+  .browser-request div button { flex: 1; }
+}

@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { ArrowUp, Bot, Ellipsis, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square } from "lucide-react";
+import { ArrowUp, Bot, Ellipsis, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
 import { ActionMenu } from "../../components/ActionMenu";
@@ -11,6 +11,7 @@ import { GitBranchControl } from "../../components/GitBranchControl";
 import { missingInstructions } from "./workspace-instructions";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
+import { BrowserPanel, BrowserRequests, useChatBrowser } from "../browser/BrowserPanel";
 import { LimitHandoverNotice } from "./LimitHandover";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
@@ -218,6 +219,13 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   // 넓은 화면에서 접어 둔 상태는 다음에 열 때도 유지한다.
   const [detailCollapsed, setDetailCollapsed] = useState(() => localStorage.getItem("web_agent_manager_detail_collapsed") === "1");
   const detailVisible = detailDocked ? !detailCollapsed : detailOpen;
+  // 브라우저는 넓은 화면에서 상세 정보 자리에 나란히 두고, 좁은 화면에서는 전체 화면으로 연다(#288).
+  const browser = useChatBrowser(selectedChat?.id, project?.id, socket, user?.role === "admin");
+  const [browserOpen, setBrowserOpen] = useState(false);
+  const browserDocked = useMediaQuery("(min-width: 1100px)");
+  const dismissBrowser = useDialogHistory(browserOpen && !browserDocked, () => setBrowserOpen(false), "chat-browser");
+  const closeBrowser = (): void => { if (browserDocked) setBrowserOpen(false); else dismissBrowser(); };
+  const browserVisible = browserOpen && Boolean(selectedChat) && user?.role === "admin";
   const [openStepRows, setOpenStepRows] = useState<Record<string, boolean>>({});
   // 태블릿(701px~1180px)에서 긴 코드·diff 열람 시 좌측 채팅 목록을 접어 본문 폭을 넓힐 수 있게 한다.
   const [tabletSidebarCollapsed, setTabletSidebarCollapsed] = useState(false);
@@ -1383,7 +1391,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         <label className="tool-details-toggle"><input type="checkbox" checked={showToolDetails} onChange={(event) => setShowToolDetails(event.target.checked)} />도구·diff 상세 보기</label>
   </div>;
   return <>
-    <section className={`chat-layout${detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
+    <section className={`chat-layout${browserVisible && browserDocked ? " has-browser" : detailDocked && detailVisible && selectedChat ? " has-detail" : ""}${tabletSidebarCollapsed ? " sidebar-collapsed" : ""}`}>
     <aside className="chat-list"><div className="list-title"><h3 className="sr-only">채팅</h3>
         {!selectingChats && newChatMenu()}
         {!selectingChats && <button type="button" className="chat-search-toggle" aria-label="대화 검색" title="대화 검색" onClick={() => setSearchOpen(true)}><Search size={18} aria-hidden="true" /></button>}
@@ -1440,13 +1448,15 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
           <Bot size={19} aria-hidden="true" />
           {(workingSubagentCounts[selectedChat.id] ?? 0) > 0 && <span className="chat-subagent-badge">{workingSubagentCounts[selectedChat.id]}</span>}
         </button>
-        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible} onClick={toggleDetail}><PanelRight size={19} aria-hidden="true" /></button>}
+        <button type="button" className={`icon-button browser-toggle${browser.state?.running ? " running" : ""}`} aria-label="브라우저" title="브라우저 · 로그인과 미리보기" aria-pressed={browserVisible} onClick={() => { if (browserOpen) closeBrowser(); else setBrowserOpen(true); }}><Globe size={18} aria-hidden="true" /></button>
+        {!phone && <button type="button" className="icon-button detail-toggle" aria-label="상세 정보" title="상세 정보" aria-pressed={detailVisible && !(browserVisible && detailDocked)} onClick={() => { if (browserVisible && detailDocked) { setBrowserOpen(false); if (detailVisible) return; } toggleDetail(); }}><PanelRight size={19} aria-hidden="true" /></button>}
         <ActionMenu className="chat-actions-menu" label="채팅 메뉴" trigger={<Ellipsis size={20} aria-hidden="true" />}>
           {phone && modeTabs}
           {chatActions}
         </ActionMenu>
       </div>}</div>
       {sessionActionStatus && !menuOpen && <div className="session-action-status" role="status">{sessionActionStatus}</div>}
+      {selectedChat && user?.role === "admin" && <BrowserRequests chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} />}
       {missingInstructions(selectedChat).length > 0 && <div className="workspace-validation needs-review" role="status">
         <strong>지침 파일 없음</strong>
         <span>프로젝트에 있는 {missingInstructions(selectedChat).join(", ")} 파일이 이 작업공간에 없어 에이전트가 읽지 못합니다.</span>
@@ -1599,7 +1609,8 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         </form>}
       </div>}
     </div>
-    {detailVisible && selectedChat && project && <ChatDetailPanel
+    {browserVisible && <BrowserPanel key={selectedChat.id} chatId={Number(selectedChat.id)} state={browser.state} onState={browser.setState} socket={socket} onClose={closeBrowser} floating={!browserDocked} />}
+    {detailVisible && !(browserVisible && detailDocked) && selectedChat && project && <ChatDetailPanel
       branchControl={!project.projectless && <GitBranchControl projectId={project.id} chat={selectedChat} canManage={user?.role === "admin"} variant="inline" onChanged={refreshChats} />}
       project={project} chat={selectedChat} activity={selectedActivity} accountName={accountLabel(selectedChat)} providerLabel={selectedProvider.label}
       effortLabel={currentEffortOption?.label} busy={busy} usageWindows={selectedUsageWindows} usageWindowLabels={selectedProvider.usageWindowLabels}
