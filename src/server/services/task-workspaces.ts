@@ -678,10 +678,10 @@ export async function checkoutBundle(folder: string, branch: string, bundle: str
   });
 }
 
-// 묶음 파일을 빈 폴더에 푼다. exact면 Windows의 Git이 줄 끝을 바꾸지 않게 커밋한 그대로 푼다(#306).
+// 묶음 파일을 빈 폴더에 푼다. exact면 Windows의 Git이 줄 끝을 바꾸거나 긴 경로에서 멈추지 않게 커밋한 그대로 푼다(#306).
 export async function checkoutBundleFile(folder: string, branch: string, file: string, exact = false): Promise<void> {
   await git(folder, ["init", "--quiet"]);
-  if (exact) await git(folder, ["config", "core.autocrlf", "false"]);
+  if (exact) for (const [name, value] of [["core.autocrlf", "false"], ["core.longpaths", "true"]]) await git(folder, ["config", name, value]);
   const [, ref] = (await git(folder, ["bundle", "list-heads", file])).split("\n")[0].split(" ");
   await longGit(folder, ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", file, `${ref}:refs/heads/${branch}`]);
   await longGit(folder, ["checkout", "--quiet", branch]);
