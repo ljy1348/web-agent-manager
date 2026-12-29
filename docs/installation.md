@@ -46,6 +46,8 @@ npm run desktop
 npm run desktop:package
 ```
 
+Apple Silicon 맥에서는 저장소를 받은 뒤 `bash scripts/build-mac-local.sh <미리보기 번호>`로 GitHub 빌드와 같은 설치 파일을 만들 수 있다. Xcode 명령줄 도구가 필요하고, 결과는 `다운로드` 폴더에 놓인다.
+
 [릴리스 페이지](https://github.com/ljy1348/web-agent-manager/releases)에는 파일마다 설명이 함께 나온다. 보통은 아래 표의 설치 파일 하나만 받으면 된다.
 
 | 컴퓨터 | 설치 파일 | 설치 없이 쓰는 포터블 |
