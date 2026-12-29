@@ -63,6 +63,18 @@ describe("메인이 꺼졌을 때 외부에서 알리기 (#274)", () => {
     expect(beat.status().configured).toBe(false);
   });
 
+  it("새 주소를 확인하는 사이 연결을 끊거나 다시 바꾸면 앞선 저장이 되살아나지 않는다", async () => {
+    const { create, database } = await setup(); const beat = create(); await beat.configure(SECRET);
+    const late = beat.configure(`${SECRET}-2`);
+    beat.remove();
+    await expect(late).rejects.toThrow("저장하지 않았습니다");
+    expect(beat.status().configured).toBe(false);
+    const [first, second] = [beat.configure(`${SECRET}-3`), beat.configure(`${SECRET}-4`)];
+    await expect(first).rejects.toThrow("저장하지 않았습니다");
+    expect(await second).toMatchObject({ configured: true });
+    expect(database.prepare("SELECT count(*) AS n FROM credential_vault_entries").get()).toEqual({ n: 1 });
+  });
+
   it("나중에 실패하면 이유를 알리고, 나아지면 지운다", async () => {
     const { reply, create } = await setup(); const beat = create(); await beat.configure(SECRET);
     const { lastSuccessAt } = beat.status();

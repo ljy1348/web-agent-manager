@@ -231,6 +231,7 @@ export default {
   "확인 불가": "Unavailable",
   "확인 중": "Checking",
   "확인하고 연결": "Check and connect",
+  "확인하는 사이 감시 주소가 바뀌어 저장하지 않았습니다. 지금 설정을 확인해 주세요.": "The monitoring address changed while this one was being checked, so it was not saved. Please check the current setting.",
   "확인할 수 있는 디스크가 없습니다.": "No disks to show.",
   "확장 프로그램 내려받기": "Download extension",
   "휴대폰": "Phone",

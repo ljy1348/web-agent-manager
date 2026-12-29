@@ -28,6 +28,8 @@ export class MainHeartbeat {
   private lastSuccessAt: string | null = null;
   private error: LocalizedText | null = null;
   private sending = false;
+  // 주소를 바꾸거나 지운 횟수. 확인하는 사이 다른 변경이 있었으면 앞선 저장을 버린다.
+  private changes = 0;
 
   constructor(private readonly database: AppDatabase, private readonly vault: CredentialVault, private readonly transport: WebhookTransport = createSecureWebhookTransport()) {}
 
@@ -52,7 +54,9 @@ export class MainHeartbeat {
     const text = typeof input === "string" ? input.trim() : "";
     let host = "";
     try { const url = new URL(text); if (url.protocol !== "https:") throw new Error(); host = url.hostname; } catch { throw new TextError("https로 시작하는 주소를 넣어 주세요."); }
+    const change = ++this.changes;
     try { await this.send(text); } catch (error) { throw failure(error); }
+    if (change !== this.changes) throw new TextError("확인하는 사이 감시 주소가 바뀌어 저장하지 않았습니다. 지금 설정을 확인해 주세요.", {}, 409);
     this.database.transaction(() => {
       const id = this.vault.put("system", "heartbeat", "monitoring", "url", text);
       this.database.prepare("INSERT INTO heartbeat_settings(id, url_vault_id, host) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET url_vault_id = excluded.url_vault_id, host = excluded.host, updated_at = CURRENT_TIMESTAMP").run(id, host);
@@ -63,6 +67,7 @@ export class MainHeartbeat {
   }
 
   remove(): HeartbeatStatus {
+    this.changes += 1;
     this.stop();
     const row = this.row();
     if (row) this.database.transaction(() => { this.database.prepare("DELETE FROM heartbeat_settings WHERE id = 1").run(); this.vault.remove(row.url_vault_id); })();
