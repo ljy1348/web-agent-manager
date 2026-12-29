@@ -92,11 +92,7 @@ function maskForLog(value: unknown): string {
 
 // 인증·CSRF를 포함해 JSON API를 호출한다.
 export function api(path: string, options: RequestInit = {}): Promise<any> {
-  return requestApi(path, options, false).catch((error: unknown) => {
-    // 조회는 다시 해도 안전하므로 끊긴 응답이면 한 번 더 받는다.
-    if (error instanceof InterruptedResponseError && ["GET", "HEAD"].includes(options.method ?? "GET")) return requestApi(path, options, false);
-    throw error;
-  });
+  return apiOn(activeFederationNodeId, path, options);
 }
 
 // 답을 얼마나 기다릴지 정한다. 본인 확인 창이 떠 있는 시간은 세지 않도록 요청 한 번마다 새로 잰다(#307).
@@ -114,7 +110,11 @@ function watchReply(limit: ReplyLimit | undefined): { signal?: AbortSignal; stop
 
 // 지금 보고 있는 컴퓨터와 상관없이 정한 컴퓨터(null이면 메인)의 API를 호출한다(#297).
 export function apiOn(nodeId: string | null, path: string, options: ApiOptions = {}): Promise<any> {
-  return requestApi(path, options, false, nodeId);
+  return requestApi(path, options, false, nodeId).catch((error: unknown) => {
+    // 조회는 다시 해도 안전하므로 끊긴 응답이면 처음 보낸 컴퓨터에서 한 번 더 받는다.
+    if (error instanceof InterruptedResponseError && ["GET", "HEAD"].includes(options.method ?? "GET")) return requestApi(path, options, false, nodeId);
+    throw error;
+  });
 }
 
 // 관리 화면에서 정한 컴퓨터(null이면 메인)의 주소. apiOn과 달리 관리자 설정도 그 컴퓨터로 보낸다(#299).

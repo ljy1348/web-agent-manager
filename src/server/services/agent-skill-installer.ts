@@ -52,15 +52,22 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
       try {
         const existing = fs.lstatSync(destination, { throwIfNoEntry: false });
         // 예전 WAM 폴더가 옮겨지거나 지워져 끊어진 링크는 지킬 내용이 없으므로 지금 원본으로 다시 잇는다(#309).
-        const broken = existing?.isSymbolicLink() && !fs.existsSync(destination);
-        if (broken) fs.unlinkSync(destination);
+        // 권한이 없거나 잠시 읽지 못하는 대상은 없어진 것이 아니므로 statSync의 오류를 그대로 알린다(#308).
+        const broken = existing?.isSymbolicLink() && !fs.statSync(destination, { throwIfNoEntry: false });
         if (existing && !broken) {
           const sameTarget = existing.isSymbolicLink() && fs.realpathSync(destination) === fs.realpathSync(source);
           (sameTarget ? result.skipped : result.errors).push(sameTarget ? destination : `${destination}: 기존 항목을 덮어쓰지 않았습니다.`);
           continue;
         }
         // Windows 폴더 심볼릭 링크는 관리자·개발자 모드가 필요해 EPERM이 난다. 권한 없이 되는 디렉터리 정션을 쓴다(#154).
-        fs.symlinkSync(source, destination, process.platform === "win32" ? "junction" : "dir");
+        const linkType = process.platform === "win32" ? "junction" : "dir";
+        const previous = broken ? fs.readlinkSync(destination) : null;
+        if (broken) fs.unlinkSync(destination);
+        try { fs.symlinkSync(source, destination, linkType); } catch (error) {
+          // 새로 잇지 못하면 있던 링크를 되돌려 놓는다.
+          if (previous) fs.symlinkSync(previous, destination, linkType);
+          throw error;
+        }
         result.installed.push(destination);
       } catch (error) {
         result.errors.push(`${destination}: ${error instanceof Error ? error.message : String(error)}`);

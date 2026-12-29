@@ -5,14 +5,18 @@ import { parseCrossSessionMessage } from "../../shared/cross-session";
 const INITIAL_TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_TRACKED_FILES = 200;
 const MAX_GUESSES = 50;
+// 꺼냈다는 기록과 그 글의 입력 기록 사이로 볼 수 있는 가장 긴 시간.
+const READ_DELAY_MS = 30_000;
 
 interface TrackedQueue {
   offset: number;
   rest: Buffer;
-  texts: string[];
+  // order는 대기열에 들어온 순서다. 잘못 뺀 글을 되돌릴 때 제자리를 찾는 데 쓴다.
+  texts: Array<{ text: string; order: number }>;
+  nextOrder: number;
   // 내용 없이 꺼냈다는 기록으로 짐작해 지운 항목들. 뒤따르는 입력 기록과 다르면 되돌린다(#294, #308).
   // 대기열이 비면 모두 꺼낸 것이 확실하므로 되돌리지 않는다(sure).
-  guessed: Array<{ text: string; index: number; sure?: boolean }>;
+  guessed: Array<{ text: string; order: number; at: number; sure?: boolean }>;
   // 내용이 있는 기록으로 이미 뺀 글. 같은 글을 두 번 보냈을 때 뒤따르는 읽음 기록이 남은 하나까지 지우지 않게 한다.
   settled: string[];
 }
@@ -37,24 +41,25 @@ function recordedText(content: unknown): string | null {
 }
 
 // CLI가 실제로 읽은 글을 대기열에서 뺀다. 짐작으로 다른 글을 지웠으면 그 글을 되돌린다(#294).
-function applyRead(state: TrackedQueue, content: unknown, unwrap: (text: string) => string): void {
+function applyRead(state: TrackedQueue, content: unknown, at: number, unwrap: (text: string) => string): void {
   const text = recordedText(content);
   if (text === null) return;
   const key = queueKey(unwrap(text));
   const settled = state.settled.indexOf(key);
   if (settled >= 0) { state.settled.splice(settled, 1); return; }
+  // 입력 기록은 꺼낸 바로 뒤에 남는다. 오래된 짐작이 나중에 다시 보낸 같은 글의 기록을 가져가지 않게 한다(#308).
+  state.guessed = state.guessed.filter((item) => !(item.sure && at - item.at > READ_DELAY_MS));
   const right = state.guessed.findIndex((item) => queueKey(item.text) === key);
   if (right >= 0) { state.guessed.splice(right, 1); return; }
-  const index = state.texts.findIndex((item) => queueKey(item) === key);
+  const index = state.texts.findIndex((item) => queueKey(item.text) === key);
   // 대기열과 상관없는 기록이 먼저 올 수 있어, 짐작은 맞춰 볼 글이 나올 때까지 둔다(#303).
   if (index < 0) return;
   state.texts.splice(index, 1);
   const wrong = state.guessed.findIndex((item) => !item.sure);
   if (wrong >= 0) {
     const [back] = state.guessed.splice(wrong, 1);
-    state.texts.splice(Math.min(back.index, state.texts.length), 0, back.text);
-    // 되돌린 글보다 나중에 뺀 글의 자리는 하나씩 밀린다.
-    for (const item of state.guessed.slice(wrong)) if (item.index >= back.index) item.index += 1;
+    const later = state.texts.findIndex((item) => item.order > back.order);
+    state.texts.splice(later < 0 ? state.texts.length : later, 0, { text: back.text, order: back.order });
   }
   settleGuesses(state);
 }
@@ -70,23 +75,24 @@ function applyRecord(state: TrackedQueue, line: string, unwrap: (text: string) =
   // 기다리는 글이 있을 때만 읽었다는 다른 기록을 살핀다.
   const mayRead = (state.texts.length > 0 || state.guessed.length > 0) && (line.includes("\"queued_command\"") || line.includes("\"type\":\"user\""));
   if (!mayRead && !line.includes("\"queue-operation\"")) return;
-  let record: { type?: string; operation?: string; content?: unknown; isSidechain?: boolean; message?: { content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
+  let record: { type?: string; timestamp?: string; operation?: string; content?: unknown; isSidechain?: boolean; message?: { content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
   try { record = JSON.parse(line) as typeof record; } catch { return; }
   if (record.isSidechain) return;
-  if (record.type === "user") return applyRead(state, record.message?.content, unwrap);
-  if (record.type === "attachment" && record.attachment?.type === "queued_command") return applyRead(state, record.attachment.prompt, unwrap);
+  const at = Date.parse(record.timestamp ?? "");
+  if (record.type === "user") return applyRead(state, record.message?.content, at, unwrap);
+  if (record.type === "attachment" && record.attachment?.type === "queued_command") return applyRead(state, record.attachment.prompt, at, unwrap);
   if (record.type !== "queue-operation") return;
   const { texts } = state;
   const text = typeof record.content === "string" ? unwrap(record.content) : null;
   if (record.operation === "enqueue") {
-    if (text !== null) texts.push(text);
+    if (text !== null) texts.push({ text, order: state.nextOrder++ });
     return;
   }
   // 내용 없이 "꺼냄"만 남기는 기록은 사람이 보낸 글을 자동 알림보다 먼저 꺼낸다(실제 기록으로 확인).
-  let index = texts.length ? Math.max(0, texts.findIndex((item) => !isSystemEntry(item))) : -1;
-  if (text !== null) index = texts.findIndex((item) => queueKey(item) === queueKey(text));
+  let index = texts.length ? Math.max(0, texts.findIndex((item) => !isSystemEntry(item.text))) : -1;
+  if (text !== null) index = texts.findIndex((item) => queueKey(item.text) === queueKey(text));
   if (text !== null) state.guessed = [];
-  else if (index >= 0) state.guessed.push({ text: texts[index], index });
+  else if (index >= 0) state.guessed.push({ ...texts[index], at });
   if (index >= 0) texts.splice(index, 1);
   settleGuesses(state);
   if (!texts.length) state.settled = [];
@@ -103,7 +109,7 @@ export function readClaudeCliQueue(historyFile: string, unwrap: (text: string) =
     let skipFirstLine = false;
     if (!state || state.offset > size) {
       const offset = Math.max(0, size - INITIAL_TAIL_BYTES);
-      state = { offset, rest: Buffer.alloc(0), texts: [], guessed: [], settled: [] };
+      state = { offset, rest: Buffer.alloc(0), texts: [], nextOrder: 0, guessed: [], settled: [] };
       skipFirstLine = offset > 0;
     }
     trackedFiles.delete(historyFile);
@@ -120,7 +126,7 @@ export function readClaudeCliQueue(historyFile: string, unwrap: (text: string) =
       const lines = lastBreak < 0 ? [] : buffer.subarray(0, lastBreak).toString("utf8").split("\n");
       for (const line of skipFirstLine ? lines.slice(1) : lines) applyRecord(state, line, unwrap);
     }
-    return state.texts.filter((text) => !isSystemEntry(text));
+    return state.texts.map((item) => item.text).filter((text) => !isSystemEntry(text));
   } finally {
     fs.closeSync(descriptor);
   }

@@ -34,7 +34,7 @@ const NAMED_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "Ar
 const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "USER", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "FONTCONFIG_PATH"];
 
 interface SavedSites { signedIn: string[]; cookieCredential?: string }
-interface PendingApproval extends BrowserApproval { signature: string; decision?: "allow" | "deny"; expiresAt: number; settle: Array<() => void> }
+interface PendingApproval extends BrowserApproval { signature: string; decision?: "allow" | "deny"; expiresAt: number; userInputs: number; settle: Array<() => void> }
 interface Session {
   projectId: number;
   context: BrowserContext;
@@ -49,6 +49,8 @@ interface Session {
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
+  // 화면의 값을 바꿀 수 있는 사용자 조작의 수. 승인을 기다리는 사이 바뀌었는지 본다(#308).
+  userInputs: number;
   loginUntil: number;
   // 사용자가 허용한 "채팅 사이트". 같은 프로젝트의 다른 채팅에는 따로 묻는다(#303).
   allowedSites: Set<string>;
@@ -198,6 +200,7 @@ export class ChatBrowserService {
     if (!session || (session.inputPending > 20 && input.kind === "mouse" && input.type === "move")) return;
     this.touch(session);
     if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = Date.now();
+    if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) session.userInputs += 1;
     session.inputPending += 1;
     session.inputQueue = session.inputQueue.then(() => this.applyInput(session, input)).catch(() => undefined).finally(() => { session.inputPending -= 1; });
   }
@@ -336,7 +339,7 @@ export class ChatBrowserService {
     try { await Promise.race([action, dialog]); } finally { session.dialogWaiters.delete(wake); }
   }
 
-  private async read(session: Session, chatId: number, screenshot: boolean): Promise<AgentBrowserResult> {
+  private async read(session: Session, chatId: number, screenshot: boolean, retry = true): Promise<AgentBrowserResult> {
     if (session.dialog) return this.dialogResult(session);
     const { page } = session;
     // 허용을 받는 사이 다른 곳으로 넘어간 화면은 읽지 않도록, 확인한 주소를 끝까지 쓴다(#304).
@@ -346,15 +349,17 @@ export class ChatBrowserService {
     const waiting = await this.requireSite(session, chatId, url, "read");
     if (waiting) return waiting;
     if (page.url() !== url) throw new Error(SCREEN_CHANGED);
-    // 읽는 사이 다른 사이트에 다녀오면 주소가 같아도 그 화면이 섞일 수 있다(#308).
-    let left = false;
-    const onNavigated = (frame: Frame): void => { if (frame === page.mainFrame() && siteOf(frame.url()) !== siteOf(url)) left = true; };
+    // 읽는 사이 한 번이라도 옮겨 다니면 주소가 같아도 다른 화면이 섞일 수 있다(#308).
+    let moved = false;
+    const onNavigated = (frame: Frame): void => { if (frame === page.mainFrame()) moved = true; };
     page.on("framenavigated", onNavigated);
     try {
       const result = await this.collect(session, chatId, page, url, screenshot);
-      if (left || page.url() !== url) throw new Error("읽는 동안 화면이 바뀌었습니다. 다시 읽어 주세요.");
-      return result;
+      if (!moved && page.url() === url) return result;
     } finally { page.off("framenavigated", onNavigated); }
+    // 열리자마자 주소를 고쳐 쓰는 페이지가 많아 한 번은 처음부터 다시 읽는다.
+    if (retry && page.url() === url) return this.read(session, chatId, screenshot, false);
+    throw new Error("읽는 동안 화면이 바뀌었습니다. 다시 읽어 주세요.");
   }
 
   // 읽어도 되는 화면의 글, 탭 목록, 사진을 모은다.
@@ -408,7 +413,7 @@ export class ChatBrowserService {
     if (!approval || approval.signature !== signature || approval.expiresAt < Date.now()) {
       this.dropApproval(session);
       const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(request.chatId) as { title: string | null } | undefined;
-      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, settle: [] };
+      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, userInputs: session.userInputs, settle: [] };
       session.approval = approval;
       this.publish(session);
       void this.dependencies.notifications?.notify(`browser-approval:${approval.id}`, "approval_requested", `브라우저 승인 필요: ${request.summary}`, { push: { title: "브라우저 승인 필요", body: request.summary, chatId: request.chatId } }).catch(() => undefined);
@@ -424,6 +429,8 @@ export class ChatBrowserService {
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
     session.approval = null;
     this.publish(session);
+    // 물어본 뒤 사용자가 금액이나 수량을 고쳤을 수 있어, 그 화면으로 다시 확인받는다(#308).
+    if (approval.decision === "allow" && request.kind === "action" && approval.userInputs !== session.userInputs) throw new Error(SCREEN_CHANGED);
     return approval.decision === "allow" ? null : { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
   }
 
@@ -520,7 +527,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, context: BrowserContext, sites: SavedSites): Promise<Session> {
     const session: Session = {
       projectId, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 },
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }

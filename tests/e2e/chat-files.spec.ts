@@ -114,6 +114,31 @@ test("저장하는 동안 더 쓴 글은 남고, 다시 저장하면 덮어쓸�
   expect(dialogs).toEqual([]);
 });
 
+test("저장이 늦게 충돌해도 다른 파일로 옮겼으면 묻지 않고, 쓰던 글을 남긴다 (#308)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const { files, edit } = await open(page);
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
+  let answer = (): void => undefined;
+  await page.route("**/api/projects/1/files/content**", async (route) => { await new Promise<void>((resolve) => { answer = resolve; }); await route.fallback(); });
+  await page.getByRole("link", { name: "README.md" }).click();
+  await panel(page).getByRole("button", { name: "README.md 편집" }).click();
+  await panel(page).getByRole("textbox").fill("내 편집");
+  edit("README.md", "에이전트 내용");
+  const request = page.waitForRequest("**/files/content**");
+  await panel(page).getByRole("button", { name: "저장", exact: true }).click();
+  await request;
+  await page.locator(".chat-item, .chat-row").filter({ hasText: "채팅 2" }).first().click();
+  const conflict = page.waitForResponse("**/files/content**");
+  answer();
+  expect((await conflict).status()).toBe(409);
+  await page.locator(".chat-item, .chat-row").filter({ hasText: "채팅 1" }).first().click();
+  await expect(panel(page).getByRole("textbox")).toHaveValue("내 편집");
+  await expect(panel(page).locator(".file-changed")).toBeVisible();
+  expect(dialogs).toEqual([]);
+  expect(files.get("README.md")!.content).toBe("에이전트 내용");
+});
+
 test("편집하는 사이 파일이 바뀌면 알리고, 저장하지 않은 편집은 채팅을 옮겨도 남는다 (#301)", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const { files, edit } = await open(page);

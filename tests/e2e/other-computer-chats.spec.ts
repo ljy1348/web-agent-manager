@@ -93,6 +93,39 @@ test("컴퓨터를 바꿔도 쓰던 글과 권한 요청이 번호가 같은 채
   await expect(composer).toHaveValue("메인에만 보낼 글");
 });
 
+test("보내거나 새 채팅을 만드는 사이 컴퓨터를 바꿔도 처음 컴퓨터에서 끝나고, 옮겨 간 화면은 그대로다 (#308)", async ({ page }) => {
+  await open(page, 1440, 900);
+  const sent: string[] = [];
+  const waiting: Array<() => void> = [];
+  await page.route("**/api/**/messages", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    sent.push(new URL(route.request().url()).pathname);
+    if (sent.length > 1) return route.fulfill({ json: { command: { id: "c1", state: "accepted" } } });
+    await new Promise<void>((resolve) => { waiting.push(resolve); });
+    return route.abort("connectionreset");
+  });
+  await page.route("**/api/chats", async (route) => {
+    if (route.request().method() !== "POST") return route.fallback();
+    await new Promise<void>((resolve) => { waiting.push(resolve); });
+    return route.fulfill({ json: { chat: { ...local, id: 2, title: "늦게 만든 채팅" } } });
+  });
+  await page.getByPlaceholder("질문을 입력하세요").fill("메인에 보낼 글");
+  await page.getByPlaceholder("질문을 입력하세요").press("Control+Enter");
+  await expect.poll(() => sent.length).toBe(1);
+  await page.locator(".new-chat-menu:visible > button, .new-chat-menu:visible > summary").first().click();
+  await page.getByTitle(/^새 Claude 채팅/).first().click();
+  await expect.poll(() => waiting.length).toBe(2);
+  await page.locator(".active-chats-group:visible").getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  const created = page.waitForResponse((response) => response.request().method() === "POST" && new URL(response.url()).pathname === "/api/chats");
+  waiting.forEach((resolve) => resolve());
+  await created;
+  await expect.poll(() => sent).toEqual(["/api/chats/1/messages", "/api/chats/1/messages"]);
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  await expect(page.getByText("메인에 보낼 글")).toHaveCount(0);
+  expect(new URL(page.url()).searchParams.get("chat")).toBe("1");
+});
+
 test("승인 요청 조회가 한 번 실패해도 다른 컴퓨터의 채팅을 다시 불러온다", async ({ page }) => {
   let failed = 0;
   await page.clock.install();

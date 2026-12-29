@@ -153,7 +153,7 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
 const NEW_REPLY_NOTICE_MS = 10_000;
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draftKey = selectedChat?.id ? `${activeNodeId ?? ""}:${selectedChat.id}` : "";
@@ -471,20 +471,16 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
     try {
       // 이미 있는 폴더를 그대로 지정한다. 브랜치만 넘기면 앱 관리 경로에만 worktree를 만들려 해서,
       // 밖에서 만든 worktree 묶음에서는 "이미 체크아웃된 브랜치"로 실패한다.
-      const data = await api("/chats/worktree", {
-        method: "POST",
-        body: JSON.stringify({
-          projectId: project.id,
-          provider,
-          accountId: accountId ?? null,
-          branch: group.branch,
-          worktreePath: group.worktreePath,
-          create: false,
-          ...(group.branch ? { title: `${group.branch} 작업` } : {}),
-        }),
+      await openNewChat("/chats/worktree", {
+        projectId: project.id,
+        provider,
+        accountId: accountId ?? null,
+        branch: group.branch,
+        worktreePath: group.worktreePath,
+        create: false,
+        ...(group.branch ? { title: `${group.branch} 작업` } : {}),
       });
       await refreshChats();
-      if (data.chat) setSelectedChat(data.chat);
     } catch (error: any) {
       window.alert(error?.message || "채팅을 시작하지 못했습니다.");
     } finally {

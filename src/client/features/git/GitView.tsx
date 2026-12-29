@@ -423,7 +423,7 @@ function GitHubTab({ projectId, chatId, github, runsData, loadRuns, loading, loa
 }
 
 // 로컬 Git 상태·파일별 diff와 GitHub 조회·쓰기 동작을 제공한다.
-export function GitView({ project, user, chat, providers, refreshChats, onOpenProject, onOpenChat }: { project: Json | null; user: Json; chat: Json | null; providers?: Json[]; refreshChats: () => void | Promise<void>; onOpenProject: (project: Json) => void; onOpenChat?: (chat: Json) => void }): React.ReactElement {
+export function GitView({ project, user, chat, providers, refreshChats, onOpenProject, openNewChat }: { project: Json | null; user: Json; chat: Json | null; providers?: Json[]; refreshChats: () => void | Promise<void>; onOpenProject: (project: Json) => void; openNewChat: (path: string, body: Json) => Promise<boolean>}): React.ReactElement {
   // 프로젝트가 선택돼 있으면 실제로 자주 보는 Diff를 기본으로 연다(저장소 목록은 프로젝트를 새로
   // 추가할 때만 필요해 매번 거쳐 가는 화면이 아니었다).
   const [tab, setTab] = useState<GitTab>(project ? "diff" : "repositories");
@@ -783,13 +783,9 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     if (!branch) { setWorktreeStatus("브랜치가 없는 작업공간에는 채팅을 추가할 수 없습니다."); return; }
     setWorktreeStatus(`${provider} 채팅을 추가하는 중…`);
     try {
-      const data = await api("/chats/worktree", {
-        method: "POST",
-        body: JSON.stringify({ projectId: project.id, provider, branch, create: false, title: `${branch} 작업` }),
-      });
+      await openNewChat("/chats/worktree", { projectId: project.id, provider, branch, create: false, title: `${branch} 작업` });
       setWorktreeStatus("");
       await refreshChats();
-      if (data.chat && onOpenChat) onOpenChat(data.chat);
     } catch (error: any) {
       setWorktreeStatus(error?.message || "채팅을 추가하지 못했습니다.");
     }
@@ -854,13 +850,9 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     if (!branch) return;
     setWorktreeStatus("작업공간을 만드는 중…");
     try {
-      const data = await api("/chats/worktree", {
-        method: "POST",
-        body: JSON.stringify({ projectId: project.id, provider, branch, create: options.create && branch === options.branch ? options.create : undefined, title: options.title }),
-      });
+      await openNewChat("/chats/worktree", { projectId: project.id, provider, branch, create: options.create && branch === options.branch ? options.create : undefined, title: options.title });
       setWorktreeStatus("");
       await refreshChats();
-      if (data.chat && onOpenChat) onOpenChat(data.chat);
     } catch (error: any) {
       setWorktreeStatus(error?.message || "작업공간을 만들지 못했습니다.");
     }

@@ -141,6 +141,27 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect([await first.title(), await other.title()]).toEqual(["시험", "시험"]);
   }, 30_000);
 
+  it("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
+    await service.open(1, external, 1);
+    const session = (service as any).sessions.get(1);
+    session.lastUserInputAt = 0;
+    session.allowedSites.add("1 0.0.0.0");
+    const remove = ref((await service.agentRead(1, false)).content, "삭제");
+    const attempt = async (input: Parameters<typeof service.input>[1]): Promise<unknown> => {
+      session.lastUserInputAt = 0;
+      const acting = service.agentAct(1, { action: "click", ref: remove }).catch((error: Error) => error.message);
+      await until(() => last().approval?.kind === "action");
+      service.view(1, { width: 800, height: 600, scale: 1 });
+      await until(() => session.viewers.has(1));
+      service.input(1, input);
+      service.decide(1, last().approval!.id, true, 1);
+      return acting;
+    };
+    expect(await attempt({ kind: "key", key: "Tab", modifiers: [] })).toContain("화면이 바뀌었습니다");
+    // 화면을 내려 보기만 한 것은 막지 않는다.
+    expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 10 })).toHaveProperty("content");
+  }, 40_000);
+
   it("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {
     await service.open(1, external, 1);
     await service.command(1, "markSignedIn");

@@ -106,7 +106,9 @@ function FileIcon({ path }: { path: string }): React.ReactElement {
 // 열어 둔 파일이 바뀌었는지 확인하는 간격
 const FILE_CHECK_INTERVAL_MS = 4_000;
 // 저장하지 않은 편집. 채팅이나 화면을 옮겨도 같은 파일을 다시 열면 이어서 고칠 수 있게 페이지가 열려 있는 동안 갖고 있는다(#301).
-const keptDrafts = new Map<string, { content: string; base?: string }>();
+const keptDrafts = new Map<string, { content: string; base?: string; edit: number }>();
+// 편집을 새로 시작할 때마다 붙이는 번호. 늦게 끝난 저장이 새로 시작한 편집을 건드리지 않게 구분한다(#308).
+let lastEdit = 0;
 // 파일 칸을 닫아도 쓰던 글은 남아 있으므로, 창을 닫거나 새로고침하려 하면 언제든 브라우저가 묻게 한다(#303).
 if (typeof window !== "undefined") window.addEventListener("beforeunload", (event) => { if (keptDrafts.size) event.preventDefault(); });
 
@@ -176,6 +178,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   const input = useRef<HTMLInputElement>(null);
   // 편집을 시작했을 때의 파일 시각과, 그 뒤에 다른 곳에서 바뀌었는지
   const [editBase, setEditBase] = useState<string | undefined>();
+  const [editId, setEditId] = useState(0);
   const [changedOutside, setChangedOutside] = useState(false);
   const [nameDialog, setNameDialog] = useState<{ mode: "file" | "folder" } | { mode: "move"; from: string; directory: boolean } | null>(null);
   const previewRequest = useRef(0);
@@ -187,11 +190,26 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   const [nodeId] = useState(getActiveFederationNode);
   const draftKey = (filePath: string): string => [nodeId ?? "", project?.id, chat?.id ?? "", filePath].join("\n");
 
+  const call = (path: string, options?: RequestInit): Promise<any> => apiOn(nodeId, path, options);
+  // 지금 보여 주는 프로젝트·채팅과 폴더. 화면이 닫히면 비운다.
+  const place = `${project?.id ?? ""}:${chat?.id ?? ""}`;
+  const shown = useRef<{ place: string; directory: string } | null>(null);
+  useEffect(() => { shown.current = { place, directory }; });
+  useEffect(() => () => { shown.current = null; }, []);
+  const directoryRequest = useRef(0);
+
+  // 기다리는 사이 다른 폴더나 화면으로 옮기지 않았을 때만 목록을 다시 읽는다(#308).
+  async function refreshDirectory(clearPreview = true): Promise<void> {
+    if (shown.current?.place === place && shown.current.directory === directory) await loadDirectory(directory, clearPreview);
+  }
+
   // 지정 디렉터리의 목록을 불러오고 현재 탐색 위치를 갱신한다.
   async function loadDirectory(nextPath: string, clearPreview = true): Promise<Json[]> {
     if (!project) return [];
+    const request = ++directoryRequest.current;
     try {
-      const data = await api(`/projects/${project.id}/files?path=${encodeURIComponent(nextPath)}${chatQuery}`);
+      const data = await call(`/projects/${project.id}/files?path=${encodeURIComponent(nextPath)}${chatQuery}`);
+      if (request !== directoryRequest.current) return [];
       const nextEntries = data.entries || [];
       setDirectory(nextPath);
       setEntries(nextEntries);
@@ -199,7 +217,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       if (clearPreview) { setPreview(null); setPreviewFullscreen(false); }
       return nextEntries;
     } catch (error) {
-      setListError(error instanceof Error ? error.message : "파일 목록을 불러오지 못했습니다.");
+      if (request === directoryRequest.current) setListError(error instanceof Error ? error.message : "파일 목록을 불러오지 못했습니다.");
       return [];
     }
   }
@@ -229,8 +247,9 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   }
 
   // 편집을 시작하고 그때의 파일 시각을 기억한다.
-  function startEdit(content: string, base?: string): void {
+  function startEdit(content: string, base?: string, edit = ++lastEdit): void {
     setDraft(content);
+    setEditId(edit);
     setEditBase(base);
     setEditStatus("");
   }
@@ -248,12 +267,12 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     setPreviewLoading(true);
     setPreview({ path: filePath, previewable: true, kind: "loading" });
     try {
-      const data = await api(`/projects/${project.id}/files/preview?path=${encodeURIComponent(filePath)}${chatQuery}`);
+      const data = await call(`/projects/${project.id}/files/preview?path=${encodeURIComponent(filePath)}${chatQuery}`);
       if (request !== previewRequest.current) return null;
       setPreview({ ...data, path: filePath });
       const kept = keptDrafts.get(draftKey(filePath));
       if (kept && isEditable(data)) {
-        startEdit(kept.content, kept.base);
+        startEdit(kept.content, kept.base, kept.edit);
         setChangedOutside(kept.base !== data.modifiedAt);
         setEditStatus("저장하지 않은 편집을 이어서 보여 줍니다.");
       }
@@ -330,16 +349,16 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   }, []);
 
   // 저장이 끝났을 때 지금 편집 중인 파일과 글을 알기 위한 값. 화면이 닫히면 비운다.
-  const editingNow = useRef<{ key: string; draft: string | null } | null>(null);
-  useEffect(() => { editingNow.current = preview ? { key: draftKey(preview.path), draft } : null; });
+  const editingNow = useRef<{ key: string; edit: number; draft: string | null } | null>(null);
+  useEffect(() => { editingNow.current = preview ? { key: draftKey(preview.path), edit: editId, draft } : null; });
   useEffect(() => () => { editingNow.current = null; }, []);
 
   // 저장하지 않은 편집을 기억해 둔다.
   useEffect(() => {
     if (draft === null || !preview || previewLoading) return;
     if (!dirty) { keptDrafts.delete(draftKey(preview.path)); return; }
-    keptDrafts.set(draftKey(preview.path), { content: draft, base: editBase });
-  }, [draft, dirty, editBase]);
+    keptDrafts.set(draftKey(preview.path), { content: draft, base: editBase, edit: editId });
+  }, [draft, dirty, editBase, editId]);
 
   // 에이전트가 열어 둔 파일을 고치면 새 내용으로 바꾼다. 내가 편집하는 중이면 알리기만 한다(#301).
   const previewPath = preview?.path;
@@ -352,7 +371,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     const timer = window.setInterval(() => {
       if (checking || document.visibilityState !== "visible") return;
       checking = true;
-      void api(`/projects/${project.id}/files/preview?path=${encodeURIComponent(previewPath)}&known=${encodeURIComponent(shownModifiedAt)}${chatQuery}`).then((data) => {
+      void call(`/projects/${project.id}/files/preview?path=${encodeURIComponent(previewPath)}&known=${encodeURIComponent(shownModifiedAt)}${chatQuery}`).then((data) => {
         if (stopped || data.unchanged || data.modifiedAt === shownModifiedAt) return;
         if (editing) setChangedOutside(true);
         else setPreview({ ...data, path: previewPath });
@@ -374,10 +393,10 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     if (!project || !input.current?.files?.length) return;
     const form = new FormData();
     Array.from(input.current.files).forEach((file) => form.append("files", file));
-    await api(`/projects/${project.id}/files/upload?path=${encodeURIComponent(directory)}${chatQuery}`, { method: "POST", body: form });
+    await call(`/projects/${project.id}/files/upload?path=${encodeURIComponent(directory)}${chatQuery}`, { method: "POST", body: form });
     input.current.value = "";
     setUploadCount(0);
-    await loadDirectory(directory);
+    await refreshDirectory();
   }
 
   // 새 파일·새 폴더를 만들거나 이름을 바꾼다.
@@ -386,12 +405,12 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     const [action, body] = nameDialog.mode === "move"
       ? ["move", { from: nameDialog.from, to: value }]
       : ["entry", { path: joinPath(directory, value), directory: nameDialog.mode === "folder" }];
-    await api(`/projects/${project.id}/files/${action}?chatId=${chat?.id ?? ""}`, { method: "POST", body: JSON.stringify(body) });
+    await call(`/projects/${project.id}/files/${action}?chatId=${chat?.id ?? ""}`, { method: "POST", body: JSON.stringify(body) });
   }
 
   // 만든 파일은 바로 편집할 수 있게 열고, 보고 있던 파일을 옮겼으면 새 경로로 이어서 보여 준다.
   async function afterName(value: string): Promise<void> {
-    if (!nameDialog) return;
+    if (!nameDialog || shown.current?.place !== place) return;
     if (nameDialog.mode === "file") {
       if (preview) keptDrafts.delete(draftKey(preview.path));
       setDraft(null);
@@ -399,13 +418,14 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       const folder = created.split("/").slice(0, -1).join("/");
       onNavigate?.(created);
       await loadDirectory(folder, false);
+      if (shown.current?.place !== place) return;
       openedFromList.current = true;
       const data = await previewFile(created);
       if (data && isEditable(data)) startEdit(data.content || "", data.modifiedAt);
       return;
     }
-    await loadDirectory(directory, false);
-    if (nameDialog.mode !== "move" || !preview) return;
+    await refreshDirectory(false);
+    if (nameDialog.mode !== "move" || !preview || shown.current?.place !== place) return;
     const { from } = nameDialog;
     if (preview.path !== from && !preview.path.startsWith(`${from}/`)) return;
     keptDrafts.delete(draftKey(preview.path));
@@ -426,26 +446,37 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   async function saveDraft(): Promise<void> {
     if (!project || !preview || draft === null) return;
     const key = draftKey(preview.path);
+    const edit = editId;
+    const stillEditing = (): boolean => editingNow.current?.key === key && editingNow.current.edit === edit && editingNow.current.draft !== null;
     setSaving(true);
     setEditStatus("");
     try {
-      const save = (modifiedAt?: string): Promise<Json> => apiOn(nodeId, `/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content: draft, modifiedAt }) });
-      let saved: Json;
-      try { saved = await save(editBase); } catch (error) {
-        if (!(error instanceof ApiError) || error.status !== 409) throw error;
-        setChangedOutside(true);
-        if (!window.confirm("편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?")) return;
-        saved = await save();
+      let content = draft;
+      let expected = editBase;
+      let saved: Json | null = null;
+      while (!saved) {
+        try {
+          saved = await call(`/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content, modifiedAt: expected }) }) as Json;
+        } catch (error) {
+          if (!(error instanceof ApiError) || error.status !== 409) throw error;
+          // 다른 파일로 옮겼거나 화면을 닫았으면 묻지 않는다. 쓰던 글은 남아 있어 다시 열면 바뀌었다고 알린다(#308).
+          if (!stillEditing()) return;
+          setChangedOutside(true);
+          // 지금 있는 버전만 덮어쓰도록 확인한다. 묻는 사이 또 바뀌면 다시 묻는다.
+          const current = await call(`/projects/${project.id}/files/preview?path=${encodeURIComponent(preview.path)}${chatQuery}`);
+          if (!stillEditing() || !window.confirm(`편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?\n${preview.path}`)) return;
+          expected = current.modifiedAt;
+          content = editingNow.current?.draft ?? content;
+        }
       }
       // 시각을 알려주지 않는 이전 버전이면 앞의 시각을 두어 다음 저장에서 덮어쓸지 묻게 한다.
       const base = saved?.modifiedAt ?? editBase;
       const kept = keptDrafts.get(key);
-      if (kept?.content === draft) keptDrafts.delete(key);
-      else if (kept) keptDrafts.set(key, { content: kept.content, base });
-      const now = editingNow.current;
-      if (now?.key !== key || now.draft === null) return;
-      if (now.draft !== draft) {
-        setPreview((current) => current && { ...current, content: draft, modifiedAt: base });
+      if (kept?.edit === edit && kept.content === content) keptDrafts.delete(key);
+      else if (kept?.edit === edit) keptDrafts.set(key, { ...kept, base });
+      if (!stillEditing()) return;
+      if (editingNow.current?.draft !== content) {
+        setPreview((current) => current && { ...current, content, modifiedAt: base });
         setEditBase(base);
         setChangedOutside(false);
         setEditStatus("저장했습니다. 그 뒤에 쓴 글은 아직 저장하지 않았습니다.");
@@ -453,10 +484,10 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       }
       setDraft(null);
       await previewFile(preview.path);
-      await loadDirectory(directory, false);
-      setEditStatus("저장했습니다.");
+      await refreshDirectory(false);
+      if (editingNow.current?.key === key) setEditStatus("저장했습니다.");
     } catch (error) {
-      setEditStatus(error instanceof Error ? error.message : "저장하지 못했습니다.");
+      if (editingNow.current?.key === key) setEditStatus(error instanceof Error ? error.message : "저장하지 못했습니다.");
     } finally {
       setSaving(false);
     }
@@ -471,10 +502,10 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       : `"${entryPath}"을(를) 삭제할까요? 되돌릴 수 없습니다.`;
     if (!window.confirm(message)) return;
     try {
-      await api(`/projects/${project.id}/files?path=${encodeURIComponent(entryPath)}${chatQuery}`, { method: "DELETE" });
+      await call(`/projects/${project.id}/files?path=${encodeURIComponent(entryPath)}${chatQuery}`, { method: "DELETE" });
       for (const key of keptDrafts.keys()) if (key === draftKey(entryPath) || key.startsWith(`${draftKey(entryPath)}/`)) keptDrafts.delete(key);
       if (preview && (preview.path === entryPath || preview.path.startsWith(`${entryPath}/`))) { setDraft(null); setPreview(null); setPreviewFullscreen(false); }
-      await loadDirectory(directory, false);
+      await refreshDirectory(false);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "삭제하지 못했습니다.");
     }

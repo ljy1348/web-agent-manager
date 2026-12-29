@@ -126,6 +126,22 @@ describe("다른 Claude 세션이 보낸 메시지(#294, #295)", () => {
     expect(queue(record("enqueue", "가"), record("enqueue", "나"), record("dequeue"), record("dequeue"), record("enqueue", "다"), user("가"), user("나"), user("다"))).toEqual([]);
   });
 
+  it("뒤섞인 순서로 읽어도 남은 글은 보낸 순서이고, 오래된 짐작이 다시 보낸 같은 글을 붙잡지 않는다 (#308)", () => {
+    const at = (time: string, line: Record<string, unknown>): string => `${JSON.stringify({ ...line, timestamp: `2026-12-29T${time}Z` })}\n`;
+    const queue = (time: string, operation: string, content?: string): string => at(time, { type: "queue-operation", operation, ...(content ? { content } : {}) });
+    const read = (time: string, content: string): string => at(time, { type: "user", message: { content } });
+    const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cli-queue-order-")), "s.jsonl");
+    try {
+      fs.writeFileSync(file, ["가", "나", "다", "라"].map((text) => queue("01:00:00", "enqueue", text)).join("") + queue("01:00:01", "dequeue") + queue("01:00:01", "dequeue") + read("01:00:02", "다") + read("01:00:02", "가"));
+      expect(readClaudeCliQueue(file, same)).toEqual(["나", "라"]);
+
+      fs.writeFileSync(file, queue("02:00:00", "enqueue", "가") + queue("02:00:01", "dequeue"));
+      expect(readClaudeCliQueue(file, same)).toEqual([]);
+      fs.appendFileSync(file, queue("02:05:00", "enqueue", "가") + read("02:05:03", "가"));
+      expect(readClaudeCliQueue(file, same)).toEqual([]);
+    } finally { fs.rmSync(path.dirname(file), { recursive: true, force: true }); }
+  });
+
   it("사용자가 태그를 인용한 글은 그대로 두고, 본문에 닫는 태그가 있어도 끝까지 읽는다 (#303)", () => {
     const quoted = `${tag("인용한 글")}\n이 태그가 왜 나와?`;
     expect(queuedText(quoted)).toEqual({ sender: null, body: quoted });

@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { AGENT_SKILL_NAMES, installGlobalAgentSkills } from "../src/server/services/agent-skill-installer";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
@@ -199,6 +199,24 @@ describe("에이전트 전역 연동 관리", () => {
     expect(result.installed).toEqual([path.join(skills, first)]);
     expect(fs.readFileSync(path.join(skills, first, "SKILL.md"), "utf8")).toBe(first);
     expect(result.errors).toEqual([expect.stringContaining("덮어쓰지 않았습니다")]);
+  });
+
+  it("대상을 잠시 읽지 못하는 링크는 지우지 않고, 새로 잇지 못하면 있던 링크를 되돌린다 (#308)", () => {
+    const { config } = createFixture();
+    const [first] = AGENT_SKILL_NAMES;
+    const skills = path.join(config.homeDir!, ".codex", "skills");
+    const link = path.join(skills, first);
+    const old = path.join(config.rootDir, "old-wam");
+    fs.mkdirSync(skills, { recursive: true });
+    fs.symlinkSync(old, link, process.platform === "win32" ? "junction" : "dir");
+    const stat = vi.spyOn(fs, "statSync").mockImplementationOnce(() => { throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" }); });
+    expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EACCES")]);
+    stat.mockRestore();
+    expect(path.resolve(fs.readlinkSync(link))).toBe(old);
+    const symlink = vi.spyOn(fs, "symlinkSync").mockImplementationOnce(() => { throw new Error("EPERM: not permitted"); });
+    expect(installGlobalAgentSkills("codex", config.homeDir!, config.rootDir).errors).toEqual([expect.stringContaining("EPERM")]);
+    symlink.mockRestore();
+    expect(path.resolve(fs.readlinkSync(link))).toBe(old);
   });
 
   it("Claude는 사용자 범위 MCP와 Claude 전역 스킬 경로를 사용한다", async () => {

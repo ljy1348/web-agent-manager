@@ -51,6 +51,16 @@ describe("채팅 삭제 요청(#112)", () => {
     expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("/api/federation/nodes/mac/api/chats/delete"));
   });
 
+  it("예전 버전 컴퓨터가 한 건에 답하지 않아도 알리고 나머지를 지운다(#308)", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("fetch", vi.fn((url: string, init: RequestInit) => init.method === "POST" ? Promise.resolve(reply(404, {})) : url.includes("/chats/1") ? silent(init) : Promise.resolve(reply(200, { deleted: true }))));
+    const onSlow = vi.fn();
+    const result = requestChatDeletion([1, 2], true, onSlow);
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(onSlow).toHaveBeenCalledTimes(1);
+    await expect(result).resolves.toEqual([2]);
+  });
+
   it("끝내 답이 없으면 세 번에서 멈추고 확인하지 못했다고 알린다(#307)", async () => {
     vi.useFakeTimers();
     const fetchMock = vi.fn((_url: string, init: RequestInit) => silent(init));

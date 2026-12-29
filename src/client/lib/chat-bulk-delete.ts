@@ -4,6 +4,9 @@ const ATTEMPTS = 3;
 const SLOW_MS = 5_000;
 const TIMEOUT_MS = 15_000;
 const RETRY_PAUSE_MS = 1_000;
+// 예전 버전은 백업과 정리를 마친 뒤에 답하므로 더 기다린다.
+const LEGACY_TIMEOUT_MS = 60_000;
+const UNCONFIRMED = "연결이 불안정해 삭제됐는지 확인하지 못했습니다. 채팅이 목록에 남아 있으면 다시 삭제해 주세요.";
 
 // 채팅 번호만 보내 삭제를 맡긴다. 서버가 목록에서 바로 숨기고 백업과 정리는 뒤에서 마무리한다(#112).
 // 답이 없으면 onSlow로 알리고 다시 보낸다. 이미 삭제 중인 채팅은 서버가 건너뛰어 여러 번 도착해도 안전하다(#307).
@@ -20,7 +23,7 @@ export async function requestChatDeletion(chatIds: number[], backup: boolean, on
         if (error.status !== 404) throw error;
         break;
       }
-      if (attempt >= ATTEMPTS) throw new Error("연결이 불안정해 삭제됐는지 확인하지 못했습니다. 채팅이 목록에 남아 있으면 다시 삭제해 주세요.");
+      if (attempt >= ATTEMPTS) throw new Error(UNCONFIRMED);
       onSlow?.();
       await new Promise((resolve) => setTimeout(resolve, RETRY_PAUSE_MS));
     }
@@ -30,9 +33,9 @@ export async function requestChatDeletion(chatIds: number[], backup: boolean, on
   let failure: unknown;
   for (const id of chatIds) {
     try {
-      await apiOn(nodeId, `/chats/${id}${backup ? "" : "?backup=0"}`, { method: "DELETE" });
+      await apiOn(nodeId, `/chats/${id}${backup ? "" : "?backup=0"}`, { method: "DELETE", replyLimit: { slowMs: SLOW_MS, timeoutMs: LEGACY_TIMEOUT_MS, onSlow } });
       deleted.push(id);
-    } catch (error) { failure = error; }
+    } catch (error) { failure = error instanceof ApiError ? error : new Error(UNCONFIRMED); }
   }
   if (!deleted.length && failure) throw failure;
   return deleted;

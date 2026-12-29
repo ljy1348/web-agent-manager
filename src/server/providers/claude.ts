@@ -1432,7 +1432,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 창 아래의 조작 안내까지 그려져야 열린 것으로 본다(#310).
   private openModelMenu(output: string): ModelChoice[] {
     const lines = stripAnsi(output).split("\n");
-    const title = lines.findLastIndex((line) => /^\W*Select model\b/.test(line));
+    const title = lines.map((line) => /^\W*Select model\b/.test(line)).lastIndexOf(true);
     // 터미널이 낮아 제목이 잘렸으면 화면 끝의 안내로 알아보고 그 위의 목록을 읽는다.
     const menu = (title < 0 ? lines.slice(-20) : lines.slice(title + 1)).join("\n");
     if (!(title < 0 ? /\bset as default\b/i : /\bto adjust\b|\bset as default\b|\bEsc to (?:cancel|exit)\b/i).test(menu)) return [];
