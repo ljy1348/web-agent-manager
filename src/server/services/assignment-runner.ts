@@ -221,8 +221,9 @@ export class AssignmentService {
 
   // 글을 한 번만 보낸다. 도중에 서버가 꺼져도 다시 보내지 않게 먼저 적고, 채팅이 바쁘면 다음 주기에 다시 한다.
   private async send(row: AssignmentRow, prompt: string, values: Partial<AssignmentRow> = {}): Promise<void> {
-    if (!this.update(row.id, { ...values, step: "working", prompt, prompt_at: this.timestamp(), idle_since: null })) return;
-    const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
+    const promptAt = this.timestamp();
+    if (!this.update(row.id, { ...values, step: "working", prompt, prompt_at: promptAt, idle_since: null })) return;
+    const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null, () => { const now = this.find(row.id); return now?.status === "running" && now.prompt_at === promptAt; });
     this.update(row.id, delivered ? { prompt: delivered } : { step: row.step, prompt: row.prompt, prompt_at: row.prompt_at, commit_asks: row.commit_asks });
   }
 
@@ -263,6 +264,7 @@ export class AssignmentService {
       const sent = await this.dependencies.startVerification({
         chatId: row.chat_id, place: check.place, branch: `wam/${row.id.slice(0, 8)}/verify-${row.round}`, bundle: await exportHead(workspace),
         prompt: verifyPrompt(this.context(row), await repositoryPrefix(workspace)), provider: this.settings(row).judgeProvider, key: `assignment:${check.key}`,
+        valid: () => { const now = this.find(row.id); return now?.status === "running" && now.phase === "verify" && now.round === row.round; },
       }) as DelegationState;
       Object.assign(check, { state: "running", delegationId: sent.delegation.id, chatId: sent.delegation.target_chat_id });
     } catch (error) {

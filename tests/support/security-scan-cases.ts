@@ -1252,22 +1252,48 @@ export function securityScanCases(part: number): void {
     });
 
     it("고치는 사이 폴더를 Git 저장소로 만들어도 보내지 않기로 한 파일은 계속 뺀다", async () => {
-      for (const [where, commits] of [["", false], ["", true], ["..", false]] as const) {
+      for (const [where, commits] of [["", false], ["", true], ["..", false], ["..", true]] as const) {
         const { work, service, requests, world, start, reply, latest, settled, database } = setup();
         const files = (index: number): Promise<string[]> => { const folder = temporary(); return checkoutBundle(folder, "check", requests[index].bundle).then(() => git(folder, "ls-files").split("\n").sort()); };
         fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "자료.txt", "큰 자료 ".repeat(200_000)); write(work, "메모.txt", "비밀 메모"); write(work, "node_modules/x/index.js", "설치된 것");
         await start({ depth: "quick", files: ["src/a.ts"] }); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
         service.fix(1, { ids: [1] }, user); await settled();
         const top = path.join(work, where); if (where) write(top, ".gitignore", "scan-git/\n"); git(top, "init", "-q", "-b", "main"); write(work, "src/a.ts", "고침");
-        if (commits) { git(top, "add", "src", "메모.txt"); git(top, "commit", "-q", "-m", "처음"); }
+        if (commits) { if (where) write(top, "다른 폴더/비밀.txt", "다른 비밀"); git(top, "add", "-A"); git(top, "commit", "-q", "-m", "처음"); }
         world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed", evidence: "막음" }] });
         await service.advanceAll(); await service.advanceAll();
-        // 바깥 폴더가 저장소가 되면 무엇이 원래 있었는지 알 수 없어, 보내는 대신 멈춘다.
-        if (where) { expect(latest()).toMatchObject({ status: "failed", detail: expect.stringContaining("검사할 파일이 없습니다") }); expect(requests).toHaveLength(2); continue; }
+        // 바깥 폴더가 저장소가 되면 무엇을 보내도 되는지 알 수 없어, 보내는 대신 멈춘다. 이어서 고치기만 다시 시켜도 같다.
+        if (where) {
+          const stopped = (): void => { expect(latest()).toMatchObject({ status: "failed", detail: expect.stringContaining("바깥 폴더의 Git 저장소") }); expect(requests).toHaveLength(2); };
+          stopped(); expect(latest().settings).not.toHaveProperty("within");
+          world.answer = null; service.fix(1, { ids: [1] }, user); await settled(); world.answer = json({ code: "", results: [{ id: 1, verdict: "fixed" }] }); await service.advanceAll(); await service.advanceAll(); stopped(); continue;
+        }
         expect(requests).toHaveLength(3); expect(await files(2)).toEqual(["src/a.ts"]);
         // 검사가 만든 폴더로 적으면 정리할 때 사용자의 폴더를 지우게 된다.
         expect(JSON.parse((database.prepare("SELECT settings_json AS json FROM security_scans").get() as { json: string }).json).made).toEqual([]);
       }
+    });
+
+    it("다시 확인을 준비하는 사이 뺀 항목은 되살리지 않고, 두 번 눌러도 한 번만 시작한다", async () => {
+      const { database, service, requests, start, reply, latest, settled } = setup();
+      await start({ depth: "quick" }); await reply(1, json({ findings: [finding("하나"), finding("둘", { file: "src/b.ts" })] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }, { id: 2, verdict: "confirmed" }] }));
+      const inside = service as unknown as { remember(...args: unknown[]): Promise<void> }; const remember = inside.remember.bind(service);
+      // 기억을 적는 동안 사용자가 항목을 뺀다.
+      inside.remember = async (...args) => { inside.remember = remember; await remember(...args); service.dismiss(1, { id: 1 }, user); };
+      await service.retest(1, {}, user); await settled();
+      expect(latest().findings.find((item) => item.id === 1)).toMatchObject({ status: "false", retest: null }); expect(requests).toHaveLength(3);
+      await service.stop(1, user);
+      const twice = await Promise.allSettled([service.retest(1, {}, user), service.retest(1, {}, user)]); await settled();
+      expect(twice.map((item) => item.status).sort()).toEqual(["fulfilled", "rejected"]); expect(twice.find((item) => item.status === "rejected")).toMatchObject({ reason: { statusCode: 409 } });
+      expect(requests).toHaveLength(4); expect(database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'chat.security_scan.retest'").get()).toEqual({ count: 2 });
+    });
+
+    it("검사를 맡기고 고치기를 시킬 때 아직 진행 중인지 볼 방법을 함께 넘긴다", async () => {
+      const { service, sessions, requests, start, reply, settled } = setup();
+      await start({ depth: "quick" }); expect(requests[0].valid!()).toBe(true); await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));
+      expect(requests[0].valid!()).toBe(false);
+      service.fix(1, { ids: [1] }, user); await settled(); const allowed = (sessions.deliverPromptIfRunning.mock.calls.at(-1) as unknown[])[3] as () => boolean;
+      expect(allowed()).toBe(true); await service.stop(1, user); expect(allowed()).toBe(false);
     });
 
     it("사본을 만드는 사이 멈추면 코드를 보내지 않고, 바로 다시 시작해도 앞 실행이 섞이지 않는다", async () => {

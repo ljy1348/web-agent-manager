@@ -269,3 +269,18 @@ describe("실행 권한만 자동 승인", () => {
     expect(codex.detectApproval(prompt.replace("approve this command", "continue"))?.executionPermission).toBe(false);
   });
 });
+
+describe("기다리는 사이 취소한 자동 입력", () => {
+  it("앞선 입력이나 CLI 준비를 기다리는 사이 멈추면 넣지 않는다", async () => {
+    const { manager, chat } = createManager({ auto: false, screens: [CODEX_READY_SCREEN] });
+    Object.assign(chat, { status: "running", busy: 0 });
+    let allowed = true; let ready!: () => void;
+    // 앞선 입력을 기다리는 동안
+    (manager as any).inputQueues.set(7, new Promise<void>((resolve) => { ready = resolve; }));
+    const queued = (manager as any).deliverPromptIfRunning(7, "고쳐 주세요", null, () => allowed);
+    allowed = false; ready();
+    expect(await queued).toBeNull();
+    // 직접 보내는 글도 같다.
+    await expect((manager as any).sendPrompt(7, "맡긴 일", null, { allowed: () => false })).rejects.toThrow("그사이 멈춘");
+  });
+});

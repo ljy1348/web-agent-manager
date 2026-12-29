@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { BrowserContext } from "playwright-core";
 import { belongsTo, isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { hostOf, siteOf } from "./browser-rules";
@@ -8,7 +9,8 @@ const MAX_BOOKMARKS = 1_000;
 
 export type ImportedCookie = Parameters<BrowserContext["addCookies"]>[0][number];
 export interface Bookmark { title: string; url: string }
-export type LoginImport = { kind: "site"; site: string; cookies: ImportedCookie[] } | { kind: "bookmarks"; bookmarks: Bookmark[] } | { kind: "clear" };
+// from은 보낸 브라우저다. renewed는 앞서 보낸 뒤로 지워진 쿠키 없이 값만 바뀌었다는 뜻이다. 없으면 다른 계정일 수 있다고 본다.
+export type LoginImport = { kind: "site"; site: string; cookies: ImportedCookie[]; from: string; renewed: boolean } | { kind: "bookmarks"; bookmarks: Bookmark[] } | { kind: "clear" };
 
 const SAME_SITE: Record<string, "None" | "Lax" | "Strict"> = { no_restriction: "None", lax: "Lax", strict: "Strict" };
 
@@ -32,7 +34,7 @@ export function parseLoginImport(value: unknown): LoginImport {
   if (body.kind !== "site" || typeof body.site !== "string" || !Array.isArray(body.cookies) || body.cookies.length > MAX_COOKIES) throw new Error("보낸 내용의 형식이 올바르지 않습니다.");
   const site = body.site.toLowerCase();
   if (!/^[a-z\d.-]{1,253}$/.test(site) || siteOf(`https://${site}`) !== site) throw new Error("사이트 이름이 올바르지 않습니다.");
-  return { kind: "site", site, cookies: body.cookies.map((cookie) => parseCookie(cookie, site)) };
+  return { kind: "site", site, cookies: body.cookies.map((cookie) => parseCookie(cookie, site)), from: typeof body.sender === "string" ? body.sender.slice(0, 100) : "", renewed: body.renewed === true };
 }
 
 // WAM 자신의 로그인을 뺀다. 같은 사이트 아래에 WAM과 다른 서비스가 함께 있을 수 있다.
@@ -49,9 +51,26 @@ async function removeCookies(context: BrowserContext, chosen: (domain: string) =
   if (domains.length) await context.clearCookies({ domain: new RegExp(`^(?:${domains.map((domain) => domain.replace(/[^\w-]/g, "\\$&")).join("|")})$`) });
 }
 
-// 예전 규칙으로 함께 받았지만 지금은 다른 사이트인 쿠키를 지운다. 어느 것을 더 보낼지는 사용자가 사이트마다 다시 고른다. kept는 그 뒤에 다시 고른 사이트다.
-export async function removeLegacy(context: BrowserContext, names: string[], kept: string[]): Promise<void> {
-  await removeCookies(context, (domain) => !kept.includes(siteOfHost(domain)) && names.some((name) => belongsTo(domain, name) && (siteOfHost(domain) !== name || isSharedDomain(name))));
+type StoredCookie = Awaited<ReturnType<BrowserContext["cookies"]>>[number];
+const cookieKey = ({ name, domain, path }: { name: string; domain?: string; path?: string }): string => JSON.stringify([name, domain, path]);
+const fingerprint = (cookie: StoredCookie): string => crypto.createHash("sha256").update(JSON.stringify([cookieKey(cookie), cookie.value])).digest("base64url");
+
+// 예전 규칙으로 함께 받았지만 지금은 다른 사이트인 쿠키의 지문. 어느 것을 더 보낼지는 사용자가 사이트마다 다시 고른다. kept는 그 뒤에 다시 고른 사이트다.
+export async function legacyCookies(context: BrowserContext, names: string[], kept: string[]): Promise<string[]> {
+  return (await context.cookies()).filter(({ domain }) => !kept.includes(siteOfHost(domain)) && names.some((name) => belongsTo(domain, name) && (siteOfHost(domain) !== name || isSharedDomain(name)))).map(fingerprint);
+}
+
+// 지문이 같은 쿠키만 지우고, 있었던 수를 준다. 그 뒤에 새로 한 로그인은 값이 달라 건드리지 않는다.
+export async function removeExact(context: BrowserContext, fingerprints: string[], kept: string[]): Promise<number> {
+  const found = (await context.cookies()).filter((cookie) => !kept.includes(siteOfHost(cookie.domain)) && fingerprints.includes(fingerprint(cookie)));
+  for (const { name, domain, path } of found) await context.clearCookies({ name, domain, path });
+  return found.length;
+}
+
+// 받은 쿠키가 모두 이미 있던 것이면 참이다. 새 이름이 있으면 새로 로그인했을 수 있다.
+export async function hasAll(context: BrowserContext, received: ImportedCookie[]): Promise<boolean> {
+  const present = new Set((await context.cookies()).map(cookieKey));
+  return received.every((cookie) => present.has(cookieKey(cookie)));
 }
 
 // 브라우저에 실제로 있는 그 사이트의 쿠키 수

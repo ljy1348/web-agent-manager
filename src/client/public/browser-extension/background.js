@@ -71,21 +71,21 @@ async function sendChanged() {
     const job = await update(({ link, sites }) => {
       if (!link || !sites[site]?.dirty) return null;
       link.order = Math.max((link.order ?? 0) + 1, Date.now());
-      return { link: { ...link }, rev: sites[site].rev, removing: sites[site].removing };
+      return { link: { ...link }, rev: sites[site].rev, removing: sites[site].removing, renewed: sites[site].renewed === true };
     });
     if (!job) continue;
-    const { link, rev, removing } = job;
+    const { link, rev, removing, renewed } = job;
     let error = "";
-    try { await deliver(link, { kind: "site", site, sender: link.sender, order: link.order, cookies: removing ? [] : await cookiesOf(site, link) }, ({ sites }) => sites[site]?.removing === removing); } catch (caught) { error = caught.message; }
+    try { await deliver(link, { kind: "site", site, sender: link.sender, order: link.order, renewed, cookies: removing ? [] : await cookiesOf(site, link) }, ({ sites }) => sites[site]?.rev === rev); } catch (caught) { error = caught.message; }
     await update((state) => {
       const item = state.sites[site];
       // 그사이 연결을 바꿨으면 앞 연결의 답이다.
       if (!item || state.link?.sender !== link.sender || state.link.token !== link.token) return;
+      if (!error) item.at = Date.now();
+      // 보내는 사이 또 바뀌었으면 곧 다시 보낸다. 옛 값을 보내려다 멈춘 것은 실패가 아니다.
+      if (item.rev !== rev) { flushSoon(); return; }
       item.error = error;
       if (error) return;
-      item.at = Date.now();
-      // 보내는 사이 또 바뀌었으면 다시 보낸다.
-      if (item.rev !== rev) return;
       if (item.removing) delete state.sites[site]; else item.dirty = false;
     });
   }
@@ -94,9 +94,10 @@ async function sendChanged() {
 }
 
 // 보낼 것이 생겼다고 표시한다. 보냈다는 확인을 받을 때까지 남는다.
-function mark(state, site, removing = false) {
-  const { at = 0, rev = 0 } = state.sites[site] ?? {};
-  state.sites[site] = { at, error: "", dirty: true, rev: rev + 1, removing };
+// renewed는 지워진 쿠키 없이 값만 바뀌었다는 뜻이다. 모아 보내는 사이 하나라도 지워졌으면 다른 계정으로 로그인했을 수 있어 거짓으로 남긴다.
+function mark(state, site, removing = false, renewed = false) {
+  const { at = 0, rev = 0, dirty = false, renewed: before = false } = state.sites[site] ?? {};
+  state.sites[site] = { at, error: "", dirty: true, rev: rev + 1, removing, renewed: renewed && (!dirty || before) };
 }
 
 function flushSoon() { clearTimeout(timer); timer = setTimeout(() => { void flush(); }, FLUSH_DELAY_MS); }
@@ -146,9 +147,9 @@ async function completePending(pending) {
   }
 }
 
-chrome.cookies.onChanged.addListener(({ cookie }) => {
+chrome.cookies.onChanged.addListener(({ cookie, removed, cause }) => {
   const site = siteOf(cookie.domain);
-  void update((state) => { if (!state.sites[site] || state.sites[site].removing) return false; mark(state, site); return true; }).then((changed) => {
+  void update((state) => { if (!state.sites[site] || state.sites[site].removing) return false; mark(state, site, false, !removed || cause === "overwrite"); return true; }).then((changed) => {
     if (!changed) return;
     // 뒤쪽 작업이 잠들어도 잊지 않게 알람도 걸어 둔다.
     void chrome.alarms.create("flush", { delayInMinutes: 1 });

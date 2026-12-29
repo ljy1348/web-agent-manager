@@ -53,6 +53,7 @@ const MAX_REQUEST_BYTES = 1024 * 1024;
 // 같은 프로젝트가 없는 컴퓨터에서 시작한 자식에게 알리는 글(#325).
 const NO_PROJECT_NOTE = "[WAM 안내] 이 컴퓨터에는 부모 채팅과 같은 프로젝트가 등록돼 있지 않아 빈 새 폴더에서 시작했습니다. 코드가 필요하면 위 내용에 적힌 저장소를 받아 쓰고, 어느 폴더에서 작업했는지 결과에 적으세요.";
 const MAX_CONTEXT_MESSAGES = 200;
+const CANCELLED = "취소한 작업이라 시작하지 않았습니다.";
 const MAX_DELEGATION_DEPTH = 4;
 const DEFAULT_DELEGATION_TIMEOUT_SECONDS = 300;
 // 초기화 시각을 모르는 리뷰 모델을 다시 고르지 않는 시간(#316)
@@ -590,13 +591,13 @@ export class AgentBridge {
     return typeof cores === "number" && cores > 0 ? cores : null;
   }
 
-  private async startVerification({ chatId, place, branch, bundle, prompt, provider, key, targetChatId }: VerificationRequest): Promise<unknown> {
+  private async startVerification({ chatId, place, branch, bundle, prompt, provider, key, targetChatId, valid }: VerificationRequest): Promise<unknown> {
     const { database, remote, federation, projectlessProject } = this.dependencies;
     const params = { sourceChatId: chatId, prompt, idempotencyKey: key, ...(targetChatId ? { targetChatId } : { createNew: true, provider }) };
     if (place) {
       if (!remote || !federation) throw new Error("이 서버에서는 다른 컴퓨터에서 확인할 수 없습니다.");
       const context = { sourceChatId: chatId, depth: this.resolveDelegationLineage(null, chatId).depth + 1, project: database.prepare("SELECT p.id, p.name, p.path FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { id: number; name: string; path: string } };
-      if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true });
+      if (targetChatId || database.prepare("SELECT 1 FROM remote_delegations WHERE idempotency_key = ?").get(key)) return remote.send({ ...params, computer: place }, { ...context, noQuestions: true, valid });
       const reply = await federation.request(place, "/agent-delegations/workspaces/receive", "POST", { branch, bundle }, WORKSPACE_TIMEOUT_MS)
         .catch((error: unknown) => { throw isUnreachable(error) ? new ComputerUnreachableError("그 컴퓨터와 연결이 끊겨 코드를 보내지 못했습니다.", { cause: error }) : error; });
       let received: { folder?: string; error?: string } = {};
@@ -604,14 +605,14 @@ export class AgentBridge {
       // 옛 버전은 이 주소를 몰라 본문 크기 오류(413)나 화면 HTML로 답한다(#241).
       if (reply.status === 413) throw new Error(OUTDATED_COMPUTER);
       if (reply.status !== 200 || !received.folder) throw new Error(received.error ?? OUTDATED_COMPUTER);
-      return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder, noQuestions: true });
+      return remote.send({ ...params, computer: place }, { ...context, workspaceBranch: branch, workspaceFolder: received.folder, noQuestions: true, valid });
     }
-    if (targetChatId) return this.sendDelegation(params, { allowQuestions: false });
+    if (targetChatId) return this.sendDelegation(params, { allowQuestions: false, valid });
     if (!projectlessProject) throw new Error("이 서버에서는 받은 코드를 확인할 수 없습니다.");
     const project = projectlessProject();
     const sent = database.prepare("SELECT 1 FROM delegations WHERE idempotency_key = ?").get(key);
     const worktree = sent ? undefined : { path: await createVerificationWorkspace(project.path, { branch, bundle }), branch };
-    return this.sendDelegation({ ...params, projectId: project.id }, { allowQuestions: false, worktree });
+    return this.sendDelegation({ ...params, projectId: project.id }, { allowQuestions: false, worktree, valid });
   }
 
   // 메인에 있는 부모가 맡긴 작업을 이 컴퓨터의 자식 채팅으로 시작한다(#168).
@@ -628,7 +629,26 @@ export class AgentBridge {
     return task;
   }
 
+  // 메인이 시작됐는지 모르는 작업을 취소한다. 키를 적어 두어 늦게 도착하거나 준비 중인 시작 요청도 실행하지 않는다. 이미 시작했으면 그 작업을 알려 준다.
+  async cancelExternal(idempotencyKey: unknown): Promise<unknown> {
+    const { database } = this.dependencies; const key = this.requireString(idempotencyKey, "요청 키").slice(0, 200);
+    database.prepare("DELETE FROM cancelled_delegations WHERE cancelled_at < datetime('now', '-30 days')").run();
+    database.prepare("INSERT OR IGNORE INTO cancelled_delegations(idempotency_key) VALUES (?)").run(key);
+    return await this.externalOfKey(key) ?? { cancelled: true };
+  }
+
+  // 같은 키로 이미 시작한 작업. 메인이 첫 답을 받지 못해 다시 물으면, 그사이 프로젝트를 빼거나 한도로 멈췄어도 이것을 돌려준다.
+  private async externalOfKey(key: string): Promise<unknown | null> {
+    const row = this.dependencies.database.prepare("SELECT id FROM delegations WHERE idempotency_key = ? AND external_parent IS NOT NULL").get(key) as { id: string } | undefined;
+    return row ? this.externalStatus(row.id) : null;
+  }
+
   private async startExternal(params: Record<string, unknown>): Promise<unknown> {
+    const key = typeof params.idempotencyKey === "string" ? params.idempotencyKey.trim().slice(0, 200) : "";
+    const started = key ? await this.externalOfKey(key) : null;
+    if (started) return started;
+    const valid = (): boolean => !key || !this.dependencies.database.prepare("SELECT 1 FROM cancelled_delegations WHERE idempotency_key = ?").get(key);
+    if (!valid()) throw new Error(CANCELLED);
     const parent = this.requireString(params.parentLabel, "부모 이름").slice(0, 200);
     const depth = Math.max(1, Math.trunc(Number(params.depth)) || 1);
     if (depth > MAX_DELEGATION_DEPTH) throw new Error(`작업 전달 깊이는 ${MAX_DELEGATION_DEPTH}단계까지 허용합니다.`);
@@ -636,7 +656,7 @@ export class AgentBridge {
       const project = this.dependencies.projectlessProject?.();
       if (!project) throw new Error("이 컴퓨터의 WAM은 과제 확인을 지원하지 않습니다.");
       return this.sendDelegation({ prompt: params.prompt, idempotencyKey: params.idempotencyKey, projectId: project.id, provider: params.provider, createNew: true },
-        { allowQuestions: false, external: { parent, depth }, worktree: { path: requireVerificationWorkspace(this.dependencies.database, params.workspaceFolder), branch: assertTaskBranch(params.workspaceBranch) } });
+        { allowQuestions: false, valid, external: { parent, depth }, worktree: { path: requireVerificationWorkspace(this.dependencies.database, params.workspaceFolder), branch: assertTaskBranch(params.workspaceBranch) } });
     }
     let prompt = params.prompt;
     const projectId = Number(params.targetChatId) ? undefined : await resolveMatchingProject(this.dependencies.database, params.project).catch((error: unknown) => {
@@ -654,7 +674,7 @@ export class AgentBridge {
     return this.sendDelegation({
       prompt, idempotencyKey: params.idempotencyKey, targetChatId: params.targetChatId, projectId,
       provider: params.provider, model: params.model, effort: params.effort, account: params.account, accountId: params.accountId, createNew: true,
-    }, { allowQuestions: params.noQuestions !== true, external: { parent, depth, reviewer: params.reviewer === true }, worktree });
+    }, { allowQuestions: params.noQuestions !== true, valid, external: { parent, depth, reviewer: params.reviewer === true }, worktree });
   }
 
   // 메인이 맡긴 작업의 상태를 돌려준다. 메인이 맡긴 것이 아닌 작업은 없는 것으로 본다(#168).
@@ -976,8 +996,9 @@ export class AgentBridge {
   }
 
   // 명시한 대상 세션 또는 프로젝트의 공급자 세션에 작업을 중복 없이 전달한다.
-  // allowQuestions가 false면 부모에게 묻는 방법을 붙이지 않는다(토론 참가자는 의견만 낸다).
-  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number; reviewer?: boolean }; route?: WorkRouteResult; worktree?: { path: string; branch: string } } = { allowQuestions: true }): Promise<unknown> {
+  // allowQuestions가 false면 부모에게 묻는 방법을 붙이지 않는다(토론 참가자는 의견만 낸다). valid는 채팅을 만들기 직전과 글을 넣기 직전에 본다.
+  private async sendDelegation(params: Record<string, unknown>, options: { allowQuestions: boolean; external?: { parent: string; depth: number; reviewer?: boolean }; route?: WorkRouteResult; worktree?: { path: string; branch: string }; valid?: () => boolean } = { allowQuestions: true }): Promise<unknown> {
+    const assertValid = (): void => { if (options.valid?.() === false) throw new Error(CANCELLED); };
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
     const validSourceChatId = options.external ? null : this.resolveSourceChatId(params);
@@ -1000,11 +1021,13 @@ export class AgentBridge {
       target = this.requestedChat({ chatId: targetChatId });
       if (profile && !withinRestrictions(this.profileOf(target.id), profile, this.workspaceOf(target.id).path, this.workspaceOf(validSourceChatId!).path)) throw new Error("권한 설정이 적용된 채팅은 새 자식 채팅(createNew: true)이나 권한이 더 넓지 않은 채팅에만 작업을 맡길 수 있습니다.");
       await assertDelegablePrompt(target.provider, this.projectPath(target.project_id), prompt);
+      assertValid();
     } else {
       const project = this.resolveProject(params);
       const provider = params.provider;
       if (!this.isSupportedProvider(provider)) throw new Error(`대상 공급자(${this.supportedProviders()})가 필요합니다.`);
       await assertDelegablePrompt(provider, project.path, prompt);
+      assertValid();
       if (params.createNew === true || profile) {
         const launchModel = resolveLaunchModel(provider, params.model, params.effort, this.dependencies.modelOptions?.(provider) ?? null);
         const worktree = options.worktree ?? (profile ? this.restrictedWorkspace(validSourceChatId!, profile, project) : undefined);
@@ -1046,7 +1069,7 @@ export class AgentBridge {
       // 이어서 시킨 요청은 그 채팅에 처음 맡긴 것을 따른다.
       options.route?.reviewer || options.external?.reviewer ? 1 : null, target.id);
     try {
-      await this.deliverFollowUp(id, target.id, text);
+      await this.deliverFollowUp(id, target.id, text, options.valid);
       this.dependencies.database.prepare("UPDATE delegations SET status = 'sent', updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(id);
       writeAudit(this.dependencies.database, null, "agent.delegate", "chat", target.id, { delegationId: id, sourceChatId: validSourceChatId });
     } catch (error) {
@@ -1060,12 +1083,12 @@ export class AgentBridge {
   }
 
   // 위임 대상에게 메시지를 넣고, 완료 판정이 이 메시지 뒤의 턴만 보도록 기준을 새로 잡는다.
-  private async deliverFollowUp(delegationId: string, targetChatId: number, text: string): Promise<void> {
+  private async deliverFollowUp(delegationId: string, targetChatId: number, text: string, allowed?: () => boolean): Promise<void> {
     const session = this.historySession(this.resolveChat({ chatId: targetChatId }));
     this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ?, baseline_message_count = ?, limit_state = NULL WHERE id = ?")
       .run(text, session?.messages.length ?? 0, delegationId);
     this.turnEndedAtAtDelivery.set(delegationId, session?.turnEndedAt ?? null);
-    const delivered = await this.dependencies.sessions.sendPrompt(targetChatId, text, null);
+    const delivered = await this.dependencies.sessions.sendPrompt(targetChatId, text, null, { allowed });
     // 긴 메시지는 첨부 참조문으로 바뀌어 들어가므로 실제로 기록에 남는 문구로 고친다.
     if (typeof delivered === "string" && delivered !== text) {
       this.dependencies.database.prepare("UPDATE delegations SET history_prompt = ? WHERE id = ?").run(delivered, delegationId);
@@ -1230,11 +1253,12 @@ export class AgentBridge {
 
   // 한도로 멈춘 위임을 실패로 끝내고 자동 재개를 취소한다. limited_until이 있으면 나중에 한도가 풀려도 저절로 다시 시작하지 않는다.
   // 리뷰는 같은 키로 다시 맡겨도 멈춘 결과 대신 다음 순위의 모델로 가게 키를 놓아 주고, 뺄 모델을 알 수 있게 고른 기록을 옮겨 적는다.
+  // 메인이 맡긴 것의 키는 답을 잃었을 때 같은 작업을 다시 찾는 데만 쓰므로 놓지 않는다. 다음 순위로 가는 것은 메인이 제 키로 정한다.
   private failLimited(delegationId: string, chatId: number, error: string, until: string, reviewer: boolean): void {
     const { database } = this.dependencies;
     database.transaction(() => {
       database.prepare("UPDATE delegations SET status = 'failed', error = ?, limited_until = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(error, until, delegationId);
-      if (reviewer) database.prepare(`UPDATE delegations SET idempotency_key = idempotency_key || ':limited:' || id,
+      if (reviewer) database.prepare(`UPDATE delegations SET idempotency_key = CASE WHEN external_parent IS NULL THEN idempotency_key || ':limited:' || id ELSE idempotency_key END,
         route_json = (SELECT route_json FROM delegations WHERE target_chat_id = ? AND route_json IS NOT NULL ORDER BY rowid LIMIT 1) WHERE id = ?`).run(chatId, delegationId);
       database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ?").run(chatId);
     })();

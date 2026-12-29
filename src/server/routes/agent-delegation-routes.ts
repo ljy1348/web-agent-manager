@@ -42,7 +42,7 @@ function listProjectDelegations(database: AppDatabase, projectId: number): unkno
 // 프로젝트의 위임 에이전트 목록, 네이티브 서브에이전트·스웜 조회, 새 자식 세션 작업 전달 API를 구성한다.
 export function createAgentDelegationRouter(
   database: AppDatabase,
-  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "externalStatus" | "answerExternal" | "capacity" | "dockerAt" | "orchestrations" | "externalWorkspaces">>,
+  bridge: Pick<AgentBridge, "execute" | "discussions"> & Partial<Pick<AgentBridge, "receiveExternal" | "cancelExternal" | "externalStatus" | "answerExternal" | "capacity" | "dockerAt" | "orchestrations" | "externalWorkspaces">>,
   nativeSubagents?: NativeSubagentService,
   history?: Pick<HistorySynchronizer, "backgroundCommands">,
   workRouter?: Pick<WorkRouter, "preview" | "save" | "reviewModels" | "saveReviewModels">,
@@ -253,6 +253,9 @@ export function createAgentDelegationRouter(
       writeAudit(database, request.authUser!.id, "agent.delegation_external", "delegation", delegation.id, { targetChatId: delegation.target_chat_id });
       response.status(201).json(result);
     }).catch(next);
+  });
+  router.post("/agent-delegations/external/cancel", requireAdmin, requireMain, (request, response, next) => {
+    bridge.cancelExternal!(request.body?.idempotencyKey).then((result) => response.json(result)).catch(next);
   });
   router.get("/agent-delegations/external/:id", requireAdmin, requireMain, (request, response, next) => {
     bridge.externalStatus!(String(request.params.id)).then((result) => {

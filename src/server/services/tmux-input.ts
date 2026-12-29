@@ -30,10 +30,11 @@ function tmuxQuote(value: string): string {
 
 // CLI를 새 tmux 세션에서 띄운다. 명령 인자는 다른 계정도 프로세스 목록에서 볼 수 있고 tmux 서버를 처음 띄운 명령은 계속 남으므로,
 // 환경변수는 인자가 아니라 표준 입력으로 넘긴다. tmux 서버의 환경에도 넣지 않아 다른 채팅이 물려받지 않는다.
-export function startTmuxSession(name: string, options: { cols: number; rows: number; cwd: string; env: Record<string, string>; command: string; args: string[] }): { status: number | null; stderr: string } {
+export function startTmuxSession(name: string, options: { cols: number; rows: number; cwd: string; env: Record<string, string>; command: string; args: string[]; existingServerOnly?: boolean }): { status: number | null; stderr: string } {
   const words = ["new-session", "-d", "-s", name, "-x", String(options.cols), "-y", String(options.rows), "-c", options.cwd,
     ...Object.entries(options.env).flatMap(([key, value]) => ["-e", `${key}=${value}`]), "--", options.command, ...options.args];
-  return spawnSync("tmux", ["start-server", ";", "source-file", "-"], { encoding: "utf8", input: `${words.map(tmuxQuote).join(" ")}\n` });
+  // source-file만으로는 꺼진 서버를 켜지 않는다.
+  return spawnSync("tmux", options.existingServerOnly ? ["source-file", "-"] : ["start-server", ";", "source-file", "-"], { encoding: "utf8", input: `${words.map(tmuxQuote).join(" ")}\n` });
 }
 
 const NAMED_KEYS: Record<string, string> = { Enter: KEY.enter, Escape: KEY.escape, Up: KEY.up, Down: KEY.down, Tab: KEY.tab, BTab: KEY.shiftTab, "C-u": "\x15", "C-c": "\x03" };

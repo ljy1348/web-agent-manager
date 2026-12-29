@@ -445,13 +445,16 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // WAM 자신과 이 컴퓨터의 주소, 없는 프로젝트에는 넣지 않는다.
     await expect(service.importLogin(1, { kind: "site", site: "127.0.0.1", cookies: [] })).rejects.toThrow("받을 수 없습니다");
     await expect(send([cookie], 9)).rejects.toThrow("프로젝트를 찾을 수 없습니다");
-    // 로그인을 지우면 앞서 받은 허용도 거둔다. 다음에 다른 계정으로 로그인하면 다시 묻는다.
+    // 같은 브라우저가 로그아웃 없이 값만 갱신했을 때만 허용을 남긴다. 다른 계정일 수 있으면 다시 묻는다.
     const { allowedSites } = (service as any).sessions.get(1);
-    allowedSites.add("3 0.0.0.0"); await send([cookie]); await send([{ ...cookie, value: "AGAIN" }]);
-    allowedSites.add("3 0.0.0.0"); await send([{ ...cookie, value: "NEXT" }]);
-    expect([...allowedSites]).toEqual(["3 0.0.0.0"]);
-    await send([]);
-    expect([...allowedSites]).toEqual([]);
+    const sync = (extra: object, cookies: object[] = [{ ...cookie, value: "NEXT" }]): Promise<void> => service.importLogin(1, { kind: "site", site: "0.0.0.0", cookies, sender: "one", ...extra });
+    await sync({ renewed: true }, [cookie]);
+    for (const [kept, change] of [
+      [true, () => sync({ renewed: true })], [false, () => sync({ renewed: false })], [false, () => sync({})], [true, () => sync({ renewed: true })],
+      [false, () => sync({ renewed: true, sender: "two" })], [false, () => sync({ renewed: true, sender: "two" }, [cookie, { ...cookie, name: "new" }])], [false, () => sync({ renewed: true, sender: "two" }, [])],
+    ] as Array<[boolean, () => Promise<void>]>) {
+      allowedSites.add("3 0.0.0.0"); await change(); expect([...allowedSites]).toEqual(kept ? ["3 0.0.0.0"] : []); allowedSites.clear();
+    }
     // 겹쳐 온 요청은 받은 차례대로 넣는다.
     await Promise.all([send([cookie]), send([])]);
     await service.open(1, `${external}/who`, 1);
@@ -524,11 +527,38 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const left = async (): Promise<string[]> => (await (service as any).sessions.get(1).context.cookies()).map((cookie: { domain: string }) => cookie.domain);
     const saved = (): any => JSON.parse(fs.readFileSync(path.join(folder, "wam-sites.json"), "utf8"));
     await service.open(1, local, 1); expect(await left()).toEqual([]);
-    const { launched } = (service as any).sessions.get(1); const close = launched.close; launched.close = async () => { await close(); return false; };
-    await service.close(1);
-    await service.open(1, local, 1); expect(await left()).toEqual([]); expect(saved()).toHaveProperty("legacy");
-    // 정상으로 닫혔으면 더 치우지 않는다.
-    await service.close(1); expect(saved()).not.toHaveProperty("legacy");
+    // 지운 것이 저장되지 않은 채 꺼지면 보관함의 옛 로그인이 다시 들어온다. 그래도 치우고, 그사이 새로 한 로그인은 남긴다.
+    const session = (service as any).sessions.get(1); const fresh = { name: "s", value: "새 로그인", domain: "a.github.io", path: "/", expires: Date.now() / 1_000 + 3_600 };
+    expect(saved()).not.toHaveProperty("legacy"); expect(saved().removed).toHaveLength(1); expect(JSON.stringify(saved().removed)).not.toContain("github");
+    (service as any).saveCookies = async () => { throw new Error("저장 실패"); };
+    await service.close(1); delete (service as any).saveCookies;
+    await service.open(1, local, 1); expect(await left()).toEqual([]); expect(saved().removed).toHaveLength(1);
+    expect(session).not.toBe((service as any).sessions.get(1)); await (service as any).sessions.get(1).context.addCookies([fresh]);
+    // 켰을 때 하나도 없으면 그만 치운다.
+    await service.close(1); await service.open(1, local, 1); expect(await left()).toEqual(["a.github.io"]); expect(saved()).not.toHaveProperty("removed");
+  }, 40_000);
+
+  it("예전 로그인을 치우다 실패하면 기록을 남겨 다음에 켤 때 다시 치운다 (#290)", async () => {
+    await service.clear(1, 1); const folder = path.join(root, "browser-profiles", "project-1"); fs.mkdirSync(folder, { recursive: true });
+    fs.writeFileSync(path.join(folder, "wam-sites.json"), JSON.stringify({ signedIn: [], imported: { "github.io": { at: "2026-12-28" } } }));
+    const saved = (): any => JSON.parse(fs.readFileSync(path.join(folder, "wam-sites.json"), "utf8"));
+    const inner = service as any; const apply = inner.applyImports;
+    inner.applyImports = (session: any) => { const { context } = session; const read = context.cookies; context.cookies = async () => { context.cookies = read; throw new Error("읽지 못함"); }; return apply.call(service, session); };
+    await service.open(1, local, 1); delete inner.applyImports; await service.close(1);
+    expect(saved()).toHaveProperty("legacy");
+    await service.open(1, local, 1); expect(saved()).not.toHaveProperty("legacy"); expect(saved()).not.toHaveProperty("removed");
+  }, 40_000);
+
+  outside("다른 사이트의 확인창은 그 사이트를 허용받지 않은 채팅에 보이지 않고, 보고 있는 탭이 달라도 그 사이트의 규칙을 따른다", async () => {
+    await service.clear(1, 1); await service.open(1, local, 1); const session = (service as any).sessions.get(1); (service as any).markSignedIn(session, external);
+    // 외부 사이트의 탭에서 확인창이 뜨고, 사용자는 개발 화면의 탭을 보고 있다.
+    const front = session.page; const other = await session.context.newPage(); void other.goto(`${external}/alert9`).catch(() => undefined);
+    await until(() => last().dialog?.message === "/alert9"); await (service as any).show(session, front); expect(session.page.url()).toContain("127.0.0.1");
+    const reading = service.agentRead(3, false); await until(() => last().approval?.chatId === 3); expect(last().approval!.site).toBe("0.0.0.0");
+    service.decide(3, last().approval!.id, false, 1); const refused = await reading; expect(refused.status).toBe("denied"); expect(JSON.stringify(refused)).not.toContain("/alert9");
+    session.allowedSites.add("3 0.0.0.0"); expect(await service.agentRead(3, false)).toMatchObject({ status: "dialog", dialog: { message: "/alert9" } });
+    await expect(service.agentAct(3, { action: "accept_dialog" })).rejects.toThrow("사용자가 직접 답해야"); expect(session.dialog).not.toBeNull();
+    expect(await service.agentAct(3, { action: "dismiss_dialog" })).toHaveProperty("content"); expect(session.dialog).toBeNull();
   }, 40_000);
 
   outside("읽는 사이 로그인이 바뀌면 읽은 것을 주지 않고 다시 묻는다 (#290)", async () => {
@@ -594,6 +624,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       const state = await service.attach(1, "chrome", 1);
       expect(state).toMatchObject({ running: true, attached: "chrome", url: "" });
       expect(state.tabs).toHaveLength(1);
+      // 이 컴퓨터의 주소도 로그인해 둔 것일 수 있어 묻는다.
+      const own = service.agentOpen(1, `${local}/who`); await until(() => last().approval); expect(last().approval!.site).toBe("127.0.0.1");
+      service.decide(1, last().approval!.id, false, 1); expect(await own).toMatchObject({ status: "denied" });
       // 사용자가 로그인해 둔 상태를 그대로 쓴다. 에이전트는 처음 보는 사이트라도 묻고 기다린다.
       const waiting = service.agentOpen(1, `${external}/who`);
       await until(() => last().approval);

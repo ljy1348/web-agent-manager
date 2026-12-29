@@ -103,7 +103,11 @@ export interface PromptDispatchOptions {
   userAuthored?: boolean;
   // task ledger command ID를 app-server clientUserMessageId와 영속 ACK에 그대로 결합한다.
   commandId?: string;
+  // 앞선 입력과 CLI가 준비되기를 기다린 뒤, 넣기 직전에 아직 보내도 되는지 본다. 그사이 취소한 일의 글은 넣지 않는다.
+  allowed?: () => boolean;
 }
+// 기다리는 사이 취소돼 넣지 않은 글
+class PromptCancelledError extends Error { constructor() { super("그사이 멈춘 작업이라 보내지 않았습니다."); } }
 
 export interface PromptDeliveryContext {
   adapter: "tui" | "codex_app_server";
@@ -659,7 +663,7 @@ export class SessionManager {
   }
 
   // 시스템 자동 입력은 종료된 세션을 되살리지 않고, 실행 중인 실제 터미널이 있을 때만 직렬 전송한다.
-  // allowed는 앞선 입력을 기다린 뒤 넣기 직전에 확인한다.
+  // 그사이 취소돼 allowed가 false면 넣지 않는다.
   async sendPromptIfRunning(chatId: number, text: string, user: AuthUser | null, allowed?: () => boolean): Promise<boolean> {
     return await this.deliverPromptIfRunning(chatId, text, user, allowed) !== null;
   }
@@ -673,8 +677,8 @@ export class SessionManager {
       if (!this.database.prepare("SELECT 1 FROM chats WHERE id = ?").get(chatId)) return;
       const chat = this.getChat(chatId);
       const structured = this.structuredTransport?.owns(chatId) ?? false;
-      if (chat.status !== "running" || chat.busy || (!structured && !this.terminals.has(chatId)) || allowed?.() === false) return;
-      sent = await this.sendPromptNow(chatId, text, user);
+      if (chat.status !== "running" || chat.busy || (!structured && !this.terminals.has(chatId))) return;
+      sent = await this.sendPromptNow(chatId, text, user, { allowed }).catch((error: unknown) => { if (error instanceof PromptCancelledError) return null; throw error; });
     });
     this.inputQueues.set(chatId, queued.catch(() => undefined));
     await queued;
@@ -837,6 +841,8 @@ export class SessionManager {
 
   // 종료 상태면 정확한 세션을 재개하고 입력 가능 프롬프트 뒤 질문을 전송한다.
   private async sendPromptNow(chatId: number, text: string, user: AuthUser | null, options: PromptDispatchOptions = {}): Promise<string> {
+    const assertAllowed = (): void => { if (options.allowed?.() === false) throw new PromptCancelledError(); };
+    assertAllowed();
     let chat = this.getChat(chatId);
     let adapter = this.getAdapter(chat.provider);
     // 분기 중에 서버가 꺼졌던 채팅이다. 화면이 원래 대화일 수 있어 보내지 않는다(#231).
@@ -924,6 +930,7 @@ export class SessionManager {
         let pasteLost = false;
         try {
           await this.clearPromptDraft(chatId, adapter, terminal.tmuxName);
+          assertAllowed();
           pastePromptToTmux(terminal.tmuxName, terminalText);
           // 붙여넣기가 입력창에 반영되기 전에 Enter가 가면 TUI가 빠른 입력 중의 Enter로 보고 줄바꿈으로
           // 처리할 수 있다(#98). 초안이 보일 때까지 짧게 기다리되, 그 사이에 승인 메뉴가 뜨거나 입력창이

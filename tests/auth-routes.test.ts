@@ -340,7 +340,7 @@ describe("인증 라우트 보안", () => {
     // 채팅과 권한 요청의 답. 쓸 때마다 확인 창이 뜨지 않게 사용자가 이대로 두기로 정했다.
     "POST /chats/1/messages", "PATCH /chats/1/queue/1", "POST /chats/1/queue/1/send-now", "POST /prompt-commands/1/reconcile", "POST /approvals/1/decision",
     // 연결된 컴퓨터의 토큰으로 온 요청만 받는 경로.
-    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/1/answer",
+    "POST /usage/keepalive-owner", "POST /agent-delegations/capacity", "POST /agent-delegations/external", "POST /agent-delegations/external/cancel", "POST /agent-delegations/external/1/answer",
   ]);
 
   it("관리자가 무언가를 바꾸는 API는 모두 본인 확인 목록이나 예외 목록에 있다", () => {

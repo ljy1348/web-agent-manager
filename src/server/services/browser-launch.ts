@@ -128,10 +128,9 @@ function startDirectly(executablePath: string, args: string[], env: Record<strin
 // tmux가 꺼져 있으면 null이다. 여기서 tmux를 켜면 채팅까지 막힌다.
 function startThroughTmux(name: string, cwd: string, executablePath: string, args: string[], env: Record<string, string>): Running | null {
   const tmux = (...words: string[]): string | null => { const { status, stdout } = spawnSync("tmux", words, { encoding: "utf8", timeout: 5_000 }); return status === 0 ? stdout.trim() : null; };
-  if (tmux("list-sessions") === null) return null;
   // tmux 서버의 환경변수는 넘기지 않는다. env는 크롬으로 바뀌므로 창의 프로세스 번호가 곧 크롬의 번호다.
   const command = ["-i", ...Object.entries(env).map(([key, value]) => `${key}=${value}`), executablePath, ...args];
-  if (startTmuxSession(name, { cols: 80, rows: 24, cwd, env: {}, command: "/usr/bin/env", args: command }).status !== 0) return null;
+  if (startTmuxSession(name, { cols: 80, rows: 24, cwd, env: {}, command: "/usr/bin/env", args: command, existingServerOnly: true }).status !== 0) return null;
   const current = (): number => Number(tmux("display-message", "-p", "-t", exactTmuxTarget(name), "#{pane_pid}")) || 0;
   const pid = current();
   // 번호는 다른 프로그램이 다시 쓸 수 있어, 아직 그 창의 크롬일 때만 끝낸다.
@@ -210,7 +209,9 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       "about:blank",
     ];
     const throughTmux = options.throughTmux ?? (process.platform === "darwin" && !usesDirectTerminals());
-    chrome = (throughTmux ? startThroughTmux(`wam-browser-${port}`, profile, executablePath, args, env) : null) ?? startDirectly(executablePath, args, env);
+    chrome = throughTmux ? startThroughTmux(`wam-browser-${port}`, profile, executablePath, args, env) : null;
+    if (throughTmux && !chrome) log.warn("tmux가 꺼져 있어 브라우저를 직접 켭니다. 맥에서는 같은 네트워크의 기기에 접속하지 못할 수 있습니다.");
+    chrome ??= startDirectly(executablePath, args, env);
     const { pid } = chrome;
     const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid, url }), { mode: 0o600 });
     remember();

@@ -71,7 +71,7 @@ export class BrowserLinkService {
       if (order < (this.latest.get(key) ?? 0)) throw new Error("더 새로운 요청을 이미 받았습니다.");
       this.latest.set(key, order);
     }
-    const content = withoutOwnLogin(site === undefined ? rest : { ...rest, site }, this.dependencies.ownUrls);
+    const content = withoutOwnLogin(site === undefined ? rest : { ...rest, site, sender }, this.dependencies.ownUrls);
     if (link.node_id) await this.forward(link.node_id, link.project_id, content);
     else await this.dependencies.importLocal(link.project_id, content);
   }

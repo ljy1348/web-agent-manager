@@ -34,7 +34,7 @@ interface RemoteRow {
 }
 const NO_QUESTIONS_ANSWER = "이 작업에서는 부모 채팅에 물을 수 없습니다. 받은 자료만으로 답하고, 확인하지 못한 것은 못 했다고 적으세요.";
 
-interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean }
+interface RemoteReply { delegation?: Record<string, unknown>; result?: unknown; question?: { id: string; question: string }; error?: string; missing?: boolean; cancelled?: boolean }
 interface ProjectHint { name?: unknown; remoteUrl?: unknown; path?: unknown; optional?: unknown }
 
 interface RemoteDependencies {
@@ -160,7 +160,7 @@ export class RemoteDelegationService {
     return Boolean(this.row(delegationId));
   }
 
-  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string; workspaceFolder?: string; noQuestions?: boolean }): Promise<unknown> {
+  async send(params: Record<string, unknown>, context: { sourceChatId: number | null; depth: number; project: { id: number; name: string; path: string } | null; route?: WorkRouteResult; workspaceBranch?: string; workspaceFolder?: string; noQuestions?: boolean; valid?: () => boolean }): Promise<unknown> {
     const { database } = this.dependencies;
     const prompt = typeof params.prompt === "string" ? params.prompt.trim() : "";
     if (!prompt || prompt.length > 100_000) throw new Error("전달할 작업은 1자 이상 100,000자 이하여야 합니다.");
@@ -179,6 +179,7 @@ export class RemoteDelegationService {
       ...(context.workspaceBranch ? { workspaceBranch: context.workspaceBranch } : {}), ...(context.workspaceFolder ? { workspaceFolder: context.workspaceFolder } : {}), ...(context.noQuestions ? { noQuestions: true } : {}), ...(context.route?.reviewer ? { reviewer: true } : {}),
       parentLabel: context.sourceChatId ? `메인 WAM의 채팅 #${context.sourceChatId}` : "메인 WAM",
     };
+    if (context.valid?.() === false) throw new Error("그사이 멈춘 작업이라 맡기지 않았습니다.");
     const at = this.timestamp();
     database.prepare(`INSERT INTO remote_delegations(id, idempotency_key, source_chat_id, project_id, node_id, node_name, provider, prompt, request_json, route_json, status, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)`)
@@ -260,9 +261,11 @@ export class RemoteDelegationService {
     let reply: { status: number; body: RemoteReply };
     try {
       if (row.stop_requested_at && row.remote_chat_id && await this.closeChat(row)) return;
-      reply = row.remote_delegation_id
-        ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
-        : await this.call(row, "/agent-delegations/external", "POST", JSON.parse(row.request_json));
+      const request = JSON.parse(row.request_json) as { idempotencyKey: string };
+      // 시작했는지 모르는 작업을 멈출 때 시작 요청을 다시 보내면, 그때 처음 시작할 수 있다. 취소는 따로 알린다.
+      reply = row.remote_delegation_id ? await this.call(row, `/agent-delegations/external/${row.remote_delegation_id}`, "GET")
+        : row.stop_requested_at ? await this.call(row, "/agent-delegations/external/cancel", "POST", { idempotencyKey: request.idempotencyKey })
+          : await this.call(row, "/agent-delegations/external", "POST", request);
     } catch (error) {
       // 상태만 볼 수 있게 바뀐 컴퓨터도 여기로 온다(#275).
       if (first && !maybeDelivered(error)) return this.fail(id, `컴퓨터에 연결하지 못했습니다. ${(error as Error).message}`);
@@ -272,6 +275,7 @@ export class RemoteDelegationService {
     // 중간의 서버가 대신 답했거나, 이 연결로는 더 물을 수 없다는 답이다. 맡긴 작업이 어떻게 됐는지는 알 수 없다.
     if ([502, 503, 504].includes(status) || (!first && [401, 403].includes(status))) return this.unreachable(row);
     if (!body.delegation) {
+      if (row.stop_requested_at && !row.remote_delegation_id) return this.fail(id, body.cancelled ? "사용자가 멈췄습니다." : "멈췄습니다. 그 컴퓨터의 WAM이 옛 버전이라 이미 시작했는지는 확인하지 못했습니다. 그쪽 채팅 목록을 확인해 주세요.");
       if (row.status === "pending") return this.fail(id, body.error ?? "그 컴퓨터의 WAM이 작업 받기를 지원하지 않습니다. 같은 버전으로 업데이트해주세요.");
       if (body.missing) return this.fail(id, "맡긴 채팅이 그 컴퓨터에서 삭제됐습니다.");
       return;

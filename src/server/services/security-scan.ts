@@ -44,6 +44,8 @@ export type ScanStatus = "running" | "done" | "stopped" | "failed";
 interface Settings { depth: typeof SCAN_DEPTHS[number]["id"]; scope: "all" | "recent"; base: string | null; place: string; placeName: string; finders: Provider[]; judge: Provider | null; cores: number | null;
   // 검사하거나 다시 확인할 브랜치나 작업 폴더. 없으면 이 채팅의 폴더다(#262).
   code?: string | null;
+  // 검사를 시작할 때 이 코드가 있던 폴더와 같은 저장소의 작업 폴더들. 이 폴더들을 품은 바깥 폴더가 나중에 저장소가 되면 그 코드는 사용자가 고른 것이 아니다.
+  within?: string[];
   // 폴더마다 사용자가 보고 보내기로 한 커밋하지 않은 파일. 여기와 fixed에 없는 파일은 사본에 넣지 않는다.
   seen?: Record<string, string[]>;
   // 폴더마다 고치면서 바뀐 파일과 그 내용번호. 사용자가 본 것이 아니므로 회차마다 다시 견주고, 그 뒤에 내용이 바뀌었으면 사용자가 고친 것으로 본다.
@@ -265,9 +267,7 @@ export class SecurityScanService {
   private async afterFix(memory: Memory, settings: Settings, cwd: string): Promise<{ top: string; files: Map<string, string>; hidden: string[] }> {
     const others = await this.unseen(memory, settings.seen, cwd); const entries = await snapshotEntries(cwd); const carried = await this.carried(memory, settings.seen, cwd, entries);
     const top = await folderName(cwd); const seen = new Set(settings.seen?.[top]); const files = [...entries.keys()];
-    // 고치는 사이 바깥 폴더가 저장소가 됐으면 무엇이 원래 있었는지 알 수 없어, 보고 고른 것만 보낸다.
-    const swallowed = Object.keys(settings.before ?? {}).some((folder) => folder.startsWith(`${top}/`)) && !(top in (settings.before ?? {}));
-    const before = !settings.before || swallowed ? null : top in settings.before ? settings.before[top] : { files: [], outside: [] };
+    const before = !settings.before ? null : top in settings.before ? settings.before[top] : { files: [], outside: [] };
     // .gitignore가 바뀌면 원래 있던 무시된 파일이 새 파일처럼 나타나므로 그때 무시된 것도 견준다.
     const old = before && within([...before.files, ...before.outside]);
     const allowed = (file: string): boolean => !carried.has(file) && (seen.has(file) || (old !== null && !old(file) && !others.named(file)));
@@ -364,11 +364,14 @@ export class SecurityScanService {
     const hidden = source.ref || Array.isArray(input.files) ? [] : await snapshotChanges(source.cwd);
     if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
     await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
-    const settings: Settings = { code: source.code, seen: source.ref ? {} : { [await folderName(source.cwd)]: files }, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
+    const settings: Settings = { code: source.code, within: await this.places(source.cwd), seen: source.ref ? {} : { [await folderName(source.cwd)]: files }, depth: depth.id, scope: base ? "recent" : "all", base, place, placeName: computer.name, finders, judge: judge as Provider | null, cores: place ? await this.dependencies.computerCores?.(place).catch(() => null) ?? null : null };
     const quick = depth.areas === 1; const id = crypto.randomUUID(); const run: Run = { id, run_id: crypto.randomUUID() };
     const tasks = quick ? finders.map((finder) => this.task(place, "전체", finder)) : [this.task(place, "위험한 곳 정리", finders[0])];
+    const head = await headCommit(source.cwd, source.ref ?? "HEAD");
+    // 준비하는 사이 다른 화면에서 먼저 시작했을 수 있다. 여기부터는 기다리지 않는다.
+    if (this.running(chatId)) throw fail("이미 검사하고 있습니다.", 409);
     database.prepare("INSERT INTO security_scans(id, run_id, chat_id, settings_json, head_commit, phase, tasks_json, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(id, run.run_id, chatId, JSON.stringify(settings), await headCommit(source.cwd, source.ref ?? "HEAD"), quick ? "find" : "map", JSON.stringify(tasks), user.id, this.timestamp());
+      .run(id, run.run_id, chatId, JSON.stringify(settings), head, quick ? "find" : "map", JSON.stringify(tasks), user.id, this.timestamp());
     this.noteHidden(run, hidden, Array.isArray(input.files) ? [] : found.shown);
     writeAudit(database, user.id, "chat.security_scan.start", "chat", chatId, { scanId: id, depth: depth.id, finders, scope: settings.scope, remote: Boolean(place) });
     void this.advanceAll().catch(() => undefined);
@@ -389,16 +392,24 @@ export class SecurityScanService {
     const files = this.shown(input);
     await this.checkSource(source, null, files);
     const hidden = source.ref || Array.isArray(input.files) ? [] : await snapshotChanges(source.cwd); const top = await folderName(source.cwd);
-    const past = this.settings(row); const memory = await this.memory(source.cwd); const found = await this.heldIn(memory, past.seen, source); const choice = await this.chosenIds(memory, source, files, found.held);
-    if (this.running(chatId)) throw fail("진행 중인 검사가 끝난 뒤 다시 확인할 수 있습니다.", 409);
-    const findings = this.findings(this.find(row.id)!); const ids = Array.isArray(input.ids) && input.ids.length ? input.ids.map(Number) : findings.map((item) => item.id);
-    const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
-    if (!chosen.length) throw fail("다시 확인할 항목이 없습니다.", 400);
+    const memory = await this.memory(source.cwd); const found = await this.heldIn(memory, this.settings(row).seen, source); const choice = await this.chosenIds(memory, source, files, found.held); const known = await this.places(source.cwd);
+    // 지금 결과에서 다시 확인할 것을 고른다. 준비하는 사이 사용자가 항목을 빼거나 다른 화면에서 먼저 시작했을 수 있어, 적기 직전에 다시 부르고 그 뒤로는 기다리지 않는다.
+    const pick = (): { past: Settings; findings: Finding[]; chosen: Finding[] } => {
+      const now = this.latestRow(chatId);
+      if (!now || now.status === "running") throw fail("진행 중인 검사가 끝난 뒤 다시 확인할 수 있습니다.", 409);
+      if (now.id !== row.id) throw fail("그사이 새로 검사했습니다. 결과를 확인한 뒤 다시 눌러주세요.", 409);
+      const findings = this.findings(now); const ids = Array.isArray(input.ids) && input.ids.length ? input.ids.map(Number) : findings.map((item) => item.id);
+      const chosen = findings.filter((item) => ids.includes(item.id) && item.status !== "false" && item.retest !== "fixed");
+      if (!chosen.length) throw fail("다시 확인할 항목이 없습니다.", 400);
+      return { past: this.settings(now), findings, chosen };
+    };
+    pick();
     await this.remember(source, { held: found.held, unseen: found.unseen, ...choice }, files);
+    const { past, findings, chosen } = pick();
     for (const item of chosen) Object.assign(item, { ...FRESH, reply: item.reply, retest: "fixing" });
     const run: Run = { id: row.id, run_id: crypto.randomUUID() };
     database.prepare("UPDATE security_scans SET status = 'running', run_id = ?, phase = 'retest', repeat = 0, round = 1, settings_json = ?, tasks_json = ?, findings_json = ?, prompt = '', prompt_at = NULL, idle_since = NULL, detail = '', ended_at = NULL WHERE id = ? AND status <> 'running'")
-      .run(run.run_id, JSON.stringify({ ...past, code: source.code, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, fixed: { ...past.fixed, ...(source.ref ? {} : { [top]: {} }) } }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인", true)), JSON.stringify(findings), row.id);
+      .run(run.run_id, JSON.stringify({ ...past, code: source.code, within: known, seen: { ...past.seen, ...(source.ref ? {} : { [top]: files }) }, fixed: { ...past.fixed, ...(source.ref ? {} : { [top]: {} }) } }), JSON.stringify(this.judgeTasks(row, chosen, "다시 확인", true)), JSON.stringify(findings), row.id);
     this.noteHidden(run, hidden, Array.isArray(input.files) ? [] : found.shown);
     writeAudit(database, user.id, "chat.security_scan.retest", "chat", chatId, { scanId: row.id, count: chosen.length });
     void this.advanceAll().catch(() => undefined);
@@ -509,10 +520,24 @@ export class SecurityScanService {
     if (fs.existsSync(scanFolder)) for (const name of fs.readdirSync(scanFolder)) if (name.startsWith(this.copyName(run))) fs.rmSync(path.join(scanFolder, name), { force: true });
   }
 
+  // 검사하는 동안 바깥 폴더가 저장소가 되면 커밋된 다른 폴더의 파일과 보내지 않기로 한 파일까지 따라 나간다. 무엇을 보내도 되는지 알 수 없으므로 멈춘다.
+  private assertWithin({ within: known, before }: Settings, top: string): void {
+    const folders = known ?? Object.keys(before ?? {});
+    if (folders.includes(top) || !folders.some((folder) => folder.startsWith(`${top}/`))) return;
+    throw new Error("검사하던 폴더가 그사이 바깥 폴더의 Git 저장소에 들어갔습니다. 고르지 않은 파일까지 보내지 않도록 멈췄습니다. 보낼 파일을 확인한 뒤 새로 검사해 주세요.");
+  }
+
+  // 검사할 코드가 있는 폴더와 같은 저장소의 작업 폴더들
+  private async places(cwd: string): Promise<string[]> {
+    const folders = (await codePlaces(cwd)).flatMap((item) => item.folder && fs.existsSync(path.join(item.folder, ".git")) ? [item.folder] : []);
+    return [...new Set(await Promise.all([cwd, ...folders].map(folderName)))];
+  }
+
   // 검사 채팅에 보낼 사본을 만든다.
   private async snapshot(row: ScanRow, settings: Settings, source: { cwd: string; ref: string | null }): Promise<string> {
     const ref = source.ref ?? "HEAD";
     for (let attempt = 0; attempt < 5; attempt += 1) {
+      this.assertWithin(settings, await folderName(source.cwd));
       const head = await headCommit(source.cwd, ref); const memory = await this.memory(source.cwd); const { held, unseen, shown } = await this.heldIn(memory, settings.seen, source);
       const top = await folderName(source.cwd); const allowed = [...settings.seen?.[top] ?? [], ...Object.keys(settings.fixed?.[top] ?? {})];
       const entries = source.ref || !allowed.length ? new Map<string, string>() : await snapshotEntries(source.cwd); const carried = await this.carried(memory, settings.seen, source.cwd, entries);
@@ -528,10 +553,11 @@ export class SecurityScanService {
     throw new Error("사본을 만드는 동안 코드가 계속 바뀌어 멈췄습니다. 작업이 끝난 뒤 다시 눌러주세요.");
   }
 
-  // 검사 채팅에 시키는 일은 모두 여기를 지난다. 멈춘 실행의 일은 시작하지 않는다.
+  // 검사 채팅에 시키는 일은 모두 여기를 지난다. 멈춘 실행의 일은 시작하지 않는다. 준비하는 사이 멈출 수 있어, 확인하는 방법을 실제로 시작하는 곳까지 넘긴다.
   private async ask(run: Run, request: VerificationRequest): Promise<DelegationState> {
-    if (!this.alive(run)) throw new Error("검사를 멈췄습니다.");
-    return await this.dependencies.startVerification(request) as DelegationState;
+    const valid = (): boolean => this.alive(run);
+    if (!valid()) throw new Error("검사를 멈췄습니다.");
+    return await this.dependencies.startVerification({ ...request, valid }) as DelegationState;
   }
 
   private async openTask(row: ScanRow, task: Task, bundle: string, tasks: Task[], findings: Finding[]): Promise<void> {
@@ -708,7 +734,7 @@ export class SecurityScanService {
       const before = await this.uncommitted(places, settings, base);
       await this.remember({ cwd }, { earlier: before, heads: base }, [], await this.settled(memory, before, new Map(await Promise.all(places.map(async (folder) => [await folderName(folder), folder] as const)))));
       if (!this.update(row, { prompt, prompt_at: this.timestamp(), settings_json: JSON.stringify({ ...settings, folders: settings.folders ?? folders, before: Object.fromEntries(Object.entries(before).map(([top, item]) => [top, { ...item, marks: undefined }])) }) })) return;
-      const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
+      const delivered = await this.dependencies.sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null, () => this.alive(row));
       this.update(row, delivered ? { prompt: delivered } : { prompt: "", prompt_at: null });
       return;
     }
@@ -856,7 +882,7 @@ export class SecurityScanService {
 
   private view(row: ScanRow): ScanView {
     // 파일 목록은 길고 화면에 쓰지 않는다.
-    const { seen: _seen, fixed: _fixed, before: _before, ...settings } = this.settings(row);
+    const { seen: _seen, fixed: _fixed, before: _before, within: _within, ...settings } = this.settings(row);
     return {
       id: row.id, status: row.status, phase: row.phase, settings, findings: this.findings(row).sort((left, right) => SEVERITIES.indexOf(left.severity) - SEVERITIES.indexOf(right.severity)), overview: row.overview,
       notes: JSON.parse(row.notes_json) as string[], repeat: row.repeat === 1, round: row.round, detail: row.detail, createdAt: row.created_at, endedAt: row.ended_at, tasks: this.tasks(row).map(({ name, provider, state, place, chatId, declined, error, attention }) => ({ name, provider, state, place, chatId, declined, error, attention })),

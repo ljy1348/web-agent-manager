@@ -1,6 +1,8 @@
 import fs from "node:fs";
+import { execFileSync } from "node:child_process";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { normalizeGitRemote } from "../src/server/services/remote-delegation";
+import { exportHead } from "../src/server/services/task-workspaces";
 import { parseRoutingSettings } from "../src/server/services/work-router";
 import { connect, installation, runCleanups, type Installation, type Sent } from "./support/two-computers";
 
@@ -150,6 +152,63 @@ describe("다른 컴퓨터에 작업 맡기기 #168", () => {
     link.online = true;
     expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } });
     expect(pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get()).toEqual({ count: 1 }); expect(pc.state.received).toHaveLength(1);
+  });
+
+  const chatCount = (): number => (pc.database.prepare("SELECT COUNT(*) AS count FROM chats").get() as { count: number }).count;
+  it("닿았는지 모르는 작업을 멈추면 시작 요청을 다시 보내지 않고, 늦게 도착한 시작도 실행하지 않는다", async () => {
+    link.lost = true; const sent = await send(); link.lost = false;
+    expect(await main.remote.stop(sent.delegation.id)).toBe(true);
+    expect(await main.remote.status({ delegationId: sent.delegation.id })).toMatchObject({ delegation: { status: "failed", error: "사용자가 멈췄습니다." } });
+    const { request_json } = main.database.prepare("SELECT request_json FROM remote_delegations").get() as { request_json: string };
+    expect((await call("/agent-delegations/external", "POST", JSON.parse(request_json))).status).toBe(400);
+    expect(chatCount()).toBe(0); expect(pc.state.received).toEqual([]);
+  });
+
+  it("답만 잃은 작업을 멈추면 이미 시작한 채팅을 닫고, 취소를 모르는 옛 버전이면 확인하지 못했다고 알린다", async () => {
+    pc.state.reply = () => null;
+    link.cut = true; const sent = await send(); link.cut = false;
+    await main.remote.stop(sent.delegation.id);
+    expect(pc.state.stopped).toHaveLength(1); expect(chatCount()).toBe(1);
+    link.lost = true; const old = await send({ idempotencyKey: "old" }); link.lost = false; link.supported = false;
+    await main.remote.stop(old.delegation.id);
+    expect(await main.remote.status({ delegationId: old.delegation.id })).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("확인하지 못했습니다") } });
+    expect(chatCount()).toBe(1);
+  });
+
+  it("준비하는 사이 취소하면 채팅을 만들지 않는다", async () => {
+    const bridge = pc.bridge(); const body = { idempotencyKey: "main:late", prompt: "테스트를 고쳐 주세요.", depth: 1, provider: "codex", parentLabel: "메인 WAM", project: { name: "shop", remote: "github.com/team/shop" } };
+    const starting = expect(bridge.receiveExternal(body)).rejects.toThrow("취소한 작업");
+    expect(await bridge.cancelExternal("main:late")).toEqual({ cancelled: true });
+    await starting; expect(chatCount()).toBe(0);
+  });
+
+  it("코드를 보내는 사이 멈춘 확인은 맡기지 않는다", async () => {
+    let running = true; const request = main.federation.request;
+    main.federation.request = async (...args) => { const reply = await request(...args); if (args[1].endsWith("/workspaces/receive")) running = false; return reply; };
+    const folder = main.directory(1);
+    for (const args of [["config", "user.email", "a@example.com"], ["config", "user.name", "a"], ["commit", "-q", "--allow-empty", "-m", "처음"]]) execFileSync("git", ["-C", folder, ...args]);
+    const bundle = await exportHead(folder);
+    await expect((main.bridge as unknown as { startVerification(request: unknown): Promise<unknown> }).startVerification({ chatId: 7, place: "node-1", branch: "wam/12345678/scan-1", bundle, prompt: "확인", provider: "codex", key: "scan:1", valid: () => running })).rejects.toThrow("그사이 멈춘");
+    expect(running).toBe(false); expect(chatCount()).toBe(0); expect(main.database.prepare("SELECT * FROM remote_delegations").all()).toEqual([]);
+  });
+
+  it("첫 답을 잃은 뒤 저쪽 프로젝트를 빼도 이미 시작한 작업의 결과를 가져온다", async () => {
+    link.cut = true; const sent = await send(); link.cut = false;
+    pc.database.prepare("UPDATE projects SET active = 0").run();
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "completed" }, result: { response: "끝냈습니다" } }); expect(chatCount()).toBe(1);
+  });
+
+  it("첫 답을 잃은 리뷰가 한도로 멈춰도 저쪽에서 또 시작하지 않고, 다시 맡기면 다음 순위로 간다", async () => {
+    main.router(main.federation).saveReviewModels(["gpt-6.3-astra", "gpt-6.1-terra"].map((model) => ({ provider: "codex", model, effort: null })));
+    pc.state.reply = () => null;
+    const review = () => send({ provider: undefined, work: { kind: "review", difficulty: "medium" }, idempotencyKey: "review" }) as Promise<Sent & { route: Record<string, unknown> }>;
+    const request = main.federation.request;
+    main.federation.request = async (...args) => { link.cut = args[1] === "/agent-delegations/external"; try { return await request(...args); } finally { link.cut = false; } };
+    const sent = await review(); main.federation.request = request;
+    pc.database.prepare("INSERT INTO rate_limit_waits(chat_id, provider) SELECT id, 'codex' FROM chats").run();
+    const { id } = pc.database.prepare("SELECT id FROM delegations").get() as { id: string }; await pc.bridge().externalStatus(id);
+    expect(await wait(sent.delegation.id)).toMatchObject({ delegation: { status: "failed", error: expect.stringContaining("한도가 끝나") } }); expect(chatCount()).toBe(1);
+    expect((await review()).route).toMatchObject({ reviewer: 2 }); expect(chatCount()).toBe(2);
   });
 
   it("처음부터 거절당한 작업은 시작되지 않았으므로 바로 알린다 (#275)", async () => {

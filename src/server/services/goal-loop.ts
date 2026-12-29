@@ -133,8 +133,9 @@ export class GoalLoopService {
     if (row.phase === "sending") {
       const round = row.round + 1; const prompt = workPrompt({ ...row, round });
       // 보내는 도중 서버가 꺼져도 같은 글을 두 번 보내지 않게 먼저 적는다.
-      if (!this.update(row.id, { phase: "working", round, prompt, prompt_at: this.timestamp(), idle_since: null })) return;
-      const delivered = await sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null);
+      const promptAt = this.timestamp();
+      if (!this.update(row.id, { phase: "working", round, prompt, prompt_at: promptAt, idle_since: null })) return;
+      const delivered = await sessions.deliverPromptIfRunning?.(row.chat_id, prompt, null, () => { const now = this.find(row.id); return now?.status === "running" && now.prompt_at === promptAt; });
       this.update(row.id, delivered ? { prompt: delivered } : { phase: "sending", round: row.round });
       return;
     }

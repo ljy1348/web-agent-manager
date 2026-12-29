@@ -890,6 +890,12 @@ CREATE TABLE IF NOT EXISTS delegations (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 메인이 취소한 작업의 요청 키. 취소보다 늦게 도착한 시작 요청을 실행하지 않게 남긴다.
+CREATE TABLE IF NOT EXISTS cancelled_delegations (
+  idempotency_key TEXT PRIMARY KEY,
+  cancelled_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 -- 코드 리뷰에 쓸 모델의 기본값(#316). 순서대로 1순위와 2순위다.
 CREATE TABLE IF NOT EXISTS review_model_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
