@@ -47,3 +47,17 @@ describe("headless 터미널 화면", () => {
     screen.dispose();
   });
 });
+
+it("전체 화면 프로그램이 떠 있을 때 새로 연 화면도, 닫으면 원래 셸 화면으로 돌아간다(#313)", async () => {
+  const write = (screen: TerminalScreen, data: string): Promise<void> => new Promise((resolve) => screen.write(data, resolve));
+  const source = new TerminalScreen({ cols: 40, rows: 5 });
+  await write(source, "one\r\ntwo\r\n$ vim");
+  expect(source.beforeFullScreen()).toBe("");
+  await write(source, "\x1b[?1049h\x1b[2J\x1b[Heditor");
+  const copy = new TerminalScreen({ cols: 40, rows: 5 });
+  await write(copy, `\x1bc${source.beforeFullScreen()}${source.ansiSnapshot()}`);
+  expect(copy.text()).toBe("editor");
+  await write(copy, "\x1b[?1049l!");
+  expect(copy.text()).toBe("one\ntwo\n$ vim!");
+  source.dispose(); copy.dispose();
+});

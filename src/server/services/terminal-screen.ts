@@ -106,6 +106,15 @@ export class TerminalScreen {
     return `\u001b[?9;1000;1002;1003;1006l${mouse ? `\u001b[?1006h\u001b[?${mouse}h` : ""}\u001b[?2004${bracketedPasteMode ? "h" : "l"}\u001b[?1${applicationCursorKeysMode ? "h" : "l"}`;
   }
 
+  // 전체 화면 프로그램이 떠 있으면, 그 뒤에 가려진 셸 화면을 그리고 전체 화면으로 들어가는 문자열을 준다.
+  beforeFullScreen(): string {
+    const { active, normal } = this.terminal.buffer;
+    if (active.type !== "alternate") return "";
+    const lines: string[] = [];
+    for (let row = 0; row < normal.baseY + this.terminal.rows; row += 1) lines.push(normal.getLine(row)?.translateToString(true).trimEnd() ?? "");
+    return `${lines.join("\r\n")}\u001b[${normal.cursorY + 1};${normal.cursorX + 1}H\u001b[?1049h`;
+  }
+
   // 새 xterm 클라이언트가 같은 화면·커서에서 실시간 ANSI 스트림을 이어받도록 초기 프레임을 만든다.
   ansiSnapshot(): string {
     const buffer = this.terminal.buffer.active;
