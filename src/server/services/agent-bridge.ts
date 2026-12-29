@@ -828,15 +828,16 @@ export class AgentBridge {
     return PROVIDER_IDS.find((id) => id !== provider && this.isSupportedProvider(id) && isProviderEnabled(this.dependencies.database, id) && used.get(id)) ?? provider;
   }
 
-  // 이번 위임 프롬프트에 대한 턴이 실제로 끝났는지 확인한다.
-  private hasDelegationTurnEnded(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[], stop: LimitStop | null): boolean {
-    if (resultMessages.some((message) => message.role === "assistant" && message.kind === "turn_end")) return true;
+  // 이번 위임 프롬프트에 대한 턴이 끝난 시각. 아직이면 null이다. Claude는 메시지로, 나머지는 세션의 종료 시각으로 끝을 남긴다.
+  private delegationTurnEndedAt(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[], stop: LimitStop | null): string | null {
+    const end = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.kind === "turn_end");
+    if (end) return end.createdAt;
     const current = session?.turnEndedAt ?? null;
-    if (!current) return false;
-    if (stop) return current !== stop.turnEndedAt;
+    if (!current) return null;
+    if (stop) return current !== stop.turnEndedAt ? current : null;
     // 재시작으로 전달 시점의 기준을 잃었으면 프롬프트 시각과 비교한다. 같은 자식을 다시 쓰면 앞선 턴의 종료 시각이 남아 있다.
-    if (!this.turnEndedAtAtDelivery.has(delegationId)) return !(Date.parse(current) < Date.parse(promptAt));
-    return current !== this.turnEndedAtAtDelivery.get(delegationId);
+    if (!this.turnEndedAtAtDelivery.has(delegationId)) return Date.parse(current) < Date.parse(promptAt) ? null : current;
+    return current !== this.turnEndedAtAtDelivery.get(delegationId) ? current : null;
   }
 
   // 현재 세션 문맥을 만료 시각이 있는 불변 스냅샷으로 저장한다.
@@ -1107,11 +1108,11 @@ export class AgentBridge {
     const response = [...fresh].reverse().find((message) => message.role === "assistant" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257).
     const failure = turnError(fresh);
-    const ended = promptIndex >= 0 && this.hasDelegationTurnEnded(delegationId, session, added[promptIndex].createdAt, fresh, stop);
-    const limit = endedByLimit(ended ? session! : {}, fresh);
-    const limited = this.settleLimit(delegation, chat, { ended, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
+    const endedAt = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) : null;
+    const limit = endedByLimit(endedAt ? session! : {}, fresh);
+    const limited = this.settleLimit(delegation, chat, { endedAt, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
     if (limited === "failed") return this.getDelegation({ delegationId });
-    if ((response || failure) && ended && limited === "none"
+    if ((response || failure) && endedAt && limited === "none"
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       const result = {
         response: response?.content ?? `오류로 끝났습니다. ${failure}`,
@@ -1141,24 +1142,24 @@ export class AgentBridge {
 
   // 한도로 멈춘 위임을 기다릴지 끝낼지 여기서만 정한다(#316). 멈춘 것을 알면 그 지점과 시각을 위임에 남기고, 그 뒤로는 남긴 것만 본다.
   // 사용자가 정한 리뷰 모델이면 바로 끝내 다음 순위로 가게 하고, 다른 위임은 풀리기를 기다리다 기한이 지나면 끝낸다.
-  private settleLimit(delegation: BridgeDelegation, chat: BridgeChat, turn: { ended: boolean; turnEndedAt: string | null; messageId: string | null; failed: boolean }, stop: LimitStop | null, limit: ReturnType<typeof endedByLimit>): "none" | "waiting" | "failed" {
+  private settleLimit(delegation: BridgeDelegation, chat: BridgeChat, turn: { endedAt: string | null; turnEndedAt: string | null; messageId: string | null; failed: boolean }, stop: LimitStop | null, limit: ReturnType<typeof endedByLimit>): "none" | "waiting" | "failed" {
     const { database, sessions } = this.dependencies;
     const now = new Date();
     const row = database.prepare("SELECT resume_after, created_at FROM rate_limit_waits WHERE chat_id = ?").get(chat.id) as { resume_after: string | null; created_at: string } | undefined;
     const waitedAt = row ? new Date(`${row.created_at.replace(" ", "T")}Z`) : null;
-    const endedAt = turn.ended && turn.turnEndedAt ? Date.parse(turn.turnEndedAt) : NaN;
+    const endedAt = Date.parse(turn.endedAt ?? "");
     // 대기에 오른 뒤 한참 지나 정상으로 끝난 턴은 사용자가 직접 이어서 한 것이다.
     const wait = waitedAt && (turn.failed || !(endedAt > waitedAt.getTime() + LIMIT_SCREEN_SLACK_MS)) ? row : undefined;
     let current = stop;
     if (limit || wait) {
       const reset = wait?.resume_after ?? (limit && parseLimitResetTime(limit.notice, new Date(limit.at))?.toISOString()) ?? null;
       // 이어서 하다 다시 멈췄을 때만 지점을 옮긴다. 일하는 중에 옮기면 그사이 나온 답을 놓친다.
-      if (!stop || ((limit || turn.ended) && (stop.messageId !== turn.messageId || stop.turnEndedAt !== turn.turnEndedAt))) {
+      if (!stop || ((limit || turn.endedAt) && (stop.messageId !== turn.messageId || stop.turnEndedAt !== turn.turnEndedAt))) {
         current = { messageId: turn.messageId, turnEndedAt: turn.turnEndedAt, at: limit?.at ?? waitedAt!.toISOString(), resetAt: reset };
       }
-    } else if (!stop || turn.ended) {
+    } else if (!stop || turn.endedAt) {
       // 사용자가 직접 이어서 끝냈으면 남은 대기로 "계속"을 또 보내지 않는다.
-      if (row && turn.ended) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, row.created_at);
+      if (row && turn.endedAt) database.prepare("DELETE FROM rate_limit_waits WHERE chat_id = ? AND created_at = ?").run(chat.id, row.created_at);
       return SCREEN_LIMIT_PROVIDERS.has(chat.provider) && now.getTime() - endedAt < LIMIT_SCREEN_DELAY_MS ? "waiting" : "none";
     }
     // 여기부터는 한도로 멈춰 있고, 멈춘 지점 뒤에 끝난 턴이 없다.

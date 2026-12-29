@@ -227,7 +227,8 @@ describe("코드 리뷰 모델", () => {
   });
 
   // 재개 서비스는 "계속"을 넣기 전에 대기 목록에서 지운다. 넣지 못했거나 아직 답이 없을 때 부모가 물을 수 있다.
-  it.each(["claude", "codex", "grok", "antigravity"])("%s 위임은 재개하려는 사이에도 멈추기 전의 설명을 답으로 돌려주지 않는다", async (provider) => {
+  // 사용자가 직접 이어서 끝냈으면(manual) 대기가 남아 있어도 그 답이 결과이고, 남은 대기는 지운다.
+  it.each(["claude", "codex", "grok", "antigravity"].flatMap((provider) => [[provider, false], [provider, true]] as const))("%s 위임은 재개하려는 사이에도 멈추기 전의 설명을 답으로 돌려주지 않는다 (직접 이어서 함: %s)", async (provider, manual) => {
     const { delegation } = await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, projectId: 1, prompt: "구현", provider: "codex", createNew: true, idempotencyKey: "gap" } }) as any;
     const child = Number(delegation.target_chat_id);
     database.prepare("UPDATE chats SET provider = ?, history_file = '/x' WHERE id = ?").run(provider, child);
@@ -244,13 +245,14 @@ describe("코드 리뷰 모델", () => {
     const settleAt = async (minutes: number) => { time = start + minutes * 60_000; vi.setSystemTime(time); return await bridge.settleOpenDelegations(); };
     try {
       expect(await settleAt(10)).toBe(0);
-      database.exec("DELETE FROM rate_limit_waits");
+      if (!manual) database.exec("DELETE FROM rate_limit_waits");
       expect(await settleAt(11)).toBe(0);
       say("user", "계속");
       expect(await settleAt(12)).toBe(0);
       say("assistant", "끝냈습니다.", true);
       expect(await settleAt(13)).toBe(1);
       expect(await wait(delegation.id)).toMatchObject({ result: { response: "끝냈습니다." } });
+      expect(database.prepare("SELECT COUNT(*) AS count FROM rate_limit_waits").get()).toEqual({ count: 0 });
     } finally { vi.useRealTimers(); }
   });
 
