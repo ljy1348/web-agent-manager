@@ -24,6 +24,8 @@ const APPROVAL_WAIT_MS = 25_000;
 // 도구의 제한 시간 안에 답하도록, 앞선 요청을 이보다 오래 기다린 요청은 실행하지 않는다.
 const QUEUE_WAIT_MS = 25_000;
 const APPROVAL_LIFE_MS = 10 * 60_000;
+// 받은 답은 에이전트가 같은 요청을 다시 부를 때까지만 남긴다.
+const DECISION_LIFE_MS = 2 * 60_000;
 const SWEEP_MS = 60_000;
 const USER_TYPING_MS = 2_000;
 const SETTLE_MS = 3_000;
@@ -45,8 +47,8 @@ interface ShellRow { id: string; project_id: number; number: number; cwd: string
 // 입력줄에 남은 글. 숫자는 그 채팅의 에이전트가 넣고 아직 실행하지 않은 것이고, unknown은 서버를 다시 켜 알 수 없는 것이다.
 type Unsent = "user" | "unknown" | number | null;
 // 화면마다 따로 붙어 크기와 지난 출력이 서로 섞이지 않는다. 직접 띄운 터미널은 연결 하나를 나눠 본다.
-interface Viewer { client: IPty | null; cols: number; rows: number; held: boolean }
-interface PendingApproval extends ShellApproval { shellId: string; signature: string; expiresAt: number; decision?: "allow" | "deny"; settle: Array<() => void> }
+interface Viewer { client: IPty | null; cols: number; rows: number; held: boolean; lost: number }
+interface PendingApproval extends ShellApproval { projectId: number; shellId: string; always?: boolean; signature: string; expiresAt: number; decision?: "allow" | "deny"; settle: Array<() => void> }
 
 // 켜져 있는 터미널의 실행 중 상태. 서버를 다시 켜면 tmux에 남은 터미널에 새로 붙는다.
 interface Live {
@@ -54,6 +56,8 @@ interface Live {
   // 직접 띄운 터미널만 쓴다. 다시 열 때 되돌려 줄 출력과 에이전트가 읽을 화면이다.
   screen: TerminalScreen | null;
   replay: string;
+  // 앞부분이 잘려 나가 되돌려 준 출력만으로는 지금 화면이 되지 않는다.
+  cut: boolean;
   cols: number;
   rows: number;
   lastUserInputAt: number;
@@ -61,6 +65,8 @@ interface Live {
   typing: Unsent;
   scrolled: boolean;
   queue: Promise<unknown>;
+  // 넣었지만 결과를 돌려주기 전에 도구의 연결이 끊긴 요청. 다시 부르면 또 넣지 않고 화면만 준다.
+  unanswered: { signature: string; at: number } | null;
 }
 
 export interface ShellTransport {
@@ -101,11 +107,11 @@ export function hidesInput(stty: string): boolean {
 // 사용자가 보낸 키를 보고, 입력창에 쓰다 만 글이 남았는지 어림한다.
 export function leavesUnsentText(data: string, before: boolean): boolean {
   // 지난 명령 불러오기, 자동 완성, 붙여넣기 뒤에는 무엇이 남았는지 알 수 없어 남은 것으로 본다.
-  const tail = data.slice(Math.max(...["\r", "\n", "\x03", "\x15"].map((key) => data.lastIndexOf(key))) + 1);
+  const tail = data.slice(Math.max(...["\r", "\n", "\x03"].map((key) => data.lastIndexOf(key))) + 1);
   if (/\x1b(?:\[|O)[AB]|\x1b\[201~|[\t\x0e\x10\x12\x19]/.test(tail)) return true;
-  // 그 밖의 방향키 같은 제어 신호는 글이 아니다.
+  // 그 밖의 방향키 같은 제어 신호는 글이 아니다. Ctrl+U는 커서 앞만 지우기도 해 비운 것으로 보지 않는다.
   const text = data.replace(/\x1b(?:\[[0-?]*[ -/]*[@-~]|O.|.)?/g, "");
-  const sent = Math.max(text.lastIndexOf("\r"), text.lastIndexOf("\n"), text.lastIndexOf("\x03"), text.lastIndexOf("\x15"));
+  const sent = Math.max(text.lastIndexOf("\r"), text.lastIndexOf("\n"), text.lastIndexOf("\x03"));
   const rest = text.slice(sent + 1);
   return /[^\x00-\x1f\x7f]/.test(rest) || sent < 0 && before;
 }
@@ -118,7 +124,8 @@ const clamp = (value: unknown, min: number, max: number, fallback: number): numb
 // 채팅 옆에서 사용자가 명령을 실행하고 에이전트가 함께 보는 터미널(#313). 프로젝트의 채팅이 함께 쓴다.
 export class ChatShellService {
   private readonly live = new Map<string, Live>();
-  private readonly approvals = new Map<number, PendingApproval>();
+  // 터미널마다 하나씩 받고, 화면에는 프로젝트에서 먼저 온 것부터 보인다.
+  private readonly approvals = new Map<string, PendingApproval>();
   // 사용자가 "이 채팅은 계속 허용"한 "채팅 터미널". 서버를 다시 켜면 다시 묻는다.
   private readonly allowed = new Set<string>();
   private readonly lastUsed = new Map<number, string>();
@@ -156,9 +163,12 @@ export class ChatShellService {
       } catch (error) { this.live.delete(id); throw error; }
       live.screen = new TerminalScreen({ cols: live.cols, rows: live.rows, scrollback: MAX_LINES });
       child.onData((data) => {
-        live.replay = `${live.replay}${data}`.slice(-REPLAY_CHARS);
-        live.screen?.write(data);
-        for (const [key, viewer] of live.viewers) if (!viewer.held) this.send(row, live, key, viewer, data);
+        // 화면에 반영한 순서대로 보내야, 다시 그린 화면과 그 뒤의 출력이 빠짐없이 이어진다.
+        live.screen?.write(data, () => {
+          live.replay += data;
+          if (live.replay.length > REPLAY_CHARS) { live.replay = live.replay.slice(-REPLAY_CHARS); live.cut = true; }
+          for (const [key, viewer] of live.viewers) if (!viewer.held) this.send(row, live, key, viewer, data);
+        });
       });
       child.onExit(() => this.forget(row));
     } else {
@@ -189,19 +199,21 @@ export class ChatShellService {
 
   decide(chatId: number, approvalId: unknown, decision: unknown, userId: number): ShellState {
     const projectId = this.projectOf(chatId);
-    const approval = this.approvals.get(projectId);
-    if (!approval || approval.id !== approvalId || approval.decision) throw new Error("이미 끝난 승인 요청입니다.");
+    const approval = [...this.approvals.values()].find((item) => item.projectId === projectId && item.id === approvalId);
+    if (!approval || approval.decision) throw new Error("이미 끝난 승인 요청입니다.");
     if (approval.chatId !== chatId) throw new Error("다른 채팅의 승인 요청입니다. 요청한 채팅을 확인해 주세요.");
     if (decision !== "deny" && decision !== "once" && decision !== "always") throw new Error("승인 여부를 확인해 주세요.");
     const target = this.row(approval.shellId);
     // 카드를 띄운 뒤 다른 프로그램이 열렸으면 사용자가 본 것과 다른 곳에 들어간다.
     if (decision !== "deny" && (approval.expiresAt < Date.now() || !target || this.command(target) !== approval.command)) {
-      this.dropApproval(projectId);
+      this.dropApproval(approval.shellId);
       this.publish(projectId);
       throw new Error("요청한 뒤 시간이 지났거나 터미널에서 도는 프로그램이 바뀌어 취소했습니다. AI가 다시 요청하면 확인해 주세요.");
     }
     writeAudit(this.dependencies.database, userId, "shell.approval", "chat", String(chatId), { number: approval.number, decision });
-    if (decision === "always") this.allowed.add(`${chatId} ${approval.shellId}`);
+    // 계속 허용은 이 요청을 실제로 넣을 때 적용한다. 그 전에 프로그램이 바뀌면 함께 취소된다.
+    approval.always = decision === "always";
+    approval.expiresAt = Math.min(approval.expiresAt, Date.now() + DECISION_LIFE_MS);
     approval.decision = decision === "deny" ? "deny" : "allow";
     for (const settle of approval.settle.splice(0)) settle();
     return this.publish(projectId);
@@ -213,15 +225,21 @@ export class ChatShellService {
     if (!row || !this.exists(row)) { if (row) this.forget(row); return; }
     const live = this.liveOf(row);
     this.release(live, key);
-    const viewer: Viewer = { client: null, cols: clamp(cols, SHELL_MIN_COLS, SHELL_MAX_COLS, DEFAULT_COLS), rows: clamp(rows, SHELL_MIN_ROWS, SHELL_MAX_ROWS, DEFAULT_ROWS), held: false };
+    const viewer: Viewer = { client: null, cols: clamp(cols, SHELL_MIN_COLS, SHELL_MAX_COLS, DEFAULT_COLS), rows: clamp(rows, SHELL_MIN_ROWS, SHELL_MAX_ROWS, DEFAULT_ROWS), held: false, lost: 0 };
     if (!live.viewers.size) { exitTmuxCopyMode(row.tmux_name); live.scrolled = false; }
     live.viewers.set(key, viewer);
     this.lastUsed.set(row.project_id, row.id);
     if (directTerminalExists(row.tmux_name)) {
+      viewer.held = true;
       this.fitDirect(row, live);
-      this.send(row, live, key, viewer, `\x1bc${live.replay}`);
+      this.redraw(row, live, key, viewer);
       return;
     }
+    this.attach(row, live, key, viewer);
+  }
+
+  // 화면 하나를 tmux에 붙인다. 연결만 끊기고 터미널은 살아 있으면 몇 번 다시 붙는다.
+  private attach(row: ShellRow, live: Live, key: object, viewer: Viewer): void {
     const client = pty.spawn("tmux", ["-u", "attach-session", "-t", exactTmuxTarget(row.tmux_name)], {
       name: "xterm-256color", cols: viewer.cols, rows: viewer.rows, cwd: os.homedir(), env: { ...process.env, TMUX: "", TERM: "xterm-256color" } as Record<string, string>,
     });
@@ -229,8 +247,11 @@ export class ChatShellService {
     client.onData((data) => { if (live.viewers.get(key) === viewer) this.send(row, live, key, viewer, data); });
     client.onExit(() => {
       if (live.viewers.get(key) !== viewer) return;
-      live.viewers.delete(key);
-      if (!this.exists(row)) this.forget(row);
+      viewer.client = null;
+      if (!this.exists(row)) { this.forget(row); return; }
+      viewer.lost += 1;
+      if (viewer.lost > 3) { live.viewers.delete(key); return; }
+      setTimeout(() => { if (!this.stopped && live.viewers.get(key) === viewer && this.row(row.id)) this.attach(row, live, key, viewer); }, 300 * viewer.lost).unref();
     });
   }
 
@@ -259,7 +280,7 @@ export class ChatShellService {
       if (!unsent) live.typing = null; else if (live.typing !== "unknown") live.typing = "user";
       this.lastUsed.set(row.project_id, row.id);
       // 사용자가 손을 대면 카드에 보인 상태가 아니므로, 답을 받았더라도 아직 넣지 않은 요청은 취소한다.
-      if (this.approvals.get(row.project_id)?.shellId === row.id) { this.dropApproval(row.project_id); this.publish(row.project_id); }
+      if (this.approvals.has(row.id)) { this.dropApproval(row.id); this.publish(row.project_id); }
     }
     target.write(data);
   }
@@ -307,11 +328,19 @@ export class ChatShellService {
     const live = this.liveOf(row);
     const pressed = typeof key === "string" ? key : null;
     const askedAt = Date.now();
+    const kind: ShellApproval["kind"] = pressed ? "key" : submit ? "run" : "text";
+    const input = pressed ?? String(text);
+    const signature = JSON.stringify([chatId, row.id, kind, input]);
     const task = live.queue.then(async () => {
       if (signal?.aborted || Date.now() - askedAt > QUEUE_WAIT_MS) throw new Error("앞선 터미널 요청을 기다리다 시간이 지나 넣지 않았습니다. 화면을 다시 읽고 시도해 주세요.");
+      const { unanswered } = live;
+      live.unanswered = null;
+      if (unanswered?.signature === signature && Date.now() - unanswered.at < DECISION_LIFE_MS) {
+        return { status: "already_sent", message: "같은 요청을 이미 터미널에 넣었고, 결과를 돌려주기 전에 연결이 끊겼습니다. 다시 넣지 않았으니 화면을 확인하세요. 한 번 더 실행하려면 다시 부르세요.", ...this.read(row, this.stateOf(projectId).shells, params.lines) };
+      }
       this.assertReady(row, live, chatId, pressed);
       if (!this.allowed.has(`${chatId} ${row.id}`)) {
-        const waiting = await this.askUser(row, chatId, pressed ? "key" : submit ? "run" : "text", pressed ?? String(text), signal);
+        const waiting = await this.askUser(row, chatId, kind, input, signature, signal);
         if (waiting) return waiting;
         this.assertReady(row, live, chatId, pressed);
       }
@@ -326,6 +355,7 @@ export class ChatShellService {
       }
       writeAudit(this.dependencies.database, null, "shell.agent_input", "chat", String(chatId), { number: row.number });
       await this.settle(row);
+      if (signal?.aborted) live.unanswered = { signature, at: Date.now() };
       if (!this.exists(row)) { this.forget(row); return { status: "closed", message: "터미널이 끝났습니다." }; }
       return this.read(row, this.stateOf(projectId).shells, params.lines);
     });
@@ -350,7 +380,7 @@ export class ChatShellService {
     const { database } = this.dependencies;
     for (const row of this.rows()) if (!database.prepare("SELECT 1 FROM projects WHERE id = ?").get(row.project_id)) this.kill(row);
     this.forgetEnded();
-    for (const [projectId, approval] of this.approvals) if (approval.expiresAt < Date.now()) { this.dropApproval(projectId); this.publish(projectId); }
+    for (const [shellId, { expiresAt, projectId }] of this.approvals) if (expiresAt < Date.now()) { this.dropApproval(shellId); this.publish(projectId); }
   }
 
   // 끝난 터미널을 정리한다. 목록에 없는 것만 하나씩 다시 확인해, 목록을 한 번 못 읽었다고 살아 있는 것을 지우지 않는다.
@@ -362,7 +392,9 @@ export class ChatShellService {
   private read(row: ShellRow, shells: ShellInfo[], lines: unknown): AgentShellResult {
     const count = clamp(lines, 1, MAX_LINES, DEFAULT_LINES);
     // 여러 줄짜리 비밀값의 앞부분만 잘려 나가면 알아볼 수 없으므로 전체를 가린 뒤에 자른다.
-    const content = maskSecrets(this.text(row, MAX_LINES)).split("\n").slice(-count).join("\n").slice(-MAX_CONTENT);
+    // 개인키의 첫 줄이 그보다 앞에 있으면 끝 줄을 보고 가린다.
+    const text = this.text(row, MAX_LINES).replace(/(?:^[A-Za-z0-9+/=]+\n)+(?=-----END [A-Z ]*PRIVATE KEY-----)/gm, "[가림]\n");
+    const content = maskSecrets(text).split("\n").slice(-count).join("\n").slice(-MAX_CONTENT);
     return {
       terminal: row.number, command: shells.find((item) => item.id === row.id)?.command ?? null, content,
       terminals: shells.map(({ number, cwd, command }) => ({ terminal: number, cwd, command })),
@@ -415,17 +447,16 @@ export class ChatShellService {
   }
 
   // 승인받을 글을 화면에 띄우고 잠깐 기다린다. 답이 없으면 에이전트가 같은 요청을 다시 부른다.
-  private async askUser(row: ShellRow, chatId: number, kind: ShellApproval["kind"], input: string, signal?: AbortSignal): Promise<AgentShellResult | null> {
+  private async askUser(row: ShellRow, chatId: number, kind: ShellApproval["kind"], input: string, signature: string, signal?: AbortSignal): Promise<AgentShellResult | null> {
     const { database, notifications } = this.dependencies;
     const projectId = row.project_id;
-    const signature = JSON.stringify([chatId, row.id, kind, input]);
-    let approval = this.approvals.get(projectId);
-    if (approval && approval.chatId !== chatId && !approval.decision && approval.expiresAt >= Date.now()) return { status: "waiting_for_user", message: "다른 채팅의 터미널 승인 요청이 먼저 기다리고 있습니다. 사용자가 답한 뒤 같은 요청을 다시 부르세요." };
+    let approval = this.approvals.get(row.id);
+    if (approval && approval.chatId !== chatId && approval.expiresAt >= Date.now()) return { status: "waiting_for_user", message: "다른 채팅의 터미널 승인 요청이 먼저 기다리고 있습니다. 사용자가 답한 뒤 같은 요청을 다시 부르세요." };
     if (!approval || approval.signature !== signature || approval.expiresAt < Date.now()) {
-      this.dropApproval(projectId);
+      this.dropApproval(row.id);
       const chat = database.prepare("SELECT title FROM chats WHERE id = ?").get(chatId) as { title: string | null } | undefined;
-      approval = { id: crypto.randomUUID(), chatId, chatTitle: chat?.title?.slice(0, 80) ?? "", number: row.number, command: this.command(row), kind, input, shellId: row.id, signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, settle: [] };
-      this.approvals.set(projectId, approval);
+      approval = { id: crypto.randomUUID(), chatId, chatTitle: chat?.title?.slice(0, 80) ?? "", number: row.number, command: this.command(row), kind, input, projectId, shellId: row.id, signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, settle: [] };
+      this.approvals.set(row.id, approval);
       this.publish(projectId);
       void notifications?.notify(`shell-approval:${approval.id}`, "approval_requested", `터미널 ${row.number} 입력 승인 필요`, { push: { title: "터미널 입력 승인 필요", body: maskSecrets(input).slice(0, 200), chatId } }).catch(() => undefined);
     }
@@ -436,19 +467,20 @@ export class ChatShellService {
       current.settle.push(done);
       signal?.addEventListener("abort", done, { once: true });
     });
-    if (this.approvals.get(projectId) !== current) return { status: "stopped", message: "사용자가 터미널을 직접 썼거나 상태가 바뀌어 요청을 취소했습니다. 화면을 다시 읽고 필요하면 다시 요청하세요." };
+    if (this.approvals.get(row.id) !== current) return { status: "stopped", message: "사용자가 터미널을 직접 썼거나 상태가 바뀌어 요청을 취소했습니다. 화면을 다시 읽고 필요하면 다시 요청하세요." };
     // 받은 답은 남겨 두어, 도구가 같은 요청을 다시 부르면 그때 쓴다.
     if (signal?.aborted) throw new Error("도구의 연결이 끊겨 터미널에 넣지 않았습니다.");
     if (!current.decision) return { status: "waiting_for_user", message: "사용자의 승인을 기다립니다. 사용자에게 채팅 위의 터미널 요청을 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요." };
-    this.approvals.delete(projectId);
+    this.approvals.delete(row.id);
     this.publish(projectId);
     if (current.decision === "allow" && this.command(row) !== current.command) return { status: "stopped", message: "승인받은 뒤 터미널에서 도는 프로그램이 바뀌어 넣지 않았습니다. 화면을 다시 읽고 필요하면 다시 요청하세요." };
+    if (current.always) this.allowed.add(`${chatId} ${row.id}`);
     return current.decision === "allow" ? null : { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
   }
 
-  private dropApproval(projectId: number): void {
-    const approval = this.approvals.get(projectId);
-    this.approvals.delete(projectId);
+  private dropApproval(shellId: string): void {
+    const approval = this.approvals.get(shellId);
+    this.approvals.delete(shellId);
     for (const settle of approval?.settle.splice(0) ?? []) settle();
   }
 
@@ -468,9 +500,8 @@ export class ChatShellService {
       const pane = panes.get(row.tmux_name);
       return direct || pane ? [{ id: row.id, number: row.number, cwd: pane?.cwd || row.cwd, command: direct ? null : SHELL_NAMES.test(pane!.command) ? "" : pane!.command, direct }] : [];
     });
-    const approval = this.approvals.get(projectId);
-    const shown = approval && !approval.decision && approval.expiresAt >= Date.now();
-    return { projectId, shells, approval: shown ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, number: approval.number, command: approval.command, kind: approval.kind, input: approval.input } : null };
+    const approval = [...this.approvals.values()].find((item) => item.projectId === projectId && !item.decision && item.expiresAt >= Date.now());
+    return { projectId, shells, approval: approval ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, number: approval.number, command: approval.command, kind: approval.kind, input: approval.input } : null };
   }
 
   private publish(projectId: number): ShellState {
@@ -493,10 +524,20 @@ export class ChatShellService {
       if (current && transport.shellBacklog(key) > BACKLOG_LOW) return;
       clearInterval(timer);
       if (!current) return;
+      if (live.screen) { this.redraw(row, live, key, viewer); return; }
       viewer.held = false;
-      if (viewer.client) viewer.client.resume(); else this.send(row, live, key, viewer, `\x1bc${live.replay}`);
+      viewer.client?.resume();
     }, 200);
     timer.unref();
+  }
+
+  // 직접 띄운 터미널의 지난 출력을 처음부터 다시 보낸다. 앞부분이 잘렸으면 지금 화면을 덧그려 맞춘다.
+  private redraw(row: ShellRow, live: Live, key: object, viewer: Viewer): void {
+    live.screen?.write("", () => {
+      if (live.viewers.get(key) !== viewer) return;
+      viewer.held = false;
+      this.send(row, live, key, viewer, `\x1bc${live.replay}${live.cut ? live.screen?.ansiSnapshot() ?? "" : ""}`);
+    });
   }
 
   // 직접 띄운 터미널은 크기가 하나라 보고 있는 화면 가운데 가장 작은 것에 맞춘다.
@@ -528,7 +569,7 @@ export class ChatShellService {
     this.live.delete(row.id);
     if (live) { this.releaseAll(live); live.screen?.dispose(); }
     for (const key of this.allowed) if (key.endsWith(` ${row.id}`)) this.allowed.delete(key);
-    if (this.approvals.get(row.project_id)?.shellId === row.id) this.dropApproval(row.project_id);
+    this.dropApproval(row.id);
     if (this.lastUsed.get(row.project_id) === row.id) this.lastUsed.delete(row.project_id);
     if (this.dependencies.database.prepare("DELETE FROM project_shells WHERE id = ?").run(row.id).changes) this.publish(row.project_id);
   }
@@ -545,14 +586,17 @@ export class ChatShellService {
   private liveOf(row: ShellRow, typing: Unsent = "unknown"): Live {
     const found = this.live.get(row.id);
     if (found) return found;
-    const live: Live = { viewers: new Map(), screen: null, replay: "", cols: DEFAULT_COLS, rows: DEFAULT_ROWS, lastUserInputAt: 0, typing, scrolled: false, queue: Promise.resolve() };
+    const live: Live = { viewers: new Map(), screen: null, replay: "", cut: false, cols: DEFAULT_COLS, rows: DEFAULT_ROWS, lastUserInputAt: 0, typing, scrolled: false, queue: Promise.resolve(), unanswered: null };
     this.live.set(row.id, live);
     return live;
   }
 
   private exists(row: ShellRow): boolean {
     if (directTerminalExists(row.tmux_name)) return true;
-    return !usesDirectTerminals() && spawnSync("tmux", ["has-session", "-t", exactTmuxTarget(row.tmux_name)], { stdio: "ignore", timeout: TMUX_TIMEOUT_MS }).status === 0;
+    if (usesDirectTerminals()) return false;
+    // 서버가 바빠 제때 답을 받지 못한 것(null)을 끝난 것으로 보면 돌고 있는 터미널을 잃는다.
+    const { status } = spawnSync("tmux", ["has-session", "-t", exactTmuxTarget(row.tmux_name)], { stdio: "ignore", timeout: TMUX_TIMEOUT_MS });
+    return status === 0 || status === null;
   }
 
   // -u가 없으면 UTF-8 설정이 없는 환경에서 tmux가 탭과 한글을 _로 바꾼다.

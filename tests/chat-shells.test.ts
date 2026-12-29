@@ -23,6 +23,7 @@ describe("채팅 옆 터미널의 판단(#313)", () => {
     expect(leavesUnsentText("rm -rf ", false)).toBe(true);
     expect(leavesUnsentText("\r", true)).toBe(false);
     expect(leavesUnsentText("\x03", true)).toBe(false);
+    expect(leavesUnsentText("\x15", true)).toBe(true);
     expect(leavesUnsentText("ls\rpw", false)).toBe(true);
     expect(leavesUnsentText("\x1b[C", false)).toBe(false);
     // 지난 명령 불러오기, 자동 완성, 줄바꿈으로 끝난 붙여넣기 뒤에는 글이 남을 수 있다.
@@ -176,17 +177,63 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     service.decide(1, first.id, "once", 1);
     const text = service.agentWrite(1, { text: "Enter", enter: false });
     await until(() => states.at(-1)?.approval?.kind === "text");
-    const pending = (service as any).approvals.get(1);
+    const pending = (service as any).approvals.get(id);
     pending.command = "ssh";
     expect(() => service.decide(1, pending.id, "always", 1)).toThrow("프로그램이 바뀌어");
     expect(await text).toMatchObject({ status: "stopped" });
     expect((service as any).allowed.size).toBe(0);
     const old = service.agentWrite(1, { text: "ls" });
     await until(() => states.at(-1)?.approval?.input === "ls");
-    (service as any).approvals.get(1).expiresAt = 0;
+    (service as any).approvals.get(id).expiresAt = 0;
     service.sweep();
     expect(states.at(-1)!.approval).toBeNull();
     expect(await old).toMatchObject({ status: "stopped" });
+    expect(service.state(1).shells[0].id).toBe(id);
+  }, 20_000);
+
+  it("두 터미널의 요청이 서로의 승인을 지우지 않고, 넣을 때 프로그램이 바뀌었으면 계속 허용도 남지 않는다", async () => {
+    const one = service.create(1, 1).shells[0].id;
+    service.create(1, 1);
+    const first = service.agentWrite(1, { terminal: 1, text: "echo $((1+0))-one" });
+    const second = service.agentWrite(1, { terminal: 2, text: "echo $((1+1))-two" });
+    await until(() => (service as any).approvals.size === 2);
+    for (const number of [1, 2]) {
+      const card = service.state(1).approval!;
+      expect(card.number).toBe(number);
+      service.decide(1, card.id, "once", 1);
+    }
+    expect(await first).toMatchObject({ content: expect.stringContaining("1-one") });
+    expect(await second).toMatchObject({ content: expect.stringContaining("2-two") });
+    const gone = new AbortController();
+    const waiting = service.agentWrite(1, { terminal: 1, text: "ls" }, gone.signal).catch(() => undefined);
+    await until(() => service.state(1).approval);
+    gone.abort(); await waiting;
+    service.decide(1, service.state(1).approval!.id, "always", 1);
+    (service as any).approvals.get(one).command = "ssh";
+    expect(await service.agentWrite(1, { terminal: 1, text: "ls" })).toMatchObject({ status: "stopped" });
+    expect((service as any).allowed.size).toBe(0);
+  }, 30_000);
+
+  it("넣은 뒤 연결이 끊긴 요청을 다시 불러도 두 번 실행하지 않는다", async () => {
+    const { id } = service.create(1, 1).shells[0];
+    (service as any).allowed.add(`1 ${id}`);
+    const gone = new AbortController();
+    const run = { text: "echo run-$((7+1)) >> count.txt; wc -l < count.txt" };
+    const lost = service.agentWrite(1, run, gone.signal);
+    setTimeout(() => gone.abort(), 200);
+    await lost;
+    expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent" });
+    expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\n");
+    await service.agentWrite(1, run);
+    expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\nrun-8\n");
+  }, 30_000);
+
+  it("제때 답하지 않은 tmux를 끝난 터미널로 보지 않는다", () => {
+    const { id } = service.create(1, 1).shells[0];
+    const saved = process.env.PATH;
+    // tmux를 부르지 못하면 제한 시간을 넘긴 때처럼 결과가 null이다.
+    process.env.PATH = "/nonexistent";
+    try { service.sweep(); } finally { process.env.PATH = saved; }
     expect(service.state(1).shells[0].id).toBe(id);
   }, 20_000);
 
@@ -221,6 +268,11 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     await until(() => (service as any).live.get(id).viewers.get(me).held);
     backlog = 0;
     await until(() => !(service as any).live.get(id).viewers.get(me).held && output.includes("23-slow"));
+    // 연결만 끊기면 다시 붙어 입력이 사라지지 않는다.
+    client.kill();
+    await until(() => { const now = (service as any).live.get(id).viewers.get(me).client; return now && now !== client; });
+    service.input(id, me, "echo $((30+4))-back\r");
+    await until(() => output.includes("34-back"));
   }, 20_000);
 
   it("끝난 터미널의 번호를 다시 써도 앞 터미널의 허용이 남지 않는다", async () => {
@@ -241,14 +293,20 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
       await type(shells[0].id, "echo $((40+2))-ok\r", "42-ok");
       service.unview(shells[0].id, me); output = "";
       service.view(shells[0].id, me, 90, 25);
-      expect(output).toContain("42-ok");
+      await until(() => output.includes("42-ok"));
       // 좁은 화면이 들어오면 함께 맞추고, 폭 때문에 나뉜 비밀값도 가린다.
       service.view(shells[0].id, phone, 30, 20);
-      expect([seen.get(me)!.cols, seen.get(phone)!.cols]).toEqual([30, 30]);
+      await until(() => seen.get(me)?.cols === 30 && seen.get(phone)?.cols === 30);
       service.input(shells[0].id, me, `echo ghp_${"a1".repeat(18)}\r`);
       await until(() => content().includes("[") && /echo/.test(content()));
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(content()).not.toContain("a1a1a1");
+      service.unview(shells[0].id, phone);
+      // 지난 출력이 잘려도 지금 화면은 맞게 되돌린다.
+      Object.assign((service as any).live.get(shells[0].id), { replay: "", cut: true });
+      seen.delete(phone);
+      service.view(shells[0].id, phone, 30, 20);
+      await until(() => seen.get(phone)?.data.includes("42-ok"));
       service.unview(shells[0].id, phone);
       expect(seen.get(me)!.cols).toBe(90);
       (service as any).live.get(shells[0].id).lastUserInputAt = 0;
