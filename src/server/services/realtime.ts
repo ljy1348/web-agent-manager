@@ -15,7 +15,7 @@ import type { ShellState } from "../../shared/shells";
 import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
-interface ViewerFrames { next: number; sent: Array<{ id: number; at: number }>; latest: BrowserFrame | null }
+interface ViewerFrames { next: number; sent: Array<{ id: number; at: number }>; latest: BrowserFrame | null; retry?: NodeJS.Timeout }
 
 interface ClientState {
   socket: WebSocket;
@@ -94,6 +94,9 @@ export function isSameOrigin(request: IncomingMessage, publicUrl?: string): bool
 const FRAME_WINDOW = 5;
 // 답이 사라져도 이 시간이 지나면 다시 보낸다.
 const FRAME_ACK_MS = 1_000;
+// 보내지 못한 채 쌓인 양이 이보다 많으면 장면을 더 넣지 않고, 이 간격으로 비었는지 다시 본다.
+const FRAME_BUFFER_BYTES = 1024 * 1024;
+const FRAME_RETRY_MS = 100;
 export interface BrowserFrame { data: string; width: number; height: number }
 
 export interface BrowserHandlers {
@@ -201,22 +204,42 @@ export class RealtimeHub {
       if (!chatId || !chatIds.has(chatId) || !this.isUsable(client)) continue;
       const frames = client.frames ??= { next: 1, sent: [], latest: null };
       frames.latest = frame;
-      this.sendLatestFrame(client);
-      ready ||= frames.sent.length < FRAME_WINDOW;
+      ready = this.sendLatestFrame(client) || ready;
     }
     return ready;
   }
 
-  // 자리가 있으면 기다리던 가장 새 장면을 보낸다.
-  private sendLatestFrame(client: ClientState): void {
+  // 기다리던 가장 새 장면을 보내고, 다음 장면도 바로 보낼 수 있으면 true를 준다.
+  // 자리가 없으면 자리가 날 때까지 스스로 다시 보고, 나면 다음 장면을 달라고 한다. 그래야 화면이 멈춘 뒤에도 마지막 장면이 간다.
+  private sendLatestFrame(client: ClientState): boolean {
     const { frames } = client; const socket = this.screenSocket(client);
-    if (!frames?.latest) return;
-    if (frames.sent.length && Date.now() - frames.sent[0].at > FRAME_ACK_MS) frames.sent = [];
-    if (frames.sent.length >= FRAME_WINDOW || socket.bufferedAmount > 1024 * 1024) return;
-    const id = frames.next++;
-    frames.sent.push({ id, at: Date.now() });
-    socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: client.browserChatId, id, ...frames.latest } }));
-    frames.latest = null;
+    if (!frames) return false;
+    const hasRoom = (): boolean => {
+      if (frames.sent.length && Date.now() - frames.sent[0].at > FRAME_ACK_MS) frames.sent = [];
+      return frames.sent.length < FRAME_WINDOW && socket.bufferedAmount <= FRAME_BUFFER_BYTES;
+    };
+    if (frames.latest && hasRoom()) {
+      const id = frames.next++;
+      frames.sent.push({ id, at: Date.now() });
+      socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: client.browserChatId, id, ...frames.latest } }));
+      frames.latest = null;
+    }
+    if (hasRoom()) { clearTimeout(frames.retry); frames.retry = undefined; return true; }
+    frames.retry ??= setTimeout(() => { frames.retry = undefined; if (client.frames === frames && this.isUsable(client)) this.resumeFrames(client); }, FRAME_RETRY_MS);
+    frames.retry.unref();
+    return false;
+  }
+
+  // 자리가 났으면 밀린 장면을 보내고 다음 장면을 달라고 한다.
+  private resumeFrames(client: ClientState): void {
+    if (client.browserChatId && this.sendLatestFrame(client)) this.browserHandlers?.frameSeen(client.browserChatId);
+  }
+
+  // 보던 화면이 바뀌면 앞서 보낸 장면의 답은 오지 않는다. 늦게 온 답은 번호가 달라 세지 않는다.
+  private resetFrames(client: ClientState): void {
+    if (!client.frames) return;
+    clearTimeout(client.frames.retry);
+    client.frames = { next: client.frames.next, sent: [], latest: null };
   }
 
   // 채팅 옆 터미널의 구독과 입력을 처리할 콜백을 등록한다(#313).
@@ -523,8 +546,7 @@ export class RealtimeHub {
     if (message.type === "browser_view") {
       if (client.browserChatId !== chatId) this.releaseBrowser(client);
       client.browserChatId = chatId;
-      // 새로 보기 시작하거나 길을 옮기면 앞서 보낸 장면의 답은 오지 않는다. 늦게 온 답은 번호가 달라 세지 않는다.
-      if (client.frames) client.frames = { ...client.frames, sent: [], latest: null };
+      this.resetFrames(client);
       this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale) });
     }
     if (client.browserChatId !== chatId) return;
@@ -533,8 +555,7 @@ export class RealtimeHub {
       const { id } = message;
       // 옛 화면은 번호 없이 답한다. 그때는 가장 먼저 보낸 것으로 본다.
       if (typeof id === "number") client.frames.sent = client.frames.sent.filter((frame) => frame.id > id); else client.frames.sent.shift();
-      this.sendLatestFrame(client);
-      if (client.frames.sent.length < FRAME_WINDOW) this.browserHandlers?.frameSeen(chatId);
+      this.resumeFrames(client);
     }
     if (message.type === "browser_input") {
       const input = parseBrowserInput(message.input);
@@ -568,6 +589,7 @@ export class RealtimeHub {
   private releaseBrowser(client: ClientState): void {
     const chatId = client.browserChatId;
     client.browserChatId = null;
+    this.resetFrames(client);
     if (!chatId || [...this.clients].some((other) => other !== client && other.browserChatId === chatId)) return;
     this.browserHandlers?.unview(chatId);
   }

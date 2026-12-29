@@ -333,6 +333,17 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     await until(() => output.includes("34-back"));
   }, 20_000);
 
+  it("보던 화면이 길을 바꿔 다시 붙어도 위로 올려 보던 자리를 지키고, 닫았다 열면 최신 화면을 보여준다 (#331)", async () => {
+    const { id } = service.create(1, 1).shells.at(-1)!;
+    await type(id, "seq 1 200\r", "199");
+    const name = (database.prepare("SELECT tmux_name AS name FROM chat_shells WHERE id = ?").get(id) as { name: string }).name;
+    const scrolled = (): boolean => spawnSync("tmux", ["display-message", "-p", "-t", name, "#{pane_in_mode}"], { encoding: "utf8" }).stdout.trim() === "1";
+    service.scroll(id, me, 50); expect(scrolled()).toBe(true);
+    service.view(id, me, 100, 20); expect(scrolled()).toBe(true);
+    service.unview(id, me); service.view(id, me, 100, 20);
+    expect(scrolled()).toBe(false);
+  });
+
   it("끝난 터미널의 번호를 다시 써도 앞 터미널의 허용이 남지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
     (service as any).allowed.add(id);

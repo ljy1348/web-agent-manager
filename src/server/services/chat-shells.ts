@@ -237,9 +237,11 @@ export class ChatShellService {
     const row = this.row(shellId);
     if (!row || !this.exists(row)) { if (row) this.forget(row); return; }
     const live = this.liveOf(row);
+    // 보던 화면이 길만 바꿔 다시 붙은 것이면, 위로 올려 보던 자리를 그대로 둔다.
+    const watched = live.viewers.size > 0;
     this.release(live, key);
     const viewer: Viewer = { client: null, cols: clamp(cols, SHELL_MIN_COLS, SHELL_MAX_COLS, DEFAULT_COLS), rows: clamp(rows, SHELL_MIN_ROWS, SHELL_MAX_ROWS, DEFAULT_ROWS), held: false, lost: 0 };
-    if (!live.viewers.size) { exitTmuxCopyMode(row.tmux_name); live.scrolled = false; }
+    if (!watched) { exitTmuxCopyMode(row.tmux_name); live.scrolled = false; }
     live.viewers.set(key, viewer);
     this.lastUsed.set(row.chat_id, row.id);
     if (directTerminalExists(row.tmux_name)) {

@@ -3,6 +3,8 @@ import type { TLSSocket } from "node:tls";
 
 const IDLE_STREAMS = 3;
 const HANDSHAKE_TIMEOUT_MS = 15_000;
+// 통로를 준비하지 못하면 이만큼 쉬었다가 다시 연다.
+const RETRY_MS = 500;
 
 interface DirectStreamsOptions {
   // 새 통로를 하나 연다. 반드시 성공하거나 실패해야 한다.
@@ -18,10 +20,12 @@ interface DirectStreamsOptions {
 // 직접 연결 하나로 여는 암호화된 통로들. 여는 왕복을 줄이려고 몇 개를 미리 열어 두고 하나씩 꺼내 준다.
 // 메인이 PC로 가는 쪽(#167)과 앱이 메인으로 가는 쪽(#334)이 함께 쓴다.
 export class DirectStreams {
+  // 통로 하나는 열기 시작한 때부터 닫힐 때까지 streams에 한 번만 있다. 그 가운데 준비 중인 수가 preparing, 쉬는 것이 idle이다.
+  private readonly streams = new Set<{ socket?: Duplex }>();
   private readonly idle: TLSSocket[] = [];
-  private readonly sockets = new Set<Duplex>();
   private readonly queue: Array<(secure?: TLSSocket) => void> = [];
-  private opening = 0;
+  private preparing = 0;
+  private retry?: NodeJS.Timeout;
   private closed = false;
 
   constructor(private readonly options: DirectStreamsOptions) { this.fill(); }
@@ -40,15 +44,22 @@ export class DirectStreams {
 
   close(): void {
     this.closed = true;
+    clearTimeout(this.retry);
     for (const waiting of [...this.queue]) waiting();
-    for (const socket of [...this.sockets]) socket.destroy();
+    for (const { socket } of [...this.streams]) socket?.destroy();
   }
 
+  // 기다리는 요청과 미리 열어 둘 몫만큼 연다. 준비하지 못한 뒤에는 잠시 쉬어, 계속 실패해도 쉬지 않고 다시 열지 않는다.
   private fill(): void {
-    while (!this.closed && this.idle.length + this.opening < IDLE_STREAMS + this.queue.length && this.sockets.size + this.opening < this.options.max) {
-      this.opening += 1;
-      // 열지 못했을 때 곧바로 다시 열지는 않는다. 다음 요청이 올 때 다시 연다.
-      void this.prepare().catch(() => undefined).then((secure) => { this.opening -= 1; if (secure) this.hand(secure); });
+    if (this.retry) return;
+    while (!this.closed && this.idle.length + this.preparing < IDLE_STREAMS + this.queue.length && this.streams.size < this.options.max) {
+      this.preparing += 1;
+      void this.prepare().then((secure) => { this.preparing -= 1; this.hand(secure); }, () => {
+        this.preparing -= 1;
+        if (this.closed) return;
+        this.retry ??= setTimeout(() => { this.retry = undefined; if (this.queue.length) this.fill(); }, RETRY_MS);
+        this.retry.unref();
+      });
     }
   }
 
@@ -58,25 +69,30 @@ export class DirectStreams {
     if (next) next(secure); else if (!this.options.offer?.(secure)) this.idle.push(secure);
   }
 
-  // 통로를 열고 암호화가 끝날 때까지 기다린다.
+  // 통로를 열고 암호화가 끝날 때까지 기다린다. 다 쓴 통로가 닫히면 그 자리를 기다리던 요청에 준다.
   private async prepare(): Promise<TLSSocket> {
-    const socket = await this.options.open();
-    if (this.closed) { socket.destroy(); throw new Error("직접 연결이 끝났습니다."); }
-    const secure = this.options.secure(socket);
-    this.sockets.add(socket);
+    const stream: { socket?: Duplex } = {};
+    this.streams.add(stream);
+    let secure: TLSSocket | undefined; let ready = false;
     const drop = (): void => {
-      if (!this.sockets.delete(socket)) return;
-      const index = this.idle.indexOf(secure);
+      if (!this.streams.delete(stream)) return;
+      const index = secure ? this.idle.indexOf(secure) : -1;
       if (index >= 0) this.idle.splice(index, 1);
-      secure.destroy(); socket.destroy();
-      if (this.queue.length) this.fill();
+      secure?.destroy(); stream.socket?.destroy();
+      if (ready && this.queue.length) this.fill();
     };
-    secure.on("error", drop); secure.on("close", drop); socket.on("close", drop);
-    await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(drop, HANDSHAKE_TIMEOUT_MS);
-      secure.once(this.options.ready, () => { clearTimeout(timer); resolve(); });
-      for (const target of [secure, socket]) target.once("close", () => { clearTimeout(timer); reject(new Error("통로를 암호화하지 못했습니다.")); });
-    });
-    return secure;
+    try {
+      const socket = stream.socket = await this.options.open();
+      if (this.closed) throw new Error("직접 연결이 끝났습니다.");
+      const opened = secure = this.options.secure(socket);
+      opened.on("error", drop); opened.on("close", drop); socket.on("close", drop);
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(drop, HANDSHAKE_TIMEOUT_MS);
+        opened.once(this.options.ready, () => { clearTimeout(timer); resolve(); });
+        for (const target of [opened, socket]) target.once("close", () => { clearTimeout(timer); reject(new Error("통로를 암호화하지 못했습니다.")); });
+      });
+      ready = true;
+      return opened;
+    } catch (error) { drop(); throw error; }
   }
 }

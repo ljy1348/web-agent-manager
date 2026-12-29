@@ -110,6 +110,18 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
       // 느린 화면이 하나를 보면 밀린 것 가운데 가장 새 장면만 간다.
       slow.say({ type: "browser_ack", id: slow.frames[0].id });
       await vi.waitFor(() => expect(slow.data()).toBe("bcdefh"));
+      // 보내지 못한 채 쌓였으면 받을 수 있다고 하지 않고, 비면 화면이 더 바뀌지 않아도 마지막 장면을 보낸다.
+      fast.socket.terminate(); slow.say({ type: "browser_ack", id: slow.frames.at(-1)!.id });
+      await vi.waitFor(() => expect([...(hub as any).clients]).toHaveLength(1));
+      const [client] = (hub as any).clients; let full = true;
+      Object.defineProperty(client.socket, "bufferedAmount", { configurable: true, get: () => full ? 2 * 1024 * 1024 : 0 });
+      seen.mockClear();
+      for (const data of "ijk") expect(show(data)).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 250));
+      expect([slow.data(), seen.mock.calls.length]).toEqual(["bcdefh", 0]);
+      full = false;
+      await vi.waitFor(() => expect(slow.data()).toBe("bcdefhk"));
+      expect(seen).toHaveBeenCalledTimes(1);
     } finally { fast.socket.terminate(); slow.socket.terminate(); hub.close(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); }
   });
 });
