@@ -118,6 +118,14 @@ describe("다른 Claude 세션이 보낸 메시지(#294, #295)", () => {
     expect(queue(record("enqueue", tag("또 온 글")), record("enqueue", "다음 요청"), record("dequeue"), user("CLI가 덧붙인 안내"), user("다음 요청"))).toEqual([tag("또 온 글")]);
   });
 
+  it("내용 없이 잇달아 꺼내도 읽은 글만 지우고 남은 글을 순서대로 둔다 (#308)", () => {
+    expect(queue(record("enqueue", tag("먼저 온 글")), record("enqueue", "요청 1"), record("enqueue", "요청 2"), record("dequeue"), record("dequeue"))).toEqual(["요청 2"]);
+    expect(queue(user("요청 1"), user("요청 2"))).toEqual([tag("먼저 온 글")]);
+    expect(queue(read("먼저 온 글"))).toEqual([]);
+    // 짐작이 모두 맞았으면 되돌리지 않는다.
+    expect(queue(record("enqueue", "가"), record("enqueue", "나"), record("dequeue"), record("dequeue"), record("enqueue", "다"), user("가"), user("나"), user("다"))).toEqual([]);
+  });
+
   it("사용자가 태그를 인용한 글은 그대로 두고, 본문에 닫는 태그가 있어도 끝까지 읽는다 (#303)", () => {
     const quoted = `${tag("인용한 글")}\n이 태그가 왜 나와?`;
     expect(queuedText(quoted)).toEqual({ sender: null, body: quoted });

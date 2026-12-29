@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowLeft, Copy, Download, File, FileArchive, FilePlus2, FileText, Film, FolderOpen, Image, Link2, Maximize2, Minimize2, Music, PanelTopOpen, Pencil, Plus, TextCursorInput, Trash2, Upload, X,
 } from "lucide-react";
-import { api, ApiError, getActiveFederationNode } from "../../api";
+import { api, apiOn, ApiError, getActiveFederationNode } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { isImagePath, MessageBody } from "../../lib/attachments";
 import { projectFileContentUrl, projectFileDownloadUrl } from "../../lib/file-links";
@@ -183,7 +183,9 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   const openedFromList = useRef(false);
   const dismissFullscreen = useDialogHistory(previewFullscreen, () => setPreviewFullscreen(false), "file-fullscreen");
   const dirty = draft !== null && draft !== (preview?.content ?? "");
-  const draftKey = (filePath: string): string => [getActiveFederationNode() ?? "", project?.id, chat?.id ?? "", filePath].join("\n");
+  // 이 화면이 열린 컴퓨터. 저장을 기다리는 사이 다른 컴퓨터로 바꿔도 그쪽을 건드리지 않게 고정한다(#308).
+  const [nodeId] = useState(getActiveFederationNode);
+  const draftKey = (filePath: string): string => [nodeId ?? "", project?.id, chat?.id ?? "", filePath].join("\n");
 
   // 지정 디렉터리의 목록을 불러오고 현재 탐색 위치를 갱신한다.
   async function loadDirectory(nextPath: string, clearPreview = true): Promise<Json[]> {
@@ -327,6 +329,11 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
+  // 저장이 끝났을 때 지금 편집 중인 파일과 글을 알기 위한 값. 화면이 닫히면 비운다.
+  const editingNow = useRef<{ key: string; draft: string | null } | null>(null);
+  useEffect(() => { editingNow.current = preview ? { key: draftKey(preview.path), draft } : null; });
+  useEffect(() => () => { editingNow.current = null; }, []);
+
   // 저장하지 않은 편집을 기억해 둔다.
   useEffect(() => {
     if (draft === null || !preview || previewLoading) return;
@@ -415,19 +422,35 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   }
 
   // 편집 중인 텍스트를 저장하고 미리보기와 목록의 크기·수정 시각을 갱신한다.
+  // 저장하는 사이 더 쓴 글이나 새로 연 파일은 건드리지 않는다(#308).
   async function saveDraft(): Promise<void> {
     if (!project || !preview || draft === null) return;
+    const key = draftKey(preview.path);
     setSaving(true);
     setEditStatus("");
     try {
-      const save = (modifiedAt?: string): Promise<Json> => api(`/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content: draft, modifiedAt }) });
-      try { await save(editBase); } catch (error) {
+      const save = (modifiedAt?: string): Promise<Json> => apiOn(nodeId, `/projects/${project.id}/files/content?chatId=${chat?.id ?? ""}`, { method: "PUT", body: JSON.stringify({ path: preview.path, content: draft, modifiedAt }) });
+      let saved: Json;
+      try { saved = await save(editBase); } catch (error) {
         if (!(error instanceof ApiError) || error.status !== 409) throw error;
         setChangedOutside(true);
         if (!window.confirm("편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?")) return;
-        await save();
+        saved = await save();
       }
-      keptDrafts.delete(draftKey(preview.path));
+      // 시각을 알려주지 않는 이전 버전이면 앞의 시각을 두어 다음 저장에서 덮어쓸지 묻게 한다.
+      const base = saved?.modifiedAt ?? editBase;
+      const kept = keptDrafts.get(key);
+      if (kept?.content === draft) keptDrafts.delete(key);
+      else if (kept) keptDrafts.set(key, { content: kept.content, base });
+      const now = editingNow.current;
+      if (now?.key !== key || now.draft === null) return;
+      if (now.draft !== draft) {
+        setPreview((current) => current && { ...current, content: draft, modifiedAt: base });
+        setEditBase(base);
+        setChangedOutside(false);
+        setEditStatus("저장했습니다. 그 뒤에 쓴 글은 아직 저장하지 않았습니다.");
+        return;
+      }
       setDraft(null);
       await previewFile(preview.path);
       await loadDirectory(directory, false);

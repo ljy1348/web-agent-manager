@@ -41,17 +41,17 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
   const dialog = state?.dialog ?? null;
   useEffect(() => { setError(""); setAnswer(""); }, [approval?.id, dialog?.message]);
   if (!approval && !dialog) return null;
-  const post = async (path: string, body: Record<string, unknown>): Promise<void> => {
+  const post = async (path: string, body: Record<string, unknown>, target = chatId): Promise<void> => {
     setBusy(true); setError("");
-    try { onState((await api(`/chats/${chatId}/browser/${path}`, { method: "POST", body: JSON.stringify(body) })).browser); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
+    try { onState((await api(`/chats/${target}/browser/${path}`, { method: "POST", body: JSON.stringify(body) })).browser); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
   return <div className="browser-requests" role="alert">
     {dialog && <div className="browser-request"><p><b>{t("페이지의 확인창")}</b><span>{dialog.message}</span></p>
       {dialog.type === "prompt" && <input aria-label={t("답")} value={answer} onChange={(event) => setAnswer(event.target.value)} />}
       <div>{dialog.type !== "alert" && <button type="button" disabled={busy} onClick={() => void post("dialog", { accept: false })}>{t("취소")}</button>}<button type="button" className="primary" disabled={busy} onClick={() => void post("dialog", { accept: true, text: answer })}>{t("확인")}</button></div>
     </div>}
-    {approval && <div className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 되돌리기 어려운 동작을 하려고 합니다")}</b><span>{approval.summary}</span><small>{approval.kind === "site" ? t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
-      <div><button type="button" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: false })}>{t("거절")}</button><button type="button" className="primary" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: true })}>{t("허용")}</button></div>
+    {approval && <div className="browser-request"><p><b>{approval.kind === "site" ? t("AI가 이 사이트를 쓰려고 합니다") : t("AI가 되돌리기 어려운 동작을 하려고 합니다")}</b>{approval.chatId !== chatId && <em>{t("다른 채팅의 요청: {chat}", { chat: `#${approval.chatId} ${approval.chatTitle ?? ""}`.trim() })}</em>}<span>{approval.summary}</span><small>{approval.kind === "site" ? t("허용하면 브라우저를 끌 때까지 {site}을(를) 읽고 조작합니다.", { site: approval.site }) : t("{site}에서 이번 한 번만 허용합니다.", { site: approval.site })}</small></p>
+      <div><button type="button" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: false }, approval.chatId)}>{t("거절")}</button><button type="button" className="primary" disabled={busy} onClick={() => void post("approval", { id: approval.id, allow: true }, approval.chatId)}>{t("허용")}</button></div>
     </div>}
     {error && <p className="browser-error">{error}</p>}
   </div>;

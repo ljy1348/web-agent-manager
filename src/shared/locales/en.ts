@@ -40,6 +40,7 @@ export default {
   "껐다 켰다 합니다. 꺼져도 알리지 않습니다.": "Turned on and off. No alert when it goes offline.",
   "네트워크 오류로 업로드에 실패했습니다.": "Upload failed because of a network error.",
   "늘 켜 둡니다. 꺼지면 알립니다.": "Always running. You get an alert if it goes offline.",
+  "다른 채팅의 요청: {chat}": "Request from another chat: {chat}",
   "다시 보내기": "Resume alerts",
   "닫기": "Close",
   "답": "Answer",

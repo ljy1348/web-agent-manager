@@ -121,9 +121,47 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const waiting = (service as any).sessions.get(1).approval;
     expect(await (service as any).askUser((service as any).sessions.get(1), { chatId: 1, kind: "action", site: "x", summary: "다른 요청" })).toMatchObject({ status: "waiting_for_user" });
     expect((service as any).sessions.get(1).approval).toBe(waiting);
-    service.decide(1, waiting.id, false, 1);
+    service.decide(3, waiting.id, false, 1);
     expect(await other).toMatchObject({ status: "denied" });
   }, 30_000);
+
+  it("승인을 기다리는 사이 탭이 바뀌면 실행하지 않고, 다른 채팅에서는 결정하지 못한다 (#308)", async () => {
+    const opened = await service.agentOpen(1, external);
+    const session = (service as any).sessions.get(1);
+    const first = session.page;
+    const acting = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
+    await until(() => last().approval?.kind === "site");
+    expect(last().approval).toMatchObject({ chatId: 1, chatTitle: "a" });
+    expect(() => service.decide(3, last().approval!.id, true, 1)).toThrow("다른 채팅의 승인 요청");
+    const other = await session.context.newPage();
+    await other.goto(external);
+    await until(() => session.page === other);
+    service.decide(1, last().approval!.id, true, 1);
+    await expect(acting).rejects.toThrow("화면이 바뀌었습니다");
+    expect([await first.title(), await other.title()]).toEqual(["시험", "시험"]);
+  }, 30_000);
+
+  it("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {
+    await service.open(1, external, 1);
+    await service.command(1, "markSignedIn");
+    const session = (service as any).sessions.get(1);
+    const page = await session.context.newPage();
+    await page.goto(local);
+    await until(() => session.page === page);
+    session.lastUserInputAt = 0;
+    const result = await service.agentRead(1, false);
+    expect(result.tabs).toEqual([{ index: 0, title: "0.0.0.0", active: false }, { index: 1, title: "시험", active: true }]);
+
+    const shoot = page.screenshot.bind(page);
+    page.screenshot = async (options: unknown) => { await page.goto(external); return shoot(options); };
+    await expect(service.agentRead(1, true)).rejects.toThrow("화면이 바뀌었습니다");
+    // 다른 사이트에 갔다가 같은 주소로 돌아와도 섞인 화면은 버린다.
+    await page.goto(local);
+    page.screenshot = async (options: unknown) => { await page.goto(external); const image = await shoot(options); await page.goto(local); return image; };
+    await expect(service.agentRead(1, true)).rejects.toThrow("화면이 바뀌었습니다");
+    await service.command(1, "selectTab", 0);
+    await service.command(1, "unmarkSignedIn");
+  }, 40_000);
 
   it("QR이나 패스키로 로그인한 사이트는 사용자가 표시하면 읽기 전에 묻고, 앞서 허용한 채팅에도 다시 묻는다 (#304)", async () => {
     const opened = await service.agentOpen(1, external);
@@ -166,7 +204,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const other = service.agentRead(3, false);
     await until(() => last().approval?.chatId === 3);
     await (service as any).sessions.get(1).page.goto(external);
-    service.decide(1, last().approval!.id, true, 1);
+    service.decide(3, last().approval!.id, true, 1);
     await expect(other).rejects.toThrow("화면이 바뀌었습니다");
   }, 40_000);
 

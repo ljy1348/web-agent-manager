@@ -32,6 +32,7 @@
 .browser-request p { display: grid; flex: 1 1 240px; min-width: 0; gap: 2px; margin: 0; font-size: 14px; }
 .browser-request p > * { overflow-wrap: anywhere; }
 .browser-request small { color: var(--muted); font-size: 13px; }
+.browser-request em { font-style: normal; font-weight: 600; }
 .browser-request div { display: flex; gap: 8px; margin-left: auto; }
 .browser-request input { min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; }
 .browser-toggle { position: relative; }

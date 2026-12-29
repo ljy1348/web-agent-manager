@@ -507,7 +507,7 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       }
       writeFileAtomic(target, content);
       writeAudit(database, request.authUser!.id, "file.write", "project", projectId, { path: relativePath, bytes: size });
-      response.json({ saved: true, size });
+      response.json({ saved: true, size, modifiedAt: fs.statSync(target).mtime.toISOString() });
     } catch (error) {
       next(error);
     }

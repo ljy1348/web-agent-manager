@@ -9,7 +9,7 @@ const remoteChats = [
 ];
 
 // 메인 한 대, 켜진 맥, 꺼진 PC가 연결된 화면을 연다.
-async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean; failApprovals?: () => boolean } = {}): Promise<{ offline: number }> {
+async function open(page: Page, width: number, height: number, options: { slowProjects?: boolean; localApproval?: boolean; failApprovals?: () => boolean } = {}): Promise<{ offline: number }> {
   const calls = { offline: 0 };
   const slow = options.slowProjects;
   await page.setViewportSize({ width, height });
@@ -31,7 +31,7 @@ async function open(page: Page, width: number, height: number, options: { slowPr
       ...(mac ? { "/api/chats/9": { chat: { id: 9, project_id: 5, provider: "claude", status: "running", title: "맡긴 검사", busy: 1, origin: "delegation" } }, "/api/chats/9/messages": { messages: [{ id: "m9", role: "assistant", kind: "text", content: "맡긴 일을 하는 중" }], hasMore: false } }
         : { "/api/chats/1/subagents": { delegations: [], remoteDelegations: [{ id: "r1", node_id: "mac", node_name: "작업용 맥", provider: "claude", title: "맡긴 검사", prompt: "검사해 주세요", status: "running", source_chat_id: 1, remote_chat_id: 9, created_at: "2026-12-26T00:00:00Z", updated_at: "2026-12-26T00:00:00Z" }] } }),
       "/api/chats/1/messages": { messages: [{ id: "m1", role: "assistant", kind: "text", content: mac ? "맥에서 온 답변" : "메인에서 온 답변" }], hasMore: false },
-      "/api/approvals": { approvals: mac ? [{ id: "a1", chat_id: 2, status: "pending", project_id: 5, provider: "claude", tool: "Bash", request: "{}" }] : [] },
+      "/api/approvals": { approvals: mac ? [{ id: "a1", chat_id: 2, status: "pending", project_id: 5, provider: "claude", tool: "Bash", request: "{}" }] : options.localApproval ? [{ id: "main-1", chat_id: 1, status: "pending", project_id: 1, provider: "claude", tool: "Bash", request: "{}" }] : [] },
       "/api/usage": { usage: [] }, "/api/security/deployment": { issues: [] },
     };
     if (slow && mac && path === "/api/projects") await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -73,6 +73,24 @@ test("다른 컴퓨터에서 작업 중인 채팅을 보여주고 누르면 그 
   // 이제는 메인에서 작업 중인 채팅이 다른 컴퓨터의 것으로 보인다.
   await expect(group.getByRole("button", { name: /메인 작업/ })).toContainText("메인 · ");
   await expect(group.getByRole("button", { name: /맥에서 빌드 고치기/ })).toHaveCount(1);
+});
+
+test("컴퓨터를 바꿔도 쓰던 글과 권한 요청이 번호가 같은 채팅에 섞이지 않는다 (#308)", async ({ page }) => {
+  await open(page, 1440, 900, { localApproval: true });
+  const composer = page.getByPlaceholder("질문을 입력하세요");
+  await expect(page.locator(".inline-approvals")).toBeVisible();
+  await composer.fill("메인에만 보낼 글");
+  // 맥의 권한 요청을 아직 받지 못한 동안에도 메인의 요청을 맥의 것으로 보여주지 않는다.
+  await page.route("**/api/federation/nodes/mac/api/approvals", () => undefined);
+  const group = page.locator(".active-chats-group:visible");
+  await group.getByRole("button", { name: /맥에서 빌드 고치기/ }).click();
+  await expect(page.getByText("맥에서 온 답변")).toBeVisible();
+  await expect(composer).toHaveValue("");
+  await expect(page.locator(".inline-approvals")).toHaveCount(0);
+  await composer.fill("맥에 보낼 글");
+  await group.getByRole("button", { name: /메인 작업/ }).click();
+  await expect(page.getByText("메인에서 온 답변")).toBeVisible();
+  await expect(composer).toHaveValue("메인에만 보낼 글");
 });
 
 test("승인 요청 조회가 한 번 실패해도 다른 컴퓨터의 채팅을 다시 불러온다", async ({ page }) => {

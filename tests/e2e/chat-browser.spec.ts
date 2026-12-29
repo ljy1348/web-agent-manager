@@ -87,6 +87,19 @@ test("패널을 닫아 두어도 채팅 위에서 승인하고, 다른 프로젝
   expect(log.posts).toEqual([{ path: "approval", body: { id: "a1", allow: false } }]);
 });
 
+test("같은 프로젝트의 다른 채팅이 요청했으면 어느 채팅인지 보여준다 #308", async ({ page }) => {
+  const { log, push } = await open(page, 390, 844, RUNNING);
+  await expect.poll(() => log.socket !== null).toBe(true);
+  push({ ...RUNNING, approval: { id: "a3", chatId: 7, chatTitle: "관리자 화면에서 지난달 주문을 정리하는 긴 제목의 채팅", kind: "site", site: "admin.shop.example", summary: "admin.shop.example에서 누르고 입력하기" } });
+  const request = page.locator(".browser-request");
+  await expect(request).toContainText("다른 채팅의 요청: #7 관리자 화면에서");
+  expect(await sideways(page)).toBe(0);
+  await page.screenshot({ path: "artifacts/308-other-chat-approval-mobile.png" });
+  const sent = page.waitForRequest((item) => item.url().endsWith("/chats/7/browser/approval"));
+  await request.getByRole("button", { name: "허용" }).click();
+  expect((await sent).postDataJSON()).toEqual({ id: "a3", allow: true });
+});
+
 for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`QR·패스키로 로그인한 사이트를 메뉴에서 표시하고 되돌린다 (${device}) #304`, async ({ page }) => {
   const { log, push } = await open(page, width, height, RUNNING);
   await toggle(page).click();

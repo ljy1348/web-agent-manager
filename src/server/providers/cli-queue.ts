@@ -4,13 +4,15 @@ import { parseCrossSessionMessage } from "../../shared/cross-session";
 // 처음 읽을 때 되짚어 볼 기록 크기. 대기열은 지금 턴에서만 쌓이므로 끝부분이면 충분하다.
 const INITIAL_TAIL_BYTES = 4 * 1024 * 1024;
 const MAX_TRACKED_FILES = 200;
+const MAX_GUESSES = 50;
 
 interface TrackedQueue {
   offset: number;
   rest: Buffer;
   texts: string[];
-  // 내용 없이 꺼냈다는 기록으로 짐작해 지운 항목. 바로 뒤의 입력 기록과 다르면 되돌린다(#294).
-  guessed: { text: string; index: number } | null;
+  // 내용 없이 꺼냈다는 기록으로 짐작해 지운 항목들. 뒤따르는 입력 기록과 다르면 되돌린다(#294, #308).
+  // 대기열이 비면 모두 꺼낸 것이 확실하므로 되돌리지 않는다(sure).
+  guessed: Array<{ text: string; index: number; sure?: boolean }>;
   // 내용이 있는 기록으로 이미 뺀 글. 같은 글을 두 번 보냈을 때 뒤따르는 읽음 기록이 남은 하나까지 지우지 않게 한다.
   settled: string[];
 }
@@ -38,23 +40,35 @@ function recordedText(content: unknown): string | null {
 function applyRead(state: TrackedQueue, content: unknown, unwrap: (text: string) => string): void {
   const text = recordedText(content);
   if (text === null) return;
-  const guessed = state.guessed;
   const key = queueKey(unwrap(text));
   const settled = state.settled.indexOf(key);
   if (settled >= 0) { state.settled.splice(settled, 1); return; }
-  if (guessed && queueKey(guessed.text) === key) { state.guessed = null; return; }
+  const right = state.guessed.findIndex((item) => queueKey(item.text) === key);
+  if (right >= 0) { state.guessed.splice(right, 1); return; }
   const index = state.texts.findIndex((item) => queueKey(item) === key);
   // 대기열과 상관없는 기록이 먼저 올 수 있어, 짐작은 맞춰 볼 글이 나올 때까지 둔다(#303).
   if (index < 0) return;
-  state.guessed = null;
   state.texts.splice(index, 1);
-  if (guessed) state.texts.splice(Math.min(guessed.index, state.texts.length), 0, guessed.text);
+  const wrong = state.guessed.findIndex((item) => !item.sure);
+  if (wrong >= 0) {
+    const [back] = state.guessed.splice(wrong, 1);
+    state.texts.splice(Math.min(back.index, state.texts.length), 0, back.text);
+    // 되돌린 글보다 나중에 뺀 글의 자리는 하나씩 밀린다.
+    for (const item of state.guessed.slice(wrong)) if (item.index >= back.index) item.index += 1;
+  }
+  settleGuesses(state);
+}
+
+// 대기열이 비었으면 짐작이 모두 맞은 것이다. 입력 기록이 끝내 오지 않는 짐작이 쌓이지 않게 최근 것만 둔다.
+function settleGuesses(state: TrackedQueue): void {
+  if (!state.texts.length) for (const item of state.guessed) item.sure = true;
+  if (state.guessed.length > MAX_GUESSES) state.guessed.splice(0, state.guessed.length - MAX_GUESSES);
 }
 
 // 기록 한 줄이 대기열을 어떻게 바꾸는지 적용한다.
 function applyRecord(state: TrackedQueue, line: string, unwrap: (text: string) => string): void {
   // 기다리는 글이 있을 때만 읽었다는 다른 기록을 살핀다.
-  const mayRead = (state.texts.length > 0 || state.guessed !== null) && (line.includes("\"queued_command\"") || line.includes("\"type\":\"user\""));
+  const mayRead = (state.texts.length > 0 || state.guessed.length > 0) && (line.includes("\"queued_command\"") || line.includes("\"type\":\"user\""));
   if (!mayRead && !line.includes("\"queue-operation\"")) return;
   let record: { type?: string; operation?: string; content?: unknown; isSidechain?: boolean; message?: { content?: unknown }; attachment?: { type?: string; prompt?: unknown } };
   try { record = JSON.parse(line) as typeof record; } catch { return; }
@@ -71,8 +85,10 @@ function applyRecord(state: TrackedQueue, line: string, unwrap: (text: string) =
   // 내용 없이 "꺼냄"만 남기는 기록은 사람이 보낸 글을 자동 알림보다 먼저 꺼낸다(실제 기록으로 확인).
   let index = texts.length ? Math.max(0, texts.findIndex((item) => !isSystemEntry(item))) : -1;
   if (text !== null) index = texts.findIndex((item) => queueKey(item) === queueKey(text));
-  state.guessed = text === null && index >= 0 ? { text: texts[index], index } : null;
+  if (text !== null) state.guessed = [];
+  else if (index >= 0) state.guessed.push({ text: texts[index], index });
   if (index >= 0) texts.splice(index, 1);
+  settleGuesses(state);
   if (!texts.length) state.settled = [];
   else if (text !== null && index >= 0) state.settled.push(queueKey(text));
 }
@@ -87,7 +103,7 @@ export function readClaudeCliQueue(historyFile: string, unwrap: (text: string) =
     let skipFirstLine = false;
     if (!state || state.offset > size) {
       const offset = Math.max(0, size - INITIAL_TAIL_BYTES);
-      state = { offset, rest: Buffer.alloc(0), texts: [], guessed: null, settled: [] };
+      state = { offset, rest: Buffer.alloc(0), texts: [], guessed: [], settled: [] };
       skipFirstLine = offset > 0;
     }
     trackedFiles.delete(historyFile);

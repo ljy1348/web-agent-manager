@@ -291,17 +291,18 @@ function App(): React.ReactElement {
   const [composerPrefill, setComposerPrefill] = useState<{ requestId: number; text: string } | null>(null);
   // ChatView는 다른 앱 탭으로 이동하면 언마운트된다. 입력 원문을 DB/localStorage에 영구 저장하지 않고
   // 현재 로그인 세션의 App 메모리에 채팅별로 보존해 탭·채팅 왕복에서만 복원한다.
-  const [composerDrafts, setComposerDrafts] = useState<Record<number, string>>({});
-  function setComposerDraft(chatId: number, value: string | ((current: string) => string)): void {
+  // 채팅 번호는 컴퓨터마다 따로라 컴퓨터까지 함께 구분한다(#308).
+  const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
+  function setComposerDraft(key: string, value: string | ((current: string) => string)): void {
     setComposerDrafts((current) => {
-      const nextValue = typeof value === "function" ? value(current[chatId] ?? "") : value;
-      if (nextValue === (current[chatId] ?? "")) return current;
+      const nextValue = typeof value === "function" ? value(current[key] ?? "") : value;
+      if (nextValue === (current[key] ?? "")) return current;
       if (!nextValue) {
         const next = { ...current };
-        delete next[chatId];
+        delete next[key];
         return next;
       }
-      return { ...current, [chatId]: nextValue };
+      return { ...current, [key]: nextValue };
     });
   }
   // 브라우저 알림 권한 상태. 탭을 새로고침하거나 다른 곳에서 권한을 바꿀 수 있어 마운트 시 한 번 읽어둔다.
@@ -495,7 +496,6 @@ function App(): React.ReactElement {
     setUsage([]);
     setSystem({});
     setRuntime({});
-    setComposerDrafts({});
     setComposerPrefill(null);
     setFileTarget(null);
     setError("");
@@ -601,6 +601,15 @@ function App(): React.ReactElement {
     coreLoadedAt.current = Date.now();
     setDeploymentSecurity(securityData);
     setUsage(usageData.usage); setSystem(systemData); setRuntime(runtimeData); setSlack(slackData); setNtfy(ntfyData); setApprovals(approvalData.approvals);
+  }
+  // 권한 요청과 사용량을 다시 받는다. 그 사이 컴퓨터를 바꿨으면 앞 컴퓨터의 답은 버린다(#308).
+  function refreshApprovals(): void {
+    const nodeId = activeNodeIdRef.current;
+    void api("/approvals").then((data) => { if (activeNodeIdRef.current === nodeId) setApprovals(data.approvals || []); }).catch(() => undefined);
+  }
+  function refreshUsage(): void {
+    const nodeId = activeNodeIdRef.current;
+    void api("/usage").then((data) => { if (activeNodeIdRef.current === nodeId) setUsage(data.usage || []); }).catch(() => undefined);
   }
   // 떠 있는 차단 안내창을 닫고 기다리던 요청에 재인증 여부를 알린다.
   function closeSecurityBlock(reauthenticated: boolean): void {
@@ -793,7 +802,7 @@ function App(): React.ReactElement {
     // history_updated마다 loadCore의 11개 API까지 다시 호출해 활성 채팅과 열린 브라우저 수에
     // 비례해 서버 CPU를 불필요하게 사용했다.
     const chatRefresh = createRefreshThrottle(() => { void refetchChats().catch(() => undefined); }, 250, CHAT_LIST_REFRESH_GAP_MS);
-    const usageRefresh = createRefreshThrottle(() => { void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined); }, 250, USAGE_REFRESH_GAP_MS);
+    const usageRefresh = createRefreshThrottle(refreshUsage, 250, USAGE_REFRESH_GAP_MS);
 
     let pendingReplaceRefresh = false;
     function scheduleMessageRefresh(replace = false): void {
@@ -893,7 +902,7 @@ function App(): React.ReactElement {
             message.payload?.title || `${message.payload?.provider === "claude" ? "Claude" : "Codex"} 초기화권 변경`,
             message.payload?.body || "초기화권 잔여량 또는 만료 기한이 변경되었습니다.",
           );
-          void api("/usage").then((data) => setUsage(data.usage || [])).catch(() => undefined);
+          refreshUsage();
         }
         if (message.type === "usage_keepalive_exhausted") showNotification(
           message.payload?.title || "세션 유지 실패",
@@ -902,7 +911,7 @@ function App(): React.ReactElement {
         // 실시간 이벤트마다 system/runtime/projects까지 전부 다시 읽지 않고 바뀐 자료만 갱신한다.
         if (message.type === "usage_updated") usageRefresh.schedule();
         if (message.type === "approval_requested" || message.type === "approval_resolved") {
-          void api("/approvals").then((data) => setApprovals(data.approvals || [])).catch(() => undefined);
+          refreshApprovals();
         }
     }
 
@@ -942,7 +951,7 @@ function App(): React.ReactElement {
         if (Date.now() - coreLoadedAt.current >= CORE_REFRESH_GAP_MS) { void loadCore().catch(() => undefined); return; }
         usageRefresh.schedule();
         refreshActiveChats();
-        void api("/approvals").then((data) => setApprovals(data.approvals || [])).catch(() => undefined);
+        refreshApprovals();
       },
       replaceSocket: connection.replace,
     });
@@ -982,6 +991,11 @@ function App(): React.ReactElement {
         setProjects([]);
         setChats([]);
         setAllProjectActiveChats([]);
+        // 앞 컴퓨터의 권한 요청과 사용량이 새 컴퓨터의 것으로 보이지 않게 한다(#308).
+        setApprovals([]);
+        setUsage([]);
+        setSystem({});
+        setRuntime({});
         setSessionBackups([]);
         chatRef.current = null;
         setChat(null);

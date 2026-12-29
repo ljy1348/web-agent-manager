@@ -4,7 +4,7 @@ import { expect, test, type Page } from "@playwright/test";
 interface Entry { content?: string; modifiedAt: string }
 
 // 채팅 두 개와 작은 폴더를 가진 서버를 흉내 낸다. 파일 목록은 만들기와 옮기기에 따라 실제로 바뀐다.
-async function open(page: Page): Promise<{ files: Map<string, Entry>; writes: unknown[]; edit: (name: string, content: string) => void }> {
+async function open(page: Page, saving?: () => Promise<void>): Promise<{ files: Map<string, Entry>; writes: unknown[]; edit: (name: string, content: string) => void }> {
   let clock = 0;
   const now = (): string => new Date(Date.UTC(2026, 11, 28, 3, 0, clock++)).toISOString();
   const files = new Map<string, Entry>([["docs", { modifiedAt: now() }], ["src", { modifiedAt: now() }]]);
@@ -44,7 +44,8 @@ async function open(page: Page): Promise<{ files: Map<string, Entry>; writes: un
       if (url.pathname.endsWith("/content")) {
         if (body.modifiedAt && body.modifiedAt !== files.get(body.path)?.modifiedAt) return route.fulfill({ status: 409, json: { error: "편집하는 사이 파일이 바뀌었습니다." } });
         edit(body.path, body.content);
-        return route.fulfill({ json: { saved: true } });
+        await saving?.();
+        return route.fulfill({ json: { saved: true, modifiedAt: files.get(body.path)!.modifiedAt } });
       }
       const to = body.to ?? body.path;
       if (files.has(to)) return route.fulfill({ status: 400, json: { error: "같은 이름이 이미 있습니다." } });
@@ -87,6 +88,30 @@ test("채팅에서 누른 파일은 채팅 옆에 열리고, 에이전트가 고
   await page.locator(".files-panel-bar h2").click();
   await page.keyboard.press("Escape");
   await expect(panel(page)).toHaveCount(0);
+});
+
+test("저장하는 동안 더 쓴 글은 남고, 다시 저장하면 덮어쓸지 묻지 않는다 (#308)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  let answer = (): void => undefined;
+  const { files } = await open(page, () => new Promise((resolve) => { answer = resolve; }));
+  const dialogs: string[] = [];
+  page.on("dialog", (dialog) => { dialogs.push(dialog.message()); void dialog.accept(); });
+  await page.getByRole("link", { name: "README.md" }).click();
+  await panel(page).getByRole("button", { name: "README.md 편집" }).click();
+  const editor = panel(page).getByLabel("README.md 내용 편집");
+  await editor.fill("첫 글");
+  await panel(page).getByRole("button", { name: "저장", exact: true }).click();
+  await expect.poll(() => files.get("README.md")!.content).toBe("첫 글");
+  await editor.fill("첫 글\n더 쓴 글");
+  answer();
+  await expect(panel(page)).toContainText("그 뒤에 쓴 글은 아직 저장하지 않았습니다.");
+  await expect(editor).toHaveValue("첫 글\n더 쓴 글");
+  await panel(page).getByRole("button", { name: "저장", exact: true }).click();
+  await expect.poll(() => files.get("README.md")!.content).toBe("첫 글\n더 쓴 글");
+  answer();
+  await expect(editor).toHaveCount(0);
+  await expect(panel(page)).toContainText("더 쓴 글");
+  expect(dialogs).toEqual([]);
 });
 
 test("편집하는 사이 파일이 바뀌면 알리고, 저장하지 않은 편집은 채팅을 옮겨도 남는다 (#301)", async ({ page }) => {

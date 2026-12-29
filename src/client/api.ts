@@ -180,10 +180,10 @@ async function requestApi(path: string, options: ApiOptions, retried: boolean, n
 
 // fetch는 업로드 진행률을 알려주지 않아 큰 파일은 진행 상황 없이 멈춘 것처럼 보인다.
 // XMLHttpRequest의 upload.onprogress로 퍼센트를 받아 onProgress에 전달한다.
-export function uploadFile(path: string, form: FormData, onProgress?: (fraction: number) => void): Promise<any> {
+export function uploadFile(path: string, form: FormData, onProgress?: (fraction: number) => void, nodeId: string | null = activeFederationNodeId): Promise<any> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", resolveApiUrl(path));
+    xhr.open("POST", resolveApiUrl(path, nodeId));
     xhr.setRequestHeader("x-csrf-token", csrfToken);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress?.(event.loaded / event.total);

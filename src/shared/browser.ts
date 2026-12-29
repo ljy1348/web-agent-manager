@@ -4,6 +4,8 @@ export interface BrowserViewport { width: number; height: number; scale: number 
 export interface BrowserApproval {
   id: string;
   chatId: number;
+  // 같은 프로젝트의 다른 채팅에서도 누구의 요청인지 알 수 있게 보여준다(#308).
+  chatTitle?: string;
   // site는 그 사이트를 계속 허용하고, action은 이번 한 번만 허용한다.
   kind: "site" | "action";
   site: string;

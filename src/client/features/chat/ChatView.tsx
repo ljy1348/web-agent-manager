@@ -156,9 +156,10 @@ const NEW_REPLY_NOTICE_MS = 10_000;
 export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
-  const draft = selectedChat?.id ? String(composerDrafts?.[selectedChat.id] ?? "") : "";
+  const draftKey = selectedChat?.id ? `${activeNodeId ?? ""}:${selectedChat.id}` : "";
+  const draft = draftKey ? String(composerDrafts?.[draftKey] ?? "") : "";
   const setDraft = (value: string | ((current: string) => string)): void => {
-    if (selectedChat?.id) setComposerDraft(selectedChat.id, value);
+    if (draftKey) setComposerDraft(draftKey, value);
   };
   // 올린 파일은 초안에 줄로 남기되 입력창에는 글만 보이고, 파일은 카드로 보여준다(#233).
   const { body: text, attachments } = useMemo(() => splitDraft(draft), [draft]);
@@ -1042,7 +1043,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
         form.append("file", file, name);
         const data = await uploadFile(`/chats/${chatId}/attachments`, form, (progress) => {
           setPendingUploads((current) => current.map((item) => item.id === id ? { ...item, progress } : item));
-        });
+        }, activeNodeId ?? null);
         const uploaded = data.uploads?.[0]?.path;
         if (uploaded) setDraft((current) => { const parts = splitDraft(current); return joinDraft({ ...parts, attachments: [...parts.attachments, uploaded] }); });
       } catch (error: any) {
