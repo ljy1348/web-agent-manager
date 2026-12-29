@@ -23,7 +23,7 @@ import type { HookObserver } from "./agent-hook-events";
 import type { TaskCommandService } from "./task-command-service";
 import { canonicalPath, isInsideRoot, stripWindowsVerbatimPrefix } from "../core/security";
 import { PROVIDER_LABELS } from "../core/provider-labels";
-import { normalizePrompt } from "../core/prompt-match";
+import { normalizePrompt, promptsMatch } from "../core/prompt-match";
 
 // 세션 저장소 아래의 JSONL 파일을 재귀적으로 찾는다. Task 도구로 뜬 서브에이전트 기록
 // (`<세션ID>/subagents/agent-*.jsonl`)은 내부 레코드에 자기 고유 ID 없이 부모 세션의 sessionId를
@@ -743,7 +743,7 @@ export class HistorySynchronizer {
           `).all(session.provider, normalizedPath, accountId) as Array<{ id: number; createdAt: string; prompt: string }>;
           const firstUserAt = Date.parse(firstUserMessage.createdAt);
           const matched = claims
-            .filter((candidate) => normalizePrompt(candidate.prompt) === firstUserPrompt)
+            .filter((candidate) => promptsMatch(firstUserMessage.content, candidate.prompt))
             .map((candidate) => ({ ...candidate, distance: Math.abs(Date.parse(candidate.createdAt) - firstUserAt) }))
             .filter((candidate) => Number.isFinite(candidate.distance) && candidate.distance <= 60 * 60 * 1_000)
             .sort((left, right) => left.distance - right.distance || left.id - right.id)[0];
@@ -766,7 +766,8 @@ export class HistorySynchronizer {
               AND c.worktree_path IS NULL AND d.status IN ('pending', 'sent')
             ORDER BY d.created_at DESC, d.rowid DESC
           `).all(session.provider, normalizedPath) as Array<{ id: number; deliveredPrompt: string }>;
-          const matched = candidates.find((candidate) => normalizePrompt(candidate.deliveredPrompt) === firstUserPrompt);
+          const firstUserRaw = session.messages.find((message) => message.role === "user")?.content ?? "";
+          const matched = candidates.find((candidate) => promptsMatch(firstUserRaw, candidate.deliveredPrompt));
           if (matched) chat = { id: matched.id };
         }
       }

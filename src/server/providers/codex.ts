@@ -914,6 +914,32 @@ export function codexUpdateEnvironment(
   return { CODEX_HOME: home };
 }
 
+// 설치 방식(Volta · npm 글로벌 · standalone)에 맞는 Codex CLI 업데이트 명령을 고른다(#198, #340).
+// Volta/npm 설치본은 `codex update`가 실제 업그레이드 없이 안내만 출력하고 종료되므로 패키지 관리자 명령을 쓴다.
+export function codexUpdateCommand(
+  binary: string | null = findExecutable("codex"),
+  env: NodeJS.ProcessEnv = process.env,
+  defaultHome = path.join(os.homedir(), ".codex"),
+  find: (name: string) => string | null = findExecutable,
+): ProviderLaunch {
+  if (binary) {
+    const raw = binary.replace(/\\/g, "/");
+    let resolved = raw;
+    try { resolved = fs.realpathSync(binary).replace(/\\/g, "/"); } catch { /* 깨진 링크면 원본 경로로 판단 */ }
+    if (!codexStandaloneHome(resolved)) {
+      const isVolta = /(?:^|\/)\.?volta\/(?:bin\/codex(?:\.cmd|\.exe|\.ps1)?$|tools\/image\/(?:packages\/@openai\/codex|node\/[^/]+\/codex))/i;
+      if ((isVolta.test(raw) || isVolta.test(resolved)) && find("volta")) {
+        return { command: "volta", args: ["install", "@openai/codex@latest"] };
+      }
+      if (/\/node_modules\/@openai\/codex(?:\/|$)/i.test(resolved) && find("npm")) {
+        return { command: "npm", args: ["install", "-g", "@openai/codex@latest"] };
+      }
+    }
+  }
+  const updateEnv = codexUpdateEnvironment(binary, env, defaultHome);
+  return updateEnv ? { command: "codex", args: ["update"], env: updateEnv } : { command: "codex", args: ["update"] };
+}
+
 export class CodexAdapter implements ProviderAdapter {
   readonly id = "codex" as const;
   readonly displayLabel = "Codex";
@@ -925,10 +951,9 @@ export class CodexAdapter implements ProviderAdapter {
   readonly usageResetWindowIds = ["five_hour", "weekly"];
   readonly usageWindowLabels = { five_hour: "5시간", weekly: "주간" };
   readonly cliVersionCommand = { command: "codex", args: ["--version"] };
-  // 업데이트할 때마다 PATH의 codex가 속한 standalone 설치 폴더를 다시 확인해 CODEX_HOME으로 넘긴다(#198).
+  // 업데이트할 때마다 설치 방식(Volta · npm · standalone)을 다시 확인해 알맞은 명령을 돌려준다(#198, #340).
   get cliUpdateCommand(): ProviderLaunch {
-    const env = codexUpdateEnvironment();
-    return env ? { command: "codex", args: ["update"], env } : { command: "codex", args: ["update"] };
+    return codexUpdateCommand();
   }
   readonly historyRoot = path.join(os.homedir(), ".codex", "sessions");
 

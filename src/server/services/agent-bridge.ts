@@ -162,12 +162,14 @@ function latest(...times: Array<string | null>): string | null {
   return times.filter((time): time is string => Boolean(time)).sort().at(-1) ?? null;
 }
 
-// 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#100)도 우리 요청이 온전히
-// 끝에 있으면 인정한다. 짧은 요청은 다른 입력의 끝과 우연히 같을 수 있어 정확히 같은 것만 인정한다.
+// 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#100)와
+// Windows ConPTY 붙여넣기에서 줄바꿈이 유실돼 앞뒤 줄이 붙은 경우(#340)도 온전히 일치하면 인정한다.
 function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
   const content = normalizePrompt(recorded);
   const wanted = normalizePrompt(expected);
-  return content === wanted || (wanted.length >= 40 && content.endsWith(wanted));
+  const joined = normalizePrompt(expected.replace(/\r?\n/g, ""));
+  return content === wanted || content === joined
+    || (wanted.length >= 40 && (content.endsWith(wanted) || content.endsWith(joined)));
 }
 
 // 끌 때 막 처리하던 짧은 요청이 답을 마칠 시간

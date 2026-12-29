@@ -1226,6 +1226,33 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  it("Windows ConPTY 붙여넣기에서 줄바꿈이 유실된 장문 첨부 안내문도 위임 완료를 확정한다 (#340)", async () => {
+    const dataDir = createRoot("wam-bridge-newline-loss-data-"); const database = createDatabase(dataDir);
+    database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-newline-loss-project-"));
+    for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, 'codex', ?, 'running', '작업', ?, 0)").run(id, `t${id}`, `${id}.jsonl`);
+    const delivered = "긴 메시지 원문을 다음 첨부 파일에 저장했습니다. 파일 전체를 읽고 그 내용을 사용자 요청으로 처리해주세요.\n[첨부: .web-agent-manager-uploads/34/sample.txt]";
+    const messages: unknown[] = []; let turnEndedAt: string | null = null;
+    const bridge = new AgentBridge({
+      database, adapters: [{ id: "codex", displayLabel: "Codex" }] as unknown as ProviderAdapter[], historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache, socketPath: path.join(dataDir, "a.sock"),
+      sessions: {
+        start: () => undefined,
+        sendPrompt: async () => {
+          messages.push(
+            { id: "u", role: "user", kind: "text", content: delivered.replace("\n", ""), createdAt: "2026-12-29T13:07:23.000Z" },
+            { id: "a", role: "assistant", kind: "message", content: "11개 항목을 모두 확인했습니다.", createdAt: "2026-12-29T13:10:38.000Z" },
+          );
+          turnEndedAt = "2026-12-29T13:10:38.000Z";
+          return delivered;
+        },
+      } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
+    });
+    await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "원본 긴 프롬프트", idempotencyKey: "win-newline-loss" } });
+    expect(await bridge.settleOpenDelegations()).toBe(1);
+    const result = JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json);
+    expect(result.response).toBe("11개 항목을 모두 확인했습니다.");
+    database.close();
+  });
+
   it("아직 일하는 자식의 위임은 주기 확정으로 완료하지 않는다", async () => {
     const dataDir = createRoot("web-agent-manager-bridge-settle-busy-data-");
     const projectPath = createRoot("web-agent-manager-bridge-settle-busy-project-");

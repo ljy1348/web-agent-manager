@@ -3,7 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { openDatabase } from "../src/server/core/database";
-import { codexStandaloneHome, codexUpdateEnvironment } from "../src/server/providers/codex";
+import { codexStandaloneHome, codexUpdateCommand, codexUpdateEnvironment } from "../src/server/providers/codex";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { CliPromptAutomation } from "../src/server/services/cli-prompt-automation";
 
@@ -67,5 +67,18 @@ describe("Codex 업데이트 환경 (#198)", () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
     expect(calls).toEqual([{ command: "codex", args: ["update"], env: { CODEX_HOME: "/other/.codex" } }]);
     database.close();
+  });
+
+  it("Volta·npm 글로벌 설치본은 각 패키지 관리자 명령으로, standalone은 codex update로 고른다 (#340)", () => {
+    const fakeFind = (name: string) => (name === "volta" || name === "npm" ? `/usr/bin/${name}` : null);
+    expect(codexUpdateCommand("C:\\Users\\a\\AppData\\Local\\Volta\\bin\\codex.cmd", {}, "/nowhere", fakeFind))
+      .toEqual({ command: "volta", args: ["install", "@openai/codex@latest"] });
+    expect(codexUpdateCommand("/home/a/.volta/tools/image/packages/@openai/codex/bin/codex", {}, "/nowhere", fakeFind))
+      .toEqual({ command: "volta", args: ["install", "@openai/codex@latest"] });
+    expect(codexUpdateCommand("/usr/local/lib/node_modules/@openai/codex/bin/codex.js", {}, "/nowhere", fakeFind))
+      .toEqual({ command: "npm", args: ["install", "-g", "@openai/codex@latest"] });
+    const { otherHome, pathLink, serverHome } = standaloneLayout();
+    expect(codexUpdateCommand(pathLink, {}, serverHome, fakeFind))
+      .toEqual({ command: "codex", args: ["update"], env: { CODEX_HOME: fs.realpathSync(otherHome).replaceAll("\\", "/") } });
   });
 });
