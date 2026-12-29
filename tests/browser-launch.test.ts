@@ -3,7 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { launchBrowser, usesProfile } from "../src/server/services/browser-launch";
+import { launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 
 const executable = findBrowserExecutable();
@@ -51,11 +51,17 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     try { expect(browser.limited).toBe(true); await browser.context.pages()[0].goto(url); } finally { await browser.close(); }
   }, 60_000);
 
-  it("이름이 비슷한 다른 프로젝트의 크롬을 닫지 않는다", () => {
-    expect(usesProfile("chrome --user-data-dir=/p/project-10 --x", "/p/project-1")).toBe(false);
-    expect(usesProfile("chrome --user-data-dir=/p/project-10 --user-data-dir=/p/project-1", "/p/project-1")).toBe(true);
-    expect(usesProfile('"chrome.exe" "--user-data-dir=C:\\a b\\project-1" --x', "C:\\a b\\project-1")).toBe(true);
-  });
+  it.skipIf(!hasScreen)("기록한 포트를 다른 프로젝트의 크롬이 쓰고 있으면 닫지 않는다", async () => {
+    const other = await launch("other"); const closed = vi.fn(); other.context.on("close", closed);
+    try {
+      const saved = JSON.parse(fs.readFileSync(path.join(root, "other", "wam-browser.json"), "utf8"));
+      fs.mkdirSync(path.join(root, "mine"));
+      fs.writeFileSync(path.join(root, "mine", "wam-browser.json"), JSON.stringify({ ...saved, url: `${saved.url}-old` }));
+      const mine = await launch("mine"); await mine.close();
+      await other.context.pages()[0].goto(url);
+      expect(closed).not.toHaveBeenCalled();
+    } finally { await other.close(); }
+  }, 60_000);
 
   it("켜지자마자 꺼지면 이유를 알리고 오래 기다리지 않는다", async () => {
     const started = Date.now();

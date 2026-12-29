@@ -20,6 +20,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const states: BrowserState[] = []; const frames: Array<{ data: string; width: number }> = [];
   // 외부 사이트처럼 다루게 하려고 이 컴퓨터로 이어지는 다른 이름을 쓴다.
   let external = ""; let local = ""; let internal = "";
+  // Windows의 크롬은 0.0.0.0을 열지 않는다. 승인 판정은 운영체제와 상관없는 코드라 다른 곳에서 확인한다.
+  const outside = it.skipIf(process.platform === "win32");
   const last = (): BrowserState => states.at(-1)!;
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
@@ -76,7 +78,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.agentAct(1, { action: "accept_dialog" })).title).toBe("예");
   }, 30_000);
 
-  it("외부 사이트는 처음에 허용을 받고, 위험한 단추는 매번 승인을 받는다", async () => {
+  outside("외부 사이트는 처음에 허용을 받고, 위험한 단추는 매번 승인을 받는다", async () => {
     const opened = await service.agentOpen(1, external);
     const search = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
     await until(() => last().approval?.kind === "site");
@@ -109,7 +111,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     database.prepare("UPDATE chats SET preset_config_json = NULL WHERE id = 1").run();
   }, 30_000);
 
-  it("사이트 허용은 같은 프로젝트의 다른 채팅에 넘어가지 않고, 기다리는 요청도 지우지 않는다 (#303)", async () => {
+  outside("사이트 허용은 같은 프로젝트의 다른 채팅에 넘어가지 않고, 기다리는 요청도 지우지 않는다 (#303)", async () => {
     const opened = await service.agentOpen(1, external);
     const first = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
     await until(() => last().approval?.kind === "site");
@@ -125,7 +127,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await other).toMatchObject({ status: "denied" });
   }, 30_000);
 
-  it("승인을 기다리는 사이 탭이 바뀌면 실행하지 않고, 다른 채팅에서는 결정하지 못한다 (#308)", async () => {
+  outside("승인을 기다리는 사이 탭이 바뀌면 실행하지 않고, 다른 채팅에서는 결정하지 못한다 (#308)", async () => {
     const opened = await service.agentOpen(1, external);
     const session = (service as any).sessions.get(1);
     const first = session.page;
@@ -141,7 +143,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect([await first.title(), await other.title()]).toEqual(["시험", "시험"]);
   }, 30_000);
 
-  it("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
+  outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
     await service.open(1, external, 1);
     const session = (service as any).sessions.get(1);
     session.lastUserInputAt = 0;
@@ -165,7 +167,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await attempt({ kind: "wheel", x: 5, y: 5, dx: 0, dy: 10 })).toContain("다시 읽고 시도해 주세요");
   }, 40_000);
 
-  it("사이트 허용을 기다리는 사이 사용자가 고친 화면은 다시 읽어야 조작한다 (#308)", async () => {
+  outside("사이트 허용을 기다리는 사이 사용자가 고친 화면은 다시 읽어야 조작한다 (#308)", async () => {
     const opened = await service.agentOpen(1, external);
     const session = (service as any).sessions.get(1);
     const target = ref(opened.content, "검색");
@@ -181,7 +183,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect((await service.agentAct(1, { action: "click", ref: again })).title).toBe("검색됨");
   }, 30_000);
 
-  it("읽은 뒤 사용자가 탭을 바꿨거나 아직 읽지 않았으면 조작하지 않는다 (#308)", async () => {
+  outside("읽은 뒤 사용자가 탭을 바꿨거나 아직 읽지 않았으면 조작하지 않는다 (#308)", async () => {
     await service.open(1, external, 1);
     const session = (service as any).sessions.get(1);
     session.allowedSites.add("1 0.0.0.0");
@@ -206,7 +208,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("다시 읽고 시도해 주세요");
   }, 40_000);
 
-  it("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {
+  outside("읽기 전에 물어야 하는 탭은 제목을 주지 않고, 사진을 찍는 사이 넘어간 화면은 버린다 (#308)", async () => {
     await service.open(1, external, 1);
     await service.command(1, "markSignedIn");
     const session = (service as any).sessions.get(1);
@@ -228,7 +230,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.command(1, "unmarkSignedIn");
   }, 40_000);
 
-  it("QR이나 패스키로 로그인한 사이트는 사용자가 표시하면 읽기 전에 묻고, 앞서 허용한 채팅에도 다시 묻는다 (#304)", async () => {
+  outside("QR이나 패스키로 로그인한 사이트는 사용자가 표시하면 읽기 전에 묻고, 앞서 허용한 채팅에도 다시 묻는다 (#304)", async () => {
     const opened = await service.agentOpen(1, external);
     expect(last()).toMatchObject({ site: "0.0.0.0", signedIn: false });
     const acting = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
@@ -255,7 +257,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.command(1, "markSignedIn")).rejects.toThrow("표시할 화면이 아닙니다");
   }, 40_000);
 
-  it("내부망 화면은 채팅마다 처음 읽을 때 묻고, 기다리는 사이 넘어간 화면은 읽지 않는다 (#304)", async (context) => {
+  outside("내부망 화면은 채팅마다 처음 읽을 때 묻고, 기다리는 사이 넘어간 화면은 읽지 않는다 (#304)", async (context) => {
     if (!internal) return context.skip();
     const opening = service.agentOpen(1, internal);
     await until(() => last().approval);
