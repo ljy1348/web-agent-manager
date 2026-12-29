@@ -61,7 +61,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 50 }); };
   const create = (): ChatShellService => new ChatShellService({ database, capacity: () => ({ cpuCores: 1 }), transport: { shellOutput: (viewer, _id, payload) => { if (viewer === me) output += payload.data; seen.set(viewer, { data: (seen.get(viewer)?.data ?? "") + payload.data, cols: payload.cols }); return backlog; }, shellBacklog: () => backlog, shellState: (state) => { states.push(state); } } });
   const content = (chatId = 1): string => String(service.agentRead(chatId, {}).content);
-  const request = (chatId: number, number = 1): any => (service as any).requests.get(`${chatId} ${number}`);
+  const request = (chatId: number, number = 1): any => [...(service as any).requests.values()].find((item: any) => item.chatId === chatId && item.number === number);
   // 화면을 열고 사용자처럼 입력한 뒤 결과를 기다린다.
   const type = async (id: string, text: string, expected: string): Promise<void> => {
     output = "";
@@ -207,9 +207,14 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect(await (service as any).deliver(request(1), 10, lost.signal)).toHaveProperty("content");
     expect(await service.agentWrite(1, { text: "pwd" })).toMatchObject({ status: "already_sent", message: expect.stringContaining("run-") });
     expect(count()).toBe(1);
+    // 다른 요청은 한 번만 막고, 알린 뒤에도 원래 요청의 기록은 남는다.
+    expect(await service.agentWrite(1, { text: "pwd" })).not.toHaveProperty("status");
+    expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent" });
+    expect(count()).toBe(1);
     // 결과를 받은 뒤의 같은 요청은 새 요청이다.
     await service.agentWrite(1, run);
     expect(count()).toBe(2);
+    expect((service as any).requests.size).toBe(0);
   }, 30_000);
 
   it("기다리는 사이 사용자가 다른 터미널을 쓰거나 그 터미널을 닫아도, 다시 부른 요청을 다른 터미널에 또 넣지 않는다", async () => {
@@ -229,6 +234,8 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     const lines = (): number => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").length - 1 : 0;
     await approve();
     (service as any).lastUsed.set(1, second.id);
+    // 확인용 명령이 먼저 끼어들어도 마찬가지다.
+    expect(await service.agentWrite(1, { text: "pwd" })).toMatchObject({ status: "already_sent", terminal: 1 });
     expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent", terminal: 1 });
     expect(lines()).toBe(1);
     await approve();
