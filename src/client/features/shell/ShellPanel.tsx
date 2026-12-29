@@ -41,8 +41,10 @@ export function ShellRequests({ chatId, state, onState }: { chatId: number; stat
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const approval = state?.approval ?? null;
-  useEffect(() => { setError(""); }, [approval?.id]);
-  if (!approval) return null;
+  useEffect(() => { if (approval) setError(""); }, [approval?.id]);
+  useEffect(() => { setError(""); }, [chatId]);
+  // 허용했지만 넣지 못하면 요청은 끝나므로, 카드가 없어도 이유를 보인다.
+  if (!approval) return error ? <div className="browser-requests" role="alert"><div className="browser-request"><p>{error}</p><div><button type="button" onClick={() => setError("")}>{t("닫기")}</button></div></div></div> : null;
   const decide = async (decision: "deny" | "once" | "always"): Promise<void> => {
     setBusy(true); setError("");
     try { onState((await api(`/chats/${approval.chatId}/shells/approval`, { method: "POST", body: JSON.stringify({ id: approval.id, decision }) })).shells); } catch (caught) { setError(message(caught)); } finally { setBusy(false); }

@@ -61,6 +61,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 50 }); };
   const create = (): ChatShellService => new ChatShellService({ database, capacity: () => ({ cpuCores: 1 }), transport: { shellOutput: (viewer, _id, payload) => { if (viewer === me) output += payload.data; seen.set(viewer, { data: (seen.get(viewer)?.data ?? "") + payload.data, cols: payload.cols }); return backlog; }, shellBacklog: () => backlog, shellState: (state) => { states.push(state); } } });
   const content = (chatId = 1): string => String(service.agentRead(chatId, {}).content);
+  const request = (shellId: string, chatId: number): any => (service as any).requests.get(`${shellId} ${chatId}`);
   // 화면을 열고 사용자처럼 입력한 뒤 결과를 기다린다.
   const type = async (id: string, text: string, expected: string): Promise<void> => {
     output = "";
@@ -164,118 +165,84 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect(await writing).toMatchObject({ status: "stopped" });
   }, 20_000);
 
-  it("키와 글을 구별해 묻고, 프로그램이 바뀌거나 오래된 승인은 받지 않는다", async () => {
+  it("키와 글을 구별해 묻고, 프로그램이나 폴더가 바뀌었거나 오래된 승인은 넣지 않는다", async () => {
     const { id } = service.create(1, 1).shells[0];
-    const gone = new AbortController();
-    const key = service.agentWrite(1, { key: "Enter" }, gone.signal).catch((error: Error) => error.message);
-    await until(() => states.at(-1)?.approval);
-    const first = states.at(-1)!.approval!;
-    expect(first).toMatchObject({ kind: "key", input: "Enter" });
-    gone.abort();
-    expect(await key).toContain("연결이 끊겨");
-    // 받아 둔 답은 같은 요청에만 쓴다.
-    service.decide(1, first.id, "once", 1);
+    const key = service.agentWrite(1, { key: "Enter" });
+    expect(service.state(1).approval).toMatchObject({ kind: "key", input: "Enter" });
+    // 결과를 기다리는 요청이 있으면 다른 요청이 그것을 밀어내지 않는다.
+    expect(await service.agentWrite(1, { text: "Enter", enter: false })).toMatchObject({ status: "busy" });
+    service.decide(1, service.state(1).approval!.id, "deny", 1);
+    expect(await key).toMatchObject({ status: "denied" });
+
     const text = service.agentWrite(1, { text: "Enter", enter: false });
-    await until(() => states.at(-1)?.approval?.kind === "text");
-    const pending = (service as any).approvals.get(`${id} 1`);
-    pending.command = "ssh";
-    expect(() => service.decide(1, pending.id, "always", 1)).toThrow("프로그램이 바뀌어");
+    const pending = request(id, 1);
+    expect(pending).toMatchObject({ kind: "text", state: "waiting" });
+    pending.place = "[\"\",\"/elsewhere\"]";
+    expect(() => service.decide(1, pending.id, "always", 1)).toThrow("폴더가 바뀌어");
     expect(await text).toMatchObject({ status: "stopped" });
     expect((service as any).allowed.size).toBe(0);
+
     const old = service.agentWrite(1, { text: "ls" });
-    await until(() => states.at(-1)?.approval?.input === "ls");
-    (service as any).approvals.get(`${id} 1`).expiresAt = 0;
+    request(id, 1).expiresAt = 0;
     service.sweep();
-    expect(states.at(-1)!.approval).toBeNull();
+    expect(service.state(1).approval).toBeNull();
     expect(await old).toMatchObject({ status: "stopped" });
+    expect((service as any).requests.size).toBe(0);
     expect(service.state(1).shells[0].id).toBe(id);
   }, 20_000);
 
-  it("두 터미널의 요청이 서로의 승인을 지우지 않고, 넣을 때 프로그램이 바뀌었으면 계속 허용도 남지 않는다", async () => {
-    const one = service.create(1, 1).shells[0].id;
+  it("허용하면 도구가 기다리지 않아도 그 자리에서 한 번만 넣고, 다시 부르면 결과만 준다", async () => {
     service.create(1, 1);
-    const first = service.agentWrite(1, { terminal: 1, text: "echo $((1+0))-one" });
-    const second = service.agentWrite(1, { terminal: 2, text: "echo $((1+1))-two" });
-    await until(() => (service as any).approvals.size === 2);
-    for (const number of [1, 2]) {
-      const card = service.state(1).approval!;
-      expect(card.number).toBe(number);
-      service.decide(1, card.id, "once", 1);
-    }
-    expect(await first).toMatchObject({ content: expect.stringContaining("1-one") });
-    expect(await second).toMatchObject({ content: expect.stringContaining("2-two") });
-    const gone = new AbortController();
-    const waiting = service.agentWrite(1, { terminal: 1, text: "ls" }, gone.signal).catch(() => undefined);
-    await until(() => service.state(1).approval);
-    gone.abort(); await waiting;
-    service.decide(1, service.state(1).approval!.id, "always", 1);
-    (service as any).approvals.get(`${one} 1`).command = "ssh";
-    expect(await service.agentWrite(1, { terminal: 1, text: "ls" })).toMatchObject({ status: "stopped" });
-    expect((service as any).allowed.size).toBe(0);
-  }, 30_000);
-
-  it("넣은 뒤 연결이 끊긴 요청을 다시 불러도 두 번 실행하지 않는다", async () => {
-    const { id } = service.create(1, 1).shells[0];
-    (service as any).allowed.add(`1 ${id}`);
-    const gone = new AbortController();
     const run = { text: "echo run-$((7+1)) >> count.txt; wc -l < count.txt" };
-    const lost = service.agentWrite(1, run, gone.signal);
-    setTimeout(() => gone.abort(), 200);
-    await lost;
-    // 그 사이 다른 채팅이 요청해도 넣은 기록은 남는다.
-    (service as any).allowed.add(`3 ${id}`);
-    await service.agentWrite(3, { text: "echo other" });
-    // 같은 채팅이 상태를 확인하는 명령을 먼저 보내도 마찬가지다.
-    await service.agentWrite(1, { text: "pwd" });
-    expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent" });
-    expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\n");
+    const count = (): number => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").length - 1 : 0;
+    const file = path.join(root, "work", "count.txt");
+    const gone = new AbortController();
+    const asked = service.agentWrite(1, run, gone.signal);
+    gone.abort();
+    expect(await asked).toMatchObject({ status: "waiting_for_user" });
+    service.decide(1, service.state(1).approval!.id, "always", 1);
+    await until(() => count() === 1);
+    // 확인용 명령을 먼저 보내든 같은 요청을 다시 보내든, 앞 요청이 이미 들어갔다는 것부터 알린다.
+    const lost = new AbortController(); lost.abort();
+    expect(await (service as any).deliver((service as any).row(service.state(1).shells[0].id), request(service.state(1).shells[0].id, 1), 10, lost.signal)).toHaveProperty("content");
+    expect(await service.agentWrite(1, { text: "pwd" })).toMatchObject({ status: "already_sent", message: expect.stringContaining("run-") });
+    expect(count()).toBe(1);
+    // 결과를 받은 뒤의 같은 요청은 새 요청이다.
     await service.agentWrite(1, run);
-    expect(fs.readFileSync(path.join(root, "work", "count.txt"), "utf8")).toBe("run-8\nrun-8\n");
-    // 같은 채팅이 다음 글을 넣었으면 앞의 Enter와 다른 Enter다.
-    const enter = new AbortController();
-    const first = service.agentWrite(1, { key: "Enter" }, enter.signal);
-    setTimeout(() => enter.abort(), 200);
-    await first;
-    await service.agentWrite(1, { text: "echo $((4+5))-next", enter: false });
-    expect(await service.agentWrite(1, { key: "Enter" })).toMatchObject({ content: expect.stringContaining("9-next") });
+    expect(count()).toBe(2);
   }, 30_000);
 
-  it("계속 허용을 받았어도 첫 입력을 넣지 못하면 허용이 남지 않는다", async () => {
+  it("동시에 온 같은 요청은 한 번만 넣고 둘 다 결과를 받는다", async () => {
     service.create(1, 1);
-    const asked = service.agentWrite(1, { text: "ls" });
-    await until(() => service.state(1).approval);
-    // 답하는 사이 같은 프로그램이 비밀번호를 묻기 시작했다.
-    (service as any).asksPassword = () => true;
-    service.decide(1, service.state(1).approval!.id, "always", 1);
-    await expect(asked).rejects.toThrow("비밀번호");
-    expect((service as any).allowed.size).toBe(0);
+    const both = [service.agentWrite(1, { text: "echo $((2+3))-a" }), service.agentWrite(1, { text: "echo $((2+3))-a" })];
+    service.decide(1, service.state(1).approval!.id, "once", 1);
+    for (const result of await Promise.all(both)) expect(result).toMatchObject({ content: expect.stringContaining("5-a") });
+    expect(content().match(/5-a/g)).toHaveLength(1);
   }, 20_000);
 
-  it("답을 받고 다시 부르지 않은 요청이 다른 채팅의 요청을 막지 않는다", async () => {
-    service.create(1, 1);
-    const gone = new AbortController();
-    const first = service.agentWrite(1, { text: "echo $((2+3))-a" }, gone.signal).catch(() => undefined);
-    await until(() => service.state(1).approval);
-    gone.abort(); await first;
+  it("터미널마다 따로 묻고, 누가 넣으면 그 터미널에서 기다리던 다른 채팅의 요청만 취소한다", async () => {
+    service.create(1, 1); service.create(1, 1);
+    const first = service.agentWrite(1, { terminal: 1, text: "echo $((1+0))-one" });
+    const second = service.agentWrite(1, { terminal: 2, text: "echo $((1+1))-two" });
+    const other = service.agentWrite(3, { terminal: 1, text: "ls" });
+    const card = service.state(1).approval!;
+    expect(card).toMatchObject({ number: 1, chatId: 1 });
+    service.decide(1, card.id, "once", 1);
+    expect(service.state(1).approval).toMatchObject({ number: 2, chatId: 1 });
+    expect(await other).toMatchObject({ status: "stopped" });
     service.decide(1, service.state(1).approval!.id, "once", 1);
-    const second = service.agentWrite(3, { text: "echo $((3+3))-b" });
-    await until(() => service.state(1).approval?.chatId === 3);
-    service.decide(3, service.state(1).approval!.id, "once", 1);
-    expect(await second).toMatchObject({ content: expect.stringContaining("6-b") });
-    // 다른 채팅이 폴더를 바꿨을 수 있으므로 먼저 받은 답은 쓰지 않고 다시 묻는다.
-    const again = service.agentWrite(1, { text: "echo $((2+3))-a" });
-    await until(() => service.state(1).approval?.chatId === 1);
-    service.decide(1, service.state(1).approval!.id, "deny", 1);
-    expect(await again).toMatchObject({ status: "denied" });
-    // 거절한 답은 다른 채팅이 입력해도 남아 같은 것을 다시 묻지 않는다.
-    const leave = new AbortController();
-    const asked = service.agentWrite(1, { text: "ls" }, leave.signal).catch(() => undefined);
-    await until(() => service.state(1).approval);
-    leave.abort(); await asked;
-    service.decide(1, service.state(1).approval!.id, "deny", 1);
-    (service as any).allowed.add(`3 ${service.state(1).shells[0].id}`);
-    await service.agentWrite(3, { text: "echo other" });
-    expect(await service.agentWrite(1, { text: "ls" })).toMatchObject({ status: "denied" });
+    expect(await first).toMatchObject({ content: expect.stringContaining("1-one") });
+    expect(await second).toMatchObject({ content: expect.stringContaining("2-two") });
+  }, 30_000);
+
+  it("허용했어도 넣지 못하면 사용자와 도구에 이유를 알리고 허용을 남기지 않는다", async () => {
+    service.create(1, 1);
+    const asked = service.agentWrite(1, { text: "ls" });
+    // 답하는 사이 같은 프로그램이 비밀번호를 묻기 시작했다.
+    (service as any).asksPassword = () => true;
+    expect(() => service.decide(1, service.state(1).approval!.id, "always", 1)).toThrow("비밀번호");
+    expect(await asked).toMatchObject({ status: "stopped", message: expect.stringContaining("비밀번호") });
+    expect((service as any).allowed.size).toBe(0);
   }, 20_000);
 
   it("제때 답하지 않은 tmux를 끝난 터미널로 보지 않는다", () => {
@@ -294,7 +261,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("Enter나 Ctrl+C를 먼저");
     await expect(service.agentWrite(3, { key: "Enter" })).rejects.toThrow("쓰다 만 글");
     expect(await service.agentWrite(1, { key: "Enter" })).toMatchObject({ content: expect.stringContaining("10-end") });
-    await expect(service.agentWrite(1, { text: "ls" }, AbortSignal.abort())).rejects.toThrow("시간이 지나");
+    await expect(service.agentWrite(1, { text: "ls" }, AbortSignal.abort())).rejects.toThrow("연결이 끊겨");
     service.shutdown(); service = create();
     (service as any).allowed.add(`1 ${id}`);
     await expect(service.agentWrite(1, { text: "ls" })).rejects.toThrow("알 수 없습니다");

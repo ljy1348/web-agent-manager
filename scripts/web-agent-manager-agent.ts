@@ -430,7 +430,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_terminal_write",
-    description: "사용자의 WAM 터미널에 명령 한 줄이나 키 하나를 넣고 바뀐 화면을 받습니다. 사용자가 접속해 둔 서버처럼 그 터미널에서만 되는 일에 씁니다. 혼자 할 수 있는 명령은 자신의 셸 도구로 합니다. 사용자의 승인이 필요하고, status가 waiting_for_user면 사용자에게 알리고 같은 요청을 다시 부릅니다. 거절되면 우회하지 않습니다. 비밀번호는 사용자가 직접 입력합니다.",
+    description: "사용자의 WAM 터미널에 명령 한 줄이나 키 하나를 넣고 바뀐 화면을 받습니다. 사용자가 접속해 둔 서버처럼 그 터미널에서만 되는 일에 씁니다. 혼자 할 수 있는 명령은 자신의 셸 도구로 합니다. 사용자의 승인이 필요하며, 허용하면 바로 들어갑니다. status가 waiting_for_user면 사용자에게 알리고 같은 요청을 다시 불러 결과를 받습니다. already_sent나 busy면 이번 요청은 넣지 않은 것입니다. 거절되면 우회하지 않습니다. 비밀번호는 사용자가 직접 입력합니다.",
     inputSchema: {
       type: "object",
       properties: {
