@@ -51,7 +51,10 @@ function installAgentSkills(destinationRoots: string[], rootDir: string): SkillI
       const destination = path.join(destinationRoot, skillName);
       try {
         const existing = fs.lstatSync(destination, { throwIfNoEntry: false });
-        if (existing) {
+        // 예전 WAM 폴더가 옮겨지거나 지워져 끊어진 링크는 지킬 내용이 없으므로 지금 원본으로 다시 잇는다(#309).
+        const broken = existing?.isSymbolicLink() && !fs.existsSync(destination);
+        if (broken) fs.unlinkSync(destination);
+        if (existing && !broken) {
           const sameTarget = existing.isSymbolicLink() && fs.realpathSync(destination) === fs.realpathSync(source);
           (sameTarget ? result.skipped : result.errors).push(sameTarget ? destination : `${destination}: 기존 항목을 덮어쓰지 않았습니다.`);
           continue;

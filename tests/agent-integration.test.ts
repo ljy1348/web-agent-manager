@@ -2,7 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { AGENT_SKILL_NAMES } from "../src/server/services/agent-skill-installer";
+import { AGENT_SKILL_NAMES, installGlobalAgentSkills } from "../src/server/services/agent-skill-installer";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import {
@@ -184,6 +184,21 @@ describe("에이전트 전역 연동 관리", () => {
     expect(fs.realpathSync(path.join(fixture.config.homeDir, ".codex", "skills", "web-agent-manager-session-context"))).toBe(
       fs.realpathSync(path.join(fixture.config.rootDir, "skills", "web-agent-manager-session-context")),
     );
+  });
+
+  it("예전 WAM 폴더가 없어져 끊어진 스킬 링크는 다시 잇고, 사용자가 둔 폴더는 덮어쓰지 않는다 (#309)", () => {
+    const { config } = createFixture();
+    const [first, second] = AGENT_SKILL_NAMES;
+    const skills = path.join(config.homeDir!, ".codex", "skills");
+    fs.mkdirSync(path.join(skills, second), { recursive: true });
+    const old = path.join(config.rootDir, "old-wam");
+    fs.mkdirSync(old);
+    fs.symlinkSync(old, path.join(skills, first), process.platform === "win32" ? "junction" : "dir");
+    fs.rmdirSync(old);
+    const result = installGlobalAgentSkills("codex", config.homeDir!, config.rootDir);
+    expect(result.installed).toEqual([path.join(skills, first)]);
+    expect(fs.readFileSync(path.join(skills, first, "SKILL.md"), "utf8")).toBe(first);
+    expect(result.errors).toEqual([expect.stringContaining("덮어쓰지 않았습니다")]);
   });
 
   it("Claude는 사용자 범위 MCP와 Claude 전역 스킬 경로를 사용한다", async () => {
