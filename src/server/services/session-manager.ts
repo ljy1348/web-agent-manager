@@ -155,6 +155,11 @@ export function exitReason(screen: string): string {
   return lines.filter((line) => line && !/^\[(?:exited|lost server|server exited).*\]$|^(?:can't find session|no server running|no sessions)/.test(line)).slice(-8).join(" / ").slice(0, 500);
 }
 
+const EARLY_EXIT_MS = 15_000;
+function earlyExitMessage(label: string, reason: string): string {
+  return `${label}가 켜지지 못하고 꺼졌습니다.${reason ? ` 마지막 화면: ${reason}` : " 터미널 탭에서 화면을 확인해 주세요."}`;
+}
+
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 남은 초안을 지우는 최대 반복 횟수. 두 번째부터 200·400·800…자를 지워 6,000자가 넘는 초안까지 비운다.
@@ -1266,7 +1271,7 @@ export class SessionManager {
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
       const exited = terminal ? undefined : this.exitScreens.get(chatId);
-      if (exited !== undefined) throw new Error(`${this.getAdapter(provider).displayLabel}가 켜지지 못하고 꺼졌습니다.${exited ? ` 마지막 화면: ${exited}` : " 터미널 탭에서 화면을 확인해 주세요."}`);
+      if (exited !== undefined) throw new Error(earlyExitMessage(this.getAdapter(provider).displayLabel, exited));
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
       const snapshot = terminal ? this.captureSnapshot(chatId) : "";
       const adapter = this.getAdapter(provider);
@@ -1653,7 +1658,8 @@ export class SessionManager {
       this.realtime.terminal(chat.id, data);
       terminal.screen?.write(data, () => this.scheduleTerminalStateScan(chat, terminal));
     });
-    child.onExit(() => {
+    const attachedAt = Date.now();
+    child.onExit((event) => {
       if (terminal.busyPollTimer) clearInterval(terminal.busyPollTimer);
       if (terminal.stateScanTimer) clearTimeout(terminal.stateScanTimer);
       if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
@@ -1667,15 +1673,21 @@ export class SessionManager {
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);
       const wasStopping = (this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chat.id) as { status: string } | undefined)?.status === "stopping";
-      if (!alive && !wasStopping) this.exitScreens.set(chat.id, exitReason(lastScreen));
-      this.setStatus(chat.id, alive ? "running" : "stopped", null);
+      const early = !alive && !wasStopping && Date.now() - attachedAt < EARLY_EXIT_MS;
+      // 바로 꺼지면 마지막 출력이 화면에 반영되기 전일 수 있어 받은 글도 본다.
+      const reason = exitReason(lastScreen) || (early ? exitReason(stripAnsi(terminal.buffer).slice(-2_000)) : "");
+      if (!alive && !wasStopping) this.exitScreens.set(chat.id, reason);
+      // 시작 단추로 켠 채팅은 기다리는 요청이 없어 상태에 이유를 남긴다. tmux는 CLI의 종료 값을 알려 주지 않는다.
+      const failed = early && Boolean(reason) && Boolean(event?.exitCode);
+      this.setStatus(chat.id, alive ? "running" : failed ? "error" : "stopped", failed ? earlyExitMessage(this.getAdapter(chat.provider).displayLabel, reason) : null);
       // 프로세스가 사라지면 그 승인 요청에 응답해도 더 이상 전달할 대상이 없으므로, 승인 목록에
       // 방치되지 않게 자동으로 정리한다.
       if (!alive) {
         this.approvals.closeChatApprovals(chat.id, "터미널 세션이 종료되어 자동으로 정리되었습니다.");
         // stop()이 진행 중이면 그 함수가 terminal.stop 감사 기록을 남긴 뒤 삭제한다. 예기치 않은 종료만
         // 여기서 즉시 수명주기를 마감해 두 경로가 서로 상태/삭제 이벤트 순서를 뒤집지 않게 한다.
-        if (!wasStopping) this.removeEmptyChatAfterTerminalExit(chat.id);
+        // 켜지지 못한 채팅은 이유를 볼 수 있게 남긴다.
+        if (!wasStopping && !failed) this.removeEmptyChatAfterTerminalExit(chat.id);
       }
       // 사용자의 결정으로 터미널 종료 자체는 외부 알림을 보내지 않는다. 완료·승인·한도 알림은
       // 각각의 의미 있는 이벤트 경로에서 계속 발송한다.

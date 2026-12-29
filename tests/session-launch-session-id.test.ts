@@ -53,6 +53,15 @@ it("켜지자마자 꺼진 CLI는 15초를 기다리지 않고 바로 알린다(
   manager.close(); database.close();
 }, 3_000);
 
+it("시작 단추로 켠 CLI가 켜지지 못하면 빈 채팅이라도 지우지 않고 이유를 남긴다(#314)", () => {
+  const { manager, chatId, database } = buildManager("codex", false);
+  manager.start(chatId, false);
+  (manager as any).terminals.get(chatId).buffer = "Error loading config\r\n";
+  ptyExitCallback!({ exitCode: 1 });
+  expect(database.prepare("SELECT status, last_error FROM chats WHERE id = ?").get(chatId)).toMatchObject({ status: "error", last_error: expect.stringContaining("Error loading config") });
+  manager.close(); database.close();
+}, 3_000);
+
 // 표준 입력으로 넘긴 tmux 명령을 인자 목록으로 되돌린다. 마지막에 시작한 것이 맨 뒤다.
 const startedWith = (): string[][] => spawnSyncMock.mock.calls.filter((call) => call[1]?.[0] === "start-server").map((call) =>
   [...(call[2].input as string).matchAll(/"((?:\\.|[^"\\])*)"/g)].map(([, word]) => word.replace(/\\([0-7]{3}|.)/g, (_all, value: string) => value.length === 3 ? String.fromCharCode(parseInt(value, 8)) : value)));
