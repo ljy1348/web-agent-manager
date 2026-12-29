@@ -671,7 +671,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, chatViewMode, changeCh
   async function requestDelete(ids: number[], backup: boolean): Promise<boolean> {
     setSessionActionStatus("삭제 요청 중…");
     try {
-      const deleted = await deleteChats(ids, backup);
+      const deleted = await deleteChats(ids, backup, () => setSessionActionStatus("연결이 느려 삭제 요청의 답을 기다리고 있습니다. 화면을 닫지 말고 잠시 기다려 주세요."));
       keepActionStatusRef.current = !!selectedChat && deleted.includes(Number(selectedChat.id));
       const missed = ids.length - deleted.length;
       setSessionActionStatus(`${deleted.length}개 채팅을 목록에서 지웠습니다. ${backup ? "백업과 정리는" : "정리는"} 서버가 이어서 합니다.${missed ? ` ${missed}개는 이미 지워졌거나 삭제하지 못했습니다.` : ""}`);

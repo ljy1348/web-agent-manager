@@ -1,10 +1,11 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { setActiveFederationNode } from "../src/client/api";
 import { requestChatDeletion } from "../src/client/lib/chat-bulk-delete";
 
 const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 describe("채팅 삭제 요청(#112)", () => {
-  afterEach(() => vi.unstubAllGlobals());
+  afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); setActiveFederationNode(null); });
 
   it("선택한 채팅 번호를 한 번에 보낸다", async () => {
     const fetchMock = vi.fn().mockResolvedValue(reply(202, { deletedIds: [3, 1] }));
@@ -27,5 +28,36 @@ describe("채팅 삭제 요청(#112)", () => {
     vi.stubGlobal("fetch", fetchMock);
     await expect(requestChatDeletion([1], true)).rejects.toThrow("잘못된 요청");
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  // 끊길 때까지 답하지 않는 연결을 흉내 낸다.
+  const silent = (init: RequestInit) => new Promise<Response>((_, reject) => init.signal!.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+
+  it("답이 없으면 기다리는 중이라고 알리고, 처음 누른 컴퓨터로 다시 보낸다(#307)", async () => {
+    vi.useFakeTimers();
+    setActiveFederationNode("mac");
+    // 첫 요청은 도착했지만 답을 잃었다. 두 번째에는 이미 삭제 중이라 번호가 비어 돌아온다.
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => fetchMock.mock.calls.length === 1 ? silent(init) : Promise.resolve(reply(202, { deletedIds: [] })));
+    vi.stubGlobal("fetch", fetchMock);
+    const onSlow = vi.fn();
+    const result = requestChatDeletion([26], true, onSlow);
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(onSlow).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(onSlow).toHaveBeenCalledTimes(1);
+    setActiveFederationNode(null);
+    await vi.advanceTimersByTimeAsync(12_000);
+    await expect(result).resolves.toEqual([26]);
+    expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(Array(2).fill("/api/federation/nodes/mac/api/chats/delete"));
+  });
+
+  it("끝내 답이 없으면 세 번에서 멈추고 확인하지 못했다고 알린다(#307)", async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn((_url: string, init: RequestInit) => silent(init));
+    vi.stubGlobal("fetch", fetchMock);
+    const result = expect(requestChatDeletion([1], true)).rejects.toThrow("삭제됐는지 확인하지 못했습니다");
+    await vi.advanceTimersByTimeAsync(60_000);
+    await result;
+    expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 });

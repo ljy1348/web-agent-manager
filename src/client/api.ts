@@ -99,8 +99,21 @@ export function api(path: string, options: RequestInit = {}): Promise<any> {
   });
 }
 
+// 답을 얼마나 기다릴지 정한다. 본인 확인 창이 떠 있는 시간은 세지 않도록 요청 한 번마다 새로 잰다(#307).
+export interface ReplyLimit { slowMs: number; timeoutMs: number; onSlow?: () => void }
+export type ApiOptions = RequestInit & { replyLimit?: ReplyLimit };
+
+// 답이 늦으면 알리고, 너무 늦으면 요청을 끊는다. 답을 받으면 stop을 부른다.
+function watchReply(limit: ReplyLimit | undefined): { signal?: AbortSignal; stop: () => void } {
+  if (!limit) return { stop: () => undefined };
+  const controller = new AbortController();
+  const slow = setTimeout(() => limit.onSlow?.(), limit.slowMs);
+  const timeout = setTimeout(() => controller.abort(), limit.timeoutMs);
+  return { signal: controller.signal, stop: () => { clearTimeout(slow); clearTimeout(timeout); } };
+}
+
 // 지금 보고 있는 컴퓨터와 상관없이 정한 컴퓨터(null이면 메인)의 API를 호출한다(#297).
-export function apiOn(nodeId: string | null, path: string, options: RequestInit = {}): Promise<any> {
+export function apiOn(nodeId: string | null, path: string, options: ApiOptions = {}): Promise<any> {
   return requestApi(path, options, false, nodeId);
 }
 
@@ -121,21 +134,25 @@ export function manageApi(nodeId: string | null, path: string, options: RequestI
 }
 
 // 재인증 후 재시도는 1회만 하도록 retried로 구분한다. 재인증 가드는 라우트 실행 전에 막으므로 재시도해도 작업이 두 번 실행되지 않는다.
-async function requestApi(path: string, options: RequestInit, retried: boolean, nodeId: string | null = activeFederationNodeId): Promise<any> {
+async function requestApi(path: string, options: ApiOptions, retried: boolean, nodeId: string | null = activeFederationNodeId): Promise<any> {
   const headers = new Headers(options.headers);
   if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
   if (options.method && !["GET", "HEAD"].includes(options.method)) headers.set("x-csrf-token", csrfToken);
   const method = options.method ?? "GET";
   const startedAt = Date.now();
   const requestBody = options.body instanceof FormData ? "[FormData]" : options.body ? maskForLog(options.body) : "";
+  const { replyLimit, ...init } = options;
+  const reply = watchReply(replyLimit);
   let response: Response;
   try {
-    response = await fetch(resolveApiUrl(path, nodeId), { ...options, headers });
+    response = await fetch(resolveApiUrl(path, nodeId), { ...init, headers, ...(reply.signal ? { signal: reply.signal } : {}) });
   } catch (error) {
+    reply.stop();
     console.debug("[web-agent-manager:api]", method, path, "network-error", { ms: Date.now() - startedAt, in: requestBody, error: String(error) });
     throw error;
   }
   if (response.status === 204) {
+    reply.stop();
     console.debug("[web-agent-manager:api]", method, path, 204, { ms: Date.now() - startedAt, in: requestBody, out: "" });
     return null;
   }
@@ -143,7 +160,7 @@ async function requestApi(path: string, options: RequestInit, retried: boolean, 
   const data = await response.text().then((text) => (text ? JSON.parse(text) : {})).catch(() => {
     if (response.ok) throw new InterruptedResponseError();
     return {};
-  });
+  }).finally(reply.stop);
   console.debug("[web-agent-manager:api]", method, path, response.status, { ms: Date.now() - startedAt, in: requestBody, out: maskForLog(data) });
   if (!response.ok) {
     const message = serverText(data) || `HTTP ${response.status}`;

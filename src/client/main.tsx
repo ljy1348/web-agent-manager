@@ -13,7 +13,7 @@ import { CanAnswerApprovals } from "./components/ApprovalCard";
 import { appendDispatchedOptimisticMessage, hasMessageGap, mergeMessages, nextOptimisticTargetCount, reconcileOptimisticMessages, replaceWithLatestMessages } from "./message-display";
 import { clearLastViews } from "./lib/last-view";
 import { requestChatDeletion } from "./lib/chat-bulk-delete";
-import { api, apiOn, ApiError, AUTHENTICATION_REQUIRED_EVENT, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
+import { api, apiOn, ApiError, AUTHENTICATION_REQUIRED_EVENT, getActiveFederationNode, setActiveFederationNode, setCsrfToken, setSecurityBlockHandler } from "./api";
 import { Login } from "./components/Login";
 import { AgentIntegrationNotice } from "./components/AgentIntegrationNotice";
 import { CliAuthPanel } from "./components/CliAuthPanel";
@@ -1349,8 +1349,11 @@ function App(): React.ReactElement {
   async function backupChat(id: number): Promise<void> { await api(`/chats/${id}/backup`, { method: "POST" }); await loadSessionBackups(); }
   // 선택한 채팅을 삭제하고, 필요하면 삭제 전에 서버에서 백업을 생성한다.
   // 삭제를 서버에 맡기고 지운 채팅을 목록에서 바로 뺀다. 지우지 못한 채팅 수는 호출한 화면이 비교해 알린다.
-  async function deleteChats(ids: number[], backup: boolean): Promise<number[]> {
-    const deleted = await requestChatDeletion(ids, backup);
+  async function deleteChats(ids: number[], backup: boolean, onSlow?: () => void): Promise<number[]> {
+    const nodeId = getActiveFederationNode();
+    const deleted = await requestChatDeletion(ids, backup, onSlow);
+    // 기다리는 사이 다른 컴퓨터로 바꿨으면 그 목록의 번호가 같은 채팅을 숨기지 않는다(#307).
+    if (getActiveFederationNode() !== nodeId) return deleted;
     const gone = new Set(deleted);
     setChats((items: Json[]) => {
       const next = items.filter((item) => !gone.has(item.id));
