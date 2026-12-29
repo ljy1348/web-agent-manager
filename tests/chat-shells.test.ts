@@ -61,7 +61,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 50 }); };
   const create = (): ChatShellService => new ChatShellService({ database, capacity: () => ({ cpuCores: 1 }), transport: { shellOutput: (viewer, _id, payload) => { if (viewer === me) output += payload.data; seen.set(viewer, { data: (seen.get(viewer)?.data ?? "") + payload.data, cols: payload.cols }); return backlog; }, shellBacklog: () => backlog, shellState: (state) => { states.push(state); } } });
   const content = (chatId = 1): string => String(service.agentRead(chatId, {}).content);
-  const request = (shellId: string, chatId: number): any => (service as any).requests.get(`${shellId} ${chatId}`);
+  const request = (chatId: number, number = 1): any => (service as any).requests.get(`${chatId} ${number}`);
   // 화면을 열고 사용자처럼 입력한 뒤 결과를 기다린다.
   const type = async (id: string, text: string, expected: string): Promise<void> => {
     output = "";
@@ -175,7 +175,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect(await key).toMatchObject({ status: "denied" });
 
     const text = service.agentWrite(1, { text: "Enter", enter: false });
-    const pending = request(id, 1);
+    const pending = request(1);
     expect(pending).toMatchObject({ kind: "text", state: "waiting" });
     pending.place = "[\"\",\"/elsewhere\"]";
     expect(() => service.decide(1, pending.id, "always", 1)).toThrow("폴더가 바뀌어");
@@ -183,7 +183,7 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     expect((service as any).allowed.size).toBe(0);
 
     const old = service.agentWrite(1, { text: "ls" });
-    request(id, 1).expiresAt = 0;
+    request(1).expiresAt = 0;
     service.sweep();
     expect(service.state(1).approval).toBeNull();
     expect(await old).toMatchObject({ status: "stopped" });
@@ -204,12 +204,42 @@ describe.skipIf(!hasTmux)("채팅 옆 터미널(#313)", () => {
     await until(() => count() === 1);
     // 확인용 명령을 먼저 보내든 같은 요청을 다시 보내든, 앞 요청이 이미 들어갔다는 것부터 알린다.
     const lost = new AbortController(); lost.abort();
-    expect(await (service as any).deliver((service as any).row(service.state(1).shells[0].id), request(service.state(1).shells[0].id, 1), 10, lost.signal)).toHaveProperty("content");
+    expect(await (service as any).deliver(request(1), 10, lost.signal)).toHaveProperty("content");
     expect(await service.agentWrite(1, { text: "pwd" })).toMatchObject({ status: "already_sent", message: expect.stringContaining("run-") });
     expect(count()).toBe(1);
     // 결과를 받은 뒤의 같은 요청은 새 요청이다.
     await service.agentWrite(1, run);
     expect(count()).toBe(2);
+  }, 30_000);
+
+  it("기다리는 사이 사용자가 다른 터미널을 쓰거나 그 터미널을 닫아도, 다시 부른 요청을 다른 터미널에 또 넣지 않는다", async () => {
+    const file = path.join(root, "work", "other.txt");
+    const run = { text: "echo x >> other.txt" };
+    const [first, second] = service.create(1, 1).shells.concat(service.create(1, 1).shells[1]);
+    (service as any).allowed.add(`1 ${second.id}`);
+    // 터미널 1에서 허용받아 넣었지만 도구는 결과를 받지 못했다.
+    const approve = async (): Promise<void> => {
+      (service as any).lastUsed.set(1, first.id);
+      const gone = new AbortController();
+      const asked = service.agentWrite(1, run, gone.signal);
+      gone.abort();
+      expect(await asked).toMatchObject({ status: "waiting_for_user" });
+      service.decide(1, service.state(1).approval!.id, "once", 1);
+    };
+    const lines = (): number => fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n").length - 1 : 0;
+    await approve();
+    (service as any).lastUsed.set(1, second.id);
+    expect(await service.agentWrite(1, run)).toMatchObject({ status: "already_sent", terminal: 1 });
+    expect(lines()).toBe(1);
+    await approve();
+    await until(() => lines() === 2);
+    service.close(1, first.id, 1);
+    expect(await service.agentWrite(1, run)).toMatchObject({ status: "closed" });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(lines()).toBe(2);
+    // 결과를 받은 뒤에는 새 요청으로 지금 쓰는 터미널에 넣는다.
+    expect(await service.agentWrite(1, run)).toMatchObject({ terminal: 2 });
+    expect(lines()).toBe(3);
   }, 30_000);
 
   it("동시에 온 같은 요청은 한 번만 넣고 둘 다 결과를 받는다", async () => {

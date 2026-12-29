@@ -48,7 +48,7 @@ interface Viewer { client: IPty | null; cols: number; rows: number; held: boolea
 // 넣는 일은 허용한 그 자리에서 끝나고, 에이전트의 도구는 결과를 받아 갈 뿐이다. 받아 가면 지운다.
 interface ShellRequest extends ShellApproval {
   projectId: number;
-  shellId: string;
+  row: ShellRow;
   signature: string;
   // 카드를 띄울 때 돌던 프로그램과 폴더
   place: string;
@@ -134,7 +134,7 @@ const clamp = (value: unknown, min: number, max: number, fallback: number): numb
 // 채팅 옆에서 사용자가 명령을 실행하고 에이전트가 함께 보는 터미널(#313). 프로젝트의 채팅이 함께 쓴다.
 export class ChatShellService {
   private readonly live = new Map<string, Live>();
-  // "터미널 채팅"마다 하나. 화면에는 프로젝트에서 먼저 온 것부터 보인다.
+  // "채팅 터미널번호"마다 하나. 화면에는 프로젝트에서 먼저 온 것부터 보인다.
   private readonly requests = new Map<string, ShellRequest>();
   // 사용자가 "이 채팅은 계속 허용"한 "채팅 터미널". 서버를 다시 켜면 다시 묻는다.
   private readonly allowed = new Set<string>();
@@ -219,16 +219,16 @@ export class ChatShellService {
       this.finish(request, { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." });
       return this.publish(projectId);
     }
-    const row = this.row(request.shellId);
+    const { row } = request;
     try {
-      if (!row || request.expiresAt < Date.now() || this.place(row) !== request.place) throw new Error("요청한 뒤 시간이 지났거나 터미널의 프로그램이나 폴더가 바뀌어 취소했습니다. AI가 다시 요청하면 확인해 주세요.");
+      if (!this.row(row.id) || request.expiresAt < Date.now() || this.place(row) !== request.place) throw new Error("요청한 뒤 시간이 지났거나 터미널의 프로그램이나 폴더가 바뀌어 취소했습니다. AI가 다시 요청하면 확인해 주세요.");
       this.insert(row, this.liveOf(row), request);
     } catch (error) {
       this.finish(request, { status: "stopped", message: error instanceof Error ? error.message : String(error) });
       this.publish(projectId);
       throw error;
     }
-    if (decision === "always") this.allowed.add(`${chatId} ${request.shellId}`);
+    if (decision === "always") this.allowed.add(`${chatId} ${row.id}`);
     return this.publish(projectId);
   }
 
@@ -342,35 +342,39 @@ export class ChatShellService {
     // 보이지 않는 글자가 섞이면 사용자가 승인한 글과 실행되는 글이 달라진다.
     if (typeof text === "string" && (!text.trim() || text.length > MAX_INPUT || /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(text))) throw new Error(`줄바꿈과 보이지 않는 글자가 없는 ${MAX_INPUT}자 이하의 한 줄만 넣을 수 있습니다. 여러 명령은 나눠서 보내세요.`);
     if (signal?.aborted) throw new Error("도구의 연결이 끊겨 터미널에 넣지 않았습니다.");
-    const row = this.pick(projectId, params.terminal);
-    const live = this.liveOf(row);
     const kind: ShellApproval["kind"] = typeof key === "string" ? "key" : params.enter !== false ? "run" : "text";
     const input = String(key ?? text);
     const signature = JSON.stringify([kind, input]);
-    const slot = `${row.id} ${chatId}`;
-    const earlier = this.requests.get(slot);
+    // 앞선 요청은 그 요청이 간 곳에서 찾는다. 마지막에 쓴 터미널은 그사이 바뀌거나 닫힐 수 있어 새 입력에만 쓴다.
+    const { terminal } = params;
+    const mine = [...this.requests.values()].filter((item) => item.chatId === chatId && (terminal === undefined || terminal === null || item.number === Number(terminal)));
+    const unanswered = mine.find((item) => item.signature === signature) ?? mine.find((item) => item.state === "sent");
+    const row = unanswered?.row ?? this.pick(projectId, terminal);
+    const slot = `${chatId} ${row.number}`;
+    const earlier = unanswered ?? this.requests.get(slot);
     if (earlier) {
       const same = earlier.signature === signature;
       if (!same && earlier.callers.size) return { status: "busy", message: "이 터미널에 보낸 앞선 요청이 끝나지 않아 넣지 않았습니다. 그 결과를 받은 뒤 다시 보내세요." };
       if (earlier.state === "sent") {
         const ago = Math.round((Date.now() - earlier.sentAt) / 1_000);
-        const result = await this.deliver(row, earlier, lines, signal);
+        const result = await this.deliver(earlier, lines, signal);
         return { status: "already_sent", message: `앞서 보낸 요청(${maskSecrets(earlier.input).slice(0, 200)})은 ${ago}초 전에 터미널에 넣었습니다. 이번 요청은 넣지 않았습니다. 화면을 확인하고, ${same ? "한 번 더 실행하려면" : "이번 요청이 여전히 필요하면"} 다시 부르세요.`, ...result };
       }
-      if (same) return this.deliver(row, earlier, lines, signal);
+      if (same) return this.deliver(earlier, lines, signal);
       this.requests.delete(slot);
     }
+    const live = this.liveOf(row);
     this.assertReady(row, live, chatId, kind === "key" ? input : null);
     const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(chatId) as { title: string | null } | undefined;
     const request: ShellRequest = {
       id: crypto.randomUUID(), chatId, chatTitle: chat?.title?.slice(0, 80) ?? "", number: row.number, command: this.command(row), kind, input,
-      projectId, shellId: row.id, signature, place: this.place(row), expiresAt: Date.now() + APPROVAL_LIFE_MS, state: "waiting", sentAt: 0, outcome: null, callers: new Set(),
+      projectId, row, signature, place: this.place(row), expiresAt: Date.now() + APPROVAL_LIFE_MS, state: "waiting", sentAt: 0, outcome: null, callers: new Set(),
     };
     if (this.allowed.has(`${chatId} ${row.id}`)) this.insert(row, live, request);
     this.requests.set(slot, request);
     this.publish(projectId);
     if (request.state === "waiting") void this.dependencies.notifications?.notify(`shell-approval:${request.id}`, "approval_requested", `터미널 ${row.number} 입력 승인 필요`, { push: { title: "터미널 입력 승인 필요", body: maskSecrets(input).slice(0, 200), chatId } }).catch(() => undefined);
-    return this.deliver(row, request, lines, signal);
+    return this.deliver(request, lines, signal);
   }
 
   shutdown(): void {
@@ -489,13 +493,13 @@ export class ChatShellService {
 
   // 터미널에 무엇이든 들어가면 카드에 보인 상태가 아니므로, 답을 기다리는 요청을 취소한다.
   private cancelWaiting(shellId: string, except?: ShellRequest): boolean {
-    const waiting = [...this.requests.values()].filter((item) => item.shellId === shellId && item.state === "waiting" && item !== except);
+    const waiting = [...this.requests.values()].filter((item) => item.row.id === shellId && item.state === "waiting" && item !== except);
     for (const request of waiting) this.finish(request, CANCELLED);
     return waiting.length > 0;
   }
 
   // 요청의 결과를 도구에 돌려준다. 답이 아직이면 잠깐 기다리고, 연결이 끊겨 전하지 못하면 다음 호출이 받게 남긴다.
-  private async deliver(row: ShellRow, request: ShellRequest, lines: unknown, signal?: AbortSignal): Promise<AgentShellResult> {
+  private async deliver(request: ShellRequest, lines: unknown, signal?: AbortSignal): Promise<AgentShellResult> {
     let wake = (): void => undefined;
     const answered = new Promise<void>((resolve) => { wake = resolve; });
     request.callers.add(wake);
@@ -510,16 +514,16 @@ export class ChatShellService {
       // 기다리는 사이 바뀐 상태를 읽는다.
       const { state, outcome } = request as ShellRequest;
       if (state === "waiting") return { status: "waiting_for_user", message: "사용자의 승인을 기다립니다. 허용하면 바로 터미널에 넣습니다. 사용자에게 채팅 위의 터미널 요청을 확인해 달라고 알리고, 답한 뒤 같은 요청을 다시 불러 결과를 받으세요. 두 번 넣지 않습니다." };
-      const result = state === "sent" ? await this.result(row, request, lines) : outcome!;
-      const slot = `${row.id} ${request.chatId}`;
+      const result = state === "sent" ? await this.result(request, lines) : outcome!;
+      const slot = `${request.chatId} ${request.number}`;
       if (!signal?.aborted && this.requests.get(slot) === request) this.requests.delete(slot);
       return result;
     } finally { request.callers.delete(wake); }
   }
 
   // 넣은 뒤의 화면을 읽는다.
-  private async result(row: ShellRow, request: ShellRequest, lines: unknown): Promise<AgentShellResult> {
-    await this.settle(row, request.sentAt + SETTLE_MS);
+  private async result({ row, sentAt }: ShellRequest, lines: unknown): Promise<AgentShellResult> {
+    await this.settle(row, sentAt + SETTLE_MS);
     if (!this.exists(row)) { this.forget(row); return { status: "closed", message: "터미널이 끝났습니다." }; }
     return this.read(row, this.stateOf(row.project_id).shells, lines);
   }
@@ -617,7 +621,8 @@ export class ChatShellService {
     this.live.delete(row.id);
     if (live) { this.releaseAll(live); live.screen?.dispose(); }
     for (const key of this.allowed) if (key.endsWith(` ${row.id}`)) this.allowed.delete(key);
-    for (const [slot, request] of this.requests) if (request.shellId === row.id) { this.finish(request, { status: "closed", message: "터미널이 끝났습니다." }); this.requests.delete(slot); }
+    // 넣은 요청은 남겨, 다시 부른 도구가 다른 터미널에 또 넣지 않고 끝났다는 결과를 받게 한다.
+    for (const request of this.requests.values()) if (request.row.id === row.id) this.finish(request, { status: "closed", message: "터미널이 끝났습니다." });
     if (this.lastUsed.get(row.project_id) === row.id) this.lastUsed.delete(row.project_id);
     if (this.dependencies.database.prepare("DELETE FROM project_shells WHERE id = ?").run(row.id).changes) this.publish(row.project_id);
   }
