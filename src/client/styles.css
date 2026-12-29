@@ -944,7 +944,10 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .attachment-thumb-box { display: flex; align-items: center; justify-content: center; width: 200px; height: 200px; margin: 4px 0; box-sizing: border-box; border-radius: 8px; border: 1px solid var(--border-strong); background: var(--surface-muted); overflow: hidden; }
 .attachment-thumb-box img { width: 100%; height: 100%; object-fit: contain; display: block; }
 .attachment-thumb-link:is(button) { padding: 0; cursor: pointer; }
-.attachment-thumb-broken { border-style: dashed; padding: 8px; color: #65756c; font-size: 12px; text-align: center; }
+.attachment-unavailable { display: block; margin: 4px 0; color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.attachment-unavailable code { margin-left: 6px; }
+.attachment-thumb-broken code { font-size: 11px; overflow-wrap: anywhere; }
+.attachment-thumb-broken { flex-direction: column; gap: 6px; border-style: dashed; padding: 8px; color: #65756c; font-size: 12px; text-align: center; }
 .file-preview-media-button { display: block; width: 100%; padding: 0; border: 0; background: transparent; cursor: zoom-in; }
 .image-lightbox { position: fixed; inset: 0; z-index: 2000; display: flex; flex-direction: column; background: rgba(7, 10, 14, 0.94); color: #eef3f0; }
 .image-lightbox-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: calc(10px + env(safe-area-inset-top, 0px)) 12px 10px; background: rgba(12, 16, 20, 0.88); border-bottom: 1px solid rgba(255, 255, 255, 0.12); flex-shrink: 0; }

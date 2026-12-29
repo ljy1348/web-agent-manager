@@ -270,4 +270,18 @@ describe("첨부 이미지 판정·URL", () => {
     expect(html).not.toContain("<del>20분, 30</del>");
     expect(html).toContain("<del>이것만 취소선</del>");
   });
+
+  it("프로젝트 밖의 이미지는 요청하지 않고 이유와 경로를 보여준다 (#305)", () => {
+    const render = (content: string, provider = "codex", projectPath: string | undefined = "/work/shop"): string => renderToStaticMarkup(React.createElement(MessageBody, { content, projectId: 7, projectPath, chatId: 9, provider, providerSessionId: "4e917b75-ea24-4d9f-9a0e-78baa9ce8a04", onOpenProjectFile: () => undefined }));
+    for (const provider of ["claude", "codex", "grok", "antigravity"]) for (const [source, shown] of [["/tmp/check.a1/crop-dark.png", "/tmp/check.a1/crop-dark.png"], ["file:///tmp/a%20b.png", "/tmp/a b.png"], ["../other/a.png", "../other/a.png"], ["~/a.png", "~/a.png"], ["C:\\Temp\\a.png", "C:/Temp/a.png"], ["file:///C:/Temp/a.png", "C:/Temp/a.png"]]) {
+      const html = render(`![수정된 그래프](${source})`, provider);
+      expect(html, source).not.toContain("<img"); expect(html, source).not.toContain("href="); expect(html, source).toContain(`프로젝트 밖의 파일이라 이미지를 열 수 없습니다: 수정된 그래프<code>${shown}</code>`);
+    }
+    // 링크로 적은 밖의 파일은 지금처럼 글자로만 남고, 프로젝트 안의 이미지는 그대로 보인다.
+    expect(render("[그래프](file:///tmp/a.png)")).not.toContain("href=");
+    expect(render("![그래프](./monitor/light.png)")).toContain('<img src="/api/projects/7/files/content/monitor/light.png?chatId=9"');
+    for (const content of ["![a](C:\\work\\shop\\a.png)", "[a](C:\\work\\shop\\a.png)"]) expect(render(content, "codex", "C:\\work\\shop"), content).toContain("/api/projects/7/files/content/a.png?chatId=9");
+    // 프로젝트를 모르는 화면에서는 밖이라고 단정하지 않는다.
+    expect(renderToStaticMarkup(React.createElement(MessageBody, { content: "![a](artifacts/a.png)" }))).toContain("여기서는 이미지를 열 수 없습니다");
+  });
 });

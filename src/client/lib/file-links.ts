@@ -49,7 +49,7 @@ export function extractFileLine(href: string | undefined): number | undefined {
 }
 
 // URL 조각과 에디터 줄 번호를 제거해 실제 파일 경로 후보로 정규화한다.
-function cleanLinkedPath(href: string): string {
+export function cleanLinkedPath(href: string): string {
   const withoutFragment = href.split("#", 1)[0].split("?", 1)[0];
   let decoded: string;
   try {

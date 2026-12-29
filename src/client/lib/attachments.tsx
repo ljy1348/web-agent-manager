@@ -4,6 +4,7 @@ import remarkGfm from "remark-gfm";
 import { Check, Copy } from "lucide-react";
 import { resolveApiUrl } from "../api";
 import {
+  cleanLinkedPath,
   bareFileNameFromInlineCode,
   downloadNameSegment,
   extractFileLine,
@@ -183,10 +184,16 @@ function ExternalImage({ src, host, alt }: { src: string; host: string; alt?: st
   return useContext(InsideLinkContext) ? <span title={src}>{label}</span> : <a href={src} title={src} target="_blank" rel="noreferrer noopener">{label}</a>;
 }
 
+// 브라우저로 열 수 없는 이미지. 빈 상자 대신 이유와 파일 경로를 한 줄로 알린다(#305).
+function UnavailableImage({ source, alt, outside }: { source: string; alt?: string; outside: boolean }): React.ReactElement {
+  const filePath = cleanLinkedPath(source) || source;
+  return <span className="attachment-unavailable">{outside ? "프로젝트 밖의 파일이라 이미지를 열 수 없습니다" : "여기서는 이미지를 열 수 없습니다"}{alt && alt !== filePath ? `: ${alt}` : ""}{filePath && <code>{filePath}</code>}</span>;
+}
+
 function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile }: { src: string; alt?: string; downloadUrl?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
   const insideLink = useContext(InsideLinkContext);
   const [failed, setFailed] = useState(false);
-  if (failed) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}</span>;
+  if (failed) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}{projectFile && projectFile !== alt && <code>{projectFile}</code>}</span>;
   if (insideLink) return <span className="attachment-thumb-box"><img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} /></span>;
   return <button
     type="button"
@@ -426,9 +433,14 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
   // react-markdown의 defaultUrlTransform은 XSS 방지를 위해 file://·chat: 등 비표준 스킴을 빈 문자열로
   // 지운다. chat: 멘션과 현재 프로젝트·작업공간 내부 또는 허용된 세션 산출물을 가리키는 file:// 링크만
   // 예외로 통과시키고, 그 외 file:// 및 위험 스킴은 기본 정책으로 차단한다.
-  function urlTransform(value: string): string {
-    if (CHAT_LINK.test(value)) return value;
-    if (FILE_SCHEME.test(value)) {
+  function urlTransform(url: string, key: string): string {
+    if (CHAT_LINK.test(url)) return url;
+    // 마크다운은 윈도우 경로의 \를 %5C로 바꾸므로 /로 맞춘다.
+    const drive = /^[a-z]:(?:[\\/]|%5C)/i.test(url);
+    const value = drive ? url.replace(/%5C|\\/gi, "/") : url;
+    if (drive || FILE_SCHEME.test(value)) {
+      // 그림은 주소로 쓰지 않고, 열 수 없으면 경로를 글자로만 보여준다(#305).
+      if (key === "src") return value;
       if (resolveMessageProjectFile(value, projectPath, workspacePath, linkBasePath) !== null) return value;
       if (hasArtifactAccess && sessionArtifactPathFromHref(value, artifactContext) !== null) return value;
     }
@@ -477,6 +489,8 @@ export function MessageBody({ content, projectId, projectPath, workspacePath, ch
         const attachmentDownload = isAttachmentUrl(source, projectId)
           ? (source.includes("download=1") ? source : `${source}${source.includes("?") ? "&" : "?"}download=1`)
           : undefined;
+        // 남은 것은 컴퓨터 안의 경로다. 그대로 요청하면 WAM 주소로 잘못 찾아가 이유 없이 실패한다(#305).
+        if (!isAttachmentUrl(source, projectId) && !/^(?:\/api\/|https?:)/i.test(source)) return <UnavailableImage source={source} alt={alt} outside={Boolean(projectPath || workspacePath)} />;
         return <AttachmentImage src={source} alt={alt} downloadUrl={attachmentDownload} projectFile={null} onOpenProjectFile={openProjectFile} />;
       },
       a: ({ node, href, children }) => {
