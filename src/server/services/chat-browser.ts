@@ -830,7 +830,7 @@ export class ChatBrowserService {
     await closeLeftover(this.profileDir(projectId));
     const { cookieCredential } = this.readSites(projectId);
     if (cookieCredential) this.dependencies.vault.remove(cookieCredential);
-    fs.rmSync(this.profileDir(projectId), { recursive: true, force: true, maxRetries: 3 });
+    await fs.promises.rm(this.profileDir(projectId), { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 
   private profileIds(): number[] {

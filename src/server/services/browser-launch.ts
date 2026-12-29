@@ -59,6 +59,12 @@ async function endpoint(port: number): Promise<string | null> {
   } catch { return null; }
 }
 
+// 그 번호의 프로세스가 아직 있는지. 권한이 없어 신호를 못 보내도 있는 것이다.
+function alive(pid: number): boolean {
+  if (!pid) return false;
+  try { process.kill(pid, 0); return true; } catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
+}
+
 // 크롬에 닫으라고 하고 끝날 때까지 기다린다. 크롬이 멈춰 답하지 않아도 정해진 시간 안에 돌아온다.
 async function askToClose(browser: Browser, gone: () => boolean | Promise<boolean>): Promise<boolean> {
   const until = Date.now() + CLOSE_TIMEOUT_MS;
@@ -75,10 +81,11 @@ export function usesProfile(commandLine: string, profile: string): boolean {
 }
 
 // 서버가 갑자기 꺼지면 로그인한 크롬만 남는다. 이 프로필로 켠 크롬이 맞을 때만 닫고, 닫지 못하면 다시 찾을 수 있게 기록을 남긴다.
+// 크롬은 연결을 끊은 뒤에도 프로필에 쓰므로 프로세스가 끝날 때까지 기다린다.
 export async function closeLeftover(profile: string): Promise<void> {
   const file = path.join(profile, PORT_FILE);
-  let port = 0;
-  try { port = Number(JSON.parse(fs.readFileSync(file, "utf8")).port); } catch { return; }
+  let port = 0; let pid = 0;
+  try { const saved = JSON.parse(fs.readFileSync(file, "utf8")); port = Number(saved.port) || 0; pid = Number(saved.pid) || 0; } catch { return; }
   const url = port ? await endpoint(port) : null;
   if (url) {
     const { chromium } = await import("playwright-core");
@@ -86,7 +93,7 @@ export async function closeLeftover(profile: string): Promise<void> {
     try {
       const info = browser.newBrowserCDPSession().then((cdp) => cdp.send("SystemInfo.getInfo"));
       const found = await Promise.race([info, sleep(CLOSE_TIMEOUT_MS).then(() => null)]);
-      if (!found || (usesProfile(found.commandLine, profile) && !await askToClose(browser, async () => !await endpoint(port)))) throw new Error("앞서 켠 브라우저가 닫히지 않습니다.");
+      if (!found || (usesProfile(found.commandLine, profile) && !await askToClose(browser, async () => !await endpoint(port) && !alive(pid)))) throw new Error("앞서 켠 브라우저가 닫히지 않습니다.");
     } finally { void browser.close().catch(() => undefined); }
   }
   fs.rmSync(file, { force: true });
@@ -139,7 +146,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     ], { env, stdio: "ignore", detached: process.platform !== "win32" });
     let failed: Error | null = null;
     chrome.once("error", (error) => { failed = error; });
-    fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port }), { mode: 0o600 });
+    fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome.pid }), { mode: 0o600 });
     let url: string | null = null;
     for (const until = Date.now() + START_TIMEOUT_MS; !url && Date.now() < until;) {
       if (failed || ended(chrome)) throw new Error("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
