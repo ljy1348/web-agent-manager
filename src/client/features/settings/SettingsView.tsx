@@ -1,7 +1,7 @@
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
-import { api, getActiveFederationNode } from "../../api";
+import { api, getActiveFederationNode, requestReauthentication } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
@@ -270,7 +270,7 @@ function SlackSettingsCard({ connected: linked }: { connected: boolean }): React
   const [botToken, setBotToken] = useState("");
   const [channelId, setChannelId] = useState("");
   const [status, setStatus] = useState("");
-  useEffect(() => { void api("/admin/slack-settings").then((data) => { setSettings(data); setChannelId(data.channelId || ""); }).catch(() => undefined); }, []);
+  useEffect(() => { void api("/admin/slack-settings").then((data) => { setSettings(data); setChannelId(data.channelId || ""); }).catch((error: any) => setStatus(error?.message || "설정을 불러오지 못했습니다.")); }, []);
   async function save(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     setStatus("저장 중…");
@@ -304,7 +304,7 @@ function NtfySettingsCard({ connected: linked }: { connected: boolean }): React.
   const [topic, setTopic] = useState("");
   const [serverUrl, setServerUrl] = useState("");
   const [status, setStatus] = useState("");
-  useEffect(() => { void api("/admin/ntfy-settings").then((data) => { setSettings(data); setTopic(data.topic || ""); setServerUrl(data.serverUrl || ""); }).catch(() => undefined); }, []);
+  useEffect(() => { void api("/admin/ntfy-settings").then((data) => { setSettings(data); setTopic(data.topic || ""); setServerUrl(data.serverUrl || ""); }).catch((error: any) => setStatus(error?.message || "설정을 불러오지 못했습니다.")); }, []);
   async function save(event: React.FormEvent): Promise<void> {
     event.preventDefault();
     setStatus("저장 중…");
@@ -439,7 +439,7 @@ function IdleChatSettingsCard(): React.ReactElement {
   useEffect(() => {
     void api("/admin/idle-chat-settings")
       .then((data) => { setEnabled(!!data.enabled); setTimeoutHours(Number(data.timeoutHours) || 24); })
-      .catch(() => undefined);
+      .catch((error: any) => setStatus(error?.message || "설정을 불러오지 못했습니다."));
   }, []);
   async function save(event: React.FormEvent): Promise<void> {
     event.preventDefault();
@@ -474,7 +474,7 @@ function CliPromptSettingsCard(): React.ReactElement {
   useEffect(() => {
     void api("/admin/cli-prompt-settings")
       .then((data) => { setAutoUpdate(!!data.autoUpdate); setAutoTrust(!!data.autoTrust); setAutoApprove(!!data.autoApprove); setAskOutside(data.askOutside !== false); setLoaded(true); })
-      .catch(() => setStatus("설정을 불러오지 못했습니다."));
+      .catch((error: any) => setStatus(error?.message || "설정을 불러오지 못했습니다."));
   }, []);
   // 변경한 자동 처리 항목을 함께 저장하고 서버가 반영한 값으로 표시한다.
   async function save(event: React.FormEvent): Promise<void> {
@@ -620,12 +620,13 @@ export function FullBackupCard(): React.ReactElement {
     } catch (error: any) { setStatus(error?.message || "전체 백업에 실패했습니다."); }
     finally { setBusy(false); }
   }
-  async function download(backup: FullBackupSummary): Promise<void> {
+  async function download(backup: FullBackupSummary, retried = false): Promise<void> {
     setStatus("백업 파일을 확인하는 중…");
     try {
       const response = await fetch(backupUrl(`/admin/full-backups/${encodeURIComponent(backup.id)}/download`));
       if (!response.ok) {
         const error = await response.json().catch(() => ({}));
+        if (error.reauthRequired === true && !retried && await requestReauthentication(error.error)) return download(backup, true);
         throw new Error(error.error || `HTTP ${response.status}`);
       }
       const url = URL.createObjectURL(await response.blob());

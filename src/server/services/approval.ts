@@ -137,6 +137,12 @@ export interface OutsideRequest { tool_name?: string; tool_input?: unknown; cwd?
 export const MOVE_CHAT_TOOL = "채팅 작업 폴더 옮기기";
 // 자리를 옮기는 요청. 허용하면 그 폴더가 새 작업 폴더가 된다.
 const MOVE_TOOLS = new Set([MOVE_CHAT_TOOL, "EnterWorktree", "ExitWorktree"]);
+
+// 작업 폴더 밖의 파일에 접근하는 요청인지 본다. 채팅을 옮기는 요청은 뺀다.
+function isFolderAccess(payload: string): boolean {
+  const { outside, moving } = JSON.parse(payload) as { outside?: string[]; moving?: boolean };
+  return Boolean(outside?.length) && !moving;
+}
 const MOVE_GRACE_MS = 60_000;
 
 // 계속 허용할 폴더를 고른다. Git 저장소 안이면 저장소 전체, 아니면 그 파일이 든 폴더다.
@@ -203,19 +209,21 @@ export class ApprovalService {
     const chat = this.database.prepare(`SELECT COALESCE(c.worktree_path, p.path) AS workspace, p.path AS project, p.id AS projectId, c.preset_config_json AS profile, c.allow_outside AS allowOutside FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ? AND c.provider = ?`)
       .get(chatId, provider) as { workspace: string; project: string; projectId: number; profile: string | null; allowOutside: number } | undefined;
     if (!chat) return { decision: "deny", reason: "연결된 웹 채팅을 찾지 못했습니다." };
-    if (chat.allowOutside) return {};
+    // 폴더 접근을 모두 허용했어도 채팅의 작업 폴더를 옮기는 것은 따로 묻는다(#303).
+    const moving = MOVE_TOOLS.has(String(input.tool_name));
+    if (chat.allowOutside && !moving) return {};
     const reported = Array.isArray(input.outside) ? input.outside.filter((item): item is string => typeof item === "string" && path.isAbsolute(item)) : [];
     // 첨부 파일은 프로젝트 폴더에도 저장하므로 이 채팅의 첨부는 묻지 않는다.
     const outside = this.notAllowed(chatId, reported, [chat.workspace, path.join(chat.project, ".web-agent-manager-uploads", String(chatId)),
       ...this.grantedFolders(chatId, chat)]);
     if (!outside.length) return {};
-    const moving = MOVE_TOOLS.has(String(input.tool_name));
     const folders = moving ? [null] : [...new Set(outside.map((target) => rememberedFolder(target)))];
     const worktree = moving ? null : await this.worktreeFinder?.(chatId, outside[0]).catch(() => null) ?? null;
     const payload = {
       tool_name: input.tool_name || "이름 없는 도구",
       tool_input: input.tool_input,
       outside,
+      ...(moving ? { moving: true } : {}),
       // 하나라도 계속 허용할 수 없으면 버튼을 보여주지 않는다.
       folders: folders.every(Boolean) ? folders : [],
       ...(worktree ? { worktree } : {}),
@@ -479,7 +487,7 @@ export class ApprovalService {
   // 카드의 접근을 허용하고, 이 채팅은 앞으로 어느 폴더든 묻지 않게 한다(#293).
   acceptAllFolders(id: string, user: AuthUser): void {
     const row = this.database.prepare("SELECT chat_id, request_payload FROM approvals WHERE id = ? AND status = 'pending'").get(id) as { chat_id: number; request_payload: string } | undefined;
-    if (!row || !(JSON.parse(row.request_payload) as { outside?: string[] }).outside?.length) throw new Error("작업 폴더 밖 접근 요청이 아닙니다.");
+    if (!row || !isFolderAccess(row.request_payload)) throw new Error("작업 폴더 밖 접근 요청이 아닙니다.");
     this.decide(id, "accept", user);
     this.setAllowOutside(row.chat_id, true, user);
   }
@@ -490,7 +498,7 @@ export class ApprovalService {
     if (!this.database.prepare("UPDATE chats SET allow_outside = ? WHERE id = ? AND delete_requested_at IS NULL").run(enabled ? 1 : 0, chatId).changes) throw new Error("채팅을 찾을 수 없습니다.");
     writeAudit(this.database, user.id, "chat.allow_outside", "chat", chatId, { enabled });
     const waiting = enabled ? this.database.prepare("SELECT id, request_payload FROM approvals WHERE chat_id = ? AND status = 'pending'").all(chatId) as Array<{ id: string; request_payload: string }> : [];
-    for (const card of waiting) if ((JSON.parse(card.request_payload) as { outside?: string[] }).outside?.length) this.finalizeApproval(card.id, "accept", user.id, undefined, true);
+    for (const card of waiting) if (isFolderAccess(card.request_payload)) this.finalizeApproval(card.id, "accept", user.id, undefined, true);
     return { enabled };
   }
 

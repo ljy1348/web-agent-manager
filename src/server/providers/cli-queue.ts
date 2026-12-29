@@ -39,13 +39,14 @@ function applyRead(state: TrackedQueue, content: unknown, unwrap: (text: string)
   const text = recordedText(content);
   if (text === null) return;
   const guessed = state.guessed;
-  state.guessed = null;
   const key = queueKey(unwrap(text));
   const settled = state.settled.indexOf(key);
   if (settled >= 0) { state.settled.splice(settled, 1); return; }
-  if (guessed && queueKey(guessed.text) === key) return;
+  if (guessed && queueKey(guessed.text) === key) { state.guessed = null; return; }
   const index = state.texts.findIndex((item) => queueKey(item) === key);
+  // 대기열과 상관없는 기록이 먼저 올 수 있어, 짐작은 맞춰 볼 글이 나올 때까지 둔다(#303).
   if (index < 0) return;
+  state.guessed = null;
   state.texts.splice(index, 1);
   if (guessed) state.texts.splice(Math.min(guessed.index, state.texts.length), 0, guessed.text);
 }
@@ -160,7 +161,8 @@ export function agySendNowKey(screen: string): CliSendNowKey | null {
 
 // Codex는 한 대화에 한 곳만 쓰게 하고, 두 번째로 연 화면에는 이 안내만 보여준다(#296, 0.180.0 실측).
 export function codexOpenElsewhere(screen: string): boolean {
-  return /This conversation is open in another app/.test(screen);
+  // 대화에 같은 문구가 나와도 걸리지 않게 바로 아래의 조작 안내까지 맞춘다.
+  return /^\s*(?:\S{1,2}\s+)?This conversation is open in another app\b[\s\S]{0,200}?\bpress\s+R\s+to\s+continue/m.test(screen);
 }
 
 // agy는 두 번째로 연 화면에 한 번 알리고 그대로 쓰게 한다(#296, 1.6.4 실측).

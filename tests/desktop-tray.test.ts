@@ -35,10 +35,11 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   const handlers = new Map<string, (event: unknown, input?: unknown) => Promise<unknown>>();
   const blockers = new Set<number>();
   const state = { quit: 0, killed: 0, tmuxStarts: 0, notices: [] as any[], appMenu: [] as Item[], opened: [] as string[], copied: "", down: [] as string[] };
+  const permissions: { request?: any; check?: any } = {};
   class FakeWindow extends EventEmitter {
     visible = false;
     fullScreen = false;
-    webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: () => undefined });
+    webContents = Object.assign(new EventEmitter(), { setWindowOpenHandler: () => undefined, session: { setPermissionRequestHandler: (handler: any) => { permissions.request = handler; }, setPermissionCheckHandler: (handler: any) => { permissions.check = handler; } } });
     constructor() { super(); windows.push(this); }
     show() { this.visible = true; }
     hide() { this.visible = false; }
@@ -102,7 +103,7 @@ async function launch(platform: "win32" | "darwin", mode: "local" | "remote" | "
   await vi.waitFor(() => { expect(windows[0]?.visible).toBe(true); });
   // 앱에 든 화면에서 부른 것처럼 요청한다.
   const invoke = (page: string, channel: string, input?: unknown) => handlers.get(channel)!({ senderFrame: { url: pathToFileURL(path.join(root, "electron", page)).href, parent: null } }, input);
-  return { opensMain: () => connection.readOpensMain(userData) as boolean, app, userData, windows, window: windows[0], trays, state, blockers, invoke, keepAwake: () => localNode.readKeepAwake(userData) };
+  return { opensMain: () => connection.readOpensMain(userData) as boolean, app, userData, windows, window: windows[0], trays, state, permissions, blockers, invoke, keepAwake: () => localNode.readKeepAwake(userData) };
 }
 
 const find = (items: Item[], text: string): Item | undefined => items.flatMap((item) => [item, ...(item.submenu ?? [])]).find((item) => item.label?.startsWith(text));
@@ -231,7 +232,7 @@ describe("서버를 켜 둔 채 메인 WAM 보기 #300", () => {
 
   for (const platform of ["win32", "darwin"] as const) {
     it(`${platform}: 메인을 열어도 서버를 끄지 않고, 메뉴와 트레이에서 오가며 다음 실행에도 이어진다`, async () => {
-      const { window, trays, state, invoke, opensMain, userData } = await launch(platform, "local");
+      const { window, trays, state, permissions, invoke, opensMain, userData } = await launch(platform, "local");
       await vi.waitFor(() => expect(window.shown).toBe(LOCAL));
       expect(find(state.appMenu, "이 컴퓨터의 WAM 보기")!.checked).toBe(true);
       // 처음에는 주소를 물어본다.
@@ -245,6 +246,10 @@ describe("서버를 켜 둔 채 메인 WAM 보기 #300", () => {
       expect(trays[0].tip).toContain(LOCAL);
       find(trays[0].menu, "접속 주소 복사")!.click!();
       expect(state.copied).toBe(LOCAL);
+
+      // 화면이 쓰는 권한만, 지금 보는 WAM에만 준다(#303).
+      const may = (permission: string, url: string): boolean => { let result = false; permissions.request({}, permission, (value: boolean) => { result = value; }, { requestingUrl: url }); expect(permissions.check({}, permission, url)).toBe(result); return result; };
+      expect([may("notifications", `${MAIN}/`), may("media", `${MAIN}/`), may("geolocation", `${MAIN}/`), may("notifications", "https://other.example/")]).toEqual([true, false, false, false]);
 
       // 메인 안에서 이동하는 것만 창에서 열고, 이 컴퓨터의 주소는 밖에서 연다.
       const move = (url: string): boolean => { let stopped = false; window.webContents.emit("will-navigate", { preventDefault: () => { stopped = true; } }, url); return stopped; };

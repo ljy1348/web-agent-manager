@@ -140,11 +140,11 @@ export function approvalActions(item: Json): ApprovalAction[] {
 }
 
 // 작업 폴더 밖 접근 요청이면 계속 허용할 폴더와 옮길 수 있는 worktree를 꺼낸다.
-export function outsideRequest(item: Json): { folders: string[]; worktree: string | null } | null {
+export function outsideRequest(item: Json): { folders: string[]; worktree: string | null; moving: boolean } | null {
   if (item.request_type !== "permission") return null;
   try {
-    const { outside, folders, worktree } = JSON.parse(item.request_payload || "{}");
-    return Array.isArray(outside) ? { folders: Array.isArray(folders) ? folders : [], worktree: typeof worktree === "string" ? worktree : null } : null;
+    const { outside, folders, worktree, moving } = JSON.parse(item.request_payload || "{}");
+    return Array.isArray(outside) ? { folders: Array.isArray(folders) ? folders : [], worktree: typeof worktree === "string" ? worktree : null, moving: moving === true } : null;
   } catch { return null; }
 }
 
@@ -181,7 +181,7 @@ function allActions(item: Json): ApprovalAction[] {
   if (outside) return [
     { decision: "accept", label: "1회 허용", className: "primary" },
     ...(outside.folders.length ? [{ decision: "acceptForSession", label: "이 폴더 계속 허용" }] : []),
-    { decision: "acceptAllFolders", label: "모든 폴더 항상 허용" },
+    ...(outside.moving ? [] : [{ decision: "acceptAllFolders", label: "모든 폴더 항상 허용" }]),
     ...(outside.worktree ? [{ decision: "acceptAndMove", label: "허용하고 채팅 옮기기" }] : []),
     { decision: "decline", label: "거부", className: "danger" },
   ];

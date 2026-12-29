@@ -507,6 +507,12 @@ describe("파일 API", () => {
 
     // 지침과 계정 설정은 이름을 바꿔 끼워 넣는 것도 저장과 똑같이 본인 확인이 필요하다.
     for (const [from, to] of [["src/b.ts", "AGENTS.md"], ["accounts", "accounts2"], ["src", "_agents"]]) expect(await send(base, "move", { from, to }), to).toBe(403);
+    // 지침이 안쪽 깊이 든 폴더도 마찬가지다. 설치한 패키지에 든 것은 세지 않는다(#303).
+    fs.mkdirSync(path.join(project, "docs/part/app"), { recursive: true }); fs.writeFileSync(path.join(project, "docs/part/app/AGENTS.md"), "지침");
+    expect(await send(base, "move", { from: "docs/part", to: "src/part" })).toBe(403);
+    fs.mkdirSync(path.join(project, "docs/part/node_modules/x"), { recursive: true }); fs.renameSync(path.join(project, "docs/part/app/AGENTS.md"), path.join(project, "docs/part/node_modules/x/AGENTS.md"));
+    expect(await send(base, "move", { from: "docs/part", to: "src/part" })).toBe(200);
+    audits.pop();
     fs.renameSync(accounts, path.join(project, "moved"));
     expect(await send(base, "move", { from: "fake", to: "accounts" })).toBe(403);
     expect(await send(base, "entry", { path: "CLAUDE.md" })).toBe(403);

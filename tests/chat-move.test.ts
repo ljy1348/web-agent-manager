@@ -230,7 +230,10 @@ describe("작업 폴더 밖 접근 확인(#268)", () => {
     const w = world(); const id = w.chats.claude; w.database.prepare("UPDATE chats SET worktree_path = ? WHERE id = ?").run(w.tree, id);
     const leave = w.approvals.handleOutsideAccess("claude", id, { tool_name: "ExitWorktree", outside: [w.repo] });
     await vi.waitFor(() => expect(pending(w)).toHaveLength(1));
-    expect(approvalActions(pending(w)[0]).map((item) => item.decision)).toEqual(["accept", "acceptAllFolders", "decline"]);
+    expect(approvalActions(pending(w)[0]).map((item) => item.decision)).toEqual(["accept", "decline"]);
+    // 모든 폴더를 허용해도 채팅을 옮기는 요청은 그대로 남아 따로 답을 기다린다(#303).
+    expect(() => w.approvals.acceptAllFolders(pending(w)[0].id, admin)).toThrow("접근 요청이 아닙니다");
+    w.approvals.setAllowOutside(id, true, admin); expect(pending(w)).toHaveLength(1); w.approvals.setAllowOutside(id, false, admin);
     w.approvals.decide(pending(w)[0].id, "accept", admin); expect((await leave).decision).toBe("allow");
     expect(await w.approvals.handleOutsideAccess("claude", id, { tool_name: "Bash", outside: [w.repo] })).toEqual({});
     // 에이전트가 요청한 이동 카드는 턴이 끝나도 닫히지 않는다.

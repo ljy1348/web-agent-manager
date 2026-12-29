@@ -78,16 +78,17 @@ export function useProjectChatsElsewhere(places: ProjectOnComputer[]): Array<{ n
     if (!places.length) return;
     let active = true;
     const loading = new Set<string>();
+    const retryAt = new Map<string, number>();
     const load = (): void => {
       if (document.visibilityState !== "visible") return;
       for (const { nodeId, projectId } of places) {
         const id = nodeId ?? "";
-        if (loading.has(id)) continue;
+        if (loading.has(id) || Date.now() < (retryAt.get(id) ?? 0)) continue;
         loading.add(id);
         void apiOn(nodeId, `/chats?projectId=${projectId}&limit=${PROJECT_CHATS_LIMIT}`)
           .then((data) => { if (active) setLoaded((current) => ({ key, chats: { ...(current.key === key ? current.chats : {}), [id]: data.chats || [] } })); })
           // 꺼진 컴퓨터의 채팅은 마지막으로 받은 목록을 그대로 둔다.
-          .catch(() => undefined).finally(() => loading.delete(id));
+          .catch(() => { retryAt.set(id, Date.now() + RETRY_AFTER_FAILURE_MS); }).finally(() => loading.delete(id));
       }
     };
     load();

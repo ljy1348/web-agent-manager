@@ -1082,7 +1082,8 @@ export class ClaudeAdapter implements ProviderAdapter {
 
   // Claude JSONL의 stop_reason=end_turn assistant만 실제 완료로 보아 중간 조각 알림을 막는다.
   evaluateHistorySync(context: HistorySyncContext): HistorySyncDecision {
-    const markBusy = context.newMessages.some((message) => message.role === "user" && message.kind !== "tool_result")
+    // 다른 세션의 메시지를 받아도 일을 시작한다.
+    const markBusy = context.newMessages.some((message) => (message.role === "user" && message.kind !== "tool_result") || message.kind === "peer_message")
       || context.newMessages.some((message) => message.role === "assistant" && (message.kind === "tool_call" || message.kind === "progress_update"));
     const notifyCompletion = context.newMessages.some((message) => message.role === "assistant" && message.kind === "turn_end");
     const lastTurnEnded = context.last?.role === "assistant" && ["turn_end", "turn_error"].includes(context.last.kind);

@@ -2,7 +2,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { Router } from "express";
 import type { AppDatabase } from "../core/database";
-import { isLimitedViewer, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
+import { isLimitedViewer, requestReauthentication, requireAdmin, requireNonTemporarySession, type AuthenticatedRequest } from "../core/auth";
 import type { ApprovalService } from "../services/approval";
 import type { UsageMonitor } from "../services/usage-monitor";
 import { withoutProcesses, type SystemMetricsService } from "../services/system-metrics";
@@ -222,6 +222,8 @@ export function createOperationsRouter(
       }
       // 이 채팅에서는 어느 폴더든 묻지 않게 한다(#293).
       if (decision === "acceptAllFolders") {
+        // 상세 정보에서 켤 때와 똑같이 최근 본인 확인을 요구한다(#303).
+        if (!request.recentReauth) return requestReauthentication(response);
         approvals.acceptAllFolders(approvalId, request.authUser!);
         writeAudit(database, request.authUser!.id, "approval.decide", "approval", approvalId, { decision });
         response.status(204).end();

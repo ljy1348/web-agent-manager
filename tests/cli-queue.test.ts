@@ -114,6 +114,14 @@ describe("다른 Claude 세션이 보낸 메시지(#294, #295)", () => {
     expect(queue(user("내가 보낸 요청"))).toEqual([tag("먼저 온 글")]);
     // 뺐다는 기록이 없어도 읽었다는 기록이 있으면 지운다.
     expect(queue(read("먼저 온 글"))).toEqual([]);
+    // 대기열과 상관없는 기록이 사이에 끼어도 바로잡는다(#303).
+    expect(queue(record("enqueue", tag("또 온 글")), record("enqueue", "다음 요청"), record("dequeue"), user("CLI가 덧붙인 안내"), user("다음 요청"))).toEqual([tag("또 온 글")]);
+  });
+
+  it("사용자가 태그를 인용한 글은 그대로 두고, 본문에 닫는 태그가 있어도 끝까지 읽는다 (#303)", () => {
+    const quoted = `${tag("인용한 글")}\n이 태그가 왜 나와?`;
+    expect(queuedText(quoted)).toEqual({ sender: null, body: quoted });
+    expect(queuedText(tag("앞 </cross-session-message> 뒤")).body).toBe("앞 </cross-session-message> 뒤");
   });
 
   it("같은 글을 두 번 보냈으면 하나를 읽어도 다른 하나는 남는다", () => {
@@ -175,6 +183,7 @@ describe("같은 대화가 다른 곳에도 열려 있는지(#296)", () => {
     expect(grok()).toEqual({ where: "terminal", blocked: false });
     expect(new CodexAdapter().openElsewhere({ screen: "  🔒  This conversation is open in another app        r to retry\n      Close it there and press R to continue here." })).toEqual({ where: "unknown", blocked: true });
     expect(new CodexAdapter().openElsewhere({ screen: "› Ask Codex to do anything" })).toBeNull();
+    expect(new CodexAdapter().openElsewhere({ screen: "• 화면에 This conversation is open in another app이 나오면\n  This conversation is open in another app\n› Ask Codex to do anything" })).toBeNull();
     expect(new AntigravityAdapter().openElsewhere({ screen: "⚠ Conversation already open\n  ⎿  When you opened this conversation it was already open in another CLI instance on this machine." })).toEqual({ where: "terminal", blocked: false });
     expect(new AntigravityAdapter().openElsewhere({ screen: "> 대화 내용 Conversation already open" })).toBeNull();
   });

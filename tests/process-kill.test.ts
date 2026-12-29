@@ -67,6 +67,16 @@ async function listen(app: express.Express): Promise<number> {
   return (server.address() as AddressInfo).port;
 }
 
+describe("모든 폴더 허용의 본인 확인 (#303)", () => {
+  it("승인 카드에서 눌러도 최근 본인 확인이 없으면 다시 확인하게 한다", async () => {
+    const port = await listen(buildApp("admin"));
+    const decide = async (decision: string) => { const response = await fetch(`http://127.0.0.1:${port}/approvals/a/decision`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ decision }) }); return [response.status, (await response.json()).reauthRequired]; };
+    expect(await decide("acceptAllFolders")).toEqual([403, true]);
+    // 한 번만 허용하는 것은 막지 않고 승인 처리까지 간다(시험용 처리기가 비어 있어 400).
+    expect(await decide("accept")).toEqual([400, undefined]);
+  });
+});
+
 describe("초기화권 사용 API 안전장치", () => {
   it("관리자는 Codex 초기화권 사용 결과를 받는다", async () => {
     const calls: string[] = [];

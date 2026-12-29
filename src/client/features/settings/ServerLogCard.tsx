@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { api } from "../../api";
+import { apiOn } from "../../api";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 
 type LogKind = "server" | "client" | "app" | "boot";
@@ -36,9 +36,8 @@ export function ServerLogCard({ nodes, only }: { nodes: ConnectedComputer[]; onl
     const params = new URLSearchParams({ kind, level, limit: "500" });
     if (date) params.set("date", date);
     if (appliedSearch) params.set("q", appliedSearch);
-    const prefix = target === LOCAL ? "" : `/federation/nodes/${encodeURIComponent(target)}/api`;
     try {
-      const data = await api(`${prefix}/logs/server?${params}`);
+      const data = await apiOn(target === LOCAL ? null : target, `/logs/server?${params}`);
       // 옛 버전 WAM 등 형식이 다른 응답에서 카드가 아니라 설정 화면 전체가 깨지지 않도록 형태를 확인한다.
       if (!Array.isArray(data?.lines) || !Array.isArray(data?.dates)) throw new Error("로그 조회를 지원하지 않는 WAM 버전입니다.");
       // 이전 버전은 모르는 종류를 서버 로그로 돌려준다. 다른 로그를 잘못 보여주지 않는다(#182).

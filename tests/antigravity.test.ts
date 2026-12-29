@@ -230,6 +230,12 @@ describe("Antigravity TUI 화면 판정 (agy 1.5.32 실측)", () => {
       expect(adapter.readPromptDraft(output)).toBe("");
       expect(adapter.isReady(output)).toBe(true);
     }
+    // 폭이 좁으면 안내가 잘린다(40칸 실측).
+    expect(adapter.readPromptDraft(withTasks("Accept-edits mode: file edits auto...", ONE_TASK, IDLE_STATUS))).toBe("");
+    // 시각으로 시작하는 글을 명령 목록으로 보지 않는다(#303).
+    const typed = ["  OK", RULE, "  표", RULE, "> [23:04:22] error 로그 봐줘", RULE, IDLE_STATUS].join("\n");
+    expect(adapter.readPromptDraft(typed)).toBe("[23:04:22] error 로그 봐줘");
+    expect(adapter.isReady(typed)).toBe(false);
     expect(adapter.readPromptDraft(withTasks("Plan mode: 이 글은 사용자가 썼다", ONE_TASK, IDLE_STATUS))).toBe("Plan mode: 이 글은 사용자가 썼다");
   });
 

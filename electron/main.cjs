@@ -362,6 +362,16 @@ function noticeStillRunning() {
   });
 }
 
+// WAM 화면이 쓰는 권한만 준다. 기본값은 카메라·마이크·위치까지 묻지 않고 모두 허용한다(#303).
+const PAGE_PERMISSIONS = new Set(["notifications", "clipboard-sanitized-write", "fullscreen"]);
+function limitPagePermissions(session) {
+  const allowed = (permission, url) => {
+    try { return PAGE_PERMISSIONS.has(permission) && new URL(url).origin === new URL(viewedUrl()).origin; } catch { return false; }
+  };
+  session.setPermissionRequestHandler((_contents, permission, done, details) => done(allowed(permission, details.requestingUrl)));
+  session.setPermissionCheckHandler((_contents, permission, origin) => allowed(permission, origin));
+}
+
 // 외부 탐색을 막은 데스크톱 창에서 WAM UI만 연다.
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -379,6 +389,7 @@ function createWindow() {
       preload: path.join(__dirname, "preload.cjs"),
     },
   });
+  limitPagePermissions(mainWindow.webContents.session);
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://") || url.startsWith("http://")) void shell.openExternal(url);
     return { action: "deny" };
@@ -427,7 +438,8 @@ async function openRemoteServer(url) {
   mainUrl = url;
   refreshMenus();
   await mainWindow.loadURL(mainUrl);
-  return true;
+  // 여는 사이에 이 컴퓨터의 WAM으로 바꿨으면 그 선택을 덮어쓰지 않는다.
+  return viewsMain();
 }
 
 // 이 PC의 서버를 켜 둔 채 창에 메인 WAM을 연다. 접속한 적이 없거나 닿지 않으면 연결 화면을 연다(#300).

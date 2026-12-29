@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
 import fs from "node:fs";
 import path from "node:path";
 import type { BrowserContext, CDPSession, Dialog, Page } from "playwright-core";
@@ -9,7 +10,8 @@ import type { ServerCapacity } from "../core/server-capacity";
 import type { BrowserApproval, BrowserInput, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
-import { findBrowserExecutable, isLocalPage, isOwnPage, isRiskyLabel, isSecretField, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
+import { findBrowserExecutable, isLocalPage, isRiskyLabel, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "./browser-rules";
+import { projectProfileLaunch } from "./project-profile-launch";
 
 const log = createLogger("browser");
 const IDLE_CLOSE_MS = 10 * 60_000;
@@ -47,6 +49,7 @@ interface Session {
   lastActiveAt: number;
   lastUserInputAt: number;
   loginUntil: number;
+  // 사용자가 허용한 "채팅 사이트". 같은 프로젝트의 다른 채팅에는 따로 묻는다(#303).
   allowedSites: Set<string>;
   approval: PendingApproval | null;
   dialog: { dialog: Dialog; timer: NodeJS.Timeout } | null;
@@ -75,6 +78,8 @@ interface ChatBrowserDependencies {
   capacity: () => ServerCapacity;
   notifications?: Notifier;
   executable?: () => string | null;
+  // 이름이 가리키는 주소. 시험에서 바꿔 끼운다.
+  lookup?: (host: string) => Promise<string[]>;
 }
 
 export type AgentBrowserResult = Record<string, unknown> & { image?: { data: string; mimeType: string } };
@@ -83,13 +88,14 @@ export type AgentBrowserResult = Record<string, unknown> & { image?: { data: str
 export class ChatBrowserService {
   private readonly sessions = new Map<number, Session>();
   private readonly starting = new Map<number, Promise<Session>>();
+  private startQueue: Promise<unknown> = Promise.resolve();
   private readonly timer: NodeJS.Timeout;
   private closed = false;
 
   constructor(private readonly dependencies: ChatBrowserDependencies) {
     this.timer = setInterval(() => void this.sweep().catch((error) => log.warn("브라우저를 정리하지 못했습니다", { error })), SWEEP_MS);
     this.timer.unref();
-    this.removeOrphans();
+    void this.removeOrphans();
   }
 
   state(chatId: number): BrowserState {
@@ -122,7 +128,9 @@ export class ChatBrowserService {
   }
 
   async close(chatId: number): Promise<void> {
-    const session = this.sessions.get(this.projectOf(chatId));
+    const projectId = this.projectOf(chatId);
+    await this.starting.get(projectId)?.catch(() => undefined);
+    const session = this.sessions.get(projectId);
     if (session) await this.stop(session);
   }
 
@@ -143,7 +151,7 @@ export class ChatBrowserService {
     if (typeof allow !== "boolean") throw new Error("승인 여부를 확인해 주세요.");
     writeAudit(this.dependencies.database, userId, "browser.approval", "chat", String(approval.chatId), { kind: approval.kind, site: approval.site, allow });
     approval.decision = allow ? "allow" : "deny";
-    if (allow && approval.kind === "site") session.allowedSites.add(approval.site);
+    if (allow && approval.kind === "site") session.allowedSites.add(`${approval.chatId} ${approval.site}`);
     for (const settle of approval.settle.splice(0)) settle();
     return this.publish(session);
   }
@@ -195,6 +203,7 @@ export class ChatBrowserService {
     this.assertAgent(chatId);
     const session = await this.ensure(this.projectOf(chatId));
     return this.asAgent(session, chatId, async () => {
+      await this.assertPage(target);
       const waiting = await this.requireSite(session, chatId, target, "read");
       if (waiting) return waiting;
       await this.navigate(session, target);
@@ -213,7 +222,7 @@ export class ChatBrowserService {
     this.assertCanAct(chatId);
     const session = this.require(chatId);
     return this.asAgent(session, chatId, async () => {
-      this.assertPage(session);
+      await this.assertPage(session.page.url());
       const action = String(params.action ?? "");
       if (action === "scroll") {
         await session.page.mouse.wheel(0, params.direction === "up" ? -600 : 600);
@@ -260,6 +269,8 @@ export class ChatBrowserService {
         const label = await page.evaluate(focusedActionLabel);
         const waiting = await this.requireRiskApproval(session, chatId, url, label, `${key} 키: ${label || "이름 없는 항목"}`);
         if (waiting) return waiting;
+        // 승인을 기다리는 동안 화면이나 고른 칸이 바뀌면 다른 것을 실행하게 된다.
+        if (page.url() !== url || await page.evaluate(focusedActionLabel) !== label) throw new Error("기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.");
       }
       return this.finish(session, chatId, page.keyboard.press(key));
     }
@@ -306,7 +317,7 @@ export class ChatBrowserService {
 
   private async read(session: Session, chatId: number, screenshot: boolean): Promise<AgentBrowserResult> {
     if (session.dialog) return this.dialogResult(session);
-    this.assertPage(session);
+    await this.assertPage(session.page.url());
     const { page } = session;
     // 클릭으로 로그인해 둔 다른 사이트에 넘어갔을 수도 있어 읽을 때마다 확인한다.
     const waiting = await this.requireSite(session, chatId, page.url(), "read");
@@ -335,7 +346,7 @@ export class ChatBrowserService {
   // 외부 사이트를 조작하거나 로그인해 둔 사이트를 읽으려면 사용자의 허용이 필요하다.
   private async requireSite(session: Session, chatId: number, url: string, purpose: "read" | "act"): Promise<AgentBrowserResult | null> {
     const site = siteOf(url);
-    if (!site || isLocalPage(url) || session.allowedSites.has(site) || (purpose === "read" && !session.sites.signedIn.includes(site))) return null;
+    if (!site || isLocalPage(url) || session.allowedSites.has(`${chatId} ${site}`) || (purpose === "read" && !session.sites.signedIn.includes(site))) return null;
     return this.askUser(session, { chatId, kind: "site", site, summary: purpose === "act" ? `${site}에서 누르고 입력하기` : `로그인해 둔 ${site} 읽기` });
   }
 
@@ -349,6 +360,8 @@ export class ChatBrowserService {
   private async askUser(session: Session, request: Omit<BrowserApproval, "id">): Promise<AgentBrowserResult | null> {
     const signature = JSON.stringify(request);
     let approval = session.approval;
+    // 답을 기다리는 다른 채팅의 요청을 지우지 않는다.
+    if (approval && approval.chatId !== request.chatId && !approval.decision && approval.expiresAt >= Date.now()) return { status: "waiting_for_user", message: "같은 브라우저에서 다른 채팅의 승인 요청이 먼저 기다리고 있습니다. 사용자가 답한 뒤 같은 요청을 다시 부르세요." };
     if (!approval || approval.signature !== signature || approval.expiresAt < Date.now()) {
       this.dropApproval(session);
       approval = { ...request, id: crypto.randomUUID(), signature, expiresAt: Date.now() + APPROVAL_LIFE_MS, settle: [] };
@@ -402,12 +415,15 @@ export class ChatBrowserService {
 
   // 읽기 전용으로 좁힌 채팅이 로그인된 브라우저로 밖을 바꾸지 못하게 한다.
   private assertCanAct(chatId: number): void {
-    const row = this.dependencies.database.prepare("SELECT preset_config_json AS config FROM chats WHERE id = ?").get(chatId) as { config: string | null } | undefined;
-    if (row?.config && (JSON.parse(row.config) as { permissions?: { sandbox?: string } }).permissions?.sandbox === "read-only") throw new Error("읽기 전용 채팅은 브라우저를 조작할 수 없습니다.");
+    const row = this.dependencies.database.prepare("SELECT c.preset_config_json AS config, COALESCE(c.worktree_path, p.path) AS workspace FROM chats c JOIN projects p ON p.id = c.project_id WHERE c.id = ?").get(chatId) as { config: string | null; workspace: string } | undefined;
+    // CLI를 띄울 때와 같은 기준으로 읽는다. 읽지 못한 설정은 읽기 전용으로 본다.
+    if (row?.config && projectProfileLaunch(row.config, row.workspace)?.sandbox === "read-only") throw new Error("읽기 전용 채팅은 브라우저를 조작할 수 없습니다.");
   }
 
-  private assertPage(session: Session): void {
-    if (isOwnPage(session.page.url(), this.dependencies.ownUrls)) throw new Error("WAM 자신의 화면은 에이전트가 볼 수 없습니다.");
+  // 넘어간 뒤의 주소와 이름이 가리키는 곳까지 확인한다.
+  private async assertPage(url: string): Promise<void> {
+    const lookup = this.dependencies.lookup ?? (async (host: string) => (await dns.lookup(host, { all: true })).map((item) => item.address));
+    if (await leadsToBlockedPage(url, this.dependencies.ownUrls, lookup)) throw new Error("WAM 자신의 화면이나 클라우드 내부 주소는 에이전트가 볼 수 없습니다.");
   }
 
   private projectOf(chatId: number): number {
@@ -427,7 +443,11 @@ export class ChatBrowserService {
   private ensure(projectId: number): Promise<Session> {
     const running = this.sessions.get(projectId);
     if (running) return Promise.resolve(running);
-    const pending = this.starting.get(projectId) ?? this.start(projectId).finally(() => this.starting.delete(projectId));
+    const waiting = this.starting.get(projectId);
+    if (waiting) return waiting;
+    // 동시에 켜면 저마다 자리가 있다고 보고 한도를 넘으므로 차례로 켠다(#303).
+    const pending = this.startQueue.then(() => this.start(projectId)).finally(() => this.starting.delete(projectId));
+    this.startQueue = pending.catch(() => undefined);
     this.starting.set(projectId, pending);
     return pending;
   }
@@ -449,13 +469,19 @@ export class ChatBrowserService {
       chromiumSandbox: process.getuid?.() !== 0,
       handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false,
     });
+    // 준비하다 실패하면 아무도 닫지 않는 브라우저가 남는다.
+    try { return await this.prepare(projectId, context, sites); } catch (error) { await context.close().catch(() => undefined); throw error; }
+  }
+
+  // 켠 브라우저를 등록하고 저장해 둔 로그인을 되살린다.
+  private async prepare(projectId: number, context: BrowserContext, sites: SavedSites): Promise<Session> {
     const session: Session = {
       projectId, context, page: context.pages()[0] ?? await context.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 },
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
-    if (this.closed) { await context.close(); throw new Error("서버가 종료되는 중입니다."); }
+    if (this.closed) throw new Error("서버가 종료되는 중입니다.");
     this.sessions.set(projectId, session);
     context.on("close", () => this.forget(session));
     context.on("page", (page) => { this.watch(session, page); void this.show(session, page).then(() => this.publish(session)).catch(() => undefined); });
@@ -522,10 +548,12 @@ export class ChatBrowserService {
 
   private async show(session: Session, page: Page): Promise<void> {
     if (session.page === page && session.cdp) return;
+    const previous = session.cdp;
     session.page = page;
     session.cdp = null;
     await page.bringToFront().catch(() => undefined);
     await this.cast(session);
+    await previous?.detach().catch(() => undefined);
   }
 
   private async closeTab(session: Session, page: Page): Promise<void> { await page.close({ runBeforeUnload: false }); }
@@ -588,7 +616,11 @@ export class ChatBrowserService {
   private async noteLogin(session: Session): Promise<void> {
     if (Date.now() < session.loginUntil - LOGIN_FOLLOW_MS + 5_000) return;
     for (const frame of session.page.frames()) {
-      if (!await frame.evaluate(() => (document.activeElement as HTMLInputElement | null)?.type === "password").catch(() => false)) continue;
+      // 비밀번호 없이 인증번호만 넣는 로그인도 있다.
+      const focused = await frame.evaluateHandle(() => document.activeElement).catch(() => null);
+      const secret = await focused?.asElement()?.evaluate(isSecretField).catch(() => false);
+      await focused?.dispose().catch(() => undefined);
+      if (!secret) continue;
       session.loginUntil = Date.now() + LOGIN_FOLLOW_MS;
       this.markSignedIn(session, session.page.url());
       this.markSignedIn(session, frame.url());
@@ -648,6 +680,7 @@ export class ChatBrowserService {
   }
 
   private async sweep(): Promise<void> {
+    await this.removeOrphans();
     for (const session of [...this.sessions.values()]) {
       if (!session.viewers.size && session.agentChatId === null && Date.now() - session.lastActiveAt > IDLE_CLOSE_MS) await this.stop(session);
       else await this.saveCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId: session.projectId, error }));
@@ -695,12 +728,17 @@ export class ChatBrowserService {
   }
 
   // 지운 프로젝트의 로그인을 남기지 않는다.
-  private removeOrphans(): void {
+  private async removeOrphans(): Promise<void> {
     let names: string[] = [];
     try { names = fs.readdirSync(this.profilesRoot()); } catch { return; }
     for (const name of names) {
       const id = Number(/^project-(\d+)$/.exec(name)?.[1]);
-      if (id && !this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ?").get(id)) this.removeProfile(id);
+      if (!id || this.starting.has(id) || this.dependencies.database.prepare("SELECT 1 FROM projects WHERE id = ? AND active = 1").get(id)) continue;
+      try {
+        const session = this.sessions.get(id);
+        if (session) await this.stop(session, false);
+        this.removeProfile(id);
+      } catch (error) { log.warn("지운 프로젝트의 브라우저를 정리하지 못했습니다", { projectId: id, error }); }
     }
   }
 }

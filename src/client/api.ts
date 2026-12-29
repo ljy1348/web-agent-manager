@@ -112,7 +112,10 @@ export function computerUrl(nodeId: string | null, path: string): string {
 // 정한 컴퓨터의 관리 API를 호출한다. 이 기능을 모르는 이전 버전이면 무엇을 해야 하는지 알려 준다.
 export function manageApi(nodeId: string | null, path: string, options: RequestInit = {}): Promise<any> {
   return requestApi(nodeId ? `/federation/nodes/${encodeURIComponent(nodeId)}/api${path}` : path, options, false, null).catch((error: unknown) => {
-    if (nodeId && error instanceof ApiError && [401, 404].includes(error.status)) throw new ApiError(t("이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전입니다. 업데이트해 주세요."), error.status);
+    // 없는 주소에는 이유가 적히지 않는다. 이유가 있으면 지운 백업이나 끝난 터미널처럼 실제로 없는 것이다(#303).
+    if (nodeId && error instanceof ApiError && (error.status === 401 || error.message === "HTTP 404")) throw new ApiError(error.status === 401
+      ? t("이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전이거나 연결이 해제됐습니다. 업데이트하거나 다시 연결해 주세요.")
+      : t("이 컴퓨터의 WAM이 이 기능을 모르는 이전 버전입니다. 업데이트해 주세요."), error.status);
     throw error;
   });
 }

@@ -107,6 +107,8 @@ function FileIcon({ path }: { path: string }): React.ReactElement {
 const FILE_CHECK_INTERVAL_MS = 4_000;
 // 저장하지 않은 편집. 채팅이나 화면을 옮겨도 같은 파일을 다시 열면 이어서 고칠 수 있게 페이지가 열려 있는 동안 갖고 있는다(#301).
 const keptDrafts = new Map<string, { content: string; base?: string }>();
+// 파일 칸을 닫아도 쓰던 글은 남아 있으므로, 창을 닫거나 새로고침하려 하면 언제든 브라우저가 묻게 한다(#303).
+if (typeof window !== "undefined") window.addEventListener("beforeunload", (event) => { if (keptDrafts.size) event.preventDefault(); });
 
 // 서버가 텍스트로 판정했고 전체 내용을 받은 파일만 편집을 허용한다(잘린 내용으로 저장하면 뒷부분이 사라짐).
 function isEditable(preview: Json | null): boolean {
@@ -200,9 +202,14 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     }
   }
 
+  // 편집 중인 내용을 버려도 되는지 묻기만 한다. 실제로 버리는 것은 다음 동작이 끝난 뒤다.
+  function mayDiscard(): boolean {
+    return !dirty || window.confirm("편집 중인 내용이 저장되지 않았습니다. 변경을 버리고 이동할까요?");
+  }
+
   // 편집 중인 내용을 버리고 다른 곳으로 이동해도 되는지 사용자에게 확인한다.
   function confirmDiscard(): boolean {
-    if (dirty && !window.confirm("편집 중인 내용이 저장되지 않았습니다. 변경을 버리고 이동할까요?")) return false;
+    if (!mayDiscard()) return false;
     if (preview) keptDrafts.delete(draftKey(preview.path));
     return true;
   }
@@ -320,14 +327,11 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     return () => window.removeEventListener("keydown", onKeyDown, true);
   }, []);
 
-  // 저장하지 않은 편집을 기억해 두고, 창을 닫거나 새로고침하려 하면 브라우저가 묻게 한다.
+  // 저장하지 않은 편집을 기억해 둔다.
   useEffect(() => {
     if (draft === null || !preview || previewLoading) return;
     if (!dirty) { keptDrafts.delete(draftKey(preview.path)); return; }
     keptDrafts.set(draftKey(preview.path), { content: draft, base: editBase });
-    const warn = (event: BeforeUnloadEvent): void => event.preventDefault();
-    window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
   }, [draft, dirty, editBase]);
 
   // 에이전트가 열어 둔 파일을 고치면 새 내용으로 바꾼다. 내가 편집하는 중이면 알리기만 한다(#301).
@@ -382,6 +386,8 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   async function afterName(value: string): Promise<void> {
     if (!nameDialog) return;
     if (nameDialog.mode === "file") {
+      if (preview) keptDrafts.delete(draftKey(preview.path));
+      setDraft(null);
       const created = joinPath(directory, value);
       const folder = created.split("/").slice(0, -1).join("/");
       onNavigate?.(created);
@@ -395,6 +401,8 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     if (nameDialog.mode !== "move" || !preview) return;
     const { from } = nameDialog;
     if (preview.path !== from && !preview.path.startsWith(`${from}/`)) return;
+    keptDrafts.delete(draftKey(preview.path));
+    setDraft(null);
     const moved = value + preview.path.slice(from.length);
     onNavigate?.(moved);
     await previewFile(moved);
@@ -402,10 +410,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
 
   // 이름을 바꿀 항목이 편집 중인 파일이면 저장하지 않은 내용을 어떻게 할지 먼저 묻는다.
   function askMove(from: string, isDirectory: boolean): void {
-    if (preview && (preview.path === from || preview.path.startsWith(`${from}/`))) {
-      if (!confirmDiscard()) return;
-      setDraft(null);
-    }
+    if (preview && (preview.path === from || preview.path.startsWith(`${from}/`)) && !mayDiscard()) return;
     setNameDialog({ mode: "move", from, directory: isDirectory });
   }
 
@@ -444,7 +449,8 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     if (!window.confirm(message)) return;
     try {
       await api(`/projects/${project.id}/files?path=${encodeURIComponent(entryPath)}${chatQuery}`, { method: "DELETE" });
-      if (preview?.path === entryPath) { keptDrafts.delete(draftKey(entryPath)); setDraft(null); setPreview(null); setPreviewFullscreen(false); }
+      for (const key of keptDrafts.keys()) if (key === draftKey(entryPath) || key.startsWith(`${draftKey(entryPath)}/`)) keptDrafts.delete(key);
+      if (preview && (preview.path === entryPath || preview.path.startsWith(`${entryPath}/`))) { setDraft(null); setPreview(null); setPreviewFullscreen(false); }
       await loadDirectory(directory, false);
     } catch (error) {
       window.alert(error instanceof Error ? error.message : "삭제하지 못했습니다.");
@@ -468,7 +474,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     void loadDirectory(path);
   };
   const createMenu = project && <ActionMenu label="새로 만들기" trigger={<><Plus size={18} aria-hidden="true" />{!panel && "새로 만들기"}</>}>
-    <button type="button" onClick={() => { if (confirmDiscard()) setNameDialog({ mode: "file" }); }}>새 파일</button>
+    <button type="button" onClick={() => { if (mayDiscard()) setNameDialog({ mode: "file" }); }}>새 파일</button>
     <button type="button" onClick={() => setNameDialog({ mode: "folder" })}>새 폴더</button>
   </ActionMenu>;
   const head = panel ? <div className="files-panel-bar">

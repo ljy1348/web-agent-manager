@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { findBrowserExecutable, isLocalPage, isOwnPage, isRiskyLabel, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
+import { findBrowserExecutable, isLocalPage, isOwnPage, isRiskyLabel, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, siteOf } from "../src/server/services/browser-rules";
 import { parseBrowserInput } from "../src/shared/browser";
 
 const OWN = ["https://wam.example.com", "http://127.0.0.1:14003", "http://192.168.0.5:14003"];
@@ -10,6 +10,9 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     expect(normalizeBrowserUrl("example.com", OWN)).toBe("https://example.com/");
     for (const url of ["file:///etc/passwd", "chrome://settings", "javascript:alert(1)", "data:text/html,x", "", "https://wam.example.com/x", "localhost:14003", "http://[::1]:14003", "http://192.168.0.5:14003"]) expect(() => normalizeBrowserUrl(url, OWN), url).toThrow();
     expect(isOwnPage("http://localhost:3000", OWN)).toBe(false);
+    // 같은 곳을 가리키는 다른 표기와 클라우드 내부 주소(#303)
+    for (const url of ["http://localhost.:14003", "http://[::ffff:127.0.0.1]:14003", "http://[::]:14003", "http://0.0.0.0:14003", "https://wam.example.com./", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:169.254.169.254]/", "http://metadata.google.internal/"]) expect(() => normalizeBrowserUrl(url, OWN), url).toThrow();
+    expect(normalizeBrowserUrl("http://192.168.0.38:8081/dashboard", OWN)).toBe("http://192.168.0.38:8081/dashboard");
   });
 
   it("같은 로그인을 쓰는 주소를 한 사이트로 본다", () => {
@@ -43,5 +46,12 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     const win = "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe";
     expect(findBrowserExecutable("win32", { PROGRAMFILES: "C:\\Program Files" }, (file) => file === win)).toBe(win);
     expect(findBrowserExecutable("linux", { PATH: "/usr/bin" }, () => false)).toBeNull();
+  });
+
+  it("이름이 WAM 자신이나 클라우드 내부 주소를 가리키면 막는다 (#303)", async () => {
+    const names: Record<string, string[]> = { "wam.nip.test": ["127.0.0.1"], "lan.test": ["192.168.0.5"], "meta.test": ["169.254.169.254"], "six.test": ["::1"], "site.test": ["93.184.215.14"] };
+    const lookup = async (host: string): Promise<string[]> => names[host] ?? Promise.reject(new Error("없음"));
+    for (const url of ["http://wam.nip.test:14003/", "http://lan.test:14003/", "http://six.test:14003/", "https://meta.test/"]) expect(await leadsToBlockedPage(url, OWN, lookup), url).toBe(true);
+    for (const url of ["http://wam.nip.test:3000/", "https://site.test/", "https://unknown.test/", "about:blank"]) expect(await leadsToBlockedPage(url, OWN, lookup), url).toBe(false);
   });
 });

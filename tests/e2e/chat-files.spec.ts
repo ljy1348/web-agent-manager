@@ -156,6 +156,30 @@ test("파일과 폴더를 만들고 이름을 바꾸거나 옮긴다 (#301)", as
   expect(writes.at(-1)).toEqual(["move", { from: "시안/메모.txt", to: "docs/정리.txt" }]);
 });
 
+test("이름 창에서 취소하면 쓰던 글이 남고, 파일 칸을 닫아도 새로고침 전에 묻는다 (#303)", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  const asked: string[] = [];
+  page.on("dialog", (dialog) => { asked.push(dialog.type()); void dialog.accept(); });
+  await page.getByRole("link", { name: "README.md" }).click();
+  await panel(page).getByRole("button", { name: "README.md 편집" }).click();
+  await panel(page).getByRole("textbox").fill("쓰던 글");
+  for (const press of [
+    async () => { await panel(page).getByRole("button", { name: "새로 만들기" }).click(); await page.getByRole("button", { name: "새 파일" }).click(); },
+    async () => { await panel(page).getByRole("button", { name: "README.md 이름 바꾸기" }).click(); },
+  ]) {
+    await press();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(panel(page).getByRole("textbox")).toHaveValue("쓰던 글");
+  }
+  await page.getByRole("button", { name: "채팅 옆 파일" }).click();
+  await expect(panel(page)).toHaveCount(0);
+  await page.reload();
+  expect(asked.at(-1)).toBe("beforeunload");
+});
+
 test("파일 탭에서 Esc를 누르면 전체 화면, 미리보기, 채팅 순서로 돌아간다 (#301)", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   await open(page);

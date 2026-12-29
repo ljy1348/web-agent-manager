@@ -44,7 +44,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     database = openDatabase({ dataDir: root } as AppConfig);
     database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin')");
     database.exec("INSERT INTO projects(id, name, path) VALUES (1, 'a', '/tmp/a'), (2, 'b', '/tmp/b')");
-    database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name) VALUES (1, 1, 'claude', 'a', 't1'), (2, 2, 'codex', 'b', 't2')");
+    database.exec("INSERT INTO chats(id, project_id, provider, title, tmux_name) VALUES (1, 1, 'claude', 'a', 't1'), (2, 2, 'codex', 'b', 't2'), (3, 1, 'grok', 'c', 't3')");
     service = create();
   });
   afterEach(async () => { await service.close(1); await service.close(2); states.length = 0; frames.length = 0; });
@@ -103,8 +103,43 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.command(1, "resume");
     database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(JSON.stringify({ permissions: { sandbox: "read-only" } }));
     await expect(service.agentAct(1, { action: "scroll" })).rejects.toThrow("읽기 전용");
+    // 작업 종류만 적힌 프로필도 CLI와 같은 기준으로 읽기 전용이다(#303).
+    database.prepare("UPDATE chats SET preset_config_json = ? WHERE id = 1").run(JSON.stringify({ taskKind: "analysis" }));
+    await expect(service.agentAct(1, { action: "scroll" })).rejects.toThrow("읽기 전용");
     database.prepare("UPDATE chats SET preset_config_json = NULL WHERE id = 1").run();
   }, 30_000);
+
+  it("사이트 허용은 같은 프로젝트의 다른 채팅에 넘어가지 않고, 기다리는 요청도 지우지 않는다 (#303)", async () => {
+    const opened = await service.agentOpen(1, external);
+    const first = service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") });
+    await until(() => last().approval?.kind === "site");
+    const { id } = last().approval!;
+    service.decide(1, id, true, 1);
+    await first;
+    const other = service.agentAct(3, { action: "click", ref: ref(opened.content, "검색") });
+    await until(() => last().approval?.chatId === 3);
+    const waiting = (service as any).sessions.get(1).approval;
+    expect(await (service as any).askUser((service as any).sessions.get(1), { chatId: 1, kind: "action", site: "x", summary: "다른 요청" })).toMatchObject({ status: "waiting_for_user" });
+    expect((service as any).sessions.get(1).approval).toBe(waiting);
+    service.decide(1, waiting.id, false, 1);
+    expect(await other).toMatchObject({ status: "denied" });
+  }, 30_000);
+
+  it("동시에 켜도 한도를 넘지 않고, 지운 프로젝트의 브라우저와 로그인을 지운다 (#303)", async () => {
+    const one = create({ cpuCores: 1, availableMemory: 8e9, cpuUsage: 0 });
+    try {
+      await Promise.all([one.open(1, local, 1), one.open(2, local, 1)]);
+      expect((one as any).sessions.size).toBe(1);
+      await one.open(2, `${local}/login`, 1);
+      database.prepare("UPDATE projects SET active = 0 WHERE id = 2").run();
+      await (one as any).sweep();
+      expect((one as any).sessions.has(2)).toBe(false);
+      expect(fs.existsSync(path.join(root, "browser-profiles", "project-2"))).toBe(false);
+    } finally {
+      database.prepare("UPDATE projects SET active = 1 WHERE id = 2").run();
+      await one.shutdown();
+    }
+  }, 40_000);
 
   it("여는 즉시 뜬 확인창을 바로 알리고, 다른 탭의 확인창이 겹쳐도 멈추지 않는다", async () => {
     const started = Date.now();

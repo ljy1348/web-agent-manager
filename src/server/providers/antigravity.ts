@@ -377,7 +377,7 @@ function screenLines(output: string): string[] {
 }
 
 // 백그라운드 명령 목록의 한 줄("● [23:04:22] sleep 300 running", "↓ 5 more"). 1.6.4 실측.
-const TASK_PANEL_ROW = /^\s*(?:\S\s+\[\d{1,2}:\d{2}:\d{2}\]\s|[↑↓] \d+ more\s*$)/;
+const TASK_PANEL_ROW = /^\s*(?:[^\s>]\s+\[\d{1,2}:\d{2}:\d{2}\]\s|[↑↓] \d+ more\s*$)/;
 
 // 백그라운드 명령이 돌 때 입력창과 상태줄 사이에 끼는 목록과 가로줄을 빼서, 목록이 없을 때와 같은 화면으로 읽게 한다.
 function withoutTaskPanel(lines: string[]): string[] {
@@ -392,7 +392,17 @@ function withoutTaskPanel(lines: string[]): string[] {
 }
 
 // 빈 입력창에 권한 모드를 알려 주는 흐린 글(1.6.4의 네 가지). 사용자가 쓰다 만 글이 아니다.
-const MODE_PLACEHOLDER = /^(?:Accept-edits|Auto|Plan|Best-of-N) mode: .*\(shift\+tab to cycle\)$/;
+const MODE_HINTS = [
+  "Accept-edits mode: file edits auto-approved",
+  "Auto mode: edits & safe commands auto-approved",
+  "Plan mode: research & plan only",
+  "Best-of-N mode: parallel arms, /model to pick models",
+].map((hint) => `${hint} (shift+tab to cycle)`);
+
+// 폭이 좁으면 안내가 "Accept-edits mode: file edits auto..."처럼 잘린다(40칸 실측).
+function isModeHint(draft: string): boolean {
+  return MODE_HINTS.some((hint) => draft === hint || (/ mode: ?\S.*\.\.\.$/.test(draft) && hint.startsWith(draft.slice(0, -3))));
+}
 
 // 마지막으로 내용이 있는 줄.
 function lastLine(lines: string[]): string {
@@ -724,7 +734,7 @@ export class AntigravityAdapter implements ProviderAdapter {
     if (!first) return null;
     // 둘째 줄부터는 두 칸 들여쓰기로 이어진다(여러 줄 붙여넣기 실측).
     const draft = [first[1], ...box.slice(1).map((line) => line.replace(/^ {2}/, ""))].join("\n").trim();
-    return MODE_PLACEHOLDER.test(draft.replace(/\s+/g, " ")) ? "" : draft;
+    return isModeHint(draft) ? "" : draft;
   }
 
   // 사용량은 collectUsage(`agy usage --json`)로만 조회한다. TUI 화면에서는 읽지 않는다.

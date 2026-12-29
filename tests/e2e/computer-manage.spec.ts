@@ -98,10 +98,19 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
 test("이전 버전 컴퓨터는 업데이트하라고 알리고, 메인도 같은 화면에서 관리한다 (#299)", async ({ page }) => {
   await open(page, 1440, 900);
   await page.locator(".federation-computer-card", { hasText: "오래된 노트북" }).getByRole("button", { name: "관리", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText("이전 버전입니다. 업데이트해 주세요.");
+  await expect(page.getByRole("alert")).toContainText("이전 버전이거나 연결이 해제됐습니다.");
   await page.getByRole("button", { name: "모든 컴퓨터" }).click();
   await page.getByRole("button", { name: "메인 관리" }).click();
   await expect(page.getByRole("region", { name: "메인 관리" })).toContainText("v1.0.0 · linux");
+});
+
+test("다른 컴퓨터를 보는 중에도 메인의 로그는 메인에서 읽는다 (#303)", async ({ page }) => {
+  await open(page, 1440, 900);
+  await page.locator("select.computer-select").selectOption({ label: "작업용 맥" });
+  await page.getByRole("button", { name: "컴퓨터", exact: true }).first().click();
+  await page.getByRole("button", { name: "메인 관리" }).click();
+  await page.getByRole("tab", { name: "로그" }).click();
+  await expect(page.getByRole("log")).toContainText("메인 시작");
 });
 
 test("설정 화면에서도 어느 컴퓨터의 설정인지 고른다 (#299)", async ({ page }) => {

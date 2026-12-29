@@ -14,10 +14,19 @@ export function isSecretField(element: Element): boolean {
   return /passw|pwd|passcode|otp|one-time|\bpin\b|cvc|cvv|cc-|card.?num|secret|token|api.?key|비밀번호|암호|인증번호|카드번호|주민/i.test(hints);
 }
 
+// 비교할 호스트 이름. 같은 곳을 가리키는 다른 표기(끝의 점, IPv4를 담은 IPv6)를 하나로 맞춘다(#303).
+function hostOf(url: string): string {
+  let host: string;
+  try { host = new URL(url).hostname.toLowerCase().replace(/\.$/, ""); } catch { return ""; }
+  const mapped = /^\[::ffff:([\da-f]+):([\da-f]+)\]$/.exec(host);
+  if (!mapped) return host;
+  const [high, low] = mapped.slice(1).map((part) => Number.parseInt(part, 16));
+  return `${high >> 8}.${high & 255}.${low >> 8}.${low & 255}`;
+}
+
 // 같은 사이트로 볼 이름. mail.example.com과 www.example.com은 로그인을 함께 쓰므로 하나로 본다.
 export function siteOf(url: string): string {
-  let host: string;
-  try { host = new URL(url).hostname.toLowerCase(); } catch { return ""; }
+  const host = hostOf(url);
   const labels = host.split(".");
   if (host.includes(":") || /^[\d.]+$/.test(host) || labels.length <= 2) return host;
   return labels.slice(labels.at(-1)!.length === 2 && SECOND_LEVEL.test(labels.at(-2)!) ? -3 : -2).join(".");
@@ -25,7 +34,12 @@ export function siteOf(url: string): string {
 
 // 이 컴퓨터에서 띄운 개발 화면인지 본다.
 export function isLocalPage(url: string): boolean {
-  try { return /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/.test(new URL(url).hostname.toLowerCase()); } catch { return false; }
+  return /^(?:localhost|.+\.localhost|127(?:\.\d+){3}|\[::1\])$/.test(hostOf(url));
+}
+
+// 클라우드 서버의 인증 정보를 내주는 주소인지 본다.
+export function isMetadataPage(url: string): boolean {
+  return /^(?:169\.254(?:\.\d+){2}|\[fe[89ab][\da-f]:.*\]|\[fd00:ec2::254\]|metadata\.google\.internal)$/.test(hostOf(url));
 }
 
 export function isRiskyLabel(label: string): boolean {
@@ -41,16 +55,29 @@ export function normalizeBrowserUrl(input: unknown, ownUrls: readonly string[]):
   try { url = new URL(/^[a-z][a-z\d+.-]*:(?!\d)/i.test(text) ? text : `${local ? "http" : "https"}://${text}`); } catch { throw new Error("주소가 올바르지 않습니다."); }
   if (!["http:", "https:"].includes(url.protocol)) throw new Error("http와 https 주소만 열 수 있습니다.");
   if (isOwnPage(url.href, ownUrls)) throw new Error("WAM 자신의 화면은 이 브라우저에서 열 수 없습니다.");
+  if (isMetadataPage(url.href)) throw new Error("클라우드 서버의 내부 주소는 열 수 없습니다.");
   return url.href;
 }
 
 // WAM 자신의 주소인지 본다. 에이전트가 관리자 화면을 조작하면 모든 권한 제한을 벗어난다.
 export function isOwnPage(url: string, ownUrls: readonly string[]): boolean {
   const key = (value: string): string => {
-    try { const parsed = new URL(value); return `${isLocalPage(value) || parsed.hostname === "0.0.0.0" ? "local" : parsed.hostname}:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`; } catch { return ""; }
+    try { const parsed = new URL(value); return `${isLocalPage(value) || ["0.0.0.0", "[::]"].includes(hostOf(value)) ? "local" : hostOf(value)}:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`; } catch { return ""; }
   };
   const target = key(url);
   return target !== "" && ownUrls.some((own) => key(own) === target);
+}
+
+// 이름이 실제로 가리키는 주소까지 풀어, WAM 자신이나 클라우드 내부 주소인지 본다(#303).
+export async function leadsToBlockedPage(url: string, ownUrls: readonly string[], lookup: (host: string) => Promise<string[]>): Promise<boolean> {
+  const blocked = (value: string): boolean => isOwnPage(value, ownUrls) || isMetadataPage(value);
+  if (blocked(url)) return true;
+  const host = hostOf(url);
+  if (!host || isLocalPage(url) || host.startsWith("[") || /^[\d.]+$/.test(host)) return false;
+  const { protocol, port } = new URL(url);
+  // 이름을 풀지 못하면 화면도 열리지 않는다.
+  const addresses = await lookup(host).catch(() => []);
+  return addresses.some((address) => blocked(`${protocol}//${address.includes(":") ? `[${address}]` : address}${port ? `:${port}` : ""}/`));
 }
 
 // 요소 목록에서 비밀 칸의 값을 가린다. 값은 같은 줄이나 바로 아래 들여 쓴 줄에 온다.

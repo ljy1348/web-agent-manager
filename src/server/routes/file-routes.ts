@@ -213,6 +213,24 @@ function parseAttachmentPath(relativePath: string): { chatId: number; normalized
   return { chatId: Number(match[1]), normalized };
 }
 
+const CONTROL_SCAN_LIMIT = 3_000;
+
+// 안에 지침이나 CLI 설정이 든 폴더인지 본다. 너무 커서 다 보지 못하면 들어 있는 것으로 친다(#303).
+function holdsControlFile(folder: string, configFolders: string[]): boolean {
+  const waiting = [folder];
+  let seen = 0;
+  for (let current = waiting.pop(); current; current = waiting.pop()) {
+    for (const entry of fs.statSync(current, { throwIfNoEntry: false })?.isDirectory() ? fs.readdirSync(current, { withFileTypes: true }) : []) {
+      // 설치한 패키지에 든 지침은 CLI가 읽지 않는다.
+      if (entry.name === "node_modules") continue;
+      const target = path.join(current, entry.name);
+      if ((seen += 1) > CONTROL_SCAN_LIMIT || isAgentControlFile(target, configFolders)) return true;
+      if (entry.isDirectory()) waiting.push(target);
+    }
+  }
+  return false;
+}
+
 // 프로젝트 파일 탐색·업로드·다운로드·ZIP API를 구성한다.
 // 업로드 도중 본인 확인이 필요한 파일을 만났음을 알린다.
 class ReauthenticationNeeded extends Error {}
@@ -234,11 +252,12 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
     }
   };
   // 지침과 CLI 설정은 저장하면 이후 모든 채팅에 적용되므로, 지침 화면과 똑같이 최근 본인 확인을 요구한다.
-  const configFolders = (): string[] => (database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir);
+  const configFolders = (): string[] => [...(database.prepare("SELECT config_dir FROM agent_accounts WHERE config_dir IS NOT NULL").all() as Array<{ config_dir: string }>).map((row) => row.config_dir),
+    ...["CLAUDE_CONFIG_DIR", "CODEX_HOME", "GROK_HOME"].flatMap((name) => process.env[name] ?? [])];
   const mayWrite = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true || !isAgentControlFile(target, configFolders());
   // 폴더를 옮기면 그 안에 든 계정 설정 폴더도 함께 바뀌므로, 안쪽에 설정 폴더가 있는 경로도 본인 확인을 요구한다(#301).
   const mayMoveFolder = (request: AuthenticatedRequest, target: string): boolean => request.recentReauth === true
-    || (mayWrite(request, target) && !configFolders().some((folder) => foldFileName(path.resolve(folder)).startsWith(`${foldFileName(target)}${path.sep}`)));
+    || (mayWrite(request, target) && !configFolders().some((folder) => foldFileName(path.resolve(folder)).startsWith(`${foldFileName(target)}${path.sep}`)) && !holdsControlFile(target, configFolders()));
   const router = Router();
   // 권한 정책: 파일 목록 조회는 로그인 사용자에게 허용하고, 파일 반출·업로드·압축은 관리자만 허용한다.
   router.get("/projects/:id/files", (request: AuthenticatedRequest, response, next) => {
@@ -531,12 +550,15 @@ export function createFileRouter(database: AppDatabase, workspaces?: GitWorkspac
       if (!from) throw new Error("이름을 바꿀 파일이 필요합니다.");
       const root = rootFor(request, projectId);
       assertNoSymlinkPath(root, from);
+      // 막힌 파일이 있는지 없는지도 알려 주지 않게 먼저 거른다.
+      resolveNonSensitiveProjectPath(root, from, false, fileAccess(request));
       const directory = fs.lstatSync(resolveProjectPath(root, from)).isDirectory();
       // 폴더는 안에 든 것까지 함께 움직이므로 삭제와 똑같이 .git 같은 숨김 폴더를 막는다.
       const access = directory ? {} : fileAccess(request);
       const source = resolveNonSensitiveProjectPath(root, from, true, access);
       const target = newEntryTarget(root, to, access);
-      if (directory && target.startsWith(`${source}${path.sep}`)) throw new Error("폴더를 자기 안으로 옮길 수 없습니다.");
+      const sameCase = (value: string): string => process.platform === "linux" ? value : foldFileName(value);
+      if (directory && sameCase(target).startsWith(`${sameCase(source)}${path.sep}`)) throw new Error("폴더를 자기 안으로 옮길 수 없습니다.");
       const allowed = directory ? mayMoveFolder : mayWrite;
       if (!allowed(request, source) || !allowed(request, target)) return requestReauthentication(response);
       const existing = fs.lstatSync(target, { throwIfNoEntry: false });

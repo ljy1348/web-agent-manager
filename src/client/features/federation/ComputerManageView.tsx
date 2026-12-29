@@ -42,7 +42,9 @@ function useComputerData<T>(path: string, refreshMs: number | null): { data: T |
     };
     load();
     const timer = refreshMs === null ? undefined : window.setInterval(load, refreshMs);
-    return () => { active = false; window.clearInterval(timer); };
+    // 뒤에서 열린 탭은 처음 읽기를 건너뛰므로 돌아왔을 때 읽는다.
+    document.addEventListener("visibilitychange", load);
+    return () => { active = false; window.clearInterval(timer); document.removeEventListener("visibilitychange", load); };
   }, [api, path, refreshMs, revision]);
   return { data, error, reload: useCallback(() => setRevision((current) => current + 1), []) };
 }
