@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { FolderGit2, FolderOpen, FolderPlus, X } from "lucide-react";
 import { api } from "../api";
 import type { Json } from "../types";
+import { FolderField } from "./FolderField";
 import { GithubRepositoryList } from "./GithubRepositoryList";
 import { useDialogHistory } from "../lib/dialog-history";
 
@@ -86,7 +87,7 @@ export function ProjectDialog({
       </div>
       {mode === "create" && <form className="project-form" onSubmit={submitProject}>
         <p className="project-form-note">워크스페이스 아래에 새 폴더를 만들고 <b>main</b> 브랜치 Git 저장소로 초기화합니다.</p>
-        <label>워크스페이스 경로<input value={workspacePath} onChange={(event) => setWorkspacePath(event.target.value)} required autoFocus /></label>
+        <FolderField label="워크스페이스 경로" value={workspacePath} onChange={setWorkspacePath} />
         <label>프로젝트 폴더명<input value={directoryName} onChange={(event) => setDirectoryName(event.target.value)} placeholder="study" required /></label>
         <label>표시 이름<input value={name} onChange={(event) => setName(event.target.value)} placeholder={directoryName || "폴더명 사용"} /></label>
         {workspacePath && directoryName && <span className="project-path-preview">생성 위치: {workspacePath.replace(/[\\/]+$/, "")}/{directoryName}</span>}
@@ -95,8 +96,8 @@ export function ProjectDialog({
         <div className="dialog-actions"><button type="button" onClick={() => dismiss()} disabled={busy}>취소</button><button className="primary" disabled={busy}>{busy ? "생성 중" : "새 프로젝트 생성"}</button></div>
       </form>}
       {mode === "existing" && <form className="project-form" onSubmit={submitProject}>
-        <p className="project-form-note">서버에 이미 존재하는 폴더를 WAM 프로젝트로 등록합니다.</p>
-        <label>서버의 프로젝트 절대 경로<input value={projectPath} onChange={(event) => setProjectPath(event.target.value)} required autoFocus /></label>
+        <p className="project-form-note">이미 있는 폴더를 프로젝트로 등록합니다. <b>폴더 고르기</b>를 누르면 눌러서 찾을 수 있습니다.</p>
+        <FolderField label="서버의 프로젝트 절대 경로" value={projectPath} onChange={setProjectPath} />
         <label>표시 이름<input value={name} onChange={(event) => setName(event.target.value)} placeholder="폴더명 사용" /></label>
         {githubOptions}
         {error && <div className="error">{error}</div>}

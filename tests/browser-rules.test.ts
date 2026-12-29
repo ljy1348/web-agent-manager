@@ -12,7 +12,7 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     expect(isOwnPage("http://localhost:3000", OWN)).toBe(false);
     // 같은 곳을 가리키는 다른 표기와 클라우드 내부 주소(#303)
     for (const url of ["http://localhost.:14003", "http://[::ffff:127.0.0.1]:14003", "http://[::]:14003", "http://0.0.0.0:14003", "https://wam.example.com./", "http://169.254.169.254/latest/meta-data/", "http://[::ffff:169.254.169.254]/", "http://metadata.google.internal/"]) expect(() => normalizeBrowserUrl(url, OWN), url).toThrow();
-    expect(normalizeBrowserUrl("http://192.168.0.38:8081/dashboard", OWN)).toBe("http://192.168.0.38:8081/dashboard");
+    expect(normalizeBrowserUrl("http://192.168.0.10:8081/dashboard", OWN)).toBe("http://192.168.0.10:8081/dashboard");
   });
 
   it("같은 로그인을 쓰는 주소를 한 사이트로 본다", () => {
@@ -58,7 +58,7 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
   it("내부망 화면을 주소와 이름으로 알아보고, 개발 화면과 공개 사이트는 빼놓는다 (#304)", async () => {
     const names: Record<string, string[]> = { "wiki.example.com": ["10.1.2.3"], "six.example.com": ["fd12::1"], "site.test": ["93.184.215.14"], "me.test": ["127.0.0.1"] };
     const lookup = async (host: string): Promise<string[]> => names[host] ?? Promise.reject(new Error("없음"));
-    for (const url of ["http://192.168.0.38:8081/dashboard", "http://10.0.0.1", "http://172.16.0.1", "http://172.31.255.1", "http://100.64.0.1", "http://[fd00::1]:3000", "http://[::ffff:192.168.0.5]", "http://nas", "http://grafana.corp", "http://printer.local.", "https://wiki.example.com/", "https://six.example.com/"]) expect(await isInternalPage(url, lookup), url).toBe(true);
+    for (const url of ["http://192.168.0.10:8081/dashboard", "http://10.0.0.1", "http://172.16.0.1", "http://172.31.255.1", "http://100.64.0.1", "http://[fd00::1]:3000", "http://[::ffff:192.168.0.5]", "http://nas", "http://grafana.corp", "http://printer.local.", "https://wiki.example.com/", "https://six.example.com/"]) expect(await isInternalPage(url, lookup), url).toBe(true);
     for (const url of ["http://localhost:3000", "http://127.0.0.1:3000", "http://[::1]:3000", "http://0.0.0.0:3000", "http://172.32.0.1", "http://100.128.0.1", "http://11.0.0.1", "https://site.test/", "https://unknown.test/", "https://10.example.com/", "http://me.test:3000", "about:blank"]) expect(await isInternalPage(url, lookup), url).toBe(false);
   });
 });

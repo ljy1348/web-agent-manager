@@ -19,6 +19,7 @@ import type { ProviderAdapter } from "../providers/provider";
 import type { HistoryCache } from "../services/history-cache";
 import type { SessionBackupService } from "../services/session-backups";
 import { installProjectAgentSkills } from "../services/agent-skill-installer";
+import { createFolder, listFolders } from "../services/folder-browser";
 import { GithubProjectService } from "../services/github-projects";
 import { createUserChat } from "../services/chat-creation";
 import { assertProviderEnabled } from "../services/provider-preferences";
@@ -97,6 +98,23 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       defaultPath: config.homeDir,
       defaultWorkspacePath: config.projectsDir ?? path.join(config.homeDir, "Projects"),
     });
+  });
+  // 프로젝트를 추가할 때 고를 폴더. 파일 이름은 알리지 않고 관리자만 본다(#326).
+  router.get("/folders", requireAdmin, async (request, response, next) => {
+    try {
+      response.json(await listFolders(database, config, typeof request.query.path === "string" ? request.query.path : "", request.query.hidden === "1"));
+    } catch (error) {
+      next(error);
+    }
+  });
+  router.post("/folders", requireAdmin, (request: AuthenticatedRequest, response, next) => {
+    try {
+      const created = createFolder(config, String(request.body?.parent ?? ""), String(request.body?.name ?? ""));
+      writeAudit(database, request.authUser!.id, "folder.create", "folder", null, { path: created });
+      response.status(201).json({ path: created });
+    } catch (error) {
+      next(error);
+    }
   });
   router.post("/projects", requireAdmin, async (request: AuthenticatedRequest, response, next) => {
     try {
