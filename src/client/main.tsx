@@ -4,6 +4,7 @@ import { ScreenErrorBoundary } from "./components/ScreenErrorBoundary";
 import "@xterm/xterm/css/xterm.css";
 import "./styles.css";
 import "./workbench.css";
+import { byRecentChat } from "./lib/chat-order";
 import { chatActivity } from "./lib/approvals";
 import { isComputerAlertLink, isNotificationLink, isRemoteChatLink } from "../shared/remote-chat-link";
 import { AttentionPanel, type AttentionAlert, type AttentionRequest } from "./components/AttentionPanel";
@@ -508,7 +509,7 @@ function App(): React.ReactElement {
     const known = new Map([...(screensRef.current.get(nodeId)?.chats ?? []), ...seenOnComputersRef.current(nodeId).chats].filter((item) => item.project_id === next.id).map((item) => [item.id, item]));
     projectRef.current = next;
     setProject(next);
-    setChats([...known.values()].sort((left, right) => String(right.updated_at ?? "").localeCompare(String(left.updated_at ?? ""))));
+    setChats([...known.values()].sort(byRecentChat));
   }
   // 컴퓨터마다 마지막으로 보던 화면의 값.
   const screensRef = useRef(new Map<string | null, ComputerScreen>());

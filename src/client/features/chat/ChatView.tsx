@@ -18,6 +18,7 @@ import { LimitHandoverNotice } from "./LimitHandover";
 import { TerminalPanel } from "../terminal/TerminalPanel";
 import { OpenElsewhereNotice } from "./OpenElsewhereNotice";
 import { automaticMessage, splitMessageContent, withoutCliQueued, withoutToolDetails, withToolStepRows, type ToolStepRow } from "../../message-display";
+import { byLastRequest, byRecentChat } from "../../lib/chat-order";
 import { chatActivity } from "../../lib/approvals";
 import { ApprovalCard } from "../../components/ApprovalCard";
 import { formatUsageResetAt, usageResetNote, selectSummaryUsageWindow, usageWindows } from "../../lib/format";
@@ -450,7 +451,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
     if (elsewhere.length) {
       const group = groups.get("__project__") ?? { key: "__project__", label: "프로젝트 채팅", branch: null, worktreePath: null, chats: [] as Json[] };
       group.chats = [...group.chats, ...elsewhere.map(({ nodeId, computer, chat }): Json => ({ ...chat, elsewhere: { nodeId, computer } }))]
-        .sort((left, right) => String(right.updated_at ?? "").localeCompare(String(left.updated_at ?? "")));
+        .sort(byRecentChat);
       groups.set(group.key, group);
     }
     // 채팅이 하나도 없는 worktree도 빈 묶음으로 넣어둔다. 공유 checkout(main)은 "프로젝트 채팅"과
@@ -1274,10 +1275,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
     const elsewhere = (otherComputerChats || []) as OtherComputerChat[];
     if ((!items.length && !elsewhere.length) || selectingChats) return null;
     const pending = (approvals || []).filter((item: Json) => item.status === "pending");
-    // 컴퓨터를 옮겨 다녀도 순서가 바뀌지 않게, 컴퓨터 목록의 순서로 늘어놓는다(#297).
-    const computerOrder = ((computerProjectGroups || []) as Json[]).map((group) => group.nodeId ?? null);
-    const hereName = computerOrder.length > 1 ? activeNodeId ? activeComputerName || "원격 컴퓨터" : MAIN_COMPUTER : "";
-    const rank = (other?: OtherComputerChat): number => computerOrder.indexOf(other ? other.nodeId : activeNodeId ?? null);
+    const hereName = ((computerProjectGroups || []) as Json[]).length > 1 ? activeNodeId ? activeComputerName || "원격 컴퓨터" : MAIN_COMPUTER : "";
     const sections: Array<{ key: string; label: string; chats: Array<{ chat: Json; activity: { label: string; className: string }; other?: OtherComputerChat }> }> = [
       { key: "active-attention", label: "답변 필요", chats: [] }, { key: "active-working", label: "작업 중", chats: [] }, { key: "active-idle", label: "열려 있음", chats: [] },
     ];
@@ -1286,9 +1284,10 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
       const activity = chatActivity(withSubagents(chat), pending);
       sections[sectionOf(activity)].chats.push({ chat, activity });
     }
-    // 다른 컴퓨터의 채팅은 같은 묶음 뒤에 컴퓨터 이름과 함께 보여준다(#193).
+    // 다른 컴퓨터의 채팅도 같은 묶음에 컴퓨터 이름과 함께 보여준다(#193).
     for (const other of elsewhere) sections[sectionOf(other.activity)].chats.push({ chat: other.chat, activity: other.activity, other });
-    for (const section of sections) section.chats.sort((left, right) => rank(left.other) - rank(right.other));
+    // 어느 컴퓨터를 보고 있든 순서가 같도록 대화한 시각으로만 늘어놓는다(#297, #329).
+    for (const section of sections) section.chats.sort((left, right) => (section.key === "active-working" ? byLastRequest : byRecentChat)(left.chat, right.chat));
     return <div className="active-chats-group">{sections.filter((section) => section.chats.length).map((section) => {
       const collapsed = !!collapsedGroups[section.key];
       return <div className="active-chats-section" key={section.key}>

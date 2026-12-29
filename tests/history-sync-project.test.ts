@@ -5,6 +5,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { chatRecentAt } from "../src/server/core/chat-recency";
 import { openDatabase } from "../src/server/core/database";
 import type { AppConfig } from "../src/server/core/config";
 import { AgentAccountService } from "../src/server/services/agent-accounts";
@@ -15,6 +16,7 @@ import { HistoryCache } from "../src/server/services/history-cache";
 import { ApprovalService } from "../src/server/services/approval";
 import { AntigravityAdapter } from "../src/server/providers/antigravity";
 import { ClaudeAdapter } from "../src/server/providers/claude";
+import { GrokAdapter } from "../src/server/providers/grok";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import type { RealtimeHub } from "../src/server/services/realtime";
 import type { Notifier } from "../src/server/services/notifier";
@@ -479,5 +481,50 @@ describe("임시 폴더에서 한 대화 (#330)", () => {
     expect(database.prepare("SELECT p.name, c.worktree_path AS folder FROM chats c JOIN projects p ON p.id = c.project_id ORDER BY c.id").all())
       .toEqual([{ name: "프로젝트 없음", folder: gpt }, { name: "kept", folder: null }]);
     expect(database.prepare("SELECT name FROM projects WHERE projectless = 0").all()).toEqual([{ name: "kept" }]);
+  });
+});
+
+describe("최근 대화 순서 (#329)", () => {
+  it("기록 파일이나 상태만 바뀐 채팅은 위로 올라오지 않고, 시각 형식이 달라도 순서가 맞는다", () => {
+    const projectDir = makeDir("wam-project-");
+    const historyRoot = makeDir("wam-history-");
+    const { database, sync } = buildSynchronizer({ dataDir: makeDir("wam-data-"), allowedRoots: [projectDir], showExternalChats: true } as unknown as AppConfig, historyRoot);
+    const order = (): unknown[] => database.prepare(`SELECT provider_session_id AS id FROM chats c ORDER BY ${chatRecentAt("c")} DESC`).pluck().all();
+    // 파일은 모두 방금 썼으므로 파일 수정 시각으로는 순서를 알 수 없다.
+    writeSession(historyRoot, "new", projectDir, "2026-12-29T03:00:00.000Z");
+    writeSession(historyRoot, "middle", projectDir, "2026-12-29T02:00:00.000Z");
+    writeSession(historyRoot, "old", projectDir, "2026-12-29T01:00:00.000Z");
+    sync.syncAll(false);
+    database.prepare("UPDATE chats SET created_at = '2026-12-01 00:00:00'").run();
+    expect(order()).toEqual(["new", "middle", "old"]);
+    // 저절로 닫히거나 브랜치가 바뀐 경우
+    database.prepare("UPDATE chats SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE provider_session_id = 'old'").run();
+    expect(order()).toEqual(["new", "middle", "old"]);
+    // 사용자가 방금 보낸 채팅은 답이 기록되기 전에도 맨 위로 온다. SQLite 형식은 공백을 쓴다.
+    database.prepare("UPDATE chats SET last_user_activity_at = '2026-12-29 04:00:00' WHERE provider_session_id = 'middle'").run();
+    expect(order()).toEqual(["middle", "new", "old"]);
+  });
+
+  it("기록에 메시지 시각이 없는 Grok도 다시 읽었다고 위로 올라오지 않는다", () => {
+    const projectDir = makeDir("wam-project-");
+    const historyRoot = makeDir("wam-history-");
+    const session = path.join(historyRoot, encodeURIComponent(projectDir), "0198b0d4-0000-7000-8000-000000000001");
+    fs.mkdirSync(session, { recursive: true });
+    fs.writeFileSync(path.join(session, "chat_history.jsonl"), JSON.stringify({ type: "user", content: [{ type: "text", text: "<user_query>\n작업 요청\n</user_query>" }], prompt_index: 0 }));
+    fs.writeFileSync(path.join(session, "summary.json"), JSON.stringify({ info: { id: path.basename(session), cwd: projectDir }, created_at: "2026-12-20T00:00:00Z", updated_at: "2026-12-20T01:00:00Z" }));
+    const { database, sync } = buildSynchronizer({ dataDir: makeDir("wam-data-"), allowedRoots: [projectDir], showExternalChats: true } as unknown as AppConfig, historyRoot, new GrokAdapter());
+    sync.syncAll(false);
+    expect(database.prepare("SELECT conversation_at FROM chats").pluck().all()).toEqual(["2026-12-20T01:00:00Z"]);
+  });
+
+  it("대화 시각을 저장하지 않던 버전의 채팅은 시작할 때 기록에서 읽어 채운다", () => {
+    const projectDir = makeDir("wam-project-");
+    const historyRoot = makeDir("wam-history-");
+    const { database, sync } = buildSynchronizer({ dataDir: makeDir("wam-data-"), allowedRoots: [projectDir], showExternalChats: true } as unknown as AppConfig, historyRoot);
+    writeSession(historyRoot, "s1", projectDir, "2026-12-29T03:00:00.000Z");
+    sync.syncAll(false);
+    database.prepare("UPDATE chats SET conversation_at = NULL").run();
+    sync.start(); sync.stop();
+    expect(database.prepare("SELECT conversation_at FROM chats").pluck().get()).toBe("2026-12-29T03:00:00.000Z");
   });
 });

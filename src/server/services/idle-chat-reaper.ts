@@ -47,7 +47,7 @@ export function parseTimestamp(value: string | null): number {
 
 // 기록 파일 끝부분 각 줄의 timestamp(Claude·Codex)·ts(Grok events)·created_at(Antigravity transcript) 중 가장 최근 시각을 읽는다.
 // 전체를 읽으면 수십 MB라 끝 일부만 본다. Grok chat_history.jsonl에는 시각이 없어 같은 폴더 events.jsonl로 대체한다.
-function lastRecordedAt(historyFile: string): number {
+export function lastRecordedAt(historyFile: string): number {
   const own = latestTimestampInTail(historyFile);
   if (!Number.isNaN(own) || path.basename(historyFile) !== "chat_history.jsonl") return own;
   return latestTimestampInTail(path.join(path.dirname(historyFile), "events.jsonl"));

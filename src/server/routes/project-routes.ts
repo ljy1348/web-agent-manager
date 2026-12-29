@@ -7,6 +7,7 @@ import type { AppDatabase } from "../core/database";
 import { safeBasename } from "../core/security";
 import { processMultipartFiles, streamToFile } from "../core/uploads";
 import { writeAudit } from "../core/audit";
+import { chatRecentAt } from "../core/chat-recency";
 import { isLimitedViewer, requireAdmin, requireNonTemporarySession, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
 import { resolveProjectPath } from "./helpers";
@@ -226,14 +227,14 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     // 활성 프로젝트의 사용자 채팅 중 터미널이 살아 있거나 작업 중·리밋 대기인 것만, 프로젝트 이름과 함께 준다.
     if (request.query.scope === "active") {
       const active = database.prepare(`
-        SELECT c.*, p.name AS project_name, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, p.name AS project_name, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c JOIN projects p ON p.id = c.project_id LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
         WHERE c.origin = 'user' AND p.active = 1 AND c.delete_requested_at IS NULL
           AND (c.status IN ('starting', 'running', 'resuming', 'stopping') OR c.busy = 1 OR c.external_busy = 1 OR c.external_done_at >= ? OR r.chat_id IS NOT NULL)
-        ORDER BY c.updated_at DESC
+        ORDER BY recent_at DESC
       `).all(new Date(Date.now() - EXTERNAL_DONE_VISIBLE_MS).toISOString()) as Array<Record<string, unknown>>;
       response.json({ chats: listed(active) });
       return;
@@ -245,7 +246,7 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
       const include = String(request.query.include ?? "").split(",").map(Number).filter((id) => Number.isInteger(id) && id > 0).slice(0, 10);
       const listedWhere = "project_id = ? AND origin = 'user' AND delete_requested_at IS NULL";
       const projectless = (database.prepare("SELECT projectless FROM projects WHERE id = ?").get(projectId) as { projectless: number } | undefined)?.projectless === 1;
-      const recent = database.prepare(`SELECT id FROM chats WHERE ${listedWhere} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY updated_at DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
+      const recent = database.prepare(`SELECT id FROM chats WHERE ${listedWhere} ${projectless ? "" : "AND worktree_path IS NULL"} ORDER BY ${chatRecentAt()} DESC LIMIT ?`).all(projectId, limit) as Array<{ id: number }>;
       const always = database.prepare(`
         SELECT id FROM chats WHERE ${listedWhere} AND (
           ${projectless ? "" : "worktree_path IS NOT NULL OR"} status NOT IN ('stopped', 'error') OR busy = 1
@@ -254,12 +255,12 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
         )
       `).all(projectId, JSON.stringify(include)) as Array<{ id: number }>;
       const rows = database.prepare(`
-        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY c.updated_at DESC
+        WHERE c.id IN (SELECT value FROM json_each(?)) ORDER BY recent_at DESC
       `).all(JSON.stringify([...recent, ...always].map((row) => row.id))) as Array<Record<string, unknown>>;
       const { total } = database.prepare(`SELECT COUNT(*) AS total FROM chats WHERE ${listedWhere}`).get(projectId) as { total: number };
       const visible = listed(rows);
@@ -269,20 +270,20 @@ export function createProjectRouter(database: AppDatabase, config: AppConfig, se
     // 위임으로 만든 자식 채팅은 목록에서만 빼고, 단건 조회는 origin을 보지 않는다.
     const chats = Number.isInteger(projectId) && projectId > 0
       ? database.prepare(`
-        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.project_id = ? AND c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC
+        WHERE c.project_id = ? AND c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY recent_at DESC
       `).all(projectId)
       : database.prepare(`
-        SELECT c.*, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
+        SELECT c.*, ${chatRecentAt("c")} AS recent_at, CASE WHEN r.chat_id IS NULL THEN 0 ELSE 1 END AS rate_limit_waiting,
           CASE WHEN st.chat_id IS NOT NULL AND st.state <> 'fallback_tui' THEN 'app_server' ELSE 'tui' END AS interactive_transport,
           st.state AS transport_state, st.cohort AS transport_cohort
         FROM chats c LEFT JOIN rate_limit_waits r ON r.chat_id = c.id
         LEFT JOIN codex_structured_transports st ON st.chat_id = c.id
-        WHERE c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY c.updated_at DESC LIMIT 300
+        WHERE c.origin = 'user' AND c.delete_requested_at IS NULL ORDER BY recent_at DESC LIMIT 300
       `).all();
     const visible = listed(chats as Array<Record<string, unknown>>);
     logChatServer("chats:list", {

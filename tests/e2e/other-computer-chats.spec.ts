@@ -330,3 +330,23 @@ test("다른 컴퓨터에 맡긴 채팅을 페이지를 새로 불러오지 않�
   // 뒤로 가면 맡긴 채팅으로 돌아온다.
   await page.goBack(); await expect(page.getByText("메인에서 온 답변")).toBeVisible();
 });
+
+test("열려 있는 채팅은 컴퓨터와 상관없이 최근에 대화한 순서로 보인다 (#329)", async ({ page }) => {
+  await open(page, 1440, 900);
+  const idle = (id: number, title: string, times: object) => ({ id, project_id: 1, project_name: "shop-web", provider: "claude", status: "running", title, busy: 0, ...times });
+  await page.route("**/api/chats?scope=active", (route) => route.fulfill({ json: { chats: [
+    idle(1, "메인 어제", { recent_at: "2026-12-28T03:00:00.000Z", updated_at: "2026-12-29T09:00:00.000Z" }), idle(4, "메인 방금", { recent_at: "2026-12-29T06:00:00.000Z" }),
+  ] } }));
+  // 옛 버전 컴퓨터는 recent_at 없이 두 가지 형식의 시각을 준다.
+  await page.route("**/api/federation/nodes/mac/api/chats?scope=active", (route) => route.fulfill({ json: { chats: [
+    idle(5, "맥 아침", { updated_at: "2026-12-29T01:00:00.000Z" }), idle(1, "맥 점심", { updated_at: "2026-12-29 04:00:00" }),
+  ] } }));
+  await page.reload();
+  const titles = page.locator(".active-chats-group:visible .active-chat-title");
+  await expect(titles).toHaveText(["메인 방금", "맥 점심", "맥 아침", "메인 어제"]);
+  await page.screenshot({ path: "artifacts/329-recent-order.png" });
+  // 컴퓨터를 옮겨도 순서가 같다.
+  await page.locator(".active-chats-group:visible").getByRole("button", { name: /맥 점심/ }).click();
+  await expect(page).toHaveURL(/node=mac/);
+  await expect(titles).toHaveText(["메인 방금", "맥 점심", "맥 아침", "메인 어제"]);
+});

@@ -107,7 +107,7 @@ describe("채팅 목록 나눠 받기 (#199)", () => {
   it("최근 채팅만 주되 작업공간·실행 중·승인 대기·보고 있는 채팅은 오래됐어도 함께 준다", async () => {
     const { base, database, projectId } = await startServer();
     const add = (title: string, minute: number, extra: Record<string, unknown> = {}): number => {
-      const row: Record<string, unknown> = { project_id: projectId, provider: "claude", tmux_name: title, status: "stopped", title, updated_at: new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString(), ...extra };
+      const row: Record<string, unknown> = { project_id: projectId, provider: "claude", tmux_name: title, status: "stopped", title, created_at: "2026-11-30 00:00:00", conversation_at: new Date(Date.UTC(2026, 11, 1, 0, minute)).toISOString(), ...extra };
       return Number(database.prepare(`INSERT INTO chats(${Object.keys(row)}) VALUES (${Object.keys(row).map(() => "?")})`).run(...Object.values(row)).lastInsertRowid);
     };
     add("작업공간", 1, { worktree_path: "/tmp/w" }); add("실행 중", 2, { status: "running" }); const viewing = add("보는 중", 3); const waiting = add("승인 대기", 4);

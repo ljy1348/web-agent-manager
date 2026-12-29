@@ -188,6 +188,7 @@ CREATE TABLE IF NOT EXISTS chats (
   workspace_validation_json TEXT,
   last_error TEXT,
   last_user_activity_at TEXT,
+  conversation_at TEXT,
   created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
   UNIQUE(provider, provider_session_id)
@@ -2218,6 +2219,10 @@ export function openDatabase(config: AppConfig): AppDatabase {
   // 재부착·상태 변경에도 갱신되므로 유휴 종료 기준과 분리해 사람의 전송 시각만 따로 보존한다.
   if (!chatColumns.some((column) => column.name === "last_user_activity_at")) {
     database.exec("ALTER TABLE chats ADD COLUMN last_user_activity_at TEXT");
+  }
+  // 기록에 남은 마지막 메시지의 시각. 채팅 목록을 최근 대화 순서로 보여주는 데 쓴다(#329).
+  if (!chatColumns.some((column) => column.name === "conversation_at")) {
+    database.exec("ALTER TABLE chats ADD COLUMN conversation_at TEXT");
   }
   // Claude 하단 상태줄에서 감지한 현재 권한 모드 문구("auto mode on" 등)를 그대로 저장한다.
   if (!chatColumns.some((column) => column.name === "permission_mode")) {

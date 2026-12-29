@@ -13,6 +13,7 @@ import type { RealtimeHub } from "./realtime";
 import type { Notifier } from "./notifier";
 import type { HistoryCache } from "./history-cache";
 import { readWorktree } from "./git-workspaces";
+import { lastRecordedAt } from "./idle-chat-reaper";
 import { isTemporaryFolder, managedProjectlessWorkspace, mergeProjectlessProjects, projectlessProject, projectlessWorkspace } from "./projectless";
 import type { ApprovalService } from "./approval";
 import type { AgentAccountService } from "./agent-accounts";
@@ -263,6 +264,7 @@ export class HistorySynchronizer {
     this.database.prepare("UPDATE chats SET external_busy = 0 WHERE external_busy = 1").run();
     this.releaseAbsorbedChats();
     this.revealExternalChats();
+    this.fillConversationTimes();
     mergeProjectlessProjects(this.database, this.config);
     try {
       // 채팅이 없어도 골라서 새 채팅을 시작할 수 있게 미리 만들어 둔다(#104).
@@ -600,6 +602,16 @@ export class HistorySynchronizer {
     `).run(`web_agent_manager_${"[0-9a-f]".repeat(16)}`);
   }
 
+  // 대화 시각을 저장하지 않던 버전의 채팅은 기록 끝에서 한 번만 읽어 채운다(#329).
+  private fillConversationTimes(): void {
+    const chats = this.database.prepare("SELECT id, history_file AS file FROM chats WHERE origin = 'user' AND conversation_at IS NULL AND history_file IS NOT NULL").all() as Array<{ id: number; file: string }>;
+    const fill = this.database.prepare("UPDATE chats SET conversation_at = ? WHERE id = ?");
+    for (const chat of chats) {
+      const at = lastRecordedAt(chat.file);
+      if (Number.isFinite(at)) fill.run(new Date(at).toISOString(), chat.id);
+    }
+  }
+
   // 예전 버전이 홈 폴더 프로젝트에 묶은 채팅을 원래 폴더의 프로젝트로 옮긴다(#122). 그대로 두면 이어서 작업할 때 홈에서 실행된다.
   // 기록의 마지막 cwd는 작업 중 cd로 바뀌므로 대화를 시작한 첫 cwd만 믿는다. 사용자가 정리한 프로젝트의 채팅은 다시 드러나지 않게 둔다.
   private releaseAbsorbedChats(): void {
@@ -781,6 +793,10 @@ export class HistorySynchronizer {
       // 공급자가 주는 더 나은 표시 제목(displayTitle: Claude는 claude --resume 화면과 같은 CLI 표시
       // 이름, 없으면 aiTitle)이 있으면 그걸, 없으면 원래대로 첫 메시지 기반 제목을 쓴다.
       const preferredTitle = session.displayTitle?.trim() || session.title;
+      // 파일 수정 시각(Claude·Codex의 updatedAt)은 CLI가 켜져 있기만 해도 늦어지고, 기록에 메시지 시각이 없는 Grok은
+      // 읽은 시각이 메시지 시각으로 들어온다. 둘 중 이른 쪽이 실제로 대화한 시각에 가깝다(#329).
+      const lastMessageAt = session.messages.at(-1)?.createdAt;
+      const conversationAt = lastMessageAt && Date.parse(lastMessageAt) < Date.parse(session.updatedAt) ? lastMessageAt : session.updatedAt;
       if (chat) {
         // worktree 세션이 별도 프로젝트에 붙어 원본 화면에서 답변이 보이지 않던 문제 때문에 기존 채팅도
         // 올바른 프로젝트로 되돌린다. 되돌리는 건 worktree 소유자가 확인된 경우뿐이다 — 일반 채팅까지
@@ -820,9 +836,9 @@ export class HistorySynchronizer {
         this.database.prepare(`
           UPDATE chats SET provider_session_id = ?, history_file = ?, account_id = ?,
             title = CASE WHEN title_source = 'manual' THEN title ELSE ? END,
-            updated_at = ?, status = CASE WHEN status = 'starting' THEN 'running' ELSE status END
+            updated_at = ?, conversation_at = ?, status = CASE WHEN status = 'starting' THEN 'running' ELSE status END
           WHERE id = ?
-        `).run(session.sessionId, session.historyFile, accountId, preferredTitle, session.updatedAt, chat.id);
+        `).run(session.sessionId, session.historyFile, accountId, preferredTitle, session.updatedAt, conversationAt, chat.id);
         this.database.prepare("DELETE FROM chat_history_claims WHERE chat_id = ?").run(chat.id);
       } else {
         // 사용자가 정리한(active=0) 프로젝트의 세션은 다시 채팅으로 만들지 않는다. 이게 없으면 채팅을
@@ -841,10 +857,10 @@ export class HistorySynchronizer {
         // 예외: Windows와 macOS는 그 PC의 Claude 앱·Codex 앱 대화를 관리하는 게 목적이라 일반 목록에 보인다(#142, #145).
         const origin = this.config.showExternalChats ? "user" : "delegation";
         const result = this.database.prepare(`
-          INSERT INTO chats(project_id, provider, account_id, provider_session_id, tmux_name, status, title, history_file, worktree_path, git_branch, created_at, updated_at, origin)
-          VALUES (?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?)
+          INSERT INTO chats(project_id, provider, account_id, provider_session_id, tmux_name, status, title, history_file, worktree_path, git_branch, created_at, updated_at, conversation_at, origin)
+          VALUES (?, ?, ?, ?, ?, 'stopped', ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(project.id, session.provider, accountId, session.sessionId, `web_agent_manager_${tmuxSuffix}`, preferredTitle, session.historyFile,
-          worktreeOwner ? normalizedPath : projectless?.workspace ?? null, worktreeOwner?.branch ?? null, session.createdAt, session.updatedAt, origin);
+          worktreeOwner ? normalizedPath : projectless?.workspace ?? null, worktreeOwner?.branch ?? null, session.createdAt, session.updatedAt, conversationAt, origin);
         chat = { id: Number(result.lastInsertRowid) };
       }
       return { chatId: chat.id };
