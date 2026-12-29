@@ -349,6 +349,30 @@ describe("Codex 세션 기록 파싱", () => {
     expect(session?.turnEndedAt).toBe("2026-07-06T13:37:10.000Z");
   });
 
+  it("event_msg의 error와 turn_aborted 사유도 턴 종료와 오류 메시지로 기록한다 (#339)", () => {
+    const file = writeHistory([
+      { type: "session_meta", payload: { id: "err-session", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "확인" }] }, timestamp: "2026-12-29T12:00:01.000Z" },
+      { type: "event_msg", payload: { type: "error", turn_id: "t1", message: "The 'gpt-6.2-sol' model is not supported", will_retry: true }, timestamp: "2026-12-29T12:00:02.000Z" },
+      { type: "event_msg", payload: { type: "error", turn_id: "t1", message: "The 'gpt-6.2-sol' model is not supported" }, timestamp: "2026-12-29T12:00:03.000Z" },
+      { type: "event_msg", payload: { type: "task_complete", turn_id: "t1", error: { message: "The 'gpt-6.2-sol' model is not supported" } }, timestamp: "2026-12-29T12:00:04.000Z" },
+    ]);
+    const session = new CodexAdapter().parseHistoryFile(file);
+    expect(session?.turnEndedAt).toBe("2026-12-29T12:00:04.000Z");
+    const errors = session?.messages.filter((item) => item.role === "system" && item.kind === "error") ?? [];
+    expect(errors).toHaveLength(1);
+    expect(errors[0].content).toContain("gpt-6.2-sol");
+
+    const aborted = writeHistory([
+      { type: "session_meta", payload: { id: "abort-session", cwd: "/workspace/sample" }, timestamp: "2026-12-29T12:00:00.000Z" },
+      { type: "response_item", payload: { type: "message", role: "user", content: [{ type: "input_text", text: "확인" }] }, timestamp: "2026-12-29T12:00:01.000Z" },
+      { type: "event_msg", payload: { type: "turn_aborted", turn_id: "t2", reason: "model_not_found" }, timestamp: "2026-12-29T12:00:05.000Z" },
+    ]);
+    const abortedSession = new CodexAdapter().parseHistoryFile(aborted);
+    expect(abortedSession?.turnEndedAt).toBe("2026-12-29T12:00:05.000Z");
+    expect(abortedSession?.messages.at(-1)).toMatchObject({ role: "system", kind: "error", content: "model_not_found" });
+  });
+
   it("시작 배너의 정적 문구는 승인 요청으로 오인하지 않는다", () => {
     const banner = [
       "╭──────────────────────────────────────────────────────╮",

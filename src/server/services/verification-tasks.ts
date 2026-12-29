@@ -36,10 +36,10 @@ export async function placeOptions({ computers, docker }: { computers(): Promise
   return { computers: others, localDocker: localDocker ?? null };
 }
 
-// 마지막 답 뒤에 남은 오류. 정상으로 끝난 턴이면 null이다.
+// 마지막 답 뒤에 남은 오류. 정상으로 끝난 턴이면 null이다. Claude의 turn_error도 함께 본다(#339).
 export function turnError(messages: Array<{ role: string; kind: string; content: string }>): string | null {
   const last = [...messages].reverse().find((message) => message.role !== "tool" && (message.role === "system" || message.content.trim()));
-  return last?.role === "system" && last.kind === "error" ? last.content.trim() || null : null;
+  return (last?.role === "system" && last.kind === "error") || (last?.role === "assistant" && last.kind === "turn_error") ? last.content.trim() || null : null;
 }
 
 // 맡긴 채팅의 답을 읽는다. 답이 왔으면 response, 꺼지거나 끊겨 답할 수 없으면 error, 아직이면 빈 값이다.

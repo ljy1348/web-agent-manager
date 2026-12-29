@@ -221,6 +221,23 @@ function codexAsyncQuestions(questions: unknown[]): string {
   }).join("\n\n");
 }
 
+// Codex 오류 필드(객체·문자열)에서 사람이 읽을 오류 문구를 꺼낸다(#339).
+function codexErrorReason(value: unknown): string {
+  if (typeof value === "string") return value.trim();
+  if (!value || typeof value !== "object") return "";
+  const record = value as Record<string, unknown>;
+  if (typeof record.message === "string" && record.message.trim()) return record.message.trim();
+  if (record.error) return codexErrorReason(record.error);
+  return "";
+}
+
+// 같은 오류 문구가 직전에 이미 남았으면 중복 추가하지 않는다.
+function pushCodexError(state: CodexHistoryState, id: string, reason: string, createdAt: string): void {
+  const last = state.messages.at(-1);
+  if (last?.role === "system" && last.kind === "error" && last.content === reason) return;
+  state.messages.push({ id, role: "system", kind: "error", content: reason, createdAt });
+}
+
 // Codex JSONL 레코드 하나를 누적 세션 상태에 반영한다.
 function applyCodexHistoryRecord(
   state: CodexHistoryState,
@@ -262,13 +279,23 @@ function applyCodexHistoryRecord(
       if (content) state.messages.push({ id: `${String(item.id ?? fallbackId(line))}:diff`, role: "tool", kind: "file_change", content,
         createdAt: String(record.timestamp ?? new Date().toISOString()), ...(state.currentTurnId ? { turnId: state.currentTurnId } : {}) });
     }
+    // API 400 등 치명적 오류가 task_complete 없이 event_msg: error로 남는 경우를 턴 종료·오류로 반영한다(#339).
+    if (payloadType === "error" && payload.will_retry !== true) {
+      const reason = codexErrorReason(payload);
+      if (reason) {
+        state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+        if (payload.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason)) state.limitNotice = reason;
+        pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt);
+      }
+    }
     if (payloadType === "task_complete" || payloadType === "turn_aborted") {
       state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
-      // 한도·모델 오류로 끝난 턴은 답 대신 오류만 남긴다. 채팅에 보이고, 한도면 풀릴 때까지 기다리게 한다(#227).
+      // 한도·모델 오류로 끝난 턴은 답 대신 오류만 남긴다. 채팅에 보이고, 한도면 풀릴 때까지 기다리게 한다(#227, #339).
       const failure = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : null;
-      const reason = typeof failure?.message === "string" ? failure.message.trim() : "";
+      const abortedReason = payloadType === "turn_aborted" && typeof payload.reason === "string" && payload.reason.trim() && payload.reason.trim() !== "interrupted" ? payload.reason.trim() : "";
+      const reason = codexErrorReason(payload.error) || abortedReason;
       state.limitNotice = reason && failure?.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason) ? reason : null;
-      if (reason) state.messages.push({ id: `${String(payload.turn_id ?? fallbackId(line))}:error`, role: "system", kind: "error", content: reason, createdAt: state.turnEndedAt });
+      if (reason) pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt);
     }
   }
   const message = parseCodexMessage(record, line);

@@ -888,7 +888,7 @@ export class AgentBridge {
 
   // 이번 위임 프롬프트에 대한 턴이 끝난 시각. 아직이면 null이다. Claude는 메시지로, 나머지는 세션의 종료 시각으로 끝을 남긴다.
   private delegationTurnEndedAt(delegationId: string, session: HistorySession | null, promptAt: string, resultMessages: HistoryMessage[], stop: LimitStop | null): string | null {
-    const end = [...resultMessages].reverse().find((message) => message.role === "assistant" && message.kind === "turn_end");
+    const end = [...resultMessages].reverse().find((message) => message.role === "assistant" && (message.kind === "turn_end" || message.kind === "turn_error"));
     if (end) return end.createdAt;
     const current = session?.turnEndedAt ?? null;
     if (!current) return null;
@@ -1172,8 +1172,8 @@ export class AgentBridge {
     // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).
     const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
     const fresh = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
-    const response = [...fresh].reverse().find((message) => message.role === "assistant" && message.content.trim());
-    // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257).
+    const response = [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
+    // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
     const failure = turnError(fresh);
     const endedAt = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) : null;
     const limit = endedByLimit(endedAt ? session! : {}, fresh);
@@ -1195,6 +1195,16 @@ export class AgentBridge {
       `).run(JSON.stringify(result), delegationId);
       this.turnEndedAtAtDelivery.delete(delegationId);
       // 같은 자식에게 이어서 시킬 수 있도록 터미널을 바로 닫지 않는다(#100). 쉬는 자식은 IdleChatReaper가 유예 뒤 닫는다.
+      return this.getDelegation({ delegationId });
+    }
+    // 턴이 응답도 오류 메시지도 없이 끝났으면(중단 등) 유예 뒤 실패로 확정해 무한 대기를 막는다(#339).
+    if (!response && !failure && endedAt && limited === "none" && !chat.busy
+      && Date.now() - Date.parse(endedAt) >= 5_000
+      && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
+      this.dependencies.database.prepare(`
+        UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+      `).run("응답 없이 턴이 종료되었습니다.", delegationId);
+      this.turnEndedAtAtDelivery.delete(delegationId);
       return this.getDelegation({ delegationId });
     }
     if (!chat.busy && ["stopped", "error"].includes(chat.status)) {
