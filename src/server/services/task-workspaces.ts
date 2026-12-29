@@ -694,6 +694,22 @@ async function longGit(cwd: string, args: string[], env: NodeJS.ProcessEnv = {})
   }
 }
 
+// 보낼 커밋을 정한다. Git이 없거나 첫 커밋 전이면 null이다.
+// 저장소를 읽지 못한 것을 커밋이 없는 것으로 보면 커밋하지 않은 파일까지 보내게 되므로, 그때는 멈춘다(#306).
+export async function sourceCommit(folder: string): Promise<string | null> {
+  const commit = await headCommit(folder);
+  if (commit) return commit;
+  const unreadable = new Error("Git 저장소를 읽지 못해 코드를 보내지 않았습니다. 이 폴더에서 git status가 되는지 확인해 주세요.");
+  if (!await git(folder, ["rev-parse", "--git-dir"]).catch(() => null)) {
+    for (let place = path.resolve(folder); ; place = path.dirname(place)) { if (fs.existsSync(path.join(place, ".git"))) throw unreadable; if (place === path.dirname(place)) return null; }
+  }
+  const [refs, branch] = await Promise.all([git(folder, ["for-each-ref", "--count=1"]), git(folder, ["symbolic-ref", "--quiet", "HEAD"])]).catch(() => { throw unreadable; });
+  if (refs) throw new Error("지금 브랜치에 커밋이 없거나 읽지 못했습니다. 먼저 커밋해 주세요.");
+  // 가리키는 브랜치 파일이 있는데도 읽지 못했으면 첫 커밋 전이 아니라 손상된 것이다.
+  if (fs.existsSync(path.resolve(folder, await git(folder, ["rev-parse", "--git-path", branch])))) throw unreadable;
+  return null;
+}
+
 // 시험할 코드를 지난 기록 없이 파일 하나로 묶는다. 나눠 보내므로 크기를 제한하지 않는다(#306).
 // commit이 null이면 커밋이 없는 폴더라, 사용자의 폴더에 Git을 만들지 않고 임시 Git으로 지금 파일을 담는다. 비밀 파일과 설치된 의존성은 뺀다.
 export async function writeSnapshotFile(folder: string, commit: string | null, file: string): Promise<void> {

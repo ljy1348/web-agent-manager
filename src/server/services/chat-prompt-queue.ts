@@ -167,7 +167,8 @@ export class ChatPromptQueueService {
     return toItem(existing);
   }
 
-  enqueueIdempotent(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string): { item: QueuedPromptItem; replayed: boolean } {
+  // keepPaused면 사용자가 멈춰 둔 채팅을 다시 움직이지 않고 대기열에만 넣는다.
+  enqueueIdempotent(chatId: number, rawText: string, user: AuthUser | null, idempotencyKey: string, keepPaused = false): { item: QueuedPromptItem; replayed: boolean } {
     const text = rawText.trim();
     if (!text || text.length > MAX_PROMPT_LENGTH) {
       throw new Error("메시지는 1자 이상 100,000자 이하여야 합니다.");
@@ -192,7 +193,7 @@ export class ChatPromptQueueService {
       return { item: toItem(created), replayed: false };
     })();
     if (!result.replayed) {
-      this.resumeAutoDrain(chatId);
+      if (!keepPaused) this.resumeAutoDrain(chatId);
       this.broadcast(chatId);
     }
     return result;

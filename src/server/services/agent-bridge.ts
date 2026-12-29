@@ -446,7 +446,7 @@ export class AgentBridge {
       case "browser.open": return this.browser().agentOpen(Number(params.sourceChatId), params.url);
       case "browser.read": return this.browser().agentRead(Number(params.sourceChatId), params.screenshot);
       case "browser.act": return this.browser().agentAct(Number(params.sourceChatId), params);
-      case "tests.run": return this.tests().agentRun(Number(params.sourceChatId), params.computers);
+      case "tests.run": return this.tests().agentRun(Number(params.sourceChatId), params.computers, signal);
       case "tests.status": return this.tests().agentStatus(Number(params.sourceChatId));
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "terminal.write": return this.shells().agentWrite(Number(params.sourceChatId), params, signal);

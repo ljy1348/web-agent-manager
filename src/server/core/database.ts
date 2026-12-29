@@ -1529,7 +1529,10 @@ CREATE TABLE IF NOT EXISTS device_test_runs (
   notify_chat_id INTEGER REFERENCES chats(id) ON DELETE SET NULL,
   place TEXT NOT NULL,
   place_name TEXT NOT NULL,
-  commit_id TEXT NOT NULL,
+  -- 아직 정하지 않았으면 NULL, 커밋이 없는 폴더면 빈 글
+  commit_id TEXT,
+  -- 멈추라고 했지만 그 컴퓨터가 아직 확인하지 않았으면 1
+  stop_requested INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL CHECK(status IN ('sending', 'running', 'passed', 'failed', 'stopped')),
   report_json TEXT NOT NULL,
   offline_since TEXT,

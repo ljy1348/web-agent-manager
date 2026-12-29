@@ -13,7 +13,10 @@ export interface DeviceTestRun extends Omit<DeviceTestReport, "status"> {
   // 빈 글이면 이 컴퓨터다.
   place: string;
   name: string;
-  commit: string;
+  // 아직 정하지 않았으면 null, 커밋이 없는 폴더면 빈 글이다.
+  commit: string | null;
+  // 멈추라고 했지만 그 컴퓨터의 확인을 기다린다.
+  stopping: boolean;
   offline: boolean;
   createdAt: string;
   finishedAt: string | null;

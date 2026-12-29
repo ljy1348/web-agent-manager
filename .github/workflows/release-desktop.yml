@@ -49,7 +49,8 @@ jobs:
 
   # 리눅스에서만 시험해 윈도우·맥 문제가 사용자에게서 드러났다. 두 시스템에서도 전체 시험을 통과해야 공개한다(#246).
   device:
-    if: ${{ !inputs.skip_device_tests }}
+    # 태그로 만드는 정식 버전은 수동으로 실행해도 항상 시험한다.
+    if: ${{ !inputs.skip_device_tests || startsWith(github.ref, 'refs/tags/') }}
     needs: verify
     strategy:
       fail-fast: false
@@ -231,7 +232,7 @@ jobs:
 
   release:
     # 시험을 건너뛰기로 고른 경우가 아니면 시험까지 통과해야 공개한다.
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.device.result == 'success' || (inputs.skip_device_tests && needs.device.result == 'skipped')) && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.device.result == 'success' || (inputs.skip_device_tests && !startsWith(github.ref, 'refs/tags/') && needs.device.result == 'skipped')) && (startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && inputs.publish)) }}
     needs: [build, device]
     runs-on: ubuntu-latest
     permissions:

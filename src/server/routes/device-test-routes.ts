@@ -17,7 +17,7 @@ export function createDeviceTestRouter(database: AppDatabase, tests: DeviceTestS
   };
   router.get("/chats/:id/device-tests", ...guards, handle(() => undefined));
   router.put("/chats/:id/device-tests/settings", ...guards, handle((chatId, request) => tests.save(chatId, request.body ?? {}, request.authUser!.id)));
-  router.post("/chats/:id/device-tests", ...guards, handle((chatId, request) => tests.run(chatId, request.body?.computers, { userId: request.authUser!.id })));
+  router.post("/chats/:id/device-tests", ...guards, handle((chatId, request) => tests.run(chatId, request.body?.computers, request.body?.commands, request.authUser!.id)));
   router.delete("/chats/:id/device-tests/:runId", ...guards, handle((chatId, request) => tests.stop(chatId, request.params.runId, request.authUser!.id)));
 
   // 아래는 시험하는 컴퓨터 쪽 API. 메인 WAM이 연결 토큰으로 부른다.

@@ -12,12 +12,12 @@ const duration = (seconds: number): string => seconds < 60 ? `${seconds}초` : `
 function RunView({ run, saving, onStop }: { run: DeviceTestRun; saving: boolean; onStop: () => void }): React.ReactElement {
   const active = isDeviceTestActive(run.status);
   return <li className="device-test-run">
-    <p role="status"><b className={run.status === "failed" ? "hot" : ""}>{run.name}: {run.offline ? "연결 끊김, 다시 기다리는 중" : STATUS[run.status]}</b> <small>{run.commit ? `커밋 ${run.commit.slice(0, 8)}` : "커밋 없이 폴더의 파일"}</small></p>
+    <p role="status"><b className={run.status === "failed" ? "hot" : ""}>{run.name}: {run.offline ? "연결 끊김, 다시 기다리는 중" : active && run.stopping ? "멈추는 중" : STATUS[run.status]}</b> <small>{run.commit ? `커밋 ${run.commit.slice(0, 8)}` : run.commit === "" && "커밋 없이 폴더의 파일"}</small></p>
     {run.error && <p className="chat-detail-error">{run.error}</p>}
     <ul className="assignment-checks">{run.steps.map((step, index) => <li key={index}><div><span>{step.command}</span><b className={step.status === "failed" ? "hot" : ""}>{STEP[step.status]}{step.seconds !== null && ` · ${duration(step.seconds)}`}</b></div></li>)}</ul>
     {run.failures.length > 0 && <details open><summary>실패한 시험 {run.failures.length}개</summary><p className="goal-panel-text">{run.failures.join("\n")}</p></details>}
     {run.tail && <details><summary>마지막 출력</summary><pre className="goal-panel-text">{run.tail}</pre></details>}
-    {active && <button type="button" className="work-stop" disabled={saving} onClick={onStop}>{run.name} 시험 멈추기</button>}
+    {active && !run.stopping && <button type="button" className="work-stop" disabled={saving} onClick={onStop}>{run.name} 시험 멈추기</button>}
   </li>;
 }
 
@@ -45,7 +45,12 @@ export function DeviceTestPanel({ chatId }: { chatId: number }): React.ReactElem
 
   async function send(path: string, options: RequestInit): Promise<boolean> {
     setSaving(true); setError("");
-    try { setTests((await api(`/chats/${chatId}/device-tests${path}`, options)).tests); return true; } catch (caught) { setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다."); return false; } finally { setSaving(false); }
+    try { setTests((await api(`/chats/${chatId}/device-tests${path}`, options)).tests); return true; } catch (caught) {
+      setError(caught instanceof Error ? caught.message : "바꾸지 못했습니다.");
+      // 다른 창에서 바꾼 명령이나 멈추는 중인 상태를 바로 보여준다.
+      void quickApi(`/chats/${chatId}/device-tests`).then((data) => { if (data.tests) setTests(data.tests); }).catch(() => undefined);
+      return false;
+    } finally { setSaving(false); }
   }
   const picked = (chosen ?? tests.computers.filter((item) => item.id && item.online).map((item) => item.id)).filter((id) => tests.computers.some((item) => item.id === id && item.online));
   const edit = (): void => setDraft({ prepare: tests.commands.prepare, tests: tests.commands.tests.join("\n"), agentAllowed: tests.agentAllowed });
@@ -53,7 +58,7 @@ export function DeviceTestPanel({ chatId }: { chatId: number }): React.ReactElem
   // 보이는 명령을 그대로 저장한 뒤 시작한다. 저장하지 않은 추천 명령도 눈으로 확인한 것만 실행된다.
   const start = async (): Promise<void> => {
     if (!tests.saved && !await send("/settings", { method: "PUT", body: JSON.stringify({ commands: tests.commands, agentAllowed: tests.agentAllowed }) })) return;
-    await send("", { method: "POST", body: JSON.stringify({ computers: picked }) });
+    await send("", { method: "POST", body: JSON.stringify({ computers: picked, commands: tests.commands }) });
   };
   const ready = tests.commands.tests.length > 0;
   const others = tests.computers.some((item) => item.id);

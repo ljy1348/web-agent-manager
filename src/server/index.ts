@@ -368,7 +368,12 @@ async function main(): Promise<void> {
   const deviceTestRunner = new DeviceTestRunner({ dataDir: config.dataDir, homeDir: config.homeDir, workspaceRoot: () => projectlessProject(database, config).path });
   const deviceTests = new DeviceTestService({
     database, federation, runner: deviceTestRunner, computers: () => remoteDelegations.computers(),
-    notifyChat: (chatId, text) => { chatPromptQueue.enqueue(chatId, text, null); },
+    // 턴을 마치고 쉬는 채팅에는 유휴 신호가 다시 오지 않으므로 직접 전달을 시작한다.
+    notifyChat: (chatId, text, key) => {
+      const { item } = chatPromptQueue.enqueueIdempotent(chatId, text, null, key, true);
+      // 결과를 저장하는 트랜잭션이 끝난 뒤에 보낸다.
+      setImmediate(() => void chatPromptQueue.deliverFirst(chatId, item.id).catch((error) => log.warn("시험 결과를 채팅에 보내지 못했습니다", { chatId, error })));
+    },
   });
   const agentBridge = new AgentBridge({
     browser: chatBrowser,

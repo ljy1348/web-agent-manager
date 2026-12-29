@@ -3,7 +3,7 @@ import { expect, test, type Page } from "@playwright/test";
 // 채팅 상세 정보에서 연결된 컴퓨터로 시험을 돌리고 결과를 보는지 확인한다(#306).
 const COMMIT = "0123456789abcdef0123456789abcdef01234567";
 const step = (command: string, status: string, seconds: number | null = null) => ({ command, status, seconds });
-const run = (id: string, name: string, values: Record<string, unknown>) => ({ id, place: id, name, commit: COMMIT, offline: false, createdAt: "2026-12-29T01:00:00Z", finishedAt: null, failures: [], tail: "", error: null, steps: [], ...values });
+const run = (id: string, name: string, values: Record<string, unknown>) => ({ id, place: id, name, commit: COMMIT, stopping: false, offline: false, createdAt: "2026-12-29T01:00:00Z", finishedAt: null, failures: [], tail: "", error: null, steps: [], ...values });
 
 async function mockApi(page: Page) {
   const state = {
@@ -20,7 +20,7 @@ async function mockApi(page: Page) {
       if (method !== "GET" && state.fail) return route.fulfill({ status: 400, json: { error: state.fail } });
       if (method === "PUT") { const body = route.request().postDataJSON(); state.saved.push(body); Object.assign(state.tests, { commands: { ...body.commands, tests: body.commands.tests.filter(Boolean) }, agentAllowed: body.agentAllowed, saved: true }); }
       if (method === "POST") { state.posted.push(route.request().postDataJSON()); state.tests.runs = [run("mac", "거실에 있는 아주 긴 이름의 맥미니 (Apple Silicon)", { status: "running", steps: [step("npm ci", "passed", 42), step("npm test", "running"), step("npm run test:ui", "pending")], tail: "RUN v4\n" }), run("win", "작업실 윈도우", { status: "sending", steps: [step("npm ci", "pending"), step("npm test", "pending"), step("npm run test:ui", "pending")] })]; }
-      if (method === "DELETE") { state.stopped.push(url.pathname.split("/").at(-1)!); (state.tests.runs[0] as Record<string, unknown>).status = "stopped"; }
+      if (method === "DELETE") { state.stopped.push(url.pathname.split("/").at(-1)!); (state.tests.runs[0] as Record<string, unknown>).stopping = true; }
       return route.fulfill({ json: { tests: state.tests } });
     }
     const responses: Record<string, unknown> = {
@@ -56,10 +56,10 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await panel.getByRole("button", { name: "시험 시작" }).click(); await expect(panel.getByRole("alert")).toHaveText(state.fail);
     state.fail = "";
     await panel.getByRole("button", { name: "시험 시작" }).click();
-    expect(state.posted).toEqual([{ computers: ["mac", "win"] }]);
+    expect(state.posted).toEqual([{ computers: ["mac", "win"], commands: { prepare: "npm ci", tests: ["npm test", "npm run test:ui"] } }]);
     await expect(panel.getByText("작업실 윈도우: 코드 보내는 중")).toBeVisible(); await expect(panel.getByText("통과 · 42초")).toBeVisible();
     await panel.getByRole("button", { name: /맥미니.*시험 멈추기/ }).click();
-    await expect(panel.getByText(/맥미니.*: 멈춤/)).toBeVisible(); expect(state.stopped).toEqual(["mac"]);
+    await expect(panel.getByText(/맥미니.*: 멈추는 중/)).toBeVisible(); await expect(panel.getByRole("button", { name: /맥미니.*시험 멈추기/ })).toHaveCount(0); expect(state.stopped).toEqual(["mac"]);
     // 화면을 새로 열지 않아도 끝난 결과가 보인다.
     state.tests.runs = [
       run("win", "작업실 윈도우", { status: "failed", finishedAt: "2026-12-29T01:20:00Z", steps: [step("npm ci", "passed", 130), step("npm test", "failed", 640), step("npm run test:ui", "passed", 905)], failures: Array.from({ length: 8 }, (_, index) => `FAIL  tests/very/long/path/to/some/feature-${index}.test.ts > 아주 긴 이름의 시험이 실패했을 때도 화면 밖으로 넘치지 않는다`), tail: `${"경로".repeat(80)}\nTests 8 failed` }),
