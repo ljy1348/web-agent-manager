@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Terminal } from "@xterm/xterm";
 import type { Json } from "../../types";
 import { copyText } from "../../lib/clipboard";
+import { sendScreenInput, useScreenSocket } from "../../lib/direct-socket";
 import { SHELL_MAX_COLS, SHELL_MAX_ROWS, SHELL_MIN_COLS, SHELL_MIN_ROWS } from "../../../shared/shells";
 
 // 가로 폭을 바꾸면 기존 tmux 스크롤백의 줄바꿈이 깨질 수 있어 256열로 고정한다. 세로 행 수는
@@ -99,18 +100,19 @@ export function subscribeTerminalWhenReady(options: {
 }
 
 // 선택 채팅의 원본 PTY 출력을 xterm에 표시하고 키 입력과 크기를 동기화한다. shell을 주면 채팅 옆 터미널(#313)을 보여준다.
-export function TerminalPanel({ chat, socket, shell }: { chat: Json | null; socket: WebSocket | null; shell?: { id: string; direct: boolean } }): React.ReactElement {
+export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null; socket: WebSocket | null; shell?: { id: string; direct: boolean } }): React.ReactElement {
+  const socket = useScreenSocket(main);
   const target = shell?.id ?? chat?.id;
   const host = useRef<HTMLDivElement>(null);
   const terminal = useRef<Terminal | null>(null);
   const terminalRows = useRef(TERMINAL_DEFAULT_ROWS);
-  const socketRef = useRef(socket);
+  const mainRef = useRef(main);
   const chatRef = useRef(chat);
   const controlRef = useRef(false);
   const altRef = useRef(false);
   const [controlActive, setControlActive] = useState(false);
   const [altActive, setAltActive] = useState(false);
-  socketRef.current = socket;
+  mainRef.current = main;
   chatRef.current = chat;
   const shellRef = useRef(shell);
   shellRef.current = shell;
@@ -119,10 +121,8 @@ export function TerminalPanel({ chat, socket, shell }: { chat: Json | null; sock
 
   // 보고 있는 터미널에 요청을 보낸다. 채팅 터미널과 채팅 옆 터미널은 이름만 다르고 내용이 같다.
   function sendFrame(name: "input" | "scroll" | "resize", values: Record<string, unknown>): void {
-    const currentSocket = socketRef.current;
-    if (currentSocket?.readyState !== WebSocket.OPEN) return;
-    if (shellRef.current) currentSocket.send(JSON.stringify({ type: `shell_${name}`, shellId: shellRef.current.id, ...values }));
-    else if (chatRef.current) currentSocket.send(JSON.stringify({ type: `terminal_${name}`, chatId: chatRef.current.id, ...values }));
+    if (shellRef.current) sendScreenInput(mainRef.current, JSON.stringify({ type: `shell_${name}`, shellId: shellRef.current.id, ...values }));
+    else if (chatRef.current) sendScreenInput(mainRef.current, JSON.stringify({ type: `terminal_${name}`, chatId: chatRef.current.id, ...values }));
   }
   // 현재 터미널의 PTY 입력 채널로 원시 터미널 바이트를 보낸다.
   function sendTerminalInput(data: string): void { sendFrame("input", { data }); }

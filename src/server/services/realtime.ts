@@ -1,9 +1,12 @@
+import crypto from "node:crypto";
 import type { IncomingMessage } from "node:http";
 import type { Server } from "node:http";
-import { WebSocketServer, WebSocket } from "ws";
+import type { AddressInfo } from "node:net";
+import type { Duplex } from "node:stream";
+import { WebSocketServer, WebSocket, type RawData } from "ws";
 import type { AppDatabase } from "../core/database";
 import { isRecentlyReauthenticated } from "../core/auth";
-import { hashToken, parseCookies } from "../core/security";
+import { hashToken, parseCookies, timingSafeEqualString } from "../core/security";
 import type { AuthUser } from "../../shared/types";
 import { withoutProcesses, type SystemSnapshot } from "./system-metrics";
 import type { FederationService } from "./federation";
@@ -31,6 +34,11 @@ interface ClientState {
   lastActivityPersistedAt: number;
   serviceTokenId?: string;
   proxyNodeId?: string;
+  // 메인을 거쳐 온 화면이 이 컴퓨터에 있으면 바로 붙는 지름길(#331). 표는 한 번만 쓴다.
+  ticket?: { value: string; expiresAt: number };
+  directWaiting?: WebSocket;
+  direct?: WebSocket;
+  receive?: (raw: RawData, direct: boolean) => void;
 }
 
 interface AuthenticatedSocketSession {
@@ -54,6 +62,9 @@ const HEARTBEAT_INTERVAL_MS = 25_000;
 // 하트비트 두 번을 놓칠 여유를 준다.
 const HEARTBEAT_TIMEOUT_MS = HEARTBEAT_INTERVAL_MS * 2 + 5_000;
 const AUTH_REVALIDATE_INTERVAL_MS = 1_000;
+const TICKET_LIFE_MS = 10_000;
+// 지름길로 오가는 것은 터미널과 브라우저뿐이다. 나머지는 원래 연결을 쓴다.
+const DIRECT_MESSAGE = /^(?:shell_|terminal_|browser_|(?:un)?subscribe_terminal$)/;
 
 // Origin의 호스트와 프로토콜이 실제 또는 프록시 외부 요청 주소와 같은지 확인한다.
 export function isSameOrigin(request: IncomingMessage, publicUrl?: string): boolean {
@@ -110,7 +121,7 @@ export class RealtimeHub {
   private readonly activityPersistIntervalMs: number;
 
   // heartbeat 옵션은 테스트에서 실제 25초를 기다리지 않고 동작을 확인하기 위한 것이다.
-  constructor(httpServer: Server, private readonly database: AppDatabase, publicUrl?: string, heartbeat?: { intervalMs: number; timeoutMs: number; authRevalidateMs?: number }, idleMinutes = 720, private readonly federation?: FederationService, private readonly reauthMinutes = 15) {
+  constructor(private readonly httpServer: Server, private readonly database: AppDatabase, publicUrl?: string, heartbeat?: { intervalMs: number; timeoutMs: number; authRevalidateMs?: number }, idleMinutes = 720, private readonly federation?: FederationService, private readonly reauthMinutes = 15) {
     this.heartbeatTimeoutMs = heartbeat?.timeoutMs ?? HEARTBEAT_TIMEOUT_MS;
     this.idleMinutes = idleMinutes;
     this.activityPersistIntervalMs = Math.max(30_000, Math.min(5 * 60_000, idleMinutes * 30_000));
@@ -129,6 +140,7 @@ export class RealtimeHub {
           this.federation.acceptTunnel(request, socket, head).catch(() => socket.destroy());
           return;
         }
+        if (pathname === "/ws/direct") { this.acceptDirect(request, socket, head); return; }
         if (!["/ws", "/ws/federation"].includes(pathname) || (isTunnelSocket(request.socket) && pathname !== "/ws/federation") || !isSameOrigin(request, publicUrl)) {
           socket.destroy();
           return;
@@ -174,8 +186,8 @@ export class RealtimeHub {
   browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number }): void {
     for (const client of [...this.clients]) {
       const chatId = client.browserChatId;
-      if (!chatId || !chatIds.has(chatId) || client.socket.bufferedAmount > 1024 * 1024 || !this.isUsable(client)) continue;
-      client.socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId, ...payload } }));
+      if (!chatId || !chatIds.has(chatId) || this.screenSocket(client).bufferedAmount > 1024 * 1024 || !this.isUsable(client)) continue;
+      this.screenSocket(client).send(JSON.stringify({ type: "browser_frame", payload: { chatId, ...payload } }));
     }
   }
 
@@ -186,11 +198,12 @@ export class RealtimeHub {
   shellOutput(viewer: object, shellId: string, payload: { data: string; cols: number; rows: number }): number {
     const client = viewer as ClientState;
     if (!this.clients.has(client) || client.shellId !== shellId || !this.isUsable(client)) return 0;
-    client.socket.send(JSON.stringify({ type: "shell_output", payload: { shellId, ...payload } }));
-    return client.socket.bufferedAmount;
+    const socket = this.screenSocket(client);
+    socket.send(JSON.stringify({ type: "shell_output", payload: { shellId, ...payload } }));
+    return socket.bufferedAmount;
   }
 
-  shellBacklog(viewer: object): number { return (viewer as ClientState).socket.bufferedAmount; }
+  shellBacklog(viewer: object): number { return this.screenSocket(viewer as ClientState).bufferedAmount; }
 
   // 터미널 목록과 승인 요청을 관리자에게만 보낸다.
   shellState(payload: ShellState): void { this.sendToAdmins("shell_state", payload); }
@@ -246,7 +259,7 @@ export class RealtimeHub {
   terminal(chatId: number, data: string): void {
     const encoded = JSON.stringify({ type: "terminal_output", payload: { chatId, data } });
     for (const client of [...this.clients]) {
-      if (client.terminalChatId === chatId && this.isUsable(client)) client.socket.send(encoded);
+      if (client.terminalChatId === chatId && this.isUsable(client)) this.screenSocket(client).send(encoded);
     }
   }
 
@@ -263,7 +276,7 @@ export class RealtimeHub {
   close(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.authTimer) clearInterval(this.authTimer);
-    for (const client of this.clients) client.socket.terminate();
+    for (const client of this.clients) { client.socket.terminate(); client.directWaiting?.terminate(); client.direct?.terminate(); }
     this.clients.clear();
     this.server.close();
   }
@@ -339,10 +352,10 @@ export class RealtimeHub {
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => { this.clients.delete(client); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
+    socket.on("close", () => { this.clients.delete(client); client.ticket = undefined; client.directWaiting?.terminate(); client.direct?.terminate(); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
-    socket.on("message", (raw) => {
+    client.receive = (raw, direct) => {
       if (!this.isUsable(client, true)) return;
       // 어떤 메시지든 도착했다면 연결은 살아있다.
       client.lastSeenAt = Date.now();
@@ -352,6 +365,9 @@ export class RealtimeHub {
       }
       try {
         const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string };
+        if (message.type === "direct_request" || message.type === "direct_start") { if (!direct) this.prepareDirect(client, message.type); return; }
+        // 지름길로 옮긴 뒤 원래 연결로 늦게 온 터미널 요청은 옮기기 전의 것이다.
+        if (direct ? !DIRECT_MESSAGE.test(message.type ?? "") : client.direct && DIRECT_MESSAGE.test(message.type ?? "")) return;
         // 클라이언트가 우리 ping에 답한 것. 위에서 이미 생존 시각을 갱신했으므로 더 할 일이 없다.
         if (message.type === "pong") return;
         // 클라이언트가 먼저 살아있는지 물어보는 경우엔 즉시 답해 준다.
@@ -430,6 +446,47 @@ export class RealtimeHub {
       } catch {
         socket.send(JSON.stringify({ type: "error", payload: { message: "잘못된 실시간 요청입니다." } }));
       }
+    };
+    socket.on("message", (raw) => client.receive!(raw, false));
+  }
+
+  // 터미널과 브라우저의 장면을 보낼 연결
+  private screenSocket(client: ClientState): WebSocket { return client.direct ?? client.socket; }
+
+  // 메인을 거쳐 온 화면에 이 컴퓨터로 바로 붙을 표를 주고, 붙은 뒤에는 그 연결로 옮긴다(#331).
+  // 권한은 원래 연결의 것을 그대로 쓰고, 원래 연결이 끊기면 함께 끊긴다.
+  private prepareDirect(client: ClientState, type: string): void {
+    if (!client.serviceTokenId) return;
+    if (type === "direct_request") {
+      client.ticket = { value: crypto.randomBytes(32).toString("base64url"), expiresAt: Date.now() + TICKET_LIFE_MS };
+      const { port } = this.httpServer.address() as AddressInfo;
+      client.socket.send(JSON.stringify({ type: "direct_offer", payload: { port, ticket: client.ticket.value } }));
+      return;
+    }
+    // 원래 연결로 먼저 보낸 입력이 모두 처리된 뒤에 옮겨야 글자의 순서가 바뀌지 않는다.
+    if (client.directWaiting?.readyState !== WebSocket.OPEN) return;
+    client.direct = client.directWaiting;
+    client.directWaiting = undefined;
+    client.direct.send(JSON.stringify({ type: "direct_ready" }));
+  }
+
+  // 같은 컴퓨터의 앱이 표를 들고 직접 붙는다. 쿠키를 쓰지 않으므로 다른 사이트가 대신 붙을 수 없다.
+  private acceptDirect(request: IncomingMessage, socket: Duplex, head: Buffer): void {
+    const ticket = new URL(request.url!, "http://localhost").searchParams.get("ticket") ?? "";
+    const local = !isTunnelSocket(request.socket) && /^(?:::ffff:)?127\.|^::1$/.test(request.socket.remoteAddress ?? "") && request.headers["x-forwarded-for"] === undefined;
+    const client = local ? [...this.clients].find((item) => item.ticket && item.ticket.expiresAt > Date.now() && timingSafeEqualString(item.ticket.value, ticket)) : undefined;
+    if (!client || !this.isUsable(client, true)) { socket.destroy(); return; }
+    client.ticket = undefined;
+    this.server.handleUpgrade(request, socket, head, (direct) => {
+      if (!this.clients.has(client)) { direct.terminate(); return; }
+      client.directWaiting?.terminate();
+      client.directWaiting = direct;
+      direct.on("error", () => direct.terminate());
+      direct.on("message", (raw) => { if (client.direct === direct) client.receive!(raw, true); });
+      direct.on("close", () => {
+        if (client.directWaiting === direct) client.directWaiting = undefined;
+        if (client.direct === direct) client.direct = undefined;
+      });
     });
   }
 

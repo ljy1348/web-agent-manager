@@ -881,7 +881,8 @@ function App(): React.ReactElement {
         // 어떤 메시지든 도착했다는 건 연결이 살아있다는 뜻이라, 종류를 따지기 전에 먼저 기록한다.
         lastMessageAt = Date.now();
         // 브라우저 장면은 자주 오고 크며, 주소가 실린 상태도 기록하지 않는다. BrowserPanel이 직접 받는다(#288).
-        if (typeof event.data === "string" && event.data.startsWith('{"type":"browser_')) return;
+        // 터미널의 출력과 지름길의 표도 마찬가지다(#331).
+        if (typeof event.data === "string" && /^\{"type":"(?:browser_|shell_|terminal_output|direct_)/.test(event.data)) return;
         const message = JSON.parse(event.data);
         // 서버 하트비트. 답만 해주면 되고 화면 상태와는 무관하다.
         if (message.type === "ping") {

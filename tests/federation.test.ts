@@ -317,6 +317,69 @@ describe("optional WAM federation", () => {
     }
   });
 
+  it("같은 컴퓨터의 화면은 터미널만 바로 붙어 쓰고, 메인에서 로그아웃하면 함께 끊긴다 (#331)", async () => {
+    const node = fixture(); const hub = fixture();
+    const token = createFederationAgentToken(node.database, 1);
+    const nodeApp = express(); nodeApp.use(authenticateFederationAgent(node.database)); nodeApp.use("/api", requireAuth);
+    nodeApp.get("/api/federation/ping", (_request, response) => response.json({ protocol: 1 }));
+    const nodeServer = http.createServer(nodeApp);
+    const nodeRealtime = new RealtimeHub(nodeServer, node.database);
+    const inputs: string[] = []; const views: string[] = [];
+    let viewer: object | null = null;
+    nodeRealtime.setShellHandlers({ view: (id, key) => { viewer = key; views.push(`view:${id}`); }, unview: (id) => { views.push(`unview:${id}`); }, input: (_id, _key, data) => { inputs.push(data); }, scroll: () => undefined, resize: () => undefined });
+    const federation = new FederationService(hub.database, hub.vault, hub.config.publicUrl);
+    const nodeUrl = await listen(nodeServer);
+    const registered = await federation.add("node", `${nodeUrl}/`, token, 1);
+    const hubServer = http.createServer();
+    const hubRealtime = new RealtimeHub(hubServer, hub.database, undefined, { intervalMs: 60_000, timeoutMs: 60_000, authRevalidateMs: 100 }, 720, federation);
+    const hubUrl = await listen(hubServer);
+    const session = createWebSession(hub.database, hub.config, 1)!;
+    const browser = new WebSocket(`${hubUrl.replace("http", "ws")}/ws?node=${registered.id}`, { headers: { Cookie: `web_agent_manager_session=${session.token}` } });
+    const received: any[] = []; const direct: any[] = [];
+    browser.on("message", (raw) => received.push(JSON.parse(raw.toString())));
+    const say = (socket: WebSocket, message: object): void => socket.send(JSON.stringify(message));
+    // 표를 들고 다른 사이트 주소에서 붙어 본다. 앱의 화면은 메인의 주소에서 열린다.
+    const attach = (ticket: string, headers = {}): Promise<WebSocket | null> => new Promise((resolve) => { const socket = new WebSocket(`${nodeUrl.replace("http", "ws")}/ws/direct?ticket=${ticket}`, { headers: { Origin: "https://main.example", ...headers } }); socket.once("open", () => resolve(socket)); socket.once("error", () => resolve(null)); });
+    let shortcut: WebSocket | null = null;
+    try {
+      await new Promise<void>((resolve, reject) => { browser.once("open", resolve); browser.once("error", reject); });
+      say(browser, { type: "shell_view", shellId: "s1" });
+      say(browser, { type: "direct_request" });
+      await vi.waitFor(() => expect(received.find((item) => item.type === "direct_offer")).toBeTruthy());
+      const { port, ticket } = received.find((item) => item.type === "direct_offer").payload;
+      expect(nodeUrl).toContain(`:${port}`);
+      for (const [value, headers] of [["", {}], ["wrong", {}], [ticket, { "X-Forwarded-For": "203.0.113.9" }]] as const) expect(await attach(value, headers)).toBeNull();
+      shortcut = await attach(ticket);
+      expect(shortcut).not.toBeNull();
+      expect(await attach(ticket)).toBeNull();
+      shortcut!.on("message", (raw) => direct.push(JSON.parse(raw.toString())));
+      // 옮기기 전에는 새 길의 입력을 받지 않고, 원래 길로 먼저 보낸 글자가 앞선다.
+      say(shortcut!, { type: "shell_input", shellId: "s1", data: "early" });
+      say(browser, { type: "shell_input", shellId: "s1", data: "a" });
+      say(browser, { type: "direct_start" });
+      await vi.waitFor(() => expect(direct).toEqual([{ type: "direct_ready" }]));
+      say(shortcut!, { type: "shell_input", shellId: "s1", data: "b" });
+      say(shortcut!, { type: "auth_terminal_input", provider: "claude", data: "x" });
+      say(shortcut!, { type: "shell_view", shellId: "s1" });
+      say(browser, { type: "shell_leave", shellId: "s1" });
+      await vi.waitFor(() => expect(views).toEqual(["view:s1", "view:s1"]));
+      nodeRealtime.shellOutput(viewer!, "s1", { data: "out", cols: 80, rows: 20 });
+      await vi.waitFor(() => expect(direct.at(-1)).toMatchObject({ type: "shell_output", payload: { data: "out" } }));
+      expect(received.some((item) => item.type === "shell_output")).toBe(false);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(inputs).toEqual(["a", "b"]); expect(views).toHaveLength(2);
+      const closed = new Promise<void>((resolve) => shortcut!.once("close", () => resolve()));
+      hub.database.prepare("DELETE FROM web_sessions").run();
+      await closed;
+      expect(views.at(-1)).toBe("unview:s1");
+    } finally {
+      browser.terminate(); shortcut?.terminate(); hubRealtime.close(); nodeRealtime.close(); federation.close();
+      await close(hubServer); await close(nodeServer);
+      node.database.close(); hub.database.close();
+      fs.rmSync(node.root, { recursive: true, force: true }); fs.rmSync(hub.root, { recursive: true, force: true });
+    }
+  });
+
   it("CLI 로그인 화면의 입력은 최근 본인 확인이 있어야 이 컴퓨터와 연결된 컴퓨터에 들어간다", async () => {
     const node = fixture(); const hub = fixture();
     const token = createFederationAgentToken(node.database, 1);
