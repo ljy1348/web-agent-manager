@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import type { AppDatabase } from "../core/database";
 import { hashToken, timingSafeEqualString } from "../core/security";
+import { tomlArg } from "../core/windows-command";
 import type { Provider } from "../../shared/types";
 
 // 이 채팅의 프로세스임을 보이는 값. Claude는 TOKEN·KEY 같은 이름의 환경변수를 HTTP 훅 헤더에 넣어 주지 않아 REF로 부른다.
@@ -75,5 +76,5 @@ export function chatCallerArgs(provider: Provider, environment: Record<string, s
   let config = "";
   try { config = fs.readFileSync(path.join(environment.CODEX_HOME ?? path.join(os.homedir(), ".codex"), "config.toml"), "utf8"); } catch { return []; }
   if (!new RegExp(`^\\s*\\[mcp_servers\\.(?:"${MCP_SERVER}"|${MCP_SERVER})\\]`, "m").test(config)) return [];
-  return ["-c", `mcp_servers.${MCP_SERVER}.env_vars=${JSON.stringify(["WEB_AGENT_MANAGER_CHAT_ID", CHAT_REF_ENV])}`];
+  return ["-c", `mcp_servers.${MCP_SERVER}.env_vars=[${["WEB_AGENT_MANAGER_CHAT_ID", CHAT_REF_ENV].map(tomlArg).join(",")}]`];
 }

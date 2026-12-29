@@ -16,12 +16,19 @@ function quoteForCmd(input: string): string {
   // cmd.exe는 따옴표 안에서도 줄바꿈을 명령의 끝으로 읽는다. 뒤가 잘리거나 다른 명령이 되지 않게 한 줄로 잇는다.
   const value = input.replace(/\s*[\r\n]+\s*/g, " ");
   if (/^[A-Za-z0-9_\-./:=@\\]+$/.test(value)) return value;
-  if (!/["%!^&|<>]|\\$/.test(value)) return `"${value}"`;
+  // 따옴표 안의 &·^·|·<·>는 글자로 남는다. 막는 기호를 더하지 않아야 cmd를 몇 번 거쳐도 그대로 도착한다(#314).
+  if (!/["%!]/.test(value)) return `"${value.replace(/(\\+)$/, "$1$1")}"`;
   // 프로그램은 \"를 따옴표로 읽고, 따옴표 앞의 역슬래시는 두 배로 적어야 그대로 남는다.
   const quoted = `"${value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, "$1$1")}"`;
   // npm이 만든 .cmd는 받은 인자를 한 번 더 cmd로 넘기므로 특수 문자를 두 번 막는다(Codex 훅 설정이 깨져 켜지지 않았다, #246).
   const escape = (text: string): string => text.replace(/[()\][%!^"`<>&|;, *?]/g, "^$&");
   return escape(escape(quoted));
+}
+
+// CLI의 -c·--config로 넘길 TOML 글자값. 큰따옴표가 들어가면 cmd를 여러 번 거치는 설치 방식에서 인자가 잘려 CLI가 켜지지 않는다(#314).
+export function tomlArg(value: string): string {
+  if (/[\x00-\x1f\x7f]|'''/.test(value)) return JSON.stringify(value);
+  return value.includes("'") ? `'''${value}'''` : `'${value}'`;
 }
 
 export function isWindowsScript(executable: string): boolean {

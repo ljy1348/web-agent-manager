@@ -89,13 +89,13 @@ describe("CLI 훅 런타임 설정", () => {
     const [sessionStart, permission, ...turnEvents] = values.slice(0, -1);
     expect(sessionStart).not.toContain("async=true");
     // 승인은 사람 결정을 기다리는 동기 훅이며 승인 브리지를 Codex 모드(URL 인자)로 부른다(#95).
-    expect(permission).toMatch(/^hooks\.PermissionRequest=\[\{hooks=\[\{type="command",command=".*claude-permission-bridge.*",timeout=600\}\]\}\]$/);
-    const quoted = (url: string): string => process.platform === "win32" ? `'${url}'` : String.raw`\"${url}\"`;
+    expect(permission).toMatch(/^hooks\.PermissionRequest=\[\{hooks=\[\{type='command',command='.*claude-permission-bridge.*',timeout=600\}\]\}\]$/);
+    const quoted = (url: string): string => process.platform === "win32" ? `'${url}'` : `"${url}"`;
     expect(permission).toContain(quoted("http://127.0.0.1:14999/internal/codex/permission"));
     for (const value of [sessionStart, ...turnEvents]) {
       if (value !== sessionStart) expect(value).toContain("async=true");
-      expect(value).toMatch(/^hooks\.\w+=\[\{hooks=\[\{type="command",command=".*hook-event-bridge.*",timeout=10(,async=true)?\}\]\}\]$/);
-      // 명령 안의 경로 따옴표가 TOML 기본 문자열로 이스케이프돼야 한다.
+      expect(value).toMatch(/^hooks\.\w+=\[\{hooks=\[\{type='command',command='.*hook-event-bridge.*',timeout=10(,async=true)?\}\]\}\]$/);
+      // 명령 안의 따옴표는 TOML 리터럴 문자열 안에서 그대로 남는다.
       expect(value).toContain(quoted("http://127.0.0.1:14999/internal/codex/hook-event"));
     }
   });

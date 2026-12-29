@@ -1,3 +1,4 @@
+import { tomlArg } from "../core/windows-command";
 import type { ModelOptions } from "../providers/provider";
 import type { Provider } from "../../shared/types";
 
@@ -16,7 +17,7 @@ export function modelLaunchArgs(provider: Provider, launch: LaunchModel): string
   const args = ["--model", launch.model];
   if (!launch.effort) return args;
   // Codex 모델 목록은 CLI 값 xhigh를 화면용 id extra-high로 바꿔 보여주므로(codex-usage-collector) CLI에는 원래 값으로 넘긴다.
-  if (provider === "codex") return [...args, "--config", `model_reasoning_effort=${JSON.stringify(launch.effort === "extra-high" ? "xhigh" : launch.effort)}`];
+  if (provider === "codex") return [...args, "--config", `model_reasoning_effort=${tomlArg(launch.effort === "extra-high" ? "xhigh" : launch.effort)}`];
   if (provider === "claude") return [...args, "--effort", launch.effort];
   return [...args, "--reasoning-effort", launch.effort];
 }

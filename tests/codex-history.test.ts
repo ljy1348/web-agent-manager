@@ -109,7 +109,7 @@ describe("Codex 세션 기록 파싱", () => {
     };
     expect(adapter.createLaunch("/tmp", "session-1", undefined, profile).args).toEqual([
       "resume", "session-1", "--no-alt-screen", "--sandbox", "workspace-write", "--ask-for-approval", "on-request",
-      "--model", "gpt-profile", "--config", "model_reasoning_effort=\"high\"", "--add-dir", "/tmp/approved-extra", "-C", "/tmp",
+      "--model", "gpt-profile", "--config", "model_reasoning_effort='high'", "--add-dir", "/tmp/approved-extra", "-C", "/tmp",
     ]);
     expect(() => adapter.createLaunch("/tmp", undefined, undefined, { ...profile, allowedTools: ["Read"] })).toThrow("allow/deny");
   });

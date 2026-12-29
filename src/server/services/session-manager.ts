@@ -23,6 +23,7 @@ import { normalizePrompt } from "../core/prompt-match";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
 import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, startTmuxSession, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { parseLimitResetTime } from "./rate-limit-resume";
+import { maskSecrets } from "./shared-memory";
 import { TerminalScreen } from "./terminal-screen";
 import { prepareChatPrompt } from "./chat-prompt";
 import { chatCallerArgs, type ChatCallerRegistry } from "./chat-caller";
@@ -148,6 +149,12 @@ function approvalFingerprint(hint: ApprovalHint): string {
   return hint.requestType + ":" + (hint.executionPermission || hint.options ? hint.summary : hint.summary.slice(-500));
 }
 
+// 꺼진 CLI의 마지막 화면을 오류 문구에 넣을 만큼 줄인다. tmux가 끝나며 남기는 안내는 이유가 아니라서 뺀다(#314).
+export function exitReason(screen: string): string {
+  const lines = maskSecrets(screen).split("\n").map((line) => line.trim());
+  return lines.filter((line) => line && !/^\[(?:exited|lost server|server exited).*\]$|^(?:can't find session|no server running|no sessions)/.test(line)).slice(-8).join(" / ").slice(0, 500);
+}
+
 type ApprovalDecision = "accept" | "acceptForSession" | "decline" | "cancel";
 
 // 남은 초안을 지우는 최대 반복 횟수. 두 번째부터 200·400·800…자를 지워 6,000자가 넘는 초안까지 비운다.
@@ -223,10 +230,13 @@ export class SessionManager {
     this.slashCommands.delete(chatId);
     this.promptSubmittedAt.delete(chatId);
     this.promptPastingChats.delete(chatId);
+    this.exitScreens.delete(chatId);
   }
 
   private readonly launchModels = new Map<number, LaunchModel>();
   private readonly terminals = new Map<number, ManagedTerminal>();
+  // 스스로 꺼진 CLI의 마지막 화면. 다시 켜면 지운다(#314).
+  private readonly exitScreens = new Map<number, string>();
   private readonly adapters: Map<Provider, ProviderAdapter>;
   private readonly inputQueues = new Map<number, Promise<unknown>>();
   private readonly cliQueueHolds = new Map<number, number>();
@@ -1255,6 +1265,8 @@ export class SessionManager {
     let menuSince = 0;
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
+      const exited = terminal ? undefined : this.exitScreens.get(chatId);
+      if (exited !== undefined) throw new Error(`${this.getAdapter(provider).displayLabel}가 켜지지 못하고 꺼졌습니다.${exited ? ` 마지막 화면: ${exited}` : " 터미널 탭에서 화면을 확인해 주세요."}`);
       const buffered = terminal ? stripAnsi(terminal.buffer).slice(-4_000) : "";
       const snapshot = terminal ? this.captureSnapshot(chatId) : "";
       const adapter = this.getAdapter(provider);
@@ -1621,6 +1633,7 @@ export class SessionManager {
       rows: DEFAULT_ROWS,
     };
     this.terminals.set(chat.id, terminal);
+    this.exitScreens.delete(chat.id);
     // detectTerminalApproval은 원래 onData(새 출력 도착)에서만 돌았는데, 서버 재시작 등으로 이미
     // "한도 초과 → 대기 프롬프트로 복귀"까지 끝나 화면이 정적으로 멈춘 채팅을 재attach하면 그 뒤로
     // 새 출력이 전혀 없어 감지가 한 번도 안 돌아 rate_limit_waits에 영영 안 올라갔다(실사용 재현:
@@ -1645,6 +1658,7 @@ export class SessionManager {
       if (terminal.stateScanTimer) clearTimeout(terminal.stateScanTimer);
       if (terminal.approvalVerifyTimer) clearTimeout(terminal.approvalVerifyTimer);
       if (terminal.autoApproveRecheckTimer) clearTimeout(terminal.autoApproveRecheckTimer);
+      const lastScreen = terminal.screen?.visibleText() ?? "";
       this.disposeTerminalScreen(terminal);
       // 껐다가 바로 켜면 옛 터미널의 종료가 새 터미널이 붙은 뒤에 온다. 새 터미널의 연결을 지우지 않는다(#246).
       const current = this.terminals.get(chat.id);
@@ -1653,6 +1667,7 @@ export class SessionManager {
       this.clearChatCaches(chat.id);
       const alive = tmuxExists(chat.tmux_name);
       const wasStopping = (this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chat.id) as { status: string } | undefined)?.status === "stopping";
+      if (!alive && !wasStopping) this.exitScreens.set(chat.id, exitReason(lastScreen));
       this.setStatus(chat.id, alive ? "running" : "stopped", null);
       // 프로세스가 사라지면 그 승인 요청에 응답해도 더 이상 전달할 대상이 없으므로, 승인 목록에
       // 방치되지 않게 자동으로 정리한다.

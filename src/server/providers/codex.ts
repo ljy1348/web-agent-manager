@@ -12,6 +12,7 @@ import { currentRolloutFile, isCompressedRollout, readRollout, rolloutSize } fro
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { endBackgroundTask, startBackgroundTask, upsertTokenEvent } from "./provider";
 import { canonicalPath, isInsideRoot, stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
+import { tomlArg } from "../core/windows-command";
 import { isExpiredResetTime } from "./usage-utils";
 import { isCodexResetCreditsScreenReady, parseCodexResetCreditsScreen } from "./codex-rate-limits";
 import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
@@ -968,7 +969,7 @@ export class CodexAdapter implements ProviderAdapter {
     if (profile) {
       sandboxArgs.push("--ask-for-approval", profile.approvalMode);
       if (profile.model) sandboxArgs.push("--model", profile.model);
-      if (profile.reasoningEffort) sandboxArgs.push("--config", `model_reasoning_effort=${JSON.stringify(profile.reasoningEffort)}`);
+      if (profile.reasoningEffort) sandboxArgs.push("--config", `model_reasoning_effort=${tomlArg(profile.reasoningEffort)}`);
       for (const directory of profile.additionalWritePaths) sandboxArgs.push("--add-dir", directory);
     }
     return resumeSessionId

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { AppConfig } from "../core/config";
+import { tomlArg } from "../core/windows-command";
 import type { Provider } from "../../shared/types";
 import { CHAT_REF_ENV } from "./chat-caller";
 
@@ -73,10 +74,9 @@ export function bridgeCommand(config: AppConfig, scriptName: string, args: strin
   return [...script, ...args].map((arg) => JSON.stringify(arg)).join(" ");
 }
 
-// Codex `-c`로 넘길 훅 설정 한 줄을 만든다. 값은 TOML 인라인 배열이며 명령 문자열은 JSON 문자열 규칙으로
-// 이스케이프한다(TOML 기본 문자열과 호환).
+// Codex `-c`로 넘길 훅 설정 한 줄을 만든다. 값은 TOML 인라인 배열이다.
 function codexHookArg(event: string, command: string, options: { async?: boolean; timeout: number }): string {
-  const handler = [`type="command"`, `command=${JSON.stringify(command)}`, `timeout=${options.timeout}`, ...(options.async ? ["async=true"] : [])];
+  const handler = ["type='command'", `command=${tomlArg(command)}`, `timeout=${options.timeout}`, ...(options.async ? ["async=true"] : [])];
   return `hooks.${event}=[{hooks=[{${handler.join(",")}}]}]`;
 }
 

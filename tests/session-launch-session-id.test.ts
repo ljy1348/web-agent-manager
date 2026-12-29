@@ -13,7 +13,7 @@ vi.mock("node:child_process", () => ({ spawnSync: spawnSyncMock }));
 vi.mock("node-pty", () => ({ spawn: ptySpawnMock }));
 
 const { openDatabase } = await import("../src/server/core/database");
-const { SessionManager } = await import("../src/server/services/session-manager");
+const { SessionManager, exitReason } = await import("../src/server/services/session-manager");
 
 const temporaryDirectories: string[] = [];
 
@@ -39,6 +39,19 @@ beforeEach(() => {
     onExit: vi.fn((callback) => { ptyExitCallback = callback; }),
   });
 });
+
+it("꺼진 CLI의 마지막 화면에서 이유만 남기고 비밀값은 가린다(#314)", () => {
+  expect(exitReason(`Error loading config: expected a sequence\n\n  token ghp_${"a1".repeat(18)}  \n[exited]`)).toMatch(/^Error loading config: expected a sequence \/ token (?!.*ghp_a1)/);
+  expect(exitReason("[exited]")).toBe("");
+});
+
+it("켜지자마자 꺼진 CLI는 15초를 기다리지 않고 바로 알린다(#314)", async () => {
+  const { manager, chatId, database } = buildManager("codex", false);
+  manager.start(chatId, false);
+  ptyExitCallback!({ exitCode: 1 });
+  await expect((manager as any).waitUntilReady(chatId, "codex")).rejects.toThrow("꺼졌습니다");
+  manager.close(); database.close();
+}, 3_000);
 
 // 표준 입력으로 넘긴 tmux 명령을 인자 목록으로 되돌린다. 마지막에 시작한 것이 맨 뒤다.
 const startedWith = (): string[][] => spawnSyncMock.mock.calls.filter((call) => call[1]?.[0] === "start-server").map((call) =>
@@ -128,7 +141,7 @@ describe("SessionManager 새 세션 ID 예약", () => {
     manager.start(chatId, false);
     const launchArgs = startedWith()[0];
     const tail = launchArgs.slice(launchArgs.indexOf("--"));
-    expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort=\"high\""]);
+    expect(tail).toEqual(["--", "codex", "--model", "gpt-6.1-sol", "--config", "model_reasoning_effort='high'"]);
     manager.close();
   });
 
