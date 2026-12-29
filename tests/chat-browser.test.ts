@@ -504,6 +504,58 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await left()).toContain("a.github.io");
   }, 40_000);
 
+  it("예전에 받은 쿠키가 모두 다른 사이트의 것이면 로그인을 받아 둔 것으로 치지 않아, 새 로그인이 오면 다시 묻는다 (#290)", async () => {
+    await service.clear(1, 1);
+    const { vault } = (service as any).dependencies; const folder = path.join(root, "browser-profiles", "project-1"); fs.mkdirSync(folder, { recursive: true });
+    const item = (domain: string): object => ({ name: "s", value: "v", domain, path: "/", expires: Date.now() / 1_000 + 3_600, secure: false, httpOnly: false, sameSite: "Lax" });
+    fs.writeFileSync(path.join(folder, "wam-sites.json"), JSON.stringify({ signedIn: [], imported: { "amazonaws.com": { at: "2026-12-28", credential: vault.put("project", "1", "browser", "imported:amazonaws.com", JSON.stringify([item("bucket.s3.amazonaws.com")])) } } }));
+    await service.open(1, local, 1); const session = (service as any).sessions.get(1);
+    expect(session.sites.imported).toEqual({});
+    session.allowedSites.add("1 amazonaws.com");
+    await service.importLogin(1, { kind: "site", site: "amazonaws.com", cookies: [item("console.amazonaws.com")] });
+    expect([...session.allowedSites]).toEqual([]); expect(Object.keys(session.sites.imported)).toEqual(["amazonaws.com"]);
+  }, 40_000);
+
+  it("예전 로그인을 치운 뒤 브라우저를 강제로 끝냈으면 다시 켤 때도 치워 되살아나지 않는다 (#290)", async () => {
+    await service.clear(1, 1);
+    const { vault } = (service as any).dependencies; const folder = path.join(root, "browser-profiles", "project-1"); fs.mkdirSync(folder, { recursive: true });
+    const cookieCredential = vault.put("project", "1", "browser", "session-cookies", JSON.stringify([{ name: "s", value: "v", domain: "a.github.io", path: "/", expires: -1, secure: false, httpOnly: false, sameSite: "Lax" }]));
+    fs.writeFileSync(path.join(folder, "wam-sites.json"), JSON.stringify({ signedIn: [], cookieCredential, imported: { "github.io": { at: "2026-12-28" } } }));
+    const left = async (): Promise<string[]> => (await (service as any).sessions.get(1).context.cookies()).map((cookie: { domain: string }) => cookie.domain);
+    const saved = (): any => JSON.parse(fs.readFileSync(path.join(folder, "wam-sites.json"), "utf8"));
+    await service.open(1, local, 1); expect(await left()).toEqual([]);
+    const { launched } = (service as any).sessions.get(1); const close = launched.close; launched.close = async () => { await close(); return false; };
+    await service.close(1);
+    await service.open(1, local, 1); expect(await left()).toEqual([]); expect(saved()).toHaveProperty("legacy");
+    // 정상으로 닫혔으면 더 치우지 않는다.
+    await service.close(1); expect(saved()).not.toHaveProperty("legacy");
+  }, 40_000);
+
+  outside("읽는 사이 로그인이 바뀌면 읽은 것을 주지 않고 다시 묻는다 (#290)", async () => {
+    await service.clear(1, 1); await service.open(1, external, 1); const inner = service as any;
+    const send = (value: string | null): Promise<void> => service.importLogin(1, { kind: "site", site: "0.0.0.0", cookies: value ? [{ name: "session", value, domain: "0.0.0.0", path: "/" }] : [] });
+    await send("one"); const first = service.agentRead(1, true); await until(() => last().approval); service.decide(1, last().approval!.id, true, 1); expect(await first).toHaveProperty("content");
+    const collect = inner.collect;
+    inner.collect = async (...args: unknown[]) => { delete inner.collect; const result = await collect.apply(service, args); await send(null); await send("two"); return result; };
+    const second = service.agentRead(1, true); await until(() => last().approval);
+    service.decide(1, last().approval!.id, false, 1);
+    const result = await second; expect(result).toMatchObject({ status: "denied" }); expect(result).not.toHaveProperty("content"); expect(result).not.toHaveProperty("image");
+  }, 40_000);
+
+  outside("승인을 기다리는 사이 페이지가 안쪽 틀을 스스로 바꾸면 앞선 승인으로 실행하지 않는다 (#291)", async () => {
+    await service.clear(1, 1); await service.agentOpen(1, external); const { page } = (service as any).sessions.get(1);
+    await page.evaluate(() => new Promise((resolve) => { const frame = document.createElement("iframe"); frame.src = "/inner"; frame.onload = resolve; document.body.append(frame); }));
+    const click = async (): Promise<{ done: Promise<any> }> => { const { content } = await service.agentRead(1, false); const done = service.agentAct(1, { action: "click", ref: ref(content, "삭제") }); done.catch(() => undefined); return { done }; };
+    const allow = async (kind: string): Promise<void> => { await until(() => last().approval?.kind === kind); service.decide(1, last().approval!.id, true, 1); };
+    let { done } = await click(); await allow("site"); await until(() => last().approval?.kind === "action");
+    await page.evaluate(() => new Promise((resolve) => { const frame = document.querySelector("iframe")!; frame.onload = resolve; frame.src = "/who"; }));
+    await allow("action"); await expect(done).rejects.toThrow("바뀌었"); expect(await page.title()).toBe("시험");
+    ({ done } = await click()); await until(() => last().approval?.kind === "action");
+    await page.evaluate(() => document.querySelector("iframe")!.remove());
+    await allow("action"); await expect(done).rejects.toThrow("바뀌었"); expect(await page.title()).toBe("시험");
+    ({ done } = await click()); await allow("action"); await done; expect(await page.title()).toBe("삭제됨");
+  }, 40_000);
+
   outside("로그인을 지우거나 바꾸면 이미 답한 허용도 거두고 다시 묻는다 (#290)", async () => {
     await service.clear(1, 1); await service.open(1, external, 1);
     const cookie = { name: "session", value: "one", domain: "0.0.0.0", path: "/" };

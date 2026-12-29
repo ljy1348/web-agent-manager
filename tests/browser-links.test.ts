@@ -204,6 +204,34 @@ describe("쓰던 브라우저에서 로그인 가져오기 (#290)", () => {
       await call({ action: "unlink" });
     }, 40_000);
 
+    it("보낼 것을 모으는 사이 연결을 끊거나 그만두면 보내지 않는다", async () => {
+      const worker = context.serviceWorkers()[0];
+      // 브라우저에서 읽는 일을 붙들어 둔다. open을 부르면 읽은 것을 준다.
+      const holding = async (api: "bookmarks" | "cookies", name: "getTree" | "getAll"): Promise<{ started(): Promise<boolean>; open(): Promise<void> }> => {
+        await worker.evaluate(([area, method]) => {
+          const scope = globalThis as any; const target = scope.chrome[area]; const real = target[method].bind(target); scope.started = false;
+          target[method] = async (...args: unknown[]) => { target[method] = real; scope.started = true; await new Promise((resolve) => { scope.release = resolve; }); return real(...args); };
+        }, [api, name]);
+        return { started: () => worker.evaluate(() => (globalThis as any).started), open: () => worker.evaluate(() => { (globalThis as any).release(); }) };
+      };
+      const connect = (): Promise<any> => choose({ kind: "link", link: { origin: base, token: links.create(null, 1, "shop", 1).token } });
+      await connect(); const start = received.length;
+      let held = await holding("bookmarks", "getTree"); const sending = choose({ kind: "bookmarks" });
+      await vi.waitFor(async () => expect(await held.started()).toBe(true));
+      await call({ action: "unlink" }); await held.open();
+      expect(await sending).toMatchObject({ ok: false, error: expect.stringContaining("보내지 않았습니다") });
+      await connect(); held = await holding("cookies", "getAll"); const login = choose({ kind: "site", site: "shop.test" });
+      await vi.waitFor(async () => expect(await held.started()).toBe(true));
+      await call({ action: "unlink" }); await held.open(); await login;
+      expect(received).toHaveLength(start);
+      // 취소한 일은 권한을 늦게 받아도 하지 않고, 했다고 답하지도 않는다.
+      await connect(); const id = await begin({ kind: "bookmarks" }); await call({ action: "cancel", id });
+      expect(await call({ action: "finish", id })).toMatchObject({ ok: false });
+      expect(received).toHaveLength(start);
+      expect(await choose({ kind: "bookmarks" })).toMatchObject({ ok: true }); expect(received).toHaveLength(start + 1);
+      await call({ action: "unlink" });
+    }, 40_000);
+
     it("연결하고 고른 사이트만 보내며, 로그아웃하면 따라가고, 그만 보내면 지운다", async () => {
       const start = received.length;
       const { token } = links.create(null, 1, "shop", 1);

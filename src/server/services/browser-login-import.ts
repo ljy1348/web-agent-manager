@@ -49,16 +49,22 @@ async function removeCookies(context: BrowserContext, chosen: (domain: string) =
   if (domains.length) await context.clearCookies({ domain: new RegExp(`^(?:${domains.map((domain) => domain.replace(/[^\w-]/g, "\\$&")).join("|")})$`) });
 }
 
-// 예전 규칙으로 함께 받았지만 지금은 다른 사이트인 쿠키를 지운다. 어느 것을 더 보낼지는 사용자가 사이트마다 다시 고른다.
-export async function removeLegacy(context: BrowserContext, names: string[]): Promise<void> {
-  await removeCookies(context, (domain) => names.some((name) => belongsTo(domain, name) && (siteOfHost(domain) !== name || isSharedDomain(name))));
+// 예전 규칙으로 함께 받았지만 지금은 다른 사이트인 쿠키를 지운다. 어느 것을 더 보낼지는 사용자가 사이트마다 다시 고른다. kept는 그 뒤에 다시 고른 사이트다.
+export async function removeLegacy(context: BrowserContext, names: string[], kept: string[]): Promise<void> {
+  await removeCookies(context, (domain) => !kept.includes(siteOfHost(domain)) && names.some((name) => belongsTo(domain, name) && (siteOfHost(domain) !== name || isSharedDomain(name))));
 }
 
-// 그 사이트의 쿠키를 받은 것으로 바꾼다. 지운 로그인이 남지 않게 먼저 비운다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
-export async function replaceCookies(context: BrowserContext, site: string, received: ImportedCookie[]): Promise<void> {
+// 브라우저에 실제로 있는 그 사이트의 쿠키 수
+export async function countCookies(context: BrowserContext, site: string): Promise<number> {
+  return (await context.cookies()).filter(({ domain }) => siteOfHost(domain) === site).length;
+}
+
+// 그 사이트의 쿠키를 받은 것으로 바꾸고, 실제로 들어간 수를 준다. 지운 로그인이 남지 않게 먼저 비운다. 받을 때와 같은 규칙으로 그 사이트의 것만 지우고 넣는다.
+export async function replaceCookies(context: BrowserContext, site: string, received: ImportedCookie[]): Promise<number> {
   await removeCookies(context, (domain) => siteOfHost(domain) === site);
   const cookies = received.filter(({ domain }) => siteOfHost(domain!) === site);
-  if (!cookies.length) return;
+  if (!cookies.length) return 0;
   // 하나라도 규칙에 어긋나면 모두 거절되므로, 그때는 하나씩 넣어 되는 것만 남긴다.
   await context.addCookies(cookies).catch(async () => { for (const cookie of cookies) await context.addCookies([cookie]).catch(() => undefined); });
+  return countCookies(context, site);
 }

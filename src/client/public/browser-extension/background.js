@@ -39,6 +39,18 @@ async function send(link, body) {
   throw Object.assign(new Error(data.error || `WAM이 받지 못했습니다(${response.status}).`), { status: response.status });
 }
 
+// 로그인과 북마크를 보내는 일은 모두 여기를 지난다. 보낼 것을 다 모은 뒤, 지금도 그 연결이고 still이 참일 때만 보내기 시작한다.
+// 확인과 시작이 한 번에 일어나므로, 연결을 끊거나 그만 보내기를 누른 뒤에는 새로 보내지 않는다.
+async function deliver(link, body, still = () => true) {
+  const { reply } = await update((state) => {
+    if (state.link?.sender !== link.sender || state.link.token !== link.token || !still(state)) throw new Error("그사이 연결이나 고른 사이트가 바뀌어 보내지 않았습니다. 다시 눌러 주세요.");
+    const reply = send(link, body);
+    reply.catch(() => undefined);
+    return { reply };
+  });
+  return reply;
+}
+
 // 그 사이트의 쿠키. 같은 사이트 아래에 WAM이 있으면 WAM의 로그인은 뺀다.
 async function cookiesOf(site, link) {
   const cookies = await chrome.cookies.getAll({ domain: site });
@@ -64,7 +76,7 @@ async function sendChanged() {
     if (!job) continue;
     const { link, rev, removing } = job;
     let error = "";
-    try { await send(link, { kind: "site", site, sender: link.sender, order: link.order, cookies: removing ? [] : await cookiesOf(site, link) }); } catch (caught) { error = caught.message; }
+    try { await deliver(link, { kind: "site", site, sender: link.sender, order: link.order, cookies: removing ? [] : await cookiesOf(site, link) }, ({ sites }) => sites[site]?.removing === removing); } catch (caught) { error = caught.message; }
     await update((state) => {
       const item = state.sites[site];
       // 그사이 연결을 바꿨으면 앞 연결의 답이다.
@@ -96,12 +108,14 @@ async function finishPending(id) {
   const pending = await update((state) => state.pending);
   const key = id ?? pending?.id;
   if (pending && pending.id === key && !finishing.has(key)) finishing.set(key, completePending(pending));
+  if (id && !finishing.has(id)) throw new Error("그사이 취소됐거나 다른 일을 시작했습니다. 다시 눌러 주세요.");
   return finishing.get(key);
 }
 
-// 그 일이 아직 할 일로 남아 있으면 꺼낸다. 시작할 때의 연결이 아니면 다른 곳으로 보내게 되므로 멈춘다.
+// 할 일을 꺼낸다. 취소됐거나 다른 일로 바뀌었으면 하지 않는다. 시작할 때의 연결이 아니면 다른 곳으로 보내게 되므로 멈춘다.
 function claim(state, pending) {
-  if (state.pending?.id === pending.id) state.pending = null;
+  if (state.pending?.id !== pending.id) throw new Error("그사이 취소됐거나 다른 일을 시작했습니다. 다시 눌러 주세요.");
+  state.pending = null;
   if (pending.kind !== "link" && (!state.link || state.link.sender !== pending.sender)) throw new Error("그사이 연결이 바뀌어 보내지 않았습니다. 다시 눌러 주세요.");
 }
 
@@ -127,7 +141,7 @@ async function completePending(pending) {
     const list = [];
     const walk = (nodes) => nodes.forEach((node) => { if (/^https?:/.test(node.url ?? "")) list.push({ title: node.title, url: node.url }); walk(node.children ?? []); });
     walk(await chrome.bookmarks.getTree());
-    await send(link, { kind: "bookmarks", bookmarks: list.slice(0, 1_000) });
+    await deliver(link, { kind: "bookmarks", bookmarks: list.slice(0, 1_000) });
     return list.length;
   }
 }
