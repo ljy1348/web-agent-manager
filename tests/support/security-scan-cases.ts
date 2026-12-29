@@ -1189,7 +1189,8 @@ export function securityScanCases(part: number): void {
       fs.rmSync(path.join(work, ".git"), { recursive: true }); write(work, "node_modules/x/index.js", "설치된 것"); write(work, ".env", "비밀"); write(work, "메모.txt", "빼기");
       const list = fs.readdirSync(work).sort();
       expect(await service.options(1)).toMatchObject({ code: null });
-      expect((await service.files(1, null)).files.sort()).toEqual(["src/a.ts", "메모.txt"].sort());
+      // 창을 여러 개 열어 함께 읽어도 된다.
+      for (const { files } of await Promise.all(Array.from({ length: 4 }, () => service.files(1, null)))) expect(files.sort()).toEqual(["src/a.ts", "메모.txt"].sort());
       await start({ depth: "quick", files: ["src/a.ts"] });
       expect(await unpack(0)).toEqual(["src/a.ts=코드"]);
       await reply(1, json({ findings: [finding("하나")] })); await reply(2, json({ results: [{ id: 1, verdict: "confirmed" }] }));

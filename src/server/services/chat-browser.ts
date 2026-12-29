@@ -830,14 +830,16 @@ export class ChatBrowserService {
       await focused?.dispose().catch(() => undefined);
       if (!secret) continue;
       session.loginUntil = Date.now() + LOGIN_FOLLOW_MS;
-      for (const url of [session.page.url(), frame.url()]) { this.markSignedIn(session, url); this.askAgain(session, siteOf(url)); }
+      for (const url of [session.page.url(), frame.url()]) { this.askAgain(session, siteOf(url)); this.markSignedIn(session, url); }
     }
   }
 
+  // 다른 서비스 계정으로 이어서 로그인한 곳도 여기로 온다. 처음 로그인한 것이면 그 전에 받은 허용을 함께 거둔다.
   private markSignedIn(session: Session, url: string): void {
     const site = siteOf(url);
     if (!site || isLocalPage(url) || isSignedIn(session.sites, site)) return;
     setSignedIn(session.sites, site, true);
+    this.askAgain(session, site);
     this.writeSites(session);
   }
 

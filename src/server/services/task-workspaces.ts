@@ -48,8 +48,17 @@ function outsideGit(cwd: string): { GIT_DIR: string; GIT_WORK_TREE: string } | n
 }
 
 // Git이 없는 폴더면 root에 기록을 준비한다. 그 안에 따로 있는 저장소의 코드는 담지 못하므로 폴더 이름을 돌려준다.
-export async function prepareOutsideGit(cwd: string, root: string): Promise<string[]> {
-  const folder = fs.realpathSync.native(cwd);
+// 같은 폴더를 함께 준비하면 설정 파일의 잠금이 부딪히므로 하나로 합친다.
+const preparing = new Map<string, Promise<string[]>>();
+export function prepareOutsideGit(cwd: string, root: string): Promise<string[]> {
+  const folder = fs.realpathSync.native(cwd); const running = preparing.get(folder);
+  if (running) return running;
+  const task = createOutsideGit(folder, root).finally(() => { preparing.delete(folder); });
+  preparing.set(folder, task);
+  return task;
+}
+
+async function createOutsideGit(folder: string, root: string): Promise<string[]> {
   for (let place = folder; ; place = path.dirname(place)) { if (fs.existsSync(path.join(place, ".git"))) return []; if (place === path.dirname(place)) break; }
   if (await git(folder, ["rev-parse", "--git-dir"]).catch(() => null) && !outsideGit(folder)) return [];
   const directory = path.join(root, crypto.createHash("sha256").update(folder).digest("hex").slice(0, 32));

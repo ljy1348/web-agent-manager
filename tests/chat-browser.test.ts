@@ -157,6 +157,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.open(1, external, 1);
     const session = (service as any).sessions.get(1);
     session.lastUserInputAt = 0;
+    await service.view(1, { width: 800, height: 600, scale: 1 });
     session.allowedSites.add("1 0.0.0.0");
     const attempt = async (input: Parameters<typeof service.input>[1]): Promise<unknown> => {
       session.lastUserInputAt = 0;
@@ -196,6 +197,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   outside("읽은 뒤 사용자가 탭을 바꿨거나 아직 읽지 않았으면 조작하지 않는다 (#308)", async () => {
     await service.open(1, external, 1);
     const session = (service as any).sessions.get(1);
+    await service.view(1, { width: 800, height: 600, scale: 1 });
     session.allowedSites.add("1 0.0.0.0");
     session.lastUserInputAt = 0;
     await expect(service.agentAct(1, { action: "press", key: "Tab" })).rejects.toThrow("먼저 화면을 읽어 주세요");
@@ -260,6 +262,17 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.close(1);
     expect(await service.open(1, external, 1)).toMatchObject({ signedIn: true });
     expect(await service.command(1, "unmarkSignedIn")).toMatchObject({ signedIn: false });
+    // 다른 사이트에서 비밀번호를 넣고 이어서 로그인된 곳도, 로그인하기 전에 받은 허용을 거둔다.
+    await service.open(1, local, 1);
+    const session = (service as any).sessions.get(1);
+    await service.view(1, { width: 800, height: 600, scale: 1 });
+    session.allowedSites.add("1 0.0.0.0");
+    await session.page.focus("[name=pw]");
+    service.input(1, { kind: "text", text: "x" });
+    await until(() => session.loginUntil > Date.now());
+    expect(await service.open(1, external, 1)).toMatchObject({ signedIn: true });
+    expect([...session.allowedSites]).toEqual([]);
+    await service.command(1, "unmarkSignedIn");
     (service as any).sessions.get(1).lastUserInputAt = 0;
     expect(await service.agentRead(1, false)).toHaveProperty("content");
 
