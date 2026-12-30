@@ -1213,6 +1213,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       await until(() => last().approval?.kind === "action");
       service.decide(1, last().approval!.id, true, 1);
       await again;
+      // 사용자가 보고 있는 브라우저이므로 찍느라 창의 그림을 키우지 않는다. 키웠으면 사진이 WAM 화면의 배율을 따라 1400x1000이 된다 (#364).
+      await service.view(1, { width: 700, height: 500, scale: 2 }); expect(imageSize((await service.agentRead(1, true)).image!.data)).toBe("700x500");
       expect(await page.title()).toBe("결제됨");
       // 답을 늦게 해 요청이 끝난 뒤에 승인했어도, 그사이 직접 고쳤으면 다시 읽더라도 앞선 승인을 쓰지 않는다.
       const click = async (): Promise<Promise<any>> => { const { content } = await service.agentRead(1, false); return service.agentAct(1, { action: "click", ref: ref(content, "결제") }); };

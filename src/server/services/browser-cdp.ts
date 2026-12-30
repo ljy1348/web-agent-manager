@@ -1162,22 +1162,24 @@ export class CdpPage extends EventEmitter {
         return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
       }), ready) : null;
       const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
-      const { cast } = this; const sizer = this.sizer?.isAttached() ? this.sizer : this.mainSession; const alive = (): boolean => !this.closed && sizer.isAttached();
+      const { cast } = this; const sizer = this.sizer?.isAttached() ? this.sizer : this.mainSession; const alive = (session: CdpSession): boolean => !this.closed && session.isAttached();
+      // 자르지 않고 흉내도 없는 연결로 찍으면 크롬이 크기를 건드리지 않는다. 사용자가 보고 있는 브라우저는 이렇게 찍어 깜박이지 않게 한다.
+      const shooter = view ? sizer : this.mainSession;
       await cast?.pause();
-      const shot = sizer.send<{ data: string }>("Page.captureScreenshot", {
+      const shot = shooter.send<{ data: string }>("Page.captureScreenshot", {
         format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
         ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
       }, DAY_MS);
       // 답이 왔으면 성공이든 실패든 크롬이 크기를 되돌린 뒤다.
-      if (await this.answered(shot, alive)) await cast?.resume();
+      if (await this.answered(shot, () => alive(shooter))) await cast?.resume();
       else {
         // 답 없이 끝나면 찍느라 바꾼 배율이 새 페이지에 남는다. 직접 되돌리고, 장면은 크기를 다시 맞춘 뒤에 켜게 한다.
         // 페이지가 멈춰 있으면 풀릴 때까지 여기에서 기다려, 크기를 맞추는 일이 다른 탭까지 막지 않게 한다.
         // 탭을 옮기거나 닫아 연결을 끊었으면 크롬이 스스로 되돌린다.
-        while (alive()) {
-          if (await sizer.send("Emulation.clearDeviceMetricsOverride").then(() => true, () => false)) { this.emit("sizelost"); break; }
-          await sleep(1_000);
-        }
+        // 크롬은 두 번째 요청에는 페이지를 기다리지 않고 답하므로 한 번만 보낸다.
+        let cleared = false; const reply = sizer.send("Emulation.clearDeviceMetricsOverride", undefined, DAY_MS).then(() => { cleared = true; }, () => { cleared = true; });
+        while (!cleared && alive(sizer)) await Promise.race([reply, sleep(1_000)]);
+        if (alive(sizer)) this.emit("sizelost");
         throw new Error("크롬이 화면을 찍지 못했습니다.");
       }
       return Buffer.from((await shot).data, "base64");
