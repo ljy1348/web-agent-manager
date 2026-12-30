@@ -146,7 +146,7 @@ describe("데스크톱 앱 교체 (#148)", () => {
     const linux = (appImage: string, appDir = "/tmp/.mount_x") => desktop.findUpdateTarget({ platform: "linux", execPath: "/tmp/.mount_x/web-agent-manager", packaged: true, dataDir, appImage, appDir });
     // 다른 AppImage 프로그램의 터미널에서 켠 deb 앱이 물려받은 값이다. 그 프로그램의 파일을 바꾸면 안 된다.
     expect([linux(image, "/tmp/.mount_other"), linux(image, "/tmp/.mount"), linux(image, "")]).toEqual([null, null, null]);
-    expect([linux(image), linux(""), linux(path.join(root, "없는 파일"))]).toEqual([{ app: image, directory: path.join(root, "bin/.web-agent-manager-update"), appImage: true }, null, null]);
+    expect([linux(image), linux(""), linux(path.join(root, "없는 파일"))]).toEqual([{ app: image, directory: path.join(root, "bin/.web-agent-manager-update"), appImage: true, file: expect.stringMatching(/^\d+:\d+$/) }, null, null]);
     const moved = path.join(root, "AppTranslocation/x/d/web-agent-manager.app"); fakeApp(moved, "0.9.0");
     if (!WINDOWS) expect(find("darwin", path.join(moved, "Contents/MacOS/web-agent-manager"))).toBeNull();
     const exe = path.join(root, "win/web-agent-manager.exe"); put(exe);
@@ -212,6 +212,14 @@ describe("데스크톱 앱 교체 (#148)", () => {
       await vi.waitFor(() => expect(fs.readFileSync(path.join(root, "opened"), "utf8").trim().split("\n")).toEqual(expected), { timeout: 8_000 });
       expect([step, desktop.hasPrevious(target), fs.readFileSync(app, "utf8").includes(`echo ${expected.at(-1)} `)]).toEqual([step, step === "ok", true]);
     }
+  });
+
+  it.skipIf(WINDOWS)("켜 둔 사이 같은 자리에 다른 AppImage를 두었으면 바꾸지 않는다 (#380)", async () => {
+    const root = tempDir(); const appImage = path.join(root, "wam.AppImage"); put(appImage, "old");
+    const target = desktop.findUpdateTarget({ platform: "linux", execPath: "/tmp/.mount_x/wam", packaged: true, dataDir: root, appImage, appDir: "/tmp/.mount_x" })!;
+    put(path.join(target.directory, "next/web-agent-manager.AppImage"), "new"); put(path.join(root, "other"), "사용자의 파일"); fs.renameSync(path.join(root, "other"), appImage);
+    await expect(desktop.launchUpdate({ platform: "linux", target, version: "0.9.1", pid: 0 })).rejects.toThrow("앱 파일이 바뀌어");
+    expect(fs.readFileSync(appImage, "utf8")).toBe("사용자의 파일");
   });
 
   it("새 앱에는 곧 사라질 이전 AppImage의 폴더를 넘기지 않는다", () => {

@@ -50,10 +50,12 @@ if $publish; then node scripts/preview-number.mjs > "$work/number"; else node sc
 node scripts/mark-preview-version.mjs "$(cat "$work/number")"
 tag="v$(node -p "require('./package.json').version")"
 if $publish; then
-  title="미리보기 $(cat "$work/number") ($others)"; since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  title="미리보기 $(cat "$work/number") ($others)"
+  # 이 컴퓨터의 시계는 GitHub와 다를 수 있어, 맡기기 전의 마지막 실행보다 뒤에 생긴 것을 찾는다.
+  before="$(gh run list --repo "$REPOSITORY" --workflow release-desktop.yml --limit 1 --json databaseId --jq '.[0].databaseId // 0')"
   gh workflow run release-desktop.yml --repo "$REPOSITORY" --ref "$branch" -f platform="$others" -f preview_number="$(cat "$work/number")" -f skip_device_tests=true
   for _ in $(seq 30); do
-    run="$(gh run list --repo "$REPOSITORY" --workflow release-desktop.yml --event workflow_dispatch --commit "$commit" --created ">=$since" --json databaseId,displayTitle --jq "[.[] | select(.displayTitle == \"$title\")][0].databaseId // empty")"
+    run="$(gh run list --repo "$REPOSITORY" --workflow release-desktop.yml --event workflow_dispatch --commit "$commit" --json databaseId,displayTitle --jq "[.[] | select(.databaseId > $before and .displayTitle == \"$title\")][0].databaseId // empty")"
     [ -z "$run" ] || break; sleep 2
   done
   [ -n "$run" ] || { echo "GitHub에 맡긴 빌드를 찾지 못했습니다."; exit 1; }

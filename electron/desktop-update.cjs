@@ -15,6 +15,9 @@ function canWrite(directory) {
   try { fs.writeFileSync(probe, ""); fs.rmSync(probe, { force: true }); return true; } catch { return false; }
 }
 
+// 같은 자리에 있는 파일이 켤 때의 그 파일인지 견줄 때 쓴다.
+function fileId(file) { try { const { dev, ino } = fs.statSync(file); return `${dev}:${ino}`; } catch { return ""; } }
+
 // 이 앱이 스스로 교체할 수 있으면 바꿀 대상과 준비 폴더를 알려준다. 없으면 null이고 화면은 설치 파일 링크만 보인다.
 function findUpdateTarget({ platform = process.platform, packaged, execPath, dataDir, appImage = process.env.APPIMAGE, appDir = process.env.APPDIR }) {
   if (!packaged) return null;
@@ -32,7 +35,7 @@ function findUpdateTarget({ platform = process.platform, packaged, execPath, dat
     // 다른 AppImage가 띄운 터미널에서 켜면 그 프로그램의 값을 물려받는다. 이 앱이 그 파일에서 풀린 것일 때만 자기 파일로 본다.
     if (!appImage || !appDir || !execPath.startsWith(`${path.resolve(appDir)}${path.sep}`)) return null;
     if (!fs.existsSync(appImage) || !canWrite(path.dirname(appImage))) return null;
-    return { app: appImage, directory: path.join(path.dirname(appImage), `.${APP_NAME}-update`), appImage: true };
+    return { app: appImage, directory: path.join(path.dirname(appImage), `.${APP_NAME}-update`), appImage: true, file: fileId(appImage) };
   }
   if (platform !== "darwin") return null;
   const app = path.resolve(execPath, "../../..");
@@ -141,6 +144,8 @@ async function launchUpdate({ platform = process.platform, target, version, pid 
   }
   const next = appFile(target, path.join("next", APP_NAME));
   if (!fs.existsSync(next)) throw new Error("준비된 새 앱이 없습니다.");
+  // 켜 둔 사이 사용자가 같은 자리에 둔 다른 파일을 지우지 않는다.
+  if (target.file && fileId(target.app) !== target.file) throw new Error("앱을 켠 뒤 앱 파일이 바뀌어 업데이트하지 않았습니다. 앱을 껐다가 다시 켜 주세요.");
   return runDetached("/bin/sh", ["-c", swapScript(target), "sh", String(pid), target.app, next, appFile(target, "previous"), path.join(target.directory, "launched"), String(timeoutSeconds)]);
 }
 
