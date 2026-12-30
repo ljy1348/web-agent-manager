@@ -6,7 +6,7 @@ const option = (name: string): string | undefined => process.argv.find((item) =>
 
 // 사이트와 조건을 바꿔 가며 같은 손짓을 되풀이해, 손을 댄 뒤 화면이 처음 움직이기까지와 가장 오래 멈춘 시간을 비교한다.
 // --sites=naver,wiki  --no-direct(직접 연결 끔)  --plain(촘촘하지 않은 화면)
-export default async function run({ page, context, log, shot }: DeviceTest): Promise<void> {
+export default async function run({ page, context, device, log, shot }: DeviceTest): Promise<void> {
   const sites = (option("sites") ?? "naver,wiki").split(","); const plain = process.argv.includes("--plain"); const relayed = process.argv.includes("--no-direct");
   // 함수로 주면 tsx가 넣는 도우미가 페이지에 없어 실패하므로 글로 준다.
   await page.addInitScript({ content: `{
@@ -27,7 +27,8 @@ export default async function run({ page, context, log, shot }: DeviceTest): Pro
     const rows: Array<Record<string, number | null>> = [];
     for (const part of [-0.5, -0.5, 0.5, -0.5]) {
       await page.waitForTimeout(700); await page.evaluate("globalThis.__got.length = 0"); const begin = Date.now(); const at: number[] = []; const images: Buffer[] = [];
-      const acting = cdp.send("Input.synthesizeScrollGesture", { x: box.x + box.width / 2, y: box.y + box.height * (part < 0 ? 0.8 : 0.2), yDistance: box.height * part, speed: 1200, gestureSourceType: "touch" });
+      // 안드로이드에서는 만든 손짓의 입력 종류가 비어 마우스로 다뤄진다. 기기에 실제 터치를 넣는다.
+      const acting: Promise<unknown> = device ? device.shell(`input touchscreen swipe 540 ${part < 0 ? "1800 540 1000" : "1000 540 1800"} 300`) : cdp.send("Input.synthesizeScrollGesture", { x: box.x + box.width / 2, y: box.y + box.height * (part < 0 ? 0.8 : 0.2), yDistance: box.height * part, speed: 1200, gestureSourceType: "touch" });
       while (Date.now() - begin < 2_500) { at.push(Date.now() - begin); images.push(await page.screenshot({ clip: box, type: "jpeg", quality: 50, scale: "css" })); }
       await acting; const got = await page.evaluate("globalThis.__got") as Array<[number, string, number, string]>; const moves = (await changed(images)).flatMap((amount, index) => amount > 60 ? [at[index]] : []);
       // 처음 움직인 뒤 마지막으로 움직일 때까지, 그림이 그대로였던 가장 긴 시간
