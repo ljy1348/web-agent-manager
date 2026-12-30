@@ -531,13 +531,6 @@ export class CdpLocator {
     } finally { await near.dispose(); }
   }
 
-  // 마우스가 이 요소 위에 있으면 화면 구석으로 치운다. 올렸을 때 무엇이 달라지는지 보려면 먼저 올리지 않은 화면이 있어야 한다.
-  async leave(): Promise<void> {
-    if (!await this.evaluate((el) => el.matches(":hover"))) return;
-    await this.page.mouse.move(1, 1);
-    await sleep(60);
-  }
-
   // 요소에 마우스를 올리고, 거기서 무엇이 눌리는지 읽는다. 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 자리가 멈출 때까지 본다.
   private async aim<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
     while (true) {

@@ -105,10 +105,19 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         sold: `<h1 class="w">운동화</h1><div class="x" style="cursor:pointer">구매하기 <i>가나님이 샀어요</i></div><script>let n = 0; setInterval(() => { document.querySelector("i").textContent = String.fromCharCode(44032 + 97 * ++n, 45208 + 55 * n) + "님이 샀어요"; }, 1000)</script>`,
         rowhover: `<style>.r{height:40px} .r .x{visibility:hidden} .r:hover .x{visibility:visible}</style><div class="r"><b class="w">글 가</b> <button class="x">삭제</button></div><div class="r">글 나</div>`,
         rowgone: `<style>.r{height:40px} .r .x{display:none} .r:hover .x{display:inline}</style><div class="r"><b class="w">글 가</b> <button class="x">삭제</button></div><div class="r">글 나</div>`,
+        hovermenu: `<div id="wrap" style="display:inline-block;position:relative;margin:60px"><button id="more">더보기</button></div><script>wrap.onmouseenter = () => { if (!wrap.querySelector(".menu")) wrap.insertAdjacentHTML("beforeend", '<div class="menu" style="position:absolute;top:100%;left:0;width:160px"><button class="x">프로젝트 삭제</button></div>'); }; wrap.onmouseleave = () => wrap.querySelector(".menu")?.remove()</script>`,
+        twostep: `<h1>글 가</h1><button id="two">삭제</button><script>two.onclick = () => { if (two.textContent === "정말 삭제") document.title = "눌림"; else two.textContent = "정말 삭제"; }; two.onmouseleave = () => { two.textContent = "삭제"; }</script>`,
+        photos: `<div id="wrap" style="width:300px;height:200px"><b>사진</b></div><script>let n = 1; wrap.onmouseenter = () => { const next = document.createElement("button"); next.id = "next"; next.textContent = "다음 사진"; next.onclick = () => { document.title = "사진" + ++n; }; wrap.append(next); }; wrap.onmouseleave = () => document.querySelector("#next").remove()</script>`,
+        arrow: `<h1>운동화</h1><button class="x" style="width:100px" onmouseenter="this.textContent='→'" onmouseleave="this.textContent='구매하기'">구매하기</button>`,
+        picture: `<h1>운동화</h1><button class="x" style="width:100px;height:30px" onmouseenter="this.innerHTML='<svg width=9 height=9></svg>'" onmouseleave="this.textContent='구매하기'">구매하기</button>`,
+        late: `<div class="x" style="cursor:pointer;width:260px;height:90px"><b>삭제 예정 상품</b></div><script>tip = "자세히"; const x = document.querySelector(".x"); x.onmouseenter = () => x.insertAdjacentHTML("beforeend", "<i>" + tip + "</i>"); x.onmouseleave = () => x.querySelector("i").remove()</script>`,
+        slides: `<style>section{display:none} section.on{display:block}</style><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button>`,
+        fades: `<style>section{opacity:0} section.on{opacity:1}</style><section class="on">운동화 10,000원</section><section>노트북 2,000,000원</section><button class="x">구매하기</button>`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
-      if (scene) return void response.end(`<title>그대로</title>${scene}<script>window.shift ??= () => { const names = [...document.querySelectorAll(".w")]; names.forEach((item, index) => { item.textContent = index ? names[index - 1].dataset.was : "새 항목"; }); }; for (const item of document.querySelectorAll(".w")) item.dataset.was = item.textContent; document.addEventListener("click", (event) => { if (event.target.closest(".x")) document.title = "눌림"; })</script>`);
+      // doctype이 없으면 크롬이 :hover를 링크에만 맞춰, 실제 사이트와 다르게 움직인다.
+      if (scene) return void response.end(`<!doctype html><title>그대로</title>${scene}<script>window.shift ??= () => { const names = [...document.querySelectorAll(".w")]; names.forEach((item, index) => { item.textContent = index ? names[index - 1].dataset.was : "새 항목"; }); }; for (const item of document.querySelectorAll(".w")) item.dataset.was = item.textContent; document.addEventListener("click", (event) => { if (event.target.closest(".x")) document.title = "눌림"; })</script>`);
       if (request.url === "/hover") return void response.end(`<title>그대로</title><div class="r"><b>항목 가</b><button id="go" title="바로 삭제합니다" onclick="document.title='눌림'">삭제</button></div><div class="r"><b>항목 나</b><button>삭제</button></div><script>const row = document.querySelector(".r"); row.onmouseenter = () => { row.classList.add("on"); go.removeAttribute("title"); go.insertAdjacentHTML("beforeend", "<i> 설명</i>"); }; row.onmouseleave = () => { row.classList.remove("on"); go.title = "바로 삭제합니다"; go.querySelector("i").remove(); }</script>`);
       if (request.url === "/parts") return void response.end(`<title>그대로</title><script>customElements.define("x-button", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = "<button><slot></slot></button>"; } })</script>${["다음", "<span>이전</span>", "글 삭제"].map((name, index) => `<x-button id="b${index}" onclick="document.title='눌림${index}'">${name}</x-button>`).join("")}`);
       if (request.url === "/icons") return void response.end(`<title>그대로</title><article onclick="1" style="cursor:pointer"><h2>여름 여행 사진</h2><button id="bin" onclick="document.title='지워짐'"><svg width="20" height="20"></svg></button></article><button aria-label="Share" onclick="document.title='공유됨'">Shared with 3</button><div role="tablist"><button role="tab" id="orders">주문 내역</button></div><div role="tabpanel" tabindex="0" aria-labelledby="orders"><button onclick="document.title='넘김'">다음 쪽</button><input placeholder="검색어" onfocus="document.title='검색칸'"></div>`);
@@ -405,6 +414,31 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       expect(await act, `${scene} ${over}`).toBe("눌림"); expect(taps, scene).toBeLessThan(3);
     }
   }, 120_000);
+
+  outside("마우스가 떠나면 사라지거나 처음으로 돌아가는 단추도 이어서 누른다 (#342)", async () => {
+    const click = async (page: any, selector: string): Promise<any> => service.agentAct(1, { action: "click", ref: await refAt(page, selector) }).then((result: any) => result.title ?? result.status, (error: Error) => error.message);
+    await service.agentOpen(1, `${external}/scene/hovermenu`); let { page } = (service as any).sessions.get(1);
+    const more = click(page, "#more"); await allow("site"); await more;
+    // 답이 늦어 요청이 먼저 돌아갔다.
+    const act = click(page, ".x"); await until(() => last().approval?.kind === "action"); await giveUp(act); await approve(); expect(await click(page, ".x")).toBe("눌림");
+    await service.agentOpen(1, `${external}/scene/twostep`); ({ page } = (service as any).sessions.get(1));
+    for (const title of ["그대로", "눌림"]) { const step = click(page, "#two"); expect(await approve()).toContain(title === "눌림" ? "정말 삭제" : "삭제"); expect(await step).toBe(title); }
+    await service.agentOpen(1, `${external}/scene/photos`); ({ page } = (service as any).sessions.get(1)); await page.mouse.move(100, 100);
+    for (const title of ["사진2", "사진3", "사진4"]) expect(await click(page, "#next")).toBe(title);
+  }, 60_000);
+
+  outside("마우스를 올리면 글이 바뀌는 단추도 묻고, 카드에 없는 위험한 말이나 보이지 않던 상품이면 다시 묻는다 (#342)", async () => {
+    let site = true;
+    for (const scene of ["arrow", "picture"]) { const { act } = await askOn(scene, site); site = false; expect(last().approval!.summary, scene).toContain("구매"); await approve(); expect(await act, scene).toBe("눌림"); }
+    let { page, act } = await askOn("late", false); await giveUp(act); const old = last().approval!.id; await page.mouse.move(600, 500); await page.evaluate(() => { (window as any).tip = "바로 구매"; });
+    act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title); await until(() => last().approval && last().approval!.id !== old && last().approval!.summary.includes("구매"));
+    await page.mouse.move(600, 500); await sleep(1_400); expect(await approve()).toContain("구매"); expect(await act).toBe("눌림");
+    for (const scene of ["slides", "fades"]) {
+      ({ page, act } = await askOn(scene, false)); expect(last().approval!.summary, scene).toContain("운동화 10,000원"); expect(last().approval!.summary, scene).not.toContain("노트북"); const { id } = last().approval!;
+      await page.evaluate(() => { for (const item of document.querySelectorAll("section")) item.classList.toggle("on"); }); try { service.decide(1, id, true, 1); } catch { /* 카드가 먼저 따라왔다. */ }
+      expect(await refuseNew(id), scene).toContain("노트북 2,000,000원"); expect(await act, scene).toBe("denied");
+    }
+  }, 60_000);
 
   outside("견준 뒤 마우스를 올리는 사이에 목록이 밀려도 다른 항목을 누르지 않는다 (#342)", async () => {
     let site = true;
