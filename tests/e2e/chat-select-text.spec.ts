@@ -97,5 +97,10 @@ test("글을 골라 둔 채 위아래로 옮기거나 채팅을 바꿔도 화면
   // 숨은 글자가 대화 상자 밖으로 나가면 글을 찾을 때 화면 전체가 밀려 올라간다.
   expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("body *")].filter((element) => element.querySelector(".messages") && element.scrollHeight > element.clientHeight + 1).map((element) => element.className))).toEqual([]);
   await pick("[59-1]"); await page.getByText("다른 대화", { exact: true }).first().click(); await expect(page.getByText("[다른 39]")).toBeInViewport(); await page.waitForTimeout(600);
-  await list.hover(); for (let step = 0; step < 6; step += 1) { const before = await top(); await page.mouse.wheel(0, -300); await page.waitForTimeout(150); expect(Math.abs(before - 300 - await top())).toBeLessThanOrEqual(3); }
+  // 처음 재는 줄의 높이를 맞추면 스크롤 값은 달라지므로, 보이는 글이 굴린 만큼만 내려가는지 본다.
+  const look = (label?: string): Promise<{ label: string; y: number }> => list.evaluate((element, wanted) => {
+    const row = [...element.querySelectorAll<HTMLElement>("[data-row-key]")].find((item) => wanted ? item.dataset.rowKey === wanted : item.getBoundingClientRect().top >= element.getBoundingClientRect().top)!;
+    return { label: row.dataset.rowKey!, y: row.getBoundingClientRect().top };
+  }, label);
+  await list.hover(); for (let step = 0; step < 6; step += 1) { const before = await look(); await page.mouse.wheel(0, -300); await expect.poll(async () => Math.abs((await look(before.label)).y - before.y - 300)).toBeLessThanOrEqual(3); await page.waitForTimeout(200); expect(Math.abs((await look(before.label)).y - before.y - 300)).toBeLessThanOrEqual(3); }
 });
