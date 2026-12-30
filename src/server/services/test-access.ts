@@ -114,17 +114,16 @@ export class TestAccessService {
     if (run.user) { this.end(phrase("이미 쓴 접속 값이 다시 와서 끊었습니다."), run, true); return false; }
     // 타이머는 늦게 돌 수 있으므로 받는 순간에도 시각을 본다.
     if (Date.now() > run.until) return false;
-    const { database, config } = this.dependencies; let user: { id: number; token: string };
+    const { database, config } = this.dependencies; const place = placeOf(request); let user: { id: number; token: string };
     try {
       user = database.transaction(() => {
         const id = Number(database.prepare(`INSERT INTO users(username, password_hash, role, access_scope, temporary_expires_at)
           VALUES (?, 'test-access-disabled', 'user', 'test_only', datetime('now', ?))`).run(`시험-${run.id}`, `+${LIFE_MINUTES} minutes`).lastInsertRowid);
-        writeAudit(database, null, "test_access.enter", "test_access", run.id, { clientIp: loginClientIp(request) });
+        writeAudit(database, null, "test_access.enter", "test_access", run.id, { clientIp: place.address });
         return { id, token: createWebSession(database, config, id, null, { ttlMinutes: LIFE_MINUTES, networkAccessAllowed: false, reauthenticated: false })!.token };
       })();
     } catch (error) { this.end(phrase("시험 계정을 만들지 못해 끝냈습니다."), run); throw error; }
     clearTimeout(run.timer);
-    const place = placeOf(request);
     run.user = { id: user.id, agent: String(request.headers["user-agent"] ?? ""), addresses: new Map([[place.family, place.address]]), startedAt: Date.now(), sockets: new Set() };
     run.timer = setTimeout(() => this.end(phrase("15분이 지나 끝냈습니다."), run), LIFE_MINUTES * 60_000); run.timer.unref();
     // 들어온 뒤 화면을 열지 않으면 남겨 두지 않는다.
