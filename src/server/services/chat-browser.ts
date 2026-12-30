@@ -9,7 +9,7 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
-import { StillFrames } from "./browser-still";
+import { isDrawnForShot, StillFrames } from "./browser-still";
 import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
 import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
@@ -648,7 +648,7 @@ export class ChatBrowserService {
           }, undefined, { timeout: 2_000 }) });
         }));
         if (done.some((item) => item.status === "rejected")) throw new Error("비밀번호나 카드 칸을 가리지 못해 사진을 찍지 않았습니다. 다시 읽어 주세요.");
-        result.image = { data: (await page.screenshot({ type: "jpeg", quality: 70, density: 1, timeout: ACTION_TIMEOUT_MS })).toString("base64"), mimeType: "image/jpeg" };
+        result.image = { data: (await page.screenshot({ type: "jpeg", quality: 70, ...(session.launched.attached ? {} : { density: 1 }), timeout: ACTION_TIMEOUT_MS })).toString("base64"), mimeType: "image/jpeg" };
       } finally {
         // 사이트가 스스로 가려 둔 칸이 드러나지 않게 원래 값으로 되돌린다.
         await Promise.allSettled(covered.map(({ ref, before }) => page.locator(`aria-ref=${ref}`).evaluate((element, [value, priority]) => { (element as HTMLElement).style.setProperty("-webkit-text-security", value, priority); }, before, { timeout: 2_000 })));
@@ -1111,11 +1111,13 @@ export class ChatBrowserService {
     const still = scale > 1 && !session.launched.attached ? new StillFrames({
       capture: async () => (await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS })).toString("base64"),
       send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0,
+      shot: () => page.shot, size: { width, height },
     }) : null; const sent = still ? 1 : scale;
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
       const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
-      const use = still?.accept(frame) ?? "show";
+      const use = still ? still.accept(frame) : isDrawnForShot(frame, { width: Number.parseInt(shown, 10) || width }, page.shot) ? "drop" : "show";
       if (use !== "show" || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
+      // 크롬이 찍느라 크게 그린 장면은 화면의 크기가 아니다.
       if (use === "drop") return;
       shown = `${frame.width}x${frame.height}`;
       void check();

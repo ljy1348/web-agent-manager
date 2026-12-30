@@ -1103,6 +1103,9 @@ export class CdpPage extends EventEmitter {
     this.emit("close");
   }
 
+  // 마지막으로 찍은 구간. 찍는 동안 크롬이 그리는 장면을 가려내는 데 쓴다(#364).
+  shot = { from: 0, to: 0, scale: 1 };
+
   // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
   async screenshot(options?: { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }): Promise<Buffer> {
     const format = options?.type ?? "png"; const { clip, density } = options ?? {};
@@ -1112,11 +1115,13 @@ export class CdpPage extends EventEmitter {
       return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
     }) : null;
     const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
+    const scale = view && density ? density * view.zoom / view.ratio : 1; const shot = this.shot = { from: Date.now(), to: Infinity, scale };
     const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
       format, optimizeForSpeed: true,
       ...(format === "jpeg" && options?.quality !== undefined ? { quality: options.quality } : {}),
-      ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
-    }, options?.timeout ?? DEFAULT_TIMEOUT_MS);
+      // 보이는 그대로 찍을 때는 자를 자리를 주지 않는다. 주면 크롬이 화면을 다시 그린다.
+      ...(view && area && (clip || scale !== 1) ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale } } : {}),
+    }, options?.timeout ?? DEFAULT_TIMEOUT_MS).finally(() => { shot.to = Date.now(); });
     return Buffer.from(data, "base64");
   }
 

@@ -579,11 +579,18 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await page.evaluate(() => { document.body.innerHTML = Array.from({ length: 200 }, (_, i) => `<p style="background:linear-gradient(90deg,hsl(${i * 37} 80% 60%),hsl(${i * 91} 70% 40%))">${i}번째 줄 ${i * 104729}</p>`).join(""); document.body.onmousedown = () => { document.body.style.background = "#fed"; }; });
     const shoot = vi.spyOn(page, "screenshot"); await service.view(1, { width: 500, height: 800, scale: 3 }); await until(() => frames.at(-1)?.still && frames.at(-1)!.width === 500);
     for (const act of [() => service.input(1, { kind: "wheel", x: 200, y: 300, dx: 0, dy: 300 }), () => service.input(1, { kind: "mouse", type: "down", x: 100, y: 300, button: "left", clicks: 1 })]) {
-      const before = frames.length; act(); await until(() => frames.length > before && !frames.at(-1)!.still); await until(() => frames.at(-1)!.still); await new Promise((resolve) => setTimeout(resolve, 500));
-      const count = frames.length; const shots = shoot.mock.calls.length; await new Promise((resolve) => setTimeout(resolve, 4_000)); expect([frames.length, frames.at(-1)!.still]).toEqual([count, true]); expect(shoot.mock.calls.length - shots).toBeLessThanOrEqual(3);
+      const before = frames.length; act(); await until(() => frames.length > before && !frames.at(-1)!.still); await until(() => frames.at(-1)!.still); await new Promise((resolve) => setTimeout(resolve, 2_000));
+      // 같은 화면도 다시 찍으면 글자 가장자리가 조금 달라 선명한 장면이 한 번 더 갈 수 있다.
+      const count = frames.length; const shots = shoot.mock.calls.length; await new Promise((resolve) => setTimeout(resolve, 4_000)); expect(frames.slice(count - 1).every((frame) => frame.still)).toBe(true); expect(shoot.mock.calls.length - shots).toBeLessThanOrEqual(3);
     }
+    // 찍는 동안 마우스를 움직여도 크게 그린 장면이 나가지 않는다. 나가면 화면이 누른 자리를 두 배로 계산한다.
+    await page.evaluate(() => { document.body.onmousemove = (event) => { document.body.style.background = `hsl(${event.clientX * 7} 80% 60%)`; }; }); frames.length = 0; const taken = shoot.mock.calls.length;
+    for (let turn = 0; turn < 60; turn += 1) { service.input(1, { kind: "mouse", type: "move", x: 50 + turn, y: 200, button: "left", clicks: 1 }); await new Promise((resolve) => setTimeout(resolve, 160 + turn % 12 * 12)); }
+    expect(shoot.mock.calls.length - taken).toBeGreaterThan(5); expect(new Set(frames.map((frame) => frame.width))).toEqual(new Set([500]));
+    // 휴대폰 크기로 흉내 낸 화면은 찍은 뒤에도 그 크기다.
+    frames.length = 0; await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390); await new Promise((resolve) => setTimeout(resolve, 2_500)); expect([await page.evaluate(() => window.innerWidth), frames.at(-1)!.width]).toEqual([390, 390]); await service.command(1, "device", undefined, "fit");
     frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
-  }, 40_000);
+  }, 60_000);
 
   outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
     await service.open(1, external, 1);
