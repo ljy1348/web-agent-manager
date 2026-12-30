@@ -96,11 +96,38 @@ test("글을 골라 둔 채 위아래로 옮기거나 채팅을 바꿔도 화면
   await page.mouse.click(5, 5); await pick("[1-1]"); await list.evaluate((element) => { element.scrollTop = element.scrollHeight; }); await page.waitForTimeout(600); await expect(page.getByText("[59-2]")).toBeInViewport();
   // 숨은 글자가 대화 상자 밖으로 나가면 글을 찾을 때 화면 전체가 밀려 올라간다.
   expect(await page.evaluate(() => [...document.querySelectorAll<HTMLElement>("body *")].filter((element) => element.querySelector(".messages") && element.scrollHeight > element.clientHeight + 1).map((element) => element.className))).toEqual([]);
-  await pick("[59-1]"); await page.getByText("다른 대화", { exact: true }).first().click(); await expect(page.getByText("[다른 39]")).toBeInViewport(); await page.waitForTimeout(600);
+  await pick("[59-1]"); await page.getByText("다른 대화", { exact: true }).first().click(); // 늦게 맞추면 대화의 맨 위가 잠깐 보였다가 뛴다. 새 글이 그려진 뒤 매 장면을 본다.
+  const late = await page.evaluate(async () => {
+    const box = document.querySelector(".conversation .messages")!; const from = performance.now(); let since = 0; let wrong = 0;
+    while (performance.now() - from < 2_000) {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+      if (!box.textContent!.includes("[다른")) continue;
+      since ||= performance.now(); if (box.scrollHeight - box.scrollTop - box.clientHeight > 24) wrong = performance.now() - since;
+    }
+    return wrong;
+  });
+  expect(late).toBeLessThan(300); await expect(page.getByText("[다른 39]")).toBeInViewport();
   // 처음 재는 줄의 높이를 맞추면 스크롤 값은 달라지므로, 보이는 글이 굴린 만큼만 내려가는지 본다.
   const look = (label?: string): Promise<{ label: string; y: number }> => list.evaluate((element, wanted) => {
     const row = [...element.querySelectorAll<HTMLElement>("[data-row-key]")].find((item) => wanted ? item.dataset.rowKey === wanted : item.getBoundingClientRect().top >= element.getBoundingClientRect().top)!;
     return { label: row.dataset.rowKey!, y: row.getBoundingClientRect().top };
   }, label);
   await list.hover(); for (let step = 0; step < 6; step += 1) { const before = await look(); await page.mouse.wheel(0, -300); await expect.poll(async () => Math.abs((await look(before.label)).y - before.y - 300)).toBeLessThanOrEqual(3); await page.waitForTimeout(200); expect(Math.abs((await look(before.label)).y - before.y - 300)).toBeLessThanOrEqual(3); }
+});
+
+test("고른 글이 화면 밖이면 선택을 남겨 둔 채로도 새 답변을 따라간다 (#374)", async ({ page }) => {
+  const { push } = await open(page); const list = page.locator(".conversation .messages"); await list.hover(); await page.mouse.wheel(0, -2_500); await page.waitForTimeout(400);
+  const label = await list.evaluate((element) => { const top = element.getBoundingClientRect().top + 150; return [...element.querySelectorAll("p")].find((item) => item.getBoundingClientRect().top > top)!.textContent!.slice(0, 7).trim(); });
+  const at = await place(page, label); await page.mouse.move(at.x + 4, at.y + 8); await page.mouse.down(); await page.mouse.move(at.x + 200, at.y + 8, { steps: 4 }); await page.mouse.up(); const picked = await selection(page); expect(picked.length).toBeGreaterThan(3);
+  for (let step = 0; step < 12; step += 1) { await page.mouse.wheel(0, 600); await page.waitForTimeout(40); } await expect(page.getByText("[59-2]")).toBeInViewport();
+  await push(text(59, 14)); await expect(page.getByText("[59-13]")).toBeInViewport(); await push(text(61, 6)); await expect(page.getByText("[61-5]")).toBeInViewport(); expect(await selection(page)).toBe(picked);
+});
+
+test("대화 밖까지 끌어 고르며 굴러가도 가운데 글이 빠지지 않는다 (#374)", async ({ page }) => {
+  await open(page); const list = page.locator(".conversation .messages"); const box = (await list.boundingBox())!; const from = await place(page, "[59-2]");
+  await page.mouse.move(from.x + 300, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 200, box.y + 60, { steps: 6 }); await page.mouse.move(from.x + 200, box.y - 30, { steps: 6 });
+  for (let step = 0; step < 14; step += 1) { await page.mouse.wheel(0, -300); await page.mouse.move(from.x + 200 + step % 2, box.y - 30); await page.waitForTimeout(60); }
+  await list.evaluate((element) => { element.scrollTop -= 1_500; }); await page.waitForTimeout(300); await page.mouse.up();
+  const rows = [...new Set([...(await selection(page)).matchAll(/\[(\d+)-/g)].map((found) => Number(found[1])))];
+  expect(rows.length).toBeGreaterThan(8); expect(rows).toEqual(Array.from({ length: rows.length }, (_, index) => 60 - rows.length + index));
 });

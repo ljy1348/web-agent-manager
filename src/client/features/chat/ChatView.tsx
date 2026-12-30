@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { elementScroll, useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, measureElement, useVirtualizer } from "@tanstack/react-virtual";
 import { ArrowUp, Bot, Ellipsis, FolderOpen, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square, SquareTerminal } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
@@ -814,7 +814,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     }
     return null;
   }, [busy, visibleMessages]);
-  const textHold = useTextHold(scrollParent);
+  const textHold = useTextHold(scrollParent, `${selectedChat?.id ?? ""} ${terminalMode}`);
+  scrollState.releaseText = textHold.release;
+  const frozen = textHold.isFrozen();
   const listScrollTop = useRef(-1);
   const rowVirtualizer = useVirtualizer({
     count: visibleMessages.length,
@@ -825,7 +827,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     // 앞이나 뒤에 메시지가 붙어도 지금 읽던 메시지를 같은 자리에 둔다(#132).
     anchorTo: "end",
     // 글을 고르는 동안에는 맨 아래에 있어도 자라는 답변을 따라가지 않는다(#374).
-    scrollEndThreshold: textHold.holding ? -1 : 1,
+    scrollEndThreshold: frozen ? -1 : 1,
+    // 줄을 이어 놓으므로 반올림하면 줄마다 어긋남이 쌓인다.
+    measureElement: (element, entry, instance) => entry?.borderBoxSize?.[0]?.blockSize ?? measureElement(element, entry, instance),
     rangeExtractor: (range) => textHold.withHeldRows(range, visibleMessages.map((item: Json) => String(item.id))),
     observeElementOffset: observeScrollOffset,
     // 목록이 스스로 옮긴 자리를 적어, 사람이 굴린 것과 구별한다.
@@ -833,7 +837,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
   // 잡고 있는 줄이 보이면, 그 위의 줄이 늘거나 줄어도 그 줄이 제자리에 있게 맞춘다. 보이지 않으면 평소대로 맞춘다.
-  const heldIndex = textHold.holding ? textHold.heldRows().map((key) => visibleMessages.findIndex((item: Json) => String(item.id) === key)).find((index) => {
+  const heldIndex = frozen ? textHold.heldRows().map((key) => visibleMessages.findIndex((item: Json) => String(item.id) === key)).find((index) => {
     const row = rowVirtualizer.measurementsCache[index]; const top = rowVirtualizer.scrollOffset ?? 0;
     return row && row.end > top && row.start < top + (rowVirtualizer.scrollRect?.height ?? 0);
   }) : undefined;
@@ -864,7 +868,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     const nearBottom = remaining < 24 && !hasNewerMessages;
     wasNearBottomRef.current = nearBottom;
     // 글을 고르는 동안 목록이 자리를 맞춘 것은 사람이 위로 올린 것이 아니다(#374).
-    if (textHold.isHolding() && Math.abs(element.scrollTop - listScrollTop.current) < 1) return;
+    if (textHold.isFrozen() && Math.abs(element.scrollTop - listScrollTop.current) < 1) { if (nearBottom) scrollState.userScrolled = false; return; }
     if (programmaticScrollRef.current <= 0) {
       // 하단까지 내려온 사용자는 다시 최신 응답 추적 상태로 전환한다. 예전에는 실제 스크롤 이벤트가
       // 한 번이라도 발생하면 영구히 true가 되어, 답변을 기다리며 맨 아래에 있어도 새 응답을 따라가지 않았다.
@@ -940,7 +944,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   function settleToBottom(): void {
     settleTo(() => {
       // 글을 고르는 중이면 미뤄 두고, 놓은 뒤에 이어서 한다(#374).
-      if (textHold.isHolding()) { missedBottomRef.current = true; return null; }
+      if (textHold.isFrozen()) { missedBottomRef.current = true; return null; }
       return rowVirtualizer.getTotalSize();
     });
   }
@@ -974,9 +978,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     }
     const chatChanged = prevChatId.current !== (selectedChat?.id ?? null);
     if (chatChanged) scrollState.userScrolled = false;
-    // 채팅을 바꾸거나 글을 보냈으면 고른 글보다 그것이 먼저다. 그 밖에는 고른 줄이 지워졌는지만 다시 본다.
-    if (chatChanged || scrollState.followSent) textHold.release(); else textHold.check();
-    scrollState.followSent = false;
+    textHold.check();
     if (chatChanged || wasNearBottomRef.current || !scrollState.userScrolled) {
       settleToBottom();
     }
