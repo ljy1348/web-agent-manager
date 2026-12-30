@@ -25,10 +25,13 @@ afterEach(() => {
 });
 
 // 채팅별 worktree 동작을 실제 Git 명령으로 검증할 임시 저장소와 DB를 만든다.
-function createHarness(): Harness {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-worktrees-"));
-  const repo = path.join(root, "repo");
-  const dataDir = path.join(root, "data");
+// linked면 맥의 임시 폴더처럼 링크를 거친 경로로 등록한다.
+function createHarness(linked = false): Harness {
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-worktrees-")));
+  const base = linked ? path.join(root, "link") : root;
+  if (linked) { fs.mkdirSync(path.join(root, "real")); fs.symlinkSync(path.join(root, "real"), base, "junction"); }
+  const repo = path.join(base, "repo");
+  const dataDir = path.join(base, "data");
   fs.mkdirSync(repo, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
   execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
@@ -122,6 +125,7 @@ describe("GitWorkspaceService", () => {
     database.prepare("UPDATE chats SET provider='claude',preset_version_id='pv',preset_config_json=? WHERE id=?").run(config, chatIds[0]);
     const workspace = await service.switchBranch(projectId, { chatId: chatIds[0], branch: "feature/validated", create: true, mode: "worktree" });
     expect(service.validateChatWorkspace(projectId, chatIds[0])).toMatchObject({ status: "valid", profileVersionId: "pv", profilePinned: true, claudeImportsAgents: true, issues: [] });
+    fs.writeFileSync(path.join(workspace.path, "AGENTS.md"), "shared rules\r\n"); expect(service.validateChatWorkspace(projectId, chatIds[0]).issues).toEqual([]);
     fs.writeFileSync(path.join(workspace.path, "CLAUDE.md"), "different rules\n");
     const mismatch = service.validateChatWorkspace(projectId, chatIds[0]);
     expect(mismatch.status).toBe("needs_review");
@@ -196,6 +200,16 @@ describe("GitWorkspaceService", () => {
 
     expect(fs.existsSync(workspace.path)).toBe(false);
     expect(fs.existsSync(parent)).toBe(false);
+  });
+
+  it("링크를 거친 경로로 등록한 프로젝트도 작업 폴더를 알아보고 정리한다 (#348)", async () => {
+    const { root, repo, service, projectId, chatIds } = createHarness(true); const external = path.join(root, "link", "external");
+    execFileSync("git", ["worktree", "add", "-q", "-b", "feature/outside", external], { cwd: repo });
+    await service.attachWorktree(projectId, chatIds[1], external);
+    const { worktrees } = await service.describe(projectId, chatIds[1]); expect(worktrees).toContainEqual(expect.objectContaining({ branch: "feature/outside", assignedChatId: chatIds[1] }));
+    await expect(service.removeWorktree(projectId, repo)).rejects.toThrow("기본 checkout");
+    const { path: folder } = await service.switchBranch(projectId, { chatId: chatIds[0], branch: "feature/linked", create: true, mode: "worktree" });
+    await service.removeWorktree(projectId, folder); expect(fs.existsSync(path.dirname(folder))).toBe(false);
   });
 
   it("같은 프로젝트에 다른 worktree가 남아 있으면 상위 폴더를 지우지 않는다", async () => {

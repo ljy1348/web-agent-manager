@@ -7,6 +7,7 @@ import type { AppConfig } from "../core/config";
 import { PROJECT_INSTRUCTION_FILES } from "../core/instruction-files";
 import type { AppDatabase } from "../core/database";
 import { hasPlainWorktreeRecords, runGitCommand } from "../core/git-command";
+import { realTarget } from "../core/outside-paths";
 import { exactTmuxTarget } from "./tmux-input";
 
 const runFile = promisify(execFile);
@@ -140,10 +141,11 @@ export function readWorktree(folder: string): { main: string; branch: string | n
 
 // 프로젝트의 공유 checkout과 채팅별 전용·외부 worktree 연결을 관리한다.
 export class GitWorkspaceService {
+  // Git은 실제 경로를 알려 주므로, 견주는 경로는 모두 링크를 푼 실제 경로로 바꾼다(#348).
   private readonly root: string;
 
   constructor(private readonly database: AppDatabase, config: Pick<AppConfig, "dataDir">) {
-    this.root = path.resolve(config.dataDir, "git-worktrees");
+    this.root = realTarget(path.resolve(config.dataDir, "git-worktrees"));
   }
 
   // 서버 시작 시 공유 브랜치와 tmux가 실제로 들어간 외부 worktree 연결을 복원한다.
@@ -184,7 +186,8 @@ export class GitWorkspaceService {
     let config: Record<string, any> = {};
     try { config = chat.preset_config_json ? JSON.parse(chat.preset_config_json) : {}; } catch { /* 아래 profile issue로 드러낸다. */ }
     const expectedFiles = new Set(Array.isArray(config.instructions?.files) ? config.instructions.files.filter((item: unknown) => typeof item === "string") : []);
-    const hash = (file: string): string | null => fs.existsSync(file) && fs.statSync(file).isFile() ? crypto.createHash("sha256").update(fs.readFileSync(file)).digest("hex") : null;
+    // Windows의 Git은 새 작업 폴더의 줄바꿈을 CRLF로 바꾸므로 줄바꿈만 다른 지침은 같은 것으로 본다(#349).
+    const hash = (file: string): string | null => fs.existsSync(file) && fs.statSync(file).isFile() ? crypto.createHash("sha256").update(fs.readFileSync(file, "latin1").replaceAll("\r\n", "\n")).digest("hex") : null;
     const files = PROJECT_INSTRUCTION_FILES.map((name) => {
       const sourceHash = hash(path.join(project.path, name)); const workspaceHash = hash(path.join(workspace, name));
       return { name, expected: expectedFiles.has(name), sourcePresent: sourceHash !== null, workspacePresent: workspaceHash !== null, contentMatches: sourceHash === workspaceHash };
@@ -211,7 +214,7 @@ export class GitWorkspaceService {
   // worktree 목록에 있는 경로만 허용한다.
   async resolveWorktreePath(projectId: number, requested: string): Promise<string> {
     const project = this.project(projectId);
-    const target = path.resolve(requested);
+    const target = realTarget(path.resolve(requested));
     const worktrees = await this.listWorktrees(project);
     const match = worktrees.find((item) => item.path === target);
     if (!match) throw new Error("이 프로젝트의 작업공간이 아닙니다.");
@@ -383,8 +386,8 @@ export class GitWorkspaceService {
   // worktree를 지우면 `git-worktrees/<projectId>/` 상위 폴더가 빈 채로 남는다. 쌓이면 지저분해서
   // 앱이 만든 경로 안에서만, 비어 있을 때만 함께 치운다.
   private pruneEmptyParent(worktreePath: string): void {
-    const parent = path.dirname(path.resolve(worktreePath));
-    if (!isInside(this.root, parent) || path.resolve(parent) === path.resolve(this.root)) return;
+    const parent = path.dirname(realTarget(path.resolve(worktreePath)));
+    if (!isInside(this.root, parent) || parent === this.root) return;
     try {
       if (fs.existsSync(parent) && fs.readdirSync(parent).length === 0) fs.rmdirSync(parent);
     } catch {
@@ -439,7 +442,7 @@ export class GitWorkspaceService {
     const chat = this.chat(projectId, chatId);
     if (!["stopped", "error"].includes(chat.status)) throw new Error("터미널을 종료한 뒤 worktree를 연결하세요.");
     const worktrees = await this.listWorktrees(project);
-    const wanted = worktrees.find((item) => item.path === path.resolve(worktreePath));
+    const wanted = worktrees.find((item) => item.path === realTarget(path.resolve(worktreePath)));
     if (!wanted) throw new Error("프로젝트에 등록된 worktree가 아닙니다.");
     // 같은 worktree를 여러 채팅이 함께 쓸 수 있으므로 중복 연결을 막지 않는다.
     const branch = await this.currentBranch(wanted.path);
@@ -498,9 +501,9 @@ export class GitWorkspaceService {
     const parsed = parseGitWorktrees(await runGit(project.path, ["worktree", "list", "--porcelain"]));
     const assignments = this.database.prepare("SELECT id, worktree_path FROM chats WHERE project_id = ? AND worktree_path IS NOT NULL")
       .all(project.id) as Array<{ id: number; worktree_path: string }>;
-    const byPath = new Map(assignments.map((item) => [path.resolve(item.worktree_path), item.id]));
+    const byPath = new Map(assignments.map((item) => [realTarget(path.resolve(item.worktree_path)), item.id]));
     return parsed.map((item) => {
-      const resolved = path.resolve(item.path);
+      const resolved = realTarget(path.resolve(item.path));
       return {
         ...item,
         path: resolved,
@@ -530,7 +533,7 @@ export class GitWorkspaceService {
       if (!pane) continue;
       const { chat, output } = pane;
       try {
-        const currentPath = path.resolve(output.trim() || project.path);
+        const currentPath = realTarget(path.resolve(output.trim() || project.path));
         const match = worktrees.filter((item) => !item.main && isInside(item.path, currentPath))
           .sort((a, b) => b.path.length - a.path.length)[0];
         if (!match) continue;
@@ -544,7 +547,7 @@ export class GitWorkspaceService {
 
   // 앱 관리 worktree는 필요할 때 Git에서 제거하고 외부 worktree는 DB 연결만 해제한다.
   private async detachWorktree(chat: ChatWorkspaceRow, project: ProjectRow, removeManaged: boolean): Promise<void> {
-    const worktreePath = chat.worktree_path ? path.resolve(chat.worktree_path) : null;
+    const worktreePath = chat.worktree_path ? realTarget(path.resolve(chat.worktree_path)) : null;
     if (!worktreePath) return;
     // 같은 worktree를 다른 채팅도 쓰고 있으면 연결만 끊고 폴더는 남긴다.
     const others = this.database.prepare("SELECT COUNT(*) AS count FROM chats WHERE worktree_path = ? AND id != ?")
