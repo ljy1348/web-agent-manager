@@ -117,6 +117,29 @@ describe("사용량 폴링의 인증 게이트", () => {
     monitor.stop();
   });
 
+  it("조회가 무거운 agy는 쓰지 않는 동안 10분에 한 번만 조회하고, 쓰거나 초기화되면 바로 조회한다 (#382)", () => {
+    const { database, accounts } = prepare(); const collectUsage = vi.fn(() => new Promise<never>(() => undefined));
+    const adapter = new AntigravityAdapter(); Object.assign(adapter, { collectUsage });
+    const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, accounts, undefined, () => false); monitor.start(); cleanup.push(() => monitor.stop());
+    const state = [...(monitor as unknown as { monitors: Map<string, { busy: boolean }> }).monitors.values()][0];
+    const ago = (minutes: number): string => new Date(Date.now() - minutes * 60_000).toISOString();
+    // 마지막 성공, 창의 초기화, 채팅의 상태를 정하고 정기 조회가 실제로 나가는지 본다.
+    const asks = (row: { checked?: string; resetAt?: string; status?: string }, force = false): boolean => {
+      database.prepare("UPDATE usage_status SET data_status = ?, last_success_at = ?, details_json = ?").run(row.status ?? "fresh", row.checked ?? ago(3), JSON.stringify({ windows: [{ resetAt: row.resetAt ?? ago(-60) }] }));
+      collectUsage.mockClear(); state.busy = false; (monitor as unknown as { requestUsage(target: unknown, force?: boolean): void }).requestUsage(state, force); return collectUsage.mock.calls.length > 0;
+    };
+    expect(asks({})).toBe(false);
+    expect(asks({}, true)).toBe(true);
+    expect(asks({ checked: ago(11) })).toBe(true);
+    expect(asks({ resetAt: ago(1) })).toBe(true);
+    expect(asks({ status: "stale" })).toBe(true);
+    database.exec("INSERT INTO projects(id, name, path) VALUES (1, 'a', '/tmp/a')");
+    database.prepare("INSERT INTO chats(project_id, provider, tmux_name, title, updated_at) VALUES (1, 'antigravity', 't1', 'a', ?)").run(ago(5));
+    expect(asks({})).toBe(false);
+    database.prepare("UPDATE chats SET updated_at = ?").run(ago(1)); expect(asks({})).toBe(true);
+    database.prepare("UPDATE chats SET updated_at = ?, busy = 1").run(ago(5)); expect(asks({})).toBe(true);
+  });
+
   it("Antigravity는 같은 기간에 낮게 정산된 값도 저장하고 초기화 알림은 보내지 않는다", async () => {
     const { database, accounts } = prepare();
     const adapter = new AntigravityAdapter();

@@ -340,6 +340,8 @@ export interface ProviderAdapter {
   // 계정별 구조화 사용량 조회. UsageMonitor는 이 경로를 먼저 시도하고 실패할 때만 아래 TUI
   // usageCommands/parseUsage 계약으로 폴백한다.
   collectUsage?: ProviderUsageCollector;
+  // 사용량을 조회할 때마다 CLI가 외부 도구까지 새로 띄워 무거우면 켠다. 쓰지 않는 동안에는 드물게 조회한다.
+  costlyUsageCheck?: boolean;
   // 모델 카탈로그도 구조화 RPC/비대화형 CLI/로컬 메타데이터를 먼저 쓰고, 실패할 때만
   // parseModelOptions용 TUI를 연다.
   collectModelOptions?: ProviderModelOptionsCollector;

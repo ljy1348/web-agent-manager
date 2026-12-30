@@ -57,6 +57,8 @@ const USAGE_DETAILS_INTERVAL_MS = 60 * 60_000;
 export const RESET_CREDIT_AUTO_REDEEM_LEAD_MS = 30 * 60_000;
 const RESET_CREDIT_AUTO_REDEEM_SLACK_MS = 30_000;
 // setTimeout은 약 24.8일을 넘기면 즉시 실행되므로, 그보다 먼 만료는 이후 사용량 갱신 때 다시 잡는다.
+// 조회할 때마다 CLI와 외부 도구를 새로 띄우는 공급자를, 쓰지 않는 동안 다시 조회하는 간격
+const RESTING_USAGE_INTERVAL_MS = 10 * 60_000;
 const MAX_TIMER_DELAY_MS = 2 ** 31 - 1;
 
 // 조회 전용 PTY를 오래 켜두면 Claude CLI가 /usage 요청에 프로세스 시작 시점의 캐시를 간헐적으로
@@ -1557,10 +1559,23 @@ export class UsageMonitor {
     return true;
   }
 
+  // 조회가 무거운 공급자를 아무도 쓰지 않아 값이 그대로일 때인지 본다. 초기화 시각이 지났거나 세션 유지 답을 확인하는 중이면 쉬지 않는다(#382).
+  private isResting(monitor: MonitorState, now = Date.now()): boolean {
+    if (!monitor.adapter.costlyUsageCheck || monitor.keepaliveConfirmation || monitor.keepaliveTimer) return false;
+    const last = this.database.prepare("SELECT last_success_at, details_json FROM usage_status WHERE provider = ? AND account_id = ? AND data_status = 'fresh'")
+      .get(monitor.adapter.id, monitor.account.id) as { last_success_at: string | null; details_json: string | null } | undefined;
+    const checkedAt = Date.parse(last?.last_success_at ?? "");
+    if (!(now - checkedAt < RESTING_USAGE_INTERVAL_MS)) return false;
+    const { windows = [] } = JSON.parse(last?.details_json ?? "{}") as { windows?: Array<{ resetAt?: string | null }> };
+    if (windows.some(({ resetAt }) => { const at = Date.parse(resetAt ?? ""); return at > checkedAt && at <= now; })) return false;
+    return !this.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND (busy = 1 OR updated_at > ?) LIMIT 1").get(monitor.adapter.id, last!.last_success_at);
+  }
+
   // 중복 실행을 막고 공급자별 실제 슬래시 명령을 순서대로 전달한다.
   private requestUsage(monitor: MonitorState, force = false): void {
     if (monitor.busy) return;
     if (!force && monitor.usagePollNotBeforeAt && Date.now() < monitor.usagePollNotBeforeAt) return;
+    if (!force && this.isResting(monitor)) return;
     if (force && monitor.usageThrottledUntil && Date.now() < monitor.usageThrottledUntil) {
       // 직접 새로고침했는데 아무 반응이 없으면 고장으로 보이므로 기다리는 이유를 알린다.
       this.update(monitor, { monitor_status: "ready", error_code: "usage_endpoint_throttled" });

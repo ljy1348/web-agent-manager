@@ -553,6 +553,8 @@ export class AntigravityAdapter implements ProviderAdapter {
     },
   };
   readonly collectUsage = collectAntigravityUsage;
+  // `agy usage`는 등록된 MCP 서버를 매번 모두 띄운다(1.5초 넘는 CPU, 실측).
+  readonly costlyUsageCheck = true;
   readonly collectModelOptions = collectAntigravityModelOptions;
   readonly usageWindowId = ANTIGRAVITY_PRIMARY_WINDOW;
   // 사용 중에는 한도를 높게 잡았다가 작업이 끝나면 낮춰 정산한다(실측 99.6% → 99.1%).
