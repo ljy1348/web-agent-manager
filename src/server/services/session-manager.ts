@@ -1832,6 +1832,8 @@ export class SessionManager {
       if (/^(tool_permission_prompt|terminal_approval|generic_permission_prompt|plan_sidebar_review):/.test(terminal.approvalFingerprint ?? "")) {
         terminal.approvalFingerprint = null;
       }
+      // 시각이 없는 한도 안내는 다음에 다시 걸려도 문구가 같다. 사라졌다 다시 뜨면 새로 걸린 것이다(#362).
+      if (/^session_limit_notice:.*try again later/is.test(terminal.approvalFingerprint ?? "")) terminal.approvalFingerprint = null;
       terminal.autoApprovedFingerprint = null;
       terminal.autoApprovedAt = undefined;
       terminal.autoApproveRetryCount = 0;
