@@ -17,6 +17,9 @@ const CLOSE_TIMEOUT_MS = 5_000;
 const ATTACH_TIMEOUT_MS = 80_000;
 const PORT_FILE = "wam-browser.json";
 export const SCREEN = { width: 1_920, height: 1_200 };
+// 맥과 윈도우에서는 사람이 쓰는 화면이다. 창을 화면 밖에 초점 없이 연다(#355). 최소화하면 그려지지 않고, 되살릴 때 초점을 빼앗는다.
+// 크롬은 창에서 고른 탭만 그리고 탭을 고르면 그 창이 앞으로 나오므로, 탭마다 창을 따로 열어 고를 일을 없앤다.
+const QUIET_WINDOW = { newWindow: true, focus: false, left: -20_000, top: 0, width: 1_296, height: 888 };
 
 export interface LaunchedBrowser {
   context: CdpContext;
@@ -24,6 +27,8 @@ export interface LaunchedBrowser {
   limited: boolean;
   // 쓰던 브라우저에 연결했으면 그 종류. 이때 context에는 사용자의 다른 탭도 있으므로 탭은 pages로만 찾는다(#291).
   attached: BrowserChannel | null;
+  // 사람이 쓰는 화면에 창이 있다. 탭을 앞으로 꺼내거나 창을 옮기면 안 된다(#355).
+  quiet: boolean;
   pages(): CdpPage[];
   newPage(): Promise<CdpPage>;
   onPage(listener: (page: CdpPage) => void): void;
@@ -32,13 +37,14 @@ export interface LaunchedBrowser {
 }
 export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; language?: Language; onDownload: () => void; findProgram?: (name: string) => string | null; throughTmux?: boolean }
 // 켜 둔 크롬의 프로세스. tmux를 거쳐 켜면 우리의 자식이 아니라서 번호로 다룬다.
-interface Running { pid: number | undefined; ended(): boolean; kill(): void }
+// how는 끝난 이유(종료 코드나 신호)로, 알 수 없으면 비어 있다.
+interface Running { pid: number | undefined; ended(): boolean; how?(): string; kill(): void }
 
 // WAM이 켠 브라우저는 모든 탭을 WAM이 쓴다.
-const everyPage = (context: CdpContext): Pick<LaunchedBrowser, "attached" | "pages" | "newPage" | "onPage"> => ({
-  attached: null,
+const everyPage = (context: CdpContext, quiet: boolean): Pick<LaunchedBrowser, "attached" | "quiet" | "pages" | "newPage" | "onPage"> => ({
+  attached: null, quiet,
   pages: () => context.pages(),
-  newPage: () => context.newPage(),
+  newPage: () => context.newPage(quiet ? QUIET_WINDOW : {}),
   onPage: (listener) => { context.on("page", listener); },
 });
 
@@ -196,11 +202,12 @@ async function closeChrome(chrome: Running, browser: CdpBrowser | null, profile?
 // 크롬을 직접 켠다.
 function startDirectly(executablePath: string, args: string[], env: Record<string, string>): Running {
   const child = spawn(executablePath, args, { env, stdio: "ignore", detached: process.platform !== "win32" });
-  let failed = false;
-  child.once("error", () => { failed = true; });
+  let failed = "";
+  child.once("error", (error) => { failed = String(error); });
   return {
     pid: child.pid,
-    ended: () => failed || child.exitCode !== null || child.signalCode !== null,
+    ended: () => Boolean(failed) || child.exitCode !== null || child.signalCode !== null,
+    how: () => failed || String(child.signalCode ?? child.exitCode ?? ""),
     kill: () => {
       if (process.platform !== "win32" && child.pid) {
         try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* 이미 끝났거나 단일 프로세스 */ }
@@ -240,14 +247,14 @@ export async function attachBrowser(channel: BrowserChannel, endpointUrl: string
   context.on("dialog", () => undefined);
   const own = new Set<CdpPage>();
   const listeners: Array<(page: CdpPage) => void> = [];
-  try { own.add(await context.newPage()); } catch (error) { void browser.close().catch(() => undefined); throw error; }
+  try { own.add(await context.newPage({ focus: false })); } catch (error) { void browser.close().catch(() => undefined); throw error; }
   const add = (page: CdpPage): void => { own.add(page); for (const listener of listeners) listener(page); };
   // WAM의 탭에서 열린 새 창만 함께 쓴다. 사용자가 연 탭은 보지 않는다.
   context.on("page", (page: CdpPage) => { void page.opener().then((opener) => { if (opener && own.has(opener)) add(page); }).catch(() => undefined); });
   return {
-    context, limited: false, attached: channel,
+    context, limited: false, attached: channel, quiet: true,
     pages: () => context.pages().filter((page) => own.has(page)),
-    newPage: async () => { const page = await context.newPage(); add(page); return page; },
+    newPage: async () => { const page = await context.newPage({ focus: false }); add(page); return page; },
     onPage: (listener) => { listeners.push(listener); },
     // 연결만 끊는다. 브라우저와 탭은 그대로 둔다.
     close: async () => { await browser.close(); return true; },
@@ -276,6 +283,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     if (display) { screen = display.child; env.DISPLAY = display.display; }
   }
   const limited = process.platform === "linux" && !screen;
+  const quiet = process.platform !== "linux";
   let chrome: Running | null = null; let browser: CdpBrowser | null = null;
   try {
     const port = await freePort();
@@ -291,7 +299,8 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       ...(process.platform === "linux" && !hasLinuxGpu() ? ["--enable-unsafe-swiftshader"] : []),
       ...(root() ? ["--no-sandbox"] : []),
       ...(limited ? ["--headless=new"] : []),
-      "about:blank",
+      // 처음 창은 늘 앞에 뜬다. 창 없이 켠 뒤 연결해서 연다.
+      quiet ? "--no-startup-window" : "about:blank",
     ];
     chrome = startProgram(options, port, env, executablePath, args);
     const { pid } = chrome;
@@ -299,6 +308,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     remember();
     let url: string | null = null;
     for (const until = Date.now() + START_TIMEOUT_MS; !url && Date.now() < until;) {
+      if (chrome.ended()) log.warn("브라우저가 켜지자마자 꺼졌습니다", { how: chrome.how?.() });
       if (chrome.ended()) throw new Error("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
       url = await endpoint(port);
       if (!url) await sleep(100);
@@ -310,11 +320,12 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     cdp.on("Browser.downloadWillBegin", onDownload);
     await cdp.send("Browser.setDownloadBehavior", { behavior: "deny", eventsEnabled: true });
     const running = chrome; const connected = browser; const context = browser.contexts()[0];
+    if (quiet) await context.newPage(QUIET_WINDOW);
     // headless 실행 등으로 HeadlessChrome 표기가 붙으면 실제 Chrome Client Hints를 유지한 채 UA만 정리한다.
     await applyCleanUserAgent(context).catch((error) => log.warn("UA 표기를 정리하지 못했습니다", { error }));
     if (screen) await fillScreen(context).catch((error) => log.warn("창 크기를 가상 화면에 맞추지 못했습니다", { error }));
     return {
-      context, limited, ...everyPage(context),
+      context, limited, ...everyPage(context, quiet),
       close: async () => { const clean = await closeChrome(running, connected, profile); screen?.kill(); fs.rmSync(path.join(profile, PORT_FILE), { force: true }); return clean; },
     };
   } catch (error) {

@@ -64,6 +64,8 @@ interface Session {
   viewers: Set<number>;
   viewport: BrowserViewport;
   device: BrowserDevice;
+  // 숨은 채로 그리게 한 연결(#355)
+  behind: CDPSession | null;
   frameAck: (() => void) | null;
   stopFrames: (() => Promise<void>) | null;
   castQueue: Promise<unknown>;
@@ -813,7 +815,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites): Promise<Session> {
     const { context } = launched;
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -908,7 +910,8 @@ export class ChatBrowserService {
     session.page = page;
     session.cdp = null;
     // 확인창이 떠 있는 탭에서는 bringToFront·Emulation 명령이 확인창을 닫을 때까지 답하지 않아 탭 전환이 막힌다.
-    if (session.dialog?.page !== page) await this.untilDialog(session, page.bringToFront().catch(() => undefined));
+    // 사람이 쓰는 화면에서는 창이 앞으로 나와 하던 일을 끊으므로, 가려진 탭을 applyViewport에서 그대로 그린다(#355).
+    if (!session.launched.quiet && session.dialog?.page !== page) await this.untilDialog(session, page.bringToFront().catch(() => undefined));
     await this.cast(session);
     void previous?.detach().catch(() => undefined);
   }
@@ -934,12 +937,14 @@ export class ChatBrowserService {
     if (session.page !== page) return cdp;
     session.cdp = cdp;
     if (session.dialog?.page !== page) {
+      const behind = await this.drawBehind(session, page, cdp);
       if (session.device === "fit" && !session.launched.attached) {
         // 기본 모드에서는 개발자도구 기기 에뮬레이션을 끄고 실제 창 크기를 뷰포트에 맞춘다(#342).
         await this.untilDialog(session, cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined));
-        if (session.viewers.size && !session.launched.limited) {
-          await this.untilDialog(session, this.resizeWindowToViewport(page, cdp, width, height).catch(() => undefined));
-        } else if (session.viewers.size && session.launched.limited) {
+        // 고르지 않은 탭은 창 크기를 바꿔도 따라오지 않는다.
+        if (session.viewers.size && !session.launched.limited && !behind) {
+          await this.untilDialog(session, this.resizeWindowToViewport(page, cdp, width, height, session.launched.quiet).catch(() => undefined));
+        } else if (session.viewers.size) {
           await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
         }
       } else {
@@ -949,14 +954,37 @@ export class ChatBrowserService {
     return cdp;
   }
 
-  // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다.
-  private async resizeWindowToViewport(page: Page, cdp: CDPSession, width: number, height: number): Promise<void> {
-    const chromeFrame = await page.evaluate(() => ({
-      dx: Math.max(0, window.outerWidth - window.innerWidth),
-      dy: Math.max(0, window.outerHeight - window.innerHeight),
-    })).catch(() => ({ dx: 0, dy: 88 }));
+  // 창을 앞으로 꺼내지 않고 가려진 탭을 그리게 한다(#355). 페이지가 연 새 탭이 덮었거나, 창을 최소화했거나, 쓰던 브라우저의 탭일 때다.
+  // 이 연결을 끊으면 원래대로 돌아간다. 그렇게 했으면 true다.
+  private async drawBehind(session: Session, page: Page, cdp: CDPSession): Promise<boolean> {
+    if (session.behind === cdp) return true;
+    if (!session.launched.quiet) return false;
+    const hidden = (): Promise<boolean> => page.evaluate(() => document.visibilityState === "hidden").catch(() => false);
+    let needed = Boolean(session.launched.attached);
+    await this.untilDialog(session, (async () => {
+      // 갓 열린 탭은 잠깐 숨은 것으로 나온다.
+      if (!needed && await hidden()) { await new Promise((resolve) => setTimeout(resolve, 200)); needed = await hidden(); }
+      if (needed) await cdp.send("Emulation.setFocusEmulationEnabled", { enabled: true });
+    })().catch(() => undefined));
+    if (needed) session.behind = cdp;
+    return needed;
+  }
+
+  // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다. keepPlace면 창을 옮기지 않는다.
+  private async resizeWindowToViewport(page: Page, cdp: CDPSession, width: number, height: number, keepPlace: boolean): Promise<void> {
+    const measure = () => page.evaluate(() => ({
+      dx: Math.max(0, window.outerWidth - window.innerWidth), dy: Math.max(0, window.outerHeight - window.innerHeight),
+      width: window.innerWidth, height: window.innerHeight,
+    })).catch(() => ({ dx: 0, dy: 88, width: 0, height: 0 }));
     const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
-    await cdp.send("Browser.setWindowBounds", { windowId, bounds: { left: 0, top: 0, width: width + chromeFrame.dx, height: height + chromeFrame.dy } });
+    let now = await measure();
+    // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라져, 바뀐 크기를 보고 한 번 더 맞춘다(#355).
+    for (let tries = keepPlace ? 2 : 1; tries > 0 && !(keepPlace && now.width === width && now.height === height); tries -= 1) {
+      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...(keepPlace ? {} : { left: 0, top: 0 }), width: width + now.dx, height: height + now.dy } });
+      if (!keepPlace) return;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      now = await measure();
+    }
   }
 
   // 지금 탭과 크기로 장면 보내기를 맞춘다. 보는 화면이 없으면 멈춘다. 겹쳐 부르면 이중으로 보내므로 차례로 한다.

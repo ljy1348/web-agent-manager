@@ -31,6 +31,15 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
 
+  // 고른 탭이 보이고, 바뀐 화면이 오고, 누르면 받는지
+  const drawsAndPresses = async (session: any, page: any): Promise<void> => {
+    expect(session.page).toBe(page); expect(await page.evaluate(() => document.visibilityState)).toBe("visible");
+    await page.evaluate(() => { document.body.innerHTML = "<button style='position:fixed;left:0;top:0;width:200px;height:200px' onclick='document.title=`눌림`'>0</button>"; let count = 0; setInterval(() => { document.querySelector("button")!.textContent = String(count += 1); }, 50); });
+    const before = frames.length; await until(() => frames.length > before + 3);
+    service.input(1, { kind: "mouse", type: "down", x: 50, y: 50, button: "left", clicks: 1 }); service.input(1, { kind: "mouse", type: "up", x: 50, y: 50, button: "left", clicks: 1 });
+    await vi.waitFor(async () => expect(await page.title()).toBe("눌림"), { timeout: 5_000 });
+  };
+
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl, executable: () => executable,
@@ -1091,6 +1100,32 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       await expect(service.attach(1, "firefox", 1)).rejects.toThrow("Chrome과 Edge");
     } finally { chrome.kill("SIGKILL"); await new Promise((resolve) => setTimeout(resolve, 300)); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
   }, 60_000);
+
+  it("쓰던 브라우저의 탭을 바꿀 때 창을 앞으로 꺼내지 않고, 고른 탭을 그리고 누른다 (#355)", async () => {
+    const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wam-daily-"));
+    const chrome = spawn(executable!, ["--headless=new", "--no-sandbox", `--user-data-dir=${profile}`, "--remote-debugging-port=0", "--no-first-run", local], { stdio: "ignore" });
+    try {
+      const portFile = path.join(profile, "DevToolsActivePort");
+      await until(() => fs.existsSync(portFile) && fs.readFileSync(portFile, "utf8").includes("\n/"));
+      attachUrl = `ws://127.0.0.1:${fs.readFileSync(portFile, "utf8").split("\n").join("")}`;
+      await service.attach(1, "chrome", 1); await service.view(1, { width: 700, height: 500, scale: 1 }); await service.command(1, "newTab");
+      const session = (service as any).sessions.get(1);
+      for (const [index, page] of session.launched.pages().entries()) {
+        page.bringToFront = vi.fn(async () => undefined); await service.command(1, "selectTab", index); await drawsAndPresses(session, page); expect(page.bringToFront).not.toHaveBeenCalled();
+      }
+    } finally { await service.close(1); chrome.kill("SIGKILL"); await new Promise((resolve) => setTimeout(resolve, 300)); fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); }
+  }, 40_000);
+
+  it("페이지가 연 새 탭에서 앞 탭으로 돌아오면 그 탭을 그리고 누른다. 사람이 쓰는 화면에서는 창을 앞으로 꺼내지 않는다 (#355)", async () => {
+    await service.open(1, local, 1); await service.view(1, { width: 700, height: 500, scale: 1 });
+    const session = (service as any).sessions.get(1); const first = session.page; first.bringToFront = vi.fn(first.bringToFront.bind(first));
+    await first.click("text=새 창"); await until(() => last().tabs.length === 2 && session.page !== first);
+    await service.command(1, "selectTab", 0); await service.view(1, { width: 640, height: 480, scale: 1 });
+    await drawsAndPresses(session, first);
+    await until(() => frames.at(-1)?.width === 640);
+    expect(first.bringToFront).toHaveBeenCalledTimes(session.launched.quiet ? 0 : 1);
+    expect(session.launched.quiet).toBe(process.platform !== "linux");
+  }, 40_000);
 
   it("서버가 갑자기 꺼져 남은 크롬은 서버가 다시 켜질 때와 기록을 지울 때 닫는다 (#318)", async () => {
     await service.open(1, `${local}/login`, 1);

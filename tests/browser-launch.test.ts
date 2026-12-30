@@ -53,6 +53,16 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     } finally { await browser.close(); }
   }, 60_000);
 
+  // 맥의 시험은 창 없이 켜므로(quietBrowser) 창의 자리를 볼 수 없다.
+  it.runIf(process.platform === "win32")("사람이 쓰는 화면에서는 탭마다 창을 화면 밖에 열어, 탭을 고르지 않아도 모두 그린다 (#355)", async () => {
+    const browser = await launch("quiet");
+    try {
+      expect(browser.quiet).toBe(true); expect(browser.pages()).toHaveLength(1);
+      const pages = [browser.pages()[0], await browser.newPage()];
+      for (const page of pages) expect(await page.evaluate(() => [document.visibilityState, screenX < -10_000, outerWidth > 1_000])).toEqual(["visible", true, true]);
+    } finally { await browser.close(); }
+  }, 60_000);
+
   it.skipIf(!hasScreen)("WAM 언어 설정에 맞춰 브라우저 언어와 Accept-Language를 설정한다 (#342)", async () => {
     const ko = await launch("lang-ko", { language: "ko" });
     try {

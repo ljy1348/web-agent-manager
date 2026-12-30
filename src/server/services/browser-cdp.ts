@@ -1244,8 +1244,9 @@ export class CdpContext extends EventEmitter {
     this.emit("close");
   }
 
-  async newPage(): Promise<CdpPage> {
-    const { targetId } = await this.connection.send<{ targetId: string }>("Target.createTarget", { url: "about:blank" });
+  // 새 탭을 연다. options는 Target.createTarget에 그대로 넘긴다.
+  async newPage(options: Record<string, unknown> = {}): Promise<CdpPage> {
+    const { targetId } = await this.connection.send<{ targetId: string }>("Target.createTarget", { url: "about:blank", ...options });
     const existing = this.pagesByTarget.get(targetId);
     if (existing) return existing;
     const page = await this.attachTarget({ targetId, type: "page", url: "about:blank" }, !this.noDefaults);
