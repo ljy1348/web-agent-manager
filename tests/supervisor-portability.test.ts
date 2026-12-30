@@ -140,6 +140,26 @@ describe.skipIf(WINDOWS)("프로덕션 서버 supervisor 이식성", () => {
     } finally { const ended = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await ended; rmSync(root, { recursive: true, force: true }); }
   }, 60_000);
 
+  it.each([
+    // 연속 세 번보다 오래 답이 늦어도 정한 시간 안에 돌아오면 끄지 않는다.
+    { name: "바빠서 답이 늦은 서버", after: "const end = Date.now() + 14_000; while (Date.now() < end);", busy: "60", restarts: false },
+    { name: "끝내 답하지 않는 서버", after: "while (true);", busy: "5", restarts: true },
+    { name: "문만 닫힌 채 남은 서버", after: "server.close(); server.closeAllConnections(); setInterval(() => {}, 1000);", busy: "600", restarts: true },
+  ])("$name을 구분한다 (#356)", async ({ after, busy, restarts }) => {
+    const root = mkdtempSync(path.join(tmpdir(), "wam-supervisor-busy-")); const port = await allocatePort();
+    const entry = path.join(root, "dist/server/src/server"); mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(root, "package.json"), `{"type":"module"}`);
+    writeFileSync(path.join(entry, "index.js"), `import http from "node:http"; const server = http.createServer((q, r) => r.end("ok")); server.listen(${port}, "127.0.0.1"); setTimeout(() => { console.log("막힘"); ${after} console.log("풀림"); }, 3000);`);
+    const child = spawn("bash", ["scripts/run-server-supervised.sh"], { stdio: "ignore", env: { ...process.env, WAM_APP_DIR: root, WAM_RUN_DIR: path.join(root, "run"), WAM_NODE_BIN: process.execPath, WEB_AGENT_MANAGER_PORT: String(port), WAM_HEALTH_INTERVAL: "1", WAM_BUSY_TIMEOUT: busy } });
+    try {
+      const file = path.join(root, "run/server.log"); const read = (): string => existsSync(file) ? readFileSync(file, "utf8") : "";
+      const until = Date.now() + 40_000; const done = restarts ? "정리 후 재시작한다" : "풀림";
+      while (!read().includes(done) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(read()).toContain(done);
+      if (!restarts) { await new Promise((resolve) => setTimeout(resolve, 3_000)); expect(read()).toContain("응답이 늦다"); expect(read()).not.toContain("정리 후 재시작한다"); }
+    } finally { const ended = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await ended; rmSync(root, { recursive: true, force: true }); }
+  }, 60_000);
+
   it("curl이 PATH에 없어도 헬스에 응답하는 서버를 기동 실패로 죽이지 않는다", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "wam supervisor curl "));
     const scripts = path.join(root, "scripts");
