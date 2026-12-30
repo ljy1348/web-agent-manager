@@ -9,6 +9,7 @@ import type { ApprovalHint, ProviderAdapter, ProviderLaunch, QuestionStep, TmuxI
 import { currentRolloutFile } from "../providers/codex-rollout-file";
 import type { AuthUser, ChatRecord, CliQueueState, Provider } from "../../shared/types";
 import type { CliPromptAutomation } from "./cli-prompt-automation";
+import { startupBlockerMessage } from "../providers/startup-screen";
 import type { RealtimeHub } from "./realtime";
 import type { ApprovalService, PlanReview, TerminalPrompt } from "./approval";
 import type { Notifier } from "./notifier";
@@ -1279,6 +1280,7 @@ export class SessionManager {
     const deadline = Date.now() + 15_000;
     let lastAutoApprovalKickAt = 0;
     let menuSince = 0;
+    let startupSince = 0;
     while (Date.now() < deadline) {
       const terminal = this.terminals.get(chatId);
       const exit = terminal ? undefined : this.exits.get(chatId);
@@ -1309,6 +1311,11 @@ export class SessionManager {
       if (pendingMenu) {
         throw new Error("지금은 승인 요청이 떠 있어 입력을 보낼 수 없습니다. 승인 카드에서 먼저 처리해주세요.");
       }
+      // 로그인·약관·첫 설정 화면도 저절로 닫히지 않는다. 켜지면서 잠깐 스치는 화면은 넘긴다(#258).
+      const blocker = terminal ? adapter.readStartupBlocker?.(snapshot) ?? null : null;
+      if (!blocker) startupSince = 0;
+      else if (!startupSince) startupSince = Date.now();
+      else if (Date.now() - startupSince >= CLI_MENU_NOTICE_MS) throw new Error(startupBlockerMessage(adapter.displayLabel, blocker));
       // 승인 카드가 없는 선택 창은 저절로 닫히지 않는다. 15초를 기다리지 않고 바로 알린다(#205).
       if (!terminal || !adapter.isMenuOpen?.(snapshot)) menuSince = 0;
       else if (!menuSince) menuSince = Date.now();
@@ -1316,7 +1323,7 @@ export class SessionManager {
         throw new Error(`${adapter.displayLabel}가 선택 창을 띄우고 있어 메시지를 보내지 않았습니다. 터미널 탭에서 고르거나 Esc로 닫은 뒤 다시 보내주세요.`);
       }
       const initializing = adapter.isInitializing?.(snapshot) ?? false;
-      if (terminal && !initializing && (adapter.isReady(`${buffered}\n${snapshot}`) || hasPromptBox(adapter, snapshot))) {
+      if (terminal && !initializing && !blocker && (adapter.isReady(`${buffered}\n${snapshot}`) || hasPromptBox(adapter, snapshot))) {
         const current = this.database.prepare("SELECT status FROM chats WHERE id = ?").get(chatId) as { status: string } | undefined;
         if (current?.status === "error") this.setStatus(chatId, "running", null);
         return terminal;

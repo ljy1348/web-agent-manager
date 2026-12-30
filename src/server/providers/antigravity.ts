@@ -11,6 +11,7 @@ import { endBackgroundCommand, endBackgroundTask, startBackgroundCommand, startB
 import type { UsageRecord } from "../../shared/types";
 import { extractContent, fallbackId } from "./history-utils";
 import { stripAnsi } from "../core/security";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { ANTIGRAVITY_PRIMARY_WINDOW, collectAntigravityModelOptions, collectAntigravityUsage } from "./antigravity-usage-collector";
 import { isAntigravityUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 
@@ -679,8 +680,14 @@ export class AntigravityAdapter implements ProviderAdapter {
     return { markBusy: markBusy && !context.isTurnEnd, clearBusy: context.isTurnEnd, notifyCompletion: context.isTurnEnd };
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("antigravity", output);
+  }
+
   // 입력 대기 상태인지 판정한다. 맨 아래 줄이 "? for shortcuts"이고 입력창이 비어 있어야 한다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     const lines = screenLines(output);
     if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return false;
     if (!/^\s*\?\s+for shortcuts\b/.test(lastLine(lines))) return false;
@@ -714,6 +721,7 @@ export class AntigravityAdapter implements ProviderAdapter {
 
   // 입력창(맨 아래 두 가로줄 사이)의 미전송 텍스트를 읽는다. 메뉴·승인처럼 입력창 구조가 아니면 null이다.
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = screenLines(output);
     if (trustPrompt(lines) || quotaLimitPrompt(lines) || approvalPrompt(lines)) return null;
     let end = lines.length - 1;
@@ -744,6 +752,7 @@ export class AntigravityAdapter implements ProviderAdapter {
 
   // 폴더 신뢰, 쿼터 한도 모달, 번호 메뉴를 감지하고 명시적인 실행 승인만 자동 처리 대상으로 표시한다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = screenLines(output);
     const trust = trustPrompt(lines);
     if (trust) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trust.yes - 8), trust.no + 1).join("\n").trim() };

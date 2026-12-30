@@ -19,6 +19,7 @@ import { isCodexUsageKeepalivePrompt } from "../../shared/usage-keepalive";
 import { collectCodexModelOptions, collectCodexUsage } from "./codex-usage-collector";
 import { findExecutable } from "../services/agent-integration";
 import { readShellModeDraft } from "./shell-mode";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 
 // Codex가 세션 시작 시 AGENTS.md 등 프로젝트 지침을 첫 user 턴으로 자동 주입할 때 붙이는 고정 헤더.
 const PROJECT_INSTRUCTIONS_MARKER = /^#\s+[\w.-]+\.md instructions\b/i;
@@ -1053,8 +1054,14 @@ export class CodexAdapter implements ProviderAdapter {
     return { markBusy, clearBusy: context.isTurnEnd, notifyCompletion };
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("codex", output);
+  }
+
   // Codex TUI가 입력 가능한 상태인지 판정한다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     return isCodexReady(output);
   }
 
@@ -1084,6 +1091,7 @@ export class CodexAdapter implements ProviderAdapter {
 
   // Codex도 Claude·Grok과 같은 미전송 초안 덮어쓰기 계약을 제공한다.
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     return readCodexPromptDraft(output);
   }
 
@@ -1151,6 +1159,7 @@ export class CodexAdapter implements ProviderAdapter {
   // 빈 줄이 남아있으면 그 빈 줄들이 그대로 "마지막 N줄"이 되어 실제 내용을 통째로 놓친다 — 줄로
   // 자르기 전에 끝의 빈 줄부터 먼저 제거해야 한다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const tailLines = stripAnsi(output).slice(-5000).replace(/\s+$/, "").split("\n").slice(-15);
     const usageLimitSummary = detectCodexUsageLimit(tailLines);
     if (usageLimitSummary) return { requestType: "rate_limit_options", summary: usageLimitSummary };

@@ -489,6 +489,27 @@ describe("입력창에 남은 초안 덮어쓰기", () => {
     expect(database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running", busy: 0 });
     database.close();
   });
+
+  it("CLI의 첫 실행 화면은 시간이 다 될 때까지 기다리지 않고 바로 이유를 알리며, 스치는 화면은 기다렸다 보낸다(#258)", async () => {
+    const { database, manager, chatId, adapter, setScreen } = buildManager("startup", "claude", draftReader);
+    adapter.readStartupBlocker = (output: string) => output.trim() === "startup" ? "setup" : null;
+
+    const sending = manager.sendPrompt(chatId, "보내면 안 되는 입력", null).then(() => null, (error: Error) => error);
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect((await sending)?.message).toContain("첫 설정이 끝나지 않아");
+    expect(tmuxMocks.pastePromptToTmux).not.toHaveBeenCalled();
+    expect(database.prepare("SELECT status, busy FROM chats WHERE id = ?").get(chatId)).toEqual({ status: "running", busy: 0 });
+
+    tmuxMocks.pastePromptToTmux.mockImplementation(() => setScreen("draft"));
+    tmuxMocks.sendTmuxEnter.mockImplementation(() => setScreen("busy"));
+    const retry = manager.sendPrompt(chatId, "다시 보낸 입력", null);
+    await vi.advanceTimersByTimeAsync(800);
+    setScreen("ready");
+    await vi.advanceTimersByTimeAsync(3_000);
+    await retry;
+    expect(tmuxMocks.pastePromptToTmux).toHaveBeenCalledTimes(1);
+    database.close();
+  });
 });
 
 describe("위임 채팅 origin 승격", () => {

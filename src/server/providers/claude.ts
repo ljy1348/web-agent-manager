@@ -14,6 +14,7 @@ import type { UsageRecord, UsageWindow } from "../../shared/types";
 import { attachTurnTokenUsage, extractContent, fallbackId, fileChangeDiff } from "./history-utils";
 import { stripAnsi, stripWindowsVerbatimPrefix } from "../core/security";
 import { readShellModeDraft } from "./shell-mode";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { isExpiredResetTime } from "./usage-utils";
 import { USAGE_KEEPALIVE_PROMPT } from "../../shared/usage-keepalive";
 import { collectClaudeModelOptions, collectClaudeUsage } from "./claude-usage-collector";
@@ -1120,8 +1121,14 @@ export class ClaudeAdapter implements ProviderAdapter {
     return hidden;
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("claude", output);
+  }
+
   // Claude TUI가 입력 가능한 상태인지 판정한다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     return isClaudeReady(output);
   }
 
@@ -1136,6 +1143,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     return readClaudePromptDraft(output);
   }
 
@@ -1209,6 +1217,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 기다리는 중"이라며 막힘). 그래서 "Enter selection [1-3]:" 줄이 화면에서 가장 최근 것인지, 즉
   // 그 뒤에 응답 생성/대기 표시가 없는지까지 확인해야 지금도 실제로 떠 있는 프롬프트로 본다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
     const tailText = lines.slice(-18).join("\n");
     // "Enter y/n:"만 단순히 화면에 있는지 봐서는 안 된다 — 이 문구 자체가 이 기능을 설명하는 우리

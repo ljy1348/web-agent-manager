@@ -1,3 +1,4 @@
+import type { StartupBlocker } from "./startup-screen";
 import type { OpenElsewhere } from "../../shared/cross-session";
 import type { CliSendNowKey } from "./cli-queue";
 import type { Provider, UsageRecord } from "../../shared/types";
@@ -342,6 +343,8 @@ export interface ProviderAdapter {
   // parseModelOptions용 TUI를 연다.
   collectModelOptions?: ProviderModelOptionsCollector;
   detectApproval(output: string): ApprovalHint | null;
+  // 로그인·약관·첫 설정처럼 대화를 시작하기 전에 사용자의 답을 기다리는 화면인지 본다(#258).
+  readStartupBlocker?(output: string): StartupBlocker | null;
   // 터미널 플랜 사이드바 등 디스크 초안 파일이 있는 경우 전체 마크다운 본문을 읽는다.
   // CLI가 빈 입력창에 미리 제안한 다음 말을 읽는다. ghost는 화면에서 옅은 글씨로 확인된 글이다(#228).
   readPromptSuggestion?(screen: string, ghost: string | null): string | null;

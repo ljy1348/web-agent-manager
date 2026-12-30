@@ -9,6 +9,7 @@ import { stripAnsi } from "../core/security";
 import { isExpiredResetTime } from "./usage-utils";
 import { collectGrokModelOptions, collectGrokUsage } from "./grok-usage-collector";
 import { readShellModeDraft } from "./shell-mode";
+import { readStartupBlocker, type StartupBlocker } from "./startup-screen";
 import { grokSendNowKey, readGrokCliQueue, type CliSendNowKey } from "./cli-queue";
 import type { OpenElsewhere } from "../../shared/cross-session";
 import { isSameProcessAlive } from "../core/process-alive";
@@ -623,9 +624,15 @@ export class GrokAdapter implements ProviderAdapter {
     return { markBusy: markBusy && !context.isTurnEnd, clearBusy: context.isTurnEnd, notifyCompletion: context.isTurnEnd };
   }
 
+  // 첫 실행 화면에는 채팅 입력을 넣지 않고 승인 카드로도 만들지 않는다(#258).
+  readStartupBlocker(output: string): StartupBlocker | null {
+    return readStartupBlocker("grok", output);
+  }
+
   // Grok TUI가 입력 가능한 상태인지 판정한다. 승인 화면에는 입력창이 없고, 응답 생성 중에는 상태줄에
   // 취소 안내(Esc:cancel)가 함께 뜬다.
   isReady(output: string): boolean {
+    if (this.readStartupBlocker(output)) return false;
     const lines = grokScreenLines(output);
     if (readApprovalScreen(lines) || readGrokQuestion(lines) || readGrokPlan(lines)) return false;
     const tail = lines.slice(-4).join("\n");
@@ -653,6 +660,7 @@ export class GrokAdapter implements ProviderAdapter {
 
   // 입력창에 남은 미전송 텍스트를 읽는다. 승인 화면처럼 입력창 자체가 없는 화면이면 null.
   readPromptDraft(output: string): string | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = grokScreenLines(output);
     if (readApprovalScreen(lines) || readGrokQuestion(lines) || readGrokPlan(lines)) return null;
     const shellDraft = readShellModeDraft(output);
@@ -684,6 +692,7 @@ export class GrokAdapter implements ProviderAdapter {
   // 도구 실행 승인 화면을 감지한다. 제목("Allow Edit to ...?")과 선택지 문구는 도구마다 달라지므로,
   // 화면 맨 아래 푸터("1/4:select")와 라디오 선택지가 함께 있는 경우만 실제 승인 요청으로 본다.
   detectApproval(output: string): ApprovalHint | null {
+    if (this.readStartupBlocker(output)) return null;
     const lines = grokScreenLines(output);
     const trustIndex = grokTrustPromptIndex(lines);
     if (trustIndex >= 0) return { requestType: "trust_directory", summary: lines.slice(Math.max(0, trustIndex - 8), trustIndex + 1).join("\n").trim() };
