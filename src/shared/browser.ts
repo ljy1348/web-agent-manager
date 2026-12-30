@@ -89,6 +89,8 @@ export type MirrorInput =
   | { kind: "edit"; page: string; node: number; start: number; end: number; text: string; value: string; edit: number; enter?: "plain" | "shift" }
   // 목록에서 고른 순서나, 날짜처럼 이 기기의 고르는 창에서 정한 값
   | { kind: "choose"; page: string; node: number; value: string | number[] }
+  // 이 기기에서는 굴러갈 것이 없거나 페이지가 스스로 쓰는 휠(지도 확대). 원격의 같은 자리에서 돌린다.
+  | { kind: "roll"; page: string; node: number; rect: number; fx: number; fy: number; dx: number; dy: number }
   // 굴러간 위치. node가 0이면 문서이고, anchor는 화면에 보이던 요소와 그 위쪽 자리다.
   | { kind: "scroll"; page: string; node: number; x: number; y: number; anchor: [node: number, top: number] | null };
 
@@ -120,7 +122,7 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
     if (modifiers.some((modifier) => !MODIFIERS.has(modifier)) || !(KEYS.has(key) || (modifiers.includes("ControlOrMeta") && /^[a-z]$/.test(key)))) return null;
     return { kind: "key", key, modifiers };
   }
-  if (["node", "edit", "choose", "scroll"].includes(String(input.kind))) return parseMirrorInput(input, number);
+  if (["node", "roll", "edit", "choose", "scroll"].includes(String(input.kind))) return parseMirrorInput(input, number);
   const x = number("x", 10_000); const y = number("y", 10_000);
   if (x === null || y === null || x < 0 || y < 0) return null;
   if (input.kind === "wheel") {
@@ -138,9 +140,10 @@ function parseMirrorInput(input: Record<string, unknown>, number: (name: string,
   const { page } = input; const node = number("node", Number.MAX_SAFE_INTEGER); const button = (value: unknown): value is "left" | "right" | "middle" => ["left", "right", "middle"].includes(String(value));
   const count = (name: string): number | null => { const item = number(name, Number.MAX_SAFE_INTEGER); return item !== null && Number.isInteger(item) && item >= 0 ? item : null; };
   if (typeof page !== "string" || page.length > 200 || node === null || !Number.isInteger(node) || node < 0 || !node && input.kind !== "scroll") return null;
-  if (input.kind === "node") {
-    const rect = count("rect"); const fx = number("fx", 1_000); const fy = number("fy", 1_000);
-    if (rect === null || fx === null || fy === null || !["move", "down", "up", "tap"].includes(String(input.type)) || !button(input.button)) return null;
+  if (input.kind === "node" || input.kind === "roll") {
+    const rect = count("rect"); const fx = number("fx", 1_000); const fy = number("fy", 1_000); if (rect === null || fx === null || fy === null) return null;
+    if (input.kind === "roll") { const dx = number("dx", 10_000); const dy = number("dy", 10_000); return dx === null || dy === null ? null : { kind: "roll", page, node, rect, fx, fy, dx, dy }; }
+    if (!["move", "down", "up", "tap"].includes(String(input.type)) || !button(input.button)) return null;
     return { kind: "node", type: input.type as "tap", page, node, rect, fx, fy, button: input.button, clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(button(input.held) ? { held: input.held } : {}) };
   }
   if (input.kind === "edit") {

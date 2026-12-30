@@ -106,7 +106,13 @@ interface Session {
   mirror: PageMirror | null;
   assets: MirrorAssets;
   // 아직 처리를 시작하지 않은 스크롤. 같은 칸을 또 굴리면 마지막 위치만 남긴다.
-  queuedScroll: Extract<MirrorInput, { kind: "scroll" }> | null;
+  // 밀리면 합치는 조작. 위치는 마지막 것으로 바꾸고, 휠은 더한다.
+  queuedScroll: Extract<MirrorInput, { kind: "scroll" | "roll" }> | null;
+  // 직접 그린 화면이 누르고 있는 자리. 누른 요소가 사라졌거나 문서가 바뀌었어도 뗄 수 있게 한다.
+  pressing: { page: Page; x: number; y: number; button: "left" | "right" | "middle" } | null;
+  // 직접 그리는 화면이 없어진 뒤 기록기를 끌 때까지
+  // 마지막으로 로그인 칸인지 살핀 칸
+  lookedField: { key: string; at: number };
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
   frameAck: (() => void) | null;
@@ -480,7 +486,7 @@ export class ChatBrowserService {
   input(chatId: number, input: BrowserInput): void {
     const session = [...this.sessions.values()].find((item) => item.viewers.has(chatId));
     // 밀린 이동은 버려도 되지만 누름과 글자는 버리면 안 된다.
-    const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
+    const moving = (input.kind === "mouse" || input.kind === "node") && input.type === "move"; const rolling = input.kind === "wheel" || input.kind === "scroll" || input.kind === "roll"; const releasing = (input.kind === "mouse" || input.kind === "node") && input.type === "up";
     if (!session || (session.inputPending > 20 && moving)) return;
     this.touch(session);
     session.lastTouchedAt = Date.now();
@@ -495,11 +501,13 @@ export class ChatBrowserService {
     }
     const enqueue = (run: () => Promise<void>): void => { session.inputPending += 1; session.inputQueue = session.inputQueue.then(run).catch(() => undefined).finally(() => { session.inputPending -= 1; }); };
     // 누르거나 쓴 뒤의 휠은 그 앞의 휠과 합치지 않는다.
-    if (input.kind !== "scroll" && !moving) session.queuedScroll = null;
-    if (input.kind === "scroll") {
-      // 위치만 맞추면 되므로 밀린 것은 마지막 것으로 바꾼다.
+    if (!moving && input.kind !== "scroll" && input.kind !== "roll") session.queuedScroll = null;
+    if (input.kind === "scroll" || input.kind === "roll") {
       const { queuedScroll } = session;
-      if (queuedScroll?.node === input.node && queuedScroll.page === input.page) { Object.assign(queuedScroll, input); return; }
+      if (queuedScroll?.kind === input.kind && queuedScroll.node === input.node && queuedScroll.page === input.page) {
+        if (queuedScroll.kind === "roll" && input.kind === "roll") Object.assign(queuedScroll, input, { dx: queuedScroll.dx + input.dx, dy: queuedScroll.dy + input.dy }); else Object.assign(queuedScroll, input);
+        return;
+      }
       session.queuedWheel = null; const scroll = session.queuedScroll = { ...input };
       enqueue(() => { if (session.queuedScroll === scroll) session.queuedScroll = null; return this.applyMirrorInput(session, scroll); }); return;
     }
@@ -1055,7 +1063,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, queuedScroll: null, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", agentDevice: null, queuedWheel: null, queuedScroll: null, pressing: null, lookedField: { key: "", at: 0 }, mirrored: new Set(), mirror: null, assets: new MirrorAssets(), behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -1341,31 +1349,47 @@ export class ChatBrowserService {
   // 직접 그린 화면의 조작을 원격 페이지의 같은 요소에 한다(#376). 그사이 다른 문서로 넘어갔으면 버린다.
   private async applyMirrorInput(session: Session, input: MirrorInput): Promise<void> {
     const { page, mirror } = session;
-    if (session.dialog || !mirror || mirror.page !== page || page.documentKey() !== input.page) return;
+    if (session.dialog || !mirror || mirror.page !== page || page.documentKey() !== input.page) { if (input.kind === "node" && input.type === "up" && !session.dialog) await this.letGo(session); return; }
     if (input.kind === "scroll") { mirror.top = await mirror.call("scroll", input.node, input.x, input.y, input.anchor); return; }
     if (input.kind === "choose") { await mirror.call("choose", input.node, input.value); return; }
     if (input.kind === "edit") {
       // 고칠 곳을 고른 채로 넣어, 사람이 쓴 것과 같은 신호가 페이지에 가게 한다.
       const change = await mirror.call("edit", input.node, input.start, input.end, input.text, input.value, Boolean(input.enter));
       // 줄바꿈은 Enter를 눌러 넣는다. Enter로 보내는 사이트에서는 그대로 보내진다.
-      if (change) { await this.noteLogin(session); if (input.enter) await this.untilDialog(session, page.keyboard.press(input.enter === "shift" ? "Shift+Enter" : "Enter")); else if (change.text) await page.keyboard.insertText(change.text); else await page.keyboard.press("Backspace"); }
+      if (change) {
+        // 이어 쓰는 동안 글자마다 모든 틀을 살피지 않는다.
+        const key = `${input.page} ${input.node}`; const { lookedField } = session; if (lookedField.key !== key || Date.now() - lookedField.at > 5_000) { session.lookedField = { key, at: Date.now() }; await this.noteLogin(session); }
+        if (input.enter) await this.untilDialog(session, page.keyboard.press(input.enter === "shift" ? "Shift+Enter" : "Enter")); else if (change.text) await page.keyboard.insertText(change.text); else await page.keyboard.press("Backspace");
+      }
       const noted = mirror.call("edited", input.node, input.edit); if (session.dialog) noted.catch(() => undefined); else await noted; return;
+    }
+    if (input.kind === "roll") {
+      const at = await mirror.call("locate", input, false); if (!at) return;
+      // 얼마나 굴러갔는지는 페이지가 알려 줄 때까지 모른다.
+      mirror.top = null; await page.mouse.move(at.x, at.y); await this.untilDialog(session, page.mouse.wheel(at.x, at.y, input.dx, input.dy)); return;
     }
     // 처음 그리기 전에 누르면 크롬이 버린다. 자리를 찾은 뒤에 기다리면 그사이 배치가 바뀔 수 있어 먼저 기다린다.
     if (input.type === "down" || input.type === "tap") await page.waitForPaint();
     const at = await mirror.call("locate", { node: input.node, rect: input.rect, fx: input.fx, fy: input.fy }, input.type === "down" || input.type === "tap");
-    if (!at) return;
+    if (!at) { if (input.type === "up") await this.letGo(session); return; }
     mirror.top = at.top; const { button, clicks, held } = input;
+    if (input.type === "down") session.pressing = { page, x: at.x, y: at.y, button }; else if (input.type !== "move") session.pressing = null; else if (held && session.pressing) Object.assign(session.pressing, { x: at.x, y: at.y });
     await page.mouse.move(at.x, at.y, input.type === "up" ? button : held);
     // 누르는 순간 확인창이 뜨면 떼는 것은 확인창을 닫을 때까지 답이 없다. 기다리지 않는다.
     if (input.type === "down" || input.type === "tap") await this.untilDialog(session, page.mouse.down(at.x, at.y, { button, clickCount: clicks }));
     if (input.type === "up" || input.type === "tap") { const up = page.mouse.up(at.x, at.y, { button, clickCount: clicks }); if (session.dialog) { up.catch(() => undefined); return; } await this.untilDialog(session, up); if (!session.dialog) await mirror.call("report", input.node).catch(() => undefined); }
   }
 
+  // 누른 뒤에 그 요소를 찾을 수 없게 됐다. 마지막으로 있던 자리에서 뗀다. 떼지 않으면 원격에서는 계속 누르고 있는 것이 된다.
+  private async letGo(session: Session): Promise<void> {
+    const { pressing } = session; session.pressing = null; if (!pressing || pressing.page !== session.page) return;
+    await this.untilDialog(session, pressing.page.mouse.up(pressing.x, pressing.y, { button: pressing.button }));
+  }
+
   private async applyInput(session: Session, input: Exclude<BrowserInput, { kind: "wheel" }>): Promise<void> {
     const { page } = session;
     if (session.dialog) return;
-    if (input.kind === "node" || input.kind === "edit" || input.kind === "choose" || input.kind === "scroll") return this.applyMirrorInput(session, input);
+    if (input.kind === "node" || input.kind === "roll" || input.kind === "edit" || input.kind === "choose" || input.kind === "scroll") return this.applyMirrorInput(session, input);
     if (input.kind === "mouse") {
       // 떼는 자리까지는 누른 채 움직인다.
       await page.mouse.move(input.x, input.y, input.type === "up" ? input.button : input.held);
