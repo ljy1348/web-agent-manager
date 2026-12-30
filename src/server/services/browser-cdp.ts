@@ -309,8 +309,8 @@ export class CdpElementHandle {
   }
 
   // 이 요소에서 다른 요소를 찾는다. 없으면 null이다.
-  async find(fn: (element: Element) => Element | null): Promise<CdpElementHandle | null> {
-    const { result } = await this.session.send<{ result?: { objectId?: string } }>("Runtime.callFunctionOn", { objectId: this.objectId, functionDeclaration: `function() { return (${fn.toString()})(this); }`, returnByValue: false });
+  async find<Arg = undefined>(fn: (element: Element, arg: Arg) => Element | null, arg?: Arg): Promise<CdpElementHandle | null> {
+    const { result } = await this.session.send<{ result?: { objectId?: string } }>("Runtime.callFunctionOn", { objectId: this.objectId, functionDeclaration: `function() { return (${inPage(fn)})(this, ${JSON.stringify(arg)}); }`, returnByValue: false });
     return result?.objectId ? new CdpElementHandle(this.frame, result.objectId, this.session) : null;
   }
 
@@ -378,7 +378,7 @@ export class CdpFrame {
 
   async evaluateHandle<Arg = unknown>(fn: (arg: Arg) => unknown, arg?: Arg): Promise<CdpElementHandle | { asElement(): null; dispose(): Promise<void> }> {
     const contextId = await this.executionContextId();
-    const expression = typeof fn === "string" ? fn : `(${fn.toString()})(${arg === undefined ? "" : JSON.stringify(arg)})`;
+    const expression = typeof fn === "string" ? fn : `(${inPage(fn)})(${arg === undefined ? "" : JSON.stringify(arg)})`;
     const response = await this.session.send<{ result?: { objectId?: string; subtype?: string; type?: string }; exceptionDetails?: { text?: string } }>("Runtime.evaluate", {
       expression, ...(contextId !== undefined ? { contextId } : {}), returnByValue: false, awaitPromise: true,
     });
@@ -980,7 +980,7 @@ export class CdpPage extends EventEmitter {
     const [wanted, hit] = await Promise.all([node.backendNodeId, found].map((backendNodeId) => session.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId }).then(({ object }) => new CdpElementHandle(frame, object.objectId, session))));
     try {
       // 눌리는 요소가 맞는지와 그 이름을 한 번에 본다. 고른 요소 안의 틀에 있는 것이 눌리면 환경이 달라 견줄 수 없으므로, 그 요소는 번호로 직접 골라야 한다.
-      const seen = await session.send<{ result?: { value?: { value: T } | null } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(hit) { return (${pressesTarget.toString()})(this, hit) ? { value: (${read.toString()})(this, hit) } : null; }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value, () => null);
+      const seen = await session.send<{ result?: { value?: { value: T } | null } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(hit) { return (${pressesTarget.toString()})(this, hit) ? { value: (${inPage(read)})(this, hit) } : null; }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value, () => null);
       if (!seen) return null;
       let clear = true;
       const [point] = await this.toScreen(frame, [center], async (root, owner, at) => { if (await this.nodeAt(root, at) !== owner) clear = false; });
@@ -1439,8 +1439,8 @@ async function evaluateInSession<R, Arg = unknown>(session: CdpSession, fn: ((ar
   const expression = typeof fn === "string"
     ? fn
     : arg === undefined
-      ? `(${fn.toString()})()`
-      : `(${fn.toString()})(${JSON.stringify(arg)})`;
+      ? `(${inPage(fn)})()`
+      : `(${inPage(fn)})(${JSON.stringify(arg)})`;
   const response = await session.send<{ result?: { value?: R; type?: string; description?: string }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>("Runtime.evaluate", {
     expression, ...(contextId !== undefined ? { contextId } : {}), returnByValue: true, awaitPromise: true,
   });
@@ -1450,10 +1450,13 @@ async function evaluateInSession<R, Arg = unknown>(session: CdpSession, fn: ((ar
   return response.result?.value as R;
 }
 
+// 페이지에서 실행할 함수의 글. 개발 서버(tsx)는 안쪽 함수에 __name을 덧붙이므로 페이지에도 만들어 준다.
+export function inPage(fn: { toString(): string }): string { return `((__name) => (${fn.toString()}))((value) => value)`; }
+
 async function callFunctionOnObject<R, Arg = unknown>(session: CdpSession, objectId: string, fn: (element: Element, arg: Arg) => R, arg?: Arg): Promise<R> {
   const response = await session.send<{ result?: { value?: R }; exceptionDetails?: { text?: string; exception?: { description?: string } } }>("Runtime.callFunctionOn", {
     objectId,
-    functionDeclaration: `function(__arg) { return (${fn.toString()})(this, __arg); }`,
+    functionDeclaration: `function(__arg) { return (${inPage(fn)})(this, __arg); }`,
     arguments: [arg === undefined ? { unserializableValue: "undefined" } : { value: arg }],
     returnByValue: true,
     awaitPromise: true,
