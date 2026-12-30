@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
-import { ChatBrowserService } from "../src/server/services/chat-browser";
+import { ChatBrowserService, PressWatch } from "../src/server/services/chat-browser";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import type { BrowserState } from "../src/shared/browser";
 
@@ -98,6 +98,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         order: `<h1>주문서</h1><p id="ago">3분 전</p><p>합계 <b id="price">12,000원</b></p><div><p>받는 곳</p><button class="x">결제하기</button></div>`,
         timer: `<h1>주문서</h1><input type="button" class="x" value="결제하기 (299초)"><script>let n = 299; setInterval(() => { document.querySelector(".x").value = "결제하기 (" + --n + "초)"; }, 1000)</script>`,
         slowbanner: `<p id="ad">광고 0</p><h1>운동화</h1><button class="x">구매하기</button><script>let n = 0; setInterval(() => { ad.textContent = "광고 " + ++n; }, 3000)</script>`,
+        quick: `<div class="x card" style="cursor:pointer;width:200px;height:90px"><b class="w">운동화 A</b></div><div class="card">가방 B</div><script>const card = document.querySelector(".x"); card.onmouseenter = () => card.insertAdjacentHTML("beforeend", "<i>바로 구매</i>"); card.onmouseleave = () => card.querySelector("i").remove(); shift = () => { document.querySelector(".w").textContent = "가방 B"; }</script>`,
+        quicklink: `<a href="#" class="x" style="display:block;width:200px;height:90px;position:relative"><b class="w">운동화 A</b></a><script>const card = document.querySelector(".x"); card.onmouseenter = () => card.insertAdjacentHTML("beforeend", "<button style='position:absolute;inset:0'>바로 구매</button>"); card.onmouseleave = () => card.querySelector("button").remove()</script>`,
+        hovername: `<h1 class="w">글 가</h1><button class="x"><svg width="20" height="20"></svg></button><script>const x = document.querySelector(".x"); x.onmouseenter = () => x.setAttribute("aria-label", "영구 삭제"); x.onmouseleave = () => x.removeAttribute("aria-label")</script>`,
+        chat: `<h1 class="w">라이브</h1><div id="talk"><p>첫 글</p></div><button class="x">구매하기</button><script>let n = 0; setInterval(() => { const line = document.createElement("p"); line.textContent = "대화 " + ++n; talk.append(line); }, 1000)</script>`,
+        sold: `<h1 class="w">운동화</h1><div class="x" style="cursor:pointer">구매하기 <i>가나님이 샀어요</i></div><script>let n = 0; setInterval(() => { document.querySelector("i").textContent = String.fromCharCode(44032 + 97 * ++n, 45208 + 55 * n) + "님이 샀어요"; }, 1000)</script>`,
+        rowhover: `<style>.r{height:40px} .r .x{visibility:hidden} .r:hover .x{visibility:visible}</style><div class="r"><b class="w">글 가</b> <button class="x">삭제</button></div><div class="r">글 나</div>`,
+        rowgone: `<style>.r{height:40px} .r .x{display:none} .r:hover .x{display:inline}</style><div class="r"><b class="w">글 가</b> <button class="x">삭제</button></div><div class="r">글 나</div>`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
@@ -385,6 +392,53 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       expect(await act).toBe("눌림"); expect(taps).toBeLessThan(4);
     }
   }, 120_000);
+
+  outside("마우스를 올려야 나타나는 위험한 단추는 마우스가 떠나도 카드에 남고, 허용하면 누른다 (#342)", async () => {
+    let site = true;
+    for (const [scene, risk, item] of [["quick", "구매", "운동화 A"], ["quicklink", "구매", "운동화 A"], ["hovername", "삭제", "글 가"], ["rowhover", "삭제", "글 가"], ["rowgone", "삭제", "글 가"]]) for (const over of [false, true]) {
+      if (over) await sleep(100);
+      const { page, act } = await askOn(scene, site); site = false; expect(last().approval!.summary, scene).toContain(risk);
+      // 휴대폰에서는 화면을 굴리기만 해도 마우스가 옮겨진다. 다시 와서 멈춰 있기도 한다.
+      await page.mouse.move(600, 500); await sleep(1_400); if (over) { await page.mouse.move(60, 20); await sleep(1_400); }
+      expect(last().approval!.summary, scene).toContain(risk); expect(last().approval!.summary, scene).toContain(item);
+      let taps = 0; const done = act.then(() => true); while (!await Promise.race([done, sleep(150).then(() => false)])) if (last().approval) { await approve(); taps += 1; }
+      expect(await act, `${scene} ${over}`).toBe("눌림"); expect(taps, scene).toBeLessThan(3);
+    }
+  }, 120_000);
+
+  outside("견준 뒤 마우스를 올리는 사이에 목록이 밀려도 다른 항목을 누르지 않는다 (#342)", async () => {
+    let site = true;
+    for (const scene of ["fares", "posts", "quick"]) {
+      const { page, act } = await askOn(scene, site); site = false; const move = page.mouse.move;
+      page.mouse.move = async (...args: unknown[]) => { page.mouse.move = move; await move(...args); await page.evaluate(() => (window as any).shift()); };
+      const old = last().approval!.id; await approve(); await refuseNew(old); expect(await act, scene).toBe("denied"); expect(await page.title(), scene).toBe("그대로");
+    }
+  }, 60_000);
+
+  outside("줄이 계속 늘어나는 대화나 단추 안에서 바뀌는 이름이 있어도 허용하면 누른다 (#342)", async () => {
+    let site = true;
+    for (const scene of ["chat", "sold"]) for (const wait of [300, 2_300, 4_700]) {
+      const { act } = await askOn(scene, site); site = false; expect(last().approval!.summary, scene).toContain("계속 바뀌는 글: "); await sleep(wait);
+      await approve(); expect(await act, scene).toBe("눌림");
+    }
+  }, 60_000);
+
+  outside("요청 하나가 답을 기다리는 시간은 다시 물어도 늘지 않는다 (#342)", async () => {
+    const { page, act } = await askOn("deal", true); const session = (service as any).sessions.get(1); const { id } = last().approval!;
+    expect(session.askUntil - Date.now()).toBeLessThan(35_000); session.askUntil = 0;
+    await page.evaluate(() => { document.querySelector(".w")!.textContent = "특가 상품 1"; }); try { service.decide(1, id, true, 1); } catch { await approve(); }
+    // 새 카드는 남기고 바로 답한다. 허용한 뒤 다시 부르면 누른다.
+    expect(await act).toMatch(/waiting_for_user|눌림/); if (await page.title() === "그대로") { await approve(); expect((await service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }) as any).title).toBe("눌림"); }
+  }, 60_000);
+
+  it("읽는 데 오래 걸려 드물게 본 화면에서도 시계를 알아본다 (#342)", () => {
+    vi.useFakeTimers();
+    try {
+      const at = (text: string): any => ({ id: "1", names: ["구매"], nameless: false, around: { "/1/1": text, "/2/1": "운동화" }, at: "/3", label: "구매" }); const watch = new PressWatch(at("0"));
+      for (let n = 1; n <= 6; n += 1) { vi.advanceTimersByTime(6_600); watch.see(at(String(n))); } expect([...watch.target().moving]).toEqual(["/1/1"]);
+      for (let n = 0; n < 4; n += 1) watch.miss(); expect(watch.target().moving.size).toBe(0);
+    } finally { vi.useRealTimers(); }
+  });
 
   outside("둘레의 글이 몇 초에 한 번 바뀌어도 허용이 버려지지 않는다 (#342)", async () => {
     let site = true;

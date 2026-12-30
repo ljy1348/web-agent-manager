@@ -46,6 +46,11 @@ export function isRiskyLabel(label: string): boolean {
   return RISKY_LABEL.test(label);
 }
 
+// 이름에 든 위험한 말. 이름은 남은 시간처럼 바뀌는 글이 섞이기도 해 말로 견준다.
+export function riskyWords(labels: readonly string[]): string[] {
+  return [...new Set(labels.flatMap((label) => label.match(new RegExp(RISKY_LABEL, "gi")) ?? []).map((word) => word.toLowerCase()))];
+}
+
 // 주소창과 에이전트가 준 주소를 정리한다. 파일과 브라우저 내부 주소, WAM 자신은 열지 않는다.
 export function normalizeBrowserUrl(input: unknown, ownUrls: readonly string[]): string {
   const text = typeof input === "string" ? input.trim() : "";

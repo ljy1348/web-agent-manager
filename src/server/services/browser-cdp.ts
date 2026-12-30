@@ -44,6 +44,11 @@ type PressReader<T> = (element: Element, hit?: Element) => T;
 // 누를 자리와, 그때 읽은 값
 interface ClickTarget<T> { point: Point; value: T }
 
+// 누르기 바로 앞에서 보니 누르려던 것이 아니어서 누르지 않았다.
+export class PressRefused extends Error {
+  constructor() { super("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요."); }
+}
+
 interface PendingCall {
   resolve: (value: unknown) => void;
   reject: (error: Error) => void;
@@ -503,13 +508,34 @@ export class CdpLocator {
   // 요소를 화면에 보이게 하고 누를 자리를 정한다. 다른 요소가 덮고 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 오류를 낸다.
   private async reach<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
     await this.page.waitForPaint(frame);
-    while (true) {
+    for (let hoverAt = Date.now() + 1_000; ;) {
       await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
       const target = await this.page.clickTarget(handle, frame, read);
       if (target) return target;
+      // 줄에 마우스를 올려야 나타나는 단추가 있다. 1초 넘게 보이지 않으면 그 둘레에 올려 본다.
+      if (Date.now() >= hoverAt) { hoverAt += 1_000; await this.hoverNear(handle, frame); }
       if (Date.now() >= deadline) throw new Error("그 자리를 다른 요소가 가리고 있거나 화면에 보이지 않아 누르지 않았습니다. 화면을 다시 읽어 주세요.");
       await sleep(100);
     }
+  }
+
+  // 요소의 가운데에 마우스를 올린다. 요소가 자리를 차지하지 않으면 자리가 있는 가장 가까운 바깥 요소에 올린다.
+  private async hoverNear(handle: CdpElementHandle, frame: CdpFrame): Promise<void> {
+    const near = await handle.find((el) => { let node: Element | null = el; while (node && !node.getClientRects().length) node = node.assignedSlot ?? node.parentElement ?? (node.getRootNode() as ShadowRoot).host ?? null; return node; });
+    if (!near) return;
+    try {
+      const [quad] = await quadsOf(near);
+      if (!quad) return;
+      const [point] = await this.page.toScreen(frame, [{ x: quad.reduce((sum, item) => sum + item.x, 0) / 4, y: quad.reduce((sum, item) => sum + item.y, 0) / 4 }]);
+      await this.page.mouse.move(point.x, point.y);
+    } finally { await near.dispose(); }
+  }
+
+  // 마우스가 이 요소 위에 있으면 화면 구석으로 치운다. 올렸을 때 무엇이 달라지는지 보려면 먼저 올리지 않은 화면이 있어야 한다.
+  async leave(): Promise<void> {
+    if (!await this.evaluate((el) => el.matches(":hover"))) return;
+    await this.page.mouse.move(1, 1);
+    await sleep(60);
   }
 
   // 요소에 마우스를 올리고, 거기서 무엇이 눌리는지 읽는다. 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 자리가 멈출 때까지 본다.
@@ -530,7 +556,7 @@ export class CdpLocator {
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
       const { point, value } = await this.aim<T | null>(handle, frame, deadline, expected?.read ?? (() => null));
-      if (expected && !expected.accept(value as T)) throw new Error("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요.");
+      if (expected && !expected.accept(value as T)) throw new PressRefused();
       await this.page.mouse.down(point.x, point.y);
       await sleep(50 + Math.floor(Math.random() * 40));
       await this.page.mouse.up(point.x, point.y);
