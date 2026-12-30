@@ -397,11 +397,13 @@ export function wrap(command: string, marker: string, windows: boolean): string 
   const script = [
     'export PAGER=cat GIT_PAGER=cat',
     `finish() { printf "\\nWAM-%s %s %s!\\n" "END ${marker}" "$1" "$2"; exit; }`,
+    `run() { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 3>&- 4>&- 2>&1; }`,
     `printf "WAM-%s\\n" "BEGIN ${marker}"`,
-    'f=$(mktemp "${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || finish 1 screen',
+    // 임시 파일을 만들 수 없는 컴퓨터에서도 명령은 실행하고 화면에 남은 글을 준다.
+    'f=$(mktemp "${TMPDIR:-/tmp}/wam-cmd-XXXXXX" 2>/dev/null) || { run; finish "$?" screen; }',
     'trap "rm -f \\"\\$f\\"" EXIT HUP INT TERM',
     'exec 3>&1',
-    `rc=$( { { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 3>&- 4>&- 2>&1; printf %s "$?" >&4; } | tee "$f" >&3; } 4>&1 ) || finish "\${rc:-1}" failed`,
+    `rc=$( { { run; printf %s "$?" >&4; } | tee "$f" >&3; } 4>&1 ) || finish "\${rc:-1}" failed`,
     '[ -f "$f" ] || finish "$rc" screen',
     'n=$(wc -c <"$f") || finish "$rc" failed',
     `printf "\\nWAM-%s\\n" "DATA ${marker}"`,

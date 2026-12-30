@@ -228,7 +228,7 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
       const result = spawnSync("/bin/sh", ["-c", `${line} 2>&1`], { encoding: "utf8", env: { ...process.env, TMPDIR: tmpdir, PATH: `${root}:${process.env.PATH}` } });
       return between(result.stdout, "test");
     };
-    expect(run("echo 실행안됨", path.join(root, "missing"))).toMatchObject({ ended: true, code: 1, text: expect.stringContaining("mktemp") });
+    expect(run("echo 실행됨; exit 4", path.join(root, "missing"))).toEqual({ ended: true, code: 4, text: "실행됨" });
     expect(run("echo 지웠습니다; rm -f \"$TMPDIR\"/wam-cmd-*; exit 3")).toMatchObject({ ended: true, code: 3, text: "지웠습니다" });
     expect(run("true")).toEqual({ ended: true, code: 0, text: "", omitted: 0 });
     // 디스크에 한 바이트도 적지 못한 tee를 시험 폴더에서만 대신한다.
