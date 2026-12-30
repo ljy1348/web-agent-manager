@@ -3,7 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { BrowserChannel } from "../../shared/browser";
+import { createLogger } from "../core/logger";
 import { isLocalPage } from "./browser-rules";
+
+const log = createLogger("browser-cdp");
 
 const DEFAULT_TIMEOUT_MS = 20_000;
 const KEY_CODES: Record<string, { code: string; keyCode: number; text?: string }> = {
@@ -196,6 +199,8 @@ class CdpConnection extends EventEmitter {
     return new Promise<T>((resolve, reject) => {
       const timer = setTimeout(() => {
         if (!this.pending.delete(id)) return;
+        // 부르는 쪽이 이 오류를 넘기는 곳이 많아 어디에서 멈췄는지 여기에 남긴다.
+        log.warn("브라우저가 답하지 않았습니다", { method, timeoutMs });
         reject(new Error(`CDP 명령(${method}) 응답 시간이 지났습니다.`));
       }, timeoutMs);
       timer.unref();

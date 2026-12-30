@@ -1320,10 +1320,12 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
   // 보이는지. slot처럼 상자가 없는 요소는 보이지 않는다고 나오지만 안의 글은 보인다.
   const visible = (node: Element): boolean => getComputedStyle(node).display === "contents" || node.checkVisibility?.() !== false;
   const inside = (node: Element): Iterable<Node> => node.shadowRoot?.childNodes ?? (node instanceof HTMLSlotElement && node.assignedNodes().length ? node.assignedNodes() : node.childNodes);
-  // 금액이나 수량을 적는 칸의 값. 다른 칸의 값은 비밀일 수 있어 읽지 않는다.
+  // 금액이나 수량을 적는 칸의 값. 앞에 무엇을 적는 칸인지 표시한다(browser-rules의 MONEY와 FIELD). 다른 칸의 값은 비밀일 수 있어 읽지 않는다.
   const entered = (node: Element): string => {
     const field = node as HTMLInputElement;
-    return node.matches("input:not([type=password], [type=hidden], [type=checkbox], [type=radio]), select") && /금액|수량|합계|총액|가격|amount|price|total|qty|quantity|金額|金额|数量|合計/i.test(`${names(node)} ${field.name} ${field.id}`) ? field.value.slice(0, 40) : "";
+    if (!node.matches("input:not([type=password], [type=hidden], [type=checkbox], [type=radio]), select") || !field.value) return "";
+    const name = `${names(node)} ${field.name} ${field.id}`; const mark = /수량|qty|quantity|数量/i.test(name) ? "\u2060" : /금액|합계|총액|가격|amount|price|total|金額|金额|合計/i.test(name) ? "\u2061" : "";
+    return mark && ` ${mark}${field.value.slice(0, 40)} `;
   };
   // 안에 적힌 글. skip에 맞는 것은 빼고, hidden이면 가려진 글도 넣는다.
   const text = (node: Element, skip: string, hidden = false): string => {
@@ -1360,12 +1362,12 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
     const open = show && visible(node); const gap = getComputedStyle(node).display === "inline" ? "" : " ";
     take(gap, open);
     if (!node.matches("select, textarea")) for (const child of [...inside(node)].reverse()) back(child, open && !(node.matches("details:not([open])") && !(child instanceof Element && child.matches("summary"))));
-    if (entered(node)) take(` \u2060${entered(node)} `, open);
+    if (entered(node)) take(entered(node), open);
     if (names(node)) take(` ${names(node)} `, open);
     take(gap, open);
   };
   take(` ${clean(text(main, "script", true))} ${names(main)} `, false);
-  if (entered(main)) take(` \u2060${entered(main)} `, true);
+  if (entered(main)) take(entered(main), true);
   for (let node = main, box = up(node); box && !full(); node = box, box = up(node)) { const items = [...inside(box)]; for (const item of items.slice(0, Math.max(0, items.indexOf(node))).reverse()) back(item, true); }
   let label = "";
   for (const part of parts) if (!label.includes(part)) label += ` ${part}`;

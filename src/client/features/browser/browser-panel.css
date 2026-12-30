@@ -48,7 +48,7 @@
 .browser-touch-keys button { min-height: 44px; padding: 0 12px; }
 .browser-touch-keys [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
 .browser-touch-keys div { display: grid; grid-column: 1 / -1; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-.browser-requests { display: grid; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: #fff7e6; }
+.browser-requests { display: grid; flex-shrink: 0; max-height: min(50dvh, 560px); overflow-y: auto; overscroll-behavior: contain; gap: 8px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: #fff7e6; }
 .browser-request { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
 .browser-request p { display: grid; flex: 1 1 240px; min-width: 0; gap: 2px; margin: 0; font-size: 14px; }
 .browser-request p > * { overflow-wrap: anywhere; }

@@ -305,8 +305,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await late("pay", nothing)).toBe("눌림"); expect(await late("order", nothing)).toBe("눌림");
     expect(await late("fares", nothing, 1)).toBe("새로 물음");
     expect(await late("pay", async (page) => service.agentAct(1, { action: "type", ref: await refAt(page, "#sum"), text: "9000000" }))).toBe("새로 물음");
-    // 다시 부른 사이 금액이 늘어 카드에 적을 것이 달라졌어도, 사용자가 본 카드의 금액이 바뀌면 묻는다.
-    expect(await late("drift", async (page, again) => { await page.evaluate(() => { document.querySelector("#list")!.insertAdjacentHTML("beforeend", "<li>앱적립 100원</li>"); }); await again(); await page.evaluate(() => { document.querySelector("#price")!.textContent = "152,000원"; }); })).toBe("새로 물음");
+    // 다시 부른 요청이 기다리는 동안 금액이 바뀌고 허용하면, 새로 읽은 것이 아니라 사용자가 본 카드와 견줘 다시 묻는다.
+    const { page, session, click } = await openScene("drift"); const first = click(".x"); await until(() => last().approval?.kind === "action"); const { id } = last().approval!;
+    for (const settle of session.approval.settle.splice(0)) settle(); expect(await first).toBe("waiting_for_user");
+    await page.evaluate(() => { document.querySelector("#list")!.insertAdjacentHTML("beforeend", "<li>앱적립 100원</li>"); }); const again = click(".x"); await until(() => session.approval.settle.length > 0);
+    await page.evaluate(() => { document.querySelector("#price")!.textContent = "152,000원"; }); service.decide(1, id, true, 1);
+    await until(() => last().approval && last().approval!.id !== id); await allow("action", false); await again; expect(await page.title()).toBe("그대로");
   }, 60_000);
 
   outside("카드 정보는 사이트마다 한 번만 묻고, 비밀번호는 사용자가 넣는다 (#346)", async () => {

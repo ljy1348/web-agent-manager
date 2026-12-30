@@ -55,7 +55,14 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     // 이름표와 칸의 이름으로 두 번 읽힌 금액은 한 번만 적는다.
     expect(card(`결제 예정 52,000원 배송 방법 새벽배송 5,000원 새벽배송 5,000원 일반배송 3,000원 일반배송 3,000원 ${terms}`)).toMatch(/^결제 예정 52,000원 · 배송 방법 새벽배송 5,000원 · 일반배송 3,000원 … /);
     // 단위가 따로 없는 금액 칸과, 만 단위로 적은 금액
-    for (const [text, shown] of [["충전 금액 \u206050000 ", "충전 금액 50000"], ["보낼 돈 $ \u206050 ", "보낼 돈 $ 50"], ["금액 금액을 입력하세요 \u206050000 ", "금액 금액을 입력하세요 50000"], ["합계 1만 2,000원 ", "합계 1만 2,000원"]]) expect(card(text + terms), text).toMatch(new RegExp(`^${shown.replace("$", "\\$")} … `));
+    for (const [text, shown] of [["충전 금액 \u206150000 ", "충전 금액 50000"], ["보낼 돈 $ \u206150 ", "보낼 돈 $ 50"], ["금액 금액을 입력하세요 \u206150000 ", "금액 금액을 입력하세요 50000"], ["합계 1만 2,000원 ", "합계 1만 2,000원"]]) expect(card(text + terms), text).toMatch(new RegExp(`^${shown.replace("$", "\\$")} … `));
+    // 칸의 이름에 다른 금액이 적혀 있어도 그 칸의 값을 금액으로 본다. 통화 뒤에 숫자가 이어져도 앞의 금액을 놓치지 않는다.
+    for (const [before, after] of [["충전 금액 (최소 1,000원) \u206150000 ", "\u206190000 "], ["Total 52.00 € 2 items ", "152.00 € "], ["Total 52.00 $ 2 items ", "152.00 $ "]]) {
+      const changed = before.replace(after.startsWith("1") ? "52.00 " + after.at(-2) + " " : "\u206150000 ", after); expect(changed).not.toBe(before);
+      expect([same(before + long, before + long), same(before + long, changed + long)], before).toEqual([true, false]);
+    }
+    // 이름을 자를 때 숫자 가운데를 자르지 않는다.
+    for (let size = 1; size < 20; size += 1) expect(card(`수량 12개 ${"가".repeat(size)} 배송 52,000원 ${terms}`), String(size)).not.toMatch(/^2개/);
     // 가려져 있던 글이 나타나도 같고, 카드에는 보이는 글만 적는다.
     const hover = ["합계 12,000원 ", "쿠폰 3,000원 ", "동의합니다"]; const closed = read(hover[0], `(숨음)${hover[1]}`, hover[2]);
     expect(samePayment(closed, read(...hover))).toBe(true); expect(closed.card).toBe("합계 12,000원 동의합니다");
@@ -69,10 +76,10 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
   });
 
   it("이름표로만 알 수 있는 카드와 비밀 칸을 알아본다 (#346)", () => {
-    const kind = (label: string, button = ""): string => fieldKind({ type: "text", name: "", id: ":r1:", placeholder: "", getAttribute: () => null, labels: [{ textContent: label, querySelectorAll: () => button ? [{ textContent: button }] : [] }] } as never);
+    const kind = (label: string, button = ""): string => fieldKind({ type: "text", name: "", id: ":r1:", placeholder: "", getAttribute: () => null, labels: [{ nodeType: 1, nodeName: "LABEL", childNodes: [{ nodeType: 3, nodeName: "#text", textContent: label }, ...button ? [{ nodeType: 1, nodeName: "BUTTON", childNodes: [], textContent: button }] : []] }] } as never);
     for (const label of ["Credit card number", "카드번호 입력", "카드 번호 (숫자만 입력)", "CVC/CVV", "CVC (카드 뒷면 3자리)", "유효기간 *", "Expiry date", "카드번호를 입력하세요", "카드번호는 숫자만"]) expect(kind(label), label).toBe("card");
     for (const label of ["휴대폰 인증번호", "OTP 번호", "PIN code", "주민등록번호 뒷자리", "API key", "Access token", "Client secret", "새 비밀번호 확인", "Security code", "인증번호를 입력하세요", "인증번호를 입력해 주세요", "비밀번호를 입력하세요", "이메일 인증 코드", "문자로 받은 인증번호", "One-time code", "One-time login code", "One-time 6-digit code"]) expect(kind(label), label).toBe("secret");
-    expect(kind("인증번호 전송", "전송")).toBe("secret");
+    for (const button of ["전송", "인증", "인증번호 받기"]) expect(kind("인증번호 ", button), button).toBe("secret"); expect(kind("휴대폰 번호 ", "인증번호 받기")).toBe("");
     for (const label of ["비밀번호를 찾을 이메일", "인증번호 받을 휴대폰 번호", "비밀번호 찾기 질문", "여권 유효기간", "이름", "Email to reset password", "Max tokens", "암호화 방식", "Shipping address", "휴대폰 번호 (인증번호 발송)", "비밀번호 확인용 이메일", "인증번호가 전송될 이메일", "Token name", "API key name", "One-time donation amount"]) expect(kind(label), label).toBe("");
   });
 

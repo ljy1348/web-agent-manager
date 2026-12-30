@@ -12,7 +12,8 @@ export function fieldKind(element: Element, followLabel?: boolean): "card" | "se
   if (["checkbox", "radio", "submit", "button", "reset", "image"].includes(input.type)) return "";
   const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder].filter(Boolean).join(" ");
   // 이름표에는 `비밀번호를 찾을 이메일`처럼 다른 칸의 설명에도 같은 말이 적히므로, 뒤에 그 칸에 적는 것이 아닌 일이 붙은 것은 뺀다. 이름표가 감싼 단추의 글도 뺀다.
-  const labels = [...input.labels ?? []].map((label) => [...label.querySelectorAll("button")].reduce((said, button) => said.replace(button.textContent || " ", " "), label.textContent ?? "").replace(/\s+/g, " ").trim().slice(0, 80)
+  const said = (node: Node): string => node.nodeType === 3 ? node.textContent ?? "" : /^button$/i.test(node.nodeName) ? " " : [...node.childNodes].map(said).join("");
+  const labels = [...input.labels ?? []].map((label) => said(label).replace(/\s+/g, " ").trim().slice(0, 80)
     .replace(/(?:비밀번호|암호|인증\s*(?:번호|코드)|카드\s*번호)\s*[를을가는은이로와]?\s*(?:찾|재설정|변경|분실|잊|힌트|없이|받|발송|전송|보내|확인용|확인할)|(?:forgot|reset)\s*(?:your\s*)?password|password\s*(?:reset|hint|recovery)|tokens|(?:token|key)\s*name|one-time\s*(?:donation|payment|purchase|gift|amount|price|fee|charge)/gi, " "));
   const has = (pattern: RegExp): boolean => [hints, ...labels].some((text) => pattern.test(text));
   if (has(/cvc|cvv|\bcc-|card.?(?:num|no(?![a-z])|expir)|카드\s*번호|(?<!여권\s*|쿠폰\s*|면허\s*)유효\s*기간/i) || labels.some((label) => /^expir(?:y|ation)\b/i.test(label))) return "card";
@@ -52,9 +53,10 @@ export function paymentWords(labels: readonly string[]): string[] {
   return [...new Set(labels.flatMap((label) => label.match(PAYMENT_LABEL) ?? []).map((word) => word.toLowerCase()))].sort();
 }
 
-// 단추 앞에서 모은 글 조각. shown은 화면에 보이는 글인지다. 금액이나 수량을 적는 칸의 값은 FIELD로 시작한다.
+// 단추 앞에서 모은 글 조각. shown은 화면에 보이는 글인지다. 수량을 적는 칸의 값은 FIELD로, 금액을 적는 칸의 값은 MONEY로 시작한다.
 export interface PressText { text: string; shown: boolean }
 const FIELD = "\u2060";
+const MONEY = "\u2061";
 
 // key는 같은 숫자인지 볼 때 쓰는 값과 앞에 적힌 글이다.
 interface Figure { value: string; at: number; end: number; money: boolean; key: string }
@@ -64,25 +66,25 @@ export function figuresIn(input: string): Figure[] {
   // 시계는 뒤에 오는 글자를 단위로 잘못 읽을 수 있어 먼저 지운다. 자리는 그대로 둔다.
   const text = input.replace(/(?<![\d,.])\d{1,2}(?:\s?:\s?\d{2})+(?![\d,])/g, (clock) => "~".repeat(clock.length));
   const figures: Figure[] = [];
-  for (const found of text.matchAll(/([₩￦$€£¥￥₹\u2060]\s?|\b[A-Z]{3}\s?)?(\d+(?:[,.]\d+)*(?:\s?[만천억]+\s?\d+(?:,\d+)*)*)(?=(.{0,10}))/gs)) {
+  for (const found of text.matchAll(/([₩￦$€£¥￥₹\u2060\u2061]\s?|\b[A-Z]{3}\s?)?(\d+(?:[,.]\d+)*(?:\s?[만천억]+\s?\d+(?:,\d+)*)*)(?=(.{0,10}))/gs)) {
     const [whole, mark = "", number, after] = found;
     const large = /[만천억]/.test(number);
-    const unit = /^\s?(?:[만천억]*\s?원|달러|円|元|[€₩$](?!\s?\d)|(?:USD|KRW|EUR|GBP|JPY|CNY)\b)/i.exec(after)?.[0] ?? "";
+    const unit = /^\s?(?:[만천억]*\s?원|달러|円|元|[€₩$](?!\d)|(?:USD|KRW|EUR|GBP|JPY|CNY)\b)/i.exec(after)?.[0] ?? "";
     const counted = /^(?:[만천억개매장박인병권석]|\s[개매장박인병권석](?![가-힣])|\s?ea\b)/i.test(after);
     if (!mark && !unit && !large) {
       if (/^(?:명(?![세품])|회(?!원)|人(?!民)|名|\s?(?:people|viewers?)\b|(?:개|석|자리|장)\s*남)/i.test(after)) continue;
       if (!counted && /^\d{1,3}(?:\.\d+)?$/.test(number) && /^\s?(?:초(?![과특])|분(?![할납])|시간|秒|分(?!期)|時|时|(?:m?s|h|m|secs?|seconds?|mins?|minutes?|hrs?|hours?|days?|left)\b)/i.test(after)) continue;
       if (!counted && number.replace(/\D/g, "").length <= 2) continue;
     }
-    const digits = found.index + whole.length - number.length; const field = mark.startsWith(FIELD);
+    const digits = found.index + whole.length - number.length; const field = mark.startsWith(FIELD) || mark.startsWith(MONEY);
     const at = digits - (field ? 0 : mark.length);
     const before = text.slice(Math.max(0, at - 40), at); const value = number.replace(/\s/g, "") + (/^\s?([만천억])/.exec(after)?.[1] ?? "");
     figures.push({
       value, at, end: digits + number.length + unit.length,
       // 앞에 적힌 글에서 저절로 바뀔 수 있는 숫자는 뺀다.
-      key: `${value} ${before.replace(/[\d,.:~\s\u2060]/g, "").slice(-12)}`,
+      key: `${value} ${before.replace(/[\d,.:~\s\u2060\u2061]/g, "").slice(-12)}`,
       money: Boolean(unit) || large || /[₩￦$€£¥￥₹]|USD|KRW|EUR|GBP|JPY|CNY|HKD|TWD|SGD|AUD|CAD|CHF|THB|VND|INR/.test(mark) || /\d,\d{3}/.test(number)
-        || field && /금액|가격|합계|amount|price|total|[₩￦$€£¥￥₹]/i.test(text.slice(Math.max(at - 40, figures.at(-1)?.end ?? 0), at)),
+        || mark.startsWith(MONEY) || field && /[₩￦$€£¥￥₹]\s*$/.test(text.slice(Math.max(0, at - 3), at)),
     });
   }
   return figures;
@@ -92,6 +94,9 @@ export function figuresIn(input: string): Figure[] {
 const SHOWN_AMOUNTS = 6;
 const NEAR = 300;
 const TOTAL = /총|합계|결제\s*(?:예정\s*)?금액|\btotal|合計|支払い?\s*金額|合计|总|应付/i;
+
+// 글의 끝을 size자까지 준다. 자른 자리가 낱말이나 숫자 가운데면 `12개`가 `2개`로 보이지 않게 그 조각을 버린다.
+const tail = (text: string, size: number): string => text.length > size && /\S/.test(text.at(-size - 1)!) ? text.slice(-size).replace(/^(?:\S+\s+|[\d,.]+)/, "") : text.slice(-size);
 
 // 결제 단추 앞에서 읽은 것. card는 승인 카드에 적을 글, seen은 그 글에 든 숫자, near는 단추 가까이의 모든 숫자, shown과 all은 화면에 보이는 숫자와 가려진 것까지 더한 모든 숫자, around는 숫자를 뺀 가까운 글이다.
 export interface Payment { card: string; seen: string[]; near: string[]; shown: string[]; all: string[]; around: string }
@@ -105,14 +110,14 @@ export function readPayment(pieces: readonly PressText[]): Payment {
     text += said; if (said) spaced = said.endsWith(" "); if (piece.shown) visibleText += said;
     for (let index = 0; index < said.length; index += 1) visibleAt.push(visibleAt.at(-1)! + (piece.shown ? 1 : 0));
   }
-  const visible = (from: number, to = text.length): string => visibleText.slice(visibleAt[from], visibleAt[to]).replaceAll(FIELD, "").replace(/\s+/g, " ").trim();
+  const visible = (from: number, to = text.length): string => visibleText.slice(visibleAt[from], visibleAt[to]).replace(/[\u2060\u2061]/g, "").replace(/\s+/g, " ").trim();
   const figures = figuresIn(text); const shown = figures.filter((item) => visibleAt[item.at + 1] > visibleAt[item.at]);
   // 이름은 앞 금액과 이 금액 사이에 보이는 글이다. 이름표처럼 같은 글이 두 번 읽힌 금액은 하나만 센다.
   const amounts: Array<Figure & { label: string; card: string }> = []; let after = 0;
   for (const item of shown) {
     if (!item.money) continue;
-    const said = visible(after, item.end); const length = visible(item.at, item.end).length; const label = said.slice(0, said.length - length).slice(-40).trim();
-    const last = amounts.at(-1); const named = { ...item, label, card: said.slice(-length - (TOTAL.test(label) ? 40 : 20)).trim() }; after = item.end;
+    const said = visible(after, item.end); const name = said.slice(0, said.length - visible(item.at, item.end).length); const label = name.slice(-40).trim();
+    const last = amounts.at(-1); const named = { ...item, label, card: `${tail(name, TOTAL.test(label) ? 40 : 20)}${said.slice(name.length)}`.trim() }; after = item.end;
     if (last?.value !== item.value || !last.label.endsWith(named.label) && !named.label.endsWith(last.label)) amounts.push(named); else if (named.label.length > last.label.length) amounts[amounts.length - 1] = named;
   }
   // 단추에 가까운 금액에, 그보다 멀지만 합계로 보이는 금액을 더한다. 어느 것이 합계인지 고르지 않으므로 잘못 봐도 빠지는 금액은 없다.
