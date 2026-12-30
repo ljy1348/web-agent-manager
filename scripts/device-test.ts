@@ -30,7 +30,7 @@ async function openChromium(desktop: boolean): Promise<Opened> {
 async function openAndroid(base: string, app: boolean): Promise<Opened> {
   const serial = process.env.ANDROID_SERIAL; const device = (await _android.devices()).find((item) => !serial || item.serial() === serial);
   if (!device) throw new Error("연결된 안드로이드 기기가 없습니다.");
-  if (!app) { const context = await device.launchBrowser(); return { context, page: context.pages()[0] ?? await context.newPage(), device, close: async () => { await context.close(); await device.close(); } }; }
+  if (!app) { const context = await device.launchBrowser(); const [page = await context.newPage(), ...others] = context.pages(); for (const other of others) await other.close(); return { context, page, device, close: async () => { await context.close(); await device.close(); } }; }
   const view = await device.webView({ pkg: "com.webagentmanager.android" }, { timeout: 30_000 }); const page = await view.page();
   await page.waitForURL((url) => url.origin === new URL(base).origin, { timeout: 30_000 });
   return { context: page.context(), page, device, close: () => device.close() };
@@ -59,6 +59,8 @@ async function main(): Promise<number> {
     const until = Date.now() + wait * 1_000; let entered = false;
     while (!entered && Date.now() < until) { entered = await enter(); if (!entered) await new Promise((resolve) => setTimeout(resolve, 800)); }
     if (!entered) throw new Error("시험 계정이 열리지 않았습니다.");
+    // 뒤에 있는 탭은 느리게 돌아 잰 값이 틀린다.
+    await page.bringToFront(); if (await page.evaluate("document.visibilityState") !== "visible") throw new Error("시험하는 탭이 화면에 보이지 않습니다.");
     log("접속", "됨"); refused.clear();
     const shot = async (name: string): Promise<void> => { const file = path.join(output, `${name}.png`); await (device ? device.screenshot({ path: file }) : page.screenshot({ path: file })); };
     let ended = false;

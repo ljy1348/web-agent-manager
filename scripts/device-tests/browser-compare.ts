@@ -1,3 +1,4 @@
+import { chromium } from "@playwright/test";
 import type { DeviceTest } from "../device-test";
 
 const SITES: Record<string, string> = { naver: "https://m.naver.com", wiki: "https://ko.m.wikipedia.org/wiki/%EB%8C%80%ED%95%9C%EB%AF%BC%EA%B5%AD", youtube: "https://m.youtube.com", news: "https://n.news.naver.com" };
@@ -15,7 +16,9 @@ export default async function run({ page, context, log, shot }: DeviceTest): Pro
     if (globalThis.RTCPeerConnection) { const Peer = RTCPeerConnection; globalThis.RTCPeerConnection = class extends Peer { constructor(...args) { super(...args); this.addEventListener("datachannel", ({ channel }) => channel.addEventListener("message", (event) => add("rtc", event.data))); } }; }
   }` });
   await page.reload({ waitUntil: "domcontentloaded" }); await page.getByRole("button", { name: "브라우저", exact: true }).click({ timeout: 20_000 });
-  const cdp = await context.newCDPSession(page); const lens = await context.newPage(); await page.bringToFront();
+  const cdp = await context.newCDPSession(page); 
+  // 그림 비교는 따로 연 브라우저에서 한다. 같은 브라우저에 탭을 더 열면 휴대폰에서는 시험 탭이 뒤로 가 멈춘다.
+  const helper = await chromium.launch(); const lens = await helper.newPage();
   // 두 그림에서 밝기가 달라진 비율(천분율)
   const changed = (images: Buffer[]): Promise<number[]> => lens.evaluate(`(async (list) => { const all = []; for (const text of list) { const image = await createImageBitmap(await (await fetch("data:image/jpeg;base64," + text)).blob()); const canvas = new OffscreenCanvas(48, 80); const draw = canvas.getContext("2d"); draw.drawImage(image, 0, 0, 48, 80); all.push(draw.getImageData(0, 0, 48, 80).data); } return all.map((now, at) => { if (!at) return 0; let count = 0; for (let i = 1; i < now.length; i += 4) if (Math.abs(now[i] - all[at - 1][i]) > 16) count += 1; return Math.round(count * 1000 / (now.length / 4)); }); })(${JSON.stringify(images.map((image) => image.toString("base64")))})`) as Promise<number[]>;
   for (const name of sites) {
@@ -34,5 +37,5 @@ export default async function run({ page, context, log, shot }: DeviceTest): Pro
     await shot(`${name}-end`); const via = await page.evaluate("[...new Set(globalThis.__got.filter((item) => item[2] > 5000).map((item) => item[1]))].join()");
     log(`${name}${relayed ? " 직접연결 끔" : ""}${plain ? " 촘촘하지 않음" : ""}`, { 여는데: opened, 길: via, 스크롤: rows.map((row) => Object.values(row).join("/")).join("  ") });
   }
-  await lens.close();
+  await helper.close();
 }

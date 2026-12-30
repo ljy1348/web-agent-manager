@@ -12,7 +12,8 @@ case ${1:-} in
       name=${2:-$("$sdk/emulator/emulator" -list-avds | grep -v ' ' | head -1)}; [ -n "$name" ] || { echo "가상 휴대폰이 없습니다. Android Studio에서 하나 만들어 주세요." >&2; exit 1; }
       nohup "$sdk/emulator/emulator" -avd "$name" -port "$port" -read-only -no-window -no-audio -no-snapshot -no-boot-anim -cores 4 -memory 4096 > "${TMPDIR:-/tmp}/wam-emulator.log" 2>&1 < /dev/null &
     fi
-    for _ in $(seq "${ANDROID_BOOT_WAIT:-120}"); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { echo "켜짐 $serial"; exit 0; }; sleep 1; done
+    # 정식 크롬은 디버그할 앱으로 정해야 시험 도구가 준 실행 인자를 읽는다. 알림을 미리 허락해 화면을 덮는 안내창을 막는다.
+    for _ in $(seq "${ANDROID_BOOT_WAIT:-120}"); do [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && { adb shell "am set-debug-app --persistent com.android.chrome; pm grant com.android.chrome android.permission.POST_NOTIFICATIONS"; echo "켜짐 $serial"; exit 0; }; sleep 1; done
     echo "에뮬레이터가 켜지지 않았습니다. ${TMPDIR:-/tmp}/wam-emulator.log를 확인하세요." >&2; exit 1 ;;
   app)
     # 개발용 APK를 깔고, 처음 켤 때 묻는 서버 주소를 미리 넣는다.

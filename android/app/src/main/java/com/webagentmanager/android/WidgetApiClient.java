@@ -6,7 +6,6 @@ import android.webkit.CookieManager;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 // WebView 로그인 쿠키로 서버의 작은 위젯 스냅샷 API를 호출한다.
@@ -19,13 +18,7 @@ public final class WidgetApiClient {
         if (baseUrl.isEmpty()) throw new IllegalStateException("앱에서 서버 설정 필요");
         String cookies = CookieManager.getInstance().getCookie(baseUrl);
         if (cookies == null || cookies.isEmpty()) throw new IllegalStateException("앱 로그인 필요");
-        HttpURLConnection connection = (HttpURLConnection) new URL(baseUrl + "/api/mobile/widget").openConnection();
-        connection.setRequestMethod("GET");
-        connection.setConnectTimeout(10_000);
-        connection.setReadTimeout(10_000);
-        connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("Cookie", cookies);
-        connection.setRequestProperty("Accept", "application/json");
+        HttpURLConnection connection = AuthenticatedApiClient.open(context, baseUrl + "/api/mobile/widget", cookies, "GET");
         int status = connection.getResponseCode();
         if (status == 401 || status == 403) {
             connection.disconnect();
