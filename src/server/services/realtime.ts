@@ -16,6 +16,7 @@ import { PeerScreen, type ScreenSocket } from "./direct-screen";
 import type { DirectTransport } from "./direct-transport";
 import { isTunnelSocket } from "./tunnel-uplink";
 import type { ShellState } from "../../shared/shells";
+import type { TestAccessService, TestScope } from "./test-access";
 import { parseBrowserInput, type BrowserInput, type BrowserScroll, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
@@ -46,6 +47,8 @@ interface ClientState {
   lastActivityPersistedAt: number;
   serviceTokenId?: string;
   proxyNodeId?: string;
+  // 실기기 시험 계정이 다룰 수 있는 범위(#371). 이 채팅의 브라우저 말고는 보내지도 받지도 않는다.
+  test?: TestScope;
   // 메인을 거쳐 온 화면이 이 컴퓨터에 있으면 바로 붙는 지름길(#331). 표는 한 번만 쓴다.
   ticket?: { value: string; expiresAt: number };
   directWaiting?: ScreenSocket;
@@ -159,6 +162,7 @@ export class RealtimeHub {
   private releaseHandler?: (chatId: number) => void;
   private terminalUsedAt = 0;
   private browserHandlers?: BrowserHandlers;
+  private testAccess?: Pick<TestAccessService, "scopeOf" | "accept" | "opened" | "closed">;
   private shellHandlers?: ShellHandlers;
   private authInputHandler?: (provider: string, data: string, user: AuthUser) => void;
   private authSubscribeHandler?: (provider: string, user: AuthUser) => void;
@@ -199,6 +203,8 @@ export class RealtimeHub {
           socket.destroy();
           return;
         }
+        const test = session.temporary && session.user.access_scope === "test_only";
+        if (test && (pathname !== "/ws" || !this.testAccess?.scopeOf(session.user) || !this.testAccess.accept(request))) { socket.destroy(); return; }
         const nodeId = pathname === "/ws" ? new URL(request.url!, "http://localhost").searchParams.get("node") : null;
         if (nodeId && (!this.federation || session.user.role !== "admin" || session.temporary || session.serviceTokenId)) {
           socket.destroy();
@@ -337,7 +343,13 @@ export class RealtimeHub {
     }
   }
 
-  browserState(payload: BrowserState): void { this.sendToAdmins("browser_state", payload); }
+  browserState(payload: BrowserState): void {
+    this.sendToAdmins("browser_state", payload);
+    for (const client of [...this.clients]) if (client.test?.projectId === payload.projectId && this.isUsable(client)) client.socket.send(JSON.stringify({ type: "browser_state", payload }));
+  }
+
+  // 실기기 시험 계정이 쓸 수 있는 범위를 알려 줄 곳을 등록한다(#371).
+  setTestAccess(access: Pick<TestAccessService, "scopeOf" | "accept" | "opened" | "closed">): void { this.testAccess = access; }
 
   private sendToAdmins(type: string, payload: unknown): void {
     const encoded = JSON.stringify({ type, payload });
@@ -362,7 +374,7 @@ export class RealtimeHub {
     const encoded = JSON.stringify({ type, payload });
     let limited: string | null | undefined;
     for (const client of [...this.clients]) {
-      if (client.proxyNodeId) continue;
+      if (client.proxyNodeId || (client.test && (payload as { chatId?: unknown } | null | undefined)?.chatId !== client.test.chatId)) continue;
       if (client.temporary || client.user.access_scope === "test_only") {
         if (limited === undefined) limited = options?.skipTemporary ? null : this.limitedMessage(type, payload);
         if (limited !== null && this.isUsable(client)) client.socket.send(limited);
@@ -483,6 +495,13 @@ export class RealtimeHub {
   private accept(socket: WebSocket, session: AuthenticatedSocketSession, forwarded = false): void {
     const user = session.user;
     const client: ClientState = { socket, relayed: forwarded || Boolean(session.serviceTokenId), user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
+    if (session.temporary && user.access_scope === "test_only") {
+      client.test = this.testAccess?.scopeOf(user) ?? undefined;
+      // 세션이 하나이므로 화면도 하나만 둔다. 다시 붙은 것이면 앞의 연결을 닫는다.
+      for (const other of [...this.clients]) if (other.user.id === user.id) { this.clients.delete(other); other.socket.terminate(); }
+      this.testAccess?.opened(user.id);
+      socket.on("close", () => { if (![...this.clients].some((other) => other !== client && other.user.id === user.id)) this.testAccess?.closed(user.id); });
+    }
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
     socket.on("error", () => socket.terminate());
@@ -552,7 +571,7 @@ export class RealtimeHub {
           this.resizeHandler?.(message.chatId!, this.latestTerminalViewer(message.chatId!)!.terminalRows!);
         }
         if (message.type?.startsWith("browser_") && Number.isInteger(message.chatId)) {
-          if (user.role !== "admin" || client.temporary) {
+          if ((user.role !== "admin" || client.temporary) && client.test?.chatId !== message.chatId) {
             socket.send(JSON.stringify({ type: "error", payload: { message: "관리자만 브라우저를 쓸 수 있습니다." } }));
             return;
           }
@@ -598,12 +617,15 @@ export class RealtimeHub {
   // 터미널과 브라우저의 장면을 보낼 연결
   private screenSocket(client: ClientState): ScreenSocket { return client.direct ?? client.socket; }
 
+  // 서버와 직접 이을 수 있는 화면인지. 시험 계정도 실제와 같은 길로 시험한다(#371).
+  private mayPeer(client: ClientState): boolean { return Boolean(client.test) || (client.user.role === "admin" && !client.temporary); }
+
   // 화면이 더 빠른 길로 옮기게 돕는다. 이 컴퓨터의 앱이면 바로 붙을 표를 주고(#331), 아니면 WebRTC로 직접 잇는다(#367).
   // 권한은 원래 연결의 것을 그대로 쓰고, 원래 연결이 끊기면 함께 끊긴다.
   private prepareDirect(client: ClientState, message: { type: string; sdp?: string }): void {
     const { type } = message;
     if (type === "direct_request") {
-      const peer = client.relayed && client.user.role === "admin" && !client.temporary && Boolean(this.peers?.settings.enabled);
+      const peer = client.relayed && this.mayPeer(client) && Boolean(this.peers?.settings.enabled);
       if (!client.serviceTokenId && !peer) return;
       if (client.serviceTokenId) client.ticket = { value: crypto.randomBytes(32).toString("base64url"), expiresAt: Date.now() + TICKET_LIFE_MS };
       const port = client.serviceTokenId ? (this.httpServer.address() as AddressInfo).port : 0;
@@ -626,7 +648,7 @@ export class RealtimeHub {
 
   // 화면과 직접 이을 접속 정보를 만들어 보내고, 이어지면 통로를 하나 연다.
   private async startPeer(client: ClientState): Promise<void> {
-    if (!this.peers?.settings.enabled || !client.relayed || client.user.role !== "admin" || client.temporary) return;
+    if (!this.peers?.settings.enabled || !client.relayed || !this.mayPeer(client)) return;
     const { transport, stun } = this.peers;
     this.stopDirect(client);
     const link = client.peer = crypto.randomUUID();

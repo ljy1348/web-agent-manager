@@ -125,6 +125,8 @@ import { createWebhookRouter } from "./routes/webhook-routes";
 import { CodexStructuredTransportService } from "./services/codex-structured-transport";
 import { setChatBusy } from "./core/chat-busy";
 import { DirectLinkSettings } from "./services/direct-links";
+import { TestAccessService } from "./services/test-access";
+import { createTestAccessEnterRouter, createTestAccessRouter } from "./routes/test-access-routes";
 import { DirectTransport } from "./services/direct-transport";
 import { MainRoutes } from "./services/main-route";
 import { authenticateFederationAgent, FederationService } from "./services/federation";
@@ -387,6 +389,12 @@ async function main(): Promise<void> {
     frameSeen: (chatId) => chatBrowser.frameSeen(chatId),
     input: (chatId, input) => chatBrowser.input(chatId, input),
   });
+  // 실제 기기에서 화면을 시험하는 한 번뿐인 계정(#371)
+  const testAccess = new TestAccessService({
+    database, config, disconnect: () => realtime.sweepAuthorization(), release: (chatId) => void chatBrowser.close(chatId).catch(() => undefined),
+    notify: (key, text) => void notifications.notify(key, "test_access", text),
+  });
+  realtime.setTestAccess(testAccess);
   const chatShells = new ChatShellService({ database, transport: realtime, notifications, capacity: createCapacityReader(), computers: () => computerAccess });
   realtime.setShellHandlers(chatShells);
   const remoteDelegations = new RemoteDelegationService({ database, federation, sessions });
@@ -406,6 +414,7 @@ async function main(): Promise<void> {
     shells: chatShells,
     computerAccess,
     deviceTests,
+    testAccess,
     moves: chatMoves,
     database,
     callers,
@@ -441,6 +450,7 @@ async function main(): Promise<void> {
   app.use(authenticateFederationAgent(database));
   app.use(restrictTunnelRequests);
   app.use(createRequestLogger());
+  app.use(testAccess.guard);
   app.get("/health", (_request, response) => response.json({ ok: true }));
   app.use("/api/auth", createAuthRouter(database, config));
   app.use("/api", createMobileTrustBootstrapRouter(database, config, mobileTrust));
@@ -483,6 +493,7 @@ async function main(): Promise<void> {
   app.use("/api", createFederationPairRouter(database, federationPairing));
   const browserLinks = new BrowserLinkService({ database, federation, ownUrls, importLocal: (projectId, body) => chatBrowser.importLogin(projectId, body) });
   app.use("/api", createBrowserLinkSyncRouter(browserLinks));
+  app.use("/api", createTestAccessEnterRouter(testAccess));
   app.use("/api", requireAuth, requireCsrf);
   app.use("/api", restrictTestOnlyMutations);
   app.use("/api/chats/:id", limitViewerToUserChats(database));
@@ -533,6 +544,7 @@ async function main(): Promise<void> {
     (chatId, user) => agentBridge.stopLoops(chatId, user), (chats) => workingSubagentCounts(database, nativeSubagents, chats), () => void metrics.refreshProcesses()));
   app.use("/api", createGoalRouter(agentBridge.goals));
   app.use("/api", createBrowserRouter(chatBrowser));
+  app.use("/api", createTestAccessRouter(testAccess));
   app.use("/api", createBrowserLinkRouter(database, browserLinks, path.join(config.rootDir, ...(process.env.NODE_ENV === "production" ? ["dist", "client"] : ["src", "client", "public"]), "browser-extension")));
   app.use("/api", createShellRouter(chatShells));
   app.use("/api", createDeviceTestRouter(database, deviceTests, deviceTestRunner));

@@ -718,6 +718,13 @@ CREATE TABLE IF NOT EXISTS idle_chat_settings (
   updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- 실기기 시험 접속(#371). 켜 두었는지만 남기고, 접속에 쓰는 값과 시험 계정의 상태는 저장하지 않는다.
+CREATE TABLE IF NOT EXISTS test_access_settings (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  enabled INTEGER NOT NULL DEFAULT 0,
+  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
 CREATE TABLE IF NOT EXISTS cli_prompt_automation_settings (
   id INTEGER PRIMARY KEY CHECK (id = 1),
   auto_update INTEGER NOT NULL DEFAULT 0,

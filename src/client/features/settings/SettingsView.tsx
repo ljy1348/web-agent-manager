@@ -1,12 +1,13 @@
 import { canManage } from "../../../shared/computer-status";
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
+import type { TestAccessState } from "../../../shared/test-access";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radar, Radio, ScanSearch, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api, getActiveFederationNode, requestReauthentication } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
 import { useDialogHistory } from "../../lib/dialog-history";
-import { formatDate, serverLabels, t, TRANSLATION_READY } from "../../lib/i18n";
+import { formatDate, serverLabel, serverLabels, t, TRANSLATION_READY } from "../../lib/i18n";
 import { withNodes } from "../../lib/text-nodes";
 import { LanguageCard } from "./LanguageCard";
 import { ReviewModelsCard } from "./ReviewModels";
@@ -520,6 +521,29 @@ function CliPromptSettingsCard(): React.ReactElement {
   </article>;
 }
 
+// AI가 연결된 컴퓨터에서 실제 접속 주소로 화면을 시험할 수 있게 하고, 하던 시험을 끊는다(#371).
+function TestAccessCard(): React.ReactElement {
+  const [state, setState] = useState<TestAccessState | null>(null);
+  const [status, setStatus] = useState("");
+  const run = async (path: string, method: string, body?: Record<string, unknown>): Promise<void> => {
+    setStatus("");
+    try { setState(await api(path, { method, body: body && JSON.stringify(body) })); } catch (error: any) { setStatus(error?.message || t("저장에 실패했습니다.")); }
+  };
+  useEffect(() => {
+    void run("/admin/test-access", "GET");
+    // 시험은 몇 초 만에 시작하고 끝나므로, 보고 있는 동안에는 이어서 확인한다.
+    const timer = window.setInterval(() => { if (!document.hidden) void run("/admin/test-access", "GET"); }, 5_000);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <article className="card"><div className="card-top"><span>{t("실기기 시험 접속")}</span>{state?.active && <span className="settings-status ready">{t("시험 중")}</span>}</div>
+    <label className="idle-toggle"><input type="checkbox" disabled={!state} checked={Boolean(state?.enabled)} onChange={(event) => void run("/admin/test-access", "PUT", { enabled: event.target.checked })} />{t("AI가 한 번만 쓰는 시험 계정을 만들 수 있게 허용")}</label>
+    <p className="muted idle-note">{t("맥이나 윈도우 같은 다른 기기에서 실제 접속 주소로 화면을 시험할 때 씁니다. 시험용 채팅과 브라우저만 쓸 수 있고, 만든 뒤 5초 안에만 들어올 수 있습니다. 시험이 끝나거나, 화면을 닫거나, 다른 곳에서 함께 쓰거나, 15분이 지나면 계정과 로그인을 바로 없앱니다.")}</p>
+    {state?.last && <p className="muted idle-note">{t("마지막 시험: {time} · {reason}", { time: formatDate(state.last.at, { dateStyle: "short", timeStyle: "short" }), reason: serverLabel(state.last.reason) })}</p>}
+    {state?.active && <div className="slack-settings-actions"><button type="button" onClick={() => void run("/admin/test-access/finish", "POST")}>{t("지금 끊기")}</button></div>}
+    {status && <span className="attachment-status">{status}</span>}
+  </article>;
+}
+
 // 정식 관리자가 일반 사용자용 8자리 임시 로그인 코드를 발급한다.
 function OneTimeLoginCard(): React.ReactElement {
   const [issued, setIssued] = useState<Json | null>(null);
@@ -750,6 +774,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
     ...(admin ? [
       { id: "cli", group: "account", title: t("CLI 계정·인증"), description: t("Codex·Claude·Grok·Antigravity·GitHub 로그인과 계정 슬롯"), icon: SquareTerminal, onOpen: onOpenCliAuth },
       { id: "one-time", group: "account", title: t("일회용 임시 로그인"), description: t("다른 기기용 8자리 1회 코드 발급"), icon: Ticket, render: () => <OneTimeLoginCard /> },
+      { id: "test-access", group: "account", title: t("실기기 시험 접속"), description: t("AI가 다른 기기에서 화면을 시험하는 한 번뿐인 계정"), icon: FlaskConical, render: () => <TestAccessCard /> },
     ] as SettingsItem[] : []),
     ...(TRANSLATION_READY ? [{ id: "language", group: "operations", title: t("언어"), description: t("이 기기의 화면 언어"), icon: Languages, render: () => <LanguageCard /> } as SettingsItem] : []),
     { id: "browser", group: "alerts", title: t("브라우저 알림"), description: t("이 기기에서 작업 완료 알림 받기"), icon: Bell, status: browserStatus, render: () => <BrowserNotificationCard permission={notificationPermission} supported={notificationsSupported} onEnable={onEnableNotifications} /> },

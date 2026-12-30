@@ -357,7 +357,7 @@ describe("인증 라우트 보안", () => {
     expect(undecided).toEqual([]);
     const known = new Set(routes.map(({ method, route }) => `${method} ${route}`));
     expect([...ORDINARY_ADMIN_ROUTES].filter((route) => !known.has(route) || requiresRecentReauthentication(route.split(" ")[0], route.split(" ")[1]))).toEqual([]);
-    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/admin/review-models"], ["PUT", "/chats/1/review-models"], ["PUT", "/chats/1/outside-access"], ["PUT", "/chats/1/browser-auto"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
+    for (const [method, route] of [["PUT", "/admin/cli-prompt-settings"], ["PUT", "/instructions"], ["POST", "/prompt-schedules/1/run"], ["PUT", "/admin/ntfy-settings"], ["PUT", "/admin/work-routing"], ["PUT", "/admin/review-models"], ["PUT", "/admin/test-access"], ["PUT", "/chats/1/review-models"], ["PUT", "/chats/1/outside-access"], ["PUT", "/chats/1/browser-auto"], ["PUT", "/usage/claude/keychain"], ["PUT", "/federation/nodes/n/api/instructions"]]) {
       expect(requiresRecentReauthentication(method, route), route).toBe(true);
     }
   });

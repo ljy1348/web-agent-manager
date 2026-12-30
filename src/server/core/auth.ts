@@ -232,6 +232,8 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     /^\/chats\/[^/]+\/browser-auto$/,
     // 작업을 맡길 모델과 컴퓨터를 바꾸거나, 이 컴퓨터의 로그인 정보를 읽게 한다.
     /^\/admin\/(?:work-routing|review-models)$/,
+    // 실제 기기에서 한 번 쓰는 시험 계정을 AI가 만들 수 있게 한다(#371).
+    /^\/admin\/test-access$/,
     /^\/chats\/[^/]+\/review-models$/,
     // 다른 컴퓨터에서 명령을 실행한다(#306).
     /^\/chats\/[^/]+\/device-tests(?:\/settings)?$/,

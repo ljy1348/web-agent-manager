@@ -1,3 +1,4 @@
+import type { TestAccessService } from "./test-access";
 import { PROVIDER_IDS, supportsFeature } from "../../shared/providers";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -120,6 +121,7 @@ interface AgentBridgeDependencies {
   shells?: Pick<ChatShellService, "agentRead" | "agentWrite">;
   computerAccess?: Pick<ComputerAccessService, "read" | "command">;
   deviceTests?: Pick<DeviceTestService, "agentRun" | "agentStatus">;
+  testAccess?: Pick<TestAccessService, "create" | "finish" | "browserChat">;
   socketPath: string;
   // 취약점 검사가 고쳐 둔 글의 지문에 섞을 비밀키. 없으면 실행할 때마다 새로 만든다.
   scanSecret?: () => Buffer;
@@ -457,11 +459,15 @@ export class AgentBridge {
       case "context.snapshot": return this.createSnapshot(params);
       case "computers.list": return placeOptions({ computers: async () => await this.dependencies.remote?.computers() ?? [], docker: (place) => this.dockerAt(place) });
       case "chat.move": return this.moveChat(params);
-      case "browser.open": return this.browser().agentOpen(Number(params.sourceChatId), params.url);
-      case "browser.read": return this.browser().agentRead(Number(params.sourceChatId), params.screenshot);
-      case "browser.act": return this.browser().agentAct(Number(params.sourceChatId), params);
+      case "browser.open": return this.browser().agentOpen(this.browserChat(params), params.url);
+      case "browser.read": return this.browser().agentRead(this.browserChat(params), params.screenshot);
+      case "browser.act": return this.browser().agentAct(this.browserChat(params), params);
       case "tests.run": return this.tests().agentRun(Number(params.sourceChatId), params.computers, signal);
       case "tests.status": return this.tests().agentStatus(Number(params.sourceChatId));
+      case "tests.access": {
+        if (!["create", "finish"].includes(String(params.action))) throw new Error("action은 create나 finish여야 합니다.");
+        return params.action === "create" ? this.testAccess().create(Number(params.sourceChatId), params.verifier) : this.testAccess().finish(phrase("시험을 마쳤습니다."));
+      }
       case "terminal.read": return this.shells().agentRead(Number(params.sourceChatId), params);
       case "computer.read": return this.computerAccess().read(params);
       case "computer.command": return this.computerAccess().command(Number(params.sourceChatId), params, signal);
@@ -503,6 +509,14 @@ export class AgentBridge {
   private tests(): NonNullable<AgentBridgeDependencies["deviceTests"]> {
     if (!this.dependencies.deviceTests) throw new Error("이 서버에서는 연결된 컴퓨터에서 시험할 수 없습니다.");
     return this.dependencies.deviceTests;
+  }
+
+  // 보통은 부른 채팅의 브라우저를 쓰고, 실기기 시험 중이면 시험용 브라우저를 고를 수 있다(#371).
+  private browserChat(params: Record<string, unknown>): number { return params.testBrowser === true ? this.testAccess().browserChat(Number(params.sourceChatId)) : Number(params.sourceChatId); }
+
+  private testAccess(): NonNullable<AgentBridgeDependencies["testAccess"]> {
+    if (!this.dependencies.testAccess) throw new Error("이 서버에서는 실기기 시험 접속을 쓸 수 없습니다.");
+    return this.dependencies.testAccess;
   }
 
   // 부른 채팅만 옮길 수 있다. 채팅 번호는 서버가 확인한 값이다(#267).
