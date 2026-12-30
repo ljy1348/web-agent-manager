@@ -241,7 +241,7 @@
 .composer .send-button:disabled { border-color: var(--border); background: var(--border); color: #8a93a5; opacity: 1; }
 
 /* 상세 정보 칸 */
-.chat-detail { position: relative; overflow: auto; padding: 18px; border-left: 1px solid var(--side-line); background: var(--side); font-size: 14px; }
+.chat-detail { position: relative; overflow: auto; padding: 0 18px 18px; border-left: 1px solid var(--side-line); background: var(--side); font-size: 14px; }
 .chat-detail section + section { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--side-line); }
 .chat-detail h3 { margin: 0 0 6px; font-size: 14.5px; font-weight: 700; }
 .chat-detail h3 small { margin-left: 6px; color: var(--muted); font-size: 13px; font-weight: 400; }
@@ -261,7 +261,40 @@
 .chat-detail i.added { color: #1a7f37; }
 .chat-detail i.deleted { color: #c0362c; }
 .chat-detail-more { min-height: 32px; margin-left: -8px; padding: 0 8px; border: 0; background: transparent; color: var(--accent); font-size: 13.5px; font-weight: 500; }
-.chat-detail-close { position: absolute; top: 10px; right: 10px; z-index: 1; display: grid; width: 36px; min-height: 36px; place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); }
+/* 상태·작업·설정 탭(#360). 길게 내려도 탭과 닫기 단추는 위에 남는다. */
+.chat-detail-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: stretch; justify-content: space-between; gap: 4px; margin: 0 -18px 14px; padding: 0 8px 0 9px; border-bottom: 1px solid var(--side-line); background: var(--side); }
+/* 탭이 하나뿐이면 줄을 두지 않고 닫기 단추만 겹쳐 둔다. */
+.chat-detail-head.plain { height: 0; justify-content: flex-end; margin-bottom: 18px; border: 0; }
+.chat-detail-head.plain .chat-detail-close { margin-top: 10px; }
+.chat-detail .chat-detail-tabs { min-width: 0; gap: 0; padding: 0; border: 0; overflow-x: auto; scrollbar-width: none; }
+.chat-detail .chat-detail-tabs button { display: flex; min-height: 48px; flex: none; align-items: center; gap: 6px; padding: 0 9px; }
+.chat-detail .chat-detail-tabs button:focus-visible { outline-offset: -3px; }
+.chat-detail-mark { display: inline-block; width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--accent); }
+.chat-detail-mark.need { background: var(--need); }
+.chat-detail-mark.risk { border: 2px solid var(--need); }
+.chat-detail .chat-detail-mark.risk { background: transparent; }
+.chat-detail .chat-detail-notices { margin-bottom: 12px; padding: 3px 0; border-radius: 9px; background: #fff; }
+.chat-detail .chat-detail-notices button { width: 100%; min-height: 38px; margin: 0; padding: 0 8px 0 10px; border-radius: 9px; }
+.chat-detail-notices svg { flex: none; color: var(--muted); }
+.chat-detail-notices .chat-detail-mark { margin-right: 4px; }
+.chat-detail-notices strong { margin-right: 4px; font-weight: 600; }
+.chat-detail section:focus { outline: 0; }
+/* 설정 탭은 이름과 스위치를 한 줄에 두고 그 아래에 설명을 둔다. */
+.chat-detail-settings > section { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 12px; overflow-wrap: anywhere; word-break: keep-all; }
+.chat-detail .chat-detail-settings > section + section { margin-top: 14px; padding-top: 14px; }
+.chat-detail-settings > section > * { min-width: 0; grid-column: 1 / -1; }
+.chat-detail-settings > section > h3 { grid-area: 1 / 1; align-self: center; margin: 0; }
+.chat-detail-settings > section > .chat-detail-switch { display: contents; }
+.chat-detail-settings > section > p { margin-top: 2px; font-size: 13px; }
+.chat-detail-settings > section > .chat-detail-more { max-width: calc(100% + 8px); justify-self: start; }
+.chat-detail-settings [role="switch"] { position: relative; width: 38px; height: 22px; grid-area: 1 / 2; border: 0; border-radius: 999px; background: #aab2c2; appearance: none; cursor: pointer; transition: background .15s; }
+.chat-detail-settings [role="switch"]::before { position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; content: ""; transition: transform .15s; }
+/* 손가락으로 누를 수 있게 누르는 자리만 넓힌다. */
+.chat-detail-settings [role="switch"]::after { position: absolute; inset: -11px 0; content: ""; }
+.chat-detail-settings [role="switch"]:checked { background: var(--accent); }
+.chat-detail-settings [role="switch"]:checked::before { transform: translateX(16px); }
+.chat-detail-settings [role="switch"]:disabled { opacity: .5; cursor: default; }
+.chat-detail-close { display: grid; width: 36px; min-height: 36px; flex: none; align-self: center; place-items: center; padding: 0; border: 0; background: transparent; color: var(--muted); }
 /* Git 저장소가 아니면 브랜치 제목만 남지 않게 한다. */
 .chat-detail-branch:not(:has(.git-branch-control)) { display: none; }
 /* 브랜치 전환 창은 좁은 칸 밖으로 넘치지 않게 칸 안에서 아래로 펼친다. */
@@ -350,7 +383,7 @@
   .composer textarea { min-height: 28px; padding: 2px 0; font-size: 16px; }
   .composer .send-button { width: 40px; min-height: 40px; padding: 0; }
   .attach-button { width: 40px; min-height: 40px; }
-  .chat-detail.floating { inset: auto 0 0; width: 100%; max-height: 82dvh; padding: 18px 18px calc(18px + env(safe-area-inset-bottom)); border: 0; border-radius: 16px 16px 0 0; font-size: 15px; }
+  .chat-detail.floating { inset: auto 0 0; width: 100%; max-height: 82dvh; padding: 0 18px calc(18px + env(safe-area-inset-bottom)); border: 0; border-radius: 16px 16px 0 0; font-size: 15px; }
   .chat-detail dl > div, .chat-detail li > :is(button, div, a) { min-height: 40px; font-size: 15px; }
   .chat-detail .model-bar select, .chat-detail .model-bar button { min-height: 44px; font-size: 16px; }
   .chat-detail .model-bar button:not(.model-apply) { font-size: 14px; }
@@ -869,7 +902,7 @@
 .goal-panel-actions button { min-height: 34px; padding: 4px 14px; font-size: 13px; }
 @media (max-width: 760px) { .goal-panel textarea { font-size: 16px; } .goal-panel-actions button, .goal-panel summary { min-height: 44px; } .goal-panel summary { line-height: 44px; } }
 /* 진행 중인 반복·과제·검사를 멈추는 버튼 (#249) */
-.goal-panel .work-stop { width: 100%; min-height: 40px; margin: 8px 0; border: 1px solid var(--border-strong); font-size: 14px; }
+.goal-panel .work-stop { width: 100%; min-height: 40px; margin: 8px 0; padding-block: 6px; text-align: center; white-space: normal; word-break: keep-all; border: 1px solid var(--border-strong); font-size: 14px; }
 @media (max-width: 760px) { .goal-panel .work-stop { min-height: 44px; } }
 /* 과제 모드 (#211) */
 .assignment-phases { display: flex; gap: 4px; margin: 0 0 6px; padding: 0; list-style: none; }

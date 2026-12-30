@@ -45,6 +45,7 @@ const kept = (page: Page): Promise<boolean> => page.evaluate(() => (window as un
 
 test("상세 정보 창에서 뒤로가기를 누르면 한 겹씩 닫히고 채팅에 남는다", async ({ page }) => {
   await mockApi(page); const detail = await openDetail(page);
+  await detail.getByRole("tab", { name: "작업" }).click();
   await expect(detail.getByText("17개는 확인하지 못했습니다.")).toBeVisible();
   await detail.getByRole("button", { name: "다시 검사하기" }).click();
   const dialog = page.getByRole("dialog", { name: "취약점 검사" }); await expect(dialog).toBeVisible();
@@ -75,12 +76,14 @@ test("처음에는 불러오는 중이라고 알리고, 다시 열면 받아 둔
   const state = await mockApi(page); let release = (): void => undefined;
   const hold = (): void => { state.hold = new Promise((resolve) => { release = () => { state.hold = null; resolve(); }; }); };
   hold(); const detail = await openDetail(page); const panel = detail.locator(".security-panel");
+  await detail.getByRole("tab", { name: "작업" }).click();
   await expect(panel.getByText("불러오는 중…")).toBeVisible(); await page.screenshot({ path: "artifacts/264-detail-loading-mobile.png" });
   release(); await expect(panel.locator(".security-findings > li")).toHaveCount(33);
   await page.goBack(); await expect(detail).toHaveCount(0);
   // 응답이 오지 않아도 앞서 본 목록과 바뀐 파일이 보인다.
   hold(); await page.getByRole("button", { name: /상세 정보 열기/ }).click();
-  await expect(panel.locator(".security-findings > li")).toHaveCount(33); await expect(detail.getByText("Order.java")).toBeVisible();
+  await expect(panel.locator(".security-findings > li")).toHaveCount(33);
+  await detail.getByRole("tab", { name: "상태" }).click(); await expect(detail.getByText("Order.java")).toBeVisible(); await detail.getByRole("tab", { name: "작업" }).click();
   await expect(panel.getByText("불러오는 중…")).toHaveCount(0);
   await panel.getByRole("button", { name: "이미 고쳤으면 다시 확인만 하기" }).click();
   await expect(panel.getByRole("button", { name: "브랜치를 불러오는 중…" })).toBeVisible();

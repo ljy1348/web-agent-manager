@@ -4,6 +4,7 @@ import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import type { ContinueTarget } from "../../components/ContinueChatDialog";
+import { useDetailVisible } from "./detail-tabs";
 import { t } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
@@ -11,7 +12,9 @@ const REFRESH_MS = 10_000;
 // 채팅의 넘기기 설정과 상태를 읽는다. 한도에 걸려 기다리는 동안에는 되풀이해 읽는다. 이전 버전 컴퓨터에는 없어 null로 둔다.
 function useLimitHandover(chat: Json): [Json | null, (value: Json) => void] {
   const [handover, setHandover] = useRememberedState<Json | null>(`limit-handover:${chat.id}`, null);
-  const waiting = Boolean(chat.rate_limit_waiting);
+  // 가려진 설정 탭에서는 되풀이해 읽지 않는다. 기다리는 상황은 대화 아래 안내가 따로 보여준다.
+  const visible = useDetailVisible();
+  const waiting = visible && Boolean(chat.rate_limit_waiting);
   useEffect(() => {
     let active = true;
     const load = (): void => { void quickApi(`/chats/${chat.id}/limit-handover`).then((data) => { if (active) setHandover(data.handover ?? null); }).catch(() => undefined); };

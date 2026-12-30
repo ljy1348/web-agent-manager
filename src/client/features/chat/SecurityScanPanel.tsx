@@ -4,6 +4,7 @@ import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { PROVIDER_LABELS } from "../../../shared/providers";
+import { useDetailNotice } from "./detail-tabs";
 import { CodeOptions, ScanFiles, SecurityScanDialog, useScanFiles } from "./SecurityScanDialog";
 import { t, tLabel } from "../../lib/i18n";
 
@@ -41,6 +42,8 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const active = scan?.status === "running";
+  const waiting = active && scan!.tasks.some(waitsApproval);
+  const section = useDetailNotice(t("취약점 검사"), waiting ? "need" : active ? "working" : null, waiting ? t("승인 필요") : active ? PHASE[scan!.phase] : "");
   useEffect(() => {
     let current = true;
     const load = (): void => {
@@ -80,7 +83,7 @@ export function SecurityScanPanel({ chatId, running, providers, onOpenChat }: { 
       </details>
     </li>;
   };
-  return <section className="goal-panel assignment-panel security-panel"><h3>{t("취약점 검사")}</h3>
+  return <section ref={section} className="goal-panel assignment-panel security-panel"><h3>{t("취약점 검사")}</h3>
     {!scan && <p>{t("이 프로젝트의 사본에서 취약점을 찾고, 다른 에이전트가 진짜인지 확인합니다.")}</p>}
     {scan && <p role="status">{active ? `${PHASE[scan.phase]}${scan.repeat && scan.round > 1 ? ` ${t("({number}번째)", { number: scan.round })}` : ""}` : scan.detail}</p>}
     {active && scan.settings?.code && <p>{t("보는 코드: {code}", { code: scan.settings.code })}</p>}

@@ -42,6 +42,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     const state = await mockApi(page);
     await page.setViewportSize(viewport); await page.goto("/?chat=1");
     if (viewport.name === "mobile") await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+    await page.getByRole("tab", { name: "작업" }).click();
     const panel = page.getByLabel("상세 정보", { exact: true }).locator(".device-test-panel");
     // 켜져 있는 다른 컴퓨터만 처음부터 고른다.
     await expect(panel.getByLabel("이 컴퓨터")).not.toBeChecked();

@@ -4,6 +4,7 @@ import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
 import { AssignmentDialog } from "./AssignmentDialog";
+import { useDetailNotice } from "./detail-tabs";
 import { t } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
@@ -41,6 +42,7 @@ export function AssignmentPanel({ chatId, projectId, running, providers, onOpenC
   const [error, setError] = useState("");
   const [now, setNow] = useState(() => Date.now());
   const active = assignment?.status === "running";
+  const section = useDetailNotice(t("과제 모드"), !active ? null : assignment!.step === "waiting" ? "need" : "working", active ? assignmentStatus(assignment!) : "");
   useEffect(() => {
     let current = true;
     const load = (): void => {
@@ -71,7 +73,7 @@ export function AssignmentPanel({ chatId, projectId, running, providers, onOpenC
   const expired = Boolean(assignment && Date.parse(assignment.deadlineAt) <= now);
   const current = PHASES.findIndex(([id]) => id === assignment?.phase);
   const done = assignment?.status === "done";
-  return <section className="goal-panel assignment-panel"><h3>{t("과제 모드")}{active && <small>{timeLeft(assignment.deadlineAt, now)}</small>}</h3>
+  return <section ref={section} className="goal-panel assignment-panel"><h3>{t("과제 모드")}{active && <small>{timeLeft(assignment.deadlineAt, now)}</small>}</h3>
     {!assignment && <p>{t("제한시간이 있는 과제를 계획하고 만든 뒤, 다른 에이전트가 코드를 새로 받아 확인합니다.")}</p>}
     {assignment && <>
       <ol className="assignment-phases" aria-label={t("진행 단계")}>{PHASES.map(([id, label], index) => <li key={id} className={done || index < current ? "done" : index === current ? "current" : ""} aria-current={!done && index === current ? "step" : undefined}>{label}</li>)}</ol>

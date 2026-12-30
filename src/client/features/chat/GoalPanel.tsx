@@ -3,6 +3,7 @@ import { api, ApiError } from "../../api";
 import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
+import { useDetailNotice } from "./detail-tabs";
 import { t } from "../../lib/i18n";
 
 const REFRESH_MS = 10_000;
@@ -24,6 +25,7 @@ export function GoalPanel({ chatId, provider, running, providers, onOpenChat }: 
   const [error, setError] = useState("");
   const [form, setForm] = useState({ goal: "", criteria: "", maxRounds: 5, judgeProvider: "" });
   const active = goal?.status === "running";
+  const section = useDetailNotice(t("목표까지 반복"), active ? "working" : null, active ? goalStatus(goal!) : "");
   useEffect(() => {
     let current = true;
     const load = (): void => {
@@ -46,7 +48,7 @@ export function GoalPanel({ chatId, provider, running, providers, onOpenChat }: 
     if (goal) setForm({ goal: goal.goal, criteria: goal.criteria, maxRounds: goal.maxRounds, judgeProvider: goal.judgeProvider });
     setError(""); setEditing(true);
   }
-  return <section className="goal-panel"><h3>{t("목표까지 반복")}</h3>
+  return <section ref={section} className="goal-panel"><h3>{t("목표까지 반복")}</h3>
     {goal && !editing && <><p className="goal-panel-text">{goal.goal}</p><p role="status">{goalStatus(goal)}</p>
       {active && <><button type="button" className="work-stop" disabled={saving} onClick={() => void send({ method: "DELETE" })}>{t("반복 멈추기")}</button><p>{t("지금 하던 작업은 끝까지 하고 다음 반복만 멈춥니다.")}</p></>}
       {goal.verdict && <details><summary>{t("마지막 평가")}</summary><p className="goal-panel-text">{goal.verdict}</p></details>}

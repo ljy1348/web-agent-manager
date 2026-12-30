@@ -3,6 +3,7 @@ import { api, ApiError } from "../../api";
 import { quickApi } from "../../lib/detail-views";
 import { useRememberedState } from "../../lib/last-view";
 import type { Json } from "../../types";
+import { useDetailNotice } from "./detail-tabs";
 import { t } from "../../lib/i18n";
 
 const REFRESH_MS = 30_000;
@@ -27,6 +28,9 @@ export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElemen
   const [number, setNumber] = useState("");
   const [bots, setBots] = useState<string | null>(null);
   const enabled = Boolean(watch?.enabled);
+  // 정한 횟수를 다 써서 멈췄으면 더 할지 사용자가 정해야 한다.
+  const stopped = enabled && watch!.state === "limit";
+  const section = useDetailNotice(t("PR 리뷰 받기"), stopped ? "need" : null, stopped ? prWatchStatus(watch!) : "");
   useEffect(() => {
     let active = true;
     const load = (): void => {
@@ -49,7 +53,7 @@ export function PrWatchToggle({ chatId }: { chatId: number }): React.ReactElemen
       setError(caught instanceof Error ? caught.message : t("바꾸지 못했습니다."));
     } finally { setSaving(false); }
   }
-  return <section><h3>{t("PR 리뷰 받기")}</h3>
+  return <section ref={section}><h3>{t("PR 리뷰 받기")}</h3>
     <label className="chat-detail-switch"><input type="checkbox" role="switch" checked={enabled} disabled={saving} onChange={() => void save({ enabled: !enabled, ...(enabled ? {} : watch.state === "closed" ? { prNumber: null } : {}) })} />{t("새 리뷰와 검사 실패를 이 채팅에 넘기기")}</label>
     <p role="status">{saving && !enabled ? t("PR을 찾는 중…") : prWatchStatus(watch)}</p>
     {enabled && watch.url && <a className="chat-detail-more pr-watch-link" href={watch.url} target="_blank" rel="noreferrer">{watch.title || `PR #${watch.prNumber}`}</a>}

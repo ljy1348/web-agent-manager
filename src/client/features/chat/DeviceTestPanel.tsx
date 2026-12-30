@@ -2,6 +2,7 @@ import React, { useEffect, useState } from "react";
 import { api } from "../../api";
 import { quickApi } from "../../lib/detail-views";
 import { isDeviceTestActive, type DeviceTestRun, type DeviceTestState } from "../../../shared/device-tests";
+import { useDetailNotice } from "./detail-tabs";
 import { t, tLabel } from "../../lib/i18n";
 
 const REFRESH_MS = 5_000;
@@ -29,7 +30,9 @@ export function DeviceTestPanel({ chatId }: { chatId: number }): React.ReactElem
   const [draft, setDraft] = useState<{ prepare: string; tests: string; agentAllowed: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const active = tests?.runs.some((run) => isDeviceTestActive(run.status)) ?? false;
+  const testing = tests?.runs.filter((run) => isDeviceTestActive(run.status)) ?? [];
+  const active = testing.length > 0;
+  const section = useDetailNotice(t("연결된 컴퓨터에서 시험"), active ? "working" : null, testing.map((run) => tLabel(run.name)).join(", "));
   useEffect(() => {
     let current = true;
     const load = (): void => {
@@ -60,7 +63,7 @@ export function DeviceTestPanel({ chatId }: { chatId: number }): React.ReactElem
   const start = (): Promise<boolean> => send("", { method: "POST", body: JSON.stringify({ computers: picked, commands: tests.commands }) });
   const ready = tests.commands.tests.length > 0;
   const others = tests.computers.some((item) => item.id);
-  return <section className="goal-panel assignment-panel device-test-panel"><h3>{t("연결된 컴퓨터에서 시험")}</h3>
+  return <section ref={section} className="goal-panel assignment-panel device-test-panel"><h3>{t("연결된 컴퓨터에서 시험")}</h3>
     <p>{t("커밋한 코드를 보내 맥이나 윈도우에서 시험합니다. 커밋이 없는 프로젝트는 지금 파일을 보냅니다. 그 컴퓨터에서 쓰던 폴더는 건드리지 않습니다.")}</p>
     {!draft && <>
       {ready && <p className="goal-panel-text device-test-commands">{[tests.commands.prepare, ...tests.commands.tests].filter(Boolean).join("\n")}</p>}

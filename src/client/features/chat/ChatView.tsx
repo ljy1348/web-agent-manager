@@ -11,6 +11,7 @@ import { GitBranchControl } from "../../components/GitBranchControl";
 import { isNotRepository } from "../../lib/git-repository";
 import { missingInstructions } from "./workspace-instructions";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
+import { useDetailTab } from "./detail-tabs";
 import { ToolSteps } from "./ToolSteps";
 import { BrowserPanel, BrowserRequests, useChatBrowser } from "../browser/BrowserPanel";
 import { ShellPanel, ShellRequests, useChatShells } from "../shell/ShellPanel";
@@ -217,6 +218,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   const detailDocked = useMediaQuery(DETAIL_PANEL_DOCKED_QUERY);
   const phone = useMediaQuery("(max-width: 700px)");
   const [detailOpen, setDetailOpen] = useState(false);
+  const [detailTab, setDetailTab] = useDetailTab();
   // 좁은 화면의 상세 정보 창은 뒤로가기로 닫는다. 없으면 화면을 떠나 앱이 처음부터 다시 열린다(#264).
   const dismissDetail = useDialogHistory(detailOpen, () => setDetailOpen(false), "chat-detail");
   useEffect(() => { if (detailDocked && detailOpen) dismissDetail(); }, [detailDocked]);
@@ -1401,8 +1403,9 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   function openDetail(): void {
     if (!detailVisible) toggleDetail();
   }
-  // 입력창의 모델 이름을 누르면 상세 정보 칸을 열고 모델 선택으로 옮겨 간다.
+  // 입력창의 모델 이름을 누르면 상세 정보 칸의 상태 탭을 열고 모델 선택으로 옮겨 간다.
   function openModelSettings(): void {
+    setDetailTab("status");
     openDetail();
     requestAnimationFrame(() => document.querySelector<HTMLElement>(".chat-detail .model-bar select")?.focus());
   }
@@ -1689,7 +1692,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     {filesTarget && project && <FilesView key={`files:${selectedChat.id}`} project={project} chat={selectedChat} target={filesTarget} providers={providerList} projects={projects} onLinkFileLine={onLinkFileLine}
       onNavigate={(path) => setFilesTarget({ ...filesTarget, path, line: null })}
       panel={{ floating: !browserDocked, onClose: () => { if (browserDocked) setFilesTarget(null); else dismissFiles(); }, onOpenInTab: (path) => { if (browserDocked) onOpenProjectFile(path); else dismissFiles(() => onOpenProjectFile(path)); } }} />}
-    {detailVisible && !(sidePanelDocked && detailDocked) && selectedChat && project && <ChatDetailPanel
+    {detailVisible && !(sidePanelDocked && detailDocked) && selectedChat && project && <ChatDetailPanel tab={detailTab} onTab={setDetailTab}
       branchControl={!project.projectless && <GitBranchControl projectId={project.id} chat={selectedChat} canManage={user?.role === "admin"} variant="inline" onChanged={refreshChats} />}
       project={project} chat={selectedChat} activity={selectedActivity} accountName={accountLabel(selectedChat)} providerLabel={selectedProvider.label}
       effortLabel={currentEffortOption?.label} busy={busy} usageWindows={selectedUsageWindows} usageWindowLabels={selectedProvider.usageWindowLabels}
@@ -1697,7 +1700,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
       onOpenChat={(chatId) => dismissDetail(() => void onOpenChat(chatId))}
       onOpenSubagents={user?.role === "admin" ? () => dismissDetail(() => setSubagentOpen(true)) : undefined}
       onOpenProjectFile={(...target) => dismissDetail(() => openFiles(...target))} onOpenGit={onOpenGit && (() => dismissDetail(onOpenGit))} controls={viewOnly ? null : detailControls}
-      onOrchestrationChanged={!viewOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
+      onSettingsChanged={!viewOnly ? refreshChats : undefined} providers={enabledProviders(providerList)} handoverTargets={continueTargets.filter((target) => !usesCurrentAccount(target))}
     />}
     </section>
     {menuOpen && <><button className="mobile-menu-backdrop" aria-label={t("메뉴 닫기")} onClick={() => setMenuOpen(false)} /><aside className="mobile-chat-menu" aria-label={t("모바일 메뉴")}>

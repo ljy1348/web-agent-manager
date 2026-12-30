@@ -84,6 +84,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await page.locator(".approval").filter({ hasText: "/etc/hosts" }).first().getByRole("button", { name: "모든 폴더 항상 허용" }).click();
     await expect.poll(() => sent.at(-1)).toEqual({ path: "/api/approvals/a2/decision", body: expect.objectContaining({ decision: "acceptAllFolders" }) });
     if (viewport.name === "mobile") await page.locator(".workspace-status").click();
+    await page.getByRole("tab", { name: "설정" }).click();
     const toggle = page.locator(".chat-detail").getByRole("switch", { name: "이 채팅은 모든 폴더 항상 허용" });
     await expect(toggle).not.toBeChecked();
     await toggle.click();
@@ -100,6 +101,7 @@ for (const viewport of [{ name: "mobile", width: 390, height: 844 }, { name: "de
     await page.setViewportSize(viewport);
     await page.goto("/?chat=1");
     if (viewport.name === "mobile") await page.locator(".workspace-status").click();
+    await page.getByRole("tab", { name: "설정" }).click();
     const toggle = page.locator(".chat-detail").getByRole("switch", { name: "이 채팅은 결제까지 자동 허용" });
     await expect(toggle).not.toBeChecked();
     await toggle.click();

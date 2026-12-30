@@ -258,7 +258,10 @@
 | `src/client/components/ProjectDialog.tsx` | `ProjectDialog` | `document.body` portal 팝업에서 워크스페이스 기반 새 Git 프로젝트 생성, 기존 로컬 절대 경로 등록, GitHub 저장소 clone을 세 탭으로 제공. 새 프로젝트·기존 폴더의 선택적 GitHub 저장소 생성·origin 연결과 Private/Public/Internal 선택 포함 |
 | `src/client/components/FolderField.tsx` | `FolderField` | 경로를 직접 입력하거나 폴더를 눌러 들어가며 고르는 칸. 입력 중 제안, 새 폴더 만들기(#326) |
 | `src/client/components/ActionMenu.tsx` | `ActionMenu` | 버튼을 눌러 여는 메뉴. 항목을 고르거나 바깥을 누르거나 Esc를 누르면 닫힌다(#130) |
-| `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 옆 상세 정보 칸. 상태·모델 설정·브랜치·뒤 작업·바뀐 파일·한도를 모으고, 작업 중에는 20초마다 바뀐 파일을 다시 읽는다(#130) 오케스트레이션을 켜고 끄는 `OrchestrationToggle`(#170)과 AI 브라우저의 자동 허용을 정하는 `BrowserAutoToggle`(#346)도 있다. |
+| `src/client/features/chat/ChatDetailPanel.tsx` | `ChatDetailPanel`, `useMediaQuery` | 채팅 상세 정보 창의 틀. 상태·작업·설정 탭을 고르고, 보일 것이 없는 탭은 숨기고, 알림을 누르면 그 항목으로 간다. 작업 탭(`ChatWorkTab`)도 여기 있다(#130, #360) |
+| `src/client/features/chat/detail-tabs.tsx`, `tests/e2e/chat-detail-tabs.spec.ts` | `DETAIL_TABS`, `useDetailNotice`, `useDetailVisible`, `useDetailTab`, `DetailTabList`, `DetailTabPanel` | 상세 정보 탭의 공통 부품. 항목이 진행 중·답 필요·위험한 설정을 다른 탭에도 알리고, 가려진 동안 조회를 쉬고, 고른 탭을 기억한다(#360) |
+| `src/client/features/chat/ChatStatusTab.tsx` | `ChatStatusTab` | 상태 탭. 다른 탭의 알림, 상태와 모델, 브랜치, 뒤에서 실행 중, 바뀐 파일, 한도(#360) |
+| `src/client/features/chat/ChatSettingsTab.tsx` | `ChatSettingsTab`, `ChatSwitch` | 설정 탭. 한도·폴더 밖 접근·AI 브라우저(#346)·오케스트레이션(#170)·코드 리뷰·PR을 켜고 끄며, 누르면 바로 저장한다(#360) |
 | `src/client/use-composer-open.ts` | `useComposerOpen` | 채팅 입력창을 쓰는 동안만 펼친다. 누르고 있던 손을 뗀 뒤에 줄여 클릭이 빗나가지 않게 한다(#159). `collapse`는 대화를 스크롤할 때 바로 줄인다(#189) |
 | `src/client/use-other-computer-chats.ts`, `tests/e2e/other-computer-chats.spec.ts` | `useOtherComputerChats`, `useProjectChatsElsewhere` | 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅과 권한 요청, 같은 프로젝트의 채팅을 모은다(#193·#196·#297). 컴퓨터마다 마지막으로 본 채팅을 기억해 옮길 때 바로 보여 준다. 화면이 비지 않는지는 `tests/e2e/computer-switch-steady.spec.ts`가 본다(#324) |
 | `src/client/components/AttentionPanel.tsx`, `tests/e2e/attention-panel.spec.ts` | `AttentionPanel`, `AttentionRequests` | 모든 컴퓨터의 권한 요청에 한곳에서 답하는 `답변 필요` 창. 대시보드도 같은 목록을 쓴다(#297). 정한 컴퓨터로 보내는 호출은 `api.ts`의 `apiOn` |

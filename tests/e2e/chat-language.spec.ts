@@ -74,7 +74,7 @@ const overflows = (scope: Locator): Promise<string[]> => scope.evaluate((root) =
   const style = getComputedStyle(element);
   if (style.display === "inline" || style.textOverflow === "ellipsis" || /auto|scroll/.test(style.overflowX) || element.closest(".sr-only, pre, svg, select, .xterm") || !element.clientWidth) return false;
   // 상세 창 목록의 단추는 누르는 자리를 좌우 8px씩 일부러 넓혀 두었다.
-  const widened = element.matches(".chat-detail :is(section, ul, li)") && element.querySelector("li > button") || element.matches(".chat-detail li:has(> button)");
+  const widened = element.matches(".chat-detail :is(section, ul, li, .chat-detail-panel)") && element.querySelector("li > button") || element.matches(".chat-detail li:has(> button)");
   return element.scrollWidth > element.clientWidth + (widened ? 8 : 1);
 }).map((element) => `${element.tagName}.${element.className} ${element.scrollWidth}>${element.clientWidth} ${(element.textContent ?? "").slice(0, 60)}`));
 
@@ -98,7 +98,11 @@ for (const [language, width] of [["en", 390], ["ja", 390], ["zh-CN", 390], ["en"
     const detail = page.locator(".chat-detail");
     if (!await detail.isVisible()) await page.locator(".workspace-status").click();
     await expect(detail).toBeVisible();
-    await shot("detail", detail);
+    // 탭마다 남은 한국어와 넘친 글을 보고, 탭 이름도 좁은 창에 모두 들어가는지 본다(#360).
+    const tab = (text: string): Locator => detail.getByRole("tab", { name: name(text) });
+    for (const text of ["상태", "작업||상세 정보 탭", "설정"]) { await tab(text).click(); await shot(`detail-${name(text)}`, detail); }
+    expect(await detail.getByRole("tablist").evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await tab("작업||상세 정보 탭").click();
     for (const [index, selector] of [".goal-panel", ".security-panel"].entries()) { await detail.locator(selector).last().scrollIntoViewIfNeeded(); await page.screenshot({ path: info.outputPath(`detail-${index}.png`) }); }
 
     await button(detail, "과제 시작하기").click();
@@ -114,6 +118,7 @@ for (const [language, width] of [["en", 390], ["ja", 390], ["zh-CN", 390], ["en"
     await shot("scan", dialog);
     await button(dialog, "닫기").click();
 
+    await tab("설정").click();
     await button(detail, "진행 상황 보기").click();
     dialog = page.getByRole("dialog", { name: name("서브 에이전트") });
     await expect(dialog.locator("article.orchestration")).toBeVisible();

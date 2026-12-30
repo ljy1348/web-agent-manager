@@ -67,6 +67,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await page.goto("/?tab=chat&project=1&chat=1");
     await expect(page.getByText("주문 조회를 고쳐줘")).toBeVisible();
     if (name === "mobile") await page.getByRole("button", { name: /상세 정보 열기/ }).click();
+    await page.getByRole("tab", { name: "설정" }).click();
     const section = page.locator("aside.chat-detail section", { has: page.getByRole("heading", { name: "코드 리뷰", exact: true }) });
     await expect(section.getByText("설정의 모델: GPT-6.2-Sol → Opus")).toBeVisible();
     await section.getByRole("switch").click();
@@ -84,6 +85,7 @@ test("리뷰 모델 응답이 불완전해도 채팅 화면은 그대로 보인�
   await page.setViewportSize({ width: 1440, height: 900 });
   const state = await mock(page); state.settings = { providers: [] };
   await page.goto("/?tab=chat&project=1&chat=1");
+  await page.getByRole("tab", { name: "설정" }).click();
   await expect(page.getByText("이 컴퓨터의 WAM을 업데이트하면 고를 수 있습니다.")).toBeVisible();
   await expect(page.getByText("주문 조회를 고쳐줘")).toBeVisible();
 });

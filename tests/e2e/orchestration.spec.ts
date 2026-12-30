@@ -39,6 +39,7 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await page.goto("/?chat=146&project=1&tab=chat");
     const detail = page.getByLabel("상세 정보", { exact: true });
     if (!await detail.isVisible()) await page.getByRole("button", { name: /상세/ }).first().click();
+    await detail.getByRole("tab", { name: "설정" }).click();
     const toggle = detail.getByRole("switch", { name: "큰 작업을 여러 에이전트에게 나눠 맡기기" });
     await expect(toggle).not.toBeChecked();
     await toggle.click();
