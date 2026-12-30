@@ -147,14 +147,14 @@ export function createWebSocketConnectionManager(options: {
     replace() {
       if (!disposed) startConnection();
     },
-    // 회선이나 화면이 돌아왔을 때 부르는 한 길. 방금 잇기 시작한 것은 두고, 끊겼거나 오래 잇지 못한 것은 바로 새로 잇는다.
-    // 열린 연결은 회선이 바뀌었으면 바로 바꾸고, 화면으로 돌아왔으면 방금 이은 것이 아닐 때 바꾼다. 그 밖에는 답이 오는지 보고 바꾼다.
+    // 회선이나 화면이 돌아왔을 때 부르는 한 길. 회선이 바뀌었으면 잇는 중이든 열렸든 옛 회선의 것이므로 바로 새로 잇는다.
+    // 그 밖에는 방금 잇기 시작한 것은 두고, 끊겼거나 오래 잇지 못한 것은 새로 잇는다. 열린 연결은 화면으로 돌아왔고 방금 이은 것이 아니면 바꾸고, 아니면 답이 오는지 본다.
     // 브라우저가 알려 주는 OPEN은 믿지 않는다. 휴대폰은 죽은 연결도 한참 열려 있다고 한다(#54, #378).
     recover(signal) {
       if (disposed) return;
-      const recent = Date.now() - startedAt < SAME_RECOVERY_MS;
+      const recent = signal !== "network-switched" && Date.now() - startedAt < SAME_RECOVERY_MS;
       if (current?.readyState === WebSocket.CONNECTING && recent) return;
-      if (current?.readyState === WebSocket.OPEN && signal !== "network-switched" && (recent || signal === "online")) return probeCurrent(current);
+      if (current?.readyState === WebSocket.OPEN && (recent || signal === "online")) return probeCurrent(current);
       startConnection();
     },
     getSocket: () => current,

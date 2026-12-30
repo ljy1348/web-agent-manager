@@ -208,6 +208,12 @@ describe("WebSocket 연결 상태기계", () => {
       manager.dispose(); manager.recover("returned"); expect(sockets).toHaveLength(3);
     });
 
+    it("잇기 시작하자마자 회선이 바뀌면 옛 회선의 답을 기다리지 않고 새로 잇는다", () => {
+      const { manager, sockets } = settled();
+      manager.recover("returned"); vi.advanceTimersByTime(500); manager.recover("network-switched"); expect(sockets).toHaveLength(3);
+      sockets[2].open(); vi.advanceTimersByTime(20_000); expect(sockets).toHaveLength(3); manager.dispose();
+    });
+
     it("물어보는 것부터 실패하면 바로 바꾼다", () => {
       const { manager, sockets } = settled(vi.fn(() => { throw new Error("닫힘"); }));
       manager.recover("online"); expect(sockets).toHaveLength(2); manager.dispose();
