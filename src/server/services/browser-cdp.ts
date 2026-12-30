@@ -1164,13 +1164,14 @@ export class CdpPage extends EventEmitter {
     return this.evaluate(() => document.title).catch(() => "");
   }
 
-  async goto(url: string, options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" | "load" }): Promise<void> {
+  // onAnswer는 사이트가 첫 답을 준 때에 부른다.
+  async goto(url: string, options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" | "load"; onAnswer?: () => void }): Promise<void> {
     const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
     const waitUntil = options?.waitUntil ?? "domcontentloaded";
     // 외부 사이트 이동 전에 Runtime.enable이 켜져 있었다면 즉시 끈다.
     await this.syncRuntimeMode(url);
     const move = this.startMove();
-    const result = await this.command(move, this.mainSession.send<{ frameId?: string; loaderId?: string; errorText?: string }>("Page.navigate", { url }, timeout));
+    const result = await this.command(move, this.mainSession.send<{ frameId?: string; loaderId?: string; errorText?: string }>("Page.navigate", { url }, timeout)); options?.onAnswer?.();
     // 내려받기나 # 뒤만 바뀐 이동은 새 문서가 오지 않는다.
     if (this.moving === move && (result.errorText || !result.loaderId)) this.endMove();
     if (result.errorText) throw new Error(result.errorText);

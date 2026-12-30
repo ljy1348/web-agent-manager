@@ -43,6 +43,8 @@ const ACTION_TIMEOUT_MS = 10_000;
 // 쓰던 브라우저에서 직접 한 조작을 알리는 신호의 이름
 const INPUT_SIGNAL = "webAgentManagerInput";
 const NAVIGATION_TIMEOUT_MS = 20_000;
+// 이보다 오래 걸린 열기는 단계별 시간을 기록한다.
+const SLOW_OPEN_MS = 5_000;
 // 공급자의 도구 제한 시간보다 짧게 기다리고, 그 뒤에는 같은 요청을 다시 부르게 한다.
 const APPROVAL_WAIT_MS = 25_000;
 // 에이전트의 요청 하나가 사용자의 답을 기다리는 시간을 모두 합친 한도. Codex의 도구는 60초가 지나면 실패로 끝나는데, 그 뒤에 누르면 같은 일을 두 번 하게 된다.
@@ -225,11 +227,16 @@ export class ChatBrowserService {
     const projectId = this.projectOf(chatId);
     if (isLanguage(language)) this.rememberLanguage(projectId, language);
     const fresh = !this.sessions.has(projectId) && !this.starting.has(projectId);
-    const session = await this.ensure(projectId);
+    const begin = Date.now(); const session = await this.ensure(projectId); const started = Date.now();
     // 휴대폰이나 태블릿에서 새로 켜면 처음부터 그 기기에 맞는 페이지를 연다. 이미 켜져 있던 것은 다른 사람이 보고 있을 수 있어 그대로 둔다(#370).
     if (fresh && (device === "phone" || device === "tablet")) { session.device = device; await this.cast(session); }
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
-    if (target) await this.navigate(session, target);
+    // 어디서 오래 걸렸는지 남긴다. 연 주소는 적지 않는다.
+    const readied = Date.now(); let answered: number | null = null; let ok = false;
+    try { if (target) await this.navigate(session, target, () => { answered = Date.now(); }); ok = true; } finally {
+      const total = Date.now() - begin;
+      if (total > SLOW_OPEN_MS) log.info("페이지를 여는 데 오래 걸렸습니다", { chatId, fresh, ok, totalMs: total, browserMs: started - begin, deviceMs: readied - started, answerMs: answered === null ? null : answered - readied, documentMs: answered === null ? null : Date.now() - answered });
+    }
     return this.publish(session);
   }
 
@@ -1126,10 +1133,10 @@ export class ChatBrowserService {
     });
   }
 
-  private async navigate(session: Session, url: string): Promise<void> {
+  private async navigate(session: Session, url: string, onAnswer?: () => void): Promise<void> {
     this.touch(session);
     if (this.isTest(session.projectId) && await isInsidePage(url, this.lookup)) throw new TextError("시험 계정은 이 컴퓨터나 내부망의 화면을 열 수 없습니다.");
-    try { await this.untilDialog(session, session.page.goto(url, { timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "domcontentloaded" })); } catch (error) {
+    try { await this.untilDialog(session, session.page.goto(url, { timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "domcontentloaded", onAnswer })); } catch (error) {
       const reason = /net::(ERR_\w+)/.exec(String(error))?.[1];
       // 내려받기 주소는 화면이 바뀌지 않은 채 중단된다.
       if (reason === "ERR_ABORTED") return;
