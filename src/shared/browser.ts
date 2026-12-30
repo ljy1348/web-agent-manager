@@ -1,3 +1,5 @@
+import type { LocalizedText } from "./i18n";
+
 // 채팅 옆 브라우저(#288)를 화면과 서버가 함께 쓰는 형식.
 export interface BrowserViewport { width: number; height: number; scale: number }
 
@@ -6,6 +8,17 @@ export type BrowserDevice = "fit" | "phone" | "tablet" | "desktop";
 
 // 로그인을 옮기지 않고 직접 연결하는, 사용자가 쓰던 브라우저(#291).
 export type BrowserChannel = "chrome" | "msedge";
+
+// 채팅이 도는 컴퓨터의 전용 브라우저(#355). available은 아직 받지 않은 버전, job은 받는 중인 상황이다. error는 번역할 글이다.
+export interface BrowserApp {
+  supported: boolean;
+  version: string | null;
+  available: { version: string; bytes: number } | null;
+  job: { received: number; checking: boolean } | null;
+  error: LocalizedText | null;
+  useInstalled: boolean;
+  hasInstalled: boolean;
+}
 
 // 지금 문서에서 난 오류. request는 실패한 요청이다.
 export interface BrowserProblem { kind: "error" | "console" | "request"; text: string; url: string; count: number }

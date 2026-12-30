@@ -14,7 +14,7 @@ const PROBLEMS = [
 const PICK = { url: "http://localhost:3000/orders", selector: "main.orders > section.summary > button.primary.large:nth-of-type(2)", html: '<button class="primary large"></button>', text: "주문 확정하기", rect: { x: 40, y: 90, width: 160, height: 44 }, image: SHOT };
 
 async function open(page: Page, width: number, height: number, state: Json = IDLE) {
-  const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state, imported: { sites: [], bookmarks: [] } as Json };
+  const log = { sent: [] as Json[], posts: [] as Array<{ path: string; body: Json }>, socket: null as WebSocketRoute | null, state, imported: { sites: [], bookmarks: [] } as Json, app: undefined as Json | undefined, appDelay: 0 };
   const push = (next: Json): void => { log.state = next; log.socket?.send(JSON.stringify({ type: "browser_state", payload: next })); };
   await page.setViewportSize({ width, height });
   await page.routeWebSocket("**/ws**", (socket) => {
@@ -31,6 +31,11 @@ async function open(page: Page, width: number, height: number, state: Json = IDL
     if (pathname.startsWith("/api/chats/1/browser")) {
       const name = pathname.split("/").pop()!;
       if (request.method() !== "GET") log.posts.push({ path: name, body: request.postDataJSON() ?? {} });
+      if (name === "app") {
+        if (request.method() === "POST") log.app = { ...log.app, ...(request.postDataJSON().download ? { job: { received: 45_000_000, checking: false }, error: null } : { useInstalled: request.postDataJSON().useInstalled }) };
+        else if (log.appDelay) await new Promise((resolve) => setTimeout(resolve, log.appDelay));
+        return log.app ? route.fulfill({ json: { app: log.app } }) : route.fulfill({ status: 404, json: { error: "요청한 API가 없습니다." } });
+      }
       if (name === "problems") return route.fulfill({ json: { problems: PROBLEMS } });
       if (name === "pick") return route.fulfill({ json: { pick: PICK } });
       if (pathname.endsWith("/command") && request.postDataJSON().device) { log.state = { ...log.state, device: request.postDataJSON().device }; return route.fulfill({ json: { browser: log.state } }); }
@@ -263,4 +268,39 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await address.fill("서울 날씨"); await address.press("Enter");
   await expect.poll(() => log.posts.at(-1)).toEqual({ path: "open", body: { url: "서울 날씨", language: "ko" } });
   expect(await sideways(page)).toBe(0);
+});
+
+const NO_APP = { supported: true, version: null, available: { version: "159.0.1.2", bytes: 201_509_367 }, job: null, error: null, useInstalled: false, hasInstalled: true };
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`처음 켤 때 전용 브라우저의 크기를 보여 주고, 다 받으면 입력한 주소를 연다 (${device}, #355)`, async ({ page }) => {
+  // 상태를 알기 전에 주소를 넣어도 묻지 않고 열지 않는다.
+  const { log } = await open(page, width, height); log.app = NO_APP; log.appDelay = 1_500;
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel"); const shot = (name: string) => process.env.BROWSER_APP_SHOTS ? panel.screenshot({ path: `${process.env.BROWSER_APP_SHOTS}/${name}-${device}.png` }) : undefined;
+  await panel.getByLabel("주소", { exact: true }).fill("example.com"); await panel.getByLabel("주소", { exact: true }).press("Enter");
+  const get = panel.getByRole("button", { name: "받기 (202MB)" }); await expect(get).toBeVisible(); expect(log.posts).toEqual([]); log.appDelay = 0;
+  await expect(panel.getByLabel("주소", { exact: true })).toHaveValue("example.com"); await shot("1-ask"); await get.click();
+  await expect(panel.getByText("전용 브라우저를 받는 중… 45/202MB")).toBeVisible(); await shot("2-download");
+  await expect(panel.getByRole("button", { name: "이번에는 설치된 크롬으로 열기" })).toBeVisible();
+  log.app = { ...NO_APP, job: { received: 201_509_367, checking: true } }; await expect(panel.getByText("받은 전용 브라우저를 풀고 확인하는 중…")).toBeVisible();
+  log.app = { ...NO_APP, version: "159.0.1.2", available: null };
+  await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  expect(log.posts).toEqual([{ path: "app", body: { download: true } }, { path: "open", body: { url: "example.com", language: "ko" } }]);
+  expect(await sideways(page)).toBe(0);
+});
+
+for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`받지 못하면 이유를 알리고, 설치된 크롬으로 열거나 새 버전으로 바꾼다 (${device}, #355)`, async ({ page }) => {
+  const { log } = await open(page, width, height);
+  log.app = { ...NO_APP, error: { text: "이 컴퓨터에 전용 브라우저가 쓰는 시스템 라이브러리가 없습니다: {names}", values: { names: "libnss3.so, libatk-bridge-2.0.so.0, libgbm.so.1, libxkbcommon.so.0, libasound.so.2" } } };
+  await toggle(page).click();
+  const panel = page.locator(".browser-panel"); const shot = (name: string) => process.env.BROWSER_APP_SHOTS ? panel.screenshot({ path: `${process.env.BROWSER_APP_SHOTS}/${name}-${device}.png` }) : undefined;
+  await expect(panel.getByText(/시스템 라이브러리가 없습니다: libnss3.so/)).toBeVisible(); await shot("3-error");
+  await panel.getByLabel("주소", { exact: true }).fill("example.com"); await panel.getByLabel("주소", { exact: true }).press("Enter");
+  await panel.getByRole("button", { name: "이번에는 설치된 크롬으로 열기" }).click();
+  await expect(panel.getByAltText("브라우저 화면")).toBeVisible(); expect(log.posts).toEqual([{ path: "open", body: { url: "example.com", language: "ko" } }]);
+  await panel.getByRole("button", { name: "브라우저 메뉴" }).click(); await panel.getByRole("button", { name: "설치된 크롬으로 열기" }).click();
+  await expect(panel.getByText(/Dock에서 겹칠 수 있습니다/)).toBeVisible(); await expect(panel.getByText(/시스템 라이브러리가/)).toHaveCount(0); await shot("4-installed"); expect(log.posts.at(-1)).toEqual({ path: "app", body: { useInstalled: true } });
+  expect(await sideways(page)).toBe(0);
+  log.app = { ...NO_APP, version: "158.0.0.1" }; await page.reload(); await toggle(page).click();
+  await panel.getByRole("button", { name: "업데이트 (202MB)" }).waitFor(); await shot("5-update"); await panel.getByRole("button", { name: "업데이트 (202MB)" }).click();
+  await expect(panel.getByText("전용 브라우저를 받는 중… 45/202MB")).toBeVisible();
 });

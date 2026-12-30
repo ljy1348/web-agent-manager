@@ -22,6 +22,8 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
   router.put("/chats/:id/browser-auto", ...guards, handle((chatId, request) => browser.setAuto(chatId, request.body?.enabled, request.authUser!.id), "auto"));
   router.post("/chats/:id/browser/dialog", ...guards, handle((chatId, request) => browser.answerDialog(chatId, request.body?.accept, request.body?.text)));
   router.post("/chats/:id/browser/close", ...guards, handle((chatId) => browser.close(chatId)));
+  router.get("/chats/:id/browser/app", ...guards, handle((chatId) => browser.appStatus(chatId), "app"));
+  router.post("/chats/:id/browser/app", ...guards, handle((chatId, request) => browser.changeApp(chatId, request.body, request.authUser!.id), "app"));
   router.delete("/chats/:id/browser/data", ...guards, handle((chatId, request) => browser.clear(chatId, request.authUser!.id)));
   // 쓰던 브라우저에서 받은 로그인과 북마크(#290). 다른 컴퓨터의 프로젝트에는 메인이 이 주소로 전한다.
   const project = (run: (projectId: number, request: AuthenticatedRequest) => unknown) => async (request: AuthenticatedRequest, response: Response, next: NextFunction): Promise<void> => {

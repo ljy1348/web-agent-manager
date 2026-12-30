@@ -6,7 +6,7 @@ import type { AppDatabase } from "../core/database";
 import type { TerminalDiagnosticSnapshot } from "../services/session-manager";
 
 const AUDIT_PAGE_SIZE = 50;
-const DATA_FOLDERS = ["logs", "session-backups", "full-backups", "browser-profiles"];
+const DATA_FOLDERS = ["logs", "session-backups", "full-backups", "browser-profiles", "browser-app"];
 const DATABASES = ["web-agent-manager.sqlite", "history-messages.sqlite", "chat-search.sqlite"];
 const MAX_COUNTED_FILES = 20_000;
 

@@ -8,6 +8,8 @@ import { launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
+vi.mock("node:child_process", async (original) => (await import("./without-window")).withoutWindow(await original()));
+
 const executable = quietBrowser(findBrowserExecutable());
 
 function parentPid(pid: number): string {
@@ -57,7 +59,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
   }, 60_000);
 
   // 맥의 시험은 창 없이 켜므로(quietBrowser) 창의 자리를 볼 수 없다.
-  it.runIf(process.platform === "win32")("사람이 쓰는 화면에서는 탭마다 창을 화면 밖에 열어, 탭을 고르지 않아도 모두 그린다 (#355)", async () => {
+  it.runIf(process.platform === "win32" && process.env.WAM_TEST_BROWSER_WINDOW === "1")("사람이 쓰는 화면에서는 탭마다 창을 화면 밖에 열어, 탭을 고르지 않아도 모두 그린다 (#355)", async () => {
     const browser = await launch("quiet");
     try {
       expect(browser.quiet).toBe(true); expect(browser.pages()).toHaveLength(1);

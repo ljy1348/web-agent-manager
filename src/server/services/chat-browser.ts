@@ -10,14 +10,15 @@ import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import { isLanguage, pickLanguage, type Language } from "../../shared/i18n";
-import type { BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
+import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
-import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
+import { attachBrowser, browserEnv, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
-import { addressOrSearch, fieldKind, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
+import { addressOrSearch, fieldKind, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
 import { countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
+import { DedicatedBrowser } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
 
 const log = createLogger("browser");
@@ -47,7 +48,6 @@ const LOGIN_FOLLOW_MS = 2 * 60_000;
 const BROWSER_MEMORY = 700 * 1024 * 1024;
 const MAX_SNAPSHOT_CHARS = 40_000;
 const NAMED_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space"]);
-const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "USER", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "FONTCONFIG_PATH"];
 
 // imported는 쓰던 브라우저에서 받은 사이트다. credential이 있으면 브라우저가 꺼져 있어 아직 넣지 못했다(#290).
 // legacy는 예전 규칙으로 받아 지금 규칙으로는 나눌 수 없는 이름과 남은 보관함 번호다. 브라우저를 켤 때 지울 쿠키를 골라 지문만 removed로 옮긴다. removed는 다음에 켰을 때 그 쿠키가 하나도 없으면 없앤다. signedOut은 넓게 저장된 로그인 표시에서 사용자가 끈 사이트다.
@@ -131,6 +131,7 @@ export type AgentBrowserResult = Record<string, unknown> & { image?: { data: str
 // 프로젝트마다 브라우저 하나를 띄워 사용자와 에이전트가 함께 쓰게 한다(#288, #289).
 export class ChatBrowserService {
   private readonly sessions = new Map<number, Session>();
+  private readonly app: DedicatedBrowser;
   private readonly problems = new BrowserProblems();
   private readonly starting = new Map<number, Promise<Session>>();
   // 기록을 지우는 중인 프로젝트. 다 지운 뒤에 켜야 지우던 폴더를 쓰지 않는다.
@@ -142,6 +143,7 @@ export class ChatBrowserService {
   private readonly importQueues = new Map<number, Promise<unknown>>();
 
   constructor(private readonly dependencies: ChatBrowserDependencies) {
+    this.app = new DedicatedBrowser({ dataDir: dependencies.dataDir, busy: () => this.sessions.size + this.starting.size > 0, installed: dependencies.executable });
     this.lookup = dependencies.lookup ?? (async (host) => (await dns.lookup(host, { all: true })).map((item) => item.address));
     this.timer = setInterval(() => void this.sweep().catch((error) => log.warn("브라우저를 정리하지 못했습니다", { error })), SWEEP_MS);
     this.timer.unref();
@@ -238,6 +240,23 @@ export class ChatBrowserService {
     if (session.dialog) throw new Error("페이지의 확인창에 먼저 답해 주세요.");
     this.touch(session);
     return pickElement(session.page, { x, y });
+  }
+
+  // 채팅이 도는 컴퓨터의 전용 브라우저 상태(#355)
+  appStatus(chatId: number): Promise<BrowserApp> {
+    this.projectOf(chatId);
+    return this.app.status();
+  }
+
+  // 전용 브라우저를 받기 시작하거나, 설치된 브라우저로 열지를 바꾼다. 켜져 있는 브라우저는 그대로 둔다.
+  changeApp(chatId: number, body: unknown, userId: number): Promise<BrowserApp> {
+    this.projectOf(chatId);
+    const { download, useInstalled } = (body ?? {}) as { download?: unknown; useInstalled?: unknown };
+    if (download !== true && typeof useInstalled !== "boolean") throw new Error("전용 브라우저로 할 일을 확인해 주세요.");
+    if (typeof useInstalled === "boolean") this.app.setUseInstalled(useInstalled);
+    if (download === true) this.app.download();
+    writeAudit(this.dependencies.database, userId, "browser.app", "chat", String(chatId), { download: download === true, useInstalled });
+    return this.app.status();
   }
 
   async close(chatId: number): Promise<void> {
@@ -792,16 +811,13 @@ export class ChatBrowserService {
 
   private async start(projectId: number): Promise<Session> {
     if (this.closed) throw new Error("서버가 종료되는 중입니다.");
-    const executablePath = (this.dependencies.executable ?? findBrowserExecutable)();
-    if (!executablePath) throw new Error("이 컴퓨터에서 Chrome을 찾지 못했습니다. Chrome이나 Edge를 설치한 뒤 다시 열어 주세요.");
-    await this.makeRoom();
     const profile = this.profileDir(projectId);
+    const executablePath = await this.app.choose(profile);
+    await this.makeRoom();
     fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
     const sites = this.readSites(projectId);
-    // 서버의 비밀 환경변수를 브라우저에 넘기지 않는다.
-    const env = Object.fromEntries(PASSED_ENV.flatMap((name) => process.env[name] ? [[name, process.env[name]!]] : []));
     const launched = await launchBrowser({
-      executablePath, profile, env, language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram,
+      executablePath, profile, env: browserEnv(), language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram,
       onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = "이 브라우저에서는 아직 파일을 내려받을 수 없습니다."; this.publish(session); } },
     });
     // 준비하다 실패하면 아무도 닫지 않는 브라우저가 남는다.
@@ -1141,6 +1157,7 @@ export class ChatBrowserService {
   private forget(session: Session): void {
     if (this.sessions.get(session.projectId) !== session) return;
     this.sessions.delete(session.projectId);
+    this.app.prune();
     if (session.dialog) clearTimeout(session.dialog.timer);
     this.dropApproval(session);
     this.publish(session);

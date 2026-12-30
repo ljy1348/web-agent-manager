@@ -12,6 +12,8 @@ import { CredentialVault } from "../src/server/services/credential-vault";
 import type { BrowserState } from "../src/shared/browser";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
+vi.mock("node:child_process", async (original) => (await import("./without-window")).withoutWindow(await original()));
+
 const executable = quietBrowser(findBrowserExecutable());
 const PAGE = `<!doctype html><title>시험</title><h1>안녕</h1><label>아이디 <input name=id></label><label>비밀번호 <input type=password name=pw></label>
 <button onclick="document.title='검색됨'">검색</button><button onclick="document.title='결제됨'">결제</button><button onclick="document.title=confirm('정말?')?'예':'아니요'">묻기</button>

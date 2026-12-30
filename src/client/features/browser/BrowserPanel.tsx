@@ -5,6 +5,7 @@ import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { language, t } from "../../lib/i18n";
+import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
 import { BrowserImportDialog } from "./BrowserImportDialog";
 import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
 import "./browser-panel.css";
@@ -226,7 +227,13 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const [importing, setImporting] = useState(false);
   const [bookmarks, setBookmarks] = useState<Array<{ title: string; url: string }>>([]);
   const running = Boolean(state?.running);
-  useEffect(() => { if (!editing) setAddress(state?.url ?? ""); }, [state?.url, editing]);
+  const { app, known, change } = useBrowserApp(chatId);
+  // 전용 브라우저를 받을지 고르기 전에 연 주소. 다 받으면 연다(#355).
+  const [pending, setPending] = useState<string | null>(null);
+  const [skipped, setSkipped] = useState(false);
+  const [switched, setSwitched] = useState(false);
+  const choosing = !running && !skipped && needsBrowserApp(app);
+  useEffect(() => { if (!editing && pending === null) setAddress(state?.url ?? ""); }, [state?.url, editing, pending]);
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
     setBusy(true); setError("");
     try {
@@ -235,6 +242,16 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       if (result?.browser) onState(result.browser);
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }
   };
+  // 상태를 모른 채 열면 묻지 않고 설치된 크롬으로 열리므로, 답이 올 때까지 잠시 기다린다.
+  const open = async (): Promise<void> => {
+    setBusy(true);
+    const ask = !running && !skipped && needsBrowserApp(await known());
+    setBusy(false);
+    if (ask) { setPending(address); setAddress(address); } else await run("open", { url: address });
+  };
+  const changeApp = (body: { download?: true; useInstalled?: boolean }): Promise<void> => change(body).catch((caught: unknown) => setError(message(caught)));
+  const useOther = (): void => { setSkipped(true); if (pending !== null) void run("open", { url: pending }); setPending(null); };
+  useEffect(() => { if (pending !== null && app?.version && !app.job) { setPending(null); if (!running) void run("open", { url: pending }); } }, [pending, app?.version, app?.job]);
   // 가져온 북마크는 주소를 입력할 때 제안한다. 옛 버전의 컴퓨터에는 없다(#290).
   useEffect(() => { if (!importing) void api(`/projects/${projectId}/browser-import`).then((data) => setBookmarks(Array.isArray(data?.bookmarks) ? data.bookmarks : [])).catch(() => undefined); }, [projectId, importing]);
   // 화면이 바뀌면 고른 자리도 더는 맞지 않는다.
@@ -255,7 +272,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     <div className="browser-bar">
       <button type="button" className="icon-button" aria-label={t("뒤로")} title={t("뒤로")} disabled={!running} onClick={() => void command("back")}><ArrowLeft size={18} aria-hidden="true" /></button>
       <button type="button" className="icon-button" aria-label={t("새로고침")} title={t("새로고침")} disabled={!running} onClick={() => void command("reload")}><RotateCw size={16} aria-hidden="true" /></button>
-      <form onSubmit={(event) => { event.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); void run("open", { url: address }); }}>
+      <form onSubmit={(event) => { event.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); void open(); }}>
         <input ref={addressInput} aria-label={t("주소")} list={bookmarks.length ? `browser-bookmarks-${chatId}` : undefined} value={address} placeholder={t("주소나 검색어")} enterKeyHint="go" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={(event) => { setEditing(true); event.target.select(); }} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
         {bookmarks.length > 0 && <datalist id={`browser-bookmarks-${chatId}`}>{bookmarks.map((item, index) => <option key={index} value={item.url}>{item.title}</option>)}</datalist>}
       </form>
@@ -264,6 +281,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
         {!attached && <><button type="button" disabled={busy} onClick={() => attach("chrome")}>{t("쓰던 {name}에 연결", { name: "Chrome" })}</button><button type="button" disabled={busy} onClick={() => attach("msedge")}>{t("쓰던 {name}에 연결", { name: "Edge" })}</button></>}
+        {app?.supported && app.hasInstalled && <button type="button" onClick={() => void changeApp({ useInstalled: !app.useInstalled }).then(() => setSwitched(true))}>{app.useInstalled ? t("전용 브라우저로 열기") : t("설치된 크롬으로 열기")}</button>}
         <button type="button" disabled={!running} onClick={() => void run("close")}>{attached ? t("{name} 연결 끊기", { name: attached }) : t("브라우저 끄기")}</button>
         {!attached && <button type="button" className="danger" onClick={() => { if (window.confirm(t("이 프로젝트 브라우저의 로그인과 방문 기록을 모두 지울까요?"))) void run("data", undefined, "DELETE"); }}>{t("로그인과 기록 지우기")}</button>}
       </ActionMenu>
@@ -277,6 +295,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {running && state!.device && <BrowserTools device={state!.device} problems={state!.problems ?? 0} picking={picking} showProblems={showProblems}
       onDevice={(device) => void run("command", { command: "device", device })} onPick={() => { setPicked(null); setPicking(!picking); }} onProblems={() => setShowProblems(!showProblems)} />}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || t("이 브라우저에서는 아직 파일을 내려받을 수 없습니다.")}</p>}
+    {app && <BrowserAppStatus app={app} running={running} choosing={choosing} switched={switched} onDownload={() => void changeApp({ download: true })} />}
     {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
     {running && !error && marked !== "" && marked === state!.site && <p className="browser-status" role="status">{state!.signedIn ? t("이제 AI가 {site}을(를) 읽기 전에 묻습니다.", { site: marked }) : t("{site}의 로그인 표시를 지웠습니다.", { site: marked })}</p>}
     {waiting && <p className="browser-status" role="status">{t("이 채팅이 도는 컴퓨터의 {name}에 허용을 묻는 창이 떴으면 허용해 주세요.", { name: waiting })}</p>}
@@ -284,7 +303,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
       <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
       <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
     </div>}

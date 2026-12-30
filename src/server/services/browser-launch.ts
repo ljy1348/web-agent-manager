@@ -1,10 +1,12 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import net from "node:net";
+import os from "node:os";
 import path from "node:path";
 import type { BrowserChannel } from "../../shared/browser";
 import { LANGUAGES, type Language } from "../../shared/i18n";
 import { createLogger } from "../core/logger";
+import { TextError } from "../core/text-error";
 import { applyCleanUserAgent, CdpBrowser, type CdpContext, type CdpPage } from "./browser-cdp";
 import { usesDirectTerminals } from "./direct-terminal";
 import { exactTmuxTarget, startTmuxSession } from "./tmux-input";
@@ -19,8 +21,9 @@ const PORT_FILE = "wam-browser.json";
 export const SCREEN = { width: 1_920, height: 1_200 };
 // 맥과 윈도우에서는 사람이 쓰는 화면이다. 창을 초점 없이 연다(#355). 최소화하면 그려지지 않고, 되살릴 때 초점을 빼앗는다.
 // 크롬은 창에서 고른 탭만 그리고 탭을 고르면 그 창이 앞으로 나오므로, 탭마다 창을 따로 열어 고를 일을 없앤다.
-// 윈도우는 초점 없는 창도 다른 창들 위에 뜨므로 화면 밖에 둔다. 맥은 맨 뒤에 열리고, WAM의 크롬만 켜져 있으면 Dock의 크롬이 이 창으로 이어지므로 보이는 곳에 둔다.
-const QUIET_WINDOW = { newWindow: true, focus: false, ...(process.platform === "darwin" ? { left: 40, top: 40 } : { left: -20_000, top: 0 }), width: 1_296, height: 888 };
+// 맥은 맨 뒤에 열지만, 윈도우는 초점 없는 창도 다른 창들 위에 띄우므로 화면 밖에 둔다.
+const QUIET_WINDOW = { newWindow: true, focus: false, ...(process.platform === "win32" ? { left: -20_000, top: 0 } : {}), width: 1_296, height: 888 };
+const PASSED_ENV = ["PATH", "HOME", "LANG", "LC_ALL", "TZ", "TMPDIR", "TEMP", "TMP", "USER", "USERNAME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR", "COMSPEC", "FONTCONFIG_PATH"];
 
 export interface LaunchedBrowser {
   context: CdpContext;
@@ -48,6 +51,9 @@ const everyPage = (context: CdpContext, quiet: boolean): Pick<LaunchedBrowser, "
   newPage: () => context.newPage(quiet ? QUIET_WINDOW : {}),
   onPage: (listener) => { context.on("page", listener); },
 });
+
+// 서버의 비밀 환경변수를 브라우저에 넘기지 않는다.
+export const browserEnv = (): Record<string, string> => Object.fromEntries(PASSED_ENV.flatMap((name) => process.env[name] ? [[name, process.env[name]!]] : []));
 
 const root = (): boolean => process.getuid?.() === 0;
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
@@ -118,13 +124,15 @@ function freePort(): Promise<number> {
   });
 }
 
+// 그 포트에서 답하는 크롬이 스스로 알리는 값. 없으면 null이다.
+async function describeChrome(port: number): Promise<Record<string, unknown> | null> {
+  try { return await (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1_000) })).json() as Record<string, unknown>; } catch { return null; }
+}
+
 // 그 포트에서 답하는 크롬의 연결 주소. 없으면 null이다.
 async function endpoint(port: number): Promise<string | null> {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1_000) });
-    const { webSocketDebuggerUrl } = await response.json() as { webSocketDebuggerUrl?: unknown };
-    return typeof webSocketDebuggerUrl === "string" ? webSocketDebuggerUrl : null;
-  } catch { return null; }
+  const url = (await describeChrome(port))?.webSocketDebuggerUrl;
+  return typeof url === "string" ? url : null;
 }
 
 // 그 번호의 프로세스가 아직 있는지. 권한이 없어 신호를 못 보내도 있는 것이다.
@@ -216,6 +224,30 @@ function startDirectly(executablePath: string, args: string[], env: Record<strin
       child.kill("SIGKILL");
     },
   };
+}
+
+// 화면 없이 빈 프로필로 한 번 켜서 도는지 보고 버전을 돌려준다. 켜지지 않으면 이유를 알린다(#355).
+export async function probeBrowser(executablePath: string): Promise<string> {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wam-browser-check-")); const port = await freePort();
+  const child = spawn(executablePath, ["--headless=new", `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "--no-first-run", "--disable-dev-shm-usage",
+    ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), ...(process.platform === "linux" ? ["--password-store=basic"] : []), ...(root() ? ["--no-sandbox"] : []), "about:blank"], { env: browserEnv(), stdio: ["ignore", "ignore", "pipe"] });
+  let output = ""; let failed = false;
+  child.stderr.on("data", (data: Buffer) => { output = `${output}${data}`.slice(-2_000); });
+  child.once("error", (error) => { failed = true; output = error.message; });
+  const ended = (): boolean => failed || child.exitCode !== null || child.signalCode !== null;
+  try {
+    for (const until = Date.now() + 2 * START_TIMEOUT_MS; !ended() && Date.now() < until; await sleep(100)) {
+      const version = /\d+(?:\.\d+){3}/.exec(String((await describeChrome(port))?.Browser))?.[0];
+      if (version) return version;
+    }
+    const missing = process.platform === "linux" ? [...(spawnSync("ldd", [executablePath], { encoding: "utf8", timeout: 5_000 }).stdout ?? "").matchAll(/^\s*(\S+) => not found/gm)].map((match) => match[1]) : [];
+    if (missing.length) throw new TextError("이 컴퓨터에 전용 브라우저가 쓰는 시스템 라이브러리가 없습니다: {names}", { names: [...new Set(missing)].join(", ") });
+    throw new TextError("받은 전용 브라우저가 이 컴퓨터에서 켜지지 않았습니다: {reason}", { reason: output.trim().split("\n").at(-1)?.slice(0, 300) || `${child.signalCode ?? child.exitCode ?? "timeout"}` });
+  } finally {
+    child.kill("SIGKILL");
+    for (const until = Date.now() + 5_000; !ended() && Date.now() < until;) await sleep(50);
+    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => undefined);
+  }
 }
 
 // 맥은 정식 서명이 없는 앱이 켠 크롬이 같은 네트워크의 기기에 접속하지 못하게 막는다. 터미널에서 켠 tmux를 거치면 막지 않는다(#206, #336).
