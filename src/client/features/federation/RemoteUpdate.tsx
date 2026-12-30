@@ -23,7 +23,7 @@ export function RemoteUpdate({ node, pollMs = 3_000 }: { node: ConnectedComputer
     try {
       const next = await api(check ? `${path}/check` : path, check ? { method: "POST" } : undefined);
       if (!alive.current) return;
-      setStatus(next); setMessage(next.checkError || (check && !next.choices?.length ? "최신 버전입니다." : ""));
+      setStatus(next); setMessage(next.checkError || (check && !next.choices?.length && !next.localBuilds?.version ? "최신 버전입니다." : ""));
     } catch (error: any) {
       if (alive.current) setMessage(error?.status === 403 || error?.status === 401 ? "이전 버전이라 여기서 업데이트할 수 없습니다. 그 컴퓨터에서 한 번 업데이트해 주세요." : "지금 연결되지 않아 버전을 확인하지 못했습니다.");
     } finally { if (alive.current) setBusy(false); }
@@ -49,7 +49,7 @@ export function RemoteUpdate({ node, pollMs = 3_000 }: { node: ConnectedComputer
 
   async function install(version: string): Promise<void> {
     const warning = status?.restartStopsChats ? "실행 중인 채팅이 꺼지며, 다시 열어 이어갈 수 있습니다." : "실행 중인 채팅은 유지됩니다.";
-    const notice = status?.preview?.version === version ? `${PREVIEW_WARNING}\n` : "";
+    const notice = status?.preview?.version === version ? `${PREVIEW_WARNING}\n` : status?.localBuilds?.version === version ? "공개한 버전이 아니라 그 컴퓨터에서 직접 만든 앱입니다.\n" : "";
     if (!window.confirm(`${node.name}을(를) v${version}(으)로 업데이트할까요?\n${notice}${status?.busy ? "지금 작업 중인 채팅이 있습니다. " : ""}${warning}`)) return;
     setBusy(true);
     try {
@@ -68,5 +68,6 @@ export function RemoteUpdate({ node, pollMs = 3_000 }: { node: ConnectedComputer
         : <small>v{choices[0].version}이 나왔습니다. 이 컴퓨터는 직접 업데이트해야 합니다.</small>
       : <button type="button" disabled={busy} onClick={() => void load(true)}>새 버전 확인</button>)}
     {!installing && status?.preview && status.canInstall && <button type="button" disabled={busy} onClick={() => void install(status.preview.version)}>프리뷰 v{status.preview.version} 받기</button>}
+    {!installing && status?.localBuilds?.version && status.canInstall && <button type="button" disabled={busy} onClick={() => void install(status.localBuilds.version)}>직접 만든 앱으로 업데이트</button>}
   </div>;
 }

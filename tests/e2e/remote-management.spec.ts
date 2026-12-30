@@ -2,6 +2,7 @@ import { expect, test, type Page } from "@playwright/test";
 
 const names = ["맥미니", "사무실 작업용 데스크톱 (Windows 11, 2층 회의실 옆)", "오래된 노트북", "꺼진 컴퓨터"];
 const nodes = names.map((name, index) => ({ id: `n${index}`, name, base_url: "http://tunnel.invalid", tunnel: 1 }));
+const LOCAL = "1.0.0-preview.70.local.261230031500";
 const base = { enabled: true, canInstall: true, installKind: "desktop", restartStopsChats: true, busy: false, choices: [], progress: null, installError: null, checkError: null, lastResult: null };
 const REPORT = `## 현상\n(어떤 문제가 있었는지 적어 주세요)\n\n## 환경\n- WAM: v0.9.0\n\n## 최근 오류\n### 앱 기록\n\`\`\`text\n${Array.from({ length: 30 }, (_, index) => `2026-12-24T00:00:${String(index).padStart(2, "0")}.000Z ERROR [start] 시작 실패: 포트가 이미 사용 중입니다 <경로>/dist/server/index.js`).join("\n")}\n\`\`\``;
 
@@ -19,7 +20,7 @@ async function open(page: Page): Promise<{ sent: string[]; state: { current: str
       if (path.startsWith("/admin/updates")) {
         if (id === "n2") return route.fulfill({ status: 401, json: { error: "로그인이 필요합니다." }, headers: { "x-wam-federation-upstream": "1" } });
         if (path.endsWith("/install")) { state.down = true; return route.fulfill({ status: 202, json: { ...base, current: state.current, progress: { version: "0.9.1", step: "download" } } }); }
-        return route.fulfill({ json: id === "n0" ? { ...base, current: state.current, choices: state.current === "0.9.0" ? [{ kind: "patch", version: "0.9.1" }] : [] } : { ...base, current: "0.9.1", ...(id === "n1" ? { preview: { version: "1.0.0-preview.60" } } : {}) } });
+        return route.fulfill({ json: id === "n0" ? { ...base, current: state.current, choices: state.current === "0.9.0" ? [{ kind: "patch", version: "0.9.1" }] : [] } : { ...base, current: id === "n1" ? "1.0.0-preview.59.local.261229120000" : "0.9.1", ...(id === "n1" ? { preview: { version: "1.0.0-preview.60" }, localBuilds: { mode: "manual", version: LOCAL, builtAt: "2026-12-30T03:15:00.000Z", error: null } } : {}) } });
       }
       if (path === "/logs/server") {
         const kind = url.searchParams.get("kind");
@@ -61,13 +62,18 @@ for (const [name, width, height] of [["mobile", 390, 844], ["desktop", 1440, 900
     await expect(row("꺼진 컴퓨터")).toContainText("지금 연결되지 않아");
     await expect(row("메인 https://wam.example.com")).toContainText("메인이 HTTP 503로 응답했습니다.");
     await row("사무실").getByRole("button", { name: "새 버전 확인" }).click();
-    await expect(row("사무실")).toContainText("최신 버전입니다.");
+    await expect(row("사무실").getByRole("button", { name: "직접 만든 앱으로 업데이트" })).toBeVisible();
+    // 바꿀 앱이 있으면 최신이라고 하지 않는다(#357).
+    await expect(row("사무실").getByRole("button", { name: "새 버전 확인" })).toBeEnabled();
+    await expect(row("사무실")).not.toContainText("최신 버전입니다.");
     expect(await card.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await card.screenshot({ path: `artifacts/364-remote-update-${name}.png` });
+    await card.screenshot({ path: `${process.env.UPDATE_SHOTS ?? "artifacts"}/364-remote-update-${name}.png` });
 
     // 프리뷰는 시험용임을 먼저 알린다(#319).
     page.once("dialog", (dialog) => { expect(dialog.message()).toContain("정식 버전이 아닌 시험용 프리뷰입니다"); void dialog.dismiss(); });
     await row("사무실").getByRole("button", { name: "프리뷰 v1.0.0-preview.60 받기" }).click();
+    page.once("dialog", (dialog) => { expect(dialog.message()).toContain("그 컴퓨터에서 직접 만든 앱입니다"); expect(dialog.message()).toContain(`v${LOCAL}`); void dialog.dismiss(); });
+    await row("사무실").getByRole("button", { name: "직접 만든 앱으로 업데이트" }).click();
     // 취소하면 아무것도 보내지 않는다.
     page.once("dialog", (dialog) => { expect(dialog.message()).toContain("실행 중인 채팅이 꺼지며"); void dialog.dismiss(); });
     await row("맥미니").getByRole("button", { name: "v0.9.1로 업데이트" }).click();
