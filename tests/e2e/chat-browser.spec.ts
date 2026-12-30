@@ -288,6 +288,12 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   expect(await sideways(page)).toBe(0);
 });
 
+test("다른 브라우저가 없으면 새 버전을 확인하지 못했어도 받기 단추를 보인다 (#355)", async ({ page }) => {
+  const { log } = await open(page, 390, 844); log.app = { ...NO_APP, available: null, hasInstalled: false };
+  await toggle(page).click(); const panel = page.locator(".browser-panel"); await panel.getByRole("button", { name: "받기", exact: true }).click();
+  await expect(panel.getByText("전용 브라우저를 받는 중… 45/?MB")).toBeVisible(); expect(log.posts).toEqual([{ path: "app", body: { download: true } }]);
+});
+
 test("받을지 묻는 동안 다른 방법으로 켜지면 주소창이 실제 페이지를 따라간다 (#355)", async ({ page }) => {
   const { log, push } = await open(page, 1440, 900); log.app = NO_APP;
   await toggle(page).click(); const panel = page.locator(".browser-panel"); const address = panel.getByLabel("주소", { exact: true });

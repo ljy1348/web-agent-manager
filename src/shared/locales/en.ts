@@ -1086,6 +1086,7 @@ export default {
   "바이너리 파일이라 내용을 표시하지 않습니다.": "Binary file, so its contents are not shown.",
   "반복": "Repeat",
   "반복 멈추기": "Stop repeating",
+  "받기": "Download",
   "받기 ({size}MB)": "Download ({size} MB)",
   "받는 주소 만들기": "Create address",
   "받는 주소를 만들었습니다. 지금만 보이니 바로 옮겨 주세요.": "Your receiving address is ready. It is shown only now, so copy it right away.",

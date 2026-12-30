@@ -8,8 +8,8 @@ import { serverText, t } from "../../lib/i18n";
 const WAIT_MS = 5_000;
 const megabytes = (bytes: number): number => Math.ceil(bytes / 1e6);
 
-// 전용 브라우저가 없고 받을 수 있어, 켜기 전에 사용자가 골라야 하는지(#355)
-export const needsBrowserApp = (app: BrowserApp | null): boolean => Boolean(app?.supported && !app.version && !app.useInstalled && (app.available || app.job));
+// 전용 브라우저가 없고 받을 수 있어, 켜기 전에 사용자가 골라야 하는지. 목록을 확인하지 못했어도 다른 브라우저가 없으면 받아야 한다(#355).
+export const needsBrowserApp = (app: BrowserApp | null): boolean => Boolean(app?.supported && !app.version && !app.useInstalled && (app.available || app.job || !app.hasInstalled));
 
 // 채팅이 도는 컴퓨터의 전용 브라우저 상태를 읽고 바꾼다. 받는 동안에는 1초마다 다시 읽는다. 옛 버전의 컴퓨터에는 없어 null로 남는다.
 export function useBrowserApp(chatId: number): { app: BrowserApp | null; known: () => Promise<BrowserApp | null>; change: (body: { download?: true; useInstalled?: boolean }) => Promise<void> } {
@@ -40,7 +40,7 @@ export function BrowserAppCard({ app, onDownload, onSkip }: { app: BrowserApp; o
   return <div className="browser-empty browser-app"><Download size={28} aria-hidden="true" />
     <b>{t("전용 브라우저가 필요합니다")}</b>
     <p>{t("쓰던 크롬과 섞이지 않게 WAM만 쓰는 브라우저를 따로 받습니다. 이 채팅이 도는 컴퓨터에 한 번만 받으면 됩니다.")}</p>
-    {app.job ? <Progress app={app} /> : <button type="button" className="primary" onClick={onDownload}>{t("받기 ({size}MB)", { size: megabytes(app.available!.bytes) })}</button>}
+    {app.job ? <Progress app={app} /> : <button type="button" className="primary" onClick={onDownload}>{app.available ? t("받기 ({size}MB)", { size: megabytes(app.available.bytes) }) : t("받기")}</button>}
     {app.hasInstalled && <button type="button" onClick={onSkip}>{t("이번에는 설치된 크롬으로 열기")}</button>}
   </div>;
 }
