@@ -32,7 +32,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
+import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, interruptedAt, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { createProjectlessWorkspace } from "./projectless";
@@ -1161,10 +1161,12 @@ export class AgentBridge {
     // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).
     const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
     const fresh = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
-    const response = [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
+    // 사용자가 멈춘 턴이면 앞서 쓴 진행 글은 답이 아니다(#339).
+    const interrupted = interruptedAt(fresh, session);
+    const response = interrupted ? undefined : [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
     const failure = turnError(fresh);
-    const endedAt = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) : null;
+    const endedAt = promptIndex >= 0 ? this.delegationTurnEndedAt(delegationId, session, added[promptIndex].createdAt, fresh, stop) ?? (session?.turnEndedAt ? null : interrupted) : null;
     const limit = endedByLimit(endedAt ? session! : {}, fresh);
     const limited = this.settleLimit(delegation, chat, { endedAt, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
     if (limited === "failed") return this.getDelegation({ delegationId });
@@ -1192,7 +1194,7 @@ export class AgentBridge {
       && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
-      `).run("응답 없이 턴이 종료되었습니다.", delegationId);
+      `).run(interrupted ? "작업이 중간에 멈춰 답을 받지 못했습니다. 이어서 시키려면 같은 채팅에 다시 맡기세요." : "응답 없이 턴이 종료되었습니다.", delegationId);
       this.turnEndedAtAtDelivery.delete(delegationId);
       return this.getDelegation({ delegationId });
     }

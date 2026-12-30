@@ -285,6 +285,7 @@ function applyCodexHistoryRecord(
       const reason = codexErrorReason(payload);
       if (reason) {
         state.turnEndedAt = typeof record.timestamp === "string" ? record.timestamp : new Date().toISOString();
+        state.turnInterrupted = false;
         if (payload.codex_error_info === "usage_limit_exceeded" && !/workspace|spend cap/i.test(reason)) state.limitNotice = reason;
         pushCodexError(state, `${String(payload.turn_id ?? fallbackId(line))}:error`, reason, state.turnEndedAt);
       }
@@ -305,7 +306,7 @@ function applyCodexHistoryRecord(
     if (state.currentTurnId && message.role !== "system") message.turnId = state.currentTurnId;
     state.messages.push(message);
     // 새 사용자 턴이 시작되면 이전 task_complete는 현재 턴의 종료가 아니다.
-    if (message.role === "user") state.turnEndedAt = null;
+    if (message.role === "user") Object.assign(state, { turnEndedAt: null, turnInterrupted: false, limitNotice: null });
   }
   const tokenUsage = parseCodexTokenUsage(record);
   if (!tokenUsage) return;

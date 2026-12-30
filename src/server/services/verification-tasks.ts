@@ -42,6 +42,14 @@ export function turnError(messages: Array<{ role: string; kind: string; content:
   return (last?.role === "system" && last.kind === "error") || (last?.role === "assistant" && last.kind === "turn_error") ? last.content.trim() || null : null;
 }
 
+// 사용자가 멈춘 턴이면 멈춘 시각을 준다. Claude는 턴의 끝 대신 이 글만 남기고, 나머지는 세션에 표시한다.
+const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
+export function interruptedAt(after: Array<{ role: string; content: string; createdAt: string }>, session: { turnEndedAt?: string | null; turnInterrupted?: boolean } | null): string | null {
+  const last = after.filter((message) => message.role === "user").at(-1);
+  if (last && INTERRUPTED_BY_USER.test(last.content) && after.at(-1) === last) return last.createdAt;
+  return session?.turnInterrupted ? session.turnEndedAt ?? null : null;
+}
+
 // 넣은 글의 답이 끝났을 때의 결과. 오류로 끝났으면 앞서 쓴 진행 글을 답으로 보지 않는다.
 export type TurnOutcome = { answer: string; error?: undefined } | { error: string; answer?: undefined };
 

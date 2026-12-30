@@ -357,6 +357,9 @@ describe("Codex 세션 기록 파싱", () => {
     const stopped = new CodexAdapter().parseHistoryFile(writeHistory(records)); expect(stopped).toMatchObject({ turnEndedAt: "2026-12-29T12:00:03.000Z", turnInterrupted: true });
     const done = new CodexAdapter().parseHistoryFile(writeHistory([...records, user("계속", 4), said("계획입니다", 5), { type: "event_msg", payload: { type: "task_complete", turn_id: "t2" }, timestamp: "2026-12-29T12:00:06.000Z" }]));
     expect(done).toMatchObject({ turnEndedAt: "2026-12-29T12:00:06.000Z", turnInterrupted: false });
+    // 멈춘 표시는 다음 턴에 남지 않는다.
+    const failed = new CodexAdapter().parseHistoryFile(writeHistory([...records, user("계속", 4), { type: "event_msg", payload: { type: "error", message: "invalid model" }, timestamp: "2026-12-29T12:00:06.000Z" }]));
+    expect(failed).toMatchObject({ turnEndedAt: "2026-12-29T12:00:06.000Z", turnInterrupted: false });
   });
 
   it("event_msg의 error와 turn_aborted 사유도 턴 종료와 오류 메시지로 기록한다 (#339)", () => {

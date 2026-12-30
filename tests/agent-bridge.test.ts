@@ -1226,6 +1226,23 @@ describe("로컬 에이전트 브리지", () => {
     database.close();
   });
 
+  it("사용자가 자식을 멈추면 앞서 쓴 진행 글을 답으로 돌려주지 않는다 (#339)", async () => {
+    const at = "2026-08-21T09:31:00.000Z"; const progress = { id: "p", role: "assistant", kind: "text", content: "먼저 구조를 살펴보겠습니다.", createdAt: at };
+    for (const [provider, added, end] of [["codex", [progress], { turnEndedAt: at, turnInterrupted: true }], ["claude", [progress, { id: "x", role: "user", kind: "text", content: "[Request interrupted by user]", createdAt: at }], {}]] as const) {
+      const dataDir = createRoot("wam-bridge-stopped-data-"); const database = createDatabase(dataDir); const messages: unknown[] = []; let session = {};
+      database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-stopped-project-"));
+      for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, ?, ?, 'running', '작업', ?, 0)").run(id, provider, `t${id}`, `${id}.jsonl`);
+      const bridge = new AgentBridge({
+        database, adapters: [{ id: provider, displayLabel: provider }] as unknown as ProviderAdapter[], historyCache: { get: () => ({ messages, ...session }) } as unknown as HistoryCache, socketPath: path.join(dataDir, "a.sock"),
+        sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => { messages.push({ id: "u", role: "user", kind: "text", content: text, createdAt: "2026-08-21T09:30:00.000Z" }, ...added); session = end; return text; } } as never,
+      });
+      await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "stopped" } });
+      expect(await bridge.settleOpenDelegations()).toBe(1);
+      expect(database.prepare("SELECT status, error, result_json FROM delegations").get()).toMatchObject({ status: "failed", error: expect.stringContaining("중간에 멈춰"), result_json: null });
+      database.close();
+    }
+  });
+
   it("Windows ConPTY 붙여넣기에서 줄바꿈이 유실된 장문 첨부 안내문도 위임 완료를 확정한다 (#340)", async () => {
     const dataDir = createRoot("wam-bridge-newline-loss-data-"); const database = createDatabase(dataDir);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-newline-loss-project-"));
