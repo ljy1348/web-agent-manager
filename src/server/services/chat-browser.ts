@@ -51,6 +51,8 @@ const DIALOG_LIFE_MS = 2 * 60_000;
 const FRAME_GAP_MS = 30;
 // 크기를 바꾼 뒤 배치가 끝나기를 기다렸다가 장면의 크기를 확인한다.
 const FRAME_CHECK_MS = 100;
+// 창의 가장 좁은 폭으로 믿을 수 있는 한도. 크롬은 500이다. 이보다 넓으면 앞서 바꾼 크기가 아직 닿지 않은 것이다.
+const LEAST_WIDTH_MAX = 600;
 // 앞선 찍기나 다시 켠 뒤의 첫 장면을 기다리는 가장 긴 시간. 보통은 0.2초 안에 온다.
 const CAST_PATIENCE_MS = 1_500;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
@@ -81,6 +83,8 @@ interface Session {
   cdp: CDPSession | null;
   viewers: Set<number>;
   viewport: BrowserViewport;
+  // 창이 이보다 좁아지지 않는 것을 확인한 폭(#364)
+  leastWidth?: number;
   device: BrowserDevice;
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
@@ -1033,7 +1037,7 @@ export class ChatBrowserService {
         await this.untilDialog(session, cdp.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined));
         // 고르지 않은 탭은 창 크기를 바꿔도 따라오지 않는다.
         if (session.viewers.size && !session.launched.limited && !behind) {
-          await this.untilDialog(session, this.resizeWindowToViewport(page, cdp, width, height, session.launched.quiet).catch(() => undefined));
+          await this.untilDialog(session, this.resizeWindowToViewport(session, cdp, width, height).catch(() => undefined));
         } else if (session.viewers.size) {
           await this.untilDialog(session, cdp.send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: scale, mobile }).catch(() => undefined));
         }
@@ -1061,7 +1065,8 @@ export class ChatBrowserService {
   }
 
   // 개발자도구 에뮬레이션 없이 실제 Chrome 창 크기만 조정해 뷰포트 너비·높이를 맞춘다. keepPlace면 창을 옮기지 않는다.
-  private async resizeWindowToViewport(page: Page, cdp: CDPSession, width: number, height: number, keepPlace: boolean): Promise<void> {
+  private async resizeWindowToViewport(session: Session, cdp: CDPSession, width: number, height: number): Promise<void> {
+    const { page } = session; const keepPlace = session.launched.quiet;
     const { windowId } = await cdp.send<{ windowId: number }>("Browser.getWindowForTarget");
     // 창의 바깥 크기는 페이지에 묻지 않는다. Brave는 페이지에 가짜 값을 준다(#355).
     const measure = async (): Promise<{ dx: number; dy: number; width: number; height: number }> => {
@@ -1071,11 +1076,18 @@ export class ChatBrowserService {
       return { dx: Math.max(0, bounds.width - inner.width), dy: Math.max(0, bounds.height - inner.height), ...inner };
     };
     let now = await measure();
+    // 창은 휴대폰 폭만큼 좁아지지 않아 그림을 줄여 보여 준다. 높이도 같은 비율로 키워야 아래가 비지 않는다(#364).
+    const goal = { width, height };
+    const widen = (least: number): void => { goal.width = least; goal.height = Math.round(height * least / width); };
+    if (session.leastWidth && width < session.leastWidth) widen(session.leastWidth);
     // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라지고, 앞서 바꾼 크기가 아직 페이지에 닿지 않았을 수도 있다. 바뀐 크기를 보고 한 번 더 맞춘다(#355).
-    for (let tries = 2; tries > 0 && !(now.width === width && now.height === height); tries -= 1) {
-      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...(keepPlace ? {} : { left: 0, top: 0 }), width: width + now.dx, height: height + now.dy } });
+    for (let tries = 4; tries > 0 && !(now.width === goal.width && now.height === goal.height); tries -= 1) {
+      await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...(keepPlace ? {} : { left: 0, top: 0 }), width: goal.width + now.dx, height: goal.height + now.dy } });
+      const before = now.width;
       await new Promise((resolve) => setTimeout(resolve, 100));
       now = await measure();
+      // 두 번 해도 같은 폭에서 멈추면 그것이 창의 가장 좁은 폭이다. 한 번은 앞서 바꾼 크기가 늦게 닿은 것일 수 있다.
+      if (now.width > goal.width && now.width === before && now.width <= LEAST_WIDTH_MAX) { session.leastWidth = now.width; widen(now.width); }
     }
   }
 

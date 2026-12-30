@@ -476,6 +476,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.open(1, `${local}/grid`, 1); const { page } = (service as any).sessions.get(1);
     await service.view(1, { width: 330, height: 500, scale: 1 });
     await vi.waitFor(async () => { const real = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); expect({ width: frames.at(-1)?.width, height: (frames.at(-1) as any)?.height }).toEqual(real); }, { timeout: 8_000 });
+    // 창이 덜 좁아져 그림을 줄여 보여 주는 만큼 높이를 키워, 보는 칸의 아래가 비지 않는다 (#364).
+    const ratio = (): number => { const last = frames.at(-1) as any; return last.height / last.width; };
+    for (const [width, height] of [[330, 500], [384, 690], [700, 500], [384, 600]] as const) {
+      await service.view(1, { width, height, scale: 1 }); await vi.waitFor(() => expect(ratio()).toBeCloseTo(height / width, 2), { timeout: 8_000 });
+      if (width === 700) expect((frames.at(-1) as any).width).toBe(700);
+    }
   }, 40_000);
 
   it("페이지가 창의 바깥 크기를 다르게 알려도 보는 칸의 크기에 맞춘다 (#355)", async () => {
