@@ -33,6 +33,8 @@ const NAVIGATION_TIMEOUT_MS = 20_000;
 // 공급자의 도구 제한 시간보다 짧게 기다리고, 그 뒤에는 같은 요청을 다시 부르게 한다.
 const APPROVAL_WAIT_MS = 25_000;
 const APPROVAL_LIFE_MS = 10 * 60_000;
+// 카드가 바뀐 바로 뒤에 온 허용은 바뀌기 전의 글을 보고 누른 것일 수 있다.
+const RENEWED_HOLD_MS = 700;
 const DIALOG_LIFE_MS = 2 * 60_000;
 const FRAME_GAP_MS = 30;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
@@ -48,7 +50,8 @@ interface SavedSites { rules?: number; language?: Language; signedIn: string[]; 
 // 어떤 화면을 보고 판단했는지. 읽기와 승인이 같은 기준으로 그 화면이 그대로인지 본다(#308, #291).
 // documents는 그때 있던 틀마다 문서를 몇 번 열었는지다. 안쪽 틀이 다른 문서로 바뀌거나 사라진 것도 화면이 바뀐 것이다.
 interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number }
-interface PendingApproval extends BrowserApproval { signature: string; target: PressTarget | null; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; settle: Array<() => void> }
+// target은 지금 카드에 적힌 화면이다. 허용은 그 화면에만 쓴다. renewedAt은 화면이 바뀌어 카드를 고친 때다.
+interface PendingApproval extends BrowserApproval { signature: string; target: PressTarget | null; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; settle: Array<() => void> }
 interface Session {
   projectId: number;
   launched: LaunchedBrowser;
@@ -66,8 +69,6 @@ interface Session {
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
-  // 허용을 물었던 요소마다, 둘레에서 시계나 배너처럼 스스로 계속 바뀌는 글의 자리(#342).
-  restless: Map<string, Set<string>>;
   // 화면의 값을 바꿀 수 있는 조작의 수(#308). 에이전트가 한 것도 센다(#342). 쓰던 브라우저에 연결했으면 그 창에서 직접 한 것도 일어나는 대로 센다(#291).
   userInputs: number;
   // 탭마다 직접 한 조작을 듣는 연결. 따로 도는 안쪽 틀은 저마다 하나씩 있다.
@@ -255,9 +256,10 @@ export class ChatBrowserService {
   decide(chatId: number, approvalId: unknown, allow: unknown, userId: number): BrowserState {
     const session = this.require(chatId);
     const approval = session.approval;
-    if (!approval || approval.id !== approvalId || approval.decision) throw new Error("이미 끝난 승인 요청입니다.");
+    if (!approval || approval.decision || approval.id !== approvalId && !approval.renewedAt) throw new Error("이미 끝난 승인 요청입니다.");
     if (approval.chatId !== chatId) throw new Error("다른 채팅의 승인 요청입니다. 요청한 채팅을 확인해 주세요.");
     if (typeof allow !== "boolean") throw new Error("승인 여부를 확인해 주세요.");
+    if (approval.id !== approvalId || allow && approval.renewedAt && Date.now() - approval.renewedAt < RENEWED_HOLD_MS) throw new Error("기다리는 동안 화면이 바뀌어 요청의 내용도 바뀌었습니다. 지금 보이는 내용을 확인하고 다시 눌러 주세요.");
     writeAudit(this.dependencies.database, userId, "browser.approval", "chat", String(approval.chatId), { kind: approval.kind, site: approval.site, allow });
     approval.decision = allow ? "allow" : "deny";
     // 사이트 허용은 allowedSites에만 둔다. 요청에도 남기면 거둔 허용이 되살아난다.
@@ -407,7 +409,7 @@ export class ChatBrowserService {
       const key = String(params.key ?? "");
       if (!NAMED_KEYS.has(key)) throw new Error(`누를 수 있는 키: ${[...NAMED_KEYS].join(", ")}`);
       if (!local && (key === "Enter" || key === "Space")) {
-        const { waiting, same } = await this.approve(session, chatId, url, `${key} 키`, "key", () => readKeyTarget(page, key), () => readKeyTarget(page, key));
+        const { waiting, same } = await this.approve(session, chatId, url, `${key} 키`, () => readKeyTarget(page, key), () => readKeyTarget(page, key, false));
         if (waiting) return waiting;
         // 승인을 기다리는 동안, 또는 누르기 바로 앞에서 고른 칸이 바뀌면 다른 것을 실행하게 된다.
         return perform(async () => {
@@ -423,8 +425,10 @@ export class ChatBrowserService {
     await target.evaluate(() => true, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
     if (action === "click") {
       if (local) return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS }));
-      // 기다리는 동안에는 사용자의 마우스를 옮기지 않게 그 자리에서만 읽는다.
-      const { waiting, same } = await this.approve(session, chatId, url, "누르기", ref, () => target.readPress(readPressInfo, { timeout: ACTION_TIMEOUT_MS }), () => target.evaluate(readPressInfo as (element: Element) => PressInfo, undefined, { timeout: 1_000 }));
+      // 요소의 번호(ref)는 화면을 다시 읽으면 달라질 수 있어, 바뀌지 않는 번호를 함께 읽는다.
+      const numbered = async (info: PressInfo | null): Promise<PressInfo | null> => info && { ...info, id: String(await target.nodeId()) };
+      // 기다리는 동안에는 사용자의 마우스와 화면을 옮기지 않는다.
+      const { waiting, same } = await this.approve(session, chatId, url, "누르기", async () => (await numbered(await target.readPress(readPressInfo, { timeout: ACTION_TIMEOUT_MS })))!, async () => numbered(await target.peekPress(readPressInfo)));
       if (waiting) return waiting;
       // 승인을 기다리는 동안 페이지가 스스로 바뀌면 다른 것을 누르게 된다.
       return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: readPressInfo, accept: same } }));
@@ -597,40 +601,43 @@ export class ChatBrowserService {
     return !session.allowedSites.has(`${chatId} ${site}`) && (purpose === "act" || attached || isSignedIn(session.sites, site) || internal);
   }
 
-  // 위험한 것이면 사용자에게 묻는다. same은 누르기 바로 앞에서 읽은 것이 앞에서 확인한 그대로인지 본다.
-  private async approve(session: Session, chatId: number, url: string, verb: string, ref: string, read: () => Promise<PressInfo>, peek: () => Promise<PressInfo>): Promise<{ waiting: AgentBrowserResult | null; same: (now: PressInfo) => boolean }> {
-    let info = await read();
+  // 위험한 것이면 사용자에게 묻는다. same은 누르기 바로 앞에서 읽은 것이 허용한 그대로인지 본다.
+  private async approve(session: Session, chatId: number, url: string, verb: string, read: () => Promise<PressInfo>, peek: () => Promise<PressInfo | null>): Promise<{ waiting: AgentBrowserResult | null; same: (now: PressInfo) => boolean }> {
+    const info = await read();
     if (!needsApproval(info)) return { waiting: null, same: (now) => now.key === info.key && !needsApproval(now) };
-    const id = `${ref} ${info.id}`; const restless = session.restless.get(id) ?? new Set<string>();
-    if (session.restless.size >= 50) session.restless.clear();
-    session.restless.set(id, restless);
-    // 묻기 전에 잠깐 지켜봐, 시계처럼 스스로 바뀌는 글을 알아 둔다.
-    for (let round = 0; round < 3; round += 1) {
+    // 묻기 전에 잠깐 지켜봐 시계처럼 빨리 바뀌는 글을 알아 둔다. 바뀌는 것이 있으면 얼마나 빨리 바뀌는지 볼 만큼 더 본다.
+    const watch = new PressWatch(info);
+    for (let round = 0; round < (watch.changed ? 7 : 3); round += 1) {
       await new Promise((resolve) => setTimeout(resolve, 350));
-      const now = await read(); for (const at of changedAt(info, now)) restless.add(at);
-      info = now;
+      watch.see(await read());
     }
-    const target: PressTarget = { info, restless };
-    // 배너처럼 느리게 바뀌는 글은 기다리는 동안 알아본다. 한 번 바뀐 것은 목록이 바뀐 것일 수 있어, 두 번 넘게 바뀐 자리만 뺀다.
-    let watching = true; const counts = new Map<string, number>();
-    const watch = async (): Promise<void> => {
-      for (let last: PressInfo | null = null; watching;) {
-        const now: PressInfo | null = await peek().catch(() => null);
-        if (now?.key === info.key) { if (last && watching) for (const at of changedAt(last, now)) { const count = (counts.get(at) ?? 0) + 1; counts.set(at, count); if (count >= 2) restless.add(at); } last = now; }
-        await new Promise((resolve) => setTimeout(resolve, 1_000));
-      }
-    };
-    void watch();
-    try {
-      const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${info.label}`.slice(0, 200) }, { id, target });
-      return { waiting, same: (now) => sameTarget(target, now) };
-    } finally { watching = false; }
+    const asked = { id: `${verb} ${info.id}`, verb, watch, peek, target: watch.target() };
+    const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: summarize(verb, asked.target) }, asked);
+    return { waiting, same: (now) => sameTarget(asked.target, now) };
+  }
+
+  // 답을 기다리는 동안 화면이 바뀌면 카드도 바꾼다. 허용은 그때 카드에 적힌 화면에만 쓰므로, 무엇이 바뀌었는지 짐작해 넘기지 않아도 된다.
+  private async follow(session: Session, approval: PendingApproval, { verb, watch, peek }: Asked): Promise<void> {
+    for (let pause = 1_000; ;) {
+      await new Promise((resolve) => { setTimeout(resolve, pause).unref(); });
+      const waiting = (): boolean => session.approval === approval && !approval.decision && approval.expiresAt > Date.now();
+      if (!waiting()) return;
+      const began = Date.now(); const now = await peek().catch(() => null);
+      // 큰 화면은 읽는 데 오래 걸리므로 드물게 본다.
+      pause = Math.max(1_000, (Date.now() - began) * 5);
+      if (!waiting()) return;
+      if (!now || now.id !== approval.target!.info.id) continue;
+      watch.see(now); const target = watch.target(); const before = approval.target!;
+      if (sameTarget(before, now) && [...before.moving].every((at) => target.moving.has(at))) continue;
+      Object.assign(approval, { id: crypto.randomUUID(), summary: summarize(verb, target, before), target, renewedAt: Date.now() });
+      this.publish(session);
+    }
   }
 
   // 허용되면 null을, 아직이거나 거절되면 에이전트에게 돌려줄 답을 준다.
   // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 asked로 구별한다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다.
-  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, asked?: { id: string; target: PressTarget }): Promise<AgentBrowserResult | null> {
-    const signature = JSON.stringify([request, asked?.id]);
+  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, asked?: Asked): Promise<AgentBrowserResult | null> {
+    const signature = JSON.stringify([request.chatId, request.kind, request.site, asked?.id ?? request.summary]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
     const stale = Boolean(waiting?.signature === signature && (waiting.look && !await this.sameLook(session, waiting.look) || waiting.target && asked && !sameTarget(waiting.target, asked.target.info)));
@@ -639,11 +646,14 @@ export class ChatBrowserService {
     // 답을 기다리는 다른 채팅의 요청을 지우지 않는다.
     if (approval && approval.chatId !== request.chatId && !approval.decision && approval.expiresAt >= Date.now()) return { status: "waiting_for_user", message: "같은 브라우저에서 다른 채팅의 승인 요청이 먼저 기다리고 있습니다. 사용자가 답한 뒤 같은 요청을 다시 부르세요." };
     if (!approval || approval.signature !== signature || approval.expiresAt < Date.now() || stale) {
+      // 답하지 않은 카드의 자리에 다른 카드가 들어가면, 앞의 카드를 보고 누른 것일 수 있다.
+      const replaced = approval && !approval.decision && approval.expiresAt >= Date.now();
       this.dropApproval(session);
       const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(request.chatId) as { title: string | null } | undefined;
-      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, target: asked?.target ?? null, expiresAt: Date.now() + APPROVAL_LIFE_MS, look, settle: [] };
+      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, target: asked?.target ?? null, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, settle: [] };
       session.approval = approval;
       this.publish(session);
+      if (asked) void this.follow(session, approval, asked);
       void this.dependencies.notifications?.notify(`browser-approval:${approval.id}`, "approval_requested", `브라우저 승인 필요: ${request.summary}`, { push: { title: "브라우저 승인 필요", body: request.summary, chatId: request.chatId } }).catch(() => undefined);
     }
     if (!approval.decision) {
@@ -657,6 +667,7 @@ export class ChatBrowserService {
     if (session.approval !== approval) return session.paused ? { status: "stopped", message: "사용자가 요청을 멈췄습니다." } : { status: "waiting_for_user", message: "로그인이나 화면이 바뀌어 앞선 승인 요청을 거뒀습니다. 같은 요청을 다시 부르면 사용자에게 다시 묻습니다." };
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
     session.approval = null;
+    if (asked && approval.target) asked.target = approval.target;
     this.publish(session);
     return approval.decision === "allow" ? null : { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
   }
@@ -759,7 +770,7 @@ export class ChatBrowserService {
     const { context } = launched;
     const session: Session = {
       projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit",
-      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, restless: new Map(), userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
+      frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: launched.limited ? LIMITED_NOTICE : null, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
     if (!launched.attached) try { await this.restoreCookies(session); } catch (error) { log.warn("저장한 로그인을 되살리지 못했습니다", { projectId, error }); }
@@ -1235,16 +1246,17 @@ function signalInputs(name: string): void {
 interface PressInfo {
   // 위험한지: 누른 신호가 가는 것들의 이름. 하나씩 따로 본다. nameless는 눌리는 단추 자체에 이름이 없다는 뜻이다.
   names: string[]; nameless: boolean;
-  // 같은 것인지: key는 눌리는 단추, item은 사용자에게 보여 준 항목의 글이라 그대로여야 한다. id는 키를 받는 요소의 번호다.
-  key: string; item: string; id: string;
-  // 둘레의 글을 자리마다 적은 것. 항목의 경계는 화면마다 달라 틀릴 수 있으므로 넓게 적고, 스스로 바뀌는 자리만 빼고 견준다.
-  around: Record<string, string>;
+  // 같은 것인지: id는 고른 요소의 번호, key는 눌리는 단추, around는 단추와 이름표와 둘레의 글을 자리마다 적은 것이다.
+  // 단추가 속한 항목의 경계는 화면마다 달라 정확히 알 수 없으므로, 짐작하지 않고 넓게 적는다. at은 단추의 자리다.
+  id: string; key: string; around: Record<string, string>; at: string;
   // 사용자에게 보여 줄 설명
   label: string;
 }
 
-// 허용을 물은 대상. restless는 스스로 계속 바뀌어 견주지 않을 자리다.
-interface PressTarget { info: PressInfo; restless: ReadonlySet<string> }
+// 카드에 적힌 화면. moving은 카드가 따라갈 수 없을 만큼 빨리 바뀌어 견주지 않을 자리이고, 카드에도 그렇게 적는다.
+interface PressTarget { info: PressInfo; moving: ReadonlySet<string> }
+
+interface Asked { id: string; verb: string; watch: PressWatch; peek: () => Promise<PressInfo | null>; target: PressTarget }
 
 // 이름이 없는 것은 무엇인지 알 수 없어 물어본다.
 const needsApproval = (info: PressInfo): boolean => info.nameless || info.names.some(isRiskyLabel);
@@ -1253,7 +1265,44 @@ const needsApproval = (info: PressInfo): boolean => info.nameless || info.names.
 const changedAt = (before: PressInfo, now: PressInfo): string[] => [...new Set([...Object.keys(before.around), ...Object.keys(now.around)])].filter((at) => before.around[at] !== now.around[at]);
 
 // 허용한 것을 그대로 누르는지
-const sameTarget = ({ info, restless }: PressTarget, now: PressInfo): boolean => now.key === info.key && now.item === info.item && changedAt(info, now).every((at) => restless.has(at));
+const sameTarget = ({ info, moving }: PressTarget, now: PressInfo): boolean => now.key === info.key && changedAt(info, now).every((at) => moving.has(at));
+
+// 자리들의 글을 단추에 가까운 것부터 셋까지 적는다.
+function textsAt(info: PressInfo, places: Iterable<string>): string {
+  const home = info.at.split("/");
+  const near = (at: string): number => { const path = at.split("/"); let same = 0; while (same < home.length && path[same] === home[same]) same += 1; return same; };
+  const texts = [...new Set([...places].filter((at) => info.around[at]).sort((a, b) => near(b) - near(a)).map((at) => info.around[at].slice(0, 40)))];
+  return texts.slice(0, 3).join(", ") + (texts.length > 3 ? ` 외 ${texts.length - 3}곳` : "");
+}
+
+// 카드에 적을 글. before가 있으면 기다리는 동안 새로 나온 글도 적는다. 위에 한 줄이 끼어 자리만 밀린 글은 새 글이 아니다.
+function summarize(verb: string, { info, moving }: PressTarget, before?: PressTarget): string {
+  const old = new Set(Object.values(before?.info.around ?? {}));
+  const fresh = before ? textsAt(info, changedAt(before.info, info).filter((at) => !moving.has(at) && !old.has(info.around[at]))) : "";
+  const running = textsAt(info, moving);
+  return `${verb}: ${info.label}`.slice(0, 200) + (fresh ? ` · 방금 바뀐 글: ${fresh}` : "") + (running ? ` · 계속 바뀌는 글: ${running}` : "");
+}
+
+// 둘레의 글이 얼마나 빨리 바뀌는지 본다. 최근 몇 초만 보므로, 멈춘 자리는 곧 다시 견준다.
+class PressWatch {
+  private seen: Array<{ at: number; changed: string[] }> = [];
+  constructor(private info: PressInfo, private readonly began = Date.now()) {}
+
+  get changed(): boolean { return this.seen.some((item) => item.changed.length > 0); }
+
+  see(now: PressInfo): void {
+    this.seen.push({ at: Date.now(), changed: changedAt(this.info, now) }); this.info = now;
+    this.seen = this.seen.filter((item) => item.at > Date.now() - 6_500);
+  }
+
+  // 2초에 한 번보다 빨리 바뀌면 카드가 따라가도 사용자가 읽고 누를 수 없다. 읽는 데 오래 걸려 드물게 봤으면 볼 때마다 바뀌었는지로 정한다.
+  target(): PressTarget {
+    const counts = new Map<string, number>();
+    for (const at of this.seen.flatMap((item) => item.changed)) counts.set(at, (counts.get(at) ?? 0) + 1);
+    const enough = Math.max(2, Math.min(Math.min(6_500, Date.now() - this.began) / 1_700, this.seen.length - 1));
+    return { info: this.info, moving: new Set([...counts].filter(([, count]) => count >= enough).map(([at]) => at)) };
+  }
+}
 
 // 페이지 안에서 실행한다. 누른 신호는 눌리는 요소와 그 조상에만 가므로 그 이름만 모은다. 조상 안에 있는 다른 단추의 글은 뺀다.
 function pressInfo(element: Element, hit: Element = element, secret: (node: Element) => boolean): PressInfo {
@@ -1278,18 +1327,20 @@ function pressInfo(element: Element, hit: Element = element, secret: (node: Elem
   // 안에 적힌 글. own이면 다른 단추의 글을 빼고, 아니면 단추의 글과 입력칸의 값까지 넣는다. hidden이면 가려진 글도 넣는다.
   const text = (node: Element, own: boolean, hidden: boolean, without?: Element): string => {
     let result = "";
+    // 들여쓰기가 많은 페이지에서도 글의 길이로 자르도록 띄어쓰기를 줄여 붙인다.
+    const add = (value: string): void => { const next = value.replace(/\s+/g, " "); result += /(?:^|\s)$/.test(result) ? next.trimStart() : next; };
     for (const child of inside(node)) {
-      if (child instanceof Text) result += child.data;
+      if (child instanceof Text) add(child.data);
       if (!(child instanceof Element) || /^(?:script|style|template|noscript)$/i.test(child.tagName) || child === without || own && child.matches(controls)) continue;
       const { display } = getComputedStyle(child);
       // slot처럼 상자가 없는 요소는 보이지 않는다고 나오지만 안의 글은 보인다.
       if (!hidden && display !== "contents" && child.checkVisibility?.() === false) continue;
       const value = own ? "" : typed(child);
       const gap = display === "inline" ? "" : " ";
-      result += `${gap}${[names(child), value].filter(Boolean).map((item) => ` ${item} `).join("")}${child.matches("select, textarea") && !own ? "" : text(child, own, hidden, without)}${gap}`;
-      if (result.length > 5_000) break;
+      add(`${gap}${[names(child), value].filter(Boolean).map((item) => ` ${item} `).join("")}${child.matches("select, textarea") && !own ? "" : text(child, own, hidden, without)}${gap}`);
+      if (result.length > 8_000) break;
     }
-    return result.slice(0, 5_000);
+    return result.slice(0, 8_000);
   };
   const said = (node: Element): string[] => [clean(text(node, true, false)), names(node)].filter(Boolean);
   // 견줄 때는 띄어쓰기를 보지 않고 가려진 글까지 넣는다. 마우스를 올려 설명이 보이는 것은 바뀐 것이 아니다.
@@ -1312,34 +1363,39 @@ function pressInfo(element: Element, hit: Element = element, secret: (node: Elem
   for (const node of repeated) { const size = whole(node).length; if (units.length < 3 && size > whole(units.at(-1) ?? main).length && size <= (marked(node) ? 3_000 : 500)) units.push(node); }
   // 되풀이되지 않는 카드면 함께 눌리는 바깥 상자를 적는다.
   const shown = units.length ? units : [...repeated, ...outer.filter((node) => pressed.includes(node))].slice(0, 1);
-  const place = shown.map((node, index) => clean(`${names(node)} ${text(node, false, false, shown[index - 1] ?? main)}`)).filter(Boolean).join(" / ");
   // 둘레는 3,000자까지 넓게 본다. 그보다 큰 글 하나에 속한 단추면 그 글의 앞부분을 본다.
   const wider = [...outer, document.body].filter((node) => whole(node).length > whole(main).length);
   const region = wider.filter((node) => whole(node).length <= 3_000).at(-1) ?? wider[0];
-  const around: Record<string, string> = {}; let count = 0;
-  const walk = (node: Element, at: string): void => {
+  const around: Record<string, string> = {}; let count = 0; let at = ""; let before: string[] = [];
+  const walk = (node: Element, path: string): void => {
     let index = 0;
     for (const child of inside(node)) {
-      index += 1; const here = `${at}/${index}`;
+      index += 1; const here = `${path}/${index}`;
       if (count >= 2_000) return;
-      if (child instanceof Text) { const value = child.data.replace(/\s+/g, ""); if (value) { around[here] = value.slice(0, 500); count += 1; } }
+      if (child instanceof Text) { const value = clean(child.data); if (value) { around[here] = value.slice(0, 500); count += 1; } }
+      if (child === main) { at = here; before = Object.values(around).slice(-3); }
       if (!(child instanceof Element) || child === main || /^(?:script|style|template|noscript)$/i.test(child.tagName)) continue;
       const said = [names(child), typed(child)].filter(Boolean).join(" ");
       if (said) { around[`${here}#`] = said.slice(0, 500); count += 1; }
       if (!child.matches("select, textarea")) walk(child, here);
     }
   };
+  // 이름표로 누르는 칸은 둘레의 밖에 있을 수 있다.
+  if (labelled) around["label"] = clean(`${names(labelled)} ${typed(labelled)}`);
   if (region) walk(region, "");
+  // 단추의 글은 화면이 커서 다 적지 못해도 빠뜨리지 않게 따로 적는다.
+  count = 0; walk(main, at ||= "main");
+  const place = shown.map((node, index) => clean(`${names(node)} ${text(node, false, false, shown[index - 1] ?? main)}`)).filter(Boolean).join(" / ");
+  // 항목을 알 수 없으면 바로 앞에 적힌 글을 보여 준다.
+  const nearby = place || clean(before.join(" ").slice(-90));
   const nameless = !said(control ?? element).length;
   let label = nameless ? "이름 없는 항목" : "";
   for (const part of parts) if (!label.includes(part)) label += ` ${part}`;
   return {
-    names: parts, nameless, id: "", around,
-    // 이름이 없는 단추는 그림으로 구별한다.
-    key: clean(`${main.tagName} ${names(main)} ${main.textContent ?? ""} ${nameless ? main.innerHTML : ""}`).slice(0, 5_000),
-    // 단추 안의 어느 조각에 닿았는지는 보지 않는다.
-    item: [main, ...(labelled ? [labelled] : []), ...units].map(whole).join("|"),
-    label: label.trim().slice(0, 90) + (place && !label.includes(place) ? ` (${place.slice(0, 95)})` : ""),
+    names: parts, nameless, id: "", around, at,
+    // 이름이 없는 단추는 그림으로 구별한다. 안의 어느 조각에 닿았는지는 보지 않는다.
+    key: clean(`${main.tagName} ${names(main)} ${typed(main)} ${nameless ? main.innerHTML : ""}`).slice(0, 5_000),
+    label: label.trim().slice(0, 90) + (nearby && !label.includes(nearby) ? ` (${nearby.slice(0, 95)})` : ""),
   };
 }
 
@@ -1363,12 +1419,12 @@ function focusKind(element: Element): "line" | "text" | "group" | "other" {
   return !element.matches("a, button, input, select, summary") && element.querySelector("a, button, input, [onclick], [role=button], [role=link], [role^=menuitem], [role=option], [role=treeitem], [role=row]") ? "group" : "other";
 }
 
-// 이 키를 누르면 무엇이 실행되는지 읽는다.
-async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
+// 이 키를 누르면 무엇이 실행되는지 읽는다. 사용자의 답을 기다리는 동안에는 창을 건드리지 않게 wake를 끈다.
+async function readKeyTarget(page: Page, key: string, wake = true): Promise<PressInfo> {
   // 창에 초점이 없으면 키가 닿는 순간 초점이 옮겨 갈 수 있다.
-  await page.wake();
+  if (wake) await page.wake();
   const focused = await page.focused();
-  if (!focused) return { names: [], nameless: false, key: "본문", item: "", id: "", around: {}, label: "본문" };
+  if (!focused) return { names: [], nameless: false, key: "본문", id: "", around: {}, at: "", label: "본문" };
   try {
     const kind = await focused.evaluate(focusKind); const all: PressInfo[] = [];
     for (let target: ElementHandle | null; all.length < 20 && (target = await focused.find(keyTarget, all.length));) {
@@ -1377,9 +1433,9 @@ async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
     if (!all.length) throw new Error(SCREEN_CHANGED);
     const [own, ...targets] = all; const id = all.map((item) => item.id).join(" "); const keys = all.map((item) => `${item.id} ${item.key}`).join(" ");
     // 글 칸의 Space는 글자를 넣을 뿐이다.
-    if (key === "Space" && (kind === "line" || kind === "text")) return { names: [], nameless: false, key: keys, item: "", id, around: {}, label: "글 입력" };
+    if (key === "Space" && (kind === "line" || kind === "text")) return { names: [], nameless: false, key: keys, id, around: {}, at: "", label: "글 입력" };
     // 한 줄 칸의 이름은 무엇을 적는지일 뿐, 실행되는 것은 고른 항목이나 제출 단추다.
     const used = targets.length && kind === "line" ? targets : all;
-    return { names: used.flatMap((item) => item.names), nameless: targets.length ? targets.some((item) => item.nameless) : own.nameless || kind === "group", key: keys, item: all.map((item) => item.item).join("|"), id, around: Object.fromEntries(all.flatMap((item, index) => Object.entries(item.around).map(([at, value]) => [`${index}${at}`, value]))), label: used.map((item) => item.label).join(", ") };
+    return { names: used.flatMap((item) => item.names), nameless: targets.length ? targets.some((item) => item.nameless) : own.nameless || kind === "group", key: keys, id, at: `${all.indexOf(used[0])}${used[0].at}`, around: Object.fromEntries(all.flatMap((item, index) => Object.entries(item.around).map(([at, value]) => [`${index}${at}`, value]))), label: used.map((item) => item.label).join(", ") };
   } finally { await focused.dispose(); }
 }

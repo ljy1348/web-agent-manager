@@ -85,6 +85,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         comments: `<div class="post"><h1>제목</h1><button>삭제</button></div><ul>${["홍길동", "김철수", "나"].map((name) => `<li><b class="w">${name}</b> 댓글입니다 ${name === "나" ? '<button class="x">삭제</button>' : ""}</li>`).join("")}</ul>`,
         posts: `${["글 A", "글 B"].map((name) => `<div class="post"><h3 class="w">${name}</h3><p>${"본문 문장이 이어집니다 ".repeat(400)}</p><button class="x">삭제</button></div>`).join("")}`,
         marks: `<div class="row"><b class="w">항목 가</b><button class="x"><svg width="9" height="9"><circle r="1"/></svg></button><button class="x"><svg width="9" height="9"><rect/></svg></button></div>`,
+        grid: `<div>${["10:00 열차", "11:00 열차", "12:00 열차"].map((name) => `<p class="w">${name}</p><p>서울에서 부산</p><button class="x">결제</button>`).join("")}</div>`,
+        long: `${["상품 A", "상품 B"].map((name) => `<div class="card"><h3 class="w">${name}</h3><p>${"설명이 이어집니다 ".repeat(80)}</p><button class="x">구매하기</button></div>`).join("")}`,
+        deal: `<div><h3 class="w">특가 상품 0</h3><p>10,000원</p><button class="x">구매하기</button></div>`,
+        clock: `<ul>${["특가 상품", "다른 상품"].map((name) => `<li><b class="w">${name}</b> 남은 시간 <i>600</i> <button class="x">구매하기 <i>600</i></button></li>`).join("")}</ul><script>let n = 600; setInterval(() => { n--; for (const item of document.querySelectorAll("i")) item.textContent = n; }, 1000)</script>`,
+        news: `<p id="news">소식 0</p><h1>운동화</h1><button class="x">구매하기</button><script>let n = 0; const timer = setInterval(() => { news.textContent = "소식 " + ++n; }, 2600); stopNews = () => clearInterval(timer)</script>`,
+        indent: `<main>${Array.from({ length: 700 }, (_, n) => `<div class="line">${"\n            ".repeat(8)}<span class="w">항목 ${n}</span>${"\n            ".repeat(8)}<button class="x">삭제</button></div>`).join("")}</main>`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
@@ -277,19 +283,70 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     service.decide(1, later, true, 1); expect((await click(first) as any).title).toBe("눌림");
   }, 60_000);
 
-  outside("항목의 경계를 알기 어려운 화면에서도, 그대로면 누르고 목록이 밀리면 누르지 않는다 (#342)", async () => {
+  // 카드가 바뀐 바로 뒤에는 허용을 받지 않으므로, 사용자처럼 다시 보고 누른다.
+  const approve = async (yes = true): Promise<string> => {
+    for (;;) {
+      await until(() => last().approval?.kind === "action"); const { id, summary } = last().approval!;
+      try { service.decide(1, id, yes, 1); return summary; } catch (error) { if (!String(error).includes("요청의 내용도 바뀌었습니다")) throw error; await new Promise((resolve) => setTimeout(resolve, 100)); }
+    }
+  };
+
+  outside("항목의 경계를 알기 어려운 화면에서도, 그대로면 누르고 바뀐 바로 뒤면 누르지 않는다 (#342)", async () => {
     let site = true;
-    for (const [scene, said, index] of [["product", "구매하기", 0], ["banner", "구매하기", 0], ["fares", "10:00 제주행", 0], ["orders", "주문 A", 0], ["comments", "나 댓글입니다", 0], ["posts", "글 A", 0]] as const) for (const changed of [true, false]) {
+    for (const [scene, said] of [["product", "구매하기"], ["banner", "구매하기"], ["fares", "10:00 제주행"], ["orders", "주문 A"], ["comments", "나 댓글입니다"], ["posts", "글 A"], ["grid", "10:00 열차"], ["clock", "특가 상품"]] as const) for (const changed of [true, false]) {
       await service.agentOpen(1, `${external}/scene/${scene}`); const { page } = (service as any).sessions.get(1);
       const act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title, (error: Error) => error.message);
       if (site) { await allow("site"); site = false; }
       await until(() => last().approval?.kind === "action"); expect(last().approval!.summary, scene).toContain(said); expect(last().approval!.summary, scene).not.toContain("홍길동");
-      // 배너는 기다리는 동안 여러 번 바뀐다.
-      if (scene === "banner") await new Promise((resolve) => setTimeout(resolve, 5_500));
-      if (changed) await page.evaluate(() => (window as any).shift());
-      await allow("action"); expect(await act, `${scene} ${index}`).toEqual(changed ? expect.stringContaining("바뀌") : "눌림");
+      // 시계나 배너처럼 빨리 바뀌는 글은 카드에 밝히고 뺀다.
+      if (scene === "banner") await until(() => last().approval?.summary.includes("계속 바뀌는 글: 광고"));
+      if (scene === "clock" || scene === "product") expect(last().approval!.summary).toContain("계속 바뀌는 글: ");
+      if (!changed) { await approve(); expect(await act, scene).toBe("눌림"); continue; }
+      // 카드가 따라오기 전에 허용한 것은 옛 화면의 허용이다.
+      const { id } = last().approval!; await page.evaluate(() => (window as any).shift());
+      const early = (() => { try { service.decide(1, id, true, 1); return true; } catch { return false; } })();
+      if (!early) await approve(false);
+      expect(await act, scene).toEqual(early ? expect.stringContaining("바뀌") : undefined); expect(await page.title(), scene).toBe("그대로");
+    }
+  }, 180_000);
+
+  outside("기다리는 동안 화면이 천천히 바뀌면 카드가 따라가고, 그때 카드에 적힌 것을 누른다 (#342)", async () => {
+    let site = true;
+    for (const [scene, asks] of [["fares", ["10:00 제주행", "첫째", "둘째", "셋째"]], ["long", ["상품 A", "첫째", "둘째", "셋째"]], ["grid", ["10:00 열차", "첫째", "둘째", "셋째"]], ["deal", ["특가 상품 0", "첫째", "둘째", "셋째"]]] as const) {
+      await service.agentOpen(1, `${external}/scene/${scene}`); const { page } = (service as any).sessions.get(1);
+      const act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title, (error: Error) => error.message);
+      if (site) { await allow("site"); site = false; }
+      await until(() => last().approval?.kind === "action"); expect(last().approval!.summary, scene).toContain(asks[0]); const first = last().approval!.id;
+      for (const name of asks.slice(1)) {
+        await page.evaluate((value: string) => { document.querySelector(".w")!.textContent = value; }, name);
+        await until(() => last().approval?.summary.includes(name)); expect(last().approval!.summary, scene).not.toContain("계속 바뀌는 글");
+        // 읽지 못한 내용을 누르지 않게, 바뀐 바로 뒤와 옛 카드의 허용은 받지 않는다.
+        for (const id of [last().approval!.id, first]) expect(() => service.decide(1, id, true, 1)).toThrow("다시 눌러 주세요");
+        await new Promise((resolve) => setTimeout(resolve, 2_600));
+      }
+      expect(await approve()).toContain("셋째"); expect(await act, scene).toBe("눌림");
     }
   }, 120_000);
+
+  outside("둘레의 글이 몇 초에 한 번 바뀌어도 허용이 버려지지 않는다 (#342)", async () => {
+    let site = true;
+    for (const wait of [2_000, 5_600]) {
+      await service.agentOpen(1, `${external}/scene/news`); const { page } = (service as any).sessions.get(1);
+      const act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.title, (error: Error) => error.message);
+      if (site) { await allow("site"); site = false; }
+      await until(() => last().approval?.kind === "action"); await new Promise((resolve) => setTimeout(resolve, wait));
+      await page.evaluate(() => (window as any).stopNews()); await new Promise((resolve) => setTimeout(resolve, 1_300));
+      await approve(); expect(await act, String(wait)).toBe("눌림");
+    }
+  }, 60_000);
+
+  outside("들여쓰기가 많은 화면에서도 둘레는 가까운 글까지만 본다 (#342)", async () => {
+    await service.agentOpen(1, `${external}/scene/indent`); const { page } = (service as any).sessions.get(1);
+    const act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }); await allow("site");
+    await until(() => last().approval?.kind === "action"); const { target } = (service as any).sessions.get(1).approval;
+    expect(Object.values(target.info.around)).toContain("항목 0"); expect(Object.values(target.info.around)).not.toContain("항목 300");
+    await approve(); expect((await act).title).toBe("눌림");
+  }, 60_000);
 
   outside("늦게 받은 허용은 물었던 단추와 그때의 화면에만 쓴다 (#342)", async () => {
     let site = true;
@@ -309,6 +366,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await late("fares", (page) => page.evaluate(() => (window as any).shift()), ".x")).toBe("새로 물음");
     expect(await late("pay", async (page) => service.agentAct(1, { action: "type", ref: await refAt(page, "#sum"), text: "9000000" }), ".x")).toBe("새로 물음");
     expect(await late("pay", nothing, ".x")).toBe("눌림");
+    // 답하지 않은 카드가 다른 요청의 카드로 바뀐 바로 뒤에도 허용을 받지 않는다.
+    await service.agentOpen(1, `${external}/scene/fares`); const session = (service as any).sessions.get(1);
+    const one = service.agentAct(1, { action: "click", ref: await refAt(session.page, ".x") }); await until(() => last().approval?.kind === "action"); const old = last().approval!.id;
+    for (const settle of session.approval.settle.splice(0)) settle(); await one;
+    const two = service.agentAct(1, { action: "click", ref: await refAt(session.page, ".flight:nth-of-type(2) .x") }); await until(() => last().approval && last().approval!.id !== old);
+    for (const id of [last().approval!.id, old]) expect(() => service.decide(1, id, true, 1)).toThrow("다시 눌러 주세요");
+    expect(await approve()).toContain("11:00 제주행"); expect((await two).title).toBe("눌림");
     // 다른 채팅이 금액을 바꿨으면 화면을 다시 읽어야 한다.
     await service.agentOpen(1, `${external}/scene/pay`); const { page } = (service as any).sessions.get(1); await service.agentAct(1, { action: "press", key: "Tab" });
     const read = service.agentRead(3, false); await until(() => last().approval).then(() => service.decide(3, last().approval!.id, true, 1), () => undefined); await read;

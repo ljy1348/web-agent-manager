@@ -487,6 +487,19 @@ export class CdpLocator {
     try { return (await this.aim(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS), read)).value; } finally { await handle.dispose(); }
   }
 
+  // 마우스나 화면을 움직이지 않고, 지금 누르면 무엇이 눌리는지 읽는다. 보이지 않거나 가려져 있으면 null이다.
+  async peekPress<T>(read: PressReader<T>): Promise<T | null> {
+    const found = await this.tryResolve();
+    if (!found) return null;
+    try { return (await this.page.clickTarget(found.handle, found.frame, read))?.value ?? null; } finally { await found.handle.dispose(); }
+  }
+
+  // 이 요소를 가리키는 번호
+  async nodeId(): Promise<number> {
+    const { handle } = await this.resolve(1_000);
+    try { return await handle.nodeId(); } finally { await handle.dispose(); }
+  }
+
   // 요소를 화면에 보이게 하고 누를 자리를 정한다. 다른 요소가 덮고 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 오류를 낸다.
   private async reach(handle: CdpElementHandle, frame: CdpFrame, deadline: number): Promise<Point> {
     await this.page.waitForPaint(frame);
