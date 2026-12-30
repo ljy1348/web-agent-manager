@@ -32,8 +32,8 @@ const READY_MS = 15_000;
 export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity"] as const;
 type Result = Record<string, unknown>;
 interface Computer { id: string; name: string }
-interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; delivered: boolean; promised: boolean; callers: number; live: boolean; ranAt: number | null; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
-// delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, ranAt은 실행을 시작한 때다.
+interface Job { approval: ShellApproval; computer: Computer; command: string; chatId: number; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "queued" | "running" | "done"; expiresAt: number; delivered: boolean; promised: boolean; callers: number; live: boolean; since: number; ranAt: number | null; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+// delivered는 결과를 받아 간 요청이 있는지, promised는 나중에 다시 부르라고 답한 적이 있는지, callers는 지금 기다리는 요청 수, live는 요청할 때 채팅이 살아 있었는지, since는 그때까지의 감사 기록 번호, ranAt은 실행을 시작한 때다.
 // 컴퓨터마다 실행 중인 수와 차례를 기다리는 명령. 새 터미널이 어느 것인지 알 수 있게 여는 일은 하나씩 한다.
 interface Lane { running: number; advancing: boolean; queue: Job[]; opening: Promise<unknown>; retry?: ReturnType<typeof setTimeout> }
 
@@ -86,6 +86,8 @@ export class ComputerAccessService {
     if (params.job !== undefined) {
       const job = this.jobs.get(String(params.job));
       if (!job || job.chatId !== chatId) throw new Error("그 작업 번호의 결과가 없습니다. 오래되었거나 서버가 다시 켜졌습니다. 명령이 이미 실행되었을 수 있으니, 새로 실행하기 전에 그 컴퓨터의 상태를 먼저 확인하세요.");
+      // 번호를 바꿔 적으면 다른 명령의 결과를 이 명령의 것으로 안다.
+      if (typeof params.command === "string" && params.command.replace(/\r\n?/g, "\n").trim() !== job.command) throw new Error(`그 작업 번호의 명령은 다른 것입니다: ${maskSecrets(job.command).slice(0, 200)}`);
       return this.deliver(job, signal);
     }
     const command = typeof params.command === "string" ? params.command.replace(/\r\n?/g, "\n").trim() : "";
@@ -150,7 +152,7 @@ export class ComputerAccessService {
   private enqueue(request: Pick<Job, "chatId" | "computer" | "command" | "chat" | "folder" | "seconds" | "signature">, place: string): Job {
     let settle!: () => void; const finished = new Promise<void>((resolve) => { settle = resolve; });
     const job: Job = {
-      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), ranAt: null, output: () => "", result: null, finished,
+      ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, delivered: false, promised: false, callers: 0, live: this.isLive(request.chatId), since: this.lastAudit(), ranAt: null, output: () => "", result: null, finished,
       approval: { id: crypto.randomUUID(), chatId: request.chatId, number: 0, command: null, kind: "run", input: request.command, computer: request.computer.name, place },
       finish: (result) => { if (job.state === "done") return; job.state = "done"; job.expiresAt = Date.now() + (job.ranAt ? RESULT_LIFE_MS : APPROVAL_LIFE_MS); job.result = result; settle(); },
     };
@@ -194,11 +196,19 @@ export class ComputerAccessService {
 
   // 차례가 된 명령을 기록하고 실행한다. 기다리는 사이 사용자가 채팅을 멈추거나 지웠으면 실행하지 않는다.
   private async perform(job: Job): Promise<Result> {
-    if (job.live && !this.isLive(job.chatId)) return { status: "stopped", message: "차례를 기다리는 동안 채팅이 멈춰 실행하지 않았습니다." };
+    this.assertWanted(job);
     writeAudit(this.dependencies.database, null, "computer.command", "chat", String(job.chatId), { computer: job.computer.name, command: maskSecrets(job.command).slice(0, 1_000) });
     job.ranAt = Date.now();
     return this.execute(job);
   }
+
+  // 요청한 뒤 사용자가 채팅을 멈추거나 지웠으면 실행하지 않는다. 그 뒤 다시 켰어도 멈추기 전의 명령이다.
+  private assertWanted(job: Job): void {
+    const stopped = this.dependencies.database.prepare("SELECT 1 FROM audit_logs WHERE id > ? AND action = 'terminal.stop' AND target_type = 'chat' AND target_id = ?").get(job.since, String(job.chatId));
+    if (stopped || (job.live && !this.isLive(job.chatId))) throw new Error("요청한 뒤 채팅이 멈춰 실행하지 않았습니다. 필요하면 job 없이 다시 요청하세요.");
+  }
+
+  private lastAudit(): number { return (this.dependencies.database.prepare("SELECT COALESCE(MAX(id), 0) AS id FROM audit_logs").get() as { id: number }).id; }
 
   private isLive(chatId: number): boolean {
     return Boolean(this.dependencies.database.prepare("SELECT 1 FROM chats WHERE id = ? AND delete_requested_at IS NULL AND status NOT IN ('stopping', 'stopped')").get(chatId));
@@ -206,9 +216,12 @@ export class ComputerAccessService {
 
   // 동시에 실행할 수. 코어의 절반까지 쓰되, 지금 비어 있는 코어와 메모리를 넘지 않는다. 사양을 모르면 하나씩 한다.
   private async slots(computer: Computer): Promise<number> {
-    const { cpu, memory } = await this.call(computer, "/system/summary").catch(() => ({})) as { cpu?: { cores?: number; percent?: number }; memory?: { available?: number } };
-    const cores = Number(cpu?.cores) || 1; const idle = cores * (1 - (Number(cpu?.percent) || 0) / 100);
-    return Math.max(1, Math.floor(Math.min(cores / 2, idle, (Number(memory?.available) || 0) / 1024 ** 3)));
+    const { cpu, memory, limit } = await this.call(computer, "/system/summary").catch(() => ({})) as { cpu?: { cores?: number; percent?: number }; memory?: { available?: number }; limit?: { cores?: number; cpuPercent?: number | null; memoryAvailable?: number } };
+    const fit = (cores: number, percent: number, available: number): number => Math.min(cores / 2, cores * (1 - percent / 100), available / 1024 ** 3);
+    const whole = fit(Number(cpu?.cores) || 1, Number(cpu?.percent) || 0, Number(memory?.available) || 0);
+    // 컨테이너의 몫이 따로 정해져 있으면 그것도 넘지 않는다.
+    const share = limit ? fit(Number(limit.cores) || 1, Number(limit.cpuPercent) || 0, Number(limit.memoryAvailable) || 0) : Infinity;
+    return Math.max(1, Math.floor(Math.min(whole, share)));
   }
 
   // 끝나기를 기다렸다가 결과를 준다. 아직이면 작업 번호를 주어, 다음에는 명령이 아니라 번호로 찾게 한다.
@@ -258,8 +271,9 @@ export class ComputerAccessService {
   }
 
   private async chatOf(computer: Computer): Promise<number> {
-    const active = (await this.call(computer, "/chats?scope=active")).chats as Array<{ id: number }> | undefined;
-    if (active?.length) return active[0].id;
+    const active = (await this.call(computer, "/chats?scope=active")).chats as Array<{ id: number; status?: string }> | undefined;
+    // 오류로 멈춘 채팅의 폴더는 없어졌을 수 있다.
+    const live = active?.find((chat) => chat.status !== "error"); if (live) return live.id;
     for (const project of (await this.call(computer, "/projects")).projects as Array<{ id: number }> ?? []) {
       const chats = (await this.call(computer, `/chats?projectId=${project.id}&limit=1`)).chats as Array<{ id: number }> | undefined;
       if (chats?.length) return chats[0].id;
@@ -307,6 +321,7 @@ export class ComputerAccessService {
       // 명령이 사용자의 셸 기록에 남지 않게 이 터미널에서만 기록을 끈다. 켜자마자 적는 셸도 있어 명령보다 먼저 따로 보낸다(#350).
       if (!closed) { last = 0; send({ type: "shell_input", data: windows ? "Set-PSReadLineOption -HistorySaveStyle SaveNothing\r" : " export HISTFILE=/dev/null\r" }); await ready(); }
       if (closed) throw new Error(`${computer.name}: ${closed} 명령은 실행하지 않았습니다.`);
+      this.assertWanted(job);
       send({ type: "shell_input", data: `${windows ? "" : " "}${wrap(job.command, marker, windows)}\r` });
       const until = Date.now() + job.seconds * 1_000;
       while (!closed && Date.now() < until) {

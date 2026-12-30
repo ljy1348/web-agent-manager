@@ -117,6 +117,8 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     machine.cpu = { cores: 16, percent: 80 }; expect(await slots()).toBe(3);
     machine.cpu = { cores: 16, percent: 100 }; expect(await slots()).toBe(1);
     machine.cpu = { cores: 16, percent: 0 }; machine.memory = { available: 2.5 * 1024 ** 3 }; expect(await slots()).toBe(2);
+    // 컨테이너의 몫이 컴퓨터보다 작으면 그것을 따른다.
+    Object.assign(machine, { memory: { available: 64 * 1024 ** 3 }, limit: { cores: 4, cpuPercent: 0, memoryAvailable: 8 * 1024 ** 3 } }); expect(await slots()).toBe(2);
   });
 
   it("허용한 뒤나 다른 에이전트가 결과를 받아 간 뒤에 작업 번호로 와도 다시 실행하지 않는다 (#363)", async () => {
@@ -131,7 +133,7 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
       expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음", note: expect.stringContaining("11분 전") });
       expect(await service.command(1, { ...request, job })).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     } finally { vi.mocked(Date.now).mockRestore(); }
-    await expect(service.command(1, { ...request, job: "없는 번호" })).rejects.toThrow("이미 실행되었을 수"); await expect(service.command(2, { ...request, job })).rejects.toThrow();
+    await expect(service.command(1, { ...request, job: "없는 번호" })).rejects.toThrow("이미 실행되었을 수"); await expect(service.command(2, { ...request, job })).rejects.toThrow(); await expect(service.command(1, { ...request, command: "echo 다른 것", job })).rejects.toThrow("다른 것입니다");
     // 결과를 받은 뒤 번호 없이 부르면 새로 실행한다.
     expect(await service.command(1, request)).toMatchObject({ status: "done" }); expect(fs.readFileSync(file, "utf8").trim().split(/\s+/)).toEqual(["x", "x"]);
   }, 60_000);
@@ -140,11 +142,16 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const { service, main, approve } = await connect(); setTerminalBackend("direct"); const { database } = main;
     database.exec("INSERT OR IGNORE INTO projects(id, name, path) VALUES (1, 'a', '/a')"); database.exec("INSERT OR IGNORE INTO chats(id, project_id, provider, title, tmux_name, status) VALUES (1, 1, 'codex', 'm', 'm1', 'running')");
     const say = (name: string, wait = 0): string => windows ? `Start-Sleep ${wait}; '${name}'` : `sleep ${wait}; echo ${name}`; const count = (): unknown => (database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get() as { count: number }).count;
-    const first = service.command(1, { computer: "윈도우", command: say("가", 3) }); await approve("always"); const gone = new AbortController();
+    const wanted = vi.spyOn(service as any, "assertWanted"); const first = service.command(1, { computer: "윈도우", command: say("가", 3) }); await approve("always"); const gone = new AbortController();
     const second = service.command(1, { computer: "윈도우", command: say("나") }); const third = service.command(1, { computer: "윈도우", command: say("다") }, gone.signal);
     await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(2)); gone.abort(); await third;
-    database.exec("UPDATE chats SET status = 'stopped' WHERE id = 1");
-    expect(await first).toMatchObject({ status: "done", output: "가" }); expect(await second).toMatchObject({ status: "stopped" }); expect(count()).toBe(1);
+    // 터미널에 넣기 바로 앞에서도 본다. 이미 넣은 명령은 끝까지 둔다.
+    await vi.waitFor(() => expect(wanted).toHaveBeenCalledTimes(2), 20_000); database.exec("UPDATE chats SET status = 'stopped' WHERE id = 1");
+    expect(await first).toMatchObject({ status: "done", output: "가" }); expect(await second).toMatchObject({ status: "failed", message: expect.stringContaining("채팅이 멈춰") }); expect(count()).toBe(1); database.exec("UPDATE chats SET status = 'running' WHERE id = 1");
+    // 줄을 선 사이 멈췄다 다시 켰어도 멈추기 전의 명령은 실행하지 않는다.
+    const long = service.command(1, { computer: "윈도우", command: say("바", 3) }); await vi.waitFor(() => expect(count()).toBe(2)); const later = service.command(1, { computer: "윈도우", command: say("사") });
+    await vi.waitFor(() => expect((service as unknown as { lanes: Map<string, { queue: unknown[] }> }).lanes.get("pc")?.queue).toHaveLength(1)); database.exec("INSERT INTO audit_logs(action, target_type, target_id) VALUES ('terminal.stop', 'chat', '1')");
+    await long; expect(await later).toMatchObject({ status: "failed", message: expect.stringContaining("채팅이 멈춰") });
     database.exec("CREATE TRIGGER full BEFORE INSERT ON audit_logs BEGIN SELECT RAISE(ABORT, '디스크 부족'); END");
     expect(await service.command(1, { computer: "윈도우", command: say("라") })).toMatchObject({ status: "failed", message: expect.stringContaining("디스크 부족") });
     database.exec("DROP TRIGGER full"); expect(await service.command(1, { computer: "윈도우", command: say("마") })).toMatchObject({ status: "done", output: "마" });
