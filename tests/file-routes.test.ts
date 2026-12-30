@@ -10,6 +10,7 @@ import type { AuthenticatedRequest } from "../src/server/core/auth";
 import { isAgentControlFile, windowsName } from "../src/server/core/instruction-files";
 import { createFileRouter } from "../src/server/routes/file-routes";
 import { mode } from "./support/platform";
+import { CAN_LINK, linkFolder, NO_FILE_LINK } from "./support/can-link";
 
 let closeServer: (() => Promise<void>) | undefined;
 
@@ -97,12 +98,13 @@ describe("파일 API", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("파일 목록에서 symlink를 제외해 외부 대상 메타데이터를 노출하지 않는다", async () => {
+  it.for(["폴더", "파일"])("파일 목록에서 %s 링크를 제외해 외부 대상 메타데이터를 노출하지 않는다", async (kind, { skip }) => {
+    skip(kind === "파일" && !CAN_LINK, NO_FILE_LINK);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     const outside = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-outside-"));
     fs.writeFileSync(path.join(root, "visible.txt"), "ok");
     fs.writeFileSync(path.join(outside, "secret.txt"), "secret");
-    fs.symlinkSync(path.join(outside, "secret.txt"), path.join(root, "linked.txt"));
+    if (kind === "파일") fs.symlinkSync(path.join(outside, "secret.txt"), path.join(root, "linked.txt")); else linkFolder(outside, path.join(root, "linked"));
     const database = {
       prepare: () => ({ get: () => ({ path: root }), run: () => undefined }),
     } as unknown as AppDatabase;
@@ -416,10 +418,10 @@ describe("파일 API", () => {
     const save = (baseUrl: string, file: string) => fetch(`${baseUrl}/projects/1/files/content`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ path: file, content: "바뀜" }) });
     const upload = (baseUrl: string, file: string) => { const body = new FormData(); body.append("files", new Blob(["올림"]), path.basename(file)); return fetch(`${baseUrl}/projects/1/files/upload?overwrite=true&path=${encodeURIComponent(path.dirname(file) === "." ? "" : path.dirname(file))}`, { method: "POST", body }); };
 
-    fs.symlinkSync(path.join(root, ".claude/settings.json"), path.join(root, "메모.json"));
+    linkFolder(path.join(root, ".claude"), path.join(root, "메모"));
 
     const stale = await startFileApi(database, true, false);
-    expect(isAgentControlFile(path.join(root, "메모.json"))).toBe(true);
+    expect(isAgentControlFile(path.join(root, "메모", "settings.json"))).toBe(true);
     // agy는 .agents의 옛 이름 폴더도 읽는다.
     for (const file of [".agent/rules/a.md", "_agents/skills/a/SKILL.md", "_agent/hooks.json", "_AGENTS/mcp_config.json"]) expect(isAgentControlFile(path.join(root, file)), file).toBe(true);
     expect(isAgentControlFile(path.join(root, "src/agents/a.md"))).toBe(false);
@@ -544,22 +546,24 @@ describe("파일 API", () => {
     fs.rmSync(project, { recursive: true, force: true });
   });
 
-  it("심볼릭 링크로 프로젝트 전체를 지우거나 첨부로 민감한 파일을 읽지 못한다 (#176)", async () => {
+  it.for(["폴더", "파일"])("%s 링크로 프로젝트 전체를 지우거나 첨부로 민감한 파일을 읽지 못한다 (#176)", async (kind, { skip }) => {
+    skip(kind === "파일" && !CAN_LINK, NO_FILE_LINK);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     fs.writeFileSync(path.join(root, ".env"), "TOKEN=secret");
     fs.mkdirSync(path.join(root, "sub"));
     fs.writeFileSync(path.join(root, "sub", "inner.txt"), "안");
-    fs.symlinkSync(".", path.join(root, "cleanup"));
-    fs.symlinkSync("sub", path.join(root, "alias"));
+    linkFolder(root, path.join(root, "cleanup"));
+    linkFolder(path.join(root, "sub"), path.join(root, "alias"));
     fs.mkdirSync(path.join(root, ".web-agent-manager-uploads", "41"), { recursive: true });
-    fs.symlinkSync("../../.env", path.join(root, ".web-agent-manager-uploads", "41", "note.txt"));
+    const attached = path.join(root, ".web-agent-manager-uploads", "41"); fs.mkdirSync(path.join(root, ".ssh")); fs.writeFileSync(path.join(root, ".ssh", "note.txt"), "secret");
+    if (kind === "파일") fs.symlinkSync("../../.env", path.join(attached, "note.txt")); else linkFolder(path.join(root, ".ssh"), path.join(attached, "more"));
     const database = { prepare: () => ({ get: () => ({ id: 41, path: root }), run: () => undefined }) } as unknown as AppDatabase;
     const baseUrl = await startFileApi(database, true);
     for (const target of ["cleanup", "alias", "alias/inner.txt"]) {
       expect((await fetch(`${baseUrl}/projects/1/files?path=${encodeURIComponent(target)}`, { method: "DELETE" })).status).toBe(400);
     }
     expect(fs.existsSync(path.join(root, "sub", "inner.txt"))).toBe(true);
-    const attachment = await fetch(`${baseUrl}/projects/1/attachments/content?path=${encodeURIComponent(".web-agent-manager-uploads/41/note.txt")}&download=1`);
+    const attachment = await fetch(`${baseUrl}/projects/1/attachments/content?path=${encodeURIComponent(`.web-agent-manager-uploads/41/${kind === "파일" ? "" : "more/"}note.txt`)}&download=1`);
     expect(attachment.status).toBe(400);
     expect(await attachment.text()).not.toContain("secret");
     fs.rmSync(root, { recursive: true, force: true });
@@ -587,19 +591,21 @@ describe("파일 API", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  it("외부망에서는 symlink가 가리키는 실제 민감 파일 다운로드를 거부한다", async () => {
+  it.for(["폴더", "파일"])("외부망에서는 %s 링크가 가리키는 실제 민감 파일 다운로드를 거부한다", async (kind, { skip }) => {
+    skip(kind === "파일" && !CAN_LINK, NO_FILE_LINK);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "web-agent-manager-files-"));
     fs.writeFileSync(path.join(root, ".env"), "TOKEN=secret", "utf8");
-    fs.symlinkSync(path.join(root, ".env"), path.join(root, "public-link"));
+    fs.mkdirSync(path.join(root, ".ssh")); fs.writeFileSync(path.join(root, ".ssh", "memo.txt"), "TOKEN=secret");
+    if (kind === "파일") fs.symlinkSync(path.join(root, ".env"), path.join(root, "public-link")); else linkFolder(path.join(root, ".ssh"), path.join(root, "public"));
     const database = {
       prepare: () => ({ get: () => ({ path: root }), run: () => undefined }),
     } as unknown as AppDatabase;
     const baseUrl = await startFileApi(database, false);
 
-    const response = await fetch(`${baseUrl}/projects/1/files/download?path=public-link`);
+    const response = await fetch(`${baseUrl}/projects/1/files/download?path=${kind === "파일" ? "public-link" : "public/memo.txt"}`);
 
     expect(response.status).toBe(400);
-    await expect(response.json()).resolves.toMatchObject({ error: "일반 파일 기능으로 접근할 수 없는 경로입니다." });
+    await expect(response.json()).resolves.toMatchObject({ error: expect.stringContaining("접근할 수 없") });
     fs.rmSync(root, { recursive: true, force: true });
   });
 

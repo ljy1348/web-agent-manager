@@ -6,6 +6,7 @@ import { openDatabase } from "../src/server/core/database";
 import { codexStandaloneHome, codexUpdateCommand, codexUpdateEnvironment } from "../src/server/providers/codex";
 import type { ProviderAdapter } from "../src/server/providers/provider";
 import { CliPromptAutomation } from "../src/server/services/cli-prompt-automation";
+import { linkFolder } from "./support/can-link";
 
 // 운영 서버 실측 구조(#198): 서버 HOME의 ~/.codex에는 8월 standalone(0.148.0)이, 다른 폴더에는 12월 standalone
 // (0.177.3)이 있고 PATH의 codex 링크는 뒤쪽 설치본의 current를 가리킨다. 이 상태에서 codex update가
@@ -21,15 +22,17 @@ function standaloneLayout() {
     const release = path.join(home, "packages/standalone/releases", `${version}-x86_64-unknown-linux-musl`);
     fs.mkdirSync(path.join(release, "bin"), { recursive: true });
     fs.writeFileSync(path.join(release, "bin/codex"), "#!/bin/sh\n", { mode: 0o755 });
-    fs.symlinkSync(release, path.join(home, "packages/standalone/current"));
+    linkFolder(release, path.join(home, "packages/standalone/current"));
   };
   const serverHome = path.join(root, "server-home/.codex");
   const otherHome = path.join(root, "other-home/.codex");
   make(serverHome, "0.148.0");
   make(otherHome, "0.177.3");
   fs.mkdirSync(path.join(root, "bin"));
-  const pathLink = path.join(root, "bin/codex");
-  fs.symlinkSync(path.join(otherHome, "packages/standalone/current/bin/codex"), pathLink);
+  // 윈도우에서는 PATH에 current 폴더가 바로 들어간다.
+  const installed = path.join(otherHome, "packages/standalone/current/bin/codex");
+  const pathLink = process.platform === "win32" ? installed : path.join(root, "bin/codex");
+  if (pathLink !== installed) fs.symlinkSync(installed, pathLink);
   return { root, serverHome, otherHome, pathLink };
 }
 

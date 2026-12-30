@@ -21,6 +21,7 @@ import { ProviderSettingsService } from "../src/server/services/provider-setting
 import { SessionManager } from "../src/server/services/session-manager";
 import { TaskCommandService } from "../src/server/services/task-command-service";
 import { defaultPinnedDispatch } from "../src/server/services/webhook";
+import { CAN_LINK } from "./support/can-link";
 
 // 2026-12-22 코드 리뷰에서 재현한 문제가 다시 생기지 않는지 확인한다.
 const cleanup: Array<() => void> = [];
@@ -126,7 +127,7 @@ it("종료 직후 다시 시작한 채팅은 빈 채팅 정리에서 지우지 �
 });
 
 describe("설정 (#110)", () => {
-  it("링크로 관리하는 지침 파일은 내용을 백업하고, 복원해도 링크를 지우지 않는다", () => {
+  it.skipIf(!CAN_LINK)("링크로 관리하는 지침 파일은 내용을 백업하고, 복원해도 링크를 지우지 않는다", () => {
     const root = makeDir();
     const home = path.join(root, "home");
     fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
