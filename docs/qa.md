@@ -135,6 +135,8 @@
 
 ## I. 휴대폰 앱
 
+먼저 Android Studio의 가상 휴대폰으로 걸러 볼 수 있다: `scripts/android-emulator.sh start`, `app <APK> <WAM 주소>`, `npx tsx scripts/device-test.ts <WAM 주소> <시험 파일> --android-app`. 가상 휴대폰은 실제 휴대폰을 대신하지 않는다. 아래 항목의 결과는 실제 휴대폰에서 적는다.
+
 | 번호 | 해 볼 것 | 되어야 하는 것 | 기기 |
 |---|---|---|---|
 | **I1** | 뒤로 가기, 앱 전환, 화면 돌리기, 키보드 열기 | 하던 화면이 남고 입력창이 가려지지 않는다 | 폰 |
