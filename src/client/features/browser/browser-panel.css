@@ -27,7 +27,7 @@
 .browser-screen { position: relative; container-type: size; flex: 1; min-height: 0; overflow: hidden; background: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
 /* 받은 그림의 픽셀 수가 달라도 페이지 크기로 그려야 누른 자리가 맞는다. */
 .browser-frame { position: relative; margin: 0 auto; }
-.browser-screen img { display: block; width: 100%; height: auto; }
+.browser-screen canvas { display: block; width: 100%; height: auto; }
 .browser-screen.picking { cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -2px; }
 .browser-mark { position: absolute; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 .browser-tools { display: flex; flex: none; align-items: center; gap: 2px; }

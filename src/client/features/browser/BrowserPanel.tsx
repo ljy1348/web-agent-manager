@@ -4,6 +4,8 @@ import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/br
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
+import { FrameCanvas } from "./frame-canvas";
+import { Glide, ScrollFollow } from "./scroll-follow";
 import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
 import { BrowserImportDialog } from "./BrowserImportDialog";
@@ -11,7 +13,7 @@ import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, t
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
-interface Frame { data: string; width: number; height: number }
+interface Frame { data: string; width: number; height: number; scrollY?: number; scrollMax?: number }
 
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
 export function useChatBrowser(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: BrowserState | null; setState: (state: BrowserState) => void } {
@@ -78,13 +80,18 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
-  const image = useRef<HTMLImageElement>(null);
+  const image = useRef<HTMLCanvasElement>(null);
+  const canvas = useRef<FrameCanvas | null>(null);
+  const follow = useRef(new ScrollFollow());
+  const glide = useRef(new Glide());
+  const painting = useRef(0);
   const frameRef = useRef<Frame | null>(null);
-  const touch = useRef<{ x: number; y: number; moved: boolean } | null>(null);
+  const touch = useRef<{ x: number; y: number; moved: boolean; stopped: boolean } | null>(null);
   const lastDown = useRef({ at: 0, x: 0, y: 0, count: 0 });
   const wheel = useRef({ x: 0, y: 0, dx: 0, dy: 0, timer: 0 });
   const movedAt = useRef(0);
-  const [frame, setFrame] = useState<Frame | null>(null);
+  // 장면마다 다시 그리지 않게 크기만 상태로 둔다. 그림은 캔버스에 바로 그린다.
+  const [frame, setFrame] = useState<{ width: number; height: number } | null>(null);
   const [typed, setTyped] = useState("");
   const [hidden, setHidden] = useState(false);
   const coarse = touchScreen();
@@ -108,9 +115,10 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
       if (typeof event.data !== "string" || !event.data.startsWith('{"type":"browser_frame"')) return;
       const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
       if (payload.chatId !== chatId) return;
-      frameRef.current = payload;
-      setFrame(payload);
       send({ type: "browser_ack", id: payload.id });
+      setFrame((current) => current?.width === payload.width && current.height === payload.height ? current : { width: payload.width, height: payload.height });
+      frameRef.current ??= payload;
+      void show(payload);
     };
     const observer = new ResizeObserver(() => { window.clearTimeout(timer); timer = window.setTimeout(view, 200); });
     socket.addEventListener("message", receive);
@@ -119,6 +127,31 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
     return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); };
   }, [chatId, link]);
   useEffect(() => () => send({ type: "browser_leave" }), [chatId, main]);
+
+  useEffect(() => () => { cancelAnimationFrame(painting.current); canvas.current?.close(); canvas.current = null; }, []);
+
+  // 장면을 풀어 그린다. 먼저 밀어 둔 만큼은 새 장면의 위치에 맞춰 줄인다.
+  async function show(next: Frame): Promise<void> {
+    // 첫 장면은 캔버스가 놓인 뒤에 그린다.
+    if (!image.current) await new Promise((resolve) => requestAnimationFrame(resolve));
+    if (!image.current) return;
+    const target = canvas.current ??= new FrameCanvas(image.current);
+    if (!await target.load(next.data, next.scrollY === undefined ? undefined : next.scrollY / next.height).catch(() => false) || canvas.current !== target) return;
+    frameRef.current = next;
+    follow.current.frame(next, performance.now());
+    paint();
+  }
+
+  // 지금 장면을 손가락만큼 밀어 그린다. 밀어 둔 것이 있거나 미끄러지는 동안에는 이어서 그린다.
+  function paint(): void {
+    cancelAnimationFrame(painting.current); painting.current = 0;
+    const now = performance.now(); const { x, y } = wheel.current;
+    const move = glide.current.step(now);
+    if (move) { if (follow.current.ended(move.dy)) glide.current.stop(); else push(x, y, move.dx, move.dy); }
+    const shift = follow.current.shift(now);
+    canvas.current?.draw(shift / (frameRef.current?.height || 1));
+    if (move || shift) painting.current = requestAnimationFrame(paint);
+  }
 
   // 휠은 기본 스크롤을 막아야 하므로 직접 등록한다.
   useEffect(() => {
@@ -142,9 +175,15 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
     return x < 0 || y < 0 || x > current.width || y > current.height ? null : { x, y };
   }
   function scroll(clientX: number, clientY: number, dx: number, dy: number): void {
-    const at = point(clientX, clientY); const pending = wheel.current;
+    const at = point(clientX, clientY);
     if (!at) return;
-    Object.assign(pending, at); pending.dx += dx; pending.dy += dy;
+    push(at.x, at.y, dx, dy);
+    if (!painting.current) painting.current = requestAnimationFrame(paint);
+  }
+  // 원격 페이지의 좌표로 굴린다.
+  function push(x: number, y: number, dx: number, dy: number): void {
+    const pending = wheel.current; follow.current.sent(dy, performance.now());
+    Object.assign(pending, { x, y }); pending.dx += dx; pending.dy += dy;
     // 처음 것은 바로 보내고, 이어지는 것만 묶어 보낸다(#366).
     if (!pending.timer) flushScroll();
   }
@@ -173,7 +212,11 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => {
         if (onPick) { event.preventDefault(); return; }
-        if (event.pointerType === "touch") { touch.current = { x: event.clientX, y: event.clientY, moved: false }; return; }
+        if (event.pointerType === "touch") {
+          // 미끄러지는 중에 누르면 서기만 하고 페이지를 누르지 않는다.
+          const stopped = glide.current.step(performance.now()) !== null; glide.current.stop();
+          touch.current = { x: event.clientX, y: event.clientY, moved: false, stopped }; return;
+        }
         event.preventDefault(); event.currentTarget.setPointerCapture(event.pointerId);
         keyboard.current?.focus({ preventScroll: true }); press("down", event.clientX, event.clientY, buttonOf(event));
       }}
@@ -182,8 +225,10 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
         const start = touch.current;
         if (event.pointerType === "touch") {
           if (!start || (!start.moved && Math.hypot(event.clientX - start.x, event.clientY - start.y) < 8)) return;
-          scroll(event.clientX, event.clientY, start.x - event.clientX, start.y - event.clientY);
-          touch.current = { x: event.clientX, y: event.clientY, moved: true };
+          // 화면에 줄여 보일 때도 손가락이 움직인 만큼 그림이 움직이게 한다.
+          const zoom = (frameRef.current?.width ?? 1) / (image.current?.getBoundingClientRect().width || 1); const dx = (start.x - event.clientX) * zoom; const dy = (start.y - event.clientY) * zoom;
+          scroll(event.clientX, event.clientY, dx, dy); glide.current.move(dx, dy, performance.now());
+          touch.current = { x: event.clientX, y: event.clientY, moved: true, stopped: false };
           return;
         }
         if (Date.now() - movedAt.current < 50) return;
@@ -197,11 +242,12 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
         if (onPick) { const at = point(event.clientX, event.clientY); if (at) onPick(at); return; }
         if (event.pointerType !== "touch") { press("up", event.clientX, event.clientY, buttonOf(event)); return; }
         const start = touch.current; touch.current = null;
-        if (start && !start.moved) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
+        if (start?.moved) { if (glide.current.release(performance.now())) paint(); return; }
+        if (start && !start.stopped) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
       }}
-      onPointerCancel={() => { touch.current = null; }}>
+      onPointerCancel={() => { touch.current = null; glide.current.stop(); }}>
       {frame ? <div className="browser-frame" style={{ width: `min(${frame.width}px, 100cqw, ${100 * frame.width / frame.height}cqh)` }}>
-        <img ref={image} alt={t("브라우저 화면")} draggable={false} src={`data:image/jpeg;base64,${frame.data}`} style={{ aspectRatio: `${frame.width} / ${frame.height}` }} />
+        <canvas ref={image} role="img" aria-label={t("브라우저 화면")} style={{ aspectRatio: `${frame.width} / ${frame.height}` }} />
         {marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
       </div> : <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
       {/* 한글 조합이 끝난 글자만 보내려고 보이지 않는 입력칸으로 받는다. */}

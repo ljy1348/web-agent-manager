@@ -85,6 +85,10 @@ interface Session {
   viewport: BrowserViewport;
   // 창이 이보다 좁아지지 않는 것을 확인한 폭(#364)
   leastWidth?: number;
+  // 페이지를 굴릴 수 있는 끝. 굴릴 때마다 다시 읽는다(#369).
+  scrollMax?: number;
+  // 페이지가 화면에 줄어 보이는 비율. 휴대폰 크기에서 폭 980으로 배치되는 페이지는 0.4쯤이다(#370).
+  pageScale: number;
   device: BrowserDevice;
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
@@ -903,7 +907,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", behind: null,
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", pageScale: 1, behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -1140,9 +1144,11 @@ export class ChatBrowserService {
       },
       send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || Boolean(session.dialog),
     }) : null; const sent = still ? 1 : scale;
-    const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
+    const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number; scrollOffsetY?: number; pageScaleFactor?: number } }): void => {
       if (!running) return;
-      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
+      // 스크롤 위치는 페이지의 단위로 온다. 화면에 보이는 픽셀로 바꿔 알린다.
+      const zoom = session.pageScale = metadata?.pageScaleFactor || 1;
+      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: metadata?.scrollOffsetY === undefined ? undefined : metadata.scrollOffsetY * zoom, scrollMax: session.scrollMax === undefined ? undefined : session.scrollMax * zoom };
       const show = still ? still.accept(frame) : true;
       if (!show || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
       fresh = true; drew?.();
@@ -1178,8 +1184,11 @@ export class ChatBrowserService {
     } else if (input.kind === "wheel") {
       await page.mouse.move(input.x, input.y);
       // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
-      if (await page.evaluate(() => { const focused = document.activeElement; return focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number"; }).catch(() => true)) session.userInputs += 1;
-      await page.mouse.wheel(input.x, input.y, input.dx, input.dy);
+      const { changes, max } = await page.evaluate(() => { const focused = document.activeElement; const root = document.scrollingElement; return { changes: focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number", max: root ? root.scrollHeight - root.clientHeight : undefined }; }).catch(() => ({ changes: true, max: undefined }));
+      if (changes) session.userInputs += 1;
+      session.scrollMax = max;
+      // 크롬은 휠의 양을 페이지의 단위로 쓴다. 줄어 보이는 페이지도 손가락만큼 움직이게 나눈다(#370).
+      await page.mouse.wheel(input.x, input.y, input.dx / session.pageScale, input.dy / session.pageScale);
     } else {
       await this.noteLogin(session);
       if (input.kind === "text") await page.keyboard.insertText(input.text);

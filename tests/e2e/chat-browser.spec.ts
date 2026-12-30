@@ -87,7 +87,7 @@ test("넓은 화면에서는 채팅 옆에 열리고 누르기와 글자를 그�
   await toggle(page).click();
   const panel = page.getByRole("complementary", { name: "브라우저" });
   await panel.getByLabel("주소").fill("localhost:3000"); await panel.getByLabel("주소").press("Enter");
-  const screen = panel.getByAltText("브라우저 화면"); await expect(screen).toBeVisible();
+  const screen = panel.getByRole("img", { name: "브라우저 화면" }); await expect(screen).toBeVisible();
   expect(log.posts[0]).toEqual({ path: "open", body: { url: "localhost:3000", language: "ko" } });
   await expect.poll(() => log.sent.some((item) => item.type === "browser_ack")).toBe(true);
   await expect(page.getByPlaceholder("질문을 입력하세요")).toBeVisible();
@@ -111,7 +111,7 @@ test("넓은 화면에서는 채팅 옆에 열리고 누르기와 글자를 그�
 test("누른 채 그림 밖으로 나가 떼어도 뗀 것을 보내고, 움직일 때마다 누르고 있는지 알린다 #342", async ({ page }) => {
   const { log } = await open(page, 1440, 900, RUNNING);
   await toggle(page).click();
-  const panel = page.getByRole("complementary", { name: "브라우저" }); await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  const panel = page.getByRole("complementary", { name: "브라우저" }); await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
   const box = (await panel.locator(".browser-screen").boundingBox())!; const moves = () => inputs(log, "mouse").filter((item) => item.type === "move").map((item) => item.held ?? null);
   await page.mouse.move(box.x + 100, box.y + 60); await page.mouse.down(); await page.waitForTimeout(60);
   await page.mouse.move(box.x + 140, box.y + 60); await page.waitForTimeout(60); await page.mouse.move(20, 20); await page.mouse.up();
@@ -175,7 +175,7 @@ test("휴대폰에서는 전체 화면으로 열리고 글자를 보내며 뒤�
   const { log } = await open(page, 390, 844, { ...RUNNING, approval: { id: "a2", chatId: 1, kind: "site", site: "admin.shop.example", summary: LONG } });
   await toggle(page).tap();
   const panel = page.getByRole("dialog", { name: "브라우저" });
-  await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
   await expect(panel.locator(".browser-request")).toContainText("admin.shop.example");
   // 글자 입력칸은 단추를 눌러야 나오고, 바로 쓸 수 있게 고른 상태다(#364).
   await expect(panel.getByLabel("브라우저에 입력")).toHaveCount(0);
@@ -202,7 +202,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
 
   // 고르는 동안에는 페이지를 누르지 않는다.
   await panel.getByRole("button", { name: "요소 고르기" }).click();
-  const box = (await panel.getByAltText("브라우저 화면").boundingBox())!;
+  const box = (await panel.getByRole("img", { name: "브라우저 화면" }).boundingBox())!;
   const before = inputs(log, "mouse").filter((item) => item.type !== "move").length;
   await page.mouse.click(box.x + 60, box.y + 100);
   await expect(panel.locator(".browser-mark")).toBeVisible();
@@ -230,7 +230,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
 test("옛 버전 컴퓨터의 브라우저에서는 새 도구 줄을 숨긴다 (#292)", async ({ page }) => {
   await open(page, 1440, 900, RUNNING);
   await toggle(page).click();
-  await expect(page.getByAltText("브라우저 화면")).toBeVisible();
+  await expect(page.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
   await expect(page.getByRole("button", { name: "요소 고르기" })).toHaveCount(0);
 });
 
@@ -302,7 +302,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await expect(panel.getByRole("button", { name: "이번에는 설치된 크롬으로 열기" })).toBeVisible();
   log.app = { ...NO_APP, job: { received: 201_509_367, checking: true } }; await expect(panel.getByText("받은 전용 브라우저를 풀고 확인하는 중…")).toBeVisible();
   log.app = { ...NO_APP, version: "159.0.1.2", available: null };
-  await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
   expect(log.posts).toEqual([{ path: "app", body: { download: true } }, { path: "open", body: { url: "example.com", language: "ko" } }]);
   expect(await sideways(page)).toBe(0);
 });
@@ -317,7 +317,7 @@ for (const [device, width, height] of [["wide", 1920, 1000], ["desktop", 1280, 8
   const touch = width < 760; const context = await browser.newContext({ baseURL, hasTouch: touch, isMobile: touch, viewport: { width, height } }); const page = await context.newPage();
   const tabs = Array.from({ length: 9 }, (_, index) => ({ index, label: `${index + 1}번째 주문 관리 - 아주 긴 이름의 쇼핑몰 관리자 화면`, active: index === 0 }));
   const { push } = await open(page, width, height, { ...RUNNING, tabs, device: "fit", problems: 128 }); await toggle(page).click();
-  const panel = page.locator(".browser-panel"); const address = panel.getByLabel("주소", { exact: true }); await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  const panel = page.locator(".browser-panel"); const address = panel.getByLabel("주소", { exact: true }); await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible();
   const top = (await panel.boundingBox())!.y; expect((await panel.locator(".browser-screen").boundingBox())!.y - top).toBeLessThan(105); expect(await sideways(page)).toBe(0);
   for (const name of ["뒤로", "새로고침", "직접 조작", "브라우저 메뉴", "브라우저 닫기", "새 탭", "오류 128", "요소 고르기", ...(touch ? ["글자 입력"] : [])]) {
     const box = (await panel.getByRole("button", { name, exact: true }).boundingBox())!; if (name !== "새 탭") expect(box.x + box.width, name).toBeLessThanOrEqual(width);
@@ -348,7 +348,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await expect(panel.getByText(/시스템 라이브러리가 없습니다: libnss3.so/)).toBeVisible(); await shot("3-error");
   await panel.getByLabel("주소", { exact: true }).fill("example.com"); await panel.getByLabel("주소", { exact: true }).press("Enter");
   await panel.getByRole("button", { name: "이번에는 설치된 크롬으로 열기" }).click();
-  await expect(panel.getByAltText("브라우저 화면")).toBeVisible(); expect(log.posts).toEqual([{ path: "open", body: { url: "example.com", language: "ko" } }]);
+  await expect(panel.getByRole("img", { name: "브라우저 화면" })).toBeVisible(); expect(log.posts).toEqual([{ path: "open", body: { url: "example.com", language: "ko" } }]);
   await panel.getByRole("button", { name: "브라우저 메뉴" }).click(); await panel.getByRole("button", { name: "설치된 크롬으로 열기" }).click();
   await expect(panel.getByText(/Dock에서 겹칠 수 있습니다/)).toBeVisible(); await expect(panel.getByText(/시스템 라이브러리가/)).toHaveCount(0); await shot("4-installed"); expect(log.posts.at(-1)).toEqual({ path: "app", body: { useInstalled: true } });
   expect(await sideways(page)).toBe(0);
@@ -378,7 +378,7 @@ test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 
       route.onClose(() => upstream.terminate());
     });
     await page.getByRole("button", { name: "브라우저", exact: true }).click();
-    const screen = page.getByAltText("브라우저 화면");
+    const screen = page.getByRole("img", { name: "브라우저 화면" });
     await expect(screen).toBeVisible();
     const client = (): any => [...(hub as any).clients][0];
     // 서버가 옮겼고, 화면이 새 길에서 다시 보기를 요청했다.
@@ -401,4 +401,64 @@ test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 
     await page.mouse.click(box.x + 40, box.y + 60);
     await expect.poll(() => main.includes("보냄 browser_input"), { timeout: 10_000 }).toBe(true);
   } finally { hub.close(); transport.close(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); }
+});
+
+// 서버의 장면은 0.3초 늦게 온다. 그 전에도 그림이 손가락을 따라가고, 떼면 미끄러지며, 고정된 머리글은 그대로여야 한다(#369).
+test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 따라오고 미끄러진다", async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 384, height: 800 } }); const page = await context.newPage();
+  // 머리글 60px은 고정이고, 아래로 색이 다른 띠가 100px마다 이어지는 페이지를 그린다.
+  const painter = await context.newPage(); await painter.setContent("<canvas></canvas>");
+  const MAX = 3_000; const size = { width: 384, height: 700 };
+  const shots = await painter.evaluate(({ width, height, max }) => Array.from({ length: max / 10 + 1 }, (_, index) => {
+    const canvas = document.querySelector("canvas")!; canvas.width = width; canvas.height = height; const draw = canvas.getContext("2d")!;
+    for (let row = Math.floor(index / 10); row * 100 < index * 10 + height; row += 1) { draw.fillStyle = `hsl(${row * 47 % 360} 70% 60%)`; draw.fillRect(0, row * 100 - index * 10, width, 100); draw.fillStyle = "#000"; draw.font = "28px sans-serif"; draw.fillText(String(row), 30, row * 100 - index * 10 + 60); }
+    draw.fillStyle = "#123456"; draw.fillRect(0, 0, width, 60);
+    return canvas.toDataURL("image/jpeg", 0.8).split(",")[1];
+  }), { ...size, max: MAX });
+  await painter.close();
+  let y = 1_000; let wheels = 0; const clicks: string[] = [];
+  try {
+    await open(page, 384, 800, RUNNING, (socket) => {
+      const show = (): void => { const at = Math.round(y / 10); setTimeout(() => socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: shots[at], ...size, scrollY: at * 10, scrollMax: MAX } })), 150); };
+      socket.onMessage((text) => {
+        const message = JSON.parse(String(text)) as Json;
+        if (message.type === "browser_view") show();
+        if (message.type === "browser_input" && message.input.kind === "mouse") clicks.push(message.input.type);
+        if (message.type === "browser_input" && message.input.kind === "wheel") { wheels += 1; setTimeout(() => { y = Math.max(0, Math.min(MAX, y + message.input.dy)); show(); }, 150); }
+      });
+    });
+    await page.getByRole("button", { name: "브라우저", exact: true }).click();
+    const screen = page.getByRole("img", { name: "브라우저 화면" }); await expect(screen).toBeVisible(); await page.waitForTimeout(400);
+    const box = (await screen.boundingBox())!; const cdp = await context.newCDPSession(page);
+    const finger = (type: string, at?: number) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: at === undefined ? [] : [{ x: 200, y: box.y + at }] });
+    // 그림의 왼쪽 끝 한 줄에서 지금 보이는 띠가 시작하는 자리와 머리글의 높이를 읽는다.
+    const read = () => screen.evaluate((canvas: HTMLCanvasElement) => {
+      const { data } = canvas.getContext("2d")!.getImageData(5, 0, 1, canvas.height); const color = (row: number) => [data[row * 4], data[row * 4 + 1], data[row * 4 + 2]];
+      const apart = (a: number[], b: number[]) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+      let head = 0; while (head < canvas.height && apart(color(head), [0x12, 0x34, 0x56]) < 40) head += 1;
+      let edge = head + 4; while (edge < canvas.height && apart(color(edge), color(head + 3)) < 40) edge += 1;
+      // 맨 아래 30px은 한 색이어야 한다. 고정된 줄로 잘못 보면 두 색이 된다.
+      let foot = canvas.height - 1; while (foot > canvas.height - 30 && apart(color(foot), color(canvas.height - 1)) < 40) foot -= 1;
+      return { head, edge, foot: canvas.height - foot };
+    });
+    const drag = async (from: number, to: number, steps: number): Promise<void> => { await finger("touchStart", from); for (let step = 1; step <= steps; step += 1) { await finger("touchMove", from + (to - from) * step / steps); await page.waitForTimeout(12); } };
+    // 처음 한 번은 페이지가 굴러가는지 본다.
+    await drag(500, 400, 10); await page.waitForTimeout(150); await finger("touchEnd"); await page.waitForTimeout(700);
+    const before = await read(); expect(before.head).toBeGreaterThan(56); expect(before.head).toBeLessThan(64);
+    const seen = wheels; await finger("touchStart", 500); await finger("touchMove", 485); await finger("touchMove", 460); await page.waitForTimeout(40);
+    // 장면이 오기(0.3초) 전인데 그림이 40px 올라가 있고, 머리글은 그대로다.
+    const during = await read(); expect(wheels - seen).toBeLessThanOrEqual(2);
+    expect((before.edge - during.edge + 100) % 100).toBeGreaterThan(34); expect((before.edge - during.edge + 100) % 100).toBeLessThan(46);
+    expect(Math.abs(during.head - before.head)).toBeLessThanOrEqual(2); expect(during.foot).toBe(30);
+    await page.screenshot({ path: "artifacts/369-browser-follow.png" });
+    await page.waitForTimeout(500); await finger("touchEnd"); await page.waitForTimeout(500);
+    // 튕기면 손을 뗀 뒤에도 더 굴러가고, 다시 누르면 서고 페이지를 누르지 않는다.
+    const start = y; await drag(600, 420, 8); await finger("touchEnd"); await page.waitForTimeout(350);
+    clicks.length = 0; await finger("touchStart", 400); await finger("touchEnd"); await page.waitForTimeout(500);
+    expect(y - start).toBeGreaterThan(300); expect(clicks).toEqual([]);
+    const stopped = y; await page.waitForTimeout(500); expect(y).toBe(stopped);
+    // 끝까지 튕겨도 끝을 넘지 않고 그림이 끝의 장면에 맞는다.
+    for (let turn = 0; turn < 5; turn += 1) { await drag(650, 150, 6); await finger("touchEnd"); await page.waitForTimeout(500); }
+    await page.waitForTimeout(600); expect(y).toBe(MAX); expect((await read()).edge).toBe(100);
+  } finally { await context.close(); }
 });
