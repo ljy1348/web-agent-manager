@@ -158,7 +158,7 @@ const NEW_REPLY_NOTICE_MS = 10_000;
 export interface ChatListState { scrollTop: number; collapsed: Record<string, boolean> }
 
 // 채팅 내역, 입력창, 실제 터미널, 종료·승인 동작을 제공한다.
-export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, listState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
+export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCatchUp, user, temporary = false, chatViewMode, changeChatViewMode, providers, accounts, project, projects, setProject, addProject, deleteProject, chats, unloadedChatCount = 0, loadMoreChats, activeChats, otherComputerChats, projectElsewhere = [], attentionCount = 0, onOpenAttention, onOpenComputerChat, selectedChat, setSelectedChat, refreshChats, createChat, openNewChat, send, stop, interrupt, cycleMode, startChat, forkChat, continueChat, rewindChat, messages, queuedPrompts = [], cliQueue, editQueuedPrompt, cancelQueuedPrompt, sendQueuedPromptNow, sendCliQueueNow, promptSuggestion: cliSuggestion = null, hasMoreMessages, loadMoreMessages, usage, busy, socket, approvals, decide, scrollState, listState, sessionBackups, backupChat, deleteChats, restoreBackup, deleteBackup, onOpenProjectFile, onLinkFileLine, onOpenChat, onOpenSearchResult, messageFocus = null, hasNewerMessages = false, loadNewerMessages, returnToLatestMessages, composerPrefill, clearComposerPrefill, composerDrafts, setComposerDraft, activeNodeId, activeComputerName, computerProjectGroups, onSelectComputerProject, onOpenGit }: Json): React.ReactElement {
   // 채팅을 보내고 멈추는 것은 관리자만 한다.
   const viewOnly = user?.role !== "admin";
   const draftKey = selectedChat?.id ? `${activeNodeId ?? ""}:${selectedChat.id}` : "";
@@ -999,6 +999,13 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
       settleTo(() => { const found = rowVirtualizer.measurementsCache.find((item) => item.key === id); return found ? Math.max(0, found.start - 12) : null; });
     }}>{row.start < top ? "↑" : "↓"} 새 답변{count > 0 ? ` ${count}개` : ""}</button>;
   }
+  // 보이는 글이 하나도 없으면 그 이유를 알린다. 아무 말 없이 빈 화면을 남기지 않는다(#343).
+  function emptyNotice(): React.ReactElement | null {
+    if (!selectedChat || visibleMessages.length) return null;
+    if (chatLoad === "failed") return <div className="chat-empty" role="alert"><p>대화를 불러오지 못했습니다.</p><button type="button" onClick={onReloadChat}>다시 불러오기</button></div>;
+    if (chatLoad === "loading" || loadingMore || hasMoreMessages) return <p className="chat-empty chat-empty-loading" role="status">대화를 불러오는 중…</p>;
+    return <p className="chat-empty">{messages.length ? "도구 실행 기록만 있습니다. 상세 표시를 켜면 보입니다." : "아직 대화가 없습니다."}</p>;
+  }
   // 최신 대화로 돌아가 다시 새 답변을 따라간다.
   function goToLatest(): void {
     void Promise.resolve(returnToLatestMessages()).then(() => { scrollState.userScrolled = false; wasNearBottomRef.current = true; settleToBottom(); })
@@ -1530,6 +1537,7 @@ export function ChatView({ catchUp, onRetryCatchUp, user, temporary = false, cha
       {terminalMode
         ? <section className="terminal-panel terminal-panel-full" aria-label="채팅 터미널"><div className="terminal-panel-head"><span>채팅 터미널</span><small>현재 CLI 세션에 직접 입력합니다</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : <div className="terminal-empty">채팅을 선택하세요.</div>}</section>
         : <div className="conversation">{loadingMore ? <div className="load-more-indicator">이전 메시지 불러오는 중…</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll}>
+          {emptyNotice()}
           <div style={{ height: rowVirtualizer.getTotalSize(), position: "relative", width: "100%" }}>
             {rowVirtualizer.getVirtualItems().map((virtualRow) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ position: "absolute", top: 0, left: 0, width: "100%", transform: `translateY(${virtualRow.start}px)` }}>
               {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>여기부터 새 답변</span></div>}

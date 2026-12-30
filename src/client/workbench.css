@@ -157,6 +157,10 @@
 /* 금방 받으면 깜빡이지 않게 조금 늦게 보인다(#260). */
 .catch-up-loading { animation: catch-up-show .15s ease-out .35s both; }
 @keyframes catch-up-show { from { opacity: 0; } to { opacity: 1; } }
+.chat-empty { display: grid; justify-items: center; gap: 12px; margin: 0; padding: 48px 16px; color: var(--muted); font-size: 14px; text-align: center; }
+.chat-empty p { margin: 0; }
+.chat-empty button { min-height: 40px; }
+.chat-empty-loading { animation: catch-up-show .15s ease-out .35s both; }
 .catch-up-button { z-index: 2; min-height: 36px; padding: 4px 16px; border-color: var(--border-strong); color: var(--text); font-size: 14px; pointer-events: auto; }
 .catch-up-button.new, .catch-up-button.new:hover { border-color: var(--accent); background: var(--accent); color: #fff; }
 .new-reply-line { display: flex; align-items: center; gap: 12px; padding: 12px 0 6px; color: var(--accent); font-size: 13px; }

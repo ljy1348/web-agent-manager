@@ -253,6 +253,7 @@
 | `src/client/use-other-computer-chats.ts`, `tests/e2e/other-computer-chats.spec.ts` | `useOtherComputerChats`, `useProjectChatsElsewhere` | 지금 보고 있지 않은 컴퓨터에서 열려 있는 채팅과 권한 요청, 같은 프로젝트의 채팅을 모은다(#193·#196·#297). 컴퓨터마다 마지막으로 본 채팅을 기억해 옮길 때 바로 보여 준다. 화면이 비지 않는지는 `tests/e2e/computer-switch-steady.spec.ts`가 본다(#324) |
 | `src/client/components/AttentionPanel.tsx`, `tests/e2e/attention-panel.spec.ts` | `AttentionPanel`, `AttentionRequests` | 모든 컴퓨터의 권한 요청에 한곳에서 답하는 `답변 필요` 창. 대시보드도 같은 목록을 쓴다(#297). 정한 컴퓨터로 보내는 호출은 `api.ts`의 `apiOn` |
 | `src/client/use-catch-up.ts`, `tests/e2e/chat-catch-up.spec.ts` | `useCatchUp`, `firstNewReply` | 앱에 돌아왔을 때 최신 내용을 받는 중인지와 새 답변이 시작되는 자리를 정한다(#260). |
+| `src/client/main.tsx`, `src/client/features/chat/ChatView.tsx`, `tests/e2e/chat-empty-open.spec.ts` | `clearMessages`, `chatLoad`, `emptyNotice` | 연 채팅의 대화를 비우고 받는 일을 한곳에서 한다. 비우면 반드시 새로 받고, 실패하면 다시 받거나 이유를 보인다(#343). |
 | `src/client/features/chat/QuickPromptMenu.tsx` | `QuickPromptMenu` | 자주 쓰는 문구를 골라 넣거나 바로 보내고, 추가·수정·삭제한다(#160) |
 | `src/server/services/quick-prompts.ts` | `QuickPromptService` | 계정마다 자주 쓰는 문구를 저장한다. API는 `routes/quick-prompt-routes.ts`(#160) |
 | `src/server/services/federation-pairing.ts` | `FederationPairingService`, `FederationUplinkService` | 일회용 링크로 짝을 맺고, 추가한 컴퓨터에서 메인으로 가는 연결을 저장·유지·해제한다(#167). 연결할 때 메인의 권한(`모두 관리`/`보기만`)을 정한다(#275) |
