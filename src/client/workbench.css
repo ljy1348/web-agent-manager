@@ -161,6 +161,8 @@
 .chat-empty { display: grid; justify-items: center; gap: 12px; margin: 0; padding: 48px 16px; color: var(--muted); font-size: 14px; text-align: center; }
 .chat-empty p { margin: 0; }
 .chat-empty button { min-height: 40px; }
+/* 넓은 화면은 옆에 채팅 목록이 보인다(#377). */
+@media (min-width: 701px) { .chat-empty-pick { display: none; } }
 .chat-empty-loading { animation: catch-up-show .15s ease-out .35s both; }
 .catch-up-button { z-index: 2; min-height: 36px; padding: 4px 16px; border-color: var(--border-strong); color: var(--text); font-size: 14px; pointer-events: auto; }
 .catch-up-button.new, .catch-up-button.new:hover { border-color: var(--accent); background: var(--accent); color: #fff; }

@@ -1667,13 +1667,7 @@ div.error, .global-error { background: #fff0ee; color: var(--danger); padding: 1
 /* 글꼴에 따라 글자마다 1/64px씩 밀려 256열의 끝 글자가 줄 상자를 몇 px 넘는다(리눅스). xterm이 잘라내지 않게 옆 여백까지 보인다. 위아래는 그대로 자른다. */
 .terminal-host .xterm-rows > div { overflow: visible clip !important; }
 .terminal-mobile-toolbar, .terminal-touch-hint { display: none; }
-.terminal-empty {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  color: #8e9aae;
-  font-size: 13px;
-}
+.terminal-panel-full .chat-empty { flex: 1; align-content: center; color: #b9c2d0; }
 
 @media (max-width: 700px) {
   .chat-view-tabs { padding: 6px 10px; }
