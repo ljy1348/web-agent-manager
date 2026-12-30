@@ -11,10 +11,11 @@ function problemLine({ kind, text, url, count }: BrowserProblem): string {
   return `${kind === "request" ? `${text} ${url}` : url ? `${text} (${url})` : text}${count > 1 ? ` ×${count}` : ""}`;
 }
 
-// 메뉴 안에서 페이지를 볼 크기를 고른다(#292).
-export function BrowserSizeSelect({ touch, device, onDevice }: { touch: boolean; device: BrowserDevice; onDevice: (device: BrowserDevice) => void }): React.ReactElement {
-  return <label className="browser-size"><span>{t("화면 크기")}</span><select value={device} onChange={(event) => onDevice(event.target.value as BrowserDevice)}>
-    <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{touch ? t("휴대폰 (내 화면)") : `${t("휴대폰")} 390`}</option><option value="tablet">{t("태블릿")} 820</option><option value="desktop">PC 1440</option>
+// 메뉴 안에서 페이지를 볼 크기를 고른다(#292). AI가 잠깐 바꾼 크기는 고른 것으로 보이지 않게 해, 무엇을 골라도 내 크기로 돌아오게 한다.
+export function BrowserSizeSelect({ mine, byAgent, device, onDevice }: { mine: "phone" | "tablet" | null; byAgent: boolean; device: BrowserDevice; onDevice: (device: BrowserDevice) => void }): React.ReactElement {
+  return <label className="browser-size"><span>{t("화면 크기")}</span><select value={byAgent ? "" : device} onChange={(event) => onDevice(event.target.value as BrowserDevice)}>
+    {byAgent && <option value="" disabled>{t("AI가 보는 크기")}</option>}
+    <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{mine === "phone" ? t("휴대폰 (내 화면)") : `${t("휴대폰")} 390`}</option><option value="tablet">{mine === "tablet" ? t("태블릿 (내 화면)") : `${t("태블릿")} 820`}</option><option value="desktop">PC 1440</option>
   </select></label>;
 }
 

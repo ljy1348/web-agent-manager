@@ -28,6 +28,8 @@
 /* 받은 그림의 픽셀 수가 달라도 페이지 크기로 그려야 누른 자리가 맞는다. */
 .browser-frame { position: relative; margin: 0 auto; }
 .browser-screen canvas { display: block; width: 100%; height: auto; }
+/* 고른 크기에 맞는 페이지를 여는 동안. 글자와 누르기를 받지 않는다(#370). */
+.browser-frame.renewing canvas { opacity: .45; transition: opacity .2s .4s; }
 .browser-screen.picking { cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -2px; }
 .browser-mark { position: absolute; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
 .browser-tools { display: flex; flex: none; align-items: center; gap: 2px; }

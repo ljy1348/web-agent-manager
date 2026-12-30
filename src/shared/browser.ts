@@ -1,8 +1,8 @@
 import type { LocalizedText } from "./i18n";
 
 // 채팅 옆 브라우저(#288)를 화면과 서버가 함께 쓰는 형식.
-// touch는 휴대폰이나 태블릿에서 보고 있는지다. 그때는 정해 둔 크기 대신 그 기기의 크기를 쓴다(#370).
-export interface BrowserViewport { width: number; height: number; scale: number; touch?: boolean }
+// touch는 휴대폰이나 태블릿에서 보고 있으면 그 종류다. 같은 종류를 고르면 정해 둔 크기 대신 그 기기의 크기를 쓴다(#370).
+export interface BrowserViewport { width: number; height: number; scale: number; touch?: "phone" | "tablet" | null }
 
 // 페이지를 어떤 화면 크기로 볼지. fit은 보고 있는 칸에 맞춘다(#292).
 export type BrowserDevice = "fit" | "phone" | "tablet" | "desktop";
@@ -73,6 +73,9 @@ export interface BrowserState {
   notice: string | null;
   // 옛 버전의 컴퓨터는 아래 둘을 보내지 않는다(#292).
   device?: BrowserDevice;
+  // AI가 확인하느라 잠깐 바꾼 크기인지, 고른 크기에 맞게 다시 여는 중이라 글자와 누르기를 받지 않는지(#370)
+  deviceByAgent?: boolean;
+  renewing?: boolean;
   problems?: number;
   // 쓰던 브라우저에 연결한 상태면 그 종류(#291)
   attached?: BrowserChannel | null;

@@ -37,7 +37,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   // 이만큼 보낸 뒤에는 받을 화면이 없다고 답한다.
   let room = Infinity;
   const last = (): BrowserState => states.at(-1)!;
-  const until = async (check: () => unknown): Promise<void> => { await vi.waitFor(() => { if (!check()) throw new Error("아직"); }, { timeout: 8_000, interval: 30 }); };
+  const until = async (check: () => unknown): Promise<void> => { const late = new Error(`아직: ${check}`); await vi.waitFor(() => { if (!check()) throw late; }, { timeout: 8_000, interval: 30 }); };
   const ref = (content: unknown, name: string): string => new RegExp(`"${name}"[^\\n]*?\\[ref=(\\w+)\\]`).exec(String(content))![1];
 
   // 고른 탭이 보이고, 바뀐 화면이 오고, 누르면 받는지
@@ -876,10 +876,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.command(1, "device", undefined, "fit"); await kinds(page, "PC용"); expect(await agent()).toBe(before);
     // 휴대폰에서 보고 있으면 390이 아니라 그 휴대폰의 크기로 꽉 채우고, 가로로 돌리거나 다른 휴대폰으로 봐도 따라간다.
     await service.command(1, "device", undefined, "phone");
-    for (const [width, height] of [[360, 560], [430, 800], [820, 330]]) { await service.view(1, { width, height, scale: 1, touch: true }); await until(() => frames.at(-1)?.width === width && frames.at(-1)!.height === height); }
+    for (const [width, height] of [[360, 560], [430, 800], [820, 330]]) { await service.view(1, { width, height, scale: 1, touch: "phone" }); await until(() => frames.at(-1)?.width === width && frames.at(-1)!.height === height); }
     // 태블릿에서 휴대폰을 고르거나, 같은 폭이라도 PC에서 보면 정해 둔 휴대폰 크기다.
-    await service.view(1, { width: 820, height: 1_000, scale: 1, touch: true }); await until(() => frames.at(-1)?.width === 390);
-    await service.view(1, { width: 820, height: 600, scale: 1, touch: false }); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.height === 844);
+    await service.view(1, { width: 820, height: 1_000, scale: 1, touch: "tablet" }); await until(() => frames.at(-1)?.width === 390);
+    await service.view(1, { width: 820, height: 600, scale: 1, touch: null }); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.height === 844);
+    // 가로로 놓은 태블릿은 채팅 옆 칸이 좁아도 태블릿이라, 줄여 보이지 않고 칸을 꽉 채운다.
+    await service.command(1, "device", undefined, "tablet"); await service.view(1, { width: 494, height: 900, scale: 1, touch: "tablet" }); await until(() => frames.at(-1)?.width === 494 && frames.at(-1)!.height === 900);
     expect(context.pages()).toHaveLength(1);
   }, 60_000);
 
@@ -916,21 +918,36 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await service.command(1, "reload"); await kinds(popup, "휴대폰용"); expect(service.state(1).notice).toBeNull();
   }, 40_000);
 
-  outside("다시 여는 사이에 글을 쓰거나 탭을 옮기면 취소하고, 늦게 온 페이지가 쓰던 글을 지우지 않는다 (#370)", async () => {
+  outside("다시 여는 동안에는 글자와 누르기를 받지 않아 쓴 글이 사라지지 않고, 굴려도 새 페이지가 끝까지 열린다 (#370)", async () => {
     await service.open(1, `${external}/sniff?slow`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const session = (service as any).sessions.get(1); const { page } = session;
-    let release!: () => void; asked = []; hold = new Promise((resolve) => { release = resolve; });
-    // 답이 오지 않는 동안에도 바뀐 크기의 화면이 나온다.
-    await service.command(1, "device", undefined, "phone"); await until(() => asked.length === 1); await until(() => frames.at(-1)?.width === 390); expect(service.state(1).notice).toBeNull();
-    await page.evaluate(() => { document.querySelector("input")!.focus(); }); service.input(1, { kind: "text", text: "쓰던 글" }); const memo = (): Promise<string> => page.evaluate(() => document.querySelector("input")!.value);
-    await vi.waitFor(async () => expect(await memo()).toBe("쓰던 글")); expect(JSON.stringify(last().notice)).toContain("새로고침하면");
-    release(); await new Promise((resolve) => setTimeout(resolve, 600)); expect(await memo()).toBe("쓰던 글"); expect(await page.title()).toBe("PC용");
-    // 만지지 않은 다른 탭으로 옮겨도 글을 쓴 탭은 다시 열지 않는다.
+    let release!: () => void; asked = []; hold = new Promise((resolve) => { release = resolve; }); await page.evaluate(() => { document.querySelector("input")!.focus(); });
+    // 답이 오지 않는 동안에도 바뀐 크기의 화면이 나오고, 다시 여는 중이라고 알린다. 크롬은 그동안 옛 페이지로 가는 명령을 붙잡아 두므로 옛 페이지에 묻지 않는다.
+    await service.command(1, "device", undefined, "phone"); await until(() => asked.length === 1); await until(() => frames.at(-1)?.width === 390); expect(service.state(1)).toMatchObject({ notice: null, renewing: true });
+    const { userInputs } = session; service.input(1, { kind: "text", text: "쓰던 글" }); service.input(1, { kind: "mouse", type: "down", x: 20, y: 20, button: "left", clicks: 1 }); expect(session.userInputs).toBe(userInputs);
+    // 넘어가는 순간까지 쉬지 않고 굴린다.
+    const rolling = setInterval(() => service.input(1, { kind: "wheel", x: 100, y: 100, dx: 0, dy: 10 }), 15); await new Promise((resolve) => setTimeout(resolve, 200));
+    release(); await kinds(page, "늦게 온 것"); clearInterval(rolling); await until(() => !service.state(1).renewing); expect(service.state(1).notice).toBeNull(); expect(page.document.touched).toBe(false);
+    // 다 열린 뒤에는 다시 쓸 수 있고, 만지지 않은 다른 탭으로 옮겨도 글을 쓴 탭은 다시 열지 않는다.
+    await page.goto(`${external}/sniff`); await kinds(page, "휴대폰용"); const memo = (): Promise<string> => page.evaluate(() => document.querySelector("input")!.value);
+    await page.evaluate(() => { document.querySelector("input")!.focus(); }); service.input(1, { kind: "text", text: "쓰던 글" }); await vi.waitFor(async () => expect(await memo()).toBe("쓰던 글"));
     await service.command(1, "newTab"); const second = session.page; await second.goto(`${external}/sniff`); await kinds(second, "휴대폰용"); await service.command(1, "selectTab", 0); await service.command(1, "device", undefined, "tablet"); void service.command(1, "device", undefined, "fit"); void service.command(1, "device", undefined, "phone"); await service.command(1, "selectTab", 1);
     await new Promise((resolve) => setTimeout(resolve, 500)); expect(await memo()).toBe("쓰던 글"); await kinds(second, "휴대폰용");
   }, 40_000);
 
+  outside("다른 주소로 가는 중에 크기를 바꾸면 가던 곳이 고른 기기용으로 열린다. 그 주소가 새 문서를 주지 않으면 보던 것을 다시 연다 (#370)", async () => {
+    await service.open(1, `${external}/sniff`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const { page } = (service as any).sessions.get(1); await kinds(page, "PC용");
+    let release!: () => void; asked = []; hold = new Promise((resolve) => { release = resolve; });
+    const going = page.goto(`${external}/sniff?slow`); await until(() => asked.length === 1); const picked = service.command(1, "device", undefined, "phone"); await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(asked).toHaveLength(1); expect(page.url().split("#")[0]).toBe(`${external}/sniff`); release(); await Promise.all([going, picked]); await kinds(page, "휴대폰용"); expect(page.url().split("#")[0]).toBe(`${external}/sniff?slow`);
+    // 가던 곳이 답을 주지 않고 끝나면(204) 미뤄 둔 일을 이어서 한다.
+    gone = 1; hold = null; asked = []; await page.evaluate(() => { location.href = "/sniff?gone"; }); await until(() => gone === 2); await service.command(1, "device", undefined, "fit"); await kinds(page, "PC용"); expect(page.url().split("#")[0]).toBe(`${external}/sniff?slow`);
+    // 크롬 창에서 직접 누른 페이지는 WAM이 보지 못했어도 다시 열지 않는다.
+    await page.mainSession.send("Input.dispatchMouseEvent", { type: "mousePressed", x: 5, y: 300, button: "left", clickCount: 1 }); await page.mainSession.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: 5, y: 300, button: "left", clickCount: 1 }); asked = [];
+    await service.command(1, "device", undefined, "phone"); await new Promise((resolve) => setTimeout(resolve, 400)); expect(asked).toEqual([]); expect(JSON.stringify(service.state(1).notice)).toContain("새로고침하면");
+  }, 40_000);
+
   outside("AI가 크기를 확인하고 돌려놓으면 사용자가 고른 휴대폰 크기로 돌아간다 (#370)", async () => {
-    await service.open(1, `${external}/sniff`, 1, "ko", "phone"); await service.view(1, { width: 384, height: 700, scale: 1, touch: true }); const session = (service as any).sessions.get(1); const { page } = session; await until(() => frames.at(-1)?.width === 384); await kinds(page, "휴대폰용");
+    await service.open(1, `${external}/sniff`, 1, "ko", "phone"); await service.view(1, { width: 384, height: 700, scale: 1, touch: "phone" }); const session = (service as any).sessions.get(1); const { page } = session; await until(() => frames.at(-1)?.width === 384); await kinds(page, "휴대폰용");
     // 다른 사이트라 AI가 쓸 때 묻는 것은 이 시험과 상관없어, 허용된 뒤와 같은 길을 바로 부른다.
     session.agentDevice = "desktop"; await (service as any).resize(session); await kinds(page, "PC용"); await until(() => frames.at(-1)?.width === 1_440); expect(service.state(1).device).toBe("desktop");
     session.agentDevice = null; await (service as any).resize(session); await kinds(page, "휴대폰용"); await until(() => frames.at(-1)?.width === 384); expect(service.state(1).device).toBe("phone");

@@ -191,6 +191,12 @@ test("휴대폰에서는 전체 화면으로 열리고 글자를 보내며 뒤�
   await context.close();
 });
 
+test("AI가 바꾼 크기는 고른 것으로 보이지 않아, 같은 크기를 골라도 내 크기로 돌아온다 (#370)", async ({ page }) => {
+  const { log } = await open(page, 390, 844, { ...RUNNING, device: "phone", deviceByAgent: true }); await toggle(page).click(); const size = page.getByLabel("화면 크기");
+  await page.getByRole("button", { name: "브라우저 메뉴" }).click(); await expect(size.locator("option:checked")).toHaveText("AI가 보는 크기");
+  await size.selectOption("phone"); await expect.poll(() => log.posts.filter((item) => item.path === "command").at(-1)?.body).toEqual({ command: "device", device: "phone" });
+});
+
 for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`화면 크기를 바꾸고, 고른 요소와 오류를 확인한 뒤 채팅에 넣는다 (${device}, #292)`, async ({ page }) => {
   const { log } = await open(page, width, height, { ...RUNNING, device: "fit", problems: 15 });
   await toggle(page).click();
@@ -473,6 +479,6 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
     for (let turn = 0; turn < 5; turn += 1) { await drag(650, 150, 6); await finger("touchEnd"); await page.waitForTimeout(500); }
     await page.waitForTimeout(600); expect(y).toBe(MAX); expect((await read()).edge).toBe(100);
     // 휴대폰에서 보면 그 화면의 크기와 터치 기기임을 알려, 390이 아니라 그 휴대폰에 맞춘다(#370).
-    expect(viewed).toMatchObject({ width: 384, touch: true }); await page.getByRole("button", { name: "브라우저 메뉴" }).click(); await expect(page.getByLabel("화면 크기").locator("option")).toHaveText(["칸에 맞춤", "휴대폰 (내 화면)", "태블릿 820", "PC 1440"]); await page.keyboard.press("Escape");
+    expect(viewed).toMatchObject({ width: 384, touch: "phone" }); await page.getByRole("button", { name: "브라우저 메뉴" }).click(); await expect(page.getByLabel("화면 크기").locator("option")).toHaveText(["칸에 맞춤", "휴대폰 (내 화면)", "태블릿 820", "PC 1440"]); await page.keyboard.press("Escape");
   } finally { await context.close(); }
 });

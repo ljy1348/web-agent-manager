@@ -82,12 +82,14 @@ interface TargetInfo {
 
 // 뒤로 갈 수 있는 문서를 이만큼 기억한다.
 const MAX_OPENED = 50;
-// 다시 연 페이지가 이만큼 오지 않으면 취소하고 보던 것을 그대로 둔다.
-const REOPEN_WAIT_MS = 20_000;
+// 다시 여는 것이 이보다 오래 걸리면 옛 화면이라도 다시 쓸 수 있게 한다.
+const RENEW_LIMIT_MS = 20_000;
+// 페이지를 만졌는지 물을 때 기다리는 시간
+const USED_WAIT_MS = 1_000;
 // 사이트에 알리는 기기. null이면 이 컴퓨터의 브라우저 그대로다.
 export type DeviceKind = "phone" | "tablet" | null;
-// 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 다시 열어 봤지만 그대로였는지(#370)
-interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; stuck: boolean }
+// 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 기기에 맞게 다시 연 적이 있는지(#370)
+interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; renewed: boolean }
 
 interface FrameTree {
   frame: { id: string; url: string };
@@ -693,11 +695,11 @@ export class CdpPage extends EventEmitter {
   device: DeviceKind = null;
   // 연 창과 이어진 새 창인지. 로그인이나 결제 창이면 한 번만 쓰는 주소일 수 있다.
   readonly tied: boolean;
-  // 다시 여는 중인 문서와 끝내는 방법
-  private reopening: { from: OpenedDocument; end: () => void } | null = null;
+  // 진행 중인 이동. 한 번에 하나뿐이다. id는 그 요청의 번호(loaderId)이고, renew는 고른 기기에 맞게 우리가 다시 여는 것이다.
+  private moving: { id: string | null; renew: boolean; at: number } | null = null;
   // 뒤로 가서 되살아난 문서도 알아보도록 연 번호(loaderId)로 적어 둔다.
   private readonly opened = new Map<string, OpenedDocument>();
-  document: OpenedDocument = { device: null, posted: null, touched: false, stuck: false };
+  document: OpenedDocument = { device: null, posted: null, touched: false, renewed: false };
 
   // 사용자와 에이전트가 함께 쓴다. 앞서 옮긴 자리를 기억하지 않고 누를 때마다 좌표를 받는다.
   readonly mouse: {
@@ -787,39 +789,43 @@ export class CdpPage extends EventEmitter {
 
   // 지금 문서를 그 기기에 어떻게 맞출지 정한다(#370). 다시 열지, 안내만 할지는 여기서만 판단한다.
   // 개발 중인 로컬 화면은 채우던 내용을 지키려고 크기만 바꾼다. 만진 문서와 폼을 보낸 결과, 연 창과 이어진 창, 만졌는지 알 수 없는 사용자의 브라우저는 다시 열면 잃을 것이 있어 그대로 둔다.
-  fitting(device: DeviceKind): "fits" | "reopen" | "reopening" | "keep" {
+  // 다른 곳으로 가는 중이면(wait) 그 이동을 밀어내지 않고, 새 문서가 온 뒤에 다시 판단한다.
+  fitting(device: DeviceKind): "fits" | "renew" | "wait" | "keep" {
     const { document } = this; const url = this.url();
     if (document.device === device || !/^https?:/.test(url) || isLocalPage(url)) return "fits";
-    if (this.context.attached || this.tied || document.touched || document.posted || document.stuck) return "keep";
-    return this.reopening ? "reopening" : "reopen";
+    if (this.moving) return "wait";
+    return this.context.attached || this.tied || document.touched || document.posted || document.renewed ? "keep" : "renew";
   }
 
-  // 사이트에 알릴 기기를 바꾸고, 다시 열어도 되는 문서면 다시 연다. 다 열릴 때까지 기다리지 않고, 끝나면 fitted로 알린다.
+  // 사이트에 알릴 기기를 바꾸고, 다시 열어도 되는 문서면 다시 연다. 다 열릴 때까지 기다리지 않는다.
   async fit(device: DeviceKind): Promise<void> {
     await this.setDevice(device);
-    await this.learnPosted();
-    // 판단한 뒤 기다리는 일 없이 바로 다시 열어, 그사이 바뀐 것을 놓치지 않는다. 기다리는 동안 다른 기기로 또 바꿨으면 그쪽이 한다.
-    if (this.device === device && this.fitting(device) === "reopen") this.reopen();
+    if (this.device !== device || this.fitting(device) !== "renew") return;
+    const { document } = this;
+    // 크롬 창에서 직접 누르거나 쓴 것은 WAM을 거치지 않으므로 페이지에 묻는다. 답하지 못하면 만진 것으로 본다.
+    const [used] = await Promise.all([within(this.evaluate(() => navigator.userActivation?.hasBeenActive ?? false), USED_WAIT_MS).catch(() => true), this.learnPosted()]);
+    if (used) document.touched = true;
+    // 기다리는 동안 다른 기기로 또 바꿨거나 다른 곳으로 갔으면 그쪽이 한다. 판단한 뒤에는 기다리는 일 없이 바로 연다.
+    if (this.document === document && this.device === device && this.fitting(device) === "renew") this.renew();
   }
 
-  // 만졌다고 적는다. 다시 여는 중이었으면 쓰던 내용이 사라지지 않게 취소한다.
-  touch(): void { this.document.touched = true; if (this.reopening) this.endReopen("cancel"); }
+  // 만졌다고 적는다. 만진 문서는 저절로 다시 열지 않는다.
+  touch(): void { this.document.touched = true; }
 
-  // 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다. 주소의 # 뒤와 보던 자리는 남는다.
-  private reopen(): void {
-    const timer = setTimeout(() => this.endReopen("cancel"), REOPEN_WAIT_MS); timer.unref();
-    this.reopening = { from: this.document, end: () => clearTimeout(timer) }; this.domLoaded = false;
-    void this.mainSession.send("Page.reload", { ignoreCache: true }).catch(() => this.endReopen("stuck"));
+  // 고른 기기에 맞게 다시 여는 중인지. 그동안 옛 화면에 쓴 글은 사라지므로 부르는 쪽이 받지 않는다. 끝을 놓쳐도 계속 막지 않게 오래되면 아닌 것으로 본다.
+  renewing(): boolean { return Boolean(this.moving?.renew) && Date.now() - this.moving!.at < RENEW_LIMIT_MS; }
+
+  // 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다. 주소의 # 뒤와 보던 자리는 남는다. 새 문서를 주지 않는 주소도 있어 문서마다 한 번만 한다.
+  private renew(): void {
+    this.document.renewed = true; const move = this.startMove(true);
+    void this.mainSession.send("Page.reload", { ignoreCache: true }).catch(() => { if (this.moving === move) this.endMove(); });
   }
 
-  // 다시 열기를 끝낸다. cancel은 받던 것을 멈추고, stuck은 새 문서를 주지 않은 것이다. 새 문서로 넘어갔거나 다른 곳으로 가는 것이면 표시만 지운다.
-  private endReopen(why: "done" | "cancel" | "stuck"): void {
-    const { reopening } = this; if (!reopening) return;
-    this.reopening = null; reopening.end();
-    if (why !== "done") { reopening.from.stuck = true; this.markLoaded(); }
-    if (why === "cancel") void this.mainSession.send("Page.stopLoading").catch(() => undefined);
-    this.emit("fitted");
-  }
+  // 이동을 시작한다고 적는다. 앞서 하던 이동은 크롬이 그만둔다.
+  private startMove(renew = false): NonNullable<CdpPage["moving"]> { this.domLoaded = false; return this.moving = { id: null, renew, at: Date.now() }; }
+
+  // 새 문서 없이 이동이 끝났다. 옛 문서가 그대로 남는다.
+  private endMove(): void { this.moving = null; this.markLoaded(); this.emit("stayed"); }
 
   // 로컬 개발 페이지에서만 Runtime.enable을 켜 오류를 수집하고, 외부 사이트에서는 꺼서 봇 탐지를 피한다.
   private async syncRuntimeMode(url: string): Promise<void> {
@@ -881,8 +887,10 @@ export class CdpPage extends EventEmitter {
       if (isMain && id === this.mainFrameId) {
         this.documents += 1; this.dialogOpen = false;
         // 요청을 보지 못한 문서는 원래 기기로 열린 것으로 본다. 우리가 다시 연 것이면 바꾼 기기로 열린 것이다.
-        this.document = this.opened.get(loaderId ?? "") ?? { device: this.reopening ? this.device : null, posted: null, touched: false, stuck: false };
-        this.domLoaded = false; this.endReopen("done");
+        this.document = this.opened.get(loaderId ?? "") ?? { device: this.moving?.renew ? this.device : null, posted: null, touched: false, renewed: false };
+        // 앞서 가던 곳이 늦게 넘어온 것이면 새로 가는 이동은 아직 남아 있다.
+        if (!this.moving?.id || this.moving.id === loaderId) this.moving = null;
+        this.domLoaded = false;
         void this.syncRuntimeMode(url);
       }
       this.emit("framenavigated", frame);
@@ -892,7 +900,8 @@ export class CdpPage extends EventEmitter {
       if (!frame) return;
       frame.urlValue = params.url;
       // 문서를 새로 읽지 않는 이동은 읽기를 마쳤다는 신호가 따로 오지 않는다.
-      if (isMain && params.frameId === this.mainFrameId) this.markLoaded();
+      // 다른 문서를 받는 중에 옛 문서가 주소를 고쳐 쓴 것은 이동이 끝난 것이 아니다.
+      if (isMain && params.frameId === this.mainFrameId && !this.moving?.id) { this.moving = null; this.markLoaded(); }
       this.emit("framenavigated", frame);
     });
     session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
@@ -904,18 +913,19 @@ export class CdpPage extends EventEmitter {
       this.forgetRefs(params.frameId);
       this.emit("framedetached", frame);
     });
+    // 새 문서를 받는 중에 옛 문서가 보낸 신호로 다 열렸다고 보지 않는다.
     session.on("Page.domContentEventFired", () => {
-      if (!isMain) return;
+      if (!isMain || this.moving) return;
       this.markLoaded();
     });
     session.on("Page.loadEventFired", () => {
       if (!isMain) return;
-      this.markLoaded();
+      if (!this.moving) this.markLoaded();
       this.emit("load");
     });
     session.on("Page.frameStoppedLoading", (params: { frameId: string }) => {
-      if (!isMain || params.frameId !== this.mainFrameId) return;
-      this.markLoaded();
+      if (!isMain || params.frameId !== this.mainFrameId || this.moving?.id) return;
+      this.moving = null; this.markLoaded();
     });
     session.on("Page.javascriptDialogOpening", (params: { type: string; message: string }) => {
       const dialog = new CdpDialog(session, params.type, params.message); this.dialogOpen = true;
@@ -928,21 +938,23 @@ export class CdpPage extends EventEmitter {
       const record = { url: params.request.url, method: params.request.method, frameId: params.frameId ?? this.mainFrameId, isNav: params.type === "Document" };
       this.requests.set(params.requestId, record);
       if (isMain && record.isNav && record.frameId === this.mainFrameId && params.loaderId) {
-        this.opened.set(params.loaderId, { device: this.device, posted: record.method !== "GET", touched: false, stuck: false });
+        this.opened.set(params.loaderId, { device: this.device, posted: record.method !== "GET", touched: false, renewed: false });
+        // 우리가 시작한 이동의 첫 요청이면 번호를 적고, 아니면 페이지가 스스로 시작한 이동이다. 넘겨주기는 번호가 같다.
+        if (this.moving && !this.moving.id) this.moving.id = params.loaderId; else if (this.moving?.id !== params.loaderId) this.moving = { id: params.loaderId, renew: false, at: Date.now() };
         if (this.opened.size > MAX_OPENED) this.opened.delete(this.opened.keys().next().value!);
       }
       this.emit("request", this.wrapRequest(record));
     });
-    // 다시 열려고 보낸 요청이 새 문서 없이 끝났는지. 페이지를 여는 요청의 번호는 문서의 번호(loaderId)와 같다.
-    const wasted = (requestId: string): boolean => { const opened = this.opened.get(requestId); return isMain && Boolean(this.reopening && opened && opened !== this.reopening.from); };
+    // 이동이 새 문서 없이 끝났는지 본다. 페이지를 여는 요청의 번호는 문서의 번호(loaderId)와 같다.
+    const stayed = (requestId: string): void => { if (isMain && this.moving?.id === requestId) this.endMove(); };
     session.on("Network.responseReceived", (params: { requestId: string; response: { url: string; status: number } }) => {
-      if ([204, 205].includes(params.response.status) && wasted(params.requestId)) this.endReopen("stuck");
+      if ([204, 205].includes(params.response.status)) stayed(params.requestId);
       const record = this.requests.get(params.requestId) ?? { url: params.response.url, method: "GET", frameId: this.mainFrameId, isNav: false };
       const req = this.wrapRequest(record);
       this.emit("response", { url: () => params.response.url, status: () => params.response.status, request: () => req } satisfies CdpResponse);
     });
     session.on("Network.loadingFailed", (params: { requestId: string; errorText?: string }) => {
-      if (wasted(params.requestId)) this.endReopen("stuck");
+      stayed(params.requestId);
       const record = this.requests.get(params.requestId);
       if (!record) return;
       this.requests.delete(params.requestId);
@@ -1140,43 +1152,41 @@ export class CdpPage extends EventEmitter {
   }
 
   async goto(url: string, options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" | "load" }): Promise<void> {
-    this.endReopen("done");
     const timeout = options?.timeout ?? DEFAULT_TIMEOUT_MS;
     const waitUntil = options?.waitUntil ?? "domcontentloaded";
     // 외부 사이트 이동 전에 Runtime.enable이 켜져 있었다면 즉시 끈다.
     await this.syncRuntimeMode(url);
-    this.domLoaded = false;
+    const move = this.startMove();
     const result = await this.mainSession.send<{ frameId?: string; loaderId?: string; errorText?: string }>("Page.navigate", { url }, timeout);
+    // 내려받기나 # 뒤만 바뀐 이동은 새 문서가 오지 않는다.
+    if (this.moving === move && (result.errorText || !result.loaderId)) this.endMove();
     if (result.errorText) throw new Error(result.errorText);
     if (waitUntil !== "commit" && result.loaderId) await this.waitForLoadState("domcontentloaded", { timeout });
     else if (result.frameId) this.mainFrame().urlValue = url;
   }
 
   async goBack(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
-    this.endReopen("done");
     const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>("Page.getNavigationHistory");
     const target = entries[currentIndex - 1];
     if (!target) return;
     await this.syncRuntimeMode(target.url);
-    this.domLoaded = false;
+    this.startMove();
     await this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id });
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
   }
 
   async goForward(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
-    this.endReopen("done");
     const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ id: number; url: string }> }>("Page.getNavigationHistory");
     const target = entries[currentIndex + 1];
     if (!target) return;
     await this.syncRuntimeMode(target.url);
-    this.domLoaded = false;
+    this.startMove();
     await this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id });
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
   }
 
   async reload(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
-    this.endReopen("done");
-    this.domLoaded = false;
+    this.startMove();
     await this.mainSession.send("Page.reload");
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
   }
@@ -1270,7 +1280,10 @@ export class CdpPage extends EventEmitter {
         // 크롬은 두 번째 요청에는 페이지를 기다리지 않고 답하므로 한 번만 보낸다.
         let cleared = false; const reply = sizer.send("Emulation.clearDeviceMetricsOverride", undefined, DAY_MS).then(() => { cleared = true; }, () => { cleared = true; });
         while (!cleared && alive(sizer)) await Promise.race([reply, sleep(1_000)]);
-        if (alive(sizer)) this.emit("sizelost");
+        const lost = (): void => { if (alive(sizer)) this.emit("sizelost"); };
+        lost();
+        // 버린 찍기를 크롬이 몇 초 뒤에 끝내며, 그때 다시 찍기 전의 크기로 되돌린다. 휴대폰 크기가 풀리므로 또 맞춘다(#364).
+        void shot.then(lost, lost);
         throw new Error("크롬이 화면을 찍지 못했습니다.");
       }
       return Buffer.from((await shot).data, "base64");

@@ -704,7 +704,7 @@ export class RealtimeHub {
       if (client.browserChatId !== chatId) this.releaseBrowser(client);
       client.browserChatId = chatId;
       this.resetFrames(client);
-      this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale), touch: message.touch === true });
+      this.browserHandlers?.view(chatId, { width: Number(message.width), height: Number(message.height), scale: Number(message.scale), touch: message.touch === "phone" || message.touch === "tablet" ? message.touch : null });
     }
     if (client.browserChatId !== chatId) return;
     if (message.type === "browser_leave") this.releaseBrowser(client);
