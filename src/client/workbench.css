@@ -113,16 +113,17 @@
 .workspace-head > :nth-child(2) { display: flex; min-width: 0; align-items: center; gap: 14px; }
 .workspace-head > :nth-child(2) > h2, .workspace-head > :nth-child(2) > .title-edit { min-width: 120px; flex: 0 100 auto; }
 .workspace-head h2 { font-size: 16px; letter-spacing: 0; line-height: 1.5; }
-.workspace-meta { flex: 0 1 auto; gap: 4px; }
+/* 상태·모델·한도는 글꼴이 달라도 글자의 밑줄을 맞춘다. 가운데로 맞추면 높이가 서로 어긋난다(#368). */
+.workspace-meta { flex: 0 1 auto; align-items: baseline; gap: 4px; }
 .workspace-status { min-height: 32px; flex: none; padding: 0 6px; border: 0; border-radius: 7px; font-size: 14px; }
 .workspace-status:hover:not(:disabled) { background: var(--surface-muted) !important; }
-.model-chip { display: flex; min-width: 0; min-height: 32px; align-items: center; gap: 10px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap; }
+.model-chip { display: flex; min-width: 0; min-height: 32px; align-items: baseline; gap: 10px; line-height: 32px; padding: 0 8px; border: 0; border-radius: 7px; background: transparent; color: var(--text); font-size: 14px; font-weight: 500; white-space: nowrap; }
 .model-chip:hover:not(:disabled) { background: var(--surface-muted); }
 /* 예전 머리줄의 span 기본값(작은 회색 글자, 줄바꿈)이 걸리지 않게 되돌린다. */
 .workspace-head .model-chip span { display: inline; margin: 0; color: inherit; font-size: inherit; }
 .workspace-head .model-chip .summary-model { flex-shrink: 1000; overflow: hidden; min-width: 0; text-overflow: ellipsis; }
 /* 모델 이름이 먼저 줄고, 그래도 모자라면 한도 글이 줄어 옆 단추를 덮지 않는다. */
-.workspace-head .model-chip .summary-usage { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; color: var(--muted); font-variant-numeric: tabular-nums; }
+.workspace-head .model-chip .summary-usage { flex: 0 1 auto; overflow: hidden; min-width: 0; text-overflow: ellipsis; font-variant-numeric: tabular-nums; }
 .workspace-head .model-chip .summary-usage.hot { color: #c2410c; font-weight: 700; }
 .workspace-head > :nth-child(2) > h2 { flex-shrink: 10000; }
 @media (max-width: 1100px) { .workspace-head .model-chip .summary-effort { display: none; } }
@@ -136,7 +137,7 @@
   .workspace-head > :nth-child(2) > .workspace-meta { grid-row: 2; grid-column: 1 / -1; }
   .workspace-head > :nth-child(2) > h2 { min-width: 0; }
   .workspace-status { min-height: 26px; padding-left: 0; }
-  .model-chip { min-height: 26px; }
+  .model-chip { min-height: 26px; line-height: 26px; }
 }
 /* 이 폭에서는 앞의 버튼이 없어 제목이 칸 간격만큼 들어가 있다. 아래 줄도 맞춘다. */
 @media (min-width: 1280px) and (max-width: 1365px) { .workspace-meta { padding-left: 12px; } }
@@ -367,7 +368,7 @@
   .workspace-head .title-edit-button { display: none; }
   .workspace-meta { gap: 0; margin-top: -1px; }
   .workspace-status { min-height: 26px; padding: 0 8px 0 0; font-size: 13.5px; }
-      .model-chip { min-height: 26px; flex: 0 1 auto; gap: 7px; padding: 0; font-size: 13px; }
+  .model-chip { min-height: 26px; flex: 0 1 auto; gap: 7px; padding: 0; font-size: 13px; line-height: 26px; }
   .workspace-head-actions { gap: 0; }
   .workspace-head-actions .icon-button, .workspace-head-actions .action-menu-trigger { width: 40px; min-width: 40px; height: 40px; min-height: 40px; }
   .action-menu-panel { min-width: 250px; }

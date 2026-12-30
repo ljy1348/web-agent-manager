@@ -24,6 +24,9 @@ for (const [name, resetAt, width] of [["CLI 문구", "3:30pm (Asia/Seoul) · 2h 
     const [left, right] = await Promise.all([usage.boundingBox(), page.locator(".workspace-head-actions").boundingBox()]);
     const apart = left!.x + left!.width <= right!.x + 1 || left!.y >= right!.y + right!.height - 1;
     expect(apart).toBe(true);
+    // 상태·모델·한도의 글자 높이가 어긋나지 않는다(#368).
+    const model = (await page.locator(".workspace-head .summary-model").boundingBox())!;
+    expect(Math.abs(model.y + model.height - left!.y - left!.height)).toBeLessThanOrEqual(0.5);
     await page.screenshot({ path: `artifacts/321-chat-head-${width}-${name === "CLI 문구" ? "cli" : "long"}.png`, clip: { x: 0, y: 0, width, height: 200 } });
   });
 }
