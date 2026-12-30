@@ -370,7 +370,7 @@ test("휴대폰 화면이 서버와 직접 이어지면 장면과 입력이 먼 
   const server = http.createServer(); const hub = new RealtimeHub(server, database); const transport = new DirectTransport(process.cwd());
   hub.enablePeers(transport, { enabled: true } as never, []);
   let views = 0; const show = (): void => { hub.browserFrame(new Set([1]), { data: SHOT, width: 384, height: 700 }); };
-  hub.setBrowserHandlers({ view: () => { views += 1; show(); }, unview: () => undefined, frameSeen: () => undefined, input: () => show() });
+  hub.setBrowserHandlers({ view: () => { views += 1; show(); }, unview: () => undefined, frameSeen: () => undefined, input: () => show(), mirror: () => undefined, mirrorSeen: () => undefined, reframe: () => undefined });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
   const main: string[] = []; const later = (run: () => void): void => { setTimeout(run, 150); };

@@ -1,10 +1,12 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
 import type { BrowserInput, BrowserPick, BrowserScroll, BrowserState } from "../../../shared/browser";
-import { api } from "../../api";
+import type { MirrorPayload } from "../../../shared/browser-mirror";
+import { api, resolveApiUrl } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { FrameCanvas } from "./frame-canvas";
+import { canMirror, PageView } from "./page-view";
 import { Glide, ScrollFollow } from "./scroll-follow";
 import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
@@ -81,8 +83,11 @@ const touchKind = (): "phone" | "tablet" | null => !touchScreen() ? null : (phon
 // 주소는 사이트 이름부터 보이게 줄인다. 안전하지 않은 http는 그대로 드러낸다(#364).
 const shortAddress = (url: string): string => url.replace(/^https:\/\/(www\.)?/, "").replace(/^([^/?#]+)\/$/, "$1");
 
+const hostOf = (url?: string): string => { try { return new URL(url ?? "").host; } catch { return ""; } };
+
 // 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다. onPick이 있으면 누른 자리를 페이지에 보내지 않고 고른 자리로 알린다(#292).
-function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; renewing: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+// direct면 원격 페이지를 이 기기에서 직접 그린다(#376). 고를 때와 고른 자리를 보일 때는 자리가 정확한 장면을 쓴다.
+function BrowserScreen({ chatId, socket: main, typing, onTyping, renewing, direct, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onTyping: (open: boolean) => void; renewing: boolean; direct: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
@@ -101,6 +106,13 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
   const movedAt = useRef(0);
   // 장면마다 다시 그리지 않게 크기만 상태로 둔다. 그림은 캔버스에 바로 그린다.
   const [frame, setFrame] = useState<{ width: number; height: number } | null>(null);
+  const pages = useRef<HTMLDivElement>(null);
+  const view = useRef<PageView | null>(null);
+  const [ready, setReady] = useState(false);
+  const [want, setWant] = useState<"all" | "slow" | "none">("all");
+  const mirrored = direct && ready && !onPick && !marked;
+  // 편집기나 안쪽 틀에 글을 쓰려고 저절로 연 입력칸인지
+  const opened = useRef(false);
   const [typed, setTyped] = useState("");
   const [hidden, setHidden] = useState(false);
   const coarse = touchScreen();
@@ -114,11 +126,22 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
     const { socket } = link;
     let timer = 0;
     let size = "";
-    const view = (): void => {
+    const page = direct && pages.current ? view.current = new PageView({
+      host: pages.current, title: t("브라우저 화면"), assetUrl: (name) => new URL(resolveApiUrl(`/chats/${chatId}/browser/asset/${name}`), window.location.href).href,
+      send, onShow: setReady, onWant: setWant, onSize: (next) => setFrame((current) => current?.width === next.width && current.height === next.height ? current : next),
+      onRich: (rich) => {
+        if (!touchScreen()) { if (rich) keyboard.current?.focus({ preventScroll: true }); return; }
+        if (rich || opened.current) { opened.current = rich; onTyping(rich); }
+      },
+    }) : null;
+    const tell = (): void => {
       const width = Math.round(element.clientWidth); const height = Math.round(element.clientHeight); const kind = touchKind(); const next = `${width}x${height} ${kind}`;
-      if (width < 50 || height < 50 || size === next) return;
-      size = next;
+      page?.fit();
+      // 자판이 올라와 줄어든 것이면 이 기기의 틀만 줄인다. 원격 페이지의 배치까지 바꾸면 쓰던 칸이 움직인다.
+      if (width < 50 || height < 50 || size === next || size && page?.writing) return;
+      const first = !size; size = next;
       send({ type: "browser_view", width, height, scale: window.devicePixelRatio, touch: kind });
+      if (first) { if (page) page.restart(); else send({ type: "browser_mirror", on: false }); }
     };
     const receive = (event: MessageEvent): void => {
       if (typeof event.data !== "string") return;
@@ -130,6 +153,11 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
         if (id !== null && payload.moved === false && glideFrom.current !== null && id > glideFrom.current) glide.current.stop();
         return;
       }
+      if (event.data.startsWith('{"type":"browser_mirror"')) {
+        const { payload } = JSON.parse(event.data) as { payload: MirrorPayload & { chatId: number } };
+        if (payload.chatId === chatId) page?.receive(payload);
+        return;
+      }
       if (!event.data.startsWith('{"type":"browser_frame"')) return;
       const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
       if (payload.chatId !== chatId) return;
@@ -138,12 +166,16 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
       frameRef.current ??= payload;
       void show(payload);
     };
-    const observer = new ResizeObserver(() => { window.clearTimeout(timer); timer = window.setTimeout(view, 200); });
+    const observer = new ResizeObserver(() => { window.clearTimeout(timer); page?.fit(); timer = window.setTimeout(tell, 200); });
     socket.addEventListener("message", receive);
     observer.observe(element);
-    view();
-    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); };
-  }, [chatId, link]);
+    tell();
+    return () => { window.clearTimeout(timer); observer.disconnect(); socket.removeEventListener("message", receive); page?.close(); view.current = null; setReady(false); setWant("all"); };
+  }, [chatId, link, direct]);
+  // 직접 그리는 동안에는 옮겨 그릴 수 없는 곳이 보일 때만 장면을 받는다. 옛 서버는 이 요청을 모르고 계속 보낸다.
+  const wanted = mirrored ? want : "all";
+  useEffect(() => send({ type: "browser_frames", want: wanted }), [chatId, link, wanted]);
+  useLayoutEffect(() => view.current?.fit(), [mirrored, frame]);
   useEffect(() => () => send({ type: "browser_leave" }), [chatId, main]);
 
   useEffect(() => () => { cancelAnimationFrame(painting.current); canvas.current?.close(); canvas.current = null; }, []);
@@ -157,6 +189,7 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
     const target = canvas.current ??= new FrameCanvas(image.current);
     if (!await target.load(next.data, next.scrollY === undefined ? undefined : next.scrollY / next.height, next.page).catch(() => false) || canvas.current !== target) return;
     frameRef.current = next;
+    if (target.picture) view.current?.frame(target.picture, next);
     if (follow.current.frame(next)) glide.current.stop();
     paint();
   }
@@ -227,7 +260,7 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
   function submitTyped(): void { if (renewing) return; if (typed) input({ kind: "text", text: typed }); setTyped(""); }
 
   return <>
-    <div className={`browser-screen${onPick ? " picking" : ""}`} ref={box}
+    <div className={`browser-screen${onPick ? " picking" : ""}${mirrored ? " direct" : ""}`} ref={box}
       onContextMenu={(event) => event.preventDefault()}
       onPointerDown={(event) => {
         if (onPick) { event.preventDefault(); return; }
@@ -267,10 +300,12 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
         if (start && !start.stopped) { press("down", event.clientX, event.clientY); press("up", event.clientX, event.clientY); }
       }}
       onPointerCancel={() => { touch.current = null; glide.current.stop(); }}>
-      {frame ? <div className={`browser-frame${renewing ? " renewing" : ""}`} aria-busy={renewing || undefined} style={{ width: `min(${frame.width}px, 100cqw, ${100 * frame.width / frame.height}cqh)` }}>
-        <canvas ref={image} role="img" aria-label={t("브라우저 화면")} style={{ aspectRatio: `${frame.width} / ${frame.height}` }} />
-        {marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
-      </div> : <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
+      <div className={`browser-frame${renewing ? " renewing" : ""}`} aria-busy={renewing || undefined} hidden={!frame} style={frame ? { width: `min(${frame.width}px, 100cqw${mirrored ? "" : `, ${100 * frame.width / frame.height}cqh`})` } : undefined}>
+        <canvas ref={image} role="img" aria-label={t("브라우저 화면")} aria-hidden={mirrored || undefined} style={frame ? { aspectRatio: `${frame.width} / ${frame.height}` } : undefined} />
+        <div className="browser-pages" ref={pages} inert={!mirrored} />
+        {frame && marked && <span className="browser-mark" style={{ left: `${100 * marked.x / frame.width}%`, top: `${100 * marked.y / frame.height}%`, width: `${100 * marked.width / frame.width}%`, height: `${100 * marked.height / frame.height}%` }} />}
+      </div>
+      {!frame && <p className="browser-loading">{t("화면을 불러오는 중…")}</p>}
       {/* 한글 조합이 끝난 글자만 보내려고 보이지 않는 입력칸으로 받는다. */}
       {!coarse && <textarea ref={keyboard} className="browser-keyboard" aria-label={t("브라우저에 입력")} autoComplete="off" autoCapitalize="off" spellCheck={false}
         onInput={(event) => { if (!(event.nativeEvent as InputEvent).isComposing) flush(event.currentTarget); }}
@@ -306,6 +341,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const [showProblems, setShowProblems] = useState(false);
   const [waiting, setWaiting] = useState("");
   const [importing, setImporting] = useState(false);
+  // 직접 그리면 이상하게 보여 사용자가 원래 화면으로 바꾼 사이트(#376)
+  const [plain, setPlain] = useState<string | null>(null);
   const [bookmarks, setBookmarks] = useState<Array<{ title: string; url: string }>>([]);
   const running = Boolean(state?.running);
   const { app, known, change } = useBrowserApp(chatId);
@@ -351,6 +388,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
   // 쓰던 브라우저에 연결한다. 그 브라우저에서 사용자가 허용할 때까지 기다린다(#291).
   const attach = (channel: "chrome" | "msedge"): void => { setWaiting(channel === "chrome" ? "Chrome" : "Edge"); void run("attach", { channel }).finally(() => setWaiting("")); };
+  const host = hostOf(state?.url); const direct = canMirror() && plain !== host;
   const attached = state?.attached ? { chrome: "Chrome", msedge: "Edge" }[state.attached] : "";
   // 표시한 결과는 그 사이트를 보는 동안만 알린다.
   const mark = (): void => { const { site, signedIn } = state!; void command(signedIn ? "unmarkSignedIn" : "markSignedIn").then(() => setMarked(site)); };
@@ -365,6 +403,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
         {running && state!.device && <BrowserSizeSelect mine={touchKind()} byAgent={Boolean(state!.deviceByAgent)} device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
+        {running && canMirror() && <button type="button" onClick={() => setPlain(direct ? host : null)}>{direct ? t("원래 화면으로 보기") : t("빠른 화면으로 보기")}</button>}
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
         {!attached && <><button type="button" disabled={busy} onClick={() => attach("chrome")}>{t("쓰던 {name}에 연결", { name: "Chrome" })}</button><button type="button" disabled={busy} onClick={() => attach("msedge")}>{t("쓰던 {name}에 연결", { name: "Edge" })}</button></>}
@@ -391,7 +430,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onTyping={setTyping} direct={direct} renewing={Boolean(state!.renewing)} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
       <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
       <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
     </div>}

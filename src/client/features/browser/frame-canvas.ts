@@ -39,15 +39,18 @@ export class FrameCanvas {
 
   constructor(private readonly canvas: HTMLCanvasElement) {}
 
+  // 지금 장면. 직접 그린 화면의 구멍을 채울 때 쓴다(#376).
+  picture: Blob | null = null;
+
   // 장면을 풀어 둔다. 늦게 풀린 옛 장면이면 false를 준다. scrolled는 굴러간 양을 화면 높이로 나눈 값이다.
   async load(data: string, scrolled: number | undefined, page?: string): Promise<boolean> {
     const turn = this.newest += 1;
     const text = atob(data); const bytes = new Uint8Array(text.length);
     for (let at = 0; at < text.length; at += 1) bytes[at] = text.charCodeAt(at);
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/jpeg" }));
+    const picture = new Blob([bytes], { type: "image/jpeg" }); const bitmap = await createImageBitmap(picture);
     if (turn < this.shown) { bitmap.close(); return false; }
     this.shown = turn;
-    this.bitmap?.close(); this.bitmap = bitmap;
+    this.bitmap?.close(); this.bitmap = bitmap; this.picture = picture;
     // 다른 문서의 고정된 줄은 쓰지 않는다.
     if (page !== this.page) { this.page = page; this.sample = null; this.bands = []; }
     if (scrolled !== undefined) this.learn(bitmap, scrolled);

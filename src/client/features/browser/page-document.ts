@@ -1,0 +1,209 @@
+import { ASSET_PATTERN, type MirrorBatch, type MirrorElement, type MirrorNode, type MirrorState } from "../../../shared/browser-mirror";
+
+const SVG = "http://www.w3.org/2000/svg"; const MATH = "http://www.w3.org/1998/Math/MathML"; const XLINK = "http://www.w3.org/1999/xlink";
+// 그림을 미리 받을 거리
+const NEAR = "1200px 600px";
+// 페이지의 스타일을 이기지 않게 우선순위 없이 덧붙이는 것. 끝까지 굴려도 WAM의 화면이 따라 움직이지 않게 한다.
+const BASE_CSS = ":where(html){overscroll-behavior:contain;-webkit-text-size-adjust:100%;text-size-adjust:100%}";
+
+export type Field = HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+export const isElement = (node: unknown): node is Element => (node as Node | null)?.nodeType === 1;
+export const isField = (node: unknown): node is Field => isElement(node) && /^(?:input|textarea|select)$/.test(node.localName);
+const BUTTONS = /^(?:checkbox|radio|button|submit|reset|image|file|hidden)$/; const PICKERS = /^(?:date|time|month|week|datetime-local|color|range)$/;
+export const isPicker = (node: unknown): node is Field => isField(node) && (node.localName === "select" || node.localName === "input" && PICKERS.test(node.type));
+// 글을 쓰는 칸인지
+export const isTyped = (node: unknown): node is HTMLInputElement | HTMLTextAreaElement => isField(node) && (node.localName === "textarea" || node.localName === "input" && !BUTTONS.test(node.type) && !PICKERS.test(node.type));
+
+// 모르는 번호가 왔다. 빠진 것이 있으므로 처음부터 다시 받아야 한다.
+export class LostNode extends Error {}
+
+// 받은 페이지를 그리는 문서 하나(#376). 스크립트가 돌지 않는 틀 안에 원격 페이지와 같은 요소를 만든다.
+export class PageDocument {
+  readonly nodes = new Map<number, Node>();
+  private readonly ids = new WeakMap<Node, number>();
+  // 옮겨 그릴 수 없는 곳과, 그 안에서 원격 장면을 보일 그림
+  readonly holes = new Map<Element, { kind: "live" | "frame"; picture: HTMLImageElement | null }>();
+  private readonly assets = new Map<number, string>();
+  private readonly sheets = new Map<number, string>();
+  private readonly users = new Map<number, Set<Element>>();
+  private readonly shared = new Map<number, CSSStyleSheet>();
+  private readonly adopted = new Map<number, number[]>();
+  private readonly images = new WeakMap<Element, { key: string; load: () => void; real: boolean }>();
+  private readonly near: IntersectionObserver;
+  // 화면에 넣은 뒤에야 할 수 있는 일
+  private later: Array<() => void> = [];
+  private removed: Node[] = [];
+
+  private constructor(readonly frame: HTMLIFrameElement, readonly document: Document, readonly page: string, private readonly assetUrl: (name: string) => string, private readonly onField: (field: Field, state: MirrorState) => void, private readonly onScroll: (target: Element, at: [number, number]) => void) {
+    this.near = new IntersectionObserver((entries) => { for (const { target, isIntersecting } of entries) if (isIntersecting) { this.near.unobserve(target); this.images.get(target)?.load(); } }, { root: document, rootMargin: NEAR, scrollMargin: "400px" } as IntersectionObserverInit);
+    // 받지 못한 그림은 깨진 표시 대신 자리만 남긴다.
+    document.addEventListener("error", (event) => { const held = isElement(event.target) ? this.images.get(event.target) : undefined; if (held?.real) this.placeholder(event.target as HTMLImageElement, held.key); }, true);
+  }
+
+  // 빈 틀을 만들고 첫 모습을 그린다.
+  static async open(host: HTMLElement, title: string, batch: MirrorBatch, page: string, assetUrl: (name: string) => string, onField: (field: Field, state: MirrorState) => void, onScroll: (target: Element, at: [number, number]) => void): Promise<PageDocument> {
+    const frame = document.createElement("iframe");
+    // 스크립트, 폼, 새 창, 바깥 이동을 모두 막는다. 부모가 내용을 넣을 수 있게 같은 출처로만 둔다.
+    frame.setAttribute("sandbox", "allow-same-origin"); frame.title = title; frame.className = "browser-page waiting";
+    // 옛 방식으로 그리는 문서(문서 형식 선언이 없는 것)는 빈 틀이 이미 그 방식이다.
+    if (!batch.quirks) frame.srcdoc = "<!doctype html>";
+    const loaded = new Promise<void>((resolve) => { frame.addEventListener("load", () => resolve(), { once: true }); });
+    host.append(frame); await loaded;
+    const made = frame.contentDocument; if (!made) throw new Error("no document");
+    const self = new PageDocument(frame, made, page, assetUrl, onField, onScroll);
+    const base = self.sheet(BASE_CSS); if (base) made.adoptedStyleSheets = [base];
+    self.apply(batch); return self;
+  }
+
+  idOf(node: Node): number | undefined { return this.ids.get(node); }
+
+  close(): void { this.near.disconnect(); this.frame.remove(); }
+
+  apply(batch: MirrorBatch): void {
+    for (const [number, name] of batch.assets ?? []) this.assets.set(number, this.assetUrl(name));
+    for (const [id, text, added] of batch.sheets ?? []) this.style(id, text, added);
+    if (batch.full) this.root(batch.full);
+    for (const [id, kids] of batch.kids ?? []) this.arrange(this.node(id), kids.map((kid) => this.build(kid)));
+    for (const [id, text] of batch.texts ?? []) this.node(id).nodeValue = text;
+    for (const [id, attrs] of batch.attrs ?? []) { const el = this.node(id) as Element; for (const [name, value] of Object.entries(attrs)) this.attribute(el, name, value); }
+    for (const [id, state] of batch.states ?? []) this.state(this.node(id) as Element, state);
+    for (const [root, sheets] of batch.adopted ?? []) { this.adopted.set(root, sheets); this.adopt(root); }
+    this.forget();
+    const { later } = this; this.later = [];
+    if (later.length) this.quietly(() => { for (const run of later) try { run(); } catch { /* 이미 열려 있거나 열 수 없는 창이다. */ } });
+  }
+
+  // 창을 띄우면 브라우저가 초점을 옮긴다. 채팅 입력칸에서 쓰던 글이 끊기지 않게 되돌린다.
+  private quietly(run: () => void): void { const before = document.activeElement as HTMLElement | null; run(); if (document.activeElement !== before) before?.focus?.({ preventScroll: true }); }
+
+  private node(id: number): Node { const node = this.nodes.get(id); if (!node) throw new LostNode(String(id)); return node; }
+  private keep(id: number, node: Node): void { this.nodes.set(id, node); this.ids.set(node, id); }
+
+  // 이미 있는 <html>에 옮겨 담는다.
+  private root(made: MirrorElement): void {
+    const html = this.document.documentElement; html.replaceChildren(); this.keep(made.id, html);
+    for (const [name, value] of Object.entries(made.attrs ?? {})) this.attribute(html, name, value);
+    html.append(...(made.kids ?? []).map((kid) => this.build(kid)));
+  }
+
+  private build(node: MirrorNode): Node {
+    if (typeof node === "number") return this.node(node);
+    if (Array.isArray(node)) { const text = this.document.createTextNode(node[1]); this.keep(node[0], text); return text; }
+    const { id, tag, space, attrs, kids, shadow, state } = node; let el: Element;
+    try { el = state?.hole ? this.document.createElement("span") : space ? this.document.createElementNS(space === "svg" ? SVG : MATH, tag) : this.document.createElement(tag); } catch { el = this.document.createElement("span"); }
+    this.keep(id, el);
+    if (state?.hole) this.holes.set(el, { kind: state.hole[0], picture: this.picture(el) });
+    for (const [name, value] of Object.entries(attrs ?? {})) this.attribute(el, name, value);
+    // WAM의 로그인 정보가 원격 사이트의 칸에 저절로 채워지지 않게 한다.
+    if (isTyped(el)) { el.setAttribute("autocomplete", el.type === "password" ? "new-password" : "off"); el.setAttribute("data-1p-ignore", ""); el.setAttribute("data-lpignore", "true"); }
+    if (kids) el.append(...kids.map((kid) => this.build(kid)));
+    if (shadow) { try { const root = el.attachShadow({ mode: "open" }); this.keep(shadow.id, root); root.append(...shadow.kids.map((kid) => this.build(kid))); this.adopt(shadow.id); } catch { /* 그림자를 붙일 수 없는 요소다. */ } }
+    if (state) this.state(el, state);
+    return el;
+  }
+
+  // 자식을 받은 순서대로 맞춘다. 그대로 있는 것은 건드리지 않아 스크롤과 움직임이 이어진다.
+  private arrange(parent: Node, kids: Node[]): void {
+    const wanted = new Set(kids);
+    for (const kid of [...parent.childNodes]) if (!wanted.has(kid)) { kid.remove(); this.removed.push(kid); }
+    let at = parent.firstChild;
+    for (const kid of kids) { if (kid === at) at = at.nextSibling; else parent.insertBefore(kid, at); }
+  }
+
+  // 사라진 요소의 번호를 버린다. 기록기도 같은 규칙으로 버린다.
+  private forget(): void {
+    const drop = (node: Node): void => {
+      const id = this.ids.get(node); if (id !== undefined && this.nodes.get(id) === node) this.nodes.delete(id);
+      if (isElement(node)) { this.holes.delete(node); if (node.shadowRoot) drop(node.shadowRoot); }
+      node.childNodes.forEach(drop);
+    };
+    for (const node of this.removed) if (!node.isConnected) drop(node);
+    this.removed = [];
+  }
+
+  private resolve(text: string): string { return text.includes("wam-asset:") ? text.replace(ASSET_PATTERN, (_mark, number: string) => this.assets.get(Number(number)) ?? "data:,") : text; }
+
+  private attribute(el: Element, name: string, value: string | null): void {
+    if (name === "contenteditable" || name === "autocomplete" || this.holes.has(el) && /^(?:style|width|height)$/.test(name)) return;
+    try {
+      if (value === null) el.removeAttribute(name);
+      else if (name.startsWith("xlink:")) el.setAttributeNS(XLINK, name, this.resolve(value));
+      else el.setAttribute(name, this.resolve(value));
+    } catch { /* HTML에서는 쓸 수 있지만 여기서는 만들 수 없는 이름이다. */ }
+  }
+
+  private state(el: Element, state: MirrorState): void {
+    if (state.css !== undefined) this.wear(el, state.css);
+    if (state.image) this.image(el as HTMLImageElement, state.image);
+    // 글자 사이에 놓인 구멍도 크기를 갖게 한다.
+    if (state.hole) el.setAttribute("style", state.hole[1].replace("display:inline!", "display:inline-block!"));
+    if (state.open !== undefined) this.later.push(() => this.open(el as HTMLDialogElement, state.open!));
+    if (state.scroll) { const at = state.scroll; this.later.push(() => this.onScroll(el, at)); }
+    if (isField(el)) this.onField(el, state);
+  }
+
+  private open(el: HTMLDialogElement, how: "modal" | "popover" | ""): void {
+    if (how === "modal") { if (!el.matches(":modal")) { el.removeAttribute("open"); el.showModal(); } }
+    else if (how === "popover") el.showPopover();
+    else if (el.localName === "dialog" && el.matches(":modal")) { const open = el.hasAttribute("open"); el.close(); if (open) el.show(); }
+    else if (el.hasAttribute("popover")) el.hidePopover();
+  }
+
+  // ── 스타일 ──
+  private sheet(text: string): CSSStyleSheet | null { try { const made = new (this.document.defaultView as unknown as typeof globalThis).CSSStyleSheet(); made.replaceSync(text); return made; } catch { return null; } }
+  private style(id: number, text: string, added?: string[]): void {
+    const rules = added?.map((rule) => this.resolve(rule)); const next = rules ? `${this.sheets.get(id) ?? ""}\n${rules.join("\n")}` : this.resolve(text);
+    this.sheets.set(id, next);
+    const insert = (sheet: CSSStyleSheet | null | undefined): void => { for (const rule of rules ?? []) if (rule) try { sheet?.insertRule(rule, sheet.cssRules.length); } catch { /* 이 브라우저가 모르는 규칙이다. */ } };
+    for (const el of this.users.get(id) ?? []) if (rules) insert((el as HTMLStyleElement).sheet); else el.textContent = next;
+    if (rules) insert(this.shared.get(id)); else try { this.shared.get(id)?.replaceSync(next); } catch { /* 받을 수 없으면 앞의 것을 둔다. */ }
+  }
+  private wear(el: Element, id: number): void {
+    for (const users of this.users.values()) users.delete(el);
+    if (id) { const users = this.users.get(id) ?? new Set(); users.add(el); this.users.set(id, users); }
+    el.textContent = id ? this.sheets.get(id) ?? "" : "";
+  }
+  private adopt(rootId: number): void {
+    const root = rootId ? this.nodes.get(rootId) as ShadowRoot | undefined : this.document; const list = this.adopted.get(rootId);
+    if (!root || !list) return;
+    const sheets = list.flatMap((id) => { const made = this.shared.get(id) ?? this.sheet(this.sheets.get(id) ?? ""); if (made) this.shared.set(id, made); return made ? [made] : []; });
+    root.adoptedStyleSheets = rootId ? sheets : [...this.document.adoptedStyleSheets.slice(0, 1), ...sheets];
+  }
+
+  // ── 그림 ── 크기는 먼저 잡아 두고, 내용은 가까이 왔을 때 받는다.
+  private placeholder(el: HTMLImageElement, key: string, width = el.naturalWidth, height = el.naturalHeight): void {
+    this.images.set(el, { key, real: false, load: () => undefined }); el.removeAttribute("srcset");
+    el.src = `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="${SVG}" width="${width || 1}" height="${height || 1}"/>`)}`;
+  }
+  private image(el: HTMLImageElement, [source, width, height, density]: NonNullable<MirrorState["image"]>): void {
+    const key = `${source} ${density}`; const held = this.images.get(el);
+    if (held?.key === key && held.real) return;
+    if (!source) { this.images.delete(el); el.removeAttribute("src"); el.removeAttribute("srcset"); return; }
+    const url = this.resolve(source);
+    const load = (): void => {
+      this.images.set(el, { key, load: () => undefined, real: true });
+      if (density === 1) { el.src = url; el.removeAttribute("srcset"); } else { el.srcset = `${url} ${density}x`; el.removeAttribute("src"); }
+    };
+    if (url.startsWith("data:") && density === 1) { load(); return; }
+    if (!held?.real) this.placeholder(el, key, width, height);
+    this.images.set(el, { key, load, real: false }); this.near.unobserve(el); this.near.observe(el);
+  }
+
+  // 구멍 안에 놓을 그림. 스크립트가 꺼진 문서에서는 캔버스를 쓸 수 없어, 받은 장면을 통째로 넣고 구멍만큼만 보인다. 페이지의 스타일이 닿지 않게 그림자 안에 둔다.
+  private picture(el: Element): HTMLImageElement | null {
+    try {
+      const box = this.document.createElement("div"); const picture = this.document.createElement("img");
+      box.style.cssText = "position:relative;width:100%;height:100%;overflow:hidden"; picture.style.cssText = "position:absolute;max-width:none;visibility:hidden"; picture.alt = "";
+      box.append(picture); el.attachShadow({ mode: "open" }).append(box); return picture;
+    } catch { return null; }
+  }
+
+  // 원격 장면(url)에서 구멍 자리를 보인다. width와 height는 장면이 담은 페이지의 크기이고 scrollY는 그때 굴러간 위치다.
+  fillHoles(url: string, places: NonNullable<MirrorBatch["holes"]>, width: number, height: number, scrollY: number): void {
+    for (const [id, left, top, wide, tall, fixed] of places) {
+      const node = this.nodes.get(id); const picture = node && this.holes.get(node as Element)?.picture; const y = top - (fixed ? 0 : scrollY);
+      if (!picture || y + tall < 1 || y > height - 1 || left + wide < 1 || left > width - 1) continue;
+      Object.assign(picture.style, { left: `${-left}px`, top: `${-y}px`, width: `${width}px`, height: `${height}px`, visibility: "visible" }); if (picture.src !== url) picture.src = url;
+    }
+  }
+}
