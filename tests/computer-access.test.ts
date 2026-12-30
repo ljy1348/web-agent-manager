@@ -205,7 +205,7 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const whole = await run(40_000); expect(whole.omitted).toBeUndefined(); expect(whole.message).toBeUndefined(); expect(whole.output.replace(/\s/g, "")).toHaveLength(40_000);
     // 많이 찍고 끝나지 않은 명령은 남은 뒤쪽을 주고, 임시 파일을 지운 명령도 끝난 것으로 안다.
     const stuck: any = await service.command(1, { computer: "윈도우", command: "seq -f '줄 %g' 12000; sleep 30", timeoutSeconds: 4 }); expect(stuck.status).toBe("timeout"); expect(stuck.output).toContain("줄 12000"); expect(stuck.omitted).toBeDefined(); expect(stuck.message).toContain("앞부분");
-    const wiped: any = await service.command(1, { computer: "윈도우", command: "echo 지웠습니다; rm -f $(ls -t \"${TMPDIR:-/tmp}\"/wam-cmd-* | head -1)" }); expect(wiped).toMatchObject({ status: "done", exitCode: null, output: "지웠습니다" });
+    const wiped: any = await service.command(1, { computer: "윈도우", command: "echo 지웠습니다; rm -f $(ls -t \"${TMPDIR:-/tmp}\"/wam-cmd-* | head -1)" }); expect(wiped).toMatchObject({ status: "done", exitCode: 0, output: "지웠습니다" });
   }, 60_000);
 
   it("입력한 줄이 화면에 보여도 결과로 읽지 않는다", () => {
