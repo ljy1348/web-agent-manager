@@ -75,7 +75,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         tip: `<style>.tip{display:none} .goods:hover .tip{display:block}</style><div class="goods"><b>운동화 89,000원</b><p class="tip">무료 배송</p><button class="x">구매하기</button></div>`,
         submit: `<h1>주문서</h1><input type="submit" class="x" id="price" value="12,000원 결제하기">`,
         // 남은 시간을 칸마다 나눠 적고, 요금표에 같은 금액이 여럿 있고, 접힌 긴 약관이 합계와 단추 사이에 있다.
-        deal: `<style>.clock{display:flex}</style><p>월간 9,900원 / 연간 99,000원</p><div class="clock"><b>02</b>:<b>13</b>:<b id="tick">10</b></div><p>결제 금액 <b id="price">9,900원</b></p><details><summary>약관</summary>${"제1조 이 약관은 계약에 적용합니다. ".repeat(150)}</details><button class="x">결제하기</button><script>let n = 10; setInterval(() => { tick.textContent = String(10 + ++n % 50); }, 100)</script>`,
+        deal: `<style>.clock{display:flex}</style><p>월간 9,900원 / 연간 99,000원</p><div class="clock"><b>02</b>:<b>13</b>:<b id="tick">10</b></div><p>장소 안내</p><p>결제 금액 <b id="price">9,900원</b></p><details><summary>약관</summary>${"제1조 이 약관은 계약에 적용합니다. ".repeat(150)}</details><button class="x">결제하기</button><script>let n = 10; setInterval(() => { tick.textContent = String(10 + ++n % 50); }, 100)</script>`,
         essay: `<article>${"긴 상품 설명입니다. ".repeat(900)}<p>합계 <b id="price">12,000원</b></p></article><button class="x">결제하기</button>`,
         editor: `<div id="memo" contenteditable>결제 모듈 배포했습니다</div>`,
         veil: `<h1>운동화 89,000원</h1><button class="x">구매하기</button><div id="veil" style="position:fixed;inset:0"></div>`,

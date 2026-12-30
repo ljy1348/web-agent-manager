@@ -16,7 +16,7 @@ import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
 import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
-import { addressOrSearch, fieldKind, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, moneyIn, nearbyText, normalizeBrowserUrl, paymentWords, siteOf } from "./browser-rules";
+import { addressOrSearch, fieldKind, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, siteOf, type PressText } from "./browser-rules";
 import { countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
 
@@ -594,9 +594,20 @@ export class ChatBrowserService {
     if (problems.length) result.problems = problems;
     if (screenshot) {
       // 사진에도 비밀 칸의 글자가 보이지 않게 찍는 동안만 점으로 바꾼다.
-      const cover = (on: boolean) => Promise.all(refs.filter((_, index) => secret[index]).map((ref) => page.locator(`aria-ref=${ref}`).evaluate((element, hide) => { const { style } = element as HTMLElement; if (hide) style.setProperty("-webkit-text-security", "disc", "important"); else style.removeProperty("-webkit-text-security"); }, on, { timeout: 2_000 })));
-      await cover(true).catch(() => { throw new Error("비밀번호나 카드 칸을 가리지 못해 사진을 찍지 않았습니다. 다시 읽어 주세요."); });
-      try { result.image = { data: (await page.screenshot({ type: "jpeg", quality: 70, scale: "css", timeout: ACTION_TIMEOUT_MS })).toString("base64"), mimeType: "image/jpeg" }; } finally { await cover(false).catch(() => undefined); }
+      const covered: Array<{ ref: string; before: [string, string] }> = [];
+      try {
+        const done = await Promise.allSettled(refs.filter((_, index) => secret[index]).map(async (ref) => {
+          covered.push({ ref, before: await page.locator(`aria-ref=${ref}`).evaluate((element): [string, string] => {
+            const { style } = element as HTMLElement; const name = "-webkit-text-security"; const before: [string, string] = [style.getPropertyValue(name), style.getPropertyPriority(name)];
+            style.setProperty(name, "disc", "important"); return before;
+          }, undefined, { timeout: 2_000 }) });
+        }));
+        if (done.some((item) => item.status === "rejected")) throw new Error("비밀번호나 카드 칸을 가리지 못해 사진을 찍지 않았습니다. 다시 읽어 주세요.");
+        result.image = { data: (await page.screenshot({ type: "jpeg", quality: 70, scale: "css", timeout: ACTION_TIMEOUT_MS })).toString("base64"), mimeType: "image/jpeg" };
+      } finally {
+        // 사이트가 스스로 가려 둔 칸이 드러나지 않게 원래 값으로 되돌린다.
+        await Promise.allSettled(covered.map(({ ref, before }) => page.locator(`aria-ref=${ref}`).evaluate((element, [value, priority]) => { (element as HTMLElement).style.setProperty("-webkit-text-security", value, priority); }, before, { timeout: 2_000 })));
+      }
     }
     result.tabs = await this.tabs(session, chatId);
     return result;
@@ -1275,16 +1286,16 @@ function signalInputs(name: string): void {
 }
 
 // 눌리는 것에 대해 읽은 값. names는 누른 신호가 가는 것들의 이름, picks는 칸을 고르거나 글을 쓰는 것이라 누르는 것만으로는 돈이 나가지 않는다는 뜻이다.
-// seen은 단추 앞에 보이는 글, what은 거기에 가려진 글과 단추의 글까지 더해 견줄 글, label은 단추의 글이다. id는 고른 요소의 번호다.
-interface PressInfo { names: string[]; picks: boolean; what: string; seen: string; label: string; id: string }
+// texts는 단추의 글과 그 앞에 적힌 글, label은 단추의 글이다. 키 하나로 여러 개가 실행될 수 있으면 texts도 여러 개다. id는 고른 요소의 번호다.
+interface PressInfo { names: string[]; picks: boolean; texts: PressText[][]; label: string; id: string }
 
 const paymentIn = ({ names, picks }: PressInfo): string[] => picks ? [] : paymentWords(names);
 
-// 무엇에 얼마를 내는지. 금액은 앞에 적힌 것을 모두 순서대로 보고, 글은 배너처럼 저절로 바뀌는 것이 덜 섞이게 단추 가까이만 본다.
-const paymentOf = (info: PressInfo): string => [...paymentIn(info), ...moneyIn(info.what), info.what.replace(/[\d,.:]+/g, "").replace(/\s+/g, " ").slice(-300)].join(" ");
+// 무엇에 얼마를 내는지. 카드를 본 뒤 이것이 달라졌으면 다시 묻는다.
+const paymentOf = (info: PressInfo): string => [...paymentIn(info), ...info.texts.map((text) => readPayment(text).compared)].join(" ");
 
 // 승인 카드에 적을 글
-const cardText = ({ label, seen }: PressInfo): string => { const near = nearbyText(seen); return label + (near && !label.includes(near) ? ` (${near})` : ""); };
+const cardText = ({ label, texts }: PressInfo): string => { const { card } = readPayment(texts.at(-1) ?? []); return label + (card && !label.includes(card) ? ` (${card})` : ""); };
 
 // 페이지 안에서 실행한다. 누른 신호는 눌리는 요소와 그 조상에만 가므로 그 이름만 모은다. 조상 안에 있는 다른 단추의 글은 뺀다.
 function pressInfo(element: Element, hit: Element = element): PressInfo {
@@ -1334,11 +1345,11 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
   // 마우스를 올리면 글이 바뀌는 단추는 바뀌기 전의 글을 가려 둔다.
   if (main.matches("button, a, [role=button], [role=link], [role^=menuitem]")) parts.push(clean(text(main, controls, true)));
   // 단추에서 거꾸로 훑어 그 앞에 적힌 글을 모은다. 상품과 합계는 대개 단추 앞에 있다. 다른 단추의 이름은 이 단추가 하는 일로 잘못 읽히므로 뺀다.
-  // 카드에 보일 글과 견줄 글을 한 번에 모아 범위가 어긋나지 않게 한다. 견줄 글에는 마우스를 올리면 나타나는 글도 넣되, 어디까지 볼지는 보이는 글로만 센다.
+  // 가려진 글도 보이지 않는다고 표시해 함께 준다. 견줄 금액이 넉넉히 모이거나 글이 아주 길면 멈춘다.
   const buttons = "button, [role=button], [role^=menuitem], [role=tab], script, style, template, noscript";
-  const seen: string[] = []; const what: string[] = []; let shown = 0; let total = 0;
-  const full = (): boolean => shown > 2_000 || total > 50_000;
-  const take = (value: string, show: boolean, key = value): void => { const said = key.replace(/\s+/g, " "); what.unshift(said); total += said.length; if (show) { seen.unshift(value); shown += clean(value).length; } };
+  const pieces: Array<{ text: string; shown: boolean }> = []; let total = 0; let amounts = 0;
+  const full = (): boolean => amounts > 12 || total > 50_000;
+  const take = (value: string, shown: boolean): void => { const text = value.replace(/\s+/g, " "); pieces.push({ text, shown }); total += text.length; if (shown) amounts += text.match(/[₩￦$€£¥￥]\s?\d|\d,\d{3}|\d\s?원/g)?.length ?? 0; };
   const back = (node: Node, show: boolean): void => {
     if (full()) return;
     if (node instanceof Text) return take(node.data, show);
@@ -1346,19 +1357,19 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
     const open = show && visible(node); const gap = getComputedStyle(node).display === "inline" ? "" : " ";
     take(gap, open);
     if (!node.matches("select, textarea")) for (const child of [...inside(node)].reverse()) back(child, open && !(node.matches("details:not([open])") && !(child instanceof Element && child.matches("summary"))));
-    const value = entered(node); if (value) take(` ${value} `, open, ` [${value}] `);
+    if (entered(node)) take(` \u2060${entered(node)} `, open);
     if (names(node)) take(` ${names(node)} `, open);
     take(gap, open);
   };
   take(` ${clean(text(main, "script", true))} ${names(main)} `, false);
-  if (entered(main)) take(` ${entered(main)} `, true, ` [${entered(main)}] `);
+  if (entered(main)) take(` \u2060${entered(main)} `, true);
   for (let node = main, box = up(node); box && !full(); node = box, box = up(node)) { const items = [...inside(box)]; for (const item of items.slice(0, Math.max(0, items.indexOf(node))).reverse()) back(item, true); }
   let label = "";
   for (const part of parts) if (!label.includes(part)) label += ` ${part}`;
   // 칸에 글을 쓰거나 결제 수단, 약관을 고르는 것으로는 돈이 나가지 않는다.
-  const picks = (labelled ?? main).matches("input:not([type=submit], [type=button], [type=image], [type=reset]), textarea, select, [role=radio], [role=checkbox], [role=tab]") || (main as HTMLElement).isContentEditable;
+  const picks = (labelled ?? main).matches("input:not([type=submit], [type=button], [type=image], [type=reset]), textarea, select, [role=radio], [role=checkbox], [role=tab]") || !control && (main as HTMLElement).isContentEditable;
   return {
-    names: parts, picks, what: clean(what.join("")), seen: clean(seen.join("")), label: label.trim().slice(0, 90), id: "",
+    names: parts, picks, texts: [pieces.reverse()], label: label.trim().slice(0, 90), id: "",
   };
 }
 
@@ -1386,7 +1397,7 @@ async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
   // 창에 초점이 없으면 키가 닿는 순간 초점이 옮겨 갈 수 있다.
   await page.wake();
   const focused = await page.focused();
-  const nothing = { names: [], picks: false, what: "", seen: "" };
+  const nothing = { names: [], picks: false, texts: [] };
   if (!focused) return { ...nothing, id: "본문", label: "본문" };
   try {
     const kind = await focused.evaluate(focusKind); const all: PressInfo[] = [];
@@ -1400,6 +1411,6 @@ async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
     // 한 줄 칸의 이름은 무엇을 적는지일 뿐, 실행되는 것은 고른 항목이나 제출 단추다.
     const used = targets.length && kind === "line" ? targets : all;
     // 제출 단추가 없는 한 줄 칸의 Enter는 페이지가 처리하므로, 칸의 이름으로 짐작한다.
-    return { names: used.flatMap((item) => item.picks && kind !== "line" ? [] : item.names), picks: false, what: used.map((item) => item.what).join(" "), seen: used.at(-1)!.seen, id, label: used.map((item) => item.label).join(", ") };
+    return { names: used.flatMap((item) => item.picks && kind !== "line" ? [] : item.names), picks: false, texts: used.flatMap((item) => item.texts), id, label: used.map((item) => item.label).join(", ") };
   } finally { await focused.dispose(); }
 }
