@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useMemo, useState } from "react";
+import { t } from "./lib/i18n";
 import { api, computerUrl, getActiveFederationNode, manageApi } from "./api";
 import { MAIN_COMPUTER } from "./use-other-computer-chats";
 
@@ -29,7 +30,7 @@ export function ComputerScopePicker({ nodes, children }: { nodes: Array<{ id: st
   if (!nodes.length) return <>{children}</>;
   const nodeId = nodes.some((node) => node.id === target) ? target : null;
   return <>
-    <label className="computer-scope-picker"><span>설정할 컴퓨터</span><select value={nodeId ?? ""} onChange={(event) => setTarget(event.target.value || null)}>
+    <label className="computer-scope-picker"><span>{t("설정할 컴퓨터")}</span><select value={nodeId ?? ""} onChange={(event) => setTarget(event.target.value || null)}>
       <option value="">{MAIN_COMPUTER}</option>
       {nodes.map((node) => <option key={node.id} value={node.id}>{node.name}</option>)}
     </select></label>

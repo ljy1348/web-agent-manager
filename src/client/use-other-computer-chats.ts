@@ -2,12 +2,13 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiOn } from "./api";
 import { chatActivity } from "./lib/approvals";
 import type { ChatActivity, Json } from "./types";
+import { t } from "./lib/i18n";
 
 const REFRESH_MS = 15_000;
 const RETRY_AFTER_FAILURE_MS = 60_000;
 const PROJECT_CHATS_REFRESH_MS = 30_000;
 const PROJECT_CHATS_LIMIT = 30;
-export const MAIN_COMPUTER = "메인";
+export const MAIN_COMPUTER = t("메인");
 
 export interface OtherComputerChat { nodeId: string | null; computer: string; chat: Json; activity: ChatActivity }
 export interface OtherComputerApproval { nodeId: string | null; computer: string; item: Json }

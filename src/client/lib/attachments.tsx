@@ -27,6 +27,7 @@ import { copyText } from "./clipboard";
 import { attachmentName } from "./draft-attachments";
 import { FileChoiceDialog } from "../components/FileChoiceDialog";
 import { openImageLightbox } from "../components/ImageLightbox";
+import { t } from "./i18n";
 
 // 업로드 첨부 참조 표시("[첨부: 경로]")와 이미지 확장자 판정에 쓰는 공통 규칙.
 const ATTACHMENT_MARKER = /\[첨부: ([^\]]+)\]/g;
@@ -162,11 +163,11 @@ function substituteAttachments(content: string, projectId?: number, projectPath?
   return content.replace(ATTACHMENT_MARKER, (marker, attachedPath: string) => {
     if (STORED_ATTACHMENT_PATH.test(attachedPath)) return isImagePath(attachedPath)
       ? `![${attachedPath}](${attachmentUrl(projectId, attachedPath)})`
-      : `[첨부: ${attachmentName(attachedPath).replace(/[\\`*_[\]<>]/g, "\\$&")}](${attachmentUrl(projectId, attachedPath, true)})`;
+      : `[${t("첨부: {name}", { name: attachmentName(attachedPath).replace(/[\\`*_[\]<>]/g, "\\$&") })}](${attachmentUrl(projectId, attachedPath, true)})`;
     const projectFile = resolveMessageProjectFile(attachedPath, projectPath, workspacePath, relativeTo);
     if (projectFile === null) return marker;
     const href = markdownFileHref(projectFile);
-    return isImagePath(projectFile) ? `![${attachedPath}](${href})` : `[첨부: ${attachedPath}](${href})`;
+    return isImagePath(projectFile) ? `![${attachedPath}](${href})` : `[${t("첨부: {name}", { name: attachedPath })}](${href})`;
   });
 }
 
@@ -183,21 +184,21 @@ function externalHost(source: string): string | null {
 
 // 외부 그림을 바로 불러오면 주소에 넣은 자료가 누르지 않아도 그 서버로 나간다. 주소만 보여주고 누를 때 연다.
 function ExternalImage({ src, host, alt }: { src: string; host: string; alt?: string }): React.ReactElement {
-  const label = `외부 이미지 열기${alt ? `: ${alt}` : ""} (${host})`;
+  const label = alt ? t("외부 이미지 열기: {name} ({host})", { name: alt, host }) : t("외부 이미지 열기 ({host})", { host });
   return useContext(InsideLinkContext) ? <span title={src}>{label}</span> : <a href={src} title={src} target="_blank" rel="noreferrer noopener">{label}</a>;
 }
 
 // 브라우저로 열 수 없는 이미지. 빈 상자 대신 이유와 파일 경로를 한 줄로 알린다(#305).
 function UnavailableImage({ source, alt, outside }: { source: string; alt?: string; outside: boolean }): React.ReactElement {
   const filePath = cleanLinkedPath(source) || source;
-  return <span className="attachment-unavailable">{outside ? "프로젝트 밖의 파일이라 이미지를 열 수 없습니다" : "여기서는 이미지를 열 수 없습니다"}{alt && alt !== filePath ? `: ${alt}` : ""}{filePath && <code>{filePath}</code>}</span>;
+  return <span className="attachment-unavailable">{outside ? t("프로젝트 밖의 파일이라 이미지를 열 수 없습니다") : t("여기서는 이미지를 열 수 없습니다")}{alt && alt !== filePath ? `: ${alt}` : ""}{filePath && <code>{filePath}</code>}</span>;
 }
 
 function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile }: { src: string; alt?: string; downloadUrl?: string; projectFile?: string | null; onOpenProjectFile?: (path: string, line?: number) => void }): React.ReactElement {
   const insideLink = useContext(InsideLinkContext);
   // 이미지를 다시 만들어 주소가 바뀌면 새로 받아 본다.
   const [failed, setFailed] = useState<string | null>(null);
-  if (failed === src) return <span className="attachment-thumb-box attachment-thumb-broken">이미지를 불러올 수 없습니다{alt ? `: ${alt}` : ""}{projectFile && projectFile !== alt && <code>{projectFile}</code>}</span>;
+  if (failed === src) return <span className="attachment-thumb-box attachment-thumb-broken">{t("이미지를 불러올 수 없습니다")}{alt ? `: ${alt}` : ""}{projectFile && projectFile !== alt && <code>{projectFile}</code>}</span>;
   if (insideLink) return <span className="attachment-thumb-box"><img src={src} alt={alt} loading="lazy" onError={() => setFailed(src)} /></span>;
   return <button
     type="button"
@@ -208,7 +209,7 @@ function AttachmentImage({ src, alt, downloadUrl, projectFile, onOpenProjectFile
       downloadUrl: downloadUrl ?? src,
       onOpenInFiles: onOpenProjectFile && projectFile ? () => onOpenProjectFile(projectFile) : undefined,
     })}
-    title="이미지 크게 보기 (확대·축소)"
+    title={t("이미지 크게 보기 (확대·축소)")}
   >
     <img src={src} alt={alt} loading="lazy" onError={() => setFailed(src)} />
   </button>;
@@ -230,8 +231,8 @@ function CopyableCodeBlock({ children }: { children?: React.ReactNode }): React.
   return <InsideCodeBlockContext.Provider value={true}>
     <div className="code-block">
       <pre ref={preRef}>{children}</pre>
-      <button type="button" className={`code-copy-button${copied ? " copied" : ""}`} aria-label={copied ? "복사됨" : "코드 복사"} title="코드 복사" onClick={copy}>
-        {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}<span className="code-copy-label">{copied ? "복사됨" : "복사"}</span>
+      <button type="button" className={`code-copy-button${copied ? " copied" : ""}`} aria-label={copied ? t("복사됨") : t("코드 복사")} title={t("코드 복사")} onClick={copy}>
+        {copied ? <Check size={12} aria-hidden="true" /> : <Copy size={12} aria-hidden="true" />}<span className="code-copy-label">{copied ? t("복사됨") : t("복사")}</span>
       </button>
     </div>
   </InsideCodeBlockContext.Provider>;
@@ -296,7 +297,7 @@ function BareFileName({ name, line, projectId, chatId, onOpenProjectFile, childr
   if (!matches?.length) return children;
   // 이름만 적은 이미지는 확인 뒤 미리보기를 끼워 넣으면 읽던 글이 밀리므로 링크만 만든다.
   return <>
-    <a href={projectFileDownloadUrl(projectId, matches[0], chatId)} className="project-file-link" title={matches.length === 1 ? matches[0] : `${matches.length}개 중에서 고르기`} onClick={(event) => {
+    <a href={projectFileDownloadUrl(projectId, matches[0], chatId)} className="project-file-link" title={matches.length === 1 ? matches[0] : t("{count}개 중에서 고르기", { count: matches.length })} onClick={(event) => {
       event.preventDefault();
       if (matches.length === 1) onOpenProjectFile(matches[0], line);
       else setChoosing(true);
@@ -327,7 +328,7 @@ function ProjectFileAnchor({ href, projectFile: written, line, projectId, chatId
     return <span className="project-file-ref project-file-ref-image">
       <span className="project-file-ref-row">
         {anchor}
-        {downloadUrl && <a href={downloadUrl} className="project-file-download-link" title="파일 다운로드" download>다운로드</a>}
+        {downloadUrl && <a href={downloadUrl} className="project-file-download-link" title={t("파일 다운로드")} download>{t("다운로드")}</a>}
       </span>
       <ProjectImage projectFile={written} alt={fileBasename(projectFile)} projectId={projectId} chatId={chatId} onOpenProjectFile={onOpenProjectFile} />
     </span>;
@@ -335,7 +336,7 @@ function ProjectFileAnchor({ href, projectFile: written, line, projectId, chatId
   if (downloadUrl && isDirectDownloadFile(projectFile)) {
     return <span className="project-file-ref">
       {anchor}
-      <a href={downloadUrl} className="project-file-download-link" title="파일 다운로드" download>다운로드</a>
+      <a href={downloadUrl} className="project-file-download-link" title={t("파일 다운로드")} download>{t("다운로드")}</a>
     </span>;
   }
   return anchor;
@@ -358,23 +359,23 @@ function SessionArtifactAnchor({ artifactPath, projectId, chatId, hasNestedImage
   if (image && !hasNestedImage) {
     return <span className="project-file-ref project-file-ref-image">
       <span className="project-file-ref-row">
-        <a href={inlineUrl} className="project-file-link" title="이미지 크게 보기 (확대·축소)" onClick={openViewer}>
+        <a href={inlineUrl} className="project-file-link" title={t("이미지 크게 보기 (확대·축소)")} onClick={openViewer}>
           <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
         </a>
-        <a href={downloadUrl} className="project-file-download-link" title="산출물 다운로드" download>다운로드</a>
+        <a href={downloadUrl} className="project-file-download-link" title={t("산출물 다운로드")} download>{t("다운로드")}</a>
       </span>
       <AttachmentImage src={inlineUrl} alt={label} downloadUrl={downloadUrl} />
     </span>;
   }
   return <span className="project-file-ref">
     {image
-      ? <a href={inlineUrl} className="project-file-link" title="이미지 크게 보기 (확대·축소)" onClick={openViewer}>
+      ? <a href={inlineUrl} className="project-file-link" title={t("이미지 크게 보기 (확대·축소)")} onClick={openViewer}>
         <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
       </a>
-      : <a href={downloadUrl} className="project-file-link" title="산출물 다운로드" download>
+      : <a href={downloadUrl} className="project-file-link" title={t("산출물 다운로드")} download>
         <InsideLinkContext.Provider value={true}>{children}</InsideLinkContext.Provider>
       </a>}
-    <a href={downloadUrl} className="project-file-download-link" title="산출물 다운로드" download>다운로드</a>
+    <a href={downloadUrl} className="project-file-download-link" title={t("산출물 다운로드")} download>{t("다운로드")}</a>
   </span>;
 }
 

@@ -1,5 +1,6 @@
 import { apiOn, ApiError, getActiveFederationNode } from "../api";
 import { createClientUuid } from "./client-uuid";
+import { t } from "./i18n";
 
 const ATTEMPTS = 3;
 const SLOW_MS = 5_000;
@@ -7,7 +8,7 @@ const TIMEOUT_MS = 15_000;
 const RETRY_PAUSE_MS = 1_000;
 // 예전 버전은 백업과 정리를 마친 뒤에 답하므로 더 기다린다.
 const LEGACY_TIMEOUT_MS = 60_000;
-const UNCONFIRMED = "연결이 불안정해 삭제됐는지 확인하지 못했습니다. 채팅이 목록에 남아 있으면 다시 삭제해 주세요.";
+const UNCONFIRMED = t("연결이 불안정해 삭제됐는지 확인하지 못했습니다. 채팅이 목록에 남아 있으면 다시 삭제해 주세요.");
 
 // 채팅 번호만 보내 삭제를 맡긴다. 서버가 목록에서 바로 숨기고 백업과 정리는 뒤에서 마무리한다(#112).
 // 답이 없으면 onSlow로 알리고 다시 보낸다. 이미 삭제 중인 채팅은 서버가 건너뛰어 여러 번 도착해도 안전하다(#307).

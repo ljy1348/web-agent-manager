@@ -47,6 +47,7 @@ import { createClientUuid } from "./lib/client-uuid";
 import { createWebSocketConnectionManager } from "./lib/websocket-connection-manager";
 import type { ChatScrollState, Json, Tab } from "./types";
 import type { CliQueueState } from "../shared/types";
+import { t } from "./lib/i18n";
 
 // 렌더 전에 콘솔 티·전역 오류 수집을 설치해 이후 모든 로그가 서버에도 남게 한다.
 initClientLogging();
@@ -56,13 +57,13 @@ startSlowBlink();
 const TABS: Tab[] = ["overview", "chat", "files", "instructions", "git", "schedules", "tools", "computers", "settings"];
 const MOBILE_PRIMARY_TABS: Tab[] = ["overview", "chat", "files", "git"];
 const MOBILE_MORE_TABS: Tab[] = ["instructions", "schedules", "tools", "computers", "settings"];
-const TAB_LABELS: Record<Tab, string> = { overview: "대시보드", chat: "채팅", files: "파일", instructions: "지침", git: "GitHub", schedules: "예약", tools: "도구", computers: "컴퓨터", settings: "설정" };
+const TAB_LABELS: Record<Tab, string> = { overview: t("대시보드"), chat: t("채팅"), files: t("파일"), instructions: t("지침"), git: "GitHub", schedules: t("예약"), tools: t("도구"), computers: t("컴퓨터||탭"), settings: t("설정") };
 const MOBILE_MORE_DESCRIPTIONS: Partial<Record<Tab, string>> = {
-  instructions: "프로젝트 규칙",
-  schedules: "매일·매주·간격 자동 입력",
-  tools: "명령·스킬·MCP",
-  computers: "연결된 WAM 관리",
-  settings: "알림·계정·운영",
+  instructions: t("프로젝트 규칙"),
+  schedules: t("매일·매주·간격 자동 입력"),
+  tools: t("명령·스킬·MCP"),
+  computers: t("연결된 WAM 관리"),
+  settings: t("알림·계정·운영"),
 };
 const TAB_ICONS: Record<Tab, typeof Gauge> = {
   overview: Gauge,
@@ -922,7 +923,7 @@ function App(): React.ReactElement {
         // 서버가 끝내 지우지 못한 채팅은 이유와 함께 목록에 돌아온다(#112).
         if (message.type === "chat_delete_failed") {
           chatRefresh.schedule();
-          showNotification("채팅을 삭제하지 못했습니다", `${message.payload?.title || ""} · ${message.payload?.message || ""}`);
+          showNotification(t("채팅을 삭제하지 못했습니다"), `${message.payload?.title || ""} · ${message.payload?.message || ""}`);
         }
         // chat_status는 usage/approvals 배열 길이와 무관하게 오므로, 상태를 직접 반영해 재개 진행 상황이 화면에 즉시 보이게 한다.
         if (message.type === "chat_status" && Number.isInteger(message.payload?.chatId)) {
@@ -969,22 +970,22 @@ function App(): React.ReactElement {
         if (["chat_busy", "chat_external_busy", "chat_title", "chat_workspace"].includes(message.type)) refreshActiveChats();
         // task_completed는 실제 응답 완료에만 뜨는 별도 이벤트라(도구 호출 중간 턴 등은 제외) 그대로
         // 알림 트리거로 쓴다. rate_limit_reset은 계정 단위라 어느 채팅인지 특정하지 않는다.
-        if (message.type === "task_completed") showNotification("작업이 완료됐습니다", message.payload?.title || "채팅을 확인해보세요.");
-        if (message.type === "rate_limit_reset") showNotification("사용량 한도가 초기화됐습니다", "대기 중이던 작업을 이어갑니다.");
+        if (message.type === "task_completed") showNotification(t("작업이 완료됐습니다"), message.payload?.title || t("채팅을 확인해보세요."));
+        if (message.type === "rate_limit_reset") showNotification(t("사용량 한도가 초기화됐습니다"), t("대기 중이던 작업을 이어갑니다."));
         if (message.type === "usage_session_reset") showNotification(
-          message.payload?.title || `${message.payload?.windowLabel || "세션"} 사용량 초기화`,
-          message.payload?.body || `${message.payload?.label || message.payload?.provider || "AI"} 사용량을 확인해보세요.`,
+          message.payload?.title || t("{name} 사용량 초기화", { name: message.payload?.windowLabel || t("세션") }),
+          message.payload?.body || t("{name} 사용량을 확인해보세요.", { name: message.payload?.label || message.payload?.provider || "AI" }),
         );
         if (message.type === "codex_reset_credits_changed" || message.type === "claude_reset_credits_changed") {
           showNotification(
-            message.payload?.title || `${message.payload?.provider === "claude" ? "Claude" : "Codex"} 초기화권 변경`,
-            message.payload?.body || "초기화권 잔여량 또는 만료 기한이 변경되었습니다.",
+            message.payload?.title || t("{provider} 초기화권 변경", { provider: message.payload?.provider === "claude" ? "Claude" : "Codex" }),
+            message.payload?.body || t("초기화권 잔여량 또는 만료 기한이 변경되었습니다."),
           );
           refreshUsage();
         }
         if (message.type === "usage_keepalive_exhausted") showNotification(
-          message.payload?.title || "세션 유지 실패",
-          message.payload?.body || "keepalive를 보냈지만 사용량 창이 확정되지 않았습니다.",
+          message.payload?.title || t("세션 유지 실패"),
+          message.payload?.body || t("keepalive를 보냈지만 사용량 창이 확정되지 않았습니다."),
         );
         // 실시간 이벤트마다 system/runtime/projects까지 전부 다시 읽지 않고 바뀐 자료만 갱신한다.
         if (message.type === "usage_updated") usageRefresh.schedule();
@@ -1225,7 +1226,7 @@ function App(): React.ReactElement {
     focusTargetRef.current = messageId && !alreadyOpen ? { chatId, messageId } : null;
     if (messageId && userRef.current?.chat_view_mode === "terminal") void changeChatViewMode("chat").catch(() => undefined);
     await openChatById(chatId);
-    if (messageId && alreadyOpen) await focusMessage(chatId, messageId).catch((error: any) => window.alert(error?.message || "찾은 글을 열지 못했습니다."));
+    if (messageId && alreadyOpen) await focusMessage(chatId, messageId).catch((error: any) => window.alert(error?.message || t("찾은 글을 열지 못했습니다.")));
   }
   // 과거 구간을 보다가 아래로 내려가면 이어지는 구간을 받아 붙인다.
   async function loadNewerMessages(): Promise<void> {
@@ -1599,7 +1600,7 @@ function App(): React.ReactElement {
       rememberLastSession(data.chat.project_id, data.chat.id);
     } catch (error: any) {
       setPendingChatTarget(null);
-      window.alert(error?.message || "채팅을 찾을 수 없습니다.");
+      window.alert(error?.message || t("채팅을 찾을 수 없습니다."));
     }
   }
   // 컴퓨터 이상 알림을 눌렀을 때 그 컴퓨터의 상세 창을 연다(#273). 한 대뿐이면 컴퓨터 탭이 없어 설정에서 연다.
@@ -1609,7 +1610,7 @@ function App(): React.ReactElement {
       setFocusedComputer(String(target.computerId));
       selectTab(target.alone ? "settings" : "computers");
     } catch (error: any) {
-      window.alert(error?.message || "알림의 컴퓨터를 찾을 수 없습니다.");
+      window.alert(error?.message || t("알림의 컴퓨터를 찾을 수 없습니다."));
     }
   }
   // 알림의 채팅을 연다. 연결된 컴퓨터의 채팅이면 그 컴퓨터로, 이 서버의 채팅이면 이 컴퓨터로 먼저 바꾼다(#155).
@@ -1620,7 +1621,7 @@ function App(): React.ReactElement {
       try {
         target = await api(`/federation/chat-links/${number}`);
       } catch (error: any) {
-        window.alert(error?.message || "알림의 채팅을 찾을 수 없습니다.");
+        window.alert(error?.message || t("알림의 채팅을 찾을 수 없습니다."));
         return;
       }
     }
@@ -1685,7 +1686,7 @@ function App(): React.ReactElement {
   }
   // 실제로 지우지 않고 목록에서만 숨긴다(서버가 active=0으로 표시, 채팅 기록은 보존).
   async function deleteProject(target: Json): Promise<void> {
-    const message = target.chat_count > 0 ? `"${target.name}" 프로젝트를 목록에서 삭제할까요? 채팅 ${target.chat_count}개는 삭제되지 않고 보존됩니다.` : `"${target.name}" 프로젝트를 목록에서 삭제할까요?`;
+    const message = target.chat_count > 0 ? t("\"{name}\" 프로젝트를 목록에서 삭제할까요? 채팅 {count}개는 삭제되지 않고 보존됩니다.", { name: target.name, count: target.chat_count }) : t("\"{name}\" 프로젝트를 목록에서 삭제할까요?", { name: target.name });
     if (!window.confirm(message)) return;
     await api(`/projects/${target.id}`, { method: "DELETE" });
     if (project?.id === target.id) selectProject(null);
@@ -1697,7 +1698,7 @@ function App(): React.ReactElement {
     const localProjects = activeNodeId === null ? projects : localProjectsSnapshot.projects;
     const localDefaultPath = activeNodeId === null ? defaultProjectPath : localProjectsSnapshot.defaultPath;
     const groups: ComputerProjectGroup[] = [
-      { nodeId: null, name: "이 컴퓨터", defaultPath: localDefaultPath, projects: localProjects, online: true },
+      { nodeId: null, name: t("이 컴퓨터"), defaultPath: localDefaultPath, projects: localProjects, online: true },
     ];
     for (const node of connectedComputers) {
       if (activeNodeId === node.id) {
@@ -1773,13 +1774,13 @@ function App(): React.ReactElement {
     <div className="project-bar">
       {/* 컴퓨터는 고르지 않고 연 채팅이나 프로젝트를 따라간다. 어디 것인지 이름만 보인다(#297, #311). */}
       {connectedComputers.length > 0 && <>
-        <span className="project-bar-label">컴퓨터</span>
+        <span className="project-bar-label">{t("컴퓨터")}</span>
         <span className="computer-select computer-name">{computerLabel(activeNodeId, connectedComputers)}</span>
       </>}
-      <span className="project-bar-label">작업 프로젝트</span>
+      <span className="project-bar-label">{t("작업 프로젝트")}</span>
       {connectedComputers.length > 0
         ? <select
-            aria-label="작업 프로젝트"
+            aria-label={t("작업 프로젝트")}
             disabled={testOnly}
             value={project ? `${activeNodeId ?? "local"}:${project.id}` : ""}
             onChange={(event) => {
@@ -1791,9 +1792,9 @@ function App(): React.ReactElement {
               selectComputerProject(targetKey === "local" ? null : targetKey, targetProjectId);
             }}
           >
-            <option value="">프로젝트 선택</option>
+            <option value="">{t("프로젝트 선택")}</option>
             {computerProjectGroups.map((group) => (
-              <optgroup key={group.nodeId ?? "local"} label={group.online ? group.name : `${group.name} (오프라인)`}>
+              <optgroup key={group.nodeId ?? "local"} label={group.online ? group.name : t("{name} (오프라인)", { name: group.name })}>
                 {group.projects.map((item) => (
                   <option value={`${group.nodeId ?? "local"}:${item.id}`} key={`${group.nodeId ?? "local"}:${item.id}`}>
                     {projectOptionLabel(item, group.defaultPath)}
@@ -1802,11 +1803,11 @@ function App(): React.ReactElement {
               </optgroup>
             ))}
           </select>
-        : <select aria-label="작업 프로젝트" disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">프로젝트 선택</option>{projects.map((item) => <option value={item.id} key={item.id}>{projectOptionLabel(item, defaultProjectPath)}</option>)}</select>}
-      {!testOnly && <button className="project-add" aria-label="프로젝트" onClick={addProject}><FolderPlus size={16} /><span>프로젝트 추가</span></button>}
-      {project && !project.projectless && !testOnly && <button type="button" className="project-delete" title="목록에서 프로젝트 삭제" aria-label="프로젝트 삭제" onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
+        : <select aria-label={t("작업 프로젝트")} disabled={testOnly} value={project?.id || ""} onChange={(event) => selectProject(projects.find((item) => item.id === Number(event.target.value)) || null)}><option value="">{t("프로젝트 선택")}</option>{projects.map((item) => <option value={item.id} key={item.id}>{projectOptionLabel(item, defaultProjectPath)}</option>)}</select>}
+      {!testOnly && <button className="project-add" aria-label={t("프로젝트")} onClick={addProject}><FolderPlus size={16} /><span>{t("프로젝트 추가")}</span></button>}
+      {project && !project.projectless && !testOnly && <button type="button" className="project-delete" title={t("목록에서 프로젝트 삭제")} aria-label={t("프로젝트 삭제")} onClick={() => void deleteProject(project)}><Trash2 size={16} /></button>}
     </div>
-    <nav>{TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title="모든 컴퓨터의 권한 요청 보기" onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>답변 필요 {attention.count}</button>}<span className="live">작업 중 {workingChatCount}</span>{testOnly && <span className="test-only-badge">테스트 전용</span>}<span className="header-user">{user.username}</span></div></header>
+    <nav>{TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button key={item} className={tab === item ? "active" : ""} onClick={() => selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 16, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}</nav><div className="header-meta">{attention.count > 0 && <button type="button" className="header-attention" aria-haspopup="dialog" aria-expanded={showAttention} title={t("모든 컴퓨터의 권한 요청 보기")} onClick={() => showAttention ? dismissAttention() : setShowAttention(true)}>{t("답변 필요 {count}", { count: attention.count })}</button>}<span className="live">{t("작업 중 {count}", { count: workingChatCount })}</span>{testOnly && <span className="test-only-badge">{t("테스트 전용")}</span>}<span className="header-user">{user.username}</span></div></header>
     <AgentIntegrationNotice key={`integration:${workspaceKey}`} user={user} />
     {error && <div className="global-error" onClick={() => setError("")}>{error}</div>}
     <main className={`main${tab === "chat" ? " main-chat" : ""}${tab === "chat" && visibleChatViewMode === "terminal" ? " main-chat-terminal" : ""}`}>
@@ -1827,16 +1828,16 @@ function App(): React.ReactElement {
     <CliAuthPanel open={showCliAuth} user={user} socket={socket} onClose={() => setShowCliAuth(false)} onRequireOpen={() => setShowCliAuth(true)} onPendingChange={setCliAuthPending} />
     <ImageLightboxHost />
     {showMobileMore && <>
-      <button type="button" className="mobile-more-backdrop" aria-label="더보기 닫기" onClick={() => dismissMobileMore()} />
-      <section id="mobile-more-menu" className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label="더보기">
-        <div className="mobile-more-head"><div><strong>더보기</strong><small>관리 화면과 설정</small></div><button type="button" aria-label="더보기 닫기" onClick={() => dismissMobileMore()}><X size={20} /></button></div>
-        <div className="mobile-more-grid">{MOBILE_MORE_TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? "CLI 로그인 필요" : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
+      <button type="button" className="mobile-more-backdrop" aria-label={t("더보기 닫기")} onClick={() => dismissMobileMore()} />
+      <section id="mobile-more-menu" className="mobile-more-sheet" role="dialog" aria-modal="true" aria-label={t("더보기")}>
+        <div className="mobile-more-head"><div><strong>{t("더보기")}</strong><small>{t("관리 화면과 설정")}</small></div><button type="button" aria-label={t("더보기 닫기")} onClick={() => dismissMobileMore()}><X size={20} /></button></div>
+        <div className="mobile-more-grid">{MOBILE_MORE_TABS.filter((item) => item !== "computers" || allComputers.length > 0).map((item) => <button type="button" key={item} className={`${tab === item ? "active" : ""}${item === "settings" && cliAuthPending ? " pending" : ""}`.trim()} onClick={() => dismissMobileMore(() => selectTab(item))}>{React.createElement(TAB_ICONS[item], { size: 20, "aria-hidden": true })}<span><b>{TAB_LABELS[item]}</b><small>{item === "settings" && cliAuthPending ? t("CLI 로그인 필요") : MOBILE_MORE_DESCRIPTIONS[item]}</small></span>{item === "settings" && cliAuthPending && <i aria-hidden="true" />}</button>)}</div>
       </section>
     </>}
     {showAttention && attention.count > 0 && <AttentionPanel requests={attention.requests} alerts={attention.alerts} decide={decideOn} onClose={() => dismissAttention()}
       openChat={(nodeId, chatId) => dismissAttention(() => void openChatOnComputer(nodeId, chatId))} />}
     {/* 모바일은 핵심 3개와 더보기만 고정한다. 나머지는 위 시트에서 같은 탭 상태로 이동한다. */}
-    <nav className="mobile-tabbar" aria-label="주요 탭">{MOBILE_PRIMARY_TABS.map((item) => <button type="button" key={item} className={tab === item ? "active" : ""} onClick={() => showMobileMore ? dismissMobileMore(() => selectTab(item)) : selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 19, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}<button type="button" className={`mobile-more-trigger${showMobileMore || MOBILE_MORE_TABS.includes(tab) ? " active" : ""}`} title={cliAuthPending ? "CLI 인증 필요" : "관리 화면 더보기"} aria-expanded={showMobileMore} aria-controls="mobile-more-menu" onClick={() => showMobileMore ? dismissMobileMore() : setShowMobileMore(true)}><Menu size={20} aria-hidden="true" /><span>더보기</span>{cliAuthPending && <i className="mobile-auth-dot" aria-hidden="true" />}</button></nav>
+    <nav className="mobile-tabbar" aria-label={t("주요 탭")}>{MOBILE_PRIMARY_TABS.map((item) => <button type="button" key={item} className={tab === item ? "active" : ""} onClick={() => showMobileMore ? dismissMobileMore(() => selectTab(item)) : selectTab(item)}>{React.createElement(TAB_ICONS[item], { size: 19, "aria-hidden": true })}<span>{TAB_LABELS[item]}</span></button>)}<button type="button" className={`mobile-more-trigger${showMobileMore || MOBILE_MORE_TABS.includes(tab) ? " active" : ""}`} title={cliAuthPending ? t("CLI 인증 필요") : t("관리 화면 더보기")} aria-expanded={showMobileMore} aria-controls="mobile-more-menu" onClick={() => showMobileMore ? dismissMobileMore() : setShowMobileMore(true)}><Menu size={20} aria-hidden="true" /><span>{t("더보기")}</span>{cliAuthPending && <i className="mobile-auth-dot" aria-hidden="true" />}</button></nav>
   </div></CanAnswerApprovals.Provider>;
 }
 

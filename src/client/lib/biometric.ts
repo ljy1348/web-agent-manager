@@ -1,4 +1,5 @@
 import { api } from "../api";
+import { t } from "./i18n";
 
 // Android 앱 WebView에만 주입되는 지문 서명 브리지(BiometricBridge.java).
 interface BiometricBridge {
@@ -41,7 +42,7 @@ export function biometricBridge(): BiometricBridge | null {
 // 브리지의 비동기 콜백을 Promise로 바꾼다.
 function callBridge(invoke: (bridge: BiometricBridge, callbackId: string) => void): Promise<{ publicKey?: string; signature: string }> {
   const bridge = biometricBridge();
-  if (!bridge) return Promise.reject(new BiometricError("이 기기에서는 지문 본인 확인을 쓸 수 없습니다.", "unavailable"));
+  if (!bridge) return Promise.reject(new BiometricError(t("이 기기에서는 지문 본인 확인을 쓸 수 없습니다."), "unavailable"));
   window.__wamBiometricCallback ??= (id, result) => {
     const resolve = pending.get(id);
     pending.delete(id);

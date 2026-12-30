@@ -1,3 +1,5 @@
+import { t } from "./i18n";
+
 export type DiffFileStatus = "added" | "deleted" | "renamed" | "modified";
 export type DiffLineKind = "context" | "add" | "remove";
 
@@ -179,5 +181,5 @@ export function hiddenLineCount(previous: DiffHunk | null, next: DiffHunk | null
 
 // 파일 상태를 화면 배지 문구로 바꾼다.
 export function statusLabel(status: DiffFileStatus): string {
-  return status === "added" ? "추가됨" : status === "deleted" ? "삭제됨" : status === "renamed" ? "이름 변경" : "수정됨";
+  return status === "added" ? t("추가됨") : status === "deleted" ? t("삭제됨") : status === "renamed" ? t("이름 변경") : t("수정됨");
 }
