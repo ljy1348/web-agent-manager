@@ -8,12 +8,11 @@ const ACTIVE_MS = 1_000;
 const BLINK_MS = 700;
 // 저절로 바뀌는 장면의 사이가 이보다 짧으면 커서가 아니라 움직이는 화면이다.
 const MOVING_MS = 300;
-// 저절로 바뀌는 화면은 앞서 찍은 뒤 이만큼 지나야 다시 찍는다.
+// 저절로 바뀌는 화면은 앞서 찍은 뒤 이만큼 지나야 다시 찍는다. 찍은 것을 거듭 쓰지 못하면 두 배씩 RETRY_MAX_MS까지 늘린다.
 const QUIET_GAP_MS = 1_000;
+const RETRY_MAX_MS = 8_000;
 // 그림의 양이 이보다 적게 달라졌으면 커서처럼 작은 변화로 본다. 잘못 보아도 BLINK_MS 뒤에 다시 찍는다.
 const SMALL_CHANGE = 0.02;
-// 찍기에 거듭 실패하면 간격을 두 배씩 이만큼까지 늘린다.
-const RETRY_MAX_MS = 30_000;
 
 export interface StillFramesOptions {
   // 장면 받기를 멈추고 선명하게 찍은 뒤, 다시 켜서 첫 장면이 온 다음에 끝난다. 그 장면도 accept로 준다.
@@ -27,7 +26,7 @@ export interface StillFramesOptions {
 
 // 움직이는 동안에는 작은 장면을 그대로 보내게 하고, 멎으면 선명한 한 장을 찍어 보낸다(#364).
 // page는 페이지의 지금 장면이고, shown은 화면에 보이는 것이 나타내는 장면이다. 둘이 다르면 늘 찍을 타이머가 걸려 있거나 찍는 중이다.
-// sure는 찍기 앞뒤의 장면이 똑같아 그림이 shown과 같은 화면인 것을 아는지다. 모르면 화면이 잠잠해졌을 때 한 번 더 찍는다.
+// sure는 그림이 shown과 같은 화면이라고 보아도 되는지다. 찍기 앞뒤의 장면이 다르면 모르므로, 화면이 잠잠해졌을 때 한 번만 더 찍는다.
 export class StillFrames {
   private page: BrowserFrame | null = null; private shown = ""; private sharp = false; private sure = false;
   private timer?: ReturnType<typeof setTimeout>; private shooting = false; private misses = 0; private stopped = false;
@@ -46,13 +45,20 @@ export class StillFrames {
     // 흐린 장면을 끼우면 커서가 깜박일 때마다 화면이 깜박인다. 보이는 화면에서 벗어난 때부터 센다.
     if (this.sharp && small && !moving) { if (!this.timer || before.data === this.shown) this.wait(BLINK_MS); return false; }
     this.shown = frame.data; this.sharp = this.sure = false;
-    // 찍지 못하고 있을 때 커서가 깜박인다고 다시 찍기를 앞당기지 않는다.
-    if (small && this.misses && this.timer) return true;
-    this.misses = 0; this.wait(idle ? Math.max(STILL_MS, this.shotAt + QUIET_GAP_MS - now) : STILL_MS);
+    if (!idle) this.misses = 0;
+    this.wait(idle ? Math.max(STILL_MS, this.shotAt + this.gap() - now) : STILL_MS);
     return true;
   }
 
   stop(): void { this.stopped = true; this.clear(); }
+
+  private gap(): number { return Math.min(RETRY_MAX_MS, QUIET_GAP_MS * 2 ** this.misses); }
+
+  // 선명한 그림을 쓰지 못할 때 지금 장면을 그대로 보인다.
+  private reveal(): void {
+    if (this.page!.data === this.shown) return;
+    this.shown = this.page!.data; this.sharp = this.sure = false; this.options.send(this.page!);
+  }
 
   private clear(): void { clearTimeout(this.timer); this.timer = undefined; }
 
@@ -62,7 +68,8 @@ export class StillFrames {
     const before = this.page;
     if (!before || this.stopped) return;
     const from = Date.now(); const idle = from - this.options.touchedAt();
-    if (this.options.blocked() || idle < STILL_MS) { this.wait(Math.max(20, STILL_MS - idle)); return; }
+    // 미루는 동안 숨겨 둔 장면이 있으면 먼저 보인다.
+    if (this.options.blocked() || idle < STILL_MS) { this.reveal(); this.wait(Math.max(20, STILL_MS - idle)); return; }
     this.shooting = true;
     const data = await this.options.capture().catch(() => null);
     this.shooting = false; this.shotAt = Date.now(); this.movedAt = 0;
@@ -70,15 +77,16 @@ export class StillFrames {
     // 찍는 사이 만졌으면 앞뒤가 같아도 잠깐 바뀐 화면이 찍혔을 수 있다.
     const page = this.page!; const touched = this.options.touchedAt() >= from;
     if (data !== null && !touched && similar(before, page)) {
-      this.shown = before.data; this.sharp = true; this.sure = page.data === before.data; this.misses = 0;
+      const again = this.sharp && this.shown === before.data;
+      this.shown = before.data; this.sharp = true; this.sure = again || page.data === before.data; this.misses = 0;
       this.options.send({ ...before, data, still: true });
-      if (!this.sure) this.wait(BLINK_MS);
+      if (page.data !== before.data) this.wait(BLINK_MS);
       return;
     }
     // 찍는 사이 크게 바뀌었거나 찍지 못했다. 지금 장면을 보인다.
-    if (page.data !== this.shown) { this.shown = page.data; this.sharp = this.sure = false; this.options.send(page); }
-    if (touched || data !== null) { this.wait(touched ? STILL_MS : QUIET_GAP_MS); return; }
-    this.misses += 1; this.wait(Math.min(RETRY_MAX_MS, 500 * 2 ** this.misses));
+    this.reveal();
+    if (touched) { this.wait(STILL_MS); return; }
+    this.wait(this.gap()); this.misses += 1;
   }
 }
 

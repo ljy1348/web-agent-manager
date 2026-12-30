@@ -5,7 +5,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 // 크롬을 흉내 낸다. 화면이 바뀌면 조금 뒤 장면을 주고, 찍는 동안에는 장면이 멈추며, 다시 켜면 지금 화면을 준다.
 function browser(first = "가") {
-  const state = { page: first, takes: 60, late: 15, touchedAt: 0, blocked: false, fails: false, shots: 0, paused: false, shown: "", sharp: false, log: [] as string[] };
+  const state = { page: first, takes: 60, late: 15, touchedAt: 0, blocked: false, fails: false, shots: 0, paused: false, shown: "", sharp: false, echo: "", log: [] as string[] };
   // 실제 그림처럼 크기가 비슷하게 채운다. 이름이 *로 시작하면 크게 바뀐 화면이다.
   const frame = () => ({ data: `${state.page}#${"-".repeat(state.page.startsWith("*") ? 4_000 : 2_000)}`, width: 400, height: 700 });
   const show = (data: string, sharp: boolean): void => { state.shown = data.split("#")[0]!; state.sharp = sharp; state.log.push(`${sharp ? "선명" : "작은"}${state.shown}`); };
@@ -15,7 +15,10 @@ function browser(first = "가") {
     capture: async () => {
       state.shots += 1; state.paused = true; await sleep(state.takes / 2); const data = state.page; await sleep(state.takes / 2); state.paused = false;
       if (state.fails) { setTimeout(draw, 5); throw new Error("찍지 못함"); }
-      await sleep(state.late); draw(); return data;
+      await sleep(state.late);
+      // 무거운 페이지는 찍느라 그린 화면을 줄인 장면을 먼저 줄 수 있다.
+      if (state.echo) { const real = state.page; state.page = state.echo; draw(); state.page = real; setTimeout(() => { if (!state.paused) draw(); }, 60); } else draw();
+      return data;
     },
   });
   const change = (page: string, touch = false): void => {
@@ -71,6 +74,22 @@ describe("멎은 화면을 선명하게 보내기 (#364)", () => {
       expect([state.shots, state.log.length], label).toEqual([shots, length]);
       // 멎으면 지금 화면의 그림이 남는다.
       await vi.advanceTimersByTimeAsync(4_000); expect([state.shown, state.sharp], label).toEqual(["나", true]); still.stop();
+    }
+  });
+
+  it("다시 켠 첫 장면이 지금 화면과 조금 달라도 멎은 화면을 끝없이 찍지 않고, 크게 다르면 점점 드물게 찍는다", async () => {
+    for (const touch of [true, false]) {
+      const { state, change } = browser(); state.echo = "가'"; await vi.advanceTimersByTimeAsync(1_000); change("나", touch); state.echo = "나'"; await vi.advanceTimersByTimeAsync(6_000);
+      expect([state.shown, state.sharp]).toEqual(["나", true]); const { shots, log: { length } } = state; await vi.advanceTimersByTimeAsync(600_000); expect([state.shots, state.log.length]).toEqual([shots, length]);
+    }
+    const { state } = browser(); state.echo = "*두 배"; await vi.advanceTimersByTimeAsync(60_000); expect(state.shots).toBeLessThanOrEqual(12); expect(state.shown).toBe("가");
+  });
+
+  it("숨겨 둔 작은 변화는 마우스를 계속 움직이거나 확인창이 떠 있어도 곧 보인다", async () => {
+    for (const act of [(state: { touchedAt: number }) => { state.touchedAt = Date.now(); }, (state: { blocked: boolean }) => { state.blocked = true; }]) {
+      const { state, change } = browser(); await vi.advanceTimersByTimeAsync(3_000); expect(state.sharp).toBe(true); change("나"); await vi.advanceTimersByTimeAsync(300);
+      for (let turn = 0; turn < 20; turn += 1) { act(state); await vi.advanceTimersByTimeAsync(50); }
+      expect(state.shown).toBe("나");
     }
   });
 

@@ -9,8 +9,6 @@ import { isLocalPage } from "./browser-rules";
 const log = createLogger("browser-cdp");
 
 const DEFAULT_TIMEOUT_MS = 20_000;
-// 크롬이 이만큼 답하지 않으면 찍기를 잊어버린 것으로 본다. 확인창이 뜨면 닫을 때까지 답하지 않는다.
-const CAPTURE_LIMIT_MS = 60_000;
 const KEY_CODES: Record<string, { code: string; keyCode: number; text?: string }> = {
   Enter: { code: "Enter", keyCode: 13, text: "\r" },
   Tab: { code: "Tab", keyCode: 9 },
@@ -646,8 +644,8 @@ class CdpFrameLocator {
   }
 }
 
-// ready는 페이지가 크기를 답할 때까지 기다리는 시간이다.
-interface ScreenshotOptions { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number; ready?: number }
+// ready는 페이지가 크기를 답할 때까지 기다리는 시간이고, 차례가 왔을 때 cancelled가 true면 찍지 않는다.
+interface ScreenshotOptions { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number; ready?: number; cancelled?: () => boolean }
 
 // 정한 시간 안에 끝나지 않으면 기다리기를 그만둔다. 하던 일은 그대로 이어진다.
 function within<T>(task: Promise<T>, ms: number): Promise<T> {
@@ -1132,25 +1130,28 @@ export class CdpPage extends EventEmitter {
   }
 
   // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
-  // timeout이 지나면 부른 쪽만 먼저 끝난다. 크롬이 다 찍고 크기를 되돌릴 때까지는 다음 일을 시작하지 않는다.
-  screenshot({ type: format = "png", quality, density, clip, timeout = DEFAULT_TIMEOUT_MS, ready = timeout }: ScreenshotOptions = {}): Promise<Buffer> {
+  // timeout이 지나면 부른 쪽만 먼저 끝난다. 크롬이 답하거나 다른 문서로 넘어갈 때까지는 다음 일을 시작하지 않는다.
+  screenshot({ type: format = "png", quality, density, clip, timeout = DEFAULT_TIMEOUT_MS, ready = timeout, cancelled }: ScreenshotOptions = {}): Promise<Buffer> {
     let wanted = true;
     const turn = this.exclusive(async () => {
-      if (!wanted) throw new Error("화면을 찍기 전에 시간이 지났습니다.");
+      if (!wanted || cancelled?.()) throw new Error("화면을 찍기 전에 그만두었습니다.");
       // 크롬은 자를 자리를 문서 처음부터 세고, 그림은 화면 배율만큼 크게 준다(#364). 페이지가 바쁘면 오래 걸리므로 장면을 멈추기 전에 잰다.
       const view = clip || density ? await within(this.evaluate(() => {
         const shown = window.visualViewport; const zoom = shown?.scale ?? 1;
         return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
       }), ready) : null;
       const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
-      const { cast } = this; await cast?.pause();
+      const { cast, mainSession } = this; await cast?.pause();
+      // 찍는 도중 다른 문서로 넘어가면 크롬이 끝내 답하지 않을 때가 있다.
+      let left!: (event: { frame: { parentId?: string } }) => void; const moved = new Promise<never>((_resolve, reject) => { left = ({ frame }) => { if (!frame.parentId) reject(new Error("찍는 동안 다른 페이지로 넘어갔습니다.")); }; });
+      mainSession.on("Page.frameNavigated", left);
       try {
-        const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
+        const { data } = await Promise.race([moved, mainSession.send<{ data: string }>("Page.captureScreenshot", {
           format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
           ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
-        }, CAPTURE_LIMIT_MS);
+        })]);
         return Buffer.from(data, "base64");
-      } finally { await cast?.resume(); }
+      } finally { mainSession.off("Page.frameNavigated", left); await cast?.resume(); }
     });
     return within(turn, timeout).finally(() => { wanted = false; });
   }

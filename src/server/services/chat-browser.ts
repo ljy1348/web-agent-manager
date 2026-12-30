@@ -1088,9 +1088,10 @@ export class ChatBrowserService {
     await session.stopFrames?.();
     session.stopFrames = null;
     session.frameAck = null;
-    // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다. 크롬이 멈춰 있으면 먼저 바꾸고, 다 찍은 뒤 다시 맞춘다.
-    const { page } = session; const free = await page.sized(CAST_PATIENCE_MS); const late = free ? null : page.sized();
-    const cdp = await (free ? page.exclusive(() => this.applyViewport(session)) : this.applyViewport(session));
+    // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다. 오래 걸리면 다른 탭으로 옮기는 일까지 막지 않게, 다 찍은 뒤 다시 한다.
+    const { page } = session;
+    if (!await page.sized(CAST_PATIENCE_MS)) { void page.sized().then(() => { if (session.page === page && !session.stopFrames) return this.cast(session); }).catch(() => undefined); return; }
+    const cdp = await page.exclusive(() => this.applyViewport(session));
     if (!session.viewers.size || session.page !== page) return;
     const { width, height, scale } = pageSize(session.device, session.viewport);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
@@ -1111,11 +1112,11 @@ export class ChatBrowserService {
     // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
     // 촘촘한 화면에는 움직임이 멎은 뒤 선명한 한 장을 더 보낸다. 늘 크게 보내면 휴대폰 회선에서 화면이 몇 초씩 밀린다(#364).
     // 연결한 사용자의 브라우저는 실제로 보고 있는 창이라 찍느라 깜박이지 않게 그대로 둔다.
-    let running = false; let fresh = false; let drew: (() => void) | null = null;
+    let running = false; let ended = false; let fresh = false; let drew: (() => void) | null = null;
     const still = scale > 1 && !session.launched.attached ? new StillFrames({
       capture: async () => {
         // 페이지가 바쁘면 기다리지 않고 나중에 다시 찍는다. 그동안 장면을 막지 않게 한다.
-        const data = await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS, ready: 1_000 });
+        const data = await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS, ready: 1_000, cancelled: () => ended });
         if (!fresh) throw new Error("찍은 뒤의 장면이 오지 않았습니다.");
         return data.toString("base64");
       },
@@ -1130,7 +1131,7 @@ export class ChatBrowserService {
       shown = `${frame.width}x${frame.height}`;
       void check();
     };
-    let ended = false; const halt = async (): Promise<void> => { running = false; held = []; await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    const halt = async (): Promise<void> => { running = false; held = []; await cdp.send("Page.stopScreencast").catch(() => undefined); };
     const start = async (): Promise<void> => {
       if (ended) return;
       running = true; await cdp.send("Page.startScreencast", { format: "jpeg", quality: still ? 50 : 75, maxWidth: Math.round(width * sent), maxHeight: Math.round(height * sent) });
@@ -1145,7 +1146,6 @@ export class ChatBrowserService {
     const stop = async (): Promise<void> => { ended = true; if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
-    void late?.then(() => { if (session.stopFrames === stop) void this.cast(session).catch(() => undefined); });
     await start();
   }
 

@@ -579,9 +579,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await page.evaluate(() => { document.body.innerHTML = Array.from({ length: 200 }, (_, i) => `<p style="background:linear-gradient(90deg,hsl(${i * 37} 80% 60%),hsl(${i * 91} 70% 40%))">${i}번째 줄 ${i * 104729}</p>`).join(""); document.body.onmousedown = () => { document.body.style.background = "#fed"; }; });
     const shoot = vi.spyOn(page, "screenshot"); await service.view(1, { width: 500, height: 800, scale: 3 }); await until(() => frames.at(-1)?.still && frames.at(-1)!.width === 500);
     for (const act of [() => service.input(1, { kind: "wheel", x: 200, y: 300, dx: 0, dy: 300 }), () => service.input(1, { kind: "mouse", type: "down", x: 100, y: 300, button: "left", clicks: 1 })]) {
-      const before = frames.length; act(); await until(() => frames.length > before && !frames.at(-1)!.still); await until(() => frames.at(-1)!.still); await new Promise((resolve) => setTimeout(resolve, 2_000));
-      // 같은 화면도 다시 찍으면 글자 가장자리가 조금 달라 선명한 장면이 한 번 더 갈 수 있다.
-      const count = frames.length; const shots = shoot.mock.calls.length; await new Promise((resolve) => setTimeout(resolve, 4_000)); expect(frames.slice(count - 1).every((frame) => frame.still)).toBe(true); expect(shoot.mock.calls.length - shots).toBeLessThanOrEqual(3);
+      const before = frames.length; act(); await until(() => frames.length > before && !frames.at(-1)!.still); await until(() => frames.at(-1)!.still); await new Promise((resolve) => setTimeout(resolve, 3_000));
+      const count = frames.length; const shots = shoot.mock.calls.length; await new Promise((resolve) => setTimeout(resolve, 3_000)); expect([frames.length, shoot.mock.calls.length, frames.at(-1)!.still]).toEqual([count, shots, true]);
     }
     // 찍는 동안 마우스를 움직여도 크게 그린 장면이 나가지 않는다. 나가면 화면이 누른 자리를 두 배로 계산한다.
     await page.evaluate(() => { document.body.onmousemove = (event) => { document.body.style.background = `hsl(${event.clientX * 7} 80% 60%)`; }; }); frames.length = 0; const taken = shoot.mock.calls.length;
@@ -601,6 +600,10 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       await until(() => shoot.mock.calls.length > taken); const started = Date.now(); await page.screenshot({ type: "jpeg", density: 1 }); await until(() => frames.length > count && frames.at(-1)!.still); expect(Date.now() - started).toBeLessThan(1_400);
     }
     expect(await page.sizing).toBeUndefined();
+    // 찍을 때마다 1.5초를 넘겨도, 크기를 바꾼 뒤 찍기가 끝없이 되풀이되지 않는다.
+    const main = page.mainSession; const send = main.send.bind(main); const slow = vi.spyOn(main, "send").mockImplementation(async (...args: any[]) => { const result = await send(...args); if (args[0] === "Page.captureScreenshot") await new Promise((resolve) => setTimeout(resolve, 2_000)); return result; });
+    const slowly = shoot.mock.calls.length; service.input(1, { kind: "mouse", type: "move", x: 120, y: 200, button: "left", clicks: 1 }); await until(() => shoot.mock.calls.length > slowly);
+    await service.view(1, { width: 520, height: 800, scale: 3 }); await until(() => frames.at(-1)!.width === 520 && frames.at(-1)!.still); expect(shoot.mock.calls.length - slowly).toBeLessThanOrEqual(5); slow.mockRestore(); await service.view(1, { width: 500, height: 800, scale: 3 }); await until(() => frames.at(-1)!.width === 500);
     // 크롬이 멈춰 옛 크기로 늦게 되돌려도, 고른 크기로 다시 맞춘다.
     const { cdp } = (service as any).sessions.get(1); void page.exclusive(async () => { await new Promise((resolve) => setTimeout(resolve, 2_500)); await cdp.send("Emulation.setDeviceMetricsOverride", { width: 500, height: 800, deviceScaleFactor: 1, mobile: false }); });
     await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)!.width === 390); await page.sized(); await vi.waitFor(async () => { expect(await page.evaluate(() => window.innerWidth)).toBe(390); expect(frames.at(-1)).toMatchObject({ width: 390, still: true }); }, { timeout: 5_000 });
@@ -608,8 +611,19 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     // 입력칸의 커서가 깜박여도 선명한 채로 있고 끝없이 찍지 않는다.
     await page.evaluate(() => { document.body.innerHTML = "<textarea style='width:300px;height:200px;font-size:40px'>글</textarea>"; document.querySelector("textarea")!.focus(); });
     await new Promise((resolve) => setTimeout(resolve, 4_000)); const typed = shoot.mock.calls.length; const seen = frames.length; expect(frames.at(-1)!.still).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 4_000)); expect(shoot.mock.calls.length - typed).toBeLessThanOrEqual(1); expect(frames.slice(seen).every((frame) => frame.still)).toBe(true);
+    await new Promise((resolve) => setTimeout(resolve, 4_000)); expect(shoot.mock.calls.length).toBe(typed); expect(frames.slice(seen).every((frame) => frame.still)).toBe(true);
     frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
+  }, 90_000);
+
+  it("무거운 페이지를 찍는 동안 다른 사이트로 넘어가도 화면이 멈추지 않는다 (#364)", async () => {
+    await service.open(1, `${local}/text`, 1); const { page } = (service as any).sessions.get(1); await service.view(1, { width: 500, height: 800, scale: 2 }); await until(() => frames.at(-1)?.still);
+    const other = new URL("/text", local); other.hostname = other.hostname === "localhost" ? "127.0.0.1" : "localhost"; const send = vi.spyOn(page.mainSession, "send"); const shots = (): number => send.mock.calls.filter(([method]) => method === "Page.captureScreenshot").length;
+    for (const wait of [20, 80, 200]) {
+      await page.goto(`${local}/text`); await page.evaluate(() => { document.body.innerHTML = `<style>i{display:inline-block;width:60px;height:40px;filter:blur(1px) drop-shadow(0 0 6px #176);box-shadow:0 0 30px 8px #f80;background:conic-gradient(red,blue,lime,red)}</style>${"<i></i>".repeat(4_000)}`; });
+      const taken = shots(); service.input(1, { kind: "mouse", type: "move", x: 50 + wait, y: 200, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#fed"; }); await vi.waitFor(() => { if (shots() === taken) throw new Error("아직"); }, { timeout: 20_000, interval: 5 });
+      await new Promise((resolve) => setTimeout(resolve, wait)); const before = frames.length; await page.goto(other.href, { timeout: 30_000 }); const arrived = Date.now();
+      await until(() => frames.length > before && frames.at(-1)!.still); expect(Date.now() - arrived).toBeLessThan(5_000); expect(await page.evaluate(() => [window.innerWidth, location.hostname])).toEqual([500, other.hostname]);
+    }
   }, 90_000);
 
   outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
