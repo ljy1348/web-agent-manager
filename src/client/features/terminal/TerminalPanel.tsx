@@ -5,6 +5,7 @@ import { copyText } from "../../lib/clipboard";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { FollowNote } from "./FollowNote";
 import { SHELL_MAX_COLS, SHELL_MAX_ROWS, SHELL_MIN_COLS, SHELL_MIN_ROWS } from "../../../shared/shells";
+import { t } from "../../lib/i18n";
 
 // 가로 폭을 바꾸면 기존 tmux 스크롤백의 줄바꿈이 깨질 수 있어 256열로 고정한다. 세로 행 수는
 // 줄바꿈에 영향을 주지 않으므로 데스크톱 패널 높이로 계산해 서버 tmux와 함께 동기화한다.
@@ -22,22 +23,22 @@ const TERMINAL_NOTE_ROWS = 3;
 // 한 번의 관성 스크롤이 서버 tmux 명령 수십 번이 되지 않도록 짧게 모아서 보낸다.
 const TERMINAL_SCROLL_FLUSH_MS = 60;
 
-const MOBILE_PRIMARY_SHORTCUTS = [
+const primaryShortcuts = () => [
   { label: "Esc", title: "Escape", data: "\u001b" },
   { label: "Tab", title: "Tab", data: "\t" },
-  { label: "↑", title: "위쪽 방향키", data: "\u001b[A" },
-  { label: "↓", title: "아래쪽 방향키", data: "\u001b[B" },
+  { label: "↑", title: t("위쪽 방향키"), data: "\u001b[A" },
+  { label: "↓", title: t("아래쪽 방향키"), data: "\u001b[B" },
   { label: "Enter", title: "Enter", data: "\r" },
 ] as const;
 
-const MOBILE_MORE_SHORTCUTS = [
-  { label: "^C", title: "Ctrl+C · 현재 작업 중단", data: "\u0003" },
-  { label: "^D", title: "Ctrl+D · 입력 종료", data: "\u0004" },
+const moreShortcuts = () => [
+  { label: "^C", title: t("Ctrl+C · 현재 작업 중단"), data: "\u0003" },
+  { label: "^D", title: t("Ctrl+D · 입력 종료"), data: "\u0004" },
   { label: "⇧Tab", title: "Shift+Tab", data: "\u001b[Z" },
-  { label: "←", title: "왼쪽 방향키", data: "\u001b[D" },
-  { label: "→", title: "오른쪽 방향키", data: "\u001b[C" },
-  { label: "PgUp", title: "Page Up · TUI 기록 위로", data: "\u001b[5~" },
-  { label: "PgDn", title: "Page Down · TUI 기록 아래로", data: "\u001b[6~" },
+  { label: "←", title: t("왼쪽 방향키"), data: "\u001b[D" },
+  { label: "→", title: t("오른쪽 방향키"), data: "\u001b[C" },
+  { label: "PgUp", title: t("Page Up · TUI 기록 위로"), data: "\u001b[5~" },
+  { label: "PgDn", title: t("Page Down · TUI 기록 아래로"), data: "\u001b[6~" },
 ] as const;
 
 // Ctrl/Alt 잠금 뒤 모바일 키보드에서 누른 한 글자를 터미널 제어 시퀀스로 바꾼다.
@@ -444,16 +445,16 @@ export function TerminalPanel({ chat, socket: main, shell }: { chat: Json | null
   }, [target, main]);
 
   return <div className="terminal-console">
-    <div className="terminal-stage"><div className="terminal-host" ref={host}>{!chat && <span>채팅을 선택하세요.</span>}</div>
+    <div className="terminal-stage"><div className="terminal-host" ref={host}>{!chat && <span>{t("채팅을 선택하세요.")}</span>}</div>
       {noteTop !== null && <FollowNote top={noteTop} onUse={() => { useScreen.current(); terminal.current?.focus(); }} />}
     </div>
-    <div className="terminal-mobile-toolbar" role="toolbar" aria-label="모바일 터미널 키">
-      <button type="button" className="keyboard-key" onClick={() => terminal.current?.focus()} title="화면 키보드 열기">⌨ 키보드</button>
-      <button type="button" aria-pressed={controlActive} onClick={() => { setControlActive((active) => !active); terminal.current?.focus(); }} title="다음 키에 Ctrl 적용">Ctrl</button>
-      {MOBILE_PRIMARY_SHORTCUTS.map((item) => <button type="button" key={item.label} title={item.title} onClick={() => pressShortcut(item.data)}>{item.label}</button>)}
-      <button type="button" aria-pressed={altActive} onClick={() => { setAltActive((active) => !active); terminal.current?.focus(); }} title="다음 키에 Alt 적용">Alt</button>
-      {MOBILE_MORE_SHORTCUTS.map((item) => <button type="button" key={item.label} title={item.title} onClick={() => pressShortcut(item.data)}>{item.label}</button>)}
+    <div className="terminal-mobile-toolbar" role="toolbar" aria-label={t("모바일 터미널 키")}>
+      <button type="button" className="keyboard-key" onClick={() => terminal.current?.focus()} title={t("화면 키보드 열기")}>⌨ {t("키보드")}</button>
+      <button type="button" aria-pressed={controlActive} onClick={() => { setControlActive((active) => !active); terminal.current?.focus(); }} title={t("다음 키에 Ctrl 적용")}>Ctrl</button>
+      {primaryShortcuts().map((item) => <button type="button" key={item.label} title={item.title} onClick={() => pressShortcut(item.data)}>{item.label}</button>)}
+      <button type="button" aria-pressed={altActive} onClick={() => { setAltActive((active) => !active); terminal.current?.focus(); }} title={t("다음 키에 Alt 적용")}>Alt</button>
+      {moreShortcuts().map((item) => <button type="button" key={item.label} title={item.title} onClick={() => pressShortcut(item.data)}>{item.label}</button>)}
     </div>
-    {!shell && <span className="terminal-touch-hint">상하 스와이프: 기록 · 좌우 스와이프: 화면 이동 · 키 바도 좌우로 더 보기</span>}
+    {!shell && <span className="terminal-touch-hint">{t("상하 스와이프: 기록 · 좌우 스와이프: 화면 이동 · 키 바도 좌우로 더 보기")}</span>}
   </div>;
 }

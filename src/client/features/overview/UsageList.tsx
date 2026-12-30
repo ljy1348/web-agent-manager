@@ -3,24 +3,25 @@ import { Ellipsis } from "lucide-react";
 import { supportsFeature } from "../../../shared/providers";
 import { ActionMenu } from "../../components/ActionMenu";
 import { useComputerApi } from "../../computer-scope";
-import { formatUsageResetAt, needsClaudeKeychain, usageAccountLabel, usageResetCredits } from "../../lib/format";
+import { formatUsageResetAt, needsClaudeKeychain, usageAccountLabel, usageResetCredits, usageWindowText } from "../../lib/format";
 import type { Json } from "../../types";
 import { UsageRow } from "./UsageRow";
+import { formatDate, t } from "../../lib/i18n";
 
 // ISO 문자열 타임스탬프를 사람이 읽기 쉬운 로컬 시각으로 바꾼다.
 export function formatTimestamp(value: string | null | undefined): string {
   if (!value) return "-";
   const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString("ko-KR", { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+  return Number.isNaN(date.getTime()) ? value : formatDate(date, { month: "long", day: "numeric", hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
 }
 
 // 최소 단답을 보낸 원인을 대시보드용 짧은 한국어로 바꾼다.
 function keepaliveReasonLabel(reason: string | null | undefined): string {
-  if (reason === "claude_session_missing") return "Claude 세션 창 없음";
-  if (reason === "claude_session_zero") return "Claude 세션 0%";
-  if (reason === "codex_reset_zero") return "Codex 사용량 0% 전환";
-  if (reason === "antigravity_reset_zero") return "Antigravity 5시간 0% 전환";
-  return "사용량 초기화 감지";
+  if (reason === "claude_session_missing") return t("Claude 세션 창 없음");
+  if (reason === "claude_session_zero") return t("Claude 세션 0%");
+  if (reason === "codex_reset_zero") return t("Codex 사용량 0% 전환");
+  if (reason === "antigravity_reset_zero") return t("Antigravity 5시간 0% 전환");
+  return t("사용량 초기화 감지");
 }
 
 // Codex 사용량 카드에 초기화권 잔여량·기한과 관리자용 사용 버튼을 표시한다.
@@ -28,10 +29,10 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
   const credits = usageResetCredits(record);
   if (!credits) return null;
   return <div className="usage-reset-credits">
-    <strong>초기화권</strong>
-    <b>{credits.availableCount}개</b>
-    <span>{credits.limitOnly ? "5시간 한도에 걸린 동안만 사용 가능" : credits.expiresAt ? `${credits.availableCount > 1 ? "가장 이른 " : ""}기한 ${formatUsageResetAt(credits.expiresAt)}` : "기한 정보 없음"}</span>
-    {canRedeem && credits.availableCount > 0 && <button type="button" className="usage-reset-redeem" disabled={redeeming} onClick={onRedeem}>{redeeming ? "사용 중…" : "사용하기"}</button>}
+    <strong>{t("초기화권")}</strong>
+    <b>{t("{count}개", { count: credits.availableCount })}</b>
+    <span>{credits.limitOnly ? t("5시간 한도에 걸린 동안만 사용 가능") : credits.expiresAt ? credits.availableCount > 1 ? t("가장 이른 기한 {time}", { time: formatUsageResetAt(credits.expiresAt) }) : t("기한 {time}", { time: formatUsageResetAt(credits.expiresAt) }) : t("기한 정보 없음")}</span>
+    {canRedeem && credits.availableCount > 0 && <button type="button" className="usage-reset-redeem" disabled={redeeming} onClick={onRedeem}>{redeeming ? t("사용 중…") : t("사용하기")}</button>}
   </div>;
 }
 
@@ -39,9 +40,9 @@ function ResetCreditsSummary({ record, canRedeem, redeeming, onRedeem }: { recor
 function KeychainNotice({ record, canAllow, onAllow }: { record: Json; canAllow: boolean; onAllow(): void }): React.ReactElement | null {
   if (!needsClaudeKeychain(record)) return null;
   return <div className="usage-reset-credits">
-    <strong>초기화권</strong>
-    <span>{record.claude_keychain === "blocked" ? "맥이 키체인 접근을 막았습니다" : "키체인 읽기를 허용하면 볼 수 있습니다"}</span>
-    {canAllow && <button type="button" className="usage-reset-redeem" onClick={onAllow}>{record.claude_keychain === "blocked" ? "다시 시도" : "허용"}</button>}
+    <strong>{t("초기화권")}</strong>
+    <span>{record.claude_keychain === "blocked" ? t("맥이 키체인 접근을 막았습니다") : t("키체인 읽기를 허용하면 볼 수 있습니다")}</span>
+    {canAllow && <button type="button" className="usage-reset-redeem" onClick={onAllow}>{record.claude_keychain === "blocked" ? t("다시 시도") : t("허용")}</button>}
   </div>;
 }
 
@@ -52,7 +53,7 @@ export function usageLabels(providers: Json[]): { providerLabel(provider: string
   const providerLabel = (provider: string): string => providers.find((item: Json) => item.id === provider)?.label || provider;
   const usageWindowLabel = (provider: string, window: Json): string => {
     const metadata = providers.find((item: Json) => item.id === provider);
-    return metadata?.usageWindowLabels?.[window.id] || window.label || "사용량";
+    return usageWindowText(metadata?.usageWindowLabels?.[window.id] || window.label || "") || t("사용량");
   };
   return { providerLabel, usageWindowLabel };
 }
@@ -67,7 +68,7 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     try {
       await api(`/usage/${provider}/refresh`, { method: "POST" });
     } catch (error: any) {
-      window.alert(error?.message || "사용량 새로고침 요청에 실패했습니다.");
+      window.alert(error?.message || t("사용량 새로고침 요청에 실패했습니다."));
     }
   }
   const [restartingUsageMonitor, setRestartingUsageMonitor] = useState<string | null>(null);
@@ -78,7 +79,7 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     try {
       await api(`/usage/${provider}/restart`, { method: "POST" });
     } catch (error: any) {
-      window.alert(error?.message || "사용량 수집기 재시작에 실패했습니다.");
+      window.alert(error?.message || t("사용량 수집기 재시작에 실패했습니다."));
     } finally {
       setRestartingUsageMonitor(null);
     }
@@ -86,12 +87,12 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
   const [redeemingResetCreditKey, setRedeemingResetCreditKey] = useState<string | null>(null);
   // 맥 키체인 읽기를 켜거나 끈다. 켤 때는 무엇을 읽는지 먼저 알린다(#207).
   async function setClaudeKeychain(enabled: boolean): Promise<void> {
-    if (enabled && !window.confirm("맥 키체인에 있는 Claude 로그인 정보를 WAM이 읽도록 허용할까요?\n\n사용량과 초기화권을 조회하고 초기화권을 쓸 때만 읽고, 저장하거나 다른 컴퓨터로 보내지 않습니다. 맥 화면에 허용 창이 뜰 수 있습니다.")) return;
+    if (enabled && !window.confirm(t("맥 키체인에 있는 Claude 로그인 정보를 WAM이 읽도록 허용할까요?\n\n사용량과 초기화권을 조회하고 초기화권을 쓸 때만 읽고, 저장하거나 다른 컴퓨터로 보내지 않습니다. 맥 화면에 허용 창이 뜰 수 있습니다."))) return;
     try {
       await api("/usage/claude/keychain", { method: "PUT", body: JSON.stringify({ enabled }) });
       await refresh();
     } catch (error: any) {
-      window.alert(error?.message || "키체인 설정을 바꾸지 못했습니다.");
+      window.alert(error?.message || t("키체인 설정을 바꾸지 못했습니다."));
     }
   }
 
@@ -100,16 +101,16 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
     const credits = usageResetCredits(record);
     if (!credits || credits.availableCount < 1) return;
     const label = providerLabel(record.provider);
-    const expiry = credits.expiresAt ? `\n기한: ${formatUsageResetAt(credits.expiresAt)}` : "";
-    if (!window.confirm(`초기화권 1개를 사용해 현재 ${label} 사용량을 초기화할까요?${expiry}\n\n사용한 초기화권은 되돌릴 수 없습니다.`)) return;
+    const expiry = credits.expiresAt ? `\n${t("기한: {time}", { time: formatUsageResetAt(credits.expiresAt) })}` : "";
+    if (!window.confirm(`${t("초기화권 1개를 사용해 현재 {name} 사용량을 초기화할까요?", { name: label })}${expiry}\n\n${t("사용한 초기화권은 되돌릴 수 없습니다.")}`)) return;
     const key = `${record.provider}:${record.account_id}`;
     setRedeemingResetCreditKey(key);
     try {
       await api(`/usage/${record.provider}/reset-credit/redeem`, { method: "POST", body: JSON.stringify({ accountId: record.account_id }) });
       await refresh();
-      window.alert(`${label} 초기화권을 사용했습니다.`);
+      window.alert(t("{name} 초기화권을 사용했습니다.", { name: label }));
     } catch (error: any) {
-      window.alert(error?.message || `${label} 초기화권 사용에 실패했습니다.`);
+      window.alert(error?.message || t("{name} 초기화권 사용에 실패했습니다.", { name: label }));
     } finally {
       setRedeemingResetCreditKey(null);
     }
@@ -123,7 +124,7 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
       const data = await api(`/usage/${item.provider}/snapshot?accountId=${item.account_id}`);
       setSnapshots((current) => ({ ...current, [usageKey(item)]: data.snapshot }));
     } catch (error: any) {
-      window.alert(error?.message || "터미널 스냅샷 조회에 실패했습니다.");
+      window.alert(error?.message || t("터미널 스냅샷 조회에 실패했습니다."));
     }
   }
   function closeSnapshot(item: Json): void {
@@ -131,22 +132,22 @@ export function UsageList({ usage, providers, admin, refresh }: { usage: Json[];
   }
   return <>
       {usage.map((item: Json) => <UsageRow key={usageKey(item)} item={item} windowLabel={usageWindowLabel} name={providerLabel(item.provider)} account={usageAccountLabel(usage, item)}
-        checkedText={item.monitor_status === "refreshing" ? "새로고침 중…" : item.data_status === "stale" ? `마지막 직접 확인 ${formatTimestamp(item.last_success_at)}` : `마지막 조회 ${formatTimestamp(item.last_checked_at)}`}
-        menu={<ActionMenu className="usage-card-more" label={`${providerLabel(item.provider)}${usageAccountLabel(usage, item) ? ` ${usageAccountLabel(usage, item)}` : ""} 사용량 메뉴`} trigger={<Ellipsis size={18} aria-hidden="true" />}>
-          <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>지금 다시 조회</button>
-          <button type="button" disabled={restartingUsageMonitor === item.provider} title="사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음)." onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? "재시작 중…" : "수집기 재시작"}</button>
-          {admin && <button type="button" onClick={() => void loadSnapshot(item)}>조회 원본</button>}
-          {admin && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>키체인 읽기 끄기</button>}
+        checkedText={item.monitor_status === "refreshing" ? t("새로고침 중…") : item.data_status === "stale" ? t("마지막 직접 확인 {time}", { time: formatTimestamp(item.last_success_at) }) : t("마지막 조회 {time}", { time: formatTimestamp(item.last_checked_at) })}
+        menu={<ActionMenu className="usage-card-more" label={t("{name} 사용량 메뉴", { name: `${providerLabel(item.provider)}${usageAccountLabel(usage, item) ? ` ${usageAccountLabel(usage, item)}` : ""}` })} trigger={<Ellipsis size={18} aria-hidden="true" />}>
+          <button type="button" disabled={item.monitor_status === "refreshing"} onClick={() => void refreshUsage(item.provider)}>{t("지금 다시 조회")}</button>
+          <button type="button" disabled={restartingUsageMonitor === item.provider} title={t("사용량·모델 캐시와 실패 폴백을 초기화하고 direct 조회를 다시 시작합니다(실행 중인 채팅에는 영향 없음).")} onClick={() => void restartUsageMonitor(item.provider)}>{restartingUsageMonitor === item.provider ? t("재시작 중…") : t("수집기 재시작")}</button>
+          {admin && <button type="button" onClick={() => void loadSnapshot(item)}>{t("조회 원본")}</button>}
+          {admin && (item.claude_keychain === "on" || item.claude_keychain === "blocked") && <button type="button" onClick={() => void setClaudeKeychain(false)}>{t("키체인 읽기 끄기")}</button>}
         </ActionMenu>}>
         {supportsFeature("resetCredits", item.provider) && <ResetCreditsSummary record={item} canRedeem={admin} redeeming={redeemingResetCreditKey === usageKey(item)} onRedeem={() => void redeemResetCredit(item)} />}
         <KeychainNotice record={item} canAllow={admin} onAllow={() => void setClaudeKeychain(true)} />
-        {item.keepalive_sent_at && <p className="usage-note">세션 유지 단답 · 마지막 전송 {formatTimestamp(item.keepalive_sent_at)} · {keepaliveReasonLabel(item.keepalive_reason)}</p>}
+        {item.keepalive_sent_at && <p className="usage-note">{t("세션 유지 단답 · 마지막 전송 {time} · {reason}", { time: formatTimestamp(item.keepalive_sent_at), reason: keepaliveReasonLabel(item.keepalive_reason) })}</p>}
         {usageKey(item) in snapshots && (snapshots[usageKey(item)]
           ? <div className="usage-snapshot">
-              <div className="git-box-head"><h4>사용량 조회 원본</h4><span>{formatTimestamp(snapshots[usageKey(item)]!.capturedAt)}</span><button onClick={() => closeSnapshot(item)}>닫기</button></div>
+              <div className="git-box-head"><h4>{t("사용량 조회 원본")}</h4><span>{formatTimestamp(snapshots[usageKey(item)]!.capturedAt)}</span><button onClick={() => closeSnapshot(item)}>{t("닫기")}</button></div>
               <pre className="usage-snapshot-text">{snapshots[usageKey(item)]!.text}</pre>
             </div>
-          : <p className="muted">아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음). <button onClick={() => closeSnapshot(item)}>닫기</button></p>)}
+          : <p className="muted">{t("아직 저장된 조회 원본이 없습니다(서버가 최근에 시작됐을 수 있음).")} <button onClick={() => closeSnapshot(item)}>{t("닫기")}</button></p>)}
       </UsageRow>)}
   </>;
 }

@@ -3,6 +3,7 @@ import { api } from "../../api";
 import { connectedUsageCards } from "../../lib/connected-usage";
 import { UsageRow } from "./UsageRow";
 import type { Json } from "../../types";
+import { t } from "../../lib/i18n";
 
 const REFRESH_INTERVAL_MS = 120_000;
 
@@ -40,8 +41,8 @@ export function ConnectedUsageCards({ computers, mainUsage, providerLabel, windo
   const failed = computers.filter((computer) => usageByComputer[computer.id] === "failed").map((computer) => computer.name);
   return <>
     {cards.map(({ key, computers: names, item }) => <UsageRow key={`connected:${key}`} item={item} windowLabel={windowLabel} name={providerLabel(item.provider)}
-      account={`${names[0]}${names.length > 1 ? ` 외 ${names.length - 1}대` : ""}`} accountTitle={names.join(", ")}
-      checkedText={`${names.length > 1 ? `연결된 컴퓨터 ${names.join(", ")}` : "연결된 컴퓨터"} · 마지막 확인 ${formatTime(item.last_success_at || item.last_checked_at)}`} />)}
-    {failed.length > 0 && <p className="muted connected-usage-failed">사용량을 불러오지 못한 컴퓨터: {failed.join(", ")}</p>}
+      account={names.length > 1 ? t("{name} 외 {count}대", { name: names[0], count: names.length - 1 }) : names[0]} accountTitle={names.join(", ")}
+      checkedText={`${names.length > 1 ? t("연결된 컴퓨터 {names}", { names: names.join(", ") }) : t("연결된 컴퓨터")} · ${t("마지막 확인 {time}", { time: formatTime(item.last_success_at || item.last_checked_at) })}`} />)}
+    {failed.length > 0 && <p className="muted connected-usage-failed">{t("사용량을 불러오지 못한 컴퓨터: {names}", { names: failed.join(", ") })}</p>}
   </>;
 }

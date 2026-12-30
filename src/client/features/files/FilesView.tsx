@@ -14,6 +14,7 @@ import { enabledProviders } from "../../lib/providers";
 import type { Json } from "../../types";
 import { FileNameDialog } from "./FileNameDialog";
 import "./files-panel.css";
+import { formatDate, t } from "../../lib/i18n";
 
 export interface FileTarget {
   projectId: number;
@@ -39,17 +40,17 @@ function LineChatLinkMenu({ providers, projects, onSelect, onClose }: { provider
       .filter((item: Json) => !needle || String(item.id).includes(needle) || String(item.title || "").toLowerCase().includes(needle) || String(item.provider || "").toLowerCase().includes(needle))
       .slice(0, 20);
   }, [chats, query]);
-  return <div className="line-chat-menu" role="dialog" aria-label="채팅에 연결">
+  return <div className="line-chat-menu" role="dialog" aria-label={t("채팅에 연결")}>
     <div className="line-chat-menu-head">
-      <input autoFocus placeholder="채팅 검색…" value={query} onChange={(event) => setQuery(event.target.value)} />
-      <button type="button" aria-label="닫기" onClick={onClose}>×</button>
+      <input autoFocus placeholder={t("채팅 검색…")} value={query} onChange={(event) => setQuery(event.target.value)} />
+      <button type="button" aria-label={t("닫기")} onClick={onClose}>×</button>
     </div>
-    <div className="line-chat-menu-new">{enabledProviders(providers).map((provider: Json) => <button key={provider.id} type="button" onClick={() => onSelect({ provider: provider.id })}>+ 새 {provider.label} 채팅</button>)}</div>
+    <div className="line-chat-menu-new">{enabledProviders(providers).map((provider: Json) => <button key={provider.id} type="button" onClick={() => onSelect({ provider: provider.id })}>{t("+ 새 {provider} 채팅", { provider: provider.label })}</button>)}</div>
     <div className="line-chat-menu-list">
-      {chats === null && <div className="slash-empty">불러오는 중…</div>}
-      {chats !== null && !results.length && <div className="slash-empty">일치하는 채팅이 없습니다.</div>}
+      {chats === null && <div className="slash-empty">{t("불러오는 중…")}</div>}
+      {chats !== null && !results.length && <div className="slash-empty">{t("일치하는 채팅이 없습니다.")}</div>}
       {results.map((item: Json) => <button key={item.id} type="button" className="line-chat-menu-item" onClick={() => onSelect({ chatId: item.id })}>
-        <strong>{item.title || `채팅 #${item.id}`}</strong><small>#{item.id} · {item.provider} · {projects.find((project: Json) => project.id === item.project_id)?.name || ""}</small>
+        <strong>{item.title || t("채팅 #{id}", { id: item.id })}</strong><small>#{item.id} · {item.provider} · {projects.find((project: Json) => project.id === item.project_id)?.name || ""}</small>
       </button>)}
     </div>
   </div>;
@@ -67,18 +68,18 @@ function LineNumberedPreview({ content, truncated, targetLine, providers, projec
       const isTarget = targetLine === lineNumber;
       return <div key={lineNumber} ref={isTarget ? targetRef : undefined} className={`file-preview-line${isTarget ? " target" : ""}`}>
         <span className="file-preview-line-number">{lineNumber}</span>
-        <button type="button" className="file-preview-line-link" aria-label={`${lineNumber}번째 줄을 채팅에 연결`} onClick={() => setOpenLine((current) => current === lineNumber ? null : lineNumber)}><Link2 size={12} aria-hidden="true" /></button>
+        <button type="button" className="file-preview-line-link" aria-label={t("{line}번째 줄을 채팅에 연결", { line: lineNumber })} onClick={() => setOpenLine((current) => current === lineNumber ? null : lineNumber)}><Link2 size={12} aria-hidden="true" /></button>
         <code className="file-preview-line-code">{lineText || " "}</code>
         {openLine === lineNumber && <LineChatLinkMenu providers={providers} projects={projects} onClose={() => setOpenLine(null)} onSelect={(target) => { onLinkLine(lineNumber, target); setOpenLine(null); }} />}
       </div>;
     })}
-    {truncated && <p className="preview-truncated">일부만 표시됨</p>}
+    {truncated && <p className="preview-truncated">{t("일부만 표시됨")}</p>}
   </div>;
 }
 
-const FILE_DATE_FORMATTER = new Intl.DateTimeFormat("ko-KR", {
+const FILE_DATE_FORMAT: Intl.DateTimeFormatOptions = {
   year: "2-digit", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit",
-});
+};
 
 // 현재 디렉터리와 파일명을 프로젝트 상대 경로로 합친다.
 function joinPath(directory: string, name: string): string {
@@ -90,7 +91,7 @@ function fileDate(value: unknown): string {
   if (typeof value !== "string") return "-";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "-";
-  return FILE_DATE_FORMATTER.format(date);
+  return formatDate(date, FILE_DATE_FORMAT);
 }
 
 // 파일 확장자에 맞는 목록 아이콘을 선택한다.
@@ -123,23 +124,23 @@ function PreviewContent({ preview, project, chatId, workspacePath, openProjectFi
   const url = versionedUrl(projectFileContentUrl(project.id, preview.path, chatId), preview.modifiedAt);
   const downloadUrl = projectFileDownloadUrl(project.id, preview.path, chatId);
   if (!preview.previewable) return <div className="file-preview-empty">
-    <p className="muted">{preview.reason || "미리볼 수 없는 파일입니다."}</p>
-    {!preview.error && <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />파일 다운로드</a>}
+    <p className="muted">{preview.reason || t("미리볼 수 없는 파일입니다.")}</p>
+    {!preview.error && <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />{t("파일 다운로드")}</a>}
   </div>;
   if (preview.kind === "markdown") {
     const linkBasePath = preview.path.split("/").slice(0, -1).join("/");
-    return <div className="file-preview-markdown"><MessageBody content={preview.content || ""} projectId={project.id} projectPath={project.path} workspacePath={workspacePath} chatId={chatId} linkBasePath={linkBasePath} imageVersion={preview.modifiedAt} onOpenProjectFile={openProjectFile} />{preview.truncated && <p className="preview-truncated">일부만 표시됨</p>}</div>;
+    return <div className="file-preview-markdown"><MessageBody content={preview.content || ""} projectId={project.id} projectPath={project.path} workspacePath={workspacePath} chatId={chatId} linkBasePath={linkBasePath} imageVersion={preview.modifiedAt} onOpenProjectFile={openProjectFile} />{preview.truncated && <p className="preview-truncated">{t("일부만 표시됨")}</p>}</div>;
   }
-  if (preview.kind === "html") return <iframe className="file-preview-frame" src={url} sandbox="" title={`${preview.path} HTML 미리보기`} />;
-  if (preview.kind === "image") return <button type="button" className="file-preview-media-button" onClick={() => openImageLightbox({ src: url, alt: preview.path, downloadUrl })} title="이미지 크게 보기 (확대·축소)">
+  if (preview.kind === "html") return <iframe className="file-preview-frame" src={url} sandbox="" title={t("{path} HTML 미리보기", { path: preview.path })} />;
+  if (preview.kind === "image") return <button type="button" className="file-preview-media-button" onClick={() => openImageLightbox({ src: url, alt: preview.path, downloadUrl })} title={t("이미지 크게 보기 (확대·축소)")}>
     <img className="file-preview-media" src={url} alt={preview.path} />
   </button>;
   if (preview.kind === "video") return <video className="file-preview-media" src={url} controls preload="metadata" />;
   if (preview.kind === "audio") return <audio className="file-preview-audio" src={url} controls preload="metadata" />;
-  if (preview.kind === "pdf") return <iframe className="file-preview-frame" src={url} title={`${preview.path} PDF 미리보기`} />;
+  if (preview.kind === "pdf") return <iframe className="file-preview-frame" src={url} title={t("{path} PDF 미리보기", { path: preview.path })} />;
   if (preview.kind === "archive") return <div className="file-preview-empty">
-    <p className="muted">압축파일입니다.</p>
-    <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />파일 다운로드</a>
+    <p className="muted">{t("압축파일입니다.")}</p>
+    <a className="file-preview-download-btn" href={downloadUrl} download><Download size={14} aria-hidden="true" />{t("파일 다운로드")}</a>
   </div>;
   return <LineNumberedPreview content={preview.content || ""} truncated={!!preview.truncated} targetLine={targetLine} providers={providers} projects={projects} onLinkLine={onLinkLine} />;
 }
@@ -221,14 +222,14 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     } catch (error) {
       if (request !== directoryRequest.current) return [];
       wantedDirectory.current = shown.current?.directory ?? "";
-      setListError(error instanceof Error ? error.message : "파일 목록을 불러오지 못했습니다.");
+      setListError(error instanceof Error ? error.message : t("파일 목록을 불러오지 못했습니다."));
       return [];
     }
   }
 
   // 편집 중인 내용을 버려도 되는지 묻기만 한다. 실제로 버리는 것은 다음 동작이 끝난 뒤다.
   function mayDiscard(): boolean {
-    return !dirty || window.confirm("편집 중인 내용이 저장되지 않았습니다. 변경을 버리고 이동할까요?");
+    return !dirty || window.confirm(t("편집 중인 내용이 저장되지 않았습니다. 변경을 버리고 이동할까요?"));
   }
 
   // 편집 중인 내용을 버리고 다른 곳으로 이동해도 되는지 사용자에게 확인한다.
@@ -278,11 +279,11 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       if (kept && isEditable(data)) {
         startEdit(kept.content, kept.base, kept.edit);
         setChangedOutside(kept.base !== data.modifiedAt);
-        setEditStatus("저장하지 않은 편집을 이어서 보여 줍니다.");
+        setEditStatus(t("저장하지 않은 편집을 이어서 보여 줍니다."));
       }
       return data;
     } catch (error) {
-      if (request === previewRequest.current) setPreview({ path: filePath, previewable: false, error: true, reason: error instanceof Error ? error.message : "미리보기 실패" });
+      if (request === previewRequest.current) setPreview({ path: filePath, previewable: false, error: true, reason: error instanceof Error ? error.message : t("미리보기 실패") });
       return null;
     } finally {
       if (request === previewRequest.current) setPreviewLoading(false);
@@ -468,7 +469,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
           setChangedOutside(true);
           // 지금 있는 버전만 덮어쓰도록 확인한다. 묻는 사이 또 바뀌면 다시 묻는다.
           const current = await call(`/projects/${project.id}/files/preview?path=${encodeURIComponent(preview.path)}${chatQuery}`);
-          if (!stillEditing() || !window.confirm(`편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?\n${preview.path}`)) return;
+          if (!stillEditing() || !window.confirm(`${t("편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다. 내 편집으로 덮어쓸까요?")}\n${preview.path}`)) return;
           expected = current.modifiedAt;
           content = editingNow.current?.draft ?? content;
         }
@@ -483,15 +484,15 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         setPreview((current) => current && { ...current, content, modifiedAt: base });
         setEditBase(base);
         setChangedOutside(false);
-        setEditStatus("저장했습니다. 그 뒤에 쓴 글은 아직 저장하지 않았습니다.");
+        setEditStatus(t("저장했습니다. 그 뒤에 쓴 글은 아직 저장하지 않았습니다."));
         return;
       }
       setDraft(null);
       await previewFile(preview.path);
       await refreshDirectory(false);
-      if (editingNow.current?.key === key) setEditStatus("저장했습니다.");
+      if (editingNow.current?.key === key) setEditStatus(t("저장했습니다."));
     } catch (error) {
-      if (editingNow.current?.key === key) setEditStatus(error instanceof Error ? error.message : "저장하지 못했습니다.");
+      if (editingNow.current?.key === key) setEditStatus(error instanceof Error ? error.message : t("저장하지 못했습니다."));
     } finally {
       setSaving(false);
     }
@@ -502,8 +503,8 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
   async function deleteEntry(entryPath: string, isDirectory: boolean): Promise<void> {
     if (!project) return;
     const message = isDirectory
-      ? `"${entryPath}" 폴더와 그 안의 모든 내용을 삭제할까요? 되돌릴 수 없습니다.`
-      : `"${entryPath}"을(를) 삭제할까요? 되돌릴 수 없습니다.`;
+      ? t("\"{path}\" 폴더와 그 안의 모든 내용을 삭제할까요? 되돌릴 수 없습니다.", { path: entryPath })
+      : t("\"{path}\"을(를) 삭제할까요? 되돌릴 수 없습니다.", { path: entryPath });
     if (!window.confirm(message)) return;
     try {
       await call(`/projects/${project.id}/files?path=${encodeURIComponent(entryPath)}${chatQuery}`, { method: "DELETE" });
@@ -511,7 +512,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
       if (preview && (preview.path === entryPath || preview.path.startsWith(`${entryPath}/`))) { setDraft(null); setPreview(null); setPreviewFullscreen(false); }
       await refreshDirectory(false);
     } catch (error) {
-      window.alert(error instanceof Error ? error.message : "삭제하지 못했습니다.");
+      window.alert(error instanceof Error ? error.message : t("삭제하지 못했습니다."));
     }
   }
 
@@ -531,33 +532,33 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
     onNavigate?.(path);
     void loadDirectory(path);
   };
-  const createMenu = project && <ActionMenu label="새로 만들기" trigger={<><Plus size={18} aria-hidden="true" />{!panel && "새로 만들기"}</>}>
-    <button type="button" onClick={() => { if (mayDiscard()) setNameDialog({ mode: "file" }); }}>새 파일</button>
-    <button type="button" onClick={() => setNameDialog({ mode: "folder" })}>새 폴더</button>
+  const createMenu = project && <ActionMenu label={t("새로 만들기")} trigger={<><Plus size={18} aria-hidden="true" />{!panel && t("새로 만들기")}</>}>
+    <button type="button" onClick={() => { if (mayDiscard()) setNameDialog({ mode: "file" }); }}>{t("새 파일")}</button>
+    <button type="button" onClick={() => setNameDialog({ mode: "folder" })}>{t("새 폴더")}</button>
   </ActionMenu>;
   const head = panel ? <div className="files-panel-bar">
-    <h2>파일</h2>
+    <h2>{t("파일")}</h2>
     {createMenu}
-    <button type="button" className="icon-button" title="파일 탭에서 열기" aria-label="파일 탭에서 열기" onClick={() => panel.onOpenInTab(preview?.path ?? directory)}><PanelTopOpen size={18} aria-hidden="true" /></button>
-    <button type="button" className="icon-button" title="파일 닫기 (Esc)" aria-label="파일 닫기" onClick={closePanel}><X size={19} aria-hidden="true" /></button>
+    <button type="button" className="icon-button" title={t("파일 탭에서 열기")} aria-label={t("파일 탭에서 열기")} onClick={() => panel.onOpenInTab(preview?.path ?? directory)}><PanelTopOpen size={18} aria-hidden="true" /></button>
+    <button type="button" className="icon-button" title={t("파일 닫기 (Esc)")} aria-label={t("파일 닫기")} onClick={closePanel}><X size={19} aria-hidden="true" /></button>
   </div> : <div className="section-head"><div>
-    {onBackToChat && <button type="button" className="files-back" title="채팅으로 돌아가기 (Esc)" onClick={() => { if (confirmDiscard()) onBackToChat(); }}><ArrowLeft size={16} aria-hidden="true" />채팅으로 돌아가기</button>}
-    <h2>{project?.name || "프로젝트를 선택하세요"}</h2></div><div className="file-upload-controls">
+    {onBackToChat && <button type="button" className="files-back" title={t("채팅으로 돌아가기 (Esc)")} onClick={() => { if (confirmDiscard()) onBackToChat(); }}><ArrowLeft size={16} aria-hidden="true" />{t("채팅으로 돌아가기")}</button>}
+    <h2>{project?.name || t("프로젝트를 선택하세요")}</h2></div><div className="file-upload-controls">
     {createMenu}
     <input ref={input} className="file-input" type="file" multiple onChange={(event) => setUploadCount(event.currentTarget.files?.length || 0)} />
-    <button type="button" onClick={() => input.current?.click()}><FilePlus2 />파일 선택</button>
-    {uploadCount > 0 && <span>{uploadCount}개 선택</span>}
-    <button type="button" className="primary" disabled={!uploadCount} onClick={() => void upload()}><Upload />업로드</button>
+    <button type="button" onClick={() => input.current?.click()}><FilePlus2 />{t("파일 선택")}</button>
+    {uploadCount > 0 && <span>{t("{count}개 선택", { count: uploadCount })}</span>}
+    <button type="button" className="primary" disabled={!uploadCount} onClick={() => void upload()}><Upload />{t("업로드")}</button>
   </div></div>;
 
-  return <section className={panel ? `files-panel${panel.floating ? " floating" : ""}` : "panel"} aria-label={panel ? "채팅 옆 파일" : undefined}>{head}
-    <div className="breadcrumb"><button onClick={() => openFolder("")}>맨 위 폴더</button>{directory.split("/").filter(Boolean).map((part, index, all) => {
+  return <section className={panel ? `files-panel${panel.floating ? " floating" : ""}` : "panel"} aria-label={panel ? t("채팅 옆 파일") : undefined}>{head}
+    <div className="breadcrumb"><button onClick={() => openFolder("")}>{t("맨 위 폴더")}</button>{directory.split("/").filter(Boolean).map((part, index, all) => {
       const targetPath = all.slice(0, index + 1).join("/");
       return <button key={index} onClick={() => openFolder(targetPath)}>/ {part}</button>;
     })}</div>
     {listError && <p className="error-text">{listError}</p>}
     <div className={`file-browser${preview ? " has-preview" : ""}`}>{!(panel && preview) && <div className="file-list">
-      <div className="file-list-head" aria-hidden="true"><span>이름</span><span>크기</span><span>수정</span><span>작업</span></div>
+      <div className="file-list-head" aria-hidden="true"><span>{t("이름")}</span><span>{t("크기")}</span><span>{t("수정||바꾼 날짜")}</span><span>{t("작업||표의 열")}</span></div>
       {entries.map((entry) => {
       const relativePath = joinPath(directory, entry.name);
       const image = !entry.directory && project && isImagePath(relativePath);
@@ -565,7 +566,7 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         key={entry.name}
         className={`file-row ${entry.directory ? "file-folder" : "file-item"}${preview?.path === relativePath ? " active" : ""}`}
       >
-        <button type="button" className="file-row-open" title={entry.name} aria-label={`${entry.directory ? "폴더 열기" : "파일 미리보기"}: ${entry.name}`} onClick={() => openEntry(entry, relativePath)}>
+        <button type="button" className="file-row-open" title={entry.name} aria-label={entry.directory ? t("폴더 열기: {name}", { name: entry.name }) : t("파일 미리보기: {name}", { name: entry.name })} onClick={() => openEntry(entry, relativePath)}>
           {image && <span className="file-thumb"><img src={versionedUrl(projectFileContentUrl(project.id, relativePath, chat?.id), entry.modifiedAt)} alt={entry.name} loading="lazy" /></span>}
           {!image && <span className="file-row-icon">{entry.directory ? <FolderOpen aria-hidden="true" /> : <FileIcon path={relativePath} />}</span>}
           <b>{entry.name}</b>
@@ -573,30 +574,30 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
         <span className="file-row-size">{entry.directory ? "-" : bytes(entry.size)}</span>
         <time className="file-row-modified" dateTime={entry.modifiedAt || undefined}>{fileDate(entry.modifiedAt)}</time>
         <div className="file-actions">
-          {!entry.directory && project && <a title="다운로드" aria-label={`${entry.name} 다운로드`} href={projectFileDownloadUrl(project.id, relativePath, chat?.id)}><Download /></a>}
-          {project && <button type="button" title="이름 바꾸기·옮기기" aria-label={`${entry.name} 이름 바꾸기`} onClick={() => askMove(relativePath, !!entry.directory)}><TextCursorInput /></button>}
-          {project && <button type="button" className="danger" title="삭제" aria-label={`${entry.name} 삭제`} onClick={() => void deleteEntry(relativePath, !!entry.directory)}><Trash2 /></button>}
+          {!entry.directory && project && <a title={t("다운로드")} aria-label={t("{name} 다운로드", { name: entry.name })} href={projectFileDownloadUrl(project.id, relativePath, chat?.id)}><Download /></a>}
+          {project && <button type="button" title={t("이름 바꾸기·옮기기")} aria-label={t("{name} 이름 바꾸기", { name: entry.name })} onClick={() => askMove(relativePath, !!entry.directory)}><TextCursorInput /></button>}
+          {project && <button type="button" className="danger" title={t("삭제")} aria-label={t("{name} 삭제", { name: entry.name })} onClick={() => void deleteEntry(relativePath, !!entry.directory)}><Trash2 /></button>}
         </div>
       </div>;
     })}
-      {!entries.length && <p className="file-list-empty">이 폴더는 비어 있습니다.</p>}
+      {!entries.length && <p className="file-list-empty">{t("이 폴더는 비어 있습니다.")}</p>}
     </div>}
-    {preview && project && <aside className={`file-preview${previewFullscreen ? " is-fullscreen" : ""}`} role={panel ? "region" : "dialog"} aria-modal={panel ? undefined : true} aria-label={`${preview.path} 미리보기`}><div className="git-box-head"><h3>{draft === null ? "미리보기" : "편집"}</h3><div className="file-preview-head-actions">
-      <a title="다운로드" aria-label={`${preview.path} 다운로드`} href={projectFileDownloadUrl(project.id, preview.path, chat?.id)}><Download /></a>
-      {draft === null && isEditable(preview) && <button type="button" title="편집" aria-label={`${preview.path} 편집`} onClick={() => startEdit(preview.content || "", preview.modifiedAt)}><Pencil /></button>}
-      <button type="button" title="이름 바꾸기·옮기기" aria-label={`${preview.path} 이름 바꾸기`} onClick={() => askMove(preview.path, false)}><TextCursorInput /></button>
-      <button type="button" title="경로 복사" aria-label="경로 복사" onClick={() => { copyText(preview.path); setEditStatus("경로를 복사했습니다."); }}><Copy /></button>
-      <button type="button" title={previewFullscreen ? "전체화면 종료" : "전체화면 보기"} aria-label={previewFullscreen ? "전체화면 종료" : "전체화면 보기"} aria-pressed={previewFullscreen} onClick={() => { if (previewFullscreen) dismissFullscreen(); else setPreviewFullscreen(true); }}>{previewFullscreen ? <Minimize2 /> : <Maximize2 />}</button>
-      <button type="button" className="danger" title="삭제" aria-label={`${preview.path} 삭제`} onClick={() => void deleteEntry(preview.path, false)}><Trash2 /></button>
-      <button type="button" title="미리보기 닫기" aria-label="미리보기 닫기" onClick={closePreview}><X /></button>
+    {preview && project && <aside className={`file-preview${previewFullscreen ? " is-fullscreen" : ""}`} role={panel ? "region" : "dialog"} aria-modal={panel ? undefined : true} aria-label={t("{name} 미리보기", { name: preview.path })}><div className="git-box-head"><h3>{draft === null ? t("미리보기") : t("편집")}</h3><div className="file-preview-head-actions">
+      <a title={t("다운로드")} aria-label={t("{name} 다운로드", { name: preview.path })} href={projectFileDownloadUrl(project.id, preview.path, chat?.id)}><Download /></a>
+      {draft === null && isEditable(preview) && <button type="button" title={t("편집")} aria-label={t("{name} 편집", { name: preview.path })} onClick={() => startEdit(preview.content || "", preview.modifiedAt)}><Pencil /></button>}
+      <button type="button" title={t("이름 바꾸기·옮기기")} aria-label={t("{name} 이름 바꾸기", { name: preview.path })} onClick={() => askMove(preview.path, false)}><TextCursorInput /></button>
+      <button type="button" title={t("경로 복사")} aria-label={t("경로 복사")} onClick={() => { copyText(preview.path); setEditStatus(t("경로를 복사했습니다.")); }}><Copy /></button>
+      <button type="button" title={previewFullscreen ? t("전체화면 종료") : t("전체화면 보기")} aria-label={previewFullscreen ? t("전체화면 종료") : t("전체화면 보기")} aria-pressed={previewFullscreen} onClick={() => { if (previewFullscreen) dismissFullscreen(); else setPreviewFullscreen(true); }}>{previewFullscreen ? <Minimize2 /> : <Maximize2 />}</button>
+      <button type="button" className="danger" title={t("삭제")} aria-label={t("{name} 삭제", { name: preview.path })} onClick={() => void deleteEntry(preview.path, false)}><Trash2 /></button>
+      <button type="button" title={t("미리보기 닫기")} aria-label={t("미리보기 닫기")} onClick={closePreview}><X /></button>
     </div></div>
       {preview && <strong>{preview.path}</strong>}
-      {changedOutside && draft !== null && <p className="file-changed" role="status">편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다.<button type="button" onClick={() => { if (confirmDiscard()) void previewFile(preview.path); }}>새 내용 보기</button></p>}
-      {previewLoading ? <p className="muted">불러오는 중...</p> : draft !== null ? <>
-        <textarea className="file-preview-editor" value={draft} onChange={(event) => setDraft(event.target.value)} spellCheck={false} aria-label={`${preview.path} 내용 편집`} />
+      {changedOutside && draft !== null && <p className="file-changed" role="status">{t("편집하는 사이 에이전트나 다른 곳에서 이 파일을 고쳤습니다.")}<button type="button" onClick={() => { if (confirmDiscard()) void previewFile(preview.path); }}>{t("새 내용 보기")}</button></p>}
+      {previewLoading ? <p className="muted">{t("불러오는 중...")}</p> : draft !== null ? <>
+        <textarea className="file-preview-editor" value={draft} onChange={(event) => setDraft(event.target.value)} spellCheck={false} aria-label={t("{name} 내용 편집", { name: preview.path })} />
         <div className="file-edit-actions">
-          <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>{saving ? "저장 중..." : "저장"}</button>
-          <button type="button" disabled={saving} onClick={() => { if (confirmDiscard()) void previewFile(preview.path); }}>취소</button>
+          <button type="button" className="primary" disabled={saving} onClick={() => void saveDraft()}>{saving ? t("저장 중...") : t("저장")}</button>
+          <button type="button" disabled={saving} onClick={() => { if (confirmDiscard()) void previewFile(preview.path); }}>{t("취소")}</button>
           {editStatus && <span className="inline-status">{editStatus}</span>}
         </div>
       </> : preview && project ? <><PreviewContent
@@ -611,13 +612,13 @@ export function FilesView({ project, chat, target, onNavigate, providers, projec
           onLinkLine={(line, target) => onLinkFileLine?.(preview.path, line, target)}
         />
         {editStatus && <p className="inline-status">{editStatus}</p>}
-      </> : <p className="muted">파일을 선택하면 형식에 맞는 미리보기가 표시됩니다.</p>}
+      </> : <p className="muted">{t("파일을 선택하면 형식에 맞는 미리보기가 표시됩니다.")}</p>}
     </aside>}</div>
     {nameDialog && <FileNameDialog
       key={nameDialog.mode}
-      title={nameDialog.mode === "file" ? "새 파일" : nameDialog.mode === "folder" ? "새 폴더" : "이름 바꾸기·옮기기"}
-      hint={nameDialog.mode === "move" ? "경로의 폴더를 고치면 그 폴더로 옮깁니다" : `${directory || "맨 위 폴더"}에 만들 이름`}
-      action={nameDialog.mode === "move" ? "바꾸기" : "만들기"}
+      title={nameDialog.mode === "file" ? t("새 파일") : nameDialog.mode === "folder" ? t("새 폴더") : t("이름 바꾸기·옮기기")}
+      hint={nameDialog.mode === "move" ? t("경로의 폴더를 고치면 그 폴더로 옮깁니다") : t("{folder}에 만들 이름", { folder: directory || t("맨 위 폴더") })}
+      action={nameDialog.mode === "move" ? t("바꾸기") : t("만들기")}
       initial={nameDialog.mode === "move" ? nameDialog.from : ""}
       onSubmit={submitName}
       onDone={(value) => void afterName(value)}

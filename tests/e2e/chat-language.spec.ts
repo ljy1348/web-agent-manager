@@ -64,8 +64,7 @@ const hangul = (scope: Locator): Promise<string[]> => scope.evaluate((root) => {
   const found: string[] = [];
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
   // 접어 둔 자동 메시지의 본문은 AI에게 보낸 원문이라 옮기지 않는다.
-  // TODO(#280): 설정 폴더의 "코드 리뷰" 칸이 번역되어 합쳐지면 아래 section 조건을 지운다.
-  const original = (node: Node): boolean => Boolean(node.parentElement?.closest(".message-automatic > :not(summary)")) || node.parentElement?.closest("section")?.querySelector("h3")?.textContent === "코드 리뷰";
+  const original = (node: Node): boolean => Boolean(node.parentElement?.closest(".message-automatic > :not(summary)"));
   while (walker.nextNode()) if (!original(walker.currentNode)) found.push(walker.currentNode.textContent ?? "");
   for (const element of [root, ...root.querySelectorAll("*")]) for (const name of ["aria-label", "title", "placeholder"]) found.push(element.getAttribute(name) ?? "");
   return [...new Set(found.map((text) => text.trim()).filter((text) => /[가-힣]/.test(text)))];

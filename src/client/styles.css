@@ -1326,6 +1326,7 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 .profile-warnings span { color: var(--warning-text, #92400e); background: rgba(245, 158, 11, .12); border-radius: 999px; padding: 4px 8px; font-size: 12px; }
 .profile-readiness { display: grid; gap: 7px; }
 .profile-readiness > button { display: flex; min-width: 0; justify-content: space-between; gap: 10px; text-align: left; }
+.profile-readiness > button > :first-child { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
 .profile-readiness > button small { overflow: hidden; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
 .profile-readiness > button.ready { border-color: rgba(34, 197, 94, .4); }
 .profile-list section { border-top: 1px solid var(--line); padding-top: 10px; }

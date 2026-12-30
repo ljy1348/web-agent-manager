@@ -479,6 +479,8 @@
   .dash .process-card th:nth-child(3) { width: 66px; }
   .dash .process-card th:nth-child(4) { width: 92px; }
   .dash .process-card th:nth-child(5) { width: 142px; }
+  /* 다른 언어는 단추 이름이 길어 칸을 넓혀야 잘리지 않는다. */
+  html:not([lang="ko"]) .dash .process-card th:nth-child(5) { width: 156px; }
 }
 
 /* 휴대폰 채팅 서랍 위쪽: 새 채팅 하나와 ⋯ 메뉴 */

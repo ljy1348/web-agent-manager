@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { useDialogHistory } from "../../lib/dialog-history";
+import { t } from "../../lib/i18n";
 
 interface FileNameDialogProps {
   title: string;
@@ -40,18 +41,18 @@ export function FileNameDialog({ title, hint, action, initial, onSubmit, onDone,
       await onSubmit(next);
       dismiss(() => onDone(next));
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : "처리하지 못했습니다.");
+      setError(caught instanceof Error ? caught.message : t("처리하지 못했습니다."));
       setBusy(false);
     }
   }
 
   return createPortal(<div className="modal-backdrop" role="presentation">
     <section className="repository-project-dialog" role="dialog" aria-modal="true" aria-label={title} onKeyDown={(event) => { if (event.key === "Escape" && !event.nativeEvent.isComposing && !busy) dismiss(); }}>
-      <header><h2>{title}</h2><button type="button" className="icon-button" aria-label="닫기" disabled={busy} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
+      <header><h2>{title}</h2><button type="button" className="icon-button" aria-label={t("닫기")} disabled={busy} onClick={() => dismiss()}><X size={18} aria-hidden="true" /></button></header>
       <form className="project-form" onSubmit={(event) => void submit(event)}>
         <label>{hint}<input ref={input} value={value} onChange={(event) => setValue(event.target.value)} autoComplete="off" autoCapitalize="off" spellCheck={false} /></label>
         {error && <div className="error" role="alert">{error}</div>}
-        <div className="dialog-actions"><button type="button" disabled={busy} onClick={() => dismiss()}>취소</button><button className="primary" disabled={busy || !value.trim()}>{busy ? "처리 중…" : action}</button></div>
+        <div className="dialog-actions"><button type="button" disabled={busy} onClick={() => dismiss()}>{t("취소")}</button><button className="primary" disabled={busy || !value.trim()}>{busy ? t("처리 중…") : action}</button></div>
       </form>
     </section>
   </div>, document.body);

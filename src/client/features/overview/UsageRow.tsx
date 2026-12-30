@@ -1,6 +1,7 @@
 import React from "react";
-import { formatUsageResetAt, usageErrorLabel, usageWindows } from "../../lib/format";
+import { formatUsageResetAt, usageErrorLabel, usageWindows, usageWindowText } from "../../lib/format";
 import type { Json } from "../../types";
+import { t } from "../../lib/i18n";
 
 // 이만큼 쓰면 곧 막힐 수 있어 색으로 알린다.
 const NEAR_LIMIT_PERCENT = 80;
@@ -30,12 +31,12 @@ export function UsageRow({ item, name, account, accountTitle, checkedText, windo
       {windows.map((window) => {
         const percent = Number(window.usedPercent) || 0;
         return <div className={`usage-window${percent >= NEAR_LIMIT_PERCENT ? " near-limit" : ""}`} key={window.id}>
-          <span title={window.label || undefined}>{windowLabel(item.provider, window)}</span><b>{percent}%</b>
+          <span title={window.label ? usageWindowText(window.label) : undefined}>{windowLabel(item.provider, window)}</span><b>{percent}%</b>
           <div className="meter"><i style={{ width: `${Math.min(100, percent)}%` }} /></div>
-          {window.resetAt && <small>초기화 {formatUsageResetAt(window.resetAt)}</small>}
+          {window.resetAt && <small>{t("초기화 {time}", { time: formatUsageResetAt(window.resetAt) })}</small>}
         </div>;
       })}
-      {!windows.length && !item.error_code && <p className="muted">조회 중</p>}
+      {!windows.length && !item.error_code && <p className="muted">{t("조회 중")}</p>}
       {item.error_code && <p className="usage-note">{usageErrorLabel(item.error_code)}</p>}
     </div>
     {children}

@@ -10,6 +10,7 @@ import ja from "../src/shared/locales/ja";
 import zhCN from "../src/shared/locales/zh-CN";
 import { errorBody, TextError } from "../src/server/core/text-error";
 import { resolveLanguage, serverText, t, tLabel } from "../src/client/lib/i18n";
+import { intervalLabel, weekdayLabel } from "../src/client/lib/schedules";
 import { withNodes } from "../src/client/lib/text-nodes";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
@@ -20,7 +21,15 @@ const TRANSLATED_FOLDERS = [
   "src/client/components",
   "src/client/features/browser",
   "src/client/features/chat",
+  "src/client/features/files",
+  "src/client/features/git",
+  "src/client/features/instructions",
+  "src/client/features/overview",
+  "src/client/features/schedules",
+  "src/client/features/settings",
   "src/client/features/shell",
+  "src/client/features/terminal",
+  "src/client/features/tools",
 ];
 
 function sources(folder: string): string[] {
@@ -104,7 +113,7 @@ describe("여러 언어 바탕(#280)", () => {
 
   it("뜻이 다른 같은 말은 || 뒤에 뜻을 적어 나누고, 한국어 화면에는 앞부분만 보인다", () => {
     expect(t("삭제||파일 상태")).toBe("삭제");
-    expect([en["삭제"], en["삭제||파일 상태"]]).toEqual(["Delete", "Deleted"]);
+    expect([en["삭제"], en["삭제||파일 상태"], en["수정||바꾼 날짜"]]).toEqual(["Delete", "Deleted", "Modified"]);
     // 번역이 없어도 뜻풀이가 화면에 나오지 않는다.
     expect(t("없는 문구||설명")).toBe("없는 문구");
     expect(tLabel("보통")).toBe("보통");
@@ -115,6 +124,12 @@ describe("여러 언어 바탕(#280)", () => {
     const html = (text: string): string => renderToStaticMarkup(createElement("p", null, withNodes(text, { link: createElement("a", null, "L"), scope: "S" })));
     expect(html("{link}에서 {scope}을 고릅니다")).toBe("<p><a>L</a>에서 S을 고릅니다</p>");
     expect(html("Choose {scope} in {link}.")).toBe("<p>Choose S in <a>L</a>.</p>");
+  });
+
+  it("예약 간격과 시각은 한국어 화면에서 전과 같은 글이다", () => {
+    expect([1, 3, 6].map((day) => weekdayLabel(day, "short"))).toEqual(["월", "수", "토"]);
+    expect(weekdayLabel(0, "long")).toBe("일요일");
+    expect([15, 60, 1_440].map(intervalLabel)).toEqual(["15분", "1시간", "1일"]);
   });
 
   it("브라우저 언어 순서에서 지원하는 첫 언어를 고르고, 없으면 영어다", () => {

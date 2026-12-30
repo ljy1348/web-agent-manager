@@ -135,6 +135,11 @@ export function usageWindows(record: Json): Json[] {
   }
 }
 
+// 서버가 한국어로 준 사용량 창 이름("Gemini 5시간", "주간")의 기간을 고른 언어로 바꾼다.
+export function usageWindowText(label: string): string {
+  return label.replace(/5시간/, t("5시간")).replace(/주간/, t("주간"));
+}
+
 // 창 ID 앞부분(예: "gemini-5h"의 "gemini")이 모델 묶음이다. Claude "session"·"weekly_all"과 Codex 창은 묶음이 비어 있다.
 const FIVE_HOUR_WINDOW_ID = /^(?:(.+)[-_])?(?:five_hour|5h|session)$/;
 const WEEKLY_WINDOW_ID = /^(?:(.+?)[-_])?weekly(?:[-_].*)?$/;
