@@ -38,6 +38,8 @@ async function main(): Promise<number> {
     const project = Number(database.prepare("INSERT INTO projects(name, path) VALUES ('caller', ?)").run(folder).lastInsertRowid);
     const chat = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title) VALUES (?, 'claude', 'caller', 'stopped', 'caller')").run(project).lastInsertRowid);
     const ref = `${chat}.${crypto.randomBytes(32).toString("base64url")}`; database.prepare("UPDATE chats SET caller_ref_hash = ? WHERE id = ?").run(crypto.createHash("sha256").update(ref).digest("hex"), chat); database.close();
+    // 전용 브라우저를 받지 않고 이 컴퓨터의 크롬으로 확인한다.
+    await post(`/chats/${chat}/browser/app`, { useInstalled: true }, { cookie, "x-csrf-token": csrfToken });
     const call = (method: string, params: Record<string, unknown>): Promise<string> => new Promise((resolve) => {
       execFile(process.execPath, ["dist/server/scripts/web-agent-manager-agent.js", "call", method, JSON.stringify(params)], { cwd: root, env: { ...env, WEB_AGENT_MANAGER_BRIDGE_SOCKET: path.join(temporary, "data", "web-agent-manager-agent.sock"), WEB_AGENT_MANAGER_CHAT_ID: String(chat), WEB_AGENT_MANAGER_CHAT_REF: ref } }, (error, stdout, stderr) => resolve(error ? `오류: ${stderr}${stdout}` : stdout));
     });
