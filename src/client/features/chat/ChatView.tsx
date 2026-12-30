@@ -944,16 +944,16 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
   function settleToBottom(): void {
     settleTo(() => {
       // 글을 고르는 중이면 미뤄 두고, 놓은 뒤에 이어서 한다(#374).
-      if (textHold.isFrozen()) { missedBottomRef.current = true; return null; }
+      missedBottomRef.current = textHold.isFrozen(); if (missedBottomRef.current) return null;
       return rowVirtualizer.getTotalSize();
     });
   }
   // 고르는 동안 미룬 것이 있을 때만 내려간다. 도구 줄을 펼치느라 누른 것 때문에 읽던 자리가 밀리지 않는다.
   const missedBottomRef = useRef(false);
   useEffect(() => {
-    if (textHold.holding || !missedBottomRef.current) return;
+    if (textHold.frozen || !missedBottomRef.current) return;
     missedBottomRef.current = false; if (!scrollState.userScrolled && scrollParent.current) settleToBottom();
-  }, [textHold.holding]);
+  }, [textHold.frozen]);
   // 모바일(삼성 인터넷 등)에서 스크롤 중 브라우저 주소창이 접히거나 나타나면, 채팅 화면이 쓰는
   // 100dvh(동적 뷰포트 높이) 컨테이너 자체의 실제 픽셀 높이가 바뀐다. 이미 "맨 아래"로 스크롤해둔
   // 상태였다면 스크롤 위치(scrollTop)는 그대로인데 컨테이너만 커져서, 그 차이만큼 아래쪽에 빈 여백이

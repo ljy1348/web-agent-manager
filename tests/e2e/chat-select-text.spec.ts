@@ -128,6 +128,16 @@ test("대화 밖까지 끌어 고르며 굴러가도 가운데 글이 빠지지 
   await page.mouse.move(from.x + 300, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 200, box.y + 60, { steps: 6 }); await page.mouse.move(from.x + 200, box.y - 30, { steps: 6 });
   for (let step = 0; step < 14; step += 1) { await page.mouse.wheel(0, -300); await page.mouse.move(from.x + 200 + step % 2, box.y - 30); await page.waitForTimeout(60); }
   await list.evaluate((element) => { element.scrollTop -= 1_500; }); await page.waitForTimeout(300); await page.mouse.up();
-  const rows = [...new Set([...(await selection(page)).matchAll(/\[(\d+)-/g)].map((found) => Number(found[1])))];
-  expect(rows.length).toBeGreaterThan(8); expect(rows).toEqual(Array.from({ length: rows.length }, (_, index) => 60 - rows.length + index));
+  const picked = async (): Promise<number[]> => [...new Set([...(await selection(page)).matchAll(/\[(\d+)-/g)].map((found) => Number(found[1])))];
+  const rows = await picked(); expect(rows.length).toBeGreaterThan(8); expect(rows).toEqual(Array.from({ length: rows.length }, (_, index) => 60 - rows.length + index));
+  // 놓은 뒤 맨 아래로 돌아오거나 더 위로 올려도 고른 부분은 그대로다.
+  for (const where of ["bottom", "top"]) { await list.evaluate((element, to) => { element.scrollTop = to === "top" ? 0 : element.scrollHeight; }, where); await page.waitForTimeout(500); expect(await picked()).toEqual(rows); }
+});
+
+test("대화 아래로 끌어 고른 뒤 온 새 답변은 섞이지 않고, 옛 글을 올려 보아도 줄을 쌓지 않는다 (#374)", async ({ page }) => {
+  const { push } = await open(page); const list = page.locator(".conversation .messages"); const box = (await list.boundingBox())!; const from = await place(page, "[59-1]");
+  await page.mouse.move(from.x + 4, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 60, box.y + box.height - 20, { steps: 5 }); await page.mouse.move(from.x + 60, box.y + box.height + 30, { steps: 5 }); await page.mouse.up();
+  const picked = await selection(page); expect(picked).toContain("[59-2]"); await push(text(61, 6)); await page.waitForTimeout(600); expect(await selection(page)).toBe(picked);
+  await list.hover(); for (let step = 0; step < 12; step += 1) { await page.mouse.wheel(0, -600); await page.waitForTimeout(40); } await page.waitForTimeout(300);
+  expect(await list.locator("[data-row-key]").count()).toBeLessThan(40); expect(await selection(page)).toBe(picked);
 });
