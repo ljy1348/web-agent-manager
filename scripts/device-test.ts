@@ -31,6 +31,8 @@ async function openAndroid(base: string, app: boolean): Promise<Opened> {
   const serial = process.env.ANDROID_SERIAL; const device = (await _android.devices()).find((item) => !serial || item.serial() === serial);
   if (!device) throw new Error("연결된 안드로이드 기기가 없습니다.");
   if (!app) { const context = await device.launchBrowser(); const [page = await context.newPage(), ...others] = context.pages(); for (const other of others) await other.close(); return { context, page, device, close: async () => { await context.close(); await device.close(); } }; }
+  // 앱이 뒤에 있으면 화면이 멈춰 있어 답하지 않는다.
+  await device.shell("am start -W -n com.webagentmanager.android/.MainActivity");
   const view = await device.webView({ pkg: "com.webagentmanager.android" }, { timeout: 30_000 }); const page = await view.page();
   await page.waitForURL((url) => url.origin === new URL(base).origin, { timeout: 30_000 });
   return { context: page.context(), page, device, close: () => device.close() };
