@@ -63,6 +63,16 @@ export class CredentialVault {
     this.database.prepare("DELETE FROM credential_vault_entries WHERE id = ?").run(id);
   }
 
+  // 번호를 적어 둔 파일이 없거나 깨졌어도 이름으로 찾는다.
+  find(ownerType: "system" | "project", ownerId: string, purpose: string, secretName: string): string | null {
+    return this.database.prepare("SELECT id FROM credential_vault_entries WHERE owner_type = ? AND owner_id = ? AND purpose = ? AND secret_name = ?").pluck().get(ownerType, ownerId, purpose, secretName) as string | undefined ?? null;
+  }
+
+  // 한 곳에서 쓰던 것을 모두 지운다.
+  removeAll(ownerType: "system" | "project", ownerId: string, purpose: string): void {
+    this.database.prepare("DELETE FROM credential_vault_entries WHERE owner_type = ? AND owner_id = ? AND purpose = ?").run(ownerType, ownerId, purpose);
+  }
+
   // 복호화 값은 callback 밖으로 반환하지 못하게 타입을 void로 고정하고 lease 메타데이터만 보존한다.
   async withSecret(id: string, consumer: string, callback: (secret: string) => Promise<void>): Promise<void> {
     const row = this.requireRow(id);

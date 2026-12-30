@@ -6,6 +6,7 @@ import { ZipArchive } from "archiver";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { extractLargeZip } from "../src/server/core/unzip";
 import { DedicatedBrowser, type DedicatedBrowserOptions } from "../src/server/services/dedicated-browser";
+import { plainText } from "../src/shared/i18n";
 
 const URL_ROOT = "https://storage.googleapis.com/chrome-for-testing-public";
 let root = "";
@@ -69,7 +70,7 @@ describe("전용 브라우저 (#355)", () => {
     for (const [options, reason] of cases) {
       const app = create(options); app.download(); await done(app);
       const status = await app.status();
-      expect(status.version, reason).toBeNull(); expect(status.error?.text, reason).toContain(reason);
+      expect(status.version, reason).toBeNull(); expect(status.error && plainText(status.error), reason).toContain(reason);
       expect(fs.existsSync(path.join(root, "browser-app")) ? fs.readdirSync(path.join(root, "browser-app")) : [], reason).toEqual([]);
       expect(app.choose()).toEqual({ file: "/설치된/chrome", own: null, fallback: null });
     }

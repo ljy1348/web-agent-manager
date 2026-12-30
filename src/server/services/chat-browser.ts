@@ -21,6 +21,7 @@ import { addEach, countCookies, hasAll, legacyCookies, parseLoginImport, removeE
 import { DedicatedBrowser } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
 import { TextError } from "../core/text-error";
+import { writeFileAtomic } from "../routes/helpers";
 
 const log = createLogger("browser");
 const SCREEN_CHANGED = "기다리는 동안 화면이 바뀌었습니다. 다시 읽고 시도해 주세요.";
@@ -129,7 +130,7 @@ interface ChatBrowserDependencies {
   // WAM 자신의 주소. 에이전트가 관리자 화면을 열지 못하게 한다.
   ownUrls: readonly string[];
   transport: BrowserTransport;
-  vault: Pick<CredentialVault, "put" | "remove" | "has" | "withSecret">;
+  vault: Pick<CredentialVault, "put" | "remove" | "removeAll" | "find" | "has" | "withSecret">;
   capacity: () => ServerCapacity;
   notifications?: Notifier;
   executable?: () => string | null;
@@ -837,7 +838,7 @@ export class ChatBrowserService {
       executablePath, profile, env: browserEnv(), language: sites.language ?? defaultBrowserLanguage(), findProgram: this.dependencies.findProgram,
       onDownload: () => { const session = this.sessions.get(projectId); if (session) { session.notice = phrase("이 브라우저에서는 아직 파일을 내려받을 수 없습니다."); this.publish(session); } },
     });
-    const saved = await this.savedCookies(projectId, sites);
+    const saved = await this.savedCookies(projectId);
     let launched: LaunchedBrowser | null = null; let kind: BrowserKind = "installed"; let restore: LoginPlan["restore"] = saved.from === "own" ? "all" : "session";
     const broken = this.broken.get(projectId);
     if (own && !(fallback && broken?.version === own && Date.now() < broken.until)) try {
@@ -1240,15 +1241,17 @@ export class ChatBrowserService {
     const value = JSON.stringify({ from: session.kind, cookies: await session.context.cookies() } satisfies SavedCookies);
     const hash = crypto.createHash("sha256").update(value).digest("hex");
     if (hash === session.cookieHash) return;
+    // 번호는 앞 버전이 지울 때만 쓴다. 이 버전은 보관함에서 이름으로 찾는다.
     session.sites.cookieCredential = this.dependencies.vault.put("project", String(session.projectId), "browser", "session-cookies", value);
     session.cookieHash = hash;
     this.writeSites(session);
   }
 
-  private async savedCookies(projectId: number, { cookieCredential: id }: SavedSites): Promise<SavedCookies> {
+  private async savedCookies(projectId: number): Promise<SavedCookies> {
+    const id = this.dependencies.vault.find("project", String(projectId), "browser", "session-cookies");
     // 이 버전은 열자마자 적으므로, 기록이 없으면 앞 버전으로 되돌린 동안 지운 것이거나 처음 여는 것이다.
     let value: unknown = id ? null : [];
-    if (id && this.dependencies.vault.has(id)) try {
+    if (id) try {
       await this.dependencies.vault.withSecret(id, `browser:${projectId}`, async (text) => { value = JSON.parse(text); });
     } catch (error) { log.warn("저장한 로그인을 읽지 못했습니다", { projectId, error }); }
     return Array.isArray(value) ? { from: "old", cookies: value } : value as SavedCookies | null ?? { from: null, cookies: [] };
@@ -1343,15 +1346,14 @@ export class ChatBrowserService {
   private writeSites(session: Session): void { if (!session.launched.attached) this.saveSites(session.projectId, session.sites); }
 
   private saveSites(projectId: number, sites: SavedSites): void {
-    try { fs.writeFileSync(this.sitesFile(projectId), JSON.stringify(sites), { mode: 0o600 }); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }
+    try { writeFileAtomic(this.sitesFile(projectId), JSON.stringify(sites)); } catch (error) { log.warn("브라우저 정보를 저장하지 못했습니다", { error }); }
   }
 
   // 프로필과 저장한 로그인을 지운다. 남은 크롬이 있으면 먼저 닫고, 닫지 못하면 지우지 않는다.
   private async removeProfile(projectId: number): Promise<void> {
     const own = this.ownProfileDir(projectId);
     for (const profile of [this.profileDir(projectId), own]) await closeLeftover(profile);
-    const { cookieCredential, imported, legacy } = this.readSites(projectId);
-    for (const credential of [cookieCredential, ...Object.values(imported ?? {}).map((item) => item.credential), ...Object.values(legacy ?? {})]) if (credential) this.dependencies.vault.remove(credential);
+    this.dependencies.vault.removeAll("project", String(projectId), "browser");
     // 프로젝트의 폴더가 남아 있어야 지우다 멈춘 것을 다시 찾는다.
     for (const profile of [`${own}.part`, own, this.profileDir(projectId)]) await removeFolder(profile);
   }

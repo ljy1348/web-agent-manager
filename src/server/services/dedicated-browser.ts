@@ -5,7 +5,7 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { BrowserApp } from "../../shared/browser";
 import { createLogger } from "../core/logger";
-import { TextError } from "../core/text-error";
+import { errorValue, TextError } from "../core/text-error";
 import { extractLargeZip } from "../core/unzip";
 import { findBrowserExecutable } from "./browser-rules";
 import { probeBrowser } from "./browser-launch";
@@ -80,7 +80,7 @@ export class DedicatedBrowser {
     this.job = { received: 0, checking: false }; this.error = null;
     void this.install().catch((error: unknown) => {
       log.warn("전용 브라우저를 준비하지 못했습니다", { error });
-      this.error = error instanceof TextError ? error.localized : new TextError("전용 브라우저를 받지 못했습니다: {reason}", { reason: error instanceof Error ? error.message : String(error) }).localized;
+      this.error = new TextError("전용 브라우저를 받지 못했습니다: {reason}", { reason: errorValue(error) }).localized;
     }).finally(() => { this.job = null; });
   }
 
