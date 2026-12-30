@@ -79,6 +79,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         essay: `<article>${"긴 상품 설명입니다. ".repeat(900)}<p>합계 <b id="price">12,000원</b></p></article><button class="x">결제하기</button>`,
         // 합계 뒤에 적립금이 여럿 있고, 배송 방법은 이름표와 칸의 이름으로 두 번 읽힌다.
         points: `<p>총 결제금액 <b id="price">52,000원</b></p><label><input type="radio" name="ship">새벽배송 5,000원</label><label><input type="radio" name="ship">일반배송 3,000원</label><ul><li>구매적립 520원</li><li>리뷰적립 150원</li><li>추가적립 1,040원</li><li>최대 5,000원</li></ul><p>${"약관에 동의합니다. ".repeat(20)}</p><button class="x">결제하기</button>`,
+        drift: `<p>낼 돈 <b id="price">52,000원</b></p><ul id="list">${["구매적립 520원", "리뷰적립 150원", "추가적립 1,040원", "카드적립 300원", "등급적립 700원"].map((text) => `<li>${text}</li>`).join("")}</ul><p>${"약관에 동의합니다. ".repeat(60)}</p><button class="x">결제하기</button>`,
         editor: `<div id="memo" contenteditable>결제 모듈 배포했습니다</div><div contenteditable>상품 안내 12,000원 <button class="x" contenteditable="false">결제하기</button></div>`,
         veil: `<h1>운동화 89,000원</h1><button class="x">구매하기</button><div id="veil" style="position:fixed;inset:0"></div>`,
         enter: `<input id="money" aria-label="충전 금액" value="50000" onkeydown="if (event.key === 'Enter') document.title = '눌림'">`,
@@ -291,10 +292,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
 
   outside("늦게 받은 허용은 물었던 단추와 그때의 금액에만 쓴다 (#346)", async () => {
     // 요청이 먼저 돌아간 뒤에 허용하고, 사이에 다른 일을 한 다음 다시 부른다.
-    const late = async (scene: string, between: (page: any) => Promise<unknown>, index = 0): Promise<string> => {
+    const late = async (scene: string, between: (page: any, again: () => Promise<void>) => Promise<unknown>, index = 0): Promise<string> => {
       const { page, session, click } = await openScene(scene); const act = click(".x"); await until(() => last().approval?.kind === "action"); const { id } = last().approval!;
       for (const settle of session.approval.settle.splice(0)) settle(); expect(await act).toBe("waiting_for_user");
-      await between(page); service.decide(1, id, true, 1);
+      // 허용하기 전에 같은 요청을 다시 부른다.
+      const again = async (): Promise<void> => { const call = click(".x", index); await until(() => session.approval.settle.length > 0); expect(last().approval!.id).toBe(id); for (const settle of session.approval.settle.splice(0)) settle(); expect(await call).toBe("waiting_for_user"); };
+      await between(page, again); service.decide(1, id, true, 1);
       const retry = click(".x", index); const asked = until(() => last().approval && last().approval!.id !== id).then(() => "새로 물음", () => "");
       const result = await Promise.race([retry, asked]); if (result === "새로 물음") { await allow("action", false); await retry; expect(await page.title(), scene).toBe("그대로"); } return result;
     };
@@ -302,6 +305,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(await late("pay", nothing)).toBe("눌림"); expect(await late("order", nothing)).toBe("눌림");
     expect(await late("fares", nothing, 1)).toBe("새로 물음");
     expect(await late("pay", async (page) => service.agentAct(1, { action: "type", ref: await refAt(page, "#sum"), text: "9000000" }))).toBe("새로 물음");
+    // 다시 부른 사이 금액이 늘어 카드에 적을 것이 달라졌어도, 사용자가 본 카드의 금액이 바뀌면 묻는다.
+    expect(await late("drift", async (page, again) => { await page.evaluate(() => { document.querySelector("#list")!.insertAdjacentHTML("beforeend", "<li>앱적립 100원</li>"); }); await again(); await page.evaluate(() => { document.querySelector("#price")!.textContent = "152,000원"; }); })).toBe("새로 물음");
   }, 60_000);
 
   outside("카드 정보는 사이트마다 한 번만 묻고, 비밀번호는 사용자가 넣는다 (#346)", async () => {

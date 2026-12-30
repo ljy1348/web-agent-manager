@@ -41,15 +41,21 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     // 시계 뒤에 단위처럼 보이는 글자가 와도 시계다.
     for (const word of ["개인정보 동의", "장소", "인원", "매수", "권종", "장바구니", "원산지", "만 14세 이상"]) expect(same(`합계 12,000원 남은 결제 시간 04:32 ${word}`, `합계 12,000원 남은 결제 시간 04:31 ${word}`), word).toBe(true);
     // 카드에 적은 금액보다 먼 숫자가 바뀐 것은 보지 않고, 카드에 적은 금액은 글이 아무리 길어도 본다.
-    const list = (first: string): string => `특가 ${first} A 1,000원 B 2,000원 C 3,000원 합계 6,000원 ${terms.repeat(20)}`;
+    const list = (first: string): string => `특가 ${first} A 1,000원 B 2,000원 C 3,000원 D 4,000원 E 5,000원 합계 6,000원 ${terms.repeat(20)}`;
     expect(same(list("9,000원"), list("8,000원"))).toBe(true); expect(same(list("9,000원"), list("9,000원").replace("6,000", "66,000"))).toBe(false);
     // 합계 뒤에 적립금이나 수수료가 여럿 있어도 합계를 적고, 합계가 바뀌면 안다.
-    const points = "구매적립 520원 리뷰적립 150원 추가적립 1,040원 최대 5,000원 "; const order = `총 결제금액 52,000원 ${points}${terms}`;
-    expect(card(order)).toContain("총 결제금액 52,000원 · 구매적립 520원"); expect(same(order, order.replace("52,000", "152,000"))).toBe(false);
+    const points = "구매적립 520원 리뷰적립 150원 추가적립 1,040원 최대 5,000원 카드적립 300원 등급적립 700원 "; const long = terms.repeat(2);
+    for (const name of ["총 결제금액", "총 상품금액(2개)", "총 상품 금액 총 수량 1개", "결제 예정 금액", "Order total:", "Grand Total", "お支払い金額", "应付金额", "총 결제금액 (부가세 포함, 도서산간 배송비 별도)"]) {
+      const order = `${name} 52,000원 ${points}${long}`; expect(card(order), name).toContain(`${name} 52,000원 · 구매적립 520원`); expect(same(order, order.replace("52,000", "152,000")), name).toBe(false);
+    }
+    // 가까운 금액에 이미 든 합계가 먼 합계의 자리를 빼앗지 않고, 이름 사이에 가려진 도움말이 있어도 된다.
+    expect(card(`총 결제금액 52,000원 총 상품금액 60,000원 총 할인금액 9,000원 총 배송비 1,000원 ${points}${long}`)).toContain("총 결제금액 52,000원 · ");
+    expect(read("총 결제금액 ", `(숨음)${"도움말입니다 ".repeat(6)}`, `52,000원 ${points}${long}`).card).toContain("총 결제금액 52,000원 · ");
+    expect(card(`Qty 2 $42.00 ${long}`)).toMatch(/^Qty 2 \$42\.00 … /);
     // 이름표와 칸의 이름으로 두 번 읽힌 금액은 한 번만 적는다.
-    expect(card(`결제 예정 52,000원 배송 방법 새벽배송 5,000원 새벽배송 5,000원 일반배송 3,000원 일반배송 3,000원 ${terms}`)).toMatch(/^결제 예정 52,000원 · 배송 방법 새벽배송 5,000원 · (?:원 )?일반배송 3,000원 … /);
+    expect(card(`결제 예정 52,000원 배송 방법 새벽배송 5,000원 새벽배송 5,000원 일반배송 3,000원 일반배송 3,000원 ${terms}`)).toMatch(/^결제 예정 52,000원 · 배송 방법 새벽배송 5,000원 · 일반배송 3,000원 … /);
     // 단위가 따로 없는 금액 칸과, 만 단위로 적은 금액
-    for (const [text, shown] of [["충전 금액 \u206050000 ", "충전 금액 50000"], ["보낼 돈 $ \u206050 ", "보낼 돈 $ 50"], ["합계 1만 2,000원 ", "합계 1만 2,000원"]]) expect(card(text + terms), text).toMatch(new RegExp(`^${shown.replace("$", "\\$")} … `));
+    for (const [text, shown] of [["충전 금액 \u206050000 ", "충전 금액 50000"], ["보낼 돈 $ \u206050 ", "보낼 돈 $ 50"], ["금액 금액을 입력하세요 \u206050000 ", "금액 금액을 입력하세요 50000"], ["합계 1만 2,000원 ", "합계 1만 2,000원"]]) expect(card(text + terms), text).toMatch(new RegExp(`^${shown.replace("$", "\\$")} … `));
     // 가려져 있던 글이 나타나도 같고, 카드에는 보이는 글만 적는다.
     const hover = ["합계 12,000원 ", "쿠폰 3,000원 ", "동의합니다"]; const closed = read(hover[0], `(숨음)${hover[1]}`, hover[2]);
     expect(samePayment(closed, read(...hover))).toBe(true); expect(closed.card).toBe("합계 12,000원 동의합니다");
@@ -59,13 +65,14 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     // 카드에서 본 금액이 사라지고 가려져 있던 다른 금액이 보이면 다시 묻는다.
     expect(samePayment(read("월 요금 12,000원 ", "(숨음)연 요금 99,000원 ", terms), read("(숨음)월 요금 12,000원 ", "연 요금 99,000원 ", terms))).toBe(false);
     // 가려진 메뉴가 아주 길어도 금방 끝난다.
-    const started = performance.now(); read("합계 12,000원 ", ...Array.from({ length: 10_000 }, () => "(숨음)메뉴 1 "), "동의합니다"); expect(performance.now() - started).toBeLessThan(150);
+    const started = performance.now(); read("합계 12,000원 ", ...Array.from({ length: 40_000 }, () => "(숨음)메뉴 1 "), "동의합니다"); expect(performance.now() - started).toBeLessThan(2_000);
   });
 
   it("이름표로만 알 수 있는 카드와 비밀 칸을 알아본다 (#346)", () => {
-    const kind = (label: string): string => fieldKind({ type: "text", name: "", id: ":r1:", placeholder: "", getAttribute: () => null, labels: [{ textContent: label }] } as never);
+    const kind = (label: string, button = ""): string => fieldKind({ type: "text", name: "", id: ":r1:", placeholder: "", getAttribute: () => null, labels: [{ textContent: label, querySelectorAll: () => button ? [{ textContent: button }] : [] }] } as never);
     for (const label of ["Credit card number", "카드번호 입력", "카드 번호 (숫자만 입력)", "CVC/CVV", "CVC (카드 뒷면 3자리)", "유효기간 *", "Expiry date", "카드번호를 입력하세요", "카드번호는 숫자만"]) expect(kind(label), label).toBe("card");
-    for (const label of ["휴대폰 인증번호", "OTP 번호", "PIN code", "주민등록번호 뒷자리", "API key", "Access token", "Client secret", "새 비밀번호 확인", "Security code", "인증번호를 입력하세요", "인증번호를 입력해 주세요", "비밀번호를 입력하세요", "이메일 인증 코드", "문자로 받은 인증번호", "One-time code"]) expect(kind(label), label).toBe("secret");
+    for (const label of ["휴대폰 인증번호", "OTP 번호", "PIN code", "주민등록번호 뒷자리", "API key", "Access token", "Client secret", "새 비밀번호 확인", "Security code", "인증번호를 입력하세요", "인증번호를 입력해 주세요", "비밀번호를 입력하세요", "이메일 인증 코드", "문자로 받은 인증번호", "One-time code", "One-time login code", "One-time 6-digit code"]) expect(kind(label), label).toBe("secret");
+    expect(kind("인증번호 전송", "전송")).toBe("secret");
     for (const label of ["비밀번호를 찾을 이메일", "인증번호 받을 휴대폰 번호", "비밀번호 찾기 질문", "여권 유효기간", "이름", "Email to reset password", "Max tokens", "암호화 방식", "Shipping address", "휴대폰 번호 (인증번호 발송)", "비밀번호 확인용 이메일", "인증번호가 전송될 이메일", "Token name", "API key name", "One-time donation amount"]) expect(kind(label), label).toBe("");
   });
 

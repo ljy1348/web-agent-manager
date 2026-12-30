@@ -659,10 +659,11 @@ export class ChatBrowserService {
     for (let turn = 0; turn < 3; turn += 1) {
       const asked = info; let granted: PressInfo | null = null;
       if (paymentIn(asked).length) {
-        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id}`, asked, again);
+        const card = { info: asked };
+        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id}`, card, again);
         if (waiting) return waiting;
         // 자동 허용으로 지나간 것은 사용자가 허용한 것이 아니다. 누르기 전에 끄면 다시 묻는다.
-        granted = this.isAuto(chatId) ? null : asked; again = granted !== null;
+        granted = this.isAuto(chatId) ? null : card.info; again = granted !== null;
       }
       try { return await press((now) => { info = now; return (!now.id || now.id === id) && (!paymentIn(now).length || this.isAuto(chatId) || granted !== null && samePress(granted, now)); }); } catch (error) {
         // 마우스를 올리면 나타난 결제 단추이거나, 그사이 자동 허용이 꺼졌거나, 답하는 동안 상품이나 금액이 바뀌었다. 바뀐 내용으로 다시 묻는다.
@@ -673,14 +674,14 @@ export class ChatBrowserService {
   }
 
   // 허용되면 null을, 아직이거나 거절되면 에이전트에게 돌려줄 답을 준다.
-  // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 key와 결제 내용(payment)으로 구별한다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다. again은 방금 허용한 것이 바뀌어 다시 묻는다는 뜻이다.
-  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: PressInfo | null = null, again = false): Promise<AgentBrowserResult | null> {
+  // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 key와 결제 내용(payment)으로 구별한다. 허용되면 payment에 사용자가 본 카드의 내용을 담는다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다. again은 방금 허용한 것이 바뀌어 다시 묻는다는 뜻이다.
+  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: { info: PressInfo } | null = null, again = false): Promise<AgentBrowserResult | null> {
     // 기다리는 동안 자동 허용을 켜거나 끌 수 있어, 물을 때마다 지금 상태를 본다(#346).
     if (this.isAuto(request.chatId)) return null;
     const signature = JSON.stringify([request.chatId, request.kind, request.site, key]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
-    const same = waiting?.signature === signature && (!payment || waiting.payment !== null && samePress(waiting.payment, payment));
+    const same = waiting?.signature === signature && (!payment || waiting.payment !== null && samePress(waiting.payment, payment.info));
     const stale = Boolean(same && waiting.look && !await this.sameLook(session, waiting.look));
     const look = request.kind === "action" ? session.readAt.get(request.chatId) ?? null : null;
     let approval = session.approval;
@@ -691,7 +692,7 @@ export class ChatBrowserService {
       const replaced = again || approval && !approval.decision && approval.expiresAt >= Date.now();
       this.dropApproval(session);
       const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(request.chatId) as { title: string | null } | undefined;
-      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, payment, settle: [] };
+      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, payment: payment?.info ?? null, settle: [] };
       session.approval = approval;
       this.publish(session);
       // 방금 허용한 사용자에게 바뀐 카드를 다시 보일 때는 알리지 않는다.
@@ -708,7 +709,7 @@ export class ChatBrowserService {
     if (this.isAuto(request.chatId) || request.kind === "site" && session.allowedSites.has(`${request.chatId} ${request.site}`)) return null;
     if (session.approval !== approval) return session.paused ? { status: "stopped", message: "사용자가 요청을 멈췄습니다." } : { status: "waiting_for_user", message: "로그인이나 화면이 바뀌어 앞선 승인 요청을 거뒀습니다. 같은 요청을 다시 부르면 사용자에게 다시 묻습니다." };
     if (!approval.decision) return { status: "waiting_for_user", message: `사용자의 승인을 기다립니다(${request.summary}). 사용자에게 WAM의 브라우저에서 확인해 달라고 알리고, 승인되면 같은 요청을 다시 부르세요.` };
-    session.approval = null;
+    session.approval = null; if (payment && approval.payment) payment.info = approval.payment;
     this.publish(session);
     return approval.decision === "allow" ? null : { status: "denied", message: "사용자가 거절했습니다. 다른 방법으로 우회하지 말고 사용자에게 물어보세요." };
   }
