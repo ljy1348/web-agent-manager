@@ -251,19 +251,51 @@ test.describe("터치가 있는 휴대폰 화면", () => {
   });
 });
 
-test("선택을 다른 줄로 옮긴 뒤 앞줄 높이가 달라져도 새로 고른 줄이 제자리에 남는다 (#374)", async ({ page }) => {
-  await open(page);
-  // 선택을 해제하지 않고 옆 문단을 바로 고른다.
-  const pick = (id: number) => page.locator(`[data-row-key="m${id}"] p`).nth(1).evaluate((p) => {
-    document.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 6);
+// 앞줄을 늘리고, 목록이 보정하기 직전에 고른 글이 대화 상자 아래로 완전히 밀렸는지 읽는다.
+async function growAbove(page: Page, growth: number): Promise<boolean> {
+  return page.locator('[data-row-key="m58"]').evaluate(async (row, px) => {
+    row.style.paddingBottom = `${px}px`;
+    const top = document.getSelection()!.getRangeAt(0).getBoundingClientRect().top;
+    const bottom = row.closest(".messages")!.getBoundingClientRect().bottom;
+    await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    return top >= bottom;
+  }, growth);
+}
+
+for (const growth of [60, 900]) {
+  test(`선택을 옮긴 뒤 앞줄이 ${growth}px 늘어도 새로 고른 글이 제자리에 남는다 (#374)`, async ({ page }) => {
+    await open(page);
+    // 선택을 해제하지 않고 옆 문단을 바로 고른다.
+    const pick = (id: number) => page.locator(`[data-row-key="m${id}"] p`).nth(1).evaluate((p) => new Promise<void>((resolve) => {
+      document.addEventListener("selectionchange", () => resolve(), { once: true });
+      document.getSelection()!.setBaseAndExtent(p.firstChild!, 0, p.firstChild!, 6);
+    }));
+    await pick(58); expect(await selection(page)).toBe("[58-1]");
+    await pick(59); expect(await selection(page)).toBe("[59-1]");
+    await expect(page.getByText("[59-1]")).toBeInViewport();
+    const before = await place(page, "[59-1]");
+    const outside = await growAbove(page, growth);
+    if (growth === 900) expect(outside).toBe(true);
+    expect(Math.abs((await place(page, "[59-1]")).y - before.y)).toBeLessThanOrEqual(1);
+    expect(await selection(page)).toBe("[59-1]");
+    if (growth === 900) await page.screenshot({ path: "artifacts/374-large-resize.png" });
   });
-  await pick(58); await expect.poll(() => selection(page)).toBe("[58-1]");
-  await page.waitForTimeout(100);
-  await pick(59); await expect.poll(() => selection(page)).toBe("[59-1]");
-  const before = await place(page, "[59-1]");
-  await page.locator('[data-row-key="m58"]').evaluate((row) => { row.style.paddingBottom = "60px"; });
-  await page.waitForTimeout(400);
-  expect(Math.abs((await place(page, "[59-1]")).y - before.y)).toBeLessThanOrEqual(1);
+}
+
+test("직접 스크롤해 고른 글을 벗어나면 앞줄이 크게 늘어도 읽던 자리에 머문다 (#374)", async ({ page }) => {
+  await open(page);
+  const from = await place(page, "[59-1]");
+  await page.mouse.move(from.x + 2, from.y + 8); await page.mouse.down();
+  await page.mouse.move(from.x + 200, from.y + 8, { steps: 5 }); await page.mouse.up();
+  const picked = await selection(page); expect(picked).toContain("59-1]");
+  // 57번을 방금 고른 59번의 자리로 옮긴다.
+  await page.mouse.wheel(0, (await place(page, "[57-1]")).y - from.y);
+  await expect(page.getByText("[59-1]")).not.toBeInViewport();
+  await expect(page.getByText("[57-1]")).toBeInViewport();
+  const before = await place(page, "[57-1]");
+  await growAbove(page, 900);
+  expect(Math.abs((await place(page, "[57-1]")).y - before.y)).toBeLessThanOrEqual(1);
+  expect(await selection(page)).toBe(picked);
 });
 
 test("창 밖에서 마우스를 놓고 돌아오면 멈췄던 따라가기가 풀린다 (#374)", async ({ page }) => {

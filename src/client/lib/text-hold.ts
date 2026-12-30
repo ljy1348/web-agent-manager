@@ -61,17 +61,21 @@ function preserveOffsets(box: HTMLElement | null): (() => void) | undefined {
 // 브라우저의 선택 범위 하나로 문서에 남길 줄과 화면에서 제자리에 둘 줄을 정한다(#374).
 export function useTextHold(box: RefObject<HTMLElement | null>, owner: string) {
   const [frozen, setFrozen] = useState(false);
+  const lastVisible = useRef<{ row: HTMLElement; scrollTop: number } | null>(null);
   const pressed = useRef<HTMLElement | null>(null);
   const click = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const restore = preserveOffsets(box.current);
   useLayoutEffect(() => { restore?.(); });
 
   // 고른 글이 보이는 경우에만 화면을 붙든다. 양 끝이 화면 밖이어도 가운데 줄을 쓸 수 있다.
-  const anchor = (): HTMLElement | null => {
+  const anchor = (beforeResize = false): HTMLElement | null => {
     const element = box.current;
     if (!element) return null;
     const picked = selected(element);
     if (!picked) return pressed.current ?? (click.current === undefined ? null : element);
+    // 높이를 잴 때는 글이 이미 밀려나 있을 수 있다. 스크롤과 선택이 유지된 줄만 이전 위치를 기준으로 삼는다.
+    const previous = lastVisible.current;
+    if (beforeResize && previous?.scrollTop === element.scrollTop && picked.rows.includes(previous.row)) return previous.row;
     const view = element.getBoundingClientRect();
     const rect = picked.range.getBoundingClientRect();
     if (rect.bottom <= view.top || rect.top >= view.bottom) return null;
@@ -80,20 +84,25 @@ export function useTextHold(box: RefObject<HTMLElement | null>, owner: string) {
       return bounds.bottom > view.top && bounds.top < view.bottom;
     }) ?? null;
   };
-  // 목록이 높이를 맞추는 바로 그때 보이는 줄을 읽는다.
-  const anchorIndex = (): number | undefined => {
-    const index = anchor()?.closest<HTMLElement>("[data-index]")?.dataset.index;
-    return index === undefined ? undefined : Number(index);
+  // 앞에 메시지가 붙으면 줄 번호가 달라지므로 높이를 맞출 때 요소에서 다시 읽는다.
+  const resizeAnchorIndex = (): number | undefined => {
+    const target = anchor(true);
+    if (!target) return undefined;
+    return Number(target.closest<HTMLElement>("[data-index]")?.dataset.index ?? 0);
   };
   // 답변을 따라갈 수 있는지 화면을 움직이기 직전에 확인한다.
   const isFrozen = (): boolean => anchor() !== null;
-  // 선택이나 대화 상자 크기가 바뀌면 따라가기 상태도 갱신한다.
-  const check = (): void => setFrozen(isFrozen());
+  // 선택, 스크롤, 대화 상자가 바뀔 때 현재 보이는 줄만 기억한다. 선택 범위는 브라우저에서 읽는다.
+  const check = (): void => {
+    const row = anchor();
+    lastVisible.current = row && box.current ? { row, scrollTop: box.current.scrollTop } : null;
+    setFrozen(row !== null);
+  };
   // 두 번 누르기를 기다리던 일을 취소한다.
   const clearClick = (): void => { clearTimeout(click.current); click.current = undefined; };
   // 전송하거나 채팅이 바뀌면 다른 곳의 선택은 건드리지 않고 즉시 놓는다.
   const release = (): void => {
-    clearClick(); pressed.current = null;
+    clearClick(); pressed.current = null; lastVisible.current = null;
     selected(box.current)?.selection.removeAllRanges();
     setFrozen(false);
   };
@@ -159,5 +168,5 @@ export function useTextHold(box: RefObject<HTMLElement | null>, owner: string) {
     for (let i = first; i <= last; i++) kept.add(i);
     return [...kept].sort((a, b) => a - b);
   };
-  return { frozen, isFrozen, anchorIndex, withHeldRows, check, release };
+  return { frozen, isFrozen, resizeAnchorIndex, withHeldRows, check, release };
 }

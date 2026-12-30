@@ -816,7 +816,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   }, [busy, visibleMessages]);
   const textHold = useTextHold(scrollParent, `${selectedChat?.id ?? ""} ${terminalMode}`);
   scrollState.releaseText = textHold.release;
-  const frozen = textHold.isFrozen();
+  const frozen = textHold.resizeAnchorIndex() !== undefined;
   const listScrollTop = useRef<number | null>(null);
   const rowVirtualizer = useVirtualizer({
     count: visibleMessages.length,
@@ -841,8 +841,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     },
     initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
   });
-  // 잡고 있는 줄이 보이면, 그 위의 줄이 늘거나 줄어도 그 줄이 제자리에 있게 맞춘다. 보이지 않으면 평소대로 맞춘다.
-  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => row.index < (textHold.anchorIndex() ?? 0) : undefined;
+  // 다시 그리지 않고도 선택을 옮길 수 있어 높이가 바뀌기 직전의 기준 줄을 매번 확인한다.
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => row.index < (textHold.resizeAnchorIndex() ?? 0) : undefined;
   useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
   // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
   useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
