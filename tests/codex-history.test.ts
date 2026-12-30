@@ -478,7 +478,7 @@ describe("Codex 세션 기록 파싱", () => {
       "› Explain this codebase",
     ].join("\n");
     const hint = new CodexAdapter().detectApproval(screen);
-    expect(hint?.requestType).toBe("rate_limit_options");
+    expect(hint?.requestType).toBe("session_limit_notice");
     expect(hint?.summary).toContain("try again at 2:15 PM");
   });
 
@@ -491,7 +491,7 @@ describe("Codex 세션 기록 파싱", () => {
       "› Improve documentation in @filename",
     ].join("\n");
     const hint = new CodexAdapter().detectApproval(screen);
-    expect(hint?.requestType).toBe("rate_limit_options");
+    expect(hint?.requestType).toBe("session_limit_notice");
     expect(hint?.summary).toContain("Jul 13th, 2026 12:14 AM");
   });
 
@@ -513,8 +513,15 @@ describe("Codex 세션 기록 파싱", () => {
       "  Enter to confirm · Esc to cancel",
     ].join("\n");
     const adapter = new CodexAdapter();
+    expect(adapter.detectApproval(screen)?.requestType).toBe("rate_limit_options");
     expect(adapter.resolveRateLimitInput("accept", screen)).toBe("1\r");
     expect(adapter.resolveRateLimitInput("acceptForSession", screen)).toBe("2\r");
+  });
+
+  it("한도 안내 뒤에 글을 보냈으면 지난 안내로 보고, 쓰던 글이 바뀌어도 같은 안내로 본다 (#362)", () => {
+    const adapter = new CodexAdapter(); const notice = "■ You've hit your usage limit. Upgrade to Pro, or try again at 2:15 PM.";
+    expect(adapter.detectApproval([notice, "", "› 이어서 해 줘", "", "• 마쳤습니다.", "", "› Explain this codebase"].join("\n"))).toBeNull();
+    for (const draft of ["Explain this codebase", "쓰던 글"]) expect(adapter.detectApproval([notice, "", `› ${draft}`, "", "  gpt-6.2-sol high · ~/work"].join("\n"))).toEqual({ requestType: "session_limit_notice", summary: notice });
   });
 
   it("코드·diff에 포함된 try again 문자열은 사용량 한도 화면으로 오인하지 않는다", () => {

@@ -755,23 +755,24 @@ const TRY_AGAIN_TIME_PATTERN = /\btry again at\s+\d{1,2}(?::\d{2})?\s*(?:am|pm)?
 const TRY_AGAIN_DATE_PATTERN = /\btry again at\s+[A-Za-z]{3,9}\s+\d{1,2}(?:st|nd|rd|th)?,?\s+\d{4}\s+\d{1,2}:\d{2}\s*(?:am|pm)\b/i;
 
 // Codex가 실제 한도 화면으로 찍은 최신 "try again at" 오류인지 판정한다.
+// 안내 뒤에 사용자가 글을 보냈으면 지난 안내다(#362).
 function detectCodexUsageLimit(tailLines: string[]): string | null {
-  let limitIndex = -1;
+  let limitIndex = -1; let limitEnd = tailLines.length;
   for (let index = tailLines.length - 1; index >= 0; index -= 1) {
     if (!/^\s*■?\s*you['’]ve hit your usage limit\b/i.test(tailLines[index])) continue;
     // 긴 안내는 여러 줄로 접힌다. 다음 빈 줄까지를 한 문장으로 본다(#227).
     const end = tailLines.findIndex((line, at) => at > index && !line.trim());
     const notice = tailLines.slice(index, end < 0 ? undefined : end).map((line) => line.trim()).join(" ");
-    if (TRY_AGAIN_TIME_PATTERN.test(notice) || TRY_AGAIN_DATE_PATTERN.test(notice) || /\btry again later\b/i.test(notice)) limitIndex = index;
+    if (TRY_AGAIN_TIME_PATTERN.test(notice) || TRY_AGAIN_DATE_PATTERN.test(notice) || /\btry again later\b/i.test(notice)) { limitIndex = index; if (end >= 0) limitEnd = end; }
     break;
   }
   if (limitIndex < 0) return null;
   const afterLimit = tailLines.slice(limitIndex + 1);
   const promptIndex = afterLimit.findIndex((line) => /^\s*›\s+\S/.test(line));
-  if (promptIndex < 0) return null;
+  if (promptIndex < 0 || afterLimit.slice(promptIndex + 1).some((line) => /^\s*›\s+\S/.test(line))) return null;
   const latest = afterLimit.slice(promptIndex).join("\n");
   if (/(?:esc|ctrl-c).*(?:interrupt|cancel|stop)|working\s*\(|thinking|generating|running command|executing|applying patch/i.test(latest)) return null;
-  return tailLines.slice(limitIndex).join("\n").trim();
+  return tailLines.slice(limitIndex, limitEnd).join("\n").trim();
 }
 
 interface CodexChoiceOption {
@@ -1163,8 +1164,11 @@ export class CodexAdapter implements ProviderAdapter {
   detectApproval(output: string): ApprovalHint | null {
     if (this.readStartupBlocker(output)) return null;
     const tailLines = stripAnsi(output).slice(-5000).replace(/\s+$/, "").split("\n").slice(-15);
+    const limitMenu = parseCodexChoiceMenu(output);
+    if (limitMenu && /^\s*■?\s*you['’]ve hit your usage limit\b/im.test(limitMenu.summary) && limitMenu.options.some((option) => /\bwait\b|try again/i.test(option.label))) return { requestType: "rate_limit_options", summary: limitMenu.summary };
+    // 번호를 고르는 화면이 아니면 입력창은 그대로 쓸 수 있다. 막지 않고 한도 대기로만 올린다(#362).
     const usageLimitSummary = detectCodexUsageLimit(tailLines);
-    if (usageLimitSummary) return { requestType: "rate_limit_options", summary: usageLimitSummary };
+    if (usageLimitSummary) return { requestType: "session_limit_notice", summary: usageLimitSummary };
     if (/approaching rate limits/i.test(tailLines.join("\n"))) {
       const switchMenu = parseCodexChoiceMenu(output, CODEX_SELECT_FOOTER);
       if (switchMenu && /approaching rate limits/i.test(switchMenu.summary)) return { requestType: "model_switch_prompt", summary: switchMenu.summary.trim() };
