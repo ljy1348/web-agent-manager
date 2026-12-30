@@ -9,7 +9,7 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
-import { isDrawnForShot, StillFrames } from "./browser-still";
+import { StillFrames } from "./browser-still";
 import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
 import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
@@ -51,6 +51,8 @@ const DIALOG_LIFE_MS = 2 * 60_000;
 const FRAME_GAP_MS = 30;
 // 크기를 바꾼 뒤 배치가 끝나기를 기다렸다가 장면의 크기를 확인한다.
 const FRAME_CHECK_MS = 100;
+// 앞선 찍기나 다시 켠 뒤의 첫 장면을 기다리는 가장 긴 시간. 보통은 0.1초 안에 온다.
+const CAST_PATIENCE_MS = 1_500;
 // 비밀번호를 넣은 뒤 이어서 열린 사이트도 로그인한 곳으로 본다(다른 서비스 계정으로 로그인).
 const LOGIN_FOLLOW_MS = 2 * 60_000;
 const BROWSER_MEMORY = 700 * 1024 * 1024;
@@ -1086,9 +1088,9 @@ export class ChatBrowserService {
     await session.stopFrames?.();
     session.stopFrames = null;
     session.frameAck = null;
-    const cdp = await this.applyViewport(session);
-    if (!session.viewers.size) return;
-    const { page } = session;
+    // 찍는 중에 크기를 바꾸면 다 찍은 크롬이 옛 크기로 되돌린다.
+    const { page } = session; const cdp = await page.exclusive(() => this.applyViewport(session), CAST_PATIENCE_MS);
+    if (!session.viewers.size || session.page !== page) return;
     const { width, height, scale } = pageSize(session.device, session.viewport);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
     let held: number[] = [];
@@ -1108,24 +1110,36 @@ export class ChatBrowserService {
     // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
     // 촘촘한 화면에는 움직임이 멎은 뒤 선명한 한 장을 더 보낸다. 늘 크게 보내면 휴대폰 회선에서 화면이 몇 초씩 밀린다(#364).
     // 연결한 사용자의 브라우저는 실제로 보고 있는 창이라 찍느라 깜박이지 않게 그대로 둔다.
+    let running = false; let first: (() => void) | null = null; let drawn: Promise<void> = Promise.resolve();
     const still = scale > 1 && !session.launched.attached ? new StillFrames({
-      capture: async () => (await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS })).toString("base64"),
-      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0,
-      shot: () => page.shot, size: { width, height },
+      capture: async () => {
+        const data = await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS });
+        // 다시 켜면 크롬이 지금 장면을 바로 준다.
+        let timer: NodeJS.Timeout | undefined; const missing = new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new Error("장면이 오지 않았습니다.")), CAST_PATIENCE_MS); });
+        try { await Promise.race([drawn, missing]); } finally { clearTimeout(timer); }
+        return data.toString("base64");
+      },
+      send: (frame) => { this.dependencies.transport.browserFrame(session.viewers, frame); }, touchedAt: () => session.lastTouchedAt, blocked: () => held.length > 0 || Boolean(session.dialog),
     }) : null; const sent = still ? 1 : scale;
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
+      if (!running) return;
       const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
-      const use = still ? still.accept(frame) : isDrawnForShot(frame, { width: Number.parseInt(shown, 10) || width }, page.shot) ? "drop" : "show";
-      if (use !== "show" || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
-      // 크롬이 찍느라 크게 그린 장면은 화면의 크기가 아니다.
-      if (use === "drop") return;
+      const show = still ? still.accept(frame) : true;
+      if (!show || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
+      first?.(); first = null;
       shown = `${frame.width}x${frame.height}`;
       void check();
     };
-    const stop = async (): Promise<void> => { still?.stop(); cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    let ended = false; const halt = async (): Promise<void> => { running = false; held = []; await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    const start = async (): Promise<void> => {
+      if (ended) return;
+      running = true; await cdp.send("Page.startScreencast", { format: "jpeg", quality: still ? 50 : 75, maxWidth: Math.round(width * sent), maxHeight: Math.round(height * sent) });
+    };
+    const cast = page.cast = { pause: halt, resume: () => { drawn = new Promise((resolve) => { first = resolve; }); return start().catch(() => undefined); } };
+    const stop = async (): Promise<void> => { ended = true; if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: still ? 50 : 75, maxWidth: Math.round(width * sent), maxHeight: Math.round(height * sent) });
+    await start();
   }
 
   private async applyInput(session: Session, input: BrowserInput): Promise<void> {

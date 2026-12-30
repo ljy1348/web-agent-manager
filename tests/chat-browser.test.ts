@@ -588,7 +588,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     for (let turn = 0; turn < 60; turn += 1) { service.input(1, { kind: "mouse", type: "move", x: 50 + turn, y: 200, button: "left", clicks: 1 }); await new Promise((resolve) => setTimeout(resolve, 160 + turn % 12 * 12)); }
     expect(shoot.mock.calls.length - taken).toBeGreaterThan(5); expect(new Set(frames.map((frame) => frame.width))).toEqual(new Set([500]));
     // 휴대폰 크기로 흉내 낸 화면은 찍은 뒤에도 그 크기다.
-    frames.length = 0; await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390); await new Promise((resolve) => setTimeout(resolve, 2_500)); expect([await page.evaluate(() => window.innerWidth), frames.at(-1)!.width]).toEqual([390, 390]); await service.command(1, "device", undefined, "fit");
+    frames.length = 0; await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.still); expect(imageSize(frames.at(-1)!.data)).toBe("780x1688");
+    for (let turn = 0; turn < 20; turn += 1) { service.input(1, { kind: "mouse", type: "move", x: 50 + turn, y: 200, button: "left", clicks: 1 }); await new Promise((resolve) => setTimeout(resolve, 160 + turn * 6)); }
+    await until(() => frames.at(-1)!.still); expect(await page.evaluate(() => window.innerWidth)).toBe(390); const phone = frames.findIndex((frame) => frame.width === 390); expect(new Set(frames.slice(phone).map((frame) => frame.width))).toEqual(new Set([390]));
+    // 에이전트가 겹쳐 찍어도 저마다 제 크기의 온전한 그림을 받고, 찍는 중에 크기를 바꿔도 되돌아가지 않는다.
+    const shots = await Promise.all([1, 2, 1].map((density) => page.screenshot({ type: "jpeg", density }))); expect(shots.map((shot: Buffer) => imageSize(shot.toString("base64")))).toEqual(["390x844", "780x1688", "390x844"]);
+    void page.screenshot({ type: "jpeg", density: 2 }); await service.command(1, "device", undefined, "fit");
+    await until(() => frames.at(-1)!.width === 500 && frames.at(-1)!.still); expect(await page.evaluate(() => window.innerWidth)).toBe(500);
     frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
   }, 60_000);
 

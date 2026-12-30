@@ -644,6 +644,8 @@ class CdpFrameLocator {
   }
 }
 
+interface ScreenshotOptions { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }
+
 // 단일 브라우저 탭(Page 타깃) 래퍼. 외부 사이트에서는 Runtime.enable을 호출하지 않는다.
 export class CdpPage extends EventEmitter {
   readonly targetId: string;
@@ -1103,25 +1105,37 @@ export class CdpPage extends EventEmitter {
     this.emit("close");
   }
 
-  // 마지막으로 찍은 구간. 찍는 동안 크롬이 그리는 장면을 가려내는 데 쓴다(#364).
-  shot = { from: 0, to: 0, scale: 1 };
+  // 화면을 보내는 중이면 찍는 동안 멈췄다 다시 켜게 하는 것. 크롬은 찍느라 페이지의 크기를 잠깐 바꾸므로, 켜 두면 그때 그린 장면이 섞인다(#364).
+  cast: { pause: () => Promise<void>; resume: () => Promise<void> } | null = null;
+  private sizing: Promise<unknown> = Promise.resolve();
+
+  // 페이지의 크기를 건드리는 일을 차례로 한다. 겹치면 앞의 것이 바꾼 크기로 되돌아간다. 앞의 것이 멈춰 있으면 patience까지만 기다린다.
+  exclusive<T>(run: () => Promise<T>, patience?: number): Promise<T> {
+    const before = this.sizing;
+    const turn = (patience === undefined ? before : Promise.race([before, new Promise((resolve) => { setTimeout(resolve, patience); })])).then(run);
+    this.sizing = Promise.all([before, turn.catch(() => undefined)]);
+    return turn;
+  }
 
   // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
-  async screenshot(options?: { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }): Promise<Buffer> {
-    const format = options?.type ?? "png"; const { clip, density } = options ?? {};
+  screenshot(options: ScreenshotOptions = {}): Promise<Buffer> {
+    return this.exclusive(async () => {
+      const { cast } = this; await cast?.pause();
+      try { return await this.capture(options); } finally { await cast?.resume(); }
+    });
+  }
+
+  private async capture({ type: format = "png", quality, density, clip, timeout = DEFAULT_TIMEOUT_MS }: ScreenshotOptions): Promise<Buffer> {
     // 크롬은 자를 자리를 문서 처음부터 세고, 그림은 화면 배율만큼 크게 준다(#364).
     const view = clip || density ? await this.evaluate(() => {
       const shown = window.visualViewport; const zoom = shown?.scale ?? 1;
       return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
     }) : null;
     const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
-    const scale = view && density ? density * view.zoom / view.ratio : 1; const shot = this.shot = { from: Date.now(), to: Infinity, scale };
     const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
-      format, optimizeForSpeed: true,
-      ...(format === "jpeg" && options?.quality !== undefined ? { quality: options.quality } : {}),
-      // 보이는 그대로 찍을 때는 자를 자리를 주지 않는다. 주면 크롬이 화면을 다시 그린다.
-      ...(view && area && (clip || scale !== 1) ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale } } : {}),
-    }, options?.timeout ?? DEFAULT_TIMEOUT_MS).finally(() => { shot.to = Date.now(); });
+      format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
+      ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
+    }, timeout);
     return Buffer.from(data, "base64");
   }
 
