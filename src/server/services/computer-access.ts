@@ -89,7 +89,8 @@ export class ComputerAccessService {
       if (!job || job.chatId !== chatId) throw new Error("그 작업 번호의 결과가 없습니다. 오래되었거나 서버가 다시 켜졌습니다. 명령이 이미 실행되었을 수 있으니, 새로 실행하기 전에 그 컴퓨터의 상태를 먼저 확인하세요.");
       // 번호를 바꿔 적으면 다른 명령의 결과를 이 명령의 것으로 안다.
       if (typeof params.command === "string" && params.command.replace(/\r\n?/g, "\n").trim() !== job.command) throw new Error(`그 작업 번호의 명령은 다른 것입니다: ${maskSecrets(job.command).slice(0, 200)}`);
-      if (params.computer !== undefined && this.dependencies.findComputer(params.computer).id !== job.computer.id) throw new Error(`그 작업 번호의 명령은 ${job.computer.name}에서 실행한 것입니다.`);
+      // 실행한 뒤 이름을 바꾸거나 연결을 지웠어도 결과는 받게 한다.
+      if (params.computer !== undefined && ![job.computer.id, job.computer.name].includes(String(params.computer)) && this.dependencies.findComputer(params.computer).id !== job.computer.id) throw new Error(`그 작업 번호의 명령은 ${job.computer.name}에서 실행한 것입니다.`);
       return this.deliver(job, signal);
     }
     const command = typeof params.command === "string" ? params.command.replace(/\r\n?/g, "\n").trim() : "";

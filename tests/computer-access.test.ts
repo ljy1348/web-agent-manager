@@ -134,6 +134,9 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
       expect(await service.command(1, { ...request, job })).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     } finally { vi.mocked(Date.now).mockRestore(); }
     await expect(service.command(1, { ...request, job: "없는 번호" })).rejects.toThrow("이미 실행되었을 수"); await expect(service.command(2, { ...request, job })).rejects.toThrow(); await expect(service.command(1, { ...request, command: "echo 다른 것", job })).rejects.toThrow("다른 것입니다");
+    // 실행한 뒤 이름을 바꾼 컴퓨터의 결과도 앞의 이름과 번호로 받는다.
+    const find = vi.spyOn((service as any).dependencies, "findComputer").mockImplementation((name) => { if (name === "윈도우") throw new Error("연결된 컴퓨터가 아닙니다"); return { id: "다른 것", name }; });
+    expect(await service.command(1, { ...request, job })).toMatchObject({ status: "done", output: "했음" }); await expect(service.command(1, { ...request, computer: "맥", job })).rejects.toThrow("윈도우에서 실행한"); find.mockRestore();
     // 받아 간 결과를 끝없이 쌓아 두지 않는다. 지운 뒤에 번호로 와도 새로 실행하지 않는다.
     const [kept] = jobs.values(); for (let index = 0; index < 150; index += 1) jobs.set(`옛 ${index}`, { ...kept!, delivered: true } as never); await expect(service.command(1, { ...request, job })).rejects.toThrow("이미 실행되었을 수"); expect(jobs.size).toBeLessThanOrEqual(101);
     // 결과를 받은 뒤 번호 없이 부르면 새로 실행한다.
