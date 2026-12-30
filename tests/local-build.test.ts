@@ -71,7 +71,7 @@ describe("이 컴퓨터에서 만든 앱의 버전 (#357)", () => {
     }
     expect([isLocalBuild(FIRST), parsePreview(`v${FIRST}`), localBuildTime(FIRST)]).toEqual([true, null, now.toISOString()]);
     // 만든 앱을 쓰는 동안: 같은 번호의 공개본은 낮고, 다음 번호와 정식 버전은 높다.
-    const next = nextPreviewNumber({ tags, latestRun: 0, platform: "mac" });
+    const next = nextPreviewNumber(tags);
     expect(evaluateUpdate(FIRST, ["v1.0.0-preview.70"], NO_POLICY).choices).toEqual([]);
     expect(evaluateUpdate(FIRST, tags.concat(`v1.0.0-preview.${next}`), NO_POLICY).choices).toEqual([{ kind: "patch", version: `1.0.0-preview.${next}` }]);
     expect(evaluateUpdate(FIRST, ["v1.0.0-preview.71", "v1.0.0"], NO_POLICY).choices).toEqual([{ kind: "patch", version: "1.0.0" }]);

@@ -91,7 +91,7 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   const [command, first, second] = process.argv.slice(2);
   if (command === "version") {
     const { version } = JSON.parse(fs.readFileSync("package.json", "utf8"));
-    console.log(localBuildVersion({ version, tags: releasedTags(), installed: installedVersion(appLocalBuildsDir()) }));
+    console.log(localBuildVersion({ version, tags: releasedTags(), installed: process.env.CI ? null : installedVersion(appLocalBuildsDir()) }));
   } else if (command === "clean") cleanBuildOutput(".", first);
   else if (command === "place" && first && second) {
     placeLocalBuild({ files: first, version: second, directory: appLocalBuildsDir() });

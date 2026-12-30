@@ -1,4 +1,6 @@
 name: 데스크톱 설치 파일 빌드
+# 로컬 스크립트가 자기가 시작한 실행을 이 이름으로 찾는다(build-desktop-local.sh).
+run-name: ${{ inputs.preview_number && format('미리보기 {0} ({1})', inputs.preview_number, inputs.platform) || format('데스크톱 빌드 {0}', github.ref_name) }}
 
 permissions:
   contents: read
@@ -8,18 +10,24 @@ on:
   workflow_dispatch:
     inputs:
       platform:
-        description: 빌드할 플랫폼(mac은 Apple Silicon만, all은 Intel 포함, 맥을 따로 만들 때는 windows-linux)
+        description: 빌드할 플랫폼(preview는 맥 Apple Silicon·윈도우·리눅스, all은 맥 Intel까지)
         type: choice
-        default: all
+        default: preview
         options:
+          - preview
           - all
           - windows
           - windows-linux
           - mac
+          - mac-linux
       publish:
-        description: 미리보기로 공개해 미리보기 앱의 업데이트 버튼에 보이기
+        description: 미리보기로 공개해 미리보기 앱의 업데이트 버튼에 보이기(preview와 all만)
         type: boolean
         default: false
+      preview_number:
+        description: 미리보기 번호(비워 두면 스스로 정함, 로컬 스크립트가 나머지 앱을 맡길 때 씀)
+        type: string
+        default: ""
       # 연결된 컴퓨터에서 같은 커밋을 이미 시험했으면 기다리지 않는다(#306).
       skip_device_tests:
         description: 맥·윈도우 시험 건너뛰기(연결된 컴퓨터에서 같은 커밋이 이미 통과했을 때만)
@@ -47,13 +55,22 @@ jobs:
         run: node -e "const version=require('./package.json').version; if ('v'+version !== process.env.RELEASE_TAG) throw new Error('태그와 package.json 버전이 다릅니다.')"
         env:
           RELEASE_TAG: ${{ github.ref_name }}
-      # 사용자 컴퓨터에서 공개한 미리보기와 번호가 겹치지 않게 한 번만 정해 모든 단계가 같이 쓴다(#328).
+      # 운영체제마다 따로 공개하면 버전이 서로 달라진다. 모두 든 것만 공개한다(#328).
+      - name: 일부 운영체제만 공개하지 않기
+        if: ${{ inputs.publish && inputs.platform != 'preview' && inputs.platform != 'all' }}
+        run: echo "publish는 platform이 preview나 all일 때만 쓸 수 있습니다." >&2; exit 1
+      # 번호를 한 번만 정해 모든 단계가 같이 쓴다. 공개하지 않는 빌드는 공개 번호를 쓰지 않는다(#357).
       - name: 미리보기 번호 정하기
         id: preview
         if: ${{ !startsWith(github.ref, 'refs/tags/') }}
-        run: echo "number=$(node scripts/preview-number.mjs "$PLATFORM" "$GITHUB_RUN_NUMBER")" >> "$GITHUB_OUTPUT"
+        run: |
+          if [[ -n "$GIVEN" ]]; then [[ "$GIVEN" =~ ^[1-9][0-9]*$ ]] || { echo "번호가 아닙니다: $GIVEN" >&2; exit 1; }; number="$GIVEN"
+          elif [[ "$PUBLISH" == true ]]; then number="$(node scripts/preview-number.mjs)"
+          else number="$(node scripts/local-build.mjs version)"; fi
+          echo "number=$number" >> "$GITHUB_OUTPUT"
         env:
-          PLATFORM: ${{ inputs.platform }}
+          GIVEN: ${{ inputs.preview_number }}
+          PUBLISH: ${{ inputs.publish }}
           GH_TOKEN: ${{ github.token }}
       - run: npm audit --audit-level=high
       - run: npm run verify
@@ -66,7 +83,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(startsWith(inputs.platform, 'windows') && '["windows-latest"]' || inputs.platform == 'mac' && '["macos-latest"]' || '["windows-latest", "macos-latest"]') }}
+        os: ${{ fromJSON(startsWith(inputs.platform, 'windows') && '["windows-latest"]' || startsWith(inputs.platform, 'mac') && '["macos-latest"]' || '["windows-latest", "macos-latest"]') }}
         part: [unit 1/2, unit 2/2, screen 1/2, screen 2/2]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
@@ -110,7 +127,7 @@ jobs:
       fail-fast: false
       matrix:
         include: >-
-          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'windows-linux' && '[{"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"}, {"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[{"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || '[
+          ${{ fromJSON(inputs.platform == 'windows' && '[{"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'windows-linux' && '[{"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"}, {"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || inputs.platform == 'mac' && '[{"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || inputs.platform == 'mac-linux' && '[{"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"}, {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}]' || inputs.platform == 'preview' && '[{"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"}, {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"}, {"os": "windows-latest", "platform": "win", "builder_args": "--win"}]' || '[
             {"os": "ubuntu-latest", "platform": "linux", "builder_args": "--linux"},
             {"os": "macos-15-intel", "platform": "mac-x64", "builder_args": "--mac --x64"},
             {"os": "macos-latest", "platform": "mac-arm64", "builder_args": "--mac --arm64"},
@@ -282,10 +299,9 @@ jobs:
           tag="v$(node -p "require('./package.json').version")"
           mapfile -d '' assets < <(node scripts/release-assets.mjs arguments release-files)
           [[ ${#assets[@]} -gt 0 ]] || { echo "올릴 파일이 없습니다" >&2; exit 1; }
-          gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag$PLATFORM_LABEL" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
+          gh release create "$tag" "${assets[@]}" --prerelease --latest=false --target "$GITHUB_SHA" --title "web-agent-manager $tag" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
         env:
           PREVIEW_NUMBER: ${{ needs.verify.outputs.preview }}
-          PLATFORM_LABEL: ${{ inputs.platform == 'windows' && ' (Windows)' || inputs.platform == 'windows-linux' && ' (Windows·Linux)' || inputs.platform == 'mac' && ' (Mac)' || '' }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
       - name: GitHub Release 생성 또는 설치 파일 갱신
