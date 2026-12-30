@@ -33,9 +33,11 @@ async function openAndroid(base: string, app: boolean): Promise<Opened> {
   if (!app) { const context = await device.launchBrowser(); const [page = await context.newPage(), ...others] = context.pages(); for (const other of others) await other.close(); return { context, page, device, close: async () => { await context.close(); await device.close(); } }; }
   // 앱이 뒤에 있으면 화면이 멈춰 있어 답하지 않는다.
   await device.shell("am start -W -n com.webagentmanager.android/.MainActivity");
-  const view = await device.webView({ pkg: "com.webagentmanager.android" }, { timeout: 30_000 }); const page = await view.page();
-  await page.waitForURL((url) => url.origin === new URL(base).origin, { timeout: 30_000 });
-  return { context: page.context(), page, device, close: () => device.close() };
+  try {
+    const view = await device.webView({ pkg: "com.webagentmanager.android" }, { timeout: 30_000 }); const page = await view.page();
+    await page.waitForURL((url) => url.origin === new URL(base).origin, { timeout: 30_000 });
+    return { context: page.context(), page, device, close: () => device.close() };
+  } catch (error) { await device.close(); throw error; }
 }
 
 // 시험 하나를 돌리고 끝냄 값을 돌려준다. 시험이 끝나면 바로 나가 계정을 없앤다.
@@ -61,12 +63,12 @@ async function main(): Promise<number> {
     const until = Date.now() + wait * 1_000; let entered = false;
     while (!entered && Date.now() < until) { entered = await enter(); if (!entered) await new Promise((resolve) => setTimeout(resolve, 800)); }
     if (!entered) throw new Error("시험 계정이 열리지 않았습니다.");
-    // 뒤에 있는 탭은 느리게 돌아 잰 값이 틀린다.
-    await page.bringToFront(); if (await page.evaluate("document.visibilityState") !== "visible") throw new Error("시험하는 탭이 화면에 보이지 않습니다.");
     log("접속", "됨"); refused.clear();
     const shot = async (name: string): Promise<void> => { const file = path.join(output, `${name}.png`); await (device ? device.screenshot({ path: file }) : page.screenshot({ path: file })); };
     let ended = false;
     try {
+      // 뒤에 있는 탭은 느리게 돌아 잰 값이 틀린다.
+      await page.bringToFront(); if (await page.evaluate("document.visibilityState") !== "visible") throw new Error("시험하는 탭이 화면에 보이지 않습니다.");
       await page.reload({ waitUntil: "domcontentloaded" });
       const run = (await import(pathToFileURL(path.resolve(scenario)).href)).default as (test: DeviceTest) => Promise<void>;
       await run({ page, context, device, log, shot });
