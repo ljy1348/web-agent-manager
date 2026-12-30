@@ -24,9 +24,9 @@ export function useComputerUrl(): (path: string) => string {
   return (path) => computerUrl(nodeId ?? null, path);
 }
 
-// 설정 화면에서 어느 컴퓨터의 설정인지 고르고, 고른 컴퓨터로 카드를 다시 연다.
-export function ComputerScopePicker({ nodes, children }: { nodes: Array<{ id: string; name: string }>; children: React.ReactNode }): React.ReactElement {
-  const [target, setTarget] = useState<string | null>(getActiveFederationNode);
+// 설정 화면에서 어느 컴퓨터의 설정인지 고르고, 고른 컴퓨터로 카드를 다시 연다. initial은 알림을 눌러 들어왔을 때 처음 보일 컴퓨터다.
+export function ComputerScopePicker({ nodes, initial, children }: { nodes: Array<{ id: string; name: string }>; initial?: string | null; children: React.ReactNode }): React.ReactElement {
+  const [target, setTarget] = useState<string | null>(() => initial === undefined ? getActiveFederationNode() : initial);
   if (!nodes.length) return <>{children}</>;
   const nodeId = nodes.some((node) => node.id === target) ? target : null;
   return <>

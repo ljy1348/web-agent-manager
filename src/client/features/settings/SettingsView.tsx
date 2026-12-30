@@ -1,7 +1,7 @@
 import { canManage } from "../../../shared/computer-status";
 import { PROVIDER_OPTIONS } from "../../../shared/providers";
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radio, ScanSearch, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
+import { Bell, Bug, ChevronLeft, ChevronRight, CircleArrowUp, DatabaseBackup, FastForward, Fingerprint, FlaskConical, FolderInput, FolderSync, Gauge, KeyRound, Languages, LockKeyhole, MessageSquare, Network, Power, Radar, Radio, ScanSearch, ScrollText, ShieldAlert, ShieldCheck, SlidersHorizontal, Smartphone, SquareTerminal, Ticket, Timer, Webhook, type LucideIcon, Route } from "lucide-react";
 import { api, getActiveFederationNode, requestReauthentication } from "../../api";
 import { copyText } from "../../lib/clipboard";
 import { biometricStatus, enrollBiometric, removeBiometric } from "../../lib/biometric";
@@ -16,6 +16,7 @@ import { AppUpdateCard } from "../../components/AppUpdate";
 import { ProblemReportCard } from "./ProblemReportCard";
 import { SecurityCheckCard } from "./SecurityCheckCard";
 import { ComputerStatusPanel } from "../federation/ComputerStatusPanel";
+import { WatchPanel } from "../watch/WatchPanel";
 import { ServerLogCard } from "./ServerLogCard";
 import { ProviderSettingsCard } from "./ProviderSettingsCard";
 import { ComputerScopePicker, useComputerApi, useComputerScope, useComputerUrl } from "../../computer-scope";
@@ -38,6 +39,9 @@ interface SettingsViewProps {
   onOpenChat: (nodeId: string | null, chatId: number) => void;
   focusedComputer: string | null;
   onComputerFocused: () => void;
+  // 웹사이트·백업 알림을 눌러 들어왔을 때 보일 컴퓨터(#278).
+  focusedWatch: { nodeId: string | null } | null;
+  onWatchFocused: () => void;
   refreshConnectedComputers(): Promise<void>;
   // 공급자 사용 여부를 바꾼 뒤 상위 화면의 공급자·사용량 목록을 다시 읽는다(#194).
   onProvidersChanged(): Promise<void>;
@@ -721,10 +725,10 @@ export const COMPUTER_SETTINGS: Array<{ id: string; title: string; render(): Rea
   { id: "messenger", title: "Slack·Discord에서 일 시키기", render: () => <MessengerSettingsCard /> },
   { id: "app-update", title: "앱 업데이트", render: () => <AppUpdateCard /> },
 ];
-const COMPUTER_SETTING_IDS = new Set([...COMPUTER_SETTINGS.map((item) => item.id), "backup"]);
+const COMPUTER_SETTING_IDS = new Set([...COMPUTER_SETTINGS.map((item) => item.id), "backup", "watch"]);
 
 // 설정 화면: 1단계 그룹 목록과 2단계 선택 항목 상세. 데스크톱은 2단, 모바일은 목록↔상세 전환.
-export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, previewAvailable, onOpenChat, focusedComputer, onComputerFocused }: SettingsViewProps): React.ReactElement {
+export function SettingsView({ user, slack, ntfy, notificationPermission, notificationsSupported, temporary, onEnableNotifications, onOpenCliAuth, onSignedOut, connectedComputers, refreshConnectedComputers, onProvidersChanged, updateAvailable, previewAvailable, onOpenChat, focusedComputer, onComputerFocused, focusedWatch, onWatchFocused }: SettingsViewProps): React.ReactElement {
   const admin = user.role === "admin";
   const managedComputers = connectedComputers.filter(canManage);
   const browserStatus = !notificationsSupported ? { label: "미지원", ready: false }
@@ -756,6 +760,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
         { id: "computers", group: "운영", title: "컴퓨터 연결", description: "다른 컴퓨터의 WAM 연결", icon: Network, status: connectedComputers.length ? { label: `${connectedComputers.length}대`, ready: true } : undefined, render: () => <FederationSettingsCard nodes={connectedComputers} refresh={refreshConnectedComputers} /> },
         // 연결된 컴퓨터가 없으면 컴퓨터 탭이 없어 여기서 이 컴퓨터의 상태와 알림을 다룬다(#273).
         ...(connectedComputers.length ? [] : [{ id: "computer-status", group: "운영", title: "컴퓨터 상태", description: "CPU·메모리·디스크, 이상 알림, AI에게 맡기기", icon: Gauge, render: () => <ComputerStatusPanel focus={focusedComputer} onFocused={onComputerFocused} onOpenChat={onOpenChat} /> } as SettingsItem]),
+        { id: "watch", group: "운영", title: "웹사이트·백업 확인", description: "사이트 응답, 인증서, 백업 날짜, 다른 감시 도구의 알림", icon: Radar, render: () => <WatchPanel onOpenChat={onOpenChat} /> },
         { id: "security-check", group: "계정·보안", title: "보안 점검", description: "열린 포트, 내부망 접속, 방화벽, 업데이트 확인", icon: ShieldAlert, render: () => <SecurityCheckCard nodes={managedComputers} /> },
         { id: "logs", group: "운영", title: "서버 로그", description: "이 WAM·연결 컴퓨터 로그 조회", icon: ScrollText, render: () => <ServerLogCard nodes={managedComputers} /> },
         { id: "problem-report", group: "운영", title: "문제 신고", description: "최근 오류를 모아 GitHub에 신고", icon: Bug, render: () => <ProblemReportCard nodes={managedComputers} /> },
@@ -770,6 +775,8 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
   const narrow = useNarrowSettings();
   const [selectedId, setSelectedId] = useState<string | null>(focusedComputer ? "computer-status" : null);
   useEffect(() => { if (focusedComputer) setSelectedId("computer-status"); }, [focusedComputer]);
+  const [watchNode, setWatchNode] = useState<{ nodeId: string | null } | null>(focusedWatch);
+  useEffect(() => { if (focusedWatch) { setWatchNode(focusedWatch); setSelectedId("watch"); onWatchFocused(); } }, [focusedWatch]);
   // 데스크톱은 항상 한 항목을 보여주고, 모바일은 목록에서 고를 때만 상세로 들어간다.
   const selected = items.find((item) => item.id === selectedId && item.render) ?? (narrow ? null : items.find((item) => item.render) ?? null);
   const detailOpenOnMobile = narrow && selected !== null;
@@ -798,7 +805,7 @@ export function SettingsView({ user, slack, ntfy, notificationPermission, notifi
       </div>}
       {selected?.render && <div className="settings-detail" aria-label={selected.title}>
         {narrow && <button type="button" className="settings-back" onClick={() => dismiss()}><ChevronLeft size={18} aria-hidden="true" />설정</button>}
-        <React.Fragment key={selected.id}>{COMPUTER_SETTING_IDS.has(selected.id) ? <ComputerScopePicker key={getActiveFederationNode() ?? ""} nodes={managedComputers}>{selected.render()}</ComputerScopePicker> : selected.render()}</React.Fragment>
+        <React.Fragment key={selected.id}>{COMPUTER_SETTING_IDS.has(selected.id) ? <ComputerScopePicker key={`${getActiveFederationNode() ?? ""}:${watchNode?.nodeId ?? ""}`} nodes={managedComputers} initial={selected.id === "watch" ? watchNode?.nodeId : undefined}>{selected.render()}</ComputerScopePicker> : selected.render()}</React.Fragment>
       </div>}
     </div>
   </section>;

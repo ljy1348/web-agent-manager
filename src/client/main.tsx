@@ -7,7 +7,7 @@ import "./workbench.css";
 import { byRecentChat } from "./lib/chat-order";
 import { chatActivity } from "./lib/approvals";
 import { canManage } from "../shared/computer-status";
-import { isComputerAlertLink, isNotificationLink, isRemoteChatLink } from "../shared/remote-chat-link";
+import { isComputerAlertLink, isNotificationLink, isRemoteChatLink, WATCH_LINK } from "../shared/remote-chat-link";
 import { AttentionPanel, type AttentionAlert, type AttentionRequest } from "./components/AttentionPanel";
 import { MAIN_COMPUTER, useOtherComputerChats, type ComputerChats, useProjectChatsElsewhere } from "./use-other-computer-chats";
 import { useCatchUp } from "./use-catch-up";
@@ -278,6 +278,7 @@ function App(): React.ReactElement {
   const connectedComputers = useMemo(() => allComputers.filter(canManage), [allComputers]);
   // 이상 알림을 눌러 들어와 상세 창을 펼칠 컴퓨터(#273)
   const [focusedComputer, setFocusedComputer] = useState<string | null>(null);
+  const [focusedWatch, setFocusedWatch] = useState<{ nodeId: string | null } | null>(null);
   const clearFocusedComputer = (): void => setFocusedComputer(null);
   const [computersLoaded, setComputersLoaded] = useState(false);
   const [activeNodeId, setActiveNodeId] = useState<string | null>(() => {
@@ -1625,6 +1626,8 @@ function App(): React.ReactElement {
         return;
       }
     }
+    // 웹사이트·백업 알림은 채팅이 아니라 그 컴퓨터의 확인 화면을 연다(#278).
+    if (target.chatId === WATCH_LINK) { setFocusedWatch({ nodeId: target.nodeId }); selectTab("settings"); return; }
     return openChatOnComputer(target.nodeId, target.chatId);
   }
   // 어느 컴퓨터의 채팅이든 연다. 다른 컴퓨터면 그 컴퓨터로 먼저 바꾼다(null이면 이 컴퓨터).
@@ -1819,7 +1822,7 @@ function App(): React.ReactElement {
       {tab === "git" && <GitView key={`git:${workspaceKey}`} project={project} user={user} chat={chat} providers={providers} refreshChats={refetchChats} onOpenProject={(next) => void openProject(next)} openNewChat={openNewChat} />}
       {tab === "schedules" && <SchedulesView key={`schedules:${workspaceKey}`} user={user} project={project} projects={projects} providers={providers} accounts={accounts} onOpenChat={(id: number) => void openChatById(id)} />}
       {tab === "tools" && <ToolsView key={`tools:${workspaceKey}`} project={project} />}
-      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} previewAvailable={Boolean(appUpdate.status?.preview && appUpdate.status.canInstall)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={allComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} />}
+      {tab === "settings" && <SettingsView updateAvailable={Boolean(appUpdate.status?.choices?.length)} previewAvailable={Boolean(appUpdate.status?.preview && appUpdate.status.canInstall)} user={user} slack={slack} ntfy={ntfy} temporary={temporary} notificationPermission={notifPermission} notificationsSupported={typeof Notification !== "undefined"} onEnableNotifications={enableNotifications} onOpenCliAuth={() => setShowCliAuth(true)} onSignedOut={requireLogin} connectedComputers={allComputers} refreshConnectedComputers={refreshConnectedComputers} onProvidersChanged={loadCore} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focusedComputer={focusedComputer} onComputerFocused={clearFocusedComputer} focusedWatch={focusedWatch} onWatchFocused={() => setFocusedWatch(null)} />}
       </ScreenErrorBoundary>
     </main>
     {tab === "computers" && allComputers.length > 0 && <main className="main federation-view-main"><ConnectedComputersView nodes={allComputers} onOpenWorkspace={selectComputer} onOpenChat={(nodeId, chatId) => void openChatOnComputer(nodeId, chatId)} focus={focusedComputer} onFocused={clearFocusedComputer} onAccess={updateAccess} /></main>}

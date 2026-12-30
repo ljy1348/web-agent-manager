@@ -10,11 +10,12 @@ import { ProcessTable } from "../overview/ProcessTable";
 import { TokenUsageSection } from "../overview/TokenUsageSection";
 import { UsageList } from "../overview/UsageList";
 import { ServerLogCard } from "../settings/ServerLogCard";
+import { WatchPanel } from "../watch/WatchPanel";
 import { COMPUTER_SETTINGS, FullBackupCard, sessionTime } from "../settings/SettingsView";
 import "./computer-manage.css";
 
-type Section = "status" | "usage" | "terminals" | "logs" | "settings" | "data";
-const SECTIONS: Array<[Section, string]> = [["status", "상태"], ["usage", "사용량"], ["terminals", "터미널"], ["logs", "로그"], ["settings", "설정"], ["data", "데이터"]];
+type Section = "status" | "usage" | "terminals" | "logs" | "settings" | "data" | "watches";
+const SECTIONS: Array<[Section, string]> = [["status", "상태"], ["usage", "사용량"], ["terminals", "터미널"], ["logs", "로그"], ["settings", "설정"], ["data", "데이터"], ["watches", "사이트·백업"]];
 const STATUS_REFRESH_MS = 10_000;
 const SCREEN_REFRESH_MS = 3_000;
 const FOLDER_LABELS: Record<string, string> = { logs: "로그", "session-backups": "채팅 백업", "full-backups": "전체 백업", "browser-profiles": "브라우저 로그인" };
@@ -224,6 +225,7 @@ export function ComputerManageView({ nodeId, name, onBack, onOpenChat, onOpenWor
       {section === "terminals" && <TerminalSection onOpenChat={onOpenChat} />}
       {section === "logs" && <ServerLogCard nodes={[]} only={nodeId} />}
       {section === "settings" && <SettingsSection onOpenWorkspace={onOpenWorkspace} />}
+      {section === "watches" && <WatchPanel onOpenChat={(_nodeId, chatId) => onOpenChat(chatId)} />}
       {section === "data" && <DataSection onOpenChat={onOpenChat} onOpenWorkspace={onOpenWorkspace} />}
     </div>
   </section></ComputerScopeProvider>;
