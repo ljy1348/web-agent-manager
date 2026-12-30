@@ -1646,7 +1646,8 @@ nav button.active { color: #fff; border-bottom-color: #d6f56f; }
 }
 .terminal-mode .chat-view-tabs { padding-block: 4px; }
 .terminal-console { display: flex; min-width: 0; min-height: 0; flex: 1; flex-direction: column; background: #090e18; }
-.terminal-stage { min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: #090e18; }
+.terminal-follow-note { position: absolute; right: 0; bottom: 0; left: 0; display: grid; place-items: center; padding: 8px 16px; border: 0; border-radius: 0; background: transparent; color: #8e9aae; font-size: 13px; cursor: pointer; }
+.terminal-stage { position: relative; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background: #090e18; }
 .terminal-panel-full .terminal-host {
   width: 100%;
   height: 100%;

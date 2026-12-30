@@ -378,6 +378,7 @@ export default {
   "다른 감시 도구의 알림 받기": "Receive alerts from other monitoring tools",
   "다른 계정·공급자로 이어하기": "Continue with another account or provider",
   "다른 계정이나 AI로 이어가기": "Continue with another account or AI",
+  "다른 기기 크기에 맞춰져 있습니다. 누르면 이 화면에 맞춥니다.": "Sized for another device. Tap to fit this screen.",
   "다른 기기에서도 접속": "Reachable from other devices",
   "다른 도구: title과 message가 든 JSON을 POST로 보내면 됩니다.": "Other tools: POST a JSON body with title and message.",
   "다른 앱": "another app",
