@@ -3,22 +3,24 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { launchBrowser } from "../src/server/services/browser-launch";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
-import { quietBrowser } from "./quiet-browser";
+import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
 const executable = quietBrowser(findBrowserExecutable());
 
 function parentPid(pid: number): string {
   return spawnSync("ps", ["-o", "ppid=", "-p", String(pid)], { encoding: "utf8" }).stdout.trim();
 }
+const hasTmux = !spawnSync("tmux", ["-V"]).error;
 const hasScreen = process.platform !== "linux" || (process.env.PATH ?? "").split(":").some((folder) => fs.existsSync(path.join(folder, "Xvfb")));
 
 describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
   let root = ""; let server: http.Server; let url = "";
   const env = Object.fromEntries(["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMDATA", "SYSTEMROOT", "WINDIR"].flatMap((name) => process.env[name] ? [[name, process.env[name]!]] : []));
-  const launch = (name: string, more = {}) => { const profile = path.join(root, name); fs.mkdirSync(profile, { recursive: true }); return launchBrowser({ executablePath: executable!, profile, env, onDownload: () => undefined, ...more }); };
+  const profiles = new Set<string>();
+  const launch = (name: string, more = {}) => { const profile = path.join(root, name); profiles.add(profile); fs.mkdirSync(profile, { recursive: true }); return launchBrowser({ executablePath: executable!, profile, env, onDownload: () => undefined, ...more }); };
   const marks = () => ({ webdriver: navigator.webdriver, headless: navigator.userAgent.includes("Headless") });
 
   beforeAll(async () => {
@@ -31,6 +33,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     await new Promise((resolve) => server.once("listening", resolve));
     url = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   });
+  afterEach(async () => { await closeLeftBrowsers(profiles); profiles.clear(); }, 60_000);
   afterAll(() => { server.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }); });
 
   it.skipIf(!hasScreen)("평소 쓰는 크롬과 같은 모습으로 켜고, 내려받기는 막는다", async () => {
@@ -108,7 +111,7 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
     expect(await crashed.close()).toBe(false);
   }, 60_000);
 
-  it.skipIf(!hasScreen || process.platform === "win32")("tmux를 거쳐 켜면 tmux의 자식으로 뜨고, 서버의 환경변수는 받지 않으며, 똑같이 닫힌다 (#336)", async () => {
+  it.skipIf(!hasScreen || !hasTmux)("tmux를 거쳐 켜면 tmux의 자식으로 뜨고, 서버의 환경변수는 받지 않으며, 똑같이 닫힌다 (#336)", async () => {
     const before = process.env.TMUX_TMPDIR; const { TMUX } = process.env; delete process.env.TMUX;
     // 쓰고 있는 tmux를 건드리지 않게 따로 켠다.
     process.env.TMUX_TMPDIR = fs.mkdtempSync(path.join(os.tmpdir(), "wam-tm-"));
@@ -153,6 +156,27 @@ describe.skipIf(!executable)("브라우저 켜기 (#318)", () => {
       const browser = await launch("stuck");
       try { await browser.context.pages()[0].goto(url); expect(await browser.context.pages()[0].textContent("a")).toBe("file"); } finally { await browser.close(); }
     } finally { try { process.kill(pid, "SIGKILL"); } catch { /* 이미 끝났다. */ } await stuck.close(); }
+  }, 60_000);
+
+  it.skipIf(!hasScreen)("닫지 못하고 실패한 시험의 크롬도 정리한다 (#355)", async () => {
+    const left = await launch("forgotten"); const closed = vi.fn(); left.context.on("close", closed);
+    await closeLeftBrowsers(profiles);
+    await vi.waitFor(() => expect(closed).toHaveBeenCalled(), { timeout: 5_000 });
+  }, 60_000);
+
+  it.runIf(process.platform === "darwin")("시험을 도중에 끝내도 켠 크롬이 남지 않는다 (#355)", async () => {
+    const profile = path.join(root, "orphan"); profiles.add(profile);
+    // 크롬을 켜자마자 끝나는 부모. 크롬은 부모 없이 남는다.
+    const parent = `const { spawn } = require("node:child_process"); const child = spawn(process.argv[1], ["--user-data-dir=" + process.argv[2], "--use-mock-keychain", "--no-first-run"], { detached: true, stdio: "ignore" }); child.unref(); console.log(child.pid);`;
+    const pid = Number(spawnSync(process.execPath, ["-e", parent, executable!, profile], { encoding: "utf8" }).stdout.trim()); expect(pid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(), { timeout: 10_000, interval: 200 });
+  }, 30_000);
+
+  it.skipIf(process.platform === "win32" || !hasScreen)("크롬이 켜지다 스스로 죽으면 한 번 다시 켠다 (#355)", async () => {
+    const file = path.join(root, "crash-once"); const quote = (text: string): string => `'${text.replaceAll("'", `'\\''`)}'`;
+    fs.writeFileSync(file, `#!/bin/sh\nif [ ! -e ${quote(`${file}.done`)} ]; then touch ${quote(`${file}.done`)}; kill -ABRT $$; fi\nexec ${quote(executable!)} "$@"\n`, { mode: 0o700 });
+    const browser = await launch("crash", { executablePath: file, throughTmux: false });
+    try { await browser.pages()[0].goto(url); expect(await browser.pages()[0].textContent("a")).toBe("file"); } finally { expect(await browser.close()).toBe(true); }
   }, 60_000);
 
   it("켜지자마자 꺼지면 이유를 알리고 오래 기다리지 않는다", async () => {

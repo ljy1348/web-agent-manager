@@ -17,9 +17,10 @@ const CLOSE_TIMEOUT_MS = 5_000;
 const ATTACH_TIMEOUT_MS = 80_000;
 const PORT_FILE = "wam-browser.json";
 export const SCREEN = { width: 1_920, height: 1_200 };
-// 맥과 윈도우에서는 사람이 쓰는 화면이다. 창을 화면 밖에 초점 없이 연다(#355). 최소화하면 그려지지 않고, 되살릴 때 초점을 빼앗는다.
+// 맥과 윈도우에서는 사람이 쓰는 화면이다. 창을 초점 없이 연다(#355). 최소화하면 그려지지 않고, 되살릴 때 초점을 빼앗는다.
 // 크롬은 창에서 고른 탭만 그리고 탭을 고르면 그 창이 앞으로 나오므로, 탭마다 창을 따로 열어 고를 일을 없앤다.
-const QUIET_WINDOW = { newWindow: true, focus: false, left: -20_000, top: 0, width: 1_296, height: 888 };
+// 윈도우는 초점 없는 창도 다른 창들 위에 뜨므로 화면 밖에 둔다. 맥은 맨 뒤에 열리고, WAM의 크롬만 켜져 있으면 Dock의 크롬이 이 창으로 이어지므로 보이는 곳에 둔다.
+const QUIET_WINDOW = { newWindow: true, focus: false, ...(process.platform === "darwin" ? { left: 40, top: 40 } : { left: -20_000, top: 0 }), width: 1_296, height: 888 };
 
 export interface LaunchedBrowser {
   context: CdpContext;
@@ -37,8 +38,8 @@ export interface LaunchedBrowser {
 }
 export interface LaunchOptions { executablePath: string; profile: string; env: Record<string, string>; language?: Language; onDownload: () => void; findProgram?: (name: string) => string | null; throughTmux?: boolean }
 // 켜 둔 크롬의 프로세스. tmux를 거쳐 켜면 우리의 자식이 아니라서 번호로 다룬다.
-// how는 끝난 이유(종료 코드나 신호)로, 알 수 없으면 비어 있다.
-interface Running { pid: number | undefined; ended(): boolean; how?(): string; kill(): void }
+// exit는 끝난 이유다. tmux를 거치면 알 수 없다.
+interface Running { pid: number | undefined; ended(): boolean; exit?(): { code: number | null; signal: string | null }; kill(): void }
 
 // WAM이 켠 브라우저는 모든 탭을 WAM이 쓴다.
 const everyPage = (context: CdpContext, quiet: boolean): Pick<LaunchedBrowser, "attached" | "quiet" | "pages" | "newPage" | "onPage"> => ({
@@ -202,12 +203,12 @@ async function closeChrome(chrome: Running, browser: CdpBrowser | null, profile?
 // 크롬을 직접 켠다.
 function startDirectly(executablePath: string, args: string[], env: Record<string, string>): Running {
   const child = spawn(executablePath, args, { env, stdio: "ignore", detached: process.platform !== "win32" });
-  let failed = "";
-  child.once("error", (error) => { failed = String(error); });
+  let failed = false;
+  child.once("error", () => { failed = true; });
   return {
     pid: child.pid,
-    ended: () => Boolean(failed) || child.exitCode !== null || child.signalCode !== null,
-    how: () => failed || String(child.signalCode ?? child.exitCode ?? ""),
+    ended: () => failed || child.exitCode !== null || child.signalCode !== null,
+    exit: () => ({ code: child.exitCode, signal: child.signalCode }),
     kill: () => {
       if (process.platform !== "win32" && child.pid) {
         try { process.kill(-child.pid, "SIGKILL"); return; } catch { /* 이미 끝났거나 단일 프로세스 */ }
@@ -303,12 +304,18 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
       quiet ? "--no-startup-window" : "about:blank",
     ];
     chrome = startProgram(options, port, env, executablePath, args);
-    const { pid } = chrome;
-    const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid, url }), { mode: 0o600 });
+    let restarted = false;
+    const remember = (url?: string): void => fs.writeFileSync(path.join(profile, PORT_FILE), JSON.stringify({ port, pid: chrome?.pid, url }), { mode: 0o600 });
     remember();
     let url: string | null = null;
     for (const until = Date.now() + START_TIMEOUT_MS; !url && Date.now() < until;) {
-      if (chrome.ended()) log.warn("브라우저가 켜지자마자 꺼졌습니다", { how: chrome.how?.() });
+      if (chrome.ended()) {
+        const exit = chrome.exit?.();
+        const again = !restarted && (!exit || Boolean(exit.signal));
+        log.warn("브라우저가 켜지자마자 꺼졌습니다", { exit, again });
+        // 맥에서 크롬이 켜지다 스스로 죽을 때가 있다(SIGABRT). 한 번만 다시 켠다. 종료 코드로 끝났으면 다시 켜도 같다.
+        if (again) { restarted = true; chrome = startProgram(options, port, env, executablePath, args); remember(); continue; }
+      }
       if (chrome.ended()) throw new Error("브라우저가 켜지자마자 꺼졌습니다. 이 프로젝트의 브라우저 창이 이미 열려 있는지 확인해 주세요.");
       url = await endpoint(port);
       if (!url) await sleep(100);

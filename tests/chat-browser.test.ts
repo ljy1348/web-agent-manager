@@ -10,7 +10,7 @@ import { findBrowserExecutable } from "../src/server/services/browser-rules";
 import { ChatBrowserService } from "../src/server/services/chat-browser";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import type { BrowserState } from "../src/shared/browser";
-import { quietBrowser } from "./quiet-browser";
+import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
 const executable = quietBrowser(findBrowserExecutable());
 const PAGE = `<!doctype html><title>시험</title><h1>안녕</h1><label>아이디 <input name=id></label><label>비밀번호 <input type=password name=pw></label>
@@ -121,7 +121,11 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     service = create();
   });
   afterEach(async () => { await service.close(1); await service.close(2); states.length = 0; frames.length = 0; room = Infinity; });
-  afterAll(async () => { await service.shutdown(); server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true }); });
+  afterAll(async () => {
+    const folder = path.join(root, "browser-profiles");
+    try { await service.shutdown(); } finally { if (fs.existsSync(folder)) await closeLeftBrowsers(fs.readdirSync(folder).map((name) => path.join(folder, name))); }
+    server.close(); database.close(); fs.rmSync(root, { recursive: true, force: true });
+  }, 60_000);
 
   it("화면을 보내고 사용자의 누르기와 글자를 전달하며, 에이전트에게는 비밀번호를 가린다", async () => {
     await service.open(1, local, 1);
