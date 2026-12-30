@@ -41,6 +41,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       response.setHeader("content-type", "text/html; charset=utf-8");
       if (request.url?.startsWith("/missing.json")) { response.statusCode = 404; return void response.end("{}"); }
       if (request.url === "/inner") return void response.end(`<body style="margin:0"><button id=pay style="position:absolute;left:10px;top:20px;width:80px;height:30px">결제</button>`);
+      // 안쪽 틀이 두 겹이고, 가장 안쪽은 다른 사이트라 따로 도는 프로세스에 있다(#342).
+      if (request.url === "/frames") return void response.end(`<title>바깥</title><body style="margin:0"><script>onmessage = (event) => { document.title = event.data; }</script><iframe src="/middle" style="position:absolute;left:120px;top:90px;width:500px;height:400px;border:3px solid"></iframe>`);
+      if (request.url === "/middle") return void response.end(`<body style="margin:0"><button onclick="top.postMessage('가운데', '*')">가운데 단추</button><iframe src="http://localhost:${port}/deep" style="position:absolute;left:70px;top:60px;width:300px;height:200px;border:0"></iframe>`);
+      if (request.url === "/deep") return void response.end(`<body style="margin:0"><input aria-label="카드 번호"><button style="position:absolute;left:40px;top:80px" onclick="top.postMessage('안쪽 ' + document.querySelector('input').value, '*')">안쪽 단추</button>`);
+      if (request.url === "/covered") return void response.end(`<title>그대로</title><body style="margin:0"><button style="width:200px;height:60px" onclick="document.title='검색됨'">검색</button><div style="position:absolute;left:0;top:0;width:200px;height:60px" onclick="document.title='결제됨'"></div>`);
+      if (request.url === "/list") return void response.end(`<title>목록</title><button onclick="document.title='첫째'">첫째</button>`);
       if (request.url === "/broken") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><title>오류</title><style>body{margin:0}@media(max-width:600px){h1{color:red}}</style>
         <main class="cart wide extra"><h1>장바구니</h1><input class=card value="4111 1111" style="display:block;width:200px;height:30px"></main><iframe src="/inner" style="position:absolute;left:50px;top:200px;width:300px;height:200px;border:5px solid"></iframe>
         <script>for (let i = 0; i < 3; i++) console.error("같은 오류"); fetch("/missing.json?token=SECRET"); setTimeout(() => { throw new Error("계산 실패 " + location.origin + "/app.js?token=SECRET:10:5"); })</script>`);
@@ -86,6 +92,42 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const asked = await service.agentAct(1, { action: "click", ref: ref(opened.content, "묻기") });
     expect(asked).toMatchObject({ status: "dialog", dialog: { message: "정말?" } });
     expect((await service.agentAct(1, { action: "accept_dialog" })).title).toBe("예");
+  }, 30_000);
+
+  it("안쪽 틀의 글도 읽고, 여러 겹 안의 단추와 입력칸도 제자리를 누른다 (#342)", async () => {
+    await service.agentOpen(1, `${local}/frames`);
+    let content = "";
+    await vi.waitFor(async () => { content = String((await service.agentRead(1, false)).content); if (!content.includes("안쪽 단추")) throw new Error(content); }, { timeout: 8_000, interval: 200 });
+    // 제목은 안쪽에서 보낸 알림을 받은 뒤에 바뀐다.
+    const titled = (title: string): Promise<void> => vi.waitFor(async () => expect((await service.agentRead(1, false)).title).toBe(title), { timeout: 5_000 });
+    await service.agentAct(1, { action: "click", ref: ref(content, "가운데 단추") }); await titled("가운데");
+    await service.agentAct(1, { action: "type", ref: ref(content, "카드 번호"), text: "1234" });
+    await service.agentAct(1, { action: "click", ref: ref(content, "안쪽 단추") });
+    await titled("안쪽 1234");
+  }, 40_000);
+
+  it("다른 요소가 가린 단추는 누르지 않는다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${local}/covered`);
+    await expect(service.agentAct(1, { action: "click", ref: ref(opened.content, "검색") })).rejects.toThrow("가리고");
+    expect((await service.agentRead(1, false)).title).toBe("그대로");
+  }, 40_000);
+
+  it("화면을 다시 읽어도 앞에서 받은 번호가 다른 요소를 가리키지 않는다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${local}/list`); const first = ref(opened.content, "첫째");
+    const { page } = (service as any).sessions.get(1);
+    await page.evaluate(() => { const added = document.createElement("button"); added.textContent = "새것"; added.onclick = () => { document.title = "새것"; }; document.body.prepend(added); });
+    const again = await service.agentRead(1, false);
+    expect(ref(again.content, "첫째")).toBe(first); expect(ref(again.content, "새것")).not.toBe(first);
+    expect((await service.agentAct(1, { action: "click", ref: first })).title).toBe("첫째");
+    await page.evaluate(() => { for (const item of document.querySelectorAll("button")) if (item.textContent === "첫째") item.remove(); });
+    await service.agentRead(1, false);
+    await expect(service.agentAct(1, { action: "click", ref: first })).rejects.toThrow("화면에 없습니다");
+  }, 40_000);
+
+  it("끝난 요청의 기록을 쌓아 두지 않는다 (#342)", async () => {
+    await service.open(1, local, 1); const { page } = (service as any).sessions.get(1);
+    await page.evaluate(async () => { for (let i = 0; i < 30; i += 1) await (await fetch(`/who?${i}`)).text(); });
+    await until(() => page.requests.size < 5);
   }, 30_000);
 
   outside("외부 사이트는 처음에 허용을 받고, 위험한 단추는 매번 승인을 받는다", async () => {

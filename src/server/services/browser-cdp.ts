@@ -46,6 +46,12 @@ interface TargetInfo {
   title?: string;
   url?: string;
   openerId?: string;
+  parentFrameId?: string;
+}
+
+interface FrameTree {
+  frame: { id: string; url: string };
+  childFrames?: FrameTree[];
 }
 
 interface AxValue {
@@ -319,9 +325,9 @@ export class CdpFrame {
   // 프레임 이동 시 이전 격리 실행 컨텍스트 ID를 초기화한다.
   resetContext(): void { this.isolatedContextId = null; }
 
-  // 메인 프레임은 기본 컨텍스트, 동일 출처 자식 프레임은 격리 월드 ID를 얻어 Runtime.enable 없이 평가한다.
+  // 세션마다 맨 위 프레임은 기본 컨텍스트, 그 안의 자식 프레임은 격리 월드 ID를 얻어 Runtime.enable 없이 평가한다.
   async executionContextId(): Promise<number | undefined> {
-    if (this.session !== this.page.mainSession || this.id === this.page.mainFrameId) return undefined;
+    if (this.id === this.page.mainFrameId || this.page.oopifTargetId(this)) return undefined;
     if (this.isolatedContextId !== null) return this.isolatedContextId;
     const { executionContextId } = await this.session.send<{ executionContextId: number }>("Page.createIsolatedWorld", {
       frameId: this.id, worldName: "wam-frame", grantUniveralAccess: true,
@@ -391,7 +397,11 @@ export class CdpLocator {
       try {
         const { object } = await target.session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId: target.backendNodeId });
         if (!object?.objectId) return null;
-        return { handle: new CdpElementHandle(frame, object.objectId, target.session), frame };
+        const handle = new CdpElementHandle(frame, object.objectId, target.session);
+        // 페이지에서 지워진 요소도 한동안 찾아지므로 아직 붙어 있는지 본다.
+        if (await handle.evaluate((el) => el.isConnected)) return { handle, frame };
+        await handle.dispose();
+        return null;
       } catch { return null; }
     }
     const contextId = await this.frame.executionContextId().catch(() => undefined);
@@ -431,19 +441,24 @@ export class CdpLocator {
     } finally { await handle.dispose(); }
   }
 
+  // 요소의 가운데를 누른다. 그 자리에 다른 요소가 덮여 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 누르지 않는다.
   async click(options?: { timeout?: number }): Promise<void> {
+    const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS);
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
-      await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center" }); });
-      const rect = await handle.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        return { x: r.x, y: r.y, width: r.width, height: r.height };
-      });
-      const offset = await this.page.frameOffset(frame);
-      const x = offset.x + rect.x + Math.max(1, rect.width / 2);
-      const y = offset.y + rect.y + Math.max(1, rect.height / 2);
-      await this.page.mouse.move(x, y);
-      await sleep(50 + Math.floor(Math.random() * 40));
+      while (true) {
+        await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
+        const at = await this.page.clickPoint(handle, frame);
+        if (at) {
+          await this.page.mouse.move(at.x, at.y);
+          await sleep(50 + Math.floor(Math.random() * 40));
+          // 마우스를 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 누르기 바로 앞에서 다시 본다.
+          const now = await this.page.clickPoint(handle, frame);
+          if (now && Math.abs(now.x - at.x) < 1 && Math.abs(now.y - at.y) < 1) break;
+        }
+        if (Date.now() >= deadline) throw new Error("그 자리를 다른 요소가 가리고 있거나 화면에 보이지 않아 누르지 않았습니다. 화면을 다시 읽어 주세요.");
+        await sleep(100);
+      }
       await this.page.mouse.down({ button: "left", clickCount: 1 });
       await sleep(50 + Math.floor(Math.random() * 40));
       await this.page.mouse.up({ button: "left", clickCount: 1 });
@@ -530,7 +545,10 @@ export class CdpPage extends EventEmitter {
   private readonly frameMap = new Map<string, CdpFrame>();
   private readonly extraSessions = new Map<string, CdpSession>();
   private readonly oopifTargets = new Map<string, string>();
+  // 화면 글에 적은 요소 번호. 번호는 다시 쓰지 않고 같은 요소에는 같은 번호를 줘, 앞에서 읽은 번호가 다른 요소를 가리키지 않게 한다.
   private readonly ariaRefs = new Map<string, { backendNodeId: number; frameId: string; session: CdpSession }>();
+  private readonly refsByNode = new Map<string, string>();
+  private refCounter = 0;
   private readonly requests = new Map<string, { url: string; method: string; frameId: string; isNav: boolean }>();
   private runtimeEnabled = false;
   private mousePos = { x: 0, y: 0 };
@@ -605,7 +623,7 @@ export class CdpPage extends EventEmitter {
     await this.mainSession.send("Network.enable");
     await this.mainSession.send("Accessibility.enable").catch(() => undefined);
     await this.mainSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
-    const { frameTree } = await this.mainSession.send<{ frameTree: { frame: { id: string; url: string }; childFrames?: Array<{ frame: { id: string; url: string; parentId?: string } }> } }>("Page.getFrameTree");
+    const { frameTree } = await this.mainSession.send<{ frameTree: FrameTree }>("Page.getFrameTree");
     this.syncFrameTree(frameTree);
     if (cleanUA) {
       this.cleanUAOverride = cleanUA;
@@ -622,7 +640,7 @@ export class CdpPage extends EventEmitter {
     await this.mainSession.send(want ? "Runtime.enable" : "Runtime.disable").catch(() => undefined);
   }
 
-  private syncFrameTree(tree: { frame: { id: string; url: string; parentId?: string }; childFrames?: Array<{ frame: { id: string; url: string; parentId?: string }; childFrames?: unknown[] }> }): void {
+  private syncFrameTree(tree: FrameTree): void {
     const main = tree.frame;
     if (this.mainFrameId !== main.id) {
       const existing = this.frameMap.get(this.mainFrameId);
@@ -636,15 +654,15 @@ export class CdpPage extends EventEmitter {
       const frame = this.frameMap.get(main.id)!;
       frame.urlValue = main.url || "about:blank";
     }
-    const visit = (children?: typeof tree.childFrames): void => {
-      for (const child of children ?? []) {
-        if (!this.frameMap.has(child.frame.id)) {
-          this.frameMap.set(child.frame.id, new CdpFrame(this, child.frame.id, child.frame.url || "about:blank", this.mainSession, child.frame.parentId));
-        }
-        visit(child.childFrames as typeof tree.childFrames);
-      }
-    };
-    visit(tree.childFrames);
+    this.addChildFrames(tree, this.mainSession);
+  }
+
+  // 이미 있던 안쪽 틀을 목록에 넣는다.
+  private addChildFrames(tree: FrameTree, session: CdpSession): void {
+    for (const child of tree.childFrames ?? []) {
+      if (!this.frameMap.has(child.frame.id)) this.frameMap.set(child.frame.id, new CdpFrame(this, child.frame.id, child.frame.url || "about:blank", session, tree.frame.id));
+      this.addChildFrames(child, session);
+    }
   }
 
   private bindSessionEvents(session: CdpSession, isMain: boolean): void {
@@ -653,6 +671,7 @@ export class CdpPage extends EventEmitter {
         this.frameMap.set(params.frameId, new CdpFrame(this, params.frameId, "about:blank", session, params.parentFrameId));
       }
     });
+    session.on("Network.loadingFinished", (params: { requestId: string }) => { this.requests.delete(params.requestId); });
     session.on("Page.frameNavigated", (params: { frame: { id: string; url: string; parentId?: string } }) => {
       const { id, url, parentId } = params.frame;
       let frame = this.frameMap.get(id);
@@ -664,6 +683,7 @@ export class CdpPage extends EventEmitter {
         frame.session = session;
         frame.resetContext();
       }
+      this.forgetRefs(id);
       if (isMain && id === this.mainFrameId) {
         this.domLoaded = false;
         void this.syncRuntimeMode(url);
@@ -676,10 +696,13 @@ export class CdpPage extends EventEmitter {
       frame.urlValue = params.url;
       this.emit("framenavigated", frame);
     });
-    session.on("Page.frameDetached", (params: { frameId: string }) => {
+    session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
+      // 다른 프로세스로 옮겨 간 것이면 틀은 그대로 있다.
+      if (params.reason === "swap") return;
       const frame = this.frameMap.get(params.frameId);
       if (!frame || params.frameId === this.mainFrameId) return;
       this.frameMap.delete(params.frameId);
+      this.forgetRefs(params.frameId);
       this.emit("framedetached", frame);
     });
     session.on("Page.domContentEventFired", () => {
@@ -737,12 +760,18 @@ export class CdpPage extends EventEmitter {
       this.extraSessions.set(params.targetInfo.targetId, childSession);
       this.oopifTargets.set(params.targetInfo.targetId, params.targetInfo.targetId);
       this.bindSessionEvents(childSession, false);
-      const frame = this.frameMap.get(params.targetInfo.targetId) ?? new CdpFrame(this, params.targetInfo.targetId, params.targetInfo.url || "about:blank", childSession, this.mainFrameId);
+      const frame = this.frameMap.get(params.targetInfo.targetId) ?? new CdpFrame(this, params.targetInfo.targetId, params.targetInfo.url || "about:blank", childSession, params.targetInfo.parentFrameId ?? this.mainFrameId);
+      this.forgetRefs(frame.id);
       frame.session = childSession;
+      frame.resetContext();
       frame.urlValue = params.targetInfo.url || frame.urlValue;
       this.frameMap.set(params.targetInfo.targetId, frame);
-      void childSession.send("Page.enable").catch(() => undefined);
+      // 그 안에 이미 있던 틀과, 또 다른 프로세스에서 도는 틀도 찾는다.
+      void childSession.send("Page.enable")
+        .then(() => childSession.send<{ frameTree: FrameTree }>("Page.getFrameTree"))
+        .then(({ frameTree }) => this.addChildFrames(frameTree, childSession)).catch(() => undefined);
       void childSession.send("DOM.enable").catch(() => undefined);
+      void childSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
       if (this.cleanUAOverride) void childSession.send("Emulation.setUserAgentOverride", this.cleanUAOverride).catch(() => undefined);
     });
     session.on("Target.detachedFromTarget", (params: { targetId?: string }) => {
@@ -774,21 +803,64 @@ export class CdpPage extends EventEmitter {
   resolveAriaRef(ref: string): { backendNodeId: number; frameId: string; session: CdpSession } | undefined { return this.ariaRefs.get(ref); }
   async opener(): Promise<CdpPage | null> { return this.openerTargetId ? this.context.pageByTargetId(this.openerTargetId) : null; }
 
-  // 중첩 iframe의 메인 뷰포트 기준 좌표를 계산한다.
+  // 틀을 담은 요소. 부모 틀의 세션에서만 찾을 수 있다.
+  private async frameOwner(frame: CdpFrame): Promise<{ parent: CdpFrame; backendNodeId: number }> {
+    const parent = this.frameMap.get(frame.parentId ?? this.mainFrameId);
+    if (!parent) throw new Error("안쪽 틀의 위치를 찾지 못했습니다. 화면을 다시 읽어 주세요.");
+    const { backendNodeId } = await parent.session.send<{ backendNodeId: number }>("DOM.getFrameOwner", { frameId: frame.id });
+    return { parent, backendNodeId };
+  }
+
+  private async frameElement(frame: CdpFrame): Promise<{ parent: CdpFrame; handle: CdpElementHandle }> {
+    const { parent, backendNodeId } = await this.frameOwner(frame);
+    const { object } = await parent.session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId });
+    if (!object?.objectId) throw new Error("안쪽 틀의 위치를 찾지 못했습니다. 화면을 다시 읽어 주세요.");
+    return { parent, handle: new CdpElementHandle(parent, object.objectId, parent.session) };
+  }
+
+  // 여러 겹의 틀을 거슬러 올라가 화면 전체 기준의 시작 좌표를 구한다. 모르면 엉뚱한 자리를 누르지 않게 오류를 낸다.
   async frameOffset(frame: CdpFrame): Promise<{ x: number; y: number }> {
-    if (frame === this.mainFrame()) return { x: 0, y: 0 };
-    try {
-      const { backendNodeId } = await this.mainSession.send<{ backendNodeId: number }>("DOM.getFrameOwner", { frameId: frame.id });
-      const { object } = await this.mainSession.send<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId });
-      if (!object?.objectId) return { x: 0, y: 0 };
-      const handle = new CdpElementHandle(this.mainFrame(), object.objectId, this.mainSession);
+    let x = 0; let y = 0;
+    for (let at = frame; at.id !== this.mainFrameId;) {
+      const { parent, handle } = await this.frameElement(at);
       try {
-        return await handle.evaluate((el) => {
-          const r = el.getBoundingClientRect();
-          return { x: r.x + el.clientLeft, y: r.y + el.clientTop };
-        });
+        const start = await handle.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x + el.clientLeft, y: r.y + el.clientTop }; });
+        x += start.x; y += start.y;
       } finally { await handle.dispose(); }
-    } catch { return { x: 0, y: 0 }; }
+      at = parent;
+    }
+    return { x, y };
+  }
+
+  // 요소의 가운데 좌표. 크기가 없거나 그 자리에 다른 요소가 있으면 null이다. 틀마다 그 틀이 가려졌는지도 본다.
+  async clickPoint(target: CdpElementHandle, frame: CdpFrame): Promise<{ x: number; y: number } | null> {
+    const center = await target.evaluate((el) => { const r = el.getBoundingClientRect(); return r.width && r.height ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
+    if (!center || !await target.evaluate(isOnTop, center)) return null;
+    let point = center;
+    for (let at = frame; at.id !== this.mainFrameId;) {
+      const { parent, handle } = await this.frameElement(at);
+      try {
+        const start = await handle.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x + el.clientLeft, y: r.y + el.clientTop }; });
+        point = { x: point.x + start.x, y: point.y + start.y };
+        if (!await handle.evaluate(isOnTop, point)) return null;
+      } finally { await handle.dispose(); }
+      at = parent;
+    }
+    return point;
+  }
+
+  // 문서가 바뀐 틀의 요소 번호를 버린다.
+  private forgetRefs(frameId: string): void {
+    for (const [ref, item] of this.ariaRefs) if (item.frameId === frameId) { this.ariaRefs.delete(ref); this.refsByNode.delete(`${frameId} ${item.backendNodeId}`); }
+  }
+
+  // 요소의 번호를 준다. 앞에서 읽은 요소면 그때의 번호 그대로다.
+  private refOf(frame: CdpFrame, backendNodeId: number): string {
+    const key = `${frame.id} ${backendNodeId}`; const known = this.refsByNode.get(key);
+    if (known) return known;
+    const ref = `e${++this.refCounter}`;
+    this.refsByNode.set(key, ref); this.ariaRefs.set(ref, { backendNodeId, frameId: frame.id, session: frame.session });
+    return ref;
   }
 
   async title(): Promise<string> {
@@ -876,11 +948,18 @@ export class CdpPage extends EventEmitter {
 
   // CDP Accessibility.getFullAXTree를 AI 읽기용 YAML 스냅샷으로 변환한다.
   async ariaSnapshot(_options?: { mode?: "ai"; timeout?: number }): Promise<string> {
-    this.ariaRefs.clear();
-    const { nodes } = await this.mainSession.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree");
+    return (await this.frameSnapshot(this.mainFrame(), 0)).join("\n");
+  }
+
+  // 틀 하나의 글. 안쪽 틀은 그 틀이 놓인 자리에 이어 적는다.
+  private async frameSnapshot(frame: CdpFrame, base: number): Promise<string[]> {
+    const { nodes } = await frame.session.send<{ nodes: AxNode[] }>("Accessibility.getFullAXTree", { frameId: frame.id });
+    const inner = new Map<number, CdpFrame>();
+    await Promise.all([...this.frameMap.values()].filter((item) => item.parentId === frame.id).map(async (item) => {
+      await this.frameOwner(item).then(({ backendNodeId }) => inner.set(backendNodeId, item), () => undefined);
+    }));
     const byId = new Map(nodes.map((node) => [node.nodeId, node]));
-    let counter = 0;
-    const lines: string[] = [];
+    const lines: Array<string | Promise<string[]>> = [];
 
     const visit = (node: AxNode, depth: number): void => {
       const role = normalizeAxRole(String(node.role?.value ?? ""));
@@ -900,9 +979,7 @@ export class CdpPage extends EventEmitter {
 
       let refPart = "";
       if (node.backendDOMNodeId) {
-        const ref = `e${++counter}`;
-        this.ariaRefs.set(ref, { backendNodeId: node.backendDOMNodeId, frameId: this.mainFrameId, session: this.mainSession });
-        refPart = ` [ref=${ref}]`;
+        refPart = ` [ref=${this.refOf(frame, node.backendDOMNodeId)}]`;
       }
 
       const levelProp = node.properties?.find((p) => p.name === "level")?.value?.value;
@@ -910,6 +987,8 @@ export class CdpPage extends EventEmitter {
       const quotedName = name ? ` ${JSON.stringify(name)}` : "";
       const valueSuffix = value && ["textbox", "searchbox", "combobox", "spinbutton"].includes(role) ? `: ${value}` : "";
       lines.push(`${"  ".repeat(depth)}- ${role}${quotedName}${attrs}${refPart}${valueSuffix}`);
+      const child = node.backendDOMNodeId ? inner.get(node.backendDOMNodeId) : undefined;
+      if (child) lines.push(this.frameSnapshot(child, depth + 1).catch(() => []));
 
       // 버튼·링크·제목·입력칸의 이름이 이미 출력되었으면 중복되는 자식 StaticText는 생략한다.
       const leafRoles = new Set(["button", "link", "heading", "textbox", "searchbox", "combobox", "spinbutton", "menuitem", "checkbox", "radio"]);
@@ -920,8 +999,8 @@ export class CdpPage extends EventEmitter {
     };
 
     const root = nodes[0];
-    if (root) visit(root, 0);
-    return lines.join("\n");
+    if (root) visit(root, base);
+    return (await Promise.all(lines)).flat();
   }
 
   evaluate<R, Arg = unknown>(fn: ((arg: Arg) => R) | string, arg?: Arg): Promise<R> { return this.mainFrame().evaluate(fn, arg); }
@@ -1179,6 +1258,24 @@ export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
 // ── 내부 도우미 ──
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
+
+// 이 좌표를 누르면 이 요소가 눌리는지. 요소의 안쪽이거나, 같은 단추·링크의 일부이거나, 이 입력칸에 딸린 이름표면 그렇다. 페이지 안에서 실행한다.
+function isOnTop(el: Element, point: { x: number; y: number }): boolean {
+  let hit = document.elementFromPoint(point.x, point.y);
+  while (hit?.shadowRoot) {
+    const inner = hit.shadowRoot.elementFromPoint(point.x, point.y);
+    if (!inner || inner === hit) break;
+    hit = inner;
+  }
+  const up = (node: Element): Element | null => node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null);
+  const within = (node: Element | null, wanted: Element): boolean => { for (let at = node; at; at = up(at)) if (at === wanted) return true; return false; };
+  if (!hit) return false;
+  if (within(hit, el)) return true;
+  const label = hit.closest("label");
+  if (label && (label as HTMLLabelElement).control === el) return true;
+  const control = el.closest("a, button, label, summary, [role=button], [role=link]");
+  return Boolean(control && control !== el && within(hit, control) && within(el, hit));
+}
 
 function normalizeAxRole(raw: string): string {
   const lower = raw.toLowerCase();
