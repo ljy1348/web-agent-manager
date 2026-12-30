@@ -674,7 +674,7 @@ export function FullBackupCard(): React.ReactElement {
       <div className="slack-settings-actions"><button className="primary" disabled={busy}>{busy ? t("암호화 중…") : t("새 전체 백업")}</button></div>
     </form>
     <div className="session-list">
-      {backups.map((backup) => <div className="session-row" key={backup.id}><div><strong>{sessionTime(backup.createdAt)}</strong><small>{(backup.sizeBytes / 1024 / 1024).toFixed(1)} MiB · {t("프로젝트 {projects} · 채팅 {chats}", { projects: backup.counts.projects ?? 0, chats: backup.counts.chats ?? 0 })}</small></div><div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void download(backup)}>{t("다운로드")}</button><button type="button" disabled={busy} onClick={() => void remove(backup)}>{t("삭제")}</button></div></div>)}
+      {backups.map((backup) => <div className="session-security-row" key={backup.id}><span><strong>{sessionTime(backup.createdAt)}</strong><small>{(backup.sizeBytes / 1024 / 1024).toFixed(1)} MiB · {t("프로젝트 {projects} · 채팅 {chats}", { projects: backup.counts.projects ?? 0, chats: backup.counts.chats ?? 0 })}</small></span><div className="slack-settings-actions"><button type="button" disabled={busy} onClick={() => void download(backup)}>{t("다운로드")}</button><button type="button" disabled={busy} onClick={() => void remove(backup)}>{t("삭제")}</button></div></div>)}
       {!backups.length && <span className="muted">{t("저장된 전체 백업이 없습니다.")}</span>}
     </div>
     <p className="muted idle-note">{withNodes(t("복구: 서버를 중지한 빈 설치에서 {command}"), { command: <code>WEB_AGENT_MANAGER_BACKUP_PASSPHRASE=... npm run backup:restore -- --backup {t("파일||명령 예시")} --data-dir {t("빈경로")}</code> })}</p>
