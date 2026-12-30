@@ -1254,10 +1254,13 @@ describe("로컬 에이전트 브리지", () => {
     });
     await bridge.execute({ method: "delegation.send", params: { sourceChatId: 1, targetChatId: 2, prompt: "확인하세요.", idempotencyKey: "redirect" } });
     // 서브 에이전트를 돌린 첫 턴은 끝났고, 결과를 정리하던 턴을 멈췄다.
-    messages.push({ id: "e", role: "assistant", kind: "turn_end", content: "", createdAt: now(-25 * 60_000) }, { id: "p", role: "assistant", kind: "text", content: "먼저 훑어보겠습니다.", createdAt: now(-40_000) }, { id: "x", role: "user", kind: "text", content: "[Request interrupted by user]", createdAt: now(-30_000) }, { id: "m", role: "system", kind: "local_command", content: "/model", createdAt: now(-25_000) });
+    messages.push({ id: "e", role: "assistant", kind: "turn_end", content: "", createdAt: now(-25 * 60_000) }, { id: "p", role: "assistant", kind: "text", content: "먼저 훑어보겠습니다.", createdAt: now(-40_000) }, { id: "x", role: "user", kind: "text", content: "[Request interrupted by user]", createdAt: now(-30_000) }, { id: "m", role: "user", kind: "text", content: "!ls", createdAt: now(-25_000) }, { id: "o", role: "system", kind: "local_command", content: "<bash-stdout>a.txt</bash-stdout>", createdAt: now(-25_000) });
     expect((bridge as any).finishedTurn(2, "확인하세요.", now(-60_000))).toBeNull();
     expect(await bridge.settleOpenDelegations()).toBe(0);
-    messages.push({ id: "u2", role: "user", kind: "text", content: "다른 파일을 보세요.", createdAt: now(-20_000) }, { id: "a", role: "assistant", kind: "text", content: "문제없습니다.", createdAt: now(-10_000) }, { id: "e2", role: "assistant", kind: "turn_end", content: "", createdAt: now(-10_000) });
+    messages.push({ id: "u2", role: "user", kind: "text", content: "다른 파일을 보세요.", createdAt: now(-20_000) }, { id: "p2", role: "assistant", kind: "text", content: "그 파일을 열어 보겠습니다.", createdAt: now(-15_000) });
+    // 앞선 턴의 끝이 있어도, 새로 시작한 턴의 진행 글은 답이 아니다.
+    expect(await bridge.settleOpenDelegations()).toBe(0); expect((bridge as any).finishedTurn(2, "확인하세요.", now(-60_000))).toBeNull();
+    messages.push({ id: "a", role: "assistant", kind: "text", content: "문제없습니다.", createdAt: now(-10_000) }, { id: "e2", role: "assistant", kind: "turn_end", content: "", createdAt: now(-10_000) });
     expect(await bridge.settleOpenDelegations()).toBe(1);
     expect(JSON.parse((database.prepare("SELECT result_json FROM delegations").get() as { result_json: string }).result_json).response).toBe("문제없습니다.");
     database.close();

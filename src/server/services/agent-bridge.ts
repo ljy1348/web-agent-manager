@@ -32,7 +32,7 @@ import { buildAssignmentTranscript } from "./assignment-transcript";
 import { writeChatAttachment } from "./chat-prompt";
 import { GoalLoopService } from "./goal-loop";
 import { SecurityScanService } from "./security-scan";
-import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, interruptedAt, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
+import { ComputerUnreachableError, isUnreachable, OUTDATED_COMPUTER, turnError, interruptedAt, sinceInterrupt, turnOutcome, placeOptions, type TurnOutcome, type VerificationRequest } from "./verification-tasks";
 import type { DockerState } from "../../shared/work-routing";
 import { cleanDockerLeftovers, localDockerState } from "./docker";
 import { createProjectlessWorkspace } from "./projectless";
@@ -861,7 +861,7 @@ export class AgentBridge {
     while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
     const after = messages.slice(index + 1);
-    return turnOutcome(after, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice || interruptedAt(after, session)));
+    return turnOutcome(sinceInterrupt(after).rest, Boolean(session?.turnEndedAt && Date.parse(session.turnEndedAt) >= Date.parse(messages[index].createdAt)), Boolean(session?.limitNotice || interruptedAt(after, session)));
   }
 
   // 맡긴 작업, 다른 컴퓨터의 시험, 뒤에서 도는 서브 에이전트가 남아 있으면 아직 끝난 것이 아니다.
@@ -1164,9 +1164,10 @@ export class AgentBridge {
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
     // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).
     const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
-    const fresh = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
+    const resumed = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
+    const fresh = sinceInterrupt(resumed).rest;
     // 사용자가 멈춘 턴이면 앞서 쓴 진행 글은 답이 아니다(#339).
-    const interrupted = interruptedAt(fresh, session);
+    const interrupted = interruptedAt(resumed, session);
     const response = interrupted ? undefined : [...fresh].reverse().find((message) => message.role === "assistant" && message.kind !== "turn_error" && message.content.trim());
     // 공급자가 요청을 막는 등 오류로 끝났으면 앞의 진행 설명을 답으로 여기지 않게 이유를 함께 돌려준다(#257, #339).
     const failure = turnError(fresh);

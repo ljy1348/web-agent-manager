@@ -42,12 +42,19 @@ export function turnError(messages: Array<{ role: string; kind: string; content:
   return (last?.role === "system" && last.kind === "error") || (last?.role === "assistant" && last.kind === "turn_error") ? last.content.trim() || null : null;
 }
 
-// 사용자가 멈춘 턴이면 멈춘 시각을 준다. Claude는 턴의 끝 대신 이 글만 남기고, 나머지는 세션에 표시한다.
+// Claude는 사용자가 멈추면 턴의 끝 대신 이 글만 남긴다.
 export const INTERRUPTED_BY_USER = /^\s*\[Request interrupted by user/;
-export function interruptedAt(after: Array<{ role: string; kind: string; content: string; createdAt: string }>, session: { turnEndedAt?: string | null; turnInterrupted?: boolean } | null): string | null {
-  // 멈춘 뒤에 친 명령의 기록은 새 턴이 아니다.
-  const last = after.filter((message) => message.role !== "system" && !["local_command", "cli_note"].includes(message.kind)).at(-1);
-  if (last?.role === "user" && INTERRUPTED_BY_USER.test(last.content)) return last.createdAt;
+
+// 마지막으로 멈춘 뒤의 기록. 앞의 답과 턴의 끝은 멈춘 턴의 것이 아니므로 결과로 쓰지 않는다.
+export function sinceInterrupt<T extends { role: string; content: string; createdAt: string }>(after: T[]): { at: string | null; rest: T[] } {
+  const index = after.map((message) => message.role === "user" && INTERRUPTED_BY_USER.test(message.content)).lastIndexOf(true);
+  return { at: after[index]?.createdAt ?? null, rest: after.slice(index + 1) };
+}
+
+// 사용자가 멈춘 턴이면 멈춘 시각을 준다. Claude는 멈춘 뒤에 새로 답하지 않았는지로, 나머지는 세션의 표시로 안다.
+export function interruptedAt(after: Array<{ role: string; content: string; createdAt: string }>, session: { turnEndedAt?: string | null; turnInterrupted?: boolean } | null): string | null {
+  const { at, rest } = sinceInterrupt(after);
+  if (at && !rest.some((message) => message.role === "assistant")) return at;
   return session?.turnInterrupted ? session.turnEndedAt ?? null : null;
 }
 
