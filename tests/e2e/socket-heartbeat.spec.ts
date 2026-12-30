@@ -86,6 +86,16 @@ test("와이파이와 이동통신이 바뀌면 바로 새로 잇고 같은 화�
   expect(Date.now() - before).toBeLessThan(2_000); expect(screens[1]).toBe(screens[0]);
 });
 
+// PC와 아이폰의 브라우저는 회선의 종류를 알려 주지 않는다. 다시 온라인이 됐다는 신호만으로도 죽은 연결을 바로 찾아야 한다(#378).
+test("다시 온라인이 되면 살아 있는지 물어보고, 답이 없는 연결만 새로 잇는다", async ({ page }) => {
+  let connections = 0; let asked = 0; let alive = true;
+  await page.routeWebSocket("**/ws", (socket) => { connections += 1; socket.onMessage((raw) => { if (JSON.parse(String(raw)).type !== "ping") return; asked += 1; if (alive) socket.send(JSON.stringify({ type: "pong" })); }); });
+  await mockApi(page); await page.goto("/"); await expect.poll(() => connections).toBe(1);
+  const online = (): Promise<void> => page.evaluate(() => { window.dispatchEvent(new Event("online")); });
+  await online(); await expect.poll(() => asked).toBe(1); await page.waitForTimeout(4_000); expect(connections).toBe(1);
+  alive = false; await online(); await expect.poll(() => connections, { timeout: 8_000 }).toBe(2);
+});
+
 // 회선이 막 바뀐 때에는 로그인 확인의 답이 오지 않을 수 있다. 답을 끝까지 기다리지 않고 잇는다(#378).
 test("연결이 끊긴 뒤 로그인 확인의 답이 없어도 몇 초 안에 다시 잇는다", async ({ page }) => {
   const sockets: Array<{ close(): Promise<void> }> = [];

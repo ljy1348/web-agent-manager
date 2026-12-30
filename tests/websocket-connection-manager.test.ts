@@ -23,7 +23,7 @@ class FakeSocket implements ManagedWebSocket {
   }
 }
 
-function setup(options?: { autoAuthorize?: boolean }) {
+function setup(options?: { autoAuthorize?: boolean; ask?: (socket: ManagedWebSocket) => void }) {
   vi.useFakeTimers();
   const sockets: FakeSocket[] = [];
   const opened: ManagedWebSocket[] = [];
@@ -38,6 +38,7 @@ function setup(options?: { autoAuthorize?: boolean }) {
     },
     connectTimeoutMs: 15_000,
     reconnectDelayMs: 2_000,
+    ...(options?.ask ? { probe: { ask: options.ask, waitMs: 3_000 } } : {}),
     onOpen: (socket) => opened.push(socket),
     onMessage: (socket, event) => messages.push({ socket, data: event.data }),
     onSocketCleared: (socket) => cleared.push(socket),
@@ -164,6 +165,53 @@ describe("WebSocket 연결 상태기계", () => {
     expect(ctx.reconnectAuthorizations).toHaveLength(1);
     expect(ctx.manager.getSocket()).toBe(newest);
     ctx.manager.dispose();
+  });
+
+  describe("회선이나 화면이 돌아왔을 때의 복구 (#378)", () => {
+    // 이은 지 오래된 열린 연결을 만든다.
+    function settled(ask = vi.fn()) {
+      const ctx = setup({ ask }); ctx.manager.connect(); ctx.sockets[0].open(); vi.advanceTimersByTime(60_000);
+      return { ...ctx, ask };
+    }
+
+    it("열린 연결이 살아 있는지 모르면 물어보고, 답이 없을 때만 바꾼다", () => {
+      const { manager, sockets, ask } = settled();
+      manager.recover("online"); manager.recover("online"); expect(ask).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(2_999); sockets[0].message("pong"); vi.advanceTimersByTime(10_000); expect(sockets).toHaveLength(1);
+      manager.recover("online"); vi.advanceTimersByTime(2_999); expect(sockets).toHaveLength(1);
+      vi.advanceTimersByTime(1); expect(sockets).toHaveLength(2); expect(sockets[0].close).toHaveBeenCalledTimes(1);
+      manager.dispose();
+    });
+
+    it("화면으로 돌아오면 바로 바꾸고, 잇달아 온 신호로 새 연결을 다시 바꾸지 않는다", () => {
+      const { manager, sockets, ask } = settled();
+      manager.recover("returned"); expect(sockets).toHaveLength(2);
+      manager.recover("online"); manager.recover("returned"); expect(sockets).toHaveLength(2); expect(ask).not.toHaveBeenCalled();
+      sockets[1].open(); manager.recover("returned"); expect(sockets).toHaveLength(2); expect(ask).toHaveBeenCalledTimes(1);
+      sockets[1].message(); vi.advanceTimersByTime(10_000); expect(sockets).toHaveLength(2);
+      // 방금 이은 것이라도 회선이 바뀌었으면 옛 회선의 연결이다.
+      manager.recover("network-switched"); sockets[2].open(); manager.recover("network-switched"); expect(sockets).toHaveLength(4);
+      manager.dispose();
+    });
+
+    it("묻는 동안 회선까지 바뀌면 기다리지 않고 바꾸고, 앞의 물음은 새 연결을 건드리지 않는다", () => {
+      const { manager, sockets } = settled();
+      manager.recover("online"); vi.advanceTimersByTime(1_000); manager.recover("network-switched"); expect(sockets).toHaveLength(2);
+      sockets[1].open(); vi.advanceTimersByTime(10_000); expect(sockets).toHaveLength(2);
+      manager.dispose();
+    });
+
+    it("다시 잇기를 기다리는 중이거나 오래 잇지 못한 것은 바로 새로 잇는다", () => {
+      const { manager, sockets } = settled();
+      sockets[0].networkClose(); manager.recover("online"); expect(sockets).toHaveLength(2);
+      vi.advanceTimersByTime(5_000); manager.recover("online"); expect(sockets).toHaveLength(3);
+      manager.dispose(); manager.recover("returned"); expect(sockets).toHaveLength(3);
+    });
+
+    it("물어보는 것부터 실패하면 바로 바꾼다", () => {
+      const { manager, sockets } = settled(vi.fn(() => { throw new Error("닫힘"); }));
+      manager.recover("online"); expect(sockets).toHaveLength(2); manager.dispose();
+    });
   });
 
   it("dispose는 연결·재연결 timer와 늦은 이벤트를 모두 무효화한다", () => {

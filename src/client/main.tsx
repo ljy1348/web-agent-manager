@@ -195,6 +195,8 @@ const USAGE_REFRESH_GAP_MS = 30_000;
 const CORE_REFRESH_GAP_MS = 5 * 60_000;
 const SOCKET_CONNECT_TIMEOUT_MS = 15_000;
 const SOCKET_RECONNECT_DELAY_MS = 2_000;
+// 열려 있다는 연결에 ping을 보내고 이만큼 아무것도 오지 않으면 죽은 것으로 본다(#378).
+const SOCKET_PROBE_WAIT_MS = 3_000;
 // 로그인 확인의 답이 이만큼 없으면 기다리지 않고 다시 잇는다. 회선이 바뀐 직후에는 답이 오지 않을 수 있다(#378).
 const SOCKET_SESSION_CHECK_MS = 3_000;
 // 이 화면의 번호. 다시 붙었을 때 서버가 앞의 연결을 바로 정리한다(#378).
@@ -230,20 +232,12 @@ function createSocketWatchdog(options: {
 // visibilitychange가 안 뜨는 Android WebView 복귀까지 재조회·소켓 교체를 한 경로로 처리한다.
 function createForegroundResume(options: {
   refresh: () => void;
-  replaceSocket: () => void;
+  recoverSocket: () => void;
 }): { resume: () => void; handleVisibility: () => void; dispose: () => void } {
-  let lastReplaceAt = 0;
-  function replaceSocket(): void {
-    const now = Date.now();
-    if (now - lastReplaceAt < 1000) return;
-    // OPEN·CONNECTING 등 브라우저가 보고하는 상태를 신뢰하지 않고 manager가 현재 generation을
-    // 폐기·교체한다. visibilitychange와 Android 훅의 연속 호출만 위 1초 guard로 합친다.
-    lastReplaceAt = now;
-    options.replaceSocket();
-  }
+  // visibilitychange와 Android 훅이 잇달아 와도 연결 관리자의 recover가 한 번의 복구로 합친다.
   function resume(): void {
     options.refresh();
-    replaceSocket();
+    options.recoverSocket();
   }
   function handleVisibility(): void {
     if (document.visibilityState !== "visible") return;
@@ -1080,6 +1074,7 @@ function App(): React.ReactElement {
       createSocket: () => new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws${wsNodeQuery}`),
       connectTimeoutMs: SOCKET_CONNECT_TIMEOUT_MS,
       reconnectDelayMs: SOCKET_RECONNECT_DELAY_MS,
+      probe: { ask: (ws) => (ws as WebSocket).send(JSON.stringify({ type: "ping" })), waitMs: SOCKET_PROBE_WAIT_MS },
       // 끊겼다 재연결된 경우 그 사이 놓친 이벤트가 있을 수 있어 open마다 서버 기준으로 맞춘다.
       onOpen(ws) {
         lastMessageAt = Date.now();
@@ -1107,7 +1102,8 @@ function App(): React.ReactElement {
     const changeRoute = (): void => connection.replace();
     window.addEventListener("web-agent-manager:route-changed", changeRoute);
     // 회선이 바뀌면 끊긴 것을 알게 될 때까지 기다리지 않고 바로 새로 잇는다. 직접 연결도 이때 새 회선으로 다시 찾는다(#378).
-    const forgetNetwork = watchNetwork((switched) => { if (switched || connection.getSocket()?.readyState !== WebSocket.OPEN) connection.replace(); });
+    // 다시 온라인이 된 것만 알 때는 열린 연결이 살아 있는지 물어보고 바꾼다.
+    const forgetNetwork = watchNetwork((switched) => connection.recover(switched ? "network-switched" : "online"));
 
     // Android onResume 훅과 visibilitychange가 같은 resume()을 타게 해 소켓을 연달아 두 번 갈아끼우지 않는다.
     const foregroundResume = createForegroundResume({
@@ -1122,7 +1118,7 @@ function App(): React.ReactElement {
         refreshActiveChats();
         refreshApprovals();
       },
-      replaceSocket: connection.replace,
+      recoverSocket: () => connection.recover("returned"),
     });
     document.addEventListener("visibilitychange", foregroundResume.handleVisibility);
 

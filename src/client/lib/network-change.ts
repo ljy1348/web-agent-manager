@@ -1,4 +1,4 @@
-// 와이파이와 이동통신을 오가거나 끊겼던 회선이 돌아왔을 때 알린다(#378). 휴대폰은 옛 회선의 연결이 죽은 것을 한참 뒤에야 알려 준다.
+// 와이파이와 이동통신을 오가거나(true) 끊겼던 회선이 돌아왔을 때(false) 알린다(#378). 휴대폰은 옛 회선의 연결이 죽은 것을 한참 뒤에야 알려 준다.
 // 회선의 종류를 알려 주지 않는 브라우저(PC, iOS)에서는 다시 온라인이 된 때만 알 수 있다.
 export function watchNetwork(changed: (switched: boolean) => void): () => void {
   const link = (navigator as Navigator & { connection?: EventTarget & { type?: string } }).connection;
