@@ -46,6 +46,14 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       if (request.url === "/middle") return void response.end(`<body style="margin:0"><button onclick="top.postMessage('가운데', '*')">가운데 단추</button><iframe src="http://localhost:${port}/deep" style="position:absolute;left:70px;top:60px;width:300px;height:200px;border:0"></iframe>`);
       if (request.url === "/deep") return void response.end(`<body style="margin:0"><input aria-label="카드 번호"><button style="position:absolute;left:40px;top:80px" onclick="top.postMessage('안쪽 ' + document.querySelector('input').value, '*')">안쪽 단추</button>`);
       if (request.url === "/covered") return void response.end(`<title>그대로</title><body style="margin:0"><button style="width:200px;height:60px" onclick="document.title='검색됨'">검색</button><div style="position:absolute;left:0;top:0;width:200px;height:60px" onclick="document.title='결제됨'"></div>`);
+      // 절반으로 줄인 다른 사이트의 틀, 가운데에 결제 단추가 있는 큰 상자, 두 줄로 꺾인 링크
+      if (request.url === "/scaled") return void response.end(`<title>그대로</title><body style="margin:0"><script>onmessage = (event) => { document.title = event.data; }</script><iframe src="http://localhost:${port}/grid" style="position:absolute;left:40px;top:30px;width:600px;height:400px;border:4px solid;transform:scale(.5);transform-origin:0 0"></iframe>`);
+      if (request.url === "/grid") return void response.end(`<body style="margin:0">${[0, 1, 2, 3].map((n) => `<button style="position:absolute;left:${n * 140}px;top:${n * 90}px;width:130px;height:80px" onclick="top.postMessage('칸${n}', '*')">칸${n}</button>`).join("")}`);
+      if (request.url === "/box") return void response.end(`<title>그대로</title><body style="margin:0"><section role="region" aria-label="안내 상자" style="position:relative;width:400px;height:200px"><p>${"긴 설명 ".repeat(60)}</p><button style="position:absolute;left:150px;top:70px;width:100px;height:60px" onclick="document.title='결제됨'">결제</button></section>`);
+      if (request.url === "/wrapped") return void response.end(`<title>그대로</title><body style="margin:0;width:300px;font:20px/30px monospace"><span style="display:inline-block;width:230px"></span><a href="#" onclick="document.title='링크';return false">가나 다라마바사아</a>`);
+      // 자기 상태만 믿고 그리는 편집기. 실제 입력 이벤트가 없으면 바뀐 글을 되돌린다.
+      if (request.url === "/editor") return void response.end(`<title>편집기</title><div role="textbox" aria-label="본문" contenteditable style="min-height:40px">옛글</div><input aria-label="잠긴 칸" readonly value="그대로">
+        <script>const box = document.querySelector("div"); let state = "옛글"; box.addEventListener("beforeinput", (event) => { event.preventDefault(); state = event.inputType === "insertText" ? event.data : ""; box.textContent = state; }); box.addEventListener("input", () => { box.textContent = state; });</script>`);
       if (request.url === "/list") return void response.end(`<title>목록</title><button onclick="document.title='첫째'">첫째</button>`);
       if (request.url === "/broken") return void response.end(`<!doctype html><meta name=viewport content="width=device-width"><title>오류</title><style>body{margin:0}@media(max-width:600px){h1{color:red}}</style>
         <main class="cart wide extra"><h1>장바구니</h1><input class=card value="4111 1111" style="display:block;width:200px;height:30px"></main><iframe src="/inner" style="position:absolute;left:50px;top:200px;width:300px;height:200px;border:5px solid"></iframe>
@@ -122,6 +130,64 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await page.evaluate(() => { for (const item of document.querySelectorAll("button")) if (item.textContent === "첫째") item.remove(); });
     await service.agentRead(1, false);
     await expect(service.agentAct(1, { action: "click", ref: first })).rejects.toThrow("화면에 없습니다");
+  }, 40_000);
+
+  it("줄여 놓은 틀 안의 단추와 두 줄로 꺾인 링크도 제자리를 누른다 (#342)", async () => {
+    await service.agentOpen(1, `${local}/scaled`); let content = "";
+    await vi.waitFor(async () => { content = String((await service.agentRead(1, false)).content); if (!content.includes("칸3")) throw new Error(content); }, { timeout: 8_000, interval: 200 });
+    for (const name of ["칸3", "칸1"]) {
+      await service.agentAct(1, { action: "click", ref: ref(content, name) });
+      await vi.waitFor(async () => expect((await service.agentRead(1, false)).title).toBe(name), { timeout: 5_000 });
+    }
+    const wrapped = await service.agentOpen(1, `${local}/wrapped`);
+    expect((await service.agentAct(1, { action: "click", ref: ref(wrapped.content, "가나 다라마바사아") })).title).toBe("링크");
+  }, 60_000);
+
+  outside("큰 상자를 골라도 그 자리에서 실제로 눌리는 단추의 이름으로 승인을 받는다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${external}/box`);
+    const act = service.agentAct(1, { action: "click", ref: ref(opened.content, "안내 상자") });
+    await until(() => last().approval?.kind === "site"); service.decide(1, last().approval!.id, true, 1);
+    await until(() => last().approval?.kind === "action"); expect(JSON.stringify(last().approval)).toContain("결제");
+    service.decide(1, last().approval!.id, false, 1); expect(await act).toMatchObject({ status: "denied" });
+    expect((await service.agentRead(1, false)).title).toBe("그대로");
+  }, 40_000);
+
+  it("에이전트가 누르는 사이 사용자가 마우스를 움직여도 고른 단추를 누른다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${local}/grid`); await service.view(1, { width: 800, height: 600, scale: 1 });
+    const { page } = (service as any).sessions.get(1); await page.evaluate(() => { window.postMessage = ((text: string) => { document.title = text; }) as never; });
+    let moving = true; const mover = (async () => { while (moving) { service.input(1, { kind: "mouse", type: "move", x: 500, y: 310, button: "left", clicks: 0 }); await new Promise((resolve) => setTimeout(resolve, 8)); } })();
+    const result = await service.agentAct(1, { action: "click", ref: ref(opened.content, "칸0") }); moving = false; await mover;
+    expect(result.title).toBe("칸0");
+  }, 40_000);
+
+  it("편집기에는 사용자가 치는 것처럼 넣고, 들어가지 않으면 성공이라고 하지 않는다 (#342)", async () => {
+    const opened = await service.agentOpen(1, `${local}/editor`);
+    expect(String((await service.agentAct(1, { action: "type", ref: ref(opened.content, "본문"), text: "새 글" })).content)).toContain("새 글");
+    const { page } = (service as any).sessions.get(1); expect(await page.textContent("[contenteditable]")).toBe("새 글");
+    await expect(service.agentAct(1, { action: "type", ref: ref(opened.content, "잠긴 칸"), text: "x" })).rejects.toThrow("쓸 수 없는 칸");
+    expect(await page.inputValue("input")).toBe("그대로");
+  }, 40_000);
+
+  it("Ctrl·Command 조합은 글자로 들어가지 않고 편집을 한다 (#342)", async () => {
+    await service.open(1, `${local}/deep`, 1); await service.view(1, { width: 800, height: 600, scale: 1 });
+    const session = (service as any).sessions.get(1); await session.page.focus("input");
+    service.input(1, { kind: "text", text: "abc" });
+    service.input(1, { kind: "key", key: "a", modifiers: ["ControlOrMeta"] }); service.input(1, { kind: "key", key: "Backspace", modifiers: [] });
+    await until(() => session.inputPending === 0); expect(await session.page.inputValue("input")).toBe("");
+    service.input(1, { kind: "key", key: "z", modifiers: ["ControlOrMeta"] });
+    await until(() => session.inputPending === 0); expect(await session.page.inputValue("input")).toBe("abc");
+  }, 40_000);
+
+  it("창이 요청한 만큼 좁아지지 않아도 보낸 장면의 크기와 누르는 자리가 맞는다 (#342)", async () => {
+    await service.open(1, `${local}/grid`, 1); const { page } = (service as any).sessions.get(1);
+    await service.view(1, { width: 330, height: 500, scale: 1 });
+    await vi.waitFor(async () => { const real = await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })); expect({ width: frames.at(-1)?.width, height: (frames.at(-1) as any)?.height }).toEqual(real); }, { timeout: 8_000 });
+  }, 40_000);
+
+  it("같은 문서 안에서 옮긴 뒤에도 뒤로 간다 (#342)", async () => {
+    await service.agentOpen(1, `${local}/list`); const { page } = (service as any).sessions.get(1);
+    await page.evaluate(() => { history.pushState({}, "", "/list?b"); }); await until(() => page.url().endsWith("?b")); await service.agentRead(1, false);
+    expect((await service.agentAct(1, { action: "back" })).url).toBe(`${local}/list`);
   }, 40_000);
 
   it("끝난 요청의 기록을 쌓아 두지 않는다 (#342)", async () => {

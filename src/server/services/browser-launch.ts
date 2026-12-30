@@ -153,6 +153,11 @@ export async function closeLeftover(profile: string): Promise<void> {
   fs.rmSync(file, { force: true });
 }
 
+// 프로필의 잠금이 가리키는 크롬이 아직 도는지. 잠금은 `컴퓨터이름-PID`를 가리키는 링크다(리눅스·맥).
+function lockedByOther(profile: string): boolean {
+  try { const pid = Number(/-(\d+)$/.exec(fs.readlinkSync(path.join(profile, "SingletonLock")))?.[1]); return pid > 0 && alive(pid); } catch { return false; }
+}
+
 // 크롬을 끝낸다. 스스로 닫게 해 로그인을 저장하고, 멈춰 있으면 강제로 끝낸다.
 async function closeChrome(chrome: Running, browser: CdpBrowser | null, profile?: string): Promise<boolean> {
   const clean = !chrome.ended() && Boolean(browser?.isConnected()) && await askToClose(browser!, () => chrome.ended());
@@ -161,7 +166,8 @@ async function closeChrome(chrome: Running, browser: CdpBrowser | null, profile?
     const until = Date.now() + 2_000;
     while (!chrome.ended() && Date.now() < until) await sleep(50);
   }
-  if (!clean && profile) {
+  // 같은 프로필을 쓰는 다른 크롬이 살아 있으면 그 잠금을 지우지 않는다. 지우면 둘이 함께 써 로그인이 깨진다.
+  if (!clean && profile && !lockedByOther(profile)) {
     for (const lock of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) {
       fs.rmSync(path.join(profile, lock), { force: true });
     }

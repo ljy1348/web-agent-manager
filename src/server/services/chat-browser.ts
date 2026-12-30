@@ -61,7 +61,7 @@ interface Session {
   stopFrames: (() => Promise<void>) | null;
   castQueue: Promise<unknown>;
   paused: boolean;
-  stopping?: boolean;
+  stopping?: Promise<void>;
   agentChatId: number | null;
   lastActiveAt: number;
   lastUserInputAt: number;
@@ -333,7 +333,8 @@ export class ChatBrowserService {
       this.assertUnchanged(session, page, url);
       const action = String(params.action ?? "");
       if (action === "scroll") {
-        await page.mouse.wheel(0, params.direction === "up" ? -600 : 600);
+        const center = await page.evaluate(() => ({ x: window.innerWidth / 2, y: window.innerHeight / 2 }));
+        await page.mouse.wheel(center.x, center.y, 0, params.direction === "up" ? -600 : 600);
         return this.read(session, chatId, false);
       }
       if (action === "back") {
@@ -405,15 +406,18 @@ export class ChatBrowserService {
     if (!/^\w{1,40}$/.test(ref)) throw new Error("web_agent_manager_browser_read에서 받은 ref가 필요합니다.");
     const target = page.locator(`aria-ref=${ref}`);
     const describe = (): Promise<string> => target.evaluate(elementLabel, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
-    const label = await describe();
+    await describe();
     if (action === "click") {
+      let label = "";
       if (!local) {
+        // 고른 요소가 아니라 그 자리에서 실제로 눌리는 요소의 이름으로 판단한다.
+        label = await target.evaluateAtPoint(elementLabel, { timeout: ACTION_TIMEOUT_MS });
         const waiting = await this.requireRiskApproval(session, chatId, url, label, `누르기: ${label || "이름 없는 항목"}`);
         if (waiting) return waiting;
         // 승인을 기다리는 동안 페이지가 스스로 바뀌면 다른 것을 누르게 된다.
-        if (await describe() !== label) throw new Error(SCREEN_CHANGED);
+        if (await target.evaluateAtPoint(elementLabel, { timeout: ACTION_TIMEOUT_MS }) !== label) throw new Error(SCREEN_CHANGED);
       }
-      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS }));
+      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, ...(local ? {} : { expected: { read: elementLabel, value: label } }) }));
     }
     if (action === "type") {
       const text = typeof params.text === "string" ? params.text : "";
@@ -880,8 +884,9 @@ export class ChatBrowserService {
     const next = (sessionId: number): void => { setTimeout(() => { void cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => undefined); }, FRAME_GAP_MS); };
     const release = (): void => { const waiting = held; held = []; waiting.forEach(next); };
     session.frameAck = release;
-    const onFrame = ({ data, sessionId }: { data: string; sessionId: number }): void => {
-      if (this.dependencies.transport.browserFrame(session.viewers, { data, width, height })) next(sessionId); else held.push(sessionId);
+    // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
+    const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
+      if (this.dependencies.transport.browserFrame(session.viewers, { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height })) next(sessionId); else held.push(sessionId);
     };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = async () => { cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
@@ -893,13 +898,13 @@ export class ChatBrowserService {
     if (session.dialog) return;
     if (input.kind === "mouse") {
       await page.mouse.move(input.x, input.y);
-      if (input.type === "down") await page.mouse.down({ button: input.button, clickCount: input.clicks });
-      else if (input.type === "up") await page.mouse.up({ button: input.button, clickCount: input.clicks });
+      if (input.type === "down") await page.mouse.down(input.x, input.y, { button: input.button, clickCount: input.clicks });
+      else if (input.type === "up") await page.mouse.up(input.x, input.y, { button: input.button, clickCount: input.clicks });
     } else if (input.kind === "wheel") {
       await page.mouse.move(input.x, input.y);
       // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
       if (await page.evaluate(() => { const focused = document.activeElement; return focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number"; }).catch(() => true)) session.userInputs += 1;
-      await page.mouse.wheel(input.dx, input.dy);
+      await page.mouse.wheel(input.x, input.y, input.dx, input.dy);
     } else {
       await this.noteLogin(session);
       if (input.kind === "text") await page.keyboard.insertText(input.text);
@@ -977,9 +982,13 @@ export class ChatBrowserService {
     return state;
   }
 
-  private async stop(session: Session, save = true): Promise<void> {
-    if (session.stopping || this.sessions.get(session.projectId) !== session) return;
-    session.stopping = true;
+  // 끄는 중에 다시 불러도 로그인을 저장하고 다 끌 때까지 기다린다.
+  private stop(session: Session, save = true): Promise<void> {
+    if (!session.stopping && this.sessions.get(session.projectId) !== session) return Promise.resolve();
+    return session.stopping ??= this.shut(session, save);
+  }
+
+  private async shut(session: Session, save: boolean): Promise<void> {
     if (save) await this.saveCookies(session).catch((error) => log.warn("로그인을 저장하지 못했습니다", { projectId: session.projectId, error }));
     this.dropApproval(session);
     await this.settleDialog(session, false);

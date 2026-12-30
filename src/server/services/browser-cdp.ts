@@ -23,7 +23,23 @@ const KEY_CODES: Record<string, { code: string; keyCode: number; text?: string }
   Space: { code: "Space", keyCode: 32, text: " " },
   " ": { code: "Space", keyCode: 32, text: " " },
 };
-const MODIFIER_BITS: Record<string, number> = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Shift: 8 };
+// 브라우저가 도는 컴퓨터의 복사·전체 선택 키. 맥만 Command이다.
+const MAC = process.platform === "darwin";
+const MODIFIER_BITS: Record<string, number> = { Alt: 1, Control: 2, Ctrl: 2, Meta: 4, Shift: 8, ControlOrMeta: MAC ? 4 : 2 };
+// 맥의 크롬은 키만 받아서는 편집하지 않고, 운영체제가 정해 주던 편집 명령을 함께 받아야 한다. 앞의 숫자는 함께 누른 키다.
+const MAC_COMMANDS: Record<string, string> = {
+  "4 a": "selectAll", "4 c": "copy", "4 x": "cut", "4 v": "paste", "4 z": "undo", "12 z": "redo", "4 y": "redo",
+  "4 Backspace": "deleteToBeginningOfLine", "1 Backspace": "deleteWordBackward", "1 Delete": "deleteWordForward",
+  "4 ArrowLeft": "moveToLeftEndOfLine", "4 ArrowRight": "moveToRightEndOfLine", "4 ArrowUp": "moveToBeginningOfDocument", "4 ArrowDown": "moveToEndOfDocument",
+  "12 ArrowLeft": "moveToLeftEndOfLineAndModifySelection", "12 ArrowRight": "moveToRightEndOfLineAndModifySelection",
+  "12 ArrowUp": "moveToBeginningOfDocumentAndModifySelection", "12 ArrowDown": "moveToEndOfDocumentAndModifySelection",
+  "1 ArrowLeft": "moveWordLeft", "1 ArrowRight": "moveWordRight", "9 ArrowLeft": "moveWordLeftAndModifySelection", "9 ArrowRight": "moveWordRightAndModifySelection",
+};
+
+interface Point { x: number; y: number }
+interface MouseOptions { button?: "left" | "middle" | "right"; clickCount?: number }
+// 누를 자리와, 그 자리에 실제로 있는 요소
+interface ClickTarget { point: Point; hit: CdpElementHandle }
 
 interface PendingCall {
   resolve: (value: unknown) => void;
@@ -308,6 +324,7 @@ export class CdpFrame {
   urlValue: string;
   session: CdpSession;
   private isolatedContextId: number | null = null;
+  private painted: Promise<void> | null = null;
 
   constructor(
     readonly page: CdpPage,
@@ -322,8 +339,17 @@ export class CdpFrame {
 
   url(): string { return this.urlValue; }
 
-  // 프레임 이동 시 이전 격리 실행 컨텍스트 ID를 초기화한다.
-  resetContext(): void { this.isolatedContextId = null; }
+  // 문서가 바뀌면 앞 문서에서 얻은 것을 버린다.
+  resetContext(): void { this.isolatedContextId = null; this.painted = null; }
+
+  // 크롬은 문서를 처음 그리기 전에 온 키와 클릭을 버리면서도 성공했다고 답한다. 문서마다 한 번, 그릴 때까지 기다린다.
+  // 그릴 것이 없는 빈 문서도 있어 1초까지만 기다리고, 알림 창이 떠 페이지가 멈췄으면 그보다 조금 뒤에 넘어간다.
+  waitForPaint(): Promise<void> {
+    return this.painted ??= Promise.race([sleep(1_500), this.evaluate(async () => {
+      const end = performance.now() + 1_000;
+      while (!performance.getEntriesByType("paint").length && performance.now() < end) await new Promise((resolve) => setTimeout(resolve, 20));
+    }).catch(() => undefined)]);
+  }
 
   // 세션마다 맨 위 프레임은 기본 컨텍스트, 그 안의 자식 프레임은 격리 월드 ID를 얻어 Runtime.enable 없이 평가한다.
   async executionContextId(): Promise<number | undefined> {
@@ -429,39 +455,63 @@ export class CdpLocator {
     try { return await handle.evaluate(fn, arg); } finally { await handle.dispose(); }
   }
 
+  // 여러 겹의 틀과 확대·축소까지 반영한, 화면 전체 기준의 자리
   async boundingBox(): Promise<{ x: number; y: number; width: number; height: number } | null> {
     const { handle, frame } = await this.resolve(5_000);
     try {
-      const rect = await handle.evaluate((el) => {
-        const r = el.getBoundingClientRect();
-        return { x: r.x, y: r.y, width: r.width, height: r.height };
-      });
-      const offset = await this.page.frameOffset(frame);
-      return { x: rect.x + offset.x, y: rect.y + offset.y, width: rect.width, height: rect.height };
+      const corners = (await Promise.all((await quadsOf(handle)).map((quad) => this.page.toScreen(frame, quad)))).flat();
+      if (!corners.length) return null;
+      const xs = corners.map((item) => item.x); const ys = corners.map((item) => item.y); const x = Math.min(...xs); const y = Math.min(...ys);
+      return { x, y, width: Math.max(...xs) - x, height: Math.max(...ys) - y };
     } finally { await handle.dispose(); }
   }
 
-  // 요소의 가운데를 누른다. 그 자리에 다른 요소가 덮여 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 누르지 않는다.
-  async click(options?: { timeout?: number }): Promise<void> {
-    const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS);
+  // 누를 자리에 실제로 있는 요소를 읽는다. 큰 상자를 고르면 그 가운데에 있는 단추가 눌리므로, 무엇이 눌리는지는 이것으로 판단한다.
+  async evaluateAtPoint<R>(fn: (element: Element) => R, options?: { timeout?: number }): Promise<R> {
+    const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try {
+      const { hit } = await this.reach(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS));
+      try { return await hit.evaluate(fn); } finally { await hit.dispose(); }
+    } finally { await handle.dispose(); }
+  }
+
+  // 요소를 화면에 보이게 하고 누를 자리를 정한다. 다른 요소가 덮고 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 오류를 낸다.
+  private async reach(handle: CdpElementHandle, frame: CdpFrame, deadline: number): Promise<ClickTarget> {
+    await this.page.waitForPaint(frame);
+    while (true) {
+      await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
+      const target = await this.page.clickTarget(handle, frame);
+      if (target) return target;
+      if (Date.now() >= deadline) throw new Error("그 자리를 다른 요소가 가리고 있거나 화면에 보이지 않아 누르지 않았습니다. 화면을 다시 읽어 주세요.");
+      await sleep(100);
+    }
+  }
+
+  // 요소를 누른다. expected가 있으면 누르기 바로 앞에서, 그 자리에 있는 요소가 확인한 그대로인지 본다.
+  async click(options?: { timeout?: number; expected?: { read: (element: Element) => string; value: string } }): Promise<void> {
+    const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS); const { expected } = options ?? {};
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
       while (true) {
-        await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
-        const at = await this.page.clickPoint(handle, frame);
-        if (at) {
-          await this.page.mouse.move(at.x, at.y);
-          await sleep(50 + Math.floor(Math.random() * 40));
-          // 마우스를 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 누르기 바로 앞에서 다시 본다.
-          const now = await this.page.clickPoint(handle, frame);
-          if (now && Math.abs(now.x - at.x) < 1 && Math.abs(now.y - at.y) < 1) break;
+        const { point, hit } = await this.reach(handle, frame, deadline); await hit.dispose();
+        await this.page.mouse.move(point.x, point.y);
+        await sleep(50 + Math.floor(Math.random() * 40));
+        // 마우스를 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 누르기 바로 앞에서 다시 본다.
+        const now = await this.page.clickTarget(handle, frame);
+        if (now) {
+          const steady = Math.abs(now.point.x - point.x) < 1 && Math.abs(now.point.y - point.y) < 1;
+          const same = !expected || await now.hit.evaluate(expected.read) === expected.value;
+          await now.hit.dispose();
+          if (!same) throw new Error("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요.");
+          if (steady) {
+            await this.page.mouse.down(point.x, point.y);
+            await sleep(50 + Math.floor(Math.random() * 40));
+            await this.page.mouse.up(point.x, point.y);
+            return;
+          }
         }
-        if (Date.now() >= deadline) throw new Error("그 자리를 다른 요소가 가리고 있거나 화면에 보이지 않아 누르지 않았습니다. 화면을 다시 읽어 주세요.");
-        await sleep(100);
+        if (Date.now() >= deadline) throw new Error("그 자리가 계속 움직이거나 가려져 누르지 않았습니다. 화면을 다시 읽어 주세요.");
       }
-      await this.page.mouse.down({ button: "left", clickCount: 1 });
-      await sleep(50 + Math.floor(Math.random() * 40));
-      await this.page.mouse.up({ button: "left", clickCount: 1 });
     } finally { await handle.dispose(); }
   }
 
@@ -470,22 +520,40 @@ export class CdpLocator {
     try { await handle.evaluate((el) => { (el as HTMLElement).focus(); }); } finally { await handle.dispose(); }
   }
 
+  // 칸의 글을 바꾼다. 사용자가 치는 것처럼 넣어야 자체 상태를 가진 편집기도 받아들인다. 날짜나 색처럼 글로 칠 수 없는 칸만 값을 직접 넣는다.
   async fill(text: string, options?: { timeout?: number }): Promise<void> {
-    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    await this.page.waitForPaint(frame);
+    // 이름표를 골랐으면 그 칸을 쓴다.
+    const read = (): Promise<string> => handle.evaluate((el) => { const field = (el as HTMLLabelElement).control ?? el; return "value" in field ? String((field as HTMLInputElement).value) : field.textContent ?? ""; });
     try {
-      await handle.evaluate((el, value) => {
-        const input = el as HTMLInputElement | HTMLTextAreaElement;
-        input.focus();
-        if ("value" in input) {
-          const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
-          const setter = Object.getOwnPropertyDescriptor(proto, "value")?.set;
-          if (setter) setter.call(input, value); else input.value = value;
-        } else if (el instanceof HTMLElement && el.isContentEditable) {
-          el.textContent = value;
+      const before = await read();
+      const typed = await handle.evaluate((el, value) => {
+        const field = ((el as HTMLLabelElement).control ?? el) as HTMLElement;
+        const input = field as HTMLInputElement | HTMLTextAreaElement;
+        const isInput = field instanceof HTMLInputElement; const isText = isInput || field instanceof HTMLTextAreaElement;
+        if (!isText && !field.isContentEditable || isInput && ["button", "checkbox", "file", "hidden", "image", "radio", "reset", "submit"].includes(input.type)) throw new Error("글을 쓸 수 있는 칸이 아닙니다.");
+        if (isText && (input.disabled || input.readOnly)) throw new Error("지금은 쓸 수 없는 칸입니다.");
+        field.focus();
+        if (isInput && ["color", "date", "datetime-local", "month", "range", "time", "week"].includes(input.type)) {
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value);
+          for (const type of ["input", "change"]) field.dispatchEvent(new Event(type, { bubbles: true }));
+          return false;
         }
-        el.dispatchEvent(new Event("input", { bubbles: true }));
-        el.dispatchEvent(new Event("change", { bubbles: true }));
+        if (isText) input.select();
+        else {
+          const range = document.createRange(); range.selectNodeContents(field);
+          const selection = getSelection(); selection?.removeAllRanges(); selection?.addRange(range);
+        }
+        return true;
       }, text);
+      if (typed) {
+        if (text) await this.page.keyboard.insertText(text);
+        else if (before) await this.page.keyboard.press("Delete");
+      }
+      // 칸이 모양을 고쳐 적는 것은 괜찮지만, 들어가지 않은 것을 넣었다고 답하지 않는다.
+      const after = await read();
+      if (text ? after === before && before !== text || !after.trim() && Boolean(text.trim()) : Boolean(after.trim())) throw new Error("글이 칸에 들어가지 않았습니다. 화면을 다시 읽어 확인해 주세요.");
     } finally { await handle.dispose(); }
   }
 
@@ -551,18 +619,18 @@ export class CdpPage extends EventEmitter {
   private refCounter = 0;
   private readonly requests = new Map<string, { url: string; method: string; frameId: string; isNav: boolean }>();
   private runtimeEnabled = false;
-  private mousePos = { x: 0, y: 0 };
   private closed = false;
   private openerTargetId?: string;
   private domLoaded = true;
   private readonly domLoadWaiters = new Set<() => void>();
   private cleanUAOverride: Record<string, unknown> | null = null;
 
+  // 사용자와 에이전트가 함께 쓴다. 앞서 옮긴 자리를 기억하지 않고 누를 때마다 좌표를 받는다.
   readonly mouse: {
     move: (x: number, y: number) => Promise<void>;
-    down: (options?: { button?: "left" | "middle" | "right"; clickCount?: number }) => Promise<void>;
-    up: (options?: { button?: "left" | "middle" | "right"; clickCount?: number }) => Promise<void>;
-    wheel: (dx: number, dy: number) => Promise<void>;
+    down: (x: number, y: number, options?: MouseOptions) => Promise<void>;
+    up: (x: number, y: number, options?: MouseOptions) => Promise<void>;
+    wheel: (x: number, y: number, dx: number, dy: number) => Promise<void>;
   };
 
   readonly keyboard: {
@@ -584,31 +652,21 @@ export class CdpPage extends EventEmitter {
     this.mainFrameId = target.targetId;
     this.frameMap.set(this.mainFrameId, initialFrame);
 
+    const mouse = async (type: string, x: number, y: number, extra: Record<string, unknown> = {}): Promise<void> => { await this.mainSession.send("Input.dispatchMouseEvent", { type, x, y, ...extra }); };
     this.mouse = {
-      move: async (x, y) => {
-        this.mousePos = { x, y };
-        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mouseMoved", x, y });
-      },
-      down: async (options) => {
-        const button = options?.button ?? "left";
-        const clickCount = options?.clickCount ?? 1;
-        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mousePressed", x: this.mousePos.x, y: this.mousePos.y, button, clickCount, buttons: button === "right" ? 2 : button === "middle" ? 4 : 1 });
-      },
-      up: async (options) => {
-        const button = options?.button ?? "left";
-        const clickCount = options?.clickCount ?? 1;
-        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mouseReleased", x: this.mousePos.x, y: this.mousePos.y, button, clickCount, buttons: 0 });
-      },
-      wheel: async (dx, dy) => {
-        await this.mainSession.send("Input.dispatchMouseEvent", { type: "mouseWheel", x: this.mousePos.x, y: this.mousePos.y, deltaX: dx, deltaY: dy });
-      },
+      move: (x, y) => mouse("mouseMoved", x, y),
+      down: async (x, y, { button = "left", clickCount = 1 } = {}) => { await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: button === "right" ? 2 : button === "middle" ? 4 : 1 }); },
+      up: (x, y, { button = "left", clickCount = 1 } = {}) => mouse("mouseReleased", x, y, { button, clickCount, buttons: 0 }),
+      wheel: async (x, y, deltaX, deltaY) => { await this.waitForPaint(); await mouse("mouseWheel", x, y, { deltaX, deltaY }); },
     };
 
     this.keyboard = {
       insertText: async (text) => {
+        await this.waitForPaint();
         await this.mainSession.send("Input.insertText", { text });
       },
       press: async (combo) => {
+        await this.waitForPaint();
         await dispatchKeyCombo(this.mainSession, combo);
       },
     };
@@ -657,6 +715,11 @@ export class CdpPage extends EventEmitter {
     this.addChildFrames(tree, this.mainSession);
   }
 
+  private markLoaded(): void {
+    this.domLoaded = true;
+    for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+  }
+
   // 이미 있던 안쪽 틀을 목록에 넣는다.
   private addChildFrames(tree: FrameTree, session: CdpSession): void {
     for (const child of tree.childFrames ?? []) {
@@ -694,6 +757,8 @@ export class CdpPage extends EventEmitter {
       const frame = this.frameMap.get(params.frameId);
       if (!frame) return;
       frame.urlValue = params.url;
+      // 문서를 새로 읽지 않는 이동은 읽기를 마쳤다는 신호가 따로 오지 않는다.
+      if (isMain && params.frameId === this.mainFrameId) this.markLoaded();
       this.emit("framenavigated", frame);
     });
     session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
@@ -707,19 +772,16 @@ export class CdpPage extends EventEmitter {
     });
     session.on("Page.domContentEventFired", () => {
       if (!isMain) return;
-      this.domLoaded = true;
-      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+      this.markLoaded();
     });
     session.on("Page.loadEventFired", () => {
       if (!isMain) return;
-      this.domLoaded = true;
-      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+      this.markLoaded();
       this.emit("load");
     });
     session.on("Page.frameStoppedLoading", (params: { frameId: string }) => {
       if (!isMain || params.frameId !== this.mainFrameId) return;
-      this.domLoaded = true;
-      for (const wake of [...this.domLoadWaiters]) { this.domLoadWaiters.delete(wake); wake(); }
+      this.markLoaded();
     });
     session.on("Page.javascriptDialogOpening", (params: { type: string; message: string }) => {
       const dialog = new CdpDialog(session, params.type, params.message);
@@ -769,7 +831,11 @@ export class CdpPage extends EventEmitter {
       // 그 안에 이미 있던 틀과, 또 다른 프로세스에서 도는 틀도 찾는다.
       void childSession.send("Page.enable")
         .then(() => childSession.send<{ frameTree: FrameTree }>("Page.getFrameTree"))
-        .then(({ frameTree }) => this.addChildFrames(frameTree, childSession)).catch(() => undefined);
+        .then(({ frameTree }) => {
+          this.addChildFrames(frameTree, childSession);
+          // 붙기 전에 이미 연 주소는 이동 알림이 오지 않는다.
+          if (frame.urlValue !== frameTree.frame.url) { frame.urlValue = frameTree.frame.url; this.emit("framenavigated", frame); }
+        }).catch(() => undefined);
       void childSession.send("DOM.enable").catch(() => undefined);
       void childSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
       if (this.cleanUAOverride) void childSession.send("Emulation.setUserAgentOverride", this.cleanUAOverride).catch(() => undefined);
@@ -811,42 +877,66 @@ export class CdpPage extends EventEmitter {
     return { parent, backendNodeId };
   }
 
-  private async frameElement(frame: CdpFrame): Promise<{ parent: CdpFrame; handle: CdpElementHandle }> {
-    const { parent, backendNodeId } = await this.frameOwner(frame);
-    const { object } = await parent.session.send<{ object?: { objectId?: string } }>("DOM.resolveNode", { backendNodeId });
-    if (!object?.objectId) throw new Error("안쪽 틀의 위치를 찾지 못했습니다. 화면을 다시 읽어 주세요.");
-    return { parent, handle: new CdpElementHandle(parent, object.objectId, parent.session) };
+  // 입력을 받을 수 있을 만큼 그렸는지. 다른 프로세스의 틀은 따로 그리므로 그 틀도 본다.
+  async waitForPaint(frame?: CdpFrame): Promise<void> {
+    const main = this.frameMap.get(this.mainFrameId); const root = frame && this.sessionRoot(frame);
+    await Promise.all([main?.waitForPaint(), root === main ? undefined : root?.waitForPaint()]);
   }
 
-  // 여러 겹의 틀을 거슬러 올라가 화면 전체 기준의 시작 좌표를 구한다. 모르면 엉뚱한 자리를 누르지 않게 오류를 낸다.
-  async frameOffset(frame: CdpFrame): Promise<{ x: number; y: number }> {
-    let x = 0; let y = 0;
-    for (let at = frame; at.id !== this.mainFrameId;) {
-      const { parent, handle } = await this.frameElement(at);
-      try {
-        const start = await handle.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x + el.clientLeft, y: r.y + el.clientTop }; });
-        x += start.x; y += start.y;
-      } finally { await handle.dispose(); }
+  // 이 틀을 그리는 세션의 맨 위 틀. 크롬은 좌표를 이 틀 기준으로 준다.
+  private sessionRoot(frame: CdpFrame): CdpFrame {
+    let at = frame;
+    while (at.id !== this.mainFrameId && !this.oopifTargets.has(at.id)) {
+      const parent = this.frameMap.get(at.parentId ?? this.mainFrameId);
+      if (!parent) throw new Error("안쪽 틀의 위치를 찾지 못했습니다. 화면을 다시 읽어 주세요.");
       at = parent;
     }
-    return { x, y };
+    return at;
   }
 
-  // 요소의 가운데 좌표. 크기가 없거나 그 자리에 다른 요소가 있으면 null이다. 틀마다 그 틀이 가려졌는지도 본다.
-  async clickPoint(target: CdpElementHandle, frame: CdpFrame): Promise<{ x: number; y: number } | null> {
-    const center = await target.evaluate((el) => { const r = el.getBoundingClientRect(); return r.width && r.height ? { x: r.x + r.width / 2, y: r.y + r.height / 2 } : null; });
-    if (!center || !await target.evaluate(isOnTop, center)) return null;
-    let point = center;
-    for (let at = frame; at.id !== this.mainFrameId;) {
-      const { parent, handle } = await this.frameElement(at);
-      try {
-        const start = await handle.evaluate((el) => { const r = el.getBoundingClientRect(); return { x: r.x + el.clientLeft, y: r.y + el.clientTop }; });
-        point = { x: point.x + start.x, y: point.y + start.y };
-        if (!await handle.evaluate(isOnTop, point)) return null;
-      } finally { await handle.dispose(); }
-      at = parent;
+  // 세션 기준의 점을 화면 전체 기준으로 옮긴다. 다른 프로세스의 틀이 확대·축소되거나 기울어 있어도 맞게, 틀의 네 꼭짓점에 맞춰 옮긴다.
+  async toScreen(frame: CdpFrame, points: Point[], visit?: (root: CdpFrame, owner: number, point: Point) => Promise<void>): Promise<Point[]> {
+    let result = points;
+    for (let root = this.sessionRoot(frame); root.id !== this.mainFrameId;) {
+      const { parent, backendNodeId } = await this.frameOwner(root);
+      const { model } = await parent.session.send<{ model: { content: number[] } }>("DOM.getBoxModel", { backendNodeId });
+      const size = await root.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+      const [ax, ay, bx, by, , , dx, dy] = model.content;
+      result = result.map(({ x, y }) => { const u = x / size.width; const v = y / size.height; return { x: ax + u * (bx - ax) + v * (dx - ax), y: ay + u * (by - ay) + v * (dy - ay) }; });
+      root = this.sessionRoot(parent);
+      await visit?.(root, backendNodeId, result[0]);
     }
-    return point;
+    return result;
+  }
+
+  // 그 자리를 누르면 받는 요소. 같은 프로세스의 안쪽 틀까지 들어가 찾는다.
+  private async nodeAt(root: CdpFrame, point: Point): Promise<number | null> {
+    const view = await root.evaluate(() => ({ scale: window.visualViewport?.scale ?? 1, left: window.visualViewport?.pageLeft ?? window.scrollX, top: window.visualViewport?.pageTop ?? window.scrollY }));
+    return root.session.send<{ backendNodeId: number }>("DOM.getNodeForLocation", { x: Math.round(point.x / view.scale + view.left), y: Math.round(point.y / view.scale + view.top) }).then((found) => found.backendNodeId, () => null);
+  }
+
+  // 요소를 누를 자리와 그 자리에서 실제로 눌리는 요소를 준다. 보이지 않거나 다른 요소가 덮고 있으면 null이다.
+  async clickTarget(target: CdpElementHandle, frame: CdpFrame): Promise<ClickTarget | null> {
+    const session = frame.session;
+    // 여러 줄로 꺾인 링크는 줄마다 네모가 따로 있다. 첫 줄의 가운데를 쓴다.
+    const quad = (await quadsOf(target)).find((item) => areaOf(item) >= 1);
+    if (!quad) return null;
+    const center = { x: quad.reduce((sum, item) => sum + item.x, 0) / 4, y: quad.reduce((sum, item) => sum + item.y, 0) / 4 };
+    const found = await this.nodeAt(this.sessionRoot(frame), center);
+    if (!found) return null;
+    const { node } = await session.send<{ node: { backendNodeId: number } }>("DOM.describeNode", { objectId: target.objectId });
+    // 둘을 견주려면 같은 실행 환경에서 찾은 것이어야 한다.
+    const [wanted, hit] = await Promise.all([node.backendNodeId, found].map((backendNodeId) => session.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId }).then(({ object }) => new CdpElementHandle(frame, object.objectId, session))));
+    let clear = true;
+    try {
+      // 고른 요소 안의 틀에 있는 것이 눌리면 환경이 달라 견줄 수 없다. 그 요소는 번호로 직접 골라야 한다.
+      clear = await session.send<{ result?: { value?: boolean } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(hit) { return (${pressesTarget.toString()})(this, hit); }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value === true, () => false);
+      if (clear) {
+        const [point] = await this.toScreen(frame, [center], async (root, owner, at) => { if (await this.nodeAt(root, at) !== owner) clear = false; });
+        if (clear) return { point, hit };
+      }
+      return null;
+    } finally { await wanted.dispose(); if (!clear) await hit.dispose(); }
   }
 
   // 문서가 바뀐 틀의 요소 번호를 버린다.
@@ -1259,17 +1349,19 @@ export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => { setTimeout(resolve, ms); });
 
-// 이 좌표를 누르면 이 요소가 눌리는지. 요소의 안쪽이거나, 같은 단추·링크의 일부이거나, 이 입력칸에 딸린 이름표면 그렇다. 페이지 안에서 실행한다.
-function isOnTop(el: Element, point: { x: number; y: number }): boolean {
-  let hit = document.elementFromPoint(point.x, point.y);
-  while (hit?.shadowRoot) {
-    const inner = hit.shadowRoot.elementFromPoint(point.x, point.y);
-    if (!inner || inner === hit) break;
-    hit = inner;
-  }
+// 요소가 차지하는 네모들. 확대·축소와 기울기가 반영돼 있다. 그려지지 않는 요소면 비어 있다.
+async function quadsOf(handle: CdpElementHandle): Promise<Point[][]> {
+  const { quads } = await handle.session.send<{ quads: number[][] }>("DOM.getContentQuads", { objectId: handle.objectId }).catch(() => ({ quads: [] }));
+  return quads.map((quad) => [0, 2, 4, 6].map((index) => ({ x: quad[index], y: quad[index + 1] })));
+}
+
+const areaOf = (quad: Point[]): number => Math.abs(quad.reduce((sum, item, index) => { const next = quad[(index + 1) % quad.length]; return sum + item.x * next.y - next.x * item.y; }, 0)) / 2;
+
+// 이 자리를 누르면 고른 요소가 눌리는지. 그 안쪽이거나, 같은 단추·링크의 일부이거나, 이 입력칸에 딸린 이름표면 그렇다. 페이지 안에서 실행한다.
+function pressesTarget(el: Element, hit: Element): boolean {
+  if (/^(?:IFRAME|FRAME|OBJECT|EMBED)$/.test(hit.tagName)) return false;
   const up = (node: Element): Element | null => node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null);
   const within = (node: Element | null, wanted: Element): boolean => { for (let at = node; at; at = up(at)) if (at === wanted) return true; return false; };
-  if (!hit) return false;
   if (within(hit, el)) return true;
   const label = hit.closest("label");
   if (label && (label as HTMLLabelElement).control === el) return true;
@@ -1331,6 +1423,7 @@ async function dispatchKeyCombo(session: CdpSession, combo: string): Promise<voi
     code,
     windowsVirtualKeyCode,
     ...(text ? { text, unmodifiedText: text } : {}),
+    ...(MAC && MAC_COMMANDS[`${modifiers} ${key}`] ? { commands: [MAC_COMMANDS[`${modifiers} ${key}`]] } : {}),
   });
   await session.send("Input.dispatchKeyEvent", {
     type: "keyUp",
