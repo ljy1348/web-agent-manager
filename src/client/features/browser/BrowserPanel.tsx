@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
 import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
 import { api } from "../../api";
@@ -7,7 +7,7 @@ import { sendScreen, useScreenLink } from "../../lib/direct-socket";
 import { language, serverLabel, t } from "../../lib/i18n";
 import { BrowserAppCard, BrowserAppStatus, needsBrowserApp, useBrowserApp } from "./BrowserAppCard";
 import { BrowserImportDialog } from "./BrowserImportDialog";
-import { BrowserPickForm, BrowserProblemList, BrowserTools, type AskInChat } from "./BrowserTools";
+import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, type AskInChat } from "./BrowserTools";
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
@@ -67,8 +67,14 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
 
 const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
+// 손가락으로 쓰는 화면인지. 이때는 페이지의 입력칸을 눌러도 자판이 뜨지 않아 따로 쓰는 칸이 필요하다.
+const touchScreen = (): boolean => window.matchMedia("(pointer: coarse)").matches;
+
+// 주소는 사이트 이름부터 보이게 줄인다. 안전하지 않은 http는 그대로 드러낸다(#364).
+const shortAddress = (url: string): string => url.replace(/^https:\/\/(www\.)?/, "").replace(/^([^/?#]+)\/$/, "$1");
+
 // 원격 브라우저의 장면을 그리고 누르기·스크롤·글자를 보낸다. onPick이 있으면 누른 자리를 페이지에 보내지 않고 고른 자리로 알린다(#292).
-function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: number; socket: WebSocket | null; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
+function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatId: number; socket: WebSocket | null; typing: boolean; onPick?: (at: { x: number; y: number }) => void; marked?: BrowserPick["rect"] }): React.ReactElement {
   const link = useScreenLink(main);
   const box = useRef<HTMLDivElement>(null);
   const keyboard = useRef<HTMLTextAreaElement>(null);
@@ -81,7 +87,7 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
   const [frame, setFrame] = useState<Frame | null>(null);
   const [typed, setTyped] = useState("");
   const [hidden, setHidden] = useState(false);
-  const coarse = window.matchMedia("(pointer: coarse)").matches;
+  const coarse = touchScreen();
   const send: Send = (value) => sendScreen(main, { ...value, chatId });
   const input = (value: BrowserInput): void => send({ type: "browser_input", input: value });
   const key = (name: string, modifiers: string[] = []): void => input({ kind: "key", key: name, modifiers });
@@ -139,8 +145,15 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
     const at = point(clientX, clientY); const pending = wheel.current;
     if (!at) return;
     Object.assign(pending, at); pending.dx += dx; pending.dy += dy;
-    if (pending.timer) return;
-    pending.timer = window.setTimeout(() => { input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.timer = 0; pending.dx = 0; pending.dy = 0; }, 40);
+    // 처음 것은 바로 보내고, 이어지는 것만 묶어 보낸다(#366).
+    if (!pending.timer) flushScroll();
+  }
+  // 모인 만큼 보내고, 더 모이면 40ms 뒤에 이어 보낸다.
+  function flushScroll(): void {
+    const pending = wheel.current; pending.timer = 0;
+    if (!pending.dx && !pending.dy) return;
+    input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
+    pending.timer = window.setTimeout(flushScroll, 40);
   }
   function press(type: "down" | "up", clientX: number, clientY: number, button: "left" | "right" | "middle" = "left"): void {
     const at = point(clientX, clientY, type === "up"); const last = lastDown.current;
@@ -204,8 +217,8 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
           else if (command && /^[azxy]$/i.test(event.key)) { event.preventDefault(); key(event.key.toLowerCase(), modifiers); }
         }} />}
     </div>
-    {coarse && <form className="browser-touch-keys" onSubmit={(event) => { event.preventDefault(); submitTyped(); }}>
-      <input type={hidden ? "password" : "text"} value={typed} onChange={(event) => setTyped(event.target.value)} aria-label={t("브라우저에 입력")} placeholder={t("입력칸을 누른 뒤 여기에 쓰세요")} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
+    {coarse && typing && <form className="browser-touch-keys" onSubmit={(event) => { event.preventDefault(); submitTyped(); }}>
+      <input type={hidden ? "password" : "text"} value={typed} autoFocus onChange={(event) => setTyped(event.target.value)} aria-label={t("브라우저에 입력")} placeholder={t("입력칸을 누른 뒤 여기에 쓰세요")} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
       <button type="button" aria-pressed={hidden} onClick={() => setHidden(!hidden)}>{t("가리기")}</button>
       <button type="submit" className="primary" disabled={!typed}>{t("입력")}</button>
       <div><button type="button" onClick={() => key("Backspace")}>{t("지우기")}</button><button type="button" onClick={() => key("Tab")}>Tab</button><button type="button" onClick={() => key("Enter")}>Enter</button></div>
@@ -217,6 +230,7 @@ function BrowserScreen({ chatId, socket: main, onPick, marked }: { chatId: numbe
 export function BrowserPanel({ chatId, projectId, projectName, state, onState, socket, onClose, onAsk, floating }: { chatId: number; projectId: number; projectName: string; state: BrowserState | null; onState: (state: BrowserState) => void; socket: WebSocket | null; onClose: () => void; onAsk: AskInChat; floating: boolean }): React.ReactElement {
   const [address, setAddress] = useState(state?.url ?? "");
   const [editing, setEditing] = useState(false);
+  const [typing, setTyping] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [marked, setMarked] = useState("");
@@ -264,6 +278,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   };
   const ask: AskInChat = (text, image) => { setPicked(null); setShowProblems(false); onAsk(text, image); };
   const addressInput = useRef<HTMLInputElement>(null);
+  // 누르면 전체 주소로 바뀌므로, 바뀐 뒤에 모두 골라야 바로 새로 쓸 수 있다.
+  useLayoutEffect(() => { if (editing) addressInput.current?.select(); }, [editing]);
   const command = (name: string, tab?: number): Promise<void> => run("command", { command: name, tab });
   // 쓰던 브라우저에 연결한다. 그 브라우저에서 사용자가 허용할 때까지 기다린다(#291).
   const attach = (channel: "chrome" | "msedge"): void => { setWaiting(channel === "chrome" ? "Chrome" : "Edge"); void run("attach", { channel }).finally(() => setWaiting("")); };
@@ -273,13 +289,14 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   return <aside className={`browser-panel${floating ? " floating" : ""}`} role={floating ? "dialog" : undefined} aria-modal={floating || undefined} aria-label={t("브라우저")}>
     <div className="browser-bar">
       <button type="button" className="icon-button" aria-label={t("뒤로")} title={t("뒤로")} disabled={!running} onClick={() => void command("back")}><ArrowLeft size={18} aria-hidden="true" /></button>
-      <button type="button" className="icon-button" aria-label={t("새로고침")} title={t("새로고침")} disabled={!running} onClick={() => void command("reload")}><RotateCw size={16} aria-hidden="true" /></button>
       <form onSubmit={(event) => { event.preventDefault(); (document.activeElement as HTMLElement | null)?.blur(); void open(); }}>
-        <input ref={addressInput} aria-label={t("주소")} list={bookmarks.length ? `browser-bookmarks-${chatId}` : undefined} value={address} placeholder={t("주소나 검색어")} enterKeyHint="go" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={(event) => { setEditing(true); event.target.select(); }} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
+        <input ref={addressInput} aria-label={t("주소")} list={bookmarks.length ? `browser-bookmarks-${chatId}` : undefined} value={editing || pending !== null || address !== state?.url ? address : shortAddress(address)} placeholder={t("주소나 검색어")} enterKeyHint="go" autoCapitalize="off" autoCorrect="off" spellCheck={false} onFocus={() => setEditing(true)} onBlur={() => setEditing(false)} onChange={(event) => setAddress(event.target.value)} />
         {bookmarks.length > 0 && <datalist id={`browser-bookmarks-${chatId}`}>{bookmarks.map((item, index) => <option key={index} value={item.url}>{item.title}</option>)}</datalist>}
+        {running && <button type="button" className="icon-button" aria-label={t("새로고침")} title={t("새로고침")} onClick={() => void command("reload")}><RotateCw size={15} aria-hidden="true" /></button>}
       </form>
       {running && <button type="button" className="icon-button" aria-label={t("직접 조작")} title={state!.paused ? t("AI가 다시 쓸 수 있게 하기") : t("AI의 조작을 멈추고 직접 쓰기")} aria-pressed={state!.paused} onClick={() => void command(state!.paused ? "resume" : "pause")}><Hand size={17} aria-hidden="true" /></button>}
       <ActionMenu label={t("브라우저 메뉴")} trigger={<Ellipsis size={18} aria-hidden="true" />}>
+        {running && state!.device && <BrowserSizeSelect device={state!.device} onDevice={(device) => void run("command", { command: "device", device })} />}
         {running && !attached && state!.site && <button type="button" onClick={mark}>{state!.signedIn ? t("로그인한 사이트 표시 지우기") : t("로그인한 사이트로 표시")}</button>}
         <button type="button" onClick={() => setImporting(true)}>{t("쓰던 브라우저에서 가져오기")}</button>
         {!attached && <><button type="button" disabled={busy} onClick={() => attach("chrome")}>{t("쓰던 {name}에 연결", { name: "Chrome" })}</button><button type="button" disabled={busy} onClick={() => attach("msedge")}>{t("쓰던 {name}에 연결", { name: "Edge" })}</button></>}
@@ -290,12 +307,13 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
       <button type="button" className="icon-button" aria-label={t("브라우저 닫기")} title={t("브라우저 닫기")} onClick={onClose}><X size={19} aria-hidden="true" /></button>
     </div>
     {importing && <BrowserImportDialog projectId={projectId} projectName={projectName} onClose={() => setImporting(false)} />}
-    {running && <div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
+    {running && <div className="browser-row"><div className="browser-tabs">{state!.tabs.map((tab) => <span key={tab.index} className={tab.active ? "active" : undefined}>
       <button type="button" aria-pressed={tab.active} onClick={() => void command("selectTab", tab.index)}>{serverLabel(tab.label)}</button>
       {state!.tabs.length > 1 && <button type="button" aria-label={t("{name} 탭 닫기", { name: serverLabel(tab.label) })} onClick={() => void command("closeTab", tab.index)}><X size={13} aria-hidden="true" /></button>}
-    </span>)}<button type="button" className="browser-new-tab" aria-label={t("새 탭")} title={t("새 탭")} disabled={busy} onClick={() => void command("newTab").then(() => addressInput.current?.focus())}><Plus size={15} aria-hidden="true" /></button></div>}
-    {running && state!.device && <BrowserTools device={state!.device} problems={state!.problems ?? 0} picking={picking} showProblems={showProblems}
-      onDevice={(device) => void run("command", { command: "device", device })} onPick={() => { setPicked(null); setPicking(!picking); }} onProblems={() => setShowProblems(!showProblems)} />}
+    </span>)}<button type="button" className="browser-new-tab" aria-label={t("새 탭")} title={t("새 탭")} disabled={busy} onClick={() => void command("newTab").then(() => addressInput.current?.focus())}><Plus size={16} aria-hidden="true" /></button></div>
+      {/* 옛 버전의 컴퓨터는 요소 고르기를 모르고 크기도 알리지 않는다. */}
+      <BrowserTools problems={state!.problems ?? 0} showProblems={showProblems} onProblems={() => setShowProblems(!showProblems)} picking={picking} onPick={state!.device ? () => { setPicked(null); setPicking(!picking); } : undefined} typing={typing} onType={touchScreen() ? () => setTyping(!typing) : undefined} />
+    </div>}
     {(error || state?.notice) && <p className="browser-error" role="status">{error || serverLabel(state?.notice)}</p>}
     {app && <BrowserAppStatus app={app} running={running} choosing={choosing} switched={switched} onDownload={() => void changeApp({ download: true })} />}
     {running && (state!.paused || state!.agentChatId !== null) && <p className="browser-status" role="status">{state!.paused ? t("직접 조작 중입니다. AI는 이 브라우저를 쓰지 않습니다.") : t("AI가 브라우저를 쓰고 있습니다.")}</p>}
@@ -305,7 +323,7 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
     {picking && <p className="browser-status" role="status">{t("고칠 곳을 누르세요. 페이지는 눌리지 않습니다.")}</p>}
     {running && showProblems && Boolean(state!.problems) && <BrowserProblemList chatId={chatId} url={state!.url} count={state!.problems!} onAsk={ask} />}
     {floating && <BrowserRequests chatId={chatId} state={state} onState={onState} />}
-    {running ? <><BrowserScreen chatId={chatId} socket={socket} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
+    {running ? <><BrowserScreen chatId={chatId} socket={socket} typing={typing} onPick={picking ? pickAt : undefined} marked={picked?.rect} />{picked && <BrowserPickForm pick={picked} onAsk={ask} onCancel={() => setPicked(null)} />}</> : choosing ? <BrowserAppCard app={app!} onDownload={() => { setPending(pending ?? address); void changeApp({ download: true }); }} onSkip={useOther} /> : <div className="browser-empty"><Globe size={28} aria-hidden="true" />
       <b>{busy ? t("브라우저를 켜는 중…") : t("주소를 입력해 브라우저를 여세요")}</b>
       <p>{t("여기서 로그인하면 AI가 이어서 작업합니다. 만든 화면은 localhost 주소로 볼 수 있습니다.")}</p>
     </div>}

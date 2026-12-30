@@ -77,6 +77,18 @@ describe("이 컴퓨터로 바로 붙는 화면 (#331)", () => {
 });
 
 describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
+  it("답이 늦어지기 시작하면 이어 보내는 장수를 줄이고, 여유가 돌아오면 다시 늘린다 (#366)", () => {
+    const pace = (RealtimeHub.prototype as any).paceFrames; const frames = { next: 1, sent: [], latest: null, window: 2, base: Infinity, basedAt: 0 };
+    const seen = (took: number, still = false): number => { pace.call(null, frames, { at: Date.now() - took, still }); return Math.floor(frames.window); };
+    // 왕복만 길고 밀리지 않는 회선에서는 끝까지 늘린다.
+    for (let turn = 0; turn < 20; turn += 1) seen(250); expect(frames.window).toBe(5);
+    // 앞의 장면들이 줄을 서면 줄인다. 크게 찍은 장면은 원래 오래 걸리므로 세지 않는다.
+    seen(2_000, true); expect(frames.window).toBe(5);
+    for (let turn = 0; turn < 20; turn += 1) seen(600); expect(frames.window).toBe(1);
+    // 회선이 바뀌어 늘 느려졌으면 얼마 뒤에는 그것을 기준으로 삼는다.
+    frames.basedAt -= 20_000; for (let turn = 0; turn < 20; turn += 1) seen(600); expect(frames.window).toBe(5);
+  });
+
   it("화면마다 따로 세어, 느린 화면은 가장 새 장면만 받고 빠른 화면은 기다리지 않는다", async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-frames-"));
     const database = openDatabase({ dataDir: root } as AppConfig);
@@ -98,6 +110,8 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
     const show = (data: string): boolean => hub.browserFrame(new Set([1, 2]), { data, width: 1, height: 1 });
     try {
       await vi.waitFor(() => expect(viewed).toHaveBeenCalledTimes(2));
+      // 답이 빨라 이어 보낼 장수가 다 늘어난 상태에서 시작한다.
+      for (const client of (hub as any).clients) client.frames = { next: 1, sent: [], latest: null, window: 5, base: Infinity, basedAt: 0 };
       for (const data of "bcde") expect(show(data)).toBe(true);
       expect(show("f")).toBe(false);
       await vi.waitFor(() => expect(fast.data()).toBe("bcdef"));

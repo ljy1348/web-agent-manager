@@ -6,12 +6,22 @@
 .browser-bar { display: flex; align-items: center; gap: 4px; padding: 8px; }
 .browser-bar > :is(button, .action-menu) { flex: none; }
 .browser-bar form { flex: 1; min-width: 0; }
-.browser-bar input { width: 100%; min-height: 36px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
-.browser-bar [aria-pressed="true"] { background: var(--accent); color: #fff; }
-.browser-tabs { display: flex; gap: 4px; padding: 0 8px 6px; overflow-x: auto; }
-.browser-tabs span { display: flex; flex: none; align-items: center; border-radius: 7px; }
-.browser-tabs span.active { background: #fff; }
-.browser-tabs button { min-height: 30px; padding: 0 8px; border: 0; background: transparent; font-size: 13px; }
+.browser-bar form { display: flex; align-items: center; border: 1px solid var(--border); border-radius: 10px; background: #fff; }
+.browser-bar form:focus-within { border-color: var(--accent); }
+.browser-bar input { flex: 1; min-width: 0; min-height: 36px; padding: 0 0 0 12px; border: 0; outline: 0; background: transparent; font-size: 14px; text-overflow: ellipsis; }
+.browser-bar input:last-child { padding-right: 12px; }
+/* 단추는 모두 테두리 없는 같은 모양으로 둔다(#364). */
+.browser-panel :is(.browser-bar, .browser-row) .icon-button { width: 36px; height: 36px; min-height: 36px; border: 0; border-radius: 8px; background: transparent; color: var(--text); }
+.browser-panel :is(.browser-bar, .browser-row) .icon-button:hover:not(:disabled) { background: var(--surface-muted); }
+.browser-panel :is(.browser-bar, .browser-row) .icon-button[aria-pressed="true"] { background: var(--accent); color: #fff; }
+.browser-row { display: flex; align-items: center; gap: 6px; padding: 0 8px 6px; }
+.browser-tabs { display: flex; flex: 1; min-width: 0; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.browser-tabs span { display: flex; flex: none; align-items: center; border-radius: 8px; color: var(--muted); }
+.browser-tabs span.active { background: #fff; color: var(--text); }
+.browser-tabs button { min-height: 32px; padding: 0 9px; border: 0; background: transparent; color: inherit; font-size: 13px; }
+.browser-tabs span > button:first-child { overflow: hidden; max-width: 170px; text-overflow: ellipsis; white-space: nowrap; }
+.browser-tabs span > button + button { padding-left: 2px; }
+.browser-tabs .browser-new-tab { flex: none; color: var(--text); }
 .browser-status, .browser-error { margin: 0; padding: 6px 12px; color: var(--muted); font-size: 13px; }
 .browser-error { color: var(--danger); }
 .browser-screen { position: relative; container-type: size; flex: 1; min-height: 0; overflow: hidden; background: #fff; touch-action: none; user-select: none; -webkit-user-select: none; }
@@ -20,11 +30,11 @@
 .browser-screen img { display: block; width: 100%; height: auto; }
 .browser-screen.picking { cursor: crosshair; outline: 2px solid var(--accent); outline-offset: -2px; }
 .browser-mark { position: absolute; border: 2px solid var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); pointer-events: none; }
-.browser-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 0 8px 8px; }
-.browser-tools select, .browser-tools button { min-height: 32px; padding: 0 10px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 13px; }
-.browser-tools button { display: inline-flex; align-items: center; gap: 5px; }
-.browser-tools [aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
-.browser-tools .browser-problem-count { margin-left: auto; color: var(--danger); }
+.browser-tools { display: flex; flex: none; align-items: center; gap: 2px; }
+.browser-tools .browser-problem-count { display: inline-flex; min-height: 36px; align-items: center; gap: 4px; padding: 0 8px; border: 0; border-radius: 8px; background: transparent; color: var(--danger); font-size: 13px; }
+.browser-tools .browser-problem-count:is(:hover, [aria-pressed="true"]) { background: #ffe2e2; }
+.browser-size { display: flex; min-height: 44px; align-items: center; justify-content: space-between; gap: 12px; padding: 4px 10px; font-size: 14px; }
+.browser-size select { min-height: 36px; padding: 0 8px; border: 1px solid var(--border-strong); border-radius: 8px; background: #fff; font-size: 14px; }
 .browser-problems { display: grid; flex: none; max-height: 45%; grid-template-rows: minmax(0, 1fr) auto; gap: 8px; padding: 10px 12px; border-block: 1px solid var(--border); background: #fff; }
 .browser-problems ul { display: grid; min-height: 0; margin: 0; padding: 0; gap: 8px; overflow: auto; list-style: none; }
 .browser-problems li { display: grid; gap: 1px; font-size: 13px; }
@@ -75,10 +85,13 @@
 .browser-import-code { display: flex; gap: 8px; }
 .browser-import-code input { font: 12px var(--font-code); }
 @media (max-width: 760px) {
-  .browser-bar input { min-height: 42px; font-size: 16px; }
+  .browser-bar { gap: 2px; padding: 6px; }
+  .browser-row { padding: 0 6px 6px; }
+  .browser-bar input { min-height: 40px; font-size: 16px; }
+  .browser-panel :is(.browser-bar, .browser-row) .icon-button, .browser-bar .action-menu-trigger, .browser-tools .browser-problem-count, .browser-tabs button { min-width: 40px; height: 40px; min-height: 40px; }
+  .browser-tabs span > button + button { min-width: 34px; }
   .browser-request button, .browser-pick button, .browser-problems > button { min-height: 44px; }
-  .browser-tools select, .browser-tools button { min-height: 40px; }
-  .browser-tools select, .browser-pick textarea { font-size: 16px; }
+  .browser-size select, .browser-pick textarea { font-size: 16px; }
   .browser-request div { width: 100%; }
   .browser-request div button { flex: 1; }
 }

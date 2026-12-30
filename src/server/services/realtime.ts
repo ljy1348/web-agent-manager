@@ -15,7 +15,8 @@ import type { ShellState } from "../../shared/shells";
 import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
-interface ViewerFrames { next: number; sent: Array<{ id: number; at: number }>; latest: BrowserFrame | null; retry?: NodeJS.Timeout }
+// window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다.
+interface ViewerFrames { next: number; sent: Array<{ id: number; at: number; still: boolean }>; latest: BrowserFrame | null; window: number; base: number; basedAt: number; retry?: NodeJS.Timeout }
 
 interface ClientState {
   socket: WebSocket;
@@ -103,7 +104,12 @@ const FRAME_ACK_MS = 1_000;
 // 보내지 못한 채 쌓인 양이 이보다 많으면 장면을 더 넣지 않고, 이 간격으로 비었는지 다시 본다.
 const FRAME_BUFFER_BYTES = 1024 * 1024;
 const FRAME_RETRY_MS = 100;
-export interface BrowserFrame { data: string; width: number; height: number }
+// 처음에 이어 보낼 장수. 답이 늦어지기 시작하면 줄이고, 여유가 있으면 FRAME_WINDOW까지 늘린다(#366).
+const FRAME_WINDOW_START = 2;
+// 가장 빨랐던 답을 이만큼 지나면 다시 잰다. 와이파이에서 이동통신으로 바뀌면 기준도 바뀐다.
+const FRAME_BASE_MS = 15_000;
+// still은 화면이 멎은 뒤에 보내는 선명한 장면이다. 앞의 장면이 모두 간 뒤에만 보내 움직임을 막지 않는다.
+export interface BrowserFrame { data: string; width: number; height: number; still?: boolean }
 
 export interface BrowserHandlers {
   view(chatId: number, viewport: BrowserViewport): void;
@@ -209,7 +215,7 @@ export class RealtimeHub {
     for (const client of [...this.clients]) {
       const chatId = client.browserChatId;
       if (!chatId || !chatIds.has(chatId) || !this.isUsable(client)) continue;
-      const frames = client.frames ??= { next: 1, sent: [], latest: null };
+      const frames = client.frames ??= { next: 1, sent: [], latest: null, window: FRAME_WINDOW_START, base: Infinity, basedAt: 0 };
       frames.latest = frame;
       ready = this.sendLatestFrame(client) || ready;
     }
@@ -224,11 +230,11 @@ export class RealtimeHub {
     const hasRoom = (): boolean => {
       // 답을 기다리는 시간은 장면마다 따로 잰다. 하나가 늦었다고 방금 보낸 것까지 받은 것으로 보지 않는다.
       frames.sent = frames.sent.filter(({ at }) => Date.now() - at <= FRAME_ACK_MS);
-      return frames.sent.length < FRAME_WINDOW && socket.bufferedAmount <= FRAME_BUFFER_BYTES;
+      return frames.sent.length < (frames.latest?.still ? 1 : Math.floor(frames.window)) && socket.bufferedAmount <= FRAME_BUFFER_BYTES;
     };
     if (frames.latest && hasRoom()) {
       const id = frames.next++;
-      frames.sent.push({ id, at: Date.now() });
+      frames.sent.push({ id, at: Date.now(), still: Boolean(frames.latest.still) });
       socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: client.browserChatId, id, ...frames.latest } }));
       frames.latest = null;
     }
@@ -236,6 +242,15 @@ export class RealtimeHub {
     frames.retry ??= setTimeout(() => { frames.retry = undefined; if (client.frames === frames && this.isUsable(client)) this.resumeFrames(client); }, FRAME_RETRY_MS);
     frames.retry.unref();
     return false;
+  }
+
+  // 답이 온 시간으로 이어 보낼 장수를 맞춘다. 회선보다 많이 넣으면 앞의 장면들이 줄을 서서 화면이 그만큼 늦게 보인다(#366).
+  private paceFrames(frames: NonNullable<ClientState["frames"]>, seen?: { at: number; still: boolean }): void {
+    if (!seen || seen.still) return;
+    const now = Date.now(); const took = now - seen.at;
+    if (took <= frames.base || now - frames.basedAt > FRAME_BASE_MS) { frames.base = took; frames.basedAt = now; }
+    if (took > frames.base * 1.25 + 25) frames.window = Math.max(1, frames.window - 0.5);
+    else frames.window = Math.min(FRAME_WINDOW, frames.window + 1 / Math.floor(frames.window));
   }
 
   // 자리가 났으면 밀린 장면을 보내고 다음 장면을 달라고 한다.
@@ -247,7 +262,7 @@ export class RealtimeHub {
   private resetFrames(client: ClientState): void {
     if (!client.frames) return;
     clearTimeout(client.frames.retry);
-    client.frames = { next: client.frames.next, sent: [], latest: null };
+    client.frames = { ...client.frames, sent: [], latest: null, retry: undefined };
   }
 
   // 채팅 옆 터미널의 구독과 입력을 처리할 콜백을 등록한다(#313).
@@ -570,6 +585,7 @@ export class RealtimeHub {
     if (message.type === "browser_leave") this.releaseBrowser(client);
     if (message.type === "browser_ack" && client.frames) {
       const { id } = message;
+      this.paceFrames(client.frames, client.frames.sent.find((frame) => typeof id !== "number" || frame.id === id));
       // 옛 화면은 번호 없이 답한다. 그때는 가장 먼저 보낸 것으로 본다.
       if (typeof id === "number") client.frames.sent = client.frames.sent.filter((frame) => frame.id > id); else client.frames.sent.shift();
       this.resumeFrames(client);

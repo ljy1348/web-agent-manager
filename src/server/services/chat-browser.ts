@@ -9,6 +9,7 @@ import type { AppDatabase } from "../core/database";
 import { writeAudit } from "../core/audit";
 import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
+import { StillFrames } from "./browser-still";
 import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
 import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
@@ -120,7 +121,7 @@ interface Session {
 export interface BrowserTransport {
   // 화면 장면은 그 채팅의 브라우저를 보고 있는 관리자에게만 보낸다.
   // 다음 장면을 받을 수 있는 화면이 하나라도 있으면 true를 준다. 없으면 frameSeen을 부를 때까지 멈춘다.
-  browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number }): boolean;
+  browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number; still?: boolean }): boolean;
   browserState(payload: BrowserState): void;
 }
 
@@ -644,7 +645,7 @@ export class ChatBrowserService {
           }, undefined, { timeout: 2_000 }) });
         }));
         if (done.some((item) => item.status === "rejected")) throw new Error("비밀번호나 카드 칸을 가리지 못해 사진을 찍지 않았습니다. 다시 읽어 주세요.");
-        result.image = { data: (await page.screenshot({ type: "jpeg", quality: 70, scale: "css", timeout: ACTION_TIMEOUT_MS })).toString("base64"), mimeType: "image/jpeg" };
+        result.image = { data: (await page.screenshot({ type: "jpeg", quality: 70, density: 1, timeout: ACTION_TIMEOUT_MS })).toString("base64"), mimeType: "image/jpeg" };
       } finally {
         // 사이트가 스스로 가려 둔 칸이 드러나지 않게 원래 값으로 되돌린다.
         await Promise.allSettled(covered.map(({ ref, before }) => page.locator(`aria-ref=${ref}`).evaluate((element, [value, priority]) => { (element as HTMLElement).style.setProperty("-webkit-text-security", value, priority); }, before, { timeout: 2_000 })));
@@ -1102,16 +1103,20 @@ export class ChatBrowserService {
       if (shown !== settled && session.stopFrames === stop) await this.cast(session, retries - 1).catch(() => undefined);
     };
     // 창이 요청한 만큼 줄거나 늘지 않을 수 있다. 누른 자리가 어긋나지 않게 크롬이 실제로 그린 크기를 알린다.
+    // 촘촘한 화면에는 움직임이 멎은 뒤 선명한 한 장을 더 보낸다. 늘 크게 보내면 휴대폰 회선에서 화면이 몇 초씩 밀린다(#364).
+    const still = scale > 1 ? new StillFrames(async () => (await page.screenshot({ type: "jpeg", quality: 75, density: scale, timeout: ACTION_TIMEOUT_MS })).toString("base64"), (frame) => { this.dependencies.transport.browserFrame(session.viewers, { ...frame, still: true }); }, () => session.lastUserInputAt) : null;
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number } }): void => {
-      const size = { width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
-      if (this.dependencies.transport.browserFrame(session.viewers, { data, ...size })) next(sessionId); else held.push(sessionId);
-      shown = `${size.width}x${size.height}`;
+      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height };
+      const use = still?.accept(frame) ?? "show";
+      if (use !== "show" || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
+      if (use === "drop") return;
+      shown = `${frame.width}x${frame.height}`;
       void check();
     };
-    const stop = async (): Promise<void> => { cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
+    const stop = async (): Promise<void> => { still?.stop(); cdp.off("Page.screencastFrame", onFrame); await cdp.send("Page.stopScreencast").catch(() => undefined); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
-    await cdp.send("Page.startScreencast", { format: "jpeg", quality: 65, maxWidth: Math.round(width * scale), maxHeight: Math.round(height * scale) });
+    await cdp.send("Page.startScreencast", { format: "jpeg", quality: scale > 1 ? 50 : 75, maxWidth: width, maxHeight: height });
   }
 
   private async applyInput(session: Session, input: BrowserInput): Promise<void> {
@@ -1408,7 +1413,7 @@ function withCurrentRules(sites: SavedSites): SavedSites {
 
 function clampViewport({ width, height, scale }: BrowserViewport): BrowserViewport {
   const clamp = (value: number, min: number, max: number): number => Math.min(max, Math.max(min, Math.round(value) || min));
-  return { width: clamp(width, 320, 1_920), height: clamp(height, 240, 1_400), scale: scale >= 1.5 ? 2 : 1 };
+  return { width: clamp(width, 320, 1_920), height: clamp(height, 240, 1_400), scale: Math.round(Math.min(2, Math.max(1, Number(scale) || 1)) * 4) / 4 };
 }
 
 // WAM에서 따로 받은 언어가 없으면 서버 로케일을 보되, 비어 있거나 POSIX이면 WAM 기본 언어(한국어)를 쓴다.

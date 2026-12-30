@@ -1103,12 +1103,19 @@ export class CdpPage extends EventEmitter {
     this.emit("close");
   }
 
-  async screenshot(options?: { type?: "jpeg" | "png"; quality?: number; scale?: "css" | "device"; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }): Promise<Buffer> {
-    const format = options?.type ?? "png";
+  // clip은 지금 보이는 화면의 좌표다. density를 주면 화면 배율과 상관없이 보이는 크기의 그 배수로 그린다(1이면 크기 그대로).
+  async screenshot(options?: { type?: "jpeg" | "png"; quality?: number; density?: number; clip?: { x: number; y: number; width: number; height: number }; timeout?: number }): Promise<Buffer> {
+    const format = options?.type ?? "png"; const { clip, density } = options ?? {};
+    // 크롬은 자를 자리를 문서 처음부터 세고, 그림은 화면 배율만큼 크게 준다(#364).
+    const view = clip || density ? await this.evaluate(() => {
+      const shown = window.visualViewport; const zoom = shown?.scale ?? 1;
+      return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
+    }) : null;
+    const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
     const { data } = await this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
-      format,
+      format, optimizeForSpeed: true,
       ...(format === "jpeg" && options?.quality !== undefined ? { quality: options.quality } : {}),
-      ...(options?.clip ? { clip: { ...options.clip, scale: 1 } } : {}),
+      ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
     }, options?.timeout ?? DEFAULT_TIMEOUT_MS);
     return Buffer.from(data, "base64");
   }

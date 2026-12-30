@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { CircleAlert, MousePointerClick } from "lucide-react";
+import { CircleAlert, Keyboard, MousePointerClick } from "lucide-react";
 import { withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem } from "../../../shared/browser";
 import { api } from "../../api";
 import { t } from "../../lib/i18n";
@@ -11,14 +11,19 @@ function problemLine({ kind, text, url, count }: BrowserProblem): string {
   return `${kind === "request" ? `${text} ${url}` : url ? `${text} (${url})` : text}${count > 1 ? ` ×${count}` : ""}`;
 }
 
-// 화면 크기, 요소 고르기, 오류 단추를 모은 줄(#292).
-export function BrowserTools({ device, problems, picking, showProblems, onDevice, onPick, onProblems }: { device: BrowserDevice; problems: number; picking: boolean; showProblems: boolean; onDevice: (device: BrowserDevice) => void; onPick: () => void; onProblems: () => void }): React.ReactElement {
+// 메뉴 안에서 페이지를 볼 크기를 고른다(#292).
+export function BrowserSizeSelect({ device, onDevice }: { device: BrowserDevice; onDevice: (device: BrowserDevice) => void }): React.ReactElement {
+  return <label className="browser-size"><span>{t("화면 크기")}</span><select value={device} onChange={(event) => onDevice(event.target.value as BrowserDevice)}>
+    <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{t("휴대폰")} 390</option><option value="tablet">{t("태블릿")} 820</option><option value="desktop">PC 1440</option>
+  </select></label>;
+}
+
+// 탭 줄 오른쪽의 오류·요소 고르기·글자 입력 단추(#292, #364). 할 수 없는 것은 넘기지 않는다.
+export function BrowserTools({ problems, showProblems, onProblems, picking, onPick, typing, onType }: { problems: number; showProblems: boolean; onProblems: () => void; picking: boolean; onPick?: () => void; typing: boolean; onType?: () => void }): React.ReactElement {
   return <div className="browser-tools">
-    <select aria-label={t("화면 크기")} value={device} onChange={(event) => onDevice(event.target.value as BrowserDevice)}>
-      <option value="fit">{t("칸에 맞춤")}</option><option value="phone">{t("휴대폰")} 390</option><option value="tablet">{t("태블릿")} 820</option><option value="desktop">PC 1440</option>
-    </select>
-    <button type="button" aria-pressed={picking} onClick={onPick}><MousePointerClick size={15} aria-hidden="true" />{t("요소 고르기")}</button>
-    {problems > 0 && <button type="button" className="browser-problem-count" aria-pressed={showProblems} onClick={onProblems}><CircleAlert size={15} aria-hidden="true" />{t("오류 {count}", { count: problems })}</button>}
+    {problems > 0 && <button type="button" className="browser-problem-count" aria-label={t("오류 {count}", { count: problems })} title={t("오류 {count}", { count: problems })} aria-pressed={showProblems} onClick={onProblems}><CircleAlert size={16} aria-hidden="true" />{problems}</button>}
+    {onPick && <button type="button" className="icon-button" aria-label={t("요소 고르기")} title={t("요소 고르기")} aria-pressed={picking} onClick={onPick}><MousePointerClick size={17} aria-hidden="true" /></button>}
+    {onType && <button type="button" className="icon-button" aria-label={t("글자 입력")} title={t("글자 입력")} aria-pressed={typing} onClick={onType}><Keyboard size={18} aria-hidden="true" /></button>}
   </div>;
 }
 

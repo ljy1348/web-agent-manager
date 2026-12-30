@@ -19,9 +19,16 @@ const PAGE = `<!doctype html><title>시험</title><h1>안녕</h1><label>아이�
 <button onclick="document.title='검색됨'">검색</button><button onclick="document.title='결제됨'">결제</button><button onclick="document.title=confirm('정말?')?'예':'아니요'">묻기</button>
 <a href="/two" target=_blank>새 창</a><input type=number name=count value=1>`;
 
+// JPEG 머리글에서 그림의 실제 크기를 읽는다.
+function imageSize(data: string): string {
+  const bytes = Buffer.from(data, "base64"); let at = 2;
+  while (at < bytes.length) { const mark = bytes[at + 1]!; if (mark >= 0xc0 && mark <= 0xc2) return `${bytes.readUInt16BE(at + 7)}x${bytes.readUInt16BE(at + 5)}`; at += 2 + bytes.readUInt16BE(at + 2); }
+  return "";
+}
+
 describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let server: http.Server; let port = 0; let root = ""; let database: AppDatabase; let service: ChatBrowserService;
-  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number }> = [];
+  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number; height: number; still?: boolean }> = [];
   // 외부 사이트처럼 다루게 하려고 이 컴퓨터로 이어지는 다른 이름을 쓴다.
   let external = ""; let local = ""; let internal = "";
   // Windows의 크롬은 0.0.0.0을 열지 않는다. 승인 판정은 운영체제와 상관없는 코드라 다른 곳에서 확인한다.
@@ -555,6 +562,22 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect([await first.title(), await other.title()]).toEqual(["시험", "시험"]);
   }, 30_000);
 
+  it("움직일 때는 작은 장면을, 멎으면 그 화면 배율의 선명한 장면을 보내고 페이지는 바뀐 것을 모른다 (#364)", async () => {
+    await service.open(1, `${local}/text`, 1); const { page } = (service as any).sessions.get(1);
+    for (const [scale, ratio] of [[3, 2], [1.25, 1.25]] as const) {
+      frames.length = 0; const width = scale === 3 ? 600 : 800; await service.view(1, { width, height: 500, scale });
+      await until(() => frames.at(-1)?.still && frames.at(-1)!.width === width); expect(imageSize(frames.at(-1)!.data)).toBe(`${width * ratio}x${500 * ratio}`); expect(frames.at(-1)).toMatchObject({ width, height: 500 });
+      // 찍느라 생긴 장면을 화면이 바뀐 것으로 보면 끝없이 다시 찍는다.
+      await new Promise((resolve) => setTimeout(resolve, 2_500)); const count = frames.length; await new Promise((resolve) => setTimeout(resolve, 1_500)); expect(frames).toHaveLength(count);
+      expect(frames.filter((frame) => !frame.still && frame.width === width).every((frame) => imageSize(frame.data) === `${width}x500`)).toBe(true);
+      expect(await page.evaluate(() => [window.innerWidth, window.innerHeight, window.devicePixelRatio])).toEqual([width, 500, 1]);
+      // 누르면 작은 장면이 먼저 오고 선명한 장면이 뒤따른다.
+      service.input(1, { kind: "mouse", type: "down", x: 5, y: 5, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#fed"; });
+      await until(() => frames.length >= count + 2 && frames.at(-1)!.still); expect(frames[count]!.still).toBeFalsy(); service.input(1, { kind: "mouse", type: "up", x: 5, y: 5, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = ""; });
+    }
+    frames.length = 0; await service.view(1, { width: 800, height: 500, scale: 1 }); await until(() => frames.length > 0); await new Promise((resolve) => setTimeout(resolve, 800)); expect(frames.some((frame) => frame.still)).toBe(false);
+  }, 40_000);
+
   outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {
     await service.open(1, external, 1);
     const session = (service as any).sessions.get(1);
@@ -773,6 +796,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     expect(heading).toMatchObject({ url: `${local}/broken`, selector: "body > main.cart.wide > h1", text: "장바구니", html: "<h1></h1>" });
     expect(heading.rect).toMatchObject({ x: box.x, y: box.y });
     expect(Buffer.from(heading.image, "base64").subarray(0, 2)).toEqual(Buffer.from([0xff, 0xd8]));
+    // 사진은 촘촘하게 그려도 페이지 크기 그대로고, 화면을 내렸어도 고른 곳을 담는다(#364).
+    const [width, height] = imageSize(heading.image).split("x").map(Number); expect(width).toBeLessThanOrEqual(Math.ceil(box.width) + 48); expect(height).toBeLessThanOrEqual(Math.ceil(box.height) + 48);
+    await page.evaluate(() => { document.body.insertAdjacentHTML("beforeend", '<div id="deep" style="position:absolute;top:3000px;left:100px;width:200px;height:200px;background:#000"></div>'); window.scrollTo(0, 9_999); });
+    const deep = await service.pick(1, 200, 600); expect(deep).toMatchObject({ rect: { x: 100, y: 500, width: 200, height: 200 } });
+    expect(await page.evaluate(async (data: string) => { const image = new Image(); image.src = `data:image/jpeg;base64,${data}`; await image.decode(); const canvas = document.createElement("canvas"); canvas.width = image.width; canvas.height = image.height; const context = canvas.getContext("2d")!; context.drawImage(image, 0, 0); return context.getImageData(image.width / 2, image.height / 2, 1, 1).data[0]; }, deep.image)).toBeLessThan(20);
+    await page.evaluate(() => { document.getElementById("deep")!.remove(); window.scrollTo(0, 0); });
     const input = await page.locator("input").boundingBox();
     const picked = await service.pick(1, input.x + 5, input.y + 5);
     expect(JSON.stringify({ ...picked, image: "" })).not.toContain("4111");

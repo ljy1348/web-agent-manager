@@ -1036,6 +1036,7 @@ export default {
   "그쪽이 받은 요청이 대기열에 섞여 보일 수도 있습니다.": "Requests it received may also show up mixed into the queue.",
   "글: {text}": "Text: {text}",
   "글만 넣기 · 실행하지 않음": "Type only · does not run",
+  "글자 입력": "Type text",
   "금액은 {date} 공식 API 정가로 어림했고, 구독 요금과는 다릅니다.": "Amounts are estimated from official API list prices as of {date} and differ from your subscription fee.",
   "기간": "Period",
   "기기 코드 복사": "Copy device code",

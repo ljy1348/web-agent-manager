@@ -164,11 +164,15 @@ test("휴대폰에서는 전체 화면으로 열리고 글자를 보내며 뒤�
   const panel = page.getByRole("dialog", { name: "브라우저" });
   await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
   await expect(panel.locator(".browser-request")).toContainText("admin.shop.example");
+  // 글자 입력칸은 단추를 눌러야 나오고, 바로 쓸 수 있게 고른 상태다(#364).
+  await expect(panel.getByLabel("브라우저에 입력")).toHaveCount(0);
+  await panel.getByRole("button", { name: "글자 입력" }).tap(); await expect(panel.getByLabel("브라우저에 입력")).toBeFocused();
   await panel.getByLabel("브라우저에 입력").fill("한글 이름"); await panel.getByRole("button", { name: "입력", exact: true }).tap();
   await expect.poll(() => inputs(log, "text").map((item) => item.text)).toEqual(["한글 이름"]);
   expect(await sideways(page)).toBe(0);
   const small = await panel.locator(".browser-touch-keys button").evaluateAll((items) => items.filter((item) => item.getBoundingClientRect().height < 44).length);
   expect(small).toBe(0);
+  await panel.getByRole("button", { name: "글자 입력" }).tap(); await expect(panel.getByLabel("브라우저에 입력")).toHaveCount(0);
   await page.goBack();
   await expect(panel).toBeHidden(); await expect(page.getByText("주문 화면 확인 30", { exact: true })).toBeVisible();
   await context.close();
@@ -178,8 +182,10 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   const { log } = await open(page, width, height, { ...RUNNING, device: "fit", problems: 15 });
   await toggle(page).click();
   const panel = page.locator(".browser-panel"); const composer = page.getByPlaceholder("질문을 입력하세요");
-  await panel.getByLabel("화면 크기").selectOption("phone");
+  await panel.getByRole("button", { name: "브라우저 메뉴" }).click(); await panel.getByLabel("화면 크기").selectOption("phone");
   await expect.poll(() => log.posts.at(-1)).toEqual({ path: "command", body: { command: "device", device: "phone" } });
+
+  await page.keyboard.press("Escape"); await expect(panel.getByLabel("화면 크기")).toHaveCount(0);
 
   // 고르는 동안에는 페이지를 누르지 않는다.
   await panel.getByRole("button", { name: "요소 고르기" }).click();
@@ -294,12 +300,31 @@ test("다른 브라우저가 없으면 새 버전을 확인하지 못했어도 �
   await expect(panel.getByText("전용 브라우저를 받는 중… 45/?MB")).toBeVisible(); expect(log.posts).toEqual([{ path: "app", body: { download: true } }]);
 });
 
+for (const [device, width, height] of [["wide", 1920, 1000], ["desktop", 1280, 800], ["mobile", 390, 844], ["small", 344, 720]] as const) test(`위쪽은 두 줄만 쓰고, 주소는 사이트 이름부터 보이다가 누르면 전체가 보인다 (${device}, #364)`, async ({ browser, baseURL }) => {
+  const touch = width < 760; const context = await browser.newContext({ baseURL, hasTouch: touch, isMobile: touch, viewport: { width, height } }); const page = await context.newPage();
+  const tabs = Array.from({ length: 9 }, (_, index) => ({ index, label: `${index + 1}번째 주문 관리 - 아주 긴 이름의 쇼핑몰 관리자 화면`, active: index === 0 }));
+  const { push } = await open(page, width, height, { ...RUNNING, tabs, device: "fit", problems: 128 }); await toggle(page).click();
+  const panel = page.locator(".browser-panel"); const address = panel.getByLabel("주소", { exact: true }); await expect(panel.getByAltText("브라우저 화면")).toBeVisible();
+  const top = (await panel.boundingBox())!.y; expect((await panel.locator(".browser-screen").boundingBox())!.y - top).toBeLessThan(105); expect(await sideways(page)).toBe(0);
+  for (const name of ["뒤로", "새로고침", "직접 조작", "브라우저 메뉴", "브라우저 닫기", "새 탭", "오류 128", "요소 고르기", ...(touch ? ["글자 입력"] : [])]) {
+    const box = (await panel.getByRole("button", { name, exact: true }).boundingBox())!; if (name !== "새 탭") expect(box.x + box.width, name).toBeLessThanOrEqual(width);
+    expect(Math.min(box.width, box.height), name).toBeGreaterThanOrEqual(touch ? 36 : 32);
+  }
+  expect((await address.boundingBox())!.width).toBeGreaterThan(80);
+  await expect(address).toHaveValue(LONG.slice("https://".length)); if (process.env.BROWSER_SHOTS) await page.screenshot({ path: `${process.env.BROWSER_SHOTS}/548-${device}.png` });
+  await address.click(); await expect(address).toHaveValue(LONG); expect(await address.evaluate((input: HTMLInputElement) => [input.selectionStart, input.selectionEnd])).toEqual([0, LONG.length]);
+  await address.blur(); push({ ...RUNNING, url: "http://192.168.0.10:3000/" }); await expect(address).toHaveValue("http://192.168.0.10:3000/");
+  if (touch) { await panel.getByRole("button", { name: "글자 입력" }).tap(); await expect(panel.getByLabel("브라우저에 입력")).toBeFocused(); }
+  await panel.getByRole("button", { name: "브라우저 메뉴" }).click(); expect(await sideways(page)).toBe(0); if (process.env.BROWSER_SHOTS) await page.screenshot({ path: `${process.env.BROWSER_SHOTS}/548-menu-${device}.png` });
+  await context.close();
+});
+
 test("받을지 묻는 동안 다른 방법으로 켜지면 주소창이 실제 페이지를 따라간다 (#355)", async ({ page }) => {
   const { log, push } = await open(page, 1440, 900); log.app = NO_APP;
   await toggle(page).click(); const panel = page.locator(".browser-panel"); const address = panel.getByLabel("주소", { exact: true });
   await address.fill("example.com"); await address.press("Enter"); await expect(panel.getByRole("button", { name: "받기 (202MB)" })).toBeVisible();
-  push(RUNNING); await expect(address).toHaveValue(LONG);
-  push({ ...RUNNING, url: "https://other.example/" }); await expect(address).toHaveValue("https://other.example/"); expect(log.posts).toEqual([]);
+  push(RUNNING); await expect(address).toHaveValue(LONG.slice("https://".length));
+  push({ ...RUNNING, url: "https://other.example/" }); await expect(address).toHaveValue("other.example"); expect(log.posts).toEqual([]);
 });
 
 for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 844]] as const) test(`받지 못하면 이유를 알리고, 설치된 크롬으로 열거나 새 버전으로 바꾼다 (${device}, #355)`, async ({ page }) => {

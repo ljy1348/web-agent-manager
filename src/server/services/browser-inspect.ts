@@ -127,6 +127,6 @@ export async function pickElement(page: CdpPage, at: { x: number; y: number }): 
   const left = Math.max(0, found.rect.x - PICK_MARGIN); const top = Math.max(0, found.rect.y - PICK_MARGIN);
   const clip = { x: left, y: top, width: Math.min(size.width, found.rect.x + found.rect.width + PICK_MARGIN) - left, height: Math.min(size.height, found.rect.y + found.rect.height + PICK_MARGIN) - top };
   const whole = view.scale !== 1 || clip.width < 1 || clip.height < 1;
-  const image = await page.screenshot({ type: "jpeg", quality: 85, scale: "css", timeout: 10_000, ...(whole ? {} : { clip }) });
+  const image = await page.screenshot({ type: "jpeg", quality: 85, density: 1, timeout: 10_000, ...(whole ? {} : { clip }) });
   return { url: withoutQuery(page.url()), selector: found.selector, html: withoutQueries(found.html), text: withoutQueries(found.text), rect: onScreen, image: image.toString("base64") };
 }
