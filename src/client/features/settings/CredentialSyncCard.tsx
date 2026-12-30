@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { api } from "../../api";
 import type { ConnectedComputer } from "../federation/FederationSettingsCard";
 import { AuthTerminal } from "../terminal/AuthTerminal";
@@ -39,6 +39,8 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
+  // 컴퓨터를 바꾼 뒤 늦게 온 앞 컴퓨터의 상태를 버리려고 지금 고른 것을 둔다.
+  const selected = useRef(nodeId); selected.current = nodeId;
   const nodeName = nodes.find((node) => node.id === nodeId)?.name ?? t("대상 컴퓨터");
 
   useEffect(() => { if (!nodes.some((node) => node.id === nodeId)) setNodeId(nodes[0]?.id ?? ""); }, [nodes, nodeId]);
@@ -47,9 +49,10 @@ export function CredentialSyncCard({ nodes }: { nodes: ConnectedComputer[] }): R
     if (!nodeId) return;
     try {
       const data = await api(`/federation/nodes/${encodeURIComponent(nodeId)}/api/cli-auth`);
+      if (selected.current !== nodeId) return;
       if (!Array.isArray(data?.providers)) throw new Error(t("인증 동기화를 지원하지 않는 WAM 버전입니다."));
       setRemote(data.providers); setRemoteError("");
-    } catch (error: any) { setRemote(undefined); setRemoteError(error?.message || t("대상 컴퓨터의 로그인 상태를 불러오지 못했습니다.")); }
+    } catch (error: any) { if (selected.current !== nodeId) return; setRemote(undefined); setRemoteError(error?.message || t("대상 컴퓨터의 로그인 상태를 불러오지 못했습니다.")); }
   }, [nodeId]);
   useEffect(() => { setLoginProvider(null); void load(); }, [load]);
 
