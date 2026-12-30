@@ -16,7 +16,7 @@ function canWrite(directory) {
 }
 
 // 이 앱이 스스로 교체할 수 있으면 바꿀 대상과 준비 폴더를 알려준다. 없으면 null이고 화면은 설치 파일 링크만 보인다.
-function findUpdateTarget({ platform = process.platform, packaged, execPath, dataDir }) {
+function findUpdateTarget({ platform = process.platform, packaged, execPath, dataDir, appImage = process.env.APPIMAGE }) {
   if (!packaged) return null;
   if (platform === "win32") {
     const directory = path.dirname(execPath);
@@ -26,6 +26,11 @@ function findUpdateTarget({ platform = process.platform, packaged, execPath, dat
     // 제거 프로그램이 없으면 zip을 푼 포터블이다. 이름만 바꿔 교체하도록 같은 디스크에 준비한다(#179).
     const node = path.join(directory, "resources", "node", "node.exe");
     return fs.existsSync(node) ? { app: execPath, directory: path.join(directory, `.${APP_NAME}-update`), portable: true, node } : null;
+  }
+  if (platform === "linux") {
+    // AppImage는 파일 하나라 통째로 바꾼다(#380). deb는 관리자 권한이 필요해 새 설치 파일을 안내한다.
+    if (!appImage || !fs.existsSync(appImage) || !canWrite(path.dirname(appImage))) return null;
+    return { app: appImage, directory: path.join(path.dirname(appImage), `.${APP_NAME}-update`), appImage: true };
   }
   if (platform !== "darwin") return null;
   const app = path.resolve(execPath, "../../..");
@@ -62,7 +67,7 @@ function finishUpdate(dataDir, target, error) {
 }
 
 // 앱이 완전히 꺼진 뒤 폴더 이름을 바꿔 교체하고 다시 켠다. 새 앱이 켜졌다는 표시가 없으면 이전 앱으로 되돌린다.
-const MAC_SWAP_SCRIPT = `
+const SWAP_SCRIPT = `
 pid=$1; app=$2; next=$3; previous=$4; launched=$5; limit=$6
 n=0
 while kill -0 "$pid" 2>/dev/null; do n=$((n+1)); [ "$n" -gt 300 ] && exit 1; sleep 0.2; done
@@ -84,9 +89,25 @@ mv "$app" "$next" && mv "$previous" "$app"
 open -n "$app"
 `;
 
+// 리눅스에는 macOS의 open이 없어, 같은 이름으로 앱 파일을 직접 켠다.
+const LINUX_OPEN = `
+open() { [ -x "$2" ] || return 1; "$2" >/dev/null 2>&1 & }
+`;
+
+// 켜져 있는 AppImage가 넣은 값에서 곧 사라질 임시 폴더를 뺀다. 새 앱은 자기 폴더를 다시 넣는다.
+function withoutAppDir(env = process.env) {
+  if (!env.APPDIR) return env;
+  const { APPDIR: mounted, APPIMAGE: _file, ARGV0: _name, ...rest } = env;
+  return Object.fromEntries(Object.entries(rest).map(([key, value]) => [key, value.includes(mounted) ? value.split(":").filter((item) => !item.startsWith(mounted)).join(":") : value]).filter(([, value]) => value !== ""));
+}
+
+const swapScript = (target) => (target.appImage ? LINUX_OPEN : "") + SWAP_SCRIPT;
+// 준비 폴더에서 앱이나 이전 앱을 부르는 이름.
+const appFile = (target, name) => path.join(target.directory, `${name}${target.appImage ? ".AppImage" : ".app"}`);
+
 function runDetached(command, args) {
   return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true });
+    const child = spawn(command, args, { detached: true, stdio: "ignore", windowsHide: true, env: withoutAppDir() });
     child.once("error", reject);
     child.once("spawn", () => { child.unref(); resolve(); });
   });
@@ -116,20 +137,20 @@ async function launchUpdate({ platform = process.platform, target, version, pid 
     if (!fs.existsSync(installer)) throw new Error("준비된 설치 파일이 없습니다.");
     return runDetached(installer, ["--updated", "/S", "--force-run"]);
   }
-  const next = path.join(target.directory, "next", `${APP_NAME}.app`);
+  const next = appFile(target, path.join("next", APP_NAME));
   if (!fs.existsSync(next)) throw new Error("준비된 새 앱이 없습니다.");
-  return runDetached("/bin/sh", ["-c", MAC_SWAP_SCRIPT, "sh", String(pid), target.app, next, path.join(target.directory, "previous.app"), path.join(target.directory, "launched"), String(timeoutSeconds)]);
+  return runDetached("/bin/sh", ["-c", swapScript(target), "sh", String(pid), target.app, next, appFile(target, "previous"), path.join(target.directory, "launched"), String(timeoutSeconds)]);
 }
 
-// 새 버전의 서버가 뜨지 않을 때 되돌릴 이전 앱이 있는지(macOS와 Windows 포터블).
+// 새 버전의 서버가 뜨지 않을 때 되돌릴 이전 앱이 있는지(macOS, Windows 포터블, AppImage).
 function hasPrevious(target) {
-  return Boolean(target) && fs.existsSync(target.portable ? path.join(target.directory, "previous", path.basename(target.app)) : path.join(target.directory, "previous.app"));
+  return Boolean(target) && fs.existsSync(target.portable ? path.join(target.directory, "previous", path.basename(target.app)) : appFile(target, "previous"));
 }
 
 // 보관한 이전 앱으로 되돌리는 프로그램을 띄운다. 부른 쪽은 바로 앱을 끝내야 한다.
 function launchRevert({ target, pid = process.pid }) {
   if (target.portable) return launchPortableSwap(target, pid, { next: path.join(target.directory, "previous"), previous: path.join(target.directory, "failed"), launched: "", timeoutSeconds: 0 });
-  return runDetached("/bin/sh", ["-c", MAC_SWAP_SCRIPT, "sh", String(pid), target.app, path.join(target.directory, "previous.app"), path.join(target.directory, "failed.app"), "", "0"]);
+  return runDetached("/bin/sh", ["-c", swapScript(target), "sh", String(pid), target.app, appFile(target, "previous"), appFile(target, "failed"), "", "0"]);
 }
 
 // 앱을 켤 때 지난 업데이트의 흔적을 정리한다. 막 새 버전으로 바뀐 직후면 true이고, 서버가 뜬 뒤 finishUpdate로 마무리한다.
@@ -146,4 +167,4 @@ function markLaunched(target) {
   try { fs.writeFileSync(path.join(target.directory, "launched"), ""); } catch { /* 준비 폴더가 없으면 업데이트 직후가 아니다. */ }
 }
 
-module.exports = { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart, localBuildsDir };
+module.exports = { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart, localBuildsDir, withoutAppDir };

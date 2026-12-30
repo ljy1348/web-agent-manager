@@ -39,6 +39,7 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
       rootDir: path.join(root, "app"), dataDir, enabled: true, installKind: "desktop", desktopUpdateDir: updateDir, platform, arch: "arm64", portable: change.portable, fetcher, restart, isIdle: () => change.idle === true,
       notifications: { notify } as never, backupDatabase: async (target) => { put(target, "db"); },
       extractApp: async (_archive, directory) => {
+        if (platform === "linux") { put(path.join(directory, "web-agent-manager.AppImage")); return put(path.join(directory, "squashfs-root/resources/app.asar.unpacked/package.json"), JSON.stringify({ version: change.appVersion ?? next })); }
         if (!change.portable) return fakeApp(path.join(directory, "web-agent-manager.app"), change.appVersion ?? next);
         for (const file of ["web-agent-manager.exe", "resources/app.asar", "resources/node/node.exe"]) put(path.join(directory, file));
         put(path.join(directory, "resources/app.asar.unpacked/package.json"), JSON.stringify({ version: change.appVersion ?? next }));
@@ -47,8 +48,8 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
     return { service, dataDir, updateDir: updateDir ?? "", restart, name, notify };
   }
 
-  it("macOS는 앱을 풀어 두고 Windows는 설치 파일을 둔 뒤 재시작을 요청한다", async () => {
-    for (const platform of ["darwin", "win32"] as const) {
+  it("macOS와 Linux는 앱을 풀어 두고 Windows는 설치 파일을 둔 뒤 재시작을 요청한다", async () => {
+    for (const platform of ["darwin", "linux", "win32"] as const) {
       const { service, dataDir, updateDir, restart, name } = createService(platform);
       await service.check();
       expect(service.status()).toMatchObject({ canInstall: true, busy: true, choices: [{ version: "0.9.1" }] });
@@ -56,7 +57,7 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
       await vi.waitFor(() => expect(restart).toHaveBeenCalledOnce(), { timeout: 5_000 });
       expect(readPending(dataDir)).toEqual({ from: "0.9.0", to: "0.9.1" });
       expect(fs.existsSync(path.join(dataDir, ".update/before-update.sqlite"))).toBe(true);
-      expect(fs.readdirSync(updateDir)).toEqual([platform === "darwin" ? "next" : name]);
+      expect(fs.readdirSync(updateDir)).toEqual([platform === "win32" ? name : "next"]);
     }
   });
 
@@ -120,11 +121,15 @@ describe("데스크톱 앱 업데이트 준비 (#148)", () => {
     const manual = createService("darwin", { updateDir: null }).service;
     await manual.check();
     expect(manual.status()).toMatchObject({ canInstall: false, choices: [{ version: "0.9.1" }] });
+    // 직접 받아 설치하는 리눅스 앱(deb)에 맥 파일만 있는 미리보기를 알리지 않는다.
+    const other = createService("linux", { updateDir: null, assets: ["web-agent-manager-0.9.1-arm64-mac.zip"] }).service;
+    await other.check();
+    expect(other.status().choices).toEqual([]);
   });
 
   it("릴리스 파일 이름이 실제로 올라가는 이름과 같다", () => {
-    expect([desktopAsset("0.8.2", "darwin", "arm64"), desktopAsset("0.8.2", "darwin", "x64"), desktopAsset("0.8.2", "win32", "x64")])
-      .toEqual(["web-agent-manager-0.8.2-arm64-mac.zip", "web-agent-manager-0.8.2-mac.zip", "web-agent-manager.Setup.0.8.2.exe"]);
+    expect([desktopAsset("0.8.2", "darwin", "arm64"), desktopAsset("0.8.2", "darwin", "x64"), desktopAsset("0.8.2", "win32", "x64"), desktopAsset("0.8.2", "linux", "x64")])
+      .toEqual(["web-agent-manager-0.8.2-arm64-mac.zip", "web-agent-manager-0.8.2-mac.zip", "web-agent-manager.Setup.0.8.2.exe", "web-agent-manager-0.8.2-linux-portable.AppImage"]);
   });
 });
 
@@ -136,6 +141,10 @@ describe("데스크톱 앱 교체 (#148)", () => {
     const exec = path.join(app, "Contents/MacOS/web-agent-manager");
     expect(find("darwin", exec)).toEqual({ app, directory: path.join(root, "Applications/.web-agent-manager-update") });
     expect([find("darwin", exec, false), find("linux", exec)]).toEqual([null, null]);
+    // 리눅스는 파일 하나인 AppImage만 스스로 바꾼다. deb로 설치한 앱에는 이 값이 없다.
+    const image = path.join(root, "bin/wam.AppImage"); put(image);
+    const linux = (appImage?: string) => desktop.findUpdateTarget({ platform: "linux", execPath: "/tmp/.mount_x/web-agent-manager", packaged: true, dataDir, appImage });
+    expect([linux(image), linux(""), linux(path.join(root, "없는 파일"))]).toEqual([{ app: image, directory: path.join(root, "bin/.web-agent-manager-update"), appImage: true }, null, null]);
     const moved = path.join(root, "AppTranslocation/x/d/web-agent-manager.app"); fakeApp(moved, "0.9.0");
     if (!WINDOWS) expect(find("darwin", path.join(moved, "Contents/MacOS/web-agent-manager"))).toBeNull();
     const exe = path.join(root, "win/web-agent-manager.exe"); put(exe);
@@ -189,6 +198,23 @@ describe("데스크톱 앱 교체 (#148)", () => {
     const { app, opened } = await swap("exit 0", { revert: true });
     await vi.waitFor(() => expect(opened()).toEqual(["0.8.9"]), { timeout: 5_000 });
     expect(versionOf(app)).toBe("0.8.9");
+  });
+
+  it.skipIf(WINDOWS)("AppImage는 앱이 꺼진 뒤 파일을 바꿔 켜고, 켜지지 않거나 되돌리면 이전 파일로 켠다 (#380)", async () => {
+    for (const [step, expected] of [["ok", ["new"]], ["dead", ["new", "old"]], ["revert", ["older"]]] as const) {
+      const root = tempDir(); const app = path.join(root, "내 앱/wam.AppImage"); const directory = path.join(root, "내 앱/.web-agent-manager-update"); const target = { app, directory, appImage: true };
+      const image = (file: string, name: string, last = ""): void => { put(file, `#!/bin/sh\necho ${name} >> "${root}/opened"\n${last}\n`); fs.chmodSync(file, 0o755); };
+      image(app, "old"); image(path.join(directory, "next/web-agent-manager.AppImage"), "new", step === "ok" ? `touch "${directory}/launched"` : ""); image(path.join(directory, "previous.AppImage"), "older");
+      const running = spawn("sleep", ["0.3"]);
+      if (step === "revert") await desktop.launchRevert({ target, pid: running.pid }); else await desktop.launchUpdate({ platform: "linux", target, version: "0.9.1", pid: running.pid, timeoutSeconds: 1 });
+      await vi.waitFor(() => expect(fs.readFileSync(path.join(root, "opened"), "utf8").trim().split("\n")).toEqual(expected), { timeout: 8_000 });
+      expect([step, desktop.hasPrevious(target), fs.readFileSync(app, "utf8").includes(`echo ${expected.at(-1)} `)]).toEqual([step, step === "ok", true]);
+    }
+  });
+
+  it("새 앱에는 곧 사라질 이전 AppImage의 폴더를 넘기지 않는다", () => {
+    const env = { APPDIR: "/tmp/.mount_a", APPIMAGE: "/a", PATH: "/tmp/.mount_a:/tmp/.mount_a/usr/sbin:/usr/bin", LD_LIBRARY_PATH: "/tmp/.mount_a/usr/lib", HOME: "/h" };
+    expect(desktop.withoutAppDir(env)).toEqual({ PATH: "/usr/bin", HOME: "/h" });
   });
 
   it("켤 때 성공과 실패를 가려 결과를 남기고 준비 폴더를 치운다", () => {

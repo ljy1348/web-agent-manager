@@ -24,7 +24,7 @@ const LOCAL_POLL_MS = 30_000;
 const IDLE_POLL_MS = 5_000;
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
 
-// 설치 방식. 압축 배포(archive)와 macOS·Windows 데스크톱 앱은 스스로 교체하고 나머지는 방법을 안내한다.
+// 설치 방식. 압축 배포(archive)와 데스크톱 앱(리눅스는 AppImage)은 스스로 교체하고 나머지는 방법을 안내한다.
 export type InstallKind = "archive" | "desktop" | "docker" | "source";
 
 // 이 컴퓨터에서 만든 앱을 쓰는 방식(#357). 쓰지 않음, 버튼을 눌러 바꿈, 작업이 없을 때 저절로 바꿈.
@@ -110,7 +110,18 @@ export function releaseTarget(platform: NodeJS.Platform = process.platform, arch
 // 이 컴퓨터에 맞는 데스크톱 앱 파일 이름. 릴리스에 올릴 때 이름의 공백은 점으로 바뀐다(#148).
 export function desktopAsset(version: string, platform: NodeJS.Platform = process.platform, arch: string = process.arch, portable = false): string {
   if (platform === "win32") return portable ? `web-agent-manager-${version}-windows-portable.zip` : `web-agent-manager.Setup.${version}.exe`;
+  if (platform === "linux") return `web-agent-manager-${version}${arch === "arm64" ? "-arm64" : ""}-linux-portable.AppImage`;
   return `web-agent-manager-${version}${arch === "arm64" ? "-arm64" : ""}-mac.zip`;
+}
+
+// AppImage를 준비 폴더로 옮기고, 버전을 확인할 파일만 꺼낸다. 꺼내는 기능은 AppImage 안에 들어 있어 따로 설치할 것이 없다(#380).
+function extractAppImage(archive: string, directory: string): Promise<void> {
+  const app = path.join(directory, "web-agent-manager.AppImage");
+  fs.mkdirSync(directory, { recursive: true });
+  fs.renameSync(archive, app); fs.chmodSync(app, 0o755);
+  return new Promise((resolve, reject) => {
+    execFile(app, ["--appimage-extract", "resources/app.asar.unpacked/package.json"], { cwd: directory, timeout: 60_000 }, (error) => error ? reject(new TextError("받은 앱을 풀지 못했습니다: {error}", { error: error.message.slice(-300) })) : resolve());
+  });
 }
 
 // macOS 앱은 심볼릭 링크와 실행 권한을 지켜야 해서 시스템 도구로 푼다.
@@ -176,7 +187,7 @@ export class SelfUpdateService {
     this.launcher = dependencies.launcher ?? process.env.WEB_AGENT_MANAGER_LAUNCHER === "1";
     this.desktopUpdateDir = this.installKind === "desktop" ? dependencies.desktopUpdateDir ?? (process.env.WEB_AGENT_MANAGER_DESKTOP_UPDATE_DIR || null) : null;
     this.portable = dependencies.portable ?? process.env.WEB_AGENT_MANAGER_DESKTOP_PORTABLE === "1";
-    this.localBuildsDir = this.desktopUpdateDir ? dependencies.localBuildsDir ?? (process.env.WEB_AGENT_MANAGER_LOCAL_BUILDS_DIR || null) : null;
+    this.localBuildsDir = this.desktopUpdateDir && (dependencies.platform ?? process.platform) !== "linux" ? dependencies.localBuildsDir ?? (process.env.WEB_AGENT_MANAGER_LOCAL_BUILDS_DIR || null) : null;
     this.updateRoot = this.installKind === "desktop" ? dependencies.dataDir : dependencies.rootDir;
     this.fetcher = dependencies.fetcher ?? fetch;
     this.stateFile = path.join(dependencies.dataDir, "updates.json");
@@ -267,12 +278,13 @@ export class SelfUpdateService {
     try {
       const [releases, policy] = await Promise.all([this.fetchJson(RELEASES_URL), this.fetchPolicy()]);
       if (!Array.isArray(releases)) throw new TextError("릴리스 목록 형식을 알 수 없습니다.");
-      const checksums = this.desktopUpdateDir ? "RELEASE-SHA256SUMS" : "SHA256SUMS";
+      const desktop = this.installKind === "desktop";
+      const checksums = desktop ? "RELEASE-SHA256SUMS" : "SHA256SUMS";
       const released = releases
         // 설치 파일을 올리는 중인 릴리스는 체크섬이 없으므로 아직 내놓지 않는다. 사전 릴리스는 번호로 구분되는 미리보기만 읽는다(#319).
         .filter((item) => item?.draft === false && (item?.prerelease === false || parsePreview(String(item?.tag_name)) !== null) && Array.isArray(item.assets) && item.assets.some((asset: any) => asset?.name === checksums))
-        // 데스크톱 앱은 이 컴퓨터용 파일이 올라온 릴리스만 설치할 수 있다.
-        .filter((item) => !this.desktopUpdateDir || item.assets.some((asset: any) => asset?.name === this.assetName(String(item.tag_name).replace(/^v/, ""))))
+        // 데스크톱 앱은 이 컴퓨터용 파일이 올라온 릴리스만 내놓는다. 직접 받아 설치하는 앱에도 다른 운영체제의 미리보기를 알리지 않는다.
+        .filter((item) => !desktop || item.assets.some((asset: any) => asset?.name === this.assetName(String(item.tag_name).replace(/^v/, ""))))
         .map((item) => String(item.tag_name)).filter((tag) => parseCurrentVersion(tag));
       this.saveState({ released, policy, checkedAt: new Date().toISOString() });
       this.checkError = null;
@@ -398,18 +410,18 @@ export class SelfUpdateService {
       : await Promise.all([this.download(`${base}/RELEASE-SHA256SUMS`, 60_000), this.downloadTo(`${base}/${name}`, target, 30 * 60_000)]);
     const expected = sums.toString("utf8").split("\n").map((line) => line.trim().split(/\s+/)).find((parts) => parts[1] === name)?.[0];
     if (!expected || digest !== expected) throw local ? new TextError("복사한 앱이 만들 때의 체크섬과 다릅니다. 다시 만들어 주세요.") : new TextError("내려받은 파일이 공개된 체크섬과 다릅니다.");
-    const mac = (this.dependencies.platform ?? process.platform) === "darwin";
-    if (!mac && !this.portable) {
+    const platform = this.dependencies.platform ?? process.platform; const mac = platform === "darwin"; const linux = platform === "linux";
+    if (platform === "win32" && !this.portable) {
       if (local && await (this.dependencies.installerVersion ?? readInstallerVersion)(target) !== version) throw new TextError("이 컴퓨터에서 만든 설치 파일의 버전이 다릅니다. 다시 만들어 주세요.");
       return;
     }
     this.progress = { version, step: "install" };
     const next = path.join(directory, "next");
-    await (this.dependencies.extractApp ?? (mac ? extractMacApp : extractWindowsApp))(target, next);
+    await (this.dependencies.extractApp ?? (mac ? extractMacApp : linux ? extractAppImage : extractWindowsApp))(target, next);
     fs.rmSync(target, { force: true });
     const contents = path.join(next, "web-agent-manager.app", "Contents");
-    const required = mac ? [path.join(contents, "MacOS", "web-agent-manager")] : [path.join(next, "web-agent-manager.exe"), path.join(next, "resources", "app.asar"), path.join(next, "resources", "node", "node.exe")];
-    if (!required.every((file) => fs.existsSync(file)) || readAppVersion(mac ? path.join(contents, "Resources", "app") : path.join(next, "resources", "app.asar.unpacked")) !== version) {
+    const required = mac ? [path.join(contents, "MacOS", "web-agent-manager")] : linux ? [path.join(next, "web-agent-manager.AppImage")] : [path.join(next, "web-agent-manager.exe"), path.join(next, "resources", "app.asar"), path.join(next, "resources", "node", "node.exe")];
+    if (!required.every((file) => fs.existsSync(file)) || readAppVersion(mac ? path.join(contents, "Resources", "app") : path.join(next, ...(linux ? ["squashfs-root"] : []), "resources", "app.asar.unpacked")) !== version) {
       throw new TextError("내려받은 앱의 버전이나 구성이 올바르지 않습니다.");
     }
   }
