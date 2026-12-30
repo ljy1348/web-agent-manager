@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { elementScroll, measureElement, useVirtualizer } from "@tanstack/react-virtual";
+import { elementScroll, measureElement, useVirtualizer, type Virtualizer } from "@tanstack/react-virtual";
 import { ArrowUp, Bot, Ellipsis, FolderOpen, Globe, Menu, PanelLeftClose, PanelLeftOpen, PanelRight, Paperclip, Plus, Search, Square, SquareTerminal } from "lucide-react";
 import { api, resolveApiUrl, uploadFile } from "../../api";
 import { CHAT_SUBAGENT_BADGE_POLL_MS, mergeWorkingSubagentCounts, SubagentManager, workingSubagentCountsBySourceChat } from "../../components/SubagentManager";
@@ -153,6 +153,78 @@ export function MessageCard({ message, isActiveTurn = false, project, chat, onOp
       {onRewindBeforeTurn && <button type="button" onClick={() => onRewindBeforeTurn(turnId!)} title={t("이 질문과 이후 턴을 공급자 네이티브 롤백으로 되감습니다")}>{t("되감기")}</button>}
     </div></details>}
   </article>;
+}
+
+type MessageVirtualizer = Virtualizer<HTMLDivElement, Element>;
+type RenderMessage = (message: Json) => React.ReactNode;
+
+// 가상 목록이 옮겨질 때 위치와 내용이 같은 줄은 마크다운까지 다시 그리지 않는다(#374).
+const MessageRow = React.memo(function MessageRow({ message, index, marginTop, focused, measure, render }: {
+  message: Json; index: number; marginTop: number; focused: boolean; measure: MessageVirtualizer["measureElement"]; render: RenderMessage;
+}) {
+  return <div data-index={index} data-row-key={message.id} className={focused ? "message-focused" : undefined} ref={measure} style={{ marginTop }}>
+    {render(message)}
+  </div>;
+});
+
+// 스크롤과 줄 높이 측정으로 갱신할 범위를 메시지 목록에 한정한다. 채팅 목록과 입력창은 그대로 둔다.
+function MessageList({ listRef, scrollParent, listScrollTop, textHold, visibleMessages, focusedMessageId, chatId, scrollState, notice, empty, children, ...events }: {
+  listRef: React.RefObject<MessageVirtualizer | null>;
+  scrollParent: React.RefObject<HTMLDivElement | null>;
+  listScrollTop: React.RefObject<number | null>;
+  textHold: ReturnType<typeof useTextHold>;
+  visibleMessages: Json[];
+  focusedMessageId: string | null;
+  chatId: number | null;
+  scrollState: Json;
+  notice: (list: MessageVirtualizer) => React.ReactNode;
+  empty: React.ReactNode;
+  children: RenderMessage;
+} & Omit<React.HTMLAttributes<HTMLDivElement>, "children">) {
+  const frozen = textHold.resizeAnchorIndex() !== undefined;
+  const keys = useMemo(() => visibleMessages.map((item) => String(item.id)), [visibleMessages]);
+  const rowVirtualizer = useVirtualizer({
+    count: visibleMessages.length,
+    getScrollElement: () => scrollParent.current,
+    estimateSize: () => 90,
+    overscan: 6,
+    getItemKey: (index) => visibleMessages[index]?.id ?? index,
+    // 앞이나 뒤에 메시지가 붙어도 지금 읽던 메시지를 같은 자리에 둔다(#132).
+    anchorTo: "end",
+    // 글을 고르는 동안에는 맨 아래에 있어도 자라는 답변을 따라가지 않는다(#374).
+    scrollEndThreshold: frozen ? -1 : 1,
+    // 줄을 이어 놓으므로 반올림하면 줄마다 어긋남이 쌓인다.
+    measureElement: (element, entry, instance) => entry?.borderBoxSize?.[0]?.blockSize ?? measureElement(element, entry, instance),
+    rangeExtractor: (range) => textHold.withHeldRows(range, keys),
+    observeElementOffset: observeScrollOffset,
+    // 목록이 스스로 옮긴 자리를 적어, 사람이 굴린 것과 구별한다.
+    scrollToFn: (offset, options, instance) => {
+      const element = scrollParent.current;
+      const before = element?.scrollTop;
+      elementScroll(offset, options, instance);
+      if (element && before !== element.scrollTop) listScrollTop.current = element.scrollTop;
+    },
+    initialMeasurementsCache: scrollState.prevChatId === chatId ? scrollState.measurements : undefined,
+  });
+  // 다시 그리지 않고도 선택을 옮길 수 있어 높이가 바뀌기 직전의 기준 줄을 매번 확인한다.
+  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => row.index < (textHold.resizeAnchorIndex() ?? 0) : undefined;
+  React.useImperativeHandle(listRef, () => rowVirtualizer, [rowVirtualizer]);
+  useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer, scrollState]);
+  // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
+  useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
+  return <>
+    {notice(rowVirtualizer)}
+    <div className="messages" ref={scrollParent} {...events}>
+      {empty}
+      {/* 여백에서 맨 위의 글까지 선택되지 않도록 줄을 이어 놓고 생략한 줄의 높이만 여백으로 채운다(#374). */}
+      {/* 실측 전에 줄이 커져도 아래 여백까지 함께 내려가야 앞줄이 늘어난 만큼 바로 스크롤할 수 있다. */}
+      <div className="message-rows" style={{ minHeight: rowVirtualizer.getTotalSize() }}>
+        {rowVirtualizer.getVirtualItems().map((row, order, rows) => <MessageRow key={row.key} message={visibleMessages[row.index]}
+          index={row.index} marginTop={row.start - (rows[order - 1]?.end ?? 0)} focused={row.key === focusedMessageId}
+          measure={rowVirtualizer.measureElement} render={children} />)}
+      </div>
+    </div>
+  </>;
 }
 
 // 돌아왔을 때 새 답변 버튼을 보여주는 시간. 줄 표시는 그대로 남는다.
@@ -816,36 +888,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
   }, [busy, visibleMessages]);
   const textHold = useTextHold(scrollParent, `${selectedChat?.id ?? ""} ${terminalMode}`);
   scrollState.releaseText = textHold.release;
-  const frozen = textHold.resizeAnchorIndex() !== undefined;
   const listScrollTop = useRef<number | null>(null);
-  const rowVirtualizer = useVirtualizer({
-    count: visibleMessages.length,
-    getScrollElement: () => scrollParent.current,
-    estimateSize: () => 90,
-    overscan: 6,
-    getItemKey: (index) => visibleMessages[index]?.id ?? index,
-    // 앞이나 뒤에 메시지가 붙어도 지금 읽던 메시지를 같은 자리에 둔다(#132).
-    anchorTo: "end",
-    // 글을 고르는 동안에는 맨 아래에 있어도 자라는 답변을 따라가지 않는다(#374).
-    scrollEndThreshold: frozen ? -1 : 1,
-    // 줄을 이어 놓으므로 반올림하면 줄마다 어긋남이 쌓인다.
-    measureElement: (element, entry, instance) => entry?.borderBoxSize?.[0]?.blockSize ?? measureElement(element, entry, instance),
-    rangeExtractor: (range) => textHold.withHeldRows(range, visibleMessages.map((item: Json) => String(item.id))),
-    observeElementOffset: observeScrollOffset,
-    // 목록이 스스로 옮긴 자리를 적어, 사람이 굴린 것과 구별한다.
-    scrollToFn: (offset, options, instance) => {
-      const element = scrollParent.current;
-      const before = element?.scrollTop;
-      elementScroll(offset, options, instance);
-      if (element && before !== element.scrollTop) listScrollTop.current = element.scrollTop;
-    },
-    initialMeasurementsCache: scrollState.prevChatId === (selectedChat?.id ?? null) ? scrollState.measurements : undefined,
-  });
-  // 다시 그리지 않고도 선택을 옮길 수 있어 높이가 바뀌기 직전의 기준 줄을 매번 확인한다.
-  rowVirtualizer.shouldAdjustScrollPositionOnItemSizeChange = frozen ? (row) => row.index < (textHold.resizeAnchorIndex() ?? 0) : undefined;
-  useEffect(() => () => { scrollState.measurements = rowVirtualizer.measurementsCache; }, [rowVirtualizer]);
-  // 목록 높이가 화면에 반영된 뒤에 재야 하므로 그릴 때마다 확인한다.
-  useLayoutEffect(() => fixUnreachableOffset(rowVirtualizer));
+  const listRef = useRef<MessageVirtualizer | null>(null);
   // 이전 메시지 자동 로드는 실제로 사용자가 손으로 위로 스크롤했을 때만 허용한다. 그렇지 않으면 아래
   // "맨 아래 정렬"·"위치 유지"가 실행하는 프로그래밍적 스크롤 중에도 자동 로드가 발동해, 과거 메시지가
   // 앞에 붙어 배열이 바뀌고 다시 로드 조건에 걸리는 무한 로드로 이어졌다.
@@ -888,7 +932,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       // 하단까지 내려온 사용자는 다시 최신 응답 추적 상태로 전환한다. 예전에는 실제 스크롤 이벤트가
       // 한 번이라도 발생하면 영구히 true가 되어, 답변을 기다리며 맨 아래에 있어도 새 응답을 따라가지 않았다.
       scrollState.userScrolled = !nearBottom;
-      const top = rowVirtualizer.getVirtualItemForOffset(element.scrollTop);
+      const top = listRef.current?.getVirtualItemForOffset(element.scrollTop);
       scrollState.anchor = top && { key: top.key, offset: element.scrollTop - top.start };
       // 이 채팅이 계속 갱신 중이면 "맨 아래 정렬" 루프가 반복 트리거되는데, 그 루프가 실행되는 도중
       // 사용자가 실제로 스크롤을 시작하면 매 프레임 scrollToOffset이 사용자 스크롤을 계속 밀어내
@@ -915,7 +959,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     // 다시 그린 메시지의 높이가 조금씩 달라지므로, 보던 메시지를 기준으로 위치를 맞춘다.
     const { anchor } = scrollState;
     if (anchor) settleTo(() => {
-      const row = rowVirtualizer.measurementsCache.find((item) => item.key === anchor.key);
+      const row = listRef.current?.measurementsCache.find((item) => item.key === anchor.key);
       return row ? row.start + anchor.offset : null;
     });
   }, [terminalMode]);
@@ -943,7 +987,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       if (settleTokenRef.current !== token) { finish(); return; }
       const offset = target();
       if (offset === null) { finish(); return; }
-      rowVirtualizer.scrollToOffset(offset);
+      listRef.current?.scrollToOffset(offset);
       attempts += 1;
       // 실측 반영이 리렌더를 거쳐 한 프레임 늦게 나타날 수 있어, 한 번 변화 없음만으로는 끝난 것으로
       // 보지 않고 연속 여러 프레임 안정된 뒤에만 멈춘다.
@@ -962,7 +1006,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     settleTo(() => {
       // 글을 고르는 중이면 미뤄 두고, 놓은 뒤에 이어서 한다(#374).
       missedBottomRef.current = textHold.isFrozen(); if (missedBottomRef.current) return null;
-      return rowVirtualizer.getTotalSize();
+      return listRef.current?.getTotalSize() ?? null;
     });
   }
   // 고르는 동안 미룬 것이 있을 때만 내려간다. 도구 줄을 펼치느라 누른 것 때문에 읽던 자리가 밀리지 않는다.
@@ -1001,7 +1045,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       settleToBottom();
     }
     prevChatId.current = selectedChat?.id ?? null;
-  }, [visibleMessages, selectedChat?.id, rowVirtualizer, messageFocus]);
+  }, [visibleMessages, selectedChat?.id, messageFocus]);
   // 검색에서 고른 글을 화면 위쪽에 맞추고 잠깐 표시한다. 도구만 있는 글처럼 숨은 글이면 그 뒤에 보이는 글로 간다(#162).
   function scrollToMessage(messageId: string): boolean {
     const from = messages.findIndex((item: Json) => item.id === messageId);
@@ -1013,7 +1057,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     wasNearBottomRef.current = false;
     setFocusedMessageId(key);
     settleTo(() => {
-      const row = rowVirtualizer.measurementsCache.find((item) => item.key === key);
+      const row = listRef.current?.measurementsCache.find((item) => item.key === key);
       return row ? Math.max(0, row.start - 24) : null;
     });
     return true;
@@ -1046,7 +1090,7 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
     void Promise.resolve(loadNewerMessages()).then(() => { loadingNewerRef.current = false; }, () => { setTimeout(() => { loadingNewerRef.current = false; }, 3_000); });
   }
   // 돌아온 뒤 화면이 최신인지 위쪽에 겹쳐 알린다. 새 답변의 첫 줄이 이미 보이면 버튼은 띄우지 않는다(#260).
-  function catchUpNotice(): React.ReactElement | null {
+  function catchUpNotice(rowVirtualizer: MessageVirtualizer): React.ReactElement | null {
     if (!catchUp || catchUp.chatId !== selectedChat?.id) return null;
     if (catchUp.state === "loading") return <div className="load-more-indicator catch-up-loading" role="status">{t("최신 내용 확인 중…")}</div>;
     if (catchUp.state === "failed") return <button type="button" className="load-more-indicator catch-up-button" onClick={onRetryCatchUp}>{t("연결이 안 되어 이전 내용입니다 · 다시 확인")}</button>;
@@ -1603,20 +1647,20 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
       </div>}
       {terminalMode
         ? <section className="terminal-panel terminal-panel-full" aria-label={t("채팅 터미널")}><div className="terminal-panel-head"><span>{t("채팅 터미널")}</span><small>{t("현재 CLI 세션에 직접 입력합니다")}</small></div>{selectedChat ? <TerminalPanel chat={selectedChat} socket={socket} /> : emptyNotice()}</section>
-        : <div className="conversation">{loadingMore ? <div className="load-more-indicator">{t("이전 메시지 불러오는 중…")}</div> : catchUpNotice()}<div className="messages" ref={scrollParent} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll} tabIndex={0} onKeyDown={handleMessagesKeyDown}>
-          {emptyNotice()}
-          {/* 줄을 절대 위치로 띄우면, 글을 고르다 여백에 닿았을 때 브라우저가 가장 위의 줄을 골라 화면이 끌려 올라간다(#374). 빈 자리는 줄의 여백으로 채운다. */}
-          {/* 실측 전에 줄이 커져도 아래 여백까지 함께 내려가야 앞줄이 늘어난 만큼 바로 스크롤할 수 있다. */}
-          <div className="message-rows" style={{ minHeight: rowVirtualizer.getTotalSize() }}>
-            {rowVirtualizer.getVirtualItems().map((virtualRow, order, rows) => <div key={visibleMessages[virtualRow.index].id} data-index={virtualRow.index} data-row-key={visibleMessages[virtualRow.index].id} className={visibleMessages[virtualRow.index].id === focusedMessageId ? "message-focused" : undefined} ref={rowVirtualizer.measureElement} style={{ marginTop: virtualRow.start - (rows[order - 1]?.end ?? 0) }}>
-              {visibleMessages[virtualRow.index].id === firstNewId && <div className="new-reply-line" role="separator"><span>{t("여기부터 새 답변")}</span></div>}
-              {visibleMessages[virtualRow.index].kind === "tool_steps" ? <ToolSteps
-                row={visibleMessages[virtualRow.index] as ToolStepRow}
-                open={!!openStepRows[visibleMessages[virtualRow.index].id]}
-                onToggle={() => { const id = visibleMessages[virtualRow.index].id; setOpenStepRows((current) => ({ ...current, [id]: !current[id] })); }}
+        : <div className="conversation">
+          <MessageList listRef={listRef} scrollParent={scrollParent} listScrollTop={listScrollTop} textHold={textHold}
+            visibleMessages={visibleMessages} focusedMessageId={focusedMessageId} chatId={selectedChat?.id ?? null} scrollState={scrollState}
+            notice={(list) => loadingMore ? <div className="load-more-indicator">{t("이전 메시지 불러오는 중…")}</div> : catchUpNotice(list)}
+            empty={emptyNotice()} onScroll={handleMessagesScroll} onWheel={cancelAutomaticScroll} onTouchStart={(event) => { messagesTouchY.current = event.touches[0].clientY; cancelAutomaticScroll(); }} onTouchMove={collapseComposerOnScroll} onPointerDown={cancelAutomaticScroll} tabIndex={0} onKeyDown={handleMessagesKeyDown}>
+            {(message) => <>
+              {message.id === firstNewId && <div className="new-reply-line" role="separator"><span>{t("여기부터 새 답변")}</span></div>}
+              {message.kind === "tool_steps" ? <ToolSteps
+                row={message as ToolStepRow}
+                open={!!openStepRows[message.id]}
+                onToggle={() => { const id = message.id; setOpenStepRows((current) => ({ ...current, [id]: !current[id] })); }}
               /> : <MessageCard
-                message={visibleMessages[virtualRow.index]}
-                isActiveTurn={visibleMessages[virtualRow.index].id === activeTurnUserMessageId}
+                message={message}
+                isActiveTurn={message.id === activeTurnUserMessageId}
                 project={project}
                 chat={selectedChat}
                 onOpenProjectFile={openFiles}
@@ -1639,9 +1683,8 @@ export function ChatView({ chatLoad = "ready", onReloadChat, chatPick = "loading
                   }
                   : undefined}
               />}
-            </div>)}
-          </div>
-        </div>
+            </>}
+          </MessageList>
         {hasNewerMessages && <div className="return-latest"><button type="button" onClick={goToLatest}>{t("최신 대화로")}</button></div>}
         {selectedChat && !viewOnly && (selectedChat.rate_limit_waiting || selectedChat.status === "stopped") && <LimitHandoverNotice key={`handover:${selectedChat.id}`} chat={selectedChat} onOpenChat={(chatId) => void onOpenChat(chatId)} />}
         {selectedChat && !viewOnly && ["running", "resuming"].includes(selectedChat.status) && <OpenElsewhereNotice key={`elsewhere:${selectedChat.id}`} chat={selectedChat} providerLabel={selectedProvider.label} />}
