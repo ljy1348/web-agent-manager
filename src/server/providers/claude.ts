@@ -189,8 +189,10 @@ function parseClaudeMessage(record: Record<string, unknown>, line: string): Hist
   // 이런 합성 턴을 구분하려고 남기는 isCompactSummary 플래그로 걸러 시스템 항목으로 뺀다.
   const isCompactSummary = type === "user" && !isToolResult && record.isCompactSummary === true;
   // 스킬 설명문·이미지 크기 안내처럼 CLI가 넣은 턴은 isMeta로 표시된다. 사람이 쓴 글이 아니므로 시스템 항목으로 뺀다(#106).
-  const metaKind = type === "user" && record.isMeta === true && !isToolResult && !isTaskNotif && !isLocalCmd && !isCompactSummary ? claudeMetaKind(content) : null;
-  const role = type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary || metaKind ? "system" : type === "user" ? "user" : "system";
+  // 턴의 끝이 아닌데 CLI가 답처럼 넣은 글. 멈춘 턴을 이어서 답한 것으로 보지 않게 뺀다(#339).
+  const isCliReply = type === "assistant" && message.model === SYNTHETIC_MODEL && record.isApiErrorMessage !== true && message.stop_reason !== "end_turn";
+  const metaKind = isCliReply ? "cli_note" : type === "user" && record.isMeta === true && !isToolResult && !isTaskNotif && !isLocalCmd && !isCompactSummary ? claudeMetaKind(content) : null;
+  const role = isCliReply ? "system" : type === "assistant" ? "assistant" : isToolResult ? "tool" : isTaskNotif || isLocalCmd || isCompactSummary || metaKind ? "system" : type === "user" ? "user" : "system";
   // stop_reason이 "tool_use"면 도구 호출을 위해 멈춘 중간 턴이라 실제 응답 완료가 아니다.
   // 이 구분이 없으면 도구를 여러 번 호출하는 동안 매번 "응답 완료"로 오인해 작업중 표시가 풀렸다.
   const stopReason = typeof message.stop_reason === "string" ? message.stop_reason : "";
