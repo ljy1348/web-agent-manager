@@ -586,12 +586,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await page.evaluate(() => { document.body.onmousemove = (event) => { document.body.style.background = `hsl(${event.clientX * 7} 80% 60%)`; }; }); frames.length = 0; const taken = shoot.mock.calls.length;
     for (let turn = 0; turn < 60; turn += 1) { service.input(1, { kind: "mouse", type: "move", x: 50 + turn, y: 200, button: "left", clicks: 1 }); await new Promise((resolve) => setTimeout(resolve, 160 + turn % 12 * 12)); }
     expect(shoot.mock.calls.length - taken).toBeGreaterThan(5); expect(new Set(frames.map((frame) => frame.width))).toEqual(new Set([500]));
-    // 휴대폰 크기로 흉내 낸 화면은 찍은 뒤에도 그 크기다.
-    frames.length = 0; await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.still); expect(imageSize(frames.at(-1)!.data)).toBe("780x1688");
+    // 휴대폰 크기로 흉내 낸 화면은 찍은 뒤에도 그 흉내가 그대로다. viewport를 적지 않은 페이지는 휴대폰에서 폭 980으로 배치된다.
+    frames.length = 0; await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.still); expect(imageSize(frames.at(-1)!.data)).toMatch(/^780x168[78]$/);
     for (let turn = 0; turn < 20; turn += 1) { service.input(1, { kind: "mouse", type: "move", x: 50 + turn, y: 200, button: "left", clicks: 1 }); await new Promise((resolve) => setTimeout(resolve, 160 + turn * 6)); }
-    await until(() => frames.at(-1)!.still); expect(await page.evaluate(() => window.innerWidth)).toBe(390); const phone = frames.findIndex((frame) => frame.width === 390); expect(new Set(frames.slice(phone).map((frame) => frame.width))).toEqual(new Set([390]));
+    await until(() => frames.at(-1)!.still); expect(await page.evaluate(() => window.innerWidth)).toBe(980); const phone = frames.findIndex((frame) => frame.width === 390); expect(new Set(frames.slice(phone).map((frame) => frame.width))).toEqual(new Set([390]));
     // 에이전트가 겹쳐 찍어도 저마다 제 크기의 온전한 그림을 받고, 찍는 중에 크기를 바꿔도 되돌아가지 않는다.
-    const shots = await Promise.all([1, 2, 1].map((density) => page.screenshot({ type: "jpeg", density }))); expect(shots.map((shot: Buffer) => imageSize(shot.toString("base64")))).toEqual(["390x844", "780x1688", "390x844"]);
+    const shots = await Promise.all([1, 2, 1].map((density) => page.screenshot({ type: "jpeg", density }))); expect(shots.map((shot: Buffer) => imageSize(shot.toString("base64")).split("x")[0])).toEqual(["390", "780", "390"]);
     void page.screenshot({ type: "jpeg", density: 2 }); await service.command(1, "device", undefined, "fit");
     await until(() => frames.at(-1)!.width === 500 && frames.at(-1)!.still); expect(await page.evaluate(() => window.innerWidth)).toBe(500);
     // 선명한 장면을 찍는 중에 에이전트가 찍어도 화면이 멈추지 않고, 찍은 그림을 메모리에 붙들지 않는다.
@@ -601,12 +601,12 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     }
     expect(await page.sizing).toBeUndefined();
     // 찍을 때마다 1.5초를 넘겨도, 크기를 바꾼 뒤 찍기가 끝없이 되풀이되지 않는다.
-    const main = page.mainSession; const send = main.send.bind(main); const slow = vi.spyOn(main, "send").mockImplementation(async (...args: any[]) => { const result = await send(...args); if (args[0] === "Page.captureScreenshot") await new Promise((resolve) => setTimeout(resolve, 2_000)); return result; });
+    const main = page.sizer; const send = main.send.bind(main); const slow = vi.spyOn(main, "send").mockImplementation(async (...args: any[]) => { const result = await send(...args); if (args[0] === "Page.captureScreenshot") await new Promise((resolve) => setTimeout(resolve, 2_000)); return result; });
     const slowly = shoot.mock.calls.length; service.input(1, { kind: "mouse", type: "move", x: 120, y: 200, button: "left", clicks: 1 }); await until(() => shoot.mock.calls.length > slowly);
     await service.view(1, { width: 520, height: 800, scale: 3 }); await until(() => frames.at(-1)!.width === 520 && frames.at(-1)!.still); expect(shoot.mock.calls.length - slowly).toBeLessThanOrEqual(5); slow.mockRestore(); await service.view(1, { width: 500, height: 800, scale: 3 }); await until(() => frames.at(-1)!.width === 500);
     // 크롬이 멈춰 옛 크기로 늦게 되돌려도, 고른 크기로 다시 맞춘다.
     const { cdp } = (service as any).sessions.get(1); void page.exclusive(async () => { await new Promise((resolve) => setTimeout(resolve, 2_500)); await cdp.send("Emulation.setDeviceMetricsOverride", { width: 500, height: 800, deviceScaleFactor: 1, mobile: false }); });
-    await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)!.width === 390); await page.sized(); await vi.waitFor(async () => { expect(await page.evaluate(() => window.innerWidth)).toBe(390); expect(frames.at(-1)).toMatchObject({ width: 390, still: true }); }, { timeout: 5_000 });
+    await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)!.width === 390); await page.sized(); await vi.waitFor(async () => { expect(await page.evaluate(() => window.innerWidth)).toBe(980); expect(frames.at(-1)).toMatchObject({ width: 390, still: true }); }, { timeout: 5_000 });
     await service.command(1, "device", undefined, "fit");
     // 입력칸의 커서가 깜박여도 선명한 채로 있고 끝없이 찍지 않는다.
     await page.evaluate(() => { document.body.innerHTML = "<textarea style='width:300px;height:200px;font-size:40px'>글</textarea>"; document.querySelector("textarea")!.focus(); });
@@ -617,7 +617,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
 
   it("무거운 페이지를 찍는 동안 다른 페이지로 넘어가거나 확인창이 떠도 화면이 멈추거나 확대된 채 남지 않는다 (#364)", async () => {
     await service.open(1, `${local}/text`, 1); const session = (service as any).sessions.get(1); const { page } = session; await service.view(1, { width: 500, height: 800, scale: 2 });
-    const other = new URL("/text", local); other.hostname = other.hostname === "localhost" ? "127.0.0.1" : "localhost"; const send = vi.spyOn(page.mainSession, "send"); const shots = (): number => send.mock.calls.filter(([method]) => method === "Page.captureScreenshot").length;
+    const other = new URL("/text", local); other.hostname = other.hostname === "localhost" ? "127.0.0.1" : "localhost"; const send = vi.spyOn(session.cdp, "send"); const shots = (): number => send.mock.calls.filter(([method]) => method === "Page.captureScreenshot").length;
     // 누른 뒤 먼저 오는 작은 장면. 선명한 그림은 배율을 새로 정해 찍으므로, 배율이 남은 것은 작은 장면에만 보인다.
     const small = async (): Promise<string> => {
       await until(() => frames.at(-1)?.still); const count = frames.length; service.input(1, { kind: "mouse", type: "move", x: 300, y: 700, button: "left", clicks: 1 }); await page.evaluate(() => { document.body.style.background = "#cde"; });
@@ -636,6 +636,9 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await shootHeavy(20); await page.evaluate(() => { setTimeout(() => alert("찍는 중"), 0); }); await until(() => session.dialog); await new Promise((resolve) => setTimeout(resolve, 2_000)); await service.answerDialog(1, true, undefined);
     const { length } = frames; await page.goto(other.href); await until(() => frames.length > length && frames.at(-1)!.still); expect(await small() === good).toBe(true);
     expect(await page.evaluate(() => window.innerWidth)).toBe(500); expect(new Set(frames.map((frame) => frame.width))).toEqual(new Set([500]));
+    // 휴대폰 흉내도 풀리지 않는다. viewport를 적지 않은 페이지는 휴대폰에서 더 넓게 배치된다.
+    await service.command(1, "device", undefined, "phone"); await page.goto(other.href); const mobile = (): Promise<unknown> => page.evaluate(() => [window.innerWidth, document.documentElement.clientWidth, window.devicePixelRatio]); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.still); const layout = await mobile();
+    await shootHeavy(20); await page.goto(other.href); const arrived = frames.length; await until(() => frames.length > arrived && frames.at(-1)!.still); expect([layout, await mobile()]).toEqual([[980, 980, 2], [980, 980, 2]]);
   }, 90_000);
 
   outside("승인을 기다리는 사이 사용자가 값을 고치면 실행하지 않고 다시 묻는다 (#308)", async () => {

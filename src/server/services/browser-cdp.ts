@@ -271,6 +271,8 @@ export class CdpSession extends EventEmitter {
     return this.connection.send<T>(method, params, this.sessionId, timeoutMs);
   }
 
+  isAttached(): boolean { return !this.detached && this.connection.isConnected(); }
+
   async detach(): Promise<void> {
     if (this.detached) return;
     this.detached = true;
@@ -1122,6 +1124,8 @@ export class CdpPage extends EventEmitter {
   // 화면을 보내는 중이면 찍는 동안 멈췄다 다시 켜게 하는 것. 크롬은 찍느라 페이지의 크기를 잠깐 바꾸므로, 켜 두면 그때 그린 장면이 섞인다(#364). resume은 첫 장면이 온 뒤에 끝난다.
   cast: { pause: () => Promise<void>; resume: () => Promise<void> } | null = null;
   private sizing: Promise<void> = Promise.resolve();
+  // 이 페이지의 크기와 기기 흉내를 정한 연결. 크롬은 찍은 뒤 찍은 연결이 정했던 값으로 되돌리므로, 다른 연결로 찍으면 휴대폰 흉내가 꺼진다(#364).
+  sizer: CdpSession | null = null;
 
   // 페이지의 크기를 건드리는 일을 차례로 한다. 겹치면 앞의 것이 바꾼 크기로 되돌아간다.
   exclusive<T>(run: () => Promise<T>): Promise<T> {
@@ -1137,9 +1141,9 @@ export class CdpPage extends EventEmitter {
   }
 
   // 찍기의 답이 오면 true, 더 기다려도 소용없으면 false다. 다른 사이트로 넘어가면 답이 오지 않고(같은 사이트면 온다), 확인창이 떠 있으면 닫은 뒤에 온다.
-  private async answered(shot: Promise<unknown>): Promise<boolean> {
+  private async answered(shot: Promise<unknown>, alive: () => boolean): Promise<boolean> {
     const document = this.documents; let done = false; const reply = shot.then(() => { done = true; }, () => { done = true; });
-    for (let left = SHOT_LIMIT_MS; !done && left > 0; left -= this.dialogOpen ? 0 : SHOT_CHECK_MS) {
+    for (let left = SHOT_LIMIT_MS; !done && alive() && left > 0; left -= this.dialogOpen ? 0 : SHOT_CHECK_MS) {
       if (this.documents !== document) left = Math.min(left, SHOT_MOVED_MS);
       await Promise.race([reply, sleep(SHOT_CHECK_MS)]);
     }
@@ -1158,17 +1162,23 @@ export class CdpPage extends EventEmitter {
         return { left: shown?.pageLeft ?? window.scrollX, top: shown?.pageTop ?? window.scrollY, width: zoom === 1 ? window.innerWidth : shown!.width, height: zoom === 1 ? window.innerHeight : shown!.height, zoom, ratio: window.devicePixelRatio };
       }), ready) : null;
       const area = clip ?? (view && { x: 0, y: 0, width: view.width, height: view.height });
-      const { cast } = this; await cast?.pause();
-      const shot = this.mainSession.send<{ data: string }>("Page.captureScreenshot", {
+      const { cast } = this; const sizer = this.sizer?.isAttached() ? this.sizer : this.mainSession; const alive = (): boolean => !this.closed && sizer.isAttached();
+      await cast?.pause();
+      const shot = sizer.send<{ data: string }>("Page.captureScreenshot", {
         format, optimizeForSpeed: true, ...(format === "jpeg" && quality !== undefined ? { quality } : {}),
         ...(view && area ? { clip: { ...area, x: area.x + view.left, y: area.y + view.top, scale: density ? density * view.zoom / view.ratio : 1 } } : {}),
       }, DAY_MS);
       // 답이 왔으면 성공이든 실패든 크롬이 크기를 되돌린 뒤다.
-      if (await this.answered(shot)) await cast?.resume();
+      if (await this.answered(shot, alive)) await cast?.resume();
       else {
         // 답 없이 끝나면 찍느라 바꾼 배율이 새 페이지에 남는다. 직접 되돌리고, 장면은 크기를 다시 맞춘 뒤에 켜게 한다.
-        await this.mainSession.send("Emulation.clearDeviceMetricsOverride").catch(() => undefined);
-        this.emit("sizelost"); throw new Error("크롬이 화면을 찍지 못했습니다.");
+        // 페이지가 멈춰 있으면 풀릴 때까지 여기에서 기다려, 크기를 맞추는 일이 다른 탭까지 막지 않게 한다.
+        // 탭을 옮기거나 닫아 연결을 끊었으면 크롬이 스스로 되돌린다.
+        while (alive()) {
+          if (await sizer.send("Emulation.clearDeviceMetricsOverride").then(() => true, () => false)) { this.emit("sizelost"); break; }
+          await sleep(1_000);
+        }
+        throw new Error("크롬이 화면을 찍지 못했습니다.");
       }
       return Buffer.from((await shot).data, "base64");
     });

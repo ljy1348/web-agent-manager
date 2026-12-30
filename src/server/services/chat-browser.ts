@@ -1025,7 +1025,7 @@ export class ChatBrowserService {
     const { width, height, scale, mobile } = pageSize(session.device, session.viewport);
     const cdp = session.cdp ?? await session.context.newCDPSession(page);
     if (session.page !== page) return cdp;
-    session.cdp = cdp;
+    session.cdp = page.sizer = cdp;
     if (session.dialog?.page !== page) {
       const behind = await this.drawBehind(session, page, cdp);
       if (session.device === "fit" && !session.launched.attached) {
