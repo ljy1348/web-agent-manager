@@ -104,14 +104,14 @@ for (const [language, width] of [["en", 390], ["ja", 390], ["zh-CN", 390], ["en"
 
     await button(detail, "과제 시작하기").click();
     let dialog = page.getByRole("dialog", { name: name("과제 시작") });
-    await dialog.locator("summary").click();
+    await dialog.locator("summary").filter({ hasText: name("세부 설정") }).click();
     await shot("assignment", dialog);
     await dialog.getByRole("button").last().scrollIntoViewIfNeeded(); await page.screenshot({ path: info.outputPath("assignment-more.png") });
     await button(dialog, "닫기").click();
 
     await button(detail, "다시 검사하기").click();
     dialog = page.getByRole("dialog", { name: name("취약점 검사") });
-    await dialog.locator("summary").click();
+    await dialog.locator("summary").filter({ hasText: name("세부 설정") }).click();
     await shot("scan", dialog);
     await button(dialog, "닫기").click();
 
