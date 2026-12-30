@@ -53,7 +53,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl, executable: () => executable,
-    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserScroll: (_ids, scroll) => { scrolls.push(scroll); }, browserMirror: () => undefined, mirrorRoom: () => false, framesWanted: () => wanted, browserShot: () => undefined },
+    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserScroll: (_ids, scroll) => { scrolls.push(scroll); }, browserMirror: () => undefined, mirrorRoom: () => false, framesWanted: () => wanted },
   });
 
   beforeAll(async () => {

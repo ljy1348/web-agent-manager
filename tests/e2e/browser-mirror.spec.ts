@@ -121,7 +121,7 @@ test("먼 회선에서도 손가락으로 굴리면 바로 움직이고, 원격�
 
 test("비밀번호는 화면으로 보내지 않고, 저절로 채워진 칸은 원격으로 보내지 않는다", async ({ browser }) => {
   test.setTimeout(60_000); const stage = await startStage(); const page = await phone(browser); const texts: string[] = [];
-  const send = stage.hub.browserMirror.bind(stage.hub); stage.hub.browserMirror = (ids, body, full) => { texts.push("z" in body ? zlib.inflateRawSync(Buffer.from(body.z, "base64")).toString() : JSON.stringify(body)); send(ids, body, full); };
+  const send = stage.hub.browserMirror.bind(stage.hub); stage.hub.browserMirror = (ids, body, audience) => { texts.push("z" in body ? zlib.inflateRawSync(Buffer.from(body.z, "base64")).toString() : JSON.stringify(body)); send(ids, body, audience); };
   try {
     await stage.open(page, address, "phone"); const view = drawn(page); await expect(view.locator("#secret")).toBeVisible({ timeout: 20_000 });
     await stage.remote().evaluate("void (secret.value = 'remote-secret', secret.setAttribute('value', 'attr-secret'), query.value = '보이는 글')"); await expect(view.locator("#query")).toHaveValue("보이는 글");

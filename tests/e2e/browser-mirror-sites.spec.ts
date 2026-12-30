@@ -12,6 +12,11 @@ for (const [name, url] of Object.entries(SITES)) test(`실제 사이트 ${name}`
   test.skip(!OUT, "MIRROR_SITES가 없습니다."); test.setTimeout(150_000);
   const stage = await startStage(75); const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 384, height: 800 }, deviceScaleFactor: 3 }); const page = await context.newPage();
   const notes: string[] = []; page.on("console", (message) => { if (/web-agent-manager:browser|Content Security/.test(message.text())) notes.push(message.text().slice(0, 300)); });
+  // 그림과 글꼴을 달라고 한 것 가운데 받은 것과 받지 못한 것
+  const assets = { got: 0, missed: [] as string[] }; page.on("response", (response) => {
+    const name = response.url().split("/browser/asset/")[1]; if (!name) return; if (response.ok()) { assets.got += 1; return; }
+    const names = [...(stage.service as any).sessions.values()][0]?.mirror?.assets?.dependencies?.names; assets.missed.push(String(names?.url?.(name) ?? name).slice(0, 200));
+  });
   fs.mkdirSync(OUT!, { recursive: true }); const report: Record<string, unknown> = { url };
   const both = async (step: string): Promise<void> => {
     await page.locator(".browser-screen").screenshot({ path: `${OUT}/${name}-${step}-mirror.png` });
@@ -30,6 +35,6 @@ for (const [name, url] of Object.entries(SITES)) test(`실제 사이트 ${name}`
     await swipe(page, -700); await page.waitForTimeout(2_500); report.scroll3 = await place(); await both("4-back");
     const all = stage.received; report.frames = all.filter((item) => item.type === "browser_frame").length; report.frameKb = Math.round(all.filter((item) => item.type === "browser_frame").reduce((sum, item) => sum + item.size, 0) / 1024);
     report.shownAfter = await page.locator(".browser-screen.direct").count();
-  } finally { report.notes = notes; console.log(`SITE ${name} ${JSON.stringify(report)}`); fs.writeFileSync(`${OUT}/${name}.json`, JSON.stringify(report, null, 1)); await stage.close(); await context.close(); }
+  } finally { report.notes = notes; report.assets = assets; console.log(`SITE ${name} ${JSON.stringify(report)}`); fs.writeFileSync(`${OUT}/${name}.json`, JSON.stringify(report, null, 1)); await stage.close(); await context.close(); }
   expect(report.firstMs).toBeGreaterThan(0);
 });

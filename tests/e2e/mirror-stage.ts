@@ -19,32 +19,38 @@ import { closeLeftBrowsers, quietBrowser } from "../quiet-browser";
 type Json = Record<string, any>;
 
 // 직접 그리기(#376)를 실제 브라우저, 실제 실시간 연결, 실제 화면으로 확인하는 무대. 다른 e2e와 달리 원격 브라우저도 진짜로 켠다.
-// delay는 휴대폰에서 메인까지의 편도 시간이다. 메시지와 그림 요청에 모두 넣는다.
-export async function startStage(delay = 0) {
+// delay는 휴대폰에서 메인까지의 편도 시간이다. 메시지와 그림 요청에 모두 넣는다. outside를 주면 그 이름의 사이트가 바깥 사이트인 것처럼 이 컴퓨터의 서버로 이어진다.
+export async function startStage(delay = 0, outside = "") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "wam-mirror-e2e-")); const database = openDatabase({ dataDir: root } as AppConfig);
   database.exec("INSERT INTO users(id, username, password_hash, role) VALUES (1, 'admin', 'x', 'admin'); INSERT INTO projects(id, name, path) VALUES (1, 'shop', '/tmp/shop'); INSERT INTO chats(id, project_id, provider, title, tmux_name, status) VALUES (1, 1, 'claude', 'shop', 'c1', 'running')");
-  const app = express(); const server = http.createServer(app); const hub = new RealtimeHub(server, database); const executable = quietBrowser(findBrowserExecutable());
-  const service = new ChatBrowserService({ database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => ({ cpuCores: 4, availableMemory: 8e9, cpuUsage: 0 }), executable: () => executable, transport: hub });
+  const app = express(); const server = http.createServer(app); const hub = new RealtimeHub(server, database); let executable = quietBrowser(findBrowserExecutable());
+  if (outside) { const file = path.join(root, "outside-browser"); fs.writeFileSync(file, `#!/bin/sh\nexec '${executable}' '--host-resolver-rules=MAP ${outside} 127.0.0.1' "$@"\n`, { mode: 0o700 }); executable = file; }
+  const lookup = async (host: string): Promise<string[]> => host === outside ? ["93.184.216.34"] : ["127.0.0.1"];
+  const service = new ChatBrowserService({ database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => ({ cpuCores: 4, availableMemory: 8e9, cpuUsage: 0 }), executable: () => executable, transport: hub, lookup });
   hub.setBrowserHandlers({
     view: (chatId, viewport) => void service.view(chatId, viewport).catch(() => undefined), unview: (chatId) => service.unview(chatId), frameSeen: (chatId) => service.frameSeen(chatId), input: (chatId, input) => service.input(chatId, input),
-    mirror: (chatId, on) => service.mirror(chatId, on), mirrorSeen: (chatId) => service.mirrorSeen(chatId), shot: (chatId, key, nodes, blank) => service.shot(chatId, key, nodes, blank), reframe: (chatId, fresh) => service.reframe(chatId, fresh),
+    mirror: (chatId, on) => service.mirror(chatId, on), mirrorSeen: (chatId) => service.mirrorSeen(chatId), shot: (chatId, key, nodes, answer) => service.shot(chatId, key, nodes, answer), reframe: (chatId, fresh) => service.reframe(chatId, fresh),
   });
   app.use(express.json(), (request, _response, next) => { Object.assign(request as AuthenticatedRequest, { authUser: { id: 1, username: "admin", role: "admin" }, authSession: { temporary: false } }); next(); });
   app.use("/api", createBrowserRouter(service));
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address() as AddressInfo; const { token } = createWebSession(database, { sessionTtlHours: 1 } as unknown as AppConfig, 1)!;
   const sent: Json[] = []; const received: Json[] = []; let bytes = 0; const wait = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, delay));
-  // 채팅 화면을 열고 브라우저 칸을 펼친다.
+  // 답을 보내지 않게 붙잡아 둔 화면(앱을 뒤로 보낸 휴대폰)
+  const held = new Set<Page>();
+  // 직접 그린 문서가 실제로 부른 WAM의 주소. 보안 정책이 막은 것은 여기까지 오지 않는다.
+  const inner: string[] = [];
+  // 채팅 화면을 열고 브라우저 칸을 펼친다. url이 비어 있으면 이미 켜 둔 브라우저를 함께 본다.
   const open = async (page: Page, url: string, device?: "phone"): Promise<void> => {
     await page.routeWebSocket("**/ws**", (route) => {
       const upstream = new NodeWebSocket(`ws://127.0.0.1:${port}/ws`, { headers: { Cookie: `web_agent_manager_session=${token}` } });
       const ready = new Promise<void>((resolve) => upstream.once("open", () => resolve()));
-      upstream.on("message", (raw) => { const text = raw.toString(); if (text.startsWith('{"type":"browser_')) { bytes += text.length; received.push({ type: /"type":"(\w+)"/.exec(text)![1], size: text.length, at: Date.now() }); } void wait().then(() => route.send(text)); });
-      route.onMessage((text) => { const message = JSON.parse(String(text)) as Json; if (String(message.type).startsWith("browser_")) sent.push({ ...message, at: Date.now() }); void wait().then(() => ready).then(() => upstream.send(String(text))); });
+      upstream.on("message", (raw) => { const text = raw.toString(); if (text.startsWith('{"type":"browser_')) { bytes += text.length; received.push({ type: /"type":"(\w+)"/.exec(text)![1], size: text.length, at: Date.now(), page }); } void wait().then(() => route.send(text)); });
+      route.onMessage((text) => { const message = JSON.parse(String(text)) as Json; if (String(message.type).startsWith("browser_")) sent.push({ ...message, at: Date.now() }); if (held.has(page) && message.type === "browser_mirror_ack") return; void wait().then(() => ready).then(() => upstream.send(String(text))); });
       route.onClose(() => upstream.terminate());
     });
     await page.route("**/api/**", async (route) => {
-      const { pathname } = new URL(route.request().url());
+      const { pathname } = new URL(route.request().url()); if (route.request().frame().parentFrame()) inner.push(pathname);
       if (pathname === "/api/chats/1/browser/app") return route.fulfill({ status: 404, json: { error: "없음" } });
       if (pathname.startsWith("/api/chats/1/browser")) {
         await wait(); const reply = await route.fetch({ url: `http://127.0.0.1:${port}${pathname}` }).catch(() => null); await wait();
@@ -58,19 +64,19 @@ export async function startStage(delay = 0) {
       };
       return route.fulfill({ json: responses[pathname] ?? {} });
     });
-    await service.open(1, url, 1, "ko", device);
+    if (url) await service.open(1, url, 1, "ko", device);
     await page.goto("/?tab=chat&project=1&chat=1");
     await expect(page.getByText("화면 확인", { exact: true })).toBeVisible();
     await page.getByRole("button", { name: "브라우저", exact: true }).click();
   };
   return {
-    service, hub, open, sent, received, bytes: () => bytes,
+    service, hub, open, held, inner, sent, received, bytes: () => bytes,
     // 원격 브라우저의 페이지
     remote: (): any => [...(service as any).sessions.values()][0].page,
     // 크롬이 화면 사진을 만들고 있는지
     casting: (): boolean => Boolean([...(service as any).sessions.values()][0].stopFrames),
     inputs: (kind: string): Json[] => sent.filter((item) => item.type === "browser_input" && item.input.kind === kind).map((item) => item.input),
-    close: async (): Promise<void> => { await service.shutdown(); hub.close(); server.closeAllConnections(); server.close(); await closeLeftBrowsers([path.join(root, "browser-profiles", "1")]).catch(() => undefined); database.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); },
+    close: async (): Promise<void> => { await service.shutdown(); hub.close(); server.closeAllConnections(); server.close(); await closeLeftBrowsers([path.join(root, "browser-profiles", "project-1")]).catch(() => undefined); database.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 5 }); },
   };
 }
 
