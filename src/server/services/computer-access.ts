@@ -257,7 +257,7 @@ export class ComputerAccessService {
     if (job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}에서 명령을 실행하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고, 허용하면 이 답의 job을 넣어 다시 부르세요.` };
     if (job.state !== "done") await wait(RESULT_WAIT_MS);
     if (job.state === "queued") return { status: "running", computer: job.computer.name, output: "", message: "그 컴퓨터에서 앞선 명령들이 끝나기를 기다리고 있습니다. 이 답의 job을 넣어 다시 부르면 이어서 기다립니다." };
-    if (!job.result) return { status: "running", computer: job.computer.name, ...partial(job), message: "아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
+    if (!job.result) { const { message: cut = "", ...output } = partial(job); return { status: "running", computer: job.computer.name, ...output, message: `아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다. ${cut}`.trim() }; }
     return job.result;
   }
 
@@ -310,7 +310,6 @@ export class ComputerAccessService {
       socket = await this.dependencies.federation.openSocket(computer.id);
       const marker = crypto.randomBytes(6).toString("hex"); const windows = /^[a-z]:[\\/]|^\\\\/i.test(shell.cwd);
       let last = 0; let closed = "";
-      job.output = () => { const { text, omitted } = between(screen.logicalText(), marker); return { text, omitted }; };
       socket.on("message", (raw) => {
         let type = ""; let payload: { shellId?: string; data?: unknown; cols?: unknown; rows?: unknown; message?: string } = {};
         // 옛 버전이나 고장 난 컴퓨터가 보낸 글 때문에 메인이 꺼지지 않게 한다.
@@ -331,6 +330,9 @@ export class ComputerAccessService {
       if (!closed) { last = 0; send({ type: "shell_input", data: windows ? "Set-PSReadLineOption -HistorySaveStyle SaveNothing\r" : " export HISTFILE=/dev/null\r" }); await ready(); }
       if (closed) throw new Error(`${computer.name}: ${closed} 명령은 실행하지 않았습니다.`);
       this.assertWanted(job);
+      // 보내기 전의 화면이 맨 위에 그대로 있으면 아직 시작하지 않은 것이다. 셸의 인사말을 결과로 읽지 않는다.
+      const idle = screen.logicalText().trimEnd();
+      job.output = () => { const text = screen.logicalText(); return idle && text.startsWith(idle) && !text.includes(`WAM-BEGIN ${marker}`) ? { text: "" } : between(text, marker); };
       send({ type: "shell_input", data: `${windows ? "" : " "}${wrap(job.command, marker, windows)}\r` });
       const until = Date.now() + job.seconds * 1_000;
       while (!closed && Date.now() < until) {
@@ -395,9 +397,9 @@ export function between(text: string, marker: string): { text: string; ended: bo
   }
   const start = text.lastIndexOf(`WAM-BEGIN ${marker}`);
   if (start < 0) {
-    // 입력한 줄이 아직 보이면 시작하기 전이다. 그것까지 밀려났으면 앞부분이 빠진 채 실행 중이다.
-    const pushed = text.trim() && !text.includes(marker);
-    return { text: pushed ? text.trim() : "", ended: false, code: null, ...(pushed ? { omitted: Infinity } : {}) };
+    // 입력한 줄이 아직 보이면 시작하기 전이다. 그것까지 밀려났거나 결과를 다시 찍는 중이면 앞부분이 빠진 것이다.
+    const again = text.lastIndexOf(`WAM-DATA ${marker}`); const shown = again >= 0 ? text.slice(0, again).trim() : text.includes(marker) ? "" : text.trim();
+    return { text: shown, ended: false, code: null, ...(shown || again >= 0 ? { omitted: Infinity } : {}) };
   }
   const nl = text.indexOf("\n", start);
   const rest = nl < 0 ? "" : text.slice(nl + 1);
