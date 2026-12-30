@@ -1114,6 +1114,33 @@ export class UsageMonitor {
     const monitor = this.findMonitor(provider);
     if (!monitor) throw new TextError("상태 조회 대상을 찾을 수 없습니다.");
     if (!monitor.adapter.parseModelOptions) throw new TextError("이 공급자는 모델 목록 조회를 지원하지 않습니다.");
+    return await this.directModelOptions(monitor) ?? await this.terminalModelOptions(monitor);
+  }
+
+  // 공급자에게 직접 모델 목록을 묻는다. 터미널을 쓰지 않으므로 잠그지 않아, 답이 없어도 사용량 조회는 계속된다.
+  private async directModelOptions(monitor: MonitorState): Promise<ModelOptions | null> {
+    if (!monitor.adapter.collectModelOptions) return null;
+    try {
+      const options = await withinLimit(monitor.adapter.collectModelOptions({
+        environment: this.accounts.environment(monitor.account),
+        command: monitor.adapter.cliVersionCommand.command,
+      }), DIRECT_USAGE_LIMIT_MS);
+      if (!options.models.length) throw new Error("direct model catalog is empty");
+      monitor.modelOptions = options;
+      return options;
+    } catch (error) {
+      usageLog.warn("direct_models_failed_pty_fallback", {
+        provider: monitor.adapter.id,
+        accountId: monitor.account.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return null;
+    }
+  }
+
+  // 상태 조회 터미널의 /model 메뉴에서 모델 목록을 읽는다. 터미널은 하나라 쓰는 동안 잠근다.
+  private async terminalModelOptions(monitor: MonitorState): Promise<ModelOptions> {
+    if (this.stopping || !monitor.adapter.parseModelOptions) throw new TextError("이 공급자는 모델 목록 조회를 지원하지 않습니다.");
     if (monitor.busy) {
       if (monitor.modelOptions) return monitor.modelOptions;
       throw new TextError("상태 조회 터미널이 사용 중입니다. 잠시 후 다시 시도해주세요.");
@@ -1121,23 +1148,6 @@ export class UsageMonitor {
     monitor.busy = true;
     if (monitor.parseTimer) clearTimeout(monitor.parseTimer);
     try {
-      if (monitor.adapter.collectModelOptions) {
-        try {
-          const options = await monitor.adapter.collectModelOptions({
-            environment: this.accounts.environment(monitor.account),
-            command: monitor.adapter.cliVersionCommand.command,
-          });
-          if (!options.models.length) throw new Error("direct model catalog is empty");
-          monitor.modelOptions = options;
-          return options;
-        } catch (error) {
-          usageLog.warn("direct_models_failed_pty_fallback", {
-            provider: monitor.adapter.id,
-            accountId: monitor.account.id,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      }
       await this.ensureProviderTerminal(monitor);
       if (!monitor.terminal) throw new TextError("상태 조회 터미널이 준비되지 않았습니다.");
       // 메뉴를 열 필요가 없는 공급자는 준비 화면만으로 목록을 만든다. 굳이 `/model`을 보내면 그

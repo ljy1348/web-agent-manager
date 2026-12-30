@@ -198,6 +198,21 @@ describe("사용량 폴링의 인증 게이트", () => {
     } finally { vi.useRealTimers(); }
   });
 
+  it("모델 목록 조회가 끝나지 않아도 사용량을 계속 조회하고 새로고침에 답한다", async () => {
+    vi.useFakeTimers();
+    try {
+      const { database, accounts } = prepare();
+      const collectUsage = vi.fn(stubAdapter().collectUsage!); const collectModelOptions = vi.fn(() => new Promise<never>(() => undefined));
+      const adapter = { ...stubAdapter(), collectUsage, collectModelOptions, parseModelOptions: () => ({ models: [] }), cliVersionCommand: { command: "true" } } as unknown as ProviderAdapter;
+      const monitor = new UsageMonitor(database, [adapter], { broadcast: vi.fn() } as never, accounts, undefined, () => true);
+      monitor.start(); await vi.advanceTimersByTimeAsync(5_000);
+      expect(collectModelOptions).toHaveBeenCalledTimes(1); expect(collectUsage).toHaveBeenCalledTimes(1);
+      monitor.refresh("claude"); await vi.advanceTimersByTimeAsync(10); expect(collectUsage).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(56_000); expect(collectUsage.mock.calls.length).toBeGreaterThan(2);
+      monitor.stop();
+    } finally { vi.useRealTimers(); }
+  });
+
   it("멈춘 뒤에는 켠 직후의 조회가 뒤늦게 돌지 않는다", () => {
     vi.useFakeTimers();
     try {
