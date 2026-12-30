@@ -83,7 +83,7 @@ interface TargetInfo {
 // 뒤로 갈 수 있는 문서를 이만큼 기억한다.
 const MAX_OPENED = 50;
 const MAX_REDIRECTS = 2_000;
-const MAX_FONTS = 500;
+const MAX_RECEIVED = 1_000;
 // 다시 여는 것이 이보다 오래 걸리면 옛 화면이라도 다시 쓸 수 있게 한다.
 const RENEW_LIMIT_MS = 20_000;
 // 페이지를 만졌는지 물을 때 기다리는 시간
@@ -702,8 +702,8 @@ export class CdpPage extends EventEmitter {
   // 뒤로 가서 되살아난 문서도 알아보도록 연 번호(loaderId)로 적어 둔다.
   private readonly opened = new Map<string, OpenedDocument>();
   private readonly redirects = new Map<string, Set<string>>();
-  // 페이지가 다 받은 글꼴의 주소와 요청 번호들
-  private readonly fonts = new Map<string, string[]>();
+  // 페이지가 다 받은 글꼴과 스타일의 주소, 형식, 요청 번호들
+  private readonly bodies = new Map<string, { mime: string; ids: string[] }>();
   document: OpenedDocument = { device: null, posted: null, touched: false, renewed: false };
 
   // 사용자와 에이전트가 함께 쓴다. 앞서 옮긴 자리를 기억하지 않고 누를 때마다 좌표를 받는다.
@@ -889,8 +889,8 @@ export class CdpPage extends EventEmitter {
         this.frameMap.set(params.frameId, new CdpFrame(this, params.frameId, "about:blank", session, params.parentFrameId));
       }
     });
-    const fonts = new Map<string, string>();
-    session.on("Network.loadingFinished", (params: { requestId: string }) => { this.requests.delete(params.requestId); const font = fonts.get(params.requestId); if (font) { fonts.delete(params.requestId); this.noteFont(font, params.requestId); } });
+    const receiving = new Map<string, { url: string; mime: string }>();
+    session.on("Network.loadingFinished", (params: { requestId: string }) => { this.requests.delete(params.requestId); const body = receiving.get(params.requestId); if (body) { receiving.delete(params.requestId); this.noteBody(body, params.requestId); } });
     session.on("Page.frameNavigated", (params: { frame: { id: string; url: string; parentId?: string; loaderId?: string } }) => {
       const { id, url, parentId, loaderId } = params.frame;
       let frame = this.frameMap.get(id);
@@ -955,7 +955,7 @@ export class CdpPage extends EventEmitter {
     session.on("Page.javascriptDialogClosed", () => { this.dialogOpen = false; });
     session.on("Network.requestWillBeSent", (params: { requestId: string; loaderId?: string; frameId?: string; type?: string; request: { url: string; method: string }; redirectResponse?: { url: string } }) => {
       if (params.redirectResponse) this.noteRedirect(params.redirectResponse.url, params.request.url);
-      else if (isMain && params.type === "Font") fonts.set(params.requestId, params.request.url);
+      else if (isMain && (params.type === "Font" || params.type === "Stylesheet")) receiving.set(params.requestId, { url: params.request.url, mime: "" });
       const record = { url: params.request.url, method: params.request.method, frameId: params.frameId ?? this.mainFrameId, isNav: params.type === "Document" };
       this.requests.set(params.requestId, record);
       if (isMain && record.isNav && record.frameId === this.mainFrameId && params.loaderId) {
@@ -968,14 +968,15 @@ export class CdpPage extends EventEmitter {
     });
     // 이동이 새 문서 없이 끝났는지 본다. 페이지를 여는 요청의 번호는 문서의 번호(loaderId)와 같다.
     const stayed = (requestId: string): void => { if (isMain && this.moving?.id === requestId) this.endMove(); };
-    session.on("Network.responseReceived", (params: { requestId: string; response: { url: string; status: number } }) => {
+    session.on("Network.responseReceived", (params: { requestId: string; response: { url: string; status: number; mimeType?: string } }) => {
+      const body = receiving.get(params.requestId); if (body) body.mime = params.response.mimeType ?? "";
       if ([204, 205].includes(params.response.status)) stayed(params.requestId);
       const record = this.requests.get(params.requestId) ?? { url: params.response.url, method: "GET", frameId: this.mainFrameId, isNav: false };
       const req = this.wrapRequest(record);
       this.emit("response", { url: () => params.response.url, status: () => params.response.status, request: () => req } satisfies CdpResponse);
     });
     session.on("Network.loadingFailed", (params: { requestId: string; errorText?: string }) => {
-      stayed(params.requestId); fonts.delete(params.requestId);
+      stayed(params.requestId); receiving.delete(params.requestId);
       const record = this.requests.get(params.requestId);
       if (!record) return;
       this.requests.delete(params.requestId);
@@ -1050,17 +1051,18 @@ export class CdpPage extends EventEmitter {
     found.delete(url); return [...found];
   }
 
-  // 다 받은 글꼴을 적어 둔다. 크롬 안의 캐시에서 다시 쓴 요청에는 내용이 없을 수 있어 앞의 번호도 남긴다.
-  private noteFont(url: string, requestId: string): void {
-    const ids = [requestId, ...this.fonts.get(url) ?? []].slice(0, 4); this.fonts.delete(url); this.fonts.set(url, ids);
-    if (this.fonts.size > MAX_FONTS) this.fonts.delete(this.fonts.keys().next().value!);
+  // 다 받은 것을 적어 둔다. 크롬 안의 캐시에서 다시 쓴 요청에는 내용이 없을 수 있어 앞의 번호도 남긴다.
+  private noteBody({ url, mime }: { url: string; mime: string }, requestId: string): void {
+    const before = this.bodies.get(url); this.bodies.delete(url); this.bodies.set(url, { mime, ids: [requestId, ...before?.ids ?? []].slice(0, 4) });
+    if (this.bodies.size > MAX_RECEIVED) this.bodies.delete(this.bodies.keys().next().value!);
   }
 
-  // 페이지가 받은 글꼴의 내용. 크롬은 글꼴을 Page.getResourceContent로 주지 않아, 받은 응답에서 꺼낸다.
-  async fontBody(url: string): Promise<Buffer | null> {
-    for (const requestId of this.fonts.get(url) ?? []) {
+  // 페이지가 받은 글꼴이나 스타일. 새로 요청하지 않고 받은 응답에서 꺼낸다. 크롬은 글꼴을 Page.getResourceContent로 주지 않는다.
+  async received(url: string): Promise<{ mime: string; data: Buffer } | null> {
+    const noted = this.bodies.get(url); if (!noted) return null; const { mime, ids } = noted;
+    for (const requestId of ids) {
       const found = await this.mainSession.send<{ body: string; base64Encoded: boolean }>("Network.getResponseBody", { requestId }).catch(() => null);
-      if (found?.body) return Buffer.from(found.body, found.base64Encoded ? "base64" : "utf8");
+      if (found?.body) return { mime, data: Buffer.from(found.body, found.base64Encoded ? "base64" : "utf8") };
     }
     return null;
   }

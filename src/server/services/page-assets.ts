@@ -3,19 +3,20 @@ import type { CdpPage as Page } from "./browser-cdp";
 
 const MAX_ASSET_BYTES = 20 * 1024 * 1024;
 const MAX_STYLE_BYTES = 4 * 1024 * 1024;
-const MAX_ASSETS = 20_000;
+const MAX_NAMED_CHARS = 8_000_000;
 
 export interface MirrorAsset { data: Buffer; type: string }
 
-// 화면이 달라고 할 수 있는 자원. 브라우저를 켜 둔 동안 같은 주소에는 같은 이름을 줘, 다시 열어도 새로 받지 않게 한다.
+// 화면이 달라고 할 수 있는 자원. 브라우저를 켜 둔 동안 같은 주소에는 같은 이름을 줘, 다시 열어도 새로 받지 않게 한다. 주소를 담은 글의 양으로 한도를 둔다.
 export class MirrorAssets {
   private readonly secret = crypto.randomBytes(32);
-  private readonly urls = new Map<string, string>();
+  private readonly urls = new Map<string, string>(); private size = 0;
 
   name(url: string): string {
     const name = crypto.createHmac("sha256", this.secret).update(url).digest("base64url").slice(0, 27);
-    this.urls.delete(name); this.urls.set(name, url);
-    if (this.urls.size > MAX_ASSETS) this.urls.delete(this.urls.keys().next().value!);
+    if (!this.urls.delete(name)) this.size += url.length;
+    this.urls.set(name, url);
+    for (const [old, address] of this.urls) { if (this.size <= MAX_NAMED_CHARS || old === name) break; this.urls.delete(old); this.size -= address.length; }
     return name;
   }
 
@@ -48,12 +49,12 @@ interface Dependencies {
   names: MirrorAssets;
   // 지금 페이지가 써도 되는 주소인지. 같은 출처에는 답이 같다.
   allowed: (url: string) => Promise<boolean>;
-  // 페이지 안의 기록기에게 blob의 내용을 읽게 하거나(read), 페이지의 규칙대로 그림이나 글꼴을 받게 한다(load).
+  // 페이지 안의 기록기에게 그 안에만 있는 것(blob과 큰 data:)의 내용을 읽게 하거나(read), 페이지의 규칙대로 그림이나 글꼴을 받게 한다(load).
   inside: { read(url: string): Promise<string | null>; load(url: string): Promise<void> };
 }
 
 // 직접 그린 화면에 줄 자원을 읽는 문(#376). 그림, 글꼴, 다른 사이트의 스타일이 모두 여기를 지난다.
-// 브라우저가 그 페이지에서 열 수 있는 것보다 더 열어 주지 않는다. 그림과 글꼴은 페이지가 스스로 받은 것만 꺼내므로 사이트의 보안 규칙이 그대로 걸린다.
+// 브라우저가 그 페이지에서 열 수 있는 것보다 더 열어 주지 않는다. 모두 페이지가 스스로 받은 것만 꺼내므로 사이트의 보안 규칙이 그대로 걸리고, 서버가 새로 요청하는 일이 없다.
 export class PageAssets {
   private rulings = new Map<string, Promise<boolean>>();
   private ruledFor = "";
@@ -69,27 +70,29 @@ export class PageAssets {
 
   // 페이지가 규칙을 읽을 수 없는 다른 사이트의 스타일. CSS라고 답한 것만 준다.
   async style(url: string): Promise<string | null> {
-    if (!await this.open(url)) return null;
-    const { page } = this.dependencies; const { mainSession: session } = page;
-    const { resource } = await session.send<{ resource: { success: boolean; stream?: string; headers?: Record<string, string> } }>("Network.loadNetworkResource", { frameId: page.mainFrameId, url, options: { disableCache: false, includeCredentials: true } });
-    if (!resource.stream) return null;
-    try {
-      const type = Object.entries(resource.headers ?? {}).find(([name]) => name.toLowerCase() === "content-type")?.[1] ?? "";
-      if (!resource.success || !/^\s*text\/css\s*(?:;|$)/i.test(type)) return null;
-      const parts: Buffer[] = []; let size = 0;
-      for (;;) {
-        const { data, base64Encoded, eof } = await session.send<{ data: string; base64Encoded?: boolean; eof: boolean }>("IO.read", { handle: resource.stream, size: 1024 * 1024 });
-        const part = Buffer.from(data, base64Encoded ? "base64" : "utf8"); size += part.length;
-        if (size > MAX_STYLE_BYTES) return null;
-        parts.push(part); if (eof) return Buffer.concat(parts).toString("utf8");
-      }
-    } finally { void session.send("IO.close", { handle: resource.stream }).catch(() => undefined); }
+    for (const address of secured(url)) {
+      const found = await this.dependencies.page.received(address) ?? await this.sheet(address); if (!found) continue;
+      return /^text\/css$/i.test(found.mime) && found.data.length <= MAX_STYLE_BYTES && await this.open(url) ? found.data.toString("utf8") : null;
+    }
+    return null;
+  }
+
+  // 응답을 듣기 전에 연 페이지이거나 크롬이 응답을 버렸으면, 페이지가 쓰고 있는 스타일을 꺼낸다.
+  private async sheet(url: string): Promise<{ mime: string; data: Buffer } | null> {
+    const { frameTree } = await this.dependencies.page.mainSession.send<{ frameTree: { resources?: Array<{ url: string; mimeType: string }> } }>("Page.getResourceTree");
+    const mime = frameTree.resources?.find((item) => item.url === url)?.mimeType; const data = mime ? await this.kept(url) : null;
+    return mime && data ? { mime, data } : null;
+  }
+
+  // 크롬이 이 문서의 것으로 들고 있는 내용
+  private async kept(url: string): Promise<Buffer | null> {
+    const { page } = this.dependencies; const found = await page.mainSession.send<{ content: string; base64Encoded: boolean }>("Page.getResourceContent", { frameId: page.mainFrameId, url }).catch(() => null);
+    return found?.content ? Buffer.from(found.content, found.base64Encoded ? "base64" : "utf8") : null;
   }
 
   private async picture(url: string): Promise<Buffer | null> {
     const { inside } = this.dependencies;
-    if (url.startsWith("blob:")) { const text = await inside.read(url); return text ? Buffer.from(text, "base64") : null; }
-    if (url.startsWith("data:")) return url.length > MAX_ASSET_BYTES * 1.4 ? null : Buffer.from(await (await fetch(url)).arrayBuffer());
+    if (/^(?:blob|wam-data):/.test(url)) { const text = await inside.read(url); return text ? Buffer.from(text, "base64") : null; }
     if (!await this.open(url)) return null;
     let data = await this.held(url);
     if (!data) { await inside.load(url); data = await this.held(url); }
@@ -99,10 +102,8 @@ export class PageAssets {
 
   // 페이지가 받아 둔 내용
   private async held(url: string): Promise<Buffer | null> {
-    const { page } = this.dependencies;
     for (const address of secured(url)) {
-      const found = await page.mainSession.send<{ content: string; base64Encoded: boolean }>("Page.getResourceContent", { frameId: page.mainFrameId, url: address }).catch(() => null);
-      const data = found?.content ? Buffer.from(found.content, found.base64Encoded ? "base64" : "utf8") : await page.fontBody(address);
+      const data = await this.kept(address) ?? (await this.dependencies.page.received(address))?.data;
       if (data) return data;
     }
     return null;

@@ -31,10 +31,11 @@ export interface MirrorElement {
 export type MirrorNode = number | [id: number, text: string] | MirrorElement;
 
 export interface MirrorBatch {
-  full?: MirrorElement; quirks?: boolean;
+  // 처음부터 담은 모습. run은 기록기의 이름이고, 같으면 요소의 번호도 이어지므로 화면은 그리던 문서를 그대로 고쳐 쓴다.
+  full?: MirrorElement; run?: string; quirks?: boolean;
   // 문서의 폭과 보이는 높이, 화면에 줄여 보이는 배율, 스크롤 막대까지 더한 폭
   size?: [width: number, height: number, zoom: number, outer: number];
-  // 스타일시트의 at번째 규칙부터 drop개를 빼고 rules를 넣는다.
+  // 스타일시트의 at번째 규칙부터 drop개를 빼고 rules를 넣는다. 남은 규칙이 없으면 버린 것이다.
   sheets?: Array<[id: number, at: number, drop: number, rules: string[]]>;
   // 문서(0)나 그림자 뿌리마다 덧붙인 스타일시트
   adopted?: Array<[root: number, sheets: number[]]>;
