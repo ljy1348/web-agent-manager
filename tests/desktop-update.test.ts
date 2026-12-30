@@ -143,7 +143,9 @@ describe("데스크톱 앱 교체 (#148)", () => {
     expect([find("darwin", exec, false), find("linux", exec)]).toEqual([null, null]);
     // 리눅스는 파일 하나인 AppImage만 스스로 바꾼다. deb로 설치한 앱에는 이 값이 없다.
     const image = path.join(root, "bin/wam.AppImage"); put(image);
-    const linux = (appImage?: string) => desktop.findUpdateTarget({ platform: "linux", execPath: "/tmp/.mount_x/web-agent-manager", packaged: true, dataDir, appImage });
+    const linux = (appImage: string, appDir = "/tmp/.mount_x") => desktop.findUpdateTarget({ platform: "linux", execPath: "/tmp/.mount_x/web-agent-manager", packaged: true, dataDir, appImage, appDir });
+    // 다른 AppImage 프로그램의 터미널에서 켠 deb 앱이 물려받은 값이다. 그 프로그램의 파일을 바꾸면 안 된다.
+    expect([linux(image, "/tmp/.mount_other"), linux(image, "/tmp/.mount"), linux(image, "")]).toEqual([null, null, null]);
     expect([linux(image), linux(""), linux(path.join(root, "없는 파일"))]).toEqual([{ app: image, directory: path.join(root, "bin/.web-agent-manager-update"), appImage: true }, null, null]);
     const moved = path.join(root, "AppTranslocation/x/d/web-agent-manager.app"); fakeApp(moved, "0.9.0");
     if (!WINDOWS) expect(find("darwin", path.join(moved, "Contents/MacOS/web-agent-manager"))).toBeNull();

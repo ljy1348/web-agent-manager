@@ -16,7 +16,7 @@ function canWrite(directory) {
 }
 
 // 이 앱이 스스로 교체할 수 있으면 바꿀 대상과 준비 폴더를 알려준다. 없으면 null이고 화면은 설치 파일 링크만 보인다.
-function findUpdateTarget({ platform = process.platform, packaged, execPath, dataDir, appImage = process.env.APPIMAGE }) {
+function findUpdateTarget({ platform = process.platform, packaged, execPath, dataDir, appImage = process.env.APPIMAGE, appDir = process.env.APPDIR }) {
   if (!packaged) return null;
   if (platform === "win32") {
     const directory = path.dirname(execPath);
@@ -29,7 +29,9 @@ function findUpdateTarget({ platform = process.platform, packaged, execPath, dat
   }
   if (platform === "linux") {
     // AppImage는 파일 하나라 통째로 바꾼다(#380). deb는 관리자 권한이 필요해 새 설치 파일을 안내한다.
-    if (!appImage || !fs.existsSync(appImage) || !canWrite(path.dirname(appImage))) return null;
+    // 다른 AppImage가 띄운 터미널에서 켜면 그 프로그램의 값을 물려받는다. 이 앱이 그 파일에서 풀린 것일 때만 자기 파일로 본다.
+    if (!appImage || !appDir || !execPath.startsWith(`${path.resolve(appDir)}${path.sep}`)) return null;
+    if (!fs.existsSync(appImage) || !canWrite(path.dirname(appImage))) return null;
     return { app: appImage, directory: path.join(path.dirname(appImage), `.${APP_NAME}-update`), appImage: true };
   }
   if (platform !== "darwin") return null;
