@@ -7,7 +7,7 @@ const path = require("node:path");
 const { fileURLToPath, pathToFileURL } = require("node:url");
 const { appendCapped, readTail, createAppLog } = require("./app-log.cjs");
 const { normalizeServerUrl, isUnencryptedPublic, readSavedServer, saveServer, readOpensMain, saveOpensMain, probeServer } = require("./connection.cjs");
-const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart } = require("./desktop-update.cjs");
+const { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart, localBuildsDir } = require("./desktop-update.cjs");
 const { applyMainRoutes, routeKey } = require("./main-route.cjs");
 const { buildReport, issueUrl } = require("./problem-report.cjs");
 const { ensureTmuxFromTerminal } = require("./mac-tmux.cjs");
@@ -191,6 +191,7 @@ function startLocalServer() {
       WEB_AGENT_MANAGER_INSTALL_KIND: "desktop",
       WEB_AGENT_MANAGER_DESKTOP_UPDATE_DIR: updateTarget?.directory ?? "",
       WEB_AGENT_MANAGER_DESKTOP_PORTABLE: updateTarget?.portable ? "1" : "",
+      WEB_AGENT_MANAGER_LOCAL_BUILDS_DIR: localBuildsDir(app.getPath("userData")),
       WEB_AGENT_MANAGER_HOST: localConfig?.host ?? "127.0.0.1",
       WEB_AGENT_MANAGER_PORT: String(localConfig?.port ?? new URL(serverUrl).port),
       WEB_AGENT_MANAGER_PUBLIC_URL: publicServerUrl(),

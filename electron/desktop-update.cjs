@@ -35,6 +35,9 @@ function findUpdateTarget({ platform = process.platform, packaged, execPath, dat
   return { app, directory: path.join(path.dirname(app), `.${APP_NAME}-update`) };
 }
 
+// 이 컴퓨터에서 만든 앱을 업데이트로 쓰려고 두는 폴더(#357). 데이터 폴더를 옮겨도 scripts/local-build.mjs가 같은 곳을 찾게 앱의 기본 폴더에 둔다.
+const localBuildsDir = (userData) => path.join(userData, "local-builds");
+
 const stateFile = (dataDir, name) => path.join(dataDir, ".update", name);
 
 function readPending(dataDir) {
@@ -143,4 +146,4 @@ function markLaunched(target) {
   try { fs.writeFileSync(path.join(target.directory, "launched"), ""); } catch { /* 준비 폴더가 없으면 업데이트 직후가 아니다. */ }
 }
 
-module.exports = { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart };
+module.exports = { UPDATE_EXIT_CODE, findUpdateTarget, readPending, writePending, finishUpdate, launchUpdate, hasPrevious, launchRevert, settleOnStart, localBuildsDir };

@@ -1,7 +1,8 @@
 // 업데이트 선택지와 필수 여부를 계산하는 순수 함수 모음(#118).
 
 // preview는 정식으로 나오기 전의 빌드 번호(0.9.0-preview.12의 12)다. 정식 버전에는 없다.
-export interface Version { major: number; minor: number; patch: number; preview?: number }
+// local은 공개하지 않고 이 컴퓨터에서 만든 시각(1.0.0-preview.70.local.261230031500의 끝 숫자)이다. 같은 번호의 공개본보다 높고 다음 번호보다 낮다(#357).
+export interface Version { major: number; minor: number; patch: number; preview?: number; local?: number }
 export type UpdateKind = "patch" | "minor" | "major";
 
 // 치명적인 문제 하나. fixedIn에는 고친 버전을 버전대(메이저.마이너)마다 하나씩 적는다.
@@ -29,8 +30,13 @@ export function parseVersion(value: string): Version | null {
 export function parseCurrentVersion(value: string): Version | null {
   const [base, ...rest] = value.trim().split("-");
   const version = parseVersion(base!);
-  return version && rest.length ? { ...version, preview: Number(/^preview\.(\d{1,9})$/.exec(rest.join("-"))?.[1] ?? 0) } : version;
+  if (!version || !rest.length) return version;
+  const label = /^preview\.(\d{1,9})(?:\.local\.(\d{12}))?$/.exec(rest.join("-"));
+  return { ...version, preview: Number(label?.[1] ?? 0), ...(label?.[2] ? { local: Number(label[2]) } : {}) };
 }
+
+// 공개하지 않고 이 컴퓨터에서 만든 버전인지(#357).
+export const isLocalBuild = (label: string): boolean => /^\d+\.\d+\.\d+-preview\.\d{1,9}\.local\.\d{12}$/.test(label);
 
 // 공개된 미리보기(x.y.z-preview.번호)만 읽는다. 정식 버전이나 모르는 표시는 null이다.
 export function parsePreview(label: string): Version | null {
@@ -48,7 +54,7 @@ function parseReleased(label: string, from: Version): Version | null {
 // a가 크면 양수, 같으면 0, 작으면 음수다. 미리보기는 같은 번호의 정식 버전보다 낮다.
 export function compareVersions(a: Version, b: Version): number {
   return a.major - b.major || a.minor - b.minor || a.patch - b.patch
-    || (a.preview === b.preview ? 0 : (a.preview ?? Infinity) - (b.preview ?? Infinity));
+    || (a.preview === b.preview ? (a.local ?? 0) - (b.local ?? 0) : (a.preview ?? Infinity) - (b.preview ?? Infinity));
 }
 
 const sameLine = (a: Version, b: Version): boolean => a.major === b.major && a.minor === b.minor;
@@ -100,6 +106,21 @@ function findPreview(from: Version, released: string[], policy: UpdatePolicy): {
     if (!best || compareVersions(version, best.version) > 0) best = { version, label: label.replace(/^v/, "") };
   }
   return best && !parseReleased(best.label, from) ? { version: best.label } : null;
+}
+
+// 이 컴퓨터에서 만든 버전 가운데 지금 버전보다 앞선 가장 높은 것을 찾는다. 치명적인 문제가 남은 것은 뺀다(#357).
+export function findLocalBuild(current: string, labels: string[], policy: UpdatePolicy): string | null {
+  const from = parseCurrentVersion(current);
+  if (!from) return null;
+  return labels.filter(isLocalBuild).map((label) => ({ label, version: parseCurrentVersion(label)! }))
+    .filter(({ version }) => compareVersions(version, from) > 0 && policy.advisories.every((advisory) => isFixed(version, advisory)))
+    .sort((a, b) => compareVersions(b.version, a.version))[0]?.label ?? null;
+}
+
+// 버전에 적힌 만든 시각(UTC, YYMMDDHHMMSS)을 읽는다.
+export function localBuildTime(label: string): string | null {
+  const parts = /\.local\.(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)(\d\d)$/.exec(label)?.slice(1).map(Number);
+  return parts ? new Date(Date.UTC(2000 + parts[0]!, parts[1]! - 1, parts[2]!, parts[3]!, parts[4]!, parts[5]!)).toISOString() : null;
 }
 
 // 내려받은 정책을 검사한다. 형식이 하나라도 틀리면 통째로 거부해, 잘못된 정책이 사용자를 막지 않게 한다.

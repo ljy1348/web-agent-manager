@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # 맥(Apple Silicon)이나 윈도우(Git Bash)에서 데스크톱 앱을 직접 만든다(#323). GitHub 빌드(release-desktop.yml)와 같은 순서를 따른다.
 # 사용법: bash scripts/build-desktop-local.sh [--publish]
-# --publish를 붙이면 미리보기로 공개해 앱의 업데이트 버튼에 나온다(#328). 실행 중인 앱은 건드리지 않고 시험도 하지 않는다.
+# 만든 앱은 이 컴퓨터에 설치된 앱의 업데이트로 나온다(설정 → 운영 → 앱 업데이트에서 켰을 때, #357).
+# --publish를 붙이면 대신 미리보기로 공개해 모든 앱의 업데이트 버튼에 나온다(#328). 실행 중인 앱은 건드리지 않고 시험도 하지 않는다.
 set -euo pipefail
 NODE_VERSION=v22.23.1
 REPOSITORY=ljy1348/web-agent-manager
@@ -40,7 +41,7 @@ fi
 
 echo "[2/6] 필요한 패키지 설치"
 npm ci
-node scripts/preview-number.mjs "$platform" > "$work/number"
+if $publish; then node scripts/preview-number.mjs "$platform" > "$work/number"; else node scripts/local-build.mjs version > "$work/number"; fi
 node scripts/mark-preview-version.mjs "$(cat "$work/number")"
 tag="v$(node -p "require('./package.json').version")"
 echo "[3/6] 앱 만들기"
@@ -60,6 +61,7 @@ else
   builder=(--win)
 fi
 echo "[5/6] 설치 파일 묶기"
+node scripts/local-build.mjs clean "${tag#v}"
 CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder "${builder[@]}" --publish never
 
 echo "[6/6] 결과 정리"
@@ -80,5 +82,6 @@ if $publish; then
   gh release create "$tag" "${assets[@]}" --repo "$REPOSITORY" --prerelease --latest=false --target "$commit" --title "web-agent-manager $tag ($label)" --notes "정식으로 나오기 전의 미리보기입니다. 미리보기 앱은 업데이트 버튼으로 받을 수 있습니다."
   echo "공개했습니다: $tag"
 else
+  node scripts/local-build.mjs place "$files" "${tag#v}"
   echo "끝났습니다(공개하지 않음): $files"
 fi
