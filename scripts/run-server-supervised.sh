@@ -25,6 +25,8 @@ RESTART_DELAY="${WAM_RESTART_DELAY:-3}"
 HEALTH_INTERVAL="${WAM_HEALTH_INTERVAL:-5}"
 HEALTH_FAIL_LIMIT="${WAM_HEALTH_FAIL_LIMIT:-3}"
 STARTUP_TIMEOUT="${WAM_STARTUP_TIMEOUT:-60}"
+# 이 크기를 넘으면 뒤쪽 10분의 1만 server.log.1에 남기고 비운다(#345). 전체 기록은 data/logs에 날짜별로 있다.
+LOG_MAX_BYTES="${WAM_SUPERVISOR_LOG_MAX_BYTES:-52428800}"
 
 if [ -z "$NODE_BIN" ] || [ ! -x "$NODE_BIN" ]; then
   printf '실행 가능한 Node를 찾지 못했다. WAM_NODE_BIN에 절대경로를 지정하세요.\n' >&2
@@ -40,6 +42,14 @@ export WEB_AGENT_MANAGER_HOST="${WEB_AGENT_MANAGER_HOST:-0.0.0.0}"
 export WEB_AGENT_MANAGER_PORT="${WEB_AGENT_MANAGER_PORT:-14003}"
 
 log() { printf '%s [supervisor] %s\n' "$(date -Is)" "$1" | tee -a "$LOG_FILE"; }
+
+# 커진 로그를 줄인다. tee가 덧붙이기로 열고 있어, 파일을 옮기지 않고 비우면 서버를 켠 채로도 이어서 쓴다.
+trim_log() {
+  local size
+  size="$(wc -c < "$LOG_FILE" 2>/dev/null)" || return 0
+  [ "${size:-0}" -gt "$LOG_MAX_BYTES" ] 2>/dev/null || return 0
+  tail -c "$((LOG_MAX_BYTES / 10))" "$LOG_FILE" > "$LOG_FILE.1" && : > "$LOG_FILE" && log "커진 로그를 비웠다. 최근 내용: $LOG_FILE.1"
+}
 
 # 비로그인 셸(docker exec 등)에서는 PATH에 Volta가 빠져 시스템 Node(구버전)가 잡힐 수 있다.
 # 그대로 띄우면 의존성 버전 검사로 즉시 죽고 재시작만 반복하므로, 루프 진입 전에 원인을 남기고 끝낸다.
@@ -111,6 +121,7 @@ while true; do
   fails=0
   waited=0
   while kill -0 "$child" 2>/dev/null; do
+    trim_log
     if health_ok; then
       if [ "$serving" -eq 0 ]; then
         serving=1

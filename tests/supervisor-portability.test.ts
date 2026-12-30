@@ -103,6 +103,22 @@ describe.skipIf(WINDOWS)("프로덕션 서버 supervisor 이식성", () => {
     }
   });
 
+  it("서버를 켠 채로 커진 로그를 줄이고 이어서 쓴다 (#345)", async () => {
+    const root = mkdtempSync(path.join(tmpdir(), "wam-supervisor-log-")); const port = await allocatePort();
+    const entry = path.join(root, "dist/server/src/server"); mkdirSync(entry, { recursive: true });
+    writeFileSync(path.join(root, "package.json"), `{"type":"module"}`);
+    writeFileSync(path.join(entry, "index.js"), `import http from "node:http"; http.createServer((q, r) => r.end("ok")).listen(${port}, "127.0.0.1"); let n = 0; setInterval(() => console.log("줄 " + (++n) + "x".repeat(2000)), 20);`);
+    const child = spawn("bash", ["scripts/run-server-supervised.sh"], { stdio: "ignore", env: { ...process.env, WAM_APP_DIR: root, WAM_RUN_DIR: path.join(root, "data/supervisor"), WAM_NODE_BIN: process.execPath, WEB_AGENT_MANAGER_PORT: String(port), WAM_HEALTH_INTERVAL: "1", WAM_SUPERVISOR_LOG_MAX_BYTES: "50000" } });
+    try {
+      const log = path.join(root, "data/supervisor/server.log"); const until = Date.now() + 15_000;
+      while (!existsSync(`${log}.1`) && Date.now() < until) await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(readFileSync(`${log}.1`).length).toBeLessThanOrEqual(5_000);
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      const kept = readFileSync(log, "utf8");
+      expect(kept).toContain("커진 로그를 비웠다"); expect(kept).toMatch(/줄 \d+x/); expect(kept).not.toContain("줄 1x");
+    } finally { const ended = new Promise((resolve) => child.once("exit", resolve)); child.kill("SIGTERM"); await ended; rmSync(root, { recursive: true, force: true }); }
+  }, 40_000);
+
   it("curl이 PATH에 없어도 헬스에 응답하는 서버를 기동 실패로 죽이지 않는다", async () => {
     const root = mkdtempSync(path.join(tmpdir(), "wam supervisor curl "));
     const scripts = path.join(root, "scripts");
