@@ -78,14 +78,16 @@ describe("이 컴퓨터로 바로 붙는 화면 (#331)", () => {
 
 describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
   // 회선을 흉내 낸다. 장면은 앞의 것이 다 나간 뒤에 나가고, 답은 왕복 시간 뒤에 온다.
-  function line(frames: any, frameMs: number, tripMs: number, seconds: number): { late: number; count: number } {
+  function line(frames: any, frameMs: number, tripMs: number, seconds: number, shake = 0): { late: number; count: number } {
     const pace = (RealtimeHub.prototype as any).paceFrames; const flying: Array<{ at: number; back: number }> = []; let free = Date.now(); const waits: number[] = []; const end = Date.now() + seconds * 1_000;
+    let seed = 1; const random = (): number => (seed = (seed * 16_807) % 2_147_483_647) / 2_147_483_647; let extra = 0; let until = 0; let last = 0;
     while (Date.now() < end) {
       vi.setSystemTime(Date.now() + 10);
+      if (Date.now() > until) { extra = random() * shake; until = Date.now() + 40 + random() * 120; }
       while (flying.length && flying[0].back <= Date.now()) { const { at } = flying.shift()!; waits.push(Date.now() - at); pace.call(null, frames, { at, still: false }); }
-      if (flying.length < Math.floor(frames.window)) { free = Math.max(free, Date.now()) + frameMs; flying.push({ at: Date.now(), back: free + tripMs }); }
+      if (flying.length < Math.floor(frames.window)) { free = Math.max(free, Date.now()) + frameMs; last = Math.max(last, free + tripMs + extra); flying.push({ at: Date.now(), back: last }); }
     }
-    const last = waits.slice(-Math.ceil(waits.length / 2)); return { late: last.reduce((sum, value) => sum + value, 0) / last.length, count: waits.length };
+    const half = waits.slice(-Math.ceil(waits.length / 2)); return { late: half.reduce((sum, value) => sum + value, 0) / half.length, count: waits.length };
   }
 
   it("느린 회선에서는 밀리지 않을 만큼만, 왕복이 긴 회선에서는 여러 장을 이어 보낸다 (#366)", () => {
@@ -96,6 +98,8 @@ describe("여러 화면이 함께 보는 브라우저 (#333)", () => {
       expect(line(fresh(), 10, 250, 60).count).toBeGreaterThan(60 * 10);
       // 장면 하나에 오래 걸리는 회선: 1분이 지나 기준을 여러 번 다시 재도 두 장 넘게 줄 서지 않는다.
       for (const frameMs of [150, 300, 700]) expect(line(fresh(), frameMs, 60, 60).late).toBeLessThan((frameMs + 60) * 2);
+      // 이동통신처럼 답이 흔들려도 줄이지 않는다. 한 번 늦을 때마다 줄이면 초당 10장쯤으로 떨어진다.
+      const shaky = line(fresh(), 20, 120, 60, 120); expect(shaky.count).toBeGreaterThan(60 * 17); expect(shaky.late).toBeLessThan(260);
       // 빠르다가 느려져도 따라간다.
       const frames = fresh(); line(frames, 10, 250, 20); expect(line(frames, 300, 60, 60).late).toBeLessThan(720);
     } finally { vi.useRealTimers(); }
