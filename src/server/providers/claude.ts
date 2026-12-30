@@ -777,6 +777,11 @@ function withoutAgentList(output: string): string {
   return start > 0 && start < lines.length - 1 && /[●◯◉○]\s+main$/.test(plain(start)) && lines.slice(Math.max(0, start - 5), start).some((_, index, near) => /^\s*─{8}/.test(plain(start - near.length + index))) ? lines.slice(0, start).join("\n") : output;
 }
 
+// 화면을 판정할 줄로 나눈다. 색과 서브 에이전트 목록, 끝의 빈 줄은 뺀다.
+function screenLines(output: string): string[] {
+  return stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n");
+}
+
 // ANSI 스타일을 보존한 채 tmux 화면 끝의 에이전트 목록과 빈 행을 제거한다.
 function claudeScreenLines(output: string): string[] {
   const lines = withoutAgentList(output).replace(/\r/g, "").split("\n");
@@ -1228,7 +1233,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 그 뒤에 응답 생성/대기 표시가 없는지까지 확인해야 지금도 실제로 떠 있는 프롬프트로 본다.
   detectApproval(output: string): ApprovalHint | null {
     if (this.readStartupBlocker(output)) return null;
-    const lines = stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n");
+    const lines = screenLines(output);
     const tailText = lines.slice(-18).join("\n");
     // "Enter y/n:"만 단순히 화면에 있는지 봐서는 안 된다 — 이 문구 자체가 이 기능을 설명하는 우리
     // 코드 주석·문서·커밋 메시지에 리터럴로 들어있어서, 이 채팅 안에서 grep/cat/git show로 그 내용을
@@ -1329,7 +1334,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   }
 
   answerQuestion(output: string, selected: string[]): QuestionStep[] | null {
-    return answerClaudeQuestion(stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n"), selected);
+    return answerClaudeQuestion(screenLines(output), selected);
   }
 
   readPlanReviewDraft(historyFile: string | null | undefined, sessionId: string | null | undefined): string | null {
@@ -1344,13 +1349,13 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 커서가 이미 Yes에 있으면 Enter만 보낸다. 다른 요청은 화면과 무관한 고정 매핑(approvalInput)을 쓴다.
   resolveApprovalInput(decision: "accept" | "acceptForSession" | "decline" | "cancel", requestType: string, output: string): string | null {
     if (requestType === "plan_sidebar_review") {
-      const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+      const lines = screenLines(output);
       if (!planSidebarReview(lines)) return null;
       return decision === "accept" || decision === "acceptForSession" ? "\r" : "\u001b";
     }
     if (requestType !== "trust_directory") return this.approvalInput(decision, requestType);
     if (decision === "decline" || decision === "cancel") return "\u001b";
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n");
+    const lines = screenLines(output);
     const yesIndex = claudeWorkspaceTrustPromptIndex(lines);
     if (yesIndex < 0) return null;
     return /^\s*[›❯>]/.test(lines[yesIndex]) ? "\r" : "\u001b[B\r";
@@ -1378,7 +1383,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // 있음), 화면에 실제로 뜬 선택지 문구에서 "wait"(대기)/"upgrade"(업그레이드) 키워드로 번호를 찾는다.
   // 못 찾으면 null을 반환해 approvalInput의 고정 매핑으로 추측해 보내지 않게 한다.
   resolveRateLimitInput(decision: "accept" | "acceptForSession", output: string): string | null {
-    const lines = stripAnsi(output).replace(/\s+$/, "").split("\n").slice(-18);
+    const lines = screenLines(output).slice(-18);
     const keyword = decision === "acceptForSession" ? /upgrade/i : /wait/i;
     const line = lines.find((candidate) => /^\s*[›❯>]?\s*\d+[.)]\s+/.test(candidate) && keyword.test(candidate));
     const match = line?.match(/^\s*[›❯>]?\s*(\d+)[.)]/);
@@ -1515,7 +1520,7 @@ export class ClaudeAdapter implements ProviderAdapter {
   // (shift+tab to cycle)", "plan mode on (shift+tab to cycle)")에서 현재 권한 모드를 읽는다. 버전에
   // 따라 문구가 바뀔 수 있어 고정된 이름으로 번역하지 않고 CLI가 실제로 보여주는 문구를 그대로 쓴다.
   detectPermissionMode(output: string): string | null {
-    const lines = stripAnsi(withoutAgentList(output)).replace(/\s+$/, "").split("\n");
+    const lines = screenLines(output);
     for (const line of lines.slice(-6).reverse()) {
       const match = line.match(/\b([a-z][a-z ]*?\b(?:mode|edits|permissions) on)\b/i);
       if (match) return match[1].trim().replace(/\s+/g, " ");
