@@ -32,7 +32,7 @@ export function historyReaderFingerprint(self = fileURLToPath(import.meta.url)):
   }
   const files = [path.join(here, "../providers"), path.join(here, "../../shared")]
     .flatMap((directory) => fs.readdirSync(directory).sort().map((name) => path.join(directory, name)))
-    .concat(fs.readdirSync(here).filter((name) => /^(?:history-|command-runs|projectless)/.test(name)).sort().map((name) => path.join(here, name)));
+    .concat(fs.readdirSync(here).filter((name) => /^(?:history-|command-runs|projectless|session-backups|token-usage-ledger)/.test(name)).sort().map((name) => path.join(here, name)));
   for (const file of files) if (/\.[jt]s$/.test(file)) hash.update(path.basename(file)).update(fs.readFileSync(file));
   return hash.digest("hex").slice(0, 16);
 }

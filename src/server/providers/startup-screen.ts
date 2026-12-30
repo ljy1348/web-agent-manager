@@ -21,7 +21,7 @@ const STARTUP_SCREENS: Record<Provider, StartupScreens> = {
   codex: {
     screens: [
       { kind: "login", title: /^(?:Choose how you want to use Codex|Sign in another way$|Finish signing in via your browser|Preparing device code login|Paste or type your API key|If the link doesn't open automatically)/ },
-      { kind: "setup", title: /^(?:(?:\S )?Signed in with your ChatGPT account|Hooks need review|(?:[›>] )?(?:\d+\. )?Try new model\b)/ },
+      { kind: "setup", title: /^(?:(?:\S )?Signed in with your ChatGPT account|(?:[›>] )?(?:\d+\. )?Try new model\b)/ },
     ],
     footer: /^press \S+ to /i,
   },

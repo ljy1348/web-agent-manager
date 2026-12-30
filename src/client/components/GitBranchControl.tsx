@@ -31,14 +31,18 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
   const [error, setError] = useState("");
   // Git 저장소가 아니면 주기적으로 묻지 않고, 답변이 끝날 때만 다시 확인한다(#160).
   const missing = useRef(false);
+  // 보던 채팅이나 프로젝트를 옮긴 뒤에 온 이전 답은 버린다.
+  const shown = useRef("");
 
   const query = chat?.id ? `?chatId=${chat.id}` : "";
   const otherWorktrees = useMemo(() => (workspace?.worktrees || []).filter((item: Json) => item.path !== workspace?.path), [workspace]);
 
   // 서버에서 실제 checkout 상태를 다시 읽는다. 시작마다 비우지 않아 20초 폴링 때 위젯이 깜빡이지 않는다.
   async function load(): Promise<void> {
+    const asked = `/projects/${projectId}/git/workspace${query}`;
     try {
-      const data = await api(`/projects/${projectId}/git/workspace${query}`);
+      const data = await api(asked);
+      if (shown.current !== asked) return;
       missing.current = isNotRepository(data);
       if (missing.current) { setWorkspace(null); setError(""); return; }
       if (!data || typeof data.path !== "string" || !Array.isArray(data.branches)) {
@@ -50,6 +54,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
       setMode(data.mode || "shared");
       setError("");
     } catch (loadError: any) {
+      if (shown.current !== asked) return;
       // Git 저장소가 아닌 폴더(프로젝트 없는 대화 등)는 오류가 아니므로 위젯을 숨긴다(#122).
       missing.current = isNotRepository(loadError);
       if (missing.current) { setError(""); return; }
@@ -57,7 +62,7 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
     }
   }
 
-  useEffect(() => { missing.current = false; setEditing(false); setWorkspace(null); setError(""); void load(); }, [projectId, chat?.id]);
+  useEffect(() => { shown.current = `/projects/${projectId}/git/workspace${query}`; missing.current = false; setEditing(false); setWorkspace(null); setError(""); void load(); }, [projectId, chat?.id]);
   useEffect(() => { if (missing.current && !chat?.busy) void load(); }, [chat?.busy]);
   // 채팅 터미널 안에서 AI가 직접 git checkout -b 등으로 브랜치를 바꾸면 이 앱의 브랜치 전환 API를
   // 거치지 않아 이 위젯은 그 사실을 알 방법이 없다(실사용 보고: 채팅에서 새 브랜치로 전환해도 GitHub

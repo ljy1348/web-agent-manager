@@ -328,6 +328,15 @@ describe("에이전트 전역 연동 관리", () => {
     expect(fs.existsSync(path.join(fixture.config.homeDir, ".codex"))).toBe(false);
   });
 
+  it("켤 때 없던 CLI가 나중에 설치되면 다음 조회에서 알아본다 (#285)", async () => {
+    const fixture = createFixture(); const installed = new Set<string>();
+    const manager = new AgentIntegrationManager(fixture.config, fixture.database, fakeRuntime(installed, fixture.installedMcp, fixture.calls), fixture.config.homeDir);
+    const agy = async () => (await manager.status()).integrations.find((item) => item.provider === "antigravity")!;
+    expect((await agy()).cliInstalled).toBe(false);
+    installed.add("agy"); expect((await agy()).cliInstalled).toBe(true);
+    const { length } = fixture.calls; await agy(); expect(fixture.calls).toHaveLength(length);
+  });
+
   it("시작 시 실패한 연동 상태를 API 조회마다 다시 실행하지 않는다", async () => {
     const fixture = createFixture();
     const manager = new AgentIntegrationManager(

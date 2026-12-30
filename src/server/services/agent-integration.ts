@@ -193,6 +193,8 @@ export class AgentIntegrationManager {
     // DB 성공 기록과 실제 파일을 가볍게 다시 확인해 맞춘다(CLI는 실행하지 않는다).
     for (const provider of PROVIDERS) {
       if (this.statuses.get(provider)?.ready) continue;
+      // 켤 때 없던 CLI가 그 뒤에 설치됐으면 한 번만 다시 확인한다. 도커의 첫 실행은 agy를 뒤에서 내려받는다(#285).
+      if (!this.statuses.get(provider)?.cliInstalled && this.runtime.findExecutable(PROVIDER_INFO[provider].command)) this.statuses.set(provider, await this.inspectProvider(provider));
       const saved = this.database.prepare("SELECT cli_path, version FROM agent_integration_status WHERE provider = ?")
         .get(provider) as { cli_path: string; version: string | null } | undefined;
       if (saved && this.savedLayoutValid(provider)) {
