@@ -144,7 +144,7 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
     await view.getByText(/같은 계정에서 도는/).scrollIntoViewIfNeeded();
     await page.screenshot({ path: `artifacts/277-targets-${device}.png` });
 
-    const requests = () => sent.filter((line) => line.includes("POST /system/services/restart ")).map((line) => JSON.parse(line.slice(line.indexOf("{"))));
+    const requests = () => sent.filter((line) => line.startsWith("main POST /system/services/restart ")).map((line) => JSON.parse(line.slice(line.indexOf("{"))));
     const row = view.locator("li", { has: page.getByRole("button", { name: `${LONG} 재시작`, exact: true }) }).or(view.locator("li", { has: page.getByRole("group", { name: `${LONG} 재시작 확인` }) }));
     const start = view.getByRole("button", { name: `${LONG} 재시작`, exact: true });
     await start.click();
