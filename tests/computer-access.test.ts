@@ -92,6 +92,15 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
   }, 60_000);
 
+  it("실행한 명령을 그 컴퓨터의 셸 기록에 남기지 않는다 (#350)", async () => {
+    const { service, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "기록"); const { SHELL, HISTFILE } = process.env;
+    cleanups.push(() => { for (const [key, value] of Object.entries({ SHELL, HISTFILE })) if (value === undefined) delete process.env[key]; else process.env[key] = value; });
+    if (!windows) Object.assign(process.env, { SHELL: "/bin/bash", HISTFILE: file });
+    const running = service.command(1, { computer: "윈도우", command: windows ? "(Get-PSReadLineOption).HistorySaveStyle" : "echo $HISTFILE" }); await approve();
+    expect(await running).toMatchObject({ status: "done", output: windows ? "SaveNothing" : "/dev/null" });
+    if (!windows) { await new Promise((resolve) => setTimeout(resolve, 500)); expect(fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "").not.toContain("wam-cmd"); }
+  }, 60_000);
+
   it("화면에 아무것도 적지 않고 오래 도는 명령도 끊기지 않는다", async () => {
     const { service, approve } = await connect("full", { intervalMs: 200, timeoutMs: 700 }); setTerminalBackend("direct");
     const running = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 3; '끝남'" : "sleep 3; echo 끝남" }); await approve(); expect(await running).toMatchObject({ status: "done", output: "끝남" });

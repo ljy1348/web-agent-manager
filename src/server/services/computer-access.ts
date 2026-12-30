@@ -213,7 +213,10 @@ export class ComputerAccessService {
       const send = (message: object): void => socket!.send(JSON.stringify({ shellId: shell.id, ...message }));
       const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
       send({ type: "shell_view", ...SCREEN });
-      for (const until = Date.now() + READY_MS; !closed && Date.now() < until && !(last && Date.now() - last > QUIET_MS);) await pause(100);
+      const ready = async (): Promise<void> => { for (const until = Date.now() + READY_MS; !closed && Date.now() < until && !(last && Date.now() - last > QUIET_MS);) await pause(100); };
+      await ready();
+      // 명령이 사용자의 셸 기록에 남지 않게 이 터미널에서만 기록을 끈다. 켜자마자 적는 셸도 있어 명령보다 먼저 따로 보낸다(#350).
+      if (!closed) { last = 0; send({ type: "shell_input", data: windows ? "Set-PSReadLineOption -HistorySaveStyle SaveNothing\r" : " export HISTFILE=/dev/null\r" }); await ready(); }
       if (closed) throw new Error(`${computer.name}: ${closed} 명령은 실행하지 않았습니다.`);
       send({ type: "shell_input", data: `${wrap(job.command, marker, windows)}\r` });
       const until = Date.now() + job.seconds * 1_000;
