@@ -30,7 +30,7 @@ export type InstallKind = "archive" | "desktop" | "docker" | "source";
 export const LOCAL_BUILD_MODES = ["off", "manual", "auto"] as const;
 export type LocalBuildMode = typeof LOCAL_BUILD_MODES[number];
 
-// rejected는 설치했다가 되돌린 버전이다. 이 컴퓨터에서 만든 앱을 쓰는 동안만 모은다.
+// rejected는 이미 설치해 봐서 저절로 다시 깔지 않을 버전이다. 이 컴퓨터에서 만든 앱을 쓰는 동안만 모은다.
 interface UpdateState { autoPatch: boolean; checkedAt: string | null; released: string[]; policy: UpdatePolicy; localBuilds: LocalBuildMode; rejected: string[] }
 
 export interface UpdateStatus {
@@ -454,7 +454,7 @@ export class SelfUpdateService {
     this.install(patch.version, true);
   }
 
-  // 자동으로 바꾸게 했으면 새로 만든 앱을 작업 중인 채팅이 없을 때 설치한다. 실패했거나 되돌린 버전은 다시 시도하지 않는다(#357).
+  // 자동으로 바꾸게 했으면 새로 만든 앱을 작업 중인 채팅이 없을 때 설치한다. 실패했거나 되돌린 버전, 깔았다가 사용자가 옛 버전으로 내려온 버전은 다시 시도하지 않는다(#357).
   tryAutoLocal(): void {
     if (this.state.localBuilds !== "auto" || this.progress) return;
     this.refreshLocal();
@@ -465,11 +465,11 @@ export class SelfUpdateService {
     this.install(version, true);
   }
 
-  // 설치했다가 되돌린 버전인지 본다. 결과 파일에는 마지막 것만 남으므로, 공개 버전과 만든 앱을 함께 쓸 때 번갈아 되풀이하지 않게 모아 둔다.
+  // 한 번 설치해 본 버전인지 본다. 지금보다 높은 버전만 물으므로, 되돌렸거나 사용자가 옛 버전으로 내려온 것이다. 결과 파일에는 마지막 것만 남으므로, 공개 버전과 만든 앱을 함께 쓸 때 번갈아 되풀이하지 않게 모아 둔다.
   private wasReverted(version: string, lastResult: UpdateResult | null): boolean {
-    const failed = lastResult && !lastResult.ok ? lastResult.to : null;
-    if (failed && this.state.localBuilds !== "off" && !this.state.rejected.includes(failed)) this.saveState({ rejected: [...this.state.rejected, failed].slice(-20) });
-    return failed === version || this.state.rejected.includes(version);
+    const tried = lastResult?.to ?? null;
+    if (tried && this.state.localBuilds !== "off" && !this.state.rejected.includes(tried)) this.saveState({ rejected: [...this.state.rejected, tried].slice(-20) });
+    return tried === version || this.state.rejected.includes(version);
   }
 
   start(): void {

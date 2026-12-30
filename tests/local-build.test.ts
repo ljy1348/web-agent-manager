@@ -176,6 +176,9 @@ describe("이 컴퓨터에서 만든 앱으로 업데이트 (#357)", () => {
     writeUpdateResult(dataDir, { from: "1.0.0-preview.70", to: FIRST }, "되돌림");
     const reverted = again().service; reverted.tryAutoLocal();
     expect(reverted.status().progress).toBeNull();
+    // 잘 깔렸어도 사용자가 옛 버전으로 내려왔으면 저절로 다시 올리지 않는다.
+    writeUpdateResult(dataDir, { from: "1.0.0-preview.70", to: FIRST }, null);
+    const lowered = again().service; lowered.tryAutoLocal(); expect(lowered.status().progress).toBeNull();
     // 이어서 공개 미리보기도 실패해 마지막 결과를 덮어쓴 경우.
     writeUpdateResult(dataDir, { from: "1.0.0-preview.70", to: "1.0.0-preview.71" }, "되돌림");
     const later = again(); later.service.setAutoPatch(true); await later.service.check();
