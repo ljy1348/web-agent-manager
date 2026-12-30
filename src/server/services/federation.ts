@@ -307,6 +307,8 @@ export class FederationService {
     let socket!: WebSocket;
     await this.vault.withSecret(node.token_credential_id, `federation-ws:${nodeId}`, async (token) => { socket = this.upstream(node, token, tunnel); });
     this.sockets.add(socket); socket.once("close", () => this.sockets.delete(socket));
+    // 그 컴퓨터는 55초 동안 답이 없는 연결을 끊는다. 화면은 스스로 답하지만 여기에는 화면이 없으므로, 오래 조용한 명령이 끊기지 않게 대신 답한다(#338).
+    socket.on("message", (raw) => { if (String(raw).startsWith('{"type":"ping"')) socket.send('{"type":"pong"}'); });
     await new Promise<void>((resolve, reject) => { socket.once("open", resolve); socket.once("error", reject); socket.once("close", () => reject(new Error("컴퓨터와 연결이 끊겼습니다."))); });
     return socket;
   }

@@ -33,10 +33,10 @@ function folder(): { root: string; config: AppConfig; database: ReturnType<typeo
 }
 
 // 실제 HTTP와 웹소켓으로 이은 두 대. 다른 컴퓨터는 지금 있는 API만 쓴다.
-async function connect(access = "full") {
+async function connect(access = "full", heartbeat?: { intervalMs: number; timeoutMs: number }) {
   const pc = folder(); const moved = { path: "" }; const app = express(); const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)); const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  const realtime = new RealtimeHub(server, pc.database, url);
+  const realtime = new RealtimeHub(server, pc.database, url, heartbeat);
   const shells = new ChatShellService({ database: pc.database, transport: realtime, capacity: () => ({ cpuCores: 2 }) }); realtime.setShellHandlers(shells);
   app.use(express.json()); app.use(authenticateFederationAgent(pc.database)); app.use("/api", requireAuth, requireCsrf); app.use("/api", createShellRouter(shells));
   app.get("/api/chats", (_request, response) => response.json({ chats: [{ id: 1, title: "멈춘 채팅", project_name: "a", provider: "codex", status: "running", busy: 1, last_error: null, secret: "x" }] }));
@@ -90,6 +90,11 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const gone = new AbortController(); const lost = service.command(1, request, gone.signal); await approve(); gone.abort(); await lost;
     expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
+  }, 60_000);
+
+  it("화면에 아무것도 적지 않고 오래 도는 명령도 끊기지 않는다", async () => {
+    const { service, approve } = await connect("full", { intervalMs: 200, timeoutMs: 700 }); setTerminalBackend("direct");
+    const running = service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 3; '끝남'" : "sleep 3; echo 끝남" }); await approve(); expect(await running).toMatchObject({ status: "done", output: "끝남" });
   }, 60_000);
 
   it("깨진 메시지가 와도 메인이 꺼지지 않고, 터미널을 닫지 못했으면 멈췄다고 하지 않는다", async () => {
