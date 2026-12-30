@@ -24,6 +24,9 @@ const DEFAULT_SECONDS = 60;
 const MAX_SECONDS = 600;
 const MAX_COMMAND = 4_000;
 const MAX_CONTENT = 60_000;
+// POSIX 명령의 결과로 돌려주는 양. 나눠 받으라고 안내하는 크기는 줄바꿈이 더해져도 넘지 않게 작게 둔다.
+const TAIL_BYTES = 48_000;
+const CHUNK_BYTES = 40_000;
 const SCREEN = { cols: 400, rows: 200 };
 const SCROLLBACK = 10_000;
 // 새 터미널의 첫 출력이 이만큼 멈추면 명령을 받을 준비가 된 것으로 본다.
@@ -332,8 +335,8 @@ export class ComputerAccessService {
       const until = Date.now() + job.seconds * 1_000;
       while (!closed && Date.now() < until) {
         await pause(200);
-        const { ended, code, text } = between(screen.logicalText(), marker);
-        if (ended) return result = { status: "done", computer: computer.name, exitCode: code, output: clean(text) };
+        const { ended, code, text, omitted = 0 } = between(screen.logicalText(), marker);
+        if (ended) return result = { status: "done", computer: computer.name, exitCode: code, output: clean(text), ...shortened(omitted + Math.max(0, maskSecrets(text).length - MAX_CONTENT)) };
       }
       const output = clean(job.output());
       if (closed) return result = { status: "unknown", computer: computer.name, output, message: `${closed} 명령이 끝났는지는 확인하지 못했습니다.` };
@@ -350,16 +353,21 @@ export class ComputerAccessService {
 // 비밀값을 가리고 뒤쪽만 남긴다.
 function clean(text: string): string { return maskSecrets(text).slice(-MAX_CONTENT); }
 
+// 앞부분을 뺐으면 알린다. 말없이 빼면 나눠 받은 파일이 깨진 까닭을 알 수 없다(#375).
+function shortened(omitted: number): Result {
+  return omitted ? { omitted, message: `출력이 길어 앞부분 약 ${omitted.toLocaleString("en-US")}바이트를 뺐습니다. output에는 뒤쪽만 있습니다. 앞부분도 필요하면 파일에 적어 두고 한 번에 ${CHUNK_BYTES.toLocaleString("en-US")}바이트 이하로 나눠 받으세요.` } : {};
+}
+
 // 명령을 한 줄로 감싼다. 표시를 둘로 나눠 적어, 입력한 줄이 화면에 보여도 결과로 읽지 않는다.
 // tmux는 대체 화면 높이(200줄)를 넘는 앞 출력을 밀어내므로, POSIX 셸은 실행 중 화면 출력과 함께 끝난 뒤 뒤쪽 48KB를 base64(165줄 이내)로 한 번 더 찍는다.
 export function wrap(command: string, marker: string, windows: boolean): string {
   const encoded = Buffer.from(command, "utf8").toString("base64");
   if (windows) return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;('WAM-'+'BEGIN ${marker}');$global:LASTEXITCODE=0;try{& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')))) 2>&1|Out-String -Width 390 -Stream}catch{$global:LASTEXITCODE=1;$_|Out-String -Stream};('WAM-'+'END ${marker} '+$LASTEXITCODE)`;
-  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); printf "\\nWAM-%s\\n" "DATA ${marker}"; tail -c 48000 "$f" | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
+  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); printf "\\nWAM-%s %s\\n" "DATA ${marker}" "$(($(wc -c <"$f")))"; tail -c ${TAIL_BYTES} "$f" | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
 }
 
 // 화면 글에서 명령의 결과만 꺼낸다.
-export function between(text: string, marker: string): { text: string; ended: boolean; code: number | null } {
+export function between(text: string, marker: string): { text: string; ended: boolean; code: number | null; omitted?: number } {
   const end = new RegExp(`^WAM-END ${marker} ?(-?\\d*)`, "m").exec(text);
   const code = end?.[1] ? Number(end[1]) : null;
   if (end) {
@@ -368,7 +376,8 @@ export function between(text: string, marker: string): { text: string; ended: bo
     if (dataAt >= 0) {
       const nl = beforeEnd.indexOf("\n", dataAt);
       const b64 = (nl >= 0 ? beforeEnd.slice(nl + 1) : "").replace(/\s+/g, "");
-      return { text: Buffer.from(b64, "base64").toString("utf8").trim(), ended: true, code };
+      const total = Number(/^\S+ \S+ (\d+)/.exec(beforeEnd.slice(dataAt))?.[1] ?? 0);
+      return { text: Buffer.from(b64, "base64").toString("utf8").trim(), ended: true, code, omitted: Math.max(0, total - TAIL_BYTES) };
     }
     const start = beforeEnd.lastIndexOf(`WAM-BEGIN ${marker}`);
     const rest = start < 0 ? beforeEnd : beforeEnd.slice(beforeEnd.indexOf("\n", start) + 1 || beforeEnd.length);

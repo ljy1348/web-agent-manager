@@ -198,6 +198,13 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     await expect(service.command(1, { computer: "윈도우", command: "echo x" })).rejects.toThrow("상태만 볼 수 있게"); expect(service.approval(1)).toBeNull();
   });
 
+  // 말없이 빼면 나눠 받은 파일이 깨진 까닭을 알 수 없다(#375).
+  it.skipIf(process.platform === "win32")("긴 결과의 앞부분을 빼면 얼마나 뺐는지 알리고, 안내한 크기로 나누면 빠지지 않는다", async () => {
+    const { service, approve } = await connect(); const run = (bytes: number): Promise<any> => service.command(1, { computer: "윈도우", command: `head -c ${bytes} /dev/zero | tr '\\0' a | fold -w 1000` });
+    const long = run(50_000); await approve("always"); const cut = await long; expect(cut).toMatchObject({ status: "done", omitted: 2_049, message: expect.stringContaining("2,049") }); expect(cut.output.replace(/\s/g, "").length).toBeLessThan(48_000);
+    const whole = await run(40_000); expect(whole.omitted).toBeUndefined(); expect(whole.message).toBeUndefined(); expect(whole.output.replace(/\s/g, "")).toHaveLength(40_000);
+  }, 60_000);
+
   it("입력한 줄이 화면에 보여도 결과로 읽지 않는다", () => {
     const id = crypto.randomBytes(6).toString("hex");
     for (const os of [true, false]) { const line = wrap("echo '안녕'\necho 2", id, os); expect(line).not.toMatch(/[\n안]/); expect(between(`PS> ${line}`, id)).toEqual({ text: "", ended: false, code: null }); }
