@@ -308,8 +308,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     for (const field of ["#pw", "#sms"]) await expect(type(field, "1234")).rejects.toThrow("직접 입력"); expect([await page.inputValue("#pw"), await page.inputValue("#sms")]).toEqual(["", "777"]);
     // 이름표로만 무엇인지 알 수 있는 칸의 값도 AI에게 보이지 않는다.
     const { content } = await service.agentRead(1, false); expect(content).not.toContain("5555"); expect(content).not.toContain("777");
-    // 사진에도 보이지 않는다. 글자 수가 같으면 무엇을 적었든 같은 사진이다.
-    const shot = async (value: string) => { await page.evaluate((text: string) => { (document.querySelector("#long") as HTMLInputElement).value = text; }, value); return (await service.agentRead(1, true)).image!.data; };
+    // 사진에도 보이지 않는다. 글자 수가 같으면 무엇을 적었든 같은 사진이다(깜빡이는 커서는 치운다).
+    const shot = async (value: string) => { await page.evaluate((text: string) => { (document.activeElement as HTMLElement).blur(); (document.querySelector("#long") as HTMLInputElement).value = text; }, value); return (await service.agentRead(1, true)).image!.data; };
     expect(await shot("1111")).toBe(await shot("8888")); expect(await page.evaluate(() => document.querySelector("#long")!.getAttribute("style") || "")).toBe("");
     await type("#mail", "a@example.com"); expect(await page.inputValue("#mail")).toBe("a@example.com");
   }, 60_000);
