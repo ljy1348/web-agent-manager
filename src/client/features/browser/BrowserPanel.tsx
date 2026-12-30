@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Ellipsis, Globe, Hand, Plus, RotateCw, X } from "lucide-react";
-import type { BrowserInput, BrowserPick, BrowserState } from "../../../shared/browser";
+import type { BrowserInput, BrowserPick, BrowserScroll, BrowserState } from "../../../shared/browser";
 import { api } from "../../api";
 import { ActionMenu } from "../../components/ActionMenu";
 import { sendScreen, useScreenLink } from "../../lib/direct-socket";
@@ -13,7 +13,7 @@ import { BrowserPickForm, BrowserProblemList, BrowserSizeSelect, BrowserTools, t
 import "./browser-panel.css";
 
 type Send = (message: Record<string, unknown>) => void;
-interface Frame { data: string; width: number; height: number; scrollY?: number; scrollMax?: number }
+interface Frame { data: string; width: number; height: number; scrollY?: number; page?: string }
 
 // 채팅의 브라우저 상태를 받아 온다. 같은 프로젝트의 다른 채팅에서 바뀐 것도 함께 반영한다(#288).
 export function useChatBrowser(chatId: number | undefined, projectId: number | undefined, socket: WebSocket | null, enabled: boolean): { state: BrowserState | null; setState: (state: BrowserState) => void } {
@@ -67,6 +67,8 @@ export function BrowserRequests({ chatId, state, onState }: { chatId: number; st
   </div>;
 }
 
+// 서버가 밀려 답하지 못한 휠이 이보다 쌓이면 더 미끄러지지 않는다. 쌓인 만큼 손을 뗀 뒤에도 굴러간다.
+const MAX_PENDING = 25;
 const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 
 // 손가락으로 쓰는 화면인지. 이때는 페이지의 입력칸을 눌러도 자판이 뜨지 않아 따로 쓰는 칸이 필요하다.
@@ -112,7 +114,16 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
       send({ type: "browser_view", width, height, scale: window.devicePixelRatio, touch: touchScreen() });
     };
     const receive = (event: MessageEvent): void => {
-      if (typeof event.data !== "string" || !event.data.startsWith('{"type":"browser_frame"')) return;
+      if (typeof event.data !== "string") return;
+      if (event.data.startsWith('{"type":"browser_scroll"')) {
+        const { payload } = JSON.parse(event.data) as { payload: BrowserScroll & { chatId: number } };
+        if (payload.chatId !== chatId) return;
+        follow.current.settle(payload, performance.now());
+        // 아무것도 굴러가지 않는 곳이면 미끄러지지 않는다.
+        if (!payload.moved) glide.current.stop();
+        return;
+      }
+      if (!event.data.startsWith('{"type":"browser_frame"')) return;
       const { payload } = JSON.parse(event.data) as { payload: Frame & { chatId: number; id?: number } };
       if (payload.chatId !== chatId) return;
       send({ type: "browser_ack", id: payload.id });
@@ -136,9 +147,9 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
     if (!image.current) await new Promise((resolve) => requestAnimationFrame(resolve));
     if (!image.current) return;
     const target = canvas.current ??= new FrameCanvas(image.current);
-    if (!await target.load(next.data, next.scrollY === undefined ? undefined : next.scrollY / next.height).catch(() => false) || canvas.current !== target) return;
+    if (!await target.load(next.data, next.scrollY === undefined ? undefined : next.scrollY / next.height, next.page).catch(() => false) || canvas.current !== target) return;
     frameRef.current = next;
-    follow.current.frame(next, performance.now());
+    if (follow.current.frame(next)) glide.current.stop();
     paint();
   }
 
@@ -147,7 +158,7 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
     cancelAnimationFrame(painting.current); painting.current = 0;
     const now = performance.now(); const { x, y } = wheel.current;
     const move = glide.current.step(now);
-    if (move) { if (follow.current.ended(move.dy)) glide.current.stop(); else push(x, y, move.dx, move.dy); }
+    if (move) { if (follow.current.ended(move.dy) || follow.current.pending > MAX_PENDING) glide.current.stop(); else push(x, y, move.dx, move.dy); }
     const shift = follow.current.shift(now);
     canvas.current?.draw(shift / (frameRef.current?.height || 1));
     if (move || shift) painting.current = requestAnimationFrame(paint);
@@ -182,7 +193,7 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
   }
   // 원격 페이지의 좌표로 굴린다.
   function push(x: number, y: number, dx: number, dy: number): void {
-    const pending = wheel.current; follow.current.sent(dy, performance.now());
+    const pending = wheel.current; follow.current.add(dy);
     Object.assign(pending, { x, y }); pending.dx += dx; pending.dy += dy;
     // 처음 것은 바로 보내고, 이어지는 것만 묶어 보낸다(#366).
     if (!pending.timer) flushScroll();
@@ -191,7 +202,7 @@ function BrowserScreen({ chatId, socket: main, typing, onPick, marked }: { chatI
   function flushScroll(): void {
     const pending = wheel.current; pending.timer = 0;
     if (!pending.dx && !pending.dy) return;
-    input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy }); pending.dx = 0; pending.dy = 0;
+    input({ kind: "wheel", x: pending.x, y: pending.y, dx: pending.dx, dy: pending.dy, id: follow.current.flush(performance.now()) }); pending.dx = 0; pending.dy = 0;
     pending.timer = window.setTimeout(flushScroll, 40);
   }
   function press(type: "down" | "up", clientX: number, clientY: number, button: "left" | "right" | "middle" = "left"): void {
@@ -297,7 +308,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
     setBusy(true); setError("");
     try {
-      const payload = path === "open" ? { ...body, language } : body;
+      // 휴대폰이나 태블릿에서 새로 켜면 처음부터 그 기기에 맞는 페이지를 열게 한다(#370).
+      const payload = path === "open" ? { ...body, language, ...(touchScreen() ? { device: Math.min(window.screen.width, window.screen.height) < 600 ? "phone" : "tablet" } : {}) } : body;
       const result = await api(`/chats/${chatId}/browser/${path}`, { method, body: payload && JSON.stringify(payload) });
       if (result?.browser) onState(result.browser);
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }

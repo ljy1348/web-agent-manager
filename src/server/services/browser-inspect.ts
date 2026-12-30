@@ -1,4 +1,4 @@
-import type { CdpConsoleMessage, CdpPage, CdpRequest, CdpResponse } from "./browser-cdp";
+import type { CdpConsoleMessage, CdpPage, CdpRequest, CdpResponse, DeviceKind } from "./browser-cdp";
 import { withoutQueries, withoutQuery, type BrowserDevice, type BrowserPick, type BrowserProblem, type BrowserViewport } from "../../shared/browser";
 import { TextError } from "../core/text-error";
 
@@ -21,6 +21,22 @@ export function parseDevice(value: unknown): BrowserDevice {
 
 // 태블릿 배치로 볼 만한 가장 좁은 폭
 const TABLET_WIDTH_MIN = 600;
+
+// 고른 크기에서 사이트에 알릴 기기
+export function deviceKind(device: BrowserDevice): DeviceKind { return device === "phone" || device === "tablet" ? device : null; }
+
+// 페이지 안에서 돌며 지금 굴러간 위치를 화면의 픽셀로 읽는다(#369). wait면 방금 보낸 휠이 그려진 뒤에 읽는다.
+// other는 그 자리의 안쪽 칸과 가로로 굴러간 양이고, inside는 안쪽 틀 위라 굴러갔는지 알 수 없다는 뜻이다.
+export async function probeScroll({ x, y, wait }: { x: number; y: number; wait: boolean }): Promise<{ y: number; max: number; other: number; inside: boolean; scale: number; changes: boolean }> {
+  if (wait) await Promise.race([new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))), new Promise((done) => setTimeout(done, 150))]);
+  const root = document.scrollingElement; const scale = window.visualViewport?.scale ?? 1; const focused = document.activeElement;
+  let other = window.scrollX; const at = document.elementFromPoint(x / scale, y / scale);
+  for (let item = at; item && item !== root; item = item.parentElement) other += item.scrollTop + item.scrollLeft;
+  return {
+    y: window.scrollY * scale, max: root ? (root.scrollHeight - root.clientHeight) * scale : 0, other, inside: at?.tagName === "IFRAME", scale,
+    changes: focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number",
+  };
+}
 
 // 고른 기기와 보고 있는 칸으로 페이지에 줄 크기를 정한다.
 export function pageSize(device: BrowserDevice, viewport: BrowserViewport): BrowserViewport & { mobile: boolean } {

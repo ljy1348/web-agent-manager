@@ -1,54 +1,76 @@
-// 원격 브라우저를 굴릴 때 새 장면을 기다리지 않고 지금 그림을 먼저 민다(#369).
-// 보낸 만큼에서 장면에 이미 나타난 만큼을 뺀 것이 ahead이고, 장면이 오면 그만큼 줄어든다.
+import type { BrowserScroll } from "../../../shared/browser";
 
-// 굴렸는데 이만큼 지나도 장면이 움직이지 않으면 페이지가 굴러가지 않는 것이다(안쪽 칸, 끝, 굴리기를 막은 페이지).
-const STUCK_MS = 400;
+// 원격 브라우저를 굴릴 때 새 장면을 기다리지 않고 지금 그림을 먼저 민다(#369).
+// 휠마다 번호를 붙여 보내고, 서버는 그것을 처리한 뒤 실제로 굴러간 위치를 알려 준다.
+// 가야 할 곳(goal)은 마지막으로 들은 위치에 아직 답이 오지 않은 휠을 더한 것이고, 지금 장면의 위치와의 차이만큼 민다.
+
+// 이보다 가까우면 도착한 것이다. 크롬은 위치를 소수로 주고 장면에서는 조금 어긋난다.
+const ARRIVED = 1.5;
 // 그림 밖은 아직 모르는 부분이라 빈칸으로 보인다. 화면의 이 비율까지만 먼저 민다.
 const MAX_AHEAD = 0.25;
+// 답이 이만큼 오지 않으면 잃은 것으로 본다(연결이 바뀜).
+const LOST_MS = 3_000;
+// 다 굴러갔는데 장면이 오지 않는 채로 이만큼 지나면 그 장면이 지금 화면이다.
+const QUIET_MS = 1_000;
 
 export class ScrollFollow {
-  private y = 0;
-  private max = Infinity;
-  private height = 0;
-  private ahead = 0;
-  // 페이지가 실제로 굴러가는 것을 장면에서 본 뒤에만 먼저 민다.
+  private page: string | undefined;
+  // 지금 장면의 위치와 높이
+  private y = 0; private height = 0;
+  private settled = 0; private settledAt = 0; private max = Infinity;
+  private waiting: Array<{ id: number; dy: number; at: number }> = []; private unsent = 0;
+  // 페이지가 실제로 굴러가는 것을 들은 뒤에만 먼저 민다. 안쪽 칸만 굴러가거나 굴리기를 막은 페이지일 수 있다.
   private trusted = false;
-  private waitingSince = 0;
+  // 같은 채팅을 보는 다른 화면의 번호와 겹치지 않게 한다.
+  private lastId = Math.floor(Math.random() * 1e12);
 
-  // 굴리기를 보냈다.
-  sent(dy: number, now: number): void {
-    if (!dy) return;
-    if (!this.ahead) this.waitingSince = now;
-    this.ahead += dy;
-    this.clamp();
+  // 굴렸다. flush가 모아서 보낸다.
+  add(dy: number): void { this.unsent += dy; }
+
+  // 모인 것을 보낸다. 휠에 붙일 번호를 준다.
+  flush(now: number): number { this.waiting.push({ id: this.lastId += 1, dy: this.unsent, at: now }); this.unsent = 0; return this.lastId; }
+
+  // 답을 기다리는 휠의 수
+  get pending(): number { return this.waiting.length; }
+
+  // 새 장면이 왔다. 다른 문서로 바뀌었으면 앞의 것을 모두 버리고 true를 준다. 옛 버전의 서버는 위치를 주지 않으므로 그때는 밀지 않는다.
+  frame(frame: { height: number; scrollY?: number; page?: string }): boolean {
+    const before = this.y; const changed = frame.page !== this.page; this.page = frame.page;
+    this.y = frame.scrollY ?? 0; this.height = frame.height;
+    if (changed || frame.scrollY === undefined) { this.forget(); this.max = Infinity; return changed; }
+    // 다 굴러간 뒤 페이지가 스스로 옮겨 가야 할 곳에서 멀어지면 그것을 따른다.
+    const left = Math.abs(this.y - this.settled);
+    if (this.idle() && (left < ARRIVED || this.y !== before && left > Math.abs(before - this.settled))) this.settled = this.y;
+    return false;
   }
 
-  // 새 장면이 왔다. 옛 버전의 서버는 위치를 주지 않으므로 그때는 밀지 않는다.
-  frame(frame: { height: number; scrollY?: number; scrollMax?: number }, now: number): void {
-    if (frame.scrollY === undefined) { this.trusted = false; this.ahead = 0; return; }
-    const moved = frame.scrollY - this.y;
-    this.y = frame.scrollY; this.height = frame.height; this.max = frame.scrollMax === undefined ? Infinity : Math.max(frame.scrollMax, frame.scrollY);
-    if (!moved) return;
-    this.trusted = true; this.waitingSince = now;
-    const left = this.ahead - moved;
-    // 보낸 것보다 더 움직였으면 페이지가 스스로 옮긴 것이다.
-    this.ahead = Math.sign(left) === Math.sign(this.ahead) ? left : 0;
-    this.clamp();
+  // 휠 하나를 처리한 뒤의 위치를 들었다. 다른 화면이 굴린 것이면 버린다.
+  settle({ id, page, from, y, max }: BrowserScroll, now: number): void {
+    const at = this.waiting.findIndex((item) => item.id === id);
+    if (at < 0 || page !== this.page) return;
+    this.max = max;
+    const wanted = this.walk(from, this.waiting.splice(0, at + 1));
+    if (Math.abs(y - from) >= ARRIVED) this.trusted = true; else if (Math.abs(wanted - from) >= ARRIVED) this.trusted = false;
+    this.settled = y; this.settledAt = now;
   }
 
   // 지금 그림을 위로 밀 양(원격 페이지의 픽셀)
   shift(now: number): number {
-    if (this.ahead && now - this.waitingSince > STUCK_MS) { this.ahead = 0; this.trusted = false; }
-    if (!this.trusted) return 0;
-    const limit = this.height * MAX_AHEAD;
-    return Math.max(-limit, Math.min(limit, this.ahead));
+    if (this.waiting.length && now - this.waiting[0].at > LOST_MS) this.forget();
+    if (this.idle() && now - this.settledAt > QUIET_MS) this.settled = this.y;
+    const ahead = this.goal() - this.y; const limit = this.height * MAX_AHEAD;
+    if (!this.trusted || this.idle() && Math.abs(ahead) < ARRIVED) return 0;
+    return Math.max(-limit, Math.min(limit, ahead));
   }
 
   // 그쪽으로 더 굴러갈 곳이 없는지
-  ended(dy: number): boolean { return this.trusted && (dy > 0 ? this.y + this.ahead >= this.max : this.y + this.ahead <= 0); }
+  ended(dy: number): boolean { return dy !== 0 && this.trusted && (dy > 0 ? this.goal() >= this.max - ARRIVED : this.goal() <= 0); }
 
-  // 페이지의 처음과 끝을 넘겨 밀지 않는다.
-  private clamp(): void { this.ahead = Math.max(-this.y, Math.min(this.max - this.y, this.ahead)); }
+  private idle(): boolean { return !this.waiting.length && !this.unsent; }
+  private goal(): number { return this.walk(this.settled, [...this.waiting, { dy: this.unsent }]); }
+  // 페이지의 처음과 끝을 넘기지 않고 차례로 굴린다.
+  private walk(from: number, moves: Array<{ dy: number }>): number { return moves.reduce((y, { dy }) => Math.max(0, Math.min(this.max, y + dy)), from); }
+  private forget(): void { this.waiting = []; this.settled = this.y; this.trusted = false; }
 }
 
 // 튕긴 뒤 속도가 1/e로 줄어드는 시간. 휴대폰 브라우저와 비슷하게 맞췄다.

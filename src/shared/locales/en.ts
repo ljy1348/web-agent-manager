@@ -2128,6 +2128,7 @@ export default {
   "새로 쓴 토큰 {count}": "New tokens {count}",
   "새로고침": "Refresh",
   "새로고침 중…": "Refreshing…",
+  "새로고침하면 고른 화면 크기에 맞는 페이지가 열립니다. 쓰던 내용이 사라질 수 있어 저절로 열지 않았습니다.": "Refresh to open the page made for the selected screen size. It was not reopened automatically because your input could be lost.",
   "색상 테마를 바꿉니다.": "Change the color theme.",
   "생길 수 있는 일: {text}": "What could happen: {text}",
   "생성": "Create",

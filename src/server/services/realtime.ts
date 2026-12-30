@@ -16,7 +16,7 @@ import { PeerScreen, type ScreenSocket } from "./direct-screen";
 import type { DirectTransport } from "./direct-transport";
 import { isTunnelSocket } from "./tunnel-uplink";
 import type { ShellState } from "../../shared/shells";
-import { parseBrowserInput, type BrowserInput, type BrowserState, type BrowserViewport } from "../../shared/browser";
+import { parseBrowserInput, type BrowserInput, type BrowserScroll, type BrowserState, type BrowserViewport } from "../../shared/browser";
 
 // 시청자마다 따로 세는 장면. sent는 보냈지만 봤다는 답이 없는 장면이고, latest는 자리가 나면 보낼 가장 새 장면이다.
 // window는 답을 기다리지 않고 이어 보낼 장수, base는 요즘 가장 빨랐던 답의 시간이다.
@@ -130,8 +130,8 @@ const FRAME_ROUND = 5;
 // 화면이 움직이는 동안 이 간격으로, 실제 회선에서 장면이 얼마나 갔는지 로그에 남긴다.
 const FRAME_NOTE_MS = 10_000;
 // still은 화면이 멎은 뒤에 보내는 선명한 장면이다. 앞의 장면이 모두 간 뒤에만 보내 움직임을 막지 않는다.
-// scrollY와 scrollMax는 페이지가 굴러간 위치와 끝이다. 화면이 새 장면을 기다리지 않고 먼저 밀 때 쓴다(#369).
-export interface BrowserFrame { data: string; width: number; height: number; still?: boolean; scrollY?: number; scrollMax?: number }
+// scrollY는 이 장면에서 page 문서가 굴러간 위치다. 화면이 새 장면을 기다리지 않고 먼저 밀 때 쓴다(#369).
+export interface BrowserFrame { data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string }
 
 export interface BrowserHandlers {
   view(chatId: number, viewport: BrowserViewport): void;
@@ -330,6 +330,13 @@ export class RealtimeHub {
   shellState(payload: ShellState): void { this.sendToAdmins("shell_state", payload); }
 
   // 열린 주소와 승인 요청이 실려 있어 관리자에게만 보낸다.
+  // 휠을 처리한 뒤의 위치를 그 브라우저를 보는 화면에 장면과 같은 길로 보낸다(#369).
+  browserScroll(chatIds: ReadonlySet<number>, payload: BrowserScroll): void {
+    for (const client of this.clients) {
+      if (client.browserChatId && chatIds.has(client.browserChatId) && this.isUsable(client)) this.screenSocket(client).send(JSON.stringify({ type: "browser_scroll", payload: { chatId: client.browserChatId, ...payload } }));
+    }
+  }
+
   browserState(payload: BrowserState): void { this.sendToAdmins("browser_state", payload); }
 
   private sendToAdmins(type: string, payload: unknown): void {

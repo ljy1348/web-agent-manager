@@ -4,32 +4,57 @@ import { Glide, ScrollFollow } from "../src/client/features/browser/scroll-follo
 
 // 원격 브라우저가 손가락을 바로 따라오고 미끄러지는지 확인한다(#369).
 describe("새 장면을 기다리지 않고 먼저 밀기", () => {
-  const frame = (scrollY: number, scrollMax = 5_000) => ({ height: 800, scrollY, scrollMax });
-  // 페이지가 굴러가는 것을 한 번 본 상태로 만든다.
-  function ready(at = 1_000, max = 5_000): ScrollFollow { const follow = new ScrollFollow(); follow.frame(frame(at - 1, max), 0); follow.frame(frame(at, max), 0); return follow; }
+  const frame = (scrollY: number, page = "a") => ({ height: 800, scrollY, page });
+  const send = (follow: ScrollFollow, dy: number, now: number): number => { follow.add(dy); return follow.flush(now); };
+  const settle = (follow: ScrollFollow, id: number, from: number, y: number, now: number, max = 5_000): void => follow.settle({ id, page: "a", from, y, max, moved: true }, now);
+  // 페이지가 굴러가는 것을 한 번 들은 상태로 만든다.
+  function ready(at = 1_000, max = 5_000): ScrollFollow { const follow = new ScrollFollow(); follow.frame(frame(at - 10)); settle(follow, send(follow, 10, 0), at - 10, at, 0, max); follow.frame(frame(at)); expect(follow.shift(0)).toBe(0); return follow; }
 
   it("보낸 만큼 바로 밀고, 장면이 따라온 만큼 되돌린다", () => {
-    const follow = ready(); follow.sent(60, 10); follow.sent(40, 20);
-    expect(follow.shift(20)).toBe(100);
-    follow.frame(frame(1_060), 100); expect(follow.shift(100)).toBe(40);
-    follow.frame(frame(1_100), 140); expect(follow.shift(140)).toBe(0);
+    const follow = ready(); const first = send(follow, 60, 10); follow.add(40); expect(follow.shift(20)).toBe(100);
+    const second = follow.flush(30); settle(follow, first, 1_000, 1_060, 60); expect(follow.shift(60)).toBe(100);
+    follow.frame(frame(1_060)); expect(follow.shift(100)).toBe(40);
+    settle(follow, second, 1_060, 1_100, 110); expect(follow.shift(110)).toBe(40); follow.frame(frame(1_100)); expect(follow.shift(140)).toBe(0);
     // 방향을 바꿔도 그림이 튀지 않는다.
-    follow.sent(50, 200); follow.sent(-80, 210); expect(follow.shift(210)).toBe(-30);
+    follow.add(50); follow.add(-80); expect(follow.shift(210)).toBe(-30);
+  });
+
+  it("소수로 굴러가 조금 어긋나도 다음 손짓을 바로 따라간다", () => {
+    const follow = ready();
+    for (let turn = 0, y = 1_000; turn < 20; turn += 1) {
+      const now = turn * 2_000; const from = y; const id = send(follow, 33.7, now); expect(follow.shift(now), `${turn}번째`).toBeCloseTo(33.7, 0);
+      y = Math.round((y + 33.7) * 4) / 4; settle(follow, id, from, y, now + 50); follow.frame(frame(Math.round(y * 2) / 2)); expect(follow.shift(now + 60)).toBe(0);
+    }
+  });
+
+  it("답이 늦어도 되돌아가지 않고, 굴러가지 않는 곳이라고 들으면 바로 되돌린다", () => {
+    const late = ready(); const id = send(late, 100, 10); expect(late.shift(2_500)).toBe(100); settle(late, id, 1_000, 1_100, 2_500); expect(late.shift(2_510)).toBe(100);
+    const stuck = ready(); settle(stuck, send(stuck, 100, 10), 1_000, 1_000, 60); expect(stuck.shift(60)).toBe(0);
+    // 그 뒤에는 다시 굴러가는 것을 들을 때까지 밀지 않는다.
+    const next = send(stuck, 100, 70); expect(stuck.shift(80)).toBe(0); settle(stuck, next, 1_000, 1_100, 100); send(stuck, 20, 110); expect(stuck.shift(110)).toBe(120);
+    // 연결이 바뀌어 답을 영영 받지 못하면 버린다.
+    const lost = ready(); send(lost, 100, 10); expect(lost.shift(4_000)).toBe(0);
   });
 
   it("페이지의 처음과 끝을 넘지 않고, 빈칸이 화면의 4분의 1을 넘지 않는다", () => {
-    const top = ready(20); top.sent(-300, 10); expect(top.shift(10)).toBe(-20); expect(top.ended(-1)).toBe(true); expect(top.ended(1)).toBe(false);
-    const end = ready(4_970); end.sent(300, 10); expect(end.shift(10)).toBe(30); expect(end.ended(1)).toBe(true);
-    const far = ready(); far.sent(900, 10); expect(far.shift(10)).toBe(200);
+    const top = ready(20); top.add(-300); expect(top.shift(10)).toBe(-20); expect(top.ended(-1)).toBe(true); expect(top.ended(1)).toBe(false);
+    // 맨 위에서 가로로만 굴리는 것은 끝이 아니다.
+    expect(top.ended(0)).toBe(false);
+    const end = ready(4_970); end.add(300); expect(end.shift(10)).toBe(30); expect(end.ended(1)).toBe(true);
+    const far = ready(); far.add(900); expect(far.shift(10)).toBe(200);
   });
 
-  it("굴러가지 않는 자리와 위치를 주지 않는 옛 서버에서는 밀지 않는다", () => {
-    const fresh = new ScrollFollow(); fresh.frame(frame(0), 0); fresh.sent(100, 10); expect(fresh.shift(10)).toBe(0);
-    const stuck = ready(); stuck.sent(100, 10); expect(stuck.shift(300)).toBe(100); expect(stuck.shift(500)).toBe(0);
-    stuck.sent(100, 600); expect(stuck.shift(600)).toBe(0);
-    const old = ready(); old.frame({ height: 800 }, 5); old.sent(100, 10); expect(old.shift(10)).toBe(0);
-    // 페이지가 스스로 옮긴 것은 밀어 둔 것으로 갚지 않는다.
-    const jump = ready(); jump.sent(50, 10); jump.frame(frame(3_000), 20); expect(jump.shift(20)).toBe(0);
+  it("처음 보는 페이지, 다른 문서, 위치를 주지 않는 옛 서버에서는 밀지 않는다", () => {
+    const fresh = new ScrollFollow(); fresh.frame(frame(700)); fresh.add(100); expect(fresh.shift(10)).toBe(0);
+    const moved = ready(); send(moved, 100, 10); expect(moved.frame(frame(300, "b"))).toBe(true); expect(moved.shift(20)).toBe(0); moved.add(50); expect(moved.shift(30)).toBe(0);
+    const old = ready(); old.frame({ height: 800 }); old.add(100); expect(old.shift(10)).toBe(0);
+    // 다른 화면이 굴린 것과 앞 문서의 답은 버린다.
+    const other = ready(); const id = send(other, 100, 10); settle(other, id + 5e12, 1_000, 3_000, 20); other.settle({ id, page: "z", from: 0, y: 0, max: 0, moved: true }, 20); expect(other.shift(20)).toBe(100);
+  });
+
+  it("다 굴러간 뒤 페이지가 스스로 옮기면 그것을 따른다", () => {
+    const jump = ready(); jump.frame(frame(3_000)); expect(jump.shift(20)).toBe(0); jump.add(50); expect(jump.shift(30)).toBe(50);
+    const quiet = ready(); settle(quiet, send(quiet, 100, 10), 1_000, 1_100, 20); expect(quiet.shift(500)).toBe(100); expect(quiet.shift(1_100)).toBe(0);
   });
 });
 

@@ -14,7 +14,7 @@ export function createBrowserRouter(browser: ChatBrowserService): Router {
   };
   const guards = [requireAdmin, requireNonTemporarySession];
   router.get("/chats/:id/browser", ...guards, handle((chatId) => browser.state(chatId)));
-  router.post("/chats/:id/browser/open", ...guards, handle((chatId, request) => browser.open(chatId, request.body?.url, request.authUser!.id, request.body?.language)));
+  router.post("/chats/:id/browser/open", ...guards, handle((chatId, request) => browser.open(chatId, request.body?.url, request.authUser!.id, request.body?.language, request.body?.device)));
   router.post("/chats/:id/browser/attach", ...guards, handle((chatId, request) => browser.attach(chatId, request.body?.channel, request.authUser!.id)));
   router.post("/chats/:id/browser/command", ...guards, handle((chatId, request) => browser.command(chatId, request.body?.command, request.body?.tab, request.body?.device)));
   router.get("/chats/:id/browser/problems", ...guards, handle((chatId) => browser.listProblems(chatId), "problems"));

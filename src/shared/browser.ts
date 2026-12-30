@@ -81,9 +81,13 @@ export interface BrowserState {
 export type BrowserInput =
   // held는 움직이는 동안 누르고 있는 단추다. 뗀 것을 놓쳐도 다음 움직임에서 바로잡히게 매번 보낸다.
   | { kind: "mouse"; type: "move" | "down" | "up"; x: number; y: number; button: "left" | "right" | "middle"; clicks: number; held?: "left" | "right" | "middle" }
-  | { kind: "wheel"; x: number; y: number; dx: number; dy: number }
+  // id는 이 휠을 처리한 뒤 BrowserScroll로 돌려받을 번호다(#369).
+  | { kind: "wheel"; x: number; y: number; dx: number; dy: number; id?: number }
   | { kind: "text"; text: string }
   | { kind: "key"; key: string; modifiers: string[] };
+
+// 휠 하나를 처리하기 전후에 페이지가 굴러간 위치와 끝. page는 그 문서의 이름이고, moved는 안쪽 칸까지 보아 무엇이든 굴러갔는지다(#369).
+export interface BrowserScroll { id: number; page: string; from: number; y: number; max: number; moved: boolean }
 
 const KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown"]);
 const MODIFIERS = new Set(["Shift", "Alt", "ControlOrMeta"]);
@@ -104,7 +108,8 @@ export function parseBrowserInput(value: unknown): BrowserInput | null {
   if (x === null || y === null || x < 0 || y < 0) return null;
   if (input.kind === "wheel") {
     const dx = number("dx", 10_000); const dy = number("dy", 10_000);
-    return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy };
+    const id = number("id", Number.MAX_SAFE_INTEGER);
+    return dx === null || dy === null ? null : { kind: "wheel", x, y, dx, dy, ...(id === null ? {} : { id }) };
   }
   if (input.kind !== "mouse" || !["move", "down", "up"].includes(String(input.type)) || !["left", "right", "middle"].includes(String(input.button))) return null;
   return { kind: "mouse", type: input.type as "move", x, y, button: input.button as "left", clicks: Math.min(3, Math.max(1, Math.round(number("clicks", 1_000) ?? 1))), ...(["left", "right", "middle"].includes(String(input.held)) ? { held: input.held as "left" } : {}) };

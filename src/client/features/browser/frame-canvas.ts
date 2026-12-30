@@ -34,13 +34,13 @@ export class FrameCanvas {
   private bitmap: ImageBitmap | null = null;
   private sample: Sample | null = null;
   private bands: Array<{ top: number; bottom: number }> = [];
-  private newest = 0; private shown = 0;
+  private newest = 0; private shown = 0; private page: string | undefined;
   private readonly small = document.createElement("canvas");
 
   constructor(private readonly canvas: HTMLCanvasElement) {}
 
   // 장면을 풀어 둔다. 늦게 풀린 옛 장면이면 false를 준다. scrolled는 굴러간 양을 화면 높이로 나눈 값이다.
-  async load(data: string, scrolled: number | undefined): Promise<boolean> {
+  async load(data: string, scrolled: number | undefined, page?: string): Promise<boolean> {
     const turn = this.newest += 1;
     const text = atob(data); const bytes = new Uint8Array(text.length);
     for (let at = 0; at < text.length; at += 1) bytes[at] = text.charCodeAt(at);
@@ -48,6 +48,8 @@ export class FrameCanvas {
     if (turn < this.shown) { bitmap.close(); return false; }
     this.shown = turn;
     this.bitmap?.close(); this.bitmap = bitmap;
+    // 다른 문서의 고정된 줄은 쓰지 않는다.
+    if (page !== this.page) { this.page = page; this.sample = null; this.bands = []; }
     if (scrolled !== undefined) this.learn(bitmap, scrolled);
     return true;
   }
@@ -87,8 +89,9 @@ export class FrameCanvas {
     if (!context) return;
     context.drawImage(bitmap, 0, 0, SAMPLE_WIDTH, count);
     const next = { rows: context.getImageData(0, 0, SAMPLE_WIDTH, count).data, count, y };
-    if (this.sample && Math.abs(y - this.sample.y) < MIN_MOVE) return;
-    if (this.sample && Math.abs(y - this.sample.y) <= count * MAX_MOVE) this.bands = [...this.bands.slice(-2), fixedBands(this.sample, next)];
+    // 그대로 있으면 새로 그려진 내용으로 바꿔 두고, 조금 굴러간 것은 더 굴러갈 때까지 기다린다.
+    if (this.sample && y !== this.sample.y && Math.abs(y - this.sample.y) < MIN_MOVE) return;
+    if (this.sample && y !== this.sample.y && Math.abs(y - this.sample.y) <= count * MAX_MOVE) this.bands = [...this.bands.slice(-2), fixedBands(this.sample, next)];
     this.sample = next;
   }
 }

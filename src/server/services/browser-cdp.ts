@@ -77,7 +77,16 @@ interface TargetInfo {
   url?: string;
   openerId?: string;
   parentFrameId?: string;
+  canAccessOpener?: boolean;
 }
+
+// 뒤로 갈 수 있는 문서를 이만큼 기억한다.
+const MAX_OPENED = 50;
+const REOPEN_WAIT_MS = 3_000;
+// 사이트에 알리는 기기. null이면 이 컴퓨터의 브라우저 그대로다.
+export type DeviceKind = "phone" | "tablet" | null;
+// 문서를 어떤 기기로 열었는지, 폼을 보내 열었는지(모르면 null), 그 뒤 만졌는지, 다시 열려고 떠나는 중인지(#370)
+interface OpenedDocument { device: DeviceKind; posted: boolean | null; touched: boolean; leaving: boolean }
 
 interface FrameTree {
   frame: { id: string; url: string };
@@ -602,7 +611,7 @@ export class CdpLocator {
   }
 
   async selectOption(value: string, options?: { timeout?: number }): Promise<void> {
-    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    const { handle } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS); this.page.document.touched = true;
     try {
       await handle.evaluate((el, wanted) => {
         const select = el as HTMLSelectElement;
@@ -678,7 +687,12 @@ export class CdpPage extends EventEmitter {
   // 메인 틀이 새 문서로 넘어간 횟수와 확인창이 떠 있는지
   private documents = 0; private dialogOpen = false;
   private readonly domLoadWaiters = new Set<() => void>();
-  private cleanUAOverride: Record<string, unknown> | null = null;
+  private userAgent: Record<string, unknown> | null = null;
+  private device: DeviceKind = null;
+  private readonly tied: boolean;
+  // 뒤로 가서 되살아난 문서도 알아보도록 연 번호(loaderId)로 적어 둔다.
+  private readonly opened = new Map<string, OpenedDocument>();
+  document: OpenedDocument = { device: null, posted: null, touched: false, leaving: false };
 
   // 사용자와 에이전트가 함께 쓴다. 앞서 옮긴 자리를 기억하지 않고 누를 때마다 좌표를 받는다.
   readonly mouse: {
@@ -702,6 +716,7 @@ export class CdpPage extends EventEmitter {
     super();
     this.targetId = target.targetId;
     this.openerTargetId = target.openerId;
+    this.tied = Boolean(target.canAccessOpener);
     this.mainSession = session;
     const initialFrame = new CdpFrame(this, target.targetId, target.url || "about:blank", session);
     this.mainFrameId = target.targetId;
@@ -711,17 +726,19 @@ export class CdpPage extends EventEmitter {
     this.mouse = {
       // 단추를 누른 채 움직이면 그 단추도 알려야 글을 고르거나 끌 수 있다.
       move: (x, y, held) => mouse("mouseMoved", x, y, held ? { button: held, buttons: MOUSE_BITS[held] } : {}),
-      down: async (x, y, { button = "left", clickCount = 1 } = {}) => { await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
+      down: async (x, y, { button = "left", clickCount = 1 } = {}) => { this.document.touched = true; await this.waitForPaint(); await mouse("mousePressed", x, y, { button, clickCount, buttons: MOUSE_BITS[button] }); },
       up: (x, y, { button = "left", clickCount = 1 } = {}) => mouse("mouseReleased", x, y, { button, clickCount, buttons: 0 }),
       wheel: async (x, y, deltaX, deltaY) => { await this.waitForPaint(); await mouse("mouseWheel", x, y, { deltaX, deltaY }); },
     };
 
     this.keyboard = {
       insertText: async (text) => {
+        this.document.touched = true;
         await this.waitForPaint();
         await this.mainSession.send("Input.insertText", { text });
       },
       press: async (combo) => {
+        this.document.touched = true;
         await this.waitForPaint();
         await dispatchKeyCombo(this.mainSession, combo);
       },
@@ -740,27 +757,43 @@ export class CdpPage extends EventEmitter {
     const { frameTree } = await this.mainSession.send<{ frameTree: FrameTree }>("Page.getFrameTree");
     this.syncFrameTree(frameTree);
     if (cleanUA) {
-      this.cleanUAOverride = cleanUA;
+      this.userAgent = cleanUA;
       await this.mainSession.send("Emulation.setUserAgentOverride", cleanUA).catch(() => undefined);
     }
+    await this.setDevice(this.context.device);
     await this.syncRuntimeMode(this.url());
   }
 
-  // 사이트에 알릴 브라우저 표기를 바꾼다. null이면 원래 표기로 되돌린다. 다음에 여는 페이지부터 쓰인다.
-  async setUserAgent(override: Record<string, unknown> | null): Promise<void> {
-    this.cleanUAOverride = override;
-    await Promise.all([this.mainSession, ...this.extraSessions.values()].map((session) => session.send("Emulation.setUserAgentOverride", override ?? { userAgent: "" }).catch(() => undefined)));
+  // 사이트에 알릴 기기를 바꾼다. 다음에 여는 문서부터 쓰이고, 지금 문서가 무엇으로 열렸는지는 document.device에 남는다(#370).
+  async setDevice(device: DeviceKind): Promise<void> {
+    if (this.device === device) return;
+    this.userAgent = device ? await this.context.mobileUserAgent(device) : this.context.cleanUAOverride;
+    await Promise.all([this.mainSession, ...this.extraSessions.values()].map((session) => session.send("Emulation.setUserAgentOverride", this.userAgent ?? { userAgent: "" }).catch(() => undefined)));
+    this.device = device;
   }
 
-  // 지금 주소를 처음부터 다시 연다. 새로고침과 달리 폼으로 보낸 내용을 다시 보내지 않는다.
-  async reopen(options: { timeout: number }): Promise<void> {
-    // 크롬은 페이지를 연 주소에서 # 뒤를 빼고 알리므로 페이지에 묻는다.
-    const url = await this.evaluate(() => location.href).catch(() => this.url());
-    if (!/^https?:/.test(url)) return;
-    // #이 붙은 주소는 그 자리로 옮기기만 하고 새로 열지 않으므로, 떼고 연 뒤 다시 붙인다.
-    const base = url.split("#")[0];
-    await this.goto(base, options);
-    if (url !== base && this.url() === base) await this.goto(url, { ...options, waitUntil: "commit" });
+  // 다시 열어도 잃을 것이 없는지. 만졌거나 폼을 보내 연 문서는 다시 열면 쓰던 내용이나 결과가 사라진다.
+  async canReopen(): Promise<boolean> {
+    const { document } = this;
+    if (document.touched) return false;
+    if (document.posted !== null) return !document.posted;
+    // 붙기 전에 열린 문서라 요청을 보지 못했다. 로그인이나 결제 창처럼 연 창과 이어진 새 창은 한 번만 쓰는 주소일 수 있다. 나머지는 방문 기록에 남은 여는 방법을 본다.
+    if (this.tied) return false;
+    const { currentIndex, entries } = await this.mainSession.send<{ currentIndex: number; entries: Array<{ transitionType: string }> }>("Page.getNavigationHistory");
+    return entries[currentIndex]?.transitionType !== "form_submit";
+  }
+
+  // 바꾼 기기로 지금 문서를 다시 연다. 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다.
+  // 새 문서로 바뀌는 순간에는 크롬이 장면 보내기 같은 명령을 거절하므로 바뀔 때까지 기다린다. 사이트가 느리면 오래 붙잡지 않는다.
+  async reopen(): Promise<void> {
+    this.document.leaving = true; this.domLoaded = false;
+    let moved!: (frame: CdpFrame) => void;
+    const arrived = new Promise<void>((resolve) => { moved = (frame) => { if (frame === this.mainFrame()) resolve(); }; });
+    this.on("framenavigated", moved);
+    try {
+      await this.mainSession.send("Page.reload", { ignoreCache: true });
+      await Promise.race([arrived, sleep(REOPEN_WAIT_MS)]);
+    } finally { this.off("framenavigated", moved); }
   }
 
   // 로컬 개발 페이지에서만 Runtime.enable을 켜 오류를 수집하고, 외부 사이트에서는 꺼서 봇 탐지를 피한다.
@@ -808,8 +841,8 @@ export class CdpPage extends EventEmitter {
       }
     });
     session.on("Network.loadingFinished", (params: { requestId: string }) => { this.requests.delete(params.requestId); });
-    session.on("Page.frameNavigated", (params: { frame: { id: string; url: string; parentId?: string } }) => {
-      const { id, url, parentId } = params.frame;
+    session.on("Page.frameNavigated", (params: { frame: { id: string; url: string; parentId?: string; loaderId?: string } }) => {
+      const { id, url, parentId, loaderId } = params.frame;
       let frame = this.frameMap.get(id);
       if (!frame) {
         frame = new CdpFrame(this, id, url, session, parentId);
@@ -822,6 +855,8 @@ export class CdpPage extends EventEmitter {
       this.forgetRefs(id);
       if (isMain && id === this.mainFrameId) {
         this.documents += 1; this.dialogOpen = false;
+        // 요청을 보지 못한 문서는 원래 기기로 열린 것으로 본다. 우리가 다시 연 것이면 바꾼 기기로 열린 것이다.
+        this.document = this.opened.get(loaderId ?? "") ?? { device: this.document.leaving ? this.device : null, posted: null, touched: false, leaving: false };
         this.domLoaded = false;
         void this.syncRuntimeMode(url);
       }
@@ -864,9 +899,13 @@ export class CdpPage extends EventEmitter {
       this.context.emit("dialog", dialog);
     });
     session.on("Page.javascriptDialogClosed", () => { this.dialogOpen = false; });
-    session.on("Network.requestWillBeSent", (params: { requestId: string; frameId?: string; type?: string; request: { url: string; method: string } }) => {
+    session.on("Network.requestWillBeSent", (params: { requestId: string; loaderId?: string; frameId?: string; type?: string; request: { url: string; method: string } }) => {
       const record = { url: params.request.url, method: params.request.method, frameId: params.frameId ?? this.mainFrameId, isNav: params.type === "Document" };
       this.requests.set(params.requestId, record);
+      if (isMain && record.isNav && record.frameId === this.mainFrameId && params.loaderId) {
+        this.opened.set(params.loaderId, { device: this.device, posted: record.method !== "GET", touched: false, leaving: false });
+        if (this.opened.size > MAX_OPENED) this.opened.delete(this.opened.keys().next().value!);
+      }
       this.emit("request", this.wrapRequest(record));
     });
     session.on("Network.responseReceived", (params: { requestId: string; response: { url: string; status: number } }) => {
@@ -913,7 +952,7 @@ export class CdpPage extends EventEmitter {
         }).catch(() => undefined);
       void childSession.send("DOM.enable").catch(() => undefined);
       void childSession.send("Target.setAutoAttach", { autoAttach: true, waitForDebuggerOnStart: false, flatten: true }).catch(() => undefined);
-      if (this.cleanUAOverride) void childSession.send("Emulation.setUserAgentOverride", this.cleanUAOverride).catch(() => undefined);
+      if (this.userAgent) void childSession.send("Emulation.setUserAgentOverride", this.userAgent).catch(() => undefined);
     });
     session.on("Target.detachedFromTarget", (params: { targetId?: string }) => {
       if (!params.targetId) return;
@@ -937,6 +976,8 @@ export class CdpPage extends EventEmitter {
   }
 
   url(): string { return this.mainFrame().url(); }
+  // 지금 문서를 가리키는 이름. 새 문서로 넘어가면 바뀐다.
+  documentKey(): string { return `${this.targetId}:${this.documents}`; }
   mainFrame(): CdpFrame { return this.frameMap.get(this.mainFrameId)!; }
   frames(): CdpFrame[] { return [...this.frameMap.values()]; }
   frameById(id: string): CdpFrame | null { return this.frameMap.get(id) ?? null; }
@@ -1278,8 +1319,9 @@ export class CdpContext extends EventEmitter {
   private readonly pendingTargets = new Map<string, Promise<CdpPage | null>>();
   private closed = false;
   cleanUAOverride: Record<string, unknown> | null = null;
-  // 휴대폰·태블릿으로 보는 동안 쓰는 표기. 새 탭도 이것을 따른다(#370).
-  private mobileUA: Record<string, unknown> | null = null;
+  // 새로 생기는 탭이 따를 기기(#370)
+  device: DeviceKind = null;
+  private version = "";
 
   constructor(
     private readonly cdpBrowser: CdpBrowser,
@@ -1293,10 +1335,10 @@ export class CdpContext extends EventEmitter {
   pages(): CdpPage[] { return [...this.pageList]; }
   pageByTargetId(targetId: string): CdpPage | null { return this.pagesByTarget.get(targetId) ?? null; }
 
-  // 휴대폰용 페이지를 따로 두는 사이트가 그것을 주도록 모바일 브라우저로 알리거나, 원래대로 되돌린다(#370).
-  async setMobile(page: CdpPage, kind: "phone" | "tablet" | null): Promise<void> {
-    this.mobileUA = kind && mobileUserAgent(await readIdentity(page), kind);
-    await Promise.all(this.pages().map((item) => item.setUserAgent(this.mobileUA ?? this.cleanUAOverride)));
+  // 이 브라우저와 같은 버전의 안드로이드 크롬 표기. 버전은 페이지가 아니라 브라우저에 물어, 확인창이 떠 있어도 답이 온다.
+  async mobileUserAgent(device: "phone" | "tablet"): Promise<Record<string, unknown>> {
+    this.version ||= /\/(\d+)/.exec((await this.connection.send<{ product: string }>("Browser.getVersion")).product)?.[1] ?? "140";
+    return mobileUserAgent(this.version, device);
   }
 
   // 기존 또는 새로 생성된 페이지 타깃을 CdpPage로 attach한다.
@@ -1309,7 +1351,7 @@ export class CdpContext extends EventEmitter {
         const { sessionId } = await this.connection.send<{ sessionId: string }>("Target.attachToTarget", { targetId: target.targetId, flatten: true });
         const session = new CdpSession(this.connection, sessionId, true);
         const page = new CdpPage(this, this.connection, target, session);
-        await page.init(this.mobileUA ?? this.cleanUAOverride);
+        await page.init(this.cleanUAOverride);
         this.pageList.push(page);
         this.pagesByTarget.set(target.targetId, page);
         if (emitPageEvent) this.emit("page", page);
@@ -1474,41 +1516,14 @@ export class CdpBrowser extends EventEmitter {
   }
 }
 
-interface Identity { ua: string; platform: string; languages: string[]; ch: Record<string, unknown> | null }
-
-// 페이지가 보는 브라우저 표기를 읽는다.
-async function readIdentity(page: CdpPage): Promise<Identity | null> {
-  return await page.evaluate(async () => {
-    const ua = navigator.userAgent;
-    let ch: Record<string, unknown> | null = null;
-    const uaData = (navigator as Navigator & { userAgentData?: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData;
-    if (uaData?.getHighEntropyValues) {
-      ch = await uaData.getHighEntropyValues(["architecture", "bitness", "brands", "fullVersionList", "mobile", "model", "platform", "platformVersion", "wow64"]).catch(() => null);
-    }
-    return { ua, platform: navigator.platform, languages: [...navigator.languages], ch };
-  }).catch(() => null);
-}
-
-function mapBrands(list: unknown): Array<{ brand: string; version: string }> {
-  return Array.isArray(list)
-    ? list.map((item: { brand?: string; version?: string }) => ({
-        brand: item.brand === "HeadlessChrome" ? "Google Chrome" : String(item.brand ?? ""),
-        version: String(item.version ?? ""),
-      }))
-    : [];
-}
-
 // 같은 버전의 안드로이드 크롬 표기를 만든다. 태블릿에는 Mobile이 붙지 않는다.
-function mobileUserAgent(identity: Identity | null, kind: "phone" | "tablet"): Record<string, unknown> {
-  const version = identity?.ua.match(/Chrome\/(\d+)/)?.[1] ?? "140"; const mobile = kind === "phone"; const ch = identity?.ch;
+function mobileUserAgent(version: string, kind: "phone" | "tablet"): Record<string, unknown> {
+  const mobile = kind === "phone";
   return {
     userAgent: `Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${version}.0.0.0 ${mobile ? "Mobile " : ""}Safari/537.36`,
-    acceptLanguage: (identity?.languages.length ? identity.languages : ["ko-KR", "ko", "en-US", "en"]).join(","),
     platform: "Linux armv81",
-    // 보안 연결이 아닌 페이지에서는 상표를 읽지 못한다. 그때는 크롬으로 알린다.
     userAgentMetadata: {
-      brands: ch ? mapBrands(ch.brands) : [{ brand: "Chromium", version }, { brand: "Google Chrome", version }],
-      ...(ch ? { fullVersionList: mapBrands(ch.fullVersionList) } : {}),
+      brands: [{ brand: "Chromium", version }, { brand: "Google Chrome", version }], fullVersionList: [{ brand: "Chromium", version: `${version}.0.0.0` }, { brand: "Google Chrome", version: `${version}.0.0.0` }],
       platform: "Android", platformVersion: "10.0.0", architecture: "", model: "", mobile, bitness: "", wow64: false,
     },
   };
@@ -1518,10 +1533,25 @@ function mobileUserAgent(identity: Identity | null, kind: "phone" | "tablet"): R
 export async function applyCleanUserAgent(context: CdpContext): Promise<void> {
   const page = context.pages()[0];
   if (!page) return;
-  const probe = await readIdentity(page);
+  const probe = await page.evaluate(async () => {
+    const ua = navigator.userAgent;
+    let ch: Record<string, unknown> | null = null;
+    const uaData = (navigator as Navigator & { userAgentData?: { getHighEntropyValues(hints: string[]): Promise<Record<string, unknown>> } }).userAgentData;
+    if (uaData?.getHighEntropyValues) {
+      ch = await uaData.getHighEntropyValues(["architecture", "bitness", "brands", "fullVersionList", "mobile", "model", "platform", "platformVersion", "wow64"]).catch(() => null);
+    }
+    return { ua, platform: navigator.platform, languages: [...navigator.languages], ch };
+  }).catch(() => null);
   if (!probe || !probe.ua.includes("Headless")) return;
 
   const cleanUA = probe.ua.replace(/HeadlessChrome\//g, "Chrome/");
+  const mapBrands = (list: unknown): Array<{ brand: string; version: string }> =>
+    Array.isArray(list)
+      ? list.map((item: { brand?: string; version?: string }) => ({
+          brand: item.brand === "HeadlessChrome" ? "Google Chrome" : String(item.brand ?? ""),
+          version: String(item.version ?? ""),
+        }))
+      : [];
   const ch = probe.ch;
   const override: Record<string, unknown> = {
     userAgent: cleanUA,

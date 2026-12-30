@@ -11,10 +11,10 @@ import { createLogger } from "../core/logger";
 import type { ServerCapacity } from "../core/server-capacity";
 import { StillFrames } from "./browser-still";
 import { isLanguage, pickLanguage, type Language, phrase, plainText } from "../../shared/i18n";
-import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserState, BrowserViewport } from "../../shared/browser";
+import type { BrowserApp, BrowserApproval, BrowserChannel, BrowserDevice, BrowserInput, BrowserPick, BrowserProblem, BrowserScroll, BrowserState, BrowserViewport } from "../../shared/browser";
 import type { CredentialVault } from "./credential-vault";
 import type { Notifier } from "./notifier";
-import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
+import { BrowserProblems, deviceKind, pageSize, parseDevice, pickElement, probeScroll } from "./browser-inspect";
 import { attachBrowser, browserEnv, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
 import { addressOrSearch, fieldKind, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
@@ -85,11 +85,9 @@ interface Session {
   viewport: BrowserViewport;
   // 창이 이보다 좁아지지 않는 것을 확인한 폭(#364)
   leastWidth?: number;
-  // 페이지를 굴릴 수 있는 끝. 굴릴 때마다 다시 읽는다(#369).
-  scrollMax?: number;
-  // 페이지가 화면에 줄어 보이는 비율. 휴대폰 크기에서 폭 980으로 배치되는 페이지는 0.4쯤이다(#370).
-  pageScale: number;
   device: BrowserDevice;
+  // 아직 처리를 시작하지 않은 휠. 이어서 온 휠을 여기에 합친다(#369).
+  queuedWheel: Extract<BrowserInput, { kind: "wheel" }> | null;
   // 숨은 채로 그리게 한 연결(#355)
   behind: CDPSession | null;
   frameAck: (() => void) | null;
@@ -135,6 +133,7 @@ export interface BrowserTransport {
   // 다음 장면을 받을 수 있는 화면이 하나라도 있으면 true를 준다. 없으면 frameSeen을 부를 때까지 멈춘다.
   browserFrame(chatIds: ReadonlySet<number>, payload: { data: string; width: number; height: number; still?: boolean }): boolean;
   browserState(payload: BrowserState): void;
+  browserScroll(chatIds: ReadonlySet<number>, payload: BrowserScroll): void;
 }
 
 interface ChatBrowserDependencies {
@@ -188,11 +187,14 @@ export class ChatBrowserService {
   }
 
   // 사용자가 연다. 주소가 없으면 보던 화면을 그대로 보여준다. WAM 화면 언어를 함께 기억해 브라우저에 반영한다.
-  async open(chatId: number, url: unknown, userId: number, language?: unknown): Promise<BrowserState> {
+  async open(chatId: number, url: unknown, userId: number, language?: unknown, device?: unknown): Promise<BrowserState> {
     const target = url === undefined || url === null || url === "" ? null : normalizeBrowserUrl(addressOrSearch(url), this.dependencies.ownUrls);
     const projectId = this.projectOf(chatId);
     if (isLanguage(language)) this.rememberLanguage(projectId, language);
+    const fresh = !this.sessions.has(projectId) && !this.starting.has(projectId);
     const session = await this.ensure(projectId);
+    // 휴대폰이나 태블릿에서 새로 켜면 처음부터 그 기기에 맞는 페이지를 연다. 이미 켜져 있던 것은 다른 사람이 보고 있을 수 있어 그대로 둔다(#370).
+    if (fresh && (device === "phone" || device === "tablet")) { session.device = device; await this.fitDevice(session); }
     writeAudit(this.dependencies.database, userId, "browser.open", "chat", String(chatId), target ? { site: siteOf(target) } : {});
     if (target) await this.navigate(session, target);
     return this.publish(session);
@@ -380,8 +382,12 @@ export class ChatBrowserService {
     session.lastTouchedAt = Date.now();
     if (input.kind !== "mouse" || input.type !== "move") session.lastUserInputAt = session.lastTouchedAt;
     if (input.kind !== "wheel" && (input.kind !== "mouse" || input.type !== "move")) session.userInputs += 1;
+    // 앞의 휠이 그려지기를 기다리는 동안 온 휠은 하나로 합친다. 서버가 바빠도 밀리지 않는다(#369).
+    const queued = session.queuedWheel;
+    if (input.kind === "wheel" && queued) { Object.assign(queued, { x: input.x, y: input.y, dx: queued.dx + input.dx, dy: queued.dy + input.dy, id: input.id ?? queued.id }); return; }
+    const next = session.queuedWheel = input.kind === "wheel" ? { ...input } : null;
     session.inputPending += 1;
-    session.inputQueue = session.inputQueue.then(() => this.applyInput(session, input)).catch(() => undefined).finally(() => { session.inputPending -= 1; });
+    session.inputQueue = session.inputQueue.then(() => this.applyInput(session, next ?? input)).catch(() => undefined).finally(() => { session.inputPending -= 1; });
   }
 
   // ── 에이전트가 쓰는 동작 ──
@@ -432,6 +438,7 @@ export class ChatBrowserService {
         // 화면을 찍는 중이면 크기를 나중에 바꾸므로, 옛 크기의 화면을 돌려주지 않게 먼저 기다린다.
         if (!await page.sized(ACTION_TIMEOUT_MS)) throw new Error("페이지가 멈춰 있어 화면 크기를 바꾸지 못했습니다. 잠시 뒤 다시 하세요.");
         await this.resize(session, parseDevice(params.device));
+        await this.untilDialog(session, page.waitForLoadState("domcontentloaded", { timeout: ACTION_TIMEOUT_MS }).catch(() => undefined));
         return this.read(session, chatId, true);
       }
       if (action === "select_tab") {
@@ -907,7 +914,7 @@ export class ChatBrowserService {
   private async prepare(projectId: number, launched: LaunchedBrowser, sites: SavedSites, kind: BrowserKind, login: LoginPlan | null, notice: string | null): Promise<Session> {
     const { context } = launched; const standing = notice ?? (launched.limited ? LIMITED_NOTICE : null);
     const session: Session = {
-      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", pageScale: 1, behind: null,
+      projectId, launched, context, page: launched.pages()[0] ?? await launched.newPage(), cdp: null, viewers: new Set(), viewport: { width: 1280, height: 800, scale: 1 }, device: "fit", queuedWheel: null, behind: null,
       frameAck: null, stopFrames: null, castQueue: Promise.resolve(), paused: false, agentChatId: null, lastActiveAt: Date.now(), lastUserInputAt: 0, lastTouchedAt: 0, askUntil: 0, userInputs: 0, listeners: new WeakMap(), readAt: new Map(), loads: new WeakMap(), loginUntil: 0, allowedSites: new Set(),
       approval: null, dialog: null, dialogWaiters: new Set(), notice: standing, standing, kind, agentQueue: Promise.resolve(), inputQueue: Promise.resolve(), inputPending: 0, sites, cookieHash: "",
     };
@@ -959,6 +966,8 @@ export class ChatBrowserService {
       session.loads.set(frame, loadsOf(session, frame) + 1);
       if (frame !== page.mainFrame()) return;
       session.notice = session.standing;
+      // 새 창의 첫 문서는 기기를 바꾸기 전에 요청이 나갔을 수 있다(#370).
+      if (session.page === page && this.misfits(session)) void this.cast(session).catch(() => undefined);
       if (Date.now() < session.loginUntil) {
         this.markSignedIn(session, page.url());
         // 다음 저장 전에 창을 닫아도 방금 한 로그인이 남게 한다.
@@ -1022,15 +1031,27 @@ export class ChatBrowserService {
 
   // 휴대폰이나 태블릿 크기로 바꾼다. 배치가 달라지므로 앞서 읽은 화면으로는 조작하지 못하게 한다(#292).
   private async resize(session: Session, device: BrowserDevice): Promise<void> {
-    const kindOf = (value: BrowserDevice): "phone" | "tablet" | null => value === "phone" || value === "tablet" ? value : null;
-    const kind = kindOf(device); const changed = kind !== kindOf(session.device); const { page } = session;
     session.device = device;
     session.userInputs += 1;
-    if (changed) await this.untilDialog(session, session.context.setMobile(page, kind));
     await this.cast(session);
-    // 휴대폰용 페이지를 따로 두는 사이트는 다시 열어야 그것을 준다(#370). 개발 중인 화면은 채우던 내용이 사라지지 않게 크기만 바꾼다.
-    if (changed && !session.dialog && !isLocalPage(page.url())) await this.untilDialog(session, page.reopen({ timeout: NAVIGATION_TIMEOUT_MS }).catch(() => undefined));
     this.publish(session);
+  }
+
+  // 보고 있는 문서가 고른 크기와 다른 기기로 열렸는지. 개발 중인 로컬 화면은 채우던 내용을 지키려고 크기만 바꾼다(#370).
+  private misfits(session: Session): boolean {
+    const { document } = session.page; const url = session.page.url();
+    return document.device !== deviceKind(session.device) && !document.leaving && /^https?:/.test(url) && !isLocalPage(url);
+  }
+
+  // 고른 크기에 맞는 기기로 사이트에 알리고, 다르게 열린 문서는 다시 연다. 크기를 바꾼 때뿐 아니라 탭을 옮기거나 확인창이 닫힌 뒤에도 부른다.
+  // 쓰던 내용이나 폼을 보낸 결과가 있으면 다시 열지 않고 describe가 새로고침하라고 알린다. 연결한 사용자의 브라우저는 만졌는지 알 수 없어 다시 열지 않는다.
+  private async fitDevice(session: Session): Promise<void> {
+    const { page } = session; const kind = deviceKind(session.device);
+    session.context.device = kind;
+    if (session.dialog) return;
+    await this.untilDialog(session, page.setDevice(kind));
+    if (session.dialog || !this.misfits(session) || session.launched.attached || !await page.canReopen().catch(() => false)) return;
+    await this.untilDialog(session, page.reopen());
   }
 
   private async applyViewport(session: Session): Promise<CDPSession> {
@@ -1119,6 +1140,7 @@ export class ChatBrowserService {
     const { page } = session;
     if (!await page.sized(CAST_PATIENCE_MS)) { void page.sized().then(() => { if (session.page === page && !session.stopFrames) return this.cast(session); }).catch(() => undefined); return; }
     const cdp = await page.exclusive(() => this.applyViewport(session));
+    await this.fitDevice(session).catch((error) => log.warn("고른 화면 크기에 맞게 다시 열지 못했습니다", { error }));
     if (!session.viewers.size || session.page !== page) return;
     const { width, height, scale } = pageSize(session.device, session.viewport);
     // 크롬은 앞 장면의 답을 받기 전에도 한두 장을 더 보내므로 멈춰 둔 것이 여럿일 수 있다.
@@ -1152,8 +1174,8 @@ export class ChatBrowserService {
     const onFrame = ({ data, sessionId, metadata }: { data: string; sessionId: number; metadata?: { deviceWidth?: number; deviceHeight?: number; scrollOffsetY?: number; pageScaleFactor?: number } }): void => {
       if (!running) return;
       // 스크롤 위치는 페이지의 단위로 온다. 화면에 보이는 픽셀로 바꿔 알린다.
-      const zoom = session.pageScale = metadata?.pageScaleFactor || 1;
-      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: metadata?.scrollOffsetY === undefined ? undefined : metadata.scrollOffsetY * zoom, scrollMax: session.scrollMax === undefined ? undefined : session.scrollMax * zoom };
+      const zoom = metadata?.pageScaleFactor || 1;
+      const frame = { data, width: metadata?.deviceWidth || width, height: metadata?.deviceHeight || height, scrollY: metadata?.scrollOffsetY === undefined ? undefined : metadata.scrollOffsetY * zoom, page: page.documentKey() };
       const show = still ? still.accept(frame) : true;
       if (!show || this.dependencies.transport.browserFrame(session.viewers, frame)) next(sessionId); else held.push(sessionId);
       fresh = true; drew?.();
@@ -1175,7 +1197,8 @@ export class ChatBrowserService {
     const stop = async (): Promise<void> => { ended = true; if (page.cast === cast) page.cast = null; still?.stop(); cdp.off("Page.screencastFrame", onFrame); await halt(); drew?.(); };
     cdp.on("Page.screencastFrame", onFrame);
     session.stopFrames = stop;
-    await start();
+    // 마침 새 문서로 바뀌는 순간이면 크롬이 거절한다. 잠깐 뒤 다시 켠다.
+    await start().catch(async () => { await new Promise((resolve) => setTimeout(resolve, FRAME_CHECK_MS * 2)); await start(); });
   }
 
   private async applyInput(session: Session, input: BrowserInput): Promise<void> {
@@ -1187,13 +1210,19 @@ export class ChatBrowserService {
       if (input.type === "down") await page.mouse.down(input.x, input.y, { button: input.button, clickCount: input.clicks });
       else if (input.type === "up") await page.mouse.up(input.x, input.y, { button: input.button, clickCount: input.clicks });
     } else if (input.kind === "wheel") {
+      if (session.queuedWheel === input) session.queuedWheel = null;
       await page.mouse.move(input.x, input.y);
+      const at = { x: input.x, y: input.y };
+      const before = await page.evaluate(probeScroll, { ...at, wait: false }).catch(() => null);
       // 숫자 칸을 고른 채로 돌리면 화면이 내려가지 않고 값이 바뀐다. 안쪽 틀은 알 수 없어 바뀐 것으로 본다.
-      const { changes, max } = await page.evaluate(() => { const focused = document.activeElement; const root = document.scrollingElement; return { changes: focused?.tagName === "IFRAME" || focused instanceof HTMLInputElement && focused.type === "number", max: root ? root.scrollHeight - root.clientHeight : undefined }; }).catch(() => ({ changes: true, max: undefined }));
-      if (changes) session.userInputs += 1;
-      session.scrollMax = max;
+      if (before?.changes ?? true) session.userInputs += 1;
       // 크롬은 휠의 양을 페이지의 단위로 쓴다. 줄어 보이는 페이지도 손가락만큼 움직이게 나눈다(#370).
-      await page.mouse.wheel(input.x, input.y, input.dx / session.pageScale, input.dy / session.pageScale);
+      const scale = before?.scale ?? 1; const document = page.documentKey();
+      await page.mouse.wheel(input.x, input.y, input.dx / scale, input.dy / scale);
+      if (input.id === undefined || !before) return;
+      // 화면이 먼저 밀어 둔 그림을 맞추도록 실제로 어디까지 굴러갔는지 알린다(#369). 다음 휠이 섞이면 위치가 어느 휠까지인지 알 수 없으므로 그려질 때까지 기다린다.
+      const after = await page.evaluate(probeScroll, { ...at, wait: true });
+      this.dependencies.transport.browserScroll(session.viewers, { id: input.id, page: document, from: before.y, y: after.y, max: after.max, moved: after.inside || after.y !== before.y || after.other !== before.other });
     } else {
       await this.noteLogin(session);
       if (input.kind === "text") await page.keyboard.insertText(input.text);
@@ -1248,6 +1277,8 @@ export class ChatBrowserService {
     clearTimeout(pending.timer);
     session.dialog = null;
     await (accept ? pending.dialog.accept(text) : pending.dialog.dismiss()).catch(() => undefined);
+    // 확인창이 떠 있어 미룬 기기 바꾸기를 이어서 한다.
+    if (!session.dialog && this.misfits(session)) void this.cast(session).catch(() => undefined);
   }
 
   private describe(projectId: number, session?: Session): BrowserState {
@@ -1262,7 +1293,7 @@ export class ChatBrowserService {
       paused: session.paused, agentChatId: session.agentChatId,
       approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary, summaryText: approval.summaryText } : null,
       dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
-      notice: session.notice, device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
+      notice: session.notice ?? (this.misfits(session) ? phrase("새로고침하면 고른 화면 크기에 맞는 페이지가 열립니다. 쓰던 내용이 사라질 수 있어 저절로 열지 않았습니다.") : null), device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
     };
   }
 

@@ -410,7 +410,7 @@ const TOOL_DEFINITIONS = [
         key: { type: "string", enum: ["Enter", "Tab", "Escape", "Backspace", "Delete", "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Home", "End", "PageUp", "PageDown", "Space"], description: "press에서 누를 키." },
         direction: { type: "string", enum: ["up", "down"], description: "scroll의 방향. 기본 down." },
         tab: { type: "integer", minimum: 0, description: "select_tab에서 고를 탭 번호." },
-        device: { type: "string", enum: ["fit", "phone", "tablet", "desktop"], description: "set_device에서 볼 화면 크기. 사진을 함께 받습니다. 확인이 끝나면 fit으로 되돌립니다." },
+        device: { type: "string", enum: ["fit", "phone", "tablet", "desktop"], description: "set_device에서 볼 화면 크기. 사진을 함께 받습니다. 휴대폰과 태블릿은 모바일 브라우저로 알리므로 외부 사이트는 페이지가 다시 열립니다. 글을 쓰거나 누른 페이지와 로컬 페이지는 다시 열지 않고 크기만 바뀝니다. 확인이 끝나면 fit으로 되돌립니다." },
       },
       required: ["action"],
       additionalProperties: false,

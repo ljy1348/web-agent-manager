@@ -418,19 +418,17 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
   await painter.close();
   let y = 1_000; let viewed: Json = {}; let wheels = 0; const clicks: string[] = [];
   try {
-    await open(page, 384, 800, RUNNING, (socket) => {
-      const show = (): void => { const at = Math.round(y / 10); setTimeout(() => socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: shots[at], ...size, scrollY: at * 10, scrollMax: MAX } })), 150); };
+    await open(page, 384, 800, { ...RUNNING, device: "fit" }, (socket) => {
+      const show = (): void => { const at = Math.round(y / 10); setTimeout(() => socket.send(JSON.stringify({ type: "browser_frame", payload: { chatId: 1, id: 1, data: shots[at], ...size, scrollY: at * 10, page: "a" } })), 150); };
       socket.onMessage((text) => {
         const message = JSON.parse(String(text)) as Json;
         if (message.type === "browser_view") { viewed = message; show(); }
         if (message.type === "browser_input" && message.input.kind === "mouse") clicks.push(message.input.type);
-        if (message.type === "browser_input" && message.input.kind === "wheel") { wheels += 1; setTimeout(() => { y = Math.max(0, Math.min(MAX, y + message.input.dy)); show(); }, 150); }
+        if (message.type === "browser_input" && message.input.kind === "wheel") { wheels += 1; setTimeout(() => { const from = y; y = Math.max(0, Math.min(MAX, y + message.input.dy)); show(); const now = y; setTimeout(() => socket.send(JSON.stringify({ type: "browser_scroll", payload: { chatId: 1, id: message.input.id, page: "a", from, y: now, max: MAX, moved: now !== from } })), 130); }, 150); }
       });
     });
     await page.getByRole("button", { name: "브라우저", exact: true }).click();
     const screen = page.getByRole("img", { name: "브라우저 화면" }); await expect(screen).toBeVisible(); await page.waitForTimeout(400);
-    // 휴대폰에서 보면 그 화면의 크기와 터치 기기임을 알려, 390이 아니라 그 휴대폰에 맞춘다(#370).
-    expect(viewed).toMatchObject({ width: 384, touch: true }); await page.getByRole("button", { name: "브라우저 메뉴" }).click(); await expect(page.getByLabel("화면 크기").locator("option")).toHaveText(["칸에 맞춤", "휴대폰 (내 화면)", "태블릿 820", "PC 1440"]); await page.keyboard.press("Escape");
     const box = (await screen.boundingBox())!; const cdp = await context.newCDPSession(page);
     const finger = (type: string, at?: number) => cdp.send("Input.dispatchTouchEvent", { type: type as "touchStart", touchPoints: at === undefined ? [] : [{ x: 200, y: box.y + at }] });
     // 그림의 왼쪽 끝 한 줄에서 지금 보이는 띠가 시작하는 자리와 머리글의 높이를 읽는다.
@@ -446,7 +444,7 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
     const drag = async (from: number, to: number, steps: number): Promise<void> => { await finger("touchStart", from); for (let step = 1; step <= steps; step += 1) { await finger("touchMove", from + (to - from) * step / steps); await page.waitForTimeout(12); } };
     // 처음 한 번은 페이지가 굴러가는지 본다.
     await drag(500, 400, 10); await page.waitForTimeout(150); await finger("touchEnd"); await page.waitForTimeout(700);
-    const before = await read(); expect(before.head).toBeGreaterThan(56); expect(before.head).toBeLessThan(64);
+    expect(y).toBe(1_100); const before = await read(); expect(before.head).toBeGreaterThan(56); expect(before.head).toBeLessThan(64);
     const seen = wheels; await finger("touchStart", 500); await finger("touchMove", 485); await finger("touchMove", 460); await page.waitForTimeout(40);
     // 장면이 오기(0.3초) 전인데 그림이 40px 올라가 있고, 머리글은 그대로다.
     const during = await read(); expect(wheels - seen).toBeLessThanOrEqual(2);
@@ -454,6 +452,9 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
     expect(Math.abs(during.head - before.head)).toBeLessThanOrEqual(2); expect(during.foot).toBe(30);
     await page.screenshot({ path: "artifacts/369-browser-follow.png" });
     await page.waitForTimeout(500); await finger("touchEnd"); await page.waitForTimeout(500);
+    // 미끄러진 뒤 쉬었다가 다시 끌어도 바로 따라온다. 소수로 굴러간 나머지 때문에 멈추면 안 된다.
+    await drag(500, 463.3, 5); await finger("touchEnd"); await page.waitForTimeout(1_500); const rested = await read(); await finger("touchStart", 500); await finger("touchMove", 485); await finger("touchMove", 460); await page.waitForTimeout(40);
+    const again = await read(); expect((rested.edge - again.edge + 100) % 100).toBeGreaterThan(34); expect((rested.edge - again.edge + 100) % 100).toBeLessThan(46); await page.waitForTimeout(500); await finger("touchEnd"); await page.waitForTimeout(500);
     // 튕기면 손을 뗀 뒤에도 더 굴러가고, 다시 누르면 서고 페이지를 누르지 않는다.
     const start = y; await drag(600, 420, 8); await finger("touchEnd"); await page.waitForTimeout(350);
     clicks.length = 0; await finger("touchStart", 400); await finger("touchEnd"); await page.waitForTimeout(500);
@@ -462,5 +463,7 @@ test("휴대폰에서 굴리면 새 장면을 기다리지 않고 손가락을 �
     // 끝까지 튕겨도 끝을 넘지 않고 그림이 끝의 장면에 맞는다.
     for (let turn = 0; turn < 5; turn += 1) { await drag(650, 150, 6); await finger("touchEnd"); await page.waitForTimeout(500); }
     await page.waitForTimeout(600); expect(y).toBe(MAX); expect((await read()).edge).toBe(100);
+    // 휴대폰에서 보면 그 화면의 크기와 터치 기기임을 알려, 390이 아니라 그 휴대폰에 맞춘다(#370).
+    expect(viewed).toMatchObject({ width: 384, touch: true }); await page.getByRole("button", { name: "브라우저 메뉴" }).click(); await expect(page.getByLabel("화면 크기").locator("option")).toHaveText(["칸에 맞춤", "휴대폰 (내 화면)", "태블릿 820", "PC 1440"]); await page.keyboard.press("Escape");
   } finally { await context.close(); }
 });

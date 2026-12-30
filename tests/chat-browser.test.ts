@@ -9,7 +9,7 @@ import { openDatabase, type AppDatabase } from "../src/server/core/database";
 import { findBrowserExecutable } from "../src/server/services/browser-rules";
 import { ChatBrowserService } from "../src/server/services/chat-browser";
 import { CredentialVault } from "../src/server/services/credential-vault";
-import type { BrowserState } from "../src/shared/browser";
+import type { BrowserScroll, BrowserState } from "../src/shared/browser";
 import { closeLeftBrowsers, quietBrowser } from "./quiet-browser";
 
 vi.mock("node:child_process", async (original) => (await import("./without-window")).withoutWindow(await original()));
@@ -28,12 +28,12 @@ function imageSize(data: string): string {
 
 describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   let server: http.Server; let port = 0; let root = ""; let database: AppDatabase; let service: ChatBrowserService;
-  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number; height: number; still?: boolean; scrollY?: number; scrollMax?: number }> = [];
+  const states: BrowserState[] = []; const frames: Array<{ data: string; width: number; height: number; still?: boolean; scrollY?: number; page?: string }> = []; const scrolls: BrowserScroll[] = [];
   // 외부 사이트처럼 다루게 하려고 이 컴퓨터로 이어지는 다른 이름을 쓴다.
   let external = ""; let local = ""; let internal = "";
   // Windows의 크롬은 0.0.0.0을 열지 않는다. 승인 판정은 운영체제와 상관없는 코드라 다른 곳에서 확인한다.
   const outside = it.skipIf(process.platform === "win32");
-  let attachUrl = ""; let posted = 0;
+  let attachUrl = ""; let posted = 0; let asked: boolean[] = [];
   // 이만큼 보낸 뒤에는 받을 화면이 없다고 답한다.
   let room = Infinity;
   const last = (): BrowserState => states.at(-1)!;
@@ -52,7 +52,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   const create = (capacity = { cpuCores: 2, availableMemory: 8e9, cpuUsage: 0 }): ChatBrowserService => new ChatBrowserService({
     database, dataDir: root, ownUrls: ["http://127.0.0.1:1"], vault: new CredentialVault(database, root), capacity: () => capacity,
     attachEndpoint: () => attachUrl, executable: () => executable,
-    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); } },
+    transport: { browserFrame: (_ids, frame) => { frames.push(frame); return frames.length < room; }, browserState: (state) => { states.push(state); }, browserScroll: (_ids, scroll) => { scrolls.push(scroll); } },
   });
 
   beforeAll(async () => {
@@ -62,8 +62,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       // 휴대폰용 페이지를 따로 두는 사이트. 폼을 보낸 횟수도 센다(#370).
       if (request.url?.startsWith("/sniff")) {
         if (request.method === "POST") posted += 1;
-        const phone = /Android.*Mobile/.test(String(request.headers["user-agent"]));
-        return void response.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>${phone ? "휴대폰용" : "PC용"}</title><form method="post" action="/sniff#a"><button>보내기</button></form>`);
+        const phone = /Android.*Mobile/.test(String(request.headers["user-agent"])); asked.push(phone);
+        return void response.end(`<!doctype html><meta name="viewport" content="width=device-width"><title>${phone ? "휴대폰용" : "PC용"}</title><form method="post" action="/sniff#a"><input name="memo"></form><a href="/sniff?new" target="_blank">새 창</a><script>window.route = location.hash; if (!location.hash) history.replaceState(null, "", "#/");</script>`);
       }
       if (request.url === "/inner") return void response.end(`<body style="margin:0"><button id=pay style="position:absolute;left:10px;top:20px;width:80px;height:30px">결제</button>`);
       // 안쪽 틀이 두 겹이고, 가장 안쪽은 다른 사이트라 따로 도는 프로세스에 있다(#342).
@@ -853,41 +853,90 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await expect(service.command(1, "device", undefined, "toString")).rejects.toThrow("화면 크기");
   }, 30_000);
 
-  outside("휴대폰 크기를 고르면 휴대폰용 페이지를 열고, 되돌리면 PC용을 연다. 폼은 다시 보내지 않는다 (#370)", async () => {
-    await service.open(1, `${external}/sniff`, 1); await service.view(1, { width: 900, height: 700, scale: 1 });
+  // 서버가 받은 기기 표기로 만든 제목을 본다.
+  const kinds = (page: any, title: string): Promise<void> => vi.waitFor(async () => expect(await page.title()).toBe(title), { timeout: 6_000 });
+
+  outside("휴대폰 크기를 고르면 휴대폰용 페이지를 열고, 되돌리면 PC용을 연다. #으로 옮긴 자리도 남는다 (#370)", async () => {
+    await service.open(1, `${external}/sniff#/orders/7`, 1); await service.view(1, { width: 900, height: 700, scale: 1 });
     const { page, context } = (service as any).sessions.get(1); const agent = (item = page): Promise<string> => item.evaluate(() => navigator.userAgent);
-    const before = await agent(); expect(await page.title()).toBe("PC용");
-    // 폼을 보낸 뒤의 페이지에서 바꿔도 한 번만 보낸다. #이 붙은 주소는 그대로 남는다.
-    posted = 0; await page.evaluate(() => { document.querySelector("form")!.submit(); }); await vi.waitFor(async () => expect([posted, await page.evaluate(() => `${document.readyState} ${location.hash}`)]).toEqual([1, "complete #a"]), { timeout: 5_000 });
-    await service.command(1, "device", undefined, "phone"); await vi.waitFor(async () => expect(await page.title()).toBe("휴대폰용"), { timeout: 5_000 });
-    expect(posted).toBe(1); await vi.waitFor(async () => expect(await page.evaluate(() => location.href)).toBe(`${external}/sniff#a`)); expect(await page.evaluate(() => window.innerWidth)).toBe(390);
-    // 새 탭도 휴대폰으로 연다. 태블릿은 Mobile을 붙이지 않는다.
-    const tab = await context.newPage(); expect(await agent(tab)).toMatch(/Android.*Mobile/); await tab.close();
-    await service.command(1, "device", undefined, "tablet"); expect(await agent()).toMatch(/Android/); expect(await agent()).not.toMatch(/Mobile/);
-    await service.command(1, "device", undefined, "fit"); await vi.waitFor(async () => expect(await page.title()).toBe("PC용"), { timeout: 5_000 }); expect(await agent()).toBe(before); expect(posted).toBe(1);
+    const before = await agent(); await kinds(page, "PC용");
+    await service.command(1, "device", undefined, "phone"); await kinds(page, "휴대폰용"); await vi.waitFor(async () => expect(await page.evaluate(() => innerWidth)).toBe(390));
+    // 주소의 # 뒤를 고쳐 쓰는 앱에서도 보던 자리가 남는다.
+    expect(await page.evaluate(() => (window as any).route)).toBe("#/orders/7"); expect(service.state(1).notice).toBeNull();
+    // 태블릿은 Mobile을 붙이지 않는다.
+    await service.command(1, "device", undefined, "tablet"); await vi.waitFor(async () => expect(await agent()).toMatch(/Android(?!.*Mobile)/));
+    await service.command(1, "device", undefined, "fit"); await kinds(page, "PC용"); expect(await agent()).toBe(before);
     // 휴대폰에서 보고 있으면 390이 아니라 그 휴대폰의 크기로 꽉 채우고, 가로로 돌리거나 다른 휴대폰으로 봐도 따라간다.
     await service.command(1, "device", undefined, "phone");
     for (const [width, height] of [[360, 560], [430, 800], [820, 330]]) { await service.view(1, { width, height, scale: 1, touch: true }); await until(() => frames.at(-1)?.width === width && frames.at(-1)!.height === height); }
     // 같은 폭이라도 PC에서 보면 정해 둔 휴대폰 크기다.
     await service.view(1, { width: 820, height: 600, scale: 1, touch: false }); await until(() => frames.at(-1)?.width === 390 && frames.at(-1)!.height === 844);
+    expect(context.pages()).toHaveLength(1);
+  }, 60_000);
+
+  outside("글을 쓰거나 누른 페이지와 폼을 보낸 결과는 다시 열지 않고, 새로고침하면 맞는 페이지가 열린다고 알린다 (#370)", async () => {
+    await service.open(1, `${external}/sniff`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const { page } = (service as any).sessions.get(1);
+    const notice = (): string => JSON.stringify(service.state(1).notice ?? "");
+    await page.evaluate(() => { document.querySelector("input")!.focus(); }); service.input(1, { kind: "text", text: "쓰던 글" }); await vi.waitFor(async () => expect(await page.evaluate(() => document.querySelector("input")!.value)).toBe("쓰던 글"));
+    await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390); expect(await page.evaluate(() => document.querySelector("input")!.value)).toBe("쓰던 글"); expect(notice()).toContain("새로고침하면");
+    // 도로 돌려도 그대로이고, 안내도 사라진다.
+    await service.command(1, "device", undefined, "fit"); expect(await page.evaluate(() => document.querySelector("input")!.value)).toBe("쓰던 글"); expect(notice()).not.toContain("새로고침하면");
+    // 폼을 보낸 결과는 두 번 보내지 않는다.
+    posted = 0; await page.evaluate(() => { document.querySelector("form")!.submit(); }); await until(() => posted === 1); await page.waitForLoadState(); await kinds(page, "PC용");
+    await service.command(1, "device", undefined, "phone"); await new Promise((resolve) => setTimeout(resolve, 500)); expect(posted).toBe(1); await kinds(page, "PC용"); expect(notice()).toContain("새로고침하면");
+    // 다른 곳으로 가면 휴대폰용이 열리고 안내가 사라진다.
+    await page.goto(`${external}/sniff`); await kinds(page, "휴대폰용"); expect(notice()).not.toContain("새로고침하면");
+  }, 40_000);
+
+  outside("다른 탭으로 옮기거나 새 창 링크를 눌러도 휴대폰용 페이지가 열린다 (#370)", async () => {
+    await service.open(1, `${external}/sniff`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const session = (service as any).sessions.get(1); const first = session.page;
+    await service.command(1, "newTab"); const second = session.page; await second.goto(`${external}/sniff`); await kinds(second, "PC용");
+    await service.command(1, "device", undefined, "phone"); await kinds(second, "휴대폰용"); expect(await first.title()).toBe("PC용");
+    await service.command(1, "selectTab", session.launched.pages().indexOf(first)); await kinds(first, "휴대폰용");
+    // 크롬은 사람이 누른 것이 아니면 새 창을 막으므로 진짜 마우스로 누른다.
+    const spot = await first.evaluate(() => { const { left, top, width, height } = document.querySelector("a")!.getBoundingClientRect(); return { x: left + width / 2, y: top + height / 2 }; });
+    for (const type of ["down", "up"] as const) service.input(1, { kind: "mouse", type, ...spot, button: "left", clicks: 1 });
+    await until(() => session.launched.pages().length === 3); await until(() => ![first, second].includes(session.page)); await kinds(session.page, "휴대폰용");
+  }, 40_000);
+
+  outside("확인창이 떠 있을 때 크기를 바꿔도 멈추지 않고, 닫은 뒤에 이어서 바꾼다. 잇달아 바꾸면 마지막 것이 남는다 (#370)", async () => {
+    await service.open(1, `${external}/sniff`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const session = (service as any).sessions.get(1); const { page } = session;
+    await page.evaluate(() => { setTimeout(() => alert("잠깐"), 0); }); await until(() => session.dialog);
+    const from = Date.now(); await service.command(1, "device", undefined, "phone"); expect(Date.now() - from).toBeLessThan(3_000);
+    await service.answerDialog(1, true, undefined); await kinds(page, "휴대폰용");
+    void service.command(1, "device", undefined, "tablet"); void service.command(1, "device", undefined, "phone"); await service.command(1, "device", undefined, "fit");
+    await kinds(page, "PC용"); await new Promise((resolve) => setTimeout(resolve, 500)); await page.goto(`${external}/sniff`); await kinds(page, "PC용");
+  }, 40_000);
+
+  outside("휴대폰에서 새로 켜면 처음부터 휴대폰용을 열고, 이미 켜져 있던 것은 그대로 둔다 (#370)", async () => {
+    asked = []; expect((await service.open(1, `${external}/sniff`, 1, "ko", "phone")).device).toBe("phone"); const { page } = (service as any).sessions.get(1); await kinds(page, "휴대폰용"); expect(asked).toEqual([true]);
+    await service.command(1, "device", undefined, "fit"); await kinds(page, "PC용"); expect((await service.open(1, `${external}/sniff`, 1, "ko", "phone")).device).toBe("fit"); await kinds(page, "PC용");
   }, 40_000);
 
   it("개발 중인 로컬 페이지는 크기를 바꿔도 다시 열지 않아 채우던 내용이 남는다 (#370)", async () => {
     await service.open(1, `${local}/sniff`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const { page } = (service as any).sessions.get(1);
     await page.evaluate(() => { (window as any).kept = "남음"; }); await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390);
-    expect(await page.evaluate(() => (window as any).kept)).toBe("남음");
+    expect(await page.evaluate(() => (window as any).kept)).toBe("남음"); expect(service.state(1).notice).toBeNull();
   }, 30_000);
 
-  it("폭 980으로 배치돼 줄어 보이는 페이지도 굴린 만큼 화면이 움직이고, 장면의 위치도 화면의 픽셀로 온다 (#369, #370)", async () => {
-    await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 1 }); const { page } = (service as any).sessions.get(1);
+  it("휠을 처리한 뒤 실제 위치를 화면의 픽셀로 알린다. 폭 980으로 줄어 보이는 페이지도 굴린 만큼 움직인다 (#369, #370)", async () => {
+    await service.open(1, `${local}/names`, 1); await service.view(1, { width: 900, height: 700, scale: 2 }); const { page } = (service as any).sessions.get(1);
     await page.evaluate(() => { document.body.style.cssText = "height:9000px;background:linear-gradient(red,blue)"; });
-    await service.command(1, "device", undefined, "phone"); await until(() => frames.at(-1)?.width === 390); await vi.waitFor(async () => expect(await page.evaluate(() => visualViewport!.scale)).toBeLessThan(0.5), { timeout: 5_000 });
-    // 줄어 보이는 것이 장면에도 나타난 뒤에 굴린다.
-    await until(() => (service as any).sessions.get(1).pageScale < 0.5);
-    service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 120 }); await until(() => (frames.at(-1)?.scrollY ?? 0) > 100);
-    const seen = await page.evaluate(() => { const { scale, height } = visualViewport!; return { moved: scrollY * scale, max: (document.scrollingElement!.scrollHeight - height) * scale }; });
-    expect(Math.abs(seen.moved - 120)).toBeLessThan(2); expect(Math.abs(frames.at(-1)!.scrollY! - 120)).toBeLessThan(2); expect(Math.abs(frames.at(-1)!.scrollMax! - seen.max)).toBeLessThan(2);
-  }, 30_000);
+    let id = 0; const roll = async (dy: number, y = 300): Promise<BrowserScroll> => { id += 1; service.input(1, { kind: "wheel", x: 100, y, dx: 0, dy, id }); await until(() => scrolls.at(-1)?.id === id); return scrolls.at(-1)!; };
+    expect(await roll(120.5)).toMatchObject({ page: page.documentKey(), moved: true }); expect(Math.abs(scrolls.at(-1)!.y - 120.5)).toBeLessThan(1.5);
+    // 크기를 바꾼 바로 뒤에 굴려도 새 배율로 움직인다.
+    await service.command(1, "device", undefined, "phone"); await vi.waitFor(async () => expect(await page.evaluate(() => visualViewport!.scale)).toBeLessThan(0.5), { timeout: 5_000 });
+    const from = await page.evaluate(() => scrollY * visualViewport!.scale); const after = await roll(120); expect(Math.abs(after.y - from - 120)).toBeLessThan(2);
+    const max = await page.evaluate(() => (document.scrollingElement!.scrollHeight - visualViewport!.height) * visualViewport!.scale); expect(Math.abs(after.max - max)).toBeLessThan(2);
+    await until(() => Math.abs((frames.at(-1)?.scrollY ?? 0) - after.y) < 2); expect(frames.at(-1)!.page).toBe(after.page);
+    // 쉬지 않고 잇달아 굴려도 답마다 그 번호까지 굴린 만큼이고, 합쳐져도 모두 굴러간다. 섞이면 화면이 손가락보다 앞서거나 놓친다.
+    const start = after.y; const first = id; scrolls.length = 0;
+    for (let turn = 0; turn < 15; turn += 1) { id += 1; service.input(1, { kind: "wheel", x: 100, y: 300, dx: 0, dy: 20, id }); await new Promise((resolve) => setTimeout(resolve, 12)); }
+    await until(() => scrolls.at(-1)?.id === id); for (const seen of scrolls) { expect(Math.abs(seen.y - start - 20 * (seen.id - first)), `${seen.id - first}번째`).toBeLessThan(3); expect(seen.y - seen.from).toBeGreaterThan(15); }
+    // 맨 위에서 위로 굴리면 아무것도 움직이지 않는다. 안쪽 칸만 굴러가면 페이지의 위치는 그대로지만 움직인 것이다.
+    await roll(-5_000); expect(await roll(-50)).toMatchObject({ y: 0, moved: false });
+    await page.evaluate(() => { document.body.innerHTML = "<div style='position:fixed;inset:0;overflow:auto'><div style='height:9000px'></div></div>"; }); expect(await roll(90)).toMatchObject({ y: 0, moved: true });
+  }, 40_000);
 
   it("크기를 바꾼 뒤 옛 크기의 장면이 마지막으로 와도 옛 그림이 남지 않는다 (#292)", async () => {
     await service.open(1, `${local}/list`, 1); await service.view(1, { width: 900, height: 700, scale: 1 });
