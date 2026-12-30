@@ -119,6 +119,10 @@ const FRAME_BUFFER_BYTES = 1024 * 1024;
 const FRAME_RETRY_MS = 100;
 // 처음에 이어 보낼 장수. 답이 늦어지기 시작하면 줄이고, 여유가 있으면 FRAME_WINDOW까지 늘린다(#366).
 const FRAME_WINDOW_START = 2;
+// 이 안에 온 답은 늦지 않은 것으로 본다. 왕복이 짧은 회선은 장면의 크기와 전파에 따라 몇 배씩 흔들리는데, 그때마다 줄이면 장면만 끊긴다(#367).
+const FRAME_SMOOTH_MS = 200;
+// 이보다 늦은 답은 앞의 장면이 회선에 줄을 선 것으로 본다.
+const lateAnswer = (base: number): number => Math.max(FRAME_SMOOTH_MS, base * 1.25 + 25);
 // 가장 빨랐던 답을 이만큼 지나면 다시 잰다. 와이파이에서 이동통신으로 바뀌면 기준도 바뀐다.
 const FRAME_BASE_MS = 15_000;
 // 줄이 생겼는지는 이만큼 받은 답 가운데 가장 빠른 것으로 본다. 이동통신은 답마다 수십 ms씩 흔들려, 한 번 늦은 것으로 줄이면 장면이 절반만 간다(#366).
@@ -126,7 +130,8 @@ const FRAME_ROUND = 5;
 // 화면이 움직이는 동안 이 간격으로, 실제 회선에서 장면이 얼마나 갔는지 로그에 남긴다.
 const FRAME_NOTE_MS = 10_000;
 // still은 화면이 멎은 뒤에 보내는 선명한 장면이다. 앞의 장면이 모두 간 뒤에만 보내 움직임을 막지 않는다.
-export interface BrowserFrame { data: string; width: number; height: number; still?: boolean }
+// scrollY와 scrollMax는 페이지가 굴러간 위치와 끝이다. 화면이 새 장면을 기다리지 않고 먼저 밀 때 쓴다(#369).
+export interface BrowserFrame { data: string; width: number; height: number; still?: boolean; scrollY?: number; scrollMax?: number }
 
 export interface BrowserHandlers {
   view(chatId: number, viewport: BrowserViewport): void;
@@ -281,12 +286,12 @@ export class RealtimeHub {
     if (!seen || seen.still) return;
     const now = Date.now(); const took = now - seen.at; frames.note?.waits.push(took);
     // 다시 잴 때는 한 장씩만 보낸다. 줄 선 시간이 기준에 섞이면 밀린 상태를 정상으로 안다.
-    if (now - frames.basedAt > FRAME_BASE_MS && frames.base !== Infinity) { frames.before = { window: frames.window, late: frames.base * 1.25 + 25 }; frames.window = 1; frames.base = Infinity; frames.basedAt = now; }
+    if (now - frames.basedAt > FRAME_BASE_MS && frames.base !== Infinity) { frames.before = { window: frames.window, late: lateAnswer(frames.base) }; frames.window = 1; frames.base = Infinity; frames.basedAt = now; }
     if (frames.base === Infinity && seen.at < frames.basedAt) return;
     if (took <= frames.base) { frames.base = took; frames.basedAt = now; }
     // 다시 재느라 잠깐 줄인 것은 되돌린다. 그사이 회선이 느려졌으면 한 장부터 다시 늘린다.
     if (frames.before) { if (took <= frames.before.late) frames.window = frames.before.window; frames.before = undefined; frames.seen = 0; frames.low = Infinity; }
-    const late = frames.base * 1.25 + 25;
+    const late = lateAnswer(frames.base);
     if (took <= late) frames.window = Math.min(FRAME_WINDOW, frames.window + 1 / Math.floor(frames.window));
     frames.low = Math.min(frames.low ?? Infinity, took); frames.seen = (frames.seen ?? 0) + 1;
     if (frames.seen < FRAME_ROUND) return;

@@ -26,6 +26,9 @@ const GATHER_MS = 4_000;
 const HEARTBEAT_MS = 10_000;
 const SILENCE_MS = 25_000;
 
+// 기본값은 한 번에 12KB쯤만 내보내, 30KB인 브라우저 장면 하나에 왕복이 서너 번 든다. 장면 하나가 한 번에 나가게 한다(#367).
+ndc.setSctpSettings({ initialCongestionWindow: 64, maxBurst: 64 });
+
 const links = new Map<string, Link>();
 let local = { path: "", secret: "" };
 
