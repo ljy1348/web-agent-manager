@@ -465,7 +465,7 @@ const TOOL_DEFINITIONS = [
   },
   {
     name: "web_agent_manager_computer_command",
-    description: "연결된 다른 컴퓨터에서 명령을 직접 실행하고 결과를 받습니다. 새 터미널을 열어 실행하고 닫으므로 사용자가 쓰는 터미널은 바뀌지 않습니다. 윈도우는 PowerShell, 맥과 리눅스는 bash입니다. 처음에는 사용자가 채팅에서 허용해야 하며, status가 waiting_for_user나 running이면 같은 요청을 다시 불러 결과를 받습니다. 삭제·종료·설치처럼 되돌리기 어려운 일은 사용자가 시킨 때에만 합니다. 비밀번호와 토큰은 읽지 않습니다.",
+    description: "연결된 다른 컴퓨터에서 명령을 직접 실행하고 결과를 받습니다. 새 터미널을 열어 실행하고 닫으므로 사용자가 쓰는 터미널은 바뀌지 않습니다. 윈도우는 PowerShell, 맥과 리눅스는 bash입니다. 처음에는 사용자가 채팅에서 허용해야 하며, status가 waiting_for_user나 running이면 같은 요청을 다시 불러 결과를 받습니다. 여러 에이전트가 함께 불러도 되며, 그 컴퓨터가 감당할 만큼 동시에 실행하고 나머지는 차례를 기다립니다. 삭제·종료·설치처럼 되돌리기 어려운 일은 사용자가 시킨 때에만 합니다. 비밀번호와 토큰은 읽지 않습니다.",
     inputSchema: {
       type: "object",
       properties: {

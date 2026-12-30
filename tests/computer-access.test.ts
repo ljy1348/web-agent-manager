@@ -34,12 +34,13 @@ function folder(): { root: string; config: AppConfig; database: ReturnType<typeo
 
 // 실제 HTTP와 웹소켓으로 이은 두 대. 다른 컴퓨터는 지금 있는 API만 쓴다.
 async function connect(access = "full", heartbeat?: { intervalMs: number; timeoutMs: number }) {
-  const pc = folder(); const moved = { path: "" }; const app = express(); const server = http.createServer(app);
+  const pc = folder(); const moved = { path: "" }; const machine: { cpu?: object; memory: object } = { memory: { available: 64 * 1024 ** 3 } }; const app = express(); const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)); const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const realtime = new RealtimeHub(server, pc.database, url, heartbeat);
   const shells = new ChatShellService({ database: pc.database, transport: realtime, capacity: () => ({ cpuCores: 2 }) }); realtime.setShellHandlers(shells);
   app.use(express.json()); app.use(authenticateFederationAgent(pc.database)); app.use("/api", requireAuth, requireCsrf); app.use("/api", createShellRouter(shells));
   app.get("/api/chats", (_request, response) => response.json({ chats: [{ id: 1, title: "멈춘 채팅", project_name: "a", provider: "codex", status: "running", busy: 1, last_error: null, secret: "x" }] }));
+  app.get("/api/system/summary", (_request, response) => response.json(machine));
   app.get("/api/chats/1", (_request, response) => response.json({ chat: { id: 1, project_id: 1, title: "멈춘 채팅", worktree_path: null } }));
   app.get("/api/projects", (_request, response) => response.json({ projects: [{ id: 1, name: "a", path: moved.path || path.join(pc.root, "작업 폴더") }] }));
   app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}` }));
@@ -51,7 +52,7 @@ async function connect(access = "full", heartbeat?: { intervalMs: number; timeou
   const changed = vi.fn();
   const service = new ComputerAccessService({ database: main.database, federation, changed, findComputer: () => ({ id: "pc", name: "윈도우" }) });
   const approve = async (decision: "deny" | "once" | "always" = "once"): Promise<void> => { await vi.waitFor(() => expect(service.approval(1)).not.toBeNull()); service.decide(1, service.approval(1)!.id, decision, 1); };
-  return { pc, moved, main, shells, federation, service, changed, approve };
+  return { pc, moved, machine, main, shells, federation, service, changed, approve };
 }
 
 describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
@@ -88,9 +89,35 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const request = { computer: "윈도우", command: windows ? "Add-Content 횟수 'x'; '했음'" : "echo x >> 횟수; echo 했음" };
     const refused = service.command(1, request); await vi.waitFor(() => expect(service.approval(1)?.place).toBe(`a · ${path.join(pc.root, "작업 폴더")} · #1 멈춘 채팅`)); await approve("deny"); expect(await refused).toMatchObject({ status: "denied" }); expect(fs.existsSync(file)).toBe(false);
     const gone = new AbortController(); const lost = service.command(1, request, gone.signal); await approve(); gone.abort(); await lost;
-    expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음" }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
+    await vi.waitFor(() => expect(fs.existsSync(file)).toBe(true)); await new Promise((resolve) => setTimeout(resolve, 3_000));
+    // 그사이 끝난 결과는 앞서 보낸 명령의 것이라고 밝힌다.
+    expect(await service.command(1, request)).toMatchObject({ status: "done", output: "했음", note: expect.stringContaining("다시 실행하지 않았습니다") }); expect(fs.readFileSync(file, "utf8").trim()).toBe("x");
     await expect(service.command(1, { ...request, command: "echo \u202eabc" })).rejects.toThrow("보이지 않는"); await expect(service.command(0, request)).rejects.toThrow("확인할 수 없습니다");
   }, 60_000);
+
+  it("한 채팅의 여러 에이전트가 보낸 명령을 함께 실행하고, 결과는 보낸 명령에만 준다 (#363)", async () => {
+    const { service, approve, main, machine } = await connect(); setTerminalBackend("direct");
+    machine.cpu = { cores: 6, percent: 0 };
+    const say = (name: string): string => windows ? `Start-Sleep 2; '${name}'` : `sleep 2; echo ${name}`;
+    // 한 번 계속 허용하면 함께 기다리던 명령도 다시 묻지 않는다.
+    const sent = ["가", "나", "다", "라", "마"].map((name) => service.command(1, { computer: "윈도우", command: say(name) }));
+    await vi.waitFor(() => expect(service.approval(1)).not.toBeNull()); await approve("always"); let most = 0;
+    const count = setInterval(() => { most = Math.max(most, (service as unknown as { lanes: Map<string, { running: number }> }).lanes.get("pc")?.running ?? 0); }, 20);
+    const results = await Promise.all(sent); clearInterval(count);
+    expect(results.map((item) => [item.status, item.output])).toEqual([["done", "가"], ["done", "나"], ["done", "다"], ["done", "라"], ["done", "마"]]);
+    // 코어 6개면 셋까지 함께 돌고 나머지는 거절하지 않고 기다린다.
+    expect(most).toBe(3); expect(service.approval(1)).toBeNull();
+    expect(main.database.prepare("SELECT COUNT(*) AS count FROM audit_logs WHERE action = 'computer.command'").get()).toEqual({ count: 5 });
+  }, 90_000);
+
+  it("바쁘거나 사양을 모르는 컴퓨터에서는 하나씩 실행한다 (#363)", async () => {
+    const { service, machine } = await connect(); const slots = (): Promise<number> => (service as unknown as { slots(computer: { id: string; name: string }): Promise<number> }).slots({ id: "pc", name: "윈도우" });
+    expect(await slots()).toBe(1);
+    machine.cpu = { cores: 16, percent: 10 }; expect(await slots()).toBe(8);
+    machine.cpu = { cores: 16, percent: 80 }; expect(await slots()).toBe(3);
+    machine.cpu = { cores: 16, percent: 100 }; expect(await slots()).toBe(1);
+    machine.cpu = { cores: 16, percent: 0 }; machine.memory = { available: 2.5 * 1024 ** 3 }; expect(await slots()).toBe(2);
+  });
 
   it("실행한 명령을 그 컴퓨터의 셸 기록에 남기지 않는다 (#350)", async () => {
     const { service, approve, pc } = await connect(); setTerminalBackend("direct"); const file = path.join(pc.root, "기록"); const { SHELL, HISTFILE } = process.env;
