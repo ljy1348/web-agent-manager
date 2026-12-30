@@ -7,7 +7,7 @@
 CLI 인증은 앱이 토큰을 받는 방식이 아니다. 관리자가 헤더의 키 버튼을 누르면 서비스 사용자 권한으로 `codex login --device-auth`, `claude auth login --claudeai`, `gh auth login --web` 공식 흐름을 PTY에서 시작한다. 화면에는 CLI 출력과 인증 URL만 중계하고 토큰·CLI 설정 파일 내용은 읽거나 DB에 저장하지 않는다.
 ## Docker
 
-Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub CLI, Codex CLI, Claude Code, Grok CLI가 함께 들어 있는 이미지를 사용할 수 있다. 이미지의 CLI는 고정된 버전이며, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트할 수 있다. Antigravity CLI는 들어 있지 않다.
+Docker만 설치된 Linux 서버에서는 앱과 Node.js 22, tmux, Git, GitHub CLI, Codex CLI, Claude Code, Grok CLI가 함께 들어 있는 이미지를 사용할 수 있다. 이미지의 CLI는 고정된 버전이며, 로그인한 뒤 대시보드의 런타임 카드에서 업데이트할 수 있다. Antigravity CLI(약 130MB)는 Google 약관이 재배포를 허락하지 않아 이미지에 넣지 않고, 컨테이너를 처음 켤 때 Google 공식 주소에서 고정된 버전을 받아 SHA-512를 확인한 뒤 `wam-home` 볼륨에 설치한다. 받는 동안에도 서버는 쓸 수 있고 결과는 `docker compose logs`에 나온다. 받지 않으려면 `WEB_AGENT_MANAGER_INSTALL_ANTIGRAVITY=0`을 지정한다(#285).
 
 ```bash
 docker compose up -d --build
@@ -15,7 +15,7 @@ docker compose up -d --build
 
 `http://localhost:4317`에 접속해 첫 관리자 계정을 만든다. 서버를 실행한 사람인지 확인하는 설정 코드는 `docker compose logs`에 나온다(#254). 포트는 기본으로 `127.0.0.1`에만 열리며, 다른 기기에서 직접 접속하려면 `WEB_AGENT_MANAGER_BIND=0.0.0.0`을 지정한다. 로그인하면 인증되지 않은 CLI의 인증 관리 창이 자동으로 열리며, 이후 상단 연동 알림에서 Codex·Claude 전역 스킬과 `web-agent-manager` MCP를 연결할 수 있다. GitHub 인증을 마치면 GitHub 탭의 저장소 목록에서 프로젝트를 바로 만들 수 있다.
 
-Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, 세 CLI의 사용자 설정을 `wam-home` 볼륨에 보존한다. 호스트 프로젝트를 직접 노출하려면 `wam-projects:/workspace`를 `/호스트/경로:/workspace` bind mount로 바꾸되 컨테이너 서비스 UID `10001`의 읽기·쓰기 권한을 준비해야 한다. Docker socket과 `privileged` 권한은 사용하지 않는다. 외부 주소로 서비스할 때는 `WEB_AGENT_MANAGER_PUBLIC_URL`을 실제 HTTPS origin으로 지정한다.
+Compose는 WAM DB·로그를 `wam-data`, clone 프로젝트를 `wam-projects`, 네 CLI의 사용자 설정(Antigravity는 실행 파일도)을 `wam-home` 볼륨에 보존한다. 호스트 프로젝트를 직접 노출하려면 `wam-projects:/workspace`를 `/호스트/경로:/workspace` bind mount로 바꾸되 컨테이너 서비스 UID `10001`의 읽기·쓰기 권한을 준비해야 한다. Docker socket과 `privileged` 권한은 사용하지 않는다. 외부 주소로 서비스할 때는 `WEB_AGENT_MANAGER_PUBLIC_URL`을 실제 HTTPS origin으로 지정한다.
 
 `v*` 태그 push와 수동 실행 때 `.github/workflows/docker-image.yml`에서(main 머지마다 빌드하지 않는다. `latest`는 태그 빌드와 main 수동 실행에서 갱신된다) linux/amd64·linux/arm64 이미지를 빌드해 `ghcr.io/<소유자>/web-agent-manager-app`에 게시한다. 비공개 저장소에서는 공개 이미지를 덮어쓰지 않도록 `web-agent-manager-app-private`로 따로 게시한다. builder는 런타임 `/app`과 구분되는 전용 경로를 사용해 공개 산출물의 빌드 머신 절대 경로 검사를 유지한다. Actions 저장 공간이 빌드마다 누적되지 않도록 Docker 캐시는 최종 이미지 레이어 중심의 `mode=min`으로 내보내고 별도 Buildx 기록 아티팩트는 만들지 않는다.
 

@@ -30,13 +30,16 @@ COPY --from=builder /opt/web-agent-manager-build/node_modules ./node_modules
 COPY --from=builder /opt/web-agent-manager-build/skills ./skills
 COPY --from=builder /opt/web-agent-manager-build/package.json ./package.json
 COPY docker/entrypoint.sh /usr/local/bin/web-agent-manager-entrypoint
+COPY docker/install-antigravity.sh /usr/local/bin/web-agent-manager-install-antigravity
 
-RUN chmod 0755 /usr/local/bin/web-agent-manager-entrypoint \
+RUN chmod 0755 /usr/local/bin/web-agent-manager-entrypoint /usr/local/bin/web-agent-manager-install-antigravity \
   && mkdir -p /data /workspace \
   && chown wam:wam /data /workspace /home/wam
 
+# Antigravity CLI는 홈 볼륨의 ~/.local/bin에 받는다. 다른 CLI의 위치가 바뀌지 않게 PATH의 맨 뒤에 둔다.
 ENV NODE_ENV=production \
   HOME=/home/wam \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/home/wam/.local/bin \
   WEB_AGENT_MANAGER_HOST=0.0.0.0 \
   WEB_AGENT_MANAGER_PORT=4317 \
   WEB_AGENT_MANAGER_PUBLIC_URL=http://localhost:4317 \
