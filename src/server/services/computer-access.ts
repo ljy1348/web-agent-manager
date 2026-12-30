@@ -17,6 +17,7 @@ const APPROVAL_LIFE_MS = 10 * 60_000;
 const RESULT_LIFE_MS = 24 * 60 * 60_000;
 // 실행할 자리가 없으면 이 간격으로 다시 본다.
 const SLOT_RETRY_MS = 5_000;
+const MAX_DELIVERED = 100;
 // 도구 호출 하나가 결과를 기다리는 시간. 더 걸리는 명령은 작업 번호로 다시 불러 받는다.
 const RESULT_WAIT_MS = 45_000;
 const DEFAULT_SECONDS = 60;
@@ -88,6 +89,7 @@ export class ComputerAccessService {
       if (!job || job.chatId !== chatId) throw new Error("그 작업 번호의 결과가 없습니다. 오래되었거나 서버가 다시 켜졌습니다. 명령이 이미 실행되었을 수 있으니, 새로 실행하기 전에 그 컴퓨터의 상태를 먼저 확인하세요.");
       // 번호를 바꿔 적으면 다른 명령의 결과를 이 명령의 것으로 안다.
       if (typeof params.command === "string" && params.command.replace(/\r\n?/g, "\n").trim() !== job.command) throw new Error(`그 작업 번호의 명령은 다른 것입니다: ${maskSecrets(job.command).slice(0, 200)}`);
+      if (params.computer !== undefined && this.dependencies.findComputer(params.computer).id !== job.computer.id) throw new Error(`그 작업 번호의 명령은 ${job.computer.name}에서 실행한 것입니다.`);
       return this.deliver(job, signal);
     }
     const command = typeof params.command === "string" ? params.command.replace(/\r\n?/g, "\n").trim() : "";
@@ -134,6 +136,9 @@ export class ComputerAccessService {
       if (job.state === "waiting") this.end(job, { status: "stopped", message: "사용자의 허용을 기다리는 시간이 지나 실행하지 않았습니다. 필요하면 job 없이 다시 요청하세요." });
       else if (job.state === "done") this.jobs.delete(key);
     }
+    // 받아 간 결과는 오래된 것부터 지워 메모리에 쌓이지 않게 한다. 번호로 다시 와도 새로 실행하지는 않는다.
+    const delivered = [...this.jobs].filter(([, job]) => job.delivered);
+    for (const [key] of delivered.slice(0, Math.max(0, delivered.length - MAX_DELIVERED))) this.jobs.delete(key);
   }
 
   // 이 요청이 여기의 것이면 답을 처리하고 true를 준다. 허용하면 바로 실행한다.
