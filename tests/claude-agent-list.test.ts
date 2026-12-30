@@ -25,6 +25,15 @@ describe("Claude 상태줄 아래의 서브 에이전트 목록 (#353)", () => {
     }
   });
 
+  it("다 보이지 않아 줄인 목록에서도 입력창을 읽는다 (#361)", () => {
+    for (const more of ["  ↓ 4 more", "  ↑ 2 more\n  ↓ 4 more"]) {
+      const text = `${screen.trimEnd()}\n${more}`;
+      expect(adapter.readPromptDraft(text)).toBe(""); expect(adapter.isBusy(text)).toBe(true); expect(adapter.detectPermissionMode(text)).toBe("auto mode on");
+    }
+    const middle = screen.trimEnd().split("\n"); middle.splice(middle.findIndex((line) => /● main$/.test(line)) + 1, 0, "  ↑ 2 more");
+    expect(adapter.readPromptDraft(middle.join("\n"))).toBe("");
+  });
+
   it("비슷하게 생긴 답변은 떼지 않는다", () => {
     const said = screen.slice(screen.indexOf("  ● main")).trimEnd();
     // 목록 아래에 다른 글이 있으면 지나간 답변이다.

@@ -769,12 +769,12 @@ function claudeWorkspaceTrustPromptIndex(lines: string[]): number {
   return /Quick safety check|trust this folder|Accessing workspace/i.test(head) ? yesIndex : -1;
 }
 
-// 서브 에이전트가 도는 동안 상태줄 아래에 붙는 목록("● main" 아래로 "◯ 이름  하는 일")을 뗀다(#353).
+// 서브 에이전트가 도는 동안 상태줄 아래에 붙는 목록("● main" 아래로 "◯ 이름  하는 일", 다 못 보이면 "↓ 4 more")을 뗀다(#353, #361).
 // 목록이 길면 입력창과 상태줄이 화면 끝의 몇 줄에서 밀려나, 아래에서 찾는 판정이 모두 놓친다. 화면 글에는 빈 줄이 없으므로 바로 위에 입력창의 가로줄이 있는지로 알아본다.
 function withoutAgentList(output: string): string {
   const lines = output.replace(/\s+$/, "").split("\n"); const plain = (index: number): string => stripAnsi(lines[index]).trimEnd();
   let start = lines.length - 1;
-  while (start > 0 && /^\s{1,3}[❯›]?\s*[●◯◉○]\s+\S/.test(plain(start)) && !/^\s*[❯›]?\s*[●◯◉○]\s+main$/.test(plain(start))) start -= 1;
+  while (start > 0 && /^\s{1,3}(?:[❯›]?\s*[●◯◉○]\s+\S|[↑↓] \d+ more$)/.test(plain(start)) && !/^\s*[❯›]?\s*[●◯◉○]\s+main$/.test(plain(start))) start -= 1;
   return start > 0 && start < lines.length - 1 && /[●◯◉○]\s+main$/.test(plain(start)) && lines.slice(Math.max(0, start - 5), start).some((_, index, near) => /^\s*─{8}/.test(plain(start - near.length + index))) ? lines.slice(0, start).join("\n") : output;
 }
 
