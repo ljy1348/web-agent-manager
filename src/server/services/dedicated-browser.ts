@@ -19,6 +19,7 @@ const FILE_ROOT = "https://github.com/brave/brave-browser/releases/download/";
 const PLATFORMS: Record<string, { name: (version: string) => string; file: string }> = {
   "darwin-arm64": { name: (version) => `brave-v${version}-darwin-arm64.zip`, file: "Brave Browser.app/Contents/MacOS/Brave Browser" },
   "darwin-x64": { name: (version) => `brave-v${version}-darwin-x64.zip`, file: "Brave Browser.app/Contents/MacOS/Brave Browser" },
+  "win32-arm64": { name: (version) => `brave-v${version}-win32-arm64.zip`, file: "brave.exe" },
   "win32-x64": { name: (version) => `brave-v${version}-win32-x64.zip`, file: "brave.exe" },
   "linux-x64": { name: (version) => `brave-browser-${version}-linux-amd64.zip`, file: "brave" },
   "linux-arm64": { name: (version) => `brave-browser-${version}-linux-arm64.zip`, file: "brave" },
@@ -135,6 +136,8 @@ export class DedicatedBrowser {
   // 공식 배포에서 지금의 정식판을 찾는다. 공식 주소가 아니거나 해시가 없으면 쓰지 않는다. 시험판이 정식판으로 표시될 때도 있어 이름을 함께 본다.
   private async findRelease(): Promise<Release> {
     const reply = await (this.options.fetcher ?? fetch)(CATALOG_URL, { redirect: "error", headers: { accept: "application/vnd.github+json" }, signal: AbortSignal.timeout(15_000) });
+    // 로그인하지 않은 조회는 같은 인터넷 주소에서 한 시간에 60번까지다.
+    if (reply.status === 403 || reply.status === 429) throw new TextError("GitHub의 조회 한도에 걸렸습니다. 한 시간 안에 풀리니 나중에 다시 받아 주세요.");
     if (!reply.ok) throw new Error(`HTTP ${reply.status}`);
     const latest = await reply.json() as { name?: unknown; assets?: Array<{ name: string; size: number; digest?: string | null; browser_download_url: string }> };
     const [, brave, chromium] = /^Release v(\d+\.\d+\.\d+) \(Chromium (\d+(?:\.\d+){3})\)/.exec(String(latest.name)) ?? [];
@@ -149,7 +152,7 @@ export class DedicatedBrowser {
   // 받고, 풀고, 한 번 켜서 버전을 확인한 뒤에만 쓸 수 있는 자리로 옮긴다.
   private async install(): Promise<void> {
     if (!this.platform || this.fixed()) throw new TextError("이 컴퓨터에서는 전용 브라우저를 쓸 수 없습니다.");
-    const { version, chromium, url, bytes, sha256 } = await this.findRelease();
+    const { version, chromium, url, bytes, sha256 } = this.release ?? await this.findRelease();
     fs.mkdirSync(this.root, { recursive: true, mode: 0o700 });
     for (const name of this.entries()) if (name.startsWith(".")) fs.rmSync(path.join(this.root, name), { recursive: true, force: true, maxRetries: 3 });
     const { bavail, bsize } = fs.statfsSync(this.root);

@@ -14,6 +14,8 @@ import { exactTmuxTarget, startTmuxSession } from "./tmux-input";
 // 사람이 직접 쓰는 브라우저이므로 크롬을 평소처럼 보통 창으로 켠 뒤 순수 CDP로 연결한다(#318, #342).
 const log = createLogger("browser");
 const START_TIMEOUT_MS = 20_000;
+// 맥의 Brave는 스스로 새 버전을 받아 끌 때 앱을 바꾼다. WAM이 확인하지 않은 파일로 바뀌고 버전도 어긋난다(#355). 다른 브라우저는 이 값을 무시한다.
+const NO_SELF_UPDATE = "--disable-brave-update";
 const CLOSE_TIMEOUT_MS = 5_000;
 // 사용자가 자기 브라우저에서 허용을 누를 시간
 const ATTACH_TIMEOUT_MS = 80_000;
@@ -229,10 +231,10 @@ function startDirectly(executablePath: string, args: string[], env: Record<strin
 // 화면 없이 빈 프로필로 한 번 켜서 도는지 보고 버전을 돌려준다. 켜지지 않으면 이유를 알린다(#355).
 export async function probeBrowser(executablePath: string): Promise<string> {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "wam-browser-check-")); const port = await freePort();
-  const child = spawn(executablePath, ["--headless=new", `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "--no-first-run", "--disable-dev-shm-usage",
+  const child = spawn(executablePath, ["--headless=new", `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, "--no-first-run", "--disable-dev-shm-usage", NO_SELF_UPDATE,
     ...(process.platform === "darwin" ? ["--use-mock-keychain"] : []), ...(process.platform === "linux" ? ["--password-store=basic"] : []), ...(root() ? ["--no-sandbox"] : []), "about:blank"], { env: browserEnv(), stdio: ["ignore", "ignore", "pipe"] });
   let output = ""; let failed = false;
-  child.stderr.on("data", (data: Buffer) => { output = `${output}${data}`.slice(-2_000); });
+  child.stderr.on("data", (data: Buffer) => { output = `${output}${data}`.slice(-20_000); });
   child.once("error", (error) => { failed = true; output = error.message; });
   const ended = (): boolean => failed || child.exitCode !== null || child.signalCode !== null;
   try {
@@ -242,6 +244,8 @@ export async function probeBrowser(executablePath: string): Promise<string> {
     }
     const missing = process.platform === "linux" ? [...(spawnSync("ldd", [executablePath], { encoding: "utf8", timeout: 5_000 }).stdout ?? "").matchAll(/^\s*(\S+) => not found/gm)].map((match) => match[1]) : [];
     if (missing.length) throw new TextError("이 컴퓨터에 전용 브라우저가 쓰는 시스템 라이브러리가 없습니다: {names}", { names: [...new Set(missing)].join(", ") });
+    // 우분투 등은 일반 사용자가 내려받은 크로뮴의 샌드박스를 막는다. 샌드박스를 끄고 켜지는 않는다.
+    if (/No usable sandbox|SUID sandbox helper/.test(output)) throw new TextError("이 리눅스는 내려받은 브라우저의 보호 기능(샌드박스)을 막습니다. 배포판의 패키지로 설치한 Chrome이나 Brave를 써 주세요.");
     throw new TextError("받은 전용 브라우저가 이 컴퓨터에서 켜지지 않았습니다: {reason}", { reason: output.trim().split("\n").at(-1)?.slice(0, 300) || `${child.signalCode ?? child.exitCode ?? "timeout"}` });
   } finally {
     child.kill("SIGKILL");
@@ -320,7 +324,7 @@ export async function launchBrowser(options: LaunchOptions): Promise<LaunchedBro
     const port = await freePort();
     const args = [
       `--user-data-dir=${profile}`, `--remote-debugging-port=${port}`, `--lang=${locale}`,
-      "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble",
+      "--no-first-run", "--no-default-browser-check", "--hide-crash-restore-bubble", NO_SELF_UPDATE,
       // 창이 가려져 있어도 채팅 옆 화면은 계속 그려야 한다.
       "--disable-backgrounding-occluded-windows", "--disable-renderer-backgrounding", "--disable-background-timer-throttling",
       // 키체인 암호를 묻는 창은 채팅 옆에서 보이지 않는다.

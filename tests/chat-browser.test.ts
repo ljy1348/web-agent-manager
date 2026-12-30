@@ -809,7 +809,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   it("껐다 켜도 로그인이 남고, 프로젝트끼리 나뉘며, 지우면 사라진다", async () => {
     await service.open(1, `${local}/login`, 1);
     await service.close(1);
-    expect(database.prepare("SELECT encrypted_value AS v FROM credential_vault_entries").all().map((row: any) => String(row.v)).join()).not.toContain("abc");
+    // 암호문에는 따옴표가 없다. 값만 찾으면 암호문의 글자와 우연히 겹친다.
+    expect(database.prepare("SELECT encrypted_value AS v FROM credential_vault_entries").all().map((row: any) => String(row.v)).join()).not.toContain(`"abc"`);
     expect((await service.agentOpen(1, `${local}/who`)).content).toContain("session=abc");
     expect((await service.agentOpen(2, `${local}/who`)).content).toContain("없음");
     await service.clear(1, 1);

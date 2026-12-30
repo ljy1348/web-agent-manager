@@ -93,6 +93,14 @@ describe("전용 브라우저 (#355)", () => {
     await vi.waitFor(() => expect(fs.readdirSync(path.join(root, "browser-app"))).toEqual(["160.1.102.10"]));
   });
 
+  it("조회 한도에 걸리면 이유를 알리고, 앞서 확인한 버전은 다시 묻지 않고 받는다", async () => {
+    const limited = create({ fetcher: async () => new Response("{}", { status: 403 }) }); limited.download(); await done(limited);
+    expect(plainText((await limited.status()).error!)).toContain("조회 한도");
+    const fetcher = official("159.1.101.2", await zip({ brave: "브라우저" })); const app = create({ fetcher });
+    await app.status(); app.download(); await done(app);
+    expect((await app.status()).version).toBe("159.1.101.2"); expect(fetcher.mock.calls.filter(([url]) => String(url).endsWith("/latest"))).toHaveLength(1);
+  });
+
   it("새 프로필은 있던 설정을 지키며 보호된 영상을 켜고 통계를 끈다", () => {
     fs.writeFileSync(path.join(root, "Local State"), JSON.stringify({ os_crypt: { encrypted_key: "열쇠" }, brave: { other: 1 } })); prepareBraveProfile(root);
     expect(JSON.parse(fs.readFileSync(path.join(root, "Local State"), "utf8"))).toMatchObject({ os_crypt: { encrypted_key: "열쇠" }, brave: { other: 1, widevine_opted_in: true, p3a: { enabled: false }, stats: { reporting_enabled: false } } });

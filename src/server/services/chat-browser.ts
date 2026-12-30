@@ -1062,10 +1062,9 @@ export class ChatBrowserService {
       return { dx: Math.max(0, bounds.width - inner.width), dy: Math.max(0, bounds.height - inner.height), ...inner };
     };
     let now = await measure();
-    // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라져, 바뀐 크기를 보고 한 번 더 맞춘다(#355).
-    for (let tries = keepPlace ? 2 : 1; tries > 0 && !(keepPlace && now.width === width && now.height === height); tries -= 1) {
+    // 윈도우에서 화면 밖에 둔 창은 크기를 처음 바꿀 때 테두리 두께가 달라지고, 앞서 바꾼 크기가 아직 페이지에 닿지 않았을 수도 있다. 바뀐 크기를 보고 한 번 더 맞춘다(#355).
+    for (let tries = 2; tries > 0 && !(now.width === width && now.height === height); tries -= 1) {
       await cdp.send("Browser.setWindowBounds", { windowId, bounds: { ...(keepPlace ? {} : { left: 0, top: 0 }), width: width + now.dx, height: height + now.dy } });
-      if (!keepPlace) return;
       await new Promise((resolve) => setTimeout(resolve, 100));
       now = await measure();
     }
