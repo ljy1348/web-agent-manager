@@ -27,7 +27,7 @@ const READY_MS = 15_000;
 export const COMPUTER_VIEWS = ["status", "chats", "screen", "messages", "log", "activity"] as const;
 type Result = Record<string, unknown>;
 interface Computer { id: string; name: string }
-interface Job { approval: ShellApproval; computer: Computer; command: string; chat: number; seconds: number; signature: string; state: "waiting" | "running" | "done"; expiresAt: number; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
+interface Job { approval: ShellApproval; computer: Computer; command: string; chat: number; folder: string; seconds: number; signature: string; state: "waiting" | "running" | "done"; expiresAt: number; output: () => string; result: Result | null; finished: Promise<void>; finish: (result: Result) => void }
 
 export interface ComputerAccessDependencies {
   database: AppDatabase;
@@ -92,7 +92,7 @@ export class ComputerAccessService {
       if (signal?.aborted) throw new Error("도구의 연결이 끊겨 실행하지 않았습니다.");
       // 확인하는 사이 같은 채팅의 다른 요청이 먼저 들어왔으면 처음부터 다시 본다.
       if (this.jobs.has(chatId)) return this.command(chatId, params, signal);
-      job = this.enqueue(chatId, { computer, command, chat: target.chat, seconds, signature }, target.place);
+      job = this.enqueue(chatId, { computer, command, chat: target.chat, folder: target.folder, seconds, signature }, target.place);
       if (this.allowed.has(`${chatId} ${computer.id}`)) this.run(chatId, job);
       else {
         this.dependencies.changed(chatId);
@@ -120,7 +120,7 @@ export class ComputerAccessService {
     return true;
   }
 
-  private enqueue(chatId: number, request: Pick<Job, "computer" | "command" | "chat" | "seconds" | "signature">, place: string): Job {
+  private enqueue(chatId: number, request: Pick<Job, "computer" | "command" | "chat" | "folder" | "seconds" | "signature">, place: string): Job {
     let settle!: () => void; const finished = new Promise<void>((resolve) => { settle = resolve; });
     const job: Job = {
       ...request, state: "waiting", expiresAt: Date.now() + APPROVAL_LIFE_MS, output: () => "", result: null, finished,
@@ -164,12 +164,13 @@ export class ComputerAccessService {
   }
 
   // 터미널은 채팅에 딸려 있어, 명령을 실행할 폴더의 채팅을 고른다. 사용자가 알아볼 수 있게 프로젝트와 채팅의 이름도 준다.
-  private async target(computer: Computer, wanted: number | null): Promise<{ chat: number; place: string }> {
+  private async target(computer: Computer, wanted: number | null): Promise<{ chat: number; folder: string; place: string }> {
     const chat = wanted ?? await this.chatOf(computer);
     const [found, list] = await Promise.all([this.call(computer, `/chats/${chat}`), this.call(computer, "/projects")]);
     const info = found.chat as { project_id?: number; worktree_path?: string | null; title?: string } | undefined;
     const project = (list.projects as Array<{ id: number; name?: string; path?: string }> | undefined)?.find((item) => item.id === info?.project_id);
-    return { chat, place: [project?.name, info?.worktree_path || project?.path, `#${chat} ${info?.title ?? ""}`.trim()].filter(Boolean).join(" · ").slice(0, 300) };
+    const folder = info?.worktree_path || project?.path || "";
+    return { chat, folder, place: [project?.name, folder, `#${chat} ${info?.title ?? ""}`.trim()].filter(Boolean).join(" · ").slice(0, 300) };
   }
 
   private async chatOf(computer: Computer): Promise<number> {
@@ -192,6 +193,8 @@ export class ComputerAccessService {
     const [shell] = opened; const screen = new TerminalScreen({ ...SCREEN, scrollback: SCROLLBACK });
     let socket: WebSocket | null = null; let result: Result | null = null;
     try {
+      // 승인을 기다리는 사이 채팅의 작업 폴더가 바뀌었으면 카드에 보인 곳이 아니다.
+      if ((await this.target(computer, chat)).folder !== job.folder) throw new Error("승인한 뒤 그 채팅의 작업 폴더가 바뀌어 실행하지 않았습니다. 다시 요청해 주세요.");
       socket = await this.dependencies.federation.openSocket(computer.id);
       const marker = crypto.randomBytes(6).toString("hex"); const windows = /^[a-z]:[\\/]|^\\\\/i.test(shell.cwd);
       let last = 0; let closed = "";

@@ -34,14 +34,14 @@ function folder(): { root: string; config: AppConfig; database: ReturnType<typeo
 
 // 실제 HTTP와 웹소켓으로 이은 두 대. 다른 컴퓨터는 지금 있는 API만 쓴다.
 async function connect(access = "full") {
-  const pc = folder(); const app = express(); const server = http.createServer(app);
+  const pc = folder(); const moved = { path: "" }; const app = express(); const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)); const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   const realtime = new RealtimeHub(server, pc.database, url);
   const shells = new ChatShellService({ database: pc.database, transport: realtime, capacity: () => ({ cpuCores: 2 }) }); realtime.setShellHandlers(shells);
   app.use(express.json()); app.use(authenticateFederationAgent(pc.database)); app.use("/api", requireAuth, requireCsrf); app.use("/api", createShellRouter(shells));
   app.get("/api/chats", (_request, response) => response.json({ chats: [{ id: 1, title: "멈춘 채팅", project_name: "a", provider: "codex", status: "running", busy: 1, last_error: null, secret: "x" }] }));
   app.get("/api/chats/1", (_request, response) => response.json({ chat: { id: 1, project_id: 1, title: "멈춘 채팅", worktree_path: null } }));
-  app.get("/api/projects", (_request, response) => response.json({ projects: [{ id: 1, name: "a", path: path.join(pc.root, "작업 폴더") }] }));
+  app.get("/api/projects", (_request, response) => response.json({ projects: [{ id: 1, name: "a", path: moved.path || path.join(pc.root, "작업 폴더") }] }));
   app.get("/api/chats/1/terminal-screen", (_request, response) => response.json({ screen: `The 'gpt' model is not supported\nTOKEN=ghp_${"a1".repeat(18)}` }));
   app.get("/api/logs/server", (request, response) => response.json({ lines: [`찾은 말 ${request.query.q}, ${request.query.date}`] }));
   cleanups.push(async () => { shells.shutdown(); realtime.close(); server.closeAllConnections(); await new Promise<void>((resolve) => server.close(() => resolve())); });
@@ -51,7 +51,7 @@ async function connect(access = "full") {
   const changed = vi.fn();
   const service = new ComputerAccessService({ database: main.database, federation, changed, findComputer: () => ({ id: "pc", name: "윈도우" }) });
   const approve = async (decision: "deny" | "once" | "always" = "once"): Promise<void> => { await vi.waitFor(() => expect(service.approval(1)).not.toBeNull()); service.decide(1, service.approval(1)!.id, decision, 1); };
-  return { pc, main, shells, federation, service, changed, approve };
+  return { pc, moved, main, shells, federation, service, changed, approve };
 }
 
 describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
@@ -99,6 +99,12 @@ describe("다른 컴퓨터를 직접 보고 명령하기 (#338)", () => {
     const close = vi.spyOn(shells, "close").mockImplementation(() => { throw new Error("닫지 못함"); });
     expect(await service.command(1, { computer: "윈도우", command: windows ? "Start-Sleep 30" : "sleep 30", timeoutSeconds: 2 })).toMatchObject({ status: "unknown", message: expect.stringContaining("아직 돌고 있을 수") });
     close.mockRestore();
+  }, 60_000);
+
+  it("승인을 기다리는 사이 작업 폴더가 바뀌면 실행하지 않고 연 터미널을 닫는다", async () => {
+    const { service, shells, approve, moved, pc } = await connect(); setTerminalBackend("direct");
+    const running = service.command(1, { computer: "윈도우", command: "echo x > 흔적" }); await vi.waitFor(() => expect(service.approval(1)).not.toBeNull()); moved.path = path.join(pc.root, "다른 폴더"); await approve();
+    expect(await running).toMatchObject({ status: "failed", message: expect.stringContaining("작업 폴더가 바뀌어") }); expect(shells.state(1).shells).toHaveLength(0); expect(fs.existsSync(path.join(pc.root, "작업 폴더", "흔적"))).toBe(false);
   }, 60_000);
 
   it("상태만 볼 수 있게 연결한 컴퓨터에는 아무것도 요청하지 않는다", async () => {
