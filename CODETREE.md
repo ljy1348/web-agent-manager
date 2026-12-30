@@ -154,7 +154,7 @@
 | `tests/e2e/fast-first-chat.spec.ts` | 화면 테스트 | 느린 정보와 채팅 목록을 기다리지 않고 마지막 채팅을 여는지(#190) |
 | `src/server/services/chat-search.ts`, `src/server/routes/chat-search-routes.ts`, `tests/chat-search.test.ts` | `ChatSearchService`, `createChatSearchRouter` | 지난 대화 검색과 색인 프로세스 관리(#162) |
 | `src/server/services/chat-search-index.ts`, `chat-search-worker.ts`, `chat-search-text.ts` | `openSearchDatabase`, `updateSearchIndex`, `indexChat`, `searchGrams`, `searchSnippet` | 두 글자 조각 색인(FTS5) 만들기. 큰 기록을 읽어도 서버가 멈추지 않게 따로 실행하고 남은 메모리로 읽을 수 있는 것만 읽음 |
-| `src/client/components/ChatSearchDialog.tsx`, `tests/e2e/chat-search.spec.ts` | `ChatSearchDialog`, `markTerms` | 대화 검색 창. 고른 글로 이동하는 일은 `main.tsx`의 `openSearchResult`와 `ChatView`의 `scrollToMessage`가 맡음 |
+| `src/client/components/ChatSearchDialog.tsx`, `tests/e2e/chat-search.spec.ts`, `chat-search-computers.spec.ts` | `ChatSearchDialog`, `SearchPlace`, `markTerms` | 대화 검색 창. 연결된 모든 컴퓨터에 따로 물어 결과를 한 목록에 섞음(#384). 고른 글로 이동하는 일은 `main.tsx`의 `openSearchResult`와 `ChatView`의 `scrollToMessage`가 맡음 |
 | `src/server/services/pr-watch.ts`, `src/server/routes/pr-watch-routes.ts`, `tests/pr-watch.test.ts` | `PrWatchService`, `acceptsFeedback`, `failedChecks`, `buildPrPrompt` | 채팅의 PR에 온 새 리뷰와 실패한 검사를 그 채팅에 넘김(#163). 반복 횟수 제한, 머지하지 않음 |
 | `src/client/features/chat/PrWatchToggle.tsx`, `tests/e2e/pr-watch.spec.ts` | `PrWatchToggle`, `prWatchStatus` | 채팅 상세 정보의 `PR 리뷰 받기` 칸 |
 | `src/server/services/goal-loop.ts`, `src/server/routes/goal-routes.ts`, `tests/goal-loop.test.ts` | `GoalLoopService`, `parseVerdict` | 목표를 달성할 때까지 작업과 평가를 되풀이(#164). 평가는 위임으로 새 채팅에 맡기고, 답이 끝났는지는 `AgentBridge`가 판단 |
