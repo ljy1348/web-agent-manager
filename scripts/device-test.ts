@@ -26,10 +26,13 @@ async function main(): Promise<number> {
     page.on("response", (response) => { if (response.status() >= 400 && response.url().includes("/api/")) refused.add(`${response.status()} ${response.request().method()} ${new URL(response.url()).pathname}`); });
     page.on("pageerror", (error) => log("화면 오류", error.message));
     await page.goto(base, { waitUntil: "domcontentloaded" });
+    // 앞단의 로그인 화면이나 다른 사이트로 넘어갔으면 접속 값을 보내지 않는다.
+    const { origin } = new URL(base); const reply = await page.evaluate(async () => { const health = await fetch("/health", { redirect: "error" }); return { ok: health.ok, body: await health.json() }; }).catch(() => null);
+    if (new URL(page.url()).origin !== origin || !reply?.ok || reply.body?.ok !== true) throw new Error("그 주소에서 WAM이 열리지 않았습니다.");
     const secret = crypto.randomBytes(32).toString("base64url");
     log("지문", crypto.createHash("sha256").update(secret).digest("hex"));
     // 만든 뒤 5초 안에 들어가야 하므로 그보다 자주 두드린다.
-    const enter = (): Promise<boolean> => page.evaluate(async (value) => (await fetch("/api/test-access/enter", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret: value }), signal: AbortSignal.timeout(10_000) })).ok, secret).catch(() => false);
+    const enter = (): Promise<boolean> => page.evaluate(async ({ value, url }) => (await fetch(url, { redirect: "error", method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ secret: value }), signal: AbortSignal.timeout(10_000) })).ok, { value: secret, url: `${origin}/api/test-access/enter` }).catch(() => false);
     const until = Date.now() + wait * 1_000; let entered = false;
     while (!entered && Date.now() < until) { entered = await enter(); if (!entered) await new Promise((resolve) => setTimeout(resolve, 800)); }
     if (!entered) throw new Error("시험 계정이 열리지 않았습니다.");

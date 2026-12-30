@@ -149,6 +149,8 @@ interface ChatBrowserDependencies {
   // WAM 자신의 주소. 에이전트가 관리자 화면을 열지 못하게 한다.
   ownUrls: readonly string[];
   transport: BrowserTransport;
+  // 시험용 채팅이면 시험을 시작한 채팅의 번호(#371)
+  ownerOf?: (chatId: number) => number | undefined;
   vault: Pick<CredentialVault, "put" | "remove" | "removeAll" | "find" | "has" | "withSecret">;
   capacity: () => ServerCapacity;
   notifications?: Notifier;
@@ -756,7 +758,7 @@ export class ChatBrowserService {
 
   // 사용자가 이 채팅이나 전체에 묻지 말라고 켜 두었는지(#346)
   private isAuto(chatId: number): boolean {
-    const chat = this.dependencies.database.prepare("SELECT browser_auto AS auto FROM chats WHERE id = ?").get(chatId) as { auto: number } | undefined;
+    const chat = this.dependencies.database.prepare("SELECT browser_auto AS auto FROM chats WHERE id = ?").get(this.dependencies.ownerOf?.(chatId) ?? chatId) as { auto: number } | undefined;
     return Boolean(chat?.auto) || readCliPromptSettings(this.dependencies.database).browserAuto;
   }
 

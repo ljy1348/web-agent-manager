@@ -91,7 +91,7 @@ export class TestAccessService {
   }
 
   // 시험할 기기가 만든 비밀값의 지문을 받아, 5초 동안만 들어올 수 있게 한다. 자기가 시작한 앞의 시험은 끝낸다.
-  async create(chatId: number, verifier: unknown): Promise<{ run: string; chatId: number; url: string; enterWithinSeconds: number; endsAfterMinutes: number }> {
+  async create(chatId: number, verifier: unknown, signal?: AbortSignal): Promise<{ run: string; chatId: number; url: string; enterWithinSeconds: number; endsAfterMinutes: number }> {
     if (typeof verifier !== "string" || !/^[0-9a-f]{64}$/.test(verifier)) throw new Error("시험할 기기가 만든 비밀값의 SHA-256 지문(16진수 64자)이 필요합니다.");
     if (this.run && this.run.owner !== chatId) throw new Error(BUSY);
     this.end(phrase("새 시험을 시작했습니다."));
@@ -99,10 +99,11 @@ export class TestAccessService {
     // 기다리는 동안 꺼지거나 다른 시험이 먼저 시작했을 수 있다.
     if (!this.enabled) throw new Error("시험 접속이 꺼져 있습니다. 사용자가 설정 > 계정 > 실기기 시험 접속에서 켜야 합니다.");
     if (this.run) throw new Error(BUSY);
+    if (signal?.aborted) throw new Error("시작을 기다리던 쪽이 떠나 시험을 만들지 않았습니다.");
     const { database, config } = this.dependencies; const id = crypto.randomUUID().slice(0, 8);
-    const run: Run = { id, owner: chatId, hash: verifier, until: Date.now() + ENTER_MS, ...this.addProject(id, chatId), timer: setTimeout(() => this.end(phrase("5초 안에 접속하지 않아 시험을 시작하지 못했습니다."), run), ENTER_MS) };
+    const scope = this.addProject(id); writeAudit(database, null, "test_access.create", "test_access", id, { chatId });
+    const run: Run = { id, owner: chatId, hash: verifier, until: Date.now() + ENTER_MS, ...scope, timer: setTimeout(() => this.end(phrase("5초 안에 접속하지 않아 시험을 시작하지 못했습니다."), run), ENTER_MS) };
     run.timer.unref(); this.run = run;
-    writeAudit(database, null, "test_access.create", "test_access", id, { chatId });
     return { run: id, chatId: run.chatId, url: `${config.publicUrl.replace(/\/$/, "")}/?project=${run.projectId}&chat=${run.chatId}`, enterWithinSeconds: ENTER_MS / 1_000, endsAfterMinutes: LIFE_MINUTES };
   }
 
@@ -118,6 +119,7 @@ export class TestAccessService {
       user = database.transaction(() => {
         const id = Number(database.prepare(`INSERT INTO users(username, password_hash, role, access_scope, temporary_expires_at)
           VALUES (?, 'test-access-disabled', 'user', 'test_only', datetime('now', ?))`).run(`시험-${run.id}`, `+${LIFE_MINUTES} minutes`).lastInsertRowid);
+        writeAudit(database, null, "test_access.enter", "test_access", run.id, { clientIp: loginClientIp(request) });
         return { id, token: createWebSession(database, config, id, null, { ttlMinutes: LIFE_MINUTES, networkAccessAllowed: false, reauthenticated: false })!.token };
       })();
     } catch (error) { this.end(phrase("시험 계정을 만들지 못해 끝냈습니다."), run); throw error; }
@@ -128,7 +130,6 @@ export class TestAccessService {
     // 들어온 뒤 화면을 열지 않으면 남겨 두지 않는다.
     this.waitForScreen(run);
     setWebSessionCookie(response, config, user.token, LIFE_MINUTES);
-    writeAudit(database, null, "test_access.enter", "test_access", run.id, { clientIp: loginClientIp(request) });
     return true;
   }
 
@@ -146,7 +147,7 @@ export class TestAccessService {
     this.run = null; clearTimeout(run.timer); clearTimeout(run.user?.gone);
     // 기록이나 삭제가 실패해도 접속은 이미 막혀 있어야 한다. 남은 계정은 정리할 때 다시 지운다.
     for (const socket of run.user?.sockets ?? []) socket.terminate();
-    try { this.removeUsers(); this.dependencies.disconnect(); this.record(run.id, "finish", reason); } catch (error) { log.warn("시험을 끝낸 기록을 다 남기지 못했습니다", { run: run.id, error }); }
+    for (const step of [() => this.removeUsers(), this.dependencies.disconnect, () => this.record(run.id, "finish", reason)]) try { step(); } catch (error) { log.warn("시험을 끝내는 일의 일부가 실패했습니다", { run: run.id, error }); }
     if (alarm) this.dependencies.notify(`test-access:${run.id}`, reason);
     void this.clean().catch(() => undefined);
   }
@@ -156,6 +157,12 @@ export class TestAccessService {
     if (!this.run?.user || this.run.owner !== chatId) throw new Error("이 채팅이 시작한 시험이 없습니다. 먼저 시험 접속을 만들고 기기가 들어온 뒤에 쓰세요.");
     return this.run.chatId;
   }
+
+  // 시험용 채팅이면 그 시험을 시작한 채팅. 자동 허용처럼 사용자가 도중에 바꾸는 설정은 늘 그 채팅의 것을 본다.
+  ownerOf(chatId: number): number | undefined { return this.run?.chatId === chatId ? this.run.owner : undefined; }
+
+  // 서버가 꺼질 때 시험을 끝내고 다 지울 때까지 기다린다.
+  async close(): Promise<void> { this.end(phrase("서버가 꺼져 끝냈습니다.")); await this.clean().catch(() => undefined); }
 
   // 로그인한 사용자가 지금 시험 중인 계정이면 다룰 수 있는 범위를 준다.
   scopeOf(user: { id: number }): TestScope | null {
@@ -184,11 +191,15 @@ export class TestAccessService {
       for (const other of others()) other.once("close", () => { if (!others().length) { clearTimeout(timer); resolve(); } });
     });
     if (others().length) await wait(TWICE_MS);
-    if (others().length) {
-      const alive = new Set<WebSocket>(); for (const item of [socket, ...others()]) { item.once("pong", () => alive.add(item)); if (item.readyState === item.OPEN) item.ping(); }
+    if (!user.sockets.has(socket)) return false;
+    const before = others();
+    if (before.length) {
+      const alive = new Set<WebSocket>(); for (const item of [socket, ...before]) { item.once("pong", () => alive.add(item)); if (item.readyState === item.OPEN) item.ping(); }
       await wait(ANSWER_MS);
-      if (this.run === run && others().some((item) => alive.has(item))) { if (user.sockets.has(socket) && alive.has(socket)) this.end(phrase("시험 화면이 두 곳에서 열려 끊었습니다."), run, true); return false; }
-      for (const item of others()) item.terminate();
+      // 묻는 사이 새것이 닫혔으면 앞의 것을 그대로 두고, 앞의 것이 답했으면 새것은 쓰지 못한다.
+      if (!user.sockets.has(socket)) return false;
+      if (before.some((item) => user.sockets.has(item) && alive.has(item))) { if (alive.has(socket)) this.end(phrase("시험 화면이 두 곳에서 열려 끊었습니다."), run, true); return false; }
+      for (const item of before) item.terminate();
     }
     return this.run === run && user.sockets.has(socket);
   }
@@ -226,13 +237,13 @@ export class TestAccessService {
     if (await this.clean().then(() => true, () => false)) response.json({ ok: true }); else response.status(500).json({ error: phrase("시험용 브라우저를 다 지우지 못했습니다.") });
   }
 
-  // 이번 시험에만 쓰는 프로젝트와 채팅. 브라우저 자동 허용은 시험을 시작한 채팅의 설정을 따른다. 사용자의 채팅, 파일, 로그인한 브라우저와 섞이지 않는다.
-  private addProject(id: string, owner: number): TestScope {
+  // 이번 시험에만 쓰는 프로젝트와 채팅. 사용자의 채팅, 파일, 로그인한 브라우저와 섞이지 않는다. 사용자의 채팅, 파일, 로그인한 브라우저와 섞이지 않는다.
+  private addProject(id: string): TestScope {
     const { database, config } = this.dependencies; const folder = path.join(config.dataDir, FOLDER, id);
     fs.mkdirSync(folder, { recursive: true });
     return database.transaction(() => {
       const projectId = Number(database.prepare("INSERT INTO projects(name, path, source, active) VALUES (?, ?, 'manual', ?)").run(NAME, folder, TEST_PROJECT).lastInsertRowid);
-      const chatId = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title, origin, browser_auto) VALUES (?, 'claude', ?, 'stopped', ?, 'delegation', COALESCE((SELECT browser_auto FROM chats WHERE id = ?), 0))").run(projectId, `wam-device-qa-${id}`, NAME, owner).lastInsertRowid);
+      const chatId = Number(database.prepare("INSERT INTO chats(project_id, provider, tmux_name, status, title, origin) VALUES (?, 'claude', ?, 'stopped', ?, 'delegation')").run(projectId, `wam-device-qa-${id}`, NAME).lastInsertRowid);
       return { projectId, chatId };
     })();
   }
@@ -253,13 +264,13 @@ export class TestAccessService {
   // 끝난 시험의 브라우저, 폴더, 프로젝트를 차례로 지운다. 도중에 실패하면 프로젝트가 남아 다음에 다시 지운다.
   private async sweep(): Promise<void> {
     const { database } = this.dependencies;
-    if (!this.run) this.removeUsers();
     for (const { id, path: folder } of this.leftovers()) {
       await this.dependencies.discard(id);
       fs.rmSync(folder, { recursive: true, force: true });
-      database.transaction(() => { database.prepare("DELETE FROM chats WHERE project_id = ?").run(id); database.prepare("DELETE FROM projects WHERE id = ?").run(id); })();
-      writeAudit(database, null, "test_access.cleaned", "test_access", path.basename(folder));
+      database.transaction(() => { database.prepare("DELETE FROM chats WHERE project_id = ?").run(id); database.prepare("DELETE FROM projects WHERE id = ?").run(id); writeAudit(database, null, "test_access.cleaned", "test_access", path.basename(folder)); })();
     }
+    // 브라우저를 다 지운 뒤에, 끝낼 때 지우지 못한 계정이 있으면 다시 지운다.
+    if (!this.run) this.removeUsers();
   }
 
   private record(run: string, action: string, reason: string): void {

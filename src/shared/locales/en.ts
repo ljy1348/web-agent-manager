@@ -2157,6 +2157,7 @@ export default {
   "서버 설정에서 업데이트 확인을 꺼 두었습니다.": "Update checks are turned off in the server settings.",
   "서버 재시작으로 응답이 끊겼습니다. 대화를 확인한 뒤 '세션 시작'을 누르면 이어서 쓸 수 있습니다.": "The server restarted and cut off the answer. Check the conversation, then select \"Start session\" to continue.",
   "서버 저장 및 다운로드 완료: {file}": "Saved on the server and downloaded: {file}",
+  "서버가 꺼져 끝냈습니다.": "Ended because the server shut down.",
   "서버가 다시 켜져 끝냈습니다.": "Ended because the server restarted.",
   "서버가 종료되는 중입니다.": "The server is shutting down.",
   "서버를 실행한 화면에 나온 코드입니다. Docker는 {command}, 그 밖에는 데이터 폴더의 {file} 파일에서도 볼 수 있습니다.": "The code is shown where the server was started. With Docker, see {command}. Otherwise it is also in the {file} file in the data folder.",

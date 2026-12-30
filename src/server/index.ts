@@ -381,7 +381,7 @@ async function main(): Promise<void> {
   const ownUrls = [config.publicUrl, ...["127.0.0.1", ...lanAddresses].map((host) => `http://${host}:${config.port}`)];
   const watches = new WatchService(database, credentialVault, notifications, { ownUrls, channelReady: alertChannelReady });
   const chatBrowser = new ChatBrowserService({
-    database, dataDir: config.dataDir, vault: credentialVault, transport: realtime, notifications, capacity: createCapacityReader(), ownUrls,
+    database, dataDir: config.dataDir, vault: credentialVault, transport: realtime, notifications, capacity: createCapacityReader(), ownUrls, ownerOf: (chatId) => testAccess.ownerOf(chatId),
   });
   realtime.setBrowserHandlers({
     view: (chatId, viewport) => void chatBrowser.view(chatId, viewport).catch((error) => log.warn("브라우저 화면을 보내지 못했습니다", { chatId, error })),
@@ -390,7 +390,7 @@ async function main(): Promise<void> {
     input: (chatId, input) => chatBrowser.input(chatId, input),
   });
   // 실제 기기에서 화면을 시험하는 한 번뿐인 계정(#371)
-  const testAccess = new TestAccessService({
+  const testAccess: TestAccessService = new TestAccessService({
     database, config, disconnect: () => realtime.sweepAuthorization(), discard: (projectId) => chatBrowser.discard(projectId),
     notify: (key, text) => void notifications.notify(key, "test_access", text),
   });
@@ -747,7 +747,7 @@ async function main(): Promise<void> {
       if (finalized) return;
       finalized = true;
       if (forceTimer) clearTimeout(forceTimer);
-      void Promise.allSettled([agentBridge.close(), chatBrowser.shutdown(), deviceTestRunner.shutdown()]).finally(() => {
+      void Promise.allSettled([agentBridge.close(), testAccess.close().then(() => chatBrowser.shutdown()), deviceTestRunner.shutdown()]).finally(() => {
         historyMessages.close();
         database.close();
         process.exit(exitCode);
