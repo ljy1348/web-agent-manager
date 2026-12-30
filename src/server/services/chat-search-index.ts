@@ -8,7 +8,8 @@ import { EXCLUDED_KINDS, messageText } from "./chat-continuation";
 import { searchGrams } from "./chat-search-text";
 
 // 저장 방식이 바뀌면 올린다. 색인은 언제든 대화 기록에서 다시 만들 수 있어 옛것은 버린다.
-const SCHEMA_VERSION = 1;
+// 2: Grok 글에 색인한 때가 아니라 보낸 때를 적는다(#359).
+const SCHEMA_VERSION = 2;
 const MAX_TEXT = 20_000;
 // 기록을 읽을 때 파일 크기의 몇 배까지 메모리를 쓰는지. 실제 기록으로 재어 여유 있게 잡았다.
 const MEMORY_PER_BYTE = 4;

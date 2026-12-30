@@ -794,9 +794,9 @@ export class HistorySynchronizer {
       // 공급자가 주는 더 나은 표시 제목(displayTitle: Claude는 claude --resume 화면과 같은 CLI 표시
       // 이름, 없으면 aiTitle)이 있으면 그걸, 없으면 원래대로 첫 메시지 기반 제목을 쓴다.
       const preferredTitle = session.displayTitle?.trim() || session.title;
-      // 파일 수정 시각(Claude·Codex의 updatedAt)은 CLI가 켜져 있기만 해도 늦어지고, 기록에 메시지 시각이 없는 Grok은
-      // 읽은 시각이 메시지 시각으로 들어온다. 둘 중 이른 쪽이 실제로 대화한 시각에 가깝다(#329).
-      const lastMessageAt = session.messages.at(-1)?.createdAt;
+      // 파일 수정 시각(Claude·Codex의 updatedAt)은 CLI가 켜져 있기만 해도 늦어진다. 둘 중 이른 쪽이 실제로 대화한 시각에 가깝다(#329).
+      // Grok의 답에는 질문한 때가 들어 있어 턴이 끝난 때도 함께 본다(#359).
+      const lastMessageAt = [session.messages.at(-1)?.createdAt, session.turnEndedAt].filter((at): at is string => Boolean(at)).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1);
       const conversationAt = lastMessageAt && Date.parse(lastMessageAt) < Date.parse(session.updatedAt) ? lastMessageAt : session.updatedAt;
       if (chat) {
         // worktree 세션이 별도 프로젝트에 붙어 원본 화면에서 답변이 보이지 않던 문제 때문에 기존 채팅도

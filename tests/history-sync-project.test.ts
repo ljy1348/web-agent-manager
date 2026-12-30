@@ -515,6 +515,12 @@ describe("최근 대화 순서 (#329)", () => {
     const { database, sync } = buildSynchronizer({ dataDir: makeDir("wam-data-"), allowedRoots: [projectDir], showExternalChats: true } as unknown as AppConfig, historyRoot, new GrokAdapter());
     sync.syncAll(false);
     expect(database.prepare("SELECT conversation_at FROM chats").pluck().all()).toEqual(["2026-12-20T01:00:00Z"]);
+    // 오래 걸린 답은 질문한 때가 아니라 끝난 때로 정렬한다(#359).
+    fs.writeFileSync(path.join(session, "updates.jsonl"), JSON.stringify({ params: { update: { sessionUpdate: "user_message_chunk", _meta: { promptIndex: 0 } }, _meta: { agentTimestampMs: Date.parse("2026-12-20T00:10:00Z") } } }));
+    fs.writeFileSync(path.join(session, "events.jsonl"), [{ ts: "2026-12-20T00:10:00.000Z", type: "turn_started" }, { ts: "2026-12-20T00:50:00.000Z", type: "turn_ended", outcome: "completed" }].map((event) => JSON.stringify(event)).join("\n"));
+    const later = new Date(Date.now() + 5_000); fs.utimesSync(path.join(session, "events.jsonl"), later, later); fs.utimesSync(path.join(session, "chat_history.jsonl"), later, later);
+    sync.syncAll(true);
+    expect(database.prepare("SELECT conversation_at FROM chats").pluck().all()).toEqual(["2026-12-20T00:50:00.000Z"]);
   });
 
   it("대화 시각을 저장하지 않던 버전의 채팅은 시작할 때 기록에서 읽어 채운다", () => {

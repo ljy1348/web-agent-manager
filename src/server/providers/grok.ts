@@ -146,23 +146,24 @@ function grokTokenEvent(usage: HistoryTokenUsage, update: Record<string, unknown
   return { ...usage, key: `grok:${update.prompt_id}`, occurredAt: new Date(millis).toISOString() };
 }
 
-// 질문마다 실제로 보낸 때. 대화 본문에는 시각이 없고 updates.jsonl의 user_message_chunk에만 있다.
-function readGrokPromptTimes(directory: string): Map<number, number> {
-  const times = new Map<number, number>();
-  let raw: string;
+function readGrokUpdates(directory: string): string[] {
   try {
-    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
+    return fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8").split("\n");
   } catch {
-    return times;
+    return [];
   }
-  for (const line of raw.split("\n")) {
+}
+
+// 질문마다 실제로 보낸 때를 보낸 순서대로 읽는다. 대화 본문에는 시각이 없다. 턴 중에 끼어든 글에는 번호가 없다.
+function readGrokPromptTimes(updates: string[]): Array<{ index: number | null; at: number }> {
+  const times: Array<{ index: number | null; at: number }> = [];
+  for (const line of updates) {
     if (!line.includes("user_message_chunk")) continue;
     try {
       const { timestamp, params } = JSON.parse(line) as { timestamp?: number; params?: { update?: { sessionUpdate?: string; _meta?: { promptIndex?: unknown } }; _meta?: { agentTimestampMs?: number } } };
       const index = params?.update?._meta?.promptIndex;
       const at = Number(params?._meta?.agentTimestampMs) || Number(timestamp) * 1_000;
-      // 되감은 뒤 같은 번호로 다시 물으면 뒤의 것이 지금 대화의 시각이다.
-      if (params?.update?.sessionUpdate === "user_message_chunk" && Number.isInteger(index) && at > 0) times.set(index as number, at);
+      if (params?.update?.sessionUpdate === "user_message_chunk" && at > 0) times.push({ index: Number.isInteger(index) ? index as number : null, at });
     } catch {
       continue;
     }
@@ -171,30 +172,32 @@ function readGrokPromptTimes(directory: string): Map<number, number> {
 }
 
 // 질문에는 보낸 때를, 답과 도구 결과에는 앞선 질문의 때를 적는다. 읽은 때를 적으면 옛 글도 방금 온 글로 보인다(#359).
-function attachGrokTimes(messages: HistoryMessage[], times: Map<number, number>, startedAt: string): void {
-  if (!times.size) return;
-  const latest = Math.max(...times.keys());
-  let at = Date.parse(startedAt) || Math.min(...times.values());
-  for (const message of messages) {
+function attachGrokTimes(messages: HistoryMessage[], times: Array<{ index: number | null; at: number }>, startedAt: string): void {
+  if (!times.length) return;
+  const indexOf = (message: HistoryMessage): number | null => { const index = /^prompt-(\d+)$/.exec(message.id)?.[1]; return index === undefined ? null : Number(index); };
+  // 되감은 뒤 같은 번호로 다시 물으면 뒤의 것이 지금 대화의 시각이다.
+  const indexes = times.map((time) => time.index);
+  const latest = indexes.reduce<number>((most, index) => Math.max(most, index ?? -1), -1);
+  let at = Date.parse(startedAt) || times[0].at;
+  let place = -1;
+  messages.forEach((message, order) => {
     if (message.role === "user") {
-      const index = Number(/^prompt-(\d+)$/.exec(message.id)?.[1] ?? NaN);
+      let index = indexOf(message);
+      // 턴 중에 대화가 압축되면 그 질문이 번호 없이 맨 앞에 남는다. 다음 질문의 바로 앞 번호다.
+      if (index === null && place < 0) index = (messages.slice(order + 1).filter((item) => item.role === "user").map(indexOf).find((item) => item !== null) ?? latest + 1) - 1;
+      const found = index === null ? (times[place + 1]?.index === null ? place + 1 : -1) : indexes.lastIndexOf(index);
+      if (found >= 0) { place = found; at = times[found].at; }
       // 방금 보내 아직 시각이 적히지 않은 질문은 지금으로 본다.
-      at = times.get(index) ?? (index > latest ? Date.now() : at);
+      else if (index !== null && index > latest) at = Date.now();
     }
     message.createdAt = new Date(at).toISOString();
-  }
+  });
 }
 
 // updates.jsonl의 turn_completed를 기록된 순서대로 읽는다. 대화 본문에는 usage가 없다.
-function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> {
-  let raw: string;
-  try {
-    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
-  } catch {
-    return [];
-  }
+function readGrokTurnUsages(updates: string[]): Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> {
   const usages: Array<{ usage: HistoryTokenUsage; event: HistoryTokenEvent | null }> = [];
-  for (const line of raw.split("\n")) {
+  for (const line of updates) {
     // updates.jsonl에는 턴 중 도구 진행·사고 조각이 계속 쌓여(실측 410줄 중 turn_completed는 4줄)
     // 모든 줄을 JSON으로 풀면 파싱 비용이 대부분 버려진다. 필요한 줄만 먼저 걸러낸다.
     if (!line.includes("turn_completed")) continue;
@@ -212,15 +215,9 @@ function readGrokTurnUsages(directory: string): Array<{ usage: HistoryTokenUsage
 }
 
 // updates.jsonl에서 뒤에서 도는 서브 에이전트와 명령의 시작과 종료를 짝지어 남은 것을 추린다(#108).
-function readGrokBackgroundWork(directory: string): BackgroundTaskState {
+function readGrokBackgroundWork(updates: string[]): BackgroundTaskState {
   const state: BackgroundTaskState = { backgroundTasks: [], backgroundEndedAt: null, backgroundCommands: [] };
-  let raw: string;
-  try {
-    raw = fs.readFileSync(path.join(directory, UPDATES_FILE), "utf8");
-  } catch {
-    return state;
-  }
-  for (const line of raw.split("\n")) {
+  for (const line of updates) {
     if (!/"sessionUpdate":\s*"(?:subagent_spawned|subagent_finished|task_backgrounded|task_completed|background_tasks)"/.test(line)) continue;
     try {
       const record = JSON.parse(line) as { timestamp?: number; params?: { update?: Record<string, unknown> } };
@@ -343,13 +340,14 @@ function parseGrokHistory(directory: string): HistorySession | null {
     const message = parseGrokMessage(record, line, index);
     if (message) messages.push(message);
   }
-  const turnUsages = readGrokTurnUsages(directory);
+  const updates = readGrokUpdates(directory);
+  const turnUsages = readGrokTurnUsages(updates);
   attachGrokTurnUsages(messages, turnUsages.map((item) => item.usage));
   const tokenEvents: HistoryTokenEvent[] = [];
   for (const item of turnUsages) if (item.event) upsertTokenEvent(tokenEvents, item.event);
   const createdAt = typeof summary?.created_at === "string" ? summary.created_at : new Date().toISOString();
   const updatedAt = typeof summary?.updated_at === "string" ? summary.updated_at : createdAt;
-  attachGrokTimes(messages, readGrokPromptTimes(directory), createdAt);
+  attachGrokTimes(messages, readGrokPromptTimes(updates), createdAt);
   const firstUser = messages.find((message) => message.role === "user");
   const generatedTitle = typeof summary?.generated_title === "string" ? summary.generated_title.trim() : "";
   const sessionSummary = typeof summary?.session_summary === "string" ? summary.session_summary.trim() : "";
@@ -364,7 +362,7 @@ function parseGrokHistory(directory: string): HistorySession | null {
     messages,
     model: typeof summary?.current_model_id === "string" ? summary.current_model_id : null,
     ...currentGrokTurn(directory, messages.filter((message) => message.role === "user").length),
-    ...readGrokBackgroundWork(directory),
+    ...readGrokBackgroundWork(updates),
     tokenEvents,
     displayTitle: generatedTitle || sessionSummary || null,
   };

@@ -302,6 +302,17 @@ describe("GrokAdapter 기록 파싱", () => {
     try { const text = buildAssignmentTranscript(database, { id: 1 }, "Grok", messages, "2026-08-18T05:59:00.000Z")!; expect(text).toContain("과제 질문의 답"); expect(text).not.toContain("사적인"); } finally { database.close(); }
   });
 
+  it("턴 중에 압축돼 번호가 사라진 질문과 끼어든 글에도 실제 시각을 찾아 준다 (#359)", () => {
+    const user = (text: string, prompt_index?: number): object => ({ type: "user", content: [{ type: "text", text: `<user_query>\n${text}\n</user_query>` }], ...(prompt_index === undefined ? {} : { prompt_index }) });
+    const sent = (minute: number, promptIndex?: number): object => ({ params: { update: { sessionUpdate: "user_message_chunk", _meta: promptIndex === undefined ? { interjection: true } : { promptIndex } }, _meta: { agentTimestampMs: Date.parse("2026-08-18T04:00:00Z") + minute * 60_000 } } });
+    const minutes = (records: object[], updates: object[]): number[] => new GrokAdapter().parseHistoryFile(writeSession(records, { updates }).chatHistory)!.messages.map((message) => (Date.parse(message.createdAt) - Date.parse("2026-08-18T04:00:00Z")) / 60_000);
+    expect(minutes([user("압축된 질문"), { type: "assistant", content: "답" }], [sent(1, 0), sent(9, 1)])).toEqual([9, 9]);
+    expect(minutes([user("압축된 질문"), user("다음", 2)], [sent(1, 0), sent(9, 1), sent(12, 2)])).toEqual([9, 12]);
+    expect(minutes([user("처음", 0), user("끼어든 말"), user("또 끼어든 말"), user("다음", 1)], [sent(1, 0), sent(3), sent(5), sent(9, 1)])).toEqual([1, 3, 5, 9]);
+    // 되감아 같은 번호로 다시 물었다.
+    expect(minutes([user("처음", 0), user("다시", 1)], [sent(1, 0), sent(3, 1), sent(5, 2), sent(9, 1)])).toEqual([1, 9]);
+  });
+
   it("updates.jsonl이 없거나 turn_completed가 없으면 토큰을 붙이지 않는다", () => {
     const adapter = new GrokAdapter();
     const { directory, chatHistory } = writeSession(SAMPLE_RECORDS);
