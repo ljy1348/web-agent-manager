@@ -540,6 +540,7 @@ describe("로컬 에이전트 브리지", () => {
       historyCache: { get: (_adapter: unknown, file: string) => file === "2.jsonl" ? child : { messages: [], turnEndedAt: null } } as unknown as HistoryCache,
       sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
         messages.push({ id: "u1", role: "user", kind: "message", content: text, createdAt: at(50_000) });
+        database.prepare("UPDATE delegations SET created_at = datetime('now', '-50 seconds') WHERE status = 'pending'").run();
         child.backgroundTasks.push({ id: "sub", startedAt: at(40_000) }); say("서브 에이전트의 결과를 기다리겠습니다.", 30_000);
         return text;
       } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
@@ -575,7 +576,7 @@ describe("로컬 에이전트 브리지", () => {
       database, adapters: ["claude", "codex", "grok", "antigravity"].map((id) => ({ id, displayLabel: id })) as unknown as ProviderAdapter[],
       historyCache: { get: (_adapter: unknown, file: string) => file === "2.jsonl" ? child : { messages: [], turnEndedAt: null } } as unknown as HistoryCache,
       sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
-        child.messages.push({ id: `u${child.messages.length}`, role: "user", kind: "message", content: text, createdAt: at(60_000) });
+        child.messages.push({ id: `u${child.messages.length}`, role: "user", kind: "message", content: text, createdAt: at(provider === "grok" ? 0 : 60_000) }); // Grok 기록에는 시각이 없어 읽은 때가 들어온다.
         database.prepare("UPDATE delegations SET created_at = datetime('now', '-70 seconds') WHERE status = 'pending'").run();
         child.backgroundCommands = [{ id: "test", label: "npm test", startedAt: at(50_000) }]; say("시험을 돌려 두고 결과를 기다립니다.", 40_000);
         return text;
@@ -597,6 +598,7 @@ describe("로컬 에이전트 브리지", () => {
 
     // 이어서 시킨 요청에는 자동 표시가 없어도 같은 채팅이면 따른다. 끝나지 않는 명령은 10분만 기다린다.
     const next = await send("follow", false); expect((await view(next)).result).toBeNull();
+    database.prepare("UPDATE delegations SET created_at = datetime('now', '-13 minutes') WHERE id = ?").run(next);
     child.messages.at(-1)!.createdAt = at(11 * 60_000); child.messages.at(-2)!.createdAt = at(12 * 60_000); child.backgroundCommands[0].startedAt = at(11.5 * 60_000); if (provider !== "claude") child.turnEndedAt = at(11 * 60_000);
     expect((await view(next)).result).toMatchObject({ stillRunning: ["npm test"] });
     database.close();
@@ -644,7 +646,8 @@ describe("로컬 에이전트 브리지", () => {
       database, adapters: [{ id: "codex", displayLabel: "Codex" }, { id: "antigravity", displayLabel: "agy", hasRunningBackgroundWork: () => working }] as unknown as ProviderAdapter[],
       historyCache: { get: () => child } as unknown as HistoryCache,
       sessions: { start: () => undefined, sendPrompt: async (_chatId: number, text: string) => {
-        child.messages.push({ id: "u", role: "user", kind: "message", content: text, createdAt: at(7_000) }, { id: "a", role: "assistant", kind: "text", content: "끝", createdAt: at(6_000) }); child.turnEndedAt = at(6_000); return text;
+        child.messages.push({ id: "u", role: "user", kind: "message", content: text, createdAt: at(7_000) }, { id: "a", role: "assistant", kind: "text", content: "끝", createdAt: at(6_000) }); child.turnEndedAt = at(6_000);
+        database.prepare("UPDATE delegations SET created_at = datetime('now', '-8 seconds') WHERE status = 'pending'").run(); return text;
       } } as unknown as Pick<SessionManager, "start" | "sendPrompt">,
       socketPath: path.join(dataDir, "web-agent-manager-agent.sock"),
     });
@@ -1595,14 +1598,14 @@ describe("에이전트 스킬 설치", () => {
     fs.symlinkSync(
       path.join(rootDir, "skills", "myagent-session-context"),
       path.join(projectPath, ".agents", "skills", "myagent-session-context"),
-      "dir",
+      "junction",
     );
     // 제거된 실험실 스킬(#206)의 이 저장소 원본을 가리키던 링크도 정리한다.
     fs.mkdirSync(path.join(projectPath, ".claude", "skills"), { recursive: true });
     fs.symlinkSync(
       path.join(rootDir, "skills", "web-agent-manager-experiment"),
       path.join(projectPath, ".claude", "skills", "web-agent-manager-experiment"),
-      "dir",
+      "junction",
     );
     fs.mkdirSync(path.join(projectPath, ".claude", "skills", "web-agent-manager-delegate"), { recursive: true });
     fs.writeFileSync(path.join(projectPath, ".claude", "skills", "web-agent-manager-delegate", "SKILL.md"), "사용자 파일");

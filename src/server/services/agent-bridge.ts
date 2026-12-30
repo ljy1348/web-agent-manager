@@ -147,6 +147,7 @@ interface BridgeDelegation {
   history_prompt: string | null;
   status: string;
   error: string | null;
+  created_at: string;
   baseline_message_count: number;
   result_json: string | null;
   completed_at: string | null;
@@ -1156,7 +1157,7 @@ export class AgentBridge {
   // 전달 프롬프트 이후에 끝난 턴의 assistant 응답을 찾아 완료 상태로 확정한다.
   private async resolveDelegationResult(delegationId: string): Promise<unknown | null> {
     const delegation = this.dependencies.database.prepare(`
-      SELECT id, source_chat_id, target_chat_id, prompt, history_prompt, status, error,
+      SELECT id, source_chat_id, target_chat_id, prompt, history_prompt, status, error, created_at,
              baseline_message_count, result_json, completed_at, limit_state, reviewer, automatic
       FROM delegations WHERE id = ?
     `).get(delegationId) as BridgeDelegation | undefined;
@@ -1182,6 +1183,8 @@ export class AgentBridge {
     // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).
     const stop = delegation.limit_state ? JSON.parse(delegation.limit_state) as LimitStop : null;
     const resumed = stop?.messageId ? resultMessages.slice(resultMessages.findIndex((message) => message.id === stop.messageId) + 1) : resultMessages;
+    // 이번 위임에서 띄운 것인지는 맡긴 때로 가른다. Grok의 기록에는 메시지의 시각이 없어, 읽은 때가 대신 들어온다.
+    const since = `${delegation.created_at.replace(" ", "T")}Z`;
     const fresh = sinceInterrupt(resumed).rest;
     // 사용자가 멈춘 턴이면 앞서 쓴 진행 글은 답이 아니다(#339).
     const interrupted = interruptedAt(resumed, session);
@@ -1195,10 +1198,10 @@ export class AgentBridge {
     const limited = this.settleLimit(delegation, chat, { endedAt, turnEndedAt: session?.turnEndedAt ?? null, messageId: resultMessages.at(-1)?.id ?? null, failed: Boolean(failure) }, stop, limit);
     if (limited === "failed") return this.getDelegation({ delegationId });
     if ((response || failure) && endedAt && limited === "none"
-      && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)
-      && !(delegation.automatic && this.waitsForCommands(chat, session, added[promptIndex].createdAt))) {
+      && !this.waitsForSubagents(chat, session, since)
+      && !(delegation.automatic && this.waitsForCommands(chat, session, since))) {
       // 개발 서버처럼 끝나지 않는 명령도 있어 기다리지는 않고, 이번 작업에서 띄운 것이 남았다고 알린다(#351).
-      const running = (session?.backgroundCommands ?? []).filter((command) => Date.parse(command.startedAt) >= Date.parse(added[promptIndex].createdAt)).map((command) => command.label);
+      const running = (session?.backgroundCommands ?? []).filter((command) => Date.parse(command.startedAt) >= Date.parse(since)).map((command) => command.label);
       const result = {
         response: response?.content ?? `오류로 끝났습니다. ${failure}`,
         ...(failure ? { turnError: failure } : {}),
@@ -1219,7 +1222,7 @@ export class AgentBridge {
     // 턴이 응답도 오류 메시지도 없이 끝났으면(중단 등) 유예 뒤 실패로 확정해 무한 대기를 막는다(#339).
     if (!response && !failure && endedAt && limited === "none" && !chat.busy
       && Date.now() - Date.parse(endedAt) >= (interrupted ? INTERRUPTED_HOLD_MS : 5_000)
-      && !this.waitsForSubagents(chat, session, added[promptIndex].createdAt)) {
+      && !this.waitsForSubagents(chat, session, since)) {
       this.dependencies.database.prepare(`
         UPDATE delegations SET status = 'failed', error = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
       `).run(interrupted ? "작업이 중간에 멈춰 답을 받지 못했습니다. 이어서 시키려면 같은 채팅에 다시 맡기세요." : "응답 없이 턴이 종료되었습니다.", delegationId);
