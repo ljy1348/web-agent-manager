@@ -522,8 +522,6 @@ export class RealtimeHub {
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     client.receive = (raw, direct) => {
       if (!this.isUsable(client, true)) return;
-      // 화면 번호는 기다리지 않고 받는다. 같은 화면이 다시 붙은 것이면 앞의 연결을 바로 닫아 이어 쓴다.
-      if (client.waiting && !raw.toString().startsWith('{"type":"screen_id"')) { if (client.waiting.length < 100) client.waiting.push(raw); return; }
       // 어떤 메시지든 도착했다면 연결은 살아있다.
       client.lastSeenAt = Date.now();
       if (!client.serviceTokenId && client.lastSeenAt - client.lastActivityPersistedAt >= this.activityPersistIntervalMs) {
@@ -532,6 +530,8 @@ export class RealtimeHub {
       }
       try {
         const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string; idleMs?: number };
+        // 화면 번호는 기다리지 않고 받는다. 같은 화면이 다시 붙은 것이면 앞의 연결을 바로 닫아 이어 쓴다. 나머지는 차례를 기다린다.
+        if (client.waiting && message.type !== "screen_id") { if (client.waiting.length < 100) client.waiting.push(raw); return; }
         if (message.type === "screen_id") { if (!direct) this.replaceScreen(client, (message as { id?: unknown }).id); return; }
         if (/^direct_/.test(message.type ?? "")) { if (!direct) this.prepareDirect(client, message as { type: string; sdp?: string; why?: string }); return; }
         // 지름길로 옮긴 뒤 원래 연결로 늦게 온 터미널 요청은 옮기기 전의 것이다.

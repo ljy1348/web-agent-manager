@@ -52,9 +52,9 @@ const digest = (value: string): string => crypto.createHash("sha256").update(val
 
 // 접속한 곳. IPv6는 기기가 주소를 자주 바꾸므로 회선을 가리키는 앞부분만 본다.
 // 일반 요청에는 프록시를 거른 ip가 따로 있고 실시간 연결에는 없다. 같은 기기를 다르게 보지 않게 둘 다 연결과 헤더로만 읽는다.
-function placeOf({ headers, socket }: IncomingMessage): { family: 4 | 6; address: string } {
+function placeOf({ headers, socket }: IncomingMessage): { family: 4 | 6; address: string; ip: string } {
   const ip = loginClientIp({ headers, socket } as IncomingMessage).replace(/^::ffff:/, "");
-  return ip.includes(":") ? { family: 6, address: ip.split(":").slice(0, 4).join(":") } : { family: 4, address: ip };
+  return ip.includes(":") ? { family: 6, address: ip.split(":").slice(0, 4).join(":"), ip } : { family: 4, address: ip, ip };
 }
 
 // 실제 기기에서 화면을 시험하는 한 번뿐인 계정(#371). 시험할 기기가 비밀값을 만들고 메인에는 그 지문만 알리므로,
@@ -119,7 +119,7 @@ export class TestAccessService {
       user = database.transaction(() => {
         const id = Number(database.prepare(`INSERT INTO users(username, password_hash, role, access_scope, temporary_expires_at)
           VALUES (?, 'test-access-disabled', 'user', 'test_only', datetime('now', ?))`).run(`시험-${run.id}`, `+${LIFE_MINUTES} minutes`).lastInsertRowid);
-        writeAudit(database, null, "test_access.enter", "test_access", run.id, { clientIp: place.address });
+        writeAudit(database, null, "test_access.enter", "test_access", run.id, { clientIp: place.ip });
         return { id, token: createWebSession(database, config, id, null, { ttlMinutes: LIFE_MINUTES, networkAccessAllowed: false, reauthenticated: false })!.token };
       })();
     } catch (error) { this.end(phrase("시험 계정을 만들지 못해 끝냈습니다."), run); throw error; }

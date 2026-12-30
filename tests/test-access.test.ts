@@ -98,7 +98,7 @@ describe("실기기 시험 접속 (#371)", () => {
     const first = socket(); await once(first, "open"); const again = socket(); await once(again, "open"); again.send(view); await new Promise((resolve) => setTimeout(resolve, 300)); expect(viewed).toEqual([]);
     first.close(); await vi.waitFor(() => expect(viewed).toEqual([chatId]), { timeout: 1_000 }); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect([users(), alarms]).toEqual([1, []]);
     // 회선이 바뀌어 다시 붙은 같은 화면은 앞 연결이 죽은 것을 알 때까지 기다리지 않는다.
-    const id = JSON.stringify({ type: "screen_id", id: crypto.randomUUID() }); again.send(id); const moved = socket(); await once(moved, "open"); moved.send(id); moved.send(view); await vi.waitFor(() => expect(viewed).toHaveLength(2), { timeout: 1_000 }); expect(again.readyState).not.toBe(WebSocket.OPEN);
+    const id = JSON.stringify({ id: crypto.randomUUID(), type: "screen_id" }); again.send(id); const moved = socket(); await once(moved, "open"); moved.send(id); moved.send(view); await vi.waitFor(() => expect(viewed).toHaveLength(2), { timeout: 1_000 }); expect(again.readyState).not.toBe(WebSocket.OPEN);
     // 잠깐 열렸다 닫힌 두 번째 화면 때문에 쓰던 화면을 끊지 않는다.
     const brief = socket(); await once(brief, "open"); brief.close(); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect(users()).toBe(1); expect(moved.readyState).toBe(WebSocket.OPEN);
     const other = socket(); await once(other, "open"); await vi.waitFor(() => expect(users()).toBe(0), { timeout: 5_000 }); expect(alarms).toEqual(["시험 화면이 두 곳에서 열려 끊었습니다."]);
