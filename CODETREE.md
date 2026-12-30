@@ -319,7 +319,7 @@
 | `src/server/services/browser-launch.ts` | `attachBrowser` | 켜져 있는 사용자의 Chrome·Edge에 연결해 WAM의 탭만 다룬다(#291) |
 | `src/client/public/browser-extension/` | `rules.js`(`siteOf`, `isSharedDomain`, `belongsTo`), `suffixes.js`, `background.js`, `popup.js` | 고른 사이트의 로그인을 보내는 Chrome·Edge 확장 프로그램. 빌드하지 않고 그대로 배포한다(#290) |
 | `scripts/update-public-suffixes.mjs` | - | 공개 접미사 목록을 받아 `suffixes.js`를 새로 만든다(#290) |
-| `src/server/services/browser-rules.ts`, `tests/browser-rules.test.ts` | `siteOf`, `hostOf`, `includesSite`, `isLocalPage`, `paymentWords`, `figuresIn`, `readPayment`, `fieldKind`, `addressOrSearch`, `normalizeBrowserUrl`, `isOwnPage`, `isMetadataPage`, `leadsToBlockedPage`, `isInternalPage`, `maskSnapshot`, `findBrowserExecutable` | 비밀 입력칸 가리기, 결제 단추 글자와 금액, 카드 칸, 열 수 있는 주소, 설치된 브라우저 찾기 규칙(#289). |
+| `src/server/services/browser-rules.ts`, `tests/browser-rules.test.ts` | `siteOf`, `hostOf`, `includesSite`, `isLocalPage`, `paymentWords`, `figuresIn`, `readPayment`, `samePayment`, `fieldKind`, `addressOrSearch`, `normalizeBrowserUrl`, `isOwnPage`, `isMetadataPage`, `leadsToBlockedPage`, `isInternalPage`, `maskSnapshot`, `findBrowserExecutable` | 비밀 입력칸 가리기, 결제 단추 글자와 금액, 카드 칸, 열 수 있는 주소, 설치된 브라우저 찾기 규칙(#289). |
 | `src/client/features/browser/BrowserPanel.tsx`, `tests/e2e/chat-browser.spec.ts` | `BrowserPanel`, `BrowserRequests`, `useChatBrowser` | 브라우저 장면을 그리고 누르기·스크롤·한글 입력을 보낸다. 넓은 화면은 상세 정보 자리, 좁은 화면은 전체 화면이다. 승인과 확인창은 패널을 닫아도 채팅 위에 보인다. |
 | `src/client/features/browser/BrowserTools.tsx` | `BrowserTools`, `BrowserProblemList`, `BrowserPickForm` | 브라우저의 도구 줄(화면 크기, 요소 고르기, 오류)과 채팅 입력창에 넣을 글 만들기(#292) |
 | `src/client/features/browser/BrowserImportDialog.tsx` | `BrowserImportDialog` | 확장 프로그램 설치 안내, 연결 코드 만들기, 가져온 로그인 지우기(#290) |

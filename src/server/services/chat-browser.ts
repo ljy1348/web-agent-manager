@@ -16,7 +16,7 @@ import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
 import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
-import { addressOrSearch, fieldKind, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, siteOf, type PressText } from "./browser-rules";
+import { addressOrSearch, fieldKind, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
 import { countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
 
@@ -54,7 +54,7 @@ interface SavedSites { rules?: number; language?: Language; signedIn: string[]; 
 // documents는 그때 있던 틀마다 문서를 몇 번 열었는지다. 안쪽 틀이 다른 문서로 바뀌거나 사라진 것도 화면이 바뀐 것이다.
 interface Look { page: Page; url: string; documents: Map<Frame, number>; inputs: number }
 // renewedAt은 다른 카드가 있던 자리에 새로 띄운 때다. 앞의 카드를 보고 누른 허용이 새 카드에 쓰이지 않게 한다.
-interface PendingApproval extends BrowserApproval { signature: string; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; settle: Array<() => void> }
+interface PendingApproval extends BrowserApproval { signature: string; renewedAt?: number; decision?: "allow" | "deny"; expiresAt: number; look: Look | null; payment: PressInfo | null; settle: Array<() => void> }
 interface Session {
   projectId: number;
   launched: LaunchedBrowser;
@@ -659,12 +659,12 @@ export class ChatBrowserService {
     for (let turn = 0; turn < 3; turn += 1) {
       const asked = info; let granted: PressInfo | null = null;
       if (paymentIn(asked).length) {
-        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id} ${paymentOf(asked)}`, again);
+        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id}`, asked, again);
         if (waiting) return waiting;
         // 자동 허용으로 지나간 것은 사용자가 허용한 것이 아니다. 누르기 전에 끄면 다시 묻는다.
         granted = this.isAuto(chatId) ? null : asked; again = granted !== null;
       }
-      try { return await press((now) => { info = now; return (!now.id || now.id === id) && (!paymentIn(now).length || this.isAuto(chatId) || granted !== null && paymentOf(granted) === paymentOf(now)); }); } catch (error) {
+      try { return await press((now) => { info = now; return (!now.id || now.id === id) && (!paymentIn(now).length || this.isAuto(chatId) || granted !== null && samePress(granted, now)); }); } catch (error) {
         // 마우스를 올리면 나타난 결제 단추이거나, 그사이 자동 허용이 꺼졌거나, 답하는 동안 상품이나 금액이 바뀌었다. 바뀐 내용으로 다시 묻는다.
         if (!(error instanceof PressRefused) || info.id && info.id !== id) throw error;
       }
@@ -673,24 +673,25 @@ export class ChatBrowserService {
   }
 
   // 허용되면 null을, 아직이거나 거절되면 에이전트에게 돌려줄 답을 준다.
-  // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 key로 구별한다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다. again은 방금 허용한 것이 바뀌어 다시 묻는다는 뜻이다.
-  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", again = false): Promise<AgentBrowserResult | null> {
+  // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 key와 결제 내용(payment)으로 구별한다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다. again은 방금 허용한 것이 바뀌어 다시 묻는다는 뜻이다.
+  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: PressInfo | null = null, again = false): Promise<AgentBrowserResult | null> {
     // 기다리는 동안 자동 허용을 켜거나 끌 수 있어, 물을 때마다 지금 상태를 본다(#346).
     if (this.isAuto(request.chatId)) return null;
     const signature = JSON.stringify([request.chatId, request.kind, request.site, key]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
-    const stale = Boolean(waiting?.signature === signature && waiting.look && !await this.sameLook(session, waiting.look));
+    const same = waiting?.signature === signature && (!payment || waiting.payment !== null && samePress(waiting.payment, payment));
+    const stale = Boolean(same && waiting.look && !await this.sameLook(session, waiting.look));
     const look = request.kind === "action" ? session.readAt.get(request.chatId) ?? null : null;
     let approval = session.approval;
     // 답을 기다리는 다른 채팅의 요청을 지우지 않는다.
     if (approval && approval.chatId !== request.chatId && !approval.decision && approval.expiresAt >= Date.now()) return { status: "waiting_for_user", message: "같은 브라우저에서 다른 채팅의 승인 요청이 먼저 기다리고 있습니다. 사용자가 답한 뒤 같은 요청을 다시 부르세요." };
-    if (!approval || approval.signature !== signature || approval.expiresAt < Date.now() || stale) {
+    if (!approval || approval !== waiting || !same || approval.expiresAt < Date.now() || stale) {
       // 답하지 않은 카드의 자리에 다른 카드가 들어가면, 앞의 카드를 보고 누른 것일 수 있다.
       const replaced = again || approval && !approval.decision && approval.expiresAt >= Date.now();
       this.dropApproval(session);
       const chat = this.dependencies.database.prepare("SELECT title FROM chats WHERE id = ?").get(request.chatId) as { title: string | null } | undefined;
-      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, settle: [] };
+      approval = { ...request, chatTitle: chat?.title?.slice(0, 80) ?? "", id: crypto.randomUUID(), signature, ...(replaced ? { renewedAt: Date.now() } : {}), expiresAt: Date.now() + APPROVAL_LIFE_MS, look, payment, settle: [] };
       session.approval = approval;
       this.publish(session);
       // 방금 허용한 사용자에게 바뀐 카드를 다시 보일 때는 알리지 않는다.
@@ -1291,8 +1292,9 @@ interface PressInfo { names: string[]; picks: boolean; texts: PressText[][]; lab
 
 const paymentIn = ({ names, picks }: PressInfo): string[] => picks ? [] : paymentWords(names);
 
-// 무엇에 얼마를 내는지. 카드를 본 뒤 이것이 달라졌으면 다시 묻는다.
-const paymentOf = (info: PressInfo): string => [...paymentIn(info), ...info.texts.map((text) => readPayment(text).compared)].join(" ");
+// 무엇에 얼마를 내는지가 허용한 그대로인지. 카드를 본 뒤 달라졌으면 다시 묻는다.
+const samePress = (granted: PressInfo, now: PressInfo): boolean => paymentIn(granted).join(" ") === paymentIn(now).join(" ") && granted.texts.length === now.texts.length
+  && granted.texts.every((text, index) => samePayment(readPayment(text), readPayment(now.texts[index])));
 
 // 승인 카드에 적을 글
 const cardText = ({ label, texts }: PressInfo): string => { const { card } = readPayment(texts.at(-1) ?? []); return label + (card && !label.includes(card) ? ` (${card})` : ""); };
@@ -1348,7 +1350,7 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
   // 가려진 글도 보이지 않는다고 표시해 함께 준다. 견줄 금액이 넉넉히 모이거나 글이 아주 길면 멈춘다.
   const buttons = "button, [role=button], [role^=menuitem], [role=tab], script, style, template, noscript";
   const pieces: Array<{ text: string; shown: boolean }> = []; let total = 0; let amounts = 0;
-  const full = (): boolean => amounts > 12 || total > 50_000;
+  const full = (): boolean => amounts > 40 || total > 50_000;
   const take = (value: string, shown: boolean): void => { const text = value.replace(/\s+/g, " "); pieces.push({ text, shown }); total += text.length; if (shown) amounts += text.match(/[₩￦$€£¥￥]\s?\d|\d,\d{3}|\d\s?원/g)?.length ?? 0; };
   const back = (node: Node, show: boolean): void => {
     if (full()) return;

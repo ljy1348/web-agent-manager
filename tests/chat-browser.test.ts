@@ -77,11 +77,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         // 남은 시간을 칸마다 나눠 적고, 요금표에 같은 금액이 여럿 있고, 접힌 긴 약관이 합계와 단추 사이에 있다.
         deal: `<style>.clock{display:flex}</style><p>월간 9,900원 / 연간 99,000원</p><div class="clock"><b>02</b>:<b>13</b>:<b id="tick">10</b></div><p>장소 안내</p><p>결제 금액 <b id="price">9,900원</b></p><details><summary>약관</summary>${"제1조 이 약관은 계약에 적용합니다. ".repeat(150)}</details><button class="x">결제하기</button><script>let n = 10; setInterval(() => { tick.textContent = String(10 + ++n % 50); }, 100)</script>`,
         essay: `<article>${"긴 상품 설명입니다. ".repeat(900)}<p>합계 <b id="price">12,000원</b></p></article><button class="x">결제하기</button>`,
-        editor: `<div id="memo" contenteditable>결제 모듈 배포했습니다</div>`,
+        // 합계 뒤에 적립금이 여럿 있고, 배송 방법은 이름표와 칸의 이름으로 두 번 읽힌다.
+        points: `<p>총 결제금액 <b id="price">52,000원</b></p><label><input type="radio" name="ship">새벽배송 5,000원</label><label><input type="radio" name="ship">일반배송 3,000원</label><ul><li>구매적립 520원</li><li>리뷰적립 150원</li><li>추가적립 1,040원</li><li>최대 5,000원</li></ul><p>${"약관에 동의합니다. ".repeat(20)}</p><button class="x">결제하기</button>`,
+        editor: `<div id="memo" contenteditable>결제 모듈 배포했습니다</div><div contenteditable>상품 안내 12,000원 <button class="x" contenteditable="false">결제하기</button></div>`,
         veil: `<h1>운동화 89,000원</h1><button class="x">구매하기</button><div id="veil" style="position:fixed;inset:0"></div>`,
         enter: `<input id="money" aria-label="충전 금액" value="50000" onkeydown="if (event.key === 'Enter') document.title = '눌림'">`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
-        card: `<input id="no" name="cardnumber" autocomplete="cc-number"><label for="cvc">CVC</label><input id="cvc" name="cvc"><input id="owner" autocomplete="cc-name"><input id="code" type="password" name="cvv2"><label for="sms">인증번호</label><input id="sms" value="777"><label for="mail">비밀번호를 찾을 이메일</label><input id="mail"><label for="long">카드번호</label><input id="long" value="5555"><input id="pw" type="password" aria-label="결제 비밀번호"><button class="x">결제하기</button>`,
+        card: `<input id="no" name="cardnumber" autocomplete="cc-number"><label for="cvc">CVC</label><input id="cvc" name="cvc"><input id="owner" autocomplete="cc-name"><input id="code" type="password" name="cvv2"><label for="sms">인증번호</label><input id="sms" value="777"><label for="mail">비밀번호를 찾을 이메일</label><input id="mail"><label for="long">카드번호</label><input id="long" value="5555" style="-webkit-text-security: circle !important"><input id="pw" type="password" aria-label="결제 비밀번호"><button class="x">결제하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
       // doctype이 없으면 크롬이 :hover를 링크에만 맞춰, 실제 사이트와 다르게 움직인다.
@@ -251,7 +253,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
   }, 60_000);
 
   outside("단추와 떨어진 합계도 카드에 적고, 허용하기 전에 바뀌면 다시 묻는다 (#346)", async () => {
-    for (const [scene, before, after] of [["checkout", "12,000원", "92,000원"], ["bare", "KRW 120,000", "KRW 920,000"]]) {
+    for (const [scene, before, after] of [["checkout", "12,000원", "92,000원"], ["bare", "KRW 120,000", "KRW 920,000"], ["points", "총 결제금액 52,000원", "152,000원"]]) {
       const { page, click } = await openScene(scene); const act = click(".x"); await until(() => last().approval?.kind === "action"); const { id, summary } = last().approval!; expect(summary).toContain(before);
       await page.evaluate((text: string) => { document.querySelector("#price")!.textContent = text; }, after); service.decide(1, id, true, 1);
       await until(() => last().approval && last().approval!.id !== id); expect(last().approval!.summary).toContain(after); await allow("action", false); expect(await act).toBe("denied"); expect(await page.title()).toBe("그대로");
@@ -269,6 +271,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     }
     // 편집기에 적은 글은 단추의 이름이 아니다.
     { const { page } = await openScene("editor"); await page.locator("#memo").focus(); await service.agentRead(1, false); expect(await service.agentAct(1, { action: "press", key: "Enter" })).toMatchObject({ url: expect.any(String) }); }
+    // 편집 영역 안에 있어도 단추는 단추다.
+    { const { page, click } = await openScene("editor"); const act = click(".x"); expect(await allow("action", false)).toContain("결제하기"); expect(await act).toBe("denied"); expect(await page.title()).toBe("그대로"); }
     // 양식이 없는 칸의 Enter는 칸의 이름으로 짐작한다.
     { const { page } = await openScene("enter"); await page.locator("#money").focus(); await service.agentRead(1, false); const act = service.agentAct(1, { action: "press", key: "Enter" }); expect(await allow("action", false)).toContain("50000"); expect(await act).toMatchObject({ status: "denied" }); expect(await page.title()).toBe("그대로"); }
     // 마우스를 올리면 안내가 뜨는 상품은 한 번만 묻는다.
@@ -310,7 +314,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     const { content } = await service.agentRead(1, false); expect(content).not.toContain("5555"); expect(content).not.toContain("777");
     // 사진에도 보이지 않는다. 글자 수가 같으면 무엇을 적었든 같은 사진이다(깜빡이는 커서는 치운다).
     const shot = async (value: string) => { await page.evaluate((text: string) => { (document.activeElement as HTMLElement).blur(); (document.querySelector("#long") as HTMLInputElement).value = text; }, value); return (await service.agentRead(1, true)).image!.data; };
-    expect(await shot("1111")).toBe(await shot("8888")); expect(await page.evaluate(() => document.querySelector("#long")!.getAttribute("style") || "")).toBe("");
+    expect(await shot("1111")).toBe(await shot("8888")); expect(await page.evaluate(() => document.querySelector("#long")!.getAttribute("style"))).toBe("-webkit-text-security: circle !important;");
     await type("#mail", "a@example.com"); expect(await page.inputValue("#mail")).toBe("a@example.com");
   }, 60_000);
 

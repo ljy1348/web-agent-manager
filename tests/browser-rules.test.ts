@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressOrSearch, fieldKind, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, leadsToBlockedPage, maskSnapshot, readPayment, normalizeBrowserUrl, paymentWords, siteOf } from "../src/server/services/browser-rules";
+import { addressOrSearch, fieldKind, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, leadsToBlockedPage, maskSnapshot, readPayment, samePayment, normalizeBrowserUrl, paymentWords, siteOf } from "../src/server/services/browser-rules";
 import { parseBrowserInput } from "../src/shared/browser";
 
 const OWN = ["https://wam.example.com", "http://127.0.0.1:14003", "http://192.168.0.5:14003"];
@@ -27,10 +27,10 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     for (const label of ["결제하기", "바로 구매", "주문하기", "12,000원 송금", "네이버페이", "Place order", "Buy now", "Pay $12", "Submit your order", "Submit payment", "Make a payment", "Confirm payment", "세금 납부", "提交订单", "今すぐ購入", "お支払い", "立即支付"]) expect(paymentWords([label]).length, label).toBeGreaterThan(0);
     for (const label of ["검색", "로그인", "댓글 삭제", "게시", "보내기", "주문 내역", "주문서 보기", "주문자 이름", "주문/배송조회", "2026 노트북 구매 가이드", "고속충전 보조배터리", "구매 후기", "결제 수단", "고속 충전기", "홈페이지", "아이체험", "Delete repository", "Send", "Payment", "Purchase history", "注文履歴"]) expect(paymentWords([label]), label).toEqual([]);
     const read = (...parts: string[]) => readPayment(parts.map((text) => ({ text: text.replace("(숨음)", ""), shown: !text.startsWith("(숨음)") })));
-    const compared = (text: string): string => read(text).compared; const card = (text: string): string => read(text).card;
+    const card = (text: string): string => read(text).card; const same = (before: string, after: string): boolean => samePayment(read(before), read(after));
     // 모르는 표기의 금액도 바뀐 것을 알아야 한다. 저절로 바뀌는 시간과 사람 수는 보지 않는다.
-    for (const [before, after] of [["1만 2,000원", "9만 2,000원"], ["3억 5천만원", "9억 5천만원"], ["SGD 12", "SGD 92"], ["12 €", "92 €"], ["12,000 분할결제", "92,000 분할결제"], ["12,000일시불", "92,000일시불"], ["120 초특가", "920 초특가"], ["수량 1개", "수량 9개"], ["수량 \u20601", "수량 \u20609"], ["월 9,900원 연 99,000원 합계 9,900원", "월 9,900원 연 99,000원 합계 99,000원"]]) expect(compared(before), before).not.toEqual(compared(after));
-    for (const text of ["남은 시간 600초", "03:12", "02 : 13 : 45", "2h 13m 45s", "2시간 13분 45초", "1,234명이 보는 중", "5분 전", "3개 남음", "120 people viewing", "45.2s"]) expect(compared(`합계 12,000원 ${text} 동의`), text).toBe(compared(`합계 12,000원 ${text.replace(/\d/g, "7")} 동의`));
+    for (const [before, after] of [["1만 2,000원", "9만 2,000원"], ["3억 5천만원", "9억 5천만원"], ["SGD 12", "SGD 92"], ["12 €", "92 €"], ["12,000 분할결제", "92,000 분할결제"], ["12,000일시불", "92,000일시불"], ["120 초특가", "920 초특가"], ["수량 1개", "수량 9개"], ["수량 \u20601", "수량 \u20609"], ["월 9,900원 연 99,000원 합계 9,900원", "월 9,900원 연 99,000원 합계 99,000원"]]) expect([same(before, before), same(before, after)], before).toEqual([true, false]);
+    for (const text of ["남은 시간 600초", "03:12", "02 : 13 : 45", "2h 13m 45s", "2시간 13분 45초", "1,234명이 보는 중", "5분 전", "3개 남음", "120 people viewing", "45.2s"]) expect(same(`합계 12,000원 ${text} 동의`, `합계 12,000원 ${text.replace(/\d/g, "7")} 동의`), text).toBe(true);
     // 약관이 길어 금액이 멀리 있어도 카드에 적는다.
     const terms = "약관에 동의합니다. ".repeat(20);
     expect(card(`총 결제금액 12,000원 ${terms}`)).toMatch(/^총 결제금액 12,000원 … .*동의합니다\.$/);
@@ -39,20 +39,34 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
     expect(card(`상품 합계 50,000원 할인 -7,000원 총 주문금액 43,000원 적립 합계 430원 ${terms}`)).toMatch(/^상품 합계 50,000원 · 할인 -7,000원 · 총 주문금액 43,000원 · 적립 합계 430원 … /);
     expect(card(`Total $120.00 Free returns for 30 days ${terms}`)).toMatch(/^Total \$120\.00 … /);
     // 시계 뒤에 단위처럼 보이는 글자가 와도 시계다.
-    for (const word of ["개인정보 동의", "장소", "인원", "매수", "권종", "장바구니", "원산지", "만 14세 이상"]) expect(compared(`합계 12,000원 남은 결제 시간 04:32 ${word}`), word).toBe(compared(`합계 12,000원 남은 결제 시간 04:31 ${word}`));
+    for (const word of ["개인정보 동의", "장소", "인원", "매수", "권종", "장바구니", "원산지", "만 14세 이상"]) expect(same(`합계 12,000원 남은 결제 시간 04:32 ${word}`, `합계 12,000원 남은 결제 시간 04:31 ${word}`), word).toBe(true);
     // 카드에 적은 금액보다 먼 숫자가 바뀐 것은 보지 않고, 카드에 적은 금액은 글이 아무리 길어도 본다.
     const list = (first: string): string => `특가 ${first} A 1,000원 B 2,000원 C 3,000원 합계 6,000원 ${terms.repeat(20)}`;
-    expect(compared(list("9,000원"))).toBe(compared(list("8,000원"))); expect(compared(list("9,000원"))).not.toBe(compared(list("9,000원").replace("6,000", "66,000")));
+    expect(same(list("9,000원"), list("8,000원"))).toBe(true); expect(same(list("9,000원"), list("9,000원").replace("6,000", "66,000"))).toBe(false);
+    // 합계 뒤에 적립금이나 수수료가 여럿 있어도 합계를 적고, 합계가 바뀌면 안다.
+    const points = "구매적립 520원 리뷰적립 150원 추가적립 1,040원 최대 5,000원 "; const order = `총 결제금액 52,000원 ${points}${terms}`;
+    expect(card(order)).toContain("총 결제금액 52,000원 · 구매적립 520원"); expect(same(order, order.replace("52,000", "152,000"))).toBe(false);
+    // 이름표와 칸의 이름으로 두 번 읽힌 금액은 한 번만 적는다.
+    expect(card(`결제 예정 52,000원 배송 방법 새벽배송 5,000원 새벽배송 5,000원 일반배송 3,000원 일반배송 3,000원 ${terms}`)).toMatch(/^결제 예정 52,000원 · 배송 방법 새벽배송 5,000원 · (?:원 )?일반배송 3,000원 … /);
+    // 단위가 따로 없는 금액 칸과, 만 단위로 적은 금액
+    for (const [text, shown] of [["충전 금액 \u206050000 ", "충전 금액 50000"], ["보낼 돈 $ \u206050 ", "보낼 돈 $ 50"], ["합계 1만 2,000원 ", "합계 1만 2,000원"]]) expect(card(text + terms), text).toMatch(new RegExp(`^${shown.replace("$", "\\$")} … `));
     // 가려져 있던 글이 나타나도 같고, 카드에는 보이는 글만 적는다.
-    expect(read("합계 12,000원 ", "(숨음)쿠폰 3,000원 ", "동의합니다").compared).toBe(read("합계 12,000원 ", "쿠폰 3,000원 ", "동의합니다").compared);
-    expect(read("합계 12,000원 ", "(숨음)쿠폰 3,000원 ", "동의합니다").card).toBe("합계 12,000원 동의합니다");
+    const hover = ["합계 12,000원 ", "쿠폰 3,000원 ", "동의합니다"]; const closed = read(hover[0], `(숨음)${hover[1]}`, hover[2]);
+    expect(samePayment(closed, read(...hover))).toBe(true); expect(closed.card).toBe("합계 12,000원 동의합니다");
+    // 멀리 있는 금액이 나타나 가까운 네 개가 달라져도, 띄어쓰기만 달라져도 다시 묻지 않는다.
+    const many = ["가 1,000원 나 2,000원 다 3,000원 라 4,000원 ", "혜택가 3,600원 ", terms]; expect(samePayment(read(many[0], `(숨음)${many[1]}`, many[2]), read(...many))).toBe(true);
+    expect(same("합계 12,000원 동의합니다", "합계 12,000원동의 합니다")).toBe(true);
+    // 카드에서 본 금액이 사라지고 가려져 있던 다른 금액이 보이면 다시 묻는다.
+    expect(samePayment(read("월 요금 12,000원 ", "(숨음)연 요금 99,000원 ", terms), read("(숨음)월 요금 12,000원 ", "연 요금 99,000원 ", terms))).toBe(false);
+    // 가려진 메뉴가 아주 길어도 금방 끝난다.
+    const started = performance.now(); read("합계 12,000원 ", ...Array.from({ length: 10_000 }, () => "(숨음)메뉴 1 "), "동의합니다"); expect(performance.now() - started).toBeLessThan(150);
   });
 
   it("이름표로만 알 수 있는 카드와 비밀 칸을 알아본다 (#346)", () => {
     const kind = (label: string): string => fieldKind({ type: "text", name: "", id: ":r1:", placeholder: "", getAttribute: () => null, labels: [{ textContent: label }] } as never);
-    for (const label of ["Credit card number", "카드번호 입력", "카드 번호 (숫자만 입력)", "CVC/CVV", "CVC (카드 뒷면 3자리)", "유효기간 *", "Expiry date"]) expect(kind(label), label).toBe("card");
-    for (const label of ["휴대폰 인증번호", "OTP 번호", "PIN code", "주민등록번호 뒷자리", "API key", "Access token", "Client secret", "새 비밀번호 확인", "Security code"]) expect(kind(label), label).toBe("secret");
-    for (const label of ["비밀번호를 찾을 이메일", "인증번호 받을 휴대폰 번호", "비밀번호 찾기 질문", "여권 유효기간", "이름", "Email to reset password", "Max tokens", "암호화 방식", "Shipping address"]) expect(kind(label), label).toBe("");
+    for (const label of ["Credit card number", "카드번호 입력", "카드 번호 (숫자만 입력)", "CVC/CVV", "CVC (카드 뒷면 3자리)", "유효기간 *", "Expiry date", "카드번호를 입력하세요", "카드번호는 숫자만"]) expect(kind(label), label).toBe("card");
+    for (const label of ["휴대폰 인증번호", "OTP 번호", "PIN code", "주민등록번호 뒷자리", "API key", "Access token", "Client secret", "새 비밀번호 확인", "Security code", "인증번호를 입력하세요", "인증번호를 입력해 주세요", "비밀번호를 입력하세요", "이메일 인증 코드", "문자로 받은 인증번호", "One-time code"]) expect(kind(label), label).toBe("secret");
+    for (const label of ["비밀번호를 찾을 이메일", "인증번호 받을 휴대폰 번호", "비밀번호 찾기 질문", "여권 유효기간", "이름", "Email to reset password", "Max tokens", "암호화 방식", "Shipping address", "휴대폰 번호 (인증번호 발송)", "비밀번호 확인용 이메일", "인증번호가 전송될 이메일", "Token name", "API key name", "One-time donation amount"]) expect(kind(label), label).toBe("");
   });
 
   it("비밀 칸의 값은 같은 줄과 아래 줄 모두 가린다", () => {
