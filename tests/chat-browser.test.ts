@@ -91,6 +91,13 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         clock: `<ul>${["특가 상품", "다른 상품"].map((name) => `<li><b class="w">${name}</b> 남은 시간 <i>600</i> <button class="x">구매하기 <i>600</i></button></li>`).join("")}</ul><script>let n = 600; setInterval(() => { n--; for (const item of document.querySelectorAll("i")) item.textContent = n; }, 1000)</script>`,
         news: `<p id="news">소식 0</p><h1>운동화</h1><button class="x">구매하기</button><script>let n = 0; const timer = setInterval(() => { news.textContent = "소식 " + ++n; }, 2600); stopNews = () => clearInterval(timer)</script>`,
         indent: `<main>${Array.from({ length: 700 }, (_, n) => `<div class="line">${"\n            ".repeat(8)}<span class="w">항목 ${n}</span>${"\n            ".repeat(8)}<button class="x">삭제</button></div>`).join("")}</main>`,
+        bubble: `<h1>글 가</h1><button class="x">삭제</button><script>const x = document.querySelector(".x"); let tip; x.onmouseenter = () => { tip = document.createElement("div"); tip.textContent = "되돌릴 수 없습니다"; tip.style = "position:fixed;top:300px"; document.body.append(tip); }; x.onmouseleave = () => tip.remove()</script>`,
+        slowbubble: `<h1>글 가</h1><button class="x">삭제</button><script>const x = document.querySelector(".x"); let tip, timer; x.onmouseenter = () => { timer = setTimeout(() => { tip = document.createElement("div"); tip.textContent = "되돌릴 수 없습니다"; tip.style = "position:fixed;top:300px"; document.body.append(tip); }, 300); }; x.onmouseleave = () => { clearTimeout(timer); tip?.remove(); }</script>`,
+        swap: `<h1>글 가</h1><button class="x" onmouseenter="this.firstChild.style.color='red'" onmouseleave="this.firstChild.style.color=''"><svg width="20" height="20"><rect width="9" height="9"/></svg></button>`,
+        live: `<ul>${[0, 1].map((index) => `<li><b class="w">댓글 ${index}</b> <button class="x">삭제</button></li>`).join("")}</ul><script>let n = 1; const names = document.querySelectorAll(".w"); const timer = setInterval(() => { n++; names[0].textContent = "댓글 " + n; names[1].textContent = "댓글 " + (n + 1); }, 1000); stopLive = (name) => { clearInterval(timer); names[0].textContent = name; }</script>`,
+        order: `<h1>주문서</h1><p id="ago">3분 전</p><p>합계 <b id="price">12,000원</b></p><div><p>받는 곳</p><button class="x">결제하기</button></div>`,
+        timer: `<h1>주문서</h1><input type="button" class="x" value="결제하기 (299초)"><script>let n = 299; setInterval(() => { document.querySelector(".x").value = "결제하기 (" + --n + "초)"; }, 1000)</script>`,
+        slowbanner: `<p id="ad">광고 0</p><h1>운동화</h1><button class="x">구매하기</button><script>let n = 0; setInterval(() => { ad.textContent = "광고 " + ++n; }, 3000)</script>`,
         pay: `<input id="sum" aria-label="금액" value="10000"><button class="x">송금하기</button>`,
       };
       const scene = scenes[request.url?.split("/scene/")[1] ?? ""];
@@ -239,6 +246,16 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await new Promise((resolve) => setTimeout(resolve, 600)); service.decide(1, last().approval!.id, true, 1); expect((await send).title).toBe("보냄");
   }, 60_000);
 
+  // 카드가 바뀐 바로 뒤에는 허용을 받지 않으므로, 사용자처럼 다시 보고 누른다.
+  const approve = async (yes = true): Promise<string> => {
+    for (;;) {
+      await until(() => last().approval?.kind === "action"); const { id, summary } = last().approval!;
+      try { service.decide(1, id, yes, 1); return summary; } catch (error) { if (!String(error).includes("요청의 내용도 바뀌었습니다")) throw error; await new Promise((resolve) => setTimeout(resolve, 100)); }
+    }
+  };
+  // 옛 화면을 보고 허용하면 누르지 않고 바뀐 내용의 카드를 다시 보여 준다. 그 카드의 글을 돌려주고 거절한다.
+  const refuseNew = async (old: string): Promise<string> => { await until(() => last().approval && last().approval!.id !== old); return approve(false); };
+
   outside("허용한 뒤 목록이 바뀌어 같은 단추가 다른 항목의 것이 되면 누르지 않는다 (#342)", async () => {
     const opened = await service.agentOpen(1, `${external}/rows`); const content = String(opened.content); const { page } = (service as any).sessions.get(1); let site = true;
     for (const [name, item, cell] of [["표에서 삭제", "표 가", "td a"], ["상자에서 삭제", "상자 가", ".r b"], ["카드에서 삭제", "카드 가", "[onclick] a"]]) for (const changed of [true, false]) {
@@ -247,8 +264,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       // 무엇을 지우는지 승인 카드에 보인다.
       await until(() => last().approval?.kind === "action"); expect(last().approval!.summary).toContain(item);
       const write = (value: string) => page.evaluate(([where, text]: string[]) => { document.querySelector(where)!.textContent = text; }, [cell, value]);
-      if (changed) await write("다른 항목"); service.decide(1, last().approval!.id, true, 1);
-      if (changed) { expect(await act).toContain("바뀌"); expect(await page.title()).not.toContain("다른 항목"); await write(item); } else expect(await act).toBe(`삭제됨 ${item}`);
+      const { id } = last().approval!; if (changed) await write("다른 항목"); service.decide(1, id, true, 1);
+      if (changed) { expect(await refuseNew(id)).toContain("다른 항목"); await act; expect(await page.title()).not.toContain("다른 항목"); await write(item); } else expect(await act).toBe(`삭제됨 ${item}`);
     }
   }, 60_000);
 
@@ -267,7 +284,7 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       if (site) { await allow("site"); site = false; }
       await until(() => last().approval?.kind === "action"); if (shape !== "긴 이름") expect(last().approval!.summary, shape).toContain("항목 가");
       if (changed) await page.evaluate((id: string) => { const name: any = document.getElementById(id)!.querySelector(".w"); if (name.matches("input")) name.value = "다른 것"; else name.textContent = `${name.textContent} 다른 것`; }, shape);
-      await allow("action"); expect(await act, shape).toEqual(changed ? expect.stringContaining("바뀌") : "눌림");
+      const { id } = last().approval!; await approve(); if (changed) await refuseNew(id); expect(await act, shape).toBe(changed ? undefined : "눌림");
       if (changed) { expect(await page.title(), shape).toBe("그대로"); await page.evaluate((id: string) => { const name: any = document.getElementById(id)!.querySelector(".w"); if (name.matches("input")) name.value = "항목 가"; else name.textContent = name.textContent.replace(" 다른 것", ""); }, shape); }
     }
   }, 120_000);
@@ -283,14 +300,6 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     service.decide(1, later, true, 1); expect((await click(first) as any).title).toBe("눌림");
   }, 60_000);
 
-  // 카드가 바뀐 바로 뒤에는 허용을 받지 않으므로, 사용자처럼 다시 보고 누른다.
-  const approve = async (yes = true): Promise<string> => {
-    for (;;) {
-      await until(() => last().approval?.kind === "action"); const { id, summary } = last().approval!;
-      try { service.decide(1, id, yes, 1); return summary; } catch (error) { if (!String(error).includes("요청의 내용도 바뀌었습니다")) throw error; await new Promise((resolve) => setTimeout(resolve, 100)); }
-    }
-  };
-
   outside("항목의 경계를 알기 어려운 화면에서도, 그대로면 누르고 바뀐 바로 뒤면 누르지 않는다 (#342)", async () => {
     let site = true;
     for (const [scene, said] of [["product", "구매하기"], ["banner", "구매하기"], ["fares", "10:00 제주행"], ["orders", "주문 A"], ["comments", "나 댓글입니다"], ["posts", "글 A"], ["grid", "10:00 열차"], ["clock", "특가 상품"]] as const) for (const changed of [true, false]) {
@@ -304,9 +313,8 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       if (!changed) { await approve(); expect(await act, scene).toBe("눌림"); continue; }
       // 카드가 따라오기 전에 허용한 것은 옛 화면의 허용이다.
       const { id } = last().approval!; await page.evaluate(() => (window as any).shift());
-      const early = (() => { try { service.decide(1, id, true, 1); return true; } catch { return false; } })();
-      if (!early) await approve(false);
-      expect(await act, scene).toEqual(early ? expect.stringContaining("바뀌") : undefined); expect(await page.title(), scene).toBe("그대로");
+      try { service.decide(1, id, true, 1); } catch { /* 카드가 먼저 따라왔다. */ }
+      await refuseNew(id); expect(await act, scene).toBeUndefined(); expect(await page.title(), scene).toBe("그대로");
     }
   }, 180_000);
 
@@ -325,6 +333,56 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
         await new Promise((resolve) => setTimeout(resolve, 2_600));
       }
       expect(await approve()).toContain("셋째"); expect(await act, scene).toBe("눌림");
+    }
+  }, 120_000);
+
+  // 단추를 누르려다 승인을 기다리는 데까지 간다. 결과는 제목이나 오류의 글이다.
+  const askOn = async (scene: string, first: boolean, selector = ".x"): Promise<{ page: any; act: Promise<any> }> => {
+    await service.agentOpen(1, scene.startsWith("/") ? `${external}${scene}` : `${external}/scene/${scene}`); const { page } = (service as any).sessions.get(1);
+    const act = service.agentAct(1, { action: "click", ref: await refAt(page, selector) }).then((result: any) => result.title ?? result.status, (error: Error) => error.message);
+    if (first) await allow("site"); await until(() => last().approval?.kind === "action"); return { page, act };
+  };
+  const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+  // 기다리는 시간이 끝난 것처럼 요청을 먼저 돌려보낸다.
+  const giveUp = async (act: Promise<any>): Promise<void> => { for (const settle of (service as any).sessions.get(1).approval.settle.splice(0)) settle(); expect(await act).toBe("waiting_for_user"); };
+
+  outside("기다리는 동안 마우스가 지나가 설명이 사라져도 허용한 것을 누른다 (#342)", async () => {
+    let site = true;
+    for (const [scene, selector] of [["/hover", "#go"], ["bubble", ".x"], ["slowbubble", ".x"], ["swap", ".x"]]) for (const late of [false, true]) {
+      let { page, act } = await askOn(scene, site, selector); site = false;
+      await page.mouse.move(600, 500); await sleep(1_500);
+      if (late) { await giveUp(act); await approve(); act = service.agentAct(1, { action: "click", ref: await refAt(page, selector) }).then((result: any) => result.title ?? result.status, (error: Error) => error.message); } else await approve();
+      // 마우스를 올린 채로 다시 읽으면 설명이 떠 있어 한 번 더 물을 수 있다.
+      const asked = await Promise.race([act.then(() => false), until(() => last().approval).then(() => true, () => false)]); if (asked) { expect(late, scene).toBe(true); await approve(); }
+      expect(await act, `${scene} ${late}`).toBe("눌림");
+    }
+  }, 120_000);
+
+  outside("빨리 바뀌는 글도 카드에는 지금 값을 적고, 멈춘 뒤에는 다시 견준다 (#342)", async () => {
+    const shown = (page: any): Promise<string> => page.evaluate(() => document.querySelector(".w")!.textContent);
+    let { page, act } = await askOn("live", true); expect(last().approval!.summary).toContain("계속 바뀌는 글: 댓글");
+    const { id } = last().approval!; await sleep(5_000);
+    const now = Number((await shown(page)).split(" ")[1]); const said = Number(/댓글 (\d+)/.exec(last().approval!.summary)![1]); expect(now - said).toBeLessThanOrEqual(2); expect(said).toBeGreaterThan(3); expect(last().approval!.id).toBe(id);
+    // 바뀌는 동안 늦게 허용하고, 멈춘 뒤에 다시 부른다.
+    await giveUp(act); await approve(); await page.evaluate(() => (window as any).stopLive("댓글 99")); await sleep(500);
+    act = service.agentAct(1, { action: "click", ref: await refAt(page, ".x") }).then((result: any) => result.status); await until(() => last().approval?.summary.includes("댓글 99")); await approve(false); expect(await act).toBe("denied");
+    // 단추가 화면 밖에 있어도, 멈춘 글을 계속 빼지는 않는다.
+    ({ page, act } = await askOn("live", false)); await page.evaluate(() => { document.body.style.paddingBottom = "4000px"; scrollTo(0, 3_000); (window as any).stopLive("댓글 50"); });
+    await vi.waitFor(() => { if (last().approval!.summary.includes("계속 바뀌는")) throw new Error("아직"); }, { timeout: 12_000 });
+    const old = last().approval!.id; await page.evaluate(() => { document.querySelector(".w")!.textContent = "댓글 77"; }); await sleep(800); await approve(); expect(await refuseNew(old)).toContain("댓글 77"); expect(await act).toBe("denied");
+  }, 120_000);
+
+  outside("물은 뒤 바뀐 금액은 다른 글이 또 바뀌어도 카드에 남고, 단추의 이름에 시계가 있어도 누른다 (#342)", async () => {
+    let { page, act } = await askOn("order", true);
+    await page.evaluate(() => { document.querySelector("#price")!.textContent = "120,000원"; }); await until(() => last().approval?.summary.includes("바뀐 글: 120,000원"));
+    await page.evaluate(() => { document.querySelector("#ago")!.textContent = "4분 전"; }); await until(() => last().approval?.summary.includes("4분 전")); expect(last().approval!.summary).toContain("120,000원");
+    await approve(); expect(await act).toBe("눌림");
+    ({ act } = await askOn("timer", false)); await sleep(2_500); await approve(); expect(await act).toBe("눌림");
+    // 몇 초마다 바뀌는 배너가 있어도, 바뀐 카드를 다시 보여 줄 뿐 허용이 버려지지 않는다.
+    for (let round = 0; round < 4; round += 1) {
+      ({ act } = await askOn("slowbanner", false)); await sleep(700 * round); let taps = 0; const done = act.then(() => true);
+      while (!await Promise.race([done, sleep(150).then(() => false)])) if (last().approval) { await approve(); taps += 1; }
+      expect(await act).toBe("눌림"); expect(taps).toBeLessThan(4);
     }
   }, 120_000);
 

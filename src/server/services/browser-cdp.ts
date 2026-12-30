@@ -481,10 +481,10 @@ export class CdpLocator {
   }
 
   // 누르면 무엇이 눌리는지 읽는다. 큰 상자를 고르면 그 가운데에 있는 단추가 눌리므로, 고른 요소와 눌리는 요소를 함께 본다.
-  // 누를 때와 같은 상태를 보도록 마우스를 올린 뒤에 읽는다.
-  async readPress<T>(read: PressReader<T>, options?: { timeout?: number }): Promise<T> {
-    const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
-    try { return (await this.aim(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS), read)).value; } finally { await handle.dispose(); }
+  // 올리면 달라지는 페이지가 있어 마우스를 올린 뒤에 읽는다. still이면 화면만 옮기고 마우스는 그대로 둔다.
+  async readPress<T>(read: PressReader<T>, options?: { timeout?: number; still?: boolean }): Promise<T> {
+    const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS); const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS);
+    try { return (await (options?.still ? this.reach(handle, frame, deadline, read) : this.aim(handle, frame, deadline, read))).value; } finally { await handle.dispose(); }
   }
 
   // 마우스나 화면을 움직이지 않고, 지금 누르면 무엇이 눌리는지 읽는다. 보이지 않거나 가려져 있으면 null이다.
@@ -501,12 +501,12 @@ export class CdpLocator {
   }
 
   // 요소를 화면에 보이게 하고 누를 자리를 정한다. 다른 요소가 덮고 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 오류를 낸다.
-  private async reach(handle: CdpElementHandle, frame: CdpFrame, deadline: number): Promise<Point> {
+  private async reach<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
     await this.page.waitForPaint(frame);
     while (true) {
       await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
-      const target = await this.page.clickTarget(handle, frame, () => null);
-      if (target) return target.point;
+      const target = await this.page.clickTarget(handle, frame, read);
+      if (target) return target;
       if (Date.now() >= deadline) throw new Error("그 자리를 다른 요소가 가리고 있거나 화면에 보이지 않아 누르지 않았습니다. 화면을 다시 읽어 주세요.");
       await sleep(100);
     }
@@ -515,7 +515,7 @@ export class CdpLocator {
   // 요소에 마우스를 올리고, 거기서 무엇이 눌리는지 읽는다. 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 자리가 멈출 때까지 본다.
   private async aim<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
     while (true) {
-      const point = await this.reach(handle, frame, deadline);
+      const { point } = await this.reach(handle, frame, deadline, () => null);
       await this.page.mouse.move(point.x, point.y);
       await sleep(50 + Math.floor(Math.random() * 40));
       const now = await this.page.clickTarget(handle, frame, read);
