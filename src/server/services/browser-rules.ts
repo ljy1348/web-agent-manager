@@ -205,6 +205,13 @@ export async function isInsidePage(url: string, lookup: (host: string) => Promis
   return isLocalPage(url) || (await resolvedUrls(url, lookup)).some(isLocalPage) || isInternalPage(url, lookup);
 }
 
+// 직접 그린 화면이 이 페이지의 자원으로 받아도 되는 주소인지 본다(#376). WAM 자신과 클라우드 내부 주소는 늘 막는다.
+// 이 컴퓨터와 내부망의 것은 사용자가 그런 페이지를 직접 열었을 때만 준다. 바깥 사이트의 페이지나 시험 계정에는 주지 않는다.
+export async function mayUseAsset(url: string, page: { url: string; test: boolean }, ownUrls: readonly string[], lookup: (host: string) => Promise<string[]>): Promise<boolean> {
+  if (await leadsToBlockedPage(url, ownUrls, lookup)) return false;
+  return !await isInsidePage(url, lookup) || !page.test && await isInsidePage(page.url, lookup);
+}
+
 // 요소 목록에서 비밀 칸의 값을 가린다. 값은 같은 줄이나 바로 아래 들여 쓴 줄에 온다.
 export function maskSnapshot(snapshot: string, secretRefs: ReadonlySet<string>): string {
   const lines: string[] = [];
