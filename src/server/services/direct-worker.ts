@@ -114,6 +114,9 @@ function watch(id: string, link: Link, channel: DataChannel): void {
   if (channel.isOpen()) opened(); else channel.onOpen(opened);
 }
 
+// 회선이 끊긴 것인지, 회선은 살아 있는데 상대가 닫은 것인지 본다(#378).
+function lineLost(peer: PeerConnection): boolean { try { return ["disconnected", "failed"].includes(peer.iceState()); } catch { return true; } }
+
 function start(command: Extract<DirectCommand, { type: "start" }>): void {
   const { link: id, role, stun, sdp } = command;
   const peer = new ndc.PeerConnection(role, { iceServers: stun, maxMessageSize: CHUNK_BYTES * 2 });
@@ -130,7 +133,7 @@ function start(command: Extract<DirectCommand, { type: "start" }>): void {
   };
   peer.onGatheringStateChange((state) => { if (state === "complete") reply(); });
   setTimeout(reply, GATHER_MS);
-  peer.onStateChange((state) => { if (["disconnected", "failed", "closed"].includes(state)) drop(id, state === "failed" ? "직접 연결할 길을 찾지 못했습니다." : "연결이 끊겼습니다."); });
+  peer.onStateChange((state) => { if (["disconnected", "failed", "closed"].includes(state)) drop(id, state === "failed" ? "직접 연결할 길을 찾지 못했습니다." : lineLost(peer) ? "회선이 끊겼습니다." : "상대가 연결을 닫았습니다."); });
   if (role === "main") {
     watch(id, link, peer.createDataChannel("watch"));
     peer.onDataChannel((channel) => { if (channel.getLabel() === "up") bridge(id, link, channel, true); else channel.close(); });

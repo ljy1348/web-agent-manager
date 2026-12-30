@@ -39,7 +39,7 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     const changed = vi.fn(); cleanup.push(watchLink(main, changed));
     await new Promise((resolve) => socket.once("open", resolve));
     const type = (text: string): void => sendScreen(main, { type: "browser_input", chatId: 1, input: { kind: "text", text } });
-    return { hub, settings, main, said, changed, seen, input, type, client: () => [...(hub as any).clients][0], typed: () => input.mock.calls.map((call) => call.flat().find((value: any) => value?.kind === "text")?.text).join("") };
+    return { cookie: `web_agent_manager_session=${token}`, hub, settings, main, said, changed, seen, input, type, client: () => [...(hub as any).clients][0], typed: () => input.mock.calls.map((call) => call.flat().find((value: any) => value?.kind === "text")?.text).join("") };
   }
 
   it("장면과 입력을 직접 연결로 옮기고, 끊기면 원래 연결로 돌아갔다가 다시 잇는다", async () => {
@@ -149,17 +149,34 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     return { main, sent, sockets, say, connect, lose, asked: () => sent.filter((type) => type === "direct_request").length };
   }
 
-  it("금방 끊기는 회선에서는 다시 찾는 간격을 늘리고, 오래 버티면 되돌린다", async () => {
+  it("끊기면 거의 바로 다시 찾고, 금방 또 끊기는 회선에서만 간격을 늘린다 (#378)", async () => {
     const line = fake(); watchLink(line.main, () => undefined);
     let asked = 1;
-    for (const wait of [5_000, 10_000, 20_000]) {
+    for (const wait of [500, 1_000, 2_000]) {
       await line.connect(); expect(linkSocket(line.main)).not.toBe(line.main);
       line.lose(); expect(linkSocket(line.main)).toBe(line.main);
       await vi.advanceTimersByTimeAsync(wait - 100); expect(line.asked()).toBe(asked);
       await vi.advanceTimersByTimeAsync(200); expect(line.asked()).toBe(asked += 1);
     }
-    await line.connect(); await vi.advanceTimersByTimeAsync(61_000); line.lose();
-    await vi.advanceTimersByTimeAsync(5_100); expect(line.asked()).toBe(asked + 1);
+    await line.connect(); await vi.advanceTimersByTimeAsync(21_000); line.lose();
+    await vi.advanceTimersByTimeAsync(600); expect(line.asked()).toBe(asked + 1);
+  });
+
+  it("한 번도 이어지지 못해도 보는 동안에는 다시 찾고, 보지 않으면 그만둔다 (#378)", async () => {
+    const line = fake(); const leave = watchLink(line.main, () => undefined);
+    await line.say("direct_offer", { port: 0, ticket: "", peer: true });
+    await vi.advanceTimersByTimeAsync(20_100); expect(line.asked()).toBe(1);
+    await vi.advanceTimersByTimeAsync(15_100); expect(line.asked()).toBe(2);
+    leave(); await vi.advanceTimersByTimeAsync(300_000); expect(line.asked()).toBe(2);
+  });
+
+  it("다시 붙은 같은 화면은 앞의 연결을 바로 정리하고, 다른 화면은 그대로 둔다 (#378)", async () => {
+    const view = await open(); const { hub } = view; const url = view.main.url;
+    const join = async (id: string): Promise<NodeWebSocket> => { const socket = new NodeWebSocket(url, { headers: { Cookie: view.cookie } }); cleanup.push(() => socket.terminate()); await new Promise((resolve) => socket.once("open", resolve)); socket.send(JSON.stringify({ type: "screen_id", id })); return socket; };
+    const same = "0f0e0d0c-same-screen"; const old = await join(same); const other = await join("0f0e0d0c-other-screen");
+    await vi.waitFor(() => expect([...(hub as any).clients].filter((client: any) => client.screenId)).toHaveLength(2));
+    const closed = new Promise((resolve) => old.once("close", resolve)); await join(same); await closed;
+    expect(other.readyState).toBe(1); expect((hub as any).clients.size).toBe(3);
   });
 
   it("다른 컴퓨터의 WAM이 이 앱과 같은 포트를 써서 바로 붙지 못하면 WebRTC로 넘어간다", async () => {

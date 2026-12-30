@@ -71,3 +71,29 @@ test("하트비트가 끊기면 소켓을 새로 연결한다", async ({ page })
   await page.clock.fastForward(60_000);
   await expect.poll(() => connections, { timeout: 5_000 }).toBe(2);
 });
+
+// 휴대폰은 회선이 바뀌어도 옛 소켓이 닫혔다고 한참 알리지 않는다. 바뀐 것을 알면 바로 새로 잇고, 같은 화면임을 알려 옛 연결을 정리하게 한다(#378).
+test("와이파이와 이동통신이 바뀌면 바로 새로 잇고 같은 화면으로 알린다", async ({ page }) => {
+  const screens: string[] = [];
+  await page.addInitScript(() => Object.defineProperty(navigator, "connection", { value: Object.assign(new EventTarget(), { type: "wifi" }) }));
+  await page.routeWebSocket("**/ws", (socket) => socket.onMessage((raw) => { const message = JSON.parse(String(raw)); if (message.type === "screen_id") screens.push(message.id); }));
+  await mockApi(page); await page.goto("/");
+  await expect.poll(() => screens.length).toBe(1);
+  const change = (type: string): Promise<void> => page.evaluate((next) => { const link = (navigator as any).connection; link.type = next; link.dispatchEvent(new Event("change")); }, type);
+  await change("wifi"); await page.waitForTimeout(500); expect(screens).toHaveLength(1);
+  const before = Date.now(); await change("cellular");
+  await expect.poll(() => screens.length, { intervals: [50] }).toBe(2);
+  expect(Date.now() - before).toBeLessThan(2_000); expect(screens[1]).toBe(screens[0]);
+});
+
+// 회선이 막 바뀐 때에는 로그인 확인의 답이 오지 않을 수 있다. 답을 끝까지 기다리지 않고 잇는다(#378).
+test("연결이 끊긴 뒤 로그인 확인의 답이 없어도 몇 초 안에 다시 잇는다", async ({ page }) => {
+  const sockets: Array<{ close(): Promise<void> }> = [];
+  await page.routeWebSocket("**/ws", (socket) => { sockets.push(socket); });
+  await mockApi(page); await page.goto("/");
+  await expect.poll(() => sockets.length).toBe(1); await page.waitForTimeout(500);
+  await page.route("**/api/auth/me", () => undefined);
+  const before = Date.now(); await sockets[0].close();
+  await expect.poll(() => sockets.length, { intervals: [100] }).toBe(2);
+  expect(Date.now() - before).toBeLessThan(8_000);
+});

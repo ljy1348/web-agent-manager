@@ -45,6 +45,7 @@ import { effectiveChatViewMode } from "./lib/chat-view-mode";
 import { useDialogHistory } from "./lib/dialog-history";
 import { createClientUuid } from "./lib/client-uuid";
 import { createWebSocketConnectionManager } from "./lib/websocket-connection-manager";
+import { watchNetwork } from "./lib/network-change";
 import type { ChatScrollState, Json, Tab } from "./types";
 import type { CliQueueState } from "../shared/types";
 import { t } from "./lib/i18n";
@@ -193,6 +194,10 @@ const USAGE_REFRESH_GAP_MS = 30_000;
 const CORE_REFRESH_GAP_MS = 5 * 60_000;
 const SOCKET_CONNECT_TIMEOUT_MS = 15_000;
 const SOCKET_RECONNECT_DELAY_MS = 2_000;
+// 로그인 확인의 답이 이만큼 없으면 기다리지 않고 다시 잇는다. 회선이 바뀐 직후에는 답이 오지 않을 수 있다(#378).
+const SOCKET_SESSION_CHECK_MS = 3_000;
+// 이 화면의 번호. 다시 붙었을 때 서버가 앞의 연결을 바로 정리한다(#378).
+const SCREEN_ID = createClientUuid();
 // 채팅 목록을 한 번에 받는 묶음 크기(#199).
 const CHAT_PAGE_SIZE = 100;
 
@@ -1017,7 +1022,7 @@ function App(): React.ReactElement {
         // 서버가 만료된 세션의 소켓을 끊은 경우 곧바로 /auth/me의 401을 공통 로그인 전환으로
         // 전달한다. 응답을 기다리는 사이 새 generation이 열리면 manager가 이 재연결을 무효화한다.
         void api("/auth/me").then(scheduleReconnect).catch((caught) => {
-          if (caught instanceof ApiError && caught.status === 401) return;
+          if (caught instanceof ApiError && caught.status === 401) { clearTimeout(late); return; }
           scheduleReconnect();
         });
       },
@@ -1048,6 +1053,7 @@ function App(): React.ReactElement {
       silenceLimitMs: SOCKET_SILENCE_LIMIT_MS,
       isVisible: () => document.visibilityState === "visible",
       getLastMessageAt: () => lastMessageAt,
+        (ws as WebSocket).send(JSON.stringify({ type: "screen_id", id: SCREEN_ID }));
       markChecked: () => { lastMessageAt = Date.now(); },
       onSilent: () => foregroundResume.resume(),
     });
@@ -1059,6 +1065,7 @@ function App(): React.ReactElement {
       document.removeEventListener("visibilitychange", foregroundResume.handleVisibility);
       chatRefresh.dispose();
       usageRefresh.dispose();
+        const late = setTimeout(scheduleReconnect, SOCKET_SESSION_CHECK_MS);
       if (messageRefreshTimer) clearTimeout(messageRefreshTimer);
       window.removeEventListener("web-agent-manager:route-changed", changeRoute);
       connection.dispose();
@@ -1069,6 +1076,8 @@ function App(): React.ReactElement {
   useEffect(() => {
     function handlePopState(): void {
       const navigation = navigationFromLocation();
+    // 회선이 바뀌면 끊긴 것을 알게 될 때까지 기다리지 않고 바로 새로 잇는다. 직접 연결도 이때 새 회선으로 다시 찾는다(#378).
+    const forgetNetwork = watchNetwork((switched) => { if (switched || connection.getSocket()?.readyState !== WebSocket.OPEN) connection.replace(); });
       const nodeChanged = navigation.nodeId !== activeNodeIdRef.current;
       // 이미 받아 둔 그 컴퓨터의 프로젝트와 채팅으로 먼저 그려 화면이 비었다 차지 않게 한다(#311).
       const seen = nodeChanged ? seenOnComputersRef.current(navigation.nodeId) : { projects, chats };
@@ -1104,6 +1113,7 @@ function App(): React.ReactElement {
       }
       setPendingChatTarget(nextChatId);
       const cachedProjects = seen.projects;
+      forgetNetwork();
       const cachedChats = seen.chats;
       if (navigation.projectId && projectRef.current?.id !== navigation.projectId) {
         const nextProject = cachedProjects.find((item: Json) => item.id === navigation.projectId) || null;

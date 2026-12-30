@@ -58,6 +58,10 @@ interface ClientState {
   // 중계 서비스나 메인을 거쳐 온 화면. 이런 화면만 직접 연결을 시도한다(#367).
   relayed?: boolean;
   peer?: string;
+  // 직접 연결로 옮긴 때. 얼마나 버텼는지 기록에 남긴다(#378).
+  directSince?: number;
+  // 화면이 스스로 정한 번호. 회선이 바뀌어 다시 붙은 같은 화면을 알아본다(#378).
+  screenId?: string;
   receive?: (raw: RawData, direct: boolean) => void;
 }
 
@@ -87,6 +91,10 @@ const TICKET_LIFE_MS = 10_000;
 const PEER_OPEN_MS = 20_000;
 // 휴대폰이 받았다고 알리기 전에 보내 둘 양. 많이 쌓으면 화면과 터미널이 그만큼 늦게 따라온다.
 const PEER_WINDOW_BYTES = 256 * 1024;
+// 화면이 직접 연결을 닫으며 알려 준 까닭. 회선이 끊긴 것과 스스로 닫은 것을 기록에서 가른다(#378).
+const DIRECT_ENDS: Record<string, string> = {
+  idle: "보는 화면이 없어 닫았습니다.", lost: "화면 쪽에서 연결이 끊겼습니다.", timeout: "시간 안에 이어지지 않았습니다.", failed: "화면이 접속 정보를 처리하지 못했습니다.", gone: "서버 쪽에서 끊겼습니다.",
+};
 // 지름길로 오가는 것은 터미널과 브라우저뿐이다. 나머지는 원래 연결을 쓴다.
 const DIRECT_MESSAGE = /^(?:shell_|terminal_|browser_|(?:un)?subscribe_terminal$)/;
 
@@ -418,7 +426,7 @@ export class RealtimeHub {
   close(): void {
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     if (this.authTimer) clearInterval(this.authTimer);
-    for (const client of this.clients) { client.socket.terminate(); this.stopDirect(client); }
+    for (const client of this.clients) { client.socket.terminate(); this.stopDirect(client, "서버가 종료됐습니다."); }
     this.clients.clear();
     this.server.close();
   }
@@ -509,7 +517,7 @@ export class RealtimeHub {
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
     socket.on("error", () => socket.terminate());
-    socket.on("close", () => { this.clients.delete(client); client.ticket = undefined; this.stopDirect(client); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
+    socket.on("close", () => { this.clients.delete(client); client.ticket = undefined; this.stopDirect(client, "원래 연결이 끊겼습니다."); this.releaseTerminal(client); this.releaseBrowser(client); this.releaseShell(client); });
     // 브라우저가 프로토콜 ping에 자동으로 답하는 pong도 생존 신호로 받는다.
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     client.receive = (raw, direct) => {
@@ -523,7 +531,8 @@ export class RealtimeHub {
       }
       try {
         const message = JSON.parse(raw.toString()) as { type?: string; chatId?: number; provider?: string; data?: string; lines?: number; rows?: number; cols?: number; shellId?: string; idleMs?: number };
-        if (/^direct_/.test(message.type ?? "")) { if (!direct) this.prepareDirect(client, message as { type: string; sdp?: string }); return; }
+        if (message.type === "screen_id") { if (!direct) this.replaceScreen(client, (message as { id?: unknown }).id); return; }
+        if (/^direct_/.test(message.type ?? "")) { if (!direct) this.prepareDirect(client, message as { type: string; sdp?: string; why?: string }); return; }
         // 지름길로 옮긴 뒤 원래 연결로 늦게 온 터미널 요청은 옮기기 전의 것이다.
         if (direct ? !DIRECT_MESSAGE.test(message.type ?? "") : client.direct && DIRECT_MESSAGE.test(message.type ?? "")) return;
         // 클라이언트가 우리 ping에 답한 것. 위에서 이미 생존 시각을 갱신했으므로 더 할 일이 없다.
@@ -627,7 +636,7 @@ export class RealtimeHub {
 
   // 화면이 더 빠른 길로 옮기게 돕는다. 이 컴퓨터의 앱이면 바로 붙을 표를 주고(#331), 아니면 WebRTC로 직접 잇는다(#367).
   // 권한은 원래 연결의 것을 그대로 쓰고, 원래 연결이 끊기면 함께 끊긴다.
-  private prepareDirect(client: ClientState, message: { type: string; sdp?: string }): void {
+  private prepareDirect(client: ClientState, message: { type: string; sdp?: string; why?: string }): void {
     const { type } = message;
     if (type === "direct_request") {
       const peer = client.relayed && this.mayPeer(client) && Boolean(this.peers?.settings.enabled);
@@ -639,14 +648,15 @@ export class RealtimeHub {
     }
     if (type === "direct_peer") { void this.startPeer(client); return; }
     if (type === "direct_answer") {
-      if (client.peer) try { this.peers?.transport.answer(client.peer, message.sdp ?? ""); } catch { this.stopDirect(client); }
+      if (client.peer) try { this.peers?.transport.answer(client.peer, message.sdp ?? ""); } catch { this.stopDirect(client, "화면이 보낸 접속 정보를 읽지 못했습니다."); }
       return;
     }
-    if (type === "direct_stop") { this.stopDirect(client); return; }
+    if (type === "direct_stop") { this.stopDirect(client, DIRECT_ENDS[message.why ?? ""] ?? "화면이 닫았습니다."); return; }
     // 원래 연결로 먼저 보낸 입력이 모두 처리된 뒤에 옮겨야 글자의 순서가 바뀌지 않는다.
     if (type !== "direct_start" || client.directWaiting?.readyState !== WebSocket.OPEN) return;
     client.direct = client.directWaiting;
     client.directWaiting = undefined;
+    client.directSince = Date.now();
     this.forgetPace(client);
     client.direct.send(JSON.stringify({ type: "direct_ready" }));
   }
@@ -655,7 +665,7 @@ export class RealtimeHub {
   private async startPeer(client: ClientState): Promise<void> {
     if (!this.peers?.settings.enabled || !client.relayed || !this.mayPeer(client)) return;
     const { transport, stun } = this.peers;
-    this.stopDirect(client);
+    this.stopDirect(client, "새로 잇습니다.");
     const link = client.peer = crypto.randomUUID();
     const timer = setTimeout(() => transport.drop(link, "직접 연결할 길을 찾지 못했습니다."), PEER_OPEN_MS);
     timer.unref();
@@ -677,8 +687,7 @@ export class RealtimeHub {
         closed: (reason) => {
           clearTimeout(timer);
           if (client.peer !== link) return;
-          log.info("화면이 원래 연결을 씁니다", { reason });
-          this.stopDirect(client);
+          this.stopDirect(client, reason);
           if (client.socket.readyState === WebSocket.OPEN) client.socket.send(JSON.stringify({ type: "direct_gone" }));
         },
         stream: (stream) => stream.destroy(),
@@ -700,12 +709,23 @@ export class RealtimeHub {
   }
 
   // 직접 연결을 모두 닫고 원래 연결로 돌아간다.
-  private stopDirect(client: ClientState): void {
-    const { peer, direct, directWaiting } = client;
-    client.peer = client.direct = client.directWaiting = undefined;
+  private stopDirect(client: ClientState, reason: string): void {
+    const { peer, direct, directWaiting, directSince } = client;
+    client.peer = client.direct = client.directWaiting = client.directSince = undefined;
+    if (peer) log.info(directSince ? "화면이 원래 연결을 씁니다" : "화면과 직접 연결하지 못했습니다", { reason, seconds: directSince && Math.round((Date.now() - directSince) / 1000) });
     direct?.terminate(); directWaiting?.terminate();
     if (direct) this.forgetPace(client);
     if (peer) this.peers?.transport.drop(peer);
+  }
+
+  // 회선이 바뀌어 다시 붙은 화면이면 앞의 연결을 바로 닫는다. 두면 하트비트가 알아챌 때까지 1분쯤 옛 화면에도 장면을 보낸다(#378).
+  private replaceScreen(client: ClientState, id: unknown): void {
+    if (typeof id !== "string" || !/^[\w-]{16,64}$/.test(id)) return;
+    client.screenId = id;
+    for (const other of [...this.clients]) {
+      if (other === client || other.screenId !== id || other.sessionId !== client.sessionId || other.serviceTokenId !== client.serviceTokenId) continue;
+      this.clients.delete(other); other.socket.terminate();
+    }
   }
 
   // 길이 바뀌면 앞의 길에서 잰 속도와 답을 버린다.
