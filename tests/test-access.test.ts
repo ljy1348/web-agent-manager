@@ -100,7 +100,7 @@ describe("실기기 시험 접속 (#371)", () => {
     // 회선이 바뀌어 다시 붙은 같은 화면은 앞 연결이 죽은 것을 알 때까지 기다리지 않는다.
     const id = JSON.stringify({ type: "screen_id", id: crypto.randomUUID() }); again.send(id); const moved = socket(); await once(moved, "open"); moved.send(id); moved.send(view); await vi.waitFor(() => expect(viewed).toHaveLength(2), { timeout: 1_000 }); expect(again.readyState).not.toBe(WebSocket.OPEN);
     // 잠깐 열렸다 닫힌 두 번째 화면 때문에 쓰던 화면을 끊지 않는다.
-    const brief = socket(); await once(brief, "open"); brief.close(); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect(users()).toBe(1); expect(again.readyState).toBe(WebSocket.OPEN);
+    const brief = socket(); await once(brief, "open"); brief.close(); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect(users()).toBe(1); expect(moved.readyState).toBe(WebSocket.OPEN);
     const other = socket(); await once(other, "open"); await vi.waitFor(() => expect(users()).toBe(0), { timeout: 5_000 }); expect(alarms).toEqual(["시험 화면이 두 곳에서 열려 끊었습니다."]);
     // 앞 시험의 늦은 끝내기는 다음 시험을 끝내지 않는다. 다른 채팅도 끝내지 못한다.
     const old = await start(); const now = await start(); await access.finish(old.run, { chatId: 1 }); await access.finish(old.run, "admin"); await access.finish(now.run, { chatId: 2 }); await expect(access.create(2, "0".repeat(64))).rejects.toThrow("다른 시험을 하고 있습니다"); expect(access.state().active).toBe(true); await access.finish(now.run, { chatId: 1 }); expect(access.state().active).toBe(false); expect((await enter()).status).toBe(404);
