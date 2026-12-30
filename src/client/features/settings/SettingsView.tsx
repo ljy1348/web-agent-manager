@@ -325,7 +325,7 @@ function NtfySettingsCard({ connected: linked }: { connected: boolean }): React.
   }
   return <article className="card"><div className="card-top"><span>ntfy 알림</span><span className={`settings-status ${connected ? "ready" : ""}`}>{connected ? "연결됨" : "미설정"}</span></div>
     <form className="slack-settings-form" onSubmit={save}>
-      <label>Topic<input value={topic} onChange={(event) => setTopic(event.target.value)} placeholder={settings?.topic || "my_web_agent_z6119"} /></label>
+      <label>Topic<input value={topic} onChange={(event) => setTopic(event.target.value)} placeholder={settings?.topic || "wam-alerts-example"} /></label>
       <label>서버 URL<input value={serverUrl} onChange={(event) => setServerUrl(event.target.value)} placeholder="https://ntfy.sh" /></label>
       <div className="slack-settings-actions"><button className="primary">저장</button><button type="button" onClick={test}>테스트 전송</button></div>
       {status && <span className="attachment-status">{status}</span>}

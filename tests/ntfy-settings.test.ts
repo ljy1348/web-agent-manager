@@ -26,17 +26,17 @@ describe("ntfy 알림 설정", () => {
   it("저장한 topic을 우선 사용한다", () => {
     const database = createTestDatabase();
     const ntfy = new NtfyNotifier(loadConfig(), database);
-    ntfy.updateSettings("my_web_agent_z6119", "https://ntfy.sh");
-    expect(ntfy.settingsForAdmin()).toEqual({ topic: "my_web_agent_z6119", serverUrl: "https://ntfy.sh" });
+    ntfy.updateSettings("wam-alerts-example", "https://ntfy.sh");
+    expect(ntfy.settingsForAdmin()).toEqual({ topic: "wam-alerts-example", serverUrl: "https://ntfy.sh" });
     expect(ntfy.status().enabled).toBe(true);
   });
 
   it("빈 값으로 갱신하면 기존에 저장해둔 값을 그대로 유지한다", () => {
     const database = createTestDatabase();
     const ntfy = new NtfyNotifier(loadConfig(), database);
-    ntfy.updateSettings("my_web_agent_z6119", "https://ntfy.sh");
+    ntfy.updateSettings("wam-alerts-example", "https://ntfy.sh");
     ntfy.updateSettings("", "");
-    expect(ntfy.settingsForAdmin()).toEqual({ topic: "my_web_agent_z6119", serverUrl: "https://ntfy.sh" });
+    expect(ntfy.settingsForAdmin()).toEqual({ topic: "wam-alerts-example", serverUrl: "https://ntfy.sh" });
   });
 
   it("서버 주소는 http(s)만 저장하고 상태 조회에 내보내지 않으며, 다른 주소로 돌려보내도 따라가지 않는다", async () => {
@@ -62,7 +62,7 @@ describe("ntfy 알림 설정", () => {
   it("같은 이벤트 ID는 한 번만 전송한다", async () => {
     const database = createTestDatabase();
     const ntfy = new NtfyNotifier(loadConfig(), database);
-    ntfy.updateSettings("my_web_agent_z6119", "https://ntfy.sh");
+    ntfy.updateSettings("wam-alerts-example", "https://ntfy.sh");
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
     await ntfy.notify("evt-dup", "task_completed", "완료");
     await ntfy.notify("evt-dup", "task_completed", "완료");
@@ -73,7 +73,7 @@ describe("ntfy 알림 설정", () => {
   it("창별 초기화 제목을 기본 세션 제목 대신 그대로 보낸다", async () => {
     const database = createTestDatabase();
     const ntfy = new NtfyNotifier(loadConfig(), database);
-    ntfy.updateSettings("my_web_agent_z6119", "https://ntfy.sh");
+    ntfy.updateSettings("wam-alerts-example", "https://ntfy.sh");
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 200 }));
 
     await ntfy.notify("evt-five-hour", "usage_session_reset", "Codex 5시간 사용량 초기화가 확인되었습니다.", { title: "Codex 5시간 사용량 초기화" });
