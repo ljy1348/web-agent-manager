@@ -356,6 +356,36 @@ describe("확인 서비스 (#278)", () => {
     expect(sent).toHaveLength(2);
   });
 
+  it("제목이 같아도 내용이 다르면 새로 알리고, 똑같은 글은 한 시간 안에서만 묶는다", async () => {
+    const watches = service();
+    const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };
+    const say = async (message: string, more = {}) => watches.receive(source, (await read({ title: "야간 백업", message, ...more }))!);
+    await say("성공"); await say("성공"); expect(sent.map((item) => item.body)).toEqual(["성공"]);
+    await say("실패: 디스크가 가득 참"); expect(sent.map((item) => [item.type, item.body])).toEqual([["watch_alert", "성공"], ["watch_alert", "실패: 디스크가 가득 참"]]);
+    now += 2 * 3_600_000; await say("실패: 디스크가 가득 참"); expect(sent).toHaveLength(3);
+    await rounds(watches, 12); expect(sent).toHaveLength(3);
+    expect(watches.overview().alerts.filter((alert) => !alert.closedAt)).toHaveLength(1);
+    // 끝났다고 알려 오면 회복으로 알린다.
+    await say("다시 됨", { status: "resolved" }); expect(sent.at(-1)).toMatchObject({ type: "watch_recovered" });
+  });
+
+  it("보내는 중에 다른 알림이 와도 같은 것을 두 번 보내지 않고, 오래 막혀도 나중에 전한다", async () => {
+    const calls: string[] = []; const waiting: Array<() => void> = []; let blocked = false;
+    // 실제 채널처럼 보내기가 끝난 것만 거른다.
+    const done = new Set<string>();
+    const watches = new WatchService(database, vault, { notify: async (id, _type, _body, presentation) => { if (done.has(id)) return; calls.push(presentation!.title!); if (blocked) return; await new Promise<void>((resolve) => waiting.push(resolve)); done.add(id); } }, { ...options, now: () => now, channelReady: () => true });
+    const { token } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };
+    const all = ["하나", "둘", "셋"].map(async (title) => watches.receive(source, (await read({ title }))!)); const round = watches.round();
+    for (let index = 0; index < 3; index += 1) { await expect.poll(() => waiting.length).toBeGreaterThan(index); waiting[index](); }
+    await Promise.all([...all, round]); expect(calls.sort()).toEqual(["도구: 둘", "도구: 셋", "도구: 하나"]);
+    // 막힌 사이 다른 요청이 여러 번 와도 다시 보낼 횟수를 다 쓰지 않는다.
+    calls.length = 0; blocked = true; await watches.receive(source, (await read({ title: "넷" }))!);
+    for (let index = 0; index < 12; index += 1) await watches.receive(source, (await read({ title: `사이 ${index}` }))!);
+    await rounds(watches, 20); blocked = false; calls.length = 0;
+    for (let index = 0; index < 60 && !calls.includes("도구: 넷"); index += 1) { now += 60_000; const next = watches.round(); let over = false; void next.then(() => { over = true; }); while (!over) { waiting.splice(0).forEach((finish) => finish()); await new Promise((resolve) => { setTimeout(resolve, 1); }); } }
+    expect(calls.filter((title) => title === "도구: 넷")).toHaveLength(1);
+  });
+
   it("알림이 쏟아지면 화면에만 남기고, 요청 수를 제한한다", async () => {
     const watches = service();
     const { token, id } = watches.addSource("도구"); const source = watches.admit(token) as { id: number; name: string };

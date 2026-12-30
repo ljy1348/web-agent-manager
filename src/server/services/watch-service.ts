@@ -28,10 +28,14 @@ const MAX_ITEMS = 100;
 const MAX_SOURCES = 20;
 const MAX_NAME = 100;
 // 보내지 못한 채널이 있을 수 있어 몇 번 더 부른다. 이미 보낸 채널은 같은 번호를 다시 보내지 않는다.
-const MAX_SENDS = 5;
+const MAX_SENDS = 10;
 const HISTORY_MS = 30 * 86_400_000;
+// 받는 주소마다 남기는 끝난 알림의 수.
+const HISTORY_PER_SOURCE = 500;
 const HISTORY_SHOWN = 30;
 const NOTE_MS = 86_400_000;
+// 끝을 알 수 없는 알림이 똑같이 다시 왔을 때 횟수만 세는 시간.
+const SAME_NOTE_MS = 3_600_000;
 // 받는 주소가 새어 나가도 휴대폰과 DB가 넘치지 않게 한다.
 const REQUESTS_PER_MINUTE = 120;
 const MAX_OPEN_PER_SOURCE = 200;
@@ -57,6 +61,7 @@ export class WatchService {
   // 보관함에서 매분 꺼내면 사용 기록이 쌓이므로 전체 주소를 메모리에 둔다.
   private readonly addresses = new Map<string, string>();
   private readonly received = new Map<number, number[]>();
+  private sending: Promise<void> = Promise.resolve();
 
   constructor(
     private readonly database: AppDatabase,
@@ -182,7 +187,7 @@ export class WatchService {
       if (!this.database.prepare("UPDATE watch_sources SET last_received_at = ? WHERE id = ?").run(this.stamp(), source.id).changes) return;
       for (const event of events) this.take(source, event);
     })();
-    await this.deliver();
+    await this.deliver(false);
   }
 
   private take(source: { id: number; name: string }, event: ReceivedEvent): void {
@@ -191,14 +196,19 @@ export class WatchService {
     if (event.state === "closed" && open) { this.close(open, { title: `${source.name}: ${open.title} 끝남`, body: event.body && event.body !== open.body ? event.body : "보낸 도구에서 끝난 것으로 알려 왔습니다." }); return; }
     // 짝이 없는 끝남은 알림을 등록하기 전에 생긴 일이라 남길 것이 없다. 번호가 없어 제목으로만 견준 것은 짝을 놓쳤을 수 있어 보인다.
     if (event.state === "closed" && !event.key.startsWith("title:")) return;
-    if (open) {
+    const recent = (this.database.prepare("SELECT COUNT(*) AS count FROM watch_alerts WHERE source_id = ? AND opened_at > ?").get(source.id, new Date(this.now() - NOTICE_WINDOW_MS).toISOString()) as { count: number }).count;
+    // 끝을 알 수 없는 알림은 이어지는 일이 아니라 소식이다. 내용이 다르거나 시간이 지났으면 새로 알린다.
+    const news = open?.note === 1 && event.state === "note" && (open.title !== event.title || open.body !== event.body || this.now() - Date.parse(open.last_at) >= SAME_NOTE_MS);
+    if (news) this.database.prepare("UPDATE watch_alerts SET closed_at = ? WHERE id = ?").run(this.stamp(), open.id);
+    else if (open) {
       const worse = event.level === "danger" && open.level === "warn";
       this.database.prepare("UPDATE watch_alerts SET count = count + 1, last_at = ?, title = ?, body = ?, level = ? WHERE id = ?").run(this.stamp(), event.title, event.body, worse ? "danger" : open.level, open.id);
-      if (worse) this.renotify(open.id, `${source.name}: ${event.title}`, event.body);
+      if (worse && (open.notice_title || recent < NOTICES_PER_SOURCE)) this.renotify(open.id, `${source.name}: ${event.title}`, event.body);
       return;
     }
-    if (this.openAlerts({ source: source.id }).length >= MAX_OPEN_PER_SOURCE) return;
-    const recent = (this.database.prepare("SELECT COUNT(*) AS count FROM watch_alerts WHERE source_id = ? AND opened_at > ?").get(source.id, new Date(this.now() - NOTICE_WINDOW_MS).toISOString()) as { count: number }).count;
+    // 가득 차면 가장 오래 소식이 없는 것을 이력으로 넘기고 새 알림을 받는다.
+    const waiting = this.openAlerts({ source: source.id }).sort((a, b) => a.last_at.localeCompare(b.last_at) || a.id - b.id);
+    if (waiting.length >= MAX_OPEN_PER_SOURCE) this.close(waiting[0], null);
     this.raise({ source: source.id }, "received", key, event, `${source.name}: ${event.title}`, { note: event.state !== "open", quiet: recent >= NOTICES_PER_SOURCE });
   }
 
@@ -250,7 +260,7 @@ export class WatchService {
       // 폴더는 한 번에 하나씩 훑는다.
       await Promise.all([...Array.from({ length: NETWORK_AT_ONCE }, () => work(network)), work(backups ? rows.filter((row) => row.kind === "backup") : [])]);
       this.tidy();
-      await this.deliver();
+      await this.deliver(true);
     } catch (error) { log.warn("등록한 곳을 확인하지 못했습니다", { error }); } finally { this.running = false; }
   }
 
@@ -372,23 +382,39 @@ export class WatchService {
     this.database.prepare("UPDATE watch_alerts SET notice_title = ?, notice_body = ?, sends = 0 WHERE id = ?").run(title, body, id);
   }
 
-  // 알릴 말이 없으면(설정을 바꿈, 사용자가 끝냄) 이력에만 남기고 조용히 끝낸다. 생겼을 때 너무 많아 알리지 않은 일은 끝도 알리지 않는다.
+  // 알릴 말이 없으면(설정을 바꿈, 사용자가 끝냄) 이력에만 남기고 조용히 끝낸다. 생겼을 때 너무 많아 알리지 않은 일은 끝도 알리지 않는다. 끝났다고 알리면 더는 소식(note)이 아니다.
   private close(row: AlertRow, message: { title: string; body: string } | null): void {
     const notice = row.notice_title ? message : null;
-    this.database.prepare("UPDATE watch_alerts SET closed_at = ?, notice_title = ?, notice_body = ?, sends = ? WHERE id = ?").run(this.stamp(), notice?.title ?? row.notice_title, notice?.body ?? row.notice_body, notice ? 0 : MAX_SENDS, row.id);
+    this.database.prepare("UPDATE watch_alerts SET closed_at = ?, notice_title = ?, notice_body = ?, sends = ?, note = ? WHERE id = ?").run(this.stamp(), notice?.title ?? row.notice_title, notice?.body ?? row.notice_body, notice ? 0 : MAX_SENDS, notice ? 0 : row.note, row.id);
   }
 
   // 끝을 알 수 없는 알림은 하루 뒤에 끝내고, 오래된 이력은 지운다.
   private tidy(): void {
     this.database.prepare("UPDATE watch_alerts SET closed_at = ?, sends = ? WHERE closed_at IS NULL AND note = 1 AND last_at < ?").run(this.stamp(), MAX_SENDS, new Date(this.now() - NOTE_MS).toISOString());
     this.database.prepare("DELETE FROM watch_alerts WHERE closed_at < ?").run(new Date(this.now() - HISTORY_MS).toISOString());
+    for (const { id } of this.database.prepare("SELECT id FROM watch_sources").all() as Array<{ id: number }>) {
+      this.database.prepare("DELETE FROM watch_alerts WHERE id IN (SELECT id FROM watch_alerts WHERE source_id = ? AND closed_at IS NOT NULL ORDER BY id DESC LIMIT -1 OFFSET ?)").run(id, HISTORY_PER_SOURCE);
+    }
   }
 
-  private async deliver(): Promise<void> {
-    for (const row of this.database.prepare("SELECT * FROM watch_alerts WHERE sends < ? ORDER BY id").all(MAX_SENDS) as AlertRow[]) {
+  // 앞선 전송이 끝난 뒤에 이어서 보낸다. 겹치면 보내는 중인 것을 또 보낸다. retry가 아니면 아직 한 번도 보내지 않은 것만 보낸다.
+  private deliver(retry: boolean): Promise<void> {
+    this.sending = this.sending.then(() => this.send(retry)).catch((error: unknown) => { log.warn("알림을 보내지 못했습니다", { error }); });
+    return this.sending;
+  }
+
+  // 보낸 채널은 같은 번호를 거르므로, 보내지 못한 채널에만 다시 간다. 다시 보내는 간격은 1분부터 두 배씩 늘린다.
+  private async send(retry: boolean): Promise<void> {
+    if (!this.database.open) return;
+    const due = (row: AlertRow): boolean => row.sends === 0 || (retry && row.sends < MAX_SENDS && this.now() - Date.parse(row.closed_at ?? row.opened_at) >= (2 ** row.sends - 1) * 60_000);
+    for (const { id } of this.database.prepare("SELECT id FROM watch_alerts WHERE sends < ? ORDER BY id").all(MAX_SENDS) as Array<{ id: number }>) {
+      // 앞의 것을 보내는 사이에 지웠거나 내용이 바뀌었을 수 있다.
+      const row = this.database.open ? this.database.prepare("SELECT * FROM watch_alerts WHERE id = ?").get(id) as AlertRow | undefined : undefined;
+      if (!row || !due(row)) continue;
       this.database.prepare("UPDATE watch_alerts SET sends = sends + 1 WHERE id = ?").run(row.id);
+      const over = row.closed_at !== null && row.note === 0;
       const push = { title: row.notice_title.slice(0, 200), body: row.notice_body.slice(0, 500), chatId: WATCH_LINK };
-      await this.notifications.notify(`watch-alert:${row.id}:${row.closed_at ? "closed" : row.level}`, row.closed_at ? "watch_recovered" : "watch_alert", row.notice_body || row.notice_title, { title: push.title, push });
+      await this.notifications.notify(`watch-alert:${row.id}:${over ? "closed" : row.level}`, over ? "watch_recovered" : "watch_alert", row.notice_body || row.notice_title, { title: push.title, push });
     }
   }
 }
