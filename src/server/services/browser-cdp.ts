@@ -802,8 +802,9 @@ export class CdpPage extends EventEmitter {
     await this.setDevice(device);
     if (this.device !== device || this.fitting(device) !== "renew") return;
     const { document } = this;
-    // 크롬 창에서 직접 누르거나 쓴 것은 WAM을 거치지 않으므로 페이지에 묻는다. 답하지 못하면 만진 것으로 본다.
-    const [used] = await Promise.all([within(this.evaluate(() => navigator.userActivation?.hasBeenActive ?? false), USED_WAIT_MS).catch(() => true), this.learnPosted()]);
+    // 크롬 창에서 직접 누르거나 쓴 것은 WAM을 거치지 않으므로 페이지에 묻는다. 바빠서 답하지 못하면 다 열린 뒤(load) 다시 판단한다.
+    const [used] = await Promise.all([within(this.evaluate(() => navigator.userActivation?.hasBeenActive ?? false), USED_WAIT_MS).catch(() => null), this.learnPosted()]);
+    if (used === null) return;
     if (used) document.touched = true;
     // 기다리는 동안 다른 기기로 또 바꿨거나 다른 곳으로 갔으면 그쪽이 한다. 판단한 뒤에는 기다리는 일 없이 바로 연다.
     if (this.document === document && this.device === device && this.fitting(device) === "renew") this.renew();
@@ -818,11 +819,18 @@ export class CdpPage extends EventEmitter {
   // 저장해 둔 앞 기기용 페이지를 쓰지 않게 새로 받는다. 주소의 # 뒤와 보던 자리는 남는다. 새 문서를 주지 않는 주소도 있어 문서마다 한 번만 한다.
   private renew(): void {
     this.document.renewed = true; const move = this.startMove(true);
-    void this.mainSession.send("Page.reload", { ignoreCache: true }).catch(() => { if (this.moving === move) this.endMove(); });
+    void this.command(move, this.mainSession.send("Page.reload", { ignoreCache: true })).catch(() => undefined);
+    // 너무 오래 걸려 다시 쓸 수 있게 된 것을 화면에 알린다.
+    setTimeout(() => { if (this.moving === move) this.emit("stayed"); }, RENEW_LIMIT_MS + 50).unref();
   }
 
   // 이동을 시작한다고 적는다. 앞서 하던 이동은 크롬이 그만둔다.
   private startMove(renew = false): NonNullable<CdpPage["moving"]> { this.domLoaded = false; return this.moving = { id: null, renew, at: Date.now() }; }
+
+  // 이동하라는 명령을 기다린다. 요청을 보내기도 전에 오류로 끝났으면 이동도 없던 것이다.
+  private async command<T>(move: CdpPage["moving"], sent: Promise<T>): Promise<T> {
+    try { return await sent; } catch (error) { if (this.moving === move && !move?.id) this.endMove(); throw error; }
+  }
 
   // 새 문서 없이 이동이 끝났다. 옛 문서가 그대로 남는다.
   private endMove(): void { this.moving = null; this.markLoaded(); this.emit("stayed"); }
@@ -901,7 +909,7 @@ export class CdpPage extends EventEmitter {
       frame.urlValue = params.url;
       // 문서를 새로 읽지 않는 이동은 읽기를 마쳤다는 신호가 따로 오지 않는다.
       // 다른 문서를 받는 중에 옛 문서가 주소를 고쳐 쓴 것은 이동이 끝난 것이 아니다.
-      if (isMain && params.frameId === this.mainFrameId && !this.moving?.id) { this.moving = null; this.markLoaded(); }
+      if (isMain && params.frameId === this.mainFrameId && !this.moving?.id && !this.moving?.renew) { this.moving = null; this.markLoaded(); }
       this.emit("framenavigated", frame);
     });
     session.on("Page.frameDetached", (params: { frameId: string; reason?: string }) => {
@@ -924,7 +932,7 @@ export class CdpPage extends EventEmitter {
       this.emit("load");
     });
     session.on("Page.frameStoppedLoading", (params: { frameId: string }) => {
-      if (!isMain || params.frameId !== this.mainFrameId || this.moving?.id) return;
+      if (!isMain || params.frameId !== this.mainFrameId || this.moving?.id || this.moving?.renew) return;
       this.moving = null; this.markLoaded();
     });
     session.on("Page.javascriptDialogOpening", (params: { type: string; message: string }) => {
@@ -1157,7 +1165,7 @@ export class CdpPage extends EventEmitter {
     // 외부 사이트 이동 전에 Runtime.enable이 켜져 있었다면 즉시 끈다.
     await this.syncRuntimeMode(url);
     const move = this.startMove();
-    const result = await this.mainSession.send<{ frameId?: string; loaderId?: string; errorText?: string }>("Page.navigate", { url }, timeout);
+    const result = await this.command(move, this.mainSession.send<{ frameId?: string; loaderId?: string; errorText?: string }>("Page.navigate", { url }, timeout));
     // 내려받기나 # 뒤만 바뀐 이동은 새 문서가 오지 않는다.
     if (this.moving === move && (result.errorText || !result.loaderId)) this.endMove();
     if (result.errorText) throw new Error(result.errorText);
@@ -1170,8 +1178,7 @@ export class CdpPage extends EventEmitter {
     const target = entries[currentIndex - 1];
     if (!target) return;
     await this.syncRuntimeMode(target.url);
-    this.startMove();
-    await this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id });
+    await this.command(this.startMove(), this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id }));
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
   }
 
@@ -1180,14 +1187,12 @@ export class CdpPage extends EventEmitter {
     const target = entries[currentIndex + 1];
     if (!target) return;
     await this.syncRuntimeMode(target.url);
-    this.startMove();
-    await this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id });
+    await this.command(this.startMove(), this.mainSession.send("Page.navigateToHistoryEntry", { entryId: target.id }));
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
   }
 
   async reload(options?: { timeout?: number; waitUntil?: "commit" | "domcontentloaded" }): Promise<void> {
-    this.startMove();
-    await this.mainSession.send("Page.reload");
+    await this.command(this.startMove(), this.mainSession.send("Page.reload"));
     if (options?.waitUntil !== "commit") await this.waitForLoadState("domcontentloaded", { timeout: options?.timeout ?? DEFAULT_TIMEOUT_MS });
   }
 

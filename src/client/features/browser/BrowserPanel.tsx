@@ -74,7 +74,9 @@ const SPECIAL_KEYS = new Set(["Enter", "Tab", "Escape", "Backspace", "Delete", "
 // 손가락으로 쓰는 화면인지. 이때는 페이지의 입력칸을 눌러도 자판이 뜨지 않아 따로 쓰는 칸이 필요하다.
 const touchScreen = (): boolean => window.matchMedia("(pointer: coarse)").matches;
 // 보고 있는 기기의 종류. 채팅 옆 칸은 태블릿에서도 좁으므로 칸이 아니라 화면으로 정한다(#370).
-const touchKind = (): "phone" | "tablet" | null => !touchScreen() ? null : Math.min(window.screen.width, window.screen.height) < 600 ? "phone" : "tablet";
+// 접는 휴대폰을 펼쳐도 그대로 휴대폰으로 보고 칸을 채우도록 처음 본 것을 쓴다.
+let firstKind: "phone" | "tablet" | undefined;
+const touchKind = (): "phone" | "tablet" | null => !touchScreen() ? null : firstKind ??= Math.min(window.screen.width, window.screen.height) < 600 ? "phone" : "tablet";
 
 // 주소는 사이트 이름부터 보이게 줄인다. 안전하지 않은 http는 그대로 드러낸다(#364).
 const shortAddress = (url: string): string => url.replace(/^https:\/\/(www\.)?/, "").replace(/^([^/?#]+)\/$/, "$1");
@@ -222,7 +224,7 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
   }
   const buttonOf = (event: React.PointerEvent): "left" | "right" | "middle" => event.button === 2 ? "right" : event.button === 1 ? "middle" : "left";
   function flush(element: HTMLTextAreaElement): void { if (element.value) input({ kind: "text", text: element.value }); element.value = ""; }
-  function submitTyped(): void { if (typed) input({ kind: "text", text: typed }); setTyped(""); }
+  function submitTyped(): void { if (renewing) return; if (typed) input({ kind: "text", text: typed }); setTyped(""); }
 
   return <>
     <div className={`browser-screen${onPick ? " picking" : ""}`} ref={box}
@@ -285,7 +287,7 @@ function BrowserScreen({ chatId, socket: main, typing, renewing, onPick, marked 
     {coarse && typing && <form className="browser-touch-keys" onSubmit={(event) => { event.preventDefault(); submitTyped(); }}>
       <input type={hidden ? "password" : "text"} value={typed} autoFocus onChange={(event) => setTyped(event.target.value)} aria-label={t("브라우저에 입력")} placeholder={t("입력칸을 누른 뒤 여기에 쓰세요")} autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} />
       <button type="button" aria-pressed={hidden} onClick={() => setHidden(!hidden)}>{t("가리기")}</button>
-      <button type="submit" className="primary" disabled={!typed}>{t("입력")}</button>
+      <button type="submit" className="primary" disabled={!typed || renewing}>{t("입력")}</button>
       <div><button type="button" onClick={() => key("Backspace")}>{t("지우기")}</button><button type="button" onClick={() => key("Tab")}>Tab</button><button type="button" onClick={() => key("Enter")}>Enter</button></div>
     </form>}
   </>;

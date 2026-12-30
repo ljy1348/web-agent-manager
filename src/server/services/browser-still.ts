@@ -14,6 +14,9 @@ const RETRY_MAX_MS = 8_000;
 // 그림의 양이 이보다 적게 달라졌으면 커서처럼 작은 변화로 본다. 잘못 보아도 BLINK_MS 뒤에 다시 찍는다.
 const SMALL_CHANGE = 0.02;
 
+// 찍은 직후의 첫 장면은 크게 찍은 그림을 줄인 것이라 양이 다를 수 있다. 본래 장면은 바로 뒤에 오므로 이만큼만 기다린다.
+const SETTLE_MS = 100;
+
 export interface StillFramesOptions {
   // 장면 받기를 멈추고 선명하게 찍은 뒤, 다시 켜서 첫 장면이 온 다음에 끝난다. 그 장면도 accept로 준다.
   capture: () => Promise<string>;
@@ -30,7 +33,7 @@ export interface StillFramesOptions {
 export class StillFrames {
   private page: BrowserFrame | null = null; private shown = ""; private sharp = false; private sure = false;
   private timer?: ReturnType<typeof setTimeout>; private shooting = false; private misses = 0; private stopped = false;
-  private movedAt = 0; private shotAt = 0;
+  private movedAt = 0; private shotAt = 0; private arrived?: () => void;
 
   constructor(private readonly options: StillFramesOptions) {}
 
@@ -38,7 +41,8 @@ export class StillFrames {
   accept(frame: BrowserFrame): boolean {
     const before = this.page; this.page = frame;
     // 찍는 동안 온 것은 다 찍은 뒤 함께 본다.
-    if (this.shooting || before?.data === frame.data) return false;
+    if (this.shooting) { this.arrived?.(); return false; }
+    if (before?.data === frame.data) return false;
     const now = Date.now(); const idle = now - this.options.touchedAt() >= ACTIVE_MS; const moving = now - this.movedAt < MOVING_MS; this.movedAt = now;
     if (frame.data === this.shown) { if (this.sure) this.clear(); else this.wait(BLINK_MS); return false; }
     const small = idle && before !== null && similar(before, frame);
@@ -64,6 +68,12 @@ export class StillFrames {
 
   private wait(ms: number): void { this.clear(); if (!this.stopped) this.timer = setTimeout(() => { this.timer = undefined; void this.shoot(); }, ms); }
 
+  // 다음 장면이 오거나 SETTLE_MS가 지날 때까지 기다린다.
+  private async nextFrame(): Promise<void> {
+    await new Promise<void>((resolve) => { const timer = setTimeout(resolve, SETTLE_MS); this.arrived = () => { clearTimeout(timer); resolve(); }; });
+    this.arrived = undefined;
+  }
+
   private async shoot(): Promise<void> {
     const before = this.page;
     if (!before || this.stopped) return;
@@ -72,6 +82,7 @@ export class StillFrames {
     if (this.options.blocked() || idle < STILL_MS) { this.reveal(); this.wait(Math.max(20, STILL_MS - idle)); return; }
     this.shooting = true;
     const data = await this.options.capture().catch(() => null);
+    if (data !== null && !similar(before, this.page!)) await this.nextFrame();
     this.shooting = false; this.shotAt = Date.now(); this.movedAt = 0;
     if (this.stopped) return;
     // 찍는 사이 만졌으면 앞뒤가 같아도 잠깐 바뀐 화면이 찍혔을 수 있다.
