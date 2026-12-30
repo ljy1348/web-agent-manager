@@ -356,8 +356,8 @@ export function BrowserPanel({ chatId, projectId, projectName, state, onState, s
   const run = async (path: string, body?: Record<string, unknown>, method = "POST"): Promise<void> => {
     setBusy(true); setError("");
     try {
-      // 휴대폰이나 태블릿에서 새로 켜면 처음부터 그 기기에 맞는 페이지를 열게 한다(#370).
-      const payload = path === "open" ? { ...body, language, ...(touchKind() ? { device: touchKind() } : {}) } : body;
+      // 휴대폰에서 열어도 사이트에는 PC로 알리고 폭만 이 화면에 맞춘다. PC의 브라우저가 휴대폰이라고 알리면 막는 사이트가 있다(#370).
+      const payload = path === "open" ? { ...body, language } : body;
       const result = await api(`/chats/${chatId}/browser/${path}`, { method, body: payload && JSON.stringify(payload) });
       if (result?.browser) onState(result.browser);
     } catch (caught) { setError(message(caught)); } finally { setBusy(false); }

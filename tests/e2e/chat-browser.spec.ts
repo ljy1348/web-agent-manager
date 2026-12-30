@@ -169,6 +169,15 @@ for (const [device, width, height] of [["desktop", 1440, 900], ["mobile", 390, 8
   await expect(item).toHaveCount(0);
 });
 
+test("휴대폰에서 새로 열어도 휴대폰인 척하지 않고 칸의 크기만 알린다 (#370)", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ baseURL, viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  try {
+    const page = await context.newPage(); const { log } = await open(page, 390, 844); await toggle(page).click();
+    const address = page.getByLabel("주소"); await address.fill("coupang.com"); await address.press("Enter");
+    await expect.poll(() => log.posts.at(-1)).toEqual({ path: "open", body: { url: "coupang.com", language: "ko" } });
+  } finally { await context.close(); }
+});
+
 test("휴대폰에서는 전체 화면으로 열리고 글자를 보내며 뒤로가기로 채팅에 돌아온다", async ({ browser, baseURL }) => {
   const context = await browser.newContext({ baseURL, hasTouch: true, isMobile: true, viewport: { width: 390, height: 844 } });
   const page = await context.newPage();
