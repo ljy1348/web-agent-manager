@@ -152,3 +152,20 @@ export async function runGitCommand(cwd: string, args: string[], options: GitOpt
   }
   return running;
 }
+
+// 폴더나 그 위에 .git이 있는지 본다. Git의 안내 글은 서버 언어에 따라 달라져 글로만 판단하지 않는다.
+function hasGitMarker(folder: string): boolean {
+  for (let current = path.resolve(folder); ; current = path.dirname(current)) {
+    if (fs.existsSync(path.join(current, ".git"))) return true;
+    if (current === path.dirname(current)) return false;
+  }
+}
+
+// Git 조회를 하되, 저장소가 아닌 폴더라서 실패했으면 null을 돌려준다. 다른 실패는 그대로 알린다(#160).
+export async function unlessOutsideRepository<T>(cwd: string, read: () => Promise<T>): Promise<T | null> {
+  try { return await read(); } catch (error) {
+    const { message = "", stderr = "" } = error as { message?: string; stderr?: string };
+    if (/not a git repository \(or any/i.test(`${message}\n${stderr}`) || fs.existsSync(cwd) && !hasGitMarker(cwd)) return null;
+    throw error;
+  }
+}

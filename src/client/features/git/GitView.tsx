@@ -10,6 +10,8 @@ import { DiffFileCard, DiffModeToggle, DiffView, type DiffLineCommentTarget, typ
 import { parseDiffFiles, statusLabel } from "../../lib/diff-parse";
 import { createClientUuid } from "../../lib/client-uuid";
 import { enabledProviders } from "../../lib/providers";
+import { isNotRepository } from "../../lib/git-repository";
+import { NoRepositoryNotice } from "./NoRepositoryNotice";
 import type { Json } from "../../types";
 import { lastView, rememberView } from "../../lib/last-view";
 
@@ -446,6 +448,7 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   const [githubLoading, setGithubLoading] = useState(false);
   const [githubLoaded, setGithubLoaded] = useState(false);
   const githubRequest = useRef(0);
+  const noRepository = useRef(false);
   const [commitMessage, setCommitMessage] = useState("");
   const [refreshing, setRefreshing] = useState(false);
   // 좁은 화면 전용 사이드바 접기 상태(넓은 화면에서는 CSS가 항상 펼친 상태로 되돌린다).
@@ -529,7 +532,11 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     const [gitData, changeData] = await Promise.all([
       api(chatPath(gitPath, chat?.id, workspacePath)),
       api(chatPath(withQuery(`/projects/${project.id}/git/changes`, "refresh", refresh), chat?.id, workspacePath)),
-    ]);
+    ]).catch((error) => {
+      if (isNotRepository(error)) return [{ repository: false }, {}] as Json[];
+      throw error;
+    });
+    noRepository.current = isNotRepository(gitData);
     const nextChanges = changeData.changes || [];
     setGit(gitData);
     setChanges(nextChanges);
@@ -601,7 +608,8 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
   useEffect(() => {
     if (!project || tab === "repositories") return;
     const refresh = (): void => { if (document.visibilityState === "visible") { void load().catch(() => undefined); void loadWorkspaceMeta().catch(() => undefined); } };
-    const timer = window.setInterval(refresh, 60_000);
+    // Git 저장소가 아니면 되풀이해 묻지 않는다. 화면에 돌아오거나 새로고침하면 다시 확인한다(#160).
+    const timer = window.setInterval(() => { if (!noRepository.current) refresh(); }, 60_000);
     document.addEventListener("visibilitychange", refresh);
     return () => {
       window.clearInterval(timer);
@@ -906,7 +914,8 @@ export function GitView({ project, user, chat, providers, refreshChats, onOpenPr
     {/* GitHub 탭은 변경 내역을 확인하는 화면이라 실제 브랜치를 바꾸지 않는다. 전환 UI는 채팅 화면에만
         두고 여기서는 현재 브랜치 표시만 한다 — 그래야 터미널이 실행 중이어도 조회가 막히지 않는다. */}
     {tab !== "repositories" && project && <GitBranchControl projectId={project.id} chat={chat} canManage={false} onChanged={async () => { await refreshChats(); await refreshCurrent(); }} />}
-    {tab === "diff" && <div className="git-layout">
+    {tab === "diff" && git.repository === false && <NoRepositoryNotice />}
+    {tab === "diff" && git.repository !== false && <div className="git-layout">
       {/* 모바일에서는 사이드바가 화면을 다 차지해 정작 diff가 한참 아래로 밀렸다 — 좁은 화면에서만
           접이식으로 바꿔 diff부터 보이게 하고, 넓은 화면은 예전처럼 항상 펼친 좌측 열로 둔다. */}
       <button type="button" className="git-sidebar-toggle" aria-expanded={sidebarOpen} onClick={() => setSidebarOpen((current) => !current)}>

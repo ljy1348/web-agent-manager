@@ -12,6 +12,7 @@ export default {
   "AI에게 맡기기": "Ask AI",
   "AI에게 보여주기": "Show AI",
   "AI의 조작을 멈추고 직접 쓰기": "Stop the AI and take control",
+  "Git 저장소가 아닌 프로젝트입니다.": "This project is not a Git repository.",
   "WAM이 컨테이너 안에 있어 AI도 컨테이너 안과 연결된 폴더만 볼 수 있습니다. 바깥 컴퓨터의 원인은 직접 확인할 명령으로 알려 줍니다.": "WAM runs in a container, so the AI only sees the container and mounted folders. For causes outside it, the AI gives you commands to run yourself.",
   "chrome://extensions를 열고 개발자 모드를 켠 뒤, 압축해제된 확장 프로그램을 로드합니다에서 푼 폴더를 고릅니다.": "Open chrome://extensions, turn on Developer mode, click Load unpacked and choose the unzipped folder.",
   "https로 시작하는 주소를 넣어 주세요.": "Enter an address that starts with https.",

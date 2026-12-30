@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { ChevronDown, GitBranch, FolderInput, Plus, X } from "lucide-react";
 import { api } from "../api";
+import { isNotRepository } from "../lib/git-repository";
 import type { Json } from "../types";
 import "./git-branch-control.css";
 
@@ -27,6 +28,8 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  // Git 저장소가 아니면 주기적으로 묻지 않고, 답변이 끝날 때만 다시 확인한다(#160).
+  const missing = useRef(false);
 
   const query = chat?.id ? `?chatId=${chat.id}` : "";
   const otherWorktrees = useMemo(() => (workspace?.worktrees || []).filter((item: Json) => item.path !== workspace?.path), [workspace]);
@@ -35,6 +38,8 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
   async function load(): Promise<void> {
     try {
       const data = await api(`/projects/${projectId}/git/workspace${query}`);
+      missing.current = isNotRepository(data);
+      if (missing.current) { setWorkspace(null); setError(""); return; }
       if (!data || typeof data.path !== "string" || !Array.isArray(data.branches)) {
         setError("Git 작업공간을 조회하지 못했습니다.");
         return;
@@ -45,19 +50,21 @@ export function GitBranchControl({ projectId, chat, canManage, variant = "bar", 
       setError("");
     } catch (loadError: any) {
       // Git 저장소가 아닌 폴더(프로젝트 없는 대화 등)는 오류가 아니므로 위젯을 숨긴다(#122).
-      if (/not a git repository/i.test(loadError?.message || "")) { setError(""); return; }
+      missing.current = isNotRepository(loadError);
+      if (missing.current) { setError(""); return; }
       setError(loadError?.message || "Git 작업공간을 조회하지 못했습니다.");
     }
   }
 
-  useEffect(() => { setEditing(false); setWorkspace(null); setError(""); void load(); }, [projectId, chat?.id]);
+  useEffect(() => { missing.current = false; setEditing(false); setWorkspace(null); setError(""); void load(); }, [projectId, chat?.id]);
+  useEffect(() => { if (missing.current && !chat?.busy) void load(); }, [chat?.busy]);
   // 채팅 터미널 안에서 AI가 직접 git checkout -b 등으로 브랜치를 바꾸면 이 앱의 브랜치 전환 API를
   // 거치지 않아 이 위젯은 그 사실을 알 방법이 없다(실사용 보고: 채팅에서 새 브랜치로 전환해도 GitHub
   // 탭 배지·diff가 예전 브랜치에 계속 머묾). 짧은 주기로 다시 읽어 자연히 따라잡되, 지금 메뉴를
   // 펼쳐 고르는 중이거나 전환 요청이 진행 중이면 화면이 발밑에서 바뀌지 않도록 건너뛴다.
   useEffect(() => {
     const timer = window.setInterval(() => {
-      if (!editing && !busy && document.visibilityState === "visible") void load();
+      if (!missing.current && !editing && !busy && document.visibilityState === "visible") void load();
     }, 20_000);
     return () => window.clearInterval(timer);
   }, [projectId, chat?.id, editing, busy]);

@@ -6,7 +6,7 @@ import { Router, type Request } from "express";
 import type { AppDatabase } from "../core/database";
 import { isLimitedViewer, requireAdmin, requireRegularAccount, type AuthenticatedRequest } from "../core/auth";
 import { requireTrustedNetworkOrMfa } from "../core/network";
-import { ghEnvironment, runGitCommand } from "../core/git-command";
+import { ghEnvironment, runGitCommand, unlessOutsideRepository } from "../core/git-command";
 import { writeAudit } from "../core/audit";
 import { assertNonSensitiveRelativePath, getProjectPath, resolveNonSensitiveProjectPath, resolveProjectPath } from "./helpers";
 import { assertGitBranch, type GitWorkspaceInfo, type GitWorkspaceService } from "../services/git-workspaces";
@@ -244,6 +244,9 @@ async function requestWorkspacePath(database: AppDatabase, workspaces: GitWorksp
   return workspaces?.workspacePath(projectId, Number.isInteger(chatId) && chatId > 0 ? chatId : null) ?? getProjectPath(database, projectId);
 }
 
+// Git 저장소가 아닌 프로젝트에 돌려주는 정상 응답. 화면은 이 값을 보고 Git 영역을 숨기고 되풀이해 묻지 않는다(#160).
+const NO_REPOSITORY = { repository: false };
+
 // 로컬 Git과 gh CLI 기반 GitHub 관리 API를 구성한다.
 // 손님에게 보일 작업공간에서 맡긴 작업의 폴더와 브랜치를 뺀다.
 function withoutDelegatedWork(database: AppDatabase, projectId: number, info: GitWorkspaceInfo): GitWorkspaceInfo {
@@ -280,7 +283,7 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       // 화면에서 "더 보기"를 누른 만큼 커밋을 더 읽는다. 늘어난 개수도 캐시 키에 넣어야 앞 페이지만
       // 담긴 옛 결과가 그대로 돌아오지 않는다.
       const commitLimit = listLimit(request.query.commits, 30);
-      const cached = await cache.read(`git:${ref ?? ""}:${commitLimit}`, projectId, cwd, async () => {
+      const cached = await unlessOutsideRepository(cwd, () => cache.read(`git:${ref ?? ""}:${commitLimit}`, projectId, cwd, async () => {
         const [status, log, remotes] = await Promise.all([
           run("git", ["status", "--short", "--branch"], cwd),
           run("git", ["log", `-${commitLimit + 1}`, "--pretty=format:%h%x09%an%x09%ad%x09%s", "--date=iso-strict", ...(ref ? [ref] : [])], cwd).catch(() => ""),
@@ -289,7 +292,8 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
         const page = withHasMore(log.split("\n").filter(Boolean), commitLimit);
         const pageLog = page.items.join("\n");
         return { status, log: pageLog, commits: parseLog(pageLog), hasMoreCommits: page.hasMore, remotes, ref };
-      }, forceRefresh(request));
+      }, forceRefresh(request)));
+      if (!cached) return void response.json(NO_REPOSITORY);
       const status = cached.value.status.split("\n").filter((line) => visibleGitPaths(shortStatusPaths(line), request)).join("\n");
       // 손님은 커밋을 볼 수 없어 제목과 작성자도 뺀다.
       const commits = isLimitedViewer(request) ? { log: "", commits: [], hasMoreCommits: false } : {};
@@ -304,12 +308,13 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
       const cwd = await requestWorkspacePath(database, workspaces, request, projectId);
       // 채팅 옆 상세 정보 칸은 파일별 줄 수도 함께 보여준다(#130).
       const withStats = request.query.stats === "1";
-      const cached = await cache.read(withStats ? "git-changes-stats" : "git-changes", projectId, cwd, async () => {
+      const cached = await unlessOutsideRepository(cwd, () => cache.read(withStats ? "git-changes-stats" : "git-changes", projectId, cwd, async () => {
         const changes = parseStatus(await run("git", ["status", "--porcelain=v1", "-z"], cwd));
         // 첫 커밋 전이면 비교할 HEAD가 없으므로 줄 수 없이 목록만 돌려준다.
         const stats = withStats && changes.length ? parseNumstat(await run("git", ["diff", "--numstat", "-z", "HEAD"], cwd).catch(() => "")) : null;
         return { changes: stats ? changes.map((change) => ({ ...change, ...stats.get(change.path) })) : changes };
-      }, forceRefresh(request));
+      }, forceRefresh(request)));
+      if (!cached) return void response.json(NO_REPOSITORY);
       const changes = cached.value.changes.filter((change) => visibleGitPaths([change.path, change.oldPath], request));
       response.json({ changes, cachedAt: new Date(cached.cachedAt).toISOString() });
     } catch (error) {
@@ -430,8 +435,11 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
   router.get("/projects/:id/git/workspace", async (request, response, next) => {
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
-      const chatId = Number(request.query.chatId);
-      const info = await workspaces.describe(Number(request.params.id), Number.isInteger(chatId) && chatId > 0 ? chatId : null);
+      const projectId = Number(request.params.id);
+      const requested = Number(request.query.chatId);
+      const chatId = Number.isInteger(requested) && requested > 0 ? requested : null;
+      const info = await unlessOutsideRepository(getProjectPath(database, projectId), () => workspaces.describe(projectId, chatId));
+      if (!info) return void response.json(NO_REPOSITORY);
       response.json(isLimitedViewer(request) ? withoutDelegatedWork(database, Number(request.params.id), info) : info);
     } catch (error) {
       next(error);
@@ -442,7 +450,10 @@ export function createGitRouter(database: AppDatabase, workspaces?: GitWorkspace
     try {
       if (!workspaces) throw new Error("Git 작업공간 관리가 준비되지 않았습니다.");
       // 맡긴 작업의 작업 폴더도 들어 있어 손님에게는 목록을 주지 않는다.
-      response.json({ workspaces: isLimitedViewer(request) ? [] : await workspaces.listWorkspaces(Number(request.params.id)) });
+      const projectId = Number(request.params.id);
+      if (isLimitedViewer(request)) return void response.json({ workspaces: [] });
+      const list = await unlessOutsideRepository(getProjectPath(database, projectId), () => workspaces.listWorkspaces(projectId));
+      response.json(list ? { workspaces: list } : { ...NO_REPOSITORY, workspaces: [] });
     } catch (error) {
       next(error);
     }

@@ -4,6 +4,7 @@ import { api, getActiveFederationNode } from "../../api";
 import { lastView, rememberView } from "../../lib/last-view";
 import { delegationActivity, isDelegationForChat } from "../../components/SubagentManager";
 import { elapsedLabel, formatUsageResetAt } from "../../lib/format";
+import { isNotRepository } from "../../lib/git-repository";
 import type { Json } from "../../types";
 import { AssignmentPanel } from "./AssignmentPanel";
 import { DeviceTestPanel } from "./DeviceTestPanel";
@@ -44,12 +45,12 @@ function useChangedFiles(projectId: number | undefined, chatId: number | undefin
       if (document.visibilityState === "hidden") return;
       const node = getActiveFederationNode();
       void api(`/projects/${projectId}/git/changes?chatId=${chatId}&stats=1`)
-        .then((data) => { if (!active) return; const next = Array.isArray(data.changes) ? data.changes : null; rememberView(key, next, node); setFiles(next); })
-        .catch(() => { if (active) setFiles(null); });
+        .then((data) => { if (!active) return; const next = Array.isArray(data.changes) ? data.changes : null; rememberView(key, next, node); setFiles(next); if (isNotRepository(data)) window.clearInterval(timer); })
+        .catch((error) => { if (!active) return; setFiles(null); if (isNotRepository(error)) window.clearInterval(timer); });
     };
-    load();
-    // 답변이 끝나면 busy가 바뀌어 한 번 더 읽으므로, 작업 중일 때만 주기적으로 확인한다.
+    // 답변이 끝나면 busy가 바뀌어 한 번 더 읽으므로, 작업 중일 때만 주기적으로 확인한다. Git 저장소가 아니면 그만둔다(#160).
     const timer = busy ? window.setInterval(load, CHANGED_FILES_POLL_MS) : undefined;
+    load();
     return () => { active = false; window.clearInterval(timer); };
   }, [projectId, chatId, busy]);
   return files;

@@ -8,6 +8,7 @@ import { MoreChats } from "../../components/MoreChats";
 import { ChatSearchDialog } from "../../components/ChatSearchDialog";
 import { ContinueChatDialog } from "../../components/ContinueChatDialog";
 import { GitBranchControl } from "../../components/GitBranchControl";
+import { isNotRepository } from "../../lib/git-repository";
 import { missingInstructions } from "./workspace-instructions";
 import { ChatDetailPanel, DETAIL_PANEL_DOCKED_QUERY, useMediaQuery } from "./ChatDetailPanel";
 import { ToolSteps } from "./ToolSteps";
@@ -423,17 +424,24 @@ export function ChatView({ chatLoad = "ready", onReloadChat, catchUp, onRetryCat
     () => mergeWorkingSubagentCounts(workingSubagentCountsBySourceChat(subagentDelegations), nativeWorkingByChatId),
     [subagentDelegations, nativeWorkingByChatId],
   );
+  // Git 저장소가 아닌 프로젝트면 다시 확인하는 함수를 담아 둔다. 저장소면 비어 있다.
+  const recheckRepository = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!project?.id) { setProjectWorktrees([]); return; }
     let active = true;
-    // 밖에서 만든 worktree도 곧 보이도록 주기적으로 다시 읽는다(Git 저장소가 아니면 빈 목록).
-    const load = (): void => { void api(`/projects/${project.id}/git/workspaces`).then((data) => {
-      if (active) setProjectWorktrees(data.workspaces || []);
-    }).catch(() => { if (active) setProjectWorktrees([]); }); };
+    const show = (worktrees: Json[], result: unknown): void => {
+      if (!active) return;
+      setProjectWorktrees(worktrees);
+      recheckRepository.current = isNotRepository(result) ? load : null;
+    };
+    const load = (): void => { void api(`/projects/${project.id}/git/workspaces`).then((data) => show(data.workspaces || [], data)).catch((error) => show([], error)); };
     load();
-    const timer = window.setInterval(load, 30_000);
-    return () => { active = false; window.clearInterval(timer); };
+    // 밖에서 만든 worktree도 곧 보이도록 주기적으로 다시 읽는다. Git 저장소가 아니면 되풀이해 묻지 않는다(#160).
+    const timer = window.setInterval(() => { if (!recheckRepository.current) load(); }, 30_000);
+    return () => { active = false; recheckRepository.current = null; window.clearInterval(timer); };
   }, [project?.id]);
+  // AI가 git init을 했을 수 있으므로 저장소가 아니던 프로젝트는 답변이 끝날 때 한 번 다시 확인한다.
+  useEffect(() => { if (!selectedChat?.busy) recheckRepository.current?.(); }, [selectedChat?.busy]);
   // 채팅을 작업공간별로 묶는다. 프로젝트 공유 checkout 채팅과 worktree별 채팅을 따로 보기 위함이다.
   const chatGroups = useMemo(() => {
     const groups = new Map<string, { key: string; label: string; branch: string | null; worktreePath: string | null; chats: Json[] }>();
