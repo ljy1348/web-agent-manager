@@ -257,7 +257,7 @@ export class ComputerAccessService {
     if (job.state === "waiting") return { status: "waiting_for_user", message: `${job.computer.name}에서 명령을 실행하려면 사용자의 허용이 필요합니다. 사용자에게 채팅의 승인 카드를 확인해 달라고 알리고, 허용하면 이 답의 job을 넣어 다시 부르세요.` };
     if (job.state !== "done") await wait(RESULT_WAIT_MS);
     if (job.state === "queued") return { status: "running", computer: job.computer.name, output: "", message: "그 컴퓨터에서 앞선 명령들이 끝나기를 기다리고 있습니다. 이 답의 job을 넣어 다시 부르면 이어서 기다립니다." };
-    if (!job.result) return { status: "running", computer: job.computer.name, output: clean(job.output()), message: "아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
+    if (!job.result) return { status: "running", computer: job.computer.name, ...clean(job.output()), message: "아직 실행 중입니다. 이 답의 job을 넣어 다시 부르면 이어서 기다리며, 다시 실행하지 않습니다." };
     return job.result;
   }
 
@@ -336,11 +336,11 @@ export class ComputerAccessService {
       while (!closed && Date.now() < until) {
         await pause(200);
         const { ended, code, text, omitted = 0 } = between(screen.logicalText(), marker);
-        if (ended) return result = { status: "done", computer: computer.name, exitCode: code, output: clean(text), ...shortened(omitted + Math.max(0, maskSecrets(text).length - MAX_CONTENT)) };
+        if (ended) return result = { status: "done", computer: computer.name, exitCode: code, ...clean(text, omitted) };
       }
-      const output = clean(job.output());
-      if (closed) return result = { status: "unknown", computer: computer.name, output, message: `${closed} 명령이 끝났는지는 확인하지 못했습니다.` };
-      return result = { status: "timeout", computer: computer.name, output, message: `${job.seconds}초 안에 끝나지 않아 멈췄습니다. 더 걸리는 명령이면 timeoutSeconds를 늘리세요.` };
+      const { message: cut = "", ...output } = clean(job.output());
+      if (closed) return result = { status: "unknown", computer: computer.name, ...output, message: `${closed} 명령이 끝났는지는 확인하지 못했습니다. ${cut}`.trim() };
+      return result = { status: "timeout", computer: computer.name, ...output, message: `${job.seconds}초 안에 끝나지 않아 멈췄습니다. 더 걸리는 명령이면 timeoutSeconds를 늘리세요. ${cut}`.trim() };
     } finally {
       socket?.close(); screen.dispose(); job.output = () => "";
       // 터미널을 닫지 못했으면 명령이 아직 돌고 있을 수 있다. 멈췄다고 답하지 않는다.
@@ -350,11 +350,15 @@ export class ComputerAccessService {
   }
 }
 
-// 비밀값을 가리고 뒤쪽만 남긴다.
-function clean(text: string): string { return maskSecrets(text).slice(-MAX_CONTENT); }
+// 비밀값을 가리고 뒤쪽만 남기며, 뺀 것이 있으면 함께 알린다.
+function clean(text: string, omitted = 0): { output: string } & Result {
+  const masked = maskSecrets(text);
+  return { output: masked.slice(-MAX_CONTENT), ...shortened(omitted + Math.max(0, masked.length - MAX_CONTENT)) };
+}
 
 // 앞부분을 뺐으면 알린다. 말없이 빼면 나눠 받은 파일이 깨진 까닭을 알 수 없다(#375).
 function shortened(omitted: number): Result {
+  if (!Number.isFinite(omitted)) return { omitted: "unknown", message: "출력이 너무 길어 앞부분이 빠졌습니다. output에는 뒤쪽만 있습니다. 앞부분도 필요하면 파일에 적어 두고 나눠 받으세요." };
   return omitted ? { omitted, message: `출력이 길어 앞부분 약 ${omitted.toLocaleString("en-US")}바이트를 뺐습니다. output에는 뒤쪽만 있습니다. 앞부분도 필요하면 파일에 적어 두고 한 번에 ${CHUNK_BYTES.toLocaleString("en-US")}바이트 이하로 나눠 받으세요.` } : {};
 }
 
@@ -363,7 +367,7 @@ function shortened(omitted: number): Result {
 export function wrap(command: string, marker: string, windows: boolean): string {
   const encoded = Buffer.from(command, "utf8").toString("base64");
   if (windows) return `[Console]::OutputEncoding=[Text.Encoding]::UTF8;('WAM-'+'BEGIN ${marker}');$global:LASTEXITCODE=0;try{& ([scriptblock]::Create([Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${encoded}')))) 2>&1|Out-String -Width 390 -Stream}catch{$global:LASTEXITCODE=1;$_|Out-String -Stream};('WAM-'+'END ${marker} '+$LASTEXITCODE)`;
-  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); printf "\\nWAM-%s %s\\n" "DATA ${marker}" "$(($(wc -c <"$f")))"; tail -c ${TAIL_BYTES} "$f" | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
+  return `/bin/sh -c 'export PAGER=cat GIT_PAGER=cat; f=$(mktemp "\${TMPDIR:-/tmp}/wam-cmd-XXXXXX") || exit 1; trap "rm -f \\"$f\\" \\"$f.rc\\"" EXIT HUP INT TERM; printf "WAM-%s\\n" "BEGIN ${marker}"; { "$(command -v bash || echo sh)" -c "$(printf %s ${encoded} | base64 -d)" </dev/null 2>&1; printf %s "$?" >"$f.rc"; } | tee "$f"; rc=$(cat "$f.rc" 2>/dev/null); n=$(wc -c 2>/dev/null <"$f" | tr -d " "); printf "\\nWAM-%s %s\\n" "DATA ${marker}" "$n"; tail -c ${TAIL_BYTES} "$f" | base64 | tr -d "\\r\\n" | fold -w 390; printf "\\nWAM-%s %s\\n" "END ${marker}" "$rc"'`;
 }
 
 // 화면 글에서 명령의 결과만 꺼낸다.
@@ -381,7 +385,8 @@ export function between(text: string, marker: string): { text: string; ended: bo
     }
     const start = beforeEnd.lastIndexOf(`WAM-BEGIN ${marker}`);
     const rest = start < 0 ? beforeEnd : beforeEnd.slice(beforeEnd.indexOf("\n", start) + 1 || beforeEnd.length);
-    return { text: rest.trim(), ended: true, code };
+    // 시작 표시가 화면 기록에서 밀려났으면 얼마나 빠졌는지 알 수 없다.
+    return { text: rest.trim(), ended: true, code, ...(start < 0 ? { omitted: Infinity } : {}) };
   }
   const start = text.lastIndexOf(`WAM-BEGIN ${marker}`);
   if (start < 0) return { text: "", ended: false, code: null };
