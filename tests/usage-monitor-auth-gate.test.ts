@@ -137,6 +137,9 @@ describe("사용량 폴링의 인증 게이트", () => {
     database.prepare("INSERT INTO chats(project_id, provider, tmux_name, title, updated_at) VALUES (1, 'antigravity', 't1', 'a', ?)").run(ago(5));
     expect(asks({})).toBe(false);
     database.prepare("UPDATE chats SET updated_at = ?").run(ago(1)); expect(asks({})).toBe(true);
+    // 채팅을 끝내면 CURRENT_TIMESTAMP 모양("2026-12-31 10:05:00")으로 적힌다.
+    database.prepare("UPDATE chats SET updated_at = ?").run(ago(1).slice(0, 19).replace("T", " ")); expect(asks({})).toBe(true);
+    database.prepare("UPDATE chats SET updated_at = ?").run(ago(5).slice(0, 19).replace("T", " ")); expect(asks({})).toBe(false);
     database.prepare("UPDATE chats SET updated_at = ?, busy = 1").run(ago(5)); expect(asks({})).toBe(true);
   });
 

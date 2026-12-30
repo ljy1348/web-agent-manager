@@ -1568,7 +1568,7 @@ export class UsageMonitor {
     if (!(now - checkedAt < RESTING_USAGE_INTERVAL_MS)) return false;
     const { windows = [] } = JSON.parse(last?.details_json ?? "{}") as { windows?: Array<{ resetAt?: string | null }> };
     if (windows.some(({ resetAt }) => { const at = Date.parse(resetAt ?? ""); return at > checkedAt && at <= now; })) return false;
-    return !this.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND (busy = 1 OR updated_at > ?) LIMIT 1").get(monitor.adapter.id, last!.last_success_at);
+    return !this.database.prepare("SELECT 1 FROM chats WHERE provider = ? AND (busy = 1 OR julianday(updated_at) > julianday(?)) LIMIT 1").get(monitor.adapter.id, last!.last_success_at);
   }
 
   // 중복 실행을 막고 공급자별 실제 슬래시 명령을 순서대로 전달한다.
