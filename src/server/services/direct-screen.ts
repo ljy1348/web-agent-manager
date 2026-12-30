@@ -4,6 +4,9 @@ import type { Duplex } from "node:stream";
 // 한 번에 받는 글의 최대 크기. 넘으면 화면이 아니라고 보고 끊는다.
 const MAX_MESSAGE_BYTES = 32 * 1024 * 1024;
 
+// 이만큼 쌓이면 화면이 따라오지 못하는 것이다. 끊어서 원래 연결로 돌아가 지금 화면을 새로 받게 한다.
+const MAX_BACKLOG_BYTES = 4 * 1024 * 1024;
+
 // 화면의 장면과 입력이 오가는 연결. ws의 WebSocket도 이 모양을 따른다.
 export interface ScreenSocket {
   readonly readyState: number;
@@ -32,6 +35,7 @@ export class PeerScreen extends EventEmitter implements ScreenSocket {
 
   send(text: string): void {
     if (this.stream.destroyed) return;
+    if (this.stream.writableLength > MAX_BACKLOG_BYTES) { this.stream.destroy(); return; }
     const body = Buffer.from(text); const head = Buffer.alloc(4);
     head.writeUInt32BE(body.length);
     this.stream.write(Buffer.concat([head, body]));

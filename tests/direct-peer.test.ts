@@ -3,7 +3,7 @@ import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { PassThrough } from "node:stream";
+import { Duplex, PassThrough } from "node:stream";
 import { RTCPeerConnection } from "node-datachannel/polyfill";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { WebSocket as NodeWebSocket } from "ws";
@@ -121,5 +121,52 @@ describe("휴대폰·일반 브라우저와 서버의 직접 연결 (#367)", () 
     }
     const huge = new PassThrough(); const screen = new PeerScreen(huge); huge.write(Buffer.from([0xff, 0, 0, 0]));
     await vi.waitFor(() => expect(screen.readyState).toBe(3));
+    // 받는 쪽이 따라오지 못하면 서버에 끝없이 쌓지 않고 끊는다.
+    const stuck = new PeerScreen(new Duplex({ read: () => undefined, write: () => undefined })); for (let turn = 0; turn < 20; turn += 1) stuck.send("x".repeat(1024 * 1024));
+    expect(stuck.readyState).toBe(3);
+  });
+
+  // 연결마다 원하는 때에 열고 닫는 가짜 WebRTC로 다시 찾는 간격과 넘어가는 순서를 본다.
+  function fake(desktop?: number) {
+    vi.useFakeTimers(); const sent: string[] = []; const sockets: EventTarget[] = []; const peers: any[] = [];
+    vi.stubGlobal("window", Object.assign(Object.create(globalThis), desktop ? { webAgentManagerDesktop: { serverPort: async () => desktop } } : {}));
+    vi.stubGlobal("WebSocket", Object.assign(function () { const socket = Object.assign(new EventTarget(), { close: () => undefined }); sockets.push(socket); return socket; }, { OPEN: 1 }));
+    vi.stubGlobal("RTCPeerConnection", class extends EventTarget {
+      connectionState = "new"; iceGatheringState = "complete"; localDescription = { sdp: "v=0" }; ondatachannel?: (event: any) => void; onconnectionstatechange?: () => void;
+      constructor() { super(); peers.push(this); }
+      async setRemoteDescription(): Promise<void> { /* 가짜 */ } async createAnswer(): Promise<object> { return {}; } async setLocalDescription(): Promise<void> { /* 가짜 */ } close(): void { /* 가짜 */ }
+    });
+    const main = Object.assign(new EventTarget(), { readyState: 1, url: "wss://wam.example/ws?node=pc", send: (text: string) => sent.push(JSON.parse(text).type) }) as unknown as WebSocket;
+    const say = async (type: string, payload: object = {}): Promise<void> => { main.dispatchEvent(new MessageEvent("message", { data: JSON.stringify({ type, payload }) })); await vi.advanceTimersByTimeAsync(5); };
+    // 서버가 보낸 글처럼 길이를 붙여 통로에 넣는다.
+    const frame = (type: string): ArrayBuffer => { const body = Buffer.from(JSON.stringify({ type })); const head = Buffer.alloc(4); head.writeUInt32BE(body.length); return new Uint8Array(Buffer.concat([head, body])).buffer; };
+    const connect = async (): Promise<void> => {
+      await say("direct_offer", { port: 0, ticket: "", peer: true }); await say("direct_sdp", { sdp: "v=0", stun: [] });
+      const channel: any = { label: "wam", readyState: "open", send: () => undefined }; peers.at(-1).ondatachannel({ channel });
+      channel.onmessage({ data: frame("direct_open") }); channel.onmessage({ data: frame("direct_ready") });
+    };
+    const lose = (): void => { const peer = peers.at(-1); peer.connectionState = "disconnected"; peer.onconnectionstatechange(); };
+    return { main, sent, sockets, say, connect, lose, asked: () => sent.filter((type) => type === "direct_request").length };
+  }
+
+  it("금방 끊기는 회선에서는 다시 찾는 간격을 늘리고, 오래 버티면 되돌린다", async () => {
+    const line = fake(); watchLink(line.main, () => undefined);
+    let asked = 1;
+    for (const wait of [5_000, 10_000, 20_000]) {
+      await line.connect(); expect(linkSocket(line.main)).not.toBe(line.main);
+      line.lose(); expect(linkSocket(line.main)).toBe(line.main);
+      await vi.advanceTimersByTimeAsync(wait - 100); expect(line.asked()).toBe(asked);
+      await vi.advanceTimersByTimeAsync(200); expect(line.asked()).toBe(asked += 1);
+    }
+    await line.connect(); await vi.advanceTimersByTimeAsync(61_000); line.lose();
+    await vi.advanceTimersByTimeAsync(5_100); expect(line.asked()).toBe(asked + 1);
+  });
+
+  it("다른 컴퓨터의 WAM이 이 앱과 같은 포트를 써서 바로 붙지 못하면 WebRTC로 넘어간다", async () => {
+    const line = fake(4317); watchLink(line.main, () => undefined);
+    await line.say("direct_offer", { port: 4317, ticket: "표", peer: true });
+    expect([line.sockets.length, line.sent]).toEqual([1, ["direct_request"]]);
+    line.sockets[0].dispatchEvent(new Event("close"));
+    expect(line.sent).toEqual(["direct_request", "direct_peer"]);
   });
 });

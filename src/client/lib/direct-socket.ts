@@ -6,12 +6,14 @@ import { canPeer, PeerSocket } from "./peer-socket";
 // 화면의 요청(보기, 떠나기, 입력, 장면 확인)은 모두 sendScreen 하나로 보내야 옮기는 동안에도 순서가 지켜진다.
 const SETUP_TIMEOUT_MS = 5_000;
 const PEER_TIMEOUT_MS = 20_000;
-// 잘 쓰던 직접 연결이 끊기면 이만큼 쉬었다가 다시 찾는다.
+// 잘 쓰던 직접 연결이 끊기면 이만큼 쉬었다가 다시 찾는다. 금방 끊기는 회선에서는 쉬는 시간을 두 배씩 늘린다.
 const PEER_RETRY_MS = 5_000;
+const PEER_RETRY_MAX_MS = 10 * 60_000;
+const PEER_STEADY_MS = 60_000;
 // 보는 화면이 없으면 이만큼 뒤에 닫는다. 휴대폰이 쓰지 않는 연결을 붙들고 있지 않게 한다.
 const PEER_IDLE_MS = 30_000;
 
-interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(): void; idle?: number }
+interface Shortcut { socket: WebSocket | null; held: string[] | null; listeners: Set<() => void>; stop(): void; idle?: number; retryMs: number }
 const shortcuts = new WeakMap<WebSocket, Shortcut>();
 
 // 앱이 다른 컴퓨터의 채팅을 메인을 거쳐 보고 있거나 WebRTC를 쓸 수 있을 때만 시도한다.
@@ -26,7 +28,7 @@ async function isOwnServer(port: number): Promise<boolean> {
 }
 
 function start(main: WebSocket): Shortcut {
-  const shortcut: Shortcut = { socket: null, held: null, listeners: new Set(), stop: () => undefined };
+  const shortcut: Shortcut = { socket: null, held: null, listeners: new Set(), stop: () => undefined, retryMs: PEER_RETRY_MS };
   seek(main, shortcut);
   return shortcut;
 }
@@ -36,6 +38,7 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
   let direct: WebSocket | null = null;
   let peer: PeerSocket | null = null;
   let over = false;
+  let movedAt = 0;
   // 옮긴 뒤 모아 둔 요청을 보내고, 화면이 새 길에서 다시 그리게 한다.
   const move = (target: WebSocket | null): void => {
     const { held } = shortcut;
@@ -57,18 +60,24 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
     // 서버가 끊긴 것을 알기 전에도 원래 연결로 보낸 요청을 받게, 먼저 알린다.
     if (peer && main.readyState === WebSocket.OPEN) main.send(JSON.stringify({ type: "direct_stop" }));
     move(null);
-    if (peer && used) window.setTimeout(() => { if (main.readyState === WebSocket.OPEN && shortcuts.get(main) === shortcut) seek(main, shortcut); }, PEER_RETRY_MS);
+    if (!peer || !used) return;
+    if (Date.now() - movedAt >= PEER_STEADY_MS) shortcut.retryMs = PEER_RETRY_MS;
+    window.setTimeout(() => { if (main.readyState === WebSocket.OPEN && shortcuts.get(main) === shortcut) seek(main, shortcut); }, shortcut.retryMs);
+    shortcut.retryMs = Math.min(PEER_RETRY_MAX_MS, shortcut.retryMs * 2);
   };
   shortcut.stop = stop;
   let timer = window.setTimeout(stop, SETUP_TIMEOUT_MS);
   // 새 길이 열리면 옮긴다. 여기부터 옮겨질 때까지의 입력은 모아 두었다가 새 길로 보낸다. 먼저 보낸 입력을 앞지르지 않게 한다.
-  const use = (target: WebSocket): void => {
+  const use = (target: WebSocket, failed: () => void = stop): void => {
     direct = target;
-    target.addEventListener("close", stop);
+    let opened = false;
+    target.addEventListener("open", () => { opened = true; });
+    target.addEventListener("close", () => { if (opened || over) stop(); else failed(); });
     target.addEventListener("open", () => { if (over) return; shortcut.held = []; main.send(JSON.stringify({ type: "direct_start" })); });
     target.addEventListener("message", (ready) => {
       if (over || shortcut.socket || ready.data !== '{"type":"direct_ready"}') return;
       clearTimeout(timer);
+      movedAt = Date.now();
       move(target);
     });
   };
@@ -78,12 +87,16 @@ function seek(main: WebSocket, shortcut: Shortcut): void {
     if (type === "direct_gone") { if (peer) stop(); return; }
     if (type === "direct_offer") {
       const port = Number(payload.port);
-      if (await isOwnServer(port)) { if (!over) use(new WebSocket(`ws://127.0.0.1:${port}/ws/direct?ticket=${encodeURIComponent(payload.ticket)}`)); return; }
+      const askPeer = (): void => {
+        if (!payload.peer || !canPeer()) { stop(); return; }
+        clearTimeout(timer);
+        timer = window.setTimeout(stop, PEER_TIMEOUT_MS);
+        main.send(JSON.stringify({ type: "direct_peer" }));
+      };
+      const own = await isOwnServer(port);
       if (over) return;
-      if (!payload.peer || !canPeer()) { stop(); return; }
-      clearTimeout(timer);
-      timer = window.setTimeout(stop, PEER_TIMEOUT_MS);
-      main.send(JSON.stringify({ type: "direct_peer" }));
+      // 다른 컴퓨터의 WAM도 같은 포트를 쓸 수 있다. 바로 붙지 못하면 WebRTC로 넘어간다.
+      if (own) use(new WebSocket(`ws://127.0.0.1:${port}/ws/direct?ticket=${encodeURIComponent(payload.ticket)}`), askPeer); else askPeer();
     } else if (type === "direct_sdp" && !peer && !over) {
       try {
         peer = new PeerSocket(payload.stun);
