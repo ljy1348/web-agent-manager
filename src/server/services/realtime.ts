@@ -522,7 +522,8 @@ export class RealtimeHub {
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     client.receive = (raw, direct) => {
       if (!this.isUsable(client, true)) return;
-      if (client.waiting) { if (client.waiting.length < 100) client.waiting.push(raw); return; }
+      // 화면 번호는 기다리지 않고 받는다. 같은 화면이 다시 붙은 것이면 앞의 연결을 바로 닫아 이어 쓴다.
+      if (client.waiting && !raw.toString().startsWith('{"type":"screen_id"')) { if (client.waiting.length < 100) client.waiting.push(raw); return; }
       // 어떤 메시지든 도착했다면 연결은 살아있다.
       client.lastSeenAt = Date.now();
       if (!client.serviceTokenId && client.lastSeenAt - client.lastActivityPersistedAt >= this.activityPersistIntervalMs) {
