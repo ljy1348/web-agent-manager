@@ -6,19 +6,13 @@ import { siteOf as siteOfHost } from "../../client/public/browser-extension/rule
 // 돈이 나가는 단추로 볼 글자. 삭제나 전송은 묻지 않기로 했다(#346). 내역 보기나 결제 수단 고르기는 뺀다.
 const PAYMENT_LABEL = /(?:결제|구매|주문(?!서|자|\s*[/·])|송금|(?<!아)이체|납부|출금|(?<!고속|급속|무선)충전(?![기식용]|\s*케이블)|후원|기부(?![가-힣]*니)|입찰|매수|매도|환전|決済|購入|注文|支払い?|送金|振込|购买|支付|付款|下单|提交订单|结算|转账)(?!\s*(?:내역|목록|기록|조회|상세|방법|수단|안내|가이드|문의|후기|현황|관리|번호|취소|해지|履歴|方法|记录|历史|方式))|페이(?![가-힣])|\b(?:pay|buy|purchase|checkout|donate|withdraw|top.?up|(?:place|submit|complete|confirm|make|send|process|authorize)\s+(?:an?\s+|your\s+|the\s+|my\s+)?(?:payment|order|bid)|order\s+now|(?:send|transfer)\s+(?:money|funds))\b(?!\s+(?:history|methods?|options?))/gi;
 
-// 페이지 안에서 실행해, 값을 에이전트에게 보이면 안 되는 입력칸인지 본다.
-export function isSecretField(element: Element): boolean {
-  const input = element as HTMLInputElement;
-  if (input.type === "password") return true;
-  const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder].filter(Boolean).join(" ");
-  return /passw|pwd|passcode|otp|one-time|\bpin\b|cvc|cvv|cc-|card.?num|secret|token|api.?key|비밀번호|암호|인증번호|카드번호|주민/i.test(hints);
-}
-
-// 페이지 안에서 실행해, 카드 정보를 넣는 칸인지 본다. 이름표를 골랐으면 그 칸을 본다.
-export function isCardField(element: Element): boolean {
-  const input = ((element as HTMLLabelElement).control ?? element) as HTMLInputElement;
+// 페이지 안에서 실행해, 값을 가려야 하는 입력칸의 종류를 본다. card는 카드 정보, secret은 비밀번호와 인증번호다. followLabel이면 이름표를 골랐을 때 그 칸을 본다.
+export function fieldKind(element: Element, followLabel?: boolean): "card" | "secret" | "" {
+  const input = (followLabel && (element as HTMLLabelElement).control || element) as HTMLInputElement;
+  if (["checkbox", "radio", "submit", "button", "reset", "image"].includes(input.type)) return "";
   const hints = [input.name, input.id, input.getAttribute("autocomplete"), input.getAttribute("aria-label"), input.placeholder, ...[...input.labels ?? []].map((label) => label.textContent)].filter(Boolean).join(" ");
-  return /\bcvc|\bcvv|\bcc-|card.?(?:num|no(?![a-z])|expir|cvc|cvv)|카드\s*번호|유효\s*기간/i.test(hints);
+  if (/cvc|cvv|\bcc-|card.?(?:num|no(?![a-z])|expir)|카드\s*번호|유효\s*기간/i.test(hints)) return "card";
+  return input.type === "password" || /passw|pwd|passcode|otp|one-time|\bpin\b|secret|token|api.?key|비밀번호|암호|인증\s*번호|주민/i.test(hints) ? "secret" : "";
 }
 
 // 비교할 호스트 이름. 같은 곳을 가리키는 다른 표기(끝의 점, IPv4를 담은 IPv6)를 하나로 맞춘다(#303).
@@ -54,9 +48,21 @@ export function paymentWords(labels: readonly string[]): string[] {
   return [...new Set(labels.flatMap((label) => label.match(PAYMENT_LABEL) ?? []).map((word) => word.toLowerCase()))].sort();
 }
 
-// 글에 적힌 금액
-export function amountsIn(text: string): string[] {
-  return [...new Set(text.match(/(?:[₩￦$€£¥￥]|\b(?:KRW|USD|EUR|GBP|JPY|CNY|RMB))\s?\d+(?:[,.]\d+)*|\d+(?:[,.]\d+)*\s?(?:[만천억]?\s?원|달러|円|元|USD|KRW|EUR|GBP|JPY|CNY)|\d{1,3}(?:,\d{3})+/g) ?? [])].sort();
+const AMOUNT = "(?:[₩￦$€£¥￥₹]|\\b[A-Z]{3})\\s?\\d+(?:[,.]\\d+)*|\\d+(?:[,.]\\d+)*\\s?(?:[만천억]*\\s?원|달러|円|元|[€₩]|(?:USD|KRW|EUR|GBP|JPY|CNY)\\b)";
+
+// 승인 카드에 보일 글. 단추 가까이의 글을 보이고, 거기에 금액이 없으면 가장 가까운 금액을 앞에 붙인다.
+export function nearbyText(seen: string): string {
+  const near = seen.slice(-100).trim();
+  if (new RegExp(AMOUNT).test(near)) return near;
+  const amount = [...seen.matchAll(new RegExp(`.{0,20}(?:${AMOUNT})`, "g"))].at(-1)?.[0].trim();
+  return amount ? `${amount} … ${near}` : near;
+}
+
+// 글에 적힌 숫자. 금액의 표기는 다 알 수 없으므로, 저절로 바뀌는 시간과 사람 수만 빼고 모두 본다. 시간은 세 자리까지만 인정해 `12,000 초특가` 같은 금액을 지우지 않는다.
+export function numbersIn(text: string): string[] {
+  const time = /(?<![\d,.])(?:\d+:\d+(?::\d+)?|\d{1,3}\s?(?:초(?!과)|분(?!할)|시간|(?:seconds?|secs?|minutes?|mins?|hours?|hrs?|days?|left)\b)|\d{1,3}(?:시|일(?!시|반)|秒|分(?!期)|時|时|(?:개|석|자리)\s*남))/gi;
+  const people = /\d[\d,]*(?:명(?![세품])|회(?!원)|人(?!民)|名|\s?(?:people|viewers?)\b)/gi;
+  return [...new Set(text.replace(time, " ").replace(people, " ").match(/\d+(?:[,.]\d+)*/g) ?? [])].sort();
 }
 
 // 주소창과 에이전트가 준 주소를 정리한다. 파일과 브라우저 내부 주소, WAM 자신은 열지 않는다.

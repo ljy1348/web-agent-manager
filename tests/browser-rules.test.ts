@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addressOrSearch, amountsIn, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, siteOf } from "../src/server/services/browser-rules";
+import { addressOrSearch, fieldKind, findBrowserExecutable, isLocalPage, isOwnPage, isInternalPage, leadsToBlockedPage, maskSnapshot, nearbyText, normalizeBrowserUrl, numbersIn, paymentWords, siteOf } from "../src/server/services/browser-rules";
 import { parseBrowserInput } from "../src/shared/browser";
 
 const OWN = ["https://wam.example.com", "http://127.0.0.1:14003", "http://192.168.0.5:14003"];
@@ -26,8 +26,12 @@ describe("WAM 브라우저 규칙 (#288, #289)", () => {
   it("돈이 나가는 단추만 알아보고 금액을 읽는다 (#346)", () => {
     for (const label of ["결제하기", "바로 구매", "주문하기", "12,000원 송금", "네이버페이", "Place order", "Buy now", "Pay $12", "Submit your order", "Submit payment", "Make a payment", "Confirm payment", "세금 납부", "提交订单", "今すぐ購入", "お支払い", "立即支付"]) expect(paymentWords([label]).length, label).toBeGreaterThan(0);
     for (const label of ["검색", "로그인", "댓글 삭제", "게시", "보내기", "주문 내역", "주문서 보기", "주문자 이름", "주문/배송조회", "2026 노트북 구매 가이드", "고속충전 보조배터리", "구매 후기", "결제 수단", "고속 충전기", "홈페이지", "아이체험", "Delete repository", "Send", "Payment", "Purchase history", "注文履歴"]) expect(paymentWords([label]), label).toEqual([]);
-    expect(amountsIn("합계 12,000원, 배송비 3,000 원 남은 시간 600초 $9.99")).toEqual(["$9.99", "12,000원", "3,000 원"]);
-    expect(amountsIn("Total KRW 120,000, 상품 12,000 / 2024년 3개")).toEqual(["12,000", "KRW 120,000"]);
+    // 모르는 표기의 금액도 바뀐 것을 알아야 한다. 저절로 바뀌는 시간과 사람 수는 보지 않는다.
+    for (const [before, after] of [["1만 2,000원", "9만 2,000원"], ["3억 5천만원", "9억 5천만원"], ["SGD 120.00", "SGD 920.00"], ["12.50 €", "92.50 €"], ["12,000 분할결제", "92,000 분할결제"], ["12,000일시불", "92,000일시불"], ["12,000 초특가", "92,000 초특가"], ["120,000 min order", "920,000 min order"], ["수량 1개", "수량 9개"]]) expect(numbersIn(before), before).not.toEqual(numbersIn(after));
+    expect(numbersIn("합계 12,000원 남은 시간 600초 03:12 1,234명이 보는 중 5분 전 3개 남음 20 people 2 hours left")).toEqual(["12,000"]);
+    // 약관이 길어 금액이 멀리 있어도 카드에 적는다.
+    expect(nearbyText(`총 결제금액 12,000원 ${"약관에 동의합니다. ".repeat(20)}`)).toMatch(/^총 결제금액 12,000원 … .*동의합니다\.$/);
+    expect(nearbyText("운동화 SGD 89.00 무료 배송")).toBe("운동화 SGD 89.00 무료 배송");
   });
 
   it("비밀 칸의 값은 같은 줄과 아래 줄 모두 가린다", () => {

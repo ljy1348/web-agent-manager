@@ -16,7 +16,7 @@ import type { Notifier } from "./notifier";
 import { BrowserProblems, pageSize, parseDevice, pickElement } from "./browser-inspect";
 import { attachBrowser, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
-import { addressOrSearch, amountsIn, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, isCardField, isSecretField, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, siteOf } from "./browser-rules";
+import { addressOrSearch, fieldKind, findBrowserExecutable, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, nearbyText, normalizeBrowserUrl, numbersIn, paymentWords, siteOf } from "./browser-rules";
 import { countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { isReadOnlyChat } from "./project-profile-launch";
 
@@ -451,7 +451,7 @@ export class ChatBrowserService {
     if (action === "type") {
       const text = typeof params.text === "string" ? params.text : "";
       if (text.length > 20_000) throw new Error("한 번에 20,000자까지 입력할 수 있습니다.");
-      const card = !local && await target.evaluate(isCardField);
+      const card = !local && await target.evaluate(fieldKind, true) === "card";
       // 넣는 것만으로는 돈이 나가지 않으므로, 카드 칸은 채팅과 사이트마다 한 번만 묻는다.
       const allowed = `card ${chatId} ${siteOf(url)}`;
       if (card && !session.allowedSites.has(allowed)) {
@@ -460,8 +460,10 @@ export class ChatBrowserService {
         if (!this.isAuto(chatId)) session.allowedSites.add(allowed);
       }
       return perform(() => target.fill(text, { timeout: ACTION_TIMEOUT_MS, check: async (field) => {
-        if (local || this.isAuto(chatId) || !await field.evaluate(isSecretField) || card && await field.evaluate(isCardField)) return;
-        refused = true; throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
+        // 기다리는 사이 자동 허용이나 카드 허용이 바뀔 수 있어, 넣기 바로 앞에서 다시 본다.
+        const kind = await field.evaluate(fieldKind);
+        if (local || !kind || this.isAuto(chatId) || kind === "card" && session.allowedSites.has(allowed)) return;
+        refused = true; if (kind === "card") throw new Error("카드 정보를 넣어도 되는지 다시 물어야 합니다. 같은 요청을 다시 부르세요."); throw new Error("비밀번호와 인증번호는 사용자가 WAM 브라우저에 직접 입력해야 합니다. 사용자에게 요청하세요.");
       } }));
     }
     if (action === "select") return perform(() => target.selectOption(String(params.text ?? ""), { timeout: ACTION_TIMEOUT_MS }));
@@ -581,7 +583,7 @@ export class ChatBrowserService {
     const snapshot = await page.ariaSnapshot({ mode: "ai", timeout: ACTION_TIMEOUT_MS });
     const refs = [...snapshot.matchAll(/^\s*- (?:textbox|searchbox|combobox|spinbutton)\b.*?\[ref=(\w+)\]/gm)].map((match) => match[1]);
     // 확인하지 못한 칸은 비밀로 본다.
-    const secret = await Promise.all(refs.map((ref) => page.locator(`aria-ref=${ref}`).evaluate(isSecretField, undefined, { timeout: 2_000 }).catch(() => true)));
+    const secret = await Promise.all(refs.map((ref) => page.locator(`aria-ref=${ref}`).evaluate(fieldKind, undefined, { timeout: 2_000 }).then(Boolean, () => true)));
     const masked = maskSnapshot(snapshot, new Set(refs.filter((_, index) => secret[index])));
     const result: AgentBrowserResult = {
       url, title: await page.title(), tabs: [],
@@ -639,13 +641,14 @@ export class ChatBrowserService {
   private async approve(session: Session, chatId: number, url: string, verb: string, read: () => Promise<PressInfo>, press: (accept: (now: PressInfo) => boolean) => Promise<AgentBrowserResult>): Promise<AgentBrowserResult> {
     let info = await read(); let again = false; const { id } = info;
     for (let turn = 0; turn < 3; turn += 1) {
-      const asked = info;
-      if (paymentWords(asked.names).length) {
-        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${asked.label}` }, `${verb} ${id} ${paymentOf(asked)}`, again);
+      const asked = info; let granted: PressInfo | null = null;
+      if (paymentIn(asked).length) {
+        const waiting = await this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: `${verb}: ${cardText(asked)}` }, `${verb} ${id} ${paymentOf(asked)}`, again);
         if (waiting) return waiting;
-        again = true;
+        // 자동 허용으로 지나간 것은 사용자가 허용한 것이 아니다. 누르기 전에 끄면 다시 묻는다.
+        granted = this.isAuto(chatId) ? null : asked; again = granted !== null;
       }
-      try { return await press((now) => { info = now; return (!now.id || now.id === id) && (this.isAuto(chatId) || samePayment(asked, now)); }); } catch (error) {
+      try { return await press((now) => { info = now; return (!now.id || now.id === id) && (!paymentIn(now).length || this.isAuto(chatId) || granted !== null && paymentOf(granted) === paymentOf(now)); }); } catch (error) {
         // 마우스를 올리면 나타난 결제 단추이거나, 그사이 자동 허용이 꺼졌거나, 답하는 동안 상품이나 금액이 바뀌었다. 바뀐 내용으로 다시 묻는다.
         if (!(error instanceof PressRefused) || info.id && info.id !== id) throw error;
       }
@@ -993,7 +996,7 @@ export class ChatBrowserService {
     for (const frame of session.page.frames()) {
       // 비밀번호 없이 인증번호만 넣는 로그인도 있다.
       const focused = await frame.evaluateHandle(() => document.activeElement).catch(() => null);
-      const secret = await focused?.asElement()?.evaluate(isSecretField).catch(() => false);
+      const secret = await focused?.asElement()?.evaluate(fieldKind).catch(() => "");
       await focused?.dispose().catch(() => undefined);
       if (!secret) continue;
       session.loginUntil = Date.now() + LOGIN_FOLLOW_MS;
@@ -1045,7 +1048,7 @@ export class ChatBrowserService {
       projectId, running: true, url: url === "about:blank" ? "" : url, site, signedIn: isSignedIn(session.sites, site),
       tabs: pages.map((page, index) => ({ index, label: siteOf(page.url()) || "새 탭", active: page === session.page })),
       paused: session.paused, agentChatId: session.agentChatId,
-      approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, site: approval.site, summary: approval.summary } : null,
+      approval: approval && !approval.decision && approval.expiresAt > Date.now() ? { id: approval.id, chatId: approval.chatId, chatTitle: approval.chatTitle, kind: approval.kind, ...(approval.lasting ? { lasting: true } : {}), site: approval.site, summary: approval.summary } : null,
       dialog: session.dialog ? { type: session.dialog.dialog.type(), message: session.dialog.dialog.message().slice(0, 1_000) } : null,
       notice: session.notice, device: session.device, problems: this.problems.list(session.page).length, attached: session.launched.attached,
     };
@@ -1265,14 +1268,17 @@ function signalInputs(name: string): void {
   for (const type of ["pointerdown", "keydown", "input"]) window.addEventListener(type, note, { capture: true, passive: true });
 }
 
-// 눌리는 것에 대해 읽은 값. names는 누른 신호가 가는 것들의 이름, what은 무엇을 사는지 견줄 글(단추와 그 앞에 적힌 글, 가려진 것까지), label은 카드에 적을 글이다. id는 고른 요소의 번호다.
-interface PressInfo { names: string[]; what: string; label: string; id: string }
+// 눌리는 것에 대해 읽은 값. names는 누른 신호가 가는 것들의 이름, picks는 칸을 고르거나 글을 쓰는 것이라 누르는 것만으로는 돈이 나가지 않는다는 뜻이다.
+// what은 견줄 글(단추와 그 앞에 적힌 글, 가려진 것까지), seen은 그 앞에 보이는 글, label은 단추의 글이다. id는 고른 요소의 번호다.
+interface PressInfo { names: string[]; picks: boolean; what: string; seen: string; label: string; id: string }
 
-// 무엇에 얼마를 내는지. 남은 시간처럼 바뀌는 숫자는 빼고 금액만 남긴다.
-const paymentOf = ({ names, what }: PressInfo): string => [...paymentWords(names), ...amountsIn(what), what.replace(/[\d,.:]+/g, "")].join(" ");
+const paymentIn = ({ names, picks }: PressInfo): string[] => picks ? [] : paymentWords(names);
 
-// 결제가 아니거나, 허용한 것과 같은 결제인지
-const samePayment = (asked: PressInfo, now: PressInfo): boolean => !paymentWords(now.names).length || paymentWords(asked.names).length > 0 && paymentOf(now) === paymentOf(asked);
+// 무엇에 얼마를 내는지. 숫자는 넓게 보고, 글은 배너처럼 저절로 바뀌는 것이 덜 섞이게 단추 가까이만 본다.
+const paymentOf = (info: PressInfo): string => [...paymentIn(info), ...numbersIn(`${info.names.join(" ")} ${info.what}`), info.what.replace(/[\d,.:]+/g, "").slice(-300)].join(" ");
+
+// 승인 카드에 적을 글
+const cardText = ({ label, seen }: PressInfo): string => { const near = nearbyText(seen); return label + (near && !label.includes(near) ? ` (${near})` : ""); };
 
 // 페이지 안에서 실행한다. 누른 신호는 눌리는 요소와 그 조상에만 가므로 그 이름만 모은다. 조상 안에 있는 다른 단추의 글은 뺀다.
 function pressInfo(element: Element, hit: Element = element): PressInfo {
@@ -1294,6 +1300,11 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
   // 보이는지. slot처럼 상자가 없는 요소는 보이지 않는다고 나오지만 안의 글은 보인다.
   const visible = (node: Element): boolean => getComputedStyle(node).display === "contents" || node.checkVisibility?.() !== false;
   const inside = (node: Element): Iterable<Node> => node.shadowRoot?.childNodes ?? (node instanceof HTMLSlotElement && node.assignedNodes().length ? node.assignedNodes() : node.childNodes);
+  // 금액이나 수량을 적는 칸의 값. 다른 칸의 값은 비밀일 수 있어 읽지 않는다.
+  const entered = (node: Element): string => {
+    const field = node as HTMLInputElement;
+    return node.matches("input:not([type=password], [type=hidden], [type=checkbox], [type=radio]), select") && /금액|수량|합계|총액|가격|amount|price|total|qty|quantity|金額|金额|数量|合計/i.test(`${names(node)} ${field.name} ${field.id}`) ? field.value.slice(0, 40) : "";
+  };
   // 안에 적힌 글. skip에 맞는 것은 빼고, hidden이면 가려진 글도 넣는다.
   const text = (node: Element, skip: string, hidden = false): string => {
     let result = "";
@@ -1305,10 +1316,15 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
       const { display } = getComputedStyle(child);
       if (!hidden && !visible(child)) continue;
       const gap = display === "inline" ? "" : " ";
-      add(`${gap}${names(child) ? ` ${names(child)} ` : ""}${child.matches("select, textarea") ? "" : text(child, skip, hidden)}${gap}`);
+      add(`${gap}${written(child, skip, hidden)}${gap}`);
       if (result.length > 8_000) break;
     }
     return result.slice(0, 8_000);
+  };
+  // 요소 하나의 이름, 적은 금액, 안에 적힌 글
+  const written = (node: Element, skip: string, hidden: boolean): string => {
+    const name = names(node); const value = entered(node);
+    return `${name ? ` ${name} ` : ""}${value ? ` ${value} ` : ""}${node.matches("select, textarea") ? "" : text(node, skip, hidden)}`;
   };
   const said = (node: Element): string[] => [clean(text(node, controls)), names(node)].filter(Boolean);
   // 초점만 받는 상자는 누르는 것인지 알 수 없다. 안에서 진짜 단추를 눌렀으면 보지 않고, 아니면 직접 적힌 글만 본다.
@@ -1317,27 +1333,25 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
   // 마우스를 올리면 글이 바뀌는 단추는 바뀌기 전의 글을 가려 둔다.
   if (main.matches("button, a, [role=button], [role=link], [role^=menuitem]")) parts.push(clean(text(main, controls, true)));
   // 단추 앞에 적힌 글을 가까운 것부터 모은다. 상품과 합계는 대개 단추 앞에 있다. 다른 단추의 이름은 이 단추가 하는 일로 잘못 읽히므로 뺀다.
-  const buttons = "button, [role=button], [role^=menuitem], [role=tab], select, script, style, template, noscript";
+  const buttons = "button, [role=button], [role^=menuitem], [role=tab], script, style, template, noscript";
   const ahead = (limit: number, hidden: boolean): string => {
     let result = "";
     for (let node = main, box = up(node); box && result.length < limit; node = box, box = up(node)) {
       const items = [...inside(box)];
       for (let index = items.indexOf(node) - 1; index >= 0 && result.length < limit; index -= 1) {
         const item = items[index];
-        const said = item instanceof Text ? item.data : item instanceof Element && !item.matches(buttons) && (hidden || visible(item)) ? `${names(item)} ${text(item, buttons, hidden)}` : "";
+        const said = item instanceof Text ? item.data : item instanceof Element && !item.matches(buttons) && (hidden || visible(item)) ? written(item, buttons, hidden) : "";
         result = clean(`${said} ${result}`);
       }
     }
     return result.slice(-limit);
   };
-  const nearby = ahead(100, false);
   let label = "";
   for (const part of parts) if (!label.includes(part)) label += ` ${part}`;
   // 칸에 글을 쓰거나 결제 수단, 약관을 고르는 것으로는 돈이 나가지 않는다.
   const picks = (labelled ?? main).matches("input:not([type=submit], [type=button], [type=image], [type=reset]), textarea, select, [role=radio], [role=checkbox], [role=tab]");
   return {
-    names: picks ? [] : parts.filter(Boolean), what: `${ahead(2_000, true)} ${clean(text(main, "script", true))}`, id: "",
-    label: label.trim().slice(0, 90) + (nearby && !label.includes(nearby) ? ` (${nearby})` : ""),
+    names: parts, picks, what: `${ahead(2_000, true)} ${clean(text(main, "script", true))}`, seen: ahead(2_000, false), label: label.trim().slice(0, 90), id: "",
   };
 }
 
@@ -1365,7 +1379,8 @@ async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
   // 창에 초점이 없으면 키가 닿는 순간 초점이 옮겨 갈 수 있다.
   await page.wake();
   const focused = await page.focused();
-  if (!focused) return { names: [], what: "", id: "본문", label: "본문" };
+  const nothing = { names: [], picks: false, what: "", seen: "" };
+  if (!focused) return { ...nothing, id: "본문", label: "본문" };
   try {
     const kind = await focused.evaluate(focusKind); const all: PressInfo[] = [];
     for (let target: ElementHandle | null; all.length < 20 && (target = await focused.find(keyTarget, all.length));) {
@@ -1374,9 +1389,10 @@ async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
     if (!all.length) throw new Error(SCREEN_CHANGED);
     const targets = all.slice(1); const id = all.map((item) => item.id).join(" ");
     // 글 칸의 Space는 글자를 넣을 뿐이다.
-    if (key === "Space" && (kind === "line" || kind === "text")) return { names: [], what: "", id, label: "글 입력" };
+    if (key === "Space" && (kind === "line" || kind === "text")) return { ...nothing, id, label: "글 입력" };
     // 한 줄 칸의 이름은 무엇을 적는지일 뿐, 실행되는 것은 고른 항목이나 제출 단추다.
     const used = targets.length && kind === "line" ? targets : all;
-    return { names: used.flatMap((item) => item.names), what: used.map((item) => item.what).join(" "), id, label: used.map((item) => item.label).join(", ") };
+    // 제출 단추가 없는 한 줄 칸의 Enter는 페이지가 처리하므로, 칸의 이름으로 짐작한다.
+    return { names: used.flatMap((item) => item.picks && kind !== "line" ? [] : item.names), picks: false, what: used.map((item) => item.what).join(" "), seen: used.at(-1)!.seen, id, label: used.map((item) => item.label).join(", ") };
   } finally { await focused.dispose(); }
 }
