@@ -419,11 +419,11 @@ export class ChatBrowserService {
     await target.evaluate(() => true, undefined, { timeout: 2_000 }).catch(() => { throw new Error("그 요소가 화면에 없습니다. 화면을 다시 읽어 주세요."); });
     if (action === "click") {
       if (local) return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS }));
-      const info = await target.readPress(pressInfo, { timeout: ACTION_TIMEOUT_MS });
+      const info = await target.readPress(readPressInfo, { timeout: ACTION_TIMEOUT_MS });
       const waiting = await this.requireRiskApproval(session, chatId, url, info, `누르기: ${info.label}`);
       if (waiting) return waiting;
       // 승인을 기다리는 동안 페이지가 스스로 바뀌면 다른 것을 누르게 된다.
-      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: pressInfo, accept: sameTarget(info) } }));
+      return perform(() => target.click({ timeout: ACTION_TIMEOUT_MS, expected: { read: readPressInfo, accept: sameTarget(info) } }));
     }
     if (action === "type") {
       const text = typeof params.text === "string" ? params.text : "";
@@ -594,12 +594,13 @@ export class ChatBrowserService {
 
   private async requireRiskApproval(session: Session, chatId: number, url: string, info: PressInfo, summary: string): Promise<AgentBrowserResult | null> {
     if (!needsApproval(info)) return null;
-    return this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: summary.slice(0, 200) });
+    return this.askUser(session, { chatId, kind: "action", site: siteOf(url), summary: summary.slice(0, 200) }, crypto.createHash("sha256").update(JSON.stringify([info.key, info.scope])).digest("hex"));
   }
 
   // 허용되면 null을, 아직이거나 거절되면 에이전트에게 돌려줄 답을 준다.
-  private async askUser(session: Session, request: Omit<BrowserApproval, "id">): Promise<AgentBrowserResult | null> {
-    const signature = JSON.stringify(request);
+  // 설명은 짧게 줄인 글이라, 무엇을 허용했는지는 target으로 구별한다. 나중에 같은 요청을 다시 불러도 대상이 다르면 새로 묻는다.
+  private async askUser(session: Session, request: Omit<BrowserApproval, "id">, target = ""): Promise<AgentBrowserResult | null> {
+    const signature = JSON.stringify([request, target]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
     const stale = Boolean(waiting?.look && waiting.signature === signature && !await this.sameLook(session, waiting.look));
@@ -1203,7 +1204,7 @@ function signalInputs(name: string): void {
 interface PressInfo {
   // 위험한지: 누른 신호가 가는 것들의 이름. 하나씩 따로 본다. nameless는 눌리는 단추 자체에 이름이 없다는 뜻이다.
   names: string[]; nameless: boolean;
-  // 같은 것인지: key는 눌리는 단추, scope는 그 단추가 속한 카드나 행까지의 글이다.
+  // 같은 것인지: key는 눌리는 단추, scope는 그 단추가 속한 카드나 목록의 항목까지의 글이다.
   key: string; scope: string;
   // 사용자에게 보여 줄 설명
   label: string;
@@ -1216,12 +1217,12 @@ const needsApproval = (info: PressInfo): boolean => info.nameless || info.names.
 const sameTarget = (before: PressInfo) => (now: PressInfo): boolean => now.key === before.key && (needsApproval(before) ? now.scope === before.scope : !needsApproval(now));
 
 // 페이지 안에서 실행한다. 누른 신호는 눌리는 요소와 그 조상에만 가므로 그 이름만 모은다. 조상 안에 있는 다른 단추의 글은 뺀다.
-function pressInfo(element: Element, hit: Element = element): PressInfo {
-  const buttons = "button, input, select, textarea, [role=button], [role^=menuitem], [role=tab], [role=switch], [role=checkbox], [role=radio]";
-  const controls = `${buttons}, a, label, summary, [onclick], [role=link], [role=option], [role=treeitem]`;
+function pressInfo(element: Element, hit: Element = element, secret: (node: Element) => boolean): PressInfo {
+  const controls = "button, input, select, textarea, [role=button], [role^=menuitem], [role=tab], [role=switch], [role=checkbox], [role=radio], a, label, summary, [onclick], [role=link], [role=option], [role=treeitem]";
   const pointer = (node: Element): boolean => getComputedStyle(node).cursor === "pointer";
+  const up = (node: Element): Element | null => node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null);
   const path: Element[] = [];
-  for (let node: Element | null = hit; node && node !== document.body && node !== document.documentElement; node = node.assignedSlot ?? node.parentElement ?? ((node.getRootNode() as ShadowRoot).host ?? null)) path.push(node);
+  for (let node: Element | null = hit; node && node !== document.body && node !== document.documentElement; node = up(node)) path.push(node);
   const control = path.find((node) => node.matches(controls));
   const main = control ?? path.filter(pointer).at(-1) ?? hit;
   const labelled = hit.closest("label")?.control;
@@ -1232,41 +1233,60 @@ function pressInfo(element: Element, hit: Element = element): PressInfo {
     return clean([node.getAttribute("aria-label"), ...(node.getAttribute("aria-labelledby") ?? "").split(/\s+/).filter(Boolean).map((id) => root.getElementById?.(id)?.textContent), ...[...input.labels ?? []].map((label) => label.textContent),
       node.getAttribute("title"), node.getAttribute("alt"), node.getAttribute("placeholder"), ["submit", "button", "reset"].includes(input.type) ? input.value : ""].filter(Boolean).join(" "));
   };
-  // 안에 적힌 글. skip에 맞는 다른 단추는 빼고, hidden이면 가려진 글도 넣는다.
-  const text = (node: Element, skip: string, hidden: boolean): string => {
+  // 안에 적힌 글. own이면 다른 단추의 글을 빼고, 아니면 단추의 글과 입력칸의 값까지 넣는다. hidden이면 가려진 글도 넣는다.
+  const text = (node: Element, own: boolean, hidden: boolean): string => {
     const children = node.shadowRoot?.childNodes ?? (node instanceof HTMLSlotElement && node.assignedNodes().length ? node.assignedNodes() : node.childNodes);
     let result = "";
     for (const child of children) {
       if (child instanceof Text) result += child.data;
-      if (!(child instanceof Element) || /^(?:script|style|template|noscript)$/i.test(child.tagName) || child.matches(skip) || !hidden && child.checkVisibility?.() === false) continue;
-      const gap = getComputedStyle(child).display === "inline" ? "" : " "; const own = names(child);
-      result += gap + (own ? ` ${own} ` : "") + text(child, skip, hidden) + gap;
+      if (!(child instanceof Element) || /^(?:script|style|template|noscript)$/i.test(child.tagName) || own && child.matches(controls)) continue;
+      const { display } = getComputedStyle(child); const field = child as HTMLInputElement;
+      // slot처럼 상자가 없는 요소는 보이지 않는다고 나오지만 안의 글은 보인다.
+      if (!hidden && display !== "contents" && child.checkVisibility?.() === false) continue;
+      const value = !own && child.matches("input, textarea, select") && !["hidden", "submit", "button", "reset", "checkbox", "radio", "file"].includes(field.type) && !secret(child) ? field.value : "";
+      const gap = display === "inline" ? "" : " ";
+      result += `${gap}${[names(child), value].filter(Boolean).map((item) => ` ${item} `).join("")}${child.matches("select, textarea") && !own ? "" : text(child, own, hidden)}${gap}`;
       if (result.length > 5_000) break;
     }
     return result.slice(0, 5_000);
   };
-  const said = (node: Element): string[] => [clean(text(node, controls, false)), names(node)].filter(Boolean);
+  const said = (node: Element): string[] => [clean(text(node, true, false)), names(node)].filter(Boolean);
+  // 견줄 때는 띄어쓰기를 보지 않고 가려진 글까지 넣는다. 마우스를 올려 설명이 보이는 것은 바뀐 것이 아니다.
+  const whole = (node: Element): string => `${names(node)} ${text(node, false, true)}`.replace(/\s+/g, "");
   // 초점만 받는 상자는 누르는 것인지 알 수 없다. 안에서 진짜 단추를 눌렀으면 보지 않고, 아니면 직접 적힌 글만 본다.
   const boxes = control ? [] : path.filter((node) => !pressed.includes(node) && node.matches("[tabindex]:not([tabindex='-1'])"));
   const parts = [...pressed.flatMap(said), ...boxes.flatMap((node) => [names(node), clean([...node.childNodes].map((child) => child instanceof Text ? child.data : "").join(" "))])].filter(Boolean);
-  // 단추가 속한 행. 목록이 바뀌면 같은 단추가 다른 항목의 것이 된다. 표시가 없는 목록은 같은 모양이 나란히 있는 것으로 알아본다.
-  const around = (node: Element): string => clean(text(node, buttons, true));
-  const twin = (node: Element): boolean => Boolean(node.getAttribute("class")) && !node.matches("[role=tabpanel]") && [...node.parentElement?.children ?? []].some((other) => other !== node && other.tagName === node.tagName && other.getAttribute("class") === node.getAttribute("class")) && around(node).length <= 500;
+  // 단추가 속한 항목. 목록이 바뀌면 같은 단추가 다른 항목의 것이 된다. 같은 단추가 또 있으면 그것을 품지 않는 가장 큰 조상이 항목이다.
+  // 하나뿐인 단추까지 이렇게 찾으면 옆에서 도는 시계만으로도 바뀐 것이 되므로, 그때는 행이나 창이라는 표시가 있거나 같은 모양이 나란히 있을 때만 본다.
+  const every = (root: ParentNode): Element[] => [...root.querySelectorAll("*")].flatMap((node) => node.shadowRoot ? [node, ...every(node.shadowRoot)] : [node]);
+  const sign = (node: Element): string => whole(node) || node.innerHTML.slice(0, 2_000);
+  const mine = sign(main);
+  const meet = (node: Element): number => { for (let at: Element | null = node; at; at = up(at)) { const index = path.indexOf(at); if (index >= 0) return index; } return path.length; };
+  const same = every(document).filter((node) => node.tagName === main.tagName && node.textContent === main.textContent && !path.includes(node) && !main.contains(node) && (!control || node.matches(controls)) && node.checkVisibility?.() !== false && sign(node) === mine);
   const outer = path.slice(path.indexOf(main) + 1);
-  const row = outer.find((node) => (node.matches("tr, li, article, [role=row], [role=listitem], [role=article]") || twin(node)) && around(node));
+  // 마우스를 올린 행에는 클래스가 더 붙기도 하므로, 한쪽의 클래스가 다른 쪽에 모두 있으면 같은 모양으로 본다.
+  const twin = (node: Element, other: Element): boolean => { const [a, b] = [[...node.classList], [...other.classList]]; return other !== node && other.tagName === node.tagName && a.length > 0 && b.length > 0 && (a.every((name) => b.includes(name)) || b.every((name) => a.includes(name))); };
+  const alike = same.length ? path[Math.min(...same.map(meet)) - 1]
+    : outer.find((node) => !node.matches("[role=tabpanel]") && [...node.parentElement?.children ?? []].some((other) => twin(node, other)) && clean(text(node, true, false)) && whole(node).length <= 500);
+  const marked = outer.filter((node) => node.matches("tr, li, article, dialog, [role=row], [role=listitem], [role=article], [role=dialog], [role=alertdialog]") && whole(node).length <= (node.matches("tr, [role=row]") ? 3_000 : 500)).at(-1);
+  // 너무 크면 항목이 아니라 멀리 떨어진 같은 이름의 단추다.
+  const item = outer.filter((node) => node === marked || node === alike && whole(node).length <= 3_000).at(-1);
+  const around = outer.filter((node) => pressed.includes(node) && whole(node).length <= 3_000);
   const nameless = !said(control ?? element).length;
   let label = nameless ? "이름 없는 항목" : "";
   for (const part of parts) if (!label.includes(part)) label += ` ${part}`;
-  const near = row ?? outer.filter((node) => pressed.includes(node)).at(-1);
-  const place = near ? clean(text(near, buttons, false)) : "";
-  // 마우스를 올려 설명이 보이는 것은 바뀐 것으로 보지 않는다. 그래서 가려진 글까지 견주고, 단추 안의 어느 조각에 닿았는지는 보지 않는다.
+  const near = item ?? around.at(-1); const place = near ? clean(`${names(near)} ${text(near, false, false)}`) : "";
   return {
     names: parts, nameless,
     key: clean(`${main.tagName} ${names(main)} ${main.textContent ?? ""}`).slice(0, 5_000),
-    scope: [...new Set([main, ...outer.filter((node) => pressed.includes(node)), ...(labelled ? [labelled] : []), ...(row ? [row] : [])])].map((node) => `${names(node)} ${text(node, buttons, true)}`.replace(/\s+/g, "")).join("|").slice(0, 20_000),
-    label: label.trim().slice(0, 130) + (place && !label.includes(place) ? ` (${place.slice(0, 60)})` : ""),
+    // 단추 안의 어느 조각에 닿았는지는 보지 않는다.
+    scope: [...new Set([main, ...around, ...(labelled ? [labelled] : []), ...(item ? [item] : [])])].map(whole).join("|"),
+    label: label.trim().slice(0, 100) + (place && !label.includes(place) ? ` (${place.slice(0, 90)})` : ""),
   };
 }
+
+// 페이지에서 돌 때는 바깥 함수를 쓸 수 없어, 비밀 칸을 가리는 함수를 함께 보낸다.
+const readPressInfo = { toString: () => `(element, hit) => (${inPage(pressInfo)})(element, hit, ${inPage(isSecretField)})` } as unknown as (element: Element, hit?: Element) => PressInfo;
 
 // 페이지 안에서 실행한다. 초점이 있는 곳에서 키를 누르면 실행될 수 있는 것을 하나씩 준다. 0은 초점이 있는 요소, 그다음은 메뉴에서 고른 항목과 양식의 제출 단추다.
 function keyTarget(element: Element, index: number): Element | null {
@@ -1294,7 +1314,7 @@ async function readKeyTarget(page: Page, key: string): Promise<PressInfo> {
   try {
     const kind = await focused.evaluate(focusKind); const all: PressInfo[] = [];
     for (let target: ElementHandle | null; all.length < 20 && (target = await focused.find(keyTarget, all.length));) {
-      try { all.push(await target.evaluate(pressInfo as (element: Element) => PressInfo)); } finally { await target.dispose(); }
+      try { all.push(await target.evaluate(readPressInfo as (element: Element) => PressInfo)); } finally { await target.dispose(); }
     }
     if (!all.length) throw new Error(SCREEN_CHANGED);
     const [own, ...targets] = all; const keys = all.map((item) => item.key).join(" ");

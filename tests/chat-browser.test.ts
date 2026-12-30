@@ -65,6 +65,19 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       if (request.url === "/fields") return void response.end(`<title>칸</title><input id="sum" aria-label="금액" value="-100" onbeforeinput="event.preventDefault()"><input id="key" aria-label="열쇠" onfocus="this.type='password'">`);
       // 항목마다 삭제 단추가 있는 목록. 하나는 표, 하나는 표시 없는 상자, 하나는 누를 수 있는 카드다.
       if (request.url === "/rows") return void response.end(`<title>그대로</title><table><tr><td><a href="#">표 가</a></td><td><button aria-label="표에서 삭제">삭제</button></td></tr></table><div class="r"><b>상자 가</b><p><button aria-label="상자에서 삭제">삭제</button></p></div><div class="r"><b>상자 나</b><p><button>수정</button></p></div><div onclick="1" style="cursor:pointer"><a href="#">카드 가</a><button aria-label="카드에서 삭제">삭제</button></div><script>document.addEventListener("click", (event) => { const row = event.target.closest("tr,.r,[onclick]"); document.title = "삭제됨 " + row.querySelector("a,b").textContent; })</script>`);
+      // 항목마다 같은 이름의 단추가 있는 여러 모양의 목록. .w에는 항목 이름, .x에는 누를 단추가 있다.
+      if (request.url === "/shapes") return void response.end(`<title>그대로</title><p id="clock">0</p><div id="lists">${([
+        ["td", "<table>", (n: string) => `<tr><td class="p">1</td><td class="p"><a href="#" class="w">${n}</a></td><td class="p"><a href="#">수정</a> <a href="#" class="x">삭제</a></td></tr>`],
+        ["감싼 단추", "", (n: string) => `<div class="line"><span class="w">${n}</span><div><div class="i"><button>수정</button></div><div class="i"><button class="x">삭제</button></div></div></div>`],
+        ["동작 목록", "", (n: string) => `<div class="card"><h3 class="w">${n}</h3><ul><li><a href="#">수정</a></li><li><a href="#" class="x">삭제</a></li></ul></div>`],
+        ["가격 옆", "", (n: string) => `<div class="line"><b class="w">${n}</b><div class="cell">12,000원 <button class="x">환불</button></div></div>`],
+        ["이름이 단추", "", (n: string) => `<div class="line"><button class="w">${n}</button><button class="x">삭제</button></div>`],
+        ["이름이 입력칸", "<table>", (n: string) => `<tr><td><input class="w" value="${n}"></td><td><button class="x">삭제</button></td></tr>`],
+        ["아이콘", "", (n: string) => `<div><p class="w">${n}</p><div><button><svg width="9" height="9"><circle r="1"/></svg></button><button class="x"><svg width="9" height="9"><rect/></svg></button></div></div>`],
+        ["긴 이름", "", (n: string) => `<div class="line"><p class="w">${"같은 앞부분 ".repeat(20)}${n}</p><button class="x">삭제</button></div>`],
+      ] as Array<[string, string, (n: string) => string]>).map(([id, open, row]) => `<section id="${id}">${open}${row("항목 가")}${row("항목 나")}${open ? "</table>" : ""}</section>`).join("")}</div><script>setInterval(() => { clock.textContent = Date.now(); }, 100); document.addEventListener("click", (event) => { const hit = event.target.closest(".x"); if (hit) document.title = "눌림"; event.preventDefault(); })</script>`);
+      if (request.url === "/hover") return void response.end(`<title>그대로</title><div class="r"><b>항목 가</b><button id="go" title="바로 삭제합니다" onclick="document.title='눌림'">삭제</button></div><div class="r"><b>항목 나</b><button>삭제</button></div><script>const row = document.querySelector(".r"); row.onmouseenter = () => { row.classList.add("on"); go.removeAttribute("title"); go.insertAdjacentHTML("beforeend", "<i> 설명</i>"); }; row.onmouseleave = () => { row.classList.remove("on"); go.title = "바로 삭제합니다"; go.querySelector("i").remove(); }</script>`);
+      if (request.url === "/parts") return void response.end(`<title>그대로</title><script>customElements.define("x-button", class extends HTMLElement { connectedCallback() { this.attachShadow({ mode: "open" }).innerHTML = "<button><slot></slot></button>"; } })</script>${["다음", "<span>이전</span>", "글 삭제"].map((name, index) => `<x-button id="b${index}" onclick="document.title='눌림${index}'">${name}</x-button>`).join("")}`);
       if (request.url === "/icons") return void response.end(`<title>그대로</title><article onclick="1" style="cursor:pointer"><h2>여름 여행 사진</h2><button id="bin" onclick="document.title='지워짐'"><svg width="20" height="20"></svg></button></article><button aria-label="Share" onclick="document.title='공유됨'">Shared with 3</button><div role="tablist"><button role="tab" id="orders">주문 내역</button></div><div role="tabpanel" tabindex="0" aria-labelledby="orders"><button onclick="document.title='넘김'">다음 쪽</button><input placeholder="검색어" onfocus="document.title='검색칸'"></div>`);
       if (request.url === "/menu") return void response.end(`<title>그대로</title><div id="menu" role="menu" tabindex="0" aria-label="옵션" aria-activedescendant="m1"><div role="menuitem" id="m0">수정</div><div role="menuitem" id="m1">프로젝트 삭제</div></div><div id="plain" role="menu" tabindex="0" aria-label="옵션"><div role="menuitem">프로젝트 삭제</div></div><input id="palette" aria-label="명령" aria-activedescendant="p1"><div role="listbox"><div role="option" id="p0">설정 열기</div><div role="option" id="p1">저장소 삭제</div></div><form onsubmit="return false"><button>파일 첨부</button><textarea id="chat" aria-label="내용"></textarea><button>보내기</button></form><form onsubmit="document.title='찾음';return false"><input id="find" aria-label="주문 번호"><button>조회</button></form><script>document.addEventListener("keydown", (event) => { if (event.key === "Enter" && event.target.id !== "find") document.title = "실행됨"; })</script>`);
       if (request.url === "/range") return void response.end(`<title>막대</title><body style="margin:0"><input type="range" min="0" max="100" style="position:absolute;left:0;top:10px;width:400px;height:20px;margin:0">`);
@@ -218,6 +231,45 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
       if (changed) await write("다른 항목"); service.decide(1, last().approval!.id, true, 1);
       if (changed) { expect(await act).toContain("바뀌"); expect(await page.title()).not.toContain("다른 항목"); await write(item); } else expect(await act).toBe(`삭제됨 ${item}`);
     }
+  }, 60_000);
+
+  // 시험 화면의 요소를 읽기 결과의 번호로 바꾼다.
+  const refAt = async (page: any, selector: string, inside = false): Promise<string> => {
+    const { handle, frame } = await page.locator(selector).resolve(2_000); const target = inside ? await handle.find((el: Element) => el.shadowRoot!.querySelector("button")) : handle;
+    const { node } = await target.session.send("DOM.describeNode", { objectId: target.objectId }); return page.refOf(frame, node.backendNodeId);
+  };
+  const allow = async (kind: "site" | "action", yes = true): Promise<string> => { await until(() => last().approval?.kind === kind); const { id, summary } = last().approval!; service.decide(1, id, yes, 1); return summary; };
+
+  outside("목록의 모양과 상관없이 허용한 항목이 바뀌면 누르지 않고, 그대로면 누른다 (#342)", async () => {
+    await service.agentOpen(1, `${external}/shapes`); const { page } = (service as any).sessions.get(1); let site = true;
+    for (const shape of await page.evaluate(() => [...document.querySelectorAll("section")].map((item) => item.id))) for (const changed of [true, false]) {
+      await page.evaluate(() => { document.title = "그대로"; }); await service.agentRead(1, false);
+      const act = service.agentAct(1, { action: "click", ref: await refAt(page, `section[id="${shape}"] .x`) }).then((result: any) => result.title, (error: Error) => error.message);
+      if (site) { await allow("site"); site = false; }
+      await until(() => last().approval?.kind === "action"); if (shape !== "긴 이름") expect(last().approval!.summary, shape).toContain("항목 가");
+      if (changed) await page.evaluate((id: string) => { const name: any = document.getElementById(id)!.querySelector(".w"); if (name.matches("input")) name.value = "다른 것"; else name.textContent = `${name.textContent} 다른 것`; }, shape);
+      await allow("action"); expect(await act, shape).toEqual(changed ? expect.stringContaining("바뀌") : "눌림");
+      if (changed) { expect(await page.title(), shape).toBe("그대로"); await page.evaluate((id: string) => { const name: any = document.getElementById(id)!.querySelector(".w"); if (name.matches("input")) name.value = "항목 가"; else name.textContent = name.textContent.replace(" 다른 것", ""); }, shape); }
+    }
+  }, 120_000);
+
+  outside("늦게 허용해도 허용한 항목에만 쓰고, 다른 항목이면 다시 묻는다 (#342)", async () => {
+    await service.agentOpen(1, `${external}/shapes`); const { page } = (service as any).sessions.get(1); const session = (service as any).sessions.get(1);
+    const [first, second] = [await refAt(page, `section[id="긴 이름"] .x`), await refAt(page, `section[id="긴 이름"] > :last-child .x`)]; const click = (id: string) => service.agentAct(1, { action: "click", ref: id });
+    const act = click(first); await allow("site"); await until(() => last().approval?.kind === "action"); const { id } = last().approval!;
+    // 기다리는 시간이 끝나 먼저 돌아간 뒤에 허용했다.
+    for (const settle of session.approval.settle.splice(0)) settle(); expect(await act).toMatchObject({ status: "waiting_for_user" });
+    service.decide(1, id, true, 1); const other = click(second); await until(() => last().approval && last().approval!.id !== id); await allow("action", false); expect(await other).toMatchObject({ status: "denied" });
+    const again = click(first); await until(() => last().approval?.kind === "action"); const later = last().approval!.id; for (const settle of session.approval.settle.splice(0)) settle(); await again;
+    service.decide(1, later, true, 1); expect((await click(first) as any).title).toBe("눌림");
+  }, 60_000);
+
+  outside("마우스를 올리면 바뀌는 행도 한 번 허용하면 누르고, 웹 컴포넌트의 단추도 이름대로 다룬다 (#342)", async () => {
+    await service.agentOpen(1, `${external}/hover`); let { page } = (service as any).sessions.get(1);
+    const act = service.agentAct(1, { action: "click", ref: await refAt(page, "#go") }); await allow("site"); expect(await allow("action")).toContain("항목 가"); expect((await act as any).title).toBe("눌림");
+    await service.agentOpen(1, `${external}/parts`); ({ page } = (service as any).sessions.get(1));
+    for (const index of [0, 1]) expect((await service.agentAct(1, { action: "click", ref: await refAt(page, `#b${index}`, true) }) as any).title).toBe(`눌림${index}`);
+    const risky = service.agentAct(1, { action: "click", ref: await refAt(page, "#b2", true) }); expect(await allow("action", false)).toContain("글 삭제"); expect(await risky).toMatchObject({ status: "denied" });
   }, 60_000);
 
   outside("이름 없는 단추와 이름표만 위험한 단추는 묻고, 탭 이름 때문에는 묻지 않는다 (#342)", async () => {

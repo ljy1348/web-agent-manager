@@ -476,20 +476,33 @@ export class CdpLocator {
   }
 
   // 누르면 무엇이 눌리는지 읽는다. 큰 상자를 고르면 그 가운데에 있는 단추가 눌리므로, 고른 요소와 눌리는 요소를 함께 본다.
+  // 누를 때와 같은 상태를 보도록 마우스를 올린 뒤에 읽는다.
   async readPress<T>(read: PressReader<T>, options?: { timeout?: number }): Promise<T> {
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
-    try { return (await this.reach(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS), read)).value; } finally { await handle.dispose(); }
+    try { return (await this.aim(handle, frame, Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS), read)).value; } finally { await handle.dispose(); }
   }
 
   // 요소를 화면에 보이게 하고 누를 자리를 정한다. 다른 요소가 덮고 있으면 비켜날 때까지 기다리고, 끝내 가려져 있으면 오류를 낸다.
-  private async reach<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
+  private async reach(handle: CdpElementHandle, frame: CdpFrame, deadline: number): Promise<Point> {
     await this.page.waitForPaint(frame);
     while (true) {
       await handle.evaluate((el) => { el.scrollIntoView({ block: "center", inline: "center", behavior: "instant" }); });
-      const target = await this.page.clickTarget(handle, frame, read);
-      if (target) return target;
+      const target = await this.page.clickTarget(handle, frame, () => null);
+      if (target) return target.point;
       if (Date.now() >= deadline) throw new Error("그 자리를 다른 요소가 가리고 있거나 화면에 보이지 않아 누르지 않았습니다. 화면을 다시 읽어 주세요.");
       await sleep(100);
+    }
+  }
+
+  // 요소에 마우스를 올리고, 거기서 무엇이 눌리는지 읽는다. 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 자리가 멈출 때까지 본다.
+  private async aim<T>(handle: CdpElementHandle, frame: CdpFrame, deadline: number, read: PressReader<T>): Promise<ClickTarget<T>> {
+    while (true) {
+      const point = await this.reach(handle, frame, deadline);
+      await this.page.mouse.move(point.x, point.y);
+      await sleep(50 + Math.floor(Math.random() * 40));
+      const now = await this.page.clickTarget(handle, frame, read);
+      if (now && Math.abs(now.point.x - point.x) < 1 && Math.abs(now.point.y - point.y) < 1) return { point, value: now.value };
+      if (Date.now() >= deadline) throw new Error("그 자리가 계속 움직이거나 가려져 누르지 않았습니다. 화면을 다시 읽어 주세요.");
     }
   }
 
@@ -498,24 +511,11 @@ export class CdpLocator {
     const deadline = Date.now() + (options?.timeout ?? DEFAULT_TIMEOUT_MS); const { expected } = options ?? {};
     const { handle, frame } = await this.resolve(options?.timeout ?? DEFAULT_TIMEOUT_MS);
     try {
-      while (true) {
-        const { point } = await this.reach(handle, frame, deadline, () => null);
-        await this.page.mouse.move(point.x, point.y);
-        await sleep(50 + Math.floor(Math.random() * 40));
-        // 마우스를 올리면 메뉴가 열리거나 자리가 바뀌는 페이지가 있어 누르기 바로 앞에서 다시 본다.
-        const now = await this.page.clickTarget<T | null>(handle, frame, expected?.read ?? (() => null));
-        if (now) {
-          const steady = Math.abs(now.point.x - point.x) < 1 && Math.abs(now.point.y - point.y) < 1;
-          if (expected && !expected.accept(now.value as T)) throw new Error("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요.");
-          if (steady) {
-            await this.page.mouse.down(point.x, point.y);
-            await sleep(50 + Math.floor(Math.random() * 40));
-            await this.page.mouse.up(point.x, point.y);
-            return;
-          }
-        }
-        if (Date.now() >= deadline) throw new Error("그 자리가 계속 움직이거나 가려져 누르지 않았습니다. 화면을 다시 읽어 주세요.");
-      }
+      const { point, value } = await this.aim<T | null>(handle, frame, deadline, expected?.read ?? (() => null));
+      if (expected && !expected.accept(value as T)) throw new Error("누르려던 자리의 내용이 바뀌어 누르지 않았습니다. 화면을 다시 읽어 주세요.");
+      await this.page.mouse.down(point.x, point.y);
+      await sleep(50 + Math.floor(Math.random() * 40));
+      await this.page.mouse.up(point.x, point.y);
     } finally { await handle.dispose(); }
   }
 
@@ -980,7 +980,7 @@ export class CdpPage extends EventEmitter {
     const [wanted, hit] = await Promise.all([node.backendNodeId, found].map((backendNodeId) => session.send<{ object: { objectId: string } }>("DOM.resolveNode", { backendNodeId }).then(({ object }) => new CdpElementHandle(frame, object.objectId, session))));
     try {
       // 눌리는 요소가 맞는지와 그 이름을 한 번에 본다. 고른 요소 안의 틀에 있는 것이 눌리면 환경이 달라 견줄 수 없으므로, 그 요소는 번호로 직접 골라야 한다.
-      const seen = await session.send<{ result?: { value?: { value: T } | null } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(hit) { return (${pressesTarget.toString()})(this, hit) ? { value: (${inPage(read)})(this, hit) } : null; }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value, () => null);
+      const seen = await session.send<{ result?: { value?: { value: T } | null } }>("Runtime.callFunctionOn", { objectId: wanted.objectId, functionDeclaration: `function(found) { const hit = (${inPage(landedOn)})(this, found); return (${inPage(pressesTarget)})(this, hit) ? { value: (${inPage(read)})(this, hit) } : null; }`, arguments: [{ objectId: hit.objectId }], returnByValue: true }).then(({ result }) => result?.value, () => null);
       if (!seen) return null;
       let clear = true;
       const [point] = await this.toScreen(frame, [center], async (root, owner, at) => { if (await this.nodeAt(root, at) !== owner) clear = false; });
@@ -1414,6 +1414,19 @@ function holdsFocus(el: Element): boolean {
     if (!(root instanceof ShadowRoot)) return true;
     at = root.host;
   }
+}
+
+// 웹 컴포넌트에 바로 적은 글을 누르면 크롬은 바깥 요소를 알려 준다. 그 글이 실제로 놓인 안쪽 자리를 찾는다. 페이지 안에서 실행한다.
+function landedOn(el: Element, found: Element): Element {
+  const box = [...el.getClientRects()].find((item) => item.width * item.height >= 1);
+  if (!found.shadowRoot || !box) return found;
+  const x = box.left + box.width / 2; const y = box.top + box.height / 2;
+  const text = [...found.childNodes].find((node): node is Text => {
+    if (!(node instanceof Text) || !node.assignedSlot) return false;
+    const range = document.createRange(); range.selectNodeContents(node);
+    return [...range.getClientRects()].some((item) => x >= item.left - 1 && x <= item.right + 1 && y >= item.top - 1 && y <= item.bottom + 1);
+  });
+  return text?.assignedSlot ?? found;
 }
 
 // 이 자리를 누르면 고른 요소가 눌리는지. 그 안쪽이거나, 같은 단추·링크의 일부이거나, 이 입력칸에 딸린 이름표면 그렇다. 페이지 안에서 실행한다.
