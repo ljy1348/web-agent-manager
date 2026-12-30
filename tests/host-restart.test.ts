@@ -79,11 +79,11 @@ afterEach(() => { database.close(); fs.rmSync(folder, { recursive: true, force: 
 // 재시작 명령의 답을 시험이 정한 때에 준다.
 function world(own: OwnPlace = native) {
   const calls: string[] = []; const waiting: Array<(value: ToolResult) => void> = [];
-  const state = { ps: [row("shop", "c"), row("cloudflared", "d"), row("other", "e")].join("\n") };
+  const state = { pid: () => 77, ps: [row("shop", "c"), row("cloudflared", "d"), row("other", "e")].join("\n") };
   const run: ToolRun = async (file, args) => {
     if (args[0] === "ps") return result({ stdout: state.ps });
     if (args.includes("list-units")) return args.includes("--user") ? result({ code: 1, stderr: "Failed to connect to bus: No medium found" }) : result({ stdout: "backup.service loaded active running Backup\n" });
-    if (args.includes("show")) return result({ stdout: "Id=backup.service\nDescription=Backup\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=77\nControlGroup=/system.slice/backup.service\n" });
+    if (args.includes("show")) return result({ stdout: `Id=backup.service\nDescription=Backup\nLoadState=loaded\nActiveState=active\nSubState=running\nMainPID=${state.pid()}\nControlGroup=/system.slice/backup.service\n` });
     if (args.includes("list-unit-files")) return result();
     calls.push([file, ...args].join(" "));
     return new Promise((resolve) => waiting.push(resolve));
@@ -124,6 +124,15 @@ describe("등록한 대상만 재시작 (#277)", () => {
       const before = state.ps; state.ps = row("shop", "c", { State: now, Status: status }); waiting[index](result());
       await expect.poll(async () => (await last("shop"))?.state).toBe(expected);
       expect((await last("shop"))!.error).toBe(expected === "done" ? "" : status); state.ps = before;
+    }
+  });
+
+  it("다시 떴어도 그사이 프로세스가 바뀌었으면 재시작했다고 적지 않는다", async () => {
+    const { host, waiting, state, last } = world();
+    await host.watch("backup.service", true); await host.allowRestart("service", "backup.service", true, false);
+    let pid = 100; for (const [index, [next, expected]] of ([[() => pid, "done"], [() => pid += 1, "unknown"]] as Array<[() => number, string]>).entries()) {
+      await host.restart(UUIDS[index], "service", "backup.service", 1, false); state.pid = next; waiting[index](result());
+      await expect.poll(async () => (await last("backup.service"))?.state).toBe(expected);
     }
   });
 

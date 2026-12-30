@@ -167,12 +167,15 @@ export class HostServicesService {
     });
   }
 
-  // 도커와 systemd는 프로그램을 띄우기만 해도 성공이라고 답한다. 잠시 뒤에도 돌고 있을 때만 재시작했다고 적는다.
+  // 도커와 systemd는 프로그램을 띄우기만 해도 성공이라고 답한다. 잠시 뒤에도 같은 프로세스가 돌고 있을 때만 재시작했다고 적는다.
   private async settled(kind: TargetKind, name: string): Promise<RestartOutcome> {
+    const find = async (): Promise<ContainerEntry | ServiceEntry | undefined> => { const { docker, services } = await this.look(); return [...docker.items, ...services.items].find((entry) => entry.kind === kind && entry.name === name); };
+    const pidOf = (entry?: ContainerEntry | ServiceEntry): number => entry && "pid" in entry ? entry.pid : 0;
+    const started = kind === "service" ? await find() : undefined;
     await new Promise((resolve) => { setTimeout(resolve, this.dependencies.settleMs ?? SETTLE_MS).unref(); });
-    const { docker, services } = await this.look();
-    const item = [...docker.items, ...services.items].find((entry) => entry.kind === kind && entry.name === name);
-    if (item?.state === "running") return { state: "done", error: "" };
+    const item = await find();
+    // 그사이 프로세스가 바뀌었으면 죽고 다시 뜨기를 되풀이하는 중일 수 있다.
+    if (item?.state === "running" && (!pidOf(started) || pidOf(started) === pidOf(item))) return { state: "done", error: "" };
     return { state: item?.state === "failed" ? "failed" : "unknown", error: item?.detail ?? "" };
   }
 
