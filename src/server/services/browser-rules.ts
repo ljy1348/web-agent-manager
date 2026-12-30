@@ -200,6 +200,11 @@ export async function isInternalPage(url: string, lookup: (host: string) => Prom
   return isPrivate(url) || (await resolvedUrls(url, lookup)).some(isPrivate);
 }
 
+// 이 컴퓨터나 내부망의 화면인지 본다. 밖의 이름이 이 컴퓨터를 가리키는 것도 찾는다(#371).
+export async function isInsidePage(url: string, lookup: (host: string) => Promise<string[]>): Promise<boolean> {
+  return isLocalPage(url) || (await resolvedUrls(url, lookup)).some(isLocalPage) || isInternalPage(url, lookup);
+}
+
 // 요소 목록에서 비밀 칸의 값을 가린다. 값은 같은 줄이나 바로 아래 들여 쓴 줄에 온다.
 export function maskSnapshot(snapshot: string, secretRefs: ReadonlySet<string>): string {
   const lines: string[] = [];

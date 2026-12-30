@@ -5,6 +5,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { agentSocketPath, isNamedPipe } from "../src/server/core/agent-socket";
 
 // 빌드한 서버를 임시 폴더에서 켜고, 시험 계정으로 실제 화면과 브라우저를 처음부터 끝까지 써 본다(#371).
 // 이 컴퓨터 안에서만 열린다. 사용: npx tsx scripts/check-test-access.ts <시험 파일> [device-test 선택지…]
@@ -12,11 +13,11 @@ const PASSWORD = crypto.randomBytes(18).toString("base64url");
 
 async function main(): Promise<number> {
   const [scenario, ...options] = process.argv.slice(2);
-  const root = process.cwd(); const temporary = fs.mkdtempSync(path.join(os.tmpdir(), "wam-access-"));
+  const root = process.cwd(); const temporary = fs.mkdtempSync(path.join(process.platform === "win32" ? os.tmpdir() : "/tmp", "wam-access-"));
   for (const name of ["data", "home"]) fs.mkdirSync(path.join(temporary, name), { mode: 0o700 });
   const port = await new Promise<number>((resolve, reject) => { const probe = net.createServer().once("error", reject).listen(0, "127.0.0.1", () => { const { port: free } = probe.address() as net.AddressInfo; probe.close(() => resolve(free)); }); });
   const base = `http://127.0.0.1:${port}`; let output = "";
-  const env = { PATH: process.env.PATH, LANG: "C.UTF-8", NODE_ENV: "production", HOME: path.join(temporary, "home"), TMUX_TMPDIR: temporary, WEB_AGENT_MANAGER_PORT: String(port), WEB_AGENT_MANAGER_HOST: "127.0.0.1", WEB_AGENT_MANAGER_DATA_DIR: path.join(temporary, "data"), WEB_AGENT_MANAGER_PROJECTS_DIR: path.join(temporary, "projects"), WEB_AGENT_MANAGER_UPDATE_CHECK: "0" };
+  const env = { PATH: process.env.PATH, LANG: "C.UTF-8", NODE_ENV: "production", HOME: path.join(temporary, "home"), USERPROFILE: path.join(temporary, "home"), TMUX_TMPDIR: temporary, WEB_AGENT_MANAGER_PORT: String(port), WEB_AGENT_MANAGER_HOST: "127.0.0.1", WEB_AGENT_MANAGER_DATA_DIR: path.join(temporary, "data"), WEB_AGENT_MANAGER_PROJECTS_DIR: path.join(temporary, "projects"), WEB_AGENT_MANAGER_UPDATE_CHECK: "0" };
   const server = spawn(process.execPath, ["dist/server/src/server/index.js"], { cwd: root, env });
   for (const stream of [server.stdout, server.stderr]) stream.on("data", (chunk) => { output += chunk; });
   try {
@@ -41,8 +42,10 @@ async function main(): Promise<number> {
     const ref = `${chat}.${crypto.randomBytes(32).toString("base64url")}`; database.prepare("UPDATE chats SET caller_ref_hash = ? WHERE id = ?").run(crypto.createHash("sha256").update(ref).digest("hex"), chat); database.close();
     // 전용 브라우저를 받지 않고 이 컴퓨터의 크롬으로 확인한다.
     await post(`/chats/${chat}/browser/app`, { useInstalled: true }, { cookie, "x-csrf-token": csrfToken });
+    const bridge = agentSocketPath(path.join(temporary, "data"));
+    if (!isNamedPipe(bridge) && !fs.existsSync(bridge)) throw new Error("임시 서버의 에이전트 연결을 찾지 못했습니다.");
     const call = (method: string, params: Record<string, unknown>): Promise<string> => new Promise((resolve) => {
-      execFile(process.execPath, ["dist/server/scripts/web-agent-manager-agent.js", "call", method, JSON.stringify(params)], { cwd: root, env: { ...env, WEB_AGENT_MANAGER_BRIDGE_SOCKET: path.join(temporary, "data", "web-agent-manager-agent.sock"), WEB_AGENT_MANAGER_CHAT_ID: String(chat), WEB_AGENT_MANAGER_CHAT_REF: ref } }, (error, stdout, stderr) => resolve(error ? `오류: ${stderr}${stdout}` : stdout));
+      execFile(process.execPath, ["dist/server/scripts/web-agent-manager-agent.js", "call", method, JSON.stringify(params)], { cwd: root, env: { ...env, WEB_AGENT_MANAGER_BRIDGE_SOCKET: bridge, WEB_AGENT_MANAGER_CHAT_ID: String(chat), WEB_AGENT_MANAGER_CHAT_REF: ref } }, (error, stdout, stderr) => resolve(error ? `오류: ${stderr}${stdout}` : stdout));
     });
     const client = spawn(process.execPath, [path.join("node_modules", "tsx", "dist", "cli.mjs"), "scripts/device-test.ts", base, scenario, ...options], { cwd: root, stdio: ["ignore", "pipe", "inherit"] });
     client.stdout.on("data", (chunk) => {

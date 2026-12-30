@@ -17,7 +17,8 @@ import type { Notifier } from "./notifier";
 import { BrowserProblems, deviceKind, pageSize, parseDevice, pickElement, probeScroll } from "./browser-inspect";
 import { attachBrowser, browserEnv, closeLeftover, launchBrowser, type LaunchedBrowser } from "./browser-launch";
 import { isSharedDomain, siteOf as siteOfHost } from "../../client/public/browser-extension/rules.js";
-import { addressOrSearch, fieldKind, hostOf, includesSite, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
+import { TEST_PROJECT } from "../../shared/test-access";
+import { addressOrSearch, fieldKind, hostOf, includesSite, isInsidePage, isInternalPage, isLocalPage, leadsToBlockedPage, maskSnapshot, normalizeBrowserUrl, paymentWords, readPayment, samePayment, siteOf, type PressText } from "./browser-rules";
 import { addEach, countCookies, hasAll, legacyCookies, parseLoginImport, removeExact, replaceCookies, withoutOwnLogin, type Bookmark, type ImportedCookie, type LoginImport } from "./browser-login-import";
 import { DedicatedBrowser, prepareBraveProfile } from "./dedicated-browser";
 import { isReadOnlyChat } from "./project-profile-launch";
@@ -784,6 +785,7 @@ export class ChatBrowserService {
   private async askUser(session: Session, request: Omit<BrowserApproval, "id">, key = "", payment: { info: PressInfo } | null = null, again = false): Promise<AgentBrowserResult | null> {
     // 기다리는 동안 자동 허용을 켜거나 끌 수 있어, 물을 때마다 지금 상태를 본다(#346).
     if (this.isAuto(request.chatId)) return null;
+    if (this.isTest(session.projectId)) throw new Error("시험용 브라우저에서는 사용자에게 허용을 물을 수 없습니다. 시험할 기기에서 직접 조작하거나, 사용자가 이 채팅의 브라우저 자동 허용을 켠 뒤 시험을 새로 시작하세요.");
     const signature = JSON.stringify([request.chatId, request.kind, request.site, key]);
     // 물어본 뒤 사용자가 금액이나 수량을 고쳤으면 앞서 받은 승인을 쓰지 않는다. 읽기 허용은 화면과 상관없다(#308).
     const waiting = session.approval;
@@ -862,6 +864,11 @@ export class ChatBrowserService {
     if (await leadsToBlockedPage(url, this.dependencies.ownUrls, this.lookup)) throw new Error("WAM 자신의 화면이나 클라우드 내부 주소는 에이전트가 볼 수 없습니다.");
   }
 
+  // 실기기 시험에만 쓰는 프로젝트인지 본다. 시험용 브라우저의 규칙은 누가 부르든 여기에서 정한다(#371).
+  private isTest(projectId: number): boolean {
+    return (this.dependencies.database.prepare("SELECT active FROM projects WHERE id = ?").get(projectId) as { active: number } | undefined)?.active === TEST_PROJECT;
+  }
+
   private projectOf(chatId: number): number {
     const row = this.dependencies.database.prepare("SELECT project_id AS id FROM chats WHERE id = ? AND delete_requested_at IS NULL").get(chatId) as { id: number } | undefined;
     if (!row) throw new TextError("채팅을 찾을 수 없습니다.");
@@ -897,7 +904,7 @@ export class ChatBrowserService {
     if (this.closed) throw new TextError("서버가 종료되는 중입니다.");
     if (this.discarded.has(projectId)) throw new TextError("이미 지운 브라우저입니다.");
     const { file, own, fallback } = this.app.choose();
-    await this.makeRoom();
+    await this.makeRoom(!this.isTest(projectId));
     fs.mkdirSync(this.profileDir(projectId), { recursive: true, mode: 0o700 });
     const sites = this.readSites(projectId);
     const launch = (executablePath: string, profile: string): Promise<LaunchedBrowser> => launchBrowser({
@@ -978,14 +985,15 @@ export class ChatBrowserService {
   }
 
   // 사양에 맞는 수만 띄운다. 자리가 없으면 아무도 쓰지 않는 것부터 닫는다.
-  private async makeRoom(): Promise<void> {
+  private async makeRoom(mayStop: boolean): Promise<void> {
     const { cpuCores, availableMemory } = this.dependencies.capacity();
     const limit = Math.max(1, Math.floor(cpuCores));
     // 쓰던 브라우저에 연결한 것은 이 컴퓨터의 자원을 더 쓰지 않는다.
     const own = [...this.sessions.values()].filter((session) => !session.launched.attached);
     const idle = own.filter((session) => !session.viewers.size && session.agentChatId === null && !session.approval).sort((a, b) => a.lastActiveAt - b.lastActiveAt);
     if (own.length < limit && availableMemory >= BROWSER_MEMORY) return;
-    if (idle[0]) return this.stop(idle[0]);
+    // 시험 때문에 사용자가 열어 둔 화면을 닫지 않는다(#371).
+    if (idle[0] && mayStop) return this.stop(idle[0]);
     throw own.length >= limit ? new TextError("이 컴퓨터에서 동시에 켤 수 있는 브라우저를 모두 쓰고 있습니다. 다른 프로젝트의 브라우저를 닫아 주세요.") : new TextError("메모리가 부족해 브라우저를 켤 수 없습니다.");
   }
 
@@ -1031,6 +1039,7 @@ export class ChatBrowserService {
 
   private async navigate(session: Session, url: string): Promise<void> {
     this.touch(session);
+    if (this.isTest(session.projectId) && await isInsidePage(url, this.lookup)) throw new TextError("시험 계정은 이 컴퓨터나 내부망의 화면을 열 수 없습니다.");
     try { await this.untilDialog(session, session.page.goto(url, { timeout: NAVIGATION_TIMEOUT_MS, waitUntil: "domcontentloaded" })); } catch (error) {
       const reason = /net::(ERR_\w+)/.exec(String(error))?.[1];
       // 내려받기 주소는 화면이 바뀌지 않은 채 중단된다.
@@ -1383,7 +1392,7 @@ export class ChatBrowserService {
   // 만료일이 없는 쿠키는 브라우저를 끄면 사라져 로그인이 풀린다. 암호화해 두었다가 다시 켤 때 넣는다. 다른 브라우저로 열 때는 모두 옮긴다(#355).
   private async saveCookies(session: Session): Promise<void> {
     // 쓰던 브라우저의 로그인은 가져다 두지 않는다(#291).
-    if (session.launched.attached) return;
+    if (session.launched.attached || this.isTest(session.projectId)) return;
     const value = JSON.stringify({ from: session.kind, cookies: await session.context.cookies() } satisfies SavedCookies);
     const hash = crypto.createHash("sha256").update(value).digest("hex");
     if (hash === session.cookieHash) return;

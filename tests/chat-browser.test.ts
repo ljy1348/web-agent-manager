@@ -6,7 +6,7 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import type { AppConfig } from "../src/server/core/config";
 import { openDatabase, type AppDatabase } from "../src/server/core/database";
-import { findBrowserExecutable } from "../src/server/services/browser-rules";
+import { isInsidePage, findBrowserExecutable } from "../src/server/services/browser-rules";
 import { ChatBrowserService } from "../src/server/services/chat-browser";
 import { CredentialVault } from "../src/server/services/credential-vault";
 import type { BrowserScroll, BrowserState } from "../src/shared/browser";
@@ -803,6 +803,20 @@ describe.skipIf(!executable)("WAM 브라우저 (#288, #289)", () => {
     await (service as any).sessions.get(1).page.goto(external);
     service.decide(3, last().approval!.id, true, 1);
     await expect(other).rejects.toThrow("화면이 바뀌었습니다");
+  }, 40_000);
+
+  it("실기기 시험용 브라우저는 누가 열어도 내부 화면을 못 열고, 사용자의 브라우저를 닫거나 로그인을 남기지 않는다 (#371)", async () => {
+    const one = create({ cpuCores: 1, availableMemory: 8e9, cpuUsage: 0 }); database.prepare("UPDATE projects SET active = 2 WHERE id = 2").run();
+    try {
+      await one.open(1, local, 1); (one as any).sessions.get(1).viewers.clear(); await expect(one.open(2, "", 1)).rejects.toThrow("동시에 켤 수 있는"); expect((one as any).sessions.has(1)).toBe(true);
+      await one.close(1); for (const url of [local, "192.168.0.1", "localhost:3000"]) await expect(one.open(2, url, 1), url).rejects.toThrow("내부망"); await expect(one.agentOpen(2, local)).rejects.toThrow("내부망");
+      expect(await isInsidePage("https://example.com", async () => ["127.0.0.1"])).toBe(true); expect(await isInsidePage("https://example.com", async () => ["93.184.216.34"])).toBe(false);
+      const session = (one as any).sessions.get(2); await session.context.addCookies([{ name: "sid", value: "1", domain: "example.com", path: "/" }]); await (one as any).saveCookies(session);
+      expect((one as any).dependencies.vault.find("project", "2", "browser", "session-cookies") ?? null).toBeNull();
+      // 파기를 시작하면 기다리던 열기 요청도 다시 켜지 못한다.
+      const closing = (one as any).stop(session); const late = expect(one.open(2, "", 1)).rejects.toThrow("이미 지운"); await Promise.all([closing, one.discard(2), late]); expect((one as any).sessions.size).toBe(0);
+      expect(fs.existsSync(path.join(root, "browser-profiles", "project-2"))).toBe(false);
+    } finally { database.prepare("UPDATE projects SET active = 1 WHERE id = 2").run(); await one.shutdown(); }
   }, 40_000);
 
   it("동시에 켜도 한도를 넘지 않고, 지운 프로젝트의 브라우저와 로그인을 지운다 (#303)", async () => {

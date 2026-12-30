@@ -71,13 +71,15 @@ describe("실기기 시험 접속 (#371)", () => {
     // 화면이 처음 기다리는 정보는 사용자의 것 대신 빈 답을 준다.
     expect(await (await call("GET", "/api/usage")).json()).toEqual({ usage: [] }); expect(await (await call("GET", "/api/system")).json()).toEqual({ latest: null });
     for (const [method, url, body] of [["GET", "/api/chats/1"], ["GET", "/API/chats/1"], ["GET", "/api/computers"], ["GET", "/api/system/"], ["POST", "/api/chats/1/browser/open", { url: "https://example.com" }], ["POST", `/api/chats/${chatId}/start`, {}], ["POST", `/api/chats/${chatId}/browser/attach`, {}], ["POST", `/api/chats/${chatId}/browser/approval`, {}],
-      ["PUT", "/api/admin/test-access", { enabled: true }], ["GET", "/api/admin/test-access"], ["POST", "/api/auth/password", {}], ["GET", "/api/auth/sessions"], ["POST", `/api/chats/${chatId}/browser/open`, { url: "localhost:3000" }], ["POST", `/api/chats/${chatId}/browser/open`, { url: "http://127.0.0.1:14003" }], ["POST", `/api/chats/${chatId}/browser/open`, { url: "192.168.0.1" }]] as const) {
+      ["PUT", "/api/admin/test-access", { enabled: true }], ["GET", "/api/admin/test-access"], ["POST", "/api/auth/password", {}], ["GET", "/api/auth/sessions"]] as const) {
       expect((await call(method, url, body)).status, `${method} ${url}`).toBe(403);
     }
   });
 
   it("값을 다시 쓰거나 다른 기기에서 함께 쓰면 바로 끊고 알린다", async () => {
     const first = await setup(); await first.start(); expect((await first.enter()).status).toBe(404); expect([first.users(), first.alarms.length]).toEqual([0, 1]); expect((await first.call("GET", "/api/auth/me")).status).toBe(401);
+    // 로그인한 그 브라우저에서 다시 보내도 같다.
+    await first.start(); expect((await first.call("POST", "/api/test-access/enter", { secret: first.secret })).status).toBe(404); expect(first.users()).toBe(0);
     const second = await setup(); const { chatId } = await second.start(); const ws = second.socket(); await once(ws, "open"); const gone = once(ws, "close");
     expect((await second.call("GET", "/api/chats", undefined, "other-device")).status).toBe(401); await gone; await vi.waitFor(() => expect([second.users(), second.alarms.length, second.discarded.length]).toEqual([0, 1, 1])); await vi.waitFor(() => expect(second.database.prepare("SELECT id FROM chats WHERE id = ?").get(chatId)).toBeUndefined());
     const third = await setup(); await third.start(); const stolen = third.socket("other-device"); await new Promise((resolve) => { stolen.on("close", resolve); }); expect([third.users(), third.alarms.length]).toEqual([0, 1]);
@@ -91,13 +93,15 @@ describe("실기기 시험 접속 (#371)", () => {
   });
 
   it("다시 붙은 화면은 이어 쓰고, 두 화면이 함께 열려 있으면 끊는다", async () => {
-    const { start, socket, users, alarms, access, enter } = await setup(); await start(); const first = socket(); await once(first, "open"); const again = socket(); await once(again, "open"); first.close();
-    await new Promise((resolve) => setTimeout(resolve, 3_300)); expect([users(), alarms]).toEqual([1, []]);
+    const { start, socket, users, alarms, access, enter, viewed } = await setup(); const { chatId } = await start(); const view = JSON.stringify({ type: "browser_view", chatId, width: 400, height: 700, scale: 2 });
+    // 앞 화면이 열려 있는 동안 새 화면은 아무것도 다루지 못하고, 앞 화면이 닫히면 곧바로 이어 쓴다.
+    const first = socket(); await once(first, "open"); const again = socket(); await once(again, "open"); again.send(view); await new Promise((resolve) => setTimeout(resolve, 300)); expect(viewed).toEqual([]);
+    first.close(); await vi.waitFor(() => expect(viewed).toEqual([chatId]), { timeout: 1_000 }); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect([users(), alarms]).toEqual([1, []]);
     // 잠깐 열렸다 닫힌 두 번째 화면 때문에 쓰던 화면을 끊지 않는다.
     const brief = socket(); await once(brief, "open"); brief.close(); await new Promise((resolve) => setTimeout(resolve, 3_300)); expect(users()).toBe(1);
     const other = socket(); await once(other, "open"); await vi.waitFor(() => expect(users()).toBe(0), { timeout: 5_000 }); expect(alarms).toEqual(["시험 화면이 두 곳에서 열려 끊었습니다."]);
     // 앞 시험의 늦은 끝내기는 다음 시험을 끝내지 않는다. 다른 채팅도 끝내지 못한다.
-    const old = await start(); const now = await start(); await access.finish(old.run, { chatId: 1 }); await access.finish(old.run, "admin"); await access.finish(now.run, { chatId: 2 }); expect(access.state().active).toBe(true); await access.finish(now.run, { chatId: 1 }); expect(access.state().active).toBe(false); expect((await enter()).status).toBe(404);
+    const old = await start(); const now = await start(); await access.finish(old.run, { chatId: 1 }); await access.finish(old.run, "admin"); await access.finish(now.run, { chatId: 2 }); await expect(access.create(2, "0".repeat(64))).rejects.toThrow("다른 시험을 하고 있습니다"); expect(access.state().active).toBe(true); await access.finish(now.run, { chatId: 1 }); expect(access.state().active).toBe(false); expect((await enter()).status).toBe(404);
   }, 20_000);
 
   it("브라우저를 다 지우기 전에는 다음 시험을 시작하지 않고, 시험마다 새 프로젝트를 쓴다", async () => {

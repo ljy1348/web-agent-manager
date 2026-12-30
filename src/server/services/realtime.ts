@@ -49,6 +49,8 @@ interface ClientState {
   proxyNodeId?: string;
   // 실기기 시험 계정이 다룰 수 있는 범위(#371). 이 채팅의 브라우저 말고는 보내지도 받지도 않는다.
   test?: TestScope;
+  // 앞의 시험 화면이 없어지기를 기다리는 동안 받은 것. 이 동안에는 아무것도 다루지 못한다.
+  waiting?: RawData[];
   // 메인을 거쳐 온 화면이 이 컴퓨터에 있으면 바로 붙는 지름길(#331). 표는 한 번만 쓴다.
   ticket?: { value: string; expiresAt: number };
   directWaiting?: ScreenSocket;
@@ -345,7 +347,7 @@ export class RealtimeHub {
 
   browserState(payload: BrowserState): void {
     this.sendToAdmins("browser_state", payload);
-    for (const client of [...this.clients]) if (client.test?.projectId === payload.projectId && this.isUsable(client)) client.socket.send(JSON.stringify({ type: "browser_state", payload }));
+    for (const client of [...this.clients]) if (client.test?.projectId === payload.projectId && !client.waiting && this.isUsable(client)) client.socket.send(JSON.stringify({ type: "browser_state", payload }));
   }
 
   // 실기기 시험 계정이 쓸 수 있는 범위를 알려 줄 곳을 등록한다(#371).
@@ -497,7 +499,12 @@ export class RealtimeHub {
     const client: ClientState = { socket, relayed: forwarded || Boolean(session.serviceTokenId), user, terminalChatId: null, authProvider: null, lastSeenAt: Date.now(), sessionExpiresAt: session.expiresAt, temporary: session.temporary, sessionId: session.sessionId, mobileTrustedDeviceId: session.mobileTrustedDeviceId, networkAccessAllowed: session.networkAccessAllowed, lastAuthValidatedAt: Date.now(), lastActivityPersistedAt: Date.now(), serviceTokenId: session.serviceTokenId };
     if (session.temporary && user.access_scope === "test_only") {
       client.test = this.testAccess?.scopeOf(user) ?? undefined;
-      this.testAccess?.opened(user.id, socket);
+      client.waiting = [];
+      void Promise.resolve(this.testAccess?.opened(user.id, socket)).then((mine) => {
+        const messages = client.waiting ?? []; client.waiting = undefined;
+        if (!mine) { socket.terminate(); return; }
+        for (const message of messages) client.receive?.(message, false);
+      });
     }
     this.clients.add(client);
     // 처리기가 없으면 잘못된 프레임 하나가 처리되지 않은 예외가 된다(#176).
@@ -507,6 +514,7 @@ export class RealtimeHub {
     socket.on("pong", () => { client.lastSeenAt = Date.now(); });
     client.receive = (raw, direct) => {
       if (!this.isUsable(client, true)) return;
+      if (client.waiting) { if (client.waiting.length < 100) client.waiting.push(raw); return; }
       // 어떤 메시지든 도착했다면 연결은 살아있다.
       client.lastSeenAt = Date.now();
       if (!client.serviceTokenId && client.lastSeenAt - client.lastActivityPersistedAt >= this.activityPersistIntervalMs) {

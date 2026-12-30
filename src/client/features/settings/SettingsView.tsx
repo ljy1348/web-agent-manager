@@ -525,12 +525,13 @@ function CliPromptSettingsCard(): React.ReactElement {
 function TestAccessCard(): React.ReactElement {
   const [state, setState] = useState<TestAccessState | null>(null);
   const [status, setStatus] = useState("");
-  const changing = useRef(0);
+  const asked = useRef(0); const changing = useRef(0);
   const run = async (path: string, method: string, body?: Record<string, unknown>): Promise<void> => {
-    // 바꾸는 동안의 조회는 바꾸기 전 값일 수 있어 쓰지 않는다.
-    const change = method !== "GET"; const turn = change ? ++changing.current : changing.current;
-    if (change) setStatus("");
-    try { const next = await api(path, { method, body: body && JSON.stringify(body) }); if (turn === changing.current) setState(next); } catch (error: any) { if (change || !state) setStatus(error?.message || t("저장에 실패했습니다.")); }
+    // 바꾸는 동안에는 조회하지 않고, 나중에 보낸 요청의 답만 쓴다.
+    const change = method !== "GET"; if (!change && changing.current) return;
+    const turn = ++asked.current; if (change) { changing.current += 1; setStatus(""); }
+    try { const next = await api(path, { method, body: body && JSON.stringify(body) }); if (turn === asked.current) setState(next); } catch (error: any) { if (change) setStatus(error?.message || t("저장에 실패했습니다.")); }
+    finally { if (change) changing.current -= 1; }
   };
   useEffect(() => {
     void run("/admin/test-access", "GET");
