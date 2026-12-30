@@ -172,6 +172,8 @@ describe("컴퓨터 요약 값 (#271)", () => {
     expect(parseSystemSummary(limited)!.limit).toEqual(limited.limit);
     // 컴퓨터에 여유가 있어도 컨테이너의 몫이 모자라면 그 값으로 알린다.
     expect(tightestMemory(limited)).toEqual({ total: 8 * GIB, available: 2 * GIB });
+    // 이 시험을 도커 한도 안에서 돌려도 컴퓨터 전체의 코어 수를 준다.
+    expect(readSystemSummary(metrics, reader(), "1.0.0", true)!.cpu.cores).toBe(os.cpus().length);
     const plain = createCapacityReader({ readFile: () => null, hostCores: () => 16, hostAvailableMemory: () => 30 * GIB, loadAverage: () => 1, now: () => 0 });
     expect(readSystemSummary(metrics, plain(), "1.0.0", false, 16)).toMatchObject({ cpu: { percent: 40, cores: 16, scope: "computer" }, memory: { total: 64 * GIB, available: 30 * GIB, scope: "computer" } });
     expect(readSystemSummary({ snapshot: () => ({ latest: null, recent: [] }), disks: () => [] }, plain(), "1")).toBeNull();

@@ -40,8 +40,9 @@ export function runsInContainer(platform: string = process.platform, exists: (fi
   return platform === "linux" && (exists("/.dockerenv") || exists("/run/.containerenv"));
 }
 
+// 코어 수도 컨테이너의 한도를 반영하지 않는 os.cpus()로 센다.
 // 이 컴퓨터의 상태를 짧게 줄인다. 늘 컴퓨터 전체를 보이고, 컨테이너의 몫은 따로 준다(#344). 아직 한 번도 재지 못했으면 null이다.
-export function readSystemSummary(metrics: Pick<SystemMetricsService, "snapshot" | "disks">, capacity: MeasuredCapacity, version: string, container = runsInContainer(), hostCores = os.availableParallelism()): SystemSummary | null {
+export function readSystemSummary(metrics: Pick<SystemMetricsService, "snapshot" | "disks">, capacity: MeasuredCapacity, version: string, container = runsInContainer(), hostCores = os.cpus().length): SystemSummary | null {
   const { latest } = metrics.snapshot();
   if (!latest) return null;
   const memoryLimited = capacity.memoryLimit !== null && capacity.memoryLimit < latest.memory.total;
