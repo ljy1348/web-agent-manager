@@ -3,12 +3,14 @@ export function normalizePrompt(value: string): string {
   return value.replace(/\s+/g, " ").trim();
 }
 
-// Windows ConPTY 붙여넣기 등에서 줄바꿈이 사라져 앞뒤 줄이 붙어 기록된 경우도 같은 요청으로 인정한다(#340).
+const bare = (value: string): string => value.replace(/\s+/g, "");
+
+// 빈칸과 줄바꿈을 빼고 같은 글인지 본다. 윈도우에서는 붙여넣은 글의 줄바꿈이 전부 또는 일부 사라져 기록된다(#340).
 export function promptsMatch(recorded: string, expected: string): boolean {
-  const content = normalizePrompt(recorded);
-  const wanted = normalizePrompt(expected);
-  if (!wanted) return false;
-  if (content === wanted) return true;
-  const joined = normalizePrompt(expected.replace(/\r?\n/g, ""));
-  return content === joined;
+  return Boolean(bare(expected)) && bare(recorded) === bare(expected);
+}
+
+// 입력창에 남아 있던 글 뒤에 붙어 전송된 것(#100)까지 같은 요청으로 본다. 짧은 글은 우연히 겹칠 수 있어 뺀다.
+export function deliveredPromptMatches(recorded: string, expected: string): boolean {
+  return promptsMatch(recorded, expected) || (normalizePrompt(expected).length >= 40 && bare(recorded).endsWith(bare(expected)));
 }

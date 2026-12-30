@@ -18,7 +18,7 @@ import { launchModelLabel, resolveLaunchModel, type LaunchModel } from "./launch
 import { assertProviderEnabled, isProviderEnabled } from "./provider-preferences";
 import { isNamedPipe } from "../core/agent-socket";
 import { createCapacityReader, type ServerCapacity } from "../core/server-capacity";
-import { normalizePrompt } from "../core/prompt-match";
+import { deliveredPromptMatches } from "../core/prompt-match";
 import { DiscussionService } from "./agent-discussion";
 import { askParentFooter, DelegationQuestionService } from "./delegation-questions";
 import { allowsNoProject, REMOTE_SEND_TIMEOUT_MS, resolveMatchingProject, type RemoteDelegationService, projectHint } from "./remote-delegation";
@@ -160,16 +160,6 @@ interface LimitStop { messageId: string | null; turnEndedAt: string | null; at: 
 // ISO 시각 가운데 가장 늦은 것
 function latest(...times: Array<string | null>): string | null {
   return times.filter((time): time is string => Boolean(time)).sort().at(-1) ?? null;
-}
-
-// 기록된 사용자 입력이 전달한 요청인지 본다. 입력창에 남아 있던 글 뒤에 붙어 전송된 경우(#100)와
-// Windows ConPTY 붙여넣기에서 줄바꿈이 유실돼 앞뒤 줄이 붙은 경우(#340)도 온전히 일치하면 인정한다.
-function matchesDeliveredPrompt(recorded: string, expected: string): boolean {
-  const content = normalizePrompt(recorded);
-  const wanted = normalizePrompt(expected);
-  const joined = normalizePrompt(expected.replace(/\r?\n/g, ""));
-  return content === wanted || content === joined
-    || (wanted.length >= 40 && (content.endsWith(wanted) || content.endsWith(joined)));
 }
 
 // 끌 때 막 처리하던 짧은 요청이 답을 마칠 시간
@@ -865,7 +855,7 @@ export class AgentBridge {
     // CLI와 서버의 시각이 조금 달라도 찾도록 1분 여유를 둔다.
     const from = Date.parse(since) - 60_000;
     let index = messages.length - 1;
-    while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && matchesDeliveredPrompt(messages[index].content, prompt.trim()))) index -= 1;
+    while (index >= 0 && !(messages[index].role === "user" && Date.parse(messages[index].createdAt) >= from && deliveredPromptMatches(messages[index].content, prompt.trim()))) index -= 1;
     if (index < 0) return null;
     const after = messages.slice(index + 1);
     const answer = [...after].reverse().find((message) => message.role === "assistant" && message.content.trim());
@@ -1168,7 +1158,7 @@ export class AgentBridge {
     const expectedPrompt = delegation.history_prompt ?? delegation.prompt;
     let promptIndex = -1;
     for (let index = added.length - 1; index >= 0; index -= 1) {
-      if (added[index].role === "user" && matchesDeliveredPrompt(added[index].content, expectedPrompt)) { promptIndex = index; break; }
+      if (added[index].role === "user" && deliveredPromptMatches(added[index].content, expectedPrompt)) { promptIndex = index; break; }
     }
     const resultMessages = promptIndex >= 0 ? added.slice(promptIndex + 1) : [];
     // 한도로 멈춘 적이 있으면 그 지점 뒤에 이어서 한 것만 본다. 그 전의 진행 설명은 답이 아니다(#316).

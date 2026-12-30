@@ -1230,7 +1230,7 @@ describe("로컬 에이전트 브리지", () => {
     const dataDir = createRoot("wam-bridge-newline-loss-data-"); const database = createDatabase(dataDir);
     database.prepare("INSERT INTO projects(id, name, path) VALUES (1, 'sample', ?)").run(createRoot("wam-bridge-newline-loss-project-"));
     for (const id of [1, 2]) database.prepare("INSERT INTO chats(id, project_id, provider, tmux_name, status, title, history_file, busy) VALUES (?, 1, 'codex', ?, 'running', '작업', ?, 0)").run(id, `t${id}`, `${id}.jsonl`);
-    const delivered = "긴 메시지 원문을 다음 첨부 파일에 저장했습니다. 파일 전체를 읽고 그 내용을 사용자 요청으로 처리해주세요.\n[첨부: .web-agent-manager-uploads/34/sample.txt]";
+    const delivered = "긴 메시지 원문을 다음 첨부 파일에 저장했습니다. 파일 전체를 읽고 그 내용을 사용자 요청으로 처리해주세요.\n[첨부: .web-agent-manager-uploads/34/sample.txt]\n끝";
     const messages: unknown[] = []; let turnEndedAt: string | null = null;
     const bridge = new AgentBridge({
       database, adapters: [{ id: "codex", displayLabel: "Codex" }] as unknown as ProviderAdapter[], historyCache: { get: () => ({ messages, turnEndedAt }) } as unknown as HistoryCache, socketPath: path.join(dataDir, "a.sock"),

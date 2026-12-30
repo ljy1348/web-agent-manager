@@ -19,7 +19,7 @@ import type { OpenElsewhere } from "../../shared/cross-session";
 import { stripAnsi } from "../core/security";
 import { setChatBusy } from "../core/chat-busy";
 import { createLogger } from "../core/logger";
-import { normalizePrompt } from "../core/prompt-match";
+import { promptsMatch } from "../core/prompt-match";
 import { AGY_QUEUE_SENDING } from "../providers/cli-queue";
 import { pastePromptToTmux, sendTmuxDown, sendTmuxEnter, sendTmuxEscape, sendTmuxKey, sendTmuxBackspace, sendTmuxAgySendNow, sendTmuxClaudeSendNow, sendTmuxLeft, sendTmuxRight, sendTmuxShiftTab, sendTmuxText, scrollTmuxHistory, exitTmuxCopyMode, resizeTmuxWindow, startTmuxSession, exactTmuxTarget as exactTmuxWindowTarget } from "./tmux-input";
 import { isResumeCancelled, parseLimitResetTime } from "./rate-limit-resume";
@@ -1123,10 +1123,9 @@ export class SessionManager {
       if (!session) return false;
       baseline.observedMtimeMs = stat.mtimeMs;
       baseline.observedSize = stat.size;
-      const expected = normalizePrompt(expectedPrompt);
       return session.messages.some((message) => message.role === "user"
         && !baseline.userMessageIds.has(message.id)
-        && normalizePrompt(message.content) === expected);
+        && promptsMatch(message.content, expectedPrompt));
     } catch {
       return false;
     }
