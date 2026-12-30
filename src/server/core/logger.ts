@@ -172,7 +172,9 @@ export function forwardedClientHint(headers: Record<string, string | string[] | 
 }
 
 // 로그에 남길 요청 주소. 대화 검색어는 사적인 내용이라 빼고, 연결된 컴퓨터를 거치는 주소도 똑같이 가린다(#162).
+// 감시 알림을 받는 주소는 그 자체가 비밀이라 뒤를 모두 가린다(#278).
 export function loggedPath(url: string): string {
+  if (/watch-hook/i.test(url)) return url.replace(/(watch-hook).*$/i, "$1/…");
   return /chats(?:\/|%2f)search/i.test(url) ? url.replace(/(chats(?:\/|%2f)search).*$/i, "$1?…") : url;
 }
 

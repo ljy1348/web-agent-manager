@@ -824,6 +824,51 @@ CREATE TABLE IF NOT EXISTS computer_alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_computer_alerts_open ON computer_alerts(computer_id, kind, target) WHERE closed_at IS NULL;
 
+-- 웹사이트·장비·백업 확인(#278). target에는 물음표 뒤를 뺀 주소를 두고, 뺀 것이 있으면 전체 주소를 보관함에 둔다.
+-- revision은 확인하는 사이 설정이 바뀌었는지 볼 때 쓴다.
+CREATE TABLE IF NOT EXISTS watch_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL CHECK(kind IN ('web', 'device', 'backup')),
+  name TEXT NOT NULL,
+  target TEXT NOT NULL,
+  url_vault_id TEXT,
+  max_age_days INTEGER NOT NULL DEFAULT 1,
+  enabled INTEGER NOT NULL DEFAULT 1 CHECK(enabled IN (0, 1)),
+  restore_checked_on TEXT,
+  revision INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 다른 감시 도구의 알림을 받는 주소(#278). 주소에 든 값은 만들 때 한 번만 보이고 해시만 남긴다.
+CREATE TABLE IF NOT EXISTS watch_sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  token_hash TEXT NOT NULL UNIQUE,
+  last_received_at TEXT,
+  created_at TEXT NOT NULL
+);
+
+-- 확인에서 나온 문제와 받은 알림(#278). closed_at이 비어 있으면 이어지는 일이다. notice는 보낼 문구, sends는 보내 본 횟수다.
+CREATE TABLE IF NOT EXISTS watch_alerts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER,
+  source_id INTEGER,
+  kind TEXT NOT NULL CHECK(kind IN ('response', 'certificate', 'backup', 'received')),
+  key TEXT NOT NULL DEFAULT '',
+  title TEXT NOT NULL,
+  body TEXT NOT NULL,
+  level TEXT NOT NULL CHECK(level IN ('warn', 'danger')),
+  note INTEGER NOT NULL DEFAULT 0,
+  count INTEGER NOT NULL DEFAULT 1,
+  opened_at TEXT NOT NULL,
+  last_at TEXT NOT NULL,
+  closed_at TEXT,
+  notice_title TEXT NOT NULL,
+  notice_body TEXT NOT NULL,
+  sends INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_watch_alerts_open ON watch_alerts(COALESCE(item_id, 0), COALESCE(source_id, 0), kind, key) WHERE closed_at IS NULL;
+
 CREATE TABLE IF NOT EXISTS federation_push_cursors (
   node_id TEXT PRIMARY KEY REFERENCES federation_nodes(id) ON DELETE CASCADE,
   last_seq INTEGER NOT NULL DEFAULT 0,

@@ -221,6 +221,8 @@ function isReauthenticationPath(method: string, requestPath: string): boolean {
     // 자동 승인·지침·예약·알림 주소·컴퓨터 연결은 켜 두면 사람이 없어도 계속 효력이 있다.
     /^\/admin\/(?:cli-prompt|ntfy|slack|webhook)-settings$/,
     /^\/federation\/heartbeat$/,
+    // 로그인 없이 알림을 넣을 수 있는 주소를 새로 만든다(#278).
+    /^\/watches\/sources$/,
     // 채팅에 작업 폴더 밖 접근을 계속 허용한다(#293).
     /^\/chats\/[^/]+\/outside-access$/,
     // 채팅의 AI가 브라우저에서 결제까지 묻지 않고 하게 한다(#346).

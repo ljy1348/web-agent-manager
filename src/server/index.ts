@@ -145,6 +145,8 @@ import { agentSocketPath } from "./core/agent-socket";
 import { errorBody } from "./core/text-error";
 import { ComputerStatusService } from "./services/computer-status";
 import { ComputerAlertService } from "./services/computer-alerts";
+import { WatchService } from "./services/watch-service";
+import { createWatchHookRouter, createWatchRouter, WATCH_HOOK_PATH } from "./routes/watch-routes";
 import { MainHeartbeat } from "./services/main-heartbeat";
 import { ComputerAssistService } from "./services/computer-assist";
 import { readSystemSummary } from "./services/system-summary";
@@ -371,6 +373,7 @@ async function main(): Promise<void> {
   }, (chatId, folder, user) => chatMoves.request(chatId, folder, user));
   const lanAddresses = Object.values(os.networkInterfaces()).flatMap((items) => items ?? []).map((item) => item.family === "IPv6" ? `[${item.address}]` : item.address);
   const ownUrls = [config.publicUrl, ...["127.0.0.1", ...lanAddresses].map((host) => `http://${host}:${config.port}`)];
+  const watches = new WatchService(database, credentialVault, notifications, { ownUrls, channelReady: alertChannelReady });
   const chatBrowser = new ChatBrowserService({
     database, dataDir: config.dataDir, vault: credentialVault, transport: realtime, notifications, capacity: createCapacityReader(), ownUrls,
   });
@@ -424,6 +427,8 @@ async function main(): Promise<void> {
 
   app.disable("x-powered-by");
   app.use(createHttpSecurityHeaders(config.publicUrl, process.env.NODE_ENV !== "production"));
+  // 주소가 비밀이라 요청 기록보다 앞에 두고, 본문도 따로 작은 크기까지만 읽는다(#278).
+  app.use(WATCH_HOOK_PATH, createWatchHookRouter(watches));
   // 설정 번들 수신 경로는 인증 뒤 라우트에서 큰 본문 파서로 읽는다. 인증 전에 큰 본문을 파싱하지 않기 위해서다.
   const defaultJson = express.json({ limit: "2mb" });
   app.use((request: Request, response: Response, next: NextFunction) => [PROVIDER_SETTINGS_APPLY_PATH, ...WORKSPACE_UPLOAD_PATHS].includes(request.path) ? next() : defaultJson(request, response, next));
@@ -561,6 +566,7 @@ async function main(): Promise<void> {
     readSummary: localSummary, readProcesses: () => metrics.snapshot().latest?.processes ?? [],
   });
   app.use("/api", createComputerRouter(database, computerStatus, computerAlerts, localSummary, alertChannelReady, computerAssist, federation, heartbeat));
+  app.use("/api", createWatchRouter(database, watches, computerAssist, config.publicUrl));
   app.use("/api", createFederationLinkRouter(database, federationPairing, federationUplinks, { transport: directTransport, settings: directSettings, links: directLinks }));
   app.use("/api", createProviderSettingsRouter(database, new ProviderSettingsService(config.dataDir, os.homedir(), defaultCodexHome(config.homeDir)), federation));
   // 받은 프로젝트는 일반 프로젝트 등록과 같은 경로(허용 루트 검증·WAM 스킬 링크 설치)로 등록한다.
@@ -635,6 +641,7 @@ async function main(): Promise<void> {
   federationPush.start();
   computerStatus.start((computers) => computerAlerts.evaluate(computers));
   void heartbeat.start();
+  watches.start();
   void federationUplinks.start().catch((error) => log.error("메인 WAM 연결을 시작하지 못했습니다", { error }));
   keepaliveOwner.start();
   messengers.start();
@@ -690,6 +697,7 @@ async function main(): Promise<void> {
     federationPush.stop();
     computerStatus.stop();
     heartbeat.stop();
+    watches.stop();
     keepaliveOwner.stop();
     messengers.close();
     chatSearch.close();

@@ -43,6 +43,8 @@ export function fcmTitle(eventType: string): string {
   if (eventType === "terminal_exited") return "터미널 종료";
   if (eventType === "computer_alert") return "컴퓨터 이상";
   if (eventType === "computer_recovered") return "컴퓨터 회복";
+  if (eventType === "watch_alert") return "감시 알림";
+  if (eventType === "watch_recovered") return "감시 회복";
   if (eventType === "test") return "알림 테스트";
   return "웹 에이전트 관리자";
 }
